@@ -209,9 +209,9 @@ pub struct Minecart {
     pub(crate) spawner: Option<Box<BaseSpawner>>,
     /// `Entity.moveDist`：移动事件累计的距离，不存档。
     /// `Entity.moveDist`: distance accumulated for movement events, not saved.
-    pub(crate) move_dist: f32,
+    pub move_dist: f32,
     /// `Entity.nextStep`，初值 1，不存档。 / `Entity.nextStep`, starts at 1, not saved.
-    pub(crate) next_step: f32,
+    pub next_step: f32,
 }
 
 impl Minecart {

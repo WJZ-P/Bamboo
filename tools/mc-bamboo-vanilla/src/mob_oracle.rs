@@ -78,6 +78,7 @@ mod leash;
 mod lightning;
 mod llama_spit;
 mod minecart_activate;
+mod movement_emission;
 mod natural_spawn;
 mod nautilus;
 mod nether_mob;
@@ -292,6 +293,7 @@ enum Line {
     VehicleContainer(Box<vehicle_container::VehicleContainerCase>),
     VehicleDismount(Box<vehicle_dismount::VehicleDismountCase>),
     MinecartActivate(Box<minecart_activate::MinecartActivateCase>),
+    MovementEmission(Box<movement_emission::MovementEmissionCase>),
     ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
     ProjectileLeftOwner(Box<arrow_left_owner::ProjectileLeftOwnerCase>),
     BoatEnvironment(Box<boat_environment::BoatEnvironmentCase>),
@@ -3050,6 +3052,7 @@ impl Report {
                 Line::VehicleContainer(case) => self.replay_vehicle_container(&case),
                 Line::VehicleDismount(case) => self.replay_vehicle_dismount(&case),
                 Line::MinecartActivate(case) => self.replay_minecart_activate(&case),
+                Line::MovementEmission(case) => self.replay_movement_emission(&case),
                 Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),
                 Line::ProjectileLeftOwner(case) => self.replay_projectile_left_owner(&case),
                 Line::BoatEnvironment(case) => self.replay_boat_environment(&case),

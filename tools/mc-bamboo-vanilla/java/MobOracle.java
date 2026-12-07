@@ -423,6 +423,9 @@ public final class MobOracle {
             if (only == null || "boat_bubble".startsWith(only) || only.startsWith("boat_bubble")) {
                 cases += playBoatBubble(official, out, only);
             }
+            if (only == null || "movement_emission".startsWith(only) || only.startsWith("movement_emission")) {
+                cases += playMovementEmission(official, out, only);
+            }
             if (only == null || "vehicle_player_hurt".startsWith(only) || only.startsWith("vehicle_player_hurt")) {
                 cases += playVehiclePlayerHurt(official, out, only);
             }
@@ -31356,6 +31359,207 @@ public final class MobOracle {
                     + ",\"frames\":" + frames
                     + ",\"events\":" + eventsJson
                     + ",\"nextRandom\":" + boat.getRandom().nextInt() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * `Entity.move` 末尾的 `applyMovementEmissionAndPlaySound`，走外力和烟花自己的移动：
+     * 潜影盒开盖（`ShulkerBoxBlockEntity.moveCollidedEntities`，`MoverType.SHULKER_BOX`）推水里的
+     * 船和铁轨上的矿车，活塞（`PistonMovingBlockEntity.moveCollidedEntities`，`MoverType.PISTON`）
+     * 推水里的船；载具是 `MovementEmission.EVENTS`，先把 `moveDist` 预置到 0.7，一次推动就跨过
+     * `nextStep`。烟花是 `ALL`：弩射的无星烟花贴着石头地面滑（`STEP` 和脚步声）、竖直烟花顺着梯子往上飞
+     * （可攀爬方块按全长累计）、水里平射（`SWIM` 和取两个随机数的游泳声）。每刻先 tick 实体，再
+     * tick 方块实体；比每刻位置、全部游戏事件（名字、有无来源、方块状态、位置）、全部声音，
+     * 最后再从实体随机源取一个数。两侧都不滤。
+     *
+     * The `applyMovementEmissionAndPlaySound` at the end of `Entity.move`, for outside forces and
+     * a firework's own move: an opening shulker box (`ShulkerBoxBlockEntity.moveCollidedEntities`,
+     * `MoverType.SHULKER_BOX`) pushes a boat in water and a minecart on rails, and a piston
+     * (`PistonMovingBlockEntity.moveCollidedEntities`, `MoverType.PISTON`) pushes a boat in water.
+     * Vehicles are `MovementEmission.EVENTS`; `moveDist` starts at 0.7 so one push crosses
+     * `nextStep`. Fireworks are `ALL`: a starless crossbow rocket sliding along stone (`STEP` and
+     * a step sound), a vertical rocket climbing a ladder shaft (climbable blocks count the full
+     * length), and a level shot under water (`SWIM` and a swim sound drawing two floats). Each
+     * tick runs the entity, then the block entity; compares positions, every game event (name,
+     * source flag, block state, position), every sound and one final draw from the entity's
+     * random. Neither side filters.
+     */
+    private static int playMovementEmission(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "movement_emission_lid_boat",
+                "movement_emission_lid_minecart",
+                "movement_emission_piston_boat",
+                "movement_emission_firework_slide",
+                "movement_emission_firework_ladder",
+                "movement_emission_firework_swim",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean lid = name.contains("_lid_");
+            boolean piston = name.contains("_piston_");
+            boolean boat = name.endsWith("_boat");
+            boolean cart = name.endsWith("_minecart");
+            boolean slide = name.endsWith("_slide");
+            boolean ladder = name.endsWith("_ladder");
+            boolean swim = name.endsWith("_swim");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            world.blockEntities = new Long2ObjectOpenHashMap<>();
+            for (int x = -4; x <= 60; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    if (boat && x >= 1 && x <= 8 && Math.abs(z) <= 2) {
+                        world.blocks.put(BlockPos.asLong(x, 64, z), Blocks.WATER.defaultBlockState());
+                    }
+                    if (swim && Math.abs(z) <= 2) {
+                        for (int y = 64; y <= 66; y++) {
+                            world.blocks.put(BlockPos.asLong(x, y, z), Blocks.WATER.defaultBlockState());
+                        }
+                    }
+                }
+            }
+            if (cart) {
+                for (int x = 1; x <= 8; x++) {
+                    world.blocks.put(BlockPos.asLong(x, 64, 0), Blocks.RAIL.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.RAIL_SHAPE,
+                                    net.minecraft.world.level.block.state.properties.RailShape.EAST_WEST));
+                }
+            }
+            if (ladder) {
+                for (int y = 64; y <= 100; y++) {
+                    world.blocks.put(BlockPos.asLong(0, y, 0), Blocks.LADDER.defaultBlockState());
+                }
+            }
+            BlockPos source = new BlockPos(0, 64, 0);
+            BlockState lidState = Blocks.SHULKER_BOX.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.ShulkerBoxBlock.FACING, Direction.EAST);
+            BlockState movingState = Blocks.MOVING_PISTON.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.piston.MovingPistonBlock.FACING, Direction.EAST);
+            net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity box = null;
+            if (lid) {
+                world.blocks.put(source.asLong(), lidState);
+                box = new net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity(source, lidState);
+                box.setLevel(world);
+                world.blockEntities.put(source.asLong(), box);
+            }
+            Entity entity;
+            if (boat) {
+                entity = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                entity.setPos(piston ? 1.1 : 1.72, 64.5, 0.5);
+                setRandom(entity, 4242L);
+                putFloat(Entity.class, entity, "moveDist", 0.7F);
+            } else if (cart) {
+                entity = new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, world);
+                entity.setPos(1.6, 64.0625, 0.5);
+                setRandom(entity, 4242L);
+                putFloat(Entity.class, entity, "moveDist", 0.7F);
+            } else {
+                // 和 `playFirework` 一样：先取种子，构造时的初速和寿命在带种子的随机源上重跑一遍。
+                // As in `playFirework`: seed first, then replay the constructor's motion and
+                // lifetime on the seeded random.
+                ItemStack stack = new ItemStack(Items.FIREWORK_ROCKET, 1);
+                double[] start = slide ? new double[] {0.5, 64.3, 0.5}
+                        : ladder ? new double[] {0.5, 64.1, 0.5} : new double[] {0.5, 65.0, 0.5};
+                var rocket = ladder
+                        ? new net.minecraft.world.entity.projectile.FireworkRocketEntity(
+                                world, start[0], start[1], start[2], stack)
+                        : new net.minecraft.world.entity.projectile.FireworkRocketEntity(
+                                world, stack, start[0], start[1], start[2], true);
+                setRandom(rocket, world.entitySeeds.nextLong());
+                rocket.setUUID(Mth.createInsecureUUID(rocket.getRandom()));
+                rocket.setDeltaMovement(
+                        rocket.getRandom().triangle(0.0, 0.002297), 0.05,
+                        rocket.getRandom().triangle(0.0, 0.002297));
+                int flight = 1;
+                Fireworks component = stack.get(DataComponents.FIREWORKS);
+                if (component != null) flight += component.flightDuration();
+                putInt(net.minecraft.world.entity.projectile.FireworkRocketEntity.class, rocket,
+                        "lifetime", 10 * flight + rocket.getRandom().nextInt(6)
+                                + rocket.getRandom().nextInt(7));
+                if (slide) {
+                    rocket.shoot(1.0, -0.15, 0.0, 1.6F, 1.0F);
+                } else if (swim) {
+                    rocket.shoot(1.0, 0.0, 0.0, 1.6F, 1.0F);
+                }
+                entity = rocket;
+            }
+            entity.setId(FIRST_ID);
+            world.tracked.add(entity);
+            world.gameEventDetailLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            List<String> events = new ArrayList<>();
+            List<long[]> sounds = new ArrayList<>();
+            StringBuilder frames = new StringBuilder("[");
+            int ticks = 40;
+            int trigger = cart ? 5 : 20;
+            for (int tick = 1; tick <= ticks; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!entity.isRemoved()) {
+                    entity.commonTick();
+                    entity.tick();
+                }
+                if (lid) {
+                    if (tick == trigger) box.triggerEvent(1, 1);
+                    net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity.tick(world, source, lidState, box);
+                }
+                if (piston && tick == trigger) {
+                    world.blocks.put(source.asLong(), movingState);
+                    var moving = (net.minecraft.world.level.block.piston.PistonMovingBlockEntity)
+                            net.minecraft.world.level.block.piston.MovingPistonBlock.newMovingBlockEntity(
+                                    source, movingState, Blocks.STONE.defaultBlockState(), Direction.EAST, true, false);
+                    moving.setLevel(world);
+                    world.blockEntities.put(source.asLong(), moving);
+                }
+                // 只推两刻（进度 0.5、1.0），不跑收尾的 `finalTick`。
+                // Two pushing ticks (progress 0.5 and 1.0); the finishing `finalTick` is skipped.
+                if (piston && (tick == trigger || tick == trigger + 1)) {
+                    var moving = (net.minecraft.world.level.block.piston.PistonMovingBlockEntity)
+                            world.blockEntities.get(source.asLong());
+                    net.minecraft.world.level.block.piston.PistonMovingBlockEntity.tick(world, source, movingState, moving);
+                }
+                for (String ev : world.gameEventDetailLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventDetailLog.clear();
+                for (long[] sound : world.soundLog) {
+                    long[] row = new long[8];
+                    row[0] = tick;
+                    System.arraycopy(sound, 0, row, 1, 7);
+                    sounds.add(row);
+                }
+                world.soundLog.clear();
+                if (tick > 1) frames.append(',');
+                frames.append('[').append(Double.doubleToRawLongBits(entity.getX()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getY()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getZ()))
+                        .append(',').append(entity.isRemoved() ? 1 : 0).append(']');
+            }
+            frames.append(']');
+            StringBuilder eventsJson = new StringBuilder("[");
+            for (int i = 0; i < events.size(); i++) {
+                if (i > 0) eventsJson.append(',');
+                eventsJson.append(jsonString(events.get(i)));
+            }
+            eventsJson.append(']');
+            StringBuilder soundsJson = new StringBuilder("[");
+            for (int i = 0; i < sounds.size(); i++) {
+                if (i > 0) soundsJson.append(',');
+                soundsJson.append(Arrays.toString(sounds.get(i)).replace(" ", ""));
+            }
+            soundsJson.append(']');
+            out.write("{\"type\":\"movementEmission\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"events\":" + eventsJson
+                    + ",\"sounds\":" + soundsJson
+                    + ",\"nextRandom\":" + entity.getRandom().nextInt() + "}\n");
             written++;
         }
         out.flush();

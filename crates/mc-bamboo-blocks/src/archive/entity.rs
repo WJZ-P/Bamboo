@@ -1024,6 +1024,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         needs_sync: false,
                         sync_velocity: false,
                         exploded: false,
+                        steps: Default::default(),
                     },
                 ))
             }

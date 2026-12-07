@@ -76,6 +76,32 @@ pub struct FireworkRocket {
     pub(crate) sync_velocity: bool,
     /// 这一刻 `explode` 广播过实体事件 17，等同步层取走。
     pub(crate) exploded: bool,
+    /// `applyMovementEmissionAndPlaySound` 的计步，不存档。
+    /// The `applyMovementEmissionAndPlaySound` counters, not saved.
+    pub(crate) steps: FireworkSteps,
+}
+
+/// 烟花是 `MovementEmission.ALL`：`Entity` 上的 `moveDist`、`nextStep` 和紫水晶脚步声的两项。
+///
+/// Fireworks are `MovementEmission.ALL`: the `Entity` fields `moveDist`, `nextStep` and the
+/// two amethyst step sound fields.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FireworkSteps {
+    move_dist: f32,
+    next_step: f32,
+    crystal_sound_intensity: f32,
+    last_crystal_sound_tick: i32,
+}
+
+impl Default for FireworkSteps {
+    fn default() -> Self {
+        Self {
+            move_dist: 0.0,
+            next_step: 1.0,
+            crystal_sound_intensity: 0.0,
+            last_crystal_sound_tick: 0,
+        }
+    }
 }
 
 impl FireworkRocket {
@@ -94,6 +120,7 @@ impl FireworkRocket {
             needs_sync: false,
             sync_velocity: false,
             exploded: false,
+            steps: FireworkSteps::default(),
         }
     }
 
@@ -371,6 +398,111 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if firework.life > firework.lifetime {
         ctx.emit(Command::FireworkRocketExplode { hit: None }, me);
     }
+}
+
+/// `Entity.move` 末尾的 `applyMovementEmissionAndPlaySound`：烟花是 `MovementEmission.ALL`，
+/// 踩上方块时放 `walkingStepSound` 并发 `STEP`，在水里时放 `waterSwimSound` 并发 `SWIM`。
+/// 声音走 `Entity.playSound`（`NEUTRAL`、烟花自己的位置）；官方还看 `isSilent()`，烟花的
+/// `Silent` 这里没建模（发射声也没看）。
+///
+/// The `applyMovementEmissionAndPlaySound` at the end of `Entity.move`: fireworks are
+/// `MovementEmission.ALL`, so stepping on a block plays `walkingStepSound` and posts `STEP`, and
+/// moving in water plays `waterSwimSound` and posts `SWIM`. Sounds go through `Entity.playSound`
+/// (`NEUTRAL`, at the rocket). Vanilla also checks `isSilent()`; a firework's `Silent` is not
+/// modelled here (the launch sound ignores it too).
+pub(crate) fn emit_movement(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    moved: &super::physics::Moved,
+) {
+    let EntityKind::FireworkRocket(firework) = &me.kind else {
+        return;
+    };
+    let mut steps = firework.steps;
+    let emission = me.movement_emission(
+        ctx.blocks(),
+        (&mut steps.move_dist, &mut steps.next_step),
+        false,
+        moved,
+    );
+    if emission.legacy_step {
+        walking_step_sound(me, ctx, &mut steps, moved.legacy_state);
+    }
+    if emission.swam {
+        // `waterSwimSound`：没有控制者时音量系数 0.35，按速度算；`playSwimSound` 的音高取两个
+        // `nextFloat`。
+        // `waterSwimSound`: with no controller the gain is 0.35 over the speed; the pitch of
+        // `playSwimSound` draws two `nextFloat`s.
+        let delta = me.delta;
+        let weight = f64::from(0.2_f32);
+        let speed = (delta.x * delta.x * weight + delta.y * delta.y + delta.z * delta.z * weight)
+            .sqrt() as f32
+            * 0.35;
+        let volume = mc_bamboo_core::mth::java_min_f32(1.0, speed);
+        let first = me.random.next_float();
+        let second = me.random.next_float();
+        play_sound(
+            me,
+            ctx,
+            mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.swim"),
+            volume,
+            1.0 + (first - second) * 0.4,
+        );
+    }
+    if let EntityKind::FireworkRocket(firework) = &mut me.kind {
+        firework.steps = steps;
+    }
+    me.emit_movement_event(ctx, emission.event);
+}
+
+/// `Entity.walkingStepSound`：`playStepSound`（方块 `SoundType` 的脚步声，音量乘 0.15），
+/// 踩的是 `#crystal_sound_blocks` 且离上次够 20 刻时再放紫水晶的叮当声（取一个 `nextFloat`）。
+///
+/// `Entity.walkingStepSound`: `playStepSound` (the block `SoundType` step sound at 0.15 volume),
+/// then, on `#crystal_sound_blocks` at least 20 ticks after the last one, the amethyst chime
+/// (one `nextFloat`).
+fn walking_step_sound(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    steps: &mut FireworkSteps,
+    state: crate::BlockState,
+) {
+    let kind = state.sound_type();
+    play_sound(me, ctx, kind.step_sound, kind.volume * 0.15, kind.pitch);
+    if state.is_tagged(mc_bamboo_data::tags::block_tags::CRYSTAL_SOUND_BLOCKS)
+        && me.tick_count >= steps.last_crystal_sound_tick + 20
+    {
+        let elapsed = f64::from(me.tick_count - steps.last_crystal_sound_tick);
+        steps.crystal_sound_intensity *= 0.997_f64.powf(elapsed) as f32;
+        steps.crystal_sound_intensity =
+            mc_bamboo_core::mth::java_min_f32(1.0, steps.crystal_sound_intensity + 0.07);
+        let pitch = 0.5 + steps.crystal_sound_intensity * me.random.next_float() * 1.2;
+        let volume = 0.1 + steps.crystal_sound_intensity * 1.2;
+        play_sound(
+            me,
+            ctx,
+            mc_bamboo_data::sounds::sound_event("minecraft:block.amethyst_block.chime"),
+            volume,
+            pitch,
+        );
+        steps.last_crystal_sound_tick = me.tick_count;
+    }
+}
+
+/// `Entity.playSound(sound, volume, pitch)`：`NEUTRAL`，在实体当前位置。
+///
+/// `Entity.playSound(sound, volume, pitch)`: `NEUTRAL`, at the entity's current position.
+fn play_sound(me: &mut Entity, ctx: &mut dyn EntityCtx, sound: u16, volume: f32, pitch: f32) {
+    ctx.emit(
+        Command::PlaySound {
+            sound,
+            source: mc_bamboo_data::sounds::NEUTRAL,
+            position: me.position,
+            volume,
+            pitch,
+        },
+        me,
+    );
 }
 
 /// `FireworkRocketEntity.tick` 附着分支这一步：滑翔玩家按官方公式得到的新速度、烟花

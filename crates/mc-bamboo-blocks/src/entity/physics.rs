@@ -53,6 +53,21 @@ pub(crate) struct Moved {
     pub legacy_state: BlockState,
 }
 
+/// [`Entity::movement_emission`] 的结果：要发的事件，以及 `MovementEmission.ALL` 还要放的声音。
+///
+/// The result of [`Entity::movement_emission`]: the event to post, and which sounds an
+/// `MovementEmission.ALL` entity also plays.
+pub(crate) struct MovementEmission {
+    /// `STEP` / `SWIM` 和 `GameEvent.Context` 里的方块状态。
+    /// `STEP` / `SWIM` and the context block state.
+    pub event: Option<(crate::game_event::GameEvent, Option<BlockState>)>,
+    /// `getOnPosLegacy()` 那格踩上了：`walkingStepSound` 用那格的状态。
+    /// The `getOnPosLegacy()` cell took the step; `walkingStepSound` uses its state.
+    pub legacy_step: bool,
+    /// 走到了水里那一支：`waterSwimSound`。 / Fell through to the water branch: `waterSwimSound`.
+    pub swam: bool,
+}
+
 /// `getAirDrag()`：`0.98F`，这里保存的是那个 float 变成 double 之后的值。
 pub(crate) fn air_drag() -> f64 {
     f64::from(0.98_f32)
@@ -297,15 +312,20 @@ impl Entity {
             legacy_pos: effect_pos,
             legacy_state: effect_state,
         };
-        if client_controls {
-            super::boat::emit_movement(self, ctx, &moved);
-        } else if matches!(self.kind, EntityKind::Minecart(_)) {
-            // 活塞、潜影贝推的矿车也走 `Entity.move` 的移动事件；矿车自己一刻里的移动在
-            // `minecart::move_minecart` 里发（那时 `kind` 暂时换掉了）。
-            // Carts pushed by pistons or shulkers post movement events from `Entity.move` too;
-            // the cart's own tick emits them in `minecart::move_minecart`, where `kind` is
-            // swapped out.
-            super::minecart::emit_movement_in_kind(self, ctx, &moved);
+        // `applyMovementEmissionAndPlaySound`：船和矿车是 `EVENTS`，烟花是 `ALL`，这里的其余种类
+        // 是 `NONE`。活塞、潜影盒、潜影贝推的载具也走这里；矿车自己一刻里的移动在
+        // `minecart::move_minecart` 里发（那时 `kind` 暂时换掉了）。
+        // `applyMovementEmissionAndPlaySound`: boats and minecarts are `EVENTS`, fireworks `ALL`,
+        // and the other kinds reaching this are `NONE`. Vehicles pushed by pistons, shulker boxes
+        // or shulkers come through here too; the cart's own tick emits in
+        // `minecart::move_minecart`, where `kind` is swapped out.
+        match self.kind {
+            EntityKind::Boat(_) => super::boat::emit_movement(self, ctx, &moved),
+            EntityKind::Minecart(_) => super::minecart::emit_movement_in_kind(self, ctx, &moved),
+            EntityKind::FireworkRocket(_) => {
+                super::firework_rocket::emit_movement(self, ctx, &moved);
+            }
+            _ => {}
         }
         let factor = f64::from(self.block_speed_factor(ctx.blocks()));
         self.delta = self.delta.multiply(factor, 1.0, factor);
@@ -313,14 +333,11 @@ impl Entity {
     }
 
     /// `Entity.applyMovementEmissionAndPlaySound` 只发事件（`MovementEmission.EVENTS`）的
-    /// 那部分：按位移累加 `moveDist`，跨过 `nextStep` 时决定发 `STEP` 还是 `SWIM`。
-    /// `isCrouching()` / `isSwimming()` 对载具恒为假。返回要发的事件和
-    /// `GameEvent.Context` 里的方块状态。
+    /// 那部分，见 [`Self::movement_emission`]。返回要发的事件和 `GameEvent.Context` 里的方块状态。
     ///
     /// The event-only part (`MovementEmission.EVENTS`) of
-    /// `Entity.applyMovementEmissionAndPlaySound`: accumulate `moveDist` along the movement
-    /// and, past `nextStep`, pick `STEP` or `SWIM`. `isCrouching()` / `isSwimming()` are always
-    /// false for vehicles. Returns the event and the context block state.
+    /// `Entity.applyMovementEmissionAndPlaySound`; see [`Self::movement_emission`]. Returns the
+    /// event and the context block state.
     pub(crate) fn movement_events(
         &self,
         view: &dyn BlockView,
@@ -328,7 +345,31 @@ impl Entity {
         on_rails: bool,
         moved: &Moved,
     ) -> Option<(crate::game_event::GameEvent, Option<BlockState>)> {
+        self.movement_emission(view, step, on_rails, moved).event
+    }
+
+    /// `Entity.applyMovementEmissionAndPlaySound`（非生物）：按位移累加 `moveDist`，跨过
+    /// `nextStep` 时看 `vibrationAndSoundEffectsFromBlock` 走 `STEP` 还是 `SWIM`。
+    /// `isCrouching()` / `isSwimming()` 对非生物恒为假。`processFlappingMovement` 只有会扑翅膀的
+    /// 生物才有动作，这里不管。
+    ///
+    /// `Entity.applyMovementEmissionAndPlaySound` for non-living entities: accumulate `moveDist`
+    /// along the movement and, past `nextStep`, let `vibrationAndSoundEffectsFromBlock` pick
+    /// `STEP` or `SWIM`. `isCrouching()` / `isSwimming()` are always false here, and
+    /// `processFlappingMovement` only acts for flapping mobs.
+    pub(crate) fn movement_emission(
+        &self,
+        view: &dyn BlockView,
+        step: (&mut f32, &mut f32),
+        on_rails: bool,
+        moved: &Moved,
+    ) -> MovementEmission {
         use crate::game_event::GameEvent;
+        let none = MovementEmission {
+            event: None,
+            legacy_step: false,
+            swam: false,
+        };
         let (move_dist, next_step) = step;
         let on_pos = self.on_pos(view, 1.0e-5);
         let on_state = view.block_state(on_pos);
@@ -343,7 +384,7 @@ impl Entity {
         };
         *move_dist += (distance * f64::from(0.6_f32)) as f32;
         if *move_dist <= *next_step || on_state.is_air() {
-            return None;
+            return none;
         }
         // `vibrationAndSoundEffectsFromBlock`：先看 `getOnPosLegacy()` 那格，只有和
         // `getOnPos()` 是同一格时它才发事件；不同格时由 `getOnPos()` 那格发。
@@ -361,12 +402,20 @@ impl Entity {
         let next = (*move_dist as i32).wrapping_add(1) as f32;
         if stepped {
             *next_step = next;
-            event.map(|state| (GameEvent::Step, Some(state)))
+            MovementEmission {
+                event: event.map(|state| (GameEvent::Step, Some(state))),
+                legacy_step: legacy,
+                swam: false,
+            }
         } else if self.in_water {
             *next_step = next;
-            Some((GameEvent::Swim, None))
+            MovementEmission {
+                event: Some((GameEvent::Swim, None)),
+                legacy_step: false,
+                swam: true,
+            }
         } else {
-            None
+            none
         }
     }
 

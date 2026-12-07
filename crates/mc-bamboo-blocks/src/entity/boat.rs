@@ -153,8 +153,10 @@ pub struct Boat {
     pub status_initialized: bool,
     /// `lastYd`。
     pub last_yd: f64,
-    move_dist: f32,
-    next_step: f32,
+    /// `Entity.moveDist`。
+    pub move_dist: f32,
+    /// `Entity.nextStep`。
+    pub next_step: f32,
     pub is_above_bubble_column: bool,
     pub bubble_column_direction_is_down: bool,
     pub bubble_multiplier: f32,
@@ -590,18 +592,16 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         float_boat(&mut boat, me, view, had_status);
         // `AbstractBoat.checkFallDamage`：记的是 `move` 碰撞清零之前的速度 y。
         boat.last_yd = me.delta.y;
-        // 服务端自己跑的 `move` 也发移动事件；这时船的状态在局部副本里。
-        // A server-run `move` posts movement events too; the boat state is in the local copy.
-        if let Some(moved) = me.move_entity(ctx, me.delta)
-            && me.vehicle.is_none()
+        // 服务端自己跑的 `move` 在里面发移动事件（和活塞、潜影盒推的一样），记的是 `kind` 里那份
+        // 计步；这两项在移动之前没动过，移动之后抄回局部副本，免得最后写回时被旧值盖掉。
+        // A server-run `move` posts its movement events inside, like a piston or shulker box
+        // push, stepping the counters in `kind`. They are untouched before the move, so copy
+        // them back into the local state lest the final write-back restore the old values.
+        if me.move_entity(ctx, me.delta).is_some()
+            && let super::EntityKind::Boat(moved) = &me.kind
         {
-            let event = me.movement_events(
-                ctx.blocks(),
-                (&mut boat.move_dist, &mut boat.next_step),
-                false,
-                &moved,
-            );
-            me.emit_movement_event(ctx, event);
+            boat.move_dist = moved.move_dist;
+            boat.next_step = moved.next_step;
         }
     } else {
         me.delta = Vec3::default();
