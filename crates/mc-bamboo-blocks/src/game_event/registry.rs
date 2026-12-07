@@ -7,7 +7,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mc_bamboo_core::{BlockPos, ChunkPos};
 
-use crate::entity::EntityUid;
+use crate::{block_entity::BlockEntity, entity::EntityUid};
+
+/// `EntityBlock.getListener` 非空：方块实体是不是游戏事件监听者。26.3 里实现
+/// `GameEventListener.Provider` 的方块实体只有幽匿感测体（含校频幽匿感测体）、幽匿尖啸体和
+/// 幽匿催发体，也没有方块覆盖 `getListener`；Bamboo 里它们正是 `listener_radius` 给出
+/// `Some` 的那几种。
+///
+/// Whether `EntityBlock.getListener` is non-null for this block entity. In 26.3
+/// only the sculk sensor (with the calibrated one), sculk shrieker and sculk
+/// catalyst implement `GameEventListener.Provider`, and no block overrides
+/// `getListener`; in Bamboo they are exactly the kinds whose `listener_radius` is `Some`.
+pub fn is_listener(entity: &dyn BlockEntity) -> bool {
+    entity.listener_radius().is_some()
+}
 
 /// 监听者是谁：方块实体按位置，实体按 uid。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -63,10 +76,40 @@ impl GameEventListeners {
 
     /// 这一区段的监听者，按登记先后。返回副本：投递期间登记表可能变。
     pub fn section(&self, chunk: ChunkPos, section_y: i32) -> Vec<ListenerRef> {
+        self.listeners_in(chunk, section_y).to_vec()
+    }
+
+    /// 这一区段的监听者，按登记先后，不复制。只在不改登记表的遍历里用（分发收集候选）。
+    ///
+    /// This section's listeners in registration order, borrowed. Only for walks
+    /// that leave the table alone (collecting dispatch candidates).
+    pub fn listeners_in(&self, chunk: ChunkPos, section_y: i32) -> &[ListenerRef] {
         self.sections
             .get(&(chunk, section_y))
-            .cloned()
-            .unwrap_or_default()
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// `LevelChunk.addGameEventListener`：方块实体是 `GameEventListener.Provider`
+    /// （幽匿感测体、校频幽匿感测体、幽匿尖啸体、幽匿催发体，见 [`is_listener`]）才登进
+    /// 所在区段；别的方块实体（漏斗、熔炉、移动中的活塞……）什么也不做。
+    ///
+    /// `LevelChunk.addGameEventListener`: only a block entity that is a
+    /// `GameEventListener.Provider` (sculk sensor, calibrated sculk sensor, sculk
+    /// shrieker, sculk catalyst; see [`is_listener`]) joins its section; any
+    /// other block entity is a no-op.
+    pub fn add_block_entity(&mut self, entity: &dyn BlockEntity) {
+        if is_listener(entity) {
+            let pos = entity.pos();
+            self.register(pos.chunk(), pos.y >> 4, ListenerRef::BlockEntity(pos));
+        }
+    }
+
+    /// `LevelChunk.removeGameEventListener`：注销这一格的方块实体监听者，没登记过就什么也不做。
+    ///
+    /// `LevelChunk.removeGameEventListener`: unregister this cell's block entity
+    /// listener; a no-op when none is registered.
+    pub fn remove_block_entity(&mut self, pos: BlockPos) {
+        self.unregister(pos.chunk(), pos.y >> 4, ListenerRef::BlockEntity(pos));
     }
 
     /// 这一区段当前是否还登记着 `listener`（投递中被注销的要跳过）。
@@ -119,6 +162,20 @@ impl GameEventListeners {
     pub fn remove_chunk(&mut self, chunk: ChunkPos) {
         self.sections.retain(|(c, _), _| *c != chunk);
         self.entity_sections.retain(|_, (c, _)| *c != chunk);
+    }
+
+    /// 一批区块卸载：丢掉这些列的全部区段。官方卸载时整个 `LevelChunk` 连同它的区段
+    /// 登记表一起丢掉，实体监听者随实体离开（`onTrackingEnd`）注销。表空时什么也不做。
+    ///
+    /// A batch of chunks unloads: drop every section of these columns. Vanilla
+    /// drops the whole `LevelChunk` with its section registries, and entity
+    /// listeners leave with their entities (`onTrackingEnd`). A no-op on an empty table.
+    pub fn remove_chunks(&mut self, chunks: &BTreeSet<ChunkPos>) {
+        if self.is_empty() || chunks.is_empty() {
+            return;
+        }
+        self.sections.retain(|(c, _), _| !chunks.contains(c));
+        self.entity_sections.retain(|_, (c, _)| !chunks.contains(c));
     }
 
     /// 拆岛：把这些区块的行搬到新表。

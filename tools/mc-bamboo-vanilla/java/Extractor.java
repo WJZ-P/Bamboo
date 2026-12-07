@@ -2774,6 +2774,9 @@ public final class Extractor {
         private final Map<FluidState, Integer> fluidIndexes = new HashMap<>();
         private final JsonArray shapes = new JsonArray();
         private final JsonArray shapeFaces = new JsonArray();
+        /** 切开过的形状：下标和官方 `toAabbs` 的原样盒子（活塞推实体逐盒用的是这一份）。 */
+        /** Shapes that were cut: index and the untouched `toAabbs` boxes (what piston pushes iterate). */
+        private final JsonArray mergedShapes = new JsonArray();
         private final Map<String, Integer> shapeIndexes = new HashMap<>();
         // 每个状态的四个 rotate 结果（NONE / CLOCKWISE_90 / CLOCKWISE_180 /
         // COUNTERCLOCKWISE_90，即 Rotation.ordinal()）和三个 mirror 结果（NONE /
@@ -2809,6 +2812,7 @@ public final class Extractor {
             tables.add("fluidStates", fluidStates);
             tables.add("shapes", shapes);
             tables.add("shapeFaces", shapeFaces);
+            tables.add("mergedShapes", mergedShapes);
             tables.add("rotation", rotation);
             tables.add("mirror", mirror);
             tables.add("pathTypes", pathTypes);
@@ -3007,8 +3011,24 @@ public final class Extractor {
             if (known != null) {
                 return known;
             }
+            List<AABB> cut = gridBoxes(shape);
+            List<AABB> merged = shape.toAabbs();
+            shapes.add(boxesJson(cut));
+            shapeFaces.add(faceFacts(shape));
+            int index = shapes.size() - 1;
+            if (cut.size() != merged.size()) {
+                JsonArray entry = new JsonArray();
+                entry.add(index);
+                entry.add(boxesJson(merged));
+                mergedShapes.add(entry);
+            }
+            shapeIndexes.put(key, index);
+            return index;
+        }
+
+        private static JsonArray boxesJson(List<AABB> list) {
             JsonArray boxes = new JsonArray();
-            for (AABB box : shape.toAabbs()) {
+            for (AABB box : list) {
                 JsonArray numbers = new JsonArray();
                 numbers.add(box.minX);
                 numbers.add(box.minY);
@@ -3018,14 +3038,61 @@ public final class Extractor {
                 numbers.add(box.maxZ);
                 boxes.add(numbers);
             }
-            shapes.add(boxes);
-            shapeFaces.add(faceFacts(shape));
-            shapeIndexes.put(key, shapes.size() - 1);
-            return shapes.size() - 1;
+            return boxes;
         }
 
+        /** 切开后的盒子和 `toAabbs` 原样的盒子都相同才算同一个形状。 */
+        /** Two shapes are the same only when both the cut boxes and the plain `toAabbs` boxes match. */
         private static String shapeKey(VoxelShape shape) {
-            return shape.toAabbs().toString();
+            return gridBoxes(shape) + "|" + shape.toAabbs();
+        }
+
+        /**
+         * `toAabbs` 的盒子，在形状网格的 0、1 两条线上切开。官方 `VoxelShape.collide` 按网格格子算：
+         * 实体底面所在那一格不算，从它下面一格往下找。长活塞臂伸出方块的那 0.25 格和臂的其余部分
+         * 在网格里隔着 0 或 1 这条线，`toAabbs` 却把它们合成一个盒子；Rust 逐盒碰撞时实体底面落在
+         * 这条线上（站在相邻方块上）就会被当成卡在盒子里、往下推。切开之后逐盒结果和网格一致。
+         * 只切 0 / 1：方块里面的细线（0.25、0.5……）上很少正好落着实体底面，都切的话楼梯之类会多出
+         * 一倍的盒子，每次碰撞都要多算。盒子的并集不变。官方活塞推实体
+         * （`PistonMovingBlockEntity.moveCollidedEntities`）逐个走的是 `toAabbs` 原样的盒子，
+         * 切过的形状另把原样盒子导进 `MERGED_SHAPES`。
+         *
+         * The `toAabbs` boxes, cut at the shape grid's 0 and 1 lines. Vanilla `VoxelShape.collide`
+         * works on grid cells and skips the cell holding the entity's bottom. A long piston arm's
+         * 0.25 overhang and the rest of the arm are separated by the 0 or 1 grid line, yet `toAabbs`
+         * merges them; Rust's per-box collision would push an entity resting on that line (standing
+         * on the neighbouring block) down as if stuck inside. Cut, per-box results match the grid.
+         * Only 0 / 1 are cut: an entity bottom rarely sits exactly on an inner line (0.25, 0.5, ...),
+         * and cutting those would double the boxes of stairs and the like for every collision. The
+         * union is unchanged. Vanilla piston pushes (`PistonMovingBlockEntity.moveCollidedEntities`)
+         * walk the plain `toAabbs` boxes, so cut shapes also export those into `MERGED_SHAPES`.
+         */
+        private static List<AABB> gridBoxes(VoxelShape shape) {
+            List<AABB> pieces = new ArrayList<>(shape.toAabbs());
+            for (Direction.Axis axis : Direction.Axis.values()) {
+                it.unimi.dsi.fastutil.doubles.DoubleList coords = shape.getCoords(axis);
+                List<AABB> next = new ArrayList<>();
+                for (AABB piece : pieces) {
+                    double from = piece.min(axis);
+                    for (double cut : new double[] {0.0, 1.0}) {
+                        if (cut > from && cut < piece.max(axis) && coords.contains(cut)) {
+                            next.add(slice(piece, axis, from, cut));
+                            from = cut;
+                        }
+                    }
+                    next.add(slice(piece, axis, from, piece.max(axis)));
+                }
+                pieces = next;
+            }
+            return pieces;
+        }
+
+        private static AABB slice(AABB box, Direction.Axis axis, double min, double max) {
+            return switch (axis) {
+                case X -> new AABB(min, box.minY, box.minZ, max, box.maxY, box.maxZ);
+                case Y -> new AABB(box.minX, min, box.minZ, box.maxX, max, box.maxZ);
+                case Z -> new AABB(box.minX, box.minY, min, box.maxX, box.maxY, max);
+            };
         }
 
         /** 低 6 位是 Block.isFaceFull，高 6 位是这个面的切片不为空。Rust 的形状运算用它验证。 */

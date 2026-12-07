@@ -796,6 +796,10 @@ pub struct StateTables {
     /// 每个形状的盒子，一个盒子是 `min_x, min_y, min_z, max_x, max_y, max_z`。
     pub shapes: Vec<Vec<[f64; 6]>>,
     pub shape_faces: Vec<u16>,
+    /// 在网格线 0 / 1 上切开过的形状：下标和官方 `toAabbs` 原样的盒子。
+    ///
+    /// Shapes cut at the 0 / 1 grid lines: index and the plain vanilla `toAabbs` boxes.
+    pub merged_shapes: Vec<(u16, Vec<[f64; 6]>)>,
     /// 每个状态的四个 `rotate` 结果（`Rotation.ordinal()` 顺序），长度 = 状态数 × 4。
     ///
     /// Four `rotate` results per state, in `Rotation.ordinal()` order; length is states × 4.

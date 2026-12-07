@@ -5735,3 +5735,371 @@ egg_hit_cow / 附着弹射物夹具当场入名单             mob oracle: 381 m
 和起点逐组比，只多 `attached_projectile_wither_skull_frame_pop` 1 条：官方事件顺序
 `projectile_land, entity_die, block_change, entity_damage`，Bamboo `projectile_land, entity_damage, entity_die,
 block_change`（爆炸按种类分遍，物品在悬挂物之前）。
+
+## 待编号. 游戏事件监听表只登记真正的监听者的测量（2026-12-07，分支 `game-event-listener-registry`）
+
+结论和表格见 `performance-optimizations.md` 待编号节。机器 Apple M4 Pro（14 核），这段时间机器上同时有别的任务在编译和
+跑测试，1 分钟负载 17–27；指令数受负载影响小，耗时只看同一轮里改前改后的相对关系。
+
+### 待编号.1 二进制和命令
+
+- 改前：起点 `c4ff5ebec` 加上基准两个提交（`db8de331a`、`d79686dae`），release 编出的 `mc-bamboo-game` 测试二进制
+  拷成 `bench-base`；改后：`e735b38ec` 编出的拷成 `bench-new`。`oracle-samples` 特性下另编一份 `-count`，只用来
+  数每刻事件数（这个特性会加记账，不用它量耗时）。
+- 红石缓存基准 `cache_bench` 和差分 `cache_diff` 是 `tools/mc-bamboo-hit-rate` 的两个二进制，`cargo build --release
+  -p mc-bamboo-hit-rate` 在起点和改后各编一次，拷成 `cache_bench-base` / `cache_bench-new`、`cache_diff-base` /
+  `cache_diff-new`。
+
+```sh
+# 本节基准（每个场景 5 轮，同一轮里改前、改后各跑一次）
+BENCH_STORAGE=512 BENCH_SENSORS=0 bench-$which game_event_bench --ignored --nocapture --test-threads 1
+BENCH_STORAGE=512 BENCH_SENSORS=4 ...
+BENCH_STORAGE=64  BENCH_SENSORS=0 ...
+BENCH_STORAGE=0   BENCH_SENSORS=0 ...
+BENCH_STORAGE=0   BENCH_SENSORS=4 ...
+# 每刻事件数（oracle-samples 特性，各跑一次）
+BENCH_STORAGE=512 BENCH_SENSORS=0 bench-$which-count game_event_bench --ignored --nocapture --test-threads 1
+# 红石缓存（5 轮，奇数轮先改前、偶数轮先改后）
+cache_bench-$which 4000 1
+cache_diff-$which 4000
+cache_diff-$which 4000 immediate
+# 实体驱动（实体线程 1 和 7，各 3 轮交替）
+BENCH_SCENE=pasture BENCH_WARMUP=200 BENCH_TICKS=1000 BENCH_ENTITY_THREADS=$threads bench-$which entity_driver_scenes --ignored --nocapture --test-threads 1
+BENCH_SCENE=tower   BENCH_WARMUP=200 BENCH_TICKS=1000 ...
+BENCH_SCENE=chase   BENCH_WARMUP=50  BENCH_TICKS=400  ...
+```
+
+`GE-BENCH` 的 `registered` 是计量结束时表里登记的方块实体个数，`table_in_use` 是 600 个计量刻里表不为空的刻数。
+`GE-EMIT` 是在第一个活塞处用 `World::game_event` 连发 20000 次 `BLOCK_ACTIVATE` 的单价。
+
+### 待编号.2 游戏事件基准原始输出
+
+```text
+ge-base round=1 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=512 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26733691 cyc/tick=5239996 tick p50=0.696ms p95=2.972ms mean=1.349ms
+ge-base round=1 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=1392723 cyc/event=250268 ns/event=63845.8
+ge-new round=1 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10768879 cyc/tick=2402366 tick p50=0.605ms p95=0.763ms mean=0.610ms
+ge-new round=1 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=171 cyc/event=40 ns/event=11.0
+ge-base round=2 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=512 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26727570 cyc/tick=5082645 tick p50=0.621ms p95=2.686ms mean=1.257ms
+ge-base round=2 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=1392750 cyc/event=231356 ns/event=57191.5
+ge-new round=2 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10767036 cyc/tick=2324922 tick p50=0.567ms p95=0.675ms mean=0.572ms
+ge-new round=2 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=171 cyc/event=42 ns/event=10.4
+ge-base round=3 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=512 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26776374 cyc/tick=5099747 tick p50=0.629ms p95=2.710ms mean=1.261ms
+ge-base round=3 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=1392724 cyc/event=231046 ns/event=57131.9
+ge-new round=3 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10770933 cyc/tick=2299301 tick p50=0.563ms p95=0.677ms mean=0.567ms
+ge-new round=3 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=171 cyc/event=42 ns/event=10.4
+ge-base round=4 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=512 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26724814 cyc/tick=5015393 tick p50=0.615ms p95=2.637ms mean=1.237ms
+ge-base round=4 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=1392611 cyc/event=234899 ns/event=57944.2
+ge-new round=4 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10775469 cyc/tick=2282338 tick p50=0.555ms p95=0.665ms mean=0.564ms
+ge-new round=4 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=171 cyc/event=41 ns/event=10.8
+ge-base round=5 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=512 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26721992 cyc/tick=5012731 tick p50=0.616ms p95=2.652ms mean=1.241ms
+ge-base round=5 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=1392638 cyc/event=232150 ns/event=57480.5
+ge-new round=5 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10765030 cyc/tick=2327112 tick p50=0.569ms p95=0.689ms mean=0.578ms
+ge-new round=5 GE-EMIT storage=512 sensors=0 emits=20000 insn/event=171 cyc/event=41 ns/event=10.3
+ge-base round=1 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=516 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26823100 cyc/tick=5225727 tick p50=0.624ms p95=2.953ms mean=1.291ms
+ge-base round=1 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=1399775 cyc/event=250102 ns/event=61958.7
+ge-new round=1 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10929802 cyc/tick=2309178 tick p50=0.563ms p95=0.685ms mean=0.568ms
+ge-new round=1 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=11449 cyc/event=1870 ns/event=466.3
+ge-base round=2 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=516 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26823727 cyc/tick=5102078 tick p50=0.634ms p95=2.719ms mean=1.263ms
+ge-base round=2 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=1399619 cyc/event=240265 ns/event=59108.5
+ge-new round=2 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10926706 cyc/tick=2319897 tick p50=0.564ms p95=0.688ms mean=0.570ms
+ge-new round=2 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=11424 cyc/event=1832 ns/event=455.6
+ge-base round=3 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=516 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26819558 cyc/tick=5024864 tick p50=0.613ms p95=2.623ms mean=1.235ms
+ge-base round=3 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=1399666 cyc/event=240869 ns/event=59097.7
+ge-new round=3 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10930612 cyc/tick=2315791 tick p50=0.559ms p95=0.689ms mean=0.567ms
+ge-new round=3 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=11424 cyc/event=1910 ns/event=477.9
+ge-base round=4 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=516 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26825165 cyc/tick=5199337 tick p50=0.636ms p95=2.908ms mean=1.286ms
+ge-base round=4 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=1399620 cyc/event=233208 ns/event=57346.9
+ge-new round=4 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10925669 cyc/tick=2311179 tick p50=0.561ms p95=0.687ms mean=0.567ms
+ge-new round=4 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=11420 cyc/event=1907 ns/event=481.1
+ge-base round=5 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=516 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26823442 cyc/tick=5080583 tick p50=0.620ms p95=2.697ms mean=1.249ms
+ge-base round=5 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=1399799 cyc/event=237743 ns/event=58019.0
+ge-new round=5 GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10928675 cyc/tick=2334300 tick p50=0.574ms p95=0.708ms mean=0.576ms
+ge-new round=5 GE-EMIT storage=512 sensors=4 emits=20000 insn/event=11470 cyc/event=1827 ns/event=455.3
+ge-base round=1 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=64 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=11639549 cyc/tick=2500010 tick p50=0.577ms p95=0.835ms mean=0.617ms
+ge-base round=1 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=61948 cyc/event=9772 ns/event=2521.8
+ge-new round=1 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10615548 cyc/tick=2245661 tick p50=0.548ms p95=0.658ms mean=0.550ms
+ge-new round=1 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=171 cyc/event=41 ns/event=10.2
+ge-base round=2 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=64 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=11642450 cyc/tick=2493459 tick p50=0.564ms p95=0.813ms mean=0.610ms
+ge-base round=2 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=62013 cyc/event=10047 ns/event=2517.1
+ge-new round=2 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10610440 cyc/tick=2255115 tick p50=0.556ms p95=0.671ms mean=0.558ms
+ge-new round=2 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=171 cyc/event=41 ns/event=10.6
+ge-base round=3 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=64 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=11638077 cyc/tick=2462221 tick p50=0.568ms p95=0.818ms mean=0.609ms
+ge-base round=3 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=62024 cyc/event=10296 ns/event=2592.4
+ge-new round=3 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10611747 cyc/tick=2254110 tick p50=0.559ms p95=0.671ms mean=0.561ms
+ge-new round=3 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=171 cyc/event=42 ns/event=10.6
+ge-base round=4 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=64 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=11650014 cyc/tick=2503466 tick p50=0.569ms p95=0.817ms mean=0.621ms
+ge-base round=4 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=62049 cyc/event=10337 ns/event=2575.6
+ge-new round=4 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10615614 cyc/tick=2272150 tick p50=0.553ms p95=0.679ms mean=0.558ms
+ge-new round=4 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=171 cyc/event=42 ns/event=10.6
+ge-base round=5 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=64 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=11646471 cyc/tick=2507368 tick p50=0.570ms p95=0.810ms mean=0.615ms
+ge-base round=5 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=61956 cyc/event=10150 ns/event=2532.1
+ge-new round=5 GE-BENCH storage=64 pistons=32 cows=100 sensors=0 block_entities=64 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10618223 cyc/tick=2253886 tick p50=0.548ms p95=0.657ms mean=0.553ms
+ge-new round=5 GE-EMIT storage=64 sensors=0 emits=20000 insn/event=171 cyc/event=42 ns/event=11.1
+ge-base round=1 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=400/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10666069 cyc/tick=2235391 tick p50=0.537ms p95=0.676ms mean=0.550ms
+ge-base round=1 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=170 cyc/event=40 ns/event=9.9
+ge-new round=1 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10263395 cyc/tick=2165299 tick p50=0.528ms p95=0.634ms mean=0.533ms
+ge-new round=1 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=171 cyc/event=40 ns/event=10.1
+ge-base round=2 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=400/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10678578 cyc/tick=2282888 tick p50=0.561ms p95=0.711ms mean=0.566ms
+ge-base round=2 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=170 cyc/event=40 ns/event=9.6
+ge-new round=2 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10273066 cyc/tick=2171890 tick p50=0.528ms p95=0.634ms mean=0.534ms
+ge-new round=2 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=171 cyc/event=41 ns/event=10.3
+ge-base round=3 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=400/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10671150 cyc/tick=2262122 tick p50=0.544ms p95=0.689ms mean=0.558ms
+ge-base round=3 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=170 cyc/event=41 ns/event=10.2
+ge-new round=3 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10284873 cyc/tick=2174718 tick p50=0.532ms p95=0.647ms mean=0.537ms
+ge-new round=3 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=171 cyc/event=41 ns/event=10.3
+ge-base round=4 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=400/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10669747 cyc/tick=2246769 tick p50=0.535ms p95=0.674ms mean=0.554ms
+ge-base round=4 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=170 cyc/event=41 ns/event=10.2
+ge-new round=4 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10261180 cyc/tick=2173050 tick p50=0.530ms p95=0.634ms mean=0.533ms
+ge-new round=4 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=171 cyc/event=41 ns/event=10.3
+ge-base round=5 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=400/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10668328 cyc/tick=2278206 tick p50=0.545ms p95=0.689ms mean=0.562ms
+ge-base round=5 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=170 cyc/event=40 ns/event=10.2
+ge-new round=5 GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10259366 cyc/tick=2158892 tick p50=0.525ms p95=0.633ms mean=0.530ms
+ge-new round=5 GE-EMIT storage=0 sensors=0 emits=20000 insn/event=171 cyc/event=41 ns/event=10.0
+ge-base-count GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=512 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26697765 cyc/tick=5597553 tick p50=0.632ms p95=3.044ms mean=1.373ms
+ge-base-count GE-EMIT storage=512 sensors=0 emits=20000 insn/event=1392851 cyc/event=282202 ns/event=68419.1
+ge-base-count GE-COUNT storage=512 pistons=32 cows=100 sensors=0 ticks=120 events=1484 events/tick=12.37
+ge-new-count GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10777959 cyc/tick=2295311 tick p50=0.561ms p95=0.673ms mean=0.566ms
+ge-new-count GE-EMIT storage=512 sensors=0 emits=20000 insn/event=202 cyc/event=50 ns/event=12.8
+ge-new-count GE-COUNT storage=512 pistons=32 cows=100 sensors=0 ticks=120 events=1484 events/tick=12.37
+ge-base-count GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=516 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26819705 cyc/tick=5959912 tick p50=0.678ms p95=3.445ms mean=1.488ms
+ge-base-count GE-EMIT storage=512 sensors=4 emits=20000 insn/event=1399664 cyc/event=293323 ns/event=71669.6
+ge-base-count GE-COUNT storage=512 pistons=32 cows=100 sensors=4 ticks=120 events=1496 events/tick=12.47
+ge-new-count GE-BENCH storage=512 pistons=32 cows=100 sensors=4 block_entities=516 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10937526 cyc/tick=2318597 tick p50=0.562ms p95=0.689ms mean=0.571ms
+ge-new-count GE-EMIT storage=512 sensors=4 emits=20000 insn/event=11438 cyc/event=1893 ns/event=474.1
+ge-new-count GE-COUNT storage=512 pistons=32 cows=100 sensors=4 ticks=120 events=1496 events/tick=12.47
+ge-base-count GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=400/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10649094 cyc/tick=2235160 tick p50=0.533ms p95=0.676ms mean=0.549ms
+ge-base-count GE-EMIT storage=0 sensors=0 emits=20000 insn/event=200 cyc/event=48 ns/event=11.9
+ge-base-count GE-COUNT storage=0 pistons=32 cows=100 sensors=0 ticks=120 events=1482 events/tick=12.35
+ge-new-count GE-BENCH storage=0 pistons=32 cows=100 sensors=0 block_entities=0 registered=0 table_in_use=0/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=10285462 cyc/tick=2215233 tick p50=0.539ms p95=0.652ms mean=0.549ms
+ge-new-count GE-EMIT storage=0 sensors=0 emits=20000 insn/event=201 cyc/event=50 ns/event=12.3
+ge-new-count GE-COUNT storage=0 pistons=32 cows=100 sensors=0 ticks=120 events=1482 events/tick=12.35
+ge-base round=1 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10777159 cyc/tick=2438888 tick p50=0.587ms p95=0.788ms mean=0.608ms
+ge-base round=1 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=13817 cyc/event=2257 ns/event=581.5
+ge-new round=1 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10427319 cyc/tick=2302405 tick p50=0.559ms p95=0.717ms mean=0.575ms
+ge-new round=1 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=11465 cyc/event=1874 ns/event=472.9
+ge-base round=2 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10759173 cyc/tick=2274848 tick p50=0.539ms p95=0.691ms mean=0.566ms
+ge-base round=2 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=13818 cyc/event=2233 ns/event=549.1
+ge-new round=2 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10419272 cyc/tick=2184731 tick p50=0.555ms p95=0.680ms mean=0.562ms
+ge-new round=2 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=11429 cyc/event=1841 ns/event=475.3
+ge-base round=3 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10766805 cyc/tick=2330770 tick p50=0.570ms p95=0.750ms mean=0.593ms
+ge-base round=3 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=13953 cyc/event=2300 ns/event=562.3
+ge-new round=3 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10420992 cyc/tick=2196222 tick p50=0.539ms p95=0.667ms mean=0.546ms
+ge-new round=3 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=11426 cyc/event=1866 ns/event=467.2
+ge-base round=4 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10770077 cyc/tick=2267005 tick p50=0.543ms p95=0.705ms mean=0.564ms
+ge-base round=4 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=13819 cyc/event=2258 ns/event=573.5
+ge-new round=4 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10418939 cyc/tick=2259842 tick p50=0.560ms p95=0.707ms mean=0.565ms
+ge-new round=4 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=11424 cyc/event=1826 ns/event=470.6
+ge-base round=5 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10780058 cyc/tick=2400254 tick p50=0.584ms p95=0.761ms mean=0.601ms
+ge-base round=5 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=13817 cyc/event=2209 ns/event=576.1
+ge-new round=5 GE-BENCH storage=0 sensors=4 block_entities=4 registered=4 table_in_use=600/600 digest=4b23b4d618c6622a insn/tick=10455952 cyc/tick=2315598 tick p50=0.555ms p95=0.708ms mean=0.571ms
+ge-new round=5 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=11427 cyc/event=1840 ns/event=457.6
+```
+
+`registered` / `table_in_use` 的变化就是这次的改动：改前漏斗熔炉全在表里、表一直不空（只有活塞时改前移动中的活塞让
+600 刻里 400 刻表不空），改后只剩感测体。digest（牛和活塞的世界状态）改前改后逐个相同，`GE-COUNT` 的事件数也相同。
+
+### 待编号.3 红石缓存基准和实体驱动原始输出
+
+```text
+cache_bench round=1 build=base load=27.27
+  中继器时钟: 关 13.927 ms / 开 13.790 ms / 1.01× (3481.7 → 3447.6 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.932 ms / 开 1.951 ms / 0.99× (483.1 → 487.8 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 12.108 ms / 开 10.914 ms / 1.11× (3026.9 → 2728.5 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1285.079 ms / 开 33.321 ms / 38.57× (321269.8 → 8330.3 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 18.883 ms / 开 19.315 ms / 0.98× (4720.7 → 4828.7 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 27.824 ms / 开 29.448 ms / 0.94× (6955.9 → 7362.0 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 15.152 ms / 开 15.234 ms / 0.99× (3787.9 → 3808.6 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 91.769 ms / 开 92.242 ms / 0.99× (22942.3 → 23060.5 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 42.530 ms / 开 43.941 ms / 0.97× (10632.4 → 10985.2 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+cache_bench round=1 build=new load=25.65
+  中继器时钟: 关 13.733 ms / 开 13.935 ms / 0.99× (3433.3 → 3483.7 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.858 ms / 开 1.912 ms / 0.97× (464.4 → 477.9 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 11.419 ms / 开 11.320 ms / 1.01× (2854.7 → 2830.1 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1290.280 ms / 开 32.591 ms / 39.59× (322570.0 → 8147.6 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 18.970 ms / 开 18.962 ms / 1.00× (4742.6 → 4740.6 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 26.578 ms / 开 27.640 ms / 0.96× (6644.6 → 6910.0 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 15.027 ms / 开 15.039 ms / 1.00× (3756.8 → 3759.7 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 92.540 ms / 开 92.155 ms / 1.00× (23135.1 → 23038.6 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 41.257 ms / 开 41.864 ms / 0.99× (10314.3 → 10466.1 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+cache_bench round=2 build=new load=25.65
+  中继器时钟: 关 13.400 ms / 开 13.503 ms / 0.99× (3350.0 → 3375.6 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.866 ms / 开 1.871 ms / 1.00× (466.5 → 467.7 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 11.408 ms / 开 11.382 ms / 1.00× (2851.9 → 2845.5 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1279.003 ms / 开 32.921 ms / 38.85× (319750.7 → 8230.2 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 18.744 ms / 开 19.018 ms / 0.99× (4686.0 → 4754.6 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 26.633 ms / 开 27.509 ms / 0.97× (6658.2 → 6877.1 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 14.928 ms / 开 15.016 ms / 0.99× (3732.1 → 3754.1 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 91.440 ms / 开 91.624 ms / 1.00× (22859.9 → 22905.9 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 41.491 ms / 开 42.566 ms / 0.97× (10372.8 → 10641.5 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+cache_bench round=2 build=base load=24.55
+  中继器时钟: 关 13.739 ms / 开 13.634 ms / 1.01× (3434.8 → 3408.4 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.920 ms / 开 1.881 ms / 1.02× (480.0 → 470.1 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 11.294 ms / 开 11.424 ms / 0.99× (2823.4 → 2856.1 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1285.812 ms / 开 32.368 ms / 39.73× (321453.0 → 8091.9 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 18.036 ms / 开 18.668 ms / 0.97× (4509.1 → 4667.1 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 26.279 ms / 开 27.375 ms / 0.96× (6569.8 → 6843.6 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 14.789 ms / 开 14.701 ms / 1.01× (3697.2 → 3675.2 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 92.315 ms / 开 92.360 ms / 1.00× (23078.8 → 23090.1 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 42.109 ms / 开 43.264 ms / 0.97× (10527.4 → 10815.9 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+cache_bench round=3 build=base load=24.55
+  中继器时钟: 关 13.793 ms / 开 13.550 ms / 1.02× (3448.2 → 3387.6 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.858 ms / 开 1.871 ms / 0.99× (464.4 → 467.7 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 11.267 ms / 开 11.029 ms / 1.02× (2816.6 → 2757.2 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1277.808 ms / 开 33.123 ms / 38.58× (319452.1 → 8280.8 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 18.396 ms / 开 18.673 ms / 0.99× (4599.1 → 4668.2 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 26.652 ms / 开 27.270 ms / 0.98× (6662.9 → 6817.6 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 15.186 ms / 开 14.925 ms / 1.02× (3796.4 → 3731.2 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 94.573 ms / 开 92.756 ms / 1.02× (23643.4 → 23188.9 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 42.316 ms / 开 42.495 ms / 1.00× (10578.9 → 10623.8 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+cache_bench round=3 build=new load=24.55
+  中继器时钟: 关 13.529 ms / 开 13.319 ms / 1.02× (3382.2 → 3329.6 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.915 ms / 开 1.945 ms / 0.98× (478.8 → 486.2 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 11.449 ms / 开 11.287 ms / 1.01× (2862.2 → 2821.8 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1293.026 ms / 开 33.403 ms / 38.71× (323256.5 → 8350.7 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 18.653 ms / 开 19.072 ms / 0.98× (4663.1 → 4768.1 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 26.934 ms / 开 27.408 ms / 0.98× (6733.5 → 6851.9 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 15.122 ms / 开 15.098 ms / 1.00× (3780.5 → 3774.4 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 93.119 ms / 开 92.897 ms / 1.00× (23279.8 → 23224.2 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 42.050 ms / 开 42.631 ms / 0.99× (10512.5 → 10657.7 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+cache_bench round=4 build=new load=22.83
+  中继器时钟: 关 13.468 ms / 开 13.642 ms / 0.99× (3367.1 → 3410.5 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.920 ms / 开 1.936 ms / 0.99× (480.0 → 484.0 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 11.613 ms / 开 11.404 ms / 1.02× (2903.2 → 2851.0 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1309.682 ms / 开 33.651 ms / 38.92× (327420.4 → 8412.7 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 19.109 ms / 开 19.312 ms / 0.99× (4777.3 → 4828.0 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 27.357 ms / 开 28.123 ms / 0.97× (6839.4 → 7030.8 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 15.364 ms / 开 15.179 ms / 1.01× (3841.1 → 3794.8 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 93.330 ms / 开 92.281 ms / 1.01× (23332.4 → 23070.2 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 41.666 ms / 开 43.097 ms / 0.97× (10416.4 → 10774.3 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+cache_bench round=4 build=base load=22.83
+  中继器时钟: 关 13.565 ms / 开 13.292 ms / 1.02× (3391.2 → 3322.9 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.924 ms / 开 1.957 ms / 0.98× (481.1 → 489.3 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 11.513 ms / 开 11.059 ms / 1.04× (2878.2 → 2764.7 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1327.906 ms / 开 34.001 ms / 39.06× (331976.6 → 8500.1 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 19.287 ms / 开 20.084 ms / 0.96× (4821.8 → 5021.0 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 26.749 ms / 开 28.448 ms / 0.94× (6687.3 → 7112.0 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 15.978 ms / 开 15.570 ms / 1.03× (3994.5 → 3892.5 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 96.282 ms / 开 95.020 ms / 1.01× (24070.4 → 23754.9 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 49.346 ms / 开 45.799 ms / 1.08× (12336.6 → 11449.8 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+cache_bench round=5 build=base load=22.83
+  中继器时钟: 关 13.466 ms / 开 13.813 ms / 0.97× (3366.4 → 3453.3 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.887 ms / 开 1.840 ms / 1.03× (471.8 → 460.1 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 11.198 ms / 开 11.273 ms / 0.99× (2799.5 → 2818.2 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1283.281 ms / 开 32.816 ms / 39.11× (320820.3 → 8204.0 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 18.347 ms / 开 18.683 ms / 0.98× (4586.9 → 4670.7 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 26.607 ms / 开 27.006 ms / 0.99× (6651.7 → 6751.4 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 14.896 ms / 开 15.226 ms / 0.98× (3724.1 → 3806.6 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 92.905 ms / 开 92.612 ms / 1.00× (23226.3 → 23153.1 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 41.614 ms / 开 42.664 ms / 0.98× (10403.6 → 10665.9 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+cache_bench round=5 build=new load=21.48
+  中继器时钟: 关 13.395 ms / 开 13.361 ms / 1.00× (3348.8 → 3340.3 ns/tick) 触发 30 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  侦测器时钟: 关 1.835 ms / 开 1.810 ms / 1.01× (458.9 → 452.5 ns/tick) 触发 32 / 直达 31 / 命中 0 / 记录 0 / 停录点 3
+  活塞门: 关 11.167 ms / 开 11.427 ms / 0.98× (2791.8 → 2856.7 ns/tick) 触发 13 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  红石线阵列: 关 1288.605 ms / 开 33.857 ms / 38.06× (322151.2 → 8464.2 ns/tick) 触发 333 / 直达 0 / 命中 330 / 记录 2 / 停录点 0
+  漏斗链: 关 18.983 ms / 开 19.349 ms / 0.98× (4745.9 → 4837.3 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  物品分类机: 关 27.241 ms / 开 28.154 ms / 0.97× (6810.2 → 7038.4 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+  比较器阵列: 关 15.045 ms / 开 14.937 ms / 1.01× (3761.2 → 3734.2 ns/tick) 触发 49 / 直达 0 / 命中 0 / 记录 0 / 停录点 0
+  互质时钟汇合: 关 92.927 ms / 开 92.362 ms / 1.01× (23231.8 → 23090.5 ns/tick) 触发 76 / 直达 7 / 命中 0 / 记录 0 / 停录点 3
+  熔炉阵列: 关 41.871 ms / 开 43.112 ms / 0.97× (10467.8 → 10778.1 ns/tick) 触发 108 / 直达 672 / 命中 0 / 记录 0 / 停录点 12
+
+build=base round=1 scene=pasture-500 threads=1 digest=639de80c9ba21ac4 insn/tick=27133117 cyc/tick=6428388 entity p50=1.463ms p95=6.451ms compute p50=1.333ms p95=5.544ms commit p50=0.129ms p95=0.701ms
+build=new round=1 scene=pasture-500 threads=1 digest=639de80c9ba21ac4 insn/tick=26813506 cyc/tick=5878789 entity p50=1.450ms p95=2.252ms compute p50=1.318ms p95=1.998ms commit p50=0.130ms p95=0.229ms
+build=base round=1 scene=tower-3x3 threads=1 digest=bf7b94f64229a7f8 insn/tick=54229866 cyc/tick=13455407 entity p50=3.192ms p95=11.085ms compute p50=2.390ms p95=8.511ms commit p50=0.794ms p95=2.587ms
+build=new round=1 scene=tower-3x3 threads=1 digest=bf7b94f64229a7f8 insn/tick=54029602 cyc/tick=12199133 entity p50=3.082ms p95=4.409ms compute p50=2.329ms p95=3.084ms commit p50=0.757ms p95=0.876ms
+build=base round=1 scene=chase-obstacles threads=1 digest=9f1d910600fb5cf8 insn/tick=22672869 cyc/tick=4349056 entity p50=1.068ms p95=1.636ms compute p50=1.016ms p95=1.583ms commit p50=0.050ms p95=0.078ms
+build=new round=1 scene=chase-obstacles threads=1 digest=9f1d910600fb5cf8 insn/tick=22799636 cyc/tick=4307632 entity p50=1.052ms p95=1.652ms compute p50=1.002ms p95=1.606ms commit p50=0.047ms p95=0.068ms
+build=new round=2 scene=pasture-500 threads=1 digest=639de80c9ba21ac4 insn/tick=27261888 cyc/tick=5519462 entity p50=1.392ms p95=1.581ms compute p50=1.279ms p95=1.426ms commit p50=0.112ms p95=0.165ms
+build=base round=2 scene=pasture-500 threads=1 digest=639de80c9ba21ac4 insn/tick=26897969 cyc/tick=5435077 entity p50=1.379ms p95=1.573ms compute p50=1.263ms p95=1.422ms commit p50=0.112ms p95=0.160ms
+build=new round=2 scene=tower-3x3 threads=1 digest=bf7b94f64229a7f8 insn/tick=53992193 cyc/tick=11451905 entity p50=2.889ms p95=3.212ms compute p50=2.198ms p95=2.424ms commit p50=0.688ms p95=0.811ms
+build=base round=2 scene=tower-3x3 threads=1 digest=bf7b94f64229a7f8 insn/tick=54191527 cyc/tick=11501584 entity p50=2.902ms p95=3.203ms compute p50=2.218ms p95=2.420ms commit p50=0.683ms p95=0.819ms
+build=new round=2 scene=chase-obstacles threads=1 digest=9f1d910600fb5cf8 insn/tick=22729839 cyc/tick=4399773 entity p50=1.073ms p95=1.639ms compute p50=1.025ms p95=1.585ms commit p50=0.049ms p95=0.079ms
+build=base round=2 scene=chase-obstacles threads=1 digest=9f1d910600fb5cf8 insn/tick=22707980 cyc/tick=4315004 entity p50=1.054ms p95=1.624ms compute p50=0.999ms p95=1.575ms commit p50=0.048ms p95=0.076ms
+build=base round=3 scene=pasture-500 threads=1 digest=639de80c9ba21ac4 insn/tick=26769172 cyc/tick=5820993 entity p50=1.454ms p95=1.825ms compute p50=1.320ms p95=1.612ms commit p50=0.132ms p95=0.217ms
+build=new round=3 scene=pasture-500 threads=1 digest=639de80c9ba21ac4 insn/tick=26796715 cyc/tick=5756582 entity p50=1.443ms p95=1.750ms compute p50=1.310ms p95=1.560ms commit p50=0.132ms p95=0.208ms
+build=base round=3 scene=tower-3x3 threads=1 digest=bf7b94f64229a7f8 insn/tick=54268387 cyc/tick=12271376 entity p50=3.127ms p95=3.429ms compute p50=2.343ms p95=2.587ms commit p50=0.783ms p95=0.873ms
+build=new round=3 scene=tower-3x3 threads=1 digest=bf7b94f64229a7f8 insn/tick=54035027 cyc/tick=12059481 entity p50=3.069ms p95=3.346ms compute p50=2.312ms p95=2.534ms commit p50=0.754ms p95=0.849ms
+build=base round=3 scene=chase-obstacles threads=1 digest=9f1d910600fb5cf8 insn/tick=22647739 cyc/tick=4403377 entity p50=1.084ms p95=1.671ms compute p50=1.026ms p95=1.611ms commit p50=0.052ms p95=0.083ms
+build=new round=3 scene=chase-obstacles threads=1 digest=9f1d910600fb5cf8 insn/tick=22709305 cyc/tick=4498230 entity p50=1.095ms p95=1.774ms compute p50=1.044ms p95=1.686ms commit p50=0.054ms p95=0.090ms
+build=base round=1 scene=pasture-500 threads=7 digest=639de80c9ba21ac4 insn/tick=27250275 cyc/tick=7376887 entity p50=0.490ms p95=0.555ms compute p50=0.353ms p95=0.393ms commit p50=0.135ms p95=0.171ms
+build=new round=1 scene=pasture-500 threads=7 digest=639de80c9ba21ac4 insn/tick=27191454 cyc/tick=7851535 entity p50=0.534ms p95=0.680ms compute p50=0.384ms p95=0.526ms commit p50=0.143ms p95=0.185ms
+build=base round=1 scene=tower-3x3 threads=7 digest=bf7b94f64229a7f8 insn/tick=55316313 cyc/tick=17735645 entity p50=1.531ms p95=5.382ms compute p50=0.739ms p95=2.747ms commit p50=0.791ms p95=2.313ms
+build=new round=1 scene=tower-3x3 threads=7 digest=bf7b94f64229a7f8 insn/tick=54885818 cyc/tick=15986225 entity p50=1.357ms p95=1.620ms compute p50=0.613ms p95=0.777ms commit p50=0.744ms p95=0.859ms
+build=base round=1 scene=chase-obstacles threads=7 digest=9f1d910600fb5cf8 insn/tick=23049877 cyc/tick=5461199 entity p50=0.440ms p95=0.682ms compute p50=0.379ms p95=0.610ms commit p50=0.064ms p95=0.090ms
+build=new round=1 scene=chase-obstacles threads=7 digest=9f1d910600fb5cf8 insn/tick=23049258 cyc/tick=5370353 entity p50=0.443ms p95=0.676ms compute p50=0.381ms p95=0.608ms commit p50=0.064ms p95=0.087ms
+build=new round=2 scene=pasture-500 threads=7 digest=639de80c9ba21ac4 insn/tick=27280888 cyc/tick=7646105 entity p50=0.486ms p95=0.545ms compute p50=0.352ms p95=0.385ms commit p50=0.133ms p95=0.169ms
+build=base round=2 scene=pasture-500 threads=7 digest=639de80c9ba21ac4 insn/tick=27429668 cyc/tick=7626643 entity p50=0.475ms p95=0.532ms compute p50=0.347ms p95=0.382ms commit p50=0.127ms p95=0.162ms
+build=new round=2 scene=tower-3x3 threads=7 digest=bf7b94f64229a7f8 insn/tick=54952416 cyc/tick=16232930 entity p50=1.337ms p95=1.443ms compute p50=0.631ms p95=0.680ms commit p50=0.703ms p95=0.782ms
+build=base round=2 scene=tower-3x3 threads=7 digest=bf7b94f64229a7f8 insn/tick=55195739 cyc/tick=17232692 entity p50=1.504ms p95=1.909ms compute p50=0.711ms p95=1.036ms commit p50=0.793ms p95=0.900ms
+build=new round=2 scene=chase-obstacles threads=7 digest=9f1d910600fb5cf8 insn/tick=23073793 cyc/tick=6012096 entity p50=0.536ms p95=1.004ms compute p50=0.464ms p95=0.921ms commit p50=0.074ms p95=0.108ms
+build=base round=2 scene=chase-obstacles threads=7 digest=9f1d910600fb5cf8 insn/tick=22950074 cyc/tick=5800569 entity p50=0.482ms p95=0.734ms compute p50=0.410ms p95=0.663ms commit p50=0.066ms p95=0.095ms
+build=base round=3 scene=pasture-500 threads=7 digest=639de80c9ba21ac4 insn/tick=27361418 cyc/tick=8020916 entity p50=0.539ms p95=0.671ms compute p50=0.394ms p95=0.505ms commit p50=0.142ms p95=0.184ms
+build=new round=3 scene=pasture-500 threads=7 digest=639de80c9ba21ac4 insn/tick=27338402 cyc/tick=7812258 entity p50=0.497ms p95=0.559ms compute p50=0.366ms p95=0.403ms commit p50=0.132ms p95=0.163ms
+build=base round=3 scene=tower-3x3 threads=7 digest=bf7b94f64229a7f8 insn/tick=55140174 cyc/tick=15739961 entity p50=1.321ms p95=1.503ms compute p50=0.610ms p95=0.692ms commit p50=0.713ms p95=0.818ms
+build=new round=3 scene=tower-3x3 threads=7 digest=bf7b94f64229a7f8 insn/tick=54831573 cyc/tick=17136581 entity p50=2.592ms p95=5.127ms compute p50=1.471ms p95=3.097ms commit p50=0.873ms p95=2.276ms
+build=base round=3 scene=chase-obstacles threads=7 digest=9f1d910600fb5cf8 insn/tick=22961979 cyc/tick=7418816 entity p50=1.334ms p95=2.899ms compute p50=1.178ms p95=2.550ms commit p50=0.162ms p95=0.304ms
+build=new round=3 scene=chase-obstacles threads=7 digest=9f1d910600fb5cf8 insn/tick=22958874 cyc/tick=7254239 entity p50=1.470ms p95=3.816ms compute p50=1.286ms p95=3.539ms commit p50=0.150ms p95=0.285ms
+```
+
+（实体驱动那几行去掉了每行都一样的 `defaults=false mobs alive spread warm ticks` 字段。）`cache_diff` 改前改后四次都是
+「合计：0 刻不一致（应为 0）」，十台机器的计数逐字相同，见 `performance-optimizations.md` 待编号.2。
+
+### 待编号.4 同一分支的 `oracle --only piston` 失败
+
+起点上 `oracle java --weather clear --only piston` 两种模式都是 7 题失败（10212 题，10075 过，130 排除），全量 0 失败。
+`--only` 只换掉了 `Subjects` 的方块名单：USE 题的手持物品照旧随机，目标却全落在活塞一族上，同一个种子抽出的随机流
+和题目也跟着变，于是刷子、刷怪蛋、画对着活塞 / 活塞头用的组合多出来。三类失败各有来由：
+
+- **刷子少发 `item_interact_start`（#388、#1495、#2428、#6607、#9070、#9214）**：对拍工具的缺口。`BrushItem.useOn`
+  视线打中方块时 `startUsingItem`、发 `ITEM_INTERACT_START`；Bamboo 在游戏层 `player_consume::start_brush` 里做，
+  对拍重放只跑方块层。全量里 16 道刷子题的视线都没打中方块，`--only piston` 换出的 6 道打中了。修法：
+  `oracle/replay.rs` 在刷子用掉动作时照 `start_brush` 走同一个 `brush::hit`，打中才发。
+- **兔子音效的 y 不对（#1033）**：Bamboo 的真缺口。刷怪蛋对着朝下的长活塞头用，兔子生成在上面那格，
+  `EntityType.getYOffset` 用 `Shapes.collide` 往下扫。官方长活塞头的形状网格在臂里有一条 1.0 线，`collide` 从实体底面
+  所在那一格的下一格找，碰到的就是臂本身，偏移 1.0；Bamboo 逐盒碰撞拿到的是 `toAabbs` 合并后的一整根 0.25..1.25 的臂，
+  兔子底面在盒子里面就被跳过，落到底板上（偏移 0.25）。修法：导出器在形状网格的 0 / 1 线上把盒子切开（只影响 6 个长
+  活塞头的碰撞形状和 4 个讲台的选中框，并集不变），逐盒碰撞和网格一致。官方活塞推实体
+  （`PistonMovingBlockEntity.moveCollidedEntities`）逐盒走的却是 `toAabbs` 原样的盒子，切开后多一个推面，`entity-oracle`
+  的 `block push base contact=true` 两帧就不对了；所以导出器另导一份原样盒子 `MERGED_SHAPES`，`shape::push_boxes` 给活塞
+  推实体用。
+- **`entity_place` 位置不对（#616，起点上那次没出现，偶发）**：对拍工具的问题。官方 `Painting.create` 用实体自己的
+  `RandomSource.create()`（nanoTime 播种）从最大面积的候选里挑变体，`BlockOracle` 在 `addFreshEntity` 里给画换种重挑，
+  已经把 place 音效挪到了新变体的位置，却没挪在它之前发的 `ENTITY_PLACE`。候选里同时有 1×2 和 2×1 时，这个坐标随
+  nanoTime 差半格。修法：`fixPaintingPlaceEvent` 把最后一个 `entity_place` 也挪过去。#616 单跑：修前 3 次 2 败，
+  修后 12 次 0 败，去掉这次的调用 6 次 2 败。
+
+### 待编号.5 改坏确认
+
+- `World::set_block_entity` 改回不管什么方块实体都登记：`only_sculk_block_entities_join_the_listener_table` 在
+  `dispatch.rs:732`（漏斗、熔炉不该在表里）失败。
+- 区块交付不登记、收回不注销（`column.rs` 两行一起注掉）：`a_sculk_sensor_read_from_disk_hears_vibrations` 在
+  「读盘交付的感测体登记」失败，`reclaiming_a_chunk_drops_its_listeners_and_delivery_brings_them_back` 在
+  「收回的区块不留监听者」失败，两题各断在自己那一条。
+- 形状不切：`a_mob_spawned_into_a_long_piston_head_rests_on_the_grid_line` 得 0.25（应为 1.0）。
+- 切了形状但活塞推实体也用切开的盒子（`push_boxes` 之前的样子）：`entity-oracle` 2 处差异，
+  `block push base contact=true` 第 1、2 帧。
+- `BlockOracle` 去掉 `fixPaintingPlaceEvent` 调用：#616 单跑 6 次 2 败。
+
+### 待编号.6 验收原文
+
+最终代码 `0dd0e0d3a`（只差文档）：
+
+```text
+[fmt] exit 0
+[clippy] exit 0 warnings=0
+[test] exit 0 6324 passed 0 failed 72 ignored
+[loaded] exit 0 2374 passed 0 failed 41 ignored          BAMBOO_TEST_LOADED=1 mc-bamboo-game
+[oracle clear] exit 0 total: 10449 cases, 10277 pass, 0 fail, 0 blocked (0 of unported classes, 0 by unported neighbours), 172 excluded
+[oracle clear --redstone-cache] exit 0 total: 10449 cases, 10277 pass, 0 fail, 0 blocked (0 of unported classes, 0 by unported neighbours), 172 excluded
+[oracle --only piston] exit 0 total: 10212 cases, 10082 pass, 0 fail, 0 blocked (0 of unported classes, 0 by unported neighbours), 130 excluded
+[oracle --only piston --redstone-cache] exit 0 total: 10212 cases, 10082 pass, 0 fail, 0 blocked (0 of unported classes, 0 by unported neighbours), 130 excluded
+[machine] exit 0 MACHINE RESULT: 0 mismatches
+[entity-oracle] exit 0 ENTITY ORACLE: 165 cases, 3593 steps, 0 mismatches
+[mob-oracle] exit 1 mob oracle: 238 mismatches                      --show 2000，基线 238
+[cache_diff 4000] exit 0 合计：0 刻不一致（应为 0）
+[cache_diff 4000 immediate] exit 0 合计：0 刻不一致（应为 0）
+[probe 37100] exit 0 PROBE RESULT 1028/1028 checks passed
+[probe 37110] exit 0 PROBE RESULT 1028/1028 checks passed           PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default
+```
+
+起点上 `--only piston` 两种模式都是 `10212 cases, 10075 pass, 7 fail, 130 excluded`。中途一次全工作区测试在负载 20 以上时
+`cartographer_waits_for_the_explorer_offer_and_registers_its_map`（50 秒内等结构搜索）超时失败，最终这次通过。

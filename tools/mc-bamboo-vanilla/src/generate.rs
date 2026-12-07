@@ -3692,6 +3692,27 @@ fn shapes_file(data: &VersionData) -> Result<String, String> {
     }
     let _ = writeln!(out, "];\n");
 
+    let _ = writeln!(
+        out,
+        "/// [`SHAPES`] 在形状网格的 0 / 1 线上把盒子切开了（实体逐盒碰撞才和官方网格一致）；\n\
+         /// 这里是切过的那些形状的官方 `toAabbs` 原样盒子，按下标排序。活塞推实体逐盒走的是这一份。\n\
+         ///\n\
+         /// [`SHAPES`] cuts boxes at the shape grid's 0 / 1 lines so per-box entity collision matches\n\
+         /// the vanilla grid; these are the plain vanilla `toAabbs` boxes of the cut shapes, sorted by\n\
+         /// index. Piston pushes walk these boxes one by one."
+    );
+    let _ = writeln!(out, "pub static MERGED_SHAPES: &[(u16, &[Aabb])] = &[");
+    for (index, shape) in &tables.merged_shapes {
+        let boxes: Vec<String> = shape
+            .iter()
+            .map(|[x1, y1, z1, x2, y2, z2]| {
+                format!("Aabb::new({x1:?}, {y1:?}, {z1:?}, {x2:?}, {y2:?}, {z2:?})")
+            })
+            .collect();
+        let _ = writeln!(out, "    ({index}, &[{}]),", boxes.join(", "));
+    }
+    let _ = writeln!(out, "];\n");
+
     write_state_table(
         &mut out,
         "每个形状 6 个方向的官方结果：低 6 位 `Block.isFaceFull`，高 6 位这个面的切片不为空。",
