@@ -5691,7 +5691,7 @@ DRIVER-READ scene=tower-3x3 threads=7 defaults=false mobs=350 alive=514 spread=1
 
 ### 待编号.6 验收原文
 
-debug 一串（提交 `2ce48d70d` 上跑，之后只改了爆炸伤经验球和对拍夹具）：
+debug 一串（提交 `2ce48d70d` 上跑；之后改了爆炸伤经验球、物品挨爆炸发事件和对拍夹具）：
 
 ```
 [fmt] exit 0
@@ -5702,17 +5702,23 @@ debug 一串（提交 `2ce48d70d` 上跑，之后只改了爆炸伤经验球和�
 [probe 36810] exit 0 PROBE RESULT 1028/1028 checks passed   (PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default)
 ```
 
-release 对拍（`277cc3dff`）：
+最终代码（`31d6cc853`）上重跑：
 
 ```
+[fmt] exit 0
+[clippy] exit 0 warnings=0
+[test blocks] exit 0 1679 passed 0 failed
 ENTITY ORACLE: 165 cases, 3593 steps, 0 mismatches
 total: 10449 cases, 10277 pass, 0 fail, 0 blocked (0 of unported classes, 0 by unported neighbours), 172 excluded
 MACHINE RESULT: 0 mismatches
 loot oracle: 5561 compared (4007 block, 777 chest, 777 entity, 0 function), 46 excluded, 0 skipped, 0 mismatched
-MENU RESULT: 0 mismatches                                         (2ce48d70d 之前一轮)
-entity-data: 161 official types, 159 compared, ..., 0 mismatches   (同上)
-cache_diff 4000            合计：0 刻不一致（应为 0）             (同上)
-cache_diff 4000 immediate  合计：0 刻不一致（应为 0）             (同上)
+MENU RESULT: 0 mismatches
+entity-data: 161 official types, 159 compared, 108 pairing items, 1931 reset values (0 on slots with a random official initial value), 623 slots without a reset, 0 mismatches
+[cache_diff 4000] 合计：0 刻不一致（应为 0）
+[cache_diff 4000 immediate] 合计：0 刻不一致（应为 0）
+[test game] exit 0 2385 passed 0 failed
+[probe 36800] exit 0 PROBE RESULT 1028/1028 checks passed
+[probe 36810] exit 0 PROBE RESULT 1028/1028 checks passed
 ```
 
 `mob-oracle java --show 2000`：
@@ -5723,8 +5729,9 @@ cache_diff 4000 immediate  合计：0 刻不一致（应为 0）             (�
 egg_hit_cow / 附着弹射物夹具当场入名单             mob oracle: 381 mismatches
 下界、村民夹具当场入名单，铜傀儡建造题只 tick 原傀儡  mob oracle: 321 mismatches
 爆炸伤经验球、下界题补报同刻生灭                    mob oracle: 240 mismatches
+物品挨爆炸发 ENTITY_DAMAGE                          mob oracle: 238 mismatches
 ```
 
-和起点逐组比，剩下多出来的三条都是物品挨爆炸不发 `ENTITY_DAMAGE`：
-`attached_projectile_large_fireball_painting`、`attached_projectile_wither_skull_frame_pop`、
-`attached_projectile_wither_skull_painting_heals` 各 1 条。
+和起点逐组比，只多 `attached_projectile_wither_skull_frame_pop` 1 条：官方事件顺序
+`projectile_land, entity_die, block_change, entity_damage`，Bamboo `projectile_land, entity_damage, entity_die,
+block_change`（爆炸按种类分遍，物品在悬挂物之前）。

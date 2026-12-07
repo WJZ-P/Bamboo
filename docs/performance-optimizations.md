@@ -9567,17 +9567,19 @@ Bamboo 原来两头都不一样：
 - 下界题补报同一刻生成又被丢弃的实体，`nether_ghast_deflect` 的覆盖检查改成「掉落生成过」（官方里打回的火球
   当场炸掉了恶魂的掉落）。
 
-夹具改对以后暴露出 Bamboo 两处原有缺口：爆炸不伤经验球（已补，`ExperienceOrb.hurtServer`）；物品挨打不发
-`ENTITY_DAMAGE` 游戏事件（没补，见下）。现在是 240：237 加三道附着弹射物题各一条事件差异。
+夹具改对以后暴露出 Bamboo 两处原有缺口，都补了：爆炸不伤经验球（`ExperienceOrb.hurtServer`）；物品挨爆炸
+不发 `ENTITY_DAMAGE` 游戏事件（`ItemEntity.hurtServer` 扣血前 `gameEvent(ENTITY_DAMAGE, source.getEntity())`，
+爆炸那一遍现在带上伤害的来源实体）。现在是 238：237 加 `attached_projectile_wither_skull_frame_pop` 一条
+事件顺序差异（见下）。
 
 ### 待编号.4 没做的、疑点
 
-- **物品挨打不发 `ENTITY_DAMAGE`**：`ItemEntity.hurtServer` 在扣血前 `gameEvent(ENTITY_DAMAGE, source.getEntity())`，
-  Bamboo 的 `hurt_item` 不发，`hurt_items_by_explosion` 也不知道伤害来源实体。以前同一刻掉出来的物品挨不到
-  爆炸，看不出来；现在 `attached_projectile_large_fireball_painting`、`attached_projectile_wither_skull_frame_pop`、
-  `attached_projectile_wither_skull_painting_heals` 各差这一条事件（mob-oracle 240 = 237 + 3）。补法：给
-  `hurt_items_by_explosion` 加来源实体参数（6 个调用点），`hurt_item` 返回真时在物品位置发事件；`hurt_item`
-  里还缺 `mobGriefing` 关着时生物来源不伤的判断。
+- **爆炸按种类分遍伤实体**：官方 `hurtEntities` 先收一张表、按区段里的先后逐个处理；Bamboo 先过物品和经验球，
+  再过悬挂物、生物等。`attached_projectile_wither_skull_frame_pop` 里官方先打死展示框（`entity_die`）再伤到
+  它刚弹出的物品（`entity_damage`），Bamboo 反过来。只差游戏事件的先后（同一刻几个振动距离相同时才影响
+  选哪个），没改。
+- **物品其余受伤路径也不发 `ENTITY_DAMAGE`**：火、岩浆、仙人掌等走实体 tick 的 `hurt_item`，这次只补了爆炸。
+  `hurt_item` 里还缺 `mobGriefing` 关着时生物来源不伤的判断。
 
 - **爆炸不推点燃 TNT、下落方块、矿车、船、箭**：官方 `ServerExplosion.hurtEntities` 对所有不 `ignoreExplosion`
   的实体都 `push`（点燃 TNT 用脚底坐标，别的用眼睛），Bamboo 只推生物、物品、展示类、潜影弹和悬挂物
