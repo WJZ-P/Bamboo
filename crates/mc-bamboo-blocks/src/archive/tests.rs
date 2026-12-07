@@ -1242,3 +1242,42 @@ fn boat_passenger_save_round_trip() {
     assert_eq!(tree[0].public.passengers.as_slice(), [tree[1].public.uid]);
     assert_eq!(tree[1].public.vehicle, Some(tree[0].public.uid));
 }
+
+/// 矿车的 `Silent`：`Entity.load` 读进来，`Entity.saveWithoutId` 只在静音时写回；不带这个键
+/// 的矿车读进来不静音，写出去也没有这个键。改坏确认：矿车存档不读 `Silent` 时这条失败。
+///
+/// A minecart's `Silent`: `Entity.load` reads it and `Entity.saveWithoutId` writes it back only
+/// when set; a cart without the key loads loud and saves without it.
+#[test]
+fn a_minecart_keeps_its_silent_flag_across_a_reload() {
+    use crate::entity::{KindPublic, KindState};
+
+    for (kind, silent) in [
+        ("tnt_minecart", true),
+        ("minecart", true),
+        ("chest_minecart", false),
+    ] {
+        let mut fields = vec![("id".into(), Tag::String(format!("minecraft:{kind}")))];
+        if silent {
+            fields.push(("Silent".into(), Tag::Byte(1)));
+        }
+        let row = read_entity(&Tag::Compound(fields), 1).unwrap().unwrap();
+        let (KindPublic::Minecart(public), KindState::Minecart(state)) =
+            (&row.public.kind, &row.state.kind)
+        else {
+            panic!("{kind} is a minecart");
+        };
+        assert_eq!((public.silent, state.silent), (silent, silent), "{kind}");
+        let stored = write_entity(&row).unwrap();
+        assert_eq!(
+            field(&stored, "Silent"),
+            silent.then_some(&Tag::Byte(1)),
+            "{kind}"
+        );
+        let reloaded = read_entity(&stored, 2).unwrap().unwrap();
+        let KindPublic::Minecart(public) = &reloaded.public.kind else {
+            panic!("{kind} is a minecart");
+        };
+        assert_eq!(public.silent, silent, "{kind}");
+    }
+}

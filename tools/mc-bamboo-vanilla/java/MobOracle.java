@@ -31454,16 +31454,17 @@ public final class MobOracle {
     /**
      * 矿车压过通电的激活铁轨：`OldMinecartBehavior.tick` 在 `moveAlongTrack` 之后调
      * `activateMinecart`。TNT 矿车 `fuse < 0` 时 `primeFuse(null)`：`TNT_EXPLODES` 关时直接返回，
-     * 否则引信 80、广播实体事件 70、不静音时在矿车位置放 `TNT_PRIMED`（方块音源，1 / 1）；已点燃的
-     * 不再点。普通矿车 `ejectPassengers`，乘客从自己发 `ENTITY_DISMOUNT`，位置是矿车的。比每刻的实体
+     * 否则引信 80、广播实体事件 70、不静音时在矿车位置放 `TNT_PRIMED`（方块音源，1 / 1，`_silent`
+     * 一道看静音）；已点燃的不再点。普通矿车 `ejectPassengers`，乘客从自己发 `ENTITY_DISMOUNT`，位置是矿车的。比每刻的实体
      * 事件、声音、游戏事件和引信，两侧不滤事件（矿车移动的 STEP 也比）。
      *
      * A cart crossing a powered activator rail: `OldMinecartBehavior.tick` calls
      * `activateMinecart` after `moveAlongTrack`. A TNT cart with `fuse < 0` runs `primeFuse(null)`:
      * nothing when `TNT_EXPLODES` is off, else fuse 80, entity event 70 and, unless silent,
-     * `TNT_PRIMED` at the cart (blocks, 1 / 1); a lit cart is left alone. A rideable cart ejects its
-     * passenger, who posts `ENTITY_DISMOUNT` at the cart's position. Compares per-tick entity
-     * events, sounds, game events and the fuse; neither side filters events, cart STEP included.
+     * `TNT_PRIMED` at the cart (blocks, 1 / 1), which `_silent` checks; a lit cart is left alone.
+     * A rideable cart ejects its passenger, who posts `ENTITY_DISMOUNT` at the cart's position.
+     * Compares per-tick entity events, sounds, game events and the fuse; neither side filters
+     * events, cart STEP included.
      */
     private static int playMinecartActivate(Official official, Writer out, String only) throws Exception {
         String[] names = {
@@ -31471,6 +31472,7 @@ public final class MobOracle {
                 "minecart_activate_tnt_rule_off",
                 "minecart_activate_tnt_lit",
                 "minecart_activate_rideable_pig",
+                "minecart_activate_tnt_silent",
         };
         int written = 0;
         for (String name : names) {
@@ -31518,6 +31520,12 @@ public final class MobOracle {
                 }
                 if (name.endsWith("_lit")) {
                     ((net.minecraft.world.entity.vehicle.minecart.MinecartTNT) cart).primeFuse(null);
+                }
+                // `_silent`：`primeFuse` 照样点燃、广播事件 70，只是不放 `TNT_PRIMED`。
+                // `_silent`: `primeFuse` still lights the cart and broadcasts event 70, without
+                // `TNT_PRIMED`.
+                if (name.endsWith("_silent")) {
+                    cart.setSilent(true);
                 }
                 world.gameEventSourceLog = new ArrayList<>();
                 world.soundLog = new ArrayList<>();

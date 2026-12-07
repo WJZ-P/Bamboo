@@ -51,11 +51,12 @@ fn dangerous_wither_skull_syncs_metadata() {
     );
 }
 
-/// 矿车同步 `VehicleEntity` 的 8/9/10（与船共用）和自己的 11/12/13；
-/// 全是默认值时一条都不发。
+/// 矿车同步 `VehicleEntity` 的 8/9/10（与船共用）和自己的 11/12/13，静音时还有 4 号
+/// `DATA_SILENT`；全是默认值时一条都不发。
 ///
-/// A minecart syncs the shared `VehicleEntity` fields 8/9/10 (same as boats) and
-/// its own 11/12/13; nothing is sent while every value is the default.
+/// A minecart syncs the shared `VehicleEntity` fields 8/9/10 (same as boats), its own
+/// 11/12/13 and, when silent, `DATA_SILENT` (4); nothing is sent while every value is the
+/// default.
 #[test]
 fn minecart_syncs_vehicle_and_own_metadata() {
     use mc_bamboo_blocks::entity::{Entity, EntityKind, minecart::MinecartKind};
@@ -68,8 +69,10 @@ fn minecart_syncs_vehicle_and_own_metadata() {
         cart.custom_display_block = Some(BlockState(blocks::STONE));
         cart.display_offset = 9;
         cart.fuel = 100;
+        cart.silent = true;
     }
     let data = Snapshot::of(&entity.split().public).data.pairing_values();
+    assert!(data.contains(&EntityData::Silent(true)));
     assert!(data.contains(&EntityData::BoatHurtTime(7)));
     assert!(data.contains(&EntityData::BoatHurtDir(-1)));
     assert!(data.contains(&EntityData::BoatDamage(12.0)));
@@ -85,7 +88,8 @@ fn minecart_syncs_vehicle_and_own_metadata() {
     assert!(
         data.iter().all(|item| !matches!(
             item,
-            EntityData::BoatHurtTime(_)
+            EntityData::Silent(_)
+                | EntityData::BoatHurtTime(_)
                 | EntityData::BoatHurtDir(_)
                 | EntityData::BoatDamage(_)
                 | EntityData::MinecartDisplayBlock(_)
@@ -106,6 +110,10 @@ fn minecart_syncs_vehicle_and_own_metadata() {
     assert_eq!(
         minecart_default_data(11, &chest_public),
         Some(EntityData::MinecartDisplayBlock(None))
+    );
+    assert_eq!(
+        minecart_default_data(4, &chest_public),
+        Some(EntityData::Silent(false))
     );
 }
 

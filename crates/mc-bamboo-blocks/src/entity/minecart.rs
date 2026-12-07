@@ -150,6 +150,12 @@ pub struct Minecart {
     pub custom_name: Option<Tag>,
     /// 是否显示自定义名。 / Whether the name is visible.
     pub custom_name_visible: bool,
+    /// `Entity.isSilent`（`DATA_SILENT`，存档键 `Silent`）：TNT 矿车点燃时不放 `TNT_PRIMED`；
+    /// 客户端的滚动声也看它。
+    ///
+    /// `Entity.isSilent` (`DATA_SILENT`, save key `Silent`): a TNT cart lights without
+    /// `TNT_PRIMED`; the client's rolling sound reads it too.
+    pub silent: bool,
     /// 最近一次设定的俯仰，旧矿车行为会在一刻结束前归零。
     /// The current pitch, which the old behavior resets before the tick ends.
     pub pitch: f32,
@@ -217,6 +223,7 @@ impl Minecart {
             entity_type: kind.entity_type(),
             custom_name: None,
             custom_name_visible: false,
+            silent: false,
             pitch: 0.0,
             hurt_time: 0,
             invulnerable: false,
@@ -425,6 +432,8 @@ pub struct MinecartPublic {
     pub custom_name: Option<Tag>,
     /// 是否显示自定义名。 / Whether the name is visible.
     pub custom_name_visible: bool,
+    /// `DATA_SILENT`。 / `DATA_SILENT`.
+    pub silent: bool,
     /// 矿车的俯仰。 / The cart's pitch.
     pub pitch: f32,
     pub hurt_time: i32,
@@ -454,6 +463,7 @@ impl MinecartPublic {
             entity_type: cart.entity_type,
             custom_name: cart.custom_name.clone(),
             custom_name_visible: cart.custom_name_visible,
+            silent: cart.silent,
             pitch: cart.pitch,
             hurt_time: cart.hurt_time,
             hurt_dir: cart.hurt_dir,

@@ -2914,11 +2914,11 @@ pub enum Command {
     },
     /// 激活铁轨触发命令。 / An activator rail triggers a command.
     ActivateMinecartCommand(super::minecart::CommandActivation),
-    /// `MinecartTNT.primeFuse`：激活铁轨点燃了 TNT 矿车，广播实体事件 70，在矿车位置放
-    /// `TNT_PRIMED`（方块音源，1 / 1）。
+    /// `MinecartTNT.primeFuse`：激活铁轨点燃了 TNT 矿车，广播实体事件 70，不静音时在矿车
+    /// 位置放 `TNT_PRIMED`（方块音源，1 / 1）。
     ///
     /// `MinecartTNT.primeFuse`: an activator rail lit a TNT cart; broadcast entity event 70
-    /// and play `TNT_PRIMED` at the cart (blocks, 1 / 1).
+    /// and, unless the cart is silent, play `TNT_PRIMED` at it (blocks, 1 / 1).
     MinecartPrimed,
     /// 移动后推进刷怪笼矿车。 / Tick the cart's spawner after movement.
     TickMinecartSpawner,
@@ -4247,14 +4247,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 entity: me.id,
                 event: 70,
             });
-            world.play_sound(
-                me.position,
-                mc_bamboo_data::sounds::sound_event("minecraft:entity.tnt.primed"),
-                mc_bamboo_data::sounds::BLOCKS,
-                1.0,
-                1.0,
-                false,
-            );
+            // `primeFuse`：`isSilent()` 时不放声音。 / `primeFuse` stays quiet when silent.
+            if !matches!(&me.kind, super::EntityKind::Minecart(cart) if cart.silent) {
+                world.play_sound(
+                    me.position,
+                    mc_bamboo_data::sounds::sound_event("minecraft:entity.tnt.primed"),
+                    mc_bamboo_data::sounds::BLOCKS,
+                    1.0,
+                    1.0,
+                    false,
+                );
+            }
         }
     }
 }

@@ -70,10 +70,11 @@ impl Report {
             };
             let mut entity = Entity::minecart(kind, start);
             entity.delta = Vec3::new(0.0, 0.0, 0.3);
-            if name.ends_with("_lit")
-                && let EntityKind::Minecart(data) = &mut entity.kind
-            {
-                data.fuse = 80;
+            if let EntityKind::Minecart(data) = &mut entity.kind {
+                if name.ends_with("_lit") {
+                    data.fuse = 80;
+                }
+                data.silent = name.ends_with("_silent");
             }
             let cart = world.spawn_entity(entity);
             let pig = name.ends_with("_pig").then(|| {

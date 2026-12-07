@@ -1665,6 +1665,9 @@ impl<'a> KindData<'a> {
                 // and `MinecartFurnace`.
                 let mut data =
                     vehicle_name_data(cart.custom_name.as_ref(), cart.custom_name_visible);
+                if cart.silent {
+                    data.push(EntityData::Silent(true));
+                }
                 if cart.hurt_time != 0 {
                     data.push(EntityData::BoatHurtTime(cart.hurt_time));
                 }
@@ -1909,6 +1912,7 @@ fn minecart_default_data(
     Some(match index {
         2 => EntityData::NoCustomName,
         3 => EntityData::CustomNameVisible(false),
+        4 => EntityData::Silent(false),
         8 => EntityData::BoatHurtTime(0),
         9 => EntityData::BoatHurtDir(1),
         10 => EntityData::BoatDamage(0.0),

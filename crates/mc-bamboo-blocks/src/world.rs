@@ -5217,6 +5217,8 @@ impl<'a> World<'a> {
             );
         let destroy = (!creative && damage > 40.0) || ignites;
         let mut primed = false;
+        // `primeFuse`：`isSilent()` 时不放 `TNT_PRIMED`。 / Quiet when the cart is silent.
+        let mut primed_quietly = false;
         let removed = if destroy && is_tnt {
             // `MinecartTNT.destroy`：被点燃或水平速度够快时只点引信、不掉物品。
             // `MinecartTNT.destroy`: ignited or fast enough, it only primes the fuse.
@@ -5230,6 +5232,7 @@ impl<'a> World<'a> {
                     if tnt_explodes {
                         cart.fuse = 80;
                         primed = true;
+                        primed_quietly = cart.silent;
                     }
                     let first = entity.random.next_int_bounded(20);
                     let second = entity.random.next_int_bounded(20);
@@ -5279,14 +5282,16 @@ impl<'a> World<'a> {
                 entity: id,
                 event: 70,
             });
-            self.play_sound(
-                pos,
-                mc_bamboo_data::sounds::sound_event("minecraft:entity.tnt.primed"),
-                mc_bamboo_data::sounds::BLOCKS,
-                1.0,
-                1.0,
-                false,
-            );
+            if !primed_quietly {
+                self.play_sound(
+                    pos,
+                    mc_bamboo_data::sounds::sound_event("minecraft:entity.tnt.primed"),
+                    mc_bamboo_data::sounds::BLOCKS,
+                    1.0,
+                    1.0,
+                    false,
+                );
+            }
         }
         let Some(killed) = removed else {
             return true;

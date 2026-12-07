@@ -1406,6 +1406,11 @@ fn write_minecart_additional(
     use crate::entity::minecart::MinecartKind;
     let kind = cart.kind();
     write_vehicle_name(out, cart.custom_name.as_ref(), cart.custom_name_visible);
+    // `Entity.saveWithoutId`：静音才写 `Silent`，紧跟在 `CustomNameVisible` 后面。
+    // `Entity.saveWithoutId` writes `Silent` only when set, right after `CustomNameVisible`.
+    if cart.silent {
+        put(out, "Silent", Tag::Byte(1));
+    }
     if let Some(state) = cart.custom_display_block {
         put(out, "DisplayState", tag::encode_block_state(state));
     }
@@ -1461,6 +1466,7 @@ fn read_minecart_additional(tag: &Tag, cart: &mut crate::entity::minecart::Minec
     let kind = cart.kind();
     cart.invulnerable = tag::bool_or(tag, "Invulnerable", false);
     (cart.custom_name, cart.custom_name_visible) = read_vehicle_name(tag);
+    cart.silent = tag::bool_or(tag, "Silent", false);
     cart.custom_display_block =
         tag::field(tag, "DisplayState").and_then(|value| tag::decode_block_state(value).ok());
     cart.display_offset = tag::int_or(tag, "DisplayOffset", kind.default_display_offset());
