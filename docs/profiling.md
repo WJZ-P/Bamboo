@@ -5736,12 +5736,12 @@ egg_hit_cow / 附着弹射物夹具当场入名单             mob oracle: 381 m
 `projectile_land, entity_die, block_change, entity_damage`，Bamboo `projectile_land, entity_damage, entity_die,
 block_change`（爆炸按种类分遍，物品在悬挂物之前）。
 
-## 待编号. 游戏事件监听表只登记真正的监听者的测量（2026-12-07，分支 `game-event-listener-registry`）
+## 39. 游戏事件监听表只登记真正的监听者的测量（2026-12-07，分支 `game-event-listener-registry`）
 
-结论和表格见 `performance-optimizations.md` 待编号节。机器 Apple M4 Pro（14 核），这段时间机器上同时有别的任务在编译和
+结论和表格见 `performance-optimizations.md` 第 62 节。机器 Apple M4 Pro（14 核），这段时间机器上同时有别的任务在编译和
 跑测试，1 分钟负载 17–27；指令数受负载影响小，耗时只看同一轮里改前改后的相对关系。
 
-### 待编号.1 二进制和命令
+### 39.1 二进制和命令
 
 - 改前：起点 `c4ff5ebec` 加上基准两个提交（`db8de331a`、`d79686dae`），release 编出的 `mc-bamboo-game` 测试二进制
   拷成 `bench-base`；改后：`e735b38ec` 编出的拷成 `bench-new`。`oracle-samples` 特性下另编一份 `-count`，只用来
@@ -5772,7 +5772,7 @@ BENCH_SCENE=chase   BENCH_WARMUP=50  BENCH_TICKS=400  ...
 `GE-BENCH` 的 `registered` 是计量结束时表里登记的方块实体个数，`table_in_use` 是 600 个计量刻里表不为空的刻数。
 `GE-EMIT` 是在第一个活塞处用 `World::game_event` 连发 20000 次 `BLOCK_ACTIVATE` 的单价。
 
-### 待编号.2 游戏事件基准原始输出
+### 39.2 游戏事件基准原始输出
 
 ```text
 ge-base round=1 GE-BENCH storage=512 pistons=32 cows=100 sensors=0 block_entities=512 registered=512 table_in_use=600/600 digest=4b23b4d618c6622a warm=120 ticks=600 insn/tick=26733691 cyc/tick=5239996 tick p50=0.696ms p95=2.972ms mean=1.349ms
@@ -5898,7 +5898,7 @@ ge-new round=5 GE-EMIT storage=0 sensors=4 emits=20000 insn/event=11427 cyc/even
 `registered` / `table_in_use` 的变化就是这次的改动：改前漏斗熔炉全在表里、表一直不空（只有活塞时改前移动中的活塞让
 600 刻里 400 刻表不空），改后只剩感测体。digest（牛和活塞的世界状态）改前改后逐个相同，`GE-COUNT` 的事件数也相同。
 
-### 待编号.3 红石缓存基准和实体驱动原始输出
+### 39.3 红石缓存基准和实体驱动原始输出
 
 ```text
 cache_bench round=1 build=base load=27.27
@@ -6041,9 +6041,9 @@ build=new round=3 scene=chase-obstacles threads=7 digest=9f1d910600fb5cf8 insn/t
 ```
 
 （实体驱动那几行去掉了每行都一样的 `defaults=false mobs alive spread warm ticks` 字段。）`cache_diff` 改前改后四次都是
-「合计：0 刻不一致（应为 0）」，十台机器的计数逐字相同，见 `performance-optimizations.md` 待编号.2。
+「合计：0 刻不一致（应为 0）」，十台机器的计数逐字相同，见 `performance-optimizations.md` 62.2。
 
-### 待编号.4 同一分支的 `oracle --only piston` 失败
+### 39.4 同一分支的 `oracle --only piston` 失败
 
 起点上 `oracle java --weather clear --only piston` 两种模式都是 7 题失败（10212 题，10075 过，130 排除），全量 0 失败。
 `--only` 只换掉了 `Subjects` 的方块名单：USE 题的手持物品照旧随机，目标却全落在活塞一族上，同一个种子抽出的随机流
@@ -6067,7 +6067,7 @@ build=new round=3 scene=chase-obstacles threads=7 digest=9f1d910600fb5cf8 insn/t
   nanoTime 差半格。修法：`fixPaintingPlaceEvent` 把最后一个 `entity_place` 也挪过去。#616 单跑：修前 3 次 2 败，
   修后 12 次 0 败，去掉这次的调用 6 次 2 败。
 
-### 待编号.5 改坏确认
+### 39.5 改坏确认
 
 - `World::set_block_entity` 改回不管什么方块实体都登记：`only_sculk_block_entities_join_the_listener_table` 在
   `dispatch.rs:732`（漏斗、熔炉不该在表里）失败。
@@ -6079,7 +6079,7 @@ build=new round=3 scene=chase-obstacles threads=7 digest=9f1d910600fb5cf8 insn/t
   `block push base contact=true` 第 1、2 帧。
 - `BlockOracle` 去掉 `fixPaintingPlaceEvent` 调用：#616 单跑 6 次 2 败。
 
-### 待编号.6 验收原文
+### 39.6 验收原文
 
 最终代码 `0dd0e0d3a`（只差文档）：
 
