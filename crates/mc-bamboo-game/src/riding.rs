@@ -1299,14 +1299,46 @@ pub(crate) fn after_start_riding(region: &mut Region, id: PlayerId, vehicle: Ent
 }
 
 /// `ServerPlayer.removeVehicle` 在 `Entity.removeVehicle` 之后补的包：载具是生物时把它的效果
-/// 逐个 `remove_mob_effect`，再单独给这名玩家发一次载具的 `set_passengers`。载具已经不在实体表里时
-/// 没有名单可发，什么都不做。
+/// 逐个 `remove_mob_effect`，再单独给这名玩家发一次载具的 `set_passengers`。官方不看载具还在
+/// 不在世界里；载具已经离表时按它离表时记下的样子发（[`DepartedVehicle`]）：名单是排在这名
+/// 玩家后面的乘客，官方 `setRemoved` 就是按名单顺序一个个让乘客下车的。
 ///
 /// The packets `ServerPlayer.removeVehicle` adds after `Entity.removeVehicle`: a
 /// `remove_mob_effect` per effect of a living vehicle, then the vehicle's `set_passengers` to
-/// this player alone. Nothing is sent once the vehicle has left the entity table.
+/// this player alone. Vanilla does not care whether the vehicle is still in the world; once it
+/// has left the entity table, they are sent from the record kept when it left
+/// ([`DepartedVehicle`]): the list holds the passengers after this player, since vanilla
+/// `setRemoved` stops them one by one in list order.
+///
+/// [`DepartedVehicle`]: mc_bamboo_blocks::entity::DepartedVehicle
 fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     let Some(public) = region.entities.public_at(vehicle) else {
+        let Some(departed) = region.entities.departed_vehicle(vehicle) else {
+            return;
+        };
+        for &effect in &departed.effects {
+            region.links.send(
+                id,
+                &mc_bamboo_protocol::packet::play::RemoveMobEffect {
+                    entity_id: vehicle,
+                    effect,
+                },
+            );
+        }
+        let after = departed
+            .passengers
+            .iter()
+            .position(|&uid| uid == id.0)
+            .map_or(&departed.passengers[..], |at| {
+                &departed.passengers[at + 1..]
+            });
+        region.links.send(
+            id,
+            &mc_bamboo_protocol::packet::play::SetPassengers {
+                vehicle,
+                passengers: after,
+            },
+        );
         return;
     };
     if let KindPublic::Mob(mob) = &public.kind {
@@ -1449,6 +1481,9 @@ pub(crate) fn tick(region: &mut Region) {
             }
         }
     }
+    // 离表载具的记录只给上面这两趟下车用。 / The departed vehicle records only serve the
+    // dismounts above.
+    region.entities.clear_departed_vehicles();
     debug_assert!(
         check_consistency(region).is_empty(),
         "riding links disagree: {:?}",

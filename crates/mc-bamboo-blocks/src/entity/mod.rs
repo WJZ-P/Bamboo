@@ -77,8 +77,8 @@ pub use physics::{
 };
 pub use random::{EntityRandom, JavaRandom};
 pub use store::{
-    ChunkEntities, EntityIds, EntityPublic, EntityRow, EntityState, EntityStore, EntityUid,
-    FallingBlockState, ItemState, KindPublic, KindState, LoadedRaider,
+    ChunkEntities, DepartedVehicle, EntityIds, EntityPublic, EntityRow, EntityState, EntityStore,
+    EntityUid, FallingBlockState, ItemState, KindPublic, KindState, LoadedRaider,
 };
 
 /// 世界实体 ID 从这个数开始，玩家 ID 从 1 开始，两边不会撞上。

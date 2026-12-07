@@ -694,6 +694,13 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         .ok_or("no such target")?;
                     send(player, PlayRequest::Attack { entity_id: target })?;
                 }
+                "attack" => {
+                    let target = usize::try_from(int(action, "entity")?)
+                        .ok()
+                        .and_then(|index| uids.get(index).copied())
+                        .ok_or("no such entity")?;
+                    send(player, PlayRequest::Attack { entity_id: target })?;
+                }
                 // 这两种不是客户端包：伤害来自世界，挪动是场景自己的。脚本里它们排在这一刻的
                 // 包之前（上面检查过）。
                 // These two are no client packets: the damage comes from the world and the

@@ -33323,6 +33323,12 @@ public final class MobOracle {
                 return this;
             }
 
+            /** 玩家攻击场景里的实体。 / A player attacks a scene entity. */
+            Sc attack(int tick, int player, int entity) {
+                act(tick, "attack", player).addProperty("entity", entity);
+                return this;
+            }
+
             /** 世界给玩家的直接伤害：0 generic，1 魔法，2 饿死。 / Direct damage: 0 generic, 1 magic, 2 starve. */
             Sc hurt(int tick, int player, float amount, int source) {
                 JsonObject a = act(tick, "hurt", player);
@@ -33636,6 +33642,22 @@ public final class MobOracle {
                 give(second, "main", Items.BREAD, 2);
                 back.interact(2, 0, 0, MAIN, false).interact(4, 1, 0, MAIN, false).useItem(7, 1, MAIN);
                 all.add(back);
+            }
+
+            // 创造模式的玩家一下打掉别人骑着的船 / 矿车（`VehicleEntity.hurtServer` 里 `discard`）：
+            // 骑手在 `setRemoved` 里 `stopRiding`，`Entity.removeVehicle` 从骑手发
+            // `ENTITY_DISMOUNT`，坐标是载具的。
+            // A creative player knocks out a boat / minecart someone rides in one hit
+            // (`discard` inside `VehicleEntity.hurtServer`): the rider stops riding inside
+            // `setRemoved`, and `Entity.removeVehicle` posts `ENTITY_DISMOUNT` from the rider at the
+            // vehicle's position.
+            for (String kind : new String[] {"oak_boat", "minecart"}) {
+                Sc gone = new Sc("ride_" + kind + "_destroyed", 10);
+                gone.entity(kind, 5.5, 64.0, 0.5);
+                gone.player();
+                gone.player(5.5, 64.0, -2.5, 0.0F, 0.0F).addProperty("mode", 1);
+                gone.interact(2, 0, 0, MAIN, false).attack(5, 1, 0);
+                all.add(gone);
             }
 
             // `/ride @s mount`：`startRiding(vehicle, true, true)` 发 `ENTITY_MOUNT`。
@@ -34930,6 +34952,9 @@ public final class MobOracle {
                         case "attackPlayer" -> connection.handleAttack(
                                 new net.minecraft.network.protocol.game.ServerboundAttackPacket(
                                         players.get(action.get("target").getAsInt()).getId()));
+                        case "attack" -> connection.handleAttack(
+                                new net.minecraft.network.protocol.game.ServerboundAttackPacket(
+                                        entities.get(action.get("entity").getAsInt()).getId()));
                         case "hurt" -> {
                             var sources = world.damageSources();
                             var source = switch (action.get("source").getAsInt()) {
