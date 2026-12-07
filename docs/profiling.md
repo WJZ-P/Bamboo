@@ -5735,3 +5735,174 @@ egg_hit_cow / 附着弹射物夹具当场入名单             mob oracle: 381 m
 和起点逐组比，只多 `attached_projectile_wither_skull_frame_pop` 1 条：官方事件顺序
 `projectile_land, entity_die, block_change, entity_damage`，Bamboo `projectile_land, entity_damage, entity_die,
 block_change`（爆炸按种类分遍，物品在悬挂物之前）。
+
+## 待编号. 爆炸按一张表一遍处理实体的测量（2026-12-07，分支 `explosion-entity-pass`）
+
+`performance-optimizations.md` 第「待编号」节的原始数字。机器 14 核（10P + 4E），同机另有别的代理在编译、跑测试，
+每行带当时的 1 分钟负载。`base` = 起点 `5b35a9b9e` 的 `crates/` 加上本分支的基准和 `tick_entities_kept` 夹具改动
+（同一份补丁），`new` = 本分支。第一组是 `76d6b1c7b`，后两组是 `28cf4c1c7`（物品 / 经验球一次借出）。
+
+### 待编号.1 命令
+
+```bash
+cargo test --release -p mc-bamboo-blocks --lib --no-run   # 两个版本各拷一份测试二进制
+# 每一行：先 BENCH_SCAN_ROUNDS=0 只搭场景，再跑 N 次，insn/op = (全程 - 搭场景) / N，周期数同理
+BENCH_SCAN_ENTITIES=2000 BENCH_SCAN_ROUNDS=<0|N> BENCH_SCAN_ONLY=<explosion_dense|explosion_blast> \
+  /usr/bin/time -l <mc_bamboo_blocks 测试二进制> entity::scan_bench::entity_id_scans --ignored --nocapture --exact
+# 奇数轮 base 先、偶数轮 new 先
+```
+
+### 待编号.2 第一版（`76d6b1c7b`），4 轮、每轮 300 次
+
+```text
+explosion_dense base round=1 load=23.11 insn/op=26376248 p50=1013792 mean=1026065 allocs/op=790.5
+explosion_dense new round=1 load=23.11 insn/op=26474220 p50=1051500 mean=1098639 allocs/op=785.5
+explosion_blast base round=1 load=23.11 insn/op=14762550 p50=651500 mean=652785 allocs/op=1890.0
+explosion_blast new round=1 load=23.11 insn/op=14786773 p50=643875 mean=644169 allocs/op=1890.0
+explosion_dense new round=2 load=23.11 insn/op=26472393 p50=1041875 mean=1054600 allocs/op=785.5
+explosion_dense base round=2 load=23.11 insn/op=26358481 p50=1008167 mean=1020984 allocs/op=790.5
+explosion_blast new round=2 load=21.58 insn/op=14771402 p50=634375 mean=642246 allocs/op=1890.0
+explosion_blast base round=2 load=21.58 insn/op=14765323 p50=638584 mean=642364 allocs/op=1890.0
+explosion_dense base round=3 load=21.58 insn/op=26374400 p50=1010042 mean=1022445 allocs/op=790.5
+explosion_dense new round=3 load=21.58 insn/op=26461654 p50=1040291 mean=1049061 allocs/op=785.5
+explosion_blast base round=3 load=21.58 insn/op=14763282 p50=644708 mean=647331 allocs/op=1890.0
+explosion_blast new round=3 load=21.58 insn/op=14770601 p50=631000 mean=641872 allocs/op=1890.0
+explosion_dense new round=4 load=21.58 insn/op=26466403 p50=1037959 mean=1053656 allocs/op=785.5
+explosion_dense base round=4 load=21.58 insn/op=26378062 p50=1014750 mean=1033951 allocs/op=790.5
+explosion_blast new round=4 load=21.58 insn/op=14766086 p50=636500 mean=647281 allocs/op=1890.0
+explosion_blast base round=4 load=21.58 insn/op=14768216 p50=644291 mean=649271 allocs/op=1890.0
+```
+
+### 待编号.3 物品 / 经验球一次借出（`28cf4c1c7`），6 轮、每轮 500 次
+
+```text
+explosion_dense base round=1 load=29.41 insn/op=26319549 p50=1020416 mean=1034320 allocs/op=729.3
+explosion_dense new round=1 load=29.41 insn/op=26276507 p50=1026125 mean=1037858 allocs/op=724.3
+explosion_blast base round=1 load=29.41 insn/op=14766850 p50=646000 mean=653193 allocs/op=1891.5
+explosion_blast new round=1 load=29.41 insn/op=14767520 p50=640375 mean=647099 allocs/op=1891.5
+explosion_dense new round=2 load=29.41 insn/op=26279312 p50=1018750 mean=1033166 allocs/op=724.3
+explosion_dense base round=2 load=27.62 insn/op=26319972 p50=1005584 mean=1019467 allocs/op=729.3
+explosion_blast new round=2 load=27.62 insn/op=14766362 p50=628625 mean=642821 allocs/op=1891.5
+explosion_blast base round=2 load=27.62 insn/op=14770363 p50=642500 mean=648441 allocs/op=1891.5
+explosion_dense base round=3 load=27.62 insn/op=26322486 p50=1009875 mean=1035380 allocs/op=729.3
+explosion_dense new round=3 load=27.62 insn/op=26279624 p50=1024084 mean=1039896 allocs/op=724.3
+explosion_blast base round=3 load=27.62 insn/op=14766726 p50=631500 mean=635810 allocs/op=1891.5
+explosion_blast new round=3 load=27.62 insn/op=14765396 p50=638583 mean=643284 allocs/op=1891.5
+explosion_dense new round=4 load=27.62 insn/op=26277778 p50=1033042 mean=1045418 allocs/op=724.3
+explosion_dense base round=4 load=27.62 insn/op=26317684 p50=1017750 mean=1029784 allocs/op=729.3
+explosion_blast new round=4 load=27.62 insn/op=14767306 p50=636625 mean=641072 allocs/op=1891.5
+explosion_blast base round=4 load=26.21 insn/op=14766118 p50=652625 mean=652876 allocs/op=1891.5
+explosion_dense base round=5 load=26.21 insn/op=26319524 p50=1011917 mean=1026604 allocs/op=729.3
+explosion_dense new round=5 load=26.21 insn/op=26276197 p50=1023792 mean=1034920 allocs/op=724.3
+explosion_blast base round=5 load=26.21 insn/op=14766801 p50=640042 mean=644312 allocs/op=1891.5
+explosion_blast new round=5 load=26.21 insn/op=14765462 p50=634875 mean=639384 allocs/op=1891.5
+explosion_dense new round=6 load=26.21 insn/op=26276743 p50=1021167 mean=1030286 allocs/op=724.3
+explosion_dense base round=6 load=26.21 insn/op=26319602 p50=1020917 mean=1039233 allocs/op=729.3
+explosion_blast new round=6 load=26.21 insn/op=14766573 p50=634125 mean=639466 allocs/op=1891.5
+explosion_blast base round=6 load=26.21 insn/op=14764527 p50=638292 mean=641118 allocs/op=1891.5
+```
+
+### 待编号.4 同上，负载 66–80 时带进程周期数，4 轮、每轮 500 次
+
+```text
+explosion_dense base round=1 load=65.95 insn/op=26306174 cyc/op=4976302 p50=2380125 mean=3203520 allocs/op=729.3
+explosion_dense new round=1 load=67.31 insn/op=26250958 cyc/op=4816779 p50=2257875 mean=2685876 allocs/op=724.3
+explosion_blast base round=1 load=67.31 insn/op=14804685 cyc/op=2953164 p50=1410833 mean=1619633 allocs/op=1891.5
+explosion_blast new round=1 load=67.31 insn/op=14783921 cyc/op=2904965 p50=1395042 mean=1876755 allocs/op=1891.5
+explosion_dense new round=2 load=67.31 insn/op=26308950 cyc/op=4928791 p50=2273125 mean=3093225 allocs/op=724.3
+explosion_dense base round=2 load=70.25 insn/op=26344037 cyc/op=4728665 p50=2214333 mean=3044305 allocs/op=729.3
+explosion_blast new round=2 load=70.25 insn/op=14792286 cyc/op=2884281 p50=1403250 mean=1861287 allocs/op=1891.5
+explosion_blast base round=2 load=70.25 insn/op=14809352 cyc/op=3033592 p50=1434000 mean=2244046 allocs/op=1891.5
+explosion_dense base round=3 load=72.63 insn/op=26359295 cyc/op=4843175 p50=2223208 mean=3067099 allocs/op=729.3
+explosion_dense new round=3 load=72.63 insn/op=26326681 cyc/op=5047383 p50=2285709 mean=3411616 allocs/op=724.3
+explosion_blast base round=3 load=72.63 insn/op=14788866 cyc/op=2921006 p50=1401208 mean=1760515 allocs/op=1891.5
+explosion_blast new round=3 load=72.63 insn/op=14796405 cyc/op=2801789 p50=1416458 mean=1650199 allocs/op=1891.5
+explosion_dense new round=4 load=76.43 insn/op=26325118 cyc/op=5125790 p50=2265458 mean=3021639 allocs/op=724.3
+explosion_dense base round=4 load=76.43 insn/op=26351422 cyc/op=4986849 p50=2226750 mean=2896721 allocs/op=729.3
+explosion_blast new round=4 load=76.43 insn/op=14792098 cyc/op=2941376 p50=1414250 mean=1814285 allocs/op=1891.5
+explosion_blast base round=4 load=80.40 insn/op=14787796 cyc/op=2925648 p50=1414500 mean=1748861 allocs/op=1891.5
+```
+
+### 待编号.5 新对拍题在起点上的差异
+
+起点代码加上同一份夹具（`entity-oracle` 每次最多报 12 条，`falling_pushed_by_blast` 是临时注释掉 TNT 那题单跑的）：
+
+```text
+tnt_pushes_primed_tnt step 4 tnt: x: official 0x4002b942c105b9ec (2.340459354388477), bamboo 0x3ff755c10f9d950c (1.458436070440544)
+tnt_pushes_primed_tnt step 4 tnt: y: official 0x4054129fe6a34794 (80.29100957818292), bamboo 0x405418975e1c61b9 (80.38423874637273)
+tnt_pushes_primed_tnt step 4 tnt: z: official 0x3fe3604de073422c (0.6055058845323109), bamboo 0x3fe21921be56504f (0.5655678479693139)
+tnt_pushes_primed_tnt step 4 tnt: dx: official 0x3feb581d4a18cfb2 (0.854506153793855), bamboo 0xbf843a39b95b3d47 (-0.009876681298378499)
+tnt_pushes_primed_tnt step 4 tnt: dy: official 0xbfae3bb770b3e20d (-0.059049351222658066), bamboo 0x3fa08b9f5e40aa50 (0.03231523538155001)
+tnt_pushes_primed_tnt step 4 tnt: dz: official 0x3fac043fd00d85d4 (0.05471991934497181), bamboo 0x3f8fe8be788bc88b (0.0155806427514771)
+falling_pushed_by_blast step 3 falling: dx: official 0x3fd02d21ab39e41f (0.2527546093111272), bamboo 0x0 (0)
+falling_pushed_by_blast step 3 falling: dy: official 0xbfbb81decfca8f07 (-0.10745041440037194), bamboo 0xbfbd81ebbb2834ac (-0.115263684456482)
+falling_pushed_by_blast step 3 falling: dz: official 0xbf33a6880d003912 (-0.0002998430400119749), bamboo 0x0 (0)
+mob-oracle java --only blast_mixed: mob oracle: 16 mismatches（12 条是 COS_TAB / ASIN_TAB）
+blast_mixed_tnt events: official ["minecraft:explode|9@4.5,64.0612500011921,3.5", "minecraft:entity_damage|0@4.5,64.0,11.0", "minecraft:entity_die|1@4.5,64.5,1.03125", "minecraft:entity_damage|-1@-3.0,64.0,3.5", "minecraft:entity_damage|-1@12.0,64.0,3.5"], bamboo ["minecraft:explode|9@4.5,64.0612500011921,3.5", "minecraft:entity_damage|-1@12.0,64.0,3.5", "minecraft:entity_die|1@4.5,64.5,1.03125", "minecraft:entity_damage|0@4.5,64.0,11.0", "minecraft:entity_damage|-1@-3.0,64.0,3.5"]
+blast_mixed_creeper_no_grief boat: official [1, 0, 0, 1, 0, 0, 0], bamboo [1, 1105505238, 10, -1, -4634228561000385576, 4571452748251936795, 0]
+blast_mixed_creeper_no_grief item: official [1, 5, 0, 0, 0], bamboo [1, 2, 4589161684774654059, 4563451380481542406, 0]
+blast_mixed_creeper_no_grief events: official ["minecraft:explode|9@4.5,64.0612500011921,3.5", "minecraft:entity_damage|0@4.5,64.0,11.0"], bamboo ["minecraft:explode|9@4.5,64.0612500011921,3.5", "minecraft:entity_damage|9@12.0,64.0,3.5", "minecraft:entity_damage|0@4.5,64.0,11.0", "minecraft:entity_damage|9@-3.0,64.0,3.5"]
+```
+
+### 待编号.6 改坏确认原文
+
+每处临时改动，编 release 的方块测试二进制和对拍工具跑（`mob-oracle --only <题名>`，13 条里 12 条是 COS_TAB /
+ASIN_TAB），改回后见下面的验收。
+
+```text
+# 一遍顺序：hurt_entities 里 targets 按「物品 / 经验球在前」稳定排序
+test entity::explosion::entity_pass_tests::blast_events_follow_the_list_order_across_kinds ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1700 filtered out; finished in 0.00s
+mob oracle: 13 mismatches
+attached_projectile_wither_skull_frame_pop events: official ["minecraft:block_change@4.5,64.5,1.03125", "minecraft:projectile_land@4.5,64.5,1.2125000059604645",
+mob oracle: 13 mismatches
+blast_mixed_tnt events: official ["minecraft:explode|9@4.5,64.0612500011921,3.5", "minecraft:entity_damage|0@4.5,64.0,11.0", "minecraft:entity_die|1@4.5,64.5,1.
+# TNT 被推：blast_target_kind 里点燃的 TNT 返回 None
+test entity::explosion::entity_pass_tests::blast_pushes_primed_tnt_falling_blocks_and_flying_arrows ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1700 filtered out; finished in 0.00s
+entity oracle: 12 mismatches
+tnt_pushes_primed_tnt step 4 tnt: x: official 0x4002b942c105b9ec (2.340459354388477), bamboo 0x3ff755c10f9d950c (1.458436070440544)
+# 物品受伤事件：去掉 tick 里（着火 / 岩浆等）和爆炸里的物品 ENTITY_DAMAGE
+test entity::explosion::entity_pass_tests::blast_events_follow_the_list_order_across_kinds ... FAILED
+test entity::explosion::entity_pass_tests::items_ignore_wind_charges_and_mob_blasts_without_griefing ... FAILED
+test entity::item::tests::lava_hurt_posts_entity_damage_at_the_item ... FAILED
+test result: FAILED. 945 passed; 3 failed; 8 ignored; 0 measured; 745 filtered out; finished in 5.67s
+mob oracle: 13 mismatches
+attached_projectile_wither_skull_frame_pop events: official ["minecraft:block_change@4.5,64.5,1.03125", "minecraft:projectile_land@4.5,64.5,1.2125000059604645",
+mob oracle: 13 mismatches
+blast_mixed_tnt events: official ["minecraft:explode|9@4.5,64.0612500011921,3.5", "minecraft:entity_damage|0@4.5,64.0,11.0", "minecraft:entity_die|1@4.5,64.5,1.
+```
+
+### 待编号.7 验收原文
+
+本分支 `28cf4c1c7` 上：
+
+```
+[fmt] exit 0
+[clippy] exit 0 warnings=0
+[test] exit 0 workspace: 6318 passed 0 failed 71 ignored
+[loaded] exit 0 BAMBOO_TEST_LOADED=1 mc-bamboo-game: 2386 passed 0 failed 40 ignored
+[probe 37000] exit 0 PROBE RESULT 1028/1028 checks passed
+[probe 37010] exit 0 PROBE RESULT 1028/1028 checks passed
+[entity-oracle] exit 0 ENTITY ORACLE: 167 cases, 3663 steps, 0 mismatches
+[oracle] exit 0 total: 10449 cases, 10277 pass, 0 fail, 0 blocked (0 of unported classes, 0 by unported neighbours), 172 excluded
+[machine] exit 0 MACHINE RESULT: 0 mismatches
+[loot-oracle] exit 0 loot oracle: 5561 compared (4007 block, 777 chest, 777 entity, 0 function), 46 excluded, 0 skipped, 0 mismatched
+[menu] exit 0 MENU RESULT: 0 mismatches
+[entity-data] exit 0 entity-data: not read from an id-only tag (2): minecraft:player minecraft:fishing_bobber
+[mob-oracle] exit 1 mob oracle: 237 mismatches
+[cache_diff 4000] exit 0 合计：0 刻不一致（应为 0）
+[cache_diff 4000 immediate] exit 0 合计：0 刻不一致（应为 0）
+```
+
+`entity-data` 的汇总行：`entity-data: 161 official types, 159 compared, 108 pairing items, 1931 reset values (0 on slots with a random official initial value), 623 slots without a reset, 0 mismatches`（上面那行是脚本抓到的另一行）。
+
+`mob-oracle java --show 2000`：
+
+```
+起点 5b35a9b9e                                         mob oracle: 238 mismatches
+改完第一次跑（frame_pop 没了，多 vehicle_die_boat_lava）     mob oracle: 238 mismatches
+该题 Rust 夹具只 tick 船（76d6b1c7b 起），28cf4c1c7 上        mob oracle: 237 mismatches
+```
+
+和起点逐行全文比，只少 `attached_projectile_wither_skull_frame_pop events` 一条。
