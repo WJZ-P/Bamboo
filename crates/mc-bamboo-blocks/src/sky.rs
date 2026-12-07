@@ -243,6 +243,144 @@ pub fn eyeblossom_open(total_ticks: i64) -> bool {
         .contains(&ticks)
 }
 
+/// `minecraft:visual/sun_angle` 的关键帧（`data/minecraft/timeline/day.json`）：6000 刻两帧，
+/// 先 360 后 0，`KeyframeTrackSampler.bakeSegments` 补上前后两段绕回，中间那段长度是 0。
+/// 每段的 `(起点刻, 起点值, 终点刻, 终点值)`。
+///
+/// Keyframes of `minecraft:visual/sun_angle`: two frames at tick 6000 (360 then 0); the
+/// baked wrap segments surround a zero-length middle one.
+const SUN_ANGLE_SEGMENTS: [(i64, f32, i64, f32); 3] = [
+    (6_000 - DAY_PERIOD, 0.0, 6_000, 360.0),
+    (6_000, 360.0, 6_000, 0.0),
+    (6_000, 0.0, 6_000 + DAY_PERIOD, 360.0),
+];
+
+/// 这条轨迹的 `ease`：`cubic_bezier [x1, y1, x2, y2]`。
+const SUN_ANGLE_EASE: [f32; 4] = [0.362, 0.241, 0.638, 0.759];
+
+/// `EasingType.CubicBezier.CubicCurve`：`((a t + b) t + c) t`。
+#[derive(Clone, Copy)]
+struct CubicCurve {
+    a: f32,
+    b: f32,
+    c: f32,
+}
+
+impl CubicCurve {
+    /// `curveFromControls(p1, p2)`。
+    fn from_controls(p1: f32, p2: f32) -> Self {
+        Self {
+            a: 3.0 * p1 - 3.0 * p2 + 1.0,
+            b: -6.0 * p1 + 3.0 * p2,
+            c: 3.0 * p1,
+        }
+    }
+
+    /// `sample`。
+    fn sample(self, t: f32) -> f32 {
+        ((self.a * t + self.b) * t + self.c) * t
+    }
+
+    /// `sampleGradient`。
+    fn gradient(self, t: f32) -> f32 {
+        (3.0 * self.a * t + 2.0 * self.b) * t + self.c
+    }
+}
+
+/// `EasingType.CubicBezier.NEWTON_RAPHSON_ITERATIONS`。
+const NEWTON_ITERATIONS: usize = 4;
+/// 牛顿法和二分法共用的误差门限，也是梯度太小的门限。
+const BEZIER_EPSILON: f32 = 1.0e-5;
+/// 牛顿法每步最多走多远（`MAX_STEP`）。
+const BEZIER_MAX_STEP: f32 = 0.25;
+/// 二分最多走的步数。官方是 `while (low < high)`，`f32` 上几十步就收敛；这里加个上限防死循环。
+const BISECT_LIMIT: usize = 256;
+
+/// `EasingType.CubicBezier.apply`：先用牛顿法（不行再二分）从 `x` 曲线反解参数 `t`，再取
+/// `y` 曲线的值。每一步都是单独的 `f32` 运算，和 JVM 一样。
+///
+/// `EasingType.CubicBezier.apply`: solve `t` on the x curve with Newton's method, falling
+/// back to bisection, then sample the y curve, in separate `f32` steps like the JVM.
+fn cubic_bezier(controls: [f32; 4], x: f32) -> f32 {
+    let [x1, y1, x2, y2] = controls;
+    let x_curve = CubicCurve::from_controls(x1, x2);
+    let y_curve = CubicCurve::from_controls(y1, y2);
+    let mut t = x;
+    let mut solved = None;
+    for _ in 0..NEWTON_ITERATIONS {
+        let error = x_curve.sample(t) - x;
+        if error.abs() < BEZIER_EPSILON {
+            solved = Some(t);
+            break;
+        }
+        let gradient = x_curve.gradient(t);
+        if gradient < BEZIER_EPSILON {
+            break;
+        }
+        let step = error / gradient;
+        // `Mth.clamp(float, float, float)`。
+        let step = if step < -BEZIER_MAX_STEP {
+            -BEZIER_MAX_STEP
+        } else {
+            step.min(BEZIER_MAX_STEP)
+        };
+        t -= step;
+    }
+    let t = solved.unwrap_or_else(|| {
+        // `solveTBisect(x, guess)`。
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        let mut guess = t;
+        for _ in 0..BISECT_LIMIT {
+            if low >= high {
+                break;
+            }
+            let error = x_curve.sample(guess) - x;
+            if error.abs() < BEZIER_EPSILON {
+                break;
+            }
+            if error < 0.0 {
+                low = guess;
+            } else {
+                high = guess;
+            }
+            guess = (high + low) / 2.0;
+        }
+        guess
+    });
+    y_curve.sample(t)
+}
+
+/// 主世界的 `EnvironmentAttributes.SUN_ANGLE`（度）：`day` 时间线覆盖缺省值 0，段内先过
+/// 三次贝塞尔缓动再 `Mth.lerp`（`ANGLE_DEGREES` 的 `keyframeLerp` 是 `ofFloat`）。正午 0、
+/// 午夜 180。
+///
+/// The overworld `SUN_ANGLE` in degrees: the `day` timeline overrides the 0 default; each
+/// segment eases through the cubic bezier, then `Mth.lerp`s. Noon is 0, midnight 180.
+pub fn sun_angle(total_ticks: i64) -> f32 {
+    let ticks = total_ticks.rem_euclid(DAY_PERIOD);
+    for &(from_ticks, from_value, to_ticks, to_value) in &SUN_ANGLE_SEGMENTS {
+        if ticks < to_ticks {
+            if ticks <= from_ticks {
+                return from_value;
+            }
+            let alpha = (ticks - from_ticks) as f32 / (to_ticks - from_ticks) as f32;
+            return lerp(cubic_bezier(SUN_ANGLE_EASE, alpha), from_value, to_value);
+        }
+    }
+    SUN_ANGLE_SEGMENTS[2].3
+}
+
+/// 按维度求 `SUN_ANGLE`：没有 `day` 时间线的维度停在缺省值 0。
+///
+/// `SUN_ANGLE` per dimension: 0 (the default) without the `day` timeline.
+pub fn sun_angle_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
+    if has_day_timeline(dimension) {
+        sun_angle(total_ticks)
+    } else {
+        0.0
+    }
+}
+
 /// 按周期关键帧表（官方 `KeyframeTrackSampler` + `LerpFunction.ofConstant()`）查当前活动：
 /// `[from, to)` 取 `from` 的值，首帧之前（`0..first`）绕回最后一帧的值。
 ///
@@ -448,6 +586,52 @@ mod tests {
         assert!(bees_stay_in_hive(
             env::BEES_STAY_IN_HIVE_START_TICK + DAY_PERIOD
         ));
+    }
+
+    /// 官方 `EasingType.CubicBezier` + `Mth.lerp` 算出的一整天（0..24000 刻）的太阳角度：
+    /// 几个刻的原始位，和全部位按 `h = 31 h + bits`（初值 1125899906842597）折出的哈希。
+    ///
+    /// The whole day of sun angles from vanilla's `EasingType.CubicBezier` and `Mth.lerp`:
+    /// a few raw bit patterns and a `31 h + bits` hash of all of them.
+    #[test]
+    fn sun_angle_matches_the_vanilla_bezier_bit_for_bit() {
+        let samples: [(i64, u32); 13] = [
+            (0, 1_133_326_314),
+            (1, 1_133_326_825),
+            (100, 1_133_377_153),
+            (3000, 1_134_736_228),
+            (5999, 1_135_869_597),
+            (6000, 0),
+            (6001, 1_009_889_640),
+            (9000, 1_107_977_454),
+            (12_000, 1_117_470_807),
+            (13_000, 1_119_554_284),
+            (18_000, 1_127_481_344),
+            (23_000, 1_132_805_445),
+            (23_999, 1_133_325_805),
+        ];
+        for (ticks, bits) in samples {
+            assert_eq!(sun_angle(ticks).to_bits(), bits, "tick {ticks}");
+            assert_eq!(
+                sun_angle(ticks + DAY_PERIOD).to_bits(),
+                bits,
+                "tick {ticks}"
+            );
+        }
+        let mut hash: i64 = 1_125_899_906_842_597;
+        for ticks in 0..DAY_PERIOD {
+            let bits = i64::from(sun_angle(ticks).to_bits() as i32);
+            hash = hash.wrapping_mul(31).wrapping_add(bits);
+        }
+        assert_eq!(hash, -6_263_443_853_214_023_851);
+        assert_eq!(
+            sun_angle_in(&mc_bamboo_data::dimension::NETHER, 18_000),
+            0.0
+        );
+        assert_eq!(
+            sun_angle_in(&mc_bamboo_data::dimension::OVERWORLD, 18_000),
+            180.0
+        );
     }
 
     #[test]

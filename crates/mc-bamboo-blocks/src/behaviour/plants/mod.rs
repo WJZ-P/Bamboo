@@ -17,6 +17,7 @@ mod double_plant;
 mod dripleaf;
 pub(crate) use dripleaf::tilt_full_by_projectile as tilt_big_dripleaf_full;
 mod eyeblossom;
+pub(super) use eyeblossom::potted_random_tick as potted_eyeblossom_random_tick;
 mod grass;
 mod growing_plant;
 mod hanging_roots;

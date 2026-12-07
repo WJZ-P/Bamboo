@@ -91,4 +91,11 @@ impl Behaviour for FlowerPot {
         );
         InteractionResult::Success
     }
+
+    /// `randomTick`：只有两种种着眼眸花的花盆随机刻，盆里的花跟着昼夜开合。
+    ///
+    /// Only the two potted eyeblossoms random tick; the flower follows the day.
+    fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
+        crate::behaviour::plants::potted_eyeblossom_random_tick(state, world, pos);
+    }
 }

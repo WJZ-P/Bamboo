@@ -199,6 +199,38 @@ impl Eyeblossom {
     }
 }
 
+/// `FlowerPotBlock.randomTick` 的眼眸花分支：盆里的花和 `EYEBLOSSOM_OPEN` 不一致时换成
+/// 另一种花盆（`setBlockAndUpdate`），飘一缕粒子，播长版的开合声。不发游戏事件，也不带动
+/// 周围的花。别的花盆不随机刻，这里什么都不做。
+///
+/// The eyeblossom branch of `FlowerPotBlock.randomTick`: when the potted flower disagrees
+/// with `EYEBLOSSOM_OPEN` the pot becomes the other one, sends a trail particle and plays
+/// the long switch sound. No game event and no spreading. Other pots do not random tick.
+pub(in crate::behaviour) fn potted_random_tick(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+) {
+    let open = if state.is(blocks::POTTED_OPEN_EYEBLOSSOM) {
+        true
+    } else if state.is(blocks::POTTED_CLOSED_EYEBLOSSOM) {
+        false
+    } else {
+        return;
+    };
+    if world.eyeblossom_open(pos).unwrap_or(open) == open {
+        return;
+    }
+    let (opposite, now) = if open {
+        (blocks::POTTED_CLOSED_EYEBLOSSOM, Kind::Closed)
+    } else {
+        (blocks::POTTED_OPEN_EYEBLOSSOM, Kind::Open)
+    };
+    world.set_block_and_update(pos, BlockState(opposite));
+    now.spawn_transform_particle(world, pos);
+    world.play_block_sound(pos, now.long_switch_sound(), 1.0, 1.0);
+}
+
 /// 区段 `section` 和 `[from, to]` 的交集，方块坐标。
 fn clamp_to_section(section: i32, from: i32, to: i32) -> (i32, i32) {
     let base = section << 4;
