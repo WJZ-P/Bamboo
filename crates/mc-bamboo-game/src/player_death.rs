@@ -690,7 +690,6 @@ pub(crate) fn die_in(
     award_death_scores(parts.players, id, killer.as_ref());
     let player = parts.players.get_mut(&id).expect("玩家刚才还在");
     player.dead = true;
-    player.weapon_use = None;
     player.death_effects_in = Some(crate::player_trial_effects::DEATH_REMOVAL_TICKS);
 
     player.health.death_time = 0;

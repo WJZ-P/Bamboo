@@ -191,7 +191,7 @@ fn apply_actions(region: &mut Region, id: PlayerId, actions: Vec<fx::Action>) {
             fx::Action::AddModifier { .. } | fx::Action::RemoveModifier { .. } => {
                 rebuild = true;
             }
-            fx::Action::Freeze(req) => freeze(region, &req),
+            fx::Action::Freeze(req) => freeze(region, id, &req),
             fx::Action::DamageItem { slot, amount } => damage_boots(region, id, slot, amount),
             fx::Action::SoulParticles { position } => soul_particles(region, id, position),
             fx::Action::SoulSound { position } => soul_sound(region, id, position),
@@ -259,7 +259,7 @@ fn freeze_cells(region: &Region, req: &fx::FreezeRequest) -> Vec<BlockPos> {
 ///
 /// Use the real `World::set_block_and_update` so `onPlace` schedules the melt
 /// tick, notifies neighbours and records the block change for broadcast.
-fn freeze(region: &mut Region, req: &fx::FreezeRequest) {
+fn freeze(region: &mut Region, id: PlayerId, req: &fx::FreezeRequest) {
     let cells = freeze_cells(region, req);
     if cells.is_empty() {
         return;
@@ -269,11 +269,20 @@ fn freeze(region: &mut Region, req: &fx::FreezeRequest) {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
         for pos in cells {
-            let _ = world.set_block(pos, ice, UPDATE_ALL);
+            if world.set_block(pos, ice, UPDATE_ALL) {
+                // `ReplaceDisk.apply`：`triggerGameEvent` 为 `BLOCK_PLACE`，来源为穿冰霜行者靴子的玩家。
+                // `ReplaceDisk.apply`: `triggerGameEvent` (`BLOCK_PLACE`) sourced by the player.
+                world.game_event_at_block(
+                    mc_bamboo_blocks::game_event::GameEvent::BlockPlace,
+                    pos,
+                    Some(id.0),
+                    None,
+                );
+            }
         }
         world.into_effects()
     };
-    crate::interaction::send_effects(region, None, &effects);
+    crate::interaction::send_effects(region, Some(id), &effects);
 }
 
 /// `change_item_damage` 的 `hurtAndBreak(amount, level, player, onBreak)`：创造模式
@@ -847,5 +856,42 @@ mod tests {
             .expect("boots");
         assert_eq!(mc_bamboo_blocks::durability::damage_of(worn), Some(0));
         assert!(region.pending_triggers.is_empty());
+    }
+
+    /// 冰霜行者 `ReplaceDisk` 结冰时向监听者发 `BLOCK_PLACE`（来源为玩家，位置在冰格中心）。
+    #[test]
+    fn frost_walker_emits_block_place_for_frozen_water() {
+        use mc_bamboo_blocks::{
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            game_event::GameEvent,
+        };
+
+        let (mut region, id) = boots_region(mc_bamboo_protocol::packet::play::GameMode::Survival);
+        let sensor = BlockPos::new(4, 64, 0);
+        let water = BlockPos::new(0, 63, 0);
+        region.chunks.set_block(water, blocks::WATER);
+        region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
+        {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+        }
+        let req = fx::FreezeRequest {
+            origin: BlockPos::new(0, 63, 0),
+            center_x: 0.5,
+            center_z: 0.5,
+            radius: 1,
+            height: 1,
+        };
+        freeze(&mut region, id, &req);
+        assert_eq!(region.chunks.block(water), Some(blocks::FROSTED_ICE));
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(ev, pos, _)| (ev, pos)),
+            Some((GameEvent::BlockPlace, Vec3::new(0.5, 63.5, 0.5)))
+        );
     }
 }

@@ -3046,7 +3046,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::FreezeWater { cells } => {
             let ice = BlockState(mc_bamboo_data::blocks::FROSTED_ICE);
             for pos in cells {
-                let _ = world.set_block_and_update(pos, ice);
+                if world.set_block_and_update(pos, ice) {
+                    // `ReplaceDisk.apply`：`triggerGameEvent` 为 `BLOCK_PLACE`，来源为穿靴子的实体。
+                    // `ReplaceDisk.apply`: `triggerGameEvent` (`BLOCK_PLACE`) sourced by the wearer.
+                    world.game_event_at_block(
+                        crate::game_event::GameEvent::BlockPlace,
+                        pos,
+                        Some(me.id),
+                        None,
+                    );
+                }
             }
         }
         Command::SoulSpeedParticles { .. } => {
