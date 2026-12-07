@@ -5456,13 +5456,13 @@ probe.sh 36700（exact）        PROBE RESULT 1028/1030（PROBE FAIL play: M2 se
 probe.sh 36710（default）      PROBE RESULT 1028/1028 checks passed
 ```
 
-## 待编号. 实体表生成当场可见、丢弃当场消失的测量（2026-12-07，分支 `entity-table-timing`）
+## 38. 实体表生成当场可见、丢弃当场消失的测量（2026-12-07，分支 `entity-table-timing`）
 
-`performance-optimizations.md` 第待编号节的原始数字。机器 14 核（10P + 4E），同机另有别的代理在编译、跑测试，
+`performance-optimizations.md` 第 61 节的原始数字。机器 14 核（10P + 4E），同机另有别的代理在编译、跑测试，
 每行带当时的 1 分钟负载。`game-base` = 起点 `2d422b840`，`game-new` = 本分支（交替时是 `71f8920a8` 加上
 `69979077a` 的改写，单代码生成单元那组是 `69979077a`）。
 
-### 待编号.1 命令
+### 38.1 命令
 
 ```bash
 # 同第 37.1 节；每个版本的测试二进制拷一份，奇数轮 base 先、偶数轮 new 先
@@ -5475,7 +5475,7 @@ cargo test --release -p mc-bamboo-game --lib --no-run \
   --config 'profile.release.package.mc-bamboo-game.codegen-units=1'
 ```
 
-### 待编号.2 缺省 16 个代码生成单元，交替 6 轮
+### 38.2 缺省 16 个代码生成单元，交替 6 轮
 
 ```text
 game-base round=1 load=7.82 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=26776744 cyc/tick=5222630 entity p50=1.288ms p95=1.389ms compute p50=1.196ms p95=1.284ms commit p50=0.092ms p95=0.112ms
@@ -5576,7 +5576,7 @@ game-new round=2 load=11.21 scene=chase-obstacles threads=1 defaults=false mobs=
 game-base round=2 load=11.21 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22702511 cyc/tick=4153264 entity p50=1.004ms p95=1.536ms compute p50=0.959ms p95=1.491ms commit p50=0.044ms p95=0.057ms
 ```
 
-### 待编号.3 两边都按单代码生成单元编
+### 38.3 两边都按单代码生成单元编
 
 ```text
 game-base round=1 load=3.39 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27825536 cyc/tick=7199236 entity p50=1.670ms p95=6.009ms compute p50=1.498ms p95=5.234ms commit p50=0.164ms p95=0.719ms
@@ -5647,7 +5647,7 @@ game-base round=1 load=8.49 scene=chase-obstacles threads=0 defaults=false mobs=
 game-new round=1 load=8.49 scene=chase-obstacles threads=0 defaults=false mobs=200 alive=200 spread=12.6 digest=e01af432979a08f1 warm=50 ticks=400 insn/tick=30153823 cyc/tick=6079157 entity p50=1.518ms p95=2.203ms compute p50=1.518ms p95=2.203ms commit p50=0.000ms p95=0.000ms
 ```
 
-### 待编号.4 精确驱动（缺省单元数，一轮）和其余 digest 组
+### 38.4 精确驱动（缺省单元数，一轮）和其余 digest 组
 
 ```text
 game-base round=1 load=12.01 scene=pasture-500 threads=0 defaults=false mobs=500 alive=500 spread=18.6 digest=c7335581babe1d9a warm=200 ticks=1000 insn/tick=32181090 cyc/tick=8884875 entity p50=2.201ms p95=6.100ms compute p50=2.201ms p95=6.100ms commit p50=0.000ms p95=0.000ms
@@ -5676,7 +5676,7 @@ game-base round=1 load=6.26 scene=chase-obstacles threads=2 defaults=true mobs=2
 game-new round=1 load=6.26 scene=chase-obstacles threads=2 defaults=true mobs=200 alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 warm=50 ticks=400 insn/tick=19875170 cyc/tick=4377046 entity p50=0.684ms p95=1.077ms compute p50=0.640ms p95=1.008ms commit p50=0.048ms p95=0.076ms
 ```
 
-### 待编号.5 高生灭（临时计数，量完已还原）
+### 38.5 高生灭（临时计数，量完已还原）
 
 tower 场景开挤压伤害（上限 24），每刻往塔里放 2 头牛、在 (-10.5, -10.5) 附近扔 12 个圆石 / 泥土 / 木棍 / 小麦种子，
 `BENCH_WARMUP=100 BENCH_TICKS=300`。计数：实体阶段（`ticking` 期间）生成的行、`with_mut` 里当场离表的行、
@@ -5689,7 +5689,7 @@ CHURN threads=7 alive=514 spawn_mid_tick/t=3.36 depart_in_place/t=7.81 depart_ta
 DRIVER-READ scene=tower-3x3 threads=7 defaults=false mobs=350 alive=514 spread=11.4 digest=77bc96e8da2b871e warm=100 ticks=300 insn/tick=24028613 cyc/tick=7488101 entity p50=0.715ms p95=0.912ms compute p50=0.253ms p95=0.277ms commit p50=0.458ms p95=0.654ms
 ```
 
-### 待编号.6 验收原文
+### 38.6 验收原文
 
 debug 一串（提交 `2ce48d70d` 上跑；之后改了爆炸伤经验球、物品挨爆炸发事件和对拍夹具）：
 
