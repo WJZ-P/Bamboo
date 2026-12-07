@@ -5343,10 +5343,20 @@ impl<'a> World<'a> {
             if let Some(stack) = drop_stack {
                 self.spawn_at_location(pos, stack);
             }
-            // `ContainerEntity.chestVehicleDestroyed`：再倒一次（已经空了，每格仍取三个数）。
-            // `ContainerEntity.chestVehicleDestroyed` spills again: all empty, three draws a slot.
-            for _ in 0..slots {
-                self.drop_container_stack(pos.x, pos.y, pos.z, ItemStack::empty());
+            // `ContainerEntity.chestVehicleDestroyed`：再倒一次（已经空了，每格仍取三个数），
+            // 直接伤害者是玩家时再 `PiglinAi.angerNearbyPiglins(level, player, true)`。
+            // `ContainerEntity.chestVehicleDestroyed` spills again (all empty, three draws a
+            // slot), then angers nearby piglins when the direct entity is a player.
+            if container {
+                for _ in 0..slots {
+                    self.drop_container_stack(pos.x, pos.y, pos.z, ItemStack::empty());
+                }
+                if let Some(player) = source
+                    .direct
+                    .filter(|&uid| self.level.player_view(uid).is_some())
+                {
+                    crate::entity::mob::piglin_ai::anger_nearby_piglins(self, player, true);
+                }
             }
         }
         true

@@ -1482,4 +1482,68 @@ mod tests {
             Some(boat)
         );
     }
+
+    /// `ContainerEntity.chestVehicleDestroyed`：玩家亲手打掉运输船时，看得见他的空闲猪灵记仇；
+    /// 普通船和箭（直接伤害者不是玩家）都不惹。
+    ///
+    /// `ContainerEntity.chestVehicleDestroyed`: a player breaking a chest boat by hand angers
+    /// the idle piglins that can see them; a plain boat or an arrow (whose direct entity is not
+    /// the player) does not.
+    #[test]
+    fn a_player_breaking_a_chest_boat_angers_piglins() {
+        use crate::entity::mob::{
+            DamageKind, DamageSource, MobType,
+            brain::memory::{MemoryType, MemoryValue, NearestVisible},
+        };
+        use crate::{BlockTicks, World, testing::TestLevel};
+
+        const PLAYER: EntityUid = 900_000;
+        const PLAYER_UUID: [u8; 16] = [7; 16];
+        let angry_at = |chest: bool, arrow: bool| {
+            let mut level = TestLevel::new();
+            let mut view =
+                crate::entity::mob::throttle::test_player(PLAYER, Vec3::new(0.5, 64.0, 3.5));
+            view.uuid = Some(PLAYER_UUID);
+            level.players.push(view);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let piglin = world.spawn_entity(Entity::by_mob_type(
+                MobType::Piglin,
+                Vec3::new(4.5, 64.0, 3.5),
+            ));
+            world.with_entity_mut(piglin, &mut |entity| {
+                if let Some(brain) = entity.kind.mob_mut().and_then(|mob| mob.brain.as_mut()) {
+                    let mut visible = NearestVisible::new([PLAYER].into(), vec![None]);
+                    visible.visible = vec![Some(true)];
+                    brain.memories.set(
+                        MemoryType::NearestVisibleLivingEntities,
+                        MemoryValue::Visible(visible),
+                    );
+                }
+            });
+            let kind = if chest {
+                ids::OAK_CHEST_BOAT
+            } else {
+                ids::OAK_BOAT
+            };
+            let boat = world.spawn_entity(Entity::boat(kind, Vec3::new(0.5, 64.0, 0.5)));
+            let mut source = DamageSource::player(PLAYER, Vec3::new(0.5, 64.0, 3.5), false);
+            if arrow {
+                source.kind = DamageKind::Arrow;
+                source.direct = Some(boat + 1);
+            }
+            assert!(world.hurt_vehicle_directly(boat, &source, 5.0));
+            assert!(world.entity(boat).is_none(), "50 damage breaks the boat");
+            world.entity(piglin).and_then(|entity| {
+                entity
+                    .kind
+                    .mob()
+                    .and_then(|mob| mob.brain.as_ref())
+                    .and_then(|brain| brain.memories.uuid(MemoryType::AngryAt))
+            })
+        };
+        assert_eq!(angry_at(true, false), Some(PLAYER_UUID));
+        assert_eq!(angry_at(false, false), None);
+        assert_eq!(angry_at(true, true), None);
+    }
 }
