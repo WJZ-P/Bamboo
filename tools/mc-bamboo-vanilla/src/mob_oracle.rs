@@ -105,6 +105,7 @@ mod sculk_sensor;
 mod shield;
 mod shot;
 mod shulker;
+mod shulker_lid_push;
 mod skeleton_death;
 mod skeleton_spawn;
 mod small_mob;
@@ -300,6 +301,7 @@ enum Line {
     VehicleDismount(Box<vehicle_dismount::VehicleDismountCase>),
     MinecartActivate(Box<minecart_activate::MinecartActivateCase>),
     MovementEmission(Box<movement_emission::MovementEmissionCase>),
+    ShulkerLidPush(Box<shulker_lid_push::ShulkerLidPushCase>),
     MinecartWater(Box<minecart_water::MinecartWaterCase>),
     BoatCollide(Box<boat_collide::BoatCollideCase>),
     ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
@@ -3068,6 +3070,7 @@ impl Report {
                 Line::VehicleDismount(case) => self.replay_vehicle_dismount(&case),
                 Line::MinecartActivate(case) => self.replay_minecart_activate(&case),
                 Line::MovementEmission(case) => self.replay_movement_emission(&case),
+                Line::ShulkerLidPush(case) => self.replay_shulker_lid_push(&case),
                 Line::MinecartWater(case) => self.replay_minecart_water(&case),
                 Line::BoatCollide(case) => self.replay_boat_collide(&case),
                 Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),

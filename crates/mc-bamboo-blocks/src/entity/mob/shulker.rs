@@ -679,27 +679,23 @@ fn on_peek_amount_change(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
     ctx.emit(Command::ShulkerPush { targets, movement }, me);
 }
 
-/// 开壳推得动的实体：活着的生物（不是潜影贝、没开 `noPhysics`）、掉落物、经验球、
-/// 下落方块、TNT、船和矿车。玩家由客户端自己推，服务端不挪。官方推所有不是潜影贝、
-/// 没开 `noPhysics` 的实体，箭、烟花这些投射物这里还没接。
+/// 开壳要推的候选：官方推所有不是潜影贝、没开 `noPhysics` 的实体（投射物、依附实体、末影水晶
+/// 都算）。这里先去掉潜影贝和恒开 `noPhysics` 的种类（潜影弹、药水云、不祥之物生成器、展示类
+/// 实体）；会变的 `noPhysics` 在 [`push`] 挪之前再看。玩家由客户端自己推，服务端不挪。
 ///
-/// What an opening lid moves: living mobs (not shulkers, without `noPhysics`),
-/// items, experience orbs, falling blocks, TNT, boats and minecarts. Players are pushed
-/// by their own client; the server leaves them. Vanilla moves every entity that is not a
-/// shulker and has no `noPhysics`; projectiles such as arrows and fireworks are not wired
-/// in yet.
+/// Lid push candidates: vanilla moves every entity that is not a shulker and has no
+/// `noPhysics` (projectiles, block-attached entities and end crystals included). Shulkers and the
+/// kinds that always have `noPhysics` (shulker bullets, area effect clouds, ominous item
+/// spawners, decor) are dropped here; a changing `noPhysics` is checked in [`push`] right before
+/// the move. Players are pushed by their own client; the server leaves them.
 fn pushed_by_lid(other: &crate::entity::EntityPublic) -> bool {
     match &other.kind {
-        // 恼鬼的 `noPhysics` 只在它自己那一刻里打开，别人看到的总是关着。
-        // A vex only enables `noPhysics` inside its own tick, so others never see it.
         KindPublic::Mob(mob) => mob.mob_type != MobType::Shulker,
-        KindPublic::Item { .. }
-        | KindPublic::ExperienceOrb { .. }
-        | KindPublic::FallingBlock { .. }
-        | KindPublic::Tnt { .. }
-        | KindPublic::Boat(_)
-        | KindPublic::Minecart(_) => true,
-        _ => false,
+        KindPublic::ShulkerBullet(_)
+        | KindPublic::AreaEffectCloud(_)
+        | KindPublic::OminousItemSpawner(_)
+        | KindPublic::Decor(_) => false,
+        _ => true,
     }
 }
 
@@ -1191,13 +1187,13 @@ pub(crate) fn duplicate(world: &mut crate::World<'_>, position: Vec3, color: i8)
 }
 
 /// [`Command::ShulkerPush`] 的落地：`entity.move(MoverType.SHULKER, movement)`，
-/// 按目标顺序逐个带碰撞地挪。
+/// 按目标顺序逐个挪，见 [`crate::World::move_by_shulker_lid`]。
 ///
-/// Landing of [`Command::ShulkerPush`]: `entity.move(MoverType.SHULKER, movement)`
-/// for each target in order, with collisions.
+/// Landing of [`Command::ShulkerPush`]: `entity.move(MoverType.SHULKER, movement)` for each
+/// target in order; see [`crate::World::move_by_shulker_lid`].
 pub(crate) fn push(world: &mut crate::World<'_>, targets: &[EntityUid], movement: Vec3) {
     for &uid in targets {
-        world.move_entity_by(uid, movement);
+        world.move_by_shulker_lid(uid, movement);
     }
 }
 
@@ -1423,6 +1419,65 @@ mod tests {
                 EntityKind::Boat(_) | EntityKind::Minecart(_)
             ));
             assert_eq!(moved.position.y, 65.25);
+        }
+    }
+
+    /// 开壳也推投射物：箭和烟花被挪开，`noPhysics` 的箭和潜影弹不动（后者根本不进候选）。
+    /// 改坏确认：候选还是只收生物、掉落物和载具时这条失败。
+    ///
+    /// The lid pushes projectiles too: an arrow and a firework move, while a `noPhysics` arrow
+    /// stays and a shulker bullet is never a candidate.
+    #[test]
+    fn the_lid_pushes_projectiles_unless_they_have_no_physics() {
+        use crate::{
+            BlockTicks, World,
+            entity::{EntityKind, firework_rocket::FireworkShot},
+            testing::TestLevel,
+        };
+        use mc_bamboo_protocol::item::ItemStack;
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let (arrow, firework, ghost, bullet) = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let arrow = world.spawn_entity(Entity::arrow(Vec3::new(0.5, 65.0, 0.5)));
+            let firework = world.spawn_entity(Entity::firework_rocket(&FireworkShot {
+                position: Vec3::new(2.5, 65.0, 0.5),
+                owner: None,
+                owner_uuid: None,
+                item: ItemStack::new(mc_bamboo_data::items::FIREWORK_ROCKET, 1),
+                shot_at_angle: true,
+                attached_to_target: None,
+                shoot: None,
+            }));
+            let mut no_physics = Entity::arrow(Vec3::new(4.5, 65.0, 0.5));
+            if let EntityKind::Arrow(data) = &mut no_physics.kind {
+                data.no_physics = true;
+            }
+            let ghost = world.spawn_entity(no_physics);
+            let bullet = world.spawn_entity(Entity::new(
+                EntityKind::ShulkerBullet(Box::default()),
+                Vec3::new(6.5, 65.0, 0.5),
+            ));
+            (arrow, firework, ghost, bullet)
+        };
+        let table = crate::level::EntityTables::entities_table(&level);
+        for (id, candidate) in [
+            (arrow, true),
+            (firework, true),
+            (ghost, true),
+            (bullet, false),
+        ] {
+            assert_eq!(table.public_at(id).is_some_and(pushed_by_lid), candidate);
+        }
+        let mut world = World::new(&mut level, &mut ticks);
+        push(
+            &mut world,
+            &[arrow, firework, ghost],
+            Vec3::new(0.0, 0.25, 0.0),
+        );
+        for (id, y) in [(arrow, 65.25), (firework, 65.25), (ghost, 65.0)] {
+            assert_eq!(world.entity(id).expect("still there").position.y, y);
         }
     }
 

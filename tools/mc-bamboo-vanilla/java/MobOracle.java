@@ -426,6 +426,9 @@ public final class MobOracle {
             if (only == null || "movement_emission".startsWith(only) || only.startsWith("movement_emission")) {
                 cases += playMovementEmission(official, out, only);
             }
+            if (only == null || "shulker_lid_push".startsWith(only) || only.startsWith("shulker_lid_push")) {
+                cases += playShulkerLidPush(official, out, only);
+            }
             if (only == null || "minecart_water".startsWith(only) || only.startsWith("minecart_water")) {
                 cases += playMinecartWater(official, out, only);
             }
@@ -31912,6 +31915,175 @@ public final class MobOracle {
                     + ",\"events\":" + eventsJson
                     + ",\"sounds\":" + soundsJson
                     + ",\"nextRandom\":" + entity.getRandom().nextInt() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 潜影贝开壳推非生物：`Shulker.onPeekAmountChange` 对扫过的那一段里不是潜影贝、没开
+     * `noPhysics` 的实体都 `move(MoverType.SHULKER, ...)`。潜影贝在 (0, 64, 0) 贴西墙、不跑 AI、
+     * 开合原始值 100，壳朝东伸出一格；目标是静止的无重力箭、插在地板里的箭、插在南边方块里被推出来
+     * 后掉下去的箭、斜射的静止烟花、无重力雪球、静止的小火球、挂在南边方块上的展示框（被推就碎）和
+     * 末影水晶。每刻先 tick 潜影贝、再 tick 目标（展示框不 tick），跑 30 刻；比潜影贝的开合、目标每刻的
+     * 位置 / 速度 / 是否移除 / 箭是否插着，以及声音、游戏事件、新生成的实体和目标随机数的下一个值。
+     *
+     * A shulker lid pushing non-living entities: `Shulker.onPeekAmountChange` calls
+     * `move(MoverType.SHULKER, ...)` on every entity in the swept slab that is not a shulker and
+     * has no `noPhysics`. The shulker sits at (0, 64, 0) on the west wall without AI and with raw
+     * peek 100, so its lid grows one block east. Targets: a still no-gravity arrow, an arrow stuck in
+     * the floor, an arrow stuck in the block to the south that gets pushed out and drops, a still
+     * shot-at-angle firework, a no-gravity snowball, a still small fireball, an item frame hanging
+     * on the southern block (pushed means broken) and an end crystal. Each tick runs the shulker,
+     * then the target (the frame does not tick), for 30 ticks; compares the shulker's peek, the
+     * target's per-tick position / velocity / removal / arrow in-ground flag, and the sounds, game
+     * events, spawned entities and the target random's next value.
+     */
+    private static int playShulkerLidPush(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "shulker_lid_push_arrow",
+                "shulker_lid_push_arrow_floor",
+                "shulker_lid_push_arrow_wall",
+                "shulker_lid_push_firework",
+                "shulker_lid_push_snowball",
+                "shulker_lid_push_small_fireball",
+                "shulker_lid_push_item_frame",
+                "shulker_lid_push_end_crystal",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            String kind = name.substring("shulker_lid_push_".length());
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            world.spawned = new ArrayList<>();
+            world.listFresh = true;
+            world.getRandom().setSeed(1L);
+            for (int x = -4; x <= 6; x++) {
+                for (int z = -3; z <= 3; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            world.blocks.put(BlockPos.asLong(-1, 64, 0), Blocks.STONE.defaultBlockState());
+            if (kind.equals("arrow_wall") || kind.equals("item_frame")) {
+                world.blocks.put(BlockPos.asLong(1, 64, 1), Blocks.STONE.defaultBlockState());
+            }
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            var shulker = EntityTypes.SHULKER.create(world, EntitySpawnReason.COMMAND);
+            shulker.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+            shulker.setNoAi(true);
+            @SuppressWarnings("unchecked")
+            net.minecraft.network.syncher.EntityDataAccessor<Direction> faceId =
+                    (net.minecraft.network.syncher.EntityDataAccessor<Direction>) readField(
+                            net.minecraft.world.entity.monster.Shulker.class, null, "DATA_ATTACH_FACE_ID");
+            @SuppressWarnings("unchecked")
+            net.minecraft.network.syncher.EntityDataAccessor<Byte> peekId =
+                    (net.minecraft.network.syncher.EntityDataAccessor<Byte>) readField(
+                            net.minecraft.world.entity.monster.Shulker.class, null, "DATA_PEEK_ID");
+            shulker.getEntityData().set(faceId, Direction.WEST);
+            shulker.getEntityData().set(peekId, (byte) 100);
+            shulker.setId(FIRST_ID);
+            setRandom(shulker, 401L);
+            world.tracked.add(shulker);
+            Entity target = switch (kind) {
+                case "arrow", "arrow_floor", "arrow_wall" -> EntityTypes.ARROW.create(world, EntitySpawnReason.COMMAND);
+                case "firework" -> new net.minecraft.world.entity.projectile.FireworkRocketEntity(
+                        world, new ItemStack(Items.FIREWORK_ROCKET), 1.3, 64.4, 0.5, true);
+                case "snowball" -> new net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball(
+                        world, 1.3, 64.4, 0.5, new ItemStack(Items.SNOWBALL));
+                case "small_fireball" -> EntityTypes.SMALL_FIREBALL.create(world, EntitySpawnReason.COMMAND);
+                case "item_frame" -> new net.minecraft.world.entity.decoration.ItemFrame(
+                        world, new BlockPos(1, 64, 0), Direction.NORTH);
+                default -> new net.minecraft.world.entity.boss.enderdragon.EndCrystal(world, 2.5, 64.0, 0.5);
+            };
+            switch (kind) {
+                case "arrow", "firework", "snowball", "small_fireball" -> target.setPos(1.3, 64.4, 0.5);
+                case "arrow_floor" -> target.setPos(1.3, 63.95, 0.5);
+                case "arrow_wall" -> target.setPos(1.3, 64.4, 1.05);
+                default -> { }
+            }
+            if (kind.equals("arrow") || kind.equals("snowball")) {
+                target.setNoGravity(true);
+            }
+            if (kind.equals("firework")) {
+                putInt(net.minecraft.world.entity.projectile.FireworkRocketEntity.class, target, "lifetime", 100);
+            }
+            target.setDeltaMovement(Vec3.ZERO);
+            target.setId(FIRST_ID + 1);
+            setRandom(target, 11L);
+            world.tracked.add(target);
+            world.nextId = FIRST_ID + 2;
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+            boolean ticks = !kind.equals("item_frame");
+            var groundMethod = net.minecraft.world.entity.projectile.arrow.AbstractArrow.class
+                    .getDeclaredMethod("isInGround");
+            groundMethod.setAccessible(true);
+            JsonArray frames = new JsonArray();
+            JsonArray events = new JsonArray();
+            StringBuilder sounds = new StringBuilder("[");
+            boolean firstSound = true;
+            for (int tick = 1; tick <= 30; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!shulker.isRemoved()) {
+                    shulker.commonTick();
+                    shulker.tick();
+                }
+                if (ticks && !target.isRemoved()) {
+                    target.commonTick();
+                    target.tick();
+                }
+                Vec3 p = target.position();
+                Vec3 d = target.getDeltaMovement();
+                int inGround = target instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow
+                        ? ((boolean) groundMethod.invoke(arrow) ? 1 : 0) : -1;
+                frames.add(tick + ":" + Float.floatToRawIntBits(getFloat(
+                        net.minecraft.world.entity.monster.Shulker.class, shulker, "currentPeekAmount"))
+                        + ":" + target.isRemoved() + ":" + inGround
+                        + "@" + Double.doubleToRawLongBits(p.x) + "," + Double.doubleToRawLongBits(p.y)
+                        + "," + Double.doubleToRawLongBits(p.z)
+                        + "|" + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y)
+                        + "," + Double.doubleToRawLongBits(d.z));
+                for (long[] sound : world.soundLog) {
+                    if (!firstSound) sounds.append(',');
+                    firstSound = false;
+                    sounds.append('[').append(tick);
+                    for (long v : sound) sounds.append(',').append(v);
+                    sounds.append(']');
+                }
+                world.soundLog.clear();
+                for (String ev : world.gameEventLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventLog.clear();
+            }
+            sounds.append(']');
+            StringBuilder spawned = new StringBuilder("[");
+            boolean firstSpawn = true;
+            for (Entity e : world.spawned) {
+                if (e.isRemoved()) continue;
+                if (!firstSpawn) spawned.append(',');
+                firstSpawn = false;
+                spawned.append('[').append(BuiltInRegistries.ENTITY_TYPE.getId(e.getType()))
+                        .append(',').append(Double.doubleToRawLongBits(e.getX()))
+                        .append(',').append(Double.doubleToRawLongBits(e.getY()))
+                        .append(',').append(Double.doubleToRawLongBits(e.getZ()))
+                        .append(']');
+            }
+            spawned.append(']');
+            out.write("{\"type\":\"shulkerLidPush\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"sounds\":" + sounds
+                    + ",\"events\":" + events
+                    + ",\"spawned\":" + spawned
+                    + ",\"nextRandom\":" + target.getRandom().nextLong() + "}\n");
             written++;
         }
         out.flush();
