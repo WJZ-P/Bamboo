@@ -122,9 +122,18 @@ struct Remote {
     health: f32,
     main_hand: i32,
     model_parts: u8,
-    /// 下标是 `EquipmentSlot` 的 ordinal，值是物品和数量。
-    equipment: [(i32, i32); 6],
+    /// 下标是 `EquipmentSlot` 的 ordinal，值是物品和数量。玩家只用前 6 个槽，生物还有
+    /// 身体（6）和鞍（7）两个槽，`set_equipment` 也会发给客户端。
+    ///
+    /// Indexed by the `EquipmentSlot` ordinal: item and count. Players use the first six
+    /// slots; mobs also have body (6) and saddle (7), which `set_equipment` sends as well.
+    equipment: [(i32, i32); EQUIPMENT_SLOTS],
 }
+
+/// `EquipmentSlot` 的个数：主手、副手、四件盔甲、身体、鞍。
+///
+/// The number of `EquipmentSlot`s: both hands, four armour pieces, body and saddle.
+const EQUIPMENT_SLOTS: usize = 8;
 
 impl Default for Remote {
     fn default() -> Self {
@@ -134,7 +143,7 @@ impl Default for Remote {
             health: 1.0,
             main_hand: HumanoidArm::Right as i32,
             model_parts: 0,
-            equipment: [(items::AIR, 0); 6],
+            equipment: [(items::AIR, 0); EQUIPMENT_SLOTS],
         }
     }
 }
@@ -203,7 +212,7 @@ impl Remote {
         } else {
             Pose::Standing
         };
-        let mut equipment = [(items::AIR, 0); 6];
+        let mut equipment = [(items::AIR, 0); EQUIPMENT_SLOTS];
         for slot in [
             EquipmentSlot::MainHand,
             EquipmentSlot::OffHand,
@@ -1103,7 +1112,7 @@ fn check_convergence(server: &Harness, actors: &[Actor], view_distance: i32) {
         assert_eq!(actor.model.tab, tab, "{name}: tab list");
         let own = Remote {
             health: 1.0,
-            equipment: [(items::AIR, 0); 6],
+            equipment: [(items::AIR, 0); EQUIPMENT_SLOTS],
             ..Remote::of(player)
         };
         assert_eq!(actor.model.own, own, "{name}: own metadata");
