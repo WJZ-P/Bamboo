@@ -2069,9 +2069,24 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
         world.entities_mut().publish_entities(&mut publish);
     }
     world.mark_idle_decor_chunks();
-    // 上面是「发布」，还差算阶段自己 `discard` 的那几行：按下标升序逐个拿掉。
-    for &(index, _) in &removed_entities {
-        world.entities_mut().remove_entity(uids[index]);
+    // 上面是「发布」，还差算阶段自己 `discard` 的那几行：按下标升序逐个拿掉。`setRemoved`
+    // 当场的两段下车事件和精确驱动（`depart_taken_entity` / `eject_passengers_of`）一样：
+    // 还骑着载具的从自己发 `ENTITY_DISMOUNT`（载具已经发布，坐标是它这一刻的位置），身上的
+    // 乘客各从自己发一条，坐标是它的。
+    // Then drop the rows discarded during compute, in ascending index order, with the two
+    // dismount parts of `setRemoved` as the precise drive posts them (`depart_taken_entity`
+    // / `eject_passengers_of`): one still riding posts `ENTITY_DISMOUNT` from itself (the
+    // vehicle is published, so at its position this tick), and each of its own passengers
+    // posts one at its position.
+    for (index, entity) in &removed_entities {
+        world.entities_mut().remove_entity(uids[*index]);
+        if let Some(entity) = entity {
+            world.removed_rider_dismount(entity);
+            if !entity.passengers.is_empty() {
+                let passengers = entity.passengers.to_vec();
+                world.dismount_events(&passengers, entity.position, true);
+            }
+        }
     }
     times.publish = publish_start.elapsed();
 
@@ -2228,6 +2243,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                             ctx::apply(rest, &mut me, world);
                         }
                         if me.removed {
+                            world.removed_rider_dismount(&me);
                             world.entities_mut().keep_departed_mob_events(&me);
                         } else {
                             world.entities_mut().put_entity(me);

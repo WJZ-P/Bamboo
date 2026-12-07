@@ -2483,3 +2483,181 @@ fn a_merged_away_item_leaves_the_table_in_the_same_tick_in_both_drivers() {
     tick_entities_parallel(&flat_blocks(), &mut world, &InlineExecutor);
     check(&world, small, large, "并行驱动");
 }
+
+/// 坐在船上的僵尸死透（`LivingEntity.tickDeath` 第 20 刻 `remove(KILLED)`）：`setRemoved` →
+/// `stopRiding` → `removeVehicle` 从僵尸自己发一次 `ENTITY_DISMOUNT`，坐标是船这一刻的位置。
+/// 精确驱动（`ride_tick_passengers` → `depart_taken_entity`）和并行驱动（落地时拿掉算阶段
+/// 离场的行）一样。改坏确认：去掉 `depart_taken_entity` 或并行落地里的那次补发，对应的
+/// 驱动这条失败。
+///
+/// A zombie dying in a boat (`LivingEntity.tickDeath` removes it on tick 20): `setRemoved` →
+/// `stopRiding` → `removeVehicle` posts one `ENTITY_DISMOUNT` from the zombie at the boat's
+/// current position, the same in the precise drive (`ride_tick_passengers` →
+/// `depart_taken_entity`) and the parallel drive (dropping rows that left during compute).
+#[test]
+fn a_passenger_dying_in_a_boat_posts_its_own_dismount_in_both_drivers() {
+    use crate::{entity::mob::MobType, game_event::GameEvent, level::LevelTables};
+
+    fn setup(level: &mut TestLevel) -> (i32, i32) {
+        for x in 0..=8 {
+            for z in -2..=2 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        LevelTables::game_event_listeners_mut(level)
+            .expect("测试世界有监听表")
+            .observed = Some(Vec::new());
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let at = Vec3::new(4.5, 65.0, 0.5);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            at,
+        ));
+        let zombie = world.spawn_entity(Entity::by_mob_type(MobType::Zombie, at));
+        world.with_entity_mut(zombie, &mut |entity| {
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.no_ai = true;
+                mob.health = 0.0;
+                mob.death_time = 19;
+            }
+        });
+        assert!(world.start_riding_with_limit(zombie, boat, 2));
+        (boat, zombie)
+    }
+    fn dismounts(level: &mut TestLevel) -> Vec<(Option<i32>, Vec3)> {
+        LevelTables::game_event_listeners_mut(level)
+            .expect("测试世界有监听表")
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(event, _, _)| *event == GameEvent::EntityDismount)
+            .map(|(_, at, context)| (context.source_entity, at))
+            .collect()
+    }
+
+    let mut ticks = BlockTicks::new();
+    let mut precise = TestLevel::new();
+    let (boat, zombie) = setup(&mut precise);
+    World::new(&mut precise, &mut ticks).tick_entities();
+    let live = World::new(&mut precise, &mut ticks).live_entities();
+    assert!(live.iter().all(|entity| entity.id != zombie), "{live:?}");
+    let boat_at = live
+        .iter()
+        .find(|entity| entity.id == boat)
+        .expect("船")
+        .position;
+    assert_eq!(
+        dismounts(&mut precise),
+        [(Some(zombie), boat_at)],
+        "precise"
+    );
+
+    for threads in [1, 2] {
+        let executor = WorkerPool::new("dismount", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        let (boat, zombie) = setup(&mut level);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&flat_blocks(), &mut world, &executor);
+        }
+        let live = World::new(&mut level, &mut ticks).live_entities();
+        assert!(live.iter().all(|entity| entity.id != zombie), "{live:?}");
+        let parallel_at = live
+            .iter()
+            .find(|entity| entity.id == boat)
+            .expect("船")
+            .position;
+        assert_eq!(parallel_at, boat_at, "threads {threads}");
+        assert_eq!(
+            dismounts(&mut level),
+            [(Some(zombie), boat_at)],
+            "threads {threads}"
+        );
+    }
+}
+
+/// 骑着骷髅的蜘蛛死透：`setRemoved` 让骷髅 `stopRiding`，骷髅从自己发一次 `ENTITY_DISMOUNT`，
+/// 坐标是蜘蛛的。精确驱动走 `eject_passengers_of`，并行驱动在落地拿掉蜘蛛那一行时补发，两边
+/// 一样。改坏确认：去掉并行落地里的乘客那一段，`threads` 两档都失败。
+///
+/// A spider carrying a skeleton dies: `setRemoved` makes the skeleton `stopRiding`, and the
+/// skeleton posts one `ENTITY_DISMOUNT` at the spider's position. The precise drive does it in
+/// `eject_passengers_of`, the parallel drive when its commit drops the spider's row; both agree.
+#[test]
+fn a_vehicle_dying_under_a_rider_posts_the_riders_dismount_in_both_drivers() {
+    use crate::{entity::mob::MobType, game_event::GameEvent, level::LevelTables};
+
+    fn setup(level: &mut TestLevel) -> (i32, i32) {
+        for x in 0..=8 {
+            for z in -2..=2 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        LevelTables::game_event_listeners_mut(level)
+            .expect("测试世界有监听表")
+            .observed = Some(Vec::new());
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let at = Vec3::new(4.5, 65.0, 0.5);
+        let spider = world.spawn_entity(Entity::by_mob_type(MobType::Spider, at));
+        let skeleton = world.spawn_entity(Entity::by_mob_type(MobType::Skeleton, at));
+        for (uid, dying) in [(spider, true), (skeleton, false)] {
+            world.with_entity_mut(uid, &mut |entity| {
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.no_ai = true;
+                    if dying {
+                        mob.health = 0.0;
+                        mob.death_time = 19;
+                    }
+                }
+            });
+        }
+        assert!(world.start_riding(skeleton, spider));
+        (spider, skeleton)
+    }
+    fn dismounts(level: &mut TestLevel) -> Vec<(Option<i32>, Vec3)> {
+        LevelTables::game_event_listeners_mut(level)
+            .expect("测试世界有监听表")
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(event, _, _)| *event == GameEvent::EntityDismount)
+            .map(|(_, at, context)| (context.source_entity, at))
+            .collect()
+    }
+
+    let mut ticks = BlockTicks::new();
+    let mut precise = TestLevel::new();
+    let (spider, skeleton) = setup(&mut precise);
+    let spider_at = World::new(&mut precise, &mut ticks)
+        .entity(spider)
+        .expect("蜘蛛")
+        .position;
+    World::new(&mut precise, &mut ticks).tick_entities();
+    let live = World::new(&mut precise, &mut ticks).live_entities();
+    assert!(live.iter().all(|entity| entity.id != spider), "{live:?}");
+    let expected = [(Some(skeleton), spider_at)];
+    assert_eq!(dismounts(&mut precise), expected, "precise");
+
+    for threads in [1, 2] {
+        let executor = WorkerPool::new("dismount", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&flat_blocks(), &mut world, &executor);
+        }
+        let live = World::new(&mut level, &mut ticks).live_entities();
+        assert!(live.iter().all(|entity| entity.id != spider), "{live:?}");
+        assert_eq!(dismounts(&mut level), expected, "threads {threads}");
+    }
+}

@@ -488,13 +488,9 @@ fn projectile_tick(me: &mut Entity, bullet: &mut ShulkerBullet, ctx: &mut dyn En
             me,
         );
     }
-    if !bullet.left_owner {
-        let area = me
-            .bounding_box()
-            .expanded_towards(me.delta.x, me.delta.y, me.delta.z)
-            .inflated(1.0);
-        bullet.left_owner = !owner_in_range(ctx, owner, area);
-    }
+    // `Projectile.checkLeftOwner`：见 [`super::arrow::check_left_owner`]。
+    // `Projectile.checkLeftOwner`; see [`super::arrow::check_left_owner`].
+    bullet.left_owner = super::arrow::check_left_owner(me, &*ctx, owner, bullet.left_owner);
 }
 
 /// `Projectile.getOwner`：先用记住的实体 ID，没有就按 UUID 找。
@@ -505,26 +501,6 @@ fn owner(bullet: &ShulkerBullet, ctx: &dyn EntityCtx) -> Option<EntityUid> {
         Some(uid) if ctx.other(uid).is_some() || ctx.player(uid).is_some() => Some(uid),
         _ => bullet.owner_uuid.and_then(|uuid| resolve_owner(ctx, uuid)),
     }
-}
-
-/// `isOutsideOwnerCollisionRange` 取反：主人（没被移除）的碰撞箱碰到扩大的范围。
-///
-/// The negation of `isOutsideOwnerCollisionRange`: the owner (not removed)
-/// intersects the inflated sweep.
-fn owner_in_range(ctx: &dyn EntityCtx, owner: Option<EntityUid>, area: Aabb) -> bool {
-    let Some(owner) = owner else {
-        return false;
-    };
-    let mut hit = false;
-    if ctx.with_other(owner, &mut |entity| {
-        hit = !entity.removed && entity.bounding_box().intersects(area);
-    }) {
-        return hit;
-    }
-    ctx.blocks().for_each_player(&mut |player| {
-        hit |= player.uid == owner && !player.spectator && player_box(player).intersects(area);
-    });
-    hit
 }
 
 /// `EntityReference.getEntity(finalTarget, level)`：先试上次的 uid，UUID 对不上再按
@@ -570,7 +546,7 @@ fn base_tick(me: &mut Entity, ctx: &dyn EntityCtx) {
 
 /// `ProjectileUtil.getHitResultOnMoveVector(this, this::canHitEntity)`：方块按 `COLLIDER`
 /// 裁剪（含世界边界），再在裁剪后的线段上找放大 `computeMargin` 的碰撞箱里最近的生物或
-/// 玩家。离开主人之前不打主人；`noPhysics` 的实体（别的潜影弹）打不到。
+/// 玩家。离开主人之前不打主人那棵骑乘树；`noPhysics` 的实体（别的潜影弹）打不到。
 ///
 /// Clip blocks with `COLLIDER` (and the world border), then find the nearest mob or
 /// player whose box, inflated by `computeMargin`, the clipped segment enters. The
@@ -592,10 +568,10 @@ fn find_hit(
         .inflated(1.0);
     let margin = f64::from(((me.tick_count - 2) as f32 / 20.0).clamp(0.0, 0.3));
     let mut best: Option<(f64, Vec3, EntityUid, bool)> = None;
+    // `canHitEntity`：没离开主人之前不打和主人同一棵骑乘树上的目标。
+    // `canHitEntity`: targets in the owner's riding tree are skipped until the bullet leaves.
+    let tree = super::arrow::OwnerTree::new(ctx, bullet.owner, bullet.left_owner);
     let mut consider = |uid: EntityUid, bb: Aabb, player: bool| {
-        if !bullet.left_owner && bullet.owner == Some(uid) {
-            return;
-        }
         let Some(location) = clip_entity(bb.inflated(margin), from, to) else {
             return;
         };
@@ -606,6 +582,7 @@ fn find_hit(
     };
     ctx.for_each_other_in(area, &mut |other| {
         if other.is_pickable()
+            && !tree.excludes(ctx, other.uid, other.vehicle)
             && !matches!(&other.kind, KindPublic::Mob(mob) if !mob.is_alive() || mob.no_physics)
             && !matches!(other.kind, KindPublic::ShulkerBullet(_))
         {
@@ -614,7 +591,11 @@ fn find_hit(
     });
     blocks.for_each_player(&mut |player| {
         let bb = player_box(player);
-        if player.alive && !player.spectator && bb.intersects(area) {
+        if player.alive
+            && !player.spectator
+            && bb.intersects(area)
+            && !tree.excludes(ctx, player.uid, player.combat.vehicle)
+        {
             consider(player.uid, bb, true);
         }
     });

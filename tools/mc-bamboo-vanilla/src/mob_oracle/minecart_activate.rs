@@ -1,11 +1,13 @@
 //! 矿车压过通电激活铁轨的对拍：TNT 矿车 `primeFuse(null)`（`TNT_EXPLODES` 门控、引信 80、
 //! 实体事件 70、`TNT_PRIMED`），已点燃的不再点；普通矿车甩下乘客，乘客从自己发
-//! `ENTITY_DISMOUNT`。官方侧场景见 `MobOracle.playMinecartActivate`；两侧只滤掉矿车移动的 STEP。
+//! `ENTITY_DISMOUNT`。官方侧场景见 `MobOracle.playMinecartActivate`；两侧不滤事件，
+//! 矿车移动的 STEP 也比。
 //!
 //! Oracle replays for carts crossing a powered activator rail: a TNT cart runs
 //! `primeFuse(null)` (gated by `TNT_EXPLODES`, fuse 80, entity event 70, `TNT_PRIMED`) unless
 //! already lit; a rideable cart ejects its passenger, who posts `ENTITY_DISMOUNT`. The
-//! reference scene is `MobOracle.playMinecartActivate`; both sides drop only cart STEP events.
+//! reference scene is `MobOracle.playMinecartActivate`; neither side filters events, so the
+//! cart's STEP counts too.
 
 use super::*;
 
@@ -68,10 +70,11 @@ impl Report {
             };
             let mut entity = Entity::minecart(kind, start);
             entity.delta = Vec3::new(0.0, 0.0, 0.3);
-            if name.ends_with("_lit")
-                && let EntityKind::Minecart(data) = &mut entity.kind
-            {
-                data.fuse = 80;
+            if let EntityKind::Minecart(data) = &mut entity.kind {
+                if name.ends_with("_lit") {
+                    data.fuse = 80;
+                }
+                data.silent = name.ends_with("_silent");
             }
             let cart = world.spawn_entity(entity);
             let pig = name.ends_with("_pig").then(|| {
@@ -140,13 +143,6 @@ impl Report {
                 .map(std::mem::take)
                 .unwrap_or_default()
             {
-                // 矿车 `getMovementEmission()` 是 EVENTS，官方在 `Entity.move` 里发 STEP；Bamboo 的
-                // 矿车没有这一段（范围外），两侧都滤掉 STEP。
-                // Carts emit STEP from `Entity.move` in vanilla (movement emission EVENTS); Bamboo
-                // carts do not (out of scope), so both sides drop STEP.
-                if event == mc_bamboo_blocks::game_event::GameEvent::Step {
-                    continue;
-                }
                 events.push(format!(
                     "{tick}:{}:{}@{},{},{}",
                     event.full_name(),

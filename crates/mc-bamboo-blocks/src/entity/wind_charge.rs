@@ -193,6 +193,16 @@ impl World<'_> {
 
 /// `AbstractHurtingProjectile.tick`：`applyInertia` → 命中搜索 → `setPos` → `onHit`。
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    // `AbstractWindCharge.tick`：服务端先看 `getBlockY() > getMaxY() + 30`，是就在原地
+    // `explode(position())` 再 `discard`，这一刻不再走 `AbstractHurtingProjectile.tick`。
+    // `AbstractWindCharge.tick`: on the server, `getBlockY() > getMaxY() + 30` first explodes
+    // in place with `explode(position())` and discards, skipping
+    // `AbstractHurtingProjectile.tick` for the tick.
+    if me.block_position().y > ctx.blocks().max_y() + 30 {
+        ctx.emit(Command::WindChargeBurst, me);
+        me.removed = true;
+        return;
+    }
     let EntityKind::WindCharge(charge) = &mut me.kind else {
         return;
     };
@@ -256,12 +266,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
         me.removed = true;
     }
-    if me.position.y > f64::from(ctx.blocks().max_y() + 30) {
-        if let Some(hit) = hit {
-            ctx.emit(Command::WindChargeImpact(hit), me);
-        }
-        me.removed = true;
-    } else if let Some(hit) = hit {
+    if let Some(hit) = hit {
         ctx.emit(Command::WindChargeImpact(hit), me);
         me.removed = true;
     }
@@ -354,7 +359,6 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
     let EntityKind::WindCharge(charge) = &me.kind else {
         return;
     };
-    let variant = charge.variant;
     let owner = charge.owner;
     if let Some((target, player)) = hit.target {
         super::throwable_hit::redirect(me, world, target);
@@ -445,6 +449,24 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
         }
         _ => me.position,
     };
+    explode(me, world, center);
+    // `Projectile.onHit` 在 `onHitEntity` / `onHitBlock` 之后发 `PROJECTILE_LAND`。
+    // `Projectile.onHit` posts `PROJECTILE_LAND` after `onHitEntity` / `onHitBlock`.
+    match hit.block {
+        Some(block) => super::throwable_hit::land_on_block(me, world, block, owner),
+        None => super::throwable_hit::land_on_entity(me, world, hit.location, owner),
+    }
+}
+
+/// `WindCharge.explode` / `BreezeWindCharge.explode`：在 `center` 按变体的半径、击退和粒子爆炸。
+///
+/// `WindCharge.explode` / `BreezeWindCharge.explode`: explode at `center` with the variant's
+/// radius, knockback and particles.
+pub(crate) fn explode(me: &Entity, world: &mut World<'_>, center: Vec3) {
+    let EntityKind::WindCharge(charge) = &me.kind else {
+        return;
+    };
+    let variant = charge.variant;
     // `ServerExplosion.canTriggerBlocks`：玩家风弹恒真，旋风人风弹看 `mob_griefing`。
     let can_trigger_blocks = match variant {
         WindChargeVariant::Player => true,
@@ -476,10 +498,4 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
         variant.style(),
         true,
     );
-    // `Projectile.onHit` 在 `onHitEntity` / `onHitBlock` 之后发 `PROJECTILE_LAND`。
-    // `Projectile.onHit` posts `PROJECTILE_LAND` after `onHitEntity` / `onHitBlock`.
-    match hit.block {
-        Some(block) => super::throwable_hit::land_on_block(me, world, block, owner),
-        None => super::throwable_hit::land_on_entity(me, world, hit.location, owner),
-    }
 }

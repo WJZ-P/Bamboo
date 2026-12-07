@@ -1045,6 +1045,36 @@ fn check_inside_blocks(
     }
 }
 
+/// 生物的 `BubbleColumnBlock.entityInside`（`isPrecise` 已判过）：走 `Entity` 的
+/// `handleOnAboveBubbleColumn` / `handleOnInsideBubbleColumn`。`canSimulateMovement()` 是
+/// `AUTHORITATIVE_SIDE`：控制它的乘客是玩家时服务端不改速度。
+///
+/// A mob's `BubbleColumnBlock.entityInside` (`isPrecise` already checked), through `Entity`'s
+/// handlers. With a player controlling it the server leaves the speed alone.
+fn bubble_column_inside(
+    me: &mut Entity,
+    mob: &Mob,
+    ctx: &mut dyn EntityCtx,
+    pos: BlockPos,
+    down: bool,
+) {
+    let above = crate::entity::bubble_column::open_above(ctx.blocks(), pos);
+    let simulates = !mob
+        .controlling_passenger(me.passengers.first().copied())
+        .is_some_and(|rider| rider < crate::entity::FIRST_ENTITY_ID);
+    if simulates {
+        me.delta = crate::entity::bubble_column::entity_speed(me.delta, down, above);
+    }
+    if above {
+        ctx.emit(
+            crate::entity::ctx::Command::BubbleColumnParticles { pos },
+            me,
+        );
+    } else {
+        me.fall_distance = 0.0;
+    }
+}
+
 /// `checkInsideBlocks(from, to, collector, visited, max)`，返回最后的迭代号加一。
 #[expect(clippy::too_many_arguments, reason = "官方方法就是这几个参数")]
 fn inside_between(
@@ -1101,9 +1131,14 @@ fn inside_between(
                     f64::from(pos.y + 1),
                     f64::from(pos.z + 1),
                 ));
-            let _ = precise;
             collector.advance_step(iteration);
-            entity_inside(me, mob, ctx, state, pos, collector);
+            if state.is(blocks::BUBBLE_COLUMN) {
+                if precise {
+                    bubble_column_inside(me, mob, ctx, pos, state.get(crate::state::DRAG));
+                }
+            } else {
+                entity_inside(me, mob, ctx, state, pos, collector);
+            }
         }
         if in_fluid {
             collector.advance_step(iteration);

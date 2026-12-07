@@ -57,6 +57,9 @@ pub enum PlayerContact {
     Gateway,
     /// 方块伤害已经过判定，可能需要在结算前离床。 / An accepted block hit may need a bed exit.
     Hurt(mob::DamageKind, crate::level::PlayerHit),
+    /// 玩家在气泡柱顶格，`sendBubbleColumnParticles` 要用世界随机数。
+    /// The player is on a bubble column's top cell; the particles draw from the level random.
+    BubbleParticles,
 }
 
 /// 推动目标在轮到它时的姿势和位置。
@@ -407,6 +410,9 @@ impl World<'_> {
             };
             match players.contact(uid, now, pos, state) {
                 PlayerContact::Done => {}
+                PlayerContact::BubbleParticles => {
+                    crate::entity::bubble_column::send_particles(self, pos);
+                }
                 PlayerContact::Block(entity) => {
                     crate::behaviour::entity_inside::entity_inside(self, pos, state, &entity)
                 }

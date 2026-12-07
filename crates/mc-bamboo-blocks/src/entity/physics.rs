@@ -38,6 +38,21 @@ use crate::{
 /// `getDefaultGravity()`：下落方块和 TNT 都用默认重力。
 const GRAVITY: f64 = 0.04;
 
+/// 一次 `Entity.move` 走完（没被移除）时，`applyMovementEmissionAndPlaySound` 要的东西：
+/// 碰撞后的位移和 `getOnPosLegacy()` 那格。
+///
+/// What `applyMovementEmissionAndPlaySound` needs after one `Entity.move` that did not remove
+/// the entity: the collided movement and the `getOnPosLegacy()` cell.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Moved {
+    /// 碰撞后的位移。 / The movement after collisions.
+    pub movement: Vec3,
+    /// `getOnPosLegacy()`。
+    pub legacy_pos: BlockPos,
+    /// `getOnPosLegacy()` 那格的状态。 / The state at `getOnPosLegacy()`.
+    pub legacy_state: BlockState,
+}
+
 /// `getAirDrag()`：`0.98F`，这里保存的是那个 float 变成 double 之后的值。
 pub(crate) fn air_drag() -> f64 {
     f64::from(0.98_f32)
@@ -186,21 +201,24 @@ impl Entity {
     }
 
     /// `Entity.move`：先按轴解算碰撞，再落地判定、摔落伤害、反弹，最后按方块速度系数收尾。
-    pub(crate) fn move_entity(&mut self, ctx: &mut dyn EntityCtx, movement: Vec3) {
+    pub(crate) fn move_entity(&mut self, ctx: &mut dyn EntityCtx, movement: Vec3) -> Option<Moved> {
         // 潜影贝是硬碰撞体，掉落物、经验球这些也会落在它上面。
         // Shulkers are hard colliders: items, orbs and the like land on them too.
         let colliders =
             super::mob::shulker::movement_colliders(ctx, self.id, self.bounding_box(), movement);
-        self.move_entity_with_colliders(ctx, movement, &colliders);
+        self.move_entity_with_colliders(ctx, movement, &colliders)
     }
 
+    /// [`Self::move_entity`]，碰撞体由调用方收好。返回值见 [`Moved`]。
+    ///
+    /// [`Self::move_entity`] with the colliders gathered by the caller; see [`Moved`].
     pub(super) fn move_entity_with_colliders(
         &mut self,
         ctx: &mut dyn EntityCtx,
         movement: Vec3,
         colliders: &[Aabb],
-    ) {
-        self.move_nonliving(ctx, movement, colliders, false);
+    ) -> Option<Moved> {
+        self.move_nonliving(ctx, movement, colliders, false)
     }
 
     fn move_nonliving(
@@ -209,7 +227,7 @@ impl Entity {
         movement: Vec3,
         colliders: &[Aabb],
         client_controls: bool,
-    ) {
+    ) -> Option<Moved> {
         let world = ctx.blocks();
         let mut delta = movement;
         if self.stuck_speed_multiplier.length_sqr() > 1.0e-7 {
@@ -261,7 +279,7 @@ impl Entity {
             self.check_fall_damage(ctx, movement.y, effect_state);
         }
         if self.removed {
-            return;
+            return None;
         }
         if !client_controls
             && (moved_vertically && self.vertical_collision || self.horizontal_collision)
@@ -274,11 +292,109 @@ impl Entity {
                 movement,
             );
         }
+        let moved = Moved {
+            movement,
+            legacy_pos: effect_pos,
+            legacy_state: effect_state,
+        };
         if client_controls {
-            super::boat::emit_movement(self, ctx, movement);
+            super::boat::emit_movement(self, ctx, &moved);
+        } else if matches!(self.kind, EntityKind::Minecart(_)) {
+            // 活塞、潜影贝推的矿车也走 `Entity.move` 的移动事件；矿车自己一刻里的移动在
+            // `minecart::move_minecart` 里发（那时 `kind` 暂时换掉了）。
+            // Carts pushed by pistons or shulkers post movement events from `Entity.move` too;
+            // the cart's own tick emits them in `minecart::move_minecart`, where `kind` is
+            // swapped out.
+            super::minecart::emit_movement_in_kind(self, ctx, &moved);
         }
         let factor = f64::from(self.block_speed_factor(ctx.blocks()));
         self.delta = self.delta.multiply(factor, 1.0, factor);
+        Some(moved)
+    }
+
+    /// `Entity.applyMovementEmissionAndPlaySound` 只发事件（`MovementEmission.EVENTS`）的
+    /// 那部分：按位移累加 `moveDist`，跨过 `nextStep` 时决定发 `STEP` 还是 `SWIM`。
+    /// `isCrouching()` / `isSwimming()` 对载具恒为假。返回要发的事件和
+    /// `GameEvent.Context` 里的方块状态。
+    ///
+    /// The event-only part (`MovementEmission.EVENTS`) of
+    /// `Entity.applyMovementEmissionAndPlaySound`: accumulate `moveDist` along the movement
+    /// and, past `nextStep`, pick `STEP` or `SWIM`. `isCrouching()` / `isSwimming()` are always
+    /// false for vehicles. Returns the event and the context block state.
+    pub(crate) fn movement_events(
+        &self,
+        view: &dyn BlockView,
+        step: (&mut f32, &mut f32),
+        on_rails: bool,
+        moved: &Moved,
+    ) -> Option<(crate::game_event::GameEvent, Option<BlockState>)> {
+        use crate::game_event::GameEvent;
+        let (move_dist, next_step) = step;
+        let on_pos = self.on_pos(view, 1.0e-5);
+        let on_state = view.block_state(on_pos);
+        let climbable = |state: BlockState| {
+            state.is_tagged(block_tags::CLIMBABLE) || state.is(blocks::POWDER_SNOW)
+        };
+        let movement = moved.movement;
+        let distance = if climbable(on_state) {
+            movement.length()
+        } else {
+            (movement.x * movement.x + movement.z * movement.z).sqrt()
+        };
+        *move_dist += (distance * f64::from(0.6_f32)) as f32;
+        if *move_dist <= *next_step || on_state.is_air() {
+            return None;
+        }
+        // `vibrationAndSoundEffectsFromBlock`：先看 `getOnPosLegacy()` 那格，只有和
+        // `getOnPos()` 是同一格时它才发事件；不同格时由 `getOnPos()` 那格发。
+        // `vibrationAndSoundEffectsFromBlock`: the `getOnPosLegacy()` cell is checked first and
+        // only posts the event when it is the `getOnPos()` cell; otherwise that cell posts it.
+        let steps =
+            |state: BlockState| !state.is_air() && (self.on_ground || climbable(state) || on_rails);
+        let legacy = steps(moved.legacy_state);
+        let (stepped, event) = if on_pos == moved.legacy_pos {
+            (legacy, legacy.then_some(moved.legacy_state))
+        } else {
+            let support = steps(on_state);
+            (legacy || support, support.then_some(on_state))
+        };
+        let next = (*move_dist as i32).wrapping_add(1) as f32;
+        if stepped {
+            *next_step = next;
+            event.map(|state| (GameEvent::Step, Some(state)))
+        } else if self.in_water {
+            *next_step = next;
+            Some((GameEvent::Swim, None))
+        } else {
+            None
+        }
+    }
+
+    /// 发 [`Self::movement_events`] 选出的事件，来源是自己、位置是 `position()`。
+    ///
+    /// Post the event [`Self::movement_events`] picked, from this entity at `position()`.
+    pub(crate) fn emit_movement_event(
+        &mut self,
+        ctx: &mut dyn EntityCtx,
+        event: Option<(crate::game_event::GameEvent, Option<BlockState>)>,
+    ) {
+        let Some((event, affected_state)) = event else {
+            return;
+        };
+        let position = self.position;
+        let source = self.id;
+        ctx.emit(
+            Command::GameEvent {
+                event,
+                position,
+                context: crate::game_event::dispatch::EventContext {
+                    source_entity: Some(source),
+                    affected_state,
+                    ..Default::default()
+                },
+            },
+            self,
+        );
     }
 
     /// 撤销最近一次被校验拉回的移动记录。 / Removes the last rejected movement recording.
@@ -696,17 +812,20 @@ impl Entity {
                 {
                     triggers.cells.push((pos, state));
                 }
-                // `BubbleColumnBlock.entityInside` 只在 `isPrecise` 时起作用；这里只记船的，
-                // 别的实体的气泡柱效果不在范围里。
-                // `BubbleColumnBlock.entityInside` acts only when `isPrecise`; only boats are
-                // recorded here.
-                if boat
-                    && state.is(blocks::BUBBLE_COLUMN)
+                // `BubbleColumnBlock.entityInside` 只在 `isPrecise` 时起作用。船的覆写要用船
+                // 自己的状态，记下来交给船；别的实体当场改速度，粒子和世界随机数交给调用方。
+                // `BubbleColumnBlock.entityInside` acts only when `isPrecise`. Boats get the
+                // cells back for their own override; other entities change speed here and
+                // leave the particles and level-random draws to the caller.
+                if state.is(blocks::BUBBLE_COLUMN)
                     && (long_move || deflated.intersects(block_box(pos)))
                 {
-                    triggers
-                        .bubble_columns
-                        .push((pos, state.get(crate::state::DRAG)));
+                    let down = state.get(crate::state::DRAG);
+                    if boat {
+                        triggers.bubble_columns.push((pos, down));
+                    } else if self.bubble_column_inside(world, pos, down) {
+                        triggers.bubble_particles.push(pos);
+                    }
                 }
             }
             if self.remaining_fire_ticks > 0
@@ -818,6 +937,9 @@ pub(crate) struct InsideTriggers {
     /// 船穿过的气泡柱格子和它们的 `DRAG_DOWN`，按访问顺序。
     /// Bubble-column cells a boat went through, with their `DRAG_DOWN`, in visit order.
     bubble_columns: Vec<(BlockPos, bool)>,
+    /// 别的实体 `onAboveBubbleColumn` 要发粒子的格子，按访问顺序。
+    /// Cells where another entity's `onAboveBubbleColumn` sends particles, in visit order.
+    bubble_particles: Vec<BlockPos>,
 }
 
 impl InsideTriggers {
@@ -834,6 +956,9 @@ impl InsideTriggers {
     pub(crate) fn emit(self, me: &mut Entity, ctx: &mut dyn EntityCtx) {
         if let Some(pos) = self.sculk_sensor_step {
             ctx.emit(Command::StepOnSculkSensor { pos }, me);
+        }
+        for pos in self.bubble_particles {
+            ctx.emit(Command::BubbleColumnParticles { pos }, me);
         }
         for (pos, kind) in self.portals {
             me.enter_portal(pos, kind, |delay| ctx.enter_end_gateway(pos, delay));
@@ -855,6 +980,9 @@ impl InsideTriggers {
     ///
     /// Run directly when the caller already holds the `World`.
     pub(crate) fn apply(self, me: &mut Entity, world: &mut world::World) {
+        for pos in self.bubble_particles {
+            super::bubble_column::send_particles(world, pos);
+        }
         for (pos, kind) in self.portals {
             me.enter_portal(pos, kind, |_| EndGatewayBlockEntity::enter(world, pos));
         }
@@ -1093,7 +1221,8 @@ pub fn enclosed_in_air(bounds: Aabb, mut block_at: impl FnMut(BlockPos) -> Block
 /// `checkInsideBlocks` 访问到、实体确实在里面的格子，按访问顺序，每格一次，带着访问时的状态。
 ///
 /// 玩家的 `applyEffectsFromBlocks` 用它：调用方逐格分发 `entityInside`（蜘蛛网、细雪、甜浆果丛
-/// 的 `makeStuckInBlock`，甜浆果丛的伤害，压力板和绊线）。
+/// 的 `makeStuckInBlock`，甜浆果丛的伤害，压力板和绊线，气泡柱）。气泡柱只在 `isPrecise` 时
+/// 起作用，不精确的那次访问照样占掉这一格，但不交出去。
 ///
 /// The cells `checkInsideBlocks` finds the entity inside, in visit order, once each, with the state
 /// read at the visit. The player's `applyEffectsFromBlocks` dispatches `entityInside` per cell.
@@ -1104,6 +1233,7 @@ pub fn inside_cells(
     mut block_at: impl FnMut(BlockPos) -> BlockState,
 ) -> Vec<(BlockPos, BlockState)> {
     let mut inside = Vec::new();
+    let mut skipped = Vec::new();
     for segment in segments {
         let mut pos = segment.from;
         let delta = segment.to.subtract(segment.from);
@@ -1120,7 +1250,7 @@ pub fn inside_cells(
                             &mut box_at,
                             context,
                             &mut block_at,
-                            &mut inside,
+                            (&mut inside, &mut skipped),
                             max_iterations,
                         );
                         pos = to;
@@ -1134,7 +1264,7 @@ pub fn inside_cells(
                     &mut box_at,
                     context,
                     &mut block_at,
-                    &mut inside,
+                    (&mut inside, &mut skipped),
                     16,
                 );
             }
@@ -1146,7 +1276,7 @@ pub fn inside_cells(
                 &mut box_at,
                 context,
                 &mut block_at,
-                &mut inside,
+                (&mut inside, &mut skipped),
                 1,
             );
         }
@@ -1160,10 +1290,11 @@ fn inside_between(
     box_at: &mut impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     block_at: &mut impl FnMut(BlockPos) -> BlockState,
-    inside: &mut Vec<(BlockPos, BlockState)>,
+    (inside, skipped): (&mut Vec<(BlockPos, BlockState)>, &mut Vec<BlockPos>),
     max_iterations: i32,
 ) -> i32 {
     let deflated = box_at(to).deflate(1.0e-5, 1.0e-5, 1.0e-5);
+    let long_move = from.distance_to_sqr(to) > 0.999_990_000_000_252_6 * 0.999_990_000_000_252_6;
     let mut iterations = 0;
     let mut visit = |pos: BlockPos, iteration: i32| -> bool {
         if iteration >= max_iterations {
@@ -1178,8 +1309,13 @@ fn inside_between(
         let bounds = box_at(from);
         let inside_block = shape::is_unit_cube(&inside_boxes)
             || bounds.collided_along_vector(to.subtract(from), &world_boxes(&inside_boxes, pos));
-        if inside_block && !inside.iter().any(|(seen, _)| *seen == pos) {
-            inside.push((pos, state));
+        if inside_block && !inside.iter().any(|(seen, _)| *seen == pos) && !skipped.contains(&pos) {
+            if state.is(blocks::BUBBLE_COLUMN) && !long_move && !deflated.intersects(block_box(pos))
+            {
+                skipped.push(pos);
+            } else {
+                inside.push((pos, state));
+            }
         }
         true
     };

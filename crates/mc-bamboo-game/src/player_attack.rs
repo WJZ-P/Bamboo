@@ -2193,6 +2193,25 @@ struct PiercingSpec {
     hit_sound: Option<String>,
 }
 
+/// 穿刺命中的目标是哪一类：`Player.stabAttack` 对 `LivingEntity`、载具和依附实体各走一条路。
+///
+/// Which kind of target a stab hit: `Player.stabAttack` takes a different path for a
+/// `LivingEntity`, a vehicle and a block-attached entity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpearTarget {
+    /// 生物或玩家。 / A mob or a player.
+    Living,
+    /// 船或矿车：`VehicleEntity.hurtServer`。 / A boat or minecart.
+    Vehicle,
+    /// 画、展示框、拴绳结或坐垫（`BlockAttachedEntity`）。`may_interact` 是
+    /// `level.mayInteract(player, pos)`：边界内且不受出生点保护。
+    ///
+    /// A painting, item frame, leash knot or cushion (`BlockAttachedEntity`).
+    /// `may_interact` is `level.mayInteract(player, pos)`: inside the border and not spawn
+    /// protected.
+    Attached { may_interact: bool, cushion: bool },
+}
+
 /// 一次穿刺命中的目标。
 #[derive(Clone, Copy)]
 struct SpearHit {
@@ -2201,6 +2220,7 @@ struct SpearHit {
     is_player: bool,
     /// 命中前的血量，`damageStatsAndHearts` 用它算 `DAMAGE_DEALT` 统计。
     health: f32,
+    target: SpearTarget,
 }
 
 /// 把 `sound` / `hit_sound` 的 `Holder` 换成注册表名字。
@@ -2256,6 +2276,8 @@ struct StabSetup {
     s: f32,
     crouching: bool,
     fall_distance: f64,
+    /// 刺的人的 UUID，载具伤害来源要。 / The attacker's UUID, for the vehicle damage source.
+    uuid: [u8; 16],
 }
 
 /// `PlayerActionKind::Stab` 的分发：`handlePlayerAction` 的 STAB 分支 →
@@ -2269,11 +2291,52 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
     };
     let hits = spear_hits(region, id, &setup);
     let mut hit_targets = Vec::new();
+    // `causeExtraKnockback` 每推一下（力道大于零）攻击者自己 `×0.6` 并停止疾跑。
+    // Each `causeExtraKnockback` with a positive strength damps the attacker by 0.6 and
+    // stops its sprint.
+    let mut damps = 0;
+    let adventure = region
+        .players
+        .get(&id)
+        .is_some_and(|player| player.game_mode == GameMode::Adventure);
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
         for target in &hits {
-            if stab_hit(&mut world, id, &setup, target).is_some() {
+            let knockback = setup.spec.deals_knockback;
+            let landed = match target.target {
+                SpearTarget::Living => stab_hit(&mut world, id, &setup, target).is_some(),
+                SpearTarget::Vehicle => {
+                    // 不在用物品：`magicBoost × s`、`base × baseDamageScaleFactor`。
+                    // Not using an item: `magicBoost × s`, `base × baseDamageScaleFactor`.
+                    let magic = damage_bonus(&setup.held, target.entity_type) * setup.s;
+                    let base =
+                        setup.base_damage * (BASE_SCALE_MIN + setup.s * setup.s * BASE_SCALE_SPAN);
+                    stab_vehicle(
+                        &mut world,
+                        id,
+                        &setup,
+                        target,
+                        Some(base + magic),
+                        knockback,
+                    )
+                }
+                SpearTarget::Attached {
+                    may_interact,
+                    cushion,
+                } => stab_attached(
+                    &mut world,
+                    id,
+                    &setup,
+                    target,
+                    (may_interact, cushion && adventure),
+                    knockback,
+                ),
+            };
+            if landed {
+                if setup.spec.deals_knockback {
+                    damps += 1 + usize::from(setup.knockback > 0.0);
+                }
                 hit_targets.push(*target);
             }
         }
@@ -2289,6 +2352,9 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
         world.drain_effects()
     };
     interaction::send_effects(region, Some(id), &effects);
+    for _ in 0..damps {
+        damp_attacker(region, id);
+    }
     // `onAttack()`：重置攻击冷却。
     if let Some(player) = region.players.get_mut(&id) {
         player.attack_strength_ticker = 0;
@@ -2373,6 +2439,7 @@ fn stab_setup(region: &Region, id: PlayerId) -> Option<StabSetup> {
         s: strength_scale(player.attack_strength_ticker, delay),
         crouching: player.sync.is_crouching(),
         fall_distance: player.motion.fall_distance,
+        uuid: *player.uuid.as_bytes(),
     })
 }
 
@@ -2449,26 +2516,82 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
     let area = area
         .expanded_towards(expand.x, expand.y, expand.z)
         .inflated(1.0);
-    // 候选收集（不借 `block_level`）。
-    let mut candidates: Vec<(i32, Aabb, i32, bool, f32)> = Vec::new();
+    // 候选收集（不借 `block_level`）。`PiercingWeapon.canHitEntity`：活着、不是
+    // `Invulnerable`、`canBeHitByProjectile`（生物、船、矿车和依附实体都 `isPickable`），
+    // 而且和刺的人不在同一棵骑乘树上（`isPassengerOfSameVehicle`）。
+    // Candidates, collected without borrowing `block_level`. `PiercingWeapon.canHitEntity`:
+    // alive, not `Invulnerable`, `canBeHitByProjectile` (mobs, boats, minecarts and
+    // block-attached entities are all `isPickable`), and not in the attacker's riding tree
+    // (`isPassengerOfSameVehicle`).
+    use mc_bamboo_blocks::entity::{KindPublic, KindState};
+    let root_of = |uid: i32, vehicle: Option<i32>| {
+        vehicle.map_or(uid, |vehicle| crate::riding::root_vehicle(region, vehicle))
+    };
+    let attacker_root = root_of(
+        id.0,
+        region
+            .players
+            .get(&id)
+            .and_then(|player| player.riding.vehicle),
+    );
+    let mut candidates: Vec<(Aabb, SpearHit, Option<BlockPos>)> = Vec::new();
     region
         .entities
         .for_each_row_by_home_section(area, None, &mut |row| {
             let public = &row.public;
-            let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
+            if public.removed {
                 return;
+            }
+            // 依附实体的 `mayInteract` 先占位，借完实体表再补。
+            // An attached entity's `mayInteract` is a placeholder until the table borrow ends.
+            let attached = |cushion| SpearTarget::Attached {
+                may_interact: false,
+                cushion,
             };
-            if public.removed || mob.health <= 0.0 {
+            let (target, health, attach_pos) = match (&public.kind, &row.state.kind) {
+                (KindPublic::Mob(mob), _) if mob.health > 0.0 => {
+                    (SpearTarget::Living, mob.health, None)
+                }
+                (_, KindState::Boat(boat)) if !boat.invulnerable => {
+                    (SpearTarget::Vehicle, 0.0, None)
+                }
+                (_, KindState::Minecart(cart)) if !cart.invulnerable => {
+                    (SpearTarget::Vehicle, 0.0, None)
+                }
+                (KindPublic::Painting(painting), _) => (attached(false), 0.0, Some(painting.pos)),
+                (KindPublic::ItemFrame(frame), _) => (attached(false), 0.0, Some(frame.pos)),
+                (KindPublic::LeashKnot { pos }, _) => (attached(false), 0.0, Some(*pos)),
+                (KindPublic::Cushion(seat), _) if !seat.base.invulnerable => {
+                    (attached(true), 0.0, Some(seat.pos))
+                }
+                _ => return,
+            };
+            if root_of(public.uid, public.vehicle) == attacker_root {
                 return;
             }
             candidates.push((
-                public.uid,
                 public.bounding_box(),
-                public.kind.entity_type(),
-                false,
-                mob.health,
+                SpearHit {
+                    id: public.uid,
+                    entity_type: public.kind.entity_type(),
+                    is_player: false,
+                    health,
+                    target,
+                },
+                attach_pos,
             ));
         });
+    // `Level.mayInteract(player, pos)`：挂着的那一格在世界边界内、不受出生点保护。
+    // `Level.mayInteract(player, pos)`: the attached cell is inside the border and not spawn
+    // protected.
+    for (_, hit, attach_pos) in &mut candidates {
+        if let (Some(pos), SpearTarget::Attached { may_interact, .. }) =
+            (*attach_pos, &mut hit.target)
+        {
+            *may_interact = region.global.world_border.is_within_bounds_pos(pos)
+                && !crate::spawn_protection::protects(region, id, pos);
+        }
+    }
     // `PiercingWeapon.canHitEntity`：目标和刺的人都是玩家、而 `canHarmPlayer` 为假
     // （PVP 关着，或者同队且不许友军伤害）时，射线直接穿过，不算命中。
     // `PiercingWeapon.canHitEntity`: when both are players and `canHarmPlayer` is false
@@ -2478,17 +2601,22 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
             || player.game_mode == GameMode::Spectator
             || player.health.health <= 0.0
             || !can_harm_player(region, id, player.id.0)
+            || root_of(player.id.0, player.riding.vehicle) == attacker_root
         {
             continue;
         }
         let bb = player.bounding_box();
         if bb.intersects(area) {
             candidates.push((
-                player.id.0,
                 bb,
-                mc_bamboo_data::registries::entity_type::PLAYER,
-                true,
-                player.health.health,
+                SpearHit {
+                    id: player.id.0,
+                    entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
+                    is_player: true,
+                    health: player.health.health,
+                    target: SpearTarget::Living,
+                },
+                None,
             ));
         }
     }
@@ -2497,14 +2625,9 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
     let mut hits = Vec::new();
     let (mut level, ticks) = region.block_level();
     let world = World::new(&mut level, ticks);
-    for (uid, bb, entity_type, is_player, health) in candidates {
+    for (bb, hit, _) in candidates {
         if spear_clip_hit(&world, bb, setup.eye, setup.min_point, context, margin) {
-            hits.push(SpearHit {
-                id: uid,
-                entity_type,
-                is_player,
-                health,
-            });
+            hits.push(hit);
         }
     }
     hits
@@ -2566,6 +2689,102 @@ fn stab_hit(
     }
 }
 
+/// `Player.stabAttack` 打船或矿车：`hurtOrSimulate` 走 `VehicleEntity.hurtServer`（和普通攻击、
+/// 爆炸、投射物共用 [`World::hurt_vehicle_directly`]），击退是 `Entity.push`。受伤了还要跑
+/// 武器的 `doPostAttackEffectsWithItemSource`（火焰附加点着载具）。返回 `stabAttack` 的结果：
+/// 受伤或带击退都算命中。
+///
+/// `Player.stabAttack` on a boat or minecart: `hurtOrSimulate` runs `VehicleEntity.hurtServer`
+/// (shared with melee, explosions and projectiles through [`World::hurt_vehicle_directly`]) and
+/// the knockback is `Entity.push`. A hurt vehicle also gets the weapon's
+/// `doPostAttackEffectsWithItemSource` (Fire Aspect sets it alight). Returns what `stabAttack`
+/// returns: hurt or knocked back counts as a hit.
+///
+/// `amount` 是 `dealsDamage` 时的伤害（`None` 不调 `hurtOrSimulate`），`knockback` 是
+/// `dealsKnockback`。 / `amount` is the damage when `dealsDamage` (`None` skips
+/// `hurtOrSimulate`); `knockback` is `dealsKnockback`.
+fn stab_vehicle(
+    world: &mut World<'_>,
+    attacker: PlayerId,
+    setup: &StabSetup,
+    target: &SpearHit,
+    amount: Option<f32>,
+    knockback: bool,
+) -> bool {
+    let hurt = amount.is_some_and(|amount| {
+        let mut source = DamageSource::player(attacker.0, setup.position, setup.creative);
+        source.kind = mc_bamboo_blocks::entity::mob::DamageKind::Spear;
+        source.attacker_uuid = Some(setup.uuid);
+        if let Ok(weapon) = u16::try_from(setup.held.item) {
+            source = source.with_weapon(weapon);
+        }
+        world.hurt_vehicle_directly(target.id, &source, amount)
+    });
+    if knockback {
+        // `causeExtraKnockback(0.4)` 再 `causeExtraKnockback(getKnockback)`，非生物走 `push`。
+        push_non_living(world, target.id, 0.4, setup.yaw);
+        push_non_living(world, target.id, setup.knockback, setup.yaw);
+    }
+    if hurt {
+        post_attack_effects(world, target.id, &setup.held, target.entity_type, false);
+    }
+    hurt || knockback
+}
+
+/// `Player.causeExtraKnockback` 对非生物目标：`push(-sin(yRot)·k, 0.1, cos(yRot)·k)`，
+/// 力道不大于零时什么都不做。
+///
+/// `Player.causeExtraKnockback` on a non-living target: `push(-sin(yRot)·k, 0.1, cos(yRot)·k)`;
+/// nothing for a strength of zero or less.
+fn push_non_living(world: &mut World<'_>, entity_id: i32, amount: f32, yaw: f32) {
+    if amount <= 0.0 {
+        return;
+    }
+    let radians = f64::from(yaw * (std::f32::consts::PI / 180.0));
+    let dx = f64::from(-mth::sin(radians) * amount);
+    let dz = f64::from(mth::cos(radians) * amount);
+    world.push_mob(entity_id, Vec3::new(dx, 0.1, dz));
+}
+
+/// `Player.stabAttack` 打依附实体：`cannotAttack` 先跑 `BlockAttachedEntity.skipAttackInteraction`，
+/// `mayInteract` 不成立就到此为止，否则用普通的 `playerAttack` 伤害 0 打一下，打碎了也到此为止
+/// （不算命中）。打不碎的只有不许建造的玩家对坐垫、非创造玩家对固定展示框；矛的伤害对它们同样
+/// 不成立，带击退时 `push` 把坐垫推碎（固定展示框不理 `push`），算命中。
+///
+/// `Player.stabAttack` on a block-attached entity: `cannotAttack` first runs
+/// `BlockAttachedEntity.skipAttackInteraction`, which stops on a failed `mayInteract` and
+/// otherwise hits with a plain `playerAttack` of 0; breaking it also stops there (not a hit).
+/// Only a cushion against a player who may not build and a fixed item frame against a
+/// non-creative player survive; the spear damage fails on them too, and with knockback the
+/// `push` breaks the cushion (a fixed frame ignores `push`), which counts as a hit.
+///
+/// `knockback` 是 `dealsKnockback`。 / `knockback` is `dealsKnockback`.
+fn stab_attached(
+    world: &mut World<'_>,
+    attacker: PlayerId,
+    setup: &StabSetup,
+    target: &SpearHit,
+    (may_interact, cushion_denied): (bool, bool),
+    knockback: bool,
+) -> bool {
+    if !may_interact {
+        return false;
+    }
+    let broken = !cushion_denied
+        && world.hurt_hanging(
+            target.id,
+            mc_bamboo_blocks::entity::hanging::HangingHurt::player(setup.creative)
+                .with_source(Some(attacker.0)),
+        );
+    if broken || !knockback {
+        return false;
+    }
+    if cushion_denied {
+        world.push_cushion(target.id);
+    }
+    true
+}
+
 /// `Player.stabAttack` 命中之后的收尾：附魔暴击动画、伤害统计、耐久、`lastHurtMob`
 /// 和饥饿。每个命中目标各做一遍。
 fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[SpearHit]) {
@@ -2573,6 +2792,20 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
         let magic = damage_bonus(&setup.held, target.entity_type) * setup.s;
         if magic > 0.0 {
             send_animate(region, id, target.id, Animate::MAGIC_CRITICAL_HIT);
+        }
+        // 载具和依附实体不是 `LivingEntity`：`setLastHurtMob` 记成空，`itemAttackInteraction`
+        // 没有 `hurtEnemy`（不掉耐久、不记 `ITEM_USED`），`damageStatsAndHearts` 什么都不做，
+        // 只剩饥饿。
+        // Vehicles and attached entities are not a `LivingEntity`: `setLastHurtMob` stores
+        // null, `itemAttackInteraction` has no `hurtEnemy` (no durability, no `ITEM_USED`) and
+        // `damageStatsAndHearts` does nothing, leaving only the exhaustion.
+        if target.target != SpearTarget::Living {
+            if let Some(player) = region.players.get_mut(&id) {
+                let now = player.entity_ticks;
+                player.combat_memory.set_last_hurt_mob(None, now);
+            }
+            player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
+            continue;
         }
         // `damageStatsAndHearts`：`DAMAGE_DEALT` 统计和伤害指示粒子。
         let actual_damage = damage_taken(region, target.id, target.health);
@@ -2791,6 +3024,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         s: 1.0,
         crouching: player.sync.is_crouching(),
         fall_distance: player.motion.fall_distance,
+        uuid: *player.uuid.as_bytes(),
     };
     let hits = spear_hits(region, id, &setup);
     // 逐实体：`wasRecentlyStabbed` 跳过、记下、算 `rel`、三组条件，全假跳过。
@@ -2836,23 +3070,66 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         }
     }
     let mut hit_targets: Vec<(SpearHit, f32)> = Vec::new();
+    let mut damps = 0;
+    let adventure = region.players[&id].game_mode == GameMode::Adventure;
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
         for (hit, plan) in &to_hit {
-            if let Some(magic) = kinetic_stab_hit(&mut world, id, &setup, hit, plan) {
+            let magic = damage_bonus(&setup.held, hit.entity_type);
+            let landed = match hit.target {
+                SpearTarget::Living => {
+                    kinetic_stab_hit(&mut world, id, &setup, hit, plan).is_some()
+                }
+                SpearTarget::Vehicle => stab_vehicle(
+                    &mut world,
+                    id,
+                    &setup,
+                    hit,
+                    plan.damage.then_some(plan.dmg_amt + magic),
+                    plan.knockback,
+                ),
+                SpearTarget::Attached {
+                    may_interact,
+                    cushion,
+                } => stab_attached(
+                    &mut world,
+                    id,
+                    &setup,
+                    hit,
+                    (may_interact, cushion && adventure),
+                    plan.knockback,
+                ),
+            };
+            if landed {
+                if plan.knockback {
+                    damps += 1 + usize::from(setup.knockback > 0.0);
+                }
                 hit_targets.push((*hit, magic));
             }
         }
         world.drain_effects()
     };
     interaction::send_effects(region, Some(id), &effects);
+    for _ in 0..damps {
+        damp_attacker(region, id);
+    }
     let hit_any = !hit_targets.is_empty();
     // `Player.stabAttack` 命中后的收尾：附魔暴击动画、伤害统计、耐久、`lastHurtMob`
     // 和饥饿（每命中目标一遍）。
     for (target, magic) in &hit_targets {
         if *magic > 0.0 {
             send_animate(region, id, target.id, Animate::MAGIC_CRITICAL_HIT);
+        }
+        // 载具和依附实体不是 `LivingEntity`，见 [`finish_stab`]。
+        // Vehicles and attached entities are not a `LivingEntity`; see [`finish_stab`].
+        if target.target != SpearTarget::Living {
+            if let Some(player) = region.players.get_mut(&id) {
+                let now = player.entity_ticks;
+                player.combat_memory.set_last_hurt_mob(None, now);
+            }
+            player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
+            continue;
         }
         let actual_damage = damage_taken(region, target.id, target.health);
         item_use_stats::award_damage_dealt(region, id, (actual_damage * 10.0).round() as i32);
@@ -3586,6 +3863,106 @@ mod tests {
         crate::player_hurt::on_attack(&mut region, id, boat);
 
         assert!(vehicle_damage(&region, boat) > 0.0);
+    }
+
+    /// 正前方（+Z）两格、悬在眼睛高度的一个实体前面站一个满充能、拿铁长矛的玩家。
+    ///
+    /// A fully charged player holding an iron spear, facing +Z at a target two blocks away at
+    /// eye height.
+    fn spear_region(mode: GameMode) -> (Region, PlayerId) {
+        let mut region = Region::new(2, 20, false);
+        let mut player = player_holding(mode, stack(mc_bamboo_data::items::IRON_SPEAR));
+        player.attack_strength_ticker = 100;
+        region.insert_player(player);
+        (region, PlayerId(1))
+    }
+
+    /// `PiercingWeapon.canHitEntity` 只要 `canBeHitByProjectile`：船也算，`Player.stabAttack`
+    /// 走 `VehicleEntity.hurtServer`。
+    ///
+    /// `PiercingWeapon.canHitEntity` only asks for `canBeHitByProjectile`, which boats pass,
+    /// and `Player.stabAttack` runs `VehicleEntity.hurtServer`.
+    #[test]
+    fn a_spear_stab_hurts_a_boat_in_its_path() {
+        use mc_bamboo_data::registries::entity_type;
+        let (mut region, id) = spear_region(GameMode::Survival);
+        let boat = region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::boat(
+                entity_type::OAK_BOAT,
+                Vec3::new(0.5, 65.3, 2.5),
+            ));
+
+        on_stab(&mut region, id);
+
+        assert!(vehicle_damage(&region, boat) > 0.0);
+    }
+
+    /// `isPassengerOfSameVehicle`：刺的人坐着的船不在候选里。
+    ///
+    /// `isPassengerOfSameVehicle`: the boat the attacker rides is not a candidate.
+    #[test]
+    fn a_spear_stab_skips_the_attackers_own_boat() {
+        use mc_bamboo_data::registries::entity_type;
+        let (mut region, id) = spear_region(GameMode::Survival);
+        let boat = region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::boat(
+                entity_type::OAK_BOAT,
+                Vec3::new(0.5, 65.3, 2.5),
+            ));
+        region.players.get_mut(&id).expect("玩家").riding.vehicle = Some(boat);
+
+        on_stab(&mut region, id);
+
+        assert_eq!(vehicle_damage(&region, boat), 0.0);
+    }
+
+    /// `Invulnerable` 的载具 `isInvulnerableToPiercingWeapon`，射线直接穿过。
+    ///
+    /// An `Invulnerable` vehicle is `isInvulnerableToPiercingWeapon`; the ray passes through.
+    #[test]
+    fn a_spear_stab_passes_through_an_invulnerable_minecart() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind, minecart::MinecartKind};
+        let (mut region, id) = spear_region(GameMode::Creative);
+        let mut entity = Entity::minecart(MinecartKind::Rideable, Vec3::new(0.5, 65.3, 2.5));
+        if let EntityKind::Minecart(cart) = &mut entity.kind {
+            cart.invulnerable = true;
+        }
+        let cart = region.entities.spawn(entity);
+
+        on_stab(&mut region, id);
+
+        // 创造模式的攻击者照官方能打无敌载具，所以没受伤只能是因为被过滤掉了。
+        // A creative attacker could hurt an invulnerable vehicle, so no damage means filtered.
+        assert_eq!(vehicle_damage(&region, cart), 0.0);
+        assert!(region.entities.public_at(cart).is_some_and(|p| !p.removed));
+    }
+
+    /// 依附实体：`skipAttackInteraction` 用普通攻击打碎画，`stabAttack` 到此为止。
+    ///
+    /// Attached entities: `skipAttackInteraction` breaks the painting with a plain player
+    /// attack and `stabAttack` stops there.
+    #[test]
+    fn a_spear_stab_breaks_a_painting() {
+        use mc_bamboo_core::Direction;
+        let (mut region, id) = spear_region(GameMode::Survival);
+        let painting = region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::painting(
+                BlockPos::new(0, 65, 1),
+                Direction::North,
+                0,
+            ));
+
+        on_stab(&mut region, id);
+
+        assert!(
+            region
+                .entities
+                .public_at(painting)
+                .is_none_or(|public| public.removed)
+        );
     }
 
     /// 官方 `ApplyMobEffect` 对节肢杀手的三次取数全来自受害者自己的随机源，

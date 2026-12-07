@@ -208,6 +208,12 @@ fn spawn(world: &mut World<'_>, spawn: &[f64; 9]) -> i32 {
             ThrowableKind::ExperienceBottle,
         ),
         8 => throwable(ItemStack::new(items::SNOWBALL, 1), ThrowableKind::Snowball),
+        10 => Entity::ground_item_with_delta(position, ItemStack::new(items::STICK, 1), delta),
+        11 => throwable(
+            ItemStack::new(items::ENDER_PEARL, 1),
+            ThrowableKind::EnderPearl,
+        ),
+        12 => Entity::by_mob_type(MobType::ArmorStand, position),
         _ => Entity::arrow(position),
     };
     let id = world.spawn_entity(entity);
@@ -225,6 +231,9 @@ fn spawn(world: &mut World<'_>, spawn: &[f64; 9]) -> i32 {
             EntityKind::Arrow(arrow) => arrow.pitch = 0.0,
             EntityKind::Egg(egg) => egg.x_rot = 0.0,
             EntityKind::SplashPotion(potion) => potion.x_rot = 0.0,
+            // 盔甲架在官方不是 `Mob`，不设 `NoAI`。
+            // An armor stand is no `Mob` in vanilla, so it keeps its AI flag.
+            EntityKind::Mob(mob) if kind == 12 => mob.x_rot = 0.0,
             EntityKind::Mob(mob) => {
                 mob.no_ai = true;
                 mob.persistence_required = true;

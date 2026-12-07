@@ -1651,6 +1651,14 @@ pub enum Command {
     FreezeWater {
         cells: Vec<BlockPos>,
     },
+    /// `Entity.sendBubbleColumnParticles`：在气泡柱这一格的上面发粒子，取 8 次世界随机数。
+    /// 并行模式落地时才取，次数不变。
+    ///
+    /// `Entity.sendBubbleColumnParticles`: particles above this bubble-column cell, drawing
+    /// eight level-random doubles; the parallel driver draws them at commit, same count.
+    BubbleColumnParticles {
+        pos: BlockPos,
+    },
     /// 灵魂疾行 `TICK` 的 `minecraft:soul` 粒子：服务端沿用既有粒子命令的做法，
     /// 消耗实体随机数但不单独发粒子包。
     ///
@@ -1719,6 +1727,10 @@ pub enum Command {
     },
     /// 风弹这一刻命中：`AbstractWindCharge.onHitBlock` / `onHitEntity` 的爆炸。
     WindChargeImpact(super::wind_charge::WindChargeHit),
+    /// `AbstractWindCharge.tick`：飞出 `getMaxY() + 30` 后在原地 `explode(position())`。
+    ///
+    /// `AbstractWindCharge.tick`: above `getMaxY() + 30` it runs `explode(position())` in place.
+    WindChargeBurst,
     /// `WitherBoss.performRangedAttack`：射出一枚凋灵之首。
     ///
     /// `WitherBoss.performRangedAttack`: fire one wither skull.
@@ -1938,6 +1950,16 @@ pub enum Command {
     /// `Entity.spawnAtLocation`：生成一件掉落物。
     DropItem {
         stack: ItemStack,
+    },
+    /// 正在 tick 的载具自己受环境伤害（岩浆、着火）：走 `VehicleEntity.hurtServer`
+    /// （[`crate::World::hurt_ticking_vehicle`]）；岩浆再按 `Entity.lavaHurt` 放烧伤声。
+    ///
+    /// The ticking vehicle takes environmental damage (lava, fire) through
+    /// `VehicleEntity.hurtServer` ([`crate::World::hurt_ticking_vehicle`]); lava then plays the
+    /// burn sound like `Entity.lavaHurt`.
+    VehicleEnvironmentHurt {
+        kind: super::mob::DamageKind,
+        amount: f32,
     },
     /// 容器物品被毁时在原地生成一件掉落物，速度用实体自己的随机源。
     /// `ItemUtils.onContainerDestroyed`: `new ItemEntity(level, x, y, z, stack)`.
@@ -2896,11 +2918,11 @@ pub enum Command {
     },
     /// 激活铁轨触发命令。 / An activator rail triggers a command.
     ActivateMinecartCommand(super::minecart::CommandActivation),
-    /// `MinecartTNT.primeFuse`：激活铁轨点燃了 TNT 矿车，广播实体事件 70，在矿车位置放
-    /// `TNT_PRIMED`（方块音源，1 / 1）。
+    /// `MinecartTNT.primeFuse`：激活铁轨点燃了 TNT 矿车，广播实体事件 70，不静音时在矿车
+    /// 位置放 `TNT_PRIMED`（方块音源，1 / 1）。
     ///
     /// `MinecartTNT.primeFuse`: an activator rail lit a TNT cart; broadcast entity event 70
-    /// and play `TNT_PRIMED` at the cart (blocks, 1 / 1).
+    /// and, unless the cart is silent, play `TNT_PRIMED` at it (blocks, 1 / 1).
     MinecartPrimed,
     /// 移动后推进刷怪笼矿车。 / Tick the cart's spawner after movement.
     TickMinecartSpawner,
@@ -3092,6 +3114,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 }
             }
         }
+        Command::BubbleColumnParticles { pos } => super::bubble_column::send_particles(world, pos),
         Command::SoulSpeedParticles { .. } => {
             let _ = me.random.next_double();
             let _ = me.random.next_double();
@@ -3134,6 +3157,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::EndCrystalFire { pos } => super::end_crystal::apply_fire(world, pos),
         Command::WindChargeImpact(hit) => super::wind_charge::impact(me, world, hit),
+        Command::WindChargeBurst => super::wind_charge::explode(me, world, me.position),
         Command::ShootWitherSkull(shot) => {
             world.spawn_wither_skull_shot(&shot);
         }
@@ -3312,6 +3336,26 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::DropItem { stack } => {
             world.spawn_at_location(me.position, stack);
+        }
+        Command::VehicleEnvironmentHurt { kind, amount } => {
+            let source = super::mob::DamageSource::environment(kind);
+            let hurt = world.hurt_ticking_vehicle(me, &source, amount);
+            // `Entity.lavaHurt`：`hurtServer` 为真（已移除也返回真）、`shouldPlayLavaHurtSound`
+            // 缺省为真、不静音时放 `GENERIC_BURN`，音高取实体随机数。
+            // `Entity.lavaHurt`: when `hurtServer` returns true (a removed vehicle does too),
+            // `shouldPlayLavaHurtSound` defaults to true and the entity is not silent, play
+            // `GENERIC_BURN` with a pitch from the entity random.
+            if hurt && kind == super::mob::DamageKind::Lava {
+                let pitch = 2.0 + me.random.next_float() * 0.4;
+                world.play_sound(
+                    me.position,
+                    mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.burn"),
+                    mc_bamboo_data::sounds::NEUTRAL,
+                    0.4,
+                    pitch,
+                    false,
+                );
+            }
         }
         Command::DropItemAtPosition { stack, position } => {
             if !stack.is_empty() {
@@ -4211,14 +4255,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 entity: me.id,
                 event: 70,
             });
-            world.play_sound(
-                me.position,
-                mc_bamboo_data::sounds::sound_event("minecraft:entity.tnt.primed"),
-                mc_bamboo_data::sounds::BLOCKS,
-                1.0,
-                1.0,
-                false,
-            );
+            // `primeFuse`：`isSilent()` 时不放声音。 / `primeFuse` stays quiet when silent.
+            if !matches!(&me.kind, super::EntityKind::Minecart(cart) if cart.silent) {
+                world.play_sound(
+                    me.position,
+                    mc_bamboo_data::sounds::sound_event("minecraft:entity.tnt.primed"),
+                    mc_bamboo_data::sounds::BLOCKS,
+                    1.0,
+                    1.0,
+                    false,
+                );
+            }
         }
     }
 }

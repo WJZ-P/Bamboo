@@ -12,6 +12,7 @@ use super::*;
 pub(super) struct VehicleDismountCase {
     name: String,
     vehicle_alive: bool,
+    nested_riding: bool,
     /// `事件:来源@x,y,z`。 / `event:source@x,y,z`.
     events: Vec<String>,
 }
@@ -42,6 +43,13 @@ impl Report {
             self.mismatch(format!(
                 "{name} vehicleAlive: official {}, bamboo {}",
                 case.vehicle_alive, sample.vehicle_alive
+            ));
+        }
+        self.steps += 1;
+        if sample.nested_riding != case.nested_riding {
+            self.mismatch(format!(
+                "{name} nestedRiding: official {}, bamboo {}",
+                case.nested_riding, sample.nested_riding
             ));
         }
         self.steps += 1;

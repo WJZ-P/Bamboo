@@ -696,6 +696,18 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
                     crate::end_gateway::touch_portal(player, pos, PortalKind::EndGateway);
                 }
             }
+            Cell::Bubble(down) => {
+                let above = entity::bubble_column::open_above_state(
+                    block_state(&region.chunks, pos.above()),
+                    pos,
+                );
+                if let Some(player) = region.players.get_mut(&id)
+                    && bubble_column(player, down, above)
+                {
+                    let effects = entity::bubble_column::particles(region.random.source(), pos);
+                    crate::interaction::send_effects(region, Some(id), &effects);
+                }
+            }
             Cell::Done => {}
         }
     }
@@ -707,6 +719,22 @@ enum Cell {
     Hurt(DamageKind),
     Block(mc_bamboo_blocks::behaviour::entity_inside::InsideEntity),
     Gateway,
+    /// 不在飞的玩家碰到气泡柱，带 `DRAG_DOWN`。
+    /// A player not flying in a bubble column, with its `DRAG_DOWN`.
+    Bubble(bool),
+}
+
+/// 玩家走 `Entity.handleOnAbove/InsideBubbleColumn`：玩家的 `canSimulateMovement()` 在服务端
+/// 恒真，速度照改。返回要不要 `sendBubbleColumnParticles`。
+///
+/// A player through `Entity.handleOnAbove/InsideBubbleColumn`; its `canSimulateMovement()` is
+/// always true on the server. Returns whether to send the particles.
+pub(super) fn bubble_column(player: &mut Player, down: bool, above: bool) -> bool {
+    player.motion.delta = entity::bubble_column::entity_speed(player.motion.delta, down, above);
+    if !above {
+        player.motion.fall_distance = 0.0;
+    }
+    above
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -735,6 +763,12 @@ fn player_cell<const PISTON: bool>(
         }
     } else if PISTON && state.is(blocks::CACTUS) {
         return Cell::Hurt(DamageKind::Cactus);
+    } else if state.is(blocks::BUBBLE_COLUMN) {
+        // `Player.onAbove/InsideBubbleColumn`：飞着时什么都不做。`isPrecise` 由扫描判过。
+        // `Player.onAbove/InsideBubbleColumn`: nothing while flying; the scan checked `isPrecise`.
+        if !player.sync.flying {
+            return Cell::Bubble(state.get(mc_bamboo_blocks::state::DRAG));
+        }
     } else if state.is(blocks::HONEY_BLOCK) {
         honey_slide_advancement(player, now, triggers, pos);
     } else if state.is(blocks::END_PORTAL) {
@@ -2426,6 +2460,50 @@ mod inside_tests {
         make_stuck_in_block(&mut player, Vec3::new(0.25, 0.05, 0.25));
         assert_eq!(player.motion.stuck_speed, Vec3::new(0.25, 0.05, 0.25));
         assert_eq!(player.motion.fall_distance, 0.0);
+    }
+
+    /// 站在气泡柱顶格的玩家走 `onAboveBubbleColumn`：取 8 次世界随机数、速度往上加；
+    /// 飞着的玩家什么都不做。
+    ///
+    /// A player on a bubble column's top cell takes `onAboveBubbleColumn`: eight level-random
+    /// draws and an upward speed; a flying player does nothing.
+    #[test]
+    fn a_player_on_a_bubble_column_draws_the_particle_randoms() {
+        for flying in [false, true] {
+            let mut region = Region::new(2, 20, false);
+            let id = PlayerId(1);
+            let column = mc_bamboo_blocks::BlockState(blocks::BUBBLE_COLUMN)
+                .with(mc_bamboo_blocks::state::DRAG, false)
+                .0;
+            for y in 62..=64 {
+                region.chunks.set_block(BlockPos::new(0, y, 0), column);
+            }
+            let mut player = Player::new(
+                id,
+                Uuid::nil(),
+                "Bubbler".to_owned(),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(0.5, 64.0, 0.5),
+            );
+            player.sync.flying = flying;
+            region.insert_player(player);
+            let expected = region.random.clone();
+            if !flying {
+                for _ in 0..8 {
+                    expected.source().next_double();
+                }
+            }
+            finish_player(&mut region, id, true);
+            assert_eq!(
+                region.random.source().seed(),
+                expected.source().seed(),
+                "flying {flying}"
+            );
+            let delta = region.players.get(&id).map(|player| player.motion.delta);
+            let rise = if flying { 0.0 } else { 0.1 };
+            assert_eq!(delta, Some(Vec3::new(0.0, rise, 0.0)), "flying {flying}");
+        }
     }
 
     /// 玩家非首刻从空气进入水里时发出 `SPLASH`，首刻已在水里不发。

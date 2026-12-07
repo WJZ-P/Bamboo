@@ -5182,6 +5182,21 @@ impl<'a> World<'a> {
         amount: f32,
         projectile: Option<VehicleHitProjectile>,
     ) -> bool {
+        self.hurt_vehicle_keeping(id, source, amount, projectile, None)
+    }
+
+    /// [`World::hurt_vehicle`]；`kept` 给了的话，载具被丢弃离表时把它最后的样子留在里面。
+    ///
+    /// [`World::hurt_vehicle`]; with `kept`, a vehicle discarded out of the table leaves its
+    /// final state there.
+    fn hurt_vehicle_keeping(
+        &mut self,
+        id: EntityUid,
+        source: &crate::entity::mob::DamageSource,
+        amount: f32,
+        projectile: Option<VehicleHitProjectile>,
+        mut kept: Option<&mut Option<Entity>>,
+    ) -> bool {
         use crate::entity::{EntityKind, minecart::MinecartKind};
         use crate::game_event::{GameEvent, dispatch::EventContext};
 
@@ -5223,12 +5238,18 @@ impl<'a> World<'a> {
                 let exploding = Box::new(entity.clone().split().public);
                 entity.discard();
                 self.depart_taken_entity(&entity);
+                if let Some(slot) = kept {
+                    *slot = Some(entity);
+                }
                 self.explode_minecart(pos, radius, exploding, source.attacker);
                 return true;
             }
             if cart.fuse >= 0 {
                 entity.discard();
                 self.depart_taken_entity(&entity);
+                if let Some(slot) = kept {
+                    *slot = Some(entity);
+                }
                 return true;
             }
         }
@@ -5263,6 +5284,8 @@ impl<'a> World<'a> {
             );
         let destroy = (!creative && damage > 40.0) || ignites;
         let mut primed = false;
+        // `primeFuse`：`isSilent()` 时不放 `TNT_PRIMED`。 / Quiet when the cart is silent.
+        let mut primed_quietly = false;
         let removed = if destroy && is_tnt {
             // `MinecartTNT.destroy`：被点燃或水平速度够快时只点引信、不掉物品。
             // `MinecartTNT.destroy`: ignited or fast enough, it only primes the fuse.
@@ -5276,6 +5299,7 @@ impl<'a> World<'a> {
                     if tnt_explodes {
                         cart.fuse = 80;
                         primed = true;
+                        primed_quietly = cart.silent;
                     }
                     let first = entity.random.next_int_bounded(20);
                     let second = entity.random.next_int_bounded(20);
@@ -5325,14 +5349,16 @@ impl<'a> World<'a> {
                 entity: id,
                 event: 70,
             });
-            self.play_sound(
-                pos,
-                mc_bamboo_data::sounds::sound_event("minecraft:entity.tnt.primed"),
-                mc_bamboo_data::sounds::BLOCKS,
-                1.0,
-                1.0,
-                false,
-            );
+            if !primed_quietly {
+                self.play_sound(
+                    pos,
+                    mc_bamboo_data::sounds::sound_event("minecraft:entity.tnt.primed"),
+                    mc_bamboo_data::sounds::BLOCKS,
+                    1.0,
+                    1.0,
+                    false,
+                );
+            }
         }
         let Some(killed) = removed else {
             return true;
@@ -5368,7 +5394,12 @@ impl<'a> World<'a> {
             self.eject_passenger_ids(&list);
             self.dismount_events(&list, pos, true);
         }
-        self.with_entity_mut(id, &mut |entity| entity.discard());
+        self.with_entity_mut(id, &mut |entity| {
+            entity.discard();
+            if let Some(slot) = kept.as_deref_mut() {
+                *slot = Some(entity.clone());
+            }
+        });
         if !killed {
             return true;
         }
@@ -5384,13 +5415,54 @@ impl<'a> World<'a> {
             if let Some(stack) = drop_stack {
                 self.spawn_at_location(pos, stack);
             }
-            // `ContainerEntity.chestVehicleDestroyed`：再倒一次（已经空了，每格仍取三个数）。
-            // `ContainerEntity.chestVehicleDestroyed` spills again: all empty, three draws a slot.
-            for _ in 0..slots {
-                self.drop_container_stack(pos.x, pos.y, pos.z, ItemStack::empty());
+            // `ContainerEntity.chestVehicleDestroyed`：再倒一次（已经空了，每格仍取三个数），
+            // 直接伤害者是玩家时再 `PiglinAi.angerNearbyPiglins(level, player, true)`。
+            // `ContainerEntity.chestVehicleDestroyed` spills again (all empty, three draws a
+            // slot), then angers nearby piglins when the direct entity is a player.
+            if container {
+                for _ in 0..slots {
+                    self.drop_container_stack(pos.x, pos.y, pos.z, ItemStack::empty());
+                }
+                if let Some(player) = source
+                    .direct
+                    .filter(|&uid| self.level.player_view(uid).is_some())
+                {
+                    crate::entity::mob::piglin_ai::anger_nearby_piglins(self, player, true);
+                }
             }
         }
         true
+    }
+
+    /// 正在 tick 的载具（这时不在表里）自己挨一下 `VehicleEntity.hurtServer`：岩浆、着火这类
+    /// 环境伤害。先把它的一份拷贝放回表里，走同一条 [`World::hurt_vehicle`]，再取回来；
+    /// 被摧毁的已经当场离表（乘客、拴绳、掉落都处理完了），手上这份换成它离表时的样子。
+    /// 已移除的照官方直接返回真。只在环境伤害那几刻调用，拷贝的开销可以接受。
+    ///
+    /// `VehicleEntity.hurtServer` on the vehicle that is ticking (and so out of the table), for
+    /// environmental damage such as lava and fire. A copy goes back into the table, takes the
+    /// same [`World::hurt_vehicle`] path and is taken out again; a destroyed vehicle has already
+    /// left the table (passengers, leash and drops all handled), so the held copy becomes its
+    /// state at departure. A removed vehicle returns true like vanilla. Called only on the ticks with
+    /// environmental damage, so the copy is affordable.
+    pub(crate) fn hurt_ticking_vehicle(
+        &mut self,
+        me: &mut Entity,
+        source: &crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> bool {
+        if me.removed {
+            return true;
+        }
+        let id = me.id;
+        self.level.put_entity(me.clone());
+        let mut kept = None;
+        let hurt = self.hurt_vehicle_keeping(id, source, amount, None, Some(&mut kept));
+        match self.level.take_entity(id).or(kept) {
+            Some(entity) => *me = entity,
+            None => me.discard(),
+        }
+        hurt
     }
 
     /// 没有投射物的 `VehicleEntity.hurtServer`：玩家攻击、矛这类直接伤害走这里，和爆炸、投射物
@@ -5564,7 +5636,9 @@ impl<'a> World<'a> {
                 crate::entity::EntityKind::Item(_)
                 | crate::entity::EntityKind::ExperienceOrb(_)
                 | crate::entity::EntityKind::FallingBlock(_)
-                | crate::entity::EntityKind::Tnt(_) => entity.move_entity(&mut ctx, movement),
+                | crate::entity::EntityKind::Tnt(_) => {
+                    entity.move_entity(&mut ctx, movement);
+                }
                 _ => {}
             }
         }
@@ -5911,6 +5985,14 @@ impl<'a> World<'a> {
         crate::entity::hanging::interact_item_frame_by(self, id, held, creative, player)
     }
 
+    /// `BlockAttachedEntity.push` 对坐垫：非零的推动把它打碎并掉落（`dropItem(level, null)`）。
+    ///
+    /// `BlockAttachedEntity.push` on a cushion: a nonzero push breaks it and drops it
+    /// (`dropItem(level, null)`).
+    pub fn push_cushion(&mut self, id: i32) {
+        crate::entity::cushion::break_and_drop(self, id, false);
+    }
+
     /// 对悬挂实体（画 / 物品展示框）施加一次伤害（玩家左键、爆炸、命令等）。
     ///
     /// Apply damage to a hanging entity (painting or item frame).
@@ -6079,12 +6161,77 @@ impl<'a> World<'a> {
     }
 
     /// 按 ID 改表里的一个实体（这一刻刚生成的也在表里）。回调把它标成 removed 时它当场
-    /// 离表。
+    /// 离表；它若还骑着载具，照 `Entity.setRemoved` → `stopRiding` 从它发 `ENTITY_DISMOUNT`
+    /// （[`Self::removed_rider_dismount`]）。
     ///
     /// Edit one entity in the table by id (one spawned this tick is in it too). When
-    /// the callback marks it removed it leaves the table at once.
+    /// the callback marks it removed it leaves the table at once; one still riding posts
+    /// `ENTITY_DISMOUNT` from itself like `Entity.setRemoved` → `stopRiding`
+    /// ([`Self::removed_rider_dismount`]).
     pub fn with_entity_mut(&mut self, id: i32, f: &mut dyn FnMut(&mut Entity)) -> bool {
-        self.level.with_entity_mut(id, f)
+        let mut rider = None;
+        let found = self.level.with_entity_mut(id, &mut |entity| {
+            let was_removed = entity.removed;
+            f(entity);
+            if entity.removed
+                && !was_removed
+                && let Some(vehicle) = entity.vehicle
+            {
+                rider = Some((entity.id, vehicle, dampens_vibrations(entity)));
+            }
+        });
+        if let Some((uid, vehicle, dampens)) = rider {
+            self.rider_dismount_event(uid, vehicle, dampens);
+        }
+        found
+    }
+
+    /// `Entity.setRemoved` → `stopRiding` → `removeVehicle`：被移除（`shouldDestroy`）时还骑着
+    /// 载具的实体从自己发 `ENTITY_DISMOUNT`，坐标是载具这一刻的 `position`。它已经离表，
+    /// 减振按它自己的类型算。载具既不在表里也不是在线玩家时不发。
+    ///
+    /// `Entity.setRemoved` → `stopRiding` → `removeVehicle`: an entity removed
+    /// (`shouldDestroy`) while riding posts `ENTITY_DISMOUNT` from itself at the vehicle's
+    /// current `position`. It has already left the table, so dampening comes from its own
+    /// kind. Nothing is posted when the vehicle is neither in the table nor an online player.
+    pub(crate) fn removed_rider_dismount(&mut self, entity: &Entity) {
+        if entity.removed
+            && let Some(vehicle) = entity.vehicle
+        {
+            self.rider_dismount_event(entity.id, vehicle, dampens_vibrations(entity));
+        }
+    }
+
+    fn rider_dismount_event(
+        &mut self,
+        rider: crate::entity::EntityUid,
+        vehicle: crate::entity::EntityUid,
+        dampens: bool,
+    ) {
+        let mut at = None;
+        self.level
+            .with_entity_public(vehicle, &mut |public| at = Some(public.position));
+        let Some(at) = at.or_else(|| self.level.player_view(vehicle).map(|view| view.position))
+        else {
+            return;
+        };
+        let event = crate::game_event::GameEvent::EntityDismount;
+        let context = crate::game_event::dispatch::EventContext {
+            source_entity: Some(rider),
+            ..Default::default()
+        };
+        if !self.has_game_event_observers() {
+            self.note_unheard_game_event(event, at, context);
+            return;
+        }
+        self.game_event(
+            event,
+            at,
+            crate::game_event::dispatch::EventContext {
+                dampens_vibrations: dampens,
+                ..context
+            },
+        );
     }
 
     /// 把实体从表里取出来，交给 oracle / 命令做一次 `finalizeSpawn` 之类的整行操作，
@@ -6137,6 +6284,7 @@ impl<'a> World<'a> {
     pub(crate) fn depart_taken_entity(&mut self, entity: &Entity) {
         if let Some(vehicle) = entity.vehicle {
             self.remove_passenger_from(vehicle, entity.id);
+            self.removed_rider_dismount(entity);
         }
         self.level.keep_departed_mob_events(entity);
         self.eject_passengers_of(entity);
@@ -6461,6 +6609,7 @@ impl<'a> World<'a> {
         }
         if let Some(vehicle) = entity.vehicle {
             self.remove_passenger_from(vehicle, id);
+            self.removed_rider_dismount(&entity);
         }
         self.level.keep_departed_mob_events(&entity);
         self.eject_passengers_of(&entity);
@@ -6649,6 +6798,12 @@ impl<'a> World<'a> {
         }
     }
 
+    /// `Entity.ejectPassengers` / `setRemoved` 的 `stopRiding` 那一半：名单上的直接乘客各自
+    /// 下车（60 刻冷却）；它们自己身上的乘客不动。玩家乘客交给游戏层。
+    ///
+    /// The `stopRiding` half of `Entity.ejectPassengers` / `setRemoved`: each direct
+    /// passenger on the list gets off (60-tick cooldown); their own passengers stay on them.
+    /// Player passengers are left to the game layer.
     pub(crate) fn eject_passenger_ids(&mut self, list: &[EntityUid]) {
         for &passenger_id in list {
             if passenger_id < crate::entity::FIRST_ENTITY_ID {
@@ -6666,12 +6821,11 @@ impl<'a> World<'a> {
             if passenger.removed {
                 self.depart_taken_entity(&passenger);
             } else {
-                // 级联：乘客的子乘客也一起下车（先拷名单，再把行放回表）。
-                let nested = entity_passengers(&passenger);
+                // `Entity.ejectPassengers` / `setRemoved` 只让直接乘客 `stopRiding`：乘客自己
+                // 身上的乘客还骑着它，不连带下车。
+                // `Entity.ejectPassengers` / `setRemoved` only stop the direct passengers;
+                // whoever rides a passenger stays on it.
                 self.level.put_entity(passenger);
-                if let Some(ids) = nested {
-                    self.eject_passenger_ids(&ids);
-                }
             }
         }
     }
@@ -7196,6 +7350,24 @@ fn vehicle_passengers(vehicle: &EntityPublic) -> Option<Vec<EntityUid>> {
 /// to skip `ride_tick_passengers`).
 fn has_entity_passengers(vehicle: &Entity) -> bool {
     !vehicle.passengers.is_empty()
+}
+
+/// `Entity.dampensVibrations`，按完整实体算（来源已经离表、查不到公开数据时用）：监守者，
+/// 或者物品是 `dampens_vibrations` 标签里的掉落物。和 [`World::game_event_with_entity`]
+/// 查表时的判断一样。
+///
+/// `Entity.dampensVibrations` from a full entity, for a source that has already left the
+/// table: a warden, or an item entity whose stack is tagged `dampens_vibrations`. The same
+/// test [`World::game_event_with_entity`] makes from the table.
+fn dampens_vibrations(entity: &Entity) -> bool {
+    match &entity.kind {
+        crate::entity::EntityKind::Mob(mob) => mob.mob_type == crate::entity::mob::MobType::Warden,
+        crate::entity::EntityKind::Item(item) => crate::state::item_is_tagged(
+            item.stack.item,
+            mc_bamboo_data::tags::item_tags::DAMPENS_VIBRATIONS,
+        ),
+        _ => false,
+    }
 }
 
 /// 完整实体里的乘客名单，给载具离场时摘人用。

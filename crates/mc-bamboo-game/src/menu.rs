@@ -172,6 +172,15 @@ pub(crate) struct Menu {
     pub(crate) station: Option<station::Station>,
     /// 商人菜单的三格和选中提示。
     pub(crate) merchant: Option<crate::merchant::MerchantMenu>,
+    /// 运输船 / 运输矿车菜单最后一次看到载具时它的位置：打开时记下，每次 [`tick`] 载具
+    /// 还在表里就刷新。载具离表后 `stopOpen` 照官方仍在它最后的 `position()` 发
+    /// `CONTAINER_CLOSE`，这时用这一份。
+    ///
+    /// Where a chest boat / chest cart menu last saw its vehicle: recorded on open and
+    /// refreshed by every [`tick`] while the vehicle is in the table. Once the vehicle has
+    /// left, vanilla `stopOpen` still posts `CONTAINER_CLOSE` at its last `position()`, which
+    /// this copy stands in for.
+    vehicle_position: Option<Vec3>,
 }
 
 impl Menu {
@@ -210,6 +219,7 @@ impl Menu {
             quickcraft_slots: Vec::new(),
             station: None,
             merchant: None,
+            vehicle_position: None,
         }
     }
 
@@ -239,13 +249,16 @@ impl Menu {
         container_id: i32,
         kind: ContainerKind,
         entity: i32,
+        position: Vec3,
     ) -> Self {
-        Self::new(
+        let mut menu = Self::new(
             container_id,
             kind,
             Target::ContainerEntity(entity),
             kind.slots(),
-        )
+        );
+        menu.vehicle_position = Some(position);
+        menu
     }
 
     /// 菜单一共有多少格。
@@ -1244,9 +1257,9 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
             _ => return None,
         };
         let title = crate::vehicle_display_name::of(&region.global.scoreboard, public)?;
-        Some((kind, title))
+        Some((kind, title, public.position))
     });
-    let Some((kind, title)) = container else {
+    let Some((kind, title, position)) = container else {
         return false;
     };
     if !region.players.contains_key(&id) {
@@ -1283,9 +1296,10 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
         player.container_counter = player.container_counter % 100 + 1;
         player.container_counter
     };
-    region
-        .menus
-        .insert(id, Menu::entity_container_menu(container_id, kind, entity));
+    region.menus.insert(
+        id,
+        Menu::entity_container_menu(container_id, kind, entity, position),
+    );
     region.links.send(
         id,
         &OpenScreen {
@@ -1310,6 +1324,7 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
             region,
             id,
             entity,
+            None,
             mc_bamboo_blocks::game_event::GameEvent::ContainerOpen,
         );
         let (mut level, ticks) = region.entity_level();
@@ -1320,21 +1335,25 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
 }
 
 /// 箱船、运输矿车的容器事件：`Entity.gameEvent(event, player)` 和 `stopOpen` 都在载具自己的
-/// 位置、以玩家为来源发。载具已经离表时没有位置，不发。
+/// 位置、以玩家为来源发。载具已经离表时（被打掉、被清除）官方的 `position()` 是它最后的位置，
+/// 用调用方给的 `last_seen`；两样都没有就不发。
 ///
 /// A chest boat or chest cart container event: both `Entity.gameEvent(event, player)` and
-/// `stopOpen` post at the vehicle's own position with the player as the source. A vehicle
-/// already gone from the table has no position, so nothing is posted.
+/// `stopOpen` post at the vehicle's own position with the player as the source. For a vehicle
+/// already gone from the table (broken, discarded) vanilla's `position()` is its last position,
+/// for which the caller's `last_seen` stands in; with neither nothing is posted.
 fn vehicle_container_event(
     region: &mut Region,
     id: PlayerId,
     entity: i32,
+    last_seen: Option<Vec3>,
     event: mc_bamboo_blocks::game_event::GameEvent,
 ) {
     let Some(at) = region
         .entities
         .public_at(entity)
         .map(|public| public.position)
+        .or(last_seen)
     else {
         return;
     };
@@ -1733,9 +1752,11 @@ fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, how: GiveBack
         }
     }
     // `ChestMenu.removed` → `AbstractChestBoat.stopOpen` / `MinecartChest.stopOpen`：不看旁观，
-    // 在载具位置从玩家发 `CONTAINER_CLOSE`。漏斗矿车没有。
+    // 在载具位置从玩家发 `CONTAINER_CLOSE`。载具已经离表（`stillValid` 因 `isRemoved` 失效）时
+    // 照样发，位置是它最后的 `position()`。漏斗矿车没有。
     // `ChestMenu.removed` → the chest boat / chest cart `stopOpen` posts `CONTAINER_CLOSE` from
-    // the player at the vehicle, spectator or not. A hopper cart posts nothing.
+    // the player at the vehicle, spectator or not, even once the vehicle is removed (which is
+    // what failed `stillValid`), at its last `position()`. A hopper cart posts nothing.
     if let Some(entity) = menu.target.entity_container()
         && menu.kind == ContainerKind::Chest
     {
@@ -1743,6 +1764,7 @@ fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, how: GiveBack
             region,
             id,
             entity,
+            menu.vehicle_position,
             mc_bamboo_blocks::game_event::GameEvent::ContainerClose,
         );
     }
@@ -1915,6 +1937,13 @@ pub(crate) fn tick(region: &mut Region) {
             continue;
         };
         broadcast_changes(region, id, &mut menu);
+        // 载具菜单记下载具这一刻的位置，载具之后离表时关菜单用（见 `Menu::vehicle_position`）。
+        // A vehicle menu notes where its vehicle is now, for closing after the vehicle leaves.
+        if let Target::ContainerEntity(entity) = menu.target
+            && let Some(public) = region.entities.public_at(entity)
+        {
+            menu.vehicle_position = Some(public.position);
+        }
         let valid = still_valid(region, id, &menu);
         if !valid {
             warn!(

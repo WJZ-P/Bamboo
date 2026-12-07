@@ -150,6 +150,22 @@ impl PushPlayers for RegionLevel<'_> {
                 })
                 .map_or(PlayerContact::Done, |hit| PlayerContact::Hurt(kind, hit))
             }
+            Cell::Bubble(down) => {
+                let above = entity::bubble_column::open_above_state(
+                    block_state(&self.chunks, pos.above()),
+                    pos,
+                );
+                let particles = self
+                    .players
+                    .players_mut()
+                    .get_mut(&PlayerId(uid))
+                    .is_some_and(|player| super::bubble_column(player, down, above));
+                if particles {
+                    PlayerContact::BubbleParticles
+                } else {
+                    PlayerContact::Done
+                }
+            }
             Cell::Done | Cell::Stop => PlayerContact::Done,
         }
     }

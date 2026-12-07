@@ -18,7 +18,7 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
-    shape::{self, Aabb, CollisionContext},
+    shape::{Aabb, CollisionContext},
     state::{FluidState, SupportType},
 };
 
@@ -26,6 +26,8 @@ use super::{
     Entity, EntityPublic, EntityUid, KindPublic,
     ctx::{BlockView, Command, EntityCtx},
     item::{apply_current, flow_vector, friction},
+    mob::DamageKind,
+    physics::Moved,
 };
 
 /// 桨每次前进的角度，官方 `PADDLE_SPEED`（π/8 的 f32，位模式与字面量 `0.3926991f` 相同）。
@@ -496,44 +498,25 @@ pub fn passenger_attachment_point(
     )
 }
 
-pub(crate) fn emit_movement(me: &mut Entity, ctx: &mut dyn EntityCtx, delta: Vec3) {
-    use crate::game_event::{GameEvent, dispatch::EventContext};
-    let pos = me.on_pos(ctx.blocks(), 1.0e-5);
-    let state = ctx.blocks().block_state(pos);
-    let climbing = state.is_tagged(mc_bamboo_data::tags::block_tags::CLIMBABLE)
-        || state.is(mc_bamboo_data::blocks::POWDER_SNOW);
-    let super::EntityKind::Boat(boat) = &mut me.kind else {
+/// `Entity.move` 末尾的移动事件：船是 `MovementEmission.EVENTS`，不是乘客时发 `STEP` /
+/// `SWIM`。玩家开的船状态在 `kind` 里。
+///
+/// The movement events at the end of `Entity.move`: boats are `MovementEmission.EVENTS` and
+/// post `STEP` / `SWIM` unless riding. A player-driven boat keeps its state in `kind`.
+pub(crate) fn emit_movement(me: &mut Entity, ctx: &mut dyn EntityCtx, moved: &Moved) {
+    let super::EntityKind::Boat(boat) = &me.kind else {
         return;
     };
-    let length = if climbing {
-        delta.length()
-    } else {
-        (delta.x * delta.x + delta.z * delta.z).sqrt()
-    };
-    boat.move_dist += (length * f64::from(0.6_f32)) as f32;
-    if boat.move_dist <= boat.next_step || state.is_air() {
+    if me.vehicle.is_some() {
         return;
     }
-    let (event, affected_state) = if me.on_ground || climbing {
-        (GameEvent::Step, Some(state))
-    } else if me.in_water {
-        (GameEvent::Swim, None)
-    } else {
-        return;
-    };
-    boat.next_step = (boat.move_dist as i32).wrapping_add(1) as f32;
-    ctx.emit(
-        super::ctx::Command::GameEvent {
-            event,
-            position: me.position,
-            context: EventContext {
-                source_entity: Some(me.id),
-                affected_state,
-                ..Default::default()
-            },
-        },
-        me,
-    );
+    let (mut move_dist, mut next_step) = (boat.move_dist, boat.next_step);
+    let event = me.movement_events(ctx.blocks(), (&mut move_dist, &mut next_step), false, moved);
+    if let super::EntityKind::Boat(boat) = &mut me.kind {
+        boat.move_dist = move_dist;
+        boat.next_step = next_step;
+    }
+    me.emit_movement_event(ctx, event);
 }
 
 /// 船的一刻，`AbstractBoat.tick` 的服务端路径：状态判定、漂浮物理、移动、气泡柱、
@@ -594,7 +577,19 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         float_boat(&mut boat, me, view, had_status);
         // `AbstractBoat.checkFallDamage`：记的是 `move` 碰撞清零之前的速度 y。
         boat.last_yd = me.delta.y;
-        me.move_entity(ctx, me.delta);
+        // 服务端自己跑的 `move` 也发移动事件；这时船的状态在局部副本里。
+        // A server-run `move` posts movement events too; the boat state is in the local copy.
+        if let Some(moved) = me.move_entity(ctx, me.delta)
+            && me.vehicle.is_none()
+        {
+            let event = me.movement_events(
+                ctx.blocks(),
+                (&mut boat.move_dist, &mut boat.next_step),
+                false,
+                &moved,
+            );
+            me.emit_movement_event(ctx, event);
+        }
     } else {
         me.delta = Vec3::default();
         boat.delta_rotation = 0.0;
@@ -612,12 +607,21 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         }
     }
     let view = ctx.blocks();
-    // 官方 `Entity.baseTick` 的岩浆 / 火：每刻调一次 `hurtServer`
-    // （岩浆 4.0、火 1.0），伤害累计到阈值就破坏并掉物品。
-    let (env_amount, env_hits) = environment_damage(me, view);
+    // 官方 `Entity.baseTick` 的着火和 `applyEffectsFromBlocks` 里的岩浆：都调
+    // `VehicleEntity.hurtServer`（岩浆 4.0、火 1.0），在这一刻末尾按次数落地。
+    // Vanilla's `Entity.baseTick` fire and the lava inside `applyEffectsFromBlocks` both call
+    // `VehicleEntity.hurtServer` (lava 4.0, fire 1.0); the hits land at the end of this tick.
+    let environment = environment_damage(me, view);
     // `Entity.baseTick`：伤害判断用递减前的值，之后每刻 `remainingFireTicks--`。
     if me.remaining_fire_ticks > 0 {
         me.remaining_fire_ticks -= 1;
+    }
+    // `LavaFluid.entityInside` 的 `LAVA_IGNITE`：`lavaIgnite` → `igniteForSeconds(15)`，在
+    // `lavaHurt` 之前；船不防火。
+    // `LavaFluid.entityInside`'s `LAVA_IGNITE`: `lavaIgnite` → `igniteForSeconds(15)`, before
+    // `lavaHurt`; boats are not fire immune.
+    if matches!(environment, Some((DamageKind::Lava, ..))) {
+        me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
     }
     tick_bubble_column(&mut boat, me, ctx);
 
@@ -721,14 +725,15 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             me,
         );
     }
-    if env_amount > 0.0 {
-        for _ in 0..env_hits {
-            hurt_from_environment(&mut boat, me, env_amount, ctx);
-        }
-    }
-
     if let super::EntityKind::Boat(boat_box) = &mut me.kind {
         **boat_box = boat;
+    }
+    // 状态写回之后再受伤：`World::hurt_vehicle` 读写的是整条船。
+    // Hurt only after the state is written back: `World::hurt_vehicle` works on the whole boat.
+    if let Some((kind, amount, hits)) = environment {
+        for _ in 0..hits {
+            ctx.emit(Command::VehicleEnvironmentHurt { kind, amount }, me);
+        }
     }
 }
 
@@ -986,21 +991,11 @@ fn bubble_column_inside(
     pos: BlockPos,
     down: bool,
 ) {
-    let view = ctx.blocks();
-    let above = pos.above();
-    let open_above =
-        shape::collision_boxes(view.block_state(above), above, CollisionContext::Empty).is_empty()
-            && view.fluid_state(above).is_empty();
-    if !open_above {
+    if !super::bubble_column::open_above(ctx.blocks(), pos) {
         // `handleOnInsideBubbleColumn`：`canSimulateMovement()` 对船就是控制者不是玩家。
         // `handleOnInsideBubbleColumn`: for a boat `canSimulateMovement()` means no player drives.
         if !first_passenger_is_player(me) {
-            let y = if down {
-                mth::java_max(-0.3, me.delta.y - 0.03)
-            } else {
-                mth::java_min(0.7, me.delta.y + 0.06)
-            };
-            me.delta = Vec3::new(me.delta.x, y, me.delta.z);
+            me.delta = super::bubble_column::entity_speed(me.delta, down, false);
         }
         me.reset_fall_distance();
         return;
@@ -1252,14 +1247,17 @@ pub(crate) fn first_passenger_is_player(me: &Entity) -> bool {
         .is_some_and(|&uid| uid < super::FIRST_ENTITY_ID)
 }
 
-/// 返回这一刻的环境伤害量和它发生的次数：官方 `AbstractBoat.tick` 把
+/// `Entity.igniteForSeconds(15)` 的刻数。 / The ticks of `Entity.igniteForSeconds(15)`.
+const LAVA_FIRE_TICKS: i32 = 300;
+
+/// 返回这一刻的环境伤害种类、伤害量和它发生的次数：官方 `AbstractBoat.tick` 把
 /// `applyEffectsFromBlocks()` 调两次，每次穿过岩浆都 `lavaHurt()` 一次，
 /// 所以岩浆是两次 4.0；火伤害只在 `baseTick` 里每 20 刻一次 1.0。
 ///
-/// Returns the damage and how many times it lands: `AbstractBoat.tick` calls
+/// Returns the kind, the damage and how many times it lands: `AbstractBoat.tick` calls
 /// `applyEffectsFromBlocks()` twice, each lava crossing deals 4.0, so lava hits
 /// twice; fire damage lands once every 20 ticks.
-fn environment_damage(me: &Entity, view: &dyn BlockView) -> (f32, usize) {
+fn environment_damage(me: &Entity, view: &dyn BlockView) -> Option<(DamageKind, f32, usize)> {
     let bb = me.bounding_box();
     let mut in_lava = false;
     for x in mth::floor(bb.min_x)..mth::ceil(bb.max_x) {
@@ -1277,69 +1275,14 @@ fn environment_damage(me: &Entity, view: &dyn BlockView) -> (f32, usize) {
     // `Entity.lavaHurt()`：`hurtServer(damageSources.lava(), 4.0F)`，
     // `applyEffectsFromBlocks()` 两次各来一次。
     if in_lava {
-        return (4.0, 2);
+        return Some((DamageKind::Lava, 4.0, 2));
     }
     // `Entity.baseTick`：`remainingFireTicks % 20 == 0 && !isInLava()` 时
     // `hurtServer(damageSources.onFire(), 1.0F)`；其余刻只递减火刻数。
     if me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 {
-        return (1.0, 1);
+        return Some((DamageKind::OnFire, 1.0, 1));
     }
-    (0.0, 0)
-}
-
-/// `VehicleEntity.hurtServer` 的环境伤害路径：累计伤害、翻转方向，破坏时丢弃实体
-/// 并掉出船物品和运输船箱内的东西（`Command::DropItem` 在命令落地时生成实体）。
-///
-/// The environmental half of `VehicleEntity.hurtServer`: accumulate damage and
-/// flip the direction; on destruction discard and drop the boat item plus the
-/// chest contents via `Command::DropItem`.
-fn hurt_from_environment(boat: &mut Boat, me: &mut Entity, amount: f32, ctx: &mut dyn EntityCtx) {
-    if me.removed {
-        return;
-    }
-    boat.hurt_dir = -boat.hurt_dir;
-    boat.hurt_time = 10;
-    boat.damage += amount * 10.0;
-    ctx.emit(
-        Command::GameEvent {
-            event: crate::game_event::GameEvent::EntityDamage,
-            position: me.position,
-            context: crate::game_event::dispatch::EventContext::default(),
-        },
-        me,
-    );
-    if boat.damage <= 40.0 {
-        return;
-    }
-    let mut stacks = Vec::new();
-    if ctx.blocks().block_game_rules().entity_drops {
-        stacks.push(boat.drop_stack());
-    }
-    if let Some(chest) = &boat.chest {
-        stacks.extend(
-            chest
-                .items
-                .iter()
-                .filter(|stack| !stack.is_empty())
-                .cloned(),
-        );
-    }
-    super::mob::leash::drop_leash(me, boat, ctx);
-    me.discard();
-    ctx.emit(
-        Command::GameEvent {
-            event: crate::game_event::GameEvent::EntityDie,
-            position: me.position,
-            context: crate::game_event::dispatch::EventContext {
-                source_entity: Some(me.id),
-                ..Default::default()
-            },
-        },
-        me,
-    );
-    for stack in stacks {
-        ctx.emit(Command::DropItem { stack }, me);
-    }
+    None
 }
 
 #[cfg(test)]
@@ -1538,5 +1481,69 @@ mod tests {
             world.entity(cow).and_then(|entity| entity.vehicle),
             Some(boat)
         );
+    }
+
+    /// `ContainerEntity.chestVehicleDestroyed`：玩家亲手打掉运输船时，看得见他的空闲猪灵记仇；
+    /// 普通船和箭（直接伤害者不是玩家）都不惹。
+    ///
+    /// `ContainerEntity.chestVehicleDestroyed`: a player breaking a chest boat by hand angers
+    /// the idle piglins that can see them; a plain boat or an arrow (whose direct entity is not
+    /// the player) does not.
+    #[test]
+    fn a_player_breaking_a_chest_boat_angers_piglins() {
+        use crate::entity::mob::{
+            DamageKind, DamageSource, MobType,
+            brain::memory::{MemoryType, MemoryValue, NearestVisible},
+        };
+        use crate::{BlockTicks, World, testing::TestLevel};
+
+        const PLAYER: EntityUid = 900_000;
+        const PLAYER_UUID: [u8; 16] = [7; 16];
+        let angry_at = |chest: bool, arrow: bool| {
+            let mut level = TestLevel::new();
+            let mut view =
+                crate::entity::mob::throttle::test_player(PLAYER, Vec3::new(0.5, 64.0, 3.5));
+            view.uuid = Some(PLAYER_UUID);
+            level.players.push(view);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let piglin = world.spawn_entity(Entity::by_mob_type(
+                MobType::Piglin,
+                Vec3::new(4.5, 64.0, 3.5),
+            ));
+            world.with_entity_mut(piglin, &mut |entity| {
+                if let Some(brain) = entity.kind.mob_mut().and_then(|mob| mob.brain.as_mut()) {
+                    let mut visible = NearestVisible::new([PLAYER].into(), vec![None]);
+                    visible.visible = vec![Some(true)];
+                    brain.memories.set(
+                        MemoryType::NearestVisibleLivingEntities,
+                        MemoryValue::Visible(visible),
+                    );
+                }
+            });
+            let kind = if chest {
+                ids::OAK_CHEST_BOAT
+            } else {
+                ids::OAK_BOAT
+            };
+            let boat = world.spawn_entity(Entity::boat(kind, Vec3::new(0.5, 64.0, 0.5)));
+            let mut source = DamageSource::player(PLAYER, Vec3::new(0.5, 64.0, 3.5), false);
+            if arrow {
+                source.kind = DamageKind::Arrow;
+                source.direct = Some(boat + 1);
+            }
+            assert!(world.hurt_vehicle_directly(boat, &source, 5.0));
+            assert!(world.entity(boat).is_none(), "50 damage breaks the boat");
+            world.entity(piglin).and_then(|entity| {
+                entity
+                    .kind
+                    .mob()
+                    .and_then(|mob| mob.brain.as_ref())
+                    .and_then(|brain| brain.memories.uuid(MemoryType::AngryAt))
+            })
+        };
+        assert_eq!(angry_at(true, false), Some(PLAYER_UUID));
+        assert_eq!(angry_at(false, false), None);
+        assert_eq!(angry_at(true, true), None);
     }
 }
