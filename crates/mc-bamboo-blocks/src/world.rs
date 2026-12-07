@@ -5149,13 +5149,13 @@ impl<'a> World<'a> {
                         * speed_sqr.sqrt().min(5.0)) as f32;
                 let exploding = Box::new(entity.clone().split().public);
                 entity.discard();
-                self.level.put_entity(entity);
+                self.depart_taken_entity(&entity);
                 self.explode_minecart(pos, radius, exploding, source.attacker);
                 return true;
             }
             if cart.fuse >= 0 {
                 entity.discard();
-                self.level.put_entity(entity);
+                self.depart_taken_entity(&entity);
                 return true;
             }
         }
@@ -5219,29 +5219,16 @@ impl<'a> World<'a> {
         } else {
             None
         };
-        // `remove(KILLED / DISCARDED)`：容器载具在这里倒出内容（先解包战利品表），
-        // 船解开拴绳，乘客下车。
-        // `remove(KILLED / DISCARDED)`: container vehicles spill here (after unpacking the
-        // loot table), boats drop their leash, passengers dismount.
         let container = match &entity.kind {
             EntityKind::Boat(boat) => boat.chest.is_some(),
             EntityKind::Minecart(cart) => cart.is_container(),
             _ => false,
         };
-        let mut leash = None;
-        let mut drop_stack = None;
-        if removed.is_some() {
-            leash = entity
-                .with_leashable(|me, data| crate::entity::mob::leash::begin_drop_leash(me, data))
-                .flatten();
-            drop_stack = match &entity.kind {
-                EntityKind::Boat(boat) => Some(boat.drop_stack()),
-                EntityKind::Minecart(cart) => Some(cart.drop_stack()),
-                _ => None,
-            };
-            self.eject_passengers_of(&entity);
-            entity.discard();
-        }
+        // 先原样放回表里：`remove` 倒箱子时要读写载具自己（解包战利品表），丢弃之后这一行
+        // 当场离表，所以丢弃放到最后。
+        // Put it back as is: spilling in `remove` reads and writes the vehicle itself
+        // (unpacking the loot table), and a discard takes the row out at once, so the
+        // discard comes last.
         self.level.put_entity(entity);
         let damage_ctx = match source.attacker {
             Some(attacker) => self.level.player_view(attacker).map_or(
@@ -5277,12 +5264,37 @@ impl<'a> World<'a> {
         let Some(killed) = removed else {
             return true;
         };
-        if container {
-            self.drop_vehicle_contents(id, pos);
-        }
+        // `remove(KILLED / DISCARDED)`：容器载具先倒出内容（先解包战利品表），船再解开拴绳，
+        // 然后 `setRemoved` 让乘客下车、离表。
+        // `remove(KILLED / DISCARDED)`: container vehicles spill first (after unpacking the
+        // loot table), boats then drop their leash, and `setRemoved` dismounts the
+        // passengers and takes the vehicle out.
+        let slots = if container {
+            self.drop_vehicle_contents(id, pos)
+        } else {
+            0
+        };
+        let mut leash = None;
+        let mut drop_stack = None;
+        let mut passengers = None;
+        self.with_entity_mut(id, &mut |entity| {
+            leash = entity
+                .with_leashable(|me, data| crate::entity::mob::leash::begin_drop_leash(me, data))
+                .flatten();
+            drop_stack = match &entity.kind {
+                EntityKind::Boat(boat) => Some(boat.drop_stack()),
+                EntityKind::Minecart(cart) => Some(cart.drop_stack()),
+                _ => None,
+            };
+            passengers = entity_passengers(entity);
+        });
         if let Some(drop) = leash {
             crate::entity::mob::leash::finish_drop_leash(self, drop);
         }
+        if let Some(list) = passengers {
+            self.eject_passenger_ids(&list);
+        }
+        self.with_entity_mut(id, &mut |entity| entity.discard());
         if !killed {
             return true;
         }
@@ -5300,8 +5312,8 @@ impl<'a> World<'a> {
             }
             // `ContainerEntity.chestVehicleDestroyed`：再倒一次（已经空了，每格仍取三个数）。
             // `ContainerEntity.chestVehicleDestroyed` spills again: all empty, three draws a slot.
-            if container {
-                self.drop_vehicle_contents(id, pos);
+            for _ in 0..slots {
+                self.drop_container_stack(pos.x, pos.y, pos.z, ItemStack::empty());
             }
         }
         true
@@ -5322,11 +5334,12 @@ impl<'a> World<'a> {
     }
 
     /// `Containers.dropContents(level, entity, container)`：解包战利品表后，从第 0 格到最后
-    /// 一格（空格也算）在载具坐标调 `dropItemStack`。
+    /// 一格（空格也算）在载具坐标调 `dropItemStack`。返回格数。载具这时还得在表里。
     ///
     /// `Containers.dropContents(level, entity, container)`: unpack the loot table, then call
-    /// `dropItemStack` at the vehicle's position for every slot, empty ones included.
-    fn drop_vehicle_contents(&mut self, id: EntityUid, pos: Vec3) {
+    /// `dropItemStack` at the vehicle's position for every slot, empty ones included. Returns
+    /// the slot count. The vehicle must still be in the table.
+    fn drop_vehicle_contents(&mut self, id: EntityUid, pos: Vec3) -> usize {
         use crate::entity::EntityKind;
         self.unpack_entity_container_loot_table(id);
         let mut stacks = Vec::new();
@@ -5340,9 +5353,11 @@ impl<'a> World<'a> {
                 stacks = items.iter_mut().map(std::mem::take).collect();
             }
         });
+        let slots = stacks.len();
         for stack in stacks {
             self.drop_container_stack(pos.x, pos.y, pos.z, stack);
         }
+        slots
     }
 
     /// 让乘客执行自身的摔落规则，玩家效果由岛按命令顺序分发。
