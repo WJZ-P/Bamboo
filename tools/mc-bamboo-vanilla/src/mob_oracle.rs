@@ -106,6 +106,7 @@ mod thunder;
 mod trial_spawner;
 mod undead_horse;
 mod vault;
+mod vehicle_combat;
 mod village_spawn;
 mod villager;
 mod villager_life;
@@ -269,6 +270,7 @@ enum Line {
     CatalystMobXp(Box<catalyst_followups::CatalystMobXpCase>),
     WoolOcclusion(Box<catalyst_followups::WoolOcclusionCase>),
     SculkSensorStepOn(Box<catalyst_followups::SculkSensorStepOnCase>),
+    VehicleCombat(Box<vehicle_combat::VehicleCombatCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3008,6 +3010,7 @@ impl Report {
                 Line::CatalystMobXp(case) => self.replay_catalyst_mob_xp(&case),
                 Line::WoolOcclusion(case) => self.replay_wool_occlusion(&case),
                 Line::SculkSensorStepOn(case) => self.replay_sculk_sensor_step_on(&case),
+                Line::VehicleCombat(case) => self.replay_vehicle_combat(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

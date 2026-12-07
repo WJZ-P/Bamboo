@@ -236,7 +236,7 @@ impl Report {
                 for step in 1..=10_i64 {
                     ticks.set_time(1000 + step);
                     let mut world = World::new(&mut level, &mut ticks);
-                    let _ = world.tick_entities();
+                    world.tick_entities();
                 }
                 level.entities.get(allay_uid).is_some_and(|e| {
                     e.kind.mob().is_some_and(|mob| {
@@ -342,7 +342,7 @@ impl Report {
                 ticks.set_time(now);
                 {
                     let mut world = World::new(&mut level, &mut ticks);
-                    let _ = world.tick_entities();
+                    world.tick_entities();
                 }
                 let _ = mc_bamboo_blocks::run_due_ticks(&mut level, &mut ticks, now);
                 let _ = mc_bamboo_blocks::run_block_entity_tick(&mut level, &mut ticks);

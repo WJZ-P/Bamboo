@@ -408,6 +408,9 @@ public final class MobOracle {
             if (only == null || "sculk_sensor_step_on".startsWith(only) || only.startsWith("sculk_sensor_step_on")) {
                 cases += playSculkSensorStepOn(official, out, only);
             }
+            if (only == null || "vehicle_combat".startsWith(only) || only.startsWith("vehicle_combat")) {
+                cases += playVehicleCombat(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -30268,6 +30271,197 @@ public final class MobOracle {
 
             out.write("{\"type\":\"sculkSensorStepOn\",\"name\":" + jsonString(name)
                     + ",\"frames\":" + frames + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 船、运输船、矿车、TNT 矿车挨 TNT 爆炸、箭（弱 / 强 / 燃烧）和三叉戟。投射物场景里载具和
+     * 投射物按 ID 顺序逐刻 `commonTick` + `tick`（和 Bamboo 的整表实体刻一致）。
+     *
+     * Vehicles (boats, chest boats, minecarts, TNT minecarts) hit by TNT explosions,
+     * arrows (weak/strong/flaming) and tridents. Projectile scenes tick the vehicle and the
+     * projectile in id order, as Bamboo's whole-table entity tick does.
+     */
+    private static int playVehicleCombat(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "vehicle_combat_tnt_boat",
+                "vehicle_combat_tnt_minecart",
+                "vehicle_combat_tnt_chest_boat",
+                "vehicle_combat_tnt_minecart_tnt",
+                "vehicle_combat_arrow_boat_hit",
+                "vehicle_combat_arrow_boat_break",
+                "vehicle_combat_arrow_invulnerable_boat",
+                "vehicle_combat_arrow_minecart_break",
+                "vehicle_combat_flaming_arrow_minecart_tnt",
+                "vehicle_combat_trident_boat_break",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = -4; x <= 14; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            world.nextId = FIRST_ID;
+
+            Entity vehicle;
+            if (name.contains("_chest_boat")) {
+                var cb = new net.minecraft.world.entity.vehicle.boat.ChestBoat(
+                        EntityTypes.OAK_CHEST_BOAT, world, () -> Items.OAK_CHEST_BOAT);
+                cb.setPos(5.5, 64.0, 0.5);
+                cb.setItem(0, new ItemStack(Items.DIAMOND, 1));
+                vehicle = cb;
+            } else if (name.contains("_boat")) {
+                var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                boat.setPos(5.5, 64.0, 0.5);
+                if (name.contains("_invulnerable_")) {
+                    boat.setPermanentlyInvulnerable(true);
+                }
+                vehicle = boat;
+            } else if (name.contains("_minecart_tnt")) {
+                var cart = new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(
+                        EntityTypes.TNT_MINECART, world);
+                cart.setPos(5.5, 64.0, 0.5);
+                vehicle = cart;
+            } else {
+                var cart = new net.minecraft.world.entity.vehicle.minecart.Minecart(
+                        EntityTypes.MINECART, world);
+                cart.setPos(5.5, 64.0, 0.5);
+                vehicle = cart;
+            }
+            vehicle.setId(FIRST_ID);
+            setRandom(vehicle, 77L);
+            world.tracked.add(vehicle);
+
+            Entity projectile = null;
+            if (name.startsWith("vehicle_combat_tnt_")) {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(world, 3.5, 64.0, 0.5, null);
+                tnt.setId(FIRST_ID + 1);
+                world.gameEventLog.clear();
+                world.soundLog.clear();
+                world.spawned.clear();
+                world.explode(tnt, tnt.getX(), tnt.getY(0.0625), tnt.getZ(), 4.0F,
+                        net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            } else if (name.equals("vehicle_combat_trident_boat_break")) {
+                var trident = new net.minecraft.world.entity.projectile.arrow.ThrownTrident(
+                        world, 2.5, 64.3, 0.5, new ItemStack(Items.TRIDENT));
+                trident.setId(FIRST_ID + 1);
+                setRandom(trident, 13L);
+                trident.setDeltaMovement(1.5, 0.0, 0.0);
+                world.tracked.add(trident);
+                projectile = trident;
+                world.gameEventLog.clear();
+                world.soundLog.clear();
+                world.spawned.clear();
+                for (int tick = 1; tick <= 8; tick++) {
+                    world.gameTime = 1000L + tick;
+                    if (!vehicle.isRemoved()) {
+                        vehicle.commonTick();
+                        vehicle.tick();
+                    }
+                    if (!trident.isRemoved()) {
+                        trident.commonTick();
+                        trident.tick();
+                    }
+                }
+            } else {
+                var arrow = new net.minecraft.world.entity.projectile.arrow.Arrow(
+                        world, 2.5, 64.3, 0.5, new ItemStack(Items.ARROW), null);
+                arrow.setId(FIRST_ID + 1);
+                setRandom(arrow, 13L);
+                if (name.equals("vehicle_combat_arrow_boat_hit")) {
+                    arrow.setBaseDamage(2.0);
+                    arrow.setDeltaMovement(1.0, 0.0, 0.0);
+                } else {
+                    arrow.setBaseDamage(5.0);
+                    arrow.setDeltaMovement(1.5, 0.0, 0.0);
+                }
+                if (name.equals("vehicle_combat_flaming_arrow_minecart_tnt")) {
+                    arrow.setRemainingFireTicks(100);
+                }
+                world.tracked.add(arrow);
+                projectile = arrow;
+                world.gameEventLog.clear();
+                world.soundLog.clear();
+                world.spawned.clear();
+                for (int tick = 1; tick <= 8; tick++) {
+                    world.gameTime = 1000L + tick;
+                    if (!vehicle.isRemoved()) {
+                        vehicle.commonTick();
+                        vehicle.tick();
+                    }
+                    if (!arrow.isRemoved()) {
+                        arrow.commonTick();
+                        arrow.tick();
+                    }
+                }
+            }
+
+            boolean targetAlive = !vehicle.isRemoved();
+            boolean projectileAlive = projectile != null && !projectile.isRemoved();
+            float vehicleDamage = vehicle instanceof net.minecraft.world.entity.vehicle.VehicleEntity ve
+                    ? ve.getDamage() : 0.0F;
+            int tntFuse = vehicle instanceof net.minecraft.world.entity.vehicle.minecart.MinecartTNT mt
+                    ? mt.getFuse() : -1;
+            Vec3 vehicleDelta = vehicle.getDeltaMovement();
+            List<Integer> drops = new ArrayList<>();
+            for (Entity spawned : world.spawned) {
+                if (spawned instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                    drops.add(BuiltInRegistries.ITEM.getId(item.getItem().getItem()));
+                }
+            }
+            java.util.Collections.sort(drops);
+            List<Integer> sounds = new ArrayList<>();
+            for (long[] s : world.soundLog) {
+                sounds.add((int) s[0]);
+            }
+            List<String> events = new ArrayList<>();
+            for (String ev : world.gameEventLog) {
+                if (ev.startsWith("minecraft:projectile_shoot@")) continue;
+                int at = ev.indexOf('@');
+                events.add(at >= 0 ? ev.substring(0, at) : ev);
+            }
+            StringBuilder dropsJson = new StringBuilder("[");
+            for (int i = 0; i < drops.size(); i++) {
+                if (i > 0) dropsJson.append(',');
+                dropsJson.append(drops.get(i));
+            }
+            dropsJson.append(']');
+            StringBuilder soundsJson = new StringBuilder("[");
+            for (int i = 0; i < sounds.size(); i++) {
+                if (i > 0) soundsJson.append(',');
+                soundsJson.append(sounds.get(i));
+            }
+            soundsJson.append(']');
+            StringBuilder eventsJson = new StringBuilder("[");
+            for (int i = 0; i < events.size(); i++) {
+                if (i > 0) eventsJson.append(',');
+                eventsJson.append(jsonString(events.get(i)));
+            }
+            eventsJson.append(']');
+
+            out.write("{\"type\":\"vehicleCombat\",\"name\":" + jsonString(name)
+                    + ",\"targetAlive\":" + targetAlive
+                    + ",\"projectileAlive\":" + projectileAlive
+                    + ",\"vehicleDamageBits\":" + Float.floatToRawIntBits(vehicleDamage)
+                    + ",\"tntFuse\":" + tntFuse
+                    + ",\"vehicleDelta\":[" + Double.doubleToRawLongBits(vehicleDelta.x) + ","
+                    + Double.doubleToRawLongBits(vehicleDelta.y) + ","
+                    + Double.doubleToRawLongBits(vehicleDelta.z) + "]"
+                    + ",\"drops\":" + dropsJson
+                    + ",\"sounds\":" + soundsJson
+                    + ",\"events\":" + eventsJson + "}\n");
             written++;
         }
         out.flush();
