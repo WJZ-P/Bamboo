@@ -171,7 +171,16 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         let y = me.position.y;
         let z = me.position.z + f64::from(((i / 2) % 2 * 2 - 1) as f32 * 0.25_f32);
         let pos = BlockPos::containing(Vec3::new(x, y, z));
-        if ctx.blocks().block_state(pos).is_air() && ctx.blocks().snow_layer_can_survive(pos) {
+        // 官方逐格放：同一格第二次再查时已经是雪，不再放、不再发 `BLOCK_PLACE`。四格同高，
+        // 放雪不影响别的格子的 `canSurvive`（只看下面一格），去重就等价。
+        // Vanilla places cell by cell: a repeated cell already holds snow on the second check,
+        // so it is neither placed nor announced again. All four cells share a height and snow
+        // never changes another cell's `canSurvive` (which reads the block below), so
+        // de-duplicating is equivalent.
+        if !placed.contains(&pos)
+            && ctx.blocks().block_state(pos).is_air()
+            && ctx.blocks().snow_layer_can_survive(pos)
+        {
             placed.push(pos);
         }
     }

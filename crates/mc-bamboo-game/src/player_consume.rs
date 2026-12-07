@@ -113,6 +113,46 @@ pub(crate) fn use_vibration(
     crate::player_fishing::cause_use_vibration(region, id, stack, event);
 }
 
+/// `LivingEntity.stopUsingItem`：停下正在用的物品（消耗品 / 刷子 / 收纳袋 / 武器 / 盾牌），
+/// 清掉标志并在确实处于使用状态时发 `ITEM_INTERACT_FINISH`。
+///
+/// `LivingEntity.stopUsingItem`: stop any active item use (consumable, brush, bundle,
+/// weapon or shield), mark metadata dirty and emit `ITEM_INTERACT_FINISH` if active.
+pub(crate) fn stop_using_item(region: &mut Region, id: PlayerId) {
+    let used = {
+        let Some(player) = region.players.get_mut(&id) else {
+            return;
+        };
+        if let Some(using) = player.use_item.take() {
+            player.sync.metadata_dirty = true;
+            let held = player.inventory.held(using.hand);
+            if held.item == using.item {
+                Some(held.clone())
+            } else {
+                Some(ItemStack::new(using.item, 1))
+            }
+        } else if let Some(using) = player.weapon_use.take() {
+            player.sync.metadata_dirty = true;
+            let held = player.inventory.held(using.hand);
+            if held.item == using.item {
+                Some(held.clone())
+            } else {
+                Some(ItemStack::new(using.item, 1))
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(stack) = used {
+        use_vibration(
+            region,
+            id,
+            &stack,
+            mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+        );
+    }
+}
+
 /// `BundleItem.use`：只登记「正在使用」状态，返回 `SUCCESS`。
 pub(crate) fn start_bundle(player: &mut Player, hand: mc_bamboo_core::Hand, item: i32) -> bool {
     if player.use_item.is_some() || player.weapon_use.is_some() {
@@ -302,6 +342,22 @@ pub(crate) fn tick(region: &mut Region) {
         let Some(using) = player.use_item.as_mut() else {
             continue;
         };
+        let (check_hand, check_item) = (using.hand, using.item);
+        if player.inventory.held(check_hand).item != check_item {
+            // `LivingEntity.updatingUsingItem`：手里的物品已经换掉或丢掉，停用并发
+            // `ITEM_INTERACT_FINISH`。
+            // `LivingEntity.updatingUsingItem`: the held item changed or was dropped;
+            // stop using and emit `ITEM_INTERACT_FINISH`.
+            player.use_item = None;
+            player.sync.metadata_dirty = true;
+            use_vibration(
+                region,
+                id,
+                &ItemStack::new(check_item, 1),
+                mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+            );
+            continue;
+        }
         if using.item == mc_bamboo_data::items::BRUSH && !using.bundle {
             let (hand, remaining) = (using.hand, using.remaining);
             brush_tick(region, id, hand, remaining);

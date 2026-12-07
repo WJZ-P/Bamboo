@@ -241,16 +241,37 @@ pub(super) fn flush(region: &mut Region, station: &mut Station) {
     let entity = mount.entity;
     let chest_slots = station.kind.player_start() - 2;
     let chest = station.slots[2..2 + chest_slots].to_vec();
+    let mut events = Vec::new();
     region.entities.with_mut(entity, |row| {
         row.with_mob(|me, mob| {
             for (slot, previous, stack) in &equips {
-                inventory::set_by_player(me, mob, *slot, previous, stack);
+                let emitted = inventory::set_by_player(me, mob, *slot, previous, stack);
+                events.extend(
+                    emitted
+                        .into_iter()
+                        .flatten()
+                        .map(|event| (event, me.position)),
+                );
             }
             if chest_slots > 0 {
                 inventory::set_chest_items(mob, &chest);
             }
         })
     });
+    // 两次 `onEquipItem` 各发一次 `EQUIP` / `UNEQUIP`，来源是坐骑、在坐骑的位置。
+    // Each of the two `onEquipItem` calls sends `EQUIP` / `UNEQUIP` from the mount at its
+    // position.
+    if !events.is_empty() && region.has_game_event_observers() {
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            for (event, position) in events {
+                world.game_event_with_entity(event, position, Some(entity), None);
+            }
+            world.into_effects()
+        };
+        crate::interaction::send_effects(region, None, &effects);
+    }
 }
 
 /// `AbstractMountInventoryMenu.stillValid`：物品栏没被换掉、坐骑活着、玩家眼睛到

@@ -552,6 +552,48 @@ pub(crate) fn die_in(
     let spectator = player.game_mode == GameMode::Spectator;
     let level = player.experience.level;
     let skip_drop_experience = player.skip_drop_experience;
+    // `ServerPlayer.die` 开头 `this.gameEvent(GameEvent.ENTITY_DIE)`：带上催发体所需的
+    // 基础经验和最后攻击者（与生物死亡 `EventContext::dying` 对齐）。
+    // `ServerPlayer.die` starts with `this.gameEvent(GameEvent.ENTITY_DIE)`, carrying the
+    // base experience and last attacker for sculk catalysts (matching mob `EventContext::dying`).
+    if parts.has_game_event_observers {
+        let base_experience = if keep_inventory || spectator {
+            0
+        } else {
+            level.saturating_mul(7).min(100)
+        };
+        let dying = (!skip_drop_experience).then_some(
+            mc_bamboo_blocks::game_event::dispatch::DyingEntity {
+                entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
+                experience: base_experience,
+                // `Player.getBaseExperienceReward` 不抽随机数；玩家不是幼年，
+                // `LivingEntity.shouldDropExperience` 恒真。
+                // `Player.getBaseExperienceReward` draws no random numbers; a player is
+                // never a baby, so `LivingEntity.shouldDropExperience` is always true.
+                roll: mc_bamboo_blocks::game_event::dispatch::ExperienceRoll::Fixed,
+                should_drop: true,
+                last_hurt_by_mob: player
+                    .combat_memory
+                    .view(player.entity_ticks)
+                    .last_hurt_by_mob,
+            },
+        );
+        let context = mc_bamboo_blocks::game_event::dispatch::EventContext {
+            sneaking: player.sync.is_crouching(),
+            spectator,
+            source_player: Some(id.0),
+            source_entity: Some(id.0),
+            dying,
+            ..Default::default()
+        };
+        parts
+            .game_events
+            .push(mc_bamboo_blocks::level::PendingGameEvent {
+                event: mc_bamboo_blocks::game_event::GameEvent::EntityDie,
+                position,
+                context,
+            });
+    }
     // `getKillCredit()`：优先 `lastHurtByPlayer`，否则 `lastHurtByMob`。
     let killer = player
         .hurt_by_player
@@ -654,7 +696,6 @@ pub(crate) fn die_in(
     award_death_scores(parts.players, id, killer.as_ref());
     let player = parts.players.get_mut(&id).expect("玩家刚才还在");
     player.dead = true;
-    player.weapon_use = None;
     player.death_effects_in = Some(crate::player_trial_effects::DEATH_REMOVAL_TICKS);
 
     player.health.death_time = 0;

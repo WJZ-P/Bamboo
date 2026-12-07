@@ -442,6 +442,14 @@ pub(crate) fn summon(
             mob.vex.limited_life_ticks = summon.limited_life;
         });
         world.add_prepared_entity(entity);
+        // `EvokerSummonSpellGoal.performSpellCasting`：生成每只恼鬼后在格子中心发 `ENTITY_PLACE`。
+        // `EvokerSummonSpellGoal.performSpellCasting`: emit `ENTITY_PLACE` at the spawn cell center.
+        world.game_event_at_block(
+            crate::game_event::GameEvent::EntityPlace,
+            summon.position,
+            Some(owner),
+            None,
+        );
     }
 }
 

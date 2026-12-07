@@ -21,6 +21,12 @@ pub(super) struct CreakingCase {
     first_id: i32,
     blocks: Vec<[i32; 4]>,
     frames: Vec<CreakingFrame>,
+    /// 整段刻循环发出的游戏事件（`名字@x,y,z|来源|状态`）；追击场景没有。
+    ///
+    /// Game events emitted by the whole tick loop (`name@x,y,z|source|state`); absent for
+    /// the chase.
+    #[serde(default)]
+    game_events: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -215,6 +221,9 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
     }
     level.block_entities.insert(Box::new(heart));
     level.players.push(player);
+    if case.game_events.is_some() {
+        level.game_event_listeners.observed = Some(Vec::new());
+    }
 
     let break_test = report.break_test.clone();
     // 夜里刷出的嘎枝只在出现那一刻对齐一次场景种子。
@@ -356,6 +365,35 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
             ));
         }
         report.steps += 1;
+    }
+
+    if let Some(expected) = &case.game_events {
+        let ours: Vec<String> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(event, at, mut context)| {
+                // 两边的实体 ID 差一位：Java 的玩家先拿 `FIRST_ID`、嘎枝是 `FIRST_ID + 1`；
+                // Bamboo 的玩家是 1025、嘎枝是 `first_id`。比来源前换成 Java 的编号。
+                // Entity ids differ by one: Java's player takes `FIRST_ID` and the creaking
+                // `FIRST_ID + 1`; Bamboo's player is 1025 and the creaking `first_id`. Map
+                // sources to the Java ids before comparing.
+                context.source_entity = context.source_entity.map(|uid| match uid {
+                    1025 => case.first_id,
+                    uid if uid >= case.first_id => uid + 1,
+                    uid => uid,
+                });
+                super::game_event_line(event, at, &context)
+            })
+            .collect();
+        if &ours != expected {
+            report.mismatch(format!(
+                "{} game events: official {expected:?}, bamboo {ours:?}",
+                case.name
+            ));
+        }
     }
 
     // 存档往返：home_pos 和心的 creaking UUID 都不许丢（拆解 / 移走场景里嘎枝已移除，跳过）。

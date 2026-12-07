@@ -775,6 +775,8 @@ pub(super) fn interact(
         if !wearing_body_armor(mob) && owned && !mob.is_baby() && body_equippable(held).is_some() {
             let mut one = held.clone();
             one.count = 1;
+            // `onEquipItem` 的 `EQUIP`，来源是这只狼。 / `onEquipItem`'s `EQUIP` from this wolf.
+            let game_events = super::equine::equipped_events(me, &one);
             mob.equipment.set(EquipmentSlot::Body, one);
             mob.equipment
                 .set_drop_chance(EquipmentSlot::Body, GUARANTEED_DROP_CHANCE);
@@ -784,7 +786,10 @@ pub(super) fn interact(
                 let _ = me.random.next_long();
                 living::play_sound(me, mob, SOUND_ARMOR_EQUIP, 1.0, 1.0);
             }
-            return outcome(InteractionResult::Success, consume);
+            return MobInteraction {
+                game_events,
+                ..outcome(InteractionResult::Success, consume)
+            };
         }
         // 用犰狳鳞甲修：坐着、穿着、主人、狼铠有损耗、手里是有效修复材料。
         // Repair with an armadillo scute: sitting, armoured, owner, damaged, valid repair item.
@@ -1055,6 +1060,7 @@ pub(super) fn tick_after(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
     if mob.wolf.shake_anim == 0.0 {
         let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 1.0;
         living::play_sound(me, mob, "minecraft:entity.wolf.shake", 0.4, pitch);
+        living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     }
     mob.wolf.shake_anim_o = mob.wolf.shake_anim;
     mob.wolf.shake_anim += 0.05;

@@ -2760,7 +2760,8 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         if mob.mob_type.is_camel() {
             // `CamelMoveControl.tick` 在 `super.tick()` 之前。
             // `CamelMoveControl.tick` runs before `super.tick()`.
-            super::camel::before_move_control(me, mob, ctx.blocks().game_time());
+            let time = ctx.blocks().game_time();
+            super::camel::before_move_control(me, mob, ctx, time);
         }
         move_control_tick(me, mob, ctx.blocks());
         look_control_tick(me, mob);
@@ -4309,14 +4310,14 @@ fn hurt_living(
             return false;
         }
         actually_hurt(me, mob, ctx, source, amount - mob.last_hurt);
-        after_actually_hurt(me, mob, &source, ctx.blocks().game_time());
+        after_actually_hurt(me, mob, ctx, &source);
         mob.last_hurt = amount;
         false
     } else {
         mob.last_hurt = amount;
         mob.damage_cooldown = 20;
         actually_hurt(me, mob, ctx, source, amount);
-        after_actually_hurt(me, mob, &source, ctx.blocks().game_time());
+        after_actually_hurt(me, mob, ctx, &source);
         mob.hurt_duration = 10;
         mob.hurt_time = mob.hurt_duration;
         true
@@ -4529,19 +4530,17 @@ pub(super) fn apply_consume_effect(
 /// 物种覆写的 `actuallyHurt` 在 `super` 之后的那部分。
 ///
 /// The part of species `actuallyHurt` overrides after `super`.
-fn after_actually_hurt(me: &mut Entity, mob: &mut Mob, source: &DamageSource, time: i64) {
+fn after_actually_hurt(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: &DamageSource,
+) {
     if mob.mob_type == super::MobType::Armadillo {
-        super::armadillo::after_actually_hurt(me, mob, source);
+        super::armadillo::after_actually_hurt(me, mob, ctx, source);
     }
     if mob.mob_type == super::MobType::CopperGolem {
         super::copper_golem::after_hurt(mob);
-    }
-    // `Camel.actuallyHurt` 在 `super` 之前 `standUpInstantly()`；纯状态改动、不取随机数，
-    // 放在 `super` 之后对可观察状态等价。
-    // `Camel.actuallyHurt` calls `standUpInstantly()` before `super`; a pure state change
-    // with no random draw, so after `super` is equivalent for observable state.
-    if mob.mob_type.is_camel() {
-        super::camel::after_actually_hurt(mob, time);
     }
 }
 
@@ -4554,6 +4553,12 @@ fn actually_hurt(
     amount: f32,
 ) {
     use mc_bamboo_data::registries::custom_stat;
+    // `Camel.actuallyHurt` 在 `super` 之前 `standUpInstantly()`（先发 `ENTITY_ACTION`）。
+    // `Camel.actuallyHurt` calls `standUpInstantly()` before `super` (`ENTITY_ACTION` before `ENTITY_DAMAGE`).
+    if mob.mob_type.is_camel() {
+        let time = ctx.blocks().game_time();
+        super::camel::after_actually_hurt(me, mob, ctx, time);
+    }
     // `Wolf.actuallyHurt`：狼铠把这次伤害全吸收掉，只扣耐久、不掉血。
     // `Wolf.actuallyHurt`: wolf armour absorbs the hit, spending durability only.
     if super::wolf::can_armor_absorb(mob, source) {
@@ -4647,6 +4652,63 @@ pub(crate) fn own_game_event(
         },
         me,
     );
+}
+
+/// `LivingEntity.onEquipItem` 的游戏事件那一步（生物的 `doesEmitEquipEvent` 恒真）：新旧
+/// 不是同一物品同一组件、实体已经 tick 过（`firstTick` 为假）时，新物品带 `equippable`
+/// 发 `EQUIP`，否则发 `UNEQUIP`——拿上不能穿戴的东西（竹子、浆果）也算 `UNEQUIP`。
+/// 装备声在各调用方自己放。
+///
+/// The game event step of `LivingEntity.onEquipItem` (mobs always pass
+/// `doesEmitEquipEvent`): when the stacks differ and the entity has ticked (`firstTick` is
+/// false), `EQUIP` if the new stack is equippable, otherwise `UNEQUIP` — holding something
+/// that cannot be worn (bamboo, berries) counts as `UNEQUIP` too. Callers play the equip
+/// sound themselves.
+pub(crate) fn equip_event_kind(
+    me: &Entity,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) -> Option<crate::game_event::GameEvent> {
+    if me.first_tick || old.is_same_item_same_components(new) {
+        return None;
+    }
+    Some(if super::equine::interact::equippable(new).is_some() {
+        crate::game_event::GameEvent::Equip
+    } else {
+        crate::game_event::GameEvent::Unequip
+    })
+}
+
+/// 在生物 tick 里发 [`equip_event_kind`] 的事件，来源是自己、在自己的位置。
+///
+/// Emits the [`equip_event_kind`] event from a mob tick, sourced by the mob at its position.
+pub(crate) fn equip_event(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) {
+    if let Some(event) = equip_event_kind(me, old, new) {
+        own_game_event(me, ctx, event);
+    }
+}
+
+/// 落地层版本的 [`equip_event`]：命令落地时已经拿不到 `EntityCtx`，直接发到世界。
+///
+/// The landing-layer form of [`equip_event`]: commands land without an `EntityCtx`, so
+/// post straight to the world.
+pub(crate) fn equip_event_in_world(
+    me: &Entity,
+    world: &mut crate::World<'_>,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) {
+    if !world.has_game_event_observers() {
+        return;
+    }
+    if let Some(event) = equip_event_kind(me, old, new) {
+        world.game_event_with_entity(event, me.position, Some(me.id), None);
+    }
 }
 
 /// `LivingEntity.knockback`。
@@ -5612,8 +5674,22 @@ fn animal_death_drops(
     let by_player = mob.last_hurt_by_player_memory_time > 0;
     // `Allay.dropEquipment`：背包和主手各掉一份，且不受 `PREVENT_EQUIPMENT_DROP` 之外的规则影响。
     if mob.mob_type == super::MobType::Allay {
+        // 主手掉出去以后 `setItemSlot(MAINHAND, EMPTY)`：`onEquipItem` 发 `UNEQUIP`。
+        // `setItemSlot(MAINHAND, EMPTY)` after the held item drops: `onEquipItem` sends
+        // `UNEQUIP`.
+        let held = mob
+            .equipment
+            .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
+        let unequip = if held.is_empty() {
+            None
+        } else {
+            equip_event_kind(me, held, &mc_bamboo_protocol::item::ItemStack::empty())
+        };
         for stack in super::allay::drop_equipment(mob) {
             ctx.emit(Command::DropItem { stack }, me);
+        }
+        if let Some(event) = unequip {
+            own_game_event(me, ctx, event);
         }
     }
     if loot {
@@ -5634,7 +5710,7 @@ fn animal_death_drops(
                 looting,
                 &mut me.random,
             ) {
-                ctx.emit(Command::DropItem { stack }, me);
+                super::skeleton_drops::drop_worn_stack(me, ctx, stack);
             }
         }
     }

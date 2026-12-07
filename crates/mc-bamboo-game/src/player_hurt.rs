@@ -9,7 +9,7 @@
 //! food / regeneration countdowns. Health reaching zero runs the death flow.
 
 use mc_bamboo_blocks::entity::{JavaRandom, mob::DamageSource};
-use mc_bamboo_blocks::level::{AcceptedHit, PlayerHit, PlayerHurtNow};
+use mc_bamboo_blocks::level::{AcceptedHit, PendingGameEvent, PlayerHit, PlayerHurtNow};
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::sounds;
 use mc_bamboo_protocol::{
@@ -205,11 +205,66 @@ pub(crate) struct HurtParts<'a> {
     /// taken and landed by the caller after the death drops
     /// ([`crate::player_trial_effects::spawn_silverfish`]).
     pub infested: Vec<mc_bamboo_blocks::entity::mob::trial_effects::SilverfishSpawn>,
+    /// 本岛是否有监听者或观测器；为假时不分配也不填 [`Self::game_events`]。
+    ///
+    /// Whether any game-event listener or observer is active; avoids allocations and
+    /// lookups on the hot hurt path when nothing listens.
+    pub has_game_event_observers: bool,
+    /// 受伤、死亡或盾牌停用期间攒下的游戏事件，借用交还世界后按顺序投递。
+    ///
+    /// Game events queued during hurt, death, or shield stop, delivered in order once
+    /// the world borrow returns.
+    pub game_events: Vec<PendingGameEvent>,
+}
+
+impl HurtParts<'_> {
+    /// 仅在有监听者时压入一条游戏事件。
+    ///
+    /// Buffer one game event only when a listener or observer is active.
+    #[inline]
+    pub(crate) fn emit_game_event(
+        &mut self,
+        event: mc_bamboo_blocks::game_event::GameEvent,
+        position: Vec3,
+        context: mc_bamboo_blocks::game_event::dispatch::EventContext,
+    ) {
+        if self.has_game_event_observers {
+            self.game_events.push(PendingGameEvent {
+                event,
+                position,
+                context,
+            });
+        }
+    }
+
+    /// 构造玩家作源的 `EventContext`（`GameEvent.Context.of(player)`）。
+    ///
+    /// Build `GameEvent.Context.of(player)` from the player table.
+    pub(crate) fn player_event_context(
+        &self,
+        id: PlayerId,
+    ) -> mc_bamboo_blocks::game_event::dispatch::EventContext {
+        let Some(player) = self.players.get(&id) else {
+            return mc_bamboo_blocks::game_event::dispatch::EventContext {
+                source_player: Some(id.0),
+                source_entity: Some(id.0),
+                ..Default::default()
+            };
+        };
+        mc_bamboo_blocks::game_event::dispatch::EventContext {
+            sneaking: player.sync.is_crouching(),
+            spectator: player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
+            source_player: Some(id.0),
+            source_entity: Some(id.0),
+            ..Default::default()
+        }
+    }
 }
 
 impl Region {
     /// 拆出受伤链路用的借用。
     pub(crate) fn hurt_parts(&mut self) -> HurtParts<'_> {
+        let has_game_event_observers = self.has_game_event_observers();
         HurtParts {
             dim: self.dim,
             players: &mut self.players,
@@ -226,6 +281,8 @@ impl Region {
             pending_triggers: Some(&mut self.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            has_game_event_observers,
+            game_events: Vec::new(),
         }
     }
 }
@@ -291,10 +348,23 @@ fn hurt_in_region(
         }
     };
     let infested = std::mem::take(&mut parts.infested);
-    if let Some(drops) = outcome.death_drops {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        world.spawn_player_death_drops(&drops);
+    if !outcome.game_events.is_empty() || outcome.death_drops.is_some() {
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            for pending in outcome.game_events {
+                world.game_event(pending.event, pending.position, pending.context);
+            }
+            if let Some(mut drops) = outcome.death_drops {
+                if drops.experience > 0 && world.level().player_catalyst_experience(id.0).is_none()
+                {
+                    drops.experience = 0;
+                }
+                world.spawn_player_death_drops(&drops);
+            }
+            world.into_effects()
+        };
+        crate::interaction::send_effects(region, Some(id), &effects);
     }
     crate::player_trial_effects::spawn_silverfish(region, &infested);
     outcome.hurt
@@ -591,6 +661,7 @@ pub(crate) fn settle_hit(
         hurt,
         death_drops,
         blocked: parts.item_blocked.take(),
+        game_events: std::mem::take(&mut parts.game_events),
     }
 }
 
@@ -679,6 +750,16 @@ fn hurt_player_damage(
             player.health.food.saturation,
         )
     };
+    // `Player.actuallyHurt` 在真正扣血（吸收之后 `amount > 0`）后发 `ENTITY_DAMAGE`。
+    // `Player.actuallyHurt` emits `ENTITY_DAMAGE` after health drops (`amount > 0` after absorption).
+    if outcome.damage > 0.0 && parts.has_game_event_observers {
+        let context = parts.player_event_context(id);
+        parts.emit_game_event(
+            mc_bamboo_blocks::game_event::GameEvent::EntityDamage,
+            position,
+            context,
+        );
+    }
     let shield_blocked = blocking.blocked > 0.0;
     // `isDeadOrDying()` 之后先问不死图腾，救下来就既不放死亡音也不死。
     // After `isDeadOrDying()` the totem is asked first; a save means no death sound or death.
@@ -1665,5 +1746,102 @@ mod mob_hit_tests {
             })
             .count();
         assert_eq!(items, 1);
+    }
+
+    /// 玩家扣血发 `ENTITY_DAMAGE`，完全被吸收值挡下不发，致死时发 `ENTITY_DAMAGE` +
+    /// `ENTITY_DIE` 并被附近催发体消费经验（不再掉经验球）。
+    ///
+    /// Health loss emits `ENTITY_DAMAGE`, full absorption emits nothing, and a lethal hit
+    /// emits `ENTITY_DAMAGE` + `ENTITY_DIE` with a nearby catalyst consuming the XP so no
+    /// orbs drop.
+    #[test]
+    fn player_hurt_and_death_emit_game_events_and_feed_catalyst() {
+        use mc_bamboo_blocks::{
+            behaviour::misc::{
+                sculk_catalyst::SculkCatalystEntity,
+                sculk_entity::{SculkSensorEntity, create_block_entity},
+            },
+            game_event::GameEvent,
+        };
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::blocks;
+
+        let sensor = BlockPos::new(2, 64, 0);
+        let catalyst = BlockPos::new(-2, 64, 0);
+        let (mut region, id) = region_with_player(10.0);
+        region.players.get_mut(&id).unwrap().experience.level = 5;
+        region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
+        region.chunks.set_block(catalyst, blocks::SCULK_CATALYST);
+        {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+            world.set_block_entity(Box::new(SculkCatalystEntity::new(catalyst)));
+        }
+
+        // 1) 完全被吸收血量吃掉的一击不发 `ENTITY_DAMAGE`。
+        region.players.get_mut(&id).unwrap().health.absorption = 10.0;
+        assert!(super::hurt_player(
+            &mut region,
+            id,
+            zombie_hit(),
+            4.0,
+            &mut None
+        ));
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(candidate, None);
+
+        // 2) 真正扣血的一击发 `ENTITY_DAMAGE`（在玩家坐标）。
+        region.players.get_mut(&id).unwrap().health.damage_cooldown = 0;
+        region.players.get_mut(&id).unwrap().health.absorption = 0.0;
+        assert!(super::hurt_player(
+            &mut region,
+            id,
+            zombie_hit(),
+            3.0,
+            &mut None
+        ));
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(event, pos, _)| (event, pos)),
+            Some((GameEvent::EntityDamage, Vec3::new(0.5, 64.0, 0.5)))
+        );
+
+        // 3) 致死一击：`ENTITY_DIE` 比 `ENTITY_DAMAGE` 频率更高被感测体选中，
+        // 且催发体当场吃掉经验，不生成经验球。
+        region.players.get_mut(&id).unwrap().health.damage_cooldown = 0;
+        assert!(super::hurt_player(
+            &mut region,
+            id,
+            zombie_hit(),
+            20.0,
+            &mut None
+        ));
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(event, pos, _)| (event, pos)),
+            Some((GameEvent::EntityDie, Vec3::new(0.5, 64.0, 0.5)))
+        );
+        assert!(region.players[&id].skip_drop_experience);
+        let xp_orbs = region
+            .entities
+            .iter_public()
+            .filter(|public| {
+                matches!(
+                    public.kind,
+                    mc_bamboo_blocks::entity::KindPublic::ExperienceOrb { .. }
+                )
+            })
+            .count();
+        assert_eq!(xp_orbs, 0);
     }
 }

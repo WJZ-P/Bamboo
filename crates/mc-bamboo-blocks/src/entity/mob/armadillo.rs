@@ -173,7 +173,7 @@ impl Behavior {
 
     pub(super) fn trigger(&mut self, cx: &mut Cx) -> bool {
         if is_scared(cx.mob) {
-            roll_out(cx.me, cx.mob);
+            roll_out(cx.me, cx.mob, cx.ctx);
             true
         } else {
             false
@@ -185,7 +185,7 @@ impl Behavior {
     }
 
     pub(super) fn start(&mut self, cx: &mut Cx) {
-        roll_up(cx.me, cx.mob);
+        roll_up(cx.me, cx.mob, cx.ctx);
     }
 
     pub(super) fn can_still_use(&mut self, cx: &mut Cx) -> bool {
@@ -194,7 +194,7 @@ impl Behavior {
 
     pub(super) fn stop(&mut self, cx: &mut Cx) {
         if !can_stay_rolled_up(cx.me, cx.mob, cx.memories.has(MemoryType::IsPanicking)) {
-            roll_out(cx.me, cx.mob);
+            roll_out(cx.me, cx.mob, cx.ctx);
         }
     }
 
@@ -436,7 +436,7 @@ fn can_stay_rolled_up(me: &Entity, mob: &Mob, panicking: bool) -> bool {
 /// `rollUp`：停在原地、清掉求爱、`makeSound(ROLL)`、换成 `ROLLING`。
 ///
 /// `rollUp`: stop in place, reset love, `makeSound(ROLL)`, switch to `ROLLING`.
-fn roll_up(me: &mut Entity, mob: &mut Mob) {
+fn roll_up(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if is_scared(mob) {
         return;
     }
@@ -449,6 +449,7 @@ fn roll_up(me: &mut Entity, mob: &mut Mob) {
     mob.zza = 0.0;
     me.delta = mc_bamboo_core::Vec3::new(0.0, 0.0, 0.0);
     mob.in_love = 0;
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     living::make_sound(me, mob, "minecraft:entity.armadillo.roll");
     switch_to_state(mob, State::Rolling);
 }
@@ -456,10 +457,11 @@ fn roll_up(me: &mut Entity, mob: &mut Mob) {
 /// `rollOut`：`makeSound(UNROLL_FINISH)`，回到 `IDLE`。
 ///
 /// `rollOut`: `makeSound(UNROLL_FINISH)`, back to `IDLE`.
-pub(super) fn roll_out(me: &mut Entity, mob: &mut Mob) {
+pub(super) fn roll_out(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if !is_scared(mob) {
         return;
     }
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     living::make_sound(me, mob, "minecraft:entity.armadillo.unroll_finish");
     switch_to_state(mob, State::Idle);
 }
@@ -536,6 +538,7 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dy
     ctx.emit(Command::DropEntityLoot(request), me);
     let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 1.0;
     living::play_sound(me, mob, "minecraft:entity.armadillo.scute_drop", 1.0, pitch);
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityPlace);
     mob.armadillo.scute_time = pick_next_scute_drop_time(me);
 }
 
@@ -583,7 +586,12 @@ pub(super) fn reduce_damage(mob: &Mob, amount: f32) -> f32 {
 ///
 /// `Armadillo.actuallyHurt` after `super`: a living attacker records danger and rolls
 /// it up; environmental panic damage unrolls it.
-pub(super) fn after_actually_hurt(me: &mut Entity, mob: &mut Mob, source: &super::DamageSource) {
+pub(super) fn after_actually_hurt(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: &super::DamageSource,
+) {
     if mob.no_ai || mob.is_dead_or_dying() {
         return;
     }
@@ -597,11 +605,11 @@ pub(super) fn after_actually_hurt(me: &mut Entity, mob: &mut Mob, source: &super
             );
         }
         if can_stay_rolled_up(me, mob, panicking) {
-            roll_up(me, mob);
+            roll_up(me, mob, ctx);
         }
     } else if super::goals::damage_type_tagged("minecraft:panic_environmental_causes", source.kind)
     {
-        roll_out(me, mob);
+        roll_out(me, mob, ctx);
     }
 }
 
@@ -616,11 +624,14 @@ pub(super) fn interact(
 ) -> Option<MobInteraction> {
     let _ = me;
     if req.held.item == items::BRUSH && !mob.is_baby() {
-        // 掉落、音效和刷子耐久由 `World::interact_mob` 按 `shear` 标志接着做。
-        // The drop, sound and brush wear follow in `World::interact_mob` via `shear`.
+        // 掉落、音效和刷子耐久由 `World::interact_mob` 按 `shear` 标志接着做；
+        // `brushOffScute` 发出以犰狳为源的 `ENTITY_INTERACT`。
+        // The drop, sound and brush wear follow in `World::interact_mob` via `shear`;
+        // `brushOffScute` emits `ENTITY_INTERACT` from this armadillo.
         return Some(MobInteraction {
             result: InteractionResult::Success,
             shear: true,
+            game_events: vec![(crate::game_event::GameEvent::EntityInteract, false)],
             ..MobInteraction::pass()
         });
     }

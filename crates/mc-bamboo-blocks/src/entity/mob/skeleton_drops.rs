@@ -69,9 +69,23 @@ pub(super) fn drop_equipment(
             looting,
             &mut me.random,
         ) {
-            ctx.emit(Command::DropItem { stack }, me);
+            drop_worn_stack(me, ctx, stack);
             mob.on_item_slot_set(me, ctx);
         }
+    }
+}
+
+/// `Mob.dropCustomDeathLoot` 掉出一件装备：`spawnAtLocation` 之后 `setItemSlot(slot, EMPTY)`，
+/// `onEquipItem` 发 `UNEQUIP`（槽位已经由 [`drop_slot`] 清空）。
+///
+/// One equipment drop of `Mob.dropCustomDeathLoot`: `spawnAtLocation`, then
+/// `setItemSlot(slot, EMPTY)`, whose `onEquipItem` sends `UNEQUIP` (the slot was already
+/// cleared by [`drop_slot`]).
+pub(super) fn drop_worn_stack(me: &mut Entity, ctx: &mut dyn EntityCtx, stack: ItemStack) {
+    let unequip = super::living::equip_event_kind(me, &stack, &ItemStack::empty());
+    ctx.emit(Command::DropItem { stack }, me);
+    if let Some(event) = unequip {
+        super::living::own_game_event(me, ctx, event);
     }
 }
 

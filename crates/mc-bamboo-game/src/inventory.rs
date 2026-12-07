@@ -542,21 +542,27 @@ fn count_is_valid(stack: &ItemStack) -> bool {
 
 /// `set_carried_item`：选中了快捷栏的另一格。`blocks-inventory.md` 3.1。
 pub(crate) fn on_set_carried_item(region: &mut Region, id: PlayerId, slot: i16) {
-    let Some(player) = region.players.get_mut(&id) else {
-        return;
-    };
     match usize::try_from(slot) {
         Ok(index) if index < HOTBAR_SIZE => {
-            if usize::from(player.inventory.selected) != index
-                && player
-                    .weapon_use
-                    .as_ref()
-                    .is_some_and(|active| active.hand == Hand::Main)
-            {
-                player.weapon_use = None;
-                player.sync.metadata_dirty = true;
+            let stop_main_use = region.players.get(&id).is_some_and(|player| {
+                usize::from(player.inventory.selected) != index
+                    && (player
+                        .weapon_use
+                        .as_ref()
+                        .is_some_and(|active| active.hand == Hand::Main)
+                        || player
+                            .use_item
+                            .as_ref()
+                            .is_some_and(|active| active.hand == Hand::Main))
+            });
+            if stop_main_use {
+                // `ServerGamePacketListenerImpl.handleSetCarriedItem`：切槽前停用主手物品。
+                // `ServerGamePacketListenerImpl.handleSetCarriedItem`: stop main-hand use before switching.
+                crate::player_consume::stop_using_item(region, id);
             }
-            player.inventory.select(index);
+            if let Some(player) = region.players.get_mut(&id) {
+                player.inventory.select(index);
+            }
         }
         _ => debug!(player = id.0, slot, "ignoring an invalid carried item slot"),
     }

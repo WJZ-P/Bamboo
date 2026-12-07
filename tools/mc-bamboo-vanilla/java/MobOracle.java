@@ -1387,7 +1387,7 @@ public final class MobOracle {
         boolean packets;
         /** 逐刻比死亡时生成的掉落物和经验球。 */
         boolean drops;
-        /** 比整个场景里发出的游戏事件序列（`名字@x,y,z`）。 */
+        /** 比整个场景里发出的游戏事件序列（`名字@x,y,z|来源实体|受影响状态`）。 */
         boolean gameEvents;
         /** 致死伤害的种类：0 玩家攻击，1 摔落，2 着火。 */
         int deathKind;
@@ -2534,7 +2534,7 @@ public final class MobOracle {
             scenes.add(idle);
             // 穿金头盔的玩家在旁边：不打，只看着他。
             // A player in a golden helmet nearby: no attack, only looking.
-            Scene gold = new Scene("piglin_gold_armor").ticks(200).difficulty(2);
+            Scene gold = new Scene("piglin_gold_armor").ticks(200).difficulty(2).gameEvents();
             gold.realPlayers = true;
             Scenes.ground(gold, 16);
             gold.mob(93, 0.5, 64.0, 0.5, 0.0F, 4111L, 0);
@@ -2563,7 +2563,7 @@ public final class MobOracle {
             // 地上一堆金锭：看见、走过去捡一个、拿在副手看 119 刻，然后朝玩家扔出换来的东西。
             // A stack of gold ingots: seen, walked to, one picked up and admired in the off
             // hand for 119 ticks, then the barter is thrown toward the player.
-            Scene drop = new Scene("piglin_barter_drop").ticks(260).difficulty(2).drops();
+            Scene drop = new Scene("piglin_barter_drop").ticks(260).difficulty(2).drops().gameEvents();
             drop.realPlayers = true;
             Scenes.ground(drop, 16);
             drop.mob(93, 0.5, 64.0, 0.5, 0.0F, 4131L, 4);
@@ -2574,7 +2574,7 @@ public final class MobOracle {
             // 玩家拿金锭右键：收下一个开始看，看完把换来的东西扔给玩家。
             // The player right-clicks with a gold ingot: one is taken and admired, then the
             // barter is thrown to the player.
-            Scene give = new Scene("piglin_barter_interact").ticks(200).difficulty(2).drops();
+            Scene give = new Scene("piglin_barter_interact").ticks(200).difficulty(2).drops().gameEvents();
             give.realPlayers = true;
             Scenes.ground(give, 16);
             give.mob(93, 0.5, 64.0, 0.5, 0.0F, 4141L, 0);
@@ -2782,7 +2782,7 @@ public final class MobOracle {
             // 被玩家打：记下危险、缩起来；缩着再挨一下伤害减半。
             // Hit by a player: it remembers danger and rolls up; a second hit while rolled up
             // is reduced.
-            Scene hurt = new Scene("armadillo_hurt").ticks(300);
+            Scene hurt = new Scene("armadillo_hurt").ticks(300).gameEvents();
             Scenes.ground(hurt, 15);
             hurt.mob(13, 0.5, 64.0, 0.5, 0.0F, 37L, 0);
             hurt.player(2.5, 64.0, 0.5, Items.AIR);
@@ -2799,7 +2799,7 @@ public final class MobOracle {
             scenes.add(tempt);
             // 刷子刷下鳞甲；喂蜘蛛眼进入求爱。
             // Brushing a scute off, then a spider eye puts it in love.
-            Scene brushed = new Scene("armadillo_brush").ticks(120);
+            Scene brushed = new Scene("armadillo_brush").ticks(120).gameEvents();
             Scenes.ground(brushed, 15);
             brushed.mob(13, 0.5, 64.0, 0.5, 0.0F, 47L, 0);
             brushed.player(1.5, 64.0, 0.5, Items.AIR);
@@ -3331,7 +3331,7 @@ public final class MobOracle {
             }
             // 时间拉长，多跑几轮坐下 / 站起和 40 / 52 刻的姿势过渡。
             // A longer run to exercise several sit / stand pose transitions (40 / 52 ticks).
-            Scene sit = new Scene("camel_sit_stand").ticks(900);
+            Scene sit = new Scene("camel_sit_stand").ticks(900).gameEvents();
             Scenes.ground(sit, 15);
             sit.mob(20, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
             scenes.add(sit);
@@ -3345,12 +3345,27 @@ public final class MobOracle {
             scenes.add(tempt);
             // 被玩家打：`CamelPanic.start` 先 `standUpInstantly()` 再逃。
             // Hit by a player: `CamelPanic.start` calls `standUpInstantly()` before fleeing.
-            Scene hurt = new Scene("camel_hurt").ticks(300);
+            Scene hurt = new Scene("camel_hurt").ticks(300).gameEvents();
             Scenes.ground(hurt, 15);
             hurt.mob(20, 0.5, 64.0, 0.5, 0.0F, 43L, 0);
             hurt.player(2.5, 64.0, 0.5, Items.AIR);
             hurt.hurts.add(new double[] {5, 0, 2.0, 0});
             scenes.add(hurt);
+            // 喂仙人掌：受伤的成年骆驼回血、幼崽长大，吃了都发 `EAT`；满血的成年骆驼吃不下。
+            // Feeding cactus: a hurt adult heals and a calf grows, both emitting `EAT`; a
+            // healthy adult refuses.
+            int cactus = BuiltInRegistries.ITEM.getId(Items.CACTUS);
+            Scene feed = new Scene("camel_feed").ticks(60).gameEvents();
+            Scenes.ground(feed, 15);
+            feed.mob(20, 0.5, 64.0, 0.5, 0.0F, 47L, 0);
+            feed.mob(20, -4.5, 64.0, 0.5, 0.0F, 53L, -24000);
+            feed.mob(20, 0.5, 64.0, 6.5, 0.0F, 59L, 0);
+            feed.player(2.5, 64.0, 0.5, Items.AIR);
+            feed.hurts.add(new double[] {3, 0, 2.0, 0});
+            feed.interact(10, 0, 0, cactus, 0);
+            feed.interact(12, 1, 0, cactus, 0);
+            feed.interact(14, 2, 0, cactus, 0);
+            scenes.add(feed);
         }
     }
 
@@ -3529,7 +3544,9 @@ public final class MobOracle {
             scenes.add(axe);
             // 劫掠兽撞上举起的盾：一半概率眩晕（40 刻、39 号事件、互推），否则强击退。
             // A ravager hits a raised shield: half the time it is stunned, else knocks back.
-            scenes.add(base("shield_ravager_stun", 160, 2, Items.SHIELD, 5)
+            // 也比游戏事件：眩晕结束后的咆哮（`Ravager.roar` 的 ENTITY_ACTION）。
+            // Game events too: the roar after the stun (`Ravager.roar`'s ENTITY_ACTION).
+            scenes.add(base("shield_ravager_stun", 160, 2, Items.SHIELD, 5).gameEvents()
                     .mob(55, 0.5, 64.0, 3.5, 180.0F, 9104L, 0));
             // 拿着图腾的玩家被打死：血量 1、清空效果后挂再生 / 伤害吸收 / 抗火、35 号事件。
             // A player holding a totem takes a fatal blow and is saved.
@@ -3734,7 +3751,7 @@ public final class MobOracle {
             door.mob(54, -3.5, 64.0, 0.5, 0.0F, 8101L, 0);
             scenes.add(door);
             // 劫掠兽咆哮踩树叶：袭击里的一只劫掠兽，身前一片树叶，水平碰撞时踩坏。
-            Scene leaves = new Scene("raid_mob_ravager_roar").ticks(120).difficulty(2).poi();
+            Scene leaves = new Scene("raid_mob_ravager_roar").ticks(120).difficulty(2).poi().gameEvents();
             Scenes.ground(leaves, 24);
             leaves.clockStart = 2000;
             leaves.raid(0, 64, 0, 0, 1, 1, 1, 3);
@@ -3783,7 +3800,7 @@ public final class MobOracle {
         static void add(List<Scene> scenes) {
             // 近距离圆形尖牙：玩家 2 格外，`distanceToSqr < 9` 走圆形（5 + 8 颗）；
             // 先施放召唤恼鬼（100 刻），之后召唤进入 340 刻冷却，约第 102 刻放圆形尖牙。
-            Scene circle = new Scene("evoker_fangs_circle").ticks(160).difficulty(2).drops();
+            Scene circle = new Scene("evoker_fangs_circle").ticks(160).difficulty(2).drops().gameEvents();
             Scenes.ground(circle, 16);
             circle.mob(63, 0.5, 64.0, 0.5, 0.0F, 8601L, 0);
             circle.player(2.5, 64.0, 0.5, Items.AIR);
@@ -3792,13 +3809,13 @@ public final class MobOracle {
             circle.mob(0, 2.0, 64.0, 0.5, 0.0F, 8609L, 0);
             scenes.add(circle);
             // 远距离直线尖牙：玩家 8 格外，走直线（16 颗）；召唤结束后放直线尖牙。
-            Scene line = new Scene("evoker_fangs_line").ticks(160).difficulty(2).drops();
+            Scene line = new Scene("evoker_fangs_line").ticks(160).difficulty(2).drops().gameEvents();
             Scenes.ground(line, 24);
             line.mob(63, 0.5, 64.0, 0.5, 0.0F, 8602L, 0);
             line.player(8.5, 64.0, 0.5, Items.AIR);
             scenes.add(line);
             // 召唤恼鬼：三只恼鬼刷出来，随后复制主人目标冲锋玩家。
-            Scene summon = new Scene("evoker_summon").ticks(140).difficulty(2).drops();
+            Scene summon = new Scene("evoker_summon").ticks(140).difficulty(2).drops().gameEvents();
             Scenes.ground(summon, 16);
             summon.mob(63, 0.5, 64.0, 0.5, 0.0F, 8603L, 0);
             summon.player(5.5, 64.0, 0.5, Items.AIR);
@@ -3957,7 +3974,7 @@ public final class MobOracle {
                 spawn.anvilSeed = 37L;
                 scenes.add(spawn);
             }
-            Scene breed = new Scene("frog_breed").ticks(900);
+            Scene breed = new Scene("frog_breed").ticks(900).gameEvents();
             Scenes.ground(breed, 15);
             breed.fill(4, 63, -3, 9, 63, 3, Scenes.WATER);
             breed.mob(18, 0.5, 64.0, 0.5, 0.0F, 67L, 0);
@@ -4142,7 +4159,7 @@ public final class MobOracle {
             // drop a seed. Compare position, state, memory, the world loot sequence and
             // the drop (gameplay/sniffer_digging gift table) every tick.
             for (long seed : new long[] {23L, 37L, 53L, 101L}) {
-                Scene dig = new Scene("sniffer_dig_" + seed).ticks(900).drops();
+                Scene dig = new Scene("sniffer_dig_" + seed).ticks(900).drops().gameEvents();
                 Scenes.ground(dig, 15);
                 dig.mob(24, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 scenes.add(dig);
@@ -4205,7 +4222,7 @@ public final class MobOracle {
                 scenes.add(egg);
             }
             for (String suffix : List.of("single", "stacked")) {
-                Scene meal = new Scene("fox_stew_" + suffix).ticks(8);
+                Scene meal = new Scene("fox_stew_" + suffix).ticks(8).gameEvents();
                 Scenes.ground(meal, 4);
                 meal.onGround = true;
                 meal.mob(7, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
@@ -4260,12 +4277,22 @@ public final class MobOracle {
             flee.mob(7, 0.5, 64.0, 0.5, 0.0F, 5L, 0);
             flee.player(6.5, 64.0, 0.5, Items.AIR);
             scenes.add(flee);
-            Scene berries = new Scene("fox_berries").ticks(300);
+            Scene berries = new Scene("fox_berries").ticks(300).gameEvents();
             Scenes.ground(berries, 10);
             berries.set(2, 64, 0, Blocks.SWEET_BERRY_BUSH.defaultBlockState()
                     .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 3));
             berries.mob(7, 0.5, 64.0, 0.5, 0.0F, 25L, 0);
             scenes.add(berries);
+            // 叼着浆果被打死：`Fox.dropAllDeathLoot` 先掉嘴里的东西再清槽位（UNEQUIP）。
+            // Killed while holding berries: `Fox.dropAllDeathLoot` drops the mouth item, then
+            // clears the slot (UNEQUIP).
+            Scene berryDeath = new Scene("fox_berries_death").ticks(300).gameEvents();
+            Scenes.ground(berryDeath, 10);
+            berryDeath.set(2, 64, 0, Blocks.SWEET_BERRY_BUSH.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 3));
+            berryDeath.mob(7, 0.5, 64.0, 0.5, 0.0F, 25L, 0);
+            berryDeath.hurts.add(new double[] {280, 0, 100.0, -2});
+            scenes.add(berryDeath);
             for (long seed : new long[] {41L, 43L}) {
                 // 兔子死后掉的东西 Java 一侧不进实体表，场景在狐狸去捡之前结束。
                 Scene hunt = new Scene("fox_hunt_" + seed).ticks(seed == 41L ? 270 : 115);
@@ -4677,11 +4704,19 @@ public final class MobOracle {
                     scenes.add(load);
                 }
             }
-            Scene wet = new Scene("wolf_wet").ticks(400);
+            Scene wet = new Scene("wolf_wet").ticks(400).gameEvents();
             Scenes.ground(wet, 10);
             wet.fill(-1, 63, -1, 1, 63, 1, Scenes.WATER);
             wet.mob(8, 0.5, 63.0, 0.5, 0.0F, 81L, 0);
             scenes.add(wet);
+            // 地面上一格浅水：狼走出来就甩水（`Wolf.tick` 的 WOLF_SHAKE 和 ENTITY_ACTION）。
+            // One block of shallow water on the ground: the wolf walks out and shakes
+            // (`Wolf.tick`'s WOLF_SHAKE and ENTITY_ACTION).
+            Scene shallow = new Scene("wolf_wet_shallow").ticks(800).gameEvents();
+            Scenes.ground(shallow, 10);
+            shallow.fill(0, 64, 0, 0, 64, 0, Scenes.WATER);
+            shallow.mob(8, 0.5, 64.0, 0.5, 0.0F, 82L, 0);
+            scenes.add(shallow);
             Scene puppy = new Scene("wolf_puppy").ticks(300);
             Scenes.ground(puppy, 15);
             puppy.mob(8, 0.5, 64.0, 0.5, 0.0F, 91L, -24000);
@@ -4775,7 +4810,7 @@ public final class MobOracle {
             // a sand block and lays 1–4 eggs. Compare has-egg / laying / counter / home
             // every tick; the block hash `bh` changes the moment the eggs appear.
             for (long seed : new long[] {3L, 77L, 123L}) {
-                Scene lay = new Scene("zombie_turtle_egg_lay_" + seed).ticks(600);
+                Scene lay = new Scene("zombie_turtle_egg_lay_" + seed).ticks(600).gameEvents();
                 beach(lay);
                 lay.mob(60, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 lay.turtleEgg(0, 63, 0);
@@ -5261,7 +5296,7 @@ public final class MobOracle {
             }
             {
                 // 喂竹子：坐下、吃、再喂一次丢下旧的；最后打一下站起来。
-                Scene eat = new Scene("panda_bamboo").ticks(260).drops().packets();
+                Scene eat = new Scene("panda_bamboo").ticks(260).drops().packets().gameEvents();
                 eat.realPlayers = true;
                 eat.deathKind = 2;
                 ground(eat, 8);
@@ -5271,6 +5306,17 @@ public final class MobOracle {
                 eat.interact(60, 0, 0, bamboo, 0);
                 eat.hurts.add(new double[] {200, 0, 1.0, 0});
                 scenes.add(eat);
+                // 不打断：坐着把第二份竹子吃完（`handleEating` 的 UNEQUIP 和 EAT）。
+                // Left alone: the panda finishes the second bamboo while sitting
+                // (`handleEating`'s UNEQUIP and EAT).
+                Scene full = new Scene("panda_bamboo_eat").ticks(600).drops().packets().gameEvents();
+                full.realPlayers = true;
+                ground(full, 8);
+                full.panda(0.5, 64.0, 0.5, 0.0F, 507L, 0, 0, 0, Items.AIR);
+                full.player(1.5, 64.0, 0.5, Items.AIR);
+                full.interact(3, 0, 0, bamboo, 0);
+                full.interact(60, 0, 0, bamboo, 0);
+                scenes.add(full);
             }
             {
                 // 繁殖：附近有竹子，两只成年熊猫进入求爱并生下幼崽。
@@ -5312,7 +5358,7 @@ public final class MobOracle {
             }
             {
                 // 打死看掉落：竹子，经验 1–3。
-                Scene death = new Scene("panda_death").ticks(58).drops().packets();
+                Scene death = new Scene("panda_death").ticks(58).drops().packets().gameEvents();
                 ground(death, 6);
                 death.panda(0.5, 64.0, 0.5, 0.0F, 510L, 0, 0, 0, Items.AIR);
                 death.player(20.5, 64.0, 0.5, Items.AIR);
@@ -5740,7 +5786,7 @@ public final class MobOracle {
                 scenes.add(dodge);
                 // 地上全是泥土：捡起方块；搬着方块时再放回原处。
                 // A dirt floor: it picks a block up, then puts it back down.
-                Scene carry = new Scene("enderman_blocks").ticks(30000).difficulty(2);
+                Scene carry = new Scene("enderman_blocks").ticks(30000).difficulty(2).gameEvents();
                 carry.clockStart = 14000;
                 carry.monstersBurn = false;
                 carry.fill(-12, 63, -12, 12, 63, 12, bedrock);
@@ -5754,7 +5800,7 @@ public final class MobOracle {
                 carry.mob(43, 0.5, 64.0, 0.5, 0.0F, 61L, 0);
                 carry.player(11.5, 64.0, 0.5, Items.AIR);
                 scenes.add(carry);
-                Scene place = new Scene("enderman_place").ticks(30000).difficulty(2);
+                Scene place = new Scene("enderman_place").ticks(30000).difficulty(2).gameEvents();
                 place.clockStart = 14000;
                 place.monstersBurn = false;
                 place.carried = dirt;
@@ -6455,7 +6501,7 @@ public final class MobOracle {
                 scenes.add(pig);
             }
             {
-                Scene pig = new Scene("pig_saddle").ticks(24);
+                Scene pig = new Scene("pig_saddle").ticks(24).gameEvents();
                 ground(pig, 6);
                 pig.cow(0.5, 64.0, 0.5, 0.0F, 39L);
                 pig.player(1.5, 64.0, 0.5, Items.AIR);
@@ -6467,7 +6513,7 @@ public final class MobOracle {
                 // A baby pig takes no saddle: `Pig.canUseSlot` requires `!this.isBaby()` for the
                 // saddle slot, so the saddle stays in hand with no sound, equipment packet or
                 // swing; Bamboo's `equip_saddle` also returns PASS.
-                Scene babyPig = new Scene("pig_saddle_baby").ticks(24);
+                Scene babyPig = new Scene("pig_saddle_baby").ticks(24).gameEvents();
                 ground(babyPig, 6);
                 babyPig.cow(0.5, 64.0, 0.5, 0.0F, 41L, -24000);
                 babyPig.player(1.5, 64.0, 0.5, Items.AIR);
@@ -6484,7 +6530,7 @@ public final class MobOracle {
                 scenes.add(bred);
                 // 上鞍后被玩家打死：战利品、必掉的鞍、经验的取数顺序。
                 // Killed after saddling: loot, the guaranteed saddle and XP draw order.
-                Scene dead = new Scene("pig_saddle_death").ticks(60).drops().packets();
+                Scene dead = new Scene("pig_saddle_death").ticks(60).drops().packets().gameEvents();
                 ground(dead, 6);
                 dead.cow(0.5, 64.0, 0.5, 0.0F, 40L);
                 dead.player(1.5, 64.0, 0.5, Items.AIR);
@@ -7442,7 +7488,7 @@ public final class MobOracle {
                 far.player(150.5, 64.0, 0.5, Items.AIR);
                 scenes.add(far);
                 // 一枚蛋：走过去、站上去（每刻踩蛋取世界随机数）、61 刻后啄碎。
-                Scene egg = new Scene("zombie_turtle_egg").ticks(200).difficulty(2);
+                Scene egg = new Scene("zombie_turtle_egg").ticks(200).difficulty(2).gameEvents();
                 egg.monstersBurn = false;
                 ground(egg, 12);
                 egg.set(4, 64, 0, Blocks.TURTLE_EGG.defaultBlockState());
@@ -7452,7 +7498,7 @@ public final class MobOracle {
                 scenes.add(egg);
                 // 一窝四枚：踩蛋的 1/100 会把蛋数减一并发 2001 事件，换几个种子覆盖到。
                 for (long seed : new long[] {31L, 37L, 41L}) {
-                    Scene eggs = new Scene("zombie_turtle_eggs_" + seed).ticks(240).difficulty(2);
+                    Scene eggs = new Scene("zombie_turtle_eggs_" + seed).ticks(240).difficulty(2).gameEvents();
                     eggs.monstersBurn = false;
                     ground(eggs, 12);
                     eggs.set(3, 64, 0, Blocks.TURTLE_EGG.defaultBlockState()
@@ -7755,7 +7801,7 @@ public final class MobOracle {
             WolfScenes.add(scenes);
             BrainOracle.addScenes(scenes);
 
-            Scene rabbitRaid = new Scene("rabbit_raid").ticks(60);
+            Scene rabbitRaid = new Scene("rabbit_raid").ticks(60).gameEvents();
             rabbitRaid.fill(-4, 63, -4, 4, 63, 4, Blocks.GRASS_BLOCK.defaultBlockState());
             rabbitRaid.set(0, 63, 0, Blocks.FARMLAND.defaultBlockState());
             rabbitRaid.set(0, 64, 0, Blocks.CARROTS.defaultBlockState()
@@ -8421,7 +8467,11 @@ public final class MobOracle {
                 || players.get(0).getFoodData().getSaturationLevel() == 0.0F;
         // 只记刻循环里发出的游戏事件。
         // Record only the game events emitted by the tick loop.
-        if (scene.gameEvents) level.gameEventLog = new ArrayList<>();
+        if (scene.gameEvents) {
+            level.gameEventLog = new ArrayList<>();
+            level.skipPlayerHurtEvents = true;
+            level.gameEventSources = true;
+        }
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
             for (int[] action : scene.interactions) {
@@ -8435,10 +8485,18 @@ public final class MobOracle {
                         "instabuild", action[4] != 0);
                 actor.setItemInHand(InteractionHand.MAIN_HAND,
                         new ItemStack(net.minecraft.world.item.Item.byId(action[3])));
-                // 官方 `Player.interactOn` 是这条链的入口；牛只看手里这一堆。
-                net.minecraft.world.InteractionResult result = target.mobInteract(actor, InteractionHand.MAIN_HAND);
+                // 官方 `Player.interactOn` 是这条链的入口；牛只看手里这一堆。比游戏事件的场景
+                // 直接走 `Player.interactOn`：`Mob.interact` 和物品自己的 `interactLivingEntity`
+                // 吃掉动作时都以玩家为源发 `ENTITY_INTERACT`，和 Bamboo 一侧的
+                // `World::interact_mob` 一样。
+                // Game event scenes call `Player.interactOn` itself: both `Mob.interact` and the
+                // item's own `interactLivingEntity` emit `ENTITY_INTERACT` from the player when
+                // they consume the action, like Bamboo's `World::interact_mob`.
+                net.minecraft.world.InteractionResult result = scene.gameEvents
+                        ? actor.interactOn(target, InteractionHand.MAIN_HAND, target.position())
+                        : target.mobInteract(actor, InteractionHand.MAIN_HAND);
                 ItemStack inHand = actor.getItemInHand(InteractionHand.MAIN_HAND);
-                if (!result.consumesAction() && !inHand.isEmpty()) {
+                if (!scene.gameEvents && !result.consumesAction() && !inHand.isEmpty()) {
                     // `interactOn` 的下一步：物品自己的 `interactLivingEntity`（染料给羊染色）。
                     // The next `interactOn` step: the item's `interactLivingEntity` (dye on sheep).
                     result = inHand.interactLivingEntity(actor, target, InteractionHand.MAIN_HAND);
@@ -25350,6 +25408,14 @@ public final class MobOracle {
             }
 
             long clockOffset = 0L;
+            // 农民场景比整段刻循环的游戏事件（收割的 BLOCK_DESTROY、播种的 BLOCK_PLACE 等）。
+            // The farmer scene compares the whole tick loop's game events (harvest
+            // BLOCK_DESTROY, planting BLOCK_PLACE and so on).
+            boolean recordEvents = name.equals("villager_p4_farmer");
+            if (recordEvents) {
+                world.gameEventLog = new ArrayList<>();
+                world.gameEventSources = true;
+            }
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= totalTicks; tick++) {
                 if (tick > 0) {
@@ -25463,6 +25529,8 @@ public final class MobOracle {
                     + ",\"sensorDelay\":" + sensorDelay
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"raid\":" + (raidConfig == null ? "null" : java.util.Arrays.toString(raidConfig))
+                    + (recordEvents ? ",\"gameEvents\":" + world.gameEventLog.stream().map(MobOracle::jsonString)
+                            .collect(java.util.stream.Collectors.joining(",", "[", "]")) : "")
                     + ",\"frames\":" + frames + "}\n");
             out.flush();
         } finally {
@@ -27091,14 +27159,6 @@ public final class MobOracle {
         return cases;
     }
 
-    /** `mobInteract` 是 protected；夹具按官方 `Player.interactOn` 的那一步直接调用它。 */
-    private static void golemInteract(Mob golem, ServerPlayer player) throws Exception {
-        var method = golem.getClass().getDeclaredMethod("mobInteract",
-                net.minecraft.world.entity.player.Player.class, InteractionHand.class);
-        method.setAccessible(true);
-        method.invoke(golem, player, InteractionHand.MAIN_HAND);
-    }
-
     /**
      * 铜傀儡逐刻对拍：官方假世界里跑真 `CopperGolem.tick()` / 大脑 / 搬运行为，
      * 逐刻比方块、容器槽位、氧化等级与计时、状态、主手物品、大脑快照和世界随机源。
@@ -27433,6 +27493,23 @@ public final class MobOracle {
         out.write("{\"type\":\"golemPattern\",\"name\":" + jsonString(name) + ",\"frames\":" + frames + "}\n");
     }
 
+    /**
+     * 傀儡场景比的游戏事件：只留没有来源或来源是傀儡、猎物、玩家的，并去掉 `PROJECTILE_SHOOT`。
+     * 假世界不 tick 新生成的雪球和掉落物，它们首刻的发射事件（来源是主人）和落地事件这边
+     * 本来就没有；Rust 一侧会 tick 它们，跳过同样的事件。
+     *
+     * Game events compared by golem scenes: keep those without a source or sourced by the
+     * golem, the prey or the player, and drop `PROJECTILE_SHOOT`. The fake level never ticks
+     * newly spawned snowballs and drops, so their first-tick shoot event (sourced by the
+     * owner) and landing events never appear here; the Rust side ticks them and skips the
+     * same events.
+     */
+    private static boolean golemSceneEvent(String entry, java.util.Set<Integer> sceneIds) {
+        if (entry.startsWith("minecraft:projectile_shoot@")) return false;
+        int source = Integer.parseInt(entry.split("\\|")[1]);
+        return source == -1 || sceneIds.contains(source);
+    }
+
     private static void playGolem(Official official, Writer out, String name) throws Exception {
         boolean iron = name.startsWith("golem_iron");
         boolean attack = name.endsWith("_attack");
@@ -27513,17 +27590,24 @@ public final class MobOracle {
         java.util.List<Mob> mobs = prey == null ? java.util.List.of(golem) : java.util.List.of(golem, prey);
         var frames = new StringBuilder("[");
         boolean covered = false;
+        // 比整段刻循环的游戏事件（雪道的 BLOCK_PLACE、受伤、剪南瓜等），交互走完整的
+        // `Mob.interact`，和 Bamboo 一侧的 `World::interact_mob` 一样。
+        // Compare the whole tick loop's game events (snow trail BLOCK_PLACE, damage,
+        // shearing); interactions go through the whole `Mob.interact`, like Bamboo's
+        // `World::interact_mob`.
+        world.gameEventLog = new ArrayList<>();
+        world.gameEventSources = true;
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick != 0) {
                 world.gameTime++;
                 if (repair && tick == 2) golem.hurtServer(world, world.damageSources().generic(), 40.0F);
                 if (repair && tick == 20) {
                     player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_INGOT));
-                    golemInteract(golem, player);
+                    golem.interact(player, InteractionHand.MAIN_HAND, golem.position());
                 }
                 if (shear && tick == 5) {
                     player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.SHEARS));
-                    golemInteract(golem, player);
+                    golem.interact(player, InteractionHand.MAIN_HAND, golem.position());
                 }
                 if (death && tick == 2) golem.hurtServer(world, world.damageSources().genericKill(), 200.0F);
 
@@ -27579,11 +27663,17 @@ public final class MobOracle {
         }
         if (noGrief) setRule(official, GameRules.MOB_GRIEFING, previousGrief);
         if (!covered) throw new IllegalStateException("golem scene missed its branch: " + name);
+        java.util.Set<Integer> sceneIds = new java.util.HashSet<>(java.util.List.of(golem.getId(), player.getId()));
+        if (prey != null) sceneIds.add(prey.getId());
         out.write("{\"type\":\"golem\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
                 + ",\"blocks\":" + blocks + ",\"start\":" + Arrays.toString(start)
                 + ",\"iron\":" + iron + ",\"prey\":" + (prey != null)
                 + ",\"playerId\":" + player.getId() + ",\"raining\":" + wet
                 + ",\"hot\":" + hot + ",\"noGrief\":" + noGrief
+                + ",\"gameEvents\":" + world.gameEventLog.stream()
+                        .filter(entry -> golemSceneEvent(entry, sceneIds))
+                        .map(MobOracle::jsonString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]"))
                 + ",\"frames\":" + frames + "]}\n");
         out.flush();
     }
@@ -31950,7 +32040,11 @@ public final class MobOracle {
         boolean foxDefended = false;
         // 只记刻循环里发出的游戏事件。
         // Record only the game events emitted by the tick loop.
-        if (scene.gameEvents) level.gameEventLog = new ArrayList<>();
+        if (scene.gameEvents) {
+            level.gameEventLog = new ArrayList<>();
+            level.skipPlayerHurtEvents = true;
+            level.gameEventSources = true;
+        }
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
             if (level.realSky) {
@@ -32046,8 +32140,17 @@ public final class MobOracle {
                     level.spawned.clear();
                 } else if (mobs.get(action[1]) instanceof net.minecraft.world.entity.animal.frog.Tadpole tadpole) {
                     tadpole.mobInteract(actor, InteractionHand.MAIN_HAND);
-                } else if (mobs.get(action[1]) instanceof net.minecraft.world.entity.monster.piglin.Piglin piglin) {
+                } else if (!scene.gameEvents
+                        && mobs.get(action[1]) instanceof net.minecraft.world.entity.monster.piglin.Piglin piglin) {
                     piglin.mobInteract(actor, InteractionHand.MAIN_HAND);
+                } else if (scene.gameEvents) {
+                    // 比游戏事件的场景走完整的 `Mob.interact`：吃掉动作时以玩家为源发
+                    // `ENTITY_INTERACT`，和 Bamboo 一侧的 `World::interact_mob` 一样。
+                    // Game event scenes go through the whole `Mob.interact`, which emits
+                    // `ENTITY_INTERACT` from the player when the action is consumed, like
+                    // Bamboo's `World::interact_mob`.
+                    Mob target = mobs.get(action[1]);
+                    target.interact(actor, InteractionHand.MAIN_HAND, target.position());
                 } else {
                     ((net.minecraft.world.entity.animal.Animal) mobs.get(action[1])).mobInteract(actor, InteractionHand.MAIN_HAND);
                 }
@@ -36253,6 +36356,16 @@ public final class MobOracle {
         infoF.setAccessible(true);
 
         String initialBlocks = blockArray(level.blocks);
+        // 被看着、没被看着、受伤和夜里刷出的场景比整段游戏事件；追击场景里玩家挨打，Bamboo
+        // 一侧只按效果扣血、不跑玩家受伤，不比。
+        // The watched, unwatched, hurt and night scenes compare the whole game event
+        // sequence; in the chase the player is hit, which Bamboo's replay only applies as
+        // a health change, so it is left out.
+        boolean compareEvents = !name.equals("creaking_chase");
+        if (compareEvents) {
+            level.gameEventLog = new ArrayList<>();
+            level.gameEventSources = true;
+        }
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick != 0) {
@@ -36352,9 +36465,19 @@ public final class MobOracle {
                     .append('}');
         }
         frames.append(']');
+        StringBuilder events = new StringBuilder();
+        if (compareEvents) {
+            events.append(",\"gameEvents\":[");
+            for (int i = 0; i < level.gameEventLog.size(); i++) {
+                if (i > 0) events.append(',');
+                events.append(jsonString(level.gameEventLog.get(i)));
+            }
+            events.append(']');
+            level.gameEventLog = null;
+        }
         out.write("{\"type\":\"creaking\",\"name\":" + jsonString(name)
                 + ",\"firstId\":" + FIRST_ID + ",\"blocks\":" + initialBlocks
-                + ",\"frames\":" + frames + "}\n");
+                + ",\"frames\":" + frames + events + "}\n");
     }
 
     private static final class Official {
@@ -38076,6 +38199,22 @@ public final class MobOracle {
 
         /** 刷怪蛋场景：记下每个游戏事件的名字和发生位置。 */
         List<String> gameEventLog;
+        /**
+         * 不记玩家自己的 `ENTITY_DAMAGE` / `ENTITY_DIE`：生物场景里 Bamboo 一侧的玩家只按效果扣血，
+         * 不走玩家受伤链路，Rust 一侧跳过同样的事件。
+         *
+         * Skip the player's own `ENTITY_DAMAGE` / `ENTITY_DIE`: Bamboo's replay players in mob
+         * scenes only take health from effects without the player hurt path, and the Rust
+         * side skips the same events.
+         */
+        boolean skipPlayerHurtEvents;
+        /**
+         * `gameEventLog` 每条后面再接 `|来源实体 ID|受影响状态 ID`（没有的写 -1）。
+         *
+         * Append `|source entity id|affected state id` (-1 when absent) to each
+         * `gameEventLog` entry.
+         */
+        boolean gameEventSources;
         /** 记下游戏事件的名字、是否有来源实体、受影响方块状态和位置。 */
         List<String> gameEventDetailLog;
 
@@ -38099,8 +38238,16 @@ public final class MobOracle {
             if (strikeObserver != null && gameEvent == GameEvent.LIGHTNING_STRIKE) {
                 strikeObserver.accept(context.sourceEntity(), position);
             }
-            if (gameEventLog != null) {
-                gameEventLog.add(gameEvent.getRegisteredName() + "@" + position.x + "," + position.y + "," + position.z);
+            boolean playerHurt = skipPlayerHurtEvents
+                    && (gameEvent == GameEvent.ENTITY_DAMAGE || gameEvent == GameEvent.ENTITY_DIE)
+                    && context.sourceEntity() instanceof net.minecraft.world.entity.player.Player;
+            if (gameEventLog != null && !playerHurt) {
+                String entry = gameEvent.getRegisteredName() + "@" + position.x + "," + position.y + "," + position.z;
+                if (gameEventSources) {
+                    entry += "|" + (context.sourceEntity() == null ? -1 : context.sourceEntity().getId())
+                            + "|" + (context.affectedState() == null ? -1 : Block.getId(context.affectedState()));
+                }
+                gameEventLog.add(entry);
             }
             if (gameEventDetailLog != null) {
                 int stateId = context.affectedState() == null ? -1 : Block.getId(context.affectedState());

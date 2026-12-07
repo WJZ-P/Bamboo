@@ -81,6 +81,15 @@ impl Behaviour for TurtleEgg {
                 pitch,
             );
             world.set_block(pos, state.with(HATCH, hatch + 1), 2);
+            // 裂一道：`BLOCK_CHANGE`，`Context.of(state)` 带裂之前的状态，没有来源。
+            // One more crack: `BLOCK_CHANGE` with `Context.of(state)` (the state before the
+            // crack) and no source.
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockChange,
+                pos,
+                None,
+                Some(state),
+            );
             return;
         }
         world.play_block_sound(
@@ -90,6 +99,14 @@ impl Behaviour for TurtleEgg {
             pitch,
         );
         world.remove_block(pos);
+        // 孵化：移除后 `BLOCK_DESTROY`，`Context.of(state)`，没有来源。
+        // Hatching: `BLOCK_DESTROY` with `Context.of(state)` and no source after the removal.
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockDestroy,
+            pos,
+            None,
+            Some(state),
+        );
         let eggs = state.get(EGGS);
         let data = state.0 as i32;
         for index in 0..eggs {

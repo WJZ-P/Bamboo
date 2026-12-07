@@ -232,6 +232,11 @@ impl EntityTables for RegionLevel<'_> {
 }
 
 impl RegionLevel<'_> {
+    #[inline]
+    fn has_game_event_observers(&self) -> bool {
+        self.game_event_listeners.has_observers()
+    }
+
     /// 在当前方块世界或实体刻里结算伤害并生成蠹虫。
     /// Resolve player damage and any silverfish spawns in the active block or entity tick.
     pub(crate) fn with_hurt_parts<R>(
@@ -240,6 +245,7 @@ impl RegionLevel<'_> {
         defer_health: bool,
         run: impl FnOnce(&mut crate::player_hurt::HurtParts<'_>) -> R,
     ) -> Option<R> {
+        let has_game_event_observers = self.has_game_event_observers();
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             dim: self.dimension.dim,
@@ -257,6 +263,8 @@ impl RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            has_game_event_observers,
+            game_events: Vec::new(),
         };
         let outcome = run(&mut parts);
         let infested = std::mem::take(&mut parts.infested);
@@ -1421,6 +1429,7 @@ impl Level for RegionLevel<'_> {
         source: mc_bamboo_blocks::entity::mob::DamageSource,
         amount: f32,
     ) -> Option<f32> {
+        let has_game_event_observers = self.has_game_event_observers();
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             dim: self.dimension.dim,
@@ -1438,6 +1447,8 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            has_game_event_observers,
+            game_events: Vec::new(),
         };
         Some(
             crate::player_shield::apply_item_blocking(
@@ -1479,6 +1490,8 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            has_game_event_observers: false,
+            game_events: Vec::new(),
         };
         crate::player_hurt::knock_back_player(&mut parts, PlayerId(target), strength, direction);
         true
@@ -1517,6 +1530,8 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            has_game_event_observers: false,
+            game_events: Vec::new(),
         };
         crate::player_hurt::push_player(&mut parts, PlayerId(target), push);
         true

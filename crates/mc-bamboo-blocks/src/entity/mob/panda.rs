@@ -481,7 +481,7 @@ pub(super) fn tick_end(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
     if mob.panda.is_sitting() {
         mob.x_rot = 0.0;
     }
-    handle_eating(me, mob, scared);
+    handle_eating(me, mob, ctx, scared);
 }
 
 /// `Panda.handleRoll`：起手加一段朝向前方的速度，第 7 / 15 / 23 刻再弹一下。
@@ -564,7 +564,7 @@ fn after_sneeze(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 ///
 /// `Panda.handleEating`: eat the held stack while sitting; after 80 ticks finish at
 /// 1/20; a sound and particles every fifth tick.
-fn handle_eating(me: &mut Entity, mob: &mut Mob, scared: bool) {
+fn handle_eating(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, scared: bool) {
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
     let slot = EquipmentSlot::MainHand;
     let held = mob.equipment.get(slot).clone();
@@ -588,6 +588,10 @@ fn handle_eating(me: &mut Entity, mob: &mut Mob, scared: bool) {
         {
             mob.equipment
                 .edit(slot, |stack| *stack = ItemStack::empty());
+            // `setItemSlot(MAINHAND, EMPTY)` 的 `onEquipItem`：`UNEQUIP`，然后才是 `EAT`。
+            // `onEquipItem` of `setItemSlot(MAINHAND, EMPTY)`: `UNEQUIP`, then `EAT`.
+            living::equip_event(me, ctx, &held, &ItemStack::empty());
+            living::own_game_event(me, ctx, crate::game_event::GameEvent::Eat);
             mob.panda.sit(false);
         }
         mob.panda.eat(false);
@@ -676,19 +680,30 @@ pub(super) fn interact(
     try_to_sit(me, mob);
     mob.panda.eat(true);
     let mut drop = None;
+    let old = mob
+        .equipment
+        .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
+        .clone();
+    let new = ItemStack::new(req.held.item, 1);
     mob.equipment.edit(
         mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
         |stack| {
             if !stack.is_empty() && !req.creative {
                 drop = Some(stack.clone());
             }
-            *stack = ItemStack::new(req.held.item, 1);
+            *stack = new.clone();
         },
     );
+    // `setItemSlot(MAINHAND, new ItemStack(item))` 的 `onEquipItem`（竹子不能穿戴：`UNEQUIP`）。
+    // `onEquipItem` of `setItemSlot(MAINHAND, new ItemStack(item))` (bamboo: `UNEQUIP`).
+    let game_events = living::equip_event_kind(me, &old, &new)
+        .map(|event| vec![(event, false)])
+        .unwrap_or_default();
     Some(MobInteraction {
         result: InteractionResult::SuccessServer,
         shrink_held: !req.creative,
         drop_stack: drop,
+        game_events,
         ..MobInteraction::pass()
     })
 }
@@ -879,6 +894,11 @@ pub(crate) fn apply_pick_up(
             me.id,
             super::MobType::Panda,
         );
+        // `setItemSlot(MAINHAND, stack)`：熊猫只空着手捡，`onEquipItem` 发 `UNEQUIP`
+        // （竹子、蛋糕不能穿戴），在 `take` 之前。
+        // `setItemSlot(MAINHAND, stack)`: pandas pick up empty-handed, so `onEquipItem` sends
+        // `UNEQUIP` (bamboo and cake are not equippable), before `take`.
+        living::equip_event_in_world(me, world, &ItemStack::empty(), &current);
         world.push_effect(crate::Effect::TakeItemEntity {
             item,
             taker: me.id,
@@ -962,9 +982,15 @@ pub(super) fn sit_stop(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
     let held = mob.equipment.get(EquipmentSlot::MainHand).clone();
     if !held.is_empty() {
-        ctx.emit(crate::entity::ctx::Command::DropItem { stack: held }, me);
+        ctx.emit(
+            crate::entity::ctx::Command::DropItem {
+                stack: held.clone(),
+            },
+            me,
+        );
         mob.equipment
             .edit(EquipmentSlot::MainHand, |stack| *stack = ItemStack::empty());
+        living::equip_event(me, ctx, &held, &ItemStack::empty());
         let wait = if mob.panda.is_lazy() {
             me.random.next_int_bounded(50) + 10
         } else {

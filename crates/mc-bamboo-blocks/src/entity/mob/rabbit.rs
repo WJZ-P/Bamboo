@@ -560,7 +560,7 @@ fn alternating_offsets(start: i32, max: i32) -> impl Iterator<Item = i32> {
         .take_while(move |&n| n <= max)
 }
 
-pub(crate) fn eat_carrots(world: &mut World, pos: BlockPos) {
+pub(crate) fn eat_carrots(world: &mut World, pos: BlockPos, rabbit: crate::entity::EntityUid) {
     let state = world.block_state(pos);
     if !state.is(blocks::CARROTS) {
         return;
@@ -572,6 +572,17 @@ pub(crate) fn eat_carrots(world: &mut World, pos: BlockPos) {
         // 官方不看 `setBlock` 的返回值，`2001` 照发。
         // Vanilla ignores the `setBlock` result and always sends `2001`.
         let _ = world.set_block(pos, state.with(AGE_7, age - 1), UPDATE_CLIENTS);
+        // `RaidGardenGoal.tick`：啃一口发 `BLOCK_CHANGE`，`Context.of(rabbit)`，不带状态。
+        // 吃光那一口先放空气再 `destroyBlock`，方块已是空气，不发事件。
+        // `RaidGardenGoal.tick`: a bite sends `BLOCK_CHANGE` with `Context.of(rabbit)` and no
+        // state. The last bite sets air before `destroyBlock`, which then finds air and
+        // sends nothing.
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            pos,
+            Some(rabbit),
+            None,
+        );
         world.push_effect(crate::Effect::LevelEvent {
             event: 2001,
             pos,

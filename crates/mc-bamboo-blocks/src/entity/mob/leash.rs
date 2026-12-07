@@ -552,7 +552,12 @@ fn close_range_leash_behaviour(
 
 /// `onElasticLeashPull()`：默认 `checkFallDistanceAccumulation()`；`AbstractHorse` 系
 /// 额外停下吃草，`Camel` 系额外从坐姿站起来。这些只在弹性拉扯那一刻发生。
-fn on_elastic_leash_pull(me: &mut Entity, mob: Option<&mut Mob>, time: i64) {
+fn on_elastic_leash_pull(
+    me: &mut Entity,
+    mob: Option<&mut Mob>,
+    ctx: &mut dyn EntityCtx,
+    time: i64,
+) {
     // `Entity.checkFallDistanceAccumulation()`。
     if me.delta.y > -0.5 && me.fall_distance > 1.0 {
         me.fall_distance = 1.0;
@@ -571,13 +576,16 @@ fn on_elastic_leash_pull(me: &mut Entity, mob: Option<&mut Mob>, time: i64) {
     if mob.mob_type == MobType::HappyGhast {
         mob.mover.operation = super::control::Operation::Wait;
     }
-    // `Camel.onElasticLeashPull`：坐着、不在换姿势、能换姿势时站起来。`Camel` 的子类
-    // `CamelHusk` 一并覆盖。Bamboo 的 `canCamelChangePose` 在开阔平地恒真。
+    // `Camel.onElasticLeashPull`：坐着、不在换姿势、能换姿势时 `standUp()`（站起声、
+    // `ENTITY_ACTION`、记 `gameTime`）。`Camel` 的子类 `CamelHusk` 一并覆盖。
+    // `Camel.onElasticLeashPull`: when sitting, not changing pose and able to, `standUp()`
+    // (the stand sound, `ENTITY_ACTION`, the game time). `CamelHusk` inherits it.
     if matches!(mob.mob_type, MobType::Camel | MobType::CamelHusk)
         && super::camel::is_camel_sitting(mob)
         && !super::camel::is_in_pose_transition(mob, time)
+        && super::camel::can_camel_change_pose(mob)
     {
-        super::camel::stand_up_instantly(mob, time);
+        super::camel::stand_up_in(me, mob, ctx, time);
     }
 }
 
@@ -677,7 +685,8 @@ pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mu
     if dist > elastic_threshold && elastic_interactions(me, mob, &holder) {
         // `onElasticLeashPull()`：默认 `checkFallDistanceAccumulation()`，马科 / 骆驼
         // 另有附加行为。
-        on_elastic_leash_pull(me, mob.mob_mut(), ctx.blocks().game_time());
+        let time = ctx.blocks().game_time();
+        on_elastic_leash_pull(me, mob.mob_mut(), ctx, time);
     } else if let Some(m) = mob.mob_mut() {
         close_range_leash_behaviour(me, m, &holder, ctx);
     }

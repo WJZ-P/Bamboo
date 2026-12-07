@@ -2363,7 +2363,7 @@ pub(super) fn pick_up_item(
 ) -> i32 {
     if mob.mob_type == MobType::PiglinBrute {
         // `Mob.pickUpItem`：能装备就装备，拿走装上的那么多。
-        let (equipped, dropped) = mob.equip_item_if_possible(&mut me.random, stack.clone());
+        let (equipped, dropped) = equip_item_if_possible(me, mob, ctx, stack.clone());
         if let Some(dropped) = dropped {
             piglin::spawn_at_location(me, ctx, dropped);
         }
@@ -2391,7 +2391,7 @@ pub(super) fn pick_up_item(
             .memories
             .set_with_ttl(AteRecently, MemoryValue::Bool(true), EAT_COOLDOWN);
     } else {
-        let (equipped, dropped) = mob.equip_item_if_possible(&mut me.random, taken.clone());
+        let (equipped, dropped) = equip_item_if_possible(me, mob, ctx, taken.clone());
         if let Some(dropped) = dropped {
             piglin::spawn_at_location(me, ctx, dropped);
         }
@@ -2406,15 +2406,37 @@ pub(super) fn pick_up_item(
 /// `PiglinAi.holdInOffhand`：副手已有东西先扔在脚下，再 `Piglin.holdInOffHand`
 /// （必掉；不是金锭才 `setPersistenceRequired`）。
 fn hold_in_offhand(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, stack: ItemStack) {
-    let old = mob.equipment.get(EquipmentSlot::OffHand).clone();
-    if !old.is_empty() {
-        piglin::spawn_at_location(me, ctx, old);
+    let old_offhand = mob.equipment.get(EquipmentSlot::OffHand).clone();
+    if !old_offhand.is_empty() {
+        piglin::spawn_at_location(me, ctx, old_offhand.clone());
     }
     let barter = is_barter_currency(&stack);
+    // 扔出去的旧副手还在槽里，`onEquipItem` 拿它和新的比。
+    // The dropped old off-hand stack is still in the slot for `onEquipItem` to compare.
+    living::equip_event(me, ctx, &old_offhand, &stack);
     set_item_slot_and_drop_when_killed(mob, EquipmentSlot::OffHand, stack);
     if !barter {
         mob.persistence_required = true;
     }
+}
+
+/// `Mob.equipItemIfPossible` 加上它 `setItemSlot` 里 `onEquipItem` 的游戏事件。
+///
+/// `Mob.equipItemIfPossible` plus the game event of the `onEquipItem` inside its
+/// `setItemSlot`.
+fn equip_item_if_possible(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    stack: ItemStack,
+) -> (ItemStack, Option<ItemStack>) {
+    let previous = mob.equipment.clone();
+    let Some((slot, limited, dropped)) = mob.equip_item_if_possible_in(&mut me.random, stack)
+    else {
+        return (ItemStack::empty(), None);
+    };
+    living::equip_event(me, ctx, previous.get(slot), &limited);
+    (limited, dropped)
 }
 
 /// `Mob.setItemSlotAndDropWhenKilled`：放进槽里，掉落率设成必掉。
@@ -2453,12 +2475,14 @@ pub(super) fn stop_holding_off_hand_item(
     let offhand = mob.equipment.get(EquipmentSlot::OffHand).clone();
     mob.equipment
         .set(EquipmentSlot::OffHand, ItemStack::empty());
+    // `setItemInHand(OFF_HAND, EMPTY)` 的 `onEquipItem`。 / `onEquipItem` of clearing the off hand.
+    living::equip_event(me, ctx, &offhand, &ItemStack::empty());
     if !mob.is_baby() {
         let currency = is_barter_currency(&offhand);
         if barter && currency {
             throw_barter_items(me, mob, memories, ctx);
         } else if !currency {
-            let (equipped, dropped) = mob.equip_item_if_possible(&mut me.random, offhand.clone());
+            let (equipped, dropped) = equip_item_if_possible(me, mob, ctx, offhand.clone());
             if let Some(dropped) = dropped {
                 piglin::spawn_at_location(me, ctx, dropped);
             }
@@ -2467,18 +2491,25 @@ pub(super) fn stop_holding_off_hand_item(
             }
         }
     } else {
-        let (equipped, dropped) = mob.equip_item_if_possible(&mut me.random, offhand.clone());
+        let (equipped, dropped) = equip_item_if_possible(me, mob, ctx, offhand.clone());
         if let Some(dropped) = dropped {
             piglin::spawn_at_location(me, ctx, dropped);
         }
         if equipped.is_empty() {
             let main = mob.equipment.get(EquipmentSlot::MainHand).clone();
+            // 扔掉的主手还在槽里，`holdInMainHand` 的 `onEquipItem` 拿它和副手那件比。
+            // The thrown main-hand stack stays in the slot; `holdInMainHand`'s `onEquipItem`
+            // compares it with the off-hand stack.
+            let equip = living::equip_event_kind(me, &main, &offhand);
             if is_loved_item(&main) {
                 put_in_inventory(me, mob, memories, ctx, main);
             } else {
                 throw_items(me, mob, memories, ctx, vec![main]);
             }
             // `Piglin.holdInMainHand`：必掉，`setPersistenceRequired`。
+            if let Some(event) = equip {
+                living::own_game_event(me, ctx, event);
+            }
             set_item_slot_and_drop_when_killed(mob, EquipmentSlot::MainHand, offhand);
             mob.persistence_required = true;
         }
@@ -2493,9 +2524,10 @@ pub(super) fn cancel_admiring(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         .is_some_and(|brain| brain.memories.has(AdmiringItem));
     let offhand = mob.equipment.get(EquipmentSlot::OffHand).clone();
     if admiring && !offhand.is_empty() {
-        piglin::spawn_at_location(me, ctx, offhand);
+        piglin::spawn_at_location(me, ctx, offhand.clone());
         mob.equipment
             .set(EquipmentSlot::OffHand, ItemStack::empty());
+        living::equip_event(me, ctx, &offhand, &ItemStack::empty());
     }
 }
 
@@ -2627,6 +2659,7 @@ pub(crate) fn apply_barter(
 /// disabled takes one gold ingot with `consumeAndReturn(1, player)`, holds it in the off
 /// hand to admire and stops walking; whatever was in the off hand is dropped.
 pub(super) fn interact(
+    me: &Entity,
     mob: &mut Mob,
     req: &super::interact::MobInteractRequest,
 ) -> Option<super::interact::MobInteraction> {
@@ -2637,6 +2670,11 @@ pub(super) fn interact(
     let old = mob.equipment.get(EquipmentSlot::OffHand).clone();
     let mut one = req.held.clone();
     one.count = 1;
+    // `holdInOffHand` 的 `onEquipItem`：金锭不能穿戴，`UNEQUIP`。
+    // `onEquipItem` of `holdInOffHand`: a gold ingot is not equippable, so `UNEQUIP`.
+    let game_events = living::equip_event_kind(me, &old, &one)
+        .map(|event| vec![(event, false)])
+        .unwrap_or_default();
     set_item_slot_and_drop_when_killed(mob, EquipmentSlot::OffHand, one);
     admire_gold_item(&mut brain.memories);
     brain.memories.erase(WalkTarget);
@@ -2647,6 +2685,7 @@ pub(super) fn interact(
         shrink_held: true,
         drop_stack: (!old.is_empty()).then_some(old),
         drop_offset: Vec3::new(0.0, 0.0, 0.0),
+        game_events,
         ..super::interact::MobInteraction::pass()
     })
 }

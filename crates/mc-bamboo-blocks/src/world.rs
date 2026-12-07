@@ -906,13 +906,14 @@ impl<'a> World<'a> {
             });
             return (true, None);
         };
-        self.resolve_player_hit(hit, |level, accepted, spot| {
+        self.resolve_player_hit(target, hit, |level, accepted, spot| {
             level.finish_waking_hit(target, source, amount, attacker, accepted, spot)
         })
     }
 
-    fn resolve_player_hit(
+    pub(crate) fn resolve_player_hit(
         &mut self,
+        target: crate::entity::EntityUid,
         hit: crate::level::PlayerHit,
         finish_waking: impl FnOnce(
             &mut dyn Level,
@@ -929,8 +930,18 @@ impl<'a> World<'a> {
                 outcome.after_bed_exit()
             }
         };
-        if let Some(drops) = &outcome.death_drops {
-            self.spawn_player_death_drops(drops);
+        // `ServerPlayer.die` 先发 `ENTITY_DIE` 再 `dropAllDeathLoot`：催发体消费经验后
+        // 会置位 `skip_drop_experience`，此时不再掉经验球。
+        // `ServerPlayer.die` emits `ENTITY_DIE` before `dropAllDeathLoot`; if a catalyst
+        // consumes the experience it sets `skip_drop_experience` and no orbs drop.
+        for pending in outcome.game_events {
+            self.game_event(pending.event, pending.position, pending.context);
+        }
+        if let Some(mut drops) = outcome.death_drops {
+            if drops.experience > 0 && self.level.player_catalyst_experience(target).is_none() {
+                drops.experience = 0;
+            }
+            self.spawn_player_death_drops(&drops);
         }
         (outcome.hurt, outcome.blocked)
     }
@@ -1430,14 +1441,9 @@ impl<'a> World<'a> {
         if self.level.records_game_events() {
             return true;
         }
-        let Some(table) = self.level.game_event_listeners() else {
-            return false;
-        };
-        #[cfg(any(test, feature = "oracle-samples"))]
-        if table.observed.is_some() {
-            return true;
-        }
-        !table.is_empty()
+        self.level
+            .game_event_listeners()
+            .is_some_and(crate::game_event::registry::GameEventListeners::has_observers)
     }
 
     /// 按来源实体编号构造上下文并发送游戏事件（无监听者时零查表）。

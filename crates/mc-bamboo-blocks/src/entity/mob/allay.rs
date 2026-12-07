@@ -367,6 +367,10 @@ pub(super) fn interact(
     if held.is_empty() && !req.held.is_empty() {
         let mut one = req.held.clone();
         one.count = 1;
+        // `setItemInHand(MAIN_HAND, one)` 的 `onEquipItem`。 / `onEquipItem` of `setItemInHand`.
+        let game_events = super::living::equip_event_kind(me, &held, &one)
+            .map(|event| vec![(event, false)])
+            .unwrap_or_default();
         mob.equipment.set(EquipmentSlot::MainHand, one);
         super::living::play_sound(me, mob, "minecraft:entity.allay.item_given", 2.0, 1.0);
         if let Some(brain) = mob.brain.as_mut() {
@@ -379,6 +383,7 @@ pub(super) fn interact(
             result: InteractionResult::Success,
             shrink_held: !req.creative,
             entity_event: Some(18),
+            game_events,
             ..MobInteraction::pass()
         });
     }
@@ -386,6 +391,11 @@ pub(super) fn interact(
     if !held.is_empty() && req.hand == mc_bamboo_core::Hand::Main && req.held.is_empty() {
         mob.equipment
             .set(EquipmentSlot::MainHand, ItemStack::empty());
+        // `setItemSlot(MAINHAND, EMPTY)` 的 `onEquipItem`：`UNEQUIP`。
+        // `onEquipItem` of `setItemSlot(MAINHAND, EMPTY)`: `UNEQUIP`.
+        let game_events = super::living::equip_event_kind(me, &held, &ItemStack::empty())
+            .map(|event| vec![(event, false)])
+            .unwrap_or_default();
         super::living::play_sound(me, mob, "minecraft:entity.allay.item_taken", 2.0, 1.0);
         let thrown = mob.allay.remove_all();
         if let Some(brain) = mob.brain.as_mut() {
@@ -397,6 +407,7 @@ pub(super) fn interact(
             result: InteractionResult::Success,
             replacement: Some(held),
             thrown_stacks: thrown,
+            game_events,
             ..MobInteraction::pass()
         });
     }

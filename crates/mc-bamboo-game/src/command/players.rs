@@ -432,6 +432,10 @@ pub(crate) fn apply_mode(
     // `setCamera(this)` before `onUpdateAbilities`.
     if protocol != GameMode::Spectator {
         crate::camera::set_camera(region, target, None);
+    } else {
+        // `ServerPlayer.setGameMode`：切到旁观模式时调 `stopUsingItem()`。
+        // `ServerPlayer.setGameMode`: switching to spectator calls `stopUsingItem()`.
+        crate::player_consume::stop_using_item(region, target);
     }
     region.links.send(target, &abilities);
     // 切模式后按新游戏模式重建属性（创造模式触及距离），立即同步变化的脏属性。
