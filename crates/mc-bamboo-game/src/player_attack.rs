@@ -453,19 +453,15 @@ fn mob_team_index(
         .and_then(|player| region.global.scoreboard.team_index_of(&player.name))
 }
 
-fn collect_mace_targets(
-    region: &Region,
-    attacker: PlayerId,
-    main_target: i32,
-    target: &TargetInfo,
-) -> Vec<MaceTarget> {
-    let area = entity_bounds(target.position, target.dimensions).inflate(
+fn collect_mace_targets(region: &Region, attacker: PlayerId, enemy: &Enemy) -> Vec<MaceTarget> {
+    let main_target = enemy.id;
+    let area = entity_bounds(enemy.position, enemy.dimensions).inflate(
         SMASH_KNOCKBACK_RADIUS,
         SMASH_KNOCKBACK_RADIUS,
         SMASH_KNOCKBACK_RADIUS,
     );
     let radius_sq = SMASH_KNOCKBACK_RADIUS * SMASH_KNOCKBACK_RADIUS;
-    let within = |position: Vec3| position.distance_to_sqr(target.position) <= radius_sq;
+    let within = |position: Vec3| position.distance_to_sqr(enemy.position) <= radius_sq;
     // `attacker.isAlliedTo(candidate)` 里的两份事实：攻击者的队伍和 UUID。
     //
     // The attacker's team and UUID, the two facts behind `attacker.isAlliedTo(candidate)`.
@@ -499,8 +495,8 @@ fn collect_mace_targets(
             let candidate_team = mob_team_index(region, &public.uuid, mob, tame);
             let allied = (attacker_team.is_some() && candidate_team == attacker_team)
                 || (tame && mob.owner == attacker_uuid);
-            // `isOwnedBy(target)`：候选是主目标驯服的宠物。
-            let owned_by_target = tame && mob.owner == target.uuid;
+            // `isOwnedBy(enemy)`：候选是主目标（打龙的分体时是龙）驯服的宠物。
+            let owned_by_target = tame && mob.owner == Some(enemy.uuid);
             if allied || owned_by_target {
                 return;
             }
@@ -552,11 +548,11 @@ fn collect_mace_targets(
 /// after a landed hit but before `post_attack_effects`.
 fn mace_smash_effects(world: &mut World<'_>, plan: &AttackPlan) {
     // `levelEvent(2013, target.getOnPos(), 750)`：地面撞击事件。
-    let event_pos = BlockPos::containing(plan.target_position);
+    let event_pos = BlockPos::containing(plan.enemy_position);
     world.level_event(2013, event_pos, 750);
     // 落地音效三档：目标着地且摔落 > 5 格重音，否则普通落地音；空中是挥空音。
     let fall = plan.smash_fall_distance;
-    let name = if plan.target_on_ground {
+    let name = if plan.enemy_on_ground {
         if fall > SMASH_HEAVY_THRESHOLD {
             "minecraft:item.mace.smash_ground_heavy"
         } else {
@@ -575,7 +571,7 @@ fn mace_smash_effects(world: &mut World<'_>, plan: &AttackPlan) {
         1.0
     };
     for candidate in &plan.mace_targets {
-        let vector = candidate.position.subtract(plan.target_position);
+        let vector = candidate.position.subtract(plan.enemy_position);
         let dist = vector.length();
         let power = (SMASH_KNOCKBACK_RADIUS - dist)
             * SMASH_KNOCKBACK_POWER
@@ -692,18 +688,43 @@ fn send_particles(region: &mut Region, spec: ParticleSpec) {
 struct TargetInfo {
     position: Vec3,
     entity_type: i32,
+    /// 目标本身是不是 `LivingEntity`：暴击、`causeExtraKnockback` 的击退、`setLastHurtMob` 和
+    /// `damageStatsAndHearts` 看它。末影龙分体不是。
+    ///
+    /// Whether the target itself is a `LivingEntity`: crits, `causeExtraKnockback`'s
+    /// knockback, `setLastHurtMob` and `damageStatsAndHearts` read it. A dragon part is not.
     is_living: bool,
     health: f32,
     dimensions: (f32, f32),
-    on_ground: bool,
-    /// 目标的 UUID，重锤范围击退的 `isOwnedBy(target)` 用它比候选宠物。
+    /// `itemAttackInteraction` 里 `hurtEnemy` / `postHurtEnemy` 的对象，见 [`Enemy`]。
     ///
-    /// The target's UUID, compared by the mace area knockback's `isOwnedBy(target)`.
-    uuid: Option<[u8; 16]>,
+    /// The `hurtEnemy` / `postHurtEnemy` subject in `itemAttackInteraction`; see [`Enemy`].
+    enemy: Option<Enemy>,
     /// 船或矿车：`hurtOrSimulate` 走 `VehicleEntity.hurtServer`。
     ///
     /// A boat or minecart: `hurtOrSimulate` runs `VehicleEntity.hurtServer`.
     vehicle: bool,
+}
+
+/// `itemAttackInteraction` 的 `enemy`：目标是 `EnderDragonPart` 时换成 `parentMob`（龙本体），
+/// 再看它是不是 `LivingEntity`。活体目标就是它自己，龙的分体是龙，别的非活体没有。武器的
+/// `hurtEnemy`（`ITEM_USED`、重锤下砸的冲量、落地音和范围击退）和 `postHurtEnemy`（耐久）都对它。
+///
+/// `itemAttackInteraction`'s `enemy`: an `EnderDragonPart` target is swapped for its
+/// `parentMob` (the dragon itself), then checked for `LivingEntity`. A living target is its own
+/// enemy, a dragon part has the dragon, and other non-living targets have none. The weapon's
+/// `hurtEnemy` (`ITEM_USED`, the mace smash impulse, landing sound and area knockback) and
+/// `postHurtEnemy` (durability) apply to it.
+struct Enemy {
+    id: i32,
+    position: Vec3,
+    dimensions: (f32, f32),
+    /// `MaceItem.hurtEnemy` 选落地音效读它。 / `MaceItem.hurtEnemy` picks the landing sound.
+    on_ground: bool,
+    /// 重锤范围击退的 `isOwnedBy(enemy)` 用它比候选宠物。
+    ///
+    /// Compared by the mace area knockback's `isOwnedBy(enemy)` against candidate pets.
+    uuid: [u8; 16],
 }
 
 /// 编号是某条末影龙的分体时，分体的位置和尺寸（类型按龙算，`EnderDragonPart` 的
@@ -726,6 +747,11 @@ fn dragon_part_target(region: &Region, entity_id: i32) -> Option<TargetInfo> {
         return None;
     }
     let bounds = mob.dragon_parts.as_ref()?[part];
+    // `EnderDragonPart` 只是 `Entity`：暴击、`damageStatsAndHearts`、`setLastHurtMob` 都按非活体
+    // 走；`itemAttackInteraction` 的 `hurtEnemy` 换成龙本体。
+    // `EnderDragonPart` is a plain `Entity`: crits, `damageStatsAndHearts` and
+    // `setLastHurtMob` take the non-living path, while `itemAttackInteraction`'s `hurtEnemy`
+    // goes to the dragon itself.
     Some(TargetInfo {
         position: Vec3::new(
             (bounds.min_x + bounds.max_x) / 2.0,
@@ -733,11 +759,16 @@ fn dragon_part_target(region: &Region, entity_id: i32) -> Option<TargetInfo> {
             (bounds.min_z + bounds.max_z) / 2.0,
         ),
         entity_type: mc_bamboo_data::registries::entity_type::ENDER_DRAGON,
-        is_living: true,
+        is_living: false,
         health: mob.health,
         dimensions: ender_dragon::PART_SIZES[part],
-        on_ground: false,
-        uuid: None,
+        enemy: Some(Enemy {
+            id: owner,
+            position: public.position,
+            dimensions: public.kind.dimensions(),
+            on_ground: public.on_ground,
+            uuid: public.uuid,
+        }),
         vehicle: false,
     })
 }
@@ -748,7 +779,13 @@ fn mob_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> TargetInfo {
         mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.health,
         _ => 0.0,
     };
-    let uuid = is_living.then_some(public.uuid);
+    let enemy = is_living.then(|| Enemy {
+        id: public.uid,
+        position: public.position,
+        dimensions: public.kind.dimensions(),
+        on_ground: public.on_ground,
+        uuid: public.uuid,
+    });
     let vehicle = matches!(
         public.kind,
         mc_bamboo_blocks::entity::KindPublic::Boat(_)
@@ -760,8 +797,7 @@ fn mob_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> TargetInfo {
         is_living,
         health,
         dimensions: public.kind.dimensions(),
-        on_ground: public.on_ground,
-        uuid,
+        enemy,
         vehicle,
     }
 }
@@ -810,10 +846,14 @@ struct AttackPlan {
     /// 重锤下砸：`canSmashAttack` 为真。
     smash: bool,
     smash_fall_distance: f64,
-    /// 主目标这一刻是否着地（`MaceItem.hurtEnemy` 选落地音效读它）。
-    target_on_ground: bool,
-    /// 主目标位置，`levelEvent` 的 `getOnPos` 用它。
-    target_position: Vec3,
+    /// `hurtEnemy` 对象（见 [`Enemy`]）这一刻是否着地（`MaceItem.hurtEnemy` 选落地音效读它）。
+    ///
+    /// Whether the `hurtEnemy` subject (see [`Enemy`]) is on the ground (the landing sound).
+    enemy_on_ground: bool,
+    /// `hurtEnemy` 对象的位置，`levelEvent` 的 `getOnPos` 和范围击退的距离都从它算。
+    ///
+    /// The `hurtEnemy` subject's position: `levelEvent`'s `getOnPos` and the knockback distances.
+    enemy_position: Vec3,
     /// 范围击退的候选，见 [`collect_mace_targets`]。
     mace_targets: Vec<MaceTarget>,
 }
@@ -1261,6 +1301,16 @@ fn resolve_target(
         return None;
     }
     let bounds = other.bounding_box();
+    // 蹲下时玩家只有 1.5 高，横扫盒和伤害指示粒子都读这个尺寸，
+    // 所以从真正的包围盒取，不能写死站立尺寸。
+    //
+    // A crouching player is only 1.5 tall; both the sweep box and the
+    // damage-indicator particle read this size, so take it from the real
+    // bounding box instead of hard-coding the standing size.
+    let dimensions = (
+        (bounds.max_x - bounds.min_x) as f32,
+        (bounds.max_y - bounds.min_y) as f32,
+    );
     range
         .is_in_range(eye, bounds, ATTACK_RANGE_BUFFER, creative)
         .then(|| TargetInfo {
@@ -1268,18 +1318,14 @@ fn resolve_target(
             entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
             is_living: true,
             health: other.health.health,
-            // 蹲下时玩家只有 1.5 高，横扫盒和伤害指示粒子都读这个尺寸，
-            // 所以从真正的包围盒取，不能写死站立尺寸。
-            //
-            // A crouching player is only 1.5 tall; both the sweep box and the
-            // damage-indicator particle read this size, so take it from the real
-            // bounding box instead of hard-coding the standing size.
-            dimensions: (
-                (bounds.max_x - bounds.min_x) as f32,
-                (bounds.max_y - bounds.min_y) as f32,
-            ),
-            on_ground: other.on_ground,
-            uuid: Some(*other.uuid.as_bytes()),
+            dimensions,
+            enemy: Some(Enemy {
+                id: entity_id,
+                position: other.position(),
+                dimensions,
+                on_ground: other.on_ground,
+                uuid: *other.uuid.as_bytes(),
+            }),
             vehicle: false,
         })
 }
@@ -1474,10 +1520,9 @@ fn plan_attack(
         Vec::new()
     };
     // 重锤范围击退候选同样要在借用 `block_level()` 之前取好。
-    let mace_targets = if smash {
-        collect_mace_targets(region, id, entity_id, target)
-    } else {
-        Vec::new()
+    let mace_targets = match &target.enemy {
+        Some(enemy) if smash => collect_mace_targets(region, id, enemy),
+        _ => Vec::new(),
     };
     let creative = player_is_creative(region, id);
     let mut source = DamageSource::player(id.0, position, creative);
@@ -1528,8 +1573,11 @@ fn plan_attack(
         sweep_targets,
         smash,
         smash_fall_distance,
-        target_on_ground: target.on_ground,
-        target_position: target.position,
+        enemy_on_ground: target.enemy.as_ref().is_some_and(|enemy| enemy.on_ground),
+        enemy_position: target
+            .enemy
+            .as_ref()
+            .map_or(target.position, |enemy| enemy.position),
         mace_targets,
     })
 }
@@ -1633,8 +1681,11 @@ fn land_attack(
                     "minecraft:entity.player.attack.sweep",
                 );
             }
-            // `itemAttackInteraction` 里的 `hurtEnemy`：重锤下砸的范围击退和落地音。
-            if plan.smash && target.is_living {
+            // `itemAttackInteraction` 里的 `hurtEnemy`：重锤下砸的范围击退和落地音（打龙的分体时
+            // 对龙本体）。
+            // `hurtEnemy` in `itemAttackInteraction`: the mace smash's area knockback and landing
+            // sound (on the dragon itself for a dragon part).
+            if plan.smash && target.enemy.is_some() {
                 mace_smash_effects(&mut world, plan);
             }
             // `doPostAttackEffectsWithItemSource`：先是被打者一侧（荆棘），再是武器上的风爆、
@@ -1772,13 +1823,15 @@ fn finish_hit(
     //
     // `itemAttackInteraction` → `ItemStack.hurtEnemy`: a weapon with the
     // `WEAPON` component also awards one `Stats.ITEM_USED.get(item)`.
-    if target.is_living && weapon_component(&plan.held) {
+    if target.enemy.is_some() && weapon_component(&plan.held) {
         item_use_stats::award(region, id, plan.held.item);
     }
-    // `itemAttackInteraction`：主手武器 `hurtEnemy` 扣 1 点耐久。
+    // `itemAttackInteraction`：主手武器 `hurtEnemy` 扣 1 点耐久（打龙的分体时对象是龙本体，
+    // 照样扣）。
     //
-    // `itemAttackInteraction`: `hurtEnemy` spends one durability point.
-    if target.is_living {
+    // `itemAttackInteraction`: `hurtEnemy` spends one durability point (on the dragon itself
+    // for a dragon part, so it still costs).
+    if target.enemy.is_some() {
         durability::run(region, id, Hand::Main, |region| {
             let (mut level, ticks) = region.block_level();
             let world = World::new(&mut level, ticks);
@@ -1801,7 +1854,7 @@ fn finish_hit(
     // 命中之后把攻击者的竖直速度设成下砸冲量、摔落距离归零，并像官方那样给
     // 攻击者自己补一个 `set_entity_motion`（`ServerPlayer` 的 `connection.send`）。
     if plan.smash
-        && target.is_living
+        && target.enemy.is_some()
         && let Some(player) = region.players.get_mut(&id)
     {
         player.motion.delta.y = SMASH_IMPULSE_Y;
@@ -4012,6 +4065,93 @@ mod tests {
                 "非生物目标不标脏 DAMAGE_DEALT"
             );
         }
+    }
+
+    /// 一条龙停在玩家正前方，八个分体都挪到 (0.5, 64, 3)，玩家满充能、悬空下落 2 格（够暴击，
+    /// 也够重锤下砸）。返回区域、玩家和龙的编号；龙头分体的编号是龙 + 1。
+    ///
+    /// A dragon right in front of the player with all eight parts moved to (0.5, 64, 3), and a
+    /// fully charged player falling through the air for 2 blocks (enough for a crit and for a
+    /// mace smash). Returns the region, the player and the dragon id; the head part is dragon + 1.
+    fn dragon_part_region(held: ItemStack) -> (Region, PlayerId, i32) {
+        use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+        let mut region = Region::new(2, 20, false);
+        let mut player = player_holding(GameMode::Survival, held);
+        player.attack_strength_ticker = 100;
+        player.on_ground = false;
+        player.motion.fall_distance = 2.0;
+        region.insert_player(player);
+        let mut dragon = Entity::by_mob_type(MobType::EnderDragon, Vec3::new(0.5, 64.0, 4.0));
+        if let Some(mob) = dragon.kind.mob_mut() {
+            for part in &mut mob.dragon.parts {
+                part.position = Vec3::new(0.5, 64.0, 3.0);
+            }
+        }
+        let dragon = region.entities.spawn(dragon);
+        (region, PlayerId(1), dragon)
+    }
+
+    /// 打末影龙的分体照 `Player.attack` 的非活体一支走：`EnderDragonPart` 不是 `LivingEntity`，
+    /// 所以不暴击、`damageStatsAndHearts` 不记 `DAMAGE_DEALT`、`setLastHurtMob` 记成空；
+    /// `itemAttackInteraction` 的 `hurtEnemy` 换成龙本体，剑照样记 `ITEM_USED`、扣 1 点耐久。
+    ///
+    /// Hitting a dragon part takes `Player.attack`'s non-living path: `EnderDragonPart` is no
+    /// `LivingEntity`, so there is no crit, `damageStatsAndHearts` awards no `DAMAGE_DEALT` and
+    /// `setLastHurtMob` stores nothing; `itemAttackInteraction`'s `hurtEnemy` moves on to the
+    /// dragon itself, so the sword still awards `ITEM_USED` and spends one durability point.
+    #[test]
+    fn hitting_a_dragon_part_is_not_a_living_hit() {
+        use crate::stats::StatKind;
+        use mc_bamboo_data::{items::DIAMOND_SWORD, registries::custom_stat::DAMAGE_DEALT};
+        let (mut region, id, dragon) = dragon_part_region(stack(DIAMOND_SWORD));
+
+        on_attack(&mut region, id, dragon + 1);
+
+        let health = region
+            .entities
+            .get(dragon)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.health))
+            .expect("龙");
+        assert_eq!(health, 193.0, "不暴击：7 点原样落到龙头上");
+        let player = region.players.get_mut(&id).expect("攻击者");
+        assert_eq!(player.item_use_stats.custom(DAMAGE_DEALT), 0);
+        assert!(
+            player
+                .item_use_stats
+                .counter
+                .take_dirty_of(StatKind::Custom)
+                .iter()
+                .all(|&(stat, _)| stat != DAMAGE_DEALT),
+            "分体不标脏 DAMAGE_DEALT"
+        );
+        assert_eq!(player.item_use_stats.item_used(DIAMOND_SWORD), 1);
+        let slot = player.inventory.hand_slot(Hand::Main);
+        assert_eq!(
+            mc_bamboo_blocks::durability::damage_of(&player.inventory.slots[slot]),
+            Some(1)
+        );
+        let now = player.entity_ticks;
+        assert_eq!(player.combat_memory.view(now).last_hurt_mob, None);
+        assert_eq!(player.pending_exhaustion, ATTACK_EXHAUSTION);
+    }
+
+    /// 重锤下砸打龙的分体：`MaceItem.hurtEnemy` 的对象是龙本体，范围击退的中心是龙、不推龙
+    /// 自己；攻击者照样拿到下砸冲量。
+    ///
+    /// A mace smash on a dragon part: `MaceItem.hurtEnemy` gets the dragon itself, so the area
+    /// knockback centres on the dragon and never pushes it, while the attacker still receives
+    /// the smash impulse.
+    #[test]
+    fn a_mace_smash_on_a_dragon_part_centres_on_the_dragon() {
+        let (mut region, id, dragon) = dragon_part_region(stack(mc_bamboo_data::items::MACE));
+
+        on_attack(&mut region, id, dragon + 1);
+
+        let delta = region.entities.get(dragon).expect("龙").delta;
+        assert_eq!(delta, Vec3::default(), "龙不是自己下砸的击退候选");
+        let player = &region.players[&id];
+        assert_eq!(player.motion.delta.y, SMASH_IMPULSE_Y);
+        assert_eq!(player.motion.fall_distance, 0.0);
     }
 
     /// 正前方（+Z）两格、悬在眼睛高度的一个实体前面站一个满充能、拿铁长矛的玩家。
