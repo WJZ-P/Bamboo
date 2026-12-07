@@ -17,14 +17,16 @@
 
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{
-    potions,
+    items, potions,
     registries::{mob_effect, potion},
 };
+use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 
 use super::{Mob, MobEvent, goals::GoalSelector, living, navigation::Navigation};
 use crate::{
     RandomSource,
-    entity::{Entity, EntityRandom},
+    entity::{Entity, EntityRandom, ctx::EntityCtx},
+    game_event::GameEvent,
 };
 
 /// `mob-oracle` 的改坏确认开关，只由 `--break-self-test` 驱动，其它驱动不调用。
@@ -339,7 +341,7 @@ fn emit_drink_sound(me: &mut Entity, mob: &mut Mob, drink: Drink) {
 /// `INVISIBILITY` for 3600 ticks via `PotionContents.forEachEffect`; milk
 /// clears all effects. `emitParticlesAndSounds(..., 16)` draws four more RNG
 /// values and plays one more sound at the start of `onConsume`.
-fn finish_drink(me: &mut Entity, mob: &mut Mob, drink: Drink) {
+fn finish_drink(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, drink: Drink) {
     emit_drink_sound(me, mob, drink);
     match drink {
         Drink::Invisibility { .. } => {
@@ -355,11 +357,101 @@ fn finish_drink(me: &mut Entity, mob: &mut Mob, drink: Drink) {
         }
         Drink::None => {}
     }
+    // `onConsume` 末尾：DRINK 动画发 `gameEvent(DRINK)`，再 `consume(1)` 把手里这一瓶用光。
+    // The tail of `onConsume`: `gameEvent(DRINK)` for the DRINK animation, then
+    // `consume(1)` empties the stack in hand.
+    living::own_game_event(me, ctx, GameEvent::Drink);
+    // `completeUsingItem`：余物（玻璃瓶 / 桶）`setItemInHand` 回主手，`onEquipItem` 的旧物品
+    // 是已经用光的那一堆；然后 `stopUsingItem` 清使用标志位。用光的那一堆读不到组件，
+    // `causeUseVibration(ITEM_INTERACT_FINISH)` 什么也不发。
+    // `completeUsingItem`: the remainder (bottle / bucket) goes back into the main hand
+    // with `setItemInHand`, whose `onEquipItem` sees the emptied stack as the old one; then
+    // `stopUsingItem` clears the using flag. The emptied stack exposes no components, so
+    // `causeUseVibration(ITEM_INTERACT_FINISH)` emits nothing.
+    let remainder = use_remainder(mob.equipment.get(EquipmentSlot::MainHand));
+    if !remainder.is_empty() {
+        living::on_equip_item(
+            me,
+            mob,
+            ctx,
+            EquipmentSlot::MainHand,
+            &ItemStack::empty(),
+            &remainder,
+        );
+    }
+    mob.equipment.set(EquipmentSlot::MainHand, remainder);
+    mob.using_item_flags &= !1;
     // `onEffectAdded` / `removeAllEffects` 标脏，共享标志位下一刻 baseTick 才刷新。
     // `UseItemGoal.stop()` 由目标表在下一个完整刻调用，那里才取音高随机数；
     // `completeUsingItem` 这一刻只有 `Consumable.onConsume` 的 4 次取数。
     mob.wandering_trader.effects_dirty = true;
     mob.wandering_trader.drink = Drink::None;
+}
+
+/// `UseRemainder.convertIntoRemainder`：喝完的那一堆用光了，换成 `use_remainder`；没有就是空。
+///
+/// `UseRemainder.convertIntoRemainder`: the drained stack becomes its `use_remainder`, or
+/// nothing without one.
+fn use_remainder(stack: &ItemStack) -> ItemStack {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, defaults};
+    let Ok(patch) = ComponentPatch::from_opaque(stack) else {
+        return ItemStack::empty();
+    };
+    match defaults::resolve(stack.item, &patch, kinds::USE_REMAINDER) {
+        Some(ComponentValue::UseRemainder(template)) => {
+            let (added, removed) = template.components.to_opaque();
+            ItemStack {
+                added,
+                removed,
+                ..ItemStack::new(template.item, template.count)
+            }
+        }
+        _ => ItemStack::empty(),
+    }
+}
+
+/// `UseItemGoal` 拿在主手里喝的那一件：夜里隐身药水，白天牛奶桶。
+///
+/// What `UseItemGoal` holds in the main hand: an invisibility potion at night, milk by day.
+fn drink_stack(milk: bool) -> ItemStack {
+    if milk {
+        ItemStack::new(items::MILK_BUCKET, 1)
+    } else {
+        super::witch::potion_stack(items::POTION, potion::INVISIBILITY)
+    }
+}
+
+/// `UseItemGoal.start`：`setItemSlot(MAINHAND, item.copy())`（药水和奶桶没有 `equippable`，
+/// `onEquipItem` 发 `UNEQUIP`），再 `startUsingItem(MAIN_HAND)`：记下饮水，
+/// `updatePlayersWithNewEquipment` 发一次装备包，置使用标志位，按 `use_effects` 发
+/// `ITEM_INTERACT_START`。
+///
+/// `UseItemGoal.start`: `setItemSlot(MAINHAND, item.copy())` (neither drink has
+/// `equippable`, so `onEquipItem` emits `UNEQUIP`), then `startUsingItem(MAIN_HAND)`:
+/// record the drink, send one equipment packet through `updatePlayersWithNewEquipment`,
+/// set the using flag and emit `ITEM_INTERACT_START` per `use_effects`.
+pub fn use_item_start(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, milk: bool) {
+    let stack = drink_stack(milk);
+    let old = mob.equipment.get(EquipmentSlot::MainHand).clone();
+    living::on_equip_item(me, mob, ctx, EquipmentSlot::MainHand, &old, &stack);
+    mob.equipment.set(EquipmentSlot::MainHand, stack.clone());
+    if mob.using_item_flags & 1 != 0 {
+        return;
+    }
+    let remaining = DRINK_DURATION;
+    mob.wandering_trader.drink = if milk {
+        Drink::Milk { remaining }
+    } else {
+        Drink::Invisibility { remaining }
+    };
+    let vibrates = crate::world::use_vibrations(&stack);
+    mob.events
+        .push(MobEvent::Equipment(vec![(EquipmentSlot::MainHand, stack)]));
+    mob.using_item_flags = (mob.using_item_flags & !2) | 1;
+    if vibrates {
+        living::own_game_event(me, ctx, GameEvent::ItemInteractStart);
+    }
 }
 
 /// `UseItemGoal.stop()` 的喝完音效：`playSound(finishUsingSound, 1.0, 0.9 + nextFloat * 0.2)`。
@@ -368,7 +460,20 @@ fn finish_drink(me: &mut Entity, mob: &mut Mob, drink: Drink) {
 /// `UseItemGoal.stop()` plays the finish sound at volume 1.0 and pitch
 /// `0.9 + nextFloat * 0.2`; the pitch draw happens before `playSound`, so a silent
 /// mob still consumes it.
-pub fn use_item_stop(me: &mut Entity, mob: &mut Mob, milk: bool) {
+pub fn use_item_stop(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, milk: bool) {
+    // `setItemSlot(MAINHAND, EMPTY)`：手里的瓶子 / 桶换成空，`onEquipItem` 发 `UNEQUIP`。
+    // `setItemSlot(MAINHAND, EMPTY)`: the bottle / bucket leaves; `onEquipItem` emits `UNEQUIP`.
+    let old = mob.equipment.get(EquipmentSlot::MainHand).clone();
+    living::on_equip_item(
+        me,
+        mob,
+        ctx,
+        EquipmentSlot::MainHand,
+        &old,
+        &ItemStack::empty(),
+    );
+    mob.equipment
+        .set(EquipmentSlot::MainHand, ItemStack::empty());
     let sound = if milk {
         REAPPEARED_SOUND
     } else {
@@ -388,7 +493,7 @@ pub fn use_item_stop(me: &mut Entity, mob: &mut Mob, milk: bool) {
 /// `LivingEntity.updatingUsingItem()`: right after `super.tick()` and before
 /// `aiStep()`; `onUseTick` emits the sound draws, then the remaining ticks
 /// count down and `completeUsingItem()` applies the effects at zero.
-pub fn use_tick(me: &mut Entity, mob: &mut Mob) {
+pub fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let drink = mob.wandering_trader.drink;
     let remaining = match drink {
         Drink::None => return,
@@ -398,7 +503,7 @@ pub fn use_tick(me: &mut Entity, mob: &mut Mob) {
         emit_drink_sound(me, mob, drink);
     }
     if remaining <= 1 {
-        finish_drink(me, mob, drink);
+        finish_drink(me, mob, ctx, drink);
     } else {
         mob.wandering_trader.drink = match drink {
             Drink::Invisibility { .. } => Drink::Invisibility {
@@ -450,12 +555,37 @@ mod tests {
         assert!(!me.removed);
     }
 
+    /// 在测试世界里给一只商人跑 `f`，交回这段时间里记下的游戏事件名。
+    ///
+    /// Run `f` on a trader inside a test world and return the game events it recorded.
+    fn with_ctx(
+        me: &mut crate::entity::Entity,
+        mob: &mut Mob,
+        f: impl FnOnce(&mut crate::entity::Entity, &mut Mob, &mut dyn EntityCtx),
+    ) -> Vec<GameEvent> {
+        let mut level = crate::testing::TestLevel::new();
+        level.enable_game_event_log();
+        let mut ticks = crate::BlockTicks::new();
+        {
+            let mut world = crate::World::new(&mut level, &mut ticks);
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+            f(me, mob, &mut ctx);
+        }
+        level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, _)| event)
+            .collect()
+    }
+
     #[test]
     fn drink_finish_applies_and_clears_effects() {
         let (mut me, mut mob) = trader();
         // 夜里启动隐身药水；喝完挂 3600 刻 INVISIBILITY。
         mob.wandering_trader.drink = Drink::Invisibility { remaining: 1 };
-        finish_drink(&mut me, &mut mob, Drink::Invisibility { remaining: 1 });
+        with_ctx(&mut me, &mut mob, |me, mob, ctx| {
+            finish_drink(me, mob, ctx, Drink::Invisibility { remaining: 1 });
+        });
         assert!(mob.effects.has(mob_effect::INVISIBILITY));
         assert_eq!(mob.wandering_trader.drink, Drink::None);
         // 效果表标脏，`updateInvisibilityStatus` 在同步阶段刷新共享标志位。
@@ -464,8 +594,48 @@ mod tests {
         assert!(mob.wandering_trader.invisible);
         // 白天启动牛奶；喝完清掉全部效果。
         mob.wandering_trader.drink = Drink::Milk { remaining: 1 };
-        finish_drink(&mut me, &mut mob, Drink::Milk { remaining: 1 });
+        with_ctx(&mut me, &mut mob, |me, mob, ctx| {
+            finish_drink(me, mob, ctx, Drink::Milk { remaining: 1 });
+        });
         assert!(!mob.effects.has(mob_effect::INVISIBILITY));
+    }
+
+    /// `UseItemGoal` 一整轮：拿上药水（`UNEQUIP`、`ITEM_INTERACT_START`），喝完
+    /// （`DRINK`、换成玻璃瓶的 `UNEQUIP`，用光的那一瓶不发 `ITEM_INTERACT_FINISH`），
+    /// 目标结束时清空主手（`UNEQUIP`）。
+    ///
+    /// One `UseItemGoal` round: take the potion (`UNEQUIP`, `ITEM_INTERACT_START`), finish
+    /// it (`DRINK`, `UNEQUIP` for the bottle; the drained potion emits no
+    /// `ITEM_INTERACT_FINISH`), then clear the hand when the goal stops (`UNEQUIP`).
+    #[test]
+    fn a_drinking_round_holds_the_potion_and_emits_the_equip_events() {
+        let (mut me, mut mob) = trader();
+        me.first_tick = false;
+        let started = with_ctx(&mut me, &mut mob, |me, mob, ctx| {
+            use_item_start(me, mob, ctx, false);
+        });
+        assert_eq!(
+            started,
+            vec![GameEvent::Unequip, GameEvent::ItemInteractStart]
+        );
+        assert_eq!(
+            mob.equipment.get(EquipmentSlot::MainHand).item,
+            items::POTION
+        );
+        assert_eq!(mob.using_item_flags & 1, 1);
+        mob.wandering_trader.drink = Drink::Invisibility { remaining: 1 };
+        let finished = with_ctx(&mut me, &mut mob, |me, mob, ctx| use_tick(me, mob, ctx));
+        assert_eq!(finished, vec![GameEvent::Drink, GameEvent::Unequip]);
+        assert_eq!(
+            mob.equipment.get(EquipmentSlot::MainHand).item,
+            items::GLASS_BOTTLE
+        );
+        assert_eq!(mob.using_item_flags & 1, 0);
+        let stopped = with_ctx(&mut me, &mut mob, |me, mob, ctx| {
+            use_item_stop(me, mob, ctx, false);
+        });
+        assert_eq!(stopped, vec![GameEvent::Unequip]);
+        assert!(mob.equipment.get(EquipmentSlot::MainHand).is_empty());
     }
 
     #[test]

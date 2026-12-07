@@ -802,17 +802,24 @@ impl WitherDestroyCase {
                 ));
             }
         }
-        // 扫描区里远离凋灵身体的格子放 STONE；(0, *, 0) 留空。
+        // 扫描区里远离凋灵身体的格子放 STONE；(0, *, 0) 留空。`wither_destroy_snow` 的最底
+        // 一层是三层雪。
+        // Stone fills the scan area away from the wither's column (0, *, 0); in
+        // `wither_destroy_snow` the bottom layer is three snow layers.
+        let snow = self.name.ends_with("_snow");
         for x in -1..=1 {
             for y in 64..=67 {
                 for z in -1..=1 {
                     if x == 0 && z == 0 {
                         continue;
                     }
-                    blocks.push((
-                        BlockPos::new(x, y, z),
-                        BlockState(mc_bamboo_data::blocks::STONE),
-                    ));
+                    let state = if snow && y == 64 {
+                        BlockState(mc_bamboo_data::blocks::SNOW)
+                            .with(mc_bamboo_blocks::state::LAYERS, 3)
+                    } else {
+                        BlockState(mc_bamboo_data::blocks::STONE)
+                    };
+                    blocks.push((BlockPos::new(x, y, z), state));
                 }
             }
         }

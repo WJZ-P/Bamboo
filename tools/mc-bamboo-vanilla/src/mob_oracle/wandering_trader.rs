@@ -247,6 +247,15 @@ struct SceneFrame {
     bright: bool,
     goals: String,
     offers: String,
+    /// 商人主手的物品 ID（`UseItemGoal` 拿着的药水 / 奶桶 / 余下的瓶子）。
+    ///
+    /// The trader's main-hand item id (the potion / milk / leftover container of
+    /// `UseItemGoal`).
+    main_hand: i32,
+    /// 商人自己发的 `EQUIP` / `UNEQUIP` / `ITEM_INTERACT_*` / `DRINK`。
+    ///
+    /// The trader's own `EQUIP` / `UNEQUIP` / `ITEM_INTERACT_*` / `DRINK` events.
+    events: Vec<String>,
     llama0: Option<EntityFrame>,
     llama0_gone: bool,
     llama0_delay: i32,
@@ -446,6 +455,7 @@ impl Report {
         let llamas = case.setup(&mut mc_bamboo_blocks::World::new(&mut level, &mut ticks));
         let _ = level.entities.take_mob_events();
         let _ = level.entities.take_spawn_snapshots();
+        level.game_event_listeners.observed = Some(Vec::new());
         let mut zombie_uid = None;
 
         for (tick, expected) in case.frames.iter().enumerate() {
@@ -509,6 +519,21 @@ impl Report {
             let goals = mob.map_or(String::new(), |m| m.goals.running_names_of(m).join(" "));
             let offers = offers_label(mob);
             let despawn = mob.map_or(0, |m| m.wandering_trader.despawn_delay);
+            let main_hand = mob.map_or(0, |m| {
+                m.equipment
+                    .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
+                    .item
+            });
+            let events: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(event, _, context)| drink_event(*event, context, case.trader_id))
+                .map(|(event, at, context)| super::game_event_line(event, at, &context))
+                .collect();
             let llama_frames: Vec<(Option<EntityFrame>, bool, i32)> = llamas
                 .iter()
                 .map(|&uid| {
@@ -530,6 +555,8 @@ impl Report {
                 bright: level.facts.bright_outside,
                 goals,
                 offers,
+                main_hand,
+                events,
                 llama0: llama_frames[0].0.clone(),
                 llama0_gone: llama_frames[0].1,
                 llama0_delay: llama_frames[0].2,
@@ -556,6 +583,26 @@ impl Report {
             case.ticks
         );
     }
+}
+
+/// 和 Java 一侧 `wanderingDrinkEvent` 一样：只留商人自己发的装备 / 使用物品 / 喝水事件。
+///
+/// Like `wanderingDrinkEvent` on the Java side: keep only the trader's own equip / item
+/// use / drink events.
+fn drink_event(
+    event: mc_bamboo_blocks::game_event::GameEvent,
+    context: &mc_bamboo_blocks::game_event::dispatch::EventContext,
+    trader: i32,
+) -> bool {
+    use mc_bamboo_blocks::game_event::GameEvent;
+    matches!(
+        event,
+        GameEvent::Equip
+            | GameEvent::Unequip
+            | GameEvent::ItemInteractStart
+            | GameEvent::ItemInteractFinish
+            | GameEvent::Drink
+    ) && context.source_entity == Some(trader)
 }
 
 fn drink_label(mob: Option<&mc_bamboo_blocks::entity::mob::Mob>) -> String {

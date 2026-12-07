@@ -80,6 +80,12 @@ struct Script {
     /// 悦灵旁边的一头静止牛（`allay_look_cow`）：验证 `SetEntityLookTargetSometimes`
     /// 的「任意活体」变体会把 `LOOK_TARGET` 指向牛而不是只有玩家。
     cow: Option<Vec3>,
+    /// `allay_death_*`：开场主手拿一颗小麦种子（是否带消失诅咒），第 5 刻被杀
+    /// （有玩家时是玩家攻击，否则 `genericKill`）。
+    ///
+    /// `allay_death_*`: one wheat seed in the main hand from the start (vanishing-cursed or
+    /// not), killed on tick 5 (by a player attack with a player, otherwise `genericKill`).
+    death: Option<bool>,
 }
 
 fn script(name: &str) -> Script {
@@ -90,6 +96,7 @@ fn script(name: &str) -> Script {
         interact: None,
         drop: None,
         cow: None,
+        death: None,
     };
     match name {
         "allay_give_player" => {
@@ -113,6 +120,8 @@ fn script(name: &str) -> Script {
         "allay_look_cow" => {
             out.cow = Some(Vec3::new(1.5, 64.0, 0.5));
         }
+        "allay_death_cursed" => out.death = Some(true),
+        "allay_death_player" => out.death = Some(false),
         _ => {}
     }
     out
@@ -298,6 +307,30 @@ impl Report {
                 });
             });
         }
+        if let Some(cursed) = script.death {
+            let mut held = ItemStack::new(items::WHEAT_SEEDS, 1);
+            if cursed {
+                use mc_bamboo_data::registries::data_component_type as kinds;
+                use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+                let id = mc_bamboo_loot::enchantment_id("minecraft:vanishing_curse")
+                    .expect("vanishing curse is registered");
+                let mut patch = ComponentPatch::from_opaque(&held).unwrap_or_default();
+                patch.put(
+                    kinds::ENCHANTMENTS,
+                    PatchEntry::Set(ComponentValue::Enchantments(vec![(id, 1)])),
+                );
+                (held.added, held.removed) = patch.to_opaque();
+            }
+            let mut world = World::new(&mut level, &mut ticks);
+            world.with_entity_mut(allay_id, &mut |entity| {
+                entity.with_mob(|_, mob| {
+                    mob.equipment.set(
+                        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                        held.clone(),
+                    );
+                });
+            });
+        }
         // 悦灵自己在官方夹具里是 `world.tracked.add`（不是 `addFreshEntity`），
         // 清掉 `spawn_entity` 留下的生成快照，后面才不会被当成 spawned 排除。
         let _ = level.entities.take_spawn_snapshots();
@@ -308,6 +341,7 @@ impl Report {
         // 官方夹具里 `addFreshEntity`（投出的物品、复制的悦灵）进 `spawned` 而不是
         // `tracked`，`items` / `allays` 只数 `tracked`；Bamboo 一侧用生成快照区分。
         let mut spawned: std::collections::HashSet<EntityUid> = std::collections::HashSet::new();
+        let mut death_delays = Vec::new();
         for (index, expected) in case.frames.iter().enumerate() {
             let tick = index as i32;
             if tick > 0 {
@@ -397,13 +431,47 @@ impl Report {
                         world.entities_mut().remove_entity(fresh.uid);
                     }
                 }
+                if script.death.is_some() && tick == 5 {
+                    let source = if case.has_player {
+                        let mut source = mc_bamboo_blocks::entity::mob::DamageSource::player(
+                            case.first_id + 1,
+                            Vec3::new(2.5, 64.0, 0.5),
+                            false,
+                        );
+                        source.attacker_uuid = Some(2_u128.to_be_bytes());
+                        source
+                    } else {
+                        mc_bamboo_blocks::entity::mob::DamageSource::environment(
+                            mc_bamboo_blocks::entity::mob::DamageKind::GenericKill,
+                        )
+                    };
+                    let _ = world.hurt_mob(allay_id, source, 100.0);
+                    // 死亡掉落是 `addFreshEntity`：官方只进 `spawned`，这一刻不 tick。记下拾取
+                    // 延迟后在 `tick_entities` 之前拿掉。
+                    // Death drops are `addFreshEntity`-ed: vanilla only lists them in
+                    // `spawned` and does not tick them this tick. Note the pickup delay and
+                    // remove them before `tick_entities`.
+                    let fresh = world
+                        .entities_mut()
+                        .entities_table_mut()
+                        .take_spawn_snapshots();
+                    for fresh in fresh {
+                        spawned.insert(fresh.uid);
+                        world.with_entity_mut(fresh.uid, &mut |entity| {
+                            if let Some(item) = entity.ground() {
+                                death_delays.push(item.pickup_delay);
+                            }
+                        });
+                        world.entities_mut().remove_entity(fresh.uid);
+                    }
+                }
                 world.tick_entities();
             }
             // 这一拍 `addFreshEntity` 出来的实体（投出的物品 / 复制的悦灵）记成 spawned，
             // 并且当场丢弃：官方假世界的 `addFreshEntity` 只进 `spawned` 不进 `tracked`，
             // 所以它们不参与 tick、传感器也看不到；`count_items` / `count_allays` 也不数。
             let fresh_spawned = level.entities.take_spawn_snapshots();
-            let mut thrown_delays = Vec::new();
+            let mut thrown_delays = std::mem::take(&mut death_delays);
             if !fresh_spawned.is_empty() {
                 let mut world = World::new(&mut level, &mut ticks);
                 for fresh in &fresh_spawned {

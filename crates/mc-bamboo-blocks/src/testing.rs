@@ -685,7 +685,12 @@ impl Level for TestLevel {
         self.rules
     }
 
-    fn block_loot_drops(&mut self, _state: BlockState, _pos: BlockPos) -> Vec<ItemStack> {
+    fn block_loot_drops(
+        &mut self,
+        _state: BlockState,
+        _pos: BlockPos,
+        _breaker_type: Option<i32>,
+    ) -> Vec<ItemStack> {
         self.drop_order.push(("drops", self.writes.len()));
         self.loot.clone()
     }

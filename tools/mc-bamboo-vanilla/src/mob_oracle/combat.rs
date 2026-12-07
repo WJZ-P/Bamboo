@@ -263,7 +263,8 @@ impl CombatCase {
                 mob.attributes
                     .set_base_for_oracle(mc_bamboo_data::registries::attribute::GRAVITY, 0.08);
                 sulfur_cube::set_size(me, mob, 2, true);
-                assert!(sulfur_cube::equip_item(mob, &ItemStack::new(items::TNT, 1)));
+                // 官方夹具是 `setItemSlot`，不是 `equipItem`。 / Vanilla's fixture uses `setItemSlot`.
+                sulfur_cube::collect_equipment_changes(mob, ItemStack::new(items::TNT, 1));
                 mob.sulfur_cube.fuse = 10;
             });
         }

@@ -600,16 +600,24 @@ pub fn read_nbt(mob: &mut Mob, tag: &Tag) {
     mob.can_pick_up_loot = true;
 }
 
-/// `Allay.dropEquipment`：背包和主手都掉出来。
-pub(super) fn drop_equipment(mob: &mut Mob) -> Vec<ItemStack> {
-    let mut out = mob.allay.remove_all();
-    let held = mob.equipment.get(EquipmentSlot::MainHand).clone();
-    if !held.is_empty() {
-        out.push(held);
-        mob.equipment
-            .set(EquipmentSlot::MainHand, ItemStack::empty());
+/// `Allay.dropEquipment`：背包全掉出来；主手有东西且没有 `PREVENT_EQUIPMENT_DROP`（消失诅咒）
+/// 时也掉出来并清空主手，带诅咒的留在手里。返回背包里掉的和主手掉的那件。
+///
+/// `Allay.dropEquipment`: the whole inventory drops; a held stack without
+/// `PREVENT_EQUIPMENT_DROP` (curse of vanishing) drops too and the main hand is cleared,
+/// while a cursed one stays in hand. Returns the inventory drops and the dropped held stack.
+pub(super) fn drop_equipment(mob: &mut Mob) -> (Vec<ItemStack>, Option<ItemStack>) {
+    let inventory = mob.allay.remove_all();
+    let held = mob.equipment.get(EquipmentSlot::MainHand);
+    if held.is_empty()
+        || crate::entity::arrow::enchantment_level(held, "minecraft:vanishing_curse") > 0
+    {
+        return (inventory, None);
     }
-    out
+    let held = held.clone();
+    mob.equipment
+        .set(EquipmentSlot::MainHand, ItemStack::empty());
+    (inventory, Some(held))
 }
 
 /// `Allay.handleEntityEvent(18)`：三颗心。服务端只发实体事件。

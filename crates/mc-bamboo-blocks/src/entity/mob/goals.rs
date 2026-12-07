@@ -3925,13 +3925,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             super::neutral::reset(me, mob, ctx, *alert_others);
         }
         Goal::UseItem { kind } => {
-            let remaining = super::wandering_trader::DRINK_DURATION;
-            mob.wandering_trader.drink = match kind {
-                UseItemKind::Invisibility => {
-                    super::wandering_trader::Drink::Invisibility { remaining }
-                }
-                UseItemKind::Milk => super::wandering_trader::Drink::Milk { remaining },
-            };
+            super::wandering_trader::use_item_start(me, mob, ctx, *kind == UseItemKind::Milk);
         }
         Goal::HappyGhastTempt { .. } => {
             // `TemptGoal.start` 记录玩家的朝向 / 位置并置 `isRunning=true`；
@@ -4305,7 +4299,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         // `UseItemGoal.stop`: clear the main hand and play the finish sound (pitch
         // `0.9 + nextFloat * 0.2`); the drink state was already cleared on completion.
         Goal::UseItem { kind } => {
-            super::wandering_trader::use_item_stop(me, mob, *kind == UseItemKind::Milk);
+            super::wandering_trader::use_item_stop(me, mob, ctx, *kind == UseItemKind::Milk);
         }
         Goal::RangedAttack {
             target,

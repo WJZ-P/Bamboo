@@ -29,10 +29,12 @@ fn cell_box(pos: BlockPos) -> Aabb {
 
 /// 官方 `getEntitiesOfClass(SulfurCube.class, new AABB(pos))` 逐个调
 /// `equipItem(stack)`；`equipItem` 成功就 `stack.shrink(1)` 并返回真。
-/// 这里用公开实体表找目标，再就地改那一只的 BODY 槽和原型派生值。
+/// 这里用公开实体表找目标，再就地改那一只的 BODY 槽和原型派生值；吐出的旧方块和
+/// `onEquipItem` 的事件在改完之后落地。
 ///
 /// Vanilla walks `getEntitiesOfClass(SulfurCube.class, new AABB(pos))` calling
-/// `equipItem(stack)` on each; the first success shrinks the stack by one.
+/// `equipItem(stack)` on each; the first success shrinks the stack by one. The spat-out
+/// block and the `onEquipItem` event land after the cube is updated.
 pub(super) fn dispense_block(world: &mut World, pos: BlockPos, stack: &ItemStack) -> bool {
     let cell = cell_box(pos);
     let mut candidates = Vec::new();
@@ -44,15 +46,23 @@ pub(super) fn dispense_block(world: &mut World, pos: BlockPos, stack: &ItemStack
         }
     });
     for uid in candidates {
-        let mut equipped = false;
+        let mut equipped = None;
         world.with_listed_entity_mut(uid, &mut |entity| {
-            entity.with_mob(|_, mob| {
-                if sulfur_cube::equip_item(mob, stack) {
-                    equipped = true;
-                }
-            });
+            let id = entity.id;
+            if let Some(Some(swallowed)) = entity.with_mob(|me, mob| {
+                sulfur_cube::equip_item(me, mob, stack)
+                    .map(|s| (s, sulfur_cube::passenger_offset(mob)))
+            }) {
+                equipped = Some((swallowed, entity.position, id));
+            }
         });
-        if equipped {
+        if let Some(((swallowed, offset), position, id)) = equipped {
+            if let Some(spat) = swallowed.spat {
+                world.spawn_at_location(position.add(offset), spat);
+            }
+            if let Some(event) = swallowed.event {
+                world.game_event_with_entity(event, position, Some(id), None);
+            }
             return true;
         }
     }

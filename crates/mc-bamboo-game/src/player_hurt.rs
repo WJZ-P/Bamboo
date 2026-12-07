@@ -339,10 +339,23 @@ fn hurt_in_region(
     let mut parts = region.hurt_parts();
     let outcome = match start_hit(&mut parts, id, source, amount, &mut settle) {
         PlayerHit::Resolved(outcome) => outcome,
-        PlayerHit::Wake { bed, accepted, .. } => {
+        PlayerHit::Wake {
+            bed,
+            accepted,
+            game_events,
+            ..
+        } => {
+            // 离床要把借用还给区域：旧借用里攒下的蠹虫和事件搬进新借用，事件排在
+            // 续算产生的事件前面。
+            // Leaving the bed needs the region back: the silverfish and events queued in
+            // the old borrow move into the new one, the events ahead of those the
+            // resumed hit adds.
+            let infested = std::mem::take(&mut parts.infested);
             crate::sleep::finish_wake(region, id, bed);
             crate::sleep::update_sleeping_player_list(region);
             parts = region.hurt_parts();
+            parts.game_events = game_events;
+            parts.infested = infested;
             settle(&mut parts, accepted).after_bed_exit()
         }
     };
@@ -563,7 +576,15 @@ pub(crate) fn start_hit(
         previous_fire,
     };
     match bed {
-        Some((bed, yaw)) => PlayerHit::Wake { bed, yaw, accepted },
+        // 受伤借用要为离床重建：已经攒下的事件跟着 `Wake` 走，不随旧借用丢掉。
+        // The hurt borrow is rebuilt for the bed exit: queued events travel with `Wake`
+        // instead of dying with the old borrow.
+        Some((bed, yaw)) => PlayerHit::Wake {
+            bed,
+            yaw,
+            accepted,
+            game_events: std::mem::take(&mut parts.game_events),
+        },
         None => PlayerHit::Resolved(settle(parts, accepted)),
     }
 }
@@ -1621,5 +1642,88 @@ mod mob_hit_tests {
             })
             .count();
         assert_eq!(xp_orbs, 0);
+    }
+
+    /// 睡着的玩家：判定命中时已经攒在受伤借用里的游戏事件跟着 `Wake` 交出去，
+    /// 不随为离床重建的借用丢掉。
+    ///
+    /// A sleeper: game events already queued in the hurt borrow when the hit is
+    /// accepted leave with `Wake` instead of dying with the borrow rebuilt for the exit.
+    #[test]
+    fn a_waking_hit_hands_over_the_queued_game_events() {
+        use mc_bamboo_blocks::{game_event::GameEvent, level::PlayerHit};
+
+        let (mut region, id) = region_with_player(20.0);
+        region.players.get_mut(&id).unwrap().sleep = Some(crate::sleep::Sleeping {
+            pos: mc_bamboo_core::BlockPos::new(0, 64, 0),
+            counter: 0,
+        });
+        let mut parts = region.hurt_parts();
+        parts.has_game_event_observers = true;
+        let context = parts.player_event_context(id);
+        parts.emit_game_event(
+            GameEvent::ItemInteractFinish,
+            Vec3::new(0.5, 64.0, 0.5),
+            context,
+        );
+        let hit = super::start_hit(&mut parts, id, zombie_hit(), 3.0, |_, _| {
+            unreachable!("a sleeper settles after the bed exit")
+        });
+        let PlayerHit::Wake { game_events, .. } = hit else {
+            panic!("a sleeper wakes first");
+        };
+        assert_eq!(
+            game_events
+                .iter()
+                .map(|pending| pending.event)
+                .collect::<Vec<_>>(),
+            [GameEvent::ItemInteractFinish]
+        );
+        assert!(parts.game_events.is_empty());
+    }
+
+    /// 区域入口打醒睡着的玩家：重建借用之后续算出的 `ENTITY_DAMAGE` 照样投递
+    /// （旁边的幽匿感测体收到）。
+    ///
+    /// The region entry waking a sleeper: the `ENTITY_DAMAGE` of the resumed hit is still
+    /// delivered after the borrow is rebuilt (a nearby sculk sensor hears it).
+    #[test]
+    fn a_waking_hit_in_the_region_still_delivers_its_game_events() {
+        use mc_bamboo_blocks::{
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            game_event::GameEvent,
+        };
+        use mc_bamboo_core::BlockPos;
+
+        let sensor = BlockPos::new(2, 64, 0);
+        let (mut region, id) = region_with_player(20.0);
+        region
+            .chunks
+            .set_block(sensor, mc_bamboo_data::blocks::SCULK_SENSOR);
+        {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+        }
+        region.players.get_mut(&id).unwrap().sleep = Some(crate::sleep::Sleeping {
+            pos: BlockPos::new(0, 64, 0),
+            counter: 0,
+        });
+        assert!(super::hurt_player(
+            &mut region,
+            id,
+            zombie_hit(),
+            3.0,
+            &mut None
+        ));
+        assert!(region.players[&id].sleep.is_none());
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(event, _, _)| event),
+            Some(GameEvent::EntityDamage)
+        );
     }
 }

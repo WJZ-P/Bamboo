@@ -3766,10 +3766,10 @@ fn flint_on_a_sulfur_cube_respects_tnt_explodes() {
         );
         entity.with_mob(|_, mob| {
             mob.no_ai = true;
-            assert!(mc_bamboo_blocks::entity::mob::sulfur_cube::equip_item(
+            mc_bamboo_blocks::entity::mob::sulfur_cube::collect_equipment_changes(
                 mob,
-                &ItemStack::new(items::TNT, 1),
-            ));
+                ItemStack::new(items::TNT, 1),
+            );
         });
         entity
     });

@@ -320,7 +320,7 @@ impl ArmorStand {
 /// `ArmorStand.interact(Player, InteractionHand, Vec3)`: pick a slot from the item or
 /// the click height, then put on / take off / swap equipment; `DisabledSlots`, the
 /// marker flag and hand slots without arms block it.
-pub fn interact(mob: &mut Mob, req: &MobInteractRequest) -> MobInteraction {
+pub fn interact(me: &mut Entity, mob: &mut Mob, req: &MobInteractRequest) -> MobInteraction {
     // `Player.interactOn`：`Entity.interact` 对命名牌 / 标记盔甲架返回 `PASS` 之后，
     // 才轮到 `ItemStack.interactLivingEntity`（命名牌在这一步命名）。旁观者在该方法
     // 入口就短路，命名牌对旁观者不生效。
@@ -379,7 +379,7 @@ pub fn interact(mob: &mut Mob, req: &MobInteractRequest) -> MobInteraction {
         return MobInteraction::pass();
     }
     let mut out = MobInteraction::pass();
-    if swap_item(mob, target, held, req.creative, &mut out) {
+    if swap_item(me, mob, target, held, req.creative, &mut out) {
         out.result = InteractionResult::SuccessServer;
         mob.needs_sync = true;
         return out;
@@ -463,11 +463,17 @@ fn clicked_slot(mob: &Mob, hit_pos: Option<Vec3>) -> EquipmentSlot {
     }
 }
 
-/// 官方 `ArmorStand.swapItem`：取出/放入禁用位、创造复制、多件拆分、整堆交换。
+/// 官方 `ArmorStand.swapItem`：取出/放入禁用位、创造复制、多件拆分、整堆交换。手里
+/// 不止一个、槽里又有东西时官方直接返回假，不交换。架子的每次 `setItemSlot` 都走
+/// `onEquipItem`（装备声和 `EQUIP` / `UNEQUIP`）；玩家手槽的 `setItemInHand` 不发事件。
 ///
 /// `ArmorStand.swapItem`: taking/putting disable bits, creative copy, splitting a
-/// stack and swapping the whole held stack.
+/// stack and swapping the whole held stack. With more than one held and the slot
+/// occupied vanilla returns false without swapping. Every `setItemSlot` on the stand
+/// runs `onEquipItem` (equip sound and `EQUIP` / `UNEQUIP`); the player's
+/// `setItemInHand` on a hand slot emits nothing.
 fn swap_item(
+    me: &mut Entity,
     mob: &mut Mob,
     slot: EquipmentSlot,
     held: &ItemStack,
@@ -489,23 +495,44 @@ fn swap_item(
     if creative && in_slot.is_empty() && !held.is_empty() {
         let mut copy = held.clone();
         copy.count = 1;
-        mob.equipment.set(slot, copy);
+        set_item_slot(me, mob, slot, &in_slot, copy, out);
         return true;
     }
-    if !held.is_empty() && held.count > 1 && in_slot.is_empty() {
+    if !held.is_empty() && held.count > 1 {
+        if !in_slot.is_empty() {
+            return false;
+        }
         let mut copy = held.clone();
         copy.count = 1;
-        mob.equipment.set(slot, copy);
+        set_item_slot(me, mob, slot, &in_slot, copy, out);
         out.shrink_held = true;
         return true;
     }
-    mob.equipment.set(slot, held.clone());
+    set_item_slot(me, mob, slot, &in_slot, held.clone(), out);
     if in_slot.is_empty() {
         out.shrink_held = true;
     } else {
         out.replacement = Some(in_slot);
     }
     true
+}
+
+/// 架子的 `setItemSlot`：换上新物品，`onEquipItem` 的事件记进交互结果，来源是架子。
+///
+/// The stand's `setItemSlot`: store the stack and record the `onEquipItem` event, sourced
+/// by the stand, in the interaction outcome.
+fn set_item_slot(
+    me: &mut Entity,
+    mob: &mut Mob,
+    slot: EquipmentSlot,
+    old: &ItemStack,
+    new: ItemStack,
+    out: &mut MobInteraction,
+) {
+    if let Some(event) = living::on_equip_item_effects(me, mob, slot, old, &new) {
+        out.game_events.push((event, false));
+    }
+    mob.equipment.set(slot, new);
 }
 
 /// 官方 `ArmorStand.hurtServer`：两段式摇晃、创造一下移除、火 / 爆炸 / 箭的特殊处理，
@@ -911,7 +938,7 @@ mod tests {
         let mut entity = armour_stand();
         let req = interact_request(ItemStack::new(items::DIAMOND_HELMET, 1), false, None);
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::SuccessServer);
         assert!(outcome.shrink_held);
@@ -935,7 +962,7 @@ mod tests {
         // 头部高度（相对实体）选中 HEAD 槽。
         let req = interact_request(ItemStack::empty(), false, Some(Vec3::new(0.0, 1.7, 0.0)));
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::SuccessServer);
         assert_eq!(
@@ -952,7 +979,7 @@ mod tests {
         entity.with_mob(|_, mob| mob.armor_stand.set_marker(true));
         let req = interact_request(ItemStack::new(items::DIAMOND_HELMET, 1), false, None);
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::Pass);
     }
@@ -963,7 +990,7 @@ mod tests {
         // 木棍没有 `equippable` 组件，落到 MAINHAND（手槽），无手臂时失败。
         let req = interact_request(ItemStack::new(items::STICK, 1), false, None);
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::Fail);
     }
@@ -975,7 +1002,7 @@ mod tests {
         entity.with_mob(|_, mob| mob.armor_stand.disabled_slots |= 1 << 5);
         let req = interact_request(ItemStack::new(items::DIAMOND_HELMET, 1), false, None);
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::Fail);
     }
@@ -985,7 +1012,7 @@ mod tests {
         let mut entity = armour_stand();
         let req = interact_request(ItemStack::new(items::DIAMOND_HELMET, 3), true, None);
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::SuccessServer);
         assert!(!outcome.shrink_held);
@@ -1030,7 +1057,7 @@ mod tests {
             });
             let req = interact_request(ItemStack::empty(), false, Some(Vec3::new(0.0, y, 0.0)));
             let outcome = entity
-                .with_mob(|_, mob| interact(mob, &req))
+                .with_mob(|me, mob| interact(me, mob, &req))
                 .expect("a mob");
             assert_eq!(
                 outcome.replacement.as_ref().map(|stack| stack.item),
@@ -1072,7 +1099,7 @@ mod tests {
         let mut req = interact_request(ItemStack::new(items::DIAMOND_HELMET, 1), false, None);
         req.spectator = true;
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::Success);
         assert!(
@@ -1106,7 +1133,7 @@ mod tests {
         let mut entity = armour_stand();
         let req = interact_request(ItemStack::new(items::NAME_TAG, 1), false, None);
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::Pass);
         assert!(!outcome.shrink_held);
@@ -1118,7 +1145,7 @@ mod tests {
         let mut entity = armour_stand();
         let req = interact_request(named_name_tag("Hall Monitor"), false, None);
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::Success);
         assert!(outcome.shrink_held);
@@ -1137,7 +1164,7 @@ mod tests {
         let mut entity = armour_stand();
         let req = interact_request(named_name_tag("Hall Monitor"), true, None);
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::Success);
         assert!(!outcome.shrink_held);
@@ -1153,7 +1180,7 @@ mod tests {
         let mut req = interact_request(named_name_tag("Hall Monitor"), false, None);
         req.spectator = true;
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::Pass);
         assert!(entity.kind.mob().expect("a mob").custom_name.is_none());
@@ -1168,7 +1195,7 @@ mod tests {
         entity.with_mob(|_, mob| mob.armor_stand.client_flags |= CLIENT_FLAG_MARKER);
         let req = interact_request(named_name_tag("Hall Monitor"), false, None);
         let outcome = entity
-            .with_mob(|_, mob| interact(mob, &req))
+            .with_mob(|me, mob| interact(me, mob, &req))
             .expect("a mob");
         assert_eq!(outcome.result, InteractionResult::Success);
         assert!(entity.kind.mob().expect("a mob").custom_name.is_some());

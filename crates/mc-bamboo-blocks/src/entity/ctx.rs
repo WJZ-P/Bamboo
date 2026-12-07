@@ -2240,11 +2240,15 @@ pub enum Command {
         item: ItemStack,
         owner: EntityUid,
     },
-    /// `TurtleLayEggGoal` 的 `level.setBlockAndUpdate` 加产蛋音效。
+    /// `TurtleLayEggGoal` 的 `level.setBlockAndUpdate` 加产蛋音效。蛋放在 `pos`，音效在
+    /// 目标 tick 时海龟自己的方块位置 `sound_pos`。
     ///
-    /// `TurtleLayEggGoal`'s `level.setBlockAndUpdate` plus the egg-laying sound.
+    /// `TurtleLayEggGoal`'s `level.setBlockAndUpdate` plus the egg-laying sound. The eggs go
+    /// to `pos`; the sound plays at `sound_pos`, the turtle's own block position during the
+    /// goal tick.
     LayTurtleEgg {
         pos: mc_bamboo_core::BlockPos,
+        sound_pos: mc_bamboo_core::BlockPos,
         eggs: i32,
     },
     /// `CopperGolem.turnToStatue`：把铜傀儡换成氧化雕像方块（姿态、朝向）。
@@ -3652,7 +3656,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::SilverfishBreak { pos } => {
             // `level.destroyBlock(pos, true, silverfish)`：`BLOCK_DESTROY` 的来源是蠹虫。
             // `level.destroyBlock(pos, true, silverfish)`: the silverfish sources `BLOCK_DESTROY`.
-            let _ = world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me.id));
+            let _ = world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me));
         }
         Command::SilverfishReveal { pos, host } => {
             let _ = world.set_block_and_update(pos, host);
@@ -4007,10 +4011,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             let delta = if open { 1 } else { -1 };
             world.change_container_open_count(pos, delta);
         }
-        Command::LayTurtleEgg { pos, eggs } => {
+        Command::LayTurtleEgg {
+            pos,
+            sound_pos,
+            eggs,
+        } => {
             let pitch = 0.9 + world.random().next_float() * 0.2;
             world.play_block_sound(
-                pos,
+                sound_pos,
                 mc_bamboo_data::sounds::sound_event("minecraft:entity.turtle.lay_egg"),
                 0.3,
                 pitch,
@@ -4102,7 +4110,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             // `BLOCK_DESTROY` 的来源是发命令的生物。
             // Villager harvesting, ravagers breaking leaves and the wither breaking blocks all
             // call `destroyBlock(pos, drop, this)`: the emitting mob sources `BLOCK_DESTROY`.
-            let _ = world.destroy_block_by(pos, drop, 512, Some(me.id));
+            let _ = world.destroy_block_by(pos, drop, 512, Some(me));
         }
         Command::PlantCrop { pos, state } => {
             let _ = world.set_block_and_update(pos, state);
