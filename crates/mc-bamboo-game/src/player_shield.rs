@@ -415,6 +415,9 @@ mod tests {
             Vec3::new(0.5, 64.0, 0.5),
         );
         player.inventory.slots[crate::inventory::OFF_HAND] = ItemStack::new(items::SHIELD, 1);
+        // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+        // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+        player.motion.mark_loaded();
         region.insert_player(player);
         (region, id)
     }

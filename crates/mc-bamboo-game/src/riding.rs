@@ -400,15 +400,21 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         mount_cushion(region, id, vehicle);
         return;
     }
-    // 官方 `canAddPassenger`：默认只坐一个人；`HappyGhast` 覆写成最多四人。
+    // 官方 `canAddPassenger`：默认只坐一个人；`HappyGhast` 覆写成最多四人；`Camel` 覆写成
+    // 已有乘客不超过两个就能再加（上骆驼的 `mobInteract` 自己限两人）。
     //
-    // Vanilla `canAddPassenger`: one by default; `HappyGhast` allows up to four.
+    // Vanilla `canAddPassenger`: one by default; `HappyGhast` allows up to four; `Camel` takes
+    // another while it has at most two (its `mobInteract` limits riders to two itself).
     let KindPublic::Mob(mob) = &public.kind else {
         return;
     };
     let happy_ghast = mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::HappyGhast;
     if happy_ghast {
         if !mc_bamboo_blocks::entity::mob::happy_ghast::can_add_passenger(public.passengers.len()) {
+            return;
+        }
+    } else if mob.mob_type.is_camel() {
+        if public.passengers.len() > 2 {
             return;
         }
     } else if !public.passengers.is_empty() {
@@ -503,6 +509,7 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         "minecraft:started_riding",
         serde_json::json!({}),
     );
+    after_start_riding(region, id, vehicle);
 }
 
 /// `Minecart.interact` 里的 `player.startRiding(this)`：非潜行、车里没人时上车，
@@ -568,6 +575,7 @@ fn mount_minecart(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         "minecraft:started_riding",
         serde_json::json!({}),
     );
+    after_start_riding(region, id, vehicle);
 }
 
 /// `Cushion.interact` 里的 `player.startRiding(this)`：`Entity.canAddPassenger` 只坐一个人；
@@ -626,6 +634,7 @@ fn mount_cushion(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         "minecraft:started_riding",
         serde_json::json!({}),
     );
+    after_start_riding(region, id, vehicle);
 }
 
 /// 官方 `AbstractBoat.interact` 里的 `player.startRiding(this)`。船最多两名乘客
@@ -704,6 +713,7 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         "minecraft:started_riding",
         serde_json::json!({}),
     );
+    after_start_riding(region, id, vehicle);
 }
 
 /// 跨维度换岛后把玩家乘客重新挂回载具（官方 `Entity.teleportCrossDimension` 末尾的
@@ -741,6 +751,7 @@ pub(crate) fn reattach_passenger(region: &mut Region, id: PlayerId, vehicle: Ent
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
+    after_start_riding(region, id, vehicle);
     true
 }
 
@@ -911,7 +922,42 @@ pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
     // Vanilla `Entity.stopRiding` → `removeVehicle`: `Entity.removePassenger` sets a
     // 60-tick cooldown, then `Player.removeVehicle` clears it, so a player may mount
     // again right away.
-    unlink(region, id, target, 0);
+    if unlink(region, id, target, 0) {
+        teleport_after_dismount(region, id);
+    }
+}
+
+/// `Entity.setRemoved` 里的 `stopRiding`：已经被移除的玩家（死后第 20 刻、提前重生）
+/// `dismountVehicle` 不找落点，落在自己现在的位置，但 `dismountTo` 照样发位置同步。
+///
+/// The `stopRiding` inside `Entity.setRemoved`: a player already removed (20 ticks after
+/// death, or an earlier respawn) gets no landing spot from `dismountVehicle` and stays where it
+/// is, yet `dismountTo` still sends the position sync.
+pub(crate) fn stop_riding_in_place(region: &mut Region, id: PlayerId) {
+    if unlink(region, id, None, 0) {
+        teleport_after_dismount(region, id);
+    }
+}
+
+/// `LivingEntity.dismountVehicle → dismountTo → ServerPlayer.teleportTo(x, y, z)`：落点已经
+/// 写在玩家身上，按 `Relative.union(DELTA, ROTATION)` 发一次位置同步，速度和朝向不变。
+/// 确认之前右键方块同样不作数。
+///
+/// `LivingEntity.dismountVehicle → dismountTo → ServerPlayer.teleportTo(x, y, z)`: the landing
+/// spot is already on the player; send one position sync with `Relative.union(DELTA,
+/// ROTATION)`, keeping velocity and facing. Block uses do not count until it is confirmed.
+fn teleport_after_dismount(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let at = player.position();
+    crate::movement::teleport_keeping_motion(
+        player,
+        &mut region.links,
+        &mut region.player_grid,
+        region.tick,
+        at,
+    );
 }
 
 /// 官方 `Player.removeVehicle`：`ServerPlayer.teleport` 不是作为乘客传送时（`/tp`、末影珍珠）
@@ -923,20 +969,21 @@ pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
 /// both sides, with no landing spot (the teleport sets the position next);
 /// `Player` overrides it to leave `boardingCooldown = 0`.
 pub(crate) fn remove_vehicle(region: &mut Region, id: PlayerId) {
-    unlink(region, id, None, 0);
+    let _ = unlink(region, id, None, 0);
 }
 
-/// 摘掉玩家和载具两边的关系：给了落点就站过去，下车冷却设成 `cooldown`。
+/// 摘掉玩家和载具两边的关系：给了落点就站过去，下车冷却设成 `cooldown`。没在骑时什么都不做，
+/// 返回假。
 ///
 /// Clear both sides of a player's ride: stand at `target` when given and
-/// set the boarding cooldown to `cooldown`.
-fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32) {
+/// set the boarding cooldown to `cooldown`. Returns false, doing nothing, when not riding.
+fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32) -> bool {
     let mut got_up = None;
     let Some(player) = region.players.get_mut(&id) else {
-        return;
+        return false;
     };
     let Some(vehicle) = player.riding.vehicle.take() else {
-        return;
+        return false;
     };
     player.riding.last_vehicle = None;
     player.riding.boarding_cooldown = cooldown;
@@ -987,6 +1034,8 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
         mc_bamboo_blocks::game_event::GameEvent::EntityDismount,
         vehicle,
     );
+    after_remove_vehicle(region, id, vehicle);
+    true
 }
 
 /// `level.gameEvent(passenger, ENTITY_MOUNT / ENTITY_DISMOUNT, vehicle.position)`。载具已经
@@ -1136,6 +1185,127 @@ fn passenger_offset(
     offset
 }
 
+/// 官方 `Entity.positionRider`：载具的乘客挂点减去玩家缩放后的
+/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`（0.6 格）。
+///
+/// Vanilla `Entity.positionRider`: the vehicle's passenger point minus the player's scaled
+/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT` (0.6 blocks).
+fn seat(public: &mc_bamboo_blocks::entity::EntityPublic, id: PlayerId, scale: f32) -> Vec3 {
+    let listed = &public.passengers;
+    let index = listed.iter().position(|&uid| uid == id.0).unwrap_or(0);
+    let offset = match &public.kind {
+        KindPublic::Mob(mob) => passenger_offset(mob, public.yaw, index),
+        KindPublic::Boat(boat) => {
+            // 玩家不是动物；`passenger_attachment_point` 已按 `-yRot` 旋转。
+            mc_bamboo_blocks::entity::boat::passenger_attachment_point(
+                boat.entity_type,
+                public.yaw,
+                index,
+                listed.len(),
+                false,
+            )
+        }
+        KindPublic::Minecart(_) => mc_bamboo_blocks::entity::minecart::passenger_attachment_point(),
+        // `EntityAttachment.PASSENGER` 的缺省挂点：`(0, 碰撞箱高, 0)`。
+        // The default `EntityAttachment.PASSENGER` point: `(0, height, 0)`.
+        KindPublic::Cushion(_) => Vec3::new(
+            0.0,
+            f64::from(mc_bamboo_blocks::entity::cushion::HEIGHT),
+            0.0,
+        ),
+        _ => Vec3::new(0.0, f64::from(public.kind.dimensions().1), 0.0),
+    };
+    public
+        .position
+        .add(offset)
+        .subtract(Vec3::new(0.0, 0.6 * f64::from(scale), 0.0))
+}
+
+/// `ServerPlayer.startRiding` 在 `Entity.startRiding` 成功之后补的那几步：`positionRider`
+/// 把玩家放到座位上，`connection.teleport` 发一次位置同步并等客户端确认（确认之前右键方块、
+/// 载具移动都不作数），载具是生物时 `sendActiveEffects` 补发它身上的效果，最后单独给这名
+/// 玩家发一次载具的 `set_passengers`。`/ride`、跨维度和进服重新挂上去
+/// （`startRiding(vehicle, true, false)`）也走这里：官方覆写不看那两个参数。
+///
+/// The steps `ServerPlayer.startRiding` adds once `Entity.startRiding` succeeded:
+/// `positionRider` seats the player, `connection.teleport` sends a position sync the client must
+/// confirm (block uses and vehicle moves do not count before that), `sendActiveEffects` sends a
+/// living vehicle's effects, and the vehicle's `set_passengers` goes to this player alone.
+/// `/ride` and re-attaching across dimensions or on join (`startRiding(vehicle, true, false)`)
+/// come here as well: the override ignores both flags.
+pub(crate) fn after_start_riding(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
+    let Some(public) = region.entities.public_at(vehicle) else {
+        return;
+    };
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let scale = player.attributes.value(attribute::SCALE) as f32;
+    let at = seat(public, id, scale);
+    crate::movement::teleport_onto_vehicle(
+        player,
+        &mut region.links,
+        &mut region.player_grid,
+        region.tick,
+        at,
+    );
+    if let KindPublic::Mob(mob) = &public.kind {
+        for instance in mob.status_effects.iter() {
+            region.links.send(
+                id,
+                &mc_bamboo_protocol::packet::play::UpdateMobEffect {
+                    entity_id: vehicle,
+                    effect: instance.effect,
+                    amplifier: instance.amplifier,
+                    duration: instance.duration,
+                    ambient: instance.ambient,
+                    visible: instance.visible,
+                    show_icon: instance.show_icon,
+                    blend: false,
+                },
+            );
+        }
+    }
+    region.links.send(
+        id,
+        &mc_bamboo_protocol::packet::play::SetPassengers {
+            vehicle,
+            passengers: &public.passengers,
+        },
+    );
+}
+
+/// `ServerPlayer.removeVehicle` 在 `Entity.removeVehicle` 之后补的包：载具是生物时把它的效果
+/// 逐个 `remove_mob_effect`，再单独给这名玩家发一次载具的 `set_passengers`。载具已经不在实体表里时
+/// 没有名单可发，什么都不做。
+///
+/// The packets `ServerPlayer.removeVehicle` adds after `Entity.removeVehicle`: a
+/// `remove_mob_effect` per effect of a living vehicle, then the vehicle's `set_passengers` to
+/// this player alone. Nothing is sent once the vehicle has left the entity table.
+fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
+    let Some(public) = region.entities.public_at(vehicle) else {
+        return;
+    };
+    if let KindPublic::Mob(mob) = &public.kind {
+        for instance in mob.status_effects.iter() {
+            region.links.send(
+                id,
+                &mc_bamboo_protocol::packet::play::RemoveMobEffect {
+                    entity_id: vehicle,
+                    effect: instance.effect,
+                },
+            );
+        }
+    }
+    region.links.send(
+        id,
+        &mc_bamboo_protocol::packet::play::SetPassengers {
+            vehicle,
+            passengers: &public.passengers,
+        },
+    );
+}
+
 /// 每刻一趟：要下车的下车，其余骑手的位置跟到载具上，最后记下这一刻末的载具位置。
 ///
 /// One pass per tick: riders that want off dismount, the rest follow their
@@ -1178,41 +1348,15 @@ pub(crate) fn tick(region: &mut Region) {
             continue;
         };
         let scale = player.attributes.value(attribute::SCALE) as f32;
-        let (is_passenger, position, offset, distance_stat) = {
+        let (is_passenger, position, target, distance_stat) = {
             let Some(public) = region.entities.public_at(vehicle) else {
                 stop_riding(region, id);
                 continue;
             };
-            let listed = &public.passengers;
-            let index = listed.iter().position(|&uid| uid == id.0).unwrap_or(0);
-            let offset = match &public.kind {
-                KindPublic::Mob(mob) => passenger_offset(mob, public.yaw, index),
-                KindPublic::Boat(boat) => {
-                    // 玩家不是动物；`passenger_attachment_point` 已按 `-yRot` 旋转。
-                    mc_bamboo_blocks::entity::boat::passenger_attachment_point(
-                        boat.entity_type,
-                        public.yaw,
-                        index,
-                        listed.len(),
-                        false,
-                    )
-                }
-                KindPublic::Minecart(_) => {
-                    mc_bamboo_blocks::entity::minecart::passenger_attachment_point()
-                }
-                // `EntityAttachment.PASSENGER` 的缺省挂点：`(0, 碰撞箱高, 0)`。
-                // The default `EntityAttachment.PASSENGER` point: `(0, height, 0)`.
-                KindPublic::Cushion(_) => Vec3::new(
-                    0.0,
-                    f64::from(mc_bamboo_blocks::entity::cushion::HEIGHT),
-                    0.0,
-                ),
-                _ => Vec3::new(0.0, f64::from(public.kind.dimensions().1), 0.0),
-            };
             (
-                listed.contains(&id.0),
+                public.passengers.contains(&id.0),
                 public.position,
-                offset,
+                seat(public, id, scale),
                 crate::stats::movement::vehicle_stat(&public.kind),
             )
         };
@@ -1226,11 +1370,6 @@ pub(crate) fn tick(region: &mut Region) {
             stop_riding(region, id);
             continue;
         }
-        // 玩家在载具上的挂点是 Avatar.DEFAULT_VEHICLE_ATTACHMENT。
-        // Subtract the rider's scaled vehicle attachment from the mount's passenger point.
-        let target = position
-            .add(offset)
-            .subtract(Vec3::new(0.0, 0.6 * f64::from(scale), 0.0));
         // 官方 `ServerGamePacketListenerImpl.tickPlayer` 只在载具的
         // `getControllingPassenger()` 是这名玩家时才记 `lastVehicle`，而
         // `AbstractHorse.getControllingPassenger` 要求上了鞍。没上鞍的载具能骑，
@@ -1413,9 +1552,10 @@ pub(crate) fn on_move_vehicle(
         );
         return;
     }
-    if !player.motion.client_loaded() {
-        return;
-    }
+    // 官方 `updateAwaitingTeleport() || !hasClientLoaded()`：没确认的位置同步先按 20 刻重发，
+    // 再看客户端有没有加载完。
+    // Vanilla `updateAwaitingTeleport() || !hasClientLoaded()`: an unconfirmed position sync
+    // is re-sent after 20 ticks before the client load state is looked at.
     if let Some(awaiting) = player.teleport.awaiting_position {
         if region.tick.since(player.teleport.sent_at) > crate::movement::TELEPORT_RESEND_TICKS
             && let Some(player) = region.players.get_mut(&id)
@@ -1428,6 +1568,9 @@ pub(crate) fn on_move_vehicle(
                 awaiting,
             );
         }
+        return;
+    }
+    if !player.motion.client_loaded() {
         return;
     }
     let Some(vehicle) = player.riding.vehicle else {

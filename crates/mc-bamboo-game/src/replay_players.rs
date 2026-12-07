@@ -81,6 +81,10 @@ impl ReplayPlayers {
             player.health.health = setup.health;
             player.health_sync = crate::player_hurt::HealthSync::of(&player);
             player.random = mc_bamboo_blocks::entity::JavaRandom::new(setup.seed);
+            // 官方一侧的假连接一律算客户端已加载（`hasClientLoaded` 恒真），这边也一开始就加载完。
+            // The official side's fake connections always count as loaded (`hasClientLoaded` is
+            // always true); these players start loaded as well.
+            player.motion.mark_loaded();
             let capture = Capture::default();
             region.links.add(id, Box::new(capture.clone()));
             region.insert_player(player);

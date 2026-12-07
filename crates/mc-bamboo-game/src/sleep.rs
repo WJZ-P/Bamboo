@@ -615,6 +615,9 @@ mod tests {
             ClientInformation::default(),
             Vec3::new(8.5, 64.0, 8.5),
         ));
+        // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+        // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+        region.players.get_mut(&ID).unwrap().motion.mark_loaded();
         region
     }
 

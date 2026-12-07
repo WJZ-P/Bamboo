@@ -33189,6 +33189,16 @@ public final class MobOracle {
              * `getRemainingFireTicks()` is compared every tick too.
              */
             final List<int[]> watch = new ArrayList<>();
+            /**
+             * 客户端在服务端发出位置同步之后第几刻确认它（0 是永远不确认）。真客户端收到
+             * `player_position` 就回 `accept_teleportation`，下一刻开头到服务端。
+             */
+            /// How many ticks after the server sent a position sync the client confirms it
+            /// (0 never). A real client answers `player_position` with `accept_teleportation`
+            /// right away, which reaches the server at the start of the next tick.
+            int teleportAck = 1;
+            /** 游戏规则 `keepInventory`。 / The `keepInventory` game rule. */
+            boolean keepInventory;
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -33294,18 +33304,6 @@ public final class MobOracle {
                 return this;
             }
 
-            /**
-             * 客户端确认服务端最近一次传送（上下载具时 `ServerPlayer` 会发一次位置同步，确认之前
-             * 右键方块不作数）；没有待确认的传送时什么都不做。
-             */
-            /// The client confirms the server's latest teleport (`ServerPlayer` sends a position
-            /// sync on mounting and dismounting, and block uses are ignored until it is
-            /// confirmed); nothing happens when no teleport is pending.
-            Sc acceptTeleport(int tick, int player) {
-                act(tick, "acceptTeleport", player);
-                return this;
-            }
-
             /** 玩家攻击另一名玩家。 / A player attacks another player. */
             Sc attackPlayer(int tick, int player, int target) {
                 act(tick, "attackPlayer", player).addProperty("target", target);
@@ -33326,6 +33324,41 @@ public final class MobOracle {
                 a.addProperty("x", x);
                 a.addProperty("y", y);
                 a.addProperty("z", z);
+                return this;
+            }
+
+            /**
+             * 客户端一刻的移动：带坐标的 `move_player_pos`，再 `client_tick_end`（官方每个客户端
+             * tick 只收一次坐标）。
+             */
+            /// One client tick of movement: `move_player_pos` with a position, then
+            /// `client_tick_end` (vanilla takes one position per client tick).
+            Sc move(int tick, int player, double x, double y, double z, boolean onGround) {
+                JsonObject a = act(tick, "move", player);
+                a.addProperty("x", x);
+                a.addProperty("y", y);
+                a.addProperty("z", z);
+                a.addProperty("onGround", onGround);
+                return this;
+            }
+
+            /** `player_action` 的 `START_DESTROY_BLOCK`。 / `player_action` `START_DESTROY_BLOCK`. */
+            Sc destroy(int tick, int player, int x, int y, int z, Direction face) {
+                JsonObject a = act(tick, "destroy", player);
+                a.add("pos", spawnInts(x, y, z));
+                a.addProperty("face", face.get3DDataValue());
+                return this;
+            }
+
+            /** `client_command` 的 `PERFORM_RESPAWN`。 / `client_command` `PERFORM_RESPAWN`. */
+            Sc respawn(int tick, int player) {
+                act(tick, "respawn", player);
+                return this;
+            }
+
+            /** 客户端加载完世界：`player_loaded`。 / The client finished loading: `player_loaded`. */
+            Sc loaded(int tick, int player) {
+                act(tick, "loaded", player);
                 return this;
             }
         }
@@ -33354,7 +33387,139 @@ public final class MobOracle {
             riding(all);
             damage(all);
             cauldron(all);
+            brokenContainers(all);
+            respawning(all);
+            falling(all);
+            moreMounts(all);
             return all;
+        }
+
+        private static void brokenContainers(List<Sc> all) {
+            // 开着的箱子被另一名创造玩家一下打掉：开箱的人下一刻 `stillValid` 不过，菜单关上。
+            // An open chest broken by another, creative, player in one hit: the next tick
+            // `stillValid` fails for the opener and the menu closes.
+            Sc other = new Sc("chest_broken_while_open", 10);
+            other.block(4, 64, 0, facingWest(Blocks.CHEST));
+            other.player();
+            other.player(2.5, 64.0, -1.5, -90.0F, 0.0F).addProperty("mode", 1);
+            other.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).destroy(3, 1, 4, 64, 0, Direction.WEST);
+            all.add(other);
+
+            // 开箱的创造玩家自己把它打掉。
+            // The creative opener breaks the chest themselves.
+            Sc self = new Sc("chest_broken_by_opener", 10);
+            self.block(4, 64, 0, facingWest(Blocks.CHEST));
+            self.player().addProperty("mode", 1);
+            self.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).destroy(3, 0, 4, 64, 0, Direction.WEST);
+            all.add(self);
+        }
+
+        private static void respawning(List<Sc> all) {
+            // 死后 20 刻尸体移走，再重生；客户端加载完以后又能挨打。
+            // The body is removed 20 ticks after death, then the player respawns; once the
+            // client has loaded, damage counts again.
+            Sc late = new Sc("respawn", 34);
+            late.player();
+            late.hurt(2, 0, 100.0F, 0).respawn(25, 0).loaded(27, 0).hurt(30, 0, 2.0F, 0);
+            all.add(late);
+
+            // 死后不到 20 刻就重生：`removePlayerImmediately` 移走还没移走的旧玩家；客户端加载完
+            // 之前挨打不算。
+            // Respawning within 20 ticks of death: `removePlayerImmediately` removes the old
+            // player; damage before the client has loaded does not count.
+            Sc early = new Sc("respawn_early", 16);
+            early.player();
+            early.hurt(2, 0, 100.0F, 0).respawn(6, 0).hurt(8, 0, 2.0F, 0).loaded(9, 0)
+                    .hurt(12, 0, 2.0F, 0);
+            all.add(early);
+
+            // `keepInventory` 开着死：东西不掉，重生后还在身上。
+            // Dying with `keepInventory` on: nothing drops and the items come back on respawn.
+            Sc keep = new Sc("death_keep_inventory", 32);
+            keep.keepInventory = true;
+            JsonObject keeper = keep.player();
+            give(keeper, "main", Items.BREAD, 3);
+            give(keeper, "off", Items.SHIELD, 1);
+            keep.hurt(2, 0, 100.0F, 0).respawn(25, 0).loaded(27, 0);
+            all.add(keep);
+        }
+
+        private static void falling(List<Sc> all) {
+            // 从 6 格高处掉下来：落地那一包结算摔伤。
+            // A six block fall: the landing packet settles the fall damage.
+            Sc fall = new Sc("fall_damage", 12);
+            fall.player();
+            fall.teleport(1, 0, 2.5, 70.0, 0.5)
+                    .move(3, 0, 2.5, 69.0, 0.5, false)
+                    .move(4, 0, 2.5, 67.5, 0.5, false)
+                    .move(5, 0, 2.5, 65.5, 0.5, false)
+                    .move(6, 0, 2.5, 64.0, 0.5, true);
+            all.add(fall);
+
+            // 2 格：落地不掉血。
+            // Two blocks: the landing does no damage.
+            Sc low = new Sc("fall_no_damage", 10);
+            low.player();
+            low.teleport(1, 0, 2.5, 66.0, 0.5)
+                    .move(3, 0, 2.5, 65.0, 0.5, false)
+                    .move(4, 0, 2.5, 64.0, 0.5, true);
+            all.add(low);
+
+            // 摔死。
+            // A deadly fall.
+            Sc deadly = new Sc("fall_death", 16);
+            deadly.player().addProperty("health", 4.0F);
+            deadly.teleport(1, 0, 2.5, 72.0, 0.5)
+                    .move(3, 0, 2.5, 70.0, 0.5, false)
+                    .move(4, 0, 2.5, 67.0, 0.5, false)
+                    .move(5, 0, 2.5, 64.0, 0.5, true);
+            all.add(deadly);
+        }
+
+        private static void moreMounts(List<Sc> all) {
+            // 骆驼两个座位：两人先后骑上去，再先后下来。
+            // A camel has two seats: two players get on in turn and off in turn.
+            Sc camel = new Sc("ride_camel_two_players", 16);
+            camel.entity("camel", 5.5, 64.0, 0.5);
+            camel.player();
+            camel.player(5.5, 64.0, -2.5, 0.0F, 0.0F);
+            camel.interact(2, 0, 0, MAIN, false)
+                    .interact(4, 1, 0, MAIN, false)
+                    .input(8, 0, true)
+                    .input(12, 1, true);
+            all.add(camel);
+
+            // 驮着箱子的驴：上去再潜行下来。
+            // A donkey carrying a chest: get on, then sneak off.
+            Sc donkey = new Sc("ride_donkey_chest", 12);
+            donkey.entity("donkey_chest", 5.5, 64.0, 0.5);
+            donkey.player();
+            donkey.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
+            all.add(donkey);
+
+            // 驮着箱子的骡：潜行右键开物品栏，再关上。
+            // A mule carrying a chest: a sneaking interact opens its inventory, then it closes.
+            Sc mule = new Sc("ride_mule_chest_sneaking", 8);
+            mule.entity("mule_chest", 5.5, 64.0, 0.5);
+            mule.player();
+            mule.interact(2, 0, 0, MAIN, true).closeContainer(5, 0);
+            all.add(mule);
+
+            // 驯服的羊驼：上去再潜行下来。
+            // A tamed llama: get on, then sneak off.
+            Sc llama = new Sc("ride_llama", 12);
+            llama.entity("llama", 5.5, 64.0, 0.5);
+            llama.player();
+            llama.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
+            all.add(llama);
+
+            // 野羊驼：一样能骑上去。
+            // A wild llama can be ridden as well.
+            Sc wild = new Sc("ride_llama_wild", 12);
+            wild.entity("llama_wild", 5.5, 64.0, 0.5);
+            wild.player();
+            wild.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
+            all.add(wild);
         }
 
         /**
@@ -34059,11 +34224,93 @@ public final class MobOracle {
             boatChest.entity("oak_boat", 5.5, 64.0, 0.5);
             boatChest.player();
             boatChest.interact(2, 0, 0, MAIN, false)
-                    .acceptTeleport(3, 0)
                     .useItemOn(4, 0, MAIN, 7, 64, 0, Direction.WEST)
                     .closeContainer(6, 0)
                     .input(8, 0, true);
             all.add(boatChest);
+
+            // 上船那一刻就右键箱子：上船的位置同步还没确认，`handleUseItemOn` 不作数；下一刻
+            // 客户端确认以后再点就开了。
+            // Clicking the chest in the tick of boarding: the mount sync is not confirmed yet,
+            // so `handleUseItemOn` ignores it; once the client confirms on the next tick the
+            // chest opens.
+            Sc boatEarly = new Sc("ride_boat_use_before_accept", 12);
+            boatEarly.block(7, 64, 0, facingWest(Blocks.CHEST));
+            boatEarly.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatEarly.player();
+            boatEarly.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(2, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(3, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(5, 0)
+                    .input(7, 0, true);
+            all.add(boatEarly);
+
+            // 慢客户端：位置同步三刻以后才确认，这之前的两次右键都不作数。
+            // A slow client confirms the sync three ticks later; both clicks before that are
+            // ignored.
+            Sc boatSlow = new Sc("ride_boat_slow_client", 12);
+            boatSlow.teleportAck = 3;
+            boatSlow.block(7, 64, 0, facingWest(Blocks.CHEST));
+            boatSlow.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatSlow.player();
+            boatSlow.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(3, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(4, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(5, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(7, 0);
+            all.add(boatSlow);
+
+            // 下船也发位置同步：客户端隔两刻才确认，中间那一刻右键箱子不作数。
+            // Leaving the boat sends a position sync too: the client confirms two ticks later,
+            // and a click on the chest in between is ignored.
+            Sc boatOff = new Sc("ride_boat_dismount_use_before_accept", 14);
+            boatOff.teleportAck = 2;
+            boatOff.block(7, 64, 0, facingWest(Blocks.CHEST));
+            boatOff.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatOff.player();
+            boatOff.interact(2, 0, 0, MAIN, false)
+                    .input(6, 0, true)
+                    .input(7, 0, false)
+                    .useItemOn(7, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(8, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(10, 0);
+            all.add(boatOff);
+
+            // 客户端一直不确认：右键方块始终不作数。
+            // A client that never confirms: block uses never count.
+            Sc boatNever = new Sc("ride_boat_never_confirmed", 10);
+            boatNever.teleportAck = 0;
+            boatNever.block(7, 64, 0, facingWest(Blocks.CHEST));
+            boatNever.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatNever.player();
+            boatNever.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(4, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(7, 0, MAIN, 7, 64, 0, Direction.WEST);
+            all.add(boatNever);
+
+            // 骑上马、上矿车的那一刻右键箱子：生物和矿车两条上车路径同样等确认。
+            // Clicking the chest in the tick of mounting a horse or a minecart: the mob and the
+            // minecart mounts wait for the confirmation too.
+            Sc horseEarly = new Sc("ride_horse_use_before_accept", 10);
+            horseEarly.block(7, 64, 0, facingWest(Blocks.CHEST));
+            horseEarly.entity("horse", 5.5, 64.0, 0.5);
+            horseEarly.player();
+            horseEarly.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(2, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(3, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(5, 0);
+            all.add(horseEarly);
+
+            Sc cartEarly = new Sc("ride_minecart_use_before_accept", 10);
+            cartEarly.block(7, 64, 0, facingWest(Blocks.CHEST));
+            cartEarly.block(5, 64, 0, Blocks.RAIL.defaultBlockState());
+            cartEarly.entity("minecart", 5.5, 64.0625, 0.5);
+            cartEarly.player();
+            cartEarly.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(2, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(3, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(5, 0);
+            all.add(cartEarly);
         }
 
         private static void damage(List<Sc> all) {
@@ -34311,6 +34558,46 @@ public final class MobOracle {
                     pig.setNoAi(true);
                     yield pig;
                 }
+                // 骆驼本来就算驯服的；带鞍。
+                // Camels always count as tamed; this one is saddled.
+                case "camel" -> {
+                    var camel = (net.minecraft.world.entity.animal.camel.Camel)
+                            EntityTypes.CAMEL.create(world, EntitySpawnReason.COMMAND);
+                    camel.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+                    camel.setNoAi(true);
+                    yield camel;
+                }
+                // 驯服、带鞍、驮箱子的驴和骡，驯服驮箱子的羊驼，野羊驼。物品栏照 `equipChest` 按
+                // 有箱子的大小重建。
+                // Tamed, saddled donkeys and mules carrying chests, a tamed llama carrying a
+                // chest and a wild llama. The inventory is rebuilt at the chested size, as
+                // `equipChest` does.
+                case "donkey_chest", "mule_chest", "llama", "llama_wild" -> {
+                    var type = switch (kind) {
+                        case "donkey_chest" -> EntityTypes.DONKEY;
+                        case "mule_chest" -> EntityTypes.MULE;
+                        default -> EntityTypes.LLAMA;
+                    };
+                    var chested = (net.minecraft.world.entity.animal.equine.AbstractChestedHorse)
+                            type.create(world, EntitySpawnReason.COMMAND);
+                    if (!kind.equals("llama_wild")) {
+                        chested.setTamed(true);
+                        chested.setChest(true);
+                        try {
+                            Method rebuild = net.minecraft.world.entity.animal.equine.AbstractHorse.class
+                                    .getDeclaredMethod("createInventory");
+                            rebuild.setAccessible(true);
+                            rebuild.invoke(chested);
+                        } catch (ReflectiveOperationException error) {
+                            throw new IllegalStateException(error);
+                        }
+                    }
+                    if (!kind.startsWith("llama")) {
+                        chested.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+                    }
+                    chested.setNoAi(true);
+                    yield chested;
+                }
                 default -> throw new IllegalArgumentException(kind);
             };
             entity.setPos(spec.get("x").getAsDouble(), spec.get("y").getAsDouble(), spec.get("z").getAsDouble());
@@ -34325,6 +34612,13 @@ public final class MobOracle {
             world.listFresh = true;
             world.gameEventLog = new ArrayList<>();
             world.gameEventSources = true;
+            world.respawnsPlayers = true;
+            // 真的 `ServerLevel` 构造器就建好 `sleepStatus`；第二名玩家换游戏模式时
+            // `updateSleepingPlayerList` 要用它。
+            // A real `ServerLevel` builds `sleepStatus` in its constructor; a second player's
+            // game mode change goes through `updateSleepingPlayerList`.
+            put(ServerLevel.class, world, "sleepStatus", new net.minecraft.server.players.SleepStatus());
+            setRule(official, GameRules.KEEP_INVENTORY, scene.keepInventory);
             put(ServerLevel.class, world, "blockEvents",
                     new it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet<net.minecraft.world.level.BlockEventData>());
             official.server.levels = java.util.Map.of(Level.OVERWORLD, world);
@@ -34355,8 +34649,14 @@ public final class MobOracle {
             List<RecordingListener> connections = new ArrayList<>();
             for (int i = 0; i < scene.players.size(); i++) {
                 JsonObject spec = scene.players.get(i);
-                ServerPlayer player = new ServerPlayer(official.server, world,
-                        new GameProfile(new UUID(7L, i + 1L), "PlayerEvent" + i), ClientInformation.createDefault());
+                // `LifePlayer` 只换掉重生点查找：假世界没有存档数据，世界出生点落在 Bamboo 超平坦的
+                // 地表上（和生死对拍一样）。
+                // `LifePlayer` only replaces the respawn point lookup: the fake level has no save
+                // data, and the world spawn lands on Bamboo's superflat surface (as in the life
+                // cycle oracle).
+                ServerPlayer player = new LifePlayer(official.server, world,
+                        new GameProfile(new UUID(7L, i + 1L), "PlayerEvent" + i), ClientInformation.createDefault(),
+                        world);
                 player.setId(FIRST_ID + 1024 + i);
                 setRandom(player, ENTITY_RANDOM_SEED + i);
                 player.snapTo(spec.get("x").getAsDouble(), spec.get("y").getAsDouble(), spec.get("z").getAsDouble(),
@@ -34368,6 +34668,7 @@ public final class MobOracle {
                 put(ServerCommonPacketListenerImpl.class, connection, "connection",
                         new Connection(PacketFlow.CLIENTBOUND));
                 connection.bytes = new Bytes(official.registries);
+                connection.official = true;
                 put(ServerPlayer.class, player, "connection", connection);
                 player.setGameMode(GameType.byId(spec.get("mode").getAsInt()));
                 player.setHealth(spec.get("health").getAsFloat());
@@ -34405,10 +34706,25 @@ public final class MobOracle {
             JsonArray fires = new JsonArray();
             JsonArray watched = new JsonArray();
             int sequence = 0;
+            // 客户端对位置同步的回应：每名玩家最近看到的传送 ID 和要确认它的那一刻（-1 没有）。
+            // The client's answer to position syncs: per player the latest teleport id seen and
+            // the tick it is to be confirmed on (-1 none).
+            int[] seenTeleport = new int[players.size()];
+            int[] confirmAt = new int[players.size()];
+            java.util.Arrays.fill(confirmAt, -1);
             for (int tick = 1; tick <= scene.ticks; tick++) {
                 world.gameTime++;
+                // 这一刻该发的确认排在直接动作之后、脚本里的第一个包之前。
+                // This tick's confirmations go after the direct actions and before the script's
+                // first packet.
+                boolean confirmed = false;
                 for (JsonObject action : scene.actions) {
                     if (action.get("tick").getAsInt() != tick) continue;
+                    String kind = action.get("kind").getAsString();
+                    if (!confirmed && !kind.equals("hurt") && !kind.equals("teleport")) {
+                        confirmed = true;
+                        confirmTeleports(tick, connections, seenTeleport, confirmAt);
+                    }
                     int index = action.get("player").getAsInt();
                     ServerPlayer player = players.get(index);
                     RecordingListener connection = connections.get(index);
@@ -34447,18 +34763,6 @@ public final class MobOracle {
                                 new net.minecraft.network.protocol.game.ServerboundPlayerInputPacket(
                                         new net.minecraft.world.entity.player.Input(false, false, false, false, false,
                                                 action.get("shift").getAsBoolean(), false)));
-                        case "acceptTeleport" -> {
-                            Vec3 awaiting = (Vec3) get(ServerGamePacketListenerImpl.class, connection,
-                                    "awaitingPositionFromClient");
-                            if (awaiting != null) {
-                                int id = (int) get(ServerGamePacketListenerImpl.class, connection,
-                                        "awaitingTeleport");
-                                connection.handleAcceptTeleportPacket(
-                                        new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
-                                                id, awaiting.x, awaiting.y, awaiting.z,
-                                                player.getYRot(), player.getXRot()));
-                            }
-                        }
                         case "attackPlayer" -> connection.handleAttack(
                                 new net.minecraft.network.protocol.game.ServerboundAttackPacket(
                                         players.get(action.get("target").getAsInt()).getId()));
@@ -34473,9 +34777,57 @@ public final class MobOracle {
                         }
                         case "teleport" -> player.setPos(action.get("x").getAsDouble(),
                                 action.get("y").getAsDouble(), action.get("z").getAsDouble());
+                        case "move" -> {
+                            connection.handleMovePlayer(
+                                    new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Pos(
+                                            action.get("x").getAsDouble(), action.get("y").getAsDouble(),
+                                            action.get("z").getAsDouble(),
+                                            action.get("onGround").getAsBoolean(), false));
+                            connection.handleClientTickEnd(
+                                    net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+                        }
+                        case "destroy" -> {
+                            JsonArray at = action.getAsJsonArray("pos");
+                            connection.handlePlayerAction(
+                                    new net.minecraft.network.protocol.game.ServerboundPlayerActionPacket(
+                                            net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK,
+                                            new BlockPos(at.get(0).getAsInt(), at.get(1).getAsInt(), at.get(2).getAsInt()),
+                                            Direction.from3DDataValue(action.get("face").getAsInt()), ++sequence));
+                        }
+                        case "respawn" -> {
+                            // `handleClientCommand` 重生之后问 `server.isHardcore()`；假服务端没有存档
+                            // 数据，这一下用只答「不是极限」的桩顶上，别的方法照样报错。
+                            // After respawning, `handleClientCommand` asks `server.isHardcore()`;
+                            // the fake server has no save data, so a stub answers "not hardcore"
+                            // for this call and fails on anything else.
+                            Object saved = get(net.minecraft.server.MinecraftServer.class, official.server,
+                                    "worldData");
+                            put(net.minecraft.server.MinecraftServer.class, official.server, "worldData",
+                                    java.lang.reflect.Proxy.newProxyInstance(MobOracle.class.getClassLoader(),
+                                            new Class<?>[] {net.minecraft.world.level.storage.WorldData.class},
+                                            (self, method, args) -> {
+                                                if (method.getName().equals("isHardcore")) return false;
+                                                throw new UnsupportedOperationException(
+                                                        "WorldData." + method.getName());
+                                            }));
+                            try {
+                                connection.handleClientCommand(
+                                        new net.minecraft.network.protocol.game.ServerboundClientCommandPacket(
+                                                net.minecraft.network.protocol.game.ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+                            } finally {
+                                put(net.minecraft.server.MinecraftServer.class, official.server, "worldData",
+                                        saved);
+                            }
+                            // `PlayerList.respawn` 换了一个新的 ServerPlayer（ID 照旧）。
+                            // `PlayerList.respawn` made a new ServerPlayer (with the same id).
+                            players.set(index, connection.getPlayer());
+                        }
+                        case "loaded" -> connection.handleAcceptPlayerLoad(
+                                new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
                         default -> throw new IllegalArgumentException(action.toString());
                     }
                 }
+                if (!confirmed) confirmTeleports(tick, connections, seenTeleport, confirmAt);
                 // `ServerLevel.tick` 的实体段：没被移除的非乘客实体按进入世界的先后 tick，乘客跟着载具。
                 // The entity part of `ServerLevel.tick`: non-passenger entities tick in join order
                 // and passengers follow their vehicle.
@@ -34493,6 +34845,17 @@ public final class MobOracle {
                 // The connection phase: `tickPlayer` inside `ServerGamePacketListenerImpl.tick`.
                 for (RecordingListener connection : connections) {
                     tickPlayer.invoke(connection);
+                }
+                // 这一刻末：谁有新的位置同步在等确认，客户端就在 `teleportAck` 刻之后回它。
+                // End of tick: a new position sync waiting for confirmation is answered
+                // `teleportAck` ticks later.
+                for (int i = 0; i < connections.size(); i++) {
+                    RecordingListener connection = connections.get(i);
+                    int id = (int) get(ServerGamePacketListenerImpl.class, connection, "awaitingTeleport");
+                    if (get(ServerGamePacketListenerImpl.class, connection, "awaitingPositionFromClient") == null
+                            || id == seenTeleport[i]) continue;
+                    seenTeleport[i] = id;
+                    confirmAt[i] = scene.teleportAck > 0 ? tick + scene.teleportAck : -1;
                 }
                 JsonArray events = new JsonArray();
                 for (String line : world.gameEventLog) {
@@ -34517,6 +34880,9 @@ public final class MobOracle {
             row.addProperty("name", scene.name);
             row.addProperty("ticks", scene.ticks);
             row.addProperty("difficulty", scene.difficulty);
+            row.addProperty("teleportAck", scene.teleportAck);
+            row.addProperty("keepInventory", scene.keepInventory);
+            setRule(official, GameRules.KEEP_INVENTORY, false);
             row.add("blocks", blocks);
             JsonArray playerRows = new JsonArray();
             scene.players.forEach(playerRows::add);
@@ -34540,6 +34906,31 @@ public final class MobOracle {
 
         private static InteractionHand hand(JsonObject action) {
             return action.get("hand").getAsInt() == OFF ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+        }
+
+        /**
+         * 这一刻到期的传送确认：官方客户端收到 `player_position` 就回 `accept_teleportation`，
+         * 坐标用服务端等着的位置，朝向用玩家这时的朝向。服务端已经不等了就不发。
+         */
+        /// The teleport confirmations due on this tick: the vanilla client answers
+        /// `player_position` with `accept_teleportation`, carrying the position the server
+        /// waits for and the player's facing at this time. Nothing is sent once the server no
+        /// longer waits.
+        private static void confirmTeleports(int tick, List<RecordingListener> connections,
+                int[] seenTeleport, int[] confirmAt) throws Exception {
+            for (int i = 0; i < connections.size(); i++) {
+                if (confirmAt[i] != tick) continue;
+                confirmAt[i] = -1;
+                RecordingListener connection = connections.get(i);
+                Vec3 awaiting = (Vec3) get(ServerGamePacketListenerImpl.class, connection,
+                        "awaitingPositionFromClient");
+                if (awaiting == null) continue;
+                ServerPlayer player = connection.getPlayer();
+                connection.handleAcceptTeleportPacket(
+                        new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
+                                seenTeleport[i], awaiting.x, awaiting.y, awaiting.z,
+                                player.getYRot(), player.getXRot()));
+            }
         }
 
         /** 把 `名字@x,y,z|实体 ID|状态` 里的实体 ID 换成场景标签。 */
@@ -39963,6 +40354,14 @@ public final class MobOracle {
         }
 
         Bytes bytes;
+        /**
+         * 玩家事件对拍置真：传送、客户端加载状态都走官方 `ServerGamePacketListenerImpl` 的实现
+         * （重生的传送也等确认，死后和重生后要等 `player_loaded`）。
+         */
+        /// Set by the player event oracle: teleports and the client load state use the official
+        /// `ServerGamePacketListenerImpl` code (the respawn teleport awaits its confirmation too,
+        /// and after death or a respawn the client is unloaded until `player_loaded`).
+        boolean official;
 
         @Override
         public void send(net.minecraft.network.protocol.Packet<?> packet) {
@@ -39980,6 +40379,10 @@ public final class MobOracle {
 
         @Override
         public void teleport(double x, double y, double z, float yaw, float pitch) {
+            if (official) {
+                super.teleport(x, y, z, yaw, pitch);
+                return;
+            }
             // `PlayerList.respawn` 里的 `connection.teleport` 会发 player_position，
             // 这里按官方 `ServerGamePacketListenerImpl.teleport` 的字节记下来。
             send(net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket.of(
@@ -39990,7 +40393,7 @@ public final class MobOracle {
 
         @Override
         public boolean hasClientLoaded() {
-            return true;
+            return official ? super.hasClientLoaded() : true;
         }
 
         @Override
@@ -40000,7 +40403,9 @@ public final class MobOracle {
         }
 
         @Override
-        public void markClientUnloadedAfterDeath() {}
+        public void markClientUnloadedAfterDeath() {
+            if (official) super.markClientUnloadedAfterDeath();
+        }
     }
 
     private static final class StubList extends DedicatedPlayerList {
@@ -42522,11 +42927,27 @@ public final class MobOracle {
         /** 1b：`PlayerList.respawn` 之后当前活着的玩家。 */
         ServerPlayer lifePlayer;
 
-        @Override
-        public void addRespawnedPlayer(ServerPlayer player) {}
+        /**
+         * 玩家事件对拍置真：`PlayerList.respawn` 照官方移走旧玩家（`player.remove(reason)`），
+         * 新玩家和 `addNewEntity` 一样排到实体表末尾、进玩家名单。
+         */
+        /// Set by the player event oracle: `PlayerList.respawn` removes the old player as vanilla
+        /// does (`player.remove(reason)`), and the new one joins the end of the entity list, as
+        /// `addNewEntity` would, and the player list.
+        boolean respawnsPlayers;
 
         @Override
-        public void removePlayerImmediately(ServerPlayer player, RemovalReason reason) {}
+        public void addRespawnedPlayer(ServerPlayer player) {
+            if (!respawnsPlayers) return;
+            playersList().removeIf(other -> other.getUUID().equals(player.getUUID()));
+            playersList().add(player);
+            tracked.add(player);
+        }
+
+        @Override
+        public void removePlayerImmediately(ServerPlayer player, RemovalReason reason) {
+            if (respawnsPlayers) player.remove(reason);
+        }
 
         /** 下一次 `addFreshEntity` 要用的种子（只在刷怪蛋场景里设）。 */
         Long eggSeed;

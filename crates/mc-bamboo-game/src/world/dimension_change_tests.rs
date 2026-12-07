@@ -379,6 +379,11 @@ fn dying_in_the_nether_respawns_in_the_overworld() {
                 &client,
                 "execute in minecraft:the_nether run tp @s 8.5 70 8.5",
             );
+            // 换维度后客户端重新加载完再发 `player_loaded`，之后 `/kill` 才打得到。
+            // After the dimension change the client loads again and sends `player_loaded`;
+            // only then does `/kill` land.
+            server.load_player(&client);
+            server.tick();
             run(&mut server, &client, "kill @s");
             client.take_frames();
             server.request(

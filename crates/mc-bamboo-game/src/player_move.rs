@@ -252,18 +252,6 @@ pub(crate) fn on_move_player(
         }
         player.motion.received_position_this_tick = true;
     }
-    // 骑在载具上时位置由 `positionRider` 决定，移动包只用来更新朝向：官方的客户端
-    // 这时发的是 `move_vehicle`，这里不接受 `move_player` 带来的位置。
-    //
-    // While riding, `positionRider` owns the position: a move packet only updates
-    // the rotation. Vanilla clients send `move_vehicle` then, so the position a
-    // `move_player` carries is ignored.
-    if player.riding.is_passenger() {
-        if rotation.is_some() {
-            set_rotation(player, yaw, pitch);
-        }
-        return;
-    }
     if player.motion.tick_count == 0 {
         let here = player.position();
         player.motion.sync_goods(here);
@@ -271,10 +259,28 @@ pub(crate) fn on_move_player(
     if !player.motion.client_loaded() {
         return;
     }
+    // 官方先 `updateAwaitingTeleport`，再到 `handlePlayerPositionChange` 里分出乘客：
+    // 上下载具的位置同步没确认时，乘客的包也会触发 20 刻后的重发。
+    //
+    // Vanilla runs `updateAwaitingTeleport` before `handlePlayerPositionChange` singles out
+    // passengers, so an unconfirmed mount or dismount sync is re-sent after 20 ticks for a
+    // passenger's packets too.
     if let Some(awaiting) = player.teleport.awaiting_position {
         if tick.since(player.teleport.sent_at) > movement::TELEPORT_RESEND_TICKS {
             movement::teleport(player, links, player_grid, *tick, awaiting);
         }
+        if rotation.is_some() {
+            set_rotation(player, yaw, pitch);
+        }
+        return;
+    }
+    // 骑在载具上时位置由 `positionRider` 决定，移动包只用来更新朝向：官方的客户端
+    // 这时发的是 `move_vehicle`，这里不接受 `move_player` 带来的位置。
+    //
+    // While riding, `positionRider` owns the position: a move packet only updates
+    // the rotation. Vanilla clients send `move_vehicle` then, so the position a
+    // `move_player` carries is ignored.
+    if player.riding.is_passenger() {
         if rotation.is_some() {
             set_rotation(player, yaw, pitch);
         }
@@ -332,6 +338,15 @@ pub(crate) fn on_accept_teleportation(
         .expect("上面已经确认过");
     player.set_position(player_grid, awaiting);
     player.motion.last_good = awaiting;
+    // `handlePlayerPositionChange` 对乘客只 `absSnapTo(当前坐标, 包里的朝向)`：上车的位置同步
+    // 确认之后，位置仍由 `positionRider` 决定。
+    //
+    // `handlePlayerPositionChange` only snaps a passenger's rotation to the packet's: after
+    // the mount sync is confirmed, `positionRider` still owns the position.
+    if player.riding.is_passenger() {
+        set_rotation(player, yaw, pitch);
+        return;
+    }
     let attempt = Attempt {
         target: position,
         yaw,

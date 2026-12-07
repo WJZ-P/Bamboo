@@ -637,6 +637,9 @@ mod tests {
             ClientInformation::default(),
             at,
         ));
+        // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+        // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+        region.players.get_mut(&id).unwrap().motion.mark_loaded();
         let mut fish = Entity::by_mob_type(
             mc_bamboo_blocks::entity::mob::MobType::Pufferfish,
             Vec3::new(0.9, 64.0, 0.5),
@@ -670,6 +673,9 @@ mod tests {
             ClientInformation::default(),
             at,
         ));
+        // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+        // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+        region.players.get_mut(&id).unwrap().motion.mark_loaded();
         let fish = Entity::by_mob_type(
             mc_bamboo_blocks::entity::mob::MobType::Pufferfish,
             Vec3::new(0.9, 64.0, 0.5),

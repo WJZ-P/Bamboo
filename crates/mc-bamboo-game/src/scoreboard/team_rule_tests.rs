@@ -101,6 +101,9 @@ fn kill_a(server: &mut Harness, op: &Client, clients: [&Client; 3]) -> [bool; 3]
     run(server, op, "kill A");
     let seen = clients.map(saw_death);
     crate::player_respawn::respawn(server.region(), clients[0].id);
+    // 重生后客户端再发一次 `player_loaded`，下一轮的 `/kill` 才打得到。
+    // The client sends `player_loaded` again after respawning so the next `/kill` lands.
+    server.load_player(clients[0]);
     server.tick();
     seen
 }

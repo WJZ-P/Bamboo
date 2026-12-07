@@ -4847,6 +4847,9 @@ fn the_island_clock_drives_scheduled_ticks() {
 fn damage_command_hurts_a_player_and_sends_health_packets() {
     let mut server = Harness::new(8);
     let client = server.join("Kitten");
+    // 客户端加载完才吃伤害（`ServerPlayer.isInvulnerableTo`）。
+    // Damage only lands once the client has loaded (`ServerPlayer.isInvulnerableTo`).
+    server.load_player(&client);
     server.tick();
     client.take_frames();
     server
@@ -5136,6 +5139,11 @@ fn melee_attack_hits_another_player() {
     let attacker = server.join("Kitten");
     let victim = server.join("Puppy");
     let bystander = server.join("Bunny");
+    // 客户端加载完才吃伤害（`ServerPlayer.isInvulnerableTo`）。
+    // Damage only lands once the client has loaded (`ServerPlayer.isInvulnerableTo`).
+    for client in [&attacker, &victim, &bystander] {
+        server.load_player(client);
+    }
     server.tick();
     attacker.take_frames();
     victim.take_frames();

@@ -153,6 +153,49 @@ fn mounting_another_vehicle_dismounts_the_first() {
     assert!(first_passengers.is_empty());
 }
 
+/// 官方 `Camel.canAddPassenger`：已有乘客不超过两个就能再加，两名玩家先后骑上同一头骆驼；
+/// 马只坐一个人。
+///
+/// Vanilla `Camel.canAddPassenger` takes another passenger while there are at most two, so two
+/// players ride one camel in turn; a horse seats one.
+#[test]
+fn a_camel_seats_two_players() {
+    use mc_bamboo_blocks::entity::Entity;
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+    use uuid::Uuid;
+
+    use crate::{inbound::PlayerId, player::Player, region::Region};
+
+    let mut region = Region::new(2, 20, false);
+    for index in 1..=2 {
+        region.insert_player(Player::new(
+            PlayerId(index),
+            Uuid::from_u128(index as u128),
+            format!("Rider{index}"),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+    }
+    let camel = region.entities.spawn(Entity::by_mob_type(
+        MobType::Camel,
+        Vec3::new(0.5, 64.0, 0.5),
+    ));
+    let horse = region.entities.spawn(Entity::by_mob_type(
+        MobType::Horse,
+        Vec3::new(3.5, 64.0, 0.5),
+    ));
+    super::mount(&mut region, PlayerId(1), camel);
+    super::mount(&mut region, PlayerId(2), camel);
+    assert_eq!(super::passengers(&region, camel), vec![1, 2]);
+    assert!(super::check_consistency(&region).is_empty());
+
+    super::mount(&mut region, PlayerId(1), horse);
+    super::mount(&mut region, PlayerId(2), horse);
+    assert_eq!(super::passengers(&region, horse), vec![1]);
+    assert_eq!(region.players[&PlayerId(2)].riding.vehicle, Some(camel));
+}
+
 /// 官方 `canRide`：按着潜行键不能上马。
 ///
 /// Vanilla `canRide`: holding sneak blocks mounting.
@@ -562,6 +605,25 @@ fn staged_horse_with_saddle(
     crate::world::tests::Client,
     i32,
 ) {
+    let (mut server, client, uid) = horse_under_rider(saddle);
+    super::mount(server.region(), client.id, uid);
+    confirm_teleport(&mut server, &client);
+    server.tick();
+    let _ = client.take_frames();
+    (server, client, uid)
+}
+
+/// 还没上马的 [`staged_horse_with_saddle`]：玩家已加载、没有待确认的传送，马在他脚下。
+///
+/// [`staged_horse_with_saddle`] before mounting: the player is loaded with no teleport
+/// awaiting, and the horse stands under them.
+fn horse_under_rider(
+    saddle: bool,
+) -> (
+    crate::world::tests::Harness,
+    crate::world::tests::Client,
+    i32,
+) {
     use mc_bamboo_blocks::entity::Entity;
     use mc_bamboo_data::items;
     use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
@@ -584,10 +646,188 @@ fn staged_horse_with_saddle(
         }
     });
     let uid = server.spawn_entity(horse);
-    super::mount(server.region(), client.id, uid);
+    (server, client, uid)
+}
+
+/// 像客户端一样确认最近一次传送（上车后的位置同步也是一次传送）：id 和坐标照服务端
+/// 等的回，朝向用玩家当前的。
+///
+/// Confirms the latest teleport the way a client does (the mount sync is one): the id
+/// and position the server awaits, with the player's current rotation.
+fn confirm_teleport(
+    server: &mut crate::world::tests::Harness,
+    client: &crate::world::tests::Client,
+) {
+    let player = &server.region().players[&client.id];
+    let teleport_id = player.teleport.latest_id;
+    let at = player
+        .teleport
+        .awaiting_position
+        .expect("a teleport awaits");
+    let rotation = (player.yaw, player.pitch);
+    crate::player_move::on_accept_teleportation(
+        server.region(),
+        client.id,
+        teleport_id,
+        at,
+        rotation,
+    );
+}
+
+/// 把一个包编成测试客户端收到的帧。
+///
+/// Encodes a packet as the frame the test client receives.
+fn frame_of<P: mc_bamboo_protocol::packet::ClientboundPacket>(
+    packet: &P,
+) -> crate::world::tests::Frame {
+    crate::world::tests::Frame {
+        id: P::ID,
+        body: crate::world::tests::body_of(crate::links::encode_frames(packet)),
+    }
+}
+
+/// 官方 `ServerPlayer.startRiding`：`positionRider` 把人放到座位上，`connection.teleport`
+/// 按 `Relative.ROTATION` 发一次位置同步（坐标是座位，朝向字段是 0），之后才是这名玩家单独
+/// 收到的 `set_passengers`；服务端开始等这次确认。
+///
+/// Vanilla `ServerPlayer.startRiding`: `positionRider` seats the player, `connection.teleport`
+/// sends one position sync with `Relative.ROTATION` (the seat, zero rotation fields), then this
+/// player alone gets `set_passengers`; the server now awaits the confirmation.
+#[test]
+fn mounting_syncs_the_seat_and_awaits_the_confirmation() {
+    use mc_bamboo_protocol::packet::play::{PlayerPosition, SetPassengers, relative};
+
+    let (mut server, client, horse) = horse_under_rider(true);
+    let before = server.region().players[&client.id].teleport.latest_id;
+    super::mount(server.region(), client.id, horse);
+    server.region().links.flush();
+    let frames = client.take_frames();
+
+    let player = &server.region().players[&client.id];
+    let seat = player.position();
+    assert_eq!(player.teleport.latest_id, before + 1);
+    assert_eq!(player.teleport.awaiting_position, Some(seat));
+    let position = frame_of(&PlayerPosition {
+        teleport_id: before + 1,
+        x: seat.x,
+        y: seat.y,
+        z: seat.z,
+        yaw: 0.0,
+        pitch: 0.0,
+        relative: relative::X_ROT | relative::Y_ROT,
+    });
+    let passengers = frame_of(&SetPassengers {
+        vehicle: horse,
+        passengers: &[client.id.0],
+    });
+    let position_at = frames.iter().position(|frame| *frame == position);
+    let passengers_at = frames.iter().position(|frame| *frame == passengers);
+    assert!(position_at.is_some(), "the seat is synced");
+    assert!(passengers_at.is_some(), "the rider gets the passenger list");
+    assert!(position_at < passengers_at, "the sync comes first");
+}
+
+/// 官方 `handleMoveVehicle` 先看 `updateAwaitingTeleport()`：上车的同步确认之前，载具移动包
+/// 整个不作数，确认之后照收。
+///
+/// Vanilla `handleMoveVehicle` checks `updateAwaitingTeleport()` first: vehicle moves are
+/// ignored until the mount sync is confirmed, and accepted afterwards.
+#[test]
+fn vehicle_moves_wait_for_the_mount_sync() {
+    let (mut server, client, horse) = horse_under_rider(true);
+    super::mount(server.region(), client.id, horse);
+    // 跑一刻让 `last_vehicle` 记下这匹马（控制权从这一刻起才算数）。
+    // One tick so `last_vehicle` records the horse (control counts from then on).
     server.tick();
     let _ = client.take_frames();
-    (server, client, uid)
+    assert!(server.region().players[&client.id].teleport.is_awaiting());
+    let at = server
+        .region()
+        .entities
+        .public_at(horse)
+        .expect("horse")
+        .position;
+    let target = Vec3::new(at.x + 0.5, at.y, at.z);
+
+    super::on_move_vehicle(server.region(), client.id, target, 0.0, 0.0, true);
+    let public = server.region().entities.public_at(horse).expect("horse");
+    assert_eq!(public.position, at, "not confirmed yet");
+
+    confirm_teleport(&mut server, &client);
+    super::on_move_vehicle(server.region(), client.id, target, 0.0, 0.0, true);
+    let public = server.region().entities.public_at(horse).expect("horse");
+    assert_eq!(public.position, target, "confirmed");
+}
+
+/// 骑着时确认同步：`handlePlayerPositionChange` 对乘客只取包里的朝向，人仍在座位上，
+/// 不管包里写的坐标。
+///
+/// Confirming while riding: `handlePlayerPositionChange` only takes the packet's rotation for
+/// a passenger; the player stays on the seat whatever the packet's coordinates say.
+#[test]
+fn confirming_while_riding_keeps_the_seat() {
+    let (mut server, client, horse) = horse_under_rider(true);
+    super::mount(server.region(), client.id, horse);
+    let player = &server.region().players[&client.id];
+    let seat = player.position();
+    let teleport_id = player.teleport.latest_id;
+    let far = Vec3::new(seat.x + 3.0, seat.y + 2.0, seat.z - 3.0);
+    crate::player_move::on_accept_teleportation(
+        server.region(),
+        client.id,
+        teleport_id,
+        far,
+        (450.0, 30.0),
+    );
+
+    let player = &server.region().players[&client.id];
+    assert!(!player.teleport.is_awaiting());
+    assert_eq!(player.position(), seat);
+    assert_eq!((player.yaw, player.pitch), (90.0, 30.0));
+}
+
+/// 官方下车：`ServerPlayer.removeVehicle` 先给这名玩家发载具的空名单，然后 `dismountTo →
+/// teleportTo(x, y, z)` 按 `Relative.union(DELTA, ROTATION)` 发落点；这次同步同样要确认。
+///
+/// Vanilla dismount: `ServerPlayer.removeVehicle` first sends this player the vehicle's emptied
+/// list, then `dismountTo → teleportTo(x, y, z)` sends the landing spot with
+/// `Relative.union(DELTA, ROTATION)`; that sync must be confirmed as well.
+#[test]
+fn dismounting_sends_the_list_then_the_landing_spot() {
+    use mc_bamboo_protocol::packet::play::{PlayerPosition, SetPassengers, relative};
+
+    let (mut server, client, horse) = staged_horse();
+    let before = server.region().players[&client.id].teleport.latest_id;
+    super::dismount(server.region(), client.id);
+    server.region().links.flush();
+    let frames = client.take_frames();
+
+    let player = &server.region().players[&client.id];
+    let landing = player.position();
+    assert_eq!(player.teleport.awaiting_position, Some(landing));
+    let passengers = frame_of(&SetPassengers {
+        vehicle: horse,
+        passengers: &[],
+    });
+    let position = frame_of(&PlayerPosition {
+        teleport_id: before + 1,
+        x: landing.x,
+        y: landing.y,
+        z: landing.z,
+        yaw: 0.0,
+        pitch: 0.0,
+        relative: relative::DELTA_X
+            | relative::DELTA_Y
+            | relative::DELTA_Z
+            | relative::ROTATE_DELTA
+            | relative::X_ROT
+            | relative::Y_ROT,
+    });
+    let passengers_at = frames.iter().position(|frame| *frame == passengers);
+    let position_at = frames.iter().position(|frame| *frame == position);
+    assert!(passengers_at.is_some(), "the rider gets the emptied list");
+    assert!(position_at.is_some(), "the landing spot is synced");
+    assert!(passengers_at < position_at, "the list comes first");
 }
 
 /// 已与方块重叠的载具可以离开，但不能借此进入另一面墙。

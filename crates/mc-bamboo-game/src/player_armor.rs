@@ -339,6 +339,9 @@ mod tests {
             *player.inventory.equipment_mut(slot).unwrap() = stack;
         }
         crate::player_attributes::rebuild_player(&mut player, false);
+        // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+        // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+        player.motion.mark_loaded();
         region.insert_player(player);
         (region, id, sink)
     }

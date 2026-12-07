@@ -126,11 +126,11 @@ pub(crate) fn tick_dead(region: &mut Region) {
 pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
     death_effects(region, id);
     // `Entity.setRemoved` 的 `stopRiding`：死在载具上的玩家这时才下来。已经移除的实体
-    // `dismountVehicle` 留在原地，所以只摘两边的关系（`ENTITY_DISMOUNT` 照发）。
+    // `dismountVehicle` 留在原地，所以只摘两边的关系（`ENTITY_DISMOUNT` 照发），位置同步发原地。
     // `stopRiding` in `Entity.setRemoved`: a player who died on a vehicle leaves it only now.
     // `dismountVehicle` keeps a removed entity where it is, so only the link is cleared
-    // (`ENTITY_DISMOUNT` is still emitted).
-    crate::riding::remove_vehicle(region, id);
+    // (`ENTITY_DISMOUNT` is still emitted) and the position sync names the current spot.
+    crate::riding::stop_riding_in_place(region, id);
     // `Player.remove`：`inventoryMenu.removed`，开着别的菜单再 `doCloseContainer`
     // （箱子这时才 `stopOpen`，发 `CONTAINER_CLOSE`）。
     // `Player.remove`: `inventoryMenu.removed`, then `doCloseContainer` for another open menu
@@ -254,7 +254,7 @@ mod tests {
             }
         }
         let id = PlayerId(1);
-        let player = Player::new(
+        let mut player = Player::new(
             id,
             Uuid::nil(),
             "Test".to_owned(),
@@ -262,6 +262,9 @@ mod tests {
             ClientInformation::default(),
             Vec3::new(0.5, 64.0, 0.5),
         );
+        // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+        // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+        player.motion.mark_loaded();
         region.insert_player(player);
         (region, id)
     }

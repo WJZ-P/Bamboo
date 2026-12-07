@@ -159,7 +159,7 @@ impl Fixture {
 
 fn spawn(region: &mut Region, id: PlayerId, x: f64, z: f64) {
     let position = Vec3::new(x, f64::from(flat::surface_y()), z);
-    let player = Player::new(
+    let mut player = Player::new(
         id,
         Uuid::from_u128(id.0 as u128),
         format!("player{}", id.0),
@@ -167,6 +167,9 @@ fn spawn(region: &mut Region, id: PlayerId, x: f64, z: f64) {
         ClientInformation::default(),
         position,
     );
+    // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+    // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+    player.motion.mark_loaded();
     region.insert_player(player);
 }
 

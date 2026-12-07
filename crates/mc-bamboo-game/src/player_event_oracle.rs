@@ -24,10 +24,14 @@ use mc_bamboo_blocks::{
     game_event::GameEvent,
 };
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
+use mc_bamboo_data::packets::play::serverbound;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, PatchEntry},
     item::ItemStack,
-    packet::play::{ClientInformation, EquipmentSlot, GameMode, PlayRequest, PlayerActionKind},
+    packet::play::{
+        ClientCommandKind, ClientInformation, EquipmentSlot, GameMode, PlayRequest,
+        PlayerActionKind,
+    },
 };
 use serde_json::Value;
 
@@ -203,8 +207,131 @@ fn entity(spec: &Value) -> Result<Entity, String> {
             });
             pig
         }
+        // 骆驼本来就算驯服的；带鞍。
+        // Camels always count as tamed; this one is saddled.
+        "camel" => {
+            let mut camel = Entity::by_mob_type(MobType::Camel, at);
+            camel.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.equipment.set(
+                    EquipmentSlot::Saddle,
+                    ItemStack::new(mc_bamboo_data::items::SADDLE, 1),
+                );
+            });
+            camel
+        }
+        // 驯服、带鞍、驮箱子的驴和骡，驯服驮箱子的羊驼，野羊驼；物品栏按有箱子的大小。
+        // Tamed, saddled donkeys and mules carrying chests, a tamed llama carrying a chest
+        // and a wild llama; the inventory has the chested size.
+        "donkey_chest" | "mule_chest" | "llama" | "llama_wild" => {
+            let mob_type = match kind {
+                "donkey_chest" => MobType::Donkey,
+                "mule_chest" => MobType::Mule,
+                _ => MobType::Llama,
+            };
+            let mut chested = Entity::by_mob_type(mob_type, at);
+            chested.with_mob(|_, mob| {
+                mob.no_ai = true;
+                if kind != "llama_wild" {
+                    let state = mob.equine.get_or_insert_default();
+                    state.tame = true;
+                    state.chested = true;
+                    let size =
+                        mc_bamboo_blocks::entity::mob::equine::chest_size(mob_type, state.strength);
+                    state.chest_items = vec![ItemStack::empty(); size];
+                }
+                if mob_type != MobType::Llama {
+                    mob.equipment.set(
+                        EquipmentSlot::Saddle,
+                        ItemStack::new(mc_bamboo_data::items::SADDLE, 1),
+                    );
+                }
+            });
+            chested
+        }
         other => return Err(format!("unknown entity kind {other:?}")),
     })
+}
+
+/// 客户端对位置同步的回应：官方 `ClientPacketListener.handleMovePlayer` 收到
+/// `player_position` 就回 `accept_teleportation`。服务端在第 `t` 刻发出的同步，客户端在第
+/// `t + delay` 刻开头确认（`delay` 是 0 时永远不确认），坐标用服务端等着的位置，朝向用玩家
+/// 这时的朝向。同一刻发了几次只确认最后一次：前面那几次的确认 ID 对不上，官方也不理。
+///
+/// The client's answer to position syncs: vanilla `ClientPacketListener.handleMovePlayer`
+/// answers every `player_position` with `accept_teleportation`. A sync the server sent on tick
+/// `t` is confirmed at the start of tick `t + delay` (never when `delay` is 0), with the
+/// position the server waits for and the player's facing at that time. Of several syncs in one
+/// tick only the last is confirmed: the earlier confirmations carry a stale id, which vanilla
+/// ignores as well.
+struct ClientTeleports {
+    delay: i32,
+    /// 每名玩家最近看到的传送 ID 和要确认它的那一刻。
+    /// Per player, the latest teleport id seen and the tick it is to be confirmed on.
+    seen: Vec<(i32, Option<i32>)>,
+}
+
+impl ClientTeleports {
+    fn new(players: usize, delay: i32) -> Self {
+        Self {
+            delay,
+            seen: vec![(0, None); players],
+        }
+    }
+
+    /// 这一刻到期的确认。 / The confirmations due on this tick.
+    fn confirm(
+        &mut self,
+        world: &crate::World,
+        tick: i32,
+        send: &impl Fn(usize, PlayRequest) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for (index, (teleport, due)) in self.seen.iter_mut().enumerate() {
+            if *due != Some(tick) {
+                continue;
+            }
+            *due = None;
+            let id = PlayerId(1 + index as i32);
+            let Some((at, yaw, pitch)) = world.islands.region.players.get(&id).and_then(|player| {
+                Some((player.teleport.awaiting_position?, player.yaw, player.pitch))
+            }) else {
+                continue;
+            };
+            send(
+                index,
+                PlayRequest::AcceptTeleportation {
+                    id: *teleport,
+                    x: at.x,
+                    y: at.y,
+                    z: at.z,
+                    yaw,
+                    pitch,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 这一刻末看一眼每名玩家有没有新的位置同步在等确认。
+    /// At the end of the tick, note any new position sync waiting for confirmation.
+    fn receive(&mut self, world: &crate::World, tick: i32) {
+        for (index, (teleport, due)) in self.seen.iter_mut().enumerate() {
+            let Some(player) = world
+                .islands
+                .region
+                .players
+                .get(&PlayerId(1 + index as i32))
+            else {
+                continue;
+            };
+            if player.teleport.awaiting_position.is_none() || player.teleport.latest_id == *teleport
+            {
+                continue;
+            }
+            *teleport = player.teleport.latest_id;
+            *due = (self.delay > 0).then_some(tick + self.delay);
+        }
+    }
 }
 
 /// 照场景摆一个世界，按脚本发包、逐刻 tick，返回每刻的结果（下标 0 是第 1 刻）。
@@ -241,6 +368,23 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         .global
         .rules_mut()
         .assign(mc_bamboo_data::gamerules::SPAWN_MOBS, "false");
+    // 官方一侧的假世界没有存档数据，重生点固定在 Bamboo 超平坦地表的 `(8.5,-60,8.5)`，
+    // 等价于官方 `respawn_radius = 0`；这边也用半径 0（和生死对拍一样）。
+    // The official fake level has no save data and respawns at `(8.5,-60,8.5)` on Bamboo's
+    // superflat surface, which is vanilla with `respawn_radius = 0`; use radius 0 here too (as
+    // the life cycle oracle does).
+    let _ = world
+        .master
+        .global
+        .rules_mut()
+        .assign(mc_bamboo_data::gamerules::RESPAWN_RADIUS, "0");
+    if flag(scene, "keepInventory")? {
+        let _ = world
+            .master
+            .global
+            .rules_mut()
+            .assign(mc_bamboo_data::gamerules::KEEP_INVENTORY, "true");
+    }
     world.publish_global();
 
     let mut senders: Vec<(PlayerId, PlayerSender)> = Vec::new();
@@ -339,6 +483,10 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
     };
     let actions = list(scene, "actions")?;
     let ticks = int(scene, "ticks")?;
+    // 客户端在收到位置同步之后第几刻确认它（0 是永远不确认），见 [`ClientTeleports`]。
+    // How many ticks after a position sync the client confirms it (0 never), see
+    // [`ClientTeleports`].
+    let mut client = ClientTeleports::new(senders.len(), int(scene, "teleportAck")?);
     let mut sequence = 0;
     let mut out = Vec::new();
     for tick in 1..=ticks {
@@ -347,6 +495,10 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         // A packet was already sent this tick: packets only run in the inbound phase of
         // `tick_unpaced`, so touching the world directly after one would reorder the script.
         let mut sent = false;
+        // 这一刻该发的传送确认排在直接动作之后、脚本里的第一个包之前，和官方一侧一样。
+        // This tick's teleport confirmations go after the direct actions and before the
+        // script's first packet, as on the official side.
+        let mut confirmed = false;
         for action in actions {
             if int(action, "tick")? != tick {
                 continue;
@@ -357,6 +509,10 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 return Err(format!(
                     "tick {tick}: a direct action ({kind}) must come before this tick's packets"
                 ));
+            }
+            if !direct && !confirmed {
+                confirmed = true;
+                client.confirm(&world, tick, &send)?;
             }
             sent |= !direct;
             let player = usize::try_from(int(action, "player")?).map_err(|_| "bad player")?;
@@ -456,27 +612,6 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         },
                     },
                 )?,
-                // 客户端确认最近一次传送；没有待确认的就不发。
-                // The client confirms the latest teleport; nothing is sent when none is pending.
-                "acceptTeleport" => {
-                    let pending = world.islands.region.players.get(&id).and_then(|player| {
-                        let at = player.teleport.awaiting_position?;
-                        Some((player.teleport.latest_id, at, player.yaw, player.pitch))
-                    });
-                    if let Some((teleport, at, yaw, pitch)) = pending {
-                        send(
-                            player,
-                            PlayRequest::AcceptTeleportation {
-                                id: teleport,
-                                x: at.x,
-                                y: at.y,
-                                z: at.z,
-                                yaw,
-                                pitch,
-                            },
-                        )?;
-                    }
-                }
                 "attackPlayer" => {
                     let target = usize::try_from(int(action, "target")?)
                         .ok()
@@ -517,10 +652,49 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         player.motion.sync_goods(to);
                     }
                 }
+                // 客户端一刻的移动：带坐标的移动包，再 `client_tick_end`。
+                // One client tick of movement: a move packet with a position, then
+                // `client_tick_end`.
+                "move" => {
+                    send(
+                        player,
+                        PlayRequest::MovePlayer {
+                            position: Some(position(action)?),
+                            rotation: None,
+                            on_ground: flag(action, "onGround")?,
+                            horizontal_collision: false,
+                        },
+                    )?;
+                    send(player, PlayRequest::Other(serverbound::CLIENT_TICK_END))?;
+                }
+                "destroy" => {
+                    let [x, y, z] = ints::<3>(field(action, "pos")?)?;
+                    sequence += 1;
+                    send(
+                        player,
+                        PlayRequest::PlayerAction {
+                            action: PlayerActionKind::StartDestroyBlock,
+                            pos: BlockPos::new(x, y, z),
+                            face: Direction::from_id(int(action, "face")?),
+                            sequence,
+                        },
+                    )?;
+                }
+                "respawn" => send(
+                    player,
+                    PlayRequest::ClientCommand {
+                        action: ClientCommandKind::PerformRespawn,
+                    },
+                )?,
+                "loaded" => send(player, PlayRequest::Other(serverbound::PLAYER_LOADED))?,
                 other => return Err(format!("unknown action {other:?}")),
             }
         }
+        if !confirmed {
+            client.confirm(&world, tick, &send)?;
+        }
         world.tick_unpaced();
+        client.receive(&world, tick);
         let region = &mut world.islands.region;
         let seen = region
             .game_event_listeners
