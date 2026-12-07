@@ -416,7 +416,7 @@ mod tests {
     use crate::{
         BlockState, BlockTicks, World,
         behaviour::misc::sculk_entity::create_block_entity,
-        cache::{CacheConfig, RedstoneCache},
+        cache::{CacheConfig, CacheStats, RedstoneCache},
         game_event::{GameEvent, dispatch::EventContext},
         interact::{
             run_block_entity_tick_with_cache, run_block_event_phase_with_cache,
@@ -471,8 +471,15 @@ mod tests {
             world.set_block_entity(create_block_entity(SENSOR, false));
         }
 
-        /// 按游戏循环的顺序跑一刻（计划刻、方块事件、方块实体），返回方块事件段的重放次数。
-        fn tick(&mut self, now: i64) -> u64 {
+        fn stats(&self) -> CacheStats {
+            self.cache
+                .as_ref()
+                .map_or_else(CacheStats::default, RedstoneCache::stats)
+        }
+
+        /// 按游戏循环的顺序跑一刻（计划刻、方块事件、方块实体），返回方块事件段
+        /// （活塞伸缩就在这一段）的重放次数和收下的记录数。
+        fn tick(&mut self, now: i64) -> (u64, u64) {
             self.ticks.set_time(now);
             let _ = run_due_ticks_with_cache(
                 &mut self.level,
@@ -480,14 +487,18 @@ mod tests {
                 now,
                 self.cache.as_mut(),
             );
-            let before = self.cache.as_ref().map_or(0, |cache| cache.stats().replays);
+            let before = self.stats();
             let _ = run_block_event_phase_with_cache(
                 &mut self.level,
                 &mut self.ticks,
                 self.cache.as_mut(),
                 now,
             );
-            let replays = self.cache.as_ref().map_or(0, |cache| cache.stats().replays) - before;
+            let after = self.stats();
+            let block_events = (
+                after.replays - before.replays,
+                after.recorded - before.recorded,
+            );
             let _ = run_block_entity_tick_with_cache(
                 &mut self.level,
                 &mut self.ticks,
@@ -495,7 +506,7 @@ mod tests {
                 self.cache.as_mut(),
             );
             self.events.extend(self.level.take_game_event_log());
-            replays
+            block_events
         }
 
         fn sensor(&self) -> BlockState {
@@ -503,16 +514,33 @@ mod tests {
         }
     }
 
-    /// 两台世界同步跑 `count` 刻，逐刻比感测体；返回每刻缓存那台方块事件段的重放次数。
-    fn run(plain: &mut Rig, cached: &mut Rig, now: &mut i64, count: usize) -> Vec<u64> {
-        let mut replays = Vec::with_capacity(count);
+    /// 两台世界同步跑 `count` 刻，逐刻比感测体；返回每刻缓存那台方块事件段的
+    /// （重放次数，收下的记录数）。
+    fn run(plain: &mut Rig, cached: &mut Rig, now: &mut i64, count: usize) -> Vec<(u64, u64)> {
+        let mut block_events = Vec::with_capacity(count);
         for _ in 0..count {
             *now += 1;
-            replays.push(cached.tick(*now));
+            block_events.push(cached.tick(*now));
             plain.tick(*now);
             assert_eq!(cached.sensor(), plain.sensor(), "tick {now}");
         }
-        replays
+        block_events
+    }
+
+    fn rigs() -> (Rig, Rig) {
+        (Rig::new(false), Rig::new(true))
+    }
+
+    /// 两台世界都放上或拿走活塞下面的红石块。
+    fn power(plain: &mut Rig, cached: &mut Rig, on: bool) {
+        let state = if on {
+            BlockState(blocks::REDSTONE_BLOCK)
+        } else {
+            BlockState::AIR
+        };
+        for rig in [plain, cached] {
+            rig.set(POWER_SOURCE, state);
+        }
     }
 
     /// 活塞伸出被缓存重放时，旁边新放的幽匿感测体照样收到 `BLOCK_ACTIVATE`，
@@ -523,28 +551,24 @@ mod tests {
     /// present at replay time.
     #[test]
     fn a_replayed_piston_still_vibrates_a_nearby_sculk_sensor() {
-        let mut plain = Rig::new(false);
-        let mut cached = Rig::new(true);
+        let (mut plain, mut cached) = rigs();
         let mut now = 0;
         // 第一轮没有感测体：伸出、收回各录一条。
-        for rig in [&mut plain, &mut cached] {
-            rig.set(POWER_SOURCE, BlockState(blocks::REDSTONE_BLOCK));
-        }
-        run(&mut plain, &mut cached, &mut now, 5);
-        for rig in [&mut plain, &mut cached] {
-            rig.set(POWER_SOURCE, BlockState::AIR);
-        }
+        power(&mut plain, &mut cached, true);
+        let extend = run(&mut plain, &mut cached, &mut now, 5);
+        assert_eq!(extend[0].1, 1, "没有监听者时伸出照常录下");
+        power(&mut plain, &mut cached, false);
         run(&mut plain, &mut cached, &mut now, 5);
         // 现在才放感测体：它所在的段不在录到的键里，第二次伸出照样命中。
         for rig in [&mut plain, &mut cached] {
             rig.place_sensor();
-            rig.set(POWER_SOURCE, BlockState(blocks::REDSTONE_BLOCK));
         }
-        let replays = run(&mut plain, &mut cached, &mut now, 10);
+        power(&mut plain, &mut cached, true);
+        let extend = run(&mut plain, &mut cached, &mut now, 10);
         assert!(
-            replays[0] > 0,
+            extend[0].0 > 0,
             "第二次伸出必须真的走缓存重放，不是解释执行：{:?}",
-            cached.cache.as_ref().map(RedstoneCache::stats)
+            cached.stats()
         );
         assert_eq!(
             plain.sensor().get(SCULK_SENSOR_PHASE),
@@ -562,5 +586,36 @@ mod tests {
             cached.events, plain.events,
             "重放发出的游戏事件和解释执行逐个相同"
         );
+    }
+
+    /// 录制那一次事件真的投递给了监听者，这条记录就不收：监听者被改的状态没有可重放的
+    /// 表示，下一次同样的伸出照常解释执行，感测体和不开缓存时逐刻相同。
+    ///
+    /// When the recorded event actually reached a listener the record is dropped: the
+    /// listener's changed state has no replayable form, so the next identical extension is
+    /// interpreted and the sensor matches the uncached run tick for tick.
+    #[test]
+    fn a_piston_heard_while_recording_is_not_cached() {
+        let (mut plain, mut cached) = rigs();
+        for rig in [&mut plain, &mut cached] {
+            rig.place_sensor();
+        }
+        let mut now = 0;
+        for _ in 0..2 {
+            power(&mut plain, &mut cached, true);
+            let extend = run(&mut plain, &mut cached, &mut now, 5);
+            assert_eq!(extend[0], (0, 0), "感测体听见了伸出，不录也不重放");
+            power(&mut plain, &mut cached, false);
+            run(&mut plain, &mut cached, &mut now, 50);
+        }
+        assert!(
+            plain
+                .events
+                .iter()
+                .filter(|(event, _, _)| *event == GameEvent::BlockActivate)
+                .count()
+                == 2
+        );
+        assert_eq!(cached.events, plain.events);
     }
 }
