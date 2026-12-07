@@ -140,6 +140,8 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     let invulnerable = match &state.kind {
         crate::entity::KindState::Boat(boat) => boat.invulnerable,
         crate::entity::KindState::Minecart(cart) => cart.invulnerable,
+        crate::entity::KindState::Painting(painting) => painting.invulnerable,
+        crate::entity::KindState::ItemFrame(frame) => frame.invulnerable,
         _ => {
             matches!(&public.kind, crate::entity::KindPublic::EndCrystal(crystal) if crystal.invulnerable)
                 || base.is_some_and(|base| base.invulnerable)
@@ -1043,6 +1045,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 let mut painting =
                     crate::entity::hanging::Painting::new(block_pos, facing, variant);
                 painting.custom_name = tag::field(tag, "CustomName").cloned();
+                painting.invulnerable = tag::bool_or(tag, "Invulnerable", false);
                 EntityKind::Painting(Box::new(painting))
             }
             "minecraft:item_frame" | "minecraft:glow_item_frame" => {
@@ -1067,6 +1070,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 frame.drop_chance = tag::float_or(tag, "ItemDropChance", 1.0);
                 frame.invisible = tag::bool_or(tag, "Invisible", false);
                 frame.fixed = tag::bool_or(tag, "Fixed", false);
+                frame.invulnerable = tag::bool_or(tag, "Invulnerable", false);
                 EntityKind::ItemFrame(Box::new(frame))
             }
             "minecraft:experience_orb" => {

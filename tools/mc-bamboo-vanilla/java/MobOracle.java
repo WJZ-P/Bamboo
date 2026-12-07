@@ -29331,15 +29331,28 @@ public final class MobOracle {
                 "attached_destroy_item_frame_pop",
                 "attached_destroy_item_frame_attack",
                 "attached_destroy_item_frame_tnt",
+                // `_invulnerable`：目标 `setPermanentlyInvulnerable(true)`，`isInvulnerableToBase` 只放过创造玩家；
+                // 爆炸的 `push` 不看它。生存玩家打不动时 `Player.attack` 接着走，这里的 Rust 侧只调
+                // `hurtServer`，所以那两题放在走真实攻击入口的 `vehicle_melee_invulnerable_*`。
+                // `_invulnerable`: the target is `setPermanentlyInvulnerable(true)`; `isInvulnerableToBase` only
+                // lets creative players through and the explosion's `push` ignores it. A survival hit that does
+                // nothing lets `Player.attack` carry on, and the Rust side here only calls `hurtServer`, so those
+                // two cases live in `vehicle_melee_invulnerable_*`, which uses the real attack entry.
+                "attached_destroy_painting_attack_creative_invulnerable",
+                "attached_destroy_painting_tnt_invulnerable",
+                "attached_destroy_item_frame_pop_creative_invulnerable",
+                "attached_destroy_item_frame_tnt_invulnerable",
         };
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
-            boolean isKnot = name.startsWith("attached_destroy_knot_");
-            boolean isPainting = name.startsWith("attached_destroy_painting_");
-            boolean isFrame = name.startsWith("attached_destroy_item_frame_");
-            boolean isTnt = name.endsWith("_tnt");
-            boolean creative = name.endsWith("_creative");
+            boolean invulnerable = name.endsWith("_invulnerable");
+            String base = invulnerable ? name.substring(0, name.length() - "_invulnerable".length()) : name;
+            boolean isKnot = base.startsWith("attached_destroy_knot_");
+            boolean isPainting = base.startsWith("attached_destroy_painting_");
+            boolean isFrame = base.startsWith("attached_destroy_item_frame_");
+            boolean isTnt = base.endsWith("_tnt");
+            boolean creative = base.endsWith("_creative");
 
             BlockPos anchorPos = new BlockPos(4, 64, 0);
             BlockPos sensorPos = isKnot ? new BlockPos(10, 64, 0) : new BlockPos(10, 64, 1);
@@ -29406,13 +29419,15 @@ public final class MobOracle {
                 var painting = new net.minecraft.world.entity.decoration.painting.Painting(
                         world, new BlockPos(4, 64, 1), Direction.SOUTH, kebab);
                 painting.setId(FIRST_ID);
+                painting.setPermanentlyInvulnerable(invulnerable);
                 world.tracked.add(painting);
                 target = painting;
             } else {
                 var frame = new net.minecraft.world.entity.decoration.ItemFrame(
                         world, new BlockPos(4, 64, 1), Direction.SOUTH);
                 frame.setId(FIRST_ID);
-                if (name.equals("attached_destroy_item_frame_pop") || name.equals("attached_destroy_item_frame_tnt")) {
+                frame.setPermanentlyInvulnerable(invulnerable);
+                if (base.startsWith("attached_destroy_item_frame_pop") || base.equals("attached_destroy_item_frame_tnt")) {
                     frame.setItem(new ItemStack(Items.DIAMOND), false);
                 }
                 world.tracked.add(frame);
@@ -29489,7 +29504,9 @@ public final class MobOracle {
                 sensorFrames.append('[').append(phase).append(',').append(power).append(',').append(freq).append(']');
             }
             sensorFrames.append(']');
-            if (emitted.isEmpty() || maxPhase < 1) {
+            // 打不动的无敌目标（生存玩家左键）本来就不发事件。
+            // An invulnerable target a survival player cannot hurt posts no event at all.
+            if (!invulnerable && (emitted.isEmpty() || maxPhase < 1)) {
                 throw new IllegalStateException(name + " did not trigger sensor: emitted=" + emitted
                         + " maxPhase=" + maxPhase);
             }
@@ -32079,7 +32096,11 @@ public final class MobOracle {
      * velocity, sprint flag, charge, plus the `DAMAGE_DEALT` stat's increment and dirtiness.
      */
     private static int playVehicleMelee(Official official, Writer out, String only) throws Exception {
-        // 名字、目标（0 船 / 1 矿车 / 2 无敌船）、主手、附魔（名字、等级交替）、充能、疾跑、下落、着地。
+        // 名字、目标（0 船 / 1 矿车 / 2 无敌船 / 3 无敌画 / 4 放着钻石的无敌展示框 / 5 放着钻石的固定
+        // 展示框）、主手、附魔（名字、等级交替）、充能、疾跑、下落、着地。
+        // Name, target (0 boat / 1 minecart / 2 invulnerable boat / 3 invulnerable painting /
+        // 4 invulnerable frame holding a diamond / 5 fixed frame holding a diamond), main hand,
+        // enchantments (name and level alternating), charge, sprint, fall, on ground.
         Object[][] specs = {
                 {"vehicle_melee_boat_weak", 0, Items.AIR, new String[0], 0, false, 0.0, true},
                 {"vehicle_melee_boat_strong", 0, Items.AIR, new String[0], 20, false, 0.0, true},
@@ -32094,6 +32115,9 @@ public final class MobOracle {
                 {"vehicle_melee_invulnerable_boat", 2, Items.AIR, new String[0], 20, false, 0.0, true},
                 {"vehicle_melee_boat_mace_wind_burst", 0, Items.MACE,
                         new String[] {"minecraft:wind_burst", "1"}, 33, false, 5.0, false},
+                {"vehicle_melee_invulnerable_painting", 3, Items.AIR, new String[0], 20, false, 0.0, true},
+                {"vehicle_melee_invulnerable_item_frame", 4, Items.STICK, new String[0], 20, true, 0.0, true},
+                {"vehicle_melee_fixed_item_frame", 5, Items.AIR, new String[0], 20, false, 0.0, true},
         };
         java.lang.reflect.Field dirtyField = net.minecraft.stats.ServerStatsCounter.class.getDeclaredField("dirty");
         dirtyField.setAccessible(true);
@@ -32117,6 +32141,11 @@ public final class MobOracle {
             world.nextId = FIRST_ID;
             world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
             world.getRandom().setSeed(1L);
+            // 依附实体的 `skipAttackInteraction` 问 `mayInteract`；假服务器没有管理员表，出生点保护由
+            // Bamboo 的游戏层管，这里放行。
+            // An attached entity's `skipAttackInteraction` asks `mayInteract`; the fake server has no
+            // op list and Bamboo's game layer owns spawn protection, so allow it here.
+            world.mayInteractAnywhere = true;
             for (int x = -4; x <= 4; x++) {
                 for (int z = -4; z <= 6; z++) {
                     world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
@@ -32127,12 +32156,34 @@ public final class MobOracle {
             world.packets = all::add;
             world.particlePackets = true;
 
-            Entity target = kind == 1
-                    ? new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, world)
-                    : new net.minecraft.world.entity.vehicle.boat.Boat(EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
-            target.setId(FIRST_ID);
-            target.setPos(0.5, 64.0, 2.5);
-            if (kind == 2) {
+            Entity target;
+            if (kind >= 3) {
+                // 画和展示框挂在 (0, 64, 2) 那块黑曜石朝北的一面。
+                // Paintings and frames hang on the north face of the obsidian at (0, 64, 2).
+                world.blocks.put(BlockPos.asLong(0, 64, 2), Blocks.OBSIDIAN.defaultBlockState());
+                if (kind == 3) {
+                    var kebab = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT)
+                            .getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+                    target = new net.minecraft.world.entity.decoration.painting.Painting(
+                            world, new BlockPos(0, 64, 1), Direction.NORTH, kebab);
+                } else {
+                    var frame = new net.minecraft.world.entity.decoration.ItemFrame(
+                            world, new BlockPos(0, 64, 1), Direction.NORTH);
+                    frame.setItem(new ItemStack(Items.DIAMOND), false);
+                    if (kind == 5) {
+                        put(net.minecraft.world.entity.decoration.ItemFrame.class, frame, "fixed", Boolean.TRUE);
+                    }
+                    target = frame;
+                }
+                target.setId(FIRST_ID);
+            } else {
+                target = kind == 1
+                        ? new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, world)
+                        : new net.minecraft.world.entity.vehicle.boat.Boat(EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                target.setId(FIRST_ID);
+                target.setPos(0.5, 64.0, 2.5);
+            }
+            if (kind == 2 || kind == 3 || kind == 4) {
                 target.setPermanentlyInvulnerable(true);
             }
             setRandom(target, 7L);
@@ -32200,6 +32251,15 @@ public final class MobOracle {
                         + car.getHurtDir() + "," + Double.doubleToRawLongBits(d.x) + ","
                         + Double.doubleToRawLongBits(d.y) + "," + Double.doubleToRawLongBits(d.z) + ","
                         + car.getRemainingFireTicks() + "]";
+            } else if (!target.isRemoved() && target instanceof net.minecraft.world.entity.decoration.BlockAttachedEntity attached) {
+                // 依附实体：`[框里物品数（画是 0）, 0, 0, dx, dy, dz, 火刻数]`。
+                // Attached entities: `[items in the frame (0 for a painting), 0, 0, dx, dy, dz, fire ticks]`.
+                int count = attached instanceof net.minecraft.world.entity.decoration.ItemFrame frame
+                        ? frame.getItem().getCount() : 0;
+                Vec3 d = attached.getDeltaMovement();
+                targetState = "[" + count + ",0,0," + Double.doubleToRawLongBits(d.x) + ","
+                        + Double.doubleToRawLongBits(d.y) + "," + Double.doubleToRawLongBits(d.z) + ","
+                        + attached.getRemainingFireTicks() + "]";
             }
             StringBuilder enchantJson = new StringBuilder("[");
             for (int i = 0; i < enchants.length; i += 2) {

@@ -1422,15 +1422,34 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
     let capture = Capture::default();
     region.links.add(id, Box::new(capture.clone()));
     let position = Vec3::new(0.5, 64.0, 2.5);
-    let mut target = if scene.kind == 1 {
-        Entity::minecart(MinecartKind::Rideable, position)
-    } else {
-        Entity::boat(ids::OAK_BOAT, position)
+    // 3 无敌画、4 放着钻石的无敌展示框、5 放着钻石的固定展示框，挂在 (0, 64, 2) 朝北的一面。
+    // 3 an invulnerable painting, 4 an invulnerable frame holding a diamond, 5 a fixed frame
+    // holding a diamond, hung on the north face of (0, 64, 2).
+    if scene.kind >= 3 {
+        region
+            .chunks
+            .set_block(BlockPos::new(0, 64, 2), blocks::OBSIDIAN);
+    }
+    let attach = BlockPos::new(0, 64, 1);
+    let mut target = match scene.kind {
+        1 => Entity::minecart(MinecartKind::Rideable, position),
+        3 => Entity::painting(
+            attach,
+            mc_bamboo_core::Direction::North,
+            mc_bamboo_data::painting::DEFAULT_VARIANT,
+        ),
+        4 | 5 => Entity::item_frame(attach, mc_bamboo_core::Direction::North, false),
+        _ => Entity::boat(ids::OAK_BOAT, position),
     };
-    if scene.kind == 2
-        && let EntityKind::Boat(boat) = &mut target.kind
-    {
-        boat.invulnerable = true;
+    match &mut target.kind {
+        EntityKind::Boat(boat) if scene.kind == 2 => boat.invulnerable = true,
+        EntityKind::Painting(painting) => painting.invulnerable = true,
+        EntityKind::ItemFrame(frame) => {
+            frame.item = ItemStack::new(items::DIAMOND, 1);
+            frame.invulnerable = scene.kind == 4;
+            frame.fixed = scene.kind == 5;
+        }
+        _ => {}
     }
     let uid = region.entities.spawn(target);
     region.links.flush();
@@ -1459,13 +1478,20 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
         .get(uid)
         .filter(|entity| !entity.removed)
         .and_then(|entity| {
+            // 依附实体的第一位是框里的物品数（画是 0），后两位是 0。
+            // For attached entities the first slot is the framed item count (0 for a
+            // painting) and the next two are 0.
             let (damage, hurt_time, hurt_dir) = match &entity.kind {
-                EntityKind::Boat(boat) => (boat.damage, boat.hurt_time, boat.hurt_dir),
-                EntityKind::Minecart(cart) => (cart.damage, cart.hurt_time, cart.hurt_dir),
+                EntityKind::Boat(boat) => (boat.damage.to_bits(), boat.hurt_time, boat.hurt_dir),
+                EntityKind::Minecart(cart) => {
+                    (cart.damage.to_bits(), cart.hurt_time, cart.hurt_dir)
+                }
+                EntityKind::Painting(_) => (0, 0, 0),
+                EntityKind::ItemFrame(frame) => (frame.item.count as u32, 0, 0),
                 _ => return None,
             };
             Some([
-                i64::from(damage.to_bits()),
+                i64::from(damage),
                 i64::from(hurt_time),
                 i64::from(hurt_dir),
                 entity.delta.x.to_bits() as i64,

@@ -1000,6 +1000,19 @@ fn try_attack_hanging(
     interaction::send_effects(region, Some(id), &effects);
     if hurt {
         entity_sync::broadcast_swing(region, id, Hand::Main);
+    } else {
+        // `skipAttackInteraction` 返回 `hurtOrSimulate` 的结果：没打动（`Invulnerable`、生存打
+        // 固定展示框）时它是假，`Player.attack` 接着走一遍不受伤的攻击。附魔伤害只按
+        // `#sensitive_to_*` 加成，画和展示框都不在里面，和交互实体一样。
+        // `skipAttackInteraction` returns the `hurtOrSimulate` result: when the hit does
+        // nothing (`Invulnerable`, a survival hit on a fixed frame) it is false and
+        // `Player.attack` carries on without damage. Enchanted damage only adds for
+        // `#sensitive_to_*`, which holds neither paintings nor frames, as for interactions.
+        let ticker = region
+            .players
+            .get(&id)
+            .map_or(0, |player| player.attack_strength_ticker);
+        attack_without_damage(region, id, held, ticker);
     }
     true
 }
@@ -2533,8 +2546,12 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
                 (_, KindState::Minecart(cart)) if !cart.invulnerable => {
                     (SpearTarget::Vehicle, 0.0, None)
                 }
-                (KindPublic::Painting(painting), _) => (attached(false), 0.0, Some(painting.pos)),
-                (KindPublic::ItemFrame(frame), _) => (attached(false), 0.0, Some(frame.pos)),
+                (_, KindState::Painting(painting)) if !painting.invulnerable => {
+                    (attached(false), 0.0, Some(painting.pos))
+                }
+                (_, KindState::ItemFrame(frame)) if !frame.invulnerable => {
+                    (attached(false), 0.0, Some(frame.pos))
+                }
                 (KindPublic::LeashKnot { pos }, _) => (attached(false), 0.0, Some(*pos)),
                 (KindPublic::Cushion(seat), _) if !seat.base.invulnerable => {
                     (attached(true), 0.0, Some(seat.pos))
@@ -2723,15 +2740,17 @@ fn push_non_living(world: &mut World<'_>, entity_id: i32, amount: f32, yaw: f32)
 
 /// `Player.stabAttack` 打依附实体：`cannotAttack` 先跑 `BlockAttachedEntity.skipAttackInteraction`，
 /// `mayInteract` 不成立就到此为止，否则用普通的 `playerAttack` 伤害 0 打一下，打碎了也到此为止
-/// （不算命中）。打不碎的只有不许建造的玩家对坐垫、非创造玩家对固定展示框；矛的伤害对它们同样
-/// 不成立，带击退时 `push` 把坐垫推碎（固定展示框不理 `push`），算命中。
+/// （不算命中）。打不碎的只有不许建造的玩家对坐垫、非创造玩家对固定展示框（`Invulnerable` 的
+/// 早在 `isInvulnerableToPiercingWeapon` 被射线穿过）；矛的伤害对它们同样不成立，带击退时
+/// `push` 把坐垫推碎（固定展示框不理 `push`），算命中。
 ///
 /// `Player.stabAttack` on a block-attached entity: `cannotAttack` first runs
 /// `BlockAttachedEntity.skipAttackInteraction`, which stops on a failed `mayInteract` and
 /// otherwise hits with a plain `playerAttack` of 0; breaking it also stops there (not a hit).
 /// Only a cushion against a player who may not build and a fixed item frame against a
-/// non-creative player survive; the spear damage fails on them too, and with knockback the
-/// `push` breaks the cushion (a fixed frame ignores `push`), which counts as a hit.
+/// non-creative player survive (an `Invulnerable` one was already passed through by
+/// `isInvulnerableToPiercingWeapon`); the spear damage fails on them too, and with knockback
+/// the `push` breaks the cushion (a fixed frame ignores `push`), which counts as a hit.
 ///
 /// `knockback` 是 `dealsKnockback`。 / `knockback` is `dealsKnockback`.
 fn stab_attached(
@@ -2754,9 +2773,7 @@ fn stab_attached(
     if broken || !knockback {
         return false;
     }
-    if cushion_denied {
-        world.push_cushion(target.id);
-    }
+    world.push_attached(target.id);
     true
 }
 
@@ -3989,6 +4006,33 @@ mod tests {
                 .entities
                 .public_at(painting)
                 .is_none_or(|public| public.removed)
+        );
+    }
+
+    /// `Invulnerable` 的画 `isInvulnerableToPiercingWeapon`，射线直接穿过：不然生存模式的矛
+    /// 打不动它，击退的 `push` 会把它推下墙。
+    ///
+    /// An `Invulnerable` painting is `isInvulnerableToPiercingWeapon`, so the ray passes
+    /// through; otherwise a survival spear would fail to hurt it and the knockback `push`
+    /// would knock it off the wall.
+    #[test]
+    fn a_spear_stab_passes_through_an_invulnerable_painting() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+        use mc_bamboo_core::Direction;
+        let (mut region, id) = spear_region(GameMode::Survival);
+        let mut entity = Entity::painting(BlockPos::new(0, 65, 1), Direction::North, 0);
+        if let EntityKind::Painting(painting) = &mut entity.kind {
+            painting.invulnerable = true;
+        }
+        let painting = region.entities.spawn(entity);
+
+        on_stab(&mut region, id);
+
+        assert!(
+            region
+                .entities
+                .public_at(painting)
+                .is_some_and(|public| !public.removed)
         );
     }
 

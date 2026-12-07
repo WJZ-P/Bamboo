@@ -1320,3 +1320,42 @@ fn a_minecart_keeps_its_silent_flag_across_a_reload() {
         assert_eq!(public.silent, silent, "{kind}");
     }
 }
+
+/// 画和展示框的 `Invulnerable`：`Entity.load` 读进来，`Entity.saveWithoutId` 照写；不带这个键
+/// 的读进来不是无敌。改坏确认：画和展示框存档不读 `Invulnerable` 时这条失败。
+///
+/// The `Invulnerable` flag of paintings and item frames: `Entity.load` reads it and
+/// `Entity.saveWithoutId` writes it back; without the key they load vulnerable.
+#[test]
+fn paintings_and_item_frames_keep_their_invulnerable_flag_across_a_reload() {
+    use crate::entity::KindState;
+
+    let invulnerable_of = |state: &KindState| match state {
+        KindState::Painting(painting) => painting.invulnerable,
+        KindState::ItemFrame(frame) => frame.invulnerable,
+        _ => panic!("a painting or an item frame"),
+    };
+    for invulnerable in [false, true] {
+        let mut painting = Entity::painting(
+            BlockPos::new(0, 64, 1),
+            Direction::North,
+            mc_bamboo_data::painting::DEFAULT_VARIANT,
+        );
+        if let EntityKind::Painting(p) = &mut painting.kind {
+            p.invulnerable = invulnerable;
+        }
+        let mut frame = Entity::item_frame(BlockPos::new(0, 64, 1), Direction::North, true);
+        if let EntityKind::ItemFrame(f) = &mut frame.kind {
+            f.invulnerable = invulnerable;
+        }
+        for entity in [painting, frame] {
+            let stored = write_entity(&entity.split()).unwrap();
+            assert_eq!(
+                field(&stored, "Invulnerable"),
+                Some(&Tag::Byte(i8::from(invulnerable)))
+            );
+            let reloaded = read_entity(&stored, 2).unwrap().unwrap();
+            assert_eq!(invulnerable_of(&reloaded.state.kind), invulnerable);
+        }
+    }
+}

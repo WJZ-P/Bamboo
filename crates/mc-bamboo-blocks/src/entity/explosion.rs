@@ -1521,7 +1521,6 @@ enum BlastTargetKind {
     /// pushed (`ItemFrame.push`).
     Attached {
         pushable: bool,
-        cushion: bool,
     },
     /// `VehicleEntity`（船和矿车）。 / `VehicleEntity` (boats and minecarts).
     Vehicle,
@@ -1604,17 +1603,11 @@ fn blast_target_kind(
         {
             return None;
         }
-        S::Painting(_) | S::LeashKnot(_) => BlastTargetKind::Attached {
-            pushable: true,
-            cushion: false,
-        },
+        S::Painting(_) | S::LeashKnot(_) | S::Cushion(_) => {
+            BlastTargetKind::Attached { pushable: true }
+        }
         S::ItemFrame(frame) => BlastTargetKind::Attached {
             pushable: !frame.fixed,
-            cushion: false,
-        },
-        S::Cushion(_) => BlastTargetKind::Attached {
-            pushable: true,
-            cushion: true,
         },
         S::Boat(_) | S::Minecart(_) if vehicles_ignore => return None,
         S::Boat(_) | S::Minecart(_) => BlastTargetKind::Vehicle,
@@ -1753,16 +1746,12 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
                 }
             });
         }
-        BlastTargetKind::Attached { pushable, cushion } => {
+        BlastTargetKind::Attached { pushable } => {
             // `BlockAttachedEntity.push`：没被移除、推力非零时 `kill` 加 `dropItem(null)`。
             // `BlockAttachedEntity.push`: a live entity with a nonzero push is killed and
             // drops with no source.
             if pushable && finite && knock.length_sqr() > 0.0 {
-                if cushion {
-                    super::cushion::break_and_drop(world, uid, false);
-                } else {
-                    super::hanging::hurt(world, uid, super::hanging::HangingHurt::explosion(false));
-                }
+                super::hanging::push(world, uid);
             }
         }
         BlastTargetKind::Decor => {
