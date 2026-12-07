@@ -429,6 +429,9 @@ public final class MobOracle {
             if (only == null || "vehicle_container".startsWith(only) || only.startsWith("vehicle_container")) {
                 cases += playVehicleContainer(official, out, only);
             }
+            if (only == null || "vehicle_dismount".startsWith(only) || only.startsWith("vehicle_dismount")) {
+                cases += playVehicleDismount(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -30813,6 +30816,113 @@ public final class MobOracle {
                     + ",\"frames\":" + frames
                     + ",\"events\":" + eventsJson
                     + ",\"nextRandom\":" + boat.getRandom().nextInt() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 载具被玩家打掉时乘客下车：`Entity.setRemoved` 让每个乘客 `stopRiding`，`removeVehicle`
+     * 从乘客发 `ENTITY_DISMOUNT`，坐标是载具的。船上一个僵尸、船上僵尸和猪、玩家打自己坐的船、
+     * 矿车上一个僵尸。比全部游戏事件的名字、来源（玩家 / 第几个乘客 / 载具 / 无）和位置，两侧
+     * 都不滤事件。
+     *
+     * Passengers getting off a vehicle a player breaks: `Entity.setRemoved` makes each passenger
+     * `stopRiding`, and `removeVehicle` posts `ENTITY_DISMOUNT` from the passenger at the
+     * vehicle's position. Compares every game event's name, source and position; neither side
+     * filters.
+     */
+    private static int playVehicleDismount(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "vehicle_dismount_boat_mob",
+                "vehicle_dismount_boat_two",
+                "vehicle_dismount_boat_player",
+                "vehicle_dismount_minecart_mob",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
+            world.gameEventSourceLog = new ArrayList<>();
+            for (int x = 0; x <= 11; x++) {
+                for (int z = -2; z <= 2; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "VehicleDismountOracle"), ClientInformation.createDefault());
+            player.setId(FIRST_ID + 1024);
+            player.setPos(3.0, 64.0, 0.5);
+            ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+            put(ServerGamePacketListenerImpl.class, connection, "player", player);
+            put(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+            put(ServerCommonPacketListenerImpl.class, connection, "connection",
+                    new Connection(PacketFlow.CLIENTBOUND));
+            ((RecordingListener) connection).bytes = new Bytes(official.registries);
+            put(ServerPlayer.class, player, "connection", connection);
+            world.playersList().add(player);
+            world.tracked.add(player);
+
+            world.nextId = FIRST_ID;
+            Entity vehicle;
+            if (name.contains("_boat")) {
+                vehicle = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+            } else {
+                vehicle = new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, world);
+            }
+            vehicle.setId(FIRST_ID);
+            vehicle.setPos(4.5, 64.0, 0.5);
+            setRandom(vehicle, 91L);
+            world.tracked.add(vehicle);
+            List<Entity> passengers = new ArrayList<>();
+            if (name.endsWith("_player")) {
+                player.startRiding(vehicle);
+            } else {
+                EntityType<? extends Mob>[] types = name.endsWith("_two")
+                        ? new EntityType[] {EntityTypes.ZOMBIE, EntityTypes.PIG}
+                        : new EntityType[] {EntityTypes.ZOMBIE};
+                int next = FIRST_ID + 1;
+                for (EntityType<? extends Mob> type : types) {
+                    Mob mob = type.create(world, EntitySpawnReason.COMMAND);
+                    mob.setId(next++);
+                    mob.snapTo(4.5, 64.0, 0.5, 0.0F, 0.0F);
+                    mob.setNoAi(true);
+                    world.tracked.add(mob);
+                    mob.startRiding(vehicle);
+                    passengers.add(mob);
+                }
+            }
+            world.gameEventSourceLog.clear();
+
+            vehicle.hurtServer(world, world.damageSources().playerAttack(player), 5.0F);
+
+            JsonArray eventsArr = new JsonArray();
+            for (String ev : world.gameEventSourceLog) {
+                int bar = ev.indexOf('|');
+                int at = ev.indexOf('@');
+                int source = Integer.parseInt(ev.substring(bar + 1, at));
+                String label = "other";
+                if (source == -1) {
+                    label = "none";
+                } else if (source == player.getId()) {
+                    label = "player";
+                } else if (source == vehicle.getId()) {
+                    label = "vehicle";
+                } else {
+                    for (int i = 0; i < passengers.size(); i++) {
+                        if (passengers.get(i).getId() == source) label = "passenger" + i;
+                    }
+                }
+                eventsArr.add(ev.substring(0, bar) + ":" + label + ev.substring(at));
+            }
+            out.write("{\"type\":\"vehicleDismount\",\"name\":" + jsonString(name)
+                    + ",\"vehicleAlive\":" + !vehicle.isRemoved()
+                    + ",\"events\":" + eventsArr + "}\n");
             written++;
         }
         out.flush();

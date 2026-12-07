@@ -111,6 +111,7 @@ mod undead_horse;
 mod vault;
 mod vehicle_combat;
 mod vehicle_container;
+mod vehicle_dismount;
 mod vehicle_player_hurt;
 mod village_spawn;
 mod villager;
@@ -283,6 +284,7 @@ enum Line {
     VehiclePlayerHurt(Box<vehicle_player_hurt::VehiclePlayerHurtCase>),
     ProjectileShoot(Box<projectile_shoot::ProjectileShootCase>),
     VehicleContainer(Box<vehicle_container::VehicleContainerCase>),
+    VehicleDismount(Box<vehicle_dismount::VehicleDismountCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3029,6 +3031,7 @@ impl Report {
                 Line::VehiclePlayerHurt(case) => self.replay_vehicle_player_hurt(&case),
                 Line::ProjectileShoot(case) => self.replay_projectile_shoot(&case),
                 Line::VehicleContainer(case) => self.replay_vehicle_container(&case),
+                Line::VehicleDismount(case) => self.replay_vehicle_dismount(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

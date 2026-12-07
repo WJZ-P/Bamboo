@@ -1183,3 +1183,112 @@ pub fn replay_vehicle_container(name: &str) -> VehicleContainerSample {
         .collect();
     VehicleContainerSample { opened, events }
 }
+
+/// 载具被玩家打掉时乘客下车的样本：载具还在不在、游戏事件（事件、来源、位置）。来源
+/// 是 `player` / `vehicle` / `passengerN` / `none`。
+///
+/// One sample of passengers getting off a vehicle a player breaks: whether the vehicle is
+/// still there and the game events (event, source, position). The source is `player`,
+/// `vehicle`, `passengerN` or `none`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleDismountSample {
+    pub vehicle_alive: bool,
+    pub events: Vec<(mc_bamboo_blocks::game_event::GameEvent, String, Vec3)>,
+}
+
+/// 照 `MobOracle.playVehicleDismount` 的场景：船或矿车载着僵尸（和猪）或者玩家自己，玩家打
+/// 一下（5 点）把它打掉。走生产代码 `riding::mount`、`World::start_riding_with_limit` 和
+/// `player_hurt::hurt_vehicle_effects`。
+///
+/// The `MobOracle.playVehicleDismount` scene: a boat or minecart carrying a zombie (and a
+/// pig) or the player, broken by one 5-point hit, through the production `riding::mount`,
+/// `World::start_riding_with_limit` and `player_hurt::hurt_vehicle_effects`.
+pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
+    use mc_bamboo_blocks::entity::{JavaRandom, minecart::MinecartKind, mob::MobType};
+
+    let mut region = Region::new(2, 20, false);
+    for x in 0..=11 {
+        for z in -2..=2 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::OBSIDIAN);
+        }
+    }
+    let id = PlayerId(1);
+    let player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "VehicleDismountOracle".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(3.0, 64.0, 0.5),
+    );
+    region.insert_player(player);
+    region.links.add(id, Box::new(Capture::default()));
+
+    let at = Vec3::new(4.5, 64.0, 0.5);
+    let mob_types: &[MobType] = if name.ends_with("_player") {
+        &[]
+    } else if name.ends_with("_two") {
+        &[MobType::Zombie, MobType::Pig]
+    } else {
+        &[MobType::Zombie]
+    };
+    let (uid, passengers) = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let entity = if name.contains("_boat") {
+            Entity::boat(ids::OAK_BOAT, at)
+        } else {
+            Entity::minecart(MinecartKind::Rideable, at)
+        };
+        let uid = world.spawn_entity(entity);
+        world.with_entity_mut(uid, &mut |entity| entity.random = JavaRandom::new(91));
+        let mut passengers = Vec::new();
+        for &mob_type in mob_types {
+            let mob = world.spawn_entity(Entity::by_mob_type(mob_type, at));
+            world.with_entity_mut(mob, &mut |entity| {
+                if let Some(state) = entity.kind.mob_mut() {
+                    state.no_ai = true;
+                }
+            });
+            world.start_riding_with_limit(mob, uid, 2);
+            passengers.push(mob);
+        }
+        (uid, passengers)
+    };
+    if name.ends_with("_player") {
+        crate::riding::mount(&mut region, id, uid);
+    }
+    region.game_event_listeners.observed = Some(Vec::new());
+    let effects = crate::player_hurt::hurt_vehicle_effects(&mut region, id, uid, 5.0);
+    crate::interaction::send_effects(&mut region, Some(id), &effects);
+    crate::riding::tick(&mut region);
+    let vehicle_alive = region
+        .entities
+        .get(uid)
+        .is_some_and(|entity| !entity.removed);
+    let events = region
+        .game_event_listeners
+        .observed
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(event, at, context)| {
+            let source = match context.source_entity {
+                None => "none".to_owned(),
+                Some(source) if source == id.0 => "player".to_owned(),
+                Some(source) if source == uid => "vehicle".to_owned(),
+                Some(source) => passengers
+                    .iter()
+                    .position(|&passenger| passenger == source)
+                    .map_or_else(|| "other".to_owned(), |index| format!("passenger{index}")),
+            };
+            (event, source, at)
+        })
+        .collect();
+    VehicleDismountSample {
+        vehicle_alive,
+        events,
+    }
+}

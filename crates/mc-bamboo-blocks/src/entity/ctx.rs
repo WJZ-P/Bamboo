@@ -4122,7 +4122,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.with_entity_mut(other, &mut |cart| super::minecart::push_minecart(cart, me));
         }
         Command::MinecartPushAndPickup => super::minecart::push_and_pickup(me, world),
-        Command::MinecartEject { passengers } => world.eject_passenger_ids(&passengers),
+        Command::MinecartEject { passengers } => {
+            world.eject_passenger_ids(&passengers);
+            world.dismount_events(&passengers, me.position, false);
+        }
         Command::TickMinecartSpawner => super::minecart::tick_spawner(me, world),
         Command::ActivateMinecartCommand(activation) => {
             world.push_effect(crate::Effect::RunMinecartCommand(activation));

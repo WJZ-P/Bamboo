@@ -5293,6 +5293,7 @@ impl<'a> World<'a> {
         }
         if let Some(list) = passengers {
             self.eject_passenger_ids(&list);
+            self.dismount_events(&list, pos, true);
         }
         self.with_entity_mut(id, &mut |entity| entity.discard());
         if !killed {
@@ -6536,6 +6537,34 @@ impl<'a> World<'a> {
             return;
         };
         self.eject_passenger_ids(&list);
+        self.dismount_events(&list, vehicle.position, vehicle.removed);
+    }
+
+    /// `Entity.removeVehicle`：每个下车的乘客按乘客表顺序从自己发 `ENTITY_DISMOUNT`，坐标是
+    /// 载具的。玩家乘客由游戏层稍后 `stop_riding`，载具还在时那边自己发；载具已经被移除
+    /// （`vehicle_gone`）时那边找不到载具坐标，在这里发。
+    ///
+    /// `Entity.removeVehicle`: each passenger getting off posts `ENTITY_DISMOUNT` from itself
+    /// at the vehicle's position, in passenger order. Player passengers are stopped later by
+    /// the game layer, which posts the event itself while the vehicle exists; once the vehicle
+    /// is removed (`vehicle_gone`) it has no position left there, so the event is posted here.
+    pub(crate) fn dismount_events(
+        &mut self,
+        passengers: &[EntityUid],
+        vehicle_position: Vec3,
+        vehicle_gone: bool,
+    ) {
+        for &passenger in passengers {
+            if passenger < crate::entity::FIRST_ENTITY_ID && !vehicle_gone {
+                continue;
+            }
+            self.game_event_with_entity(
+                crate::game_event::GameEvent::EntityDismount,
+                vehicle_position,
+                Some(passenger),
+                None,
+            );
+        }
     }
 
     pub(crate) fn eject_passenger_ids(&mut self, list: &[EntityUid]) {
