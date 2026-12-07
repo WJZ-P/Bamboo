@@ -378,6 +378,7 @@ impl Report {
                         player_uuid: uuid,
                         hand: Hand::Main,
                         held: ItemStack::new(held, 1),
+                        other_item: mc_bamboo_data::items::AIR,
                         creative: false,
                         position: Vec3::new(1.5, 63.0, 0.5),
                         player_height: 1.8,

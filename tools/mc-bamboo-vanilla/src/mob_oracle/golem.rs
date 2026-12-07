@@ -466,6 +466,7 @@ fn interact(world: &mut World<'_>, id: i32, player: i32, held: ItemStack, wrong_
         } else {
             held
         },
+        other_item: mc_bamboo_data::items::AIR,
         creative: false,
         position: Vec3::new(2.5, 64.0, 0.5),
         player_height: 1.8,

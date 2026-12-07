@@ -500,6 +500,7 @@ mod tests {
             player_uuid: [0; 16],
             hand: mc_bamboo_core::Hand::Main,
             held: mc_bamboo_protocol::item::ItemStack::new(item, 1),
+            other_item: mc_bamboo_data::items::AIR,
             creative: false,
             position: Vec3::default(),
             player_height: 1.8,

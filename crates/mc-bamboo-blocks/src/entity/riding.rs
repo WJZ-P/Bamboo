@@ -196,29 +196,6 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         return Vec3::new(0.0, f64::from(height), 0.0);
     };
     let (_, height) = mob.dimensions();
-    if mob.mob_type.is_camel() {
-        // `Camel.getPassengerAttachmentPoint` 覆写了默认的 PASSENGER 点。
-        // 站直且不在换姿势过渡时 `getBodyAnchorAnimationYOffset` 返回
-        // `height - 0.375`；两名乘客时第一名在 z=+0.5，第二名在 z=-0.7
-        // （乘客是 `Animal` 时再加 0.2）。坐着 / 过渡的动画偏移留给已知限制。
-        //
-        // `Camel.getPassengerAttachmentPoint` overrides the default PASSENGER
-        // point. Standing and out of a pose transition, the body-anchor offset
-        // is `height - 0.375`; with two passengers the first sits at z=+0.5 and
-        // the second at z=-0.7 (plus 0.2 when the passenger is an `Animal`).
-        // Sitting / transition animation offsets remain a known limitation.
-        let first = index == 0;
-        // `f6` 是 f32：`0.5F` 或者 `-0.7F`（`Animal` 乘客再加 `0.2F`），
-        // 乘 `partialTick=1.0F` 后才转成双精度，所以 -0.7 要用 f32 的位。
-        // `f6` is f32: `0.5F` or `-0.7F` (plus `0.2F` for an `Animal`),
-        // multiplied by `partialTick=1.0F` before widening; keep the f32 bits.
-        let z = f64::from(if vehicle.passengers.len() <= 1 || first {
-            0.5_f32
-        } else {
-            -0.7_f32
-        });
-        return Vec3::new(0.0, f64::from(height - 0.375_f32), z);
-    }
     // 注册表里的 PASSENGER 点是 JSON 里的双精度数，按 f64 原样用；`ridingOffset`
     // 给 VEHICLE 点是 f32，两者不能混（0.7 和 0.7f 差 1.19e-8）。
     // Registered PASSENGER points are doubles from JSON and stay f64 here; the
@@ -357,11 +334,18 @@ fn vehicle_attachment(passenger: &EntityPublic) -> Vec3 {
 }
 
 /// `Entity.positionRider` 算出的乘客位置：载具位置 + 载具的 `PASSENGER` 点
-/// （按载具朝向旋转）− 乘客自己的 `VEHICLE` 点（按乘客朝向旋转）。
+/// （按载具朝向旋转）− 乘客自己的 `VEHICLE` 点（按乘客朝向旋转）。`time` 是
+/// `getGameTime()`：骆驼背的高度随坐下 / 站起的过渡变。
 ///
 /// The position computed by `Entity.positionRider`: vehicle position + the
 /// vehicle's rotated `PASSENGER` point − the passenger's rotated `VEHICLE` point.
-pub fn rider_position(vehicle: &EntityPublic, passenger: &EntityPublic, index: usize) -> Vec3 {
+/// `time` is `getGameTime()`: a camel's back moves through its sit / stand transitions.
+pub fn rider_position(
+    vehicle: &EntityPublic,
+    passenger: &EntityPublic,
+    index: usize,
+    time: i64,
+) -> Vec3 {
     if let KindPublic::Boat(boat) = &vehicle.kind {
         // 船覆写了 PASSENGER 附着点，`passenger_attachment_point` 内部已经按
         // `-yRot` 旋转，不能再走通用的 `rotate`。
@@ -378,7 +362,21 @@ pub fn rider_position(vehicle: &EntityPublic, passenger: &EntityPublic, index: u
             .add(mount)
             .subtract(vehicle_attachment(passenger));
     }
-    let mount = if matches!(&vehicle.kind, KindPublic::Minecart(_)) {
+    let mount = if let KindPublic::Mob(mob) = &vehicle.kind
+        && mob.mob_type.is_camel()
+    {
+        // `Camel.getPassengerAttachmentPoint` 覆写了默认的 PASSENGER 点，自己转好朝向。
+        // `Camel.getPassengerAttachmentPoint` overrides the PASSENGER point and turns it itself.
+        let animal = matches!(&passenger.kind, KindPublic::Mob(mob) if mob.mob_type.is_animal());
+        super::mob::camel::passenger_attachment(
+            mob,
+            vehicle.yaw,
+            time,
+            index,
+            vehicle.passengers.len(),
+            animal,
+        )
+    } else if matches!(&vehicle.kind, KindPublic::Minecart(_)) {
         if matches!(
             passenger.kind.mob_type(),
             Some(MobType::Villager | MobType::WanderingTrader)

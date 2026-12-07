@@ -1651,6 +1651,7 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
                         &vehicle_public,
                         &passenger_public,
                         tree[within].passenger_index,
+                        parallel_blocks.game_time(),
                     );
                     me.position = at;
                 } else {

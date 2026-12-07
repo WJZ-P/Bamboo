@@ -1242,6 +1242,7 @@ mod tests {
             } else {
                 ItemStack::new(item, 1)
             },
+            other_item: mc_bamboo_data::items::AIR,
             creative: false,
             position: Vec3::default(),
             player_height: 1.8,
@@ -1367,6 +1368,7 @@ mod tests {
             player_uuid: [player; 16],
             hand: mc_bamboo_core::Hand::Main,
             held,
+            other_item: mc_bamboo_data::items::AIR,
             creative: false,
             position: Vec3::default(),
             player_height: 1.8,

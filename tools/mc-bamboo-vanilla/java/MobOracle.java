@@ -33205,6 +33205,13 @@ public final class MobOracle {
             int teleportAck = 1;
             /** 游戏规则 `keepInventory`。 / The `keepInventory` game rule. */
             boolean keepInventory;
+            /**
+             * 逐刻比每名玩家开着的菜单：`containerMenu.containerId`，0 是自己的物品栏。
+             *
+             * Compare every player's open menu per tick: `containerMenu.containerId`, 0 being
+             * their own inventory.
+             */
+            boolean menus;
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -33367,6 +33374,27 @@ public final class MobOracle {
                 act(tick, "loaded", player);
                 return this;
             }
+
+            /** `player_command` 的 `OPEN_INVENTORY`。 / `player_command` `OPEN_INVENTORY`. */
+            Sc openInventory(int tick, int player) {
+                act(tick, "openInventory", player);
+                return this;
+            }
+
+            /**
+             * 玩家自己执行 `/ride @s mount <实体>`：官方一侧直接调 `RideCommand.mount`，Bamboo 一侧
+             * 发命令包（玩家要有权限，场景给他 `op`）。两侧都当成这一刻的一个包，排在传送确认之后。
+             *
+             * The player runs `/ride @s mount <entity>`: the official side calls
+             * `RideCommand.mount`, the Bamboo side sends the command packet (the player needs
+             * permission, so the scene marks them `op`). Both sides treat it as one of this tick's
+             * packets, after the teleport confirmations.
+             */
+            Sc rideCommand(int tick, int player, int entity) {
+                act(tick, "rideCommand", player).addProperty("entity", entity);
+                players.get(player).addProperty("op", true);
+                return this;
+            }
         }
 
         static final int MAIN = 0;
@@ -33397,6 +33425,7 @@ public final class MobOracle {
             respawning(all);
             falling(all);
             moreMounts(all);
+            rideFollowups(all);
             return all;
         }
 
@@ -33526,6 +33555,98 @@ public final class MobOracle {
             wild.player();
             wild.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
             all.add(wild);
+        }
+
+        private static void rideFollowups(List<Sc> all) {
+            // 骑着骆驼按物品栏键：`Camel.openCustomInventoryScreen` 不看驯服，直接开。
+            // The inventory key on a camel: `Camel.openCustomInventoryScreen` opens it outright.
+            Sc key = new Sc("ride_camel_inventory_key", 10);
+            key.menus = true;
+            key.entity("camel", 5.5, 64.0, 0.5);
+            key.player();
+            key.interact(2, 0, 0, MAIN, false).openInventory(5, 0).closeContainer(8, 0);
+            all.add(key);
+
+            // 别人骑着的骆驼，另一名玩家潜行右键也能开它的物品栏。
+            // Another player's sneaking click opens a camel ridden by someone else.
+            Sc other = new Sc("camel_inventory_other_rider", 10);
+            other.menus = true;
+            other.entity("camel", 5.5, 64.0, 0.5);
+            other.player();
+            other.player(5.5, 64.0, -2.5, 0.0F, 0.0F);
+            other.interact(2, 0, 0, MAIN, false).interact(5, 1, 0, MAIN, true).closeContainer(8, 1);
+            all.add(other);
+
+            // 小骆驼和小马：主手拿金蒲公英右键锁住年龄（`AgeableMob.mobInteract`），再点一次在
+            // 粒子计时走完之前不起作用。
+            // A baby camel and a foal: a golden dandelion in the main hand locks the age
+            // (`AgeableMob.mobInteract`); a second click before the particle timer runs out
+            // does nothing.
+            for (String kind : new String[] {"camel_baby", "horse_baby"}) {
+                Sc lock = new Sc(kind + "_golden_dandelion", 8);
+                lock.entity(kind, 5.5, 64.0, 0.5);
+                give(lock.player(), "main", Items.GOLDEN_DANDELION, 2);
+                lock.interact(2, 0, 0, MAIN, false).interact(5, 0, 0, MAIN, false);
+                all.add(lock);
+            }
+
+            // 小马：主手小麦、副手金蒲公英。`isHolding` 两只手都看，所以走 `Animal.mobInteract`
+            // 的喂法（长大，没有 `EAT`），不是马自己的 `fedFood`。
+            // A foal with wheat in the main hand and a golden dandelion in the off hand:
+            // `isHolding` checks both hands, so it is fed through `Animal.mobInteract` (aging up,
+            // no `EAT`) instead of the horse's own `fedFood`.
+            Sc foal = new Sc("horse_baby_wheat_dandelion_off_hand", 6);
+            foal.entity("horse_baby", 5.5, 64.0, 0.5);
+            JsonObject feeder = foal.player();
+            give(feeder, "main", Items.WHEAT, 2);
+            give(feeder, "off", Items.GOLDEN_DANDELION, 1);
+            foal.interact(2, 0, 0, MAIN, false);
+            all.add(foal);
+
+            // 骑在骆驼上吃面包：吃喝的事件在骑手的位置，骑手坐在 `Camel.getPassengerAttachmentPoint`
+            // 上（站着时背上 2 格高、往前 0.5）；坐着的骆驼背低得多。`camel_standing_up` /
+            // `camel_sitting_down` 在第 0 刻刚开始站起 / 坐下：开吃（第 5 刻）和吃完（第 36 刻）
+            // 分别落在 `getBodyAnchorAnimationYOffset` 过渡的前后两段。
+            // Eating bread on a camel: the eating events are at the rider, who sits on
+            // `Camel.getPassengerAttachmentPoint` (two blocks up and 0.5 forward while standing);
+            // a sitting camel's back is much lower. `camel_standing_up` / `camel_sitting_down`
+            // just started to stand up / sit down on tick 0: the first bite (tick 5) and the last
+            // (tick 36) fall in the two stretches of the `getBodyAnchorAnimationYOffset`
+            // transition.
+            String[] camels = {"camel", "camel_sitting", "camel_standing_up", "camel_sitting_down"};
+            for (String kind : camels) {
+                Sc eat = new Sc("ride_" + kind + "_eat", 44);
+                eat.entity(kind, 5.5, 64.0, 0.5);
+                JsonObject rider = eat.player();
+                rider.addProperty("food", 10);
+                give(rider, "main", Items.BREAD, 2);
+                eat.interact(2, 0, 0, MAIN, false).useItem(5, 0, MAIN);
+                all.add(eat);
+            }
+
+            // 两个人骑骆驼、后面的人吃：第二个座位在 z = -0.7，过渡的分段点和权重也不一样。
+            // Two riders on a camel, the one behind eats: the second seat is at z = -0.7, and
+            // the transition's split and weight differ too.
+            for (String kind : camels) {
+                Sc back = new Sc("ride_" + kind + "_second_seat_eat", 46);
+                back.entity(kind, 5.5, 64.0, 0.5);
+                back.player();
+                JsonObject second = back.player(5.5, 64.0, -2.5, 0.0F, 0.0F);
+                second.addProperty("food", 10);
+                give(second, "main", Items.BREAD, 2);
+                back.interact(2, 0, 0, MAIN, false).interact(4, 1, 0, MAIN, false).useItem(7, 1, MAIN);
+                all.add(back);
+            }
+
+            // `/ride @s mount`：`startRiding(vehicle, true, true)` 发 `ENTITY_MOUNT`。
+            // `/ride @s mount`: `startRiding(vehicle, true, true)` posts `ENTITY_MOUNT`.
+            for (String kind : new String[] {"horse", "camel"}) {
+                Sc ride = new Sc("ride_command_" + kind, 8);
+                ride.entity(kind, 5.5, 64.0, 0.5);
+                ride.player();
+                ride.rideCommand(2, 0, 0).input(5, 0, true).input(6, 0, false);
+                all.add(ride);
+            }
         }
 
         /**
@@ -34564,14 +34685,37 @@ public final class MobOracle {
                     pig.setNoAi(true);
                     yield pig;
                 }
-                // 骆驼本来就算驯服的；带鞍。
-                // Camels always count as tamed; this one is saddled.
-                case "camel" -> {
+                // 骆驼本来就算驯服的；带鞍。`camel_sitting` 照存档的 `LastPoseTick = -1` 读进来：
+                // 早就坐下了，不在过渡里；`camel_standing_up` / `camel_sitting_down` 是
+                // `LastPoseTick = ±START_TIME`，第 0 刻刚开始站起 / 坐下。小骆驼不带鞍。
+                // Camels always count as tamed; this one is saddled. `camel_sitting` loads as
+                // a saved `LastPoseTick = -1` would: seated long ago, out of any transition;
+                // `camel_standing_up` / `camel_sitting_down` have `LastPoseTick = ±START_TIME`,
+                // just starting to stand up / sit down on tick 0. The baby camel has no saddle.
+                case "camel", "camel_sitting", "camel_baby", "camel_standing_up", "camel_sitting_down" -> {
                     var camel = (net.minecraft.world.entity.animal.camel.Camel)
                             EntityTypes.CAMEL.create(world, EntitySpawnReason.COMMAND);
-                    camel.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+                    if (kind.equals("camel_baby")) {
+                        camel.setAge(-24000);
+                    } else {
+                        camel.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+                    }
+                    if (kind.equals("camel_sitting") || kind.equals("camel_sitting_down")) {
+                        camel.setPose(net.minecraft.world.entity.Pose.SITTING);
+                        camel.resetLastPoseChangeTick(kind.equals("camel_sitting") ? -1L : -START_TIME);
+                    } else if (kind.equals("camel_standing_up")) {
+                        camel.resetLastPoseChangeTick(START_TIME);
+                    }
                     camel.setNoAi(true);
                     yield camel;
+                }
+                // 没驯服的小马。 / An untamed foal.
+                case "horse_baby" -> {
+                    var horse = (net.minecraft.world.entity.animal.equine.Horse)
+                            EntityTypes.HORSE.create(world, EntitySpawnReason.COMMAND);
+                    horse.setAge(-24000);
+                    horse.setNoAi(true);
+                    yield horse;
                 }
                 // 驯服、带鞍、驮箱子的驴和骡，驯服驮箱子的羊驼，野羊驼。物品栏照 `equipChest` 按
                 // 有箱子的大小重建。
@@ -34607,6 +34751,19 @@ public final class MobOracle {
                 default -> throw new IllegalArgumentException(kind);
             };
             entity.setPos(spec.get("x").getAsDouble(), spec.get("y").getAsDouble(), spec.get("z").getAsDouble());
+            // `LivingEntity` 构造器拿 `Math.random()` 给一个 0 到 6.28 度的朝向，每次运行都不一样；
+            // 骆驼的座位在背上偏前，朝向会挪动骑手。和 Bamboo 一侧一样摆正成 0。
+            // The `LivingEntity` constructor draws a facing of 0 to 6.28 degrees from
+            // `Math.random()`, different on every run; a camel's seat sits forward on its back,
+            // so the facing moves the rider. Square it to 0 as on the Bamboo side.
+            if (entity instanceof LivingEntity living) {
+                living.setYRot(0.0F);
+                living.setYHeadRot(0.0F);
+                living.setYBodyRot(0.0F);
+                living.yRotO = 0.0F;
+                living.yHeadRotO = 0.0F;
+                living.yBodyRotO = 0.0F;
+            }
             return entity;
         }
 
@@ -34711,6 +34868,7 @@ public final class MobOracle {
             JsonArray ticks = new JsonArray();
             JsonArray fires = new JsonArray();
             JsonArray watched = new JsonArray();
+            JsonArray menus = new JsonArray();
             int sequence = 0;
             // 客户端对位置同步的回应：每名玩家最近看到的传送 ID 和要确认它的那一刻（-1 没有）。
             // The client's answer to position syncs: per player the latest teleport id seen and
@@ -34830,6 +34988,23 @@ public final class MobOracle {
                         }
                         case "loaded" -> connection.handleAcceptPlayerLoad(
                                 new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
+                        case "openInventory" -> connection.handlePlayerCommand(
+                                new net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket(player,
+                                        net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.Action.OPEN_INVENTORY));
+                        case "rideCommand" -> {
+                            // `RideCommand.mount` 不读权限也不读来源的名字；来源不收反馈。
+                            // `RideCommand.mount` reads neither permissions nor the source's
+                            // name; the source takes no feedback.
+                            Entity vehicle = entities.get(action.get("entity").getAsInt());
+                            var source = new net.minecraft.commands.CommandSourceStack(
+                                    net.minecraft.commands.CommandSource.NULL, player.position(),
+                                    net.minecraft.world.phys.Vec2.ZERO, world, LevelBasedPermissionSet.GAMEMASTER,
+                                    official.server, player).withSuppressedOutput();
+                            Method mount = net.minecraft.server.commands.RideCommand.class.getDeclaredMethod("mount",
+                                    net.minecraft.commands.CommandSourceStack.class, Entity.class, Entity.class);
+                            mount.setAccessible(true);
+                            mount.invoke(null, source, player, vehicle);
+                        }
                         default -> throw new IllegalArgumentException(action.toString());
                     }
                 }
@@ -34879,6 +35054,11 @@ public final class MobOracle {
                     }
                     watched.add(cells);
                 }
+                if (scene.menus) {
+                    JsonArray open = new JsonArray();
+                    for (ServerPlayer player : players) open.add(player.containerMenu.containerId);
+                    menus.add(open);
+                }
             }
 
             JsonObject row = new JsonObject();
@@ -34907,6 +35087,7 @@ public final class MobOracle {
                 row.add("fires", fires);
                 row.add("watched", watched);
             }
+            if (scene.menus) row.add("menus", menus);
             return row + "\n";
         }
 

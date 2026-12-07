@@ -30,7 +30,7 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
         ClientCommandKind, ClientInformation, EquipmentSlot, GameMode, PlayRequest,
-        PlayerActionKind,
+        PlayerActionKind, PlayerCommandKind,
     },
 };
 use serde_json::Value;
@@ -66,7 +66,15 @@ pub struct PlayerEventTick {
     /// `watch` 里每格的方块状态。
     /// The block state of every `watch` cell.
     pub watched: Vec<u32>,
+    /// 每名玩家开着的菜单编号，0 是自己的物品栏。官方一侧只有场景要比菜单时才写出来。
+    /// Each player's open menu id, 0 for their own inventory. The official side writes them
+    /// only for scenes that compare menus.
+    pub menus: Vec<i32>,
 }
+
+/// 官方一侧假世界的起始 `gameTime`（`MobOracle.START_TIME`）。
+/// The official fake level's starting `gameTime` (`MobOracle.START_TIME`).
+const START_TIME: i64 = 1000;
 
 struct Sink;
 
@@ -207,18 +215,46 @@ fn entity(spec: &Value) -> Result<Entity, String> {
             });
             pig
         }
-        // 骆驼本来就算驯服的；带鞍。
-        // Camels always count as tamed; this one is saddled.
-        "camel" => {
+        // 骆驼本来就算驯服的；带鞍。`camel_sitting` 照存档的 `LastPoseTick = -1` 读进来：
+        // 早就坐下了，不在过渡里；`camel_standing_up` / `camel_sitting_down` 是
+        // `LastPoseTick = ±START_TIME`，第 0 刻刚开始站起 / 坐下。小骆驼不带鞍。
+        // Camels always count as tamed; this one is saddled. `camel_sitting` loads as a saved
+        // `LastPoseTick = -1` would: seated long ago, out of any transition;
+        // `camel_standing_up` / `camel_sitting_down` have `LastPoseTick = ±START_TIME`, just
+        // starting to stand up / sit down on tick 0. The baby camel has no saddle.
+        "camel" | "camel_sitting" | "camel_baby" | "camel_standing_up" | "camel_sitting_down" => {
             let mut camel = Entity::by_mob_type(MobType::Camel, at);
-            camel.with_mob(|_, mob| {
+            camel.with_mob(|me, mob| {
                 mob.no_ai = true;
-                mob.equipment.set(
-                    EquipmentSlot::Saddle,
-                    ItemStack::new(mc_bamboo_data::items::SADDLE, 1),
-                );
+                if kind == "camel_baby" {
+                    make_baby(me, mob);
+                } else {
+                    mob.equipment.set(
+                        EquipmentSlot::Saddle,
+                        ItemStack::new(mc_bamboo_data::items::SADDLE, 1),
+                    );
+                }
+                let pose_tick = match kind {
+                    "camel_sitting" => Some(-1),
+                    "camel_sitting_down" => Some(-START_TIME),
+                    "camel_standing_up" => Some(START_TIME),
+                    _ => None,
+                };
+                if let Some(pose_tick) = pose_tick {
+                    mc_bamboo_blocks::entity::mob::camel::read_pose(mob, pose_tick);
+                    me.dimensions = mob.dimensions();
+                }
             });
             camel
+        }
+        // 没驯服的小马。 / An untamed foal.
+        "horse_baby" => {
+            let mut horse = Entity::by_mob_type(MobType::Horse, at);
+            horse.with_mob(|me, mob| {
+                mob.no_ai = true;
+                make_baby(me, mob);
+            });
+            horse
         }
         // 驯服、带鞍、驮箱子的驴和骡，驯服驮箱子的羊驼，野羊驼；物品栏按有箱子的大小。
         // Tamed, saddled donkeys and mules carrying chests, a tamed llama carrying a chest
@@ -251,6 +287,15 @@ fn entity(spec: &Value) -> Result<Entity, String> {
         }
         other => return Err(format!("unknown entity kind {other:?}")),
     })
+}
+
+/// `setAge(-24000)`：跨过 0，换成幼年尺寸。
+/// `setAge(-24000)`: crosses zero and switches to the baby size.
+fn make_baby(me: &mut Entity, mob: &mut mc_bamboo_blocks::entity::mob::Mob) {
+    mob.age = -24000;
+    let (width, height, eye) = mob.mob_type.dimensions(true);
+    me.dimensions = (width, height);
+    mob.eye_height = eye;
 }
 
 /// 客户端对位置同步的回应：官方 `ClientPacketListener.handleMovePlayer` 收到
@@ -385,6 +430,13 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             .rules_mut()
             .assign(mc_bamboo_data::gamerules::KEEP_INVENTORY, "true");
     }
+    // 官方一侧的假世界从 `gameTime = 1000` 起，每刻开头加一；骆驼的姿势时间
+    // （`gameTime - |LastPoseTick|`）跟着它算。
+    // The official fake level starts at `gameTime = 1000` and adds one at the start of each
+    // tick; a camel's pose time (`gameTime - |LastPoseTick|`) follows it.
+    world.master.global.restore_game_time(START_TIME);
+    let time = world.master.global.time();
+    world.islands.region.start_clock(time);
     world.publish_global();
 
     let mut senders: Vec<(PlayerId, PlayerSender)> = Vec::new();
@@ -428,6 +480,13 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 player.environment.remaining_fire_ticks = int(spec, "fire")?;
             }
             player.health_sync = crate::player_hurt::HealthSync::of(&player);
+            // 场景里要执行命令的玩家（`rideCommand`）是 4 级管理员，和官方一侧的
+            // `LevelBasedPermissionSet.GAMEMASTER` 一样够用。
+            // Players who run commands in the scene (`rideCommand`) are level 4 operators,
+            // enough for the official side's `LevelBasedPermissionSet.GAMEMASTER` as well.
+            if spec.get("op").is_some() && flag(spec, "op")? {
+                player.permission_level = 4;
+            }
             for item in list(spec, "items")? {
                 let selected = player.inventory.hand_slot(Hand::Main);
                 let slot = match text(item, "slot")? {
@@ -452,9 +511,24 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         }
         for spec in list(scene, "entities")? {
             let entity = entity(spec)?;
-            let (mut level, ticks) = region.block_level();
-            let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
-            uids.push(blocks.spawn_entity(entity));
+            let uid = {
+                let (mut level, ticks) = region.block_level();
+                let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
+                blocks.spawn_entity(entity)
+            };
+            // 构造时随机取的朝向摆正成 0，和官方一侧一样（那边的 `Math.random()` 每次都不同）。
+            // Square the facing drawn at construction to 0, as on the official side (whose
+            // `Math.random()` differs on every run).
+            region.entities.with_mut(uid, |row| {
+                row.y_rot = 0.0;
+                row.with_mob(|_, mob| {
+                    mob.y_head_rot = 0.0;
+                    mob.y_head_rot_o = 0.0;
+                    mob.y_body_rot = 0.0;
+                    mob.y_body_rot_o = 0.0;
+                });
+            });
+            uids.push(uid);
         }
         region.game_event_listeners.observed = Some(Vec::new());
     }
@@ -687,6 +761,35 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     },
                 )?,
                 "loaded" => send(player, PlayRequest::Other(serverbound::PLAYER_LOADED))?,
+                "openInventory" => send(
+                    player,
+                    PlayRequest::PlayerCommand {
+                        action: PlayerCommandKind::OpenInventory,
+                        data: 0,
+                    },
+                )?,
+                // `/ride @s mount <载具的 UUID>`，和客户端发的命令包一样。
+                // `/ride @s mount <vehicle uuid>`, as the client's command packet.
+                "rideCommand" => {
+                    let target = usize::try_from(int(action, "entity")?)
+                        .ok()
+                        .and_then(|index| uids.get(index).copied())
+                        .ok_or("no such entity")?;
+                    let uuid = world
+                        .islands
+                        .region
+                        .entities
+                        .get(target)
+                        .map(|entity| uuid::Uuid::from_bytes(entity.uuid))
+                        .ok_or("the ride target is gone")?;
+                    send(
+                        player,
+                        PlayRequest::ChatCommand {
+                            command: format!("ride @s mount {uuid}"),
+                            signed: None,
+                        },
+                    )?;
+                }
                 other => return Err(format!("unknown action {other:?}")),
             }
         }
@@ -745,10 +848,15 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 }
             })
             .collect();
+        let menus = senders
+            .iter()
+            .map(|(id, _)| region.menus.get(id).map_or(0, |menu| menu.container_id))
+            .collect();
         out.push(PlayerEventTick {
             events,
             fires,
             watched,
+            menus,
         });
     }
     Ok(out)

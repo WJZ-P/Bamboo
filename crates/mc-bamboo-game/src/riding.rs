@@ -1107,11 +1107,12 @@ pub(crate) fn interacted_event(
 
 /// `OPEN_INVENTORY`：骑着驯服的马科时打开坐骑物品栏。官方
 /// `AbstractHorse.openCustomInventoryScreen` 的条件是「没人在骑，或者骑的就是这名玩家」
-/// 再加 `isTamed()`；骑着的时候前一半恒真。
+/// 再加 `isTamed()`；骑着的时候前一半恒真。骆驼（和尸壳骆驼）覆写成直接打开，什么都不看。
 ///
 /// `OPEN_INVENTORY`: open the mount's inventory while riding a tamed equine.
 /// Vanilla `AbstractHorse.openCustomInventoryScreen` needs "not ridden, or ridden
-/// by this player" and `isTamed()`; the first half is always true while riding.
+/// by this player" and `isTamed()`; the first half is always true while riding. Camels (and
+/// camel husks) override it to open outright, checking nothing.
 pub(crate) fn open_vehicle_inventory(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get(&id) else {
         return;
@@ -1131,9 +1132,13 @@ pub(crate) fn open_vehicle_inventory(region: &mut Region, id: PlayerId) {
         crate::menu::open_entity_container(region, id, vehicle);
         return;
     }
-    let KindPublic::Mob(_) = &public.kind else {
+    let KindPublic::Mob(mob) = &public.kind else {
         return;
     };
+    if mob.mob_type.is_camel() {
+        crate::menu::station::open_mount(region, id, vehicle);
+        return;
+    }
     if !public.passengers.contains(&id.0) {
         return;
     }
@@ -1186,14 +1191,32 @@ fn passenger_offset(
 }
 
 /// 官方 `Entity.positionRider`：载具的乘客挂点减去玩家缩放后的
-/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`（0.6 格）。
+/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`（0.6 格）。`time` 是 `getGameTime()`：骆驼背的高度随
+/// 坐下 / 站起的过渡变。
 ///
 /// Vanilla `Entity.positionRider`: the vehicle's passenger point minus the player's scaled
-/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT` (0.6 blocks).
-fn seat(public: &mc_bamboo_blocks::entity::EntityPublic, id: PlayerId, scale: f32) -> Vec3 {
+/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT` (0.6 blocks). `time` is `getGameTime()`: a camel's back
+/// moves through its sit / stand transitions.
+fn seat(
+    public: &mc_bamboo_blocks::entity::EntityPublic,
+    id: PlayerId,
+    scale: f32,
+    time: i64,
+) -> Vec3 {
     let listed = &public.passengers;
     let index = listed.iter().position(|&uid| uid == id.0).unwrap_or(0);
     let offset = match &public.kind {
+        // 玩家不是 `Animal`。 / A player is no `Animal`.
+        KindPublic::Mob(mob) if mob.mob_type.is_camel() => {
+            mc_bamboo_blocks::entity::mob::camel::passenger_attachment(
+                mob,
+                public.yaw,
+                time,
+                index,
+                listed.len(),
+                false,
+            )
+        }
         KindPublic::Mob(mob) => passenger_offset(mob, public.yaw, index),
         KindPublic::Boat(boat) => {
             // 玩家不是动物；`passenger_attachment_point` 已按 `-yRot` 旋转。
@@ -1241,7 +1264,7 @@ pub(crate) fn after_start_riding(region: &mut Region, id: PlayerId, vehicle: Ent
         return;
     };
     let scale = player.attributes.value(attribute::SCALE) as f32;
-    let at = seat(public, id, scale);
+    let at = seat(public, id, scale, region.tick.game_time());
     crate::movement::teleport_onto_vehicle(
         player,
         &mut region.links,
@@ -1356,7 +1379,7 @@ pub(crate) fn tick(region: &mut Region) {
             (
                 public.passengers.contains(&id.0),
                 public.position,
-                seat(public, id, scale),
+                seat(public, id, scale, region.tick.game_time()),
                 crate::stats::movement::vehicle_stat(&public.kind),
             )
         };

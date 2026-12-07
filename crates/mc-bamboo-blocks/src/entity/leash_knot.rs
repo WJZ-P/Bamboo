@@ -374,6 +374,7 @@ mod tests {
             player_uuid: [7; 16],
             hand: Hand::Main,
             held: ItemStack::new(items::SHEARS, 1),
+            other_item: mc_bamboo_data::items::AIR,
             creative: false,
             position: Vec3::new(0.5, 64.0, 0.5),
             player_height: 1.8,

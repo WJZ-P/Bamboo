@@ -27,6 +27,10 @@ pub struct MobInteractRequest {
     pub hand: Hand,
     /// 玩家手里那一堆（用之前已经复制好）。
     pub held: ItemStack,
+    /// 另一只手里的物品：`LivingEntity.isHolding` 两只手都看（主手先看）。
+    ///
+    /// The item in the other hand: `LivingEntity.isHolding` checks both hands (main first).
+    pub other_item: i32,
     /// 创造模式不扣物品；`ItemUtils.createFilledResult` 也看这个。
     pub creative: bool,
     /// 玩家位置，`Player.playSound` 用它当音源坐标。
@@ -55,6 +59,15 @@ pub struct MobInteractRequest {
     ///
     /// `Player.isSpectator()`: `ArmorStand.interact` returns `SUCCESS` at once.
     pub spectator: bool,
+}
+
+impl MobInteractRequest {
+    /// `LivingEntity.isHolding(item)`：这只手或另一只手拿着它。
+    ///
+    /// `LivingEntity.isHolding(item)`: this hand or the other one holds it.
+    pub fn holding(&self, item: i32) -> bool {
+        self.held.item == item || self.other_item == item
+    }
 }
 
 /// 交互的后果，交给调用方改物品栏和发挥手动画。
@@ -966,6 +979,7 @@ mod tests {
             player_uuid: [0; 16],
             hand: Hand::Main,
             held: ItemStack::new(item, 1),
+            other_item: mc_bamboo_data::items::AIR,
             creative: false,
             position: Vec3::default(),
             player_height: 1.8,

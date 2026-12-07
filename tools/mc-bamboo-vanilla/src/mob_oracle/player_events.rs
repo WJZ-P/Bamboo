@@ -2,7 +2,8 @@
 //! 官方一侧（`MobOracle.PlayerEvents`）让真的 `ServerPlayer` 按脚本收客户端包，把场景和每刻的
 //! 游戏事件一起写出来；这里把场景原样交给 `mc_bamboo_game::player_event_oracle`，它在一个完整
 //! 的世界里把同样的包发给玩家。逐刻比事件的名字、位置、来源、受影响状态和先后；两侧都不滤事件。
-//! 场景带 `watch` 时（着火的玩家进炼药锅），每刻还比每名玩家的着火刻数和那几格的方块状态。
+//! 场景带 `watch` 时（着火的玩家进炼药锅），每刻还比每名玩家的着火刻数和那几格的方块状态；
+//! 带 `menus` 时（坐骑物品栏），每刻还比每名玩家开着的菜单编号。
 //!
 //! Player-side game event parity: block containers opening and closing, item use start and
 //! finish, eating and drinking, mounting and dismounting, damage and death. The official side
@@ -11,7 +12,8 @@
 //! `mc_bamboo_game::player_event_oracle`, which sends the same packets to players in a whole
 //! world. Events are compared per tick by name, position, source, affected state and order;
 //! neither side filters events. Scenes with `watch` (burning players in cauldrons) also compare
-//! each player's remaining fire ticks and those cells' block states every tick.
+//! each player's remaining fire ticks and those cells' block states every tick; scenes with
+//! `menus` (mount inventories) also compare each player's open menu id every tick.
 //!
 //! 唯一的例外是 `projectile_shoot` 的坐标：它是投射物第一刻移动之后的位置，取决于投射物自己
 //! 的随机源（`Projectile.getMovementToShoot` 的散布），官方给新实体的随机源不带种子，同一个场景
@@ -41,6 +43,11 @@ pub(super) struct PlayerEventsCase {
     /// The watched cells' block states per tick, when the scene has `watch`.
     #[serde(default)]
     watched: Vec<Vec<u32>>,
+    /// 场景要比菜单时每刻每名玩家开着的菜单编号（0 是自己的物品栏）。
+    /// Each player's open menu id per tick (0 for their own inventory), when the scene
+    /// compares menus.
+    #[serde(default)]
+    menus: Vec<Vec<i32>>,
     /// 场景的其余部分（刻数、方块、玩家、实体、动作），原样交给游戏层。
     /// The rest of the scene (ticks, blocks, players, entities, actions), handed on as is.
     #[serde(flatten)]
@@ -97,6 +104,16 @@ impl Report {
                         index + 1,
                         tick.fires,
                         tick.watched
+                    ));
+                }
+            }
+            if !case.menus.is_empty() {
+                let menus = case.menus.get(index).map_or(&[][..], Vec::as_slice);
+                if menus != tick.menus.as_slice() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official menus {menus:?}, bamboo {:?}",
+                        index + 1,
+                        tick.menus
                     ));
                 }
             }

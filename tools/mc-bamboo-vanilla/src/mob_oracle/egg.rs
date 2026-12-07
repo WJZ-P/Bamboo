@@ -678,6 +678,7 @@ impl SquidEggCase {
                 player_uuid,
                 hand: mc_bamboo_core::Hand::Main,
                 held: stack.clone(),
+                other_item: mc_bamboo_data::items::AIR,
                 creative: self.name == "squid_egg_creative",
                 position: Vec3::new(2.5, 62.0, 0.5),
                 player_height: 1.8,

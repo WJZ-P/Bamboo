@@ -6810,7 +6810,12 @@ impl<'a> World<'a> {
                 continue;
             };
             let passenger_public = passenger.clone().split().public;
-            let at = crate::entity::riding::rider_position(&current, &passenger_public, index);
+            let at = crate::entity::riding::rider_position(
+                &current,
+                &passenger_public,
+                index,
+                world.game_time(),
+            );
             passenger.position = at;
             // `AbstractBoat.positionRider` 末尾的 `clampRotation`。
             if matches!(current.kind, crate::entity::KindPublic::Boat(_)) {
