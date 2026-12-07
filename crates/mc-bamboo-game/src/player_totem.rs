@@ -42,7 +42,10 @@ pub(crate) fn check(
     for hand in [Hand::Main, Hand::Off] {
         let slot = player.inventory.hand_slot(hand);
         if let Some(effects) = shield::death_protection(&player.inventory.slots[slot]) {
-            let used = player.inventory.slots[slot].item;
+            // 官方先 `copy()` 再 `shrink(1)`：统计、进度和游戏事件用的都是扣之前的那一份。
+            // Vanilla copies before `shrink(1)`: the stat, the trigger and the game event all
+            // use the copy from before.
+            let used = player.inventory.slots[slot].clone();
             let held = &mut player.inventory.slots[slot];
             held.count -= 1;
             if held.count <= 0 {
@@ -55,14 +58,17 @@ pub(crate) fn check(
     let Some((slot, used, effects)) = found else {
         return false;
     };
-    // `ServerPlayer`：`ITEM_USED`、`USED_TOTEM`；`ITEM_INTERACT_FINISH` 游戏事件没有接。
-    // `ServerPlayer`: `ITEM_USED` and `USED_TOTEM`; the `ITEM_INTERACT_FINISH` game event
-    // is not wired.
+    // `ServerPlayer`：`ITEM_USED`、`USED_TOTEM`，再对扣之前的那一份
+    // `causeUseVibration(ITEM_INTERACT_FINISH)`（`use_effects` 允许振动才发，玩家脚下）。
+    // `ServerPlayer`: `ITEM_USED`, `USED_TOTEM`, then
+    // `causeUseVibration(ITEM_INTERACT_FINISH)` on the copy from before (only when its
+    // `use_effects` allow vibrations), at the player's feet.
     player
         .item_use_stats
-        .award(Stat::new(StatKind::Used, used), 1);
+        .award(Stat::new(StatKind::Used, used.item), 1);
+    let position = player.position();
     let name = mc_bamboo_data::items::ITEMS
-        .get(used as usize)
+        .get(used.item as usize)
         .map_or("minecraft:air", |item| item.name);
     if let Some(events) = parts.pending_triggers.as_deref_mut() {
         events.push(crate::advancement_triggers::PendingEvent {
@@ -70,6 +76,14 @@ pub(crate) fn check(
             trigger: "minecraft:used_totem",
             payload: serde_json::json!({"item": name}),
         });
+    }
+    if parts.has_game_event_observers && mc_bamboo_blocks::world::use_vibrations(&used) {
+        let context = parts.player_event_context(id);
+        parts.emit_game_event(
+            mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+            position,
+            context,
+        );
     }
     // `setHealth(1)`：夹到 `[0, 最大生命]`。
     // `setHealth(1)`: clamped to `[0, max health]`.

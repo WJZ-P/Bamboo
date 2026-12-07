@@ -309,19 +309,37 @@ pub(crate) fn release(region: &mut Region, id: PlayerId) {
     };
     player.sync.metadata_dirty = true;
     let held = player.inventory.held(using.hand).clone();
-    let used = if held.item == using.item {
-        held.clone()
-    } else {
-        ItemStack::new(using.item, 1)
-    };
+    let in_hand = held.item == using.item;
     release_weapon(region, id, &using, held.item);
-    // `releaseUsingItem` 末尾的 `stopUsingItem`：`ITEM_INTERACT_FINISH`。
-    crate::player_consume::use_vibration(
-        region,
-        id,
-        &used,
-        mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
-    );
+    // `releaseUsingItem` 末尾的 `stopUsingItem`：对官方的 `useItem` 那一个栈对象
+    // `causeUseVibration(ITEM_INTERACT_FINISH)`。`releaseUsing` 把它扣空了（生存模式扔出去的
+    // 三叉戟、射完这一箭用坏的弓）就是空栈，读不到 `use_effects`，不发。松手前手里已经不是
+    // 它（`releaseUsing` 没跑）时，它还在别处，照发。
+    //
+    // The `stopUsingItem` ending `releaseUsingItem` calls
+    // `causeUseVibration(ITEM_INTERACT_FINISH)` on the official `useItem` stack object. Once
+    // `releaseUsing` emptied it (a trident thrown in survival, a bow broken by this shot) it
+    // is an empty stack without `use_effects` and nothing is emitted. If the hand held
+    // something else before the release (`releaseUsing` never ran) the stack still exists
+    // elsewhere and the event is emitted.
+    let used = if in_hand {
+        region
+            .players
+            .get(&id)
+            .map(|player| player.inventory.held(using.hand))
+            .filter(|stack| !stack.is_empty() && stack.item == using.item)
+            .cloned()
+    } else {
+        Some(ItemStack::new(using.item, 1))
+    };
+    if let Some(used) = used {
+        crate::player_consume::use_vibration(
+            region,
+            id,
+            &used,
+            mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+        );
+    }
 }
 
 /// `ItemStack.releaseUsing`：三叉戟和弓在松手时扔出 / 射出。

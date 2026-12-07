@@ -1019,6 +1019,43 @@ fn ride_event(
     crate::interaction::send_effects(region, None, &effects);
 }
 
+/// `Mob.interact` 的 `gameEvent(ENTITY_INTERACT, player)`，在生物的位置。骑上去的交互由
+/// 这里在 [`mount`] 之后发（方块层的 `World::interact_mob` 对 `ride` 结果不发），顺序才和官方
+/// 一样是先 `ENTITY_MOUNT`。生物已经不在实体表里时不发。
+///
+/// `Mob.interact`'s `gameEvent(ENTITY_INTERACT, player)` at the mob. For an interaction that
+/// mounts, this is emitted after [`mount`] (the block layer's `World::interact_mob` leaves it
+/// out for a `ride` outcome), so `ENTITY_MOUNT` comes first as in vanilla. Nothing is emitted
+/// once the mob is gone from the entity table.
+pub(crate) fn interacted_event(
+    region: &mut Region,
+    id: PlayerId,
+    mob: EntityUid,
+    sneaking: bool,
+    spectator: bool,
+) {
+    let Some(at) = region.entities.public_at(mob).map(|public| public.position) else {
+        return;
+    };
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.game_event(
+            mc_bamboo_blocks::game_event::GameEvent::EntityInteract,
+            at,
+            mc_bamboo_blocks::game_event::dispatch::EventContext {
+                sneaking,
+                spectator,
+                source_player: Some(id.0),
+                source_entity: Some(id.0),
+                ..Default::default()
+            },
+        );
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
+}
+
 /// `OPEN_INVENTORY`：骑着驯服的马科时打开坐骑物品栏。官方
 /// `AbstractHorse.openCustomInventoryScreen` 的条件是「没人在骑，或者骑的就是这名玩家」
 /// 再加 `isTamed()`；骑着的时候前一半恒真。

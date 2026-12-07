@@ -2489,6 +2489,11 @@ pub(crate) fn on_use_item_with_maps(
     if crate::player_horn::use_horn(region, id, hand) {
         return;
     }
+    // `SpyglassItem.use`：举起望远镜，结果是 `CONSUME`（不挥手）。
+    // `SpyglassItem.use`: raise the spyglass, `CONSUME` without a swing.
+    if crate::player_spyglass::start(region, id, hand) {
+        return;
+    }
     if crate::player_consume::start(region, id, hand) {
         return;
     }
@@ -2770,8 +2775,14 @@ pub(crate) fn on_interact_entity_at(
     using_secondary_action: bool,
     location: Vec3,
 ) {
-    // 官方把 `usingSecondaryAction` 记成潜行键；马科用它判断开物品栏。
-    // Vanilla stores `usingSecondaryAction` as the sneak key; equines read it.
+    // 官方 `handleInteract` 一上来就 `player.setShiftKeyDown(packet.usingSecondaryAction())`，
+    // 目标在不在都设：马科用它判断开物品栏，`canRide` 用它拦住上载具。
+    // Vanilla `handleInteract` starts with
+    // `player.setShiftKeyDown(packet.usingSecondaryAction())`, target or not: equines read
+    // it to open their inventory and `canRide` reads it to refuse a mount.
+    if let Some(player) = region.players.get_mut(&id) {
+        crate::entity_sync::set_shift_key_down(player, using_secondary_action);
+    }
     // 先把玩家和目标的只读数据抄出来，`block_level()` 要独占借 `region`。
     let Some((
         game_mode,
@@ -3197,6 +3208,17 @@ pub(crate) fn on_interact_entity_at(
         // menu and before the swing.
         if outcome.ride {
             crate::riding::mount(region, id, entity_id);
+            // `Mob.interact` 在 `mobInteract` 返回之后才 `gameEvent(ENTITY_INTERACT, player)`，
+            // 所以排在 `startRiding` 的 `ENTITY_MOUNT` 后面；上没上成都发。
+            // `Mob.interact` emits `gameEvent(ENTITY_INTERACT, player)` once `mobInteract`
+            // has returned, hence after `startRiding`'s `ENTITY_MOUNT`, mounted or not.
+            crate::riding::interacted_event(
+                region,
+                id,
+                entity_id,
+                using_secondary_action,
+                game_mode == GameMode::Spectator,
+            );
         }
         // 生物事件（爱心、挤奶音效）留在实体表里，同步阶段按官方收件人发出去。
         swing(region, id, try_hand, outcome.result);

@@ -926,7 +926,7 @@ fn hurt_player_damage(
     // 掉落、死亡消息和死亡界面都在这里接上；重生等客户端的
     // `PERFORM_RESPAWN`，不受 `immediate_respawn` 影响。
     let drops = if dying {
-        crate::player_death::die_in(parts, id, source)
+        crate::player_death::die_in(parts, id, source, random)
     } else {
         None
     };

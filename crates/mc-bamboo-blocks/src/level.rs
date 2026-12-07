@@ -1840,6 +1840,23 @@ pub trait Level: LevelSideState + LevelEntities {
     /// Mark `LivingEntity.skipDropExperience()` on a player (`wasExperienceConsumed = true`).
     fn mark_player_experience_consumed(&mut self, _uid: EntityUid) {}
 
+    /// `Player.canEat(false)`：这名玩家现在吃不吃得下不是「随时能吃」的东西——能力无敌
+    /// （创造、旁观）或者饱食度没满。蛋糕读它。方块层自己的世界里没有饱食度，缺省是真。
+    ///
+    /// `Player.canEat(false)`: whether this player can eat something that is not always
+    /// edible right now, i.e. invulnerable by ability (creative, spectator) or not full.
+    /// Cake reads it. The block layer's own worlds have no food level, so it defaults to true.
+    fn player_can_eat(&self, _uid: EntityUid) -> bool {
+        true
+    }
+
+    /// `player.getFoodData().eat(nutrition, saturationModifier)`：给这名玩家加饱食度和饱和度
+    /// （蛋糕的一口）。缺省什么都不做。
+    ///
+    /// `player.getFoodData().eat(nutrition, saturationModifier)`: feed this player (a bite of
+    /// cake). A no-op by default.
+    fn feed_player(&mut self, _uid: EntityUid, _nutrition: i32, _saturation_modifier: f32) {}
+
     // 试炼刷怪笼的世界副作用。方块层只跑状态机，这些副作用里需要游戏层数据
     // （玩家的不祥效果、装备表、战利品表、实体位置）的都由游戏层实现；缺省是
     // 「没有玩家 / 不生成 / 不掉落」，只读测试世界和方块 oracle 走这一条。
@@ -3395,8 +3412,12 @@ pub struct PlayerDeathDrops {
     pub position: mc_bamboo_core::Vec3,
     /// 掉出物品时的眼高。 / Eye height used when dropping inventory.
     pub eye_height: f64,
-    /// 按背包顺序掉出的物品。
-    pub items: Vec<mc_bamboo_protocol::item::ItemStack>,
+    /// 按背包顺序掉出的物品，各带 `createItemStackToDrop(stack, true, false)` 从玩家实体
+    /// 随机源抽出来的初速度。
+    ///
+    /// The dropped stacks in inventory order, each with the launch velocity
+    /// `createItemStackToDrop(stack, true, false)` drew from the player's entity random.
+    pub items: Vec<(mc_bamboo_protocol::item::ItemStack, mc_bamboo_core::Vec3)>,
     /// 经验值，0 表示不掉。
     pub experience: i32,
 }

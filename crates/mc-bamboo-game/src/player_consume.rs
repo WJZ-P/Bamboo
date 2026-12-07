@@ -74,7 +74,9 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Han
         return false;
     };
     if total <= 0 {
-        complete(region, id, hand, item);
+        // 没进过使用状态，`stopUsingItem` 不发事件，栈还在不在都一样。
+        // The using state was never entered, so `stopUsingItem` emits nothing either way.
+        let _ = complete(region, id, hand, item);
         return true;
     }
     if player.use_item.is_some() || player.weapon_use.is_some() {
@@ -416,6 +418,30 @@ pub(crate) fn tick(region: &mut Region) {
             );
             continue;
         }
+        if using.item == mc_bamboo_data::items::SPYGLASS {
+            // `updateUsingItem`：`--useItemRemaining == 0` 时 `completeUsingItem`。望远镜的
+            // `finishUsingItem` 只放收起的声音，栈原样，接着 `stopUsingItem`。
+            //
+            // `updateUsingItem` completes when the decrement hits zero. A spyglass's
+            // `finishUsingItem` only plays the stop sound and keeps the stack, then
+            // `stopUsingItem` runs.
+            using.remaining = using.remaining.saturating_sub(1);
+            if using.remaining != 0 {
+                continue;
+            }
+            let hand = using.hand;
+            player.use_item = None;
+            player.sync.metadata_dirty = true;
+            let used = player.inventory.held(hand).clone();
+            crate::player_spyglass::stop_sound(region, id);
+            use_vibration(
+                region,
+                id,
+                &used,
+                mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+            );
+            continue;
+        }
         if using.remaining > 0 {
             using.remaining -= 1;
         }
@@ -426,18 +452,22 @@ pub(crate) fn tick(region: &mut Region) {
         player.use_item = None;
         player.sync.metadata_dirty = true;
         let used = player.inventory.held(hand).clone();
-        complete(region, id, hand, item);
-        // `completeUsingItem`：`finishUsingItem` 之后 `stopUsingItem` 发 `ITEM_INTERACT_FINISH`，
-        // 用的还是吃之前那一堆（官方的 `useItem`）。
+        // `completeUsingItem`：`finishUsingItem` 之后 `stopUsingItem` 对官方的 `useItem` 那一个
+        // 栈对象 `causeUseVibration(ITEM_INTERACT_FINISH)`。吃掉的是最后一个时它已经被
+        // `consume(1)` 扣空，空栈读不到 `use_effects`，不发；手里换成的剩余物是另一个栈。
         //
-        // `completeUsingItem`: `stopUsingItem` after `finishUsingItem` emits
-        // `ITEM_INTERACT_FINISH` with the stack that was in use (official `useItem`).
-        use_vibration(
-            region,
-            id,
-            &used,
-            mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
-        );
+        // `completeUsingItem`: after `finishUsingItem`, `stopUsingItem` calls
+        // `causeUseVibration(ITEM_INTERACT_FINISH)` on the official `useItem` stack object.
+        // When the last one was eaten `consume(1)` emptied it, an empty stack has no
+        // `use_effects` and nothing is emitted; the remainder now in hand is another stack.
+        if complete(region, id, hand, item) {
+            use_vibration(
+                region,
+                id,
+                &used,
+                mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+            );
+        }
     }
 }
 
@@ -458,6 +488,14 @@ pub(crate) fn release(region: &mut Region, id: PlayerId) {
         && let Some(using) = player.use_item.take()
     {
         player.sync.metadata_dirty = true;
+        // `releaseUsingItem`：手里还是用着的那件才 `releaseUsing`；望远镜的是放收起的声音。
+        // `releaseUsingItem` calls `releaseUsing` only while the used item is still in hand;
+        // a spyglass plays its stop sound there.
+        if using.item == mc_bamboo_data::items::SPYGLASS
+            && player.inventory.held(using.hand).item == using.item
+        {
+            crate::player_spyglass::stop_sound(region, id);
+        }
         // `stopUsingItem`：正在用才发 `ITEM_INTERACT_FINISH`。
         let used = held_or(region, id, using.hand, using.item);
         use_vibration(
@@ -478,17 +516,27 @@ const ITEM_USE_ANIMATION_DRINK: i32 = 2;
 /// 先 `FoodData.eat`，再按组件顺序应用 `on_consume_effects`，
 /// 然后 `use_remainder` 替换手里的物品、减 1 个。
 ///
-/// `ItemStack.finishUsingItem` → `Consumable.onConsume`.
-pub(crate) fn complete(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Hand, item: i32) {
+/// 返回用的那一堆还在不在：`consume(1)` 把它扣空了（生存模式吃掉最后一个）就是假，
+/// `stopUsingItem` 靠它决定发不发 `ITEM_INTERACT_FINISH`。
+///
+/// `ItemStack.finishUsingItem` → `Consumable.onConsume`. Returns whether the used stack is
+/// still there: false once `consume(1)` emptied it (the last one eaten in survival), which
+/// is what `stopUsingItem` goes by for `ITEM_INTERACT_FINISH`.
+pub(crate) fn complete(
+    region: &mut Region,
+    id: PlayerId,
+    hand: mc_bamboo_core::Hand,
+    item: i32,
+) -> bool {
     let Some(player) = region.players.get(&id) else {
-        return;
+        return true;
     };
     let stack = player.inventory.held(hand).clone();
     if stack.is_empty() || stack.item != item {
-        return;
+        return true;
     }
     let Ok(patch) = ComponentPatch::from_opaque(&stack) else {
-        return;
+        return true;
     };
     // `FoodData.eat(nutrition, saturation)`。
     if let Some(ComponentValue::Food {
@@ -546,27 +594,47 @@ pub(crate) fn complete(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::
             },
         );
     }
-    // `ItemStack.consume(1, player)` + `use_remainder`。
+    // `ItemStack.consume(1, player)`：创造模式（`hasInfiniteMaterials`）不扣。然后
+    // `UseRemainder.convertIntoRemainder`：创造模式不给剩余物；扣空了手里换成剩余物；没扣空就
+    // `handleExtraItemsCreatedOnUse`（进背包，放不下的 `drop(stack, false)`）。
+    //
+    // `ItemStack.consume(1, player)` leaves a creative (`hasInfiniteMaterials`) stack alone.
+    // Then `UseRemainder.convertIntoRemainder`: nothing in creative; the remainder replaces an
+    // emptied stack; otherwise `handleExtraItemsCreatedOnUse` adds it to the inventory and
+    // drops what does not fit with `drop(stack, false)`.
     let remainder = match defaults::resolve(item, &patch, kinds::USE_REMAINDER) {
-        Some(ComponentValue::UseRemainder(template)) => Some(template.clone()),
+        Some(ComponentValue::UseRemainder(template)) => {
+            let (added, removed) = template.components.to_opaque();
+            Some(ItemStack {
+                item: template.item,
+                count: template.count.max(1),
+                bundle_selected: None,
+                added,
+                removed,
+            })
+        }
         _ => None,
     };
-    if let Some(player) = region.players.get_mut(&id) {
+    let mut survives = true;
+    let mut overflow = None;
+    if let Some(player) = region.players.get_mut(&id)
+        && player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Creative
+    {
         let slot = player.inventory.hand_slot(hand);
         let held = &mut player.inventory.slots[slot];
         held.count -= 1;
         if held.count <= 0 {
-            *held = remainder.map_or_else(ItemStack::empty, |template| {
-                let (added, removed) = template.components.to_opaque();
-                ItemStack {
-                    item: template.item,
-                    count: template.count.max(1),
-                    bundle_selected: None,
-                    added,
-                    removed,
-                }
-            });
+            survives = false;
+            *held = remainder.unwrap_or_else(ItemStack::empty);
+        } else if let Some(extra) = remainder {
+            let left = player.inventory.receive(extra, false);
+            if !left.is_empty() {
+                overflow = Some(left);
+            }
         }
+    }
+    if let Some(left) = overflow {
+        crate::drops::spawn_throw(region, id, left);
     }
     crate::inventory::sync_after_consume(region, id);
     // 官方 `ConsumeItemTrigger.trigger(ServerPlayer, ItemStack)`。
@@ -580,6 +648,7 @@ pub(crate) fn complete(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::
         "minecraft:consume_item",
         serde_json::json!({"item": name}),
     );
+    survives
 }
 
 fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffect) {
@@ -1070,6 +1139,95 @@ mod tests {
         assert!(!instance.ambient);
         assert!(!instance.visible);
         assert!(instance.show_icon);
+    }
+
+    /// 这条线程上到现在为止的 `causeUseVibration` 调用（[`crate::player_fishing`] 的测试记录）。
+    ///
+    /// The `causeUseVibration` calls on this thread so far, as recorded by the test hook in
+    /// [`crate::player_fishing`].
+    fn use_vibrations() -> Vec<mc_bamboo_blocks::game_event::GameEvent> {
+        crate::player_fishing::tests::take_use_vibrations()
+            .into_iter()
+            .map(|(event, _)| event)
+            .collect()
+    }
+
+    /// `LivingEntity.stopUsingItem` 对着吃之前的那个栈对象发 `ITEM_INTERACT_FINISH`：
+    /// 生存吃掉最后一个把它扣空了就不发，一叠里还剩就发。
+    ///
+    /// `LivingEntity.stopUsingItem` emits `ITEM_INTERACT_FINISH` for the very stack object
+    /// that was eaten from: nothing once survival ate the last one, one while some remain.
+    #[test]
+    fn eating_the_last_item_skips_the_finish_event() {
+        use mc_bamboo_blocks::game_event::GameEvent;
+        for (count, wanted) in [(1, vec![]), (2, vec![GameEvent::ItemInteractFinish])] {
+            let (mut region, id) = region_with_item(items::BREAD, count);
+            region.players.get_mut(&id).unwrap().health.food.food_level = 10;
+            let _ = use_vibrations();
+            assert!(start(&mut region, id, Hand::Main));
+            assert_eq!(use_vibrations(), vec![GameEvent::ItemInteractStart]);
+            for _ in 0..32 {
+                tick(&mut region);
+            }
+            assert_eq!(use_vibrations(), wanted, "count {count}");
+            assert_eq!(
+                region.players[&id].inventory.held(Hand::Main).count,
+                count - 1
+            );
+        }
+    }
+
+    /// `ItemStack.consume` 在创造模式（`hasInfiniteMaterials`）不扣，`UseRemainder` 也原样
+    /// 返回：牛奶桶还在手里，不多出空桶，栈没空所以有 `ITEM_INTERACT_FINISH`。
+    ///
+    /// `ItemStack.consume` takes nothing in creative (`hasInfiniteMaterials`) and
+    /// `UseRemainder` hands the stack back: the milk bucket stays, no empty bucket appears,
+    /// and the stack not being empty means `ITEM_INTERACT_FINISH`.
+    #[test]
+    fn creative_drinking_keeps_the_item_and_gives_no_remainder() {
+        use mc_bamboo_blocks::game_event::GameEvent;
+        let (mut region, id) = region_with_item(items::MILK_BUCKET, 1);
+        region.players.get_mut(&id).unwrap().game_mode = GameMode::Creative;
+        assert!(start(&mut region, id, Hand::Main));
+        let _ = use_vibrations();
+        for _ in 0..32 {
+            tick(&mut region);
+        }
+        assert_eq!(use_vibrations(), vec![GameEvent::ItemInteractFinish]);
+        let inventory = &region.players[&id].inventory;
+        assert_eq!(inventory.held(Hand::Main).item, items::MILK_BUCKET);
+        assert_eq!(inventory.held(Hand::Main).count, 1);
+        assert!(
+            inventory
+                .slots
+                .iter()
+                .all(|stack| stack.item != items::BUCKET)
+        );
+    }
+
+    /// `UseRemainder.convertIntoRemainder` 在栈没扣空时把剩余物交给
+    /// `handleExtraItemsCreatedOnUse`（进背包）：四瓶蜂蜜喝一瓶，手里三瓶，背包多一个玻璃瓶。
+    ///
+    /// `UseRemainder.convertIntoRemainder` hands the remainder to
+    /// `handleExtraItemsCreatedOnUse` (into the inventory) while the stack is not empty:
+    /// one of four honey bottles drunk leaves three in hand and a glass bottle in the bag.
+    #[test]
+    fn a_remainder_of_a_stack_goes_into_the_inventory() {
+        let (mut region, id) = region_with_item(items::HONEY_BOTTLE, 4);
+        assert!(start(&mut region, id, Hand::Main));
+        for _ in 0..40 {
+            tick(&mut region);
+        }
+        let inventory = &region.players[&id].inventory;
+        assert_eq!(inventory.held(Hand::Main).item, items::HONEY_BOTTLE);
+        assert_eq!(inventory.held(Hand::Main).count, 3);
+        let bottles: i32 = inventory
+            .slots
+            .iter()
+            .filter(|stack| stack.item == items::GLASS_BOTTLE)
+            .map(|stack| stack.count)
+            .sum();
+        assert_eq!(bottles, 1);
     }
 
     /// 带等级的瓶子把 amplifier 原样传过去。

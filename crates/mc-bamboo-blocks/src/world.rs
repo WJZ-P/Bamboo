@@ -1257,22 +1257,30 @@ impl<'a> World<'a> {
         }
     }
 
-    /// `Player.dropEquipment` + `LivingEntity.dropExperience` 的世界部分：物品从眼高
-    /// 往下 0.3 处生成、拾取延迟 40，然后按经验值拆成经验球。
+    /// `Player.dropEquipment` + `LivingEntity.dropExperience` 的世界部分：`Inventory.dropAll` 对
+    /// 每一堆 `createItemStackToDrop(stack, true, false)` 再 `addFreshEntity`——物品从眼高往下
+    /// 0.3 处生成、拾取延迟 40、初速度是游戏层从玩家实体随机源抽好的那一份（构造函数的缺省
+    /// 速度被它盖掉）；然后按经验值拆成经验球。
+    ///
+    /// The world half of `Player.dropEquipment` + `LivingEntity.dropExperience`:
+    /// `Inventory.dropAll` runs `createItemStackToDrop(stack, true, false)` and `addFreshEntity`
+    /// per stack, so each item spawns 0.3 below eye height with pickup delay 40 and the launch
+    /// velocity the game layer drew from the player's entity random (replacing the
+    /// constructor's default); then the experience splits into orbs.
     pub fn spawn_player_death_drops(&mut self, drops: &crate::level::PlayerDeathDrops) {
         let at = Vec3::new(
             drops.position.x,
             drops.position.y + drops.eye_height - 0.300_000_011_920_928_96,
             drops.position.z,
         );
-        for stack in &drops.items {
-            let Some(entity_id) = self.spawn_at_location(at, stack.clone()) else {
+        for (stack, delta) in &drops.items {
+            if stack.is_empty() {
                 continue;
-            };
+            }
+            let entity_id =
+                self.spawn_entity(crate::entity::Entity::ground_item(at, stack.clone()));
             self.with_entity_mut(entity_id, &mut |entity| {
-                if let Some(item) = entity.ground_mut() {
-                    item.set_pickup_delay(40);
-                }
+                crate::entity::set_throw_velocity(entity, *delta);
             });
         }
         if drops.experience > 0 {
@@ -5752,10 +5760,14 @@ impl<'a> World<'a> {
                 }
                 // `Mob.interact`：`mobInteract` 吃掉动作时 `gameEvent(ENTITY_INTERACT, player)`，
                 // 在自己的位置（物品自己的 `interactLivingEntity` 由 `Player.interactOn` 发同样的事件）。
+                // 要骑上去的那几支（`outcome.ride`）例外：`startRiding` 在 `mobInteract` 里面，
+                // 它的 `ENTITY_MOUNT` 排在这条前面，所以留给调用方上完再发。
                 // `Mob.interact`: `gameEvent(ENTITY_INTERACT, player)` at this mob when
                 // `mobInteract` consumes the action (`Player.interactOn` emits the same event
-                // for an item's own `interactLivingEntity`).
-                if is_mob && outcome.result.consumes_action() {
+                // for an item's own `interactLivingEntity`). The riding branches
+                // (`outcome.ride`) are the exception: `startRiding` runs inside `mobInteract`
+                // and its `ENTITY_MOUNT` comes first, so the caller emits this after mounting.
+                if is_mob && outcome.result.consumes_action() && !outcome.ride {
                     self.game_event(
                         crate::game_event::GameEvent::EntityInteract,
                         me.position,

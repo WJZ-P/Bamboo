@@ -80,9 +80,12 @@ pub struct MobInteraction {
     /// `Sheep.shear`: the caller drops the shearing loot and spends one durability point;
     /// for armadillos it is `brushOffScute`, dropping the brush loot and spending 16.
     pub shear: bool,
-    /// `AbstractHorse.doPlayerRide`：调用方把这名玩家放到这只生物身上。
+    /// `AbstractHorse.doPlayerRide`：调用方把这名玩家放到这只生物身上，再从玩家发
+    /// `ENTITY_INTERACT`（`World::interact_mob` 这时不发，官方的 `ENTITY_MOUNT` 在它前面）。
     ///
-    /// `AbstractHorse.doPlayerRide`: the caller puts this player on the mob.
+    /// `AbstractHorse.doPlayerRide`: the caller puts this player on the mob and then emits
+    /// `ENTITY_INTERACT` from the player (`World::interact_mob` leaves it out here, since
+    /// vanilla's `ENTITY_MOUNT` precedes it).
     pub ride: bool,
     /// `ItemStack.hurtAndBreak(1, player, slot)`：调用方给手里的物品扣 1 点耐久（打火石点苦力怕）。
     ///

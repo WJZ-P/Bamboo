@@ -105,17 +105,44 @@ pub(crate) fn tick_dead(region: &mut Region) {
     }
 }
 
-/// `LivingEntity.triggerOnDeathMobEffects(KILLED)` 落到玩家身上：死后第 20 刻，或者更早重生时
-/// （`PlayerList.respawn` 的 `remove(KILLED)`），只跑一次。按效果 ID 顺序（官方是 `HashMap`
+/// 死掉的玩家实体被移除（`remove(KILLED)`）：死后第 20 刻，或者更早重生时
+/// （`PlayerList.respawn` 的 `remove(KILLED)`），只跑一次。顺序照官方：
+/// `LivingEntity.remove` 的 `triggerOnDeathMobEffects(KILLED)`，`Entity.setRemoved` 的
+/// `stopRiding`，`Player.remove` 的关菜单。
+///
+/// `triggerOnDeathMobEffects(KILLED)` 落到玩家身上：按效果 ID 顺序（官方是 `HashMap`
 /// 顺序）跑编织（玩家不看 `mob_griefing`）、盘旋、渗浆，取数用玩家的实体随机源，位置是死的地方，
 /// 包围盒按 `DYING` 姿势；最后清空效果表（`activeEffects.clear()`，不发包）。
 ///
-/// `LivingEntity.triggerOnDeathMobEffects(KILLED)` on a player: 20 ticks after death, or at an
-/// earlier respawn (`PlayerList.respawn`'s `remove(KILLED)`), once. In effect-id order
-/// (vanilla uses `HashMap` order) it runs weaving (players ignore `mob_griefing`), wind charged
-/// and oozing, drawing from the player's entity random at the death spot with the `DYING`
-/// box; then the effect map is cleared (`activeEffects.clear()`, no packets).
+/// The dead player entity is removed (`remove(KILLED)`): 20 ticks after death, or at an
+/// earlier respawn (`PlayerList.respawn`'s `remove(KILLED)`), once. In vanilla's order:
+/// `triggerOnDeathMobEffects(KILLED)` from `LivingEntity.remove`, `stopRiding` from
+/// `Entity.setRemoved`, and closing the menus from `Player.remove`.
+///
+/// `triggerOnDeathMobEffects(KILLED)` on a player: in effect-id order (vanilla uses `HashMap`
+/// order) it runs weaving (players ignore `mob_griefing`), wind charged and oozing, drawing
+/// from the player's entity random at the death spot with the `DYING` box; then the effect
+/// map is cleared (`activeEffects.clear()`, no packets).
 pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
+    death_effects(region, id);
+    // `Entity.setRemoved` 的 `stopRiding`：死在载具上的玩家这时才下来。已经移除的实体
+    // `dismountVehicle` 留在原地，所以只摘两边的关系（`ENTITY_DISMOUNT` 照发）。
+    // `stopRiding` in `Entity.setRemoved`: a player who died on a vehicle leaves it only now.
+    // `dismountVehicle` keeps a removed entity where it is, so only the link is cleared
+    // (`ENTITY_DISMOUNT` is still emitted).
+    crate::riding::remove_vehicle(region, id);
+    // `Player.remove`：`inventoryMenu.removed`，开着别的菜单再 `doCloseContainer`
+    // （箱子这时才 `stopOpen`，发 `CONTAINER_CLOSE`）。
+    // `Player.remove`: `inventoryMenu.removed`, then `doCloseContainer` for another open menu
+    // (a chest runs `stopOpen` and emits `CONTAINER_CLOSE` only now).
+    crate::menu::on_removed(region, id);
+}
+
+/// [`on_removed`] 里 `LivingEntity.remove` 开头的 `triggerOnDeathMobEffects(KILLED)`。
+///
+/// The `triggerOnDeathMobEffects(KILLED)` that opens `LivingEntity.remove`, part of
+/// [`on_removed`].
+fn death_effects(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
