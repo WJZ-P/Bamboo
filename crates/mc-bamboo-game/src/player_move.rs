@@ -77,7 +77,7 @@ const METRES_PER_TICK: f32 = 100.0;
 pub(crate) struct Motion {
     steps: emission::Steps,
     was_touching_water: bool,
-    supporting_block: Option<BlockPos>,
+    pub(crate) supporting_block: Option<BlockPos>,
     on_ground_no_blocks: bool,
     first_good: Vec3,
     last_good: Vec3,
@@ -116,7 +116,7 @@ pub(crate) struct Motion {
     /// `noPhysics`。旁观模式在 tick 里设上，和官方 `Player.tick` 一样。
     ///
     /// `noPhysics`. Spectator mode sets it during the tick, as `Player.tick` does.
-    no_physics: bool,
+    pub(crate) no_physics: bool,
     /// `Avatar` 姿势对应的碰撞盒高度。默认站立。`updatePlayerPose` 在 tick 末尾才改它。
     ///
     /// Collision-box height for the `Avatar` pose. Standing until `updatePlayerPose` runs at the end of a tick.

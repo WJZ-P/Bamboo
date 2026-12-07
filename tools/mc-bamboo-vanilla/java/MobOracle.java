@@ -399,6 +399,24 @@ public final class MobOracle {
             if (only == null || "creaking_heart_tick".startsWith(only) || only.startsWith("creaking_heart_tick")) {
                 cases += playCreakingHeartTick(official, out, only);
             }
+            if (only == null || "catalyst_mob_xp".startsWith(only) || only.startsWith("catalyst_mob_xp")) {
+                cases += playCatalystMobXp(official, out, only);
+            }
+            if (only == null || "wool_occlusion".startsWith(only) || only.startsWith("wool_occlusion")) {
+                cases += playWoolOcclusion(official, out, only);
+            }
+            if (only == null || "sculk_sensor_step_on".startsWith(only) || only.startsWith("sculk_sensor_step_on")) {
+                cases += playSculkSensorStepOn(official, out, only);
+            }
+            if (only == null || "vehicle_combat".startsWith(only) || only.startsWith("vehicle_combat")) {
+                cases += playVehicleCombat(official, out, only);
+            }
+            if (only == null || "projectile_attached".startsWith(only) || only.startsWith("projectile_attached")) {
+                cases += playProjectileAttached(official, out, only);
+            }
+            if (only == null || "wind_charge_last_hurt".startsWith(only) || only.startsWith("wind_charge_last_hurt")) {
+                cases += playWindChargeLastHurt(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -18597,6 +18615,7 @@ public final class MobOracle {
                 "fishing_cast_water",
                 "fishing_bite_catch",
                 "fishing_hook_cow",
+                "fishing_hook_painting",
                 "fishing_open_water_treasure",
                 "fishing_enclosed_no_treasure")) {
             if (only != null && !name.startsWith(only)) continue;
@@ -18622,7 +18641,9 @@ public final class MobOracle {
         put(net.minecraft.server.players.PlayerList.class,
                 official.server.getPlayerList(), "stats", new java.util.HashMap<>());
 
-        boolean hookCow = name.equals("fishing_hook_cow");
+        boolean hookPainting = name.equals("fishing_hook_painting");
+        // 钩画：`FishingHook.canHitEntity` 走 `Projectile.canHitEntity`，依附实体也能钩住。
+        boolean hookCow = name.equals("fishing_hook_cow") || hookPainting;
         boolean openOrEnclosed = name.equals("fishing_open_water_treasure")
                 || name.equals("fishing_enclosed_no_treasure");
         boolean enclosed = name.equals("fishing_enclosed_no_treasure");
@@ -18636,6 +18657,9 @@ public final class MobOracle {
                 for (int z = -1; z <= 10; z++) {
                     level.blocks.put(BlockPos.asLong(x, 63, z), stone);
                 }
+            }
+            if (hookPainting) {
+                level.blocks.put(BlockPos.asLong(0, 64, 5), stone);
             }
         } else if (openOrEnclosed) {
             for (int x = -6; x <= 6; x++) {
@@ -18712,7 +18736,15 @@ public final class MobOracle {
 
         double[] cowPos = null;
         Cow cow = null;
-        if (hookCow) {
+        if (hookPainting) {
+            var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
+            var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+            var painting = new net.minecraft.world.entity.decoration.painting.Painting(
+                    level, new BlockPos(0, 64, 4), Direction.NORTH, kebab);
+            painting.setId(level.fishingNextId++);
+            setRandom(painting, level.entitySeeds.nextLong());
+            level.tracked.add(painting);
+        } else if (hookCow) {
             cowPos = new double[] {0.5, 64.0, 4.5};
             cow = new Cow(EntityTypes.COW, level);
             cow.setId(level.fishingNextId++);
@@ -18917,6 +18949,7 @@ public final class MobOracle {
                 + ",\"lureLevel\":" + lureLevel
                 + ",\"luckLevel\":" + luckLevel
                 + ",\"cowPos\":" + cowPosJson
+                + ",\"painting\":" + hookPainting
                 + ",\"blocks\":" + initialBlocks
                 + ",\"retrieveTick\":" + (retrieveTick == null ? "null" : retrieveTick)
                 + ",\"frames\":" + frames
@@ -29869,6 +29902,861 @@ public final class MobOracle {
             frames.append(']');
             out.write("{\"type\":\"creakingHeartTick\",\"name\":" + jsonString(name)
                     + ",\"frames\":" + frames + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * Sculk catalyst experience consumption when a living mob dies nearby:
+     * verifies `skipDropExperience()` prevents double XP orbs, animal/baby reward rules,
+     * two catalysts consuming only once, wool not occluding catalyst listeners, and a
+     * no-catalyst control.
+     */
+    private static int playCatalystMobXp(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "catalyst_mob_xp_zombie",
+                "catalyst_mob_xp_cow",
+                "catalyst_mob_xp_baby_cow",
+                "catalyst_mob_xp_two_catalysts",
+                "catalyst_mob_xp_wool_between",
+                "catalyst_mob_xp_no_catalyst",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            BlockPos nearCatPos = new BlockPos(6, 63, 1);
+            BlockPos farCatPos = new BlockPos(9, 63, 1);
+            boolean hasCatalyst = !name.equals("catalyst_mob_xp_no_catalyst");
+            boolean twoCatalysts = name.equals("catalyst_mob_xp_two_catalysts");
+            boolean woolBetween = name.equals("catalyst_mob_xp_wool_between");
+
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = 0; x <= 12; x++) {
+                for (int z = -3; z <= 5; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            if (woolBetween) {
+                for (int y = 62; y <= 66; y++) {
+                    for (int z = -2; z <= 4; z++) {
+                        world.blocks.put(BlockPos.asLong(5, y, z), Blocks.WOOL.white().defaultBlockState());
+                    }
+                }
+            }
+            net.minecraft.world.level.block.entity.SculkCatalystBlockEntity nearBe = null;
+            net.minecraft.world.level.block.entity.SculkCatalystBlockEntity farBe = null;
+            if (hasCatalyst) {
+                BlockState catState = Blocks.SCULK_CATALYST.defaultBlockState();
+                world.blocks.put(nearCatPos.asLong(), catState);
+                nearBe = new net.minecraft.world.level.block.entity.SculkCatalystBlockEntity(nearCatPos, catState);
+                nearBe.setLevel(world);
+                world.putBlockEntity(nearBe);
+                world.registerGameEventListener(nearCatPos, nearBe.getListener());
+                net.minecraft.core.SectionPos s = net.minecraft.core.SectionPos.of(nearCatPos);
+                world.getBlockTicks().addContainer(
+                        new net.minecraft.world.level.ChunkPos(s.x(), s.z()),
+                        new net.minecraft.world.ticks.LevelChunkTicks<>());
+            }
+            if (twoCatalysts) {
+                BlockState catState = Blocks.SCULK_CATALYST.defaultBlockState();
+                world.blocks.put(farCatPos.asLong(), catState);
+                farBe = new net.minecraft.world.level.block.entity.SculkCatalystBlockEntity(farCatPos, catState);
+                farBe.setLevel(world);
+                world.putBlockEntity(farBe);
+                world.registerGameEventListener(farCatPos, farBe.getListener());
+            }
+
+            int playerId = FIRST_ID + 1024;
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "CatalystMobOracle"), ClientInformation.createDefault());
+            player.setId(playerId);
+            RecordingListener connection = allocate(RecordingListener.class);
+            connection.bytes = new Bytes(official.registries);
+            player.connection = connection;
+            player.setPos(3.5, 64.0, 1.5);
+            world.playersList().add(player);
+            world.tracked.add(player);
+
+            world.nextId = FIRST_ID;
+            LivingEntity victim;
+            if (name.equals("catalyst_mob_xp_cow") || name.equals("catalyst_mob_xp_baby_cow")) {
+                Cow cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                if (name.equals("catalyst_mob_xp_baby_cow")) {
+                    cow.setAge(-24000);
+                }
+                victim = cow;
+            } else {
+                victim = EntityTypes.ZOMBIE.create(world, EntitySpawnReason.COMMAND);
+            }
+            victim.setId(FIRST_ID);
+            victim.setUUID(new UUID(0L, 10L));
+            setRandom(victim, 42L);
+            victim.snapTo(4.5, 64.0, 1.5, 0.0F, 0.0F);
+            victim.setHealth(1.0F);
+            world.tracked.add(victim);
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+
+            victim.hurtServer(world, world.damageSources().playerAttack(player), 20.0F);
+
+            int xpOrbs = 0;
+            int xpTotal = 0;
+            for (Entity spawned : world.spawned) {
+                if (spawned instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                    xpOrbs++;
+                    xpTotal += orb.getValue();
+                }
+            }
+            int bloomSoundId = BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.SCULK_CATALYST_BLOOM);
+            int bloomSounds = 0;
+            for (long[] s : world.soundLog) {
+                if ((int) s[0] == bloomSoundId) bloomSounds++;
+            }
+            boolean bloom = hasCatalyst && world.getBlockState(nearCatPos).getValue(
+                    net.minecraft.world.level.block.SculkCatalystBlock.PULSE);
+            boolean farBloom = twoCatalysts && world.getBlockState(farCatPos).getValue(
+                    net.minecraft.world.level.block.SculkCatalystBlock.PULSE);
+            StringBuilder cursors = new StringBuilder("[");
+            if (nearBe != null) {
+                var list = nearBe.getListener().getSculkSpreader().getCursors();
+                for (int i = 0; i < list.size(); i++) {
+                    var c = list.get(i);
+                    if (i > 0) cursors.append(',');
+                    cursors.append('[').append(c.getPos().getX()).append(',').append(c.getPos().getY())
+                            .append(',').append(c.getPos().getZ()).append(',').append(c.getCharge())
+                            .append(']');
+                }
+            }
+            cursors.append(']');
+            StringBuilder farCursors = new StringBuilder("[");
+            if (farBe != null) {
+                var list = farBe.getListener().getSculkSpreader().getCursors();
+                for (int i = 0; i < list.size(); i++) {
+                    var c = list.get(i);
+                    if (i > 0) farCursors.append(',');
+                    farCursors.append('[').append(c.getPos().getX()).append(',').append(c.getPos().getY())
+                            .append(',').append(c.getPos().getZ()).append(',').append(c.getCharge())
+                            .append(']');
+                }
+            }
+            farCursors.append(']');
+
+            out.write("{\"type\":\"catalystMobXp\",\"name\":" + jsonString(name)
+                    + ",\"bloom\":" + bloom
+                    + ",\"farBloom\":" + farBloom
+                    + ",\"bloomSounds\":" + bloomSounds
+                    + ",\"cursors\":" + cursors
+                    + ",\"farCursors\":" + farCursors
+                    + ",\"xpOrbs\":" + xpOrbs
+                    + ",\"xpTotal\":" + xpTotal
+                    + ",\"xpConsumed\":" + victim.wasExperienceConsumed() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * Wool occlusion check: wool blocks `VibrationSystem.Listener` (sculk sensor, allay
+     * note-block listener), but does NOT block `Allay.JukeboxListener`.
+     */
+    private static int playWoolOcclusion(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "wool_occlusion_allay_jukebox",
+                "wool_occlusion_allay_noteblock",
+                "wool_occlusion_sculk_sensor",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = -2; x <= 8; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            // Full wool wall at x = 3 separating x = 1 and x = 5.
+            for (int y = 62; y <= 68; y++) {
+                for (int z = -3; z <= 3; z++) {
+                    world.blocks.put(BlockPos.asLong(3, y, z), Blocks.WOOL.white().defaultBlockState());
+                }
+            }
+            boolean reacted = false;
+            if (name.equals("wool_occlusion_sculk_sensor")) {
+                BlockPos sensorPos = new BlockPos(5, 64, 0);
+                BlockState sensorState = Blocks.SCULK_SENSOR.defaultBlockState();
+                world.blocks.put(sensorPos.asLong(), sensorState);
+                var be = new net.minecraft.world.level.block.entity.SculkSensorBlockEntity(sensorPos, sensorState);
+                be.setLevel(world);
+                world.putBlockEntity(be);
+                world.registerGameEventListener(sensorPos, be.getListener());
+                net.minecraft.core.SectionPos s = net.minecraft.core.SectionPos.of(sensorPos);
+                world.getBlockTicks().addContainer(
+                        new net.minecraft.world.level.ChunkPos(s.x(), s.z()),
+                        new net.minecraft.world.ticks.LevelChunkTicks<>());
+                world.gameEvent(GameEvent.STEP, new Vec3(1.5, 64.5, 0.5),
+                        new GameEvent.Context(null, null));
+                for (int tick = 1; tick <= 10; tick++) {
+                    world.gameTime = 1000L + tick;
+                    net.minecraft.world.level.gameevent.vibrations.VibrationSystem.Ticker.tick(
+                            world, be.getVibrationData(), be.getVibrationUser());
+                }
+                reacted = world.getBlockState(sensorPos).getValue(
+                        net.minecraft.world.level.block.SculkSensorBlock.PHASE)
+                        == net.minecraft.world.level.block.state.properties.SculkSensorPhase.ACTIVE;
+            } else {
+                BlockPos sourcePos = new BlockPos(5, 64, 0);
+                if (name.equals("wool_occlusion_allay_jukebox")) {
+                    world.blocks.put(sourcePos.asLong(), Blocks.JUKEBOX.defaultBlockState());
+                } else {
+                    world.blocks.put(sourcePos.asLong(), Blocks.NOTE_BLOCK.defaultBlockState());
+                }
+                var allay = EntityTypes.ALLAY.create(world, EntitySpawnReason.COMMAND);
+                allay.setId(FIRST_ID);
+                allay.setUUID(new UUID(0L, 20L));
+                allay.snapTo(1.5, 64.5, 0.5, 0.0F, 0.0F);
+                setRandom(allay, 7L);
+                world.tracked.add(allay);
+                allay.updateDynamicGameEventListener((dynamic, level) -> dynamic.add(level));
+                Vec3 at = new Vec3(5.5, 64.5, 0.5);
+                if (name.equals("wool_occlusion_allay_jukebox")) {
+                    world.gameEvent(GameEvent.JUKEBOX_PLAY, at, new GameEvent.Context(null, null));
+                    reacted = allay.isDancing();
+                } else {
+                    world.gameEvent(GameEvent.NOTE_BLOCK_PLAY, at, new GameEvent.Context(null, null));
+                    for (int tick = 1; tick <= 10; tick++) {
+                        world.gameTime = 1000L + tick;
+                        net.minecraft.world.level.gameevent.vibrations.VibrationSystem.Ticker.tick(
+                                world, allay.getVibrationData(), allay.getVibrationUser());
+                    }
+                    reacted = allay.getBrain().getMemory(
+                            net.minecraft.world.entity.ai.memory.MemoryModuleType.LIKED_NOTEBLOCK_POSITION)
+                            .isPresent();
+                }
+            }
+            out.write("{\"type\":\"woolOcclusion\",\"name\":" + jsonString(name)
+                    + ",\"reacted\":" + reacted + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * `SculkSensorBlock.stepOn`: stepping on a sculk sensor or calibrated sculk sensor
+     * force-schedules a `STEP` vibration for non-warden entities (including sneaking
+     * players and items), respecting calibrated sensor back signal.
+     */
+    private static int playSculkSensorStepOn(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "sculk_sensor_step_on_cow",
+                "sculk_sensor_step_on_warden",
+                "sculk_sensor_step_on_sneaking_player",
+                "sculk_sensor_step_on_calibrated_blocked",
+                "sculk_sensor_step_on_calibrated_allowed",
+                "sculk_sensor_step_on_item",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean calibrated = name.contains("_calibrated_");
+            BlockPos sensorPos = new BlockPos(4, 64, 4);
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = 0; x <= 10; x++) {
+                for (int z = 0; z <= 10; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            BlockState sensorState = calibrated
+                    ? Blocks.CALIBRATED_SCULK_SENSOR.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.CalibratedSculkSensorBlock.FACING, Direction.NORTH)
+                    : Blocks.SCULK_SENSOR.defaultBlockState();
+            world.blocks.put(sensorPos.asLong(), sensorState);
+            net.minecraft.world.level.block.entity.SculkSensorBlockEntity sensorBe = calibrated
+                    ? new net.minecraft.world.level.block.entity.CalibratedSculkSensorBlockEntity(sensorPos, sensorState)
+                    : new net.minecraft.world.level.block.entity.SculkSensorBlockEntity(sensorPos, sensorState);
+            sensorBe.setLevel(world);
+            world.putBlockEntity(sensorBe);
+            world.registerGameEventListener(sensorPos, sensorBe.getListener());
+            net.minecraft.core.SectionPos sec = net.minecraft.core.SectionPos.of(sensorPos);
+            world.getBlockTicks().addContainer(
+                    new net.minecraft.world.level.ChunkPos(sec.x(), sec.z()),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+
+            if (calibrated) {
+                // Back of NORTH-facing calibrated sensor is SOUTH (4, 64, 5).
+                int backPower = name.endsWith("_allowed") ? 1 : 2;
+                world.blocks.put(BlockPos.asLong(4, 64, 5), Blocks.REDSTONE_WIRE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.RedstoneWireBlock.POWER, backPower)
+                        .setValue(net.minecraft.world.level.block.RedstoneWireBlock.NORTH,
+                                net.minecraft.world.level.block.state.properties.RedstoneSide.SIDE)
+                        .setValue(net.minecraft.world.level.block.RedstoneWireBlock.SOUTH,
+                                net.minecraft.world.level.block.state.properties.RedstoneSide.SIDE));
+            }
+
+            Entity stepper = null;
+            ServerPlayer player = null;
+            if (name.equals("sculk_sensor_step_on_sneaking_player")) {
+                player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 3L), "StepOnOracle"), ClientInformation.createDefault());
+                player.setId(FIRST_ID + 1024);
+                RecordingListener connection = allocate(RecordingListener.class);
+                connection.bytes = new Bytes(official.registries);
+                player.connection = connection;
+                player.setPos(4.5, 64.5, 4.5);
+                player.setOnGround(true);
+                player.setShiftKeyDown(true);
+                world.playersList().add(player);
+                world.tracked.add(player);
+            } else if (name.equals("sculk_sensor_step_on_warden")) {
+                var warden = EntityTypes.WARDEN.create(world, EntitySpawnReason.COMMAND);
+                warden.setId(FIRST_ID);
+                warden.setUUID(new UUID(0L, 31L));
+                warden.setNoAi(true);
+                warden.snapTo(4.5, 64.5, 4.5, 0.0F, 0.0F);
+                warden.setOnGround(true);
+                setRandom(warden, 9L);
+                world.tracked.add(warden);
+                stepper = warden;
+            } else if (name.equals("sculk_sensor_step_on_item")) {
+                var item = new net.minecraft.world.entity.item.ItemEntity(
+                        world, 4.5, 64.5, 4.5, new ItemStack(Items.STICK, 1), 0.0, 0.0, 0.0);
+                item.setId(FIRST_ID);
+                item.setOnGround(true);
+                world.tracked.add(item);
+                stepper = item;
+            } else {
+                var cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                cow.setId(FIRST_ID);
+                cow.setUUID(new UUID(0L, 30L));
+                cow.setNoAi(true);
+                cow.snapTo(4.5, 64.5, 4.5, 0.0F, 0.0F);
+                cow.setOnGround(true);
+                setRandom(cow, 9L);
+                world.tracked.add(cow);
+                stepper = cow;
+            }
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 1; tick <= 5; tick++) {
+                world.gameTime = 1000L + tick;
+                if (player != null) {
+                    player.applyEffectsFromBlocks(player.position(), player.position());
+                } else if (stepper != null && !stepper.isRemoved()) {
+                    stepper.commonTick();
+                    stepper.tick();
+                }
+                world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (p, block) -> {
+                    BlockState st = world.getBlockState(p);
+                    if (st.is(block)) {
+                        st.tick(world, p, world.getRandom());
+                    }
+                });
+                net.minecraft.world.level.gameevent.vibrations.VibrationSystem.Ticker.tick(
+                        world, sensorBe.getVibrationData(), sensorBe.getVibrationUser());
+                BlockState st = world.getBlockState(sensorPos);
+                int phase = switch (st.getValue(net.minecraft.world.level.block.SculkSensorBlock.PHASE)) {
+                    case INACTIVE -> 0;
+                    case ACTIVE -> 1;
+                    case COOLDOWN -> 2;
+                };
+                int power = st.getValue(net.minecraft.world.level.block.SculkSensorBlock.POWER);
+                int freq = sensorBe.getLastVibrationFrequency();
+                if (tick > 1) frames.append(',');
+                frames.append('[').append(phase).append(',').append(power).append(',').append(freq).append(']');
+            }
+            frames.append(']');
+
+            out.write("{\"type\":\"sculkSensorStepOn\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 船、运输船、矿车、TNT 矿车挨 TNT 爆炸、箭（弱 / 强 / 燃烧）和三叉戟。投射物场景里载具和
+     * 投射物按 ID 顺序逐刻 `commonTick` + `tick`（和 Bamboo 的整表实体刻一致）。
+     *
+     * Vehicles (boats, chest boats, minecarts, TNT minecarts) hit by TNT explosions,
+     * arrows (weak/strong/flaming) and tridents. Projectile scenes tick the vehicle and the
+     * projectile in id order, as Bamboo's whole-table entity tick does.
+     */
+    private static int playVehicleCombat(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "vehicle_combat_tnt_boat",
+                "vehicle_combat_tnt_minecart",
+                "vehicle_combat_tnt_chest_boat",
+                "vehicle_combat_tnt_minecart_tnt",
+                "vehicle_combat_arrow_boat_hit",
+                "vehicle_combat_arrow_boat_break",
+                "vehicle_combat_arrow_invulnerable_boat",
+                "vehicle_combat_arrow_minecart_break",
+                "vehicle_combat_flaming_arrow_minecart_tnt",
+                "vehicle_combat_trident_boat_break",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = -4; x <= 14; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            world.nextId = FIRST_ID;
+
+            Entity vehicle;
+            if (name.contains("_chest_boat")) {
+                var cb = new net.minecraft.world.entity.vehicle.boat.ChestBoat(
+                        EntityTypes.OAK_CHEST_BOAT, world, () -> Items.OAK_CHEST_BOAT);
+                cb.setPos(5.5, 64.0, 0.5);
+                cb.setItem(0, new ItemStack(Items.DIAMOND, 1));
+                vehicle = cb;
+            } else if (name.contains("_boat")) {
+                var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                boat.setPos(5.5, 64.0, 0.5);
+                if (name.contains("_invulnerable_")) {
+                    boat.setPermanentlyInvulnerable(true);
+                }
+                vehicle = boat;
+            } else if (name.contains("_minecart_tnt")) {
+                var cart = new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(
+                        EntityTypes.TNT_MINECART, world);
+                cart.setPos(5.5, 64.0, 0.5);
+                vehicle = cart;
+            } else {
+                var cart = new net.minecraft.world.entity.vehicle.minecart.Minecart(
+                        EntityTypes.MINECART, world);
+                cart.setPos(5.5, 64.0, 0.5);
+                vehicle = cart;
+            }
+            vehicle.setId(FIRST_ID);
+            setRandom(vehicle, 77L);
+            world.tracked.add(vehicle);
+
+            Entity projectile = null;
+            if (name.startsWith("vehicle_combat_tnt_")) {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(world, 3.5, 64.0, 0.5, null);
+                tnt.setId(FIRST_ID + 1);
+                world.gameEventLog.clear();
+                world.soundLog.clear();
+                world.spawned.clear();
+                world.explode(tnt, tnt.getX(), tnt.getY(0.0625), tnt.getZ(), 4.0F,
+                        net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            } else if (name.equals("vehicle_combat_trident_boat_break")) {
+                var trident = new net.minecraft.world.entity.projectile.arrow.ThrownTrident(
+                        world, 2.5, 64.3, 0.5, new ItemStack(Items.TRIDENT));
+                trident.setId(FIRST_ID + 1);
+                setRandom(trident, 13L);
+                trident.setDeltaMovement(1.5, 0.0, 0.0);
+                world.tracked.add(trident);
+                projectile = trident;
+                world.gameEventLog.clear();
+                world.soundLog.clear();
+                world.spawned.clear();
+                for (int tick = 1; tick <= 8; tick++) {
+                    world.gameTime = 1000L + tick;
+                    if (!vehicle.isRemoved()) {
+                        vehicle.commonTick();
+                        vehicle.tick();
+                    }
+                    if (!trident.isRemoved()) {
+                        trident.commonTick();
+                        trident.tick();
+                    }
+                }
+            } else {
+                var arrow = new net.minecraft.world.entity.projectile.arrow.Arrow(
+                        world, 2.5, 64.3, 0.5, new ItemStack(Items.ARROW), null);
+                arrow.setId(FIRST_ID + 1);
+                setRandom(arrow, 13L);
+                if (name.equals("vehicle_combat_arrow_boat_hit")) {
+                    arrow.setBaseDamage(2.0);
+                    arrow.setDeltaMovement(1.0, 0.0, 0.0);
+                } else {
+                    arrow.setBaseDamage(5.0);
+                    arrow.setDeltaMovement(1.5, 0.0, 0.0);
+                }
+                if (name.equals("vehicle_combat_flaming_arrow_minecart_tnt")) {
+                    arrow.setRemainingFireTicks(100);
+                }
+                world.tracked.add(arrow);
+                projectile = arrow;
+                world.gameEventLog.clear();
+                world.soundLog.clear();
+                world.spawned.clear();
+                for (int tick = 1; tick <= 8; tick++) {
+                    world.gameTime = 1000L + tick;
+                    if (!vehicle.isRemoved()) {
+                        vehicle.commonTick();
+                        vehicle.tick();
+                    }
+                    if (!arrow.isRemoved()) {
+                        arrow.commonTick();
+                        arrow.tick();
+                    }
+                }
+            }
+
+            boolean targetAlive = !vehicle.isRemoved();
+            boolean projectileAlive = projectile != null && !projectile.isRemoved();
+            float vehicleDamage = vehicle instanceof net.minecraft.world.entity.vehicle.VehicleEntity ve
+                    ? ve.getDamage() : 0.0F;
+            int tntFuse = vehicle instanceof net.minecraft.world.entity.vehicle.minecart.MinecartTNT mt
+                    ? mt.getFuse() : -1;
+            Vec3 vehicleDelta = vehicle.getDeltaMovement();
+            List<Integer> drops = new ArrayList<>();
+            for (Entity spawned : world.spawned) {
+                if (spawned instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                    drops.add(BuiltInRegistries.ITEM.getId(item.getItem().getItem()));
+                }
+            }
+            java.util.Collections.sort(drops);
+            List<Integer> sounds = new ArrayList<>();
+            for (long[] s : world.soundLog) {
+                sounds.add((int) s[0]);
+            }
+            List<String> events = new ArrayList<>();
+            for (String ev : world.gameEventLog) {
+                if (ev.startsWith("minecraft:projectile_shoot@")) continue;
+                int at = ev.indexOf('@');
+                events.add(at >= 0 ? ev.substring(0, at) : ev);
+            }
+            StringBuilder dropsJson = new StringBuilder("[");
+            for (int i = 0; i < drops.size(); i++) {
+                if (i > 0) dropsJson.append(',');
+                dropsJson.append(drops.get(i));
+            }
+            dropsJson.append(']');
+            StringBuilder soundsJson = new StringBuilder("[");
+            for (int i = 0; i < sounds.size(); i++) {
+                if (i > 0) soundsJson.append(',');
+                soundsJson.append(sounds.get(i));
+            }
+            soundsJson.append(']');
+            StringBuilder eventsJson = new StringBuilder("[");
+            for (int i = 0; i < events.size(); i++) {
+                if (i > 0) eventsJson.append(',');
+                eventsJson.append(jsonString(events.get(i)));
+            }
+            eventsJson.append(']');
+
+            out.write("{\"type\":\"vehicleCombat\",\"name\":" + jsonString(name)
+                    + ",\"targetAlive\":" + targetAlive
+                    + ",\"projectileAlive\":" + projectileAlive
+                    + ",\"vehicleDamageBits\":" + Float.floatToRawIntBits(vehicleDamage)
+                    + ",\"tntFuse\":" + tntFuse
+                    + ",\"vehicleDelta\":[" + Double.doubleToRawLongBits(vehicleDelta.x) + ","
+                    + Double.doubleToRawLongBits(vehicleDelta.y) + ","
+                    + Double.doubleToRawLongBits(vehicleDelta.z) + "]"
+                    + ",\"drops\":" + dropsJson
+                    + ",\"sounds\":" + soundsJson
+                    + ",\"events\":" + eventsJson + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 风弹打中实体时 `AbstractWindCharge.onHitEntity` 先让活体主人 `setLastHurtMob(target)`：
+     * 目标是活体就记它，不是（画）就记空，时间戳都刷新成主人的 `tickCount`。主人是一头不动的牛
+     * （风弹的主人可以是任意活体）；打画的那题先让主人记着另一头牛，看它被清空。目标、主人、风弹
+     * 按 Rust 侧生成顺序逐刻 `commonTick` + `tick`。
+     *
+     * `AbstractWindCharge.onHitEntity` first has a living owner `setLastHurtMob(target)`: the
+     * target if it is living, null otherwise (a painting), refreshing the timestamp to the
+     * owner's `tickCount` either way. The owner is a still cow; the painting case starts with
+     * the owner remembering another cow and checks that it is cleared.
+     */
+    private static int playWindChargeLastHurt(Official official, Writer out, String only) throws Exception {
+        String[] names = {"wind_charge_last_hurt_cow", "wind_charge_last_hurt_painting"};
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean painting = name.endsWith("_painting");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.levelEvents = new ArrayList<>();
+            for (int x = 0; x <= 10; x++) {
+                for (int z = -7; z <= 8; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            world.nextId = FIRST_ID;
+            List<Entity> order = new ArrayList<>();
+            Entity target;
+            if (painting) {
+                world.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.OBSIDIAN.defaultBlockState());
+                var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
+                var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+                target = new net.minecraft.world.entity.decoration.painting.Painting(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH, kebab);
+            } else {
+                var cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                cow.snapTo(4.5, 64.0, 1.5, 0.0F, 0.0F);
+                cow.setNoAi(true);
+                target = cow;
+            }
+            target.setId(FIRST_ID);
+            world.tracked.add(target);
+            order.add(target);
+            var owner = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+            owner.snapTo(4.5, 64.0, 7.5, 0.0F, 0.0F);
+            owner.setNoAi(true);
+            owner.setId(FIRST_ID + 10);
+            world.tracked.add(owner);
+            order.add(owner);
+            LivingEntity other = null;
+            if (painting) {
+                var cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                cow.snapTo(8.5, 64.0, -4.5, 0.0F, 0.0F);
+                cow.setNoAi(true);
+                cow.setId(FIRST_ID + 11);
+                world.tracked.add(cow);
+                order.add(cow);
+                owner.setLastHurtMob(cow);
+                other = cow;
+            }
+            var charge = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge(
+                    world, 4.5, 64.5, 3.5, new Vec3(0.0, 0.0, -1.0));
+            charge.setOwner(owner);
+            charge.setDeltaMovement(0.0, 0.0, -1.0);
+            charge.setId(FIRST_ID + 20);
+            world.tracked.add(charge);
+            order.add(charge);
+
+            for (int tick = 1; tick <= 5; tick++) {
+                world.gameTime = 1000L + tick;
+                for (Entity e : order) {
+                    if (!e.isRemoved()) {
+                        e.commonTick();
+                        e.tick();
+                    }
+                }
+            }
+
+            LivingEntity remembered = owner.getLastHurtMob();
+            int lastHurt = remembered == null ? 0 : remembered == target ? 1 : remembered == other ? 2 : 3;
+            int lastHurtAge = remembered == null ? -1 : owner.tickCount - owner.getLastHurtMobTimestamp();
+            int targetHealthBits = target instanceof LivingEntity living
+                    ? Float.floatToRawIntBits(living.getHealth()) : 0;
+            out.write("{\"type\":\"windChargeLastHurt\",\"name\":" + jsonString(name)
+                    + ",\"projectileAlive\":" + !charge.isRemoved()
+                    + ",\"targetAlive\":" + !target.isRemoved()
+                    + ",\"targetHealthBits\":" + targetHealthBits
+                    + ",\"lastHurt\":" + lastHurt
+                    + ",\"lastHurtAge\":" + lastHurtAge + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 烟花、喷溅 / 滞留药水飞向依附实体（画、展示框、拴绳结、坐垫）和船：`Projectile.canHitEntity`
+     * 只看 `canBeHitByProjectile()`，这些都能打中。目标和投射物按 ID 顺序逐刻 `commonTick` + `tick`，
+     * 比目标和投射物是否还在、游戏事件及其位置（滤掉 `projectile_shoot`）、音效、世界事件和新生成的
+     * 实体（滞留云落在被打中实体的坐标）。
+     *
+     * Fireworks and splash / lingering potions flying at block-attached entities (painting, item
+     * frame, leash knot, cushion) and a boat: `Projectile.canHitEntity` only asks
+     * `canBeHitByProjectile()`, so all of them are hit.
+     */
+    private static int playProjectileAttached(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "projectile_attached_firework_painting",
+                "projectile_attached_firework_frame",
+                "projectile_attached_firework_knot",
+                "projectile_attached_firework_cushion",
+                "projectile_attached_firework_boat",
+                "projectile_attached_splash_painting",
+                "projectile_attached_splash_knot",
+                "projectile_attached_splash_boat",
+                "projectile_attached_lingering_frame",
+                "projectile_attached_lingering_cushion",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean isKnot = name.endsWith("_knot");
+            boolean isFrame = name.endsWith("_frame");
+            boolean isCushion = name.endsWith("_cushion");
+            boolean isBoat = name.endsWith("_boat");
+            BlockPos anchorPos = new BlockPos(4, 64, 0);
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            world.levelEvents = new ArrayList<>();
+            for (int x = 0; x <= 10; x++) {
+                for (int z = -7; z <= 6; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            if (isKnot) {
+                world.blocks.put(anchorPos.asLong(), Blocks.OAK_FENCE.defaultBlockState());
+            } else if (!isCushion && !isBoat) {
+                world.blocks.put(anchorPos.asLong(), Blocks.OBSIDIAN.defaultBlockState());
+            }
+            world.nextId = FIRST_ID;
+            Entity target;
+            if (isKnot) {
+                target = new net.minecraft.world.entity.decoration.LeashFenceKnotEntity(world, anchorPos);
+            } else if (isFrame) {
+                var frame = new net.minecraft.world.entity.decoration.ItemFrame(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH);
+                frame.setItem(new ItemStack(Items.DIAMOND), false);
+                target = frame;
+            } else if (isCushion) {
+                target = EntityTypes.CUSHION.create(world, EntitySpawnReason.COMMAND);
+                target.setPos(4.5, 64.0, 1.5);
+            } else if (isBoat) {
+                target = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                target.setPos(4.5, 64.0, 1.5);
+            } else {
+                var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
+                var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+                target = new net.minecraft.world.entity.decoration.painting.Painting(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH, kebab);
+            }
+            target.setId(FIRST_ID);
+            world.tracked.add(target);
+
+            // 拴绳结的箱子从 y=64.375 起，药水下坠，从 64.7 扔才落在结上而不是栅栏上。
+            // The knot's box starts at y=64.375; potions drop, so they start at 64.7 to land on
+            // the knot rather than the fence.
+            double py = isCushion || isBoat ? 64.2 : isKnot ? 64.7 : 64.5;
+            // 烟花走 `move(SELF)`，会被船的碰撞箱挡住（Bamboo 还没建模实体移动撞船）。这一题让烟花
+            // 慢慢靠近，命中检测的 0.3 余量先够到船，烟花自己的箱子还碰不到船，只考命中。
+            // Fireworks use `move(SELF)` and are stopped by a boat's box (entity movement
+            // against boats is not modelled in Bamboo yet). This case creeps in slowly so the
+            // 0.3 hit margin reaches the boat before the firework's own box touches it.
+            boolean slowFirework = name.equals("projectile_attached_firework_boat");
+            double pz = slowFirework ? 2.9 : 2.5;
+            Entity proj;
+            if (name.startsWith("projectile_attached_firework_")) {
+                proj = new net.minecraft.world.entity.projectile.FireworkRocketEntity(
+                        world, new ItemStack(Items.FIREWORK_ROCKET), 4.5, py, pz, true);
+            } else if (name.startsWith("projectile_attached_lingering_")) {
+                proj = new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownLingeringPotion(
+                        world, 4.5, py, 2.5, PotionContents.createItemStack(Items.LINGERING_POTION,
+                                net.minecraft.world.item.alchemy.Potions.REGENERATION));
+            } else {
+                proj = new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownSplashPotion(
+                        world, 4.5, py, 2.5, PotionContents.createItemStack(Items.SPLASH_POTION,
+                                net.minecraft.world.item.alchemy.Potions.REGENERATION));
+            }
+            proj.setDeltaMovement(0.0, 0.0, slowFirework ? -0.05 : -0.8);
+            proj.setId(FIRST_ID + 20);
+            world.tracked.add(proj);
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.levelEvents.clear();
+            world.spawned.clear();
+            for (int tick = 1; tick <= (slowFirework ? 10 : 6); tick++) {
+                world.gameTime = 1000L + tick;
+                if (!target.isRemoved()) {
+                    target.commonTick();
+                    target.tick();
+                }
+                if (!proj.isRemoved()) {
+                    proj.commonTick();
+                    proj.tick();
+                }
+            }
+
+            StringBuilder spawnedJson = new StringBuilder("[");
+            boolean first = true;
+            for (Entity e : world.spawned) {
+                if (!first) spawnedJson.append(',');
+                first = false;
+                spawnedJson.append('[').append(BuiltInRegistries.ENTITY_TYPE.getId(e.getType())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getX())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getY())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getZ())).append(']');
+            }
+            spawnedJson.append(']');
+            StringBuilder soundsJson = new StringBuilder("[");
+            for (int i = 0; i < world.soundLog.size(); i++) {
+                if (i > 0) soundsJson.append(',');
+                soundsJson.append((int) world.soundLog.get(i)[0]);
+            }
+            soundsJson.append(']');
+            StringBuilder levelEventsJson = new StringBuilder("[");
+            for (int i = 0; i < world.levelEvents.size(); i++) {
+                int[] ev = world.levelEvents.get(i);
+                if (i > 0) levelEventsJson.append(',');
+                levelEventsJson.append('[').append(ev[0]).append(',').append(ev[1]).append(',')
+                        .append(ev[2]).append(',').append(ev[3]).append(',').append(ev[4]).append(']');
+            }
+            levelEventsJson.append(']');
+            // 事件名和位置分开输出，位置用原始位，两侧逐位比较（被丢弃的投射物 Rust 侧已不在表里，
+            // 爆炸和落地事件的位置就是它最后的位置和命中点）。
+            StringBuilder eventsJson = new StringBuilder("[");
+            StringBuilder eventPosJson = new StringBuilder("[");
+            first = true;
+            for (String ev : world.gameEventLog) {
+                if (ev.startsWith("minecraft:projectile_shoot@")) continue;
+                if (!first) {
+                    eventsJson.append(',');
+                    eventPosJson.append(',');
+                }
+                first = false;
+                int at = ev.indexOf('@');
+                eventsJson.append(jsonString(ev.substring(0, at)));
+                String[] xyz = ev.substring(at + 1).split(",");
+                eventPosJson.append('[')
+                        .append(Double.doubleToRawLongBits(Double.parseDouble(xyz[0]))).append(',')
+                        .append(Double.doubleToRawLongBits(Double.parseDouble(xyz[1]))).append(',')
+                        .append(Double.doubleToRawLongBits(Double.parseDouble(xyz[2]))).append(']');
+            }
+            eventsJson.append(']');
+            eventPosJson.append(']');
+            out.write("{\"type\":\"projectileAttached\",\"name\":" + jsonString(name)
+                    + ",\"targetAlive\":" + !target.isRemoved()
+                    + ",\"projectileAlive\":" + !proj.isRemoved()
+                    + ",\"spawned\":" + spawnedJson
+                    + ",\"sounds\":" + soundsJson
+                    + ",\"levelEvents\":" + levelEventsJson
+                    + ",\"events\":" + eventsJson
+                    + ",\"eventPos\":" + eventPosJson + "}\n");
             written++;
         }
         out.flush();

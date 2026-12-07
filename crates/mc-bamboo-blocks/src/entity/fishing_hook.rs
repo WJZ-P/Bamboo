@@ -643,9 +643,17 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
         if other.removed {
             return;
         }
+        // `FishingHook.canHitEntity`：`Projectile.canHitEntity`（含依附实体：画、展示框、
+        // 拴绳结、坐垫，`setHookedEntity` 后跟着它的 `getY(0.8)`）或者活着的掉落物。
+        // `FishingHook.canHitEntity`: `Projectile.canHitEntity` (block-attached entities
+        // included; the hook then follows their `getY(0.8)`) or a live item entity.
         let can_hit = match &other.kind {
             KindPublic::Mob(mob) => mob.health > 0.0,
-            KindPublic::Item { .. } => true,
+            KindPublic::Item { .. }
+            | KindPublic::Painting(_)
+            | KindPublic::ItemFrame(_)
+            | KindPublic::LeashKnot { .. }
+            | KindPublic::Cushion(_) => true,
             _ => other.is_redirectable_projectile(),
         };
         if can_hit {

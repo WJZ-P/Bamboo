@@ -314,6 +314,63 @@ impl SculkCatalystEntity {
     }
 }
 
+/// `CatalystListener.handleGameEvent` 对活体生物的经验消费：按官方顺序先判
+/// `wasExperienceConsumed()`，未消费时先调 `getExperienceReward` 再判
+/// `shouldDropExperience()`，随后无条件置位 `skipDropExperience()`。
+///
+/// Experience consumption for a living mob in `CatalystListener.handleGameEvent`:
+/// check `wasExperienceConsumed()`, compute `getExperienceReward` before
+/// `shouldDropExperience()`, then unconditionally set `skipDropExperience()`.
+fn consume_mob_experience(
+    entity: &mut crate::entity::Entity,
+    fallback_dying: Option<crate::game_event::dispatch::DyingEntity>,
+) -> Option<(bool, crate::game_event::dispatch::DyingEntity)> {
+    if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind {
+        let consumed = entity.experience_consumed || mob.skip_drop_experience;
+        let experience = if consumed {
+            0
+        } else {
+            let reward =
+                crate::entity::mob::living::base_experience_reward(mob, &mut entity.random);
+            let should_drop = crate::entity::mob::living::should_drop_experience(mob);
+            mob.skip_drop_experience = true;
+            entity.experience_consumed = true;
+            if should_drop { reward } else { 0 }
+        };
+        return Some((
+            consumed,
+            crate::game_event::dispatch::DyingEntity {
+                entity_type: mob.mob_type.entity_type(),
+                experience,
+                roll: crate::game_event::dispatch::ExperienceRoll::Fixed,
+                should_drop: experience > 0,
+                last_hurt_by_mob: mob.last_hurt_by_mob,
+            },
+        ));
+    }
+    // `with_mob` 期间 `entity.kind` 被临时换成占位值，但 `entity.random` 和
+    // `entity.experience_consumed` 仍在壳上，配合 `context.dying` 按官方顺序求值。
+    // During `with_mob`, `entity.kind` holds a placeholder, while `entity.random`
+    // and `entity.experience_consumed` remain live; evaluate `context.dying` in order.
+    let dying = fallback_dying?;
+    let consumed = entity.experience_consumed;
+    let experience = if consumed {
+        0
+    } else {
+        let reward = dying.roll.sample(dying.experience, &mut entity.random);
+        entity.experience_consumed = true;
+        if dying.should_drop { reward } else { 0 }
+    };
+    Some((
+        consumed,
+        crate::game_event::dispatch::DyingEntity {
+            experience,
+            roll: crate::game_event::dispatch::ExperienceRoll::Fixed,
+            ..dying
+        },
+    ))
+}
+
 /// `CatalystListener.tryAwardItSpreadsAdvancement`：死者的 `getLastHurtByMob()` 是玩家时给他
 /// `KILL_MOB_NEAR_SCULK_CATALYST`。
 ///
@@ -362,6 +419,7 @@ impl BlockEntity for SculkCatalystEntity {
         &mut self,
         world: &mut World,
         delivery: &crate::game_event::dispatch::Delivery,
+        source_entity: Option<&mut crate::entity::Entity>,
     ) -> bool {
         if delivery.event != GameEvent::EntityDie {
             return false;
@@ -369,6 +427,23 @@ impl BlockEntity for SculkCatalystEntity {
         let Some(uid) = delivery.source_entity else {
             return false;
         };
+        // 0) 调用方直接把从实体表取出的活体传进来（`Command::GameEvent` 的死亡路径）：
+        // 直接按官方 `CatalystListener.handleGameEvent` 顺序读经验、置 `skipDropExperience`、开花。
+        //
+        // 0) Detached living entity passed in by the caller (`Command::GameEvent` on death):
+        // resolve reward, mark `skipDropExperience`, and bloom in vanilla order.
+        if let Some(entity) = source_entity
+            && entity.id == uid
+        {
+            let Some((consumed, dying)) = consume_mob_experience(entity, delivery.context.dying)
+            else {
+                return false;
+            };
+            if consumed {
+                return false;
+            }
+            return self.on_entity_die(world, delivery.source, Some(dying), dying.experience);
+        }
         // 1) 玩家作源（例如玩家打碎画 / 展示框 / 坐垫 / 拴绳结 / 盔甲架，或玩家死亡）：
         // 先用 `player_view` 确认是玩家（测试夹具的实体 uid 可能小于 `FIRST_ENTITY_ID`）。
         // 官方 `CatalystListener.handleGameEvent` 对 `LivingEntity` 检查
@@ -394,20 +469,7 @@ impl BlockEntity for SculkCatalystEntity {
         // `skip_drop_experience` in place without cloning the entity.
         let mut live_mob: Option<(bool, crate::game_event::dispatch::DyingEntity)> = None;
         let mut take_live = |entity: &mut crate::entity::Entity| {
-            if let Some(mob) = entity.kind.mob_mut() {
-                let consumed = mob.skip_drop_experience;
-                if !consumed {
-                    mob.skip_drop_experience = true;
-                }
-                live_mob = Some((
-                    consumed,
-                    crate::game_event::dispatch::DyingEntity {
-                        entity_type: mob.mob_type.entity_type(),
-                        experience: mob.mob_type.xp_reward(),
-                        last_hurt_by_mob: mob.last_hurt_by_mob,
-                    },
-                ));
-            }
+            live_mob = consume_mob_experience(entity, delivery.context.dying);
         };
         if !world.with_listed_entity_mut(uid, &mut take_live) {
             world.with_entity_mut(uid, &mut take_live);
@@ -418,15 +480,20 @@ impl BlockEntity for SculkCatalystEntity {
             }
             return self.on_entity_die(world, delivery.source, Some(dying), dying.experience);
         }
-        // 3) 死亡瞬间已从表里临时取走的生物 / 盔甲架：由 `context.dying` 携带快照。
+        // 3) 合成事件或已离表的死亡快照：由 `context.dying` 携带。
         // 非活体（船、矿车、画、TNT 等）不设 `dying`，直接忽略。
         //
-        // 3) Dying mob / armour stand temporarily detached from the table: carried by
-        // `context.dying`. Non-living entities have no `dying` and are ignored.
+        // 3) Synthetic events or detached snapshots carried by `context.dying`.
+        // Non-living entities have no `dying` and are ignored.
         let Some(dying) = delivery.context.dying else {
             return false;
         };
-        self.on_entity_die(world, delivery.source, Some(dying), dying.experience)
+        let reward = if dying.should_drop {
+            dying.experience
+        } else {
+            0
+        };
+        self.on_entity_die(world, delivery.source, Some(dying), reward)
     }
 
     fn pre_remove_side_effects(&mut self, world: &mut World, pos: BlockPos, _state: BlockState) {

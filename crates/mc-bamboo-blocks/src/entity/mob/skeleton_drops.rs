@@ -31,8 +31,15 @@ pub(super) fn drop_on_death(
     );
     drop_equipment(me, mob, ctx, source, player_kill);
     if player_kill {
-        let experience = mob.mob_type.xp_reward() + equipment_experience(mob, &mut me.random);
-        ctx.emit(Command::AwardDeathExperience { amount: experience }, me);
+        let (base, roll) = super::living::experience_formula(mob);
+        ctx.emit(
+            Command::AwardDeathExperience {
+                base,
+                roll,
+                ignore_consumed: false,
+            },
+            me,
+        );
     }
 }
 
@@ -113,20 +120,20 @@ fn damage_drop(stack: &mut ItemStack, random: &mut JavaRandom) {
     (stack.added, stack.removed) = patch.to_opaque();
 }
 
-/// `Mob.getBaseExperienceReward` 在 `xpReward > 0` 时给每件还穿着、掉落概率不超过 1 的
-/// 装备加 `1 + nextInt(3)`；这里只算加的那部分。
+/// `Mob.getBaseExperienceReward` 在 `xpReward > 0` 时统计还穿着、掉落概率不超过 1 的
+/// 装备件数，供 `ExperienceRoll::Equipment` 在消费经验时逐件加 `1 + nextInt(3)`。
 ///
-/// `Mob.getBaseExperienceReward` adds `1 + nextInt(3)` for every item still worn with a
-/// drop chance of at most 1 when `xpReward > 0`; this returns only the added part.
-pub(super) fn equipment_experience(mob: &Mob, random: &mut JavaRandom) -> i32 {
+/// Count worn equipment slots with drop chance `<= 1.0` for `ExperienceRoll::Equipment`
+/// to add `1 + nextInt(3)` per slot when experience is consumed.
+pub(super) fn equipment_experience_slots(mob: &Mob) -> u8 {
     let equipment = &mob.equipment;
-    let mut reward = 0;
+    let mut count = 0_u8;
     for slot in SLOTS {
         if !equipment.get(slot).is_empty() && equipment.drop_chance(slot) <= 1.0 {
-            reward += 1 + random.next_int_bounded(3);
+            count += 1;
         }
     }
-    reward
+    count
 }
 
 #[cfg(test)]

@@ -1238,6 +1238,11 @@ fn hurt_living_by_explosion_with_source(
                 super::KindState::ShulkerBullet(_) => BlastTargetKind::ShulkerBullet {
                     team: world.entity_team(&row.public.uuid),
                 },
+                super::KindState::Boat(_) | super::KindState::Minecart(_) => {
+                    BlastTargetKind::Vehicle {
+                        team: world.entity_team(&row.public.uuid),
+                    }
+                }
                 _ => return,
             };
             let dist =
@@ -1260,6 +1265,9 @@ fn hurt_living_by_explosion_with_source(
             continue;
         };
         world.with_entity_mut(candidate.uid, &mut |entity| {
+            if entity.removed {
+                return;
+            }
             entity.delta = entity.delta.add(knock);
             // `Entity.push(Vec3)` 置 `needsSync`：速度要同步出去。
             // `Entity.push(Vec3)` sets `needsSync` so the velocity is sent.
@@ -1388,6 +1396,7 @@ enum BlastTargetKind {
     Mob { resistance: f64, team: Option<u32> },
     Decor,
     ShulkerBullet { team: Option<u32> },
+    Vehicle { team: Option<u32> },
     WindBurstSeat,
 }
 
@@ -1407,6 +1416,16 @@ fn blast_candidate(world: &mut World, blast: Blast, candidate: BlastCandidate) -
         BlastTargetKind::ShulkerBullet { team } => {
             if blast.damages_entities && world.teams_allow_damage(blast.source_team, team) {
                 super::shulker_bullet::hurt(world, candidate.uid);
+            }
+        }
+        BlastTargetKind::Vehicle { team } => {
+            if blast.damages_entities && world.teams_allow_damage(blast.source_team, team) {
+                world.hurt_vehicle(
+                    candidate.uid,
+                    &blast.damage,
+                    blast_damage(candidate.dist, exposure, blast.double_radius),
+                    None,
+                );
             }
         }
         BlastTargetKind::Mob { resistance, team } => {

@@ -357,6 +357,27 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
         let living_owner = owner_player
             .map(|p| p.uid)
             .or_else(|| owner_mob.as_ref().map(|m| m.uid));
+        // `onHitEntity` 在伤害之前让活体主人 `setLastHurtMob(target)`：目标不是活体（依附实体、
+        // 载具等）就记空，不管之后伤没伤到。
+        // `onHitEntity` has a living owner `setLastHurtMob(target)` before the damage: a
+        // non-living target (attached entity, vehicle, ...) records null, hurt or not.
+        if living_owner.is_some() {
+            let victim = (player
+                || world
+                    .level()
+                    .entity_public(target)
+                    .is_some_and(|public| matches!(public.kind, KindPublic::Mob(_))))
+            .then_some(target);
+            if let Some(owner) = owner_player {
+                world
+                    .level_mut()
+                    .set_player_last_hurt_mob(owner.uid, victim);
+            } else if let Some(owner) = &owner_mob {
+                world.with_entity_mut(owner.uid, &mut |entity| {
+                    entity.last_hurt_mob = victim.map(|uid| (uid, entity.tick_count));
+                });
+            }
+        }
         let mut damage = super::mob::DamageSource::environment(super::mob::DamageKind::WindCharge);
         damage.direct = Some(me.id);
         damage.attacker = living_owner;

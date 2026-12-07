@@ -256,6 +256,10 @@ pub(super) use super::thrown_egg::rotation;
 pub struct FireworkHit {
     pub location: Vec3,
     pub target: Option<EntityUid>,
+    /// 没命中实体时的方块命中，`Projectile.onHit` 方块分支的 `PROJECTILE_LAND` 用它。
+    ///
+    /// The block hit when no entity was hit; the block branch of `Projectile.onHit` lands there.
+    pub block: Option<crate::context::BlockHit>,
 }
 
 /// `FireworkRocketEntity.tick`，在 `commonTick` 之后。飞行、命中、寿命和爆炸都在这里。
@@ -326,12 +330,12 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         hit
     };
 
-    // 命中任何目标（方块或实体）都置 `needsSync`；命中实体就爆，命中方块只有带爆炸成分才爆。
-    // Any hit sets `needsSync`; hitting an entity always explodes, hitting a block only explodes with stars.
+    // 命中任何目标（方块或实体）都置 `needsSync`；命中实体就爆，命中方块只有带爆炸成分才爆，
+    // 两种都在 `Projectile.onHit` 末尾发 `PROJECTILE_LAND`，所以命中一律交给落地。
+    // Any hit sets `needsSync`; hitting an entity always explodes, hitting a block only explodes
+    // with stars, and both end `Projectile.onHit` with `PROJECTILE_LAND`, so every hit lands.
     if let Some(hit) = hit {
-        if hit.target.is_some() || has_explosion(me) {
-            ctx.emit(Command::FireworkRocketExplode { hit: Some(hit) }, me);
-        }
+        ctx.emit(Command::FireworkRocketExplode { hit: Some(hit) }, me);
         if let EntityKind::FireworkRocket(firework) = &mut me.kind {
             firework.needs_sync = true;
         }
@@ -518,7 +522,11 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) -> Optio
         if other.removed || matches!(other.kind, KindPublic::FireworkRocket(_)) {
             return;
         }
-        if other.is_redirectable_projectile()
+        // `Projectile.canHitEntity` → `canBeHitByProjectile()`：活着的生物和可拾取的非活体
+        // （依附实体、载具等）都算；`onHitEntity` 对谁都只是 `explode`，不伤非活体。
+        // `Projectile.canHitEntity` → `canBeHitByProjectile()`: living mobs and pickable
+        // non-living entities (block-attached ones, vehicles, ...); `onHitEntity` only explodes.
+        if other.is_nonliving_projectile_target()
             || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
         {
             consider(other.uid, other.bounding_box());
@@ -534,20 +542,24 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) -> Optio
         Some((_, location, uid)) => Some(FireworkHit {
             location,
             target: Some(uid),
+            block: None,
         }),
-        None if block.is_some() => Some(FireworkHit {
-            location: block.expect("刚查过方块命中").location,
+        None => block.map(|block| FireworkHit {
+            location: block.location,
             target: None,
+            block: Some(block),
         }),
-        None => None,
     }
 }
 
-/// [`Command::FireworkRocketExplode`] 的落地：`explode`。实体事件 17 由
-/// `keep_departed_events` 在实体被丢弃后取走。
+/// [`Command::FireworkRocketExplode`] 的落地：寿命到了（`hit` 为空）就 `explode`；命中时是
+/// `Projectile.onHit`：命中实体或带星撞方块才 `explode`，然后照样发 `PROJECTILE_LAND`。
+/// 实体事件 17 由 `keep_departed_events` 在实体被丢弃后取走。
 ///
-/// The landing of [`Command::FireworkRocketExplode`]: `explode`. Entity event 17 is
-/// taken by `keep_departed_events` once the entity is discarded.
+/// The landing of [`Command::FireworkRocketExplode`]: with no `hit` (lifetime over) it
+/// `explode`s; a hit runs `Projectile.onHit`, exploding on an entity or, with stars, on a
+/// block, and then always emits `PROJECTILE_LAND`. Entity event 17 is taken by
+/// `keep_departed_events` once the entity is discarded.
 pub fn explode(me: &mut Entity, world: &mut World<'_>, hit: Option<FireworkHit>) {
     if me.removed {
         return;
@@ -555,21 +567,31 @@ pub fn explode(me: &mut Entity, world: &mut World<'_>, hit: Option<FireworkHit>)
     if let Some(uid) = hit.and_then(|hit| hit.target) {
         super::throwable_hit::redirect(me, world, uid);
     }
+    let explodes = hit.is_none_or(|hit| hit.target.is_some() || has_explosion(me));
     let EntityKind::FireworkRocket(firework) = &mut me.kind else {
         return;
     };
     let owner = firework.owner;
-    // `onHitBlock` 里命中方块还要先跑一遍 `entityInside`（营地火、炼药锅这些）。
-    // 对拍场景只有石墙，方块实体为空，这里按无效果跳过。
-    firework.exploded = true;
-    world.game_event_with_entity(
-        crate::game_event::GameEvent::Explode,
-        me.position,
-        owner,
-        None,
-    );
-    deal_explosion_damage(me, world);
-    me.discard();
+    if explodes {
+        // `onHitBlock` 里命中方块还要先跑一遍 `entityInside`（营地火、炼药锅这些）。
+        // 对拍场景只有石墙，方块实体为空，这里按无效果跳过。
+        firework.exploded = true;
+        world.game_event_with_entity(
+            crate::game_event::GameEvent::Explode,
+            me.position,
+            owner,
+            None,
+        );
+        deal_explosion_damage(me, world);
+        me.discard();
+    }
+    match hit {
+        Some(FireworkHit {
+            block: Some(block), ..
+        }) => super::throwable_hit::land_on_block(me, world, block, owner),
+        Some(hit) => super::throwable_hit::land_on_entity(me, world, hit.location, owner),
+        None => {}
+    }
 }
 
 /// `Entity.distanceTo`：先按 `f32` 做三轴差再开方。

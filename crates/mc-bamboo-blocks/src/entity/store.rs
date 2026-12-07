@@ -627,6 +627,31 @@ impl EntityPublic {
         )
     }
 
+    /// 非活体里 `canBeHitByProjectile()`（`isAlive() && isPickable()`）为真的：依附实体、
+    /// 载具、末影水晶、潜影弹、点燃的 TNT、下落方块和可改向的投射物。交互实体把
+    /// `canBeHitByProjectile` 覆写成假，生物由调用方按血量另判。
+    ///
+    /// Non-living entities for which `canBeHitByProjectile()` (`isAlive() && isPickable()`)
+    /// holds: block-attached entities, vehicles, end crystals, shulker bullets, primed TNT,
+    /// falling blocks and redirectable projectiles. Interactions override it to false; callers
+    /// judge mobs by health.
+    pub fn is_nonliving_projectile_target(&self) -> bool {
+        !self.removed
+            && (matches!(
+                self.kind,
+                KindPublic::FallingBlock { .. }
+                    | KindPublic::Tnt { .. }
+                    | KindPublic::LeashKnot { .. }
+                    | KindPublic::Painting(_)
+                    | KindPublic::ItemFrame(_)
+                    | KindPublic::ShulkerBullet(_)
+                    | KindPublic::Minecart(_)
+                    | KindPublic::Boat(_)
+                    | KindPublic::EndCrystal(_)
+                    | KindPublic::Cushion(_)
+            ) || self.is_redirectable_projectile())
+    }
+
     /// 实体仍在世界中，且覆写了官方的 `isPickable`。
     /// Whether this entity is still present and implements the vanilla pickable override.
     pub fn is_pickable(&self) -> bool {
@@ -825,6 +850,7 @@ impl EntityRow {
         };
         let dimensions = kind.dimensions();
         let box_override = kind.box_override();
+        let experience_consumed = kind.mob().is_some_and(|mob| mob.skip_drop_experience);
         let entity = Entity {
             id: public.uid,
             uuid: public.uuid,
@@ -852,6 +878,7 @@ impl EntityRow {
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
+            experience_consumed,
             stuck_speed_multiplier: state.stuck_speed_multiplier,
             movement_this_tick: state.movement_this_tick,
             final_movements: state.final_movements,
@@ -986,6 +1013,7 @@ impl Entity {
         };
         let dimensions = kind.dimensions();
         let box_override = kind.box_override();
+        let experience_consumed = kind.mob().is_some_and(|mob| mob.skip_drop_experience);
         Entity {
             id: public.uid,
             uuid: public.uuid,
@@ -1013,6 +1041,7 @@ impl Entity {
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
+            experience_consumed,
             stuck_speed_multiplier: state.stuck_speed_multiplier,
             movement_this_tick: state.movement_this_tick,
             final_movements: state.final_movements,

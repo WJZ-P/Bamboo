@@ -99,7 +99,14 @@ pub(crate) fn with_mob<R>(
         }),
     );
     let result = match &mut kind {
-        EntityKind::Mob(mob) => Some(f(me, mob)),
+        EntityKind::Mob(mob) => {
+            me.experience_consumed |= mob.skip_drop_experience;
+            let value = f(me, mob);
+            if me.experience_consumed {
+                mob.skip_drop_experience = true;
+            }
+            Some(value)
+        }
         _ => None,
     };
     me.kind = kind;
@@ -5195,16 +5202,19 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     // 附近的幽匿催发体用它换经验充能。命令在伤害命令之后落地，但仍在同刻。
     // `LivingEntity.die` posts `ENTITY_DIE` before drops; catalyst listeners turn
     // the dying mob's experience into charge.
+    let (catalyst_base, catalyst_roll) = experience_formula(mob);
     ctx.emit(
         Command::GameEvent {
             event: crate::game_event::GameEvent::EntityDie,
             position: me.position,
             context: crate::game_event::dispatch::EventContext {
                 source_entity: Some(me.id),
-                dying: (!mob.skip_drop_experience).then_some(
+                dying: (!(mob.skip_drop_experience || me.experience_consumed)).then_some(
                     crate::game_event::dispatch::DyingEntity {
                         entity_type: mob.mob_type.entity_type(),
-                        experience: mob.mob_type.xp_reward(),
+                        experience: catalyst_base,
+                        roll: catalyst_roll,
+                        should_drop: should_drop_experience(mob),
                         last_hurt_by_mob: mob.last_hurt_by_mob,
                     },
                 ),
@@ -5213,6 +5223,9 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         },
         me,
     );
+    if me.experience_consumed {
+        mob.skip_drop_experience = true;
+    }
     // `Raider.die` 在 `super.die` 之前：记英雄、离队、去队长旗帜。
     // `Raider.die` runs before `super.die`: hero credit, roster removal, leader flag.
     if mob.mob_type.is_raider() {
@@ -5310,11 +5323,6 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     if mob.mob_type == super::MobType::SulfurCube {
         // `SulfurCube.getBaseExperienceReward`：幼年 0，成年 `1 + nextInt(2)`。
         // `SulfurCube.getBaseExperienceReward`: 0 for babies, `1 + nextInt(2)` for adults.
-        let amount = if by_player && drops && adult {
-            1 + me.random.next_int_bounded(2)
-        } else {
-            0
-        };
         mob.events.push(MobEvent::Death);
         if drops {
             ctx.emit(
@@ -5322,8 +5330,16 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        if amount > 0 {
-            ctx.emit(Command::AwardDeathExperience { amount }, me);
+        if by_player && drops && adult {
+            let (base, roll) = experience_formula(mob);
+            ctx.emit(
+                Command::AwardDeathExperience {
+                    base,
+                    roll,
+                    ignore_consumed: false,
+                },
+                me,
+            );
         }
         return;
     }
@@ -5339,8 +5355,15 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
             );
         }
         if by_player && drops {
-            let amount = mob.cube.size;
-            ctx.emit(Command::AwardDeathExperience { amount }, me);
+            let (base, roll) = experience_formula(mob);
+            ctx.emit(
+                Command::AwardDeathExperience {
+                    base,
+                    roll,
+                    ignore_consumed: false,
+                },
+                me,
+            );
         }
         return;
     }
@@ -5358,13 +5381,16 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         mob.events.push(MobEvent::Death);
         let hoglin = mob.mob_type == super::MobType::Hoglin;
         animal_death_drops(me, mob, ctx, source, false, (adult || !hoglin) && drops);
-        let amount = if hoglin {
-            super::hoglin::hoglin_experience(mob)
-        } else {
-            mob.mob_type.xp_reward()
-        };
-        if by_player && drops && amount > 0 {
-            ctx.emit(Command::AwardDeathExperience { amount }, me);
+        if by_player && drops {
+            let (base, roll) = experience_formula(mob);
+            ctx.emit(
+                Command::AwardDeathExperience {
+                    base,
+                    roll,
+                    ignore_consumed: false,
+                },
+                me,
+            );
         }
         return;
     }
@@ -5400,12 +5426,6 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     // `Piglin.getBaseExperienceReward` 直接返回 `xpReward`：幼年不加倍，装备也不加。
     // `Piglin.getBaseExperienceReward` returns `xpReward` as is: no baby factor and no
     // equipment bonus.
-    let base = if adult || mob.mob_type == super::MobType::Piglin {
-        mob.mob_type.xp_reward()
-    } else {
-        (f64::from(mob.mob_type.xp_reward()) * 2.5) as i32
-    };
-    let mut experience = if by_player && drops { base } else { 0 };
     mob.events.push(MobEvent::Death);
     if drops {
         ctx.emit(
@@ -5428,9 +5448,6 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
             if mob.mob_type == super::MobType::Piglin {
                 super::piglin::drop_inventory_on_death(me, mob, ctx);
             }
-            if experience > 0 && mob.mob_type != super::MobType::Piglin {
-                experience += super::skeleton_drops::equipment_experience(mob, &mut me.random);
-            }
         }
         // `WitherBoss.dropCustomDeathLoot`：战利品表是空的，额外掉一颗下界之星。
         // `WitherBoss.dropCustomDeathLoot`: the loot table is empty; drop a nether star.
@@ -5446,9 +5463,106 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
             );
         }
     }
-    if experience > 0 {
-        ctx.emit(Command::AwardDeathExperience { amount: experience }, me);
+    if by_player && drops {
+        let (base, roll) = experience_formula(mob);
+        ctx.emit(
+            Command::AwardDeathExperience {
+                base,
+                roll,
+                ignore_consumed: false,
+            },
+            me,
+        );
     }
+}
+
+/// `LivingEntity.shouldDropExperience`：怪物和疣猪兽恒真，蝌蚪恒假，其余成年才掉。
+///
+/// `LivingEntity.shouldDropExperience`: always true for monsters and hoglins, false
+/// for tadpoles, and `!isBaby()` for everything else.
+pub(crate) fn should_drop_experience(mob: &Mob) -> bool {
+    if mob.mob_type == super::MobType::Tadpole {
+        return false;
+    }
+    if mob.mob_type.is_monster() || mob.mob_type == super::MobType::Hoglin {
+        return true;
+    }
+    !mob.is_baby()
+}
+
+/// 把 `LivingEntity.getBaseExperienceReward` 拆成 `(固定基础值, 随机抽取规则)`：
+/// 方便在不提前消耗随机源的前提下跨 `with_mob` 边界传递，由真正消费经验的一方求值。
+///
+/// Split `LivingEntity.getBaseExperienceReward` into `(base, roll)` so it can cross
+/// `with_mob` without drawing RNG early; whoever consumes the experience evaluates it.
+pub(crate) fn experience_formula(mob: &Mob) -> (i32, crate::game_event::dispatch::ExperienceRoll) {
+    use super::MobType;
+    use crate::game_event::dispatch::ExperienceRoll;
+    if matches!(
+        mob.mob_type,
+        MobType::ArmorStand
+            | MobType::Mannequin
+            | MobType::Villager
+            | MobType::WanderingTrader
+            | MobType::EnderDragon
+            | MobType::Bat
+            | MobType::Creaking
+            | MobType::Allay
+            | MobType::IronGolem
+            | MobType::SnowGolem
+            | MobType::CopperGolem
+    ) {
+        return (0, ExperienceRoll::Fixed);
+    }
+    if mob.mob_type == MobType::SulfurCube {
+        return if mob.is_baby() {
+            (0, ExperienceRoll::Fixed)
+        } else {
+            (0, ExperienceRoll::SulfurCube)
+        };
+    }
+    if mob.mob_type.is_slime_like() {
+        return (mob.cube.size, ExperienceRoll::Fixed);
+    }
+    if mob.mob_type == MobType::Hoglin {
+        return (super::hoglin::hoglin_experience(mob), ExperienceRoll::Fixed);
+    }
+    if mob.mob_type == MobType::Piglin {
+        return (mob.mob_type.xp_reward(), ExperienceRoll::Fixed);
+    }
+    if mob.mob_type == MobType::Chicken {
+        return if mob.chicken_jockey {
+            (10, ExperienceRoll::Fixed)
+        } else {
+            (0, ExperienceRoll::Animal)
+        };
+    }
+    if mob.mob_type.is_monster()
+        || matches!(
+            mob.mob_type,
+            MobType::Phantom | MobType::Ghast | MobType::Shulker | MobType::Zoglin
+        )
+    {
+        let mut xp = mob.mob_type.xp_reward();
+        if mob.is_baby() && mob.mob_type.is_zombie() {
+            xp = (f64::from(xp) * 2.5) as i32;
+        }
+        if xp > 0 {
+            let slots = super::skeleton_drops::equipment_experience_slots(mob);
+            return (xp, ExperienceRoll::Equipment(slots));
+        }
+        return (xp, ExperienceRoll::Fixed);
+    }
+    (0, ExperienceRoll::Animal)
+}
+
+/// `LivingEntity.getBaseExperienceReward`：供幽匿催发体和死亡掉落经验共用，按官方覆写链算。
+///
+/// `LivingEntity.getBaseExperienceReward`: shared by sculk catalysts and death XP
+/// drops, following the vanilla override chain.
+pub(crate) fn base_experience_reward(mob: &Mob, random: &mut crate::entity::JavaRandom) -> i32 {
+    let (base, roll) = experience_formula(mob);
+    roll.sample(base, random)
 }
 
 /// 父亲那一份繁殖数据（落地时父亲被拆出来，读不到）。
@@ -5525,8 +5639,15 @@ fn animal_death_drops(
         }
     }
     if experience {
-        let amount = 1 + me.random.next_int_bounded(3);
-        ctx.emit(Command::AwardDeathExperience { amount }, me);
+        let (base, roll) = experience_formula(mob);
+        ctx.emit(
+            Command::AwardDeathExperience {
+                base,
+                roll,
+                ignore_consumed: false,
+            },
+            me,
+        );
     }
 }
 
