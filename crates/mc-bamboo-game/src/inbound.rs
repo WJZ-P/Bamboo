@@ -531,6 +531,21 @@ impl PlayerInbox {
     pub(crate) fn has_deferred(&self) -> bool {
         !self.state().deferred.is_empty()
     }
+
+    /// 世界已经取到、还没做的请求：交给岛还没取走的和岛交还主控的。测试用来判断确认该在哪一刻到。
+    ///
+    /// Requests the world has taken but not run yet: those handed to the island
+    /// and not taken, and those the island handed back. Tests use it to know
+    /// which tick an acknowledgement is due in.
+    #[cfg(test)]
+    pub(crate) fn unrun_requests(&self, mut each: impl FnMut(&PlayRequest)) {
+        let state = self.state();
+        for Sequenced { message, .. } in state.for_island.iter().chain(&state.deferred) {
+            if let Inbound::Request { request, .. } = message {
+                each(request);
+            }
+        }
+    }
 }
 
 impl Default for PlayerInbox {

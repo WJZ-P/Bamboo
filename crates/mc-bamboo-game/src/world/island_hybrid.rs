@@ -231,6 +231,20 @@ impl HybridState {
     pub(crate) fn held_len(&self) -> usize {
         self.held.values().map(VecDeque::len).sum()
     }
+
+    /// 这名玩家排着队、还没做的请求。
+    ///
+    /// The requests of this player that are held and not run yet.
+    #[cfg(test)]
+    pub(crate) fn held_requests(&self, player: PlayerId, mut each: impl FnMut(&PlayRequest)) {
+        for (_, held) in self.held.get(&Source::Player(player)).into_iter().flatten() {
+            if let Held::Message(message) = held
+                && let Inbound::Request { request, .. } = &**message
+            {
+                each(request);
+            }
+        }
+    }
 }
 
 /// 测试专用：岛 `island` 在混合驱动的第 `from` 到 `to` 刻（含）派出去以后不回来。

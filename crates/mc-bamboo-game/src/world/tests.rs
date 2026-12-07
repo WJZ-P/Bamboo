@@ -1195,6 +1195,25 @@ impl Harness {
             .find_map(|island| island.region.players.get(&client.id))
             .expect("玩家应该在世界里")
     }
+
+    /// 这名玩家的请求里世界已经取到、还没做的（岛交还主控的、主控排着的），按到达先后。
+    /// 分离驱动下岛做到一半发现某条要主控，就把它和后面的留到下一刻（`island_inbound.rs`）。
+    ///
+    /// This player's requests the world has taken but not run yet (handed
+    /// back by the island, held by the master), in arrival order. Under the
+    /// detached drive an island that finds a request needs the master leaves
+    /// it and the rest for the next tick (`island_inbound.rs`).
+    pub(crate) fn unrun_requests(&self, client: &Client) -> Vec<PlayRequest> {
+        let mut requests = Vec::new();
+        self.player(client)
+            .inbox
+            .unrun_requests(|request| requests.push(request.clone()));
+        self.world
+            .master
+            .hybrid
+            .held_requests(client.id, |request| requests.push(request.clone()));
+        requests
+    }
 }
 
 #[test]

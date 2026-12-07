@@ -140,7 +140,11 @@ impl Default for Remote {
 }
 
 impl Remote {
-    fn read_metadata(&mut self, reader: &mut Reader<'_>) {
+    /// `player` 为假时是地上的物品、下落方块这类实体：下标 8 起不是玩家的字段。
+    ///
+    /// With `player` false this is a ground item, falling block and the like:
+    /// from index 8 on the fields are not a player's.
+    fn read_metadata(&mut self, reader: &mut Reader<'_>, player: bool) {
         loop {
             let index = reader.u8().unwrap();
             if index == 0xff {
@@ -153,7 +157,7 @@ impl Remote {
                 // 使用物品位：随机请求里吃喝、举盾会改它，模型不比它，只跳过这个字节。
                 // The using-item flags: random eating or blocking changes them; the model
                 // skips the byte without comparing it.
-                8 => {
+                8 if player => {
                     reader.u8().unwrap();
                 }
                 9 => self.health = f32::from_bits(reader.i32().unwrap() as u32),
@@ -295,11 +299,16 @@ impl Model {
         if frame.id == clientbound::BUNDLE_DELIMITER {
             self.in_bundle = !self.in_bundle;
         } else if self.in_bundle {
+            // `ServerEntity.sendPairingData` 往捆包里放的全部包。
+            // Every packet `ServerEntity.sendPairingData` puts in the bundle.
             assert!(
                 [
                     clientbound::ADD_ENTITY,
                     clientbound::SET_ENTITY_DATA,
-                    clientbound::SET_EQUIPMENT
+                    clientbound::UPDATE_ATTRIBUTES,
+                    clientbound::SET_EQUIPMENT,
+                    clientbound::SET_PASSENGERS,
+                    clientbound::SET_ENTITY_LINK,
                 ]
                 .contains(&frame.id),
                 "{}: packet {} inside a bundle",
@@ -404,6 +413,7 @@ impl Model {
             }
             clientbound::SET_ENTITY_DATA => {
                 let id = reader.varint().unwrap();
+                let player = !self.non_players.contains(&id);
                 let entity = if id == self_id {
                     &mut self.own
                 } else {
@@ -411,7 +421,7 @@ impl Model {
                         .get_mut(&id)
                         .unwrap_or_else(|| panic!("{}: metadata of unknown {id}", self.name))
                 };
-                entity.read_metadata(&mut reader);
+                entity.read_metadata(&mut reader, player);
             }
             clientbound::SET_CHUNK_CACHE_CENTER => {
                 let (x, z) = (reader.varint().unwrap(), reader.varint().unwrap());
@@ -542,8 +552,10 @@ struct Actor {
     hostile: bool,
     /// 被踢或者决定走了之后，再过这么多 tick 发 `Leave`。
     leaving_in: Option<u32>,
-    /// 这一 tick 发出去的请求里最大的 sequence。
-    expected_ack: Option<i32>,
+    /// 发出去、上一次检查时世界还没做的请求的 sequence。
+    ///
+    /// Sequences of requests sent and, at the last check, not yet run by the world.
+    unacknowledged: Vec<i32>,
     /// 被踢时的位置。之后的请求世界都不理。
     kicked_at: Option<Vec3>,
 }
@@ -856,7 +868,7 @@ fn run(seed: u64, ticks: u32, view_distance: i32, loaded: bool) -> Vec<u64> {
                 position: Vec3::new(8.5, -60.0, 8.5),
                 hostile: rng.chance(20),
                 leaving_in: None,
-                expected_ack: None,
+                unacknowledged: Vec::new(),
                 kicked_at: None,
             });
         }
@@ -872,7 +884,7 @@ fn run(seed: u64, ticks: u32, view_distance: i32, loaded: bool) -> Vec<u64> {
                             ..
                         }
                     );
-                    actor.expected_ack = actor.expected_ack.max(sequence_of(&request));
+                    actor.unacknowledged.extend(sequence_of(&request));
                     server.request(&actor.client, request);
                     // 同一个客户端 tick 的第二个位置包会被踢。非恶意序列在每个位置后面结束这一 tick。
                     //
@@ -963,10 +975,19 @@ fn shut_down(server: &mut Harness, actors: &mut [Actor]) {
     }
 }
 
-/// 一 tick 结束时的检查：预测都确认了，被踢的玩家没有再动过。
+/// 一 tick 结束时的检查：做过的预测都确认了，被踢的玩家没有再动过。
+///
+/// 分离驱动下岛做到一半发现某条要主控（比如前一条刚把地图放进手里），就把它和这名玩家
+/// 后面的请求留给主控下一刻做（`island_inbound.rs`），它们的确认也跟着晚一刻。
+///
+/// At the end of a tick: every prediction that ran is acknowledged, and a
+/// kicked player has not moved since. Under the detached drive an island that
+/// finds a request needs the master (an earlier one just put a map in hand,
+/// say) leaves it and the player's later requests to the master for the next
+/// tick (`island_inbound.rs`); their acknowledgement follows a tick later.
 fn check_tick(server: &Harness, actor: &mut Actor) {
     let acknowledged = actor.model.acknowledged.take();
-    let expected = actor.expected_ack.take();
+    let sent = std::mem::take(&mut actor.unacknowledged);
     if actor.client.is_closed() {
         let position = server.player(&actor.client).position();
         let kicked_at = *actor.kicked_at.get_or_insert(position);
@@ -976,6 +997,21 @@ fn check_tick(server: &Harness, actor: &mut Actor) {
             actor.model.name
         );
     } else {
+        let mut unrun: Vec<i32> = server
+            .unrun_requests(&actor.client)
+            .iter()
+            .filter_map(sequence_of)
+            .collect();
+        let mut expected = None;
+        for sequence in sent {
+            match unrun.iter().position(|&held| held == sequence) {
+                Some(index) => {
+                    unrun.swap_remove(index);
+                    actor.unacknowledged.push(sequence);
+                }
+                None => expected = expected.max(Some(sequence)),
+            }
+        }
         assert_eq!(acknowledged, expected, "{}: acknowledged", actor.model.name);
     }
 }
