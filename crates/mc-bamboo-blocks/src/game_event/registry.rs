@@ -178,6 +178,18 @@ impl GameEventListeners {
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty() && self.entity_sections.is_empty()
     }
+
+    /// 是否有登记的监听者或开启的对拍观测器。
+    ///
+    /// Whether any listener is registered or an oracle event observer is active.
+    #[inline]
+    pub fn has_observers(&self) -> bool {
+        #[cfg(any(test, feature = "oracle-samples"))]
+        if self.observed.is_some() {
+            return true;
+        }
+        !self.is_empty()
+    }
 }
 
 #[cfg(test)]

@@ -193,7 +193,7 @@ impl Entity {
             me.discard();
             return;
         }
-        let scan = Self::item_base_tick(me, ctx.blocks());
+        let scan = Self::item_base_tick(me, ctx);
         if me.ground().is_some_and(|item| item.item_destroy_pending) {
             me.item_destroyed(ctx);
         }
@@ -276,16 +276,19 @@ impl Entity {
     /// `baseTick` 里物品会碰到的那一段：流体、着火、掉出世界。
     ///
     /// The part of `baseTick` an item actually reaches: fluid, fire, and falling out of the world.
-    fn item_base_tick(me: &mut Entity, world: &dyn BlockView) -> FluidScan {
+    fn item_base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) -> FluidScan {
         let first = me.first_tick;
-        let scan = me.update_item_fluid(world);
+        let scan = me.update_item_fluid(ctx.blocks());
         if me.remaining_fire_ticks > 0 {
             if me.item_fire_immune() {
                 me.remaining_fire_ticks = 0;
             } else {
                 let in_lava = !first && scan.lava > 0.0;
-                if me.remaining_fire_ticks % 20 == 0 && !in_lava {
-                    me.hurt_item(DamageKind::OnFire, 1.0);
+                if me.remaining_fire_ticks % 20 == 0
+                    && !in_lava
+                    && me.hurt_item(DamageKind::OnFire, 1.0)
+                {
+                    emit_item_damage(ctx, me);
                 }
                 if !me.removed {
                     me.remaining_fire_ticks -= 1;
@@ -298,7 +301,7 @@ impl Entity {
         if !first && scan.lava > 0.0 {
             me.fall_distance *= 0.5;
         }
-        if me.position.y < f64::from(world.min_y() - 64) {
+        if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
             me.discard();
         }
         me.first_tick = false;
@@ -552,7 +555,7 @@ impl Entity {
             }
         }
         if lava {
-            me.lava_hurt();
+            me.lava_hurt(ctx);
         }
         if me.removed {
             return;
@@ -562,13 +565,15 @@ impl Entity {
             if me.removed {
                 return;
             }
-            me.hurt_item(DamageKind::InFire, damage);
+            if me.hurt_item(DamageKind::InFire, damage) {
+                emit_item_damage(ctx, me);
+            }
             if me.removed {
                 return;
             }
         }
-        if cactus {
-            me.hurt_item(DamageKind::Cactus, CACTUS_DAMAGE);
+        if cactus && me.hurt_item(DamageKind::Cactus, CACTUS_DAMAGE) {
+            emit_item_damage(ctx, me);
         }
         // 漏斗不存在时整段 `entityInside` 什么也不会做。精确和并行两种模式用同一个
         // 只读判定，所以两种模式都不发这条命令，落地阶段省掉一次全格扫描。
@@ -585,12 +590,12 @@ impl Entity {
     /// `Entity.thunderHit` (not overridden by `ItemEntity`): one more fire tick,
     /// eight seconds of fire when that lands on 0, then 5 lightning damage (an
     /// item has 5 health, so it breaks unless temporarily invulnerable).
-    pub(crate) fn thunder_hit_item(&mut self) {
+    pub(crate) fn thunder_hit_item(&mut self) -> bool {
         self.remaining_fire_ticks = self.remaining_fire_ticks.wrapping_add(1);
         if self.remaining_fire_ticks == 0 {
             self.ignite_for_seconds(8.0);
         }
-        self.hurt_item(DamageKind::LightningBolt, 5.0);
+        self.hurt_item(DamageKind::LightningBolt, 5.0)
     }
 
     /// `BaseFireBlock.fireIgnite`。物品不是 `ServerPlayer`，不会额外取 `level.random`。
@@ -611,12 +616,15 @@ impl Entity {
     /// `Entity.lavaIgnite` 然后 `lavaHurt`。
     ///
     /// `Entity.lavaIgnite` followed by `lavaHurt`.
-    fn lava_hurt(&mut self) {
+    fn lava_hurt(&mut self, ctx: &mut dyn EntityCtx) {
         if self.item_fire_immune() {
             return;
         }
         self.ignite_for_seconds(LAVA_FIRE_SECONDS);
         let hurt = self.hurt_item(DamageKind::Lava, LAVA_DAMAGE);
+        if hurt {
+            emit_item_damage(ctx, self);
+        }
         let health = self.ground().map(|item| item.health).unwrap_or(0);
         // 音效的音高取一次 `nextFloat`。这里不播声音，数还是要取。
         // The burn sound draws one `nextFloat` for its pitch. The roll stays even though the sound does not play.
@@ -1341,6 +1349,22 @@ impl World<'_> {
     }
 }
 
+/// `ItemEntity.hurtServer` 的 `this.gameEvent(GameEvent.ENTITY_DAMAGE, source.getEntity())`：
+/// 环境伤害来源实体为 `None`，位置是物品自身坐标。
+///
+/// `ItemEntity.hurtServer`'s `this.gameEvent(GameEvent.ENTITY_DAMAGE, source.getEntity())`:
+/// environmental damage has no source entity and emits at the item's position.
+fn emit_item_damage(ctx: &mut dyn EntityCtx, me: &mut Entity) {
+    ctx.emit(
+        Command::GameEvent {
+            event: crate::game_event::GameEvent::EntityDamage,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext::default(),
+        },
+        me,
+    );
+}
+
 /// 爆炸打到物品。`ItemEntity.ignoreExplosion` 在 TNT（会破坏方块）时不忽略。
 ///
 /// Explosion damage against items. `ItemEntity.ignoreExplosion` does not ignore a TNT blast.
@@ -1394,12 +1418,20 @@ pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f
         )
         .normalize();
         let knock = direction.scale(power);
+        let mut hurt = false;
         world.with_entity_mut(id, &mut |entity| {
             // 免疫的物品 `hurtServer` 返回 false，击退仍然加上。
             // An immune stack makes `hurtServer` return false. The knockback is still applied.
-            entity.hurt_item(DamageKind::Explosion, amount);
+            hurt = entity.hurt_item(DamageKind::Explosion, amount);
             entity.delta = entity.delta.add(knock);
         });
+        if hurt {
+            world.game_event(
+                crate::game_event::GameEvent::EntityDamage,
+                position,
+                crate::game_event::dispatch::EventContext::default(),
+            );
+        }
     }
 }
 
@@ -1617,5 +1649,136 @@ mod tests {
         let random = LegacyRandom::new(0);
         draws(&random);
         random.seed()
+    }
+
+    /// `ItemEntity.hurtServer` 在火、仙人掌、闪电和爆炸受伤时发 `ENTITY_DAMAGE`，
+    /// 免疫的物品（下界合金抗火）不发。
+    ///
+    /// `ItemEntity.hurtServer` emits `ENTITY_DAMAGE` for fire, cactus, lightning and
+    /// explosion damage, and nothing when the stack is immune (e.g. netherite in fire).
+    #[test]
+    fn item_damage_emits_entity_damage_unless_immune() {
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_data::blocks;
+
+        use crate::{
+            BlockState, LevelTables,
+            entity::{Entity, item::hurt_items_by_explosion},
+            game_event::GameEvent,
+        };
+
+        let mut level = TestLevel::new();
+        level.game_event_listeners_mut().unwrap().observed = Some(Vec::new());
+        let mut ticks = BlockTicks::new();
+        // 仙人掌方块顶面的普通物品受伤发 `ENTITY_DAMAGE`（仙人掌碰撞箱顶面在 1 + 15/16）。
+        level.set(BlockPos::new(0, 0, 0), BlockState(blocks::STONE));
+        level.set(BlockPos::new(0, 1, 0), BlockState(blocks::CACTUS));
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut entity = Entity::ground_item_with_delta(
+                Vec3::new(0.5, 1.94, 0.5),
+                ItemStack::new(items::STONE, 1),
+                Vec3::default(),
+            );
+            entity.on_ground = true;
+            world.spawn_entity(entity);
+            world.tick_entities();
+        }
+        let observed = level
+            .game_event_listeners_mut()
+            .unwrap()
+            .observed
+            .as_mut()
+            .unwrap()
+            .drain(..)
+            .collect::<Vec<_>>();
+        assert!(
+            observed
+                .iter()
+                .any(|(e, _, ctx)| *e == GameEvent::EntityDamage && ctx.source_entity.is_none()),
+            "cactus should emit ENTITY_DAMAGE: {observed:?}"
+        );
+
+        // 下界合金锭在火里免疫，不发 `ENTITY_DAMAGE`。
+        let mut level = TestLevel::new();
+        level.game_event_listeners_mut().unwrap().observed = Some(Vec::new());
+        level.set(BlockPos::new(0, 0, 0), BlockState(blocks::STONE));
+        level.set(BlockPos::new(0, 1, 0), BlockState(blocks::FIRE));
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let entity = Entity::ground_item_with_delta(
+                Vec3::new(0.5, 1.0, 0.5),
+                ItemStack::new(items::NETHERITE_INGOT, 1),
+                Vec3::default(),
+            );
+            world.spawn_entity(entity);
+            world.tick_entities();
+        }
+        let observed = level
+            .game_event_listeners_mut()
+            .unwrap()
+            .observed
+            .as_mut()
+            .unwrap()
+            .drain(..)
+            .collect::<Vec<_>>();
+        assert!(
+            !observed
+                .iter()
+                .any(|(e, _, _)| *e == GameEvent::EntityDamage),
+            "fire-immune item must not emit ENTITY_DAMAGE: {observed:?}"
+        );
+
+        // 普通物品在火里发 `ENTITY_DAMAGE`。
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let entity = Entity::ground_item_with_delta(
+                Vec3::new(0.5, 1.0, 0.5),
+                ItemStack::new(items::STONE, 1),
+                Vec3::default(),
+            );
+            world.spawn_entity(entity);
+            world.tick_entities();
+        }
+        let observed = level
+            .game_event_listeners_mut()
+            .unwrap()
+            .observed
+            .as_mut()
+            .unwrap()
+            .drain(..)
+            .collect::<Vec<_>>();
+        assert!(
+            observed
+                .iter()
+                .any(|(e, _, ctx)| *e == GameEvent::EntityDamage && ctx.source_entity.is_none()),
+            "fire should emit ENTITY_DAMAGE: {observed:?}"
+        );
+
+        // 爆炸伤到普通物品发 `ENTITY_DAMAGE`。
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let entity = Entity::ground_item_with_delta(
+                Vec3::new(3.5, 1.0, 0.5),
+                ItemStack::new(items::STONE, 1),
+                Vec3::default(),
+            );
+            world.spawn_entity(entity);
+            hurt_items_by_explosion(&mut world, Vec3::new(3.5, 1.0, 0.5), 4.0);
+        }
+        let observed = level
+            .game_event_listeners_mut()
+            .unwrap()
+            .observed
+            .as_mut()
+            .unwrap()
+            .drain(..)
+            .collect::<Vec<_>>();
+        assert!(
+            observed
+                .iter()
+                .any(|(e, _, ctx)| *e == GameEvent::EntityDamage && ctx.source_entity.is_none()),
+            "explosion should emit ENTITY_DAMAGE on item: {observed:?}"
+        );
     }
 }

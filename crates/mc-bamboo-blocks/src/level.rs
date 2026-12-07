@@ -3260,6 +3260,22 @@ pub struct PlayerHurtNow {
     /// What the attacker's `blockedByItem` needs when the player's raised shield
     /// stopped the blow; `None` when nothing was blocked or the attacker has no override.
     pub blocked: Option<ItemBlocked>,
+    /// 受伤 / 死亡 / 停用物品期间攒下的游戏事件（`ENTITY_DAMAGE`、`ENTITY_DIE` 等），
+    /// 返回世界后按顺序投递。
+    ///
+    /// Game events queued during damage/death/item-stop settlement (`ENTITY_DAMAGE`,
+    /// `ENTITY_DIE`, etc.), delivered in order once the world borrow returns.
+    pub game_events: Vec<PendingGameEvent>,
+}
+
+/// 拆分借用路径里暂存的一条游戏事件。
+///
+/// One game event buffered while the world borrow is split.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PendingGameEvent {
+    pub event: crate::game_event::GameEvent,
+    pub position: mc_bamboo_core::Vec3,
+    pub context: crate::game_event::dispatch::EventContext,
 }
 
 impl PlayerHurtNow {

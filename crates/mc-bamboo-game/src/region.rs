@@ -761,6 +761,15 @@ impl Region {
         }
     }
 
+    /// 当前岛是否有任意游戏事件监听者或观测器；无监听者时跳过事件上下文构造。
+    ///
+    /// Whether any game-event listener or observer is active on this island; lets hot
+    /// paths skip event context construction when nothing listens.
+    #[inline]
+    pub(crate) fn has_game_event_observers(&self) -> bool {
+        self.game_event_listeners.has_observers()
+    }
+
     /// 一份空的 `Region`（没有区块、玩家、实体，已加载模式），连接配置、全局快照、时钟和实体 ID
     /// 分配器照 `self` 抄。命令换到一个没有岛的维度时用（`command::command_world`）。
     ///

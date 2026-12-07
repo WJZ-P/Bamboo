@@ -443,7 +443,15 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             // A ground item has health: one more fire tick, then 5 lightning damage.
             KindPublic::Item { .. } => {
                 if let Some(mut entity) = world.entities_mut().take_entity(uid) {
-                    entity.thunder_hit_item();
+                    let hurt = entity.thunder_hit_item();
+                    let position = entity.position;
+                    if hurt {
+                        world.game_event(
+                            crate::game_event::GameEvent::EntityDamage,
+                            position,
+                            crate::game_event::dispatch::EventContext::default(),
+                        );
+                    }
                     if entity
                         .ground()
                         .is_some_and(|item| item.item_destroy_pending)
