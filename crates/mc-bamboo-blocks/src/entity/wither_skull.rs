@@ -205,14 +205,20 @@ fn apply_acceleration(delta: Vec3, in_water: bool, dangerous: bool, power: f64) 
 ///
 /// `AbstractHurtingProjectile.tick`: `applyInertia` → hit search → `setPos` → `onHit`.
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let (dangerous, power) = {
+    let (dangerous, power, first_shot, owner) = {
         let EntityKind::WitherSkull(skull) = &mut me.kind else {
             return;
         };
         skull.needs_sync = false;
         skull.sync_velocity = false;
+        let first_shot = !skull.has_been_shot;
         skull.has_been_shot = true;
-        (skull.dangerous, skull.acceleration_power)
+        (
+            skull.dangerous,
+            skull.acceleration_power,
+            first_shot,
+            skull.owner,
+        )
     };
     let in_water = me.in_water;
     // `applyInertia()` 水中分支的 4 个 BUBBLE 粒子用的是 `Level.addParticle`，服务端
@@ -264,6 +270,11 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // followed by `handlePortal()` inside `super.tick()`.
     let triggers = me.apply_effects_along(ctx.blocks(), me.old_position);
     triggers.emit(me, ctx);
+    // `Projectile.tick`：首刻在新位置从主人发 `PROJECTILE_SHOOT`。
+    // `Projectile.tick`: the first tick posts `PROJECTILE_SHOOT` from the owner.
+    if first_shot {
+        super::throwable_hit::shoot_event(me, ctx, owner);
+    }
     let transiting = me
         .portal_process
         .is_some_and(|process| process.inside_this_tick)

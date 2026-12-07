@@ -62,7 +62,7 @@ pub(super) struct CreakingHeartTickCase {
     frames: Vec<CreakingHeartTickFrame>,
 }
 
-fn oracle_player_view(uid: i32, position: Vec3, adventure: bool) -> PlayerView {
+pub(super) fn oracle_player_view(uid: i32, position: Vec3, adventure: bool) -> PlayerView {
     PlayerView {
         main_arm_right: true,
         fall_flying: false,

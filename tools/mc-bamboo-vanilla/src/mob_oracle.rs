@@ -89,6 +89,7 @@ mod pressure_plate;
 mod projectile;
 mod projectile_attached;
 mod projectile_contact;
+mod projectile_shoot;
 mod raid;
 mod sculk_catalyst;
 mod sculk_sensor;
@@ -279,6 +280,7 @@ enum Line {
     WindChargeLastHurt(Box<wind_charge_last_hurt::WindChargeLastHurtCase>),
     BoatBubble(Box<boat_bubble::BoatBubbleCase>),
     VehiclePlayerHurt(Box<vehicle_player_hurt::VehiclePlayerHurtCase>),
+    ProjectileShoot(Box<projectile_shoot::ProjectileShootCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3023,6 +3025,7 @@ impl Report {
                 Line::WindChargeLastHurt(case) => self.replay_wind_charge_last_hurt(&case),
                 Line::BoatBubble(case) => self.replay_boat_bubble(&case),
                 Line::VehiclePlayerHurt(case) => self.replay_vehicle_player_hurt(&case),
+                Line::ProjectileShoot(case) => self.replay_projectile_shoot(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),
