@@ -131,7 +131,7 @@ impl World<'_> {
         let block_count = broken.len() as i32;
         // `hurtEntities` 在打乱方块之前，而且不取 `level.random`。
         // `hurtEntities` runs before the block list is shuffled and does not draw `level.random`.
-        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        crate::entity::item::hurt_items_by_explosion(self, center, radius, owner);
         let source_in_water = self
             .block_state(BlockPos::containing(source.position))
             .fluid()
@@ -535,7 +535,7 @@ impl World<'_> {
         );
         let mut broken = self.calculate_exploded_positions(center, radius, None, resistance_cap);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        crate::entity::item::hurt_items_by_explosion(self, center, radius, damage.attacker);
         let source_in_water = match &source.kind {
             KindPublic::Mob(mob) => mob.in_water,
             _ => self
@@ -633,7 +633,7 @@ impl World<'_> {
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
         let mut broken = self.calculate_exploded_positions(center, 5.0, water_resistance, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, 5.0);
+        crate::entity::item::hurt_items_by_explosion(self, center, 5.0, None);
         crate::entity::hanging::hurt_hanging_by_explosion(self, center, 5.0, false, false);
         let mut damage = DamageSource::environment(DamageKind::BadRespawnPoint);
         damage.position = Some(center);
@@ -677,7 +677,7 @@ impl World<'_> {
         );
         let mut broken = self.calculate_exploded_positions(center, radius, None, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        crate::entity::item::hurt_items_by_explosion(self, center, radius, damage.attacker);
         crate::entity::hanging::hurt_hanging_by_explosion_with_source(
             self,
             center,
@@ -728,7 +728,7 @@ impl World<'_> {
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
         let mut broken = self.calculate_exploded_positions(center, RADIUS, None, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, RADIUS);
+        crate::entity::item::hurt_items_by_explosion(self, center, RADIUS, None);
         crate::entity::hanging::hurt_hanging_by_explosion(self, center, RADIUS, false, false);
         let damage = DamageSource::environment(DamageKind::Explosion);
         let hit_players = hurt_living_by_explosion(self, None, damage, center, RADIUS);
@@ -763,7 +763,9 @@ impl World<'_> {
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, source, None);
         let broken = self.calculate_exploded_positions(center, radius, None, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        // `explosion(crystal, null)`：`getEntity()` 为空。
+        // `explosion(crystal, null)`: `getEntity()` is null.
+        crate::entity::item::hurt_items_by_explosion(self, center, radius, None);
         if rules.mob_griefing {
             crate::entity::hanging::hurt_hanging_by_explosion(self, center, radius, false, false);
         }

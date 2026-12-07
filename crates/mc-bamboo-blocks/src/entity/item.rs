@@ -1347,10 +1347,18 @@ impl World<'_> {
 /// 爆炸打到物品和经验球。`ItemEntity.ignoreExplosion` 在 TNT（会破坏方块）时不忽略。
 /// 经验球走 `ExperienceOrb.hurtServer`：`(int)(health - damage)`，归零就 `discard`。
 ///
+/// 物品挨到伤害时在自己的位置发 `ENTITY_DAMAGE`，来源是伤害的 `getEntity()`（`cause`）。
+///
 /// Explosion damage against items and experience orbs. `ItemEntity.ignoreExplosion`
 /// does not ignore a TNT blast. Orbs follow `ExperienceOrb.hurtServer`:
-/// `(int)(health - damage)`, discarded at zero.
-pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f32) {
+/// `(int)(health - damage)`, discarded at zero. A hurt item emits `ENTITY_DAMAGE` at
+/// its position with the damage's `getEntity()` (`cause`) as the source.
+pub(crate) fn hurt_items_by_explosion(
+    world: &mut World,
+    center: Vec3,
+    radius: f32,
+    cause: Option<crate::entity::EntityUid>,
+) {
     // `EntityType.EXPERIENCE_ORB` 是 0.5 × 0.5，眼高取默认的 `0.85F * height`。
     // The orb is 0.5 by 0.5; its eye height is the default `0.85F * height`.
     const ORB_EYE_HEIGHT: f32 = 0.5 * 0.85;
@@ -1410,6 +1418,7 @@ pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f
         )
         .normalize();
         let knock = direction.scale(power);
+        let mut item_hurt = false;
         world.with_entity_mut(id, &mut |entity| {
             if let crate::entity::EntityKind::ExperienceOrb(state) = &mut entity.kind {
                 state.health = (state.health as f32 - amount) as i32;
@@ -1419,10 +1428,20 @@ pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f
             } else {
                 // 免疫的物品 `hurtServer` 返回 false，击退仍然加上。
                 // An immune stack makes `hurtServer` return false. The knockback is still applied.
-                entity.hurt_item(DamageKind::Explosion, amount);
+                item_hurt = entity.hurt_item(DamageKind::Explosion, amount);
             }
             entity.delta = entity.delta.add(knock);
         });
+        // `ItemEntity.hurtServer` 的 `gameEvent(ENTITY_DAMAGE, source.getEntity())`，在物品原位。
+        // `ItemEntity.hurtServer`'s `gameEvent(ENTITY_DAMAGE, source.getEntity())` at the item.
+        if item_hurt {
+            world.game_event_with_entity(
+                crate::game_event::GameEvent::EntityDamage,
+                position,
+                cause,
+                None,
+            );
+        }
     }
 }
 
