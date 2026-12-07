@@ -1357,6 +1357,17 @@ fn run_single_entity(
         result.entity = Some(me);
         return;
     }
+    // 名单在刻初拍下，已经离场却还没离表的行也在里面。官方 `ServerLevel.tick` 交给
+    // `entityTickList.forEach` 的回调第一句就是 `if (entity.isRemoved()) return;`：
+    // 不再 tick，落地时按 `removed` 离表。
+    // The list is taken at tick start and may hold a row that is already removed
+    // but not yet out of the table. Vanilla's `entityTickList.forEach` callback
+    // starts with `if (entity.isRemoved()) return;`: no tick, and commit drops it.
+    if me.removed {
+        result.removed = true;
+        result.entity = Some(me);
+        return;
+    }
     with_entity_blocks(blocks, uid, |parallel_blocks| {
         let mut ctx = ParallelCtx {
             uid,
@@ -1549,6 +1560,16 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             .public;
         let mut me = Entity::from_public_ref_and_state(public, state);
         let is_root = within == 0;
+        // 已经离场却还在刻初名单里的行不再 tick：根是 `forEach` 回调的
+        // `isRemoved` 检查，乘客是 `tickPassenger` 开头的同一检查。落地时离表。
+        // A row already removed but still on the tick-start list does not tick:
+        // the `isRemoved` check of the `forEach` callback for a root, the same
+        // check at the top of `tickPassenger` for a passenger. Commit drops it.
+        if me.removed {
+            tree[within].result.removed = true;
+            tree[within].result.entity = Some(me);
+            continue;
+        }
         if is_root {
             root_frozen = !me.removed
                 && !blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z));
