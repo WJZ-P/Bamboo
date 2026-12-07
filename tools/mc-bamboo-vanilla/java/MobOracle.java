@@ -426,6 +426,9 @@ public final class MobOracle {
             if (only == null || "movement_emission".startsWith(only) || only.startsWith("movement_emission")) {
                 cases += playMovementEmission(official, out, only);
             }
+            if (only == null || "minecart_water".startsWith(only) || only.startsWith("minecart_water")) {
+                cases += playMinecartWater(official, out, only);
+            }
             if (only == null || "vehicle_player_hurt".startsWith(only) || only.startsWith("vehicle_player_hurt")) {
                 cases += playVehiclePlayerHurt(official, out, only);
             }
@@ -31870,6 +31873,142 @@ public final class MobOracle {
                     + ",\"events\":" + eventsJson
                     + ",\"sounds\":" + soundsJson
                     + ",\"nextRandom\":" + entity.getRandom().nextInt() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 矿车和水：`AbstractMinecart.tick` 在 `behavior.tick()` 之后 `updateFluidInteraction`，
+     * `isInWater()` 下一刻起改旧行为的重力（0.005）、限速（0.2）和减速；刚进水时
+     * `doWaterSplashEffect`（`GENERIC_SPLASH`、粒子取数、`SPLASH`）。着火的矿车（不跑 `baseTick`，
+     * 火刻数不减）在两次原地的 `applyEffectsFromBlocks` 里碰到水形状或 `isInRain()` 就
+     * `clearFire`，放 `GENERIC_EXTINGUISH_FIRE`（不看 `Silent`）。`_fall` 从空中带着横向速度掉进
+     * 三格深的水；`_rail` 在泡水的铁轨上带着 0.5 的速度走；`_rain` 停在石头上淋雨。
+     * 每刻 `commonTick` + `tick`，比每刻位置、速度、`isInWater`、火刻数和是否移除，全部声音、
+     * 全部游戏事件和最后实体随机源的下一个数；两侧都不滤。
+     *
+     * Minecarts and water: `AbstractMinecart.tick` runs `updateFluidInteraction` after
+     * `behavior.tick()`, and `isInWater()` switches the old behaviour's gravity (0.005), speed cap
+     * (0.2) and slowdown from the next tick on; entering water runs `doWaterSplashEffect`
+     * (`GENERIC_SPLASH`, the particle draws, `SPLASH`). A burning cart (no `baseTick`, so the fire
+     * never counts down) clears its fire in either stationary `applyEffectsFromBlocks` when it
+     * touches a water shape or `isInRain()`, playing `GENERIC_EXTINGUISH_FIRE` (which ignores
+     * `Silent`). `_fall` drops from the air into three-deep water with some sideways speed,
+     * `_rail` runs at 0.5 along waterlogged rails, and `_rain` stands on stone in the rain. Each
+     * tick runs `commonTick` + `tick`; compares positions, velocities, `isInWater`, fire ticks
+     * and removal each tick, every sound, every game event and one final draw from the entity
+     * random. Neither side filters.
+     */
+    private static int playMinecartWater(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "minecart_water_fall",
+                "minecart_water_fall_silent",
+                "minecart_water_fall_burning",
+                "minecart_water_rail",
+                "minecart_water_rail_burning",
+                "minecart_water_rain_burning",
+                "minecart_water_rain_burning_silent",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean fall = name.contains("_fall");
+            boolean rail = name.contains("_rail");
+            boolean rain = name.contains("_rain_");
+            boolean burning = name.contains("_burning");
+            boolean silent = name.endsWith("_silent");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            world.injectedRaining = rain;
+            for (int x = -4; x <= 40; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    if (fall && x >= 2 && x <= 12 && Math.abs(z) <= 2) {
+                        for (int y = 64; y <= 66; y++) {
+                            world.blocks.put(BlockPos.asLong(x, y, z), Blocks.WATER.defaultBlockState());
+                        }
+                    }
+                }
+                if (rail) {
+                    world.blocks.put(BlockPos.asLong(x, 64, 0), Blocks.RAIL.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.RAIL_SHAPE,
+                                    net.minecraft.world.level.block.state.properties.RailShape.EAST_WEST)
+                            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED,
+                                    x >= 6));
+                }
+            }
+            var cart = new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, world);
+            cart.setId(FIRST_ID);
+            if (fall) {
+                cart.setPos(4.5, 69.0, 0.5);
+                cart.setDeltaMovement(0.1, 0.0, 0.0);
+            } else if (rail) {
+                cart.setPos(1.5, 64.0625, 0.5);
+                cart.setDeltaMovement(0.5, 0.0, 0.0);
+            } else {
+                cart.setPos(0.5, 64.0, 0.5);
+            }
+            if (burning) cart.setRemainingFireTicks(100);
+            if (silent) cart.setSilent(true);
+            setRandom(cart, 4242L);
+            world.tracked.add(cart);
+            world.gameEventDetailLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            List<String> events = new ArrayList<>();
+            List<long[]> sounds = new ArrayList<>();
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 1; tick <= 40; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!cart.isRemoved()) {
+                    cart.commonTick();
+                    cart.tick();
+                }
+                for (String ev : world.gameEventDetailLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventDetailLog.clear();
+                for (long[] sound : world.soundLog) {
+                    long[] row = new long[8];
+                    row[0] = tick;
+                    System.arraycopy(sound, 0, row, 1, 7);
+                    sounds.add(row);
+                }
+                world.soundLog.clear();
+                Vec3 v = cart.getDeltaMovement();
+                if (tick > 1) frames.append(',');
+                frames.append('[').append(Double.doubleToRawLongBits(cart.getX()))
+                        .append(',').append(Double.doubleToRawLongBits(cart.getY()))
+                        .append(',').append(Double.doubleToRawLongBits(cart.getZ()))
+                        .append(',').append(Double.doubleToRawLongBits(v.x))
+                        .append(',').append(Double.doubleToRawLongBits(v.y))
+                        .append(',').append(Double.doubleToRawLongBits(v.z))
+                        .append(',').append(cart.isInWater() ? 1 : 0)
+                        .append(',').append(cart.getRemainingFireTicks())
+                        .append(',').append(cart.isRemoved() ? 1 : 0).append(']');
+            }
+            frames.append(']');
+            StringBuilder eventsJson = new StringBuilder("[");
+            for (int i = 0; i < events.size(); i++) {
+                if (i > 0) eventsJson.append(',');
+                eventsJson.append(jsonString(events.get(i)));
+            }
+            eventsJson.append(']');
+            StringBuilder soundsJson = new StringBuilder("[");
+            for (int i = 0; i < sounds.size(); i++) {
+                if (i > 0) soundsJson.append(',');
+                soundsJson.append(Arrays.toString(sounds.get(i)).replace(" ", ""));
+            }
+            soundsJson.append(']');
+            out.write("{\"type\":\"minecartWater\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"events\":" + eventsJson
+                    + ",\"sounds\":" + soundsJson
+                    + ",\"nextRandom\":" + cart.getRandom().nextInt() + "}\n");
             written++;
         }
         out.flush();

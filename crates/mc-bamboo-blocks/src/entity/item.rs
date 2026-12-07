@@ -71,9 +71,11 @@ const LAVA_FIRE_SECONDS: f32 = 15.0;
 const FIRE_SECONDS: f32 = 8.0;
 
 /// 这一拍流体扫描的结果。高度是流体顶面减去实体盒子底，和 `getFluidHeight` 一样。
-struct FluidScan {
-    water: f64,
-    lava: f64,
+///
+/// One fluid scan; heights are the fluid top minus the box bottom, like `getFluidHeight`.
+pub(crate) struct FluidScan {
+    pub(crate) water: f64,
+    pub(crate) lava: f64,
 }
 
 impl GroundItem {
@@ -767,12 +769,28 @@ impl Entity {
     ///
     /// `EntityFluidInteraction.update`, plus the splash rolls when the item enters water.
     fn update_item_fluid(&mut self, world: &dyn BlockView) -> FluidScan {
+        self.update_fluid_interaction(world, &mut splash)
+    }
+
+    /// `Entity.updateFluidInteraction`（`isPushedByFluid()` 为真）：扫流体，碰到水时清摔落距离，
+    /// 刚进水且不是第一刻时调 `on_splash`（`doWaterSplashEffect`，此时速度还没加水流），
+    /// 记 `wasTouchingWater`，再加水流和岩浆流。
+    ///
+    /// `Entity.updateFluidInteraction` with `isPushedByFluid()` true: scan the fluids, reset
+    /// the fall distance in water, call `on_splash` (`doWaterSplashEffect`, before any
+    /// current is added) on entering water past the first tick, record `wasTouchingWater`,
+    /// then add the water and lava currents.
+    pub(crate) fn update_fluid_interaction(
+        &mut self,
+        world: &dyn BlockView,
+        on_splash: &mut dyn FnMut(&mut Entity),
+    ) -> FluidScan {
         let was_touching = self.in_water;
         let scan = scan_fluid(world, self);
         if scan.heights.water > 0.0 {
             self.fall_distance = 0.0;
             if !was_touching && !self.first_tick {
-                splash(self);
+                on_splash(self);
             }
         }
         self.in_water = scan.heights.water > 0.0;

@@ -1477,10 +1477,15 @@ fn camera_height(view: &dyn BlockView, fluid: FluidState, pos: BlockPos) -> f32 
     }
 }
 
-/// `doWaterSplashEffect`：两个音高，再按宽度跑两轮粒子。
-pub(crate) fn splash(me: &mut Entity) {
-    me.random.next_float();
-    me.random.next_float();
+/// `doWaterSplashEffect`：两个音高，再按宽度跑两轮粒子。返回溅水声的音高
+/// `1 + (a - b) * 0.4`。
+///
+/// `doWaterSplashEffect`: the two pitch draws, then two particle loops sized by the width.
+/// Returns the splash pitch `1 + (a - b) * 0.4`.
+pub(crate) fn splash(me: &mut Entity) -> f32 {
+    let a = me.random.next_float();
+    let b = me.random.next_float();
+    let pitch = 1.0 + (a - b) * 0.4;
     let width = me.dimensions.0;
     let limit = 1.0 + width * 20.0;
     let mut index = 0;
@@ -1496,6 +1501,7 @@ pub(crate) fn splash(me: &mut Entity) {
         me.random.next_double();
         index += 1;
     }
+    pitch
 }
 
 #[cfg(test)]
