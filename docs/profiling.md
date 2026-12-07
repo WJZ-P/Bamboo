@@ -5906,3 +5906,26 @@ blast_mixed_tnt events: official ["minecraft:explode|9@4.5,64.0612500011921,3.5"
 ```
 
 和起点逐行全文比，只少 `attached_projectile_wither_skull_frame_pop events` 一条。
+
+合 main 以后（`687258b26`，main 是 `094926a3f`）全套重跑：
+
+```
+[fmt] exit 0
+[clippy] exit 0 warnings=0
+[test] exit 0 workspace: 6325 passed 0 failed 71 ignored
+[loaded] exit 0 BAMBOO_TEST_LOADED=1 mc-bamboo-game: 2390 passed 0 failed 40 ignored
+[probe 37000] exit 0 PROBE RESULT 1028/1028 checks passed
+[probe 37010] exit 0 PROBE RESULT 1028/1028 checks passed
+[entity-oracle] exit 0 ENTITY ORACLE: 167 cases, 3663 steps, 0 mismatches
+[oracle] exit 0 total: 10449 cases, 10277 pass, 0 fail, 0 blocked (0 of unported classes, 0 by unported neighbours), 172 excluded
+[machine] exit 0 MACHINE RESULT: 0 mismatches
+[loot-oracle] exit 0 loot oracle: 5561 compared (4007 block, 777 chest, 777 entity, 0 function), 46 excluded, 0 skipped, 0 mismatched
+[menu] exit 0 MENU RESULT: 0 mismatches
+[entity-data] exit 0 entity-data: 161 official types, 159 compared, 108 pairing items, 1931 reset values (0 on slots with a random official initial value), 623 slots without a reset, 0 mismatches
+[mob-oracle] exit 1 mob oracle: 237 mismatches
+[cache_diff 4000] exit 0 合计：0 刻不一致（应为 0）
+[cache_diff 4000 immediate] exit 0 合计：0 刻不一致（应为 0）
+```
+
+main（`094926a3f`）自己的 `mob-oracle java --show 2000` 是 238，和起点同一批（信息行多了游戏事件计数）；合并后 237，
+逐行全文比只少 `attached_projectile_wither_skull_frame_pop events` 一条。

@@ -9626,6 +9626,9 @@ Bamboo 原来分五遍：物品和经验球、悬挂物、生物 / 展示类 / �
 - **物品受伤路径**：`hurt_item` 照 `ItemEntity.hurtServer` 补上 `!mobGriefing && getEntity() instanceof Mob` 直接
   返回假和 `markHurt`；着火、火、岩浆、仙人掌这些 tick 里的受伤发没有来源实体的 `ENTITY_DAMAGE`，血量归零当场
   `onDestroyed`（容器内容物掉出来，原来烧掉就没了）；闪电打物品也发。
+  同时在跑的 `game-event-followups` 先合进了 main，也在火、岩浆、仙人掌、闪电各处补了这个事件；合 main
+  （`687258b26`）时保留本分支这一份（带 `mobGriefing` 判断、`markHurt` 和当场 `onDestroyed`），main 的
+  `item_damage_emits_entity_damage_unless_immune` 改走一遍处理的爆炸入口，照样通过。
 - **物品 / 经验球一次借出**（`28cf4c1c7`）：推力不看 `hurtServer` 的结果，先算好，物品和经验球的扣血和推动
   合在一次 `with_entity_mut` 里做（见下面性能）。
 - **对拍**（`9445fc1f4`）：`entity-oracle` 加 `tnt_pushes_primed_tnt`（一颗 TNT 炸响推动旁边点燃的 TNT）和
@@ -9690,6 +9693,8 @@ Bamboo 原来分五遍：物品和经验球、悬挂物、生物 / 展示类 / �
 178 条是 `bundle_use_duration_200`）。第一次跑时 `frame_pop` 那条没了，多出 `vehicle_die_boat_lava` 一条：官方夹具只 tick 船，Bamboo 侧
 tick 了全部实体，船掉在岩浆里的物品烧起来多发一个 `ENTITY_DAMAGE`（这条是物品受伤事件补上以后才露出来的），
 夹具改成只 tick 船（`tick_one_entity_kept`）。
+
+合 main（`687258b26`，main 是 `094926a3f`）以后全套重跑全过；main 自己的 `mob-oracle` 是 238，合并后 237。
 
 ### 待编号.4 没做的、疑点
 
