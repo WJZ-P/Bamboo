@@ -495,20 +495,7 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
             })
         });
     }
-    // 官方 `StartRidingTrigger.trigger(ServerPlayer)`。
-    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
-    ride_event(
-        region,
-        id,
-        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
-        vehicle,
-    );
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:started_riding",
-        serde_json::json!({}),
-    );
+    started_riding(region, id.0, vehicle);
     after_start_riding(region, id, vehicle);
 }
 
@@ -562,19 +549,7 @@ fn mount_minecart(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
-    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
-    ride_event(
-        region,
-        id,
-        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
-        vehicle,
-    );
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:started_riding",
-        serde_json::json!({}),
-    );
+    started_riding(region, id.0, vehicle);
     after_start_riding(region, id, vehicle);
 }
 
@@ -621,19 +596,7 @@ fn mount_cushion(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
-    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
-    ride_event(
-        region,
-        id,
-        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
-        vehicle,
-    );
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:started_riding",
-        serde_json::json!({}),
-    );
+    started_riding(region, id.0, vehicle);
     after_start_riding(region, id, vehicle);
 }
 
@@ -700,19 +663,7 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
-    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
-    ride_event(
-        region,
-        id,
-        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
-        vehicle,
-    );
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:started_riding",
-        serde_json::json!({}),
-    );
+    started_riding(region, id.0, vehicle);
     after_start_riding(region, id, vehicle);
 }
 
@@ -1038,6 +989,44 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
     true
 }
 
+/// `Entity.startRiding(vehicle, force, true)` 在 `addPassenger` 之后的两步：乘客发
+/// `ENTITY_MOUNT`（载具的坐标），再给载具的间接乘客（`getIndirectPassengersStream`，按名单
+/// 先序）里每名玩家触发 `started_riding`，不只是刚上去的那一个。
+///
+/// The two steps `Entity.startRiding(vehicle, force, true)` takes after `addPassenger`: the
+/// passenger posts `ENTITY_MOUNT` (at the vehicle), then every player among the vehicle's
+/// indirect passengers (`getIndirectPassengersStream`, list pre-order) triggers
+/// `started_riding`, not only the one who just got on.
+pub(crate) fn started_riding(region: &mut Region, passenger: EntityUid, vehicle: EntityUid) {
+    vehicle_event(
+        region,
+        passenger,
+        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
+        vehicle,
+    );
+    let mut riders = Vec::new();
+    let mut pending: Vec<EntityUid> = region
+        .entities
+        .public_at(vehicle)
+        .map(|public| public.passengers.iter().rev().copied().collect())
+        .unwrap_or_default();
+    while let Some(uid) = pending.pop() {
+        if uid < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            riders.push(PlayerId(uid));
+        } else if let Some(public) = region.entities.public_at(uid) {
+            pending.extend(public.passengers.iter().rev().copied());
+        }
+    }
+    for rider in riders {
+        crate::advancement_triggers::record(
+            region,
+            rider,
+            "minecraft:started_riding",
+            serde_json::json!({}),
+        );
+    }
+}
+
 /// `level.gameEvent(passenger, ENTITY_MOUNT / ENTITY_DISMOUNT, vehicle.position)`。载具已经
 /// 不在实体表里时没有坐标可用，不发。
 ///
@@ -1046,6 +1035,16 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
 fn ride_event(
     region: &mut Region,
     id: PlayerId,
+    event: mc_bamboo_blocks::game_event::GameEvent,
+    vehicle: EntityUid,
+) {
+    vehicle_event(region, id.0, event, vehicle);
+}
+
+/// [`ride_event`] 的乘客可以是任何实体。 / [`ride_event`] for any passenger entity.
+fn vehicle_event(
+    region: &mut Region,
+    source: EntityUid,
     event: mc_bamboo_blocks::game_event::GameEvent,
     vehicle: EntityUid,
 ) {
@@ -1062,7 +1061,7 @@ fn ride_event(
         if !world.has_game_event_observers() {
             return;
         }
-        world.game_event_with_entity(event, at, Some(id.0), None);
+        world.game_event_with_entity(event, at, Some(source), None);
         world.into_effects()
     };
     crate::interaction::send_effects(region, None, &effects);

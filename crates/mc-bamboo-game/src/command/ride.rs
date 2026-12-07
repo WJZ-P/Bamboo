@@ -202,8 +202,14 @@ fn would_loop(region: &Region, target: Target, vehicle: EntityUid) -> bool {
     false
 }
 
-/// `startRiding(vehicle, force=true, emitEvent=true)`：跳过 `canRide` /
-/// `canAddPassenger`，但两边关系仍从唯一一份 `passengers` 名单建立。
+/// `RideCommand.mount` 的 `startRiding(vehicle, force=true, sendEventAndTriggers=true)`：跳过
+/// `canRide` / `canAddPassenger`，两边关系仍从唯一一份 `passengers` 名单建立；挂上之后照样从
+/// 乘客发 `ENTITY_MOUNT`、给载具上的玩家触发 `started_riding`。
+///
+/// `RideCommand.mount`'s `startRiding(vehicle, force=true, sendEventAndTriggers=true)`: skips
+/// `canRide` / `canAddPassenger`, still building both sides from the single `passengers` list;
+/// once on, the passenger still posts `ENTITY_MOUNT` and the players on the vehicle trigger
+/// `started_riding`.
 fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool {
     if region
         .entities
@@ -234,6 +240,7 @@ fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool 
             region.entities.with_mut(vehicle, |entity| {
                 mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, true)
             });
+            crate::riding::started_riding(region, uid, vehicle);
             // `ServerPlayer.startRiding` 的覆写不看 `force`：照样发位置同步、效果和乘客名单。
             // The `ServerPlayer.startRiding` override ignores `force`: the position sync, the
             // effects and the passenger list still go out.
@@ -256,6 +263,7 @@ fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool 
             region.entities.with_mut(vehicle, |entity| {
                 mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, false)
             });
+            crate::riding::started_riding(region, uid, vehicle);
         }
     }
     true
@@ -410,6 +418,94 @@ mod tests {
         assert_eq!(region.entities.public_at(cow).unwrap().vehicle, None);
         assert_eq!(region.entities.public_at(cow).unwrap().position, before);
         assert!(crate::riding::passengers(&region, horse).is_empty());
+    }
+
+    /// 官方 `RideCommand.mount` 是 `startRiding(vehicle, true, true)`：生物乘客上车也从自己
+    /// 发 `ENTITY_MOUNT`（载具的坐标），附近的幽匿感测体能听到。
+    ///
+    /// Vanilla `RideCommand.mount` is `startRiding(vehicle, true, true)`: a mob passenger
+    /// posts `ENTITY_MOUNT` (at the vehicle) too, so a nearby sculk sensor hears it.
+    #[test]
+    fn ride_mount_posts_entity_mount_from_a_mob_passenger() {
+        use mc_bamboo_blocks::{
+            BlockState, World, behaviour::misc::sculk_entity::SculkSensorEntity,
+            game_event::GameEvent, world::UPDATE_ALL,
+        };
+        use mc_bamboo_core::BlockPos;
+
+        let (mut global, mut region, id, horse, _) = scene();
+        let sensor = BlockPos::new(8, -60, 11);
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            assert!(world.set_block(
+                sensor,
+                BlockState(mc_bamboo_data::blocks::SCULK_SENSOR),
+                UPDATE_ALL
+            ));
+            world.into_effects()
+        };
+        crate::interaction::send_effects(&mut region, None, &effects);
+        region.touch(sensor);
+        let heard = |region: &Region| {
+            region
+                .block_entities
+                .get::<SculkSensorEntity>(sensor)
+                .and_then(SculkSensorEntity::candidate)
+                .map(|(event, position, _)| (event, position))
+        };
+        assert_eq!(heard(&region), None);
+
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "ride @e[type=cow,limit=1] mount @e[type=horse,limit=1]",
+            None,
+        );
+        assert_eq!(
+            heard(&region),
+            Some((GameEvent::EntityMount, Vec3::new(8.5, -60.0, 8.5))),
+            "{:?}",
+            region
+                .entities
+                .public_at(horse)
+                .map(|public| public.position)
+        );
+    }
+
+    /// `startRiding` 的 `sendEventAndTriggers` 给载具的所有间接乘客里的玩家触发
+    /// `started_riding`：牛被 `/ride` 上到玩家骑着的马上，玩家再触发一次。
+    ///
+    /// `startRiding`'s `sendEventAndTriggers` fires `started_riding` for every player among the
+    /// vehicle's indirect passengers: when `/ride` puts a cow on the horse the player rides, the
+    /// player triggers again.
+    #[test]
+    fn ride_mount_triggers_started_riding_for_the_players_already_on_board() {
+        let (mut global, mut region, id, _, _) = scene();
+        let started = |region: &Region| {
+            region
+                .pending_triggers
+                .iter()
+                .filter(|event| event.player == id && event.trigger == "minecraft:started_riding")
+                .count()
+        };
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "ride @s mount @e[type=horse,limit=1]",
+            None,
+        );
+        assert_eq!(started(&region), 1);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "ride @e[type=cow,limit=1] mount @e[type=horse,limit=1]",
+            None,
+        );
+        assert_eq!(started(&region), 2);
     }
 
     /// 官方 `RideCommand.mount` 拒绝「已经在骑」和「骑玩家」。
