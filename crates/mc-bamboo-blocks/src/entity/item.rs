@@ -1684,14 +1684,14 @@ mod tests {
             world.spawn_entity(entity);
             world.tick_entities();
         }
-        let observed = level
-            .game_event_listeners_mut()
-            .unwrap()
-            .observed
-            .as_mut()
-            .unwrap()
-            .drain(..)
-            .collect::<Vec<_>>();
+        let observed = std::mem::take(
+            level
+                .game_event_listeners_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
         assert!(
             observed
                 .iter()
@@ -1714,14 +1714,14 @@ mod tests {
             world.spawn_entity(entity);
             world.tick_entities();
         }
-        let observed = level
-            .game_event_listeners_mut()
-            .unwrap()
-            .observed
-            .as_mut()
-            .unwrap()
-            .drain(..)
-            .collect::<Vec<_>>();
+        let observed = std::mem::take(
+            level
+                .game_event_listeners_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
         assert!(
             !observed
                 .iter()
@@ -1740,14 +1740,14 @@ mod tests {
             world.spawn_entity(entity);
             world.tick_entities();
         }
-        let observed = level
-            .game_event_listeners_mut()
-            .unwrap()
-            .observed
-            .as_mut()
-            .unwrap()
-            .drain(..)
-            .collect::<Vec<_>>();
+        let observed = std::mem::take(
+            level
+                .game_event_listeners_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
         assert!(
             observed
                 .iter()
@@ -1766,14 +1766,14 @@ mod tests {
             world.spawn_entity(entity);
             hurt_items_by_explosion(&mut world, Vec3::new(3.5, 1.0, 0.5), 4.0);
         }
-        let observed = level
-            .game_event_listeners_mut()
-            .unwrap()
-            .observed
-            .as_mut()
-            .unwrap()
-            .drain(..)
-            .collect::<Vec<_>>();
+        let observed = std::mem::take(
+            level
+                .game_event_listeners_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
         assert!(
             observed
                 .iter()

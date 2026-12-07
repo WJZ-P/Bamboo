@@ -1473,13 +1473,13 @@ mod tests {
             // 第 1 次推入空槽：2 次 BLOCK_ACTIVATE。
             world.tick_block_entities();
         }
-        let first: Vec<_> = LevelTables::game_event_listeners_mut(&mut level)
-            .unwrap()
-            .observed
-            .as_mut()
-            .unwrap()
-            .drain(..)
-            .collect();
+        let first: Vec<_> = std::mem::take(
+            LevelTables::game_event_listeners_mut(&mut level)
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
         assert_eq!(first.len(), 2, "push into empty shelf slot: {first:?}");
         for (ev, _, ctx) in &first {
             assert_eq!(*ev, GameEvent::BlockActivate);
@@ -1495,13 +1495,13 @@ mod tests {
                 world.tick_block_entities();
             }
         }
-        let second: Vec<_> = LevelTables::game_event_listeners_mut(&mut level)
-            .unwrap()
-            .observed
-            .as_mut()
-            .unwrap()
-            .drain(..)
-            .collect();
+        let second: Vec<_> = std::mem::take(
+            LevelTables::game_event_listeners_mut(&mut level)
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
         assert_eq!(
             second.len(),
             1,
