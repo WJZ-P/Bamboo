@@ -2874,6 +2874,15 @@ pub enum Command {
         pos: BlockPos,
         drop: bool,
     },
+    /// `LayeredCauldronBlock.handleEntityOnFireInside`：着火的生物让这口锅降一层，`state` 是
+    /// `entityInside` 时读到的那一份。
+    ///
+    /// `LayeredCauldronBlock.handleEntityOnFireInside`: a burning mob lowers this cauldron one
+    /// level; `state` is the one read at `entityInside`.
+    CauldronOnFire {
+        pos: BlockPos,
+        state: BlockState,
+    },
     /// `HarvestFarmland` 播种：放置作物默认状态并播放 `minecraft:item.crop.plant`。
     ///
     /// `HarvestFarmland` planting: sets crop default state and plays `minecraft:item.crop.plant`.
@@ -4248,6 +4257,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             // Villager harvesting, ravagers breaking leaves and the wither breaking blocks all
             // call `destroyBlock(pos, drop, this)`: the emitting mob sources `BLOCK_DESTROY`.
             let _ = world.destroy_block_by(pos, drop, 512, Some(me));
+        }
+        Command::CauldronOnFire { pos, state } => {
+            crate::behaviour::misc::handle_entity_on_fire_inside(world, pos, state);
         }
         Command::PlantCrop { pos, state } => {
             let _ = world.set_block_and_update(pos, state);

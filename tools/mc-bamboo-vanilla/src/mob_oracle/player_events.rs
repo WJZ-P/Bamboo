@@ -2,6 +2,7 @@
 //! 官方一侧（`MobOracle.PlayerEvents`）让真的 `ServerPlayer` 按脚本收客户端包，把场景和每刻的
 //! 游戏事件一起写出来；这里把场景原样交给 `mc_bamboo_game::player_event_oracle`，它在一个完整
 //! 的世界里把同样的包发给玩家。逐刻比事件的名字、位置、来源、受影响状态和先后；两侧都不滤事件。
+//! 场景带 `watch` 时（着火的玩家进炼药锅），每刻还比每名玩家的着火刻数和那几格的方块状态。
 //!
 //! Player-side game event parity: block containers opening and closing, item use start and
 //! finish, eating and drinking, mounting and dismounting, damage and death. The official side
@@ -9,7 +10,8 @@
 //! the scene with every tick's game events; here the scene goes unchanged to
 //! `mc_bamboo_game::player_event_oracle`, which sends the same packets to players in a whole
 //! world. Events are compared per tick by name, position, source, affected state and order;
-//! neither side filters events.
+//! neither side filters events. Scenes with `watch` (burning players in cauldrons) also compare
+//! each player's remaining fire ticks and those cells' block states every tick.
 //!
 //! 唯一的例外是 `projectile_shoot` 的坐标：它是投射物第一刻移动之后的位置，取决于投射物自己
 //! 的随机源（`Projectile.getMovementToShoot` 的散布），官方给新实体的随机源不带种子，同一个场景
@@ -31,6 +33,14 @@ pub(super) struct PlayerEventsCase {
     /// 每刻的事件，`名字@x,y,z|来源标签|状态`；下标 0 是第 1 刻。
     /// Events per tick, `name@x,y,z|source label|state`; index 0 is tick 1.
     events: Vec<Vec<String>>,
+    /// 场景有 `watch` 时每刻每名玩家的着火刻数。
+    /// Each player's remaining fire ticks per tick, when the scene has `watch`.
+    #[serde(default)]
+    fires: Vec<Vec<i32>>,
+    /// 场景有 `watch` 时每刻被盯格子的方块状态。
+    /// The watched cells' block states per tick, when the scene has `watch`.
+    #[serde(default)]
+    watched: Vec<Vec<u32>>,
     /// 场景的其余部分（刻数、方块、玩家、实体、动作），原样交给游戏层。
     /// The rest of the scene (ticks, blocks, players, entities, actions), handed on as is.
     #[serde(flatten)]
@@ -75,9 +85,23 @@ impl Report {
             ));
             return;
         }
-        for (index, (official, ours)) in case.events.iter().zip(&ticks).enumerate() {
+        for (index, (official, tick)) in case.events.iter().zip(&ticks).enumerate() {
             self.steps += 1;
-            let ours: Vec<String> = ours
+            if !case.fires.is_empty() || !case.watched.is_empty() {
+                let fires = case.fires.get(index).map_or(&[][..], Vec::as_slice);
+                let watched = case.watched.get(index).map_or(&[][..], Vec::as_slice);
+                if fires != tick.fires.as_slice() || watched != tick.watched.as_slice() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official fire {fires:?} blocks {watched:?}, \
+                         bamboo fire {:?} blocks {:?}",
+                        index + 1,
+                        tick.fires,
+                        tick.watched
+                    ));
+                }
+            }
+            let ours: Vec<String> = tick
+                .events
                 .iter()
                 .map(|event| {
                     comparable(&format!(

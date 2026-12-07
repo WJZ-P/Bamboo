@@ -49,6 +49,21 @@ pub struct PlayerEvent {
     pub state: i64,
 }
 
+/// 一刻的结果：游戏事件，以及场景要逐刻比时每名玩家的着火刻数和被盯的方块状态。
+///
+/// One tick's outcome: the game events and, when the scene asks for per-tick checks, each
+/// player's remaining fire ticks and the watched block states.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlayerEventTick {
+    pub events: Vec<PlayerEvent>,
+    /// 场景有 `watch` 时每名玩家的 `remainingFireTicks`，否则为空。
+    /// Each player's `remainingFireTicks` when the scene has `watch`, empty otherwise.
+    pub fires: Vec<i32>,
+    /// `watch` 里每格的方块状态。
+    /// The block state of every `watch` cell.
+    pub watched: Vec<u32>,
+}
+
 struct Sink;
 
 impl crate::inbound::PlayerSink for Sink {
@@ -192,11 +207,11 @@ fn entity(spec: &Value) -> Result<Entity, String> {
     })
 }
 
-/// 照场景摆一个世界，按脚本发包、逐刻 tick，返回每刻的游戏事件（下标 0 是第 1 刻）。
+/// 照场景摆一个世界，按脚本发包、逐刻 tick，返回每刻的结果（下标 0 是第 1 刻）。
 ///
-/// Build the scene's world, send the scripted packets, tick, and return each tick's game
-/// events (index 0 is tick 1).
-pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, String> {
+/// Build the scene's world, send the scripted packets, tick, and return each tick's outcome
+/// (index 0 is tick 1).
+pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, String> {
     let (inbox, receiver) = crate::inbound::channel();
     let mut world = crate::World::new_infinite_flat_for_tests(
         crate::WorldConfig {
@@ -265,6 +280,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
             );
             player.health.health = number(spec, "health")? as f32;
             player.health.food.food_level = int(spec, "food")?;
+            if spec.get("fire").is_some() {
+                player.environment.remaining_fire_ticks = int(spec, "fire")?;
+            }
             player.health_sync = crate::player_hurt::HealthSync::of(&player);
             for item in list(spec, "items")? {
                 let selected = player.inventory.hand_slot(Hand::Main);
@@ -312,6 +330,13 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
             .map_err(|_| "the world dropped the player queue".to_owned())
     };
 
+    let watch = match scene.get("watch") {
+        Some(_) => list(scene, "watch")?
+            .iter()
+            .map(|cell| ints::<3>(cell).map(|[x, y, z]| BlockPos::new(x, y, z)))
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
     let actions = list(scene, "actions")?;
     let ticks = int(scene, "ticks")?;
     let mut sequence = 0;
@@ -502,32 +527,55 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
             .observed
             .replace(Vec::new())
             .unwrap_or_default();
-        out.push(
-            seen.into_iter()
-                .map(|(event, at, context)| {
-                    let source = match context.source_entity {
-                        None => "-".to_owned(),
-                        Some(uid) => {
-                            if let Some(index) = senders.iter().position(|(id, _)| id.0 == uid) {
-                                format!("p{index}")
-                            } else if let Some(index) = uids.iter().position(|&id| id == uid) {
-                                format!("e{index}")
-                            } else {
-                                "?".to_owned()
-                            }
+        let (fires, watched) = if watch.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            (
+                senders
+                    .iter()
+                    .map(|(id, _)| {
+                        region
+                            .players
+                            .get(id)
+                            .map_or(0, |player| player.environment.remaining_fire_ticks)
+                    })
+                    .collect(),
+                watch
+                    .iter()
+                    .map(|&pos| region.chunks.block(pos).unwrap_or(0))
+                    .collect(),
+            )
+        };
+        let events = seen
+            .into_iter()
+            .map(|(event, at, context)| {
+                let source = match context.source_entity {
+                    None => "-".to_owned(),
+                    Some(uid) => {
+                        if let Some(index) = senders.iter().position(|(id, _)| id.0 == uid) {
+                            format!("p{index}")
+                        } else if let Some(index) = uids.iter().position(|&id| id == uid) {
+                            format!("e{index}")
+                        } else {
+                            "?".to_owned()
                         }
-                    };
-                    PlayerEvent {
-                        event,
-                        at,
-                        source,
-                        state: context
-                            .affected_state
-                            .map_or(-1, |state| i64::from(state.0)),
                     }
-                })
-                .collect(),
-        );
+                };
+                PlayerEvent {
+                    event,
+                    at,
+                    source,
+                    state: context
+                        .affected_state
+                        .map_or(-1, |state| i64::from(state.0)),
+                }
+            })
+            .collect();
+        out.push(PlayerEventTick {
+            events,
+            fires,
+            watched,
+        });
     }
     Ok(out)
 }
