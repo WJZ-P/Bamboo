@@ -663,6 +663,7 @@ fn eat(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mouth: ItemStack
         },
         me,
     );
+    let mouth_before = mouth.clone();
     let mut rest = mouth;
     rest.count -= 1;
     if rest.count <= 0 {
@@ -677,6 +678,13 @@ fn eat(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mouth: ItemStack
             }
             _ => ItemStack::empty(),
         };
+    }
+    // `Fox.aiStep`：吃剩的不为空才 `setItemSlot`；只有换成了容器（碗、瓶子）才算换了东西，
+    // `onEquipItem` 发 `UNEQUIP`。
+    // `Fox.aiStep`: `setItemSlot` only for a non-empty leftover; only a container remainder
+    // (bowl, bottle) is a different stack, and `onEquipItem` sends `UNEQUIP`.
+    if !rest.is_empty() {
+        living::equip_event(me, ctx, &mouth_before, &rest);
     }
     mob.equipment.set(EquipmentSlot::MainHand, rest);
 }
@@ -736,6 +744,10 @@ fn pick_up(
     let look = look_angle(me, mob);
     let mut held = stack;
     held.count = 1;
+    // `setItemSlot(MAINHAND, split(1))`：吐出去的那件还在槽里，`onEquipItem` 拿它和新的比。
+    // `setItemSlot(MAINHAND, split(1))`: the spat stack is still in the slot, and
+    // `onEquipItem` compares it with the new one.
+    living::equip_event(me, ctx, &old, &held);
     mob.equipment.set(EquipmentSlot::MainHand, held);
     mob.equipment.set_drop_chance(EquipmentSlot::MainHand, 2.0);
     mob.fox.ticks_since_eaten = 0;

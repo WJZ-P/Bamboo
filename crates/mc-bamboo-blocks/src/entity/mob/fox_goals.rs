@@ -934,10 +934,11 @@ impl EatBerries {
         if state.is(blocks::SWEET_BERRY_BUSH) {
             let mouth_empty = mob.equipment.get(EquipmentSlot::MainHand).is_empty();
             if mouth_empty {
-                mob.equipment.set(
-                    EquipmentSlot::MainHand,
-                    ItemStack::new(items::SWEET_BERRIES, 1),
-                );
+                let berries = ItemStack::new(items::SWEET_BERRIES, 1);
+                // `setItemSlot(MAINHAND, 浆果)`：浆果不能穿戴，`onEquipItem` 发 `UNEQUIP`。
+                // `setItemSlot(MAINHAND, berries)`: not equippable, so `UNEQUIP`.
+                living::equip_event(me, ctx, &ItemStack::empty(), &berries);
+                mob.equipment.set(EquipmentSlot::MainHand, berries);
             }
             living::play_sound(
                 me,

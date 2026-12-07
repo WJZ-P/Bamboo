@@ -867,6 +867,8 @@ pub(super) fn pick_up_leader_banner(
         f64::from(roll) < f64::from(chance)
     };
     let was_leader = mob.raider.patrol_leader;
+    // `setItemSlot(HEAD, banner)` 的 `onEquipItem`。 / `onEquipItem` of `setItemSlot(HEAD, banner)`.
+    super::living::equip_event(me, ctx, &old, banner);
     mob.equipment.set(EquipmentSlot::Head, banner.clone());
     mob.equipment.set_drop_chance(EquipmentSlot::Head, 2.0);
     mob.raider.set_patrol_leader(true);

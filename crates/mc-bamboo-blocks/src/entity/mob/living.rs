@@ -4647,6 +4647,63 @@ pub(crate) fn own_game_event(
     );
 }
 
+/// `LivingEntity.onEquipItem` 的游戏事件那一步（生物的 `doesEmitEquipEvent` 恒真）：新旧
+/// 不是同一物品同一组件、实体已经 tick 过（`firstTick` 为假）时，新物品带 `equippable`
+/// 发 `EQUIP`，否则发 `UNEQUIP`——拿上不能穿戴的东西（竹子、浆果）也算 `UNEQUIP`。
+/// 装备声在各调用方自己放。
+///
+/// The game event step of `LivingEntity.onEquipItem` (mobs always pass
+/// `doesEmitEquipEvent`): when the stacks differ and the entity has ticked (`firstTick` is
+/// false), `EQUIP` if the new stack is equippable, otherwise `UNEQUIP` — holding something
+/// that cannot be worn (bamboo, berries) counts as `UNEQUIP` too. Callers play the equip
+/// sound themselves.
+pub(crate) fn equip_event_kind(
+    me: &Entity,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) -> Option<crate::game_event::GameEvent> {
+    if me.first_tick || old.is_same_item_same_components(new) {
+        return None;
+    }
+    Some(if super::equine::interact::equippable(new).is_some() {
+        crate::game_event::GameEvent::Equip
+    } else {
+        crate::game_event::GameEvent::Unequip
+    })
+}
+
+/// 在生物 tick 里发 [`equip_event_kind`] 的事件，来源是自己、在自己的位置。
+///
+/// Emits the [`equip_event_kind`] event from a mob tick, sourced by the mob at its position.
+pub(crate) fn equip_event(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) {
+    if let Some(event) = equip_event_kind(me, old, new) {
+        own_game_event(me, ctx, event);
+    }
+}
+
+/// 落地层版本的 [`equip_event`]：命令落地时已经拿不到 `EntityCtx`，直接发到世界。
+///
+/// The landing-layer form of [`equip_event`]: commands land without an `EntityCtx`, so
+/// post straight to the world.
+pub(crate) fn equip_event_in_world(
+    me: &Entity,
+    world: &mut crate::World<'_>,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) {
+    if !world.has_game_event_observers() {
+        return;
+    }
+    if let Some(event) = equip_event_kind(me, old, new) {
+        world.game_event_with_entity(event, me.position, Some(me.id), None);
+    }
+}
+
 /// `LivingEntity.knockback`。
 pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, dz: f64) {
     // `EnderDragon.knockback`：坐着时不被击退。 / A sitting dragon ignores knockback.
@@ -5503,8 +5560,22 @@ fn animal_death_drops(
     let by_player = mob.last_hurt_by_player_memory_time > 0;
     // `Allay.dropEquipment`：背包和主手各掉一份，且不受 `PREVENT_EQUIPMENT_DROP` 之外的规则影响。
     if mob.mob_type == super::MobType::Allay {
+        // 主手掉出去以后 `setItemSlot(MAINHAND, EMPTY)`：`onEquipItem` 发 `UNEQUIP`。
+        // `setItemSlot(MAINHAND, EMPTY)` after the held item drops: `onEquipItem` sends
+        // `UNEQUIP`.
+        let held = mob
+            .equipment
+            .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
+        let unequip = if held.is_empty() {
+            None
+        } else {
+            equip_event_kind(me, held, &mc_bamboo_protocol::item::ItemStack::empty())
+        };
         for stack in super::allay::drop_equipment(mob) {
             ctx.emit(Command::DropItem { stack }, me);
+        }
+        if let Some(event) = unequip {
+            own_game_event(me, ctx, event);
         }
     }
     if loot {
@@ -5525,7 +5596,7 @@ fn animal_death_drops(
                 looting,
                 &mut me.random,
             ) {
-                ctx.emit(Command::DropItem { stack }, me);
+                super::skeleton_drops::drop_worn_stack(me, ctx, stack);
             }
         }
     }

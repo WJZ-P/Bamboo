@@ -67,7 +67,7 @@ fn drop_worn(
             looting,
             &mut me.random,
         ) {
-            ctx.emit(Command::DropItem { stack }, me);
+            crate::entity::mob::skeleton_drops::drop_worn_stack(me, ctx, stack);
         }
     }
 }

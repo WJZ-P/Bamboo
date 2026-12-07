@@ -4015,6 +4015,10 @@ fn show_trades_tick(state: &mut ShowTradesState, cx: &mut Cx) {
 
 /// `ShowTradesToPlayer.displayAsHeldItem`：主手拿着，掉落概率 0。
 fn display_as_held_item(cx: &mut Cx, stack: ItemStack) {
+    // `setItemSlot` 的 `onEquipItem`：换了东西就发 `EQUIP` / `UNEQUIP`。
+    // `onEquipItem` of `setItemSlot`: `EQUIP` / `UNEQUIP` when the stack changes.
+    let old = cx.mob.equipment.get(EquipmentSlot::MainHand).clone();
+    living::equip_event(cx.me, cx.ctx, &old, &stack);
     cx.mob.equipment.set(EquipmentSlot::MainHand, stack);
     cx.mob
         .equipment
@@ -4023,6 +4027,8 @@ fn display_as_held_item(cx: &mut Cx, stack: ItemStack) {
 
 /// `ShowTradesToPlayer.clearHeldItem`：主手放空，掉落概率回到 0.085。
 fn clear_held_item(cx: &mut Cx) {
+    let old = cx.mob.equipment.get(EquipmentSlot::MainHand).clone();
+    living::equip_event(cx.me, cx.ctx, &old, &ItemStack::empty());
     cx.mob
         .equipment
         .set(EquipmentSlot::MainHand, ItemStack::empty());

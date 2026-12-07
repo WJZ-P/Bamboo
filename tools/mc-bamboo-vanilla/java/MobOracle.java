@@ -2516,7 +2516,7 @@ public final class MobOracle {
             scenes.add(idle);
             // 穿金头盔的玩家在旁边：不打，只看着他。
             // A player in a golden helmet nearby: no attack, only looking.
-            Scene gold = new Scene("piglin_gold_armor").ticks(200).difficulty(2);
+            Scene gold = new Scene("piglin_gold_armor").ticks(200).difficulty(2).gameEvents();
             gold.realPlayers = true;
             Scenes.ground(gold, 16);
             gold.mob(93, 0.5, 64.0, 0.5, 0.0F, 4111L, 0);
@@ -2545,7 +2545,7 @@ public final class MobOracle {
             // 地上一堆金锭：看见、走过去捡一个、拿在副手看 119 刻，然后朝玩家扔出换来的东西。
             // A stack of gold ingots: seen, walked to, one picked up and admired in the off
             // hand for 119 ticks, then the barter is thrown toward the player.
-            Scene drop = new Scene("piglin_barter_drop").ticks(260).difficulty(2).drops();
+            Scene drop = new Scene("piglin_barter_drop").ticks(260).difficulty(2).drops().gameEvents();
             drop.realPlayers = true;
             Scenes.ground(drop, 16);
             drop.mob(93, 0.5, 64.0, 0.5, 0.0F, 4131L, 4);
@@ -2556,7 +2556,7 @@ public final class MobOracle {
             // 玩家拿金锭右键：收下一个开始看，看完把换来的东西扔给玩家。
             // The player right-clicks with a gold ingot: one is taken and admired, then the
             // barter is thrown to the player.
-            Scene give = new Scene("piglin_barter_interact").ticks(200).difficulty(2).drops();
+            Scene give = new Scene("piglin_barter_interact").ticks(200).difficulty(2).drops().gameEvents();
             give.realPlayers = true;
             Scenes.ground(give, 16);
             give.mob(93, 0.5, 64.0, 0.5, 0.0F, 4141L, 0);
@@ -4202,7 +4202,7 @@ public final class MobOracle {
                 scenes.add(egg);
             }
             for (String suffix : List.of("single", "stacked")) {
-                Scene meal = new Scene("fox_stew_" + suffix).ticks(8);
+                Scene meal = new Scene("fox_stew_" + suffix).ticks(8).gameEvents();
                 Scenes.ground(meal, 4);
                 meal.onGround = true;
                 meal.mob(7, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
@@ -4257,7 +4257,7 @@ public final class MobOracle {
             flee.mob(7, 0.5, 64.0, 0.5, 0.0F, 5L, 0);
             flee.player(6.5, 64.0, 0.5, Items.AIR);
             scenes.add(flee);
-            Scene berries = new Scene("fox_berries").ticks(300);
+            Scene berries = new Scene("fox_berries").ticks(300).gameEvents();
             Scenes.ground(berries, 10);
             berries.set(2, 64, 0, Blocks.SWEET_BERRY_BUSH.defaultBlockState()
                     .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 3));
@@ -5258,7 +5258,7 @@ public final class MobOracle {
             }
             {
                 // 喂竹子：坐下、吃、再喂一次丢下旧的；最后打一下站起来。
-                Scene eat = new Scene("panda_bamboo").ticks(260).drops().packets();
+                Scene eat = new Scene("panda_bamboo").ticks(260).drops().packets().gameEvents();
                 eat.realPlayers = true;
                 eat.deathKind = 2;
                 ground(eat, 8);
@@ -5309,7 +5309,7 @@ public final class MobOracle {
             }
             {
                 // 打死看掉落：竹子，经验 1–3。
-                Scene death = new Scene("panda_death").ticks(58).drops().packets();
+                Scene death = new Scene("panda_death").ticks(58).drops().packets().gameEvents();
                 ground(death, 6);
                 death.panda(0.5, 64.0, 0.5, 0.0F, 510L, 0, 0, 0, Items.AIR);
                 death.player(20.5, 64.0, 0.5, Items.AIR);
@@ -6452,7 +6452,7 @@ public final class MobOracle {
                 scenes.add(pig);
             }
             {
-                Scene pig = new Scene("pig_saddle").ticks(24);
+                Scene pig = new Scene("pig_saddle").ticks(24).gameEvents();
                 ground(pig, 6);
                 pig.cow(0.5, 64.0, 0.5, 0.0F, 39L);
                 pig.player(1.5, 64.0, 0.5, Items.AIR);
@@ -6464,7 +6464,7 @@ public final class MobOracle {
                 // A baby pig takes no saddle: `Pig.canUseSlot` requires `!this.isBaby()` for the
                 // saddle slot, so the saddle stays in hand with no sound, equipment packet or
                 // swing; Bamboo's `equip_saddle` also returns PASS.
-                Scene babyPig = new Scene("pig_saddle_baby").ticks(24);
+                Scene babyPig = new Scene("pig_saddle_baby").ticks(24).gameEvents();
                 ground(babyPig, 6);
                 babyPig.cow(0.5, 64.0, 0.5, 0.0F, 41L, -24000);
                 babyPig.player(1.5, 64.0, 0.5, Items.AIR);
@@ -6481,7 +6481,7 @@ public final class MobOracle {
                 scenes.add(bred);
                 // 上鞍后被玩家打死：战利品、必掉的鞍、经验的取数顺序。
                 // Killed after saddling: loot, the guaranteed saddle and XP draw order.
-                Scene dead = new Scene("pig_saddle_death").ticks(60).drops().packets();
+                Scene dead = new Scene("pig_saddle_death").ticks(60).drops().packets().gameEvents();
                 ground(dead, 6);
                 dead.cow(0.5, 64.0, 0.5, 0.0F, 40L);
                 dead.player(1.5, 64.0, 0.5, Items.AIR);
@@ -8436,10 +8436,18 @@ public final class MobOracle {
                         "instabuild", action[4] != 0);
                 actor.setItemInHand(InteractionHand.MAIN_HAND,
                         new ItemStack(net.minecraft.world.item.Item.byId(action[3])));
-                // 官方 `Player.interactOn` 是这条链的入口；牛只看手里这一堆。
-                net.minecraft.world.InteractionResult result = target.mobInteract(actor, InteractionHand.MAIN_HAND);
+                // 官方 `Player.interactOn` 是这条链的入口；牛只看手里这一堆。比游戏事件的场景
+                // 直接走 `Player.interactOn`：`Mob.interact` 和物品自己的 `interactLivingEntity`
+                // 吃掉动作时都以玩家为源发 `ENTITY_INTERACT`，和 Bamboo 一侧的
+                // `World::interact_mob` 一样。
+                // Game event scenes call `Player.interactOn` itself: both `Mob.interact` and the
+                // item's own `interactLivingEntity` emit `ENTITY_INTERACT` from the player when
+                // they consume the action, like Bamboo's `World::interact_mob`.
+                net.minecraft.world.InteractionResult result = scene.gameEvents
+                        ? actor.interactOn(target, InteractionHand.MAIN_HAND, target.position())
+                        : target.mobInteract(actor, InteractionHand.MAIN_HAND);
                 ItemStack inHand = actor.getItemInHand(InteractionHand.MAIN_HAND);
-                if (!result.consumesAction() && !inHand.isEmpty()) {
+                if (!scene.gameEvents && !result.consumesAction() && !inHand.isEmpty()) {
                     // `interactOn` 的下一步：物品自己的 `interactLivingEntity`（染料给羊染色）。
                     // The next `interactOn` step: the item's `interactLivingEntity` (dye on sheep).
                     result = inHand.interactLivingEntity(actor, target, InteractionHand.MAIN_HAND);
@@ -31198,7 +31206,8 @@ public final class MobOracle {
                     level.spawned.clear();
                 } else if (mobs.get(action[1]) instanceof net.minecraft.world.entity.animal.frog.Tadpole tadpole) {
                     tadpole.mobInteract(actor, InteractionHand.MAIN_HAND);
-                } else if (mobs.get(action[1]) instanceof net.minecraft.world.entity.monster.piglin.Piglin piglin) {
+                } else if (!scene.gameEvents
+                        && mobs.get(action[1]) instanceof net.minecraft.world.entity.monster.piglin.Piglin piglin) {
                     piglin.mobInteract(actor, InteractionHand.MAIN_HAND);
                 } else if (scene.gameEvents) {
                     // 比游戏事件的场景走完整的 `Mob.interact`：吃掉动作时以玩家为源发
