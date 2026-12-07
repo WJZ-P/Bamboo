@@ -2363,11 +2363,7 @@ pub(super) fn pick_up_item(
 ) -> i32 {
     if mob.mob_type == MobType::PiglinBrute {
         // `Mob.pickUpItem`：能装备就装备，拿走装上的那么多。
-        let (equipped, dropped) = equip_item_if_possible(me, mob, ctx, stack.clone());
-        if let Some(dropped) = dropped {
-            piglin::spawn_at_location(me, ctx, dropped);
-        }
-        return equipped.count;
+        return equip_item_if_possible(me, mob, ctx, stack.clone()).count;
     }
     let Some(mut brain) = mob.brain.take() else {
         return 0;
@@ -2391,10 +2387,7 @@ pub(super) fn pick_up_item(
             .memories
             .set_with_ttl(AteRecently, MemoryValue::Bool(true), EAT_COOLDOWN);
     } else {
-        let (equipped, dropped) = equip_item_if_possible(me, mob, ctx, taken.clone());
-        if let Some(dropped) = dropped {
-            piglin::spawn_at_location(me, ctx, dropped);
-        }
+        let equipped = equip_item_if_possible(me, mob, ctx, taken.clone());
         if equipped.is_empty() {
             put_in_inventory(me, mob, &brain.memories, ctx, taken);
         }
@@ -2413,30 +2406,36 @@ fn hold_in_offhand(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, stac
     let barter = is_barter_currency(&stack);
     // 扔出去的旧副手还在槽里，`onEquipItem` 拿它和新的比。
     // The dropped old off-hand stack is still in the slot for `onEquipItem` to compare.
-    living::equip_event(me, ctx, &old_offhand, &stack);
+    living::on_equip_item(me, mob, ctx, EquipmentSlot::OffHand, &old_offhand, &stack);
     set_item_slot_and_drop_when_killed(mob, EquipmentSlot::OffHand, stack);
     if !barter {
         mob.persistence_required = true;
     }
 }
 
-/// `Mob.equipItemIfPossible` 加上它 `setItemSlot` 里 `onEquipItem` 的游戏事件。
+/// `Mob.equipItemIfPossible`：换下来的旧件按掉落几率先 `spawnAtLocation`，再走
+/// `setItemSlotAndDropWhenKilled` 里的 `onEquipItem`（装备声的 `nextLong`、游戏事件）。
+/// 返回装上的那堆，装不上是空堆。
 ///
-/// `Mob.equipItemIfPossible` plus the game event of the `onEquipItem` inside its
-/// `setItemSlot`.
+/// `Mob.equipItemIfPossible`: the replaced item is spawned by its drop chance first, then
+/// the `onEquipItem` inside `setItemSlotAndDropWhenKilled` (the equip sound's `nextLong`
+/// and the game event). Returns the equipped stack, empty when nothing fits.
 fn equip_item_if_possible(
     me: &mut Entity,
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
     stack: ItemStack,
-) -> (ItemStack, Option<ItemStack>) {
+) -> ItemStack {
     let previous = mob.equipment.clone();
     let Some((slot, limited, dropped)) = mob.equip_item_if_possible_in(&mut me.random, stack)
     else {
-        return (ItemStack::empty(), None);
+        return ItemStack::empty();
     };
-    living::equip_event(me, ctx, previous.get(slot), &limited);
-    (limited, dropped)
+    if let Some(dropped) = dropped {
+        piglin::spawn_at_location(me, ctx, dropped);
+    }
+    living::on_equip_item(me, mob, ctx, slot, previous.get(slot), &limited);
+    limited
 }
 
 /// `Mob.setItemSlotAndDropWhenKilled`：放进槽里，掉落率设成必掉。
@@ -2476,40 +2475,38 @@ pub(super) fn stop_holding_off_hand_item(
     mob.equipment
         .set(EquipmentSlot::OffHand, ItemStack::empty());
     // `setItemInHand(OFF_HAND, EMPTY)` 的 `onEquipItem`。 / `onEquipItem` of clearing the off hand.
-    living::equip_event(me, ctx, &offhand, &ItemStack::empty());
+    living::on_equip_item(
+        me,
+        mob,
+        ctx,
+        EquipmentSlot::OffHand,
+        &offhand,
+        &ItemStack::empty(),
+    );
     if !mob.is_baby() {
         let currency = is_barter_currency(&offhand);
         if barter && currency {
             throw_barter_items(me, mob, memories, ctx);
         } else if !currency {
-            let (equipped, dropped) = equip_item_if_possible(me, mob, ctx, offhand.clone());
-            if let Some(dropped) = dropped {
-                piglin::spawn_at_location(me, ctx, dropped);
-            }
+            let equipped = equip_item_if_possible(me, mob, ctx, offhand.clone());
             if equipped.is_empty() {
                 put_in_inventory(me, mob, memories, ctx, offhand);
             }
         }
     } else {
-        let (equipped, dropped) = equip_item_if_possible(me, mob, ctx, offhand.clone());
-        if let Some(dropped) = dropped {
-            piglin::spawn_at_location(me, ctx, dropped);
-        }
+        let equipped = equip_item_if_possible(me, mob, ctx, offhand.clone());
         if equipped.is_empty() {
             let main = mob.equipment.get(EquipmentSlot::MainHand).clone();
-            // 扔掉的主手还在槽里，`holdInMainHand` 的 `onEquipItem` 拿它和副手那件比。
-            // The thrown main-hand stack stays in the slot; `holdInMainHand`'s `onEquipItem`
-            // compares it with the off-hand stack.
-            let equip = living::equip_event_kind(me, &main, &offhand);
             if is_loved_item(&main) {
-                put_in_inventory(me, mob, memories, ctx, main);
+                put_in_inventory(me, mob, memories, ctx, main.clone());
             } else {
-                throw_items(me, mob, memories, ctx, vec![main]);
+                throw_items(me, mob, memories, ctx, vec![main.clone()]);
             }
-            // `Piglin.holdInMainHand`：必掉，`setPersistenceRequired`。
-            if let Some(event) = equip {
-                living::own_game_event(me, ctx, event);
-            }
+            // `Piglin.holdInMainHand`：必掉，`setPersistenceRequired`。扔掉的主手还在槽里，
+            // `onEquipItem` 拿它和副手那件比。
+            // `Piglin.holdInMainHand`: guaranteed drop and `setPersistenceRequired`. The
+            // thrown main-hand stack stays in the slot for `onEquipItem` to compare.
+            living::on_equip_item(me, mob, ctx, EquipmentSlot::MainHand, &main, &offhand);
             set_item_slot_and_drop_when_killed(mob, EquipmentSlot::MainHand, offhand);
             mob.persistence_required = true;
         }
@@ -2527,7 +2524,14 @@ pub(super) fn cancel_admiring(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         piglin::spawn_at_location(me, ctx, offhand.clone());
         mob.equipment
             .set(EquipmentSlot::OffHand, ItemStack::empty());
-        living::equip_event(me, ctx, &offhand, &ItemStack::empty());
+        living::on_equip_item(
+            me,
+            mob,
+            ctx,
+            EquipmentSlot::OffHand,
+            &offhand,
+            &ItemStack::empty(),
+        );
     }
 }
 

@@ -4711,6 +4711,69 @@ pub(crate) fn equip_event_in_world(
     }
 }
 
+/// `LivingEntity.onEquipItem`（`setItemSlot` 里，生物的 `doesEmitEquipEvent` 恒真）：实体
+/// 已经 tick 过、新旧不是同一物品同一组件时，新物品的 `equippable` 正好指向这一格、生物不
+/// 静音就用自己的随机源取 `nextLong` 当种子放装备声；然后发 `EQUIP`（新物品没有
+/// `equippable` 时是 `UNEQUIP`）游戏事件。
+///
+/// `LivingEntity.onEquipItem` (inside `setItemSlot`; mobs always pass
+/// `doesEmitEquipEvent`): once the entity has ticked and the stacks differ, a new stack
+/// whose `equippable` names this slot plays its equip sound on a `nextLong` seed from the
+/// mob's random unless silent; then the `EQUIP` game event (`UNEQUIP` without
+/// `equippable`).
+pub(crate) fn on_equip_item(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) {
+    if me.first_tick || old.is_same_item_same_components(new) {
+        return;
+    }
+    let equippable = super::equine::interact::equippable(new);
+    if !mob.silent
+        && let Some(equippable) = &equippable
+        && super::equipment::equipment_slot_from_registry(equippable.slot) == slot
+    {
+        let seed = me.random.next_long();
+        if let Some(sound) = registered_sound_name(&equippable.equip_sound) {
+            mob.events.push(MobEvent::Sound {
+                sound,
+                volume: 1.0,
+                pitch: 1.0,
+                position: me.position,
+                hostile: mob.mob_type.sound_is_hostile(),
+                seed: Some(seed),
+            });
+        }
+    }
+    let event = if equippable.is_some() {
+        crate::game_event::GameEvent::Equip
+    } else {
+        crate::game_event::GameEvent::Unequip
+    };
+    own_game_event(me, ctx, event);
+}
+
+/// 注册表里的音效名；内联的音效没有名字。
+///
+/// The registered sound name; inline sounds have none.
+pub(crate) fn registered_sound_name(
+    sound: &mc_bamboo_protocol::components::cursor::Holder<
+        mc_bamboo_protocol::components::value::SoundEvent,
+    >,
+) -> Option<&'static str> {
+    match sound {
+        mc_bamboo_protocol::components::cursor::Holder::Id(id) => usize::try_from(*id)
+            .ok()
+            .and_then(|id| mc_bamboo_data::sounds::SOUND_EVENTS.get(id))
+            .map(|sound| sound.name),
+        mc_bamboo_protocol::components::cursor::Holder::Inline(_) => None,
+    }
+}
+
 /// `LivingEntity.knockback`。
 pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, dz: f64) {
     // `EnderDragon.knockback`：坐着时不被击退。 / A sitting dragon ignores knockback.

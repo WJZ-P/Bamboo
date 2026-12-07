@@ -2646,6 +2646,26 @@ public final class MobOracle {
             }
             loot.player(0.5, 64.0, 28.5, Items.AIR);
             scenes.add(loot);
+            // 空手的猪灵捡起脚边的铁头盔戴上：`equipItemIfPossible` 的 `setItemSlot` 放装备声、
+            // 抽一次 `nextLong`，之后闲逛的随机数接着比。
+            // An empty-handed piglin picks up the iron helmet at its feet and wears it: the
+            // `setItemSlot` inside `equipItemIfPossible` plays the equip sound on a `nextLong`
+            // draw, and the strolling randomness after it is compared.
+            Scene helmet = new Scene("piglin_pickup_helmet").ticks(200).difficulty(2).drops().gameEvents();
+            helmet.pickupLoot = true;
+            Scenes.ground(helmet, 16);
+            helmet.mob(93, 0.5, 64.0, 0.5, 0.0F, 4241L, 4);
+            helmet.groundItem(1.5, 64.0, 0.5, Items.IRON_HELMET, 1);
+            scenes.add(helmet);
+            // 金头盔先拿在副手看 119 刻，看完 `stopHoldingOffHandItem` 再戴到头上，同样放装备声。
+            // A golden helmet is admired in the off hand for 119 ticks, then
+            // `stopHoldingOffHandItem` wears it, again with the equip sound.
+            Scene admire = new Scene("piglin_admire_helmet").ticks(260).difficulty(2).drops().gameEvents();
+            admire.pickupLoot = true;
+            Scenes.ground(admire, 16);
+            admire.mob(93, 0.5, 64.0, 0.5, 0.0F, 4243L, 4);
+            admire.groundItem(1.5, 64.0, 0.5, Items.GOLDEN_HELMET, 1);
+            scenes.add(admire);
         }
 
         static void setup(Scene scene, int index, Mob mob, FakeLevel level) throws Exception {
@@ -2754,6 +2774,13 @@ public final class MobOracle {
             if (name.equals("piglin_brute_home")
                     && mobs.getFirst().position().distanceToSqr(0.5, 64.0, 0.5) > 400.0) {
                 throw new IllegalStateException(name + " wandered off home");
+            }
+            if (name.equals("piglin_pickup_helmet") || name.equals("piglin_admire_helmet")) {
+                Item worn = name.equals("piglin_pickup_helmet") ? Items.IRON_HELMET : Items.GOLDEN_HELMET;
+                ItemStack head = mobs.getFirst().getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD);
+                if (!head.is(worn)) {
+                    throw new IllegalStateException(name + " never wore the helmet: " + head);
+                }
             }
         }
     }
