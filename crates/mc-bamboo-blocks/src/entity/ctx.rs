@@ -2895,6 +2895,24 @@ pub enum Command {
         pos: BlockPos,
         state: BlockState,
     },
+    /// `PowderSnowBlock.entityInside` 里着火的生物烧掉细雪：`level.destroyBlock(pos, false)`，
+    /// 不带破坏者，`BLOCK_DESTROY` 没有源实体。
+    ///
+    /// A burning mob melting powder snow in `PowderSnowBlock.entityInside`:
+    /// `level.destroyBlock(pos, false)` with no breaker, so `BLOCK_DESTROY` has no source entity.
+    MeltPowderSnow {
+        pos: BlockPos,
+    },
+    /// 着火的箭或蛋这类弹射物进了分层炼药锅：`Projectile.mayInteract` 过了就让锅降一层。
+    /// `owner` 是弹射物的主人。
+    ///
+    /// A burning arrow or thrown item inside a layered cauldron: the cauldron is lowered one
+    /// level when `Projectile.mayInteract` allows. `owner` is the projectile's owner.
+    ProjectileCauldronOnFire {
+        pos: BlockPos,
+        state: BlockState,
+        owner: Option<EntityUid>,
+    },
     /// `HarvestFarmland` 播种：放置作物默认状态并播放 `minecraft:item.crop.plant`。
     ///
     /// `HarvestFarmland` planting: sets crop default state and plays `minecraft:item.crop.plant`.
@@ -4277,6 +4295,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::CauldronOnFire { pos, state } => {
             crate::behaviour::misc::handle_entity_on_fire_inside(world, pos, state);
+        }
+        Command::MeltPowderSnow { pos } => {
+            let _ = world.destroy_block(pos, false, 512);
+        }
+        Command::ProjectileCauldronOnFire { pos, state, owner } => {
+            super::physics::projectile_cauldron_on_fire(world, pos, state, owner);
         }
         Command::PlantCrop { pos, state } => {
             let _ = world.set_block_and_update(pos, state);

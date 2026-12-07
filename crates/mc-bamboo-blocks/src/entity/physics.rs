@@ -895,7 +895,8 @@ impl Entity {
                     triggers.lava += 1;
                 }
             }
-            if inside_block && !visited.contains(&pos) {
+            let first_visit = !visited.contains(&pos);
+            if inside_block && first_visit {
                 visited.push(pos);
                 self.block_inside(state);
                 // 先记下来：矿车走到这里时 `kind` 被临时换走了，放回之后再 `setAsInsidePortal`。
@@ -926,12 +927,26 @@ impl Entity {
                     }
                 }
             }
-            if self.remaining_fire_ticks > 0
-                && matches!(
-                    self.kind,
-                    super::EntityKind::Arrow(_) | super::EntityKind::Egg(_)
-                )
+            let projectile = matches!(
+                self.kind,
+                super::EntityKind::Arrow(_) | super::EntityKind::Egg(_)
+            );
+            // `LayeredCauldronBlock.entityInside`：`runBefore(EXTINGUISH, 着火且 mayInteract 时
+            // 锅降一层)`，再 `EXTINGUISH`。降锅要写世界，交给调用方。
+            // `LayeredCauldronBlock.entityInside`: `runBefore(EXTINGUISH, lower the cauldron
+            // while burning and allowed)`, then `EXTINGUISH`. Lowering writes the world, so the
+            // caller does it.
+            if projectile
+                && inside_block
+                && first_visit
+                && state.is_a(BlockAncestor::LayeredCauldronBlock)
             {
+                if self.remaining_fire_ticks > 0 {
+                    triggers.cauldron_fires.push((pos, state));
+                }
+                self.remaining_fire_ticks = self.remaining_fire_ticks.min(0);
+            }
+            if self.remaining_fire_ticks > 0 && projectile {
                 self.extinguish_projectile_in_water(world, pos, from, to);
             }
             true
@@ -1042,6 +1057,10 @@ pub(crate) struct InsideTriggers {
     /// Lava cells whose fluid shape was crossed: each queues one `lavaHurt` through
     /// `LavaFluid.entityInside`.
     lava: u32,
+    /// 着火的箭、蛋这类弹射物进了分层炼药锅：`mayInteract` 过了就让锅降一层，带访问时的状态。
+    /// Layered cauldrons a burning arrow or thrown item entered: each is lowered one level
+    /// when `mayInteract` allows, with the state read at the visit.
+    cauldron_fires: Vec<(BlockPos, BlockState)>,
 }
 
 impl InsideTriggers {
@@ -1072,6 +1091,10 @@ impl InsideTriggers {
         for (pos, kind) in self.portals {
             me.enter_portal(pos, kind, |delay| ctx.enter_end_gateway(pos, delay));
         }
+        for (pos, state) in self.cauldron_fires {
+            let owner = projectile_owner(me);
+            ctx.emit(Command::ProjectileCauldronOnFire { pos, state, owner }, me);
+        }
         if self.cells.is_empty() {
             return;
         }
@@ -1095,6 +1118,9 @@ impl InsideTriggers {
         for (pos, kind) in self.portals {
             me.enter_portal(pos, kind, |_| EndGatewayBlockEntity::enter(world, pos));
         }
+        for (pos, state) in self.cauldron_fires {
+            projectile_cauldron_on_fire(world, pos, state, projectile_owner(me));
+        }
         if self.cells.is_empty() {
             return;
         }
@@ -1102,6 +1128,34 @@ impl InsideTriggers {
         for (pos, state) in self.cells {
             entity_inside::entity_inside(world, pos, state, &entity);
         }
+    }
+}
+
+/// `Projectile.getOwner()`：箭和蛋这类弹射物记着的主人。
+///
+/// `Projectile.getOwner()`: the owner an arrow or thrown item remembers.
+fn projectile_owner(me: &Entity) -> Option<super::EntityUid> {
+    match &me.kind {
+        EntityKind::Arrow(arrow) => arrow.owner,
+        EntityKind::Egg(egg) => egg.owner,
+        _ => None,
+    }
+}
+
+/// `LayeredCauldronBlock.entityInside` 排在 `EXTINGUISH` 之前的那一步落在弹射物上：
+/// `Projectile.mayInteract` 过了才让锅降一层（细雪锅先换成水锅）。
+///
+/// The step `LayeredCauldronBlock.entityInside` queues before `EXTINGUISH`, for a
+/// projectile: the cauldron is lowered (a powder snow one becomes water first) only when
+/// `Projectile.mayInteract` allows.
+pub(crate) fn projectile_cauldron_on_fire(
+    world: &mut world::World,
+    pos: BlockPos,
+    state: BlockState,
+    owner: Option<super::EntityUid>,
+) {
+    if crate::behaviour::misc::projectile_hit::projectile_may_interact(world, owner, pos) {
+        crate::behaviour::misc::handle_entity_on_fire_inside(world, pos, state);
     }
 }
 
@@ -1327,22 +1381,44 @@ pub fn enclosed_in_air(bounds: Aabb, mut block_at: impl FnMut(BlockPos) -> Block
     true
 }
 
-/// `checkInsideBlocks` 访问到、实体确实在里面的格子，按访问顺序，每格一次，带着访问时的状态。
+/// `checkInsideBlocks` 的一次访问：实体在这一格的方块里或者碰到这一格的流体，每格一次。
 ///
-/// 玩家的 `applyEffectsFromBlocks` 用它：调用方逐格分发 `entityInside`（蜘蛛网、细雪、甜浆果丛
-/// 的 `makeStuckInBlock`，甜浆果丛的伤害，压力板和绊线，气泡柱）。气泡柱只在 `isPrecise` 时
-/// 起作用，不精确的那次访问照样占掉这一格，但不交出去。
+/// The one `checkInsideBlocks` visit of a cell the entity is inside of, by block or by fluid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsideVisit {
+    pub pos: BlockPos,
+    /// 访问时读到的状态。 / The state read at the visit.
+    pub state: BlockState,
+    /// `forEachBlockIntersectedBetween` 的迭代号，`StepBasedCollector.advanceStep` 按它分组。
+    ///
+    /// The `forEachBlockIntersectedBetween` iteration `StepBasedCollector.advanceStep` groups by.
+    pub step: i32,
+    /// 在方块的 `getEntityInsideCollisionShape` 里，要跑方块的 `entityInside`。气泡柱只在
+    /// `isPrecise` 时起作用，不精确的那次访问照样占掉这一格，但这里是假。
+    ///
+    /// Inside the block's `getEntityInsideCollisionShape`, so the block's `entityInside` runs.
+    /// A bubble column only acts when `isPrecise`; an imprecise visit still takes the cell but
+    /// is false here.
+    pub block: bool,
+    /// `collidedWithFluid`：碰到这一格流体的 AABB，要跑流体的 `entityInside`。
+    ///
+    /// `collidedWithFluid`: the fluid's AABB is hit, so the fluid's `entityInside` runs.
+    pub fluid: bool,
+}
+
+/// `checkInsideBlocks` 的全部访问，按访问顺序，每格一次。玩家的 `applyEffectsFromBlocks`
+/// 用它：调用方逐格分发方块和流体的 `entityInside`，按 [`InsideVisit::step`] 推进收集器。
 ///
-/// The cells `checkInsideBlocks` finds the entity inside, in visit order, once each, with the state
-/// read at the visit. The player's `applyEffectsFromBlocks` dispatches `entityInside` per cell.
-pub fn inside_cells(
+/// Every `checkInsideBlocks` visit, in order, once per cell. The player's
+/// `applyEffectsFromBlocks` dispatches the block and fluid `entityInside` per visit and
+/// advances its collector by [`InsideVisit::step`].
+pub fn inside_visits(
     segments: &[TravelSegment],
     mut box_at: impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     mut block_at: impl FnMut(BlockPos) -> BlockState,
-) -> Vec<(BlockPos, BlockState)> {
-    let mut inside = Vec::new();
-    let mut skipped = Vec::new();
+) -> Vec<InsideVisit> {
+    let mut visits = Vec::new();
     for segment in segments {
         let mut pos = segment.from;
         let delta = segment.to.subtract(segment.from);
@@ -1359,7 +1435,7 @@ pub fn inside_cells(
                             &mut box_at,
                             context,
                             &mut block_at,
-                            (&mut inside, &mut skipped),
+                            &mut visits,
                             max_iterations,
                         );
                         pos = to;
@@ -1373,7 +1449,7 @@ pub fn inside_cells(
                     &mut box_at,
                     context,
                     &mut block_at,
-                    (&mut inside, &mut skipped),
+                    &mut visits,
                     16,
                 );
             }
@@ -1385,21 +1461,52 @@ pub fn inside_cells(
                 &mut box_at,
                 context,
                 &mut block_at,
-                (&mut inside, &mut skipped),
+                &mut visits,
                 1,
             );
         }
     }
-    inside
+    visits
 }
 
+/// `FluidState.getAABB`：上面一格是同一种流体时满格，否则是自己的高度；没有流体是 `None`。
+///
+/// `FluidState.getAABB`: a full cell under the same fluid, its own height otherwise; `None`
+/// without fluid.
+fn fluid_aabb(
+    state: BlockState,
+    pos: BlockPos,
+    block_at: &mut impl FnMut(BlockPos) -> BlockState,
+) -> Option<Aabb> {
+    let fluid = state.fluid();
+    let kind = crate::fluid::Fluid::of(fluid)?;
+    let height = if kind.is_same(block_at(pos.above()).fluid()) {
+        1.0
+    } else {
+        fluid.own_height()
+    };
+    Some(Aabb::new(
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x + 1),
+        f64::from(pos.y) + f64::from(height),
+        f64::from(pos.z + 1),
+    ))
+}
+
+/// `checkInsideBlocks(from, to, collector, visited, max)`：这一段的访问记进 `visits`
+/// （它也是官方的 `visitedBlocks`），返回用掉的迭代数。
+///
+/// One segment's visits go into `visits` (also vanilla's `visitedBlocks`); returns the
+/// iterations used.
 fn inside_between(
     from: Vec3,
     to: Vec3,
     box_at: &mut impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     block_at: &mut impl FnMut(BlockPos) -> BlockState,
-    (inside, skipped): (&mut Vec<(BlockPos, BlockState)>, &mut Vec<BlockPos>),
+    visits: &mut Vec<InsideVisit>,
     max_iterations: i32,
 ) -> i32 {
     let deflated = box_at(to).deflate(1.0e-5, 1.0e-5, 1.0e-5);
@@ -1416,20 +1523,29 @@ fn inside_between(
         }
         let inside_boxes = shape::entity_inside_boxes(state, pos, context);
         let bounds = box_at(from);
+        let movement = to.subtract(from);
         let inside_block = shape::is_unit_cube(&inside_boxes)
-            || bounds.collided_along_vector(to.subtract(from), &world_boxes(&inside_boxes, pos));
-        if inside_block && !inside.iter().any(|(seen, _)| *seen == pos) && !skipped.contains(&pos) {
-            if state.is(blocks::BUBBLE_COLUMN) && !long_move && !deflated.intersects(block_box(pos))
-            {
-                skipped.push(pos);
-            } else {
-                inside.push((pos, state));
-            }
+            || bounds.collided_along_vector(movement, &world_boxes(&inside_boxes, pos));
+        let inside_fluid = !state.fluid().is_empty()
+            && fluid_aabb(state, pos, block_at)
+                .is_some_and(|fluid| bounds.collided_along_vector(movement, &[fluid]));
+        if !(inside_block || inside_fluid) || visits.iter().any(|seen| seen.pos == pos) {
+            return true;
         }
+        let imprecise_bubble =
+            state.is(blocks::BUBBLE_COLUMN) && !long_move && !deflated.intersects(block_box(pos));
+        visits.push(InsideVisit {
+            pos,
+            state,
+            step: iteration,
+            block: inside_block && !imprecise_bubble,
+            fluid: inside_fluid,
+        });
         true
     };
     for_each_block_intersected_between(from, to, deflated, &mut visit);
-    iterations
+    // 官方返回最后一次的迭代号加一。 / Vanilla returns the last iteration plus one.
+    iterations + 1
 }
 
 /// 蜘蛛网和细雪 `entityInside` 里 `makeStuckInBlock` 的乘数。

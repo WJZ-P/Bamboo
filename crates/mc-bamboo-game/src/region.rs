@@ -1054,6 +1054,7 @@ impl Region {
             rules: &self.global.rules,
             neutral_deaths: &mut self.neutral_deaths,
             pending_triggers: &mut self.pending_triggers,
+            push_effects: None,
         });
         let level = RegionLevel {
             crafted_maps: &mut self.crafted_maps,

@@ -24,6 +24,7 @@ pub mod firework_rocket;
 pub mod fishing_hook;
 pub mod hanging;
 mod identity;
+pub mod inside_effects;
 pub mod landing;
 pub mod large_fireball;
 pub mod leash_knot;
@@ -72,8 +73,9 @@ pub use mob::villager::VillagerPublic;
 pub use orb::{award, award_values, experience_value, pick_up, spawn as spawn_experience_orb};
 pub(crate) use physics::collide_along;
 pub use physics::{
-    TravelSegment, collide_border_only, enclosed_in_air, find_supporting_block, inside_cells,
-    no_block_collision, on_pos, overlaps_new_blocks, stuck_multiplier, sweep_movement,
+    InsideVisit, TravelSegment, collide_border_only, enclosed_in_air, find_supporting_block,
+    inside_visits, no_block_collision, on_pos, overlaps_new_blocks, stuck_multiplier,
+    sweep_movement,
 };
 pub use random::{EntityRandom, JavaRandom};
 pub use store::{
