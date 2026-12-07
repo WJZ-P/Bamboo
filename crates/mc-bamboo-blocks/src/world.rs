@@ -6683,6 +6683,18 @@ impl<'a> World<'a> {
                 }
             }
         }
+        // 轮到之后又被后面的实体改过的（爆炸推开、伤到），还在表里的换成刻末的样子：
+        // 官方快照存的是实体本身，写出来的是这一拍结束时的状态。
+        // One changed by a later entity after its own turn (pushed or hurt by a blast) and
+        // still listed shows its end-of-tick state: vanilla's snapshot holds the entity
+        // itself and writes it as it is when the tick ends.
+        for entry in &mut after {
+            if !entry.removed
+                && let Some(now) = self.level.entities_table().get(entry.id)
+            {
+                *entry = now;
+            }
+        }
         // 表里还在、这一拍没 tick 过的（新生成的）按 uid 升序接在后面：只克隆这几行，
         // 不再把整张表克隆一遍再逐个和 `after` 比。这一拍生成、又在这一拍离场的也在里面。
         // The rows still in the table that did not tick this step (new spawns) follow in

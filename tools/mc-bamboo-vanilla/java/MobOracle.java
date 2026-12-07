@@ -393,6 +393,9 @@ public final class MobOracle {
             if (only == null || "vehicle_die".startsWith(only) || only.startsWith("vehicle_die")) {
                 cases += playVehicleDie(official, out, only);
             }
+            if (only == null || "blast_mixed".startsWith(only) || only.startsWith("blast_mixed")) {
+                cases += playBlastMixed(official, out, only);
+            }
             if (only == null || "catalyst_attached".startsWith(only) || only.startsWith("catalyst_attached")) {
                 cases += playCatalystAttached(official, out, only);
             }
@@ -29388,6 +29391,138 @@ public final class MobOracle {
     }
 
     /**
+     * 同一次爆炸里的多种实体：牛、画、船、物品按这个顺序进名单（编号递增），官方
+     * `ServerExplosion.hurtEntities` 按名单一个个处理（`ignoreExplosion`、伤害、击退）。
+     * TNT 题 `mobGriefing` 开着，四个都挨到；苦力怕题关着，画和物品不理会
+     * （`shouldAffectBlocklikeEntities` 为假），船也不理会（间接来源是生物）。牛、船、物品离
+     * 中心 7.5 格，挨了伤都活着；画 2.5 格，被打掉。比较游戏事件的顺序、来源和位置，四个实体
+     * 挨炸后的状态和速度，以及掉出来的东西。
+     *
+     * Several kinds in one blast: a cow, a painting, a boat and an item join the list in that
+     * order (ascending ids), and vanilla `ServerExplosion.hurtEntities` handles them one by one
+     * (`ignoreExplosion`, damage, knockback). The TNT case has `mobGriefing` on and hits all
+     * four; the creeper case has it off, so the painting and the item are ignored
+     * (`shouldAffectBlocklikeEntities` is false) and so is the boat (a mob indirect source). The
+     * cow, boat and item sit 7.5 blocks from the centre and survive their damage; the painting
+     * at 2.5 blocks breaks. Compares the order, sources and positions of the game events, each
+     * entity's state and velocity afterwards, and the drops.
+     */
+    private static int playBlastMixed(Official official, Writer out, String only) throws Exception {
+        String[] names = {"blast_mixed_tnt", "blast_mixed_creeper_no_grief"};
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean creeper = name.contains("_creeper_");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventSourceLog = new ArrayList<>();
+            setRule(official, GameRules.MOB_GRIEFING, !creeper);
+            for (int x = -5; x <= 14; x++) {
+                for (int z = -2; z <= 13; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            world.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.OBSIDIAN.defaultBlockState());
+            String blocks = blockArray(world.blocks);
+
+            world.nextId = FIRST_ID + 20;
+            Cow cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+            cow.setId(FIRST_ID);
+            cow.snapTo(4.5, 64.0, 11.0, 0.0F, 0.0F);
+            cow.setNoAi(true);
+            world.tracked.add(cow);
+            var kebab = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT)
+                    .getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+            var painting = new net.minecraft.world.entity.decoration.painting.Painting(
+                    world, new BlockPos(4, 64, 1), Direction.SOUTH, kebab);
+            painting.setId(FIRST_ID + 1);
+            world.tracked.add(painting);
+            var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                    EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+            boat.setId(FIRST_ID + 2);
+            boat.setPos(-3.0, 64.0, 3.5);
+            world.tracked.add(boat);
+            var item = new net.minecraft.world.entity.item.ItemEntity(
+                    world, 12.0, 64.0, 3.5, new ItemStack(Items.STONE), 0.0, 0.0, 0.0);
+            item.setId(FIRST_ID + 3);
+            world.tracked.add(item);
+            world.spawned.clear();
+            world.gameEventSourceLog.clear();
+
+            double cx = 4.5;
+            double cy = 64.0 + (double) 0.98F * 0.0625;
+            double cz = 3.5;
+            if (creeper) {
+                var source = EntityTypes.CREEPER.create(world, EntitySpawnReason.COMMAND);
+                source.setId(FIRST_ID + 9);
+                source.setPos(cx, 64.0, cz);
+                world.explode(source, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.MOB);
+            } else {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, world);
+                tnt.setId(FIRST_ID + 9);
+                tnt.setPos(cx, 64.0, cz);
+                world.explode(tnt, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            }
+
+            JsonArray events = new JsonArray();
+            for (String ev : world.gameEventSourceLog) {
+                events.add(ev);
+            }
+            List<Integer> drops = new ArrayList<>();
+            for (Entity e : world.spawned) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity ie && !ie.isRemoved()) {
+                    drops.add(BuiltInRegistries.ITEM.getId(ie.getItem().getItem()));
+                }
+            }
+            java.util.Collections.sort(drops);
+            JsonArray dropsArr = new JsonArray();
+            for (int d : drops) dropsArr.add(d);
+            out.write("{\"type\":\"blastMixed\",\"name\":" + jsonString(name)
+                    + ",\"blocks\":" + blocks
+                    + ",\"cow\":" + blastMixedState(cow, Float.floatToRawIntBits(cow.getHealth()))
+                    + ",\"painting\":" + blastMixedState(painting)
+                    + ",\"boat\":" + blastMixedState(boat, Float.floatToRawIntBits(boat.getDamage()),
+                            boat.getHurtTime(), boat.getHurtDir())
+                    + ",\"item\":" + blastMixedState(item, itemHealth(item))
+                    + ",\"drops\":" + dropsArr
+                    + ",\"events\":" + events + "}\n");
+            written++;
+        }
+        setRule(official, GameRules.MOB_GRIEFING, true);
+        out.flush();
+        return written;
+    }
+
+    /**
+     * `[还在, 额外的整数..., dx, dy, dz 的位]`；被移除的实体速度记 0（Bamboo 那边已经离表）。
+     *
+     * `[alive, extra ints..., dx, dy, dz bits]`; a removed entity reports zero velocity (it has
+     * left Bamboo's table).
+     */
+    private static String blastMixedState(Entity entity, long... extra) {
+        boolean alive = !entity.isRemoved();
+        StringBuilder out = new StringBuilder("[").append(alive ? 1 : 0);
+        for (long value : extra) {
+            out.append(',').append(value);
+        }
+        Vec3 delta = entity.getDeltaMovement();
+        out.append(',').append(alive ? Double.doubleToRawLongBits(delta.x) : 0L)
+                .append(',').append(alive ? Double.doubleToRawLongBits(delta.y) : 0L)
+                .append(',').append(alive ? Double.doubleToRawLongBits(delta.z) : 0L)
+                .append(']');
+        return out.toString();
+    }
+
+    /** `ItemEntity.health`（私有字段）。 / `ItemEntity.health` (a private field). */
+    private static int itemHealth(net.minecraft.world.entity.item.ItemEntity item) throws Exception {
+        var field = net.minecraft.world.entity.item.ItemEntity.class.getDeclaredField("health");
+        field.setAccessible(true);
+        return field.getInt(item);
+    }
+
+    /**
      * 船、矿车、盔甲架被摧毁时的 `ENTITY_DAMAGE` / `ENTITY_DIE` 对拍：覆盖生存 / 创造攻击、
      * 岩浆烧船、爆炸与箭摧毁盔甲架，逐项比对存活、掉落、音效、游戏事件与幽匿感测体 12 刻读数。
      *
@@ -38078,6 +38213,13 @@ public final class MobOracle {
         List<String> gameEventLog;
         /** 记下游戏事件的名字、是否有来源实体、受影响方块状态和位置。 */
         List<String> gameEventDetailLog;
+        /**
+         * 记下游戏事件的名字、来源实体的编号（相对 `FIRST_ID`，没有来源是 -1）和位置。
+         *
+         * Records each game event's name, source entity id (relative to `FIRST_ID`, -1 for
+         * none) and position.
+         */
+        List<String> gameEventSourceLog;
 
         /**
          * 刷怪蛋对水面的场景：假服务器没有管理员表，`isUnderSpawnProtection` 会空指针；
@@ -38101,6 +38243,11 @@ public final class MobOracle {
             }
             if (gameEventLog != null) {
                 gameEventLog.add(gameEvent.getRegisteredName() + "@" + position.x + "," + position.y + "," + position.z);
+            }
+            if (gameEventSourceLog != null) {
+                int source = context.sourceEntity() == null ? -1 : context.sourceEntity().getId() - FIRST_ID;
+                gameEventSourceLog.add(gameEvent.getRegisteredName() + "|" + source
+                        + "@" + position.x + "," + position.y + "," + position.z);
             }
             if (gameEventDetailLog != null) {
                 int stateId = context.affectedState() == null ? -1 : Block.getId(context.affectedState());

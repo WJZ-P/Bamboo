@@ -183,6 +183,8 @@ public final class EntityOracle {
             cases += anvilCrack(official, out);
             cases += fallingDrops(official, out);
             cases += fallingDropHitByBlast(official, out);
+            cases += tntPushesPrimedTnt(official, out);
+            cases += fallingPushedByBlast(official, out);
             cases += fallingOnMobs(official, out);
             cases += fallingBlockData(official, out);
             cases += tntInAir(official, out);
@@ -1464,6 +1466,91 @@ public final class EntityOracle {
         out.write("}\n");
         return 1;
     }
+
+    /**
+     * TNT 加农炮的推进：引信 4 的点燃 TNT 炸响，1 格外引信 30 的点燃 TNT 被推开。官方
+     * `hurtEntities` 对点燃的 TNT 从脚底 `position()` 算方向，`PrimedTnt.hurtServer` 不掉血，
+     * 推力全落在速度上。两颗都在空中下落，比较每一刻的位置和速度。
+     *
+     * TNT cannon propulsion: a primed TNT with fuse 4 goes off and pushes a primed TNT one
+     * block away with fuse 30. Vanilla `hurtEntities` aims a primed TNT from `position()`,
+     * `PrimedTnt.hurtServer` does nothing, and the whole push goes into the velocity. Both
+     * fall through the air; positions and velocities are compared every tick.
+     */
+    private static int tntPushesPrimedTnt(Official official, Writer out) throws Exception {
+        return playWithSecondTnt(official, out, "tnt_pushes_primed_tnt", "tnt", Blocks.TNT.defaultBlockState(),
+                0, 80, 0, CANNON_FUSE, new int[] {1, 80, 0, CANNON_SECOND_FUSE}, 20);
+    }
+
+    /**
+     * 爆炸推下落方块：沙子从 y = 80 落下，6 格外引信 3 的点燃 TNT 炸响，把它往 +x 斜上方推开
+     * （下落方块从眼睛 `getEyePosition()` 算方向，`FallingBlockEntity.hurtServer` 只 `markHurt`）。
+     * 下面的石头地板接住它，比较落点和放下的方块。
+     *
+     * A blast pushes a falling block: sand drops from y = 80 and a primed TNT six blocks away
+     * with fuse 3 goes off, pushing it towards +x and up (a falling block aims from
+     * `getEyePosition()`, `FallingBlockEntity.hurtServer` only marks hurt). A stone floor
+     * catches it; the landing spot and the placed block are compared.
+     */
+    private static int fallingPushedByBlast(Official official, Writer out) throws Exception {
+        return playWithSecondTnt(official, out, "falling_pushed_by_blast", "falling", Blocks.SAND.defaultBlockState(),
+                6, 80, 0, null, new int[] {0, 80, 0, 3}, 50);
+    }
+
+    /**
+     * 主实体（下落方块或点燃的 TNT）加一颗 `second` 点燃的 TNT，实时名单里一起跑 `ticks` 刻；
+     * 两颗 TNT 用同一个实体种子，石头地板铺在 y = 64（-2 到 22、-4 到 4）。
+     *
+     * A main entity (falling block or primed TNT) plus a `second` primed TNT, run together
+     * on the live list for `ticks` ticks; both share the entity seed, over a stone floor at
+     * y = 64 (x -2 to 22, z -4 to 4).
+     */
+    private static int playWithSecondTnt(Official official, Writer out, String name, String kind, BlockState state,
+            int x, int y, int z, Integer fuse, int[] second, int ticks) throws Exception {
+        Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
+        for (int fx = -2; fx <= 22; fx++) {
+            for (int fz = -4; fz <= 4; fz++) {
+                blocks.put(BlockPos.asLong(fx, 64, fz), Blocks.STONE.defaultBlockState());
+            }
+        }
+        if ("falling".equals(kind)) {
+            blocks.put(BlockPos.asLong(x, y, z), state);
+        }
+        Scene scene = Scene.start(official, kind, state, x, y, z, blocks, CANNON_LEVEL_SEED, 1L, null, fuse, 1);
+        PrimedTnt tnt = new PrimedTnt(scene.level, second[0] + 0.5, second[1], second[2] + 0.5, null);
+        scene.level.addFreshEntity(tnt);
+        setRandom(tnt, 1L);
+        tnt.setFuse(second[3]);
+        scene.active.add(tnt);
+        scene.level.fresh.clear();
+        scene.level.live = true;
+        StringBuilder steps = new StringBuilder();
+        steps.append('[');
+        scene.writeStep(steps);
+        for (int tick = 0; tick < ticks; tick++) {
+            steps.append(',');
+            scene.tick();
+            scene.writeStep(steps);
+        }
+        steps.append(']');
+        out.write("{\"type\":\"case\",\"name\":\"" + name + "\",\"kind\":\"" + kind + "\",\"state\":");
+        out.write(Integer.toString(Block.getId(state)));
+        out.write(",\"x\":" + x + ",\"y\":" + y + ",\"z\":" + z + ",\"levelSeed\":");
+        out.write(Long.toString(CANNON_LEVEL_SEED));
+        out.write(",\"entitySeed\":1,\"hurts\":null,\"fuse\":");
+        out.write(fuse == null ? "null" : Integer.toString(fuse));
+        out.write(",\"second\":[" + second[0] + "," + second[1] + "," + second[2] + "," + second[3] + "]");
+        out.write(",\"blocks\":");
+        writeBlocks(out, blocks);
+        out.write(",\"steps\":");
+        out.write(steps.toString());
+        out.write("}\n");
+        return 1;
+    }
+
+    private static final int CANNON_FUSE = 4;
+    private static final int CANNON_SECOND_FUSE = 30;
+    private static final long CANNON_LEVEL_SEED = 1L;
 
     /**
      * 沙子从 y = 67 落下，第 10 刻落到火把上碎掉；TNT 引信 10，同一刻炸。TNT 和物品相距约 7.3 格
