@@ -115,6 +115,7 @@ mod wandering_trader;
 mod warden;
 mod water_mob;
 mod wind_charge;
+mod wind_charge_last_hurt;
 mod wind_charge_trigger;
 mod witch_throw;
 mod wither;
@@ -273,6 +274,7 @@ enum Line {
     SculkSensorStepOn(Box<catalyst_followups::SculkSensorStepOnCase>),
     VehicleCombat(Box<vehicle_combat::VehicleCombatCase>),
     ProjectileAttached(Box<projectile_attached::ProjectileAttachedCase>),
+    WindChargeLastHurt(Box<wind_charge_last_hurt::WindChargeLastHurtCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3014,6 +3016,7 @@ impl Report {
                 Line::SculkSensorStepOn(case) => self.replay_sculk_sensor_step_on(&case),
                 Line::VehicleCombat(case) => self.replay_vehicle_combat(&case),
                 Line::ProjectileAttached(case) => self.replay_projectile_attached(&case),
+                Line::WindChargeLastHurt(case) => self.replay_wind_charge_last_hurt(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

@@ -414,6 +414,9 @@ public final class MobOracle {
             if (only == null || "projectile_attached".startsWith(only) || only.startsWith("projectile_attached")) {
                 cases += playProjectileAttached(official, out, only);
             }
+            if (only == null || "wind_charge_last_hurt".startsWith(only) || only.startsWith("wind_charge_last_hurt")) {
+                cases += playWindChargeLastHurt(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -30480,6 +30483,102 @@ public final class MobOracle {
                     + ",\"drops\":" + dropsJson
                     + ",\"sounds\":" + soundsJson
                     + ",\"events\":" + eventsJson + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 风弹打中实体时 `AbstractWindCharge.onHitEntity` 先让活体主人 `setLastHurtMob(target)`：
+     * 目标是活体就记它，不是（画）就记空，时间戳都刷新成主人的 `tickCount`。主人是一头不动的牛
+     * （风弹的主人可以是任意活体）；打画的那题先让主人记着另一头牛，看它被清空。目标、主人、风弹
+     * 按 Rust 侧生成顺序逐刻 `commonTick` + `tick`。
+     *
+     * `AbstractWindCharge.onHitEntity` first has a living owner `setLastHurtMob(target)`: the
+     * target if it is living, null otherwise (a painting), refreshing the timestamp to the
+     * owner's `tickCount` either way. The owner is a still cow; the painting case starts with
+     * the owner remembering another cow and checks that it is cleared.
+     */
+    private static int playWindChargeLastHurt(Official official, Writer out, String only) throws Exception {
+        String[] names = {"wind_charge_last_hurt_cow", "wind_charge_last_hurt_painting"};
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean painting = name.endsWith("_painting");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.levelEvents = new ArrayList<>();
+            for (int x = 0; x <= 10; x++) {
+                for (int z = -7; z <= 8; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            world.nextId = FIRST_ID;
+            List<Entity> order = new ArrayList<>();
+            Entity target;
+            if (painting) {
+                world.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.OBSIDIAN.defaultBlockState());
+                var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
+                var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+                target = new net.minecraft.world.entity.decoration.painting.Painting(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH, kebab);
+            } else {
+                var cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                cow.snapTo(4.5, 64.0, 1.5, 0.0F, 0.0F);
+                cow.setNoAi(true);
+                target = cow;
+            }
+            target.setId(FIRST_ID);
+            world.tracked.add(target);
+            order.add(target);
+            var owner = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+            owner.snapTo(4.5, 64.0, 7.5, 0.0F, 0.0F);
+            owner.setNoAi(true);
+            owner.setId(FIRST_ID + 10);
+            world.tracked.add(owner);
+            order.add(owner);
+            LivingEntity other = null;
+            if (painting) {
+                var cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                cow.snapTo(8.5, 64.0, -4.5, 0.0F, 0.0F);
+                cow.setNoAi(true);
+                cow.setId(FIRST_ID + 11);
+                world.tracked.add(cow);
+                order.add(cow);
+                owner.setLastHurtMob(cow);
+                other = cow;
+            }
+            var charge = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge(
+                    world, 4.5, 64.5, 3.5, new Vec3(0.0, 0.0, -1.0));
+            charge.setOwner(owner);
+            charge.setDeltaMovement(0.0, 0.0, -1.0);
+            charge.setId(FIRST_ID + 20);
+            world.tracked.add(charge);
+            order.add(charge);
+
+            for (int tick = 1; tick <= 5; tick++) {
+                world.gameTime = 1000L + tick;
+                for (Entity e : order) {
+                    if (!e.isRemoved()) {
+                        e.commonTick();
+                        e.tick();
+                    }
+                }
+            }
+
+            LivingEntity remembered = owner.getLastHurtMob();
+            int lastHurt = remembered == null ? 0 : remembered == target ? 1 : remembered == other ? 2 : 3;
+            int lastHurtAge = remembered == null ? -1 : owner.tickCount - owner.getLastHurtMobTimestamp();
+            int targetHealthBits = target instanceof LivingEntity living
+                    ? Float.floatToRawIntBits(living.getHealth()) : 0;
+            out.write("{\"type\":\"windChargeLastHurt\",\"name\":" + jsonString(name)
+                    + ",\"projectileAlive\":" + !charge.isRemoved()
+                    + ",\"targetAlive\":" + !target.isRemoved()
+                    + ",\"targetHealthBits\":" + targetHealthBits
+                    + ",\"lastHurt\":" + lastHurt
+                    + ",\"lastHurtAge\":" + lastHurtAge + "}\n");
             written++;
         }
         out.flush();
