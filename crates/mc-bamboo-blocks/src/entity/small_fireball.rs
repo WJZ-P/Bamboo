@@ -338,10 +338,11 @@ fn rotate_towards_movement(me: &mut Entity) {
 }
 
 /// `ProjectileUtil.getHitResultOnMoveVector`：`canHitEntity` 排除没离开的主人和 `noPhysics`
-/// 的风弹 / 凋灵之首。
+/// 的潜影弹；末影水晶、点燃的 TNT 和下落方块照 `canBeHitByProjectile()` 能打中。
 ///
 /// `ProjectileUtil.getHitResultOnMoveVector`: `canHitEntity` skips an owner not yet left and
-/// `noPhysics` wind charges / wither skulls.
+/// the `noPhysics` shulker bullet; end crystals, primed TNT and falling blocks are hit through
+/// `canBeHitByProjectile()`.
 pub(super) fn find_hit(
     me: &Entity,
     ctx: &dyn EntityCtx,
@@ -375,10 +376,8 @@ pub(super) fn find_hit(
         if other.removed || tree.excludes(ctx, other.uid, other.vehicle) {
             return;
         }
-        if other.is_redirectable_projectile()
-            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
-            || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
-            || super::hanging::is_block_attached_public(&other.kind)
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || other.is_nonliving_hurting_projectile_target()
         {
             consider(other.uid, other.bounding_box(), false);
         }

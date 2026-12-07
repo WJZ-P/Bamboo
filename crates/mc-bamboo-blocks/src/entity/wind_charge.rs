@@ -321,14 +321,15 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
             return;
         }
         // `AbstractWindCharge.canHitEntity` 先排除风弹和末影水晶，其余照
-        // `canBeHitByProjectile()`：活着的生物、依附实体、船和矿车等。
+        // `AbstractHurtingProjectile.canHitEntity`：活着的生物、依附实体、船、矿车、点燃的
+        // TNT 和下落方块等，`noPhysics` 的潜影弹不算。
         // `AbstractWindCharge.canHitEntity` rules out wind charges and end crystals first;
-        // the rest follow `canBeHitByProjectile()`: living mobs, block-attached entities,
-        // boats, minecarts and so on.
-        if other.is_redirectable_projectile()
-            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
-            || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
-            || super::hanging::is_block_attached_public(&other.kind)
+        // the rest follow `AbstractHurtingProjectile.canHitEntity`: living mobs,
+        // block-attached entities, boats, minecarts, primed TNT, falling blocks and so on,
+        // but not the `noPhysics` shulker bullet.
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || (other.is_nonliving_hurting_projectile_target()
+                && !matches!(other.kind, KindPublic::EndCrystal(_)))
         {
             consider(other.uid, other.bounding_box(), false);
         }

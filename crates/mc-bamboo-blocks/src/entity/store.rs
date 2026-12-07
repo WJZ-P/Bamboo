@@ -659,6 +659,15 @@ impl EntityPublic {
             ) || self.is_redirectable_projectile())
     }
 
+    /// `AbstractHurtingProjectile.canHitEntity` 的非活体那一半：[`Self::is_nonliving_projectile_target`]
+    /// 再去掉 `noPhysics` 的潜影弹。
+    ///
+    /// The non-living half of `AbstractHurtingProjectile.canHitEntity`:
+    /// [`Self::is_nonliving_projectile_target`] minus the `noPhysics` shulker bullet.
+    pub fn is_nonliving_hurting_projectile_target(&self) -> bool {
+        self.is_nonliving_projectile_target() && !matches!(self.kind, KindPublic::ShulkerBullet(_))
+    }
+
     /// 实体仍在世界中，且覆写了官方的 `isPickable`。
     /// Whether this entity is still present and implements the vanilla pickable override.
     pub fn is_pickable(&self) -> bool {

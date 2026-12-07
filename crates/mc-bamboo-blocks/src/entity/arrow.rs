@@ -1066,19 +1066,13 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
         {
             return;
         }
-        if other.is_redirectable_projectile()
-            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
-            || matches!(
-                &other.kind,
-                KindPublic::ShulkerBullet(_)
-                    | KindPublic::Painting(_)
-                    | KindPublic::ItemFrame(_)
-                    | KindPublic::EndCrystal(_)
-                    | KindPublic::Cushion(_)
-                    | KindPublic::LeashKnot { .. }
-                    | KindPublic::Boat(_)
-                    | KindPublic::Minecart(_)
-            )
+        // `Projectile.canHitEntity` → `canBeHitByProjectile()`：点燃的 TNT 和下落方块也算，
+        // 它们的 `hurtServer` 返回假，箭照拒伤那一支反弹。
+        // `Projectile.canHitEntity` → `canBeHitByProjectile()`: primed TNT and falling blocks
+        // count too; their `hurtServer` returns false and the arrow bounces off as on any
+        // rejected hit.
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || other.is_nonliving_projectile_target()
         {
             consider(other.uid, other.position, other.bounding_box(), false);
         }

@@ -83,15 +83,17 @@ impl World<'_> {
         self.spawn_fireball(EntityKind::LargeFireball(Box::new(fireball)), shot)
     }
 
-    /// `Player.deflectProjectile`：`#redirectable_projectile` 的大火球被玩家打回去。
+    /// `Player.deflectProjectile`：`#redirectable_projectile`（大火球、风弹）被玩家打回去。
     /// `AIM_DEFLECT` 把速度换成玩家的视线（乘 1），`setOwner(player)`，
-    /// `onDeflection(true)` 把加速度设回 0.1。不是大火球时返回假。
+    /// `onDeflection(true)` 把加速度设回 0.1。玩家的风弹 `noDeflectTicks` 没走完时
+    /// `WindCharge.deflect` 拒绝；不是这两种时也返回假。
     ///
-    /// `Player.deflectProjectile`: a player punches a `#redirectable_projectile` large
-    /// fireball back. `AIM_DEFLECT` replaces the velocity with the player's look (times 1),
-    /// `setOwner(player)`, and `onDeflection(true)` resets the acceleration to 0.1. Returns
-    /// false when the entity is not a large fireball.
-    pub fn deflect_large_fireball(
+    /// `Player.deflectProjectile`: a player punches a `#redirectable_projectile` (large
+    /// fireball or wind charge) back. `AIM_DEFLECT` replaces the velocity with the player's look
+    /// (times 1), `setOwner(player)`, and `onDeflection(true)` resets the acceleration to 0.1.
+    /// `WindCharge.deflect` refuses while a player wind charge's `noDeflectTicks` runs; other
+    /// kinds return false as well.
+    pub fn deflect_redirectable_projectile(
         &mut self,
         uid: EntityUid,
         player: EntityUid,
@@ -103,15 +105,32 @@ impl World<'_> {
             if entity.removed {
                 return;
             }
-            let EntityKind::LargeFireball(fireball) = &mut entity.kind else {
-                return;
+            let (owner, owner_uuid, power, needs_sync, sync_velocity) = match &mut entity.kind {
+                EntityKind::LargeFireball(fireball) => {
+                    let core = &mut fireball.core;
+                    (
+                        &mut core.owner,
+                        &mut core.owner_uuid,
+                        &mut core.acceleration_power,
+                        &mut core.needs_sync,
+                        &mut core.sync_velocity,
+                    )
+                }
+                EntityKind::WindCharge(charge) if charge.no_deflect_ticks <= 0 => (
+                    &mut charge.owner,
+                    &mut charge.owner_uuid,
+                    &mut charge.acceleration_power,
+                    &mut charge.needs_sync,
+                    &mut charge.sync_velocity,
+                ),
+                _ => return,
             };
+            *needs_sync = true;
+            *sync_velocity = true;
+            *owner = Some(player);
+            *owner_uuid = Some(player_uuid);
+            *power = DEFAULT_ACCELERATION_POWER;
             entity.delta = look;
-            fireball.core.needs_sync = true;
-            fireball.core.sync_velocity = true;
-            fireball.core.owner = Some(player);
-            fireball.core.owner_uuid = Some(player_uuid);
-            fireball.core.acceleration_power = DEFAULT_ACCELERATION_POWER;
             deflected = true;
         });
         deflected
@@ -328,7 +347,7 @@ mod tests {
             }
         });
         let look = Vec3::new(0.0, 0.0, -1.0);
-        assert!(world.deflect_large_fireball(id, 7, [9; 16], look));
+        assert!(world.deflect_redirectable_projectile(id, 7, [9; 16], look));
         let fireball = world.entity(id).unwrap();
         assert_eq!(fireball.delta, look);
         let EntityKind::LargeFireball(state) = &fireball.kind else {
@@ -337,6 +356,47 @@ mod tests {
         assert_eq!(state.core.owner, Some(7));
         assert_eq!(state.core.owner_uuid, Some([9; 16]));
         assert_eq!(state.core.acceleration_power, 0.1);
-        assert!(!world.deflect_large_fireball(12345, 7, [9; 16], look));
+        assert!(!world.deflect_redirectable_projectile(12345, 7, [9; 16], look));
+    }
+
+    /// 风弹也在 `#redirectable_projectile` 里：旋风人的风弹当场打得回去；玩家的风弹
+    /// `noDeflectTicks` 没走完时 `WindCharge.deflect` 拒绝，速度和主人都不动。
+    ///
+    /// Wind charges are `#redirectable_projectile` too: a breeze's is sent back at once, while
+    /// a player's refuses through `WindCharge.deflect` until `noDeflectTicks` runs out, keeping
+    /// its velocity and owner.
+    #[test]
+    fn a_punch_redirects_a_wind_charge_after_its_grace_ticks() {
+        use super::super::wind_charge::{WindChargeShot, WindChargeVariant};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let spawn = |world: &mut World<'_>, variant| {
+            world.spawn_entity(Entity::wind_charge(&WindChargeShot {
+                position: Vec3::new(0.5, 100.0, 0.5),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                power: 1.0,
+                uncertainty: 0.0,
+                variant,
+                owner: None,
+                owner_uuid: None,
+            }))
+        };
+        let look = Vec3::new(0.0, 0.0, -1.0);
+        let player_charge = spawn(&mut world, WindChargeVariant::Player);
+        let before = world.entity(player_charge).unwrap().delta;
+        assert!(!world.deflect_redirectable_projectile(player_charge, 7, [9; 16], look));
+        assert_eq!(world.entity(player_charge).unwrap().delta, before);
+        let breeze_charge = spawn(&mut world, WindChargeVariant::Breeze);
+        assert!(world.deflect_redirectable_projectile(breeze_charge, 7, [9; 16], look));
+        let charge = world.entity(breeze_charge).unwrap();
+        assert_eq!(charge.delta, look);
+        let EntityKind::WindCharge(state) = &charge.kind else {
+            panic!("a wind charge");
+        };
+        assert_eq!(state.owner, Some(7));
+        assert_eq!(state.owner_uuid, Some([9; 16]));
+        assert_eq!(state.acceleration_power, 0.1);
+        assert!(state.needs_sync);
     }
 }

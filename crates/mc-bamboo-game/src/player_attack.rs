@@ -1209,7 +1209,7 @@ fn try_deflect_projectile(
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        if world.deflect_large_fireball(entity_id, id.0, uuid, look) {
+        if world.deflect_redirectable_projectile(entity_id, id.0, uuid, look) {
             push_sound(
                 &mut world,
                 position,
@@ -2251,21 +2251,36 @@ enum SpearTarget {
     /// `may_interact` is `level.mayInteract(player, pos)`: inside the border and not spawn
     /// protected.
     Attached { may_interact: bool, cushion: bool },
-    /// 末影水晶：`EndCrystal.hurtServer` 挨打就炸，不是生物。 / An end crystal: it blows up
-    /// when hurt and is no `LivingEntity`.
-    Crystal,
+    /// 末影水晶或潜影弹：`EndCrystal.hurtServer` 挨打就炸、`ShulkerBullet.hurtServer` 挨打就碎，
+    /// 都不是生物。
+    ///
+    /// An end crystal or a shulker bullet: `EndCrystal.hurtServer` blows it up and
+    /// `ShulkerBullet.hurtServer` breaks it on any hit; neither is a `LivingEntity`.
+    Fragile,
+    /// 点燃的 TNT 或下落方块：`hurtServer` 恒假（下落方块的 `markHurt` 没建模），带击退时
+    /// `Entity.push` 照样算命中。
+    ///
+    /// Primed TNT or a falling block: `hurtServer` is always false (the falling block's
+    /// `markHurt` is not modelled), and a knockback `Entity.push` still counts as a hit.
+    Inert,
     /// 交互实体：`skipAttackInteraction` 记下攻击，`response` 为假时到此为止；
     /// `hurtServer` 恒假，带击退时 `push` 照样算命中。
     ///
     /// An interaction: `skipAttackInteraction` records the attack and stops when `response`
     /// is false; `hurtServer` is always false, and a knockback `push` still counts as a hit.
     Interaction { response: bool },
-    /// `#redirectable_projectile` 里建模了的大火球：带击退时 `deflectProjectile` 把它打回去，
-    /// 算命中但不做攻击收尾。
+    /// `#redirectable_projectile`（大火球、风弹）：带击退时 `deflectProjectile` 把它打回去，
+    /// 算命中但不做攻击收尾；玩家的风弹 `noDeflectTicks` 没走完时打不回去，
+    /// `AbstractWindCharge.push` 是空的，击退照样算命中、走收尾。不带击退时
+    /// `AbstractHurtingProjectile.hurtServer` 恒假，`stabAttack` 返回假，什么都不发生。
     ///
-    /// The modelled `#redirectable_projectile`, the large fireball: with knockback
-    /// `deflectProjectile` sends it back, which counts as a hit without the attack tail.
-    Fireball,
+    /// A `#redirectable_projectile` (large fireball, wind charge): with knockback
+    /// `deflectProjectile` sends it back, which counts as a hit without the attack tail; a
+    /// player wind charge still in its `noDeflectTicks` refuses, `AbstractWindCharge.push` does
+    /// nothing, and the knockback counts as a hit with the tail. Without knockback
+    /// `AbstractHurtingProjectile.hurtServer` is always false, `stabAttack` returns false and
+    /// nothing happens.
+    Redirectable,
 }
 
 /// 一次穿刺命中的目标。
@@ -2376,7 +2391,7 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
             let knockback = setup.spec.deals_knockback;
             let landed = match target.target {
                 SpearTarget::Living => stab_hit(&mut world, id, &setup, target),
-                SpearTarget::Vehicle | SpearTarget::Crystal => {
+                SpearTarget::Vehicle | SpearTarget::Fragile => {
                     // 不在用物品：`magicBoost × s`、`base × baseDamageScaleFactor`。
                     // Not using an item: `magicBoost × s`, `base × baseDamageScaleFactor`.
                     let magic = damage_bonus(&setup.held, target.entity_type) * setup.s;
@@ -2394,22 +2409,19 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
                 // `Interaction.hurtServer` 恒假；击退走 `Entity.push`。
                 // `Interaction.hurtServer` is always false; the knockback is `Entity.push`.
                 SpearTarget::Interaction { response } => {
-                    if response && knockback {
-                        push_non_living(&mut world, target.id, 0.4, setup.yaw);
-                        push_non_living(&mut world, target.id, setup.knockback, setup.yaw);
-                    }
-                    response && knockback
+                    stab_unhurtable(&mut world, &setup, target.id, response && knockback, true)
                 }
-                SpearTarget::Fireball => {
-                    if world.deflect_large_fireball(target.id, id.0, setup.uuid, setup.look) {
-                        push_sound(
-                            &mut world,
-                            setup.position,
-                            "minecraft:entity.player.attack.nodamage",
-                        );
-                        any_hit = true;
+                SpearTarget::Inert => {
+                    stab_unhurtable(&mut world, &setup, target.id, knockback, true)
+                }
+                SpearTarget::Redirectable => {
+                    match stab_redirectable(&mut world, id, &setup, target.id, knockback) {
+                        Some(landed) => landed,
+                        None => {
+                            any_hit = true;
+                            continue;
+                        }
                     }
-                    continue;
                 }
                 SpearTarget::Attached {
                     may_interact,
@@ -2658,7 +2670,14 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
                     (attached(true), 0.0, Some(seat.pos))
                 }
                 (KindPublic::EndCrystal(crystal), _) if !crystal.invulnerable => {
-                    (SpearTarget::Crystal, 0.0, None)
+                    (SpearTarget::Fragile, 0.0, None)
+                }
+                // 潜影弹、点燃的 TNT 和下落方块 `isPickable`（`Invulnerable` 标签对它们没建模）。
+                // Shulker bullets, primed TNT and falling blocks are pickable (their
+                // `Invulnerable` tag is not modelled).
+                (KindPublic::ShulkerBullet(_), _) => (SpearTarget::Fragile, 0.0, None),
+                (KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. }, _) => {
+                    (SpearTarget::Inert, 0.0, None)
                 }
                 // `canHitEntity` 先放行交互实体（它的 `canBeHitByProjectile` 是假）。
                 // `canHitEntity` lets interactions through first (their `canBeHitByProjectile`
@@ -2668,14 +2687,10 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
                 {
                     (SpearTarget::Interaction { response: false }, 0.0, None)
                 }
-                // `Projectile.isPickable` 只认 `#redirectable_projectile`。没有击退时官方会接着
-                // `hurtServer` 打它，这条没建模，只收带击退的。
-                // `Projectile.isPickable` only holds for `#redirectable_projectile`. Without
-                // knockback vanilla goes on to `hurtServer` it, which is not modelled, so only
-                // knockback stabs take it.
-                (KindPublic::LargeFireball(_), _) if setup.spec.deals_knockback => {
-                    (SpearTarget::Fireball, 0.0, None)
-                }
+                // `Projectile.isPickable` 只认 `#redirectable_projectile`（大火球、风弹）。
+                // `Projectile.isPickable` only holds for `#redirectable_projectile` (large
+                // fireballs and wind charges).
+                _ if public.is_redirectable_projectile() => (SpearTarget::Redirectable, 0.0, None),
                 _ => return,
             };
             if root_of(public.uid, public.vehicle) == attacker_root {
@@ -2805,8 +2820,8 @@ fn stab_hit(
     hit || setup.spec.deals_knockback
 }
 
-/// `Player.stabAttack` 打船、矿车或末影水晶（`EndCrystal.hurtServer`，挨打就炸，击退和载具一样是
-/// `Entity.push`）：`hurtOrSimulate` 走 `VehicleEntity.hurtServer`（和普通攻击、
+/// `Player.stabAttack` 打船、矿车、末影水晶或潜影弹（[`SpearTarget::Fragile`]，挨打就没，击退和
+/// 载具一样是 `Entity.push`）：`hurtOrSimulate` 走 `VehicleEntity.hurtServer`（和普通攻击、
 /// 爆炸、投射物共用 [`World::hurt_vehicle_directly`]），击退是 `Entity.push`。受伤了还要跑
 /// 武器的 `doPostAttackEffectsWithItemSource`（火焰附加点着载具）。返回 `stabAttack` 的结果：
 /// 受伤或带击退都算命中。
@@ -2835,8 +2850,11 @@ fn stab_vehicle(
         if let Ok(weapon) = u16::try_from(setup.held.item) {
             source = source.with_weapon(weapon);
         }
-        if target.target == SpearTarget::Crystal {
-            // `EndCrystal.hurtServer`：挨打就炸。 / `EndCrystal.hurtServer`: it blows up.
+        if target.target == SpearTarget::Fragile {
+            // `EndCrystal.hurtServer` 挨打就炸、`ShulkerBullet.hurtServer` 挨打就碎，
+            // `World::hurt_mob` 分给它们。
+            // `EndCrystal.hurtServer` blows up and `ShulkerBullet.hurtServer` breaks on any
+            // hit; `World::hurt_mob` dispatches to them.
             world.hurt_mob(target.id, source, amount)
         } else {
             world.hurt_vehicle_directly(target.id, &source, amount)
@@ -2866,6 +2884,65 @@ fn push_non_living(world: &mut World<'_>, entity_id: i32, amount: f32, yaw: f32)
     let dx = f64::from(-mth::sin(radians) * amount);
     let dz = f64::from(mth::cos(radians) * amount);
     world.push_mob(entity_id, Vec3::new(dx, 0.1, dz));
+}
+
+/// `Player.stabAttack` 打 `hurtServer` 恒假的非生物（交互实体、点燃的 TNT、下落方块，打不回去的
+/// 风弹）：伤害不成立，`knockback` 时两下 `causeExtraKnockback` 走 `Entity.push`（`pushes` 为假时
+/// 是 `AbstractWindCharge.push` 那样的空推），算命中；否则 `stabAttack` 返回假。
+///
+/// `Player.stabAttack` on a non-living target whose `hurtServer` is always false (an
+/// interaction, primed TNT, a falling block, a wind charge that refuses the deflection): the
+/// damage fails, and with `knockback` both `causeExtraKnockback`s go through `Entity.push`
+/// (a no-op like `AbstractWindCharge.push` when `pushes` is false) and count as a hit;
+/// otherwise `stabAttack` returns false.
+fn stab_unhurtable(
+    world: &mut World<'_>,
+    setup: &StabSetup,
+    target: i32,
+    knockback: bool,
+    pushes: bool,
+) -> bool {
+    if knockback && pushes {
+        push_non_living(world, target, 0.4, setup.yaw);
+        push_non_living(world, target, setup.knockback, setup.yaw);
+    }
+    knockback
+}
+
+/// `Player.stabAttack` 打 `#redirectable_projectile`，见 [`SpearTarget::Redirectable`]：
+/// 带击退时先 `deflectProjectile`，打回去了在玩家位置放 `PLAYER_ATTACK_NODAMAGE` 并返回
+/// `None`（算命中、不走收尾）；否则返回 `stabAttack` 的结果。
+///
+/// `Player.stabAttack` on a `#redirectable_projectile`, see [`SpearTarget::Redirectable`]:
+/// with knockback `deflectProjectile` runs first, and a deflection plays
+/// `PLAYER_ATTACK_NODAMAGE` at the player and returns `None` (a hit without the attack tail);
+/// otherwise the `stabAttack` result.
+fn stab_redirectable(
+    world: &mut World<'_>,
+    attacker: PlayerId,
+    setup: &StabSetup,
+    target: i32,
+    knockback: bool,
+) -> Option<bool> {
+    if knockback
+        && world.deflect_redirectable_projectile(target, attacker.0, setup.uuid, setup.look)
+    {
+        push_sound(
+            world,
+            setup.position,
+            "minecraft:entity.player.attack.nodamage",
+        );
+        return None;
+    }
+    // 打不回去的只有 `noDeflectTicks` 里的玩家风弹，它的 `push` 是空的。
+    // Only a player wind charge within `noDeflectTicks` refuses, and its `push` is a no-op.
+    let pushes = !world.entity(target).is_some_and(|entity| {
+        matches!(
+            entity.kind,
+            mc_bamboo_blocks::entity::EntityKind::WindCharge(_)
+        )
+    });
+    Some(stab_unhurtable(world, setup, target, knockback, pushes))
 }
 
 /// `Player.stabAttack` 打依附实体：`cannotAttack` 先跑 `BlockAttachedEntity.skipAttackInteraction`，
@@ -3212,26 +3289,21 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
                     kinetic_stab_hit(&mut world, id, &setup, hit, plan).is_some()
                 }
                 SpearTarget::Interaction { response } => {
-                    if response && plan.knockback {
-                        push_non_living(&mut world, hit.id, 0.4, setup.yaw);
-                        push_non_living(&mut world, hit.id, setup.knockback, setup.yaw);
-                    }
-                    response && plan.knockback
+                    stab_unhurtable(&mut world, &setup, hit.id, response && plan.knockback, true)
                 }
-                SpearTarget::Fireball => {
-                    if plan.knockback
-                        && world.deflect_large_fireball(hit.id, id.0, setup.uuid, setup.look)
-                    {
-                        push_sound(
-                            &mut world,
-                            setup.position,
-                            "minecraft:entity.player.attack.nodamage",
-                        );
-                        deflected = true;
-                    }
-                    continue;
+                SpearTarget::Inert => {
+                    stab_unhurtable(&mut world, &setup, hit.id, plan.knockback, true)
                 }
-                SpearTarget::Vehicle | SpearTarget::Crystal => stab_vehicle(
+                SpearTarget::Redirectable => {
+                    match stab_redirectable(&mut world, id, &setup, hit.id, plan.knockback) {
+                        Some(landed) => landed,
+                        None => {
+                            deflected = true;
+                            continue;
+                        }
+                    }
+                }
+                SpearTarget::Vehicle | SpearTarget::Fragile => stab_vehicle(
                     &mut world,
                     id,
                     &setup,
@@ -4278,6 +4350,122 @@ mod tests {
                 .get(crystal)
                 .is_none_or(|entity| entity.removed);
             assert_eq!(gone, !invulnerable, "只有能挨打的水晶会炸");
+        }
+    }
+
+    /// 潜影弹 `isPickable`，是矛的候选：`ShulkerBullet.hurtServer` 一刺就碎；它不是生物，
+    /// 收尾只剩 `lastHurtMob` 清空和饥饿。
+    ///
+    /// A shulker bullet `isPickable`, so it is a spear candidate: `ShulkerBullet.hurtServer`
+    /// breaks it at once; it is no `LivingEntity`, so the tail only clears `lastHurtMob` and
+    /// adds exhaustion.
+    #[test]
+    fn a_spear_stab_breaks_a_shulker_bullet() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+        let (mut region, id) = spear_region(GameMode::Survival);
+        let bullet = region.entities.spawn(Entity::new(
+            EntityKind::ShulkerBullet(Box::default()),
+            Vec3::new(0.5, 65.45, 2.5),
+        ));
+
+        on_stab(&mut region, id);
+
+        assert!(
+            region
+                .entities
+                .get(bullet)
+                .is_none_or(|entity| entity.removed)
+        );
+        let player = &region.players[&id];
+        assert_eq!(player.pending_exhaustion, ATTACK_EXHAUSTION);
+        assert_eq!(
+            player.combat_memory.view(player.entity_ticks).last_hurt_mob,
+            None
+        );
+    }
+
+    /// 点燃的 TNT 和下落方块 `isPickable`：`hurtServer` 恒假，带击退的矛照样 `push` 它们
+    /// （偏航 0 朝 +Z），算命中、走收尾。
+    ///
+    /// Primed TNT and falling blocks are pickable: `hurtServer` is always false, but a knockback
+    /// spear still `push`es them (yaw 0 faces +Z), which counts as a hit with the tail.
+    #[test]
+    fn a_spear_stab_pushes_primed_tnt_and_falling_blocks() {
+        use mc_bamboo_blocks::entity::Entity;
+        for falling in [false, true] {
+            let (mut region, id) = spear_region(GameMode::Survival);
+            let mut entity = if falling {
+                Entity::falling_block(
+                    BlockPos::new(0, 65, 2),
+                    mc_bamboo_blocks::BlockState(mc_bamboo_data::blocks::SAND),
+                )
+            } else {
+                Entity::primed_tnt(Vec3::new(0.5, 65.0, 2.5), 0.0)
+            };
+            entity.delta = Vec3::default();
+            let uid = region.entities.spawn(entity);
+
+            on_stab(&mut region, id);
+
+            let entity = region.entities.get(uid).expect("还在");
+            assert!(!entity.removed);
+            assert_eq!(entity.delta.x, 0.0);
+            assert!(
+                entity.delta.y >= 0.1,
+                "falling={falling}: {:?}",
+                entity.delta
+            );
+            assert!(
+                entity.delta.z >= 0.4,
+                "falling={falling}: {:?}",
+                entity.delta
+            );
+            assert_eq!(region.players[&id].pending_exhaustion, ATTACK_EXHAUSTION);
+        }
+    }
+
+    /// 风弹在 `#redirectable_projectile` 里：带击退的矛把旋风人的风弹按视线打回去（不走收尾、
+    /// 不加饥饿）；玩家的风弹 `noDeflectTicks` 没走完时打不回去，`AbstractWindCharge.push` 是空的，
+    /// 速度不动，但击退照样算命中、走收尾。
+    ///
+    /// Wind charges are `#redirectable_projectile`: a knockback spear sends a breeze's back
+    /// along the look (no tail, no exhaustion); a player's within `noDeflectTicks` refuses,
+    /// `AbstractWindCharge.push` is a no-op so its velocity stays, yet the knockback counts as a
+    /// hit with the tail.
+    #[test]
+    fn a_spear_stab_deflects_a_wind_charge_once_it_may_be_deflected() {
+        use mc_bamboo_blocks::entity::{
+            Entity, EntityKind,
+            wind_charge::{WindChargeShot, WindChargeVariant},
+        };
+        for variant in [WindChargeVariant::Breeze, WindChargeVariant::Player] {
+            let (mut region, id) = spear_region(GameMode::Survival);
+            let uid = region.entities.spawn(Entity::wind_charge(&WindChargeShot {
+                position: Vec3::new(0.5, 65.45, 2.5),
+                direction: Vec3::new(0.0, 0.0, -1.0),
+                power: 0.0,
+                uncertainty: 0.0,
+                variant,
+                owner: None,
+                owner_uuid: None,
+            }));
+
+            on_stab(&mut region, id);
+
+            let charge = region.entities.get(uid).expect("还在");
+            let EntityKind::WindCharge(state) = &charge.kind else {
+                panic!("风弹");
+            };
+            let player = &region.players[&id];
+            if variant == WindChargeVariant::Breeze {
+                assert_eq!(charge.delta, Vec3::view_vector(player.yaw, player.pitch));
+                assert_eq!(state.owner, Some(id.0));
+                assert_eq!(player.pending_exhaustion, 0.0);
+            } else {
+                assert_eq!(charge.delta, Vec3::default());
+                assert_eq!(state.owner, None);
+                assert_eq!(player.pending_exhaustion, ATTACK_EXHAUSTION);
+            }
         }
     }
 

@@ -56,6 +56,12 @@ pub(super) struct FishingCase {
     /// colliders, so on the hit tick the hook's `move` stops outside the boat.
     #[serde(default)]
     pub(super) boat: bool,
+    /// `fishing_hook_tnt`：`cow_pos` 处放一块静止的点燃的 TNT 代替牛，收竿比较它的速度。
+    ///
+    /// `fishing_hook_tnt`: a still primed TNT stands at `cow_pos` instead of the cow, and the
+    /// retrieve compares its velocity.
+    #[serde(default)]
+    pub(super) tnt: bool,
     pub(super) blocks: Vec<[i32; 4]>,
     /// 每刻：`[x,y,z,dx,dy,dz,yRot,xRot,state,onGround,inWater,removed,hookedData,biting,openWater,nibble,timeUntilLured,timeUntilHooked,hookSeed,levelSeed,particleCount]`。
     pub(super) frames: Vec<[i64; 21]>,
@@ -239,6 +245,14 @@ impl Report {
         {
             let mut world = World::new(&mut level, &mut ticks);
             Some(world.spawn_entity(Entity::boat(entity_type::OAK_BOAT, Vec3::new(cx, cy, cz))))
+        } else if let Some([cx, cy, cz]) = case.cow_pos
+            && case.tnt
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            // `new PrimedTnt(TNT, level)` 没有初速。 / `new PrimedTnt(TNT, level)` starts still.
+            let mut tnt = Entity::primed_tnt(Vec3::new(cx, cy, cz), 0.0);
+            tnt.delta = Vec3::default();
+            Some(world.spawn_entity(tnt))
         } else if let Some([cx, cy, cz]) = case.cow_pos
             && case.minecart
         {

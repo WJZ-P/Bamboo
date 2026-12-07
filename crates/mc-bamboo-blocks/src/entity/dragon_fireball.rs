@@ -248,13 +248,13 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFi
         if other.removed {
             return;
         }
-        // 船和矿车 `isPickable`：龙息火球不覆写 `onHitEntity`，在那里炸开。
-        // Boats and minecarts are pickable: the dragon fireball keeps `onHitEntity` and
-        // bursts there.
-        if other.is_redirectable_projectile()
-            || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
-            || super::hanging::is_block_attached_public(&other.kind)
-        {
+        // 船、矿车、末影水晶、点燃的 TNT 和下落方块 `isPickable`：龙息火球不覆写
+        // `onHitEntity`，在那里炸开；`noPhysics` 的潜影弹被 `AbstractHurtingProjectile.canHitEntity`
+        // 排除。
+        // Boats, minecarts, end crystals, primed TNT and falling blocks are pickable: the
+        // dragon fireball keeps `onHitEntity` and bursts there; the `noPhysics` shulker bullet
+        // is ruled out by `AbstractHurtingProjectile.canHitEntity`.
+        if other.is_nonliving_hurting_projectile_target() {
             consider(other.uid, other.bounding_box());
             return;
         }

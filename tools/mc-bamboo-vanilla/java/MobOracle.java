@@ -19079,6 +19079,7 @@ public final class MobOracle {
                 "fishing_hook_painting",
                 "fishing_hook_minecart",
                 "fishing_hook_boat",
+                "fishing_hook_tnt",
                 "fishing_open_water_treasure",
                 "fishing_enclosed_no_treasure")) {
             if (only != null && !name.startsWith(only)) continue;
@@ -19115,8 +19116,13 @@ public final class MobOracle {
         // Hooking a boat: boats are `canBeCollidedWith`, so on the hit tick the hook's `move`
         // stops outside the boat before it hooks it.
         boolean hookBoat = name.equals("fishing_hook_boat");
+        // 钩点燃的 TNT：`isPickable`，`FishingHook.canHitEntity` 照样钩住，收竿 `pullEntity` 拉它。
+        // Hooking primed TNT: it is pickable, so `FishingHook.canHitEntity` hooks it and
+        // retrieving runs `pullEntity` on it.
+        boolean hookTnt = name.equals("fishing_hook_tnt");
         // 钩画：`FishingHook.canHitEntity` 走 `Projectile.canHitEntity`，依附实体也能钩住。
-        boolean hookCow = name.equals("fishing_hook_cow") || hookPainting || hookMinecart || hookBoat;
+        boolean hookCow = name.equals("fishing_hook_cow") || hookPainting || hookMinecart || hookBoat
+                || hookTnt;
         boolean openOrEnclosed = name.equals("fishing_open_water_treasure")
                 || name.equals("fishing_enclosed_no_treasure");
         boolean enclosed = name.equals("fishing_enclosed_no_treasure");
@@ -19214,6 +19220,13 @@ public final class MobOracle {
             cowPos = new double[] {0.5, 64.0, 4.5};
             minecart = new net.minecraft.world.entity.vehicle.boat.Boat(
                     EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+            minecart.setId(level.fishingNextId++);
+            setRandom(minecart, level.entitySeeds.nextLong());
+            minecart.setPos(cowPos[0], cowPos[1], cowPos[2]);
+            level.tracked.add(minecart);
+        } else if (hookTnt) {
+            cowPos = new double[] {0.5, 64.0, 4.5};
+            minecart = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
             minecart.setId(level.fishingNextId++);
             setRandom(minecart, level.entitySeeds.nextLong());
             minecart.setPos(cowPos[0], cowPos[1], cowPos[2]);
@@ -19442,6 +19455,7 @@ public final class MobOracle {
                 + ",\"painting\":" + hookPainting
                 + ",\"minecart\":" + hookMinecart
                 + ",\"boat\":" + hookBoat
+                + ",\"tnt\":" + hookTnt
                 + ",\"blocks\":" + initialBlocks
                 + ",\"retrieveTick\":" + (retrieveTick == null ? "null" : retrieveTick)
                 + ",\"frames\":" + frames
@@ -32726,6 +32740,30 @@ public final class MobOracle {
                 "projectile_vehicle_wind_charge_boat",
                 "projectile_vehicle_breeze_wind_charge_minecart",
                 "projectile_vehicle_wind_charge_crystal",
+                // 第四批：`canBeHitByProjectile()` 的非载具目标。投掷物和唾沫照
+                // `Projectile.canHitEntity` 打潜影弹、末影水晶、点燃的 TNT 和下落方块；火球类
+                // （`AbstractHurtingProjectile.canHitEntity`）另把 `noPhysics` 的潜影弹排除。
+                // Batch four: non-vehicle targets of `canBeHitByProjectile()`. Throwables and spit
+                // hit shulker bullets, end crystals, primed TNT and falling blocks through
+                // `Projectile.canHitEntity`; the fireball family
+                // (`AbstractHurtingProjectile.canHitEntity`) also skips the `noPhysics` bullet.
+                "projectile_vehicle_snowball_bullet",
+                "projectile_vehicle_spit_bullet",
+                "projectile_vehicle_spit_crystal",
+                "projectile_vehicle_small_fireball_crystal",
+                "projectile_vehicle_small_fireball_primed",
+                "projectile_vehicle_wither_skull_crystal",
+                "projectile_vehicle_dragon_fireball_sand",
+                "projectile_vehicle_wind_charge_primed",
+                "projectile_vehicle_large_fireball_bullet",
+                "projectile_vehicle_large_fireball_crystal",
+                "projectile_vehicle_wither_skull_sand",
+                // 箭也照 `Projectile.canHitEntity` 打点燃的 TNT 和下落方块；它们的 `hurtServer`
+                // 返回假，箭走拒伤那一支反弹。
+                // Arrows hit primed TNT and falling blocks through `Projectile.canHitEntity` as
+                // well; their `hurtServer` returns false and the arrow bounces off.
+                "projectile_vehicle_arrow_primed",
+                "projectile_vehicle_arrow_sand",
         };
         int written = 0;
         for (String name : names) {
@@ -32760,6 +32798,11 @@ public final class MobOracle {
                         EntityTypes.MINECART, world);
                 case "tnt" -> target = new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(
                         EntityTypes.TNT_MINECART, world);
+                case "primed" -> target = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, world);
+                case "sand" -> target = new net.minecraft.world.entity.item.FallingBlockEntity(
+                        EntityTypes.FALLING_BLOCK, world);
+                case "bullet" -> target = new net.minecraft.world.entity.projectile.ShulkerBullet(
+                        EntityTypes.SHULKER_BULLET, world);
                 default -> target = new net.minecraft.world.entity.boss.enderdragon.EndCrystal(
                         world, 4.5, 64.0, 1.5);
             }
@@ -32801,6 +32844,7 @@ public final class MobOracle {
                 case "dragon_fireball" -> EntityTypes.DRAGON_FIREBALL;
                 case "spit" -> EntityTypes.LLAMA_SPIT;
                 case "wind_charge" -> EntityTypes.WIND_CHARGE;
+                case "arrow" -> EntityTypes.ARROW;
                 default -> EntityTypes.BREEZE_WIND_CHARGE;
             };
             var proj = projType.create(world, EntitySpawnReason.COMMAND);

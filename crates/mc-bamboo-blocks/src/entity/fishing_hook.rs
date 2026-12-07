@@ -326,9 +326,11 @@ impl World<'_> {
         self.add_prepared_entity(entity)
     }
 
-    /// `FishingHook.pullEntity`：把钩住的生物、掉落物、船或矿车拉向主人，返回拉拽增量。
+    /// `FishingHook.pullEntity`：把钩住的生物、掉落物、载具、点燃的 TNT、下落方块、潜影弹或
+    /// 末影水晶拉向主人。
     ///
-    /// Pulls a hooked mob, item entity, boat or minecart toward the owner; players are
+    /// Pulls a hooked mob, item entity, vehicle, primed TNT, falling block, shulker bullet or
+    /// end crystal toward the owner; players are
     /// client-authoritative and are pulled client-side via entity event 31, and so is a boat
     /// a player steers.
     pub fn pull_hooked_entity(&mut self, hook_pos: Vec3, owner_pos: Vec3, target: EntityUid) {
@@ -345,7 +347,15 @@ impl World<'_> {
                     .passengers
                     .first()
                     .is_none_or(|&passenger| passenger >= super::FIRST_ENTITY_ID),
-                EntityKind::Item(_) | EntityKind::Minecart(_) => true,
+                // 点燃的 TNT、下落方块、潜影弹和末影水晶也是服务端模拟，速度照加。
+                // Primed TNT, falling blocks, shulker bullets and end crystals are simulated
+                // by the server too and take the pull.
+                EntityKind::Item(_)
+                | EntityKind::Minecart(_)
+                | EntityKind::Tnt(_)
+                | EntityKind::FallingBlock(_)
+                | EntityKind::ShulkerBullet(_)
+                | EntityKind::EndCrystal(_) => true,
                 _ => false,
             };
             if can_simulate {
@@ -658,21 +668,17 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
         {
             return;
         }
-        // `FishingHook.canHitEntity`：`Projectile.canHitEntity`（含依附实体：画、展示框、
-        // 拴绳结、坐垫，以及船和矿车，`setHookedEntity` 后跟着它的 `getY(0.8)`）或者活着的
-        // 掉落物。
-        // `FishingHook.canHitEntity`: `Projectile.canHitEntity` (block-attached entities, boats
-        // and minecarts included; the hook then follows their `getY(0.8)`) or a live item entity.
+        // `FishingHook.canHitEntity`：`Projectile.canHitEntity`（`canBeHitByProjectile()` 的
+        // 非活体都算：依附实体、船、矿车、末影水晶、潜影弹、点燃的 TNT、下落方块，
+        // `setHookedEntity` 后跟着它的 `getY(0.8)`）或者活着的掉落物。
+        // `FishingHook.canHitEntity`: `Projectile.canHitEntity` (every non-living
+        // `canBeHitByProjectile()` target: block-attached entities, boats, minecarts, end
+        // crystals, shulker bullets, primed TNT and falling blocks; the hook then follows their
+        // `getY(0.8)`) or a live item entity.
         let can_hit = match &other.kind {
             KindPublic::Mob(mob) => mob.health > 0.0,
-            KindPublic::Item { .. }
-            | KindPublic::Painting(_)
-            | KindPublic::ItemFrame(_)
-            | KindPublic::LeashKnot { .. }
-            | KindPublic::Cushion(_)
-            | KindPublic::Boat(_)
-            | KindPublic::Minecart(_) => true,
-            _ => other.is_redirectable_projectile(),
+            KindPublic::Item { .. } => true,
+            _ => other.is_nonliving_projectile_target(),
         };
         if can_hit {
             consider(
