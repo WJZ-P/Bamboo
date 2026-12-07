@@ -4265,6 +4265,16 @@ public final class MobOracle {
                     .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 3));
             berries.mob(7, 0.5, 64.0, 0.5, 0.0F, 25L, 0);
             scenes.add(berries);
+            // 叼着浆果被打死：`Fox.dropAllDeathLoot` 先掉嘴里的东西再清槽位（UNEQUIP）。
+            // Killed while holding berries: `Fox.dropAllDeathLoot` drops the mouth item, then
+            // clears the slot (UNEQUIP).
+            Scene berryDeath = new Scene("fox_berries_death").ticks(300).gameEvents();
+            Scenes.ground(berryDeath, 10);
+            berryDeath.set(2, 64, 0, Blocks.SWEET_BERRY_BUSH.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 3));
+            berryDeath.mob(7, 0.5, 64.0, 0.5, 0.0F, 25L, 0);
+            berryDeath.hurts.add(new double[] {280, 0, 100.0, -2});
+            scenes.add(berryDeath);
             for (long seed : new long[] {41L, 43L}) {
                 // 兔子死后掉的东西 Java 一侧不进实体表，场景在狐狸去捡之前结束。
                 Scene hunt = new Scene("fox_hunt_" + seed).ticks(seed == 41L ? 270 : 115);

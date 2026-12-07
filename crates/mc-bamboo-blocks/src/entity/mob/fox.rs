@@ -926,7 +926,13 @@ pub(super) fn drop_mouth_item(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
     }
     mob.equipment
         .set(EquipmentSlot::MainHand, ItemStack::empty());
+    // `spawnAtLocation` 之后 `setItemSlot(MAINHAND, EMPTY)`：`onEquipItem` 发 `UNEQUIP`。
+    // `setItemSlot(MAINHAND, EMPTY)` after `spawnAtLocation`: `onEquipItem` sends `UNEQUIP`.
+    let unequip = super::living::equip_event_kind(me, &mouth, &ItemStack::empty());
     ctx.emit(Command::DropItem { stack: mouth }, me);
+    if let Some(event) = unequip {
+        super::living::own_game_event(me, ctx, event);
+    }
 }
 
 /// `Fox.isPathClear`：朝目标 6 段，每段头顶 1..3 格都得能被替换。
