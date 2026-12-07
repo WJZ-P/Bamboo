@@ -3526,7 +3526,9 @@ public final class MobOracle {
             scenes.add(axe);
             // 劫掠兽撞上举起的盾：一半概率眩晕（40 刻、39 号事件、互推），否则强击退。
             // A ravager hits a raised shield: half the time it is stunned, else knocks back.
-            scenes.add(base("shield_ravager_stun", 160, 2, Items.SHIELD, 5)
+            // 也比游戏事件：眩晕结束后的咆哮（`Ravager.roar` 的 ENTITY_ACTION）。
+            // Game events too: the roar after the stun (`Ravager.roar`'s ENTITY_ACTION).
+            scenes.add(base("shield_ravager_stun", 160, 2, Items.SHIELD, 5).gameEvents()
                     .mob(55, 0.5, 64.0, 3.5, 180.0F, 9104L, 0));
             // 拿着图腾的玩家被打死：血量 1、清空效果后挂再生 / 伤害吸收 / 抗火、35 号事件。
             // A player holding a totem takes a fatal blow and is saved.
@@ -4679,6 +4681,14 @@ public final class MobOracle {
             wet.fill(-1, 63, -1, 1, 63, 1, Scenes.WATER);
             wet.mob(8, 0.5, 63.0, 0.5, 0.0F, 81L, 0);
             scenes.add(wet);
+            // 地面上一格浅水：狼走出来就甩水（`Wolf.tick` 的 WOLF_SHAKE 和 ENTITY_ACTION）。
+            // One block of shallow water on the ground: the wolf walks out and shakes
+            // (`Wolf.tick`'s WOLF_SHAKE and ENTITY_ACTION).
+            Scene shallow = new Scene("wolf_wet_shallow").ticks(800).gameEvents();
+            Scenes.ground(shallow, 10);
+            shallow.fill(0, 64, 0, 0, 64, 0, Scenes.WATER);
+            shallow.mob(8, 0.5, 64.0, 0.5, 0.0F, 82L, 0);
+            scenes.add(shallow);
             Scene puppy = new Scene("wolf_puppy").ticks(300);
             Scenes.ground(puppy, 15);
             puppy.mob(8, 0.5, 64.0, 0.5, 0.0F, 91L, -24000);
@@ -5268,6 +5278,17 @@ public final class MobOracle {
                 eat.interact(60, 0, 0, bamboo, 0);
                 eat.hurts.add(new double[] {200, 0, 1.0, 0});
                 scenes.add(eat);
+                // 不打断：坐着把第二份竹子吃完（`handleEating` 的 UNEQUIP 和 EAT）。
+                // Left alone: the panda finishes the second bamboo while sitting
+                // (`handleEating`'s UNEQUIP and EAT).
+                Scene full = new Scene("panda_bamboo_eat").ticks(600).drops().packets().gameEvents();
+                full.realPlayers = true;
+                ground(full, 8);
+                full.panda(0.5, 64.0, 0.5, 0.0F, 507L, 0, 0, 0, Items.AIR);
+                full.player(1.5, 64.0, 0.5, Items.AIR);
+                full.interact(3, 0, 0, bamboo, 0);
+                full.interact(60, 0, 0, bamboo, 0);
+                scenes.add(full);
             }
             {
                 // 繁殖：附近有竹子，两只成年熊猫进入求爱并生下幼崽。

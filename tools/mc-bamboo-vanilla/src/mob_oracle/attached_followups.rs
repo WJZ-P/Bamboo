@@ -602,7 +602,12 @@ impl Report {
                 for t in 1..=2 {
                     ticks.set_time(1000 + t);
                     let mut world = World::new(&mut level, &mut ticks);
-                    world.tick_entities();
+                    // Java 一侧只 tick 船本身（`target.tick()`），掉出来的船物品不 tick，
+                    // 所以这里也只 tick 船：物品在岩浆里烧的 `ENTITY_DAMAGE` 两边都不比。
+                    // The Java side ticks only the boat (`target.tick()`), never the dropped
+                    // boat item, so tick only the boat here too: neither side compares the
+                    // item's `ENTITY_DAMAGE` from burning in lava.
+                    let _ = world.tick_one_entity_kept(target_uid);
                     for eff in world.drain_effects() {
                         if let Effect::Sound { sound, .. } = eff {
                             ours_sounds.push(sound);
