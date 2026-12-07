@@ -1953,13 +1953,33 @@ pub enum Command {
     },
     /// 正在 tick 的载具自己受环境伤害（岩浆、着火）：走 `VehicleEntity.hurtServer`
     /// （[`crate::World::hurt_ticking_vehicle`]）；岩浆再按 `Entity.lavaHurt` 放烧伤声。
+    /// `hits` 是 `applyEffectsFromBlocks` 里排下的次数：`applyAndClear` 见到实体死了就停，
+    /// 已移除的实体也不再进 `applyEffectsFromBlocks`。`tail` 是矿车 `tick` 末尾
+    /// `isInLava()` 那一次，载具已移除时 `hurtServer` 照样返回真、照样放声。
     ///
     /// The ticking vehicle takes environmental damage (lava, fire) through
     /// `VehicleEntity.hurtServer` ([`crate::World::hurt_ticking_vehicle`]); lava then plays the
-    /// burn sound like `Entity.lavaHurt`.
+    /// burn sound like `Entity.lavaHurt`. `hits` are the calls queued in `applyEffectsFromBlocks`:
+    /// `applyAndClear` stops once the entity is dead, and a removed entity skips
+    /// `applyEffectsFromBlocks`. `tail` is the minecart's own `isInLava()` call at the end of its
+    /// `tick`, where a removed vehicle still returns true and still plays the sound.
     VehicleEnvironmentHurt {
         kind: super::mob::DamageKind,
         amount: f32,
+        hits: u32,
+        tail: bool,
+    },
+    /// `level.playSound(null, x, y, z, sound, source, volume, pitch)`：已经算好音高（随机数在
+    /// tick 里按官方顺序取过）。
+    ///
+    /// `level.playSound(null, x, y, z, sound, source, volume, pitch)` with the pitch already
+    /// drawn in the tick, in vanilla order.
+    PlaySound {
+        sound: u16,
+        source: mc_bamboo_data::sounds::SoundSource,
+        position: Vec3,
+        volume: f32,
+        pitch: f32,
     },
     /// 容器物品被毁时在原地生成一件掉落物，速度用实体自己的随机源。
     /// `ItemUtils.onContainerDestroyed`: `new ItemEntity(level, x, y, z, stack)`.
@@ -2945,6 +2965,39 @@ impl Command {
     }
 }
 
+/// 正在 tick 的载具挨一下环境伤害：`VehicleEntity.hurtServer`，岩浆时再按 `Entity.lavaHurt`
+/// 在 `hurtServer` 为真（已移除也返回真）、`shouldPlayLavaHurtSound` 缺省为真、不静音时放
+/// `GENERIC_BURN`，音高取实体随机数。
+///
+/// One environmental hit on the ticking vehicle: `VehicleEntity.hurtServer`, then for lava,
+/// like `Entity.lavaHurt`, `GENERIC_BURN` when `hurtServer` returned true (a removed vehicle
+/// does too), `shouldPlayLavaHurtSound` defaults to true and the vehicle is not silent, with a
+/// pitch from the entity random.
+fn vehicle_environment_hit(
+    me: &mut Entity,
+    world: &mut World,
+    source: &super::mob::DamageSource,
+    amount: f32,
+) {
+    let hurt = world.hurt_ticking_vehicle(me, source, amount);
+    let silent = match &me.kind {
+        super::EntityKind::Boat(boat) => boat.silent,
+        super::EntityKind::Minecart(cart) => cart.silent,
+        _ => false,
+    };
+    if hurt && source.kind == super::mob::DamageKind::Lava && !silent {
+        let pitch = 2.0 + me.random.next_float() * 0.4;
+        world.play_sound(
+            me.position,
+            mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.burn"),
+            mc_bamboo_data::sounds::NEUTRAL,
+            0.4,
+            pitch,
+            false,
+        );
+    }
+}
+
 /// 所有命令共用的落地入口。两种驱动调的是同一个函数。
 ///
 /// `me` 是发出者，`world` 有整个 region 的写权限。处理函数直接改世界、改别的实体、
@@ -3337,25 +3390,31 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::DropItem { stack } => {
             world.spawn_at_location(me.position, stack);
         }
-        Command::VehicleEnvironmentHurt { kind, amount } => {
+        Command::VehicleEnvironmentHurt {
+            kind,
+            amount,
+            hits,
+            tail,
+        } => {
             let source = super::mob::DamageSource::environment(kind);
-            let hurt = world.hurt_ticking_vehicle(me, &source, amount);
-            // `Entity.lavaHurt`：`hurtServer` 为真（已移除也返回真）、`shouldPlayLavaHurtSound`
-            // 缺省为真、不静音时放 `GENERIC_BURN`，音高取实体随机数。
-            // `Entity.lavaHurt`: when `hurtServer` returns true (a removed vehicle does too),
-            // `shouldPlayLavaHurtSound` defaults to true and the entity is not silent, play
-            // `GENERIC_BURN` with a pitch from the entity random.
-            if hurt && kind == super::mob::DamageKind::Lava {
-                let pitch = 2.0 + me.random.next_float() * 0.4;
-                world.play_sound(
-                    me.position,
-                    mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.burn"),
-                    mc_bamboo_data::sounds::NEUTRAL,
-                    0.4,
-                    pitch,
-                    false,
-                );
+            for _ in 0..hits {
+                if me.removed {
+                    break;
+                }
+                vehicle_environment_hit(me, world, &source, amount);
             }
+            if tail {
+                vehicle_environment_hit(me, world, &source, amount);
+            }
+        }
+        Command::PlaySound {
+            sound,
+            source,
+            position,
+            volume,
+            pitch,
+        } => {
+            world.play_sound(position, sound, source, volume, pitch, false);
         }
         Command::DropItemAtPosition { stack, position } => {
             if !stack.is_empty() {

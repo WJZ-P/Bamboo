@@ -108,6 +108,11 @@ pub struct Boat {
     pub custom_name: Option<Tag>,
     /// 是否显示自定义名。 / Whether the name is visible.
     pub custom_name_visible: bool,
+    /// `Entity.isSilent`（`DATA_SILENT`，存档键 `Silent`）：岩浆烧伤声和划桨声都看它。
+    ///
+    /// `Entity.isSilent` (`DATA_SILENT`, save key `Silent`): gates the lava burn sound and the
+    /// paddle sound.
+    pub silent: bool,
     /// `VehicleEntity.DATA_ID_HURT`。
     pub hurt_time: i32,
     /// 永久无敌的载具仍可被创造模式的攻击者摧毁。
@@ -172,6 +177,7 @@ impl Boat {
             events: Vec::new(),
             custom_name: None,
             custom_name_visible: false,
+            silent: false,
             hurt_time: 0,
             invulnerable: false,
             hurt_dir: 1,
@@ -234,6 +240,8 @@ pub struct BoatPublic {
     pub custom_name: Option<Tag>,
     /// 是否显示自定义名。 / Whether the name is visible.
     pub custom_name_visible: bool,
+    /// `DATA_SILENT`。 / `DATA_SILENT`.
+    pub silent: bool,
     pub hurt_time: i32,
     pub hurt_dir: i32,
     pub damage: f32,
@@ -250,6 +258,7 @@ impl BoatPublic {
             entity_type: boat.entity_type,
             custom_name: boat.custom_name.clone(),
             custom_name_visible: boat.custom_name_visible,
+            silent: boat.silent,
             hurt_time: boat.hurt_time,
             hurt_dir: boat.hurt_dir,
             damage: boat.damage,
@@ -558,7 +567,11 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 
     // 官方 `Entity.tick()` 的 `updateFluidInteraction`（super.tick）在
     // `floatBoat` 之前：水流先加进 delta，再被 `floatBoat` 的阻力乘一次。
-    if apply_water_current(&mut boat, me, view) {
+    let (splashed, touching_lava) = apply_water_current(&mut boat, me, view);
+    // `isInLava()` = `!firstTick && isInFluid(LAVA)`；`baseTick` 的着火伤害看它。
+    // `isInLava()` = `!firstTick && isInFluid(LAVA)`; `baseTick`'s fire damage reads it.
+    let in_lava = touching_lava && !me.first_tick;
+    if splashed {
         // `doWaterSplashEffect`：服务端只剩随机数和 `gameEvent(SPLASH)`，来源是船自己。
         // `doWaterSplashEffect`: on the server only the draws and `gameEvent(SPLASH)` from
         // the boat itself remain.
@@ -595,32 +608,33 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         boat.delta_rotation = 0.0;
     }
 
-    // `applyEffectsFromBlocks()` 调两次，每次都对穿过的气泡柱格子调 `entityInside`。
+    // 官方 `Entity.baseTick` 的着火：`remainingFireTicks % 20 == 0 && !isInLava()` 时
+    // `hurtServer(onFire, 1)`，判断用递减前的值，之后每刻 `remainingFireTicks--`。
+    // Vanilla `Entity.baseTick` fire: `hurtServer(onFire, 1)` when `remainingFireTicks % 20 == 0
+    // && !isInLava()`, judged before the countdown, then `remainingFireTicks--` every tick.
+    let fire_hit = me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 && !in_lava;
+    if me.remaining_fire_ticks > 0 {
+        me.remaining_fire_ticks -= 1;
+    }
+    // `applyEffectsFromBlocks()` 调两次，每次都对穿过的气泡柱格子调 `entityInside`，每个碰到的
+    // 岩浆格排一次 `lavaHurt`。
     // `applyEffectsFromBlocks()` runs twice, each time calling `entityInside` on the
-    // bubble-column cells it crosses.
+    // bubble-column cells it crosses and queueing one `lavaHurt` per lava cell it touches.
+    let mut lava_hits = 0;
     for _ in 0..2 {
         let mut triggers = me.apply_effects_from_blocks(ctx.blocks());
+        lava_hits += triggers.lava_hits();
         let columns = triggers.take_bubble_columns();
         triggers.emit(me, ctx);
         for (pos, down) in columns {
             bubble_column_inside(&mut boat, me, ctx, pos, down);
         }
     }
-    let view = ctx.blocks();
-    // 官方 `Entity.baseTick` 的着火和 `applyEffectsFromBlocks` 里的岩浆：都调
-    // `VehicleEntity.hurtServer`（岩浆 4.0、火 1.0），在这一刻末尾按次数落地。
-    // Vanilla's `Entity.baseTick` fire and the lava inside `applyEffectsFromBlocks` both call
-    // `VehicleEntity.hurtServer` (lava 4.0, fire 1.0); the hits land at the end of this tick.
-    let environment = environment_damage(me, view);
-    // `Entity.baseTick`：伤害判断用递减前的值，之后每刻 `remainingFireTicks--`。
-    if me.remaining_fire_ticks > 0 {
-        me.remaining_fire_ticks -= 1;
-    }
     // `LavaFluid.entityInside` 的 `LAVA_IGNITE`：`lavaIgnite` → `igniteForSeconds(15)`，在
     // `lavaHurt` 之前；船不防火。
     // `LavaFluid.entityInside`'s `LAVA_IGNITE`: `lavaIgnite` → `igniteForSeconds(15)`, before
     // `lavaHurt`; boats are not fire immune.
-    if matches!(environment, Some((DamageKind::Lava, ..))) {
+    if lava_hits > 0 {
         me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
     }
     tick_bubble_column(&mut boat, me, ctx);
@@ -634,8 +648,43 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         if paddling {
             let before = f64::from(boat.paddle_positions[index] % 6.283_185_5_f32);
             let after = f64::from((boat.paddle_positions[index] + PADDLE_SPEED) % 6.283_185_5_f32);
-            if before <= PADDLE_SOUND_TIME && after >= PADDLE_SOUND_TIME {
-                let _ = me.random.next_float();
+            // 静音的船整段跳过；`getPaddleSound()` 重新 `getStatus()`，空中没有声音也不取数。
+            // A silent boat skips it all; `getPaddleSound()` re-runs `getStatus()`, and in the
+            // air there is no sound and no draw.
+            if !boat.silent && before <= PADDLE_SOUND_TIME && after >= PADDLE_SOUND_TIME {
+                let sound = match get_status(&mut boat, me, ctx.blocks()) {
+                    Status::InWater | Status::UnderWater | Status::UnderFlowingWater => {
+                        Some("minecraft:entity.boat.paddle_water")
+                    }
+                    Status::OnLand => Some("minecraft:entity.boat.paddle_land"),
+                    Status::InAir => None,
+                };
+                if let Some(sound) = sound {
+                    // `getViewVector(1)`：左桨在 `(+z, -x)`，右桨在 `(-z, +x)`。
+                    // `getViewVector(1)`: the left paddle sits at `(+z, -x)`, the right at
+                    // `(-z, +x)`.
+                    let view = Vec3::view_vector(me.y_rot, 0.0);
+                    let (dx, dz) = if index == 1 {
+                        (-view.z, view.x)
+                    } else {
+                        (view.z, -view.x)
+                    };
+                    let pitch = 0.8 + 0.4 * me.random.next_float();
+                    ctx.emit(
+                        Command::PlaySound {
+                            sound: mc_bamboo_data::sounds::sound_event(sound),
+                            source: mc_bamboo_data::sounds::NEUTRAL,
+                            position: Vec3::new(
+                                me.position.x + dx,
+                                me.position.y,
+                                me.position.z + dz,
+                            ),
+                            volume: 1.0,
+                            pitch,
+                        },
+                        me,
+                    );
+                }
             }
             boat.paddle_positions[index] += PADDLE_SPEED;
         } else {
@@ -728,12 +777,31 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if let super::EntityKind::Boat(boat_box) = &mut me.kind {
         **boat_box = boat;
     }
-    // 状态写回之后再受伤：`World::hurt_vehicle` 读写的是整条船。
+    // 状态写回之后再受伤：`World::hurt_vehicle` 读写的是整条船。着火（`baseTick`）在岩浆
+    // （`applyEffectsFromBlocks`）之前。
     // Hurt only after the state is written back: `World::hurt_vehicle` works on the whole boat.
-    if let Some((kind, amount, hits)) = environment {
-        for _ in 0..hits {
-            ctx.emit(Command::VehicleEnvironmentHurt { kind, amount }, me);
-        }
+    // Fire (`baseTick`) comes before lava (`applyEffectsFromBlocks`).
+    if fire_hit {
+        ctx.emit(
+            Command::VehicleEnvironmentHurt {
+                kind: DamageKind::OnFire,
+                amount: 1.0,
+                hits: 1,
+                tail: false,
+            },
+            me,
+        );
+    }
+    if lava_hits > 0 {
+        ctx.emit(
+            Command::VehicleEnvironmentHurt {
+                kind: DamageKind::Lava,
+                amount: 4.0,
+                hits: lava_hits,
+                tail: false,
+            },
+            me,
+        );
     }
 }
 
@@ -1091,11 +1159,13 @@ fn handle_bubble_column_effect(me: &mut Entity, down: bool) {
 /// below 0.4, and apply the current. It also records the two separate
 /// `isInFluid(WATER)` and `isEyeInFluid(WATER)` states.
 ///
-/// 返回这一刻是否刚碰到水（`!wasTouchingWater && !firstTick`），调用方据此溅水。
-/// Returns whether the boat just touched water (`!wasTouchingWater && !firstTick`); the
-/// caller then splashes.
+/// 返回这一刻是否刚碰到水（`!wasTouchingWater && !firstTick`），调用方据此溅水；以及同一次
+/// 扫描里的 `isInFluid(LAVA)`（有岩浆面不低于盒底）。
+/// Returns whether the boat just touched water (`!wasTouchingWater && !firstTick`), for the
+/// caller's splash, and `isInFluid(LAVA)` from the same scan (a lava surface at or above the
+/// bottom of the box).
 #[must_use]
-fn apply_water_current(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView) -> bool {
+fn apply_water_current(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView) -> (bool, bool) {
     let bounds = me.bounding_box().deflated(0.001);
     let x0 = mth::floor(bounds.min_x);
     let x1 = mth::ceil(bounds.max_x) - 1;
@@ -1105,9 +1175,10 @@ fn apply_water_current(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView) -
     let z1 = mth::ceil(bounds.max_z) - 1;
     // `hasFluidAndLoaded`：任何一个相关区块没加载就整段跳过。
     if !fluid_area_loaded(view, x0 - 1, y0, z0 - 1, x1 + 1, z1 + 1) {
-        return false;
+        return (false, false);
     }
     let entity_min_y = me.position.y;
+    let mut in_lava = false;
     let block_x = mth::floor(me.position.x);
     let block_z = mth::floor(me.position.z);
     // `Entity.getEyePosition()`：船的 `eyeHeight` 是官方 `EntityTypes` 里的
@@ -1122,7 +1193,14 @@ fn apply_water_current(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView) -
             for z in z0..=z1 {
                 let pos = BlockPos::new(x, y, z);
                 let fluid = view.fluid_state(pos);
-                if fluid.is_empty() || !fluid.is_tagged(fluid_tags::WATER) {
+                if fluid.is_empty() {
+                    continue;
+                }
+                if !fluid.is_tagged(fluid_tags::WATER) {
+                    in_lava = in_lava
+                        || (fluid.is_lava()
+                            && f64::from(y) + f64::from(view.fluid_height(fluid, pos))
+                                >= bounds.min_y);
                     continue;
                 }
                 let fy = f64::from(y);
@@ -1159,7 +1237,7 @@ fn apply_water_current(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView) -
     if height > 0.0 && count > 0 {
         apply_current(me, &current, 0.014);
     }
-    splashed
+    (splashed, in_lava)
 }
 
 /// `FlowingFluid.getFlow` 用的相机高度：水源且上方方块顶面结实时为 1.0，
@@ -1249,41 +1327,6 @@ pub(crate) fn first_passenger_is_player(me: &Entity) -> bool {
 
 /// `Entity.igniteForSeconds(15)` 的刻数。 / The ticks of `Entity.igniteForSeconds(15)`.
 const LAVA_FIRE_TICKS: i32 = 300;
-
-/// 返回这一刻的环境伤害种类、伤害量和它发生的次数：官方 `AbstractBoat.tick` 把
-/// `applyEffectsFromBlocks()` 调两次，每次穿过岩浆都 `lavaHurt()` 一次，
-/// 所以岩浆是两次 4.0；火伤害只在 `baseTick` 里每 20 刻一次 1.0。
-///
-/// Returns the kind, the damage and how many times it lands: `AbstractBoat.tick` calls
-/// `applyEffectsFromBlocks()` twice, each lava crossing deals 4.0, so lava hits
-/// twice; fire damage lands once every 20 ticks.
-fn environment_damage(me: &Entity, view: &dyn BlockView) -> Option<(DamageKind, f32, usize)> {
-    let bb = me.bounding_box();
-    let mut in_lava = false;
-    for x in mth::floor(bb.min_x)..mth::ceil(bb.max_x) {
-        for y in mth::floor(bb.min_y)..mth::ceil(bb.max_y) {
-            for z in mth::floor(bb.min_z)..mth::ceil(bb.max_z) {
-                if view
-                    .fluid_state(BlockPos::new(x, y, z))
-                    .is_tagged(fluid_tags::LAVA)
-                {
-                    in_lava = true;
-                }
-            }
-        }
-    }
-    // `Entity.lavaHurt()`：`hurtServer(damageSources.lava(), 4.0F)`，
-    // `applyEffectsFromBlocks()` 两次各来一次。
-    if in_lava {
-        return Some((DamageKind::Lava, 4.0, 2));
-    }
-    // `Entity.baseTick`：`remainingFireTicks % 20 == 0 && !isInLava()` 时
-    // `hurtServer(damageSources.onFire(), 1.0F)`；其余刻只递减火刻数。
-    if me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 {
-        return Some((DamageKind::OnFire, 1.0, 1));
-    }
-    None
-}
 
 #[cfg(test)]
 mod tests {
@@ -1480,6 +1523,89 @@ mod tests {
         assert_eq!(
             world.entity(cow).and_then(|entity| entity.vehicle),
             Some(boat)
+        );
+    }
+
+    /// `AbstractBoat.tick` 的划桨声：玩家划桨、桨的角度越过 `PADDLE_SOUND_TIME` 的那一刻，在
+    /// 左桨旁放 `paddle_land`（船在地上），音高 `0.8 + 0.4 * nextFloat`；静音的船整段跳过，也不
+    /// 取随机数。改坏确认：去掉静音门控时第二个断言失败。
+    ///
+    /// The paddle sound in `AbstractBoat.tick`: on the tick a player's paddle crosses
+    /// `PADDLE_SOUND_TIME`, `paddle_land` plays beside the left paddle (the boat is on land) with a
+    /// pitch of `0.8 + 0.4 * nextFloat`; a silent boat skips it all, draw included.
+    #[test]
+    fn a_paddling_boat_plays_the_paddle_sound_unless_silent() {
+        use crate::{BlockTicks, Effect, World, entity::EntityKind, testing::TestLevel};
+
+        let run = |silent: bool| {
+            let mut level = TestLevel::new();
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    level.set(
+                        BlockPos::new(x, 63, z),
+                        BlockState(mc_bamboo_data::blocks::STONE),
+                    );
+                }
+            }
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let boat = world.spawn_entity(Entity::boat(ids::OAK_BOAT, Vec3::new(0.5, 64.0, 0.5)));
+            world.with_entity_mut(boat, &mut |entity| {
+                entity.random = crate::entity::JavaRandom::new(5);
+                entity.y_rot = 90.0;
+                // 玩家的编号在实体编号之下：第一乘客是玩家时服务端不清桨。
+                // Player ids sit below entity ids: with a player first, the server keeps the
+                // paddles.
+                entity.passengers.push(1);
+                if let EntityKind::Boat(data) = &mut entity.kind {
+                    data.silent = silent;
+                    data.paddle_left = true;
+                    data.paddle_positions[0] = 0.5;
+                }
+            });
+            let _ = world.drain_effects();
+            let kept = world.tick_one_entity_kept(boat).expect("船还在");
+            let sounds: Vec<_> = world
+                .drain_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Sound {
+                        sound,
+                        x,
+                        y,
+                        z,
+                        volume,
+                        pitch,
+                        ..
+                    } => Some((sound, x, y, z, volume, pitch)),
+                    _ => None,
+                })
+                .collect();
+            (sounds, kept.random)
+        };
+        let mut expected = crate::entity::JavaRandom::new(5);
+        let pitch = 0.8 + 0.4 * expected.next_float();
+        let view = Vec3::view_vector(90.0, 0.0);
+        let (sounds, mut random) = run(false);
+        assert_eq!(
+            sounds,
+            vec![(
+                i32::from(mc_bamboo_data::sounds::sound_event(
+                    "minecraft:entity.boat.paddle_land"
+                )),
+                0.5 + view.z,
+                64.0,
+                0.5 - view.x,
+                1.0,
+                pitch,
+            )]
+        );
+        assert_eq!(random.next_long(), expected.next_long());
+        let (sounds, mut random) = run(true);
+        assert!(sounds.is_empty(), "静音的船不放划桨声");
+        assert_eq!(
+            random.next_long(),
+            crate::entity::JavaRandom::new(5).next_long()
         );
     }
 

@@ -444,8 +444,12 @@ public final class MobOracle {
             if (only == null || "projectile_left_owner".startsWith(only) || only.startsWith("projectile_left_owner")) {
                 cases += playProjectileLeftOwner(official, out, only);
             }
-            if (only == null || "boat_environment".startsWith(only) || only.startsWith("boat_environment")) {
+            if (only == null || "boat_environment".startsWith(only) || only.startsWith("boat_environment")
+                    || only.startsWith("minecart_environment")) {
                 cases += playBoatEnvironment(official, out, only);
+            }
+            if (only == null || "item_environment".startsWith(only) || only.startsWith("item_environment")) {
+                cases += playItemEnvironment(official, out, only);
             }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
@@ -31654,6 +31658,11 @@ public final class MobOracle {
                 "boat_environment_chest_lava",
                 "boat_environment_fire",
                 "boat_environment_fire_invulnerable",
+                "boat_environment_lava_silent",
+                "minecart_environment_lava",
+                "minecart_environment_lava_silent",
+                "minecart_environment_tnt_lava",
+                "minecart_environment_tnt_lava_wide",
         };
         int written = 0;
         for (String name : names) {
@@ -31661,6 +31670,10 @@ public final class MobOracle {
             boolean lava = name.contains("_lava");
             boolean chest = name.contains("_chest_");
             boolean invulnerable = name.endsWith("_invulnerable");
+            boolean silent = name.endsWith("_silent");
+            boolean minecart = name.startsWith("minecart_");
+            boolean tnt = name.contains("_tnt_");
+            boolean wide = name.endsWith("_wide");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
@@ -31676,14 +31689,27 @@ public final class MobOracle {
             if (lava) {
                 world.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.LAVA.defaultBlockState());
             }
+            if (wide) {
+                world.blocks.put(BlockPos.asLong(3, 64, 0), Blocks.LAVA.defaultBlockState());
+            }
             world.nextId = FIRST_ID;
             // 船自己先从岛种子源取一个种子（Bamboo 生成船时取的），掉落物按生成先后接着取。
             // The boat takes the first island seed (Bamboo draws it when spawning the boat);
             // the drops follow in spawn order.
             world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
             world.entitySeeds.nextLong();
-            net.minecraft.world.entity.vehicle.boat.AbstractBoat boat;
-            if (chest) {
+            net.minecraft.world.entity.vehicle.VehicleEntity boat;
+            if (minecart) {
+                // 矿车：旧行为，`move` 和 `OldMinecartBehavior.tick` 各一次原地的
+                // `applyEffectsFromBlocks`，`AbstractMinecart.tick` 末尾再看 `isInLava()`。
+                // `_wide` 横跨两格岩浆。
+                // Minecarts: the old behaviour, one stationary `applyEffectsFromBlocks` in `move`
+                // and one in `OldMinecartBehavior.tick`, then `isInLava()` at the end of
+                // `AbstractMinecart.tick`. `_wide` straddles two lava cells.
+                boat = tnt
+                        ? new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(EntityTypes.TNT_MINECART, world)
+                        : new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, world);
+            } else if (chest) {
                 var cb = new net.minecraft.world.entity.vehicle.boat.ChestBoat(
                         EntityTypes.OAK_CHEST_BOAT, world, () -> Items.OAK_CHEST_BOAT);
                 cb.setItem(0, new ItemStack(Items.DIAMOND, 3));
@@ -31694,9 +31720,12 @@ public final class MobOracle {
                         EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
             }
             boat.setId(FIRST_ID);
-            boat.setPos(4.5, 64.0, 0.5);
+            boat.setPos(wide ? 4.0 : 4.5, 64.0, 0.5);
             if (invulnerable) {
                 boat.setPermanentlyInvulnerable(true);
+            }
+            if (silent) {
+                boat.setSilent(true);
             }
             if (!lava) {
                 boat.setRemainingFireTicks(40);
@@ -31717,8 +31746,11 @@ public final class MobOracle {
                     boat.tickCount++;
                     boat.tick();
                 }
+                int fuse = boat instanceof net.minecraft.world.entity.vehicle.minecart.MinecartTNT cart
+                        ? cart.getFuse() : -1;
                 frames.add(tick + ":" + Float.floatToRawIntBits(boat.getDamage()) + ":" + boat.getHurtTime()
-                        + ":" + boat.getHurtDir() + ":" + boat.getRemainingFireTicks() + ":" + boat.isRemoved());
+                        + ":" + boat.getHurtDir() + ":" + boat.getRemainingFireTicks() + ":" + boat.isRemoved()
+                        + ":" + fuse);
                 for (long[] sound : world.soundLog) {
                     if (!firstSound) sounds.append(',');
                     firstSound = false;
@@ -31745,7 +31777,8 @@ public final class MobOracle {
                     // item from `spawnAtLocation` gets its velocity from its own random, replayed in
                     // constructor order (UUID, bobOffs, yRot, dx, dz).
                     long seed = world.entitySeeds.nextLong();
-                    if (item.getItem().is(Items.OAK_BOAT) || item.getItem().is(Items.OAK_CHEST_BOAT)) {
+                    if (item.getItem().is(Items.OAK_BOAT) || item.getItem().is(Items.OAK_CHEST_BOAT)
+                            || item.getItem().is(Items.MINECART)) {
                         setRandom(item, seed);
                         RandomSource random = item.getRandom();
                         item.setUUID(Mth.createInsecureUUID(random));
@@ -31770,11 +31803,101 @@ public final class MobOracle {
                 }
             }
             drops.append(']');
+            // 跑完之后实体随机数的下一个值：取数次数和顺序都要对上。
+            // The entity random's next value after the run: the draw count and order must match.
+            long nextRandom = boat.getRandom().nextLong();
             out.write("{\"type\":\"boatEnvironment\",\"name\":" + jsonString(name)
                     + ",\"frames\":" + frames
                     + ",\"sounds\":" + sounds
                     + ",\"events\":" + events
-                    + ",\"drops\":" + drops + "}\n");
+                    + ",\"drops\":" + drops
+                    + ",\"nextRandom\":" + nextRandom + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 掉落物泡在一格岩浆里：`LavaFluid.entityInside` → `lavaHurt` → `ItemEntity.hurtServer`（5 点血，
+     * 每下 4），`shouldPlayLavaHurtSound` 在烧没了或者 `tickCount % 10 == 0` 时为真，声音在物品此刻
+     * 的位置、`AMBIENT` 音源，音高取实体随机数。`_tenth` 让第一次受伤落在第 10 刻。只 tick 物品，
+     * 比每刻的血量、火刻数、是否移除和位置，以及声音、游戏事件和跑完后实体随机数的下一个值。
+     *
+     * A dropped item sitting in one lava cell: `LavaFluid.entityInside` → `lavaHurt` →
+     * `ItemEntity.hurtServer` (5 health, 4 a hit); `shouldPlayLavaHurtSound` holds when it burns up
+     * or when `tickCount % 10 == 0`, the sound plays at the item on `AMBIENT` with a pitch from the
+     * entity random. `_tenth` puts the first hit on tick 10. Only the item ticks; compares the
+     * per-tick health, fire ticks, removal and position, plus sounds, game events and the entity
+     * random's next value after the run.
+     */
+    private static int playItemEnvironment(Official official, Writer out, String only) throws Exception {
+        String[] names = {"item_environment_lava", "item_environment_lava_tenth"};
+        java.lang.reflect.Field health = net.minecraft.world.entity.item.ItemEntity.class.getDeclaredField("health");
+        health.setAccessible(true);
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean tenth = name.endsWith("_tenth");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            world.spawned = new ArrayList<>();
+            for (int x = -4; x <= 8; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            world.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.LAVA.defaultBlockState());
+            world.nextId = FIRST_ID;
+            var item = new net.minecraft.world.entity.item.ItemEntity(world, 4.5, 64.0, 0.5,
+                    new ItemStack(Items.COBBLESTONE), 0.0, 0.0, 0.0);
+            item.setId(FIRST_ID);
+            setRandom(item, 7L);
+            if (tenth) {
+                item.tickCount = 9;
+            }
+            world.tracked.add(item);
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+            JsonArray frames = new JsonArray();
+            JsonArray events = new JsonArray();
+            StringBuilder sounds = new StringBuilder("[");
+            boolean firstSound = true;
+            for (int tick = 1; tick <= 4; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!item.isRemoved()) {
+                    item.setOldPosAndRot();
+                    item.tickCount++;
+                    item.tick();
+                }
+                Vec3 pos = item.position();
+                frames.add(tick + ":" + health.getInt(item) + ":" + item.getRemainingFireTicks() + ":"
+                        + item.isRemoved() + "@" + pos.x + "," + pos.y + "," + pos.z);
+                for (long[] sound : world.soundLog) {
+                    if (!firstSound) sounds.append(',');
+                    firstSound = false;
+                    sounds.append('[').append(tick);
+                    for (long v : sound) sounds.append(',').append(v);
+                    sounds.append(']');
+                }
+                world.soundLog.clear();
+                for (String ev : world.gameEventLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventLog.clear();
+            }
+            sounds.append(']');
+            long nextRandom = item.getRandom().nextLong();
+            out.write("{\"type\":\"itemEnvironment\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"sounds\":" + sounds
+                    + ",\"events\":" + events
+                    + ",\"nextRandom\":" + nextRandom + "}\n");
             written++;
         }
         out.flush();

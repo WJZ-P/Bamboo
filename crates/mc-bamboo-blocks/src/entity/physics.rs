@@ -694,6 +694,52 @@ impl Entity {
         triggers
     }
 
+    /// 停在原地的 `applyEffectsFromBlocks(position(), position())`（矿车旧行为）碰到的岩浆格数，
+    /// 和 `updateFluidInteraction` 之后的 `isInFluid(LAVA)`（缩 0.001 的盒子里有岩浆面不低于
+    /// 盒底）。只在这一刻的扫掠已经碰到岩浆时调用：扫掠盒包含终点盒，两样都不会漏。
+    ///
+    /// The lava cells hit by a stationary `applyEffectsFromBlocks(position(), position())` (the
+    /// old minecart behaviour), and `isInFluid(LAVA)` after `updateFluidInteraction` (a lava
+    /// surface at or above the bottom of the box deflated by 0.001). Only called when this
+    /// tick's sweep already met lava: the swept volume contains the final box, so neither misses.
+    pub(crate) fn lava_at_position(&self, world: &dyn BlockView) -> (u32, bool) {
+        let at = self.position;
+        let inside = self.bounding_box().deflate(1.0e-5, 1.0e-5, 1.0e-5);
+        let mut hits = 0;
+        for y in mth::floor(inside.min_y)..=mth::floor(inside.max_y) {
+            for z in mth::floor(inside.min_z)..=mth::floor(inside.max_z) {
+                for x in mth::floor(inside.min_x)..=mth::floor(inside.max_x) {
+                    let pos = BlockPos::new(x, y, z);
+                    let fluid = world.block_state(pos).fluid();
+                    if fluid.is_lava()
+                        && super::item::fluid_box(world, pos, fluid).is_some_and(|fluid_box| {
+                            self.collided_with_shape_moving_from(at, at, &[fluid_box])
+                        })
+                    {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+        let bounds = self.bounding_box().deflated(0.001);
+        let mut in_lava = false;
+        'scan: for x in mth::floor(bounds.min_x)..mth::ceil(bounds.max_x) {
+            for y in mth::floor(bounds.min_y)..mth::ceil(bounds.max_y) {
+                for z in mth::floor(bounds.min_z)..mth::ceil(bounds.max_z) {
+                    let pos = BlockPos::new(x, y, z);
+                    let fluid = world.fluid_state(pos);
+                    if fluid.is_lava()
+                        && f64::from(y) + f64::from(world.fluid_height(fluid, pos)) >= bounds.min_y
+                    {
+                        in_lava = true;
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        (hits, in_lava)
+    }
+
     /// 弹射物逐段调用 `applyEffectsFromBlocks(from, to)`，不重走已处理的位移。
     ///
     /// Apply projectile block effects for just this segment, without replaying earlier movement.
@@ -797,6 +843,18 @@ impl Entity {
             let inside_boxes = shape::entity_inside_boxes(state, pos, self.entity_context());
             let inside_block = shape::is_unit_cube(&inside_boxes)
                 || self.collided_with_shape_moving_from(from, to, &world_boxes(&inside_boxes, pos));
+            // `collidedWithFluid`：只算岩浆（`LavaFluid.entityInside` 的 `lavaHurt`）；
+            // 岩浆格的进入形状是整格，所以去重和方块那一半共用。
+            // `collidedWithFluid`, for lava only (`LavaFluid.entityInside`'s `lavaHurt`); a lava
+            // cell's inside shape is the full block, so dedup is shared with the block half.
+            if inside_block && !visited.contains(&pos) && state.fluid().is_lava() {
+                let fluid = state.fluid();
+                if super::item::fluid_box(world, pos, fluid).is_some_and(|fluid_box| {
+                    self.collided_with_shape_moving_from(from, to, &[fluid_box])
+                }) {
+                    triggers.lava += 1;
+                }
+            }
             if inside_block && !visited.contains(&pos) {
                 visited.push(pos);
                 self.block_inside(state);
@@ -940,9 +998,20 @@ pub(crate) struct InsideTriggers {
     /// 别的实体 `onAboveBubbleColumn` 要发粒子的格子，按访问顺序。
     /// Cells where another entity's `onAboveBubbleColumn` sends particles, in visit order.
     bubble_particles: Vec<BlockPos>,
+    /// 穿过的、碰到流体形状的岩浆格数：每格 `LavaFluid.entityInside` 排一次 `lavaHurt`。
+    /// Lava cells whose fluid shape was crossed: each queues one `lavaHurt` through
+    /// `LavaFluid.entityInside`.
+    lava: u32,
 }
 
 impl InsideTriggers {
+    /// 这一次 `applyEffectsFromBlocks` 排下的 `lavaHurt` 次数（每个碰到的岩浆格一次）。
+    ///
+    /// How many `lavaHurt` calls this `applyEffectsFromBlocks` queued (one per lava cell).
+    pub(crate) const fn lava_hits(&self) -> u32 {
+        self.lava
+    }
+
     /// 取走船穿过的气泡柱格子，由船自己按官方顺序处理。
     ///
     /// Take the bubble-column cells a boat went through; the boat handles them in order.

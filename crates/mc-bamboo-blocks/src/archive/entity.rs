@@ -1523,6 +1523,11 @@ fn write_boat_additional(
         );
     }
     write_vehicle_name(out, boat.custom_name.as_ref(), boat.custom_name_visible);
+    // `Entity.saveWithoutId`：静音才写 `Silent`，紧跟在 `CustomNameVisible` 后面。
+    // `Entity.saveWithoutId` writes `Silent` only when set, right after `CustomNameVisible`.
+    if boat.silent {
+        put(out, "Silent", Tag::Byte(1));
+    }
     let Some(chest) = &boat.chest else {
         return Ok(());
     };
@@ -1543,6 +1548,7 @@ fn read_boat_additional(tag: &Tag, boat: &mut crate::entity::boat::Boat) {
     boat.leash = crate::entity::mob::nbt::read_leash(tag);
     boat.invulnerable = tag::bool_or(tag, "Invulnerable", false);
     (boat.custom_name, boat.custom_name_visible) = read_vehicle_name(tag);
+    boat.silent = tag::bool_or(tag, "Silent", false);
     let Some(chest) = &mut boat.chest else {
         return;
     };

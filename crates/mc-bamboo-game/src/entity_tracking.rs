@@ -1549,6 +1549,9 @@ impl<'a> KindData<'a> {
                 // HURT=0、HURTDIR=1、DAMAGE=0、左右桨=false、BUBBLE_TIME=0。
                 let mut data =
                     vehicle_name_data(boat.custom_name.as_ref(), boat.custom_name_visible);
+                if boat.silent {
+                    data.push(EntityData::Silent(true));
+                }
                 if boat.hurt_time != 0 {
                     data.push(EntityData::BoatHurtTime(boat.hurt_time));
                 }
@@ -1911,6 +1914,7 @@ fn boat_default_data(index: u8) -> Option<EntityData> {
     Some(match index {
         2 => EntityData::NoCustomName,
         3 => EntityData::CustomNameVisible(false),
+        4 => EntityData::Silent(false),
         8 => EntityData::BoatHurtTime(0),
         9 => EntityData::BoatHurtDir(1),
         10 => EntityData::BoatDamage(0.0),

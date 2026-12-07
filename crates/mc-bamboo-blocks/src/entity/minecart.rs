@@ -1041,6 +1041,13 @@ fn player_bounds(player: &super::ctx::PlayerView) -> Aabb {
     )
 }
 
+/// `Entity.igniteForSeconds(15)` 的刻数（`lavaIgnite`）。矿车不跑 `baseTick`，火刻数不会
+/// 往下减。
+///
+/// The ticks of `Entity.igniteForSeconds(15)` (`lavaIgnite`). Minecarts never run `baseTick`, so
+/// the fire ticks never count down.
+const LAVA_FIRE_TICKS: i32 = 300;
+
 /// `AbstractMinecart.tick`：`OldMinecartBehavior.tick` 的逐刻顺序。
 ///
 /// `AbstractMinecart.tick`: the per-tick order of `OldMinecartBehavior.tick`.
@@ -1100,6 +1107,28 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     let detectors = detector_rails(ctx.blocks(), me);
     let inside = me.apply_effects_from_blocks(ctx.blocks());
+    // 岩浆：旧行为的 `move` 和 `OldMinecartBehavior.tick` 各调一次停在原地的
+    // `applyEffectsFromBlocks(position(), position())`，每个碰到的岩浆格 `lavaIgnite` +
+    // `lavaHurt`；`AbstractMinecart.tick` 末尾 `isInLava()` 时再来一次，并且摔落距离减半。
+    // 扫掠没碰到岩浆时两样都不可能有，不多查。
+    // Lava: the old behaviour's `move` and `OldMinecartBehavior.tick` each run a stationary
+    // `applyEffectsFromBlocks(position(), position())`, one `lavaIgnite` + `lavaHurt` per lava
+    // cell touched; `AbstractMinecart.tick` adds one more at its end when `isInLava()`, and
+    // halves the fall distance. Neither can happen when the sweep met no lava, so nothing more
+    // is read then.
+    let lava = if inside.lava_hits() > 0 {
+        let (cells, touching) = me.lava_at_position(ctx.blocks());
+        let in_lava = touching && !me.first_tick;
+        if cells > 0 || in_lava {
+            me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
+        }
+        if in_lava {
+            me.fall_distance *= 0.5;
+        }
+        Some((cells * 2, in_lava)).filter(|&(hits, tail)| hits > 0 || tail)
+    } else {
+        None
+    };
     cart.pitch = 0.0;
 
     let dx = me.old_position.x - me.position.x;
@@ -1142,6 +1171,17 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         );
     }
     ctx.emit(Command::MinecartPushAndPickup, me);
+    if let Some((hits, tail)) = lava {
+        ctx.emit(
+            Command::VehicleEnvironmentHurt {
+                kind: super::mob::DamageKind::Lava,
+                amount: 4.0,
+                hits,
+                tail,
+            },
+            me,
+        );
+    }
     tick_furnace(me);
     tick_tnt(me, ctx);
     // `MinecartHopper.tick` → `tryConsumeItems`：活着的、启用的漏斗矿车吸一次。
