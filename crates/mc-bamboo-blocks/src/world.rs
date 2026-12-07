@@ -5115,6 +5115,21 @@ impl<'a> World<'a> {
         amount: f32,
         projectile: Option<VehicleHitProjectile>,
     ) -> bool {
+        self.hurt_vehicle_keeping(id, source, amount, projectile, None)
+    }
+
+    /// [`World::hurt_vehicle`]；`kept` 给了的话，载具被丢弃离表时把它最后的样子留在里面。
+    ///
+    /// [`World::hurt_vehicle`]; with `kept`, a vehicle discarded out of the table leaves its
+    /// final state there.
+    fn hurt_vehicle_keeping(
+        &mut self,
+        id: EntityUid,
+        source: &crate::entity::mob::DamageSource,
+        amount: f32,
+        projectile: Option<VehicleHitProjectile>,
+        mut kept: Option<&mut Option<Entity>>,
+    ) -> bool {
         use crate::entity::{EntityKind, minecart::MinecartKind};
         use crate::game_event::{GameEvent, dispatch::EventContext};
 
@@ -5156,12 +5171,18 @@ impl<'a> World<'a> {
                 let exploding = Box::new(entity.clone().split().public);
                 entity.discard();
                 self.depart_taken_entity(&entity);
+                if let Some(slot) = kept {
+                    *slot = Some(entity);
+                }
                 self.explode_minecart(pos, radius, exploding, source.attacker);
                 return true;
             }
             if cart.fuse >= 0 {
                 entity.discard();
                 self.depart_taken_entity(&entity);
+                if let Some(slot) = kept {
+                    *slot = Some(entity);
+                }
                 return true;
             }
         }
@@ -5301,7 +5322,12 @@ impl<'a> World<'a> {
             self.eject_passenger_ids(&list);
             self.dismount_events(&list, pos, true);
         }
-        self.with_entity_mut(id, &mut |entity| entity.discard());
+        self.with_entity_mut(id, &mut |entity| {
+            entity.discard();
+            if let Some(slot) = kept.as_deref_mut() {
+                *slot = Some(entity.clone());
+            }
+        });
         if !killed {
             return true;
         }
@@ -5324,6 +5350,37 @@ impl<'a> World<'a> {
             }
         }
         true
+    }
+
+    /// 正在 tick 的载具（这时不在表里）自己挨一下 `VehicleEntity.hurtServer`：岩浆、着火这类
+    /// 环境伤害。先把它的一份拷贝放回表里，走同一条 [`World::hurt_vehicle`]，再取回来；
+    /// 被摧毁的已经当场离表（乘客、拴绳、掉落都处理完了），手上这份换成它离表时的样子。
+    /// 已移除的照官方直接返回真。只在环境伤害那几刻调用，拷贝的开销可以接受。
+    ///
+    /// `VehicleEntity.hurtServer` on the vehicle that is ticking (and so out of the table), for
+    /// environmental damage such as lava and fire. A copy goes back into the table, takes the
+    /// same [`World::hurt_vehicle`] path and is taken out again; a destroyed vehicle has already
+    /// left the table (passengers, leash and drops all handled), so the held copy becomes its
+    /// state at departure. A removed vehicle returns true like vanilla. Called only on the ticks with
+    /// environmental damage, so the copy is affordable.
+    pub(crate) fn hurt_ticking_vehicle(
+        &mut self,
+        me: &mut Entity,
+        source: &crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> bool {
+        if me.removed {
+            return true;
+        }
+        let id = me.id;
+        self.level.put_entity(me.clone());
+        let mut kept = None;
+        let hurt = self.hurt_vehicle_keeping(id, source, amount, None, Some(&mut kept));
+        match self.level.take_entity(id).or(kept) {
+            Some(entity) => *me = entity,
+            None => me.discard(),
+        }
+        hurt
     }
 
     /// 没有投射物的 `VehicleEntity.hurtServer`：玩家攻击、矛这类直接伤害走这里，和爆炸、投射物

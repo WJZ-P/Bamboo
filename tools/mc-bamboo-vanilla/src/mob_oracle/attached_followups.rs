@@ -608,8 +608,15 @@ impl Report {
                     // boat item, so tick only the boat here too: neither side compares the
                     // item's `ENTITY_DAMAGE` from burning in lava.
                     let _ = world.tick_one_entity_kept(target_uid);
+                    // 和 Java 一侧一样滤掉岩浆烧船的 `GENERIC_BURN`（`Entity.lavaHurt` 的，
+                    // 另有 `boat_environment_*` 专门比）。
+                    // Filter the lava `GENERIC_BURN` (from `Entity.lavaHurt`) like the Java
+                    // side; `boat_environment_*` compares it on its own.
+                    let burn = i32::from(sounds::sound_event("minecraft:entity.generic.burn"));
                     for eff in world.drain_effects() {
-                        if let Effect::Sound { sound, .. } = eff {
+                        if let Effect::Sound { sound, .. } = eff
+                            && sound != burn
+                        {
                             ours_sounds.push(sound);
                         }
                     }

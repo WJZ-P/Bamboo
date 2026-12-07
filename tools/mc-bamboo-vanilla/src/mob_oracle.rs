@@ -49,6 +49,7 @@ mod bee_locate;
 mod bee_release;
 mod beehive_blast;
 mod boat_bubble;
+mod boat_environment;
 mod brain;
 mod breeze;
 mod catalyst_followups;
@@ -290,6 +291,7 @@ enum Line {
     MinecartActivate(Box<minecart_activate::MinecartActivateCase>),
     ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
     ProjectileLeftOwner(Box<arrow_left_owner::ProjectileLeftOwnerCase>),
+    BoatEnvironment(Box<boat_environment::BoatEnvironmentCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3041,6 +3043,7 @@ impl Report {
                 Line::MinecartActivate(case) => self.replay_minecart_activate(&case),
                 Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),
                 Line::ProjectileLeftOwner(case) => self.replay_projectile_left_owner(&case),
+                Line::BoatEnvironment(case) => self.replay_boat_environment(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

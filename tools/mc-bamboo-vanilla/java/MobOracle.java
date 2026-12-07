@@ -441,6 +441,9 @@ public final class MobOracle {
             if (only == null || "projectile_left_owner".startsWith(only) || only.startsWith("projectile_left_owner")) {
                 cases += playProjectileLeftOwner(official, out, only);
             }
+            if (only == null || "boat_environment".startsWith(only) || only.startsWith("boat_environment")) {
+                cases += playBoatEnvironment(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -31272,6 +31275,157 @@ public final class MobOracle {
             out.write("{\"type\":\"projectileLeftOwner\",\"name\":" + jsonString(name)
                     + ",\"riding\":" + (pig.getVehicle() != null)
                     + ",\"frames\":" + frames + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 船受环境伤害：岩浆走 `LavaFluid.entityInside` → `lavaHurt`（`applyEffectsFromBlocks` 两次各一次，
+     * `hurtServer` 为真且不静音时在船的位置放 `GENERIC_BURN`，音高用实体随机数），着火走
+     * `Entity.baseTick` 的 `hurtServer(onFire, 1)`。两条都进 `VehicleEntity.hurtServer`：无敌挡住、
+     * 累计伤害、`ENTITY_DAMAGE`，超过 40 时 `destroy`（运输船先倒箱子再掉船，最后
+     * `chestVehicleDestroyed`）。只 tick 船，比每刻的伤害、受伤时间和方向、火刻数、是否移除，
+     * 以及声音、游戏事件和掉落物（种类、数量、位置、速度）。
+     *
+     * A boat taking environmental damage: lava goes through `LavaFluid.entityInside` → `lavaHurt`
+     * (once per `applyEffectsFromBlocks`, twice a tick; a successful, non-silent hit plays
+     * `GENERIC_BURN` with a pitch from the entity random), fire through `Entity.baseTick`'s
+     * `hurtServer(onFire, 1)`. Both enter `VehicleEntity.hurtServer`: invulnerability blocks it,
+     * damage accumulates with `ENTITY_DAMAGE`, and past 40 it is destroyed (a chest boat spills
+     * first, drops the boat, then runs `chestVehicleDestroyed`). Only the boat ticks; compares the
+     * per-tick damage, hurt time and direction, fire ticks and removal, plus sounds, game events
+     * and dropped items (kind, count, position, velocity).
+     */
+    private static int playBoatEnvironment(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "boat_environment_lava",
+                "boat_environment_lava_invulnerable",
+                "boat_environment_chest_lava",
+                "boat_environment_fire",
+                "boat_environment_fire_invulnerable",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean lava = name.contains("_lava");
+            boolean chest = name.contains("_chest_");
+            boolean invulnerable = name.endsWith("_invulnerable");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            world.spawned = new ArrayList<>();
+            for (int x = -4; x <= 8; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            if (lava) {
+                world.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.LAVA.defaultBlockState());
+            }
+            world.nextId = FIRST_ID;
+            // 船自己先从岛种子源取一个种子（Bamboo 生成船时取的），掉落物按生成先后接着取。
+            // The boat takes the first island seed (Bamboo draws it when spawning the boat);
+            // the drops follow in spawn order.
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            world.entitySeeds.nextLong();
+            net.minecraft.world.entity.vehicle.boat.AbstractBoat boat;
+            if (chest) {
+                var cb = new net.minecraft.world.entity.vehicle.boat.ChestBoat(
+                        EntityTypes.OAK_CHEST_BOAT, world, () -> Items.OAK_CHEST_BOAT);
+                cb.setItem(0, new ItemStack(Items.DIAMOND, 3));
+                cb.setItem(4, new ItemStack(Items.STONE, 20));
+                boat = cb;
+            } else {
+                boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+            }
+            boat.setId(FIRST_ID);
+            boat.setPos(4.5, 64.0, 0.5);
+            if (invulnerable) {
+                boat.setPermanentlyInvulnerable(true);
+            }
+            if (!lava) {
+                boat.setRemainingFireTicks(40);
+            }
+            setRandom(boat, 7L);
+            world.tracked.add(boat);
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+            JsonArray frames = new JsonArray();
+            JsonArray events = new JsonArray();
+            StringBuilder sounds = new StringBuilder("[");
+            boolean firstSound = true;
+            for (int tick = 1; tick <= 2; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!boat.isRemoved()) {
+                    boat.setOldPosAndRot();
+                    boat.tickCount++;
+                    boat.tick();
+                }
+                frames.add(tick + ":" + Float.floatToRawIntBits(boat.getDamage()) + ":" + boat.getHurtTime()
+                        + ":" + boat.getHurtDir() + ":" + boat.getRemainingFireTicks() + ":" + boat.isRemoved());
+                for (long[] sound : world.soundLog) {
+                    if (!firstSound) sounds.append(',');
+                    firstSound = false;
+                    sounds.append('[').append(tick);
+                    for (long v : sound) sounds.append(',').append(v);
+                    sounds.append(']');
+                }
+                world.soundLog.clear();
+                for (String ev : world.gameEventLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventLog.clear();
+            }
+            sounds.append(']');
+            StringBuilder drops = new StringBuilder("[");
+            boolean firstDrop = true;
+            for (Entity e : world.spawned) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                    // 掉落物换上岛的种子源。`Containers.dropItemStack` 的速度事后由世界随机数覆盖，
+                    // 只取一个种子；`spawnAtLocation` 掉的船物品速度来自物品自己的随机源，照构造
+                    // 顺序重放（UUID、bobOffs、yRot、dx、dz）。
+                    // Drops get the island seed source. `Containers.dropItemStack` overwrites the
+                    // velocity from the level random afterwards, so it only takes a seed; the boat
+                    // item from `spawnAtLocation` gets its velocity from its own random, replayed in
+                    // constructor order (UUID, bobOffs, yRot, dx, dz).
+                    long seed = world.entitySeeds.nextLong();
+                    if (item.getItem().is(Items.OAK_BOAT) || item.getItem().is(Items.OAK_CHEST_BOAT)) {
+                        setRandom(item, seed);
+                        RandomSource random = item.getRandom();
+                        item.setUUID(Mth.createInsecureUUID(random));
+                        random.nextFloat();
+                        item.setYRot(random.nextFloat() * 360.0F);
+                        double dx = random.nextDouble() * 0.2 - 0.1;
+                        double dz = random.nextDouble() * 0.2 - 0.1;
+                        item.setDeltaMovement(dx, 0.2, dz);
+                    }
+                    if (!firstDrop) drops.append(',');
+                    firstDrop = false;
+                    Vec3 v = item.getDeltaMovement();
+                    drops.append('[').append(BuiltInRegistries.ITEM.getId(item.getItem().getItem()))
+                            .append(',').append(item.getItem().getCount())
+                            .append(',').append(Double.doubleToRawLongBits(item.getX()))
+                            .append(',').append(Double.doubleToRawLongBits(item.getY()))
+                            .append(',').append(Double.doubleToRawLongBits(item.getZ()))
+                            .append(',').append(Double.doubleToRawLongBits(v.x))
+                            .append(',').append(Double.doubleToRawLongBits(v.y))
+                            .append(',').append(Double.doubleToRawLongBits(v.z))
+                            .append(']');
+                }
+            }
+            drops.append(']');
+            out.write("{\"type\":\"boatEnvironment\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"sounds\":" + sounds
+                    + ",\"events\":" + events
+                    + ",\"drops\":" + drops + "}\n");
             written++;
         }
         out.flush();

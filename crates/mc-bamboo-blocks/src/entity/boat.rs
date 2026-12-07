@@ -26,6 +26,7 @@ use super::{
     Entity, EntityPublic, EntityUid, KindPublic,
     ctx::{BlockView, Command, EntityCtx},
     item::{apply_current, flow_vector, friction},
+    mob::DamageKind,
     physics::Moved,
 };
 
@@ -606,12 +607,21 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         }
     }
     let view = ctx.blocks();
-    // 官方 `Entity.baseTick` 的岩浆 / 火：每刻调一次 `hurtServer`
-    // （岩浆 4.0、火 1.0），伤害累计到阈值就破坏并掉物品。
-    let (env_amount, env_hits) = environment_damage(me, view);
+    // 官方 `Entity.baseTick` 的着火和 `applyEffectsFromBlocks` 里的岩浆：都调
+    // `VehicleEntity.hurtServer`（岩浆 4.0、火 1.0），在这一刻末尾按次数落地。
+    // Vanilla's `Entity.baseTick` fire and the lava inside `applyEffectsFromBlocks` both call
+    // `VehicleEntity.hurtServer` (lava 4.0, fire 1.0); the hits land at the end of this tick.
+    let environment = environment_damage(me, view);
     // `Entity.baseTick`：伤害判断用递减前的值，之后每刻 `remainingFireTicks--`。
     if me.remaining_fire_ticks > 0 {
         me.remaining_fire_ticks -= 1;
+    }
+    // `LavaFluid.entityInside` 的 `LAVA_IGNITE`：`lavaIgnite` → `igniteForSeconds(15)`，在
+    // `lavaHurt` 之前；船不防火。
+    // `LavaFluid.entityInside`'s `LAVA_IGNITE`: `lavaIgnite` → `igniteForSeconds(15)`, before
+    // `lavaHurt`; boats are not fire immune.
+    if matches!(environment, Some((DamageKind::Lava, ..))) {
+        me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
     }
     tick_bubble_column(&mut boat, me, ctx);
 
@@ -715,14 +725,15 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             me,
         );
     }
-    if env_amount > 0.0 {
-        for _ in 0..env_hits {
-            hurt_from_environment(&mut boat, me, env_amount, ctx);
-        }
-    }
-
     if let super::EntityKind::Boat(boat_box) = &mut me.kind {
         **boat_box = boat;
+    }
+    // 状态写回之后再受伤：`World::hurt_vehicle` 读写的是整条船。
+    // Hurt only after the state is written back: `World::hurt_vehicle` works on the whole boat.
+    if let Some((kind, amount, hits)) = environment {
+        for _ in 0..hits {
+            ctx.emit(Command::VehicleEnvironmentHurt { kind, amount }, me);
+        }
     }
 }
 
@@ -1236,14 +1247,17 @@ pub(crate) fn first_passenger_is_player(me: &Entity) -> bool {
         .is_some_and(|&uid| uid < super::FIRST_ENTITY_ID)
 }
 
-/// 返回这一刻的环境伤害量和它发生的次数：官方 `AbstractBoat.tick` 把
+/// `Entity.igniteForSeconds(15)` 的刻数。 / The ticks of `Entity.igniteForSeconds(15)`.
+const LAVA_FIRE_TICKS: i32 = 300;
+
+/// 返回这一刻的环境伤害种类、伤害量和它发生的次数：官方 `AbstractBoat.tick` 把
 /// `applyEffectsFromBlocks()` 调两次，每次穿过岩浆都 `lavaHurt()` 一次，
 /// 所以岩浆是两次 4.0；火伤害只在 `baseTick` 里每 20 刻一次 1.0。
 ///
-/// Returns the damage and how many times it lands: `AbstractBoat.tick` calls
+/// Returns the kind, the damage and how many times it lands: `AbstractBoat.tick` calls
 /// `applyEffectsFromBlocks()` twice, each lava crossing deals 4.0, so lava hits
 /// twice; fire damage lands once every 20 ticks.
-fn environment_damage(me: &Entity, view: &dyn BlockView) -> (f32, usize) {
+fn environment_damage(me: &Entity, view: &dyn BlockView) -> Option<(DamageKind, f32, usize)> {
     let bb = me.bounding_box();
     let mut in_lava = false;
     for x in mth::floor(bb.min_x)..mth::ceil(bb.max_x) {
@@ -1261,69 +1275,14 @@ fn environment_damage(me: &Entity, view: &dyn BlockView) -> (f32, usize) {
     // `Entity.lavaHurt()`：`hurtServer(damageSources.lava(), 4.0F)`，
     // `applyEffectsFromBlocks()` 两次各来一次。
     if in_lava {
-        return (4.0, 2);
+        return Some((DamageKind::Lava, 4.0, 2));
     }
     // `Entity.baseTick`：`remainingFireTicks % 20 == 0 && !isInLava()` 时
     // `hurtServer(damageSources.onFire(), 1.0F)`；其余刻只递减火刻数。
     if me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 {
-        return (1.0, 1);
+        return Some((DamageKind::OnFire, 1.0, 1));
     }
-    (0.0, 0)
-}
-
-/// `VehicleEntity.hurtServer` 的环境伤害路径：累计伤害、翻转方向，破坏时丢弃实体
-/// 并掉出船物品和运输船箱内的东西（`Command::DropItem` 在命令落地时生成实体）。
-///
-/// The environmental half of `VehicleEntity.hurtServer`: accumulate damage and
-/// flip the direction; on destruction discard and drop the boat item plus the
-/// chest contents via `Command::DropItem`.
-fn hurt_from_environment(boat: &mut Boat, me: &mut Entity, amount: f32, ctx: &mut dyn EntityCtx) {
-    if me.removed {
-        return;
-    }
-    boat.hurt_dir = -boat.hurt_dir;
-    boat.hurt_time = 10;
-    boat.damage += amount * 10.0;
-    ctx.emit(
-        Command::GameEvent {
-            event: crate::game_event::GameEvent::EntityDamage,
-            position: me.position,
-            context: crate::game_event::dispatch::EventContext::default(),
-        },
-        me,
-    );
-    if boat.damage <= 40.0 {
-        return;
-    }
-    let mut stacks = Vec::new();
-    if ctx.blocks().block_game_rules().entity_drops {
-        stacks.push(boat.drop_stack());
-    }
-    if let Some(chest) = &boat.chest {
-        stacks.extend(
-            chest
-                .items
-                .iter()
-                .filter(|stack| !stack.is_empty())
-                .cloned(),
-        );
-    }
-    super::mob::leash::drop_leash(me, boat, ctx);
-    me.discard();
-    ctx.emit(
-        Command::GameEvent {
-            event: crate::game_event::GameEvent::EntityDie,
-            position: me.position,
-            context: crate::game_event::dispatch::EventContext {
-                source_entity: Some(me.id),
-                ..Default::default()
-            },
-        },
-        me,
-    );
-    for stack in stacks {
-        ctx.emit(Command::DropItem { stack }, me);
-    }
+    None
 }
 
 #[cfg(test)]
