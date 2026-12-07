@@ -1604,6 +1604,9 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
         ClientInformation::default(),
         Vec3::new(0.5, 64.0, 0.5),
     );
+    // 官方一侧的假连接算客户端已加载（`hasClientLoaded` 恒真）。
+    // The official side's fake connection counts as loaded (`hasClientLoaded` is true).
+    player.motion.mark_loaded();
     // 第二名玩家只作为观察者：`PlayerList.broadcast` 排除受伤者之后发音效。
     // 官方假世界的 `Chunks.sendToTrackingPlayersAndSelf` 不检查实际连接，
     // 这里补一个真正的收件人，包字节才可比。
@@ -2212,6 +2215,9 @@ pub fn replay_player_life(
         ClientInformation::default(),
         Vec3::new(0.5, 64.0, 0.5),
     );
+    // 官方一侧的假连接算客户端已加载（`hasClientLoaded` 恒真）。
+    // The official side's fake connection counts as loaded (`hasClientLoaded` is true).
+    player.motion.mark_loaded();
     player.permission_level = 2;
     player.experience.level = scene.xp_level;
     player.experience.total = scene.xp_level.saturating_mul(7);
@@ -2985,6 +2991,9 @@ pub fn replay_player_effects(
         ClientInformation::default(),
         Vec3::new(0.5, 64.0, 0.5),
     );
+    // 官方一侧的假连接算客户端已加载（`hasClientLoaded` 恒真）。
+    // The official side's fake connection counts as loaded (`hasClientLoaded` is true).
+    player.motion.mark_loaded();
     player.health.health = scene.start_health;
     player.health.absorption = scene.start_absorption;
     player.random =
@@ -3308,6 +3317,9 @@ pub fn replay_player_env(scene: &ReplayPlayerEnv) -> (Vec<PlayerEnvStep>, Vec<Ve
         ClientInformation::default(),
         Vec3::new(0.5, scene.y, 0.5),
     );
+    // 官方一侧的假连接算客户端已加载（`hasClientLoaded` 恒真）。
+    // The official side's fake connection counts as loaded (`hasClientLoaded` is true).
+    player.motion.mark_loaded();
     player.health.health = scene.start_health;
     player.health.absorption = scene.start_absorption;
     player.environment.remaining_fire_ticks = scene.fire;
@@ -3534,6 +3546,9 @@ pub fn replay_player_consume(
         ClientInformation::default(),
         Vec3::new(0.5, 64.0, 0.5),
     );
+    // 官方一侧的假连接算客户端已加载（`hasClientLoaded` 恒真）。
+    // The official side's fake connection counts as loaded (`hasClientLoaded` is true).
+    player.motion.mark_loaded();
     player.health.food.food_level = scene.start_food;
     player.random =
         mc_bamboo_blocks::entity::JavaRandom::new(mc_bamboo_blocks::entity::ENTITY_RANDOM_SEED);
@@ -3730,6 +3745,9 @@ pub fn replay_shot(scene: &ReplayShot) -> ReplayShotResult {
         ClientInformation::default(),
         Vec3::new(0.5, 64.0, 0.5),
     );
+    // 官方一侧的假连接算客户端已加载（`hasClientLoaded` 恒真）。
+    // The official side's fake connection counts as loaded (`hasClientLoaded` is true).
+    player.motion.mark_loaded();
     player.yaw = f32::from_bits(scene.yaw as u32);
     player.head_yaw = player.yaw;
     player.pitch = f32::from_bits(scene.pitch as u32);

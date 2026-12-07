@@ -254,7 +254,7 @@ mod tests {
             }
         }
         let id = PlayerId(1);
-        let player = Player::new(
+        let mut player = Player::new(
             id,
             Uuid::nil(),
             "Test".to_owned(),
@@ -262,6 +262,9 @@ mod tests {
             ClientInformation::default(),
             Vec3::new(0.5, 64.0, 0.5),
         );
+        // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+        // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+        player.motion.mark_loaded();
         region.insert_player(player);
         (region, id)
     }

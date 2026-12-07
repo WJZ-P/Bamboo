@@ -508,20 +508,28 @@ fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSour
     }
 }
 
-/// `Player.isInvulnerableTo` 里能在这里判的部分：先是 `LivingEntity.isInvulnerableTo` 的
-/// `EnchantmentHelper.isImmuneToDamage`（冰霜行者踩岩浆块），再按伤害标签依次看
-/// `drowning_damage`、`fall_damage`（滴水石也在 `#is_fall` 里）、`fire_damage`、
-/// `freeze_damage` 四条规则：命中哪个标签就由那条规则定，后面的不再看。
+/// `ServerPlayer.isInvulnerableTo` 里能在这里判的部分：客户端还没加载完；
+/// `LivingEntity.isInvulnerableTo` 的 `EnchantmentHelper.isImmuneToDamage`（冰霜行者踩岩浆块）；
+/// 再按伤害标签依次看 `drowning_damage`、`fall_damage`（滴水石也在 `#is_fall` 里）、
+/// `fire_damage`、`freeze_damage` 四条规则：命中哪个标签就由那条规则定，后面的不再看。
 ///
-/// The part of `Player.isInvulnerableTo` decided here: first `LivingEntity.isInvulnerableTo`'s
-/// `EnchantmentHelper.isImmuneToDamage` (frost walker on magma blocks), then, by damage tag in
-/// turn, the `drowning_damage`, `fall_damage` (stalagmites are `#is_fall` too), `fire_damage`
-/// and `freeze_damage` rules: the first matching tag's rule decides.
+/// The part of `ServerPlayer.isInvulnerableTo` decided here: a client that has not finished
+/// loading; `LivingEntity.isInvulnerableTo`'s `EnchantmentHelper.isImmuneToDamage` (frost walker
+/// on magma blocks); then, by damage tag in turn, the `drowning_damage`, `fall_damage`
+/// (stalagmites are `#is_fall` too), `fire_damage` and `freeze_damage` rules: the first matching
+/// tag's rule decides.
 pub(crate) fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -> bool {
     use mc_bamboo_blocks::entity::mob::damage;
     use mc_bamboo_data::gamerules;
     let kind = source.kind;
     if let Some(player) = parts.players.get(&id) {
+        // `ServerPlayer.isInvulnerableTo` 的 `!connection.hasClientLoaded()`：进服或重生之后、
+        // 客户端发 `player_loaded`（或等满 60 刻）之前什么伤害都不吃。
+        // `ServerPlayer.isInvulnerableTo`'s `!connection.hasClientLoaded()`: after joining or
+        // respawning, no damage lands until the client sends `player_loaded` (or 60 ticks pass).
+        if !player.motion.client_loaded() {
+            return true;
+        }
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
         if damage::immune_to_damage(
@@ -1281,8 +1289,49 @@ mod mob_hit_tests {
         player.health.health = health;
         player.inventory.slots[36] =
             mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::STONE, 3);
+        // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+        // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+        player.motion.mark_loaded();
         region.insert_player(player);
         (region, id)
+    }
+
+    /// 官方 `ServerPlayer.isInvulnerableTo` 的 `!connection.hasClientLoaded()`：进服或重生之后、
+    /// 客户端发 `player_loaded` 之前什么伤害都不吃，之后照常。
+    ///
+    /// `ServerPlayer.isInvulnerableTo`'s `!connection.hasClientLoaded()`: after joining or
+    /// respawning, no damage lands until the client sends `player_loaded`; then it does.
+    #[test]
+    fn damage_waits_until_the_client_has_loaded() {
+        let mut region = Region::new(2, 20, false);
+        let id = PlayerId(1);
+        region.insert_player(Player::new(
+            id,
+            Uuid::nil(),
+            "Test".to_owned(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        let hit = DamageSource::environment(DamageKind::Generic);
+        assert!(!crate::player_hurt::hurt_player(
+            &mut region,
+            id,
+            hit,
+            3.0,
+            &mut None
+        ));
+        assert_eq!(region.players[&id].health.health, 20.0);
+
+        region.players.get_mut(&id).unwrap().motion.mark_loaded();
+        assert!(crate::player_hurt::hurt_player(
+            &mut region,
+            id,
+            hit,
+            3.0,
+            &mut None
+        ));
+        assert_eq!(region.players[&id].health.health, 17.0);
     }
 
     fn zombie_hit() -> DamageSource {
@@ -1362,6 +1411,9 @@ mod mob_hit_tests {
                 Vec3::new(0.7, -60.0, 0.6),
             ));
             let player = region.players.get_mut(&id).unwrap();
+            // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+            // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+            player.motion.mark_loaded();
             if helmet {
                 *player
                     .inventory

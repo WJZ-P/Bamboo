@@ -256,6 +256,9 @@ mod tests {
                     counter: 0,
                 });
             }
+            // 夹具当客户端已经加载完（`player_loaded`），否则 `isInvulnerableTo` 挡掉所有伤害。
+            // The fixture's client has loaded (`player_loaded`); otherwise every hit is blocked.
+            player.motion.mark_loaded();
             region.insert_player(player);
             let moving = BlockState(blocks::MOVING_PISTON).with(FACING, Direction::East);
             region.chunks.set_block(pos, moving.0);

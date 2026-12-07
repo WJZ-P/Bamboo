@@ -153,6 +153,49 @@ fn mounting_another_vehicle_dismounts_the_first() {
     assert!(first_passengers.is_empty());
 }
 
+/// 官方 `Camel.canAddPassenger`：已有乘客不超过两个就能再加，两名玩家先后骑上同一头骆驼；
+/// 马只坐一个人。
+///
+/// Vanilla `Camel.canAddPassenger` takes another passenger while there are at most two, so two
+/// players ride one camel in turn; a horse seats one.
+#[test]
+fn a_camel_seats_two_players() {
+    use mc_bamboo_blocks::entity::Entity;
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+    use uuid::Uuid;
+
+    use crate::{inbound::PlayerId, player::Player, region::Region};
+
+    let mut region = Region::new(2, 20, false);
+    for index in 1..=2 {
+        region.insert_player(Player::new(
+            PlayerId(index),
+            Uuid::from_u128(index as u128),
+            format!("Rider{index}"),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+    }
+    let camel = region.entities.spawn(Entity::by_mob_type(
+        MobType::Camel,
+        Vec3::new(0.5, 64.0, 0.5),
+    ));
+    let horse = region.entities.spawn(Entity::by_mob_type(
+        MobType::Horse,
+        Vec3::new(3.5, 64.0, 0.5),
+    ));
+    super::mount(&mut region, PlayerId(1), camel);
+    super::mount(&mut region, PlayerId(2), camel);
+    assert_eq!(super::passengers(&region, camel), vec![1, 2]);
+    assert!(super::check_consistency(&region).is_empty());
+
+    super::mount(&mut region, PlayerId(1), horse);
+    super::mount(&mut region, PlayerId(2), horse);
+    assert_eq!(super::passengers(&region, horse), vec![1]);
+    assert_eq!(region.players[&PlayerId(2)].riding.vehicle, Some(camel));
+}
+
 /// 官方 `canRide`：按着潜行键不能上马。
 ///
 /// Vanilla `canRide`: holding sneak blocks mounting.

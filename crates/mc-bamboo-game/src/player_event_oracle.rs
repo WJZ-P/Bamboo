@@ -24,10 +24,14 @@ use mc_bamboo_blocks::{
     game_event::GameEvent,
 };
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
+use mc_bamboo_data::packets::play::serverbound;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, PatchEntry},
     item::ItemStack,
-    packet::play::{ClientInformation, EquipmentSlot, GameMode, PlayRequest, PlayerActionKind},
+    packet::play::{
+        ClientCommandKind, ClientInformation, EquipmentSlot, GameMode, PlayRequest,
+        PlayerActionKind,
+    },
 };
 use serde_json::Value;
 
@@ -188,6 +192,48 @@ fn entity(spec: &Value) -> Result<Entity, String> {
             });
             pig
         }
+        // 骆驼本来就算驯服的；带鞍。
+        // Camels always count as tamed; this one is saddled.
+        "camel" => {
+            let mut camel = Entity::by_mob_type(MobType::Camel, at);
+            camel.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.equipment.set(
+                    EquipmentSlot::Saddle,
+                    ItemStack::new(mc_bamboo_data::items::SADDLE, 1),
+                );
+            });
+            camel
+        }
+        // 驯服、带鞍、驮箱子的驴和骡，驯服驮箱子的羊驼，野羊驼；物品栏按有箱子的大小。
+        // Tamed, saddled donkeys and mules carrying chests, a tamed llama carrying a chest
+        // and a wild llama; the inventory has the chested size.
+        "donkey_chest" | "mule_chest" | "llama" | "llama_wild" => {
+            let mob_type = match kind {
+                "donkey_chest" => MobType::Donkey,
+                "mule_chest" => MobType::Mule,
+                _ => MobType::Llama,
+            };
+            let mut chested = Entity::by_mob_type(mob_type, at);
+            chested.with_mob(|_, mob| {
+                mob.no_ai = true;
+                if kind != "llama_wild" {
+                    let state = mob.equine.get_or_insert_default();
+                    state.tame = true;
+                    state.chested = true;
+                    let size =
+                        mc_bamboo_blocks::entity::mob::equine::chest_size(mob_type, state.strength);
+                    state.chest_items = vec![ItemStack::empty(); size];
+                }
+                if mob_type != MobType::Llama {
+                    mob.equipment.set(
+                        EquipmentSlot::Saddle,
+                        ItemStack::new(mc_bamboo_data::items::SADDLE, 1),
+                    );
+                }
+            });
+            chested
+        }
         other => return Err(format!("unknown entity kind {other:?}")),
     })
 }
@@ -307,6 +353,23 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
         .global
         .rules_mut()
         .assign(mc_bamboo_data::gamerules::SPAWN_MOBS, "false");
+    // 官方一侧的假世界没有存档数据，重生点固定在 Bamboo 超平坦地表的 `(8.5,-60,8.5)`，
+    // 等价于官方 `respawn_radius = 0`；这边也用半径 0（和生死对拍一样）。
+    // The official fake level has no save data and respawns at `(8.5,-60,8.5)` on Bamboo's
+    // superflat surface, which is vanilla with `respawn_radius = 0`; use radius 0 here too (as
+    // the life cycle oracle does).
+    let _ = world
+        .master
+        .global
+        .rules_mut()
+        .assign(mc_bamboo_data::gamerules::RESPAWN_RADIUS, "0");
+    if flag(scene, "keepInventory")? {
+        let _ = world
+            .master
+            .global
+            .rules_mut()
+            .assign(mc_bamboo_data::gamerules::KEEP_INVENTORY, "true");
+    }
     world.publish_global();
 
     let mut senders: Vec<(PlayerId, PlayerSender)> = Vec::new();
@@ -564,6 +627,41 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
                         player.motion.sync_goods(to);
                     }
                 }
+                // 客户端一刻的移动：带坐标的移动包，再 `client_tick_end`。
+                // One client tick of movement: a move packet with a position, then
+                // `client_tick_end`.
+                "move" => {
+                    send(
+                        player,
+                        PlayRequest::MovePlayer {
+                            position: Some(position(action)?),
+                            rotation: None,
+                            on_ground: flag(action, "onGround")?,
+                            horizontal_collision: false,
+                        },
+                    )?;
+                    send(player, PlayRequest::Other(serverbound::CLIENT_TICK_END))?;
+                }
+                "destroy" => {
+                    let [x, y, z] = ints::<3>(field(action, "pos")?)?;
+                    sequence += 1;
+                    send(
+                        player,
+                        PlayRequest::PlayerAction {
+                            action: PlayerActionKind::StartDestroyBlock,
+                            pos: BlockPos::new(x, y, z),
+                            face: Direction::from_id(int(action, "face")?),
+                            sequence,
+                        },
+                    )?;
+                }
+                "respawn" => send(
+                    player,
+                    PlayRequest::ClientCommand {
+                        action: ClientCommandKind::PerformRespawn,
+                    },
+                )?,
+                "loaded" => send(player, PlayRequest::Other(serverbound::PLAYER_LOADED))?,
                 other => return Err(format!("unknown action {other:?}")),
             }
         }

@@ -156,6 +156,9 @@ fn mob_interact(
     req: &MobInteractRequest,
     level_next_float: &mut dyn FnMut() -> f32,
 ) -> MobInteraction {
+    if mob.mob_type.is_camel() {
+        return camel_interact(me, mob, req, level_next_float);
+    }
     let open_inventory = !mob.is_baby() && tame(mob) && req.sneaking;
     // `isHolding(GOLDEN_DANDELION)` 看两只手；请求里只有这一只手的物品。
     // `isHolding` checks both hands; the request only carries this hand's stack.
@@ -182,6 +185,62 @@ fn mob_interact(
 /// `AbstractHorse.mobInteract`: ridden mounts and babies go to `Animal.mobInteract`;
 /// sneaking opens the inventory once tamed; the held stack tries
 /// `interactLivingEntity` (saddles) and then body armor; finally `doPlayerRide`.
+/// `Camel.mobInteract`（尸壳骆驼继承它）：成年骆驼潜行右键开物品栏（骆驼总算驯服，有人骑时
+/// 只有骑手自己能开）；手上物品自己的交互（可装备的物品装上去）；喂食；不满两人、不是幼崽就
+/// 骑上去，返回 `CONSUME`；幼崽拿着金蒲公英交给 `AbstractHorse.mobInteract`；其余 `FAIL`。
+///
+/// `Camel.mobInteract` (camel husks inherit it): a sneaking adult click opens the inventory
+/// (camels always count as tamed; while ridden only a rider may open it); the held item's own
+/// interaction (equippable items are put on); feeding; with fewer than two passengers an adult
+/// is ridden, returning `CONSUME`; a baby with a golden dandelion goes to
+/// `AbstractHorse.mobInteract`; anything else is `FAIL`.
+fn camel_interact(
+    me: &mut Entity,
+    mob: &mut Mob,
+    req: &MobInteractRequest,
+    level_next_float: &mut dyn FnMut() -> f32,
+) -> MobInteraction {
+    if req.sneaking && !mob.is_baby() {
+        // `AbstractHorse.openCustomInventoryScreen`：`(!isVehicle() || hasPassenger(player))
+        // && isTamed()`，`Camel.isTamed` 恒真。
+        // `AbstractHorse.openCustomInventoryScreen`: `(!isVehicle() || hasPassenger(player))
+        // && isTamed()`, and `Camel.isTamed` is always true.
+        let open = me.passengers.is_empty() || me.passengers.contains(&req.player_uid);
+        return MobInteraction {
+            open_inventory: open,
+            ..success(false, req)
+        };
+    }
+    if !req.held.is_empty()
+        && let Some(equippable) = equippable(&req.held)
+        && equippable.equip_on_interact
+        && equip_on_target(me, mob, &equippable, &req.held)
+    {
+        return MobInteraction {
+            game_events: equipped_events(me, &req.held),
+            ..success(true, req)
+        };
+    }
+    if is_food(mob.mob_type, &req.held) {
+        return fed_food(me, mob, req);
+    }
+    if me.passengers.len() < 2 && !mob.is_baby() {
+        do_player_ride(mob);
+        return MobInteraction {
+            result: InteractionResult::Consume,
+            ride: true,
+            ..MobInteraction::pass()
+        };
+    }
+    if mob.is_baby() && req.held.item == items::GOLDEN_DANDELION {
+        return abstract_horse_interact(me, mob, req, level_next_float);
+    }
+    MobInteraction {
+        result: InteractionResult::Fail,
+        ..MobInteraction::pass()
+    }
+}
+
 fn abstract_horse_interact(
     me: &mut Entity,
     mob: &mut Mob,
@@ -674,6 +733,41 @@ mod tests {
                 assert_eq!(mob.in_love, 600);
             })
             .expect("horse row");
+    }
+
+    /// 官方 `Camel.mobInteract`：骆驼不用驯服，空手右键在不满两人时就让人骑上去（`CONSUME`），
+    /// 满两人以后 `FAIL`；潜行右键开物品栏，有人骑时只有骑手自己能开。
+    ///
+    /// Vanilla `Camel.mobInteract`: camels need no taming; an empty-hand click rides while there
+    /// are fewer than two passengers (`CONSUME`) and fails once two sit on it; a sneaking click
+    /// opens the inventory, which only a rider may do while it is ridden.
+    #[test]
+    fn camels_take_two_riders() {
+        let mut entity = Entity::by_mob_type(MobType::Camel, Vec3::new(0.5, 64.0, 0.5));
+        entity
+            .with_mob(|me, mob| {
+                let first = interact(me, mob, &req(ItemStack::empty(), false), &mut || 0.0);
+                assert_eq!(first.result, InteractionResult::Consume);
+                assert!(first.ride);
+
+                me.passengers.push(7);
+                let second = interact(me, mob, &req(ItemStack::empty(), false), &mut || 0.0);
+                assert_eq!(second.result, InteractionResult::Consume);
+                assert!(second.ride);
+
+                let sneak = interact(me, mob, &req(ItemStack::empty(), true), &mut || 0.0);
+                assert_eq!(sneak.result, InteractionResult::Success);
+                assert!(!sneak.open_inventory, "ridden by someone else");
+
+                me.passengers.push(99);
+                let own = interact(me, mob, &req(ItemStack::empty(), true), &mut || 0.0);
+                assert!(own.open_inventory, "the rider opens it");
+
+                let full = interact(me, mob, &req(ItemStack::empty(), false), &mut || 0.0);
+                assert_eq!(full.result, InteractionResult::Fail);
+                assert!(!full.ride);
+            })
+            .expect("camel row");
     }
 
     /// 剪刀按槽位顺序先卸马铠再卸鞍，掉在附着点并扣耐久；羊驼卸地毯；潜行、被骑或

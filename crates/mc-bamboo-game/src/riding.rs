@@ -400,15 +400,21 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         mount_cushion(region, id, vehicle);
         return;
     }
-    // 官方 `canAddPassenger`：默认只坐一个人；`HappyGhast` 覆写成最多四人。
+    // 官方 `canAddPassenger`：默认只坐一个人；`HappyGhast` 覆写成最多四人；`Camel` 覆写成
+    // 已有乘客不超过两个就能再加（上骆驼的 `mobInteract` 自己限两人）。
     //
-    // Vanilla `canAddPassenger`: one by default; `HappyGhast` allows up to four.
+    // Vanilla `canAddPassenger`: one by default; `HappyGhast` allows up to four; `Camel` takes
+    // another while it has at most two (its `mobInteract` limits riders to two itself).
     let KindPublic::Mob(mob) = &public.kind else {
         return;
     };
     let happy_ghast = mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::HappyGhast;
     if happy_ghast {
         if !mc_bamboo_blocks::entity::mob::happy_ghast::can_add_passenger(public.passengers.len()) {
+            return;
+        }
+    } else if mob.mob_type.is_camel() {
+        if public.passengers.len() > 2 {
             return;
         }
     } else if !public.passengers.is_empty() {
