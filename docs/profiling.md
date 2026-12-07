@@ -5079,12 +5079,12 @@ median by name:
 客户端收区块 / 秒：改前 41.69、41.35、41.69；只提优先级 41.41、41.76、41.35；三项全上 40.88、39.93、41.16
 ```
 
-## 待编号. 实体读方块路径再提速的测量（2026-12-07，分支 `perf-read-path`）
+## 37. 实体读方块路径再提速的测量（2026-12-07，分支 `perf-read-path`）
 
-`performance-optimizations.md` 第 待编号 节的原始数字。机器 14 核（10P + 4E），同机另有别的代理在编译，
+`performance-optimizations.md` 第 60 节的原始数字。机器 14 核（10P + 4E），同机另有别的代理在编译，
 每行带当时的 1 分钟负载。
 
-### 待编号.1 命令
+### 37.1 命令
 
 ```bash
 # 三个场景：mc-bamboo-game 的 release 测试二进制，每个版本拷一份后交替跑（命令同第 34.1 节）
@@ -5106,7 +5106,7 @@ bamboo-loadtest --addr 127.0.0.1:<端口> --duration 45 --ramp 1 --bots 1 --patt
 两格不换位、按区块坐标 x、z 的奇偶直接映射 4 格；每条线程一份、跨批不清）各自会不会命中，另在
 `ParallelBlockView` 每个方法入口计数，测完按刻平均后打印。7 线程，预热 200 + 1000 刻（chase 50 + 400）。
 
-### 待编号.2 读了多少次、命中多少
+### 37.2 读了多少次、命中多少
 
 ```text
 READ-STATS scene=pasture-500 threads=7 reads/tick=72023 inworld/tick=72022 unloaded/tick=0 hit1=91.14% lru2=99.17% noswap2=99.13% dm4=99.60%
@@ -5121,7 +5121,7 @@ PBV-CALLS scene=chase-obstacles total/tick=38333 block_state=23771 is_loaded=661
 等待的样本里 `WorldReads::block_state` 整条（含调色板解码）约占 11%。反汇编确认改后每实体那一层的
 `block_state` 是 `ldr x0, [x0]` 加一条直接 `b` 到 `WorldReads::block_state`。
 
-### 待编号.3 起点上的测量
+### 37.3 起点上的测量
 
 ```text
 game-base round=1 load=10.73 scene=pasture-500 threads=7 defaults=false alive=500 spread=19.0 digest=639de80c9ba21ac4 insn/tick=27534413 cyc/tick=7417837 entity p50=0.458ms p95=0.511ms compute p50=0.333ms p95=0.368ms commit p50=0.126ms p95=0.147ms
@@ -5141,7 +5141,7 @@ game-base round=1 load=6.67 scene=tower-3x3 threads=2 defaults=false alive=350 s
 game-base round=1 load=6.67 scene=chase-obstacles threads=2 defaults=false alive=200 spread=12.7 digest=9f1d910600fb5cf8 insn/tick=22865834 cyc/tick=4519958 entity p50=0.630ms p95=0.926ms compute p50=0.585ms p95=0.884ms commit p50=0.044ms p95=0.060ms
 ```
 
-### 待编号.4 交替对照的原始行
+### 37.4 交替对照的原始行
 
 1 条实体线程，四轮：
 
@@ -5366,7 +5366,7 @@ game-c1 round=4 load=5.74 scene=chase-obstacles threads=7 defaults=false alive=2
 game-c14 round=4 load=6.17 scene=chase-obstacles threads=7 defaults=false alive=200 spread=12.7 digest=9f1d910600fb5cf8 insn/tick=23221695 cyc/tick=5354745 entity p50=0.428ms p95=0.660ms compute p50=0.365ms p95=0.592ms commit p50=0.062ms p95=0.083ms
 ```
 
-### 待编号.5 chase 场景的精确驱动
+### 37.5 chase 场景的精确驱动
 
 起点上（基准没拨计划刻时钟）和最终版（拨了）各跑一遍 `BENCH_ENTITY_THREADS=0`：
 
@@ -5379,7 +5379,7 @@ game-base round=1 load=3.36 scene=chase-obstacles threads=0 defaults=false alive
 game-final round=1 load=3.36 scene=chase-obstacles threads=0 defaults=false alive=200 spread=12.6 digest=e01af432979a08f1 insn/tick=29667860 cyc/tick=5718694 entity p50=1.420ms p95=2.021ms compute p50=1.420ms p95=2.021ms commit p50=0.000ms p95=0.000ms
 ```
 
-### 待编号.6 并行驱动的 digest
+### 37.6 并行驱动的 digest
 
 基点和最终版，三个场景 × 7 条 / 2 条线程 × 两种配置共 12 组逐个相同（7 条线程的在上面的交替行里）：
 
@@ -5425,7 +5425,7 @@ game-base round=3 load=8.30 scene=pasture-500 threads=2 defaults=true alive=500 
 game-final round=3 load=8.30 scene=pasture-500 threads=2 defaults=true alive=500 spread=19.3 digest=f72e67637a3c2162 insn/tick=27770257 cyc/tick=7010787 entity p50=0.972ms p95=1.089ms compute p50=0.875ms p95=0.972ms commit p50=0.097ms p95=0.125ms
 ```
 
-### 待编号.7 整服
+### 37.7 整服
 
 每行一次运行，按运行先后排；`insn` / `cyc` 是整个服务端进程（含启动生成和搭场景）的合计，实体两栏是场景
 搭好以后、去掉第一份 5 秒报告、按刻数加权的 ms / 刻（`entity_compute` / `entity_commit` 子阶段）：
@@ -5437,7 +5437,7 @@ loadtest-final run=3 load=4.46->3.57 insn=277148921214 cyc=70980173993 entity_co
 loadtest-base run=4 load=3.57->3.98 insn=277703405020 cyc=66414628578 entity_compute=0.705 entity_commit=0.597 tick_total=3.461
 ```
 
-### 待编号.8 验收
+### 37.8 验收
 
 ```text
 [entity-oracle java]          ENTITY ORACLE: 163 cases, 3513 steps, 0 mismatches
