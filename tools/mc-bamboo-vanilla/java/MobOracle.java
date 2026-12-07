@@ -31572,12 +31572,14 @@ public final class MobOracle {
      * `MinecartChest.interact` / `AbstractMinecartContainer.interact`）开菜单，再
      * `closeContainer` 关掉；骑在箱船上的一道走 `openCustomInventoryScreen`。箱船和运输矿车开时
      * 从玩家发 `CONTAINER_OPEN`，关时 `stopOpen` 发 `CONTAINER_CLOSE`，都在载具位置；漏斗矿车两样
-     * 都没有。比游戏事件的名字、来源（玩家 / 无 / 其他）和位置，两侧都不滤事件。
+     * 都没有。`_broken` 几道开着菜单时玩家一下打掉载具，菜单经 `stillValid` 关上。比游戏事件的名字、
+     * 来源（玩家 / 无 / 其他）和位置，两侧都不滤事件。
      *
      * Container events of chest boats, chest minecarts and hopper minecarts: a sneaking
      * right click opens the menu, `closeContainer` closes it; one chest boat case rides it and
-     * goes through `openCustomInventoryScreen`. Compares every game event's name, source and
-     * position; neither side filters.
+     * goes through `openCustomInventoryScreen`. The `_broken` cases break the vehicle with one
+     * player hit while the menu is open and close it through `stillValid`. Compares every game
+     * event's name, source and position; neither side filters.
      */
     private static int playVehicleContainer(Official official, Writer out, String only) throws Exception {
         String[] names = {
@@ -31585,10 +31587,14 @@ public final class MobOracle {
                 "vehicle_container_chest_minecart",
                 "vehicle_container_hopper_minecart",
                 "vehicle_container_chest_boat_riding",
+                "vehicle_container_chest_boat_broken",
+                "vehicle_container_chest_minecart_broken",
+                "vehicle_container_hopper_minecart_broken",
         };
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
+            boolean broken = name.endsWith("_broken");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
@@ -31642,7 +31648,21 @@ public final class MobOracle {
                 target.interact(player, InteractionHand.MAIN_HAND, target.position());
             }
             boolean opened = player.containerMenu != player.inventoryMenu;
-            player.closeContainer();
+            if (broken) {
+                // 玩家一下（5 点）把载具打掉：`destroy` → `kill` 让它离开世界。菜单照
+                // `ServerPlayer.tick` 在下一次 `stillValid` 时关上，`stopOpen` 仍在载具最后的位置发
+                // `CONTAINER_CLOSE`。
+                // One 5-point player hit breaks the vehicle (`destroy` → `kill`). The menu closes
+                // at the next `stillValid` in `ServerPlayer.tick`; `stopOpen` still posts
+                // `CONTAINER_CLOSE` at the vehicle's last position.
+                target.hurtServer(world, world.damageSources().playerAttack(player), 5.0F);
+                player.containerMenu.broadcastChanges();
+                if (!player.containerMenu.stillValid(player)) {
+                    player.closeContainer();
+                }
+            } else {
+                player.closeContainer();
+            }
 
             JsonArray eventsArr = new JsonArray();
             for (String ev : world.gameEventSourceLog) {

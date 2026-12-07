@@ -1119,12 +1119,14 @@ pub struct VehicleContainerSample {
 
 /// 照 `MobOracle.playVehicleContainer` 的场景：玩家潜行右键打开载具上的容器（骑箱船的那道
 /// 按物品栏键），再由服务端关掉菜单。走生产代码 `menu::open_entity_container`、
-/// `riding::open_vehicle_inventory` 和 `menu::close_menu`。
+/// `riding::open_vehicle_inventory` 和 `menu::close_menu`。`_broken` 几道开着菜单时玩家一下
+/// （5 点，`player_hurt::hurt_vehicle_effects`）打掉载具，再由 `menu::tick` 发现失效关上。
 ///
 /// The `MobOracle.playVehicleContainer` scene: a sneaking player opens the vehicle's container
 /// (the riding chest boat case presses the inventory key), then the server closes the menu,
 /// through the production `menu::open_entity_container`, `riding::open_vehicle_inventory` and
-/// `menu::close_menu`.
+/// `menu::close_menu`. The `_broken` cases break the vehicle with one 5-point hit
+/// (`player_hurt::hurt_vehicle_effects`) while the menu is open; `menu::tick` then closes it.
 pub fn replay_vehicle_container(name: &str) -> VehicleContainerSample {
     use mc_bamboo_blocks::entity::minecart::MinecartKind;
 
@@ -1172,7 +1174,13 @@ pub fn replay_vehicle_container(name: &str) -> VehicleContainerSample {
         crate::menu::open_entity_container(&mut region, id, uid);
     }
     let opened = region.menus.contains_key(&id);
-    crate::menu::close_menu(&mut region, id);
+    if name.ends_with("_broken") {
+        let effects = crate::player_hurt::hurt_vehicle_effects(&mut region, id, uid, 5.0);
+        crate::interaction::send_effects(&mut region, Some(id), &effects);
+        crate::menu::tick(&mut region);
+    } else {
+        crate::menu::close_menu(&mut region, id);
+    }
     let events = region
         .game_event_listeners
         .observed
