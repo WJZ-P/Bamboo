@@ -32124,10 +32124,13 @@ public final class MobOracle {
      */
     private static int playVehicleMelee(Official official, Writer out, String only) throws Exception {
         // 名字、目标（0 船 / 1 矿车 / 2 无敌船 / 3 无敌画 / 4 放着钻石的无敌展示框 / 5 放着钻石的固定
-        // 展示框）、主手、附魔（名字、等级交替）、充能、疾跑、下落、着地。
+        // 展示框；6 起是长矛穿刺 `PiercingWeapon.attack`：6 还在受伤冷却里打不动的僵尸 / 7 `response`
+        // 为真的交互实体 / 8 大火球）、主手、附魔（名字、等级交替）、充能、疾跑、下落、着地。
         // Name, target (0 boat / 1 minecart / 2 invulnerable boat / 3 invulnerable painting /
-        // 4 invulnerable frame holding a diamond / 5 fixed frame holding a diamond), main hand,
-        // enchantments (name and level alternating), charge, sprint, fall, on ground.
+        // 4 invulnerable frame holding a diamond / 5 fixed frame holding a diamond; from 6 on a
+        // spear stab through `PiercingWeapon.attack`: 6 a zombie still in its hurt cooldown /
+        // 7 an interaction with `response` set / 8 a large fireball), main hand, enchantments
+        // (name and level alternating), charge, sprint, fall, on ground.
         Object[][] specs = {
                 {"vehicle_melee_boat_weak", 0, Items.AIR, new String[0], 0, false, 0.0, true},
                 {"vehicle_melee_boat_strong", 0, Items.AIR, new String[0], 20, false, 0.0, true},
@@ -32145,6 +32148,9 @@ public final class MobOracle {
                 {"vehicle_melee_invulnerable_painting", 3, Items.AIR, new String[0], 20, false, 0.0, true},
                 {"vehicle_melee_invulnerable_item_frame", 4, Items.STICK, new String[0], 20, true, 0.0, true},
                 {"vehicle_melee_fixed_item_frame", 5, Items.AIR, new String[0], 20, false, 0.0, true},
+                {"vehicle_melee_spear_cooldown_zombie", 6, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_interaction", 7, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_fireball", 8, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
         };
         java.lang.reflect.Field dirtyField = net.minecraft.stats.ServerStatsCounter.class.getDeclaredField("dirty");
         dirtyField.setAccessible(true);
@@ -32184,7 +32190,33 @@ public final class MobOracle {
             world.particlePackets = true;
 
             Entity target;
-            if (kind >= 3) {
+            if (kind == 6) {
+                // 受伤冷却：`damageCooldownTime > 10` 且伤害不超过 `lastHurt` 时 `hurtServer` 是假。
+                // Hurt cooldown: `hurtServer` is false while `damageCooldownTime > 10` and the
+                // damage does not exceed `lastHurt`.
+                Mob zombie = EntityTypes.ZOMBIE.create(world, EntitySpawnReason.COMMAND);
+                zombie.setId(FIRST_ID);
+                zombie.snapTo(0.5, 64.0, 2.5, 0.0F, 0.0F);
+                zombie.setNoAi(true);
+                putInt(LivingEntity.class, zombie, "damageCooldownTime", 20);
+                putFloat(LivingEntity.class, zombie, "lastHurt", 1000.0F);
+                target = zombie;
+            } else if (kind == 7) {
+                var interaction = EntityTypes.INTERACTION.create(world, EntitySpawnReason.COMMAND);
+                interaction.setId(FIRST_ID);
+                interaction.setPos(0.5, 65.0, 2.5);
+                java.lang.reflect.Method setResponse = net.minecraft.world.entity.Interaction.class
+                        .getDeclaredMethod("setResponse", boolean.class);
+                setResponse.setAccessible(true);
+                setResponse.invoke(interaction, true);
+                target = interaction;
+            } else if (kind == 8) {
+                var fireball = EntityTypes.FIREBALL.create(world, EntitySpawnReason.COMMAND);
+                fireball.setId(FIRST_ID);
+                fireball.setPos(0.5, 65.2, 2.5);
+                fireball.setDeltaMovement(Vec3.ZERO);
+                target = fireball;
+            } else if (kind >= 3) {
                 // 画和展示框挂在 (0, 64, 2) 那块黑曜石朝北的一面。
                 // Paintings and frames hang on the north face of the obsidian at (0, 64, 2).
                 world.blocks.put(BlockPos.asLong(0, 64, 2), Blocks.OBSIDIAN.defaultBlockState());
@@ -32259,7 +32291,12 @@ public final class MobOracle {
             int dealtBefore = stats.getValue(damageDealt);
             all.takeRaw();
 
-            attacker.attack(target);
+            if (kind >= 6) {
+                weapon.get(DataComponents.PIERCING_WEAPON)
+                        .attack(attacker, net.minecraft.world.entity.EquipmentSlot.MAINHAND);
+            } else {
+                attacker.attack(target);
+            }
 
             StringBuilder packets = new StringBuilder("[");
             boolean first = true;
@@ -32278,6 +32315,20 @@ public final class MobOracle {
                         + car.getHurtDir() + "," + Double.doubleToRawLongBits(d.x) + ","
                         + Double.doubleToRawLongBits(d.y) + "," + Double.doubleToRawLongBits(d.z) + ","
                         + car.getRemainingFireTicks() + "]";
+            } else if (!target.isRemoved() && target instanceof LivingEntity living) {
+                // 生物：`[血量位, 受伤时间, 0, dx, dy, dz, 火刻数]`。
+                // A mob: `[health bits, hurt time, 0, dx, dy, dz, fire ticks]`.
+                Vec3 d = living.getDeltaMovement();
+                targetState = "[" + Float.floatToRawIntBits(living.getHealth()) + "," + living.hurtTime + ",0,"
+                        + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y) + ","
+                        + Double.doubleToRawLongBits(d.z) + "," + living.getRemainingFireTicks() + "]";
+            } else if (!target.isRemoved() && (target instanceof net.minecraft.world.entity.Interaction
+                    || target instanceof net.minecraft.world.entity.projectile.Projectile)) {
+                // 交互实体和投射物：`[0, 0, 0, dx, dy, dz, 火刻数]`。
+                // Interactions and projectiles: `[0, 0, 0, dx, dy, dz, fire ticks]`.
+                Vec3 d = target.getDeltaMovement();
+                targetState = "[0,0,0," + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y)
+                        + "," + Double.doubleToRawLongBits(d.z) + "," + target.getRemainingFireTicks() + "]";
             } else if (!target.isRemoved() && target instanceof net.minecraft.world.entity.decoration.BlockAttachedEntity attached) {
                 // 依附实体：`[框里物品数（画是 0）, 0, 0, dx, dy, dz, 火刻数]`。
                 // Attached entities: `[items in the frame (0 for a painting), 0, 0, dx, dy, dz, fire ticks]`.

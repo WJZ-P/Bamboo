@@ -6079,7 +6079,12 @@ impl<'a> World<'a> {
         Some(result)
     }
 
-    /// `Entity.push(dx, dy, dz)`：把一组有限向量加到一只生物的速度上。
+    /// `Entity.push(dx, dy, dz)`：把一组有限向量加到实体的速度上。装饰实体（交互实体等）
+    /// 没有速度同步的周期，`needsSync` 记成一次推动，让追踪补发速度。
+    ///
+    /// `Entity.push(dx, dy, dz)`: add a finite vector to an entity's velocity. Decor entities
+    /// (interactions and the like) have no velocity sync period, so `needsSync` becomes one
+    /// push for the tracker to send the velocity.
     pub fn push_mob(&mut self, id: i32, push: Vec3) {
         if !(push.x.is_finite() && push.y.is_finite() && push.z.is_finite()) {
             return;
@@ -6088,6 +6093,9 @@ impl<'a> World<'a> {
             return;
         };
         entity.delta = entity.delta.add(push);
+        if let Some(decor) = entity.decor_mut() {
+            decor.push_generation = decor.push_generation.wrapping_add(1);
+        }
         self.level.put_entity(entity);
     }
 

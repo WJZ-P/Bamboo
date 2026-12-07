@@ -1466,8 +1466,16 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
             .set_block(BlockPos::new(0, 64, 2), blocks::OBSIDIAN);
     }
     let attach = BlockPos::new(0, 64, 1);
+    // 6 起是长矛穿刺：6 受伤冷却里的僵尸、7 `response` 为真的交互实体、8 大火球。
+    // From 6 on the hit is a spear stab: 6 a zombie in its hurt cooldown, 7 an interaction
+    // with `response` set, 8 a large fireball.
     let mut target = match scene.kind {
         1 => Entity::minecart(MinecartKind::Rideable, position),
+        6 => Entity::by_mob_type(
+            mc_bamboo_blocks::entity::mob::MobType::Zombie,
+            Vec3::new(0.5, 64.0, 2.5),
+        ),
+        7 => Entity::decor(ids::INTERACTION, Vec3::new(0.5, 65.0, 2.5)).expect("交互实体"),
         3 => Entity::painting(
             attach,
             mc_bamboo_core::Direction::North,
@@ -1476,6 +1484,16 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
         4 | 5 => Entity::item_frame(attach, mc_bamboo_core::Direction::North, false),
         _ => Entity::boat(ids::OAK_BOAT, position),
     };
+    if let Some(mob) = target.kind.mob_mut() {
+        mob.no_ai = true;
+        mob.damage_cooldown = 20;
+        mob.last_hurt = 1000.0;
+    }
+    if let Some(mc_bamboo_blocks::entity::decor::DecorKind::Interaction(interaction)) =
+        target.decor_mut().map(|decor| &mut decor.kind)
+    {
+        interaction.response = true;
+    }
     match &mut target.kind {
         EntityKind::Boat(boat) if scene.kind == 2 => boat.invulnerable = true,
         EntityKind::Painting(painting) => painting.invulnerable = true,
@@ -1486,7 +1504,26 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
         }
         _ => {}
     }
-    let uid = region.entities.spawn(target);
+    let uid = if scene.kind == 8 {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let uid = world.spawn_large_fireball(
+            &mc_bamboo_blocks::entity::small_fireball::FireballShot {
+                position: Vec3::new(0.5, 65.2, 2.5),
+                direction: Vec3::new(0.0, 0.0, 1.0),
+                shoot: None,
+                owner: None,
+                owner_uuid: None,
+                item: ItemStack::empty(),
+                rotation: None,
+            },
+            mc_bamboo_blocks::entity::large_fireball::DEFAULT_EXPLOSION_POWER,
+        );
+        world.with_entity_mut(uid, &mut |entity| entity.delta = Vec3::default());
+        uid
+    } else {
+        region.entities.spawn(target)
+    };
     region.links.flush();
     let _ = capture.take();
     if let Some(player) = region.players.get_mut(&id) {
@@ -1496,7 +1533,11 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
             .take_dirty_of(StatKind::Custom);
     }
 
-    crate::player_hurt::on_attack(&mut region, id, uid);
+    if scene.kind >= 6 {
+        crate::player_attack::on_stab(&mut region, id);
+    } else {
+        crate::player_hurt::on_attack(&mut region, id, uid);
+    }
     crate::player_exhaustion::flush(&mut region);
     region.links.flush();
 
@@ -1521,8 +1562,11 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
                 EntityKind::Minecart(cart) => {
                     (cart.damage.to_bits(), cart.hurt_time, cart.hurt_dir)
                 }
-                EntityKind::Painting(_) => (0, 0, 0),
+                EntityKind::Painting(_) | EntityKind::Decor(_) | EntityKind::LargeFireball(_) => {
+                    (0, 0, 0)
+                }
                 EntityKind::ItemFrame(frame) => (frame.item.count as u32, 0, 0),
+                EntityKind::Mob(mob) => (mob.health.to_bits(), mob.hurt_time, 0),
                 _ => return None,
             };
             Some([
