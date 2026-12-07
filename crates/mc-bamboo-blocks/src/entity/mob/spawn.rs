@@ -1361,3 +1361,62 @@ mod jockey_tests {
         assert!(found, "总有一个种子命中 1% 蜘蛛骑士");
     }
 }
+
+#[cfg(test)]
+mod spawn_offset_tests {
+    use mc_bamboo_core::Direction;
+    use mc_bamboo_data::blocks;
+
+    use super::*;
+    use crate::{
+        BlockTicks,
+        state::{BlockState, EXTENDED, FACING, SHORT},
+        testing::TestLevel,
+    };
+
+    /// 朝下的长活塞头，臂伸进上面那格 0.25。官方合并形状的网格在臂里有 1.0 这条线，
+    /// `VoxelShape.collide` 从实体底面所在那一格的下一格往下找：底面正好在 1.0 上时碰到的是臂
+    /// 本身，距离 0，刷怪蛋生成的兔子留在 y + 1。逐盒按一整根 0.25..1.25 的臂算会穿过去落到
+    /// 底板上（−0.75），兔子低 0.75。官方 `oracle --only piston` 的 #1033 就是这一题。
+    ///
+    /// A long piston head facing down, its arm reaching 0.25 into the cell above.
+    /// Vanilla's merged shape grid has a 1.0 line inside the arm, and
+    /// `VoxelShape.collide` searches from the cell below the entity's bottom: a
+    /// bottom exactly on 1.0 meets the arm itself, distance 0, so a spawn-egg rabbit
+    /// stays at y + 1. One whole 0.25..1.25 arm box would let it fall through to
+    /// the plate (−0.75), 0.75 too low. Case #1033 of `oracle --only piston`.
+    #[test]
+    fn a_mob_spawned_into_a_long_piston_head_rests_on_the_grid_line() {
+        let head = BlockPos::new(0, 64, 0);
+        let mut level = TestLevel::new();
+        level.set(
+            head,
+            BlockState(blocks::PISTON_HEAD)
+                .with(FACING, Direction::Down)
+                .with(SHORT, false),
+        );
+        level.set(
+            head.above(),
+            BlockState(blocks::PISTON)
+                .with(FACING, Direction::Down)
+                .with(EXTENDED, true),
+        );
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut level, &mut ticks);
+        // 兔子 0.4 宽，摆在 y + 1 的格心。
+        // A 0.4-wide rabbit put at the cell centre one block up.
+        let rabbit = Aabb::new(0.3, 65.0, 0.3, 0.7, 65.5, 0.7);
+        assert_eq!(spawn_y_offset(&world, head, false, rabbit), 1.0);
+        // 短活塞头的臂不出格，网格里没有 1.0 以内的线：照常落到臂顶。
+        // A short head's arm stays inside the cell: the rabbit lands on its top.
+        let mut level = TestLevel::new();
+        level.set(
+            head,
+            BlockState(blocks::PISTON_HEAD)
+                .with(FACING, Direction::Down)
+                .with(SHORT, true),
+        );
+        let world = World::new(&mut level, &mut ticks);
+        assert_eq!(spawn_y_offset(&world, head, false, rabbit), 1.0);
+    }
+}

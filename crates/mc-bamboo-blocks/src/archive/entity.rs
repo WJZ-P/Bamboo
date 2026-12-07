@@ -1135,6 +1135,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         final_movements: Vec::new(),
         requires_precise_position: false,
         sync_position: false,
+        outside_sync: crate::entity::OutsideSync::default(),
         // 占位，放进实体表时换成从岛的种子源取的种子。
         // Placeholder; replaced by a seed from the island's source on insert.
         random: JavaRandom::default(),

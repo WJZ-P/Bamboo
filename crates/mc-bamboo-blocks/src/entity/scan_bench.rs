@@ -514,6 +514,70 @@ fn explosion_blast(entities: usize, rounds: usize) {
     samples.report("explosion_blast", entities);
 }
 
+/// 密集爆炸：TNT 农场、刷怪塔那样，中心 7.3–7.9 格一圈 120 个实体（牛、掉落物、经验球各 40，
+/// 挨了伤都活着），每次一颗半径 4 的 TNT 炸一下，再把位置、速度、血量摆回去。这三种改前改后都要
+/// 处理，比的是合成一遍之后的开销。
+///
+/// A dense blast like a TNT farm or a mob grinder: a ring of 120 entities 7.3 to 7.9 blocks out
+/// (40 cows, 40 dropped items and 40 experience orbs, all surviving their damage), one radius-4
+/// TNT blast per round, then positions, velocities and health are put back. All three kinds are
+/// handled before and after the merge, so this measures the cost of the single pass.
+fn explosion_dense(entities: usize, rounds: usize) {
+    const RING: usize = 120;
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    background(&mut world, entities);
+    let center = Vec3::new(0.5, 96.0 + f64::from(0.98_f32) * 0.0625, 0.5);
+    let mut ring = Vec::with_capacity(RING);
+    for index in 0..RING {
+        let angle = index as f64 * std::f64::consts::TAU / RING as f64;
+        let distance = 7.3 + (index % 7) as f64 * 0.1;
+        let position = Vec3::new(
+            center.x + distance * angle.cos(),
+            96.0,
+            center.z + distance * angle.sin(),
+        );
+        let entity = match index % 3 {
+            0 => Entity::by_mob_type(MobType::Cow, position),
+            1 => Entity::ground_item_with_delta(
+                position,
+                ItemStack::new(mc_bamboo_data::items::STONE, 1),
+                Vec3::default(),
+            ),
+            _ => Entity::experience_orb(position, 1),
+        };
+        ring.push((world.spawn_entity(entity), position));
+    }
+    let source = Entity::primed_tnt(Vec3::new(center.x, 96.0, center.z), 0.0)
+        .split()
+        .public;
+    let mut samples = Samples::default();
+    for _ in 0..rounds {
+        samples.measure(|| world.explode_tnt(center, 4.0, Box::new(source.clone()), None));
+        let _ = world.drain_effects();
+        let _ = world.level_mut().entities_table_mut().take_mob_events();
+        for &(uid, position) in &ring {
+            world.with_entity_mut(uid, &mut |entity| {
+                entity.position = position;
+                entity.delta = Vec3::default();
+                match &mut entity.kind {
+                    EntityKind::Item(item) => item.health = 5,
+                    EntityKind::ExperienceOrb(orb) => orb.health = 5,
+                    _ => {}
+                }
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.health = 10.0;
+                    mob.hurt_time = 0;
+                    mob.invulnerable_time = 0;
+                }
+            });
+        }
+    }
+    assert!(ring.iter().all(|&(uid, _)| world.entity(uid).is_some()));
+    samples.report("explosion_dense", entities);
+}
+
 /// 带烟花之星的烟花爆炸伤害扫描（`FireworkRocketEntity.dealExplosionDamage`）。
 ///
 /// Star firework explosion damage scan (`FireworkRocketEntity.dealExplosionDamage`).
@@ -715,8 +779,9 @@ fn entity_id_scans() {
     let entities = number_from_env("BENCH_SCAN_ENTITIES", 2000);
     let rounds = number_from_env("BENCH_SCAN_ROUNDS", 200);
     let only = std::env::var("BENCH_SCAN_ONLY").ok();
-    let items: [(&str, Item); 8] = [
+    let items: [(&str, Item); 9] = [
         ("explosion_blast", explosion_blast),
+        ("explosion_dense", explosion_dense),
         ("firework_explode", firework_explode),
         ("piglin_anger", piglin_anger),
         ("dragon_flame_discard", dragon_flame_discard),

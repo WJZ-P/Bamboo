@@ -375,6 +375,10 @@ pub struct TrackedEntity {
     /// the non-default values are not recomputed; holding a reference also keeps
     /// the address from being reused.
     last_decor: Option<std::sync::Arc<mc_bamboo_blocks::entity::decor::Decor>>,
+    /// 上一刻看到的 [`Snapshot::outside_sync`]。
+    ///
+    /// The [`Snapshot::outside_sync`] seen last tick.
+    last_outside: mc_bamboo_blocks::entity::OutsideSync,
 }
 
 impl TrackedEntity {
@@ -435,7 +439,19 @@ impl TrackedEntity {
             paired_at: None,
             seen_by: BTreeSet::new(),
             last_decor,
+            last_outside: snapshot.outside_sync,
         }
+    }
+
+    /// 比较并记住 [`Snapshot::outside_sync`]：两个计数各自变没变（官方 `needsSync` /
+    /// `syncVelocity` 有没有被别人置过）。
+    ///
+    /// Compare and remember [`Snapshot::outside_sync`]: whether each counter moved (whether
+    /// someone else set vanilla `needsSync` / `syncVelocity`).
+    fn outside_changes(&mut self, snapshot: &Snapshot<'_>) -> (bool, bool) {
+        let now = snapshot.outside_sync;
+        let last = std::mem::replace(&mut self.last_outside, now);
+        (now.pushed != last.pushed, now.hurt != last.hurt)
     }
 
     /// 比较并记住装饰实体的共享数据。静止时只比指针，数据换过才检查爆炸推动。
@@ -655,7 +671,9 @@ impl TrackedEntity {
         // Unchanged decor data is not recomputed, keeping thousands of idle
         // holograms close to free.
         let (recompute_data, pushed) = self.decor_changes(snapshot);
-        let needs_sync = needs_sync || pushed;
+        let (outside_push, outside_hurt) = self.outside_changes(snapshot);
+        let needs_sync = needs_sync || pushed || outside_push;
+        let sync_velocity = sync_velocity || outside_hurt;
         // 掉落物这类至多一项的先就地和上一刻比，相同就不重算：等于算出来、比完再丢掉。
         // Drops and the like (at most one item) compare in place first; when
         // equal nothing is recomputed, the same as computing, comparing and
@@ -1048,6 +1066,13 @@ pub struct Snapshot<'a> {
     pub sync_velocity: bool,
     /// `Entity.syncPosition`：这一刻周期对齐过。
     pub sync_position: bool,
+    /// 实体自己的 tick 之外记下的 `push` / `markHurt` 计数（爆炸推动和伤害）；和追踪器上次
+    /// 看到的值不同就并进 `needs_sync` / `sync_velocity`。
+    ///
+    /// Counters of `push` / `markHurt` raised outside the entity's own tick (blast pushes
+    /// and hurts); a change from the tracker's last view folds into `needs_sync` /
+    /// `sync_velocity`.
+    pub outside_sync: mc_bamboo_blocks::entity::OutsideSync,
     /// `LivingEntity.isFallFlying()`：为真时即使 `trackDelta` 为假也查速度。
     pub fall_flying: bool,
     /// 骑在上面的玩家，官方的 `Entity.getPassengers()`。
@@ -1240,6 +1265,7 @@ impl<'a> Snapshot<'a> {
                 _ => false,
             },
             sync_position: public.sync_position,
+            outside_sync: public.outside_sync,
             fall_flying: false,
             passengers: &public.passengers[..],
             vehicle: public.vehicle,

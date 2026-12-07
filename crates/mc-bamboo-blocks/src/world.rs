@@ -2242,6 +2242,20 @@ impl<'a> World<'a> {
 
     /// `Level.setBlockEntity`：放进这一格并登记 ticker。状态不收方块实体时和官方一样什么也不做，
     /// 只打一条警告，说明有地方放错了。
+    ///
+    /// 游戏事件监听表照 `LevelChunk.addAndRegisterBlockEntity` → `addGameEventListener`：
+    /// 只有 `GameEventListener.Provider`（幽匿感测体一族）登进去，漏斗、熔炉、移动中的活塞
+    /// 都不进表，没有监听者时分发入口的空表判断才省得下。换下来的旧方块实体在官方是
+    /// `setRemoved` 但不注销；Bamboo 的表按坐标找当前的方块实体，留着那一行也只会被跳过，
+    /// 所以换成非监听者时顺手注销，表保持干净。
+    ///
+    /// The game event table follows `LevelChunk.addAndRegisterBlockEntity` →
+    /// `addGameEventListener`: only a `GameEventListener.Provider` (the sculk
+    /// family) joins it, so hoppers, furnaces and moving pistons stay out and the
+    /// empty-table check at the dispatch entry keeps paying off. Vanilla marks a
+    /// replaced block entity removed without unregistering it; Bamboo resolves
+    /// the row by position to the current block entity, which would just skip it,
+    /// so replacing with a non-listener unregisters to keep the table tight.
     pub fn set_block_entity(&mut self, entity: Box<dyn BlockEntity>) {
         let pos = entity.pos();
         self.level.wake_block_entity(pos);
@@ -2257,28 +2271,28 @@ impl<'a> World<'a> {
             );
             return;
         }
-        self.level.insert_block_entity(entity);
         if let Some(table) = self.level.game_event_listeners_mut() {
-            table.register(
-                pos.chunk(),
-                pos.y >> 4,
-                crate::game_event::registry::ListenerRef::BlockEntity(pos),
-            );
+            if crate::game_event::registry::is_listener(&*entity) {
+                table.add_block_entity(&*entity);
+            } else {
+                table.remove_block_entity(pos);
+            }
         }
+        self.level.insert_block_entity(entity);
     }
 
-    /// `Level.removeBlockEntity`。
+    /// `Level.removeBlockEntity`：连同游戏事件监听表里这一格一起注销
+    /// （`LevelChunk.removeBlockEntity` → `removeGameEventListener`）。
+    ///
+    /// `Level.removeBlockEntity`, unregistering this cell from the game event
+    /// table as well (`LevelChunk.removeBlockEntity` → `removeGameEventListener`).
     pub fn remove_block_entity(&mut self, pos: BlockPos) {
         self.note_access(pos, true);
         self.level.wake_block_entity(pos);
         self.notify_changed(pos);
         let _ = self.level.remove_block_entity(pos);
         if let Some(table) = self.level.game_event_listeners_mut() {
-            table.unregister(
-                pos.chunk(),
-                pos.y >> 4,
-                crate::game_event::registry::ListenerRef::BlockEntity(pos),
-            );
+            table.remove_block_entity(pos);
         }
     }
 
@@ -3933,7 +3947,12 @@ impl<'a> World<'a> {
             .schedule_fluid(pos, fluid, delay, TickPriority::Normal);
     }
 
-    /// 缓存重放：按录下的全部字段造回 `PistonMoving` 并走原始 `insert`。
+    /// 缓存重放：按录下的全部字段造回 `PistonMoving` 并走原始 `insert`。移动中的活塞不是
+    /// 游戏事件监听者，解释执行的 [`Self::set_block_entity`] 也不登记它，两边一致。
+    ///
+    /// Cache replay: rebuild `PistonMoving` from every recorded field and use the
+    /// raw `insert`. A moving piston is not a game event listener, and the
+    /// interpreted [`Self::set_block_entity`] does not register it either.
     pub fn replay_piston_moving(&mut self, f: PistonReplayFacts) {
         let entity = crate::behaviour::machines::PistonMoving::from_facts(
             f.pos,
@@ -3963,11 +3982,19 @@ impl<'a> World<'a> {
         self.level.replace_block_entity_for_cache(Box::new(entity));
     }
 
-    /// 缓存重放：移除这一格的方块实体，走原始 `remove`。
+    /// 缓存重放：移除这一格的方块实体，走原始 `remove`，监听表照解释执行的
+    /// [`Self::remove_block_entity`] 一样注销（表空时只是一次判断）。
+    ///
+    /// Cache replay: remove this cell's block entity through the raw `remove`,
+    /// unregistering it from the listener table like the interpreted
+    /// [`Self::remove_block_entity`] (a single check on an empty table).
     pub fn replay_remove_block_entity(&mut self, pos: BlockPos) {
         self.note_access(pos, true);
         self.level.wake_block_entity(pos);
         let _ = self.level.remove_block_entity(pos);
+        if let Some(table) = self.level.game_event_listeners_mut() {
+            table.remove_block_entity(pos);
+        }
     }
 
     /// 缓存重放：把这一格的槽位表整个换掉，走原始 `with_slots`。
@@ -6813,6 +6840,18 @@ impl<'a> World<'a> {
                 if let Some(at) = departed.iter().position(|gone| gone.id == entry.id) {
                     *entry = departed.swap_remove(at);
                 }
+            }
+        }
+        // 轮到之后又被后面的实体改过的（爆炸推开、伤到），还在表里的换成刻末的样子：
+        // 官方快照存的是实体本身，写出来的是这一拍结束时的状态。
+        // One changed by a later entity after its own turn (pushed or hurt by a blast) and
+        // still listed shows its end-of-tick state: vanilla's snapshot holds the entity
+        // itself and writes it as it is when the tick ends.
+        for entry in &mut after {
+            if !entry.removed
+                && let Some(now) = self.level.entities_table().get(entry.id)
+            {
+                *entry = now;
             }
         }
         // 表里还在、这一拍没 tick 过的（新生成的）按 uid 升序接在后面：只克隆这几行，

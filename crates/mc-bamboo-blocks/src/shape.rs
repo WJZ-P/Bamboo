@@ -175,6 +175,18 @@ pub fn moved(shape: &[Aabb], dx: f64, dy: f64, dz: f64) -> Vec<Aabb> {
         .collect()
 }
 
+/// 活塞推实体逐盒用的碰撞盒子：`PistonMovingBlockEntity.moveCollidedEntities` 走的是
+/// `getCollisionShape(...).toAabbs()` 原样的盒子，见 [`mc_bamboo_data::collision_aabbs`]。
+/// 只有长活塞头和 [`collision_boxes`] 不同（那里在网格线上切开过）。
+///
+/// The collision boxes a piston push walks one by one:
+/// `PistonMovingBlockEntity.moveCollidedEntities` iterates the plain
+/// `getCollisionShape(...).toAabbs()` boxes, see [`mc_bamboo_data::collision_aabbs`].
+/// Only long piston heads differ from [`collision_boxes`], which cuts them at the grid lines.
+pub fn push_boxes(state: BlockState, pos: BlockPos) -> Boxes {
+    at_position(mc_bamboo_data::collision_aabbs(state.0), state.block(), pos)
+}
+
 /// 表里的碰撞形状，`Behaviour::collision_boxes` 的默认实现。
 pub fn collision_boxes(state: BlockState, pos: BlockPos, context: CollisionContext) -> Boxes {
     match context {

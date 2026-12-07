@@ -2345,6 +2345,7 @@ public final class BlockOracle {
             if (entity instanceof net.minecraft.world.entity.decoration.painting.Painting painting) {
                 reseedPainting(painting);
                 fixPaintingPlaceSound(painting);
+                fixPaintingPlaceEvent(painting);
             }
             // 物品要留在世界上，settle 里的漏斗才吸得到。下落方块和 TNT 仍然只记账。
             //
@@ -2403,6 +2404,28 @@ public final class BlockOracle {
                 if (sound.id() == placeId) {
                     sounds.set(i, new SoundPlay(sound.id(), painting.getX(), painting.getY(), painting.getZ(),
                             sound.source(), sound.volume(), sound.pitch(), sound.excluded()));
+                    return;
+                }
+            }
+        }
+
+        /**
+         * `HangingEntityItem.useOn` 在 `addFreshEntity` 之前也按换种前的位置发了 `ENTITY_PLACE`（紧跟在
+         * place 音效后面），同样挪到新变体的位置。不挪的话这个坐标跟着 nanoTime 种子变，换出的变体和换种
+         * 后的宽高奇偶不同时差半格，`--only piston` 偶发失败。
+         *
+         * `HangingEntityItem.useOn` also posted `ENTITY_PLACE` at the pre-reseed position before
+         * `addFreshEntity` (right after the place sound); move it to the reseeded variant's position too.
+         * Left alone it follows the nanoTime seed and is half a block off whenever that variant's width
+         * or height parity differs from the reseeded one, failing `--only piston` now and then.
+         */
+        private void fixPaintingPlaceEvent(net.minecraft.world.entity.decoration.painting.Painting painting) {
+            String placeName = GameEvent.ENTITY_PLACE.getRegisteredName();
+            for (int i = gameEvents.size() - 1; i >= 0; i--) {
+                GameEventPlay event = gameEvents.get(i);
+                if (event.name().equals(placeName)) {
+                    gameEvents.set(i, new GameEventPlay(event.name(), event.source(), event.state(),
+                            painting.getX(), painting.getY(), painting.getZ()));
                     return;
                 }
             }

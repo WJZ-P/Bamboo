@@ -1206,6 +1206,22 @@ pub fn collision_shape(state: u32) -> &'static [Aabb] {
     shape_at(shapes::COLLISION_SHAPE[state as usize])
 }
 
+/// 碰撞形状的官方 `toAabbs` 原样盒子：活塞推实体（`PistonMovingBlockEntity.moveCollidedEntities`）
+/// 逐盒算推开的距离，用的是这一份。[`collision_shape`] 在形状网格的 0 / 1 线上切开过盒子
+/// （只有长活塞头），实体逐盒碰撞才和官方的网格一致；两份的并集相同。
+///
+/// The plain vanilla `toAabbs` boxes of the collision shape, which piston pushes
+/// (`PistonMovingBlockEntity.moveCollidedEntities`) walk box by box. [`collision_shape`]
+/// cuts boxes at the shape grid's 0 / 1 lines (only long piston heads) so per-box
+/// entity collision matches the vanilla grid; both have the same union.
+pub fn collision_aabbs(state: u32) -> &'static [Aabb] {
+    let index = shapes::COLLISION_SHAPE[state as usize];
+    match shapes::MERGED_SHAPES.binary_search_by_key(&index, |&(index, _)| index) {
+        Ok(found) => shapes::MERGED_SHAPES[found].1,
+        Err(_) => shape_at(index),
+    }
+}
+
 /// `CollisionContext.placementContext` 下的碰撞形状。
 pub fn placement_collision_shape(state: u32) -> &'static [Aabb] {
     match shapes::PLACEMENT_COLLISION.binary_search_by_key(&state, |&(id, _)| id) {
@@ -2107,6 +2123,61 @@ mod tests {
         assert_eq!(light_dampening(blocks::STONE), 15);
         assert_eq!(light_dampening(blocks::AIR), 0);
         assert_eq!(light_dampening(blocks::WATER), 1);
+    }
+
+    /// 切开过的形状只有长活塞头的碰撞形状（和讲台的选中框）：原样盒子更少、并集相同，
+    /// 其余状态的原样盒子就是碰撞形状本身。
+    ///
+    /// Only long piston heads (and lectern outlines) were cut: the plain boxes are
+    /// fewer with the same union, and every other state's plain boxes are its
+    /// collision shape.
+    #[test]
+    fn merged_shapes_keep_the_union_of_the_cut_boxes() {
+        let volume = |boxes: &[Aabb]| -> f64 {
+            boxes
+                .iter()
+                .map(|b| (b.max_x - b.min_x) * (b.max_y - b.min_y) * (b.max_z - b.min_z))
+                .sum()
+        };
+        let bounds = |boxes: &[Aabb]| -> [f64; 6] {
+            boxes.iter().fold(
+                [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN],
+                |[a, b, c, d, e, f], x| {
+                    [
+                        a.min(x.min_x),
+                        b.min(x.min_y),
+                        c.min(x.min_z),
+                        d.max(x.max_x),
+                        e.max(x.max_y),
+                        f.max(x.max_z),
+                    ]
+                },
+            )
+        };
+        assert!(
+            shapes::MERGED_SHAPES
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0)
+        );
+        for &(index, merged) in shapes::MERGED_SHAPES {
+            let cut = shapes::SHAPES[usize::from(index)];
+            assert!(merged.len() < cut.len(), "第 {index} 个形状");
+            assert!(
+                (volume(merged) - volume(cut)).abs() < 1e-9,
+                "第 {index} 个形状"
+            );
+            assert_eq!(bounds(merged), bounds(cut), "第 {index} 个形状");
+        }
+        let long_head = (0..blocks::TOTAL_STATES)
+            .filter(|&id| {
+                block_of_state(id).is_some_and(|block| block.class == BlockClass::PistonHeadBlock)
+            })
+            .any(|id| collision_aabbs(id).len() < collision_shape(id).len());
+        assert!(long_head, "长活塞头有原样盒子");
+        assert_eq!(
+            collision_aabbs(blocks::STONE),
+            collision_shape(blocks::STONE)
+        );
     }
 
     #[test]

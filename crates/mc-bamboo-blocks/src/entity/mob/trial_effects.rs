@@ -275,7 +275,15 @@ pub(crate) fn apply(me: &Entity, world: &mut World, command: TrialEffectCommand)
         TrialEffectCommand::Cobwebs(positions) => place_cobwebs(world, &positions),
         TrialEffectCommand::WindBurst { center, radius } => {
             let silent = me.kind.mob().is_some_and(|mob| mob.silent);
-            wind_burst(world, me.id, me.kind.entity_type(), center, radius, !silent)
+            wind_burst(
+                world,
+                me.id,
+                me.kind.entity_type(),
+                center,
+                radius,
+                !silent,
+                me.in_water,
+            )
         }
         TrialEffectCommand::Slimes { position, count } => {
             for _ in 0..count {
@@ -307,6 +315,13 @@ pub fn place_cobwebs(world: &mut World, positions: &[BlockPos]) {
 /// (multiplier 1) trigger explosion as a wind charge with the breeze charge's particles and
 /// sound; the source is not a breeze wind charge, so blocks are always triggered.
 /// `play_sound` is `!entity.isSilent()`.
+///
+/// 来源是活体，`getIndirectSourceEntity()` 就是它自己；它不是风弹，方块类实体跟着
+/// `mobGriefing` 挨这次爆炸，`in_water` 是它在不在水里（依附实体不理会水里来源）。
+///
+/// The source is living, so `getIndirectSourceEntity()` is the source itself; it is not a
+/// wind charge, so block-like entities are hit under `mobGriefing`, and `in_water` says
+/// whether it is in water (attached entities ignore a source in water).
 pub fn wind_burst(
     world: &mut World,
     source: i32,
@@ -314,13 +329,18 @@ pub fn wind_burst(
     center: Vec3,
     radius: f32,
     play_sound: bool,
+    in_water: bool,
 ) {
-    world.explode_wind_charge(
+    world.explode_wind_charge_from(
         center,
         radius,
         1.0,
-        source,
-        source_type,
+        crate::entity::explosion::WindSource {
+            uid: source,
+            entity_type: source_type,
+            indirect: Some(source),
+            in_water,
+        },
         true,
         ExplosionStyle::BreezeWindCharge,
         play_sound,

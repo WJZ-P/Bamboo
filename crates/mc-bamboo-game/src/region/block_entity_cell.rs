@@ -333,9 +333,23 @@ fn install(
     incoming: &Tag,
     decoded: DecodedBlockEntity,
 ) {
+    // 官方 `setData` 在原来的方块实体上重读，监听者身份和登记先后都不变；这里换掉活实例，
+    // 监听表按新实例对齐：已经登记的监听者原地留着，不是监听者的注销。
+    // Vanilla `setData` reloads the existing block entity, so its listener
+    // status and registration order stay; here the live instance is swapped, so
+    // the table follows it: a registered listener keeps its place, a
+    // non-listener is unregistered.
     match decoded.live {
-        Some(live) => region.block_entities.insert(live),
+        Some(live) => {
+            if mc_bamboo_blocks::game_event::registry::is_listener(&*live) {
+                region.game_event_listeners.add_block_entity(&*live);
+            } else {
+                region.game_event_listeners.remove_block_entity(pos);
+            }
+            region.block_entities.insert(live);
+        }
         None => {
+            region.game_event_listeners.remove_block_entity(pos);
             region.block_entities.remove(pos);
         }
     }

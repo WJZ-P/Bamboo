@@ -140,6 +140,12 @@
 | 45 | 同上：1 条实体线程，算阶段 p50，四轮中位（60） | 1.216 / 2.110 / 0.944 ms | 1.184 / 2.087 / 0.943 ms | 少 2.6% / 1.1% / 持平 |
 | 45 | 同上：pasture-500 / tower-3x3 算阶段 p50，7 线程，四轮中位（60） | 0.326 / 0.591 ms | 0.308 / 0.581 ms | 少 5.2% / 1.9% |
 | 46 | 实体表生成当场入表、丢弃当场离表（去掉 `pending`，并行驱动不再重复 tick 已移除的行）：`entity_driver_scenes` 进程指令 / 刻，pasture-500 / tower-3x3 / chase-obstacles，1 线程，两边都按单代码生成单元编，三轮（61） | 27.77M / 55.25M / 23.34M | 27.73M / 55.26M / 23.33M | 持平（−0.12% / +0.02% / −0.06%） |
+| 47 | 游戏事件监听表只登记幽匿感测体 / 尖啸体 / 催发体：`game_event_dispatch_with_block_entities`，512 个漏斗熔炉加 32 个活塞，进程指令 / 刻，五轮均值（62） | 26.74M | 10.77M | 少 59.7% |
+| 47 | 同上：每个游戏事件的指令 / 纳秒（512 个漏斗熔炉，没有监听者 / 加 4 个感测体） | 1392689 / 57481 ns（1399696 / 59098 ns） | 171 / 10.4 ns（11437 / 466 ns） | 约 8100× / 约 120× |
+| 47 | 同上：整刻 p50 / p95，512 个漏斗熔炉，五轮中位 | 0.621 / 2.686 ms | 0.567 / 0.677 ms | 少 8.7% / 74.8% |
+| 47 | 同上：只有 4 个感测体（有真正的监听者时不变慢），每个事件的指令 | 13845 | 11434 | 少 17.4% |
+| 48 | 爆炸按一张表一遍处理实体（空间索引一次查询，补上点燃 TNT、下落方块、投射物等的推动）：`explosion_dense`（2000 个背景实体，中心一圈 120 个牛 / 物品 / 经验球）指令 / 次、分配 / 次，六轮交替（63） | 26.32M / 729.3 次 | 26.28M / 724.3 次 | 少 0.16% / 少 5 次 |
+| 48 | 同上：`explosion_blast`（重生水晶的爆炸，2000 个背景实体，范围内只有一头牛）指令 / 次、分配 / 次（63） | 14.77M / 1891.5 次 | 14.77M / 1891.5 次 | 持平 |
 
 第 4 项比较特别：它不是把一个慢的东西变快，而是加一个新功能时两次差点把热路径拖慢，
 两次都靠基准发现并换了做法。它值得记，是因为“没有变慢”背后的原则和其它几项是同一条。
@@ -9575,14 +9581,14 @@ Bamboo 原来两头都不一样：
 
 ### 61.4 没做的、疑点
 
-- **爆炸按种类分遍伤实体**：官方 `hurtEntities` 先收一张表、按区段里的先后逐个处理；Bamboo 先过物品和经验球，
+- **爆炸按种类分遍伤实体**（第 63 节已改）：官方 `hurtEntities` 先收一张表、按区段里的先后逐个处理；Bamboo 先过物品和经验球，
   再过悬挂物、生物等。`attached_projectile_wither_skull_frame_pop` 里官方先打死展示框（`entity_die`）再伤到
   它刚弹出的物品（`entity_damage`），Bamboo 反过来。只差游戏事件的先后（同一刻几个振动距离相同时才影响
   选哪个），没改。
-- **物品其余受伤路径也不发 `ENTITY_DAMAGE`**：火、岩浆、仙人掌等走实体 tick 的 `hurt_item`，这次只补了爆炸。
+- **物品其余受伤路径也不发 `ENTITY_DAMAGE`**（第 63 节已改）：火、岩浆、仙人掌等走实体 tick 的 `hurt_item`，这次只补了爆炸。
   `hurt_item` 里还缺 `mobGriefing` 关着时生物来源不伤的判断。
 
-- **爆炸不推点燃 TNT、下落方块、矿车、船、箭**：官方 `ServerExplosion.hurtEntities` 对所有不 `ignoreExplosion`
+- **爆炸不推点燃 TNT、下落方块、矿车、船、箭**（第 63 节已改）：官方 `ServerExplosion.hurtEntities` 对所有不 `ignoreExplosion`
   的实体都 `push`（点燃 TNT 用脚底坐标，别的用眼睛），Bamboo 只推生物、物品、展示类、潜影弹和悬挂物
   （`hurt_living_by_explosion_with_source` 里其余种类直接 `return`）。TNT 加农炮因此不工作。和这一节无关，
   原想的「第二颗 TNT 推第一颗炸出来的新 TNT」对拍题因此换成了掉落物题。
@@ -9590,3 +9596,219 @@ Bamboo 原来两头都不一样：
   （例如骷髅陷阱马），精确驱动会。这是并行驱动架构本身的取舍，任务书要求不改。
 - 监守者 / 悦灵的振动在同一次调用里来源实体先被丢弃时取不到来源 UUID（官方存的是已移除实体的 UUID，到达时
   解析为空，行为一致，只差在途振动存盘的 NBT）。
+
+## 62. 游戏事件监听表只登记真正的监听者（2026-12-07，分支 `game-event-listener-registry`）
+
+官方 26.3 的方块实体进世界走 `LevelChunk.addAndRegisterBlockEntity` → `addGameEventListener`，后者只在
+`EntityBlock.getListener` 非空时登记：缺省实现是「方块实体是 `GameEventListener.Provider` 就取它的监听者」，
+字节码里实现这个接口的方块实体只有幽匿感测体（校频幽匿感测体是它的子类）、幽匿尖啸体、幽匿催发体，也没有
+方块覆盖 `getListener`。`LevelChunk.removeBlockEntity` 对应 `removeGameEventListener`；区块进世界时
+`registerAllBlockEntitiesAfterLevelLoad` 把已经建好的方块实体登记一遍，读盘的待建条目在
+`promotePendingBlockEntity` → `addAndRegisterBlockEntity` 时登记；卸载时整个 `LevelChunk` 连同每段的
+`EuclideanGameEventListenerRegistry` 一起丢掉。
+
+Bamboo 原来：
+
+- `World::set_block_entity` 不管是什么方块实体都登进表，漏斗、熔炉、移动中的活塞都算。真实世界里只要放过一个
+  漏斗，`has_game_event_observers()` 就一直为真，分发入口的空表判断形同虚设，每个游戏事件都要走一遍
+  `collect_candidates`：半径 16 内最多 3×3 列 × 3 段，每段先复制一份列表，再对表里的每个方块实体做一次
+  线性的 `contains`（于是一段里有 n 个方块实体时每个事件是 O(n²)）、一次方块实体查表和一次虚调用，最后都因为
+  `listener_radius()` 是 `None` 跳过。
+- 区块交付（读盘、生成、放回）不登记，收回不注销：读盘回来的幽匿感测体听不见振动，收回的区块的行留在表里。
+- 红石缓存重放的 `PistonMoving` 不登记，解释执行的登记，两边不一致。
+
+### 62.1 改了什么
+
+- `GameEventListeners::add_block_entity` / `remove_block_entity` / `is_listener`：照 `addGameEventListener`，
+  只有 `listener_radius()` 给出 `Some` 的（正是上面四种）登进去。`set_block_entity` 换成非监听者时顺手注销
+  （官方换下来的旧方块实体只 `setRemoved` 不注销，Bamboo 的表按坐标找当前的方块实体，留着那一行也只会被
+  跳过）；`remove_block_entity` 照旧注销；红石缓存重放的 `replay_remove_block_entity` 也注销，重放的
+  `PistonMoving` 和解释执行一样都不登记。
+- 区块交付（`insert_column_unchecked`，读盘、生成、放回都走它）按区块里的方块实体登记监听者；收回
+  （`take_columns`）用 `remove_chunks` 一次删掉这些列的行。`/data` 写回方块实体（`block_entity_cell::install`）
+  和基准世界 `BenchWorld::insert_block_entity` 也按新实例对齐。
+- 分发本身（`collect_candidates`）：收集期间只读登记表和世界，投递在收集完之后才落地，所以直接借区段列表
+  （`listeners_in`），去掉逐个 `contains`；一列里没有监听者时不问它加没加载。结果和顺序都不变。
+
+### 62.2 性能
+
+基准 `game_event_dispatch_with_block_entities`（`crates/mc-bamboo-game/src/world/game_event_bench.rs`）：
+已加载模式、精确驱动、一个岛。区块 (0, 1) 里走正式 `World::set_block` 放 `BENCH_STORAGE` 个漏斗和熔炉
+（16×16 一层往上叠），区块 (0, 0)、(1, 0) 里 32 个朝上的黏性活塞顶着石头、红石块每 6 刻放上 3 刻后拿走，
+西边栅栏里 100 头牛，可选 `BENCH_SENSORS` 个幽匿感测体放在活塞 8 格内。预热 120 刻、计量 600 刻，读整个进程
+的指令数；再在第一个活塞处用 `World::game_event` 连发 20000 次 `BLOCK_ACTIVATE`。`oracle-samples` 特性下另跑
+120 刻数游戏事件：每刻约 12.4 个（活塞的 `BLOCK_ACTIVATE` / `BLOCK_DEACTIVATE`，加上牛的脚步），改前改后
+逐个相同，digest 也相同。改前表里有方块实体时，这 12.4 个事件每个都走一遍完整的候选收集；改后表是空的，
+都在分发入口返回。
+
+改前（起点加基准 `d79686dae`）和改后交替 5 轮，指令是 5 轮均值，耗时是 5 轮中位：
+
+| 场景 | 表里的方块实体 | 指令 / 刻 | 整刻 p50 / p95 | 每个事件（指令 / 纳秒） |
+|---|---|---|---|---|
+| 512 个漏斗熔炉 | 512 → 0 | 26.74M → 10.77M（−59.7%） | 0.621 / 2.686 → 0.567 / 0.677 ms | 1 392 689 / 57 481 → 171 / 10.4 |
+| 512 个漏斗熔炉 + 4 个感测体 | 516 → 4 | 26.82M → 10.93M（−59.2%） | 0.624 / 2.719 → 0.563 / 0.688 ms | 1 399 696 / 59 098 → 11 437 / 466 |
+| 64 个漏斗熔炉 | 64 → 0 | 11.64M → 10.61M（−8.8%） | 0.569 / 0.817 → 0.553 / 0.671 ms | 61 998 / 2 532 → 171 / 10.6 |
+| 没有方块实体（只有活塞） | 0 → 0（改前移动中的活塞在 600 刻里有 400 刻占着表） | 10.67M → 10.27M（−3.7%） | 0.544 / 0.689 → 0.528 / 0.634 ms | 170 / 10.2 → 171 / 10.3 |
+| 只有 4 个感测体 | 4 → 4 | 10.77M → 10.43M（−3.2%） | 0.570 / 0.750 → 0.555 / 0.707 ms | 13 845 / 574 → 11 434 / 471 |
+
+最后一行是「有真正的监听者时不变慢」：表里只有感测体时，借切片、去掉 `contains` 和空列不问加载让每个事件少
+约 2400 条指令（这 4 个感测体每次都收到振动，投递本身的开销两边一样）。没有监听者的稳态（第 4 行改后）每个
+事件 171 条指令，和改前表空时的 170 条一样：分发入口还是那一次空表判断，没有多任何常驻开销；那 −3.7% 是改前
+移动中的活塞登进表、让这 400 刻的事件都走完整收集省下的。
+
+其他基准（同一台机器，起点和改后两个 release 二进制交替跑；这段时间机器上有别的任务，1 分钟负载 17–27，
+原始数字见 `profiling.md` 第 39 节）：
+
+- 红石缓存基准 `cache_bench 4000 1`，改前 / 改后各 5 轮交替，九台机器的耗时中位（关缓存 → 开缓存，ms）：
+
+  | 机器 | 改前 关 / 开 | 改后 关 / 开 | 关缓存比（改后 / 改前） |
+  |---|---|---|---|
+  | 中继器时钟 | 13.739 / 13.634 | 13.468 / 13.503 | 0.980 |
+  | 侦测器时钟 | 1.920 / 1.881 | 1.866 / 1.912 | 0.972 |
+  | 活塞门 | 11.294 / 11.059 | 11.419 / 11.382 | 1.011 |
+  | 红石线阵列 | 1285.079 / 33.123 | 1290.280 / 33.403 | 1.004 |
+  | 漏斗链 | 18.396 / 18.683 | 18.970 / 19.072 | 1.031 |
+  | 物品分类机 | 26.652 / 27.375 | 26.934 / 27.640 | 1.011 |
+  | 比较器阵列 | 15.152 / 15.226 | 15.045 / 15.039 | 0.993 |
+  | 互质时钟汇合 | 92.905 / 92.612 | 92.927 / 92.281 | 1.000 |
+  | 熔炉阵列 | 42.316 / 43.264 | 41.666 / 42.631 | 0.985 |
+
+  比值都在 0.97–1.03 的噪声带里。这几台机器的世界没有幽匿方块，改前漏斗、熔炉、移动中的活塞登进表，但
+  `cache_bench` 的机器很少发游戏事件（活塞门和侦测器时钟才有），所以省下的不显眼；它也说明改动没有给没有
+  监听者的红石稳态加开销。
+- `cache_diff 4000` 和 `cache_diff 4000 immediate`：改前改后都是「合计：0 刻不一致」，十台机器的触发 / 直达 /
+  命中 / 记录 / 拒绝 / 淘汰 / 停录点 / 缓存大小逐字相同。
+- `entity_driver_scenes`（实体线程 1 和 7，每个场景 3 轮交替）：digest 改前改后相同（pasture-500
+  `639de80c9ba21ac4`、tower-3x3 `bf7b94f64229a7f8`、chase-obstacles `9f1d910600fb5cf8`）。指令 / 刻均值：
+  pasture-500 26.933M → 26.957M（1 线程）、27.347M → 27.270M（7 线程）；tower-3x3 54.230M → 54.019M、
+  55.217M → 54.890M；chase-obstacles 22.676M → 22.746M、22.987M → 23.027M，差别都在 ±0.4% 以内。这三个
+  场景没有方块实体，表改前改后都是空的，本来就不该变。
+
+### 62.3 一致性和验收
+
+见 `profiling.md` 第 39 节。
+
+### 62.4 没做的、疑点
+
+- **区块进世界时的登记顺序**：官方 `registerAllBlockEntitiesAfterLevelLoad` / `promotePendingBlockEntity` 按
+  `HashMap` 的遍历顺序登记，Bamboo 按方块实体的坐标顺序。同一段里两个监听者和事件等距时，投递先后可能不同
+  （两个都收到，只是先后）。没照搬 Java `HashMap` 的桶序。
+- **官方换下来的旧监听者不注销**：`LevelChunk.setBlockEntity` 直接替换时旧方块实体只 `setRemoved`，它的监听者
+  还留在区段表里，之后还能收到事件（`VibrationSystem.Listener` 照样排振动、发粒子）。Bamboo 的表按坐标找当前
+  的方块实体，表达不了这种「已移除但仍登记」的对象。正常换方块都会先 `removeBlockEntity`，只有直接
+  `setBlockEntity` 覆盖同一格时才有这个差别。
+- 实体监听者（监守者、悦灵）的登记没动：`listener_info` 对实体仍要求眼睛还在登记的那一段里。官方按
+  `onSectionChange` 搬家、投递时不查这一条，两者在实体跨段的那一刻可能不同，和这次的任务无关。
+
+## 63. 爆炸按一张表一遍处理实体（2026-12-07，分支 `explosion-entity-pass`）
+
+官方 26.3 的 `ServerExplosion.hurtEntities` 用 `level.getEntities(source, area)` 取一张表（末影龙分体排在最后），
+逐个做：`ignoreExplosion` → 脚底距离 → 方向（点燃的 TNT 从 `position()`，别的从 `getEyePosition()`）→
+`getSeenPercent` → `hurtServer`（过 `doTeamsAllowDamage`）→ 击退 `(1 - dist) * seen * kb * (1 - 抗性)` →
+`push(Vec3)` → 可转向投射物改主人 / 记 `hitPlayers`。循环里不看 `isRemoved`。
+
+Bamboo 原来分五遍：物品和经验球、悬挂物、生物 / 展示类 / 潜影弹 / 载具（再是玩家）、末地水晶、末影龙分体。
+第三遍收候选时其余种类直接 `return`，点燃的 TNT、下落方块、箭和别的投射物都推不动，TNT 加农炮不工作；分遍
+也让同一次爆炸里的事件顺序和官方不同（`attached_projectile_wither_skull_frame_pop`：官方先打死展示框再伤到
+它弹出的物品，Bamboo 反过来）。另外物品除爆炸以外的受伤路径不发 `ENTITY_DAMAGE`，`hurt_item` 也没有
+`mobGriefing` 那条判断。
+
+### 63.1 改了什么
+
+- **一张表、一遍**（`76d6b1c7b`）：`hurt_entities` 只借读一次空间索引（`for_each_row_in`），在只读阶段从借用行
+  抽出 `BlastTarget`（uid、位置、碰撞箱、方向起点高度、碰撞上下文、距离、种类；目标的队伍只在来源有队伍时才查），
+  再按 uid 升序逐个 `blast_entity`；然后是玩家，最后是末影龙分体。顺序保持 uid 升序（`MobOracle` 的
+  `TrackedEntities` 按加入顺序），玩家在 Bamboo 里另存，排在实体之后。TNT / TNT 矿车、生物和火球（`MOB`）、
+  硫磺方块怪、末地水晶、重生锚 / 床、重生柱、风弹 / 旋风人风弹、风爆，全部入口都构造一份 `EntityBlast` 走这一遍。
+- **每种实体照字节码**：`ignoreExplosion` 的五个覆写（物品、盔甲架、依附实体、载具、监守者）和
+  `shouldAffectBlocklikeEntities`（`mobGriefing` 开时只看是不是风弹，关时还要 `MOB` 以外的交互方式）；
+  `hurtServer` 的分派（生物 `hurt_mob`、物品、经验球、依附实体、载具照旧 `World::hurt_vehicle`、潜影弹、末地水晶；
+  `Projectile` 和下落方块只 `markHurt`；`AbstractHurtingProjectile` 恒假）；`push` 的覆写（依附实体推力非零就拆、
+  插在地上的箭不推、风弹不推、固定的展示框不推、不能动的嘎枝不推）；大火球 / 风弹按
+  `REDIRECTABLE_PROJECTILE` 改认伤害的 `getEntity()` 做主人。
+- **推完要同步**：官方 `push` 置 `needsSync`、`markHurt` 置 `syncVelocity`，只在 `ServerEntity.sendChanges` 里清。
+  Bamboo 很多种类在自己 tick 开头清同名字段，排在后面 tick 的实体会把爆炸写进去的标志抹掉。新加
+  `OutsideSync { pushed, hurt }` 两个只增的计数，追踪器记着上次看到的值，变了就当这一刻置过标志
+  （`outside_pushes_sync_between_update_intervals`）。
+- **物品受伤路径**：`hurt_item` 照 `ItemEntity.hurtServer` 补上 `!mobGriefing && getEntity() instanceof Mob` 直接
+  返回假和 `markHurt`；着火、火、岩浆、仙人掌这些 tick 里的受伤发没有来源实体的 `ENTITY_DAMAGE`，血量归零当场
+  `onDestroyed`（容器内容物掉出来，原来烧掉就没了）；闪电打物品也发。
+  同时在跑的 `game-event-followups` 先合进了 main，也在火、岩浆、仙人掌、闪电各处补了这个事件；合 main
+  （`687258b26`）时保留本分支这一份（带 `mobGriefing` 判断、`markHurt` 和当场 `onDestroyed`），main 的
+  `item_damage_emits_entity_damage_unless_immune` 改走一遍处理的爆炸入口，照样通过。
+- **物品 / 经验球一次借出**（`28cf4c1c7`）：推力不看 `hurtServer` 的结果，先算好，物品和经验球的扣血和推动
+  合在一次 `with_entity_mut` 里做（见下面性能）。
+- **对拍**（`9445fc1f4`）：`entity-oracle` 加 `tnt_pushes_primed_tnt`（一颗 TNT 炸响推动旁边点燃的 TNT）和
+  `falling_pushed_by_blast`（爆炸推下落的沙子）；`mob-oracle` 加 `blast_mixed_tnt` 和
+  `blast_mixed_creeper_no_grief`（同一次爆炸里牛、画、船、物品四种，比较存活、血量 / 损伤、速度和带来源的游戏
+  事件顺序；苦力怕那题关 `mobGriefing`）。Java 侧 `FakeLevel` 记游戏事件的来源实体。`tick_entities_kept` 改成
+  刻末对还在表里的行重读一次（官方快照存的是引用，后 tick 的 TNT 推了先 tick 的沙子要反映出来）；
+  `vehicle_die_boat_lava` 的 Rust 夹具照官方只 tick 船。
+
+### 63.2 性能
+
+空间索引：起点每次爆炸查三次（物品 / 经验球按类型、悬挂物按类型、其余不限类型），现在一次；末影龙分体
+照旧走按类型索引。不克隆整行，候选表一次分配。
+
+基准用 `entity::scan_bench` 新加的 `explosion_dense`：2000 个背景实体，再在爆炸中心 7.3–7.9 格一圈放 120 个
+牛 / 石头物品 / 经验球（都在两倍半径内、都会挨伤和被推），每次爆炸后把位置、速度、血量复原；原有的
+`explosion_blast`（重生水晶的爆炸，范围内只有一头牛）一并量。起点 `5b35a9b9e`（加上同一份基准）和本分支交替，各 6 轮、每轮 500 次，进程指令扣掉
+只搭场景（`BENCH_SCAN_ROUNDS=0`）的部分：
+
+| 项 | 起点 | 本分支 | 差 |
+|---|---|---|---|
+| `explosion_dense` 指令 / 次 | 26.318–26.322M | 26.276–26.280M | −0.16% |
+| `explosion_dense` 分配 / 次 | 729.3 | 724.3 | −5 |
+| `explosion_dense` p50（6 轮中位） | 1.015 ms | 1.024 ms | +0.9%（负载 26–29） |
+| `explosion_blast` 指令 / 次 | 14.765–14.770M | 14.765–14.768M | 持平 |
+| `explosion_blast` 分配 / 次 | 1891.5 | 1891.5 | 0 |
+| `explosion_blast` p50（6 轮中位） | 0.642 ms | 0.636 ms | −0.9% |
+
+第一版（`76d6b1c7b`）`explosion_dense` 指令多 0.37%、p50 多约 3%：物品和经验球先在 `hurtServer` 里取出放回一次，
+推动再取出放回一次（`EntityStore::with_mut` 每次要拆行、合行、重算索引）。起点那一遍是一次做完的。把两步合进
+一次借出后变成上表。
+
+同机另有别的代理在编译、跑测试（1 分钟负载 26–29），墙钟只作参考：`explosion_dense` 的 p50 本分支 6 轮里 5 轮
+略高（中位 +0.9%），指令和分配都更少，`explosion_blast` 的 p50 反过来低 0.9%。负载升到 66–80 时又交替量了 4 轮
+（带进程周期数），`explosion_dense` 指令照样每轮都少（−26k 到 −55k / 次），周期数和墙钟两边互有高低、看不出
+差别。原始数字见 `profiling.md` 第 40 节。
+
+爆炸以外的路径：实体行多了 4 字节的 `OutsideSync`（拆行 / 合行时一起拷），追踪器每刻对每个被追踪的实体多比一次这
+4 字节；物品只在 tick 里真的挨了伤时才多发一个事件。这些没有量。
+
+### 63.3 一致性和验收
+
+见 `profiling.md` 第 40 节。新对拍题在起点（起点代码加上同一份夹具改动）上都有差异，修后 0：
+
+- `tnt_pushes_primed_tnt`：第 4 步起第二颗 TNT 的位置和速度不同（官方被推到 x 方向 0.85 格 / 刻，起点没被推）；
+- `falling_pushed_by_blast`：第 3 步起沙子的 dx / dz 不同（起点 0）；
+- `blast_mixed_tnt`：游戏事件顺序不同（起点先伤物品，官方按表先伤牛、拆画、伤船、再伤物品）；
+- `blast_mixed_creeper_no_grief`：船、物品、事件都不同（官方关 `mobGriefing` 时生物爆炸不伤船和物品）。
+
+改坏确认（改回后都重跑通过）：
+
+- 一遍顺序：把物品、经验球排到表前面 → `blast_events_follow_the_list_order_across_kinds` 失败；
+  `mob-oracle` 的 `blast_mixed_tnt` 和 `attached_projectile_wither_skull_frame_pop` 各多一条事件顺序差异；
+- TNT 被推：`blast_target_kind` 让点燃的 TNT 返回 `None` → `blast_pushes_primed_tnt_falling_blocks_and_flying_arrows`
+  失败；`entity-oracle` 的 `tnt_pushes_primed_tnt` 第 4、5 步位置速度全不同；
+- 物品受伤事件：去掉 tick 里和爆炸里的物品 `ENTITY_DAMAGE` → `lava_hurt_posts_entity_damage_at_the_item`（tick
+  路径）、`blast_events_follow_the_list_order_across_kinds` 和 `items_ignore_wind_charges_and_mob_blasts_without_griefing`
+  （爆炸路径）失败；`blast_mixed_tnt`、`attached_projectile_wither_skull_frame_pop` 各一条事件差异。
+
+`mob-oracle java --show 2000`：起点 238（237 加 `attached_projectile_wither_skull_frame_pop` 一条事件顺序），
+现在 237，和起点逐行比只少 `frame_pop` 那一条，其余 237 条和起点原文相同（起点就有的已知差异，
+178 条是 `bundle_use_duration_200`）。第一次跑时 `frame_pop` 那条没了，多出 `vehicle_die_boat_lava` 一条：官方夹具只 tick 船，Bamboo 侧
+tick 了全部实体，船掉在岩浆里的物品烧起来多发一个 `ENTITY_DAMAGE`（这条是物品受伤事件补上以后才露出来的），
+夹具改成只 tick 船（`tick_one_entity_kept`）。
+
+合 main（`687258b26`，main 是 `094926a3f`）以后全套重跑全过；main 自己的 `mob-oracle` 是 238，合并后 237。
+
+### 63.4 没做的、疑点
+
+- **顺序仍是 uid 升序、玩家排在实体后**：官方真实的 `EntitySectionStorage` 按区段遍历，`MobOracle` 的
+  `TrackedEntities` 按加入顺序；玩家在官方表里和别的实体混在一起，Bamboo 玩家另存、排在实体之后。只影响同一次
+  爆炸里几个游戏事件、受伤的先后。
+- **同步速度时的 `lastSentMovement`**：官方 `ServerEntity.sendChanges` 的 `syncVelocity` 分支不更新上次发出的
+  速度，Bamboo 对非投射物会更新。现在爆炸推动多走这条路，没改，留作疑点。
+- **重生水晶的爆炸取来源实体时克隆整行**（`explode_respawn_crystal` 用 `self.entity(uid)` 再 `split()`，起点就
+  这样）。一次重生只有 4 次，没改。

@@ -475,12 +475,25 @@ pub(crate) fn explode(me: &Entity, world: &mut World<'_>, center: Vec3) {
     // 音效只在爆炸包里（`Level.explode` 的 `explosionSound`），没有另外的 `playSound`；
     // 弹射物没有 `Silent`，`play_sound` 恒真。
     // The sound travels only in the explode packet; projectiles are never silent here.
-    world.explode_wind_charge(
+    // `Explosion.getIndirectSourceEntity`：投射物的主人是活体时取主人（风弹的主人只会是
+    // 玩家或旋风人）；伤害来源 `explosion(this, owner)` 记下它，被推到的大火球和风弹改认它。
+    // `Explosion.getIndirectSourceEntity`: a projectile's living owner (a wind charge is owned
+    // by a player or a breeze, if anyone); the damage source `explosion(this, owner)` records
+    // it, and pushed large fireballs and wind charges take it as their owner.
+    let owner = match &me.kind {
+        EntityKind::WindCharge(charge) => charge.owner,
+        _ => None,
+    };
+    world.explode_wind_charge_from(
         center,
         variant.radius(),
         variant.knockback(),
-        me.id,
-        variant.entity_type(),
+        super::explosion::WindSource {
+            uid: me.id,
+            entity_type: variant.entity_type(),
+            indirect: owner,
+            in_water: me.in_water,
+        },
         can_trigger_blocks,
         variant.style(),
         true,

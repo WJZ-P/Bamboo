@@ -1182,6 +1182,32 @@ pub fn replay(
                     mc_bamboo_blocks::game_event::dispatch::EventContext::for_actor(&actor, None),
                 );
             }
+            // 刷子：`BrushItem.useOn` 在视线（`calculateHitResult`）打中方块时 `startUsingItem`，
+            // 发 `ITEM_INTERACT_START`。游戏层在 `player_consume::start_brush` 里做（方块层只回
+            // `CONSUME`），这里照它：同一个 `brush::hit`，打中才发；题里的玩家没穿靴子、没在用物品、
+            // 也没有冷却。
+            //
+            // A brush: `BrushItem.useOn` calls `startUsingItem` when the view ray
+            // (`calculateHitResult`) hits a block, emitting `ITEM_INTERACT_START`. The
+            // game layer does it in `player_consume::start_brush` (the block layer only
+            // returns `CONSUME`); mirror it with the same `brush::hit`, emitting only on
+            // a hit. The case's player wears no boots, uses no item and has no cooldown.
+            if held_item == items::BRUSH
+                && outcome.awards_item_used
+                && outcome.result.consumes_action()
+            {
+                let mut world = mc_bamboo_blocks::World::new(&mut level, &mut ticks);
+                if mc_bamboo_blocks::brush::hit(&world, &actor, false).is_some() {
+                    world.cause_use_vibration(
+                        &mc_bamboo_protocol::item::ItemStack::new(held_item, 1),
+                        mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
+                        actor.position,
+                        mc_bamboo_blocks::game_event::dispatch::EventContext::for_actor(
+                            &actor, None,
+                        ),
+                    );
+                }
+            }
             outcome
         }
         Kind::Destroy => destroy_block(&mut level, &mut ticks, &actor, target),
@@ -1210,6 +1236,7 @@ pub fn replay(
                 removed: false,
                 precise: false,
                 sync_position: false,
+                outside_sync: Default::default(),
                 vehicle: None,
             });
             world.explode_tnt(centre, 1.0, source, None);

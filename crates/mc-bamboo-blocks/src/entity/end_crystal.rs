@@ -285,46 +285,5 @@ fn is_dragon(world: &World<'_>, uid: EntityUid) -> bool {
     })
 }
 
-/// `ServerExplosion.hurtEntities` 里水晶那部分：碰撞箱碰到爆炸范围、离中心不超过两倍半径的
-/// 水晶各挨一次爆炸伤害（`hurtServer`，爆炸伤害不再引爆）。爆炸自己的来源实体不算。
-///
-/// The crystal part of `ServerExplosion.hurtEntities`.
-pub(crate) fn hurt_by_explosion(
-    world: &mut World<'_>,
-    center: Vec3,
-    radius: f32,
-    source: Option<EntityUid>,
-    damage: &DamageSource,
-) {
-    let double_radius = f64::from(radius * 2.0);
-    let area = crate::shape::Aabb::new(
-        f64::from(mc_bamboo_core::mth::floor(center.x - double_radius - 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.y - double_radius - 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.z - double_radius - 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.x + double_radius + 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.y + double_radius + 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.z + double_radius + 1.0)),
-    );
-    let crystal_types = [mc_bamboo_data::registries::entity_type::END_CRYSTAL];
-    let mut victims = Vec::new();
-    world.level().entities_table().for_each_row_by_home_section(
-        area,
-        Some(&crystal_types),
-        &mut |row| {
-            let id = row.public.uid;
-            if Some(id) == source || row.public.removed {
-                return;
-            }
-            if row.public.position.distance_to_sqr(center).sqrt() / double_radius > 1.0 {
-                return;
-            }
-            victims.push(id);
-        },
-    );
-    for uid in victims {
-        hurt(world, uid, damage);
-    }
-}
-
 #[cfg(test)]
 mod tests;
