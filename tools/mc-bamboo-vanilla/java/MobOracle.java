@@ -30837,6 +30837,12 @@ public final class MobOracle {
             world.enableGameEvents();
             world.gameEventLog = new ArrayList<>();
             world.soundLog = new ArrayList<>();
+            // 和真实世界一样，经验球一生成就入表，同一次 `ExperienceOrb.award` 后面的球能并进去；
+            // 合不合并取 `Level.random`（种子 1），Bamboo 一侧用同一个种子。
+            // Index orbs at once like a real level so later orbs of the same
+            // `ExperienceOrb.award` can merge; merging draws from `Level.random` (seed 1),
+            // which Bamboo seeds the same way.
+            world.trackOrbs = true;
             for (int x = 0; x <= 12; x++) {
                 for (int z = -3; z <= 5; z++) {
                     world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
