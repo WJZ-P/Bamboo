@@ -97,6 +97,31 @@ async fn world_state(server: &TestServer, inspector: &str, pos: Pos) -> u32 {
         .unwrap_or_else(|| panic!("{inspector} did not get the chunk of {pos:?}"))
 }
 
+/// `mark` 之后第一个方块更新包改的格子：`block_update` 一格，`section_blocks_update` 一段里的几格。
+///
+/// The cells of the first block change packet after `mark`: one for
+/// `block_update`, several of one section for `section_blocks_update`.
+async fn first_block_change(player: &Player, mark: usize) -> Vec<(Pos, u32)> {
+    let is_change =
+        |id: i32| id == clientbound::BLOCK_UPDATE || id == clientbound::SECTION_BLOCKS_UPDATE;
+    player
+        .wait_until("a block change", |frames| {
+            frames[mark..].iter().any(|frame| is_change(frame.id))
+        })
+        .await;
+    let ids = player.ids_since(mark);
+    let first = ids
+        .into_iter()
+        .find(|&id| is_change(id))
+        .expect("waited for it");
+    if first == clientbound::BLOCK_UPDATE {
+        let packet = player.since::<BlockUpdate>(mark)[0];
+        vec![(packet.pos, packet.state)]
+    } else {
+        player.since::<SectionBlocksUpdate>(mark)[0].blocks.clone()
+    }
+}
+
 /// `player` 收到的这一格的最后一个直发或广播状态，用来断言拒绝放置时的回包。
 fn updates_at(player: &Player, mark: usize, pos: Pos) -> Vec<u32> {
     player
@@ -325,8 +350,19 @@ async fn placing_sends_two_direct_updates_a_broadcast_and_the_ack() {
     let ack = alice.expect::<BlockChangedAck>(|_| true).await;
     assert_eq!(ack.sequence, sequence);
 
-    let seen = bob.expect::<BlockUpdate>(|_| true).await;
-    assert_eq!(seen, update(ABOVE_SPOT, blocks::STONE));
+    // 草方块上面压了石头，随机刻碰到它就变成泥土。碰巧和放置在同一刻时两格同段，官方
+    // `ChunkHolder.broadcastChanges` 也把它们合成一个 `section_blocks_update`。
+    // Grass under the stone turns to dirt when a random tick hits it. In the tick of
+    // the placement the two cells share a section, and vanilla's
+    // `ChunkHolder.broadcastChanges` merges them into one `section_blocks_update` too.
+    let mut seen = first_block_change(&bob, bob_mark).await;
+    seen.sort_unstable();
+    let mut with_dirt = vec![(SPOT, blocks::DIRT), (ABOVE_SPOT, blocks::STONE)];
+    with_dirt.sort_unstable();
+    assert!(
+        seen == [(ABOVE_SPOT, blocks::STONE)] || seen == with_dirt,
+        "Bob saw {seen:?}"
+    );
     bob.expect_none::<BlockChangedAck>(bob_mark, |_| true).await;
     bob.expect_none::<LevelEvent>(bob_mark, |_| true).await;
     alice.expect_none::<LevelEvent>(alice_mark, |_| true).await;
