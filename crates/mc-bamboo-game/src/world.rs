@@ -6195,6 +6195,9 @@ mod entity_player_tests;
 #[cfg(test)]
 #[path = "world/entity_scan_bench.rs"]
 mod entity_scan_bench;
+#[cfg(test)]
+#[path = "world/game_event_bench.rs"]
+mod game_event_bench;
 #[path = "world/held_writes.rs"]
 mod held_writes;
 #[cfg(test)]

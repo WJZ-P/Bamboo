@@ -56,7 +56,7 @@ fn list_from_env(name: &str, default: &[usize]) -> Vec<usize> {
         .unwrap_or_else(|| default.to_vec())
 }
 
-fn number_from_env(name: &str, default: usize) -> usize {
+pub(super) fn number_from_env(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
         .and_then(|text| text.trim().parse().ok())
@@ -498,7 +498,7 @@ fn settle_loaded(scene: &mut Scene) {
 ///
 /// Instructions retired and cycles used by the whole process so far (macOS only).
 #[cfg(target_os = "macos")]
-fn process_counters() -> Option<(u64, u64)> {
+pub(super) fn process_counters() -> Option<(u64, u64)> {
     // SAFETY: `rusage_info_v4` 全是整数，全零合法；内核只写这个结构。
     // SAFETY: `rusage_info_v4` is all integers, so all-zero is valid; the kernel only writes it.
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
@@ -515,12 +515,12 @@ fn process_counters() -> Option<(u64, u64)> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn process_counters() -> Option<(u64, u64)> {
+pub(super) fn process_counters() -> Option<(u64, u64)> {
     None
 }
 
 /// 已排好序的样本里的分位数，单位毫秒。
-fn quantile_ms(sorted: &[u64], q: f64) -> f64 {
+pub(super) fn quantile_ms(sorted: &[u64], q: f64) -> f64 {
     let index = ((sorted.len() as f64 - 1.0) * q).round() as usize;
     sorted[index] as f64 / 1e6
 }
