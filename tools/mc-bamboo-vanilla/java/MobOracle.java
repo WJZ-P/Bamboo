@@ -5326,6 +5326,18 @@ public final class MobOracle {
                 scenes.add(idle);
             }
             {
+                // 扑腾：从 8 格高处放下，脚下是空气时 `processFlappingMovement` 按飞行距离放翅膀声、
+                // 发 `FLAP`。逐刻比全部游戏事件和包。
+                // Flapping: dropped from eight blocks up; above air `processFlappingMovement` plays
+                // the wing sound and posts `FLAP` by flight distance. Every game event and packet
+                // is compared per tick.
+                Scene flap = new Scene("parrot_flap").ticks(60).packets().gameEvents();
+                ground(flap, 6);
+                flap.mob(23, 0.5, 72.0, 0.5, 0.0F, 905L, 0);
+                flap.player(3.5, 64.0, 0.5, Items.AIR);
+                scenes.add(flap);
+            }
+            {
                 Scene tame = new Scene("parrot_tame").ticks(100).packets();
                 ground(tame, 12);
                 tame.mob(23, 0.5, 64.0, 0.5, 0.0F, 902L, 0);
@@ -6310,6 +6322,18 @@ public final class MobOracle {
                 fall.cow(0.5, 72.0, 0.5, 0.0F, 82L);
                 fall.player(3.5, 64.0, 0.5, Items.AIR);
                 scenes.add(fall);
+            }
+            {
+                // 扑腾：一只从 8 格高处落下，脚下是空气时 `processFlappingMovement` 按飞行距离发
+                // `FLAP`（`nextFlap = flyDist + flapSpeed / 2`）；另一只站在地上，不发。逐刻比全部游戏事件。
+                // Flapping: one chicken drops eight blocks; above air `processFlappingMovement`
+                // posts `FLAP` by flight distance (`nextFlap = flyDist + flapSpeed / 2`); the other
+                // stands on the ground and posts none. Every game event is compared per tick.
+                Scene flap = new Scene("chicken_flap").ticks(60).gameEvents();
+                ground(flap, 6);
+                flap.cow(0.5, 72.0, 0.5, 0.0F, 85L);
+                flap.cow(4.5, 64.0, 4.5, 0.0F, 86L);
+                scenes.add(flap);
             }
             {
                 // 用种子繁殖，再打死一只：小鸡的构造计时、经验球和鸡的掉落。

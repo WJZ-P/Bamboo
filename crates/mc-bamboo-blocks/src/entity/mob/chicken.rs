@@ -75,15 +75,17 @@ pub(super) fn is_food(item: i32) -> bool {
     item_is_tagged(item, item_tags::CHICKEN_FOOD)
 }
 
-/// `Chicken.aiStep` 在 `super.aiStep()` 之后的服务端部分：空中下落时纵向速度乘 0.6；
-/// 活着、不是鸡骑士的成年鸡 `eggTime` 减到 0 时按 `CHICKEN_LAY` 礼物表下蛋、放下蛋声、
-/// 发 `ENTITY_PLACE`，再重抽计时。
+/// `Chicken.aiStep` 在 `super.aiStep()` 之后的服务端部分：`flapSpeed` 在空中加 1.2、落地减
+/// 0.3（夹在 0..1）；空中下落时纵向速度乘 0.6；活着、不是鸡骑士的成年鸡 `eggTime` 减到 0 时按
+/// `CHICKEN_LAY` 礼物表下蛋、放下蛋声、发 `ENTITY_PLACE`，再重抽计时。
 ///
-/// The server part of `Chicken.aiStep` after `super.aiStep()`: vertical speed times 0.6
-/// while falling; a living adult that is not a chicken jockey lays from the `CHICKEN_LAY`
-/// gift table when `eggTime` runs out, plays the egg sound, emits `ENTITY_PLACE` and rerolls
-/// the timer.
+/// The server part of `Chicken.aiStep` after `super.aiStep()`: `flapSpeed` gains 1.2 in the
+/// air and loses 0.3 on the ground (clamped to 0..1); vertical speed times 0.6 while falling;
+/// a living adult that is not a chicken jockey lays from the `CHICKEN_LAY` gift table when
+/// `eggTime` runs out, plays the egg sound, emits `ENTITY_PLACE` and rerolls the timer.
 pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    mob.chicken_flap_speed += if me.on_ground { -1.0 } else { 4.0 } * 0.3;
+    mob.chicken_flap_speed = mc_bamboo_core::mth::clamp_f32(mob.chicken_flap_speed, 0.0, 1.0);
     if !me.on_ground && me.delta.y < 0.0 {
         me.delta.y *= 0.6;
     }

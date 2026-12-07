@@ -525,12 +525,25 @@ fn movement_emission(
                 super::living::play_sound(me, mob, mob.mob_type.swim_sound(), volume, pitch);
             }
         }
-    } else if on_state.is_air() && mob.mob_type == super::MobType::Parrot {
-        // `Parrot.isFlapping()` 加 `onFlap()`：脚下是空气时按飞行距离放翅膀声。
-        // `Parrot.isFlapping()` and `onFlap()`: above air, play the wing sound per distance.
-        if mob.fly_dist > mob.parrot.next_flap {
-            super::living::play_sound(me, mob, "minecraft:entity.parrot.fly", 0.15, 1.0);
-            mob.parrot.next_flap = mob.fly_dist + mob.parrot.flap_speed / 2.0;
+    } else if on_state.is_air() {
+        // `processFlappingMovement`：脚下是空气时 `isFlapping()` 为真就 `onFlap()`，再发 `FLAP`
+        // （鸡和鹦鹉的 `MovementEmission` 都发事件）。两者都按飞行距离：超过 `nextFlap` 就扑腾，
+        // `nextFlap` 挪到 `flyDist + flapSpeed / 2`；鹦鹉的 `onFlap` 还放翅膀声。
+        // `processFlappingMovement`: above air, `isFlapping()` leads to `onFlap()` and `FLAP`
+        // (both chickens and parrots emit events). Both go by flight distance: past `nextFlap`
+        // they flap and move `nextFlap` to `flyDist + flapSpeed / 2`; a parrot's `onFlap` also
+        // plays the wing sound.
+        match mob.mob_type {
+            super::MobType::Parrot if mob.fly_dist > mob.parrot.next_flap => {
+                super::living::play_sound(me, mob, "minecraft:entity.parrot.fly", 0.15, 1.0);
+                mob.parrot.next_flap = mob.fly_dist + mob.parrot.flap_speed / 2.0;
+                event = Some((crate::game_event::GameEvent::Flap, None));
+            }
+            super::MobType::Chicken if mob.fly_dist > mob.chicken_next_flap => {
+                mob.chicken_next_flap = mob.fly_dist + mob.chicken_flap_speed / 2.0;
+                event = Some((crate::game_event::GameEvent::Flap, None));
+            }
+            _ => {}
         }
     }
 
