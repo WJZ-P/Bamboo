@@ -166,6 +166,12 @@ impl PushPlayers for RegionLevel<'_> {
                     PlayerContact::Done
                 }
             }
+            Cell::Wither => {
+                self.with_hurt_parts(None, false, |parts| {
+                    super::wither_rose(parts, PlayerId(uid));
+                });
+                PlayerContact::Done
+            }
             Cell::Done | Cell::Stop => PlayerContact::Done,
         }
     }

@@ -517,7 +517,7 @@ fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSour
 /// `EnchantmentHelper.isImmuneToDamage` (frost walker on magma blocks), then, by damage tag in
 /// turn, the `drowning_damage`, `fall_damage` (stalagmites are `#is_fall` too), `fire_damage`
 /// and `freeze_damage` rules: the first matching tag's rule decides.
-fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -> bool {
+pub(crate) fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -> bool {
     use mc_bamboo_blocks::entity::mob::damage;
     use mc_bamboo_data::gamerules;
     let kind = source.kind;

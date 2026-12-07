@@ -6879,6 +6879,22 @@ public final class MobOracle {
                 berry.cow(0.5, 64.0, 0.5, 0.0F, 36L);
                 berry.player(-20.5, 70.0, 0.5, Items.AIR);
                 scenes.add(berry);
+                // 凋灵玫瑰：`WitherRoseBlock.entityInside` 不在和平难度时给碰到的生物挂 40 刻凋零，
+                // 和平难度什么都不做。不比出站包：官方每次刷新效果后都重发一遍同样的粒子列表
+                // （`ColorParticleOption` 没有 `equals`），Bamboo 只在列表变了时发，这是已知差异。
+                // Wither roses: outside peaceful `WitherRoseBlock.entityInside` gives a touching
+                // mob 40 ticks of wither; peaceful does nothing. Packets are not compared: vanilla
+                // resends the same particle list after every refresh (`ColorParticleOption` has
+                // no `equals`), Bamboo only when the list changes, a known difference.
+                for (int difficulty : new int[] {2, 0}) {
+                    Scene rose = new Scene(difficulty == 0 ? "wither_rose_peaceful" : "wither_rose")
+                            .ticks(400).difficulty(difficulty);
+                    ground(rose, 8);
+                    rose.fill(-1, 64, -1, 1, 64, 1, Blocks.WITHER_ROSE.defaultBlockState());
+                    rose.cow(0.5, 64.0, 0.5, 0.0F, 41L);
+                    rose.player(-20.5, 70.0, 0.5, Items.AIR);
+                    scenes.add(rose);
+                }
                 Scene web = new Scene("cobweb").ticks(600);
                 ground(web, 8);
                 web.set(0, 64, 0, Blocks.COBWEB.defaultBlockState());

@@ -1267,7 +1267,33 @@ fn entity_inside(
         ctx.emit(Command::DestroyBlock { pos, drop: true }, me);
     } else if state.is_a(BlockAncestor::EyeblossomBlock) {
         eyeblossom_poisons_bee(mob, ctx, state);
+    } else if state.is_a(BlockAncestor::WitherRoseBlock) {
+        wither_rose_withers(me, mob, ctx);
     }
+}
+
+/// `WitherRoseBlock.getBeeInteractionEffect`：凋零 40 刻，等级 0。
+const WITHER_ROSE_TICKS: i32 = 40;
+
+/// `WitherRoseBlock.entityInside`：不是和平难度、对 `wither` 伤害不免疫的生物挂上
+/// [`WITHER_ROSE_TICKS`] 刻凋零。免疫的种类（凋灵骷髅、凋灵）由 `addEffect` 自己挡掉。
+///
+/// `WitherRoseBlock.entityInside`: outside peaceful, a mob not invulnerable to `wither`
+/// damage gets [`WITHER_ROSE_TICKS`] ticks of wither. Immune kinds (wither skeletons, the
+/// wither) are turned away by `addEffect` itself.
+fn wither_rose_withers(me: &Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    if ctx.blocks().difficulty() == 0
+        || living::is_invulnerable_to(me, mob, &DamageSource::environment(DamageKind::Wither))
+    {
+        return;
+    }
+    living::add_effect(
+        mob,
+        super::effects::EffectInstance::new(
+            mc_bamboo_data::registries::mob_effect::WITHER,
+            WITHER_ROSE_TICKS,
+        ),
+    );
 }
 
 /// `EyeblossomBlock.getBeeInteractionEffect`：中毒 25 刻。

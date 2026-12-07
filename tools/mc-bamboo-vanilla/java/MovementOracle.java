@@ -606,6 +606,26 @@ public final class MovementOracle {
                     false, true, new Vec3(0.5, 79.0, -0.31), true, blocks, steps);
             count++;
         }
+        // 凋灵玫瑰 (0, 79, 0)：走进去挂 40 刻凋零，站着不动不再发包，走出去也不动。创造模式的
+        // 无敌只在 `hurtServer` 里，`isInvulnerableTo` 不管，所以照样挂上。
+        // A wither rose at (0, 79, 0): walking in adds 40 ticks of wither; standing still sends
+        // nothing more. Creative invulnerability lives in `hurtServer`, not `isInvulnerableTo`,
+        // so a creative player gets it too.
+        for (GameType mode : new GameType[] {GameType.SURVIVAL, GameType.CREATIVE}) {
+            List<Placed> blocks = new ArrayList<>();
+            blocks.add(new Placed(new BlockPos(0, 79, 0), Blocks.WITHER_ROSE.defaultBlockState()));
+            blocks.add(new Placed(new BlockPos(0, 78, 0), Blocks.DIRT.defaultBlockState()));
+            floor(blocks, -1, 1, -2, 2, stone);
+            List<Step> steps = new ArrayList<>();
+            idle(steps, 1);
+            steps.addAll(walk(new Vec3(0.5, 79.0, 0.5)));
+            idle(steps, 3);
+            steps.addAll(walk(new Vec3(0.5, 79.0, 1.31)));
+            idle(steps, 2);
+            play(official, out, "inside_wither_rose_" + mode.getName(), mode, false, false,
+                    false, true, new Vec3(0.5, 79.0, -0.31), true, blocks, steps);
+            count++;
+        }
         return count;
     }
 

@@ -708,15 +708,55 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
                     crate::interaction::send_effects(region, Some(id), &effects);
                 }
             }
+            Cell::Wither => wither_rose(&mut region.hurt_parts(), id),
             Cell::Done => {}
         }
     }
+}
+
+/// `WitherRoseBlock.getBeeInteractionEffect`：凋零 40 刻，等级 0。
+const WITHER_ROSE_TICKS: i32 = 40;
+
+/// `WitherRoseBlock.entityInside` 给玩家：不是和平难度、对 `wither` 伤害不免疫时挂上
+/// [`WITHER_ROSE_TICKS`] 刻凋零。创造模式的无敌在 `hurtServer` 里，不挡效果。
+/// `ServerPlayer.isInvulnerableTo` 能对上的部分：临时无敌（`invulnerableTime`）、
+/// `!hasClientLoaded()`、附魔的伤害免疫；死亡和旁观者在 [`player_cell`] 开头已经拦下。
+/// 移动收尾和活塞推动两条路径共用。
+///
+/// `WitherRoseBlock.entityInside` for a player: outside peaceful and unless invulnerable to
+/// `wither` damage, add [`WITHER_ROSE_TICKS`] ticks of wither. Creative invulnerability lives
+/// in `hurtServer` and does not block the effect. The modelled part of
+/// `ServerPlayer.isInvulnerableTo`: temporary invulnerability, `!hasClientLoaded()` and
+/// enchantment immunity; death and spectators stop earlier in [`player_cell`]. Shared by the
+/// end of a move and piston pushes.
+pub(super) fn wither_rose(parts: &mut crate::player_hurt::HurtParts<'_>, id: PlayerId) {
+    if parts.difficulty == 0 {
+        return;
+    }
+    let Some(player) = parts.players.get(&id) else {
+        return;
+    };
+    if player.health.invulnerable_time > 0 || !player.motion.client_loaded() {
+        return;
+    }
+    let source = DamageSource::environment(DamageKind::Wither);
+    if crate::player_hurt::invulnerable_to(parts, id, &source) {
+        return;
+    }
+    crate::player_effects::give_in(
+        parts.players,
+        parts.links,
+        id,
+        entity::mob::effects::EffectInstance::new(mob_effect::WITHER, WITHER_ROSE_TICKS),
+    );
 }
 
 enum Cell {
     Done,
     Stop,
     Hurt(DamageKind),
+    /// 碰到凋灵玫瑰。 / Inside a wither rose.
+    Wither,
     Block(mc_bamboo_blocks::behaviour::entity_inside::InsideEntity),
     Gateway,
     /// 不在飞的玩家碰到气泡柱，带 `DRAG_DOWN`。
@@ -782,6 +822,8 @@ fn player_cell<const PISTON: bool>(
         }
     } else if mc_bamboo_blocks::behaviour::entity_inside::writes_world(state) {
         return Cell::Block(inside_entity(player, player.id));
+    } else if state.is_a(mc_bamboo_data::BlockAncestor::WitherRoseBlock) {
+        return Cell::Wither;
     }
     Cell::Done
 }
@@ -2504,6 +2546,66 @@ mod inside_tests {
             let rise = if flying { 0.0 } else { 0.1 };
             assert_eq!(delta, Some(Vec3::new(0.0, rise, 0.0)), "flying {flying}");
         }
+    }
+
+    /// 凋灵玫瑰给玩家挂 40 刻凋零：创造模式照挂；和平难度、临时无敌、客户端还没加载完时不挂；
+    /// 旁观者整段跳过。
+    ///
+    /// A wither rose gives a player 40 ticks of wither, creative included; not in peaceful,
+    /// during temporary invulnerability or before the client has loaded; spectators skip it.
+    #[test]
+    fn a_wither_rose_withers_players_unless_peaceful_or_invulnerable() {
+        use crate::world_state::Difficulty;
+        let rose = mc_bamboo_blocks::BlockState(blocks::WITHER_ROSE);
+        let pos = BlockPos::new(0, 64, 0);
+        let run = |mode: GameMode, difficulty: Difficulty, setup: &dyn Fn(&mut Player)| {
+            let mut region = Region::new(2, 20, false);
+            region.global.difficulty = difficulty;
+            region.chunks.set_block(pos, rose.0);
+            let id = PlayerId(1);
+            let mut player = Player::new(
+                id,
+                Uuid::nil(),
+                "Rose".to_owned(),
+                mode,
+                ClientInformation::default(),
+                Vec3::new(0.5, 64.0, 0.5),
+            );
+            player.motion.mark_loaded();
+            setup(&mut player);
+            region.insert_player(player);
+            apply_inside_cells(&mut region, id, vec![(pos, rose)]);
+            let player = &region.players[&id];
+            player
+                .effects
+                .entries()
+                .into_iter()
+                .find(|effect| effect.effect == mob_effect::WITHER)
+                .map(|effect| (effect.duration, effect.amplifier))
+        };
+        let none = |_: &mut Player| {};
+        assert_eq!(
+            run(GameMode::Survival, Difficulty::Normal, &none),
+            Some((WITHER_ROSE_TICKS, 0))
+        );
+        assert_eq!(
+            run(GameMode::Creative, Difficulty::Easy, &none),
+            Some((WITHER_ROSE_TICKS, 0))
+        );
+        assert_eq!(run(GameMode::Survival, Difficulty::Peaceful, &none), None);
+        assert_eq!(run(GameMode::Spectator, Difficulty::Hard, &none), None);
+        assert_eq!(
+            run(GameMode::Survival, Difficulty::Normal, &|player| {
+                player.health.invulnerable_time = 5;
+            }),
+            None
+        );
+        assert_eq!(
+            run(GameMode::Survival, Difficulty::Normal, &|player| {
+                player.motion.client_loaded_timeout = CLIENT_LOAD_TIMEOUT;
+            }),
+            None
+        );
     }
 
     /// 玩家非首刻从空气进入水里时发出 `SPLASH`，首刻已在水里不发。
