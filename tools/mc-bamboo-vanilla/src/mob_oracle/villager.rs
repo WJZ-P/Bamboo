@@ -1105,18 +1105,27 @@ impl Report {
                 blocks_map.insert(bell, BlockState(blocks::BELL));
                 watch_pois.push(bell);
             }
-            "villager_p4_farmer" | "villager_p4_bonemeal" => {
-                let ws = BlockPos::new(0, 64, 4);
+            "villager_p4_farmer" | "villager_p4_bonemeal" | "villager_p4_trample" => {
+                // 踩踏场景把堆肥桶挪到地边，农民站上去再下到耕地。
+                // The trample scene puts the composter next to the plot so the farmer steps
+                // onto it and back down onto the farmland.
+                let trample = name == "villager_p4_trample";
+                let ws = if trample {
+                    BlockPos::new(2, 64, 1)
+                } else {
+                    BlockPos::new(0, 64, 4)
+                };
                 blocks_map.insert(ws, BlockState(blocks::COMPOSTER));
                 let wet_farm = BlockState(blocks::FARMLAND).with(MOISTURE, 7);
                 blocks_map.insert(BlockPos::new(2, 63, 0), wet_farm);
                 blocks_map.insert(BlockPos::new(3, 63, 0), wet_farm);
                 // 骨粉场景是刚种下的小麦。 / The bone meal scene has freshly planted wheat.
-                let age = if name == "villager_p4_bonemeal" { 0 } else { 7 };
+                let bonemeal = name != "villager_p4_farmer";
+                let age = if bonemeal { 0 } else { 7 };
                 let ripe_wheat =
                     BlockState(blocks::WHEAT).with(mc_bamboo_blocks::state::AGE_7, age);
                 blocks_map.insert(BlockPos::new(2, 64, 0), ripe_wheat);
-                if name == "villager_p4_bonemeal" {
+                if bonemeal {
                     // 第二格也种上，`HarvestFarmland` 没有空耕地可去。
                     // The second plot is planted too, leaving `HarvestFarmland` no bare farmland.
                     blocks_map.insert(BlockPos::new(3, 64, 0), ripe_wheat);
@@ -1124,6 +1133,10 @@ impl Report {
                 watch_pois.push(ws);
                 watch_blocks.push(BlockPos::new(2, 64, 0));
                 watch_blocks.push(BlockPos::new(3, 64, 0));
+                if trample {
+                    watch_blocks.push(BlockPos::new(2, 63, 0));
+                    watch_blocks.push(BlockPos::new(3, 63, 0));
+                }
             }
             _ => {}
         }
@@ -1229,10 +1242,17 @@ impl Report {
                 73,
                 1,
             ));
-        } else if name == "villager_p4_farmer" || name == "villager_p4_bonemeal" {
-            let bonemeal = name == "villager_p4_bonemeal";
+        } else if name == "villager_p4_farmer"
+            || name == "villager_p4_bonemeal"
+            || name == "villager_p4_trample"
+        {
+            let bonemeal = name != "villager_p4_farmer";
             let farmer_prof = villager_data::profession_id("minecraft:farmer").unwrap();
-            let ws = BlockPos::new(0, 64, 4);
+            let ws = if name == "villager_p4_trample" {
+                BlockPos::new(2, 64, 1)
+            } else {
+                BlockPos::new(0, 64, 4)
+            };
             let _ = level.poi.take(|_| true, |_, p| p == ws, ws, 1);
             let pos = Vec3::new(1.5, 64.0, 0.5);
             let mut entity = Entity::by_mob_type(MobType::Villager, pos);
@@ -1414,7 +1434,6 @@ impl Report {
                     });
                 }
             }
-
             let ours_level_seed = level.random.source().seed();
             if ours_level_seed != expected.level_seed {
                 self.mismatch(format!(

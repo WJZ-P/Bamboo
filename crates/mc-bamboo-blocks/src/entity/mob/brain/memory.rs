@@ -949,6 +949,50 @@ impl Memories {
         }
     }
 
+    /// 把掉落物追踪器（`NEAREST_VISIBLE_WANTED_ITEM`、`LOOK_TARGET`、`WALK_TARGET`）存的
+    /// 坐标刷成表里的当前坐标。官方 tracker 持有实体对象，捡走之后报的是它最后的位置；
+    /// 每次大脑 tick 先刷一遍，离表后的快照就是最后一次在表里的位置，而不是写入记忆时的位置。
+    /// 没有这三种记忆时只做一次位与。
+    ///
+    /// Refreshes the stored position of item trackers (`NEAREST_VISIBLE_WANTED_ITEM`,
+    /// `LOOK_TARGET`, `WALK_TARGET`) from the table. Vanilla trackers hold the entity, so a
+    /// picked-up item reports where it was last; refreshing at each brain tick makes the
+    /// snapshot used after the row leaves the table its last position in the table rather
+    /// than where it was when the memory was written. Without these memories this is one
+    /// bitwise test.
+    pub fn refresh_item_positions(&mut self, live: &mut dyn FnMut(EntityUid) -> Option<Vec3>) {
+        const HOLDERS: [MemoryType; 3] = [
+            MemoryType::NearestVisibleWantedItem,
+            MemoryType::LookTarget,
+            MemoryType::WalkTarget,
+        ];
+        const MASK: u128 = bit(MemoryType::NearestVisibleWantedItem)
+            | bit(MemoryType::LookTarget)
+            | bit(MemoryType::WalkTarget);
+        if self.present & self.registered & MASK == 0 {
+            return;
+        }
+        for kind in HOLDERS {
+            if self.present & self.registered & bit(kind) == 0 {
+                continue;
+            }
+            let (uid, pos) = match self.slots[kind.index()].value.as_deref_mut() {
+                Some(
+                    MemoryValue::WantedItem { uid, pos }
+                    | MemoryValue::Look(PositionTracker::Item { uid, pos, .. })
+                    | MemoryValue::Walk(WalkTarget {
+                        target: PositionTracker::Item { uid, pos, .. },
+                        ..
+                    }),
+                ) => (*uid, pos),
+                _ => continue,
+            };
+            if let Some(at) = live(uid) {
+                *pos = at;
+            }
+        }
+    }
+
     /// `Brain.hasMemoryValue`。
     ///
     /// `Brain.hasMemoryValue`.

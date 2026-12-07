@@ -57,7 +57,7 @@ pub mod frog;
 pub mod ghast;
 pub mod goals;
 pub mod goat;
-mod golem_goals;
+pub(crate) mod golem_goals;
 pub mod gossip;
 pub mod guardian;
 pub mod happy_ghast;

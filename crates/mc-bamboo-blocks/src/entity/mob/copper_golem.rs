@@ -237,12 +237,12 @@ impl Default for CopperGolem {
     }
 }
 
-/// `EntityTypes.COPPER_GOLEM`：0.49×0.98，眼高 `0.98 * 0.75`。
+/// `EntityTypes.COPPER_GOLEM`：`sized(0.49F, 0.98F).eyeHeight(0.8125F)`。
 ///
-/// `EntityTypes.COPPER_GOLEM`: 0.49 by 0.98, eye height `0.98 * 0.75`.
+/// `EntityTypes.COPPER_GOLEM`: `sized(0.49F, 0.98F).eyeHeight(0.8125F)`.
 pub(super) const fn dimensions(baby: bool) -> (f32, f32, f32) {
     let _ = baby; // 铜傀儡没有幼年形态。Copper golems have no baby form.
-    (0.49, 0.98, 0.735)
+    (0.49, 0.98, 0.8125)
 }
 
 /// `CopperGolem.createAttributes`：生命 12、速度 0.2、台阶高度 1.0。

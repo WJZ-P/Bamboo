@@ -1255,6 +1255,16 @@ fn entity_inside(
         collector.run_after(EffectType::LavaIgnite, Action::LavaHurt);
     } else if state.is_a(BlockAncestor::LayeredCauldronBlock) {
         collector.apply(EffectType::Extinguish);
+    } else if mob.mob_type == super::MobType::Ravager
+        && (state.is_a(BlockAncestor::CropBlock) || state.is_a(BlockAncestor::PitcherCropBlock))
+        && ctx.blocks().block_game_rules().mob_griefing
+    {
+        // `CropBlock` / `PitcherCropBlock.entityInside`：劫掠兽在 `mobGriefing` 开着时
+        // `destroyBlock(pos, true, ravager)`，掉落和 `BLOCK_DESTROY` 都带着它。
+        // `CropBlock` / `PitcherCropBlock.entityInside`: a ravager calls
+        // `destroyBlock(pos, true, ravager)` while `mobGriefing` is on, so the drops and
+        // `BLOCK_DESTROY` carry it.
+        ctx.emit(Command::DestroyBlock { pos, drop: true }, me);
     }
 }
 

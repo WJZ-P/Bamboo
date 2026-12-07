@@ -853,6 +853,11 @@ impl Brain {
         crate::entity::mob::timing::record_brain_tick!();
         let step = gap.max(1);
         self.memories.tick_by(step);
+        self.memories.refresh_item_positions(&mut |uid| {
+            let mut at = None;
+            ctx.with_other(uid, &mut |public| at = Some(public.position));
+            at
+        });
         let time = ctx.blocks().game_time();
         let Self {
             template,

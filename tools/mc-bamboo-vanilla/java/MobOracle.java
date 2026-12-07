@@ -3821,6 +3821,65 @@ public final class MobOracle {
                     net.minecraft.world.level.block.state.properties.BedPart.HEAD));
             leaves.mob(55, 0.5, 64.0, 0.5, 0.0F, 8201L, 0);
             scenes.add(leaves);
+            // 劫掠兽踩作物：同一只劫掠兽穿过一片耕地上的小麦、胡萝卜、马铃薯、甜菜根、火把花作物和
+            // 瓶子草荚（中间一株是两格高的），`CropBlock` / `PitcherCropBlock.entityInside` 在
+            // `mobGriefing` 开着时 `destroyBlock(pos, true, ravager)`；`_no_grief` 关掉规则，作物不动。
+            // A ravager walks through farmland planted with wheat, carrots, potatoes, beetroots,
+            // a torchflower crop and pitcher crops (the middle one two blocks tall):
+            // `CropBlock` / `PitcherCropBlock.entityInside` call `destroyBlock(pos, true, ravager)`
+            // while `mobGriefing` is on; `_no_grief` turns the rule off and the crops stay.
+            for (String suffix : new String[] {"", "_no_grief"}) {
+                Scene crops = new Scene("raid_mob_ravager_crops" + suffix).ticks(120).difficulty(2)
+                        .poi().drops().gameEvents();
+                Scenes.ground(crops, 24);
+                crops.clockStart = 2000;
+                crops.raid(0, 64, 0, 0, 1, 1, 1, 3);
+                crops.fill(2, 63, -1, 7, 63, 1, Blocks.FARMLAND.defaultBlockState());
+                BlockState[] plants = {
+                    Blocks.WHEAT.defaultBlockState().setValue(net.minecraft.world.level.block.CropBlock.AGE, 7),
+                    Blocks.CARROTS.defaultBlockState().setValue(net.minecraft.world.level.block.CropBlock.AGE, 7),
+                    Blocks.POTATOES.defaultBlockState().setValue(net.minecraft.world.level.block.CropBlock.AGE, 7),
+                    Blocks.BEETROOTS.defaultBlockState().setValue(net.minecraft.world.level.block.BeetrootBlock.AGE, 3),
+                    Blocks.TORCHFLOWER_CROP.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.TorchflowerCropBlock.AGE, 1),
+                };
+                for (int i = 0; i < plants.length; i++) {
+                    crops.fill(2 + i, 64, -1, 2 + i, 64, 1, plants[i]);
+                }
+                BlockState pitcher = Blocks.PITCHER_CROP.defaultBlockState();
+                var pitcherAge = net.minecraft.world.level.block.PitcherCropBlock.AGE;
+                var half = net.minecraft.world.level.block.state.properties.BlockStateProperties.DOUBLE_BLOCK_HALF;
+                crops.set(7, 64, -1, pitcher.setValue(pitcherAge, 1));
+                crops.set(7, 64, 1, pitcher.setValue(pitcherAge, 1));
+                crops.set(7, 64, 0, pitcher.setValue(pitcherAge, 4));
+                crops.set(7, 65, 0, pitcher.setValue(pitcherAge, 4).setValue(half,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER));
+                crops.set(12, 64, 0, Blocks.BED.red().defaultBlockState());
+                crops.set(12, 64, -1, Blocks.BED.red().defaultBlockState().setValue(
+                        net.minecraft.world.level.block.state.properties.BlockStateProperties.BED_PART,
+                        net.minecraft.world.level.block.state.properties.BedPart.HEAD));
+                crops.mob(55, 0.5, 64.0, 0.5, 0.0F, 8201L, 0);
+                scenes.add(crops);
+            }
+            // 铁傀儡送花：白天抽中 `nextInt(8000)` 后，`OfferFlowerGoal` 找 6 格内最近的村民 / 铜傀儡，
+            // 举花 400 刻（实体事件 11 / 34）；举满时铜傀儡触角空着就收下虞美人（`_copper`），
+            // 村民只被看不收（`_villager`），中途被闲逛打断就不送（`_cut`）。收花方不跑 AI。
+            // 铁傀儡的种子挑的是很快就抽中的。
+            // Iron golem flowers: once a daytime `nextInt(8000)` hits, `OfferFlowerGoal` picks the
+            // nearest villager / copper golem within 6 blocks and holds a poppy for 400 ticks
+            // (entity events 11 / 34); at full time a copper golem with a free antenna takes it
+            // (`_copper`), a villager is only looked at (`_villager`), and an offer cut short by a
+            // stroll gives nothing (`_cut`). The receiver runs no AI; the golem seeds are ones that
+            // hit early.
+            for (Object[] variant : new Object[][] {
+                    {"copper", 97, 90115L, 700}, {"villager", 56, 90115L, 700}, {"cut", 97, 90097L, 500}}) {
+                Scene offer = new Scene("golem_offer_flower_" + variant[0]).ticks((Integer) variant[3])
+                        .difficulty(2).gameEvents();
+                Scenes.ground(offer, 24);
+                offer.mob(96, 0.5, 64.0, 0.5, 0.0F, (Long) variant[2], 0);
+                offer.mob((Integer) variant[1], 3.5, 64.0, 0.5, 0.0F, 9701L, 0);
+                scenes.add(offer);
+            }
             // 袭击判负庆祝：一只掠夺者在已判负的袭击里，`RaiderCelebration` 开始庆祝。
             Scene celebrate = new Scene("raid_mob_celebration").ticks(160).difficulty(2);
             Scenes.ground(celebrate, 24);
@@ -6552,6 +6611,21 @@ public final class MobOracle {
                 fall.mob(3, 0.5, shelf ? 74.0 : 71.0, 0.5, 0.0F, 0L, 0);
                 scenes.add(fall);
             }
+            {
+                // 猪从一格多高的地方落到种着成熟小麦的耕地上：摔落距离约 1.3 格，
+                // `FarmlandBlock.fallOn` 的随机数判踩踏，耕地变泥土后小麦靠邻居形状更新掉落。
+                // A pig drops a block and a quarter onto farmland with ripe wheat: the
+                // `FarmlandBlock.fallOn` roll decides the trample, and once the farmland is
+                // dirt the wheat breaks through the neighbour shape update and drops.
+                Scene crop = new Scene("fall_on_pig_farmland_crop").ticks(50).difficulty(2)
+                        .drops().gameEvents();
+                ground(crop, 2);
+                crop.set(0, 64, 0, Blocks.FARMLAND.defaultBlockState());
+                crop.set(0, 65, 0, Blocks.WHEAT.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.CropBlock.AGE, 7));
+                crop.mob(3, 0.5, 66.25, 0.5, 0.0F, 0L, 0);
+                scenes.add(crop);
+            }
 
             long[] seeds = {1L, 42L, 9001L, -7L};
             frostWalkerScenes(scenes);
@@ -8132,6 +8206,7 @@ public final class MobOracle {
                 || scene.name.startsWith("evoker_") || scene.name.startsWith("vex_")
                 || scene.name.startsWith("illusioner_")
                 || scene.name.startsWith("raid_mob_")
+                || scene.name.startsWith("golem_offer_")
                 || scene.name.startsWith("strider_")
                 || ShieldScenes.is(scene)) {
             playZombie(official, out, scene);
@@ -25442,7 +25517,8 @@ public final class MobOracle {
                 "villager_p4_raid_bell",
                 "villager_p4_raid_victory",
                 "villager_p4_farmer",
-                "villager_p4_bonemeal"
+                "villager_p4_bonemeal",
+                "villager_p4_trample"
         };
         int count = 0;
         for (String name : scenes) {
@@ -25482,7 +25558,7 @@ public final class MobOracle {
                 case "villager_p4_bell" -> 75;
                 case "villager_p4_raid_bell" -> 100;
                 case "villager_p4_raid_victory" -> 90;
-                case "villager_p4_bonemeal" -> 200;
+                case "villager_p4_bonemeal", "villager_p4_trample" -> 200;
                 default -> 90;
             };
             long sensorDelay = 1L;
@@ -25529,7 +25605,8 @@ public final class MobOracle {
                 world.blockEntities.put(bell.asLong(), bellBe);
                 watchPois.add(bed);
                 watchPois.add(bell);
-            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")) {
+            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")
+                    || name.equals("villager_p4_trample")) {
                 // 骨粉场景：同一块地上是刚种下的小麦，农民身上只有骨粉，`UseBonemeal` 拿起
                 // 骨粉（`UNEQUIP`）、催熟、放下（`UNEQUIP`）。场景跑 200 刻，等农民从工作站
                 // 回到地边。
@@ -25537,8 +25614,14 @@ public final class MobOracle {
                 // carries only bone meal, so `UseBonemeal` takes it in hand (`UNEQUIP`), grows
                 // the crop and puts it away (`UNEQUIP`). It runs 200 ticks so the farmer comes
                 // back from the job site to the plot.
-                boolean bonemeal = name.equals("villager_p4_bonemeal");
-                BlockPos ws = new BlockPos(0, 64, 4);
+                // 踩踏场景：堆肥桶挪到地边 (2,64,1)，农民先站上堆肥桶再下到耕地上，
+                // 比耕地踩踏（`FarmlandBlock.fallOn`）的摔落距离。
+                // The trample scene moves the composter next to the plot at (2,64,1): the
+                // farmer steps onto it and back down onto the farmland, which exercises the
+                // fall distance behind `FarmlandBlock.fallOn`.
+                boolean trample = name.equals("villager_p4_trample");
+                boolean bonemeal = name.equals("villager_p4_bonemeal") || trample;
+                BlockPos ws = trample ? new BlockPos(2, 64, 1) : new BlockPos(0, 64, 4);
                 world.placeWorkstation(ws, Blocks.COMPOSTER.defaultBlockState());
                 BlockState wetFarm = Blocks.FARMLAND.defaultBlockState()
                         .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.MOISTURE, 7);
@@ -25555,6 +25638,16 @@ public final class MobOracle {
                 watchPois.add(ws);
                 watchBlocks.add(new BlockPos(2, 64, 0));
                 watchBlocks.add(new BlockPos(3, 64, 0));
+                if (trample) {
+                    watchBlocks.add(new BlockPos(2, 63, 0));
+                    watchBlocks.add(new BlockPos(3, 63, 0));
+                    // 耕地变泥土后，上面的小麦靠 `Level.setBlock` 的邻居形状更新
+                    // （`CropBlock.canSurvive` → `updateOrDestroy`）掉落。
+                    // Once the farmland turns to dirt, the wheat on top breaks through the
+                    // neighbour shape update of `Level.setBlock` (`CropBlock.canSurvive` →
+                    // `updateOrDestroy`).
+                    world.shapeUpdates = true;
+                }
             } else if (name.equals("villager_p4_raid_bell")) {
                 BlockPos bell = new BlockPos(2, 64, 0);
                 world.placeBell(bell);
@@ -25617,8 +25710,10 @@ public final class MobOracle {
             if (name.equals("villager_p4_compete")) {
                 addVillager.accept(new double[] {-0.5, 64.0, 0.5}, 71L);
                 addVillager.accept(new double[] {13.5, 64.0, 0.5}, 73L);
-            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")) {
-                boolean bonemeal = name.equals("villager_p4_bonemeal");
+            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")
+                    || name.equals("villager_p4_trample")) {
+                boolean trample = name.equals("villager_p4_trample");
+                boolean bonemeal = name.equals("villager_p4_bonemeal") || trample;
                 addVillager.accept(new double[] {1.5, 64.0, 0.5}, 71L);
                 Villager farmer = villagers.get(0);
                 var farmerProf = world.registryAccess()
@@ -25626,7 +25721,7 @@ public final class MobOracle {
                         .getOrThrow(net.minecraft.world.entity.npc.villager.VillagerProfession.FARMER);
                 farmer.setVillagerData(farmer.getVillagerData().withProfession(farmerProf));
                 farmer.refreshBrain(world);
-                BlockPos ws = new BlockPos(0, 64, 4);
+                BlockPos ws = trample ? new BlockPos(2, 64, 1) : new BlockPos(0, 64, 4);
                 world.getPoiManager().take(h -> true, (h, p) -> p.equals(ws), ws, 1);
                 farmer.getBrain().setMemory(
                         net.minecraft.world.entity.ai.memory.MemoryModuleType.JOB_SITE,
@@ -25658,11 +25753,27 @@ public final class MobOracle {
             // 农民场景比整段刻循环的游戏事件（收割的 BLOCK_DESTROY、播种的 BLOCK_PLACE 等）。
             // The farmer scene compares the whole tick loop's game events (harvest
             // BLOCK_DESTROY, planting BLOCK_PLACE and so on).
-            boolean recordEvents = name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal");
+            boolean recordEvents = name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")
+                    || name.equals("villager_p4_trample");
             boolean usedBonemeal = false;
             if (recordEvents) {
                 world.gameEventLog = new ArrayList<>();
                 world.gameEventSources = true;
+            }
+            // 踩踏场景：小麦掉的种子当场可查（农民下一刻就看见它），ID 按生成顺序接在农民后面，
+            // 和 Bamboo 的实体表一样。
+            // The trample scene lists the wheat's dropped seeds at once (the farmer sees them
+            // the next tick) and numbers them after the farmer, as Bamboo's entity table does.
+            // 掉落物的随机源照 Bamboo `Entities::prepare` 从岛种子源换种（农民生成时已经取过一个），
+            // 重放构造时的 UUID、`bobOffs`、朝向和初速三次取数。
+            // The drops are reseeded from the island seed source like Bamboo's
+            // `Entities::prepare` (the farmer's spawn took the first seed), replaying the
+            // constructor's UUID, `bobOffs`, facing and velocity draws.
+            boolean trampleScene = name.equals("villager_p4_trample");
+            int freshId = FIRST_ID + villagers.size();
+            if (trampleScene) {
+                world.listFresh = true;
+                world.entitySeeds.nextLong();
             }
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= totalTicks; tick++) {
@@ -25699,6 +25810,19 @@ public final class MobOracle {
                             }
                         } else {
                             e.tick();
+                        }
+                    }
+                    if (trampleScene) {
+                        for (Entity born : world.spawned) {
+                            if (born instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                                item.setId(freshId++);
+                                setRandom(item, world.entitySeeds.nextLong());
+                                RandomSource r = item.getRandom();
+                                item.setUUID(Mth.createInsecureUUID(r));
+                                r.nextFloat();
+                                item.setYRot(r.nextFloat() * 360.0F);
+                                item.setDeltaMovement(r.nextDouble() * 0.2 - 0.1, 0.2, r.nextDouble() * 0.2 - 0.1);
+                            }
                         }
                     }
                     world.tracked.removeIf(Entity::isRemoved);
@@ -33125,6 +33249,10 @@ public final class MobOracle {
                 case 22 -> EntityTypes.CAT.create(level, EntitySpawnReason.COMMAND);
                 case 23 -> EntityTypes.PARROT.create(level, EntitySpawnReason.COMMAND);
                 case 60 -> EntityTypes.TURTLE.create(level, EntitySpawnReason.COMMAND);
+                // 96 铁傀儡、97 铜傀儡：铁傀儡送花场景。
+                // 96 iron golem, 97 copper golem: the iron golem flower scenes.
+                case 96 -> EntityTypes.IRON_GOLEM.create(level, EntitySpawnReason.COMMAND);
+                case 97 -> EntityTypes.COPPER_GOLEM.create(level, EntitySpawnReason.COMMAND);
                 default -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
             };
             long entitySeed = level.entitySeeds.nextLong();
@@ -33209,6 +33337,18 @@ public final class MobOracle {
             }
             if (scene.name.startsWith("wolf_body_")) {
                 mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(Items.IRON_CHESTPLATE));
+            }
+            // 送花场景：收花的一方不跑 AI，站着不动。
+            // Flower scenes: the receiver runs no AI and stays put.
+            if (scene.name.startsWith("golem_offer_") && i == 1) {
+                mob.setNoAi(true);
+                // 铜傀儡构造时的 `nextInt(60, 100)` 用的是无种子随机源，和铜傀儡场景一样定成 65。
+                // The copper golem constructor's `nextInt(60, 100)` uses an unseeded random; pin it
+                // to 65 as the copper golem scenes do.
+                if (mob instanceof net.minecraft.world.entity.animal.golem.CopperGolem) {
+                    mob.getBrain().setMemory(
+                            net.minecraft.world.entity.ai.memory.MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS, 65);
+                }
             }
             if (scene.name.startsWith("fox_alert_") && i == 1) {
                 mob.setNoAi(true);
@@ -33562,6 +33702,8 @@ public final class MobOracle {
         String sleepResult = "";
         boolean chargedSpear = false;
         boolean visitedVillage = false;
+        int offerStart = -1;
+        int offerEnd = -1;
         boolean llamaTargetedWolf = false;
         // 新场景的覆盖记录：猫趴下 / 过渡姿势 / 礼物件数、苦力怕躲避、捡起件数。
         // Coverage for the new scenes: cat lying / relaxing / gift items, creeper fleeing,
@@ -33824,6 +33966,39 @@ public final class MobOracle {
                 }
                 splits.append(']');
             }
+            // 劫掠兽踩作物：开规则时至少踩坏一株作物、一株瓶子草荚；关规则时全部还在。
+            // Ravager crops: with the rule on at least one crop and one pitcher crop are
+            // destroyed; with it off every plant is still there.
+            if (tick == scene.ticks && scene.name.startsWith("raid_mob_ravager_crops")) {
+                int crops = 0, pitchers = 0;
+                for (int x = 2; x <= 7; x++) {
+                    for (int z = -1; z <= 1; z++) {
+                        BlockState plant = level.getBlockState(new BlockPos(x, 64, z));
+                        if (x < 7 && plant.getBlock() instanceof net.minecraft.world.level.block.CropBlock) crops++;
+                        if (x == 7 && plant.is(Blocks.PITCHER_CROP)) pitchers++;
+                    }
+                }
+                boolean grief = !scene.name.endsWith("_no_grief");
+                if (grief ? (crops == 15 || pitchers == 3) : (crops != 15 || pitchers != 3))
+                    throw new AssertionError(scene.name + " crops=" + crops + " pitchers=" + pitchers);
+            }
+            if (scene.name.startsWith("golem_offer_")) {
+                var golem = (net.minecraft.world.entity.animal.golem.IronGolem) mobs.get(0);
+                if (offerStart < 0 && golem.getOfferFlowerTick() > 0) offerStart = tick;
+                if (offerStart >= 0 && offerEnd < 0 && golem.getOfferFlowerTick() == 0) offerEnd = tick;
+                // 每个场景都得真的举过花、而且放下了；只有 `_cut` 提前放下，只有 `_copper` 收到虞美人。
+                // Every scene must really offer and lower the flower; only `_cut` lowers it early
+                // and only `_copper` ends with the poppy.
+                if (tick == scene.ticks) {
+                    boolean gift = mobs.get(1).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.SADDLE)
+                            .is(Items.POPPY);
+                    boolean cut = offerEnd >= 0 && offerEnd - offerStart < 390;
+                    if (offerStart < 0 || offerEnd < 0 || gift != scene.name.endsWith("_copper")
+                            || cut != scene.name.endsWith("_cut"))
+                        throw new AssertionError(scene.name + " start=" + offerStart + " end=" + offerEnd
+                                + " gift=" + gift);
+                }
+            }
             if (scene.name.startsWith("zombie_spear_")) {
                 chargedSpear |= mobs.get(0).isUsingItem();
                 if (tick == scene.ticks && chargedSpear != scene.name.endsWith("_armed"))
@@ -34052,10 +34227,15 @@ public final class MobOracle {
             Mob pig = mobs.getFirst();
             BlockState support = level.getBlockState(new BlockPos(0, 64, 0));
             boolean slime = scene.name.endsWith("_slime");
-            boolean trampled = scene.name.equals("fall_on_pig_farmland");
+            boolean crop = scene.name.equals("fall_on_pig_farmland_crop");
+            boolean trampled = scene.name.equals("fall_on_pig_farmland") || crop;
             Block expected = slime ? Blocks.SLIME_BLOCK : trampled ? Blocks.DIRT
                     : scene.name.endsWith("_shelf") ? Blocks.SHELF_MUSHROOM : Blocks.FARMLAND;
-            if (!support.is(expected) || (pig.getHealth() == pig.getMaxHealth()) != slime) {
+            // 一格高落不掉血；作物场景还要求小麦已经掉了。
+            // A one-block drop does no damage; the crop scene also needs the wheat gone.
+            boolean unhurt = slime || crop;
+            if (!support.is(expected) || (pig.getHealth() == pig.getMaxHealth()) != unhurt
+                    || (crop && !level.getBlockState(new BlockPos(0, 65, 0)).isAir())) {
                 throw new IllegalStateException("Expected landing never occurred in " + scene.name
                         + ": " + support + ", hp=" + pig.getHealth() + ", y=" + pig.getY());
             }
@@ -38891,7 +39071,14 @@ public final class MobOracle {
             if (naturalScene != null) {
                 return Math.max(naturalScene.sky() - darken, naturalScene.block());
             }
-            return super.getRawBrightness(pos, darken);
+            // 假世界没有光照引擎：和 `getBrightness`、Bamboo 夹具一样按天空光 15（刷怪笼场景 0）、
+            // 方块光取注入值（缺省 0）。作物的 `canSurvive` 读它。
+            // The fake level has no light engine: like `getBrightness` and the Bamboo fixture,
+            // sky light is 15 (0 in spawner scenes) and block light the injected value
+            // (default 0). Crop `canSurvive` reads this.
+            int sky = spawnerScene ? 0 : 15;
+            int block = injectedBlockLight >= 0 ? injectedBlockLight : 0;
+            return Math.max(sky - darken, block);
         }
 
         @Override
