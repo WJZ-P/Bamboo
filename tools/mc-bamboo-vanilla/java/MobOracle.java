@@ -432,6 +432,9 @@ public final class MobOracle {
             if (only == null || "vehicle_container".startsWith(only) || only.startsWith("vehicle_container")) {
                 cases += playVehicleContainer(official, out, only);
             }
+            if (only == null || "player_event".startsWith(only) || only.startsWith("player_event")) {
+                cases += PlayerEvents.play(official, out, only);
+            }
             if (only == null || "vehicle_dismount".startsWith(only) || only.startsWith("vehicle_dismount")) {
                 cases += playVehicleDismount(official, out, only);
             }
@@ -32105,6 +32108,1234 @@ public final class MobOracle {
     }
 
     /**
+     * 玩家侧游戏事件对拍：真的 `ServerPlayer` 按脚本收客户端包，逐刻记下世界里发出的每个游戏事件。
+     *
+     * <p>动作走 `ServerGamePacketListenerImpl` 的 handle 方法（`handleUseItemOn`、`handleUseItem`、
+     * `handlePlayerAction`、`handleContainerClose`、`handleInteract`、`handlePlayerInput`、
+     * `handleSetCarriedItem`、`handleAttack`）。每刻的顺序和 `MinecraftServer.tickChildren` 一样：
+     * 先处理这一刻的包，再按进入世界的先后跑 `ServerLevel.tickNonPassenger`（玩家的
+     * `ServerPlayer.tick`、载具和它的乘客），最后每名玩家跑连接层的 `tickPlayer`（里面是
+     * `ServerPlayer.doTick`）。场景本身（方块、玩家、实体、动作）一起写进输出，Bamboo 一侧照着重放。
+     * 两侧都不滤事件；来源实体写成场景里的标签（`p0`、`e0`、`-`）。
+     *
+     * <p>Player-side game event parity: real `ServerPlayer`s receive scripted client packets and
+     * every game event of the level is recorded per tick. Actions go through the
+     * `ServerGamePacketListenerImpl` handlers. Each tick follows `MinecraftServer.tickChildren`:
+     * this tick's packets, then `ServerLevel.tickNonPassenger` in join order (the players'
+     * `ServerPlayer.tick`, vehicles and their passengers), then the connection's `tickPlayer`
+     * (`ServerPlayer.doTick`) of every player. The scene (blocks, players, entities, actions)
+     * is written out too and Bamboo replays it. Neither side filters events; source entities
+     * are written as scene labels (`p0`, `e0`, `-`).
+     */
+    private static final class PlayerEvents {
+        private PlayerEvents() {}
+
+        /** 一个场景。 / One scene. */
+        static final class Sc {
+            final String name;
+            final int ticks;
+            final List<Object[]> blocks = new ArrayList<>();
+            final List<JsonObject> players = new ArrayList<>();
+            final List<JsonObject> entities = new ArrayList<>();
+            final List<JsonObject> actions = new ArrayList<>();
+            int difficulty = 2;
+
+            Sc(String name, int ticks) {
+                this.name = "player_event_" + name;
+                this.ticks = ticks;
+                // 两侧一样的黑曜石地面。
+                // The same obsidian floor on both sides.
+                for (int x = -2; x <= 10; x++) {
+                    for (int z = -4; z <= 4; z++) {
+                        block(x, 63, z, Blocks.OBSIDIAN.defaultBlockState());
+                    }
+                }
+            }
+
+            Sc block(int x, int y, int z, BlockState state) {
+                blocks.add(new Object[] {new BlockPos(x, y, z), state});
+                return this;
+            }
+
+            /** 加一名玩家，返回它的 JSON 以便接着改。 / Add a player; returns its JSON for edits. */
+            JsonObject player(double x, double y, double z, float yaw, float pitch) {
+                JsonObject p = new JsonObject();
+                p.addProperty("x", x);
+                p.addProperty("y", y);
+                p.addProperty("z", z);
+                p.addProperty("yaw", yaw);
+                p.addProperty("pitch", pitch);
+                p.addProperty("mode", 0);
+                p.addProperty("health", 20.0F);
+                p.addProperty("food", 20);
+                p.add("items", new JsonArray());
+                players.add(p);
+                return p;
+            }
+
+            /** 站在 (2.5, 64, 0.5)、面朝 +x 的生存玩家。 / A survival player at (2.5, 64, 0.5) facing +x. */
+            JsonObject player() {
+                return player(2.5, 64.0, 0.5, -90.0F, 0.0F);
+            }
+
+            Sc entity(String kind, double x, double y, double z) {
+                JsonObject e = new JsonObject();
+                e.addProperty("kind", kind);
+                e.addProperty("x", x);
+                e.addProperty("y", y);
+                e.addProperty("z", z);
+                entities.add(e);
+                return this;
+            }
+
+            private JsonObject act(int tick, String kind, int player) {
+                JsonObject a = new JsonObject();
+                a.addProperty("tick", tick);
+                a.addProperty("kind", kind);
+                a.addProperty("player", player);
+                actions.add(a);
+                return a;
+            }
+
+            Sc useItemOn(int tick, int player, int hand, int x, int y, int z, Direction face) {
+                JsonObject a = act(tick, "useItemOn", player);
+                a.addProperty("hand", hand);
+                a.add("pos", spawnInts(x, y, z));
+                a.addProperty("face", face.get3DDataValue());
+                return this;
+            }
+
+            Sc closeContainer(int tick, int player) {
+                act(tick, "closeContainer", player);
+                return this;
+            }
+
+            Sc useItem(int tick, int player, int hand) {
+                act(tick, "useItem", player).addProperty("hand", hand);
+                return this;
+            }
+
+            Sc release(int tick, int player) {
+                act(tick, "release", player);
+                return this;
+            }
+
+            Sc carried(int tick, int player, int slot) {
+                act(tick, "carried", player).addProperty("slot", slot);
+                return this;
+            }
+
+            Sc interact(int tick, int player, int entity, int hand, boolean sneaking) {
+                JsonObject a = act(tick, "interact", player);
+                a.addProperty("entity", entity);
+                a.addProperty("hand", hand);
+                a.addProperty("sneaking", sneaking);
+                return this;
+            }
+
+            Sc input(int tick, int player, boolean shift) {
+                act(tick, "input", player).addProperty("shift", shift);
+                return this;
+            }
+
+            /**
+             * 客户端确认服务端最近一次传送（上下载具时 `ServerPlayer` 会发一次位置同步，确认之前
+             * 右键方块不作数）；没有待确认的传送时什么都不做。
+             */
+            /// The client confirms the server's latest teleport (`ServerPlayer` sends a position
+            /// sync on mounting and dismounting, and block uses are ignored until it is
+            /// confirmed); nothing happens when no teleport is pending.
+            Sc acceptTeleport(int tick, int player) {
+                act(tick, "acceptTeleport", player);
+                return this;
+            }
+
+            /** 玩家攻击另一名玩家。 / A player attacks another player. */
+            Sc attackPlayer(int tick, int player, int target) {
+                act(tick, "attackPlayer", player).addProperty("target", target);
+                return this;
+            }
+
+            /** 世界给玩家的直接伤害：0 generic，1 魔法，2 饿死。 / Direct damage: 0 generic, 1 magic, 2 starve. */
+            Sc hurt(int tick, int player, float amount, int source) {
+                JsonObject a = act(tick, "hurt", player);
+                a.addProperty("amount", amount);
+                a.addProperty("source", source);
+                return this;
+            }
+
+            /** 直接挪玩家（不经过移动包）。 / Move a player directly (no move packets). */
+            Sc teleport(int tick, int player, double x, double y, double z) {
+                JsonObject a = act(tick, "teleport", player);
+                a.addProperty("x", x);
+                a.addProperty("y", y);
+                a.addProperty("z", z);
+                return this;
+            }
+        }
+
+        static final int MAIN = 0;
+        static final int OFF = 1;
+
+        /** 往玩家身上放物品：`slot` 是 `main`、`off` 或 `hotbarN`。 / Give an item: `slot` is `main`, `off` or `hotbarN`. */
+        static JsonObject give(JsonObject player, String slot, net.minecraft.world.item.Item item, int count) {
+            JsonObject i = new JsonObject();
+            i.addProperty("slot", slot);
+            i.addProperty("item", BuiltInRegistries.ITEM.getId(item));
+            i.addProperty("count", count);
+            i.addProperty("potion", -1);
+            player.getAsJsonArray("items").add(i);
+            return i;
+        }
+
+        static List<Sc> scenes(Official official) {
+            List<Sc> all = new ArrayList<>();
+            containers(all);
+            itemUse(all);
+            consume(all);
+            riding(all);
+            damage(all);
+            return all;
+        }
+
+        private static BlockState facingWest(Block block) {
+            return block.defaultBlockState().setValue(
+                    net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING,
+                    Direction.WEST);
+        }
+
+        private static void containers(List<Sc> all) {
+            // 一名玩家开箱子、过两刻关上。
+            // One player opens a chest and closes it two ticks later.
+            Sc chest = new Sc("chest", 8);
+            chest.block(4, 64, 0, facingWest(Blocks.CHEST));
+            chest.player();
+            chest.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(chest);
+
+            // 两名玩家先后开关同一个箱子：只有第一个开、最后一个关发事件。
+            // Two players open and close one chest in turn: only the first open and the last
+            // close post events.
+            Sc two = new Sc("chest_two_players", 10);
+            two.block(4, 64, 0, facingWest(Blocks.CHEST));
+            two.player();
+            two.player(4.5, 64.0, -2.5, 0.0F, 0.0F);
+            two.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST)
+                    .useItemOn(2, 1, MAIN, 4, 64, 0, Direction.NORTH)
+                    .closeContainer(4, 0)
+                    .closeContainer(6, 1);
+            all.add(two);
+
+            // 第一个开的人先关、第二个人后关的反过来：后开的先关。
+            // The reverse order: the later opener closes first.
+            Sc twoReverse = new Sc("chest_two_players_reverse", 10);
+            twoReverse.block(4, 64, 0, facingWest(Blocks.CHEST));
+            twoReverse.player();
+            twoReverse.player(4.5, 64.0, -2.5, 0.0F, 0.0F);
+            twoReverse.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST)
+                    .useItemOn(2, 1, MAIN, 4, 64, 0, Direction.NORTH)
+                    .closeContainer(4, 1)
+                    .closeContainer(6, 0);
+            all.add(twoReverse);
+
+            // 同一刻里两个人都开、又都关。
+            // Both open and both close within one tick each.
+            Sc twoSame = new Sc("chest_two_players_same_tick", 8);
+            twoSame.block(4, 64, 0, facingWest(Blocks.CHEST));
+            twoSame.player();
+            twoSame.player(4.5, 64.0, -2.5, 0.0F, 0.0F);
+            twoSame.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST)
+                    .useItemOn(1, 1, MAIN, 4, 64, 0, Direction.NORTH)
+                    .closeContainer(3, 0)
+                    .closeContainer(3, 1);
+            all.add(twoSame);
+
+            // 大箱子：两半各有一个计数器。
+            // A double chest: each half has its own counter.
+            Sc dbl = new Sc("chest_double", 8);
+            var chestType = net.minecraft.world.level.block.state.properties.BlockStateProperties.CHEST_TYPE;
+            dbl.block(4, 64, 0, facingWest(Blocks.CHEST).setValue(chestType,
+                    net.minecraft.world.level.block.state.properties.ChestType.LEFT));
+            dbl.block(4, 64, -1, facingWest(Blocks.CHEST).setValue(chestType,
+                    net.minecraft.world.level.block.state.properties.ChestType.RIGHT));
+            dbl.player();
+            dbl.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(dbl);
+
+            Sc trapped = new Sc("trapped_chest", 8);
+            trapped.block(4, 64, 0, facingWest(Blocks.TRAPPED_CHEST));
+            trapped.player();
+            trapped.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(trapped);
+
+            Sc barrel = new Sc("barrel", 8);
+            barrel.block(4, 64, 0, Blocks.BARREL.defaultBlockState());
+            barrel.player();
+            barrel.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(barrel);
+
+            Sc barrelTwo = new Sc("barrel_two_players", 10);
+            barrelTwo.block(4, 64, 0, Blocks.BARREL.defaultBlockState());
+            barrelTwo.player();
+            barrelTwo.player(4.5, 64.0, -2.5, 0.0F, 0.0F);
+            barrelTwo.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST)
+                    .useItemOn(2, 1, MAIN, 4, 64, 0, Direction.NORTH)
+                    .closeContainer(4, 0)
+                    .closeContainer(6, 1);
+            all.add(barrelTwo);
+
+            Sc shulker = new Sc("shulker_box", 8);
+            shulker.block(4, 64, 0, Blocks.SHULKER_BOX.defaultBlockState());
+            shulker.player();
+            shulker.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(shulker);
+
+            Sc shulkerTwo = new Sc("shulker_box_two_players", 10);
+            shulkerTwo.block(4, 64, 0, Blocks.SHULKER_BOX.defaultBlockState());
+            shulkerTwo.player();
+            shulkerTwo.player(4.5, 64.0, -2.5, 0.0F, 0.0F);
+            shulkerTwo.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST)
+                    .useItemOn(2, 1, MAIN, 4, 64, 0, Direction.NORTH)
+                    .closeContainer(4, 0)
+                    .closeContainer(6, 1);
+            all.add(shulkerTwo);
+
+            // 潜影盒开口那一侧顶着方块：打不开。
+            // A shulker box whose lid side is blocked does not open.
+            Sc shulkerBlocked = new Sc("shulker_box_blocked", 6);
+            shulkerBlocked.block(4, 64, 0, Blocks.SHULKER_BOX.defaultBlockState());
+            shulkerBlocked.block(4, 65, 0, Blocks.STONE.defaultBlockState());
+            shulkerBlocked.player();
+            shulkerBlocked.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(shulkerBlocked);
+
+            Sc ender = new Sc("ender_chest", 8);
+            ender.block(4, 64, 0, facingWest(Blocks.ENDER_CHEST));
+            ender.player();
+            ender.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(ender);
+
+            // 上面压着实心方块的箱子：打不开。
+            // A chest under a solid block does not open.
+            Sc blocked = new Sc("chest_blocked", 6);
+            blocked.block(4, 64, 0, facingWest(Blocks.CHEST));
+            blocked.block(4, 65, 0, Blocks.STONE.defaultBlockState());
+            blocked.player();
+            blocked.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(blocked);
+
+            // 旁观者开箱子不计数。
+            // A spectator opening a chest is not counted.
+            Sc spectator = new Sc("chest_spectator", 8);
+            spectator.block(4, 64, 0, facingWest(Blocks.CHEST));
+            spectator.player().addProperty("mode", 3);
+            spectator.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(spectator);
+
+            // 旁观者先开着，生存玩家再开关：事件只跟生存玩家走。
+            // A spectator has it open while a survival player opens and closes it.
+            Sc mixed = new Sc("chest_spectator_and_player", 10);
+            mixed.block(4, 64, 0, facingWest(Blocks.CHEST));
+            mixed.player().addProperty("mode", 3);
+            mixed.player(4.5, 64.0, -2.5, 0.0F, 0.0F);
+            mixed.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST)
+                    .useItemOn(2, 1, MAIN, 4, 64, 0, Direction.NORTH)
+                    .closeContainer(4, 1)
+                    .closeContainer(6, 0);
+            all.add(mixed);
+
+            // 没关箱子就直接开木桶：`openMenu` 先关掉手上的菜单。
+            // Opening a barrel with the chest still open: `openMenu` closes the current menu first.
+            Sc reopen = new Sc("chest_then_barrel", 8);
+            reopen.block(4, 64, 0, facingWest(Blocks.CHEST));
+            reopen.block(2, 64, 2, Blocks.BARREL.defaultBlockState());
+            reopen.player();
+            reopen.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST)
+                    .useItemOn(3, 0, MAIN, 2, 64, 2, Direction.NORTH)
+                    .closeContainer(5, 0);
+            all.add(reopen);
+
+            // 同一个箱子连开两次。
+            // The same chest opened twice in a row.
+            Sc again = new Sc("chest_opened_twice", 8);
+            again.block(4, 64, 0, facingWest(Blocks.CHEST));
+            again.player();
+            again.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST)
+                    .useItemOn(3, 0, MAIN, 4, 64, 0, Direction.WEST)
+                    .closeContainer(5, 0);
+            all.add(again);
+
+            // 开着箱子被挪到 20 格外：下一次 `stillValid` 把菜单关掉。
+            // Moved 20 blocks away with the chest open: the next `stillValid` closes the menu.
+            Sc away = new Sc("chest_walk_away", 8);
+            away.block(4, 64, 0, facingWest(Blocks.CHEST));
+            away.player();
+            away.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).teleport(3, 0, 2.5, 64.0, 20.5);
+            all.add(away);
+
+            // 漏斗、熔炉用 `Container` 缺省的 `startOpen`，没有事件。
+            // Hoppers and furnaces use the default `Container.startOpen` and post nothing.
+            Sc hopper = new Sc("hopper", 6);
+            hopper.block(4, 64, 0, Blocks.HOPPER.defaultBlockState());
+            hopper.player();
+            hopper.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(hopper);
+
+            Sc furnace = new Sc("furnace", 6);
+            furnace.block(4, 64, 0, facingWest(Blocks.FURNACE));
+            furnace.player();
+            furnace.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
+            all.add(furnace);
+        }
+
+        private static void itemUse(List<Sc> all) {
+            // 弓拉不到 3 刻就松：不射箭，只有开始和结束。
+            // A bow released too early shoots nothing: only start and finish.
+            Sc bowShort = new Sc("bow_short", 8);
+            JsonObject archer = bowShort.player();
+            give(archer, "main", Items.BOW, 1);
+            give(archer, "hotbar1", Items.ARROW, 8);
+            bowShort.useItem(1, 0, MAIN).release(3, 0);
+            all.add(bowShort);
+
+            // 拉满再松：箭在它自己的第一刻发 `PROJECTILE_SHOOT`。
+            // A full draw: the arrow posts `PROJECTILE_SHOOT` on its own first tick.
+            Sc bow = new Sc("bow_full", 28);
+            archer = bow.player(2.5, 64.0, 0.5, -90.0F, -30.0F);
+            give(archer, "main", Items.BOW, 1);
+            give(archer, "hotbar1", Items.ARROW, 8);
+            bow.useItem(1, 0, MAIN).release(25, 0);
+            all.add(bow);
+
+            // 没有箭的生存玩家拉不了弓。
+            // A survival player without arrows cannot draw.
+            Sc bowEmpty = new Sc("bow_no_arrows", 6);
+            give(bowEmpty.player(), "main", Items.BOW, 1);
+            bowEmpty.useItem(1, 0, MAIN).release(4, 0);
+            all.add(bowEmpty);
+
+            // 拉弓途中换快捷栏：`handleSetCarriedItem` 停止使用。
+            // Switching hotbar slots mid-draw: `handleSetCarriedItem` stops the use.
+            Sc bowSwap = new Sc("bow_swap_slot", 8);
+            archer = bowSwap.player();
+            give(archer, "main", Items.BOW, 1);
+            give(archer, "hotbar1", Items.ARROW, 8);
+            bowSwap.useItem(1, 0, MAIN).carried(4, 0, 1);
+            all.add(bowSwap);
+
+            Sc shield = new Sc("shield", 10);
+            give(shield.player(), "off", Items.SHIELD, 1);
+            shield.useItem(1, 0, OFF).release(6, 0);
+            all.add(shield);
+
+            Sc shieldMain = new Sc("shield_main_hand", 10);
+            give(shieldMain.player(), "main", Items.SHIELD, 1);
+            shieldMain.useItem(1, 0, MAIN).release(6, 0);
+            all.add(shieldMain);
+
+            Sc spyglass = new Sc("spyglass", 10);
+            give(spyglass.player(), "main", Items.SPYGLASS, 1);
+            spyglass.useItem(1, 0, MAIN).release(6, 0);
+            all.add(spyglass);
+
+            // 已经在用的时候再右键一次。
+            // A second use while already using.
+            Sc spyglassTwice = new Sc("spyglass_used_twice", 10);
+            give(spyglassTwice.player(), "main", Items.SPYGLASS, 1);
+            spyglassTwice.useItem(1, 0, MAIN).useItem(3, 0, MAIN).release(6, 0);
+            all.add(spyglassTwice);
+
+            // 没在用的时候松手。
+            // Releasing with nothing in use.
+            Sc idleRelease = new Sc("release_idle", 4);
+            give(idleRelease.player(), "main", Items.SPYGLASS, 1);
+            idleRelease.release(2, 0);
+            all.add(idleRelease);
+
+            // 弩：装填到一半松手、装满松手、再右键发射。
+            // Crossbow: released half-charged, released charged, then fired.
+            Sc crossbowShort = new Sc("crossbow_short", 12);
+            JsonObject crossbowman = crossbowShort.player();
+            give(crossbowman, "main", Items.CROSSBOW, 1);
+            give(crossbowman, "hotbar1", Items.ARROW, 8);
+            crossbowShort.useItem(1, 0, MAIN).release(8, 0);
+            all.add(crossbowShort);
+
+            Sc crossbow = new Sc("crossbow_load_and_fire", 36);
+            crossbowman = crossbow.player(2.5, 64.0, 0.5, -90.0F, -30.0F);
+            give(crossbowman, "main", Items.CROSSBOW, 1);
+            give(crossbowman, "hotbar1", Items.ARROW, 8);
+            crossbow.useItem(1, 0, MAIN).release(30, 0).useItem(32, 0, MAIN);
+            all.add(crossbow);
+
+            Sc trident = new Sc("trident", 16);
+            give(trident.player(2.5, 64.0, 0.5, -90.0F, -30.0F), "main", Items.TRIDENT, 1);
+            trident.useItem(1, 0, MAIN).release(13, 0);
+            all.add(trident);
+
+            Sc tridentShort = new Sc("trident_short", 8);
+            give(tridentShort.player(), "main", Items.TRIDENT, 1);
+            tridentShort.useItem(1, 0, MAIN).release(5, 0);
+            all.add(tridentShort);
+
+            // 山羊角：`INSTRUMENT_PLAY` 和开始，吹完自己结束。
+            // A goat horn: `INSTRUMENT_PLAY` and the start, finishing on its own.
+            Sc horn = new Sc("goat_horn", 150);
+            give(horn.player(), "main", Items.GOAT_HORN, 1);
+            horn.useItem(1, 0, MAIN);
+            all.add(horn);
+
+            // 刷子：低头看着脚前的地面才刷得起来；抬着头就什么都没有。
+            // A brush: it only starts while looking down at the floor ahead; nothing otherwise.
+            Sc brush = new Sc("brush", 16);
+            give(brush.player(2.5, 64.0, 0.5, -90.0F, 60.0F), "main", Items.BRUSH, 1);
+            brush.useItemOn(1, 0, MAIN, 3, 63, 0, Direction.UP).release(12, 0);
+            all.add(brush);
+
+            Sc brushAir = new Sc("brush_air", 8);
+            give(brushAir.player(), "main", Items.BRUSH, 1);
+            brushAir.useItemOn(1, 0, MAIN, 3, 63, 0, Direction.UP).release(5, 0);
+            all.add(brushAir);
+
+            // 创造模式扔三叉戟：手里那一把不扣。
+            // A creative trident throw keeps the stack in hand.
+            Sc tridentCreative = new Sc("trident_creative", 16);
+            JsonObject thrower = tridentCreative.player(2.5, 64.0, 0.5, -90.0F, -30.0F);
+            thrower.addProperty("mode", 1);
+            give(thrower, "main", Items.TRIDENT, 1);
+            tridentCreative.useItem(1, 0, MAIN).release(13, 0);
+            all.add(tridentCreative);
+
+            // 举着盾换快捷栏（盾在副手，不受影响）和把主手的盾换走。
+            // Switching hotbar slots with the shield raised: in the off hand it stays up, in
+            // the main hand it stops.
+            Sc shieldSwap = new Sc("shield_swap_slot", 10);
+            give(shieldSwap.player(), "off", Items.SHIELD, 1);
+            shieldSwap.useItem(1, 0, OFF).carried(4, 0, 1).release(7, 0);
+            all.add(shieldSwap);
+
+            Sc shieldMainSwap = new Sc("shield_main_hand_swap_slot", 10);
+            give(shieldMainSwap.player(), "main", Items.SHIELD, 1);
+            shieldMainSwap.useItem(1, 0, MAIN).carried(4, 0, 1).release(7, 0);
+            all.add(shieldMainSwap);
+        }
+
+        private static JsonObject potion(JsonObject item, Holder<net.minecraft.world.item.alchemy.Potion> potion) {
+            item.addProperty("potion", BuiltInRegistries.POTION.getId(potion.value()));
+            return item;
+        }
+
+        private static void consume(List<Sc> all) {
+            // 饿着吃面包：32 刻吃完。
+            // Eating bread while hungry: done after 32 ticks.
+            Sc bread = new Sc("eat_bread", 40);
+            JsonObject eater = bread.player();
+            eater.addProperty("food", 10);
+            give(eater, "main", Items.BREAD, 3);
+            bread.useItem(1, 0, MAIN);
+            all.add(bread);
+
+            // 吃掉最后一个：手里空了。
+            // Eating the last one leaves the hand empty.
+            Sc lastBread = new Sc("eat_last_bread", 40);
+            eater = lastBread.player();
+            eater.addProperty("food", 10);
+            give(eater, "main", Items.BREAD, 1);
+            lastBread.useItem(1, 0, MAIN);
+            all.add(lastBread);
+
+            // 吃饱了吃不了面包。
+            // A full player cannot eat bread.
+            Sc full = new Sc("eat_bread_full", 8);
+            give(full.player(), "main", Items.BREAD, 3);
+            full.useItem(1, 0, MAIN).release(4, 0);
+            all.add(full);
+
+            // 金苹果吃饱了也能吃。
+            // A golden apple can be eaten when full.
+            Sc apple = new Sc("eat_golden_apple_full", 40);
+            give(apple.player(), "main", Items.GOLDEN_APPLE, 2);
+            apple.useItem(1, 0, MAIN);
+            all.add(apple);
+
+            // 吃到一半松手、换快捷栏。
+            // Releasing and switching slots half way.
+            Sc eatRelease = new Sc("eat_release_midway", 16);
+            eater = eatRelease.player();
+            eater.addProperty("food", 10);
+            give(eater, "main", Items.BREAD, 3);
+            eatRelease.useItem(1, 0, MAIN).release(10, 0);
+            all.add(eatRelease);
+
+            Sc eatSwap = new Sc("eat_swap_slot", 16);
+            eater = eatSwap.player();
+            eater.addProperty("food", 10);
+            give(eater, "main", Items.BREAD, 3);
+            eatSwap.useItem(1, 0, MAIN).carried(10, 0, 3);
+            all.add(eatSwap);
+
+            // 换到的格子里也是面包：`isSameItem` 仍然成立之前，`handleSetCarriedItem` 已经停了。
+            // The other slot holds bread too: `handleSetCarriedItem` stops the use first.
+            Sc eatSwapSame = new Sc("eat_swap_slot_same_item", 40);
+            eater = eatSwapSame.player();
+            eater.addProperty("food", 10);
+            give(eater, "main", Items.BREAD, 3);
+            give(eater, "hotbar3", Items.BREAD, 2);
+            eatSwapSame.useItem(1, 0, MAIN).carried(10, 0, 3);
+            all.add(eatSwapSame);
+
+            Sc eatOff = new Sc("eat_off_hand", 40);
+            eater = eatOff.player();
+            eater.addProperty("food", 10);
+            give(eater, "off", Items.BREAD, 3);
+            eatOff.useItem(1, 0, OFF);
+            all.add(eatOff);
+
+            // 创造模式：吃饱了也能吃，不扣。
+            // Creative: eats when full and consumes nothing.
+            Sc eatCreative = new Sc("eat_creative", 40);
+            eater = eatCreative.player();
+            eater.addProperty("mode", 1);
+            give(eater, "main", Items.BREAD, 1);
+            eatCreative.useItem(1, 0, MAIN);
+            all.add(eatCreative);
+
+            // 干海带 16 刻吃完；吃完接着再吃一个。
+            // Dried kelp takes 16 ticks; a second one right after.
+            Sc kelp = new Sc("eat_dried_kelp_twice", 40);
+            eater = kelp.player();
+            eater.addProperty("food", 10);
+            give(eater, "main", Items.DRIED_KELP, 2);
+            kelp.useItem(1, 0, MAIN).useItem(18, 0, MAIN);
+            all.add(kelp);
+
+            // 蘑菇煲：剩一个碗。
+            // Mushroom stew leaves a bowl.
+            Sc stew = new Sc("eat_mushroom_stew", 40);
+            eater = stew.player();
+            eater.addProperty("food", 10);
+            give(eater, "main", Items.MUSHROOM_STEW, 1);
+            stew.useItem(1, 0, MAIN);
+            all.add(stew);
+
+            // 蛋糕是方块：右键咬一口。
+            // Cake is a block: a use takes one bite.
+            Sc cake = new Sc("eat_cake", 8);
+            cake.block(4, 64, 0, Blocks.CAKE.defaultBlockState());
+            cake.player().addProperty("food", 10);
+            cake.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).useItemOn(3, 0, MAIN, 4, 64, 0, Direction.WEST);
+            all.add(cake);
+
+            // 最后一口：蛋糕没了。
+            // The last bite removes the cake.
+            Sc cakeLast = new Sc("eat_cake_last_bite", 6);
+            cakeLast.block(4, 64, 0, Blocks.CAKE.defaultBlockState().setValue(
+                    net.minecraft.world.level.block.CakeBlock.BITES, 6));
+            cakeLast.player().addProperty("food", 10);
+            cakeLast.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST);
+            all.add(cakeLast);
+
+            Sc cakeFull = new Sc("eat_cake_full", 6);
+            cakeFull.block(4, 64, 0, Blocks.CAKE.defaultBlockState());
+            cakeFull.player();
+            cakeFull.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST);
+            all.add(cakeFull);
+
+            // 药水：喝完剩玻璃瓶。
+            // A potion: the glass bottle stays.
+            Sc potion = new Sc("drink_potion", 40);
+            potion(give(potion.player(), "main", Items.POTION, 1), net.minecraft.world.item.alchemy.Potions.SWIFTNESS);
+            potion.useItem(1, 0, MAIN);
+            all.add(potion);
+
+            Sc water = new Sc("drink_water_bottle", 40);
+            potion(give(water.player(), "main", Items.POTION, 1), net.minecraft.world.item.alchemy.Potions.WATER);
+            water.useItem(1, 0, MAIN);
+            all.add(water);
+
+            Sc potionRelease = new Sc("drink_potion_release_midway", 16);
+            potion(give(potionRelease.player(), "main", Items.POTION, 1),
+                    net.minecraft.world.item.alchemy.Potions.SWIFTNESS);
+            potionRelease.useItem(1, 0, MAIN).release(10, 0);
+            all.add(potionRelease);
+
+            Sc potionCreative = new Sc("drink_potion_creative", 40);
+            JsonObject drinker = potionCreative.player();
+            drinker.addProperty("mode", 1);
+            potion(give(drinker, "main", Items.POTION, 1), net.minecraft.world.item.alchemy.Potions.SWIFTNESS);
+            potionCreative.useItem(1, 0, MAIN);
+            all.add(potionCreative);
+
+            Sc milk = new Sc("drink_milk", 40);
+            give(milk.player(), "main", Items.MILK_BUCKET, 1);
+            milk.useItem(1, 0, MAIN);
+            all.add(milk);
+
+            Sc milkOff = new Sc("drink_milk_off_hand", 40);
+            give(milkOff.player(), "off", Items.MILK_BUCKET, 1);
+            milkOff.useItem(1, 0, OFF);
+            all.add(milkOff);
+
+            // 蜂蜜瓶一叠：喝一瓶，空瓶进背包。
+            // A stack of honey bottles: one is drunk and the empty bottle goes to the inventory.
+            Sc honey = new Sc("drink_honey_bottle", 48);
+            drinker = honey.player();
+            drinker.addProperty("food", 10);
+            give(drinker, "main", Items.HONEY_BOTTLE, 4);
+            honey.useItem(1, 0, MAIN);
+            all.add(honey);
+        }
+
+        private static void riding(List<Sc> all) {
+            // 上船，潜行下船。
+            // Board a boat and sneak off.
+            Sc boat = new Sc("ride_boat", 12);
+            boat.entity("oak_boat", 5.5, 64.0, 0.5);
+            boat.player();
+            boat.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
+            all.add(boat);
+
+            // 潜行右键不上船。
+            // A sneaking interact does not board.
+            Sc boatSneak = new Sc("ride_boat_sneaking", 6);
+            boatSneak.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatSneak.player();
+            boatSneak.interact(2, 0, 0, MAIN, true);
+            all.add(boatSneak);
+
+            // 两个人先后上同一条船，再先后下去。
+            // Two players board one boat in turn and leave in turn.
+            Sc boatTwo = new Sc("ride_boat_two_players", 16);
+            boatTwo.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatTwo.player();
+            boatTwo.player(5.5, 64.0, -2.5, 0.0F, 0.0F);
+            boatTwo.interact(2, 0, 0, MAIN, false)
+                    .interact(4, 1, 0, MAIN, false)
+                    .input(8, 0, true)
+                    .input(12, 1, true);
+            all.add(boatTwo);
+
+            // 船坐满了：第三个人上不去。
+            // A full boat: the third player stays off.
+            Sc boatFull = new Sc("ride_boat_full", 10);
+            boatFull.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatFull.player();
+            boatFull.player(5.5, 64.0, -2.5, 0.0F, 0.0F);
+            boatFull.player(5.5, 64.0, 3.5, 180.0F, 0.0F);
+            boatFull.interact(2, 0, 0, MAIN, false)
+                    .interact(3, 1, 0, MAIN, false)
+                    .interact(5, 2, 0, MAIN, false);
+            all.add(boatFull);
+
+            // 已经在船上再点一次自己的船。
+            // Interacting with the boat one already sits in.
+            Sc boatAgain = new Sc("ride_boat_interact_again", 10);
+            boatAgain.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatAgain.player();
+            boatAgain.interact(2, 0, 0, MAIN, false).interact(5, 0, 0, MAIN, false);
+            all.add(boatAgain);
+
+            // 铁轨上的矿车。
+            // A minecart on a rail.
+            Sc cart = new Sc("ride_minecart", 12);
+            cart.block(5, 64, 0, Blocks.RAIL.defaultBlockState());
+            cart.entity("minecart", 5.5, 64.0625, 0.5);
+            cart.player();
+            cart.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
+            all.add(cart);
+
+            // 地上的矿车，已经有人坐着：第二个人上不去。
+            // A minecart on the ground with a rider: a second player cannot board.
+            Sc cartTaken = new Sc("ride_minecart_taken", 10);
+            cartTaken.entity("minecart", 5.5, 64.0, 0.5);
+            cartTaken.player();
+            cartTaken.player(5.5, 64.0, -2.5, 0.0F, 0.0F);
+            cartTaken.interact(2, 0, 0, MAIN, false).interact(4, 1, 0, MAIN, false).input(7, 0, true);
+            all.add(cartTaken);
+
+            // 从船上直接点矿车：先下船再上车。
+            // Clicking a minecart from a boat: leave the boat, then board the cart.
+            Sc swap = new Sc("ride_boat_then_minecart", 12);
+            swap.entity("oak_boat", 5.5, 64.0, 0.5);
+            swap.entity("minecart", 5.5, 64.0, 3.5);
+            swap.player();
+            swap.interact(2, 0, 0, MAIN, false).interact(5, 0, 1, MAIN, false).input(9, 0, true);
+            all.add(swap);
+
+            // 驯服带鞍的马：上马、潜行下马。
+            // A tamed, saddled horse: mount and sneak off.
+            Sc horse = new Sc("ride_horse", 12);
+            horse.entity("horse", 5.5, 64.0, 0.5);
+            horse.player();
+            horse.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
+            all.add(horse);
+
+            // 没驯服的马也能骑上去。
+            // A wild horse can be mounted too.
+            Sc horseWild = new Sc("ride_horse_wild", 12);
+            horseWild.entity("horse_wild", 5.5, 64.0, 0.5);
+            horseWild.player();
+            horseWild.interact(2, 0, 0, MAIN, false).input(6, 0, true);
+            all.add(horseWild);
+
+            // 潜行右键驯服的马：开马的背包，不上马。
+            // A sneaking interact with a tamed horse opens its inventory instead.
+            Sc horseSneak = new Sc("ride_horse_sneaking", 8);
+            horseSneak.entity("horse", 5.5, 64.0, 0.5);
+            horseSneak.player();
+            horseSneak.interact(2, 0, 0, MAIN, true).closeContainer(5, 0);
+            all.add(horseSneak);
+
+            // 带鞍的猪；没鞍的猪骑不了。
+            // A saddled pig; one without a saddle cannot be ridden.
+            Sc pig = new Sc("ride_pig", 12);
+            pig.entity("pig_saddled", 5.5, 64.0, 0.5);
+            pig.player();
+            pig.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
+            all.add(pig);
+
+            Sc pigBare = new Sc("ride_pig_no_saddle", 6);
+            pigBare.entity("pig", 5.5, 64.0, 0.5);
+            pigBare.player();
+            pigBare.interact(2, 0, 0, MAIN, false);
+            all.add(pigBare);
+
+            // 骑着船开箱子不影响骑乘。
+            // Opening a chest from a boat keeps the rider seated.
+            Sc boatChest = new Sc("ride_boat_open_chest", 12);
+            boatChest.block(7, 64, 0, facingWest(Blocks.CHEST));
+            boatChest.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatChest.player();
+            boatChest.interact(2, 0, 0, MAIN, false)
+                    .acceptTeleport(3, 0)
+                    .useItemOn(4, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(6, 0)
+                    .input(8, 0, true);
+            all.add(boatChest);
+        }
+
+        private static void damage(List<Sc> all) {
+            Sc generic = new Sc("hurt_generic", 6);
+            generic.player();
+            generic.hurt(2, 0, 3.0F, 0);
+            all.add(generic);
+
+            Sc magic = new Sc("hurt_magic", 6);
+            magic.player();
+            magic.hurt(2, 0, 3.0F, 1);
+            all.add(magic);
+
+            // 无敌刻里再挨打：不超过上一次的不算，超过的只算差额。
+            // Hits during the invulnerable ticks: nothing unless larger, then only the difference.
+            Sc cooldown = new Sc("hurt_cooldown", 30);
+            cooldown.player();
+            cooldown.hurt(2, 0, 3.0F, 0).hurt(4, 0, 3.0F, 0).hurt(6, 0, 5.0F, 0).hurt(14, 0, 1.0F, 0)
+                    .hurt(24, 0, 1.0F, 0);
+            all.add(cooldown);
+
+            Sc zero = new Sc("hurt_zero", 6);
+            zero.player();
+            zero.hurt(2, 0, 0.0F, 0);
+            all.add(zero);
+
+            // 创造模式不吃普通伤害。
+            // Creative players take no ordinary damage.
+            Sc creative = new Sc("hurt_creative", 6);
+            creative.player().addProperty("mode", 1);
+            creative.hurt(2, 0, 3.0F, 0);
+            all.add(creative);
+
+            Sc spectator = new Sc("hurt_spectator", 6);
+            spectator.player().addProperty("mode", 3);
+            spectator.hurt(2, 0, 3.0F, 0);
+            all.add(spectator);
+
+            // 饿到 0：第 80 刻挨一下饿。
+            // Food at 0: starvation hits on tick 80.
+            Sc starving = new Sc("hurt_starving", 170);
+            starving.player().addProperty("food", 0);
+            all.add(starving);
+
+            // 站在岩浆里。
+            // Standing in lava.
+            Sc lava = new Sc("hurt_lava", 24);
+            lava.block(2, 64, 0, Blocks.LAVA.defaultBlockState());
+            lava.player();
+            all.add(lava);
+
+            // 站在火里。
+            // Standing in fire.
+            Sc fire = new Sc("hurt_fire", 24);
+            fire.block(2, 64, 0, Blocks.FIRE.defaultBlockState());
+            fire.player();
+            all.add(fire);
+
+            // 另一名玩家空手打：刚进来蓄力不满和蓄满各一次。
+            // Another player punches: once uncharged, once fully charged.
+            Sc punch = new Sc("hurt_pvp", 30);
+            punch.player();
+            punch.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            punch.attackPlayer(1, 0, 1).attackPlayer(20, 0, 1);
+            all.add(punch);
+
+            // 举盾挡住正面的一拳；盾还没举够 5 刻挡不住。
+            // A raised shield blocks a punch from the front; not before it has been up 5 ticks.
+            Sc blocked = new Sc("hurt_pvp_shield", 30);
+            blocked.player();
+            give(blocked.player(4.5, 64.0, 0.5, 90.0F, 0.0F), "off", Items.SHIELD, 1);
+            blocked.useItem(10, 1, OFF).attackPlayer(12, 0, 1).attackPlayer(26, 0, 1);
+            all.add(blocked);
+
+            // 斧子打举着的盾：盾被打掉。
+            // An axe hit on a raised shield disables it.
+            Sc axe = new Sc("hurt_pvp_shield_axe", 30);
+            give(axe.player(), "main", Items.IRON_AXE, 1);
+            give(axe.player(4.5, 64.0, 0.5, 90.0F, 0.0F), "off", Items.SHIELD, 1);
+            axe.useItem(2, 1, OFF).attackPlayer(20, 0, 1);
+            all.add(axe);
+
+            // 致死。
+            // Lethal damage.
+            Sc death = new Sc("death_generic", 30);
+            death.player();
+            death.hurt(2, 0, 100.0F, 0);
+            all.add(death);
+
+            // 死的时候身上有东西：掉一地。
+            // Dying with items: they drop.
+            Sc deathItems = new Sc("death_with_items", 30);
+            JsonObject victim = deathItems.player();
+            give(victim, "main", Items.BREAD, 3);
+            give(victim, "off", Items.SHIELD, 1);
+            deathItems.hurt(2, 0, 100.0F, 0);
+            all.add(deathItems);
+
+            // 被另一名玩家用剑打死。
+            // Killed by another player's sword.
+            Sc deathPvp = new Sc("death_pvp", 46);
+            give(deathPvp.player(), "main", Items.DIAMOND_SWORD, 1);
+            deathPvp.player(4.5, 64.0, 0.5, 90.0F, 0.0F).addProperty("health", 4.0F);
+            deathPvp.attackPlayer(20, 0, 1);
+            all.add(deathPvp);
+
+            // 不死图腾。
+            // A totem of undying.
+            Sc totem = new Sc("death_totem", 30);
+            give(totem.player(), "off", Items.TOTEM_OF_UNDYING, 1);
+            totem.hurt(2, 0, 100.0F, 0).hurt(20, 0, 100.0F, 0);
+            all.add(totem);
+
+            // 吃着东西、举着盾、开着箱子、坐着船死。
+            // Dying while eating, blocking, with a chest open and in a boat.
+            Sc deathEating = new Sc("death_while_eating", 30);
+            victim = deathEating.player();
+            victim.addProperty("food", 10);
+            give(victim, "main", Items.BREAD, 3);
+            deathEating.useItem(1, 0, MAIN).hurt(5, 0, 100.0F, 0);
+            all.add(deathEating);
+
+            Sc deathBlocking = new Sc("death_while_blocking", 30);
+            give(deathBlocking.player(), "off", Items.SHIELD, 1);
+            deathBlocking.useItem(1, 0, OFF).hurt(5, 0, 100.0F, 1);
+            all.add(deathBlocking);
+
+            Sc deathChest = new Sc("death_with_chest_open", 30);
+            deathChest.block(4, 64, 0, facingWest(Blocks.CHEST));
+            deathChest.player();
+            deathChest.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).hurt(5, 0, 100.0F, 0);
+            all.add(deathChest);
+
+            Sc deathBoat = new Sc("death_in_boat", 30);
+            deathBoat.entity("oak_boat", 5.5, 64.0, 0.5);
+            deathBoat.player();
+            deathBoat.hurt(5, 0, 100.0F, 0).interact(2, 0, 0, MAIN, false);
+            all.add(deathBoat);
+
+            // 掉出世界：每 10 刻 4 点，直到死。
+            // Below the world: 4 damage every 10 ticks until death.
+            Sc voidDeath = new Sc("death_void", 70);
+            voidDeath.player();
+            voidDeath.teleport(2, 0, 2.5, -140.0, 0.5);
+            all.add(voidDeath);
+        }
+
+        static int play(Official official, Writer out, String only) throws Exception {
+            int written = 0;
+            for (Sc scene : scenes(official)) {
+                if (only != null && !scene.name.startsWith(only) && !"player_event".startsWith(only)) continue;
+                out.write(run(official, scene));
+                written++;
+            }
+            out.flush();
+            return written;
+        }
+
+        private static ItemStack stack(JsonObject item) {
+            ItemStack stack = new ItemStack(BuiltInRegistries.ITEM.byId(item.get("item").getAsInt()),
+                    item.get("count").getAsInt());
+            int potion = item.get("potion").getAsInt();
+            if (potion >= 0) {
+                stack.set(DataComponents.POTION_CONTENTS, new net.minecraft.world.item.alchemy.PotionContents(
+                        BuiltInRegistries.POTION.get(potion).orElseThrow()));
+            }
+            return stack;
+        }
+
+        private static Entity entity(Official official, FakeLevel world, JsonObject spec) {
+            String kind = spec.get("kind").getAsString();
+            Entity entity = switch (kind) {
+                case "oak_boat" -> new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                case "minecart" -> new net.minecraft.world.entity.vehicle.minecart.Minecart(
+                        EntityTypes.MINECART, world);
+                // 马和猪都不带 AI：站着不动，只等玩家来骑。
+                // Horses and pigs have no AI: they stand still and wait for a rider.
+                case "horse", "horse_wild" -> {
+                    var horse = (net.minecraft.world.entity.animal.equine.Horse)
+                            EntityTypes.HORSE.create(world, EntitySpawnReason.COMMAND);
+                    horse.setTamed(kind.equals("horse"));
+                    if (horse.isTamed()) horse.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+                    horse.setNoAi(true);
+                    yield horse;
+                }
+                case "pig", "pig_saddled" -> {
+                    var pig = (net.minecraft.world.entity.animal.pig.Pig)
+                            EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
+                    if (kind.equals("pig_saddled")) pig.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+                    pig.setNoAi(true);
+                    yield pig;
+                }
+                default -> throw new IllegalArgumentException(kind);
+            };
+            entity.setPos(spec.get("x").getAsDouble(), spec.get("y").getAsDouble(), spec.get("z").getAsDouble());
+            return entity;
+        }
+
+        private static String run(Official official, Sc scene) throws Exception {
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.byId(scene.difficulty);
+            world.gameTime = START_TIME;
+            world.mayInteractAnywhere = true;
+            world.listFresh = true;
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
+            put(ServerLevel.class, world, "blockEvents",
+                    new it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet<net.minecraft.world.level.BlockEventData>());
+            official.server.levels = java.util.Map.of(Level.OVERWORLD, world);
+            official.server.sequences = new RandomSequences();
+            setRule(official, GameRules.MOB_GRIEFING, true);
+            // `ServerPlayer.tick` 末尾的 `advancements.flushDirty` 要读这两张表；共用的假进度对象
+            // 没跑过构造器。
+            // `advancements.flushDirty` at the end of `ServerPlayer.tick` reads these two sets; the
+            // shared fake advancements object never ran its constructor.
+            for (String field : List.of("rootsToUpdate", "progressChanged")) {
+                if (get(PlayerAdvancements.class, advancements, field) == null) {
+                    put(PlayerAdvancements.class, advancements, field, new java.util.HashSet<>());
+                }
+            }
+
+            JsonArray blocks = new JsonArray();
+            for (Object[] entry : scene.blocks) {
+                BlockPos pos = (BlockPos) entry[0];
+                BlockState state = (BlockState) entry[1];
+                world.blocks.put(pos.asLong(), state);
+                if (state.hasBlockEntity()) {
+                    world.putBlockEntity(((net.minecraft.world.level.block.EntityBlock) state.getBlock())
+                            .newBlockEntity(pos, state));
+                }
+                blocks.add(spawnInts(pos.getX(), pos.getY(), pos.getZ(), Block.getId(state)));
+            }
+
+            List<ServerPlayer> players = new ArrayList<>();
+            List<RecordingListener> connections = new ArrayList<>();
+            for (int i = 0; i < scene.players.size(); i++) {
+                JsonObject spec = scene.players.get(i);
+                ServerPlayer player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(7L, i + 1L), "PlayerEvent" + i), ClientInformation.createDefault());
+                player.setId(FIRST_ID + 1024 + i);
+                setRandom(player, ENTITY_RANDOM_SEED + i);
+                player.snapTo(spec.get("x").getAsDouble(), spec.get("y").getAsDouble(), spec.get("z").getAsDouble(),
+                        spec.get("yaw").getAsFloat(), spec.get("pitch").getAsFloat());
+                player.setYHeadRot(player.getYRot());
+                RecordingListener connection = allocate(RecordingListener.class);
+                put(ServerGamePacketListenerImpl.class, connection, "player", player);
+                put(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+                put(ServerCommonPacketListenerImpl.class, connection, "connection",
+                        new Connection(PacketFlow.CLIENTBOUND));
+                connection.bytes = new Bytes(official.registries);
+                put(ServerPlayer.class, player, "connection", connection);
+                player.setGameMode(GameType.byId(spec.get("mode").getAsInt()));
+                player.setHealth(spec.get("health").getAsFloat());
+                player.getFoodData().setFoodLevel(spec.get("food").getAsInt());
+                for (var element : spec.getAsJsonArray("items")) {
+                    JsonObject item = element.getAsJsonObject();
+                    String slot = item.get("slot").getAsString();
+                    int selected = player.getInventory().getSelectedSlot();
+                    int index = slot.equals("main") ? selected
+                            : slot.equals("off") ? net.minecraft.world.entity.player.Inventory.SLOT_OFFHAND
+                            : selected + Integer.parseInt(slot.substring("hotbar".length()));
+                    player.getInventory().setItem(index, stack(item));
+                }
+                player.initInventoryMenu();
+                world.playersList().add(player);
+                world.tracked.add(player);
+                players.add(player);
+                connections.add(connection);
+            }
+            List<Entity> entities = new ArrayList<>();
+            for (int i = 0; i < scene.entities.size(); i++) {
+                Entity entity = entity(official, world, scene.entities.get(i));
+                entity.setId(FIRST_ID + i);
+                setRandom(entity, ENTITY_RANDOM_SEED + 100 + i);
+                world.tracked.add(entity);
+                entities.add(entity);
+            }
+            world.nextId = FIRST_ID + 2048;
+
+            Method tickPlayer = ServerGamePacketListenerImpl.class.getDeclaredMethod("tickPlayer");
+            tickPlayer.setAccessible(true);
+            world.gameEventLog.clear();
+            JsonArray ticks = new JsonArray();
+            int sequence = 0;
+            for (int tick = 1; tick <= scene.ticks; tick++) {
+                world.gameTime++;
+                for (JsonObject action : scene.actions) {
+                    if (action.get("tick").getAsInt() != tick) continue;
+                    int index = action.get("player").getAsInt();
+                    ServerPlayer player = players.get(index);
+                    RecordingListener connection = connections.get(index);
+                    switch (action.get("kind").getAsString()) {
+                        case "useItemOn" -> {
+                            JsonArray at = action.getAsJsonArray("pos");
+                            BlockPos pos = new BlockPos(at.get(0).getAsInt(), at.get(1).getAsInt(), at.get(2).getAsInt());
+                            Direction face = Direction.from3DDataValue(action.get("face").getAsInt());
+                            // 点在被点那一面的正中。
+                            // The click lands on the centre of the clicked face.
+                            Vec3 hit = Vec3.atCenterOf(pos).add(
+                                    face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
+                            connection.handleUseItemOn(new net.minecraft.network.protocol.game.ServerboundUseItemOnPacket(
+                                    hand(action), new net.minecraft.world.phys.BlockHitResult(hit, face, pos, false),
+                                    ++sequence));
+                        }
+                        case "closeContainer" -> connection.handleContainerClose(
+                                new net.minecraft.network.protocol.game.ServerboundContainerClosePacket(
+                                        player.containerMenu.containerId));
+                        case "useItem" -> connection.handleUseItem(
+                                new net.minecraft.network.protocol.game.ServerboundUseItemPacket(
+                                        hand(action), ++sequence, player.getYRot(), player.getXRot()));
+                        case "release" -> connection.handlePlayerAction(
+                                new net.minecraft.network.protocol.game.ServerboundPlayerActionPacket(
+                                        net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM,
+                                        BlockPos.ZERO, Direction.DOWN));
+                        case "carried" -> connection.handleSetCarriedItem(
+                                new net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket(
+                                        action.get("slot").getAsInt()));
+                        case "interact" -> {
+                            Entity target = entities.get(action.get("entity").getAsInt());
+                            connection.handleInteract(new net.minecraft.network.protocol.game.ServerboundInteractPacket(
+                                    target.getId(), hand(action), Vec3.ZERO, action.get("sneaking").getAsBoolean()));
+                        }
+                        case "input" -> connection.handlePlayerInput(
+                                new net.minecraft.network.protocol.game.ServerboundPlayerInputPacket(
+                                        new net.minecraft.world.entity.player.Input(false, false, false, false, false,
+                                                action.get("shift").getAsBoolean(), false)));
+                        case "acceptTeleport" -> {
+                            Vec3 awaiting = (Vec3) get(ServerGamePacketListenerImpl.class, connection,
+                                    "awaitingPositionFromClient");
+                            if (awaiting != null) {
+                                int id = (int) get(ServerGamePacketListenerImpl.class, connection,
+                                        "awaitingTeleport");
+                                connection.handleAcceptTeleportPacket(
+                                        new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
+                                                id, awaiting.x, awaiting.y, awaiting.z,
+                                                player.getYRot(), player.getXRot()));
+                            }
+                        }
+                        case "attackPlayer" -> connection.handleAttack(
+                                new net.minecraft.network.protocol.game.ServerboundAttackPacket(
+                                        players.get(action.get("target").getAsInt()).getId()));
+                        case "hurt" -> {
+                            var sources = world.damageSources();
+                            var source = switch (action.get("source").getAsInt()) {
+                                case 1 -> sources.magic();
+                                case 2 -> sources.starve();
+                                default -> sources.generic();
+                            };
+                            player.hurtServer(world, source, action.get("amount").getAsFloat());
+                        }
+                        case "teleport" -> player.setPos(action.get("x").getAsDouble(),
+                                action.get("y").getAsDouble(), action.get("z").getAsDouble());
+                        default -> throw new IllegalArgumentException(action.toString());
+                    }
+                }
+                // `ServerLevel.tick` 的实体段：没被移除的非乘客实体按进入世界的先后 tick，乘客跟着载具。
+                // The entity part of `ServerLevel.tick`: non-passenger entities tick in join order
+                // and passengers follow their vehicle.
+                for (Entity entity : new ArrayList<>(world.tracked)) {
+                    if (entity.isRemoved()) continue;
+                    Entity vehicle = entity.getVehicle();
+                    if (vehicle != null) {
+                        if (!vehicle.isRemoved() && vehicle.hasPassenger(entity)) continue;
+                        entity.stopRiding();
+                    }
+                    world.tickNonPassenger(entity);
+                }
+                world.tracked.removeIf(Entity::isRemoved);
+                // 连接阶段：`ServerGamePacketListenerImpl.tick` 里的 `tickPlayer`。
+                // The connection phase: `tickPlayer` inside `ServerGamePacketListenerImpl.tick`.
+                for (RecordingListener connection : connections) {
+                    tickPlayer.invoke(connection);
+                }
+                JsonArray events = new JsonArray();
+                for (String line : world.gameEventLog) {
+                    events.add(label(line, players, entities));
+                }
+                world.gameEventLog.clear();
+                ticks.add(events);
+            }
+
+            JsonObject row = new JsonObject();
+            row.addProperty("type", "playerEvents");
+            row.addProperty("name", scene.name);
+            row.addProperty("ticks", scene.ticks);
+            row.addProperty("difficulty", scene.difficulty);
+            row.add("blocks", blocks);
+            JsonArray playerRows = new JsonArray();
+            scene.players.forEach(playerRows::add);
+            row.add("players", playerRows);
+            JsonArray entityRows = new JsonArray();
+            scene.entities.forEach(entityRows::add);
+            row.add("entities", entityRows);
+            JsonArray actionRows = new JsonArray();
+            scene.actions.forEach(actionRows::add);
+            row.add("actions", actionRows);
+            row.add("events", ticks);
+            return row + "\n";
+        }
+
+        private static InteractionHand hand(JsonObject action) {
+            return action.get("hand").getAsInt() == OFF ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+        }
+
+        /** 把 `名字@x,y,z|实体 ID|状态` 里的实体 ID 换成场景标签。 */
+        /// Replace the entity id of `name@x,y,z|entity id|state` with its scene label.
+        private static String label(String line, List<ServerPlayer> players, List<Entity> entities) {
+            int stateBar = line.lastIndexOf('|');
+            int sourceBar = line.lastIndexOf('|', stateBar - 1);
+            int id = Integer.parseInt(line.substring(sourceBar + 1, stateBar));
+            String source = "?";
+            if (id == -1) source = "-";
+            for (int i = 0; i < players.size(); i++) {
+                if (players.get(i).getId() == id) source = "p" + i;
+            }
+            for (int i = 0; i < entities.size(); i++) {
+                if (entities.get(i).getId() == id) source = "e" + i;
+            }
+            return line.substring(0, sourceBar + 1) + source + line.substring(stateBar);
+        }
+    }
+
+    /**
      * 箱船、运输矿车、漏斗矿车的容器事件：潜行右键（`AbstractChestBoat.interact` /
      * `MinecartChest.interact` / `AbstractMinecartContainer.interact`）开菜单，再
      * `closeContainer` 关掉；骑在箱船上的一道走 `openCustomInventoryScreen`。箱船和运输矿车开时
@@ -38654,6 +39885,18 @@ public final class MobOracle {
             } catch (ReflectiveOperationException error) {
                 throw new IllegalStateException(error);
             }
+        }
+
+        /**
+         * 假服务器没有管理员表（`PlayerList.getOps()` 是空指针）。官方在名单为空时本来就不保护，
+         * 这里直接答不保护；Bamboo 一侧的名单也是空的。
+         *
+         * The fake server has no op list (`PlayerList.getOps()` is null). Vanilla does not
+         * protect with an empty list anyway, so answer no; Bamboo's list is empty too.
+         */
+        @Override
+        public boolean isUnderSpawnProtection(ServerLevel level, BlockPos pos, Player player) {
+            return false;
         }
 
         @Override

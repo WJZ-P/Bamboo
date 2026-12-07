@@ -1,0 +1,103 @@
+//! 玩家侧游戏事件对拍：方块容器开关、物品使用开始和结束、吃喝、上下载具、受伤和死亡。
+//! 官方一侧（`MobOracle.PlayerEvents`）让真的 `ServerPlayer` 按脚本收客户端包，把场景和每刻的
+//! 游戏事件一起写出来；这里把场景原样交给 `mc_bamboo_game::player_event_oracle`，它在一个完整
+//! 的世界里把同样的包发给玩家。逐刻比事件的名字、位置、来源、受影响状态和先后；两侧都不滤事件。
+//!
+//! Player-side game event parity: block containers opening and closing, item use start and
+//! finish, eating and drinking, mounting and dismounting, damage and death. The official side
+//! (`MobOracle.PlayerEvents`) feeds scripted client packets to real `ServerPlayer`s and writes
+//! the scene with every tick's game events; here the scene goes unchanged to
+//! `mc_bamboo_game::player_event_oracle`, which sends the same packets to players in a whole
+//! world. Events are compared per tick by name, position, source, affected state and order;
+//! neither side filters events.
+//!
+//! 唯一的例外是 `projectile_shoot` 的坐标：它是投射物第一刻移动之后的位置，取决于投射物自己
+//! 的随机源（`Projectile.getMovementToShoot` 的散布），官方给新实体的随机源不带种子，同一个场景
+//! 两次运行就不一样。两侧的这一条都经过同一个 [`comparable`]，坐标换成 `*`，名字、来源、状态和
+//! 先后照比；带种子的射出位置另有 `shot_*` 和 `projectile_shoot_*` 对拍。
+//!
+//! The one exception is the position of `projectile_shoot`: it is where the projectile is after
+//! its first move, which depends on the projectile's own random source (the spread in
+//! `Projectile.getMovementToShoot`); vanilla does not seed a new entity's random source, so two
+//! runs of one scene differ. Both sides pass that event through the same [`comparable`], which
+//! replaces the position with `*`; name, source, state and order are still compared. Seeded
+//! shot positions are covered by the `shot_*` and `projectile_shoot_*` cases.
+
+use super::*;
+
+#[derive(Debug, Deserialize)]
+pub(super) struct PlayerEventsCase {
+    name: String,
+    /// 每刻的事件，`名字@x,y,z|来源标签|状态`；下标 0 是第 1 刻。
+    /// Events per tick, `name@x,y,z|source label|state`; index 0 is tick 1.
+    events: Vec<Vec<String>>,
+    /// 场景的其余部分（刻数、方块、玩家、实体、动作），原样交给游戏层。
+    /// The rest of the scene (ticks, blocks, players, entities, actions), handed on as is.
+    #[serde(flatten)]
+    scene: serde_json::Value,
+}
+
+/// 把一条事件变成可以比的样子：`projectile_shoot` 的坐标换成 `*`（见模块注释），别的原样。
+/// 官方和 Bamboo 两侧都过这一个函数。
+///
+/// Make one event comparable: the position of `projectile_shoot` becomes `*` (see the module
+/// docs), everything else is kept. Both the official and the Bamboo side go through this.
+fn comparable(event: &str) -> String {
+    const SHOOT: &str = "minecraft:projectile_shoot@";
+    match event
+        .strip_prefix(SHOOT)
+        .and_then(|rest| rest.split_once('|'))
+    {
+        Some((_, rest)) => format!("{SHOOT}*|{rest}"),
+        None => event.to_owned(),
+    }
+}
+
+impl Report {
+    /// 重放一个玩家事件场景，逐刻比游戏事件。
+    ///
+    /// Replay one player event scene and compare the game events per tick.
+    pub(super) fn replay_player_events(&mut self, case: &PlayerEventsCase) {
+        self.cases += 1;
+        let name = case.name.as_str();
+        let ticks = match mc_bamboo_game::player_event_oracle::replay_player_events(&case.scene) {
+            Ok(ticks) => ticks,
+            Err(error) => {
+                self.mismatch(format!("{name}: cannot replay: {error}"));
+                return;
+            }
+        };
+        if ticks.len() != case.events.len() {
+            self.mismatch(format!(
+                "{name}: official {} ticks, bamboo {}",
+                case.events.len(),
+                ticks.len()
+            ));
+            return;
+        }
+        for (index, (official, ours)) in case.events.iter().zip(&ticks).enumerate() {
+            self.steps += 1;
+            let ours: Vec<String> = ours
+                .iter()
+                .map(|event| {
+                    comparable(&format!(
+                        "{}@{},{},{}|{}|{}",
+                        event.event.full_name(),
+                        egg::SpawnEggDataCase::java_double(event.at.x),
+                        egg::SpawnEggDataCase::java_double(event.at.y),
+                        egg::SpawnEggDataCase::java_double(event.at.z),
+                        event.source,
+                        event.state,
+                    ))
+                })
+                .collect();
+            let official: Vec<String> = official.iter().map(|event| comparable(event)).collect();
+            if ours != official {
+                self.mismatch(format!(
+                    "{name} tick {}: official {official:?}, bamboo {ours:?}",
+                    index + 1
+                ));
+            }
+        }
+    }
+}

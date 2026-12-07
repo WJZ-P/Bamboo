@@ -1,0 +1,529 @@
+//! 玩家侧游戏事件对拍的 Bamboo 一侧：一个完整的 [`World`](crate::World)，玩家的动作当成
+//! 客户端包（[`PlayRequest`]）从他自己的入站队列发进来，和连接层一样；每刻走整条
+//! [`World::tick_unpaced`](crate::World::tick_unpaced)，再读这一刻世界里发出的游戏事件。
+//!
+//! 场景（方块、玩家、实体、动作）由官方一侧的 `MobOracle.PlayerEvents` 写出来，这里照着摆。
+//! 只有「世界给玩家的直接伤害」和「直接挪玩家」不是客户端包，各自调游戏层的正式入口。
+//!
+//! The Bamboo side of the player game event oracle: a whole [`World`](crate::World) where
+//! player actions arrive as client packets ([`PlayRequest`]) on the player's own inbound
+//! queue, like the connection layer sends them; every tick runs the full
+//! [`World::tick_unpaced`](crate::World::tick_unpaced), then the game events of that tick are
+//! read. The scene (blocks, players, entities, actions) is written by `MobOracle.PlayerEvents`
+//! on the official side. Only direct damage from the world and directly moving a player are
+//! not client packets; those call the game layer's production entries.
+
+use std::sync::{Arc, atomic::AtomicUsize};
+
+use mc_bamboo_blocks::{
+    entity::{
+        Entity, EntityUid,
+        minecart::MinecartKind,
+        mob::{DamageKind, DamageSource, MobType},
+    },
+    game_event::GameEvent,
+};
+use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
+use mc_bamboo_protocol::{
+    components::{ComponentPatch, ComponentValue, PatchEntry},
+    item::ItemStack,
+    packet::play::{ClientInformation, EquipmentSlot, GameMode, PlayRequest, PlayerActionKind},
+};
+use serde_json::Value;
+
+use crate::{
+    inbound::{InFlight, Inbound, PlayerId, PlayerSender},
+    player::Player,
+    world_state::Difficulty,
+};
+
+/// 一个游戏事件：事件、位置、来源标签（`p0`、`e0`、`-`、`?`）和受影响的方块状态（没有是 -1）。
+///
+/// One game event: the event, its position, the source label (`p0`, `e0`, `-`, `?`) and the
+/// affected block state (-1 when absent).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerEvent {
+    pub event: GameEvent,
+    pub at: Vec3,
+    pub source: String,
+    pub state: i64,
+}
+
+struct Sink;
+
+impl crate::inbound::PlayerSink for Sink {
+    fn send(&mut self, _frames: crate::outgoing::Outgoing) -> bool {
+        true
+    }
+
+    fn close(&mut self) {}
+}
+
+fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, String> {
+    value
+        .get(name)
+        .ok_or_else(|| format!("missing {name:?} in {value}"))
+}
+
+fn int(value: &Value, name: &str) -> Result<i32, String> {
+    field(value, name)?
+        .as_i64()
+        .and_then(|number| i32::try_from(number).ok())
+        .ok_or_else(|| format!("{name:?} is not an int in {value}"))
+}
+
+fn number(value: &Value, name: &str) -> Result<f64, String> {
+    field(value, name)?
+        .as_f64()
+        .ok_or_else(|| format!("{name:?} is not a number in {value}"))
+}
+
+fn flag(value: &Value, name: &str) -> Result<bool, String> {
+    field(value, name)?
+        .as_bool()
+        .ok_or_else(|| format!("{name:?} is not a bool in {value}"))
+}
+
+fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
+    field(value, name)?
+        .as_str()
+        .ok_or_else(|| format!("{name:?} is not a string in {value}"))
+}
+
+fn list<'a>(value: &'a Value, name: &str) -> Result<&'a [Value], String> {
+    field(value, name)?
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("{name:?} is not an array in {value}"))
+}
+
+fn ints<const N: usize>(value: &Value) -> Result<[i32; N], String> {
+    let mut out = [0; N];
+    let cells = value
+        .as_array()
+        .filter(|cells| cells.len() == N)
+        .ok_or_else(|| format!("expected {N} ints, got {value}"))?;
+    for (slot, cell) in out.iter_mut().zip(cells) {
+        *slot = cell
+            .as_i64()
+            .and_then(|number| i32::try_from(number).ok())
+            .ok_or_else(|| format!("not an int: {cell}"))?;
+    }
+    Ok(out)
+}
+
+fn position(value: &Value) -> Result<Vec3, String> {
+    Ok(Vec3::new(
+        number(value, "x")?,
+        number(value, "y")?,
+        number(value, "z")?,
+    ))
+}
+
+fn hand(action: &Value) -> Result<Hand, String> {
+    Ok(if int(action, "hand")? == 1 {
+        Hand::Off
+    } else {
+        Hand::Main
+    })
+}
+
+fn stack(item: &Value) -> Result<ItemStack, String> {
+    let mut stack = ItemStack::new(int(item, "item")?, int(item, "count")?);
+    let potion = int(item, "potion")?;
+    if potion >= 0 {
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::POTION_CONTENTS,
+            PatchEntry::Set(ComponentValue::PotionContents {
+                potion: Some(potion),
+                custom_color: None,
+                custom_effects: Vec::new(),
+                custom_name: None,
+            }),
+        );
+        let (added, removed) = patch.to_opaque();
+        stack.added = added;
+        stack.removed = removed;
+    }
+    Ok(stack)
+}
+
+fn entity(spec: &Value) -> Result<Entity, String> {
+    let at = position(spec)?;
+    let kind = text(spec, "kind")?;
+    Ok(match kind {
+        "oak_boat" => Entity::boat(mc_bamboo_data::registries::entity_type::OAK_BOAT, at),
+        "minecart" => Entity::minecart(MinecartKind::Rideable, at),
+        // 马和猪都不带 AI：站着不动，只等玩家来骑。
+        // Horses and pigs have no AI: they stand still and wait for a rider.
+        "horse" | "horse_wild" => {
+            let mut horse = Entity::by_mob_type(MobType::Horse, at);
+            horse.with_mob(|_, mob| {
+                mob.no_ai = true;
+                if kind == "horse" {
+                    mob.equine.get_or_insert_default().tame = true;
+                    mob.equipment.set(
+                        EquipmentSlot::Saddle,
+                        ItemStack::new(mc_bamboo_data::items::SADDLE, 1),
+                    );
+                }
+            });
+            horse
+        }
+        "pig" | "pig_saddled" => {
+            let mut pig = Entity::by_mob_type(MobType::Pig, at);
+            pig.with_mob(|_, mob| {
+                mob.no_ai = true;
+                if kind == "pig_saddled" {
+                    mob.equipment.set(
+                        EquipmentSlot::Saddle,
+                        ItemStack::new(mc_bamboo_data::items::SADDLE, 1),
+                    );
+                }
+            });
+            pig
+        }
+        other => return Err(format!("unknown entity kind {other:?}")),
+    })
+}
+
+/// 照场景摆一个世界，按脚本发包、逐刻 tick，返回每刻的游戏事件（下标 0 是第 1 刻）。
+///
+/// Build the scene's world, send the scripted packets, tick, and return each tick's game
+/// events (index 0 is tick 1).
+pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, String> {
+    let (inbox, receiver) = crate::inbound::channel();
+    let mut world = crate::World::new_infinite_flat_for_tests(
+        crate::WorldConfig {
+            islands: false,
+            island_threads: 0,
+            ..Default::default()
+        },
+        receiver,
+    );
+    world
+        .master
+        .global
+        .set_difficulty(match int(scene, "difficulty")? {
+            0 => Difficulty::Peaceful,
+            1 => Difficulty::Easy,
+            3 => Difficulty::Hard,
+            _ => Difficulty::Normal,
+        });
+    // 官方一侧的假世界不跑自然刷怪（没有区块图）；这边的无限超平坦每个区块都算加载，
+    // 地下会刷出怪来，它们落地、走路的事件不属于场景，按官方规则 `SPAWN_MOBS` 关掉。
+    // The official fake level never runs natural spawning (it has no chunk map); every chunk of
+    // this infinite flat world counts as loaded, so mobs would spawn underground and their
+    // landing and stepping events are no part of the scene. Turn the official `SPAWN_MOBS`
+    // rule off.
+    let _ = world
+        .master
+        .global
+        .rules_mut()
+        .assign(mc_bamboo_data::gamerules::SPAWN_MOBS, "false");
+    world.publish_global();
+
+    let mut senders: Vec<(PlayerId, PlayerSender)> = Vec::new();
+    let mut uids: Vec<EntityUid> = Vec::new();
+    {
+        let region = &mut world.islands.region;
+        // 官方假世界的 `Level.random` 是 `RandomSource.create(1)`，`soundSeedGenerator` 是
+        // `RandomSource.create(12345)`。
+        // The vanilla fake level seeds `Level.random` with 1 and `soundSeedGenerator` with 12345.
+        region.random = mc_bamboo_blocks::LevelRandom::new(1);
+        region.sound_seed_generator = mc_bamboo_blocks::LevelRandom::new(12345);
+        for cell in list(scene, "blocks")? {
+            let [x, y, z, state] = ints::<4>(cell)?;
+            let state = u32::try_from(state).map_err(|_| format!("bad block state {state}"))?;
+            region.chunks.set_block(BlockPos::new(x, y, z), state);
+        }
+        for (index, spec) in list(scene, "players")?.iter().enumerate() {
+            let id = PlayerId(1 + index as i32);
+            let mut player = Player::new(
+                id,
+                uuid::Uuid::from_u128(0x7_0000_0000_0000_0000 + 1 + index as u128),
+                format!("PlayerEvent{index}"),
+                match int(spec, "mode")? {
+                    1 => GameMode::Creative,
+                    2 => GameMode::Adventure,
+                    3 => GameMode::Spectator,
+                    _ => GameMode::Survival,
+                },
+                ClientInformation::default(),
+                position(spec)?,
+            );
+            player.yaw = number(spec, "yaw")? as f32;
+            player.head_yaw = player.yaw;
+            player.pitch = number(spec, "pitch")? as f32;
+            player.random = mc_bamboo_blocks::entity::JavaRandom::new(
+                mc_bamboo_blocks::entity::ENTITY_RANDOM_SEED.wrapping_add(index as i64),
+            );
+            player.health.health = number(spec, "health")? as f32;
+            player.health.food.food_level = int(spec, "food")?;
+            player.health_sync = crate::player_hurt::HealthSync::of(&player);
+            for item in list(spec, "items")? {
+                let selected = player.inventory.hand_slot(Hand::Main);
+                let slot = match text(item, "slot")? {
+                    "main" => selected,
+                    "off" => player.inventory.hand_slot(Hand::Off),
+                    other => {
+                        let offset: usize = other
+                            .strip_prefix("hotbar")
+                            .and_then(|offset| offset.parse().ok())
+                            .ok_or_else(|| format!("unknown slot {other:?}"))?;
+                        selected + offset
+                    }
+                };
+                player.inventory.slots[slot] = stack(item)?;
+            }
+            player.motion.mark_loaded();
+            let (sender, player_inbox) = inbox.player_channel();
+            player.inbox = player_inbox;
+            region.links.add(id, Box::new(Sink));
+            region.insert_player(player);
+            senders.push((id, sender));
+        }
+        for spec in list(scene, "entities")? {
+            let entity = entity(spec)?;
+            let (mut level, ticks) = region.block_level();
+            let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
+            uids.push(blocks.spawn_entity(entity));
+        }
+        region.game_event_listeners.observed = Some(Vec::new());
+    }
+
+    let quota = Arc::new(AtomicUsize::new(0));
+    let send = |player: usize, request: PlayRequest| -> Result<(), String> {
+        let (id, sender) = senders
+            .get(player)
+            .ok_or_else(|| format!("no player {player}"))?;
+        let in_flight = InFlight::acquire(&quota, usize::MAX).ok_or("no inbound quota")?;
+        sender
+            .send(Inbound::Request {
+                player: *id,
+                request,
+                in_flight,
+            })
+            .map_err(|_| "the world dropped the player queue".to_owned())
+    };
+
+    let actions = list(scene, "actions")?;
+    let ticks = int(scene, "ticks")?;
+    let mut sequence = 0;
+    let mut out = Vec::new();
+    for tick in 1..=ticks {
+        // 这一刻已经发过包：包要到 `tick_unpaced` 的收包阶段才处理，之后再直接动世界，
+        // 先后就和官方一侧的脚本顺序不一样了。
+        // A packet was already sent this tick: packets only run in the inbound phase of
+        // `tick_unpaced`, so touching the world directly after one would reorder the script.
+        let mut sent = false;
+        for action in actions {
+            if int(action, "tick")? != tick {
+                continue;
+            }
+            let kind = text(action, "kind")?;
+            let direct = matches!(kind, "hurt" | "teleport");
+            if direct && sent {
+                return Err(format!(
+                    "tick {tick}: a direct action ({kind}) must come before this tick's packets"
+                ));
+            }
+            sent |= !direct;
+            let player = usize::try_from(int(action, "player")?).map_err(|_| "bad player")?;
+            let id = senders
+                .get(player)
+                .map(|(id, _)| *id)
+                .ok_or_else(|| format!("no player {player}"))?;
+            match kind {
+                "useItemOn" => {
+                    let [x, y, z] = ints::<3>(field(action, "pos")?)?;
+                    let face = Direction::from_id(int(action, "face")?);
+                    // 点在被点那一面的正中。
+                    // The click lands on the centre of the clicked face.
+                    let (dx, dy, dz) = face.normal();
+                    sequence += 1;
+                    send(
+                        player,
+                        PlayRequest::UseItemOn {
+                            hand: hand(action)?,
+                            pos: BlockPos::new(x, y, z),
+                            face,
+                            cursor: (
+                                0.5 + 0.5 * dx as f32,
+                                0.5 + 0.5 * dy as f32,
+                                0.5 + 0.5 * dz as f32,
+                            ),
+                            inside: false,
+                            world_border_hit: false,
+                            sequence,
+                        },
+                    )?;
+                }
+                "closeContainer" => {
+                    let container_id = world
+                        .islands
+                        .region
+                        .players
+                        .get(&id)
+                        .map_or(0, |player| player.container_counter);
+                    send(player, PlayRequest::ContainerClose { container_id })?;
+                }
+                "useItem" => {
+                    let (yaw, pitch) = world
+                        .islands
+                        .region
+                        .players
+                        .get(&id)
+                        .map_or((0.0, 0.0), |player| (player.yaw, player.pitch));
+                    sequence += 1;
+                    send(
+                        player,
+                        PlayRequest::UseItem {
+                            hand: hand(action)?,
+                            sequence,
+                            yaw,
+                            pitch,
+                        },
+                    )?;
+                }
+                "release" => send(
+                    player,
+                    PlayRequest::PlayerAction {
+                        action: PlayerActionKind::ReleaseUseItem,
+                        pos: BlockPos::new(0, 0, 0),
+                        face: Direction::Down,
+                        sequence: 0,
+                    },
+                )?,
+                "carried" => send(
+                    player,
+                    PlayRequest::SetCarriedItem {
+                        slot: int(action, "slot")? as i16,
+                    },
+                )?,
+                "interact" => {
+                    let target = usize::try_from(int(action, "entity")?)
+                        .ok()
+                        .and_then(|index| uids.get(index).copied())
+                        .ok_or("no such entity")?;
+                    send(
+                        player,
+                        PlayRequest::Interact {
+                            entity_id: target,
+                            hand: hand(action)?,
+                            location: Vec3::new(0.0, 0.0, 0.0),
+                            using_secondary_action: flag(action, "sneaking")?,
+                        },
+                    )?;
+                }
+                "input" => send(
+                    player,
+                    PlayRequest::PlayerInput {
+                        flags: if flag(action, "shift")? {
+                            mc_bamboo_protocol::packet::play::INPUT_FLAG_SHIFT
+                        } else {
+                            0
+                        },
+                    },
+                )?,
+                // 客户端确认最近一次传送；没有待确认的就不发。
+                // The client confirms the latest teleport; nothing is sent when none is pending.
+                "acceptTeleport" => {
+                    let pending = world.islands.region.players.get(&id).and_then(|player| {
+                        let at = player.teleport.awaiting_position?;
+                        Some((player.teleport.latest_id, at, player.yaw, player.pitch))
+                    });
+                    if let Some((teleport, at, yaw, pitch)) = pending {
+                        send(
+                            player,
+                            PlayRequest::AcceptTeleportation {
+                                id: teleport,
+                                x: at.x,
+                                y: at.y,
+                                z: at.z,
+                                yaw,
+                                pitch,
+                            },
+                        )?;
+                    }
+                }
+                "attackPlayer" => {
+                    let target = usize::try_from(int(action, "target")?)
+                        .ok()
+                        .and_then(|index| senders.get(index))
+                        .map(|(id, _)| id.0)
+                        .ok_or("no such target")?;
+                    send(player, PlayRequest::Attack { entity_id: target })?;
+                }
+                // 这两种不是客户端包：伤害来自世界，挪动是场景自己的。脚本里它们排在这一刻的
+                // 包之前（上面检查过）。
+                // These two are no client packets: the damage comes from the world and the
+                // move is the scene's own. The script lists them before this tick's packets
+                // (checked above).
+                "hurt" => {
+                    let kind = match int(action, "source")? {
+                        1 => DamageKind::Magic,
+                        2 => DamageKind::Starve,
+                        _ => DamageKind::Generic,
+                    };
+                    let amount = number(action, "amount")? as f32;
+                    crate::player_hurt::hurt_player(
+                        &mut world.islands.region,
+                        id,
+                        DamageSource::environment(kind),
+                        amount,
+                        &mut None,
+                    );
+                }
+                "teleport" => {
+                    let to = position(action)?;
+                    let crate::region::Region {
+                        players,
+                        player_grid,
+                        ..
+                    } = &mut world.islands.region;
+                    if let Some(player) = players.get_mut(&id) {
+                        player.set_position(player_grid, to);
+                        player.motion.sync_goods(to);
+                    }
+                }
+                other => return Err(format!("unknown action {other:?}")),
+            }
+        }
+        world.tick_unpaced();
+        let region = &mut world.islands.region;
+        let seen = region
+            .game_event_listeners
+            .observed
+            .replace(Vec::new())
+            .unwrap_or_default();
+        out.push(
+            seen.into_iter()
+                .map(|(event, at, context)| {
+                    let source = match context.source_entity {
+                        None => "-".to_owned(),
+                        Some(uid) => {
+                            if let Some(index) = senders.iter().position(|(id, _)| id.0 == uid) {
+                                format!("p{index}")
+                            } else if let Some(index) = uids.iter().position(|&id| id == uid) {
+                                format!("e{index}")
+                            } else {
+                                "?".to_owned()
+                            }
+                        }
+                    };
+                    PlayerEvent {
+                        event,
+                        at,
+                        source,
+                        state: context
+                            .affected_state
+                            .map_or(-1, |state| i64::from(state.0)),
+                    }
+                })
+                .collect(),
+        );
+    }
+    Ok(out)
+}

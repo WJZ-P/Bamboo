@@ -88,6 +88,7 @@ mod pig_ride;
 mod piglin;
 mod pillager;
 mod player_armor;
+mod player_events;
 mod pressure_plate;
 mod projectile;
 mod projectile_attached;
@@ -288,6 +289,7 @@ enum Line {
     VehiclePlayerHurt(Box<vehicle_player_hurt::VehiclePlayerHurtCase>),
     ProjectileShoot(Box<projectile_shoot::ProjectileShootCase>),
     VehicleContainer(Box<vehicle_container::VehicleContainerCase>),
+    PlayerEvents(Box<player_events::PlayerEventsCase>),
     VehicleDismount(Box<vehicle_dismount::VehicleDismountCase>),
     MinecartActivate(Box<minecart_activate::MinecartActivateCase>),
     ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
@@ -3048,6 +3050,7 @@ impl Report {
                 Line::VehiclePlayerHurt(case) => self.replay_vehicle_player_hurt(&case),
                 Line::ProjectileShoot(case) => self.replay_projectile_shoot(&case),
                 Line::VehicleContainer(case) => self.replay_vehicle_container(&case),
+                Line::PlayerEvents(case) => self.replay_player_events(&case),
                 Line::VehicleDismount(case) => self.replay_vehicle_dismount(&case),
                 Line::MinecartActivate(case) => self.replay_minecart_activate(&case),
                 Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),
