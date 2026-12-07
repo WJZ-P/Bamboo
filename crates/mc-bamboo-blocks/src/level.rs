@@ -211,6 +211,30 @@ pub enum Observation<'a> {
         pos: BlockPos,
         write: bool,
     },
+    /// 发出一次游戏事件，见 [`crate::World::game_event`]。没有监听者、提前返回的那几条路也报。
+    /// 录制包装把它记成一条可重放的效果，并从这里起暂停记账，直到配对的
+    /// [`Observation::GameEventDispatched`]：分发（找监听者、投递）读写的东西不是这次
+    /// 触发的输入，重放时照样按当时的监听者重新分发。
+    ///
+    /// A game event goes out, see [`crate::World::game_event`]; the early returns with no
+    /// listener report it too. The recording wrapper keeps it as a replayable effect and
+    /// pauses accounting until the matching [`Observation::GameEventDispatched`]: what the
+    /// dispatch reads and writes is not an input of the trigger, replay dispatches afresh.
+    GameEvent {
+        event: crate::game_event::GameEvent,
+        source: mc_bamboo_core::Vec3,
+        context: crate::game_event::dispatch::EventContext,
+    },
+    /// 上一条 [`Observation::GameEvent`] 分发完了。`delivered` 为真表示至少有一个监听者
+    /// 在范围里、事件投递了出去：监听者被改的状态没有可重放的表示，重放再投递一次就会生效
+    /// 两次，录制包装把这次触发作废。
+    ///
+    /// The dispatch of the last [`Observation::GameEvent`] finished. `delivered` means at least
+    /// one listener was in range; its changed state has no replayable form and a replay would
+    /// deliver a second time, so the recording wrapper drops the trigger.
+    GameEventDispatched {
+        delivered: bool,
+    },
 }
 
 /// 方块状态装不下、跟着位置走的世界数据：方块实体、方块事件、红石记忆。

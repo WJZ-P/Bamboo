@@ -132,6 +132,96 @@ pub struct PistonSoundEffect {
     pub except_initiator: bool,
 }
 
+/// 一次可重放的游戏事件：重放时按这些值再发一次，投递给重放当时的监听者，
+/// 见 `World::replay_game_event`。上下文里带实体（来源玩家 / 实体、射弹拥有者、死者）的
+/// 事件不录，所以只存受影响的方块状态和三个标记。坐标存位模式，逐位还原。
+///
+/// 字段排得紧凑（32 字节），让 [`ReplayEffect`] 保持 40 字节：每次命中都要克隆整条效果序列，
+/// 内存上限也按它算。
+///
+/// A replayable game event: replay emits it again to the listeners present then, see
+/// `World::replay_game_event`. Events whose context names an entity are not recorded, so
+/// only the affected block state and three flags are kept, and the position as bit patterns.
+/// Packed into 32 bytes so [`ReplayEffect`] stays at 40: every hit clones the whole effect
+/// list and the memory limit counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameEventEffect {
+    /// 发生位置的 `f64::to_bits`，依次是 x、y、z。
+    source: [u64; 3],
+    /// 受影响的方块状态，[`Self::NO_STATE`] 表示没有。
+    affected_state: u32,
+    event: crate::game_event::GameEvent,
+    /// 第 0 位潜行、第 1 位减振、第 2 位旁观。
+    flags: u8,
+}
+
+impl GameEventEffect {
+    const NO_STATE: u32 = u32::MAX;
+    const SNEAKING: u8 = 1;
+    const DAMPENS_VIBRATIONS: u8 = 1 << 1;
+    const SPECTATOR: u8 = 1 << 2;
+
+    /// 录下一次事件；上下文里带实体、或者受影响的状态 ID 恰好是占位值时返回 `None`，
+    /// 这种事件没有可重放的表示。
+    pub fn record(
+        event: crate::game_event::GameEvent,
+        source: mc_bamboo_core::Vec3,
+        context: crate::game_event::dispatch::EventContext,
+    ) -> Option<Self> {
+        let names_entity = context.source_player.is_some()
+            || context.source_entity.is_some()
+            || context.projectile_owner.is_some()
+            || context.dying.is_some();
+        if names_entity || context.affected_state == Some(BlockState(Self::NO_STATE)) {
+            return None;
+        }
+        let mut flags = 0;
+        if context.sneaking {
+            flags |= Self::SNEAKING;
+        }
+        if context.dampens_vibrations {
+            flags |= Self::DAMPENS_VIBRATIONS;
+        }
+        if context.spectator {
+            flags |= Self::SPECTATOR;
+        }
+        Some(Self {
+            source: [source.x.to_bits(), source.y.to_bits(), source.z.to_bits()],
+            affected_state: context
+                .affected_state
+                .map_or(Self::NO_STATE, |state| state.0),
+            event,
+            flags,
+        })
+    }
+
+    /// 事件种类。
+    pub const fn event(&self) -> crate::game_event::GameEvent {
+        self.event
+    }
+
+    /// 发生位置。
+    pub fn source(&self) -> mc_bamboo_core::Vec3 {
+        mc_bamboo_core::Vec3::new(
+            f64::from_bits(self.source[0]),
+            f64::from_bits(self.source[1]),
+            f64::from_bits(self.source[2]),
+        )
+    }
+
+    /// 还原出的上下文，和录制时那份逐项相同。
+    pub fn context(&self) -> crate::game_event::dispatch::EventContext {
+        crate::game_event::dispatch::EventContext {
+            affected_state: (self.affected_state != Self::NO_STATE)
+                .then_some(BlockState(self.affected_state)),
+            sneaking: self.flags & Self::SNEAKING != 0,
+            dampens_vibrations: self.flags & Self::DAMPENS_VIBRATIONS != 0,
+            spectator: self.flags & Self::SPECTATOR != 0,
+            ..Default::default()
+        }
+    }
+}
+
 /// 一次可重放的效果，带真实参数（实验的 `Write` 只存哈希，不能用来重放）。
 ///
 /// 不实现 `Hash`：`ItemStack` 没有 `Hash`，而效果序列只按值比较、不进键。
@@ -223,6 +313,8 @@ pub enum ReplayEffect {
         base: u32,
         except_initiator: bool,
     },
+    /// 一次游戏事件，在效果序列里的位置和解释执行时发出的时机相同。
+    GameEvent(GameEventEffect),
 }
 
 /// 一次触发的运行时记录：守卫读项 + 可重放效果。
@@ -353,6 +445,7 @@ pub const fn supported_effect(effect: &ReplayEffect) -> bool {
             | ReplayEffect::UnpackLootTable { .. }
             | ReplayEffect::NoteBlockEntityTick { .. }
             | ReplayEffect::PistonSound { .. }
+            | ReplayEffect::GameEvent(_)
     )
 }
 
@@ -1065,5 +1158,52 @@ mod tests {
         cache.record(&record(trigger(0), 1, 0, 1));
         cache.record(&record(trigger(0), 1, 0, 2));
         assert_eq!(cache.entry_count(), 2);
+    }
+
+    /// 游戏事件效果不把 `ReplayEffect` 撑大：每次命中都克隆整条效果序列，内存上限也按它算。
+    #[test]
+    fn a_game_event_effect_keeps_replay_effects_at_forty_bytes() {
+        assert_eq!(std::mem::size_of::<GameEventEffect>(), 32);
+        assert_eq!(std::mem::size_of::<ReplayEffect>(), 40);
+    }
+
+    /// 录下的游戏事件按位还原位置和上下文；上下文带实体的不录。
+    #[test]
+    fn a_game_event_effect_round_trips_and_refuses_entity_contexts() {
+        use crate::game_event::{GameEvent, dispatch::EventContext};
+        let source = mc_bamboo_core::Vec3::new(-0.5, 64.5, 0.1 + 0.2);
+        let context = EventContext {
+            affected_state: Some(BlockState(mc_bamboo_data::blocks::STICKY_PISTON)),
+            sneaking: true,
+            spectator: true,
+            ..Default::default()
+        };
+        let effect = GameEventEffect::record(GameEvent::BlockActivate, source, context)
+            .expect("no entity in the context");
+        assert_eq!(effect.event(), GameEvent::BlockActivate);
+        assert_eq!(effect.source().z.to_bits(), source.z.to_bits());
+        assert_eq!(effect.context(), context);
+        let bare = GameEventEffect::record(GameEvent::Step, source, EventContext::default())
+            .expect("empty context");
+        assert_eq!(bare.context(), EventContext::default());
+        for named in [
+            EventContext {
+                source_entity: Some(7),
+                ..Default::default()
+            },
+            EventContext {
+                source_player: Some(1),
+                ..Default::default()
+            },
+            EventContext {
+                projectile_owner: Some(9),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(
+                GameEventEffect::record(GameEvent::Step, source, named),
+                None
+            );
+        }
     }
 }

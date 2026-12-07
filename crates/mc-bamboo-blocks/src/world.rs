@@ -1438,6 +1438,16 @@ impl<'a> World<'a> {
         affected_state: Option<BlockState>,
     ) {
         if !self.has_game_event_observers() {
+            // 来源实体的潜行、旁观、减振不查：带实体的上下文本来就不进红石缓存。
+            self.note_unheard_game_event(
+                event,
+                position,
+                crate::game_event::dispatch::EventContext {
+                    affected_state,
+                    source_entity: source,
+                    ..Default::default()
+                },
+            );
             return;
         }
         let context = if let Some(uid) = source {
@@ -1518,16 +1528,47 @@ impl<'a> World<'a> {
         position: Vec3,
         context: crate::game_event::dispatch::EventContext,
     ) {
-        if !self.has_game_event_observers() || !use_vibrations(stack) {
+        if !self.has_game_event_observers() {
+            if use_vibrations(stack) {
+                self.note_unheard_game_event(event, position, context);
+            }
             return;
         }
-        self.game_event(event, position, context);
+        if use_vibrations(stack) {
+            self.game_event(event, position, context);
+        }
+    }
+
+    /// 没有任何监听者、提前返回的游戏事件：不分发，但仍报给录制包装。红石缓存的重放
+    /// 发生在以后，那时可能已经有监听者了，所以这次事件也得记成可重放的效果。
+    /// 不录制的世界里这只是两次空的观察调用。
+    ///
+    /// A game event returned early with no listener at all: nothing is dispatched, but the
+    /// recording wrapper still hears of it. A redstone cache replay happens later, when a
+    /// listener may exist, so the event must become a replayable effect too. Without a
+    /// recording this is two empty observation calls.
+    fn note_unheard_game_event(
+        &self,
+        event: crate::game_event::GameEvent,
+        source: Vec3,
+        context: crate::game_event::dispatch::EventContext,
+    ) {
+        self.level.observe(Observation::GameEvent {
+            event,
+            source,
+            context,
+        });
+        self.level
+            .observe(Observation::GameEventDispatched { delivered: false });
     }
 
     /// 游戏事件在 26.3 当场投递，见 [`crate::game_event::dispatch::post`]。
     ///
     /// 精确 / 并行驱动各自保证落地顺序：并行阶段把事件当命令攒起来，
     /// 按 uid 顺序投递；这里不排队、不留到刻末。
+    ///
+    /// 红石缓存的录制包装把这次事件记成可重放的效果，分发期间暂停记账，见
+    /// [`Observation::GameEvent`]；重放走 [`Self::replay_game_event`]。
     pub fn game_event(
         &mut self,
         event: crate::game_event::GameEvent,
@@ -1545,7 +1586,13 @@ impl<'a> World<'a> {
                 events.push((event, source, context));
             }
         }
+        self.level.observe(Observation::GameEvent {
+            event,
+            source,
+            context,
+        });
         let deliveries = crate::game_event::dispatch::post(self, event, source, context);
+        let delivered = !deliveries.is_empty();
         let mut consumed_dying = false;
         for mut delivery in deliveries {
             if consumed_dying {
@@ -1559,6 +1606,21 @@ impl<'a> World<'a> {
                 consumed_dying = true;
             }
         }
+        self.level
+            .observe(Observation::GameEventDispatched { delivered });
+    }
+
+    /// 缓存重放：在效果序列的同一位置再发一次录下的游戏事件，投递给重放当时的监听者，
+    /// 和解释执行一样。没有任何监听者（也不在对拍记录）时只做这一次判断。
+    ///
+    /// Cache replay: emit the recorded game event again at the same place in the effect
+    /// sequence, delivered to the listeners present now, as interpretation would. With no
+    /// listener (and no oracle recording) this is a single check.
+    pub fn replay_game_event(&mut self, effect: crate::cache::GameEventEffect) {
+        if !self.has_game_event_observers() {
+            return;
+        }
+        self.game_event(effect.event(), effect.source(), effect.context());
     }
 
     /// `getFluidState`。
