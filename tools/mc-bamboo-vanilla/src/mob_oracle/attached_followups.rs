@@ -408,6 +408,13 @@ impl Report {
                     egg::SpawnEggDataCase::java_double(at.z),
                 )
             })
+            // Java 侧跳过 `PROJECTILE_SHOOT` 和 `EXPLODE`（爆炸事件由爆炸题比），这里照样跳过。
+            // The Java side skips `PROJECTILE_SHOOT` and `EXPLODE` (explosion cases compare
+            // those), so skip them here as well.
+            .filter(|event| {
+                !event.starts_with("minecraft:projectile_shoot@")
+                    && !event.starts_with("minecraft:explode@")
+            })
             .collect();
 
         if ours_target_alive != case.target_alive {
