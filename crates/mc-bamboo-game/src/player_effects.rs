@@ -416,10 +416,26 @@ pub(crate) fn eat_food(region: &mut Region, id: PlayerId, nutrition: i32, satura
 
 fn add_food(region: &mut Region, id: PlayerId, nutrition: i32, saturation: f32) {
     if let Some(player) = region.players.get_mut(&id) {
-        let food = &mut player.health.food;
-        food.food_level = (food.food_level + nutrition.max(0)).clamp(0, 20);
-        food.saturation = (food.saturation + saturation).clamp(0.0, food.food_level as f32);
+        add_food_in(player, nutrition, saturation);
     }
+}
+
+fn add_food_in(player: &mut crate::player::Player, nutrition: i32, saturation: f32) {
+    let food = &mut player.health.food;
+    food.food_level = (food.food_level + nutrition.max(0)).clamp(0, 20);
+    food.saturation = (food.saturation + saturation).clamp(0.0, food.food_level as f32);
+}
+
+/// [`eat`] 只借这一名玩家的版本：方块交互途中（蛋糕）整张 `Region` 借不出来。
+///
+/// [`eat`] borrowing just the player, for a block interaction (cake) that cannot lend the
+/// whole `Region`.
+pub(crate) fn eat_in(player: &mut crate::player::Player, nutrition: i32, saturation: f32) {
+    add_food_in(
+        player,
+        nutrition,
+        nutrition.max(0) as f32 * saturation * 2.0,
+    );
 }
 
 fn hurt(region: &mut Region, id: PlayerId, kind: DamageKind, amount: f32) {

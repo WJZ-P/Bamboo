@@ -810,7 +810,15 @@ pub(crate) fn on_player_input(region: &mut Region, id: PlayerId, flags: u8) {
         return;
     };
     player.sync.last_input_flags = flags;
-    let shift = flags & INPUT_FLAG_SHIFT != 0;
+    set_shift_key_down(player, flags & INPUT_FLAG_SHIFT != 0);
+}
+
+/// `Entity.setShiftKeyDown`：潜行键和共享标志位一起改。`handlePlayerInput` 和
+/// `handleInteract`（`usingSecondaryAction`）都调它。
+///
+/// `Entity.setShiftKeyDown`: the sneak key and its shared flag together. Both
+/// `handlePlayerInput` and `handleInteract` (`usingSecondaryAction`) call it.
+pub(crate) fn set_shift_key_down(player: &mut Player, shift: bool) {
     player.sync.shift_key_down = shift;
     player
         .sync

@@ -146,6 +146,10 @@ fn stack(item: &Value) -> Result<ItemStack, String> {
         stack.added = added;
         stack.removed = removed;
     }
+    let damage = int(item, "damage")?;
+    if damage > 0 {
+        mc_bamboo_blocks::durability::set_damage_value(&mut stack, damage);
+    }
     Ok(stack)
 }
 

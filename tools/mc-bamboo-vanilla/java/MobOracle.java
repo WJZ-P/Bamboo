@@ -32284,6 +32284,7 @@ public final class MobOracle {
             i.addProperty("item", BuiltInRegistries.ITEM.getId(item));
             i.addProperty("count", count);
             i.addProperty("potion", -1);
+            i.addProperty("damage", 0);
             player.getAsJsonArray("items").add(i);
             return i;
         }
@@ -32293,6 +32294,7 @@ public final class MobOracle {
             containers(all);
             itemUse(all);
             consume(all);
+            consumeMore(all);
             riding(all);
             damage(all);
             return all;
@@ -32614,6 +32616,25 @@ public final class MobOracle {
             shieldSwap.useItem(1, 0, OFF).carried(4, 0, 1).release(7, 0);
             all.add(shieldSwap);
 
+            // 只剩 1 点耐久的弓：这一箭射完弓就坏了，手里空了。
+            // A bow with one use left: this shot breaks it and empties the hand.
+            Sc bowBreaks = new Sc("bow_breaks", 28);
+            JsonObject lastShot = bowBreaks.player(2.5, 64.0, 0.5, -90.0F, -30.0F);
+            give(lastShot, "main", Items.BOW, 1).addProperty("damage", 383);
+            give(lastShot, "hotbar1", Items.ARROW, 8);
+            bowBreaks.useItem(1, 0, MAIN).release(25, 0);
+            all.add(bowBreaks);
+
+            Sc spyglassOff = new Sc("spyglass_off_hand", 10);
+            give(spyglassOff.player(), "off", Items.SPYGLASS, 1);
+            spyglassOff.useItem(1, 0, OFF).release(6, 0);
+            all.add(spyglassOff);
+
+            Sc spyglassSwap = new Sc("spyglass_swap_slot", 10);
+            give(spyglassSwap.player(), "main", Items.SPYGLASS, 1);
+            spyglassSwap.useItem(1, 0, MAIN).carried(4, 0, 2).release(7, 0);
+            all.add(spyglassSwap);
+
             Sc shieldMainSwap = new Sc("shield_main_hand_swap_slot", 10);
             give(shieldMainSwap.player(), "main", Items.SHIELD, 1);
             shieldMainSwap.useItem(1, 0, MAIN).carried(4, 0, 1).release(7, 0);
@@ -32786,6 +32807,33 @@ public final class MobOracle {
             all.add(honey);
         }
 
+        private static void consumeMore(List<Sc> all) {
+            // 最后一瓶蜂蜜：手里换成空瓶。
+            // The last honey bottle: the hand gets the empty bottle.
+            Sc honeyLast = new Sc("drink_honey_bottle_last", 48);
+            JsonObject drinker = honeyLast.player();
+            drinker.addProperty("food", 10);
+            give(drinker, "main", Items.HONEY_BOTTLE, 1);
+            honeyLast.useItem(1, 0, MAIN);
+            all.add(honeyLast);
+
+            Sc milkCreative = new Sc("drink_milk_creative", 40);
+            drinker = milkCreative.player();
+            drinker.addProperty("mode", 1);
+            give(drinker, "main", Items.MILK_BUCKET, 1);
+            milkCreative.useItem(1, 0, MAIN);
+            all.add(milkCreative);
+
+            // 吃着东西挨了一下：照吃不误。
+            // A hit while eating does not interrupt it.
+            Sc eatHurt = new Sc("eat_while_hurt", 40);
+            JsonObject eater = eatHurt.player();
+            eater.addProperty("food", 10);
+            give(eater, "main", Items.BREAD, 3);
+            eatHurt.useItem(1, 0, MAIN).hurt(10, 0, 2.0F, 0);
+            all.add(eatHurt);
+        }
+
         private static void riding(List<Sc> all) {
             // 上船，潜行下船。
             // Board a boat and sneak off.
@@ -32899,6 +32947,23 @@ public final class MobOracle {
             pigBare.player();
             pigBare.interact(2, 0, 0, MAIN, false);
             all.add(pigBare);
+
+            // 下船以后马上能再上（`Player.removeVehicle` 把上车冷却清成 0）。
+            // Reboarding right after leaving (`Player.removeVehicle` clears the cooldown).
+            Sc boatAgain2 = new Sc("ride_boat_remount", 14);
+            boatAgain2.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatAgain2.player();
+            boatAgain2.interact(2, 0, 0, MAIN, false).input(5, 0, true).input(7, 0, false)
+                    .interact(9, 0, 0, MAIN, false);
+            all.add(boatAgain2);
+
+            // 潜行右键没驯服的马：交互算成功，但 `canRide` 不让上。
+            // A sneaking interact with a wild horse succeeds, yet `canRide` refuses the mount.
+            Sc horseWildSneak = new Sc("ride_horse_wild_sneaking", 8);
+            horseWildSneak.entity("horse_wild", 5.5, 64.0, 0.5);
+            horseWildSneak.player();
+            horseWildSneak.interact(2, 0, 0, MAIN, true);
+            all.add(horseWildSneak);
 
             // 骑着船开箱子不影响骑乘。
             // Opening a chest from a boat keeps the rider seated.
@@ -33025,6 +33090,31 @@ public final class MobOracle {
             totem.hurt(2, 0, 100.0F, 0).hurt(20, 0, 100.0F, 0);
             all.add(totem);
 
+            Sc totemMain = new Sc("death_totem_main_hand", 12);
+            give(totemMain.player(), "main", Items.TOTEM_OF_UNDYING, 1);
+            totemMain.hurt(2, 0, 100.0F, 0);
+            all.add(totemMain);
+
+            // 两只手都有图腾：先用主手那个，再用副手的，第三下没得救。
+            // A totem in each hand: the main hand goes first, then the off hand, and the third
+            // blow kills.
+            Sc totemBoth = new Sc("death_totem_both_hands", 40);
+            JsonObject saved = totemBoth.player();
+            give(saved, "main", Items.TOTEM_OF_UNDYING, 1);
+            give(saved, "off", Items.TOTEM_OF_UNDYING, 1);
+            totemBoth.hurt(2, 0, 100.0F, 0).hurt(14, 0, 100.0F, 0).hurt(26, 0, 100.0F, 0);
+            all.add(totemBoth);
+
+            // 吃着东西被图腾救下：接着吃完。
+            // Saved by a totem while eating: the eating carries on.
+            Sc totemEating = new Sc("death_totem_while_eating", 40);
+            saved = totemEating.player();
+            saved.addProperty("food", 10);
+            give(saved, "main", Items.BREAD, 3);
+            give(saved, "off", Items.TOTEM_OF_UNDYING, 1);
+            totemEating.useItem(1, 0, MAIN).hurt(5, 0, 100.0F, 0);
+            all.add(totemEating);
+
             // 吃着东西、举着盾、开着箱子、坐着船死。
             // Dying while eating, blocking, with a chest open and in a boat.
             Sc deathEating = new Sc("death_while_eating", 30);
@@ -33078,6 +33168,8 @@ public final class MobOracle {
                 stack.set(DataComponents.POTION_CONTENTS, new net.minecraft.world.item.alchemy.PotionContents(
                         BuiltInRegistries.POTION.get(potion).orElseThrow()));
             }
+            int damage = item.get("damage").getAsInt();
+            if (damage > 0) stack.setDamageValue(damage);
             return stack;
         }
 

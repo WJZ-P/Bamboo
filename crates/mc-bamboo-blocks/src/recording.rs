@@ -3224,6 +3224,16 @@ impl Level for Recording<'_> {
         self.level.mark_player_experience_consumed(uid);
     }
 
+    fn player_can_eat(&self, uid: EntityUid) -> bool {
+        self.note_entities(20);
+        self.level.player_can_eat(uid)
+    }
+
+    fn feed_player(&mut self, uid: EntityUid, nutrition: i32, saturation_modifier: f32) {
+        self.note_entities(20);
+        self.level.feed_player(uid, nutrition, saturation_modifier);
+    }
+
     fn trial_spawner_players(
         &self,
         pos: BlockPos,

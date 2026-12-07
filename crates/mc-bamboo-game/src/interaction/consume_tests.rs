@@ -286,3 +286,62 @@ fn a_lily_pad_placed_from_the_air_takes_one() {
     assert_eq!(server.region().chunks.block(ABOVE), Some(blocks::LILY_PAD));
     assert_eq!(held(&mut server, &client).count, 2);
 }
+
+/// `CakeBlock.eat`：`player.canEat(false)` 不成立（生存吃饱了）就是 `PASS`，蛋糕不动；
+/// 饿着咬一口，`getFoodData().eat(2, 0.1F)` 加 2 点饱食度和 0.4 饱和度；创造模式吃饱也能咬。
+///
+/// `CakeBlock.eat`: `PASS` with the cake untouched while `player.canEat(false)` fails (full in
+/// survival); a hungry bite feeds `getFoodData().eat(2, 0.1F)`, 2 food and 0.4 saturation;
+/// creative bites even when full.
+#[test]
+fn cake_is_only_bitten_by_a_player_who_can_eat() {
+    use mc_bamboo_blocks::state::{BITES, BlockState};
+
+    fn bites(server: &mut Harness) -> i32 {
+        BlockState(server.region().chunks.block(ABOVE).expect("区块已加载")).get(BITES)
+    }
+    fn food(server: &mut Harness, client: &Client) -> (i32, f32) {
+        let food = &server.region().players[&client.id].health.food;
+        (food.food_level, food.saturation)
+    }
+
+    let (mut server, client) = settled(GameMode::Survival);
+    server.region().chunks.set_block(ABOVE, blocks::CAKE);
+    hold(&mut server, &client, ItemStack::empty());
+    {
+        let food = &mut server
+            .region()
+            .players
+            .get_mut(&client.id)
+            .expect("玩家在世界里")
+            .health
+            .food;
+        food.food_level = 20;
+        food.saturation = 0.0;
+    }
+    click(&mut server, &client, ABOVE, (0.5, 0.5, 0.5));
+    assert_eq!(bites(&mut server), 0);
+    assert_eq!(food(&mut server, &client), (20, 0.0));
+
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .expect("玩家在世界里")
+        .health
+        .food
+        .food_level = 10;
+    click(&mut server, &client, ABOVE, (0.5, 0.5, 0.5));
+    assert_eq!(bites(&mut server), 1);
+    assert_eq!(food(&mut server, &client), (12, 0.4));
+
+    let player = server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .expect("玩家在世界里");
+    player.game_mode = GameMode::Creative;
+    player.health.food.food_level = 20;
+    click(&mut server, &client, ABOVE, (0.5, 0.5, 0.5));
+    assert_eq!(bites(&mut server), 2);
+}

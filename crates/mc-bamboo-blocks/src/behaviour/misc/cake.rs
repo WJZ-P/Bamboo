@@ -43,12 +43,18 @@ fn candle_cake_of(candle: BlockState) -> Option<BlockState> {
         .map(|&(_, cake)| default_state(block_by_id(cake)))
 }
 
-/// `CakeBlock.eat`。创造模式的玩家总能吃。吃之前从玩家发 `EAT`，吃完最后一块移除方块后
-/// 再发 `BLOCK_DESTROY`。
+/// `CakeBlock.eat`。吃不下（`player.canEat(false)` 为假：吃饱了，又不是创造模式）就 `PASS`；
+/// 否则 `getFoodData().eat(2, 0.1F)`，从玩家发 `EAT`，再咬一口，吃完最后一块移除方块后发
+/// `BLOCK_DESTROY`。
 ///
-/// `CakeBlock.eat`: emits `EAT` from the player before the bite, and `BLOCK_DESTROY` after the
-/// last bite removes the block.
+/// `CakeBlock.eat`: `PASS` when the player cannot eat (`player.canEat(false)` is false: full
+/// and not creative). Otherwise `getFoodData().eat(2, 0.1F)`, `EAT` from the player, then
+/// the bite; `BLOCK_DESTROY` follows once the last bite removes the block.
 fn eat(state: BlockState, world: &mut World, pos: BlockPos, actor: &Actor) -> InteractionResult {
+    if !world.level().player_can_eat(actor.uid) {
+        return InteractionResult::Pass;
+    }
+    world.level_mut().feed_player(actor.uid, 2, 0.1);
     let center = crate::world::block_center_public(pos);
     let context = crate::game_event::dispatch::EventContext::for_actor(actor, None);
     world.game_event(crate::game_event::GameEvent::Eat, center, context);

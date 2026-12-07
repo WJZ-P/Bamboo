@@ -574,7 +574,7 @@ impl LevelView for FishingLevelView<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
 
     use mc_bamboo_blocks::{
@@ -620,7 +620,7 @@ mod tests {
         USE_VIBRATIONS.with(|seen| seen.borrow_mut().push((event, stack.clone())));
     }
 
-    fn take_use_vibrations() -> Vec<(GameEvent, ItemStack)> {
+    pub(crate) fn take_use_vibrations() -> Vec<(GameEvent, ItemStack)> {
         USE_VIBRATIONS.with(|seen| std::mem::take(&mut *seen.borrow_mut()))
     }
 

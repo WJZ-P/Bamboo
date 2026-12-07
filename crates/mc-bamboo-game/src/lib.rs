@@ -169,6 +169,7 @@ pub mod player_respawn;
 mod player_save;
 mod player_shield;
 mod player_shoulder;
+mod player_spyglass;
 mod player_totem;
 mod player_trial_effects;
 pub mod player_weapon;

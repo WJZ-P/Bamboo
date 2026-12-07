@@ -11,7 +11,7 @@
 //! [`crate::player_respawn`].
 
 use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource, DeathMessageType};
-use mc_bamboo_core::{BlockPos, Hand};
+use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_data::gamerules;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, defaults},
@@ -515,6 +515,7 @@ pub(crate) fn die_in(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
+    random: &mut Option<mc_bamboo_blocks::entity::JavaRandom>,
 ) -> Option<PlayerDeathDrops> {
     let player = parts.players.get(&id)?;
     if player.dead || player.health.health > 0.0 {
@@ -664,6 +665,34 @@ pub(crate) fn die_in(
             drops.push(std::mem::take(slot));
         }
     }
+    // `Inventory.dropAll` 对每一堆 `createItemStackToDrop(stack, true, false)`：从玩家实体
+    // 随机源（受伤链路里的副本，没有副本时用玩家自己的）取 `nextFloat() * 0.5` 当水平速度、
+    // `nextFloat() * 2π` 当方向，往上固定 0.2。
+    //
+    // `Inventory.dropAll` runs `createItemStackToDrop(stack, true, false)` per stack: from the
+    // player's entity random (the hurt path's copy, or the player's own without one) it draws
+    // `nextFloat() * 0.5` as the horizontal speed and `nextFloat() * 2π` as the direction,
+    // with a fixed 0.2 upwards.
+    let drops: Vec<(ItemStack, Vec3)> = {
+        let player = parts.players.get_mut(&id).expect("玩家刚才还在");
+        let random = match random.as_mut() {
+            Some(random) => random,
+            None => &mut player.random,
+        };
+        drops
+            .into_iter()
+            .map(|stack| {
+                let speed = random.next_float() * 0.5;
+                let angle = random.next_float() * std::f32::consts::TAU;
+                let delta = Vec3::new(
+                    f64::from(-mc_bamboo_core::mth::sin(f64::from(angle)) * speed),
+                    f64::from(0.2_f32),
+                    f64::from(mc_bamboo_core::mth::cos(f64::from(angle)) * speed),
+                );
+                (stack, delta)
+            })
+            .collect()
+    };
     let reward = if keep_inventory || spectator || skip_drop_experience {
         0
     } else {

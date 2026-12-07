@@ -541,6 +541,27 @@ impl Level for RegionLevel<'_> {
         }
     }
 
+    fn player_can_eat(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
+        // `abilities.invulnerable || foodData.needsFood()`。不是玩家的照缺省放行。
+        // `abilities.invulnerable || foodData.needsFood()`; anything that is no player passes
+        // like the default.
+        self.players.get(&PlayerId(uid)).is_none_or(|player| {
+            matches!(player.game_mode, GameMode::Creative | GameMode::Spectator)
+                || player.health.food.food_level < 20
+        })
+    }
+
+    fn feed_player(
+        &mut self,
+        uid: mc_bamboo_blocks::entity::EntityUid,
+        nutrition: i32,
+        saturation_modifier: f32,
+    ) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) {
+            crate::player_effects::eat_in(player, nutrition, saturation_modifier);
+        }
+    }
+
     /// `Mob.equip(EquipmentTable)`：按装备表给一只还没进世界的生物套上装备。
     ///
     /// 官方先给八个槽设掉落几率（`slot_drop_chances`，缺省 0，也接受一个浮点值表示
