@@ -67,6 +67,11 @@ pub(super) struct FishingCase {
     pub(super) frames: Vec<[i64; 21]>,
     /// 每刻发出的粒子类型 ID 列表（按顺序）。
     pub(super) frame_particles: Vec<Vec<i32>>,
+    /// 抛竿之后每刻浮漂发出的游戏事件，`tick:name|有无来源|状态@x,y,z`，两边都不过滤。
+    ///
+    /// Game events the hook posts on each tick after the cast, as
+    /// `tick:name|has-source|state@x,y,z`, unfiltered on both sides.
+    pub(super) events: Vec<String>,
     /// 收竿后校验。
     pub(super) retrieve: Option<FishingRetrieveExpected>,
     /// 露天 / 非露天宝藏对照：在相同序列上连续抽取 30 次 `gameplay/fishing` 的 `[itemId, count]`。
@@ -299,6 +304,8 @@ impl Report {
         };
         let _ = level.entities.take_spawn_snapshots();
         let mut last_hook: Option<Entity> = None;
+        level.game_event_listeners.observed = Some(Vec::new());
+        let mut events = Vec::new();
 
         for (tick, expected) in case.frames.iter().enumerate() {
             let mut tick_particles: Vec<i32> = Vec::new();
@@ -313,6 +320,23 @@ impl Report {
                         tick_particles.push(particle);
                     }
                 }
+            }
+            for (event, at, context) in level
+                .game_event_listeners
+                .observed
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+            {
+                events.push(format!(
+                    "{tick}:{}|{}|{}@{},{},{}",
+                    event.full_name(),
+                    u8::from(context.source_entity.is_some()),
+                    context.affected_state.map_or(-1, |state| state.0 as i64),
+                    egg::SpawnEggDataCase::java_double(at.x),
+                    egg::SpawnEggDataCase::java_double(at.y),
+                    egg::SpawnEggDataCase::java_double(at.z),
+                ));
             }
             let entity = level.entities.get(hook_id).or(last_hook.clone());
             let ours = snapshot_fishing_frame(
@@ -335,6 +359,14 @@ impl Report {
                 ));
             }
             self.steps += 1;
+        }
+
+        level.game_event_listeners.observed = None;
+        if events != case.events {
+            self.mismatch(format!(
+                "{} events: official {:?}, bamboo {events:?}",
+                case.name, case.events
+            ));
         }
 
         // 收竿结算比较。

@@ -19433,6 +19433,13 @@ public final class MobOracle {
         Integer retrieveTick = null;
         int hookedTicks = 0;
         int maxTicks = name.equals("fishing_cast_water") || hookBoat || hookAmethyst ? 40 : 800;
+        // 抛竿之后每刻浮漂发出的游戏事件（`tick:name|有无来源|状态@x,y,z`），两边都不过滤；
+        // 抛竿本身（`ITEM_INTERACT_START`）和收竿不算。
+        // Game events the hook posts on each tick after the cast (`tick:name|has-source|state@x,y,z`),
+        // unfiltered on both sides; the cast itself (`ITEM_INTERACT_START`) and the retrieve are
+        // left out.
+        level.gameEventDetailLog = new ArrayList<>();
+        List<String> events = new ArrayList<>();
 
         for (int tick = 0; tick <= maxTicks; tick++) {
             level.fishingParticles.clear();
@@ -19441,6 +19448,10 @@ public final class MobOracle {
                 hook.commonTick();
                 hook.tick();
             }
+            for (String ev : level.gameEventDetailLog) {
+                events.add(tick + ":" + ev);
+            }
+            level.gameEventDetailLog.clear();
             int state = ((Enum<?>) fState.get(hook)).ordinal();
             int hookedData = hook.getEntityData().get(dataHookedAcc);
             int biting = fBiting.getBoolean(hook) ? 1 : 0;
@@ -19500,6 +19511,13 @@ public final class MobOracle {
         }
         frames.append(']');
         frameParticles.append(']');
+        level.gameEventDetailLog = null;
+        StringBuilder eventsJson = new StringBuilder("[");
+        for (int i = 0; i < events.size(); i++) {
+            if (i > 0) eventsJson.append(',');
+            eventsJson.append(jsonString(events.get(i)));
+        }
+        eventsJson.append(']');
 
         String retrieveJson = "null";
         StringBuilder extraLootJson = new StringBuilder("[");
@@ -19603,6 +19621,7 @@ public final class MobOracle {
                 + ",\"retrieveTick\":" + (retrieveTick == null ? "null" : retrieveTick)
                 + ",\"frames\":" + frames
                 + ",\"frameParticles\":" + frameParticles
+                + ",\"events\":" + eventsJson
                 + ",\"retrieve\":" + retrieveJson
                 + ",\"extraLoot\":" + extraLootJson
                 + "}\n");

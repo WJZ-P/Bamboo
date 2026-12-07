@@ -17,7 +17,11 @@ use super::{
     arrow::{clip_entity, clip_including_border, lerp_rotation, player_box, rotation},
     ctx::{BlockView, Command, EntityCtx, PlayerView},
 };
-use crate::{World, shape};
+use crate::{
+    World,
+    game_event::{GameEvent, dispatch::EventContext},
+    shape,
+};
 
 /// `FishingHook.GRAVITY`：`0.03F` 转 `double`。
 pub const GRAVITY: f64 = 0.029_999_999_329_447_746;
@@ -645,14 +649,14 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
         .inflated(1.0);
     let margin = f64::from(((me.tick_count - 2) as f32 / 20.0).clamp(0.0, 0.3));
 
-    let mut best_entity: Option<(f64, EntityUid, bool)> = None;
+    let mut best_entity: Option<(f64, EntityUid, bool, Vec3)> = None;
     let mut consider = |uid: EntityUid, bb: Aabb, redirectable: bool| {
         let Some(location) = clip_entity(bb.inflated(margin), from, end) else {
             return;
         };
         let dist = from.distance_to_sqr(location);
-        if best_entity.is_none_or(|(nearest, _, _)| dist < nearest) {
-            best_entity = Some((dist, uid, redirectable));
+        if best_entity.is_none_or(|(nearest, ..)| dist < nearest) {
+            best_entity = Some((dist, uid, redirectable, location));
         }
     };
 
@@ -701,7 +705,7 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
         }
     });
 
-    if let Some((_, target_uid, redirectable)) = best_entity {
+    if let Some((_, target_uid, redirectable, location)) = best_entity {
         if redirectable {
             ctx.emit(Command::RedirectProjectile(target_uid), me);
         }
@@ -709,6 +713,22 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
         if let EntityKind::FishingHook(hook) = &mut me.kind {
             hook.hooked_in = Some(target_uid);
         }
+        // `Projectile.onHit` 实体分支末尾：`gameEvent(PROJECTILE_LAND, hit.getLocation(),
+        // Context.of(this, null))`。
+        // The tail of `Projectile.onHit`'s entity branch: `gameEvent(PROJECTILE_LAND,
+        // hit.getLocation(), Context.of(this, null))`.
+        ctx.emit(
+            Command::GameEvent {
+                event: GameEvent::ProjectileLand,
+                position: location,
+                context: EventContext {
+                    source_entity: Some(me.id),
+                    projectile_owner: owner_uid,
+                    ..EventContext::default()
+                },
+            },
+            me,
+        );
         return;
     }
 
@@ -1005,9 +1025,11 @@ fn get_open_water_type_for_block(blocks: &dyn BlockView, pos: BlockPos) -> OpenW
     OpenWaterType::Invalid
 }
 
-/// 落地 [`Command::FishingHookHitBlock`]：`Projectile.onHitBlock`，主人是浮漂的主人。
+/// 落地 [`Command::FishingHookHitBlock`]：`Projectile.onHitBlock`，主人是浮漂的主人；
+/// 然后是 `Projectile.onHit` 方块分支末尾的 `PROJECTILE_LAND`。
 ///
-/// Lands [`Command::FishingHookHitBlock`]: `Projectile.onHitBlock` with the hook's owner.
+/// Lands [`Command::FishingHookHitBlock`]: `Projectile.onHitBlock` with the hook's owner, then
+/// the `PROJECTILE_LAND` closing `Projectile.onHit`'s block branch.
 pub(crate) fn hit_block(
     me: &Entity,
     world: &mut World<'_>,
@@ -1020,6 +1042,7 @@ pub(crate) fn hit_block(
         _ => None,
     };
     super::throwable_hit::hit_block_as_of(me, world, hit, owner, delta, position);
+    super::throwable_hit::land_on_block(me, world, hit, owner);
 }
 
 /// 落地 [`Command::FishingEffects`]：推送粒子与溅水音效。
