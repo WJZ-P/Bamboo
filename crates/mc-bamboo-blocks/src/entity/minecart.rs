@@ -1446,11 +1446,11 @@ fn activate_minecart(cart: &mut Minecart, active: bool, ctx: &dyn EntityCtx) -> 
         }
         // `MinecartTNT.activateMinecart` → `primeFuse(null)`：`TNT_EXPLODES` 关时什么都不做。
         // `MinecartTNT.activateMinecart` → `primeFuse(null)`: nothing when `TNT_EXPLODES` is off.
-        MinecartKind::Tnt if active && cart.fuse < 0 => {
-            if ctx.blocks().block_game_rules().tnt_explodes {
-                cart.fuse = 80;
-                return true;
-            }
+        MinecartKind::Tnt
+            if active && cart.fuse < 0 && ctx.blocks().block_game_rules().tnt_explodes =>
+        {
+            cart.fuse = 80;
+            return true;
         }
         _ => {}
     }
