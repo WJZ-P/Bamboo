@@ -4890,6 +4890,14 @@ impl Report {
             if case.name.starts_with("piglin_") {
                 piglin::discard_born(&mut level, &mut ticks, &spawn_public);
             }
+            // 劫掠兽踩作物：官方假世界不 tick 作物掉落，这边掉在耕地上的物品会多抽
+            // `FarmlandBlock.fallOn` 的世界随机数；记完生成就丢掉。
+            // Ravager crop scenes: vanilla's fake level never ticks the crop drops, while ours
+            // would draw the `FarmlandBlock.fallOn` level roll when they land on farmland;
+            // discard them once the spawn is recorded.
+            if case.name.starts_with("raid_mob_ravager_crops") {
+                discard_born_items(&mut level, &mut ticks, &spawn_public);
+            }
             if let Some(expected) = &case.cube_splits
                 && let Some(expected) = expected.get(index)
             {
@@ -6972,6 +6980,24 @@ fn freeze_born_items(
                 ground.set_pickup_delay(INFINITE_PICKUP_DELAY);
             }
         });
+    }
+}
+
+/// 丢掉这一刻新生成的掉落物（官方假世界不 tick 它们）。
+/// Discard the items born this tick (vanilla's fake level never ticks them).
+fn discard_born_items(
+    level: &mut MobLevel,
+    ticks: &mut BlockTicks,
+    spawned: &[mc_bamboo_blocks::entity::EntityPublic],
+) {
+    let mut world = World::new(level, ticks);
+    for public in spawned {
+        if matches!(
+            public.kind,
+            mc_bamboo_blocks::entity::KindPublic::Item { .. }
+        ) {
+            world.with_entity_mut(public.uid, &mut |entity| entity.discard());
+        }
     }
 }
 

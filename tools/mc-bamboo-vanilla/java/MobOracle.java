@@ -3815,6 +3815,46 @@ public final class MobOracle {
                     net.minecraft.world.level.block.state.properties.BedPart.HEAD));
             leaves.mob(55, 0.5, 64.0, 0.5, 0.0F, 8201L, 0);
             scenes.add(leaves);
+            // 劫掠兽踩作物：同一只劫掠兽穿过一片耕地上的小麦、胡萝卜、马铃薯、甜菜根、火把花作物和
+            // 瓶子草荚（中间一株是两格高的），`CropBlock` / `PitcherCropBlock.entityInside` 在
+            // `mobGriefing` 开着时 `destroyBlock(pos, true, ravager)`；`_no_grief` 关掉规则，作物不动。
+            // A ravager walks through farmland planted with wheat, carrots, potatoes, beetroots,
+            // a torchflower crop and pitcher crops (the middle one two blocks tall):
+            // `CropBlock` / `PitcherCropBlock.entityInside` call `destroyBlock(pos, true, ravager)`
+            // while `mobGriefing` is on; `_no_grief` turns the rule off and the crops stay.
+            for (String suffix : new String[] {"", "_no_grief"}) {
+                Scene crops = new Scene("raid_mob_ravager_crops" + suffix).ticks(120).difficulty(2)
+                        .poi().drops().gameEvents();
+                Scenes.ground(crops, 24);
+                crops.clockStart = 2000;
+                crops.raid(0, 64, 0, 0, 1, 1, 1, 3);
+                crops.fill(2, 63, -1, 7, 63, 1, Blocks.FARMLAND.defaultBlockState());
+                BlockState[] plants = {
+                    Blocks.WHEAT.defaultBlockState().setValue(net.minecraft.world.level.block.CropBlock.AGE, 7),
+                    Blocks.CARROTS.defaultBlockState().setValue(net.minecraft.world.level.block.CropBlock.AGE, 7),
+                    Blocks.POTATOES.defaultBlockState().setValue(net.minecraft.world.level.block.CropBlock.AGE, 7),
+                    Blocks.BEETROOTS.defaultBlockState().setValue(net.minecraft.world.level.block.BeetrootBlock.AGE, 3),
+                    Blocks.TORCHFLOWER_CROP.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.TorchflowerCropBlock.AGE, 1),
+                };
+                for (int i = 0; i < plants.length; i++) {
+                    crops.fill(2 + i, 64, -1, 2 + i, 64, 1, plants[i]);
+                }
+                BlockState pitcher = Blocks.PITCHER_CROP.defaultBlockState();
+                var pitcherAge = net.minecraft.world.level.block.PitcherCropBlock.AGE;
+                var half = net.minecraft.world.level.block.state.properties.BlockStateProperties.DOUBLE_BLOCK_HALF;
+                crops.set(7, 64, -1, pitcher.setValue(pitcherAge, 1));
+                crops.set(7, 64, 1, pitcher.setValue(pitcherAge, 1));
+                crops.set(7, 64, 0, pitcher.setValue(pitcherAge, 4));
+                crops.set(7, 65, 0, pitcher.setValue(pitcherAge, 4).setValue(half,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER));
+                crops.set(12, 64, 0, Blocks.BED.red().defaultBlockState());
+                crops.set(12, 64, -1, Blocks.BED.red().defaultBlockState().setValue(
+                        net.minecraft.world.level.block.state.properties.BlockStateProperties.BED_PART,
+                        net.minecraft.world.level.block.state.properties.BedPart.HEAD));
+                crops.mob(55, 0.5, 64.0, 0.5, 0.0F, 8201L, 0);
+                scenes.add(crops);
+            }
             // 袭击判负庆祝：一只掠夺者在已判负的袭击里，`RaiderCelebration` 开始庆祝。
             Scene celebrate = new Scene("raid_mob_celebration").ticks(160).difficulty(2);
             Scenes.ground(celebrate, 24);
@@ -33505,6 +33545,22 @@ public final class MobOracle {
                     child.discard();
                 }
                 splits.append(']');
+            }
+            // 劫掠兽踩作物：开规则时至少踩坏一株作物、一株瓶子草荚；关规则时全部还在。
+            // Ravager crops: with the rule on at least one crop and one pitcher crop are
+            // destroyed; with it off every plant is still there.
+            if (tick == scene.ticks && scene.name.startsWith("raid_mob_ravager_crops")) {
+                int crops = 0, pitchers = 0;
+                for (int x = 2; x <= 7; x++) {
+                    for (int z = -1; z <= 1; z++) {
+                        BlockState plant = level.getBlockState(new BlockPos(x, 64, z));
+                        if (x < 7 && plant.getBlock() instanceof net.minecraft.world.level.block.CropBlock) crops++;
+                        if (x == 7 && plant.is(Blocks.PITCHER_CROP)) pitchers++;
+                    }
+                }
+                boolean grief = !scene.name.endsWith("_no_grief");
+                if (grief ? (crops == 15 || pitchers == 3) : (crops != 15 || pitchers != 3))
+                    throw new AssertionError(scene.name + " crops=" + crops + " pitchers=" + pitchers);
             }
             if (scene.name.startsWith("zombie_spear_")) {
                 chargedSpear |= mobs.get(0).isUsingItem();
