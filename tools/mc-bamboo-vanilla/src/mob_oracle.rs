@@ -3762,6 +3762,10 @@ impl Report {
                     // 131 潜影贝：山羊长跳场景里的硬碰撞实体。
                     // 131 shulker: the hard collider in the goat long-jump scene.
                     131 => mc_bamboo_blocks::entity::mob::MobType::Shulker,
+                    // 96 铁傀儡、97 铜傀儡：铁傀儡送花场景。
+                    // 96 iron golem, 97 copper golem: the iron golem flower scenes.
+                    96 => mc_bamboo_blocks::entity::mob::MobType::IronGolem,
+                    97 => mc_bamboo_blocks::entity::mob::MobType::CopperGolem,
                     _ => mc_bamboo_blocks::entity::mob::MobType::Cow,
                 };
                 // 幼年标志和破门是僵尸一系专属的起始状态。
@@ -3865,6 +3869,24 @@ impl Report {
                                 mc_bamboo_protocol::packet::play::EquipmentSlot::Body,
                                 ItemStack::new(mc_bamboo_data::items::IRON_CHESTPLATE, 1),
                             );
+                        }
+                        // 送花场景：收花的一方不跑 AI。
+                        // Flower scenes: the receiver runs no AI.
+                        if case.name.starts_with("golem_offer_") && index == 1 {
+                            mob.no_ai = true;
+                            // 和官方一侧一样，铜傀儡的搬运冷却定成 65。
+                            // Pin the copper golem's transport cooldown to 65, as vanilla does.
+                            if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::CopperGolem
+                                && let Some(brain) = mob.brain.as_mut()
+                            {
+                                use mc_bamboo_blocks::entity::mob::brain::memory::{
+                                    MemoryType, MemoryValue,
+                                };
+                                brain.memories.set(
+                                    MemoryType::TransportItemsCooldownTicks,
+                                    MemoryValue::Int(65),
+                                );
+                            }
                         }
                         if case.name.starts_with("fox_alert_") && index == 1 {
                             mob.no_ai = true;

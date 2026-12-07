@@ -3855,6 +3855,25 @@ public final class MobOracle {
                 crops.mob(55, 0.5, 64.0, 0.5, 0.0F, 8201L, 0);
                 scenes.add(crops);
             }
+            // 铁傀儡送花：白天抽中 `nextInt(8000)` 后，`OfferFlowerGoal` 找 6 格内最近的村民 / 铜傀儡，
+            // 举花 400 刻（实体事件 11 / 34）；举满时铜傀儡触角空着就收下虞美人（`_copper`），
+            // 村民只被看不收（`_villager`），中途被闲逛打断就不送（`_cut`）。收花方不跑 AI。
+            // 铁傀儡的种子挑的是很快就抽中的。
+            // Iron golem flowers: once a daytime `nextInt(8000)` hits, `OfferFlowerGoal` picks the
+            // nearest villager / copper golem within 6 blocks and holds a poppy for 400 ticks
+            // (entity events 11 / 34); at full time a copper golem with a free antenna takes it
+            // (`_copper`), a villager is only looked at (`_villager`), and an offer cut short by a
+            // stroll gives nothing (`_cut`). The receiver runs no AI; the golem seeds are ones that
+            // hit early.
+            for (Object[] variant : new Object[][] {
+                    {"copper", 97, 90115L, 700}, {"villager", 56, 90115L, 700}, {"cut", 97, 90097L, 500}}) {
+                Scene offer = new Scene("golem_offer_flower_" + variant[0]).ticks((Integer) variant[3])
+                        .difficulty(2).gameEvents();
+                Scenes.ground(offer, 24);
+                offer.mob(96, 0.5, 64.0, 0.5, 0.0F, (Long) variant[2], 0);
+                offer.mob((Integer) variant[1], 3.5, 64.0, 0.5, 0.0F, 9701L, 0);
+                scenes.add(offer);
+            }
             // 袭击判负庆祝：一只掠夺者在已判负的袭击里，`RaiderCelebration` 开始庆祝。
             Scene celebrate = new Scene("raid_mob_celebration").ticks(160).difficulty(2);
             Scenes.ground(celebrate, 24);
@@ -8181,6 +8200,7 @@ public final class MobOracle {
                 || scene.name.startsWith("evoker_") || scene.name.startsWith("vex_")
                 || scene.name.startsWith("illusioner_")
                 || scene.name.startsWith("raid_mob_")
+                || scene.name.startsWith("golem_offer_")
                 || scene.name.startsWith("strider_")
                 || ShieldScenes.is(scene)) {
             playZombie(official, out, scene);
@@ -32847,6 +32867,10 @@ public final class MobOracle {
                 case 22 -> EntityTypes.CAT.create(level, EntitySpawnReason.COMMAND);
                 case 23 -> EntityTypes.PARROT.create(level, EntitySpawnReason.COMMAND);
                 case 60 -> EntityTypes.TURTLE.create(level, EntitySpawnReason.COMMAND);
+                // 96 铁傀儡、97 铜傀儡：铁傀儡送花场景。
+                // 96 iron golem, 97 copper golem: the iron golem flower scenes.
+                case 96 -> EntityTypes.IRON_GOLEM.create(level, EntitySpawnReason.COMMAND);
+                case 97 -> EntityTypes.COPPER_GOLEM.create(level, EntitySpawnReason.COMMAND);
                 default -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
             };
             long entitySeed = level.entitySeeds.nextLong();
@@ -32931,6 +32955,18 @@ public final class MobOracle {
             }
             if (scene.name.startsWith("wolf_body_")) {
                 mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(Items.IRON_CHESTPLATE));
+            }
+            // 送花场景：收花的一方不跑 AI，站着不动。
+            // Flower scenes: the receiver runs no AI and stays put.
+            if (scene.name.startsWith("golem_offer_") && i == 1) {
+                mob.setNoAi(true);
+                // 铜傀儡构造时的 `nextInt(60, 100)` 用的是无种子随机源，和铜傀儡场景一样定成 65。
+                // The copper golem constructor's `nextInt(60, 100)` uses an unseeded random; pin it
+                // to 65 as the copper golem scenes do.
+                if (mob instanceof net.minecraft.world.entity.animal.golem.CopperGolem) {
+                    mob.getBrain().setMemory(
+                            net.minecraft.world.entity.ai.memory.MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS, 65);
+                }
             }
             if (scene.name.startsWith("fox_alert_") && i == 1) {
                 mob.setNoAi(true);
@@ -33284,6 +33320,8 @@ public final class MobOracle {
         String sleepResult = "";
         boolean chargedSpear = false;
         boolean visitedVillage = false;
+        int offerStart = -1;
+        int offerEnd = -1;
         boolean llamaTargetedWolf = false;
         // 新场景的覆盖记录：猫趴下 / 过渡姿势 / 礼物件数、苦力怕躲避、捡起件数。
         // Coverage for the new scenes: cat lying / relaxing / gift items, creeper fleeing,
@@ -33561,6 +33599,23 @@ public final class MobOracle {
                 boolean grief = !scene.name.endsWith("_no_grief");
                 if (grief ? (crops == 15 || pitchers == 3) : (crops != 15 || pitchers != 3))
                     throw new AssertionError(scene.name + " crops=" + crops + " pitchers=" + pitchers);
+            }
+            if (scene.name.startsWith("golem_offer_")) {
+                var golem = (net.minecraft.world.entity.animal.golem.IronGolem) mobs.get(0);
+                if (offerStart < 0 && golem.getOfferFlowerTick() > 0) offerStart = tick;
+                if (offerStart >= 0 && offerEnd < 0 && golem.getOfferFlowerTick() == 0) offerEnd = tick;
+                // 每个场景都得真的举过花、而且放下了；只有 `_cut` 提前放下，只有 `_copper` 收到虞美人。
+                // Every scene must really offer and lower the flower; only `_cut` lowers it early
+                // and only `_copper` ends with the poppy.
+                if (tick == scene.ticks) {
+                    boolean gift = mobs.get(1).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.SADDLE)
+                            .is(Items.POPPY);
+                    boolean cut = offerEnd >= 0 && offerEnd - offerStart < 390;
+                    if (offerStart < 0 || offerEnd < 0 || gift != scene.name.endsWith("_copper")
+                            || cut != scene.name.endsWith("_cut"))
+                        throw new AssertionError(scene.name + " start=" + offerStart + " end=" + offerEnd
+                                + " gift=" + gift);
+                }
             }
             if (scene.name.startsWith("zombie_spear_")) {
                 chargedSpear |= mobs.get(0).isUsingItem();

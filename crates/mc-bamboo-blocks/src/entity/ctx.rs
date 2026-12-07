@@ -1608,6 +1608,15 @@ pub enum Command {
         target: EntityUid,
         color: i32,
     },
+    /// `OfferFlowerGoal.stop` 举满了花：把虞美人交给对象（`area` 是铁傀儡的外扩盒），
+    /// 收不收看对象落地时的状态。
+    ///
+    /// `OfferFlowerGoal.stop` after the full offer: hand the poppy to the target (`area` is
+    /// the golem's inflated box); whether it is taken depends on the target when this lands.
+    IronGolemGift {
+        target: EntityUid,
+        area: Aabb,
+    },
     /// `IllusionerBlindnessSpellGoal.performSpellCasting`：给目标挂致盲。
     ///
     /// `IllusionerBlindnessSpellGoal.performSpellCasting`: blind the target.
@@ -3247,6 +3256,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::SheepSetColor { target, color } => {
             super::mob::sheep::set_color_uid(world, target, color);
+        }
+        Command::IronGolemGift { target, area } => {
+            super::mob::golem_goals::give_flower(world, target, area);
         }
         Command::BlindTarget {
             target,

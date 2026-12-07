@@ -36,6 +36,18 @@ const IRON_INGOT_HEAL_AMOUNT: f32 = 25.0;
 /// `doHurtTarget` 广播的实体事件 4：客户端的挥手动画。
 const ATTACK_EVENT: u8 = 4;
 
+/// `offerFlower(true)` 广播的实体事件 11：客户端开始举花。
+/// Entity event 11 from `offerFlower(true)`: the client starts holding up the flower.
+const OFFER_FLOWER_EVENT: u8 = 11;
+
+/// `offerFlower(false)` 广播的实体事件 34：客户端放下花。
+/// Entity event 34 from `offerFlower(false)`: the client lowers the flower.
+const STOP_OFFER_FLOWER_EVENT: u8 = 34;
+
+/// `OfferFlowerGoal.OFFER_TICKS` / `offerFlower(true)` 设的举花刻数。
+/// The flower-holding time `offerFlower(true)` sets (`OfferFlowerGoal.OFFER_TICKS`).
+const OFFER_TICKS: i32 = 400;
+
 /// 铁傀儡自己的字段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct IronGolem {
@@ -43,6 +55,10 @@ pub struct IronGolem {
     pub flags: u8,
     /// `attackAnimationTick`。
     pub attack_animation_tick: i32,
+    /// `offerFlowerTick`：举花剩下的刻数，客户端靠实体事件 11 / 34 同步。
+    /// `offerFlowerTick`: ticks left holding the flower, mirrored on the client by entity
+    /// events 11 / 34.
+    pub offer_flower_tick: i32,
 }
 
 impl IronGolem {
@@ -141,7 +157,13 @@ pub(super) fn goals(_navigation: &mut Navigation) -> GoalSelector {
                 force_trigger: false,
             },
         ),
-        wrap(5, Goal::OfferFlower { tick: 0 }),
+        wrap(
+            5,
+            Goal::OfferFlower {
+                tick: 0,
+                entity: None,
+            },
+        ),
         wrap(
             7,
             Goal::LookAtPlayer {
@@ -211,10 +233,27 @@ pub(super) fn target_goals() -> GoalSelector {
     ])
 }
 
-/// `IronGolem.aiStep` 的结尾：挥手计时和持久愤怒。
+/// `IronGolem.aiStep` 的结尾：挥手计时、举花计时和持久愤怒。
 pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     mob.iron_golem.attack_animation_tick = mob.iron_golem.attack_animation_tick.saturating_sub(1);
+    if mob.iron_golem.offer_flower_tick > 0 {
+        mob.iron_golem.offer_flower_tick -= 1;
+    }
     neutral::update(me, mob, ctx, true, anger_time);
+}
+
+/// `IronGolem.offerFlower`：举起时计时设成 400、广播实体事件 11；放下时清零、广播 34。
+///
+/// `IronGolem.offerFlower`: raising sets the timer to 400 and broadcasts entity event 11;
+/// lowering clears it and broadcasts 34.
+pub(super) fn offer_flower(mob: &mut Mob, offer: bool) {
+    let (tick, event) = if offer {
+        (OFFER_TICKS, OFFER_FLOWER_EVENT)
+    } else {
+        (0, STOP_OFFER_FLOWER_EVENT)
+    };
+    mob.iron_golem.offer_flower_tick = tick;
+    mob.events.push(MobEvent::EntityEvent { event });
 }
 
 /// `PERSISTENT_ANGER_TIME = TimeUtil.rangeOfSeconds(20, 39)`：`UniformInt(400, 780)`。

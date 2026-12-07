@@ -285,9 +285,15 @@ pub enum Goal {
         wanted: Vec3,
         force_trigger: bool,
     },
-    /// `OfferFlowerGoal`：白天抽 `nextInt(8000)`；没有村民时找不到送礼对象。
+    /// `OfferFlowerGoal`：白天抽中 `nextInt(8000)` 后找 6 格内最近的村民 / 铜傀儡，举着虞美人
+    /// 看它 400 刻；举满时对方是铜傀儡、触角空着就把花给它。
+    ///
+    /// `OfferFlowerGoal`: once a daytime `nextInt(8000)` hits, find the nearest villager /
+    /// copper golem within 6 blocks and hold a poppy towards it for 400 ticks; a copper golem
+    /// with a free antenna slot gets the flower when the full time is up.
     OfferFlower {
         tick: i32,
+        entity: Option<EntityUid>,
     },
     /// `DefendVillageTargetGoal`：附近村民里有谁对附近的玩家声望不高于 -100，就去打那名
     /// 玩家。`potentialTarget` 官方从不清空，这里照留。
@@ -2698,7 +2704,9 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         } => {
             super::golem_goals::stroll_can_use(me, mob, ctx, *interval, wanted, force_trigger, true)
         }
-        Goal::OfferFlower { .. } => super::golem_goals::offer_flower_can_use(me, ctx),
+        Goal::OfferFlower { entity, .. } => {
+            super::golem_goals::offer_flower_can_use(me, mob, ctx, entity)
+        }
         Goal::DefendVillageTarget { potential_target } => {
             super::golem_goals::defend_village_can_use(me, mob, ctx, potential_target)
         }
@@ -3517,7 +3525,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             super::golem_goals::move_towards_can_continue(me, mob, ctx, *within, *target)
         }
         Goal::GolemStroll { .. } | Goal::GolemBackToVillage { .. } => !mob.navigation.is_done(),
-        Goal::OfferFlower { tick } => *tick > 0,
+        Goal::OfferFlower { tick, .. } => *tick > 0,
         Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
         Goal::SpearUse(g) => g.can_continue(mob),
         Goal::MoveThroughVillage(g) => g.can_continue(me, mob),
@@ -3809,7 +3817,10 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         | Goal::GolemBackToVillage { speed, wanted, .. } => {
             super::golem_goals::stroll_start(me, mob, ctx, *wanted, *speed)
         }
-        Goal::OfferFlower { tick } => *tick = adjusted_tick_delay(false, 400),
+        Goal::OfferFlower { tick, .. } => {
+            *tick = adjusted_tick_delay(false, 400);
+            super::iron_golem::offer_flower(mob, true);
+        }
         // `DefendVillageTargetGoal.start`：`setTarget(potentialTarget)`。
         Goal::DefendVillageTarget { potential_target } => {
             super::enderman::set_target(me, mob, *potential_target);
@@ -4183,7 +4194,9 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             mob.navigation.stop()
         }
         Goal::MoveTowardsTarget { target, .. } => super::golem_goals::clear_target(target),
-        Goal::OfferFlower { .. } => {}
+        Goal::OfferFlower { tick, entity } => {
+            super::golem_goals::offer_flower_stop(me, mob, ctx, *tick, entity)
+        }
         Goal::Avoid(avoid) => avoid.stop(),
         Goal::Fox(goal) => goal.stop_with_world(me, mob, ctx),
         Goal::Phantom(goal) => goal.stop(me, mob, ctx),
@@ -4877,7 +4890,9 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             }
         }
         Goal::Panic { .. } | Goal::Stroll { .. } => {}
-        Goal::OfferFlower { tick } => super::golem_goals::offer_flower_tick(tick),
+        Goal::OfferFlower { tick, entity } => {
+            super::golem_goals::offer_flower_tick(mob, ctx, tick, *entity)
+        }
         Goal::ResetUniversalAnger { .. } => {}
         Goal::SpearUse(g) => g.tick(me, mob, ctx),
         Goal::MoveThroughVillage(_) => {}
