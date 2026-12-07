@@ -359,10 +359,10 @@ pub(super) fn find_hit(
         .inflated(1.0);
     let margin = f64::from(((me.tick_count - 2) as f32 / 20.0).clamp(0.0, 0.3));
     let mut best: Option<(f64, Vec3, EntityUid, bool)> = None;
+    // `canHitEntity`：没离开主人之前不打和主人同一棵骑乘树上的目标。
+    // `canHitEntity`: targets in the owner's riding tree are skipped until it leaves.
+    let tree = super::arrow::OwnerTree::new(ctx, owner, left_owner);
     let mut consider = |uid: EntityUid, bb: Aabb, player: bool| {
-        if !left_owner && Some(uid) == owner {
-            return;
-        }
         let Some(location) = clip_entity(bb.inflated(margin), from, to) else {
             return;
         };
@@ -372,7 +372,7 @@ pub(super) fn find_hit(
         }
     };
     ctx.for_each_other_in(area, &mut |other| {
-        if other.removed {
+        if other.removed || tree.excludes(ctx, other.uid, other.vehicle) {
             return;
         }
         if other.is_redirectable_projectile()
@@ -384,7 +384,11 @@ pub(super) fn find_hit(
     });
     blocks.for_each_player(&mut |player: &PlayerView| {
         let bb = player_box(player);
-        if player.alive && !player.spectator && bb.intersects(area) {
+        if player.alive
+            && !player.spectator
+            && bb.intersects(area)
+            && !tree.excludes(ctx, player.uid, player.combat.vehicle)
+        {
             consider(player.uid, bb, true);
         }
     });
@@ -403,28 +407,16 @@ pub(super) fn find_hit(
     }
 }
 
-/// `Projectile.checkLeftOwner`：主人不再碰到「碰撞盒沿速度展开再外扩 1」时离开。
+/// `Projectile.checkLeftOwner`：见 [`super::arrow::check_left_owner`]。
 ///
-/// `Projectile.checkLeftOwner`: the owner is left once it no longer touches the box expanded
-/// along the velocity and inflated by 1.
+/// `Projectile.checkLeftOwner`; see [`super::arrow::check_left_owner`].
 fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) {
-    if core(&me.kind).is_some_and(|fireball| fireball.left_owner) {
+    let Some(fireball) = core(&me.kind) else {
         return;
-    }
-    let area = me
-        .bounding_box()
-        .expanded_towards(me.delta.x, me.delta.y, me.delta.z)
-        .inflated(1.0);
-    let mut in_range = owner
-        .and_then(|uid| ctx.other(uid))
-        .is_some_and(|entity| entity.bounding_box().intersects(area));
-    ctx.blocks().for_each_player(&mut |player| {
-        if player.alive && !player.spectator && player_box(player).intersects(area) {
-            in_range |= owner == Some(player.uid);
-        }
-    });
+    };
+    let left = super::arrow::check_left_owner(me, ctx, owner, fireball.left_owner);
     if let Some(fireball) = core_mut(&mut me.kind) {
-        fireball.left_owner = !in_range;
+        fireball.left_owner = left;
     }
 }
 

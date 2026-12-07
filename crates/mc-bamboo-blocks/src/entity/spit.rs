@@ -198,10 +198,6 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 /// `checkLeftOwner`. The spit checks once per tick, so `leftOwnerChecked`
 /// needs no field.
 fn projectile_tick(me: &mut Entity, ctx: &dyn EntityCtx) {
-    let area = me
-        .bounding_box()
-        .expanded_towards(me.delta.x, me.delta.y, me.delta.z)
-        .inflated(1.0);
     let EntityKind::LlamaSpit(spit) = &mut me.kind else {
         return;
     };
@@ -209,8 +205,12 @@ fn projectile_tick(me: &mut Entity, ctx: &dyn EntityCtx) {
     spit.has_been_shot = true;
     let owner = owner(spit, ctx);
     spit.owner = owner;
-    if !spit.left_owner {
-        spit.left_owner = !owner_in_range(ctx, owner, area);
+    let left_owner = spit.left_owner;
+    // `Projectile.checkLeftOwner`：见 [`super::arrow::check_left_owner`]。
+    // `Projectile.checkLeftOwner`; see [`super::arrow::check_left_owner`].
+    let left = super::arrow::check_left_owner(me, ctx, owner, left_owner);
+    if let EntityKind::LlamaSpit(spit) = &mut me.kind {
+        spit.left_owner = left;
     }
 }
 
@@ -222,24 +222,6 @@ fn owner(spit: &LlamaSpit, ctx: &dyn EntityCtx) -> Option<EntityUid> {
         Some(uid) if ctx.other(uid).is_some() => Some(uid),
         _ => spit.owner_uuid.and_then(|uuid| resolve_owner(ctx, uuid)),
     }
-}
-
-/// `isOutsideOwnerCollisionRange` 取反：主人（`CAN_BE_PICKED`：没被移除）的碰撞箱碰到扩大的范围。
-///
-/// The negation of `isOutsideOwnerCollisionRange`: the owner (pickable, i.e.
-/// not removed) intersects the inflated sweep.
-fn owner_in_range(ctx: &dyn EntityCtx, owner: Option<EntityUid>, area: Aabb) -> bool {
-    let Some(owner) = owner else {
-        return false;
-    };
-    if let Some(entity) = ctx.other(owner) {
-        return !entity.removed && entity.bounding_box().intersects(area);
-    }
-    let mut hit = false;
-    ctx.blocks().for_each_player(&mut |player| {
-        hit |= player.uid == owner && !player.spectator && player_box(player).intersects(area);
-    });
-    hit
 }
 
 /// `Entity.baseTick` 里对口水有用的部分：流体状态、着火倒计时、掉出世界。
@@ -279,10 +261,10 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<SpitHit>
         return None;
     };
     let mut best: Option<(f64, SpitHit)> = None;
+    // `canHitEntity`：没离开主人之前不打和主人同一棵骑乘树上的目标。
+    // `canHitEntity`: targets in the owner's riding tree are skipped until the spit leaves.
+    let tree = super::arrow::OwnerTree::new(ctx, spit.owner, spit.left_owner);
     let mut consider = |uid: EntityUid, bb: Aabb, player: bool| {
-        if !spit.left_owner && spit.owner == Some(uid) {
-            return;
-        }
         let Some(location) = clip_entity(bb.inflated(margin), from, to) else {
             return;
         };
@@ -300,6 +282,7 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<SpitHit>
     };
     ctx.for_each_other_in(area, &mut |other| {
         if !other.removed
+            && !tree.excludes(ctx, other.uid, other.vehicle)
             && (other.is_redirectable_projectile()
                 || matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive())
                 || super::hanging::is_block_attached_public(&other.kind))
@@ -309,7 +292,11 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<SpitHit>
     });
     blocks.for_each_player(&mut |player| {
         let bb = player_box(player);
-        if player.alive && !player.spectator && bb.intersects(area) {
+        if player.alive
+            && !player.spectator
+            && bb.intersects(area)
+            && !tree.excludes(ctx, player.uid, player.combat.vehicle)
+        {
             consider(player.uid, bb, true);
         }
     });

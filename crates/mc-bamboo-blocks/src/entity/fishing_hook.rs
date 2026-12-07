@@ -587,25 +587,18 @@ pub fn should_stop_fishing(hook_pos: Vec3, owner: &PlayerView) -> bool {
     hook_pos.distance_to_sqr(owner.position) > MAX_DISTANCE_SQR
 }
 
-/// `Projectile.checkLeftOwner()`。
+/// `Projectile.checkLeftOwner()`：见 [`super::arrow::check_left_owner`]。主人只会是玩家。
+///
+/// `Projectile.checkLeftOwner()`; see [`super::arrow::check_left_owner`]. The owner is always a
+/// player.
 fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner_uid: Option<EntityUid>) {
-    let already_left = matches!(&me.kind, EntityKind::FishingHook(hook) if hook.left_owner);
-    if already_left {
+    let EntityKind::FishingHook(hook) = &me.kind else {
         return;
-    }
-    let outside = match owner_uid.and_then(|uid| ctx.player(uid)) {
-        None => true,
-        Some(owner) => {
-            let area = me
-                .bounding_box()
-                .expanded_towards(me.delta.x, me.delta.y, me.delta.z)
-                .inflated(1.0);
-            let owner_bb = player_box(&owner);
-            !owner.alive || owner.spectator || !area.intersects(owner_bb)
-        }
     };
-    if outside && let EntityKind::FishingHook(hook) = &mut me.kind {
-        hook.left_owner = true;
+    let owner = owner_uid.filter(|&uid| ctx.player(uid).is_some());
+    let left = super::arrow::check_left_owner(me, ctx, owner, hook.left_owner);
+    if let EntityKind::FishingHook(hook) = &mut me.kind {
+        hook.left_owner = left;
     }
 }
 
@@ -645,8 +638,16 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
         }
     };
 
+    // `Projectile.canHitEntity`：没离开主人之前不打和主人同一棵骑乘树上的目标；掉落物走
+    // `FishingHook.canHitEntity` 自己那一半，不看这个。
+    // `Projectile.canHitEntity`: targets in the owner's riding tree are skipped until the hook
+    // leaves; items pass through `FishingHook.canHitEntity`'s own half, which ignores that.
+    let tree = super::arrow::OwnerTree::new(ctx, owner_uid, left_owner);
     ctx.for_each_other_in(area, &mut |other| {
-        if other.removed {
+        if other.removed
+            || (!matches!(other.kind, KindPublic::Item { .. })
+                && tree.excludes(ctx, other.uid, other.vehicle))
+        {
             return;
         }
         // `FishingHook.canHitEntity`：`Projectile.canHitEntity`（含依附实体：画、展示框、
@@ -674,7 +675,7 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
         if !player.alive || player.spectator {
             return;
         }
-        if !left_owner && owner_uid == Some(player.uid) {
+        if tree.excludes(ctx, player.uid, player.combat.vehicle) {
             return;
         }
         let bb = player_box(player);

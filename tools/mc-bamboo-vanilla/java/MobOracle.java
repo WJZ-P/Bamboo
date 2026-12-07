@@ -438,6 +438,9 @@ public final class MobOracle {
             if (only == null || "arrow_left_owner".startsWith(only) || only.startsWith("arrow_left_owner")) {
                 cases += playArrowLeftOwner(official, out, only);
             }
+            if (only == null || "projectile_left_owner".startsWith(only) || only.startsWith("projectile_left_owner")) {
+                cases += playProjectileLeftOwner(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -31156,6 +31159,117 @@ public final class MobOracle {
                 frames.add(tick + ":" + leftOwner.getBoolean(arrow) + "@" + pos.x + "," + pos.y + "," + pos.z);
             }
             out.write("{\"type\":\"arrowLeftOwner\",\"name\":" + jsonString(name)
+                    + ",\"riding\":" + (pig.getVehicle() != null)
+                    + ",\"frames\":" + frames + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 其余投射物「离开主人」：雪球、喷溅药水、羊驼唾沫、小火球、烟花、潜影贝子弹都走
+     * `Projectile.checkLeftOwner` → `isOutsideOwnerCollisionRange`，看主人的根载具连同它身上全部乘客。
+     * 猪坐在船上当主人，投射物的范围碰到船、碰不到猪；`_rider` 题船上再坐一只猪，雪球从上往下穿过
+     * 两只猪：没离开主人之前 `canHitEntity` 跳过同一棵骑乘树（`isPassengerOfSameVehicle`），雪球落到
+     * 地上才碎。只 tick 投射物，比每刻的 `leftOwner`、是否还在和位置。
+     *
+     * The remaining projectiles leaving their owner: snowballs, splash potions, llama spit, small
+     * fireballs, fireworks and shulker bullets all use `Projectile.checkLeftOwner` →
+     * `isOutsideOwnerCollisionRange`, which checks the owner's root vehicle and every passenger on
+     * it. A pig in a boat is the owner; the projectile's range touches the boat but not the pig. In
+     * the `_rider` case a second pig shares the boat and a snowball falls through both pigs: until it
+     * leaves, `canHitEntity` skips the owner's riding tree (`isPassengerOfSameVehicle`), so the
+     * snowball only breaks on the ground. Only the projectile ticks; compares `leftOwner`, whether it
+     * is still there and the position per tick.
+     */
+    private static int playProjectileLeftOwner(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "projectile_left_owner_snowball",
+                "projectile_left_owner_potion",
+                "projectile_left_owner_spit",
+                "projectile_left_owner_fireball",
+                "projectile_left_owner_firework",
+                "projectile_left_owner_bullet",
+                "projectile_left_owner_snowball_rider",
+        };
+        java.lang.reflect.Field leftOwner = net.minecraft.world.entity.projectile.Projectile.class
+                .getDeclaredField("leftOwner");
+        leftOwner.setAccessible(true);
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean rider = name.endsWith("_rider");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            for (int x = -4; x <= 6; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            world.nextId = FIRST_ID;
+            Entity boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                    EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+            boat.setId(FIRST_ID);
+            boat.setPos(0.5, 64.0, 0.5);
+            world.tracked.add(boat);
+            Mob pig = EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
+            pig.setId(FIRST_ID + 1);
+            pig.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+            pig.setNoAi(true);
+            world.tracked.add(pig);
+            pig.startRiding(boat, true, false);
+            pig.setPos(0.5, 64.2, 0.5);
+            if (rider) {
+                Mob other = EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
+                other.setId(FIRST_ID + 2);
+                other.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+                other.setNoAi(true);
+                world.tracked.add(other);
+                other.startRiding(boat, true, false);
+                other.setPos(0.5, 64.2, 0.5);
+            }
+            double px = rider ? 0.5 : 2.25;
+            double py = rider ? 66.0 : 64.6;
+            Vec3 delta = rider ? new Vec3(0.0, -0.5, 0.0) : new Vec3(0.02, 0.2, 0.0);
+            net.minecraft.world.entity.projectile.Projectile proj;
+            if (name.startsWith("projectile_left_owner_snowball")) {
+                proj = new net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball(
+                        world, px, py, 0.5, new ItemStack(Items.SNOWBALL));
+            } else if (name.endsWith("_potion")) {
+                proj = new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownSplashPotion(
+                        world, px, py, 0.5, new ItemStack(Items.SPLASH_POTION));
+            } else if (name.endsWith("_spit")) {
+                proj = EntityTypes.LLAMA_SPIT.create(world, EntitySpawnReason.COMMAND);
+            } else if (name.endsWith("_fireball")) {
+                proj = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
+                        world, px, py, 0.5, new Vec3(0.0, 1.0, 0.0));
+            } else if (name.endsWith("_firework")) {
+                proj = new net.minecraft.world.entity.projectile.FireworkRocketEntity(
+                        world, new ItemStack(Items.FIREWORK_ROCKET), px, py, 0.5, true);
+            } else {
+                proj = EntityTypes.SHULKER_BULLET.create(world, EntitySpawnReason.COMMAND);
+            }
+            proj.setOwner(pig);
+            proj.setPos(px, py, 0.5);
+            proj.setDeltaMovement(delta);
+            proj.setId(FIRST_ID + 20);
+            setRandom(proj, 11L);
+            world.tracked.add(proj);
+            JsonArray frames = new JsonArray();
+            for (int tick = 1; tick <= 6; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!proj.isRemoved()) {
+                    proj.setOldPosAndRot();
+                    proj.tickCount++;
+                    proj.tick();
+                }
+                Vec3 pos = proj.position();
+                frames.add(tick + ":" + leftOwner.getBoolean(proj) + ":" + !proj.isRemoved()
+                        + "@" + pos.x + "," + pos.y + "," + pos.z);
+            }
+            out.write("{\"type\":\"projectileLeftOwner\",\"name\":" + jsonString(name)
                     + ",\"riding\":" + (pig.getVehicle() != null)
                     + ",\"frames\":" + frames + "}\n");
             written++;

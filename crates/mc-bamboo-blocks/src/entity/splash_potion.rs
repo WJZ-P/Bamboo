@@ -319,10 +319,10 @@ fn find_hit(
     let margin = f64::from(((me.tick_count - 2) as f32 / 20.0).clamp(0.0, 0.3));
     let mut nearest = f64::MAX;
     let mut best = None;
-    let mut consider = |uid: EntityUid, bb: Aabb, target: SplashTarget| {
-        if !left_owner && Some(uid) == owner {
-            return;
-        }
+    // `canHitEntity`：没离开主人之前不打和主人同一棵骑乘树上的目标。
+    // `canHitEntity`: targets in the owner's riding tree are skipped until the potion leaves.
+    let tree = super::arrow::OwnerTree::new(ctx, owner, left_owner);
+    let mut consider = |bb: Aabb, target: SplashTarget| {
         if let Some(location) = super::arrow::clip_entity(bb.inflated(margin), from, end) {
             let distance = from.distance_to_sqr(location);
             if distance < nearest {
@@ -337,7 +337,7 @@ fn find_hit(
     };
     ctx.for_each_other_in(area, &mut |other| {
         let bb = other.bounding_box();
-        if other.removed || !bb.intersects(area) {
+        if other.removed || !bb.intersects(area) || tree.excludes(ctx, other.uid, other.vehicle) {
             return;
         }
         // `Projectile.canHitEntity` → `canBeHitByProjectile()`。`AbstractThrownPotion` 不覆写
@@ -347,18 +347,22 @@ fn find_hit(
         // cloud lands at its feet.
         match &other.kind {
             KindPublic::Mob(mob) if mob.health > 0.0 => {
-                consider(other.uid, bb, SplashTarget::Mob(other.uid));
+                consider(bb, SplashTarget::Mob(other.uid));
             }
             _ if other.is_nonliving_projectile_target() => {
-                consider(other.uid, bb, SplashTarget::Other(other.uid));
+                consider(bb, SplashTarget::Other(other.uid));
             }
             _ => {}
         }
     });
     blocks.for_each_player(&mut |player| {
         let bb = super::arrow::player_box(player);
-        if player.alive && !player.spectator && bb.intersects(area) {
-            consider(player.uid, bb, SplashTarget::Player(player.uid));
+        if player.alive
+            && !player.spectator
+            && bb.intersects(area)
+            && !tree.excludes(ctx, player.uid, player.combat.vehicle)
+        {
+            consider(bb, SplashTarget::Player(player.uid));
         }
     });
     best.or_else(|| {
@@ -374,23 +378,12 @@ fn find_hit(
 ///
 /// `Projectile.checkLeftOwner`.
 fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) {
-    if matches!(&me.kind, EntityKind::SplashPotion(potion) if potion.left_owner) {
+    let EntityKind::SplashPotion(potion) = &me.kind else {
         return;
-    }
-    let area = me
-        .bounding_box()
-        .expanded_towards(me.delta.x, me.delta.y, me.delta.z)
-        .inflated(1.0);
-    let mut in_range = owner
-        .and_then(|uid| ctx.other(uid))
-        .is_some_and(|entity| entity.bounding_box().intersects(area));
-    ctx.blocks().for_each_player(&mut |player| {
-        if player.alive && !player.spectator && super::arrow::player_box(player).intersects(area) {
-            in_range |= owner == Some(player.uid);
-        }
-    });
+    };
+    let left = super::arrow::check_left_owner(me, ctx, owner, potion.left_owner);
     if let EntityKind::SplashPotion(potion) = &mut me.kind {
-        potion.left_owner = !in_range;
+        potion.left_owner = left;
     }
 }
 

@@ -920,10 +920,65 @@ pub(crate) fn owner_tree_in_range(
     false
 }
 
-fn sweep_area(me: &Entity) -> Aabb {
+/// `Projectile.isOutsideOwnerCollisionRange` 的范围：碰撞盒沿速度展开再外扩 1。
+///
+/// The `Projectile.isOutsideOwnerCollisionRange` area: the bounding box expanded along the
+/// velocity and inflated by 1.
+pub(crate) fn sweep_area(me: &Entity) -> Aabb {
     me.bounding_box()
         .expanded_towards(me.delta.x, me.delta.y, me.delta.z)
         .inflated(1.0)
+}
+
+/// `Projectile.checkLeftOwner`：还没离开时看 [`owner_tree_in_range`]，离开了就不再查。
+/// 返回新的 `leftOwner`。
+///
+/// `Projectile.checkLeftOwner`: while not yet left, ask [`owner_tree_in_range`]; once left,
+/// stop asking. Returns the new `leftOwner`.
+pub(crate) fn check_left_owner(
+    me: &Entity,
+    ctx: &dyn EntityCtx,
+    owner: Option<EntityUid>,
+    left_owner: bool,
+) -> bool {
+    left_owner || !owner_tree_in_range(ctx, owner, sweep_area(me))
+}
+
+/// `Projectile.canHitEntity` 的主人一半：还没离开主人时，`owner.isPassengerOfSameVehicle(target)`
+/// 的目标（两边 `getRootVehicle()` 相同：主人自己、它的载具和同车的乘客）打不中。离开了或者
+/// 没有主人时什么都不挡。
+///
+/// The owner half of `Projectile.canHitEntity`: before leaving its owner, a target for which
+/// `owner.isPassengerOfSameVehicle(target)` holds (the same `getRootVehicle()`: the owner, its
+/// vehicle and fellow riders) is skipped. Nothing is skipped once left or without an owner.
+pub(crate) struct OwnerTree {
+    root: Option<EntityUid>,
+}
+
+impl OwnerTree {
+    pub(crate) fn new(ctx: &dyn EntityCtx, owner: Option<EntityUid>, left_owner: bool) -> Self {
+        let root = owner.filter(|_| !left_owner).map(|owner| {
+            let vehicle = match ctx.other(owner) {
+                Some(entity) => entity.vehicle,
+                None => ctx.player(owner).and_then(|p| p.combat.vehicle),
+            };
+            super::mob::living::root_vehicle(owner, vehicle, ctx)
+        });
+        Self { root }
+    }
+
+    /// 目标被挡掉吗。`vehicle` 是目标直接坐着的载具。
+    ///
+    /// Whether the target is skipped. `vehicle` is the target's direct vehicle.
+    pub(crate) fn excludes(
+        &self,
+        ctx: &dyn EntityCtx,
+        uid: EntityUid,
+        vehicle: Option<EntityUid>,
+    ) -> bool {
+        self.root
+            .is_some_and(|root| super::mob::living::root_vehicle(uid, vehicle, ctx) == root)
+    }
 }
 
 fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityHit> {

@@ -437,25 +437,16 @@ fn hand_holding_angle(player: &PlayerView) -> f32 {
     }
 }
 
-/// `Projectile.checkLeftOwner`：主人（含玩家）不再碰到「当前碰撞盒沿速度展开再外扩 1」时离开。
+/// `Projectile.checkLeftOwner`：见 [`super::arrow::check_left_owner`]。
+///
+/// `Projectile.checkLeftOwner`; see [`super::arrow::check_left_owner`].
 fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) {
-    if matches!(&me.kind, EntityKind::FireworkRocket(fw) if fw.left_owner) {
+    let EntityKind::FireworkRocket(firework) = &me.kind else {
         return;
-    }
-    let area = me
-        .bounding_box()
-        .expanded_towards(me.delta.x, me.delta.y, me.delta.z)
-        .inflated(1.0);
-    let mut in_range = owner
-        .and_then(|uid| ctx.other(uid))
-        .is_some_and(|entity| entity.bounding_box().intersects(area));
-    ctx.blocks().for_each_player(&mut |player| {
-        if player.alive && !player.spectator && player_box(player).intersects(area) {
-            in_range |= owner == Some(player.uid);
-        }
-    });
+    };
+    let left = super::arrow::check_left_owner(me, ctx, owner, firework.left_owner);
     if let EntityKind::FireworkRocket(firework) = &mut me.kind {
-        firework.left_owner = !in_range;
+        firework.left_owner = left;
     }
 }
 
@@ -513,11 +504,10 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) -> Optio
     let left_owner = matches!(&me.kind, EntityKind::FireworkRocket(fw) if fw.left_owner);
     let mut nearest = f64::MAX;
     let mut best: Option<(f64, Vec3, EntityUid)> = None;
+    // `canHitEntity`：没离开主人之前不打和主人同一棵骑乘树上的目标。
+    // `canHitEntity`: targets in the owner's riding tree are skipped until it leaves.
+    let tree = super::arrow::OwnerTree::new(ctx, owner, left_owner);
     let mut consider = |uid: EntityUid, bb: Aabb| {
-        // `canHitEntity`：没离开主人之前不打主人自己（没有载具，同载具就是它本身）。
-        if !left_owner && Some(uid) == owner {
-            return;
-        }
         if let Some(location) = clip_entity(bb.inflated(margin), from, to) {
             let distance = from.distance_to_sqr(location);
             if distance < nearest {
@@ -527,7 +517,10 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) -> Optio
         }
     };
     ctx.for_each_other_in(area, &mut |other| {
-        if other.removed || matches!(other.kind, KindPublic::FireworkRocket(_)) {
+        if other.removed
+            || matches!(other.kind, KindPublic::FireworkRocket(_))
+            || tree.excludes(ctx, other.uid, other.vehicle)
+        {
             return;
         }
         // `Projectile.canHitEntity` → `canBeHitByProjectile()`：活着的生物和可拾取的非活体
@@ -542,7 +535,11 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) -> Optio
     });
     blocks.for_each_player(&mut |player| {
         let bb = player_box(player);
-        if player.alive && !player.spectator && bb.intersects(area) {
+        if player.alive
+            && !player.spectator
+            && bb.intersects(area)
+            && !tree.excludes(ctx, player.uid, player.combat.vehicle)
+        {
             consider(player.uid, bb);
         }
     });

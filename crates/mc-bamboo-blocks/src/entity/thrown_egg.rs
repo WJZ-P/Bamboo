@@ -427,12 +427,10 @@ fn find_hit(
     let margin = f64::from(((me.tick_count - 2) as f32 / 20.0).clamp(0.0, 0.3));
     let mut nearest = f64::MAX;
     let mut best = None;
-    let mut consider = |uid: EntityUid, bb: Aabb, target: EggTarget| {
-        // `canHitEntity`：没离开主人之前不打主人自己（没有载具，同载具就是它本身）。
-        // `canHitEntity`: the owner is skipped until the egg leaves it.
-        if !left_owner && Some(uid) == owner {
-            return;
-        }
+    // `canHitEntity`：没离开主人之前不打和主人同一棵骑乘树上的目标。
+    // `canHitEntity`: targets in the owner's riding tree are skipped until the egg leaves.
+    let tree = super::arrow::OwnerTree::new(ctx, owner, left_owner);
+    let mut consider = |bb: Aabb, target: EggTarget| {
         if let Some(location) = super::arrow::clip_entity(bb.inflated(margin), from, end) {
             let distance = from.distance_to_sqr(location);
             if distance < nearest {
@@ -447,37 +445,39 @@ fn find_hit(
     };
     ctx.for_each_other_in(area, &mut |other| {
         let bb = other.bounding_box();
-        if other.removed || !bb.intersects(area) {
+        if other.removed || !bb.intersects(area) || tree.excludes(ctx, other.uid, other.vehicle) {
             return;
         }
         match &other.kind {
-            _ if other.is_redirectable_projectile() => {
-                consider(other.uid, bb, EggTarget::Mob(other.uid))
-            }
+            _ if other.is_redirectable_projectile() => consider(bb, EggTarget::Mob(other.uid)),
             KindPublic::Mob(mob) if mob.health > 0.0 => {
-                consider(other.uid, bb, EggTarget::Mob(other.uid));
+                consider(bb, EggTarget::Mob(other.uid));
             }
             // 末影水晶 `isPickable` 为真；打中时和生物一样走 `World::hurt_mob`，那边转给
             // `end_crystal::hurt`（0 点也炸）。
             // End crystals are pickable; a hit goes through `World::hurt_mob`, which
             // hands it to `end_crystal::hurt` (even 0 damage explodes it).
             KindPublic::EndCrystal(_) => {
-                consider(other.uid, bb, EggTarget::Mob(other.uid));
+                consider(bb, EggTarget::Mob(other.uid));
             }
-            KindPublic::Cushion(_) => consider(other.uid, bb, EggTarget::Cushion(other.uid)),
+            KindPublic::Cushion(_) => consider(bb, EggTarget::Cushion(other.uid)),
             KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::LeashKnot { .. } => {
-                consider(other.uid, bb, EggTarget::Hanging(other.uid));
+                consider(bb, EggTarget::Hanging(other.uid));
             }
             KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. } => {
-                consider(other.uid, bb, EggTarget::Other);
+                consider(bb, EggTarget::Other);
             }
             _ => {}
         }
     });
     blocks.for_each_player(&mut |player| {
         let bb = super::arrow::player_box(player);
-        if player.alive && !player.spectator && bb.intersects(area) {
-            consider(player.uid, bb, EggTarget::Player(player.uid));
+        if player.alive
+            && !player.spectator
+            && bb.intersects(area)
+            && !tree.excludes(ctx, player.uid, player.combat.vehicle)
+        {
+            consider(bb, EggTarget::Player(player.uid));
         }
     });
     best.or_else(|| {
@@ -489,28 +489,16 @@ fn find_hit(
     })
 }
 
-/// `Projectile.checkLeftOwner`：主人（含玩家）不再碰到「当前碰撞盒沿速度展开再外扩 1」时离开。
+/// `Projectile.checkLeftOwner`：见 [`super::arrow::check_left_owner`]。
 ///
-/// `Projectile.checkLeftOwner`: the egg has left once its owner no longer touches the
-/// bounding box expanded along the velocity and inflated by 1.
+/// `Projectile.checkLeftOwner`; see [`super::arrow::check_left_owner`].
 fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) {
-    if matches!(&me.kind, EntityKind::Egg(egg) if egg.left_owner) {
+    let EntityKind::Egg(egg) = &me.kind else {
         return;
-    }
-    let area = me
-        .bounding_box()
-        .expanded_towards(me.delta.x, me.delta.y, me.delta.z)
-        .inflated(1.0);
-    let mut in_range = owner
-        .and_then(|uid| ctx.other(uid))
-        .is_some_and(|entity| entity.bounding_box().intersects(area));
-    ctx.blocks().for_each_player(&mut |player| {
-        if player.alive && !player.spectator && super::arrow::player_box(player).intersects(area) {
-            in_range |= owner == Some(player.uid);
-        }
-    });
+    };
+    let left = super::arrow::check_left_owner(me, ctx, owner, egg.left_owner);
     if let EntityKind::Egg(egg) = &mut me.kind {
-        egg.left_owner = !in_range;
+        egg.left_owner = left;
     }
 }
 
