@@ -2,7 +2,8 @@
 //! 官方一侧（`MobOracle.PlayerEvents`）让真的 `ServerPlayer` 按脚本收客户端包，把场景和每刻的
 //! 游戏事件一起写出来；这里把场景原样交给 `mc_bamboo_game::player_event_oracle`，它在一个完整
 //! 的世界里把同样的包发给玩家。逐刻比事件的名字、位置、来源、受影响状态和先后；两侧都不滤事件。
-//! 场景带 `watch` 时（着火的玩家进炼药锅），每刻还比每名玩家的着火刻数和那几格的方块状态。
+//! 场景带 `watch` 时（着火的玩家进炼药锅、水、雨、细雪），每刻还比每名玩家的着火刻数、那几格
+//! 的方块状态和熄火 / 岩浆烧伤声。
 //!
 //! Player-side game event parity: block containers opening and closing, item use start and
 //! finish, eating and drinking, mounting and dismounting, damage and death. The official side
@@ -10,8 +11,9 @@
 //! the scene with every tick's game events; here the scene goes unchanged to
 //! `mc_bamboo_game::player_event_oracle`, which sends the same packets to players in a whole
 //! world. Events are compared per tick by name, position, source, affected state and order;
-//! neither side filters events. Scenes with `watch` (burning players in cauldrons) also compare
-//! each player's remaining fire ticks and those cells' block states every tick.
+//! neither side filters events. Scenes with `watch` (burning players in cauldrons, water, rain,
+//! powder snow) also compare each player's remaining fire ticks, those cells' block states and
+//! the extinguish / lava burn sounds every tick.
 //!
 //! 唯一的例外是 `projectile_shoot` 的坐标：它是投射物第一刻移动之后的位置，取决于投射物自己
 //! 的随机源（`Projectile.getMovementToShoot` 的散布），官方给新实体的随机源不带种子，同一个场景
@@ -41,6 +43,11 @@ pub(super) struct PlayerEventsCase {
     /// The watched cells' block states per tick, when the scene has `watch`.
     #[serde(default)]
     watched: Vec<Vec<u32>>,
+    /// 场景有 `watch` 时每刻的熄火声和岩浆烧伤声，`[ID, 声源, x, y, z, 音量, 音高]` 的原始位。
+    /// The extinguish and lava burn sounds per tick when the scene has `watch`, as raw bits of
+    /// `[id, source, x, y, z, volume, pitch]`.
+    #[serde(default)]
+    sounds: Vec<Vec<[i64; 7]>>,
     /// 场景的其余部分（刻数、方块、玩家、实体、动作），原样交给游戏层。
     /// The rest of the scene (ticks, blocks, players, entities, actions), handed on as is.
     #[serde(flatten)]
@@ -61,6 +68,25 @@ fn comparable(event: &str) -> String {
         Some((_, rest)) => format!("{SHOOT}*|{rest}"),
         None => event.to_owned(),
     }
+}
+
+/// 把原始位的声音换成看得懂的样子，只用在差异信息里。
+///
+/// The raw-bit sounds in a readable form, only for mismatch messages.
+fn readable_sounds(sounds: &[[i64; 7]]) -> Vec<String> {
+    sounds
+        .iter()
+        .map(|[id, source, x, y, z, volume, pitch]| {
+            format!(
+                "{id}/{source}@{},{},{} v{} p{}",
+                f64::from_bits(*x as u64),
+                f64::from_bits(*y as u64),
+                f64::from_bits(*z as u64),
+                f32::from_bits(*volume as u32),
+                f32::from_bits(*pitch as u32)
+            )
+        })
+        .collect()
 }
 
 impl Report {
@@ -97,6 +123,15 @@ impl Report {
                         index + 1,
                         tick.fires,
                         tick.watched
+                    ));
+                }
+                let sounds = case.sounds.get(index).map_or(&[][..], Vec::as_slice);
+                if sounds != tick.sounds.as_slice() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official sounds {:?}, bamboo sounds {:?}",
+                        index + 1,
+                        readable_sounds(sounds),
+                        readable_sounds(&tick.sounds)
                     ));
                 }
             }

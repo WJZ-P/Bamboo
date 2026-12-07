@@ -259,11 +259,17 @@ fn owner_player(world: &World, hit: &ProjectileHit) -> Option<EntityUid> {
 ///
 /// The game mode id of the owner when it is a player.
 fn owner_mode(world: &World, hit: &ProjectileHit) -> Option<i32> {
-    let owner = hit.owner?;
+    player_mode(world, hit.owner?)
+}
+
+/// 这名玩家的游戏模式；`uid` 不是在线玩家时是 `None`。
+///
+/// This player's game mode; `None` when `uid` is not an online player.
+fn player_mode(world: &World, uid: EntityUid) -> Option<i32> {
     world
         .player_views()
         .into_iter()
-        .find(|player| player.uid == owner)
+        .find(|player| player.uid == uid)
         .map(|player| player.game_mode)
 }
 
@@ -271,9 +277,22 @@ fn owner_mode(world: &World, hit: &ProjectileHit) -> Option<i32> {
 ///
 /// Official `Projectile.mayInteract(level, pos)`.
 fn may_interact(world: &World, hit: &ProjectileHit, pos: BlockPos) -> bool {
-    match hit.owner {
+    projectile_may_interact(world, hit.owner, pos)
+}
+
+/// 官方 `Projectile.mayInteract(level, pos)`，按主人算：没有主人就过；主人是玩家时按
+/// `ServerLevel.mayInteract`；别的主人看 `mobGriefing`。
+///
+/// Official `Projectile.mayInteract(level, pos)` from the owner: none passes, a player
+/// owner uses `ServerLevel.mayInteract`, any other owner depends on `mobGriefing`.
+pub(crate) fn projectile_may_interact(
+    world: &World,
+    owner: Option<EntityUid>,
+    pos: BlockPos,
+) -> bool {
+    match owner {
         None => true,
-        Some(owner) if owner_mode(world, hit).is_some() => world.player_may_interact(owner, pos),
+        Some(owner) if player_mode(world, owner).is_some() => world.player_may_interact(owner, pos),
         Some(_) => world.block_game_rules().mob_griefing,
     }
 }

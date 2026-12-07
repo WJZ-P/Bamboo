@@ -1,6 +1,6 @@
 //! 方块实体刻中的玩家移动。 / Player movement within a block entity tick.
 
-use mc_bamboo_blocks::world::block_push::{PushBody, PushPlayers};
+use mc_bamboo_blocks::world::block_push::{PushBody, PushFollowUp, PushPlayers};
 use mc_bamboo_core::Direction;
 
 use super::*;
@@ -64,7 +64,7 @@ impl PushPlayers for RegionLevel<'_> {
         source: PushSource,
         now: i64,
         mut delta: Vec3,
-    ) -> Vec<(BlockPos, BlockState)> {
+    ) -> Vec<entity::InsideVisit> {
         let Some(side) = &mut self.player_side else {
             return Vec::new();
         };
@@ -72,6 +72,12 @@ impl PushPlayers for RegionLevel<'_> {
             return Vec::new();
         };
         let piston = matches!(source, PushSource::Piston { .. });
+        // `moveEntityByPiston` 推完接着 `applyEffectsFromBlocks(old, new)`；`noPhysics`（旁观者）
+        // 的 `isAffectedByBlocks()` 为假，整段跳过。
+        // `moveEntityByPiston` follows the move with `applyEffectsFromBlocks(old, new)`;
+        // `isAffectedByBlocks()` is false under `noPhysics` (spectators), skipping all of it.
+        side.push_effects = (piston && !player.motion.no_physics)
+            .then(|| crate::player_environment::PushEffects::start(player));
         let start = player.position();
         if player.motion.no_physics {
             player.set_position(side.grid, start.add(delta));
@@ -106,8 +112,8 @@ impl PushPlayers for RegionLevel<'_> {
                 }
             }
         }
-        if piston {
-            inside_cells(
+        if side.push_effects.is_some() {
+            inside_visits(
                 &self.chunks,
                 player,
                 &[TravelSegment {
@@ -121,13 +127,36 @@ impl PushPlayers for RegionLevel<'_> {
         }
     }
 
-    fn contact(&mut self, uid: i32, now: i64, pos: BlockPos, state: BlockState) -> PlayerContact {
+    fn contact(&mut self, uid: i32, now: i64, visit: entity::InsideVisit) -> PlayerContact {
         let Some(side) = &mut self.player_side else {
             return PlayerContact::Done;
         };
         let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) else {
             return PlayerContact::Done;
         };
+        let Some(effects) = side
+            .push_effects
+            .as_mut()
+            .filter(|effects| effects.id.0 == uid && !effects.stopped)
+        else {
+            return PlayerContact::Done;
+        };
+        let (pos, state) = (visit.pos, visit.state);
+        // 方块那一半先跑，流体那一半只往收集器里排，和方块的结果谁先谁后都一样。
+        // The block half runs first; the fluid half only queues into the collector, so its
+        // order against the block's result does not matter.
+        if visit.fluid {
+            if is_alive(player) {
+                effects.collector.advance_step(visit.step);
+                crate::player_environment::fluid_inside(&mut effects.collector, state);
+            } else if !visit.block {
+                effects.stopped = true;
+            }
+        }
+        if !visit.block {
+            return PlayerContact::Done;
+        }
+        effects.collector.advance_step(visit.step);
         match player_cell::<true>(
             player,
             side.pending_triggers,
@@ -137,6 +166,7 @@ impl PushPlayers for RegionLevel<'_> {
             now,
             pos,
             state,
+            &mut effects.collector,
         ) {
             Cell::Block(entity) => PlayerContact::Block(entity),
             Cell::Gateway => PlayerContact::Gateway,
@@ -172,10 +202,59 @@ impl PushPlayers for RegionLevel<'_> {
                 });
                 PlayerContact::Done
             }
-            // 活塞推动不交出炼药锅格子（`player_cell::<true>` 不判它），见 `player_cell`。
-            // Piston pushes never hand out cauldron cells (`player_cell::<true>` skips them).
-            Cell::Done | Cell::Stop | Cell::Cauldron => PlayerContact::Done,
+            Cell::PowderSnow => {
+                if let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) {
+                    super::powder_snow(player, &self.chunks, self.random);
+                }
+                if let Some(effects) = side.push_effects.as_mut() {
+                    crate::player_environment::powder_snow_inside(&mut effects.collector, pos);
+                }
+                PlayerContact::Done
+            }
+            Cell::Stop => {
+                if let Some(effects) = side.push_effects.as_mut() {
+                    effects.stopped = true;
+                }
+                PlayerContact::Done
+            }
+            Cell::Done => PlayerContact::Done,
         }
+    }
+
+    fn finish_contacts(&mut self, uid: i32) -> Vec<PushFollowUp> {
+        let Some(side) = &mut self.player_side else {
+            return Vec::new();
+        };
+        let Some(effects) = side.push_effects.take() else {
+            return Vec::new();
+        };
+        let id = effects.id;
+        if id.0 != uid {
+            return Vec::new();
+        }
+        let Some(player) = self.players.players_mut().get_mut(&id) else {
+            return Vec::new();
+        };
+        let mut follow_ups =
+            crate::player_environment::run_pushed_actions(player, self.random, effects.collector);
+        // 官方先判着火、再查天：不着火时 `clearFire` 什么都不改。
+        // Burning first, then the sky: without fire `clearFire` changes nothing.
+        let rain_cells = crate::player_environment::is_on_fire(player)
+            .then(|| crate::player_environment::rain_cells(player));
+        let raining = rain_cells.is_some_and(|cells| {
+            cells
+                .into_iter()
+                .any(|pos| mc_bamboo_blocks::world::level_is_raining_at(&*self, pos))
+        });
+        if let Some(player) = self.players.players_mut().get_mut(&id) {
+            crate::player_environment::finish_pushed_block_effects(
+                player,
+                effects.start,
+                raining,
+                &mut follow_ups,
+            );
+        }
+        follow_ups
     }
 
     fn finish_waking_contact(
@@ -312,6 +391,84 @@ mod tests {
                 BlockState(region.chunks.block(plate).unwrap()).get(POWERED),
                 !spectator
             );
+        }
+    }
+
+    /// 活塞往下把着火的玩家推进三层水的炼药锅、细雪和水里：`moveEntityByPiston` 接着跑
+    /// `applyEffectsFromBlocks(old, new)`，锅降一层、细雪烧掉、火灭成 `-20` 并放熄火声；
+    /// 没着火的玩家不动锅、不出声，火刻也落到 `-20`。
+    ///
+    /// A piston pushes a burning player down into a level-3 water cauldron, powder snow and
+    /// water: `moveEntityByPiston` follows with `applyEffectsFromBlocks(old, new)`, so the
+    /// cauldron drops a level, the snow melts, the fire ends at `-20` and the extinguish sound
+    /// plays; a player not on fire leaves the cauldron alone, stays silent and still ends at
+    /// `-20`.
+    #[test]
+    fn a_piston_pushes_a_burning_player_into_a_cauldron_snow_and_water() {
+        use mc_bamboo_blocks::state::LEVEL_CAULDRON;
+        let cauldron = |level: i32| {
+            BlockState(blocks::WATER_CAULDRON)
+                .with(LEVEL_CAULDRON, level)
+                .0
+        };
+        let extinguish = i32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:entity.generic.extinguish_fire",
+        ));
+        for (block, fire, after) in [
+            (cauldron(3), 100, cauldron(2)),
+            (cauldron(3), 0, cauldron(3)),
+            (blocks::POWDER_SNOW, 100, blocks::AIR),
+            (blocks::WATER, 100, blocks::WATER),
+        ] {
+            let mut region = Region::new(2, 2, false);
+            let id = PlayerId(1);
+            let pos = BlockPos::new(64, 82, 0);
+            let below = BlockPos::new(64, 80, 0);
+            let mut player = Player::new(
+                id,
+                Uuid::nil(),
+                "Pushed".into(),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(64.5, 81.0, 0.5),
+            );
+            player.environment.remaining_fire_ticks = fire;
+            region.insert_player(player);
+            region.chunks.set_block(below, block);
+            region.chunks.set_block(below.below(), blocks::STONE);
+            let moving = BlockState(blocks::MOVING_PISTON).with(FACING, Direction::Down);
+            region.chunks.set_block(pos, moving.0);
+            {
+                let (mut level, ticks) = region.block_level();
+                World::new(&mut level, ticks).set_block_entity(Box::new(PistonMoving::from_facts(
+                    pos,
+                    BlockState(blocks::STONE),
+                    Direction::Down.id() as u8,
+                    true,
+                    false,
+                    0.5_f32.to_bits(),
+                    0,
+                )));
+            }
+            region.sound_effects.clear();
+            crate::interaction::run_block_entity_ticks(&mut region);
+            let player = &region.players[&id];
+            assert!(
+                player.position().y < 81.0,
+                "{block}: {:?}",
+                player.position()
+            );
+            assert_eq!(region.chunks.block(below), Some(after), "{block}");
+            assert_eq!(player.environment.remaining_fire_ticks, -20, "{block}");
+            let sounds = region
+                .sound_effects
+                .iter()
+                .filter(|effect| {
+                    matches!(effect, mc_bamboo_blocks::Effect::Sound { sound, .. }
+                        if *sound == extinguish)
+                })
+                .count();
+            assert_eq!(sounds, usize::from(fire > 0), "{block}");
         }
     }
 }

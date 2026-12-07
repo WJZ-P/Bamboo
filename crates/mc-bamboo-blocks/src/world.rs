@@ -74,6 +74,21 @@ pub const UPDATE_SKIP_ALL_SIDEEFFECTS: u32 = UPDATE_KNOWN_SHAPE
 /// `Block.UPDATE_LIMIT`：形状更新最多连锁这么多层。
 pub const UPDATE_LIMIT: u32 = 512;
 
+/// `Level.isRainingAt(pos)` 直接对着 [`Level`]：手里没有 [`World`]（比如正借着玩家表）时用，
+/// 判法和 [`World::is_raining_at`] 一样。
+///
+/// `Level.isRainingAt(pos)` against a [`Level`] directly, for callers without a [`World`]
+/// (holding the player table, say); the same test as [`World::is_raining_at`].
+pub fn level_is_raining_at(level: &(impl Level + ?Sized), pos: BlockPos) -> bool {
+    if !level.block_weather().is_raining() || !level.can_see_sky(pos) {
+        return false;
+    }
+    if level.heightmap_y(pos) > pos.y {
+        return false;
+    }
+    level.precipitation_facts(pos).precipitation == crate::weather::Precipitation::Rain
+}
+
 /// `BlockBehaviour.UPDATE_SHAPE_ORDER`。
 const UPDATE_SHAPE_ORDER: [Direction; 6] = [
     Direction::West,
@@ -2845,13 +2860,7 @@ impl<'a> World<'a> {
     /// 而且群系在这一格的降水类型是雨（雪不算）。
     pub fn is_raining_at(&self, pos: BlockPos) -> bool {
         self.note_access(pos, false);
-        if !self.is_raining() || !self.level.can_see_sky(pos) {
-            return false;
-        }
-        if self.level.heightmap_y(pos) > pos.y {
-            return false;
-        }
-        self.level.precipitation_facts(pos).precipitation == crate::weather::Precipitation::Rain
+        level_is_raining_at(&*self.level, pos)
     }
 
     /// `FireBlock.isNearRain(pos)`：这一格和四个水平邻居里有一格在下 RAIN。

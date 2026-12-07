@@ -3410,6 +3410,9 @@ pub fn replay_player_env(scene: &ReplayPlayerEnv) -> (Vec<PlayerEnvStep>, Vec<Ve
         if let Some(p) = region.players.get_mut(&id) {
             p.health.hurt_time = (p.health.hurt_time - 1).max(0);
         }
+        // 对侧在 `baseTick` 之后跑 `applyEffectsFromBlocks(position(), position())`。
+        // The other side runs `applyEffectsFromBlocks(position(), position())` after `baseTick`.
+        player_move::apply_standing_block_effects(&mut region, id);
         let p = &region.players[&id];
         let hp = p.health.health;
         let already_sent = sync_before.is_some_and(|before| before != p.health_sync);

@@ -324,7 +324,7 @@ public final class MobOracle {
             for (String name : List.of("arrow_hits_player", "arrow_hits_wall", "arrow_block_overlaps_flight",
                     "arrow_no_gravity", "arrow_despawn", "arrow_flame_hit", "arrow_flame_rejected",
                     "arrow_piercing_hit", "arrow_piercing_rejected",
-                    "arrow_water_crossing", "arrow_water_after_pierce", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
+                    "arrow_water_crossing", "arrow_water_after_pierce", "arrow_cauldron_fire", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
                     "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield", "skeleton_bow_thorns",
                     "arrow_memory_hit", "arrow_memory_miss", "arrow_memory_blocked",
                     "skeleton_reequip_bow", "skeleton_reequip_head", "skeleton_reequip_durability",
@@ -6673,9 +6673,39 @@ public final class MobOracle {
             scenes.add(scene);
         }
 
+        /**
+         * 着火的牛和小牛陷在细雪里：`PowderSnowBlock.entityInside` 在 `EXTINGUISH` 之前看
+         * `isOnFire()` 和 `mobGriefing`，都满足就 `destroyBlock(pos, false)` 烧掉这一格细雪，再灭火；
+         * `_no_grief` 关掉规则，细雪留着、照样灭火，之后开始冻。逐刻比细雪格子、火刻数和全部游戏事件。
+         *
+         * Burning cows and calves stuck in powder snow: before `EXTINGUISH`,
+         * `PowderSnowBlock.entityInside` checks `isOnFire()` and `mobGriefing` and melts the cell
+         * with `destroyBlock(pos, false)`, then puts the fire out; `_no_grief` turns the rule off,
+         * so the snow stays, the fire still goes out and freezing starts. Compares the snow cells,
+         * the fire ticks and every game event per tick.
+         */
+        static void powderSnowFireScenes(List<Scene> scenes) {
+            BlockState snow = Blocks.POWDER_SNOW.defaultBlockState();
+            for (String suffix : new String[] {"", "_no_grief"}) {
+                Scene scene = new Scene("cow_powder_snow_fire" + suffix).ticks(30).fire(200)
+                        .gameEvents();
+                ground(scene, 6);
+                int[][] cells = {{0, 0}, {4, 0}, {0, 4}};
+                for (int i = 0; i < cells.length; i++) {
+                    int x = cells[i][0];
+                    int z = cells[i][1];
+                    scene.set(x, 64, z, snow);
+                    // 第三头是成年牛，高过细雪那一格。 / The third is an adult, taller than the cell.
+                    scene.cow(x + 0.5, 64.0, z + 0.5, 0.0F, 3201L + i, i == 2 ? 0 : -24000);
+                }
+                scenes.add(scene);
+            }
+        }
+
         static List<Scene> all() {
             List<Scene> scenes = new ArrayList<>();
             cauldronFireScenes(scenes);
+            powderSnowFireScenes(scenes);
             for (String name : new String[] {"farmland", "farmland_no_grief", "slime", "shelf"}) {
                 Scene fall = new Scene("fall_on_pig_" + name).ticks(50).difficulty(2);
                 ground(fall, 2);
@@ -8715,7 +8745,8 @@ public final class MobOracle {
         // compare the cauldron levels.
         StringBuilder blockSteps = scene.name.startsWith("sheep_eat")
                 || scene.name.startsWith("frost_walker_")
-                || scene.name.startsWith("cow_cauldron_") ? new StringBuilder("[") : null;
+                || scene.name.startsWith("cow_cauldron_")
+                || scene.name.startsWith("cow_powder_snow_") ? new StringBuilder("[") : null;
         if (blockSteps != null) {
             blockSteps.append(blockStates(scene.blocks, level));
         }
@@ -14116,6 +14147,13 @@ public final class MobOracle {
         boolean piercing = name.startsWith("arrow_piercing_");
         boolean water = name.startsWith("arrow_water_");
         boolean waterTail = name.equals("arrow_water_after_pierce");
+        // 着火的箭从上面掉进三层的水炼药锅：`LayeredCauldronBlock.entityInside` 在 `EXTINGUISH`
+        // 之前让锅降一层（没有主人，`Projectile.mayInteract` 为真），然后灭火、放熄火声。
+        // A burning arrow drops into a level-3 water cauldron: before `EXTINGUISH`,
+        // `LayeredCauldronBlock.entityInside` lowers it one level (no owner, so
+        // `Projectile.mayInteract` holds), then the fire goes out with the extinguish sound.
+        boolean cauldron = name.equals("arrow_cauldron_fire");
+        BlockPos cauldronPos = new BlockPos(3, 64, 0);
         boolean memory = name.startsWith("arrow_memory_");
         boolean rejected = name.endsWith("_rejected");
         // 三叉戟逐刻场景：飞行插地、命中生物、忠诚返回、引雷、溺尸远程。
@@ -14180,6 +14218,11 @@ public final class MobOracle {
         }
         if (water) {
             world.blocks.put(BlockPos.asLong(waterTail ? 4 : 3, 65, 0), Blocks.WATER.defaultBlockState());
+            world.projectileExtinguishes = new ArrayList<>();
+        }
+        if (cauldron) {
+            world.blocks.put(cauldronPos.asLong(), Blocks.WATER_CAULDRON.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL, 3));
             world.projectileExtinguishes = new ArrayList<>();
         }
         if (freeze) {
@@ -14427,7 +14470,8 @@ public final class MobOracle {
             }
             setRandom(arrow, world.entitySeeds.nextLong());
             arrow.setUUID(Mth.createInsecureUUID(arrow.getRandom()));
-            arrow.setPos(0.5, water ? 65.25 : piercing ? 65.0 : 65.5, 0.5);
+            if (cauldron) arrow.setPos(3.5, 66.5, 0.5);
+            else arrow.setPos(0.5, water ? 65.25 : piercing ? 65.0 : 65.5, 0.5);
             arrow.setNoGravity(noGravity);
             if (memory) arrow.setOwner(player);
             if (piercing || waterTail) {
@@ -14437,7 +14481,8 @@ public final class MobOracle {
                 setPierce.invoke(arrow, (byte)1);
                 arrow.setBaseDamage(0.5);
             }
-            if (!overlap) arrow.shoot(1.0, 0.0, 0.0, water ? 7.0F : piercing ? 6.0F : 1.6F, 0.0F);
+            if (cauldron) arrow.shoot(0.0, -1.0, 0.0, 1.0F, 0.0F);
+            else if (!overlap) arrow.shoot(1.0, 0.0, 0.0, water ? 7.0F : piercing ? 6.0F : 1.6F, 0.0F);
             arrows.add(arrow);
             world.tracked.add(arrow);
         }
@@ -14544,7 +14589,7 @@ public final class MobOracle {
                     world.spawned.clear();
                     player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
                 }
-                if ((flame || water) && tick == 1) arrows.getFirst().setRemainingFireTicks(200);
+                if ((flame || water || cauldron) && tick == 1) arrows.getFirst().setRemainingFireTicks(200);
                 if (wall && tick == 12) world.blocks.remove(obstacle.asLong());
                 if (overlap && tick == 2) world.blocks.put(BlockPos.asLong(0, 65, 0), Blocks.STONE.defaultBlockState());
                 if (noGravity && tick == 10) arrows.getFirst().setNoGravity(false);
@@ -14655,7 +14700,7 @@ public final class MobOracle {
                 frames.append(",\"motion\":").append(projectileMotion(arrow));
                 frames.append(",\"ground\":").append(embedded).append(",\"shake\":").append(arrow.shakeTime);
                 frames.append(",\"seed\":").append(randomSeed(arrow));
-                if (water || witherSkeleton) frames.append(",\"fire\":").append(arrow.getRemainingFireTicks());
+                if (water || witherSkeleton || cauldron) frames.append(",\"fire\":").append(arrow.getRemainingFireTicks());
                 frames.append('}');
             }
             frames.append("],\"packets\":").append(arrowPackets.stream().map(MobOracle::jsonString)
@@ -14696,7 +14741,10 @@ public final class MobOracle {
                 frames.append(",\"playerThermal\":[").append(player.getRemainingFireTicks())
                         .append(',').append(player.getTicksFrozen()).append(']');
             }
-            if (water) {
+            if (cauldron) {
+                frames.append(",\"cauldron\":").append(Block.getId(world.getBlockState(cauldronPos)));
+            }
+            if (water || cauldron) {
                 extinguishes += world.projectileExtinguishes.size();
                 frames.append(",\"extinguished\":").append(world.projectileExtinguishes.stream()
                         .map(Arrays::toString).collect(java.util.stream.Collectors.joining(",", "[", "]")));
@@ -14858,6 +14906,13 @@ public final class MobOracle {
                     + " health=" + player.getHealth() + " sounds=" + extinguishes
                     + " player_fire=" + player.getRemainingFireTicks()
                     + " arrow_fire=" + arrows.getFirst().getRemainingFireTicks());
+        }
+        if (cauldron && (extinguishes != 1 || arrows.getFirst().getRemainingFireTicks() > 0
+                || world.getBlockState(cauldronPos).getValue(
+                        net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL) != 2)) {
+            throw new IllegalStateException("cauldron scenario missed the cauldron: " + name
+                    + " sounds=" + extinguishes + " arrow_fire=" + arrows.getFirst().getRemainingFireTicks()
+                    + " cauldron=" + world.getBlockState(cauldronPos));
         }
         if (thornsTarget && (thornsHits == 0 || shooter.getHealth() == shooter.getMaxHealth())) {
             throw new IllegalStateException("thorns scenario never hit the skeleton back: " + name);
@@ -33189,6 +33244,19 @@ public final class MobOracle {
              * `getRemainingFireTicks()` is compared every tick too.
              */
             final List<int[]> watch = new ArrayList<>();
+            /**
+             * 下雨：官方 `Level.isRainingAt` 照方块表算高度图，有顶棚的格子不下雨。
+             *
+             * Rain: the official `Level.isRainingAt` with the heightmap from the block table, so
+             * covered cells stay dry.
+             */
+            boolean rain;
+            /**
+             * 这个场景关掉 `mobGriefing`，跑完放回去。
+             *
+             * This scene turns `mobGriefing` off and puts it back afterwards.
+             */
+            boolean noGrief;
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -33328,6 +33396,35 @@ public final class MobOracle {
                 a.addProperty("z", z);
                 return this;
             }
+
+            /**
+             * 客户端的一刻：一个只带位置的移动包，再一个 `ClientTickEnd`（同一客户端刻收到第二个
+             * 位置包会被踢）。
+             *
+             * One client tick: a position-only move packet, then `ClientTickEnd` (a second position
+             * packet in one client tick is a kick).
+             */
+            Sc move(int tick, int player, double x, double y, double z, boolean onGround) {
+                JsonObject a = act(tick, "move", player);
+                a.addProperty("x", x);
+                a.addProperty("y", y);
+                a.addProperty("z", z);
+                a.addProperty("onGround", onGround);
+                return this;
+            }
+
+            /** 从 `from` 刻起每刻沿 x 走 `step`，走 `count` 刻。 / Walk `step` along x per tick for `count` ticks. */
+            Sc walkX(int from, int player, double x, double y, double z, double step, int count) {
+                for (int i = 1; i <= count; i++) {
+                    move(from + i - 1, player, x + step * i, y, z, true);
+                }
+                return this;
+            }
+
+            Sc rain() {
+                rain = true;
+                return this;
+            }
         }
 
         static final int MAIN = 0;
@@ -33354,7 +33451,107 @@ public final class MobOracle {
             riding(all);
             damage(all);
             cauldron(all);
+            fire(all);
             return all;
+        }
+
+        /**
+         * 着火的玩家碰到水、雨、细雪：水和细雪走 `checkInsideBlocks` 的 `EXTINGUISH`（细雪排在它
+         * 前面的那一步把自己烧掉），雨在 `applyEffectsFromBlocks` 收尾 `clearFire`，然后放熄火声、
+         * 设成 `-getFireImmuneTicks()`。火焰方块的 `fireIgnite` 对还在 `-20` 的玩家每刻只加 1，
+         * 加到 0 才点着；岩浆当场点着并烫伤。创造模式的剩余刻数最多是 1。玩家都是用移动包走进去的，
+         * 逐刻比游戏事件、着火刻数、被盯的格子和熄火 / 烫伤声。
+         *
+         * Burning players meeting water, rain and powder snow: water and powder snow go through the
+         * `EXTINGUISH` of `checkInsideBlocks` (powder snow melts itself in the step before it),
+         * rain runs `clearFire` at the end of `applyEffectsFromBlocks`; then the extinguish sound and
+         * `-getFireImmuneTicks()`. A fire block's `fireIgnite` adds only 1 per tick to a player still
+         * at `-20` and ignites at 0; lava ignites and burns at once. Creative players keep at most 1
+         * remaining tick. The players walk in with move packets; game events, fire ticks, the
+         * watched cells and the extinguish / burn sounds are compared every tick.
+         */
+        private static void fire(List<Sc> all) {
+            Sc water = new Sc("fire_walk_into_water", 12);
+            water.block(4, 64, 0, Blocks.WATER.defaultBlockState());
+            water.watch(4, 64, 0);
+            water.player().addProperty("fire", 100);
+            water.walkX(1, 0, 2.5, 64.0, 0.5, 0.3, 8);
+            all.add(water);
+
+            Sc rain = new Sc("fire_in_rain", 6).rain();
+            rain.watch(2, 64, 0);
+            rain.player().addProperty("fire", 100);
+            all.add(rain);
+
+            // 头顶有石头：一直烧（第 1、21 刻挨 `onFire`），走出顶棚那一刻才灭。
+            // Stone overhead: it keeps burning (`onFire` on ticks 1 and 21) until it walks out.
+            Sc covered = new Sc("fire_in_rain_covered", 30).rain();
+            covered.block(2, 66, 0, Blocks.STONE.defaultBlockState());
+            covered.watch(2, 66, 0);
+            covered.player().addProperty("fire", 100);
+            covered.walkX(23, 0, 2.5, 64.0, 0.5, 0.3, 5);
+            all.add(covered);
+
+            Sc snow = new Sc("fire_walk_into_powder_snow", 12);
+            snow.block(4, 64, 0, Blocks.POWDER_SNOW.defaultBlockState());
+            snow.watch(4, 64, 0);
+            snow.player().addProperty("fire", 100);
+            snow.walkX(1, 0, 2.5, 64.0, 0.5, 0.3, 6);
+            all.add(snow);
+
+            // 关掉 `mobGriefing` 也一样烧掉：`PowderSnowBlock.entityInside` 对玩家不看这条规则。
+            // Melted with `mobGriefing` off too: `PowderSnowBlock.entityInside` ignores the rule
+            // for players.
+            Sc snowNoGrief = new Sc("fire_walk_into_powder_snow_no_grief", 12);
+            snowNoGrief.noGrief = true;
+            snowNoGrief.block(4, 64, 0, Blocks.POWDER_SNOW.defaultBlockState());
+            snowNoGrief.watch(4, 64, 0);
+            snowNoGrief.player().addProperty("fire", 100);
+            snowNoGrief.walkX(1, 0, 2.5, 64.0, 0.5, 0.3, 6);
+            all.add(snowNoGrief);
+
+            // 没着火的玩家走进细雪：细雪留着。
+            // A player not on fire walks into powder snow: the snow stays.
+            Sc snowCold = new Sc("powder_snow_not_burning", 10);
+            snowCold.block(4, 64, 0, Blocks.POWDER_SNOW.defaultBlockState());
+            snowCold.watch(4, 64, 0);
+            snowCold.player();
+            snowCold.walkX(1, 0, 2.5, 64.0, 0.5, 0.3, 6);
+            all.add(snowCold);
+
+            // 创造模式：站在火里一直是 1，走出火再进水不放熄火声。
+            // Creative: standing in fire stays at 1; leaving it into water plays no extinguish sound.
+            Sc creative = new Sc("fire_creative", 32);
+            creative.block(2, 64, 0, Blocks.FIRE.defaultBlockState());
+            creative.block(4, 64, 0, Blocks.WATER.defaultBlockState());
+            creative.watch(2, 64, 0);
+            JsonObject builder = creative.player();
+            builder.addProperty("mode", 1);
+            builder.addProperty("fire", 100);
+            creative.walkX(24, 0, 2.5, 64.0, 0.5, 0.3, 6);
+            all.add(creative);
+
+            // 刚出水又踩火：水里灭成 -20，进火每刻 +1，到 0 才点着；再走回水里灭掉。
+            // Out of water into fire: water leaves -20, fire adds 1 per tick and ignites at 0;
+            // walking back into the water puts it out.
+            Sc back = new Sc("fire_out_of_water_into_fire", 42);
+            back.block(3, 64, 0, Blocks.WATER.defaultBlockState());
+            back.block(4, 64, 0, Blocks.FIRE.defaultBlockState());
+            back.watch(4, 64, 0);
+            back.player(3.5, 64.0, 0.5, -90.0F, 0.0F).addProperty("fire", 100);
+            back.walkX(2, 0, 3.5, 64.0, 0.5, 0.3, 4);
+            back.walkX(34, 0, 4.7, 64.0, 0.5, -0.3, 4);
+            all.add(back);
+
+            // 岩浆当场点着、烫伤并放烧伤声，走进水里灭掉。
+            // Lava ignites, burns with the burn sound, and the water puts it out.
+            Sc lava = new Sc("lava_then_water", 16);
+            lava.block(2, 64, 0, Blocks.LAVA.defaultBlockState());
+            lava.block(5, 64, 0, Blocks.WATER.defaultBlockState());
+            lava.watch(2, 64, 0);
+            lava.player();
+            lava.walkX(6, 0, 2.5, 64.0, 0.5, 0.5, 5);
+            all.add(lava);
         }
 
         /**
@@ -34264,7 +34461,9 @@ public final class MobOracle {
             int written = 0;
             for (Sc scene : scenes(official)) {
                 if (only != null && !scene.name.startsWith(only) && !"player_event".startsWith(only)) continue;
+                if (scene.noGrief) setRule(official, GameRules.MOB_GRIEFING, false);
                 out.write(run(official, scene));
+                if (scene.noGrief) setRule(official, GameRules.MOB_GRIEFING, true);
                 written++;
             }
             out.flush();
@@ -34329,6 +34528,14 @@ public final class MobOracle {
                     new it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet<net.minecraft.world.level.BlockEventData>());
             official.server.levels = java.util.Map.of(Level.OVERWORLD, world);
             official.server.sequences = new RandomSequences();
+            if (scene.rain) {
+                world.injectedRaining = true;
+                world.injectedCanSeeSky = true;
+                world.officialRain = true;
+            }
+            // 比着火刻数的场景也比熄火声和岩浆的烧伤声。
+            // Scenes comparing fire ticks also compare the extinguish and lava burn sounds.
+            if (!scene.watch.isEmpty()) world.soundLog = new ArrayList<>();
             // `ServerPlayer.tick` 末尾的 `advancements.flushDirty` 要读这两张表；共用的假进度对象
             // 没跑过构造器。
             // `advancements.flushDirty` at the end of `ServerPlayer.tick` reads these two sets; the
@@ -34404,6 +34611,12 @@ public final class MobOracle {
             JsonArray ticks = new JsonArray();
             JsonArray fires = new JsonArray();
             JsonArray watched = new JsonArray();
+            JsonArray sounds = new JsonArray();
+            int extinguish = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.GENERIC_EXTINGUISH_FIRE);
+            int burn = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.GENERIC_BURN);
+            if (world.soundLog != null) world.soundLog.clear();
             int sequence = 0;
             for (int tick = 1; tick <= scene.ticks; tick++) {
                 world.gameTime++;
@@ -34473,6 +34686,15 @@ public final class MobOracle {
                         }
                         case "teleport" -> player.setPos(action.get("x").getAsDouble(),
                                 action.get("y").getAsDouble(), action.get("z").getAsDouble());
+                        case "move" -> {
+                            connection.handleMovePlayer(
+                                    new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Pos(
+                                            action.get("x").getAsDouble(), action.get("y").getAsDouble(),
+                                            action.get("z").getAsDouble(), action.get("onGround").getAsBoolean(),
+                                            false));
+                            connection.handleClientTickEnd(
+                                    net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+                        }
                         default -> throw new IllegalArgumentException(action.toString());
                     }
                 }
@@ -34509,6 +34731,17 @@ public final class MobOracle {
                         cells.add(Block.getId(world.getBlockState(new BlockPos(at[0], at[1], at[2]))));
                     }
                     watched.add(cells);
+                    // 每条声音是 [ID, 声源序号, x, y, z, 音量, 音高]，数值都是原始位。
+                    // Each sound is [id, source ordinal, x, y, z, volume, pitch], numbers as raw bits.
+                    JsonArray heard = new JsonArray();
+                    for (long[] sound : world.soundLog) {
+                        if (sound[0] != extinguish && sound[0] != burn) continue;
+                        JsonArray one = new JsonArray();
+                        for (long part : sound) one.add(part);
+                        heard.add(one);
+                    }
+                    world.soundLog.clear();
+                    sounds.add(heard);
                 }
             }
 
@@ -34534,7 +34767,10 @@ public final class MobOracle {
                 row.add("watch", watchRows);
                 row.add("fires", fires);
                 row.add("watched", watched);
+                row.add("sounds", sounds);
             }
+            if (scene.rain) row.addProperty("rain", true);
+            if (scene.noGrief) row.addProperty("noGrief", true);
             return row + "\n";
         }
 
@@ -41810,9 +42046,20 @@ public final class MobOracle {
             return injectedCanSeeSky && !pos.equals(injectedCanSeeSkyExcept);
         }
 
+        /**
+         * 玩家着火场景：走官方 `Level.isRainingAt`（`precipitationAt`），下雨、看得见天以外，
+         * 还按方块表现算的高度图挡住有顶棚的格子，群系降水照算。
+         *
+         * Player fire scenes: the official `Level.isRainingAt` (`precipitationAt`); besides rain
+         * and sky, the heightmap computed from the block table shelters covered cells and the
+         * biome precipitation is computed as usual.
+         */
+        boolean officialRain;
+
         /** 真实时间模式：下雨且看得见天（场景的地面都在高度图之下，平原的降水是雨）。 */
         @Override
         public boolean isRainingAt(BlockPos pos) {
+            if (officialRain) return super.isRainingAt(pos);
             return realSky ? isRaining() && canSeeSky(pos) : injectedRaining;
         }
 
