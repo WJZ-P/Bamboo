@@ -944,6 +944,12 @@ impl Region {
                     .unwrap_or_else(|_| unreachable!("前提已经检查过")),
             );
         }
+        // 官方卸载时整个 `LevelChunk` 连同区段监听表一起丢掉；这些区块的行一并删掉，
+        // 交付回来时再按方块实体重新登记。
+        // Vanilla drops the whole `LevelChunk` with its section listener
+        // registries on unload; drop these chunks' rows too, and re-register from
+        // the block entities when the boxes come back.
+        self.game_event_listeners.remove_chunks(chunks);
         drop(block_entities_scope);
         self.profiler.end_sub();
         self.profiler.start_sub(SubPhase::ReclaimTables);
@@ -1093,6 +1099,16 @@ impl Region {
         }
         drop(ticks_scope);
         let block_entities_scope = scope("deliver.block_entities");
+        // 官方区块进世界时 `registerAllBlockEntitiesAfterLevelLoad` 把方块实体里的监听者
+        // 登进区段表（读盘的待建条目在 `promotePendingBlockEntity` 时登记）；只有幽匿感测体
+        // 一族是监听者，别的方块实体只多一次判断。
+        // Vanilla registers the listeners among a chunk's block entities when it
+        // enters the level (`registerAllBlockEntitiesAfterLevelLoad`; pending disk
+        // entries register on `promotePendingBlockEntity`). Only the sculk family
+        // listens; any other block entity costs one check.
+        for entity in block_entities.entities() {
+            self.game_event_listeners.add_block_entity(&**entity);
+        }
         self.block_entities.insert_chunk(block_entities);
         drop(block_entities_scope);
         let redstone_scope = scope("deliver.redstone");

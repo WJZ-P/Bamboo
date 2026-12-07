@@ -234,6 +234,14 @@ pub fn post(
 
 /// `GameEventDispatcher.post`：x→z→y 走区段，未加载的整列跳过；监听者按距离
 /// 稳定排序，等距时保持 x / z / y / 登记先后的访问顺序。
+///
+/// 收集期间只读登记表和世界（投递在收集完之后才落地），所以直接借区段列表、
+/// 不再逐个确认「还登记着」。一列里没有任何监听者时不问它加没加载：结果一样，少一次查询。
+///
+/// Collection only reads the table and the world (deliveries land after it),
+/// so section lists are borrowed and listeners need no "still registered"
+/// check. A column without listeners skips the loaded query: same result, one
+/// lookup fewer.
 fn collect_candidates(
     table: &GameEventListeners,
     world: &World<'_>,
@@ -253,13 +261,21 @@ fn collect_candidates(
     let mut by_distance = Vec::new();
     for x in min_x..=max_x {
         for z in min_z..=max_z {
-            if !world.level().chunk_is_loaded(ChunkPos::new(x, z)) {
-                continue;
-            }
+            let chunk = ChunkPos::new(x, z);
+            // `None`：这一列还没问过加没加载。
+            // `None`: this column's loaded state has not been asked yet.
+            let mut loaded = None;
             for y in min_y..=max_y {
-                for listener in table.section(ChunkPos::new(x, z), y) {
+                let listeners = table.listeners_in(chunk, y);
+                if listeners.is_empty() {
+                    continue;
+                }
+                if !*loaded.get_or_insert_with(|| world.level().chunk_is_loaded(chunk)) {
+                    break;
+                }
+                for &listener in listeners {
                     let Some(info) =
-                        listener_info(world, table, listener, (x, y, z), source, radius, context)
+                        listener_info(world, listener, (x, y, z), source, radius, context)
                     else {
                         continue;
                     };
@@ -289,7 +305,6 @@ fn collect_candidates(
 /// 整数格的 `distSqr`，不是精确坐标。
 fn listener_info(
     world: &World<'_>,
-    table: &GameEventListeners,
     listener: ListenerRef,
     key: (i32, i32, i32),
     source: Vec3,
@@ -299,8 +314,7 @@ fn listener_info(
     let (pos, radius, mode) = match listener {
         ListenerRef::BlockEntity(pos) => {
             let chunk = pos.chunk();
-            if (chunk.x, section(pos.y), chunk.z) != key || !table.contains(chunk, key.1, listener)
-            {
+            if (chunk.x, section(pos.y), chunk.z) != key {
                 return None;
             }
             // 只读监听元数据，保留发出事件的阶段所用的休眠时钟。
@@ -327,9 +341,7 @@ fn listener_info(
             );
             let block = BlockPos::containing(eye);
             let chunk = block.chunk();
-            if (chunk.x, section(block.y), chunk.z) != key
-                || !table.contains(chunk, key.1, listener)
-            {
+            if (chunk.x, section(block.y), chunk.z) != key {
                 return None;
             }
             (eye, state.radius, state.delivery_mode)
@@ -671,5 +683,147 @@ mod tests {
                 || listener.vibration.selector.codec_event().is_some(),
             "事件记成振动候选"
         );
+    }
+
+    /// 这一格的方块实体是不是登记在监听表里。
+    fn registered(world: &World<'_>, pos: BlockPos) -> bool {
+        world.level().game_event_listeners().is_some_and(|table| {
+            table.contains(pos.chunk(), pos.y >> 4, ListenerRef::BlockEntity(pos))
+        })
+    }
+
+    /// 只有 `GameEventListener.Provider` 的方块实体进监听表（`LevelChunk.addGameEventListener`）：
+    /// 漏斗、熔炉、活塞推动时的移动中活塞都不登记，表一直是空的，分发入口直接返回；
+    /// 幽匿感测体、校频幽匿感测体、幽匿尖啸体、幽匿催发体登记。活塞伸出的 `BLOCK_ACTIVATE`
+    /// 照常落成感测体的振动候选；拆掉之后表又空了。
+    ///
+    /// Only `GameEventListener.Provider` block entities join the table: hoppers,
+    /// furnaces and the moving pistons of a push stay out, so the table stays
+    /// empty and dispatch returns at once; the four sculk kinds register. A
+    /// piston's `BLOCK_ACTIVATE` still becomes the sensor's vibration candidate,
+    /// and breaking the sculk blocks empties the table again.
+    #[test]
+    fn only_sculk_block_entities_join_the_listener_table() {
+        use mc_bamboo_data::blocks;
+
+        use crate::{
+            BlockTicks,
+            behaviour::misc::sculk_entity::SculkSensorEntity,
+            state::{EXTENDED, FACING},
+            testing::TestLevel,
+            world::UPDATE_ALL,
+        };
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let hopper = BlockPos::new(0, 64, 0);
+        let furnace = BlockPos::new(1, 64, 0);
+        world.set_block(hopper, BlockState(blocks::HOPPER), UPDATE_ALL);
+        world.set_block(furnace, BlockState(blocks::FURNACE), UPDATE_ALL);
+        assert!(
+            world.level().block_entity_dyn(hopper).is_some(),
+            "漏斗有方块实体"
+        );
+        assert!(
+            world.level().block_entity_dyn(furnace).is_some(),
+            "熔炉有方块实体"
+        );
+        assert!(!registered(&world, hopper) && !registered(&world, furnace));
+        assert!(
+            world.level().game_event_listeners().unwrap().is_empty(),
+            "没有监听者时表是空的"
+        );
+
+        // 红石块点亮朝东的活塞，推一块石头：伸出期间两格都是移动中的活塞方块实体，都不登记。
+        // A redstone block fires an east-facing piston that pushes a stone: both
+        // cells hold moving pistons, unregistered.
+        let piston = BlockPos::new(0, 64, 4);
+        let base = BlockState(blocks::PISTON).with(FACING, Direction::East);
+        world.set_block(piston, base, UPDATE_ALL);
+        world.set_block(piston.east(), BlockState(blocks::STONE), UPDATE_ALL);
+        world.set_block(
+            piston.relative(Direction::South),
+            BlockState(blocks::REDSTONE_BLOCK),
+            UPDATE_ALL,
+        );
+        world.run_block_events();
+        assert!(world.block_state(piston).get(EXTENDED), "活塞伸出");
+        let moving = [piston.east(), piston.east().east()];
+        for pos in moving {
+            assert!(world.block_state(pos).is(blocks::MOVING_PISTON));
+            assert!(world.level().block_entity_dyn(pos).is_some());
+            assert!(!registered(&world, pos), "移动中的活塞不登记: {pos:?}");
+        }
+        assert!(world.level().game_event_listeners().unwrap().is_empty());
+
+        let sensor = BlockPos::new(4, 64, 0);
+        let sculk = [
+            (sensor, blocks::SCULK_SENSOR),
+            (BlockPos::new(6, 64, 0), blocks::CALIBRATED_SCULK_SENSOR),
+            (BlockPos::new(8, 64, 0), blocks::SCULK_SHRIEKER),
+            (BlockPos::new(10, 64, 0), blocks::SCULK_CATALYST),
+        ];
+        for (pos, block) in sculk {
+            world.set_block(pos, BlockState(block), UPDATE_ALL);
+            assert!(registered(&world, pos), "幽匿方块登记: {pos:?}");
+        }
+        world.game_event(
+            GameEvent::BlockActivate,
+            Vec3::new(0.5, 64.5, 0.5),
+            EventContext::for_state(BlockState(blocks::HOPPER)),
+        );
+        let candidate = world
+            .with_block_entity::<SculkSensorEntity, _>(sensor, |entity, _| entity.candidate())
+            .expect("感测体");
+        assert_eq!(
+            candidate.map(|(event, position, _)| (event, position)),
+            Some((GameEvent::BlockActivate, Vec3::new(0.5, 64.5, 0.5))),
+            "感测体照常收到振动"
+        );
+
+        for (pos, _) in sculk {
+            world.set_block(pos, BlockState::AIR, UPDATE_ALL);
+            assert!(!registered(&world, pos), "拆掉就注销: {pos:?}");
+        }
+        assert!(world.level().game_event_listeners().unwrap().is_empty());
+    }
+
+    /// 红石缓存重放和解释执行对监听表做同样的事：重放的移动中活塞不登记（解释执行也不登记），
+    /// 重放的「移除方块实体」照 `removeGameEventListener` 注销。
+    ///
+    /// Cache replay and interpretation treat the table alike: a replayed moving
+    /// piston is not registered (nor is an interpreted one), and a replayed
+    /// block entity removal unregisters like `removeGameEventListener`.
+    #[test]
+    fn replayed_block_entities_follow_the_interpreted_listener_table() {
+        use mc_bamboo_data::blocks;
+
+        use crate::{BlockTicks, testing::TestLevel, world::UPDATE_ALL};
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let moving = BlockPos::new(0, 64, 0);
+        world.set_block(moving, BlockState(blocks::MOVING_PISTON), UPDATE_ALL);
+        world.replay_piston_moving(crate::world::PistonReplayFacts {
+            pos: moving,
+            moved_state: BlockState(blocks::STONE),
+            direction: Direction::East.id() as u8,
+            extending: true,
+            source: false,
+            progress: 0,
+            progress_o: 0,
+        });
+        assert!(world.level().block_entity_dyn(moving).is_some());
+        assert!(!registered(&world, moving), "重放的移动中活塞不登记");
+
+        let sensor = BlockPos::new(4, 64, 0);
+        world.set_block(sensor, BlockState(blocks::SCULK_SENSOR), UPDATE_ALL);
+        assert!(registered(&world, sensor));
+        world.replay_remove_block_entity(sensor);
+        assert!(world.level().block_entity_dyn(sensor).is_none());
+        assert!(!registered(&world, sensor), "重放移除照样注销");
+        assert!(world.level().game_event_listeners().unwrap().is_empty());
     }
 }

@@ -257,9 +257,15 @@ impl<'a> BenchWorld<'a> {
         true
     }
 
-    /// 登记一个会动的方块实体（漏斗、熔炉等）。
+    /// 登记一个会动的方块实体（漏斗、熔炉等）。幽匿感测体一族同时登进游戏事件监听表，
+    /// 和正式服务端的 `World::set_block_entity` 一样。
+    ///
+    /// Register a ticking block entity (hopper, furnace...). The sculk family
+    /// also joins the game event listener table, as `World::set_block_entity`
+    /// does on a real server.
     pub fn insert_block_entity(&mut self, entity: Box<dyn BlockEntity>) {
         if let Some(region) = self.region_at(entity.pos()) {
+            region.game_event_listeners.add_block_entity(&*entity);
             region.block_entities.insert(entity);
         }
     }
