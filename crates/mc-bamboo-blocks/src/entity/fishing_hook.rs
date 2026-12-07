@@ -416,7 +416,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 
     // 2. `Projectile.tick()`：`checkLeftOwner()` + `Entity.baseTick()`（流体交互、溅水随机、清 `firstTick`）。
     check_left_owner(me, ctx, owner_uid);
-    me.update_projectile_fluid(ctx.blocks());
+    me.update_projectile_fluid(ctx);
     me.first_tick = false;
     if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
         me.discard();

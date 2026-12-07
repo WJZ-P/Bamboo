@@ -884,8 +884,9 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
     mob.was_in_powder_snow = mob.in_powder_snow;
     mob.in_powder_snow = false;
     mob.was_eye_in_water = eye_in_fluid(mob, fluid_tags::WATER);
-    if motion::update_fluid_interaction(me, mob, ctx.blocks()) {
-        motion::emit_splash(me, ctx);
+    let controller = motion::splash_controller(me, mob, ctx);
+    if let Some(splash) = motion::update_fluid_interaction(me, mob, ctx.blocks(), controller) {
+        motion::play_mob_splash(me, mob, ctx, splash);
     }
     if me.remaining_fire_ticks > 0 {
         // `Entity.baseTick`：防火的类型直接 `clearFire()`，不掉血也不倒数。

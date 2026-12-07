@@ -246,10 +246,15 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `base_tick` sets `hasBeenShot`, so read it first.
     let first_shot = matches!(&me.kind, EntityKind::SplashPotion(potion) if !potion.has_been_shot);
     check_left_owner(me, ctx, owner);
-    base_tick(me, blocks);
+    let splash = base_tick(me, blocks);
     triggers.emit(me, ctx);
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
+    }
+    // `super.tick()` 的 `baseTick`：溅水在 `PROJECTILE_SHOOT` 之后。
+    // `super.tick()`'s `baseTick`: the splash follows `PROJECTILE_SHOOT`.
+    if let Some(splash) = splash {
+        me.play_splash(ctx, splash);
     }
     if let Some(hit) = hit
         && !me.removed
@@ -390,8 +395,10 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
 /// `Projectile.tick` 的其余部分和 `Entity.baseTick`。
 ///
 /// The rest of `Projectile.tick` and `Entity.baseTick`.
-fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
-    let in_lava = me.update_projectile_fluid(blocks);
+#[must_use]
+fn base_tick(me: &mut Entity, blocks: &dyn BlockView) -> Option<super::mob::motion::Splash> {
+    let (scan, splash) = me.update_fluid_interaction(blocks);
+    let in_lava = scan.lava > 0.0;
     let sync_velocity =
         me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 && !in_lava;
     if me.remaining_fire_ticks > 0 {
@@ -405,6 +412,7 @@ fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
         potion.has_been_shot = true;
         potion.sync_velocity = sync_velocity;
     }
+    splash
 }
 
 /// `AbstractThrownPotion.onHit`：`super.onHit`（方块命中走 `onProjectileHit`，水瓶再浇灭

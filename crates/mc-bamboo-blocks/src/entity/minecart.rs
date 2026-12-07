@@ -1093,7 +1093,7 @@ fn touches_water_at_rest(me: &Entity, view: &dyn BlockView) -> bool {
 /// `Entity.isInRain`：脚下那格或者同一列盒子顶那格在下雨。
 ///
 /// `Entity.isInRain`: rain at the block position or at the box top in the same column.
-fn in_rain(me: &Entity, view: &dyn BlockView) -> bool {
+pub(super) fn in_rain(me: &Entity, view: &dyn BlockView) -> bool {
     let pos = me.block_position();
     view.is_raining_at(pos)
         || view.is_raining_at(BlockPos::containing(Vec3::new(
@@ -1128,29 +1128,9 @@ fn play_extinguish_sound(me: &mut Entity, ctx: &mut dyn EntityCtx, pitch: f32) {
 /// so the volume is the cart's own speed times 0.2; `GENERIC_SPLASH` unless `Silent`, then
 /// the particle draws and `SPLASH`). Returns `isInFluid(LAVA)`.
 fn update_fluids(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
-    let mut splash = None;
-    let scan = me.update_fluid_interaction(ctx.blocks(), &mut |me| {
-        let v = me.delta;
-        let weight = f64::from(0.2_f32);
-        let speed = (v.x * v.x * weight + v.y * v.y + v.z * v.z * weight).sqrt() as f32;
-        let volume = (speed * 0.2).min(1.0);
-        splash = Some((volume, super::mob::motion::splash(me)));
-    });
-    if let Some((volume, pitch)) = splash {
-        let silent = matches!(&me.kind, EntityKind::Minecart(cart) if cart.silent);
-        if !silent {
-            ctx.emit(
-                Command::PlaySound {
-                    sound: mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.splash"),
-                    source: mc_bamboo_data::sounds::NEUTRAL,
-                    position: me.position,
-                    volume,
-                    pitch,
-                },
-                me,
-            );
-        }
-        super::mob::motion::emit_splash(me, ctx);
+    let (scan, splash) = me.update_fluid_interaction(ctx.blocks());
+    if let Some(splash) = splash {
+        me.play_splash(ctx, splash);
     }
     scan.lava > 0.0
 }

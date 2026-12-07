@@ -532,9 +532,14 @@ fn resolve_target(bullet: &mut ShulkerBullet, ctx: &dyn EntityCtx) -> Option<Tar
 ///
 /// The parts of `Entity.baseTick` that matter for a bullet: fluids, the fire
 /// countdown and falling out of the world.
-fn base_tick(me: &mut Entity, ctx: &dyn EntityCtx) {
+fn base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    let (_, splash) = me.update_fluid_interaction(ctx.blocks());
+    // 潜影弹的状态这时不在 `kind` 里，`getSoundSource()` 的 HOSTILE 直接给。
+    // The bullet state is out of `kind` here, so `getSoundSource()`'s HOSTILE is passed in.
+    if let Some(splash) = splash {
+        splash.play(me, ctx, mc_bamboo_data::sounds::HOSTILE, false);
+    }
     let blocks = ctx.blocks();
-    me.update_projectile_fluid(blocks);
     if me.remaining_fire_ticks > 0 {
         me.remaining_fire_ticks -= 1;
     }

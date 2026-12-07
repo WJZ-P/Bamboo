@@ -574,11 +574,16 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `isInLava()` = `!firstTick && isInFluid(LAVA)`; `baseTick`'s fire damage reads it.
     let in_lava = touching_lava && !me.first_tick;
     if splashed {
-        // `doWaterSplashEffect`：服务端只剩随机数和 `gameEvent(SPLASH)`，来源是船自己。
-        // `doWaterSplashEffect`: on the server only the draws and `gameEvent(SPLASH)` from
-        // the boat itself remain.
-        super::mob::motion::splash(me);
-        super::mob::motion::emit_splash(me, ctx);
+        // `doWaterSplashEffect`：`AbstractBoat.getControllingPassenger()` 只认第一位乘客是玩家，
+        // 那份速度在玩家的 `rideTick` 里清零了，音量按零乘 0.9；否则按船自己的速度乘 0.2。
+        // 不静音放 `GENERIC_SPLASH`（NEUTRAL），再发来源是船自己的 `SPLASH`。
+        // `doWaterSplashEffect`: `AbstractBoat.getControllingPassenger()` only takes a player
+        // first passenger, whose velocity the player's `rideTick` zeroed, so the volume is zero
+        // times 0.9; otherwise the boat's own speed times 0.2. `GENERIC_SPLASH` (NEUTRAL) unless
+        // silent, then `SPLASH` from the boat itself.
+        let controller = first_passenger_is_player(me).then(Vec3::default);
+        let splash = super::mob::motion::splash(me, controller);
+        splash.play(me, ctx, mc_bamboo_data::sounds::NEUTRAL, boat.silent);
     }
     // `baseTick` 末尾 `firstTick = false`。 / `baseTick` ends with `firstTick = false`.
     me.first_tick = false;

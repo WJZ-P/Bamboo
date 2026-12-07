@@ -62,6 +62,7 @@ mod dispenser_bottle;
 mod egg;
 mod ender_eye;
 mod ender_pearl;
+mod entity_splash;
 mod equine;
 mod explosion_followups;
 mod firework;
@@ -304,6 +305,7 @@ enum Line {
     ShulkerLidPush(Box<shulker_lid_push::ShulkerLidPushCase>),
     MinecartWater(Box<minecart_water::MinecartWaterCase>),
     BoatCollide(Box<boat_collide::BoatCollideCase>),
+    EntitySplash(Box<entity_splash::EntitySplashCase>),
     ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
     ProjectileLeftOwner(Box<arrow_left_owner::ProjectileLeftOwnerCase>),
     BoatEnvironment(Box<boat_environment::BoatEnvironmentCase>),
@@ -3073,6 +3075,7 @@ impl Report {
                 Line::ShulkerLidPush(case) => self.replay_shulker_lid_push(&case),
                 Line::MinecartWater(case) => self.replay_minecart_water(&case),
                 Line::BoatCollide(case) => self.replay_boat_collide(&case),
+                Line::EntitySplash(case) => self.replay_entity_splash(&case),
                 Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),
                 Line::ProjectileLeftOwner(case) => self.replay_projectile_left_owner(&case),
                 Line::BoatEnvironment(case) => self.replay_boat_environment(&case),

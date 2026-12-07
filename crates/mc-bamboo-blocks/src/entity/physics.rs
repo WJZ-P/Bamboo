@@ -946,7 +946,12 @@ impl Entity {
                 }
                 self.remaining_fire_ticks = self.remaining_fire_ticks.min(0);
             }
-            if self.remaining_fire_ticks > 0 && projectile {
+            // 掉落物也一样：`WaterFluid.entityInside` 的 `EXTINGUISH`，灭火声由调用方看前后对比放。
+            // Items too: `WaterFluid.entityInside`'s `EXTINGUISH`; the caller plays the extinguish
+            // sound from the before / after comparison.
+            if self.remaining_fire_ticks > 0
+                && (projectile || matches!(self.kind, super::EntityKind::Item(_)))
+            {
                 self.extinguish_projectile_in_water(world, pos, from, to);
             }
             true

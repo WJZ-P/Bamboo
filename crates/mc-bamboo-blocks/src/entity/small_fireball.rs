@@ -288,7 +288,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `Projectile.tick`: the first-tick `PROJECTILE_SHOOT` (posted below, after the block
     // effects), `checkLeftOwner`, then `Entity.tick` → `baseTick`.
     check_left_owner(me, ctx, owner);
-    base_tick(me, blocks);
+    let splash = base_tick(me, blocks);
     // `shouldBurn()` → `igniteForSeconds(1)`。
     if me.remaining_fire_ticks < 20 {
         me.remaining_fire_ticks = 20;
@@ -296,6 +296,11 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     triggers.emit(me, ctx);
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
+    }
+    // `super.tick()` 的 `baseTick`：溅水在 `PROJECTILE_SHOOT` 之后。
+    // `super.tick()`'s `baseTick`: the splash follows `PROJECTILE_SHOOT`.
+    if let Some(splash) = splash {
+        me.play_splash(ctx, splash);
     }
     if let Some(hit) = hit
         && !me.removed
@@ -424,8 +429,9 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
 ///
 /// `Entity.baseTick`: fluids, fire (`hurtServer` is always false, so only the countdown) and
 /// the void.
-fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
-    me.update_projectile_fluid(blocks);
+#[must_use]
+fn base_tick(me: &mut Entity, blocks: &dyn BlockView) -> Option<super::mob::motion::Splash> {
+    let (_, splash) = me.update_fluid_interaction(blocks);
     let burning = me.remaining_fire_ticks > 0;
     if burning {
         me.remaining_fire_ticks -= 1;
@@ -437,6 +443,7 @@ fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
     if let Some(fireball) = core_mut(&mut me.kind) {
         fireball.on_fire = burning;
     }
+    splash
 }
 
 /// [`Command::SmallFireballImpact`] 的落地：`hitTargetOrDeflectSelf` → `SmallFireball.onHit`。

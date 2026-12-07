@@ -789,7 +789,7 @@ fn fly(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
         if let EntityKind::Arrow(arrow) = &mut me.kind {
             arrow.pitch = lerp_rotation(arrow.pitch, pitch);
         }
-        finish_flight(me, blocks);
+        finish_flight(me, ctx);
         return;
     }
     let EntityKind::Arrow(arrow) = &mut me.kind else {
@@ -844,7 +844,7 @@ fn fly(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
             let owner = arrow.owner;
             super::throwable_hit::shoot_event(me, ctx, owner);
         }
-        finish_flight(me, ctx.blocks());
+        finish_flight(me, ctx);
     } else {
         ctx.emit(
             Command::ArrowImpact {
@@ -1294,7 +1294,8 @@ pub(super) fn impact(
             None,
         );
     }
-    finish_flight(me, world);
+    let mut ctx = super::ctx::PreciseCtx::new(world, me.id);
+    finish_flight(me, &mut ctx);
 }
 
 /// `applyEffectsFromBlocks(from, to)`：返回灭火声的音高，和碰到的压力板 / 绊线。
@@ -2407,7 +2408,7 @@ fn play_hit_sound(me: &mut Entity, world: &mut World<'_>) {
     }
 }
 
-fn finish_flight(me: &mut Entity, blocks: &dyn BlockView) {
+fn finish_flight(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if !me.in_water {
         me.delta = me.delta.scale(f64::from(0.99_f32));
     }
@@ -2420,7 +2421,8 @@ fn finish_flight(me: &mut Entity, blocks: &dyn BlockView) {
         // after a reversal. `AbstractArrow.tick()` skips gravity for noPhysics.
         me.delta = me.delta.add(Vec3::new(0.0, -0.05, 0.0));
     }
-    let in_lava = me.update_projectile_fluid(blocks);
+    let in_lava = me.update_projectile_fluid(ctx);
+    let blocks = ctx.blocks();
     // Entity.baseTick 的 on_fire 伤害会让 Projectile.markHurt，即使没有损血。
     // Entity.baseTick's on-fire pulse calls Projectile.markHurt even without health damage.
     let sync_velocity =

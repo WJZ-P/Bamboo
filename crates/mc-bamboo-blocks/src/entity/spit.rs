@@ -230,9 +230,9 @@ fn owner(spit: &LlamaSpit, ctx: &dyn EntityCtx) -> Option<EntityUid> {
 /// The parts of `Entity.baseTick` that matter for spit: fluid state, the fire
 /// countdown and falling out of the world. The 20-tick `hurtServer(onFire)`
 /// has no effect on spit and is not modelled.
-fn base_tick(me: &mut Entity, ctx: &dyn EntityCtx) {
+fn base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    me.update_projectile_fluid(ctx);
     let blocks = ctx.blocks();
-    me.update_projectile_fluid(blocks);
     if me.remaining_fire_ticks > 0 {
         me.remaining_fire_ticks -= 1;
     }

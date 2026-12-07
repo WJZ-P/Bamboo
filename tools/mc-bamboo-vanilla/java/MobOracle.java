@@ -435,6 +435,9 @@ public final class MobOracle {
             if (only == null || "boat_collide".startsWith(only) || only.startsWith("boat_collide")) {
                 cases += playBoatCollide(official, out, only);
             }
+            if (only == null || "entity_splash".startsWith(only) || only.startsWith("entity_splash")) {
+                cases += playEntitySplash(official, out, only);
+            }
             if (only == null || "vehicle_player_hurt".startsWith(only) || only.startsWith("vehicle_player_hurt")) {
                 cases += playVehiclePlayerHurt(official, out, only);
             }
@@ -32357,6 +32360,164 @@ public final class MobOracle {
                     + ",\"events\":" + eventsJson
                     + ",\"sounds\":" + soundsJson
                     + ",\"nextRandom\":" + cart.getRandom().nextInt() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 非生物入水：`Entity.updateFluidInteraction` 刚碰到水（不是第一刻）时 `doWaterSplashEffect`：
+     * 没有控制者，音量是自己速度 `sqrt(x²·0.2 + y² + z²·0.2)` 乘 0.2（上限 1），两次 `nextFloat`
+     * 定音高，不 `Silent` 才放 `GENERIC_SPLASH`（掉落物的 `getSoundSource()` 是 AMBIENT，船是
+     * NEUTRAL），再按宽度取粒子的随机数、发 `SPLASH`。掉落物着火时 `applyEffectsFromBlocks` 碰到
+     * 水形状 `EXTINGUISH`、`isInRain()` 也 `clearFire`，进来着火出去不着就放灭火声（AMBIENT，
+     * 不看 `Silent`）。`_item` 从空中带一点横向速度掉进三格深的水，`_silent` 静音，`_burning`
+     * 着火掉进去；`_rain_burning` 是着火的掉落物站在雨里的石头上；`_boat` 是空船掉进水里。
+     * `_cow` / `_zombie` 是生物从低处或（`_fast`）高处掉进去：慢的那声牛是 `GENERIC_SPLASH`，僵尸
+     * 是 `Monster` 的 `HOSTILE_SPLASH`，快的那声（音量不小于 0.25）都是 `GENERIC_SPLASH`；生物的
+     * 声音来源按 `getSoundSource()`。只 tick 这一个实体（生物先 `checkDespawn`，再 `commonTick` +
+     * `tick`），跑 40 刻，比每刻位置、速度、`isInWater`、
+     * 火刻数和是否移除，全部声音、全部游戏事件和最后实体随机源的下一个数；两侧都不滤。
+     *
+     * Non-living entities entering water: `Entity.updateFluidInteraction` runs
+     * `doWaterSplashEffect` on first touching water past the first tick. With no controller the
+     * volume is the entity's own `sqrt(x²·0.2 + y² + z²·0.2)` times 0.2 (capped at 1), two
+     * `nextFloat` give the pitch, `GENERIC_SPLASH` plays unless `Silent` (an item's
+     * `getSoundSource()` is AMBIENT, a boat's NEUTRAL), then the width-sized particle draws and
+     * `SPLASH`. A burning item meeting a water shape in `applyEffectsFromBlocks` gets
+     * `EXTINGUISH`, `isInRain()` clears the fire too, and burning on entry but not after plays
+     * the extinguish sound (AMBIENT, ignoring `Silent`). `_item` drops an item with some sideways
+     * speed into three-deep water, `_silent` mutes it, `_burning` drops it on fire;
+     * `_rain_burning` is a burning item on stone in the rain; `_boat` drops an empty boat into
+     * the water. `_cow` / `_zombie` drop a mob from low or (`_fast`) high up: the slow sound is
+     * `GENERIC_SPLASH` for the cow and the `Monster` `HOSTILE_SPLASH` for the zombie, the fast one
+     * (volume at least 0.25) `GENERIC_SPLASH` for both, from the mob's `getSoundSource()`. Only
+     * that entity ticks (a mob runs `checkDespawn` first, then `commonTick` + `tick`) for 40
+     * ticks; compares per-tick
+     * positions, velocities, `isInWater`, fire ticks and removal, every sound, every game event
+     * and one final draw from the entity random. Neither side filters.
+     */
+    private static int playEntitySplash(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "entity_splash_item",
+                "entity_splash_item_silent",
+                "entity_splash_item_burning",
+                "entity_splash_item_rain_burning",
+                "entity_splash_boat",
+                "entity_splash_boat_silent",
+                "entity_splash_cow",
+                "entity_splash_cow_fast",
+                "entity_splash_zombie",
+                "entity_splash_zombie_fast",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean boat = name.contains("_boat");
+            boolean cow = name.contains("_cow");
+            boolean zombie = name.contains("_zombie");
+            boolean fast = name.endsWith("_fast");
+            boolean rain = name.contains("_rain_");
+            boolean burning = name.contains("_burning");
+            boolean silent = name.endsWith("_silent");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            world.injectedRaining = rain;
+            world.injectedMonstersBurn = false;
+            for (int x = -4; x <= 20; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    if (!rain && x >= 2 && x <= 12 && Math.abs(z) <= 2) {
+                        for (int y = 64; y <= 66; y++) {
+                            world.blocks.put(BlockPos.asLong(x, y, z), Blocks.WATER.defaultBlockState());
+                        }
+                    }
+                }
+            }
+            Entity entity;
+            if (cow || zombie) {
+                Mob mob = cow ? EntityTypes.COW.create(world, EntitySpawnReason.COMMAND)
+                        : new Zombie(EntityTypes.ZOMBIE, world);
+                mob.setPersistenceRequired();
+                mob.snapTo(4.5, fast ? 94.0 : 69.0, 0.5, 0.0F, 0.0F);
+                mob.setYHeadRot(0.0F);
+                mob.setYBodyRot(0.0F);
+                entity = mob;
+            } else if (boat) {
+                var made = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                made.setPos(4.5, 69.0, 0.5);
+                made.setDeltaMovement(0.1, 0.0, 0.0);
+                entity = made;
+            } else if (rain) {
+                entity = new net.minecraft.world.entity.item.ItemEntity(world, 0.5, 64.0, 0.5,
+                        new ItemStack(Items.STONE), 0.0, 0.0, 0.0);
+            } else {
+                entity = new net.minecraft.world.entity.item.ItemEntity(world, 3.5, 69.0, 0.5,
+                        new ItemStack(Items.STONE), 0.1, 0.0, 0.0);
+            }
+            entity.setId(FIRST_ID);
+            if (burning) entity.setRemainingFireTicks(100);
+            if (silent) entity.setSilent(true);
+            setRandom(entity, 4242L);
+            world.tracked.add(entity);
+            world.gameEventDetailLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            List<String> events = new ArrayList<>();
+            List<long[]> sounds = new ArrayList<>();
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 1; tick <= 40; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!entity.isRemoved()) {
+                    if (entity instanceof Mob mob) mob.checkDespawn();
+                    entity.commonTick();
+                    entity.tick();
+                }
+                for (String ev : world.gameEventDetailLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventDetailLog.clear();
+                for (long[] sound : world.soundLog) {
+                    long[] row = new long[8];
+                    row[0] = tick;
+                    System.arraycopy(sound, 0, row, 1, 7);
+                    sounds.add(row);
+                }
+                world.soundLog.clear();
+                Vec3 v = entity.getDeltaMovement();
+                if (tick > 1) frames.append(',');
+                frames.append('[').append(Double.doubleToRawLongBits(entity.getX()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getY()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getZ()))
+                        .append(',').append(Double.doubleToRawLongBits(v.x))
+                        .append(',').append(Double.doubleToRawLongBits(v.y))
+                        .append(',').append(Double.doubleToRawLongBits(v.z))
+                        .append(',').append(entity.isInWater() ? 1 : 0)
+                        .append(',').append(entity.getRemainingFireTicks())
+                        .append(',').append(entity.isRemoved() ? 1 : 0).append(']');
+            }
+            frames.append(']');
+            StringBuilder eventsJson = new StringBuilder("[");
+            for (int i = 0; i < events.size(); i++) {
+                if (i > 0) eventsJson.append(',');
+                eventsJson.append(jsonString(events.get(i)));
+            }
+            eventsJson.append(']');
+            StringBuilder soundsJson = new StringBuilder("[");
+            for (int i = 0; i < sounds.size(); i++) {
+                if (i > 0) soundsJson.append(',');
+                soundsJson.append(Arrays.toString(sounds.get(i)).replace(" ", ""));
+            }
+            soundsJson.append(']');
+            out.write("{\"type\":\"entitySplash\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"events\":" + eventsJson
+                    + ",\"sounds\":" + soundsJson
+                    + ",\"nextRandom\":" + entity.getRandom().nextInt() + "}\n");
             written++;
         }
         out.flush();

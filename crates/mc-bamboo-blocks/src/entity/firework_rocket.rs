@@ -16,7 +16,7 @@ use mc_bamboo_protocol::item::ItemStack;
 use super::{
     Entity, EntityKind, EntityUid, KindPublic,
     arrow::{clip_entity, clip_including_border, player_box, resolve_owner},
-    ctx::{BlockView, Command, EntityCtx, PlayerView},
+    ctx::{Command, EntityCtx, PlayerView},
     mob::{DamageKind, DamageSource},
 };
 use crate::World;
@@ -331,7 +331,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         super::throwable_hit::shoot_event(me, ctx, owner);
     }
     check_left_owner(me, ctx, owner);
-    base_tick(me, ctx.blocks());
+    base_tick(me, ctx);
 
     let hit = if let Some(attached) = attached {
         // `FireworkRocketEntity.tick` 的 `isAttachedToEntity()` 分支：读附着玩家这一刻的
@@ -596,8 +596,9 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
 }
 
 /// `Projectile.tick` 的其余部分和 `Entity.baseTick`：流体、着火、掉出世界。
-fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
-    let in_lava = me.update_projectile_fluid(blocks);
+fn base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    let in_lava = me.update_projectile_fluid(ctx);
+    let blocks = ctx.blocks();
     let sync_velocity =
         me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 && !in_lava;
     if me.remaining_fire_ticks > 0 {

@@ -377,13 +377,20 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `base_tick` sets `hasBeenShot`, so read it first.
     let first_shot = matches!(&me.kind, EntityKind::Egg(egg) if !egg.has_been_shot);
     check_left_owner(me, ctx, owner);
-    base_tick(me, blocks);
+    let splash = base_tick(me, blocks);
     triggers.emit(me, ctx);
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
     }
     if let Some(pitch) = extinguish_pitch {
         ctx.emit(Command::ProjectileExtinguished { pitch }, me);
+    }
+    // `super.tick()` 的 `baseTick`：溅水在 `applyEffectsFromBlocks` 的灭火声和
+    // `PROJECTILE_SHOOT` 之后。
+    // `super.tick()`'s `baseTick`: the splash follows `applyEffectsFromBlocks`'s extinguish
+    // sound and `PROJECTILE_SHOOT`.
+    if let Some(splash) = splash {
+        me.play_splash(ctx, splash);
     }
     if let Some(hit) = hit
         && !me.removed
@@ -513,8 +520,10 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
 /// `Projectile.tick` 的其余部分和 `Entity.baseTick`：流体、着火、掉出世界。
 ///
 /// The rest of `Projectile.tick` and `Entity.baseTick`: fluids, fire and the void.
-fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
-    let in_lava = me.update_projectile_fluid(blocks);
+#[must_use]
+fn base_tick(me: &mut Entity, blocks: &dyn BlockView) -> Option<super::mob::motion::Splash> {
+    let (scan, splash) = me.update_fluid_interaction(blocks);
+    let in_lava = scan.lava > 0.0;
     // 着火伤害让 `Projectile.markHurt`，下一次同步要发速度。
     // The burning pulse calls `Projectile.markHurt`, so velocity is synced.
     let sync_velocity =
@@ -530,6 +539,7 @@ fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
         egg.has_been_shot = true;
         egg.sync_velocity = sync_velocity;
     }
+    splash
 }
 
 /// `ThrowableItemProjectile.onHit`：鸡蛋先打 0 点伤害再按自己的随机源孵小鸡；

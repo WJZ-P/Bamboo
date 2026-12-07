@@ -26,6 +26,7 @@ use crate::{
     entity::{
         Entity, EntityKind, EntityUid, GroundItem,
         ctx::{BlockView, Command, EntityCtx},
+        mob::motion::Splash,
     },
     fluid::Fluid,
     shape::Aabb,
@@ -194,7 +195,12 @@ impl Entity {
             me.discard();
             return;
         }
-        let (scan, fire_hurt) = Self::item_base_tick(me, ctx.blocks());
+        let (scan, fire_hurt, splash) = Self::item_base_tick(me, ctx.blocks());
+        // `baseTick` 先 `updateFluidInteraction`（溅水声和 `SPLASH`），再算着火。
+        // `baseTick` runs `updateFluidInteraction` (the splash sound and `SPLASH`) before the fire.
+        if let Some(splash) = splash {
+            me.play_splash(ctx, splash);
+        }
         // `baseTick` 里着火掉血时 `hurtServer` 发的 `ENTITY_DAMAGE`，排在 `onDestroyed` 之前。
         // The `ENTITY_DAMAGE` that `hurtServer` posts for burning in `baseTick`, before
         // `onDestroyed`.
@@ -234,8 +240,7 @@ impl Entity {
             && (me.tick_count + me.id).rem_euclid(REST_TICKS) != 0;
         if resting {
             if !no_physics {
-                me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
-                Self::item_hazards(me, ctx);
+                Self::item_block_effects(me, ctx);
             }
         } else {
             let movement = me.delta;
@@ -251,8 +256,7 @@ impl Entity {
                 me.move_entity(ctx, movement);
             }
             if !no_physics {
-                me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
-                Self::item_hazards(me, ctx);
+                Self::item_block_effects(me, ctx);
             }
             let mut ground = AIR_DRAG;
             if me.on_ground {
@@ -272,8 +276,12 @@ impl Entity {
         {
             item.age += 1;
         }
-        // 移动之后再扫一次流体：溅水的随机数和水流推力都在这里。
-        let _ = me.update_item_fluid(ctx.blocks());
+        // 移动之后再扫一次流体：溅水和水流推力都在这里。
+        // The fluid scan again after moving: the splash and the current push.
+        let (_, splash) = me.update_fluid_interaction(ctx.blocks());
+        if let Some(splash) = splash {
+            me.play_splash(ctx, splash);
+        }
         let expired = me.ground().is_some_and(|item| item.age >= LIFETIME);
         if expired {
             me.discard();
@@ -288,10 +296,10 @@ impl Entity {
     ///
     /// The second value tells whether burning hurt the item (`hurtServer` returned true); the
     /// caller posts `ENTITY_DAMAGE` for it.
-    fn item_base_tick(me: &mut Entity, world: &dyn BlockView) -> (FluidScan, bool) {
+    fn item_base_tick(me: &mut Entity, world: &dyn BlockView) -> (FluidScan, bool, Option<Splash>) {
         let first = me.first_tick;
         let mut fire_hurt = false;
-        let scan = me.update_item_fluid(world);
+        let (scan, splash) = me.update_fluid_interaction(world);
         if me.remaining_fire_ticks > 0 {
             if me.item_fire_immune() {
                 me.remaining_fire_ticks = 0;
@@ -306,7 +314,7 @@ impl Entity {
             }
         }
         if me.removed {
-            return (scan, fire_hurt);
+            return (scan, fire_hurt, splash);
         }
         if !first && scan.lava > 0.0 {
             me.fall_distance *= 0.5;
@@ -315,7 +323,54 @@ impl Entity {
             me.discard();
         }
         me.first_tick = false;
-        (scan, fire_hurt)
+        (scan, fire_hurt, splash)
+    }
+
+    /// `Entity.applyEffectsFromBlocks` 对掉落物的整段：先记下进来时着没着火和火刻数，再扫格子
+    /// （扫到水形状时着火的当场 `EXTINGUISH`）、跑仙人掉 / 火 / 岩浆，`isInRain()` 也 `clearFire`；
+    /// 进来时着火、出去不着了就放灭火声（AMBIENT，不看 `Silent`，实体随机数两次 `nextFloat`）；
+    /// 最后不着火且火刻数没涨就设成 `-getFireImmuneTicks()`（0）。不着火时不查雨。
+    ///
+    /// The whole of `Entity.applyEffectsFromBlocks` for an item: note whether it burns and its
+    /// fire ticks, scan the cells (a burning item meeting a water shape is extinguished on the
+    /// spot), run the cactus / fire / lava hazards, and `isInRain()` clears the fire too. Burning
+    /// on entry and not after plays the extinguish sound (AMBIENT, ignoring `Silent`, two
+    /// `nextFloat` from the entity random). Last, an item not burning whose fire ticks did not
+    /// grow gets `-getFireImmuneTicks()` (0). Rain is only read while burning.
+    fn item_block_effects(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+        let was_on_fire = me.item_on_fire();
+        let fire_before = me.remaining_fire_ticks;
+        me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
+        Self::item_hazards(me, ctx);
+        if me.remaining_fire_ticks > 0 && super::minecart::in_rain(me, ctx.blocks()) {
+            me.remaining_fire_ticks = 0;
+        }
+        let on_fire = me.item_on_fire();
+        if was_on_fire && !on_fire {
+            let pitch = 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4;
+            ctx.emit(
+                Command::PlaySound {
+                    sound: mc_bamboo_data::sounds::sound_event(
+                        "minecraft:entity.generic.extinguish_fire",
+                    ),
+                    source: mc_bamboo_data::sounds::AMBIENT,
+                    position: me.position,
+                    volume: 0.7,
+                    pitch,
+                },
+                me,
+            );
+        }
+        if !on_fire && me.remaining_fire_ticks <= fire_before {
+            me.remaining_fire_ticks = 0;
+        }
+    }
+
+    /// `ItemEntity` 的 `isOnFire()`（服务端）：扛不住火且火刻数大于 0。
+    ///
+    /// `isOnFire()` for an item on the server: not fire-immune and fire ticks above 0.
+    fn item_on_fire(&self) -> bool {
+        self.remaining_fire_ticks > 0 && !self.item_fire_immune()
     }
 
     /// `setFluidMovement`。`y < 0.06F` 的比较发生在 float 上。
@@ -768,32 +823,28 @@ impl Entity {
             .is_some_and(|item| !can_be_hurt_by(&item.stack, DamageKind::InFire))
     }
 
-    /// `EntityFluidInteraction.update` 加上进水时的溅水随机数。
-    ///
-    /// `EntityFluidInteraction.update`, plus the splash rolls when the item enters water.
-    fn update_item_fluid(&mut self, world: &dyn BlockView) -> FluidScan {
-        self.update_fluid_interaction(world, &mut splash)
-    }
-
     /// `Entity.updateFluidInteraction`（`isPushedByFluid()` 为真）：扫流体，碰到水时清摔落距离，
-    /// 刚进水且不是第一刻时调 `on_splash`（`doWaterSplashEffect`，此时速度还没加水流），
-    /// 记 `wasTouchingWater`，再加水流和岩浆流。
+    /// 刚进水且不是第一刻时 `doWaterSplashEffect`（此时速度还没加水流；这些实体都没有控制者，
+    /// 音量按自己的速度），记 `wasTouchingWater`，再加水流和岩浆流。溅水的声音和 `SPLASH`
+    /// 交给调用方，见 [`Entity::play_splash`]。
     ///
     /// `Entity.updateFluidInteraction` with `isPushedByFluid()` true: scan the fluids, reset
-    /// the fall distance in water, call `on_splash` (`doWaterSplashEffect`, before any
-    /// current is added) on entering water past the first tick, record `wasTouchingWater`,
-    /// then add the water and lava currents.
+    /// the fall distance in water, run `doWaterSplashEffect` on entering water past the first
+    /// tick (before any current is added; none of these entities has a controller, so the
+    /// volume follows their own speed), record `wasTouchingWater`, then add the water and lava
+    /// currents. The caller plays the splash sound and posts `SPLASH`, see
+    /// [`Entity::play_splash`].
     pub(crate) fn update_fluid_interaction(
         &mut self,
         world: &dyn BlockView,
-        on_splash: &mut dyn FnMut(&mut Entity),
-    ) -> FluidScan {
+    ) -> (FluidScan, Option<Splash>) {
         let was_touching = self.in_water;
         let scan = scan_fluid(world, self);
+        let mut splash = None;
         if scan.heights.water > 0.0 {
             self.fall_distance = 0.0;
             if !was_touching && !self.first_tick {
-                on_splash(self);
+                splash = Some(super::mob::motion::splash(self, None));
             }
         }
         self.in_water = scan.heights.water > 0.0;
@@ -803,11 +854,37 @@ impl Entity {
         if scan.heights.lava > 0.0 {
             apply_current(self, &scan.lava_flow, lava_current_scale(world.dimension()));
         }
-        scan.heights
+        (scan.heights, splash)
     }
 
-    pub(crate) fn update_projectile_fluid(&mut self, world: &dyn BlockView) -> bool {
-        self.update_item_fluid(world).lava > 0.0
+    /// 溅水声（`getSoundSource()`：掉落物 AMBIENT，潜影弹 HOSTILE，其余 NEUTRAL；静音的不放）
+    /// 和 `SPLASH`。
+    ///
+    /// The splash sound (`getSoundSource()`: AMBIENT for items, HOSTILE for shulker bullets,
+    /// NEUTRAL otherwise; skipped when silent) and `SPLASH`.
+    pub(crate) fn play_splash(&mut self, ctx: &mut dyn EntityCtx, splash: Splash) {
+        use mc_bamboo_data::sounds;
+        let (source, silent) = match &self.kind {
+            EntityKind::Item(item) => (sounds::AMBIENT, item.silent),
+            EntityKind::ShulkerBullet(_) => (sounds::HOSTILE, false),
+            EntityKind::FireworkRocket(firework) => (sounds::NEUTRAL, firework.silent),
+            EntityKind::Minecart(cart) => (sounds::NEUTRAL, cart.silent),
+            EntityKind::Boat(boat) => (sounds::NEUTRAL, boat.silent),
+            _ => (sounds::NEUTRAL, false),
+        };
+        splash.play(self, ctx, source, silent);
+    }
+
+    /// 弹射物的 `baseTick` 流体一段：扫流体、溅水（声音和 `SPLASH` 当场发），返回碰没碰到岩浆。
+    ///
+    /// The fluid part of a projectile's `baseTick`: scan, splash (sound and `SPLASH` posted on
+    /// the spot), and whether lava was touched.
+    pub(crate) fn update_projectile_fluid(&mut self, ctx: &mut dyn EntityCtx) -> bool {
+        let (scan, splash) = self.update_fluid_interaction(ctx.blocks());
+        if let Some(splash) = splash {
+            self.play_splash(ctx, splash);
+        }
+        scan.lava > 0.0
     }
 }
 
@@ -995,28 +1072,6 @@ fn move_into(to_stack: &mut ItemStack, from_stack: &mut ItemStack, limit: i32) {
     from_stack.count -= moved;
     if from_stack.count <= 0 {
         *from_stack = ItemStack::empty();
-    }
-}
-
-fn splash(entity: &mut Entity) {
-    // 音高两个 `nextFloat`，然后两组粒子循环。宽 0.25 时每组 6 次。
-    // Two `nextFloat`s for the pitch, then the two particle loops. Width 0.25 means six each.
-    let _ = entity.random.next_float();
-    let _ = entity.random.next_float();
-    let width = entity.dimensions.0;
-    let limit = 1.0 + width * 20.0;
-    let mut index = 0;
-    while (index as f32) < limit {
-        let _ = entity.random.next_double();
-        let _ = entity.random.next_double();
-        let _ = entity.random.next_double();
-        index += 1;
-    }
-    index = 0;
-    while (index as f32) < limit {
-        let _ = entity.random.next_double();
-        let _ = entity.random.next_double();
-        index += 1;
     }
 }
 
