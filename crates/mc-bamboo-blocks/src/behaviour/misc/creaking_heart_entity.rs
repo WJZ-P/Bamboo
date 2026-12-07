@@ -395,23 +395,15 @@ impl CreakingHeartEntity {
         if let Some(mut entity) = world.level_mut().take_entity(id) {
             entity.with_mob(|me, mob| mob_creaking::tear_down_effects(me, mob));
             entity.discard();
-            if let Some(vehicle) = entity.vehicle {
-                world.remove_passenger_from(vehicle, id);
-            }
-            world.level_mut().keep_departed_mob_events(&entity);
-            world.eject_passengers_of(&entity);
+            world.depart_taken_entity(&entity);
             return;
         }
-        let mut departed = None;
+        // 丢弃当场离表：离场事件、骑乘关系、槽位都在表里一并处理。
+        // The discard takes the row out at once, with its departing events and links.
         world.with_entity_mut(id, &mut |entity| {
             entity.with_mob(|me, mob| mob_creaking::tear_down_effects(me, mob));
             entity.discard();
-            departed = Some(entity.clone());
         });
-        if let Some(entity) = departed {
-            world.level_mut().keep_departed_mob_events(&entity);
-        }
-        world.remove_entity(id);
     }
 
     fn tear_down_creaking(&self, world: &mut World, id: i32) {

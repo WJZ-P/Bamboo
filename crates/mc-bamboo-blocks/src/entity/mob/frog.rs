@@ -989,9 +989,10 @@ pub(crate) fn apply_eat(
 ///
 /// The `if (!entity.isAlive()) entity.remove(KILLED)` of `ShootTongue.eatEntity`.
 fn discard_if_eaten(world: &mut crate::world::World, target: EntityUid) {
-    // 只标记丢弃：轮到它 tick 时循环会把它拿掉，这一刻攒下的事件（死亡动画）照样发出去。
-    // Only mark it discarded: the tick loop drops it on its turn and still sends the
-    // events it queued this tick (the death animation).
+    // 丢弃后当场离表（`World::with_listed_entity_mut`），这一刻攒下的事件（死亡动画）
+    // 留给同步层照样发出去。
+    // Discarded, it leaves the table at once (`World::with_listed_entity_mut`); the
+    // events it queued this tick (the death animation) are kept and still sent.
     world.with_listed_entity_mut(target, &mut |entity| {
         if entity.kind.mob().is_some_and(|mob| mob.health <= 0.0) {
             entity.discard();

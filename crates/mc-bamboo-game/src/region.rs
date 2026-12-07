@@ -959,6 +959,32 @@ impl Region {
         self.block_events.clear_touched_chunks();
     }
 
+    /// 游戏层直接改一个实体（不经过方块层的世界）。回调把它标成 removed 时它当场离表
+    /// （`EntityStore::with_mut`），它登记所在的区块的实体文件要重写，这里顺手标脏。
+    ///
+    /// Edit one entity directly from the game layer, outside the block-layer
+    /// world. When the callback marks it removed it leaves the table at once
+    /// (`EntityStore::with_mut`), so its chunk's entity file is marked for saving.
+    pub(crate) fn edit_entity<R>(
+        &mut self,
+        uid: i32,
+        f: impl FnOnce(&mut mc_bamboo_blocks::entity::Entity) -> R,
+    ) -> Option<R> {
+        let mut departed = None;
+        let result = self.entities.with_mut(uid, |entity| {
+            let chunk = entity.block_position().chunk();
+            let result = f(entity);
+            if entity.removed {
+                departed = Some(chunk);
+            }
+            result
+        });
+        if let Some(chunk) = departed {
+            self.dirty.mark_entities(chunk);
+        }
+        result
+    }
+
     /// 方块逻辑要的世界和计划刻队列。它们借用不同的字段，所以要一起拿。
     pub(crate) fn block_level(&mut self) -> (RegionLevel<'_>, &mut BlockTicks) {
         let (level, ticks, _) = self.split_level(false);

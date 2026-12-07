@@ -281,8 +281,10 @@ fn an_orb_on_the_player_grants_experience_and_disappears() {
     assert_eq!(player.experience.level, 1);
     assert_eq!(player.experience.total, 7);
     assert_eq!(player.take_xp_delay, 2);
-    let entity = server.region().entities.get(orb).expect("这一刻还在表里");
-    assert!(entity.removed, "count 归零的球被打上消失标记");
+    assert!(
+        server.region().entities.get(orb).is_none(),
+        "count 归零的球当场离表"
+    );
     server.region().links.flush();
     let frames = client.take_frames();
     let added = frame_index(&frames, ADD_ENTITY, orb).expect("配对时发 add_entity");
@@ -326,7 +328,10 @@ fn an_orb_taken_before_pairing_sends_no_pickup_for_an_unknown_entity() {
     let orb = server.spawn_entity(Entity::experience_orb(at, 7));
     crate::drops::pickup_before_entities(server.region());
     assert_eq!(server.player(&client).experience.total, 7, "经验照加");
-    assert!(server.region().entities.get(orb).unwrap().removed);
+    assert!(
+        server.region().entities.get(orb).is_none(),
+        "捡走的球当场离表"
+    );
     // 走完这一刻：球被删掉，第 6 阶段不再配对它。
     // Finish the tick: the orb is dropped and phase 6 never pairs it.
     server.tick();
@@ -380,7 +385,10 @@ fn the_pickup_cooldown_blocks_a_second_orb_until_it_expires() {
 
     let first = server.spawn_entity(Entity::experience_orb(at, 7));
     crate::drops::pickup_before_entities(server.region());
-    assert!(server.region().entities.get(first).unwrap().removed);
+    assert!(
+        server.region().entities.get(first).is_none(),
+        "捡走的球当场离表"
+    );
     let _ = client.take_frames();
 
     let second = server.spawn_entity(Entity::experience_orb(at, 3));
@@ -397,7 +405,10 @@ fn the_pickup_cooldown_blocks_a_second_orb_until_it_expires() {
         10,
         "第二刻冷却归零"
     );
-    assert!(server.region().entities.get(second).unwrap().removed);
+    assert!(
+        server.region().entities.get(second).is_none(),
+        "捡走的球当场离表"
+    );
 }
 
 #[test]
@@ -439,7 +450,10 @@ fn a_damaged_mending_item_uses_the_orb_before_experience() {
     let orb = server.spawn_entity(Entity::experience_orb(at, 7));
     crate::drops::pickup_before_entities(server.region());
     assert_eq!(server.player(&client).experience.total, 0, "经验全用来修补");
-    assert!(server.region().entities.get(orb).unwrap().removed);
+    assert!(
+        server.region().entities.get(orb).is_none(),
+        "捡走的球当场离表"
+    );
     let player = server.player(&client);
     let slot = player.inventory.hand_slot(Hand::Main);
     let patch = player.inventory.slots[slot].patch();

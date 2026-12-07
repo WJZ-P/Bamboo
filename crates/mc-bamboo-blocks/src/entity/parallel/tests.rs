@@ -2423,3 +2423,63 @@ fn removed_rows_are_never_ticked_by_the_parallel_driver() {
     assert!(!left.contains(&vehicle) && !left.contains(&lone_rider));
     assert!(left.contains(&rider) && left.contains(&lone_vehicle));
 }
+
+/// 物品合并把 uid 更小的那一堆并掉（`ItemEntity.merge` 里 `from.discard()`）：官方当场
+/// 从查询、追踪里摘掉它，这一刻结束时它已经不在世界里。精确驱动以前把它带着 removed
+/// 放回表，要到下一刻轮到它才离表；并行驱动在落地阶段并掉它，同样多留一刻。两种驱动
+/// 现在都在这一刻结束前让它离表，留下的那一堆数量相同。改坏确认：`with_mut` 不当场
+/// 离表时，两种驱动下被并掉的那一堆都还在表里，这条失败。
+///
+/// An item merge that swallows the stack with the smaller uid (`from.discard()`
+/// in `ItemEntity.merge`): vanilla takes it out of queries and tracking at once, so
+/// it is gone by the end of the tick. Both drivers now drop it before the tick
+/// ends, and the surviving stack has the same count.
+#[test]
+fn a_merged_away_item_leaves_the_table_in_the_same_tick_in_both_drivers() {
+    // 两堆静止的同种物品：小 uid 那堆 1 个、这一刻不到合并周期；大 uid 那堆 2 个、
+    // 这一刻正好到合并周期，把小的并进来。
+    // Two resting stacks of one item: the smaller uid holds 1 and is off its merge
+    // cadence this tick; the larger uid holds 2, merges this tick and swallows it.
+    fn setup(level: &mut TestLevel, ticks: &mut BlockTicks) -> (i32, i32) {
+        let mut world = World::new(level, ticks);
+        let mut rest = |count: i32, tick_count: i32| {
+            let uid = world.spawn_entity(Entity::ground_item(
+                Vec3::new(0.5, 65.0, 0.5),
+                ItemStack::new(1, count),
+            ));
+            world.with_entity_mut(uid, &mut |entity| {
+                entity.delta = Vec3::default();
+                entity.on_ground = true;
+                entity.tick_count = tick_count;
+                if let Some(item) = entity.ground_mut() {
+                    item.pickup_delay = 0;
+                }
+            });
+            uid
+        };
+        (rest(1, 0), rest(2, 39))
+    }
+    let check = |world: &World, small: i32, large: i32, driver: &str| {
+        assert!(
+            world.entity(small).is_none(),
+            "{driver}：被并掉的那一堆当场离表"
+        );
+        assert!(!world.entity_ids().contains(&small), "{driver}");
+        let survivor = world.entity(large).expect("留下的那一堆");
+        assert_eq!(survivor.ground().unwrap().stack.count, 3, "{driver}");
+    };
+
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let (small, large) = setup(&mut level, &mut ticks);
+    let mut world = World::new(&mut level, &mut ticks);
+    world.tick_entities();
+    check(&world, small, large, "精确驱动");
+
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let (small, large) = setup(&mut level, &mut ticks);
+    let mut world = World::new(&mut level, &mut ticks);
+    tick_entities_parallel(&flat_blocks(), &mut world, &InlineExecutor);
+    check(&world, small, large, "并行驱动");
+}

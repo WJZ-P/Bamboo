@@ -3392,11 +3392,7 @@ fn a_minecart_breaks_and_drops_its_item() {
     client.take_frames();
     crate::player_hurt::on_attack(server.region(), client.id, uid);
     assert!(
-        server
-            .region()
-            .entities
-            .get(uid)
-            .is_some_and(|entity| entity.removed),
+        server.region().entities.get(uid).is_none(),
         "cart destroyed",
     );
     assert!(
@@ -3430,11 +3426,7 @@ fn a_creative_punch_discards_a_minecart_without_a_drop() {
     client.take_frames();
     crate::player_hurt::on_attack(server.region(), client.id, uid);
     assert!(
-        server
-            .region()
-            .entities
-            .get(uid)
-            .is_some_and(|entity| entity.removed),
+        server.region().entities.get(uid).is_none(),
         "cart discarded",
     );
     assert!(
@@ -3627,11 +3619,7 @@ fn breaking_a_chest_minecart_drops_both_cart_and_contents() {
     client.take_frames();
     crate::player_hurt::on_attack(server.region(), client.id, uid);
     assert!(
-        server
-            .region()
-            .entities
-            .get(uid)
-            .is_some_and(|entity| entity.removed),
+        server.region().entities.get(uid).is_none(),
         "chest minecart destroyed",
     );
     assert!(
@@ -3648,6 +3636,41 @@ fn breaking_a_chest_minecart_drops_both_cart_and_contents() {
             .any(|e| matches!(&e.kind, EntityKind::Item(i) if i.stack.item == items::DIAMOND && i.stack.count == 2)),
         "container contents drop",
     );
+}
+
+/// 带战利品表的运输矿车被打掉：先解包再丢弃，掉出的是解包出来的东西。丢弃当场离表，
+/// 解包得在丢弃之前，否则读不到矿车，只掉空箱。
+///
+/// Breaking a chest minecart that still has a loot table unpacks it before the
+/// discard, so the rolled loot drops. The discard takes the row out at once, so
+/// unpacking after it would find no cart and drop nothing.
+#[test]
+fn breaking_a_chest_minecart_with_a_loot_table_drops_the_rolled_loot() {
+    use mc_bamboo_blocks::entity::{EntityKind, minecart::MinecartKind};
+    let (mut server, client) = settled();
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    let uid = server.region().entities.spawn({
+        let mut entity = mc_bamboo_blocks::entity::Entity::minecart(
+            MinecartKind::Chest,
+            Vec3::new(11.5, -60.0, 8.5),
+        );
+        if let EntityKind::Minecart(cart) = &mut entity.kind {
+            cart.damage = 40.0;
+            cart.loot_table = Some("minecraft:chests/simple_dungeon".to_owned());
+            cart.loot_table_seed = 99;
+        }
+        entity
+    });
+    client.take_frames();
+    crate::player_hurt::on_attack(server.region(), client.id, uid);
+    assert!(server.region().entities.get(uid).is_none(), "矿车当场离表");
+    let loot = server
+        .region()
+        .entities
+        .iter()
+        .filter(|e| matches!(&e.kind, EntityKind::Item(i) if i.stack.item != items::CHEST_MINECART))
+        .count();
+    assert!(loot > 0, "解包出来的战利品要掉出来");
 }
 
 /// 矿车由服务端权威驱动：`controls_vehicle` 为假，玩家方向按键通过 `rider_intent`

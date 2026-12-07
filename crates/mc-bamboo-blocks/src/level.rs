@@ -858,9 +858,26 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
     }
 
     fn with_just_spawned(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool {
-        self.entities_table_mut()
-            .with_mut_including_pending(uid, f)
-            .is_some()
+        // 回调丢掉的实体当场离表（`EntityStore::with_mut`），它登记所在的区块（回调之前的
+        // 位置）的实体文件要重写。
+        // An entity the callback discards leaves the table at once
+        // (`EntityStore::with_mut`), so the chunk it was filed under (its position
+        // before the callback) must have its entity file rewritten.
+        let mut departed = None;
+        let found = self
+            .entities_table_mut()
+            .with_mut_including_pending(uid, |entity| {
+                let chunk = entity.block_position().chunk();
+                f(entity);
+                if entity.removed {
+                    departed = Some(chunk);
+                }
+            })
+            .is_some();
+        if let Some(chunk) = departed {
+            self.mark_chunk_dirty(chunk);
+        }
+        found
     }
 
     fn keep_departed_mob_events(&mut self, entity: &crate::entity::Entity) {

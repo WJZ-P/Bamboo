@@ -1349,6 +1349,21 @@ struct TakenSlot {
     mob_public: Option<Box<super::mob::MobPublic>>,
 }
 
+/// [`EntityStore::with_mut`] 里当场离表的那一行在回调之前登记的样子：各索引里按这些摘。
+///
+/// What the indices recorded for a row that leaves the table inside
+/// [`EntityStore::with_mut`], as of before the callback.
+struct Departure {
+    uid: EntityUid,
+    uuid: [u8; 16],
+    chunk: ChunkPos,
+    type_index: usize,
+    sections: ((i32, i32, i32), (i32, i32, i32)),
+    /// 有方块实体在关注时，这一行原来的碰撞箱。
+    /// The row's old box when block entities are watching.
+    watched_box: Option<Aabb>,
+}
+
 /// 空间索引的段坐标哈希：三个 `i32` 混合成 64 位，不用默认的 SipHash。
 ///
 /// Fast non-cryptographic hasher for 3D section coordinates `(i32, i32, i32)`.
@@ -1684,6 +1699,13 @@ pub struct EntityStore {
     /// phase and applies vanilla `Avatar.removeVehicle` landing. This field
     /// splits and merges with the entity table.
     ejected_player_passengers: BTreeSet<EntityUid>,
+    /// 对拍用：开着时，当场离表的实体按离场那一刻的样子记在这里，见
+    /// [`Self::log_departures`]。平时是 `None`，离场路径只多一次判断。
+    ///
+    /// For oracles: while on, entities that leave the table at once are recorded
+    /// as they were when they left, see [`Self::log_departures`]. `None` normally,
+    /// costing the departure path one check.
+    departure_log: Option<Vec<Entity>>,
     /// 三档降频的限量唤醒令牌桶（每岛一份）。缺省按刻号 0 的满桶起。
     wake_tokens: super::mob::throttle::WakeTokens,
     /// 独立寻路阶段（开关，缺省关）的每岛状态：挂起请求、下一刻交付、失败冷却。
@@ -1726,6 +1748,7 @@ impl Clone for EntityStore {
             spawn_snapshots: self.spawn_snapshots.clone(),
             departed_mob_events: self.departed_mob_events.clone(),
             ejected_player_passengers: self.ejected_player_passengers.clone(),
+            departure_log: self.departure_log.clone(),
             wake_tokens: self.wake_tokens,
             pathfinding: self.pathfinding.clone(),
         }
@@ -1891,6 +1914,7 @@ impl EntityStore {
             spawn_snapshots: Vec::new(),
             departed_mob_events: BTreeMap::new(),
             ejected_player_passengers: BTreeSet::new(),
+            departure_log: None,
             wake_tokens: super::mob::throttle::WakeTokens::full(
                 0,
                 super::mob::throttle::Config::OFF,
@@ -1987,8 +2011,18 @@ impl EntityStore {
 
     /// 改一行：原地移出、交给回调、再复用旧公开缓冲拆回两半，不克隆整行。
     ///
+    /// 回调把实体标成 removed（`discard` / `kill` 之类）时，这一行当场离表，和官方
+    /// `Entity.setRemoved` 一样：查询、按 uid / UUID 找都当场找不到，这一刻也不会再 tick；
+    /// 离场事件和计分板记录留给同步层，骑乘和商队关系当场断开，UUID 和槽位当场释放。
+    ///
     /// Mutate one row in place: move out, run the callback, split back while
     /// reusing the previous `MobPublic` buffer, without cloning the row.
+    ///
+    /// When the callback marks the entity removed (`discard`, `kill` and the like)
+    /// the row leaves the table at once, like vanilla `Entity.setRemoved`: queries
+    /// and uid / UUID lookups stop finding it and it does not tick again this tick.
+    /// Its departing events and scoreboard record are kept for the sync layer,
+    /// riding and caravan links are cut, and the UUID and slot are released.
     pub fn with_mut<R>(&mut self, uid: EntityUid, f: impl FnOnce(&mut Entity) -> R) -> Option<R> {
         let row = *self.index.get(&uid)?;
         let entry = self.slots[row].take()?;
@@ -2001,6 +2035,21 @@ impl EntityStore {
         let old_uuid = entry.public.uuid;
         let (mut entity, mob_public) = entry.into_entity_reusing();
         let result = f(&mut entity);
+        if entity.removed {
+            self.depart_in_place(
+                row,
+                &entity,
+                Departure {
+                    uid,
+                    uuid: old_uuid,
+                    chunk: old_chunk,
+                    type_index: old_type,
+                    sections: old_sections,
+                    watched_box: old_watch.map(|(bounds, _)| bounds),
+                },
+            );
+            return Some(result);
+        }
         self.follow_uuid_change(old_uuid, &mut entity);
         let new = entity.split_reusing(mob_public);
         let new_chunk = new.public.chunk_position();
@@ -3094,6 +3143,117 @@ impl EntityStore {
         self.grid_remove_range(row, sections);
         self.free.push(row);
         self.release_uuid(uuid, uid);
+        self.cut_departed_links(uid, vehicle, &passengers, caravan);
+    }
+
+    /// [`Self::with_mut`] 的回调把实体标成 removed：这一行当场离表。行已经从槽位里
+    /// 拿出来了，各索引里还登记着回调之前的位置和类型，按这些摘掉。冷路径，不内联，
+    /// 免得把 `with_mut` 的常用路径撑大。
+    ///
+    /// The callback of [`Self::with_mut`] marked the entity removed: the row leaves
+    /// the table at once. It is already out of its slot and the indices still hold
+    /// the position and type from before the callback, so those are what get
+    /// removed. Cold and out of line so the common path of `with_mut` stays small.
+    #[cold]
+    #[inline(never)]
+    fn depart_in_place(&mut self, row: usize, entity: &Entity, departure: Departure) {
+        let Departure {
+            uid,
+            uuid,
+            chunk,
+            type_index,
+            sections,
+            watched_box,
+        } = departure;
+        self.keep_departed_events(entity);
+        self.index.remove(&uid);
+        if let Some(uids) = self.by_type.get_mut(&type_index) {
+            uids.remove(&uid);
+            if uids.is_empty() {
+                self.by_type.remove(&type_index);
+            }
+        }
+        self.hard_colliding.remove(&uid);
+        self.chunk_index_remove(uid, chunk);
+        self.grid_remove_range(row, sections);
+        self.free.push(row);
+        // 回调里改过 UUID 也不会登记过去（那一步在离场判断之后），登记表里仍是旧值。
+        // A UUID changed in the callback was never moved in the registry (that
+        // step comes after the departure check), so the old one is released.
+        self.release_uuid(uuid, uid);
+        // 睡着的方块实体可能在等这个实体变化：照它原来的位置报一次。
+        // A sleeping block entity may be waiting on this entity: report its old box.
+        if let Some(bounds) = watched_box {
+            self.note_entity_change(bounds);
+        }
+        let caravan = entity
+            .kind
+            .mob()
+            .and_then(|mob| mob.equine.as_ref())
+            .map(|equine| equine.caravan);
+        self.cut_departed_links(uid, entity.vehicle, &entity.passengers, caravan);
+        if let Some(log) = &mut self.departure_log {
+            log.push(entity.clone());
+        }
+        debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
+    }
+
+    /// 取出来（[`Self::take`]）的行没放回来就离场了：当场还掉槽位、释放 UUID，有方块
+    /// 实体关注时照它取出前的位置报一次变化。离场事件、骑乘关系由调用方先处理
+    /// （`World::depart_taken_entity`）。不在借出名单里时只记离场日志。
+    ///
+    /// A row checked out with [`Self::take`] left without being put back: release
+    /// its slot and UUID now and, when block entities are watching, report its box
+    /// from before the take. Departing events and riding links are the caller's
+    /// (`World::depart_taken_entity`). A row not checked out is only logged.
+    pub fn depart_taken(&mut self, entity: &Entity) {
+        let uid = entity.id;
+        if let Some((bounds, _)) = self.taken_snapshots.remove(&uid) {
+            self.note_entity_change(bounds);
+        }
+        if let Some(slot) = self.taken.remove(&uid) {
+            self.release_uuid(slot.uuid, uid);
+            self.free.push(slot.row);
+        }
+        if let Some(log) = &mut self.departure_log {
+            log.push(entity.clone());
+        }
+    }
+
+    /// 对拍用：打开或关上离场日志。打开时清空旧的；关上时把这段时间当场离表的实体
+    /// （离场那一刻的样子，按离场先后）交出来。
+    ///
+    /// For oracles: switch the departure log on or off. Switching on clears it;
+    /// switching off hands over the entities that left the table at once in the
+    /// meantime, as they were when they left, in departure order.
+    pub fn log_departures(&mut self, on: bool) -> Vec<Entity> {
+        let old = std::mem::replace(&mut self.departure_log, on.then(Vec::new));
+        old.unwrap_or_default()
+    }
+
+    /// 离场日志里这个实体的那一条（取走）。日志没开或者没有这一条时是 `None`。
+    ///
+    /// Take this entity's entry from the departure log; `None` when the log is
+    /// off or has no such entry.
+    pub fn take_logged_departure(&mut self, uid: EntityUid) -> Option<Entity> {
+        let log = self.departure_log.as_mut()?;
+        let at = log.iter().position(|entity| entity.id == uid)?;
+        Some(log.remove(at))
+    }
+
+    /// `Entity.setRemoved` 当场断开的关系：商队前后两头、自己的载具、自己的乘客。
+    /// 离场的行已经不在表里了。
+    ///
+    /// The links vanilla `Entity.setRemoved` cuts at once: both caravan
+    /// neighbours, the entity's own vehicle and its passengers. The departing row
+    /// is already out of the table.
+    fn cut_departed_links(
+        &mut self,
+        uid: EntityUid,
+        vehicle: Option<EntityUid>,
+        passengers: &crate::entity::riding::Passengers,
+        caravan: Option<super::mob::equine::caravan::Links>,
+    ) {
         if let Some(links) = caravan {
             for (other, is_head) in [(links.head, true), (links.tail, false)] {
                 if let Some(other) = other {
@@ -5238,8 +5398,14 @@ mod tests {
 #[cfg(test)]
 mod riding_remove_tests {
     use mc_bamboo_core::Vec3;
+    use mc_bamboo_protocol::item::ItemStack;
 
     use super::*;
+    use crate::entity::mob::MobEvent;
+
+    fn item_at(x: f64) -> Entity {
+        Entity::ground_item(Vec3::new(x, 64.0, 0.5), ItemStack::new(1, 1))
+    }
 
     fn pair() -> (EntityStore, EntityUid, EntityUid) {
         let mut store = EntityStore::new();
@@ -5270,6 +5436,69 @@ mod riding_remove_tests {
             KindPublic::Mob(_) => store.public_at(vehicle).unwrap().passengers.is_empty(),
             _ => true,
         });
+    }
+
+    /// `with_mut` 的回调丢掉实体时，这一行当场离表（官方 `Entity.setRemoved`）：范围
+    /// 查询、按 uid / UUID 找都找不到，UUID 当场释放，计分板记录和离场事件留下，骑乘
+    /// 关系两头当场断开，有方块实体关注时报一次位置事件，子索引和主表一致。改坏确认：
+    /// 去掉 `with_mut` 里的离场分支，行带着 removed 放回表，这条失败。
+    ///
+    /// A discard inside the `with_mut` callback takes the row out of the table at
+    /// once (vanilla `Entity.setRemoved`): range queries and uid / UUID lookups
+    /// stop finding it, its UUID is released, its scoreboard record and departing
+    /// events are kept, both sides of a riding link are cut, a watched section
+    /// gets a wake event, and the sub-indices match the table.
+    #[test]
+    fn a_discard_inside_with_mut_leaves_the_table_at_once() {
+        let (mut store, vehicle, passenger) = pair();
+        store.track_score_removals(true);
+        let item = store.spawn(item_at(0.5));
+        let item_uuid = store.public_at(item).unwrap().uuid;
+        let mut sections = HashSet::new();
+        sections.insert((0, 4, 0));
+        store.set_watched_sections(sections);
+        let _ = store.take_wake_events();
+        let area = Aabb::new(-2.0, 60.0, -2.0, 3.0, 70.0, 3.0);
+        let seen = |store: &EntityStore| {
+            let mut seen = Vec::new();
+            store.for_each_in(area, &mut |public| seen.push(public.uid));
+            seen
+        };
+        assert_eq!(seen(&store), [vehicle, passenger, item]);
+
+        store.begin_tick();
+        assert_eq!(store.with_mut(item, |entity| entity.discard()), Some(()));
+        assert!(store.public_at(item).is_none(), "丢掉的那一行当场离表");
+        assert_eq!(seen(&store), [vehicle, passenger]);
+        assert_eq!(store.uid_by_uuid(&item_uuid), None);
+        assert_eq!(store.registered_uid(&item_uuid), None, "UUID 当场释放");
+        assert_eq!(store.take_destroyed_holders(), [item_uuid]);
+        assert!(!store.take_wake_events().is_empty(), "关注的段收到位置事件");
+        assert_eq!(store.with_mut(item, |_| ()), None, "离表以后再也改不到");
+
+        // 乘客在回调里攒下一条事件后被丢掉：载具的乘客表当场摘掉它，事件留给同步层。
+        // A passenger discarded after queueing an event: off the vehicle's list at
+        // once, its event kept for the sync layer.
+        store.with_mut(passenger, |entity| {
+            entity.with_mob(|_, mob| mob.events.push(MobEvent::Poof));
+            entity.discard();
+        });
+        assert!(store.get(vehicle).unwrap().passengers.is_empty());
+        assert!(store.public_at(vehicle).unwrap().passengers.is_empty());
+        store.end_tick();
+        assert_eq!(store.take_mob_events(), [(passenger, vec![MobEvent::Poof])]);
+        assert_eq!(store.ids(), [vehicle]);
+        assert!(store.ready_to_move_chunks());
+        assert!(store.sub_index_matches());
+
+        // 载具被丢掉：乘客当场下车，拿 60 刻冷却。
+        // A discarded vehicle ejects its passenger at once with a 60-tick cooldown.
+        let (mut store, vehicle, passenger) = pair();
+        store.with_mut(vehicle, |entity| entity.discard());
+        let rider = store.get(passenger).expect("乘客还在");
+        assert_eq!(rider.vehicle, None);
+        assert_eq!(rider.boarding_cooldown, 60);
+        assert!(store.sub_index_matches());
     }
 
     #[test]
