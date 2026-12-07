@@ -1299,14 +1299,52 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
     };
     broadcast_full_state(region, id, &mut menu);
     region.menus.insert(id, menu);
-    // `ContainerEntity.interactWithContainerVehicle`：开了菜单之后
-    // `PiglinAi.angerNearbyPiglins(level, player, true)`。
-    // `ContainerEntity.interactWithContainerVehicle`: after opening,
-    // `PiglinAi.angerNearbyPiglins(level, player, true)`.
-    let (mut level, ticks) = region.entity_level();
-    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-    mc_bamboo_blocks::entity::mob::piglin_ai::anger_nearby_piglins(&mut world, id.0, true);
+    // `AbstractChestBoat.interact` / `openCustomInventoryScreen`、`MinecartChest.interact`：开了
+    // 菜单之后从玩家发 `CONTAINER_OPEN`，再 `PiglinAi.angerNearbyPiglins(level, player, true)`。
+    // 漏斗矿车只走 `interactWithContainerVehicle`（只开菜单），两样都没有。
+    // `AbstractChestBoat.interact` / `openCustomInventoryScreen` and `MinecartChest.interact`
+    // post `CONTAINER_OPEN` from the player after opening, then anger nearby piglins. A hopper
+    // cart only runs `interactWithContainerVehicle`, which just opens the menu.
+    if kind == ContainerKind::Chest {
+        vehicle_container_event(
+            region,
+            id,
+            entity,
+            mc_bamboo_blocks::game_event::GameEvent::ContainerOpen,
+        );
+        let (mut level, ticks) = region.entity_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        mc_bamboo_blocks::entity::mob::piglin_ai::anger_nearby_piglins(&mut world, id.0, true);
+    }
     true
+}
+
+/// 箱船、运输矿车的容器事件：`Entity.gameEvent(event, player)` 和 `stopOpen` 都在载具自己的
+/// 位置、以玩家为来源发。载具已经离表时没有位置，不发。
+///
+/// A chest boat or chest cart container event: both `Entity.gameEvent(event, player)` and
+/// `stopOpen` post at the vehicle's own position with the player as the source. A vehicle
+/// already gone from the table has no position, so nothing is posted.
+fn vehicle_container_event(
+    region: &mut Region,
+    id: PlayerId,
+    entity: i32,
+    event: mc_bamboo_blocks::game_event::GameEvent,
+) {
+    let Some(at) = region
+        .entities
+        .public_at(entity)
+        .map(|public| public.position)
+    else {
+        return;
+    };
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.game_event_with_entity(event, at, Some(id.0), None);
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
 }
 
 /// 锁住了就发 `container.isLocked`，菜单不开。旁观者和末影箱不查锁。
@@ -1693,6 +1731,20 @@ fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, how: GiveBack
         for pos in menu.target.positions() {
             container::stop_open(region, id, pos, menu.kind);
         }
+    }
+    // `ChestMenu.removed` → `AbstractChestBoat.stopOpen` / `MinecartChest.stopOpen`：不看旁观，
+    // 在载具位置从玩家发 `CONTAINER_CLOSE`。漏斗矿车没有。
+    // `ChestMenu.removed` → the chest boat / chest cart `stopOpen` posts `CONTAINER_CLOSE` from
+    // the player at the vehicle, spectator or not. A hopper cart posts nothing.
+    if let Some(entity) = menu.target.entity_container()
+        && menu.kind == ContainerKind::Chest
+    {
+        vehicle_container_event(
+            region,
+            id,
+            entity,
+            mc_bamboo_blocks::game_event::GameEvent::ContainerClose,
+        );
     }
     if matches!(menu.target, Target::EnderChest(_))
         && let Some(player) = region.players.get_mut(&id)

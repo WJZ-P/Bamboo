@@ -426,6 +426,9 @@ public final class MobOracle {
             if (only == null || "projectile_shoot".startsWith(only) || only.startsWith("projectile_shoot")) {
                 cases += playProjectileShoot(official, out, only);
             }
+            if (only == null || "vehicle_container".startsWith(only) || only.startsWith("vehicle_container")) {
+                cases += playVehicleContainer(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -30810,6 +30813,100 @@ public final class MobOracle {
                     + ",\"frames\":" + frames
                     + ",\"events\":" + eventsJson
                     + ",\"nextRandom\":" + boat.getRandom().nextInt() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 箱船、运输矿车、漏斗矿车的容器事件：潜行右键（`AbstractChestBoat.interact` /
+     * `MinecartChest.interact` / `AbstractMinecartContainer.interact`）开菜单，再
+     * `closeContainer` 关掉；骑在箱船上的一道走 `openCustomInventoryScreen`。箱船和运输矿车开时
+     * 从玩家发 `CONTAINER_OPEN`，关时 `stopOpen` 发 `CONTAINER_CLOSE`，都在载具位置；漏斗矿车两样
+     * 都没有。比游戏事件的名字、来源（玩家 / 无 / 其他）和位置，两侧都不滤事件。
+     *
+     * Container events of chest boats, chest minecarts and hopper minecarts: a sneaking
+     * right click opens the menu, `closeContainer` closes it; one chest boat case rides it and
+     * goes through `openCustomInventoryScreen`. Compares every game event's name, source and
+     * position; neither side filters.
+     */
+    private static int playVehicleContainer(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "vehicle_container_chest_boat",
+                "vehicle_container_chest_minecart",
+                "vehicle_container_hopper_minecart",
+                "vehicle_container_chest_boat_riding",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
+            world.gameEventSourceLog = new ArrayList<>();
+            for (int x = 0; x <= 11; x++) {
+                for (int z = -2; z <= 2; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "VehicleContainerOracle"), ClientInformation.createDefault());
+            player.setId(FIRST_ID + 1024);
+            player.setPos(3.0, 64.0, 0.5);
+            ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+            put(ServerGamePacketListenerImpl.class, connection, "player", player);
+            put(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+            put(ServerCommonPacketListenerImpl.class, connection, "connection",
+                    new Connection(PacketFlow.CLIENTBOUND));
+            ((RecordingListener) connection).bytes = new Bytes(official.registries);
+            put(ServerPlayer.class, player, "connection", connection);
+            world.playersList().add(player);
+            world.tracked.add(player);
+
+            world.nextId = FIRST_ID;
+            Entity target;
+            if (name.contains("_chest_boat")) {
+                target = new net.minecraft.world.entity.vehicle.boat.ChestBoat(
+                        EntityTypes.OAK_CHEST_BOAT, world, () -> Items.OAK_CHEST_BOAT);
+            } else if (name.contains("_chest_minecart")) {
+                target = new net.minecraft.world.entity.vehicle.minecart.MinecartChest(
+                        EntityTypes.CHEST_MINECART, world);
+            } else {
+                target = new net.minecraft.world.entity.vehicle.minecart.MinecartHopper(
+                        EntityTypes.HOPPER_MINECART, world);
+            }
+            target.setId(FIRST_ID);
+            target.setPos(4.5, 64.0, 0.5);
+            world.tracked.add(target);
+            boolean riding = name.endsWith("_riding");
+            if (riding) {
+                player.startRiding(target);
+            } else {
+                player.setShiftKeyDown(true);
+            }
+            world.gameEventSourceLog.clear();
+
+            if (riding) {
+                ((net.minecraft.world.entity.HasCustomInventoryScreen) target).openCustomInventoryScreen(player);
+            } else {
+                target.interact(player, InteractionHand.MAIN_HAND, target.position());
+            }
+            boolean opened = player.containerMenu != player.inventoryMenu;
+            player.closeContainer();
+
+            JsonArray eventsArr = new JsonArray();
+            for (String ev : world.gameEventSourceLog) {
+                int bar = ev.indexOf('|');
+                int at = ev.indexOf('@');
+                int source = Integer.parseInt(ev.substring(bar + 1, at));
+                String label = source == -1 ? "none" : source == player.getId() ? "player" : "other";
+                eventsArr.add(ev.substring(0, bar) + ":" + label + ev.substring(at));
+            }
+            out.write("{\"type\":\"vehicleContainer\",\"name\":" + jsonString(name)
+                    + ",\"opened\":" + opened
+                    + ",\"events\":" + eventsArr + "}\n");
             written++;
         }
         out.flush();

@@ -1105,3 +1105,81 @@ pub fn replay_sculk_sensor_step_on_player() -> Vec<[i32; 3]> {
     }
     frames
 }
+
+/// 箱船 / 运输矿车 / 漏斗矿车开关菜单的样本：菜单开没开、这期间发的游戏事件（事件、来源
+/// 是不是玩家、位置）。
+///
+/// One chest boat / chest cart / hopper cart open-and-close sample: whether the menu opened
+/// and the game events posted meanwhile (event, whether the player is the source, position).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleContainerSample {
+    pub opened: bool,
+    pub events: Vec<(mc_bamboo_blocks::game_event::GameEvent, Option<i32>, Vec3)>,
+}
+
+/// 照 `MobOracle.playVehicleContainer` 的场景：玩家潜行右键打开载具上的容器（骑箱船的那道
+/// 按物品栏键），再由服务端关掉菜单。走生产代码 `menu::open_entity_container`、
+/// `riding::open_vehicle_inventory` 和 `menu::close_menu`。
+///
+/// The `MobOracle.playVehicleContainer` scene: a sneaking player opens the vehicle's container
+/// (the riding chest boat case presses the inventory key), then the server closes the menu,
+/// through the production `menu::open_entity_container`, `riding::open_vehicle_inventory` and
+/// `menu::close_menu`.
+pub fn replay_vehicle_container(name: &str) -> VehicleContainerSample {
+    use mc_bamboo_blocks::entity::minecart::MinecartKind;
+
+    let mut region = Region::new(2, 20, false);
+    for x in 0..=11 {
+        for z in -2..=2 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::OBSIDIAN);
+        }
+    }
+    let id = PlayerId(1);
+    let player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "VehicleContainerOracle".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(3.0, 64.0, 0.5),
+    );
+    region.insert_player(player);
+    region.links.add(id, Box::new(Capture::default()));
+
+    let at = Vec3::new(4.5, 64.0, 0.5);
+    let uid = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let entity = if name.contains("_chest_boat") {
+            Entity::boat(ids::OAK_CHEST_BOAT, at)
+        } else if name.contains("_chest_minecart") {
+            Entity::minecart(MinecartKind::Chest, at)
+        } else {
+            Entity::minecart(MinecartKind::Hopper, at)
+        };
+        world.spawn_entity(entity)
+    };
+    let riding = name.ends_with("_riding");
+    if riding {
+        crate::riding::mount(&mut region, id, uid);
+    }
+    region.game_event_listeners.observed = Some(Vec::new());
+    if riding {
+        crate::riding::open_vehicle_inventory(&mut region, id);
+    } else {
+        crate::menu::open_entity_container(&mut region, id, uid);
+    }
+    let opened = region.menus.contains_key(&id);
+    crate::menu::close_menu(&mut region, id);
+    let events = region
+        .game_event_listeners
+        .observed
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(event, at, context)| (event, context.source_entity, at))
+        .collect();
+    VehicleContainerSample { opened, events }
+}
