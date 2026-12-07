@@ -5837,6 +5837,14 @@ impl<'a> World<'a> {
         crate::entity::hanging::interact_item_frame_by(self, id, held, creative, player)
     }
 
+    /// `BlockAttachedEntity.push` 对坐垫：非零的推动把它打碎并掉落（`dropItem(level, null)`）。
+    ///
+    /// `BlockAttachedEntity.push` on a cushion: a nonzero push breaks it and drops it
+    /// (`dropItem(level, null)`).
+    pub fn push_cushion(&mut self, id: i32) {
+        crate::entity::cushion::break_and_drop(self, id, false);
+    }
+
     /// 对悬挂实体（画 / 物品展示框）施加一次伤害（玩家左键、爆炸、命令等）。
     ///
     /// Apply damage to a hanging entity (painting or item frame).
