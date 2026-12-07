@@ -3936,6 +3936,42 @@ fn brushing_completes_both_archaeology_blocks_on_the_tenth_stroke() {
     }
 }
 
+/// 刷普通方块刷满 200 刻：`ServerPlayer.completeUsingItem` 只在最后一刻给本人发一次事件 9，
+/// 之后不再用刷子。
+///
+/// Brushing a plain block for the full 200 ticks: `ServerPlayer.completeUsingItem` sends
+/// event 9 to the user once, on the last tick, and the brush is no longer in use.
+#[test]
+fn brushing_a_plain_block_to_the_end_sends_use_item_complete_once() {
+    const USE_ITEM_COMPLETE: u8 = 9;
+    let (mut server, client) = settled();
+    look(&mut server, &client, -90.0, 29.0);
+    set_block(&mut server, ABOVE, blocks::STONE);
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    player_mut(&mut server, &client).inventory.slots[36] = ItemStack::new(items::BRUSH, 1);
+    click_top(&server, &client, ABOVE, 1);
+
+    for tick in 1..=205 {
+        server.tick();
+        let frames = client.take_frames();
+        let completes = frames
+            .iter()
+            .filter(|frame| {
+                frame.id == clientbound::ENTITY_EVENT
+                    && frame.body.len() == 5
+                    && frame.body[0..4] == client.id.0.to_be_bytes()
+                    && frame.body[4] == USE_ITEM_COMPLETE
+            })
+            .count();
+        assert_eq!(completes, usize::from(tick == 200), "tick {tick}");
+        assert_eq!(
+            server.player(&client).use_item.is_some(),
+            tick < 200,
+            "tick {tick}"
+        );
+    }
+}
+
 fn set_lodestone(server: &mut Harness, state: u32) {
     let (mut level, ticks) = server.region().block_level();
     mc_bamboo_blocks::World::new(&mut level, ticks).set_block_and_update(ABOVE, BlockState(state));

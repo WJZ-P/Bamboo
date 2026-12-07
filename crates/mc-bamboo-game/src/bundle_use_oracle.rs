@@ -183,15 +183,19 @@ pub fn replay_bundle_use(scene: &ReplayBundleUse) -> (Vec<BundleUseStep>, Vec<Bu
         player_consume::tick(&mut region);
         steps.push(step_of(&region));
         region.links.flush();
-        // 逐连接比较音效和手中收纳袋的容器槽位更新。
-        // Compare sounds and the held bundle's container slot update per connection.
+        // 逐连接比较音效、实体事件（用满时的事件 9）和手中收纳袋的容器槽位更新。
+        // Compare sounds, entity events (event 9 when the use runs out) and the held
+        // bundle's container slot update per connection.
         packets.push([&capture, &observer].map(|sink| {
-            use mc_bamboo_data::packets::play::clientbound::{CONTAINER_SET_SLOT, SOUND};
+            use mc_bamboo_data::packets::play::clientbound::{
+                CONTAINER_SET_SLOT, ENTITY_EVENT, SOUND,
+            };
             take(sink)
                 .into_iter()
                 .filter(|body| {
-                    mc_bamboo_protocol::codec::decode_varint(body)
-                        .is_ok_and(|(packet, _)| matches!(packet, SOUND | CONTAINER_SET_SLOT))
+                    mc_bamboo_protocol::codec::decode_varint(body).is_ok_and(|(packet, _)| {
+                        matches!(packet, SOUND | CONTAINER_SET_SLOT | ENTITY_EVENT)
+                    })
                 })
                 .collect()
         }));

@@ -245,6 +245,11 @@ fn brush_tick(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Hand, rem
     {
         using.remaining -= 1;
         if using.remaining == 0 {
+            // 刷满 200 刻：`completeUsingItem` 先给本人发事件 9，刷子没有 `consumable`，
+            // `finishUsingItem` 原样返回，再 `stopUsingItem`。
+            // A full 200-tick brush: `completeUsingItem` sends event 9; the brush has no
+            // `consumable`, so `finishUsingItem` returns it as is before `stopUsingItem`.
+            send_use_item_complete(region, id);
             release(region, id);
         }
     }
@@ -330,6 +335,29 @@ fn bundle_tick(
     }
 }
 
+/// `ServerPlayer.completeUsingItem` 发给本人的实体事件：用完了。
+///
+/// The entity event `ServerPlayer.completeUsingItem` sends to the user: use complete.
+const USE_ITEM_COMPLETE: u8 = 9;
+
+/// `ServerPlayer.completeUsingItem` 的第一步：`useItem` 非空且正在用时先给本人发实体事件 9，
+/// 再走 `LivingEntity.completeUsingItem`（`finishUsingItem`、`stopUsingItem`）。吃喝、山羊角、
+/// 刷子和收纳袋用满时都从这里发。瞬间吃完的（`consume_seconds` 为 0）不走这里。
+///
+/// The first step of `ServerPlayer.completeUsingItem`: with a non-empty `useItem` in use,
+/// send entity event 9 to the user before `LivingEntity.completeUsingItem`
+/// (`finishUsingItem`, `stopUsingItem`). Eating, drinking, goat horns, brushes and bundles
+/// that run out all send it here; instant consumption does not complete a use.
+pub(crate) fn send_use_item_complete(region: &mut Region, id: PlayerId) {
+    region.links.send(
+        id,
+        &mc_bamboo_protocol::packet::play::EntityEvent {
+            entity_id: id.0,
+            event: USE_ITEM_COMPLETE,
+        },
+    );
+}
+
 /// `LivingEntity.updateUsingItem`：每刻 --，到 0 时 `completeUsingItem()`。
 ///
 /// `LivingEntity.updateUsingItem`: tick down and complete at zero.
@@ -381,7 +409,20 @@ pub(crate) fn tick(region: &mut Region) {
                 });
                 player.sync.metadata_dirty = true;
             } else {
-                // 用完或者换了手里的东西：`stopUsingItem` 的 `ITEM_INTERACT_FINISH`。
+                // 用满了（手里还是这只收纳袋）：`completeUsingItem` 先给本人发事件 9，
+                // `finishUsingItem` 原样返回。换了手里的东西就只停用。之后都是
+                // `stopUsingItem` 的 `ITEM_INTERACT_FINISH`。
+                // Ran out with the bundle still in hand: `completeUsingItem` sends event 9
+                // first and `finishUsingItem` returns the stack. A swapped item only stops.
+                // Either way `stopUsingItem` then emits `ITEM_INTERACT_FINISH`.
+                if remaining <= 1
+                    && region
+                        .players
+                        .get(&id)
+                        .is_some_and(|player| player.inventory.held(hand).item == item)
+                {
+                    send_use_item_complete(region, id);
+                }
                 let used = held_or(region, id, hand, item);
                 use_vibration(
                     region,
@@ -407,7 +448,7 @@ pub(crate) fn tick(region: &mut Region) {
             player.use_item = None;
             player.sync.metadata_dirty = true;
             let used = player.inventory.held(hand).clone();
-            crate::player_horn::complete(region, id);
+            send_use_item_complete(region, id);
             use_vibration(
                 region,
                 id,
@@ -426,6 +467,7 @@ pub(crate) fn tick(region: &mut Region) {
         player.use_item = None;
         player.sync.metadata_dirty = true;
         let used = player.inventory.held(hand).clone();
+        send_use_item_complete(region, id);
         complete(region, id, hand, item);
         // `completeUsingItem`：`finishUsingItem` 之后 `stopUsingItem` 发 `ITEM_INTERACT_FINISH`，
         // 用的还是吃之前那一堆（官方的 `useItem`）。

@@ -35271,10 +35271,14 @@ public final class MobOracle {
             steps.get(tick).add(consumeStepJson(player, official));
             // 吃 / 喝音效粒子、`startUsingItem` 的装备 / 元数据动画包由客户端
             // 动画驱动；假世界只有一名玩家、没有观察者，Bamboo 也不发这几包。
-            // 它们的字节由 Bamboo 的单测覆盖，这里比效果 / 物品栏 / 状态包。
+            // 它们的字节由 Bamboo 的单测覆盖，这里比效果 / 物品栏 / 状态包和
+            // `completeUsingItem` 给本人的实体事件 9。
+            // Eating sounds and particles and the use-animation equipment / metadata packets
+            // are skipped; effects, inventory, state and the entity event 9 that
+            // `completeUsingItem` sends to the user are compared.
             for (byte[] body : all.takeRaw()) {
                 int id = bodyId(body);
-                if (id == 119 || id == 34 || id == 24 || id == 104 || id == 101) continue;
+                if (id == 119 || id == 24 || id == 104 || id == 101) continue;
                 packets.get(tick).add(Base64.getEncoder().encodeToString(body));
             }
             self.take();
@@ -35509,7 +35513,11 @@ public final class MobOracle {
 
     private static void playBundleUse(Official official, Writer out, Scene scene) throws Exception {
         Bytes all = new Bytes(official.registries);
-        all.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket;
+        // 音效和实体事件（`ServerPlayer.completeUsingItem` 的事件 9），Rust 一侧同样过滤。
+        // Sounds and entity events (event 9 from `ServerPlayer.completeUsingItem`), filtered
+        // the same way on the Rust side.
+        all.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
         StubList list = (StubList) official.server.getPlayerList();
         official.server.sequences = new RandomSequences();
         FakeLevel level = FakeLevel.create(official);
@@ -35551,7 +35559,8 @@ public final class MobOracle {
         player.getInventory().setItem(player.getInventory().getSelectedSlot(), bundle);
         Bytes self = new Bytes(official.registries);
         self.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket
-                || packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
         level.bundlePlayer = player;
         level.bundlePlayerSoundSink = self;
         RecordingListener connection = allocate(RecordingListener.class);
