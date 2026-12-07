@@ -214,7 +214,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     }
     // `WanderingTrader` 的 `UseItemGoal` 走同一条 `updatingUsingItem()`。
     if mob.mob_type == super::MobType::WanderingTrader && !me.removed {
-        super::wandering_trader::use_tick(me, mob);
+        super::wandering_trader::use_tick(me, mob, ctx);
     }
     if mob.spear_charge.is_some() && !me.removed {
         super::spear::use_tick(me, mob, ctx);
@@ -1040,8 +1040,16 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
     mob.y_head_rot_o = mob.y_head_rot;
     mob.y_body_rot_o = mob.y_body_rot;
     tick_effects(me, mob, ctx);
-    // `Mob.baseTick`：先取随机数，再拿自增前的值比较。
-    if is_alive(me, mob) {
+    // `Mob.baseTick`：先取随机数，再拿自增前的值比较。盔甲架和假人不是 `Mob`，
+    // 没有这一步，也就不取这个数。
+    // `Mob.baseTick`: draw first, then compare with the pre-increment value. Armour
+    // stands and mannequins are not `Mob`s, so they skip the step and its draw.
+    if is_alive(me, mob)
+        && !matches!(
+            mob.mob_type,
+            super::MobType::ArmorStand | super::MobType::Mannequin
+        )
+    {
         let roll = me.random.next_int_bounded(1000);
         let time = mob.ambient_sound_time;
         mob.ambient_sound_time += 1;
@@ -4711,6 +4719,85 @@ pub(crate) fn equip_event_in_world(
     }
 }
 
+/// `LivingEntity.onEquipItem`（`setItemSlot` 里，生物的 `doesEmitEquipEvent` 恒真）：实体
+/// 已经 tick 过、新旧不是同一物品同一组件时，新物品的 `equippable` 正好指向这一格、生物不
+/// 静音就用自己的随机源取 `nextLong` 当种子放装备声；然后发 `EQUIP`（新物品没有
+/// `equippable` 时是 `UNEQUIP`）游戏事件。
+///
+/// `LivingEntity.onEquipItem` (inside `setItemSlot`; mobs always pass
+/// `doesEmitEquipEvent`): once the entity has ticked and the stacks differ, a new stack
+/// whose `equippable` names this slot plays its equip sound on a `nextLong` seed from the
+/// mob's random unless silent; then the `EQUIP` game event (`UNEQUIP` without
+/// `equippable`).
+pub(crate) fn on_equip_item(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) {
+    if let Some(event) = on_equip_item_effects(me, mob, slot, old, new) {
+        own_game_event(me, ctx, event);
+    }
+}
+
+/// [`on_equip_item`] 拿不到 `EntityCtx` 的版本（交互里用）：装备声照样放、`nextLong`
+/// 照样取，把要发的 `EQUIP` / `UNEQUIP` 交回调用方。
+///
+/// The [`on_equip_item`] form for paths without an `EntityCtx` (interactions): the equip
+/// sound and its `nextLong` happen here; the `EQUIP` / `UNEQUIP` to post is returned.
+pub(crate) fn on_equip_item_effects(
+    me: &mut Entity,
+    mob: &mut Mob,
+    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) -> Option<crate::game_event::GameEvent> {
+    if me.first_tick || old.is_same_item_same_components(new) {
+        return None;
+    }
+    let equippable = super::equine::interact::equippable(new);
+    if !mob.silent
+        && let Some(equippable) = &equippable
+        && super::equipment::equipment_slot_from_registry(equippable.slot) == slot
+    {
+        let seed = me.random.next_long();
+        if let Some(sound) = registered_sound_name(&equippable.equip_sound) {
+            mob.events.push(MobEvent::Sound {
+                sound,
+                volume: 1.0,
+                pitch: 1.0,
+                position: me.position,
+                hostile: mob.mob_type.sound_is_hostile(),
+                seed: Some(seed),
+            });
+        }
+    }
+    Some(if equippable.is_some() {
+        crate::game_event::GameEvent::Equip
+    } else {
+        crate::game_event::GameEvent::Unequip
+    })
+}
+
+/// 注册表里的音效名；内联的音效没有名字。
+///
+/// The registered sound name; inline sounds have none.
+pub(crate) fn registered_sound_name(
+    sound: &mc_bamboo_protocol::components::cursor::Holder<
+        mc_bamboo_protocol::components::value::SoundEvent,
+    >,
+) -> Option<&'static str> {
+    match sound {
+        mc_bamboo_protocol::components::cursor::Holder::Id(id) => usize::try_from(*id)
+            .ok()
+            .and_then(|id| mc_bamboo_data::sounds::SOUND_EVENTS.get(id))
+            .map(|sound| sound.name),
+        mc_bamboo_protocol::components::cursor::Holder::Inline(_) => None,
+    }
+}
+
 /// `LivingEntity.knockback`。
 pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, dz: f64) {
     // `EnderDragon.knockback`：坐着时不被击退。 / A sitting dragon ignores knockback.
@@ -5672,26 +5759,6 @@ fn animal_death_drops(
     loot: bool,
 ) {
     let by_player = mob.last_hurt_by_player_memory_time > 0;
-    // `Allay.dropEquipment`：背包和主手各掉一份，且不受 `PREVENT_EQUIPMENT_DROP` 之外的规则影响。
-    if mob.mob_type == super::MobType::Allay {
-        // 主手掉出去以后 `setItemSlot(MAINHAND, EMPTY)`：`onEquipItem` 发 `UNEQUIP`。
-        // `setItemSlot(MAINHAND, EMPTY)` after the held item drops: `onEquipItem` sends
-        // `UNEQUIP`.
-        let held = mob
-            .equipment
-            .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
-        let unequip = if held.is_empty() {
-            None
-        } else {
-            equip_event_kind(me, held, &mc_bamboo_protocol::item::ItemStack::empty())
-        };
-        for stack in super::allay::drop_equipment(mob) {
-            ctx.emit(Command::DropItem { stack }, me);
-        }
-        if let Some(event) = unequip {
-            own_game_event(me, ctx, event);
-        }
-    }
     if loot {
         ctx.emit(
             Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
@@ -5712,6 +5779,20 @@ fn animal_death_drops(
             ) {
                 super::skeleton_drops::drop_worn_stack(me, ctx, stack);
             }
+        }
+    }
+    // `Allay.dropEquipment` 排在战利品表和 `dropCustomDeathLoot` 之后：背包全掉，主手没被
+    // 上面按掉落几率掉走、又没有消失诅咒时才掉，`setItemSlot(MAINHAND, EMPTY)` 发 `UNEQUIP`。
+    // `Allay.dropEquipment` comes after the loot table and `dropCustomDeathLoot`: the
+    // inventory drops, and the held stack only when the roll above left it and it is not
+    // cursed with vanishing; `setItemSlot(MAINHAND, EMPTY)` sends `UNEQUIP`.
+    if mob.mob_type == super::MobType::Allay {
+        let (inventory, held) = super::allay::drop_equipment(mob);
+        for stack in inventory {
+            ctx.emit(Command::DropItem { stack }, me);
+        }
+        if let Some(stack) = held {
+            super::skeleton_drops::drop_worn_stack(me, ctx, stack);
         }
     }
     if experience {

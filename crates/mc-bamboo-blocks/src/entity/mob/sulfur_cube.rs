@@ -640,11 +640,15 @@ pub fn collect_equipment_changes(mob: &mut Mob, new_body: ItemStack) {
     state.body = new_body.clone();
     mob.equipment.set(EquipmentSlot::Body, new_body.clone());
     let matching = matching_archetypes(&new_body);
-    // `collectEquipmentChanges`：装了方块就 `removeAllGoals(goal -> true)` 并把
-    // speed 清零；卸下时 `registerGoals()` 重建目标表。
+    // `collectEquipmentChanges`：装了方块就 `removeAllGoals(goal -> true)` 并
+    // `Mob.setSpeed(0)`（speed 和前进输入 zza 一起清零）；卸下时 `registerGoals()` 重建目标表。
+    // `collectEquipmentChanges`: with a block, `removeAllGoals(goal -> true)` and
+    // `Mob.setSpeed(0)` (clearing both speed and the forward input zza); without one,
+    // `registerGoals()` rebuilds the goals.
     if !new_body.is_empty() {
         mob.goals.clear_running();
         mob.speed = 0.0;
+        mob.zza = 0.0;
     } else {
         let mut navigation = mob.navigation.clone();
         mob.goals = goals(&mut navigation);
@@ -672,23 +676,86 @@ pub fn collect_equipment_changes(mob: &mut Mob, new_body: ItemStack) {
     mob.sulfur_cube.archetypes = matching;
 }
 
-/// `equipItem`：成年、且还没吞过同种物品时把 1 个放进 BODY。
-/// 官方在替换时先把旧物品以 `spawnAtLocation` 吐出来；这里只记装备变化，
-/// 掉落由游戏层的 [`collect_equipment_changes`] 调用方处理。
+/// [`equip_item`] 吞下一个物品之后要调用方落地的部分。
 ///
-/// `equipItem`: put one item in BODY when adult and not already carrying that
-/// item. Vanilla spawns the old item when replacing; the caller handles the drop.
-pub fn equip_item(mob: &mut Mob, stack: &ItemStack) -> bool {
+/// What the caller lands after [`equip_item`] swallows an item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Swallowed {
+    /// 换下来的旧方块：调用方在 [`passenger_offset`] 处 `spawnAtLocation`。
+    ///
+    /// The previous block, spawned by the caller at [`passenger_offset`].
+    pub spat: Option<ItemStack>,
+    /// `setItemSlot` 里 `onEquipItem` 的 `EQUIP` / `UNEQUIP`，来源是这只立方体。
+    ///
+    /// The `EQUIP` / `UNEQUIP` from `onEquipItem` inside `setItemSlot`, sourced by the cube.
+    pub event: Option<crate::game_event::GameEvent>,
+}
+
+/// `equipItem`：成年、且还没吞过同种物品时把 1 个放进 BODY。官方先把别的旧方块
+/// `spawnAtLocation` 吐到 `PASSENGER` 附着点均值处，再 `setItemSlotAndDropWhenKilled`
+/// （`onEquipItem` 的装备声 / 事件，BODY 改成必掉），最后放吞下的声音。
+///
+/// `equipItem`: put one item in BODY when adult and not already carrying that item.
+/// Vanilla first spits a different old block out at the average `PASSENGER` attachment,
+/// then `setItemSlotAndDropWhenKilled` (the `onEquipItem` sound / event, BODY becomes a
+/// guaranteed drop), and finally plays the absorb sound.
+pub fn equip_item(me: &mut Entity, mob: &mut Mob, stack: &ItemStack) -> Option<Swallowed> {
     if mob.age < 0 {
-        return false;
+        return None;
     }
-    if has_body_item(mob) && mob.equipment.get(EquipmentSlot::Body).item == stack.item {
-        return false;
+    let old = mob.equipment.get(EquipmentSlot::Body).clone();
+    if !old.is_empty() && old.item == stack.item {
+        return None;
     }
     let mut one = stack.clone();
     one.count = 1;
+    let event = super::living::on_equip_item_effects(me, mob, EquipmentSlot::Body, &old, &one);
     collect_equipment_changes(mob, one);
-    true
+    mob.equipment.set_drop_chance(
+        EquipmentSlot::Body,
+        super::equipment::GUARANTEED_DROP_CHANCE,
+    );
+    super::living::play_sound(me, mob, ABSORB_SOUND, 1.0, 1.0);
+    Some(Swallowed {
+        spat: (!old.is_empty()).then_some(old),
+        event,
+    })
+}
+
+/// `SulfurCube.shear`：`setItemSlot(BODY, EMPTY)`（`onEquipItem` 的 `UNEQUIP`），旧方块
+/// 由调用方在 [`passenger_offset`] 处吐出，放吐出声，100 刻内不再拾取。返回旧方块和
+/// 要发的事件。
+///
+/// `SulfurCube.shear`: `setItemSlot(BODY, EMPTY)` (the `UNEQUIP` of `onEquipItem`); the
+/// caller spits the old block out at [`passenger_offset`]; plays the eject sound and
+/// blocks pickups for 100 ticks. Returns the old block and the event to post.
+pub fn shear(me: &mut Entity, mob: &mut Mob) -> (ItemStack, Option<crate::game_event::GameEvent>) {
+    let old = mob.equipment.get(EquipmentSlot::Body).clone();
+    let event = super::living::on_equip_item_effects(
+        me,
+        mob,
+        EquipmentSlot::Body,
+        &old,
+        &ItemStack::empty(),
+    );
+    collect_equipment_changes(mob, ItemStack::empty());
+    super::living::play_sound(me, mob, EJECT_SOUND, 1.0, 1.0);
+    mob.sulfur_cube.pickup_timer = PICKUP_TIMER_DURATION;
+    (old, event)
+}
+
+/// `getAttachments().getAverage(PASSENGER)`：类型没登记乘客点，退回 `(0, 高, 0)`，
+/// 再随 `getDefaultDimensions` 按大小缩放（`Vec3.multiply` 用 float 转 double）。
+///
+/// `getAttachments().getAverage(PASSENGER)`: the type registers no passenger point, so it
+/// falls back to `(0, height, 0)`, scaled by the size with `getDefaultDimensions`.
+pub fn passenger_offset(mob: &Mob) -> Vec3 {
+    let height = entity_types::FACTS[MobType::SulfurCube.entity_type() as usize].height;
+    Vec3::new(
+        0.0,
+        f64::from(height) * f64::from(mob.cube.size as f32),
+        0.0,
+    )
 }
 
 /// 四种叫声按官方类分派：`isTiny()` 用幼年音，落地声在装了方块时换成 bounce。
@@ -853,7 +920,6 @@ pub fn interact(
 ) -> Option<super::interact::MobInteraction> {
     use crate::InteractionResult;
     use mc_bamboo_data::{items, tags::item_tags};
-    use mc_bamboo_protocol::item::ItemStack;
 
     let held = &req.held;
     if mob.is_baby() {
@@ -894,26 +960,40 @@ pub fn interact(
         });
     }
     if held.item == items::SHEARS && has_body_item(mob) {
-        let old = mob.sulfur_cube.body.clone();
-        mob.sulfur_cube.pickup_timer = PICKUP_TIMER_DURATION;
-        collect_equipment_changes(mob, ItemStack::empty());
-        crate::entity::mob::living::play_sound(me, mob, EJECT_SOUND, 1.0, 1.0);
+        // `shear()` 的 `UNEQUIP`（来源是自己）在玩家的 `SHEAR` 之前。
+        // `shear()`'s `UNEQUIP` (sourced by the cube) comes before the player's `SHEAR`.
+        let (old, event) = shear(me, mob);
+        let mut game_events: Vec<_> = event.map(|event| (event, false)).into_iter().collect();
+        game_events.push((crate::game_event::GameEvent::Shear, true));
         return Some(super::interact::MobInteraction {
             result: InteractionResult::Success,
             shear: true,
             damage_held: true,
             drop_stack: Some(old),
+            drop_offset: passenger_offset(mob),
             sheared_equipment: true,
-            game_events: vec![(crate::game_event::GameEvent::Shear, true)],
+            game_events,
             ..super::interact::MobInteraction::pass()
         });
     }
-    if is_swallowable(held) && equip_item(mob, held) {
-        crate::entity::mob::living::play_sound(me, mob, ABSORB_SOUND, 1.0, 1.0);
+    if is_swallowable(held) {
+        // 吞不下（幼年、同种）时官方直接 `PASS`，不再往父类走。
+        // When it cannot swallow (baby, same item) vanilla returns `PASS` without the parent.
+        let Some(swallowed) = equip_item(me, mob, held) else {
+            return Some(super::interact::MobInteraction::pass());
+        };
+        let mut game_events: Vec<_> = swallowed
+            .event
+            .map(|event| (event, false))
+            .into_iter()
+            .collect();
+        game_events.push((crate::game_event::GameEvent::EntityInteract, false));
         return Some(super::interact::MobInteraction {
             result: InteractionResult::SuccessServer,
             shrink_held: !req.creative,
-            game_events: vec![(crate::game_event::GameEvent::EntityInteract, false)],
+            drop_stack: swallowed.spat,
+            drop_offset: passenger_offset(mob),
+            game_events,
             ..super::interact::MobInteraction::pass()
         });
     }
@@ -1177,9 +1257,9 @@ mod tests {
         let stone = BlockPos::new(1, 64, 0);
         world.set_block(stone, BlockState(blocks::STONE), crate::world::UPDATE_ALL);
         let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
-        cube.with_mob(|_, mob| {
+        cube.with_mob(|me, mob| {
             mob.no_ai = true;
-            assert!(equip_item(mob, &ItemStack::new(items::TNT, 1)));
+            assert!(equip_item(me, mob, &ItemStack::new(items::TNT, 1)).is_some());
             mob.sulfur_cube.fuse = 1;
             mob.effects
                 .add(EffectInstance::new(mob_effect::WIND_CHARGED, 200));
@@ -1217,17 +1297,59 @@ mod tests {
 
     #[test]
     fn equipping_a_block_recomputes_derived_values() {
+        let mut me = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
         let mut mob = Mob::new(MobType::SulfurCube);
         assert!(!has_body_item(&mob));
-        assert!(equip_item(&mut mob, &ItemStack::new(items::TNT, 1)));
+        assert!(equip_item(&mut me, &mut mob, &ItemStack::new(items::TNT, 1)).is_some());
         assert!(has_body_item(&mob));
         assert_eq!(mob.sulfur_cube.archetypes, vec![Archetype::Explosive]);
         assert_eq!(mob.sulfur_cube.explosion.unwrap().power, 3.0);
         // 同种物品拒绝，换成别的物品会重生原型。
-        assert!(!equip_item(&mut mob, &ItemStack::new(items::TNT, 1)));
-        assert!(equip_item(&mut mob, &ItemStack::new(items::MAGMA_BLOCK, 1)));
+        assert!(equip_item(&mut me, &mut mob, &ItemStack::new(items::TNT, 1)).is_none());
+        assert!(equip_item(&mut me, &mut mob, &ItemStack::new(items::MAGMA_BLOCK, 1)).is_some());
         assert_eq!(mob.sulfur_cube.archetypes, vec![Archetype::Hot]);
         assert_eq!(mob.sulfur_cube.contact_damages.len(), 1);
         assert!(mob.sulfur_cube.explosion.is_none());
+    }
+
+    /// `equipItem` 换方块：旧方块吐出来，`setItemSlotAndDropWhenKilled` 发 `UNEQUIP`（首刻
+    /// 不发）、把 BODY 改成必掉；`shear` 也发 `UNEQUIP` 并交回旧方块。吐出位置是
+    /// `PASSENGER` 附着点均值 `(0, 0.49F × 大小, 0)`。
+    ///
+    /// `equipItem` swapping blocks spits the old one out; `setItemSlotAndDropWhenKilled`
+    /// emits `UNEQUIP` (not on the first tick) and makes BODY a guaranteed drop; `shear`
+    /// emits `UNEQUIP` too and hands back the old block. Both spit at the average
+    /// `PASSENGER` attachment `(0, 0.49F * size, 0)`.
+    #[test]
+    fn swallowing_and_shearing_spit_the_old_block_and_post_unequip() {
+        use crate::game_event::GameEvent;
+        let mut me = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
+        let mut mob = Mob::new(MobType::SulfurCube);
+        mob.cube.size = 2;
+        let first =
+            equip_item(&mut me, &mut mob, &ItemStack::new(items::DIRT, 1)).expect("swallows dirt");
+        assert_eq!(
+            first,
+            Swallowed {
+                spat: None,
+                event: None
+            }
+        );
+        me.first_tick = false;
+        let second = equip_item(&mut me, &mut mob, &ItemStack::new(items::COAL_BLOCK, 3))
+            .expect("swallows a coal block");
+        assert_eq!(second.spat.map(|stack| stack.item), Some(items::DIRT));
+        assert_eq!(second.event, Some(GameEvent::Unequip));
+        assert_eq!(mob.equipment.get(EquipmentSlot::Body).count, 1);
+        assert!(mob.equipment.is_preserved(EquipmentSlot::Body));
+        let (old, event) = shear(&mut me, &mut mob);
+        assert_eq!(old.item, items::COAL_BLOCK);
+        assert_eq!(event, Some(GameEvent::Unequip));
+        assert!(!has_body_item(&mob));
+        assert_eq!(mob.sulfur_cube.pickup_timer, PICKUP_TIMER_DURATION);
+        assert_eq!(
+            passenger_offset(&mob),
+            Vec3::new(0.0, f64::from(0.49_f32) * 2.0, 0.0)
+        );
     }
 }

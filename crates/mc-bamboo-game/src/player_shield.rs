@@ -633,4 +633,45 @@ mod tests {
             Some(GameEvent::ItemInteractFinish)
         );
     }
+
+    /// 山羊冲撞那样在伤害之外单独问一次盾牌（`apply_item_blocking_player`）时，
+    /// 破盾 `stopUsingItem` 的 `ITEM_INTERACT_FINISH` 也要投递出去。
+    ///
+    /// Asking the shield on its own, as a goat ram does (`apply_item_blocking_player`),
+    /// still delivers the `ITEM_INTERACT_FINISH` of the disabling `stopUsingItem`.
+    #[test]
+    fn a_separate_shield_check_delivers_its_game_events() {
+        use mc_bamboo_blocks::{
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            game_event::GameEvent,
+        };
+        use mc_bamboo_core::BlockPos;
+
+        let sensor = BlockPos::new(2, 64, 0);
+        let (mut region, id) = region_with_shield();
+        raise(&mut region, id, 5);
+        region
+            .chunks
+            .set_block(sensor, mc_bamboo_data::blocks::SCULK_SENSOR);
+        {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+        }
+        let blocked = {
+            let (mut level, ticks) = region.entity_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.apply_item_blocking_player(id.0, melee_from(Vec3::new(0.5, 64.0, 2.5), 5.0), 6.0)
+        };
+        assert_eq!(blocked, 6.0);
+        assert!(region.players[&id].weapon_use.is_none());
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(event, _, _)| event),
+            Some(GameEvent::ItemInteractFinish)
+        );
+    }
 }

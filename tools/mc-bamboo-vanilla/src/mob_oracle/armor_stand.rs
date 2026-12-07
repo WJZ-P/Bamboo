@@ -45,6 +45,17 @@ pub(super) struct ArmorStandCase {
     #[serde(default)]
     steps: Vec<Vec<i64>>,
     frames: Vec<Vec<i64>>,
+    /// `armor_stand_equip_events`：每刻架子随机源的种子（装备声的 `nextLong`）。
+    ///
+    /// `armor_stand_equip_events`: the stand's random seed each tick (the equip sound's
+    /// `nextLong`).
+    #[serde(default)]
+    seeds: Vec<i64>,
+    /// `armor_stand_equip_events`：每刻的游戏事件（`名字@x,y,z|来源|状态`）。
+    ///
+    /// `armor_stand_equip_events`: each tick's game events (`name@x,y,z|source|state`).
+    #[serde(default)]
+    events: Vec<Vec<String>>,
 }
 
 /// `saveWithoutId` 不带 `id`，而 Bamboo 的 `write_mob` 带：这是两种入口的格式差异，
@@ -106,7 +117,9 @@ impl Report {
             | "armor_stand_cart_near"
             | "armor_stand_cart_far"
             | "armor_stand_cart_chest" => self.replay_armor_stand_fall(case),
-            "armor_stand_equip" => self.replay_armor_stand_equip(case),
+            "armor_stand_equip" | "armor_stand_equip_events" => {
+                self.replay_armor_stand_equip(case);
+            }
             "armor_stand_break" => self.replay_armor_stand_break(case),
             "armor_stand_arrow" => self.replay_armor_stand_arrow(case),
             name => self.mismatch(format!("unknown armour stand scene {name}")),
@@ -174,20 +187,25 @@ impl Report {
         let mut ticks = BlockTicks::default();
         ticks.set_time(START_TIME);
         let id = spawn_stand(&mut level, &mut ticks, Vec3::new(0.5, 64.0, 0.5), true);
+        let events = case.name == "armor_stand_equip_events";
+        if events {
+            level.game_event_listeners.observed = Some(Vec::new());
+        }
         let mut player_held = (0_i32, 0_i32);
         for (tick, expected) in case.frames.iter().enumerate() {
             let mut consumes = false;
             if tick > 0 {
                 ticks.set_time(START_TIME + tick as i64);
                 if let Some(step) = case.steps.iter().find(|s| s[0] == tick as i64) {
+                    let count = step.get(3).copied().unwrap_or(1) as i32;
                     let held = if step[1] == 0 {
                         ItemStack::empty()
                     } else {
-                        ItemStack::new(step[1] as i32, 1)
+                        ItemStack::new(step[1] as i32, count)
                     };
                     // 官方夹具每刻都先把手里那一堆设成步骤给的，再跑交互。
                     // The vanilla fixture sets the held stack from the step before each interaction.
-                    player_held = (step[1] as i32, if step[1] == 0 { 0 } else { 1 });
+                    player_held = (step[1] as i32, if step[1] == 0 { 0 } else { count });
                     let request = equip_request(held, step[2] as f64 / 10.0);
                     let mut world = World::new(&mut level, &mut ticks);
                     let outcome = world.interact_mob(id, &request);
@@ -195,7 +213,10 @@ impl Report {
                     if let Some(replacement) = outcome.replacement {
                         player_held = (replacement.item, replacement.count);
                     } else if outcome.shrink_held {
-                        player_held = (0, 0);
+                        player_held.1 -= 1;
+                        if player_held.1 <= 0 {
+                            player_held = (0, 0);
+                        }
                     }
                 }
                 let mut world = World::new(&mut level, &mut ticks);
@@ -207,6 +228,32 @@ impl Report {
                     "{} tick {tick}: official {expected:?}, bamboo {ours:?}",
                     case.name
                 ));
+            }
+            if events {
+                let seed = level.entities.get(id).map(|stand| stand.random.state());
+                if seed != case.seeds.get(tick).copied() {
+                    self.mismatch(format!(
+                        "{} tick {tick} seed: official {:?}, bamboo {seed:?}",
+                        case.name,
+                        case.seeds.get(tick)
+                    ));
+                }
+                let ours: Vec<String> = level
+                    .game_event_listeners
+                    .observed
+                    .as_mut()
+                    .map(std::mem::take)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(event, at, context)| super::game_event_line(event, at, &context))
+                    .collect();
+                if Some(&ours) != case.events.get(tick) {
+                    self.mismatch(format!(
+                        "{} tick {tick} game events: official {:?}, bamboo {ours:?}",
+                        case.name,
+                        case.events.get(tick)
+                    ));
+                }
             }
             self.steps += 1;
         }

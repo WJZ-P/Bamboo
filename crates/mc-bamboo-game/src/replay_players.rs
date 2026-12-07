@@ -153,20 +153,28 @@ impl ReplayPlayers {
         ))
     }
 
-    /// 山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`），返回挡下的量。
+    /// 山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`），返回挡下的量和
+    /// 这期间攒下的游戏事件。
     ///
-    /// A goat ram asking the shield on its own; returns the blocked amount.
+    /// A goat ram asking the shield on its own; returns the blocked amount and the game
+    /// events queued meanwhile.
     pub fn apply_item_blocking(
         &mut self,
         target: EntityUid,
         source: DamageSource,
         amount: f32,
         level_random: &mc_bamboo_blocks::LevelRandom,
-    ) -> f32 {
+    ) -> (f32, Vec<mc_bamboo_blocks::level::PendingGameEvent>) {
         let mut parts = self.region.hurt_parts();
         parts.level_random = level_random;
-        crate::player_shield::apply_item_blocking(&mut parts, PlayerId(target), &source, amount)
-            .blocked
+        let blocked = crate::player_shield::apply_item_blocking(
+            &mut parts,
+            PlayerId(target),
+            &source,
+            amount,
+        )
+        .blocked;
+        (blocked, std::mem::take(&mut parts.game_events))
     }
 
     /// 让玩家朝 `yaw`（身体和头一起），举盾的格挡角度读头的朝向。

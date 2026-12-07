@@ -1016,9 +1016,9 @@ impl Behavior {
             }
             Self::UseBonemeal(state) => {
                 set_bonemeal_crop_target(state.crop_pos, cx);
-                cx.mob
-                    .equipment
-                    .set(EquipmentSlot::MainHand, ItemStack::new(items::BONE_MEAL, 1));
+                // `setItemSlot(MAINHAND, 骨粉)`：骨粉没有 `equippable`，`onEquipItem` 发 `UNEQUIP`。
+                // `setItemSlot(MAINHAND, bone meal)`: no `equippable`, so `onEquipItem` emits `UNEQUIP`.
+                set_main_hand(cx, ItemStack::new(items::BONE_MEAL, 1));
                 state.next_work_cycle = cx.time;
                 state.time_worked = 0;
             }
@@ -1136,9 +1136,7 @@ impl Behavior {
                 state.next_ok_start = cx.time + 40;
             }
             Self::UseBonemeal(state) => {
-                cx.mob
-                    .equipment
-                    .set(EquipmentSlot::MainHand, ItemStack::empty());
+                set_main_hand(cx, ItemStack::empty());
                 state.last_session = i64::from(cx.me.tick_count);
             }
             Self::SleepInBed { next_ok_start_time } if cx.mob.villager.sleeping => {
@@ -1912,6 +1910,16 @@ fn harvest_tick(state: &mut HarvestFarmlandState, cx: &mut Cx) {
         }
     }
     state.time_worked += 1;
+}
+
+/// `setItemSlot(MAINHAND, stack)`：走 `onEquipItem`（换了东西才发事件，首刻不发）。
+///
+/// `setItemSlot(MAINHAND, stack)` through `onEquipItem` (an event only when the stack
+/// changes, none on the first tick).
+fn set_main_hand(cx: &mut Cx, stack: ItemStack) {
+    let old = cx.mob.equipment.get(EquipmentSlot::MainHand).clone();
+    living::on_equip_item(cx.me, cx.mob, cx.ctx, EquipmentSlot::MainHand, &old, &stack);
+    cx.mob.equipment.set(EquipmentSlot::MainHand, stack);
 }
 
 fn bonemeal_valid_pos(blocks: &dyn BlockView, pos: BlockPos) -> bool {

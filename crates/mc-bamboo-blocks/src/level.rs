@@ -1688,15 +1688,22 @@ pub trait Level: LevelSideState + LevelEntities {
     }
 
     /// `Block.getDrops`，`destroyBlock` 在移除方块之前按战利品表算出的每一组。
+    /// `breaker_type` 是破坏方块的实体类型（`THIS_ENTITY`），没有实体时是 `None`。
     ///
     /// 空堆也交给调用方 `popResource`：官方对每一组都取三次位置偏移。
     /// 方块 oracle 把表换成空表，这里默认返回空，不额外取数。
     ///
     /// `Block.getDrops`, the stacks `destroyBlock` computes before removing the block.
+    /// `breaker_type` is the breaking entity's type (`THIS_ENTITY`), `None` without one.
     /// Even an empty stack reaches `popResource` in vanilla, which draws three position
     /// offsets. The block oracle empties those tables, so the default here draws nothing.
-    fn block_loot_drops(&mut self, state: BlockState, pos: BlockPos) -> Vec<ItemStack> {
-        let _ = (state, pos);
+    fn block_loot_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        breaker_type: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let _ = (state, pos, breaker_type);
         Vec::new()
     }
 
@@ -2217,19 +2224,22 @@ pub trait Level: LevelSideState + LevelEntities {
     }
 
     /// 精确驱动当场对玩家调一次 `LivingEntity.applyItemBlocking(level, source, amount)`
-    /// （山羊冲撞在伤害之外单独问一次盾牌，挡下了就把击退减半）。返回挡下的量；
-    /// `None` 表示这一层做不到，按没挡算。
+    /// （山羊冲撞在伤害之外单独问一次盾牌，挡下了就把击退减半）。返回挡下的量和
+    /// 这期间攒下的游戏事件（破盾 `stopUsingItem` 的 `ITEM_INTERACT_FINISH`），事件由
+    /// 世界按顺序投递；`None` 表示这一层做不到，按没挡算。
     ///
     /// Calls `LivingEntity.applyItemBlocking(level, source, amount)` on a player at once
     /// in the precise driver (a goat ram asks the shield separately from the damage and
-    /// halves the knockback when it blocks). Returns the blocked amount; `None` means
-    /// this level cannot, which counts as not blocked.
+    /// halves the knockback when it blocks). Returns the blocked amount and the game
+    /// events queued meanwhile (the `ITEM_INTERACT_FINISH` of a disabling
+    /// `stopUsingItem`), which the world delivers in order; `None` means this level
+    /// cannot, which counts as not blocked.
     fn apply_item_blocking_now(
         &mut self,
         _target: crate::entity::EntityUid,
         _source: crate::entity::mob::DamageSource,
         _amount: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, Vec<PendingGameEvent>)> {
         None
     }
 
@@ -3297,6 +3307,13 @@ pub enum PlayerHit {
         bed: BlockPos,
         yaw: f32,
         accepted: AcceptedHit,
+        /// 判定命中时（离床之前）已经攒下的游戏事件：受伤借用要为离床重建，
+        /// 这些事件跟着这个值走，由世界在离床前先投递。
+        ///
+        /// Game events already queued while the hit was accepted, before the bed exit:
+        /// the hurt borrow is rebuilt for the exit, so they travel with this value and
+        /// the world delivers them before leaving the bed.
+        game_events: Vec<PendingGameEvent>,
     },
 }
 

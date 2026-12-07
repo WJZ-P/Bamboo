@@ -2597,8 +2597,13 @@ impl Level for Recording<'_> {
         value
     }
 
-    fn block_loot_drops(&mut self, state: BlockState, pos: BlockPos) -> Vec<ItemStack> {
-        let value = self.level.block_loot_drops(state, pos);
+    fn block_loot_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        breaker_type: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let value = self.level.block_loot_drops(state, pos, breaker_type);
         self.read(Some(pos), K_DROPS, (1_u8, state.0, hash_slots(&value)));
         self.uncacheable(Uncacheable::Random);
         value
@@ -3535,7 +3540,7 @@ impl Level for Recording<'_> {
         target: EntityUid,
         source: crate::entity::mob::DamageSource,
         amount: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, Vec<crate::level::PendingGameEvent>)> {
         self.note_entities(33);
         self.level.apply_item_blocking_now(target, source, amount)
     }

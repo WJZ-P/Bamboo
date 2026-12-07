@@ -597,11 +597,20 @@ pub(super) fn lay_egg_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityC
     if mob.turtle.lay_egg_counter < 1 {
         set_laying_egg(mob, true);
     } else if mob.turtle.lay_egg_counter > 200 {
-        // `level.playSound` 的随机音高在落地层取，蛋数用海龟自己的随机源。
+        // `level.playSound` 的随机音高在落地层取，蛋数用海龟自己的随机源。音效放在海龟自己的
+        // 方块位置（`turtle.blockPosition()`），蛋在目标沙子上面那格。
         // The sound pitch uses the world random in the landing layer; the egg count uses
-        // the turtle's own random.
+        // the turtle's own random. The sound plays at the turtle's own block position
+        // (`turtle.blockPosition()`); the eggs go above the target sand.
         let eggs = me.random.next_int_bounded(4) + 1;
-        ctx.emit(Command::LayTurtleEgg { pos: target, eggs }, me);
+        ctx.emit(
+            Command::LayTurtleEgg {
+                pos: target,
+                sound_pos: me.block_position(),
+                eggs,
+            },
+            me,
+        );
         mob.turtle.has_egg = false;
         set_laying_egg(mob, false);
         mob.in_love = 600;

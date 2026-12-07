@@ -2,7 +2,9 @@
 //!
 //! Sulfur-cube per-tick comparison and save round trip.
 
-use mc_bamboo_blocks::entity::mob::{MobType, sulfur_cube};
+use mc_bamboo_blocks::entity::KindPublic;
+use mc_bamboo_blocks::entity::mob::{MobType, interact::MobInteractRequest, sulfur_cube};
+use mc_bamboo_core::Hand;
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_protocol::packet::play::EquipmentSlot;
 
@@ -25,6 +27,53 @@ struct SulfurFrame {
     state: Option<SulfurState>,
     level_seed: i64,
     spawned: i32,
+    /// `sulfur_cube_interact`：这一刻的游戏事件（`名字@x,y,z|来源|状态`）。
+    ///
+    /// `sulfur_cube_interact`: this tick's game events (`name@x,y,z|source|state`).
+    #[serde(default)]
+    events: Option<Vec<String>>,
+    /// `sulfur_cube_interact`：这一刻新掉落物的 `[物品, 数量, x, y, z 原始位]`。
+    ///
+    /// `sulfur_cube_interact`: this tick's new drops as `[item, count, x, y, z bits]`.
+    #[serde(default)]
+    drops: Option<Vec<[i64; 5]>>,
+    /// `sulfur_cube_interact`：BODY 掉落几率的 float 原始位。
+    ///
+    /// `sulfur_cube_interact`: the raw float bits of the BODY drop chance.
+    #[serde(default)]
+    body_chance: Option<i32>,
+}
+
+/// `sulfur_cube_interact` 的交互日程：第几刻、玩家手里拿什么。
+///
+/// The `sulfur_cube_interact` schedule: which tick and what the player holds.
+fn interact_held(tick: usize) -> Option<ItemStack> {
+    use mc_bamboo_data::items;
+    match tick {
+        3 | 5 => Some(ItemStack::new(items::COAL_BLOCK, 2)),
+        7 => Some(ItemStack::new(items::SHEARS, 1)),
+        9 => Some(ItemStack::new(items::WHITE_WOOL, 1)),
+        _ => None,
+    }
+}
+
+/// Java 夹具里的玩家：`FIRST_ID + 1024`，站在 (2.5, 61, 0.5)。
+///
+/// The Java fixture's player: `FIRST_ID + 1024`, standing at (2.5, 61, 0.5).
+fn interact_request(first_id: i32, held: ItemStack) -> MobInteractRequest {
+    MobInteractRequest {
+        player_uid: first_id + 1024,
+        player_uuid: ((1_u128 << 64) | 3).to_be_bytes(),
+        hand: Hand::Main,
+        held,
+        creative: false,
+        position: Vec3::new(2.5, 61.0, 0.5),
+        player_height: 1.8,
+        sneaking: false,
+        difficulty: 2,
+        hit_pos: None,
+        spectator: false,
+    }
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -158,7 +207,7 @@ impl Report {
                 .set_base_for_oracle(mc_bamboo_data::registries::attribute::GRAVITY, 0.08);
             sulfur_cube::set_size(me, mob, 2, true);
             let body = match case.name.as_str() {
-                "sulfur_cube_swallow" => Some(mc_bamboo_data::items::DIRT),
+                "sulfur_cube_swallow" | "sulfur_cube_interact" => Some(mc_bamboo_data::items::DIRT),
                 "sulfur_cube_hot" => Some(mc_bamboo_data::items::MAGMA_BLOCK),
                 "sulfur_cube_explosive" | "sulfur_cube_fuse" => Some(mc_bamboo_data::items::TNT),
                 _ => None,
@@ -178,10 +227,17 @@ impl Report {
         let mut tracking = EntityTracking::default();
         let sound_source = mc_bamboo_blocks::LegacyRandom::new(12345);
         let break_test = self.break_test.clone();
+        let interact = case.name == "sulfur_cube_interact";
+        if interact {
+            level.game_event_listeners.observed = Some(Vec::new());
+        }
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick != 0 {
                 ticks.set_time(1000 + tick as i64);
                 let mut world = World::new(&mut level, &mut ticks);
+                if interact && let Some(held) = interact_held(tick) {
+                    world.interact_mob(id, &interact_request(case.first_id, held));
+                }
                 world.tick_entities();
             }
             let events = level.entities.take_mob_events();
@@ -222,7 +278,55 @@ impl Report {
                 ));
             }
             // 这一刻新生成的实体数（爆炸掉落的物品）。 / Entities spawned this tick (blast drops).
-            let spawned = level.entities.take_spawn_snapshots().len() as i32;
+            let snapshots = level.entities.take_spawn_snapshots();
+            let spawned = snapshots.len() as i32;
+            if interact {
+                let drops: Vec<[i64; 5]> = snapshots
+                    .iter()
+                    .filter_map(|snap| match &snap.kind {
+                        KindPublic::Item { stack, .. } => Some([
+                            i64::from(stack.item),
+                            i64::from(stack.count),
+                            snap.position.x.to_bits() as i64,
+                            snap.position.y.to_bits() as i64,
+                            snap.position.z.to_bits() as i64,
+                        ]),
+                        _ => None,
+                    })
+                    .collect();
+                if Some(&drops) != expected.drops.as_ref() {
+                    self.mismatch(format!(
+                        "{label} drops: official {:?}, bamboo {drops:?}",
+                        expected.drops
+                    ));
+                }
+                let events: Vec<String> = level
+                    .game_event_listeners
+                    .observed
+                    .as_mut()
+                    .map(std::mem::take)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(event, at, context)| super::game_event_line(event, at, &context))
+                    .collect();
+                if Some(&events) != expected.events.as_ref() {
+                    self.mismatch(format!(
+                        "{label} game events: official {:?}, bamboo {events:?}",
+                        expected.events
+                    ));
+                }
+                let chance = level.entities.get(id).map(|entity| {
+                    entity.kind.mob().map_or(0, |mob| {
+                        mob.equipment.drop_chance(EquipmentSlot::Body).to_bits() as i32
+                    })
+                });
+                if chance != expected.body_chance {
+                    self.mismatch(format!(
+                        "{label} body drop chance: official {:?}, bamboo {chance:?}",
+                        expected.body_chance
+                    ));
+                }
+            }
             if spawned != expected.spawned {
                 self.mismatch(format!(
                     "{label} spawned: official {}, bamboo {spawned}",

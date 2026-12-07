@@ -923,7 +923,18 @@ impl<'a> World<'a> {
     ) -> (bool, Option<crate::level::ItemBlocked>) {
         let outcome = match hit {
             crate::level::PlayerHit::Resolved(outcome) => outcome,
-            crate::level::PlayerHit::Wake { bed, yaw, accepted } => {
+            crate::level::PlayerHit::Wake {
+                bed,
+                yaw,
+                accepted,
+                game_events,
+            } => {
+                // 离床前就攒下的事件按发生顺序先投递，再离床、续算伤害。
+                // Events queued before the bed exit go out first, in order; then the
+                // player leaves the bed and the hit resumes.
+                for pending in game_events {
+                    self.game_event(pending.event, pending.position, pending.context);
+                }
                 let spot = self.leave_player_bed(bed, yaw);
                 let outcome = finish_waking(self.level, accepted, spot);
                 self.push_effect(Effect::UpdateSleepingPlayerList);
@@ -946,20 +957,28 @@ impl<'a> World<'a> {
         (outcome.hurt, outcome.blocked)
     }
 
-    /// `LivingEntity.applyItemBlocking` 对玩家：精确驱动当场问盾牌，返回挡下的量；
-    /// 别的驱动按没挡算。
+    /// `LivingEntity.applyItemBlocking` 对玩家：精确驱动当场问盾牌，投递期间攒下的
+    /// 游戏事件（破盾的 `ITEM_INTERACT_FINISH`），返回挡下的量；别的驱动按没挡算。
     ///
     /// `LivingEntity.applyItemBlocking` on a player: the precise driver asks the shield
-    /// at once and returns the blocked amount; other drivers count it as unblocked.
+    /// at once and delivers the game events queued meanwhile (a disabled shield's
+    /// `ITEM_INTERACT_FINISH`), returning the blocked amount; other drivers count it as
+    /// unblocked.
     pub fn apply_item_blocking_player(
         &mut self,
         target: crate::entity::EntityUid,
         source: crate::entity::mob::DamageSource,
         amount: f32,
     ) -> f32 {
-        self.level
-            .apply_item_blocking_now(target, source, amount)
-            .unwrap_or(0.0)
+        let Some((blocked, game_events)) =
+            self.level.apply_item_blocking_now(target, source, amount)
+        else {
+            return 0.0;
+        };
+        for pending in game_events {
+            self.game_event(pending.event, pending.position, pending.context);
+        }
+        blocked
     }
 
     /// 山羊冲撞把玩家撞开（`LivingEntity.knockback`）：只有精确驱动能当场做。
@@ -2927,6 +2946,9 @@ impl<'a> World<'a> {
                             MobType::Mooshroom => !mob.is_baby(),
                             MobType::Bogged => !mob.bogged_sheared,
                             MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
+                            // `SulfurCube.readyForShearing` 只看 BODY 有没有东西。
+                            // `SulfurCube.readyForShearing` only checks BODY.
+                            MobType::SulfurCube => mob::sulfur_cube::has_body_item(mob),
                             _ => false,
                         }
                 });
@@ -3495,9 +3517,10 @@ impl<'a> World<'a> {
         &mut self,
         state: BlockState,
         pos: BlockPos,
+        breaker_type: Option<i32>,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         self.note_access(pos, true);
-        self.level.block_loot_drops(state, pos)
+        self.level.block_loot_drops(state, pos, breaker_type)
     }
 
     /// 官方 `BlockState.spawnAfterBreak(level, pos, tool, dropExperience)`。
@@ -4340,16 +4363,19 @@ impl<'a> World<'a> {
     }
 
     /// `Level.destroyBlock(pos, dropResources, breaker, updateLimit)`：同
-    /// [`Self::destroy_block`]，`BLOCK_DESTROY` 的源实体是 `breaker`。
+    /// [`Self::destroy_block`]，`BLOCK_DESTROY` 的源实体是 `breaker`，掉落的战利品上下文
+    /// 也带着它（`THIS_ENTITY`，雪和紫颂花的表要它在场才掉东西）。
     ///
     /// `Level.destroyBlock(pos, dropResources, breaker, updateLimit)`: as
-    /// [`Self::destroy_block`], with `breaker` as the `BLOCK_DESTROY` source entity.
+    /// [`Self::destroy_block`], with `breaker` as the `BLOCK_DESTROY` source entity and as
+    /// `THIS_ENTITY` in the drops' loot context (the snow and chorus flower tables drop only
+    /// when it is present).
     pub fn destroy_block_by(
         &mut self,
         pos: BlockPos,
         drop: bool,
         limit: u32,
-        breaker: Option<crate::entity::EntityUid>,
+        breaker: Option<&crate::entity::Entity>,
     ) -> bool {
         let state = self.block_state(pos);
         if state.is_air() {
@@ -4357,7 +4383,7 @@ impl<'a> World<'a> {
         }
         state.spawn_destroy_particles(self, pos);
         if drop {
-            self.drop_resources(state, pos);
+            self.drop_resources_by(state, pos, breaker.map(|entity| entity.kind.entity_type()));
         }
         let fluid = self.fluid_state(pos);
         let removed = self.set_block_limited(pos, fluid.legacy_block(), UPDATE_ALL, limit);
@@ -4366,7 +4392,7 @@ impl<'a> World<'a> {
             self.game_event_at_block(
                 crate::game_event::GameEvent::BlockDestroy,
                 pos,
-                breaker,
+                breaker.map(|entity| entity.id),
                 Some(state),
             );
         }
@@ -4408,8 +4434,22 @@ impl<'a> World<'a> {
     /// losing its support, decaying leaves, melting snow, a sponge absorbing kelp and eating a
     /// candle cake.
     pub fn drop_resources(&mut self, state: BlockState, pos: BlockPos) {
+        self.drop_resources_by(state, pos, None);
+    }
+
+    /// `Block.dropResources(state, level, pos, blockEntity, entity, tool)` 带实体的那个重载：
+    /// 同 [`Self::drop_resources`]，`breaker_type` 是 `THIS_ENTITY` 的实体类型。
+    ///
+    /// The `Block.dropResources(state, level, pos, blockEntity, entity, tool)` overload with
+    /// an entity: as [`Self::drop_resources`], with `breaker_type` as the `THIS_ENTITY` type.
+    pub fn drop_resources_by(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        breaker_type: Option<i32>,
+    ) {
         if let Some(drop_state) = self.effective_drop_state(state, pos) {
-            for stack in self.block_loot_drops(drop_state, pos) {
+            for stack in self.block_loot_drops(drop_state, pos, breaker_type) {
                 self.pop_resource(pos, stack);
             }
         }
@@ -5593,6 +5633,15 @@ impl<'a> World<'a> {
                 let Some(mob) = mob.mob_mut() else {
                     return crate::entity::mob::interact::MobInteraction::pass();
                 };
+                // 盔甲架和假人不是 `Mob`：它们自己的 `interact` 吃掉动作也不发
+                // `ENTITY_INTERACT`。
+                // Armour stands and mannequins are not `Mob`s: their own `interact`
+                // consuming the action posts no `ENTITY_INTERACT`.
+                let is_mob = !matches!(
+                    mob.mob_type,
+                    crate::entity::mob::MobType::ArmorStand
+                        | crate::entity::mob::MobType::Mannequin
+                );
                 let outcome = crate::entity::mob::interact::interact(
                     me,
                     mob,
@@ -5623,7 +5672,7 @@ impl<'a> World<'a> {
                 // `Mob.interact`: `gameEvent(ENTITY_INTERACT, player)` at this mob when
                 // `mobInteract` consumes the action (`Player.interactOn` emits the same event
                 // for an item's own `interactLivingEntity`).
-                if outcome.result.consumes_action() {
+                if is_mob && outcome.result.consumes_action() {
                     self.game_event(
                         crate::game_event::GameEvent::EntityInteract,
                         me.position,
@@ -7184,6 +7233,57 @@ mod tests {
         state::HORIZONTAL_FACING,
         testing::{TestLevel, break_block},
     };
+
+    /// 打醒睡着的玩家：离床前就攒下的事件先投递，续算伤害的事件排在后面。
+    ///
+    /// Waking a sleeper: events queued before the bed exit are delivered first, the
+    /// resumed hit's events after them.
+    #[test]
+    fn a_waking_hit_delivers_the_events_queued_before_the_bed_exit_first() {
+        use crate::{
+            game_event::{GameEvent, dispatch::EventContext},
+            level::{AcceptedHit, PendingGameEvent, PlayerHit},
+        };
+        let mut level = TestLevel::new();
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::new();
+        let before = PendingGameEvent {
+            event: GameEvent::ItemInteractFinish,
+            position: Vec3::new(0.5, 64.0, 0.5),
+            context: EventContext::default(),
+        };
+        let after = PendingGameEvent {
+            event: GameEvent::EntityDamage,
+            ..before
+        };
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let hit = PlayerHit::Wake {
+                bed: BlockPos::new(0, 64, 0),
+                yaw: 0.0,
+                accepted: AcceptedHit {
+                    dealt: 3.0,
+                    previous_fire: None,
+                },
+                game_events: vec![before],
+            };
+            let (hurt, _) = world.resolve_player_hit(1, hit, |_, _, _| crate::PlayerHurtNow {
+                hurt: true,
+                game_events: vec![after],
+                ..crate::PlayerHurtNow::default()
+            });
+            assert!(hurt);
+        }
+        let events: Vec<_> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, _)| event)
+            .collect();
+        assert_eq!(
+            events,
+            [GameEvent::ItemInteractFinish, GameEvent::EntityDamage]
+        );
+    }
 
     /// 数自己被 tick 了几次的测试方块实体，用来验证冻结时留在表里、顺序不变。
     struct Counter {

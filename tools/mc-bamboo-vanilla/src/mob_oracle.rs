@@ -1909,7 +1909,7 @@ impl Level for MobLevel {
         target: mc_bamboo_blocks::entity::EntityUid,
         source: DamageSource,
         amount: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, Vec<mc_bamboo_blocks::level::PendingGameEvent>)> {
         let game = self.game.as_mut()?;
         Some(game.apply_item_blocking(target, source, amount, &self.random))
     }
@@ -2166,13 +2166,15 @@ impl Level for MobLevel {
         self.facts.halloween
     }
 
-    /// `Block.getDrops`：破门时门的下半被形状更新拆掉，掉一扇门（官方 `dropResources`）。
+    /// `Block.getDrops`：破门时门的下半被形状更新拆掉，掉一扇门（官方 `dropResources`）；
+    /// 凋灵破方块时凋灵是 `THIS_ENTITY`。
     fn block_loot_drops(
         &mut self,
         state: BlockState,
         pos: BlockPos,
+        breaker_type: Option<i32>,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        self.loot_drops(state, pos, None, None)
+        self.loot_drops(state, pos, None, breaker_type)
     }
 
     /// `BlockBehaviour.onExplosionHit` 的 `getDrops`（`DESTROY`，不带 `EXPLOSION_RADIUS`）。
@@ -7179,10 +7181,13 @@ fn hurt_sounds(
         let name = mc_bamboo_data::sounds::SOUND_EVENTS
             .get(sound as usize)
             .map_or("", |def| def.name);
+        // 海龟产卵音也算进来（和 Java 一侧同一个筛选）。
+        // The turtle lay sound counts too (the same filter as the Java side).
         source != mc_bamboo_data::sounds::PLAYERS.id()
             && (name == "minecraft:enchant.thorns.hit"
                 || name.ends_with(".hurt")
-                || name.ends_with(".death"))
+                || name.ends_with(".death")
+                || name == "minecraft:entity.turtle.lay_egg")
     }
     let row = |sound: i32, source: u8, at: Vec3, volume: f32, pitch: f32| {
         [

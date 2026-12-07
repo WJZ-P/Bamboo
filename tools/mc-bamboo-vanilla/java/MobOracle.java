@@ -2670,6 +2670,26 @@ public final class MobOracle {
             }
             loot.player(0.5, 64.0, 28.5, Items.AIR);
             scenes.add(loot);
+            // 空手的猪灵捡起脚边的铁头盔戴上：`equipItemIfPossible` 的 `setItemSlot` 放装备声、
+            // 抽一次 `nextLong`，之后闲逛的随机数接着比。
+            // An empty-handed piglin picks up the iron helmet at its feet and wears it: the
+            // `setItemSlot` inside `equipItemIfPossible` plays the equip sound on a `nextLong`
+            // draw, and the strolling randomness after it is compared.
+            Scene helmet = new Scene("piglin_pickup_helmet").ticks(200).difficulty(2).drops().gameEvents();
+            helmet.pickupLoot = true;
+            Scenes.ground(helmet, 16);
+            helmet.mob(93, 0.5, 64.0, 0.5, 0.0F, 4241L, 4);
+            helmet.groundItem(1.5, 64.0, 0.5, Items.IRON_HELMET, 1);
+            scenes.add(helmet);
+            // 金头盔先拿在副手看 119 刻，看完 `stopHoldingOffHandItem` 再戴到头上，同样放装备声。
+            // A golden helmet is admired in the off hand for 119 ticks, then
+            // `stopHoldingOffHandItem` wears it, again with the equip sound.
+            Scene admire = new Scene("piglin_admire_helmet").ticks(260).difficulty(2).drops().gameEvents();
+            admire.pickupLoot = true;
+            Scenes.ground(admire, 16);
+            admire.mob(93, 0.5, 64.0, 0.5, 0.0F, 4243L, 4);
+            admire.groundItem(1.5, 64.0, 0.5, Items.GOLDEN_HELMET, 1);
+            scenes.add(admire);
         }
 
         static void setup(Scene scene, int index, Mob mob, FakeLevel level) throws Exception {
@@ -2778,6 +2798,13 @@ public final class MobOracle {
             if (name.equals("piglin_brute_home")
                     && mobs.getFirst().position().distanceToSqr(0.5, 64.0, 0.5) > 400.0) {
                 throw new IllegalStateException(name + " wandered off home");
+            }
+            if (name.equals("piglin_pickup_helmet") || name.equals("piglin_admire_helmet")) {
+                Item worn = name.equals("piglin_pickup_helmet") ? Items.IRON_HELMET : Items.GOLDEN_HELMET;
+                ItemStack head = mobs.getFirst().getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD);
+                if (!head.is(worn)) {
+                    throw new IllegalStateException(name + " never wore the helmet: " + head);
+                }
             }
         }
     }
@@ -4617,9 +4644,9 @@ public final class MobOracle {
             }
         }
 
-        /** 荆棘场景必须真的打回去过：至少记到一声 `enchant.thorns.hit`。 */
+        /** 荆棘场景必须真的打回去过：至少记到一声 `enchant.thorns.hit`（海龟产卵场景借这套音效比较，不算）。 */
         static void check(Scene scene, int thornsHits) {
-            if (scene.hurtSounds && thornsHits == 0) {
+            if (scene.hurtSounds && thornsHits == 0 && !scene.name.startsWith("zombie_turtle_")) {
                 throw new IllegalStateException(scene.name + " never triggered thorns");
             }
         }
@@ -4840,6 +4867,20 @@ public final class MobOracle {
                 lay.turtleEgg(0, 63, 0);
                 scenes.add(lay);
             }
+            // 石头地上只有一块沙子，海龟站在旁边一格、离沙子上方那格的中心不到 1：一开始就算
+            // 到了，原地产卵。产卵音效在海龟自己的方块位置放，不在蛋那格；逐刻比音效
+            // （`hurtSoundFilter` 也收产卵音）。
+            // Stone ground with a single sand block; the turtle stands in the neighbouring
+            // block within 1 of the centre above the sand, so it has arrived at once and lays
+            // in place. The lay sound plays at the turtle's own block position, not the
+            // egg's; sounds are compared per tick (`hurtSoundFilter` keeps the lay sound).
+            Scene walkLay = new Scene("zombie_turtle_egg_lay_beside").ticks(400).gameEvents();
+            walkLay.hurtSounds = true;
+            walkLay.fill(-12, 62, -12, 12, 63, 12, Scenes.STONE);
+            walkLay.fill(0, 63, 0, 0, 63, 0, SAND);
+            walkLay.mob(60, 1.15, 64.0, 0.5, 0.0F, 3L, 0);
+            walkLay.turtleEgg(0, 63, 0);
+            scenes.add(walkLay);
             // 离家 12 格、带着蛋：产卵目标够不着家，回家目标带着它往家走。
             // Twelve blocks from home and carrying an egg: the lay-egg goal cannot reach
             // home, so the go-home goal walks it back.
@@ -21802,6 +21843,11 @@ public final class MobOracle {
             llamas[i] = llama;
         }
 
+        // 商人手里的东西和它自己发的装备 / 使用 / 喝水事件（`UseItemGoal` 那一圈）。
+        // The trader's main hand and its own equip / use / drink events (the `UseItemGoal` round).
+        world.gameEventLog = new ArrayList<>();
+        world.gameEventSources = true;
+
         // 官方 `ServerEntity.sendChanges` 在每刻 `tick()` 之后调
         // `updateDataBeforeSync`，把 `isInvisible()` 跟着效果表刷新；这里用假的
         // 同步器重放这一步，不再额外显式调 `updateDataBeforeSync`。
@@ -21881,7 +21927,19 @@ public final class MobOracle {
                     .append(",\"drink\":").append(jsonString(traderGone ? "none" : wanderingDrink(trader)))
                     .append(",\"bright\":").append(world.isBrightOutside())
                     .append(",\"goals\":").append(jsonString(traderGone ? "" : runningGoals(trader.getGoalSelector())))
-                    .append(",\"offers\":").append(jsonString(traderGone ? "" : offersDigest(trader.getOffers())));
+                    .append(",\"offers\":").append(jsonString(traderGone ? "" : offersDigest(trader.getOffers())))
+                    .append(",\"mainHand\":").append(traderGone ? 0
+                            : BuiltInRegistries.ITEM.getId(trader.getMainHandItem().getItem()))
+                    .append(",\"events\":[");
+            boolean firstEvent = true;
+            for (String event : world.gameEventLog) {
+                if (!wanderingDrinkEvent(event, traderId)) continue;
+                if (!firstEvent) frames.append(',');
+                firstEvent = false;
+                frames.append(jsonString(event));
+            }
+            world.gameEventLog.clear();
+            frames.append(']');
             for (int i = 0; i < 2; i++) {
                 boolean llamaGone = llamas[i].isRemoved();
                 frames.append(",\"llama").append(i).append("\":")
@@ -21908,6 +21966,15 @@ public final class MobOracle {
         row.addProperty("ticks", ticks);
         row.add("frames", com.google.gson.JsonParser.parseString(frames.toString()));
         return row.toString();
+    }
+
+    /** 只留商人自己发的装备 / 使用物品 / 喝水事件；Rust 一侧用同样的过滤。 */
+    private static boolean wanderingDrinkEvent(String line, int traderId) {
+        String name = line.substring(0, line.indexOf('@'));
+        if (!List.of("minecraft:equip", "minecraft:unequip", "minecraft:item_interact_start",
+                "minecraft:item_interact_finish", "minecraft:drink").contains(name)) return false;
+        String[] parts = line.split("\\|");
+        return Integer.parseInt(parts[1]) == traderId;
     }
 
     private static String wanderingDrink(WanderingTrader trader) throws Exception {
@@ -22443,7 +22510,16 @@ public final class MobOracle {
                 new AScene("allay_duplicate", 140, null, new int[] {10, 2, 64, 0},
                         null, new int[] {30, 1, 0}, null, true),
                 // 悦灵旁放一头静止的牛、不放玩家：验证任意活体变体把 LOOK_TARGET 指向牛。
-                new AScene("allay_look_cow", 80, null, null, null, null, null, false)
+                new AScene("allay_look_cow", 80, null, null, null, null, null, false),
+                // 拿着带消失诅咒的小麦种子死掉：`Allay.dropEquipment` 看 `PREVENT_EQUIPMENT_DROP`，
+                // 主手那件留在手里不掉。
+                // Dying with vanishing-cursed wheat seeds in hand: `Allay.dropEquipment` checks
+                // `PREVENT_EQUIPMENT_DROP`, so the held stack stays and does not drop.
+                new AScene("allay_death_cursed", 12, null, null, null, null, null, false),
+                // 被玩家打死：先 `dropCustomDeathLoot` 给主手抽一次掉落几率，再 `dropEquipment`。
+                // Killed by a player: `dropCustomDeathLoot` rolls the main hand's drop chance
+                // before `dropEquipment`.
+                new AScene("allay_death_player", 12, null, null, null, null, null, true)
         );
         int cases = 0;
         for (AScene scene : scenes) {
@@ -22507,6 +22583,16 @@ public final class MobOracle {
                 world.tracked.add(cow);
             }
 
+            boolean death = scene.name().startsWith("allay_death_");
+            if (death) {
+                ItemStack held = new ItemStack(Items.WHEAT_SEEDS);
+                if (scene.name().endsWith("_cursed")) {
+                    held.enchant(official.registries.lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(
+                            net.minecraft.world.item.enchantment.Enchantments.VANISHING_CURSE), 1);
+                }
+                allay.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, held);
+            }
+
             long mobSeed = randomSeed(allay);
             long levelSeed = randomSeed(world.getRandom());
             StringBuilder frames = new StringBuilder("[");
@@ -22547,6 +22633,10 @@ public final class MobOracle {
                         dropped.setId(FIRST_ID + 10 + tick);
                         dropped.setNoPickUpDelay();
                         world.tracked.add(dropped);
+                    }
+                    if (death && tick == 5) {
+                        allay.hurtServer(world, player != null ? world.damageSources().playerAttack(player)
+                                : world.damageSources().genericKill(), 100.0F);
                     }
                     List<Entity> snapshot = new ArrayList<>(world.tracked);
                     for (Entity entity : snapshot) {
@@ -22686,8 +22776,9 @@ public final class MobOracle {
             playArmorStandFall(official, out, name);
             cases++;
         }
-        if (only == null || "armor_stand_equip".startsWith(only)) {
-            playArmorStandEquip(official, out);
+        for (String name : List.of("armor_stand_equip", "armor_stand_equip_events")) {
+            if (only != null && !name.startsWith(only)) continue;
+            playArmorStandEquip(official, out, name);
             cases++;
         }
         if (only == null || "armor_stand_break".startsWith(only)) {
@@ -22836,7 +22927,18 @@ public final class MobOracle {
     }
 
     /** 穿戴 / 取下装备：带点击高度，逐刻比 8 个槽位、玩家手持和交互结果。 */
-    private static void playArmorStandEquip(Official official, Writer out) throws Exception {
+    /**
+     * 穿戴 / 取下装备。`armor_stand_equip_events` 另外逐刻比架子的随机源（装备声的
+     * `nextLong`）和游戏事件（`onEquipItem` 的 `EQUIP` / `UNEQUIP`），手里一次拿多件
+     * （第 4 个数是件数），槽里有东西时官方不交换。
+     *
+     * <p>Equip / unequip. {@code armor_stand_equip_events} also compares the stand's random
+     * (the equip sound's {@code nextLong}) and game events ({@code EQUIP} / {@code UNEQUIP}
+     * from {@code onEquipItem}) each tick, and holds several items at once (the fourth number
+     * is the count); vanilla does not swap into an occupied slot then.
+     */
+    private static void playArmorStandEquip(Official official, Writer out, String name) throws Exception {
+        boolean events = name.equals("armor_stand_equip_events");
         FakeLevel level = FakeLevel.create(official);
         level.nextId = FIRST_ID;
         level.gameTime = START_TIME;
@@ -22864,8 +22966,18 @@ public final class MobOracle {
         player.setPos(2.5, 64.0, 0.5);
         level.playersList().add(player);
         level.tracked.add(player);
-        // {tick, held item id (0 = empty), click height * 10}
-        int[][] steps = {
+        // {tick, held item id (0 = empty), click height * 10[, held count]}
+        int stick = BuiltInRegistries.ITEM.getId(Items.STICK);
+        int[][] steps = events ? new int[][] {
+                // 第 1 刻架子还没 tick 过（`firstTick`），`onEquipItem` 什么都不做。
+                // Tick 1: the stand has not ticked yet (`firstTick`), so `onEquipItem` does nothing.
+                {1, BuiltInRegistries.ITEM.getId(Items.DIAMOND_HELMET), 18, 1},
+                {2, 0, 18, 0},
+                {3, BuiltInRegistries.ITEM.getId(Items.IRON_CHESTPLATE), 11, 1},
+                {4, stick, 3, 5},
+                {5, stick, 3, 5},
+                {6, 0, 11, 0},
+        } : new int[][] {
                 {1, BuiltInRegistries.ITEM.getId(Items.DIAMOND_HELMET), 18},
                 {2, 0, 18},
                 {3, BuiltInRegistries.ITEM.getId(Items.IRON_CHESTPLATE), 11},
@@ -22877,10 +22989,20 @@ public final class MobOracle {
         StringBuilder stepsJson = new StringBuilder("[");
         for (int i = 0; i < steps.length; i++) {
             if (i > 0) stepsJson.append(',');
-            stepsJson.append('[').append(steps[i][0]).append(',').append(steps[i][1])
-                    .append(',').append(steps[i][2]).append(']');
+            stepsJson.append('[');
+            for (int j = 0; j < steps[i].length; j++) {
+                if (j > 0) stepsJson.append(',');
+                stepsJson.append(steps[i][j]);
+            }
+            stepsJson.append(']');
         }
         stepsJson.append(']');
+        if (events) {
+            level.gameEventLog = new ArrayList<>();
+            level.gameEventSources = true;
+        }
+        StringBuilder seeds = new StringBuilder("[");
+        StringBuilder eventFrames = new StringBuilder("[");
         net.minecraft.world.entity.EquipmentSlot[] slots = {
                 net.minecraft.world.entity.EquipmentSlot.MAINHAND,
                 net.minecraft.world.entity.EquipmentSlot.OFFHAND,
@@ -22898,9 +23020,10 @@ public final class MobOracle {
                 level.gameTime++;
                 for (int[] step : steps) {
                     if (step[0] != tick) continue;
+                    int count = step.length > 3 ? step[3] : 1;
                     player.setItemInHand(InteractionHand.MAIN_HAND,
                             step[1] == 0 ? ItemStack.EMPTY
-                                    : new ItemStack(net.minecraft.world.item.Item.byId(step[1])));
+                                    : new ItemStack(net.minecraft.world.item.Item.byId(step[1]), count));
                     var result = stand.interact(player, InteractionHand.MAIN_HAND,
                             new Vec3(0.0, step[2] / 10.0, 0.0));
                     consumes = result.consumesAction();
@@ -22908,7 +23031,21 @@ public final class MobOracle {
                 stand.commonTick();
                 stand.tick();
             }
-            if (tick > 0) frames.append(',');
+            if (tick > 0) {
+                frames.append(',');
+                seeds.append(',');
+                eventFrames.append(',');
+            }
+            seeds.append(randomSeed(stand));
+            eventFrames.append('[');
+            if (events) {
+                for (int i = 0; i < level.gameEventLog.size(); i++) {
+                    if (i > 0) eventFrames.append(',');
+                    eventFrames.append(jsonString(level.gameEventLog.get(i)));
+                }
+                level.gameEventLog.clear();
+            }
+            eventFrames.append(']');
             var held = player.getItemInHand(InteractionHand.MAIN_HAND);
             frames.append('[').append(consumes ? 1 : 0)
                     .append(',').append(held.isEmpty() ? 0 : BuiltInRegistries.ITEM.getId(held.getItem()))
@@ -22920,8 +23057,10 @@ public final class MobOracle {
             }
             frames.append(']');
         }
-        out.write("{\"type\":\"armorStandScene\",\"name\":\"armor_stand_equip\",\"steps\":"
-                + stepsJson + ",\"frames\":" + frames + "]}\n");
+        out.write("{\"type\":\"armorStandScene\",\"name\":" + jsonString(name) + ",\"steps\":"
+                + stepsJson + ",\"frames\":" + frames + "]"
+                + (events ? ",\"seeds\":" + seeds + "],\"events\":" + eventFrames + "]" : "")
+                + "}\n");
     }
 
     /** 放置后掉落：盔甲架从空中落到石头地面上，逐刻比位置 / 速度 / 着地。 */
@@ -23598,8 +23737,21 @@ public final class MobOracle {
 
     /** 凋灵破坏方块：逐刻比扫描区 36 格方块是否还在，以及两种随机源。 */
     private static int playWitherDestroy(Official official, Writer out, String only) throws Exception {
-        String name = "wither_destroy_blocks";
-        if (only != null && !name.startsWith(only)) return 0;
+        int cases = 0;
+        // `wither_destroy_snow`：最底一层换成三层雪。雪的战利品表整池要求 `THIS_ENTITY`，
+        // 只有带上破坏者（凋灵）才掉雪球，`popResource` 再取世界随机数。
+        // `wither_destroy_snow`: the bottom layer is three snow layers. The snow loot pool
+        // requires `THIS_ENTITY`, so snowballs drop (and `popResource` draws from the level
+        // random) only with the breaking wither in the context.
+        for (String name : new String[] {"wither_destroy_blocks", "wither_destroy_snow"}) {
+            if (only != null && !name.startsWith(only)) continue;
+            cases += playWitherDestroy(official, out, name, name.endsWith("_snow"));
+        }
+        return cases;
+    }
+
+    private static int playWitherDestroy(Official official, Writer out, String name, boolean snow)
+            throws Exception {
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.nextId = FIRST_ID;
@@ -23619,7 +23771,10 @@ public final class MobOracle {
             for (int y = 64; y <= 67; y++) {
                 for (int z = -1; z <= 1; z++) {
                     if (x == 0 && z == 0) continue; // 凋灵身体所在列留空
-                    level.blocks.put(BlockPos.asLong(x, y, z), Blocks.STONE.defaultBlockState());
+                    BlockState state = snow && y == 64
+                            ? Blocks.SNOW.defaultBlockState().setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, 3)
+                            : Blocks.STONE.defaultBlockState();
+                    level.blocks.put(BlockPos.asLong(x, y, z), state);
                 }
             }
         }
@@ -25236,7 +25391,8 @@ public final class MobOracle {
                 "villager_p4_bell",
                 "villager_p4_raid_bell",
                 "villager_p4_raid_victory",
-                "villager_p4_farmer"
+                "villager_p4_farmer",
+                "villager_p4_bonemeal"
         };
         int count = 0;
         for (String name : scenes) {
@@ -25276,6 +25432,7 @@ public final class MobOracle {
                 case "villager_p4_bell" -> 75;
                 case "villager_p4_raid_bell" -> 100;
                 case "villager_p4_raid_victory" -> 90;
+                case "villager_p4_bonemeal" -> 200;
                 default -> 90;
             };
             long sensorDelay = 1L;
@@ -25322,7 +25479,15 @@ public final class MobOracle {
                 world.blockEntities.put(bell.asLong(), bellBe);
                 watchPois.add(bed);
                 watchPois.add(bell);
-            } else if (name.equals("villager_p4_farmer")) {
+            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")) {
+                // 骨粉场景：同一块地上是刚种下的小麦，农民身上只有骨粉，`UseBonemeal` 拿起
+                // 骨粉（`UNEQUIP`）、催熟、放下（`UNEQUIP`）。场景跑 200 刻，等农民从工作站
+                // 回到地边。
+                // The bone meal scene: the same plot holds freshly planted wheat and the farmer
+                // carries only bone meal, so `UseBonemeal` takes it in hand (`UNEQUIP`), grows
+                // the crop and puts it away (`UNEQUIP`). It runs 200 ticks so the farmer comes
+                // back from the job site to the plot.
+                boolean bonemeal = name.equals("villager_p4_bonemeal");
                 BlockPos ws = new BlockPos(0, 64, 4);
                 world.placeWorkstation(ws, Blocks.COMPOSTER.defaultBlockState());
                 BlockState wetFarm = Blocks.FARMLAND.defaultBlockState()
@@ -25330,8 +25495,13 @@ public final class MobOracle {
                 world.blocks.put(BlockPos.asLong(2, 63, 0), wetFarm);
                 world.blocks.put(BlockPos.asLong(3, 63, 0), wetFarm);
                 BlockState ripeWheat = Blocks.WHEAT.defaultBlockState()
-                        .setValue(net.minecraft.world.level.block.CropBlock.AGE, 7);
+                        .setValue(net.minecraft.world.level.block.CropBlock.AGE, bonemeal ? 0 : 7);
                 world.blocks.put(BlockPos.asLong(2, 64, 0), ripeWheat);
+                if (bonemeal) {
+                    // 第二格也种上，`HarvestFarmland` 没有空耕地可去。
+                    // The second plot is planted too, leaving `HarvestFarmland` no bare farmland.
+                    world.blocks.put(BlockPos.asLong(3, 64, 0), ripeWheat);
+                }
                 watchPois.add(ws);
                 watchBlocks.add(new BlockPos(2, 64, 0));
                 watchBlocks.add(new BlockPos(3, 64, 0));
@@ -25397,7 +25567,8 @@ public final class MobOracle {
             if (name.equals("villager_p4_compete")) {
                 addVillager.accept(new double[] {-0.5, 64.0, 0.5}, 71L);
                 addVillager.accept(new double[] {13.5, 64.0, 0.5}, 73L);
-            } else if (name.equals("villager_p4_farmer")) {
+            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")) {
+                boolean bonemeal = name.equals("villager_p4_bonemeal");
                 addVillager.accept(new double[] {1.5, 64.0, 0.5}, 71L);
                 Villager farmer = villagers.get(0);
                 var farmerProf = world.registryAccess()
@@ -25413,16 +25584,18 @@ public final class MobOracle {
                 put(net.minecraft.world.entity.ai.Brain.class, farmer.getBrain(), "lastScheduleUpdate", -9999L);
                 farmer.getBrain().updateActivityFromSchedule(
                         world.environmentAttributes(), world.getGameTime(), farmer.position());
-                farmer.getInventory().addItem(new ItemStack(Items.WHEAT_SEEDS, 4));
+                farmer.getInventory().addItem(new ItemStack(bonemeal ? Items.BONE_MEAL : Items.WHEAT_SEEDS, 4));
                 setRandom(farmer, 71L);
                 BrainOracle.reseedShuffles(farmer, randomSeed(farmer));
                 BrainOracle.fixSensorDelays(farmer, sensorDelay);
 
-                var dropped = new net.minecraft.world.entity.item.ItemEntity(
-                        world, 1.5, 64.0, 1.5, new ItemStack(Items.WHEAT_SEEDS, 2), 0.0, 0.0, 0.0);
-                dropped.setId(FIRST_ID + 10);
-                dropped.setNoPickUpDelay();
-                world.tracked.add(dropped);
+                if (!bonemeal) {
+                    var dropped = new net.minecraft.world.entity.item.ItemEntity(
+                            world, 1.5, 64.0, 1.5, new ItemStack(Items.WHEAT_SEEDS, 2), 0.0, 0.0, 0.0);
+                    dropped.setId(FIRST_ID + 10);
+                    dropped.setNoPickUpDelay();
+                    world.tracked.add(dropped);
+                }
             } else if (name.equals("villager_p4_raid_victory")) {
                 // 种子 75 让 `CelebrateVillagersSurvivedRaid` 在场景里真的放一枚烟花，
                 // 好对拍烟花生成事件。
@@ -25435,7 +25608,8 @@ public final class MobOracle {
             // 农民场景比整段刻循环的游戏事件（收割的 BLOCK_DESTROY、播种的 BLOCK_PLACE 等）。
             // The farmer scene compares the whole tick loop's game events (harvest
             // BLOCK_DESTROY, planting BLOCK_PLACE and so on).
-            boolean recordEvents = name.equals("villager_p4_farmer");
+            boolean recordEvents = name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal");
+            boolean usedBonemeal = false;
             if (recordEvents) {
                 world.gameEventLog = new ArrayList<>();
                 world.gameEventSources = true;
@@ -25495,12 +25669,16 @@ public final class MobOracle {
                             : "null";
                     int seeds = v.getInventory().countItem(Items.WHEAT_SEEDS);
                     int wheat = v.getInventory().countItem(Items.WHEAT);
+                    int boneMeal = v.getInventory().countItem(Items.BONE_MEAL);
+                    int mainHand = BuiltInRegistries.ITEM.getId(v.getMainHandItem().getItem());
+                    if (name.equals("villager_p4_bonemeal") && boneMeal < 4) usedBonemeal = true;
                     frames.append("{\"brain\":").append(jsonString(BrainOracle.dump(v)))
                             .append(",\"motion\":").append(projectileMotion(v))
                             .append(",\"seed\":").append(randomSeed(v))
                             .append(",\"profession\":").append(jsonString(prof))
                             .append(",\"sleepingPos\":").append(sleepJson)
-                            .append(",\"inv\":[").append(seeds).append(',').append(wheat).append("]}");
+                            .append(",\"inv\":[").append(seeds).append(',').append(wheat)
+                            .append(',').append(boneMeal).append(',').append(mainHand).append("]}");
                 }
                 frames.append("],\"poiTickets\":[");
                 for (int i = 0; i < watchPois.size(); i++) {
@@ -25547,6 +25725,9 @@ public final class MobOracle {
                 frames.append("]}");
             }
             frames.append(']');
+            if (name.equals("villager_p4_bonemeal") && !usedBonemeal) {
+                throw new IllegalStateException("villager_p4_bonemeal never used bone meal");
+            }
 
             out.write("{\"type\":\"villagerPhase4\",\"name\":" + jsonString(name)
                     + ",\"clockStart\":" + clockStart
@@ -27678,7 +27859,14 @@ public final class MobOracle {
                         .append(count).append(']');
             }
             world.spawned.clear();
-            frames.append("],\"levelSeed\":").append(randomSeed(world.getRandom())).append('}');
+            // 最近一次伤害的类型：直接读字段，`getLastDamageSource` 会顺手清掉过期的那个。
+            // The latest damage type, read from the field: `getLastDamageSource` would also
+            // clear a stale one.
+            DamageSource lastDamage = (DamageSource) get(LivingEntity.class, golem, "lastDamageSource");
+            frames.append("],\"levelSeed\":").append(randomSeed(world.getRandom()))
+                    .append(",\"damage\":").append(jsonString(lastDamage == null ? "-"
+                            : lastDamage.typeHolder().getRegisteredName()))
+                    .append('}');
             if (prey != null && golem.getTarget() == prey) covered = true;
             if (shear && (golem.getEntityData().get((net.minecraft.network.syncher.EntityDataAccessor<Byte>)
                     readStatic(golem.getClass(), "DATA_PUMPKIN_ID")) & 0xFF) == 0) covered = true;
@@ -35696,11 +35884,17 @@ public final class MobOracle {
      */
     private static int playSulfurCube(Official official, Writer out, String only) throws Exception {
         String[] names = {"sulfur_cube_hop", "sulfur_cube_swallow", "sulfur_cube_hot",
-                "sulfur_cube_explosive", "sulfur_cube_fuse"};
+                "sulfur_cube_explosive", "sulfur_cube_fuse", "sulfur_cube_interact"};
         int cases = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
-            int ticks = name.equals("sulfur_cube_fuse") ? 125 : 60;
+            // `sulfur_cube_interact`：吞着泥土的立方体被玩家喂煤块（吐出泥土）、再喂同种
+            // （`PASS`）、剪刀剪下、再喂羊毛；逐刻再比游戏事件、新掉落物的位置和 BODY 掉落几率。
+            // `sulfur_cube_interact`: a dirt cube is fed a coal block (spitting the dirt), the
+            // same item again (`PASS`), sheared, then fed wool; each tick also compares game
+            // events, the new drops' positions and the BODY drop chance.
+            boolean interact = name.equals("sulfur_cube_interact");
+            int ticks = name.equals("sulfur_cube_fuse") ? 125 : interact ? 12 : 60;
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.levelEvents = new ArrayList<>();
@@ -35732,9 +35926,9 @@ public final class MobOracle {
             // 吞下的方块用 setItemSlotAndDropWhenKilled 写进 BODY；官方的
             // collectEquipmentChanges 在 setItemSlot 时重算原型。
             if (name.equals("sulfur_cube_swallow") || name.equals("sulfur_cube_hot")
-                    || name.equals("sulfur_cube_explosive") || name.equals("sulfur_cube_fuse")) {
+                    || name.equals("sulfur_cube_explosive") || name.equals("sulfur_cube_fuse") || interact) {
                 var item = name.equals("sulfur_cube_hot") ? Items.MAGMA_BLOCK
-                        : name.equals("sulfur_cube_swallow") ? Items.DIRT : Items.TNT;
+                        : name.equals("sulfur_cube_swallow") || interact ? Items.DIRT : Items.TNT;
                 cube.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(item));
             }
             if (name.equals("sulfur_cube_fuse")) {
@@ -35751,11 +35945,33 @@ public final class MobOracle {
                 setRandom(cube, 0x5EED_5EEDL);
             }
             world.tracked.add(cube);
+            ServerPlayer player = null;
+            if (interact) {
+                player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 3L), "CubeOracle"), ClientInformation.createDefault());
+                player.setId(FIRST_ID + 1024);
+                player.setPos(2.5, 61.0, 0.5);
+                // 玩家不进世界的玩家表：Rust 侧只拿交互请求，`checkDespawn` 两边都找不到人。
+                // The player stays out of the level's player list: the Rust side only has
+                // the interaction request, so `checkDespawn` finds nobody on either side.
+                world.gameEventLog = new ArrayList<>();
+                world.gameEventSources = true;
+            }
             var frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 if (tick > 0) {
                     world.gameTime++;
                     world.spawned.clear();
+                    var held = !interact ? null : switch (tick) {
+                        case 3, 5 -> new ItemStack(Items.COAL_BLOCK, 2);
+                        case 7 -> new ItemStack(Items.SHEARS);
+                        case 9 -> new ItemStack(Items.WOOL.white());
+                        default -> null;
+                    };
+                    if (held != null) {
+                        player.setItemInHand(InteractionHand.MAIN_HAND, held);
+                        cube.interact(player, InteractionHand.MAIN_HAND, cube.position());
+                    }
                     if (!cube.isRemoved()) {
                         cube.checkDespawn();
                         cube.commonTick();
@@ -35764,6 +35980,28 @@ public final class MobOracle {
                 }
                 frames.append(tick == 0 ? "" : ",");
                 frames.append("{\"gone\":").append(cube.isRemoved());
+                if (interact) {
+                    frames.append(",\"events\":[");
+                    for (int i = 0; i < world.gameEventLog.size(); i++) {
+                        if (i > 0) frames.append(',');
+                        frames.append(jsonString(world.gameEventLog.get(i)));
+                    }
+                    world.gameEventLog.clear();
+                    frames.append("],\"drops\":[");
+                    boolean first = true;
+                    for (Entity spawned : world.spawned) {
+                        if (!(spawned instanceof net.minecraft.world.entity.item.ItemEntity drop)) continue;
+                        if (!first) frames.append(',');
+                        first = false;
+                        frames.append('[').append(BuiltInRegistries.ITEM.getId(drop.getItem().getItem()))
+                                .append(',').append(drop.getItem().getCount())
+                                .append(',').append(Double.doubleToRawLongBits(drop.getX()))
+                                .append(',').append(Double.doubleToRawLongBits(drop.getY()))
+                                .append(',').append(Double.doubleToRawLongBits(drop.getZ())).append(']');
+                    }
+                    frames.append("],\"bodyChance\":").append(Float.floatToRawIntBits(
+                            cube.getDropChances().byEquipment(net.minecraft.world.entity.EquipmentSlot.BODY)));
+                }
                 if (!cube.isRemoved()) {
                     frames.append(",\"motion\":").append(projectileMotion(cube))
                             .append(",\"seed\":").append(randomSeed(cube))
@@ -39377,9 +39615,11 @@ public final class MobOracle {
                 String path = sound.value().location().getPath();
                 boolean trident = path.startsWith("item.trident.")
                         || path.startsWith("entity.player.attack.");
+                // 海龟产卵音也算进来：它的位置是海龟自己的方块，不是蛋那格。
+                // The turtle lay sound counts too: it plays at the turtle's block, not the egg's.
                 boolean hurt = source != net.minecraft.sounds.SoundSource.PLAYERS
                         && (path.equals("enchant.thorns.hit") || path.endsWith(".hurt")
-                                || path.endsWith(".death"));
+                                || path.endsWith(".death") || path.equals("entity.turtle.lay_egg"));
                 if ((!tridentSoundFilter || trident) && (!hurtSoundFilter || hurt)) {
                     soundLog.add(new long[] {
                             net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(sound.value()),

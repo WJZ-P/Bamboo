@@ -220,7 +220,7 @@ pub fn interact(
     // `ArmorStand.interact`：装备交互不走 `mobInteract`。
     // `ArmorStand.interact`: equipment interaction is not a `mobInteract`.
     if mob.mob_type == MobType::ArmorStand {
-        return super::armor_stand::interact(mob, req);
+        return super::armor_stand::interact(me, mob, req);
     }
     // `Mob.interact` / `Entity.interact`：剪刀卸装备先于任何 `mobInteract`。
     // `Wolf.canShearEquipment` 只认主人，和猪剪鞍走同一个 `attemptToShearEquipment`。
@@ -918,6 +918,20 @@ pub(crate) fn apply_shear(
         Some(MobType::Mooshroom) => mooshroom::apply_shear(world, entity, dispenser, tool),
         Some(MobType::Bogged) => super::bogged::apply_shear(world, entity, dispenser, tool),
         Some(MobType::SnowGolem) => super::snow_golem::apply_shear(world, entity, dispenser, tool),
+        // 玩家剪的那一支已经在 `sulfur_cube::interact` 里做完，这里只有发射器。
+        // The player's branch already ran in `sulfur_cube::interact`; only dispensers land here.
+        Some(MobType::SulfurCube) if dispenser => {
+            let Some((old, event, offset)) = entity.with_mob(|me, mob| {
+                let (old, event) = super::sulfur_cube::shear(me, mob);
+                (old, event, super::sulfur_cube::passenger_offset(mob))
+            }) else {
+                return;
+            };
+            if let Some(event) = event {
+                world.game_event_with_entity(event, entity.position, Some(entity.id), None);
+            }
+            world.spawn_at_location(entity.position.add(offset), old);
+        }
         _ => {}
     }
 }
