@@ -1175,90 +1175,25 @@ fn knockback(
 
 /// 官方 `ServerGamePacketListenerImpl.handleAttack` → `Player.attack` 的入口。
 /// 完整逻辑（冷却、暴击、横扫、击退、附魔、粒子、音效、动画、PVP）在
-/// [`crate::player_attack`]，这里只保留原来的公共接缝。
+/// [`crate::player_attack`]，这里只保留原来的公共接缝。船、矿车和末影水晶也走同一条路。
 ///
 /// Entry point for `ServerGamePacketListenerImpl.handleAttack` → `Player.attack`.
 /// The full logic (cooldown, crit, sweep, knockback, enchantments, particles,
-/// sounds, animations, PVP) lives in [`crate::player_attack`]; this is the seam.
+/// sounds, animations, PVP) lives in [`crate::player_attack`]; this is the seam. Boats,
+/// minecarts and end crystals take the same path.
 pub(crate) fn on_attack(region: &mut Region, id: PlayerId, entity_id: i32) {
-    if region.entities.public_at(entity_id).is_some_and(|public| {
-        matches!(
-            public.kind,
-            mc_bamboo_blocks::entity::KindPublic::EndCrystal(_)
-        )
-    }) {
-        attack_end_crystal(region, id, entity_id);
-        return;
-    }
-    let vehicle = region.entities.public_at(entity_id).is_some_and(|public| {
-        matches!(
-            public.kind,
-            mc_bamboo_blocks::entity::KindPublic::Boat(_)
-                | mc_bamboo_blocks::entity::KindPublic::Minecart(_)
-        )
-    });
-    if !vehicle {
-        crate::player_attack::on_attack(region, id, entity_id);
-        return;
-    }
-    // 官方 `handleAttack`：旁观者、够不着的目标、边界外的目标都到不了 `Player.attack`。
-    // 实体 ID 是客户端报的，不查的话远处的船和矿车也能被打坏。
-    // Vanilla `handleAttack`: a spectator, a target out of reach or outside the border
-    // never gets to `Player.attack`. The entity id comes from the client, so without
-    // this a distant boat or minecart could be broken.
-    if !crate::player_attack::may_attack_vehicle(region, id, entity_id) {
-        return;
-    }
-    // `Player.attack` 对载具（非生物目标）算出的 `f`：含充能、武器、附魔、
-    // 暴击。交给 `VehicleEntity.hurtServer` 累计 `damage += f*10`。
-    // The charge / weapon / enchantment / crit math for a non-mob vehicle target.
-    let Some(damage) = crate::player_attack::vehicle_attack_damage(region, id, entity_id) else {
-        return;
-    };
-    hurt_vehicle(region, id, entity_id, damage);
+    crate::player_attack::on_attack(region, id, entity_id);
 }
 
-/// 玩家打末影水晶：`handleAttack` 的检查和船一样，`Player.attack` 算出的伤害大于 0 时
-/// `EndCrystal.hurtServer`（来源 `playerAttack`，炸的时候算玩家的爆炸）。`Player.attack` 剩下
-/// 的音效、饥饿和统计不做（船和矿车也没做）。
+/// 玩家来源（`playerAttack`）的 `VehicleEntity.hurtServer`，给载具对拍用：和爆炸、投射物、矛
+/// 共用 `World::hurt_vehicle_directly`：伤害累计、`ENTITY_DAMAGE`、摧毁时容器先
+/// `Containers.dropContents`、再 `ENTITY_DIE` 和掉载具物品，TNT 矿车点燃引信，创造模式直接移除。
+/// 真正的左键攻击走 [`on_attack`]。
 ///
-/// A player hitting an end crystal: the same `handleAttack` checks as a boat,
-/// then `EndCrystal.hurtServer` with a `playerAttack` source when the computed
-/// damage is positive. The rest of `Player.attack` is not done.
-fn attack_end_crystal(region: &mut Region, id: PlayerId, entity_id: i32) {
-    if !crate::player_attack::may_attack_vehicle(region, id, entity_id) {
-        return;
-    }
-    let Some(damage) = crate::player_attack::vehicle_attack_damage(region, id, entity_id) else {
-        return;
-    };
-    let Some(player) = region.players.get(&id) else {
-        return;
-    };
-    if damage <= 0.0 {
-        return;
-    }
-    let creative = player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative;
-    let mut source =
-        mc_bamboo_blocks::entity::mob::DamageSource::player(id.0, player.position(), creative);
-    source.attacker_uuid = Some(*player.uuid.as_bytes());
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        world.hurt_mob(entity_id, source, damage);
-        world.into_effects()
-    };
-    crate::interaction::send_effects(region, Some(id), &effects);
-}
-
-/// 玩家攻击船或矿车：`Player.attack` 对非生物目标调 `VehicleEntity.hurtServer`（来源
-/// `playerAttack`），和爆炸、投射物、矛共用 `World::hurt_vehicle_directly`：伤害累计、
-/// `ENTITY_DAMAGE`、摧毁时容器先 `Containers.dropContents`、再 `ENTITY_DIE` 和掉载具物品，
-/// TNT 矿车点燃引信，创造模式直接移除。
-///
-/// A player hitting a boat or minecart: `Player.attack` calls `VehicleEntity.hurtServer` with a
-/// `playerAttack` source, through the `World::hurt_vehicle_directly` path shared with
-/// explosions, projectiles and spears.
+/// `VehicleEntity.hurtServer` with a `playerAttack` source, for the vehicle oracles: the
+/// `World::hurt_vehicle_directly` path shared with explosions, projectiles and spears. A real
+/// left-click goes through [`on_attack`].
+#[cfg(feature = "oracle-samples")]
 pub(crate) fn hurt_vehicle(region: &mut Region, id: PlayerId, entity_id: i32, amount: f32) {
     let effects = hurt_vehicle_effects(region, id, entity_id, amount);
     crate::interaction::send_effects(region, Some(id), &effects);
@@ -1267,6 +1202,7 @@ pub(crate) fn hurt_vehicle(region: &mut Region, id: PlayerId, entity_id: i32, am
 /// [`hurt_vehicle`] 的世界一半：返回要发给玩家的效果（音效、实体事件）。
 ///
 /// The world half of [`hurt_vehicle`]: returns the effects (sounds, entity events) to send.
+#[cfg(feature = "oracle-samples")]
 pub(crate) fn hurt_vehicle_effects(
     region: &mut Region,
     id: PlayerId,

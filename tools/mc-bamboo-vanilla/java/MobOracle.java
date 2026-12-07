@@ -454,6 +454,9 @@ public final class MobOracle {
             if (only == null || "projectile_vehicle".startsWith(only) || only.startsWith("projectile_vehicle")) {
                 cases += playProjectileVehicle(official, out, only);
             }
+            if (only == null || "vehicle_melee".startsWith(only) || only.startsWith("vehicle_melee")) {
+                cases += playVehicleMelee(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -32052,6 +32055,179 @@ public final class MobOracle {
                     + ",\"ownerHealth\":" + ownerHealth
                     + ",\"targetRandom\":" + targetRandom
                     + ",\"projectileRandom\":" + projRandom + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 玩家左键打船和矿车：`Player.attack` 对非生物目标那一支。玩家站在 (0.5, 64, 0.5) 朝 +z，目标在
+     * (0.5, 64, 2.5)；设好充能、疾跑、下落、着地和主手（可带附魔，`detectEquipmentUpdates` 刷属性），
+     * 直接调 `attack`（`handleAttack` 的够距检查 Bamboo 一侧照常跑，场景都在够得着的距离里）。
+     * 记下这一下的音效、粒子和 `sendToTrackingPlayersAndSelf` 的动画包字节，目标的伤害、受伤时间
+     * 和方向、速度、火刻数（被打碎时为空），攻击者的饥饿消耗、速度、疾跑、充能，以及
+     * `DAMAGE_DEALT` 统计的增量和是否标脏。
+     *
+     * A player left-clicking a boat or minecart: the non-living branch of `Player.attack`. The
+     * player stands at (0.5, 64, 0.5) facing +z with the target at (0.5, 64, 2.5); charge, sprint,
+     * fall, ground and the main hand (optionally enchanted, attributes refreshed through
+     * `detectEquipmentUpdates`) are set, then `attack` is called directly (Bamboo still runs the
+     * `handleAttack` reach check; every scene is within reach). Records the sound, particle and
+     * `sendToTrackingPlayersAndSelf` animate packet bytes of the hit, the target's damage, hurt time
+     * and direction, velocity and fire ticks (null once broken), and the attacker's exhaustion,
+     * velocity, sprint flag, charge, plus the `DAMAGE_DEALT` stat's increment and dirtiness.
+     */
+    private static int playVehicleMelee(Official official, Writer out, String only) throws Exception {
+        // 名字、目标（0 船 / 1 矿车 / 2 无敌船）、主手、附魔（名字、等级交替）、充能、疾跑、下落、着地。
+        Object[][] specs = {
+                {"vehicle_melee_boat_weak", 0, Items.AIR, new String[0], 0, false, 0.0, true},
+                {"vehicle_melee_boat_strong", 0, Items.AIR, new String[0], 20, false, 0.0, true},
+                {"vehicle_melee_boat_sweep", 0, Items.WOODEN_SWORD, new String[0], 20, false, 0.0, true},
+                {"vehicle_melee_boat_falling", 0, Items.WOODEN_SWORD, new String[0], 20, false, 1.0, false},
+                {"vehicle_melee_boat_broken", 0, Items.DIAMOND_SWORD, new String[0], 20, false, 0.0, true},
+                {"vehicle_melee_minecart_sprint", 1, Items.STICK, new String[0], 20, true, 0.0, true},
+                {"vehicle_melee_minecart_fire_aspect", 1, Items.STICK,
+                        new String[] {"minecraft:fire_aspect", "2", "minecraft:sharpness", "1"}, 20, false, 0.0, true},
+                {"vehicle_melee_boat_knockback", 0, Items.STICK,
+                        new String[] {"minecraft:knockback", "2"}, 20, false, 0.0, true},
+                {"vehicle_melee_invulnerable_boat", 2, Items.AIR, new String[0], 20, false, 0.0, true},
+                {"vehicle_melee_boat_mace_wind_burst", 0, Items.MACE,
+                        new String[] {"minecraft:wind_burst", "1"}, 33, false, 5.0, false},
+        };
+        java.lang.reflect.Field dirtyField = net.minecraft.stats.ServerStatsCounter.class.getDeclaredField("dirty");
+        dirtyField.setAccessible(true);
+        var damageDealt = net.minecraft.stats.Stats.CUSTOM.get(net.minecraft.stats.Stats.DAMAGE_DEALT);
+        java.lang.reflect.Method detect = LivingEntity.class.getDeclaredMethod("detectEquipmentUpdates");
+        detect.setAccessible(true);
+        int written = 0;
+        for (Object[] spec : specs) {
+            String name = (String) spec[0];
+            if (only != null && !name.startsWith(only)) continue;
+            int kind = (Integer) spec[1];
+            Item item = (Item) spec[2];
+            String[] enchants = (String[]) spec[3];
+            int charge = (Integer) spec[4];
+            boolean sprint = (Boolean) spec[5];
+            double fall = (Double) spec[6];
+            boolean ground = (Boolean) spec[7];
+
+            FakeLevel world = FakeLevel.create(official);
+            world.gameTime = 1000L;
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            world.getRandom().setSeed(1L);
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 6; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            Bytes all = new Bytes(official.registries);
+            world.chunkSource.events = all::add;
+            world.packets = all::add;
+            world.particlePackets = true;
+
+            Entity target = kind == 1
+                    ? new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, world)
+                    : new net.minecraft.world.entity.vehicle.boat.Boat(EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+            target.setId(FIRST_ID);
+            target.setPos(0.5, 64.0, 2.5);
+            if (kind == 2) {
+                target.setPermanentlyInvulnerable(true);
+            }
+            setRandom(target, 7L);
+            world.tracked.add(target);
+
+            ServerPlayer attacker = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "VehicleMelee"), ClientInformation.createDefault());
+            attacker.setId(FIRST_ID + 100);
+            // `LivingEntity` 的构造给了随机朝向，这里摆正朝 +z。
+            // The `LivingEntity` constructor picks a random facing; face +z here.
+            attacker.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+            world.playersList().add(attacker);
+            world.tracked.add(attacker);
+            // 风爆的爆炸包走 `connection.send`：给攻击者一条只收爆炸包的连接。
+            // The wind burst's explode packet goes through `connection.send`: give the attacker a
+            // connection that keeps explode packets only.
+            RecordingListener connection = allocate(RecordingListener.class);
+            put(ServerGamePacketListenerImpl.class, connection, "player", attacker);
+            put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                    connection, "server", official.server);
+            put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                    connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
+            connection.bytes = new Bytes(official.registries);
+            connection.bytes.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundExplodePacket;
+            put(ServerPlayer.class, attacker, "connection", connection);
+            ItemStack weapon = new ItemStack(item);
+            if (enchants.length > 0) {
+                net.minecraft.world.item.enchantment.ItemEnchantments.Mutable levels =
+                        new net.minecraft.world.item.enchantment.ItemEnchantments.Mutable(
+                                net.minecraft.world.item.enchantment.ItemEnchantments.EMPTY);
+                for (int i = 0; i < enchants.length; i += 2) {
+                    var holder = official.registries.lookupOrThrow(Registries.ENCHANTMENT)
+                            .getOrThrow(ResourceKey.create(Registries.ENCHANTMENT, Identifier.parse(enchants[i])));
+                    levels.set(holder, Integer.parseInt(enchants[i + 1]));
+                }
+                weapon.set(DataComponents.ENCHANTMENTS, levels.toImmutable());
+            }
+            attacker.setItemInHand(InteractionHand.MAIN_HAND, weapon);
+            detect.invoke(attacker);
+            putInt(LivingEntity.class, attacker, "attackStrengthTicker", charge);
+            attacker.setSprinting(sprint);
+            attacker.fallDistance = fall;
+            putBoolean(Entity.class, attacker, "onGround", ground);
+            var stats = attacker.getStats();
+            ((java.util.Set<?>) dirtyField.get(stats)).clear();
+            int dealtBefore = stats.getValue(damageDealt);
+            all.takeRaw();
+
+            attacker.attack(target);
+
+            StringBuilder packets = new StringBuilder("[");
+            boolean first = true;
+            List<byte[]> received = all.takeRaw();
+            received.addAll(connection.bytes.takeRaw());
+            for (byte[] body : received) {
+                if (!first) packets.append(',');
+                first = false;
+                packets.append('"').append(Base64.getEncoder().encodeToString(body)).append('"');
+            }
+            packets.append(']');
+            String targetState = "null";
+            if (!target.isRemoved() && target instanceof net.minecraft.world.entity.vehicle.VehicleEntity car) {
+                Vec3 d = car.getDeltaMovement();
+                targetState = "[" + Float.floatToRawIntBits(car.getDamage()) + "," + car.getHurtTime() + ","
+                        + car.getHurtDir() + "," + Double.doubleToRawLongBits(d.x) + ","
+                        + Double.doubleToRawLongBits(d.y) + "," + Double.doubleToRawLongBits(d.z) + ","
+                        + car.getRemainingFireTicks() + "]";
+            }
+            StringBuilder enchantJson = new StringBuilder("[");
+            for (int i = 0; i < enchants.length; i += 2) {
+                if (i > 0) enchantJson.append(',');
+                enchantJson.append('[').append(jsonString(enchants[i])).append(',').append(enchants[i + 1]).append(']');
+            }
+            enchantJson.append(']');
+            Vec3 delta = attacker.getDeltaMovement();
+            out.write("{\"type\":\"vehicleMelee\",\"name\":" + jsonString(name)
+                    + ",\"kind\":" + kind
+                    + ",\"item\":" + BuiltInRegistries.ITEM.getId(item)
+                    + ",\"enchants\":" + enchantJson
+                    + ",\"charge\":" + charge
+                    + ",\"sprint\":" + sprint
+                    + ",\"fall\":" + Double.doubleToRawLongBits(fall)
+                    + ",\"ground\":" + ground
+                    + ",\"packets\":" + packets
+                    + ",\"target\":" + targetState
+                    + ",\"exhaustion\":" + Float.floatToRawIntBits(
+                            getFloat(net.minecraft.world.food.FoodData.class, attacker.getFoodData(), "exhaustionLevel"))
+                    + ",\"delta\":[" + Double.doubleToRawLongBits(delta.x) + "," + Double.doubleToRawLongBits(delta.y)
+                    + "," + Double.doubleToRawLongBits(delta.z) + "]"
+                    + ",\"sprinting\":" + attacker.isSprinting()
+                    + ",\"ticker\":" + getInt(LivingEntity.class, attacker, "attackStrengthTicker")
+                    + ",\"damageDealt\":" + (stats.getValue(damageDealt) - dealtBefore)
+                    + ",\"damageDealtDirty\":" + ((java.util.Set<?>) dirtyField.get(stats)).contains(damageDealt)
+                    + "}\n");
+            world.playersList().remove(attacker);
             written++;
         }
         out.flush();

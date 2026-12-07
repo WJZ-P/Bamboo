@@ -116,6 +116,7 @@ mod vault;
 mod vehicle_combat;
 mod vehicle_container;
 mod vehicle_dismount;
+mod vehicle_melee;
 mod vehicle_player_hurt;
 mod village_spawn;
 mod villager;
@@ -296,6 +297,7 @@ enum Line {
     BoatEnvironment(Box<boat_environment::BoatEnvironmentCase>),
     ItemEnvironment(Box<boat_environment::ItemEnvironmentCase>),
     ProjectileVehicle(Box<projectile_vehicle::ProjectileVehicleCase>),
+    VehicleMelee(Box<vehicle_melee::VehicleMeleeCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3053,6 +3055,7 @@ impl Report {
                 Line::BoatEnvironment(case) => self.replay_boat_environment(&case),
                 Line::ItemEnvironment(case) => self.replay_item_environment(&case),
                 Line::ProjectileVehicle(case) => self.replay_projectile_vehicle(&case),
+                Line::VehicleMelee(case) => self.replay_vehicle_melee(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

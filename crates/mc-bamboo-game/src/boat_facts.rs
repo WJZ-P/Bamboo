@@ -1335,3 +1335,167 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
         events,
     }
 }
+
+/// 玩家左键打载具的对拍场景，和 `MobOracle.playVehicleMelee` 一一对应。`kind`：0 船、1 矿车、
+/// 2 永久无敌的船。玩家站在 (0.5, 64, 0.5) 朝 +z，目标在 (0.5, 64, 2.5)。
+///
+/// One player-melee-on-a-vehicle scene, matching `MobOracle.playVehicleMelee`. `kind`: 0 boat,
+/// 1 minecart, 2 permanently invulnerable boat. The player stands at (0.5, 64, 0.5) facing +z
+/// and the target sits at (0.5, 64, 2.5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleMeleeScene {
+    pub kind: i32,
+    pub item: i32,
+    pub enchants: Vec<(String, i32)>,
+    pub charge: i32,
+    pub sprint: bool,
+    pub fall: f64,
+    pub ground: bool,
+}
+
+/// [`replay_vehicle_melee`] 的结果：攻击者这一下收到的包（含包 ID），目标的状态（还在时
+/// `[伤害位, 受伤时间, 受伤方向, dx, dy, dz, 火刻数]`，速度是原始位），攻击者的饥饿消耗位、
+/// 速度、疾跑、充能，以及 `DAMAGE_DEALT` 统计的值和是否标脏。
+///
+/// What [`replay_vehicle_melee`] returns: the packets the attacker received for the hit (with
+/// their ids), the target's state while present (`[damage bits, hurt time, hurt dir, dx, dy,
+/// dz, fire ticks]`, velocity as raw bits), and the attacker's exhaustion bits, velocity,
+/// sprint flag, charge, and the `DAMAGE_DEALT` stat's value and dirtiness.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleMeleeSample {
+    pub packets: Vec<Vec<u8>>,
+    pub target: Option<[i64; 7]>,
+    pub exhaustion: i32,
+    pub delta: [i64; 3],
+    pub sprinting: bool,
+    pub ticker: i32,
+    pub damage_dealt: i32,
+    pub damage_dealt_dirty: bool,
+}
+
+/// 在真实 `Region` 里让玩家走 [`crate::player_hurt::on_attack`] 左键打一下载具。
+///
+/// One left-click on a vehicle through the real [`crate::player_hurt::on_attack`] inside a
+/// `Region`.
+pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
+    use crate::stats::{Stat, StatKind};
+    use mc_bamboo_blocks::entity::minecart::MinecartKind;
+    use mc_bamboo_data::registries::custom_stat::DAMAGE_DEALT;
+
+    let mut region = Region::new(2, 20, false);
+    // 官方假世界的 `Level.random` 播种 1，风爆的爆炸射线读它。
+    // The official fake level's `Level.random` is seeded 1; the wind burst's rays read it.
+    region.random = mc_bamboo_blocks::LevelRandom::new(1);
+    for x in -4..=4 {
+        for z in -4..=6 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::OBSIDIAN);
+        }
+    }
+    let id = PlayerId((1 << 24) + 100);
+    let mut player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "VehicleMelee".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(0.5, 64.0, 0.5),
+    );
+    if scene.item != 0 {
+        let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+        player.inventory.slots[slot] = if scene.enchants.is_empty() {
+            ItemStack::new(scene.item, 1)
+        } else {
+            crate::enchanted_weapon(scene.item, &scene.enchants)
+        };
+    }
+    player.attack_strength_ticker = scene.charge;
+    player.motion.fall_distance = scene.fall;
+    player.on_ground = scene.ground;
+    player.last_main_hand_item = player.inventory.held(mc_bamboo_core::Hand::Main).clone();
+    crate::player_attributes::rebuild_player(&mut player, false);
+    region.insert_player(player);
+    if scene.sprint {
+        crate::entity_sync::set_sprinting(&mut region, id, true);
+    }
+    let capture = Capture::default();
+    region.links.add(id, Box::new(capture.clone()));
+    let position = Vec3::new(0.5, 64.0, 2.5);
+    let mut target = if scene.kind == 1 {
+        Entity::minecart(MinecartKind::Rideable, position)
+    } else {
+        Entity::boat(ids::OAK_BOAT, position)
+    };
+    if scene.kind == 2
+        && let EntityKind::Boat(boat) = &mut target.kind
+    {
+        boat.invulnerable = true;
+    }
+    let uid = region.entities.spawn(target);
+    region.links.flush();
+    let _ = capture.take();
+    if let Some(player) = region.players.get_mut(&id) {
+        let _ = player
+            .item_use_stats
+            .counter
+            .take_dirty_of(StatKind::Custom);
+    }
+
+    crate::player_hurt::on_attack(&mut region, id, uid);
+    crate::player_exhaustion::flush(&mut region);
+    region.links.flush();
+
+    let bytes = capture.take();
+    let mut rest = bytes.as_slice();
+    let mut packets = Vec::new();
+    while let Ok(Some(bounds)) = find_frame(rest, MAX_FRAME_LEN) {
+        let end = bounds.header_len + bounds.payload_len;
+        packets.push(rest[bounds.header_len..end].to_vec());
+        rest = &rest[end..];
+    }
+    let target = region
+        .entities
+        .get(uid)
+        .filter(|entity| !entity.removed)
+        .and_then(|entity| {
+            let (damage, hurt_time, hurt_dir) = match &entity.kind {
+                EntityKind::Boat(boat) => (boat.damage, boat.hurt_time, boat.hurt_dir),
+                EntityKind::Minecart(cart) => (cart.damage, cart.hurt_time, cart.hurt_dir),
+                _ => return None,
+            };
+            Some([
+                i64::from(damage.to_bits()),
+                i64::from(hurt_time),
+                i64::from(hurt_dir),
+                entity.delta.x.to_bits() as i64,
+                entity.delta.y.to_bits() as i64,
+                entity.delta.z.to_bits() as i64,
+                i64::from(entity.remaining_fire_ticks),
+            ])
+        });
+    let player = region.players.get_mut(&id).expect("攻击者");
+    let damage_dealt_dirty = player
+        .item_use_stats
+        .counter
+        .take_dirty_of(StatKind::Custom)
+        .iter()
+        .any(|&(stat, _)| stat == DAMAGE_DEALT);
+    VehicleMeleeSample {
+        packets,
+        target,
+        exhaustion: player.health.food.exhaustion.to_bits() as i32,
+        delta: [
+            player.motion.delta.x.to_bits() as i64,
+            player.motion.delta.y.to_bits() as i64,
+            player.motion.delta.z.to_bits() as i64,
+        ],
+        sprinting: player.sync.is_sprinting(),
+        ticker: player.attack_strength_ticker,
+        damage_dealt: player
+            .item_use_stats
+            .counter
+            .get(Stat::custom(DAMAGE_DEALT)),
+        damage_dealt_dirty,
+    }
+}

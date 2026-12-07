@@ -700,6 +700,10 @@ struct TargetInfo {
     ///
     /// The target's UUID, compared by the mace area knockback's `isOwnedBy(target)`.
     uuid: Option<[u8; 16]>,
+    /// 船或矿车：`hurtOrSimulate` 走 `VehicleEntity.hurtServer`。
+    ///
+    /// A boat or minecart: `hurtOrSimulate` runs `VehicleEntity.hurtServer`.
+    vehicle: bool,
 }
 
 /// 编号是某条末影龙的分体时，分体的位置和尺寸（类型按龙算，`EnderDragonPart` 的
@@ -734,6 +738,7 @@ fn dragon_part_target(region: &Region, entity_id: i32) -> Option<TargetInfo> {
         dimensions: ender_dragon::PART_SIZES[part],
         on_ground: false,
         uuid: None,
+        vehicle: false,
     })
 }
 
@@ -744,6 +749,11 @@ fn mob_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> TargetInfo {
         _ => 0.0,
     };
     let uuid = is_living.then_some(public.uuid);
+    let vehicle = matches!(
+        public.kind,
+        mc_bamboo_blocks::entity::KindPublic::Boat(_)
+            | mc_bamboo_blocks::entity::KindPublic::Minecart(_)
+    );
     TargetInfo {
         position: public.position,
         entity_type: public.kind.entity_type(),
@@ -752,6 +762,7 @@ fn mob_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> TargetInfo {
         dimensions: public.kind.dimensions(),
         on_ground: public.on_ground,
         uuid,
+        vehicle,
     }
 }
 
@@ -807,74 +818,10 @@ struct AttackPlan {
     mace_targets: Vec<MaceTarget>,
 }
 
-/// `ServerGamePacketListenerImpl.handleAttack` + `Player.attack` 的入口。
+/// 客户端左键攻击实体：官方 `ServerGamePacketListenerImpl.handleAttack` + `Player.attack`。
 ///
-/// Entry point for `ServerGamePacketListenerImpl.handleAttack` + `Player.attack`.
-/// 客户端左键攻击实体：官方 `ServerGamePacketListenerImpl.handleAttack`。
-///
-/// A client left-click attack, vanilla `ServerGamePacketListenerImpl.handleAttack`.
-/// `Player.attack` 对船（非生物目标）算出的 `f`，即 `getEnchantedDamage` 之后的
-/// 真实攻击伤害：复用 `plan_attack` 的充能 / 武器 / 附魔 / 暴击计算，但不落地
-/// Mob 命中。船和矿车这类载具的 `hurtServer` 用它累计 `damage += f*10`。
-///
-/// The real attack damage `Player.attack` deals to a vehicle (boat or minecart):
-/// reuse plan_attack's charge / weapon / enchantment / crit math without a mob hurt.
-pub(crate) fn vehicle_attack_damage(
-    region: &mut Region,
-    id: PlayerId,
-    entity_id: i32,
-) -> Option<f32> {
-    let player = region.players.get(&id)?;
-    let req = AttackRequest {
-        id,
-        entity_id,
-        held: player.inventory.held(Hand::Main).clone(),
-        ticker: player.attack_strength_ticker,
-        position: player.position(),
-        yaw: player.yaw,
-        base_damage_override: None,
-    };
-    let public = region.entities.public_at(entity_id)?;
-    let target = mob_target(public);
-    let plan = plan_attack(region, &target, &req)?;
-    Some(plan.total_damage)
-}
-
-/// `handleAttack` 在 `Player.attack` 之前对所有目标做的检查，船和矿车用：攻击者不是
-/// 旁观者，目标还在、在世界边界里，并且 `isWithinAttackRange(mainHandItem, bounds, 3.0)`。
-///
-/// The checks `handleAttack` runs for every target before `Player.attack`, used for
-/// boats and minecarts: the attacker is not a spectator, the target still exists and is
-/// inside the world border, and `isWithinAttackRange(mainHandItem, bounds, 3.0)` holds.
-pub(crate) fn may_attack_vehicle(region: &Region, id: PlayerId, entity_id: i32) -> bool {
-    let Some(player) = region.players.get(&id) else {
-        return false;
-    };
-    if player.game_mode == GameMode::Spectator || player.spawn_pending.is_some() {
-        return false;
-    }
-    let Some(public) = region.entities.public_at(entity_id) else {
-        return false;
-    };
-    if public.removed
-        || !region
-            .global
-            .world_border
-            .is_within_bounds_pos(BlockPos::containing(public.position))
-    {
-        return false;
-    }
-    let position = player.position();
-    let eye = Vec3::new(position.x, position.y + player.eye_height(), position.z);
-    let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) as f32;
-    attack_range(player.inventory.held(Hand::Main), entity_reach).is_in_range(
-        eye,
-        public.bounding_box(),
-        ATTACK_RANGE_BUFFER,
-        player.game_mode == GameMode::Creative,
-    )
-}
-
+/// A client left-click attack, vanilla `ServerGamePacketListenerImpl.handleAttack` +
+/// `Player.attack`.
 pub(crate) fn on_attack(region: &mut Region, id: PlayerId, entity_id: i32) {
     attack_inner(region, id, entity_id, None);
 }
@@ -1320,6 +1267,7 @@ fn resolve_target(
             ),
             on_ground: other.on_ground,
             uuid: Some(*other.uuid.as_bytes()),
+            vehicle: false,
         })
 }
 
@@ -1614,17 +1562,23 @@ fn land_attack(
         }
         let hit = if hits_player {
             harmable && hurt_player_target(&mut world, entity_id, plan.source, plan.total_damage)
+        } else if target.vehicle {
+            world.hurt_vehicle_directly(entity_id, &plan.source, plan.total_damage)
         } else {
             world.hurt_mob(entity_id, plan.source, plan.total_damage)
         };
         if hit {
-            apply_extra_knockback(
-                &mut world,
-                entity_id,
-                plan.extra_knockback,
-                plan.yaw,
-                hits_player,
-            );
+            if target.is_living {
+                apply_extra_knockback(
+                    &mut world,
+                    entity_id,
+                    plan.extra_knockback,
+                    plan.yaw,
+                    hits_player,
+                );
+            } else {
+                push_non_living(&mut world, entity_id, plan.extra_knockback, plan.yaw);
+            }
             if plan.sweep {
                 let spec = SweepSpec {
                     held: &plan.held,
@@ -1677,8 +1631,10 @@ fn land_attack(
             victim_post_attack(&mut world, entity_id, hits_player, &plan.source);
             // 风爆 `wind_burst`：post_attack 的 explode，对攻击者生效。需求是
             // `direct_attacker !is_flying && fall_distance >= 1.5`（下砸才有）。
+            // `doPostAttackEffectsWithItemSource` 对非生物目标也跑，打船照样炸。
+            // `doPostAttackEffectsWithItemSource` runs for non-living targets too, so a smash
+            // on a boat bursts as well.
             if plan.smash
-                && target.is_living
                 && let Some(multiplier) = wind_burst_multiplier(&plan.held)
             {
                 let (block_count, hit_players) =
@@ -1775,12 +1731,17 @@ fn finish_hit(
     }
     // `Player.damageStatsAndHearts`：先 `awardStat(DAMAGE_DEALT, round(实际伤害 × 10))`，
     // 再按 `actualDamage > 2` 发伤害指示粒子。统计只在会话内累计（不写 stats 文件）。
+    // 整段只对 `LivingEntity`：打船、矿车、末影水晶不记 0 也不标脏。
     //
     // `Player.damageStatsAndHearts`: first `awardStat(DAMAGE_DEALT, round(actual
     // damage × 10))`, then the damage-indicator particles when `actualDamage > 2`.
-    // The stat accumulates for this session only (no stats file).
-    item_use_stats::award_damage_dealt(region, id, (actual_damage * 10.0).round() as i32);
-    if actual_damage > 2.0 {
+    // The stat accumulates for this session only (no stats file). The whole method is
+    // for a `LivingEntity` only: hitting a boat, minecart or end crystal awards nothing,
+    // not even a dirty 0.
+    if target.is_living {
+        item_use_stats::award_damage_dealt(region, id, (actual_damage * 10.0).round() as i32);
+    }
+    if target.is_living && actual_damage > 2.0 {
         let count = (actual_damage * 0.5) as i32;
         send_particles(
             region,
@@ -1958,24 +1919,38 @@ fn player_center_y(region: &Region, id: PlayerId) -> f64 {
     player.position().y + f64::from(height * 0.5)
 }
 
-/// 由通常的玩家攻击流程结算的实体类型。
-/// Entity kinds handled by the normal player attack path.
+/// 由通常的玩家攻击流程结算的实体类型。船、矿车和末影水晶不是生物，`Player.attack` 照样走完
+/// 整条路：击退音、`hurtOrSimulate`、`causeExtraKnockback`（非生物走 `push`）、横扫、攻击音和
+/// 附魔暴击动画、`doPostAttackEffectsWithItemSource`、0.1 饥饿；没打进去放 `nodamage`。
+/// `damageStatsAndHearts`、`hurtEnemy` 和耐久只对生物。
+///
+/// Entity kinds handled by the normal player attack path. Boats, minecarts and end crystals are
+/// not living, yet `Player.attack` runs its whole path on them: the knockback sound,
+/// `hurtOrSimulate`, `causeExtraKnockback` (a `push` for non-living targets), the sweep, the
+/// attack sounds and magic-crit animation, `doPostAttackEffectsWithItemSource` and 0.1
+/// exhaustion, or `nodamage` when the hit fails. `damageStatsAndHearts`, `hurtEnemy` and
+/// durability are for living targets only.
 fn is_attackable(kind: &mc_bamboo_blocks::entity::KindPublic) -> bool {
     matches!(
         kind,
         mc_bamboo_blocks::entity::KindPublic::Mob(_)
             | mc_bamboo_blocks::entity::KindPublic::ShulkerBullet(_)
+            | mc_bamboo_blocks::entity::KindPublic::Boat(_)
+            | mc_bamboo_blocks::entity::KindPublic::Minecart(_)
+            | mc_bamboo_blocks::entity::KindPublic::EndCrystal(_)
     )
 }
 
 /// `Player.causeExtraKnockback` 对生物目标的那一下 `LivingEntity.knockback`：
 /// 默认受伤击退之外的第二下，用攻击者朝向，力道是已经算好的
-/// `getKnockback + (疾跑 ? 0.5 : 0)`。攻击者自己的速度衰减和取消疾跑见
-/// [`damp_attacker`]，在命中之后单独落地。
+/// `getKnockback + (疾跑 ? 0.5 : 0)`；非生物目标（载具、末影水晶、潜影弹）改走
+/// [`push_non_living`]。攻击者自己的速度衰减和取消疾跑见 [`damp_attacker`]，在命中之后
+/// 单独落地。
 ///
 /// The `LivingEntity.knockback` that `Player.causeExtraKnockback` applies to a
 /// mob target: a second push along the attacker's facing with the precomputed
-/// `getKnockback + (sprint ? 0.5 : 0)`. The attacker's own velocity damp and
+/// `getKnockback + (sprint ? 0.5 : 0)`; a non-living target (vehicle, end crystal, shulker
+/// bullet) takes [`push_non_living`] instead. The attacker's own velocity damp and
 /// sprint cancellation land separately in [`damp_attacker`] after the hit.
 fn apply_extra_knockback(
     world: &mut World<'_>,
@@ -3756,7 +3731,10 @@ mod tests {
 
         let mut region = Region::new(2, 20, false);
         let id = PlayerId(1);
-        let mut player = player_holding(GameMode::Survival, sharp);
+        // 木棍打得不碎船：`(1 + 2) × 10 = 30`，不过 40。
+        // A stick does not break the boat: `(1 + 2) × 10 = 30`, below 40.
+        let sharp_stick = enchanted(mc_bamboo_data::items::STICK, "minecraft:sharpness", 3);
+        let mut player = player_holding(GameMode::Survival, sharp_stick);
         // 满充能：`s = 1`，`baseDamage = ATTACK_DAMAGE`，`magicBoost = 2.0`。
         player.attack_strength_ticker = 20;
         let base = player.attributes.value(attribute::ATTACK_DAMAGE) as f32;
@@ -3767,8 +3745,9 @@ mod tests {
                 boat,
                 Vec3::new(1.5, 64.0, 1.5),
             ));
-        let damage = vehicle_attack_damage(&mut region, id, boat_id).unwrap();
-        assert_eq!(damage, base + 2.0);
+        on_attack(&mut region, id, boat_id);
+        // `VehicleEntity.hurtServer` 累计 `damage += f * 10`。
+        assert_eq!(vehicle_damage(&region, boat_id), (base + 2.0) * 10.0);
     }
 
     /// 船或矿车受的累计伤害。没打到时是 0。
@@ -3863,6 +3842,54 @@ mod tests {
         crate::player_hurt::on_attack(&mut region, id, boat);
 
         assert!(vehicle_damage(&region, boat) > 0.0);
+    }
+
+    /// 末影水晶不是生物，`Player.attack` 对它照样走完非生物那一支：打炸之后记 0.1 饥饿，
+    /// `damageStatsAndHearts` 不跑，`DAMAGE_DEALT` 不记也不标脏；一个永久无敌的水晶
+    /// `hurtServer` 不成立，一点饥饿都不扣。
+    ///
+    /// An end crystal is not living, yet `Player.attack` runs the non-living branch on it: once
+    /// it blows up the attacker owes 0.1 exhaustion, while `damageStatsAndHearts` is skipped so
+    /// `DAMAGE_DEALT` is neither awarded nor dirty; a permanently invulnerable crystal refuses
+    /// `hurtServer` and costs no exhaustion at all.
+    #[test]
+    fn hitting_an_end_crystal_runs_the_non_living_attack_tail() {
+        use crate::stats::StatKind;
+        use mc_bamboo_data::registries::custom_stat::DAMAGE_DEALT;
+        for invulnerable in [false, true] {
+            let mut region = Region::new(2, 20, false);
+            let id = PlayerId(1);
+            let mut player = player_holding(GameMode::Survival, ItemStack::empty());
+            player.attack_strength_ticker = 20;
+            region.insert_player(player);
+            let mut crystal =
+                mc_bamboo_blocks::entity::end_crystal::entity(Vec3::new(0.5, 64.0, 2.5));
+            if let mc_bamboo_blocks::entity::EntityKind::EndCrystal(data) = &mut crystal.kind {
+                data.invulnerable = invulnerable;
+            }
+            let crystal = region.entities.spawn(crystal);
+
+            on_attack(&mut region, id, crystal);
+
+            let gone = region
+                .entities
+                .get(crystal)
+                .is_none_or(|entity| entity.removed);
+            assert_eq!(gone, !invulnerable, "只有能挨打的水晶会炸");
+            let player = region.players.get_mut(&id).expect("攻击者");
+            let owed = if invulnerable { 0.0 } else { ATTACK_EXHAUSTION };
+            assert_eq!(player.pending_exhaustion, owed);
+            assert_eq!(player.item_use_stats.custom(DAMAGE_DEALT), 0);
+            assert!(
+                player
+                    .item_use_stats
+                    .counter
+                    .take_dirty_of(StatKind::Custom)
+                    .iter()
+                    .all(|&(stat, _)| stat != DAMAGE_DEALT),
+                "非生物目标不标脏 DAMAGE_DEALT"
+            );
+        }
     }
 
     /// 正前方（+Z）两格、悬在眼睛高度的一个实体前面站一个满充能、拿铁长矛的玩家。
