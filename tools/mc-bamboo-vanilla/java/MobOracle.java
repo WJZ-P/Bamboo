@@ -30991,13 +30991,18 @@ public final class MobOracle {
     /**
      * 载具被玩家打掉时乘客下车：`Entity.setRemoved` 让每个乘客 `stopRiding`，`removeVehicle`
      * 从乘客发 `ENTITY_DISMOUNT`，坐标是载具的。船上一个僵尸、船上僵尸和猪、玩家打自己坐的船、
-     * 矿车上一个僵尸。比全部游戏事件的名字、来源（玩家 / 第几个乘客 / 载具 / 无）和位置，两侧
-     * 都不滤事件。
+     * 矿车上一个僵尸。`_nested` 是船上的猪再驮一个僵尸：`setRemoved` 只让直接乘客下车，僵尸还骑在
+     * 猪上。`_discarded` / `_removed` 不打船，而是船上的僵尸自己 `discard`：它自己的 `setRemoved` →
+     * `stopRiding` 同样从它发 `ENTITY_DISMOUNT`。比全部游戏事件的名字、来源（玩家 / 第几个乘客 /
+     * 载具 / 无）和位置，以及第二个乘客是否还骑在第一个身上，两侧都不滤事件。
      *
      * Passengers getting off a vehicle a player breaks: `Entity.setRemoved` makes each passenger
      * `stopRiding`, and `removeVehicle` posts `ENTITY_DISMOUNT` from the passenger at the
-     * vehicle's position. Compares every game event's name, source and position; neither side
-     * filters.
+     * vehicle's position. In `_nested` the pig in the boat carries a zombie, which stays on the pig
+     * since only direct passengers get off. In `_discarded` / `_removed` the zombie in the boat
+     * discards itself instead, and its own `setRemoved` → `stopRiding` posts the event. Compares
+     * every game event's name, source and position, and whether the second passenger still rides
+     * the first; neither side filters.
      */
     private static int playVehicleDismount(Official official, Writer out, String only) throws Exception {
         String[] names = {
@@ -31005,6 +31010,9 @@ public final class MobOracle {
                 "vehicle_dismount_boat_two",
                 "vehicle_dismount_boat_player",
                 "vehicle_dismount_minecart_mob",
+                "vehicle_dismount_boat_nested",
+                "vehicle_dismount_boat_mob_discarded",
+                "vehicle_dismount_boat_mob_removed",
         };
         int written = 0;
         for (String name : names) {
@@ -31049,8 +31057,11 @@ public final class MobOracle {
             if (name.endsWith("_player")) {
                 player.startRiding(vehicle);
             } else {
+                boolean nested = name.endsWith("_nested");
                 EntityType<? extends Mob>[] types = name.endsWith("_two")
                         ? new EntityType[] {EntityTypes.ZOMBIE, EntityTypes.PIG}
+                        : nested
+                        ? new EntityType[] {EntityTypes.PIG, EntityTypes.ZOMBIE}
                         : new EntityType[] {EntityTypes.ZOMBIE};
                 int next = FIRST_ID + 1;
                 for (EntityType<? extends Mob> type : types) {
@@ -31059,13 +31070,20 @@ public final class MobOracle {
                     mob.snapTo(4.5, 64.0, 0.5, 0.0F, 0.0F);
                     mob.setNoAi(true);
                     world.tracked.add(mob);
-                    mob.startRiding(vehicle);
+                    // `_nested`：僵尸骑猪，猪骑船。 / `_nested`: the zombie rides the pig in the boat.
+                    mob.startRiding(nested && !passengers.isEmpty() ? passengers.get(0) : vehicle);
                     passengers.add(mob);
                 }
             }
             world.gameEventSourceLog.clear();
 
-            vehicle.hurtServer(world, world.damageSources().playerAttack(player), 5.0F);
+            if (name.endsWith("_discarded") || name.endsWith("_removed")) {
+                passengers.get(0).discard();
+            } else {
+                vehicle.hurtServer(world, world.damageSources().playerAttack(player), 5.0F);
+            }
+            boolean nestedRiding = passengers.size() >= 2
+                    && passengers.get(1).getVehicle() == passengers.get(0);
 
             JsonArray eventsArr = new JsonArray();
             for (String ev : world.gameEventSourceLog) {
@@ -31088,6 +31106,7 @@ public final class MobOracle {
             }
             out.write("{\"type\":\"vehicleDismount\",\"name\":" + jsonString(name)
                     + ",\"vehicleAlive\":" + !vehicle.isRemoved()
+                    + ",\"nestedRiding\":" + nestedRiding
                     + ",\"events\":" + eventsArr + "}\n");
             written++;
         }

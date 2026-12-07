@@ -1201,16 +1201,24 @@ pub fn replay_vehicle_container(name: &str) -> VehicleContainerSample {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleDismountSample {
     pub vehicle_alive: bool,
+    /// 第二个乘客是否还骑在第一个身上（`_nested`）。
+    ///
+    /// Whether the second passenger still rides the first (`_nested`).
+    pub nested_riding: bool,
     pub events: Vec<(mc_bamboo_blocks::game_event::GameEvent, String, Vec3)>,
 }
 
 /// 照 `MobOracle.playVehicleDismount` 的场景：船或矿车载着僵尸（和猪）或者玩家自己，玩家打
 /// 一下（5 点）把它打掉。走生产代码 `riding::mount`、`World::start_riding_with_limit` 和
-/// `player_hurt::hurt_vehicle_effects`。
+/// `player_hurt::hurt_vehicle_effects`。`_nested` 是船上的猪驮着僵尸；`_discarded` /
+/// `_removed` 不打船，船上的僵尸自己 `discard`（`World::with_entity_mut` /
+/// `World::with_listed_entity_mut`）。
 ///
 /// The `MobOracle.playVehicleDismount` scene: a boat or minecart carrying a zombie (and a
 /// pig) or the player, broken by one 5-point hit, through the production `riding::mount`,
-/// `World::start_riding_with_limit` and `player_hurt::hurt_vehicle_effects`.
+/// `World::start_riding_with_limit` and `player_hurt::hurt_vehicle_effects`. In `_nested` the
+/// pig in the boat carries the zombie; in `_discarded` / `_removed` the boat is not hit and the
+/// zombie in it discards itself (`World::with_entity_mut` / `World::with_listed_entity_mut`).
 pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
     use mc_bamboo_blocks::entity::{JavaRandom, minecart::MinecartKind, mob::MobType};
 
@@ -1235,10 +1243,13 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
     region.links.add(id, Box::new(Capture::default()));
 
     let at = Vec3::new(4.5, 64.0, 0.5);
+    let nested = name.ends_with("_nested");
     let mob_types: &[MobType] = if name.ends_with("_player") {
         &[]
     } else if name.ends_with("_two") {
         &[MobType::Zombie, MobType::Pig]
+    } else if nested {
+        &[MobType::Pig, MobType::Zombie]
     } else {
         &[MobType::Zombie]
     };
@@ -1260,7 +1271,11 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
                     state.no_ai = true;
                 }
             });
-            world.start_riding_with_limit(mob, uid, 2);
+            // `_nested`：僵尸骑猪，猪骑船。 / `_nested`: the zombie rides the pig in the boat.
+            match passengers.first() {
+                Some(&pig) if nested => world.start_riding_with_limit(mob, pig, 1),
+                _ => world.start_riding_with_limit(mob, uid, 2),
+            };
             passengers.push(mob);
         }
         (uid, passengers)
@@ -1269,13 +1284,32 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
         crate::riding::mount(&mut region, id, uid);
     }
     region.game_event_listeners.observed = Some(Vec::new());
-    let effects = crate::player_hurt::hurt_vehicle_effects(&mut region, id, uid, 5.0);
-    crate::interaction::send_effects(&mut region, Some(id), &effects);
+    if name.ends_with("_discarded") || name.ends_with("_removed") {
+        // 僵尸自己 `discard`：`_discarded` 走就地改（`World::with_entity_mut`，当场离表），
+        // `_removed` 走取出再放（`World::with_listed_entity_mut` → `depart_taken_entity`）。
+        // The zombie discards itself: `_discarded` in place (`World::with_entity_mut`),
+        // `_removed` taken out and departed (`with_listed_entity_mut` → `depart_taken_entity`).
+        let (mut level, ticks) = region.entity_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        if name.ends_with("_discarded") {
+            world.with_entity_mut(passengers[0], &mut |entity| entity.discard());
+        } else {
+            world.with_listed_entity_mut(passengers[0], &mut |entity| entity.discard());
+        }
+    } else {
+        let effects = crate::player_hurt::hurt_vehicle_effects(&mut region, id, uid, 5.0);
+        crate::interaction::send_effects(&mut region, Some(id), &effects);
+    }
     crate::riding::tick(&mut region);
     let vehicle_alive = region
         .entities
         .get(uid)
         .is_some_and(|entity| !entity.removed);
+    let nested_riding = passengers.len() >= 2
+        && region
+            .entities
+            .get(passengers[1])
+            .is_some_and(|entity| entity.vehicle == Some(passengers[0]));
     let events = region
         .game_event_listeners
         .observed
@@ -1297,6 +1331,7 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
         .collect();
     VehicleDismountSample {
         vehicle_alive,
+        nested_riding,
         events,
     }
 }
