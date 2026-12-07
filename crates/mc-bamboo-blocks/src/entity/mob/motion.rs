@@ -1220,7 +1220,32 @@ fn entity_inside(
         collector.run_after(EffectType::LavaIgnite, Action::LavaHurt);
     } else if state.is_a(BlockAncestor::LayeredCauldronBlock) {
         collector.apply(EffectType::Extinguish);
+    } else if state.is_a(BlockAncestor::EyeblossomBlock) {
+        eyeblossom_poisons_bee(mob, ctx, state);
     }
+}
+
+/// `EyeblossomBlock.getBeeInteractionEffect`：中毒 25 刻。
+const EYEBLOSSOM_BEE_POISON_TICKS: i32 = 25;
+
+/// `EyeblossomBlock.entityInside`：不是和平难度时，吸引蜜蜂的眼眸花（只有张开的那种在
+/// `#bee_attractive` 里）让还没中毒的蜜蜂中毒。
+///
+/// `EyeblossomBlock.entityInside`: outside peaceful, an eyeblossom that attracts bees (only
+/// the open one is in `#bee_attractive`) poisons a bee that is not poisoned yet.
+fn eyeblossom_poisons_bee(mob: &mut Mob, ctx: &mut dyn EntityCtx, state: BlockState) {
+    use mc_bamboo_data::registries::mob_effect;
+    if ctx.blocks().difficulty() == 0
+        || mob.mob_type != super::MobType::Bee
+        || !super::bee_goals::attracts_bees(state)
+        || mob.effects.has(mob_effect::POISON)
+    {
+        return;
+    }
+    living::add_effect(
+        mob,
+        super::effects::EffectInstance::new(mob_effect::POISON, EYEBLOSSOM_BEE_POISON_TICKS),
+    );
 }
 
 // ---- 流体 ----
@@ -1635,6 +1660,86 @@ mod tests {
         // `ctx` 借着 `world`，两者都在这一段结束时离开作用域。
         // `ctx` borrows `world`; both leave scope at the end of this block.
         assert_eq!(level.get(EGG_POS).get(EGGS), 1);
+    }
+
+    struct PeacefulSource {
+        difficulty: i32,
+    }
+
+    impl crate::entity::view::BlockSource for PeacefulSource {
+        fn block_state(&self, _pos: BlockPos) -> BlockState {
+            BlockState(blocks::AIR)
+        }
+
+        fn facts(&self) -> ViewFacts {
+            ViewFacts {
+                difficulty: self.difficulty,
+                ..ViewFacts::default()
+            }
+        }
+    }
+
+    /// 让 `kind` 碰一次 `flower`，返回它身上中毒效果的剩余刻数。
+    /// Let a `kind` mob touch `flower` once and return its poison duration.
+    fn poison_after_touching(
+        kind: super::super::MobType,
+        flower: u32,
+        difficulty: i32,
+        poisoned: bool,
+    ) -> Option<i32> {
+        use mc_bamboo_data::registries::mob_effect;
+        let mut me = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+        let mut ctx = CollectCtx::new(SourceView::new(PeacefulSource { difficulty }), me.id);
+        let mut mob = me.kind.mob_mut().cloned().expect("a mob");
+        if poisoned {
+            mob.effects.add(super::super::effects::EffectInstance::new(
+                mob_effect::POISON,
+                400,
+            ));
+        }
+        let mut collector = Collector::default();
+        entity_inside(
+            &mut me,
+            &mut mob,
+            &mut ctx,
+            BlockState(flower),
+            EGG_POS,
+            &mut collector,
+        );
+        mob.effects
+            .get(mob_effect::POISON)
+            .map(|effect| effect.duration)
+    }
+
+    /// `EyeblossomBlock.entityInside`：非和平难度下，张开的眼眸花让没中毒的蜜蜂中毒 25 刻；
+    /// 闭合的不在 `#bee_attractive` 里，别的生物不管，已经中毒的不刷新。
+    ///
+    /// `EyeblossomBlock.entityInside`: outside peaceful an open eyeblossom poisons a bee for
+    /// 25 ticks; the closed one does not attract bees, other mobs are ignored and an existing
+    /// poison is not refreshed.
+    #[test]
+    fn open_eyeblossoms_poison_bees() {
+        use super::super::MobType;
+        assert_eq!(
+            poison_after_touching(MobType::Bee, blocks::OPEN_EYEBLOSSOM, 2, false),
+            Some(25)
+        );
+        assert_eq!(
+            poison_after_touching(MobType::Bee, blocks::CLOSED_EYEBLOSSOM, 2, false),
+            None
+        );
+        assert_eq!(
+            poison_after_touching(MobType::Bee, blocks::OPEN_EYEBLOSSOM, 0, false),
+            None
+        );
+        assert_eq!(
+            poison_after_touching(MobType::Cow, blocks::OPEN_EYEBLOSSOM, 2, false),
+            None
+        );
+        assert_eq!(
+            poison_after_touching(MobType::Bee, blocks::OPEN_EYEBLOSSOM, 2, true),
+            Some(400)
+        );
     }
 
     /// 摔落免疫照官方 `minecraft:fall_damage_immune` 实体标签：旋风人、鸡、蜜蜂、铁傀儡

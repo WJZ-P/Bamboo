@@ -904,16 +904,21 @@ public final class BlockOracle {
         final StructureManager structures = allocate(NoStructures.class);
         final ServerScoreboard scoreboard;
         EnvironmentAttributeSystem attributes;
-        /** 按官方环境属性系统在给定时钟刻算出的 `getSkyDarken()`。 */
-        int skyDarken(float rain, float thunder) {
-            EnvironmentAttributeSystem.Builder builder = EnvironmentAttributeSystem.builder()
-                    .addConstantLayer(dimensionType.value().attributes());
-            ClockManager clocks = clock -> new ClockInstance() {
+        /** 停在题面时钟刻 {@link #clockTicks} 上的时钟，每次读都取字段的当前值。 */
+        ClockManager clocks() {
+            return clock -> new ClockInstance() {
                 public long totalTicks() { return clockTicks; }
                 public float partialTick() { return 0.0F; }
                 public float rate() { return 1.0F; }
                 public boolean isPaused() { return false; }
             };
+        }
+
+        /** 按官方环境属性系统在给定时钟刻算出的 `getSkyDarken()`。 */
+        int skyDarken(float rain, float thunder) {
+            EnvironmentAttributeSystem.Builder builder = EnvironmentAttributeSystem.builder()
+                    .addConstantLayer(dimensionType.value().attributes());
+            ClockManager clocks = clocks();
             for (Holder<net.minecraft.world.timeline.Timeline> timeline : dimensionType.value().timelines()) {
                 builder.addTimelineLayer(timeline, clocks);
             }
@@ -1003,7 +1008,8 @@ public final class BlockOracle {
 
         /**
          * 换成 `key` 这个维度：维度类型和维度键写进之后建的每个假世界，环境属性按它的维度层重建。
-         * 只有维度和生物群系这两层。时间线和天气依赖时钟，假世界永远是白天的晴天。
+         * 有维度和生物群系这两层，再照 `addDynamicLayers` 叠上维度的时间线，时钟停在题面的
+         * {@link #clockTicks}（眼眸花开合、嘎枝之心、蜜蜂回巢读它们）。天气层不加。
          */
         void useDimension(String key) {
             dimensionKey = ResourceKey.create(Registries.DIMENSION, Identifier.parse(key));
@@ -1011,7 +1017,12 @@ public final class BlockOracle {
                     : dimensionKey == Level.END ? BuiltinDimensionTypes.END : BuiltinDimensionTypes.OVERWORLD;
             dimensionType = registries.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(typeKey);
             FakeLevel sample = FakeLevel.create(this, new OracleRandom(OracleRandom.Mode.LOW, 0));
-            attributes = EnvironmentAttributeSystem.builder().addStaticLayers(sample).build();
+            EnvironmentAttributeSystem.Builder builder = EnvironmentAttributeSystem.builder().addStaticLayers(sample);
+            ClockManager clocks = clocks();
+            for (Holder<net.minecraft.world.timeline.Timeline> timeline : dimensionType.value().timelines()) {
+                builder.addTimelineLayer(timeline, clocks);
+            }
+            attributes = builder.build();
         }
     }
 

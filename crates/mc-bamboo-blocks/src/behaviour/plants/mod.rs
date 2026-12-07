@@ -16,6 +16,7 @@ pub(crate) use crop::{is_crop_block, is_crop_max_age};
 mod double_plant;
 mod dripleaf;
 pub(crate) use dripleaf::tilt_full_by_projectile as tilt_big_dripleaf_full;
+mod eyeblossom;
 mod grass;
 mod growing_plant;
 mod hanging_roots;
@@ -38,6 +39,7 @@ use self::{
     crop::{AttachedStem, Crop, Stem},
     double_plant::{DoublePlant, PitcherCrop, SmallDripleaf, TallSeagrass},
     dripleaf::{BigDripleaf, BigDripleafStem},
+    eyeblossom::Eyeblossom,
     grass::Grass,
     growing_plant::{GrowingPlantBody, GrowingPlantHead},
     hanging_roots::HangingRoots,
@@ -65,7 +67,6 @@ pub(super) const fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
         C::AzaleaBlock => Some(&Azalea),
         C::CactusFlowerBlock
         | C::DryVegetationBlock
-        | C::EyeblossomBlock
         | C::FlowerBlock
         | C::LilyPadBlock
         | C::NetherRootsBlock
@@ -76,6 +77,7 @@ pub(super) const fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
         | C::ShortDryGrassBlock
         | C::TallDryGrassBlock
         | C::TallGrassBlock => Some(&Grass),
+        C::EyeblossomBlock => Some(&Eyeblossom),
         C::NetherFungusBlock => Some(&NetherFungus),
         C::NetherWartBlock => Some(&NetherWart),
         C::SaplingBlock => Some(&Sapling),

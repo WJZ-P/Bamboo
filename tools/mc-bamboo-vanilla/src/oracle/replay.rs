@@ -142,6 +142,12 @@ struct OracleLevel {
     block_weather: mc_bamboo_blocks::BlockWeather,
     /// 题面主世界时钟算出的 `getSkyDarken()`。
     sky_darken: i32,
+    /// 题面的主世界时钟刻，时间线属性（眼眸花、嘎枝之心、蜜蜂回巢）按它求值，
+    /// 和官方假世界叠的时间线层一致。
+    ///
+    /// The batch's overworld clock; timeline attributes are evaluated at it, like the
+    /// timeline layers of the official fake level.
+    clock_ticks: i64,
     /// 题面的方块光；与官方假世界的 `getBrightness(BLOCK, pos)` 一致。
     block_brightness: i32,
     /// 题面的维度（`--dimension`），方块逻辑的维度规则读它。
@@ -388,6 +394,7 @@ impl OracleLevel {
             block_rules: block_rules_of(header)?,
             block_weather: weather_of(header)?,
             sky_darken: sky_darken_of(header)?,
+            clock_ticks: header.clock_ticks,
             block_brightness: header.block_brightness,
             dimension: header.dimension()?,
             precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
@@ -673,6 +680,10 @@ impl Level for OracleLevel {
 
     fn sky_darken(&self) -> i32 {
         self.sky_darken
+    }
+
+    fn clock_ticks(&self) -> i64 {
+        self.clock_ticks
     }
 
     /// `FakeChunk.getHeight(MOTION_BLOCKING, x, z)`：从最高层往下扫到第一个
@@ -1548,6 +1559,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::Explode { .. }
             | Effect::PlayerShoulder { .. }
             | Effect::VibrationParticle { .. }
+            | Effect::TrailParticle { .. }
             | Effect::Particles { .. }
                 | Effect::BlockParticles { .. } => None,
             Effect::Firework { .. } => None,
@@ -1744,6 +1756,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::Explode { .. }
             | Effect::PlayerShoulder { .. }
             | Effect::VibrationParticle { .. }
+            | Effect::TrailParticle { .. }
             | Effect::Particles { .. }
                 | Effect::BlockParticles { .. }
             | Effect::RaiderDied { .. }
@@ -1832,6 +1845,7 @@ mod tests {
             block_rules: BlockGameRules::vanilla(),
             block_weather: mc_bamboo_blocks::BlockWeather::CLEAR,
             sky_darken: 0,
+            clock_ticks: 6000,
             block_brightness: 15,
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
             precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(

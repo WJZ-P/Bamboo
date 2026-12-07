@@ -60,6 +60,16 @@ pub fn monsters_burn_in(dimension: &DimensionFacts, total_ticks: i64) -> bool {
     has_day_timeline(dimension) && monsters_burn(total_ticks)
 }
 
+/// 按维度求 `EnvironmentAttributes.EYEBLOSSOM_OPEN`（`TriState`）：有 `day` 时间线的维度按
+/// [`eyeblossom_open`] 给出真或假；别的维度停在缺省值 `DEFAULT`，是 `None`，眼眸花不动。
+///
+/// `EnvironmentAttributes.EYEBLOSSOM_OPEN` (a `TriState`) per dimension: where the `day`
+/// timeline applies it is [`eyeblossom_open`]; elsewhere it stays at the `DEFAULT` default,
+/// `None`, and eyeblossoms keep their state.
+pub fn eyeblossom_open_in(dimension: &DimensionFacts, total_ticks: i64) -> Option<bool> {
+    has_day_timeline(dimension).then(|| eyeblossom_open(total_ticks))
+}
+
 /// 按维度求 `ServerLevel.getMoonBrightness`：没有 `moon` 时间线的维度停在
 /// `MOON_PHASE` 的缺省值满月，亮度 1。
 ///
@@ -218,6 +228,18 @@ pub fn creaking_active(total_ticks: i64) -> bool {
     let ticks = total_ticks.rem_euclid(mc_bamboo_data::environment::DAY_PERIOD_TICKS);
     (mc_bamboo_data::environment::CREAKING_ACTIVE_START_TICK
         ..mc_bamboo_data::environment::CREAKING_ACTIVE_END_TICK)
+        .contains(&ticks)
+}
+
+/// 主世界的 `EnvironmentAttributes.EYEBLOSSOM_OPEN`：`day` 时间线直接覆盖缺省值，
+/// 两条关键帧之间（夜里）是真，其余时间（首帧之前绕回末帧）是假。
+///
+/// The overworld `EYEBLOSSOM_OPEN`: the `day` timeline overrides the default, true
+/// between the two keyframes (at night) and false otherwise.
+pub fn eyeblossom_open(total_ticks: i64) -> bool {
+    let ticks = total_ticks.rem_euclid(mc_bamboo_data::environment::DAY_PERIOD_TICKS);
+    (mc_bamboo_data::environment::EYEBLOSSOM_OPEN_START_TICK
+        ..mc_bamboo_data::environment::EYEBLOSSOM_OPEN_END_TICK)
         .contains(&ticks)
 }
 
@@ -426,6 +448,34 @@ mod tests {
         assert!(bees_stay_in_hive(
             env::BEES_STAY_IN_HIVE_START_TICK + DAY_PERIOD
         ));
+    }
+
+    #[test]
+    fn eyeblossoms_open_on_the_overworld_night_only() {
+        use mc_bamboo_data::{dimension, environment as env};
+        let overworld = &dimension::OVERWORLD;
+        assert_eq!(eyeblossom_open_in(overworld, 0), Some(false));
+        assert_eq!(eyeblossom_open_in(overworld, 6000), Some(false));
+        assert_eq!(
+            eyeblossom_open_in(overworld, env::EYEBLOSSOM_OPEN_START_TICK - 1),
+            Some(false)
+        );
+        assert_eq!(
+            eyeblossom_open_in(overworld, env::EYEBLOSSOM_OPEN_START_TICK),
+            Some(true)
+        );
+        assert_eq!(eyeblossom_open_in(overworld, 18_000), Some(true));
+        assert_eq!(
+            eyeblossom_open_in(overworld, env::EYEBLOSSOM_OPEN_END_TICK),
+            Some(false)
+        );
+        assert_eq!(
+            eyeblossom_open_in(overworld, 18_000 + DAY_PERIOD),
+            Some(true)
+        );
+        // 下界和末地没有 `day` 时间线，属性停在 `DEFAULT`。
+        assert_eq!(eyeblossom_open_in(&dimension::NETHER, 18_000), None);
+        assert_eq!(eyeblossom_open_in(&dimension::END, 6000), None);
     }
 
     #[test]

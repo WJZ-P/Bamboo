@@ -158,7 +158,7 @@ impl Rule {
             }
             Self::CommandTick => "tick: command blocks run commands, out of scope",
             Self::TimerTick => {
-                "tick: growth, hatching and time of day timers are out of scope (eggs, eyeblossoms)"
+                "tick: growth, hatching and time of day timers are out of scope (eggs, creaking hearts)"
             }
             Self::EntityTick => "tick: only entities trigger or read this tick, none are simulated",
             Self::EntityRandomTick => {
@@ -224,7 +224,6 @@ const OUT_OF_SCOPE_TICKS: &[(BlockAncestor, Rule)] = &[
     (BlockAncestor::FrogspawnBlock, Rule::TimerTick),
     (BlockAncestor::SnifferEggBlock, Rule::TimerTick),
     (BlockAncestor::DriedGhastBlock, Rule::TimerTick),
-    (BlockAncestor::EyeblossomBlock, Rule::TimerTick),
     (BlockAncestor::CreakingHeartBlock, Rule::TimerTick),
     (BlockAncestor::DetectorRailBlock, Rule::EntityTick),
 ];

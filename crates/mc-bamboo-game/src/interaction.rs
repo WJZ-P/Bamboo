@@ -1128,6 +1128,46 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     }
                 }
             }
+            Effect::TrailParticle {
+                position,
+                target,
+                color,
+                duration,
+            } => {
+                // TrailParticleOption.STREAM_CODEC：目标点三个 double、颜色 int、时长 VarInt。
+                // TrailParticleOption.STREAM_CODEC: target as three doubles, color int, duration VarInt.
+                let mut options = Vec::new();
+                mc_bamboo_protocol::codec::write_varint(
+                    &mut options,
+                    mc_bamboo_data::registries::particle_type::TRAIL,
+                );
+                for value in [target.x, target.y, target.z] {
+                    mc_bamboo_protocol::codec::write_f64(&mut options, value);
+                }
+                mc_bamboo_protocol::codec::write_i32(&mut options, color);
+                mc_bamboo_protocol::codec::write_varint(&mut options, duration);
+                let packet = mc_bamboo_protocol::packet::play::LevelParticles {
+                    options: &options,
+                    override_limiter: false,
+                    always_show: false,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    x_dist: 0.0,
+                    y_dist: 0.0,
+                    z_dist: 0.0,
+                    max_speed: 0.0,
+                    count: 1,
+                    randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
+                };
+                let frames = encode_frames(&packet);
+                for player in region.players.values() {
+                    let delta = player.position().subtract(position);
+                    if delta.length_sqr() < 32.0 * 32.0 {
+                        region.links.send_frames(player.id, &frames);
+                    }
+                }
+            }
             // 音符盒的声音在方块事件里算好了，这里换成音效包。粒子仍靠方块事件。
             Effect::NoteBlockPlayed {
                 pos,
