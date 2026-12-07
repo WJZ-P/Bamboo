@@ -1306,6 +1306,9 @@ impl Report {
             .collect();
 
         let mut clock_offset = 0_i64;
+        if case.game_events.is_some() {
+            level.game_event_listeners.observed = Some(Vec::new());
+        }
         for (tick, expected) in case.frames.iter().enumerate() {
             let mut ours_fireworks: Vec<FireworkEvent> = Vec::new();
             if tick > 0 {
@@ -1505,6 +1508,22 @@ impl Report {
             }
         }
         villager_ai::set_raid_tamper("");
+        if let Some(expected) = &case.game_events {
+            let ours: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(event, at, context)| super::game_event_line(event, at, &context))
+                .collect();
+            if &ours != expected {
+                self.mismatch(format!(
+                    "{} game events: official {expected:?}, bamboo {ours:?}",
+                    case.name
+                ));
+            }
+        }
         println!("{}: {} ticks compared", case.name, case.frames.len());
     }
 }
@@ -1522,6 +1541,12 @@ pub(super) struct VillagerPhase4Case {
     /// The injected raid snapshot for raid-behaviour scenes (same `[i32; 8]` shape as
     /// the `raid_mob_*` scenes).
     pub raid: Option<[i32; 8]>,
+    /// 农民场景整段刻循环的游戏事件（`名字@x,y,z|来源|状态`）；别的场景没有。
+    ///
+    /// The farmer scene's game events over the whole tick loop
+    /// (`name@x,y,z|source|state`); absent for other scenes.
+    #[serde(default)]
+    pub game_events: Option<Vec<String>>,
     pub frames: Vec<VillagerPhase4Frame>,
 }
 

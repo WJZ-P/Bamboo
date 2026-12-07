@@ -31,8 +31,11 @@ use crate::{
     state::item_is_tagged,
 };
 
+/// `isTamed()`：`Camel.isTamed` 恒真（`CamelHusk` 继承），其余读驯服标志。
+///
+/// `isTamed()`: always true for `Camel` (and `CamelHusk`), the tame flag otherwise.
 fn tame(mob: &Mob) -> bool {
-    mob.equine.as_ref().is_some_and(|state| state.tame)
+    mob.mob_type.is_camel() || mob.equine.as_ref().is_some_and(|state| state.tame)
 }
 
 fn chested(mob: &Mob) -> bool {
@@ -85,7 +88,10 @@ pub(in crate::entity::mob) fn interact(
         && equippable.equip_on_interact
         && equip_on_target(me, mob, &equippable, &req.held)
     {
-        return success(true, req);
+        return MobInteraction {
+            game_events: equipped_events(me, &req.held),
+            ..success(true, req)
+        };
     }
     outcome
 }
@@ -122,12 +128,22 @@ pub(in crate::entity::mob) fn attempt_to_shear_equipment(
         if let Some(sound) = sound_name(&eq.shearing_sound) {
             living::play_sound(me, mob, sound, 1.0, 1.0);
         }
+        // `Mob.shearItem`：`setItemSlot(EMPTY)` 的 `onEquipItem` 发 `UNEQUIP`（首刻没有），
+        // 再 `gameEvent(SHEAR, player)`，都在自己的位置。
+        // `Mob.shearItem`: `onEquipItem` of `setItemSlot(EMPTY)` sends `UNEQUIP` (none on the
+        // first tick), then `gameEvent(SHEAR, player)`, both at this mob.
+        let mut game_events = Vec::with_capacity(2);
+        if let Some(event) = living::equip_event_kind(me, &dropped, &ItemStack::empty()) {
+            game_events.push((event, false));
+        }
+        game_events.push((crate::game_event::GameEvent::Shear, true));
         return Some(MobInteraction {
             result: InteractionResult::Success,
             damage_held: !req.creative,
             drop_stack: Some(dropped),
             drop_offset: super::shear_drop_offset(mob.mob_type, mob.is_baby()),
             sheared_equipment: true,
+            game_events,
             ..MobInteraction::pass()
         });
     }
@@ -190,14 +206,20 @@ fn abstract_horse_interact(
         && let Some(equippable) = equippable(&req.held)
     {
         if equippable.equip_on_interact && equip_on_target(me, mob, &equippable, &req.held) {
-            return success(true, req);
+            return MobInteraction {
+                game_events: equipped_events(me, &req.held),
+                ..success(true, req)
+            };
         }
         if slot_of(&equippable) == Some(EquipmentSlot::Body)
             && can_equip(mob, &equippable)
             && !wearing(mob, EquipmentSlot::Body)
         {
             equip(me, mob, EquipmentSlot::Body, &equippable, &req.held);
-            return success(true, req);
+            return MobInteraction {
+                game_events: equipped_events(me, &req.held),
+                ..success(true, req)
+            };
         }
     }
     do_player_ride(mob);
@@ -288,6 +310,25 @@ fn food_of(kind: MobType, item: i32) -> Option<Food> {
             _ => None,
         };
     }
+    // `Camel.handleEating`：回 2 血、驯服的成年个体发情、幼崽长大 10 秒，不加脾气。
+    // `Camel.handleEating`: heal 2, tamed adults fall in love, babies grow 10 seconds, no temper.
+    if kind == MobType::Camel {
+        return item_is_tagged(item, item_tags::CAMEL_FOOD).then_some(Food {
+            heal: 2.0,
+            age_up: 10,
+            temper: 0,
+            love: true,
+        });
+    }
+    // `CamelHusk.canFallInLove` 恒假。 / `CamelHusk.canFallInLove` is always false.
+    if kind == MobType::CamelHusk {
+        return item_is_tagged(item, item_tags::CAMEL_HUSK_FOOD).then_some(Food {
+            heal: 2.0,
+            age_up: 10,
+            temper: 0,
+            love: false,
+        });
+    }
     match item {
         items::WHEAT => food(2.0, 20, 3, false),
         items::SUGAR => food(1.0, 30, 3, false),
@@ -368,7 +409,7 @@ pub(super) const fn max_temper(kind: MobType) -> i32 {
 /// `AbstractHorse.eating` (open the mouth, then the sound) or the end of
 /// `Llama.handleEating` (sound only). Silent mobs draw no pitch.
 fn eat_sound(me: &mut Entity, mob: &mut Mob) {
-    if !mob.mob_type.is_llama() {
+    if !mob.mob_type.is_llama() && !mob.mob_type.is_camel() {
         life::open_mouth(mob);
     }
     if mob.silent {
@@ -470,6 +511,21 @@ pub(in crate::entity::mob) fn equip_on_target(
     true
 }
 
+/// 往空格子里穿上 `held` 的那次 `onEquipItem` 的游戏事件（可装备：`EQUIP`），交给交互结果
+/// 以生物为源发出；首刻不发。
+///
+/// The game event of the `onEquipItem` that puts `held` into an empty slot (equippable:
+/// `EQUIP`), handed to the interaction outcome with the mob as the source; none on the
+/// first tick.
+pub(in crate::entity::mob) fn equipped_events(
+    me: &Entity,
+    held: &ItemStack,
+) -> Vec<(crate::game_event::GameEvent, bool)> {
+    living::equip_event_kind(me, &ItemStack::empty(), held)
+        .map(|event| vec![(event, false)])
+        .unwrap_or_default()
+}
+
 /// `setItemSlot` + `setGuaranteedDrop`。`onEquipItem` 的装备音效用生物随机源取
 /// `nextLong` 当种子；鞍位的声音被 `AbstractHorse.getEquipSound` 换成 `HORSE_SADDLE`。
 ///
@@ -490,26 +546,29 @@ fn equip(
 }
 
 /// `LivingEntity.onEquipItem`：新旧不是同一物品同一组件、新物品的可装备组件正好指向
-/// 这一格、生物不静音时，出装备声并取 `nextLong` 当种子。`firstTick` 不建模（见疑点）。
+/// 这一格、生物不静音时，出装备声并取 `nextLong` 当种子；返回要发的 `EQUIP` / `UNEQUIP`
+/// （首刻没有，见 [`living::equip_event_kind`]），由调用方带着世界发出。
 ///
 /// `LivingEntity.onEquipItem`: when the stacks differ, the new stack's equippable
 /// component names this slot and the mob is not silent, play the equip sound with
-/// a `nextLong` seed. `firstTick` is not modelled.
+/// a `nextLong` seed; returns the `EQUIP` / `UNEQUIP` to emit (none on the first tick, see
+/// [`living::equip_event_kind`]) for the caller to post with the world.
 pub(super) fn on_equip_item(
     me: &mut Entity,
     mob: &mut Mob,
     slot: EquipmentSlot,
     old: &ItemStack,
     new: &ItemStack,
-) {
+) -> Option<crate::game_event::GameEvent> {
     if old.is_same_item_same_components(new) {
-        return;
+        return None;
     }
     if let Some(equippable) = equippable(new)
         && slot_of(&equippable) == Some(slot)
     {
         play_equip_sound(me, mob, slot, &equippable);
     }
+    living::equip_event_kind(me, old, new)
 }
 
 /// `onEquipItem` 的发声部分；鞍位的声音被 `AbstractHorse.getEquipSound` 换成 `HORSE_SADDLE`。

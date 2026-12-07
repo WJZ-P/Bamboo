@@ -1712,4 +1712,135 @@ mod tests {
         draws(&random);
         random.seed()
     }
+
+    /// `ItemEntity.hurtServer` 在火、仙人掌、闪电和爆炸受伤时发 `ENTITY_DAMAGE`，
+    /// 免疫的物品（下界合金抗火）不发。
+    ///
+    /// `ItemEntity.hurtServer` emits `ENTITY_DAMAGE` for fire, cactus, lightning and
+    /// explosion damage, and nothing when the stack is immune (e.g. netherite in fire).
+    #[test]
+    fn item_damage_emits_entity_damage_unless_immune() {
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_data::blocks;
+
+        use crate::{
+            BlockState, LevelTables,
+            entity::{Entity, explosion::blast_entities_for_test},
+            game_event::GameEvent,
+        };
+
+        let mut level = TestLevel::new();
+        level.game_event_listeners_mut().unwrap().observed = Some(Vec::new());
+        let mut ticks = BlockTicks::new();
+        // 仙人掌方块顶面的普通物品受伤发 `ENTITY_DAMAGE`（仙人掌碰撞箱顶面在 1 + 15/16）。
+        level.set(BlockPos::new(0, 0, 0), BlockState(blocks::STONE));
+        level.set(BlockPos::new(0, 1, 0), BlockState(blocks::CACTUS));
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut entity = Entity::ground_item_with_delta(
+                Vec3::new(0.5, 1.94, 0.5),
+                ItemStack::new(items::STONE, 1),
+                Vec3::default(),
+            );
+            entity.on_ground = true;
+            world.spawn_entity(entity);
+            world.tick_entities();
+        }
+        let observed = std::mem::take(
+            level
+                .game_event_listeners_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
+        assert!(
+            observed
+                .iter()
+                .any(|(e, _, ctx)| *e == GameEvent::EntityDamage && ctx.source_entity.is_none()),
+            "cactus should emit ENTITY_DAMAGE: {observed:?}"
+        );
+
+        // 下界合金锭在火里免疫，不发 `ENTITY_DAMAGE`。
+        let mut level = TestLevel::new();
+        level.game_event_listeners_mut().unwrap().observed = Some(Vec::new());
+        level.set(BlockPos::new(0, 0, 0), BlockState(blocks::STONE));
+        level.set(BlockPos::new(0, 1, 0), BlockState(blocks::FIRE));
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let entity = Entity::ground_item_with_delta(
+                Vec3::new(0.5, 1.0, 0.5),
+                ItemStack::new(items::NETHERITE_INGOT, 1),
+                Vec3::default(),
+            );
+            world.spawn_entity(entity);
+            world.tick_entities();
+        }
+        let observed = std::mem::take(
+            level
+                .game_event_listeners_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
+        assert!(
+            !observed
+                .iter()
+                .any(|(e, _, _)| *e == GameEvent::EntityDamage),
+            "fire-immune item must not emit ENTITY_DAMAGE: {observed:?}"
+        );
+
+        // 普通物品在火里发 `ENTITY_DAMAGE`。
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let entity = Entity::ground_item_with_delta(
+                Vec3::new(0.5, 1.0, 0.5),
+                ItemStack::new(items::STONE, 1),
+                Vec3::default(),
+            );
+            world.spawn_entity(entity);
+            world.tick_entities();
+        }
+        let observed = std::mem::take(
+            level
+                .game_event_listeners_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
+        assert!(
+            observed
+                .iter()
+                .any(|(e, _, ctx)| *e == GameEvent::EntityDamage && ctx.source_entity.is_none()),
+            "fire should emit ENTITY_DAMAGE: {observed:?}"
+        );
+
+        // 爆炸伤到普通物品发 `ENTITY_DAMAGE`。
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let entity = Entity::ground_item_with_delta(
+                Vec3::new(3.5, 1.0, 0.5),
+                ItemStack::new(items::STONE, 1),
+                Vec3::default(),
+            );
+            world.spawn_entity(entity);
+            blast_entities_for_test(&mut world, Vec3::new(3.5, 1.0, 0.5), 4.0, false, true);
+        }
+        let observed = std::mem::take(
+            level
+                .game_event_listeners_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
+        assert!(
+            observed
+                .iter()
+                .any(|(e, _, ctx)| *e == GameEvent::EntityDamage && ctx.source_entity.is_none()),
+            "explosion should emit ENTITY_DAMAGE on item: {observed:?}"
+        );
+    }
 }

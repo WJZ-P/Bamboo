@@ -663,6 +663,11 @@ impl Entity {
         let deflated = self
             .make_bounding_box_at(to)
             .deflate(1.0e-5, 1.0e-5, 1.0e-5);
+        // `isPrecise` = 这一段长过一格，或格子和终点的盒子相交。
+        // `isPrecise` = a move longer than a block, or a cell touching the box at the end.
+        let long_move =
+            from.distance_to_sqr(to) > 0.999_990_000_000_252_6 * 0.999_990_000_000_252_6;
+        let boat = matches!(self.kind, EntityKind::Boat(_));
         let mut iterations = 0;
         let mut visit = |pos: BlockPos, iteration: i32| -> bool {
             if self.removed || iteration >= max_iterations {
@@ -690,6 +695,18 @@ impl Entity {
                     || (state.is(blocks::FROGSPAWN) && self.kind.is_falling_block())
                 {
                     triggers.cells.push((pos, state));
+                }
+                // `BubbleColumnBlock.entityInside` 只在 `isPrecise` 时起作用；这里只记船的，
+                // 别的实体的气泡柱效果不在范围里。
+                // `BubbleColumnBlock.entityInside` acts only when `isPrecise`; only boats are
+                // recorded here.
+                if boat
+                    && state.is(blocks::BUBBLE_COLUMN)
+                    && (long_move || deflated.intersects(block_box(pos)))
+                {
+                    triggers
+                        .bubble_columns
+                        .push((pos, state.get(crate::state::DRAG)));
                 }
             }
             if self.remaining_fire_ticks > 0
@@ -798,9 +815,19 @@ pub(crate) struct InsideTriggers {
     cells: Vec<(BlockPos, BlockState)>,
     portals: Vec<(BlockPos, PortalKind)>,
     sculk_sensor_step: Option<BlockPos>,
+    /// 船穿过的气泡柱格子和它们的 `DRAG_DOWN`，按访问顺序。
+    /// Bubble-column cells a boat went through, with their `DRAG_DOWN`, in visit order.
+    bubble_columns: Vec<(BlockPos, bool)>,
 }
 
 impl InsideTriggers {
+    /// 取走船穿过的气泡柱格子，由船自己按官方顺序处理。
+    ///
+    /// Take the bubble-column cells a boat went through; the boat handles them in order.
+    pub(crate) fn take_bubble_columns(&mut self) -> Vec<(BlockPos, bool)> {
+        std::mem::take(&mut self.bubble_columns)
+    }
+
     /// 用 `ctx` 发出去。矿车要在 `kind` 放回之后调用。
     ///
     /// Send through `ctx`. A minecart calls this after its `kind` is back.
@@ -1266,6 +1293,12 @@ pub(crate) fn offset_along(pos: Vec3, axis: Axis, distance: f64) -> Vec3 {
         f64::from(y) * distance,
         f64::from(z) * distance,
     ))
+}
+
+/// `new AABB(pos)`：一整格。 / `new AABB(pos)`: one whole block.
+fn block_box(pos: BlockPos) -> Aabb {
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    Aabb::new(x, y, z, x + 1.0, y + 1.0, z + 1.0)
 }
 
 /// 形状表里的盒子是相对方块的，挪到世界坐标。

@@ -472,6 +472,24 @@ pub(super) fn tick_before(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
     if mob.sniffer.state != State::Digging {
         return;
     }
+    // `Sniffer.emitDiggingParticles`：挖掘态每 10 刻在 `getHeadBlock()` 发 `ENTITY_ACTION`
+    // （在 `dropSeed()` 之前，且不依赖动画时间窗口）。
+    // `Sniffer.emitDiggingParticles`: emits `ENTITY_ACTION` at `getHeadBlock()` every 10 ticks
+    // while digging (before `dropSeed()` and independent of the particle animation window).
+    if me.tick_count % 10 == 0 {
+        let head = get_head_block(me, mob);
+        ctx.emit(
+            crate::entity::ctx::Command::GameEvent {
+                event: crate::game_event::GameEvent::EntityAction,
+                position: crate::world::block_center_public(head),
+                context: crate::game_event::dispatch::EventContext {
+                    source_entity: Some(me.id),
+                    ..Default::default()
+                },
+            },
+            me,
+        );
+    }
     drop_seed(me, mob, ctx);
 }
 

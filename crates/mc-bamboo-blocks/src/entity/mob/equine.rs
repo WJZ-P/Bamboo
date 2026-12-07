@@ -25,7 +25,7 @@ mod death;
 mod goals;
 pub(super) mod horse;
 pub(super) mod interact;
-pub(in crate::entity::mob) use interact::{equip_on_target, equippable};
+pub(in crate::entity::mob) use interact::{equip_on_target, equippable, equipped_events};
 pub mod inventory;
 mod life;
 mod llama;

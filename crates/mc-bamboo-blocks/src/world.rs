@@ -906,13 +906,14 @@ impl<'a> World<'a> {
             });
             return (true, None);
         };
-        self.resolve_player_hit(hit, |level, accepted, spot| {
+        self.resolve_player_hit(target, hit, |level, accepted, spot| {
             level.finish_waking_hit(target, source, amount, attacker, accepted, spot)
         })
     }
 
-    fn resolve_player_hit(
+    pub(crate) fn resolve_player_hit(
         &mut self,
+        target: crate::entity::EntityUid,
         hit: crate::level::PlayerHit,
         finish_waking: impl FnOnce(
             &mut dyn Level,
@@ -929,8 +930,18 @@ impl<'a> World<'a> {
                 outcome.after_bed_exit()
             }
         };
-        if let Some(drops) = &outcome.death_drops {
-            self.spawn_player_death_drops(drops);
+        // `ServerPlayer.die` 先发 `ENTITY_DIE` 再 `dropAllDeathLoot`：催发体消费经验后
+        // 会置位 `skip_drop_experience`，此时不再掉经验球。
+        // `ServerPlayer.die` emits `ENTITY_DIE` before `dropAllDeathLoot`; if a catalyst
+        // consumes the experience it sets `skip_drop_experience` and no orbs drop.
+        for pending in outcome.game_events {
+            self.game_event(pending.event, pending.position, pending.context);
+        }
+        if let Some(mut drops) = outcome.death_drops {
+            if drops.experience > 0 && self.level.player_catalyst_experience(target).is_none() {
+                drops.experience = 0;
+            }
+            self.spawn_player_death_drops(&drops);
         }
         (outcome.hurt, outcome.blocked)
     }
@@ -1430,14 +1441,9 @@ impl<'a> World<'a> {
         if self.level.records_game_events() {
             return true;
         }
-        let Some(table) = self.level.game_event_listeners() else {
-            return false;
-        };
-        #[cfg(any(test, feature = "oracle-samples"))]
-        if table.observed.is_some() {
-            return true;
-        }
-        !table.is_empty()
+        self.level
+            .game_event_listeners()
+            .is_some_and(crate::game_event::registry::GameEventListeners::has_observers)
     }
 
     /// 按来源实体编号构造上下文并发送游戏事件（无监听者时零查表）。
@@ -3350,7 +3356,7 @@ impl<'a> World<'a> {
         source: crate::entity::mob::DamageSource,
         amount: f32,
     ) -> bool {
-        use crate::entity::{EntityKind, KindPublic, minecart::MinecartKind};
+        use crate::entity::KindPublic;
         let Some(public) = self.level.entity_public(uid) else {
             return false;
         };
@@ -3358,105 +3364,19 @@ impl<'a> World<'a> {
             KindPublic::Painting(_)
             | KindPublic::Cushion(_)
             | KindPublic::ItemFrame(_)
-            | KindPublic::LeashKnot { .. } => {
-                return self.hurt_hanging(
-                    uid,
-                    crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true)
-                        .with_source(source.attacker),
-                );
-            }
-            KindPublic::EndCrystal(_) => return self.hurt_mob(uid, source, amount),
-            KindPublic::Boat(_) | KindPublic::Minecart(_) => {}
-            _ => return false,
-        }
-        let Some(mut entity) = self.level.take_entity(uid) else {
-            return false;
-        };
-        let (damage, container) = match &mut entity.kind {
-            EntityKind::Boat(boat) => {
-                boat.hurt_dir = -boat.hurt_dir;
-                boat.hurt_time = 10;
-                boat.damage += amount * 10.0;
-                (boat.damage, boat.chest.is_some())
-            }
-            EntityKind::Minecart(cart) => {
-                cart.hurt_dir = -cart.hurt_dir;
-                cart.hurt_time = 10;
-                cart.damage += amount * 10.0;
-                (cart.damage, cart.is_container())
-            }
-            _ => {
-                self.level.put_entity(entity);
-                return false;
-            }
-        };
-        let position = entity.position;
-        self.game_event(
-            crate::game_event::GameEvent::EntityDamage,
-            position,
-            crate::game_event::dispatch::EventContext {
-                source_entity: source.attacker,
-                ..Default::default()
-            },
-        );
-        if damage <= 40.0 {
-            self.level.put_entity(entity);
-            return true;
-        }
-        if let EntityKind::Minecart(cart) = &mut entity.kind
-            && cart.kind() == MinecartKind::Tnt
-            && (entity.delta.x * entity.delta.x + entity.delta.z * entity.delta.z)
-                >= f64::from(0.01_f32)
-        {
-            if cart.fuse < 0 {
-                cart.fuse = entity.random.next_int_bounded(20) + entity.random.next_int_bounded(20);
-            }
-            self.level.put_entity(entity);
-            return true;
-        }
-        if container {
-            self.level.put_entity(entity);
-            self.unpack_entity_container_loot_table(uid);
-            let Some(filled) = self.level.take_entity(uid) else {
-                return true;
-            };
-            entity = filled;
-        }
-        entity
-            .with_leashable(|me, boat| crate::entity::mob::leash::drop_leash_world(self, me, boat));
-        let (stack, contents) = match &entity.kind {
-            EntityKind::Boat(boat) => (
-                boat.drop_stack(),
-                boat.chest
-                    .as_ref()
-                    .map(|chest| chest.items.as_slice())
-                    .unwrap_or_default(),
+            | KindPublic::LeashKnot { .. } => self.hurt_hanging(
+                uid,
+                crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true)
+                    .with_source(source.attacker),
             ),
-            EntityKind::Minecart(cart) => (cart.drop_stack(), cart.items.as_slice()),
-            _ => {
-                self.level.put_entity(entity);
-                return true;
+            KindPublic::EndCrystal(_) => self.hurt_mob(uid, source, amount),
+            // 载具走和爆炸、投射物同一个 `VehicleEntity.hurtServer`。
+            // Vehicles take the same `VehicleEntity.hurtServer` as explosions and projectiles.
+            KindPublic::Boat(_) | KindPublic::Minecart(_) => {
+                self.hurt_vehicle(uid, &source, amount, None)
             }
-        };
-        self.game_event(
-            crate::game_event::GameEvent::EntityDie,
-            position,
-            crate::game_event::dispatch::EventContext {
-                source_entity: Some(uid),
-                ..Default::default()
-            },
-        );
-        if self.level.block_game_rules().entity_drops {
-            self.spawn_at_location(position, stack);
+            _ => false,
         }
-        for item in contents.iter().filter(|item| !item.is_empty()) {
-            self.spawn_at_location(position, item.clone());
-        }
-        self.eject_passengers_of(&entity);
-        entity.discard();
-        self.level.put_entity(entity);
-        self.remove_entity(uid);
-        true
     }
 
     /// 挑落骑手时解除乘坐关系。 / Detach a rider struck by a dismounting spear.
@@ -5235,13 +5155,13 @@ impl<'a> World<'a> {
                         * speed_sqr.sqrt().min(5.0)) as f32;
                 let exploding = Box::new(entity.clone().split().public);
                 entity.discard();
-                self.level.put_entity(entity);
+                self.depart_taken_entity(&entity);
                 self.explode_minecart(pos, radius, exploding, source.attacker);
                 return true;
             }
             if cart.fuse >= 0 {
                 entity.discard();
-                self.level.put_entity(entity);
+                self.depart_taken_entity(&entity);
                 return true;
             }
         }
@@ -5305,29 +5225,16 @@ impl<'a> World<'a> {
         } else {
             None
         };
-        // `remove(KILLED / DISCARDED)`：容器载具在这里倒出内容（先解包战利品表），
-        // 船解开拴绳，乘客下车。
-        // `remove(KILLED / DISCARDED)`: container vehicles spill here (after unpacking the
-        // loot table), boats drop their leash, passengers dismount.
         let container = match &entity.kind {
             EntityKind::Boat(boat) => boat.chest.is_some(),
             EntityKind::Minecart(cart) => cart.is_container(),
             _ => false,
         };
-        let mut leash = None;
-        let mut drop_stack = None;
-        if removed.is_some() {
-            leash = entity
-                .with_leashable(|me, data| crate::entity::mob::leash::begin_drop_leash(me, data))
-                .flatten();
-            drop_stack = match &entity.kind {
-                EntityKind::Boat(boat) => Some(boat.drop_stack()),
-                EntityKind::Minecart(cart) => Some(cart.drop_stack()),
-                _ => None,
-            };
-            self.eject_passengers_of(&entity);
-            entity.discard();
-        }
+        // 先原样放回表里：`remove` 倒箱子时要读写载具自己（解包战利品表），丢弃之后这一行
+        // 当场离表，所以丢弃放到最后。
+        // Put it back as is: spilling in `remove` reads and writes the vehicle itself
+        // (unpacking the loot table), and a discard takes the row out at once, so the
+        // discard comes last.
         self.level.put_entity(entity);
         let damage_ctx = match source.attacker {
             Some(attacker) => self.level.player_view(attacker).map_or(
@@ -5363,12 +5270,38 @@ impl<'a> World<'a> {
         let Some(killed) = removed else {
             return true;
         };
-        if container {
-            self.drop_vehicle_contents(id, pos);
-        }
+        // `remove(KILLED / DISCARDED)`：容器载具先倒出内容（先解包战利品表），船再解开拴绳，
+        // 然后 `setRemoved` 让乘客下车、离表。
+        // `remove(KILLED / DISCARDED)`: container vehicles spill first (after unpacking the
+        // loot table), boats then drop their leash, and `setRemoved` dismounts the
+        // passengers and takes the vehicle out.
+        let slots = if container {
+            self.drop_vehicle_contents(id, pos)
+        } else {
+            0
+        };
+        let mut leash = None;
+        let mut drop_stack = None;
+        let mut passengers = None;
+        self.with_entity_mut(id, &mut |entity| {
+            leash = entity
+                .with_leashable(|me, data| crate::entity::mob::leash::begin_drop_leash(me, data))
+                .flatten();
+            drop_stack = match &entity.kind {
+                EntityKind::Boat(boat) => Some(boat.drop_stack()),
+                EntityKind::Minecart(cart) => Some(cart.drop_stack()),
+                _ => None,
+            };
+            passengers = entity_passengers(entity);
+        });
         if let Some(drop) = leash {
             crate::entity::mob::leash::finish_drop_leash(self, drop);
         }
+        if let Some(list) = passengers {
+            self.eject_passenger_ids(&list);
+            self.dismount_events(&list, pos, true);
+        }
+        self.with_entity_mut(id, &mut |entity| entity.discard());
         if !killed {
             return true;
         }
@@ -5386,19 +5319,34 @@ impl<'a> World<'a> {
             }
             // `ContainerEntity.chestVehicleDestroyed`：再倒一次（已经空了，每格仍取三个数）。
             // `ContainerEntity.chestVehicleDestroyed` spills again: all empty, three draws a slot.
-            if container {
-                self.drop_vehicle_contents(id, pos);
+            for _ in 0..slots {
+                self.drop_container_stack(pos.x, pos.y, pos.z, ItemStack::empty());
             }
         }
         true
     }
 
+    /// 没有投射物的 `VehicleEntity.hurtServer`：玩家攻击、矛这类直接伤害走这里，和爆炸、投射物
+    /// 共用 [`World::hurt_vehicle`]。返回 `hurtServer` 的结果。
+    ///
+    /// `VehicleEntity.hurtServer` without a projectile: player attacks and spears land here and
+    /// share [`World::hurt_vehicle`] with explosions and projectiles.
+    pub fn hurt_vehicle_directly(
+        &mut self,
+        id: EntityUid,
+        source: &crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> bool {
+        self.hurt_vehicle(id, source, amount, None)
+    }
+
     /// `Containers.dropContents(level, entity, container)`：解包战利品表后，从第 0 格到最后
-    /// 一格（空格也算）在载具坐标调 `dropItemStack`。
+    /// 一格（空格也算）在载具坐标调 `dropItemStack`。返回格数。载具这时还得在表里。
     ///
     /// `Containers.dropContents(level, entity, container)`: unpack the loot table, then call
-    /// `dropItemStack` at the vehicle's position for every slot, empty ones included.
-    fn drop_vehicle_contents(&mut self, id: EntityUid, pos: Vec3) {
+    /// `dropItemStack` at the vehicle's position for every slot, empty ones included. Returns
+    /// the slot count. The vehicle must still be in the table.
+    fn drop_vehicle_contents(&mut self, id: EntityUid, pos: Vec3) -> usize {
         use crate::entity::EntityKind;
         self.unpack_entity_container_loot_table(id);
         let mut stacks = Vec::new();
@@ -5412,9 +5360,11 @@ impl<'a> World<'a> {
                 stacks = items.iter_mut().map(std::mem::take).collect();
             }
         });
+        let slots = stacks.len();
         for stack in stacks {
             self.drop_container_stack(pos.x, pos.y, pos.z, stack);
         }
+        slots
     }
 
     /// 让乘客执行自身的摔落规则，玩家效果由岛按命令顺序分发。
@@ -6593,6 +6543,34 @@ impl<'a> World<'a> {
             return;
         };
         self.eject_passenger_ids(&list);
+        self.dismount_events(&list, vehicle.position, vehicle.removed);
+    }
+
+    /// `Entity.removeVehicle`：每个下车的乘客按乘客表顺序从自己发 `ENTITY_DISMOUNT`，坐标是
+    /// 载具的。玩家乘客由游戏层稍后 `stop_riding`，载具还在时那边自己发；载具已经被移除
+    /// （`vehicle_gone`）时那边找不到载具坐标，在这里发。
+    ///
+    /// `Entity.removeVehicle`: each passenger getting off posts `ENTITY_DISMOUNT` from itself
+    /// at the vehicle's position, in passenger order. Player passengers are stopped later by
+    /// the game layer, which posts the event itself while the vehicle exists; once the vehicle
+    /// is removed (`vehicle_gone`) it has no position left there, so the event is posted here.
+    pub(crate) fn dismount_events(
+        &mut self,
+        passengers: &[EntityUid],
+        vehicle_position: Vec3,
+        vehicle_gone: bool,
+    ) {
+        for &passenger in passengers {
+            if passenger < crate::entity::FIRST_ENTITY_ID && !vehicle_gone {
+                continue;
+            }
+            self.game_event_with_entity(
+                crate::game_event::GameEvent::EntityDismount,
+                vehicle_position,
+                Some(passenger),
+                None,
+            );
+        }
     }
 
     pub(crate) fn eject_passenger_ids(&mut self, list: &[EntityUid]) {
@@ -7254,7 +7232,7 @@ mod tests {
                 };
                 assert_eq!((damage, time), (40.0, 10));
                 assert!(world.hurt_spear_nonliving(uid, source, 1.0));
-                assert!(world.entity(uid).is_none());
+                assert!(world.entity(uid).is_none_or(|entity| entity.removed));
             }
         });
     }

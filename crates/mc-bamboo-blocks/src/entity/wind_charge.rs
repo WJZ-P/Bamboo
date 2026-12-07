@@ -198,7 +198,9 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     };
     charge.needs_sync = false;
     charge.sync_velocity = false;
+    let first_shot = !charge.has_been_shot;
     charge.has_been_shot = true;
+    let owner = charge.owner;
     if charge.no_deflect_ticks > 0 {
         charge.no_deflect_ticks -= 1;
     }
@@ -237,6 +239,12 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // followed by `handlePortal()` inside `super.tick()`.
     let triggers = me.apply_effects_along(ctx.blocks(), me.old_position);
     triggers.emit(me, ctx);
+    // `Projectile.tick`：首刻在新位置从主人发 `PROJECTILE_SHOOT`，在 `handlePortal` 和命中之前。
+    // `Projectile.tick`: the first tick posts `PROJECTILE_SHOOT` from the owner at the new
+    // position, before `handlePortal` and the hit.
+    if first_shot {
+        super::throwable_hit::shoot_event(me, ctx, owner);
+    }
     let transiting = me
         .portal_process
         .is_some_and(|process| process.inside_this_tick)

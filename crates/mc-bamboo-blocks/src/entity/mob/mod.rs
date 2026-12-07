@@ -160,25 +160,77 @@ use self::{
 };
 use super::{EntityUid, JavaRandom};
 
+/// 载具收到 `START_RIDING_JUMP` 的结果。
+///
+/// What a vehicle did with `START_RIDING_JUMP`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RidingJump {
+    /// `canJump()` 为假或刻度不是正数：什么都没做。
+    ///
+    /// `canJump()` is false or the scale is not positive: nothing happened.
+    Refused,
+    /// 马科 `handleStartJump`：扬蹄、跳跃声，不发游戏事件。
+    ///
+    /// The equine `handleStartJump`: rear and the jump sound, no game event.
+    Jumped,
+    /// 骆驼 / 鹦鹉螺 `handleStartJump`：冲刺声、置 DASH；调用方随后在载具位置发
+    /// `ENTITY_ACTION`（来源是载具，官方在声音和置位之间发，次序对外不可见）。
+    ///
+    /// The camel / nautilus `handleStartJump`: the dash sound and DASH; the caller then
+    /// emits `ENTITY_ACTION` from the vehicle at its position (vanilla emits it between the
+    /// sound and the flag, which is not observable).
+    Dashed,
+}
+
 /// 载具收到 `START_RIDING_JUMP`：官方 `ServerGamePacketListenerImpl.handlePlayerCommand` 里
-/// 那一支，`canJump()` 就是「上了鞍」。
+/// 那一支。`canJump()` 是「上了鞍」，骆驼另要 `!refuseToMove()`（没坐着、不在换姿势）。
+/// `time` 是游戏刻，骆驼换姿势的判定读它。
 ///
 /// The vehicle got `START_RIDING_JUMP`: the branch of vanilla
-/// `ServerGamePacketListenerImpl.handlePlayerCommand`, where `canJump()` means
-/// "saddled".
-pub fn start_riding_jump(entity: &mut super::Entity, mob: &mut Mob, scale: i32) -> bool {
+/// `ServerGamePacketListenerImpl.handlePlayerCommand`. `canJump()` means "saddled", and a
+/// camel also needs `!refuseToMove()` (not sitting and not changing pose). `time` is the
+/// game time the camel pose check reads.
+pub fn start_riding_jump(
+    entity: &mut super::Entity,
+    mob: &mut Mob,
+    scale: i32,
+    time: i64,
+) -> RidingJump {
     if scale <= 0
         || mob
             .equipment
             .get(mc_bamboo_protocol::packet::play::EquipmentSlot::Saddle)
             .is_empty()
+        || (mob.mob_type.is_camel() && camel::refuse_to_move(mob, time))
     {
-        return false;
+        return RidingJump::Refused;
+    }
+    // `Camel.handleStartJump` / `AbstractNautilus.handleStartJump`：
+    // `makeSound(getDashingSound())`、`gameEvent(ENTITY_ACTION)`、`setDashing(true)`。
+    if mob.mob_type.is_camel() {
+        // `CamelHusk` 覆写 `getDashingSound`。 / `CamelHusk` overrides `getDashingSound`.
+        let sound = if mob.mob_type == MobType::CamelHusk {
+            "minecraft:entity.camel_husk.dash"
+        } else {
+            "minecraft:entity.camel.dash"
+        };
+        living::make_sound(entity, mob, sound);
+        mob.camel.dashing = true;
+        return RidingJump::Dashed;
+    }
+    if nautilus::is_nautilus(mob.mob_type) {
+        // `getDashSound` 读 `isUnderWater()`：眼睛在水里且身体在水里。
+        // `getDashSound` reads `isUnderWater()`: eyes and body in water.
+        let under_water = mob.was_eye_in_water && entity.in_water;
+        let sound = nautilus::dash_sound(mob.mob_type, under_water);
+        living::make_sound(entity, mob, sound);
+        mob.nautilus.dashing = true;
+        return RidingJump::Dashed;
     }
     if mob.mob_type.is_equine() {
         self::equine::handle_start_jump(entity, mob);
     }
-    true
+    RidingJump::Jumped
 }
 
 /// 生物种类。牛走 `Animal` 一支，僵尸和尸壳走 `Monster` → `Zombie` 一支。

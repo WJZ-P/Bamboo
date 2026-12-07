@@ -477,6 +477,7 @@ pub fn interact(
             return MobInteraction {
                 result: crate::InteractionResult::Success,
                 shrink_held: !req.creative,
+                game_events: super::equine::equipped_events(me, &req.held),
                 ..MobInteraction::pass()
             };
         }

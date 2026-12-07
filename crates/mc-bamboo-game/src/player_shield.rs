@@ -313,9 +313,20 @@ fn disable(
         )
         .group_name();
     // `LivingEntity.stopUsingItem`。
-    player.weapon_use = None;
+    let was_using = player.weapon_use.take().is_some();
     player.sync.metadata_dirty = true;
     let position = player.position();
+    if was_using
+        && parts.has_game_event_observers
+        && mc_bamboo_blocks::world::use_vibrations(&stack)
+    {
+        let context = parts.player_event_context(id);
+        parts.emit_game_event(
+            mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+            position,
+            context,
+        );
+    }
     parts.links.send(
         id,
         &Cooldown {
@@ -538,5 +549,88 @@ mod tests {
         region.players.get_mut(&id).unwrap().health.damage_cooldown = 0;
         assert!(!hit(&mut region, id, source, 3.0));
         assert_eq!(region.players[&id].health.health, 17.0);
+    }
+
+    /// 斧头破盾、切快捷栏槽位、以及死亡丢掉盾牌后的下一刻都发 `ITEM_INTERACT_FINISH`。
+    ///
+    /// Disabling a shield with an axe, switching the carried hotbar slot, and the tick
+    /// after death drops the held shield all emit `ITEM_INTERACT_FINISH`.
+    #[test]
+    fn shield_disable_slot_switch_and_death_emit_item_interact_finish() {
+        use mc_bamboo_blocks::{
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            game_event::GameEvent,
+        };
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::blocks;
+
+        let setup_sensor = |region: &mut Region| {
+            let sensor = BlockPos::new(2, 64, 0);
+            region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+            sensor
+        };
+
+        // 1) 斧头破盾：`BlocksAttacks.disable` → `stopUsingItem` → `ITEM_INTERACT_FINISH`。
+        let (mut region, id) = region_with_shield();
+        raise(&mut region, id, 5);
+        let sensor = setup_sensor(&mut region);
+        assert!(!hit(
+            &mut region,
+            id,
+            melee_from(Vec3::new(0.5, 64.0, 2.5), 5.0),
+            6.0
+        ));
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(ev, _, _)| ev),
+            Some(GameEvent::ItemInteractFinish)
+        );
+
+        // 2) 主手举盾时切换快捷栏槽位：`handleSetCarriedItem` → `stopUsingItem` → `ITEM_INTERACT_FINISH`。
+        let (mut region, id) = region_with_shield();
+        {
+            let player = region.players.get_mut(&id).unwrap();
+            player.inventory.slots[36] = ItemStack::new(items::SHIELD, 1);
+            player.inventory.slots[45] = ItemStack::empty();
+        }
+        assert!(super::start(&mut region, id, Hand::Main));
+        let sensor = setup_sensor(&mut region);
+        crate::inventory::on_set_carried_item(&mut region, id, 1);
+        assert!(region.players[&id].weapon_use.is_none());
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(ev, _, _)| ev),
+            Some(GameEvent::ItemInteractFinish)
+        );
+
+        // 3) 死亡丢掉盾牌后下一刻 `updatingUsingItem` 停用并发 `ITEM_INTERACT_FINISH`。
+        let (mut region, id) = region_with_shield();
+        raise(&mut region, id, 5);
+        assert!(hit(
+            &mut region,
+            id,
+            DamageSource::environment(DamageKind::GenericKill),
+            f32::MAX,
+        ));
+        let sensor = setup_sensor(&mut region);
+        crate::player_weapon::tick(&mut region);
+        assert!(region.players[&id].weapon_use.is_none());
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(ev, _, _)| ev),
+            Some(GameEvent::ItemInteractFinish)
+        );
     }
 }

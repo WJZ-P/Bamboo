@@ -351,6 +351,14 @@ impl CreakingHeartEntity {
             entity.with_mob(|_, mob| mob_creaking::bind(mob, self.pos));
             let uuid = entity.uuid;
             let id = world.add_prepared_entity(entity);
+            // `CreakingHeartBlockEntity.spawnProtector`：生成嘎枝后发 `ENTITY_PLACE`。
+            // `CreakingHeartBlockEntity.spawnProtector`: emit `ENTITY_PLACE` from the spawned creaking.
+            world.game_event_with_entity(
+                crate::game_event::GameEvent::EntityPlace,
+                position,
+                Some(id),
+                None,
+            );
             return Some((id, position, uuid));
         }
         None
@@ -433,6 +441,17 @@ impl CreakingHeartEntity {
                         sounds::sound_event("minecraft:block.resin.place"),
                         1.0,
                         1.0,
+                    );
+                    // `CreakingHeartBlockEntity.lambda$creakingHurt$0`：`BLOCK_PLACE` 位置是树脂格，
+                    // `affectedState` 是嘎枝之心自身的状态（`this.getBlockState()`）。
+                    // `CreakingHeartBlockEntity.lambda$creakingHurt$0`: `BLOCK_PLACE` at the resin
+                    // cell with the heart's own state (`this.getBlockState()`).
+                    let heart_state = world.block_state(self.pos);
+                    world.game_event_at_block(
+                        crate::game_event::GameEvent::BlockPlace,
+                        at,
+                        None,
+                        Some(heart_state),
                     );
                 }
             }

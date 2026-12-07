@@ -9,12 +9,11 @@
 //! food / regeneration countdowns. Health reaching zero runs the death flow.
 
 use mc_bamboo_blocks::entity::{JavaRandom, mob::DamageSource};
-use mc_bamboo_blocks::level::{AcceptedHit, PlayerHit, PlayerHurtNow};
+use mc_bamboo_blocks::level::{AcceptedHit, PendingGameEvent, PlayerHit, PlayerHurtNow};
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::sounds;
 use mc_bamboo_protocol::{
     frame::packet_body,
-    item::ItemStack,
     packet::play::{
         DamageEvent, HurtAnimation, PlayerCombatEnter, SetEntityMotion, SetHealth, Sound,
     },
@@ -205,11 +204,66 @@ pub(crate) struct HurtParts<'a> {
     /// taken and landed by the caller after the death drops
     /// ([`crate::player_trial_effects::spawn_silverfish`]).
     pub infested: Vec<mc_bamboo_blocks::entity::mob::trial_effects::SilverfishSpawn>,
+    /// 本岛是否有监听者或观测器；为假时不分配也不填 [`Self::game_events`]。
+    ///
+    /// Whether any game-event listener or observer is active; avoids allocations and
+    /// lookups on the hot hurt path when nothing listens.
+    pub has_game_event_observers: bool,
+    /// 受伤、死亡或盾牌停用期间攒下的游戏事件，借用交还世界后按顺序投递。
+    ///
+    /// Game events queued during hurt, death, or shield stop, delivered in order once
+    /// the world borrow returns.
+    pub game_events: Vec<PendingGameEvent>,
+}
+
+impl HurtParts<'_> {
+    /// 仅在有监听者时压入一条游戏事件。
+    ///
+    /// Buffer one game event only when a listener or observer is active.
+    #[inline]
+    pub(crate) fn emit_game_event(
+        &mut self,
+        event: mc_bamboo_blocks::game_event::GameEvent,
+        position: Vec3,
+        context: mc_bamboo_blocks::game_event::dispatch::EventContext,
+    ) {
+        if self.has_game_event_observers {
+            self.game_events.push(PendingGameEvent {
+                event,
+                position,
+                context,
+            });
+        }
+    }
+
+    /// 构造玩家作源的 `EventContext`（`GameEvent.Context.of(player)`）。
+    ///
+    /// Build `GameEvent.Context.of(player)` from the player table.
+    pub(crate) fn player_event_context(
+        &self,
+        id: PlayerId,
+    ) -> mc_bamboo_blocks::game_event::dispatch::EventContext {
+        let Some(player) = self.players.get(&id) else {
+            return mc_bamboo_blocks::game_event::dispatch::EventContext {
+                source_player: Some(id.0),
+                source_entity: Some(id.0),
+                ..Default::default()
+            };
+        };
+        mc_bamboo_blocks::game_event::dispatch::EventContext {
+            sneaking: player.sync.is_crouching(),
+            spectator: player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
+            source_player: Some(id.0),
+            source_entity: Some(id.0),
+            ..Default::default()
+        }
+    }
 }
 
 impl Region {
     /// 拆出受伤链路用的借用。
     pub(crate) fn hurt_parts(&mut self) -> HurtParts<'_> {
+        let has_game_event_observers = self.has_game_event_observers();
         HurtParts {
             dim: self.dim,
             players: &mut self.players,
@@ -226,6 +280,8 @@ impl Region {
             pending_triggers: Some(&mut self.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            has_game_event_observers,
+            game_events: Vec::new(),
         }
     }
 }
@@ -291,10 +347,23 @@ fn hurt_in_region(
         }
     };
     let infested = std::mem::take(&mut parts.infested);
-    if let Some(drops) = outcome.death_drops {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        world.spawn_player_death_drops(&drops);
+    if !outcome.game_events.is_empty() || outcome.death_drops.is_some() {
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            for pending in outcome.game_events {
+                world.game_event(pending.event, pending.position, pending.context);
+            }
+            if let Some(mut drops) = outcome.death_drops {
+                if drops.experience > 0 && world.level().player_catalyst_experience(id.0).is_none()
+                {
+                    drops.experience = 0;
+                }
+                world.spawn_player_death_drops(&drops);
+            }
+            world.into_effects()
+        };
+        crate::interaction::send_effects(region, Some(id), &effects);
     }
     crate::player_trial_effects::spawn_silverfish(region, &infested);
     outcome.hurt
@@ -591,6 +660,7 @@ pub(crate) fn settle_hit(
         hurt,
         death_drops,
         blocked: parts.item_blocked.take(),
+        game_events: std::mem::take(&mut parts.game_events),
     }
 }
 
@@ -679,6 +749,16 @@ fn hurt_player_damage(
             player.health.food.saturation,
         )
     };
+    // `Player.actuallyHurt` 在真正扣血（吸收之后 `amount > 0`）后发 `ENTITY_DAMAGE`。
+    // `Player.actuallyHurt` emits `ENTITY_DAMAGE` after health drops (`amount > 0` after absorption).
+    if outcome.damage > 0.0 && parts.has_game_event_observers {
+        let context = parts.player_event_context(id);
+        parts.emit_game_event(
+            mc_bamboo_blocks::game_event::GameEvent::EntityDamage,
+            position,
+            context,
+        );
+    }
     let shield_blocked = blocking.blocked > 0.0;
     // `isDeadOrDying()` 之后先问不死图腾，救下来就既不放死亡音也不死。
     // After `isDeadOrDying()` the totem is asked first; a save means no death sound or death.
@@ -1089,18 +1169,17 @@ pub(crate) fn on_attack(region: &mut Region, id: PlayerId, entity_id: i32) {
         attack_end_crystal(region, id, entity_id);
         return;
     }
-    let is_minecart = region
-        .entities
-        .public_at(entity_id)
-        .and_then(|public| match &public.kind {
-            mc_bamboo_blocks::entity::KindPublic::Boat(_) => Some(false),
-            mc_bamboo_blocks::entity::KindPublic::Minecart(_) => Some(true),
-            _ => None,
-        });
-    let Some(is_minecart) = is_minecart else {
+    let vehicle = region.entities.public_at(entity_id).is_some_and(|public| {
+        matches!(
+            public.kind,
+            mc_bamboo_blocks::entity::KindPublic::Boat(_)
+                | mc_bamboo_blocks::entity::KindPublic::Minecart(_)
+        )
+    });
+    if !vehicle {
         crate::player_attack::on_attack(region, id, entity_id);
         return;
-    };
+    }
     // 官方 `handleAttack`：旁观者、够不着的目标、边界外的目标都到不了 `Player.attack`。
     // 实体 ID 是客户端报的，不查的话远处的船和矿车也能被打坏。
     // Vanilla `handleAttack`: a spectator, a target out of reach or outside the border
@@ -1115,11 +1194,7 @@ pub(crate) fn on_attack(region: &mut Region, id: PlayerId, entity_id: i32) {
     let Some(damage) = crate::player_attack::vehicle_attack_damage(region, id, entity_id) else {
         return;
     };
-    if is_minecart {
-        hurt_minecart(region, id, entity_id, damage);
-    } else {
-        hurt_boat(region, id, entity_id, damage);
-    }
+    hurt_vehicle(region, id, entity_id, damage);
 }
 
 /// 玩家打末影水晶：`handleAttack` 的检查和船一样，`Player.attack` 算出的伤害大于 0 时
@@ -1155,254 +1230,38 @@ fn attack_end_crystal(region: &mut Region, id: PlayerId, entity_id: i32) {
     crate::interaction::send_effects(region, Some(id), &effects);
 }
 
-/// `Entity.gameEvent(event, player)` 的上下文：填上玩家潜行 / 旁观状态与来源 ID。
+/// 玩家攻击船或矿车：`Player.attack` 对非生物目标调 `VehicleEntity.hurtServer`（来源
+/// `playerAttack`），和爆炸、投射物、矛共用 `World::hurt_vehicle_directly`：伤害累计、
+/// `ENTITY_DAMAGE`、摧毁时容器先 `Containers.dropContents`、再 `ENTITY_DIE` 和掉载具物品，
+/// TNT 矿车点燃引信，创造模式直接移除。
 ///
-/// Build the `EventContext` for `Entity.gameEvent(event, player)` with sneaking,
-/// spectator and source player/entity ids.
-fn player_game_event_context(
-    region: &Region,
-    id: PlayerId,
-) -> mc_bamboo_blocks::game_event::dispatch::EventContext {
-    let (sneaking, spectator) = region
-        .players
-        .get(&id)
-        .map(|player| {
-            (
-                player.sync.shift_key_down,
-                player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
-            )
-        })
-        .unwrap_or((false, false));
-    mc_bamboo_blocks::game_event::dispatch::EventContext {
-        sneaking,
-        spectator,
-        source_player: Some(id.0),
-        source_entity: Some(id.0),
-        ..Default::default()
-    }
+/// A player hitting a boat or minecart: `Player.attack` calls `VehicleEntity.hurtServer` with a
+/// `playerAttack` source, through the `World::hurt_vehicle_directly` path shared with
+/// explosions, projectiles and spears.
+pub(crate) fn hurt_vehicle(region: &mut Region, id: PlayerId, entity_id: i32, amount: f32) {
+    let effects = hurt_vehicle_effects(region, id, entity_id, amount);
+    crate::interaction::send_effects(region, Some(id), &effects);
 }
 
-/// `VehicleEntity.hurtServer` 的矿车版：累计 `amount*10` 伤害、翻转 `hurtDir`、
-/// `hurtTime=10`。创造模式直接 `discard`（不掉物品）；`damage > 40` 时
-/// `destroy`，普通 / 动力 / 容器矿车掉出矿车物品，TNT 矿车在速度够快时点燃短引信。
+/// [`hurt_vehicle`] 的世界一半：返回要发给玩家的效果（音效、实体事件）。
 ///
-/// The minecart half of `VehicleEntity.hurtServer`: accumulate `amount*10`, flip
-/// `hurtDir`, set `hurtTime=10`. Creative mode discards without a drop; above 40
-/// damage the cart item drops, while a fast TNT cart primes a short fuse instead.
-pub(crate) fn hurt_minecart(region: &mut Region, id: PlayerId, entity_id: i32, amount: f32) {
-    let Some(public) = region.entities.public_at(entity_id) else {
-        return;
-    };
-    if !matches!(
-        public.kind,
-        mc_bamboo_blocks::entity::KindPublic::Minecart(_)
-    ) {
-        return;
-    }
-    let creative = region.players.get(&id).is_some_and(|player| {
-        player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative
-    });
-    let position = public.position;
-    let mut damaged = false;
-    let mut broken = false;
-    let mut drop_stack = ItemStack::empty();
-    let mut is_container = false;
-    let mut container_items: Vec<mc_bamboo_protocol::item::ItemStack> = Vec::new();
-    region.edit_entity(entity_id, |entity| {
-        let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &mut entity.kind else {
-            return;
-        };
-        if cart.invulnerable && !creative {
-            return;
-        }
-        damaged = true;
-        cart.hurt_dir = -cart.hurt_dir;
-        cart.hurt_time = 10;
-        cart.damage += amount * 10.0;
-        if !creative && cart.damage <= 40.0 {
-            return;
-        }
-        if !creative && cart.kind() == mc_bamboo_blocks::entity::minecart::MinecartKind::Tnt {
-            let speed_sqr = entity.delta.x * entity.delta.x + entity.delta.z * entity.delta.z;
-            if speed_sqr >= f64::from(0.01_f32) {
-                if cart.fuse < 0 {
-                    let first = entity.random.next_int_bounded(20);
-                    let second = entity.random.next_int_bounded(20);
-                    cart.fuse = first + second;
-                }
-                return;
-            }
-        }
-        is_container = cart.is_container();
-        if is_container {
-            container_items = cart
-                .items
-                .iter()
-                .filter(|stack| !stack.is_empty())
-                .cloned()
-                .collect();
-        }
-        if !creative {
-            drop_stack = cart.drop_stack();
-        }
-        broken = true;
-    });
-    if !damaged {
-        return;
-    }
-    let damage_ctx = player_game_event_context(region, id);
-    {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        world.game_event(
-            mc_bamboo_blocks::game_event::GameEvent::EntityDamage,
-            position,
-            damage_ctx,
-        );
-        // `VehicleEntity.destroy` 调 `this.kill(level)` 发 `ENTITY_DIE`（来源是载具自己）；
-        // 创造模式走 `this.discard()`，不发 `ENTITY_DIE`。
-        // `VehicleEntity.destroy` calls `this.kill(level)` emitting `ENTITY_DIE` sourced
-        // by the vehicle itself; creative mode calls `this.discard()` and does not.
-        if broken && !creative {
-            world.game_event(
-                mc_bamboo_blocks::game_event::GameEvent::EntityDie,
-                position,
-                mc_bamboo_blocks::game_event::dispatch::EventContext {
-                    source_entity: Some(entity_id),
-                    ..Default::default()
-                },
-            );
-        }
-    }
-    if !broken {
-        return;
-    }
-    // `AbstractMinecartContainer.destroy` → `chestVehicleDestroyed`：先解包
-    // 战利品表，再把容器里的东西和矿车物品一起掉出来。与运输船共用一段。
-    // `AbstractMinecartContainer.destroy` → `chestVehicleDestroyed`: unpack the
-    // loot table, then drop the contents with the cart item; shared with chest boats.
-    // 解包要读写矿车自己，所以 `discard` 放在解包之后：一丢弃这一行就离表了。
-    // Unpacking reads and writes the cart, so discard after it: the row leaves the
-    // table at the discard.
-    let contents = if is_container {
-        crate::container_loot::unpack_entity_container(region, entity_id, None, 0.0)
-            .unwrap_or(container_items)
-    } else {
-        Vec::new()
-    };
-    region.edit_entity(entity_id, |entity| entity.discard());
-    drop_vehicle_contents(region, position, drop_stack, &contents);
-}
-
-/// 船的 `VehicleEntity.hurtServer`。创造模式移除船，运输船仍掉出库存。
-///
-/// The boat's `VehicleEntity.hurtServer`. Creative discards the boat and still empties chest contents.
-pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amount: f32) {
-    let Some(public) = region.entities.public_at(entity_id) else {
-        return;
-    };
-    if !matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Boat(_)) {
-        return;
-    }
-    let creative = region.players.get(&id).is_some_and(|player| {
-        player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative
-    });
-    let position = public.position;
-    let mut damaged = false;
-    let mut destroyed = false;
-    let mut leash_drop = None;
-    let mut drop_stack = ItemStack::empty();
-    let mut chest_items: Vec<mc_bamboo_protocol::item::ItemStack> = Vec::new();
-    region.edit_entity(entity_id, |entity| {
-        if let mc_bamboo_blocks::entity::EntityKind::Boat(boat) = &mut entity.kind {
-            if boat.invulnerable && !creative {
-                return;
-            }
-            damaged = true;
-            boat.hurt_dir = -boat.hurt_dir;
-            boat.hurt_time = 10;
-            // `setDamage(getDamage() + amount*10)`。
-            boat.damage += amount * 10.0;
-            if creative || boat.damage > 40.0 {
-                destroyed = true;
-                if !creative {
-                    drop_stack = boat.drop_stack();
-                }
-                if let Some(chest) = &boat.chest {
-                    chest_items = chest
-                        .items
-                        .iter()
-                        .filter(|stack| !stack.is_empty())
-                        .cloned()
-                        .collect();
-                }
-                leash_drop = entity
-                    .with_leashable(|me, data| {
-                        mc_bamboo_blocks::entity::mob::leash::begin_drop_leash(me, data)
-                    })
-                    .flatten();
-            }
-        }
-    });
-    if !damaged {
-        return;
-    }
-    let damage_ctx = player_game_event_context(region, id);
-    {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        world.game_event(
-            mc_bamboo_blocks::game_event::GameEvent::EntityDamage,
-            position,
-            damage_ctx,
-        );
-        if destroyed && !creative {
-            world.game_event(
-                mc_bamboo_blocks::game_event::GameEvent::EntityDie,
-                position,
-                mc_bamboo_blocks::game_event::dispatch::EventContext {
-                    source_entity: Some(entity_id),
-                    ..Default::default()
-                },
-            );
-        }
-    }
-    if destroyed {
-        // `AbstractChestBoat.destroy` 的 `Containers.dropContents` 会先解包战利品表。
-        // `Containers.dropContents` 读的是容器接口（`unpackChestVehicleLootTable(null)`），
-        // 不带玩家，也没有幸运值加成。
-        let dropped = crate::container_loot::unpack_entity_container(region, entity_id, None, 0.0)
-            .unwrap_or(chest_items);
-        // 同矿车：解包读写的是船自己，解包完再丢弃。
-        // As with carts: unpacking touches the boat itself, so discard after it.
-        region.edit_entity(entity_id, |entity| entity.discard());
-        drop_vehicle_contents(region, position, drop_stack, &dropped);
-        if let Some(drop) = leash_drop {
-            let (mut level, ticks) = region.block_level();
-            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-            mc_bamboo_blocks::entity::mob::leash::finish_drop_leash(&mut world, drop);
-        }
-    }
-}
-
-/// `spawnAtLocation`：载具物品和箱内物品都掉在载具的位置。
-///
-/// `spawnAtLocation`: the vehicle item and its contents drop at its position.
-fn drop_vehicle_contents(
+/// The world half of [`hurt_vehicle`]: returns the effects (sounds, entity events) to send.
+pub(crate) fn hurt_vehicle_effects(
     region: &mut Region,
-    position: mc_bamboo_core::Vec3,
-    drop_stack: ItemStack,
-    chest_items: &[ItemStack],
-) {
-    let drop_vehicle = region.global.block_rules.entity_drops;
+    id: PlayerId,
+    entity_id: i32,
+    amount: f32,
+) -> Vec<mc_bamboo_blocks::Effect> {
+    let Some(player) = region.players.get(&id) else {
+        return Vec::new();
+    };
+    let creative = player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative;
+    let mut source = DamageSource::player(id.0, player.position(), creative);
+    source.attacker_uuid = Some(*player.uuid.as_bytes());
     let (mut level, ticks) = region.block_level();
     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-    if drop_vehicle && !drop_stack.is_empty() {
-        world.spawn_at_location(position, drop_stack);
-    }
-    for stack in chest_items {
-        world.spawn_at_location(position, stack.clone());
-    }
+    world.hurt_vehicle_directly(entity_id, &source, amount);
+    world.into_effects()
 }
 
 #[cfg(test)]
@@ -1665,5 +1524,102 @@ mod mob_hit_tests {
             })
             .count();
         assert_eq!(items, 1);
+    }
+
+    /// 玩家扣血发 `ENTITY_DAMAGE`，完全被吸收值挡下不发，致死时发 `ENTITY_DAMAGE` +
+    /// `ENTITY_DIE` 并被附近催发体消费经验（不再掉经验球）。
+    ///
+    /// Health loss emits `ENTITY_DAMAGE`, full absorption emits nothing, and a lethal hit
+    /// emits `ENTITY_DAMAGE` + `ENTITY_DIE` with a nearby catalyst consuming the XP so no
+    /// orbs drop.
+    #[test]
+    fn player_hurt_and_death_emit_game_events_and_feed_catalyst() {
+        use mc_bamboo_blocks::{
+            behaviour::misc::{
+                sculk_catalyst::SculkCatalystEntity,
+                sculk_entity::{SculkSensorEntity, create_block_entity},
+            },
+            game_event::GameEvent,
+        };
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::blocks;
+
+        let sensor = BlockPos::new(2, 64, 0);
+        let catalyst = BlockPos::new(-2, 64, 0);
+        let (mut region, id) = region_with_player(10.0);
+        region.players.get_mut(&id).unwrap().experience.level = 5;
+        region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
+        region.chunks.set_block(catalyst, blocks::SCULK_CATALYST);
+        {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+            world.set_block_entity(Box::new(SculkCatalystEntity::new(catalyst)));
+        }
+
+        // 1) 完全被吸收血量吃掉的一击不发 `ENTITY_DAMAGE`。
+        region.players.get_mut(&id).unwrap().health.absorption = 10.0;
+        assert!(super::hurt_player(
+            &mut region,
+            id,
+            zombie_hit(),
+            4.0,
+            &mut None
+        ));
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(candidate, None);
+
+        // 2) 真正扣血的一击发 `ENTITY_DAMAGE`（在玩家坐标）。
+        region.players.get_mut(&id).unwrap().health.damage_cooldown = 0;
+        region.players.get_mut(&id).unwrap().health.absorption = 0.0;
+        assert!(super::hurt_player(
+            &mut region,
+            id,
+            zombie_hit(),
+            3.0,
+            &mut None
+        ));
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(event, pos, _)| (event, pos)),
+            Some((GameEvent::EntityDamage, Vec3::new(0.5, 64.0, 0.5)))
+        );
+
+        // 3) 致死一击：`ENTITY_DIE` 比 `ENTITY_DAMAGE` 频率更高被感测体选中，
+        // 且催发体当场吃掉经验，不生成经验球。
+        region.players.get_mut(&id).unwrap().health.damage_cooldown = 0;
+        assert!(super::hurt_player(
+            &mut region,
+            id,
+            zombie_hit(),
+            20.0,
+            &mut None
+        ));
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(event, pos, _)| (event, pos)),
+            Some((GameEvent::EntityDie, Vec3::new(0.5, 64.0, 0.5)))
+        );
+        assert!(region.players[&id].skip_drop_experience);
+        let xp_orbs = region
+            .entities
+            .iter_public()
+            .filter(|public| {
+                matches!(
+                    public.kind,
+                    mc_bamboo_blocks::entity::KindPublic::ExperienceOrb { .. }
+                )
+            })
+            .count();
+        assert_eq!(xp_orbs, 0);
     }
 }

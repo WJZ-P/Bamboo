@@ -38,6 +38,7 @@ use crate::oracle::collect_log;
 mod allay;
 mod armor_stand;
 mod arrow_deflect;
+mod arrow_left_owner;
 mod attached_followups;
 mod attack_target;
 mod bat;
@@ -47,6 +48,7 @@ mod bee_full;
 mod bee_locate;
 mod bee_release;
 mod beehive_blast;
+mod boat_bubble;
 mod brain;
 mod breeze;
 mod catalyst_followups;
@@ -74,6 +76,7 @@ mod interact_event;
 mod leash;
 mod lightning;
 mod llama_spit;
+mod minecart_activate;
 mod natural_spawn;
 mod nautilus;
 mod nether_mob;
@@ -88,6 +91,7 @@ mod pressure_plate;
 mod projectile;
 mod projectile_attached;
 mod projectile_contact;
+mod projectile_shoot;
 mod raid;
 mod sculk_catalyst;
 mod sculk_sensor;
@@ -108,6 +112,9 @@ mod trial_spawner;
 mod undead_horse;
 mod vault;
 mod vehicle_combat;
+mod vehicle_container;
+mod vehicle_dismount;
+mod vehicle_player_hurt;
 mod village_spawn;
 mod villager;
 mod villager_life;
@@ -276,6 +283,13 @@ enum Line {
     VehicleCombat(Box<vehicle_combat::VehicleCombatCase>),
     ProjectileAttached(Box<projectile_attached::ProjectileAttachedCase>),
     WindChargeLastHurt(Box<wind_charge_last_hurt::WindChargeLastHurtCase>),
+    BoatBubble(Box<boat_bubble::BoatBubbleCase>),
+    VehiclePlayerHurt(Box<vehicle_player_hurt::VehiclePlayerHurtCase>),
+    ProjectileShoot(Box<projectile_shoot::ProjectileShootCase>),
+    VehicleContainer(Box<vehicle_container::VehicleContainerCase>),
+    VehicleDismount(Box<vehicle_dismount::VehicleDismountCase>),
+    MinecartActivate(Box<minecart_activate::MinecartActivateCase>),
+    ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -470,10 +484,11 @@ struct Case {
     /// Grazing scenes: the current state id of every `blocks` cell per tick, same order.
     #[serde(default)]
     block_steps: Option<Vec<Vec<u32>>>,
-    /// 整个场景刻循环里发出的游戏事件（`名字@x,y,z`），只有打开比对的场景才有。
+    /// 整个场景刻循环里发出的游戏事件（`名字@x,y,z|来源|状态`，见 [`game_event_line`]），
+    /// 只有打开比对的场景才有。
     ///
-    /// Game events emitted by the whole tick loop (`name@x,y,z`), present only for
-    /// scenes that opt in.
+    /// Game events emitted by the whole tick loop (`name@x,y,z|source|state`, see
+    /// [`game_event_line`]), present only for scenes that opt in.
     #[serde(default)]
     game_events: Option<Vec<String>>,
     /// 致死伤害的种类：0 玩家攻击，1 摔落，2 着火。
@@ -3019,6 +3034,13 @@ impl Report {
                 Line::VehicleCombat(case) => self.replay_vehicle_combat(&case),
                 Line::ProjectileAttached(case) => self.replay_projectile_attached(&case),
                 Line::WindChargeLastHurt(case) => self.replay_wind_charge_last_hurt(&case),
+                Line::BoatBubble(case) => self.replay_boat_bubble(&case),
+                Line::VehiclePlayerHurt(case) => self.replay_vehicle_player_hurt(&case),
+                Line::ProjectileShoot(case) => self.replay_projectile_shoot(&case),
+                Line::VehicleContainer(case) => self.replay_vehicle_container(&case),
+                Line::VehicleDismount(case) => self.replay_vehicle_dismount(&case),
+                Line::MinecartActivate(case) => self.replay_minecart_activate(&case),
+                Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),
@@ -4796,6 +4818,11 @@ impl Report {
                 }
             }
             freeze_born_items(&mut level, &mut ticks, &spawn_public);
+            // 官方假世界不 tick 场景里新生成的掉落物和经验球（`trackOrbs` 只在下界编号场景里开，
+            // 那些场景不比游戏事件），它们自己发的游戏事件（落地等）两边都不比。
+            // Vanilla's fake level never ticks items and orbs born during the scene
+            // (`trackOrbs` is on only for nether-id scenes, which compare no game events), so
+            // the events they emit themselves (landing and so on) are compared on neither side.
             born_items.extend(
                 spawn_public
                     .iter()
@@ -4803,6 +4830,7 @@ impl Report {
                         matches!(
                             public.kind,
                             mc_bamboo_blocks::entity::KindPublic::Item { .. }
+                                | mc_bamboo_blocks::entity::KindPublic::ExperienceOrb { .. }
                         )
                     })
                     .map(|public| public.uid),
@@ -5050,15 +5078,20 @@ impl Report {
                         .source_entity
                         .is_some_and(|uid| born_items.contains(&uid))
                 })
-                .map(|(event, at, _)| {
-                    format!(
-                        "{}@{},{},{}",
-                        event.full_name(),
-                        egg::SpawnEggDataCase::java_double(at.x),
-                        egg::SpawnEggDataCase::java_double(at.y),
-                        egg::SpawnEggDataCase::java_double(at.z)
-                    )
+                // 和 Java 一侧的 `skipPlayerHurtEvents` 一样，不比玩家自己的受伤 / 死亡事件：
+                // 场景里的玩家只按效果扣血，不走玩家受伤链路。
+                // Like `skipPlayerHurtEvents` on the Java side, skip the players' own hurt and
+                // death events: scene players only take health from effects.
+                .filter(|(event, _, context)| {
+                    !(matches!(
+                        event,
+                        mc_bamboo_blocks::game_event::GameEvent::EntityDamage
+                            | mc_bamboo_blocks::game_event::GameEvent::EntityDie
+                    ) && context
+                        .source_entity
+                        .is_some_and(|uid| case.players.iter().any(|player| player.id == uid)))
                 })
+                .map(|(event, at, context)| game_event_line(event, at, &context))
                 .collect();
             if &ours != expected {
                 self.mismatch(format!(
@@ -8187,4 +8220,27 @@ impl Report {
             ));
         }
     }
+}
+
+/// 游戏事件对拍的一行：`名字@x,y,z|来源实体 ID|受影响状态 ID`，没有的写 -1，和 Java 一侧
+/// `FakeLevel.gameEventSources` 的写法一样。
+///
+/// One game event oracle line: `name@x,y,z|source entity id|affected state id`, -1 when
+/// absent, written like `FakeLevel.gameEventSources` on the Java side.
+pub(super) fn game_event_line(
+    event: mc_bamboo_blocks::game_event::GameEvent,
+    at: Vec3,
+    context: &mc_bamboo_blocks::game_event::dispatch::EventContext,
+) -> String {
+    format!(
+        "{}@{},{},{}|{}|{}",
+        event.full_name(),
+        egg::SpawnEggDataCase::java_double(at.x),
+        egg::SpawnEggDataCase::java_double(at.y),
+        egg::SpawnEggDataCase::java_double(at.z),
+        context.source_entity.unwrap_or(-1),
+        context
+            .affected_state
+            .map_or(-1, |state| i64::from(state.0))
+    )
 }

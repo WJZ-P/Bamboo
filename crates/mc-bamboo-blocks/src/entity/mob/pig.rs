@@ -305,6 +305,9 @@ pub(super) fn equip_saddle(
     }
     let mut saddle = req.held.clone();
     saddle.count = 1;
+    // `onEquipItem` 的 `EQUIP`，来源是这只猪 / 炽足兽。
+    // `onEquipItem`'s `EQUIP`, sourced by this pig or strider.
+    let game_events = super::equine::equipped_events(me, &saddle);
     mob.equipment.set(slot, saddle);
     mob.equipment.set_drop_chance(slot, GUARANTEED_DROP_CHANCE);
     if me.tick_count > 0 && !mob.silent {
@@ -328,6 +331,7 @@ pub(super) fn equip_saddle(
         result: InteractionResult::Success,
         shrink_held: !req.creative,
         replacement: None,
+        game_events,
         ..MobInteraction::pass()
     }
 }

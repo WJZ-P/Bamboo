@@ -104,7 +104,7 @@ impl Emission {
             crate::interaction::send_sound(region, Some(id), &packet);
         }
         if let Some((event, affected_state)) = self.event
-            && !region.game_event_listeners.is_empty()
+            && region.has_game_event_observers()
         {
             let context = EventContext {
                 source_entity: Some(id.0),

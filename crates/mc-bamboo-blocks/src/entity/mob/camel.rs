@@ -144,7 +144,7 @@ pub fn refuse_to_move(mob: &Mob, time: i64) -> bool {
 /// `canCamelChangePose()`: the target pose would not suffocate. Oracle scenes are on open
 /// flat ground where both poses fit, so this is always true; a faithful
 /// `wouldNotSuffocateAtTargetPose` needs the bounding box and is left a known limitation.
-fn can_camel_change_pose(_mob: &Mob) -> bool {
+pub(super) fn can_camel_change_pose(_mob: &Mob) -> bool {
     true
 }
 
@@ -169,24 +169,45 @@ fn reset_last_pose_change_tick_to_full_stand(mob: &mut Mob, time: i64) {
     reset_last_pose_change_tick(mob, (time - FULL_STAND_BACKDATE).max(0));
 }
 
-/// `sitDown()`：没坐着才 `makeSound(SIT)`、换姿势、记 `-gameTime`。
+/// `getSitDownSound` / `getStandUpSound`：`CamelHusk` 各有覆写。
+///
+/// `getSitDownSound` / `getStandUpSound`, both overridden by `CamelHusk`.
+fn pose_sound(mob: &Mob, sitting: bool) -> &'static str {
+    match (mob.mob_type == super::MobType::CamelHusk, sitting) {
+        (false, true) => "minecraft:entity.camel.sit",
+        (false, false) => "minecraft:entity.camel.stand",
+        (true, true) => "minecraft:entity.camel_husk.sit",
+        (true, false) => "minecraft:entity.camel_husk.stand",
+    }
+}
+
+/// `sitDown()`：没坐着才 `makeSound(SIT)`、换姿势、`gameEvent(ENTITY_ACTION)`、记 `-gameTime`。
 fn sit_down(cx: &mut Cx) {
     if is_camel_sitting(cx.mob) {
         return;
     }
-    living::make_sound(cx.me, cx.mob, "minecraft:entity.camel.sit");
+    living::make_sound(cx.me, cx.mob, pose_sound(cx.mob, true));
     set_pose(cx.mob, Pose::Sitting);
+    living::own_game_event(cx.me, cx.ctx, crate::game_event::GameEvent::EntityAction);
     reset_last_pose_change_tick(cx.mob, -cx.time);
 }
 
-/// `standUp()`：坐着才 `makeSound(STAND)`、换姿势、记 `gameTime`。
+/// `standUp()`：坐着才 `makeSound(STAND)`、换姿势、`gameEvent(ENTITY_ACTION)`、记 `gameTime`。
 fn stand_up(cx: &mut Cx) {
-    if !is_camel_sitting(cx.mob) {
+    stand_up_in(cx.me, cx.mob, cx.ctx, cx.time);
+}
+
+/// [`stand_up`] 的拆开借用版（拴绳弹性拉扯、移动控制里用）。
+///
+/// [`stand_up`] with split borrows, for the elastic leash pull and the move control.
+pub(super) fn stand_up_in(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, time: i64) {
+    if !is_camel_sitting(mob) {
         return;
     }
-    living::make_sound(cx.me, cx.mob, "minecraft:entity.camel.stand");
-    set_pose(cx.mob, Pose::Standing);
-    reset_last_pose_change_tick(cx.mob, cx.time);
+    living::make_sound(me, mob, pose_sound(mob, false));
+    set_pose(mob, Pose::Standing);
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
+    reset_last_pose_change_tick(mob, time);
 }
 
 /// `standUpInstantly()`：不发声，直接站直并把姿势计时推到满（`CamelPanic.start`、
@@ -199,9 +220,28 @@ pub fn stand_up_instantly(mob: &mut Mob, time: i64) {
     reset_last_pose_change_tick_to_full_stand(mob, time);
 }
 
+/// `standUpInstantly()` 并发出 `ENTITY_ACTION`。
+///
+/// `standUpInstantly()` together with its `ENTITY_ACTION` game event.
+pub(super) fn stand_up_instantly_in(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    time: i64,
+) {
+    set_pose(mob, Pose::Standing);
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
+    reset_last_pose_change_tick_to_full_stand(mob, time);
+}
+
 /// `Camel.actuallyHurt` 在 `super` 之前先 `standUpInstantly()`。
-pub(super) fn after_actually_hurt(mob: &mut Mob, time: i64) {
-    stand_up_instantly(mob, time);
+pub(super) fn after_actually_hurt(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    time: i64,
+) {
+    stand_up_instantly_in(me, mob, ctx, time);
 }
 
 /// `CamelMoveControl.tick`：移动控制还想走、没拴绳、坐着、过了换姿势过渡，就站起来
@@ -209,16 +249,19 @@ pub(super) fn after_actually_hurt(mob: &mut Mob, time: i64) {
 ///
 /// `CamelMoveControl.tick`: before `super.tick()`, stand up when the move control
 /// still wants to move, the camel is unleashes, sitting and past the pose transition.
-pub(super) fn before_move_control(me: &mut Entity, mob: &mut Mob, time: i64) {
+pub(super) fn before_move_control(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    time: i64,
+) {
     if mob.mover.operation == super::control::Operation::MoveTo
         && !super::leash::is_leashed(mob)
         && is_camel_sitting(mob)
         && !is_in_pose_transition(mob, time)
         && can_camel_change_pose(mob)
     {
-        living::make_sound(me, mob, "minecraft:entity.camel.stand");
-        set_pose(mob, Pose::Standing);
-        reset_last_pose_change_tick(mob, time);
+        stand_up_in(me, mob, ctx, time);
     }
 }
 
@@ -247,7 +290,7 @@ pub(super) fn tick_after(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
         mob.y_head_rot = mth::rotate_if_necessary(mob.y_head_rot, mob.y_body_rot, MAX_HEAD_Y_ROT);
     }
     if is_camel_sitting(mob) && me.in_water {
-        stand_up_instantly(mob, time);
+        stand_up_instantly_in(me, mob, ctx, time);
     }
 }
 
@@ -557,6 +600,75 @@ mod tests {
         assert_eq!(mob.camel.pose, Pose::Standing);
         assert!(!refuse_to_move(&mob, 300));
         assert_eq!(pose_time(&mob, 300), FULL_STAND_BACKDATE);
+    }
+
+    /// `START_RIDING_JUMP`：上鞍的骆驼只有不坐着、不在换姿势时才冲刺（`canJump` 的
+    /// `!refuseToMove()`），冲刺放 `getDashingSound`、置 DASH；鹦鹉螺按 `isUnderWater` 选音效。
+    ///
+    /// `START_RIDING_JUMP`: a saddled camel dashes only when not sitting and not changing
+    /// pose (`!refuseToMove()` in `canJump`), playing `getDashingSound` and setting DASH;
+    /// a nautilus picks its sound from `isUnderWater`.
+    #[test]
+    fn riding_jump_dashes_only_when_the_camel_may_move() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+        use crate::entity::mob::{RidingJump, start_riding_jump};
+
+        let dash_sounds = |mob: &Mob| {
+            mob.events
+                .iter()
+                .filter_map(|event| match event {
+                    super::super::MobEvent::Sound { sound, .. } => Some(*sound),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for (kind, sound) in [
+            (MobType::Camel, "minecraft:entity.camel.dash"),
+            (MobType::CamelHusk, "minecraft:entity.camel_husk.dash"),
+        ] {
+            let mut entity = Entity::by_mob_type(kind, mc_bamboo_core::Vec3::new(0.5, 64.0, 0.5));
+            entity
+                .with_mob(|me, mob| {
+                    mob.events.clear();
+                    // 没上鞍：拒绝。 / Unsaddled: refused.
+                    assert_eq!(start_riding_jump(me, mob, 50, 1000), RidingJump::Refused);
+                    mob.equipment
+                        .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+                    // 坐着：`refuseToMove()`，拒绝。 / Sitting: `refuseToMove()`, refused.
+                    reset_last_pose_change_tick(mob, -100);
+                    assert_eq!(start_riding_jump(me, mob, 50, 1000), RidingJump::Refused);
+                    // 刚站起、还在 52 刻过渡里：拒绝。 / Still in the 52-tick stand-up: refused.
+                    reset_last_pose_change_tick(mob, 990);
+                    assert_eq!(start_riding_jump(me, mob, 50, 1000), RidingJump::Refused);
+                    assert!(mob.events.is_empty() && !mob.camel.dashing);
+                    // 站直以后：冲刺。 / Fully standing: dash.
+                    assert_eq!(start_riding_jump(me, mob, 50, 1042), RidingJump::Dashed);
+                    assert!(mob.camel.dashing);
+                    assert_eq!(dash_sounds(mob), [sound]);
+                })
+                .unwrap();
+        }
+        for (under_water, sound) in [
+            (true, "minecraft:entity.nautilus.dash"),
+            (false, "minecraft:entity.nautilus.dash_land"),
+        ] {
+            let mut entity =
+                Entity::by_mob_type(MobType::Nautilus, mc_bamboo_core::Vec3::new(0.5, 64.0, 0.5));
+            entity.in_water = true;
+            entity
+                .with_mob(|me, mob| {
+                    mob.events.clear();
+                    mob.was_eye_in_water = under_water;
+                    mob.equipment
+                        .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+                    assert_eq!(start_riding_jump(me, mob, 50, 0), RidingJump::Dashed);
+                    assert!(mob.nautilus.dashing);
+                    assert_eq!(dash_sounds(mob), [sound]);
+                })
+                .unwrap();
+        }
     }
 
     /// 大脑是 core + idle 两个活动，传感器四个，行为表按优先级排好。

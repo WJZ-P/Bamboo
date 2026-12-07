@@ -262,6 +262,8 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     };
     fireball.needs_sync = false;
     fireball.sync_velocity = false;
+    let first_shot = !fireball.has_been_shot;
+    fireball.has_been_shot = true;
     let owner = fireball.owner.or_else(|| {
         fireball
             .owner_uuid
@@ -281,8 +283,10 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     rotate_towards_movement(me);
     me.position = hit.map_or_else(|| me.position.add(me.delta), |hit| hit.location);
     let triggers = me.apply_effects_along(blocks, me.old_position);
-    // `Projectile.tick`：`hasBeenShot`、`checkLeftOwner`，再 `Entity.tick` → `baseTick`。
-    // `Projectile.tick`: `hasBeenShot`, `checkLeftOwner`, then `Entity.tick` → `baseTick`.
+    // `Projectile.tick`：首刻 `PROJECTILE_SHOOT`（在下面方块效果之后发）、`checkLeftOwner`，
+    // 再 `Entity.tick` → `baseTick`。
+    // `Projectile.tick`: the first-tick `PROJECTILE_SHOOT` (posted below, after the block
+    // effects), `checkLeftOwner`, then `Entity.tick` → `baseTick`.
     check_left_owner(me, ctx, owner);
     base_tick(me, blocks);
     // `shouldBurn()` → `igniteForSeconds(1)`。
@@ -290,6 +294,9 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         me.remaining_fire_ticks = 20;
     }
     triggers.emit(me, ctx);
+    if first_shot {
+        super::throwable_hit::shoot_event(me, ctx, owner);
+    }
     if let Some(hit) = hit
         && !me.removed
     {
@@ -418,7 +425,6 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
     });
     if let Some(fireball) = core_mut(&mut me.kind) {
         fireball.left_owner = !in_range;
-        fireball.has_been_shot = true;
     }
 }
 

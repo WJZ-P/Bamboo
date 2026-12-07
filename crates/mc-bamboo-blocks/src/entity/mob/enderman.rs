@@ -637,7 +637,18 @@ pub(crate) fn apply_block_goal(
         });
         if !occupied {
             let carried = world.update_from_neighbour_shapes(carried, pos);
-            if carried.can_survive(world, pos) && world.set_block_and_update(pos, carried) {
+            if carried.can_survive(world, pos) {
+                // `EndermanLeaveBlockGoal.tick`：放下（不看返回值）、`BLOCK_PLACE`
+                // （`Context.of(enderman, carried)`）、手里清空。
+                // `EndermanLeaveBlockGoal.tick`: place (result ignored), `BLOCK_PLACE` with
+                // `Context.of(enderman, carried)`, then empty hands.
+                let _ = world.set_block_and_update(pos, carried);
+                world.game_event_at_block(
+                    crate::game_event::GameEvent::BlockPlace,
+                    pos,
+                    Some(uid),
+                    Some(carried),
+                );
                 mob.enderman.carried = None;
             }
         }
@@ -655,7 +666,18 @@ pub(crate) fn apply_block_goal(
         let reachable = world
             .clip(from, to, crate::world::ClipFluid::None, 0)
             .is_none_or(|hit| hit.pos == pos);
-        if reachable && world.remove_block(pos) {
+        if reachable {
+            // `EndermanTakeBlockGoal.tick`：搬走（不看返回值）、`BLOCK_DESTROY`
+            // （`Context.of(enderman, blockState)`）、拿上方块的默认状态。
+            // `EndermanTakeBlockGoal.tick`: remove (result ignored), `BLOCK_DESTROY` with
+            // `Context.of(enderman, blockState)`, then carry the block's default state.
+            let _ = world.remove_block(pos);
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockDestroy,
+                pos,
+                Some(uid),
+                Some(state),
+            );
             mob.enderman.carried = Some(state.default_state());
         }
     }

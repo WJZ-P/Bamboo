@@ -77,6 +77,11 @@ const METRES_PER_TICK: f32 = 100.0;
 pub(crate) struct Motion {
     steps: emission::Steps,
     was_touching_water: bool,
+    /// 是否已经跑过至少一次流体状态更新（对应官方 `!this.firstTick`，防止进服直接在水里溅水）。
+    ///
+    /// Whether the fluid check has run at least once (vanilla `!this.firstTick`, so spawning in
+    /// water does not splash).
+    water_checked: bool,
     pub(crate) supporting_block: Option<BlockPos>,
     on_ground_no_blocks: bool,
     first_good: Vec3,
@@ -137,6 +142,7 @@ impl Motion {
         Self {
             steps: emission::Steps::default(),
             was_touching_water: false,
+            water_checked: false,
             supporting_block: None,
             on_ground_no_blocks: false,
             first_good: position,
@@ -401,18 +407,35 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, position: Vec3) {
 }
 
 fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
-    {
+    let splashed = {
         let Region {
             players,
             chunks,
             block_entities,
+            entities,
             ..
         } = region;
         if let Some(player) = players.get_mut(&id) {
             let sample = PlayerBlocks::new(chunks, block_entities);
             update_body(player, &sample);
-            update_swimming(player, &sample);
+            let in_boat = player
+                .riding
+                .vehicle
+                .and_then(|uid| entities.public_at(uid))
+                .is_some_and(|public| {
+                    matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Boat(_))
+                });
+            update_swimming(player, &sample, in_boat)
+        } else {
+            false
         }
+    };
+    if splashed {
+        crate::player_fishing::player_game_event(
+            region,
+            id,
+            mc_bamboo_blocks::game_event::GameEvent::Splash,
+        );
     }
     let pending = {
         let Some(player) = region.players.get_mut(&id) else {
@@ -1494,12 +1517,19 @@ pub(crate) fn update_body(player: &mut Player, blocks: &PlayerBlocks<'_>) {
 /// water; entering requires the eye under water too. The flag is computed from the
 /// position at the end of this tick (the start of the next one), which is what the
 /// entity phase sees at vanilla's `baseTick` moment.
-fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>) {
-    player.motion.was_touching_water = touches_fluid(player, blocks, fluid_tags::WATER);
+fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>, in_boat: bool) -> bool {
+    let prev = player.motion.was_touching_water;
+    // `Entity.updateInWaterStateAndDoWaterCurrentPushing`：坐在船里不记浸水也不溅水；
+    // 否则从非浸水进入浸水且非首刻时调 `doWaterSplashEffect()` → `SPLASH`。
+    // `Entity.updateInWaterStateAndDoWaterCurrentPushing`: riding a boat clears water state
+    // and suppresses splash; otherwise dry -> wet after the first tick emits `SPLASH`.
+    let in_water = !in_boat && touches_fluid(player, blocks, fluid_tags::WATER);
+    let splashed = in_water && !prev && player.motion.water_checked;
+    player.motion.was_touching_water = in_water;
+    player.motion.water_checked = true;
     let swimming = if player.sync.flying {
         false
     } else {
-        let in_water = player.motion.was_touching_water;
         let sprinting = player.sync.is_sprinting();
         let passenger = player.riding.is_passenger();
         if player.motion.swimming {
@@ -1511,6 +1541,7 @@ fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>) {
         }
     };
     player.motion.swimming = swimming;
+    splashed
 }
 
 /// 这一格的流体在 `#water` 里。
@@ -2395,6 +2426,59 @@ mod inside_tests {
         make_stuck_in_block(&mut player, Vec3::new(0.25, 0.05, 0.25));
         assert_eq!(player.motion.stuck_speed, Vec3::new(0.25, 0.05, 0.25));
         assert_eq!(player.motion.fall_distance, 0.0);
+    }
+
+    /// 玩家非首刻从空气进入水里时发出 `SPLASH`，首刻已在水里不发。
+    ///
+    /// Entering water after the first tick emits `SPLASH`; spawning already in water does not.
+    #[test]
+    fn player_entering_water_emits_splash_after_first_tick() {
+        use mc_bamboo_blocks::{
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            game_event::GameEvent,
+        };
+
+        let mut region = Region::new(2, 20, false);
+        let id = PlayerId(1);
+        let sensor = BlockPos::new(3, 64, 0);
+        region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
+        region
+            .chunks
+            .set_block(BlockPos::new(0, 64, 0), blocks::WATER);
+        {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+        }
+        // 首刻站在干燥位置，完成初始化。
+        region.insert_player(Player::new(
+            id,
+            Uuid::nil(),
+            "Swimmer".to_owned(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::new(1.5, 64.0, 0.5),
+        ));
+        finish_player(&mut region, id, false);
+        assert_eq!(
+            region
+                .block_entities
+                .get::<SculkSensorEntity>(sensor)
+                .and_then(SculkSensorEntity::candidate),
+            None
+        );
+
+        // 下一刻走进水格：发 `SPLASH`。
+        place_player(&mut region, id, Vec3::new(0.5, 64.0, 0.5));
+        finish_player(&mut region, id, false);
+        let candidate = region
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(SculkSensorEntity::candidate);
+        assert_eq!(
+            candidate.map(|(ev, pos, _)| (ev, pos)),
+            Some((GameEvent::Splash, Vec3::new(0.5, 64.0, 0.5)))
+        );
     }
 }
 

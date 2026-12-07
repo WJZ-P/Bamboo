@@ -447,12 +447,13 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
                     // 在 `onDestroyed` 之前。
                     // A hit in `ItemEntity.hurtServer` posts `ENTITY_DAMAGE` (lightning damage
                     // has no source entity) before `onDestroyed`.
-                    if entity.thunder_hit_item() {
-                        world.game_event_with_entity(
+                    let hurt = entity.thunder_hit_item();
+                    let position = entity.position;
+                    if hurt {
+                        world.game_event(
                             crate::game_event::GameEvent::EntityDamage,
-                            entity.position,
-                            None,
-                            None,
+                            position,
+                            crate::game_event::dispatch::EventContext::default(),
                         );
                     }
                     if entity

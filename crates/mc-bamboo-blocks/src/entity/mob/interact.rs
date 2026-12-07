@@ -302,7 +302,7 @@ pub fn interact(
     // `Piglin.mobInteract`：拿金锭换东西；不收就是 `PASS`。
     // `Piglin.mobInteract`: barter with a gold ingot; otherwise `PASS`.
     if super::piglin::is_piglin(mob.mob_type) {
-        return super::piglin_ai::interact(mob, req).unwrap_or_else(MobInteraction::pass);
+        return super::piglin_ai::interact(me, mob, req).unwrap_or_else(MobInteraction::pass);
     }
     if mob.mob_type == MobType::Armadillo
         && let Some(outcome) = super::armadillo::interact(me, mob, req)

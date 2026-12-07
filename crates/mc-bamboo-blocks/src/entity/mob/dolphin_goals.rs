@@ -499,6 +499,9 @@ fn toss_item(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
         f64::from(0.3 * sin(pitch) * 1.5),
         f64::from(0.3 * cos(yaw) * cos(pitch) + sin(angle) * spread),
     );
+    // 丢出去以后 `setItemSlot(MAINHAND, EMPTY)`：`onEquipItem` 发 `UNEQUIP`。
+    // `setItemSlot(MAINHAND, EMPTY)` after the toss: `onEquipItem` sends `UNEQUIP`.
+    let unequip = living::equip_event_kind(me, &stack, &ItemStack::empty());
     ctx.emit(
         Command::DolphinToss {
             stack,
@@ -510,6 +513,9 @@ fn toss_item(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     );
     mob.equipment
         .set(EquipmentSlot::MainHand, ItemStack::empty());
+    if let Some(event) = unequip {
+        living::own_game_event(me, ctx, event);
+    }
     true
 }
 

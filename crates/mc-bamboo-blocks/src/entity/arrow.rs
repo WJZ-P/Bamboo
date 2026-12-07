@@ -811,23 +811,17 @@ fn fly(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
     let owner = arrow
         .owner
         .or_else(|| arrow.owner_uuid.and_then(|uuid| resolve_owner(ctx, uuid)));
-    let area = sweep_area(me);
-    let mut owner_in_range = owner
-        .and_then(|uid| ctx.other(uid))
-        .is_some_and(|entity| entity.bounding_box().intersects(area));
-    blocks.for_each_player(&mut |p| {
-        if p.alive && !p.spectator && player_box(p).intersects(area) {
-            owner_in_range |= owner == Some(p.uid);
-        }
-    });
+    // `Projectile.checkLeftOwner` 只在第一次调用时更新，之后 `leftOwnerChecked` 挡住；
+    // 已经离开的箭不用再查主人。
+    // `Projectile.checkLeftOwner` only updates on its first call; `leftOwnerChecked`
+    // blocks every later one within the same tick. An arrow that has left skips the lookup.
+    let check = !arrow.left_owner && !arrow.left_owner_checked;
+    let owner_in_range = check && owner_tree_in_range(ctx, owner, sweep_area(me));
     let EntityKind::Arrow(arrow) = &mut me.kind else {
         unreachable!()
     };
     arrow.owner = owner;
-    // `Projectile.checkLeftOwner` 只在第一次调用时更新，之后 `leftOwnerChecked` 挡住。
-    // `Projectile.checkLeftOwner` only updates on its first call; `leftOwnerChecked`
-    // blocks every later one within the same tick.
-    if !arrow.left_owner && !arrow.left_owner_checked {
+    if check {
         arrow.left_owner = !owner_in_range;
         arrow.left_owner_checked = true;
     }
@@ -861,6 +855,69 @@ fn fly(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
             me,
         );
     }
+}
+
+/// `Projectile.isOutsideOwnerCollisionRange` 取反：主人的根载具连同它身上全部乘客
+/// （`getRootVehicle().getSelfAndPassengers()`，只留 `CAN_BE_PICKED`：非旁观、`isPickable`）
+/// 有一个碰到 `area` 就还没离开。没有主人时算离开。主人不骑也不被骑时只看它自己。
+/// 玩家不在实体表里，载具从 [`PlayerView`] 读，乘客从载具的名单读。
+///
+/// The negation of `Projectile.isOutsideOwnerCollisionRange`: the projectile has not left
+/// while the owner's root vehicle or any passenger on it (`getRootVehicle().
+/// getSelfAndPassengers()`, filtered by `CAN_BE_PICKED`: not a spectator and `isPickable`)
+/// touches `area`. No owner counts as left. An owner that neither rides nor carries anyone
+/// is checked alone. Players are not in the entity table: their vehicle comes from the
+/// [`PlayerView`], and vehicles list them as passengers.
+pub(crate) fn owner_tree_in_range(
+    ctx: &dyn EntityCtx,
+    owner: Option<EntityUid>,
+    area: Aabb,
+) -> bool {
+    let Some(owner) = owner else {
+        return false;
+    };
+    let touches = |uid: EntityUid, entity: Option<&super::EntityPublic>| match entity {
+        Some(entity) => entity.is_pickable() && entity.bounding_box().intersects(area),
+        None => ctx
+            .player(uid)
+            .is_some_and(|p| p.alive && !p.spectator && player_box(&p).intersects(area)),
+    };
+    let owner_entity = ctx.other(owner);
+    let vehicle = match &owner_entity {
+        Some(entity) => entity.vehicle,
+        None => ctx.player(owner).and_then(|p| p.combat.vehicle),
+    };
+    if vehicle.is_none()
+        && owner_entity
+            .as_ref()
+            .is_none_or(|e| e.passengers.is_empty())
+    {
+        return touches(owner, owner_entity.as_ref());
+    }
+    let root = match vehicle {
+        Some(vehicle) => super::mob::living::root_vehicle(
+            vehicle,
+            ctx.other(vehicle).and_then(|e| e.vehicle),
+            ctx,
+        ),
+        None => owner,
+    };
+    let mut stack = vec![root];
+    let mut visited = 0_u32;
+    while let Some(uid) = stack.pop() {
+        visited += 1;
+        if visited > 256 {
+            break;
+        }
+        let entity = ctx.other(uid);
+        if touches(uid, entity.as_ref()) {
+            return true;
+        }
+        if let Some(entity) = entity {
+            stack.extend(entity.passengers.iter().rev().copied());
+        }
+    }
+    false
 }
 
 fn sweep_area(me: &Entity) -> Aabb {

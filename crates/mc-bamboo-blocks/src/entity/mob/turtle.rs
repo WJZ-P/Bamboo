@@ -251,6 +251,7 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             },
             me,
         );
+        living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     }
 }
 

@@ -1419,6 +1419,16 @@ pub fn set_changed(world: &mut World, pos: BlockPos) {
         if state.is_a(BlockAncestor::ComposterBlock) {
             continue;
         }
+        // `ShelfBlockEntity.setChanged()` 发无源的 `BLOCK_ACTIVATE`，受影响状态是架子本身。
+        // `ShelfBlockEntity.setChanged()` emits sourceless `BLOCK_ACTIVATE` with the shelf state.
+        if state.is_a(BlockAncestor::ShelfBlock) {
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockActivate,
+                changed,
+                None,
+                Some(state),
+            );
+        }
         world.update_neighbour_for_output_signal(changed, state.block());
     }
 }

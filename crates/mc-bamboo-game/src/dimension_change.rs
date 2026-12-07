@@ -228,9 +228,6 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
         if !keep_view {
             old_view = player.chunks.forget_level();
         }
-        // `ServerPlayer.teleport` 里的 `stopUsingItem`。
-        // The `stopUsingItem` in `ServerPlayer.teleport`.
-        player.use_item = None;
         // `stopSleepInBed(true, ..)`：被迫醒来，计数清零。
         // `stopSleepInBed(true, ..)`: a forced wake clears the counter.
         player.awake_sleep_counter = 0;
@@ -379,6 +376,9 @@ pub(crate) fn arrive(
             position,
         );
     }
+    // `ServerPlayer.teleport`：触发维度进度后在新维度调 `stopUsingItem()`。
+    // `ServerPlayer.teleport`: calls `stopUsingItem()` in the destination level after triggers.
+    crate::player_consume::stop_using_item(region, id);
     // 官方 `ServerPlayer.teleport` 发 `this.getAbilities()`，跨维度保留创造模式飞行状态。
     // Vanilla `ServerPlayer.teleport` sends `this.getAbilities()`, keeping creative flight across dimensions.
     let flying = region.players.get(&id).is_some_and(|p| p.sync.flying);

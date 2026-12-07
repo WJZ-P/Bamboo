@@ -85,22 +85,25 @@ pub fn accepts(kind: MobType, saddle_usable: bool, slot: EquipmentSlot, stack: &
 /// `ArmorSlot.setByPlayer`: `onEquipItem(slot, previous, stack)`, then the
 /// equipment container's `setItem` → `setItemSlot` (a second `onEquipItem`), and
 /// for a non-empty stack `setGuaranteedDrop` plus `setPersistenceRequired`. Equipping
-/// from the menu therefore plays the sound twice and draws `nextLong` twice.
+/// from the menu therefore plays the sound twice and draws `nextLong` twice. Returns the
+/// game events of the two `onEquipItem` calls (`EQUIP` / `UNEQUIP`, so twice as well) for
+/// the caller to post from this mount.
 pub fn set_by_player(
     me: &mut Entity,
     mob: &mut Mob,
     slot: EquipmentSlot,
     previous: &ItemStack,
     stack: &ItemStack,
-) {
-    interact::on_equip_item(me, mob, slot, previous, stack);
+) -> [Option<crate::game_event::GameEvent>; 2] {
+    let first = interact::on_equip_item(me, mob, slot, previous, stack);
     let old = mob.equipment.get(slot).clone();
     mob.equipment.set(slot, stack.clone());
-    interact::on_equip_item(me, mob, slot, &old, stack);
+    let second = interact::on_equip_item(me, mob, slot, &old, stack);
     if !stack.is_empty() {
         mob.equipment.set_drop_chance(slot, GUARANTEED_DROP_CHANCE);
         mob.persistence_required = true;
     }
+    [first, second]
 }
 
 /// 箱子格的 `SimpleContainer.setItem`：只换内容，不出声不取数。

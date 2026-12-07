@@ -343,13 +343,36 @@ pub(crate) fn with_shelf_slots(
     pos: BlockPos,
     f: &mut dyn FnMut(&mut dyn Container),
 ) -> bool {
-    world.with_slots(pos, SHELF_SLOTS, &mut |slots| f(&mut ShelfView { slots }))
+    let activations = Cell::new(0);
+    world.with_slots(pos, SHELF_SLOTS, &mut |slots| {
+        f(&mut ShelfView {
+            slots,
+            activations: &activations,
+        })
+    })
 }
 
 fn with_shelf(world: &mut World, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Container)) -> bool {
-    with_slots(world, pos, SHELF_SLOTS, &mut |slots| {
-        f(&mut ShelfView { slots });
-    })
+    let activations = Cell::new(0);
+    let ran = with_slots(world, pos, SHELF_SLOTS, &mut |slots| {
+        f(&mut ShelfView {
+            slots,
+            activations: &activations,
+        });
+    });
+    let count = activations.get();
+    if ran && count > 0 {
+        let state = world.block_state(pos);
+        for _ in 0..count {
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockActivate,
+                pos,
+                None,
+                Some(state),
+            );
+        }
+    }
+    ran
 }
 
 /// 槽位变了才通知。只读的访问不该让比较器重新排队。
@@ -623,6 +646,12 @@ impl Container for SlotView<'_> {
 
 struct ShelfView<'a> {
     slots: &'a mut [ItemStack],
+    /// `ListBackedContainer.setItem` / `removeItem` 触发 `ShelfBlockEntity.setChanged()`
+    /// 发 `BLOCK_ACTIVATE` 的次数。
+    ///
+    /// How many times `ListBackedContainer.setItem` / `removeItem` called
+    /// `ShelfBlockEntity.setChanged()` (`BLOCK_ACTIVATE`).
+    activations: &'a Cell<u32>,
 }
 
 impl Container for ShelfView<'_> {
@@ -636,12 +665,23 @@ impl Container for ShelfView<'_> {
 
     fn set(&mut self, slot: usize, stack: ItemStack) {
         if slot < self.slots.len() {
+            // `HopperBlockEntity.tryMoveInItem` 对空槽调用 `setItem`（会 `setChanged`），
+            // 对已有同类物品只 `grow`（不调用 `setItem`）。
+            // `HopperBlockEntity.tryMoveInItem` calls `setItem` (which calls `setChanged`)
+            // on empty slots, while merges only call `grow` without `setItem`.
+            if self.slots[slot].is_empty() {
+                self.activations.set(self.activations.get() + 1);
+            }
             self.slots[slot] = limit_stack(stack);
         }
     }
 
     fn remove_item(&mut self, slot: usize, count: i32) -> ItemStack {
-        split_slot(self.slots, slot, count)
+        let taken = split_slot(self.slots, slot, count);
+        if !taken.is_empty() {
+            self.activations.set(self.activations.get() + 1);
+        }
+        taken
     }
 
     fn can_place_item(&self, slot: usize, stack: &ItemStack) -> bool {
@@ -1392,5 +1432,82 @@ mod tests {
             slots[2] = ItemStack::new(items::DIRT, 1);
         });
         assert_eq!(state.analog_output_signal(&world, POS, Direction::North), 7);
+    }
+
+    /// 漏斗往架子放东西与从架子抽东西时按 `ShelfBlockEntity.setChanged()` 发出 `BLOCK_ACTIVATE`：
+    /// 放进空槽 2 次（`setItem` + `setChanged`），合并进已有堆 1 次（仅 `setChanged`），
+    /// 抽出成功 2 次（`removeItem` + `setChanged`）。
+    ///
+    /// Hoppers pushing into and pulling from a shelf emit `BLOCK_ACTIVATE` per
+    /// `ShelfBlockEntity.setChanged()`: 2 into an empty slot (`setItem` + `setChanged`),
+    /// 1 when merging into an existing stack, and 2 on a pull (`removeItem` + `setChanged`).
+    #[test]
+    fn hopper_transfer_with_shelf_emits_block_activate() {
+        use crate::game_event::GameEvent;
+
+        let shelf = POS;
+        let hopper_pos = shelf.above();
+        let shelf_state = BlockState(blocks::OAK_SHELF).with(HORIZONTAL_FACING, Direction::South);
+        let hopper_state = BlockState(blocks::HOPPER).with(FACING_HOPPER, Direction::Down);
+
+        let mut level = TestLevel::new();
+        LevelTables::game_event_listeners_mut(&mut level)
+            .unwrap()
+            .observed = Some(Vec::new());
+        level.set(shelf, shelf_state);
+        level.set(hopper_pos, hopper_state);
+        level.containers.insert(
+            hopper_pos,
+            vec![
+                ItemStack::new(items::DIRT, 2),
+                ItemStack::empty(),
+                ItemStack::empty(),
+                ItemStack::empty(),
+                ItemStack::empty(),
+            ],
+        );
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = world_of(&mut level, &mut ticks);
+            world.set_block_entity(Box::new(HopperEntity::new(hopper_pos)));
+            // 第 1 次推入空槽：2 次 BLOCK_ACTIVATE。
+            world.tick_block_entities();
+        }
+        let first: Vec<_> = std::mem::take(
+            LevelTables::game_event_listeners_mut(&mut level)
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
+        assert_eq!(first.len(), 2, "push into empty shelf slot: {first:?}");
+        for (ev, _, ctx) in &first {
+            assert_eq!(*ev, GameEvent::BlockActivate);
+            assert_eq!(ctx.affected_state, Some(shelf_state));
+            assert_eq!(ctx.source_entity, None);
+        }
+
+        // 等 8 刻冷却后再推 1 个同类泥土合并到槽 0：仅 1 次 BLOCK_ACTIVATE。
+        {
+            let mut world = world_of(&mut level, &mut ticks);
+            for now in 1..=8 {
+                world.ticks_mut().set_time(now);
+                world.tick_block_entities();
+            }
+        }
+        let second: Vec<_> = std::mem::take(
+            LevelTables::game_event_listeners_mut(&mut level)
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap(),
+        );
+        assert_eq!(
+            second.len(),
+            1,
+            "merge into existing shelf slot: {second:?}"
+        );
+        assert_eq!(second[0].0, GameEvent::BlockActivate);
+        assert_eq!(second[0].2.affected_state, Some(shelf_state));
     }
 }

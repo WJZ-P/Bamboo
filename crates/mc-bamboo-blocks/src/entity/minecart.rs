@@ -1016,6 +1016,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     cart.on_rails = on_rails;
     let mut ejected = Vec::new();
     let mut command_activation = None;
+    let mut primed = false;
     if on_rails {
         move_along_track(me, &mut cart, ctx);
         if state.is(blocks::ACTIVATOR_RAIL) {
@@ -1036,7 +1037,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
                     game_time: ctx.blocks().game_time(),
                 });
             }
-            activate_minecart(&mut cart, powered);
+            primed = activate_minecart(&mut cart, powered, ctx);
         }
     } else {
         come_off_track(me, &cart, ctx);
@@ -1064,6 +1065,9 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     me.kind = EntityKind::Minecart(cart);
     if let Some(activation) = command_activation {
         ctx.emit(Command::ActivateMinecartCommand(activation), me);
+    }
+    if primed {
+        ctx.emit(Command::MinecartPrimed, me);
     }
     // 压力板、绊线和 `DetectorRailBlock.checkPressed` 都在归还 `EntityKind::Minecart`
     // 之后再触发，这样数实体时认得出正在 tick 的矿车自己。
@@ -1419,11 +1423,13 @@ fn tick_tnt(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 }
 
 /// `activateMinecart`：激活铁轨各子类的反应。漏斗矿车通电关、未通电开，
-/// 其余子类只在通电时生效。
+/// 其余子类只在通电时生效。TNT 矿车点燃时返回真，由调用方补发实体事件 70 和点燃声。
 ///
 /// `activateMinecart`: each subclass's response to an activator rail. A hopper
 /// cart sets `enabled = !active` on every pass; the others react only when active.
-fn activate_minecart(cart: &mut Minecart, active: bool) {
+/// Returns true when a TNT cart gets primed, so the caller sends entity event 70 and
+/// the prime sound.
+fn activate_minecart(cart: &mut Minecart, active: bool, ctx: &dyn EntityCtx) -> bool {
     match cart.kind() {
         MinecartKind::Hopper => {
             let next = !active;
@@ -1438,11 +1444,17 @@ fn activate_minecart(cart: &mut Minecart, active: bool) {
                 cart.damage = 50.0;
             }
         }
-        MinecartKind::Tnt if active && cart.fuse < 0 => {
+        // `MinecartTNT.activateMinecart` → `primeFuse(null)`：`TNT_EXPLODES` 关时什么都不做。
+        // `MinecartTNT.activateMinecart` → `primeFuse(null)`: nothing when `TNT_EXPLODES` is off.
+        MinecartKind::Tnt
+            if active && cart.fuse < 0 && ctx.blocks().block_game_rules().tnt_explodes =>
+        {
             cart.fuse = 80;
+            return true;
         }
         _ => {}
     }
+    false
 }
 
 #[cfg(test)]

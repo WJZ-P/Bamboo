@@ -418,7 +418,7 @@ impl World<'_> {
                     }
                 }
                 PlayerContact::Hurt(kind, hit) => {
-                    self.resolve_player_hit(hit, |level, accepted, spot| {
+                    self.resolve_player_hit(uid, hit, |level, accepted, spot| {
                         level
                             .push_players()
                             .map_or_else(Default::default, |players| {
