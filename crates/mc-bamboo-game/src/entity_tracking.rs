@@ -1096,7 +1096,13 @@ pub enum KindData<'a> {
     Tnt {
         fuse: i32,
     },
-    Item(&'a ItemStack),
+    /// 掉落物：同步的物品堆和 `DATA_SILENT`。
+    ///
+    /// A dropped item: its synced stack and `DATA_SILENT`.
+    Item {
+        stack: &'a ItemStack,
+        silent: bool,
+    },
     /// `ExperienceOrb.DATA_VALUE`：非默认的经验值。
     ExperienceOrb {
         value: i32,
@@ -1292,7 +1298,7 @@ impl<'a> Snapshot<'a> {
             KindData::Painting(painting) => painting.direction.id(),
             KindData::ItemFrame(frame) => frame.direction.id(),
             KindData::Tnt { .. }
-            | KindData::Item(_)
+            | KindData::Item { .. }
             | KindData::ExperienceOrb { .. }
             | KindData::Mob(_)
             | KindData::LightningBolt
@@ -1322,7 +1328,10 @@ impl<'a> KindData<'a> {
                 start: *start_pos,
             },
             KindPublic::Tnt { fuse } => Self::Tnt { fuse: *fuse },
-            KindPublic::Item { stack, .. } => Self::Item(stack),
+            KindPublic::Item { stack, silent, .. } => Self::Item {
+                stack,
+                silent: *silent,
+            },
             KindPublic::ExperienceOrb { value } => Self::ExperienceOrb { value: *value },
             KindPublic::Mob(mob) => Self::Mob(mob),
             KindPublic::Arrow(arrow) => Self::Arrow(arrow),
@@ -1426,10 +1435,20 @@ impl<'a> KindData<'a> {
     /// caller recomputes as usual.
     fn pairing_values_unchanged(&self, last: &[EntityData]) -> bool {
         match (self, last) {
-            (Self::Item(stack), []) => stack.is_empty(),
-            (Self::Item(stack), [EntityData::Item(before)]) => {
-                !stack.is_empty() && before == *stack
-            }
+            (
+                Self::Item {
+                    stack,
+                    silent: false,
+                },
+                [],
+            ) => stack.is_empty(),
+            (
+                Self::Item {
+                    stack,
+                    silent: false,
+                },
+                [EntityData::Item(before)],
+            ) => !stack.is_empty() && before == *stack,
             (Self::ExperienceOrb { value }, []) => *value == 0,
             (Self::ExperienceOrb { value }, [EntityData::ExperienceValue(before)]) => {
                 *value != 0 && before == value
@@ -1456,8 +1475,18 @@ impl<'a> KindData<'a> {
                 vec![EntityData::TntFuse(*fuse)]
             }
             Self::Tnt { .. } => Vec::new(),
-            Self::Item(stack) if !stack.is_empty() => vec![EntityData::Item((*stack).clone())],
-            Self::Item(_) => Vec::new(),
+            // `DATA_SILENT`（index 4）排在物品（index 8）前面。
+            // `DATA_SILENT` (index 4) comes before the item (index 8).
+            Self::Item { stack, silent } => {
+                let mut data = Vec::new();
+                if *silent {
+                    data.push(EntityData::Silent(true));
+                }
+                if !stack.is_empty() {
+                    data.push(EntityData::Item((*stack).clone()));
+                }
+                data
+            }
             Self::ExperienceOrb { value } if *value != 0 => {
                 vec![EntityData::ExperienceValue(*value)]
             }
@@ -1590,6 +1619,9 @@ impl<'a> KindData<'a> {
             }
             Self::FireworkRocket(firework) => {
                 let mut data = Vec::new();
+                if firework.silent {
+                    data.push(EntityData::Silent(true));
+                }
                 if !firework.item.is_empty() {
                     data.push(EntityData::Item(firework.item.clone()));
                 }
@@ -1807,7 +1839,12 @@ fn default_entity_data(data: &KindData<'_>, index: u8) -> Option<EntityData> {
             8 => Some(EntityData::TntFuse(PrimedTnt::DEFAULT_FUSE)),
             _ => None,
         },
-        KindData::Item(_) | KindData::OminousItemSpawner(_) => match index {
+        KindData::Item { .. } => match index {
+            4 => Some(EntityData::Silent(false)),
+            8 => Some(EntityData::Item(ItemStack::empty())),
+            _ => None,
+        },
+        KindData::OminousItemSpawner(_) => match index {
             8 => Some(EntityData::Item(ItemStack::empty())),
             _ => None,
         },
@@ -1827,6 +1864,7 @@ fn default_entity_data(data: &KindData<'_>, index: u8) -> Option<EntityData> {
             _ => None,
         },
         KindData::FireworkRocket(_) => match index {
+            4 => Some(EntityData::Silent(false)),
             9 => Some(EntityData::FireworksAttached(None)),
             10 => Some(EntityData::FireworksShotAtAngle(false)),
             _ => None,

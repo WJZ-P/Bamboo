@@ -71,9 +71,11 @@ const LAVA_FIRE_SECONDS: f32 = 15.0;
 const FIRE_SECONDS: f32 = 8.0;
 
 /// 这一拍流体扫描的结果。高度是流体顶面减去实体盒子底，和 `getFluidHeight` 一样。
-struct FluidScan {
-    water: f64,
-    lava: f64,
+///
+/// One fluid scan; heights are the fluid top minus the box bottom, like `getFluidHeight`.
+pub(crate) struct FluidScan {
+    pub(crate) water: f64,
+    pub(crate) lava: f64,
 }
 
 impl GroundItem {
@@ -93,6 +95,7 @@ impl GroundItem {
             thrower: None,
             item_destroy_pending: false,
             invulnerable_time: 0,
+            silent: false,
         }
     }
 
@@ -632,13 +635,15 @@ impl Entity {
         }
         self.ignite_for_seconds(LAVA_FIRE_SECONDS);
         let hurt = self.item_hurt_in_tick(ctx, DamageKind::Lava, LAVA_DAMAGE);
-        let health = self.ground().map(|item| item.health).unwrap_or(0);
-        // `ItemEntity.shouldPlayLavaHurtSound`：烧没了或者每 10 刻一次；声音在物品此刻的位置，
-        // 音源是 `ItemEntity.getSoundSource()` 的 `AMBIENT`，音高取实体随机数。
-        // `ItemEntity.shouldPlayLavaHurtSound`: when burnt up or every 10 ticks; the sound plays
-        // at the item's current position on `ItemEntity.getSoundSource()`'s `AMBIENT`, with a
-        // pitch from the entity random.
-        if hurt && (health <= 0 || self.tick_count % 10 == 0) {
+        let (health, silent) = self
+            .ground()
+            .map_or((0, false), |item| (item.health, item.silent));
+        // `ItemEntity.shouldPlayLavaHurtSound`：烧没了或者每 10 刻一次；静音的物品连音高的随机数
+        // 都不取。声音在物品此刻的位置，音源是 `ItemEntity.getSoundSource()` 的 `AMBIENT`。
+        // `ItemEntity.shouldPlayLavaHurtSound`: when burnt up or every 10 ticks; a silent item
+        // does not even draw the pitch. The sound plays at the item's current position on
+        // `ItemEntity.getSoundSource()`'s `AMBIENT`.
+        if hurt && (health <= 0 || self.tick_count % 10 == 0) && !silent {
             let pitch = 2.0 + self.random.next_float() * 0.4;
             ctx.emit(
                 Command::PlaySound {
@@ -767,12 +772,28 @@ impl Entity {
     ///
     /// `EntityFluidInteraction.update`, plus the splash rolls when the item enters water.
     fn update_item_fluid(&mut self, world: &dyn BlockView) -> FluidScan {
+        self.update_fluid_interaction(world, &mut splash)
+    }
+
+    /// `Entity.updateFluidInteraction`（`isPushedByFluid()` 为真）：扫流体，碰到水时清摔落距离，
+    /// 刚进水且不是第一刻时调 `on_splash`（`doWaterSplashEffect`，此时速度还没加水流），
+    /// 记 `wasTouchingWater`，再加水流和岩浆流。
+    ///
+    /// `Entity.updateFluidInteraction` with `isPushedByFluid()` true: scan the fluids, reset
+    /// the fall distance in water, call `on_splash` (`doWaterSplashEffect`, before any
+    /// current is added) on entering water past the first tick, record `wasTouchingWater`,
+    /// then add the water and lava currents.
+    pub(crate) fn update_fluid_interaction(
+        &mut self,
+        world: &dyn BlockView,
+        on_splash: &mut dyn FnMut(&mut Entity),
+    ) -> FluidScan {
         let was_touching = self.in_water;
         let scan = scan_fluid(world, self);
         if scan.heights.water > 0.0 {
             self.fall_distance = 0.0;
             if !was_touching && !self.first_tick {
-                splash(self);
+                on_splash(self);
             }
         }
         self.in_water = scan.heights.water > 0.0;

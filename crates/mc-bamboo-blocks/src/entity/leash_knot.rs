@@ -98,7 +98,13 @@ pub fn survives(ctx: &dyn EntityCtx, pos: BlockPos) -> bool {
 /// `Entity.leash_knot` 构造：位置是 `pos` 那一格的上方 0.375 格。
 impl Entity {
     pub fn leash_knot(pos: BlockPos) -> Self {
-        Self::new(EntityKind::LeashKnot(LeashKnot { pos }), knot_position(pos))
+        Self::new(
+            EntityKind::LeashKnot(LeashKnot {
+                pos,
+                invulnerable: false,
+            }),
+            knot_position(pos),
+        )
     }
 }
 
@@ -451,6 +457,48 @@ mod tests {
             InteractionResult::Success
         );
         assert_eq!(lead_count(&world), 2, "自己 + 拴在自己身上的牛各掉一根");
+    }
+
+    /// `Invulnerable` 的拴绳结：`BlockAttachedEntity.hurtServer` 先看 `isInvulnerableToBase`，
+    /// 生存玩家打不掉，创造玩家和 `#bypasses_invulnerability`（`/kill`）照样打掉。改坏确认：
+    /// 拴绳结受伤不看 `invulnerable` 时这条失败。
+    ///
+    /// An `Invulnerable` knot: `BlockAttachedEntity.hurtServer` checks `isInvulnerableToBase`
+    /// first, so a survival player cannot break it while a creative player and
+    /// `#bypasses_invulnerability` (`/kill`) still do.
+    #[test]
+    fn an_invulnerable_knot_only_breaks_for_creative_players_and_bypassing_damage() {
+        use crate::entity::{hanging::HangingHurt, mob::DamageKind};
+
+        let alive = |world: &World, uid: EntityUid| {
+            world
+                .level()
+                .entity_public(uid)
+                .is_some_and(|public| !public.removed)
+        };
+        for (kind, creative, breaks) in [
+            (DamageKind::PlayerAttack, false, false),
+            (DamageKind::Explosion, false, false),
+            (DamageKind::PlayerAttack, true, true),
+            (DamageKind::GenericKill, false, true),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let knot = create(&mut world, BlockPos::new(8, 64, 0));
+            world.with_entity_mut(knot, &mut |entity| {
+                if let EntityKind::LeashKnot(data) = &mut entity.kind {
+                    data.invulnerable = true;
+                }
+            });
+            let hurt =
+                world.hurt_hanging(knot, HangingHurt::from_damage_kind(kind, creative, false));
+            assert_eq!(
+                (hurt, alive(&world, knot)),
+                (breaks, !breaks),
+                "{kind:?} {creative}"
+            );
+        }
     }
 
     const PLAYER: EntityUid = 900_000;

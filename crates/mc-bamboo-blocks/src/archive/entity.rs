@@ -142,6 +142,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindState::Minecart(cart) => cart.invulnerable,
         crate::entity::KindState::Painting(painting) => painting.invulnerable,
         crate::entity::KindState::ItemFrame(frame) => frame.invulnerable,
+        crate::entity::KindState::LeashKnot(knot) => knot.invulnerable,
         _ => {
             matches!(&public.kind, crate::entity::KindPublic::EndCrystal(crystal) if crystal.invulnerable)
                 || base.is_some_and(|base| base.invulnerable)
@@ -161,6 +162,17 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         );
     }
     put(&mut out, "UUID", uuid_tag(&entity_uuid_of(row)));
+    // `Entity.saveWithoutId`：静音才写 `Silent`，在 `UUID`（和没建模的 `CustomName`）之后。
+    // `Entity.saveWithoutId` writes `Silent` only when set, after `UUID` (and the unmodelled
+    // `CustomName`).
+    let silent = match &public.kind {
+        crate::entity::KindPublic::Item { silent, .. } => *silent,
+        crate::entity::KindPublic::FireworkRocket(firework) => firework.silent,
+        _ => false,
+    };
+    if silent {
+        put(&mut out, "Silent", Tag::Byte(1));
+    }
     if let Some(base) = base {
         decor::write_base_optional(base, &mut out);
     }
@@ -227,7 +239,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         | crate::entity::KindPublic::FishingHook(_) => {}
         crate::entity::KindPublic::Decor(data) => decor::write(data, &mut out)?,
         crate::entity::KindPublic::Cushion(cushion) => decor::write_cushion(cushion, &mut out),
-        crate::entity::KindPublic::LeashKnot { pos } => {
+        crate::entity::KindPublic::LeashKnot { pos, .. } => {
             // `BlockAttachedEntity.addAdditionalSaveData`：`block_pos` 键。
             put(
                 &mut out,
@@ -953,6 +965,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     thrower: arrow::uuid_from(tag, "Thrower"),
                     item_destroy_pending: false,
                     invulnerable_time: tag::int_or(tag, "invulnerable_time", 0),
+                    silent: tag::bool_or(tag, "Silent", false),
                 })
             }
             "minecraft:lightning_bolt" => EntityKind::LightningBolt(Box::default()),
@@ -1025,6 +1038,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         sync_velocity: false,
                         exploded: false,
                         steps: Default::default(),
+                        silent: tag::bool_or(tag, "Silent", false),
                     },
                 ))
             }
@@ -1035,7 +1049,10 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 } else {
                     BlockPos::new(0, 0, 0)
                 };
-                EntityKind::LeashKnot(LeashKnot { pos })
+                EntityKind::LeashKnot(LeashKnot {
+                    pos,
+                    invulnerable: tag::bool_or(tag, "Invulnerable", false),
+                })
             }
             "minecraft:painting" => {
                 let block_pos = read_attached_block_pos(tag, position);

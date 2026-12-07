@@ -280,13 +280,15 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<SpitHit>
             ));
         }
     };
+    // `LlamaSpit` 用 `Projectile.canHitEntity`：`canBeHitByProjectile()` 的非活体都算，潜影弹、
+    // 末影水晶、点燃的 TNT 和下落方块也在内。
+    // `LlamaSpit` uses `Projectile.canHitEntity`: every non-living `canBeHitByProjectile()`
+    // target counts, shulker bullets, end crystals, primed TNT and falling blocks included.
     ctx.for_each_other_in(area, &mut |other| {
         if !other.removed
             && !tree.excludes(ctx, other.uid, other.vehicle)
-            && (other.is_redirectable_projectile()
-                || matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive())
-                || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
-                || super::hanging::is_block_attached_public(&other.kind))
+            && (matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive())
+                || other.is_nonliving_projectile_target())
         {
             consider(other.uid, other.bounding_box(), false);
         }

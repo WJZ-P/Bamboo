@@ -217,10 +217,16 @@ impl Entity {
 
     /// `Entity.move`：先按轴解算碰撞，再落地判定、摔落伤害、反弹，最后按方块速度系数收尾。
     pub(crate) fn move_entity(&mut self, ctx: &mut dyn EntityCtx, movement: Vec3) -> Option<Moved> {
-        // 潜影贝是硬碰撞体，掉落物、经验球这些也会落在它上面。
-        // Shulkers are hard colliders: items, orbs and the like land on them too.
-        let colliders =
-            super::mob::shulker::movement_colliders(ctx, self.id, self.bounding_box(), movement);
+        // 船和潜影贝是硬碰撞体，掉落物、经验球、浮漂、烟花这些会落在上面或被挡住。
+        // Boats and shulkers are hard colliders: items, orbs, hooks, fireworks and the like
+        // land on them or stop against them.
+        let colliders = super::mob::shulker::movement_colliders(
+            ctx,
+            self.id,
+            self.vehicle,
+            self.bounding_box(),
+            movement,
+        );
         self.move_entity_with_colliders(ctx, movement, &colliders)
     }
 
@@ -743,50 +749,35 @@ impl Entity {
         triggers
     }
 
-    /// 停在原地的 `applyEffectsFromBlocks(position(), position())`（矿车旧行为）碰到的岩浆格数，
-    /// 和 `updateFluidInteraction` 之后的 `isInFluid(LAVA)`（缩 0.001 的盒子里有岩浆面不低于
-    /// 盒底）。只在这一刻的扫掠已经碰到岩浆时调用：扫掠盒包含终点盒，两样都不会漏。
+    /// 停在原地的 `applyEffectsFromBlocks(position(), position())`（矿车旧行为）里
+    /// `collidedWithFluid` 成立的流体格：缩 1e-5 的盒子盖住的格子里，流体形状碰得到盒子的那些，
+    /// 按 x、z、y 由内到外的顺序交给 `visit`。
     ///
-    /// The lava cells hit by a stationary `applyEffectsFromBlocks(position(), position())` (the
-    /// old minecart behaviour), and `isInFluid(LAVA)` after `updateFluidInteraction` (a lava
-    /// surface at or above the bottom of the box deflated by 0.001). Only called when this
-    /// tick's sweep already met lava: the swept volume contains the final box, so neither misses.
-    pub(crate) fn lava_at_position(&self, world: &dyn BlockView) -> (u32, bool) {
+    /// The fluid cells where `collidedWithFluid` holds for a stationary
+    /// `applyEffectsFromBlocks(position(), position())` (the old minecart behaviour): cells under
+    /// the box deflated by 1e-5 whose fluid shape touches the box, handed to `visit`.
+    pub(crate) fn for_each_fluid_touched_at_rest(
+        &self,
+        world: &dyn BlockView,
+        visit: &mut dyn FnMut(crate::state::FluidState),
+    ) {
         let at = self.position;
         let inside = self.bounding_box().deflate(1.0e-5, 1.0e-5, 1.0e-5);
-        let mut hits = 0;
         for y in mth::floor(inside.min_y)..=mth::floor(inside.max_y) {
             for z in mth::floor(inside.min_z)..=mth::floor(inside.max_z) {
                 for x in mth::floor(inside.min_x)..=mth::floor(inside.max_x) {
                     let pos = BlockPos::new(x, y, z);
                     let fluid = world.block_state(pos).fluid();
-                    if fluid.is_lava()
+                    if !fluid.is_empty()
                         && super::item::fluid_box(world, pos, fluid).is_some_and(|fluid_box| {
                             self.collided_with_shape_moving_from(at, at, &[fluid_box])
                         })
                     {
-                        hits += 1;
+                        visit(fluid);
                     }
                 }
             }
         }
-        let bounds = self.bounding_box().deflated(0.001);
-        let mut in_lava = false;
-        'scan: for x in mth::floor(bounds.min_x)..mth::ceil(bounds.max_x) {
-            for y in mth::floor(bounds.min_y)..mth::ceil(bounds.max_y) {
-                for z in mth::floor(bounds.min_z)..mth::ceil(bounds.max_z) {
-                    let pos = BlockPos::new(x, y, z);
-                    let fluid = world.fluid_state(pos);
-                    if fluid.is_lava()
-                        && f64::from(y) + f64::from(world.fluid_height(fluid, pos)) >= bounds.min_y
-                    {
-                        in_lava = true;
-                        break 'scan;
-                    }
-                }
-            }
-        }
-        (hits, in_lava)
     }
 
     /// 弹射物逐段调用 `applyEffectsFromBlocks(from, to)`，不重走已处理的位移。

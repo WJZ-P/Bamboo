@@ -5631,40 +5631,6 @@ impl<'a> World<'a> {
         hurt
     }
 
-    /// 外力带碰撞地挪一个实体（潜影贝开壳的 `entity.move(MoverType.SHULKER, movement)`）。
-    /// 生物走 `Entity.move` 的生物版，掉落物、经验球、下落方块、TNT、船和矿车走普通版
-    /// （载具的移动事件在里面发）；别的种类不挪。
-    ///
-    /// Move an entity by an outside force with collisions (the shulker lid's
-    /// `entity.move(MoverType.SHULKER, movement)`). Mobs use the living `Entity.move`;
-    /// items, orbs, falling blocks, TNT, boats and minecarts the plain one (which posts the
-    /// vehicles' movement events); other kinds stay put.
-    pub fn move_entity_by(&mut self, id: i32, movement: Vec3) {
-        let Some(mut entity) = self.level.take_entity(id) else {
-            return;
-        };
-        {
-            let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
-            match entity.kind {
-                crate::entity::EntityKind::Mob(_) => {
-                    entity.with_mob(|me, mob| {
-                        crate::entity::mob::motion::move_living(me, mob, &mut ctx, movement);
-                    });
-                }
-                crate::entity::EntityKind::Item(_)
-                | crate::entity::EntityKind::ExperienceOrb(_)
-                | crate::entity::EntityKind::FallingBlock(_)
-                | crate::entity::EntityKind::Tnt(_)
-                | crate::entity::EntityKind::Boat(_)
-                | crate::entity::EntityKind::Minecart(_) => {
-                    entity.move_entity(&mut ctx, movement);
-                }
-                _ => {}
-            }
-        }
-        self.level.put_entity(entity);
-    }
-
     /// `Player.interactOn` 里的 `Entity.interact`：对一头生物跑右键交互。
     /// 不是生物、找不到、或者已经没了时返回 `PASS`。
     ///

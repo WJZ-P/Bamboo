@@ -74,14 +74,19 @@ pub(crate) fn move_living_with(
         me.stuck_speed_multiplier = Vec3::default();
         me.delta = Vec3::default();
     }
-    // 潜影贝是硬碰撞体：`Entity.collide` 把扫过范围里的潜影贝碰撞箱和方块一起算。
-    // Shulkers are hard colliders: `Entity.collide` adds their boxes in the swept area.
+    // 船和潜影贝是硬碰撞体：`Entity.collide` 把扫过范围里它们的碰撞箱和方块一起算。
+    // Boats and shulkers are hard colliders: `Entity.collide` adds their boxes in the swept area.
     let server_colliders;
     let colliders = match client_colliders {
         Some(colliders) => colliders,
         None => {
-            server_colliders =
-                super::shulker::movement_colliders(ctx, me.id, me.bounding_box(), delta);
+            server_colliders = super::shulker::movement_colliders(
+                ctx,
+                me.id,
+                me.vehicle,
+                me.bounding_box(),
+                delta,
+            );
             &server_colliders
         }
     };
@@ -1505,10 +1510,15 @@ fn camera_height(view: &dyn BlockView, fluid: FluidState, pos: BlockPos) -> f32 
     }
 }
 
-/// `doWaterSplashEffect`：两个音高，再按宽度跑两轮粒子。
-pub(crate) fn splash(me: &mut Entity) {
-    me.random.next_float();
-    me.random.next_float();
+/// `doWaterSplashEffect`：两个音高，再按宽度跑两轮粒子。返回溅水声的音高
+/// `1 + (a - b) * 0.4`。
+///
+/// `doWaterSplashEffect`: the two pitch draws, then two particle loops sized by the width.
+/// Returns the splash pitch `1 + (a - b) * 0.4`.
+pub(crate) fn splash(me: &mut Entity) -> f32 {
+    let a = me.random.next_float();
+    let b = me.random.next_float();
+    let pitch = 1.0 + (a - b) * 0.4;
     let width = me.dimensions.0;
     let limit = 1.0 + width * 20.0;
     let mut index = 0;
@@ -1524,6 +1534,7 @@ pub(crate) fn splash(me: &mut Entity) {
         me.random.next_double();
         index += 1;
     }
+    pitch
 }
 
 #[cfg(test)]

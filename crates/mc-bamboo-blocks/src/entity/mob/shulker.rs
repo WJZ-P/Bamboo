@@ -679,27 +679,23 @@ fn on_peek_amount_change(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
     ctx.emit(Command::ShulkerPush { targets, movement }, me);
 }
 
-/// 开壳推得动的实体：活着的生物（不是潜影贝、没开 `noPhysics`）、掉落物、经验球、
-/// 下落方块、TNT、船和矿车。玩家由客户端自己推，服务端不挪。官方推所有不是潜影贝、
-/// 没开 `noPhysics` 的实体，箭、烟花这些投射物这里还没接。
+/// 开壳要推的候选：官方推所有不是潜影贝、没开 `noPhysics` 的实体（投射物、依附实体、末影水晶
+/// 都算）。这里先去掉潜影贝和恒开 `noPhysics` 的种类（潜影弹、药水云、不祥之物生成器、展示类
+/// 实体）；会变的 `noPhysics` 在 [`push`] 挪之前再看。玩家由客户端自己推，服务端不挪。
 ///
-/// What an opening lid moves: living mobs (not shulkers, without `noPhysics`),
-/// items, experience orbs, falling blocks, TNT, boats and minecarts. Players are pushed
-/// by their own client; the server leaves them. Vanilla moves every entity that is not a
-/// shulker and has no `noPhysics`; projectiles such as arrows and fireworks are not wired
-/// in yet.
+/// Lid push candidates: vanilla moves every entity that is not a shulker and has no
+/// `noPhysics` (projectiles, block-attached entities and end crystals included). Shulkers and the
+/// kinds that always have `noPhysics` (shulker bullets, area effect clouds, ominous item
+/// spawners, decor) are dropped here; a changing `noPhysics` is checked in [`push`] right before
+/// the move. Players are pushed by their own client; the server leaves them.
 fn pushed_by_lid(other: &crate::entity::EntityPublic) -> bool {
     match &other.kind {
-        // 恼鬼的 `noPhysics` 只在它自己那一刻里打开，别人看到的总是关着。
-        // A vex only enables `noPhysics` inside its own tick, so others never see it.
         KindPublic::Mob(mob) => mob.mob_type != MobType::Shulker,
-        KindPublic::Item { .. }
-        | KindPublic::ExperienceOrb { .. }
-        | KindPublic::FallingBlock { .. }
-        | KindPublic::Tnt { .. }
-        | KindPublic::Boat(_)
-        | KindPublic::Minecart(_) => true,
-        _ => false,
+        KindPublic::ShulkerBullet(_)
+        | KindPublic::AreaEffectCloud(_)
+        | KindPublic::OminousItemSpawner(_)
+        | KindPublic::Decor(_) => false,
+        _ => true,
     }
 }
 
@@ -857,16 +853,61 @@ pub(crate) fn hard_colliders_in(
     });
 }
 
-/// `Entity.collide` 里 `getEntityCollisions(this, box.expandTowards(movement))` 的潜影贝
-/// 部分：这次位移扫过的范围里活着的潜影贝碰撞箱。船也是硬碰撞体，但生物和船的碰撞
-/// 还没建模，这里只收潜影贝。
+/// 实体表里 `canBeCollidedWith` 恒为真或看自身状态的硬碰撞体类型：潜影贝和全部船
+/// （含运输船、竹筏）。范围查询先按类型筛，再用 [`is_hard_colliding`] 看潜影贝是否活着。
+/// 矿车的 `canBeCollidedWith` 是默认的 false，不在这里。
 ///
-/// The shulker part of `getEntityCollisions(this, box.expandTowards(movement))` in
-/// `Entity.collide`: the boxes of living shulkers in the swept area. Boats are hard
-/// colliders too, but mob-boat collisions are not modelled yet, so only shulkers count.
+/// The hard-collider entity types (`canBeCollidedWith` always true or state-dependent):
+/// shulkers and every boat (chest boats and rafts included). Range queries filter on these
+/// types first, then [`is_hard_colliding`] checks the shulker is alive. Minecarts keep the
+/// default `canBeCollidedWith` of false and are not listed.
+///
+/// [`is_hard_colliding`]: crate::entity::store::is_hard_colliding
+const HARD_COLLIDER_TYPES: [i32; 23] = [
+    types::SHULKER,
+    types::ACACIA_BOAT,
+    types::ACACIA_CHEST_BOAT,
+    types::BAMBOO_RAFT,
+    types::BAMBOO_CHEST_RAFT,
+    types::BIRCH_BOAT,
+    types::BIRCH_CHEST_BOAT,
+    types::CHERRY_BOAT,
+    types::CHERRY_CHEST_BOAT,
+    types::DARK_OAK_BOAT,
+    types::DARK_OAK_CHEST_BOAT,
+    types::JUNGLE_BOAT,
+    types::JUNGLE_CHEST_BOAT,
+    types::MANGROVE_BOAT,
+    types::MANGROVE_CHEST_BOAT,
+    types::OAK_BOAT,
+    types::OAK_CHEST_BOAT,
+    types::PALE_OAK_BOAT,
+    types::PALE_OAK_CHEST_BOAT,
+    types::POPLAR_BOAT,
+    types::POPLAR_CHEST_BOAT,
+    types::SPRUCE_BOAT,
+    types::SPRUCE_CHEST_BOAT,
+];
+
+/// `Entity.collide` 里 `getEntityCollisions(this, box.expandTowards(movement))` 的硬碰撞体
+/// 部分：这次位移扫过的范围里船和活着的潜影贝的碰撞箱。谓词是默认的
+/// `Entity.canCollideWith`：对方 `canBeCollidedWith` 且不和自己在同一棵骑乘树上
+/// （`isPassengerOfSameVehicle` 比 `getRootVehicle()`），所以坐在船里的生物、船上的潜影贝
+/// 都不挡自己的船。只在表里有硬碰撞体时才查，查的时候按类型筛，不多扫一遍实体表。
+/// 船自己的 `canCollideWith`（`canVehicleCollide` 还算可推动的实体）和矿车另有收集。
+///
+/// The hard-collider part of `getEntityCollisions(this, box.expandTowards(movement))` in
+/// `Entity.collide`: the boxes of boats and living shulkers in the swept area. The predicate
+/// is the default `Entity.canCollideWith`: the other side `canBeCollidedWith` and is not in
+/// the mover's riding tree (`isPassengerOfSameVehicle` compares `getRootVehicle()`), so a mob
+/// sitting in a boat or a shulker riding one never blocks its own boat. The query only runs
+/// while the table holds a hard collider and filters by type, adding no extra table scan.
+/// A boat's own `canCollideWith` (`canVehicleCollide`, which also counts pushable entities)
+/// and minecarts gather their colliders elsewhere.
 pub(crate) fn movement_colliders(
     ctx: &dyn EntityCtx,
     me: EntityUid,
+    vehicle: Option<EntityUid>,
     bounds: Aabb,
     movement: Vec3,
 ) -> Vec<Aabb> {
@@ -880,8 +921,15 @@ pub(crate) fn movement_colliders(
         return colliders;
     }
     let area = area.inflated(1.0e-7);
-    ctx.for_each_other_of_types_in(area, &[types::SHULKER], &mut |other| {
-        if other.uid != me && crate::entity::store::is_hard_colliding(other) {
+    let mut root = None;
+    ctx.for_each_other_of_types_in(area, &HARD_COLLIDER_TYPES, &mut |other| {
+        if other.uid == me || !crate::entity::store::is_hard_colliding(other) {
+            return;
+        }
+        // 自己的根载具只在真碰到候选时才走一遍。
+        // Our own root vehicle is only walked once a candidate turns up.
+        let mine = *root.get_or_insert_with(|| living::root_vehicle(me, vehicle, ctx));
+        if living::root_vehicle(other.uid, other.vehicle, ctx) != mine {
             colliders.push(other.bounding_box());
         }
     });
@@ -1139,13 +1187,13 @@ pub(crate) fn duplicate(world: &mut crate::World<'_>, position: Vec3, color: i8)
 }
 
 /// [`Command::ShulkerPush`] 的落地：`entity.move(MoverType.SHULKER, movement)`，
-/// 按目标顺序逐个带碰撞地挪。
+/// 按目标顺序逐个挪，见 [`crate::World::move_by_shulker_lid`]。
 ///
-/// Landing of [`Command::ShulkerPush`]: `entity.move(MoverType.SHULKER, movement)`
-/// for each target in order, with collisions.
+/// Landing of [`Command::ShulkerPush`]: `entity.move(MoverType.SHULKER, movement)` for each
+/// target in order; see [`crate::World::move_by_shulker_lid`].
 pub(crate) fn push(world: &mut crate::World<'_>, targets: &[EntityUid], movement: Vec3) {
     for &uid in targets {
-        world.move_entity_by(uid, movement);
+        world.move_by_shulker_lid(uid, movement);
     }
 }
 
@@ -1372,6 +1420,98 @@ mod tests {
             ));
             assert_eq!(moved.position.y, 65.25);
         }
+    }
+
+    /// 开壳也推投射物：箭和烟花被挪开，`noPhysics` 的箭和潜影弹不动（后者根本不进候选）。
+    /// 改坏确认：候选还是只收生物、掉落物和载具时这条失败。
+    ///
+    /// The lid pushes projectiles too: an arrow and a firework move, while a `noPhysics` arrow
+    /// stays and a shulker bullet is never a candidate.
+    #[test]
+    fn the_lid_pushes_projectiles_unless_they_have_no_physics() {
+        use crate::{
+            BlockTicks, World,
+            entity::{EntityKind, firework_rocket::FireworkShot},
+            testing::TestLevel,
+        };
+        use mc_bamboo_protocol::item::ItemStack;
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let (arrow, firework, ghost, bullet) = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let arrow = world.spawn_entity(Entity::arrow(Vec3::new(0.5, 65.0, 0.5)));
+            let firework = world.spawn_entity(Entity::firework_rocket(&FireworkShot {
+                position: Vec3::new(2.5, 65.0, 0.5),
+                owner: None,
+                owner_uuid: None,
+                item: ItemStack::new(mc_bamboo_data::items::FIREWORK_ROCKET, 1),
+                shot_at_angle: true,
+                attached_to_target: None,
+                shoot: None,
+            }));
+            let mut no_physics = Entity::arrow(Vec3::new(4.5, 65.0, 0.5));
+            if let EntityKind::Arrow(data) = &mut no_physics.kind {
+                data.no_physics = true;
+            }
+            let ghost = world.spawn_entity(no_physics);
+            let bullet = world.spawn_entity(Entity::new(
+                EntityKind::ShulkerBullet(Box::default()),
+                Vec3::new(6.5, 65.0, 0.5),
+            ));
+            (arrow, firework, ghost, bullet)
+        };
+        let table = crate::level::EntityTables::entities_table(&level);
+        for (id, candidate) in [
+            (arrow, true),
+            (firework, true),
+            (ghost, true),
+            (bullet, false),
+        ] {
+            assert_eq!(table.public_at(id).is_some_and(pushed_by_lid), candidate);
+        }
+        let mut world = World::new(&mut level, &mut ticks);
+        push(
+            &mut world,
+            &[arrow, firework, ghost],
+            Vec3::new(0.0, 0.25, 0.0),
+        );
+        for (id, y) in [(arrow, 65.25), (firework, 65.25), (ghost, 65.0)] {
+            assert_eq!(world.entity(id).expect("still there").position.y, y);
+        }
+    }
+
+    /// 移动碰撞体收船和活潜影贝，但跳过和自己同一棵骑乘树上的：船上的潜影贝不挡这条船，
+    /// 船也不挡坐在里面的潜影贝；旁边掉下来的东西两个都碰。
+    ///
+    /// Movement colliders take boats and living shulkers but skip the mover's riding tree: a
+    /// shulker in a boat never blocks that boat or the other way round, while something falling
+    /// beside them meets both.
+    #[test]
+    fn movement_colliders_skip_the_riding_tree() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::new(0.5, 65.0, 0.5),
+        ));
+        let shulker = world.spawn_entity(Entity::by_mob_type(
+            MobType::Shulker,
+            Vec3::new(0.5, 65.0, 0.5),
+        ));
+        assert!(world.start_riding(shulker, boat));
+        let boat_box = world.entity(boat).expect("boat").bounding_box();
+        let shulker_box = world.entity(shulker).expect("shulker").bounding_box();
+        let ctx = PreciseCtx::new(&mut world, boat);
+        let up = Vec3::new(0.0, 0.5, 0.0);
+        assert!(movement_colliders(&ctx, boat, None, boat_box, up).is_empty());
+        assert!(movement_colliders(&ctx, shulker, Some(boat), shulker_box, up).is_empty());
+        let falling = Aabb::new(0.4, 68.0, 0.4, 0.6, 68.2, 0.6);
+        let met = movement_colliders(&ctx, 1 << 20, None, falling, Vec3::new(0.0, -4.0, 0.0));
+        assert_eq!(met, vec![boat_box, shulker_box]);
     }
 
     /// `setPos` 把任意坐标钉到方块中心，竖直方向四舍五入。

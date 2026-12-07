@@ -683,8 +683,9 @@ fn apply_natural_slowdown(me: &Entity, cart: &mut Minecart, v: Vec3) -> Vec3 {
         0.997
     };
     let mut result = base.multiply(factor, 0.0, factor);
+    // 官方写的是 `0.95F`，乘的时候按 double 取它。 / Vanilla scales by `0.95F` widened to double.
     if me.in_water {
-        result = result.scale(0.95);
+        result = result.scale(f64::from(0.95_f32));
     }
     result
 }
@@ -1003,6 +1004,14 @@ fn move_minecart(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx, 
         );
         me.emit_movement_event(ctx, event);
     }
+    // `AbstractMinecart.move`：旧行为在 `super.move` 之后马上原地 `applyEffectsFromBlocks()`，
+    // 这时铁轨上的矿车还没被 `setPos` 贴回轨面。这里碰到的岩浆格由一刻末尾那次一起算。
+    // `AbstractMinecart.move`: the old behaviour runs a stationary `applyEffectsFromBlocks()`
+    // right after `super.move`, before a cart on rails is `setPos`-snapped back onto the rail.
+    // The lava cells it touches are counted with the call at the end of the tick.
+    if let Some(pitch) = stationary_fire_effects(me, ctx.blocks(), 0) {
+        play_extinguish_sound(me, ctx, pitch);
+    }
 }
 
 /// 不在自己一刻里的 `Entity.move`（活塞、潜影贝推）：矿车状态还在 `kind` 里。
@@ -1049,6 +1058,102 @@ fn player_bounds(player: &super::ctx::PlayerView) -> Aabb {
 /// The ticks of `Entity.igniteForSeconds(15)` (`lavaIgnite`). Minecarts never run `baseTick`, so
 /// the fire ticks never count down.
 const LAVA_FIRE_TICKS: i32 = 300;
+
+/// 旧行为停在原地的一次 `applyEffectsFromBlocks` 对火的作用：碰到的岩浆格 `lavaIgnite`，
+/// 碰到水形状的格子 `EXTINGUISH`（`clearFire`），`isInRain()` 也 `clearFire`；进来时还着火、
+/// 做完不着了就要放灭火声，返回它的音高（实体随机数两次 `nextFloat`）。一刻里有两次（`move`
+/// 之后和一刻末尾），灭了之后第二次什么也不做。不着火时不查水和雨。
+///
+/// What one stationary `applyEffectsFromBlocks` of the old behaviour does to fire: touched lava
+/// cells `lavaIgnite`, touched water shapes `EXTINGUISH` (`clearFire`), and `isInRain()` clears
+/// the fire too. A cart burning on entry and no longer burning after plays the extinguish
+/// sound; returns its pitch (two `nextFloat` from the entity random). There are two calls a
+/// tick (after `move` and at the end); once out, the second does nothing. Water and rain are
+/// only read while burning.
+fn stationary_fire_effects(me: &mut Entity, view: &dyn BlockView, lava_cells: u32) -> Option<f32> {
+    let was_burning = me.remaining_fire_ticks > 0;
+    if lava_cells > 0 {
+        me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
+    }
+    if me.remaining_fire_ticks <= 0 || !(touches_water_at_rest(me, view) || in_rain(me, view)) {
+        return None;
+    }
+    me.remaining_fire_ticks = 0;
+    was_burning.then(|| 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4)
+}
+
+fn touches_water_at_rest(me: &Entity, view: &dyn BlockView) -> bool {
+    let mut water = false;
+    me.for_each_fluid_touched_at_rest(view, &mut |fluid| {
+        water |= fluid.is_tagged(mc_bamboo_data::tags::fluid_tags::WATER);
+    });
+    water
+}
+
+/// `Entity.isInRain`：脚下那格或者同一列盒子顶那格在下雨。
+///
+/// `Entity.isInRain`: rain at the block position or at the box top in the same column.
+fn in_rain(me: &Entity, view: &dyn BlockView) -> bool {
+    let pos = me.block_position();
+    view.is_raining_at(pos)
+        || view.is_raining_at(BlockPos::containing(Vec3::new(
+            f64::from(pos.x),
+            me.bounding_box().max_y,
+            f64::from(pos.z),
+        )))
+}
+
+/// `Entity.playEntityOnFireExtinguishedSound`：直接 `level.playSound`，不看 `Silent`。
+///
+/// `Entity.playEntityOnFireExtinguishedSound`: a plain `level.playSound` that ignores `Silent`.
+fn play_extinguish_sound(me: &mut Entity, ctx: &mut dyn EntityCtx, pitch: f32) {
+    ctx.emit(
+        Command::PlaySound {
+            sound: mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
+            source: mc_bamboo_data::sounds::NEUTRAL,
+            position: me.position,
+            volume: 0.7,
+            pitch,
+        },
+        me,
+    );
+}
+
+/// `Entity.updateFluidInteraction`：`isInWater()` 下一刻起改重力、限速和减速；刚进水时
+/// `doWaterSplashEffect`（没有控制者，音量按自己的速度乘 0.2，不 `Silent` 才放
+/// `GENERIC_SPLASH`，然后取粒子的随机数、发 `SPLASH`）。返回 `isInFluid(LAVA)`。
+///
+/// `Entity.updateFluidInteraction`: `isInWater()` drives gravity, the speed cap and the
+/// slowdown from the next tick on. Entering water runs `doWaterSplashEffect` (no controller,
+/// so the volume is the cart's own speed times 0.2; `GENERIC_SPLASH` unless `Silent`, then
+/// the particle draws and `SPLASH`). Returns `isInFluid(LAVA)`.
+fn update_fluids(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
+    let mut splash = None;
+    let scan = me.update_fluid_interaction(ctx.blocks(), &mut |me| {
+        let v = me.delta;
+        let weight = f64::from(0.2_f32);
+        let speed = (v.x * v.x * weight + v.y * v.y + v.z * v.z * weight).sqrt() as f32;
+        let volume = (speed * 0.2).min(1.0);
+        splash = Some((volume, super::mob::motion::splash(me)));
+    });
+    if let Some((volume, pitch)) = splash {
+        let silent = matches!(&me.kind, EntityKind::Minecart(cart) if cart.silent);
+        if !silent {
+            ctx.emit(
+                Command::PlaySound {
+                    sound: mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.splash"),
+                    source: mc_bamboo_data::sounds::NEUTRAL,
+                    position: me.position,
+                    volume,
+                    pitch,
+                },
+                me,
+            );
+        }
+        super::mob::motion::emit_splash(me, ctx);
+    }
+    scan.lava > 0.0
+}
 
 /// `AbstractMinecart.tick`：`OldMinecartBehavior.tick` 的逐刻顺序。
 ///
@@ -1111,26 +1216,21 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let inside = me.apply_effects_from_blocks(ctx.blocks());
     // 岩浆：旧行为的 `move` 和 `OldMinecartBehavior.tick` 各调一次停在原地的
     // `applyEffectsFromBlocks(position(), position())`，每个碰到的岩浆格 `lavaIgnite` +
-    // `lavaHurt`；`AbstractMinecart.tick` 末尾 `isInLava()` 时再来一次，并且摔落距离减半。
-    // 扫掠没碰到岩浆时两样都不可能有，不多查。
+    // `lavaHurt`。扫掠没碰到岩浆时原地也碰不到，不多查。
     // Lava: the old behaviour's `move` and `OldMinecartBehavior.tick` each run a stationary
     // `applyEffectsFromBlocks(position(), position())`, one `lavaIgnite` + `lavaHurt` per lava
-    // cell touched; `AbstractMinecart.tick` adds one more at its end when `isInLava()`, and
-    // halves the fall distance. Neither can happen when the sweep met no lava, so nothing more
-    // is read then.
-    let lava = if inside.lava_hits() > 0 {
-        let (cells, touching) = me.lava_at_position(ctx.blocks());
-        let in_lava = touching && !me.first_tick;
-        if cells > 0 || in_lava {
-            me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
-        }
-        if in_lava {
-            me.fall_distance *= 0.5;
-        }
-        Some((cells * 2, in_lava)).filter(|&(hits, tail)| hits > 0 || tail)
+    // cell touched. The final position cannot touch lava the sweep missed, so nothing more is
+    // read then.
+    let lava_cells = if inside.lava_hits() > 0 {
+        let mut cells = 0;
+        me.for_each_fluid_touched_at_rest(ctx.blocks(), &mut |fluid| {
+            cells += u32::from(fluid.is_lava());
+        });
+        cells
     } else {
-        None
+        0
     };
+    let extinguish_pitch = stationary_fire_effects(me, ctx.blocks(), lava_cells);
     cart.pitch = 0.0;
 
     let dx = me.old_position.x - me.position.x;
@@ -1148,7 +1248,6 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     me.y_rot %= 360.0;
     me.set_requires_precise_position(me.horizontal_collision || me.vertical_collision);
-    me.first_tick = false;
     me.kind = EntityKind::Minecart(cart);
     if let Some(activation) = command_activation {
         ctx.emit(Command::ActivateMinecartCommand(activation), me);
@@ -1164,6 +1263,9 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     for at in detectors {
         ctx.emit(Command::MinecartDetectorRail { pos: at }, me);
     }
+    if let Some(pitch) = extinguish_pitch {
+        play_extinguish_sound(me, ctx, pitch);
+    }
     if !ejected.is_empty() {
         ctx.emit(
             Command::MinecartEject {
@@ -1173,6 +1275,17 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         );
     }
     ctx.emit(Command::MinecartPushAndPickup, me);
+    // `AbstractMinecart.tick`：`behavior.tick()`（含推挤）之后 `updateFluidInteraction`，
+    // 再看 `isInLava()`：再点一次火、再烫一次，摔落距离减半。
+    // `AbstractMinecart.tick`: `updateFluidInteraction` after `behavior.tick()` (pushes
+    // included), then `isInLava()`: one more ignite and burn, and half the fall distance.
+    let in_lava = update_fluids(me, ctx) && !me.first_tick;
+    if in_lava {
+        me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
+        me.fall_distance *= 0.5;
+    }
+    me.first_tick = false;
+    let lava = Some((lava_cells * 2, in_lava)).filter(|&(hits, tail)| hits > 0 || tail);
     if let Some((hits, tail)) = lava {
         ctx.emit(
             Command::VehicleEnvironmentHurt {

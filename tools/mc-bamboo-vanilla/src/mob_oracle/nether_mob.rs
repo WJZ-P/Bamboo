@@ -475,7 +475,7 @@ impl Report {
                     }
                 }
                 if let Some((fireball, look)) = punch {
-                    world.deflect_large_fireball(
+                    world.deflect_redirectable_projectile(
                         fireball,
                         player_uid,
                         ((1_u128 << 64) | 2).to_be_bytes(),

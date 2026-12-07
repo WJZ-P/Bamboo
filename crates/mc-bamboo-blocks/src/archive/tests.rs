@@ -407,6 +407,7 @@ fn three_entity_kinds_round_trip() {
             thrower: Some([9u8; 16]),
             item_destroy_pending: false,
             invulnerable_time: 0,
+            silent: false,
         }),
         EntityKind::OminousItemSpawner(Box::new(
             crate::entity::ominous_item_spawner::OminousItemSpawner {
@@ -1318,6 +1319,64 @@ fn a_minecart_keeps_its_silent_flag_across_a_reload() {
             panic!("{kind} is a minecart");
         };
         assert_eq!(public.silent, silent, "{kind}");
+    }
+}
+
+/// 掉落物和烟花的 `Silent`：`Entity.load` 读进来，`Entity.saveWithoutId` 只在静音时写回；
+/// 拴绳结的 `Invulnerable` 照写照读。改坏确认：这三种实体存档不读这两个键时这条失败。
+///
+/// `Silent` on dropped items and fireworks: `Entity.load` reads it and `Entity.saveWithoutId`
+/// writes it back only when set; a leash knot reads and writes `Invulnerable`.
+#[test]
+fn items_fireworks_and_leash_knots_keep_silent_and_invulnerable_across_a_reload() {
+    use crate::entity::KindPublic;
+
+    let silent_of = |kind: &KindPublic| match kind {
+        KindPublic::Item { silent, .. } => *silent,
+        KindPublic::FireworkRocket(firework) => firework.silent,
+        _ => panic!("an item or a firework"),
+    };
+    for flag in [false, true] {
+        let mut item = Entity::ground_item(
+            Vec3::new(0.5, 64.0, 0.5),
+            ItemStack::new(mc_bamboo_data::items::STONE, 1),
+        );
+        if let EntityKind::Item(ground) = &mut item.kind {
+            ground.silent = flag;
+        }
+        let mut firework = Entity::firework_rocket(&crate::entity::firework_rocket::FireworkShot {
+            position: Vec3::new(0.5, 64.0, 0.5),
+            owner: None,
+            owner_uuid: None,
+            item: ItemStack::new(mc_bamboo_data::items::FIREWORK_ROCKET, 1),
+            shot_at_angle: false,
+            attached_to_target: None,
+            shoot: None,
+        });
+        if let EntityKind::FireworkRocket(rocket) = &mut firework.kind {
+            rocket.silent = flag;
+        }
+        for entity in [item, firework] {
+            let stored = write_entity(&entity.split()).unwrap();
+            assert_eq!(field(&stored, "Silent"), flag.then_some(&Tag::Byte(1)));
+            let reloaded = read_entity(&stored, 2).unwrap().unwrap();
+            assert_eq!(silent_of(&reloaded.public.kind), flag);
+        }
+
+        let mut knot = Entity::leash_knot(BlockPos::new(0, 64, 0));
+        if let EntityKind::LeashKnot(data) = &mut knot.kind {
+            data.invulnerable = flag;
+        }
+        let stored = write_entity(&knot.split()).unwrap();
+        assert_eq!(
+            field(&stored, "Invulnerable"),
+            Some(&Tag::Byte(i8::from(flag)))
+        );
+        let reloaded = read_entity(&stored, 2).unwrap().unwrap();
+        let KindPublic::LeashKnot { invulnerable, .. } = reloaded.public.kind else {
+            panic!("a leash knot");
+        };
+        assert_eq!(invulnerable, flag);
     }
 }
 

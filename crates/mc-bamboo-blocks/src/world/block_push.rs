@@ -437,6 +437,63 @@ impl World<'_> {
     }
 }
 
+impl World<'_> {
+    /// 潜影贝开壳时对一个目标的 `entity.move(MoverType.SHULKER, movement)`。官方遍历时才看
+    /// `noPhysics`，这里也在挪之前看：开着的不动。依附实体走 `BlockAttachedEntity.move`（被推就
+    /// `kill` 加掉落，固定展示框不理），箭在外力移动后看 `shouldFall`，其余照 `Entity.move` 带碰撞地挪。
+    ///
+    /// One `entity.move(MoverType.SHULKER, movement)` from an opening shulker lid. Vanilla reads
+    /// `noPhysics` while iterating, so it is checked right before the move: such entities stay.
+    /// Block-attached entities take `BlockAttachedEntity.move` (killed and dropped when pushed,
+    /// fixed frames ignore it), arrows check `shouldFall` after an outside move, and the rest
+    /// move with collisions like `Entity.move`.
+    pub(crate) fn move_by_shulker_lid(&mut self, uid: i32, movement: Vec3) {
+        let Some(mut entity) = self.level.take_entity(uid) else {
+            return;
+        };
+        if !entity.removed && !no_physics_for_lid(&entity) {
+            let mut ctx = PreciseCtx::new(self, uid);
+            if !move_attached(&mut entity, &mut ctx) {
+                if matches!(entity.kind, EntityKind::Mob(_)) {
+                    entity
+                        .with_mob(|me, mob| mob::motion::move_living(me, mob, &mut ctx, movement));
+                } else {
+                    entity.move_entity(&mut ctx, movement);
+                }
+                if matches!(entity.kind, EntityKind::Arrow(_)) {
+                    crate::entity::arrow::fall_after_external_move(&mut entity, &ctx);
+                }
+            }
+        }
+        let removed = entity.removed;
+        self.level.put_entity(entity);
+        if removed {
+            self.remove_entity(uid);
+        }
+    }
+}
+
+/// 潜影贝开壳那一刻目标的 `noPhysics`：潜影贝不推它们。生物看自己的标记（恼鬼只在自己那一刻里
+/// 打开），掉落物看卡在方块里时的标记，箭看 `noPhysics`；潜影弹、药水云、不祥之物生成器和展示类
+/// 实体（展示实体、交互实体、标记）恒为真。
+///
+/// A target's `noPhysics` when the lid opens; shulkers skip such entities. Mobs read their own
+/// flag (a vex only sets it inside its own tick), items the stuck-in-a-block flag and arrows
+/// `noPhysics`; shulker bullets, area effect clouds, ominous item spawners and the decor kinds
+/// (displays, interactions, markers) always have it.
+fn no_physics_for_lid(entity: &Entity) -> bool {
+    match &entity.kind {
+        EntityKind::Mob(mob) => mob.no_physics,
+        EntityKind::Item(_) => entity.item_no_physics,
+        EntityKind::Arrow(arrow) => arrow.no_physics,
+        EntityKind::ShulkerBullet(_)
+        | EntityKind::AreaEffectCloud(_)
+        | EntityKind::OminousItemSpawner(_)
+        | EntityKind::Decor(_) => true,
+        _ => false,
+    }
+}
+
 fn foot_section(feet: Vec3) -> (i32, i32, i32) {
     let axis = |v: f64| (v.floor() as i32).div_euclid(16);
     (axis(feet.x), axis(feet.y), axis(feet.z))
