@@ -1651,6 +1651,17 @@ pub enum Command {
     FreezeWater {
         cells: Vec<BlockPos>,
     },
+    /// 附魔 `replace_block` / `set_block_properties`：`setBlockAndUpdate` 写进去，成功时以穿戴者
+    /// 为来源在方块中心发 `trigger_game_event`。谓词和「状态没变」在算阶段已经判过。
+    ///
+    /// Enchantment `replace_block` / `set_block_properties`: `setBlockAndUpdate`, then on
+    /// success emit `trigger_game_event` at the block centre sourced by the wearer. The
+    /// predicate and the unchanged-state check ran in the compute phase.
+    EnchantmentSetBlock {
+        pos: BlockPos,
+        state: BlockState,
+        game_event: Option<crate::game_event::GameEvent>,
+    },
     /// 灵魂疾行 `TICK` 的 `minecraft:soul` 粒子：服务端沿用既有粒子命令的做法，
     /// 消耗实体随机数但不单独发粒子包。
     ///
@@ -3086,6 +3097,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                         None,
                     );
                 }
+            }
+        }
+        Command::EnchantmentSetBlock {
+            pos,
+            state,
+            game_event,
+        } => {
+            if world.set_block_and_update(pos, state)
+                && let Some(event) = game_event
+            {
+                world.game_event_at_block(event, pos, Some(me.id), None);
             }
         }
         Command::SoulSpeedParticles { .. } => {
