@@ -22460,7 +22460,16 @@ public final class MobOracle {
                 new AScene("allay_duplicate", 140, null, new int[] {10, 2, 64, 0},
                         null, new int[] {30, 1, 0}, null, true),
                 // 悦灵旁放一头静止的牛、不放玩家：验证任意活体变体把 LOOK_TARGET 指向牛。
-                new AScene("allay_look_cow", 80, null, null, null, null, null, false)
+                new AScene("allay_look_cow", 80, null, null, null, null, null, false),
+                // 拿着带消失诅咒的小麦种子死掉：`Allay.dropEquipment` 看 `PREVENT_EQUIPMENT_DROP`，
+                // 主手那件留在手里不掉。
+                // Dying with vanishing-cursed wheat seeds in hand: `Allay.dropEquipment` checks
+                // `PREVENT_EQUIPMENT_DROP`, so the held stack stays and does not drop.
+                new AScene("allay_death_cursed", 12, null, null, null, null, null, false),
+                // 被玩家打死：先 `dropCustomDeathLoot` 给主手抽一次掉落几率，再 `dropEquipment`。
+                // Killed by a player: `dropCustomDeathLoot` rolls the main hand's drop chance
+                // before `dropEquipment`.
+                new AScene("allay_death_player", 12, null, null, null, null, null, true)
         );
         int cases = 0;
         for (AScene scene : scenes) {
@@ -22524,6 +22533,16 @@ public final class MobOracle {
                 world.tracked.add(cow);
             }
 
+            boolean death = scene.name().startsWith("allay_death_");
+            if (death) {
+                ItemStack held = new ItemStack(Items.WHEAT_SEEDS);
+                if (scene.name().endsWith("_cursed")) {
+                    held.enchant(official.registries.lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(
+                            net.minecraft.world.item.enchantment.Enchantments.VANISHING_CURSE), 1);
+                }
+                allay.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, held);
+            }
+
             long mobSeed = randomSeed(allay);
             long levelSeed = randomSeed(world.getRandom());
             StringBuilder frames = new StringBuilder("[");
@@ -22564,6 +22583,10 @@ public final class MobOracle {
                         dropped.setId(FIRST_ID + 10 + tick);
                         dropped.setNoPickUpDelay();
                         world.tracked.add(dropped);
+                    }
+                    if (death && tick == 5) {
+                        allay.hurtServer(world, player != null ? world.damageSources().playerAttack(player)
+                                : world.damageSources().genericKill(), 100.0F);
                     }
                     List<Entity> snapshot = new ArrayList<>(world.tracked);
                     for (Entity entity : snapshot) {

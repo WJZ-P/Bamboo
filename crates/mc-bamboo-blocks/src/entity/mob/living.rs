@@ -5735,26 +5735,6 @@ fn animal_death_drops(
     loot: bool,
 ) {
     let by_player = mob.last_hurt_by_player_memory_time > 0;
-    // `Allay.dropEquipment`：背包和主手各掉一份，且不受 `PREVENT_EQUIPMENT_DROP` 之外的规则影响。
-    if mob.mob_type == super::MobType::Allay {
-        // 主手掉出去以后 `setItemSlot(MAINHAND, EMPTY)`：`onEquipItem` 发 `UNEQUIP`。
-        // `setItemSlot(MAINHAND, EMPTY)` after the held item drops: `onEquipItem` sends
-        // `UNEQUIP`.
-        let held = mob
-            .equipment
-            .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
-        let unequip = if held.is_empty() {
-            None
-        } else {
-            equip_event_kind(me, held, &mc_bamboo_protocol::item::ItemStack::empty())
-        };
-        for stack in super::allay::drop_equipment(mob) {
-            ctx.emit(Command::DropItem { stack }, me);
-        }
-        if let Some(event) = unequip {
-            own_game_event(me, ctx, event);
-        }
-    }
     if loot {
         ctx.emit(
             Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
@@ -5775,6 +5755,20 @@ fn animal_death_drops(
             ) {
                 super::skeleton_drops::drop_worn_stack(me, ctx, stack);
             }
+        }
+    }
+    // `Allay.dropEquipment` 排在战利品表和 `dropCustomDeathLoot` 之后：背包全掉，主手没被
+    // 上面按掉落几率掉走、又没有消失诅咒时才掉，`setItemSlot(MAINHAND, EMPTY)` 发 `UNEQUIP`。
+    // `Allay.dropEquipment` comes after the loot table and `dropCustomDeathLoot`: the
+    // inventory drops, and the held stack only when the roll above left it and it is not
+    // cursed with vanishing; `setItemSlot(MAINHAND, EMPTY)` sends `UNEQUIP`.
+    if mob.mob_type == super::MobType::Allay {
+        let (inventory, held) = super::allay::drop_equipment(mob);
+        for stack in inventory {
+            ctx.emit(Command::DropItem { stack }, me);
+        }
+        if let Some(stack) = held {
+            super::skeleton_drops::drop_worn_stack(me, ctx, stack);
         }
     }
     if experience {
