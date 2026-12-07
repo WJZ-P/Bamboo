@@ -36,7 +36,11 @@ pub(super) struct Cauldron;
 /// `MAX_FILL_LEVEL`。
 const MAX_FILL_LEVEL: i32 = 3;
 
-/// `LayeredCauldronBlock.lowerFillLevel`。
+/// `LayeredCauldronBlock.lowerFillLevel`：换成低一层的状态（最后一层变空锅），再发
+/// `gameEvent(BLOCK_CHANGE, pos, Context.of(新状态))`。
+///
+/// `LayeredCauldronBlock.lowerFillLevel`: one level lower (the last level leaves an empty
+/// cauldron), then `gameEvent(BLOCK_CHANGE, pos, Context.of(new state))`.
 fn lower_fill_level(state: BlockState, world: &mut World, pos: BlockPos) {
     let level = state.get(LEVEL_CAULDRON) - 1;
     let lowered = if level == 0 {
@@ -45,6 +49,14 @@ fn lower_fill_level(state: BlockState, world: &mut World, pos: BlockPos) {
         state.with(LEVEL_CAULDRON, level)
     };
     world.set_block_and_update(pos, lowered);
+    world.game_event(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext {
+            affected_state: Some(lowered),
+            ..Default::default()
+        },
+    );
 }
 
 /// 炼药锅交互里的声音都是 `BLOCKS`，音量音高都是 1，`except` 是空。
@@ -475,6 +487,10 @@ mod tests {
         result: InteractionResult,
         state: BlockState,
         exchange: Option<ItemExchange>,
+        /// 发出的游戏事件和它们的受影响状态，按顺序。
+        ///
+        /// The game events posted with their affected states, in order.
+        game_events: Vec<(crate::game_event::GameEvent, Option<BlockState>)>,
     }
 
     fn water(level: i32) -> BlockState {
@@ -484,6 +500,7 @@ mod tests {
     fn click(state: BlockState, stack: Option<&ItemStack>, item: i32) -> Clicked {
         let mut level = TestLevel::new();
         level.set(CAULDRON, state);
+        level.enable_game_event_log();
         let mut ticks = BlockTicks::new();
         let actor = actor_holding(item);
         let mut ctx = UseContext::new(&actor, Hand::Main, top_hit(CAULDRON));
@@ -493,10 +510,19 @@ mod tests {
         }
         let mut world = World::new(&mut level, &mut ticks);
         let result = Cauldron.use_item_on(state, &mut world, &ctx);
+        let state = world.block_state(CAULDRON);
+        let exchange = world.item_exchange().cloned();
+        drop(world);
+        let game_events = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, context)| (event, context.affected_state))
+            .collect();
         Clicked {
             result,
-            state: world.block_state(CAULDRON),
-            exchange: world.item_exchange().cloned(),
+            state,
+            exchange,
+            game_events,
         }
     }
 
@@ -897,6 +923,12 @@ mod tests {
         let clicked = click_stack(water(2), &one);
         assert_eq!(clicked.result, InteractionResult::Success);
         assert_eq!(clicked.state, water(1));
+        // `lowerFillLevel` 换完状态就发 `BLOCK_CHANGE`，受影响的是新状态。
+        // `lowerFillLevel` posts `BLOCK_CHANGE` with the new state after the change.
+        assert_eq!(
+            clicked.game_events,
+            vec![(crate::game_event::GameEvent::BlockChange, Some(water(1)))]
+        );
         let (replacement, limit) = filled(&clicked.exchange);
         assert!(!limit);
         assert_eq!(replacement.count, 1);
