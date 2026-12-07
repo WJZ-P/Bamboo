@@ -238,13 +238,32 @@ fn wolf_at(pos: BlockPos) -> EquipTarget {
 fn an_empty_dispenser_plays_1001_and_draws_nothing() {
     let mut level = TestLevel::new();
     level.set_container(POS, empty(9));
+    level.enable_game_event_log();
     let mut ticks = BlockTicks::new();
-    let mut world = World::new(&mut level, &mut ticks);
-    place_dispenser(&mut world, Direction::East);
-    let state = world.block_state(POS);
-    dispense_from(&mut world, POS, state);
-    assert_eq!(level_events(&world.drain_effects()), [(1001, POS, 0)]);
-    assert_eq!(world.random().seed(), LegacyRandom::new(0).seed());
+    let state = {
+        let mut world = World::new(&mut level, &mut ticks);
+        place_dispenser(&mut world, Direction::East);
+        let state = world.block_state(POS);
+        dispense_from(&mut world, POS, state);
+        assert_eq!(level_events(&world.drain_effects()), [(1001, POS, 0)]);
+        assert_eq!(world.random().seed(), LegacyRandom::new(0).seed());
+        state
+    };
+    // 官方空槽分支在 1001 之后发 `BLOCK_ACTIVATE`，带发射器自己的状态。
+    // The official empty branch posts `BLOCK_ACTIVATE` with the dispenser's own state.
+    let events: Vec<_> = level
+        .take_game_event_log()
+        .into_iter()
+        .map(|(event, source, context)| (event, source, context.affected_state))
+        .collect();
+    assert_eq!(
+        events,
+        [(
+            crate::game_event::GameEvent::BlockActivate,
+            Vec3::new(0.5, 64.5, 0.5),
+            Some(state),
+        )]
+    );
 }
 
 #[test]

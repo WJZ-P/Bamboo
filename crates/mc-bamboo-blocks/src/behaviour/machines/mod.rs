@@ -46,6 +46,7 @@ pub(crate) use self::containers::{
     apply_shulker_neighbor_updates, open_support_shape, push_shulker_lid,
 };
 pub use self::cooking::FurnaceEntity;
+pub use self::daylight_detector::DaylightDetectorEntity;
 pub(crate) use self::diode::{
     comparator_reads_taken_entity, resume_comparator_placed, resume_comparator_refresh,
 };

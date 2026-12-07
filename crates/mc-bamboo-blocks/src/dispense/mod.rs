@@ -96,7 +96,17 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     };
     let slot = random_slot(world, &occupied);
     if slot < 0 {
+        // 空发射器：1001 之后在格子中心发 `BLOCK_ACTIVATE`，上下文是方块实体当前的状态。
+        // 投掷器（`DropperBlock.dispenseFrom`）只有 1001，没有这个事件。
+        // An empty dispenser posts `BLOCK_ACTIVATE` at the block centre after 1001, with
+        // the block entity's current state. The dropper only plays 1001.
         world.level_event(1001, pos, 0);
+        let current = world.block_state(pos);
+        world.game_event(
+            crate::game_event::GameEvent::BlockActivate,
+            crate::world::block_center_public(pos),
+            crate::game_event::dispatch::EventContext::for_state(current),
+        );
         return;
     }
     let slot = slot as usize;

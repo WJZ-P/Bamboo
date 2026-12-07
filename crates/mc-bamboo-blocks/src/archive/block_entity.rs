@@ -136,6 +136,13 @@ pub fn create_block_entity(
                 Box::new(crate::brush::BrushableBlockEntity::read(pos, tag)) as Box<dyn BlockEntity>
             }));
     }
+    if id == "minecraft:daylight_detector" {
+        // 没有自己的键，只要 ticker。
+        // No keys of its own; only the ticker.
+        return Ok(Some(Box::new(
+            crate::behaviour::machines::DaylightDetectorEntity::new(pos),
+        )));
+    }
     if id == "minecraft:sculk_catalyst" {
         return Ok(Some(Box::new(
             crate::behaviour::misc::sculk_catalyst::SculkCatalystEntity::read(pos, tag),

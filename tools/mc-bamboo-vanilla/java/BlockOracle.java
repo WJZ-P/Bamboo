@@ -202,11 +202,14 @@ import net.minecraft.world.level.block.entity.BannerPatterns;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityTicker;
+import net.minecraft.world.level.block.entity.BlockEntityTypes;
 import net.minecraft.world.level.block.entity.BrewingStandBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity;
 import net.minecraft.world.level.block.entity.CampfireBlockEntity;
 import net.minecraft.world.level.block.entity.CrafterBlockEntity;
+import net.minecraft.world.level.block.entity.DaylightDetectorBlockEntity;
 import net.minecraft.world.level.block.entity.DecoratedPotBlockEntity;
 import net.minecraft.world.level.block.entity.DispenserBlockEntity;
 import net.minecraft.world.level.block.entity.HopperBlockEntity;
@@ -225,6 +228,7 @@ import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.block.state.properties.ComparatorMode;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.PistonType;
+import net.minecraft.world.level.block.state.properties.RedstoneSide;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -431,9 +435,10 @@ import sun.misc.Unsafe;
  *                 真的变暗，和 Bamboo 的 `max_local_raw_brightness` 用同一份值。
  *     信号      官方真实的实现，方块状态里的 powered、power 真的会产生信号。
  *     方块实体  场景加载时新建，容器内容按 contents 填，别的为空。有三种方块的状态是内容的镜像，内容按状态补齐：
- *               chiseled_bookshelf 的书、jukebox 的唱片、lectern 的书。漏斗、移动活塞和营火的 ticker 会跑：
- *               漏斗每刻按官方 HopperBlockEntity.pushItemsTick 搬物品，同一次 tick 里漏斗在前，然后是活塞和营火。
- *               点着的营火走 cookTick，灭了走 cooldownTick。别的方块实体都不 tick，所以阳光探测器不会随时间重算。
+ *               chiseled_bookshelf 的书、jukebox 的唱片、lectern 的书。漏斗、移动活塞、营火和阳光探测器的 ticker 会跑：
+ *               漏斗每刻按官方 HopperBlockEntity.pushItemsTick 搬物品，同一次 tick 里漏斗在前，然后是活塞、营火和
+ *               阳光探测器。点着的营火走 cookTick，灭了走 cooldownTick。阳光探测器走官方 getTicker 给的 ticker，
+ *               游戏时间整 20 刻时重算信号，没有天空光的维度没有 ticker。别的方块实体都不 tick。
  *     界面      openMenu 什么也不做，所以打开木桶不会把 open 改成 true。
  *     掉落      Level.destroyBlock 的 dropResources 恒为假，不算掉落。Block.dropResources 直接调用时算，只进 spawned。
  *               容器拆掉时 `dropContents` 生成的物品实体会进世界，漏斗在 settle 里能吸到它们。
@@ -1907,6 +1912,9 @@ public final class BlockOracle {
                             }
                         } else if (entry.getValue() instanceof CampfireBlockEntity campfire && !campfire.isRemoved()) {
                             tickCampfire(pos, campfire);
+                        } else if (entry.getValue() instanceof DaylightDetectorBlockEntity detector
+                                && !detector.isRemoved()) {
+                            tickDaylightDetector(pos, detector);
                         }
                     }
                 });
@@ -1934,14 +1942,40 @@ public final class BlockOracle {
             }
         }
 
-        /** LevelChunk.updateBlockEntityTicker：登记移动活塞、漏斗和营火，见 {@link #tickers}。 */
+        /**
+         * 官方 {@code DaylightDetectorBlock.getTicker} 给的 ticker 跑一下：它自己看游戏时间是不是整 20 刻。
+         * 包装和官方一样先确认这一格还是阳光探测器。
+         *
+         * <p>Run the ticker vanilla's {@code DaylightDetectorBlock.getTicker} hands out; it checks the
+         * game time against 20 itself. Like the vanilla wrapper, the cell must still be a detector.
+         */
+        private void tickDaylightDetector(BlockPos pos, DaylightDetectorBlockEntity detector) {
+            BlockState state = getBlockState(pos);
+            if (!detector.getType().isValid(state)) {
+                return;
+            }
+            BlockEntityTicker<DaylightDetectorBlockEntity> ticker =
+                    state.getTicker(this, BlockEntityTypes.DAYLIGHT_DETECTOR);
+            if (ticker != null) {
+                ticker.tick(this, pos, state, detector);
+            }
+        }
+
+        /**
+         * LevelChunk.updateBlockEntityTicker：登记移动活塞、漏斗、营火和阳光探测器，见 {@link #tickers}。
+         * 阳光探测器照官方 {@code getTicker}，没有天空光的维度不登记。
+         */
         private void registerTicker(BlockEntity blockEntity) {
             boolean registered = blockEntity instanceof PistonMovingBlockEntity piston
                             && getBlockState(piston.getBlockPos()).is(Blocks.MOVING_PISTON)
                     || blockEntity instanceof HopperBlockEntity hopper
                             && getBlockState(hopper.getBlockPos()).is(Blocks.HOPPER)
                     || blockEntity instanceof CampfireBlockEntity campfire
-                            && campfire.getType().isValid(getBlockState(campfire.getBlockPos()));
+                            && campfire.getType().isValid(getBlockState(campfire.getBlockPos()))
+                    || blockEntity instanceof DaylightDetectorBlockEntity detector
+                            && detector.getType().isValid(getBlockState(detector.getBlockPos()))
+                            && getBlockState(detector.getBlockPos())
+                                    .getTicker(this, BlockEntityTypes.DAYLIGHT_DETECTOR) != null;
             if (!registered) {
                 return;
             }
@@ -4175,6 +4209,16 @@ public final class BlockOracle {
                         c.put(o.east(2), Blocks.REDSTONE_LAMP.defaultBlockState());
                         c.target = o;
                     })),
+                    // 阳光探测器：方块实体在游戏时间整 20 刻时重算信号，经红石线点亮或熄灭红石灯。
+                    // 场景里的信号强度是旧的，第 20 刻才按这一批的时钟改过来（夜里熄灯再过 4 刻）。
+                    // Daylight detectors: the block entity recomputes the signal when the game time is
+                    // a multiple of 20 and a dust line lights or unlights a lamp. The scene power is
+                    // stale and only changes at settle 20 under this batch's clock (at night the lamp
+                    // goes dark 4 ticks later).
+                    daylightMachine(false, 0, false),
+                    daylightMachine(true, 0, false),
+                    daylightMachine(false, 15, true),
+                    daylightMachine(true, 15, true),
                     // 粘液块把 TNT 带到红石块旁边：移动方块落地时 TNT 的 onPlace 点燃它，这是
                     // 粘液 TNT 复制机里搬运和点燃的那一步。点燃的 TNT 实体不 tick，只比生成和方块。
                     // A slime block carries TNT next to a redstone block: when the moving block lands,
@@ -4207,6 +4251,35 @@ public final class BlockOracle {
 
         /** 一台机器和它要逐刻比较的刻数。 */
         private record Machine(int ticks, Scenario scenario) {
+        }
+
+        /** 阳光探测器那几台机器都走到第一次重算后再过 5 刻：熄掉的灯第 24 刻才灭。 */
+        private static final int DAYLIGHT_MACHINE_TICKS = 25;
+
+        /**
+         * 阳光探测器接一格红石线再接红石灯。{@code power} 是场景里旧的信号强度，{@code lit} 时线和灯也照它亮着。
+         * 题目是探测器自己的 tick（官方没有覆盖，什么也不做），往后走的刻里只有方块实体会动。
+         *
+         * <p>A daylight detector, one dust and a lamp. {@code power} is the stale scene signal; with
+         * {@code lit} the dust and lamp match it. The action is the detector's own tick (not overridden
+         * in vanilla, so nothing happens); during settle only the block entity acts.
+         */
+        private static Machine daylightMachine(boolean inverted, int power, boolean lit) {
+            BlockPos o = MACHINE_CELL;
+            return new Machine(DAYLIGHT_MACHINE_TICKS, new Scenario(Kind.TICK, Blocks.DAYLIGHT_DETECTOR,
+                    Items.DAYLIGHT_DETECTOR, c -> {
+                floor(c, -1, 3, 0, 0);
+                c.put(o, Blocks.DAYLIGHT_DETECTOR.defaultBlockState()
+                        .setValue(BlockStateProperties.INVERTED, inverted)
+                        .setValue(BlockStateProperties.POWER, power));
+                c.put(o.east(), wire()
+                        .setValue(BlockStateProperties.EAST_REDSTONE, RedstoneSide.SIDE)
+                        .setValue(BlockStateProperties.WEST_REDSTONE, RedstoneSide.SIDE)
+                        .setValue(BlockStateProperties.POWER, lit ? power : 0));
+                c.put(o.east(2), Blocks.REDSTONE_LAMP.defaultBlockState()
+                        .setValue(BlockStateProperties.LIT, lit));
+                c.target = o;
+            }));
         }
 
         /** y = 63 的一片石头地板。 */
@@ -5968,7 +6041,7 @@ public final class BlockOracle {
                 return true;
             }
             for (Block block : List.of(Blocks.OBSERVER, Blocks.REPEATER, Blocks.COMPARATOR, Blocks.REDSTONE_WIRE,
-                    Blocks.PISTON, Blocks.STICKY_PISTON, Blocks.HOPPER)) {
+                    Blocks.PISTON, Blocks.STICKY_PISTON, Blocks.HOPPER, Blocks.DAYLIGHT_DETECTOR)) {
                 if (Subjects.matches(options.only, block)) {
                     return true;
                 }
