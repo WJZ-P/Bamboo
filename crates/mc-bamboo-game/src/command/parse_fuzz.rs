@@ -372,8 +372,18 @@ fn deeply_nested_arguments_fit_the_world_thread_stack() {
             }
         }
     };
+    // 世界线程一进门就绑上自己那个世界的一代；这里把测试线程的绑定（内置表）带过去。
+    // 不绑的话第一次读标签就 panic，还会毒死半路初始化的 `LazyLock`，同进程里后面的用例
+    // 跟着挂。
+    // The world thread binds its world's generation at its entry; carry the test thread's
+    // binding (the built-in tables) over. Unbound, the first tag read panics and poisons
+    // whatever `LazyLock` was initialising, taking later tests in the process down with it.
+    let world = mc_bamboo_data::world_data::carry();
     std::thread::Builder::new()
-        .spawn(run)
+        .spawn(move || {
+            let _bound = world.bind();
+            run();
+        })
         .expect("thread")
         .join()
         .expect("no panic");

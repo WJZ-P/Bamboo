@@ -6641,8 +6641,41 @@ public final class MobOracle {
             }
         }
 
+        /**
+         * 着火的小牛站在分层炼药锅里（成年牛和鸡都不行：成年牛比锅口宽，鸡扑腾的 `FLAP` 事件
+         * Bamboo 还没有）：`LayeredCauldronBlock.entityInside` 在 `EXTINGUISH` 之前让锅降一层
+         * （`handleEntityOnFireInside`），细雪锅先换成同层数的水锅；一层的锅变成空锅。逐刻比锅的状态、
+         * 小牛的着火刻数和全部游戏事件。
+         *
+         * Burning calves inside layered cauldrons (no adult cows, wider than the opening, and no
+         * chickens, whose `FLAP` events Bamboo does not post yet): before `EXTINGUISH`,
+         * `LayeredCauldronBlock.entityInside` lowers the cauldron one level
+         * (`handleEntityOnFireInside`); a powder snow cauldron first becomes a water cauldron of the
+         * same level, and a one-level cauldron empties. Compares the cauldrons, the fire ticks and
+         * every game event per tick.
+         */
+        static void cauldronFireScenes(List<Scene> scenes) {
+            var level = net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL;
+            BlockState water = Blocks.WATER_CAULDRON.defaultBlockState();
+            BlockState snow = Blocks.POWDER_SNOW_CAULDRON.defaultBlockState();
+            Scene scene = new Scene("cow_cauldron_fire").ticks(30).fire(200).gameEvents();
+            ground(scene, 6);
+            BlockState[] cauldrons = {
+                    water.setValue(level, 3), water.setValue(level, 1),
+                    snow.setValue(level, 2), snow.setValue(level, 1)};
+            for (int i = 0; i < cauldrons.length; i++) {
+                int x = (i % 2) * 4;
+                int z = (i / 2) * 4;
+                scene.set(x, 64, z, cauldrons[i]);
+                // 锅底的上表面在 4/16 高。 / The cauldron floor tops out at 4/16.
+                scene.cow(x + 0.5, 64.25, z + 0.5, 0.0F, 3101L + i, -24000);
+            }
+            scenes.add(scene);
+        }
+
         static List<Scene> all() {
             List<Scene> scenes = new ArrayList<>();
+            cauldronFireScenes(scenes);
             for (String name : new String[] {"farmland", "farmland_no_grief", "slime", "shelf"}) {
                 Scene fall = new Scene("fall_on_pig_" + name).ticks(50).difficulty(2);
                 ground(fall, 2);
@@ -8677,10 +8710,12 @@ public final class MobOracle {
         }
         line.append("],\"steps\":[");
         line.append(stepJson(cows));
-        // 吃草场景逐刻比场景方块的状态：草方块变没变泥土、矮草在不在。
-        // Grazing / frost walker scenes compare the scene blocks every tick.
+        // 吃草场景逐刻比场景方块的状态：草方块变没变泥土、矮草在不在；炼药锅场景比锅的水位。
+        // Grazing / frost walker scenes compare the scene blocks every tick; cauldron scenes
+        // compare the cauldron levels.
         StringBuilder blockSteps = scene.name.startsWith("sheep_eat")
-                || scene.name.startsWith("frost_walker_") ? new StringBuilder("[") : null;
+                || scene.name.startsWith("frost_walker_")
+                || scene.name.startsWith("cow_cauldron_") ? new StringBuilder("[") : null;
         if (blockSteps != null) {
             blockSteps.append(blockStates(scene.blocks, level));
         }
@@ -33147,6 +33182,13 @@ public final class MobOracle {
             final List<JsonObject> entities = new ArrayList<>();
             final List<JsonObject> actions = new ArrayList<>();
             int difficulty = 2;
+            /**
+             * 逐刻比的方块格子；非空时每刻还比每名玩家的 `getRemainingFireTicks()`。
+             *
+             * Cells compared every tick; when not empty each player's
+             * `getRemainingFireTicks()` is compared every tick too.
+             */
+            final List<int[]> watch = new ArrayList<>();
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -33162,6 +33204,12 @@ public final class MobOracle {
 
             Sc block(int x, int y, int z, BlockState state) {
                 blocks.add(new Object[] {new BlockPos(x, y, z), state});
+                return this;
+            }
+
+            /** 逐刻比这一格和玩家的着火刻数。 / Compare this cell and the players' fire ticks per tick. */
+            Sc watch(int x, int y, int z) {
+                watch.add(new int[] {x, y, z});
                 return this;
             }
 
@@ -33305,7 +33353,38 @@ public final class MobOracle {
             consumeMore(all);
             riding(all);
             damage(all);
+            cauldron(all);
             return all;
+        }
+
+        /**
+         * 着火的玩家站在分层炼药锅里：`LayeredCauldronBlock.entityInside` 在 `EXTINGUISH` 之前让锅降
+         * 一层，细雪锅先换成同层数的水锅，再灭火、放熄火声、设成 `-getFireImmuneTicks()`；没着火时
+         * 锅不动。逐刻比锅、玩家的着火刻数和游戏事件。
+         *
+         * A burning player inside a layered cauldron: before `EXTINGUISH`,
+         * `LayeredCauldronBlock.entityInside` lowers the cauldron one level (a powder snow
+         * cauldron first becomes a water cauldron of the same level), then the fire goes out with
+         * the extinguish sound and `-getFireImmuneTicks()`; a player not on fire leaves it alone.
+         * Compares the cauldron, the player's fire ticks and the game events per tick.
+         */
+        private static void cauldron(List<Sc> all) {
+            var level = net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL;
+            Object[][] cases = {
+                    {"cauldron_fire_water", Blocks.WATER_CAULDRON.defaultBlockState().setValue(level, 3), 100},
+                    {"cauldron_fire_water_last", Blocks.WATER_CAULDRON.defaultBlockState().setValue(level, 1), 37},
+                    {"cauldron_fire_powder_snow",
+                            Blocks.POWDER_SNOW_CAULDRON.defaultBlockState().setValue(level, 2), 100},
+                    {"cauldron_no_fire", Blocks.WATER_CAULDRON.defaultBlockState().setValue(level, 2), 0},
+            };
+            for (Object[] c : cases) {
+                Sc scene = new Sc((String) c[0], 4);
+                scene.block(4, 64, 0, (BlockState) c[1]);
+                scene.watch(4, 64, 0);
+                // 锅底的上表面在 4/16 高。 / The cauldron floor tops out at 4/16.
+                scene.player(4.5, 64.25, 0.5, -90.0F, 0.0F).addProperty("fire", (int) c[2]);
+                all.add(scene);
+            }
         }
 
         private static BlockState facingWest(Block block) {
@@ -34293,6 +34372,7 @@ public final class MobOracle {
                 player.setGameMode(GameType.byId(spec.get("mode").getAsInt()));
                 player.setHealth(spec.get("health").getAsFloat());
                 player.getFoodData().setFoodLevel(spec.get("food").getAsInt());
+                if (spec.has("fire")) player.setRemainingFireTicks(spec.get("fire").getAsInt());
                 for (var element : spec.getAsJsonArray("items")) {
                     JsonObject item = element.getAsJsonObject();
                     String slot = item.get("slot").getAsString();
@@ -34322,6 +34402,8 @@ public final class MobOracle {
             tickPlayer.setAccessible(true);
             world.gameEventLog.clear();
             JsonArray ticks = new JsonArray();
+            JsonArray fires = new JsonArray();
+            JsonArray watched = new JsonArray();
             int sequence = 0;
             for (int tick = 1; tick <= scene.ticks; tick++) {
                 world.gameTime++;
@@ -34418,6 +34500,16 @@ public final class MobOracle {
                 }
                 world.gameEventLog.clear();
                 ticks.add(events);
+                if (!scene.watch.isEmpty()) {
+                    JsonArray fire = new JsonArray();
+                    for (ServerPlayer player : players) fire.add(player.getRemainingFireTicks());
+                    fires.add(fire);
+                    JsonArray cells = new JsonArray();
+                    for (int[] at : scene.watch) {
+                        cells.add(Block.getId(world.getBlockState(new BlockPos(at[0], at[1], at[2]))));
+                    }
+                    watched.add(cells);
+                }
             }
 
             JsonObject row = new JsonObject();
@@ -34436,6 +34528,13 @@ public final class MobOracle {
             scene.actions.forEach(actionRows::add);
             row.add("actions", actionRows);
             row.add("events", ticks);
+            if (!scene.watch.isEmpty()) {
+                JsonArray watchRows = new JsonArray();
+                for (int[] at : scene.watch) watchRows.add(spawnInts(at[0], at[1], at[2]));
+                row.add("watch", watchRows);
+                row.add("fires", fires);
+                row.add("watched", watched);
+            }
             return row + "\n";
         }
 

@@ -172,7 +172,9 @@ impl PushPlayers for RegionLevel<'_> {
                 });
                 PlayerContact::Done
             }
-            Cell::Done | Cell::Stop => PlayerContact::Done,
+            // 活塞推动不交出炼药锅格子（`player_cell::<true>` 不判它），见 `player_cell`。
+            // Piston pushes never hand out cauldron cells (`player_cell::<true>` skips them).
+            Cell::Done | Cell::Stop | Cell::Cauldron => PlayerContact::Done,
         }
     }
 

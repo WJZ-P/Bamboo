@@ -715,6 +715,12 @@ enum Action {
     Effect(EffectType),
     HurtInFire(f32),
     LavaHurt,
+    /// `LayeredCauldronBlock.entityInside` 排在 `EXTINGUISH` 之前的那一步：着火时让这口锅
+    /// 降一层，状态是访问时读到的那一份。
+    ///
+    /// The step `LayeredCauldronBlock.entityInside` queues before `EXTINGUISH`: while burning,
+    /// lower this cauldron one level, with the state read at the visit.
+    CauldronOnFire(BlockPos, BlockState),
 }
 
 /// `InsideBlockEffectApplier.StepBasedCollector`。
@@ -722,6 +728,7 @@ enum Action {
 struct Collector {
     last_step: i32,
     applied: [bool; 5],
+    before: Vec<(EffectType, Action)>,
     after: Vec<(EffectType, Action)>,
     finals: Vec<Action>,
 }
@@ -743,6 +750,11 @@ impl Collector {
 
     fn flush_step(&mut self) {
         for effect in EFFECT_ORDER {
+            for (owner, action) in &self.before {
+                if *owner == effect {
+                    self.finals.push(*action);
+                }
+            }
             if self.applied[effect as usize] {
                 self.finals.push(Action::Effect(effect));
             }
@@ -753,11 +765,16 @@ impl Collector {
             }
         }
         self.applied = [false; 5];
+        self.before.clear();
         self.after.clear();
     }
 
     fn apply(&mut self, effect: EffectType) {
         self.applied[effect as usize] = true;
+    }
+
+    fn run_before(&mut self, effect: EffectType, action: Action) {
+        self.before.push((effect, action));
     }
 
     fn run_after(&mut self, effect: EffectType, action: Action) {
@@ -967,6 +984,13 @@ fn run_action(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, action: A
             );
             if hurt && !mob.silent {
                 me.random.next_float();
+            }
+        }
+        // `Entity.mayInteract` 对生物恒真，只看 `isOnFire()`。
+        // `Entity.mayInteract` is always true for mobs; only `isOnFire()` matters.
+        Action::CauldronOnFire(pos, state) => {
+            if living::is_on_fire(me.remaining_fire_ticks, mob) {
+                ctx.emit(Command::CauldronOnFire { pos, state }, me);
             }
         }
     }
@@ -1254,6 +1278,10 @@ fn entity_inside(
         collector.apply(EffectType::LavaIgnite);
         collector.run_after(EffectType::LavaIgnite, Action::LavaHurt);
     } else if state.is_a(BlockAncestor::LayeredCauldronBlock) {
+        // `runBefore(EXTINGUISH, ...)`：灭火之前先看着没着火，着火就让锅降一层。
+        // `runBefore(EXTINGUISH, ...)`: before putting the fire out, a burning mob lowers the
+        // cauldron one level.
+        collector.run_before(EffectType::Extinguish, Action::CauldronOnFire(pos, state));
         collector.apply(EffectType::Extinguish);
     } else if mob.mob_type == super::MobType::Ravager
         && (state.is_a(BlockAncestor::CropBlock) || state.is_a(BlockAncestor::PitcherCropBlock))

@@ -20,6 +20,7 @@ use super::{Shot, equipment};
 use crate::{
     behaviour::{common::item_of, machines::can_spawn_golem},
     dispenser::without_one,
+    game_event::GameEvent,
     level::Effect,
     placement::place_from_dispenser,
     state::{BlockState, ROTATION_16},
@@ -72,14 +73,17 @@ fn shulker(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStack
     }
 }
 
-/// 前方是空的，并且 `canSpawnGolem` 为真，才放默认状态的南瓜（朝北）。
+/// 前方是空的，并且 `canSpawnGolem` 为真，才放默认状态的南瓜（朝北），放完（`onPlace` 清过图案）
+/// 发没有来源的 `BLOCK_PLACE`。
 ///
 /// Place the default pumpkin, facing north, only when the front cell is empty and
-/// `canSpawnGolem` is true.
+/// `canSpawnGolem` is true; after the placement (and the pattern clear in `onPlace`) post
+/// `BLOCK_PLACE` with no source.
 fn pumpkin(world: &mut World, pos: BlockPos, facing: Direction, mut stack: ItemStack) -> Shot {
     let target = pos.relative(facing);
     if world.is_empty_block(target) && can_spawn_golem(world, target) {
         world.set_block_and_update(target, BlockState(blocks::CARVED_PUMPKIN));
+        world.game_event_at_block(GameEvent::BlockPlace, target, None, None);
         Shot::optional(without_one(&stack), true)
     } else {
         let equipped = equipment::equip(world, pos, facing, &mut stack);
@@ -87,15 +91,18 @@ fn pumpkin(world: &mut World, pos: BlockPos, facing: Direction, mut stack: ItemS
     }
 }
 
-/// 前方是空的，并且 `canSpawnMob` 为真，才放带旋转的凋灵头。
+/// 前方是空的，并且 `canSpawnMob` 为真，才放带旋转的凋灵头，放完先发没有来源的 `BLOCK_PLACE`
+/// 再 `checkSpawn`。
 ///
-/// Place a rotated wither skull only when the front cell is empty and `canSpawnMob` is true.
+/// Place a rotated wither skull only when the front cell is empty and `canSpawnMob` is true;
+/// the placement posts `BLOCK_PLACE` with no source before `checkSpawn`.
 fn wither_skull(world: &mut World, pos: BlockPos, facing: Direction, mut stack: ItemStack) -> Shot {
     let target = pos.relative(facing);
     if world.is_empty_block(target) && can_spawn_wither(world, target) {
         let skull =
             BlockState(blocks::WITHER_SKELETON_SKULL).with(ROTATION_16, skull_rotation(facing));
         world.set_block_and_update(target, skull);
+        world.game_event_at_block(GameEvent::BlockPlace, target, None, None);
         // `checkSpawn`：实体 `create` 成功才清图案。凋灵不生成，方块照清。
         //
         // `checkSpawn` clears the pattern only after `create` succeeds. The wither is not

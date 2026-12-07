@@ -21,8 +21,8 @@ use mc_bamboo_protocol::item::ItemStack;
 
 use super::{Shot, consume_with_remainder, nested_default, throw_one};
 use crate::{
-    behaviour::common::item_of, fluid::bucket::empty_from_dispenser, state::BlockState,
-    world::World,
+    behaviour::common::item_of, fluid::bucket::empty_from_dispenser, game_event::GameEvent,
+    state::BlockState, world::World,
 };
 
 pub(super) fn is_filled(item: i32) -> bool {
@@ -67,11 +67,14 @@ pub(super) fn empty(world: &mut World, pos: BlockPos, facing: Direction, stack: 
     let target = pos.relative(facing);
     let state = world.block_state(target);
     if state.is_a(BlockAncestor::BucketPickup) {
-        // `pickupBlock(null, ...)`。发射器不放 `getPickupSound`。
+        // `pickupBlock(null, ...)`。发射器不放 `getPickupSound`，舀到东西后发没有来源的
+        // `FLUID_PICKUP`，再换物品。
         //
-        // `pickupBlock(null, ...)`. A dispenser does not play `getPickupSound`.
+        // `pickupBlock(null, ...)`. A dispenser does not play `getPickupSound`; a pickup posts
+        // `FLUID_PICKUP` with no source before the item swap.
         let picked = state.pickup_block(world, target, false);
         if picked != items::AIR {
+            world.game_event_at_block(GameEvent::FluidPickup, target, None, None);
             let left = consume_with_remainder(world, pos, facing, stack, ItemStack::new(picked, 1));
             return Shot::plain(left);
         }
@@ -87,15 +90,17 @@ fn pour(world: &mut World, stack: &ItemStack, target: BlockPos) -> bool {
     empty_from_dispenser(world, stack.item, stack, target)
 }
 
-/// `SolidBucketItem.emptyContents`：在边界内且是空方块才放下，声音不跳过任何人。
+/// `SolidBucketItem.emptyContents`：在边界内且是空方块才放下，接着发没有来源的 `FLUID_PLACE`，
+/// 再放声音，声音不跳过任何人。
 ///
-/// `SolidBucketItem.emptyContents`: place only when the cell is in bounds and empty.
-/// The sound skips nobody.
+/// `SolidBucketItem.emptyContents`: place only when the cell is in bounds and empty, then post
+/// `FLUID_PLACE` with no source and play the sound, which skips nobody.
 fn pour_powder_snow(world: &mut World, pos: BlockPos) -> bool {
     if !world.is_in_world_bounds(pos) || !world.is_empty_block(pos) {
         return false;
     }
     world.set_block_and_update(pos, BlockState(blocks::POWDER_SNOW));
+    world.game_event_at_block(GameEvent::FluidPlace, pos, None, None);
     if let Some(sound) = item_of(items::POWDER_SNOW_BUCKET).and_then(|item| item.place_sound) {
         let sound = u16::try_from(sound).expect("音效事件的注册表 ID 在 u16 范围内");
         world.play_block_sound(pos, sound, 1.0, 1.0);

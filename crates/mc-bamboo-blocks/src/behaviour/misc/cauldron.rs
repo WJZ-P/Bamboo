@@ -59,6 +59,23 @@ fn lower_fill_level(state: BlockState, world: &mut World, pos: BlockPos) {
     );
 }
 
+/// `LayeredCauldronBlock.handleEntityOnFireInside`：着火的实体进了水锅或细雪锅，水位降一层。
+/// 细雪锅（降水类型是雪）先换成同层数的水锅再降。`state` 是 `entityInside` 时读到的那一份，
+/// 官方不重新读。调用方先查过 `isOnFire()` 和 `mayInteract`。
+///
+/// `LayeredCauldronBlock.handleEntityOnFireInside`: a burning entity inside a water or powder
+/// snow cauldron lowers it one level. A powder snow cauldron (snow precipitation) first becomes
+/// a water cauldron of the same level. `state` is the one read at `entityInside`; vanilla does
+/// not read it again. Callers have checked `isOnFire()` and `mayInteract`.
+pub fn handle_entity_on_fire_inside(world: &mut World, pos: BlockPos, state: BlockState) {
+    let state = if state.is(blocks::POWDER_SNOW_CAULDRON) {
+        BlockState(blocks::WATER_CAULDRON).with(LEVEL_CAULDRON, state.get(LEVEL_CAULDRON))
+    } else {
+        state
+    };
+    lower_fill_level(state, world, pos);
+}
+
 /// 炼药锅交互里的声音都是 `BLOCKS`，音量音高都是 1，`except` 是空。
 ///
 /// Cauldron interaction sounds are `BLOCKS`, volume and pitch 1, and `except` is null.

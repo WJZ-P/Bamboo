@@ -1,7 +1,7 @@
-//! 吃草场景的覆盖检查：官方那一侧确实发生了场景想测的事。
+//! 逐刻比方块的场景（吃草、着火的小牛进炼药锅）的覆盖检查：官方那一侧确实发生了场景想测的事。
 //!
-//! Coverage checks for the grazing scenes: the official side really did what the scene
-//! is meant to exercise.
+//! Coverage checks for the scenes that compare blocks per tick (grazing, burning calves in
+//! cauldrons): the official side really did what the scene is meant to exercise.
 
 /// 一格方块在某一刻换了状态。
 ///
@@ -57,8 +57,27 @@ pub fn coverage_error(name: &str, blocks: &[[i32; 4]], steps: &[Vec<u32>]) -> Op
         "sheep_eat_no_grief" if !found.is_empty() => Some(format!(
             "{name}: blocks changed with mobGriefing off: {found:?}"
         )),
+        "cow_cauldron_fire" if !every_cauldron_changed(blocks, &found) => Some(format!(
+            "{name}: not every cauldron was lowered; changes {found:?}"
+        )),
         _ => None,
     }
+}
+
+/// `cow_cauldron_fire` 的本意：场景里每一口锅（地面上方那一层的方块）都变过。
+///
+/// What `cow_cauldron_fire` is for: every cauldron (the cells above the ground layer)
+/// changed.
+fn every_cauldron_changed(blocks: &[[i32; 4]], found: &[Change]) -> bool {
+    let cauldrons: Vec<[i32; 3]> = blocks
+        .iter()
+        .filter(|cell| cell[1] == 64)
+        .map(|cell| [cell[0], cell[1], cell[2]])
+        .collect();
+    !cauldrons.is_empty()
+        && cauldrons
+            .iter()
+            .all(|pos| found.iter().any(|change| change.pos == *pos))
 }
 
 #[cfg(test)]
@@ -75,6 +94,15 @@ mod tests {
         assert!(coverage_error("sheep_eat_plant", &BLOCKS, &plant_only).is_some());
         let block_first = [vec![9, 2048], vec![10, 2048], vec![10, 0]];
         assert!(coverage_error("sheep_eat_plant", &BLOCKS, &block_first).is_some());
+    }
+
+    #[test]
+    fn every_cauldron_must_change() {
+        let blocks = [[0, 63, 0, 9], [0, 64, 0, 100], [4, 64, 0, 101]];
+        let one = [vec![9, 100, 101], vec![9, 99, 101]];
+        assert!(coverage_error("cow_cauldron_fire", &blocks, &one).is_some());
+        let both = [vec![9, 100, 101], vec![9, 99, 101], vec![9, 99, 98]];
+        assert_eq!(coverage_error("cow_cauldron_fire", &blocks, &both), None);
     }
 
     #[test]

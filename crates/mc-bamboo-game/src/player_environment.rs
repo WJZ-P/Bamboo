@@ -123,11 +123,9 @@ pub(crate) fn set_player_fire_ticks(player: &mut Player, ticks: i32) {
         };
 }
 
-/// `Entity.clearFire`。
-#[allow(
-    dead_code,
-    reason = "used by rain and milk in the environment/consumption paths"
-)]
+/// `Entity.clearFire`：`setRemainingFireTicks(min(0, 剩余刻数))`。
+///
+/// `Entity.clearFire`: `setRemainingFireTicks(min(0, remaining))`.
 pub(crate) fn clear_fire(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id)
         && player.environment.remaining_fire_ticks > 0
@@ -137,22 +135,38 @@ pub(crate) fn clear_fire(region: &mut Region, id: PlayerId) {
     }
 }
 
-/// `LivingEntity.extinguishFire`：活着且着火的玩家放灭火声（音高用玩家自己的随机源），
-/// 再 `clearFire`。
+/// 玩家 `applyEffectsFromBlocks` 的收尾，只管这一趟格子灭掉的火：进格子之前着火、现在不着火时
+/// `playEntityOnFireExtinguishedSound`，再因为剩余刻数没有涨，设成 `-getFireImmuneTicks()`。
+/// 点燃（火、岩浆）和每刻的 `-getFireImmuneTicks()` 在 [`tick_environment`] 里。
 ///
-/// `LivingEntity.extinguishFire`: a living, burning player plays the extinguish sound (the
-/// pitch from the player's own random), then `clearFire`.
-pub(crate) fn extinguish_fire(region: &mut Region, id: PlayerId) {
+/// The tail of the player's `applyEffectsFromBlocks`, only for a fire this pass over the cells
+/// put out: burning before and not now plays `playEntityOnFireExtinguishedSound`, then, the
+/// remaining ticks not having grown, sets `-getFireImmuneTicks()`. Ignition (fire, lava) and
+/// the per-tick `-getFireImmuneTicks()` live in [`tick_environment`].
+pub(crate) fn finish_block_extinguish(region: &mut Region, id: PlayerId, was_on_fire: bool) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    if player.health.health <= 0.0 || !is_on_fire(player) {
+    if !was_on_fire || is_on_fire(player) {
         return;
     }
+    set_player_fire_ticks(player, -FIRE_IMMUNE_TICKS);
+    player.sync.metadata_dirty = true;
+    play_extinguished_sound(region, id);
+}
+
+/// `Entity.playEntityOnFireExtinguishedSound`：`playSound(null, ...)`，谁都听得见，声源是玩家的
+/// `PLAYERS`，音量 0.7，音高 `1.6 + (nextFloat() - nextFloat()) * 0.4`（玩家自己的随机源）。
+///
+/// `Entity.playEntityOnFireExtinguishedSound`: `playSound(null, ...)`, heard by everyone, in the
+/// player's `PLAYERS` source at volume 0.7 and pitch `1.6 + (nextFloat() - nextFloat()) * 0.4`
+/// from the player's own random.
+fn play_extinguished_sound(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
     let pitch = 1.6 + (player.random.next_float() - player.random.next_float()) * 0.4;
     let position = player.position();
-    player.environment.remaining_fire_ticks = 0;
-    player.sync.metadata_dirty = true;
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
@@ -167,6 +181,22 @@ pub(crate) fn extinguish_fire(region: &mut Region, id: PlayerId) {
         world.drain_effects()
     };
     crate::interaction::send_effects(region, None, &effects);
+}
+
+/// `LivingEntity.extinguishFire`：活着且着火的玩家放灭火声（音高用玩家自己的随机源），
+/// 再 `clearFire`。
+///
+/// `LivingEntity.extinguishFire`: a living, burning player plays the extinguish sound (the
+/// pitch from the player's own random), then `clearFire`.
+pub(crate) fn extinguish_fire(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.health.health <= 0.0 || !is_on_fire(player) {
+        return;
+    }
+    play_extinguished_sound(region, id);
+    clear_fire(region, id);
 }
 
 /// 玩家有没有着火（实体数据位 0 用）。

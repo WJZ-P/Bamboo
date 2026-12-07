@@ -652,6 +652,10 @@ fn berry_bush_pricks(state: BlockState, known_movement: Vec3) -> bool {
 ///
 /// The player's `applyEffectsFromBlocks`: dispatch `entityInside` cell by cell in visit order.
 fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, BlockState)>) {
+    let was_on_fire = region
+        .players
+        .get(&id)
+        .is_some_and(crate::player_environment::is_on_fire);
     for (pos, state) in cells {
         let Some(player) = region.players.get_mut(&id) else {
             return;
@@ -709,9 +713,36 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
                 }
             }
             Cell::Wither => wither_rose(&mut region.hurt_parts(), id),
+            Cell::Cauldron => cauldron(region, id, pos, state),
             Cell::Done => {}
         }
     }
+    crate::player_environment::finish_block_extinguish(region, id, was_on_fire);
+}
+
+/// `LayeredCauldronBlock.entityInside` 给玩家：先跑排在 `EXTINGUISH` 之前的那一步，着火并且
+/// `ServerPlayer.mayInteract`（出生点保护、世界边界）时让锅降一层，状态用访问时读到的那一份；
+/// 再 `EXTINGUISH`（`clearFire`）。熄火声和 `-getFireImmuneTicks()` 在这一趟格子走完之后。
+///
+/// `LayeredCauldronBlock.entityInside` for a player: first the step queued before
+/// `EXTINGUISH`, which lowers the cauldron one level (with the state read at the visit) while
+/// the player burns and `ServerPlayer.mayInteract` passes (spawn protection, world border);
+/// then `EXTINGUISH` (`clearFire`). The extinguish sound and `-getFireImmuneTicks()` follow
+/// once the cells are done.
+fn cauldron(region: &mut Region, id: PlayerId, pos: BlockPos, state: BlockState) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if crate::player_environment::is_on_fire(player) {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        if world.player_may_interact(id.0, pos) {
+            mc_bamboo_blocks::behaviour::misc::handle_entity_on_fire_inside(&mut world, pos, state);
+        }
+        let effects = world.into_effects();
+        crate::interaction::send_effects(region, Some(id), &effects);
+    }
+    crate::player_environment::clear_fire(region, id);
 }
 
 /// `WitherRoseBlock.getBeeInteractionEffect`：凋零 40 刻，等级 0。
@@ -757,6 +788,8 @@ enum Cell {
     Hurt(DamageKind),
     /// 碰到凋灵玫瑰。 / Inside a wither rose.
     Wither,
+    /// 在水锅或细雪锅里（`LayeredCauldronBlock`）。 / Inside a water or powder snow cauldron.
+    Cauldron,
     Block(mc_bamboo_blocks::behaviour::entity_inside::InsideEntity),
     Gateway,
     /// 不在飞的玩家碰到气泡柱，带 `DRAG_DOWN`。
@@ -824,6 +857,11 @@ fn player_cell<const PISTON: bool>(
         return Cell::Block(inside_entity(player, player.id));
     } else if state.is_a(mc_bamboo_data::BlockAncestor::WitherRoseBlock) {
         return Cell::Wither;
+    } else if !PISTON && state.is_a(mc_bamboo_data::BlockAncestor::LayeredCauldronBlock) {
+        // 活塞把着火的玩家推进锅里没有接：方块层的推动回调拿不到收尾的熄火声和改锅。
+        // A piston pushing a burning player into a cauldron is not wired: the block layer's
+        // push callback has no hook for the cauldron write and the extinguish sound.
+        return Cell::Cauldron;
     }
     Cell::Done
 }
@@ -2606,6 +2644,62 @@ mod inside_tests {
             }),
             None
         );
+    }
+
+    /// 着火的玩家在分层炼药锅里：锅降一层（细雪锅先换成水锅），火灭成 `-20`；出生点保护挡住
+    /// 改锅但照样灭火；没着火的玩家不动锅。
+    ///
+    /// A burning player inside a layered cauldron lowers it one level (a powder snow cauldron
+    /// becomes water first) and ends at `-20` fire ticks; spawn protection stops the cauldron
+    /// change but not the extinguishing; a player not on fire leaves the cauldron alone.
+    #[test]
+    fn a_burning_player_lowers_a_layered_cauldron_unless_spawn_protected() {
+        use mc_bamboo_blocks::state::LEVEL_CAULDRON;
+        let pos = BlockPos::new(0, 64, 0);
+        let run = |block: u32, level: i32, fire: i32, protected: bool| {
+            let state = mc_bamboo_blocks::BlockState(block).with(LEVEL_CAULDRON, level);
+            let mut region = Region::new(2, 20, false);
+            if protected {
+                region.global.has_ops = true;
+                region.global.properties.spawn_protection = 16;
+            }
+            region.chunks.set_block(pos, state.0);
+            let id = PlayerId(1);
+            let mut player = Player::new(
+                id,
+                Uuid::nil(),
+                "Cauldron".to_owned(),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(0.5, 64.25, 0.5),
+            );
+            player.motion.mark_loaded();
+            player.environment.remaining_fire_ticks = fire;
+            region.insert_player(player);
+            apply_inside_cells(&mut region, id, vec![(pos, state)]);
+            (
+                region.chunks.block(pos),
+                region.players[&id].environment.remaining_fire_ticks,
+            )
+        };
+        let water = |level: i32| {
+            Some(
+                mc_bamboo_blocks::BlockState(blocks::WATER_CAULDRON)
+                    .with(LEVEL_CAULDRON, level)
+                    .0,
+            )
+        };
+        assert_eq!(run(blocks::WATER_CAULDRON, 3, 100, false), (water(2), -20));
+        assert_eq!(
+            run(blocks::WATER_CAULDRON, 1, 100, false),
+            (Some(blocks::CAULDRON), -20)
+        );
+        assert_eq!(
+            run(blocks::POWDER_SNOW_CAULDRON, 2, 100, false),
+            (water(1), -20)
+        );
+        assert_eq!(run(blocks::WATER_CAULDRON, 3, 100, true), (water(3), -20));
+        assert_eq!(run(blocks::WATER_CAULDRON, 3, 0, false), (water(3), 0));
     }
 
     /// 玩家非首刻从空气进入水里时发出 `SPLASH`，首刻已在水里不发。
