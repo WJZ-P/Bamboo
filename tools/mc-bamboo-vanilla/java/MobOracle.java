@@ -4620,9 +4620,9 @@ public final class MobOracle {
             }
         }
 
-        /** 荆棘场景必须真的打回去过：至少记到一声 `enchant.thorns.hit`。 */
+        /** 荆棘场景必须真的打回去过：至少记到一声 `enchant.thorns.hit`（海龟产卵场景借这套音效比较，不算）。 */
         static void check(Scene scene, int thornsHits) {
-            if (scene.hurtSounds && thornsHits == 0) {
+            if (scene.hurtSounds && thornsHits == 0 && !scene.name.startsWith("zombie_turtle_")) {
                 throw new IllegalStateException(scene.name + " never triggered thorns");
             }
         }
@@ -4843,6 +4843,20 @@ public final class MobOracle {
                 lay.turtleEgg(0, 63, 0);
                 scenes.add(lay);
             }
+            // 石头地上只有一块沙子，海龟站在旁边一格、离沙子上方那格的中心不到 1：一开始就算
+            // 到了，原地产卵。产卵音效在海龟自己的方块位置放，不在蛋那格；逐刻比音效
+            // （`hurtSoundFilter` 也收产卵音）。
+            // Stone ground with a single sand block; the turtle stands in the neighbouring
+            // block within 1 of the centre above the sand, so it has arrived at once and lays
+            // in place. The lay sound plays at the turtle's own block position, not the
+            // egg's; sounds are compared per tick (`hurtSoundFilter` keeps the lay sound).
+            Scene walkLay = new Scene("zombie_turtle_egg_lay_beside").ticks(400).gameEvents();
+            walkLay.hurtSounds = true;
+            walkLay.fill(-12, 62, -12, 12, 63, 12, Scenes.STONE);
+            walkLay.fill(0, 63, 0, 0, 63, 0, SAND);
+            walkLay.mob(60, 1.15, 64.0, 0.5, 0.0F, 3L, 0);
+            walkLay.turtleEgg(0, 63, 0);
+            scenes.add(walkLay);
             // 离家 12 格、带着蛋：产卵目标够不着家，回家目标带着它往家走。
             // Twelve blocks from home and carrying an egg: the lay-egg goal cannot reach
             // home, so the go-home goal walks it back.
@@ -38452,9 +38466,11 @@ public final class MobOracle {
                 String path = sound.value().location().getPath();
                 boolean trident = path.startsWith("item.trident.")
                         || path.startsWith("entity.player.attack.");
+                // 海龟产卵音也算进来：它的位置是海龟自己的方块，不是蛋那格。
+                // The turtle lay sound counts too: it plays at the turtle's block, not the egg's.
                 boolean hurt = source != net.minecraft.sounds.SoundSource.PLAYERS
                         && (path.equals("enchant.thorns.hit") || path.endsWith(".hurt")
-                                || path.endsWith(".death"));
+                                || path.endsWith(".death") || path.equals("entity.turtle.lay_egg"));
                 if ((!tridentSoundFilter || trident) && (!hurtSoundFilter || hurt)) {
                     soundLog.add(new long[] {
                             net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(sound.value()),
