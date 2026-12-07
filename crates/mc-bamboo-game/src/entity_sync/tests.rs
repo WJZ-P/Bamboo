@@ -824,6 +824,48 @@ fn skin_parts_and_main_hand_only_send_the_index_that_changed() {
     assert_eq!(stage.flush_own().len(), 2);
 }
 
+/// 吃喝、吹山羊角也走 `LivingEntity.startUsingItem`：观察者在 index 8 看到使用位，副手再加 2，
+/// 停下后清零。
+///
+/// Eating, drinking and goat horns also go through `startUsingItem`: observers see the
+/// using bit at index 8, plus 2 for the off hand, cleared when the use stops.
+#[test]
+fn using_an_item_sets_the_living_flags_for_observers() {
+    let mut stage = Stage::at(POSITION);
+    stage.skip_first_cycle();
+    let using = |hand| crate::player_consume::UsingItem {
+        hand,
+        item: mc_bamboo_data::items::GOAT_HORN,
+        remaining: 140,
+        total: 140,
+        bundle: false,
+    };
+
+    stage.player().use_item = Some(using(Hand::Main));
+    stage.player().sync.metadata_dirty = true;
+    stage.step();
+    assert_eq!(
+        stage.take_received(),
+        [frame(clientbound::SET_ENTITY_DATA, "07 08 00 01 ff")]
+    );
+
+    stage.player().use_item = Some(using(Hand::Off));
+    stage.player().sync.metadata_dirty = true;
+    stage.step();
+    assert_eq!(
+        stage.take_received(),
+        [frame(clientbound::SET_ENTITY_DATA, "07 08 00 03 ff")]
+    );
+
+    stage.player().use_item = None;
+    stage.player().sync.metadata_dirty = true;
+    stage.step();
+    assert_eq!(
+        stage.take_received(),
+        [frame(clientbound::SET_ENTITY_DATA, "07 08 00 00 ff")]
+    );
+}
+
 /// `entities.md` 第 10 节的 `[跑]`：前进 + 潜行 + 冲刺键。冲刺键不代表正在冲刺。
 #[test]
 fn sneaking_changes_the_flag_and_the_pose_in_one_packet() {

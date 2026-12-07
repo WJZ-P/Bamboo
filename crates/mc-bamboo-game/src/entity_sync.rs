@@ -84,13 +84,17 @@ impl Metadata {
             shared_flags: player.sync.shared_flags,
             pose: player.sync.pose(player.motion.is_fall_flying_pose()),
             health: player.health.health,
-            // `DATA_LIVING_ENTITY_FLAGS`：使用物品位（0/1）加自旋攻击位（4）。
+            // `DATA_LIVING_ENTITY_FLAGS`：使用物品位（0/1）加自旋攻击位（4）。武器、盾牌和
+            // 吃喝、山羊角一样都走 `startUsingItem`，两种使用状态不会同时存在。
             // `DATA_LIVING_ENTITY_FLAGS`: the using-item bits (0/1) plus the
-            // auto-spin-attack bit (4).
+            // auto-spin-attack bit (4). Weapons, shields, food and goat horns all go
+            // through `startUsingItem`; the two use states never coexist.
             weapon_use_flags: player
                 .weapon_use
                 .as_ref()
-                .map_or(0, |active| 1 | (u8::from(active.hand == Hand::Off) << 1))
+                .map(|active| active.hand)
+                .or_else(|| player.use_item.as_ref().map(|using| using.hand))
+                .map_or(0, |hand| 1 | (u8::from(hand == Hand::Off) << 1))
                 | crate::player_auto_spin::living_flag(player),
             main_hand: player.client.main_hand,
             model_customisation: player.client.model_customisation,
