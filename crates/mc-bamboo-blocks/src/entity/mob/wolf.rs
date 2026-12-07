@@ -1055,6 +1055,7 @@ pub(super) fn tick_after(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
     if mob.wolf.shake_anim == 0.0 {
         let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 1.0;
         living::play_sound(me, mob, "minecraft:entity.wolf.shake", 0.4, pitch);
+        living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     }
     mob.wolf.shake_anim_o = mob.wolf.shake_anim;
     mob.wolf.shake_anim += 0.05;

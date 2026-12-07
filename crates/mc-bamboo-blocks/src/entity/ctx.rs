@@ -3035,6 +3035,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             let snow = crate::BlockState(mc_bamboo_data::blocks::SNOW);
             for pos in cells {
                 world.set_block_and_update(pos, snow);
+                // `SnowGolem.aiStep`：每放一格雪就发 `BLOCK_PLACE`（`Context.of(this, snow)`），
+                // 不看 `setBlockAndUpdate` 的返回值。
+                // `SnowGolem.aiStep`: `BLOCK_PLACE` (`Context.of(this, snow)`) after each
+                // snow layer, whatever `setBlockAndUpdate` returned.
+                world.game_event_at_block(
+                    crate::game_event::GameEvent::BlockPlace,
+                    pos,
+                    Some(me.id),
+                    Some(snow),
+                );
             }
         }
         Command::CreakingHeartHurt { home } => {
@@ -3195,6 +3205,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             owner_uuid,
         } => {
             super::evoker_fangs::spawn(world, position, y_rot, delay, owner, owner_uuid);
+            // `EvokerAttackSpellGoal.createSpellEntity`：生成尖牙后发 `ENTITY_PLACE`（来源为唤魔者）。
+            // `EvokerAttackSpellGoal.createSpellEntity`: emit `ENTITY_PLACE` from the evoker at fangs pos.
+            world.game_event_with_entity(
+                crate::game_event::GameEvent::EntityPlace,
+                position,
+                Some(owner),
+                None,
+            );
         }
         Command::SummonVex {
             summons,
@@ -3547,7 +3565,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 shoot: None,
             });
         }
-        Command::RabbitEatCarrots { pos } => super::mob::rabbit::eat_carrots(world, pos),
+        Command::RabbitEatCarrots { pos } => super::mob::rabbit::eat_carrots(world, pos, me.id),
         Command::FoxPickUpItem {
             thrower,
             item,
@@ -3587,7 +3605,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             let _ = world.remove_block(pos);
         }
         Command::SilverfishBreak { pos } => {
-            let _ = world.destroy_block(pos, true, crate::world::UPDATE_LIMIT);
+            // `level.destroyBlock(pos, true, silverfish)`：`BLOCK_DESTROY` 的来源是蠹虫。
+            // `level.destroyBlock(pos, true, silverfish)`: the silverfish sources `BLOCK_DESTROY`.
+            let _ = world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me.id));
         }
         Command::SilverfishReveal { pos, host } => {
             let _ = world.set_block_and_update(pos, host);
@@ -3889,6 +3909,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::LayFrogspawn { pos } => {
             let state = crate::state::BlockState(mc_bamboo_data::blocks::FROGSPAWN);
             world.set_block(pos, state, 3);
+            // `TryLaySpawnOnFluidNearLand`：`setBlockAndUpdate` 后发 `BLOCK_PLACE`，
+            // `Context.of(body, newState)`。
+            // `TryLaySpawnOnFluidNearLand`: `BLOCK_PLACE` with `Context.of(body, newState)`
+            // after `setBlockAndUpdate`.
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockPlace,
+                pos,
+                Some(me.id),
+                Some(state),
+            );
         }
         Command::SetMobDelta { target, delta } => {
             world.with_listed_entity_mut(target, &mut |entity| entity.delta = delta);
@@ -3942,8 +3972,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             );
             // `blocks::TURTLE_EGG` 已经是默认状态 ID，不是方块注册表下标。
             // `blocks::TURTLE_EGG` is already the default state id, not a block registry index.
-            let state = crate::state::BlockState(mc_bamboo_data::blocks::TURTLE_EGG);
-            world.set_block(pos, state.with(crate::state::EGGS, eggs), 3);
+            let state = crate::state::BlockState(mc_bamboo_data::blocks::TURTLE_EGG)
+                .with(crate::state::EGGS, eggs);
+            world.set_block(pos, state, 3);
+            // `TurtleLayEggGoal.tick`：放蛋后发 `BLOCK_PLACE`，`Context.of(turtle, eggState)`。
+            // `TurtleLayEggGoal.tick`: `BLOCK_PLACE` with `Context.of(turtle, eggState)`.
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockPlace,
+                pos,
+                Some(me.id),
+                Some(state),
+            );
         }
         Command::PoiTake { pos, type_mask } => {
             let _ = world.poi_take(pos, type_mask);
@@ -4014,10 +4053,24 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::villager::apply_compost_finish(world, pos, level, success, me.id);
         }
         Command::DestroyBlock { pos, drop } => {
-            let _ = world.destroy_block(pos, drop, 512);
+            // 村民收割、劫掠兽踩叶子、凋灵破方块都是 `destroyBlock(pos, drop, this)`，
+            // `BLOCK_DESTROY` 的来源是发命令的生物。
+            // Villager harvesting, ravagers breaking leaves and the wither breaking blocks all
+            // call `destroyBlock(pos, drop, this)`: the emitting mob sources `BLOCK_DESTROY`.
+            let _ = world.destroy_block_by(pos, drop, 512, Some(me.id));
         }
         Command::PlantCrop { pos, state } => {
             let _ = world.set_block_and_update(pos, state);
+            // `HarvestFarmland.tick`：种下后、播放音效前发 `BLOCK_PLACE`，
+            // `Context.of(body, place)`。
+            // `HarvestFarmland.tick`: `BLOCK_PLACE` with `Context.of(body, place)` after
+            // planting and before the sound.
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockPlace,
+                pos,
+                Some(me.id),
+                Some(state),
+            );
             world.play_sound(
                 Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)),
                 mc_bamboo_data::sounds::sound_event("minecraft:item.crop.plant"),

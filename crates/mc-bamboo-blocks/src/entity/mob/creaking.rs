@@ -177,12 +177,13 @@ pub(super) fn hurt_server(
     }
     mob.creaking.invulnerability_animation = 8;
     mob.events.push(super::MobEvent::EntityEvent { event: 66 });
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     living::play_sound(me, mob, "minecraft:entity.creaking.sway", 1.0, 1.0);
     CreakingHurt::Hurt { home }
 }
 
 /// `Creaking.aiStep`：被玩家看着时 `CAN_MOVE=false`，看着的玩家走开后解冻。
-pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.creaking.invulnerability_animation > 0 {
         mob.creaking.invulnerability_animation -= 1;
     }
@@ -192,6 +193,7 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
     let was = mob.creaking.can_move;
     let can_move = check_can_move(me, mob, ctx);
     if was != can_move {
+        living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
         mob.events.push(super::MobEvent::Sound {
             sound: if can_move {
                 "minecraft:entity.creaking.unfreeze"
@@ -257,8 +259,7 @@ fn looking_at_me(
 
 /// `Creaking.checkCanMove`：读大脑的 `NEAREST_PLAYERS` 记忆，任一可攻击玩家盯着
 /// 12 格内的嘎枝时冻结。
-fn check_can_move(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> bool {
-    let view = ctx.blocks();
+fn check_can_move(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     let players = mob
         .brain
         .as_deref()
@@ -267,42 +268,43 @@ fn check_can_move(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> bool {
         .unwrap_or_default();
     if players.is_empty() {
         if mob.creaking.active {
-            deactivate(mob);
+            deactivate(me, mob, ctx);
         }
         return true;
     }
     let mut any_attackable = false;
     for uid in players {
-        let Some(player) = goals::player_by_uid(view, uid) else {
+        let Some(player) = goals::player_by_uid(ctx.blocks(), uid) else {
             continue;
         };
         if !player.alive || player.spectator || player.creative {
             continue;
         }
         any_attackable = true;
-        if looking_at_me(me, mob, &player, view) {
+        if looking_at_me(me, mob, &player, ctx.blocks()) {
             if mob.creaking.active {
                 return false;
             }
             if player.position.distance_to_sqr(me.position) < 144.0 {
-                activate(mob, uid);
+                activate(me, mob, ctx, uid);
                 return false;
             }
         }
     }
     if !any_attackable && mob.creaking.active {
-        deactivate(mob);
+        deactivate(me, mob, ctx);
     }
     true
 }
 
-fn activate(mob: &mut Mob, player: EntityUid) {
+fn activate(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, player: EntityUid) {
     if let Some(brain) = mob.brain.as_mut() {
         brain.memories.set(
             MemoryType::AttackTarget,
             crate::entity::mob::brain::memory::MemoryValue::Entity(player),
         );
     }
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     mob.creaking.active = true;
     mob.events.push(super::MobEvent::Sound {
         sound: "minecraft:entity.creaking.activate",
@@ -314,10 +316,11 @@ fn activate(mob: &mut Mob, player: EntityUid) {
     });
 }
 
-fn deactivate(mob: &mut Mob) {
+fn deactivate(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if let Some(brain) = mob.brain.as_mut() {
         brain.memories.erase(MemoryType::AttackTarget);
     }
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     mob.creaking.active = false;
     mob.events.push(super::MobEvent::Sound {
         sound: "minecraft:entity.creaking.deactivate",

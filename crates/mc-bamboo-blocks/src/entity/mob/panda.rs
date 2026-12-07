@@ -481,7 +481,7 @@ pub(super) fn tick_end(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
     if mob.panda.is_sitting() {
         mob.x_rot = 0.0;
     }
-    handle_eating(me, mob, scared);
+    handle_eating(me, mob, ctx, scared);
 }
 
 /// `Panda.handleRoll`：起手加一段朝向前方的速度，第 7 / 15 / 23 刻再弹一下。
@@ -564,7 +564,7 @@ fn after_sneeze(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 ///
 /// `Panda.handleEating`: eat the held stack while sitting; after 80 ticks finish at
 /// 1/20; a sound and particles every fifth tick.
-fn handle_eating(me: &mut Entity, mob: &mut Mob, scared: bool) {
+fn handle_eating(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, scared: bool) {
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
     let slot = EquipmentSlot::MainHand;
     let held = mob.equipment.get(slot).clone();
@@ -588,6 +588,7 @@ fn handle_eating(me: &mut Entity, mob: &mut Mob, scared: bool) {
         {
             mob.equipment
                 .edit(slot, |stack| *stack = ItemStack::empty());
+            living::own_game_event(me, ctx, crate::game_event::GameEvent::Eat);
             mob.panda.sit(false);
         }
         mob.panda.eat(false);

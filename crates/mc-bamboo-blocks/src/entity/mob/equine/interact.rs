@@ -31,8 +31,11 @@ use crate::{
     state::item_is_tagged,
 };
 
+/// `isTamed()`：`Camel.isTamed` 恒真（`CamelHusk` 继承），其余读驯服标志。
+///
+/// `isTamed()`: always true for `Camel` (and `CamelHusk`), the tame flag otherwise.
 fn tame(mob: &Mob) -> bool {
-    mob.equine.as_ref().is_some_and(|state| state.tame)
+    mob.mob_type.is_camel() || mob.equine.as_ref().is_some_and(|state| state.tame)
 }
 
 fn chested(mob: &Mob) -> bool {
@@ -288,6 +291,25 @@ fn food_of(kind: MobType, item: i32) -> Option<Food> {
             _ => None,
         };
     }
+    // `Camel.handleEating`：回 2 血、驯服的成年个体发情、幼崽长大 10 秒，不加脾气。
+    // `Camel.handleEating`: heal 2, tamed adults fall in love, babies grow 10 seconds, no temper.
+    if kind == MobType::Camel {
+        return item_is_tagged(item, item_tags::CAMEL_FOOD).then_some(Food {
+            heal: 2.0,
+            age_up: 10,
+            temper: 0,
+            love: true,
+        });
+    }
+    // `CamelHusk.canFallInLove` 恒假。 / `CamelHusk.canFallInLove` is always false.
+    if kind == MobType::CamelHusk {
+        return item_is_tagged(item, item_tags::CAMEL_HUSK_FOOD).then_some(Food {
+            heal: 2.0,
+            age_up: 10,
+            temper: 0,
+            love: false,
+        });
+    }
     match item {
         items::WHEAT => food(2.0, 20, 3, false),
         items::SUGAR => food(1.0, 30, 3, false),
@@ -368,7 +390,7 @@ pub(super) const fn max_temper(kind: MobType) -> i32 {
 /// `AbstractHorse.eating` (open the mouth, then the sound) or the end of
 /// `Llama.handleEating` (sound only). Silent mobs draw no pitch.
 fn eat_sound(me: &mut Entity, mob: &mut Mob) {
-    if !mob.mob_type.is_llama() {
+    if !mob.mob_type.is_llama() && !mob.mob_type.is_camel() {
         life::open_mouth(mob);
     }
     if mob.silent {

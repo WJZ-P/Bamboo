@@ -2753,7 +2753,8 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         if mob.mob_type.is_camel() {
             // `CamelMoveControl.tick` 在 `super.tick()` 之前。
             // `CamelMoveControl.tick` runs before `super.tick()`.
-            super::camel::before_move_control(me, mob, ctx.blocks().game_time());
+            let time = ctx.blocks().game_time();
+            super::camel::before_move_control(me, mob, ctx, time);
         }
         move_control_tick(me, mob, ctx.blocks());
         look_control_tick(me, mob);
@@ -4302,14 +4303,14 @@ fn hurt_living(
             return false;
         }
         actually_hurt(me, mob, ctx, source, amount - mob.last_hurt);
-        after_actually_hurt(me, mob, &source, ctx.blocks().game_time());
+        after_actually_hurt(me, mob, ctx, &source);
         mob.last_hurt = amount;
         false
     } else {
         mob.last_hurt = amount;
         mob.damage_cooldown = 20;
         actually_hurt(me, mob, ctx, source, amount);
-        after_actually_hurt(me, mob, &source, ctx.blocks().game_time());
+        after_actually_hurt(me, mob, ctx, &source);
         mob.hurt_duration = 10;
         mob.hurt_time = mob.hurt_duration;
         true
@@ -4522,19 +4523,17 @@ pub(super) fn apply_consume_effect(
 /// 物种覆写的 `actuallyHurt` 在 `super` 之后的那部分。
 ///
 /// The part of species `actuallyHurt` overrides after `super`.
-fn after_actually_hurt(me: &mut Entity, mob: &mut Mob, source: &DamageSource, time: i64) {
+fn after_actually_hurt(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: &DamageSource,
+) {
     if mob.mob_type == super::MobType::Armadillo {
-        super::armadillo::after_actually_hurt(me, mob, source);
+        super::armadillo::after_actually_hurt(me, mob, ctx, source);
     }
     if mob.mob_type == super::MobType::CopperGolem {
         super::copper_golem::after_hurt(mob);
-    }
-    // `Camel.actuallyHurt` 在 `super` 之前 `standUpInstantly()`；纯状态改动、不取随机数，
-    // 放在 `super` 之后对可观察状态等价。
-    // `Camel.actuallyHurt` calls `standUpInstantly()` before `super`; a pure state change
-    // with no random draw, so after `super` is equivalent for observable state.
-    if mob.mob_type.is_camel() {
-        super::camel::after_actually_hurt(mob, time);
     }
 }
 
@@ -4547,6 +4546,12 @@ fn actually_hurt(
     amount: f32,
 ) {
     use mc_bamboo_data::registries::custom_stat;
+    // `Camel.actuallyHurt` 在 `super` 之前 `standUpInstantly()`（先发 `ENTITY_ACTION`）。
+    // `Camel.actuallyHurt` calls `standUpInstantly()` before `super` (`ENTITY_ACTION` before `ENTITY_DAMAGE`).
+    if mob.mob_type.is_camel() {
+        let time = ctx.blocks().game_time();
+        super::camel::after_actually_hurt(me, mob, ctx, time);
+    }
     // `Wolf.actuallyHurt`：狼铠把这次伤害全吸收掉，只扣耐久、不掉血。
     // `Wolf.actuallyHurt`: wolf armour absorbs the hit, spending durability only.
     if super::wolf::can_armor_absorb(mob, source) {

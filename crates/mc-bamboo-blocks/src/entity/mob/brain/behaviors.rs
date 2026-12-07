@@ -650,12 +650,12 @@ impl Kind {
         match self {
             Self::AnimalPanic { armadillo, .. } => {
                 if *armadillo {
-                    super::super::armadillo::roll_out(cx.me, cx.mob);
+                    super::super::armadillo::roll_out(cx.me, cx.mob, cx.ctx);
                 }
                 // `CamelPanic.start`：先 `standUpInstantly()` 再走 `super.start()`。
                 // `CamelPanic.start`: `standUpInstantly()` before `super.start()`.
                 if cx.mob.mob_type.is_camel() {
-                    super::super::camel::stand_up_instantly(cx.mob, cx.time);
+                    super::super::camel::stand_up_instantly_in(cx.me, cx.mob, cx.ctx, cx.time);
                 }
                 cx.memories.set(IsPanicking, MemoryValue::Bool(true));
                 cx.memories.erase(WalkTarget);

@@ -531,7 +531,10 @@ mod tests {
                 // 没上鞍时任意刻度都不响应（`canJump()` 为假）。
                 // Without a saddle no scale reacts (`canJump()` is false).
                 for scale in [0, -5, 100] {
-                    assert!(!crate::entity::mob::start_riding_jump(me, mob, scale));
+                    assert_eq!(
+                        crate::entity::mob::start_riding_jump(me, mob, scale, 0),
+                        crate::entity::mob::RidingJump::Refused
+                    );
                 }
                 assert!(!state(mob).standing);
                 assert!(mob.events.is_empty());
@@ -542,9 +545,15 @@ mod tests {
                 mob.equipment
                     .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
                 state(mob).eating = true;
-                assert!(!crate::entity::mob::start_riding_jump(me, mob, 0));
+                assert_eq!(
+                    crate::entity::mob::start_riding_jump(me, mob, 0, 0),
+                    crate::entity::mob::RidingJump::Refused
+                );
                 assert!(!state(mob).standing);
-                assert!(crate::entity::mob::start_riding_jump(me, mob, 90));
+                assert_eq!(
+                    crate::entity::mob::start_riding_jump(me, mob, 90, 0),
+                    crate::entity::mob::RidingJump::Jumped
+                );
                 {
                     let state = state(mob);
                     assert!(state.standing);

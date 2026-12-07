@@ -459,10 +459,11 @@ struct Case {
     /// Grazing scenes: the current state id of every `blocks` cell per tick, same order.
     #[serde(default)]
     block_steps: Option<Vec<Vec<u32>>>,
-    /// 整个场景刻循环里发出的游戏事件（`名字@x,y,z`），只有打开比对的场景才有。
+    /// 整个场景刻循环里发出的游戏事件（`名字@x,y,z|来源|状态`，见 [`game_event_line`]），
+    /// 只有打开比对的场景才有。
     ///
-    /// Game events emitted by the whole tick loop (`name@x,y,z`), present only for
-    /// scenes that opt in.
+    /// Game events emitted by the whole tick loop (`name@x,y,z|source|state`, see
+    /// [`game_event_line`]), present only for scenes that opt in.
     #[serde(default)]
     game_events: Option<Vec<String>>,
     /// 致死伤害的种类：0 玩家攻击，1 摔落，2 着火。
@@ -4778,6 +4779,11 @@ impl Report {
                 }
             }
             freeze_born_items(&mut level, &mut ticks, &spawn_public);
+            // 官方假世界不 tick 场景里新生成的掉落物和经验球（`trackOrbs` 只在下界编号场景里开，
+            // 那些场景不比游戏事件），它们自己发的游戏事件（落地等）两边都不比。
+            // Vanilla's fake level never ticks items and orbs born during the scene
+            // (`trackOrbs` is on only for nether-id scenes, which compare no game events), so
+            // the events they emit themselves (landing and so on) are compared on neither side.
             born_items.extend(
                 spawn_public
                     .iter()
@@ -4785,6 +4791,7 @@ impl Report {
                         matches!(
                             public.kind,
                             mc_bamboo_blocks::entity::KindPublic::Item { .. }
+                                | mc_bamboo_blocks::entity::KindPublic::ExperienceOrb { .. }
                         )
                     })
                     .map(|public| public.uid),
@@ -5032,15 +5039,20 @@ impl Report {
                         .source_entity
                         .is_some_and(|uid| born_items.contains(&uid))
                 })
-                .map(|(event, at, _)| {
-                    format!(
-                        "{}@{},{},{}",
-                        event.full_name(),
-                        egg::SpawnEggDataCase::java_double(at.x),
-                        egg::SpawnEggDataCase::java_double(at.y),
-                        egg::SpawnEggDataCase::java_double(at.z)
-                    )
+                // 和 Java 一侧的 `skipPlayerHurtEvents` 一样，不比玩家自己的受伤 / 死亡事件：
+                // 场景里的玩家只按效果扣血，不走玩家受伤链路。
+                // Like `skipPlayerHurtEvents` on the Java side, skip the players' own hurt and
+                // death events: scene players only take health from effects.
+                .filter(|(event, _, context)| {
+                    !(matches!(
+                        event,
+                        mc_bamboo_blocks::game_event::GameEvent::EntityDamage
+                            | mc_bamboo_blocks::game_event::GameEvent::EntityDie
+                    ) && context
+                        .source_entity
+                        .is_some_and(|uid| case.players.iter().any(|player| player.id == uid)))
                 })
+                .map(|(event, at, context)| game_event_line(event, at, &context))
                 .collect();
             if &ours != expected {
                 self.mismatch(format!(
@@ -8169,4 +8181,27 @@ impl Report {
             ));
         }
     }
+}
+
+/// 游戏事件对拍的一行：`名字@x,y,z|来源实体 ID|受影响状态 ID`，没有的写 -1，和 Java 一侧
+/// `FakeLevel.gameEventSources` 的写法一样。
+///
+/// One game event oracle line: `name@x,y,z|source entity id|affected state id`, -1 when
+/// absent, written like `FakeLevel.gameEventSources` on the Java side.
+pub(super) fn game_event_line(
+    event: mc_bamboo_blocks::game_event::GameEvent,
+    at: Vec3,
+    context: &mc_bamboo_blocks::game_event::dispatch::EventContext,
+) -> String {
+    format!(
+        "{}@{},{},{}|{}|{}",
+        event.full_name(),
+        egg::SpawnEggDataCase::java_double(at.x),
+        egg::SpawnEggDataCase::java_double(at.y),
+        egg::SpawnEggDataCase::java_double(at.z),
+        context.source_entity.unwrap_or(-1),
+        context
+            .affected_state
+            .map_or(-1, |state| i64::from(state.0))
+    )
 }

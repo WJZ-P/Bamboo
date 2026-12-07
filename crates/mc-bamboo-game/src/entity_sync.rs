@@ -868,11 +868,36 @@ fn start_riding_jump(region: &mut Region, id: PlayerId, scale: i32) {
     let Some(vehicle) = player.riding.vehicle else {
         return;
     };
+    let time = region.tick.game_time();
+    let mut emit_action = None;
     region.entities.with_mut(vehicle, |entity| {
         entity.with_mob(|me, mob| {
-            mc_bamboo_blocks::entity::mob::start_riding_jump(me, mob, scale);
+            if mc_bamboo_blocks::entity::mob::start_riding_jump(me, mob, scale, time)
+                == mc_bamboo_blocks::entity::mob::RidingJump::Dashed
+            {
+                emit_action = Some(me.position);
+            }
         })
     });
+    // `Camel.handleStartJump` / `AbstractNautilus.handleStartJump` 以载具为源发 `ENTITY_ACTION`。
+    // `Camel.handleStartJump` / `AbstractNautilus.handleStartJump` emit `ENTITY_ACTION` from
+    // the vehicle.
+    if let Some(position) = emit_action
+        && region.has_game_event_observers()
+    {
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.game_event_with_entity(
+                mc_bamboo_blocks::game_event::GameEvent::EntityAction,
+                position,
+                Some(vehicle),
+                None,
+            );
+            world.into_effects()
+        };
+        crate::interaction::send_effects(region, None, &effects);
+    }
 }
 
 /// `STOP_RIDING_JUMP`：官方 `handleStopJump` 是空的，这里只确认载具还在。

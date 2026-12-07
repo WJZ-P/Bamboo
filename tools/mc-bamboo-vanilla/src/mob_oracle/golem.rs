@@ -109,6 +109,10 @@ pub(super) struct GolemCase {
     raining: bool,
     hot: bool,
     no_grief: bool,
+    /// 整段刻循环的游戏事件（`名字@x,y,z|来源|状态`）。
+    ///
+    /// The whole tick loop's game events (`name@x,y,z|source|state`).
+    game_events: Vec<String>,
     frames: Vec<GolemFrame>,
 }
 
@@ -260,6 +264,7 @@ impl Report {
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let (golem_id, prey_id) = case.spawn(&mut World::new(&mut level, &mut ticks));
+        level.game_event_listeners.observed = Some(Vec::new());
         let mut seen_snow = 0;
         let mut seen_spawns = 0;
         for (tick, expected) in case.frames.iter().enumerate() {
@@ -400,10 +405,36 @@ impl Report {
                 return;
             }
         }
+        let events: Vec<String> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            // 和 Java 一侧 `golemSceneEvent` 一样：只留没有来源或来源是傀儡、猎物、玩家的，
+            // 去掉新生成的雪球首刻的 `PROJECTILE_SHOOT`（官方假世界不 tick 它们）。
+            // Like `golemSceneEvent` on the Java side: keep events without a source or sourced
+            // by the golem, the prey or the player, and drop the spawned snowballs' first-tick
+            // `PROJECTILE_SHOOT` (vanilla's fake level never ticks them).
+            .filter(|(event, _, context)| {
+                *event != mc_bamboo_blocks::game_event::GameEvent::ProjectileShoot
+                    && context.source_entity.is_none_or(|uid| {
+                        uid == golem_id || uid == case.player_id || Some(uid) == prey_id
+                    })
+            })
+            .map(|(event, at, context)| super::game_event_line(event, at, &context))
+            .collect();
+        if events != case.game_events {
+            self.mismatch(format!(
+                "{} game events: official {:?}, bamboo {events:?}",
+                case.name, case.game_events
+            ));
+        }
         println!(
-            "{}: {} ticks, {seen_snow} snow, {seen_spawns} spawns",
+            "{}: {} ticks, {seen_snow} snow, {seen_spawns} spawns, {} game events",
             case.name,
-            case.frames.len()
+            case.frames.len(),
+            events.len()
         );
     }
 }

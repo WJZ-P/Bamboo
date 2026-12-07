@@ -316,6 +316,7 @@ fn roar(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             blocked_by_item(me, mob, ctx, blocked);
         }
     }
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     mob.events.push(MobEvent::EntityEvent { event: 69 });
 }
 
