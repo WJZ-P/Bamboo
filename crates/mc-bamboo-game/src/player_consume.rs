@@ -392,6 +392,30 @@ pub(crate) fn tick(region: &mut Region) {
             }
             continue;
         }
+        if crate::player_horn::is_horn(using.item) {
+            // `updateUsingItem`：`--useItemRemaining == 0` 才收尾，时长不是正数的永远吹不完。
+            // `completeUsingItem` 对山羊角不吃不扣：给本人发实体事件 9，再 `stopUsingItem`。
+            //
+            // `updateUsingItem` completes only when the decrement hits zero, so a
+            // non-positive duration never finishes. Completing a horn consumes nothing:
+            // entity event 9 to the user, then `stopUsingItem`.
+            using.remaining = using.remaining.saturating_sub(1);
+            if using.remaining != 0 {
+                continue;
+            }
+            let hand = using.hand;
+            player.use_item = None;
+            player.sync.metadata_dirty = true;
+            let used = player.inventory.held(hand).clone();
+            crate::player_horn::complete(region, id);
+            use_vibration(
+                region,
+                id,
+                &used,
+                mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+            );
+            continue;
+        }
         if using.remaining > 0 {
             using.remaining -= 1;
         }

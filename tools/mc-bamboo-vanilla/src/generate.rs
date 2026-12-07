@@ -79,6 +79,7 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     write_file(output_dir, "post_attack.rs", &post_attack)?;
     write_file(output_dir, "items.rs", &items)?;
     write_file(output_dir, "jukebox_songs.rs", &jukebox_songs_file(data))?;
+    write_file(output_dir, "instruments.rs", &instruments_file(data))?;
     write_file(output_dir, "potions.rs", &potions_file(data))?;
     write_file(output_dir, "recipes.rs", &recipes)?;
     write_file(output_dir, "light.rs", &light)?;
@@ -1079,6 +1080,59 @@ fn jukebox_songs_file(data: &VersionData) -> String {
     out
 }
 
+/// `Instruments.bootstrap` 注册的乐器（山羊角），按注册表 ID 排列。
+fn instruments_file(data: &VersionData) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "/// 一种乐器：声音、吹奏时长（秒）、听得见的范围和每次吹奏的耐久消耗。"
+    );
+    let _ = writeln!(out, "/// 下标是 `minecraft:instrument` 的注册表 ID。");
+    let _ = writeln!(out, "#[derive(Debug, Clone, Copy, PartialEq)]");
+    let _ = writeln!(out, "pub struct InstrumentDef {{");
+    let _ = writeln!(out, "    pub name: &'static str,");
+    let _ = writeln!(out, "    /// `sound_event` 的注册表 ID。");
+    let _ = writeln!(out, "    pub sound: u16,");
+    let _ = writeln!(out, "    pub use_duration: f32,");
+    let _ = writeln!(out, "    pub range: f32,");
+    let _ = writeln!(out, "    pub durability_damage: i32,");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "/// `Instruments.bootstrap`，按注册表 ID 排列，不是按注册函数的调用顺序。"
+    );
+    let _ = writeln!(
+        out,
+        "pub static INSTRUMENTS: [InstrumentDef; {}] = [",
+        data.instruments.len()
+    );
+    for instrument in &data.instruments {
+        let _ = writeln!(
+            out,
+            "    InstrumentDef {{ name: {:?}, sound: {}, use_duration: {}, range: {}, durability_damage: {} }},",
+            instrument.name,
+            instrument.sound,
+            float_literal(instrument.use_duration),
+            float_literal(instrument.range),
+            instrument.durability_damage
+        );
+    }
+    let _ = writeln!(out, "];");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "/// 按注册表 ID 取一种乐器。ID 不在表里时是 `None`。");
+    let _ = writeln!(
+        out,
+        "pub fn get(id: i32) -> Option<&'static InstrumentDef> {{"
+    );
+    let _ = writeln!(
+        out,
+        "    usize::try_from(id).ok().and_then(|id| INSTRUMENTS.get(id))"
+    );
+    let _ = writeln!(out, "}}");
+    out
+}
+
 /// `f32` 的 `Display` 会把整数打成 `71`，生成的字面量要写成 `71.0`。
 fn float_literal(value: f32) -> String {
     let text = value.to_string();
@@ -1209,8 +1263,9 @@ fn environment_file(data: &VersionData) -> Result<String, String> {
         .get("period_ticks")
         .and_then(Value::as_i64)
         .ok_or("the day timeline has no period_ticks")?;
-    let bees = or_bool_window(&day, "minecraft:gameplay/bees_stay_in_hive")?;
-    let creaking = or_bool_window(&day, "minecraft:gameplay/creaking_active")?;
+    let bees = bool_window(&day, "minecraft:gameplay/bees_stay_in_hive", "or")?;
+    let creaking = bool_window(&day, "minecraft:gameplay/creaking_active", "or")?;
+    let eyeblossom = bool_window(&day, "minecraft:gameplay/eyeblossom_open", "override")?;
     let mut out = String::new();
     let _ = writeln!(out, "/// 主世界「蜜蜂留在巢里」时间线的关键帧。");
     let _ = writeln!(out, "///");
@@ -1236,6 +1291,20 @@ fn environment_file(data: &VersionData) -> Result<String, String> {
         out,
         "pub const CREAKING_ACTIVE_END_TICK: i64 = {};",
         creaking.1
+    );
+    let _ = writeln!(
+        out,
+        "/// 主世界「眼眸花张开」时间线的关键帧。这条轨迹是覆盖，不是 `or`。"
+    );
+    let _ = writeln!(
+        out,
+        "pub const EYEBLOSSOM_OPEN_START_TICK: i64 = {};",
+        eyeblossom.0
+    );
+    let _ = writeln!(
+        out,
+        "pub const EYEBLOSSOM_OPEN_END_TICK: i64 = {};",
+        eyeblossom.1
     );
     Ok(out)
 }
@@ -1395,19 +1464,20 @@ fn bed_rule(rule: &BedRuleFact) -> Result<String, String> {
     ))
 }
 
-/// 读一条 `or` 叠加的布尔轨迹：恰好两帧，先真后假，返回 `(真起点, 假起点)`。
-fn or_bool_window(day: &serde_json::Value, name: &str) -> Result<(i64, i64), String> {
+/// 读一条布尔轨迹：叠加方式是 `modifier`（缺省是 `override`），恰好两帧，先真后假，
+/// 返回 `(真起点, 假起点)`。
+fn bool_window(day: &serde_json::Value, name: &str, modifier: &str) -> Result<(i64, i64), String> {
     use serde_json::Value;
     let track = day
         .get("tracks")
         .and_then(|tracks| tracks.get(name))
         .ok_or_else(|| format!("{name} is not in the day timeline"))?;
-    let modifier = track
+    let found = track
         .get("modifier")
         .and_then(Value::as_str)
-        .unwrap_or("or");
-    if modifier != "or" {
-        return Err(format!("unexpected {name} modifier: {modifier}"));
+        .unwrap_or("override");
+    if found != modifier {
+        return Err(format!("unexpected {name} modifier: {found}"));
     }
     let mut frames = Vec::new();
     for frame in track
@@ -1447,6 +1517,7 @@ pub mod entity_types;
 pub mod environment;
 pub mod gamerules;
 pub mod heightmaps;
+pub mod instruments;
 pub mod item_components;
 pub mod item_damage;
 pub mod items;

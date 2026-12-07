@@ -2819,6 +2819,15 @@ impl<'a> World<'a> {
         self.level.creaking_active()
     }
 
+    /// `EnvironmentAttributeSystem.getValue(EYEBLOSSOM_OPEN, pos)`：眼眸花该不该张开；
+    /// `None` 是 `TriState.DEFAULT`，眼眸花保持原样。
+    ///
+    /// Whether eyeblossoms should be open; `None` is `TriState.DEFAULT`, which keeps
+    /// them as they are.
+    pub fn eyeblossom_open(&self, _pos: BlockPos) -> Option<bool> {
+        self.level.eyeblossom_open()
+    }
+
     /// `Level.isThundering()`：雷暴强度和雨强的乘积超过 0.9 才算打雷。
     pub fn is_thundering(&self) -> bool {
         self.level.block_weather().is_thundering()
@@ -7745,6 +7754,7 @@ mod tests {
                 | Effect::Particles { .. }
                 | Effect::BlockParticles { .. }
                 | Effect::VibrationParticle { .. }
+                | Effect::TrailParticle { .. }
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)
                 | Effect::EndCrystalDestroyed { .. }

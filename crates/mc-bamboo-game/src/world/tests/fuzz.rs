@@ -150,6 +150,12 @@ impl Remote {
             match index {
                 0 => self.flags = reader.u8().unwrap(),
                 6 => self.pose = reader.varint().unwrap(),
+                // 使用物品位：随机请求里吃喝、举盾会改它，模型不比它，只跳过这个字节。
+                // The using-item flags: random eating or blocking changes them; the model
+                // skips the byte without comparing it.
+                8 => {
+                    reader.u8().unwrap();
+                }
                 9 => self.health = f32::from_bits(reader.i32().unwrap() as u32),
                 15 => self.main_hand = reader.varint().unwrap(),
                 16 => self.model_parts = reader.u8().unwrap(),

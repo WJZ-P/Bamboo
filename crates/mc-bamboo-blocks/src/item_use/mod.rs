@@ -10,6 +10,7 @@
 //! | `DebugStickItem` | 管理员右键改属性，见 [`debug_stick`] |
 //! | `BrushItem` | 开始刷，使用刻见 [`crate::brush`] |
 //! | `BoneMealItem` | 催熟方块，或者在水里长海草，见 [`bone_meal`] |
+//! | `PotionItem`（喷溅、滞留药水继承它） | 水瓶把泥土类方块浇成泥，见 [`potion`] |
 //!
 //! 别的物品类的 `useOn` 要生成实体、看物品组件，或者只改手上的物品（刷怪蛋、矿车、指南针这些），
 //! 这里返回 `Pass`。`mc-bamboo-vanilla` 的 oracle 排除表列着它们和原因。
@@ -37,6 +38,7 @@ mod ignite;
 mod lead;
 pub(crate) use ignite::can_light;
 mod minecart;
+mod potion;
 mod shears;
 pub(crate) mod spawn_egg;
 mod transformer;
@@ -61,6 +63,9 @@ pub(crate) fn use_on(world: &mut World, item: &Item, ctx: &UseContext) -> Intera
         // `BrushItem.useOn` 只开始使用物品，结果总是 `CONSUME`。
         ItemKind::Brush => InteractionResult::Consume,
         ItemKind::BoneMeal => bone_meal::use_on(world, ctx),
+        // `PotionItem.useOn`（喷溅、滞留药水继承它）：水瓶把泥土类方块浇成泥。
+        // `PotionItem.useOn`, inherited by splash and lingering potions: water makes mud.
+        _ if potion::is_potion(ctx.item) => potion::use_on(world, ctx),
         _ if ctx.item == items::FIREWORK_ROCKET => firework::use_on(world, ctx),
         _ if ctx.item == items::LEAD => lead::use_on(world, ctx),
         // `EndCrystalItem.useOn`：黑曜石或基岩上面放一颗水晶。

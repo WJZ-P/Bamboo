@@ -192,6 +192,29 @@ fn apply_actions(region: &mut Region, id: PlayerId, actions: Vec<fx::Action>) {
                 rebuild = true;
             }
             fx::Action::Freeze(req) => freeze(region, id, &req),
+            fx::Action::ReplaceBlock {
+                pos,
+                state,
+                predicate,
+                game_event,
+            } => edit_block(region, id, pos, game_event, |world| {
+                // `ReplaceBlock.apply`：谓词缺省通过；`simple_state_provider` 不取随机数。
+                // `ReplaceBlock.apply`: an absent predicate passes; a simple provider draws nothing.
+                predicate
+                    .is_none_or(|predicate| predicate.test(pos, &mut |at| world.block_state(at)))
+                    .then_some(state)
+            }),
+            fx::Action::SetBlockProperties {
+                pos,
+                properties,
+                game_event,
+            } => edit_block(region, id, pos, game_event, |world| {
+                // `SetBlockProperties.apply`：改出来和原来一样就不写。
+                // `SetBlockProperties.apply`: an unchanged state is not written.
+                let old = world.block_state(pos);
+                let state = fx::apply_block_properties(old, properties);
+                (state != old).then_some(state)
+            }),
             fx::Action::DamageItem { slot, amount } => damage_boots(region, id, slot, amount),
             fx::Action::SoulParticles { position } => soul_particles(region, id, position),
             fx::Action::SoulSound { position } => soul_sound(region, id, position),
@@ -279,6 +302,36 @@ fn freeze(region: &mut Region, id: PlayerId, req: &fx::FreezeRequest) {
                     None,
                 );
             }
+        }
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, Some(id), &effects);
+}
+
+/// 附魔 `replace_block` / `set_block_properties` 的落地：`decide` 读世界给出要写的状态（`None`
+/// 是不写），`setBlockAndUpdate` 成功时以玩家为来源在方块中心发 `trigger_game_event`
+/// （`Level.gameEvent(Entity, Holder, BlockPos)`）。
+///
+/// Apply enchantment `replace_block` / `set_block_properties`: `decide` reads the world
+/// and returns the state to write (`None` writes nothing); a successful
+/// `setBlockAndUpdate` emits `trigger_game_event` at the block centre sourced by the player.
+fn edit_block(
+    region: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    game_event: Option<mc_bamboo_blocks::game_event::GameEvent>,
+    decide: impl FnOnce(&World) -> Option<BlockState>,
+) {
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let Some(state) = decide(&world) else {
+            return;
+        };
+        if world.set_block_and_update(pos, state)
+            && let Some(event) = game_event
+        {
+            world.game_event_at_block(event, pos, Some(id.0), None);
         }
         world.into_effects()
     };
@@ -856,6 +909,72 @@ mod tests {
             .expect("boots");
         assert_eq!(mc_bamboo_blocks::durability::damage_of(worn), Some(0));
         assert!(region.pending_triggers.is_empty());
+    }
+
+    /// 附魔 `replace_block`：谓词不过不写；写成功后以玩家为来源在方块中心发事件。
+    /// `set_block_properties`：状态不变不写也不发事件。
+    #[test]
+    fn enchantment_block_effects_write_and_emit() {
+        use mc_bamboo_blocks::{
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            game_event::GameEvent,
+        };
+        static ON_STONE: fx::BlockPredicate = fx::BlockPredicate::MatchingBlocks {
+            offset: (0, -1, 0),
+            blocks: &[blocks::STONE],
+        };
+        let (mut region, id) = boots_region(mc_bamboo_protocol::packet::play::GameMode::Survival);
+        let sensor = BlockPos::new(4, 64, 0);
+        let target = BlockPos::new(0, 64, 0);
+        region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
+        {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+        }
+        let candidate = |region: &Region| {
+            region
+                .block_entities
+                .get::<SculkSensorEntity>(sensor)
+                .and_then(SculkSensorEntity::candidate)
+                .map(|(event, pos, _)| (event, pos))
+        };
+        let replace = fx::Action::ReplaceBlock {
+            pos: target,
+            state: BlockState(blocks::FURNACE),
+            predicate: Some(ON_STONE),
+            game_event: Some(GameEvent::BlockPlace),
+        };
+        region.chunks.set_block(target.below(), blocks::DIRT);
+        apply_actions(&mut region, id, vec![replace.clone()]);
+        assert_ne!(region.chunks.block(target), Some(blocks::FURNACE));
+        assert_eq!(candidate(&region), None);
+        region.chunks.set_block(target.below(), blocks::STONE);
+        apply_actions(&mut region, id, vec![replace]);
+        assert_eq!(region.chunks.block(target), Some(blocks::FURNACE));
+        assert_eq!(
+            candidate(&region),
+            Some((GameEvent::BlockPlace, Vec3::new(0.5, 64.5, 0.5)))
+        );
+        let unchanged = fx::Action::SetBlockProperties {
+            pos: target,
+            properties: &[("lit", "false")],
+            game_event: Some(GameEvent::BlockChange),
+        };
+        apply_actions(&mut region, id, vec![unchanged]);
+        assert_eq!(region.chunks.block(target), Some(blocks::FURNACE));
+        assert_eq!(
+            candidate(&region),
+            Some((GameEvent::BlockPlace, Vec3::new(0.5, 64.5, 0.5)))
+        );
+        let lit = fx::Action::SetBlockProperties {
+            pos: target,
+            properties: &[("lit", "true")],
+            game_event: None,
+        };
+        apply_actions(&mut region, id, vec![lit]);
+        let state = BlockState(region.chunks.block(target).expect("loaded"));
+        assert_eq!(state.property_text("lit"), Some("true"));
     }
 
     /// 冰霜行者 `ReplaceDisk` 结冰时向监听者发 `BLOCK_PLACE`（来源为玩家，位置在冰格中心）。

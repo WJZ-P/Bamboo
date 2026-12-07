@@ -15,7 +15,7 @@ use mc_bamboo_data::{
     tags::item_tags,
 };
 use mc_bamboo_protocol::{
-    components::{ComponentPatch, ComponentValue, defaults, value::BannerLayer},
+    components::{ComponentValue, value::BannerLayer},
     item::ItemStack,
 };
 
@@ -54,6 +54,20 @@ fn play_cauldron_sound(world: &mut World, pos: BlockPos, sound: &str) {
     world.play_block_sound(pos, sound_event(sound), 1.0, 1.0);
 }
 
+/// 倒进锅里之后的 `level.gameEvent(null, FLUID_PLACE, pos)`（`emptyBucket`、倒水瓶）。
+///
+/// `level.gameEvent(null, FLUID_PLACE, pos)` after pouring (`emptyBucket`, a water bottle).
+fn fluid_placed(world: &mut World, pos: BlockPos) {
+    world.game_event_at_block(crate::game_event::GameEvent::FluidPlace, pos, None, None);
+}
+
+/// 从锅里舀走之后的 `level.gameEvent(null, FLUID_PICKUP, pos)`（`fillBucket`、装水瓶）。
+///
+/// `level.gameEvent(null, FLUID_PICKUP, pos)` after scooping (`fillBucket`, filling a bottle).
+fn fluid_picked_up(world: &mut World, pos: BlockPos) {
+    world.game_event_at_block(crate::game_event::GameEvent::FluidPickup, pos, None, None);
+}
+
 /// `emptyBucket`：倒进去，放倒空的声音，创造模式按 `createFilledResult` 补一个空桶。
 ///
 /// `emptyBucket`: pour, play the empty sound, then `createFilledResult` may add an empty bucket.
@@ -67,6 +81,7 @@ fn pour_bucket(
 ) -> InteractionResult {
     world.set_block_and_update(pos, filled);
     play_cauldron_sound(world, pos, sound);
+    fluid_placed(world, pos);
     record_fill(world, ctx, ItemStack::new(replacement, 1), true);
     InteractionResult::Success
 }
@@ -110,6 +125,7 @@ fn scoop_bucket(
     };
     world.set_block_and_update(pos, BlockState(blocks::CAULDRON));
     play_cauldron_sound(world, pos, sound);
+    fluid_picked_up(world, pos);
     record_fill(world, ctx, ItemStack::new(replacement, 1), true);
     InteractionResult::Success
 }
@@ -146,47 +162,18 @@ fn is_dyed_shulker_box(item: i32) -> bool {
     item != items::SHULKER_BOX && block_of_item(item).is_a(BlockAncestor::ShulkerBoxBlock)
 }
 
-/// 官方 `ItemStack.get`：空物品堆没有组件，没传物品堆时看默认组件。
-///
-/// `ItemStack.get`: an empty stack has no components. With no stack, use the item defaults.
-fn component_of(ctx: &UseContext, kind: i32) -> Option<ComponentValue> {
-    let (item, patch) = match ctx.stack {
-        Some(stack) if stack.is_empty() => return None,
-        Some(stack) => (stack.item, stack.patch()),
-        None => (ctx.item, ComponentPatch::new()),
-    };
-    defaults::resolve(item, &patch, kind).cloned()
-}
-
-/// 官方 `PotionContents.is(Potions.WATER)`：是水，而且没有自定义效果。
-///
-/// `PotionContents.is(Potions.WATER)`: the potion is water and has no custom effects.
-fn is_water_potion(ctx: &UseContext) -> bool {
-    let Some(water) = item_exchange::water_potion_id() else {
-        return false;
-    };
-    match component_of(ctx, kinds::POTION_CONTENTS) {
-        Some(ComponentValue::PotionContents {
-            potion: Some(id),
-            custom_effects,
-            ..
-        }) => id == water && custom_effects.is_empty(),
-        _ => false,
-    }
-}
-
 /// 官方 `ItemStack.has(DataComponents.DYED_COLOR)`。
 ///
 /// `ItemStack.has(DataComponents.DYED_COLOR)`.
 fn has_dyed_color(ctx: &UseContext) -> bool {
-    component_of(ctx, kinds::DYED_COLOR).is_some()
+    ctx.component(kinds::DYED_COLOR).is_some()
 }
 
 /// 官方 `getOrDefault(BANNER_PATTERNS, EMPTY)`。
 ///
 /// `getOrDefault(BANNER_PATTERNS, EMPTY)`.
 fn banner_layers(ctx: &UseContext) -> Vec<BannerLayer> {
-    match component_of(ctx, kinds::BANNER_PATTERNS) {
+    match ctx.component(kinds::BANNER_PATTERNS) {
         Some(ComponentValue::BannerPatterns(layers)) => layers,
         _ => Vec::new(),
     }
@@ -221,7 +208,7 @@ fn pour_potion(
     if !state.is(blocks::CAULDRON) && !water {
         return InteractionResult::TryEmptyHandInteraction;
     }
-    if !is_water_potion(ctx) {
+    if !ctx.holds_water_potion() {
         return InteractionResult::TryEmptyHandInteraction;
     }
     // 官方 `createFilledResult` 的 `limitCreativeStackSize` 用默认的 true。
@@ -233,9 +220,10 @@ fn pour_potion(
         BlockState(blocks::WATER_CAULDRON)
     };
     world.set_block_and_update(pos, filled);
-    // `BOTTLE_EMPTY`，在方块换成水之后。
-    // `BOTTLE_EMPTY`, after the block becomes water.
+    // `BOTTLE_EMPTY` 和 `FLUID_PLACE`，在方块换成水之后。
+    // `BOTTLE_EMPTY` and `FLUID_PLACE`, after the block becomes water.
     play_cauldron_sound(world, pos, "minecraft:item.bottle.empty");
+    fluid_placed(world, pos);
     InteractionResult::Success
 }
 
@@ -256,6 +244,7 @@ fn fill_bottle(
     // `BOTTLE_FILL`，在用掉一层水之后。洗染料、旗帜和潜影盒不出声。
     // `BOTTLE_FILL`, after one level of water is used. Dye, banners and shulker boxes stay silent.
     play_cauldron_sound(world, pos, "minecraft:item.bottle.fill");
+    fluid_picked_up(world, pos);
     InteractionResult::Success
 }
 

@@ -1487,6 +1487,20 @@ public final class MobOracle {
         boolean bundleUseScene;
         int[] bundleContents = new int[0];
         int bundleSelected = -1;
+        /**
+         * S6 山羊角：`playHornUse` 按脚本在某刻右键（`ServerPlayerGameMode.useItem`）或松开
+         * （`releaseUsingItem`），逐刻跑 `updateUsingItem` 和 `ItemCooldowns.tick`。
+         * `hornInstrument`：-1 缺省组件，-2 移除组件，否则注册表 ID；`hornInline` 是
+         * [音效 ID（-1 是内联 oracle:horn，固定听距 40），useDuration 位，range 位，耐久消耗]，
+         * 带它时山羊角另有 max_damage 10、damage 0。`hornActions` 是 {刻, 0 右键 / 1 松开}。
+         *
+         * S6 goat horn: `playHornUse` uses (`ServerPlayerGameMode.useItem`) or releases the
+         * horn on scripted ticks and runs `updateUsingItem` and `ItemCooldowns.tick` every tick.
+         */
+        boolean hornUseScene;
+        int hornInstrument = -1;
+        int[] hornInline;
+        final List<int[]> hornActions = new ArrayList<>();
         /** 效果动作：{刻, 0=add 1=clear-one 2=clear-all, 效果 ID, 时长, 等级}。 */
         final List<int[]> effectActions = new ArrayList<>();
         /** 牛的效果动作：{刻, 牛下标, 0=add 1=clear-all, 效果 ID, 时长, 等级}。
@@ -2052,6 +2066,15 @@ public final class MobOracle {
          *
          * S5: bundle long-press scene.
          */
+        Scene hornUse(int ticks, int instrument, int[] inline, int[]... actions) {
+            hornUseScene = true;
+            this.ticks = ticks;
+            hornInstrument = instrument;
+            hornInline = inline;
+            hornActions.addAll(List.of(actions));
+            return this;
+        }
+
         Scene bundleUse(int ticks, int[] contents, int selected) {
             bundleUseScene = true;
             this.ticks = ticks;
@@ -7937,6 +7960,28 @@ public final class MobOracle {
             scenes.add(bundleUseBase("bundle_use_selected", 40,
                     new int[] {itemId(Items.STONE), 1, itemId(Items.DIRT), 7, itemId(Items.APPLE), 1}, 1));
             scenes.add(bundleUseBase("bundle_use_empty", 20, new int[0], -1));
+            // ---- S6：山羊角 ----
+            // ---- S6: goat horns ----
+            // 缺省 ponder：吹一次，冷却中再按（PASS），冷却过后再吹，吹到一半松开。
+            // Default ponder: toot, press again on cooldown (PASS), toot after it, release early.
+            scenes.add(hornUseBase("horn_ponder_cooldown", 180, -1, null,
+                    new int[] {1, 0}, new int[] {60, 0}, new int[] {150, 0}, new int[] {170, 1}));
+            // call_goat_horn（注册表 ID 1）吹满 140 刻，收尾发实体事件 9。
+            // call_goat_horn (registry id 1) held for the full 140 ticks.
+            scenes.add(hornUseBase("horn_call_complete", 145, 1, null, new int[] {1, 0}));
+            // 内联乐器：注册表音效 7、1 秒、听距 8（音量 0.5），每次扣 3 点耐久。
+            // Inline instrument: registered sound 7, one second, range 8, three damage a toot.
+            scenes.add(hornUseBase("horn_inline_damage", 50, -1,
+                    new int[] {7, Float.floatToRawIntBits(1.0F), Float.floatToRawIntBits(8.0F), 3},
+                    new int[] {1, 0}, new int[] {10, 0}, new int[] {25, 0}));
+            // 内联乐器带内联音效（固定听距 40），2.56 秒 = 51 刻。
+            // Inline instrument with an inline sound (fixed range 40), 2.56 s = 51 ticks.
+            scenes.add(hornUseBase("horn_inline_sound", 60, -1,
+                    new int[] {-1, Float.floatToRawIntBits(2.56F), Float.floatToRawIntBits(64.0F), 0},
+                    new int[] {1, 0}));
+            // 移除了乐器组件：FAIL，什么都不发生。
+            // No instrument component: FAIL, nothing happens.
+            scenes.add(hornUseBase("horn_no_instrument", 10, -2, null, new int[] {1, 0}));
             Scene rabbitHop = new Scene("rabbit_hop").ticks(240);
             rabbitHop.fill(-15, 63, -15, 15, 63, 15, Blocks.GRASS_BLOCK.defaultBlockState());
             rabbitHop.mob(6, 0.5, 64.0, 0.5, 0.0F, 42L, 0);
@@ -8100,6 +8145,13 @@ public final class MobOracle {
             return out;
         }
 
+        private static Scene hornUseBase(String name, int ticks, int instrument, int[] inline,
+                int[]... actions) {
+            Scene scene = new Scene(name).hornUse(ticks, instrument, inline, actions);
+            scene.player(0.5, 64.0, 0.5, Items.AIR);
+            return scene;
+        }
+
         private static Scene bundleUseBase(String name, int ticks, int[] contents, int selected) {
             Scene scene = new Scene(name).bundleUse(ticks, contents, selected);
             scene.player(0.5, 64.0, 0.5, Items.AIR);
@@ -8234,6 +8286,10 @@ public final class MobOracle {
         }
         if (scene.bundleUseScene) {
             playBundleUse(official, out, scene);
+            return;
+        }
+        if (scene.hornUseScene) {
+            playHornUse(official, out, scene);
             return;
         }
         // 每个包场景一份共用收集器：实体事件、音效和同步包按发生顺序进同一串字节。
@@ -35270,6 +35326,171 @@ public final class MobOracle {
      * item at a time over 200 ticks. Each tick compares the use countdown, the
      * bundle contents, spawned item state, and the emitted sound and slot packets.
      */
+    /**
+     * S6 山羊角：右键走官方 `ServerPlayerGameMode.useItem`（冷却判断、`InstrumentItem.use`），
+     * 松开走 `releaseUsingItem`，每刻 `updateUsingItem` 再 `ItemCooldowns.tick`。实体音效走官方
+     * `ServerLevel.playSeededSound` 的实体版本，进 `PlayerList.broadcast` 收集；本人的冷却包和
+     * 实体事件从连接收集。
+     *
+     * S6 goat horn: uses go through vanilla `ServerPlayerGameMode.useItem`, releases through
+     * `releaseUsingItem`, and every tick runs `updateUsingItem` then `ItemCooldowns.tick`. The
+     * entity sound takes the real `ServerLevel.playSeededSound` into `PlayerList.broadcast`;
+     * the user's cooldown packets and entity events come from its connection.
+     */
+    private static void playHornUse(Official official, Writer out, Scene scene) throws Exception {
+        Bytes all = new Bytes(official.registries);
+        all.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
+        StubList list = (StubList) official.server.getPlayerList();
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        level.chunkSource.events = all::add;
+        level.packets = all::add;
+        level.officialEntitySounds = true;
+        list.sounds = all::add;
+        level.nextId = FIRST_ID + 2;
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        setRule(official, GameRules.NATURAL_HEALTH_REGENERATION, false);
+        List<List<String>> steps = new ArrayList<>();
+        List<List<String>> packets = new ArrayList<>();
+        List<List<String>> playerPackets = new ArrayList<>();
+        for (int tick = 0; tick <= scene.ticks; tick++) {
+            steps.add(new ArrayList<>());
+            packets.add(new ArrayList<>());
+            playerPackets.add(new ArrayList<>());
+        }
+        GameProfile profile = new GameProfile(new UUID(1L, 2L), "Oracle0");
+        LifePlayer player = new LifePlayer(official.server, level, profile,
+                ClientInformation.createDefault(), level);
+        player.setId(FIRST_ID);
+        double[] at = scene.players.get(0);
+        player.setPos(at[0], at[1], at[2]);
+        setRandom(player, ENTITY_RANDOM_SEED);
+        player.setYRot(0.0F);
+        player.setGameMode(GameType.SURVIVAL);
+        ItemStack horn = new ItemStack(Items.GOAT_HORN);
+        if (scene.hornInline != null) {
+            Holder<net.minecraft.sounds.SoundEvent> sound = scene.hornInline[0] < 0
+                    ? Holder.direct(new net.minecraft.sounds.SoundEvent(
+                            Identifier.parse("oracle:horn"), java.util.Optional.of(40.0F)))
+                    : BuiltInRegistries.SOUND_EVENT.get(scene.hornInline[0]).orElseThrow();
+            net.minecraft.world.item.Instrument instrument = new net.minecraft.world.item.Instrument(
+                    sound, Float.intBitsToFloat(scene.hornInline[1]),
+                    Float.intBitsToFloat(scene.hornInline[2]), scene.hornInline[3],
+                    Component.empty());
+            horn.set(DataComponents.INSTRUMENT,
+                    new net.minecraft.world.item.component.InstrumentComponent(Holder.direct(instrument)));
+            horn.set(DataComponents.MAX_DAMAGE, 10);
+            horn.set(DataComponents.DAMAGE, 0);
+        } else if (scene.hornInstrument == -2) {
+            horn.remove(DataComponents.INSTRUMENT);
+        } else if (scene.hornInstrument >= 0) {
+            horn.set(DataComponents.INSTRUMENT, new net.minecraft.world.item.component.InstrumentComponent(
+                    official.registries.lookupOrThrow(Registries.INSTRUMENT)
+                            .get(scene.hornInstrument).orElseThrow()));
+        }
+        player.getInventory().setItem(player.getInventory().getSelectedSlot(), horn);
+        Bytes self = new Bytes(official.registries);
+        self.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundSoundEntityPacket
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundCooldownPacket
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
+        RecordingListener connection = allocate(RecordingListener.class);
+        put(ServerGamePacketListenerImpl.class, connection, "player", player);
+        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                connection, "server", official.server);
+        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
+        connection.bytes = self;
+        put(ServerPlayer.class, player, "connection", connection);
+        player.initInventoryMenu();
+        level.lifePlayer = player;
+        level.playersList().add(player);
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        Method update = LivingEntity.class.getDeclaredMethod("updateUsingItem", ItemStack.class);
+        update.setAccessible(true);
+        java.lang.reflect.Method detect = LivingEntity.class.getDeclaredMethod("detectEquipmentUpdates");
+        detect.setAccessible(true);
+        detect.invoke(player);
+
+        // 统计计数器按 UUID 跨场景共用，只比这一场的增量。
+        // The stats counter is shared across scenes by UUID; compare this scene's delta.
+        int usedBefore = player.getStats().getValue(
+                net.minecraft.stats.Stats.ITEM_USED.get(Items.GOAT_HORN));
+        steps.get(0).add(hornUseStepJson(player, usedBefore));
+        all.take(); self.take();
+        for (int tick = 1; tick <= scene.ticks; tick++) {
+            level.gameTime++;
+            putInt(Entity.class, player, "tickCount", getInt(Entity.class, player, "tickCount") + 1);
+            for (int[] action : scene.hornActions) {
+                if (action[0] != tick) continue;
+                if (action[1] == 0) {
+                    player.gameMode.useItem(player, level,
+                            player.getItemInHand(InteractionHand.MAIN_HAND), InteractionHand.MAIN_HAND);
+                } else {
+                    player.releaseUsingItem();
+                }
+            }
+            ItemStack held = player.getItemInHand(InteractionHand.MAIN_HAND);
+            if (player.isUsingItem()) {
+                update.invoke(player, held);
+            }
+            player.getCooldowns().tick();
+            steps.get(tick).add(hornUseStepJson(player, usedBefore));
+            packets.get(tick).addAll(all.take());
+            playerPackets.get(tick).addAll(self.take());
+        }
+        StringBuilder line = new StringBuilder(1 << 16);
+        line.append("{\"type\":\"case\",\"name\":").append(jsonString(scene.name));
+        line.append(",\"firstId\":").append(FIRST_ID).append(",\"playerIdBase\":").append(FIRST_ID);
+        line.append(",\"startTime\":").append(START_TIME).append(",\"blocks\":[]");
+        line.append(",\"cows\":[],\"players\":[{\"id\":").append(FIRST_ID);
+        line.append(",\"x\":").append(Double.doubleToRawLongBits(at[0]));
+        line.append(",\"y\":").append(Double.doubleToRawLongBits(at[1]));
+        line.append(",\"z\":").append(Double.doubleToRawLongBits(at[2]));
+        line.append(",\"eye\":0,\"item\":0,\"looting\":0}],\"hurts\":[],\"summons\":[],\"eggs\":[]");
+        line.append(",\"steps\":[[]");
+        for (int tick = 1; tick <= scene.ticks; tick++) line.append(",[]");
+        line.append("],\"packets\":");
+        appendPackets(line, packets);
+        line.append(",\"syncFlags\":null,\"spawns\":null,\"deathKind\":0,\"fireTicks\":0");
+        line.append(",\"interactActions\":[],\"interactions\":null,\"difficulty\":2");
+        line.append(",\"playerHealth\":").append(Float.floatToRawIntBits(scene.playerHealth));
+        line.append(",\"playerAbsorption\":0,\"playerExhaustion\":0");
+        line.append(",\"playerEquipment\":[],\"playerProtection\":[],\"playerActions\":[]");
+        line.append(",\"playerSteps\":");
+        appendPackets(line, steps);
+        line.append(",\"playerPackets\":");
+        appendPackets(line, playerPackets);
+        line.append(",\"keyPackets\":null");
+        line.append(",\"hornUseScene\":{\"instrument\":").append(scene.hornInstrument);
+        if (scene.hornInline != null) {
+            line.append(",\"inline\":[").append(scene.hornInline[0]).append(',')
+                    .append(scene.hornInline[1]).append(',').append(scene.hornInline[2]).append(',')
+                    .append(scene.hornInline[3]).append(']');
+        }
+        line.append(",\"actions\":[");
+        for (int i = 0; i < scene.hornActions.size(); i++) {
+            if (i > 0) line.append(',');
+            int[] action = scene.hornActions.get(i);
+            line.append('[').append(action[0]).append(',').append(action[1]).append(']');
+        }
+        line.append("]}}\n");
+        out.write(line.toString());
+        out.flush();
+    }
+
+    /** S6 逐刻状态：`useItemRemaining`、是否在用、是否冷却、`ITEM_USED` 计数、耐久损耗。 */
+    private static String hornUseStepJson(ServerPlayer player, int usedBefore) throws Exception {
+        ItemStack held = player.getItemInHand(InteractionHand.MAIN_HAND);
+        return "{\"use\":" + getInt(LivingEntity.class, player, "useItemRemaining")
+                + ",\"active\":" + player.isUsingItem()
+                + ",\"cooldown\":" + player.getCooldowns().isOnCooldown(held)
+                + ",\"used\":" + (player.getStats().getValue(
+                        net.minecraft.stats.Stats.ITEM_USED.get(Items.GOAT_HORN)) - usedBefore)
+                + ",\"damage\":" + held.getDamageValue() + "}";
+    }
+
     private static void playBundleUse(Official official, Writer out, Scene scene) throws Exception {
         Bytes all = new Bytes(official.registries);
         all.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket;
@@ -40158,6 +40379,8 @@ public final class MobOracle {
 
         private ServerPlayer bundlePlayer;
         private Bytes bundlePlayerSoundSink;
+        /** S6 山羊角：实体音效走官方 `ServerLevel.playSeededSound`，发 `ClientboundSoundEntityPacket`。 */
+        boolean officialEntitySounds;
 
         @Override
         public void playSeededSound(
@@ -40216,6 +40439,10 @@ public final class MobOracle {
                 float volume,
                 float pitch,
                 long seed) {
+            if (officialEntitySounds) {
+                super.playSeededSound(except, sourceEntity, sound, source, volume, pitch, seed);
+                return;
+            }
             playSeededSound(except, sourceEntity.getX(), sourceEntity.getY(), sourceEntity.getZ(),
                     sound, source, volume, pitch, seed);
         }

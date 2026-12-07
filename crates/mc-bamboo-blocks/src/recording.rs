@@ -899,6 +899,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EnderPearlTeleport { .. } => 29,
         Effect::GuardianElderEffect { .. } => 30,
         Effect::VibrationParticle { .. } => 31,
+        Effect::TrailParticle { .. } => 69,
         Effect::Explode { .. } => 32,
         Effect::PlayerShoulder { .. } => 33,
         Effect::TrialSpawnerTransformBadOmen { .. } => 34,
@@ -1266,6 +1267,20 @@ fn hash_effect(effect: &Effect) -> u64 {
             y.to_bits().hash(&mut hasher);
             z.to_bits().hash(&mut hasher);
             travel.hash(&mut hasher);
+        }
+        Effect::TrailParticle {
+            position,
+            target,
+            color,
+            duration,
+        } => {
+            for value in [
+                position.x, position.y, position.z, target.x, target.y, target.z,
+            ] {
+                value.to_bits().hash(&mut hasher);
+            }
+            color.hash(&mut hasher);
+            duration.hash(&mut hasher);
         }
         Effect::Explode {
             center,
@@ -3375,6 +3390,12 @@ impl Level for Recording<'_> {
     fn creaking_active(&self) -> bool {
         let value = self.level.creaking_active();
         self.time(27, value);
+        value
+    }
+
+    fn eyeblossom_open(&self) -> Option<bool> {
+        let value = self.level.eyeblossom_open();
+        self.time(47, value);
         value
     }
 

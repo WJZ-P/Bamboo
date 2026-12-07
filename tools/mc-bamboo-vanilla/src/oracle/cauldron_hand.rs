@@ -1,12 +1,14 @@
-//! 点到炼药锅时，给手里的物品挂上官方 `CauldronInteractions` 要看的组件。
+//! 给手里的物品挂上官方 `CauldronInteractions` 和 `PotionItem.useOn` 要看的组件。
 //!
-//! 和 `BlockOracle.attachCauldronComponents` 用同一套规则：只在炼药锅上挂，而且旗帜的图案只在
-//! 不蹲着的水炼药锅上挂。别的方块不挂，否则水瓶会把泥土变成泥，带图案的旗帜会写进方块实体。
+//! 和 `BlockOracle.attachCauldronComponents` 用同一套规则：三种药水点哪里都装水（炼药锅看它，
+//! 泥土类方块被它浇成泥）；染料和旗帜图案只在炼药锅上挂，旗帜的图案只在不蹲着的水炼药锅上挂，
+//! 别的方块上带图案的旗帜会写进方块实体。
 //!
-//! Attach the components `CauldronInteractions` inspects, matching
-//! `BlockOracle.attachCauldronComponents`. Only a cauldron gets them, and a banner pattern is
-//! attached only on a water cauldron the player is not sneaking against. Other blocks stay plain:
-//! a water potion turns dirt into mud, and a banner pattern is stored on the block entity.
+//! Attach the components `CauldronInteractions` and `PotionItem.useOn` inspect, matching
+//! `BlockOracle.attachCauldronComponents`. All three potions hold water wherever they click
+//! (cauldrons read it, and it turns dirt into mud); dye and banner patterns are attached only on
+//! cauldrons, and a banner pattern only on a water cauldron the player is not sneaking against,
+//! since elsewhere it would be stored on the block entity.
 
 use mc_bamboo_blocks::{BlockState, state::item_is_tagged};
 use mc_bamboo_data::{blocks, items, registries::data_component_type as kinds, tags::item_tags};
@@ -28,10 +30,13 @@ const WHITE_DYE: i32 = 0;
 ///
 /// The stack to put in the hand for this click. `None` keeps the id-only replay.
 pub(super) fn stack(state: BlockState, item: i32, sneak: bool) -> Option<ItemStack> {
-    if item == items::AIR || !state.is_a(mc_bamboo_data::BlockAncestor::AbstractCauldronBlock) {
+    if item == items::AIR {
         return None;
     }
-    if item == items::POTION {
+    if matches!(
+        item,
+        items::POTION | items::SPLASH_POTION | items::LINGERING_POTION
+    ) {
         return Some(with_set(
             item,
             kinds::POTION_CONTENTS,
@@ -42,6 +47,9 @@ pub(super) fn stack(state: BlockState, item: i32, sneak: bool) -> Option<ItemSta
                 custom_name: None,
             },
         ));
+    }
+    if !state.is_a(mc_bamboo_data::BlockAncestor::AbstractCauldronBlock) {
+        return None;
     }
     if item_is_tagged(item, item_tags::CAULDRON_CAN_REMOVE_DYE) {
         return Some(with_set(

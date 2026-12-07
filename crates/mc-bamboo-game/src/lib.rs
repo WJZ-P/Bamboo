@@ -158,6 +158,7 @@ mod player_fishing;
 mod player_glide;
 mod player_grid;
 pub mod player_health;
+mod player_horn;
 pub mod player_hurt;
 mod player_move;
 pub mod player_potion;
@@ -3639,6 +3640,10 @@ pub fn replay_player_consume(
 mod bundle_use_oracle;
 #[cfg(feature = "oracle-samples")]
 pub use bundle_use_oracle::{BundleUsePackets, BundleUseStep, ReplayBundleUse, replay_bundle_use};
+#[cfg(feature = "oracle-samples")]
+mod horn_use_oracle;
+#[cfg(feature = "oracle-samples")]
+pub use horn_use_oracle::{HornUsePackets, HornUseStep, ReplayHornUse, replay_horn_use};
 
 /// 一次射箭重放的场景：武器、弹药、拉弓刻数、附魔和视角。
 ///

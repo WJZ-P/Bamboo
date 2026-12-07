@@ -1128,6 +1128,46 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     }
                 }
             }
+            Effect::TrailParticle {
+                position,
+                target,
+                color,
+                duration,
+            } => {
+                // TrailParticleOption.STREAM_CODEC：目标点三个 double、颜色 int、时长 VarInt。
+                // TrailParticleOption.STREAM_CODEC: target as three doubles, color int, duration VarInt.
+                let mut options = Vec::new();
+                mc_bamboo_protocol::codec::write_varint(
+                    &mut options,
+                    mc_bamboo_data::registries::particle_type::TRAIL,
+                );
+                for value in [target.x, target.y, target.z] {
+                    mc_bamboo_protocol::codec::write_f64(&mut options, value);
+                }
+                mc_bamboo_protocol::codec::write_i32(&mut options, color);
+                mc_bamboo_protocol::codec::write_varint(&mut options, duration);
+                let packet = mc_bamboo_protocol::packet::play::LevelParticles {
+                    options: &options,
+                    override_limiter: false,
+                    always_show: false,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    x_dist: 0.0,
+                    y_dist: 0.0,
+                    z_dist: 0.0,
+                    max_speed: 0.0,
+                    count: 1,
+                    randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
+                };
+                let frames = encode_frames(&packet);
+                for player in region.players.values() {
+                    let delta = player.position().subtract(position);
+                    if delta.length_sqr() < 32.0 * 32.0 {
+                        region.links.send_frames(player.id, &frames);
+                    }
+                }
+            }
             // 音符盒的声音在方块事件里算好了，这里换成音效包。粒子仍靠方块事件。
             Effect::NoteBlockPlayed {
                 pos,
@@ -2441,6 +2481,13 @@ pub(crate) fn on_use_item_with_maps(
         if blocked {
             return;
         }
+    }
+    // `InstrumentItem.use`：吹山羊角，结果是 `CONSUME`（不挥手）。它整个覆盖了 `Item.use`，
+    // 所以排在可消耗物品前面。
+    // `InstrumentItem.use`: toot a goat horn, `CONSUME` without a swing. It overrides
+    // `Item.use` entirely, so it comes before consumables.
+    if crate::player_horn::use_horn(region, id, hand) {
+        return;
     }
     if crate::player_consume::start(region, id, hand) {
         return;

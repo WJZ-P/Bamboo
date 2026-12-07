@@ -151,6 +151,122 @@ pub fn freeze_cells(
     out
 }
 
+/// `BlockPredicate` 里 `replace_block.predicate` 用得上的子集；别的官方类型以
+/// [`BlockPredicate::Unimplemented`] 占位，判假（和 [`Predicate::Unimplemented`] 一样）。
+///
+/// The subset of `BlockPredicate` usable as `replace_block.predicate`; other vanilla
+/// types are `Unimplemented` and test false.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BlockPredicate {
+    /// `true`。
+    True,
+    /// `matching_blocks`：`offset` 处的方块在列表里（列表是方块的默认状态 ID）。
+    MatchingBlocks {
+        offset: (i32, i32, i32),
+        blocks: &'static [u32],
+    },
+    /// `matching_block_tag`：`offset` 处的方块带这个标签。
+    MatchingBlockTag {
+        offset: (i32, i32, i32),
+        tag: mc_bamboo_data::BlockTag,
+    },
+    /// `not`。
+    Not(&'static BlockPredicate),
+    /// `all_of`。
+    AllOf(&'static [BlockPredicate]),
+    /// `any_of`。
+    AnyOf(&'static [BlockPredicate]),
+    Unimplemented(&'static str),
+}
+
+impl BlockPredicate {
+    /// `BlockPredicate.test(level, pos)`，`state_at` 读世界。组合谓词短路。
+    ///
+    /// `BlockPredicate.test(level, pos)`; `state_at` reads the world. Combinators
+    /// short-circuit.
+    pub fn test(
+        &self,
+        pos: BlockPos,
+        state_at: &mut dyn FnMut(BlockPos) -> crate::state::BlockState,
+    ) -> bool {
+        match *self {
+            Self::True => true,
+            Self::MatchingBlocks { offset, blocks } => {
+                let state = state_at(offset_pos(pos, offset));
+                blocks.iter().any(|&block| state.is(block))
+            }
+            Self::MatchingBlockTag { offset, tag } => {
+                state_at(offset_pos(pos, offset)).is_tagged(tag)
+            }
+            Self::Not(term) => !term.test(pos, state_at),
+            Self::AllOf(terms) => terms.iter().all(|term| term.test(pos, state_at)),
+            Self::AnyOf(terms) => terms.iter().any(|term| term.test(pos, state_at)),
+            Self::Unimplemented(_) => false,
+        }
+    }
+}
+
+/// `BlockPos.offset(Vec3i)`：整数加法按官方回绕。
+fn offset_pos(pos: BlockPos, offset: (i32, i32, i32)) -> BlockPos {
+    BlockPos::new(
+        pos.x.wrapping_add(offset.0),
+        pos.y.wrapping_add(offset.1),
+        pos.z.wrapping_add(offset.2),
+    )
+}
+
+/// `BlockPos.containing(origin).offset(offset)`：两个方块效果都从这里落脚。
+fn containing_offset(origin: Vec3, offset: (i32, i32, i32)) -> BlockPos {
+    offset_pos(
+        BlockPos::new(
+            origin.x.floor() as i32,
+            origin.y.floor() as i32,
+            origin.z.floor() as i32,
+        ),
+        offset,
+    )
+}
+
+/// `replace_block` 的参数。`block_state` 只支持 `simple_state_provider`（固定一个状态，不取
+/// 随机数）。
+///
+/// Parameters of `replace_block`; `block_state` supports `simple_state_provider` only (one
+/// fixed state, no random draws).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplaceBlockSpec {
+    pub state: crate::state::BlockState,
+    pub offset: (i32, i32, i32),
+    /// 缺省时当作通过（`predicate.map(...).orElse(true)`）。
+    pub predicate: Option<BlockPredicate>,
+    pub trigger_game_event: Option<crate::game_event::GameEvent>,
+}
+
+/// `set_block_properties` 的参数：`properties` 是 `BlockItemStateProperties` 的
+/// （属性名，值）表。
+///
+/// Parameters of `set_block_properties`; `properties` is the `BlockItemStateProperties`
+/// list of (name, value) pairs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetBlockPropertiesSpec {
+    pub properties: &'static [(&'static str, &'static str)],
+    pub offset: (i32, i32, i32),
+    pub trigger_game_event: Option<crate::game_event::GameEvent>,
+}
+
+/// `BlockItemStateProperties.apply(state)`：逐项按名字改属性，方块没有这个属性或值读不出来时
+/// 跳过这一项（`updateState` 原样返回）。
+///
+/// `BlockItemStateProperties.apply(state)`: set each named property, skipping names the
+/// block lacks and values that do not parse.
+pub fn apply_block_properties(
+    state: crate::state::BlockState,
+    properties: &[(&str, &str)],
+) -> crate::state::BlockState {
+    properties.iter().fold(state, |state, (name, value)| {
+        state.try_with_text(name, value).unwrap_or(state)
+    })
+}
+
 /// 求值所需的实体状态快照，对应官方 `ENCHANTED_LOCATION` / `ENCHANTED_ENTITY` 上下文。
 ///
 /// The entity-state snapshot needed by the predicates, matching the official loot context.
@@ -242,6 +358,10 @@ pub enum Effect {
     ChangeItemDamage(i32),
     /// `replace_disk`（`EnchantmentEntityEffect`）：每次位置变化都结冰。
     ReplaceDisk(FreezeSpec),
+    /// `replace_block`（`EnchantmentEntityEffect`）：在 `containing(位置) + offset` 换方块。
+    ReplaceBlock(ReplaceBlockSpec),
+    /// `set_block_properties`（`EnchantmentEntityEffect`）：改那一格的方块属性。
+    SetBlockProperties(SetBlockPropertiesSpec),
     /// `spawn_particles`（`minecraft:soul`，`TICK`）。
     SoulParticles,
     /// `play_sound`（`minecraft:particle.soul_escape`，`TICK`）。
@@ -250,8 +370,7 @@ pub enum Effect {
     ///
     /// Effect types vanilla registers but this task does not implement:
     /// `apply_mob_effect`, `damage_entity`, `explode`, `ignite`, `apply_impulse`,
-    /// `apply_exhaustion`, `replace_block`, `run_function`, `set_block_properties`,
-    /// `summon_entity`.
+    /// `apply_exhaustion`, `run_function`, `summon_entity`.
     Unimplemented(&'static str),
 }
 
@@ -271,6 +390,28 @@ pub enum Action {
         id: String,
     },
     Freeze(FreezeRequest),
+    /// `ReplaceBlock.apply`：接线层读世界跑 `predicate`（缺省通过），`setBlockAndUpdate` 成功时
+    /// 以实体为来源在方块中心发 `trigger_game_event`。
+    ///
+    /// `ReplaceBlock.apply`: the caller tests `predicate` against the world (absent passes)
+    /// and, when `setBlockAndUpdate` succeeds, emits `trigger_game_event` at the block centre
+    /// sourced by the entity.
+    ReplaceBlock {
+        pos: BlockPos,
+        state: crate::state::BlockState,
+        predicate: Option<BlockPredicate>,
+        game_event: Option<crate::game_event::GameEvent>,
+    },
+    /// `SetBlockProperties.apply`：接线层读那一格，[`apply_block_properties`] 改出来的状态和原来
+    /// 不同才 `setBlockAndUpdate`，成功时发 `trigger_game_event`。
+    ///
+    /// `SetBlockProperties.apply`: the caller reads the cell and only writes a state that
+    /// [`apply_block_properties`] changed; on success it emits `trigger_game_event`.
+    SetBlockProperties {
+        pos: BlockPos,
+        properties: &'static [(&'static str, &'static str)],
+        game_event: Option<crate::game_event::GameEvent>,
+    },
     DamageItem {
         slot: EquipmentSlot,
         amount: i32,
@@ -335,6 +476,17 @@ impl Effect {
                     height,
                 })]
             }
+            Self::ReplaceBlock(spec) => vec![Action::ReplaceBlock {
+                pos: containing_offset(e.position, spec.offset),
+                state: spec.state,
+                predicate: spec.predicate,
+                game_event: spec.trigger_game_event,
+            }],
+            Self::SetBlockProperties(spec) => vec![Action::SetBlockProperties {
+                pos: containing_offset(e.position, spec.offset),
+                properties: spec.properties,
+                game_event: spec.trigger_game_event,
+            }],
             Self::SoulParticles => vec![Action::SoulParticles {
                 position: e.position,
             }],
@@ -870,5 +1022,93 @@ mod tests {
         .calculate(1);
         assert_ne!(good, broken);
         assert_eq!(good, 3.0);
+    }
+
+    static STONE_BELOW: BlockPredicate = BlockPredicate::MatchingBlocks {
+        offset: (0, -1, 0),
+        blocks: &[mc_bamboo_data::blocks::STONE],
+    };
+
+    /// `ReplaceBlock.apply` / `SetBlockProperties.apply` 的落脚格是 `containing(位置) + offset`，
+    /// 负坐标向下取整；参数原样带到动作里。
+    #[test]
+    fn block_effects_land_on_the_containing_cell_plus_offset() {
+        use crate::{game_event::GameEvent, state::BlockState};
+        let state = EntityState {
+            position: Vec3::new(-0.5, 64.9, 2.0),
+            ..EntityState::default()
+        };
+        let replace = Effect::ReplaceBlock(ReplaceBlockSpec {
+            state: BlockState(mc_bamboo_data::blocks::MAGMA_BLOCK),
+            offset: (0, -1, 0),
+            predicate: Some(STONE_BELOW),
+            trigger_game_event: Some(GameEvent::BlockPlace),
+        });
+        assert_eq!(
+            replace.on_changed_block(1, false, EquipmentSlot::Feet, &state),
+            vec![Action::ReplaceBlock {
+                pos: BlockPos::new(-1, 63, 2),
+                state: BlockState(mc_bamboo_data::blocks::MAGMA_BLOCK),
+                predicate: Some(STONE_BELOW),
+                game_event: Some(GameEvent::BlockPlace),
+            }]
+        );
+        let set = Effect::SetBlockProperties(SetBlockPropertiesSpec {
+            properties: &[("lit", "true")],
+            offset: (1, 0, 0),
+            trigger_game_event: None,
+        });
+        assert_eq!(
+            set.apply(1, EquipmentSlot::Feet, &state),
+            vec![Action::SetBlockProperties {
+                pos: BlockPos::new(0, 64, 2),
+                properties: &[("lit", "true")],
+                game_event: None,
+            }]
+        );
+        assert!(replace.on_deactivated(EquipmentSlot::Feet).is_empty());
+    }
+
+    /// `BlockPredicate`：`matching_blocks` 看 offset 处的方块，`not` / `all_of` / `any_of` 组合，
+    /// 没实现的类型判假。
+    #[test]
+    fn block_predicates_read_the_offset_cell() {
+        use crate::state::BlockState;
+        use mc_bamboo_data::{blocks, tags::block_tags};
+        let pos = BlockPos::new(0, 64, 0);
+        let mut world = |at: BlockPos| {
+            BlockState(if at.y < 64 {
+                blocks::STONE
+            } else {
+                blocks::AIR
+            })
+        };
+        assert!(STONE_BELOW.test(pos, &mut world));
+        assert!(!STONE_BELOW.test(pos.above(), &mut world));
+        static AIR_HERE: BlockPredicate = BlockPredicate::MatchingBlockTag {
+            offset: (0, 0, 0),
+            tag: block_tags::AIR,
+        };
+        static BOTH: [BlockPredicate; 2] = [STONE_BELOW, AIR_HERE];
+        assert!(AIR_HERE.test(pos, &mut world));
+        assert!(!BlockPredicate::Not(&STONE_BELOW).test(pos, &mut world));
+        assert!(BlockPredicate::AllOf(&BOTH).test(pos, &mut world));
+        assert!(!BlockPredicate::AllOf(&BOTH).test(pos.below(), &mut world));
+        assert!(BlockPredicate::AnyOf(&BOTH).test(pos.below(), &mut world));
+        assert!(BlockPredicate::True.test(pos, &mut world));
+        assert!(!BlockPredicate::Unimplemented("solid").test(pos, &mut world));
+    }
+
+    /// `BlockItemStateProperties.apply`：没有的属性名、读不出来的值都跳过。
+    #[test]
+    fn block_properties_skip_unknown_names_and_values() {
+        use crate::state::BlockState;
+        use mc_bamboo_data::blocks;
+        let furnace = BlockState(blocks::FURNACE);
+        let lit =
+            apply_block_properties(furnace, &[("lit", "true"), ("age", "3"), ("facing", "up")]);
+        assert_eq!(lit.property_text("lit"), Some("true"));
+        assert_eq!(lit.property_text("facing"), furnace.property_text("facing"));
+        assert_eq!(apply_block_properties(furnace, &[]), furnace);
     }
 }

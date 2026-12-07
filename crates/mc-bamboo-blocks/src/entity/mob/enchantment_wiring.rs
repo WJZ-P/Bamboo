@@ -140,6 +140,48 @@ fn apply_actions(
                     ctx.emit(Command::FreezeWater { cells }, me);
                 }
             }
+            fx::Action::ReplaceBlock {
+                pos,
+                state,
+                predicate,
+                game_event,
+            } => {
+                // `ReplaceBlock.apply`：谓词在算阶段读世界，写方块和发事件交给命令。
+                // `ReplaceBlock.apply`: test the predicate now, write through a command.
+                let view = ctx.blocks();
+                if predicate
+                    .is_none_or(|predicate| predicate.test(pos, &mut |at| view.block_state(at)))
+                {
+                    ctx.emit(
+                        Command::EnchantmentSetBlock {
+                            pos,
+                            state,
+                            game_event,
+                        },
+                        me,
+                    );
+                }
+            }
+            fx::Action::SetBlockProperties {
+                pos,
+                properties,
+                game_event,
+            } => {
+                // `SetBlockProperties.apply`：改出来的状态和原来一样就什么都不做。
+                // `SetBlockProperties.apply`: nothing happens when the state is unchanged.
+                let old = ctx.blocks().block_state(pos);
+                let state = fx::apply_block_properties(old, properties);
+                if state != old {
+                    ctx.emit(
+                        Command::EnchantmentSetBlock {
+                            pos,
+                            state,
+                            game_event,
+                        },
+                        me,
+                    );
+                }
+            }
             fx::Action::DamageItem { slot, amount } => {
                 damage_item(me, mob, ctx, slot, amount);
             }
@@ -211,5 +253,94 @@ pub(crate) fn damage_item(
         equipment::remove_stack_modifiers(&before, slot, &mut mob.attributes);
         let actions = fx::stop_location_based(&mut mob.active_location_effects, slot);
         apply_actions(me, mob, ctx, actions);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! 附魔 `replace_block` / `set_block_properties` 在生物身上的落地。
+    //! Applying enchantment `replace_block` / `set_block_properties` on a mob.
+
+    use super::*;
+    use crate::{
+        BlockTicks, entity::ctx::PreciseCtx, game_event::GameEvent, state::BlockState,
+        testing::TestLevel, world::World,
+    };
+    use mc_bamboo_core::Vec3;
+
+    const TARGET: BlockPos = BlockPos::new(0, 64, 0);
+
+    static ON_STONE: fx::BlockPredicate = fx::BlockPredicate::MatchingBlocks {
+        offset: (0, -1, 0),
+        blocks: &[blocks::STONE],
+    };
+
+    /// 录到的游戏事件：事件、位置、来源实体。
+    type Logged = Vec<(GameEvent, Vec3, Option<i32>)>;
+
+    /// 在测试世界里跑一串动作，返回目标格的方块、录到的游戏事件和生物的 ID。
+    fn run(below: u32, actions: Vec<fx::Action>) -> (BlockState, Logged, i32) {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        level.set(TARGET.below(), BlockState(below));
+        level.set(TARGET, BlockState(blocks::FURNACE));
+        level.enable_game_event_log();
+        let mut me = Entity::by_mob_type(super::super::MobType::Zombie, Vec3::new(0.5, 64.0, 0.5));
+        let mut mob = me.kind.mob_mut().cloned().expect("a mob");
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            apply_actions(&mut me, &mut mob, &mut ctx, actions);
+        }
+        let events = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, at, context)| (event, at, context.source_entity))
+            .collect();
+        (level.get(TARGET), events, me.id)
+    }
+
+    /// `ReplaceBlock.apply`：谓词不过什么都不做；写成功后以穿戴者为来源在方块中心发事件。
+    #[test]
+    fn replace_block_tests_the_predicate_then_emits_from_the_wearer() {
+        let action = fx::Action::ReplaceBlock {
+            pos: TARGET,
+            state: BlockState(blocks::GOLD_BLOCK),
+            predicate: Some(ON_STONE),
+            game_event: Some(GameEvent::BlockPlace),
+        };
+        let (state, events, _) = run(blocks::DIRT, vec![action.clone()]);
+        assert!(state.is(blocks::FURNACE));
+        assert!(events.is_empty());
+        let (state, events, me) = run(blocks::STONE, vec![action]);
+        assert!(state.is(blocks::GOLD_BLOCK));
+        assert_eq!(
+            events,
+            vec![(GameEvent::BlockPlace, Vec3::new(0.5, 64.5, 0.5), Some(me))]
+        );
+    }
+
+    /// `SetBlockProperties.apply`：状态不变不写不发事件；变了就写，没有事件时只写。
+    #[test]
+    fn set_block_properties_only_writes_a_changed_state() {
+        let unchanged = fx::Action::SetBlockProperties {
+            pos: TARGET,
+            properties: &[("lit", "false")],
+            game_event: Some(GameEvent::BlockChange),
+        };
+        let (state, events, _) = run(blocks::STONE, vec![unchanged]);
+        assert_eq!(state, BlockState(blocks::FURNACE));
+        assert!(events.is_empty());
+        let lit = fx::Action::SetBlockProperties {
+            pos: TARGET,
+            properties: &[("lit", "true")],
+            game_event: Some(GameEvent::BlockChange),
+        };
+        let (state, events, me) = run(blocks::STONE, vec![lit]);
+        assert_eq!(state.property_text("lit"), Some("true"));
+        assert_eq!(
+            events,
+            vec![(GameEvent::BlockChange, Vec3::new(0.5, 64.5, 0.5), Some(me))]
+        );
     }
 }

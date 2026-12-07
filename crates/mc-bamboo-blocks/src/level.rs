@@ -2028,6 +2028,15 @@ pub trait Level: LevelSideState + LevelEntities {
         !self.dimension_has_fixed_time() && crate::sky::creaking_active(self.clock_ticks())
     }
 
+    /// `EnvironmentAttributes.EYEBLOSSOM_OPEN`：主世界按 `day` 时间线求值；
+    /// 没有这条时间线的维度停在 `DEFAULT`，是 `None`。
+    ///
+    /// `EnvironmentAttributes.EYEBLOSSOM_OPEN`: the `day` timeline in the overworld,
+    /// `None` (`DEFAULT`) in dimensions without it.
+    fn eyeblossom_open(&self) -> Option<bool> {
+        crate::sky::eyeblossom_open_in(self.dimension(), self.clock_ticks())
+    }
+
     /// `EnvironmentAttributes.MONSTERS_BURN`：主世界按 `day` 时间线在
     /// [`Level::clock_ticks`] 处求值；有固定时间的维度没有这条时间线，恒假。
     fn monsters_burn(&self) -> bool {
@@ -3657,6 +3666,16 @@ pub enum Effect {
         y: f64,
         z: f64,
         travel: i32,
+    },
+    /// `sendParticles(TrailParticleOption(target, color, duration), x, y, z, 1, 0, 0, 0, 0)`：
+    /// 眼眸花开合时飘出的那一缕。游戏层发给 32 格内的玩家。
+    ///
+    /// The eyeblossom's transform trail, sent to players within 32 blocks.
+    TrailParticle {
+        position: mc_bamboo_core::Vec3,
+        target: mc_bamboo_core::Vec3,
+        color: i32,
+        duration: i32,
     },
     /// `levelEvent(1502, pos, 0)`：红石火把开关得太频繁，烧坏时冒的那股烟。
     TorchBurnout { pos: BlockPos },
