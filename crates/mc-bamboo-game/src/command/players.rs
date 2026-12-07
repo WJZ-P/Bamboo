@@ -433,8 +433,11 @@ pub(crate) fn apply_mode(
     if protocol != GameMode::Spectator {
         crate::camera::set_camera(region, target, None);
     } else {
-        // `ServerPlayer.setGameMode`：切到旁观模式时调 `stopUsingItem()`。
-        // `ServerPlayer.setGameMode`: switching to spectator calls `stopUsingItem()`.
+        // `ServerPlayer.setGameMode`：切到旁观模式时先 `stopRiding()`（下车、位置同步），
+        // 再 `stopUsingItem()`。
+        // `ServerPlayer.setGameMode`: switching to spectator calls `stopRiding()` (getting off
+        // with its position sync), then `stopUsingItem()`.
+        crate::riding::stop_riding(region, target);
         crate::player_consume::stop_using_item(region, target);
     }
     region.links.send(target, &abilities);

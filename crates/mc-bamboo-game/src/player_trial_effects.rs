@@ -126,11 +126,11 @@ pub(crate) fn tick_dead(region: &mut Region) {
 pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
     death_effects(region, id);
     // `Entity.setRemoved` 的 `stopRiding`：死在载具上的玩家这时才下来。已经移除的实体
-    // `dismountVehicle` 留在原地，所以只摘两边的关系（`ENTITY_DISMOUNT` 照发）。
+    // `dismountVehicle` 留在原地，所以只摘两边的关系（`ENTITY_DISMOUNT` 照发），位置同步发原地。
     // `stopRiding` in `Entity.setRemoved`: a player who died on a vehicle leaves it only now.
     // `dismountVehicle` keeps a removed entity where it is, so only the link is cleared
-    // (`ENTITY_DISMOUNT` is still emitted).
-    crate::riding::remove_vehicle(region, id);
+    // (`ENTITY_DISMOUNT` is still emitted) and the position sync names the current spot.
+    crate::riding::stop_riding_in_place(region, id);
     // `Player.remove`：`inventoryMenu.removed`，开着别的菜单再 `doCloseContainer`
     // （箱子这时才 `stopOpen`，发 `CONTAINER_CLOSE`）。
     // `Player.remove`: `inventoryMenu.removed`, then `doCloseContainer` for another open menu

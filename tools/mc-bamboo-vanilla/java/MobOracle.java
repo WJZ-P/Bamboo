@@ -33147,6 +33147,14 @@ public final class MobOracle {
             final List<JsonObject> entities = new ArrayList<>();
             final List<JsonObject> actions = new ArrayList<>();
             int difficulty = 2;
+            /**
+             * 客户端在服务端发出位置同步之后第几刻确认它（0 是永远不确认）。真客户端收到
+             * `player_position` 就回 `accept_teleportation`，下一刻开头到服务端。
+             */
+            /// How many ticks after the server sent a position sync the client confirms it
+            /// (0 never). A real client answers `player_position` with `accept_teleportation`
+            /// right away, which reaches the server at the start of the next tick.
+            int teleportAck = 1;
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -33243,18 +33251,6 @@ public final class MobOracle {
 
             Sc input(int tick, int player, boolean shift) {
                 act(tick, "input", player).addProperty("shift", shift);
-                return this;
-            }
-
-            /**
-             * 客户端确认服务端最近一次传送（上下载具时 `ServerPlayer` 会发一次位置同步，确认之前
-             * 右键方块不作数）；没有待确认的传送时什么都不做。
-             */
-            /// The client confirms the server's latest teleport (`ServerPlayer` sends a position
-            /// sync on mounting and dismounting, and block uses are ignored until it is
-            /// confirmed); nothing happens when no teleport is pending.
-            Sc acceptTeleport(int tick, int player) {
-                act(tick, "acceptTeleport", player);
                 return this;
             }
 
@@ -33980,11 +33976,93 @@ public final class MobOracle {
             boatChest.entity("oak_boat", 5.5, 64.0, 0.5);
             boatChest.player();
             boatChest.interact(2, 0, 0, MAIN, false)
-                    .acceptTeleport(3, 0)
                     .useItemOn(4, 0, MAIN, 7, 64, 0, Direction.WEST)
                     .closeContainer(6, 0)
                     .input(8, 0, true);
             all.add(boatChest);
+
+            // 上船那一刻就右键箱子：上船的位置同步还没确认，`handleUseItemOn` 不作数；下一刻
+            // 客户端确认以后再点就开了。
+            // Clicking the chest in the tick of boarding: the mount sync is not confirmed yet,
+            // so `handleUseItemOn` ignores it; once the client confirms on the next tick the
+            // chest opens.
+            Sc boatEarly = new Sc("ride_boat_use_before_accept", 12);
+            boatEarly.block(7, 64, 0, facingWest(Blocks.CHEST));
+            boatEarly.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatEarly.player();
+            boatEarly.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(2, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(3, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(5, 0)
+                    .input(7, 0, true);
+            all.add(boatEarly);
+
+            // 慢客户端：位置同步三刻以后才确认，这之前的两次右键都不作数。
+            // A slow client confirms the sync three ticks later; both clicks before that are
+            // ignored.
+            Sc boatSlow = new Sc("ride_boat_slow_client", 12);
+            boatSlow.teleportAck = 3;
+            boatSlow.block(7, 64, 0, facingWest(Blocks.CHEST));
+            boatSlow.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatSlow.player();
+            boatSlow.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(3, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(4, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(5, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(7, 0);
+            all.add(boatSlow);
+
+            // 下船也发位置同步：客户端隔两刻才确认，中间那一刻右键箱子不作数。
+            // Leaving the boat sends a position sync too: the client confirms two ticks later,
+            // and a click on the chest in between is ignored.
+            Sc boatOff = new Sc("ride_boat_dismount_use_before_accept", 14);
+            boatOff.teleportAck = 2;
+            boatOff.block(7, 64, 0, facingWest(Blocks.CHEST));
+            boatOff.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatOff.player();
+            boatOff.interact(2, 0, 0, MAIN, false)
+                    .input(6, 0, true)
+                    .input(7, 0, false)
+                    .useItemOn(7, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(8, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(10, 0);
+            all.add(boatOff);
+
+            // 客户端一直不确认：右键方块始终不作数。
+            // A client that never confirms: block uses never count.
+            Sc boatNever = new Sc("ride_boat_never_confirmed", 10);
+            boatNever.teleportAck = 0;
+            boatNever.block(7, 64, 0, facingWest(Blocks.CHEST));
+            boatNever.entity("oak_boat", 5.5, 64.0, 0.5);
+            boatNever.player();
+            boatNever.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(4, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(7, 0, MAIN, 7, 64, 0, Direction.WEST);
+            all.add(boatNever);
+
+            // 骑上马、上矿车的那一刻右键箱子：生物和矿车两条上车路径同样等确认。
+            // Clicking the chest in the tick of mounting a horse or a minecart: the mob and the
+            // minecart mounts wait for the confirmation too.
+            Sc horseEarly = new Sc("ride_horse_use_before_accept", 10);
+            horseEarly.block(7, 64, 0, facingWest(Blocks.CHEST));
+            horseEarly.entity("horse", 5.5, 64.0, 0.5);
+            horseEarly.player();
+            horseEarly.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(2, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(3, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(5, 0);
+            all.add(horseEarly);
+
+            Sc cartEarly = new Sc("ride_minecart_use_before_accept", 10);
+            cartEarly.block(7, 64, 0, facingWest(Blocks.CHEST));
+            cartEarly.block(5, 64, 0, Blocks.RAIL.defaultBlockState());
+            cartEarly.entity("minecart", 5.5, 64.0625, 0.5);
+            cartEarly.player();
+            cartEarly.interact(2, 0, 0, MAIN, false)
+                    .useItemOn(2, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .useItemOn(3, 0, MAIN, 7, 64, 0, Direction.WEST)
+                    .closeContainer(5, 0);
+            all.add(cartEarly);
         }
 
         private static void damage(List<Sc> all) {
@@ -34323,10 +34401,25 @@ public final class MobOracle {
             world.gameEventLog.clear();
             JsonArray ticks = new JsonArray();
             int sequence = 0;
+            // 客户端对位置同步的回应：每名玩家最近看到的传送 ID 和要确认它的那一刻（-1 没有）。
+            // The client's answer to position syncs: per player the latest teleport id seen and
+            // the tick it is to be confirmed on (-1 none).
+            int[] seenTeleport = new int[players.size()];
+            int[] confirmAt = new int[players.size()];
+            java.util.Arrays.fill(confirmAt, -1);
             for (int tick = 1; tick <= scene.ticks; tick++) {
                 world.gameTime++;
+                // 这一刻该发的确认排在直接动作之后、脚本里的第一个包之前。
+                // This tick's confirmations go after the direct actions and before the script's
+                // first packet.
+                boolean confirmed = false;
                 for (JsonObject action : scene.actions) {
                     if (action.get("tick").getAsInt() != tick) continue;
+                    String kind = action.get("kind").getAsString();
+                    if (!confirmed && !kind.equals("hurt") && !kind.equals("teleport")) {
+                        confirmed = true;
+                        confirmTeleports(tick, connections, seenTeleport, confirmAt);
+                    }
                     int index = action.get("player").getAsInt();
                     ServerPlayer player = players.get(index);
                     RecordingListener connection = connections.get(index);
@@ -34365,18 +34458,6 @@ public final class MobOracle {
                                 new net.minecraft.network.protocol.game.ServerboundPlayerInputPacket(
                                         new net.minecraft.world.entity.player.Input(false, false, false, false, false,
                                                 action.get("shift").getAsBoolean(), false)));
-                        case "acceptTeleport" -> {
-                            Vec3 awaiting = (Vec3) get(ServerGamePacketListenerImpl.class, connection,
-                                    "awaitingPositionFromClient");
-                            if (awaiting != null) {
-                                int id = (int) get(ServerGamePacketListenerImpl.class, connection,
-                                        "awaitingTeleport");
-                                connection.handleAcceptTeleportPacket(
-                                        new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
-                                                id, awaiting.x, awaiting.y, awaiting.z,
-                                                player.getYRot(), player.getXRot()));
-                            }
-                        }
                         case "attackPlayer" -> connection.handleAttack(
                                 new net.minecraft.network.protocol.game.ServerboundAttackPacket(
                                         players.get(action.get("target").getAsInt()).getId()));
@@ -34394,6 +34475,7 @@ public final class MobOracle {
                         default -> throw new IllegalArgumentException(action.toString());
                     }
                 }
+                if (!confirmed) confirmTeleports(tick, connections, seenTeleport, confirmAt);
                 // `ServerLevel.tick` 的实体段：没被移除的非乘客实体按进入世界的先后 tick，乘客跟着载具。
                 // The entity part of `ServerLevel.tick`: non-passenger entities tick in join order
                 // and passengers follow their vehicle.
@@ -34412,6 +34494,17 @@ public final class MobOracle {
                 for (RecordingListener connection : connections) {
                     tickPlayer.invoke(connection);
                 }
+                // 这一刻末：谁有新的位置同步在等确认，客户端就在 `teleportAck` 刻之后回它。
+                // End of tick: a new position sync waiting for confirmation is answered
+                // `teleportAck` ticks later.
+                for (int i = 0; i < connections.size(); i++) {
+                    RecordingListener connection = connections.get(i);
+                    int id = (int) get(ServerGamePacketListenerImpl.class, connection, "awaitingTeleport");
+                    if (get(ServerGamePacketListenerImpl.class, connection, "awaitingPositionFromClient") == null
+                            || id == seenTeleport[i]) continue;
+                    seenTeleport[i] = id;
+                    confirmAt[i] = scene.teleportAck > 0 ? tick + scene.teleportAck : -1;
+                }
                 JsonArray events = new JsonArray();
                 for (String line : world.gameEventLog) {
                     events.add(label(line, players, entities));
@@ -34425,6 +34518,7 @@ public final class MobOracle {
             row.addProperty("name", scene.name);
             row.addProperty("ticks", scene.ticks);
             row.addProperty("difficulty", scene.difficulty);
+            row.addProperty("teleportAck", scene.teleportAck);
             row.add("blocks", blocks);
             JsonArray playerRows = new JsonArray();
             scene.players.forEach(playerRows::add);
@@ -34441,6 +34535,31 @@ public final class MobOracle {
 
         private static InteractionHand hand(JsonObject action) {
             return action.get("hand").getAsInt() == OFF ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+        }
+
+        /**
+         * 这一刻到期的传送确认：官方客户端收到 `player_position` 就回 `accept_teleportation`，
+         * 坐标用服务端等着的位置，朝向用玩家这时的朝向。服务端已经不等了就不发。
+         */
+        /// The teleport confirmations due on this tick: the vanilla client answers
+        /// `player_position` with `accept_teleportation`, carrying the position the server
+        /// waits for and the player's facing at this time. Nothing is sent once the server no
+        /// longer waits.
+        private static void confirmTeleports(int tick, List<RecordingListener> connections,
+                int[] seenTeleport, int[] confirmAt) throws Exception {
+            for (int i = 0; i < connections.size(); i++) {
+                if (confirmAt[i] != tick) continue;
+                confirmAt[i] = -1;
+                RecordingListener connection = connections.get(i);
+                Vec3 awaiting = (Vec3) get(ServerGamePacketListenerImpl.class, connection,
+                        "awaitingPositionFromClient");
+                if (awaiting == null) continue;
+                ServerPlayer player = connection.getPlayer();
+                connection.handleAcceptTeleportPacket(
+                        new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
+                                seenTeleport[i], awaiting.x, awaiting.y, awaiting.z,
+                                player.getYRot(), player.getXRot()));
+            }
         }
 
         /** 把 `名字@x,y,z|实体 ID|状态` 里的实体 ID 换成场景标签。 */

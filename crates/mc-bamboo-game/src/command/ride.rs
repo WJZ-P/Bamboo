@@ -234,6 +234,10 @@ fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool 
             region.entities.with_mut(vehicle, |entity| {
                 mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, true)
             });
+            // `ServerPlayer.startRiding` 的覆写不看 `force`：照样发位置同步、效果和乘客名单。
+            // The `ServerPlayer.startRiding` override ignores `force`: the position sync, the
+            // effects and the passenger list still go out.
+            crate::riding::after_start_riding(region, id, vehicle);
         }
         Target::World(uid) => {
             if uid < FIRST_ENTITY_ID {
@@ -313,6 +317,76 @@ mod tests {
         assert_eq!(region.players[&id].riding.vehicle, None);
         assert!(crate::riding::passengers(&region, horse).is_empty());
         assert!(crate::riding::check_consistency(&region).is_empty());
+    }
+
+    /// `/ride` 走的也是 `ServerPlayer.startRiding`（覆写不看 force 参数）：上车后发座位的位置
+    /// 同步并等确认；`/ride dismount` 的 `stopRiding` 同样发落点并等确认。
+    ///
+    /// `/ride` goes through `ServerPlayer.startRiding` too (the override ignores `force`): the
+    /// seat is synced and awaited; `/ride dismount`'s `stopRiding` syncs the landing spot the same
+    /// way.
+    #[test]
+    fn ride_mount_and_dismount_await_the_position_sync() {
+        let (mut global, mut region, id, horse, _) = scene();
+        region
+            .players
+            .get_mut(&id)
+            .expect("rider")
+            .teleport
+            .awaiting_position = None;
+        let before = region.players[&id].teleport.latest_id;
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "ride @s mount @e[type=horse,limit=1]",
+            None,
+        );
+        assert_eq!(region.players[&id].riding.vehicle, Some(horse));
+        let rider = &region.players[&id];
+        assert_eq!(rider.teleport.latest_id, before + 1);
+        assert_eq!(rider.teleport.awaiting_position, Some(rider.position()));
+
+        rider_confirms(&mut region, id);
+        on_command(&mut global, &mut region, id, "ride @s dismount", None);
+        let rider = &region.players[&id];
+        assert_eq!(rider.riding.vehicle, None);
+        assert_eq!(rider.teleport.latest_id, before + 2);
+        assert_eq!(rider.teleport.awaiting_position, Some(rider.position()));
+    }
+
+    /// 官方 `ServerPlayer.setGameMode` 切到旁观时 `stopRiding`：人从载具上下来，落点同样要确认。
+    ///
+    /// Vanilla `ServerPlayer.setGameMode` calls `stopRiding` when switching to spectator: the
+    /// player gets off, and the landing spot awaits a confirmation too.
+    #[test]
+    fn switching_to_spectator_dismounts() {
+        let (mut global, mut region, id, horse, _) = scene();
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "ride @s mount @e[type=horse,limit=1]",
+            None,
+        );
+        rider_confirms(&mut region, id);
+        on_command(&mut global, &mut region, id, "gamemode spectator", None);
+        let rider = &region.players[&id];
+        assert_eq!(rider.riding.vehicle, None);
+        assert!(crate::riding::passengers(&region, horse).is_empty());
+        assert!(rider.teleport.is_awaiting());
+    }
+
+    /// 像客户端那样确认最近一次传送。
+    ///
+    /// Confirms the latest teleport as a client does.
+    fn rider_confirms(region: &mut Region, id: PlayerId) {
+        let rider = &region.players[&id];
+        let teleport_id = rider.teleport.latest_id;
+        let at = rider.teleport.awaiting_position.expect("a teleport awaits");
+        let rotation = (rider.yaw, rider.pitch);
+        crate::player_move::on_accept_teleportation(region, id, teleport_id, at, rotation);
+        assert!(!region.players[&id].teleport.is_awaiting());
     }
 
     /// 生物乘客的 `/ride dismount` 同样只改这一份名单和自己的 `vehicle`，不挪位置。

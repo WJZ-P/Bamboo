@@ -2016,8 +2016,15 @@ pub(crate) fn on_use_item_on_with_maps(
         return;
     }
 
-    // 客户端可能还没收到传送，这时的点击不能信。
-    if !player.teleport.is_awaiting() {
+    // 客户端可能还没收到传送（上下载具、`/tp` 之后），这时的点击不能信：官方
+    // `awaitingPositionFromClient != null` 和边界外走同一条 `sendBuildLimitMessage(true, maxY)`。
+    //
+    // The client may not have seen a teleport yet (after mounting, dismounting or `/tp`), so
+    // the click is not trusted: vanilla's `awaitingPositionFromClient != null` takes the same
+    // `sendBuildLimitMessage(true, maxY)` branch as a position outside the border.
+    if player.teleport.is_awaiting() {
+        send_build_limit(&mut region.links, id, TOO_HIGH, height.max_y());
+    } else {
         use_held_item(region, maps, id, &packet);
     }
 

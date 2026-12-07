@@ -192,6 +192,87 @@ fn entity(spec: &Value) -> Result<Entity, String> {
     })
 }
 
+/// 客户端对位置同步的回应：官方 `ClientPacketListener.handleMovePlayer` 收到
+/// `player_position` 就回 `accept_teleportation`。服务端在第 `t` 刻发出的同步，客户端在第
+/// `t + delay` 刻开头确认（`delay` 是 0 时永远不确认），坐标用服务端等着的位置，朝向用玩家
+/// 这时的朝向。同一刻发了几次只确认最后一次：前面那几次的确认 ID 对不上，官方也不理。
+///
+/// The client's answer to position syncs: vanilla `ClientPacketListener.handleMovePlayer`
+/// answers every `player_position` with `accept_teleportation`. A sync the server sent on tick
+/// `t` is confirmed at the start of tick `t + delay` (never when `delay` is 0), with the
+/// position the server waits for and the player's facing at that time. Of several syncs in one
+/// tick only the last is confirmed: the earlier confirmations carry a stale id, which vanilla
+/// ignores as well.
+struct ClientTeleports {
+    delay: i32,
+    /// 每名玩家最近看到的传送 ID 和要确认它的那一刻。
+    /// Per player, the latest teleport id seen and the tick it is to be confirmed on.
+    seen: Vec<(i32, Option<i32>)>,
+}
+
+impl ClientTeleports {
+    fn new(players: usize, delay: i32) -> Self {
+        Self {
+            delay,
+            seen: vec![(0, None); players],
+        }
+    }
+
+    /// 这一刻到期的确认。 / The confirmations due on this tick.
+    fn confirm(
+        &mut self,
+        world: &crate::World,
+        tick: i32,
+        send: &impl Fn(usize, PlayRequest) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for (index, (teleport, due)) in self.seen.iter_mut().enumerate() {
+            if *due != Some(tick) {
+                continue;
+            }
+            *due = None;
+            let id = PlayerId(1 + index as i32);
+            let Some((at, yaw, pitch)) = world.islands.region.players.get(&id).and_then(|player| {
+                Some((player.teleport.awaiting_position?, player.yaw, player.pitch))
+            }) else {
+                continue;
+            };
+            send(
+                index,
+                PlayRequest::AcceptTeleportation {
+                    id: *teleport,
+                    x: at.x,
+                    y: at.y,
+                    z: at.z,
+                    yaw,
+                    pitch,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 这一刻末看一眼每名玩家有没有新的位置同步在等确认。
+    /// At the end of the tick, note any new position sync waiting for confirmation.
+    fn receive(&mut self, world: &crate::World, tick: i32) {
+        for (index, (teleport, due)) in self.seen.iter_mut().enumerate() {
+            let Some(player) = world
+                .islands
+                .region
+                .players
+                .get(&PlayerId(1 + index as i32))
+            else {
+                continue;
+            };
+            if player.teleport.awaiting_position.is_none() || player.teleport.latest_id == *teleport
+            {
+                continue;
+            }
+            *teleport = player.teleport.latest_id;
+            *due = (self.delay > 0).then_some(tick + self.delay);
+        }
+    }
+}
+
 /// 照场景摆一个世界，按脚本发包、逐刻 tick，返回每刻的游戏事件（下标 0 是第 1 刻）。
 ///
 /// Build the scene's world, send the scripted packets, tick, and return each tick's game
@@ -314,6 +395,10 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
 
     let actions = list(scene, "actions")?;
     let ticks = int(scene, "ticks")?;
+    // 客户端在收到位置同步之后第几刻确认它（0 是永远不确认），见 [`ClientTeleports`]。
+    // How many ticks after a position sync the client confirms it (0 never), see
+    // [`ClientTeleports`].
+    let mut client = ClientTeleports::new(senders.len(), int(scene, "teleportAck")?);
     let mut sequence = 0;
     let mut out = Vec::new();
     for tick in 1..=ticks {
@@ -322,6 +407,10 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
         // A packet was already sent this tick: packets only run in the inbound phase of
         // `tick_unpaced`, so touching the world directly after one would reorder the script.
         let mut sent = false;
+        // 这一刻该发的传送确认排在直接动作之后、脚本里的第一个包之前，和官方一侧一样。
+        // This tick's teleport confirmations go after the direct actions and before the
+        // script's first packet, as on the official side.
+        let mut confirmed = false;
         for action in actions {
             if int(action, "tick")? != tick {
                 continue;
@@ -332,6 +421,10 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
                 return Err(format!(
                     "tick {tick}: a direct action ({kind}) must come before this tick's packets"
                 ));
+            }
+            if !direct && !confirmed {
+                confirmed = true;
+                client.confirm(&world, tick, &send)?;
             }
             sent |= !direct;
             let player = usize::try_from(int(action, "player")?).map_err(|_| "bad player")?;
@@ -431,27 +524,6 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
                         },
                     },
                 )?,
-                // 客户端确认最近一次传送；没有待确认的就不发。
-                // The client confirms the latest teleport; nothing is sent when none is pending.
-                "acceptTeleport" => {
-                    let pending = world.islands.region.players.get(&id).and_then(|player| {
-                        let at = player.teleport.awaiting_position?;
-                        Some((player.teleport.latest_id, at, player.yaw, player.pitch))
-                    });
-                    if let Some((teleport, at, yaw, pitch)) = pending {
-                        send(
-                            player,
-                            PlayRequest::AcceptTeleportation {
-                                id: teleport,
-                                x: at.x,
-                                y: at.y,
-                                z: at.z,
-                                yaw,
-                                pitch,
-                            },
-                        )?;
-                    }
-                }
                 "attackPlayer" => {
                     let target = usize::try_from(int(action, "target")?)
                         .ok()
@@ -495,7 +567,11 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<Vec<PlayerEvent>>, Stri
                 other => return Err(format!("unknown action {other:?}")),
             }
         }
+        if !confirmed {
+            client.confirm(&world, tick, &send)?;
+        }
         world.tick_unpaced();
+        client.receive(&world, tick);
         let region = &mut world.islands.region;
         let seen = region
             .game_event_listeners

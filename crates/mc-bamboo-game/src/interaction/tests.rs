@@ -1138,14 +1138,75 @@ fn clicks_before_the_teleport_is_confirmed_change_nothing() {
     server.tick();
 
     assert_eq!(block_at(&mut server, ABOVE), Some(blocks::AIR));
+    // 官方等确认时走 `sendBuildLimitMessage(true, maxY)`，先回一条“太高”提示。
+    // While awaiting, the official handler sends the "too high" overlay first.
     assert_eq!(
         client.take_frames(),
         [
+            build_limit("build.tooHigh", 319),
             update(GROUND, blocks::GRASS_BLOCK),
             update(ABOVE, blocks::AIR),
             ack(1),
         ]
     );
+}
+
+/// 官方 `ServerPlayer.startRiding` 上车后发一次位置同步：确认之前点方块和别的传送没确认时一样
+/// 被拒，确认之后同一下点击照常放方块。
+///
+/// Vanilla `ServerPlayer.startRiding` sends a position sync on mounting: until it is confirmed a
+/// block click is refused like under any other pending teleport, and the same click works once
+/// it is.
+#[test]
+fn clicks_wait_for_the_mount_sync_to_be_confirmed() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+
+    let (mut server, client) = settled();
+    hold(&server, &client, items::STONE);
+    server.tick();
+    client.take_frames();
+    let at = server.region().players[&client.id].position();
+    let horse = server.spawn_entity(Entity::by_mob_type(MobType::Horse, at));
+    crate::riding::mount(server.region(), client.id, horse);
+
+    click_top(&server, &client, GROUND, 1);
+    server.tick();
+    assert_eq!(block_at(&mut server, ABOVE), Some(blocks::AIR));
+    // 和别的包（马的生成、乘客名单）混在一起，只看这几帧按顺序都在。
+    // Mixed with other packets (the horse, the passenger list): only check these come in order.
+    let frames = take_frames_without_time(&client);
+    let refused = [
+        build_limit("build.tooHigh", 319),
+        update(GROUND, blocks::GRASS_BLOCK),
+        update(ABOVE, blocks::AIR),
+        ack(1),
+    ];
+    let mut rest = frames.iter();
+    for frame in &refused {
+        assert!(
+            rest.any(|seen| seen == frame),
+            "the click is refused: {:?}",
+            frames.iter().map(|frame| frame.id).collect::<Vec<_>>()
+        );
+    }
+
+    let player = &server.region().players[&client.id];
+    let seat = player
+        .teleport
+        .awaiting_position
+        .expect("the mount sync awaits");
+    let confirm = PlayRequest::AcceptTeleportation {
+        id: player.teleport.latest_id,
+        x: seat.x,
+        y: seat.y,
+        z: seat.z,
+        yaw: player.yaw,
+        pitch: player.pitch,
+    };
+    server.request(&client, confirm);
+    click_top(&server, &client, GROUND, 2);
+    server.tick();
+    assert_eq!(block_at(&mut server, ABOVE), Some(blocks::STONE));
 }
 
 #[test]
