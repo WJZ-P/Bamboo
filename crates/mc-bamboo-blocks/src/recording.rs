@@ -287,6 +287,11 @@ pub struct Recording<'a> {
     mode: Cell<crate::level::RecordMode>,
     /// `Count` 模式下的读写项数同样只是一次 `Cell` 加法。
     counted: Cell<u64>,
+    /// 正在分发的游戏事件层数。分发期间记账暂停（`mode` 置 `Off`），
+    /// 最外层分发结束时按 `dispatch_mode` 恢复，见 [`Observation::GameEvent`]。
+    dispatch_depth: Cell<u32>,
+    /// 最外层游戏事件开始分发前的记账模式。
+    dispatch_mode: Cell<crate::level::RecordMode>,
     /// 越界统计开着没有，和 `World::new` 一样构造时问一次：每次转发读写只剩一次布尔判断，
     /// 不再多一次虚调用。
     ///
@@ -363,6 +368,8 @@ impl<'a> Recording<'a> {
             }),
             mode: Cell::new(crate::level::RecordMode::Full),
             counted: Cell::new(0),
+            dispatch_depth: Cell::new(0),
+            dispatch_mode: Cell::new(crate::level::RecordMode::Off),
             partition_enabled,
         }
     }
@@ -473,6 +480,46 @@ impl<'a> Recording<'a> {
         match inner.current.as_mut() {
             Some(frame) => frame.runtime.rejected = true,
             None => inner.pending_rejected = true,
+        }
+    }
+
+    /// 一次游戏事件开始分发：最外层的事件记成可重放的效果，然后暂停记账。
+    ///
+    /// 分发读的是监听者登记表、区块加载与否、监听者的方块实体和挡振动的方块，写的是监听者。
+    /// 这些都不是触发的输入：重放时照样在效果序列的同一位置、按当时的监听者重新分发，
+    /// 和解释执行一样。要是把它们记进来，`chunk_is_loaded` 不在白名单里，整条记录作废，
+    /// 刚插进去的移动活塞也会被当成守卫读项，活塞触发就再也命中不了。
+    /// 投递出去的那次（内层可能还有监听者自己发的事件）由 [`Self::end_game_event`] 作废。
+    fn begin_game_event(
+        &self,
+        event: crate::game_event::GameEvent,
+        source: mc_bamboo_core::Vec3,
+        context: crate::game_event::dispatch::EventContext,
+    ) {
+        let depth = self.dispatch_depth.get();
+        if depth == 0 {
+            if self.full_only() {
+                match crate::cache::GameEventEffect::record(event, source, context) {
+                    Some(effect) => self.runtime_effect(ReplayEffect::GameEvent(effect)),
+                    // 来源实体的潜行、旁观、减振要从实体表现查，不在键里。
+                    None => self.reject_runtime(),
+                }
+            }
+            self.dispatch_mode.set(self.mode.get());
+            self.mode.set(crate::level::RecordMode::Off);
+        }
+        self.dispatch_depth.set(depth.saturating_add(1));
+    }
+
+    /// 一次游戏事件分发完：最外层结束时恢复记账；投递出去过就作废这次触发。
+    fn end_game_event(&self, delivered: bool) {
+        let depth = self.dispatch_depth.get().saturating_sub(1);
+        self.dispatch_depth.set(depth);
+        if depth == 0 {
+            self.mode.set(self.dispatch_mode.get());
+            if delivered {
+                self.reject_runtime();
+            }
         }
     }
 
@@ -2659,6 +2706,22 @@ impl Level for Recording<'_> {
             self.level.observe(Observation::ChunkAccess { pos, write });
             return;
         }
+        // 游戏事件在 `Count` 模式下也要暂停计数，所以在模式判断之前处理。
+        match event {
+            Observation::GameEvent {
+                event,
+                source,
+                context,
+            } => {
+                self.begin_game_event(event, source, context);
+                return;
+            }
+            Observation::GameEventDispatched { delivered } => {
+                self.end_game_event(delivered);
+                return;
+            }
+            _ => {}
+        }
         // `Off` / `Count` 模式下连触发帧都不建：这是不缓存的触发点最贵的一块开销。
         if self.mode.get() != crate::level::RecordMode::Full {
             return;
@@ -2917,8 +2980,10 @@ impl Level for Recording<'_> {
                     progress_o,
                 });
             }
-            Observation::RecordMode(_) => {}
-            Observation::ChunkAccess { .. } => {}
+            Observation::RecordMode(_)
+            | Observation::ChunkAccess { .. }
+            | Observation::GameEvent { .. }
+            | Observation::GameEventDispatched { .. } => {}
         }
     }
 

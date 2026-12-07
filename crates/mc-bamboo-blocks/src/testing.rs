@@ -359,6 +359,29 @@ impl Level for TestLevel {
         !self.frozen_chunks.contains(&chunk)
     }
 
+    /// 测试世界不增量维护段哈希，每次逐格现算，公式和录制层没有段哈希时的回退扫描相同。
+    /// 有了它红石缓存的守卫在测试世界里也能比对段哈希、真的命中。
+    ///
+    /// The test world keeps no incremental section hash; it scans the section with the same
+    /// formula as the recording fallback, so the redstone cache guard can match and replay here.
+    fn section_hash(&self, chunk: ChunkPos, section_y: i32) -> Option<u128> {
+        let mut hash = 0_u128;
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let pos = BlockPos::new(chunk.x * 16 + x, section_y * 16 + y, chunk.z * 16 + z);
+                    hash ^= mc_bamboo_core::section_hash::cell_hash(
+                        x as usize,
+                        y as usize,
+                        z as usize,
+                        self.block_state(pos).0,
+                    );
+                }
+            }
+        }
+        Some(hash)
+    }
+
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
         !self.frozen_chunks.contains(&chunk)
     }

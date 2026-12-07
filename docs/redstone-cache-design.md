@@ -133,6 +133,7 @@ ReplayEffect（按触发里的先后顺序）：
    TickScheduled   { pos, kind, fluid, delay, priority, existed_before }
    Effect          (Effect)                         // 音效 / levelEvent / 方块事件包等对外效果
    RandomPitchSound{ sound, source, xyz, volume, scale, base, except_initiator }
+   GameEvent       { event, source_xyz_bits, affected_state, flags }  // §16 补的，重放时重新分发
 ```
 
 关键的三条：
@@ -160,8 +161,8 @@ ReplayEffect（按触发里的先后顺序）：
 - `PistonBaseBlock.triggerEvent` 在分支开头 `getRandom()` 存局部变量，伸出取一次
   `nextFloat()*0.25F+0.6F`、收回取一次 `nextFloat()*0.15F+0.6F` 传给 `playSound`；
   Bamboo `piston.rs:92/128` 的写法（分开乘加，不融合）与之一致。
-- `playSound` 之后官方还发 `gameEvent(BLOCK_ACTIVATE/BLOCK_DEACTIVATE)`，Bamboo 目前
-  没有 gameEvent 层，不在本次范围。
+- `playSound` 之后官方还发 `gameEvent(BLOCK_ACTIVATE/BLOCK_DEACTIVATE)`，当时 Bamboo
+  没有 gameEvent 层，不在本次范围；游戏事件层做出来以后怎么录、怎么重放见 §16。
 - 发包阶段 `Effect::Sound { seed: None }` 由 `send_effects` 从
   `sound_seed_generator`（独立于 `Level.random`）取一个 `nextLong` 当包内 seed；
   重放发同样的 `Effect::Sound { seed: None }` 即可，取数次数一致。
@@ -563,3 +564,63 @@ world.push_effect(Effect::Sound { …, pitch, seed: None });
 这是正确性优先的保守做法：缓存是缺省关的实验开关，正式配置走解释执行。
 感测体方块实体无候选时睡眠，候选入选时叫醒；振动粒子包作为新的
 `Effect::VibrationParticle` 在游戏层发出。
+
+监听者方块自己的触发至今仍不缓存（它们读写振动选择器和到达时刻，没有可重放的表示）；
+别的触发发出的游戏事件从 §16 起录进效果序列。
+
+## 16. 游戏事件的录制与重放（2026-12-07）
+
+游戏事件审计（`game-event-audit`）让活塞伸出 / 收回发 `BLOCK_ACTIVATE` / `BLOCK_DEACTIVATE`
+（字节码：`PistonBaseBlock.triggerEvent` 里 `playSound` 之后紧跟 `Level.gameEvent`；
+`ServerLevel.gameEvent` 直接调 `GameEventDispatcher.post`，没有刻末队列），方块对拍也开始
+逐题比游戏事件。之后 `oracle java --weather clear --redstone-cache` 挂了 70 题（活塞的
+place / destroy、侦测器的 tick），全部只差重放时少发的 111 个 `block_activate` 和 6 个
+`block_deactivate`。根因有两半：
+
+1. `ReplayEffect` 里没有游戏事件，重放不调 `World::game_event`。对拍和 `cache_diff` 的假世界
+   没有监听者登记表，录制能过，重放就把事件丢了。
+2. 有登记表的世界（游戏层、单元测试世界）里情况相反：`World::set_block_entity` 把每个方块实体
+   （包括刚插进去的移动活塞）都登记进表，表不空时 `dispatch::post` 在触发帧里逐列读
+   `chunk_is_loaded`（`K_LEVEL_FACT`，不在白名单），整条记录作废，活塞触发在真服务器上根本
+   录不下来。
+
+现在的做法：
+
+| 环节 | 做法 | 落点 |
+| --- | --- | --- |
+| 录 | `World::game_event` 在分发前报 `Observation::GameEvent { event, source, context }`，录制包装把它记成 `ReplayEffect::GameEvent`，和别的效果按发生顺序排在一起。没有任何监听者、提前返回的路（`game_event_with_entity`、`cause_use_vibration`）也报，因为重放发生在以后，那时可能已经有监听者了 | `World::game_event`、`World::note_unheard_game_event`、`Recording::begin_game_event` |
+| 分发期间暂停记账 | 从 `GameEvent` 到配对的 `GameEventDispatched` 之间，录制包装把记账模式压成 `Off`（按层数计，最外层结束时恢复）。分发读的登记表、区块加载、监听者方块实体、挡振动的方块，写的监听者状态，都不是触发的输入：重放时在同一位置按当时的监听者重新分发，读的就是那时的值。`Count` 模式也一样暂停，试探计数和完整录制的工作量口径一致 | `Recording::begin_game_event` / `end_game_event` |
+| 重放 | `World::replay_game_event` 先做 `has_game_event_observers()` 快速判断，没有监听者、也不在对拍记录模式时到此为止；否则调 `World::game_event`，投递给重放当时的监听者，和解释执行一样 | `cache_run::apply_effects` |
+| 上下文 | 只录不带实体的上下文：受影响的方块状态、潜行 / 减振 / 旁观三个标记，坐标存 `f64` 位模式。上下文里有来源玩家 / 实体、射弹拥有者、死者的事件，作废这次记录（这些要从实体表现查，不在键里）。`GameEventEffect` 排成 32 字节，`ReplayEffect` 仍是 40 字节（每次命中都克隆整条效果序列，内存上限也按它算），有单元测试守着 | `cache::GameEventEffect` |
+| 防重复生效 | 录制那一次只要有监听者在范围里（`post` 返回了投递），`GameEventDispatched { delivered: true }` 就把这次触发作废，不缓存 | `Recording::end_game_event` |
+
+**防重复生效为什么选「投递过就不录」**：监听者被改的是振动选择器里的候选、叫醒时刻、
+（玩家源时的）`AVOID_VIBRATION` 进度，这些没有可重放的表示；要是录下来再在重放时重新投递，
+就生效两次。录制时没有任何投递的那条记录，重放时重新分发得到的正是解释执行在那一刻会做的事。
+代价只落在「录制那一刻旁边就有感测体」的触发上，它们退回解释执行，和改之前一样；纯活塞机器、
+侦测器链路照常命中。投递只改监听者的振动数据，不改它的方块状态、比较器输出（那要等振动到达、
+监听者自己的方块实体 tick 才变），所以「录的时候没人听、重放时有人听」也不会让触发后面的读走岔。
+
+**没有改的**：`set_block_entity` 仍把所有方块实体登记进表（官方 `LevelChunk.addGameEventListener`
+只登记 `EntityBlock.getListener` 非空的），重放插回的移动活塞走 `insert_block_entity`、不登记。
+两边差的只是非监听者的登记项，`listener_info` 按 `listener_radius()` 筛掉它们，投递结果相同；
+这只影响 `has_game_event_observers()` 快速判断能不能命中，属于另一处性能问题。
+
+**验收**：`oracle java --weather clear --redstone-cache` 70 fail → 0 fail，重放统计不变
+（7153 triggers / 436 replays / 304 records / 6258 rejected）。两条新单测：
+
+- `cache_run::tests::a_replayed_piston_still_vibrates_a_nearby_sculk_sensor`：先在没有感测体时录下
+  活塞伸出、收回，再在隔壁区块放感测体，第二次伸出必须真的走重放，感测体逐刻和解释执行相同、
+  最后被激活，发出的游戏事件序列逐个相同（改前这台带登记表的世界一次也重放不了）；
+- `cache_run::tests::a_piston_heard_while_recording_is_not_cached`：录制时感测体就在旁边，
+  伸出既不录也不重放，感测体和事件序列照样和解释执行相同。
+
+单元测试世界 `TestLevel` 为此补了逐格现算的 `section_hash`，守卫能比段哈希。
+
+**性能**：命中率不变——`cache_diff 4000` 和 `cache_diff 4000 immediate` 十台机器的触发、命中、
+记录、拒绝、缓存字节数和修前逐字相同，0 刻不一致；方块对拍的重放统计也相同。纯信号机器不发
+游戏事件，走的代码和修前一样。`cache_bench 4000 5` 在负载 19–24 的机器上和修前（`2d422b840`）
+交替各跑两轮、取最小，「开」那一列修后 / 修前是 0.987–1.022，都在同机噪声里，红石线阵列
+40.55×（修前同轮 38.59×）。真正多做事的只有活塞门（每次伸缩多一条效果、重放多一次快速判断）：
+`immediate` 下四轮取最小，开缓存 3040.8 → 3057.3 ns/刻（+0.5%），各轮开 / 关比修前 0.90–0.92、
+修后 0.90–0.98，量不出差别（负载 19–45）。
