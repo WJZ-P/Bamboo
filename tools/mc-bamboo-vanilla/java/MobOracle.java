@@ -6546,6 +6546,21 @@ public final class MobOracle {
                 fall.mob(3, 0.5, shelf ? 74.0 : 71.0, 0.5, 0.0F, 0L, 0);
                 scenes.add(fall);
             }
+            {
+                // 猪从一格多高的地方落到种着成熟小麦的耕地上：摔落距离约 1.3 格，
+                // `FarmlandBlock.fallOn` 的随机数判踩踏，耕地变泥土后小麦靠邻居形状更新掉落。
+                // A pig drops a block and a quarter onto farmland with ripe wheat: the
+                // `FarmlandBlock.fallOn` roll decides the trample, and once the farmland is
+                // dirt the wheat breaks through the neighbour shape update and drops.
+                Scene crop = new Scene("fall_on_pig_farmland_crop").ticks(50).difficulty(2)
+                        .drops().gameEvents();
+                ground(crop, 2);
+                crop.set(0, 64, 0, Blocks.FARMLAND.defaultBlockState());
+                crop.set(0, 65, 0, Blocks.WHEAT.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.CropBlock.AGE, 7));
+                crop.mob(3, 0.5, 66.25, 0.5, 0.0F, 0L, 0);
+                scenes.add(crop);
+            }
 
             long[] seeds = {1L, 42L, 9001L, -7L};
             frostWalkerScenes(scenes);
@@ -25392,7 +25407,8 @@ public final class MobOracle {
                 "villager_p4_raid_bell",
                 "villager_p4_raid_victory",
                 "villager_p4_farmer",
-                "villager_p4_bonemeal"
+                "villager_p4_bonemeal",
+                "villager_p4_trample"
         };
         int count = 0;
         for (String name : scenes) {
@@ -25432,7 +25448,7 @@ public final class MobOracle {
                 case "villager_p4_bell" -> 75;
                 case "villager_p4_raid_bell" -> 100;
                 case "villager_p4_raid_victory" -> 90;
-                case "villager_p4_bonemeal" -> 200;
+                case "villager_p4_bonemeal", "villager_p4_trample" -> 200;
                 default -> 90;
             };
             long sensorDelay = 1L;
@@ -25479,7 +25495,8 @@ public final class MobOracle {
                 world.blockEntities.put(bell.asLong(), bellBe);
                 watchPois.add(bed);
                 watchPois.add(bell);
-            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")) {
+            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")
+                    || name.equals("villager_p4_trample")) {
                 // 骨粉场景：同一块地上是刚种下的小麦，农民身上只有骨粉，`UseBonemeal` 拿起
                 // 骨粉（`UNEQUIP`）、催熟、放下（`UNEQUIP`）。场景跑 200 刻，等农民从工作站
                 // 回到地边。
@@ -25487,8 +25504,14 @@ public final class MobOracle {
                 // carries only bone meal, so `UseBonemeal` takes it in hand (`UNEQUIP`), grows
                 // the crop and puts it away (`UNEQUIP`). It runs 200 ticks so the farmer comes
                 // back from the job site to the plot.
-                boolean bonemeal = name.equals("villager_p4_bonemeal");
-                BlockPos ws = new BlockPos(0, 64, 4);
+                // 踩踏场景：堆肥桶挪到地边 (2,64,1)，农民先站上堆肥桶再下到耕地上，
+                // 比耕地踩踏（`FarmlandBlock.fallOn`）的摔落距离。
+                // The trample scene moves the composter next to the plot at (2,64,1): the
+                // farmer steps onto it and back down onto the farmland, which exercises the
+                // fall distance behind `FarmlandBlock.fallOn`.
+                boolean trample = name.equals("villager_p4_trample");
+                boolean bonemeal = name.equals("villager_p4_bonemeal") || trample;
+                BlockPos ws = trample ? new BlockPos(2, 64, 1) : new BlockPos(0, 64, 4);
                 world.placeWorkstation(ws, Blocks.COMPOSTER.defaultBlockState());
                 BlockState wetFarm = Blocks.FARMLAND.defaultBlockState()
                         .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.MOISTURE, 7);
@@ -25505,6 +25528,16 @@ public final class MobOracle {
                 watchPois.add(ws);
                 watchBlocks.add(new BlockPos(2, 64, 0));
                 watchBlocks.add(new BlockPos(3, 64, 0));
+                if (trample) {
+                    watchBlocks.add(new BlockPos(2, 63, 0));
+                    watchBlocks.add(new BlockPos(3, 63, 0));
+                    // 耕地变泥土后，上面的小麦靠 `Level.setBlock` 的邻居形状更新
+                    // （`CropBlock.canSurvive` → `updateOrDestroy`）掉落。
+                    // Once the farmland turns to dirt, the wheat on top breaks through the
+                    // neighbour shape update of `Level.setBlock` (`CropBlock.canSurvive` →
+                    // `updateOrDestroy`).
+                    world.shapeUpdates = true;
+                }
             } else if (name.equals("villager_p4_raid_bell")) {
                 BlockPos bell = new BlockPos(2, 64, 0);
                 world.placeBell(bell);
@@ -25567,8 +25600,10 @@ public final class MobOracle {
             if (name.equals("villager_p4_compete")) {
                 addVillager.accept(new double[] {-0.5, 64.0, 0.5}, 71L);
                 addVillager.accept(new double[] {13.5, 64.0, 0.5}, 73L);
-            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")) {
-                boolean bonemeal = name.equals("villager_p4_bonemeal");
+            } else if (name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")
+                    || name.equals("villager_p4_trample")) {
+                boolean trample = name.equals("villager_p4_trample");
+                boolean bonemeal = name.equals("villager_p4_bonemeal") || trample;
                 addVillager.accept(new double[] {1.5, 64.0, 0.5}, 71L);
                 Villager farmer = villagers.get(0);
                 var farmerProf = world.registryAccess()
@@ -25576,7 +25611,7 @@ public final class MobOracle {
                         .getOrThrow(net.minecraft.world.entity.npc.villager.VillagerProfession.FARMER);
                 farmer.setVillagerData(farmer.getVillagerData().withProfession(farmerProf));
                 farmer.refreshBrain(world);
-                BlockPos ws = new BlockPos(0, 64, 4);
+                BlockPos ws = trample ? new BlockPos(2, 64, 1) : new BlockPos(0, 64, 4);
                 world.getPoiManager().take(h -> true, (h, p) -> p.equals(ws), ws, 1);
                 farmer.getBrain().setMemory(
                         net.minecraft.world.entity.ai.memory.MemoryModuleType.JOB_SITE,
@@ -25608,11 +25643,27 @@ public final class MobOracle {
             // 农民场景比整段刻循环的游戏事件（收割的 BLOCK_DESTROY、播种的 BLOCK_PLACE 等）。
             // The farmer scene compares the whole tick loop's game events (harvest
             // BLOCK_DESTROY, planting BLOCK_PLACE and so on).
-            boolean recordEvents = name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal");
+            boolean recordEvents = name.equals("villager_p4_farmer") || name.equals("villager_p4_bonemeal")
+                    || name.equals("villager_p4_trample");
             boolean usedBonemeal = false;
             if (recordEvents) {
                 world.gameEventLog = new ArrayList<>();
                 world.gameEventSources = true;
+            }
+            // 踩踏场景：小麦掉的种子当场可查（农民下一刻就看见它），ID 按生成顺序接在农民后面，
+            // 和 Bamboo 的实体表一样。
+            // The trample scene lists the wheat's dropped seeds at once (the farmer sees them
+            // the next tick) and numbers them after the farmer, as Bamboo's entity table does.
+            // 掉落物的随机源照 Bamboo `Entities::prepare` 从岛种子源换种（农民生成时已经取过一个），
+            // 重放构造时的 UUID、`bobOffs`、朝向和初速三次取数。
+            // The drops are reseeded from the island seed source like Bamboo's
+            // `Entities::prepare` (the farmer's spawn took the first seed), replaying the
+            // constructor's UUID, `bobOffs`, facing and velocity draws.
+            boolean trampleScene = name.equals("villager_p4_trample");
+            int freshId = FIRST_ID + villagers.size();
+            if (trampleScene) {
+                world.listFresh = true;
+                world.entitySeeds.nextLong();
             }
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= totalTicks; tick++) {
@@ -25649,6 +25700,19 @@ public final class MobOracle {
                             }
                         } else {
                             e.tick();
+                        }
+                    }
+                    if (trampleScene) {
+                        for (Entity born : world.spawned) {
+                            if (born instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                                item.setId(freshId++);
+                                setRandom(item, world.entitySeeds.nextLong());
+                                RandomSource r = item.getRandom();
+                                item.setUUID(Mth.createInsecureUUID(r));
+                                r.nextFloat();
+                                item.setYRot(r.nextFloat() * 360.0F);
+                                item.setDeltaMovement(r.nextDouble() * 0.2 - 0.1, 0.2, r.nextDouble() * 0.2 - 0.1);
+                            }
                         }
                     }
                     world.tracked.removeIf(Entity::isRemoved);
@@ -33670,10 +33734,15 @@ public final class MobOracle {
             Mob pig = mobs.getFirst();
             BlockState support = level.getBlockState(new BlockPos(0, 64, 0));
             boolean slime = scene.name.endsWith("_slime");
-            boolean trampled = scene.name.equals("fall_on_pig_farmland");
+            boolean crop = scene.name.equals("fall_on_pig_farmland_crop");
+            boolean trampled = scene.name.equals("fall_on_pig_farmland") || crop;
             Block expected = slime ? Blocks.SLIME_BLOCK : trampled ? Blocks.DIRT
                     : scene.name.endsWith("_shelf") ? Blocks.SHELF_MUSHROOM : Blocks.FARMLAND;
-            if (!support.is(expected) || (pig.getHealth() == pig.getMaxHealth()) != slime) {
+            // 一格高落不掉血；作物场景还要求小麦已经掉了。
+            // A one-block drop does no damage; the crop scene also needs the wheat gone.
+            boolean unhurt = slime || crop;
+            if (!support.is(expected) || (pig.getHealth() == pig.getMaxHealth()) != unhurt
+                    || (crop && !level.getBlockState(new BlockPos(0, 65, 0)).isAir())) {
                 throw new IllegalStateException("Expected landing never occurred in " + scene.name
                         + ": " + support + ", hp=" + pig.getHealth() + ", y=" + pig.getY());
             }
@@ -38509,7 +38578,14 @@ public final class MobOracle {
             if (naturalScene != null) {
                 return Math.max(naturalScene.sky() - darken, naturalScene.block());
             }
-            return super.getRawBrightness(pos, darken);
+            // 假世界没有光照引擎：和 `getBrightness`、Bamboo 夹具一样按天空光 15（刷怪笼场景 0）、
+            // 方块光取注入值（缺省 0）。作物的 `canSurvive` 读它。
+            // The fake level has no light engine: like `getBrightness` and the Bamboo fixture,
+            // sky light is 15 (0 in spawner scenes) and block light the injected value
+            // (default 0). Crop `canSurvive` reads this.
+            int sky = spawnerScene ? 0 : 15;
+            int block = injectedBlockLight >= 0 ? injectedBlockLight : 0;
+            return Math.max(sky - darken, block);
         }
 
         @Override
