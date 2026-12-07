@@ -195,6 +195,9 @@ impl TrackedEntity {
         sync_velocity: bool,
     ) -> Vec<Vec<u8>> {
         let mut packets = Vec::new();
+        let (outside_push, outside_hurt) = self.outside_changes(snapshot);
+        let needs_sync = needs_sync || outside_push;
+        let sync_velocity = sync_velocity || outside_hurt;
         // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 每 10 刻（含第 0 刻）先发一次
         // 脏元数据（`sendDirtyEntityData`），再进入移动/朝向判定分支。
         // Vanilla `ServerEntity.sendChanges`: for `ItemFrame`, every 10 ticks (including tick 0)

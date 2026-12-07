@@ -1409,106 +1409,6 @@ pub fn interact_item_frame_by(
     }
 }
 
-/// 爆炸命中范围内的悬挂 / 依附实体（`BlockAttachedEntity.ignoreExplosion` + `hurtServer`）。
-///
-/// Damage block-attached entities inside an explosion blast (`shouldAffectBlocklikeEntities`).
-pub(crate) fn hurt_hanging_by_explosion(
-    world: &mut World,
-    center: Vec3,
-    radius: f32,
-    source_in_water: bool,
-    attacker_is_mob: bool,
-) {
-    hurt_hanging_by_explosion_with_source(
-        world,
-        center,
-        radius,
-        source_in_water,
-        attacker_is_mob,
-        None,
-        false,
-    );
-}
-
-/// 带来源实体与创造模式标志的爆炸伤害悬挂 / 依附实体入口。
-///
-/// Explosion damage to block-attached entities with the causing entity and creative flag.
-pub(crate) fn hurt_hanging_by_explosion_with_source(
-    world: &mut World,
-    center: Vec3,
-    radius: f32,
-    source_in_water: bool,
-    attacker_is_mob: bool,
-    source_entity: Option<EntityUid>,
-    creative_player: bool,
-) {
-    if radius < 1.0e-5
-        || source_in_water
-        || (attacker_is_mob && !world.block_game_rules().mob_griefing)
-    {
-        return;
-    }
-    let double_radius = f64::from(radius * 2.0);
-    let area = Aabb::new(
-        f64::from(mc_bamboo_core::mth::floor(center.x - double_radius - 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.y - double_radius - 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.z - double_radius - 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.x + double_radius + 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.y + double_radius + 1.0)),
-        f64::from(mc_bamboo_core::mth::floor(center.z + double_radius + 1.0)),
-    );
-    const BLAST_HANGING_TYPES: [i32; 5] = [
-        mc_bamboo_data::registries::entity_type::PAINTING,
-        mc_bamboo_data::registries::entity_type::ITEM_FRAME,
-        mc_bamboo_data::registries::entity_type::GLOW_ITEM_FRAME,
-        mc_bamboo_data::registries::entity_type::CUSHION,
-        mc_bamboo_data::registries::entity_type::LEASH_KNOT,
-    ];
-    let mut victims = Vec::new();
-    world.level().entities_table().for_each_row_by_home_section(
-        area,
-        Some(&BLAST_HANGING_TYPES),
-        &mut |row| {
-            if row.public.removed {
-                return;
-            }
-            let bounds = row.public.bounding_box();
-            let dist = row.public.position.distance_to_sqr(center).sqrt() / double_radius;
-            if dist > 1.0 {
-                return;
-            }
-            // 无敌坐垫可以挡伤害，但 pushFromExplosion 仍会调用附着实体的 push。
-            // An invulnerable cushion resists damage, but still receives the attached entity's push.
-            let pushed = matches!(
-                &row.state.kind,
-                super::KindState::Cushion(c) if c.base.invulnerable
-            ) && dist < 1.0
-                && {
-                    let eye =
-                        row.public
-                            .position
-                            .add(Vec3::new(0.0, f64::from(row.eye_height()), 0.0));
-                    eye.subtract(center).normalize().length_sqr() > 0.0
-                        && super::item::seen_percent_of(
-                            world,
-                            center,
-                            bounds,
-                            row.collision_context(),
-                        ) > 0.0
-                };
-            victims.push((row.public.uid, pushed));
-        },
-    );
-    let blast = HangingHurt::explosion(attacker_is_mob)
-        .with_source(source_entity)
-        .with_creative(creative_player);
-    for (uid, pushed) in victims {
-        if !hurt(world, uid, blast) && pushed {
-            super::cushion::break_and_drop(world, uid, false);
-        }
-    }
-}
-
 /// `ComparatorBlock.getItemFrame`：在 `pos` 这一格内查找面向 `facing` 的唯一展示框，
 /// 恰好找到 1 个时返回其 `getAnalogOutput()`。
 ///
@@ -1529,6 +1429,7 @@ mod tests {
         BlockTicks,
         archive::entity::{read_entity, write_entity},
         context::{BlockHit, UseContext},
+        entity::explosion::blast_entities_for_test,
         testing::{TestLevel, actor_holding},
     };
     use mc_bamboo_core::Hand;
@@ -1889,7 +1790,7 @@ mod tests {
         // Submerged explosion does nothing (`source_in_water = true`).
         {
             let mut world = World::new(&mut level, &mut ticks);
-            hurt_hanging_by_explosion(&mut world, Vec3::new(1.0, 64.5, 2.0), 4.0, true, false);
+            blast_entities_for_test(&mut world, Vec3::new(1.0, 64.5, 2.0), 4.0, true, true);
             assert!(world.entity(painting_id).is_some());
             assert!(world.entity(frame_id).is_some());
             assert!(world.entity(fixed_id).is_some());
@@ -1899,7 +1800,8 @@ mod tests {
         level.rules.mob_griefing = false;
         {
             let mut world = World::new(&mut level, &mut ticks);
-            hurt_hanging_by_explosion(&mut world, Vec3::new(1.0, 64.5, 2.0), 4.0, false, true);
+            // `MOB` 交互在 `mobGriefing` 关着时不影响方块类实体。
+            blast_entities_for_test(&mut world, Vec3::new(1.0, 64.5, 2.0), 4.0, false, false);
             assert!(world.entity(painting_id).is_some());
             assert!(world.entity(frame_id).is_some());
         }
@@ -1908,7 +1810,7 @@ mod tests {
         // Dry TNT explosion breaks painting + non-fixed frame (dropping frame + diamond), spares fixed frame.
         {
             let mut world = World::new(&mut level, &mut ticks);
-            hurt_hanging_by_explosion(&mut world, Vec3::new(1.0, 64.5, 2.0), 4.0, false, false);
+            blast_entities_for_test(&mut world, Vec3::new(1.0, 64.5, 2.0), 4.0, false, true);
             assert!(world.entity(painting_id).is_none());
             assert!(world.entity(frame_id).is_none());
             assert!(world.entity(fixed_id).is_some());

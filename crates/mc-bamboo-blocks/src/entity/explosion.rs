@@ -129,51 +129,45 @@ impl World<'_> {
             });
         }
         let block_count = broken.len() as i32;
-        // `hurtEntities` 在打乱方块之前，而且不取 `level.random`。
-        // `hurtEntities` runs before the block list is shuffled and does not draw `level.random`.
-        crate::entity::item::hurt_items_by_explosion(self, center, radius, owner);
         let source_in_water = self
             .block_state(BlockPos::containing(source.position))
             .fluid()
             .is_water();
-        let owner_creative = owner
-            .and_then(|uid| self.level().player_view(uid))
-            .is_some_and(|player| player.creative);
-        crate::entity::hanging::hurt_hanging_by_explosion_with_source(
-            self,
-            center,
-            radius,
-            source_in_water,
-            false,
-            owner,
-            owner_creative,
-        );
         let mut damage = tnt_blast_source(&source, owner);
         damage.position = Some(center);
-        // 位 0：跳过 `hurtEntities`，牛不掉血、玩家包里没有击退向量。
+        // `Explosion.getIndirectSourceEntity`：`PrimedTnt` 返回 `getOwner()`，`MinecartTNT` 恒空。
+        // `Explosion.getIndirectSourceEntity` returns `getOwner()` for `PrimedTnt` and `null`
+        // for `MinecartTNT`.
+        let indirect_owner = (!preserve_rails).then_some(owner).flatten();
+        // `hurtEntities` 在打乱方块之前，而且不取 `level.random`。TNT 的交互方式总是破坏方块，
+        // 方块类实体（物品、依附实体、盔甲架）都挨炸。
+        // 位 0：跳过 `hurtEntities`，实体不掉血不被推、玩家包里没有击退向量。
+        //
+        // `hurtEntities` runs before the block list is shuffled and does not draw
+        // `level.random`. A TNT blast always destroys blocks, so block-like entities (items,
+        // attached entities, armour stands) are hit. Bit 0 skips `hurtEntities` entirely.
         let hit_players = if brk & 1 != 0 {
             Vec::new()
         } else {
-            hurt_living_by_explosion(self, Some(&source), damage, center, radius)
+            hurt_entities(
+                self,
+                &EntityBlast {
+                    source: Some(&source),
+                    source_uid: Some(source.uid),
+                    source_in_water,
+                    indirect: indirect_owner,
+                    ..EntityBlast::sourceless(center, radius, damage, true)
+                },
+            )
         };
-        crate::entity::end_crystal::hurt_by_explosion(
-            self,
-            center,
-            radius,
-            Some(source.uid),
-            &damage,
-        );
         // `ServerLevel.explode` 的 `TNT` 分支：`tnt_explosion_drop_decay` 开着时按半径衰减掉落。
-        // `Explosion.getIndirectSourceEntity`：`PrimedTnt` 返回 `getOwner()`，`MinecartTNT` 恒空。
         //
         // The `TNT` branch of `ServerLevel.explode`: drops decay by radius when
-        // `tnt_explosion_drop_decay` is on. `Explosion.getIndirectSourceEntity` returns
-        // `getOwner()` for `PrimedTnt` and `null` for `MinecartTNT`.
+        // `tnt_explosion_drop_decay` is on.
         let decay = self
             .block_game_rules()
             .tnt_explosion_drop_decay
             .then_some(radius);
-        let indirect_owner = (!preserve_rails).then_some(owner).flatten();
         self.interact_with_blocks(
             &mut broken,
             decay,
@@ -226,6 +220,49 @@ impl World<'_> {
         style: ExplosionStyle,
         play_sound: bool,
     ) {
+        self.explode_wind_charge_from(
+            center,
+            radius,
+            knockback,
+            WindSource {
+                uid: source,
+                entity_type: source_type,
+                indirect: None,
+                in_water: false,
+            },
+            can_trigger_blocks,
+            style,
+            play_sound,
+        );
+    }
+
+    /// [`Self::explode_wind_charge`]，带上 `Explosion.getIndirectSourceEntity()`（风弹的活体主人，
+    /// 盘旋落地时是来源生物自己）和来源在不在水里。伤害来源照
+    /// `DamageSources.explosion(source, indirect)` 记下主人：被推到的大火球和风弹改认它做主人，
+    /// 来源是生物且 `mobGriefing` 关着时载具不理会。
+    ///
+    /// [`Self::explode_wind_charge`] with `Explosion.getIndirectSourceEntity()` (the charge's
+    /// living owner, or the dying entity itself for Wind Charged) and whether the source is in
+    /// water. The damage source records the owner as `DamageSources.explosion(source, indirect)`
+    /// does: pushed large fireballs and wind charges take it as their owner, and vehicles ignore
+    /// a mob's blast without `mobGriefing`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn explode_wind_charge_from(
+        &mut self,
+        center: Vec3,
+        radius: f32,
+        knockback: f32,
+        source: WindSource,
+        can_trigger_blocks: bool,
+        style: ExplosionStyle,
+        play_sound: bool,
+    ) {
+        let WindSource {
+            uid: source,
+            entity_type: source_type,
+            indirect,
+            in_water,
+        } = source;
         let source_player = self.level().player_view(source).map(|player| player.uid);
         self.game_event(
             crate::game_event::GameEvent::Explode,
@@ -240,9 +277,29 @@ impl World<'_> {
         let block_count = broken.len() as i32;
         let mut damage = DamageSource::environment(DamageKind::WindCharge);
         damage.direct = Some(source);
+        damage.attacker = indirect;
         damage.position = Some(center);
-        let hit_players =
-            hurt_living_by_explosion_with(self, damage, center, radius, false, knockback);
+        // `shouldAffectBlocklikeEntities`：来源是风弹（玩家的或旋风人的）时恒假；别的来源
+        // （盘旋落地的生物）是 `TRIGGER`，跟着 `mobGriefing`。
+        // `shouldAffectBlocklikeEntities` is false for a wind charge source (player or breeze);
+        // other sources (a Wind Charged entity) use `TRIGGER` and follow `mobGriefing`.
+        let wind = source_type == mc_bamboo_data::registries::entity_type::WIND_CHARGE
+            || source_type == mc_bamboo_data::registries::entity_type::BREEZE_WIND_CHARGE;
+        let hit_players = hurt_entities(
+            self,
+            &EntityBlast {
+                source_uid: Some(source),
+                simple: Some((false, knockback)),
+                source_in_water: in_water,
+                indirect,
+                ..EntityBlast::sourceless(
+                    center,
+                    radius,
+                    damage,
+                    affects_blocklike(self, false, wind),
+                )
+            },
+        );
         // `interactWithBlocks`：打乱之后逐格 `onExplosionHit`。TRIGGER_BLOCK 时
         // `BlockBehaviour.onExplosionHit` 在触发完方块效果后直接返回；`canTriggerBlocks`
         // 对 `BreezeWindCharge` 还看 `mob_griefing`，关着时只剩蜂巢激怒。
@@ -286,13 +343,19 @@ impl World<'_> {
         let mut broken = self.calculate_wind_charge_positions(center, radius);
         let block_count = broken.len() as i32;
         let damage = DamageSource::environment(DamageKind::Explosion);
-        let hit_players = hurt_living_by_explosion_with(
+        // 没有来源实体的 `TRIGGER`：方块类实体跟着 `mobGriefing`。
+        // A sourceless `TRIGGER` blast: block-like entities follow `mobGriefing`.
+        let hit_players = hurt_entities(
             self,
-            damage,
-            center,
-            radius,
-            false,
-            knockback_multiplier,
+            &EntityBlast {
+                simple: Some((false, knockback_multiplier)),
+                ..EntityBlast::sourceless(
+                    center,
+                    radius,
+                    damage,
+                    affects_blocklike(self, false, false),
+                )
+            },
         );
         self.random().shuffle(&mut broken);
         for pos in broken {
@@ -535,7 +598,6 @@ impl World<'_> {
         );
         let mut broken = self.calculate_exploded_positions(center, radius, None, resistance_cap);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, radius, damage.attacker);
         let source_in_water = match &source.kind {
             KindPublic::Mob(mob) => mob.in_water,
             _ => self
@@ -543,22 +605,26 @@ impl World<'_> {
                 .fluid()
                 .is_water(),
         };
-        crate::entity::hanging::hurt_hanging_by_explosion_with_source(
+        // `Explosion.getIndirectSourceEntity`：生物返回自己，投射物返回其活体主人
+        // （`damage.attacker` 在火球 / 凋灵之首处已按活体过滤）。
+        //
+        // `Explosion.getIndirectSourceEntity`: a mob returns itself; a projectile returns
+        // its living owner (`damage.attacker`, already filtered to living entities).
+        let indirect_owner = match &source.kind {
+            KindPublic::Mob(_) => Some(source.uid),
+            _ => damage.attacker,
+        };
+        // `MOB`（硫磺方块怪是 `TNT` / `NONE`）：方块类实体跟着 `mobGriefing`。
+        // `MOB` (the sulfur cube's `TNT` / `NONE`): block-like entities follow `mobGriefing`.
+        let hit_players = hurt_entities(
             self,
-            center,
-            radius,
-            source_in_water,
-            true,
-            damage.attacker,
-            damage.creative_player,
-        );
-        let hit_players = hurt_living_by_explosion(self, Some(source), damage, center, radius);
-        crate::entity::end_crystal::hurt_by_explosion(
-            self,
-            center,
-            radius,
-            Some(source.uid),
-            &damage,
+            &EntityBlast {
+                source: Some(source),
+                source_uid: Some(source.uid),
+                source_in_water,
+                indirect: indirect_owner,
+                ..EntityBlast::sourceless(center, radius, damage, rules.mob_griefing)
+            },
         );
         let interacts = rules.mob_griefing;
         if interacts {
@@ -568,15 +634,6 @@ impl World<'_> {
                 rules.mob_explosion_drop_decay
             };
             let decay = decays.then_some(radius);
-            // `Explosion.getIndirectSourceEntity`：生物返回自己，投射物返回其活体主人
-            // （`damage.attacker` 在火球 / 凋灵之首处已按活体过滤）。
-            //
-            // `Explosion.getIndirectSourceEntity`: a mob returns itself; a projectile returns
-            // its living owner (`damage.attacker`, already filtered to living entities).
-            let indirect_owner = match &source.kind {
-                KindPublic::Mob(_) => Some(source.uid),
-                _ => damage.attacker,
-            };
             self.interact_with_blocks(
                 &mut broken,
                 decay,
@@ -633,12 +690,9 @@ impl World<'_> {
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
         let mut broken = self.calculate_exploded_positions(center, 5.0, water_resistance, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, 5.0, None);
-        crate::entity::hanging::hurt_hanging_by_explosion(self, center, 5.0, false, false);
         let mut damage = DamageSource::environment(DamageKind::BadRespawnPoint);
         damage.position = Some(center);
-        let hit_players = hurt_living_by_explosion(self, None, damage, center, 5.0);
-        crate::entity::end_crystal::hurt_by_explosion(self, center, 5.0, None, &damage);
+        let hit_players = hurt_entities(self, &EntityBlast::sourceless(center, 5.0, damage, true));
         let decay = rules.block_explosion_drop_decay.then_some(5.0);
         self.interact_with_blocks(&mut broken, decay, None, None, &damage);
         self.create_fire(&broken);
@@ -677,24 +731,14 @@ impl World<'_> {
         );
         let mut broken = self.calculate_exploded_positions(center, radius, None, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, radius, damage.attacker);
-        crate::entity::hanging::hurt_hanging_by_explosion_with_source(
-            self,
-            center,
-            radius,
-            false,
-            false,
-            damage.attacker,
-            damage.creative_player,
-        );
         damage.position = Some(center);
-        let hit_players = hurt_living_by_explosion(self, Some(source), damage, center, radius);
-        crate::entity::end_crystal::hurt_by_explosion(
+        let hit_players = hurt_entities(
             self,
-            center,
-            radius,
-            Some(source.uid),
-            &damage,
+            &EntityBlast {
+                source: Some(source),
+                source_uid: Some(source.uid),
+                ..EntityBlast::sourceless(center, radius, damage, true)
+            },
         );
         let decay = rules.block_explosion_drop_decay.then_some(radius);
         self.interact_with_blocks(
@@ -728,11 +772,9 @@ impl World<'_> {
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
         let mut broken = self.calculate_exploded_positions(center, RADIUS, None, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, RADIUS, None);
-        crate::entity::hanging::hurt_hanging_by_explosion(self, center, RADIUS, false, false);
         let damage = DamageSource::environment(DamageKind::Explosion);
-        let hit_players = hurt_living_by_explosion(self, None, damage, center, RADIUS);
-        crate::entity::end_crystal::hurt_by_explosion(self, center, RADIUS, None, &damage);
+        let hit_players =
+            hurt_entities(self, &EntityBlast::sourceless(center, RADIUS, damage, true));
         let decay = rules.block_explosion_drop_decay.then_some(RADIUS);
         self.interact_with_blocks(&mut broken, decay, None, None, &damage);
         self.push_effect(Effect::Explode {
@@ -763,12 +805,10 @@ impl World<'_> {
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, source, None);
         let broken = self.calculate_exploded_positions(center, radius, None, None);
         let block_count = broken.len() as i32;
-        // `explosion(crystal, null)`：`getEntity()` 为空。
-        // `explosion(crystal, null)`: `getEntity()` is null.
-        crate::entity::item::hurt_items_by_explosion(self, center, radius, None);
-        if rules.mob_griefing {
-            crate::entity::hanging::hurt_hanging_by_explosion(self, center, radius, false, false);
-        }
+        // `explosion(crystal, null)`：`getEntity()` 为空。`NONE` 是 `KEEP`，方块类实体只在
+        // `mobGriefing` 开着时挨炸。
+        // `explosion(crystal, null)`: `getEntity()` is null. `NONE` is `KEEP`, so block-like
+        // entities are hit only under `mobGriefing`.
         let mut damage = DamageSource::environment(DamageKind::Explosion);
         damage.direct = source;
         damage.position = Some(center);
@@ -776,8 +816,14 @@ impl World<'_> {
             .and_then(|uid| self.entity(uid))
             .filter(|entity| !entity.removed)
             .map(|entity| entity.split().public);
-        let hit_players = hurt_living_by_explosion(self, public.as_ref(), damage, center, radius);
-        crate::entity::end_crystal::hurt_by_explosion(self, center, radius, source, &damage);
+        let hit_players = hurt_entities(
+            self,
+            &EntityBlast {
+                source: public.as_ref(),
+                source_uid: source,
+                ..EntityBlast::sourceless(center, radius, damage, rules.mob_griefing)
+            },
+        );
         self.push_effect(Effect::Explode {
             center,
             radius,
@@ -1116,164 +1162,236 @@ fn blast_source(source: &EntityPublic) -> DamageSource {
     damage
 }
 
-/// `ServerExplosion.hurtEntities` 里生物和玩家的那部分：按距离和曝光度算伤害，
-/// 生物再按爆炸击退抗性被推开，玩家记下自己那份击退向量（`getHitPlayers`）。
-/// 掉落物由 [`crate::entity::item::hurt_items_by_explosion`] 处理。
-/// 官方按实体分区的遍历顺序走一遍；这里先生物（uid 升序）后玩家。
-/// 返回被击退的玩家 `(uid, 击退向量)`，供爆炸包逐玩家带一份。
+/// `ServerExplosion.shouldAffectBlocklikeEntities()`：`mobGriefing` 开着时只看来源是不是风弹，
+/// 关着时还要交互方式本身破坏方块（`DESTROY` / `DESTROY_WITH_DECAY`，即 `interacts`）。
 ///
-/// The mob and player part of `ServerExplosion.hurtEntities`: damage from distance and
-/// exposure, plus knockback for mobs scaled by explosion knockback resistance; players
-/// record their own knockback (`getHitPlayers`). Items go through
-/// [`crate::entity::item::hurt_items_by_explosion`]. Vanilla walks entity sections once;
-/// this goes mobs (ascending uid) then players. Returns the hit players as
-/// `(uid, knockback)` for the per-player blast packet.
-fn hurt_living_by_explosion(
-    world: &mut World,
-    source: Option<&EntityPublic>,
-    damage: DamageSource,
-    center: Vec3,
-    radius: f32,
-) -> Vec<(EntityUid, Vec3)> {
-    hurt_living_by_explosion_with_source(world, source, damage, center, radius, true, 1.0)
+/// `ServerExplosion.shouldAffectBlocklikeEntities()`: with `mobGriefing` only a wind charge
+/// source rules block-like entities out; without it the interaction itself must destroy blocks
+/// (`DESTROY` / `DESTROY_WITH_DECAY`, i.e. `interacts`).
+fn affects_blocklike(world: &World, interacts: bool, wind: bool) -> bool {
+    !wind && (interacts || world.block_game_rules().mob_griefing)
 }
 
-/// `ServerExplosion.hurtEntities` 的通用入口：`damages_entities` 决定是否扣血，
-/// `knockback_multiplier` 是 `SimpleExplosionDamageCalculator` 的可选倍率
-/// （风弹是 1.22f，旋风人风弹用基类缺省 1）。
-fn hurt_living_by_explosion_with(
-    world: &mut World,
-    damage: DamageSource,
+/// 触发型（风弹类）爆炸的来源：`ServerExplosion.source` 和 `Explosion.getIndirectSourceEntity()`。
+///
+/// The source of a trigger (wind-charge-like) explosion: `ServerExplosion.source` and
+/// `Explosion.getIndirectSourceEntity()`.
+#[derive(Debug, Clone, Copy)]
+pub struct WindSource {
+    /// `ServerExplosion.source` 的编号。 / The uid of `ServerExplosion.source`.
+    pub uid: EntityUid,
+    /// 来源的实体类型：爆炸包的 `source_type`，也用来判断来源是不是风弹。
+    ///
+    /// The source's entity type: the blast packet's `source_type`, also telling whether the
+    /// source is a wind charge.
+    pub entity_type: i32,
+    /// `getIndirectSourceEntity()`：风弹的活体主人，盘旋落地时是来源自己。
+    ///
+    /// `getIndirectSourceEntity()`: the charge's living owner, or the Wind Charged entity itself.
+    pub indirect: Option<EntityUid>,
+    /// 来源在水里（`BlockAttachedEntity.ignoreExplosion`）。
+    ///
+    /// Whether the source is in water (`BlockAttachedEntity.ignoreExplosion`).
+    pub in_water: bool,
+}
+
+/// 一次爆炸里 `ServerExplosion.hurtEntities` 要用的判据，入口各填一份。
+///
+/// What `ServerExplosion.hurtEntities` needs from one explosion; each entry point fills one.
+#[derive(Clone, Copy)]
+struct EntityBlast<'a> {
     center: Vec3,
     radius: f32,
-    damages_entities: bool,
-    knockback_multiplier: f32,
+    /// `ServerExplosion.source` 的公开数据：`source.doTeamsAllowDamage` 的队伍、玩家伤害的
+    /// 来源实体。风弹和已经不在表里的来源是 `None`。
+    ///
+    /// The public data of `ServerExplosion.source`: the team for `source.doTeamsAllowDamage`
+    /// and the entity behind player damage. `None` for wind charges and sources no longer listed.
+    source: Option<&'a EntityPublic>,
+    /// `ServerExplosion.source` 的编号：`getEntities(source, area)` 不含它自己。
+    ///
+    /// The uid of `ServerExplosion.source`: `getEntities(source, area)` leaves it out.
+    source_uid: Option<EntityUid>,
+    /// `ServerExplosion.damageSource`。
+    damage: DamageSource,
+    /// `SimpleExplosionDamageCalculator` 的 `(damagesEntities, knockbackMultiplier)`；`None` 是
+    /// 基类和 `EntityBasedExplosionDamageCalculator`（实体那两个方法都不覆写：伤实体、倍率 1）。
+    ///
+    /// The `(damagesEntities, knockbackMultiplier)` of a `SimpleExplosionDamageCalculator`;
+    /// `None` for the base and entity-based calculators (they keep both entity methods:
+    /// damage on, multiplier 1).
+    simple: Option<(bool, f32)>,
+    /// `Explosion.shouldAffectBlocklikeEntities()`，见 [`affects_blocklike`]。
+    affects_blocklike: bool,
+    /// `getDirectSourceEntity() != null && isInWater()`：依附实体不理会水里来源的爆炸。
+    ///
+    /// Whether the direct source is in water; block-attached entities ignore such blasts.
+    source_in_water: bool,
+    /// `Explosion.getIndirectSourceEntity()`：是生物且 `mobGriefing` 关着时载具不理会。
+    ///
+    /// `Explosion.getIndirectSourceEntity()`: vehicles ignore a mob's blast without
+    /// `mobGriefing`.
+    indirect: Option<EntityUid>,
+}
+
+impl EntityBlast<'_> {
+    /// 没有来源实体、基类计算器的一次爆炸；入口再按需改字段。
+    ///
+    /// A sourceless blast with the base calculator; entry points override fields as needed.
+    const fn sourceless(
+        center: Vec3,
+        radius: f32,
+        damage: DamageSource,
+        affects_blocklike: bool,
+    ) -> Self {
+        Self {
+            center,
+            radius,
+            source: None,
+            source_uid: None,
+            damage,
+            simple: None,
+            affects_blocklike,
+            source_in_water: false,
+            indirect: None,
+        }
+    }
+}
+
+/// 测试用的 `hurtEntities`：没有来源实体、基类计算器；`source_in_water` 和
+/// `affects_blocklike` 直接给。
+///
+/// `hurtEntities` for tests: no source entity, the base calculator, with `source_in_water`
+/// and `affects_blocklike` given directly.
+#[cfg(test)]
+pub(crate) fn blast_entities_for_test(
+    world: &mut World,
+    center: Vec3,
+    radius: f32,
+    source_in_water: bool,
+    affects_blocklike: bool,
 ) -> Vec<(EntityUid, Vec3)> {
-    hurt_living_by_explosion_with_source(
+    hurt_entities(
         world,
-        None,
-        damage,
-        center,
-        radius,
-        damages_entities,
-        knockback_multiplier,
+        &EntityBlast {
+            source_in_water,
+            ..EntityBlast::sourceless(
+                center,
+                radius,
+                DamageSource::environment(DamageKind::Explosion),
+                affects_blocklike,
+            )
+        },
     )
 }
 
-fn hurt_living_by_explosion_with_source(
-    world: &mut World,
-    source: Option<&EntityPublic>,
-    damage: DamageSource,
-    center: Vec3,
-    radius: f32,
-    damages_entities: bool,
-    knockback_multiplier: f32,
-) -> Vec<(EntityUid, Vec3)> {
-    if radius < 1.0e-5 {
+/// `ServerExplosion.hurtEntities`：空间索引只查一次，按 `getEntities` 的表逐个处理
+/// （`ignoreExplosion`、距离、曝光度、`hurtServer`、击退和 `push`、可转向投射物改主人），
+/// 然后是玩家，最后是末影龙分体（官方 `Level.getEntities` 把分体排在表尾）。
+/// 返回被击退的玩家 `(uid, 击退向量)`，供爆炸包逐玩家带一份。
+///
+/// 注：官方真实 `EntitySectionStorage` 按所在段顺序，`MobOracle` 的 `TrackedEntities` 按加入
+/// 顺序（等价 uid 升序，且 `wither_skeleton_creeper_skull` 依赖它），这里保持 uid 升序。
+/// 玩家不在实体表里，排在实体之后。
+///
+/// `ServerExplosion.hurtEntities`: one spatial query, then the `getEntities` list in order
+/// (`ignoreExplosion`, distance, exposure, `hurtServer`, knockback and `push`, re-owning
+/// redirectable projectiles), then players, then ender dragon parts (vanilla `Level.getEntities`
+/// appends them last). Returns the hit players as `(uid, knockback)` for the per-player blast
+/// packet. Real `EntitySectionStorage` walks sections; `MobOracle`'s `TrackedEntities` walks
+/// insertion order (ascending uid, which `wither_skeleton_creeper_skull` relies on), so the
+/// list stays in ascending uid order. Players are not in the entity table and come after it.
+fn hurt_entities(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, Vec3)> {
+    // `hurtEntities` 在半径小于 `1.0E-5F` 时整段跳过。
+    // `hurtEntities` skips the whole pass when the radius is below `1.0E-5F`.
+    if blast.radius < 1.0e-5 {
         return Vec::new();
     }
-    let double_radius = f64::from(radius * 2.0);
+    let double_radius = f64::from(blast.radius * 2.0);
     let floor = |value: f64| f64::from(mth::floor(value));
     let area = Aabb::new(
-        floor(center.x - double_radius - 1.0),
-        floor(center.y - double_radius - 1.0),
-        floor(center.z - double_radius - 1.0),
-        floor(center.x + double_radius + 1.0),
-        floor(center.y + double_radius + 1.0),
-        floor(center.z + double_radius + 1.0),
+        floor(blast.center.x - double_radius - 1.0),
+        floor(blast.center.y - double_radius - 1.0),
+        floor(blast.center.z - double_radius - 1.0),
+        floor(blast.center.x + double_radius + 1.0),
+        floor(blast.center.y + double_radius + 1.0),
+        floor(blast.center.z + double_radius + 1.0),
     );
-    // `ServerExplosion.hurtEntities`：伤害还要过 `source == null ||
-    // source.doTeamsAllowDamage(entity)`。击退不受这道门禁影响，仍照常给。
-    //
-    // `ServerExplosion.hurtEntities`: damage also needs `source == null ||
-    // source.doTeamsAllowDamage(entity)`. Knockback is not gated and still applies.
-    let blast = Blast {
-        damage,
-        center,
+    let mob_griefing = world.block_game_rules().mob_griefing;
+    let (damages, knockback) = blast.simple.unwrap_or((true, 1.0));
+    let attacker = blast.damage.attacker;
+    let attacker_is_mob = attacker.is_some_and(|uid| is_mob(world, uid, blast.source));
+    let facts = BlastFacts {
+        damage: blast.damage,
+        center: blast.center,
         double_radius,
         area,
-        damages_entities,
-        knockback_multiplier,
-        source_team: blast_source_team(world, source),
+        damages,
+        knockback,
+        simple: blast.simple.is_some(),
+        source_team: blast_source_team(world, blast.source),
+        attacker_is_mob,
+        griefing_blocked: !mob_griefing && attacker_is_mob,
+        creative: attacker
+            .and_then(|uid| world.level().player_view(uid))
+            .is_some_and(|player| player.creative),
     };
-    let source_uid = source.map(|entity| entity.uid);
-    let mob_griefing = world.block_game_rules().mob_griefing;
-    // `ServerExplosion.hurtEntities` 调 `level.getEntities(source, area)`：用空间索引借读
-    // 范围内命中的行，跳过来源实体自身，不扫整张表、不克隆实体。
-    // 注：官方真实 `EntitySectionStorage` 按所在段顺序，`MobOracle` 的 `TrackedEntities`
-    // 按加入顺序（等价 uid 升序，且 `wither_skeleton_creeper_skull` 依赖它），此处保持
-    // uid 升序。
-    //
-    // `ServerExplosion.hurtEntities` calls `level.getEntities(source, area)`: borrow
-    // matching rows through the spatial index, skipping the source entity itself,
-    // without scanning the table or cloning rows. Keeps ascending uid order to match
-    // `MobOracle`'s `TrackedEntities` (vanilla `EntitySectionStorage` uses section order).
-    let mut candidates = Vec::new();
+    // `VehicleEntity.ignoreExplosion`：间接来源是生物、`mobGriefing` 关着。
+    // `VehicleEntity.ignoreExplosion`: a mob indirect source without `mobGriefing`.
+    let vehicles_ignore = !mob_griefing
+        && blast
+            .indirect
+            .is_some_and(|uid| is_mob(world, uid, blast.source));
+    // `level.getEntities(source, area)`：用空间索引借读范围内命中的行，跳过来源实体自身，
+    // 不扫整张表、不克隆实体；`ignoreExplosion` 和距离在这里就筛掉。
+    // `level.getEntities(source, area)`: borrow the matching rows through the spatial index,
+    // skipping the source itself, without scanning the table or cloning rows;
+    // `ignoreExplosion` and the distance cut are applied here.
+    let mut targets = Vec::new();
     world
         .level()
         .entities_table()
         .for_each_row_in(area, None, &mut |row| {
             let uid = row.public.uid;
-            if Some(uid) == source_uid || row.public.removed {
+            if Some(uid) == blast.source_uid || row.public.removed {
                 return;
             }
-            let kind = match &row.state.kind {
-                super::KindState::Cushion(_)
-                    if !blast.damages_entities
-                        && blast.damage.kind == DamageKind::Explosion
-                        && mob_griefing =>
-                {
-                    BlastTargetKind::WindBurstSeat
-                }
-                super::KindState::Mob(mob) => BlastTargetKind::Mob {
-                    resistance: mob.attributes.value(
-                        mc_bamboo_data::registries::attribute::EXPLOSION_KNOCKBACK_RESISTANCE,
-                    ),
-                    team: mob_team(&row.public.uuid, mob, world),
-                },
-                super::KindState::Decor(_) => BlastTargetKind::Decor,
-                super::KindState::ShulkerBullet(_) => BlastTargetKind::ShulkerBullet {
-                    team: world.entity_team(&row.public.uuid),
-                },
-                super::KindState::Boat(_) | super::KindState::Minecart(_) => {
-                    BlastTargetKind::Vehicle {
-                        team: world.entity_team(&row.public.uuid),
-                    }
-                }
-                _ => return,
+            let Some(kind) = blast_target_kind(row, blast, vehicles_ignore) else {
+                return;
             };
-            let dist =
-                row.public.position.distance_to_sqr(blast.center).sqrt() / blast.double_radius;
+            let dist = row.public.position.distance_to_sqr(blast.center).sqrt() / double_radius;
             if dist > 1.0 {
                 return;
             }
-            candidates.push(BlastCandidate {
+            // 只有来源有队伍时 `doTeamsAllowDamage` 才看目标的队伍。
+            // `doTeamsAllowDamage` only reads the target's team when the source has one.
+            let team = if facts.source_team.is_some() {
+                match &row.state.kind {
+                    super::KindState::Mob(mob) => mob_team(&row.public.uuid, mob, world),
+                    _ => world.entity_team(&row.public.uuid),
+                }
+            } else {
+                None
+            };
+            targets.push(BlastTarget {
                 uid,
                 position: row.public.position,
                 bounds: row.public.bounding_box(),
-                eye_height: row.eye_height(),
+                // 方向：点燃的 TNT 用脚底 `position()`，别的用 `getEyePosition()`。
+                // Direction: a primed TNT aims from `position()`, others from the eyes.
+                aim_height: if matches!(row.state.kind, super::KindState::Tnt { .. }) {
+                    0.0
+                } else {
+                    row.eye_height()
+                },
                 context: row.collision_context(),
                 dist,
                 kind,
+                team,
             });
         });
-    for candidate in candidates {
-        let Some(knock) = blast_candidate(world, blast, candidate) else {
-            continue;
-        };
-        world.with_entity_mut(candidate.uid, &mut |entity| {
-            if entity.removed {
-                return;
-            }
-            entity.delta = entity.delta.add(knock);
-            // `Entity.push(Vec3)` 置 `needsSync`：速度要同步出去。
-            // `Entity.push(Vec3)` sets `needsSync` so the velocity is sent.
-            if let Some(mob) = entity.kind.mob_mut() {
-                mob.hurt_marked = true;
-            } else if let Some(decor) = entity.decor_mut() {
-                decor.push_generation = decor.push_generation.wrapping_add(1);
-            }
-        });
+    for target in targets {
+        blast_entity(world, &facts, target);
     }
     let mut players = Vec::new();
     world
@@ -1281,16 +1399,445 @@ fn hurt_living_by_explosion_with_source(
         .for_each_player(&mut |player| players.push(*player));
     let mut hit_players = Vec::new();
     for player in players {
-        let Some(knock) = blast_player(world, blast, source, &player) else {
+        let Some(knock) = blast_player(world, &facts, blast.source, &player) else {
             continue;
         };
         // 创造且飞行中的玩家照官方不进 `getHitPlayers`（伤害和 push 照给）。
+        // A creative flying player stays out of `getHitPlayers` (damage and push still land).
         if !(player.creative && player.flying) {
             hit_players.push((player.uid, knock));
         }
     }
-    blast_dragon_parts(world, blast, source_uid);
+    blast_dragon_parts(world, &facts, blast.source_uid);
     hit_players
+}
+
+/// `DamageSource.getEntity() instanceof Mob` 一类的判断：编号是表里的生物（盔甲架是活体但
+/// 不是 `Mob`），或者就是爆炸来源自己（来源在自己的一刻里可能不在表上）。
+///
+/// Whether `uid` is a `Mob` (an armour stand is living but not a `Mob`): a mob row in the
+/// table, or the blast source itself (which may be out of the table during its own tick).
+fn is_mob(world: &World, uid: EntityUid, source: Option<&EntityPublic>) -> bool {
+    let mob_type = match source.filter(|source| source.uid == uid) {
+        Some(source) => source.kind.mob_type(),
+        None => world
+            .level()
+            .entities_table()
+            .public_at(uid)
+            .and_then(|public| public.kind.mob_type()),
+    };
+    mob_type.is_some_and(|mob_type| mob_type != crate::entity::mob::MobType::ArmorStand)
+}
+
+/// 一次爆炸里所有实体共用的判据（入口给的 [`EntityBlast`] 加上每次爆炸只查一次的事实）。
+///
+/// What every entity in one blast shares: the entry's [`EntityBlast`] plus the facts looked
+/// up once per explosion.
+#[derive(Clone, Copy)]
+struct BlastFacts {
+    damage: DamageSource,
+    center: Vec3,
+    double_radius: f64,
+    area: Aabb,
+    /// `calculator.shouldDamageEntity`。
+    damages: bool,
+    /// `calculator.getKnockbackMultiplier`（玩家飞行时另算）。
+    ///
+    /// `calculator.getKnockbackMultiplier` (flying players aside).
+    knockback: f32,
+    /// 是 `SimpleExplosionDamageCalculator`：飞行中的玩家击退倍率是 0。
+    ///
+    /// A `SimpleExplosionDamageCalculator`: flying players get a zero multiplier.
+    simple: bool,
+    /// `ServerExplosion.source` 的队伍下标；`None` 表示没有来源实体或来源没队伍，
+    /// 两种情况下 `doTeamsAllowDamage` 都为真。
+    ///
+    /// The team index of `ServerExplosion.source`; `None` means no source entity or
+    /// a source with no team, and `doTeamsAllowDamage` is true in both cases.
+    source_team: Option<u32>,
+    /// `damageSource.getEntity() instanceof Mob`。
+    attacker_is_mob: bool,
+    /// `!mobGriefing && damageSource.getEntity() instanceof Mob`：物品的 `hurtServer` 直接返回假。
+    ///
+    /// `!mobGriefing && damageSource.getEntity() instanceof Mob`: an item's `hurtServer`
+    /// returns false.
+    griefing_blocked: bool,
+    /// `damageSource.isCreativePlayer()`：依附实体不掉物品。
+    ///
+    /// `damageSource.isCreativePlayer()`: attached entities drop nothing.
+    creative: bool,
+}
+
+/// 爆炸来源实体的队伍（`Entity.getTeam()`），给 `doTeamsAllowDamage` 用。
+/// 没有来源实体时返回 `None`，和官方「`source == null` 直接扣血」一致。
+///
+/// The team of the explosion source (`Entity.getTeam()`) for `doTeamsAllowDamage`.
+/// `None` when there is no source entity, matching vanilla's `source == null` branch.
+fn blast_source_team(world: &World, source: Option<&EntityPublic>) -> Option<u32> {
+    source.and_then(|entity| public_team(entity, world))
+}
+
+/// 表里的一个目标：在只读阶段从借用行抽出，不克隆整行。
+///
+/// One listed target, extracted from a borrowed row without cloning.
+#[derive(Clone, Copy)]
+struct BlastTarget {
+    uid: EntityUid,
+    position: Vec3,
+    bounds: Aabb,
+    /// 击退方向的起点高度：点燃的 TNT 是 0，别的是眼高。
+    ///
+    /// Height the knockback direction starts from: 0 for primed TNT, the eye height otherwise.
+    aim_height: f32,
+    context: CollisionContext,
+    dist: f64,
+    kind: BlastTargetKind,
+    /// 目标的队伍，只在来源有队伍时才查。
+    ///
+    /// The target's team, looked up only when the source has one.
+    team: Option<u32>,
+}
+
+/// 目标按 `hurtServer` 和 `push` 的覆写分的类。
+///
+/// Targets grouped by their `hurtServer` and `push` overrides.
+#[derive(Clone, Copy)]
+enum BlastTargetKind {
+    /// 活体（含盔甲架）：`EXPLOSION_KNOCKBACK_RESISTANCE`；`Creaking.push` 在不能动时不推。
+    ///
+    /// Living entities (armour stands too): `EXPLOSION_KNOCKBACK_RESISTANCE`; `Creaking.push`
+    /// does nothing while it cannot move.
+    Mob {
+        resistance: f64,
+        pushable: bool,
+    },
+    /// `ItemEntity`。
+    Item,
+    /// `ExperienceOrb`。
+    Orb,
+    /// `BlockAttachedEntity`：`push` 非零就拆掉并掉落；固定的展示框不推（`ItemFrame.push`）。
+    ///
+    /// `BlockAttachedEntity`: a nonzero `push` breaks and drops it; a fixed item frame is not
+    /// pushed (`ItemFrame.push`).
+    Attached {
+        pushable: bool,
+        cushion: bool,
+    },
+    /// `VehicleEntity`（船和矿车）。 / `VehicleEntity` (boats and minecarts).
+    Vehicle,
+    ShulkerBullet,
+    EndCrystal,
+    /// `Projectile.hurtServer` 只 `markHurt`；`AbstractArrow.push` 插在地上时不推。
+    ///
+    /// `Projectile.hurtServer` only marks hurt; `AbstractArrow.push` skips arrows in the ground.
+    Projectile {
+        pushable: bool,
+    },
+    /// `AbstractHurtingProjectile`：`hurtServer` 恒假；`AbstractWindCharge.push` 什么都不做；
+    /// 大火球和风弹在 `REDIRECTABLE_PROJECTILE` 里，被炸到就改认伤害的 `getEntity()` 做主人。
+    ///
+    /// `AbstractHurtingProjectile`: `hurtServer` is false; `AbstractWindCharge.push` does
+    /// nothing; large fireballs and wind charges are `REDIRECTABLE_PROJECTILE`s that take the
+    /// damage's `getEntity()` as their owner.
+    HurtingProjectile {
+        pushable: bool,
+        redirectable: bool,
+    },
+    /// `FallingBlockEntity.hurtServer` 只 `markHurt`。
+    FallingBlock,
+    /// 只被推的：点燃的 TNT、区域效果云、闪电、唤魔者尖牙、不祥物品生成器、末影之眼。
+    ///
+    /// Pushed only: primed TNT, area effect clouds, lightning, evoker fangs, ominous item
+    /// spawners and eyes of ender.
+    Plain,
+    /// 展示实体、交互实体、标记：只被推，速度不影响它们。
+    ///
+    /// Displays, interactions and markers: pushed only, without moving.
+    Decor,
+}
+
+/// `ignoreExplosion` 加上按种类分类：返回 `None` 是这次爆炸不理会它。
+///
+/// `ignoreExplosion` plus classification: `None` means this blast leaves the entity alone.
+fn blast_target_kind(
+    row: &super::EntityRow,
+    blast: &EntityBlast<'_>,
+    vehicles_ignore: bool,
+) -> Option<BlastTargetKind> {
+    use super::KindState as S;
+    use crate::entity::mob::MobType;
+    Some(match &row.state.kind {
+        S::Mob(mob) => {
+            match mob.mob_type {
+                // `ArmorStand.ignoreExplosion`：不影响方块类实体时忽略，否则看 `isInvisible()`。
+                // `ArmorStand.ignoreExplosion`: ignored unless block-like entities are affected,
+                // then whenever invisible.
+                MobType::ArmorStand => {
+                    let invisible =
+                        matches!(&row.public.kind, KindPublic::Mob(public) if public.invisible);
+                    if !blast.affects_blocklike || invisible {
+                        return None;
+                    }
+                }
+                // `Warden.ignoreExplosion`：钻出 / 钻入地面时。
+                // `Warden.ignoreExplosion`: while digging or emerging.
+                MobType::Warden if mob.warden.pose.is_digging_or_emerging() => return None,
+                _ => {}
+            }
+            BlastTargetKind::Mob {
+                resistance: mob
+                    .attributes
+                    .value(mc_bamboo_data::registries::attribute::EXPLOSION_KNOCKBACK_RESISTANCE),
+                pushable: mob.mob_type != MobType::Creaking || mob.creaking.can_move,
+            }
+        }
+        // `ItemEntity.ignoreExplosion`：不影响方块类实体时忽略。
+        // `ItemEntity.ignoreExplosion`: ignored unless block-like entities are affected.
+        S::Item(_) if !blast.affects_blocklike => return None,
+        S::Item(_) => BlastTargetKind::Item,
+        S::ExperienceOrb(_) => BlastTargetKind::Orb,
+        // `BlockAttachedEntity.ignoreExplosion`：来源在水里，或不影响方块类实体时忽略。
+        // `BlockAttachedEntity.ignoreExplosion`: ignored for a source in water, or unless
+        // block-like entities are affected.
+        S::Painting(_) | S::LeashKnot(_) | S::ItemFrame(_) | S::Cushion(_)
+            if blast.source_in_water || !blast.affects_blocklike =>
+        {
+            return None;
+        }
+        S::Painting(_) | S::LeashKnot(_) => BlastTargetKind::Attached {
+            pushable: true,
+            cushion: false,
+        },
+        S::ItemFrame(frame) => BlastTargetKind::Attached {
+            pushable: !frame.fixed,
+            cushion: false,
+        },
+        S::Cushion(_) => BlastTargetKind::Attached {
+            pushable: true,
+            cushion: true,
+        },
+        S::Boat(_) | S::Minecart(_) if vehicles_ignore => return None,
+        S::Boat(_) | S::Minecart(_) => BlastTargetKind::Vehicle,
+        S::ShulkerBullet(_) => BlastTargetKind::ShulkerBullet,
+        S::EndCrystal(_) => BlastTargetKind::EndCrystal,
+        S::Arrow(arrow) => BlastTargetKind::Projectile {
+            pushable: !arrow.in_ground,
+        },
+        S::LlamaSpit(_)
+        | S::Egg(_)
+        | S::SplashPotion(_)
+        | S::FireworkRocket(_)
+        | S::FishingHook(_) => BlastTargetKind::Projectile { pushable: true },
+        S::SmallFireball(_) | S::WitherSkull(_) | S::DragonFireball(_) => {
+            BlastTargetKind::HurtingProjectile {
+                pushable: true,
+                redirectable: false,
+            }
+        }
+        S::LargeFireball(_) => BlastTargetKind::HurtingProjectile {
+            pushable: true,
+            redirectable: true,
+        },
+        S::WindCharge(_) => BlastTargetKind::HurtingProjectile {
+            pushable: false,
+            redirectable: true,
+        },
+        S::FallingBlock(_) => BlastTargetKind::FallingBlock,
+        S::Tnt { .. }
+        | S::AreaEffectCloud(_)
+        | S::LightningBolt(_)
+        | S::EvokerFangs(_)
+        | S::OminousItemSpawner(_)
+        | S::EyeOfEnder(_) => BlastTargetKind::Plain,
+        S::Decor(_) => BlastTargetKind::Decor,
+    })
+}
+
+/// 表里一个实体挨这次爆炸：曝光度、`hurtServer`、击退和 `push`、可转向投射物改主人。
+///
+/// One listed entity takes the blast: exposure, `hurtServer`, knockback and `push`, and the
+/// owner change of a redirectable projectile.
+fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
+    let BlastTarget {
+        uid, dist, kind, ..
+    } = target;
+    let seen = if facts.damages || facts.knockback != 0.0 {
+        crate::entity::item::seen_percent_of(world, facts.center, target.bounds, target.context)
+    } else {
+        0.0
+    };
+    // `shouldDamage && (source == null || source.doTeamsAllowDamage(entity))`。
+    let damaged = facts.damages && world.teams_allow_damage(facts.source_team, target.team);
+    let mut hurt_sync = false;
+    if damaged {
+        let amount = blast_damage(dist, seen, facts.double_radius);
+        match kind {
+            BlastTargetKind::Mob { .. } => {
+                world.hurt_mob(uid, facts.damage, amount);
+            }
+            BlastTargetKind::Item => crate::entity::item::hurt_item_by_explosion(
+                world,
+                uid,
+                amount,
+                facts.griefing_blocked,
+                facts.damage.attacker,
+            ),
+            BlastTargetKind::Orb => {
+                // `ExperienceOrb.hurtServer`：`markHurt`，`(int)(health - damage)`，归零 `discard`。
+                // `ExperienceOrb.hurtServer`: mark hurt, `(int)(health - damage)`, discard at zero.
+                world.with_entity_mut(uid, &mut |entity| {
+                    entity.mark_hurt_sync();
+                    if let crate::entity::EntityKind::ExperienceOrb(orb) = &mut entity.kind {
+                        orb.health = (orb.health as f32 - amount) as i32;
+                        if orb.health <= 0 {
+                            entity.discard();
+                        }
+                    }
+                });
+            }
+            BlastTargetKind::Attached { .. } => {
+                super::hanging::hurt(
+                    world,
+                    uid,
+                    super::hanging::HangingHurt::explosion(facts.attacker_is_mob)
+                        .with_source(facts.damage.attacker)
+                        .with_creative(facts.creative),
+                );
+            }
+            BlastTargetKind::Vehicle => {
+                world.hurt_vehicle(uid, &facts.damage, amount, None);
+            }
+            BlastTargetKind::ShulkerBullet => {
+                super::shulker_bullet::hurt(world, uid);
+            }
+            BlastTargetKind::EndCrystal => {
+                super::end_crystal::hurt(world, uid, &facts.damage);
+            }
+            // `Projectile` / `FallingBlockEntity.hurtServer`：只 `markHurt`，和推动一起落。
+            // `Projectile` / `FallingBlockEntity.hurtServer`: only `markHurt`, applied with the push.
+            BlastTargetKind::Projectile { .. } | BlastTargetKind::FallingBlock => hurt_sync = true,
+            BlastTargetKind::HurtingProjectile { .. }
+            | BlastTargetKind::Plain
+            | BlastTargetKind::Decor => {}
+        }
+    }
+    // `LivingEntity` 读 `EXPLOSION_KNOCKBACK_RESISTANCE`，别的是 0。
+    // `LivingEntity` reads `EXPLOSION_KNOCKBACK_RESISTANCE`; everything else uses 0.
+    let resistance = match kind {
+        BlastTargetKind::Mob { resistance, .. } => resistance,
+        _ => 0.0,
+    };
+    let power = (1.0 - dist) * f64::from(seen) * f64::from(facts.knockback) * (1.0 - resistance);
+    let knock = Vec3::new(
+        target.position.x,
+        target.position.y + f64::from(target.aim_height),
+        target.position.z,
+    )
+    .subtract(facts.center)
+    .normalize()
+    .scale(power);
+    // `Entity.push(double, double, double)`：三个分量都有限才推。
+    // `Entity.push(double, double, double)` only pushes finite components.
+    let finite = knock.x.is_finite() && knock.y.is_finite() && knock.z.is_finite();
+    match kind {
+        BlastTargetKind::Attached { pushable, cushion } => {
+            // `BlockAttachedEntity.push`：没被移除、推力非零时 `kill` 加 `dropItem(null)`。
+            // `BlockAttachedEntity.push`: a live entity with a nonzero push is killed and
+            // drops with no source.
+            if pushable && finite && knock.length_sqr() > 0.0 {
+                if cushion {
+                    super::cushion::break_and_drop(world, uid, false);
+                } else {
+                    super::hanging::hurt(world, uid, super::hanging::HangingHurt::explosion(false));
+                }
+            }
+        }
+        BlastTargetKind::Decor => {
+            world.with_entity_mut(uid, &mut |entity| {
+                if entity.removed || !finite {
+                    return;
+                }
+                entity.delta = entity.delta.add(knock);
+                if let Some(decor) = entity.decor_mut() {
+                    decor.push_generation = decor.push_generation.wrapping_add(1);
+                }
+            });
+        }
+        _ => {
+            let pushable = match kind {
+                BlastTargetKind::Mob { pushable, .. }
+                | BlastTargetKind::Projectile { pushable }
+                | BlastTargetKind::HurtingProjectile { pushable, .. } => pushable,
+                _ => true,
+            };
+            let redirect = matches!(
+                kind,
+                BlastTargetKind::HurtingProjectile {
+                    redirectable: true,
+                    ..
+                }
+            );
+            let owner = if redirect {
+                Some(blast_owner(world, facts.damage))
+            } else {
+                None
+            };
+            world.with_entity_mut(uid, &mut |entity| {
+                if entity.removed {
+                    return;
+                }
+                if hurt_sync {
+                    entity.mark_hurt_sync();
+                }
+                if pushable && finite {
+                    entity.delta = entity.delta.add(knock);
+                    entity.mark_pushed();
+                    // 生物另记 `hurt_marked`，逐刻对拍用它对应官方这一刻的同步。
+                    // Mobs also keep `hurt_marked`, which the oracles read for this tick's sync.
+                    if let Some(mob) = entity.kind.mob_mut() {
+                        mob.hurt_marked = true;
+                    }
+                }
+                // `REDIRECTABLE_PROJECTILE` 的 `Projectile.setOwner(damageSource.getEntity())`。
+                if let Some((owner, owner_uuid)) = owner {
+                    match &mut entity.kind {
+                        crate::entity::EntityKind::LargeFireball(fireball) => {
+                            fireball.core.owner = owner;
+                            fireball.core.owner_uuid = owner_uuid;
+                        }
+                        crate::entity::EntityKind::WindCharge(charge) => {
+                            charge.owner = owner;
+                            charge.owner_uuid = owner_uuid;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// `damageSource.getEntity()` 的编号和 UUID，给可转向投射物的 `setOwner`。
+///
+/// The uid and UUID of `damageSource.getEntity()`, for a redirectable projectile's `setOwner`.
+fn blast_owner(world: &World, damage: DamageSource) -> (Option<EntityUid>, Option<[u8; 16]>) {
+    let Some(owner) = damage.attacker else {
+        return (None, None);
+    };
+    let uuid = damage.attacker_uuid.or_else(|| {
+        world
+            .level()
+            .player_view(owner)
+            .and_then(|player| player.uuid)
+            .or_else(|| {
+                world
+                    .level()
+                    .entities_table()
+                    .public_at(owner)
+                    .map(|public| public.uuid)
+            })
+    });
+    (Some(owner), uuid)
 }
 
 /// `Level.getEntities(source, box)` 排在最后的末影龙分体：碰到范围、离中心不超过两倍半径的
@@ -1299,8 +1846,8 @@ fn hurt_living_by_explosion_with_source(
 ///
 /// The dragon parts `Level.getEntities` lists last: each part in range takes
 /// its own hit, dispatched by the dragon per part. Their push does nothing.
-fn blast_dragon_parts(world: &mut World, blast: Blast, source_uid: Option<EntityUid>) {
-    if !blast.damages_entities {
+fn blast_dragon_parts(world: &mut World, facts: &BlastFacts, source_uid: Option<EntityUid>) {
+    if !facts.damages {
         return;
     }
     let mut parts = Vec::new();
@@ -1329,155 +1876,36 @@ fn blast_dragon_parts(world: &mut World, blast: Blast, source_uid: Option<Entity
         }
     }
     for (uid, position, bounds, context) in parts {
-        if !bounds.intersects(blast.area) {
+        if !bounds.intersects(facts.area) {
             continue;
         }
-        let dist = position.distance_to_sqr(blast.center).sqrt() / blast.double_radius;
+        let dist = position.distance_to_sqr(facts.center).sqrt() / facts.double_radius;
         if dist > 1.0 {
             continue;
         }
-        let exposure = crate::entity::item::seen_percent_of(world, blast.center, bounds, context);
+        let exposure = crate::entity::item::seen_percent_of(world, facts.center, bounds, context);
         // 分体没有队伍：`doTeamsAllowDamage` 看来源有没有队伍。
-        if world.teams_allow_damage(blast.source_team, None) {
+        if world.teams_allow_damage(facts.source_team, None) {
             world.hurt_mob(
                 uid,
-                blast.damage,
-                blast_damage(dist, exposure, blast.double_radius),
+                facts.damage,
+                blast_damage(dist, exposure, facts.double_radius),
             );
         }
     }
 }
 
-/// 一次爆炸里所有实体共用的判据。
-#[derive(Debug, Clone, Copy)]
-struct Blast {
-    damage: DamageSource,
-    center: Vec3,
-    double_radius: f64,
-    area: Aabb,
-    damages_entities: bool,
-    knockback_multiplier: f32,
-    /// `ServerExplosion.source` 的队伍下标；`None` 表示没有来源实体或来源没队伍，
-    /// 两种情况下 `doTeamsAllowDamage` 都为真。
-    ///
-    /// The team index of `ServerExplosion.source`; `None` means no source entity or
-    /// a source with no team, and `doTeamsAllowDamage` is true in both cases.
-    source_team: Option<u32>,
-}
-
-/// 爆炸来源实体的队伍（`Entity.getTeam()`），给 `doTeamsAllowDamage` 用。
-/// 没有来源实体时返回 `None`，和官方「`source == null` 直接扣血」一致。
+/// 一名玩家挨这次爆炸：旁观者和死人不算（`EntitySelector.NO_SPECTATORS`）。返回击退向量，
+/// 就是 `getHitPlayers` 里那份，客户端按 `ClientboundExplodePacket` 推开玩家。
 ///
-/// The team of the explosion source (`Entity.getTeam()`) for `doTeamsAllowDamage`.
-/// `None` when there is no source entity, matching vanilla's `source == null` branch.
-fn blast_source_team(world: &World, source: Option<&EntityPublic>) -> Option<u32> {
-    source.and_then(|entity| public_team(entity, world))
-}
-
-/// 爆炸范围内命中的非玩家实体候选：在只读阶段从借用行抽出，不克隆整行。
-///
-/// A non-player blast candidate extracted from a borrowed row without cloning.
-#[derive(Clone, Copy)]
-struct BlastCandidate {
-    uid: EntityUid,
-    position: Vec3,
-    bounds: Aabb,
-    eye_height: f32,
-    context: CollisionContext,
-    dist: f64,
-    kind: BlastTargetKind,
-}
-
-#[derive(Clone, Copy)]
-enum BlastTargetKind {
-    Mob { resistance: f64, team: Option<u32> },
-    Decor,
-    ShulkerBullet { team: Option<u32> },
-    Vehicle { team: Option<u32> },
-    WindBurstSeat,
-}
-
-/// 生物和装饰实体共用脚底距离、眼睛方向和方块曝光度。
-///
-/// Mobs and decor share the foot distance, eye direction and block exposure.
-fn blast_candidate(world: &mut World, blast: Blast, candidate: BlastCandidate) -> Option<Vec3> {
-    let exposure = crate::entity::item::seen_percent_of(
-        world,
-        blast.center,
-        candidate.bounds,
-        candidate.context,
-    );
-    let mut power =
-        (1.0 - candidate.dist) * f64::from(exposure) * f64::from(blast.knockback_multiplier);
-    match candidate.kind {
-        BlastTargetKind::ShulkerBullet { team } => {
-            if blast.damages_entities && world.teams_allow_damage(blast.source_team, team) {
-                super::shulker_bullet::hurt(world, candidate.uid);
-            }
-        }
-        BlastTargetKind::Vehicle { team } => {
-            if blast.damages_entities && world.teams_allow_damage(blast.source_team, team) {
-                world.hurt_vehicle(
-                    candidate.uid,
-                    &blast.damage,
-                    blast_damage(candidate.dist, exposure, blast.double_radius),
-                    None,
-                );
-            }
-        }
-        BlastTargetKind::Mob { resistance, team } => {
-            power *= 1.0 - resistance;
-            if blast.damages_entities && world.teams_allow_damage(blast.source_team, team) {
-                world.hurt_mob(
-                    candidate.uid,
-                    blast.damage,
-                    blast_damage(candidate.dist, exposure, blast.double_radius),
-                );
-            }
-        }
-        BlastTargetKind::Decor | BlastTargetKind::WindBurstSeat => {}
-    }
-    let direction = candidate
-        .position
-        .add(Vec3::new(0.0, f64::from(candidate.eye_height), 0.0))
-        .subtract(blast.center)
-        .normalize();
-    let knock = direction.scale(power);
-    if matches!(candidate.kind, BlastTargetKind::WindBurstSeat) {
-        if knock.length_sqr() > 0.0 {
-            super::cushion::break_and_drop(world, candidate.uid, false);
-        }
-        return None;
-    }
-    Some(knock)
-}
-
+/// One player takes the blast; spectators and the dead are skipped. Returns the knockback,
+/// the `getHitPlayers` entry the client applies from `ClientboundExplodePacket`.
 fn blast_player(
     world: &mut World,
-    blast: Blast,
+    facts: &BlastFacts,
     source: Option<&EntityPublic>,
     player: &PlayerView,
 ) -> Option<Vec3> {
-    let (amount, knock) =
-        player_blast(world, player, blast.center, blast.double_radius, blast.area)?;
-    if blast.damages_entities && world.teams_allow_damage(blast.source_team, player.team) {
-        world.hurt_player_from_mob(player.uid, blast.damage, amount, source);
-    }
-    Some(knock.scale(f64::from(blast.knockback_multiplier)))
-}
-
-/// 一名玩家在爆炸里受的伤害和击退向量。旁观者和死人不算（`EntitySelector.NO_SPECTATORS`）。
-/// 击退向量就是 `getHitPlayers` 里那份，客户端按 `ClientboundExplodePacket` 推开玩家。
-///
-/// The damage and knockback one player takes. Spectators and the dead are skipped; the
-/// knockback is the `getHitPlayers` entry the client applies from `ClientboundExplodePacket`.
-fn player_blast(
-    world: &World,
-    player: &PlayerView,
-    center: Vec3,
-    double_radius: f64,
-    area: Aabb,
-) -> Option<(f32, Vec3)> {
     if player.spectator || !player.alive {
         return None;
     }
@@ -1492,24 +1920,40 @@ fn player_blast(
         feet.y + height,
         feet.z + half,
     );
-    if !bounds.intersects(area) {
+    if !bounds.intersects(facts.area) {
         return None;
     }
-    let dist = feet.distance_to_sqr(center).sqrt() / double_radius;
+    let dist = feet.distance_to_sqr(facts.center).sqrt() / facts.double_radius;
     if dist > 1.0 {
         return None;
     }
-    let exposure =
-        crate::entity::item::seen_percent_of(world, center, bounds, CollisionContext::Empty);
+    // `SimpleExplosionDamageCalculator.getKnockbackMultiplier`：飞行中的玩家是 0。
+    // `SimpleExplosionDamageCalculator.getKnockbackMultiplier`: zero for a flying player.
+    let knockback = if facts.simple && player.flying {
+        0.0
+    } else {
+        facts.knockback
+    };
+    let seen = if facts.damages || knockback != 0.0 {
+        crate::entity::item::seen_percent_of(world, facts.center, bounds, CollisionContext::Empty)
+    } else {
+        0.0
+    };
+    if facts.damages && world.teams_allow_damage(facts.source_team, player.team) {
+        let amount = blast_damage(dist, seen, facts.double_radius);
+        world.hurt_player_from_mob(player.uid, facts.damage, amount, source);
+    }
     // 爆炸击退抗性和生物一样，读 `EXPLOSION_KNOCKBACK_RESISTANCE`（爆炸保护、盔甲修饰符）。
+    // Like mobs, players read `EXPLOSION_KNOCKBACK_RESISTANCE` (Blast Protection, armour).
     let resistance = player.explosion_knockback_resistance;
-    let push = (1.0 - dist) * f64::from(exposure) * (1.0 - resistance);
-    let knock = player
-        .eye_position()
-        .subtract(center)
-        .normalize()
-        .scale(push);
-    Some((blast_damage(dist, exposure, double_radius), knock))
+    let power = (1.0 - dist) * f64::from(seen) * f64::from(knockback) * (1.0 - resistance);
+    Some(
+        player
+            .eye_position()
+            .subtract(facts.center)
+            .normalize()
+            .scale(power),
+    )
 }
 
 /// `ServerExplosion.addOrAppendStack`：先按 16 的上限并进已有的堆，剩下的另起一堆。
@@ -1598,6 +2042,28 @@ fn block_pos_bucket(pos: BlockPos, capacity: usize) -> usize {
     (spread as u32 & (capacity as u32 - 1)) as usize
 }
 
+/// 测试用：基类计算器、方块类实体照常挨炸、带来源实体的一次 `hurtEntities`。
+///
+/// For tests: one `hurtEntities` with the base calculator, block-like entities affected, and
+/// an optional source entity.
+#[cfg(test)]
+fn default_blast(
+    world: &mut World,
+    source: Option<&EntityPublic>,
+    damage: DamageSource,
+    center: Vec3,
+    radius: f32,
+) -> Vec<(EntityUid, Vec3)> {
+    hurt_entities(
+        world,
+        &EntityBlast {
+            source,
+            source_uid: source.map(|source| source.uid),
+            ..EntityBlast::sourceless(center, radius, damage, true)
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1622,8 +2088,7 @@ mod tests {
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
         let damage = DamageSource::environment(DamageKind::Explosion);
-        let hit =
-            hurt_living_by_explosion(&mut world, None, damage, Vec3::new(0.0, 64.0, 0.0), 4.0);
+        let hit = default_blast(&mut world, None, damage, Vec3::new(0.0, 64.0, 0.0), 4.0);
         let knock = |uid: i32| {
             hit.iter()
                 .find(|(u, _)| *u == uid)
@@ -1648,8 +2113,7 @@ mod tests {
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
         let damage = DamageSource::environment(DamageKind::Explosion);
-        let hit =
-            hurt_living_by_explosion(&mut world, None, damage, Vec3::new(0.0, 64.0, 0.0), 4.0);
+        let hit = default_blast(&mut world, None, damage, Vec3::new(0.0, 64.0, 0.0), 4.0);
         assert_eq!(hit.len(), 1);
         assert_eq!(
             hit[0].0, 0,
@@ -1684,6 +2148,7 @@ mod tnt_tests {
             removed: false,
             precise: false,
             sync_position: false,
+            outside_sync: Default::default(),
             vehicle: None,
         };
         let plain = tnt_blast_source(&tnt, None);
@@ -1722,6 +2187,7 @@ mod tnt_tests {
                 removed: false,
                 precise: false,
                 sync_position: false,
+                outside_sync: Default::default(),
                 vehicle: None,
             }),
             None,
@@ -1756,6 +2222,7 @@ mod tnt_tests {
             removed: false,
             precise: false,
             sync_position: false,
+            outside_sync: Default::default(),
             vehicle: None,
         }
     }
@@ -1777,7 +2244,7 @@ mod tnt_tests {
         let before_health = before.kind.mob().expect("a cow is a mob").health;
         let source = tnt_source();
         let damage = DamageSource::environment(DamageKind::Explosion);
-        hurt_living_by_explosion(
+        default_blast(
             &mut world,
             Some(&source),
             damage,
@@ -1808,7 +2275,7 @@ mod tnt_tests {
         let before_health = before.kind.mob().expect("a cow is a mob").health;
         let source = tnt_source();
         let damage = DamageSource::environment(DamageKind::Explosion);
-        hurt_living_by_explosion(
+        default_blast(
             &mut world,
             Some(&source),
             damage,
@@ -1938,13 +2405,9 @@ mod wind_charge_tests {
                 assert!(world.entity(uid).is_some());
                 world.explode_wind_burst(center, 1.5, 1.5);
             } else {
-                crate::entity::hanging::hurt_hanging_by_explosion(
-                    &mut world, center, 1.0, false, false,
-                );
+                blast_entities_for_test(&mut world, center, 1.0, false, true);
                 assert!(world.entity(uid).is_some());
-                crate::entity::hanging::hurt_hanging_by_explosion(
-                    &mut world, center, 1.5, false, false,
-                );
+                blast_entities_for_test(&mut world, center, 1.5, false, true);
             }
             assert!(world.entity(uid).is_none());
         }
@@ -2025,7 +2488,7 @@ mod wind_charge_tests {
         ));
         let source = world.entity(source_uid).unwrap().split().public;
         let damage = blast_source(&source);
-        hurt_living_by_explosion(
+        default_blast(
             &mut world,
             Some(&source),
             damage,
@@ -2326,5 +2789,257 @@ mod wind_charge_tests {
                 .iter()
                 .any(|(ev, _, _)| *ev == GameEvent::BlockChange)
         );
+    }
+}
+
+/// 一张表、一遍处理：点燃的 TNT、下落方块和箭被推，物品照 `shouldAffectBlocklikeEntities`
+/// 和 `mobGriefing` 判断，载具躲开没有 `mobGriefing` 的生物爆炸，可转向投射物改主人，
+/// 事件按表里的顺序发。
+///
+/// One list, one pass: primed TNT, falling blocks and arrows are pushed, items follow
+/// `shouldAffectBlocklikeEntities` and `mobGriefing`, vehicles ignore a mob blast without
+/// `mobGriefing`, redirectable projectiles change owner, and events follow the list order.
+#[cfg(test)]
+mod entity_pass_tests {
+    use mc_bamboo_core::Direction;
+    use mc_bamboo_data::{items, registries::entity_type};
+
+    use super::*;
+    use crate::{
+        BlockTicks,
+        entity::{Entity, EntityKind, mob::MobType},
+        game_event::GameEvent,
+        testing::TestLevel,
+    };
+
+    const CENTER: Vec3 = Vec3::new(0.5, 64.0, 0.5);
+
+    fn stone_item(position: Vec3) -> Entity {
+        Entity::ground_item(position, ItemStack::new(items::STONE, 1))
+    }
+
+    /// TNT 加农炮的推进：旁边点燃的 TNT 从脚底算方向（不抬眼高），2 格外推力
+    /// `1 - 2/8 = 0.75` 全在 +x 上；下落方块和飞着的箭也被推，并各记一次受伤同步
+    /// （`markHurt`）；插在地上的箭只记受伤同步，不动。
+    ///
+    /// TNT cannon propulsion: a nearby primed TNT aims from its feet (no eye height), so
+    /// two blocks out it gets `1 - 2/8 = 0.75` straight along +x; falling blocks and flying
+    /// arrows are pushed too and each mark hurt once; an arrow in the ground only marks hurt.
+    #[test]
+    fn blast_pushes_primed_tnt_falling_blocks_and_flying_arrows() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let tnt = world.spawn_tnt(BlockPos::new(2, 64, 0), None);
+        let sand = world.spawn_falling_block(BlockPos::new(0, 64, 2), BlockState(blocks::SAND));
+        let flying = world.spawn_entity(Entity::arrow(Vec3::new(-1.5, 64.0, 0.5)));
+        let mut stuck = Entity::arrow(Vec3::new(0.5, 64.0, -1.5));
+        if let EntityKind::Arrow(arrow) = &mut stuck.kind {
+            arrow.in_ground = true;
+        }
+        let stuck = world.spawn_entity(stuck);
+        let snapshot = |world: &World, uid| world.entity(uid).expect("still listed");
+        let before: Vec<Entity> = [tnt, sand, flying, stuck]
+            .iter()
+            .map(|&uid| snapshot(&world, uid))
+            .collect();
+        blast_entities_for_test(&mut world, CENTER, 4.0, false, true);
+        let after: Vec<Entity> = [tnt, sand, flying, stuck]
+            .iter()
+            .map(|&uid| snapshot(&world, uid))
+            .collect();
+
+        let push = after[0].delta.subtract(before[0].delta);
+        assert!((push.x - 0.75).abs() < 1e-12, "{push:?}");
+        assert_eq!(
+            (push.y, push.z),
+            (0.0, 0.0),
+            "a primed TNT aims from its feet"
+        );
+        assert_eq!(after[0].outside_sync.pushed, 1);
+        assert_eq!(
+            after[0].outside_sync.hurt, 0,
+            "PrimedTnt.hurtServer does not mark hurt"
+        );
+        for index in [1, 2] {
+            assert_ne!(after[index].delta, before[index].delta);
+            assert_eq!(after[index].outside_sync.pushed, 1);
+            assert_eq!(after[index].outside_sync.hurt, 1);
+        }
+        assert_eq!(
+            after[3].delta, before[3].delta,
+            "an arrow in the ground stays put"
+        );
+        assert_eq!(after[3].outside_sync.pushed, 0);
+        assert_eq!(after[3].outside_sync.hurt, 1);
+    }
+
+    /// `ItemEntity.ignoreExplosion`：风弹爆炸从不碰物品；生物爆炸在 `mobGriefing` 关着时
+    /// 也不碰（不掉血、不推、不发 `ENTITY_DAMAGE`），开着时打中并以生物为来源发事件。
+    ///
+    /// `ItemEntity.ignoreExplosion`: a wind charge never touches items; a mob blast leaves
+    /// them alone without `mobGriefing` (no damage, push or `ENTITY_DAMAGE`), and with it
+    /// hits them and posts the event with the mob as its source.
+    #[test]
+    fn items_ignore_wind_charges_and_mob_blasts_without_griefing() {
+        for griefing in [true, false] {
+            let mut level = TestLevel::new();
+            level.rules.mob_griefing = griefing;
+            level.enable_game_event_log();
+            let mut ticks = BlockTicks::new();
+            let (creeper, item, before, after) = {
+                let mut world = World::new(&mut level, &mut ticks);
+                let creeper = world.spawn_entity(Entity::by_mob_type(MobType::Creeper, CENTER));
+                let item = world.spawn_entity(stone_item(Vec3::new(1.5, 64.0, 0.5)));
+                let before = world.entity(item).expect("spawned");
+                world.explode_wind_charge(
+                    Vec3::new(0.5, 64.5, 0.5),
+                    1.2,
+                    1.22,
+                    0,
+                    entity_type::WIND_CHARGE,
+                    false,
+                    ExplosionStyle::WindCharge,
+                    false,
+                );
+                assert_eq!(
+                    world.entity(item).map(|item| item.delta),
+                    Some(before.delta)
+                );
+                let source = world.entity(creeper).expect("spawned").split().public;
+                world.explode_mob(&source, CENTER, 3.0, None);
+                (creeper, item, before, world.entity(item))
+            };
+            let damage: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .filter(|(event, _, _)| *event == GameEvent::EntityDamage)
+                .map(|(_, at, context)| (at, context.source_entity))
+                .collect();
+            if griefing {
+                assert!(after.is_none(), "the blast destroys the item");
+                assert_eq!(damage, [(before.position, Some(creeper))]);
+            } else {
+                let after = after.expect("the item is ignored");
+                assert_eq!(after.delta, before.delta);
+                assert_eq!(
+                    after.ground().map(|i| i.health),
+                    before.ground().map(|i| i.health)
+                );
+                assert!(damage.is_empty(), "{damage:?}");
+            }
+            let _ = item;
+        }
+    }
+
+    /// `VehicleEntity.ignoreExplosion`：间接来源是生物、`mobGriefing` 关着时船不理会爆炸。
+    ///
+    /// `VehicleEntity.ignoreExplosion`: a boat ignores a blast whose indirect source is a
+    /// mob while `mobGriefing` is off.
+    #[test]
+    fn vehicles_ignore_mob_blasts_without_griefing() {
+        for griefing in [true, false] {
+            let mut level = TestLevel::new();
+            level.rules.mob_griefing = griefing;
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let creeper = world.spawn_entity(Entity::by_mob_type(MobType::Creeper, CENTER));
+            let boat = world.spawn_entity(Entity::boat(
+                entity_type::OAK_BOAT,
+                Vec3::new(2.5, 64.0, 0.5),
+            ));
+            let before = world.entity(boat).expect("spawned");
+            let source = world.entity(creeper).expect("spawned").split().public;
+            world.explode_mob(&source, CENTER, 3.0, None);
+            let after = world.entity(boat);
+            if griefing {
+                assert!(after.is_none_or(|boat| boat.delta != before.delta));
+            } else {
+                assert_eq!(after.map(|boat| boat.delta), Some(before.delta));
+            }
+        }
+    }
+
+    /// `REDIRECTABLE_PROJECTILE`：大火球被炸到改认伤害的 `getEntity()`（这里是苦力怕）做主人
+    /// 并被推；风弹也改主人，但 `AbstractWindCharge.push` 什么都不做；小火球不改主人。
+    ///
+    /// `REDIRECTABLE_PROJECTILE`: a large fireball takes the damage's `getEntity()` (the
+    /// creeper) as its owner and is pushed; a wind charge changes owner too but its `push`
+    /// does nothing; a small fireball keeps its owner.
+    #[test]
+    fn blast_redirects_large_fireballs_and_wind_charges() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let creeper = world.spawn_entity(Entity::by_mob_type(MobType::Creeper, CENTER));
+        let large = world.spawn_entity(Entity::new(
+            EntityKind::LargeFireball(Box::default()),
+            Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let charge = world.spawn_entity(Entity::new(
+            EntityKind::WindCharge(Box::default()),
+            Vec3::new(-1.5, 64.0, 0.5),
+        ));
+        let small = world.spawn_entity(Entity::new(
+            EntityKind::SmallFireball(Box::new(crate::entity::small_fireball::SmallFireball::new(
+                &ItemStack::empty(),
+            ))),
+            Vec3::new(0.5, 64.0, 2.5),
+        ));
+        let creeper_uuid = world.entity(creeper).expect("spawned").uuid;
+        let before_charge = world.entity(charge).expect("spawned").delta;
+        let source = world.entity(creeper).expect("spawned").split().public;
+        world.explode_mob(&source, CENTER, 3.0, None);
+        let large = world.entity(large).expect("not hurt");
+        let EntityKind::LargeFireball(fireball) = &large.kind else {
+            unreachable!()
+        };
+        assert_eq!(fireball.core.owner, Some(creeper));
+        assert_eq!(fireball.core.owner_uuid, Some(creeper_uuid));
+        assert_ne!(large.delta, Vec3::default());
+        let charge = world.entity(charge).expect("not hurt");
+        let EntityKind::WindCharge(wind) = &charge.kind else {
+            unreachable!()
+        };
+        assert_eq!(wind.owner, Some(creeper));
+        assert_eq!(
+            charge.delta, before_charge,
+            "AbstractWindCharge.push does nothing"
+        );
+        let small = world.entity(small).expect("not hurt");
+        let EntityKind::SmallFireball(fireball) = &small.kind else {
+            unreachable!()
+        };
+        assert_eq!(fireball.owner, None);
+        assert_ne!(small.delta, Vec3::default());
+    }
+
+    /// 事件按表里（uid 升序）的顺序发，不再先处理物品：先生成的画先 `ENTITY_DIE`，
+    /// 后生成的物品才 `ENTITY_DAMAGE`。
+    ///
+    /// Events follow the list (ascending uid) instead of items first: the painting spawned
+    /// first dies first, and only then is the later item hurt.
+    #[test]
+    fn blast_events_follow_the_list_order_across_kinds() {
+        let mut level = TestLevel::new();
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.spawn_entity(Entity::painting(
+                BlockPos::new(2, 64, 0),
+                Direction::South,
+                mc_bamboo_data::painting::DEFAULT_VARIANT,
+            ));
+            world.spawn_entity(stone_item(Vec3::new(-1.5, 64.0, 0.5)));
+            blast_entities_for_test(&mut world, CENTER, 4.0, false, true);
+        }
+        let events: Vec<GameEvent> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, _)| event)
+            .filter(|event| matches!(event, GameEvent::EntityDie | GameEvent::EntityDamage))
+            .collect();
+        assert_eq!(events, [GameEvent::EntityDie, GameEvent::EntityDamage]);
     }
 }

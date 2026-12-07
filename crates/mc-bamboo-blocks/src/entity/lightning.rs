@@ -443,7 +443,18 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             // A ground item has health: one more fire tick, then 5 lightning damage.
             KindPublic::Item { .. } => {
                 if let Some(mut entity) = world.entities_mut().take_entity(uid) {
-                    entity.thunder_hit_item();
+                    // `ItemEntity.hurtServer` 打中时发 `ENTITY_DAMAGE`（闪电伤害没有来源实体），
+                    // 在 `onDestroyed` 之前。
+                    // A hit in `ItemEntity.hurtServer` posts `ENTITY_DAMAGE` (lightning damage
+                    // has no source entity) before `onDestroyed`.
+                    if entity.thunder_hit_item() {
+                        world.game_event_with_entity(
+                            crate::game_event::GameEvent::EntityDamage,
+                            entity.position,
+                            None,
+                            None,
+                        );
+                    }
                     if entity
                         .ground()
                         .is_some_and(|item| item.item_destroy_pending)

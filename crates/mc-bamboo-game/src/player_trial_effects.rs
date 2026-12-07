@@ -158,6 +158,8 @@ pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
                 mob_effect::WIND_CHARGED => {
                     let (center, radius) =
                         trial_effects::wind_charged_burst(position, DYING_SIZE, &mut random);
+                    let in_water =
+                        world.is_water_at(mc_bamboo_core::BlockPos::containing(position));
                     trial_effects::wind_burst(
                         &mut world,
                         id.0,
@@ -166,6 +168,7 @@ pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
                         radius,
                         // 玩家没有可设的 `Silent`。Players carry no settable `Silent`.
                         true,
+                        in_water,
                     );
                 }
                 _ => {

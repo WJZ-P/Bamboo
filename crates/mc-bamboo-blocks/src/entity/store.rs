@@ -164,6 +164,11 @@ pub struct EntityPublic {
     /// `Entity.syncPosition`，用于追踪器的发送时机。
     /// `Entity.syncPosition` controls the tracking update schedule.
     pub sync_position: bool,
+    /// 别人发起的 `push` / `markHurt` 计数，追踪器比上次看到的值。
+    ///
+    /// Counters of `push` / `markHurt` raised by others; the tracker compares them with the
+    /// values it saw last.
+    pub outside_sync: super::OutsideSync,
     /// `Entity.vehicle`：这一刻开始时骑着的载具；别的实体只看得到这份快照。
     ///
     /// `Entity.vehicle` at the start of this tick; other entities only see this
@@ -884,6 +889,7 @@ impl EntityRow {
             final_movements: state.final_movements,
             requires_precise_position: public.precise,
             sync_position: public.sync_position,
+            outside_sync: public.outside_sync,
             random: state.random,
             y_rot: public.yaw,
             first_tick: state.first_tick,
@@ -1047,6 +1053,7 @@ impl Entity {
             final_movements: state.final_movements,
             requires_precise_position: public.precise,
             sync_position: public.sync_position,
+            outside_sync: public.outside_sync,
             random: state.random,
             y_rot: public.yaw,
             first_tick: state.first_tick,
@@ -1248,6 +1255,7 @@ impl Entity {
                 removed: self.removed,
                 precise: self.requires_precise_position,
                 sync_position: self.sync_position,
+                outside_sync: self.outside_sync,
                 vehicle: self.vehicle,
             },
             state: EntityState {

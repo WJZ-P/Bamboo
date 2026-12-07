@@ -602,7 +602,12 @@ impl Report {
                 for t in 1..=2 {
                     ticks.set_time(1000 + t);
                     let mut world = World::new(&mut level, &mut ticks);
-                    world.tick_entities();
+                    // 官方夹具每刻只 tick 船：船掉出的物品不跑（它在岩浆里挨烧会发
+                    // `ENTITY_DAMAGE`，不在这道题的场景里）。
+                    // The official scene ticks only the boat each tick: the dropped item does
+                    // not run (burning in lava it would post `ENTITY_DAMAGE`, outside this
+                    // scene).
+                    world.tick_one_entity_kept(target_uid);
                     for eff in world.drain_effects() {
                         if let Effect::Sound { sound, .. } = eff {
                             ours_sounds.push(sound);
