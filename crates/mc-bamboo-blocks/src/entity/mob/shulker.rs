@@ -825,46 +825,75 @@ fn no_collision(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, shape: Aabb) -> boo
     }
     let mut blocked = false;
     let area = shape.inflated(1.0e-7);
-    hard_colliders_in(ctx, me.id, area, &mut |bounds| {
+    hard_colliders_in(ctx, Some(me), area, &mut |bounds| {
         blocked |= bounds.intersects(area);
     });
     !blocked
 }
 
-/// 范围里别的硬碰撞实体（`canBeCollidedWith` 为真：活着的潜影贝和船）的碰撞箱。
-/// 世界里没有潜影贝和船时直接返回，不做范围查询。
+/// `CollisionGetter.noCollision(source, box)` 的实体部分：范围里别的硬碰撞实体
+/// （`canBeCollidedWith`：船、活着的潜影贝、静止计时里的快乐恶魂等）的碰撞箱。
+/// 有来源时谓词是来源默认的 `canCollideWith`，除了 `canBeCollidedWith(source)` 还要求对方不在
+/// 来源这棵骑乘树上（`isPassengerOfSameVehicle` 比 `getRootVehicle()`），所以坐着的船不挡
+/// 自己；来源为空（`Level.noCollision(AABB)`）时是 `canBeCollidedWith(null)`，谁都不排除。
+/// 世界里没有硬碰撞体时直接返回，不做范围查询；来源的根载具只在真碰到候选时才走一遍。
 ///
-/// The boxes of other hard colliders in the area (`canBeCollidedWith`: living
-/// shulkers and boats). Returns at once without a range query when the world has
-/// neither.
+/// The entity part of `CollisionGetter.noCollision(source, box)`: the boxes of other hard
+/// colliders in the area (`canBeCollidedWith`: boats, living shulkers, happy ghasts on their
+/// still timeout and so on). With a source the predicate is its default `canCollideWith`, which
+/// on top of `canBeCollidedWith(source)` requires the other side to be outside the source's
+/// riding tree (`isPassengerOfSameVehicle` compares `getRootVehicle()`), so the boat a mob sits
+/// in never blocks it; with a null source (`Level.noCollision(AABB)`) it is
+/// `canBeCollidedWith(null)` and nothing is excluded. Returns at once without a range query when
+/// the world has no hard collider; the source's root vehicle is only walked once a candidate
+/// turns up.
 pub(crate) fn hard_colliders_in(
     ctx: &dyn EntityCtx,
-    me: EntityUid,
+    source: Option<&Entity>,
     area: Aabb,
     visit: &mut dyn FnMut(Aabb),
 ) {
     if !ctx.any_hard_colliders() {
         return;
     }
-    ctx.for_each_other_in(area, &mut |other| {
-        if other.uid != me && crate::entity::store::is_hard_colliding(other) {
-            visit(other.bounding_box());
+    let happy_ghast = source.is_some_and(is_happy_ghast);
+    let mut root = None;
+    ctx.for_each_other_of_types_in(area, &HARD_COLLIDER_TYPES, &mut |other| {
+        if !crate::entity::store::can_be_collided_with(other, happy_ghast) {
+            return;
         }
+        if let Some(me) = source {
+            let mine = *root.get_or_insert_with(|| living::root_vehicle(me.id, me.vehicle, ctx));
+            if other.uid == me.id || living::root_vehicle(other.uid, other.vehicle, ctx) == mine {
+                return;
+            }
+        }
+        visit(other.bounding_box());
     });
 }
 
-/// 实体表里 `canBeCollidedWith` 恒为真或看自身状态的硬碰撞体类型：潜影贝和全部船
-/// （含运输船、竹筏）。范围查询先按类型筛，再用 [`is_hard_colliding`] 看潜影贝是否活着。
+/// 移动的一方是不是快乐恶魂：别的快乐恶魂背着东西时只挡它。
+///
+/// Whether the mover is a happy ghast: another happy ghast carrying something blocks only those.
+fn is_happy_ghast(me: &Entity) -> bool {
+    me.kind
+        .mob()
+        .is_some_and(|mob| mob.mob_type == MobType::HappyGhast)
+}
+
+/// 实体表里 `canBeCollidedWith` 可能为真的硬碰撞体类型：潜影贝、快乐恶魂和全部船
+/// （含运输船、竹筏）。范围查询先按类型筛，再用 [`can_be_collided_with`] 看这一刻挡不挡。
 /// 矿车的 `canBeCollidedWith` 是默认的 false，不在这里。
 ///
-/// The hard-collider entity types (`canBeCollidedWith` always true or state-dependent):
-/// shulkers and every boat (chest boats and rafts included). Range queries filter on these
-/// types first, then [`is_hard_colliding`] checks the shulker is alive. Minecarts keep the
+/// The hard-collider entity types (`canBeCollidedWith` may be true): shulkers, happy ghasts and
+/// every boat (chest boats and rafts included). Range queries filter on these types first, then
+/// [`can_be_collided_with`] decides whether the entity blocks right now. Minecarts keep the
 /// default `canBeCollidedWith` of false and are not listed.
 ///
-/// [`is_hard_colliding`]: crate::entity::store::is_hard_colliding
-const HARD_COLLIDER_TYPES: [i32; 23] = [
+/// [`can_be_collided_with`]: crate::entity::store::can_be_collided_with
+const HARD_COLLIDER_TYPES: [i32; 24] = [
     types::SHULKER,
+    types::HAPPY_GHAST,
     types::ACACIA_BOAT,
     types::ACACIA_CHEST_BOAT,
     types::BAMBOO_RAFT,
@@ -890,24 +919,27 @@ const HARD_COLLIDER_TYPES: [i32; 23] = [
 ];
 
 /// `Entity.collide` 里 `getEntityCollisions(this, box.expandTowards(movement))` 的硬碰撞体
-/// 部分：这次位移扫过的范围里船和活着的潜影贝的碰撞箱。谓词是默认的
-/// `Entity.canCollideWith`：对方 `canBeCollidedWith` 且不和自己在同一棵骑乘树上
+/// 部分：这次位移扫过的范围里船、活着的潜影贝和挡人的快乐恶魂的碰撞箱。谓词是默认的
+/// `Entity.canCollideWith`：对方 `canBeCollidedWith(this)` 且不和自己在同一棵骑乘树上
 /// （`isPassengerOfSameVehicle` 比 `getRootVehicle()`），所以坐在船里的生物、船上的潜影贝
 /// 都不挡自己的船。只在表里有硬碰撞体时才查，查的时候按类型筛，不多扫一遍实体表。
-/// 船自己的 `canCollideWith`（`canVehicleCollide` 还算可推动的实体）和矿车另有收集。
+/// 船自己的 `canCollideWith`（`canVehicleCollide` 还算可推动的实体）见
+/// [`boat_movement_colliders`]，矿车另有收集。`happy_ghast` 是移动的一方是不是快乐恶魂。
 ///
 /// The hard-collider part of `getEntityCollisions(this, box.expandTowards(movement))` in
-/// `Entity.collide`: the boxes of boats and living shulkers in the swept area. The predicate
-/// is the default `Entity.canCollideWith`: the other side `canBeCollidedWith` and is not in
-/// the mover's riding tree (`isPassengerOfSameVehicle` compares `getRootVehicle()`), so a mob
-/// sitting in a boat or a shulker riding one never blocks its own boat. The query only runs
-/// while the table holds a hard collider and filters by type, adding no extra table scan.
-/// A boat's own `canCollideWith` (`canVehicleCollide`, which also counts pushable entities)
-/// and minecarts gather their colliders elsewhere.
+/// `Entity.collide`: the boxes of boats, living shulkers and blocking happy ghasts in the swept
+/// area. The predicate is the default `Entity.canCollideWith`: the other side
+/// `canBeCollidedWith(this)` and is not in the mover's riding tree (`isPassengerOfSameVehicle`
+/// compares `getRootVehicle()`), so a mob sitting in a boat or a shulker riding one never blocks
+/// its own boat. The query only runs while the table holds a hard collider and filters by type,
+/// adding no extra table scan. A boat's own `canCollideWith` (`canVehicleCollide`, which also
+/// counts pushable entities) is [`boat_movement_colliders`]; minecarts gather their colliders
+/// elsewhere. `happy_ghast` tells whether the mover is a happy ghast.
 pub(crate) fn movement_colliders(
     ctx: &dyn EntityCtx,
     me: EntityUid,
     vehicle: Option<EntityUid>,
+    happy_ghast: bool,
     bounds: Aabb,
     movement: Vec3,
 ) -> Vec<Aabb> {
@@ -923,7 +955,7 @@ pub(crate) fn movement_colliders(
     let area = area.inflated(1.0e-7);
     let mut root = None;
     ctx.for_each_other_of_types_in(area, &HARD_COLLIDER_TYPES, &mut |other| {
-        if other.uid == me || !crate::entity::store::is_hard_colliding(other) {
+        if other.uid == me || !crate::entity::store::can_be_collided_with(other, happy_ghast) {
             return;
         }
         // 自己的根载具只在真碰到候选时才走一遍。
@@ -931,6 +963,72 @@ pub(crate) fn movement_colliders(
         let mine = *root.get_or_insert_with(|| living::root_vehicle(me, vehicle, ctx));
         if living::root_vehicle(other.uid, other.vehicle, ctx) != mine {
             colliders.push(other.bounding_box());
+        }
+    });
+    colliders
+}
+
+/// 服务端自己移动的船（没有玩家控制）的 `Entity.collide` 实体部分：`AbstractBoat.canCollideWith`
+/// 是 `canVehicleCollide(this, other)`，对方 `canBeCollidedWith(this)` 或 `isPushable()`，
+/// 而且不在船这棵骑乘树上。船本身就是硬碰撞体，所以这里本来就要做一次范围查询；不按类型筛，
+/// 一次查询里把可推动的生物、船、矿车和硬碰撞体一起收了，不多扫实体表。玩家另走一遍玩家名单
+/// （`LivingEntity.isPushable`：活着、不是旁观者）。`movement` 是乘过 `stuckSpeedMultiplier`
+/// 之前的位移，和 `Entity.move` 一样在这里先乘。
+///
+/// The entity part of `Entity.collide` for a boat the server moves itself (no player in
+/// control): `AbstractBoat.canCollideWith` is `canVehicleCollide(this, other)`, the other side
+/// `canBeCollidedWith(this)` or `isPushable()`, and outside the boat's riding tree. A boat is a
+/// hard collider itself, so this range query runs anyway; it skips the type filter and gathers
+/// pushable mobs, boats, minecarts and hard colliders in that one query, adding no extra table
+/// scan. Players come from the player list (`LivingEntity.isPushable`: alive, not a spectator).
+/// `movement` is taken before `stuckSpeedMultiplier`, which is applied here as `Entity.move`
+/// does.
+pub(crate) fn boat_movement_colliders(
+    me: &Entity,
+    ctx: &dyn EntityCtx,
+    movement: Vec3,
+) -> Vec<Aabb> {
+    let mut colliders = Vec::new();
+    let multiplier = me.stuck_speed_multiplier;
+    let swept = if multiplier.length_sqr() > 1.0e-7 {
+        movement.multiply(multiplier.x, multiplier.y, multiplier.z)
+    } else {
+        movement
+    };
+    let area = me
+        .bounding_box()
+        .expanded_towards(swept.x, swept.y, swept.z);
+    if (area.max_x - area.min_x + area.max_y - area.min_y + area.max_z - area.min_z) / 3.0 < 1.0e-7
+    {
+        return colliders;
+    }
+    let area = area.inflated(1.0e-7);
+    let view = ctx.blocks();
+    let mut root = None;
+    ctx.for_each_other_in(area, &mut |other| {
+        if other.uid == me.id
+            || other.removed
+            || !(crate::entity::minecart::is_pushable(other, view)
+                || crate::entity::store::can_be_collided_with(other, false))
+        {
+            return;
+        }
+        let mine = *root.get_or_insert_with(|| living::root_vehicle(me.id, me.vehicle, ctx));
+        if living::root_vehicle(other.uid, other.vehicle, ctx) != mine {
+            colliders.push(other.bounding_box());
+        }
+    });
+    view.for_each_player(&mut |player| {
+        if !player.alive || player.spectator {
+            return;
+        }
+        let bounds = crate::entity::minecart::player_bounds(player);
+        if !bounds.intersects(area) {
+            return;
+        }
+        let mine = *root.get_or_insert_with(|| living::root_vehicle(me.id, me.vehicle, ctx));
+        if living::root_vehicle(player.uid, player.combat.vehicle, ctx) != mine {
+            colliders.push(bounds);
         }
     });
     colliders
@@ -1507,11 +1605,153 @@ mod tests {
         let shulker_box = world.entity(shulker).expect("shulker").bounding_box();
         let ctx = PreciseCtx::new(&mut world, boat);
         let up = Vec3::new(0.0, 0.5, 0.0);
-        assert!(movement_colliders(&ctx, boat, None, boat_box, up).is_empty());
-        assert!(movement_colliders(&ctx, shulker, Some(boat), shulker_box, up).is_empty());
+        assert!(movement_colliders(&ctx, boat, None, false, boat_box, up).is_empty());
+        assert!(movement_colliders(&ctx, shulker, Some(boat), false, shulker_box, up).is_empty());
         let falling = Aabb::new(0.4, 68.0, 0.4, 0.6, 68.2, 0.6);
-        let met = movement_colliders(&ctx, 1 << 20, None, falling, Vec3::new(0.0, -4.0, 0.0));
+        let met = movement_colliders(
+            &ctx,
+            1 << 20,
+            None,
+            false,
+            falling,
+            Vec3::new(0.0, -4.0, 0.0),
+        );
         assert_eq!(met, vec![boat_box, shulker_box]);
+    }
+
+    /// `noCollision(source, box)` 不算来源自己这棵骑乘树：船上的潜影贝看不到自己的船，船也
+    /// 看不到船上的潜影贝；来源为空时两个都算。
+    ///
+    /// `noCollision(source, box)` leaves out the source's riding tree: a shulker in a boat does
+    /// not see its boat, nor the boat the shulker; a null source sees both.
+    #[test]
+    fn hard_colliders_in_skips_the_source_riding_tree() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::new(0.5, 65.0, 0.5),
+        ));
+        let shulker = world.spawn_entity(Entity::by_mob_type(
+            MobType::Shulker,
+            Vec3::new(0.5, 65.0, 0.5),
+        ));
+        assert!(world.start_riding(shulker, boat));
+        let boat_entity = world.entity(boat).expect("boat");
+        let shulker_entity = world.entity(shulker).expect("shulker");
+        let ctx = PreciseCtx::new(&mut world, 1 << 20);
+        let area = Aabb::new(-1.0, 64.0, -1.0, 2.0, 67.0, 2.0);
+        let seen = |source: Option<&Entity>| {
+            let mut boxes = Vec::new();
+            hard_colliders_in(&ctx, source, area, &mut |bounds| boxes.push(bounds));
+            boxes
+        };
+        assert!(seen(Some(&shulker_entity)).is_empty());
+        assert!(seen(Some(&boat_entity)).is_empty());
+        assert_eq!(
+            seen(None),
+            vec![boat_entity.bounding_box(), shulker_entity.bounding_box()]
+        );
+    }
+
+    /// `HappyGhast.canBeCollidedWith`：成年快乐恶魂在静止计时里挡谁都挡；背着东西时只挡别的
+    /// 快乐恶魂；幼年的不挡。
+    ///
+    /// `HappyGhast.canBeCollidedWith`: an adult happy ghast on its still timeout blocks everyone;
+    /// one carrying something blocks only other happy ghasts; a baby blocks nobody.
+    #[test]
+    fn happy_ghasts_block_on_their_still_timeout_or_when_carrying() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let ghast = world.spawn_entity(Entity::by_mob_type(
+            MobType::HappyGhast,
+            Vec3::new(0.5, 65.0, 0.5),
+        ));
+        let ghast_box = world.entity(ghast).expect("ghast").bounding_box();
+        let falling = Aabb::new(0.4, 70.0, 0.4, 0.6, 70.2, 0.6);
+        let down = Vec3::new(0.0, -6.0, 0.0);
+        let met = |world: &mut World<'_>, happy_ghast: bool| {
+            let ctx = PreciseCtx::new(world, 1 << 20);
+            movement_colliders(&ctx, 1 << 20, None, happy_ghast, falling, down)
+        };
+        assert!(met(&mut world, false).is_empty());
+        assert!(met(&mut world, true).is_empty());
+
+        let cow = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 69.0, 0.5)));
+        assert!(world.start_riding(cow, ghast));
+        assert!(met(&mut world, false).is_empty());
+        assert_eq!(met(&mut world, true), vec![ghast_box]);
+
+        world.with_entity_mut(ghast, &mut |e| {
+            if let Some(mob) = e.kind.mob_mut() {
+                mob.happy_ghast.set_still_timeout(10);
+            }
+        });
+        assert_eq!(met(&mut world, false), vec![ghast_box]);
+
+        let baby = world.spawn_entity(Entity::by_mob_type(
+            MobType::HappyGhast,
+            Vec3::new(20.5, 65.0, 0.5),
+        ));
+        world.with_entity_mut(baby, &mut |e| {
+            if let Some(mob) = e.kind.mob_mut() {
+                mob.age = -24000;
+                mob.happy_ghast.set_still_timeout(10);
+            }
+        });
+        let ctx = PreciseCtx::new(&mut world, 1 << 20);
+        let beside = Aabb::new(20.4, 75.0, 0.4, 20.6, 75.2, 0.6);
+        assert!(
+            movement_colliders(
+                &ctx,
+                1 << 20,
+                None,
+                false,
+                beside,
+                Vec3::new(0.0, -12.0, 0.0)
+            )
+            .is_empty()
+        );
+    }
+
+    /// 服务端自己移动的船用 `canVehicleCollide`：旁边的牛和玩家都挡它，坐在船里的牛、掉落物
+    /// 不挡。
+    ///
+    /// A boat the server moves uses `canVehicleCollide`: a cow beside it blocks it, while the cow
+    /// sitting in it and an item do not.
+    #[test]
+    fn server_boats_collide_with_pushable_entities_outside_their_tree() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        use mc_bamboo_protocol::item::ItemStack;
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::new(0.5, 65.0, 0.5),
+        ));
+        let rider =
+            world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 65.0, 0.5)));
+        assert!(world.start_riding(rider, boat));
+        let beside =
+            world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(1.9, 65.0, 0.5)));
+        world.spawn_entity(Entity::ground_item_with_delta(
+            Vec3::new(1.5, 65.0, 0.5),
+            ItemStack::new(mc_bamboo_data::items::STONE, 1),
+            Vec3::default(),
+        ));
+        let beside_box = world.entity(beside).expect("cow").bounding_box();
+        let boat_entity = world.entity(boat).expect("boat");
+        let ctx = PreciseCtx::new(&mut world, boat);
+        let met = boat_movement_colliders(&boat_entity, &ctx, Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(met, vec![beside_box]);
     }
 
     /// `setPos` 把任意坐标钉到方块中心，竖直方向四舍五入。

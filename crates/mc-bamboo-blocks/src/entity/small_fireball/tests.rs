@@ -120,3 +120,81 @@ fn a_fireball_round_trips_through_the_save_format() {
     assert_eq!(back.owner_uuid, Some([4; 16]));
     assert!(back.has_been_shot);
 }
+
+/// `AbstractHurtingProjectile.canHitEntity` 不打 `noPhysics` 的生物：同一头牛开着
+/// `noPhysics` 时火球穿过去，关着时打中。
+///
+/// `AbstractHurtingProjectile.canHitEntity` skips `noPhysics` mobs: the fireball passes the
+/// same cow with `noPhysics` on and hits it with it off.
+#[test]
+fn a_fireball_passes_no_physics_mobs() {
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let cow = world.spawn_entity(Entity::by_mob_type(
+        crate::entity::mob::MobType::Cow,
+        Vec3::new(2.5, 100.0, 0.5),
+    ));
+    let id =
+        world.spawn_small_fireball(&shot(Vec3::new(0.5, 100.5, 0.5), Vec3::new(1.0, 0.0, 0.0)));
+    let mut fireball = world.entity(id).unwrap();
+    fireball.delta = Vec3::new(4.0, 0.0, 0.0);
+    fireball.tick_count = 2;
+    let target = |world: &mut World<'_>| {
+        let ctx = crate::entity::ctx::PreciseCtx::new(world, id);
+        find_hit(&fireball, &ctx, None, true).and_then(|hit| hit.target)
+    };
+    assert_eq!(target(&mut world), Some((cow, false)));
+    world.with_entity_mut(cow, &mut |e| {
+        if let Some(mob) = e.kind.mob_mut() {
+            mob.no_physics = true;
+        }
+    });
+    assert_eq!(target(&mut world), None);
+}
+
+/// 末影龙 `noPhysics` 且不可拾取，火球打中的是它的分体（编号接在龙后面）。
+///
+/// The ender dragon is `noPhysics` and not pickable, so a fireball hits one of its parts
+/// (ids right after the dragon's).
+#[test]
+fn a_fireball_hits_dragon_parts_instead_of_the_dragon() {
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    // 没 tick 过的龙的分体都在原点，龙也放在原点，让它的盒子罩住分体。
+    // An untouched dragon keeps its parts at the origin, so the dragon stands there too and
+    // its box covers them.
+    let dragon = world.spawn_entity(Entity::by_mob_type(
+        crate::entity::mob::MobType::EnderDragon,
+        Vec3::default(),
+    ));
+    let parts = world
+        .level()
+        .entity_public(dragon)
+        .and_then(|public| match &public.kind {
+            KindPublic::Mob(mob) => mob.dragon_parts.as_deref().copied(),
+            _ => None,
+        })
+        .expect("dragon parts");
+    let aim = parts[0];
+    let centre = Vec3::new(
+        (aim.min_x + aim.max_x) / 2.0,
+        (aim.min_y + aim.max_y) / 2.0,
+        (aim.min_z + aim.max_z) / 2.0,
+    );
+    let start = centre.add(Vec3::new(0.0, 0.0, -12.0));
+    let id = world.spawn_small_fireball(&shot(start, Vec3::new(0.0, 0.0, 1.0)));
+    let mut fireball = world.entity(id).unwrap();
+    fireball.delta = Vec3::new(0.0, 0.0, 24.0);
+    fireball.tick_count = 2;
+    let ctx = crate::entity::ctx::PreciseCtx::new(&mut world, id);
+    let (uid, player) = find_hit(&fireball, &ctx, None, true)
+        .and_then(|hit| hit.target)
+        .expect("a part is hit");
+    assert!(!player);
+    assert!(
+        (dragon + 1..=dragon + 8).contains(&uid),
+        "hit {uid}, dragon {dragon}"
+    );
+}

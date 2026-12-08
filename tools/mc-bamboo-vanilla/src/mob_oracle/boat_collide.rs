@@ -1,11 +1,16 @@
 //! 实体移动撞船的对拍：`Entity.collide` 的 `getEntityCollisions` 用默认的 `canCollideWith`，
 //! 船 `canBeCollidedWith` 恒为真，所以掉落物落在船顶、平射的烟花停在船的侧面再爆炸。
+//! 反过来，服务端自己移动的船用 `canVehicleCollide`，从牛头顶掉下来落在牛背上；静止计时里的
+//! 快乐恶魂 `canBeCollidedWith` 为真，掉落物落在它头顶，没有静止计时就穿过去。
 //! 官方侧场景见 `MobOracle.playBoatCollide`；两侧都不滤事件和声音。
 //!
 //! Oracle replays for entities moving into boats: `Entity.collide`'s `getEntityCollisions`
 //! uses the default `canCollideWith`, and boats always answer `canBeCollidedWith`, so an item
 //! lands on top of a boat and a level rocket stops at the boat's side before exploding. The
-//! reference scene is `MobOracle.playBoatCollide`; neither side filters events or sounds.
+//! other way round, a boat the server moves uses `canVehicleCollide` and lands on the back of a
+//! cow it drops onto; a happy ghast on its still timeout answers `canBeCollidedWith`, so an item
+//! lands on its head, and falls through it otherwise. The reference scene is
+//! `MobOracle.playBoatCollide`; neither side filters events or sounds.
 
 use super::*;
 
@@ -26,16 +31,17 @@ pub(super) struct BoatCollideCase {
 }
 
 impl Report {
-    /// 先放会动的实体、再放船（编号和官方一样），只 tick 前者，跑 40 刻。
+    /// 先放会动的实体、再放挡路的船 / 牛 / 快乐恶魂（编号和官方一样），只 tick 前者，跑 40 刻。
     ///
-    /// Spawns the moving entity, then the boat (ids as in vanilla), and ticks only the former,
-    /// for 40 ticks.
+    /// Spawns the moving entity, then the boat, cow or happy ghast in its way (ids as in
+    /// vanilla), and ticks only the former, for 40 ticks.
     pub(super) fn replay_boat_collide(&mut self, case: &BoatCollideCase) {
         use mc_bamboo_blocks::{
             BlockTicks, Effect, World,
             entity::{
                 Entity, JavaRandom,
                 firework_rocket::{FireworkShoot, FireworkShot},
+                mob::MobType,
             },
         };
         use mc_bamboo_data::{blocks, items, registries::entity_type as ids};
@@ -44,6 +50,8 @@ impl Report {
         self.cases += 1;
         let name = case.name.as_str();
         let firework = name.ends_with("_firework");
+        let onto_cow = name.ends_with("_onto_cow");
+        let ghast = name.contains("_happy_ghast");
         let mut level = super::arrow_deflect::projectile_level(1 << 24);
         level
             .entities
@@ -73,9 +81,14 @@ impl Report {
                         uncertainty: 1.0,
                     }),
                 })
+            } else if onto_cow {
+                let uid =
+                    world.spawn_entity(Entity::boat(ids::OAK_BOAT, Vec3::new(5.5, 67.0, 0.5)));
+                world.with_entity_mut(uid, &mut |e| e.random = JavaRandom::new(4242));
+                uid
             } else {
                 let uid = world.spawn_entity(Entity::ground_item_with_delta(
-                    Vec3::new(5.5, 67.0, 0.5),
+                    Vec3::new(5.5, if ghast { 70.0 } else { 67.0 }, 0.5),
                     ItemStack::new(items::STONE, 1),
                     Vec3::default(),
                 ));
@@ -85,7 +98,20 @@ impl Report {
                 });
                 uid
             };
-            world.spawn_entity(Entity::boat(ids::OAK_BOAT, Vec3::new(5.5, 64.0, 0.5)));
+            let at = Vec3::new(5.5, 64.0, 0.5);
+            if onto_cow {
+                world.spawn_entity(Entity::by_mob_type(MobType::Cow, at));
+            } else if ghast {
+                let mut happy = Entity::by_mob_type(MobType::HappyGhast, at);
+                if name.ends_with("_still")
+                    && let Some(mob) = happy.kind.mob_mut()
+                {
+                    mob.happy_ghast.set_still_timeout(10);
+                }
+                world.spawn_entity(happy);
+            } else {
+                world.spawn_entity(Entity::boat(ids::OAK_BOAT, at));
+            }
             let _ = world.drain_effects();
             uid
         };

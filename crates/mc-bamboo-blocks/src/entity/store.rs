@@ -387,22 +387,55 @@ impl KindPublic {
     }
 }
 
-/// 官方 `Entity.canBeCollidedWith()` 为真的硬碰撞实体：船和活着的潜影贝。
-/// `AbstractBoat` 覆写为 true，船会挡住 `CollisionGetter.noCollision(AABB)`；矿车用默认的
-/// false。快乐恶魂的条件覆写（静止计时、背着别的快乐恶魂）没建模。
+/// 硬碰撞体索引收哪些实体：船、活着的潜影贝和活着的快乐恶魂，也就是官方
+/// `Entity.canBeCollidedWith(entity)` 可能为真的实体。快乐恶魂真挡不挡看静止计时和
+/// 背没背东西，乘客名单会在表外改，所以索引只按「活着」收它，真正判断用
+/// [`can_be_collided_with`]。矿车用默认的 false，不在这里。
 ///
-/// Entities whose vanilla `Entity.canBeCollidedWith()` is true: boats and living shulkers.
-/// `AbstractBoat` overrides it to true, so a boat blocks `CollisionGetter.noCollision(AABB)`;
-/// minecarts keep the default false. The happy ghast's conditional override (still timeout,
-/// carrying another happy ghast) is not modelled.
+/// The entities the hard-collider index holds: boats, living shulkers and living happy ghasts,
+/// that is the entities whose vanilla `Entity.canBeCollidedWith(entity)` may be true. Whether a
+/// happy ghast really blocks depends on its still timeout and its passengers, and the passenger
+/// list changes outside the table, so the index takes it while alive and
+/// [`can_be_collided_with`] makes the real call. Minecarts keep the default false and are not
+/// listed.
 pub fn is_hard_colliding(public: &EntityPublic) -> bool {
     match &public.kind {
         KindPublic::Boat(_) => true,
-        // `Shulker.canBeCollidedWith` 是 `isAlive()`。
-        // `Shulker.canBeCollidedWith` is `isAlive()`.
         KindPublic::Mob(mob) => {
-            mob.mob_type == super::mob::MobType::Shulker && !public.removed && mob.is_alive()
+            matches!(
+                mob.mob_type,
+                super::mob::MobType::Shulker | super::mob::MobType::HappyGhast
+            ) && !public.removed
+                && mob.is_alive()
         }
+        _ => false,
+    }
+}
+
+/// 服务端的 `other.canBeCollidedWith(mover)`：船恒为真；潜影贝是 `isAlive()`；快乐恶魂
+/// 要成年、活着，再要么背着东西而且移动的一方也是快乐恶魂，要么在静止计时里
+/// （`isOnStillTimeout`）。`mover_is_happy_ghast` 在来源为空（`noCollision(null, box)`）时
+/// 传假。头顶玩家那一支只在客户端走。
+///
+/// The server's `other.canBeCollidedWith(mover)`: always true for boats; `isAlive()` for
+/// shulkers; for happy ghasts, adult and alive, and then either carrying something while the
+/// mover is a happy ghast too, or on the still timeout (`isOnStillTimeout`). Pass false for
+/// `mover_is_happy_ghast` with a null source (`noCollision(null, box)`). The branch for a player
+/// above runs on the client only.
+pub fn can_be_collided_with(public: &EntityPublic, mover_is_happy_ghast: bool) -> bool {
+    match &public.kind {
+        KindPublic::Boat(_) => true,
+        KindPublic::Mob(mob) => match mob.mob_type {
+            super::mob::MobType::Shulker => !public.removed && mob.is_alive(),
+            super::mob::MobType::HappyGhast => {
+                !mob.baby
+                    && !public.removed
+                    && mob.is_alive()
+                    && ((mover_is_happy_ghast && !public.passengers.is_empty())
+                        || mob.happy_ghast_stays_still)
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -412,6 +445,7 @@ impl Default for KindState {
         Self::Tnt {
             owner: None,
             owner_uuid: None,
+            invulnerable: false,
         }
     }
 }
@@ -423,6 +457,9 @@ pub enum KindState {
     Tnt {
         owner: Option<EntityUid>,
         owner_uuid: Option<[u8; 16]>,
+        /// `Entity.invulnerable`，见 [`super::PrimedTnt::invulnerable`]。
+        /// `Entity.invulnerable`, see [`super::PrimedTnt::invulnerable`].
+        invulnerable: bool,
     },
     Item(ItemState),
     /// 经验球自己的字段（年龄、健康、数量、跟随的玩家）。
@@ -506,6 +543,9 @@ pub struct FallingBlockState {
     pub fall_damage_max: i32,
     /// `blockData`（`TileEntityData`）。
     pub block_data: Option<Box<mc_bamboo_nbt::Tag>>,
+    /// `Entity.invulnerable`，见 [`super::FallingBlock::invulnerable`]。
+    /// `Entity.invulnerable`, see [`super::FallingBlock::invulnerable`].
+    pub invulnerable: bool,
 }
 
 /// `ItemEntity` 里别人不读的字段。
@@ -772,15 +812,22 @@ impl EntityRow {
                     fall_damage_per_distance: private.fall_damage_per_distance,
                     fall_damage_max: private.fall_damage_max,
                     block_data: private.block_data,
+                    invulnerable: private.invulnerable,
                 })
             }
-            (KindPublic::Tnt { fuse }, KindState::Tnt { owner, owner_uuid }) => {
-                EntityKind::Tnt(PrimedTnt {
-                    fuse,
+            (
+                KindPublic::Tnt { fuse },
+                KindState::Tnt {
                     owner,
                     owner_uuid,
-                })
-            }
+                    invulnerable,
+                },
+            ) => EntityKind::Tnt(PrimedTnt {
+                fuse,
+                owner,
+                owner_uuid,
+                invulnerable,
+            }),
             (
                 KindPublic::Item {
                     stack,
@@ -942,15 +989,22 @@ impl Entity {
                     fall_damage_per_distance: private.fall_damage_per_distance,
                     fall_damage_max: private.fall_damage_max,
                     block_data: private.block_data,
+                    invulnerable: private.invulnerable,
                 })
             }
-            (KindPublic::Tnt { fuse }, KindState::Tnt { owner, owner_uuid }) => {
-                EntityKind::Tnt(PrimedTnt {
-                    fuse: *fuse,
+            (
+                KindPublic::Tnt { fuse },
+                KindState::Tnt {
                     owner,
                     owner_uuid,
-                })
-            }
+                    invulnerable,
+                },
+            ) => EntityKind::Tnt(PrimedTnt {
+                fuse: *fuse,
+                owner,
+                owner_uuid,
+                invulnerable,
+            }),
             (
                 KindPublic::Item {
                     stack,
@@ -1112,6 +1166,7 @@ impl Entity {
                     fall_damage_per_distance: data.fall_damage_per_distance,
                     fall_damage_max: data.fall_damage_max,
                     block_data: data.block_data,
+                    invulnerable: data.invulnerable,
                 }),
             ),
             EntityKind::Tnt(data) => (
@@ -1119,6 +1174,7 @@ impl Entity {
                 KindState::Tnt {
                     owner: data.owner,
                     owner_uuid: data.owner_uuid,
+                    invulnerable: data.invulnerable,
                 },
             ),
             EntityKind::Item(data) => (
@@ -2270,9 +2326,11 @@ impl EntityStore {
         });
     }
 
-    /// 硬碰撞实体（船、活着的潜影贝）的 uid，按 uid 升序。
+    /// 硬碰撞体索引里的 uid（船、活着的潜影贝和快乐恶魂，见 [`is_hard_colliding`]），按 uid
+    /// 升序。
     ///
-    /// Uids of hard-colliding entities (boats, living shulkers), in ascending order.
+    /// Uids in the hard-collider index (boats, living shulkers and happy ghasts; see
+    /// [`is_hard_colliding`]), in ascending order.
     pub fn hard_colliding_uids(&self) -> impl Iterator<Item = EntityUid> + '_ {
         self.hard_colliding.iter().copied()
     }

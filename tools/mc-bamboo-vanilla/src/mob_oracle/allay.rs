@@ -1,6 +1,10 @@
 //! 悦灵逐刻对拍：Bamboo 一侧在假世界里真跑大脑、飞行移动、振动分发、交互和存档，
 //! 逐刻比官方输出的大脑、坐标 / 速度 / 朝向、随机源、跳舞、复制冷却、背包 / 手持、
-//! 玩家手持数量、世界里的悦灵和掉落物数量。
+//! 玩家手持数量、世界里的悦灵和掉落物数量，以及全部游戏事件（离地时每刻 `FLAP`）。
+//!
+//! Allay oracle: each tick compares the brain, position / velocity / rotation, random,
+//! dancing, duplication cooldown, inventory / held item, the player's held count, the allays
+//! and items in the world and every game event (`FLAP` on each airborne tick).
 
 use mc_bamboo_blocks::{
     entity::{
@@ -49,6 +53,10 @@ struct AllayFrame {
     mob_seed: i64,
     #[allow(dead_code, reason = "场景起始种子只用于官方一侧的夹具说明")]
     level_seed: i64,
+    /// 这一刻的游戏事件，写法见 [`super::game_event_line`]。
+    ///
+    /// This tick's game events, written as [`super::game_event_line`].
+    game_events: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -342,6 +350,7 @@ impl Report {
         // `tracked`，`items` / `allays` 只数 `tracked`；Bamboo 一侧用生成快照区分。
         let mut spawned: std::collections::HashSet<EntityUid> = std::collections::HashSet::new();
         let mut death_delays = Vec::new();
+        level.game_event_listeners.observed = Some(Vec::new());
         for (index, expected) in case.frames.iter().enumerate() {
             let tick = index as i32;
             if tick > 0 {
@@ -496,6 +505,21 @@ impl Report {
                 self.mismatch(format!(
                     "{prefix}{label} tick {tick} thrown pickup delays: official {:?}, bamboo {thrown_delays:?}",
                     expected.thrown_delays
+                ));
+            }
+            let game_events: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(event, at, context)| game_event_line(event, at, &context))
+                .collect();
+            if game_events != expected.game_events {
+                self.mismatch(format!(
+                    "{label} tick {tick} game events: official {:?}, bamboo {game_events:?}",
+                    expected.game_events
                 ));
             }
             if case.has_player {

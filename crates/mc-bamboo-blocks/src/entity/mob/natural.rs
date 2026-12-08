@@ -1358,12 +1358,13 @@ pub(crate) fn contains_any_liquid(world: &World, box_: Aabb) -> bool {
     false
 }
 
-/// `CollisionGetter.noCollision(AABB)`：没有方块碰撞，也没有 `canBeCollidedWith` 的硬碰撞实体
-/// （船、矿车、潜影贝）。玩家和生物不算硬碰撞体；来源为空时不查世界边界。
+/// `CollisionGetter.noCollision(AABB)`：没有方块碰撞，也没有 `canBeCollidedWith(null)` 的
+/// 硬碰撞实体（船、活着的潜影贝、静止计时里的快乐恶魂）。玩家和别的生物不算硬碰撞体；来源
+/// 为空时不查世界边界。
 ///
-/// `CollisionGetter.noCollision(AABB)`: no block collision and no hard-colliding entity
-/// (boats, minecarts, shulkers). Players and mobs are not hard colliders; a null source
-/// skips the world border.
+/// `CollisionGetter.noCollision(AABB)`: no block collision and no entity with
+/// `canBeCollidedWith(null)` (boats, living shulkers, happy ghasts on their still timeout).
+/// Players and other mobs are not hard colliders; a null source skips the world border.
 pub(crate) fn no_collision(world: &World, box_: Aabb) -> bool {
     if !world
         .block_collisions(box_, CollisionContext::Empty)
@@ -1375,7 +1376,7 @@ pub(crate) fn no_collision(world: &World, box_: Aabb) -> bool {
     world.level().entities_table().for_each_in(
         box_.inflate(1.0e-7, 1.0e-7, 1.0e-7),
         &mut |public| {
-            blocked |= crate::entity::store::is_hard_colliding(public);
+            blocked |= crate::entity::store::can_be_collided_with(public, false);
         },
     );
     !blocked

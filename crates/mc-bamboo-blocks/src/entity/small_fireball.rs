@@ -288,7 +288,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `Projectile.tick`: the first-tick `PROJECTILE_SHOOT` (posted below, after the block
     // effects), `checkLeftOwner`, then `Entity.tick` → `baseTick`.
     check_left_owner(me, ctx, owner);
-    base_tick(me, blocks);
+    let splash = base_tick(me, blocks);
     // `shouldBurn()` → `igniteForSeconds(1)`。
     if me.remaining_fire_ticks < 20 {
         me.remaining_fire_ticks = 20;
@@ -296,6 +296,11 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     triggers.emit(me, ctx);
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
+    }
+    // `super.tick()` 的 `baseTick`：溅水在 `PROJECTILE_SHOOT` 之后。
+    // `super.tick()`'s `baseTick`: the splash follows `PROJECTILE_SHOOT`.
+    if let Some(splash) = splash {
+        me.play_splash(ctx, splash);
     }
     if let Some(hit) = hit
         && !me.removed
@@ -338,11 +343,13 @@ fn rotate_towards_movement(me: &mut Entity) {
 }
 
 /// `ProjectileUtil.getHitResultOnMoveVector`：`canHitEntity` 排除没离开的主人和 `noPhysics`
-/// 的潜影弹；末影水晶、点燃的 TNT 和下落方块照 `canBeHitByProjectile()` 能打中。
+/// 的实体（潜影弹、末影龙、无重力的盔甲架等）；末影水晶、点燃的 TNT 和下落方块照
+/// `canBeHitByProjectile()` 能打中。末影龙本身打不到，打中的是排在别的实体后面的分体。
 ///
 /// `ProjectileUtil.getHitResultOnMoveVector`: `canHitEntity` skips an owner not yet left and
-/// the `noPhysics` shulker bullet; end crystals, primed TNT and falling blocks are hit through
-/// `canBeHitByProjectile()`.
+/// `noPhysics` entities (shulker bullets, the ender dragon, armour stands without gravity and
+/// so on); end crystals, primed TNT and falling blocks are hit through `canBeHitByProjectile()`.
+/// The ender dragon itself is never hit; its parts, listed after the other entities, are.
 pub(super) fn find_hit(
     me: &Entity,
     ctx: &dyn EntityCtx,
@@ -372,11 +379,17 @@ pub(super) fn find_hit(
             best = Some((distance, location, uid, player));
         }
     };
+    let mut parts = Vec::new();
     ctx.for_each_other_in(area, &mut |other| {
-        if other.removed || tree.excludes(ctx, other.uid, other.vehicle) {
+        if other.removed {
             return;
         }
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        if super::arrow::collect_dragon_parts(other, area, &mut parts)
+            || tree.excludes(ctx, other.uid, other.vehicle)
+        {
+            return;
+        }
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0 && !mob.no_physics)
             || other.is_nonliving_hurting_projectile_target()
         {
             consider(other.uid, other.bounding_box(), false);
@@ -392,6 +405,9 @@ pub(super) fn find_hit(
             consider(player.uid, bb, true);
         }
     });
+    for (uid, bb) in parts {
+        consider(uid, bb, false);
+    }
     match (best, block) {
         (Some((_, location, uid, player)), _) => Some(FireballHit {
             location,
@@ -424,8 +440,9 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
 ///
 /// `Entity.baseTick`: fluids, fire (`hurtServer` is always false, so only the countdown) and
 /// the void.
-fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
-    me.update_projectile_fluid(blocks);
+#[must_use]
+fn base_tick(me: &mut Entity, blocks: &dyn BlockView) -> Option<super::mob::motion::Splash> {
+    let (_, splash) = me.update_fluid_interaction(blocks);
     let burning = me.remaining_fire_ticks > 0;
     if burning {
         me.remaining_fire_ticks -= 1;
@@ -437,6 +454,7 @@ fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
     if let Some(fireball) = core_mut(&mut me.kind) {
         fireball.on_fire = burning;
     }
+    splash
 }
 
 /// [`Command::SmallFireballImpact`] 的落地：`hitTargetOrDeflectSelf` → `SmallFireball.onHit`。

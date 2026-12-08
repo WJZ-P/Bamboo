@@ -1542,8 +1542,14 @@ enum BlastTargetKind {
         pushable: bool,
         redirectable: bool,
     },
-    /// `FallingBlockEntity.hurtServer` 只 `markHurt`。
-    FallingBlock,
+    /// `FallingBlockEntity.hurtServer` 只 `markHurt`；`Invulnerable` 时 `isInvulnerableToBase`
+    /// 只放行创造模式玩家引起的、绕过无敌的伤害。
+    ///
+    /// `FallingBlockEntity.hurtServer` only marks hurt; with `Invulnerable`,
+    /// `isInvulnerableToBase` only lets creative-player or invulnerability-bypassing damage in.
+    FallingBlock {
+        invulnerable: bool,
+    },
     /// 只被推的：点燃的 TNT、区域效果云、闪电、唤魔者尖牙、不祥物品生成器、末影之眼。
     ///
     /// Pushed only: primed TNT, area effect clouds, lightning, evoker fangs, ominous item
@@ -1635,7 +1641,9 @@ fn blast_target_kind(
             pushable: false,
             redirectable: true,
         },
-        S::FallingBlock(_) => BlastTargetKind::FallingBlock,
+        S::FallingBlock(falling) => BlastTargetKind::FallingBlock {
+            invulnerable: falling.invulnerable,
+        },
         S::Tnt { .. }
         | S::AreaEffectCloud(_)
         | S::LightningBolt(_)
@@ -1708,7 +1716,11 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
             }
             // `Projectile` / `FallingBlockEntity.hurtServer`：只 `markHurt`，和推动一起落。
             // `Projectile` / `FallingBlockEntity.hurtServer`: only `markHurt`, applied with the push.
-            BlastTargetKind::Projectile { .. } | BlastTargetKind::FallingBlock => hurt_sync = true,
+            BlastTargetKind::Projectile { .. } => hurt_sync = true,
+            BlastTargetKind::FallingBlock { invulnerable } => {
+                hurt_sync =
+                    !invulnerable || facts.creative || facts.damage.kind.bypasses_invulnerability();
+            }
             // 物品和经验球的 `hurtServer` 和推动在下面合在一次借出里做。
             // Items and orbs take `hurtServer` and the push in one borrow below.
             BlastTargetKind::Item

@@ -128,6 +128,14 @@ pub struct FallingBlock {
     /// after landing. It only comes from NBT (`/summon`, loading); `fall` never captures
     /// a block entity.
     pub block_data: Option<Box<mc_bamboo_nbt::Tag>>,
+    /// `Entity.invulnerable`（存档 `Invulnerable`）：`hurtServer` 的 `isInvulnerableToBase`
+    /// 挡掉非创造模式玩家、不绕过无敌的伤害（连 `markHurt` 都没有），长矛也穿过去
+    /// （`isInvulnerableToPiercingWeapon`）。
+    ///
+    /// `Entity.invulnerable` (saved as `Invulnerable`): `isInvulnerableToBase` in `hurtServer`
+    /// turns away damage that is neither from a creative player nor bypassing invulnerability
+    /// (not even `markHurt`), and spears pass through (`isInvulnerableToPiercingWeapon`).
+    pub invulnerable: bool,
 }
 
 impl FallingBlock {
@@ -142,6 +150,7 @@ impl FallingBlock {
             fall_damage_per_distance: 0.0,
             fall_damage_max: 40,
             block_data: None,
+            invulnerable: false,
         }
     }
 
@@ -180,6 +189,12 @@ pub struct PrimedTnt {
     pub owner: Option<EntityUid>,
     /// 存档的点燃者身份。 / Persistent reference to the igniter.
     pub owner_uuid: Option<[u8; 16]>,
+    /// `Entity.invulnerable`（存档 `Invulnerable`）：`PrimedTnt.hurtServer` 恒假，只有长矛
+    /// 看它（`isInvulnerableToPiercingWeapon`）。
+    ///
+    /// `Entity.invulnerable` (saved as `Invulnerable`): `PrimedTnt.hurtServer` is always false,
+    /// so only spears read it (`isInvulnerableToPiercingWeapon`).
+    pub invulnerable: bool,
 }
 
 impl PrimedTnt {
@@ -190,6 +205,7 @@ impl PrimedTnt {
             fuse: Self::DEFAULT_FUSE,
             owner: None,
             owner_uuid: None,
+            invulnerable: false,
         }
     }
 }

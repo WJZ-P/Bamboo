@@ -279,7 +279,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         .portal_process
         .is_some_and(|process| process.inside_this_tick)
         && me.handle_portal(ctx, crate::portal_travel::DelayKind::Projectile);
-    me.update_projectile_fluid(ctx.blocks());
+    me.update_projectile_fluid(ctx);
     if transiting {
         return;
     }
@@ -298,11 +298,17 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 }
 
 /// `ProjectileUtil.getHitResultOnMoveVector`，命中实体盒按 `computeMargin` 膨胀。
-/// 排除别的凋灵之首和风弹（都是 `noPhysics` 投射物）。
+/// `AbstractHurtingProjectile.canHitEntity` 要 `canBeHitByProjectile()`（活着且 `isPickable`）
+/// 而且不是 `noPhysics`：别的凋灵之首不可拾取，打不到；风弹和火球在
+/// `#redirectable_projectile` 里可拾取，打得到；潜影弹、末影龙、无重力的盔甲架这些
+/// `noPhysics` 的实体打不到，末影龙打中的是分体。
 ///
 /// `ProjectileUtil.getHitResultOnMoveVector`, with the entity box inflated by
-/// `computeMargin`. Other wither skulls and wind charges (both `noPhysics`
-/// projectiles) are excluded.
+/// `computeMargin`. `AbstractHurtingProjectile.canHitEntity` needs `canBeHitByProjectile()`
+/// (alive and `isPickable`) and no `noPhysics`: other wither skulls are not pickable and are
+/// never hit; wind charges and fireballs are pickable through `#redirectable_projectile` and
+/// are hit; `noPhysics` entities such as shulker bullets, the ender dragon and armour stands
+/// without gravity are not, and the dragon is hit through its parts.
 fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSkullHit> {
     let blocks = ctx.blocks();
     let from = me.position;
@@ -323,15 +329,19 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSk
             best = Some((distance, location, uid, player));
         }
     };
+    let mut parts = Vec::new();
     ctx.for_each_other_in(area, &mut |other| {
-        if other.removed || matches!(other.kind, KindPublic::WitherSkull(_)) {
+        if other.removed
+            || matches!(other.kind, KindPublic::WitherSkull(_))
+            || super::arrow::collect_dragon_parts(other, area, &mut parts)
+        {
             return;
         }
         // `AbstractHurtingProjectile.canHitEntity`：末影水晶、点燃的 TNT 和下落方块也算，
-        // `noPhysics` 的潜影弹不算。
+        // `noPhysics` 的潜影弹和生物不算。
         // `AbstractHurtingProjectile.canHitEntity`: end crystals, primed TNT and falling blocks
-        // count too; the `noPhysics` shulker bullet does not.
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        // count too; the `noPhysics` shulker bullet and mobs do not.
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0 && !mob.no_physics)
             || other.is_nonliving_hurting_projectile_target()
         {
             consider(other.uid, other.bounding_box(), false);
@@ -343,6 +353,9 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSk
             consider(player.uid, bb, true);
         }
     });
+    for (uid, bb) in parts {
+        consider(uid, bb, false);
+    }
     match (best, block) {
         (Some((_, location, uid, player)), _) => Some(WitherSkullHit {
             location,
@@ -426,7 +439,9 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
             // With an owner: while the target is alive vanilla runs
             // `EnchantmentHelper.doPostAttackEffects` (the victim's Thorns hits the wither);
             // a killed target makes `owner.heal(5.0)`.
-            let target_alive = if player {
+            // 末影龙的分体不在表里，也从不移除：`isAlive()` 恒真。
+            // A dragon part is not in the table and is never removed: `isAlive()` holds.
+            let target_alive = if player || world.is_dragon_part(target) {
                 true
             } else if non_living {
                 world.entity(target).is_some_and(|e| !e.removed)

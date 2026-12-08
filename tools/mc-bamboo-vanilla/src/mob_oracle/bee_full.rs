@@ -85,6 +85,11 @@ struct BeeFullFrame {
     player_hp: i32,
     player_effects: Vec<[i32; 3]>,
     level_seed: i64,
+    /// 这一刻的游戏事件，写法见 [`super::game_event_line`]；两侧都不比玩家自己的受伤 / 死亡事件。
+    ///
+    /// This tick's game events, written as [`super::game_event_line`]; neither side keeps the
+    /// player's own hurt / death events.
+    game_events: Vec<String>,
     packets: Vec<String>,
     sync_flags: Vec<String>,
 }
@@ -338,6 +343,7 @@ impl Report {
             .unwrap_or(0);
         let _ = level.entities.take_spawn_snapshots();
         let _ = level.entities.take_mob_events();
+        level.game_event_listeners.observed = Some(Vec::new());
 
         for (tick, expected) in case.frames.iter().enumerate() {
             let mut ours_packets: Vec<Vec<u8>> = Vec::new();
@@ -564,6 +570,31 @@ impl Report {
                 self.mismatch(format!(
                     "{} tick {tick} levelEvents: official {:?}, bamboo {:?}",
                     case.name, expected.level_events, ours_level_events
+                ));
+            }
+
+            let player_uid = case.player.as_ref().map(|p| p.uid);
+            let ours_game_events: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(event, _, context)| {
+                    !(matches!(
+                        event,
+                        mc_bamboo_blocks::game_event::GameEvent::EntityDamage
+                            | mc_bamboo_blocks::game_event::GameEvent::EntityDie
+                    ) && player_uid.is_some()
+                        && context.source_entity == player_uid)
+                })
+                .map(|(event, at, context)| super::game_event_line(event, at, &context))
+                .collect();
+            if ours_game_events != expected.game_events {
+                self.mismatch(format!(
+                    "{} tick {tick} gameEvents: official {:?}, bamboo {ours_game_events:?}",
+                    case.name, expected.game_events
                 ));
             }
 

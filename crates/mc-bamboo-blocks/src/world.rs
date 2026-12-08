@@ -5176,6 +5176,22 @@ impl<'a> World<'a> {
             return crate::entity::shulker_bullet::hurt(self, id);
         }
         source = self.resolve_player_attacker(source);
+        // `FallingBlockEntity.hurtServer`：`isInvulnerableToBase` 不成立就 `markHurt`，总是返回假。
+        // 下落方块不防火、不在 `#fall_damage_immune` 里，只剩已移除和 `Invulnerable` 两条。
+        // `FallingBlockEntity.hurtServer`: `markHurt` unless `isInvulnerableToBase`, always false.
+        // A falling block is neither fire immune nor `#fall_damage_immune`, which leaves removal
+        // and `Invulnerable`.
+        if let crate::entity::EntityKind::FallingBlock(falling) = &entity.kind {
+            if !entity.removed
+                && (!falling.invulnerable
+                    || source.kind.bypasses_invulnerability()
+                    || source.creative_player)
+            {
+                entity.mark_hurt_sync();
+            }
+            self.level.put_entity(entity);
+            return false;
+        }
         let hurt = {
             let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
             entity

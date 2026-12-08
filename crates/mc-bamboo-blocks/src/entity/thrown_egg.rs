@@ -282,9 +282,10 @@ enum EggTarget {
     ///
     /// A block or the world border (eggs do not bounce off the border).
     Block,
-    /// 生物或末影水晶：都走 `World::hurt_mob`。
+    /// 生物、末影水晶、潜影弹或下落方块：都走 `World::hurt_mob`。
     ///
-    /// A mob or an end crystal: both go through `World::hurt_mob`.
+    /// A mob, an end crystal, a shulker bullet or a falling block: all go through
+    /// `World::hurt_mob`.
     Mob(EntityUid),
     Cushion(EntityUid),
     Hanging(EntityUid),
@@ -293,9 +294,9 @@ enum EggTarget {
     /// Boats and minecarts: `VehicleEntity.hurtServer`, which rocks them even at 0 damage.
     Vehicle(EntityUid),
     Player(EntityUid),
-    /// TNT 和下落方块：`isPickable` 为真，但 `hurt` 不改任何状态。
+    /// 点燃的 TNT：`isPickable` 为真，但 `PrimedTnt.hurtServer` 什么都不做。
     ///
-    /// Primed TNT and falling blocks: pickable, but `hurt` changes nothing here.
+    /// Primed TNT: pickable, but `PrimedTnt.hurtServer` does nothing.
     Other,
 }
 
@@ -377,13 +378,20 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `base_tick` sets `hasBeenShot`, so read it first.
     let first_shot = matches!(&me.kind, EntityKind::Egg(egg) if !egg.has_been_shot);
     check_left_owner(me, ctx, owner);
-    base_tick(me, blocks);
+    let splash = base_tick(me, blocks);
     triggers.emit(me, ctx);
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
     }
     if let Some(pitch) = extinguish_pitch {
         ctx.emit(Command::ProjectileExtinguished { pitch }, me);
+    }
+    // `super.tick()` 的 `baseTick`：溅水在 `applyEffectsFromBlocks` 的灭火声和
+    // `PROJECTILE_SHOOT` 之后。
+    // `super.tick()`'s `baseTick`: the splash follows `applyEffectsFromBlocks`'s extinguish
+    // sound and `PROJECTILE_SHOOT`.
+    if let Some(splash) = splash {
+        me.play_splash(ctx, splash);
     }
     if let Some(hit) = hit
         && !me.removed
@@ -472,9 +480,11 @@ fn find_hit(
             KindPublic::Boat(_) | KindPublic::Minecart(_) => {
                 consider(bb, EggTarget::Vehicle(other.uid));
             }
-            KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. } => {
-                consider(bb, EggTarget::Other);
-            }
+            // 下落方块的 `hurtServer` 会 `markHurt`（0 点也算），交给 `World::hurt_mob`。
+            // A falling block's `hurtServer` marks hurt (even at 0 damage); `World::hurt_mob`
+            // handles it.
+            KindPublic::FallingBlock { .. } => consider(bb, EggTarget::Mob(other.uid)),
+            KindPublic::Tnt { .. } => consider(bb, EggTarget::Other),
             _ => {}
         }
     });
@@ -513,8 +523,10 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
 /// `Projectile.tick` 的其余部分和 `Entity.baseTick`：流体、着火、掉出世界。
 ///
 /// The rest of `Projectile.tick` and `Entity.baseTick`: fluids, fire and the void.
-fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
-    let in_lava = me.update_projectile_fluid(blocks);
+#[must_use]
+fn base_tick(me: &mut Entity, blocks: &dyn BlockView) -> Option<super::mob::motion::Splash> {
+    let (scan, splash) = me.update_fluid_interaction(blocks);
+    let in_lava = scan.lava > 0.0;
     // 着火伤害让 `Projectile.markHurt`，下一次同步要发速度。
     // The burning pulse calls `Projectile.markHurt`, so velocity is synced.
     let sync_velocity =
@@ -530,6 +542,7 @@ fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
         egg.has_been_shot = true;
         egg.sync_velocity = sync_velocity;
     }
+    splash
 }
 
 /// `ThrowableItemProjectile.onHit`：鸡蛋先打 0 点伤害再按自己的随机源孵小鸡；

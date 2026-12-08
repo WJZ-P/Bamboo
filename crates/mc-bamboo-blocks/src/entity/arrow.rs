@@ -789,7 +789,7 @@ fn fly(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
         if let EntityKind::Arrow(arrow) = &mut me.kind {
             arrow.pitch = lerp_rotation(arrow.pitch, pitch);
         }
-        finish_flight(me, blocks);
+        finish_flight(me, ctx);
         return;
     }
     let EntityKind::Arrow(arrow) = &mut me.kind else {
@@ -844,7 +844,7 @@ fn fly(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
             let owner = arrow.owner;
             super::throwable_hit::shoot_event(me, ctx, owner);
         }
-        finish_flight(me, ctx.blocks());
+        finish_flight(me, ctx);
     } else {
         ctx.emit(
             Command::ArrowImpact {
@@ -1184,6 +1184,33 @@ pub(crate) fn resolve_owner(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<Entit
     player
 }
 
+/// `Level.getEntities` 把末影龙的分体排在别的实体后面；龙本身 `isPickable` 假，投射物打中的
+/// 是分体（编号 = 龙的编号 + 1 + 下标）。`other` 是龙时把和 `area` 相交的分体记进 `parts`，
+/// 返回真，调用方就不再把龙本身当候选。
+///
+/// `Level.getEntities` lists dragon parts after the other entities; the dragon itself is not
+/// pickable, so projectiles hit its parts (id = the dragon's id + 1 + index). When `other` is a
+/// dragon, the parts meeting `area` go into `parts` and this returns true, so the caller skips
+/// the dragon itself.
+pub(crate) fn collect_dragon_parts(
+    other: &super::store::EntityPublic,
+    area: Aabb,
+    parts: &mut Vec<(EntityUid, Aabb)>,
+) -> bool {
+    let KindPublic::Mob(mob) = &other.kind else {
+        return false;
+    };
+    let Some(boxes) = &mob.dragon_parts else {
+        return false;
+    };
+    for (index, bb) in boxes.iter().enumerate() {
+        if bb.intersects(area) {
+            parts.push((other.uid + 1 + index as i32, *bb));
+        }
+    }
+    true
+}
+
 pub(crate) fn player_box(player: &PlayerView) -> Aabb {
     let p = player.position;
     let half = f64::from(0.6_f32) / 2.0;
@@ -1294,7 +1321,8 @@ pub(super) fn impact(
             None,
         );
     }
-    finish_flight(me, world);
+    let mut ctx = super::ctx::PreciseCtx::new(world, me.id);
+    finish_flight(me, &mut ctx);
 }
 
 /// `applyEffectsFromBlocks(from, to)`：返回灭火声的音高，和碰到的压力板 / 绊线。
@@ -2407,7 +2435,7 @@ fn play_hit_sound(me: &mut Entity, world: &mut World<'_>) {
     }
 }
 
-fn finish_flight(me: &mut Entity, blocks: &dyn BlockView) {
+fn finish_flight(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if !me.in_water {
         me.delta = me.delta.scale(f64::from(0.99_f32));
     }
@@ -2420,7 +2448,8 @@ fn finish_flight(me: &mut Entity, blocks: &dyn BlockView) {
         // after a reversal. `AbstractArrow.tick()` skips gravity for noPhysics.
         me.delta = me.delta.add(Vec3::new(0.0, -0.05, 0.0));
     }
-    let in_lava = me.update_projectile_fluid(blocks);
+    let in_lava = me.update_projectile_fluid(ctx);
+    let blocks = ctx.blocks();
     // Entity.baseTick 的 on_fire 伤害会让 Projectile.markHurt，即使没有损血。
     // Entity.baseTick's on-fire pulse calls Projectile.markHurt even without health damage.
     let sync_velocity =

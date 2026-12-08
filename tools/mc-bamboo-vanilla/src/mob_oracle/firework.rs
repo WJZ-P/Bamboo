@@ -33,6 +33,11 @@ pub(super) struct FireworkCase {
     /// from the level random).
     #[serde(default)]
     pub(super) amethyst: bool,
+    /// 斜射的墙是仙人掌（`onHitBlock` 的 `entityInside` → `hurt` → `markHurt`）。
+    ///
+    /// The crossbow wall is a cactus (`onHitBlock`'s `entityInside` → `hurt` → `markHurt`).
+    #[serde(default)]
+    pub(super) cactus: bool,
     /// 斜射的是无星烟花：不爆，贴着墙每刻再撞一次。
     ///
     /// The crossbow rocket has no stars: it does not explode and hits the wall every tick.
@@ -40,8 +45,9 @@ pub(super) struct FireworkCase {
     pub(super) plain: bool,
     pub(super) start: [f64; 3],
     pub(super) direction: [f64; 3],
-    /// 每刻：`[x,y,z,dx,dy,dz,yRot,xRot,removed,life,lifetime,event17,cowHealth,cowDx,cowDy,cowDz,levelSeed]`。
-    pub(super) frames: Vec<[i64; 17]>,
+    /// 每刻：`[x,y,z,dx,dy,dz,yRot,xRot,removed,life,lifetime,event17,cowHealth,cowDx,cowDy,cowDz,
+    /// levelSeed,syncVelocity]`。
+    pub(super) frames: Vec<[i64; 18]>,
     /// 结束时场景方块 `[x,y,z,state]`，顺序与官方一致。
     pub(super) final_blocks: Vec<[i32; 4]>,
 }
@@ -66,6 +72,8 @@ impl FireworkCase {
         if self.crossbow {
             let wall = if self.amethyst {
                 mc_bamboo_data::blocks::AMETHYST_BLOCK
+            } else if self.cactus {
+                mc_bamboo_data::blocks::CACTUS
             } else {
                 mc_bamboo_data::blocks::STONE
             };
@@ -171,6 +179,10 @@ impl Report {
         let _ = level.entities.take_spawn_snapshots();
         let mut last_firework: Option<Entity> = None;
         let last_cow: Option<Entity> = None;
+        // `markHurt` 的计数；官方每刻记下 `syncVelocity` 再清掉，这边比这一刻计数变没变。
+        // The `markHurt` counter; vanilla records `syncVelocity` and clears it every tick, so this
+        // side compares whether the counter moved this tick.
+        let mut hurt_seen = 0_u16;
         for (tick, expected) in case.frames.iter().enumerate() {
             let mut event17 = false;
             if tick > 0 {
@@ -184,6 +196,11 @@ impl Report {
                 let _ = world.drain_effects();
             }
             let entity = level.entities.get(firework_id).or(last_firework.clone());
+            let hurt_count = entity
+                .clone()
+                .map_or(hurt_seen, |entity| entity.split().public.outside_sync.hurt);
+            let hurt_marked = i64::from(hurt_count != hurt_seen);
+            hurt_seen = hurt_count;
             let (position, delta, yaw, pitch, removed, life, lifetime) = match &entity {
                 Some(entity) => {
                     let (pitch, life, lifetime) = match &entity.kind {
@@ -235,6 +252,7 @@ impl Report {
                 cow_delta.y.to_bits() as i64,
                 cow_delta.z.to_bits() as i64,
                 level.random.source().seed(),
+                hurt_marked,
             ];
             if &ours != expected {
                 self.mismatch(format!(

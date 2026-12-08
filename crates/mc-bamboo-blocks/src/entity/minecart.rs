@@ -957,25 +957,9 @@ fn move_minecart(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx, 
     let root = living::root_vehicle(me.id, me.vehicle, ctx);
     let mut colliders = Vec::new();
     ctx.for_each_other_in(bounds, &mut |other| {
-        let pushable = match &other.kind {
-            KindPublic::Mob(mob) => {
-                mob.is_alive()
-                    && mob.mob_type.is_pushable()
-                    && view.chunk_ticks_entities(ChunkPos::containing(
-                        other.position.x,
-                        other.position.z,
-                    ))
-                    && !living::is_climbing(
-                        mob.mob_type,
-                        mob.spider_flags != 0,
-                        other.block_position(),
-                        view,
-                    )
-            }
-            KindPublic::Boat(_) | KindPublic::Minecart(_) => true,
-            _ => false,
-        };
-        if pushable && !other.removed && living::root_vehicle(other.uid, other.vehicle, ctx) != root
+        if is_pushable(other, view)
+            && !other.removed
+            && living::root_vehicle(other.uid, other.vehicle, ctx) != root
         {
             colliders.push(other.bounding_box());
         }
@@ -1039,7 +1023,34 @@ pub(super) fn emit_movement_in_kind(me: &mut Entity, ctx: &mut dyn EntityCtx, mo
     me.emit_movement_event(ctx, event);
 }
 
-fn player_bounds(player: &super::ctx::PlayerView) -> Aabb {
+/// 表里实体的 `isPushable()`：船和矿车恒为真；生物是 `LivingEntity.isPushable`（所在位置在
+/// 跑实体 tick 的区块里、活着、不在爬梯子），再去掉覆写成假的种类。载具的
+/// `canVehicleCollide` 拿它挑碰撞体。
+///
+/// `isPushable()` for an entity in the table: always true for boats and minecarts; for mobs
+/// `LivingEntity.isPushable` (standing in an entity-ticking chunk, alive, not climbing) minus the
+/// kinds that override it to false. Vehicles' `canVehicleCollide` picks colliders with it.
+pub(crate) fn is_pushable(other: &super::store::EntityPublic, view: &dyn BlockView) -> bool {
+    match &other.kind {
+        KindPublic::Mob(mob) => {
+            mob.is_alive()
+                && mob.mob_type.is_pushable()
+                && view
+                    .chunk_ticks_entities(ChunkPos::containing(other.position.x, other.position.z))
+                && !living::is_climbing(
+                    mob.mob_type,
+                    mob.spider_flags != 0,
+                    other.block_position(),
+                    view,
+                )
+        }
+        KindPublic::Boat(_) | KindPublic::Minecart(_) => true,
+        _ => false,
+    }
+}
+
+/// 玩家的碰撞箱，按同步过来的宽高。 / A player's box from its synced width and height.
+pub(crate) fn player_bounds(player: &super::ctx::PlayerView) -> Aabb {
     let half = f64::from(player.width) * 0.5;
     let p = player.position;
     Aabb::new(
@@ -1093,7 +1104,7 @@ fn touches_water_at_rest(me: &Entity, view: &dyn BlockView) -> bool {
 /// `Entity.isInRain`：脚下那格或者同一列盒子顶那格在下雨。
 ///
 /// `Entity.isInRain`: rain at the block position or at the box top in the same column.
-fn in_rain(me: &Entity, view: &dyn BlockView) -> bool {
+pub(super) fn in_rain(me: &Entity, view: &dyn BlockView) -> bool {
     let pos = me.block_position();
     view.is_raining_at(pos)
         || view.is_raining_at(BlockPos::containing(Vec3::new(
@@ -1128,29 +1139,9 @@ fn play_extinguish_sound(me: &mut Entity, ctx: &mut dyn EntityCtx, pitch: f32) {
 /// so the volume is the cart's own speed times 0.2; `GENERIC_SPLASH` unless `Silent`, then
 /// the particle draws and `SPLASH`). Returns `isInFluid(LAVA)`.
 fn update_fluids(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
-    let mut splash = None;
-    let scan = me.update_fluid_interaction(ctx.blocks(), &mut |me| {
-        let v = me.delta;
-        let weight = f64::from(0.2_f32);
-        let speed = (v.x * v.x * weight + v.y * v.y + v.z * v.z * weight).sqrt() as f32;
-        let volume = (speed * 0.2).min(1.0);
-        splash = Some((volume, super::mob::motion::splash(me)));
-    });
-    if let Some((volume, pitch)) = splash {
-        let silent = matches!(&me.kind, EntityKind::Minecart(cart) if cart.silent);
-        if !silent {
-            ctx.emit(
-                Command::PlaySound {
-                    sound: mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.splash"),
-                    source: mc_bamboo_data::sounds::NEUTRAL,
-                    position: me.position,
-                    volume,
-                    pitch,
-                },
-                me,
-            );
-        }
-        super::mob::motion::emit_splash(me, ctx);
+    let (scan, splash) = me.update_fluid_interaction(ctx.blocks());
+    if let Some(splash) = splash {
+        me.play_splash(ctx, splash);
     }
     scan.lava > 0.0
 }

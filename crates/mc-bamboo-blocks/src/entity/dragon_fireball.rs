@@ -175,7 +175,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         .portal_process
         .is_some_and(|process| process.inside_this_tick)
         && me.handle_portal(ctx, crate::portal_travel::DelayKind::Projectile);
-    me.update_projectile_fluid(ctx.blocks());
+    me.update_projectile_fluid(ctx);
     if transiting {
         return;
     }
@@ -270,7 +270,9 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFi
                         .map(|(index, bb)| (other.uid + 1 + index as i32, *bb)),
                 );
             }
-        } else if mob.health > 0.0 {
+        } else if mob.health > 0.0 && !mob.no_physics {
+            // `AbstractHurtingProjectile.canHitEntity` 不打 `noPhysics` 的生物。
+            // `AbstractHurtingProjectile.canHitEntity` skips `noPhysics` mobs.
             consider(other.uid, other.bounding_box());
         }
     });

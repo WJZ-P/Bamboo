@@ -768,13 +768,16 @@ fn teleport_randomly(region: &mut Region, id: PlayerId, diameter: f32, direction
         shape::Aabb,
     };
 
-    // `noCollision(null, box)` 的实体部分：船和活着的潜影贝。
-    // The entity part of `noCollision(null, box)`: boats and living shulkers.
+    // `noCollision(null, box)` 的实体部分：`canBeCollidedWith(null)` 的船、活着的潜影贝和
+    // 静止计时里的快乐恶魂。
+    // The entity part of `noCollision(null, box)`: boats, living shulkers and happy ghasts on
+    // their still timeout, all `canBeCollidedWith(null)`.
     let colliders: Vec<Aabb> = if region.entities.has_hard_colliders() {
         region
             .entities
             .hard_colliding_uids()
             .filter_map(|uid| region.entities.public_at(uid))
+            .filter(|public| mc_bamboo_blocks::entity::store::can_be_collided_with(public, false))
             .map(|public| public.bounding_box())
             .collect()
     } else {

@@ -194,7 +194,8 @@ pub(crate) fn consume_teleport(
             let entity_collision = |bounds: Aabb| {
                 let area = bounds.inflated(1.0e-7);
                 let mut hit = false;
-                super::shulker::hard_colliders_in(&*ctx, me.id, area, &mut |other| {
+                // `Level.noCollision(AABB)`：来源为空。 / `Level.noCollision(AABB)`: no source.
+                super::shulker::hard_colliders_in(&*ctx, None, area, &mut |other| {
                     hit |= other.intersects(area);
                 });
                 hit

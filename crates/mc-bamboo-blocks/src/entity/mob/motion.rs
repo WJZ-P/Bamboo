@@ -85,6 +85,7 @@ pub(crate) fn move_living_with(
                 ctx,
                 me.id,
                 me.vehicle,
+                mob.mob_type == super::MobType::HappyGhast,
                 me.bounding_box(),
                 delta,
             );
@@ -200,8 +201,11 @@ pub(crate) fn check_fall_damage(
         me.reset_fall_distance();
         return;
     }
-    if !me.in_water && update_fluid_interaction(me, mob, ctx.blocks()) {
-        emit_splash(me, ctx);
+    if !me.in_water {
+        let controller = splash_controller(me, mob, ctx);
+        if let Some(splash) = update_fluid_interaction(me, mob, ctx.blocks(), controller) {
+            play_mob_splash(me, mob, ctx, splash);
+        }
     }
     if me.on_ground
         && me.fall_distance > 0.0
@@ -548,6 +552,20 @@ fn movement_emission(
                 mob.chicken_next_flap = mob.fly_dist + mob.chicken_flap_speed / 2.0;
                 event = Some((crate::game_event::GameEvent::Flap, None));
             }
+            // 这几种按刻数扑腾，`onFlap` 都是空的，只发 `FLAP`（蝙蝠是 `EVENTS`，也发）。
+            // 恼鬼在自己的 `tick` 里开着 `noPhysics`，只有活塞推它时才走到这里。
+            // These flap by tick count with an empty `onFlap` and only post `FLAP` (the bat's
+            // `EVENTS` emission posts it too). A vex runs its own `tick` with `noPhysics` on,
+            // so only a piston push gets here.
+            super::MobType::Bat
+            | super::MobType::Bee
+            | super::MobType::Allay
+            | super::MobType::Phantom
+            | super::MobType::Vex
+                if ticks_flapping(me, mob) =>
+            {
+                event = Some((crate::game_event::GameEvent::Flap, None));
+            }
             _ => {}
         }
     }
@@ -566,6 +584,25 @@ fn movement_emission(
             },
             me,
         );
+    }
+}
+
+/// 按刻数扑腾的几种生物的 `isFlapping()`（`TICKS_PER_FLAP` 是类里 `Mth.ceil` 出来的常量）：
+/// 蝙蝠醒着且 `(float) tickCount % 10 == 0`；蜜蜂离地且 `tickCount % 2 == 0`；悦灵离地就算；
+/// 幻翼 `(getId() * 3 + tickCount) % 25 == 0`；恼鬼 `tickCount % 4 == 0`。
+///
+/// `isFlapping()` of the mobs that flap by tick count (`TICKS_PER_FLAP` is each class's
+/// `Mth.ceil` constant): an awake bat on `(float) tickCount % 10 == 0`, an airborne bee on
+/// `tickCount % 2 == 0`, any airborne allay, a phantom on `(getId() * 3 + tickCount) % 25 == 0`
+/// and a vex on `tickCount % 4 == 0`.
+fn ticks_flapping(me: &Entity, mob: &Mob) -> bool {
+    match mob.mob_type {
+        super::MobType::Bat => !mob.bat.is_resting() && me.tick_count as f32 % 10.0 == 0.0,
+        super::MobType::Bee => !me.on_ground && me.tick_count % 2 == 0,
+        super::MobType::Allay => !me.on_ground,
+        super::MobType::Phantom => me.id.wrapping_mul(3).wrapping_add(me.tick_count) % 25 == 0,
+        super::MobType::Vex => me.tick_count % 4 == 0,
+        _ => false,
     }
 }
 
@@ -1321,16 +1358,20 @@ fn eyeblossom_poisons_bee(mob: &mut Mob, ctx: &mut dyn EntityCtx, state: BlockSt
 // ---- 流体 ----
 
 /// `Entity.updateFluidInteraction` 加 `EntityFluidInteraction.update`。
-/// 返回这一刻是否刚落水溅起水花（`doWaterSplashEffect`），调用方据此发 `SPLASH`。
+/// 刚落水时（`doWaterSplashEffect`）在加水流之前取完随机数，返回音量和音高，调用方据此放
+/// 溅水声、发 `SPLASH`（见 [`play_mob_splash`]）。`controller` 是控制者乘客的速度。
 ///
-/// Returns whether the entity just splashed into water (`doWaterSplashEffect`); the caller
-/// emits `SPLASH` from that.
+/// Returns the volume and pitch when the entity just splashed into water
+/// (`doWaterSplashEffect`, drawn before any current is added); the caller plays the sound
+/// and posts `SPLASH` from that (see [`play_mob_splash`]). `controller` is the controlling
+/// passenger's velocity.
 #[must_use]
 pub(crate) fn update_fluid_interaction(
     me: &mut Entity,
     mob: &mut Mob,
     view: &dyn BlockView,
-) -> bool {
+    controller: Option<Vec3>,
+) -> Option<Splash> {
     mob.fluid_trackers.clear();
     let bounds = me.bounding_box().deflated(0.001);
     let x0 = mth::floor(bounds.min_x);
@@ -1389,12 +1430,11 @@ pub(crate) fn update_fluid_interaction(
     }
     let in_water = living::fluid_height(mob, fluid_tags::WATER) > 0.0;
     let in_lava = living::fluid_height(mob, fluid_tags::LAVA) > 0.0;
-    let mut splashed = false;
+    let mut splashed = None;
     if in_water {
         me.fall_distance = 0.0;
         if !me.in_water && !me.first_tick {
-            splash(me);
-            splashed = true;
+            splashed = Some(splash(me, controller));
         }
     }
     me.in_water = in_water;
@@ -1476,12 +1516,122 @@ fn camera_height(view: &dyn BlockView, fluid: FluidState, pos: BlockPos) -> f32 
     }
 }
 
-/// `doWaterSplashEffect`：两个音高，再按宽度跑两轮粒子。返回溅水声的音高
-/// `1 + (a - b) * 0.4`。
+/// `doWaterSplashEffect` 的溅水声参数。 / The splash sound of `doWaterSplashEffect`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Splash {
+    pub(crate) volume: f32,
+    pub(crate) pitch: f32,
+}
+
+impl Splash {
+    /// 音量小于 0.25 时放 `getSwimSplashSound()`，否则 `getSwimHighSpeedSplashSound()`。
+    ///
+    /// Below 0.25 the volume picks `getSwimSplashSound()`, otherwise
+    /// `getSwimHighSpeedSplashSound()`.
+    pub(crate) fn is_slow(self) -> bool {
+        self.volume < 0.25
+    }
+
+    /// 非生物（`getSwimSplashSound` 两个都是 `GENERIC_SPLASH`）：不静音才放声音，然后发
+    /// `SPLASH`。
+    ///
+    /// A non-living entity (both splash sounds are `GENERIC_SPLASH`): the sound unless
+    /// silent, then `SPLASH`.
+    pub(crate) fn play(
+        self,
+        me: &mut Entity,
+        ctx: &mut dyn EntityCtx,
+        source: mc_bamboo_data::sounds::SoundSource,
+        silent: bool,
+    ) {
+        if !silent {
+            ctx.emit(
+                Command::PlaySound {
+                    sound: mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.splash"),
+                    source,
+                    position: me.position,
+                    volume: self.volume,
+                    pitch: self.pitch,
+                },
+                me,
+            );
+        }
+        emit_splash(me, ctx);
+    }
+}
+
+/// 生物的 `doWaterSplashEffect` 声音和 `SPLASH`：慢的那一声 `Monster` 一支和疣猪兽是
+/// `HOSTILE_SPLASH`，海豚和美西螈各有自己的；快的那一声都是 `GENERIC_SPLASH`。
 ///
-/// `doWaterSplashEffect`: the two pitch draws, then two particle loops sized by the width.
-/// Returns the splash pitch `1 + (a - b) * 0.4`.
-pub(crate) fn splash(me: &mut Entity) -> f32 {
+/// A mob's `doWaterSplashEffect` sound and `SPLASH`: the slow sound is `HOSTILE_SPLASH` for
+/// the `Monster` branch and hoglins, and dolphins and axolotls have their own; the fast one is
+/// always `GENERIC_SPLASH`.
+pub(crate) fn play_mob_splash(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    splash: Splash,
+) {
+    let sound = if !splash.is_slow() {
+        "minecraft:entity.generic.splash"
+    } else {
+        match mob.mob_type {
+            super::MobType::Dolphin => "minecraft:entity.dolphin.splash",
+            super::MobType::Axolotl => "minecraft:entity.axolotl.splash",
+            super::MobType::Hoglin => "minecraft:entity.hostile.splash",
+            kind if kind.is_monster_class() => "minecraft:entity.hostile.splash",
+            _ => "minecraft:entity.generic.splash",
+        }
+    };
+    living::play_sound(me, mob, sound, splash.volume, splash.pitch);
+    emit_splash(me, ctx);
+}
+
+/// `doWaterSplashEffect` 里 `getControllingPassenger()` 的速度：玩家骑着时服务端那份速度在
+/// `rideTick` 里清零了，按零算；生物骑手要能控制载具、载具不是 NoAI。没有乘客时一次查表都不做。
+///
+/// The `getControllingPassenger()` velocity of `doWaterSplashEffect`: a riding player's
+/// server-side velocity was zeroed by `rideTick`, so it counts as zero; a mob rider must be able
+/// to control the vehicle, and the vehicle must not be NoAI. Nothing is looked up without
+/// passengers.
+pub(crate) fn splash_controller(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<Vec3> {
+    let &first = me.passengers.first()?;
+    if first < crate::entity::FIRST_ENTITY_ID {
+        return mob
+            .controlling_passenger(Some(first))
+            .map(|_| Vec3::default());
+    }
+    if mob.no_ai {
+        return None;
+    }
+    let mut delta = None;
+    ctx.with_other(first, &mut |rider| {
+        if let crate::entity::KindPublic::Mob(rider_mob) = &rider.kind
+            && rider_mob.mob_type.can_control_vehicle()
+        {
+            delta = Some(rider.delta);
+        }
+    });
+    delta
+}
+
+/// `doWaterSplashEffect`：控制者乘客（没有就是自己）的速度定音量（乘客乘 0.9，自己乘 0.2），
+/// 两个音高，再按宽度跑两轮粒子。
+///
+/// `doWaterSplashEffect`: the controlling passenger's velocity (or the entity's own) sets the
+/// volume (times 0.9 for a passenger, 0.2 for itself), then the two pitch draws and two
+/// particle loops sized by the width.
+pub(crate) fn splash(me: &mut Entity, controller: Option<Vec3>) -> Splash {
+    let (scale, movement) = match controller {
+        Some(delta) => (0.9_f32, delta),
+        None => (0.2_f32, me.delta),
+    };
+    let weight = f64::from(0.2_f32);
+    let speed = (movement.x * movement.x * weight
+        + movement.y * movement.y
+        + movement.z * movement.z * weight)
+        .sqrt() as f32;
+    let volume = (speed * scale).min(1.0);
     let a = me.random.next_float();
     let b = me.random.next_float();
     let pitch = 1.0 + (a - b) * 0.4;
@@ -1500,7 +1650,7 @@ pub(crate) fn splash(me: &mut Entity) -> f32 {
         me.random.next_double();
         index += 1;
     }
-    pitch
+    Splash { volume, pitch }
 }
 
 #[cfg(test)]

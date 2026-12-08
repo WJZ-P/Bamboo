@@ -1002,7 +1002,9 @@ fn no_collision(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, area: Aabb) -> bool
         return false;
     }
     let mut clear = true;
-    super::shulker::hard_colliders_in(ctx, me.id, area.inflated(1.0e-7), &mut |_| clear = false);
+    super::shulker::hard_colliders_in(ctx, Some(me), area.inflated(1.0e-7), &mut |_| {
+        clear = false;
+    });
     clear
         && view
             .world_border()

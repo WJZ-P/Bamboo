@@ -435,6 +435,9 @@ public final class MobOracle {
             if (only == null || "boat_collide".startsWith(only) || only.startsWith("boat_collide")) {
                 cases += playBoatCollide(official, out, only);
             }
+            if (only == null || "entity_splash".startsWith(only) || only.startsWith("entity_splash")) {
+                cases += playEntitySplash(official, out, only);
+            }
             if (only == null || "vehicle_player_hurt".startsWith(only) || only.startsWith("vehicle_player_hurt")) {
                 cases += playVehiclePlayerHurt(official, out, only);
             }
@@ -855,6 +858,9 @@ public final class MobOracle {
             }
             if (only == null || only.startsWith("projectile_contact")) {
                 cases += playProjectileContact(official, out, only);
+            }
+            if (only == null || only.startsWith("melee_deflect")) {
+                cases += playMeleeDeflects(official, out, only);
             }
             if (only == null || only.startsWith("arrow_deflect")) {
                 cases += playArrowDeflect(official, out, only);
@@ -16377,6 +16383,13 @@ public final class MobOracle {
             int stungCount = 0;
             int enteredCount = 0;
 
+            // 逐刻比游戏事件（离地的蜜蜂每 2 刻 `FLAP` 一次）；玩家自己的受伤 / 死亡事件两侧都不比。
+            // Game events are compared per tick (an airborne bee posts `FLAP` every other tick);
+            // neither side keeps the player's own hurt / death events.
+            level.gameEventLog = new ArrayList<>();
+            level.gameEventSources = true;
+            level.skipPlayerHurtEvents = true;
+            boolean flapped = false;
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 List<String> tickPackets = new ArrayList<>();
@@ -16573,6 +16586,12 @@ public final class MobOracle {
                     }
                 }
                 frames.append("],\"levelSeed\":").append(levelSeed(level));
+                frames.append(",\"gameEvents\":").append(level.gameEventLog.stream().map(MobOracle::jsonString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+                for (String event : level.gameEventLog) {
+                    if (event.startsWith("minecraft:flap@")) flapped = true;
+                }
+                level.gameEventLog.clear();
                 frames.append(",\"packets\":[");
                 for (int i = 0; i < tickPackets.size(); i++) {
                     if (i > 0) frames.append(',');
@@ -16588,6 +16607,9 @@ public final class MobOracle {
             frames.append(']');
 
             // 确认每个场景确实跑通了目标分支，防止空对拍。
+            if (!flapped) {
+                throw new IllegalStateException(name + " never flapped");
+            }
             if (name.equals("bee_full_hive_cycle") && (enteredCount < 1 || releasedCount < 1)) {
                 throw new IllegalStateException("bee_full_hive_cycle missed enter/exit: entered=" + enteredCount + " released=" + releasedCount);
             }
@@ -17416,16 +17438,20 @@ public final class MobOracle {
     private static int playFirework(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         // `_amethyst` 把斜射的墙换成紫水晶块：`Projectile.onHitBlock` → `AmethystBlock.onProjectileHit`
-        // 用世界随机源取音高；`_plain` 是无星烟花，不爆，贴着墙每刻再撞一次。
+        // 用世界随机源取音高；`_cactus` 换成仙人掌：`onHitBlock` 的 `entityInside` → `hurt` →
+        // `markHurt`（`syncVelocity`）；`_plain` 是无星烟花，不爆，贴着墙每刻再撞一次。
         // `_amethyst` turns the crossbow wall into an amethyst block: `Projectile.onHitBlock` →
-        // `AmethystBlock.onProjectileHit` draws the pitch from the level random; `_plain` is a
-        // starless rocket that does not explode and hits the wall again every tick.
+        // `AmethystBlock.onProjectileHit` draws the pitch from the level random; `_cactus` makes it
+        // a cactus: `onHitBlock`'s `entityInside` → `hurt` → `markHurt`; `_plain` is a starless
+        // rocket that does not explode and hits the wall again every tick.
         for (String name : List.of("firework_vertical", "firework_star_cow", "firework_crossbow_wall",
-                "firework_crossbow_amethyst", "firework_crossbow_amethyst_plain")) {
+                "firework_crossbow_amethyst", "firework_crossbow_amethyst_plain",
+                "firework_crossbow_cactus", "firework_crossbow_cactus_plain")) {
             if (only != null && !name.startsWith(only)) continue;
             boolean star = name.equals("firework_star_cow");
             boolean crossbow = name.startsWith("firework_crossbow");
             boolean amethyst = name.contains("_amethyst");
+            boolean cactus = name.contains("_cactus");
             boolean plain = name.endsWith("_plain");
             boolean hasStar = star || crossbow && !plain;
             FakeLevel level = FakeLevel.create(official);
@@ -17449,7 +17475,8 @@ public final class MobOracle {
             // 斜射场景：命中面在 (2, 64, 0) 的一堵石墙，带星烟花撞墙即爆。
             if (crossbow) {
                 level.blocks.put(BlockPos.asLong(2, 64, 0),
-                        (amethyst ? Blocks.AMETHYST_BLOCK : Blocks.STONE).defaultBlockState());
+                        (amethyst ? Blocks.AMETHYST_BLOCK : cactus ? Blocks.CACTUS : Blocks.STONE)
+                                .defaultBlockState());
             }
             // 烟花起点：竖直 / 带星在 (0.5, 64.5, 0.5)，斜射从 (0.5, 64.5, 0.5) 朝 +X 飞。
             double[] start = new double[] {0.5, 64.5, 0.5};
@@ -17541,7 +17568,11 @@ public final class MobOracle {
                         .append(star ? Double.doubleToRawLongBits(cow.getDeltaMovement().x) : 0L).append(',')
                         .append(star ? Double.doubleToRawLongBits(cow.getDeltaMovement().y) : 0L).append(',')
                         .append(star ? Double.doubleToRawLongBits(cow.getDeltaMovement().z) : 0L).append(',')
-                        .append(randomSeed(level.getRandom())).append(']');
+                        .append(randomSeed(level.getRandom())).append(',')
+                        .append(firework.syncVelocity ? 1 : 0).append(']');
+                // `ServerEntity.sendChanges` 发过速度同步就把 `syncVelocity` 清掉。
+                // `ServerEntity.sendChanges` clears `syncVelocity` once it sends the velocity.
+                firework.syncVelocity = false;
             }
             frames.append(']');
             long[] keys = level.blocks.keySet().toLongArray();
@@ -17558,7 +17589,7 @@ public final class MobOracle {
             out.write("{\"type\":\"firework\",\"name\":" + jsonString(name)
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"star\":" + star + ",\"crossbow\":" + crossbow
-                    + ",\"amethyst\":" + amethyst + ",\"plain\":" + plain
+                    + ",\"amethyst\":" + amethyst + ",\"cactus\":" + cactus + ",\"plain\":" + plain
                     + ",\"start\":[0.5,64.5,0.5],\"direction\":[1.0,0.0,0.0]"
                     + ",\"frames\":" + frames
                     + ",\"finalBlocks\":" + blocks + "}\n");
@@ -17751,6 +17782,81 @@ public final class MobOracle {
             cases++;
         }
         return cases;
+    }
+
+    /**
+     * 玩家左键可改向的投射物：大火球、旋风人的风弹、`noDeflectTicks` 走完和刚出手的玩家风弹，
+     * 带疾跑和拿矛的变体。照 `handleAttack` 的够距、穿刺武器和 `cannotAttackWithItem` 几道门后走
+     * 官方 `Player.attack`，比主人、速度、加速度、移除、攻击冷却、饥饿和所有音效。
+     * A player punches a redirectable projectile (a large fireball, a breeze wind charge, a
+     * player wind charge past or within its `noDeflectTicks`, plus sprint and spear variants)
+     * through the `handleAttack` reach, piercing-weapon and `cannotAttackWithItem` gates and the
+     * official `Player.attack`; compared on owner, velocity, power, removal, cooldown,
+     * exhaustion and every sound.
+     */
+    private static int playMeleeDeflects(Official official, Writer out, String only) throws Exception {
+        int count = 0;
+        for (String path : List.of("fireball", "fireball_spear", "breeze", "wind_charge",
+                "wind_charge_fresh", "wind_charge_fresh_sprint")) {
+            String name = "melee_deflect_" + path;
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel level = contactLevel(official);
+            for (int x = -4; x <= 4; x++) for (int z = -4; z <= 4; z++) {
+                level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+            ServerPlayer player = pigPlayer(official, level);
+            player.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
+            player.setPos(0.5, 64, 0.5);
+            player.setYRot(-70.0F);
+            player.setXRot(-10.0F);
+            player.setItemInHand(InteractionHand.MAIN_HAND,
+                    new ItemStack(path.endsWith("_spear") ? Items.IRON_SPEAR : Items.IRON_SWORD));
+            putInt(LivingEntity.class, player, "attackStrengthTicker", 20);
+            if (path.endsWith("_sprint")) player.setSprinting(true);
+            Entity target;
+            if (path.startsWith("fireball")) {
+                target = EntityTypes.FIREBALL.create(level, EntitySpawnReason.COMMAND);
+            } else if (path.startsWith("breeze")) {
+                target = EntityTypes.BREEZE_WIND_CHARGE.create(level, EntitySpawnReason.COMMAND);
+            } else {
+                target = EntityTypes.WIND_CHARGE.create(level, EntitySpawnReason.COMMAND);
+                if (!path.startsWith("wind_charge_fresh")) {
+                    putInt(net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge.class,
+                            target, "noDeflectTicks", 0);
+                }
+            }
+            target.setPos(2.0, 65.0, 0.5);
+            target.setDeltaMovement(0, 0, -0.25);
+            target.setId(FIRST_ID);
+            level.tracked.add(target);
+            level.soundLog = new ArrayList<>();
+            ItemStack held = player.getMainHandItem();
+            if (player.isWithinAttackRange(held, target.getBoundingBox(), 3.0)
+                    && !held.has(net.minecraft.core.component.DataComponents.PIERCING_WEAPON)
+                    && !player.cannotAttackWithItem(held, 5)) {
+                player.attack(target);
+            }
+            var projectile = (net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile) target;
+            List<Long> values = new ArrayList<>(List.of(
+                    projectile.getOwner() == player ? 1L : 0L,
+                    Double.doubleToRawLongBits(target.getDeltaMovement().x),
+                    Double.doubleToRawLongBits(target.getDeltaMovement().y),
+                    Double.doubleToRawLongBits(target.getDeltaMovement().z),
+                    Double.doubleToRawLongBits(projectile.accelerationPower),
+                    target.isRemoved() ? 1L : 0L,
+                    (long) getInt(LivingEntity.class, player, "attackStrengthTicker"),
+                    (long) Float.floatToRawIntBits(getFloat(net.minecraft.world.food.FoodData.class,
+                            player.getFoodData(), "exhaustionLevel"))));
+            for (long[] sound : level.soundLog) {
+                values.add(sound[0]);
+                values.add(sound[2]);
+                values.add(sound[3]);
+                values.add(sound[4]);
+            }
+            out.write("{\"type\":\"meleeDeflect\",\"name\":" + jsonString(name) + ",\"values\":" + values + "}\n");
+            count++;
+        }
+        return count;
     }
 
     private static int playBulletContacts(Official official, Writer out, String only) throws Exception {
@@ -19430,6 +19536,13 @@ public final class MobOracle {
         Integer retrieveTick = null;
         int hookedTicks = 0;
         int maxTicks = name.equals("fishing_cast_water") || hookBoat || hookAmethyst ? 40 : 800;
+        // 抛竿之后每刻浮漂发出的游戏事件（`tick:name|有无来源|状态@x,y,z`），两边都不过滤；
+        // 抛竿本身（`ITEM_INTERACT_START`）和收竿不算。
+        // Game events the hook posts on each tick after the cast (`tick:name|has-source|state@x,y,z`),
+        // unfiltered on both sides; the cast itself (`ITEM_INTERACT_START`) and the retrieve are
+        // left out.
+        level.gameEventDetailLog = new ArrayList<>();
+        List<String> events = new ArrayList<>();
 
         for (int tick = 0; tick <= maxTicks; tick++) {
             level.fishingParticles.clear();
@@ -19438,6 +19551,10 @@ public final class MobOracle {
                 hook.commonTick();
                 hook.tick();
             }
+            for (String ev : level.gameEventDetailLog) {
+                events.add(tick + ":" + ev);
+            }
+            level.gameEventDetailLog.clear();
             int state = ((Enum<?>) fState.get(hook)).ordinal();
             int hookedData = hook.getEntityData().get(dataHookedAcc);
             int biting = fBiting.getBoolean(hook) ? 1 : 0;
@@ -19497,6 +19614,13 @@ public final class MobOracle {
         }
         frames.append(']');
         frameParticles.append(']');
+        level.gameEventDetailLog = null;
+        StringBuilder eventsJson = new StringBuilder("[");
+        for (int i = 0; i < events.size(); i++) {
+            if (i > 0) eventsJson.append(',');
+            eventsJson.append(jsonString(events.get(i)));
+        }
+        eventsJson.append(']');
 
         String retrieveJson = "null";
         StringBuilder extraLootJson = new StringBuilder("[");
@@ -19600,6 +19724,7 @@ public final class MobOracle {
                 + ",\"retrieveTick\":" + (retrieveTick == null ? "null" : retrieveTick)
                 + ",\"frames\":" + frames
                 + ",\"frameParticles\":" + frameParticles
+                + ",\"events\":" + eventsJson
                 + ",\"retrieve\":" + retrieveJson
                 + ",\"extraLoot\":" + extraLootJson
                 + "}\n");
@@ -21416,6 +21541,11 @@ public final class MobOracle {
         FakeLevel world = FakeLevel.create(official);
         ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
         world.levelEvents = new ArrayList<>();
+        // 逐刻比全部游戏事件（醒着的蝙蝠每 10 刻在空中 `FLAP` 一次）。
+        // Every game event is compared per tick (an awake bat posts `FLAP` every ten ticks
+        // above air).
+        world.gameEventLog = new ArrayList<>();
+        world.gameEventSources = true;
         for (int x = -6; x <= 6; x++) {
             for (int z = -6; z <= 6; z++) {
                 boolean wall = Math.abs(x) == 6 || Math.abs(z) == 6;
@@ -21475,6 +21605,7 @@ public final class MobOracle {
         boolean gone = false;
         int rests = 0;
         int wakes = 0;
+        int flaps = 0;
         boolean wasResting = bat.isResting();
         var frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
@@ -21544,12 +21675,22 @@ public final class MobOracle {
             frames.append(",\"levelEvents\":").append(world.levelEvents.stream().map(Arrays::toString)
                     .collect(java.util.stream.Collectors.joining(",", "[", "]")));
             world.levelEvents.clear();
+            for (String event : world.gameEventLog) {
+                if (event.startsWith("minecraft:flap@")) flaps++;
+            }
+            frames.append(",\"gameEvents\":").append(world.gameEventLog.stream().map(MobOracle::jsonString)
+                    .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+            world.gameEventLog.clear();
             frames.append(",\"packets\":").append(packets.stream().map(MobOracle::jsonString)
                     .collect(java.util.stream.Collectors.joining(",", "[", "]")));
             frames.append('}');
         }
-        // 每个场景都要真的走到自己那条分支，否则对拍等于没比。
-        // Every scene must reach its own branch, or the comparison proves nothing.
+        // 每个场景都要真的走到自己那条分支，否则对拍等于没比；醒过来飞的蝙蝠必须扑腾过。
+        // Every scene must reach its own branch, or the comparison proves nothing; a bat that
+        // woke up and flew must have flapped.
+        if (wakes >= 1 && flaps == 0) {
+            throw new IllegalStateException("bat scene never flapped: " + name);
+        }
         boolean reached = hurt ? gone && wakes == 1
                 : low ? rests >= 1 && wakes >= 2
                 : wakes >= 1;
@@ -23045,6 +23186,10 @@ public final class MobOracle {
             official.server.levels = levels;
             put(MinecraftServer.class, official.server, "levels", levels);
             world.enableGameEvents();
+            // 逐刻比全部游戏事件（离地的悦灵每刻都 `FLAP`）。
+            // Every game event is compared per tick (an airborne allay posts `FLAP` every tick).
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
             world.gameTime = 1000L;
             world.nextId = FIRST_ID;
             world.getRandom().setSeed(1L);
@@ -23111,6 +23256,7 @@ public final class MobOracle {
             long mobSeed = randomSeed(allay);
             long levelSeed = randomSeed(world.getRandom());
             StringBuilder frames = new StringBuilder("[");
+            boolean flapped = false;
             for (int tick = 0; tick <= scene.ticks(); tick++) {
                 // 这一刻扔出去的物品（`addFreshEntity` 只进 `spawned`）从这个下标起。
                 // Items thrown this tick (`addFreshEntity` only fills `spawned`) start here.
@@ -23184,9 +23330,18 @@ public final class MobOracle {
                         .append(",\"thrownDelays\":").append(thrownPickupDelays(world, spawnedMark))
                         .append(",\"mobSeed\":").append(randomSeed(allay))
                         .append(",\"levelSeed\":").append(randomSeed(world.getRandom()))
+                        .append(",\"gameEvents\":").append(world.gameEventLog.stream().map(MobOracle::jsonString)
+                                .collect(java.util.stream.Collectors.joining(",", "[", "]")))
                         .append('}');
+                for (String event : world.gameEventLog) {
+                    if (event.startsWith("minecraft:flap@")) flapped = true;
+                }
+                world.gameEventLog.clear();
             }
             frames.append(']');
+            if (!flapped) {
+                throw new IllegalStateException("allay scene never flapped: " + scene.name());
+            }
             out.write("{\"type\":\"allay\",\"name\":" + jsonString(scene.name())
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"startTime\":1000"
@@ -28613,6 +28768,14 @@ public final class MobOracle {
             world.nextId = FIRST_ID;
             world.spawned = new ArrayList<>();
             world.levelEvents = new ArrayList<>();
+            // 逐刻比游戏事件（幻翼每 25 刻错开 `getId() * 3` 在空中 `FLAP` 一次）；玩家自己的受伤 /
+            // 死亡事件不比，Bamboo 一侧的玩家只是个视图。
+            // Game events are compared per tick (a phantom posts `FLAP` above air every 25 ticks,
+            // offset by `getId() * 3`); the player's own hurt / death events are skipped, as the
+            // Bamboo player is only a view.
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
+            world.skipPlayerHurtEvents = true;
             Bytes events = new Bytes(official.registries);
             world.packets = events::add;
             double[] start = new double[] {0.5, 72.0, 0.5};
@@ -28673,6 +28836,7 @@ public final class MobOracle {
             boolean burned = false;
             boolean bit = false;
             boolean scared = false;
+            boolean flapped = false;
             Field scaredField = null;
             for (WrappedGoal goal : phantom.getGoalSelector().getAvailableGoals()) {
                 if (goal.getGoal().getClass().getSimpleName().equals("PhantomSweepAttackGoal")) {
@@ -28759,6 +28923,12 @@ public final class MobOracle {
                     if (event[0] == 1039) bit = true;
                 }
                 world.levelEvents.clear();
+                for (String event : world.gameEventLog) {
+                    if (event.startsWith("minecraft:flap@")) flapped = true;
+                }
+                frames.append(",\"gameEvents\":").append(world.gameEventLog.stream().map(MobOracle::jsonString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+                world.gameEventLog.clear();
                 frames.append(",\"packets\":").append(packets.stream().map(MobOracle::jsonString)
                         .collect(java.util.stream.Collectors.joining(",", "[", "]")));
                 frames.append('}');
@@ -28766,13 +28936,13 @@ public final class MobOracle {
             frames.append(']');
             // 每个场景都要真的走到自己那条分支，否则对拍等于没比。
             // Every scene must reach its own branch, or the comparison proves nothing.
-            boolean reached = burn ? burned
+            boolean reached = flapped && (burn ? burned
                     : withCat ? sawTarget && swooped && scared
-                    : sawTarget && swooped && bit;
+                    : sawTarget && swooped && bit);
             if (!reached) {
                 throw new IllegalStateException("phantom scene missed its branch: " + name
                         + " target=" + sawTarget + " swoop=" + swooped + " bit=" + bit
-                        + " burned=" + burned + " scared=" + scared);
+                        + " burned=" + burned + " scared=" + scared + " flapped=" + flapped);
             }
             out.write("{\"type\":\"phantom\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
                     + ",\"blocks\":" + blocks + ",\"start\":" + Arrays.toString(start)
@@ -31885,6 +32055,8 @@ public final class MobOracle {
                 "movement_emission_lid_boat",
                 "movement_emission_lid_minecart",
                 "movement_emission_piston_boat",
+                "movement_emission_piston_vex",
+                "movement_emission_piston_vex_odd",
                 "movement_emission_firework_slide",
                 "movement_emission_firework_ladder",
                 "movement_emission_firework_swim",
@@ -31900,6 +32072,7 @@ public final class MobOracle {
             boolean piston = scene.contains("_piston_");
             boolean boat = scene.endsWith("_boat");
             boolean cart = scene.endsWith("_minecart");
+            boolean vex = scene.contains("_vex");
             boolean slide = scene.endsWith("_slide");
             boolean ladder = scene.endsWith("_ladder");
             boolean swim = scene.endsWith("_swim");
@@ -31958,6 +32131,21 @@ public final class MobOracle {
                 entity.setPos(1.6, 64.0625, 0.5);
                 setRandom(entity, 4242L);
                 putFloat(Entity.class, entity, "moveDist", 0.7F);
+            } else if (vex) {
+                // 悬在空气上的恼鬼（不跑 AI、无重力）：`Vex.tick` 只在自己那一刻开 `noPhysics`，
+                // 活塞推它时走完整的 `move`。活塞第二刻才碰到它：`_vex` 第 19 刻起推，第 20 刻
+                // `tickCount % 4 == 0` 发 `FLAP`；`_vex_odd` 第 20 刻起推，第 21 刻不发。
+                // A vex hovering over air (no AI, no gravity): `Vex.tick` turns `noPhysics` on only
+                // during its own tick, so a piston push runs the full `move`. The piston reaches it
+                // on its second tick: `_vex` starts on tick 19, so the push on tick 20 has
+                // `tickCount % 4 == 0` and posts `FLAP`; `_vex_odd` starts on tick 20 and the push on
+                // tick 21 posts nothing.
+                var hovering = new net.minecraft.world.entity.monster.Vex(EntityTypes.VEX, world);
+                hovering.setPos(1.1, 64.5, 0.5);
+                setRandom(hovering, 4242L);
+                hovering.setNoAi(true);
+                hovering.setNoGravity(true);
+                entity = hovering;
             } else {
                 // 和 `playFirework` 一样：先取种子，构造时的初速和寿命在带种子的随机源上重跑一遍。
                 // As in `playFirework`: seed first, then replay the constructor's motion and
@@ -31997,7 +32185,7 @@ public final class MobOracle {
             List<long[]> sounds = new ArrayList<>();
             StringBuilder frames = new StringBuilder("[");
             int ticks = 40;
-            int trigger = cart ? 5 : 20;
+            int trigger = cart ? 5 : vex && !scene.endsWith("_odd") ? 19 : 20;
             for (int tick = 1; tick <= ticks; tick++) {
                 world.gameTime = 1000L + tick;
                 if (!entity.isRemoved()) {
@@ -32053,6 +32241,10 @@ public final class MobOracle {
                 soundsJson.append(Arrays.toString(sounds.get(i)).replace(" ", ""));
             }
             soundsJson.append(']');
+            boolean flapped = events.stream().anyMatch(event -> event.contains(":minecraft:flap|"));
+            if (vex && flapped == scene.endsWith("_odd")) {
+                throw new IllegalStateException("vex piston scene flapped=" + flapped + ": " + name);
+            }
             out.write("{\"type\":\"movementEmission\",\"name\":" + jsonString(name)
                     + ",\"frames\":" + frames
                     + ",\"events\":" + eventsJson
@@ -32370,6 +32562,164 @@ public final class MobOracle {
     }
 
     /**
+     * 非生物入水：`Entity.updateFluidInteraction` 刚碰到水（不是第一刻）时 `doWaterSplashEffect`：
+     * 没有控制者，音量是自己速度 `sqrt(x²·0.2 + y² + z²·0.2)` 乘 0.2（上限 1），两次 `nextFloat`
+     * 定音高，不 `Silent` 才放 `GENERIC_SPLASH`（掉落物的 `getSoundSource()` 是 AMBIENT，船是
+     * NEUTRAL），再按宽度取粒子的随机数、发 `SPLASH`。掉落物着火时 `applyEffectsFromBlocks` 碰到
+     * 水形状 `EXTINGUISH`、`isInRain()` 也 `clearFire`，进来着火出去不着就放灭火声（AMBIENT，
+     * 不看 `Silent`）。`_item` 从空中带一点横向速度掉进三格深的水，`_silent` 静音，`_burning`
+     * 着火掉进去；`_rain_burning` 是着火的掉落物站在雨里的石头上；`_boat` 是空船掉进水里。
+     * `_cow` / `_zombie` 是生物从低处或（`_fast`）高处掉进去：慢的那声牛是 `GENERIC_SPLASH`，僵尸
+     * 是 `Monster` 的 `HOSTILE_SPLASH`，快的那声（音量不小于 0.25）都是 `GENERIC_SPLASH`；生物的
+     * 声音来源按 `getSoundSource()`。只 tick 这一个实体（生物先 `checkDespawn`，再 `commonTick` +
+     * `tick`），跑 40 刻，比每刻位置、速度、`isInWater`、
+     * 火刻数和是否移除，全部声音、全部游戏事件和最后实体随机源的下一个数；两侧都不滤。
+     *
+     * Non-living entities entering water: `Entity.updateFluidInteraction` runs
+     * `doWaterSplashEffect` on first touching water past the first tick. With no controller the
+     * volume is the entity's own `sqrt(x²·0.2 + y² + z²·0.2)` times 0.2 (capped at 1), two
+     * `nextFloat` give the pitch, `GENERIC_SPLASH` plays unless `Silent` (an item's
+     * `getSoundSource()` is AMBIENT, a boat's NEUTRAL), then the width-sized particle draws and
+     * `SPLASH`. A burning item meeting a water shape in `applyEffectsFromBlocks` gets
+     * `EXTINGUISH`, `isInRain()` clears the fire too, and burning on entry but not after plays
+     * the extinguish sound (AMBIENT, ignoring `Silent`). `_item` drops an item with some sideways
+     * speed into three-deep water, `_silent` mutes it, `_burning` drops it on fire;
+     * `_rain_burning` is a burning item on stone in the rain; `_boat` drops an empty boat into
+     * the water. `_cow` / `_zombie` drop a mob from low or (`_fast`) high up: the slow sound is
+     * `GENERIC_SPLASH` for the cow and the `Monster` `HOSTILE_SPLASH` for the zombie, the fast one
+     * (volume at least 0.25) `GENERIC_SPLASH` for both, from the mob's `getSoundSource()`. Only
+     * that entity ticks (a mob runs `checkDespawn` first, then `commonTick` + `tick`) for 40
+     * ticks; compares per-tick
+     * positions, velocities, `isInWater`, fire ticks and removal, every sound, every game event
+     * and one final draw from the entity random. Neither side filters.
+     */
+    private static int playEntitySplash(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "entity_splash_item",
+                "entity_splash_item_silent",
+                "entity_splash_item_burning",
+                "entity_splash_item_rain_burning",
+                "entity_splash_boat",
+                "entity_splash_boat_silent",
+                "entity_splash_cow",
+                "entity_splash_cow_fast",
+                "entity_splash_zombie",
+                "entity_splash_zombie_fast",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean boat = name.contains("_boat");
+            boolean cow = name.contains("_cow");
+            boolean zombie = name.contains("_zombie");
+            boolean fast = name.endsWith("_fast");
+            boolean rain = name.contains("_rain_");
+            boolean burning = name.contains("_burning");
+            boolean silent = name.endsWith("_silent");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            world.injectedRaining = rain;
+            world.injectedMonstersBurn = false;
+            for (int x = -4; x <= 20; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    if (!rain && x >= 2 && x <= 12 && Math.abs(z) <= 2) {
+                        for (int y = 64; y <= 66; y++) {
+                            world.blocks.put(BlockPos.asLong(x, y, z), Blocks.WATER.defaultBlockState());
+                        }
+                    }
+                }
+            }
+            Entity entity;
+            if (cow || zombie) {
+                Mob mob = cow ? EntityTypes.COW.create(world, EntitySpawnReason.COMMAND)
+                        : new Zombie(EntityTypes.ZOMBIE, world);
+                mob.setPersistenceRequired();
+                mob.snapTo(4.5, fast ? 94.0 : 69.0, 0.5, 0.0F, 0.0F);
+                mob.setYHeadRot(0.0F);
+                mob.setYBodyRot(0.0F);
+                entity = mob;
+            } else if (boat) {
+                var made = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                made.setPos(4.5, 69.0, 0.5);
+                made.setDeltaMovement(0.1, 0.0, 0.0);
+                entity = made;
+            } else if (rain) {
+                entity = new net.minecraft.world.entity.item.ItemEntity(world, 0.5, 64.0, 0.5,
+                        new ItemStack(Items.STONE), 0.0, 0.0, 0.0);
+            } else {
+                entity = new net.minecraft.world.entity.item.ItemEntity(world, 3.5, 69.0, 0.5,
+                        new ItemStack(Items.STONE), 0.1, 0.0, 0.0);
+            }
+            entity.setId(FIRST_ID);
+            if (burning) entity.setRemainingFireTicks(100);
+            if (silent) entity.setSilent(true);
+            setRandom(entity, 4242L);
+            world.tracked.add(entity);
+            world.gameEventDetailLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            List<String> events = new ArrayList<>();
+            List<long[]> sounds = new ArrayList<>();
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 1; tick <= 40; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!entity.isRemoved()) {
+                    if (entity instanceof Mob mob) mob.checkDespawn();
+                    entity.commonTick();
+                    entity.tick();
+                }
+                for (String ev : world.gameEventDetailLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventDetailLog.clear();
+                for (long[] sound : world.soundLog) {
+                    long[] row = new long[8];
+                    row[0] = tick;
+                    System.arraycopy(sound, 0, row, 1, 7);
+                    sounds.add(row);
+                }
+                world.soundLog.clear();
+                Vec3 v = entity.getDeltaMovement();
+                if (tick > 1) frames.append(',');
+                frames.append('[').append(Double.doubleToRawLongBits(entity.getX()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getY()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getZ()))
+                        .append(',').append(Double.doubleToRawLongBits(v.x))
+                        .append(',').append(Double.doubleToRawLongBits(v.y))
+                        .append(',').append(Double.doubleToRawLongBits(v.z))
+                        .append(',').append(entity.isInWater() ? 1 : 0)
+                        .append(',').append(entity.getRemainingFireTicks())
+                        .append(',').append(entity.isRemoved() ? 1 : 0).append(']');
+            }
+            frames.append(']');
+            StringBuilder eventsJson = new StringBuilder("[");
+            for (int i = 0; i < events.size(); i++) {
+                if (i > 0) eventsJson.append(',');
+                eventsJson.append(jsonString(events.get(i)));
+            }
+            eventsJson.append(']');
+            StringBuilder soundsJson = new StringBuilder("[");
+            for (int i = 0; i < sounds.size(); i++) {
+                if (i > 0) soundsJson.append(',');
+                soundsJson.append(Arrays.toString(sounds.get(i)).replace(" ", ""));
+            }
+            soundsJson.append(']');
+            out.write("{\"type\":\"entitySplash\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"events\":" + eventsJson
+                    + ",\"sounds\":" + soundsJson
+                    + ",\"nextRandom\":" + entity.getRandom().nextInt() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
      * 实体移动撞船：`Entity.collide` 的 `getEntityCollisions(this, box.expandTowards(movement))`
      * 用默认的 `canCollideWith`（对方 `canBeCollidedWith` 且不同骑乘树），`AbstractBoat` 恒为真，
      * 所以走 `Entity.move` 的掉落物、烟花都会被船挡住。`_item` 是一个石头掉落物从船正上方掉下来，
@@ -32377,6 +32727,11 @@ public final class MobOracle {
      * `move` 停在船的侧面，再在那里爆炸。船停在石头上不 tick，只 tick 掉落物 / 烟花，跑 40 刻。
      * 比每刻位置、速度、着地和是否移除，全部游戏事件、全部声音和最后实体随机源的下一个数；两侧
      * 都不滤。
+     * `_onto_cow` 反过来让船动：没人控制的船由服务端跑 `move`，`AbstractBoat.canCollideWith` 是
+     * `canVehicleCollide`，可推动的实体也挡它，所以从牛头顶掉下来的船落在牛背上。
+     * `_happy_ghast_still` 是石头掉落物落向一只在静止计时里（`serverStillTimeout > 0`）的成年
+     * 快乐恶魂，`HappyGhast.canBeCollidedWith` 为真，落在它头顶；`_happy_ghast` 没有静止计时，
+     * 掉落物穿过它落到地上。牛和快乐恶魂都不 tick。
      *
      * Entities moving into boats: `Entity.collide` gathers `getEntityCollisions(this,
      * box.expandTowards(movement))` with the default `canCollideWith` (the other side
@@ -32387,13 +32742,22 @@ public final class MobOracle {
      * side before the rocket explodes there. The boat rests on stone without ticking; only the item
      * or rocket ticks, for 40 ticks. Compares per-tick positions, velocities, on-ground and removed
      * flags, every game event, every sound and the entity random's next draw; neither side filters.
+     * `_onto_cow` moves the boat instead: the server runs `move` for a boat nobody controls, and
+     * `AbstractBoat.canCollideWith` is `canVehicleCollide`, which pushable entities also pass, so
+     * a boat dropped above a cow lands on its back. `_happy_ghast_still` drops a stone item onto an
+     * adult happy ghast on its still timeout (`serverStillTimeout > 0`), where
+     * `HappyGhast.canBeCollidedWith` is true and the item lands on its head; `_happy_ghast` has no
+     * still timeout and the item falls through to the ground. Neither the cow nor the ghast ticks.
      */
     private static int playBoatCollide(Official official, Writer out, String only) throws Exception {
-        String[] names = {"boat_collide_item", "boat_collide_firework"};
+        String[] names = {"boat_collide_item", "boat_collide_firework", "boat_collide_onto_cow",
+                "boat_collide_happy_ghast_still", "boat_collide_happy_ghast"};
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             boolean firework = name.endsWith("_firework");
+            boolean ontoCow = name.endsWith("_onto_cow");
+            boolean ghast = name.contains("_happy_ghast");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
@@ -32424,19 +32788,38 @@ public final class MobOracle {
                                 + rocket.getRandom().nextInt(7));
                 rocket.shoot(1.0, 0.0, 0.0, 1.6F, 1.0F);
                 entity = rocket;
+            } else if (ontoCow) {
+                var dropped = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                dropped.setPos(5.5, 67.0, 0.5);
+                setRandom(dropped, 4242L);
+                entity = dropped;
             } else {
-                var item = new net.minecraft.world.entity.item.ItemEntity(world, 5.5, 67.0, 0.5,
-                        new ItemStack(Items.STONE), 0.0, 0.0, 0.0);
+                var item = new net.minecraft.world.entity.item.ItemEntity(world, 5.5,
+                        ghast ? 70.0 : 67.0, 0.5, new ItemStack(Items.STONE), 0.0, 0.0, 0.0);
                 setRandom(item, 4242L);
                 entity = item;
             }
             entity.setId(FIRST_ID);
             world.tracked.add(entity);
-            var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
-                    EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
-            boat.setId(FIRST_ID + 1);
-            boat.setPos(5.5, 64.0, 0.5);
-            world.tracked.add(boat);
+            Entity obstacle;
+            if (ontoCow) {
+                obstacle = new Cow(EntityTypes.COW, world);
+            } else if (ghast) {
+                var happy = new net.minecraft.world.entity.animal.happyghast.HappyGhast(
+                        EntityTypes.HAPPY_GHAST, world);
+                if (name.endsWith("_still")) {
+                    putInt(net.minecraft.world.entity.animal.happyghast.HappyGhast.class, happy,
+                            "serverStillTimeout", 10);
+                }
+                obstacle = happy;
+            } else {
+                obstacle = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+            }
+            obstacle.setId(FIRST_ID + 1);
+            obstacle.setPos(5.5, 64.0, 0.5);
+            world.tracked.add(obstacle);
             world.gameEventDetailLog = new ArrayList<>();
             world.soundLog = new ArrayList<>();
             List<String> events = new ArrayList<>();
@@ -33087,12 +33470,39 @@ public final class MobOracle {
                 // well; their `hurtServer` returns false and the arrow bounces off.
                 "projectile_vehicle_arrow_primed",
                 "projectile_vehicle_arrow_sand",
+                // 读档时带 `NoGravity` 的盔甲架：`readAdditionalSaveData` 让它 `noPhysics`，
+                // 火球类（`AbstractHurtingProjectile.canHitEntity`）都打不到，从它身上穿过去。
+                // An armour stand loaded with `NoGravity`: `readAdditionalSaveData` makes it
+                // `noPhysics`, so the fireball family (`AbstractHurtingProjectile.canHitEntity`)
+                // passes straight through it.
+                "projectile_vehicle_small_fireball_stand",
+                "projectile_vehicle_large_fireball_stand",
+                "projectile_vehicle_wither_skull_stand",
+                "projectile_vehicle_dragon_fireball_stand",
+                "projectile_vehicle_wind_charge_stand",
+                // 第五批：`FallingBlockEntity.hurtServer` 不在 `isInvulnerableToBase` 时 `markHurt`
+                // （`syncVelocity`），雪球的 0 点伤害也算；`locked` 前缀的目标 `Invulnerable`：
+                // 下落方块不再 `markHurt`（大火球的直接命中和爆炸都一样），潜影弹的
+                // `hurtServer` 不看无敌、照碎。
+                // Batch five: `FallingBlockEntity.hurtServer` marks hurt (`syncVelocity`) unless
+                // `isInvulnerableToBase`, even for a snowball's zero damage; `locked` targets are
+                // `Invulnerable`: the falling block stops marking hurt (for the large fireball's
+                // direct hit and its blast alike), while `ShulkerBullet.hurtServer` ignores
+                // invulnerability and still breaks.
+                "projectile_vehicle_snowball_sand",
+                "projectile_vehicle_snowball_lockedsand",
+                "projectile_vehicle_large_fireball_lockedsand",
+                "projectile_vehicle_snowball_lockedbullet",
         };
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             String rest = name.substring("projectile_vehicle_".length());
             String targetName = rest.substring(rest.lastIndexOf('_') + 1);
+            boolean locked = targetName.startsWith("locked");
+            if (locked) {
+                targetName = targetName.substring("locked".length());
+            }
             String projName = rest.substring(0, rest.lastIndexOf('_'));
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
@@ -33126,11 +33536,18 @@ public final class MobOracle {
                         EntityTypes.FALLING_BLOCK, world);
                 case "bullet" -> target = new net.minecraft.world.entity.projectile.ShulkerBullet(
                         EntityTypes.SHULKER_BULLET, world);
+                case "stand" -> {
+                    target = EntityTypes.ARMOR_STAND.create(world, EntitySpawnReason.LOAD);
+                    var tag = new net.minecraft.nbt.CompoundTag();
+                    tag.putBoolean("NoGravity", true);
+                    target.load(net.minecraft.world.level.storage.TagValueInput.create(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries, tag));
+                }
                 default -> target = new net.minecraft.world.entity.boss.enderdragon.EndCrystal(
                         world, 4.5, 64.0, 1.5);
             }
             target.setPos(4.5, 64.0, 1.5);
-            if (targetName.equals("invulnerable")) {
+            if (targetName.equals("invulnerable") || locked) {
                 target.setPermanentlyInvulnerable(true);
             }
             setRandom(target, 7L);
@@ -33209,7 +33626,11 @@ public final class MobOracle {
                             + ":" + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y)
                             + "," + Double.doubleToRawLongBits(d.z));
                 } else {
-                    frames.add(tick + ":present");
+                    // 非载具目标这一刻有没有 `markHurt`；`ServerEntity.sendChanges` 发过速度同步就清掉。
+                    // Whether a non-vehicle target marked hurt this tick; `ServerEntity.sendChanges`
+                    // clears it once the velocity is sent.
+                    frames.add(tick + ":present:" + (target.syncVelocity ? 1 : 0));
+                    target.syncVelocity = false;
                 }
                 Vec3 p = proj.position();
                 projFrames.add(tick + ":" + proj.isRemoved() + "@" + p.x + "," + p.y + "," + p.z);
@@ -33313,6 +33734,17 @@ public final class MobOracle {
                 {"vehicle_melee_spear_cooldown_zombie", 6, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
                 {"vehicle_melee_spear_interaction", 7, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
                 {"vehicle_melee_spear_fireball", 8, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                // 9 下落方块（`hurtOrSimulate` → `markHurt`）；10 起 `Invulnerable`，
+                // `isInvulnerableToPiercingWeapon` 让长矛穿过去：10 下落方块、11 点燃的 TNT、
+                // 12 潜影弹、13 风弹。
+                // 9 a falling block (`hurtOrSimulate` → `markHurt`); from 10 on `Invulnerable`, so
+                // `isInvulnerableToPiercingWeapon` lets the spear pass: 10 a falling block, 11 primed
+                // TNT, 12 a shulker bullet, 13 a wind charge.
+                {"vehicle_melee_spear_sand", 9, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_invulnerable_sand", 10, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_invulnerable_tnt", 11, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_invulnerable_bullet", 12, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_invulnerable_wind_charge", 13, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
         };
         java.lang.reflect.Field dirtyField = net.minecraft.stats.ServerStatsCounter.class.getDeclaredField("dirty");
         dirtyField.setAccessible(true);
@@ -33352,7 +33784,28 @@ public final class MobOracle {
             world.particlePackets = true;
 
             Entity target;
-            if (kind == 6) {
+            if (kind >= 9) {
+                // 都放在眼睛高度（65.62）上，`new X(type, level)` 不带初速。
+                // All at eye height (65.62); `new X(type, level)` starts still.
+                if (kind == 9 || kind == 10) {
+                    target = new net.minecraft.world.entity.item.FallingBlockEntity(EntityTypes.FALLING_BLOCK, world);
+                    target.setPos(0.5, 65.0, 2.5);
+                } else if (kind == 11) {
+                    target = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, world);
+                    target.setPos(0.5, 65.0, 2.5);
+                } else if (kind == 12) {
+                    target = new net.minecraft.world.entity.projectile.ShulkerBullet(EntityTypes.SHULKER_BULLET, world);
+                    target.setPos(0.5, 65.5, 2.5);
+                } else {
+                    target = EntityTypes.WIND_CHARGE.create(world, EntitySpawnReason.COMMAND);
+                    target.setPos(0.5, 65.5, 2.5);
+                    target.setDeltaMovement(Vec3.ZERO);
+                }
+                target.setId(FIRST_ID);
+                if (kind >= 10) {
+                    target.setPermanentlyInvulnerable(true);
+                }
+            } else if (kind == 6) {
                 // 受伤冷却：`damageCooldownTime > 10` 且伤害不超过 `lastHurt` 时 `hurtServer` 是假。
                 // Hurt cooldown: `hurtServer` is false while `damageCooldownTime > 10` and the
                 // damage does not exceed `lastHurt`.
@@ -33484,6 +33937,14 @@ public final class MobOracle {
                 targetState = "[" + Float.floatToRawIntBits(living.getHealth()) + "," + living.hurtTime + ",0,"
                         + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y) + ","
                         + Double.doubleToRawLongBits(d.z) + "," + living.getRemainingFireTicks() + "]";
+            } else if (!target.isRemoved() && (target instanceof net.minecraft.world.entity.item.FallingBlockEntity
+                    || target instanceof net.minecraft.world.entity.item.PrimedTnt)) {
+                // 下落方块和点燃的 TNT：`[有没有 markHurt, 0, 0, dx, dy, dz, 火刻数]`。
+                // Falling blocks and primed TNT: `[marked hurt, 0, 0, dx, dy, dz, fire ticks]`.
+                Vec3 d = target.getDeltaMovement();
+                targetState = "[" + (target.syncVelocity ? 1 : 0) + ",0,0," + Double.doubleToRawLongBits(d.x) + ","
+                        + Double.doubleToRawLongBits(d.y) + "," + Double.doubleToRawLongBits(d.z) + ","
+                        + target.getRemainingFireTicks() + "]";
             } else if (!target.isRemoved() && (target instanceof net.minecraft.world.entity.Interaction
                     || target instanceof net.minecraft.world.entity.projectile.Projectile)) {
                 // 交互实体和投射物：`[0, 0, 0, dx, dy, dz, 火刻数]`。

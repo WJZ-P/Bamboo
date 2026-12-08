@@ -1418,3 +1418,69 @@ fn paintings_and_item_frames_keep_their_invulnerable_flag_across_a_reload() {
         }
     }
 }
+
+/// 点燃的 TNT、下落方块、潜影弹和风弹的 `Invulnerable`：`Entity.load` 读进来，
+/// `Entity.saveWithoutId` 照写；不带这个键的读进来不是无敌。改坏确认：这四种实体存档不读
+/// `Invulnerable` 时这条失败。
+///
+/// The `Invulnerable` flag of primed TNT, falling blocks, shulker bullets and wind charges:
+/// `Entity.load` reads it and `Entity.saveWithoutId` writes it back; without the key they load
+/// vulnerable.
+#[test]
+fn tnt_falling_blocks_shulker_bullets_and_wind_charges_keep_invulnerable_across_a_reload() {
+    use crate::entity::{
+        KindState,
+        shulker_bullet::ShulkerBullet,
+        wind_charge::{WindCharge, WindChargeVariant},
+    };
+
+    let invulnerable_of = |state: &KindState| match state {
+        KindState::Tnt { invulnerable, .. } => *invulnerable,
+        KindState::FallingBlock(falling) => falling.invulnerable,
+        KindState::ShulkerBullet(bullet) => bullet.invulnerable,
+        KindState::WindCharge(charge) => charge.invulnerable,
+        _ => panic!("TNT, a falling block, a shulker bullet or a wind charge"),
+    };
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    for invulnerable in [false, true] {
+        let entities = [
+            Entity::new(
+                EntityKind::Tnt(PrimedTnt {
+                    invulnerable,
+                    ..PrimedTnt::new()
+                }),
+                at,
+            ),
+            Entity::new(
+                EntityKind::FallingBlock(FallingBlock {
+                    invulnerable,
+                    ..FallingBlock::new(BlockState(blocks::SAND), POS)
+                }),
+                at,
+            ),
+            Entity::new(
+                EntityKind::ShulkerBullet(Box::new(ShulkerBullet {
+                    invulnerable,
+                    ..ShulkerBullet::default()
+                })),
+                at,
+            ),
+            Entity::new(
+                EntityKind::WindCharge(Box::new(WindCharge {
+                    invulnerable,
+                    ..WindCharge::new(WindChargeVariant::Player)
+                })),
+                at,
+            ),
+        ];
+        for entity in entities {
+            let stored = write_entity(&entity.split()).unwrap();
+            assert_eq!(
+                field(&stored, "Invulnerable"),
+                Some(&Tag::Byte(i8::from(invulnerable)))
+            );
+            let reloaded = read_entity(&stored, 2).unwrap().unwrap();
+            assert_eq!(invulnerable_of(&reloaded.state.kind), invulnerable);
+        }
+    }
+}

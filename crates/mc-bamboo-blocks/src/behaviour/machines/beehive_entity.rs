@@ -436,6 +436,21 @@ impl BeehiveEntity {
             1.0,
         );
         let id = world.spawn_entity(entity);
+        // 出巢声之后官方发 `BLOCK_CHANGE`（来源是放出来的蜂、状态是加蜜后的巢）再 `addFreshEntity`；
+        // Bamboo 的 ID 在进表时才分，所以先进表再发，ID 和官方构造时分到的一样。
+        // After the exit sound vanilla posts `BLOCK_CHANGE` (sourced from the released bee, with
+        // the hive's state after any honey) and then calls `addFreshEntity`; Bamboo hands out the
+        // ID on insertion, so the bee goes in first and the event carries the same ID.
+        let context = crate::game_event::dispatch::EventContext {
+            source_entity: Some(id),
+            affected_state: Some(world.block_state(self.pos)),
+            ..Default::default()
+        };
+        world.game_event(
+            crate::game_event::GameEvent::BlockChange,
+            crate::world::block_center_public(self.pos),
+            context,
+        );
         // `Entity.snapTo`：同步旧朝向，使下一刻 `yRotO` / `xRotO` 与出生朝向一致。
         // `Entity.snapTo`: sync old rotations so next-tick `yRotO`/`xRotO` match spawn rotation.
         world.with_entity_mut(id, &mut |e| {

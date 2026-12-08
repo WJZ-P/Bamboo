@@ -266,7 +266,7 @@ pub use natural_spawn::replay::{
 pub use natural_spawn::spawning_chunk_candidates;
 pub use outgoing::{Outgoing, Segment, SharedFrames};
 #[cfg(feature = "oracle-samples")]
-pub use player_attack::replay_bullet_attack;
+pub use player_attack::{replay_bullet_attack, replay_melee_projectile};
 pub use player_move::{
     MoveInsideReport, MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport,
     replay_inside, replay_landing, replay_mounted_fall, replay_movement, replay_steps,

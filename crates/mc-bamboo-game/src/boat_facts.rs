@@ -1471,11 +1471,35 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
             .set_block(BlockPos::new(0, 64, 2), blocks::OBSIDIAN);
     }
     let attach = BlockPos::new(0, 64, 1);
-    // 6 起是长矛穿刺：6 受伤冷却里的僵尸、7 `response` 为真的交互实体、8 大火球。
+    // 6 起是长矛穿刺：6 受伤冷却里的僵尸、7 `response` 为真的交互实体、8 大火球、9 下落方块；
+    // 10 起 `Invulnerable`：10 下落方块、11 点燃的 TNT、12 潜影弹、13 风弹，都在眼睛高度。
     // From 6 on the hit is a spear stab: 6 a zombie in its hurt cooldown, 7 an interaction
-    // with `response` set, 8 a large fireball.
+    // with `response` set, 8 a large fireball, 9 a falling block; from 10 on `Invulnerable`:
+    // 10 a falling block, 11 primed TNT, 12 a shulker bullet, 13 a wind charge, all at eye
+    // height.
     let mut target = match scene.kind {
         1 => Entity::minecart(MinecartKind::Rideable, position),
+        9 | 10 => Entity::falling_block(
+            BlockPos::new(0, 65, 2),
+            mc_bamboo_blocks::state::BlockState(blocks::SAND),
+        ),
+        11 => {
+            let mut tnt = Entity::primed_tnt(Vec3::new(0.5, 65.0, 2.5), 0.0);
+            tnt.delta = Vec3::default();
+            tnt
+        }
+        12 => Entity::new(
+            EntityKind::ShulkerBullet(Box::default()),
+            Vec3::new(0.5, 65.5, 2.5),
+        ),
+        13 => Entity::new(
+            EntityKind::WindCharge(Box::new(
+                mc_bamboo_blocks::entity::wind_charge::WindCharge::new(
+                    mc_bamboo_blocks::entity::wind_charge::WindChargeVariant::Player,
+                ),
+            )),
+            Vec3::new(0.5, 65.5, 2.5),
+        ),
         6 => Entity::by_mob_type(
             mc_bamboo_blocks::entity::mob::MobType::Zombie,
             Vec3::new(0.5, 64.0, 2.5),
@@ -1499,8 +1523,13 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
     {
         interaction.response = true;
     }
+    let locked = scene.kind >= 10;
     match &mut target.kind {
         EntityKind::Boat(boat) if scene.kind == 2 => boat.invulnerable = true,
+        EntityKind::FallingBlock(falling) => falling.invulnerable = locked,
+        EntityKind::Tnt(tnt) => tnt.invulnerable = locked,
+        EntityKind::ShulkerBullet(bullet) => bullet.invulnerable = locked,
+        EntityKind::WindCharge(charge) => charge.invulnerable = locked,
         EntityKind::Painting(painting) => painting.invulnerable = true,
         EntityKind::ItemFrame(frame) => {
             frame.item = ItemStack::new(items::DIAMOND, 1);
@@ -1531,6 +1560,10 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
     };
     region.links.flush();
     let _ = capture.take();
+    let hurt_before = region
+        .entities
+        .get(uid)
+        .map(|entity| entity.split().public.outside_sync.hurt);
     if let Some(player) = region.players.get_mut(&id) {
         let _ = player
             .item_use_stats
@@ -1567,8 +1600,17 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
                 EntityKind::Minecart(cart) => {
                     (cart.damage.to_bits(), cart.hurt_time, cart.hurt_dir)
                 }
-                EntityKind::Painting(_) | EntityKind::Decor(_) | EntityKind::LargeFireball(_) => {
-                    (0, 0, 0)
+                EntityKind::Painting(_)
+                | EntityKind::Decor(_)
+                | EntityKind::LargeFireball(_)
+                | EntityKind::ShulkerBullet(_)
+                | EntityKind::WindCharge(_) => (0, 0, 0),
+                // 下落方块和点燃的 TNT 的第一位是这一下有没有 `markHurt`。
+                // For falling blocks and primed TNT the first slot is whether the hit marked
+                // hurt.
+                EntityKind::FallingBlock(_) | EntityKind::Tnt(_) => {
+                    let hurt = entity.clone().split().public.outside_sync.hurt;
+                    (u32::from(Some(hurt) != hurt_before), 0, 0)
                 }
                 EntityKind::ItemFrame(frame) => (frame.item.count as u32, 0, 0),
                 EntityKind::Mob(mob) => (mob.health.to_bits(), mob.hurt_time, 0),

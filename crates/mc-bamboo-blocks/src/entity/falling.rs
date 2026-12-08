@@ -26,6 +26,10 @@ use crate::{
     world::World,
 };
 
+/// `Entity.lavaIgnite` 的 `igniteForSeconds(15.0F)`：`floor(15 × 20)` 刻。
+/// `Entity.lavaIgnite`'s `igniteForSeconds(15.0F)`: `floor(15 × 20)` ticks.
+const LAVA_IGNITE_TICKS: i32 = 300;
+
 /// `FallingBlockEntity.tick()`：算的部分只做物理和只读判定，落地后果交给一条命令。
 ///
 /// 处理函数 `land_falling_block` 里有完整的 `&mut World`，所以 `canLand` 那几个
@@ -49,7 +53,20 @@ pub(crate) fn tick_falling_block(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         data.state = updated.state;
         data.cancel_drop = updated.cancel_drop;
     }
-    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
+    let inside = me.apply_effects_from_blocks(ctx.blocks());
+    // 穿过岩浆：`LavaFluid.entityInside` 的 `lavaIgnite`（`igniteForSeconds(15)`，
+    // 下落方块不防火）再 `lavaHurt` → `hurtServer(lava)`，`Invulnerable` 挡掉 `markHurt`。
+    // 一刻里碰几格都一样，所以只看有没有。
+    // Through lava: `LavaFluid.entityInside`'s `lavaIgnite` (`igniteForSeconds(15)`; a falling
+    // block is not fire immune), then `lavaHurt` → `hurtServer(lava)`, whose `markHurt`
+    // `Invulnerable` blocks. Several cells in one tick act like one.
+    if inside.lava_hits() > 0 {
+        me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_IGNITE_TICKS);
+        if !data.invulnerable {
+            me.mark_hurt_sync();
+        }
+    }
+    inside.emit(me, ctx);
     // `handlePortal` 不在范围里。
     let mut pos = me.block_position();
     let is_concrete = data.state.is_a(BlockAncestor::ConcretePowderBlock);
@@ -525,6 +542,95 @@ mod tests {
             if enabled {
                 assert_eq!(items[0].stack, ItemStack::new(items::SAND, 1));
             }
+        }
+    }
+
+    /// 沙子掉进一根岩浆柱：`LavaFluid.entityInside` 让它 `lavaIgnite`（300 刻火）再 `lavaHurt`，
+    /// `FallingBlockEntity.hurtServer` 照 `isInvulnerableToBase` `markHurt`；`Invulnerable` 的照样
+    /// 着火，但不 `markHurt`。返回（有没有 `markHurt` 过，最后的火刻数）。改坏确认：下落方块不看
+    /// 岩浆时两样都没有，这条失败。
+    ///
+    /// Sand drops into a lava column: `LavaFluid.entityInside` runs `lavaIgnite` (300 fire ticks)
+    /// and then `lavaHurt`, and `FallingBlockEntity.hurtServer` marks hurt per
+    /// `isInvulnerableToBase`; an `Invulnerable` one still catches fire but never marks hurt.
+    /// Returns (whether it ever marked hurt, the last fire ticks).
+    fn sand_through_lava(invulnerable: bool) -> (bool, i32) {
+        let mut level = TestLevel::new();
+        level.set(GROUND, BlockState(blocks::STONE));
+        for y in 65..=75 {
+            level.set(BlockPos::new(0, y, 0), BlockState(blocks::LAVA));
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let id = world.spawn_falling_block(BlockPos::new(0, 80, 0), BlockState(blocks::SAND));
+        world.with_entity_mut(id, &mut |entity| {
+            if let EntityKind::FallingBlock(data) = &mut entity.kind {
+                data.invulnerable = invulnerable;
+            }
+        });
+        let mut marked = false;
+        let mut fire = 0;
+        for _ in 0..30 {
+            let before = world.entity(id).map(|entity| entity.outside_sync.hurt);
+            world.tick_entities();
+            let Some(entity) = world.entity(id) else {
+                break;
+            };
+            marked |= Some(entity.outside_sync.hurt) != before;
+            fire = entity.remaining_fire_ticks;
+        }
+        (marked, fire)
+    }
+
+    #[test]
+    fn lava_sets_a_falling_block_alight_and_marks_it_hurt_unless_invulnerable() {
+        assert_eq!(sand_through_lava(false), (true, 300));
+        assert_eq!(sand_through_lava(true), (false, 300));
+    }
+
+    /// `FallingBlockEntity.hurtServer` 走 `isInvulnerableToBase`：`Invulnerable` 时只有创造模式
+    /// 玩家和 `#bypasses_invulnerability` 的伤害让它 `markHurt`；`hurtServer` 总是返回假。
+    ///
+    /// `FallingBlockEntity.hurtServer` goes through `isInvulnerableToBase`: when `Invulnerable`,
+    /// only creative players and `#bypasses_invulnerability` damage make it mark hurt;
+    /// `hurtServer` always returns false.
+    #[test]
+    fn an_invulnerable_falling_block_marks_hurt_only_for_creative_or_bypassing_damage() {
+        use crate::entity::mob::{DamageKind, DamageSource};
+        use mc_bamboo_core::Vec3;
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let cases = [
+            (false, DamageSource::environment(DamageKind::Generic), true),
+            (true, DamageSource::environment(DamageKind::Generic), false),
+            (
+                true,
+                DamageSource::player(99, Vec3::default(), false),
+                false,
+            ),
+            (true, DamageSource::player(99, Vec3::default(), true), true),
+            (
+                true,
+                DamageSource::environment(DamageKind::OutOfWorld),
+                true,
+            ),
+        ];
+        for (invulnerable, source, marks) in cases {
+            let id = world.spawn_falling_block(BlockPos::new(0, 80, 0), BlockState(blocks::SAND));
+            world.with_entity_mut(id, &mut |entity| {
+                if let EntityKind::FallingBlock(data) = &mut entity.kind {
+                    data.invulnerable = invulnerable;
+                }
+            });
+            let before = world.entity(id).map(|entity| entity.outside_sync.hurt);
+            assert!(!world.hurt_mob(id, source, 1.0));
+            let after = world.entity(id).map(|entity| entity.outside_sync.hurt);
+            assert_eq!(
+                before != after,
+                marks,
+                "invulnerable={invulnerable} {source:?}"
+            );
         }
     }
 }
