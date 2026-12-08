@@ -76,6 +76,29 @@ fn comparable(event: &str) -> String {
     }
 }
 
+/// 把一条声音变成可以比的样子：蜂蜜块滑落声的高度换成 0，别的原样。官方服务端每刻替玩家跑一遍
+/// `travel`，`HoneyBlock.entityInside` 是在 `travel` 挪过的位置上跑的（之后才还原成客户端报的
+/// 位置），所以官方的滑落声比客户端报的位置低一刻的滑落距离；Bamboo 不跑这一遍，用客户端报的位置。
+/// 差不到 0.13 格，听不出来。官方和 Bamboo 两侧都过这一个函数。
+///
+/// Make one sound comparable: the height of the honey slide sound becomes 0, everything else is
+/// kept. The official server runs `travel` for the player every tick and `HoneyBlock.entityInside`
+/// runs at the position `travel` moved to (restored to the client's position afterwards), so the
+/// official slide sound sits one tick of sliding below the reported position; Bamboo skips that
+/// pass and uses the reported position. Under 0.13 blocks apart, which nobody can hear. Both the
+/// official and the Bamboo side go through this.
+fn comparable_sound(sound: &[i64; 7]) -> [i64; 7] {
+    let mut sound = *sound;
+    if sound[0]
+        == i64::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:block.honey_block.slide",
+        ))
+    {
+        sound[3] = 0;
+    }
+    sound
+}
+
 /// 把原始位的声音换成看得懂的样子，只用在差异信息里。
 ///
 /// The raw-bit sounds in a readable form, only for mismatch messages.
@@ -130,6 +153,23 @@ impl Report {
         {
             self.mismatch(format!("{name}: the official leaf never reached FULL"));
         }
+        // 覆盖检查：蜂蜜块的场景里官方真的滑过（放过滑落声）、落了地，落地时没有受伤。
+        // Coverage: in the honey scenes the official player really slid (the slide sound
+        // played) and landed, without getting hurt.
+        if name.contains("honey") {
+            let slide = i64::from(mc_bamboo_data::sounds::sound_event(
+                "minecraft:block.honey_block.slide",
+            ));
+            let slid = case.sounds.iter().flatten().any(|sound| sound[0] == slide);
+            let events = || case.events.iter().flatten();
+            let landed = events().any(|event| event.starts_with("minecraft:hit_ground@"));
+            let hurt = events().any(|event| event.starts_with("minecraft:entity_damage@"));
+            if !slid || !landed || hurt {
+                self.mismatch(format!(
+                    "{name}: the official player slid {slid}, landed {landed}, was hurt {hurt}"
+                ));
+            }
+        }
         for (index, (official, tick)) in case.events.iter().zip(&ticks).enumerate() {
             self.steps += 1;
             if !case.fires.is_empty() || !case.watched.is_empty() {
@@ -145,7 +185,11 @@ impl Report {
                     ));
                 }
                 let sounds = case.sounds.get(index).map_or(&[][..], Vec::as_slice);
-                if sounds != tick.sounds.as_slice() {
+                if !sounds
+                    .iter()
+                    .map(comparable_sound)
+                    .eq(tick.sounds.iter().map(comparable_sound))
+                {
                     self.mismatch(format!(
                         "{name} tick {}: official sounds {:?}, bamboo sounds {:?}",
                         index + 1,

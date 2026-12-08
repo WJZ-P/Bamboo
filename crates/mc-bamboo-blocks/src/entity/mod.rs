@@ -23,6 +23,7 @@ pub mod eye_of_ender;
 pub mod firework_rocket;
 pub mod fishing_hook;
 pub mod hanging;
+pub mod honey_slide;
 mod identity;
 pub mod inside_effects;
 pub mod landing;

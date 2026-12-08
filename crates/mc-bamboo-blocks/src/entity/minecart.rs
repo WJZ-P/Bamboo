@@ -993,8 +993,47 @@ fn move_minecart(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx, 
     // `AbstractMinecart.move`: the old behaviour runs a stationary `applyEffectsFromBlocks()`
     // right after `super.move`, before a cart on rails is `setPos`-snapped back onto the rail.
     // The lava cells it touches are counted with the call at the end of the tick.
+    stationary_honey_slide(me, cart, ctx);
     if let Some(pitch) = stationary_fire_effects(me, ctx.blocks(), 0) {
         play_extinguish_sound(me, ctx, pitch);
+    }
+}
+
+/// 同一次原地 `applyEffectsFromBlocks()` 里的 `HoneyBlock.entityInside`：贴着蜂蜜块侧面就
+/// `doSlideMovement`，再 `maybeDoSlideEffects`。这一次滑落发生在 `comeOffTrack` 的空气阻力之前；
+/// 一刻末尾那次扫描再碰到蜂蜜块时速度已经慢下来，不会再滑。只有不着地、掉得够快时才读格子；
+/// 滑过一格之后 `getOldDeltaY` 就不够快了，剩下的格子不用再看。
+///
+/// `HoneyBlock.entityInside` within the same stationary `applyEffectsFromBlocks()`: against the
+/// side of a honey block the cart runs `doSlideMovement`, then `maybeDoSlideEffects`. This slide
+/// comes before `comeOffTrack`'s air drag; when the scan at the end of the tick reaches the honey
+/// again the cart is too slow to slide twice. Cells are read only while airborne and falling fast
+/// enough; after one slide `getOldDeltaY` is no longer fast enough, so the rest are skipped.
+fn stationary_honey_slide(me: &mut Entity, cart: &Minecart, ctx: &mut dyn EntityCtx) {
+    if !super::honey_slide::falls_fast_enough(me.on_ground, me.delta.y) {
+        return;
+    }
+    let inside = me.bounding_box().deflate(1.0e-5, 1.0e-5, 1.0e-5);
+    let view = ctx.blocks();
+    let mut slid = false;
+    'cells: for y in mth::floor(inside.min_y)..=mth::floor(inside.max_y) {
+        for z in mth::floor(inside.min_z)..=mth::floor(inside.max_z) {
+            for x in mth::floor(inside.min_x)..=mth::floor(inside.max_x) {
+                let pos = BlockPos::new(x, y, z);
+                if view.block_state(pos).is(blocks::HONEY_BLOCK)
+                    && super::honey_slide::against_side(pos, me.position, me.dimensions.0)
+                {
+                    slid = true;
+                    break 'cells;
+                }
+            }
+        }
+    }
+    if slid {
+        me.delta = super::honey_slide::slide_delta(me.delta);
+        me.reset_fall_distance();
+        let source = (!cart.silent).then_some(mc_bamboo_data::sounds::NEUTRAL);
+        ctx.emit(Command::HoneySlideEffects { source }, me);
     }
 }
 

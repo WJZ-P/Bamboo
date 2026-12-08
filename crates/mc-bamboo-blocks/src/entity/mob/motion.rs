@@ -1220,6 +1220,8 @@ fn entity_inside(
             DamageSource::environment(DamageKind::Cactus),
             1.0,
         );
+    } else if state.is(blocks::HONEY_BLOCK) {
+        honey_slide(me, mob, ctx, pos);
     } else if state.is(blocks::SWEET_BERRY_BUSH) && mob.mob_type != super::MobType::Fox {
         // 狐狸（和蜜蜂）不被浆果丛卡住也不扎。
         // Foxes (and bees) are neither slowed nor pricked by berry bushes.
@@ -1306,6 +1308,37 @@ fn entity_inside(
     } else if state.is_a(BlockAncestor::WitherRoseBlock) {
         wither_rose_withers(me, mob, ctx);
     }
+}
+
+/// `HoneyBlock.entityInside` 给生物：贴着侧面往下滑时 `doSlideMovement`（压住速度、清摔落距离），
+/// 再跑 `maybeDoSlideEffects`（活体都算）：两次世界随机数决定滑落声（静音的不出声）和实体事件 53。
+///
+/// `HoneyBlock.entityInside` for a mob: sliding down a side runs `doSlideMovement` (capping the
+/// speed, resetting the fall distance), then `maybeDoSlideEffects` (every living entity counts):
+/// two level-random rolls for the slide sound (none when silent) and entity event 53.
+fn honey_slide(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, pos: BlockPos) {
+    if !crate::entity::honey_slide::is_sliding_down(
+        pos,
+        me.on_ground,
+        me.position,
+        me.delta.y,
+        me.dimensions.0,
+    ) {
+        return;
+    }
+    me.delta = crate::entity::honey_slide::slide_delta(me.delta);
+    me.fall_distance = 0.0;
+    // `Entity.playSound` 用 `getSoundSource()`，和 [`living::play_sound`] 一样分敌对和中立。
+    // `Entity.playSound` uses `getSoundSource()`, split hostile / neutral as in
+    // [`living::play_sound`].
+    let source = (!mob.silent).then(|| {
+        if mob.mob_type.sound_is_hostile() || super::rabbit::is_evil(mob) {
+            mc_bamboo_data::sounds::HOSTILE
+        } else {
+            mc_bamboo_data::sounds::NEUTRAL
+        }
+    });
+    ctx.emit(Command::HoneySlideEffects { source }, me);
 }
 
 /// `WitherRoseBlock.getBeeInteractionEffect`：凋零 40 刻，等级 0。

@@ -60,6 +60,10 @@ pub enum PlayerContact {
     /// 玩家在气泡柱顶格，`sendBubbleColumnParticles` 要用世界随机数。
     /// The player is on a bubble column's top cell; the particles draw from the level random.
     BubbleParticles,
+    /// 玩家贴着蜂蜜块侧面滑下来（带他的脚点），`maybeDoSlideEffects` 要用世界随机数。
+    /// The player slid down the side of a honey block (with the feet position);
+    /// `maybeDoSlideEffects` draws from the level random.
+    HoneySlide(Vec3),
 }
 
 /// 活塞推完一名玩家后，`applyEffectsFromBlocks` 收集器里要写世界的动作，按官方的先后。
@@ -444,6 +448,30 @@ impl World<'_> {
                 PlayerContact::Done => {}
                 PlayerContact::BubbleParticles => {
                     crate::entity::bubble_column::send_particles(self, pos);
+                }
+                // `HoneyBlock.maybeDoSlideEffects`：`Player.playSound` 不发给自己（`PLAYERS`），
+                // 实体事件 53 发给跟踪他的人和他自己。
+                // `HoneyBlock.maybeDoSlideEffects`: `Player.playSound` skips the player himself
+                // (`PLAYERS`); entity event 53 goes to the trackers and the player.
+                PlayerContact::HoneySlide(at) => {
+                    if self.random().next_int(5) == 0 {
+                        self.play_sound(
+                            at,
+                            mc_bamboo_data::sounds::sound_event(
+                                "minecraft:block.honey_block.slide",
+                            ),
+                            mc_bamboo_data::sounds::PLAYERS,
+                            1.0,
+                            1.0,
+                            true,
+                        );
+                    }
+                    if self.random().next_int(5) == 0 {
+                        self.push_effect(crate::Effect::EntityEvent {
+                            entity: uid,
+                            event: 53,
+                        });
+                    }
                 }
                 PlayerContact::Block(entity) => {
                     crate::behaviour::entity_inside::entity_inside(self, pos, state, &entity)

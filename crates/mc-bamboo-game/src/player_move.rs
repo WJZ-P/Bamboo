@@ -746,6 +746,7 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
     }
     let start = player_environment::BlockEffectsStart::of(player);
     let mut collector = player_environment::InsideCollector::new();
+    let mut honey_slid = false;
     for visit in visits {
         let (pos, state) = (visit.pos, visit.state);
         if visit.block {
@@ -755,11 +756,9 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
             collector.advance_step(visit.step);
             let contact = player_cell::<false>(
                 player,
-                &mut region.pending_triggers,
                 &mut region.links,
                 &mut region.dimension_requests,
                 region.dim,
-                region.tick.game_time(),
                 pos,
                 state,
                 &mut collector,
@@ -807,6 +806,16 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
                     }
                 }
                 Cell::Wither => wither_rose(&mut region.hurt_parts(), id),
+                Cell::HoneySlide => {
+                    if !honey_slid {
+                        honey_slid = true;
+                        let now = region.tick.game_time();
+                        if let Some(player) = region.players.get_mut(&id) {
+                            honey_slide(player, now, &mut region.pending_triggers);
+                        }
+                        honey_slide_effects(region, id);
+                    }
+                }
                 Cell::PowderSnow => {
                     if let Some(player) = region.players.get_mut(&id) {
                         powder_snow(player, &region.chunks, &region.random);
@@ -920,6 +929,11 @@ enum Cell {
     /// 不在飞的玩家碰到气泡柱，带 `DRAG_DOWN`。
     /// A player not flying in a bubble column, with its `DRAG_DOWN`.
     Bubble(bool),
+    /// 贴着蜂蜜块侧面往下滑（`isSlidingDown`）：一次扫描里第一回由调用方跑 [`honey_slide`] 和
+    /// `maybeDoSlideEffects`。
+    /// Sliding down the side of a honey block (`isSlidingDown`): the first time in a scan the
+    /// caller runs [`honey_slide`] and `maybeDoSlideEffects`.
+    HoneySlide,
 }
 
 /// 玩家走 `Entity.handleOnAbove/InsideBubbleColumn`：玩家的 `canSimulateMovement()` 在服务端
@@ -935,14 +949,11 @@ pub(super) fn bubble_column(player: &mut Player, down: bool, above: bool) -> boo
     above
 }
 
-#[allow(clippy::too_many_arguments)]
 fn player_cell<const PISTON: bool>(
     player: &mut Player,
-    triggers: &mut Vec<crate::advancement_triggers::PendingEvent>,
     links: &mut crate::links::Links,
     requests: &mut Vec<crate::dimension_change::DimensionRequest>,
     dim: mc_bamboo_core::DimId,
-    now: i64,
     pos: BlockPos,
     state: BlockState,
     collector: &mut player_environment::InsideCollector,
@@ -972,7 +983,9 @@ fn player_cell<const PISTON: bool>(
             return Cell::Bubble(state.get(mc_bamboo_blocks::state::DRAG));
         }
     } else if state.is(blocks::HONEY_BLOCK) {
-        honey_slide_advancement(player, now, triggers, pos);
+        if honey_sliding(player, pos) {
+            return Cell::HoneySlide;
+        }
     } else if state.is(blocks::END_PORTAL) {
         crate::end_portal::player_inside(player, links, requests, dim, pos);
     } else if let Some(kind) = PortalKind::of(state) {
@@ -996,47 +1009,88 @@ fn player_cell<const PISTON: bool>(
     Cell::Done
 }
 
-/// `HoneyBlock.entityInside` 的 `maybeDoSlideAchievement`：贴着蜂蜜块侧面往下滑
-/// （`isSlidingDown`），游戏时间是 20 的倍数时触发 `HONEY_BLOCK_SLIDE`。滑落的速度和粒子
-/// 由客户端自己预测，这里只管进度。
+/// `HoneyBlock.isSlidingDown` 给玩家：不着地、贴着蜂蜜块侧面、往下掉得够快。
 ///
 /// Bamboo 不在服务端跑玩家的 `travel`（`deltaMovement` 没有重力），`getOldDeltaY(dy) <
 /// -0.08` 改用客户端报的竖直位移：滑落时两者都是上一段真正用来移动的竖直速度。
 ///
-/// `maybeDoSlideAchievement` of `HoneyBlock.entityInside`: sliding down the side of a
-/// honey block (`isSlidingDown`) fires `HONEY_BLOCK_SLIDE` when the game time is a
-/// multiple of 20. The client predicts the slide speed and particles; this only does the
-/// advancement. Bamboo does not run the player's `travel` on the server (no gravity on
-/// `deltaMovement`), so `getOldDeltaY(dy) < -0.08` reads the client's vertical
-/// displacement instead: while sliding both are the vertical speed the last move used.
-fn honey_slide_advancement(
-    player: &Player,
+/// `HoneyBlock.isSlidingDown` for a player: off the ground, against the side of a honey block
+/// and falling fast enough. Bamboo does not run the player's `travel` on the server (no gravity
+/// on `deltaMovement`), so `getOldDeltaY(dy) < -0.08` reads the client's vertical displacement
+/// instead: while sliding both are the vertical speed the last move used.
+fn honey_sliding(player: &Player, pos: BlockPos) -> bool {
+    const SLIDE_SPEED: f64 = -0.08;
+    // `getBbWidth()`：玩家各姿势的宽都是 0.6F。
+    // `getBbWidth()`: every player pose is 0.6F wide.
+    !player.on_ground
+        && player.motion.known_movement.y < SLIDE_SPEED
+        && entity::honey_slide::against_side(pos, player.position(), 0.6)
+}
+
+/// 玩家贴着蜂蜜块侧面滑下来：游戏时间是 20 的倍数就触发 `HONEY_BLOCK_SLIDE`
+/// （`maybeDoSlideAchievement`），再照 `doSlideMovement` 清摔落距离——不清的话滑到底会按整段高度
+/// 摔伤。滑落的速度由客户端自己算，服务端不改。官方滑过一格以后速度就慢了，同一次
+/// `applyEffectsFromBlocks` 里别的蜂蜜块不再算滑；Bamboo 不改速度，由调用方保证一次扫描只来一次。
+///
+/// A player sliding down the side of a honey block: fires `HONEY_BLOCK_SLIDE` when the game time
+/// is a multiple of 20 (`maybeDoSlideAchievement`), then resets the fall distance as
+/// `doSlideMovement` does; without that, reaching the bottom would hurt as a fall from the whole
+/// height. The client computes the slide speed itself and the server leaves it alone. In vanilla
+/// one slide slows the player so other honey cells of the same `applyEffectsFromBlocks` do not
+/// count; Bamboo keeps the speed, so the callers make sure this runs once per scan.
+fn honey_slide(
+    player: &mut Player,
     now: i64,
     triggers: &mut Vec<crate::advancement_triggers::PendingEvent>,
-    pos: BlockPos,
 ) {
-    const SLIDE_SPEED: f64 = -0.08;
-    const EDGE: f64 = 0.4375;
-    const EPSILON: f64 = 1.0e-7;
-    if now % 20 != 0 {
-        return;
-    }
-    let at = player.position();
-    // `getBbWidth() / 2.0F`：玩家各姿势的宽都是 0.6F。
-    // `getBbWidth() / 2.0F`: every player pose is 0.6F wide.
-    let reach = EDGE + f64::from(0.6_f32 / 2.0);
-    let sliding = !player.on_ground
-        && at.y <= f64::from(pos.y) + 0.9375 - EPSILON
-        && player.motion.known_movement.y < SLIDE_SPEED
-        && ((f64::from(pos.x) + 0.5 - at.x).abs() + EPSILON > reach
-            || (f64::from(pos.z) + 0.5 - at.z).abs() + EPSILON > reach);
-    if sliding {
+    if now % 20 == 0 {
         triggers.push(crate::advancement_triggers::PendingEvent {
             player: player.id,
             trigger: "minecraft:slide_down_block",
             payload: serde_json::json!({"block": "minecraft:honey_block"}),
         });
     }
+    player.motion.fall_distance = 0.0;
+}
+
+/// `HoneyBlock.maybeDoSlideEffects` 给玩家（玩家都是活体）：两次 `level.random.nextInt(5)`，
+/// 第一次中了走 `Player.playSound` 放滑落声（`PLAYERS`，不发给自己，也不看 `Silent`），第二次中了
+/// 广播实体事件 53（跟踪他的人和他自己）。
+///
+/// `HoneyBlock.maybeDoSlideEffects` for a player (always living): two `level.random.nextInt(5)`
+/// rolls; the first plays the slide sound through `Player.playSound` (`PLAYERS`, not sent to the
+/// player and regardless of `Silent`), the second broadcasts entity event 53 (to the trackers and
+/// the player).
+fn honey_slide_effects(region: &mut Region, id: PlayerId) {
+    let sound = region.random.source().next_int(5) == 0;
+    let event = region.random.source().next_int(5) == 0;
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let at = player.position();
+    let mut effects = Vec::new();
+    if sound {
+        effects.push(mc_bamboo_blocks::Effect::Sound {
+            sound: i32::from(mc_bamboo_data::sounds::sound_event(
+                "minecraft:block.honey_block.slide",
+            )),
+            source: mc_bamboo_data::sounds::PLAYERS,
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            volume: 1.0,
+            pitch: 1.0,
+            except_initiator: true,
+            seed: None,
+        });
+    }
+    if event {
+        effects.push(mc_bamboo_blocks::Effect::EntityEvent {
+            entity: id.0,
+            event: 53,
+        });
+    }
+    crate::interaction::send_effects(region, Some(id), &effects);
 }
 
 /// 压力板、绊线、大型垂滴叶眼里的这名玩家：活的、不忽略方块触发，碰撞盒、位置和着地都是

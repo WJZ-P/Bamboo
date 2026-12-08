@@ -374,6 +374,23 @@ fn sliding_down_a_honey_block_awards_sticky_situation() {
     assert!(fixture.awarded("minecraft:adventure/honey_block_slide"));
 }
 
+/// 滑落同时照 `doSlideMovement` 清摔落距离：滑到底不按整段高度摔伤。
+/// Sliding also resets the fall distance as `doSlideMovement` does, so the bottom does not hurt
+/// as a fall from the whole height.
+#[test]
+fn sliding_down_a_honey_block_resets_the_fall_distance() {
+    let mut fixture = Fixture::new();
+    let honey = BlockPos::new(0, Fixture::ground() + 3, 0);
+    fixture.place(honey, blocks::HONEY_BLOCK);
+    fixture.move_to(Vec3::new(1.2375, f64::from(honey.y) + 0.4, 0.5));
+    let player = fixture.player();
+    player.on_ground = false;
+    player.motion.known_movement = Vec3::new(0.0, -0.13, 0.0);
+    player.motion.fall_distance = 5.0;
+    crate::player_move::finish_tick(&mut fixture.region);
+    assert_eq!(fixture.player().motion.fall_distance, 0.0);
+}
+
 /// 站在蜂蜜块旁边不动不算滑落。
 #[test]
 fn standing_next_to_a_honey_block_does_not_count() {

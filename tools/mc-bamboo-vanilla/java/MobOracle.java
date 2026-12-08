@@ -832,6 +832,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("dripleaf")) {
                 cases += playDripleaf(official, out, only);
             }
+            if (only == null || only.startsWith("honey")) {
+                cases += playHoney(official, out, only);
+            }
             if (only == null || only.startsWith("thrown")) {
                 cases += playThrownScenes(official, out, only);
                 for (String name : List.of("thrown_throw_splash", "thrown_throw_splash_moving",
@@ -17010,6 +17013,148 @@ public final class MobOracle {
             out.write("{\"type\":\"dripleaf\",\"name\":" + jsonString(name)
                     + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
                     + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 实体贴着蜂蜜块侧面往下滑：`HoneyBlock.entityInside` 的 `isSlidingDown`（不着地、脚低于方块顶
+     * 1/16、`getOldDeltaY` 小于 -0.08、水平上贴着侧面）成立时 `doSlideMovement` 把下落速度压到
+     * -0.05 一档、清摔落距离，`maybeDoSlideEffects` 只给活体、矿车、TNT 和船：两次
+     * `level.random.nextInt(5)`，各自命中时放滑落声、广播实体事件 53。
+     * 蜂蜜墙在 x = 0、z = -2..2、y = 64..71，实体贴着墙的东侧（盒子正好碰到碰撞形状）带一点 z 速度从
+     * y = 76 掉下来，过了墙顶就带着速度滑，一路滑到地面。`_slow` 是盔甲架贴着墙从墙顶附近起步，`_push`
+     * 是盔甲架在墙半腰朝墙撞过去。只 tick 这一个实体，跑 100 刻；
+     * 逐刻比位置、速度、摔落距离、着地和是否移除，全部声音、实体事件、游戏事件（带来源）和世界随机源。
+     *
+     * Entities sliding down the side of honey blocks: when `HoneyBlock.entityInside`'s
+     * `isSlidingDown` holds (off the ground, the feet below 15/16 of the block, `getOldDeltaY`
+     * under -0.08, flush against a side), `doSlideMovement` caps the fall at the -0.05 step and
+     * resets the fall distance; `maybeDoSlideEffects`, for living entities, minecarts, TNT and
+     * boats only, rolls `level.random.nextInt(5)` twice for the slide sound and entity event 53.
+     * The honey wall stands at x = 0, z = -2..2, y = 64..71; the entity drops from y = 76 flush
+     * with its east side (the box just touching the collision shape) with a little z speed, slides
+     * at speed once past the top and on down to the floor. `_slow` starts an armor stand against
+     * the wall near its top; `_push` throws one into the wall halfway up. Only that entity ticks,
+     * for 100 ticks; compares the
+     * position, velocity, fall distance, ground and removed flags, every sound, entity event, game
+     * event (with its source) and the level random per tick.
+     */
+    private static int playHoney(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("honey_stand", "honey_stand_silent", "honey_stand_slow", "honey_stand_push",
+                "honey_item", "honey_tnt", "honey_minecart", "honey_boat")) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel level = FakeLevel.create(official);
+            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+            level.nextId = FIRST_ID;
+            level.spawned = new ArrayList<>();
+            level.tracked = new ArrayList<>();
+            level.soundLog = new ArrayList<>();
+            level.gameEventLog = new ArrayList<>();
+            level.gameEventSources = true;
+            level.getRandom().setSeed(1L);
+            level.gameTime = START_TIME;
+            List<Integer> entityEvents = new ArrayList<>();
+            level.packets = packet -> {
+                if (packet instanceof ClientboundEntityEventPacket ev) {
+                    entityEvents.add((int) ev.getEventId());
+                }
+            };
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            for (int z = -2; z <= 2; z++) {
+                for (int y = 64; y <= 71; y++) {
+                    level.blocks.put(BlockPos.asLong(0, y, z), Blocks.HONEY_BLOCK.defaultBlockState());
+                }
+            }
+            String blocks = blockArray(level.blocks);
+            // `[种类, x, y, z, dx, dy, dz, 静音]`：种类 0 盔甲架、1 物品、2 TNT、3 矿车、4 船。
+            // `[kind, x, y, z, dx, dy, dz, silent]`: kind 0 armor stand, 1 item, 2 TNT, 3 minecart,
+            // 4 boat.
+            double[] spawn = switch (name) {
+                case "honey_stand_silent" -> new double[] {0, 1.1875, 76.0, 0.5, 0.0, 0.0, 0.02, 1};
+                case "honey_stand_slow" -> new double[] {0, 1.1875, 71.5, 0.5, 0.0, 0.0, 0.0, 0};
+                case "honey_stand_push" -> new double[] {0, 1.4, 70.0, 0.5, -0.3, 0.0, 0.0, 0};
+                case "honey_item" -> new double[] {1, 1.0625, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+                case "honey_tnt" -> new double[] {2, 1.4276, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+                case "honey_minecart" -> new double[] {3, 1.4276, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+                case "honey_boat" -> new double[] {4, 1.6251, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+                default -> new double[] {0, 1.1875, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+            };
+            Entity entity = switch ((int) spawn[0]) {
+                case 1 -> new net.minecraft.world.entity.item.ItemEntity(level, spawn[1], spawn[2], spawn[3],
+                        new ItemStack(Items.STONE), spawn[4], spawn[5], spawn[6]);
+                case 2 -> {
+                    var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                    tnt.setFuse(200);
+                    yield tnt;
+                }
+                case 3 -> new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, level);
+                case 4 -> new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+                default -> EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND);
+            };
+            entity.setId(FIRST_ID);
+            setRandom(entity, 11L);
+            entity.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+            entity.setDeltaMovement(spawn[4], spawn[5], spawn[6]);
+            if (spawn[7] != 0) entity.setSilent(true);
+            if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) item.setPickUpDelay(40);
+            level.tracked.add(entity);
+            StringBuilder frames = new StringBuilder("[");
+            boolean slid = false;
+            for (int tick = 1; tick <= 100; tick++) {
+                level.gameTime++;
+                if (!entity.isRemoved()) {
+                    if (entity instanceof Mob mob) mob.checkDespawn();
+                    entity.commonTick();
+                    entity.tick();
+                }
+                Vec3 v = entity.getDeltaMovement();
+                // 滑落：在空中往下走得比 0.1 快，摔落距离却一直是 0（每刻都被清掉）。
+                // Sliding: airborne and falling faster than 0.1, yet with no fall distance (it is
+                // reset every tick).
+                slid |= !entity.onGround() && entity.fallDistance == 0.0 && v.y < -0.1;
+                if (tick > 1) frames.append(',');
+                frames.append("{\"entity\":[").append(Double.doubleToRawLongBits(entity.getX()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getY()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getZ()))
+                        .append(',').append(Double.doubleToRawLongBits(v.x))
+                        .append(',').append(Double.doubleToRawLongBits(v.y))
+                        .append(',').append(Double.doubleToRawLongBits(v.z))
+                        .append(',').append(Double.doubleToRawLongBits(entity.fallDistance))
+                        .append(',').append(entity.onGround() ? 1 : 0)
+                        .append(',').append(entity.isRemoved() ? 1 : 0).append("],\"sounds\":[");
+                for (int i = 0; i < level.soundLog.size(); i++) {
+                    if (i > 0) frames.append(',');
+                    frames.append(Arrays.toString(level.soundLog.get(i)).replace(" ", ""));
+                }
+                level.soundLog.clear();
+                frames.append("],\"entityEvents\":").append(entityEvents.toString().replace(" ", ""));
+                entityEvents.clear();
+                frames.append(",\"gameEvents\":[");
+                for (int i = 0; i < level.gameEventLog.size(); i++) {
+                    if (i > 0) frames.append(',');
+                    frames.append(jsonString(level.gameEventLog.get(i)));
+                }
+                level.gameEventLog.clear();
+                frames.append("],\"levelSeed\":").append(levelSeed(level)).append('}');
+            }
+            frames.append(']');
+            if (!slid) {
+                throw new IllegalStateException(name + ": the official entity never slid down the honey");
+            }
+            out.write("{\"type\":\"honey\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks
+                    + ",\"spawn\":" + Arrays.toString(spawn).replace(" ", "")
                     + ",\"frames\":" + frames + "}\n");
             out.flush();
             cases++;
@@ -34751,6 +34896,35 @@ public final class MobOracle {
             all.add(walk);
         }
 
+        /**
+         * 玩家贴着蜂蜜墙东侧往下滑：客户端每刻报一次坐标，按滑落速度 `getNewDeltaY(-0.05)` 往下走，
+         * 最后落到地面。`HoneyBlock.entityInside` 每刻清摔落距离，所以滑了 7 格落地也不摔伤；滑的时候
+         * 两次世界随机数决定滑落声。比游戏事件（落地、受伤）和滑落声。
+         *
+         * A player sliding down the east side of a honey wall: the client reports a position every
+         * tick, moving down at the slide speed `getNewDeltaY(-0.05)`, and finally lands. Since
+         * `HoneyBlock.entityInside` resets the fall distance every tick, landing after sliding
+         * seven blocks does no damage; while sliding two level-random rolls decide the slide
+         * sound. Compares the game events (landing, damage) and the slide sounds.
+         */
+        private static void honey(List<Sc> all) {
+            Sc slide = new Sc("honey_slide", 62);
+            for (int y = 64; y <= 70; y++) {
+                slide.block(4, y, 0, Blocks.HONEY_BLOCK.defaultBlockState());
+            }
+            slide.watch(4, 64, 0);
+            slide.player();
+            // 盒子的西边正好贴着蜂蜜块碰撞形状的东边（x = 4 + 15/16）。
+            // The box's west face rests on the east face of the honey collision shape (x = 4 + 15/16).
+            double x = 4.9375 + 0.3;
+            slide.teleport(1, 0, x, 71.0, 0.5);
+            for (int tick = 3; tick <= 56; tick++) {
+                slide.move(tick, 0, x, 71.0 - 0.1274 * (tick - 2), 0.5, false);
+            }
+            slide.move(57, 0, x, 64.0, 0.5, true);
+            all.add(slide);
+        }
+
         static List<Sc> scenes(Official official) {
             List<Sc> all = new ArrayList<>();
             containers(all);
@@ -34767,6 +34941,7 @@ public final class MobOracle {
             rideFollowups(all);
             fire(all);
             dripleaf(all);
+            honey(all);
             return all;
         }
 
@@ -36348,6 +36523,8 @@ public final class MobOracle {
                     net.minecraft.sounds.SoundEvents.BIG_DRIPLEAF_TILT_DOWN);
             int tiltUp = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
                     net.minecraft.sounds.SoundEvents.BIG_DRIPLEAF_TILT_UP);
+            int honeySlide = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.HONEY_BLOCK_SLIDE);
             if (world.soundLog != null) world.soundLog.clear();
             JsonArray menus = new JsonArray();
             int sequence = 0;
@@ -36550,7 +36727,7 @@ public final class MobOracle {
                     JsonArray heard = new JsonArray();
                     for (long[] sound : world.soundLog) {
                         if (sound[0] != extinguish && sound[0] != burn && sound[0] != tiltDown
-                                && sound[0] != tiltUp) continue;
+                                && sound[0] != tiltUp && sound[0] != honeySlide) continue;
                         JsonArray one = new JsonArray();
                         for (long part : sound) one.add(part);
                         heard.add(one);

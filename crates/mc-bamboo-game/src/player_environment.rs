@@ -328,6 +328,9 @@ pub(crate) struct PushEffects {
     pub(crate) start: BlockEffectsStart,
     pub(crate) collector: InsideCollector,
     pub(crate) stopped: bool,
+    /// 这次推动里已经贴着蜂蜜块滑过一回（之后的蜂蜜块不再算）。
+    /// Already slid down a honey block once in this push (later honey cells do not count).
+    pub(crate) honey_slid: bool,
 }
 
 impl PushEffects {
@@ -337,6 +340,7 @@ impl PushEffects {
             start: BlockEffectsStart::of(player),
             collector: InsideCollector::new(),
             stopped: false,
+            honey_slid: false,
         }
     }
 }

@@ -905,7 +905,9 @@ impl Entity {
             let first_visit = !visited.contains(&pos);
             if inside_block && first_visit {
                 visited.push(pos);
-                self.block_inside(state);
+                if self.block_inside(state, pos) {
+                    triggers.honey_slides += 1;
+                }
                 // 先记下来：矿车走到这里时 `kind` 被临时换走了，放回之后再 `setAsInsidePortal`。
                 // `EndPortalBlock.entityInside` 的片尾那一支只给玩家，别的实体一律计时。
                 // Noted for later: a minecart's `kind` is swapped out here and
@@ -988,13 +990,33 @@ impl Entity {
         }
     }
 
-    /// `entityInside` 里只改实体自己的部分：蜘蛛网和细雪。压力板和绊线另外交回去。
+    /// `entityInside` 里只改实体自己的部分：蜘蛛网和细雪的减速，贴着蜂蜜块侧面的滑落
+    /// （`doSlideMovement`）。压力板和绊线另外交回去。返回这一格有没有让实体滑下来，
+    /// `maybeDoSlideEffects` 由 [`InsideTriggers::emit`] 接着做。
     ///
     /// 细雪在实体水平移动时还会消耗一个世界随机来生成粒子，那个不在范围里。
-    fn block_inside(&mut self, state: BlockState) {
+    ///
+    /// The parts of `entityInside` that only touch the entity: cobweb and powder snow slowdown
+    /// and the slide down the side of a honey block (`doSlideMovement`). Pressure plates and
+    /// tripwires go back separately. Returns whether this cell made the entity slide;
+    /// [`InsideTriggers::emit`] does `maybeDoSlideEffects` afterwards.
+    fn block_inside(&mut self, state: BlockState, pos: BlockPos) -> bool {
         if let Some(multiplier) = stuck_multiplier(state) {
             self.make_stuck_in_block(multiplier);
+        } else if state.is(blocks::HONEY_BLOCK)
+            && super::honey_slide::is_sliding_down(
+                pos,
+                self.on_ground,
+                self.position,
+                self.delta.y,
+                self.dimensions.0,
+            )
+        {
+            self.delta = super::honey_slide::slide_delta(self.delta);
+            self.reset_fall_distance();
+            return true;
         }
+        false
     }
 
     /// `canUsePortal(false)` 通过后才让传送门登记计时。
@@ -1073,6 +1095,10 @@ pub(crate) struct InsideTriggers {
     /// Layered cauldrons a burning arrow or thrown item entered: each is lowered one level
     /// when `mayInteract` allows, with the state read at the visit.
     cauldron_fires: Vec<(BlockPos, BlockState)>,
+    /// 贴着蜂蜜块侧面滑下来的次数（每格一次）：矿车、TNT 和船各跑一次 `maybeDoSlideEffects`。
+    /// Slides down the side of a honey block (one per cell): minecarts, TNT and boats run
+    /// `maybeDoSlideEffects` once for each.
+    honey_slides: u8,
 }
 
 impl InsideTriggers {
@@ -1096,6 +1122,13 @@ impl InsideTriggers {
     pub(crate) fn emit(self, me: &mut Entity, ctx: &mut dyn EntityCtx) {
         if let Some(pos) = self.sculk_sensor_step {
             ctx.emit(Command::StepOnSculkSensor { pos }, me);
+        }
+        if self.honey_slides > 0
+            && let Some(source) = honey_slide_sound(me)
+        {
+            for _ in 0..self.honey_slides {
+                ctx.emit(Command::HoneySlideEffects { source }, me);
+            }
         }
         for pos in self.bubble_particles {
             ctx.emit(Command::BubbleColumnParticles { pos }, me);
@@ -1124,6 +1157,13 @@ impl InsideTriggers {
     ///
     /// Run directly when the caller already holds the `World`.
     pub(crate) fn apply(self, me: &mut Entity, world: &mut world::World) {
+        if self.honey_slides > 0
+            && let Some(source) = honey_slide_sound(me)
+        {
+            for _ in 0..self.honey_slides {
+                super::ctx::apply(Command::HoneySlideEffects { source }, me, world);
+            }
+        }
         for pos in self.bubble_particles {
             super::bubble_column::send_particles(world, pos);
         }
@@ -1141,6 +1181,22 @@ impl InsideTriggers {
             entity_inside::entity_inside(world, pos, state, &entity);
         }
     }
+}
+
+/// `HoneyBlock.doesEntityDoHoneyBlockSlideEffects` 里的非活体（矿车、TNT 和船）给出滑落声的音源
+/// （`Entity.getSoundSource()` 都是 `NEUTRAL`，静音的给空）；别的实体不跑 `maybeDoSlideEffects`。
+///
+/// For the non-living entities of `HoneyBlock.doesEntityDoHoneyBlockSlideEffects` (minecarts,
+/// TNT and boats), the slide sound's source (`Entity.getSoundSource()` is `NEUTRAL` for all of
+/// them, none when silent); other entities skip `maybeDoSlideEffects`.
+fn honey_slide_sound(me: &Entity) -> Option<Option<mc_bamboo_data::sounds::SoundSource>> {
+    let silent = match &me.kind {
+        EntityKind::Tnt(_) => false,
+        EntityKind::Minecart(cart) => cart.silent,
+        EntityKind::Boat(boat) => boat.silent,
+        _ => return None,
+    };
+    Some((!silent).then_some(mc_bamboo_data::sounds::NEUTRAL))
 }
 
 /// `Projectile.getOwner()`：箭和蛋这类弹射物记着的主人。
