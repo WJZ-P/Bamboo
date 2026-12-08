@@ -304,6 +304,10 @@ pub(crate) fn arrive(
         player.entered_nether_position = Some(player.position());
     }
     player.dim = to;
+    // `isChangingDimension = true`（在重生包之前），等新维度的传送确认才清掉。
+    // `isChangingDimension = true` (before the respawn packet), cleared by the confirmation of
+    // the teleport in the new dimension.
+    player.teleport.changing_dimension = true;
     let permission_level = player.permission_level;
     let game_mode = player.game_mode;
     let Some(info) = spawn_info(region, id) else {
@@ -345,7 +349,7 @@ pub(crate) fn arrive(
         player.head_yaw = yaw;
         player.pitch = pitch;
         crate::movement::teleport(player, links, player_grid, tick, position);
-        player.motion = crate::player_move::Motion::new(position);
+        player.motion.renew_keeping_client_load(position);
         player.chunks.sender.set_now(now);
         crate::chunk_tracking::update_player_view(
             player,

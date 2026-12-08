@@ -39,6 +39,13 @@ pub(crate) struct Teleport {
     pub(crate) awaiting_position: Option<Vec3>,
     /// 最新一次传送发出的时刻。
     pub(crate) sent_at: RegionTick,
+    /// 官方 `ServerPlayer.isChangingDimension`：跨维度传送时置真，客户端确认（id 对上的）
+    /// 传送之后清掉。这期间除末影珍珠外什么伤害都不吃，传送门冷却也不走。
+    ///
+    /// Vanilla `ServerPlayer.isChangingDimension`: set by a cross-dimension teleport and
+    /// cleared once the client confirms the teleport with the matching id. Meanwhile no
+    /// damage but ender pearls lands and the portal cooldown stands still.
+    pub(crate) changing_dimension: bool,
 }
 
 impl Teleport {
