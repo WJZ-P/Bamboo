@@ -838,6 +838,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("fluid_entity")) {
                 cases += playFluidEntity(official, out, only);
             }
+            if (only == null || only.startsWith("item_fire")) {
+                cases += playItemFire(official, out, only);
+            }
             if (only == null || only.startsWith("thrown")) {
                 cases += playThrownScenes(official, out, only);
                 for (String name : List.of("thrown_throw_splash", "thrown_throw_splash_moving",
@@ -17392,6 +17395,113 @@ public final class MobOracle {
                     + ",\"frames\":" + frames + "}\n");
             out.flush();
             cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 掉落物的火和灭火的先后（`Entity.applyEffectsFromBlocks` 的 `StepBasedCollector`）：同一步里
+     * `FIRE_IGNITE`、`LAVA_IGNITE` 和它们后面的受伤都排在 `EXTINGUISH` 之前。
+     * `_powder_snow`：着火 100 刻的物品从 y = 66 掉进 (0, 64, 0) 的细雪，`PowderSnowBlock.entityInside`
+     * 的 `runBefore(EXTINGUISH)` 看它着火、`mobGriefing` 开着就 `destroyBlock` 这格，再灭火（灭火声）；
+     * `_powder_snow_no_grief` 关掉 `mobGriefing`，只灭火，细雪留着。`_water_fire`：不着火的物品横跨
+     * 一格水源和一格火，同一步里先被火点着、挨一下，再被水灭掉，每刻收尾都不着火。
+     * 只 tick 这一个实体，帧同 `playHoney`，另外逐刻比剩余着火刻数。
+     *
+     * Fire and extinguishing order on an item (the `StepBasedCollector` in
+     * `Entity.applyEffectsFromBlocks`): within a step `FIRE_IGNITE`, `LAVA_IGNITE` and the hurts after
+     * them all come before `EXTINGUISH`. `_powder_snow`: an item burning for 100 ticks drops from
+     * y = 66 into powder snow at (0, 64, 0); `PowderSnowBlock.entityInside`'s `runBefore(EXTINGUISH)`
+     * sees it burn and, with `mobGriefing` on, runs `destroyBlock` on the cell before the fire is put
+     * out (extinguish sound). `_powder_snow_no_grief` turns `mobGriefing` off: only the fire goes out
+     * and the snow stays. `_water_fire`: an item not burning straddles a water source and a fire; in
+     * one step the fire lights and hurts it and the water then puts it out, so it ends every tick
+     * unlit. Only that entity ticks; frames as in `playHoney`, plus the remaining fire ticks per tick.
+     */
+    private static int playItemFire(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("item_fire_powder_snow", "item_fire_powder_snow_no_grief", "item_fire_water_fire")) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean noGrief = name.endsWith("_no_grief");
+            boolean water = name.equals("item_fire_water_fire");
+            boolean previousGrief = official.gameRules.get(GameRules.MOB_GRIEFING);
+            setRule(official, GameRules.MOB_GRIEFING, !noGrief);
+            try {
+                List<Integer> entityEvents = new ArrayList<>();
+                FakeLevel level = singleEntityLevel(official, entityEvents);
+                for (int x = -3; x <= 3; x++) {
+                    for (int z = -3; z <= 3; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                if (water) {
+                    // 一条 z = 0 的槽：x = 0 水源、x = 1 火，四周石墙。
+                    // A slot along z = 0: a water source at x = 0, fire at x = 1, stone walls around.
+                    for (int y = 64; y <= 65; y++) {
+                        for (int x = -1; x <= 2; x++) {
+                            level.blocks.put(BlockPos.asLong(x, y, -1), Blocks.STONE.defaultBlockState());
+                            level.blocks.put(BlockPos.asLong(x, y, 1), Blocks.STONE.defaultBlockState());
+                        }
+                        level.blocks.put(BlockPos.asLong(-1, y, 0), Blocks.STONE.defaultBlockState());
+                        level.blocks.put(BlockPos.asLong(2, y, 0), Blocks.STONE.defaultBlockState());
+                    }
+                    level.blocks.put(BlockPos.asLong(0, 64, 0), Blocks.WATER.defaultBlockState());
+                    level.blocks.put(BlockPos.asLong(1, 64, 0), Blocks.FIRE.defaultBlockState());
+                } else {
+                    for (int x = -1; x <= 1; x++) {
+                        for (int z = -1; z <= 1; z++) {
+                            level.blocks.put(BlockPos.asLong(x, 64, z), Blocks.POWDER_SNOW.defaultBlockState());
+                        }
+                    }
+                }
+                String blocks = blockArray(level.blocks);
+                double[] spawn = water
+                        ? new double[] {1, 1.0, 64.0, 0.5, 0.0, 0.0, 0.0, 0}
+                        : new double[] {1, 0.5, 66.0, 0.5, 0.0, 0.0, 0.0, 0};
+                int fireTicks = water ? 0 : 100;
+                var entity = new net.minecraft.world.entity.item.ItemEntity(level, spawn[1], spawn[2], spawn[3],
+                        new ItemStack(Items.STONE), spawn[4], spawn[5], spawn[6]);
+                entity.setId(FIRST_ID);
+                setRandom(entity, 11L);
+                entity.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+                entity.setDeltaMovement(spawn[4], spawn[5], spawn[6]);
+                entity.setPickUpDelay(40);
+                entity.setRemainingFireTicks(fireTicks);
+                level.tracked.add(entity);
+                List<Integer> fire = new ArrayList<>();
+                boolean[] melted = {false};
+                boolean[] putOut = {false};
+                String frames = singleEntityFrames(level, entity, 30, entityEvents, e -> {
+                    boolean destroyed = false;
+                    boolean damaged = false;
+                    for (String event : level.gameEventLog) {
+                        destroyed |= event.contains("block_destroy");
+                        damaged |= event.contains("entity_damage");
+                    }
+                    int before = fire.isEmpty() ? fireTicks : fire.get(fire.size() - 1);
+                    int now = e.getRemainingFireTicks();
+                    fire.add(now);
+                    melted[0] |= destroyed;
+                    // 细雪：着着火进来、这一刻灭了；水和火：这一刻挨了火、收尾不着。
+                    // Powder snow: burning on entry and put out this tick; water and fire: hurt by the
+                    // fire this tick and unlit at its end.
+                    putOut[0] |= water ? damaged && now <= 0 : before > 0 && now <= 0;
+                });
+                if (!putOut[0] || melted[0] == (noGrief || water)) {
+                    throw new IllegalStateException(name + ": the official item did not show the fire order");
+                }
+                out.write("{\"type\":\"fluidEntity\",\"name\":" + jsonString(name)
+                        + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                        + ",\"blocks\":" + blocks
+                        + ",\"spawn\":" + Arrays.toString(spawn).replace(" ", "")
+                        + ",\"fireTicks\":" + fireTicks
+                        + ",\"fire\":" + fire.toString().replace(" ", "")
+                        + ",\"frames\":" + frames + "}\n");
+                out.flush();
+                cases++;
+            } finally {
+                setRule(official, GameRules.MOB_GRIEFING, previousGrief);
+            }
         }
         return cases;
     }

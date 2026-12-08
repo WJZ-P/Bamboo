@@ -920,6 +920,9 @@ impl Entity {
                 {
                     triggers.cells.push((pos, state));
                 }
+                if matches!(self.kind, super::EntityKind::Item(_)) {
+                    self.item_extinguish_inside(world, state, pos, (from, to), triggers);
+                }
                 // `BubbleColumnBlock.entityInside` 只在 `isPrecise` 时起作用。船的覆写要用船
                 // 自己的状态，记下来交给船；别的实体当场改速度，粒子和世界随机数交给调用方。
                 // `BubbleColumnBlock.entityInside` acts only when `isPrecise`. Boats get the
@@ -955,12 +958,11 @@ impl Entity {
                 }
                 self.remaining_fire_ticks = self.remaining_fire_ticks.min(0);
             }
-            // 掉落物也一样：`WaterFluid.entityInside` 的 `EXTINGUISH`，灭火声由调用方看前后对比放。
-            // Items too: `WaterFluid.entityInside`'s `EXTINGUISH`; the caller plays the extinguish
-            // sound from the before / after comparison.
-            if self.remaining_fire_ticks > 0
-                && (projectile || matches!(self.kind, super::EntityKind::Item(_)))
-            {
+            // 箭和蛋：`WaterFluid.entityInside` 的 `EXTINGUISH` 当场做。掉落物的要排到火和岩浆之后，
+            // 见 [`Self::item_extinguish_inside`]。
+            // Arrows and eggs: `WaterFluid.entityInside`'s `EXTINGUISH` right away. An item's waits
+            // until after fire and lava; see [`Self::item_extinguish_inside`].
+            if self.remaining_fire_ticks > 0 && projectile {
                 self.extinguish_projectile_in_water(world, pos, from, to);
             }
             true
@@ -976,17 +978,58 @@ impl Entity {
         from: Vec3,
         to: Vec3,
     ) {
+        if self.touches_water(world, pos, from, to) {
+            self.remaining_fire_ticks = 0;
+        }
+    }
+
+    /// `collidedWithFluid` 落在水上：这一段移动扫过这格水的流体形状，`WaterFluid.entityInside`
+    /// 就排一次 `EXTINGUISH`。
+    ///
+    /// `collidedWithFluid` for water: when this move sweeps through the cell's water shape,
+    /// `WaterFluid.entityInside` queues one `EXTINGUISH`.
+    fn touches_water(&self, world: &dyn BlockView, pos: BlockPos, from: Vec3, to: Vec3) -> bool {
         let fluid = world.fluid_state(pos);
         if !fluid.is_tagged(fluid_tags::WATER) {
-            return;
+            return false;
         }
         let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
         let height = f64::from(world.fluid_height(fluid, pos));
         let fluid_box = Aabb::new(x, y, z, x + 1.0, y + height, z + 1.0);
-        // WaterFluid.entityInside 只在扫过实际流体形状时熄火。
-        // WaterFluid.entityInside extinguishes on intersection with the swept fluid shape.
-        if self.collided_with_shape_moving_from(from, to, &[fluid_box]) {
-            self.remaining_fire_ticks = 0;
+        self.collided_with_shape_moving_from(from, to, &[fluid_box])
+    }
+
+    /// 掉落物第一次进一格时排下的 `EXTINGUISH`：`PowderSnowBlock.entityInside` 还在它前面
+    /// `runBefore` 一步「着火、`mobGriefing` 开着就 `destroyBlock` 这格细雪」，`WaterFluid.entityInside`
+    /// 只排 `EXTINGUISH`。官方按步按类型跑：同一步里 `FIRE_IGNITE`、`LAVA_IGNITE` 和它们后面的受伤
+    /// 都在 `EXTINGUISH` 之前，所以泡在水里挨着火的物品最后是灭的。物品一刻走不到一格时所有格子
+    /// 都在同一步，这里只记下来，`item_block_effects` 在火和岩浆之后统一做。不着火的物品也要记：
+    /// 同一步里可能先被火点着。只看已经读出来的方块状态，不另外查表。
+    ///
+    /// The `EXTINGUISH` an item queues on its first visit to a cell: `PowderSnowBlock.entityInside`
+    /// runs `destroyBlock` on the powder snow before it when the item burns and `mobGriefing` is
+    /// on, `WaterFluid.entityInside` only queues `EXTINGUISH`. Vanilla runs step by step and type
+    /// by type: within a step `FIRE_IGNITE`, `LAVA_IGNITE` and the hurts after them all come
+    /// before `EXTINGUISH`, so an item in water touching fire ends up put out. An item moving
+    /// less than a block a tick has every cell in one step, so this only takes notes and
+    /// `item_block_effects` does them after fire and lava. Items not burning take notes too: the
+    /// same step may light them first. Only the state already read is looked at.
+    fn item_extinguish_inside(
+        &self,
+        world: &dyn BlockView,
+        state: BlockState,
+        pos: BlockPos,
+        (from, to): (Vec3, Vec3),
+        triggers: &mut InsideTriggers,
+    ) {
+        if state.is_a(BlockAncestor::PowderSnowBlock) {
+            triggers.item_powder_snow.push(pos);
+            triggers.item_extinguish = true;
+        } else if !triggers.item_extinguish
+            && state.fluid().is_tagged(fluid_tags::WATER)
+            && self.touches_water(world, pos, from, to)
+        {
+            triggers.item_extinguish = true;
         }
     }
 
@@ -1099,6 +1142,12 @@ pub(crate) struct InsideTriggers {
     /// Slides down the side of a honey block (one per cell): minecarts, TNT and boats run
     /// `maybeDoSlideEffects` once for each.
     honey_slides: u8,
+    /// 掉落物进过的细雪格，按访问顺序：`EXTINGUISH` 之前着火就烧掉。
+    /// Powder snow cells an item entered, in visit order: melted before `EXTINGUISH` if burning.
+    item_powder_snow: Vec<BlockPos>,
+    /// 掉落物这一刻排下了 `EXTINGUISH`（水或细雪）。
+    /// Whether an item queued `EXTINGUISH` (water or powder snow) this tick.
+    item_extinguish: bool,
 }
 
 impl InsideTriggers {
@@ -1107,6 +1156,15 @@ impl InsideTriggers {
     /// How many `lavaHurt` calls this `applyEffectsFromBlocks` queued (one per lava cell).
     pub(crate) const fn lava_hits(&self) -> u32 {
         self.lava
+    }
+
+    /// 取走掉落物排下的 `EXTINGUISH`：没排就是 `None`，排了就带上要先烧掉的细雪格。
+    ///
+    /// Take the `EXTINGUISH` an item queued: `None` when it queued none, else the powder snow
+    /// cells to melt first.
+    pub(crate) fn take_item_extinguish(&mut self) -> Option<Vec<BlockPos>> {
+        std::mem::take(&mut self.item_extinguish)
+            .then(|| std::mem::take(&mut self.item_powder_snow))
     }
 
     /// 取走船穿过的气泡柱格子，由船自己按官方顺序处理。

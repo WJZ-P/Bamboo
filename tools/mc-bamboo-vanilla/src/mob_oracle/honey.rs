@@ -1,18 +1,23 @@
-//! 只 tick 一个实体的逐刻对拍，两类场景共用：
+//! 只 tick 一个实体的逐刻对拍，三类场景共用：
 //! - `honey_*`：实体贴着蜂蜜块侧面往下滑。盔甲架（出声 / 静音 / 贴墙慢慢起步 / 半腰撞墙）、掉落物、
 //!   TNT、矿车和船贴着蜂蜜墙掉下来，一路滑到地面（官方 `MobOracle.playHoney`）；
 //! - `fluid_entity_*`：点燃的 TNT 掉进流动的水里、泡在流动的岩浆里，末影之眼往上飞进流动的水层
-//!   （官方 `MobOracle.playFluidEntity`）。
+//!   （官方 `MobOracle.playFluidEntity`）；
+//! - `item_fire_*`：着火的掉落物掉进细雪（开 / 关 `mobGriefing`），不着火的掉落物横跨水和火
+//!   （官方 `MobOracle.playItemFire`），另外逐刻比剩余着火刻数。
 //!
 //! 逐刻比位置、速度、摔落距离、着地和是否移除，全部声音、实体事件、游戏事件（带来源）和世界随机源；
 //! 两侧都不滤声音和事件。
 //!
-//! Tick-by-tick comparisons where only one entity ticks, shared by two families:
+//! Tick-by-tick comparisons where only one entity ticks, shared by three families:
 //! - `honey_*`: entities sliding down the side of honey blocks. Armor stands (audible, silent,
 //!   starting slowly against the wall and thrown into it halfway up), an item, TNT, a minecart and
 //!   a boat drop along a honey wall and slide to the floor (`MobOracle.playHoney`);
 //! - `fluid_entity_*`: primed TNT dropped into flowing water or sitting in flowing lava, and an
-//!   eye of ender flying up into a flowing water layer (`MobOracle.playFluidEntity`).
+//!   eye of ender flying up into a flowing water layer (`MobOracle.playFluidEntity`);
+//! - `item_fire_*`: a burning item dropped into powder snow (with `mobGriefing` on and off) and an
+//!   unlit item straddling water and fire (`MobOracle.playItemFire`), also comparing the remaining
+//!   fire ticks per tick.
 //!
 //! Compares the position, velocity, fall distance, ground and removed flags, every sound, entity
 //! event, game event (with its source) and the level random per tick; neither side filters sounds
@@ -48,6 +53,12 @@ pub(super) struct HoneyCase {
     /// 末影之眼 `signalTo` 的目标点。 / The eye of ender's `signalTo` target.
     #[serde(default)]
     target: Option<[f64; 3]>,
+    /// 开场的剩余着火刻数。 / Remaining fire ticks at the start.
+    #[serde(default)]
+    fire_ticks: i32,
+    /// `item_fire_*`：每刻结束时的剩余着火刻数。 / `item_fire_*`: remaining fire ticks after each tick.
+    #[serde(default)]
+    fire: Option<Vec<i32>>,
     frames: Vec<HoneyFrame>,
 }
 
@@ -137,6 +148,7 @@ impl Report {
     pub(super) fn replay_honey(&mut self, case: &HoneyCase) {
         self.cases += 1;
         let mut level = super::arrow_deflect::projectile_level(case.first_id);
+        level.rules.mob_griefing = !case.name.ends_with("_no_grief");
         level.blocks = case
             .blocks
             .iter()
@@ -148,6 +160,9 @@ impl Report {
         let uid = {
             let mut world = World::new(&mut level, &mut ticks);
             let uid = spawn(&mut world, &case.spawn, case.target);
+            world.with_entity_mut(uid, &mut |entity| {
+                entity.remaining_fire_ticks = case.fire_ticks;
+            });
             let _ = world.drain_effects();
             uid
         };
@@ -245,6 +260,16 @@ impl Report {
                     i64::from(e.removed),
                 ]
             });
+            if let Some(fire) = &case.fire {
+                let ours = entity.as_ref().map_or(0, |e| e.remaining_fire_ticks);
+                if fire.get(index) != Some(&ours) {
+                    self.mismatch(format!(
+                        "{} tick {tick}: official fire ticks {:?}, bamboo {ours}",
+                        case.name,
+                        fire.get(index)
+                    ));
+                }
+            }
             let ours = HoneyFrame {
                 entity: row,
                 sounds: sounds_heard,
@@ -252,7 +277,11 @@ impl Report {
                 game_events,
                 level_seed: level.random.source().seed(),
             };
-            slid |= if case.name.starts_with("honey") {
+            slid |= if case.name.starts_with("item_fire") {
+                // 官方一侧已经查过这一族的覆盖（`playItemFire`），这里只要它跑过。
+                // The official side checked this family's coverage (`playItemFire`).
+                true
+            } else if case.name.starts_with("honey") {
                 expected.entity[7] == 0
                     && expected.entity[6] == 0
                     && f64::from_bits(expected.entity[4] as u64) < -0.1
