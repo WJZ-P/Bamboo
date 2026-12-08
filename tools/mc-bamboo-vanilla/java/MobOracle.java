@@ -829,6 +829,24 @@ public final class MobOracle {
             if (only == null || only.startsWith("pressure_plate")) {
                 cases += playPressurePlates(official, out, only);
             }
+            if (only == null || only.startsWith("dripleaf")) {
+                cases += playDripleaf(official, out, only);
+            }
+            if (only == null || only.startsWith("honey")) {
+                cases += playHoney(official, out, only);
+            }
+            if (only == null || only.startsWith("fluid_entity")) {
+                cases += playFluidEntity(official, out, only);
+            }
+            if (only == null || only.startsWith("item_fire")) {
+                cases += playItemFire(official, out, only);
+            }
+            if (only == null || only.startsWith("rider_splash")) {
+                cases += playRiderSplash(official, out, only);
+            }
+            if (only == null || only.startsWith("push_override")) {
+                cases += playPushOverride(official, out, only);
+            }
             if (only == null || only.startsWith("thrown")) {
                 cases += playThrownScenes(official, out, only);
                 for (String name : List.of("thrown_throw_splash", "thrown_throw_splash_moving",
@@ -922,7 +940,8 @@ public final class MobOracle {
             if (only == null || only.startsWith("trap_gear")) {
                 cases += playTrapGear(official, out);
             }
-            if (only == null || only.startsWith("thunder_target") || only.startsWith("thunder_hit")) {
+            if (only == null || only.startsWith("thunder_target") || only.startsWith("thunder_hit")
+                    || "thunder_entity".startsWith(only) || only.startsWith("thunder_entity")) {
                 cases += playThunder(official, out, only);
             }
             if (only == null || only.startsWith("undead_horse")) {
@@ -1461,6 +1480,8 @@ public final class MobOracle {
         int deathKind;
         /** 场景开始时给每头牛设的着火刻数。 */
         int fireTicks;
+        /** 场景开始时给每头牛设的 `OXYGEN_BONUS` 基础值；0 不动。 */
+        double oxygenBonus;
         /** 每项是（刻、牛下标、玩家下标、主手物品 ID、创造模式 1/0）。 */
         final List<int[]> interactions = new ArrayList<>();
         /** 玩家受伤场景：`getDifficulty()` 的值，缺省 NORMAL。 */
@@ -1735,6 +1756,8 @@ public final class MobOracle {
         boolean attackGround;
         /** 攻击场景：主手武器上的附魔，成对存 (名字, 等级)。 */
         final List<String[]> attackEnchants = new ArrayList<>();
+        /** 长矛场景：主手武器的已用耐久（`setDamageValue`），0 不改。 */
+        int attackWeaponDamage;
         /** 攻击场景：这些下标的生物是驯服的狼，值是其主人玩家下标（范围击退要排除它）。 */
         final java.util.Map<Integer, Integer> tamedWolves = new java.util.HashMap<>();
         /** 长矛场景：在这一刻触发 `PiercingWeapon.attack(player, MAINHAND)`，-1 不触发。 */
@@ -1951,6 +1974,12 @@ public final class MobOracle {
         /** 给每头牛设着火刻数，检验熟牛肉掉落。 */
         Scene fire(int ticks) {
             fireTicks = ticks;
+            return this;
+        }
+
+        /** 给每头牛设 `OXYGEN_BONUS` 的基础值（同 `/attribute`），检验水下减氧。 */
+        Scene oxygenBonus(double bonus) {
+            oxygenBonus = bonus;
             return this;
         }
 
@@ -2207,6 +2236,12 @@ public final class MobOracle {
         /** 攻击场景：把第 `mobIndex` 头生物标记成第 `ownerIndex` 名玩家驯服的狼。 */
         Scene tamedWolfOwner(int mobIndex, int ownerIndex) {
             tamedWolves.put(mobIndex, ownerIndex);
+            return this;
+        }
+
+        /** 长矛场景：主手武器先用掉这么多耐久。 */
+        Scene attackWeaponDamage(int damage) {
+            attackWeaponDamage = damage;
             return this;
         }
 
@@ -7464,6 +7499,38 @@ public final class MobOracle {
                 stab.equipment(new int[] {0, 0, 0, 0, spear}, new int[] {0, 0, 0, 0});
                 stab.attackSetup(33, false, 0.0, true).stab(1);
                 scenes.add(stab);
+                // 突进 I 的长矛刺一头牛：`postPiercingAttack` 前冲（`set_entity_motion`）、扣 1 点
+                // 耐久、加饥饿、按等级取的突进声（I 是 lunge_1，不取随机数）。`_break` 版的矛只剩
+                // 1 点耐久，刺中就坏，`getWeaponItem()` 成了空手，不再突进。
+                // A Lunge I spear stabs one cow: `postPiercingAttack` pushes the player forward
+                // (`set_entity_motion`), costs 1 durability, adds exhaustion and plays the lunge
+                // sound picked by level (lunge_1 for I, no random draw). In `_break` the spear has
+                // 1 durability left and breaks on the hit, so `getWeaponItem()` is empty and there
+                // is no lunge.
+                for (boolean breaks : new boolean[] {false, true}) {
+                    Scene lunge = new Scene("player_attack_spear_stab_lunge" + (breaks ? "_break" : ""))
+                            .ticks(6).playerPackets().packets();
+                    ground(lunge, 4);
+                    lunge.player(0.5, 64.0, 0.5, Items.IRON_SPEAR);
+                    // 玩家朝 +Z。`_break` 的牛抬到 64.5 挡在正前方，眼高的水平射线穿进它的身体；
+                    // 另一题的牛在 +X 侧刺不到，突进的 4 点饥饿不超过 4（两边的对拍都不跑
+                    // `FoodData` 扣饱和度那一步之前的同一刻）。
+                    // The player faces +Z. In `_break` the cow is raised to 64.5 right ahead, so
+                    // the eye-level ray goes through its body; in the other scene it stands off
+                    // to +X and is missed, keeping the lunge's 4 exhaustion from going past 4.
+                    if (breaks) {
+                        lunge.cow(0.5, 64.5, 2.5, 0.0F, 247L);
+                    } else {
+                        lunge.cow(2.5, 64.0, 0.5, 0.0F, 247L);
+                    }
+                    lunge.equipment(new int[] {0, 0, 0, 0, spear}, new int[] {0, 0, 0, 0});
+                    lunge.attackEnchant("minecraft:lunge", 1);
+                    if (breaks) {
+                        lunge.attackWeaponDamage(new ItemStack(Items.IRON_SPEAR).getMaxDamage() - 1);
+                    }
+                    lunge.attackSetup(33, false, 0.0, true).stab(1);
+                    scenes.add(lunge);
+                }
                 // 风爆：带 wind_burst 的重锤下砸，爆炸把攻击者弹起来。5 格摔落
                 // 满足 `fall_distance >= 1.5`，攻击者竖直速度 +1.2（等级 1 的 lookup）。
                 Scene windBurst = new Scene("player_attack_mace_wind_burst").ticks(6)
@@ -8095,6 +8162,20 @@ public final class MobOracle {
             scenes.add(envBase("env_in_wall", 20, 8, 0, 300, 0, 0, 2));
             scenes.add(envBase("env_void", 20, 0, 0, 300, 0, 0, 2).envVoid());
             scenes.add(envBase("env_fall_4", 12, 0, 0, 300, 0, 4, 2));
+            // 生物的 `LivingEntity.decreaseAirSupply` 看 `OXYGEN_BONUS`：石头顶盖住两格深的水，牛憋在
+            // 水下；加成 3 时每刻取 `nextDouble()`，大约四分之一的刻才减氧。`_none` 是没有加成的对照。
+            // A mob's `LivingEntity.decreaseAirSupply` reads `OXYGEN_BONUS`: a stone lid over two
+            // blocks of water keeps the cow under; with a bonus of 3 every tick draws `nextDouble()`
+            // and only about a quarter of the ticks use air. `_none` is the control with no bonus.
+            for (double bonus : new double[] {3.0, 0.0}) {
+                Scene breath = new Scene(bonus > 0 ? "oxygen_bonus_cow" : "oxygen_bonus_cow_none")
+                        .ticks(60).difficulty(2).oxygenBonus(bonus);
+                ground(breath, 4);
+                breath.fill(-4, 64, -4, 4, 65, 4, WATER);
+                breath.fill(-4, 66, -4, 4, 66, 4, STONE);
+                breath.cow(0.5, 64.0, 0.5, 0.0F, 17L);
+                scenes.add(breath);
+            }
             // ---- 世界边界外的伤害（`LivingEntity.baseTick`，只有玩家） ----
             // ---- Damage outside the world border (`LivingEntity.baseTick`, players only) ----
             scenes.add(envBase("env_border_outside", 40, 0, 0, 300, 0, 0, 2)
@@ -8670,6 +8751,10 @@ public final class MobOracle {
             if (scene.fireTicks > 0) {
                 cow.setRemainingFireTicks(scene.fireTicks);
             }
+            if (scene.oxygenBonus > 0) {
+                cow.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.OXYGEN_BONUS)
+                        .setBaseValue(scene.oxygenBonus);
+            }
             if (scene.onGround) {
                 cow.setOnGround(true);
             }
@@ -8991,6 +9076,29 @@ public final class MobOracle {
                     attacker.fallDistance = scene.attackFall;
                     putBoolean(net.minecraft.world.entity.Entity.class, attacker,
                             "onGround", scene.attackGround);
+                    if (!scene.attackEnchants.isEmpty() || scene.attackWeaponDamage > 0) {
+                        // 主手长矛照场景加附魔、扣耐久；Bamboo 一侧在布置时做同样的事。
+                        // The main-hand spear gets the scene's enchantments and damage; the
+                        // Bamboo side does the same while setting up.
+                        ItemStack spearStack = attacker.getMainHandItem().copy();
+                        net.minecraft.world.item.enchantment.ItemEnchantments.Mutable enchants =
+                                new net.minecraft.world.item.enchantment.ItemEnchantments.Mutable(
+                                        spearStack.getOrDefault(DataComponents.ENCHANTMENTS,
+                                                net.minecraft.world.item.enchantment.ItemEnchantments.EMPTY));
+                        for (String[] pair : scene.attackEnchants) {
+                            var holder = official.registries.lookupOrThrow(Registries.ENCHANTMENT)
+                                    .getOrThrow(ResourceKey.create(Registries.ENCHANTMENT,
+                                            Identifier.parse(pair[0])));
+                            enchants.set(holder, Integer.parseInt(pair[1]));
+                        }
+                        spearStack.set(DataComponents.ENCHANTMENTS, enchants.toImmutable());
+                        if (scene.attackWeaponDamage > 0) spearStack.setDamageValue(scene.attackWeaponDamage);
+                        attacker.setItemInHand(InteractionHand.MAIN_HAND, spearStack);
+                        java.lang.reflect.Method detect = LivingEntity.class
+                                .getDeclaredMethod("detectEquipmentUpdates");
+                        detect.setAccessible(true);
+                        detect.invoke(attacker);
+                    }
                     net.minecraft.world.item.ItemStack weapon = attacker.getMainHandItem();
                     if (!attacker.cannotAttackWithItem(weapon, 5)) {
                         net.minecraft.world.item.component.PiercingWeapon piercing =
@@ -9150,6 +9258,7 @@ public final class MobOracle {
         }
         line.append(",\"deathKind\":").append(scene.deathKind);
         line.append(",\"fireTicks\":").append(scene.fireTicks);
+        line.append(",\"oxygenBonus\":").append(scene.oxygenBonus);
         line.append(",\"cowEffectActions\":[");
         for (int i = 0; i < scene.cowEffectActions.size(); i++) {
             if (i > 0) line.append(',');
@@ -9238,6 +9347,7 @@ public final class MobOracle {
         line.append(",\"attackFall\":").append(Double.doubleToRawLongBits(scene.attackFall));
         line.append(",\"attackGround\":").append(scene.attackGround);
         line.append(",\"stabTick\":").append(scene.stabTick);
+        line.append(",\"attackWeaponDamage\":").append(scene.attackWeaponDamage);
         line.append(",\"kineticStart\":").append(scene.kineticStart);
         line.append(",\"kineticSpeed\":").append(Double.doubleToRawLongBits(scene.kineticSpeed));
         line.append(",\"attackEnchants\":[");
@@ -16870,6 +16980,859 @@ public final class MobOracle {
     }
 
     /**
+     * 实体站在大型垂滴叶上：`BigDripleafBlock.entityInside` 让平着的叶子晃起来（`UNSTABLE`，不响），
+     * 计划刻接着倒成 `PARTIAL`、`FULL`，100 刻后复位。猪（无 AI）站上去、物品落上去、叶子旁边有
+     * 红石块（有信号，不倒）、盔甲架从半空落下、盔甲架往上蹦一点（离地时不算）。每刻先跑到期的计划刻，再按生成顺序
+     * tick 实体；逐刻比叶子的状态、有没有排着计划刻、实体位置、方块音效、游戏事件（带来源）和
+     * 世界随机源。
+     *
+     * Entities on a big dripleaf: `BigDripleafBlock.entityInside` starts a level leaf wobbling
+     * (`UNSTABLE`, silent), scheduled ticks tilt it to `PARTIAL` and `FULL` and reset it 100
+     * ticks later. A pig without AI standing on it, an item falling onto it, a leaf next to a
+     * redstone block (powered, never tilts), an armor stand dropping from above and one hopping
+     * off it (no tilt while off the ground). Each tick runs the due block ticks, then the entities in spawn order; every tick
+     * compares the leaf, its scheduled tick, the entity positions, the block sounds, the game
+     * events with their sources and the level random.
+     */
+    private static int playDripleaf(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("dripleaf_pig", "dripleaf_item", "dripleaf_powered", "dripleaf_stand_drop",
+                "dripleaf_stand_hop")) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel level = FakeLevel.create(official);
+            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+            level.nextId = FIRST_ID;
+            level.spawned = new ArrayList<>();
+            level.tracked = new ArrayList<>();
+            level.soundLog = new ArrayList<>();
+            level.gameEventLog = new ArrayList<>();
+            level.gameEventSources = true;
+            level.getRandom().setSeed(1L);
+            level.gameTime = START_TIME;
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            BlockPos leaf = new BlockPos(0, 64, 0);
+            level.blocks.put(BlockPos.asLong(0, 63, 0), Blocks.MOSS_BLOCK.defaultBlockState());
+            level.blocks.put(leaf.asLong(), Blocks.BIG_DRIPLEAF.defaultBlockState());
+            if (name.equals("dripleaf_powered")) {
+                level.blocks.put(BlockPos.asLong(1, 64, 0), Blocks.REDSTONE_BLOCK.defaultBlockState());
+            }
+            String blocks = blockArray(level.blocks);
+            level.getBlockTicks().addContainer(new net.minecraft.world.level.ChunkPos(0, 0),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+            // 生成清单：`[种类, x, y, z, dx, dy, dz, 生成刻, 拿走刻, 物品]`，种类 0 猪、1 物品、2 盔甲架。
+            // 无 AI 的猪不 `travel`，一直不着地，所以开场直接 `setOnGround(true)`；盔甲架照常下落。
+            // Spawns: `[kind, x, y, z, dx, dy, dz, spawn tick, removal tick, item]`, kind 0 pig,
+            // 1 item, 2 armor stand. A pig without AI never `travel`s and so never lands, so it
+            // starts with `setOnGround(true)`; armor stands fall as usual.
+            List<double[]> spawns = new ArrayList<>();
+            int ticks = 140;
+            switch (name) {
+                case "dripleaf_item" -> spawns.add(new double[] {1, 0.5, 65.3, 0.5, 0, 0, 0, 0, -1,
+                        BuiltInRegistries.ITEM.getId(Items.STICK)});
+                case "dripleaf_powered" -> {
+                    spawns.add(new double[] {0, 0.5, 64.9375, 0.5, 0, 0, 0, 0, -1});
+                    ticks = 40;
+                }
+                case "dripleaf_stand_drop" -> spawns.add(new double[] {2, 0.5, 67.0, 0.5, 0, 0, 0, 0, -1});
+                // 往上蹦一点：头两刻盒子还碰着叶子那一格，但不着地，不算。
+                // A small hop: for two ticks the box still touches the leaf cell but is off the
+                // ground, so it does not count.
+                case "dripleaf_stand_hop" -> spawns.add(new double[] {2, 0.5, 64.9375, 0.5, 0, 0.05, 0, 0, -1});
+                default -> spawns.add(new double[] {0, 0.5, 64.9375, 0.5, 0, 0, 0, 0, -1});
+            }
+            Entity[] entities = new Entity[spawns.size()];
+            StringBuilder frames = new StringBuilder("[");
+            boolean tilted = false;
+            for (int tick = 0; tick <= ticks; tick++) {
+                if (tick > 0) {
+                    level.gameTime++;
+                    level.getBlockTicks().tick(level.gameTime, Integer.MAX_VALUE, (pos, block) -> {
+                        BlockState state = level.getBlockState(pos);
+                        if (state.is(block)) {
+                            state.tick(level, pos, level.getRandom());
+                        }
+                    });
+                }
+                for (int i = 0; i < spawns.size(); i++) {
+                    double[] spawn = spawns.get(i);
+                    if ((int) spawn[7] != tick) continue;
+                    Entity entity = switch ((int) spawn[0]) {
+                        case 0 -> {
+                            var pig = EntityTypes.PIG.create(level, EntitySpawnReason.COMMAND);
+                            pig.setNoAi(true);
+                            pig.setPersistenceRequired();
+                            yield pig;
+                        }
+                        case 1 -> new net.minecraft.world.entity.item.ItemEntity(level, spawn[1], spawn[2], spawn[3],
+                                new ItemStack(BuiltInRegistries.ITEM.byId((int) spawn[9])), 0.0, 0.0, 0.0);
+                        default -> EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND);
+                    };
+                    setRandom(entity, 11L + i);
+                    entity.setUUID(new UUID(0L, 1L + i));
+                    entity.setId(FIRST_ID + i);
+                    entity.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+                    entity.setDeltaMovement(spawn[4], spawn[5], spawn[6]);
+                    if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                        item.setPickUpDelay(40);
+                    }
+                    if (spawn[0] == 0) entity.setOnGround(true);
+                    entities[i] = entity;
+                    level.tracked.add(entity);
+                }
+                if (tick > 0) {
+                    for (Entity entity : new ArrayList<>(level.tracked)) {
+                        if (entity.isRemoved()) continue;
+                        if (entity instanceof Mob mob) mob.checkDespawn();
+                        entity.commonTick();
+                        entity.tick();
+                    }
+                    level.tracked.removeIf(Entity::isRemoved);
+                }
+                if (tick > 0) frames.append(',');
+                BlockState current = level.getBlockState(leaf);
+                tilted |= current.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.TILT) == net.minecraft.world.level.block.state.properties.Tilt.FULL;
+                frames.append("{\"leaf\":").append(Block.getId(current))
+                        .append(",\"scheduled\":").append(level.getBlockTicks().hasScheduledTick(leaf, current.getBlock()))
+                        .append(",\"entities\":[");
+                for (int i = 0; i < entities.length; i++) {
+                    if (i > 0) frames.append(',');
+                    Entity entity = entities[i];
+                    if (entity == null || entity.isRemoved()) {
+                        frames.append("[0,0,0,1]");
+                    } else {
+                        frames.append('[').append(Double.doubleToRawLongBits(entity.getX())).append(',')
+                                .append(Double.doubleToRawLongBits(entity.getY())).append(',')
+                                .append(Double.doubleToRawLongBits(entity.getZ())).append(',')
+                                .append(entity.onGround() ? 2 : 0).append(']');
+                    }
+                }
+                frames.append("],\"sounds\":[");
+                boolean firstSound = true;
+                for (long[] sound : level.soundLog) {
+                    if (sound[1] != net.minecraft.sounds.SoundSource.BLOCKS.ordinal()) continue;
+                    if (!firstSound) frames.append(',');
+                    firstSound = false;
+                    frames.append(Arrays.toString(sound).replace(" ", ""));
+                }
+                level.soundLog.clear();
+                frames.append("],\"gameEvents\":[");
+                for (int i = 0; i < level.gameEventLog.size(); i++) {
+                    if (i > 0) frames.append(',');
+                    frames.append(jsonString(level.gameEventLog.get(i)));
+                }
+                level.gameEventLog.clear();
+                frames.append("],\"levelSeed\":").append(levelSeed(level)).append('}');
+            }
+            frames.append(']');
+            if (tilted == name.equals("dripleaf_powered")) {
+                throw new IllegalStateException(name + ": the official leaf "
+                        + (tilted ? "tilted all the way" : "never tilted all the way"));
+            }
+            StringBuilder spawnJson = new StringBuilder("[");
+            for (int i = 0; i < spawns.size(); i++) {
+                if (i > 0) spawnJson.append(',');
+                double[] spawn = spawns.get(i);
+                spawnJson.append(Arrays.toString(Arrays.copyOf(spawn, 10)).replace(" ", ""));
+            }
+            spawnJson.append(']');
+            out.write("{\"type\":\"dripleaf\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 实体贴着蜂蜜块侧面往下滑：`HoneyBlock.entityInside` 的 `isSlidingDown`（不着地、脚低于方块顶
+     * 1/16、`getOldDeltaY` 小于 -0.08、水平上贴着侧面）成立时 `doSlideMovement` 把下落速度压到
+     * -0.05 一档、清摔落距离，`maybeDoSlideEffects` 只给活体、矿车、TNT 和船：两次
+     * `level.random.nextInt(5)`，各自命中时放滑落声、广播实体事件 53。
+     * 蜂蜜墙在 x = 0、z = -2..2、y = 64..71，实体贴着墙的东侧（盒子正好碰到碰撞形状）带一点 z 速度从
+     * y = 76 掉下来，过了墙顶就带着速度滑，一路滑到地面。`_slow` 是盔甲架贴着墙从墙顶附近起步，`_push`
+     * 是盔甲架在墙半腰朝墙撞过去。只 tick 这一个实体，跑 100 刻；
+     * 逐刻比位置、速度、摔落距离、着地和是否移除，全部声音、实体事件、游戏事件（带来源）和世界随机源。
+     *
+     * Entities sliding down the side of honey blocks: when `HoneyBlock.entityInside`'s
+     * `isSlidingDown` holds (off the ground, the feet below 15/16 of the block, `getOldDeltaY`
+     * under -0.08, flush against a side), `doSlideMovement` caps the fall at the -0.05 step and
+     * resets the fall distance; `maybeDoSlideEffects`, for living entities, minecarts, TNT and
+     * boats only, rolls `level.random.nextInt(5)` twice for the slide sound and entity event 53.
+     * The honey wall stands at x = 0, z = -2..2, y = 64..71; the entity drops from y = 76 flush
+     * with its east side (the box just touching the collision shape) with a little z speed, slides
+     * at speed once past the top and on down to the floor. `_slow` starts an armor stand against
+     * the wall near its top; `_push` throws one into the wall halfway up. Only that entity ticks,
+     * for 100 ticks; compares the
+     * position, velocity, fall distance, ground and removed flags, every sound, entity event, game
+     * event (with its source) and the level random per tick.
+     */
+    private static int playHoney(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("honey_stand", "honey_stand_silent", "honey_stand_slow", "honey_stand_push",
+                "honey_item", "honey_tnt", "honey_minecart", "honey_boat")) {
+            if (only != null && !name.startsWith(only)) continue;
+            List<Integer> entityEvents = new ArrayList<>();
+            FakeLevel level = singleEntityLevel(official, entityEvents);
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            for (int z = -2; z <= 2; z++) {
+                for (int y = 64; y <= 71; y++) {
+                    level.blocks.put(BlockPos.asLong(0, y, z), Blocks.HONEY_BLOCK.defaultBlockState());
+                }
+            }
+            String blocks = blockArray(level.blocks);
+            // `[种类, x, y, z, dx, dy, dz, 静音]`：种类 0 盔甲架、1 物品、2 TNT、3 矿车、4 船。
+            // `[kind, x, y, z, dx, dy, dz, silent]`: kind 0 armor stand, 1 item, 2 TNT, 3 minecart,
+            // 4 boat.
+            double[] spawn = switch (name) {
+                case "honey_stand_silent" -> new double[] {0, 1.1875, 76.0, 0.5, 0.0, 0.0, 0.02, 1};
+                case "honey_stand_slow" -> new double[] {0, 1.1875, 71.5, 0.5, 0.0, 0.0, 0.0, 0};
+                case "honey_stand_push" -> new double[] {0, 1.4, 70.0, 0.5, -0.3, 0.0, 0.0, 0};
+                case "honey_item" -> new double[] {1, 1.0625, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+                case "honey_tnt" -> new double[] {2, 1.4276, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+                case "honey_minecart" -> new double[] {3, 1.4276, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+                case "honey_boat" -> new double[] {4, 1.6251, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+                default -> new double[] {0, 1.1875, 76.0, 0.5, 0.0, 0.0, 0.02, 0};
+            };
+            Entity entity = switch ((int) spawn[0]) {
+                case 1 -> new net.minecraft.world.entity.item.ItemEntity(level, spawn[1], spawn[2], spawn[3],
+                        new ItemStack(Items.STONE), spawn[4], spawn[5], spawn[6]);
+                case 2 -> {
+                    var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                    tnt.setFuse(200);
+                    yield tnt;
+                }
+                case 3 -> new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, level);
+                case 4 -> new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+                default -> EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND);
+            };
+            entity.setId(FIRST_ID);
+            setRandom(entity, 11L);
+            entity.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+            entity.setDeltaMovement(spawn[4], spawn[5], spawn[6]);
+            if (spawn[7] != 0) entity.setSilent(true);
+            if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) item.setPickUpDelay(40);
+            level.tracked.add(entity);
+            boolean[] slid = {false};
+            String frames = singleEntityFrames(level, entity, 100, entityEvents, e -> {
+                Vec3 v = e.getDeltaMovement();
+                // 滑落：在空中往下走得比 0.1 快，摔落距离却一直是 0（每刻都被清掉）。
+                // Sliding: airborne and falling faster than 0.1, yet with no fall distance (it is
+                // reset every tick).
+                slid[0] |= !e.onGround() && e.fallDistance == 0.0 && v.y < -0.1;
+            });
+            if (!slid[0]) {
+                throw new IllegalStateException(name + ": the official entity never slid down the honey");
+            }
+            out.write("{\"type\":\"honey\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks
+                    + ",\"spawn\":" + Arrays.toString(spawn).replace(" ", "")
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 只 tick 一个实体的场景用的世界：普通难度、世界随机源种子 1、记声音和带来源的游戏事件，
+     * 实体事件包的编号记进 `entityEvents`。
+     *
+     * The level for scenes where only one entity ticks: normal difficulty, level random seeded 1,
+     * logging sounds and game events with their sources, and entity event packet ids into
+     * `entityEvents`.
+     */
+    private static FakeLevel singleEntityLevel(Official official, List<Integer> entityEvents) {
+        FakeLevel level = FakeLevel.create(official);
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.tracked = new ArrayList<>();
+        level.soundLog = new ArrayList<>();
+        level.gameEventLog = new ArrayList<>();
+        level.gameEventSources = true;
+        level.getRandom().setSeed(1L);
+        level.gameTime = START_TIME;
+        level.packets = packet -> {
+            if (packet instanceof ClientboundEntityEventPacket ev) {
+                entityEvents.add((int) ev.getEventId());
+            }
+        };
+        return level;
+    }
+
+    /**
+     * 只 tick 这一个实体 `ticks` 刻（生物先 `checkDespawn`，再 `commonTick` + `tick`），逐刻写一帧：
+     * 位置、速度、摔落距离、着地、已移除，这一刻的全部声音、实体事件、游戏事件和世界随机源。
+     * `afterTick` 每刻看一眼实体，给覆盖检查用。
+     *
+     * Ticks only this entity for `ticks` ticks (a mob runs `checkDespawn` first, then
+     * `commonTick` + `tick`) and writes one frame per tick: position, velocity, fall distance,
+     * ground and removed flags, plus every sound, entity event, game event and the level random of
+     * that tick. `afterTick` looks at the entity each tick for coverage checks.
+     */
+    private static String singleEntityFrames(FakeLevel level, Entity entity, int ticks, List<Integer> entityEvents,
+            java.util.function.Consumer<Entity> afterTick) throws Exception {
+        StringBuilder frames = new StringBuilder("[");
+        for (int tick = 1; tick <= ticks; tick++) {
+            level.gameTime++;
+            if (!entity.isRemoved()) {
+                if (entity instanceof Mob mob) mob.checkDespawn();
+                entity.commonTick();
+                entity.tick();
+            }
+            afterTick.accept(entity);
+            Vec3 v = entity.getDeltaMovement();
+            if (tick > 1) frames.append(',');
+            frames.append("{\"entity\":[").append(Double.doubleToRawLongBits(entity.getX()))
+                    .append(',').append(Double.doubleToRawLongBits(entity.getY()))
+                    .append(',').append(Double.doubleToRawLongBits(entity.getZ()))
+                    .append(',').append(Double.doubleToRawLongBits(v.x))
+                    .append(',').append(Double.doubleToRawLongBits(v.y))
+                    .append(',').append(Double.doubleToRawLongBits(v.z))
+                    .append(',').append(Double.doubleToRawLongBits(entity.fallDistance))
+                    .append(',').append(entity.onGround() ? 1 : 0)
+                    .append(',').append(entity.isRemoved() ? 1 : 0).append("],\"sounds\":[");
+            for (int i = 0; i < level.soundLog.size(); i++) {
+                if (i > 0) frames.append(',');
+                frames.append(Arrays.toString(level.soundLog.get(i)).replace(" ", ""));
+            }
+            level.soundLog.clear();
+            frames.append("],\"entityEvents\":").append(entityEvents.toString().replace(" ", ""));
+            entityEvents.clear();
+            frames.append(",\"gameEvents\":[");
+            for (int i = 0; i < level.gameEventLog.size(); i++) {
+                if (i > 0) frames.append(',');
+                frames.append(jsonString(level.gameEventLog.get(i)));
+            }
+            level.gameEventLog.clear();
+            frames.append("],\"levelSeed\":").append(levelSeed(level)).append('}');
+        }
+        return frames.append(']').toString();
+    }
+
+    /**
+     * 实体在流体里：`PrimedTnt.tick` 没炸的那一拍调 `updateFluidInteraction`（水流 0.014、岩浆流
+     * 0.0023333333333333335 推它，水里清摔落距离）；它不调 `baseTick`，`firstTick` 一直是真，掉进水里不溅水。
+     * `EyeOfEnder.tick` 先跑 `Entity.tick` → `baseTick`：同样的水流、岩浆流加进速度，第一刻以后进水溅水
+     * （`GENERIC_SPLASH`、粒子随机数、`SPLASH`），再按加过水流的速度飞。
+     * 水道：石头地板 y = 63，z = 0 一条，两侧 z = ±1 是石墙，x = -2 是水源、往 +x 每格降一级到 x = 5，
+     * x = 6 封墙。`_tnt_water` 是 TNT 从 y = 66 掉进水道；`_tnt_lava` 是同样的岩浆道，TNT 放在里面；
+     * `_eye_water` 是末影之眼从 y = 64 起飞（目标截到 12 格外、高 8 格），y = 66 是一层往 -x 流的水。
+     * 只 tick 这一个实体，逐刻比的内容同 `playHoney`。
+     *
+     * Entities in fluids: `PrimedTnt.tick` runs `updateFluidInteraction` on a tick it does not
+     * explode (the water current at 0.014 and lava at 0.0023333333333333335 push it, water resets the
+     * fall distance); it never runs `baseTick`, so `firstTick` stays true and dropping into water does
+     * not splash. `EyeOfEnder.tick` first runs `Entity.tick` → `baseTick`: the same currents join the
+     * velocity and entering water after the first tick splashes (`GENERIC_SPLASH`, the particle draws,
+     * `SPLASH`), then it flies on the pushed velocity. The channel: a stone floor at y = 63, one row
+     * at z = 0 between stone walls at z = ±1, a water source at x = -2 dropping one level per block
+     * towards +x down to x = 5, closed by a wall at x = 6. `_tnt_water` drops TNT from y = 66 into
+     * the channel; `_tnt_lava` sits TNT in the same channel of lava; `_eye_water` launches an eye of
+     * ender from y = 64 (its target clamped 12 blocks out and 8 up) into a layer of water at y = 66
+     * flowing towards -x. Only that entity ticks; the frames are as in `playHoney`.
+     */
+    private static int playFluidEntity(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("fluid_entity_tnt_water", "fluid_entity_tnt_lava", "fluid_entity_eye_water")) {
+            if (only != null && !name.startsWith(only)) continue;
+            List<Integer> entityEvents = new ArrayList<>();
+            FakeLevel level = singleEntityLevel(official, entityEvents);
+            boolean eye = name.equals("fluid_entity_eye_water");
+            for (int x = -4; x <= 14; x++) {
+                for (int z = -4; z <= 12; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            if (eye) {
+                for (int x = -2; x <= 12; x++) {
+                    for (int z = -2; z <= 10; z++) {
+                        int fluidLevel = Math.max(1, Math.min(7, (12 - x) / 2));
+                        level.blocks.put(BlockPos.asLong(x, 66, z), Blocks.WATER.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, fluidLevel));
+                    }
+                }
+            } else {
+                Block fluid = name.endsWith("_lava") ? Blocks.LAVA : Blocks.WATER;
+                for (int x = -3; x <= 6; x++) {
+                    for (int y = 64; y <= 65; y++) {
+                        level.blocks.put(BlockPos.asLong(x, y, -1), Blocks.STONE.defaultBlockState());
+                        level.blocks.put(BlockPos.asLong(x, y, 1), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                for (int y = 64; y <= 65; y++) {
+                    level.blocks.put(BlockPos.asLong(-3, y, 0), Blocks.STONE.defaultBlockState());
+                    level.blocks.put(BlockPos.asLong(6, y, 0), Blocks.STONE.defaultBlockState());
+                }
+                for (int x = -2; x <= 5; x++) {
+                    level.blocks.put(BlockPos.asLong(x, 64, 0), fluid.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, x + 2));
+                }
+            }
+            String blocks = blockArray(level.blocks);
+            // `[种类, x, y, z, dx, dy, dz, 静音]`，种类同 `playHoney`，5 是末影之眼。
+            // `[kind, x, y, z, dx, dy, dz, silent]`, kinds as in `playHoney`, 5 being an eye of ender.
+            double[] spawn = switch (name) {
+                case "fluid_entity_tnt_lava" -> new double[] {2, -0.5, 64.0, 0.5, 0.0, 0.0, 0.0, 0};
+                case "fluid_entity_eye_water" -> new double[] {5, 0.5, 64.0, 0.5, 0.0, 0.0, 0.0, 0};
+                default -> new double[] {2, -0.5, 66.0, 0.5, 0.0, 0.0, 0.0, 0};
+            };
+            double[] target = {100.0, 20.0, 60.0};
+            Entity entity;
+            if (eye) {
+                entity = new net.minecraft.world.entity.projectile.EyeOfEnder(EntityTypes.EYE_OF_ENDER, level);
+            } else {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                tnt.setFuse(200);
+                entity = tnt;
+            }
+            entity.setId(FIRST_ID);
+            setRandom(entity, 11L);
+            entity.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+            entity.setDeltaMovement(spawn[4], spawn[5], spawn[6]);
+            if (entity instanceof net.minecraft.world.entity.projectile.EyeOfEnder flying) {
+                flying.signalTo(new Vec3(target[0], target[1], target[2]));
+            }
+            level.tracked.add(entity);
+            boolean[] covered = {false};
+            int[] splashes = {0};
+            String frames = singleEntityFrames(level, entity, eye ? 40 : 60, entityEvents, e -> {
+                if (!level.soundLog.isEmpty()) splashes[0]++;
+                covered[0] |= e.getDeltaMovement().x != 0.0;
+            });
+            // 覆盖：TNT 从静止起步，x 方向的速度只能来自水流 / 岩浆流；末影之眼真的溅过水，TNT 从不溅水。
+            // Coverage: the TNT starts still, so any x velocity comes from the current; the eye did
+            // splash, and the TNT never does.
+            if (!covered[0] || (splashes[0] > 0) != eye) {
+                throw new IllegalStateException(name + ": the official entity did not show the fluid behaviour");
+            }
+            out.write("{\"type\":\"fluidEntity\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks
+                    + ",\"spawn\":" + Arrays.toString(spawn).replace(" ", "")
+                    + (eye ? ",\"target\":" + Arrays.toString(target).replace(" ", "") : "")
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 掉落物的火和灭火的先后（`Entity.applyEffectsFromBlocks` 的 `StepBasedCollector`）：同一步里
+     * `FIRE_IGNITE`、`LAVA_IGNITE` 和它们后面的受伤都排在 `EXTINGUISH` 之前。
+     * `_powder_snow`：着火 100 刻的物品从 y = 66 掉进 (0, 64, 0) 的细雪，`PowderSnowBlock.entityInside`
+     * 的 `runBefore(EXTINGUISH)` 看它着火、`mobGriefing` 开着就 `destroyBlock` 这格，再灭火（灭火声）；
+     * `_powder_snow_no_grief` 关掉 `mobGriefing`，只灭火，细雪留着。`_water_fire`：不着火的物品横跨
+     * 一格水源和一格火，同一步里先被火点着、挨一下，再被水灭掉，每刻收尾都不着火。
+     * 只 tick 这一个实体，帧同 `playHoney`，另外逐刻比剩余着火刻数。
+     *
+     * Fire and extinguishing order on an item (the `StepBasedCollector` in
+     * `Entity.applyEffectsFromBlocks`): within a step `FIRE_IGNITE`, `LAVA_IGNITE` and the hurts after
+     * them all come before `EXTINGUISH`. `_powder_snow`: an item burning for 100 ticks drops from
+     * y = 66 into powder snow at (0, 64, 0); `PowderSnowBlock.entityInside`'s `runBefore(EXTINGUISH)`
+     * sees it burn and, with `mobGriefing` on, runs `destroyBlock` on the cell before the fire is put
+     * out (extinguish sound). `_powder_snow_no_grief` turns `mobGriefing` off: only the fire goes out
+     * and the snow stays. `_water_fire`: an item not burning straddles a water source and a fire; in
+     * one step the fire lights and hurts it and the water then puts it out, so it ends every tick
+     * unlit. Only that entity ticks; frames as in `playHoney`, plus the remaining fire ticks per tick.
+     */
+    private static int playItemFire(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("item_fire_powder_snow", "item_fire_powder_snow_no_grief", "item_fire_water_fire")) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean noGrief = name.endsWith("_no_grief");
+            boolean water = name.equals("item_fire_water_fire");
+            boolean previousGrief = official.gameRules.get(GameRules.MOB_GRIEFING);
+            setRule(official, GameRules.MOB_GRIEFING, !noGrief);
+            try {
+                List<Integer> entityEvents = new ArrayList<>();
+                FakeLevel level = singleEntityLevel(official, entityEvents);
+                for (int x = -3; x <= 3; x++) {
+                    for (int z = -3; z <= 3; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                if (water) {
+                    // 一条 z = 0 的槽：x = 0 水源、x = 1 火，四周石墙。
+                    // A slot along z = 0: a water source at x = 0, fire at x = 1, stone walls around.
+                    for (int y = 64; y <= 65; y++) {
+                        for (int x = -1; x <= 2; x++) {
+                            level.blocks.put(BlockPos.asLong(x, y, -1), Blocks.STONE.defaultBlockState());
+                            level.blocks.put(BlockPos.asLong(x, y, 1), Blocks.STONE.defaultBlockState());
+                        }
+                        level.blocks.put(BlockPos.asLong(-1, y, 0), Blocks.STONE.defaultBlockState());
+                        level.blocks.put(BlockPos.asLong(2, y, 0), Blocks.STONE.defaultBlockState());
+                    }
+                    level.blocks.put(BlockPos.asLong(0, 64, 0), Blocks.WATER.defaultBlockState());
+                    level.blocks.put(BlockPos.asLong(1, 64, 0), Blocks.FIRE.defaultBlockState());
+                } else {
+                    for (int x = -1; x <= 1; x++) {
+                        for (int z = -1; z <= 1; z++) {
+                            level.blocks.put(BlockPos.asLong(x, 64, z), Blocks.POWDER_SNOW.defaultBlockState());
+                        }
+                    }
+                }
+                String blocks = blockArray(level.blocks);
+                double[] spawn = water
+                        ? new double[] {1, 1.0, 64.0, 0.5, 0.0, 0.0, 0.0, 0}
+                        : new double[] {1, 0.5, 66.0, 0.5, 0.0, 0.0, 0.0, 0};
+                int fireTicks = water ? 0 : 100;
+                var entity = new net.minecraft.world.entity.item.ItemEntity(level, spawn[1], spawn[2], spawn[3],
+                        new ItemStack(Items.STONE), spawn[4], spawn[5], spawn[6]);
+                entity.setId(FIRST_ID);
+                setRandom(entity, 11L);
+                entity.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+                entity.setDeltaMovement(spawn[4], spawn[5], spawn[6]);
+                entity.setPickUpDelay(40);
+                entity.setRemainingFireTicks(fireTicks);
+                level.tracked.add(entity);
+                List<Integer> fire = new ArrayList<>();
+                boolean[] melted = {false};
+                boolean[] putOut = {false};
+                String frames = singleEntityFrames(level, entity, 30, entityEvents, e -> {
+                    boolean destroyed = false;
+                    boolean damaged = false;
+                    for (String event : level.gameEventLog) {
+                        destroyed |= event.contains("block_destroy");
+                        damaged |= event.contains("entity_damage");
+                    }
+                    int before = fire.isEmpty() ? fireTicks : fire.get(fire.size() - 1);
+                    int now = e.getRemainingFireTicks();
+                    fire.add(now);
+                    melted[0] |= destroyed;
+                    // 细雪：着着火进来、这一刻灭了；水和火：这一刻挨了火、收尾不着。
+                    // Powder snow: burning on entry and put out this tick; water and fire: hurt by the
+                    // fire this tick and unlit at its end.
+                    putOut[0] |= water ? damaged && now <= 0 : before > 0 && now <= 0;
+                });
+                if (!putOut[0] || melted[0] == (noGrief || water)) {
+                    throw new IllegalStateException(name + ": the official item did not show the fire order");
+                }
+                out.write("{\"type\":\"fluidEntity\",\"name\":" + jsonString(name)
+                        + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                        + ",\"blocks\":" + blocks
+                        + ",\"spawn\":" + Arrays.toString(spawn).replace(" ", "")
+                        + ",\"fireTicks\":" + fireTicks
+                        + ",\"fire\":" + fire.toString().replace(" ", "")
+                        + ",\"frames\":" + frames + "}\n");
+                out.flush();
+                cases++;
+            } finally {
+                setRule(official, GameRules.MOB_GRIEFING, previousGrief);
+            }
+        }
+        return cases;
+    }
+
+    /**
+     * 玩家划的船入水：`Entity.doWaterSplashEffect` 的音量按 `getControllingPassenger()`（第一位乘客
+     * 是玩家）的速度乘 0.9。服务端先 tick 世界（船 `tick` → 溅水；再是乘客 `rideTick` 把玩家速度清零），
+     * 之后才是连接的 `tickPlayer → ServerPlayer.doTick`，玩家照样跑 `travel`，从零起步留下重力那一份；
+     * 所以船读到的是上一刻 `doTick` 之后的速度，不是零。船由客户端驱动（`isClientAuthoritative`），
+     * 这里每刻在 tick 之前把船挪到下一处（代替 `move_vehicle`），从 y = 64 每刻降 0.5 格到 62.5，浮在两格深的
+     * 水面上（船没沉，玩家脚不沾水）。
+     * `_slow_falling` 给玩家缓降（重力取 `min(重力, 0.01)`）。每刻：挪船、船 `commonTick` + `tick`、
+     * 玩家 `rideTick`、`doTick` 后 `absSnapTo` 回 `doTick` 之前的位置（同 `tickPlayer`）。帧同 `playHoney`，
+     * 只记船的：玩家 `doTick` 期间的声音、游戏事件和实体事件包在这一侧丢掉（Rust 一侧不跑玩家）。
+     * 另外逐刻比 `doTick` 之后玩家速度的 y。
+     *
+     * A boat paddled by a player entering water: `Entity.doWaterSplashEffect` takes its volume from
+     * `getControllingPassenger()` (a player first passenger) times 0.9. The server ticks the level
+     * first (the boat's `tick` splashes, then the passenger's `rideTick` zeroes the player's
+     * velocity) and only then the connection's `tickPlayer → ServerPlayer.doTick`, where the player
+     * still runs `travel` and leaves gravity's share from zero; so the boat reads the velocity left
+     * by last tick's `doTick`, not zero. The boat is client driven (`isClientAuthoritative`), so each
+     * tick it is moved to its next spot before ticking (in place of `move_vehicle`), dropping 0.5 a
+     * tick from y = 64 to 62.5, floating on water two deep (the boat stays above water, so
+     * the player's feet stay dry). `_slow_falling` gives the player slow falling (gravity
+     * `min(gravity, 0.01)`). Each tick: move the boat, boat `commonTick` + `tick`, player `rideTick`,
+     * then `doTick` and `absSnapTo` back to the position before it (as `tickPlayer` does). Frames as
+     * in `playHoney`, for the boat only: sounds, game events and entity event packets from the
+     * player's `doTick` are dropped on this side (the Rust side does not run the player). Also
+     * compares the player's velocity y after each `doTick`.
+     */
+    /**
+     * `isPushable()` 各种覆写的推挤对拍：石地板上的不跑 AI 的生物和船，按 ID 顺序只 tick 场景点名的实体，
+     * 逐刻记下每个实体的位置和速度。
+     * - `push_override_mannequin`：牛和人偶互相推（人偶没有覆写，能推也能被推）；
+     * - `push_override_parrot_ladder`：梯子里的鹦鹉和牛（`Parrot.isPushable` 恒真，爬梯子照样被自己的推挤推开）；
+     * - `push_override_ridden_horse` / `_ridden_pig`：牛推一匹 / 一头驮着蝙蝠的马 / 猪（马 `!isVehicle()`
+     *   不进名单，猪进名单但 `Entity.push` 不推载具）；
+     * - `push_override_warden_emerging`：牛推正在钻出的监守者；`push_override_creaking_frozen`：牛推不能动的嘎枝；
+     * - `push_override_boat_ridden`：空船推驮着蝙蝠的船（有乘客的船不被推）。
+     *
+     * Pushing replays for the `isPushable()` overrides: no-AI mobs and boats on a stone floor; only
+     * the entities a scene names tick, in id order, and every entity's position and velocity are
+     * recorded per tick.
+     */
+    private static int playPushOverride(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "push_override_mannequin",
+                "push_override_parrot_ladder",
+                "push_override_ridden_horse",
+                "push_override_ridden_pig",
+                "push_override_warden_emerging",
+                "push_override_creaking_frozen",
+                "push_override_boat_ridden",
+        };
+        Field canMoveF = net.minecraft.world.entity.monster.creaking.Creaking.class.getDeclaredField("CAN_MOVE");
+        canMoveF.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var CAN_MOVE = (net.minecraft.network.syncher.EntityDataAccessor<Boolean>) canMoveF.get(null);
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            String kind = name.substring("push_override_".length());
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.getRandom().setSeed(1L);
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            if (kind.equals("parrot_ladder")) {
+                world.blocks.put(BlockPos.asLong(0, 64, 0), Blocks.LADDER.defaultBlockState());
+            }
+            world.nextId = FIRST_ID;
+            // 每个实体：种类名、位置；`ticked` 是这一场 tick 的实体下标，`rider` 是 [乘客, 载具]。
+            String[] kinds;
+            double[][] at;
+            int[] ticked;
+            int[] rider = null;
+            switch (kind) {
+                case "mannequin" -> {
+                    kinds = new String[] {"cow", "mannequin"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {0.9, 64.0, 0.7}};
+                    ticked = new int[] {0, 1};
+                }
+                case "parrot_ladder" -> {
+                    // 牛站在梯子外面那一格：它自己不爬梯子，照常能被推。
+                    // The cow stands in the cell next to the ladder, so it is not climbing.
+                    kinds = new String[] {"parrot", "cow"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {1.1, 64.0, 0.6}};
+                    ticked = new int[] {0, 1};
+                }
+                case "ridden_horse", "ridden_pig" -> {
+                    kinds = new String[] {kind.equals("ridden_horse") ? "horse" : "pig", "bat", "cow"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {0.5, 64.0, 0.5}, {1.3, 64.0, 0.6}};
+                    ticked = new int[] {2};
+                    rider = new int[] {1, 0};
+                }
+                case "warden_emerging" -> {
+                    kinds = new String[] {"warden", "cow"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {1.2, 64.0, 0.6}};
+                    ticked = new int[] {1};
+                }
+                case "creaking_frozen" -> {
+                    kinds = new String[] {"creaking", "cow"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {1.0, 64.0, 0.6}};
+                    ticked = new int[] {1};
+                }
+                default -> {
+                    kinds = new String[] {"boat", "bat", "boat"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {0.5, 64.0, 0.5}, {1.5, 64.0, 0.6}};
+                    ticked = new int[] {2};
+                    rider = new int[] {1, 0};
+                }
+            }
+            List<Entity> entities = new ArrayList<>();
+            for (int i = 0; i < kinds.length; i++) {
+                Entity entity = switch (kinds[i]) {
+                    case "cow" -> EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                    case "mannequin" -> EntityTypes.MANNEQUIN.create(world, EntitySpawnReason.COMMAND);
+                    case "parrot" -> EntityTypes.PARROT.create(world, EntitySpawnReason.COMMAND);
+                    case "horse" -> EntityTypes.HORSE.create(world, EntitySpawnReason.COMMAND);
+                    case "pig" -> EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
+                    case "bat" -> EntityTypes.BAT.create(world, EntitySpawnReason.COMMAND);
+                    case "warden" -> EntityTypes.WARDEN.create(world, EntitySpawnReason.COMMAND);
+                    case "creaking" -> EntityTypes.CREAKING.create(world, EntitySpawnReason.COMMAND);
+                    default -> new net.minecraft.world.entity.vehicle.boat.Boat(
+                            EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                };
+                entity.setId(FIRST_ID + i);
+                entity.snapTo(at[i][0], at[i][1], at[i][2], 0.0F, 0.0F);
+                entity.setDeltaMovement(Vec3.ZERO);
+                setRandom(entity, 7L + i);
+                if (entity instanceof LivingEntity living) {
+                    living.setYHeadRot(0.0F);
+                    living.setYBodyRot(0.0F);
+                }
+                if (entity instanceof Mob mob) mob.setNoAi(true);
+                if (entity instanceof Warden warden) warden.setPose(net.minecraft.world.entity.Pose.EMERGING);
+                if (entity instanceof net.minecraft.world.entity.monster.creaking.Creaking creaking) {
+                    creaking.getEntityData().set(CAN_MOVE, false);
+                }
+                entities.add(entity);
+                world.tracked.add(entity);
+            }
+            if (rider != null) {
+                Entity passenger = entities.get(rider[0]);
+                Entity vehicle = entities.get(rider[1]);
+                if (!passenger.startRiding(vehicle, true, false)) throw new IllegalStateException(name + ": no ride");
+                vehicle.positionRider(passenger);
+            }
+            StringBuilder start = new StringBuilder("[");
+            for (int i = 0; i < entities.size(); i++) {
+                Entity e = entities.get(i);
+                if (i > 0) start.append(',');
+                start.append('[').append(Double.doubleToRawLongBits(e.getX())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getY())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getZ())).append(']');
+            }
+            start.append(']');
+            JsonArray frames = new JsonArray();
+            for (int tick = 1; tick <= 4; tick++) {
+                world.gameTime = 1000L + tick;
+                for (int index : ticked) {
+                    Entity entity = entities.get(index);
+                    if (entity.isRemoved()) continue;
+                    entity.commonTick();
+                    entity.tick();
+                }
+                for (Entity e : entities) {
+                    Vec3 d = e.getDeltaMovement();
+                    frames.add(tick + ":" + (e.getId() - FIRST_ID) + ":" + Double.doubleToRawLongBits(e.getX()) + ","
+                            + Double.doubleToRawLongBits(e.getY()) + "," + Double.doubleToRawLongBits(e.getZ()) + ":"
+                            + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y) + ","
+                            + Double.doubleToRawLongBits(d.z));
+                }
+            }
+            // 覆盖自查：骑着的马、钻出的监守者、不能动的嘎枝不进名单，整场谁也不动；别的场景至少有一个
+            // 实体被推动过（速度非零）。
+            // Coverage self-check: the ridden horse, the emerging warden and the frozen creaking stay
+            // off the list, so nothing moves at all; every other scene pushes at least one entity.
+            boolean moved = false;
+            for (Entity e : entities) moved |= e.getDeltaMovement().horizontalDistanceSqr() > 0.0;
+            boolean still = kind.equals("ridden_horse") || kind.equals("warden_emerging")
+                    || kind.equals("creaking_frozen");
+            if (moved == still) throw new IllegalStateException(name + ": pushed " + moved);
+            StringBuilder kindList = new StringBuilder("[");
+            for (int i = 0; i < kinds.length; i++) {
+                if (i > 0) kindList.append(',');
+                kindList.append(jsonString(kinds[i]));
+            }
+            kindList.append(']');
+            out.write("{\"type\":\"pushOverride\",\"name\":" + jsonString(name)
+                    + ",\"kinds\":" + kindList
+                    + ",\"start\":" + start
+                    + ",\"ticked\":" + java.util.Arrays.toString(ticked).replace(" ", "")
+                    + ",\"rider\":" + (rider == null ? "null" : java.util.Arrays.toString(rider).replace(" ", ""))
+                    + ",\"frames\":" + frames + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    private static int playRiderSplash(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("rider_splash_boat", "rider_splash_boat_slow_falling")) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean slowFalling = name.endsWith("_slow_falling");
+            List<Integer> entityEvents = new ArrayList<>();
+            FakeLevel level = singleEntityLevel(official, entityEvents);
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
+                    if (Math.abs(x) <= 3 && Math.abs(z) <= 3) {
+                        level.blocks.put(BlockPos.asLong(x, 61, z), Blocks.WATER.defaultBlockState());
+                        level.blocks.put(BlockPos.asLong(x, 62, z), Blocks.WATER.defaultBlockState());
+                    }
+                }
+            }
+            String blocks = blockArray(level.blocks);
+            double[] spawn = {4, 0.5, 64.0, 0.5, 0.0, 0.0, 0.0, 0};
+            var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                    EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+            boat.setId(FIRST_ID);
+            setRandom(boat, 11L);
+            boat.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+            level.tracked.add(boat);
+            ServerPlayer player = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, 2L), "Oracle0"), ClientInformation.createDefault());
+            player.setId(FIRST_ID - 1024);
+            player.setPos(spawn[1], spawn[2], spawn[3]);
+            ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+            put(ServerGamePacketListenerImpl.class, connection, "player", player);
+            put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                    connection, "server", official.server);
+            put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                    connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
+            ((RecordingListener) connection).bytes = new Bytes(official.registries);
+            put(ServerPlayer.class, player, "connection", connection);
+            // `ServerPlayer.tick` 末尾 `flushDirty`、`doTick` 里的位置触发器都要进度表；换成一张
+            // 什么都不听的。
+            // `ServerPlayer.tick` ends with `flushDirty` and `doTick` fires the location trigger;
+            // both get a table that listens to nothing.
+            put(ServerPlayer.class, player, "advancements", allocate(QuietAdvancements.class));
+            if (slowFalling) {
+                player.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, 1000));
+            }
+            if (!player.startRiding(boat)) {
+                throw new IllegalStateException(name + ": the player did not board the boat");
+            }
+            // 上船那一刻不算：先让玩家跑一轮 `rideTick` + `doTick`，船读到的就是骑着时的速度。
+            // The boarding tick does not count: one `rideTick` + `doTick` first, so the boat reads
+            // the riding velocity.
+            player.rideTick();
+            Vec3 settled = player.position();
+            player.doTick();
+            player.absSnapTo(settled.x, settled.y, settled.z, player.getYRot(), player.getXRot());
+            level.soundLog.clear();
+            level.gameEventLog.clear();
+            entityEvents.clear();
+            List<Long> riderY = new ArrayList<>();
+            int[] tick = {0};
+            boat.setPos(spawn[1], spawn[2] - 0.5, spawn[3]);
+            boolean[] splashed = {false};
+            String frames = singleEntityFrames(level, boat, 12, entityEvents, e -> {
+                splashed[0] |= !level.soundLog.isEmpty();
+                int sounds = level.soundLog.size();
+                int events = level.gameEventLog.size();
+                int packets = entityEvents.size();
+                player.rideTick();
+                Vec3 at = player.position();
+                player.doTick();
+                player.absSnapTo(at.x, at.y, at.z, player.getYRot(), player.getXRot());
+                riderY.add(Double.doubleToRawLongBits(player.getDeltaMovement().y));
+                level.soundLog.subList(sounds, level.soundLog.size()).clear();
+                level.gameEventLog.subList(events, level.gameEventLog.size()).clear();
+                entityEvents.subList(packets, entityEvents.size()).clear();
+                tick[0]++;
+                boat.setPos(spawn[1], Math.max(62.5, spawn[2] - 0.5 * (tick[0] + 1)), spawn[3]);
+            });
+            if (!splashed[0]) {
+                throw new IllegalStateException(name + ": the official boat never splashed");
+            }
+            out.write("{\"type\":\"fluidEntity\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks
+                    + ",\"spawn\":" + Arrays.toString(spawn).replace(" ", "")
+                    + ",\"rider\":{\"uid\":" + (FIRST_ID - 1024) + ",\"slowFalling\":" + slowFalling
+                    + ",\"y\":" + riderY.toString().replace(" ", "") + "}"
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
      * 投掷药水一族的逐刻对拍：喷溅伤害药水落在牛和僵尸之间、滞留毒药水的云罩着牛、附魔之瓶撒经验球、
      * 喷溅水瓶（末影人、雪傀儡、着火的僵尸、美西螈、火 / 蜡烛 / 营火）、带中毒效果的苦力怕爆炸留云、
      * 雪球打标靶、箭插墙按下木按钮。场景里的实体按 ID 顺序逐刻 `commonTick` + `tick`，新生成的实体
@@ -24270,7 +25233,22 @@ public final class MobOracle {
 
     /** 凋灵之首命中牛：逐刻比射弹轨迹、牛血量 / 击退、凋零效果和世界随机源。 */
     private static int playWitherSkull(Official official, Writer out, String only) throws Exception {
-        String name = "wither_skull_hit";
+        int cases = 0;
+        // wither_skull_hit：中间头朝 +z 的牛。owner_body / owner_passenger：侧头（凋灵左边 1.3 格）
+        // 朝 +x 的牛开火，路线横穿凋灵自己 / 骑在凋灵上的牛；`Projectile.canHitEntity` 在离开主人
+        // 之前跳过主人骑乘树上的实体（`owner.isPassengerOfSameVehicle(target)`），穿过去打中远处的牛。
+        // wither_skull_hit: the centre head fires at a cow towards +z. owner_body / owner_passenger:
+        // a side head (1.3 blocks left of the wither) fires at a cow towards +x, through the wither
+        // itself or a cow riding it; `Projectile.canHitEntity` skips the owner's riding tree
+        // (`owner.isPassengerOfSameVehicle(target)`) until the skull leaves it, so the far cow is hit.
+        cases += playWitherSkull(official, out, only, "wither_skull_hit", 0.5, 67.0, 0.5, 0.5, 64.0, 8.5, false);
+        cases += playWitherSkull(official, out, only, "wither_skull_owner_body", -0.8, 66.0, 0.5, 5.5, 64.0, 0.5, false);
+        cases += playWitherSkull(official, out, only, "wither_skull_owner_passenger", -0.8, 68.15, 0.5, 5.5, 67.5, 0.5, true);
+        return cases;
+    }
+
+    private static int playWitherSkull(Official official, Writer out, String only, String name,
+            double hx, double hy, double hz, double cx, double cy, double cz, boolean passenger) throws Exception {
         if (only != null && !name.startsWith(only)) return 0;
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
@@ -24301,11 +25279,24 @@ public final class MobOracle {
         setRandom(cow, 7L);
         cow.setUUID(new UUID(0L, 2L));
         cow.setId(FIRST_ID + 2);
-        cow.snapTo(0.5, 64.0, 8.5, 0.0F, 0.0F);
+        cow.snapTo(cx, cy, cz, 0.0F, 0.0F);
         cow.setPersistenceRequired();
         level.tracked.add(cow);
-        // 头 0 的位置 (0.5, 67, 0.5)，方向按官方瞄准 `cow.getY() + eyeHeight*0.5`。
-        double hx = 0.5, hy = 67.0, hz = 0.5;
+        String rider = "null";
+        if (passenger) {
+            var ridden = EntityTypes.COW.create(level, EntitySpawnReason.EVENT);
+            setRandom(ridden, 9L);
+            ridden.setUUID(new UUID(0L, 4L));
+            ridden.setId(FIRST_ID + 3);
+            ridden.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+            if (!ridden.startRiding(wither, true, false)) throw new IllegalStateException(name + ": no ride");
+            wither.positionRider(ridden);
+            level.tracked.add(ridden);
+            rider = "[" + Double.doubleToRawLongBits(ridden.getX()) + ","
+                    + Double.doubleToRawLongBits(ridden.getY()) + ","
+                    + Double.doubleToRawLongBits(ridden.getZ()) + "]";
+        }
+        // 头的位置（hit 场景是头 0 (0.5, 67, 0.5)），方向按官方瞄准 `cow.getY() + eyeHeight*0.5`。
         double ty = cow.getY() + cow.getEyeHeight() * 0.5;
         double dx = cow.getX() - hx, dy = ty - hy, dz = cow.getZ() - hz;
         var skull = new net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull(
@@ -24348,8 +25339,13 @@ public final class MobOracle {
                     .append(eff == null ? 0 : eff.getAmplifier()).append(']');
         }
         frames.append(']');
+        if (name.startsWith("wither_skull_owner") && cow.getHealth() >= cow.getMaxHealth()) {
+            throw new IllegalStateException(name + ": the far cow was not hit");
+        }
         out.write("{\"type\":\"witherSkull\",\"name\":" + jsonString(name)
                 + ",\"firstId\":" + FIRST_ID
+                + ",\"cow\":[" + cx + "," + cy + "," + cz + "]"
+                + ",\"rider\":" + rider
                 + ",\"start\":[" + hx + "," + hy + "," + hz + "]"
                 + ",\"direction\":[" + dx + "," + dy + "," + dz + "]"
                 + ",\"frames\":" + frames + "}\n");
@@ -33784,6 +34780,14 @@ public final class MobOracle {
                 {"vehicle_melee_spear_invulnerable_tnt", 11, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
                 {"vehicle_melee_spear_invulnerable_bullet", 12, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
                 {"vehicle_melee_spear_invulnerable_wind_charge", 13, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                // 14 左键点燃的 TNT：`isAttackable` 默认真，`PrimedTnt.hurtServer` 恒假，只剩充能清零、
+                // 击退音和 `nodamage`。
+                // 14 left-clicking primed TNT: `isAttackable` defaults to true and
+                // `PrimedTnt.hurtServer` is always false, leaving the charge reset, the knockback
+                // sound and `nodamage`.
+                {"vehicle_melee_tnt", 14, Items.AIR, new String[0], 20, false, 0.0, true},
+                {"vehicle_melee_tnt_sprint", 14, Items.STICK,
+                        new String[] {"minecraft:sharpness", "1"}, 20, true, 0.0, true},
         };
         java.lang.reflect.Field dirtyField = net.minecraft.stats.ServerStatsCounter.class.getDeclaredField("dirty");
         dirtyField.setAccessible(true);
@@ -33823,7 +34827,12 @@ public final class MobOracle {
             world.particlePackets = true;
 
             Entity target;
-            if (kind >= 9) {
+            boolean spear = kind >= 6 && kind <= 13;
+            if (kind == 14) {
+                target = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, world);
+                target.setPos(0.5, 64.0, 2.5);
+                target.setId(FIRST_ID);
+            } else if (kind >= 9) {
                 // 都放在眼睛高度（65.62）上，`new X(type, level)` 不带初速。
                 // All at eye height (65.62); `new X(type, level)` starts still.
                 if (kind == 9 || kind == 10) {
@@ -33945,7 +34954,7 @@ public final class MobOracle {
             int dealtBefore = stats.getValue(damageDealt);
             all.takeRaw();
 
-            if (kind >= 6) {
+            if (spear) {
                 weapon.get(DataComponents.PIERCING_WEAPON)
                         .attack(attacker, net.minecraft.world.entity.EquipmentSlot.MAINHAND);
             } else {
@@ -34348,6 +35357,16 @@ public final class MobOracle {
             boolean mobs;
             /** `mobs` 场景要比的声音名。 / The sound names a `mobs` scene compares. */
             final List<String> hear = new ArrayList<>();
+            /**
+             * 这个场景跑方块计划刻：区块 (0, 0) 有计划刻容器，每刻处理完包之后、实体 tick 之前跑到期的
+             * 计划刻，和 `ServerLevel.tick` 一样。别的场景照旧不跑（假世界没有容器时 `scheduleTick`
+             * 静默丢弃）。
+             *
+             * This scene runs scheduled block ticks: chunk (0, 0) has a tick container and the due
+             * ticks run after the packets and before the entities, as in `ServerLevel.tick`. The
+             * other scenes still run none (without a container `scheduleTick` drops them).
+             */
+            boolean blockTicks;
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -34567,6 +35586,86 @@ public final class MobOracle {
             return i;
         }
 
+        /**
+         * 玩家站在大型垂滴叶上：`BigDripleafBlock.entityInside` 在玩家着地、脚高过叶子 11/16 时让叶子
+         * 晃起来（`UNSTABLE`，不响），计划刻接着倒成 `PARTIAL`、`FULL`；玩家随后落到叶子那一格的底部，
+         * 100 刻后复位时脚太低，不再压倒。另一题玩家从旁边走上嵌在地面里的叶子。逐刻比叶子、游戏事件
+         * 和倾倒声。
+         *
+         * <p>只用客户端报着地的场景：官方服务端在没收到移动包的刻里也替玩家跑一遍 `travel`
+         * （`Player.isEffectiveAi` 服务端恒真），位置在 `tickPlayer` 末尾还原，`onGround` 却留下；
+         * Bamboo 只认客户端报的。客户端报不着地却站在叶子上这种自相矛盾的情形不比。
+         *
+         * A player standing on a big dripleaf: `BigDripleafBlock.entityInside` starts the leaf
+         * wobbling (`UNSTABLE`, silent) when the player is on the ground with the feet above 11/16
+         * of the cell; scheduled ticks tilt it to `PARTIAL` and `FULL`. The player then drops to the
+         * bottom of the leaf cell, too low to tilt it again when it resets 100 ticks later. In the
+         * other scene the player walks onto a leaf set into the floor. Compares the leaf, the game
+         * events and the tilt sounds per tick.
+         *
+         * <p>Only scenes where the client reports the ground: on ticks without a move packet the
+         * official server runs `travel` for the player too (`Player.isEffectiveAi` is always true
+         * there), restores the position at the end of `tickPlayer` but keeps `onGround`; Bamboo
+         * goes by what the client reports. A client claiming to be airborne while standing on the
+         * leaf contradicts itself and is not compared.
+         */
+        private static void dripleaf(List<Sc> all) {
+            Sc stand = new Sc("dripleaf_stand", 130);
+            stand.blockTicks = true;
+            stand.block(4, 63, 0, Blocks.MOSS_BLOCK.defaultBlockState());
+            stand.block(4, 64, 0, Blocks.BIG_DRIPLEAF.defaultBlockState());
+            stand.watch(4, 64, 0);
+            stand.player(4.5, 64.9375, 0.5, -90.0F, 0.0F);
+            stand.move(1, 0, 4.5, 64.9375, 0.5, true);
+            stand.move(25, 0, 4.5, 64.0, 0.5, true);
+            all.add(stand);
+
+            // 叶子嵌在地面里：玩家从黑曜石上走过去，脚下还是黑曜石（盒子没碰到叶子那一格）时不算，
+            // 整个站到叶子上（低 1/16）才压倒；倒到底以后掉进坑里。
+            // A leaf set into the floor: the player walks over from the obsidian and does not
+            // count while still held up by the obsidian (the box misses the leaf cell); standing
+            // fully on the leaf (1/16 lower) tilts it, and once it is down the player drops in.
+            Sc walk = new Sc("dripleaf_walk_onto", 40);
+            walk.blockTicks = true;
+            walk.block(4, 62, 0, Blocks.MOSS_BLOCK.defaultBlockState());
+            walk.block(4, 63, 0, Blocks.BIG_DRIPLEAF.defaultBlockState());
+            walk.watch(4, 63, 0);
+            walk.player();
+            walk.walkX(1, 0, 2.5, 64.0, 0.5, 0.3, 5);
+            walk.move(6, 0, 4.5, 63.9375, 0.5, true);
+            walk.move(28, 0, 4.5, 63.0, 0.5, true);
+            all.add(walk);
+        }
+
+        /**
+         * 玩家贴着蜂蜜墙东侧往下滑：客户端每刻报一次坐标，按滑落速度 `getNewDeltaY(-0.05)` 往下走，
+         * 最后落到地面。`HoneyBlock.entityInside` 每刻清摔落距离，所以滑了 7 格落地也不摔伤；滑的时候
+         * 两次世界随机数决定滑落声。比游戏事件（落地、受伤）和滑落声。
+         *
+         * A player sliding down the east side of a honey wall: the client reports a position every
+         * tick, moving down at the slide speed `getNewDeltaY(-0.05)`, and finally lands. Since
+         * `HoneyBlock.entityInside` resets the fall distance every tick, landing after sliding
+         * seven blocks does no damage; while sliding two level-random rolls decide the slide
+         * sound. Compares the game events (landing, damage) and the slide sounds.
+         */
+        private static void honey(List<Sc> all) {
+            Sc slide = new Sc("honey_slide", 62);
+            for (int y = 64; y <= 70; y++) {
+                slide.block(4, y, 0, Blocks.HONEY_BLOCK.defaultBlockState());
+            }
+            slide.watch(4, 64, 0);
+            slide.player();
+            // 盒子的西边正好贴着蜂蜜块碰撞形状的东边（x = 4 + 15/16）。
+            // The box's west face rests on the east face of the honey collision shape (x = 4 + 15/16).
+            double x = 4.9375 + 0.3;
+            slide.teleport(1, 0, x, 71.0, 0.5);
+            for (int tick = 3; tick <= 56; tick++) {
+                slide.move(tick, 0, x, 71.0 - 0.1274 * (tick - 2), 0.5, false);
+            }
+            slide.move(57, 0, x, 64.0, 0.5, true);
+            all.add(slide);
+        }
+
         static List<Sc> scenes(Official official) {
             List<Sc> all = new ArrayList<>();
             containers(all);
@@ -34585,6 +35684,8 @@ public final class MobOracle {
             goldenDandelion(all);
             hands(all);
             boatPickup(all);
+            dripleaf(all);
+            honey(all);
             return all;
         }
 
@@ -36258,8 +37359,9 @@ public final class MobOracle {
                 world.injectedCanSeeSky = true;
                 world.officialRain = true;
             }
-            // 比着火刻数的场景也比熄火声和岩浆的烧伤声。
-            // Scenes comparing fire ticks also compare the extinguish and lava burn sounds.
+            // 比着火刻数的场景也比熄火声、岩浆的烧伤声和大型垂滴叶的倾倒声。
+            // Scenes comparing fire ticks also compare the extinguish, lava burn and big dripleaf
+            // tilt sounds.
             if (!scene.watch.isEmpty() || scene.mobs) world.soundLog = new ArrayList<>();
             // 也比细雪的雪花粒子包。 / And powder snow's snowflake packets.
             if (!scene.watch.isEmpty()) world.snowflakeLog = new ArrayList<>();
@@ -36330,6 +37432,10 @@ public final class MobOracle {
                 players.add(player);
                 connections.add(connection);
             }
+            if (scene.blockTicks) {
+                world.getBlockTicks().addContainer(new net.minecraft.world.level.ChunkPos(0, 0),
+                        new net.minecraft.world.ticks.LevelChunkTicks<>());
+            }
             List<Entity> entities = new ArrayList<>();
             for (int i = 0; i < scene.entities.size(); i++) {
                 Entity entity = entity(official, world, scene.entities.get(i));
@@ -36362,6 +37468,12 @@ public final class MobOracle {
                     net.minecraft.sounds.SoundEvents.GENERIC_EXTINGUISH_FIRE);
             int burn = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
                     net.minecraft.sounds.SoundEvents.GENERIC_BURN);
+            int tiltDown = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.BIG_DRIPLEAF_TILT_DOWN);
+            int tiltUp = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.BIG_DRIPLEAF_TILT_UP);
+            int honeySlide = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.HONEY_BLOCK_SLIDE);
             if (world.soundLog != null) world.soundLog.clear();
             JsonArray menus = new JsonArray();
             JsonArray ages = new JsonArray();
@@ -36515,6 +37627,14 @@ public final class MobOracle {
                     }
                 }
                 if (!confirmed) confirmTeleports(tick, connections, seenTeleport, confirmAt);
+                // `ServerLevel.tick` 在实体之前跑到期的方块计划刻。
+                // `ServerLevel.tick` runs the due block ticks before the entities.
+                if (scene.blockTicks) {
+                    world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (pos, block) -> {
+                        BlockState state = world.getBlockState(pos);
+                        if (state.is(block)) state.tick(world, pos, world.getRandom());
+                    });
+                }
                 // `ServerLevel.tick` 的实体段：没被移除的非乘客实体按进入世界的先后 tick，乘客跟着载具。
                 // The entity part of `ServerLevel.tick`: non-passenger entities tick in join order
                 // and passengers follow their vehicle.
@@ -36614,7 +37734,8 @@ public final class MobOracle {
                     // Each sound is [id, source ordinal, x, y, z, volume, pitch], numbers as raw bits.
                     JsonArray heard = new JsonArray();
                     for (long[] sound : world.soundLog) {
-                        if (sound[0] != extinguish && sound[0] != burn) continue;
+                        if (sound[0] != extinguish && sound[0] != burn && sound[0] != tiltDown
+                                && sound[0] != tiltUp && sound[0] != honeySlide) continue;
                         JsonArray one = new JsonArray();
                         for (long part : sound) one.add(part);
                         heard.add(one);
@@ -41315,23 +42436,70 @@ public final class MobOracle {
      */
     private static int playSulfurCube(Official official, Writer out, String only) throws Exception {
         String[] names = {"sulfur_cube_hop", "sulfur_cube_swallow", "sulfur_cube_hot",
-                "sulfur_cube_explosive", "sulfur_cube_fuse", "sulfur_cube_interact"};
+                "sulfur_cube_explosive", "sulfur_cube_fuse", "sulfur_cube_interact",
+                "sulfur_cube_grow", "sulfur_cube_grow_water"};
         int cases = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
+            if (name.equals("sulfur_cube_grow_water")) {
+                // 长大那一刻在水里 `nextInt(20)` 要掷中 0：换种子直到官方真的溅水。
+                // The `nextInt(20)` when it grows up in water must roll 0: try seeds until the
+                // official cube really splashes.
+                boolean splashed = false;
+                for (long seed = 0x5EED_5EEDL; seed < 0x5EED_5EEDL + 400 && !splashed; seed++) {
+                    StringBuilder line = new StringBuilder();
+                    splashed = playSulfurCubeScene(official, line, name, seed);
+                    if (splashed) out.write(line.toString());
+                }
+                if (!splashed) throw new IllegalStateException(name + " never splashed");
+            } else {
+                StringBuilder line = new StringBuilder();
+                boolean splashed = playSulfurCubeScene(official, line, name, 0x5EED_5EEDL);
+                if (splashed) throw new IllegalStateException(name + " splashed out of water");
+                out.write(line.toString());
+            }
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * {@link #playSulfurCube} 的一个场景，写进 `out`；返回官方的立方体有没有放过溅水声。
+     * `sulfur_cube_grow` / `_grow_water`：幼年（`setSize(1, true)` 顺带 `setBaby(true)`，再
+     * `setAge(-2)`）在石头地上 / 两格深的水池里，第 2 刻长成成年：`ageBoundaryReached` →
+     * `setSize(2, true)`（换尺寸、`fudgePositionAfterSizeChange`、朝向对齐头、在水里掷溅水、回满血）。
+     * 这两题逐刻再比游戏事件和全部声音。
+     *
+     * One scene of {@link #playSulfurCube}, written to `out`; returns whether the official cube
+     * played a splash. `sulfur_cube_grow` / `_grow_water`: a baby (`setSize(1, true)` also runs
+     * `setBaby(true)`, then `setAge(-2)`) on stone / in a two-deep pool grows up on tick 2:
+     * `ageBoundaryReached` → `setSize(2, true)` (resize, `fudgePositionAfterSizeChange`, yaw snapped
+     * to the head, the water splash roll, full health). These two also compare game events and every
+     * sound per tick.
+     */
+    private static boolean playSulfurCubeScene(Official official, StringBuilder out, String name, long seed)
+            throws Exception {
+        boolean splashed = false;
+        {
             // `sulfur_cube_interact`：吞着泥土的立方体被玩家喂煤块（吐出泥土）、再喂同种
             // （`PASS`）、剪刀剪下、再喂羊毛；逐刻再比游戏事件、新掉落物的位置和 BODY 掉落几率。
             // `sulfur_cube_interact`: a dirt cube is fed a coal block (spitting the dirt), the
             // same item again (`PASS`), sheared, then fed wool; each tick also compares game
             // events, the new drops' positions and the BODY drop chance.
             boolean interact = name.equals("sulfur_cube_interact");
-            int ticks = name.equals("sulfur_cube_fuse") ? 125 : interact ? 12 : 60;
+            boolean grow = name.startsWith("sulfur_cube_grow");
+            int ticks = name.equals("sulfur_cube_fuse") ? 125 : interact || grow ? 12 : 60;
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.levelEvents = new ArrayList<>();
             for (int x = -6; x <= 6; x++) {
                 for (int z = -6; z <= 6; z++) {
                     world.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
+                    if (name.equals("sulfur_cube_grow_water") && Math.abs(x) <= 3 && Math.abs(z) <= 3) {
+                        world.blocks.put(BlockPos.asLong(x, 61, z), Blocks.WATER.defaultBlockState());
+                        world.blocks.put(BlockPos.asLong(x, 62, z), Blocks.WATER.defaultBlockState());
+                    }
                 }
             }
             String blocks = blockArray(world.blocks);
@@ -41339,7 +42507,7 @@ public final class MobOracle {
             world.spawned = new ArrayList<>();
             var cube = (net.minecraft.world.entity.monster.cubemob.SulfurCube)
                     EntityTypes.SULFUR_CUBE.create(world, EntitySpawnReason.COMMAND);
-            setRandom(cube, 0x5EED_5EEDL);
+            setRandom(cube, seed);
             cube.setUUID(new UUID(1L, 2L));
             cube.setYRot(0.0F);
             cube.setYHeadRot(0.0F);
@@ -41353,7 +42521,12 @@ public final class MobOracle {
                 field.setAccessible(true);
                 field.setFloat(control, 0.0F);
             }
-            cube.setSize(2, true);
+            if (grow) {
+                cube.setSize(1, true);
+                cube.setAge(-2);
+            } else {
+                cube.setSize(2, true);
+            }
             // 吞下的方块用 setItemSlotAndDropWhenKilled 写进 BODY；官方的
             // collectEquipmentChanges 在 setItemSlot 时重算原型。
             if (name.equals("sulfur_cube_swallow") || name.equals("sulfur_cube_hot")
@@ -41385,9 +42558,13 @@ public final class MobOracle {
                 // 玩家不进世界的玩家表：Rust 侧只拿交互请求，`checkDespawn` 两边都找不到人。
                 // The player stays out of the level's player list: the Rust side only has
                 // the interaction request, so `checkDespawn` finds nobody on either side.
+            }
+            if (interact || grow) {
                 world.gameEventLog = new ArrayList<>();
                 world.gameEventSources = true;
             }
+            if (grow) world.soundLog = new ArrayList<>();
+            int splashSound = BuiltInRegistries.SOUND_EVENT.getId(net.minecraft.sounds.SoundEvents.GENERIC_SPLASH);
             var frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 if (tick > 0) {
@@ -41411,14 +42588,28 @@ public final class MobOracle {
                 }
                 frames.append(tick == 0 ? "" : ",");
                 frames.append("{\"gone\":").append(cube.isRemoved());
-                if (interact) {
+                if (grow) {
+                    frames.append(",\"sounds\":[");
+                    for (int i = 0; i < world.soundLog.size(); i++) {
+                        if (i > 0) frames.append(',');
+                        long[] sound = world.soundLog.get(i);
+                        splashed |= sound[0] == splashSound;
+                        frames.append(Arrays.toString(sound).replace(" ", ""));
+                    }
+                    world.soundLog.clear();
+                    frames.append(']');
+                }
+                if (interact || grow) {
                     frames.append(",\"events\":[");
                     for (int i = 0; i < world.gameEventLog.size(); i++) {
                         if (i > 0) frames.append(',');
                         frames.append(jsonString(world.gameEventLog.get(i)));
                     }
                     world.gameEventLog.clear();
-                    frames.append("],\"drops\":[");
+                    frames.append(']');
+                }
+                if (interact) {
+                    frames.append(",\"drops\":[");
                     boolean first = true;
                     for (Entity spawned : world.spawned) {
                         if (!(spawned instanceof net.minecraft.world.entity.item.ItemEntity drop)) continue;
@@ -41447,13 +42638,11 @@ public final class MobOracle {
                 frames.append(",\"spawned\":").append(world.spawned.size());
                 frames.append('}');
             }
-            out.write("{\"type\":\"sulfurCube\",\"name\":" + jsonString(name)
-                    + ",\"firstId\":" + FIRST_ID + ",\"blocks\":" + blocks
+            out.append("{\"type\":\"sulfurCube\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"seed\":" + seed + ",\"blocks\":" + blocks
                     + ",\"frames\":" + frames + "]}\n");
-            out.flush();
-            cases++;
         }
-        return cases;
+        return splashed;
     }
 
     /**
@@ -42135,6 +43324,24 @@ public final class MobOracle {
     }
 
     /** 只记 `connection.send` 的包：玩家自己收到的 `set_health` / `hurt_animation`。 */
+    /** 没有任何进度在听：`flushDirty` 什么都不发，触发器拿到空表直接返回。 */
+    private static final class QuietAdvancements extends PlayerAdvancements {
+        private QuietAdvancements() {
+            super(null, null, null, null, null);
+        }
+
+        @Override
+        public void flushDirty(ServerPlayer player, boolean showAdvancements) {
+        }
+
+        @Override
+        public <T extends net.minecraft.advancements.CriterionTriggerInstance>
+                java.util.Map<PlayerAdvancements.TriggerInstanceKey, T> getTriggerMapForType(
+                        net.minecraft.advancements.triggers.CriterionTrigger<T> type) {
+            return null;
+        }
+    }
+
     private static final class RecordingListener extends ServerGamePacketListenerImpl {
         private RecordingListener() {
             super(null, null, null, null);
@@ -42726,7 +43933,219 @@ public final class MobOracle {
         if (only == null || only.startsWith("thunder_hit")) {
             cases += playThunderHit(official, out, only);
         }
+        if (only == null || "thunder_entity".startsWith(only) || only.startsWith("thunder_entity")) {
+            cases += playThunderEntity(official, out, only);
+        }
         return cases;
+    }
+
+    /**
+     * 闪电劈非生物实体（`Entity.thunderHit` 和各类的 `hurtServer`）：船、矿车、TNT 矿车、经验球、
+     * 无重力的箭（一支碰撞箱跨段、一支 `Invulnerable`）、点燃的 TNT、盔甲架
+     * （`ArmorStand.thunderHit` 是空的），以及不 tick 的潜影弹和末地水晶。闪电在 (0.5, 64, 0.5)
+     * （`flashes` 0、`life` 2，第 1、2 刻各劈一次），目标在 (1.5, 64, 0.5) 的黑曜石地面上；简单
+     * 难度不引火。按加入顺序 tick 全部实体（新生成的掉落物当场入表，下一刻起 tick，也会被同一道
+     * 闪电再劈），逐刻比目标的伤害 / 血量 / 火刻数 / `markHurt`、还在的掉落物、声音、世界事件、
+     * 游戏事件（带来源）和世界随机源。
+     *
+     * Lightning striking non-living entities (`Entity.thunderHit` and each class's
+     * `hurtServer`): a boat, a minecart, a TNT minecart, an experience orb, arrows without
+     * gravity (one straddling a section boundary, one `Invulnerable`), primed TNT, an armour
+     * stand (`ArmorStand.thunderHit` is empty), and a non-ticking shulker bullet and end
+     * crystal. The bolt stands at (0.5, 64, 0.5) (`flashes` 0, `life` 2, striking on ticks 1
+     * and 2) with the target at (1.5, 64, 0.5) on an obsidian floor; easy difficulty lights no
+     * fire. Every entity ticks in insertion order (fresh drops are listed at once, tick from the
+     * next tick on and are struck by the same bolt again); compares the target's damage / health
+     * / fire / `markHurt`, the drops still present, sounds, level events, game events with their
+     * sources and the level random per tick.
+     */
+    private static int playThunderEntity(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "thunder_entity_boat",
+                "thunder_entity_minecart",
+                "thunder_entity_tnt_minecart",
+                "thunder_entity_orb",
+                "thunder_entity_arrow",
+                // 碰撞箱跨过 z = 0 的段界：`Level.getEntities` 按所在段只收一次，只劈一下。
+                // The box straddles the z = 0 section boundary: `Level.getEntities` lists it once,
+                // by home section, so it is struck once.
+                "thunder_entity_arrow_edge",
+                // `Invulnerable` 的箭：`isInvulnerableToBase` 挡掉闪电，只着火、不 `markHurt`。
+                // An `Invulnerable` arrow: `isInvulnerableToBase` turns the bolt away, so it only
+                // catches fire and is not marked hurt.
+                "thunder_entity_arrow_invulnerable",
+                "thunder_entity_primed_tnt",
+                "thunder_entity_armor_stand",
+                "thunder_entity_shulker_bullet",
+                "thunder_entity_end_crystal",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            String kind = name.substring("thunder_entity_".length());
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.EASY;
+            setRule(official, GameRules.MOB_GRIEFING, true);
+            setRule(official, GameRules.TNT_EXPLODES, true);
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
+            world.soundLog = new ArrayList<>();
+            world.levelEvents = new ArrayList<>();
+            world.spawned = new ArrayList<>();
+            world.listFresh = true;
+            // 掉落物照 Bamboo `prepare_entity` 换种并重放构造取数。
+            // Drops are reseeded like Bamboo's `prepare_entity`, constructor draws replayed.
+            world.netherScene = true;
+            world.getRandom().setSeed(1L);
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            double y = kind.startsWith("arrow") || kind.equals("shulker_bullet") ? 64.5 : 64.0;
+            double z = kind.equals("arrow_edge") ? 0.0 : 0.5;
+            Entity victim = switch (kind) {
+                case "boat" -> new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                case "minecart" -> new net.minecraft.world.entity.vehicle.minecart.Minecart(
+                        EntityTypes.MINECART, world);
+                case "tnt_minecart" -> new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(
+                        EntityTypes.TNT_MINECART, world);
+                case "orb" -> new net.minecraft.world.entity.ExperienceOrb(world, 1.5, y, z, 7);
+                case "arrow", "arrow_edge", "arrow_invulnerable" -> {
+                    var arrow = EntityTypes.ARROW.create(world, EntitySpawnReason.COMMAND);
+                    arrow.setNoGravity(true);
+                    arrow.setPermanentlyInvulnerable(kind.equals("arrow_invulnerable"));
+                    yield arrow;
+                }
+                case "primed_tnt" -> new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, world);
+                case "armor_stand" -> EntityTypes.ARMOR_STAND.create(world, EntitySpawnReason.COMMAND);
+                case "shulker_bullet" -> new net.minecraft.world.entity.projectile.ShulkerBullet(
+                        EntityTypes.SHULKER_BULLET, world);
+                default -> new net.minecraft.world.entity.boss.enderdragon.EndCrystal(world, 1.5, y, z);
+            };
+            victim.setId(FIRST_ID);
+            victim.snapTo(1.5, y, z, 0.0F, 0.0F);
+            victim.setDeltaMovement(Vec3.ZERO);
+            setRandom(victim, 7L);
+            world.tracked.add(victim);
+            // 潜影弹和末地水晶不 tick（没有目标的潜影弹会落地自毁）。
+            // The shulker bullet and end crystal do not tick (a bullet without a target falls and
+            // breaks itself).
+            boolean frozen = kind.equals("shulker_bullet") || kind.equals("end_crystal");
+            net.minecraft.world.entity.LightningBolt bolt =
+                    EntityTypes.LIGHTNING_BOLT.create(world, EntitySpawnReason.EVENT);
+            bolt.setVisualOnly(false);
+            bolt.snapTo(0.5, 64.0, 0.5);
+            bolt.setId(FIRST_ID + 1);
+            setRandom(bolt, 9L);
+            putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "flashes", 0);
+            putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "life", 2);
+            world.tracked.add(bolt);
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.levelEvents.clear();
+            world.spawned.clear();
+            JsonArray frames = new JsonArray();
+            JsonArray drops = new JsonArray();
+            JsonArray events = new JsonArray();
+            StringBuilder sounds = new StringBuilder("[");
+            StringBuilder levelEvents = new StringBuilder("[");
+            StringBuilder seeds = new StringBuilder("[");
+            boolean firstSound = true;
+            boolean firstLevelEvent = true;
+            for (int tick = 1; tick <= 5; tick++) {
+                world.gameTime = 1000L + tick;
+                for (Entity entity : new ArrayList<>(world.tracked)) {
+                    if (entity.isRemoved() || (frozen && entity == victim)) continue;
+                    entity.commonTick();
+                    entity.tick();
+                }
+                int fire = victim.getRemainingFireTicks();
+                int marked = victim.syncVelocity ? 1 : 0;
+                victim.syncVelocity = false;
+                if (victim.isRemoved()) {
+                    frames.add(tick + ":removed");
+                } else if (victim instanceof net.minecraft.world.entity.vehicle.VehicleEntity car) {
+                    int fuse = car instanceof net.minecraft.world.entity.vehicle.minecart.MinecartTNT tnt
+                            ? tnt.getFuse() : -1;
+                    Vec3 d = car.getDeltaMovement();
+                    frames.add(tick + ":" + Float.floatToRawIntBits(car.getDamage()) + ":" + car.getHurtTime()
+                            + ":" + car.getHurtDir() + ":" + fire + ":" + fuse
+                            + ":" + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y)
+                            + "," + Double.doubleToRawLongBits(d.z) + ":" + marked);
+                } else if (victim instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                    frames.add(tick + ":orb:" + getInt(net.minecraft.world.entity.ExperienceOrb.class, orb, "health")
+                            + ":" + fire + ":" + marked);
+                } else if (victim instanceof LivingEntity living) {
+                    frames.add(tick + ":living:" + Float.floatToRawIntBits(living.getHealth()) + ":" + fire
+                            + ":" + marked);
+                } else {
+                    // 点燃的 TNT 第 2 刻起不比火刻数：Bamboo 的 TNT 不跑 `baseTick` 的着火倒数，它的
+                    // 元数据也不带着火标志，玩家看不到。
+                    // Primed TNT's fire is compared on tick 1 only: Bamboo's TNT skips the
+                    // `baseTick` fire countdown, and its metadata carries no burning flag, so no
+                    // player can see it.
+                    String fireText = kind.equals("primed_tnt") && tick > 1 ? "-" : String.valueOf(fire);
+                    frames.add(tick + ":present:" + fireText + ":" + marked);
+                }
+                StringBuilder present = new StringBuilder(tick + ":");
+                boolean firstDrop = true;
+                for (Entity e : world.spawned) {
+                    if (e.isRemoved()) continue;
+                    if (!firstDrop) present.append(';');
+                    firstDrop = false;
+                    present.append(BuiltInRegistries.ENTITY_TYPE.getId(e.getType())).append('@')
+                            .append(Double.doubleToRawLongBits(e.getX())).append(',')
+                            .append(Double.doubleToRawLongBits(e.getY())).append(',')
+                            .append(Double.doubleToRawLongBits(e.getZ())).append(':')
+                            .append(e.getRemainingFireTicks());
+                }
+                drops.add(present.toString());
+                for (long[] sound : world.soundLog) {
+                    if (!firstSound) sounds.append(',');
+                    firstSound = false;
+                    sounds.append('[').append(tick);
+                    for (long v : sound) sounds.append(',').append(v);
+                    sounds.append(']');
+                }
+                world.soundLog.clear();
+                for (int[] ev : world.levelEvents) {
+                    if (!firstLevelEvent) levelEvents.append(',');
+                    firstLevelEvent = false;
+                    levelEvents.append('[').append(tick).append(',').append(ev[0]).append(',').append(ev[1])
+                            .append(',').append(ev[2]).append(',').append(ev[3]).append(',').append(ev[4])
+                            .append(']');
+                }
+                world.levelEvents.clear();
+                for (String ev : world.gameEventLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventLog.clear();
+                if (tick > 1) seeds.append(',');
+                seeds.append(levelSeed(world));
+            }
+            sounds.append(']');
+            levelEvents.append(']');
+            seeds.append(']');
+            long victimRandom = victim.isRemoved() ? 0L : victim.getRandom().nextLong();
+            out.write("{\"type\":\"thunderEntity\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"drops\":" + drops
+                    + ",\"sounds\":" + sounds
+                    + ",\"levelEvents\":" + levelEvents
+                    + ",\"events\":" + events
+                    + ",\"levelSeeds\":" + seeds
+                    + ",\"victimRandom\":" + victimRandom + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
     }
 
     /** `findLightningTargetAround` 的活物列表顺序：四头牛在三个不同实体段里。 */

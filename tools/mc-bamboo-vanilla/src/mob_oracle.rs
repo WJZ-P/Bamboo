@@ -59,6 +59,7 @@ mod copper_golem;
 mod creaking;
 mod death_loot;
 mod dispenser_bottle;
+mod dripleaf;
 mod egg;
 mod ender_eye;
 mod ender_pearl;
@@ -75,6 +76,7 @@ mod guardian_scene;
 mod hanging;
 mod happy_ghast;
 mod happy_ghast_ai;
+mod honey;
 mod husk_jockey;
 mod interact_event;
 mod leash;
@@ -100,6 +102,7 @@ mod projectile_attached;
 mod projectile_contact;
 mod projectile_shoot;
 mod projectile_vehicle;
+mod push_override;
 mod raid;
 mod sculk_catalyst;
 mod sculk_sensor;
@@ -117,6 +120,7 @@ mod structure_spawn;
 mod sulfur_cube;
 mod thrown_scene;
 mod thunder;
+mod thunder_entity;
 mod trial_spawner;
 mod undead_horse;
 mod vault;
@@ -357,6 +361,11 @@ enum Line {
     WindCharge(Box<wind_charge::WindChargeCase>),
     WindChargeTrigger(Box<wind_charge_trigger::WindChargeTriggerCase>),
     PressurePlate(Box<pressure_plate::PressurePlateCase>),
+    Dripleaf(Box<dripleaf::DripleafCase>),
+    Honey(Box<honey::HoneyCase>),
+    FluidEntity(Box<honey::HoneyCase>),
+    ThunderEntity(Box<thunder_entity::ThunderEntityCase>),
+    PushOverride(Box<push_override::PushOverrideCase>),
     ThrownScene(Box<thrown_scene::ThrownSceneCase>),
     PotionThrow(Box<thrown_scene::PotionThrowCase>),
     PotionDispense(Box<thrown_scene::PotionDispenseCase>),
@@ -520,6 +529,11 @@ struct Case {
     /// 场景开始时给每头牛设的着火刻数。
     #[serde(default)]
     fire_ticks: i32,
+    /// 场景开始时给每头牛设的 `OXYGEN_BONUS` 基础值；0 不动。
+    ///
+    /// The `OXYGEN_BONUS` base each cow starts with; 0 leaves it alone.
+    #[serde(default)]
+    oxygen_bonus: f64,
     /// 逐刻右键交互的结果（JSON 对象数组，直接序列化成 [`Interaction`]）。
     #[serde(default)]
     interactions: Option<Vec<Vec<Interaction>>>,
@@ -618,6 +632,11 @@ struct Case {
     /// 长矛场景：这一刻触发 `PiercingWeapon.attack`，-1 表示不触发。
     #[serde(default = "minus_one")]
     stab_tick: i32,
+    /// 长矛场景：主手武器先用掉的耐久，0 不改。
+    ///
+    /// Spear scenes: durability already used on the main-hand weapon, 0 to leave it.
+    #[serde(default)]
+    attack_weapon_damage: i32,
     /// 长矛蓄力场景：这一刻 `startUsingItem` 开始蓄力，-1 不蓄力；前向速度是
     /// `setKnownMovement` 的 x 分量（方块 / tick）。
     #[serde(default = "minus_one")]
@@ -3002,6 +3021,11 @@ impl Report {
                 Line::WindCharge(case) => self.replay_wind_charge(&case),
                 Line::WindChargeTrigger(case) => self.replay_wind_charge_trigger(&case),
                 Line::PressurePlate(case) => self.replay_pressure_plate(&case),
+                Line::Dripleaf(case) => self.replay_dripleaf(&case),
+                Line::Honey(case) => self.replay_honey(&case),
+                Line::FluidEntity(case) => self.replay_honey(&case),
+                Line::ThunderEntity(case) => self.replay_thunder_entity(&case),
+                Line::PushOverride(case) => self.replay_push_override(&case),
                 Line::ThrownScene(case) => self.replay_thrown_scene(&case),
                 Line::PotionThrow(case) => self.replay_potion_throw(&case),
                 Line::PotionDispense(case) => self.replay_potion_dispense(&case),
@@ -4069,6 +4093,14 @@ impl Report {
                         }
                     }
                     entity.remaining_fire_ticks = case.fire_ticks;
+                    if case.oxygen_bonus > 0.0
+                        && let Some(mob) = entity.kind.mob_mut()
+                    {
+                        mob.attributes.set_base_for_oracle(
+                            mc_bamboo_data::registries::attribute::OXYGEN_BONUS,
+                            case.oxygen_bonus,
+                        );
+                    }
                     if let Some(mob) = entity.kind.mob_mut()
                         && kind == mc_bamboo_blocks::entity::mob::MobType::Fox
                     {
@@ -5632,7 +5664,9 @@ impl Report {
             equipment,
             protection,
             protection_enchantment,
-            attack_cow: actions.iter().any(|action| action.attack_cow) || case.kinetic_start >= 0,
+            attack_cow: actions.iter().any(|action| action.attack_cow)
+                || case.kinetic_start >= 0
+                || case.stab_tick >= 0,
             actions,
             no_cooldown: false,
             no_knockback: false,
@@ -5642,6 +5676,7 @@ impl Report {
             attack_ground: case.attack_ground,
             attack_enchants: case.attack_enchants.clone(),
             stab_tick: case.stab_tick,
+            attack_weapon_damage: case.attack_weapon_damage,
             kinetic_start: case.kinetic_start,
             kinetic_speed: f64::from_bits(case.kinetic_speed as u64),
             main_cow_position: case

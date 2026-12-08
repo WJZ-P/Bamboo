@@ -349,6 +349,17 @@ public final class MovementOracle {
                 true,
                 List.of(new Placed(wall, Blocks.STONE.defaultBlockState())),
                 List.of(move(new Vec3(wall.getX() + 0.2, air.y, air.z), true)));
+        // 船 / 潜影贝的碰撞箱也挡移动校验：走进去被拉回；起步就和船重叠时，潜行在边缘被拦下
+        // （moved wrongly）也不拉回。
+        // Boat and shulker boxes count in move validation: walking into one is pulled back, and
+        // a sneak stopped at an edge (moved wrongly) while already overlapping a boat is not.
+        play(official, out, "collider_boat", GameType.SURVIVAL, false, false, false, true, air, true,
+                List.of(), List.of(move(air.add(1.1, 0.0, 0.0), true)));
+        play(official, out, "collider_shulker", GameType.SURVIVAL, false, false, false, true, air, true,
+                List.of(), List.of(move(air.add(1.25, 0.0, 0.0), true)));
+        play(official, out, "collider_boat_overlap", GameType.SURVIVAL, true, false, false, true, air, true,
+                List.of(new Placed(BlockPos.containing(air.add(0.0, -1.0, 0.0)), Blocks.STONE.defaultBlockState())),
+                List.of(move(air.add(1.4, 0.0, 0.0), true)));
         play(
                 official,
                 out,
@@ -504,7 +515,7 @@ public final class MovementOracle {
         land(official, out, landing, "egg", Blocks.TURTLE_EGG.defaultBlockState()
                 .setValue(net.minecraft.world.level.block.TurtleEggBlock.EGGS, 2), 7.0, false);
         land(official, out, landing, "powder_snow", Blocks.POWDER_SNOW.defaultBlockState(), 8.0, false);
-        return 35;
+        return 38;
     }
 
     /**
@@ -838,6 +849,14 @@ public final class MovementOracle {
                 }
             }
             level.entityGetter = new PlayerEntities(level);
+        }
+        if (name.startsWith("collider_")) {
+            var type = name.startsWith("collider_shulker")
+                    ? net.minecraft.world.entity.EntityTypes.SHULKER
+                    : net.minecraft.world.entity.EntityTypes.OAK_BOAT;
+            Entity other = type.create(level, net.minecraft.world.entity.EntitySpawnReason.EVENT);
+            other.setPos(name.endsWith("_overlap") ? start : start.add(2.0, 0.0, 0.0));
+            level.extraEntities.add(other);
         }
         List<String> insideStates = new ArrayList<>();
         List<String> insideTicks = new ArrayList<>();

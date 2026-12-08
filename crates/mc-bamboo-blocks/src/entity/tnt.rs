@@ -27,9 +27,14 @@ pub(crate) fn tick_tnt(me: &mut Entity, mut data: PrimedTnt, ctx: &mut dyn Entit
     data.fuse -= 1;
     // 归零的那一拍也要把引信写回去：实体这一拍还在，同步和比对都看得到 0。
     me.kind = EntityKind::Tnt(data);
-    // 官方接着调 `updateFluidInteraction`，它只影响水流推动和雨天灭火，
-    // 两样都不在范围里，所以 `wasTouchingWater` 一直是假。
-    if data.fuse <= 0 {
+    // 没炸的那一拍官方接着调 `updateFluidInteraction`：水流（0.014）和岩浆流推它、在水里清摔落
+    // 距离。`PrimedTnt` 不调 `baseTick`，`firstTick` 一直是真，所以掉进水里从不溅水。
+    // When it does not explode, vanilla then runs `updateFluidInteraction`: the water (0.014)
+    // and lava currents push it and water resets the fall distance. `PrimedTnt` never runs
+    // `baseTick`, so `firstTick` stays true and it never splashes.
+    if data.fuse > 0 {
+        me.update_projectile_fluid(ctx);
+    } else {
         // 先把这一刻的公开数据和 owner 抓下来，再 `discard`：爆炸里死掉的玩家
         // 死亡消息要读 TNT 的显示名（`entity.minecraft.tnt` + `show_entity`），
         // 而 `discard` 之后它已经不在实体表里。

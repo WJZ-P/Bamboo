@@ -281,7 +281,12 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
     }
     // 3 格盒里的实体逐个 `thunderHit`。官方这一支的谓词只有 `Entity.isAlive()`
     // （`hitEntities` 只给 `LIGHTNING_STRIKE` 进度触发器去重），所以同一道闪电
-    // 每刻都会再劈一次。仍按 `getEntities` 的实体分区顺序收集。
+    // 每刻都会再劈一次。照 `Level.getEntities` 按所在段收集，每个实体只收一次：
+    // 碰撞箱跨段的实体（船、末地水晶）不能劈两下。
+    // Every entity in the 3-block box takes `thunderHit`. Vanilla's only predicate here is
+    // `Entity.isAlive()` (`hitEntities` merely dedupes the `LIGHTNING_STRIKE` trigger), so the
+    // same bolt strikes again every tick. Collected by home section like `Level.getEntities`,
+    // once per entity: one whose box spans sections (a boat, an end crystal) is not struck twice.
     let area = Aabb::new(
         facts.position.x - HIT_HORIZONTAL,
         facts.position.y - HIT_BELOW,
@@ -293,8 +298,14 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
     let mut hits: Vec<EntityPublic> = Vec::new();
     world
         .level()
-        .for_each_entity_in_section_order(area, &mut |public| {
-            if !public.removed && public.uid != facts.bolt_id {
+        .entities_table()
+        .for_each_row_by_home_section(area, None, &mut |row| {
+            let public = &row.public;
+            let alive = match &public.kind {
+                KindPublic::Mob(mob) => mob.is_alive(),
+                _ => true,
+            };
+            if !public.removed && alive && public.uid != facts.bolt_id {
                 hits.push(public.clone());
             }
         });
@@ -465,16 +476,69 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
                     world.entities_mut().put_entity(entity);
                 }
             }
-            // 下落方块走基类 `Entity.thunderHit`：着火，再 `hurtServer` → `markHurt`。
-            // A falling block takes the base `Entity.thunderHit`: fire, then `hurtServer` →
-            // `markHurt`.
-            KindPublic::FallingBlock { .. } => general_thunder_hit(world, uid, source),
-            // 非生物实体也走 `Entity.thunderHit`；Bamboo 的非生物实体没有血量，只处理着火。
-            _ => set_remaining_fire(world, uid, |left| left + 1),
+            // 下落方块、末地水晶和潜影弹走基类 `Entity.thunderHit`：着火，再 `hurtServer`
+            // （`World::hurt_mob` 按种类分派：下落方块 `markHurt`，末地水晶爆炸，潜影弹碎掉）。
+            // A falling block, an end crystal and a shulker bullet take the base
+            // `Entity.thunderHit`: fire, then `hurtServer` (`World::hurt_mob` dispatches by kind:
+            // the falling block marks hurt, the crystal explodes, the bullet breaks).
+            KindPublic::FallingBlock { .. }
+            | KindPublic::EndCrystal(_)
+            | KindPublic::ShulkerBullet(_) => general_thunder_hit(world, uid, source),
+            // 船和矿车：着火，再 `VehicleEntity.hurtServer`（5 点记 50 伤害，超过 40 就毁掉）。
+            // Boats and minecarts: fire, then `VehicleEntity.hurtServer` (5 points count as 50
+            // damage, more than 40 destroys it).
+            KindPublic::Boat(_) | KindPublic::Minecart(_) => {
+                thunder_fire(world, uid);
+                world.hurt_vehicle(uid, &source, THUNDER_DAMAGE, None);
+            }
+            // `ExperienceOrb.hurtServer`：`markHurt`，`(int)(health - 5)`，归零 `discard`。
+            // `ExperienceOrb.hurtServer`: mark hurt, `(int)(health - 5)`, discard at zero.
+            KindPublic::ExperienceOrb { .. } => {
+                thunder_fire(world, uid);
+                world.with_entity_mut(uid, &mut |entity| {
+                    if entity.removed {
+                        return;
+                    }
+                    entity.mark_hurt_sync();
+                    if let EntityKind::ExperienceOrb(orb) = &mut entity.kind {
+                        orb.health = (orb.health as f32 - THUNDER_DAMAGE) as i32;
+                        if orb.health <= 0 {
+                            entity.discard();
+                        }
+                    }
+                });
+            }
+            // `Projectile.hurtServer`：不在 `isInvulnerableToBase` 时 `markHurt`，返回假。闪电
+            // 不绕过无敌、也不是创造模式玩家，只剩已移除和 `Invulnerable`。
+            // `Projectile.hurtServer`: marks hurt unless `isInvulnerableToBase`, returns false.
+            // Lightning neither bypasses invulnerability nor is a creative player, which leaves
+            // removal and `Invulnerable`.
+            KindPublic::Arrow(_)
+            | KindPublic::LlamaSpit(_)
+            | KindPublic::Egg(_)
+            | KindPublic::SplashPotion(_)
+            | KindPublic::FireworkRocket(_)
+            | KindPublic::FishingHook(_) => {
+                thunder_fire(world, uid);
+                world.with_entity_mut(uid, &mut |entity| {
+                    if !entity.removed && !entity.kind.projectile_invulnerable() {
+                        entity.mark_hurt_sync();
+                    }
+                });
+            }
+            // 其余非生物实体的 `hurtServer` 什么也不做（点燃的 TNT、火球类、风弹、末影之眼、
+            // 唤魔者尖牙、药水云、不祥之物生成器、展示类实体），只剩着火。
+            // The rest have a `hurtServer` that does nothing (primed TNT, the fireball family,
+            // wind charges, eyes of ender, evoker fangs, clouds, ominous item spawners, display
+            // entities), which leaves the fire.
+            _ => thunder_fire(world, uid),
         }
         return;
     };
     match mob_type {
+        // `ArmorStand.thunderHit` 是空的：不着火，也不受伤。
+        // `ArmorStand.thunderHit` is empty: no fire and no damage.
+        MobType::ArmorStand => {}
         MobType::Mooshroom => {
             mob::thunder::mooshroom_hit(world, uid, bolt_uuid);
         }
@@ -510,25 +574,19 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
 /// `igniteForSeconds(8)`。所以正常命中只加 1 刻火，长时间燃烧来自脚下的火方块。
 /// 最后受 5 点雷击伤害。
 fn general_thunder_hit(world: &mut World, uid: i32, source: DamageSource) {
-    let before = remaining_fire(world, uid);
-    let after = before.wrapping_add(1);
-    set_remaining_fire(world, uid, |_| after);
-    if after == 0 {
-        set_remaining_fire(world, uid, |left| left.max(IGNITE_SECONDS));
-    }
+    thunder_fire(world, uid);
     world.hurt_mob(uid, source, THUNDER_DAMAGE);
 }
 
-fn remaining_fire(world: &mut World, uid: i32) -> i32 {
-    let mut left = 0;
-    world.with_entity_mut(uid, &mut |entity| left = entity.remaining_fire_ticks);
-    left
-}
-
-/// 改写实体的 `remainingFireTicks`；`Entity.igniteForTicks` 只在更长时覆盖。
-fn set_remaining_fire(world: &mut World, uid: i32, change: impl Fn(i32) -> i32) {
+/// `Entity.thunderHit` 的着火那一半：`setRemainingFireTicks(old + 1)`，加完正好是 0 时
+/// `igniteForSeconds(8)`（`igniteForTicks` 只在更长时覆盖）。
+///
+/// The fire half of `Entity.thunderHit`: `setRemainingFireTicks(old + 1)`, then
+/// `igniteForSeconds(8)` when that lands exactly on 0 (`igniteForTicks` only lengthens).
+fn thunder_fire(world: &mut World, uid: i32) {
     world.with_entity_mut(uid, &mut |entity| {
-        entity.remaining_fire_ticks = change(entity.remaining_fire_ticks);
+        let after = entity.remaining_fire_ticks.wrapping_add(1);
+        entity.remaining_fire_ticks = if after == 0 { IGNITE_SECONDS } else { after };
     });
 }
 

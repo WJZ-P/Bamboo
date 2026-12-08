@@ -102,6 +102,9 @@ pub struct ThrownEgg {
     ///
     /// Entity event 3 (the shell particles) was broadcast on impact this tick.
     cracked: bool,
+    /// `Entity.invulnerable`，见 [`super::arrow::Arrow::invulnerable`]。
+    /// `Entity.invulnerable`, see [`super::arrow::Arrow::invulnerable`].
+    pub invulnerable: bool,
 }
 
 impl ThrownEgg {
@@ -124,6 +127,7 @@ impl ThrownEgg {
             needs_sync: false,
             sync_velocity: false,
             cracked: false,
+            invulnerable: false,
         }
     }
 

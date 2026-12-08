@@ -285,6 +285,12 @@ impl Report {
                 kind,
                 case.distance.ok_or("missing fall distance")?,
             )
+        } else if let Some(kind) = case.name.strip_prefix("collider_") {
+            mc_bamboo_game::replay_collider(
+                &sample,
+                kind.starts_with("shulker"),
+                kind.ends_with("_overlap"),
+            )
         } else if case.steps.is_some() {
             replay_steps(&sample)
         } else if case.inside.is_some() {

@@ -159,11 +159,9 @@ impl PushPlayers for RegionLevel<'_> {
         effects.collector.advance_step(visit.step);
         match player_cell::<true>(
             player,
-            side.pending_triggers,
             side.links,
             side.dimension_requests,
             self.dimension.dim,
-            now,
             pos,
             state,
             &mut effects.collector,
@@ -218,6 +216,17 @@ impl PushPlayers for RegionLevel<'_> {
                     effects.stopped = true;
                 }
                 PlayerContact::Done
+            }
+            Cell::HoneySlide => {
+                let Some(effects) = side.push_effects.as_mut().filter(|e| !e.honey_slid) else {
+                    return PlayerContact::Done;
+                };
+                effects.honey_slid = true;
+                let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) else {
+                    return PlayerContact::Done;
+                };
+                super::honey_slide(player, now, side.pending_triggers);
+                PlayerContact::HoneySlide(player.position())
             }
             Cell::Done => PlayerContact::Done,
         }

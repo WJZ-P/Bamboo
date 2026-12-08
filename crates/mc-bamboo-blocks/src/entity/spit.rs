@@ -51,6 +51,9 @@ pub struct LlamaSpit {
     ///
     /// `Entity.needsSync`: set by `Projectile.shoot`, cleared at the start of the next tick.
     pub(crate) needs_sync: bool,
+    /// `Entity.invulnerable`，见 [`super::arrow::Arrow::invulnerable`]。
+    /// `Entity.invulnerable`, see [`super::arrow::Arrow::invulnerable`].
+    pub invulnerable: bool,
 }
 
 /// 口水给别人读的部分：同步要的主人、俯仰角和 `needsSync`。

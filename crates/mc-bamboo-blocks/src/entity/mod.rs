@@ -23,6 +23,7 @@ pub mod eye_of_ender;
 pub mod firework_rocket;
 pub mod fishing_hook;
 pub mod hanging;
+pub mod honey_slide;
 mod identity;
 pub mod inside_effects;
 pub mod landing;
@@ -462,6 +463,22 @@ impl EntityKind {
     /// riding or not.
     pub(crate) fn portal_ignores_riding(&self) -> bool {
         matches!(self, Self::Egg(_) | Self::SplashPotion(_))
+    }
+
+    /// 走 `Projectile.hurtServer` 的投射物（箭、口水、扔出的物品、药水、烟花）的
+    /// `Entity.invulnerable`；别的种类是假。浮漂不存档，恒假。
+    ///
+    /// `Entity.invulnerable` of the projectiles taking `Projectile.hurtServer` (arrows, spit,
+    /// thrown items, potions and fireworks); false for other kinds. Hooks are never saved.
+    pub(crate) fn projectile_invulnerable(&self) -> bool {
+        match self {
+            Self::Arrow(arrow) => arrow.invulnerable,
+            Self::LlamaSpit(spit) => spit.invulnerable,
+            Self::Egg(egg) => egg.invulnerable,
+            Self::SplashPotion(potion) => potion.invulnerable,
+            Self::FireworkRocket(rocket) => rocket.invulnerable,
+            _ => false,
+        }
     }
 
     /// 注册表 ID，发 `add_entity` 包时用。

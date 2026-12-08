@@ -329,22 +329,40 @@ impl Entity {
         (scan, fire_hurt, splash)
     }
 
-    /// `Entity.applyEffectsFromBlocks` 对掉落物的整段：先记下进来时着没着火和火刻数，再扫格子
-    /// （扫到水形状时着火的当场 `EXTINGUISH`）、跑仙人掉 / 火 / 岩浆，`isInRain()` 也 `clearFire`；
-    /// 进来时着火、出去不着了就放灭火声（AMBIENT，不看 `Silent`，实体随机数两次 `nextFloat`）；
-    /// 最后不着火且火刻数没涨就设成 `-getFireImmuneTicks()`（0）。不着火时不查雨。
+    /// `Entity.applyEffectsFromBlocks` 对掉落物的整段：先记下进来时着没着火和火刻数，再扫格子、
+    /// 跑仙人掌 / 火 / 岩浆，之后才是水和细雪排下的 `EXTINGUISH`（细雪先看要不要烧掉），
+    /// `isInRain()` 也 `clearFire`；进来时着火、出去不着了就放灭火声（AMBIENT，不看 `Silent`，
+    /// 实体随机数两次 `nextFloat`）；最后不着火且火刻数没涨就设成 `-getFireImmuneTicks()`（0）。
+    /// 不着火时不查雨。
     ///
     /// The whole of `Entity.applyEffectsFromBlocks` for an item: note whether it burns and its
-    /// fire ticks, scan the cells (a burning item meeting a water shape is extinguished on the
-    /// spot), run the cactus / fire / lava hazards, and `isInRain()` clears the fire too. Burning
-    /// on entry and not after plays the extinguish sound (AMBIENT, ignoring `Silent`, two
-    /// `nextFloat` from the entity random). Last, an item not burning whose fire ticks did not
-    /// grow gets `-getFireImmuneTicks()` (0). Rain is only read while burning.
+    /// fire ticks, scan the cells, run the cactus / fire / lava hazards, then the `EXTINGUISH`
+    /// that water and powder snow queued (powder snow may melt first), and `isInRain()` clears
+    /// the fire too. Burning on entry and not after plays the extinguish sound (AMBIENT, ignoring
+    /// `Silent`, two `nextFloat` from the entity random). Last, an item not burning whose fire
+    /// ticks did not grow gets `-getFireImmuneTicks()` (0). Rain is only read while burning.
     fn item_block_effects(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         let was_on_fire = me.item_on_fire();
         let fire_before = me.remaining_fire_ticks;
-        me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
+        let mut triggers = me.apply_effects_from_blocks(ctx.blocks());
+        let extinguish = triggers.take_item_extinguish();
+        triggers.emit(me, ctx);
         Self::item_hazards(me, ctx);
+        // `EXTINGUISH` 排在火和岩浆（连同它们的受伤）之后；烧没了就不再往下跑。之前的
+        // `runBefore`：还着火、`mobGriefing` 开着就烧掉进过的细雪（物品的 `mayInteract` 恒真）。
+        // `EXTINGUISH` comes after fire and lava with their hurts, and not at all once the item
+        // burnt up. Its `runBefore` first melts the powder snow entered while the item still burns
+        // and `mobGriefing` is on (an item's `mayInteract` is always true).
+        if let Some(powder_snow) = extinguish
+            && !me.removed
+        {
+            if me.item_on_fire() && ctx.blocks().block_game_rules().mob_griefing {
+                for pos in powder_snow {
+                    ctx.emit(Command::MeltPowderSnow { pos }, me);
+                }
+            }
+            me.remaining_fire_ticks = me.remaining_fire_ticks.min(0);
+        }
         if me.remaining_fire_ticks > 0 && super::minecart::in_rain(me, ctx.blocks()) {
             me.remaining_fire_ticks = 0;
         }

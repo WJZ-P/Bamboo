@@ -1056,6 +1056,18 @@ fn attack_inner(
     ) {
         return;
     }
+    if try_attack_primed_tnt(
+        region,
+        id,
+        entity_id,
+        eye,
+        game_mode,
+        entity_reach,
+        &held,
+        ticker,
+    ) {
+        return;
+    }
     let Some(target) = resolve_target(region, id, entity_id, eye, game_mode, entity_reach, &held)
     else {
         return;
@@ -1292,6 +1304,63 @@ fn attack_without_damage(region: &mut Region, id: PlayerId, held: &ItemStack, ti
         world.into_effects()
     };
     interaction::send_effects(region, Some(id), &effects);
+}
+
+/// 左键点燃的 TNT：`PrimedTnt` 不覆写 `isAttackable`（默认真），`handleAttack` 过了世界边界、
+/// 攻击距离、穿刺武器和 `cannotAttackWithItem` 几道门就走 `Player.attack`；`PrimedTnt.hurtServer`
+/// 恒假，于是充能清零、疾跑满充能放 `PLAYER_ATTACK_KNOCKBACK`、再放 `PLAYER_ATTACK_NODAMAGE`，
+/// 没有饥饿、统计和击退。附魔伤害只按 `#sensitive_to_*` 加成，TNT 不在里面，和交互实体一样。
+/// 返回 `true` 表示这一下已由 TNT 接住。
+///
+/// Left-clicking primed TNT: `PrimedTnt` keeps the default `isAttackable` (true), so once
+/// `handleAttack` passes the world border, the attack reach, piercing weapons and
+/// `cannotAttackWithItem` it runs `Player.attack`; `PrimedTnt.hurtServer` is always false, so the
+/// charge resets, a full-strength sprint plays `PLAYER_ATTACK_KNOCKBACK`, then
+/// `PLAYER_ATTACK_NODAMAGE` plays, with no exhaustion, stats or knockback. Enchanted damage only
+/// adds for `#sensitive_to_*`, which holds no TNT, as for interactions. Returns `true` when the
+/// TNT took the hit.
+#[allow(clippy::too_many_arguments)]
+fn try_attack_primed_tnt(
+    region: &mut Region,
+    id: PlayerId,
+    entity_id: i32,
+    eye: Vec3,
+    game_mode: GameMode,
+    entity_reach: f32,
+    held: &ItemStack,
+    ticker: i32,
+) -> bool {
+    let Some(public) = region.entities.public_at(entity_id) else {
+        return false;
+    };
+    if !matches!(
+        public.kind,
+        mc_bamboo_blocks::entity::KindPublic::Tnt { .. }
+    ) {
+        return false;
+    }
+    if public.removed {
+        return true;
+    }
+    let creative = game_mode == GameMode::Creative;
+    let delay = strength_delay(&region.players[&id]);
+    if !region
+        .global
+        .world_border
+        .is_within_bounds_pos(BlockPos::containing(public.position))
+        || !attack_range(held, entity_reach).is_in_range(
+            eye,
+            public.bounding_box(),
+            ATTACK_RANGE_BUFFER,
+            creative,
+        )
+        || has_piercing_weapon(held)
+        || cannot_attack_with_item(ticker, held, delay)
+    {
+        return true;
+    }
+    attack_without_damage(region, id, held, ticker);
+    true
 }
 
 /// `Player.attack` → `deflectProjectile`：`#redirectable_projectile`（大火球、两种风弹）。
@@ -2904,6 +2973,7 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
                     (SpearTarget::Unattackable, 0.0, None)
                 }
                 (_, KindState::WindCharge(charge)) if charge.invulnerable => return,
+                (_, KindState::LargeFireball(fireball)) if fireball.core.invulnerable => return,
                 // `canHitEntity` 先放行交互实体（它的 `canBeHitByProjectile` 是假）。
                 // `canHitEntity` lets interactions through first (their `canBeHitByProjectile`
                 // is false).
@@ -3253,6 +3323,28 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
             let world = World::new(&mut level, ticks);
             mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
         });
+        // `damageStatsAndHearts` 的另一半：`actualDamage > 2` 时在目标半高处发伤害指示粒子，
+        // 和左键、蓄力冲刺一样。
+        // The other half of `damageStatsAndHearts`: damage-indicator particles at half the
+        // target's height when `actualDamage > 2`, as for a left click or a charge.
+        if actual_damage > 2.0
+            && let Some((position, height)) = kinetic_target_center(region, target)
+        {
+            send_particles(
+                region,
+                ParticleSpec {
+                    particle: particle_type::DAMAGE_INDICATOR,
+                    position: Vec3::new(
+                        position.x,
+                        position.y + f64::from(height) * 0.5,
+                        position.z,
+                    ),
+                    spread: (0.1, 0.0, 0.1),
+                    speed: 0.2,
+                    count: (actual_damage * 0.5) as i32,
+                },
+            );
+        }
         if let Some(player) = region.players.get_mut(&id) {
             let now = player.entity_ticks;
             player.combat_memory.record_attack(target.id, now);
@@ -3280,13 +3372,28 @@ fn dragon_part_hurt_enemy(region: &mut Region, id: PlayerId, held: &ItemStack) {
 }
 
 /// `LivingEntity.postPiercingAttack` → `EnchantmentHelper.doPostPiercingAttackEffects`：
-/// 突进附魔 `lunge` 的 `post_piercing_attack` 效果（前冲、扣耐久、饥饿和音效）。
+/// 突进附魔 `lunge` 的 `post_piercing_attack` 效果（前冲、扣耐久、饥饿和音效）。附魔读的是
+/// 这时的 `getWeaponItem()`：刺中时矛用坏了，主手已经空了，不突进。
+///
+/// `LivingEntity.postPiercingAttack` → `EnchantmentHelper.doPostPiercingAttackEffects`: the
+/// `lunge` enchantment's `post_piercing_attack` effects. They read `getWeaponItem()` as it is
+/// now: a spear that broke on the stab has left the main hand empty, so there is no lunge.
 fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
-    let lunge = enchantment_level(&setup.held, "minecraft:lunge").max(0);
+    // `runIterationOnItem` 遇到空物品堆什么都不做；用坏的矛数量是 0，组件还在。
+    // `runIterationOnItem` does nothing for an empty stack; a broken spear has count 0 but
+    // keeps its components.
+    let lunge = region.players.get(&id).map_or(0, |player| {
+        let held = player.inventory.held(Hand::Main);
+        if held.is_empty() {
+            0
+        } else {
+            enchantment_level(held, "minecraft:lunge").max(0)
+        }
+    });
     if lunge == 0 {
         return;
     }
-    let mut random = {
+    {
         let Some(player) = region.players.get(&id) else {
             return;
         };
@@ -3306,17 +3413,16 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
         if player.game_mode != GameMode::Creative && player.health.food.food_level < 7 {
             return;
         }
-        player.random
-    };
-    // `play_sound`：[lunge_1, lunge_2, lunge_3] 三选一，`getRandomElement` 取一次随机。
-    let sound_index = random.next_int_bounded(3);
+    }
     // `apply_impulse`：方向 `[0,0,1]` 经视线四元数旋转后 y 归零（`coordinate_scale`），
-    // 量级 `linear base 0.458 / +0.458`。
-    let magnitude = 0.458_f64 * lunge as f64;
+    // 量级 `linear base 0.458 / +0.458` 是 `LevelBasedValue` 的 `float`，再放宽成 `double`。
+    // `apply_impulse`: `[0,0,1]` turned by the look quaternion with y zeroed
+    // (`coordinate_scale`); the `linear base 0.458 / +0.458` magnitude is the `float` of
+    // `LevelBasedValue`, widened to `double`.
+    let magnitude = f64::from(0.458_f32 + 0.458_f32 * (lunge - 1) as f32);
     let impulse = Vec3::new(setup.look.x * magnitude, 0.0, setup.look.z * magnitude);
     let movement = {
         let player = region.players.get_mut(&id).expect("玩家");
-        player.random = random;
         player.motion.delta = player.motion.delta.add(impulse);
         player.motion.delta
     };
@@ -3333,11 +3439,15 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
         mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
     });
     player_exhaustion::add_in(region, id, 4.0 * lunge as f32);
+    // `PlaySoundEffect`：按附魔等级取 `clamp(level - 1, 0, size - 1)`，突进 I/II/III 各是
+    // lunge_1/2/3，不取随机数（音量音高是常数）。
+    // `PlaySoundEffect` picks `clamp(level - 1, 0, size - 1)` by enchantment level, so Lunge
+    // I/II/III play lunge_1/2/3 without a random draw (volume and pitch are constants).
     let name = [
         "minecraft:item.spear.lunge_1",
         "minecraft:item.spear.lunge_2",
         "minecraft:item.spear.lunge_3",
-    ][sound_index as usize];
+    ][(lunge - 1).clamp(0, 2) as usize];
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -4939,6 +5049,44 @@ mod tests {
                 assert_eq!(charge.delta, Vec3::default());
                 assert_eq!(state.owner, None);
                 assert_eq!(player.pending_exhaustion, ATTACK_EXHAUSTION);
+            }
+        }
+    }
+
+    /// 带击退的矛把大火球按视线打回去、改认玩家做主人；`Invulnerable` 的大火球
+    /// `isInvulnerableToPiercingWeapon`，射线穿过去，火球不动。改坏确认：候选不看大火球的
+    /// `invulnerable` 时这条失败。
+    ///
+    /// A knockback spear sends a large fireball back along the look and makes the player its
+    /// owner; an `Invulnerable` one is `isInvulnerableToPiercingWeapon`, so the ray passes
+    /// through and the fireball keeps going.
+    #[test]
+    fn a_spear_stab_passes_through_an_invulnerable_large_fireball() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+        for invulnerable in [false, true] {
+            let (mut region, id) = spear_region(GameMode::Survival);
+            let mut entity = Entity::new(
+                EntityKind::LargeFireball(Box::default()),
+                Vec3::new(0.5, 65.0, 2.5),
+            );
+            if let EntityKind::LargeFireball(fireball) = &mut entity.kind {
+                fireball.core.invulnerable = invulnerable;
+            }
+            let uid = region.entities.spawn(entity);
+
+            on_stab(&mut region, id);
+
+            let fireball = region.entities.get(uid).expect("还在");
+            let EntityKind::LargeFireball(state) = &fireball.kind else {
+                panic!("大火球");
+            };
+            let player = &region.players[&id];
+            if invulnerable {
+                assert_eq!(state.core.owner, None);
+                assert_eq!(fireball.delta, Vec3::default());
+            } else {
+                assert_eq!(state.core.owner, Some(id.0));
+                assert_eq!(fireball.delta, Vec3::view_vector(player.yaw, player.pitch));
             }
         }
     }

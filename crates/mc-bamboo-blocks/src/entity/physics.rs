@@ -905,7 +905,9 @@ impl Entity {
             let first_visit = !visited.contains(&pos);
             if inside_block && first_visit {
                 visited.push(pos);
-                self.block_inside(state);
+                if self.block_inside(state, pos) {
+                    triggers.honey_slides += 1;
+                }
                 // 先记下来：矿车走到这里时 `kind` 被临时换走了，放回之后再 `setAsInsidePortal`。
                 // `EndPortalBlock.entityInside` 的片尾那一支只给玩家，别的实体一律计时。
                 // Noted for later: a minecart's `kind` is swapped out here and
@@ -917,6 +919,9 @@ impl Entity {
                     || (state.is(blocks::FROGSPAWN) && self.kind.is_falling_block())
                 {
                     triggers.cells.push((pos, state));
+                }
+                if matches!(self.kind, super::EntityKind::Item(_)) {
+                    self.item_extinguish_inside(world, state, pos, (from, to), triggers);
                 }
                 // `BubbleColumnBlock.entityInside` 只在 `isPrecise` 时起作用。船的覆写要用船
                 // 自己的状态，记下来交给船；别的实体当场改速度，粒子和世界随机数交给调用方。
@@ -957,12 +962,11 @@ impl Entity {
                 self.kind,
                 super::EntityKind::Arrow(_) | super::EntityKind::Egg(_)
             );
-            // 掉落物也一样：`WaterFluid.entityInside` 的 `EXTINGUISH`，灭火声由调用方看前后对比放。
-            // Items too: `WaterFluid.entityInside`'s `EXTINGUISH`; the caller plays the extinguish
-            // sound from the before / after comparison.
-            if self.remaining_fire_ticks > 0
-                && (projectile || matches!(self.kind, super::EntityKind::Item(_)))
-            {
+            // 箭和蛋：`WaterFluid.entityInside` 的 `EXTINGUISH` 当场做。掉落物的要排到火和岩浆之后，
+            // 见 [`Self::item_extinguish_inside`]。
+            // Arrows and eggs: `WaterFluid.entityInside`'s `EXTINGUISH` right away. An item's waits
+            // until after fire and lava; see [`Self::item_extinguish_inside`].
+            if self.remaining_fire_ticks > 0 && projectile {
                 self.extinguish_projectile_in_water(world, pos, from, to);
             }
             true
@@ -978,27 +982,88 @@ impl Entity {
         from: Vec3,
         to: Vec3,
     ) {
-        let fluid = world.fluid_state(pos);
-        if !fluid.is_tagged(fluid_tags::WATER) {
-            return;
-        }
-        let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
-        let height = f64::from(world.fluid_height(fluid, pos));
-        let fluid_box = Aabb::new(x, y, z, x + 1.0, y + height, z + 1.0);
-        // WaterFluid.entityInside 只在扫过实际流体形状时熄火。
-        // WaterFluid.entityInside extinguishes on intersection with the swept fluid shape.
-        if self.collided_with_shape_moving_from(from, to, &[fluid_box]) {
+        if self.touches_water(world, pos, from, to) {
             self.remaining_fire_ticks = 0;
         }
     }
 
-    /// `entityInside` 里只改实体自己的部分：蜘蛛网和细雪。压力板和绊线另外交回去。
+    /// `collidedWithFluid` 落在水上：这一段移动扫过这格水的流体形状，`WaterFluid.entityInside`
+    /// 就排一次 `EXTINGUISH`。
+    ///
+    /// `collidedWithFluid` for water: when this move sweeps through the cell's water shape,
+    /// `WaterFluid.entityInside` queues one `EXTINGUISH`.
+    fn touches_water(&self, world: &dyn BlockView, pos: BlockPos, from: Vec3, to: Vec3) -> bool {
+        let fluid = world.fluid_state(pos);
+        if !fluid.is_tagged(fluid_tags::WATER) {
+            return false;
+        }
+        let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+        let height = f64::from(world.fluid_height(fluid, pos));
+        let fluid_box = Aabb::new(x, y, z, x + 1.0, y + height, z + 1.0);
+        self.collided_with_shape_moving_from(from, to, &[fluid_box])
+    }
+
+    /// 掉落物第一次进一格时排下的 `EXTINGUISH`：`PowderSnowBlock.entityInside` 还在它前面
+    /// `runBefore` 一步「着火、`mobGriefing` 开着就 `destroyBlock` 这格细雪」，`WaterFluid.entityInside`
+    /// 只排 `EXTINGUISH`。官方按步按类型跑：同一步里 `FIRE_IGNITE`、`LAVA_IGNITE` 和它们后面的受伤
+    /// 都在 `EXTINGUISH` 之前，所以泡在水里挨着火的物品最后是灭的。物品一刻走不到一格时所有格子
+    /// 都在同一步，这里只记下来，`item_block_effects` 在火和岩浆之后统一做。不着火的物品也要记：
+    /// 同一步里可能先被火点着。只看已经读出来的方块状态，不另外查表。
+    ///
+    /// The `EXTINGUISH` an item queues on its first visit to a cell: `PowderSnowBlock.entityInside`
+    /// runs `destroyBlock` on the powder snow before it when the item burns and `mobGriefing` is
+    /// on, `WaterFluid.entityInside` only queues `EXTINGUISH`. Vanilla runs step by step and type
+    /// by type: within a step `FIRE_IGNITE`, `LAVA_IGNITE` and the hurts after them all come
+    /// before `EXTINGUISH`, so an item in water touching fire ends up put out. An item moving
+    /// less than a block a tick has every cell in one step, so this only takes notes and
+    /// `item_block_effects` does them after fire and lava. Items not burning take notes too: the
+    /// same step may light them first. Only the state already read is looked at.
+    fn item_extinguish_inside(
+        &self,
+        world: &dyn BlockView,
+        state: BlockState,
+        pos: BlockPos,
+        (from, to): (Vec3, Vec3),
+        triggers: &mut InsideTriggers,
+    ) {
+        if state.is_a(BlockAncestor::PowderSnowBlock) {
+            triggers.item_powder_snow.push(pos);
+            triggers.item_extinguish = true;
+        } else if !triggers.item_extinguish
+            && state.fluid().is_tagged(fluid_tags::WATER)
+            && self.touches_water(world, pos, from, to)
+        {
+            triggers.item_extinguish = true;
+        }
+    }
+
+    /// `entityInside` 里只改实体自己的部分：蜘蛛网和细雪的减速，贴着蜂蜜块侧面的滑落
+    /// （`doSlideMovement`）。压力板和绊线另外交回去。返回这一格有没有让实体滑下来，
+    /// `maybeDoSlideEffects` 由 [`InsideTriggers::emit`] 接着做。
     ///
     /// 细雪在实体水平移动时还会消耗一个世界随机来生成粒子，那个不在范围里。
-    fn block_inside(&mut self, state: BlockState) {
+    ///
+    /// The parts of `entityInside` that only touch the entity: cobweb and powder snow slowdown
+    /// and the slide down the side of a honey block (`doSlideMovement`). Pressure plates and
+    /// tripwires go back separately. Returns whether this cell made the entity slide;
+    /// [`InsideTriggers::emit`] does `maybeDoSlideEffects` afterwards.
+    fn block_inside(&mut self, state: BlockState, pos: BlockPos) -> bool {
         if let Some(multiplier) = stuck_multiplier(state) {
             self.make_stuck_in_block(multiplier);
+        } else if state.is(blocks::HONEY_BLOCK)
+            && super::honey_slide::is_sliding_down(
+                pos,
+                self.on_ground,
+                self.position,
+                self.delta.y,
+                self.dimensions.0,
+            )
+        {
+            self.delta = super::honey_slide::slide_delta(self.delta);
+            self.reset_fall_distance();
+            return true;
         }
+        false
     }
 
     /// `canUsePortal(false)` 通过后才让传送门登记计时。
@@ -1077,6 +1142,16 @@ pub(crate) struct InsideTriggers {
     /// Layered cauldrons a burning entity entered: each is lowered one level when the entity
     /// is not fire immune and `mayInteract` allows, with the state read at the visit.
     cauldron_fires: Vec<(BlockPos, BlockState)>,
+    /// 贴着蜂蜜块侧面滑下来的次数（每格一次）：矿车、TNT 和船各跑一次 `maybeDoSlideEffects`。
+    /// Slides down the side of a honey block (one per cell): minecarts, TNT and boats run
+    /// `maybeDoSlideEffects` once for each.
+    honey_slides: u8,
+    /// 掉落物进过的细雪格，按访问顺序：`EXTINGUISH` 之前着火就烧掉。
+    /// Powder snow cells an item entered, in visit order: melted before `EXTINGUISH` if burning.
+    item_powder_snow: Vec<BlockPos>,
+    /// 掉落物这一刻排下了 `EXTINGUISH`（水或细雪）。
+    /// Whether an item queued `EXTINGUISH` (water or powder snow) this tick.
+    item_extinguish: bool,
 }
 
 impl InsideTriggers {
@@ -1085,6 +1160,15 @@ impl InsideTriggers {
     /// How many `lavaHurt` calls this `applyEffectsFromBlocks` queued (one per lava cell).
     pub(crate) const fn lava_hits(&self) -> u32 {
         self.lava
+    }
+
+    /// 取走掉落物排下的 `EXTINGUISH`：没排就是 `None`，排了就带上要先烧掉的细雪格。
+    ///
+    /// Take the `EXTINGUISH` an item queued: `None` when it queued none, else the powder snow
+    /// cells to melt first.
+    pub(crate) fn take_item_extinguish(&mut self) -> Option<Vec<BlockPos>> {
+        std::mem::take(&mut self.item_extinguish)
+            .then(|| std::mem::take(&mut self.item_powder_snow))
     }
 
     /// 取走船穿过的气泡柱格子，由船自己按官方顺序处理。
@@ -1100,6 +1184,13 @@ impl InsideTriggers {
     pub(crate) fn emit(self, me: &mut Entity, ctx: &mut dyn EntityCtx) {
         if let Some(pos) = self.sculk_sensor_step {
             ctx.emit(Command::StepOnSculkSensor { pos }, me);
+        }
+        if self.honey_slides > 0
+            && let Some(source) = honey_slide_sound(me)
+        {
+            for _ in 0..self.honey_slides {
+                ctx.emit(Command::HoneySlideEffects { source }, me);
+            }
         }
         for pos in self.bubble_particles {
             ctx.emit(Command::BubbleColumnParticles { pos }, me);
@@ -1130,6 +1221,13 @@ impl InsideTriggers {
     ///
     /// Run directly when the caller already holds the `World`.
     pub(crate) fn apply(self, me: &mut Entity, world: &mut world::World) {
+        if self.honey_slides > 0
+            && let Some(source) = honey_slide_sound(me)
+        {
+            for _ in 0..self.honey_slides {
+                super::ctx::apply(Command::HoneySlideEffects { source }, me, world);
+            }
+        }
         for pos in self.bubble_particles {
             super::bubble_column::send_particles(world, pos);
         }
@@ -1150,6 +1248,22 @@ impl InsideTriggers {
             entity_inside::entity_inside(world, pos, state, &entity);
         }
     }
+}
+
+/// `HoneyBlock.doesEntityDoHoneyBlockSlideEffects` 里的非活体（矿车、TNT 和船）给出滑落声的音源
+/// （`Entity.getSoundSource()` 都是 `NEUTRAL`，静音的给空）；别的实体不跑 `maybeDoSlideEffects`。
+///
+/// For the non-living entities of `HoneyBlock.doesEntityDoHoneyBlockSlideEffects` (minecarts,
+/// TNT and boats), the slide sound's source (`Entity.getSoundSource()` is `NEUTRAL` for all of
+/// them, none when silent); other entities skip `maybeDoSlideEffects`.
+fn honey_slide_sound(me: &Entity) -> Option<Option<mc_bamboo_data::sounds::SoundSource>> {
+    let silent = match &me.kind {
+        EntityKind::Tnt(_) => false,
+        EntityKind::Minecart(cart) => cart.silent,
+        EntityKind::Boat(boat) => boat.silent,
+        _ => return None,
+    };
+    Some((!silent).then_some(mc_bamboo_data::sounds::NEUTRAL))
 }
 
 /// `Projectile.getOwner()`：弹射物记着的主人；别的实体没有，`mayInteract` 按

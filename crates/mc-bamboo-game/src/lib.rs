@@ -269,8 +269,8 @@ pub use outgoing::{Outgoing, Segment, SharedFrames};
 pub use player_attack::{replay_bullet_attack, replay_melee_projectile};
 pub use player_move::{
     MoveInsideReport, MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport,
-    replay_inside, replay_landing, replay_mounted_fall, replay_movement, replay_steps,
-    replay_vehicle,
+    replay_collider, replay_inside, replay_landing, replay_mounted_fall, replay_movement,
+    replay_steps, replay_vehicle,
 };
 pub use recipe_book::{
     RecipeBookReplay, RecipeBookScene, replay_recipe_book,
@@ -782,6 +782,36 @@ pub fn replay_experience_seed(saved: Option<i32>, seed: i64) -> [i32; 2] {
     });
     player_save::restore_experience_seed(&mut player, data.as_ref());
     [player.enchantment_seed, player.random.next_int()]
+}
+
+/// 供 `mc-bamboo-vanilla mob-oracle` 的 `rider_splash_*`：骑在船上（脚不沾水）的玩家这一刻末的
+/// 服务端速度，`slow_falling` 时带着缓降。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `rider_splash_*` scenes of `mc-bamboo-vanilla mob-oracle`: the server velocity a player
+/// riding a boat (feet dry) ends the tick with, with slow falling when `slow_falling`. Gated
+/// behind the `oracle-samples` feature.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_riding_travel_delta(slow_falling: bool) -> mc_bamboo_core::Vec3 {
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+
+    let mut player = player::Player::new(
+        inbound::PlayerId(1),
+        uuid::Uuid::nil(),
+        String::new(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::default(),
+    );
+    if slow_falling {
+        let _ = player
+            .effects
+            .add(mc_bamboo_blocks::entity::mob::effects::EffectInstance::new(
+                mc_bamboo_data::registries::mob_effect::SLOW_FALLING,
+                1000,
+            ));
+    }
+    player_move::riding_travel_delta(&player)
 }
 
 /// 供 `mc-bamboo-vanilla machine` 对拍砂轮经验：给定附魔 `min_cost` 之和与世界随机源
@@ -1658,9 +1688,13 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
         }
         player.inventory.slots[menu] = stack;
     }
-    if !scene.attack_enchants.is_empty() {
+    if !scene.attack_enchants.is_empty() || scene.attack_weapon_damage > 0 {
         let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
-        player.inventory.slots[slot] = enchanted_weapon(scene.equipment[4], &scene.attack_enchants);
+        let mut weapon = enchanted_weapon(scene.equipment[4], &scene.attack_enchants);
+        if scene.attack_weapon_damage > 0 {
+            mc_bamboo_blocks::durability::set_damage_value(&mut weapon, scene.attack_weapon_damage);
+        }
+        player.inventory.slots[slot] = weapon;
     }
     player.random = mc_bamboo_blocks::entity::JavaRandom::from_state(scene.seed);
     let capture = Capture::default();
@@ -2543,6 +2577,10 @@ pub struct ReplayPlayerHurt {
     pub extra_cow_positions: Vec<(f64, f64, f64)>,
     /// 长矛场景：这一刻触发 `PiercingWeapon.attack`，-1 表示不触发。
     pub stab_tick: i32,
+    /// 长矛场景：主手武器先用掉的耐久，0 不改。
+    ///
+    /// Spear scenes: durability already used on the main-hand weapon, 0 to leave it.
+    pub attack_weapon_damage: i32,
     /// 长矛蓄力场景：这一刻 `startUsingItem` 开始蓄力，-1 不蓄力；`kinetic_speed`
     /// 是玩家前向速度（`setKnownMovement`，方块 / tick）。
     pub kinetic_start: i32,

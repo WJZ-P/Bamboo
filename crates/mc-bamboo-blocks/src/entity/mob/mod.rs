@@ -1284,15 +1284,20 @@ impl MobType {
             )
     }
 
-    /// `getSoundSource()` 是不是 HOSTILE：`Monster` 一支和史莱姆、幻翼、硫磺方块怪是，
-    /// 其余缺省 NEUTRAL。尸壳骆驼（`Camel` 的子类）和僵尸鹦鹉螺（`AbstractNautilus`）
-    /// 虽然算敌对，叫声来源仍是 NEUTRAL。
+    /// `getSoundSource()` 是不是 HOSTILE：`Monster` 一支和史莱姆、岩浆怪、幻翼是，其余缺省
+    /// NEUTRAL。尸壳骆驼（`Camel` 的子类）和僵尸鹦鹉螺（`AbstractNautilus`）虽然算敌对，叫声
+    /// 来源仍是 NEUTRAL；硫磺方块怪把 `AbstractCubeMob` 的 HOSTILE 覆写回 NEUTRAL。
     ///
-    /// Whether `getSoundSource()` is HOSTILE: `Monster` subclasses plus slimes, phantoms and
-    /// sulfur cubes; everything else keeps NEUTRAL. Camel husks (a `Camel`) and zombie nautili
-    /// (an `AbstractNautilus`) count as enemies but still sound NEUTRAL.
+    /// Whether `getSoundSource()` is HOSTILE: `Monster` subclasses plus slimes, magma cubes and
+    /// phantoms; everything else keeps NEUTRAL. Camel husks (a `Camel`) and zombie nautili (an
+    /// `AbstractNautilus`) count as enemies but still sound NEUTRAL, and sulfur cubes override
+    /// `AbstractCubeMob`'s HOSTILE back to NEUTRAL.
     pub const fn sound_is_hostile(self) -> bool {
-        self.is_enemy() && !matches!(self, Self::CamelHusk | Self::ZombieNautilus)
+        self.is_enemy()
+            && !matches!(
+                self,
+                Self::CamelHusk | Self::ZombieNautilus | Self::SulfurCube
+            )
     }
 
     /// `EntityType.getCategory()` 的消失距离。牛是 `CREATURE`（32），
@@ -1503,14 +1508,45 @@ impl MobType {
         !matches!(self, Self::ArmorStand | Self::Mannequin)
     }
 
-    /// `LivingEntity.isPushable()`：蝙蝠覆写成假，不推别人也不被推。
+    /// 这一种生物的 `isPushable()`，照 26.3 的全部覆写：
+    /// - `LivingEntity`：活着、不是旁观者（生物不会是）、不在爬梯子，所在区块跑实体 tick——后两条要
+    ///   查方块，由 `living` 给出，热路径上不查的调用方传 `|| true`；
+    /// - 蝙蝠、盔甲架恒假；鹦鹉恒真（死了、爬梯子照样被推）；
+    /// - `AbstractHorse`（马、驴、骡、羊驼、骆驼、骷髅马、僵尸马）整个换成 `!isVehicle()`，
+    ///   不看死活；
+    /// - 嘎枝在父类之上再要 `canMove()`，监守者在父类之上再要不在钻出 / 钻入。
     ///
-    /// `LivingEntity.isPushable()`, overridden to false by bats, which neither push nor
-    /// get pushed.
-    pub const fn is_pushable(self) -> bool {
-        // 蝙蝠和盔甲架都不推别人也不被推。
-        // Bats and armour stands neither push nor get pushed.
-        !matches!(self, Self::Bat | Self::ArmorStand | Self::Mannequin)
+    /// 人偶没有覆写，和别的活体一样能推能被推。`vehicle` 是有没有乘客。
+    ///
+    /// `isPushable()` for this kind with every 26.3 override:
+    /// - `LivingEntity`: alive, not a spectator (mobs never are), not on a climbable block and
+    ///   standing in an entity-ticking chunk. The last two read blocks and come from `living`;
+    ///   hot-path callers that skip them pass `|| true`;
+    /// - bats and armour stands: always false; parrots: always true (pushed even dead or
+    ///   climbing);
+    /// - `AbstractHorse` (horses, donkeys, mules, llamas, camels, skeleton and zombie horses)
+    ///   replaces it with `!isVehicle()`, alive or not;
+    /// - the creaking also needs `canMove()`, and the warden needs to be neither digging nor
+    ///   emerging, on top of the parent.
+    ///
+    /// Mannequins override nothing and push and get pushed like any living entity. `vehicle` says
+    /// whether it carries passengers.
+    pub fn pushable(
+        self,
+        alive: bool,
+        vehicle: bool,
+        can_move: bool,
+        digging: bool,
+        living: impl FnOnce() -> bool,
+    ) -> bool {
+        match self {
+            Self::Parrot => true,
+            Self::Bat | Self::ArmorStand => false,
+            kind if kind.is_equine() => !vehicle,
+            Self::Creaking => alive && living() && can_move,
+            Self::Warden => !digging && alive && living(),
+            _ => alive && living(),
+        }
     }
 
     /// 把 `checkFallDamage` 覆写成空方法的已建模类型。
@@ -4415,6 +4451,27 @@ pub enum MobEvent {
 
 /// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。
 impl Mob {
+    /// 这只生物自己的 `isPushable()`（[`MobType::pushable`]）。`alive` 是 `isAlive()`（没移除、
+    /// 血量大于 0），`vehicle` 是有没有乘客，`living` 给爬梯子和区块 tick 两条。
+    ///
+    /// This mob's own `isPushable()` ([`MobType::pushable`]). `alive` is `isAlive()` (not removed,
+    /// health above 0), `vehicle` says whether it carries passengers, and `living` gives the
+    /// climbing and chunk-ticking checks.
+    pub(crate) fn is_pushable(
+        &self,
+        alive: bool,
+        vehicle: bool,
+        living: impl FnOnce() -> bool,
+    ) -> bool {
+        self.mob_type.pushable(
+            alive,
+            vehicle,
+            self.creaking.can_move,
+            self.warden.pose.is_digging_or_emerging(),
+            living,
+        )
+    }
+
     /// `EntityType.create`：构造函数链。随机数（UUID 两个 `nextLong`、`yRot` 一个
     /// `nextFloat`）由调用方在实体拿到 ID 之后取，见 [`super::Entity::cow`]。
     pub fn cow() -> Self {
@@ -5876,6 +5933,10 @@ pub struct MobPublic {
     pub copper_golem_state: i32,
     /// 嘎枝的四项元数据。
     pub creaking: creaking::CreakingState,
+    /// 监守者正在钻出 / 钻入（`isDiggingOrEmerging()`）；别的生物恒假。
+    ///
+    /// Whether the warden is digging or emerging (`isDiggingOrEmerging()`); false elsewhere.
+    pub warden_digging: bool,
 
     /// `Mob.isPersistenceRequired()`：持久化的生物不参与自然刷怪的计数。
     ///
@@ -6154,6 +6215,7 @@ impl MobPublic {
             copper_golem_weather_state: mob.copper_golem.weather_state.id(),
             copper_golem_state: mob.copper_golem.state.id(),
             creaking: mob.creaking,
+            warden_digging: mob.warden.pose.is_digging_or_emerging(),
 
             equipment: mob
                 .equipment
@@ -6370,6 +6432,7 @@ impl MobPublic {
         self.copper_golem_weather_state = mob.copper_golem.weather_state.id();
         self.copper_golem_state = mob.copper_golem.state.id();
         self.creaking = mob.creaking;
+        self.warden_digging = mob.warden.pose.is_digging_or_emerging();
         let equipment_gen = mob.equipment.generation();
         if self.equipment_gen.0 != equipment_gen {
             self.equipment.clear();
@@ -6524,6 +6587,22 @@ impl MobPublic {
             visibility *= 0.7 * f64::from(cover);
         }
         visibility
+    }
+
+    /// 别人眼里这只生物的 `isPushable()`（[`MobType::pushable`]），不查方块：爬梯子和区块
+    /// tick 两条由 `living` 给出。`vehicle` 是它有没有乘客。
+    ///
+    /// This mob's `isPushable()` as others see it ([`MobType::pushable`]) without reading blocks:
+    /// the climbing and chunk-ticking checks come from `living`. `vehicle` says whether it carries
+    /// passengers.
+    pub fn is_pushable(&self, vehicle: bool, living: impl FnOnce() -> bool) -> bool {
+        self.mob_type.pushable(
+            self.is_alive(),
+            vehicle,
+            self.creaking.can_move,
+            self.warden_digging,
+            living,
+        )
     }
 }
 

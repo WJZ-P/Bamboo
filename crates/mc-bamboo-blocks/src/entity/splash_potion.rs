@@ -91,6 +91,9 @@ pub struct SplashPotion {
     pub has_been_shot: bool,
     pub(crate) needs_sync: bool,
     sync_velocity: bool,
+    /// `Entity.invulnerable`，见 [`super::arrow::Arrow::invulnerable`]。
+    /// `Entity.invulnerable`, see [`super::arrow::Arrow::invulnerable`].
+    pub invulnerable: bool,
 }
 
 impl SplashPotion {
@@ -109,6 +112,7 @@ impl SplashPotion {
             has_been_shot: false,
             needs_sync: false,
             sync_velocity: false,
+            invulnerable: false,
         }
     }
 

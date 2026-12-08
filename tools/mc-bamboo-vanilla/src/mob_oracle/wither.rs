@@ -436,6 +436,11 @@ impl Report {
 pub(super) struct WitherSkullCase {
     name: String,
     first_id: i32,
+    /// 被瞄准的牛。 / The cow aimed at.
+    cow: [f64; 3],
+    /// 骑在凋灵上的牛（原始位），没有就是 `null`。
+    /// The cow riding the wither (raw bits), or `null`.
+    rider: Option<[i64; 3]>,
     start: [f64; 3],
     direction: [f64; 3],
     frames: Vec<[i64; 16]>,
@@ -509,6 +514,8 @@ impl Report {
         let direction = Vec3::new(case.direction[0], case.direction[1], case.direction[2]);
         let (skull_id, cow_id) = {
             let mut world = World::new(&mut level, &mut ticks);
+            // ID 和 Java 夹具一样：凋之首 firstId，凋灵 +1，牛 +2，骑在凋灵上的牛 +3。
+            // Ids follow the Java fixture: skull firstId, wither +1, cow +2, rider +3.
             let skull_id = world.spawn_wither_skull_shot(&WitherSkullShot {
                 position: start,
                 direction,
@@ -520,8 +527,27 @@ impl Report {
                 owner_y_rot: 0.0,
                 owner_x_rot: 0.0,
             });
-            let cow_id =
-                world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 64.0, 8.5)));
+            let wither_id = world.spawn_entity(Entity::by_mob_type(
+                MobType::Wither,
+                Vec3::new(0.5, 64.0, 0.5),
+            ));
+            let cow_id = world.spawn_entity(Entity::by_mob_type(
+                MobType::Cow,
+                Vec3::new(case.cow[0], case.cow[1], case.cow[2]),
+            ));
+            if let Some(rider) = case.rider {
+                let at = Vec3::new(
+                    f64::from_bits(rider[0] as u64),
+                    f64::from_bits(rider[1] as u64),
+                    f64::from_bits(rider[2] as u64),
+                );
+                let rider_id = world.spawn_entity(Entity::by_mob_type(MobType::Cow, at));
+                world.with_entity_mut(rider_id, &mut |entity| {
+                    entity.position = at;
+                    entity.vehicle = Some(wither_id);
+                });
+                world.with_entity_mut(wither_id, &mut |entity| entity.passengers.push(rider_id));
+            }
             (skull_id, cow_id)
         };
         let _ = level.entities.take_spawn_snapshots();

@@ -1220,6 +1220,8 @@ fn entity_inside(
             DamageSource::environment(DamageKind::Cactus),
             1.0,
         );
+    } else if state.is(blocks::HONEY_BLOCK) {
+        honey_slide(me, mob, ctx, pos);
     } else if state.is(blocks::SWEET_BERRY_BUSH) && mob.mob_type != super::MobType::Fox {
         // 狐狸（和蜜蜂）不被浆果丛卡住也不扎。
         // Foxes (and bees) are neither slowed nor pricked by berry bushes.
@@ -1309,6 +1311,37 @@ fn entity_inside(
     } else if state.is_a(BlockAncestor::WitherRoseBlock) {
         wither_rose_withers(me, mob, ctx);
     }
+}
+
+/// `HoneyBlock.entityInside` 给生物：贴着侧面往下滑时 `doSlideMovement`（压住速度、清摔落距离），
+/// 再跑 `maybeDoSlideEffects`（活体都算）：两次世界随机数决定滑落声（静音的不出声）和实体事件 53。
+///
+/// `HoneyBlock.entityInside` for a mob: sliding down a side runs `doSlideMovement` (capping the
+/// speed, resetting the fall distance), then `maybeDoSlideEffects` (every living entity counts):
+/// two level-random rolls for the slide sound (none when silent) and entity event 53.
+fn honey_slide(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, pos: BlockPos) {
+    if !crate::entity::honey_slide::is_sliding_down(
+        pos,
+        me.on_ground,
+        me.position,
+        me.delta.y,
+        me.dimensions.0,
+    ) {
+        return;
+    }
+    me.delta = crate::entity::honey_slide::slide_delta(me.delta);
+    me.fall_distance = 0.0;
+    // `Entity.playSound` 用 `getSoundSource()`，和 [`living::play_sound`] 一样分敌对和中立。
+    // `Entity.playSound` uses `getSoundSource()`, split hostile / neutral as in
+    // [`living::play_sound`].
+    let source = (!mob.silent).then(|| {
+        if mob.mob_type.sound_is_hostile() || super::rabbit::is_evil(mob) {
+            mc_bamboo_data::sounds::HOSTILE
+        } else {
+            mc_bamboo_data::sounds::NEUTRAL
+        }
+    });
+    ctx.emit(Command::HoneySlideEffects { source }, me);
 }
 
 /// `WitherRoseBlock.getBeeInteractionEffect`：凋零 40 刻，等级 0。
@@ -1575,6 +1608,14 @@ pub(crate) fn play_mob_splash(
     ctx: &mut dyn EntityCtx,
     splash: Splash,
 ) {
+    play_mob_splash_sound(me, mob, splash);
+    emit_splash(me, ctx);
+}
+
+/// [`play_mob_splash`] 的声音一半，不发 `SPLASH`。
+///
+/// The sound half of [`play_mob_splash`], without `SPLASH`.
+pub(crate) fn play_mob_splash_sound(me: &mut Entity, mob: &mut Mob, splash: Splash) {
     let sound = if !splash.is_slow() {
         "minecraft:entity.generic.splash"
     } else {
@@ -1587,22 +1628,24 @@ pub(crate) fn play_mob_splash(
         }
     };
     living::play_sound(me, mob, sound, splash.volume, splash.pitch);
-    emit_splash(me, ctx);
 }
 
-/// `doWaterSplashEffect` 里 `getControllingPassenger()` 的速度：玩家骑着时服务端那份速度在
-/// `rideTick` 里清零了，按零算；生物骑手要能控制载具、载具不是 NoAI。没有乘客时一次查表都不做。
+/// `doWaterSplashEffect` 里 `getControllingPassenger()` 的速度：玩家骑着时是服务端那份速度——
+/// 载具在实体阶段先 tick，读到的是上一刻 `rideTick` 清零后、`ServerPlayer.doTick` 的 `travel`
+/// 又填上的那份（主要是重力），不是零；生物骑手要能控制载具、载具不是 NoAI。没有乘客时一次
+/// 查表都不做。
 ///
-/// The `getControllingPassenger()` velocity of `doWaterSplashEffect`: a riding player's
-/// server-side velocity was zeroed by `rideTick`, so it counts as zero; a mob rider must be able
-/// to control the vehicle, and the vehicle must not be NoAI. Nothing is looked up without
-/// passengers.
+/// The `getControllingPassenger()` velocity of `doWaterSplashEffect`: for a riding player, the
+/// server-side velocity. The vehicle ticks first in the entity phase, so it reads what last
+/// tick's `ServerPlayer.doTick` `travel` put back after `rideTick` zeroed it (mostly gravity), not
+/// zero. A mob rider must be able to control the vehicle, and the vehicle must not be NoAI.
+/// Nothing is looked up without passengers.
 pub(crate) fn splash_controller(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<Vec3> {
     let &first = me.passengers.first()?;
     if first < crate::entity::FIRST_ENTITY_ID {
         return mob
             .controlling_passenger(Some(first))
-            .map(|_| Vec3::default());
+            .map(|_| rider_delta(ctx, first));
     }
     if mob.no_ai {
         return None;
@@ -1616,6 +1659,17 @@ pub(crate) fn splash_controller(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> 
         }
     });
     delta
+}
+
+/// 骑在载具上的玩家在服务端的速度（[`super::super::ctx::PlayerView::delta`]），玩家不在名单里
+/// 时按零算。
+///
+/// A riding player's server-side velocity ([`super::super::ctx::PlayerView::delta`]), zero when
+/// the player is not listed.
+pub(crate) fn rider_delta(ctx: &dyn EntityCtx, player: crate::entity::EntityUid) -> Vec3 {
+    ctx.blocks()
+        .player_by_uid(player)
+        .map_or(Vec3::default(), |view| view.delta)
 }
 
 /// `doWaterSplashEffect`：控制者乘客（没有就是自己）的速度定音量（乘客乘 0.9，自己乘 0.2），

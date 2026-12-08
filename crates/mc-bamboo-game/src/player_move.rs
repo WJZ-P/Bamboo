@@ -500,6 +500,14 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     if inside {
         player_environment::settle_freeze(player);
     }
+    // 骑着的玩家：`rideTick` 在实体阶段把速度清了零（上面自己的溅水按零算），这里是
+    // `ServerPlayer.doTick` 里那次 `travel` 留下的速度，下一刻载具入水时读它。
+    // A riding player: `rideTick` zeroed the velocity in the entity phase (the player's own
+    // splash above counts it as zero); this is what the `travel` in `ServerPlayer.doTick`
+    // leaves, which the vehicle reads if it splashes next tick.
+    if player.riding.is_passenger() {
+        player.motion.delta = riding_travel_delta(player);
+    }
     if player.motion.client_loaded_timeout > 0 {
         player.motion.client_loaded_timeout -= 1;
     }
@@ -531,6 +539,61 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
             .links
             .kick(id, &movement::translated("multiplayer.disconnect.flying"));
     }
+}
+
+/// 骑着的玩家在 `ServerPlayer.doTick` 之后的服务端速度。`Entity.rideTick` 先把速度清零，
+/// 连接那边的 `doTick → Player.tick → LivingEntity.aiStep` 照样跑 `travel`（`Player.travel`
+/// 对乘客直接交给 `LivingEntity.travel`），从零起步走一次：
+/// - 脚在水里（`isInWater()`，船上没沉的不算）走 `travelInWater`：零速度乘 0.8 还是零，
+///   `getFluidFallingAdjustedMovement` 减 `重力 / 16`（靠近 0.005 时取 -0.003）；
+/// - 否则走 `travelInAir`：漂浮时 `0.05 × (等级 + 1) × 0.2`，不然减 `getEffectiveGravity()`
+///   （速度不朝上，缓降时 `min(重力, 0.01)`），再乘 `computeModifiedFriction(0.98F, AIR_DRAG_MODIFIER)`。
+///
+/// 水平方向是 `moveRelative` 的输入，这里不算：骑着时只有载具入水溅水声的音量读这份速度，输入最多
+/// 让音量差一成左右，听不出来。脚在岩浆里（`travelInLava`）也按空中算，那时载具不会进水。
+///
+/// A riding player's server velocity after `ServerPlayer.doTick`. `Entity.rideTick` zeroes the
+/// velocity first, and the connection's `doTick → Player.tick → LivingEntity.aiStep` still runs
+/// `travel` (`Player.travel` hands a passenger straight to `LivingEntity.travel`), one step from
+/// zero:
+/// - feet in water (`isInWater()`, not in a boat above water) go through `travelInWater`: zero
+///   times 0.8 stays zero and `getFluidFallingAdjustedMovement` subtracts `gravity / 16`
+///   (taking -0.003 near 0.005);
+/// - otherwise `travelInAir`: `0.05 × (amplifier + 1) × 0.2` while levitating, else minus
+///   `getEffectiveGravity()` (not moving up, so slow falling caps it at 0.01), times
+///   `computeModifiedFriction(0.98F, AIR_DRAG_MODIFIER)`.
+///
+/// The horizontal part, the `moveRelative` input, is left out: while riding only a vehicle's
+/// water splash volume reads this velocity, and the input moves it by about a tenth at most,
+/// which cannot be heard. Feet in lava (`travelInLava`) count as air too; the vehicle cannot
+/// enter water then.
+pub(crate) fn riding_travel_delta(player: &Player) -> Vec3 {
+    let gravity = player.attributes.value(attribute::GRAVITY);
+    let gravity = if player.effects.has(mob_effect::SLOW_FALLING) {
+        gravity.min(0.01)
+    } else {
+        gravity
+    };
+    let sprinting = player.sync.shared_flags & ENTITY_FLAG_SPRINTING != 0;
+    if player.motion.was_touching_water {
+        // 起步速度是零：`isFalling` 为真，`|0 - 0.005| >= 0.003` 恒真，只剩 `|0 - 重力 / 16| < 0.003`。
+        // Starting from zero, `isFalling` holds and `|0 - 0.005| >= 0.003` always does, leaving
+        // `|0 - gravity / 16| < 0.003`.
+        let y = if gravity != 0.0 && !sprinting {
+            let sink = gravity / 16.0;
+            if sink.abs() < 0.003 { -0.003 } else { -sink }
+        } else {
+            0.0
+        };
+        return Vec3::new(0.0, y, 0.0);
+    }
+    let y = match player.effects.amplifier(mob_effect::LEVITATION) {
+        Some(amplifier) => 0.05 * f64::from(amplifier + 1) * 0.2,
+        None => -gravity,
+    };
+    let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
+    let drag = (1.0 - (1.0 - 0.98_f32) * modifier).clamp(0.0, 1.0);
+    Vec3::new(0.0, y * f64::from(drag), 0.0)
 }
 
 /// `Player.doWaterSplashEffect` 到 `SPLASH` 之前的那一段：旁观者什么都不做（返回假）；否则按
@@ -766,6 +829,7 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
     }
     let start = player_environment::BlockEffectsStart::of(player);
     let mut collector = player_environment::InsideCollector::new();
+    let mut honey_slid = false;
     for visit in visits {
         let (pos, state) = (visit.pos, visit.state);
         if visit.block {
@@ -775,11 +839,9 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
             collector.advance_step(visit.step);
             let contact = player_cell::<false>(
                 player,
-                &mut region.pending_triggers,
                 &mut region.links,
                 &mut region.dimension_requests,
                 region.dim,
-                region.tick.game_time(),
                 pos,
                 state,
                 &mut collector,
@@ -827,6 +889,16 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
                     }
                 }
                 Cell::Wither => wither_rose(&mut region.hurt_parts(), id),
+                Cell::HoneySlide => {
+                    if !honey_slid {
+                        honey_slid = true;
+                        let now = region.tick.game_time();
+                        if let Some(player) = region.players.get_mut(&id) {
+                            honey_slide(player, now, &mut region.pending_triggers);
+                        }
+                        honey_slide_effects(region, id);
+                    }
+                }
                 Cell::PowderSnow => {
                     let flake = region.players.get_mut(&id).and_then(|player| {
                         powder_snow(player, &region.chunks, &region.random, pos)
@@ -954,6 +1026,11 @@ enum Cell {
     /// 不在飞的玩家碰到气泡柱，带 `DRAG_DOWN`。
     /// A player not flying in a bubble column, with its `DRAG_DOWN`.
     Bubble(bool),
+    /// 贴着蜂蜜块侧面往下滑（`isSlidingDown`）：一次扫描里第一回由调用方跑 [`honey_slide`] 和
+    /// `maybeDoSlideEffects`。
+    /// Sliding down the side of a honey block (`isSlidingDown`): the first time in a scan the
+    /// caller runs [`honey_slide`] and `maybeDoSlideEffects`.
+    HoneySlide,
 }
 
 /// 玩家走 `Entity.handleOnAbove/InsideBubbleColumn`：玩家的 `canSimulateMovement()` 在服务端
@@ -969,14 +1046,11 @@ pub(super) fn bubble_column(player: &mut Player, down: bool, above: bool) -> boo
     above
 }
 
-#[allow(clippy::too_many_arguments)]
 fn player_cell<const PISTON: bool>(
     player: &mut Player,
-    triggers: &mut Vec<crate::advancement_triggers::PendingEvent>,
     links: &mut crate::links::Links,
     requests: &mut Vec<crate::dimension_change::DimensionRequest>,
     dim: mc_bamboo_core::DimId,
-    now: i64,
     pos: BlockPos,
     state: BlockState,
     collector: &mut player_environment::InsideCollector,
@@ -1006,7 +1080,9 @@ fn player_cell<const PISTON: bool>(
             return Cell::Bubble(state.get(mc_bamboo_blocks::state::DRAG));
         }
     } else if state.is(blocks::HONEY_BLOCK) {
-        honey_slide_advancement(player, now, triggers, pos);
+        if honey_sliding(player, pos) {
+            return Cell::HoneySlide;
+        }
     } else if state.is(blocks::END_PORTAL) {
         crate::end_portal::player_inside(player, links, requests, dim, pos);
     } else if let Some(kind) = PortalKind::of(state) {
@@ -1030,50 +1106,92 @@ fn player_cell<const PISTON: bool>(
     Cell::Done
 }
 
-/// `HoneyBlock.entityInside` 的 `maybeDoSlideAchievement`：贴着蜂蜜块侧面往下滑
-/// （`isSlidingDown`），游戏时间是 20 的倍数时触发 `HONEY_BLOCK_SLIDE`。滑落的速度和粒子
-/// 由客户端自己预测，这里只管进度。
+/// `HoneyBlock.isSlidingDown` 给玩家：不着地、贴着蜂蜜块侧面、往下掉得够快。
 ///
 /// Bamboo 不在服务端跑玩家的 `travel`（`deltaMovement` 没有重力），`getOldDeltaY(dy) <
 /// -0.08` 改用客户端报的竖直位移：滑落时两者都是上一段真正用来移动的竖直速度。
 ///
-/// `maybeDoSlideAchievement` of `HoneyBlock.entityInside`: sliding down the side of a
-/// honey block (`isSlidingDown`) fires `HONEY_BLOCK_SLIDE` when the game time is a
-/// multiple of 20. The client predicts the slide speed and particles; this only does the
-/// advancement. Bamboo does not run the player's `travel` on the server (no gravity on
-/// `deltaMovement`), so `getOldDeltaY(dy) < -0.08` reads the client's vertical
-/// displacement instead: while sliding both are the vertical speed the last move used.
-fn honey_slide_advancement(
-    player: &Player,
+/// `HoneyBlock.isSlidingDown` for a player: off the ground, against the side of a honey block
+/// and falling fast enough. Bamboo does not run the player's `travel` on the server (no gravity
+/// on `deltaMovement`), so `getOldDeltaY(dy) < -0.08` reads the client's vertical displacement
+/// instead: while sliding both are the vertical speed the last move used.
+fn honey_sliding(player: &Player, pos: BlockPos) -> bool {
+    const SLIDE_SPEED: f64 = -0.08;
+    // `getBbWidth()`：玩家各姿势的宽都是 0.6F。
+    // `getBbWidth()`: every player pose is 0.6F wide.
+    !player.on_ground
+        && player.motion.known_movement.y < SLIDE_SPEED
+        && entity::honey_slide::against_side(pos, player.position(), 0.6)
+}
+
+/// 玩家贴着蜂蜜块侧面滑下来：游戏时间是 20 的倍数就触发 `HONEY_BLOCK_SLIDE`
+/// （`maybeDoSlideAchievement`），再照 `doSlideMovement` 清摔落距离——不清的话滑到底会按整段高度
+/// 摔伤。滑落的速度由客户端自己算，服务端不改。官方滑过一格以后速度就慢了，同一次
+/// `applyEffectsFromBlocks` 里别的蜂蜜块不再算滑；Bamboo 不改速度，由调用方保证一次扫描只来一次。
+///
+/// A player sliding down the side of a honey block: fires `HONEY_BLOCK_SLIDE` when the game time
+/// is a multiple of 20 (`maybeDoSlideAchievement`), then resets the fall distance as
+/// `doSlideMovement` does; without that, reaching the bottom would hurt as a fall from the whole
+/// height. The client computes the slide speed itself and the server leaves it alone. In vanilla
+/// one slide slows the player so other honey cells of the same `applyEffectsFromBlocks` do not
+/// count; Bamboo keeps the speed, so the callers make sure this runs once per scan.
+fn honey_slide(
+    player: &mut Player,
     now: i64,
     triggers: &mut Vec<crate::advancement_triggers::PendingEvent>,
-    pos: BlockPos,
 ) {
-    const SLIDE_SPEED: f64 = -0.08;
-    const EDGE: f64 = 0.4375;
-    const EPSILON: f64 = 1.0e-7;
-    if now % 20 != 0 {
-        return;
-    }
-    let at = player.position();
-    // `getBbWidth() / 2.0F`：玩家各姿势的宽都是 0.6F。
-    // `getBbWidth() / 2.0F`: every player pose is 0.6F wide.
-    let reach = EDGE + f64::from(0.6_f32 / 2.0);
-    let sliding = !player.on_ground
-        && at.y <= f64::from(pos.y) + 0.9375 - EPSILON
-        && player.motion.known_movement.y < SLIDE_SPEED
-        && ((f64::from(pos.x) + 0.5 - at.x).abs() + EPSILON > reach
-            || (f64::from(pos.z) + 0.5 - at.z).abs() + EPSILON > reach);
-    if sliding {
+    if now % 20 == 0 {
         triggers.push(crate::advancement_triggers::PendingEvent {
             player: player.id,
             trigger: "minecraft:slide_down_block",
             payload: serde_json::json!({"block": "minecraft:honey_block"}),
         });
     }
+    player.motion.fall_distance = 0.0;
 }
 
-/// 压力板、绊线眼里的这名玩家：活的、不忽略方块触发，碰撞盒是移动之后的位置。
+/// `HoneyBlock.maybeDoSlideEffects` 给玩家（玩家都是活体）：两次 `level.random.nextInt(5)`，
+/// 第一次中了走 `Player.playSound` 放滑落声（`PLAYERS`，不发给自己，也不看 `Silent`），第二次中了
+/// 广播实体事件 53（跟踪他的人和他自己）。
+///
+/// `HoneyBlock.maybeDoSlideEffects` for a player (always living): two `level.random.nextInt(5)`
+/// rolls; the first plays the slide sound through `Player.playSound` (`PLAYERS`, not sent to the
+/// player and regardless of `Silent`), the second broadcasts entity event 53 (to the trackers and
+/// the player).
+fn honey_slide_effects(region: &mut Region, id: PlayerId) {
+    let sound = region.random.source().next_int(5) == 0;
+    let event = region.random.source().next_int(5) == 0;
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let at = player.position();
+    let mut effects = Vec::new();
+    if sound {
+        effects.push(mc_bamboo_blocks::Effect::Sound {
+            sound: i32::from(mc_bamboo_data::sounds::sound_event(
+                "minecraft:block.honey_block.slide",
+            )),
+            source: mc_bamboo_data::sounds::PLAYERS,
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            volume: 1.0,
+            pitch: 1.0,
+            except_initiator: true,
+            seed: None,
+        });
+    }
+    if event {
+        effects.push(mc_bamboo_blocks::Effect::EntityEvent {
+            entity: id.0,
+            event: 53,
+        });
+    }
+    crate::interaction::send_effects(region, Some(id), &effects);
+}
+
+/// 压力板、绊线、大型垂滴叶眼里的这名玩家：活的、不忽略方块触发，碰撞盒、位置和着地都是
+/// 移动之后的。
 fn inside_entity(
     player: &Player,
     id: PlayerId,
@@ -1081,6 +1199,8 @@ fn inside_entity(
     mc_bamboo_blocks::behaviour::entity_inside::InsideEntity {
         uid: id.0,
         bounds: movement_box(player),
+        y: player.position().y,
+        on_ground: player.on_ground,
         living: true,
         ignores_triggers: false,
         arrow: false,
@@ -1207,33 +1327,43 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
         );
     }
     let old_box = movement_box(player);
+    let (old_hits_entity, newly_hits_entity) = entity_collisions(
+        &region.entities,
+        old_box,
+        box_at(player, end).moved(
+            change.target.x - end.x,
+            change.target.y - end.y,
+            change.target.z - end.z,
+        ),
+    );
     // 官方 `level.noCollision(player, oldAABB)` 是方块、实体、边界三样都不碰。
-    // 方块和实体在 `no_block_collision` 里，边界单独补上。
+    // 方块在 `no_block_collision` 里，实体和边界单独补上。
     //
     // Vanilla `level.noCollision(player, oldAABB)` means no block, entity or border
-    // collision. Blocks and entities live in `no_block_collision`; the border is added here.
-    let old_clear =
-        no_block_collision(
-            old_box,
-            context_at(player, end.y, false),
-            CollisionBlocks {
-                block_at: |pos: BlockPos| blocks.state(pos),
-                piston_at: |pos| blocks.piston(pos),
-                shulker_at: |pos| blocks.shulker(pos),
-            },
-        ) && border.no_border_collision(player.position().x, player.position().z, old_box);
-    let newly = overlaps_new_blocks(
+    // collision. Blocks live in `no_block_collision`; entities and the border are added here.
+    let old_clear = no_block_collision(
         old_box,
-        box_at(player, end),
-        end,
-        change.target,
-        context_at(player, old_box.min_y, true),
+        context_at(player, end.y, false),
         CollisionBlocks {
             block_at: |pos: BlockPos| blocks.state(pos),
             piston_at: |pos| blocks.piston(pos),
             shulker_at: |pos| blocks.shulker(pos),
         },
-    );
+    ) && !old_hits_entity
+        && border.no_border_collision(player.position().x, player.position().z, old_box);
+    let newly = newly_hits_entity
+        || overlaps_new_blocks(
+            old_box,
+            box_at(player, end),
+            end,
+            change.target,
+            context_at(player, old_box.min_y, true),
+            CollisionBlocks {
+                block_at: |pos: BlockPos| blocks.state(pos),
+                piston_at: |pos| blocks.piston(pos),
+                shulker_at: |pos| blocks.shulker(pos),
+            },
+        );
     let accept = player.motion.no_physics || (!fail || !old_clear) && !newly;
     if !accept {
         set_rotation(player, change.yaw, change.pitch);
@@ -1872,6 +2002,56 @@ fn body_fits(player: &Player, height: f64, blocks: &PlayerBlocks<'_>) -> bool {
 }
 
 /// 移动校验使用的当前姿势碰撞盒。
+/// `handleMovePlayer` 里实体碰撞的两处：`noCollision(player, oldBox)` 的 `noEntityCollision`，和
+/// `isEntityCollidingWithAnythingNew` 里 `getPreMoveCollisions` 的 `getEntityCollisions` 一半。挡玩家的
+/// 是服务端 `canBeCollidedWith(player)` 为真的实体：船、活着的潜影贝、静止计时里的快乐恶魂。表里
+/// 一个这类实体都没有时（绝大多数时候）什么都不查；有的话只按两个盒子查这一小块。
+///
+/// 返回（旧盒子 `inflate(1e-7)` 碰到这类实体，新盒子 `deflate(1e-5).inflate(1e-7)` 碰到了旧盒子
+/// `deflate(1e-5)` 没碰到的这类实体）。
+///
+/// The entity half of `handleMovePlayer`'s two collision checks: `noEntityCollision` in
+/// `noCollision(player, oldBox)`, and the `getEntityCollisions` part of `getPreMoveCollisions` in
+/// `isEntityCollidingWithAnythingNew`. What stops a player is an entity whose server-side
+/// `canBeCollidedWith(player)` holds: boats, living shulkers and happy ghasts on their still
+/// timeout. With none of them in the table (nearly always) nothing is queried; otherwise only the
+/// small area around both boxes is.
+///
+/// Returns (the old box `inflate(1e-7)` touches such an entity, the new box
+/// `deflate(1e-5).inflate(1e-7)` touches one the old box `deflate(1e-5)` does not).
+fn entity_collisions(
+    entities: &mc_bamboo_blocks::entity::Entities,
+    old_box: Aabb,
+    new_box: Aabb,
+) -> (bool, bool) {
+    if !entities.has_hard_colliders() {
+        return (false, false);
+    }
+    let pad = 1.0e-7;
+    let shrink = f64::from(1.0e-5_f32);
+    let old_query = old_box.inflated(pad);
+    let old_deflated = old_box.deflated(shrink);
+    let new_query = new_box.deflated(shrink).inflated(pad);
+    let area = Aabb::new(
+        old_query.min_x.min(new_query.min_x),
+        old_query.min_y.min(new_query.min_y),
+        old_query.min_z.min(new_query.min_z),
+        old_query.max_x.max(new_query.max_x),
+        old_query.max_y.max(new_query.max_y),
+        old_query.max_z.max(new_query.max_z),
+    );
+    let (mut old_hit, mut newly) = (false, false);
+    entities.for_each_in(area, &mut |other| {
+        if other.removed || !entity::store::can_be_collided_with(other, false) {
+            return;
+        }
+        let bounds = other.bounding_box();
+        old_hit |= bounds.intersects(old_query);
+        newly |= bounds.intersects(new_query) && !bounds.intersects(old_deflated);
+    });
+    (old_hit, newly)
+}
+
 pub(crate) fn movement_box(player: &Player) -> Aabb {
     body_box(player, player.motion.body_height)
 }
@@ -2059,6 +2239,13 @@ enum ReplayMode {
     },
     /// 碰方块场景：同样抓包；服务端刻先跑到期的计划刻、广播方块变化，每一步记下观察。
     Inside,
+    /// 身边有一个不 tick 的硬碰撞实体：船或潜影贝，放在起点 +x 两格，`overlap` 时就在起点。
+    /// One hard-colliding entity that never ticks: a boat or shulker two blocks +x from the
+    /// start, or at the start itself with `overlap`.
+    Collider {
+        shulker: bool,
+        overlap: bool,
+    },
 }
 
 /// 落地场景的实测方块与包体。
@@ -2115,6 +2302,13 @@ pub fn replay_steps(sample: &MoveReplay) -> MoveReplayReport {
     replay_moves(sample, ReplayMode::Steps)
 }
 
+/// 重放身边有船或潜影贝的普通移动，检查移动校验把实体碰撞体算进去。
+/// Replays a plain move next to a boat or shulker, checking that move validation counts
+/// entity collision boxes.
+pub fn replay_collider(sample: &MoveReplay, shulker: bool, overlap: bool) -> MoveReplayReport {
+    replay_moves(sample, ReplayMode::Collider { shulker, overlap })
+}
+
 /// 重放碰方块场景：服务端刻里先跑到期的计划刻、广播方块变化，再收尾玩家的这一刻
 /// （`applyEffectsFromBlocks`）；每一步之后记下样本方块的状态、计划刻和信号，并抓包。
 ///
@@ -2144,7 +2338,7 @@ fn observe_inside(region: &mut Region, sample: &MoveReplay, report: &mut MoveIns
 
 fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
     let landing_fall_damage = match mode {
-        ReplayMode::Plain => None,
+        ReplayMode::Plain | ReplayMode::Collider { .. } => None,
         ReplayMode::Landing(fall_damage) => Some(fall_damage),
         ReplayMode::Inside
         | ReplayMode::Steps
@@ -2234,6 +2428,18 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         observer_sink
     });
 
+    if let ReplayMode::Collider { shulker, overlap } = mode {
+        let at = if overlap {
+            sample.start
+        } else {
+            sample.start.add(Vec3::new(2.0, 0.0, 0.0))
+        };
+        region.entities.spawn(if shulker {
+            entity::Entity::by_mob_type(entity::mob::MobType::Shulker, at)
+        } else {
+            entity::Entity::boat(mc_bamboo_data::registries::entity_type::OAK_BOAT, at)
+        });
+    }
     if let ReplayMode::MountedFall(kind, distance) = mode {
         region.use_entity_ids(mc_bamboo_blocks::EntityIds::starting_at(3));
         let mut vehicle = entity::Entity::by_mob_type(kind, Vec3::new(0.5, 80.0, 0.5));
@@ -2541,6 +2747,50 @@ mod client_load_tests {
         motion.mark_loaded();
         motion.arrive_in_dimension(Vec3::default());
         assert!(motion.client_loaded());
+    }
+}
+
+#[cfg(test)]
+mod riding_delta_tests {
+    use super::*;
+    use mc_bamboo_blocks::entity::mob::effects::EffectInstance;
+
+    fn rider(slow_falling: bool, in_water: bool) -> Vec3 {
+        let mut player = Player::new(
+            PlayerId(1),
+            Uuid::nil(),
+            String::new(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::default(),
+        );
+        if slow_falling {
+            let _ = player
+                .effects
+                .add(EffectInstance::new(mob_effect::SLOW_FALLING, 100));
+        }
+        player.motion.was_touching_water = in_water;
+        riding_travel_delta(&player)
+    }
+
+    /// 官方 `rider_splash_*` 跑出来的值：脚不沾水时是重力乘 0.98F（缓降 0.01），沉进水里的船上
+    /// `getFluidFallingAdjustedMovement` 给 -0.005（缓降 -0.003）。
+    ///
+    /// The values the official `rider_splash_*` run gives: with dry feet, gravity times 0.98F
+    /// (0.01 under slow falling); in a sunken boat `getFluidFallingAdjustedMovement` gives -0.005
+    /// (-0.003 under slow falling).
+    #[test]
+    fn a_rider_keeps_one_travel_step_of_gravity_from_zero() {
+        assert_eq!(
+            rider(false, false),
+            Vec3::new(0.0, -0.0784000015258789, 0.0)
+        );
+        assert_eq!(
+            rider(true, false),
+            Vec3::new(0.0, -0.009800000190734863, 0.0)
+        );
+        assert_eq!(rider(false, true), Vec3::new(0.0, -0.005, 0.0));
+        assert_eq!(rider(true, true), Vec3::new(0.0, -0.003, 0.0));
     }
 }
 

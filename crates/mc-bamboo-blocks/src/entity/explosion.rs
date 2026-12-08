@@ -1586,11 +1586,14 @@ enum BlastTargetKind {
     Vehicle,
     ShulkerBullet,
     EndCrystal,
-    /// `Projectile.hurtServer` 只 `markHurt`；`AbstractArrow.push` 插在地上时不推。
+    /// `Projectile.hurtServer` 只 `markHurt`，`Invulnerable` 时和下落方块一样看
+    /// `isInvulnerableToBase`；`AbstractArrow.push` 插在地上时不推。
     ///
-    /// `Projectile.hurtServer` only marks hurt; `AbstractArrow.push` skips arrows in the ground.
+    /// `Projectile.hurtServer` only marks hurt, gated by `isInvulnerableToBase` like a falling
+    /// block when `Invulnerable`; `AbstractArrow.push` skips arrows in the ground.
     Projectile {
         pushable: bool,
+        invulnerable: bool,
     },
     /// `AbstractHurtingProjectile`：`hurtServer` 恒假；`AbstractWindCharge.push` 什么都不做；
     /// 大火球和风弹在 `REDIRECTABLE_PROJECTILE` 里，被炸到就改认伤害的 `getEntity()` 做主人。
@@ -1681,12 +1684,29 @@ fn blast_target_kind(
         S::EndCrystal(_) => BlastTargetKind::EndCrystal,
         S::Arrow(arrow) => BlastTargetKind::Projectile {
             pushable: !arrow.in_ground,
+            invulnerable: arrow.invulnerable,
         },
-        S::LlamaSpit(_)
-        | S::Egg(_)
-        | S::SplashPotion(_)
-        | S::FireworkRocket(_)
-        | S::FishingHook(_) => BlastTargetKind::Projectile { pushable: true },
+        S::LlamaSpit(spit) => BlastTargetKind::Projectile {
+            pushable: true,
+            invulnerable: spit.invulnerable,
+        },
+        S::Egg(egg) => BlastTargetKind::Projectile {
+            pushable: true,
+            invulnerable: egg.invulnerable,
+        },
+        S::SplashPotion(potion) => BlastTargetKind::Projectile {
+            pushable: true,
+            invulnerable: potion.invulnerable,
+        },
+        S::FireworkRocket(rocket) => BlastTargetKind::Projectile {
+            pushable: true,
+            invulnerable: rocket.invulnerable,
+        },
+        // 浮漂不存档，`Invulnerable` 恒假。 / Hooks are never saved, so never invulnerable.
+        S::FishingHook(_) => BlastTargetKind::Projectile {
+            pushable: true,
+            invulnerable: false,
+        },
         S::SmallFireball(_) | S::WitherSkull(_) | S::DragonFireball(_) => {
             BlastTargetKind::HurtingProjectile {
                 pushable: true,
@@ -1776,8 +1796,8 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
             }
             // `Projectile` / `FallingBlockEntity.hurtServer`：只 `markHurt`，和推动一起落。
             // `Projectile` / `FallingBlockEntity.hurtServer`: only `markHurt`, applied with the push.
-            BlastTargetKind::Projectile { .. } => hurt_sync = true,
-            BlastTargetKind::FallingBlock { invulnerable } => {
+            BlastTargetKind::Projectile { invulnerable, .. }
+            | BlastTargetKind::FallingBlock { invulnerable } => {
                 hurt_sync =
                     !invulnerable || facts.creative || facts.damage.kind.bypasses_invulnerability();
             }
@@ -1840,7 +1860,7 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
         _ => {
             let pushable = match kind {
                 BlastTargetKind::Mob { pushable, .. }
-                | BlastTargetKind::Projectile { pushable }
+                | BlastTargetKind::Projectile { pushable, .. }
                 | BlastTargetKind::HurtingProjectile { pushable, .. } => pushable,
                 _ => true,
             };

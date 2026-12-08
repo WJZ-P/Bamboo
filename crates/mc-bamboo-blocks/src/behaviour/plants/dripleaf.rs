@@ -1,8 +1,12 @@
 //! `BigDripleafBlock`、`BigDripleafStemBlock`。`SmallDripleafBlock` 是高植物，
 //! 在 [`double_plant`](super::double_plant) 里。
 //!
-//! 叶子只有实体和弹射物才能压倒，这里没有实体，`entityInside` 不用移植。
-//! 倾倒之后的几步靠计划刻走，有信号就立刻复位，这两条和实体无关，都移植了。
+//! 叶子被站在上面的实体（`entityInside`，见 [`entity_inside`]）和打中它的弹射物
+//! （`onProjectileHit`）压倒。倾倒之后的几步靠计划刻走，有信号就立刻复位。
+//!
+//! Big dripleaves tilt under an entity standing on them (`entityInside`, see
+//! [`entity_inside`]) and when a projectile hits them (`onProjectileHit`). Scheduled ticks
+//! carry the tilt on, and a redstone signal resets it at once.
 
 use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{Block, blocks, registries, sounds::sound_event, tags::block_tags};
@@ -58,16 +62,22 @@ fn play_tilt_sound(world: &mut World, pos: BlockPos, sound: &str) {
     world.play_block_sound(pos, sound_event(sound), 1.0, pitch);
 }
 
-/// `setTiltAndScheduleTick`：倾倒和复位都会响一声，先响再排刻。
+/// `setTiltAndScheduleTick`：先换状态，有声音（`sound` 不是 `null`）再响，最后排刻。
+/// 实体刚踩上去（`UNSTABLE`）那一下不响。
+///
+/// `setTiltAndScheduleTick`: set the tilt, play the sound when there is one (`sound` is not
+/// `null`), then schedule. The first wobble under an entity (`UNSTABLE`) is silent.
 fn set_tilt_and_schedule_tick(
     state: BlockState,
     world: &mut World,
     pos: BlockPos,
     tilt: Tilt,
-    sound: &str,
+    sound: Option<&str>,
 ) {
     set_tilt(state, world, pos, tilt);
-    play_tilt_sound(world, pos, sound);
+    if let Some(sound) = sound {
+        play_tilt_sound(world, pos, sound);
+    }
     let delay = delay_until_next_tilt(tilt);
     if delay != NO_TICK {
         world.schedule_tick(pos, state.block(), delay);
@@ -85,8 +95,36 @@ pub(crate) fn tilt_full_by_projectile(state: BlockState, world: &mut World, pos:
         world,
         pos,
         Tilt::Full,
-        "minecraft:block.big_dripleaf.tilt_down",
+        Some("minecraft:block.big_dripleaf.tilt_down"),
     );
+}
+
+/// `BigDripleafBlock.entityInside`：叶子还平着、实体 `canEntityTilt`、没有信号时开始晃
+/// （`UNSTABLE`，不响），之后交给计划刻。
+///
+/// `BigDripleafBlock.entityInside`: a level leaf starts to wobble (`UNSTABLE`, silently) when
+/// the entity `canEntityTilt` and there is no signal; scheduled ticks take it from there.
+pub(crate) fn entity_inside(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    entity: &crate::behaviour::entity_inside::InsideEntity,
+) {
+    if state.get(TILT) == Tilt::None
+        && can_entity_tilt(pos, entity.on_ground, entity.y)
+        && !world.has_neighbor_signal(pos)
+    {
+        set_tilt_and_schedule_tick(state, world, pos, Tilt::Unstable, None);
+    }
+}
+
+/// `canEntityTilt`：实体着地，脚比叶子底 `11/16` 高。比较的是 `(float) y + 0.6875F` 再转成
+/// `double`。
+///
+/// `canEntityTilt`: the entity is on the ground with its feet above `11/16` of the cell; the
+/// bound is `(float) y + 0.6875F` widened to `double`.
+fn can_entity_tilt(pos: BlockPos, on_ground: bool, y: f64) -> bool {
+    on_ground && y > f64::from(pos.y as f32 + 0.6875_f32)
 }
 
 /// `resetTilt`：原来是倾斜的才响，已经水平的不响。
@@ -175,14 +213,14 @@ impl Behaviour for BigDripleaf {
                 world,
                 pos,
                 Tilt::Partial,
-                "minecraft:block.big_dripleaf.tilt_down",
+                Some("minecraft:block.big_dripleaf.tilt_down"),
             ),
             Tilt::Partial => set_tilt_and_schedule_tick(
                 state,
                 world,
                 pos,
                 Tilt::Full,
-                "minecraft:block.big_dripleaf.tilt_down",
+                Some("minecraft:block.big_dripleaf.tilt_down"),
             ),
             Tilt::Full => reset_tilt(state, world, pos),
             Tilt::None => {}
@@ -296,5 +334,104 @@ impl Behaviour for BigDripleafStem {
             let above_fluid = world.fluid_state(above);
             place_part(world, blocks::BIG_DRIPLEAF, above, above_fluid, facing);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::blocks;
+
+    use super::*;
+    use crate::{
+        BlockTicks, Effect, behaviour::entity_inside::InsideEntity,
+        game_event::dispatch::EventContext, shape::Aabb, testing::TestLevel,
+    };
+
+    const LEAF: BlockPos = BlockPos::new(0, 64, 0);
+
+    fn entity(y: f64, on_ground: bool) -> InsideEntity {
+        InsideEntity {
+            uid: 9,
+            bounds: Aabb::new(0.2, y, 0.2, 0.8, y + 0.9, 0.8),
+            y,
+            on_ground,
+            living: true,
+            ignores_triggers: false,
+            arrow: false,
+            falling_block: false,
+            context: EventContext::default(),
+        }
+    }
+
+    /// 只有着地、脚高过 `(float) 64 + 0.6875F` 的实体才让平着的叶子晃起来；晃起来那一下不响、
+    /// 不发游戏事件，排一个 10 刻后的计划刻。
+    #[test]
+    fn only_a_grounded_entity_above_eleven_sixteenths_starts_the_wobble() {
+        let mut level = TestLevel::new();
+        level.set(LEAF, BlockState(blocks::BIG_DRIPLEAF));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let leaf = BlockState(blocks::BIG_DRIPLEAF);
+        for (y, on_ground) in [(64.6875, true), (64.9375, false)] {
+            crate::behaviour::entity_inside::entity_inside(
+                &mut world,
+                LEAF,
+                leaf,
+                &entity(y, on_ground),
+            );
+            assert_eq!(
+                world.block_state(LEAF).get(TILT),
+                Tilt::None,
+                "{y} {on_ground}"
+            );
+        }
+        crate::behaviour::entity_inside::entity_inside(
+            &mut world,
+            LEAF,
+            leaf,
+            &entity(64.6875 + 1.0e-9, true),
+        );
+        assert_eq!(world.block_state(LEAF).get(TILT), Tilt::Unstable);
+        assert!(world.has_scheduled_tick(LEAF, leaf.block()));
+        assert!(
+            !world
+                .drain_effects()
+                .iter()
+                .any(|effect| matches!(effect, Effect::Sound { .. })),
+            "the first wobble is silent"
+        );
+    }
+
+    /// 有红石信号时不倒；已经晃起来的叶子不再重排。
+    #[test]
+    fn a_powered_or_already_tilting_leaf_is_left_alone() {
+        let mut level = TestLevel::new();
+        level.set(LEAF, BlockState(blocks::BIG_DRIPLEAF));
+        level.set(LEAF.east(), BlockState(blocks::REDSTONE_BLOCK));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let leaf = BlockState(blocks::BIG_DRIPLEAF);
+        crate::behaviour::entity_inside::entity_inside(
+            &mut world,
+            LEAF,
+            leaf,
+            &entity(64.9375, true),
+        );
+        assert_eq!(world.block_state(LEAF).get(TILT), Tilt::None);
+        drop(world);
+
+        let mut level = TestLevel::new();
+        let partial = leaf.with(TILT, Tilt::Partial);
+        level.set(LEAF, partial);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        crate::behaviour::entity_inside::entity_inside(
+            &mut world,
+            LEAF,
+            partial,
+            &entity(64.9375, true),
+        );
+        assert_eq!(world.block_state(LEAF), partial);
+        assert!(!world.has_scheduled_tick(LEAF, leaf.block()));
     }
 }

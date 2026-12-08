@@ -1484,3 +1484,90 @@ fn tnt_falling_blocks_shulker_bullets_and_wind_charges_keep_invulnerable_across_
         }
     }
 }
+
+/// 箭、口水、扔出的物品、药水、烟花和几种火球的 `Invulnerable`：`Entity.load` 读进来，
+/// `Entity.saveWithoutId` 照写；不带这个键的读进来不是无敌。改坏确认：投射物存档不读
+/// `Invulnerable` 时这条失败。
+///
+/// The `Invulnerable` flag of arrows, spit, thrown items, potions, fireworks and the fireball
+/// family: `Entity.load` reads it and `Entity.saveWithoutId` writes it back; without the key
+/// they load vulnerable.
+#[test]
+fn projectiles_and_fireballs_keep_invulnerable_across_a_reload() {
+    use mc_bamboo_data::items;
+
+    use crate::entity::{
+        KindState, firework_rocket::FireworkShot, small_fireball::SmallFireball,
+        splash_potion::SplashPotion, thrown_egg::ThrownEgg,
+    };
+
+    let invulnerable_of = |state: &KindState| match state {
+        KindState::Arrow(arrow) => arrow.invulnerable,
+        KindState::LlamaSpit(spit) => spit.invulnerable,
+        KindState::Egg(egg) => egg.invulnerable,
+        KindState::SplashPotion(potion) => potion.invulnerable,
+        KindState::FireworkRocket(rocket) => rocket.invulnerable,
+        KindState::SmallFireball(fireball) => fireball.invulnerable,
+        KindState::LargeFireball(fireball) => fireball.core.invulnerable,
+        KindState::WitherSkull(skull) => skull.invulnerable,
+        KindState::DragonFireball(fireball) => fireball.invulnerable,
+        _ => panic!("a projectile"),
+    };
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    for invulnerable in [false, true] {
+        let mut entities = vec![
+            Entity::new(EntityKind::Arrow(Box::default()), at),
+            Entity::new(EntityKind::LlamaSpit(Box::default()), at),
+            Entity::new(
+                EntityKind::Egg(Box::new(ThrownEgg::new(&ItemStack::new(items::EGG, 1)))),
+                at,
+            ),
+            Entity::new(
+                EntityKind::SplashPotion(Box::new(SplashPotion::new(&ItemStack::new(
+                    items::SPLASH_POTION,
+                    1,
+                )))),
+                at,
+            ),
+            Entity::firework_rocket(&FireworkShot {
+                position: at,
+                owner: None,
+                owner_uuid: None,
+                item: ItemStack::new(items::FIREWORK_ROCKET, 1),
+                shot_at_angle: false,
+                attached_to_target: None,
+                shoot: None,
+            }),
+            Entity::new(
+                EntityKind::SmallFireball(Box::new(SmallFireball::new(&ItemStack::empty()))),
+                at,
+            ),
+            Entity::new(EntityKind::LargeFireball(Box::default()), at),
+            Entity::new(EntityKind::WitherSkull(Box::default()), at),
+            Entity::new(EntityKind::DragonFireball(Box::default()), at),
+        ];
+        for entity in &mut entities {
+            match &mut entity.kind {
+                EntityKind::Arrow(arrow) => arrow.invulnerable = invulnerable,
+                EntityKind::LlamaSpit(spit) => spit.invulnerable = invulnerable,
+                EntityKind::Egg(egg) => egg.invulnerable = invulnerable,
+                EntityKind::SplashPotion(potion) => potion.invulnerable = invulnerable,
+                EntityKind::FireworkRocket(rocket) => rocket.invulnerable = invulnerable,
+                EntityKind::SmallFireball(fireball) => fireball.invulnerable = invulnerable,
+                EntityKind::LargeFireball(fireball) => fireball.core.invulnerable = invulnerable,
+                EntityKind::WitherSkull(skull) => skull.invulnerable = invulnerable,
+                EntityKind::DragonFireball(fireball) => fireball.invulnerable = invulnerable,
+                _ => unreachable!(),
+            }
+        }
+        for entity in entities {
+            let stored = write_entity(&entity.split()).unwrap();
+            assert_eq!(
+                field(&stored, "Invulnerable"),
+                Some(&Tag::Byte(i8::from(invulnerable)))
+            );
+            let reloaded = read_entity(&stored, 2).unwrap().unwrap();
+            assert_eq!(invulnerable_of(&reloaded.state.kind), invulnerable);
+        }
+    }
+}

@@ -399,19 +399,30 @@ pub fn set_cube_mob_health(mob: &mut Mob, size: i32) {
 /// The sulfur-cube override of `AbstractCubeMob.setSize`: health is `4 * size`
 /// while speed and attack damage keep the parent formulas.
 pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) {
+    // 生成、分裂、读档走这里，实体还没进过水；读档数据改大小时在水里掷中的溅水只取数、不放。
+    // 放溅水的只有长大那条路（[`resize`]）。
+    // Spawning, splitting and loading come here before the entity has touched water; a splash
+    // rolled while loaded data resizes a mob in water is drawn but not played. Only growing up
+    // ([`resize`]) plays one.
+    let _ = resize(me, mob, size, update_health);
+}
+
+/// [`set_size`]，返回在水里掷中的溅水。 / [`set_size`], returning the splash rolled in water.
+pub(crate) fn resize(
+    me: &mut Entity,
+    mob: &mut Mob,
+    size: i32,
+    update_health: bool,
+) -> Option<super::motion::Splash> {
     let actual = size.clamp(MIN_SIZE, MAX_SIZE);
     let changed = mob.cube.size != actual;
     mob.cube.size = actual;
     let (width, height, eye) = dimensions(actual);
     me.dimensions = (width, height);
     mob.eye_height = eye;
-    if changed {
-        me.y_rot = mob.y_head_rot;
-        mob.y_body_rot = mob.y_head_rot;
-        if me.in_water {
-            let _ = me.random.next_int_bounded(20);
-        }
-    }
+    let splash = changed
+        .then(|| super::slime::resized_in_water(me, mob))
+        .flatten();
     // 官方 `AbstractCubeMob.setSize` 走 `getAttribute(...)`，会懒创建这两个实例，
     // 存档时因此多写两条 `attributes`。
     mob.attributes.instance(attribute::MAX_HEALTH);
@@ -426,6 +437,31 @@ pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) 
     }
     mob.attributes
         .set_base(attribute::ATTACK_DAMAGE, f64::from(actual));
+    splash
+}
+
+/// `SulfurCube.ageBoundaryReached` 长成成年的一支：`setSize(2, true)`。大小从 1 变成 2 时
+/// `onSyncedDataUpdated(ID_SIZE)` 先 `refreshDimensions`——`AbstractCubeMob` 的覆写把
+/// `fudgePositionAfterSizeChange` 挪过的位置原样设回去，所以位置不动——再对齐朝向、在水里掷溅水。
+/// `ctx` 为空（休眠档）时溅水只放声音，不发 `SPLASH`。
+///
+/// The growing-up branch of `SulfurCube.ageBoundaryReached`: `setSize(2, true)`. Going from
+/// size 1 to 2, `onSyncedDataUpdated(ID_SIZE)` first runs `refreshDimensions` (the
+/// `AbstractCubeMob` override puts back whatever `fudgePositionAfterSizeChange` moved, so the
+/// position stays), then snaps the yaw and rolls the water splash. Without `ctx` (a sleeping
+/// mob) a splash plays its sound but posts no `SPLASH`.
+pub(crate) fn grow_up(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: Option<&mut dyn crate::entity::ctx::EntityCtx>,
+) {
+    let Some(splash) = resize(me, mob, 2, true) else {
+        return;
+    };
+    match ctx {
+        Some(ctx) => super::motion::play_mob_splash(me, mob, ctx, splash),
+        None => super::motion::play_mob_splash_sound(me, mob, splash),
+    }
 }
 
 /// 属性表里要挂原型修饰的 5 个属性。官方 `Mob.createMobAttributes` 没实例化

@@ -2439,6 +2439,18 @@ pub enum Command {
     LandOnHoney {
         source: mc_bamboo_data::sounds::SoundSource,
     },
+    /// `HoneyBlock.maybeDoSlideEffects`（活体、矿车、TNT 和船贴着蜂蜜块滑下来时）：两次
+    /// `level.random.nextInt(5)`，第一次中了在实体位置放滑落声（`source` 为空是静音的实体，只取数
+    /// 不出声），第二次中了广播实体事件 53。落地时取数，并行驱动不会拿只读视图的 0 当成每刻都中。
+    ///
+    /// `HoneyBlock.maybeDoSlideEffects` (living entities, minecarts, TNT and boats sliding down
+    /// honey): two `level.random.nextInt(5)` rolls; the first plays the slide sound at the entity
+    /// (no `source` for a silent entity, which rolls without a sound), the second broadcasts
+    /// entity event 53. The rolls happen when the command lands, so the parallel driver never
+    /// reads a read-only view's 0 as a hit every tick.
+    HoneySlideEffects {
+        source: Option<mc_bamboo_data::sounds::SoundSource>,
+    },
     /// 落地后读取最新支撑状态，再投递 `HIT_GROUND`。
     /// Read the new support state after landing and dispatch `HIT_GROUND`.
     HitGround {
@@ -4050,6 +4062,26 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 ..Default::default()
             };
             super::landing::turn_farmland_to_dirt(world, pos, context, Some(me));
+        }
+        Command::HoneySlideEffects { source } => {
+            if world.random().next_int(5) == 0
+                && let Some(source) = source
+            {
+                world.play_sound(
+                    me.position,
+                    mc_bamboo_data::sounds::sound_event("minecraft:block.honey_block.slide"),
+                    source,
+                    1.0,
+                    1.0,
+                    false,
+                );
+            }
+            if world.random().next_int(5) == 0 {
+                world.push_effect(crate::Effect::EntityEvent {
+                    entity: me.id,
+                    event: 53,
+                });
+            }
         }
         Command::LandOnHoney { source } => {
             world.play_sound(

@@ -1471,12 +1471,13 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
             .set_block(BlockPos::new(0, 64, 2), blocks::OBSIDIAN);
     }
     let attach = BlockPos::new(0, 64, 1);
-    // 6 起是长矛穿刺：6 受伤冷却里的僵尸、7 `response` 为真的交互实体、8 大火球、9 下落方块；
-    // 10 起 `Invulnerable`：10 下落方块、11 点燃的 TNT、12 潜影弹、13 风弹，都在眼睛高度。
-    // From 6 on the hit is a spear stab: 6 a zombie in its hurt cooldown, 7 an interaction
-    // with `response` set, 8 a large fireball, 9 a falling block; from 10 on `Invulnerable`:
-    // 10 a falling block, 11 primed TNT, 12 a shulker bullet, 13 a wind charge, all at eye
-    // height.
+    // 6–13 是长矛穿刺：6 受伤冷却里的僵尸、7 `response` 为真的交互实体、8 大火球、9 下落方块；
+    // 10–13 `Invulnerable`：10 下落方块、11 点燃的 TNT、12 潜影弹、13 风弹，都在眼睛高度。
+    // 14 是左键打点燃的 TNT。
+    // 6–13 are spear stabs: 6 a zombie in its hurt cooldown, 7 an interaction with `response`
+    // set, 8 a large fireball, 9 a falling block; 10–13 are `Invulnerable`: 10 a falling block,
+    // 11 primed TNT, 12 a shulker bullet, 13 a wind charge, all at eye height. 14 is a left
+    // click on primed TNT.
     let mut target = match scene.kind {
         1 => Entity::minecart(MinecartKind::Rideable, position),
         9 | 10 => Entity::falling_block(
@@ -1485,6 +1486,12 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
         ),
         11 => {
             let mut tnt = Entity::primed_tnt(Vec3::new(0.5, 65.0, 2.5), 0.0);
+            tnt.delta = Vec3::default();
+            tnt
+        }
+        // 14 左键点燃的 TNT（不是长矛）。 / 14 left-clicking primed TNT (no spear).
+        14 => {
+            let mut tnt = Entity::primed_tnt(position, 0.0);
             tnt.delta = Vec3::default();
             tnt
         }
@@ -1523,7 +1530,7 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
     {
         interaction.response = true;
     }
-    let locked = scene.kind >= 10;
+    let locked = (10..=13).contains(&scene.kind);
     match &mut target.kind {
         EntityKind::Boat(boat) if scene.kind == 2 => boat.invulnerable = true,
         EntityKind::FallingBlock(falling) => falling.invulnerable = locked,
@@ -1571,7 +1578,7 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
             .take_dirty_of(StatKind::Custom);
     }
 
-    if scene.kind >= 6 {
+    if (6..=13).contains(&scene.kind) {
         crate::player_attack::on_stab(&mut region, id);
     } else {
         crate::player_hurt::on_attack(&mut region, id, uid);

@@ -15,6 +15,10 @@ use super::*;
 pub(super) struct SulfurCubeCase {
     name: String,
     first_id: i32,
+    /// 立方体随机源的种子（`sulfur_cube_grow_water` 换过种子才溅水）。
+    ///
+    /// The cube's random seed (`sulfur_cube_grow_water` tries seeds until it splashes).
+    seed: i64,
     blocks: Vec<[i32; 4]>,
     frames: Vec<SulfurFrame>,
 }
@@ -27,11 +31,16 @@ struct SulfurFrame {
     state: Option<SulfurState>,
     level_seed: i64,
     spawned: i32,
-    /// `sulfur_cube_interact`：这一刻的游戏事件（`名字@x,y,z|来源|状态`）。
+    /// `sulfur_cube_interact` / `_grow*`：这一刻的游戏事件（`名字@x,y,z|来源|状态`）。
     ///
-    /// `sulfur_cube_interact`: this tick's game events (`name@x,y,z|source|state`).
+    /// `sulfur_cube_interact` / `_grow*`: this tick's game events (`name@x,y,z|source|state`).
     #[serde(default)]
     events: Option<Vec<String>>,
+    /// `sulfur_cube_grow*`：这一刻的全部声音，写法同 `honey`。
+    ///
+    /// `sulfur_cube_grow*`: every sound of this tick, written as in `honey`.
+    #[serde(default)]
+    sounds: Option<Vec<[i64; 7]>>,
     /// `sulfur_cube_interact`：这一刻新掉落物的 `[物品, 数量, x, y, z 原始位]`。
     ///
     /// `sulfur_cube_interact`: this tick's new drops as `[item, count, x, y, z bits]`.
@@ -194,9 +203,10 @@ impl Report {
         let mut level = case.level();
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
+        let grow = case.name.starts_with("sulfur_cube_grow");
         let mut entity = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 61.0, 0.5));
         entity.id = case.first_id;
-        entity.random = JavaRandom::new(0x5EED_5EED);
+        entity.random = JavaRandom::new(case.seed);
         entity.y_rot = 0.0;
         entity.set_uuid([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]);
         entity.with_mob(|me, mob| {
@@ -206,7 +216,15 @@ impl Report {
             // regular 原型的 GRAVITY 不受影响；夹具里没有属性修饰，重力是 0.08。
             mob.attributes
                 .set_base_for_oracle(mc_bamboo_data::registries::attribute::GRAVITY, 0.08);
-            sulfur_cube::set_size(me, mob, 2, true);
+            if grow {
+                // 官方 `setSize(1, true)` 顺带 `setBaby(true)`，再 `setAge(-2)`：立方体的尺寸不看年龄。
+                // Vanilla's `setSize(1, true)` also runs `setBaby(true)`, then `setAge(-2)`; a
+                // cube's box ignores the age.
+                sulfur_cube::set_size(me, mob, 1, true);
+                mob.age = -2;
+            } else {
+                sulfur_cube::set_size(me, mob, 2, true);
+            }
             let body = match case.name.as_str() {
                 "sulfur_cube_swallow" | "sulfur_cube_interact" => Some(mc_bamboo_data::items::DIRT),
                 "sulfur_cube_hot" => Some(mc_bamboo_data::items::MAGMA_BLOCK),
@@ -229,7 +247,7 @@ impl Report {
         let sound_source = mc_bamboo_blocks::LegacyRandom::new(12345);
         let break_test = self.break_test.clone();
         let interact = case.name == "sulfur_cube_interact";
-        if interact {
+        if interact || grow {
             level.game_event_listeners.observed = Some(Vec::new());
         }
         for (tick, expected) in case.frames.iter().enumerate() {
@@ -242,6 +260,39 @@ impl Report {
                 world.tick_entities();
             }
             let events = level.entities.take_mob_events();
+            if grow {
+                let sounds: Vec<[i64; 7]> = events
+                    .iter()
+                    .flat_map(|(_, list)| list.iter())
+                    .filter_map(|event| match event {
+                        mc_bamboo_blocks::entity::mob::MobEvent::Sound {
+                            sound,
+                            volume,
+                            pitch,
+                            position,
+                            hostile,
+                            ..
+                        } => Some(super::honey::sound_row(
+                            i32::from(mc_bamboo_data::sounds::sound_event(sound)),
+                            if *hostile {
+                                mc_bamboo_data::sounds::HOSTILE
+                            } else {
+                                mc_bamboo_data::sounds::NEUTRAL
+                            },
+                            *position,
+                            *volume,
+                            *pitch,
+                        )),
+                        _ => None,
+                    })
+                    .collect();
+                if Some(&sounds) != expected.sounds.as_ref() {
+                    self.mismatch(format!(
+                        "{} tick {tick} sounds: official {:?}, bamboo {sounds:?}",
+                        case.name, expected.sounds
+                    ));
+                }
+            }
             let _ = event_packets(&events, || sound_source.next_long());
             let public = level.entities.public_at(id).cloned();
             if let Some(public) = &public
@@ -281,6 +332,23 @@ impl Report {
             // 这一刻新生成的实体数（爆炸掉落的物品）。 / Entities spawned this tick (blast drops).
             let snapshots = level.entities.take_spawn_snapshots();
             let spawned = snapshots.len() as i32;
+            if interact || grow {
+                let events: Vec<String> = level
+                    .game_event_listeners
+                    .observed
+                    .as_mut()
+                    .map(std::mem::take)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(event, at, context)| super::game_event_line(event, at, &context))
+                    .collect();
+                if Some(&events) != expected.events.as_ref() {
+                    self.mismatch(format!(
+                        "{label} game events: official {:?}, bamboo {events:?}",
+                        expected.events
+                    ));
+                }
+            }
             if interact {
                 let drops: Vec<[i64; 5]> = snapshots
                     .iter()
@@ -299,21 +367,6 @@ impl Report {
                     self.mismatch(format!(
                         "{label} drops: official {:?}, bamboo {drops:?}",
                         expected.drops
-                    ));
-                }
-                let events: Vec<String> = level
-                    .game_event_listeners
-                    .observed
-                    .as_mut()
-                    .map(std::mem::take)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(event, at, context)| super::game_event_line(event, at, &context))
-                    .collect();
-                if Some(&events) != expected.events.as_ref() {
-                    self.mismatch(format!(
-                        "{label} game events: official {:?}, bamboo {events:?}",
-                        expected.events
                     ));
                 }
                 let chance = level.entities.get(id).map(|entity| {

@@ -575,10 +575,14 @@ pub fn sleep_mob_timers(me: &mut Entity, mob: &mut Mob) {
     }
     // 年龄和长大后的尺寸 / 眼高照官方 `AgeableMob.aiStep`。
     if mob.mob_type.is_ageable() {
+        let was_baby = mob.is_baby();
         if mob.can_age_up() {
             super::living::set_age(me, mob, mob.age.saturating_add(1));
         } else if mob.age > 0 {
             super::living::set_age(me, mob, mob.age - 1);
+        }
+        if was_baby && !mob.is_baby() && mob.mob_type == super::MobType::SulfurCube {
+            super::sulfur_cube::grow_up(me, mob, None);
         }
     }
     if mob.in_love > 0 {

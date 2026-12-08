@@ -123,7 +123,7 @@ fn spawn(world: &mut World<'_>, index: usize, spawn: &[f64; 10]) -> i32 {
     id
 }
 
-fn block_sounds(effects: &[Effect]) -> Vec<[i64; 7]> {
+pub(super) fn block_sounds(effects: &[Effect]) -> Vec<[i64; 7]> {
     effects
         .iter()
         .filter_map(|effect| match *effect {

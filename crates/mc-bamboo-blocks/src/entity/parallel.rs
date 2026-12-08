@@ -1851,10 +1851,13 @@ impl TargetBatch {
                     let kind = match &entry.state.kind {
                         KindState::Minecart(_) => PushKind::Minecart,
                         KindState::Mob(mob) if living::is_sleeping_for_push(mob) => PushKind::Skip,
+                        // 和 `living::apply_push` 同一个条件：`!isVehicle() && isPushable()`。
+                        // The same test as `living::apply_push`: `!isVehicle() && isPushable()`.
                         KindState::Mob(mob) => {
                             if !entry.public.removed
-                                && mob.health > 0.0
+                                && entry.public.passengers.is_empty()
                                 && mob.mob_type != crate::entity::mob::MobType::Shulker
+                                && mob.is_pushable(mob.health > 0.0, false, || true)
                             {
                                 PushKind::Pushable
                             } else {

@@ -575,13 +575,18 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let in_lava = touching_lava && !me.first_tick;
     if splashed {
         // `doWaterSplashEffect`：`AbstractBoat.getControllingPassenger()` 只认第一位乘客是玩家，
-        // 那份速度在玩家的 `rideTick` 里清零了，音量按零乘 0.9；否则按船自己的速度乘 0.2。
-        // 不静音放 `GENERIC_SPLASH`（NEUTRAL），再发来源是船自己的 `SPLASH`。
+        // 音量按那名玩家服务端的速度乘 0.9（见 `motion::splash_controller`，不是零）；否则按船
+        // 自己的速度乘 0.2。不静音放 `GENERIC_SPLASH`（NEUTRAL），再发来源是船自己的 `SPLASH`。
         // `doWaterSplashEffect`: `AbstractBoat.getControllingPassenger()` only takes a player
-        // first passenger, whose velocity the player's `rideTick` zeroed, so the volume is zero
-        // times 0.9; otherwise the boat's own speed times 0.2. `GENERIC_SPLASH` (NEUTRAL) unless
-        // silent, then `SPLASH` from the boat itself.
-        let controller = first_passenger_is_player(me).then(Vec3::default);
+        // first passenger, whose server velocity sets the volume times 0.9 (see
+        // `motion::splash_controller`; it is not zero); otherwise the boat's own speed times 0.2.
+        // `GENERIC_SPLASH` (NEUTRAL) unless silent, then `SPLASH` from the boat itself.
+        let controller = me
+            .passengers
+            .first()
+            .copied()
+            .filter(|&uid| uid < super::FIRST_ENTITY_ID)
+            .map(|player| super::mob::motion::rider_delta(ctx, player));
         let splash = super::mob::motion::splash(me, controller);
         splash.play(me, ctx, mc_bamboo_data::sounds::NEUTRAL, boat.silent);
     }
@@ -719,7 +724,9 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     ctx.for_each_other_in(push_box, &mut |public| {
         let pushable = match &public.kind {
             KindPublic::Boat(_) | KindPublic::Minecart(_) => true,
-            KindPublic::Mob(mob) => mob.is_alive() && mob.mob_type.is_pushable(),
+            // 爬梯子和区块 tick 两条要查方块，这里不查。
+            // The climbing and chunk-ticking checks read blocks and are skipped here.
+            KindPublic::Mob(mob) => mob.is_pushable(!public.passengers.is_empty(), || true),
             _ => false,
         };
         if !pushable

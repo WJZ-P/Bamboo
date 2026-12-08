@@ -63,6 +63,13 @@ pub struct SmallFireball {
     pub on_fire: bool,
     pub needs_sync: bool,
     pub sync_velocity: bool,
+    /// `Entity.invulnerable`（存档 `Invulnerable`）：`AbstractHurtingProjectile.hurtServer`
+    /// 恒假，只有存档读它；大火球被长矛刺时还看它（`isInvulnerableToPiercingWeapon`）。
+    ///
+    /// `Entity.invulnerable` (saved as `Invulnerable`): `AbstractHurtingProjectile.hurtServer`
+    /// is always false, so only saving reads it; a large fireball's spear check does too
+    /// (`isInvulnerableToPiercingWeapon`).
+    pub invulnerable: bool,
 }
 
 impl SmallFireball {
@@ -79,6 +86,7 @@ impl SmallFireball {
             on_fire: false,
             needs_sync: false,
             sync_velocity: false,
+            invulnerable: false,
         }
     }
 
