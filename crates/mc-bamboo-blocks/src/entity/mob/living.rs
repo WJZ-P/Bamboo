@@ -3573,10 +3573,12 @@ fn jump_out_of_fluid(me: &mut Entity, mob: &Mob, view: &dyn BlockView, old_y: f6
 // ---- 推挤 ----
 
 /// `LivingEntity.pushEntities`：身边的生物互相推开。蝙蝠把它覆写成空的，别人的
-/// `EntitySelector.pushableBy` 也因为 `isPushable()` 为假而跳过蝙蝠。
+/// `EntitySelector.pushableBy` 也因为 `isPushable()` 为假而跳过蝙蝠（各种生物的覆写见
+/// [`super::MobType::pushable`]）。
 ///
 /// `LivingEntity.pushEntities`: nearby mobs shove each other apart. Bats override it with
-/// an empty body, and `EntitySelector.pushableBy` skips them as `isPushable()` is false.
+/// an empty body, and `EntitySelector.pushableBy` skips them as `isPushable()` is false (see
+/// [`super::MobType::pushable`] for every kind's override).
 /// `Entity.getRootVehicle()`：沿 `vehicle` 往上走到没有载具的那个 uid（自己骑自己时
 /// 到环为止）。`isPassengerOfSameVehicle` 用它判断两边是否同一棵树。
 ///
@@ -3813,9 +3815,11 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         }
         return;
     }
-    // `Entity.push(Entity)`：`this.noPhysics`（恼鬼在 `Vex.tick` 里为真）不互相推挤。
-    // `Entity.push(Entity)`: `this.noPhysics` (true during `Vex.tick`) skips pushing.
-    if !mob.mob_type.is_pushable() || mob.no_physics {
+    // `Bat.pushEntities` 是空方法；`Entity.push(Entity)`：`this.noPhysics`（恼鬼在 `Vex.tick`
+    // 里为真）不互相推挤。人偶没有覆写，照常推。
+    // `Bat.pushEntities` is empty; `Entity.push(Entity)`: `this.noPhysics` (true during
+    // `Vex.tick`) skips pushing. Mannequins override nothing and push as usual.
+    if mob.mob_type == super::MobType::Bat || mob.no_physics {
         return;
     }
     let my_root = root_vehicle(me.id, me.vehicle, ctx);
@@ -3862,10 +3866,11 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             carts.push(other.uid);
             return true;
         }
+        // `isPushable()` 里爬梯子和区块 tick 两条要查方块，这里不查（见范围外记录）。
+        // The climbing and chunk-ticking parts of `isPushable()` read blocks and are skipped here.
         if let KindPublic::Mob(public) = &other.kind
             && !other.removed
-            && public.is_alive()
-            && public.mob_type.is_pushable()
+            && public.is_pushable(!other.passengers.is_empty(), || true)
             && root_vehicle(other.uid, other.vehicle, ctx) != my_root
             && teams.allows_entity(other, ctx.blocks())
         {
@@ -3918,7 +3923,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         ctx.for_each_other_in(bounds, &mut |other| {
             if !other.removed
                 && (matches!(&other.kind, KindPublic::Mob(public)
-                if public.is_alive() && public.mob_type.is_pushable())
+                if public.is_pushable(!other.passengers.is_empty(), || true))
                     || matches!(other.kind, KindPublic::Minecart(_)))
                 && teams.allows_entity(other, ctx.blocks())
             {
@@ -3950,10 +3955,23 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     // `Entity.push(Entity)` pushes its own half only when `!entity.isVehicle()`; a
     // vehicle and its passenger share a root vehicle and the pair is skipped by
     // `isPassengerOfSameVehicle`, so a ridden mob stays put.
-    let pushable_self = is_alive(me, mob)
-        && !on_climbable(me, mob, ctx.blocks())
-        && me.passengers.is_empty()
-        && !(mob.mob_type == super::MobType::Villager && mob.villager.sleeping);
+    // `on_climbable` 要可变借用（记爬梯子的位置），先把覆写要看的状态拷出来。
+    // `on_climbable` borrows mutably (it records the climbing spot), so copy the override
+    // state out first.
+    let (kind, alive) = (mob.mob_type, is_alive(me, mob));
+    let (can_move, digging) = (
+        mob.creaking.can_move,
+        mob.warden.pose.is_digging_or_emerging(),
+    );
+    let sleeping = kind == super::MobType::Villager && mob.villager.sleeping;
+    let pushable_self = me.passengers.is_empty()
+        && !sleeping
+        && kind.pushable(alive, false, can_move, digging, || {
+            !on_climbable(me, mob, ctx.blocks())
+        });
+    // `Parrot.doPush` 碰到玩家直接返回：鹦鹉不被玩家推开。
+    // `Parrot.doPush` returns early for players: a parrot is not pushed away from them.
+    let pushed_by_players = pushable_self && mob.mob_type != super::MobType::Parrot;
     // 玩家排在生物后面（官方先实体后玩家）；上限只保留前面的名额。
     let mut handled = 0;
     // `IronGolem.doPush` 在挤压伤害那次取数之后、逐个推开时取 `nextInt(20)`；
@@ -3968,7 +3986,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         if handled >= remaining {
             break;
         }
-        if pushable_self && let Some((dx, dz)) = push_amount(position, me.position) {
+        if pushed_by_players && let Some((dx, dz)) = push_amount(position, me.position) {
             me.delta = me.delta.add(Vec3::new(dx, 0.0, dz));
             // `Entity.push(Entity)` 推开自己那一半时也置 `needsSync`。
             // The self half of `Entity.push(Entity)` also sets `needsSync`.
@@ -6222,14 +6240,23 @@ pub(crate) fn apply_push(
     let Some((dx, dz)) = push_amount(target.position, me.position) else {
         return;
     };
+    // `Entity.push(Entity)` 推对方那一半要 `!isVehicle() && isPushable()`：有乘客的生物和船
+    // 都不动。`Creaking.push` 不能动时直接返回，已经包在 `isPushable` 里。
+    // The other's half of `Entity.push(Entity)` needs `!isVehicle() && isPushable()`: mobs and
+    // boats with passengers stay put. `Creaking.push` returns while it cannot move, which
+    // `isPushable` already covers.
     let other_pushable = !target.removed
+        && target.passengers.is_empty()
         && match &target.kind {
             // `Shulker.setDeltaMovement` 是空方法，船推到它时只有船自己动。
             // `Shulker.setDeltaMovement` is empty; a boat pushing it only moves itself.
-            EntityKind::Mob(mob) => mob.health > 0.0 && mob.mob_type != super::MobType::Shulker,
-            // `AbstractBoat.isPushable()` 为真；`Entity.push` 里 `!other.isVehicle()`，
-            // 所以有乘客的船不被推，空船会被推开。
-            EntityKind::Boat(_) => me.passengers.is_empty(),
+            EntityKind::Mob(mob) => {
+                mob.mob_type != super::MobType::Shulker
+                    && mob.is_pushable(mob.health > 0.0, false, || true)
+            }
+            // `AbstractBoat.isPushable()` 为真：空船会被推开。
+            // `AbstractBoat.isPushable()` is true: an empty boat gets pushed.
+            EntityKind::Boat(_) => true,
             _ => false,
         };
     if other_pushable {

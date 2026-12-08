@@ -724,7 +724,9 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     ctx.for_each_other_in(push_box, &mut |public| {
         let pushable = match &public.kind {
             KindPublic::Boat(_) | KindPublic::Minecart(_) => true,
-            KindPublic::Mob(mob) => mob.is_alive() && mob.mob_type.is_pushable(),
+            // 爬梯子和区块 tick 两条要查方块，这里不查。
+            // The climbing and chunk-ticking checks read blocks and are skipped here.
+            KindPublic::Mob(mob) => mob.is_pushable(!public.passengers.is_empty(), || true),
             _ => false,
         };
         if !pushable

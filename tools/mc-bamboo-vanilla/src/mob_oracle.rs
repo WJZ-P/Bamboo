@@ -102,6 +102,7 @@ mod projectile_attached;
 mod projectile_contact;
 mod projectile_shoot;
 mod projectile_vehicle;
+mod push_override;
 mod raid;
 mod sculk_catalyst;
 mod sculk_sensor;
@@ -364,6 +365,7 @@ enum Line {
     Honey(Box<honey::HoneyCase>),
     FluidEntity(Box<honey::HoneyCase>),
     ThunderEntity(Box<thunder_entity::ThunderEntityCase>),
+    PushOverride(Box<push_override::PushOverrideCase>),
     ThrownScene(Box<thrown_scene::ThrownSceneCase>),
     PotionThrow(Box<thrown_scene::PotionThrowCase>),
     PotionDispense(Box<thrown_scene::PotionDispenseCase>),
@@ -3023,6 +3025,7 @@ impl Report {
                 Line::Honey(case) => self.replay_honey(&case),
                 Line::FluidEntity(case) => self.replay_honey(&case),
                 Line::ThunderEntity(case) => self.replay_thunder_entity(&case),
+                Line::PushOverride(case) => self.replay_push_override(&case),
                 Line::ThrownScene(case) => self.replay_thrown_scene(&case),
                 Line::PotionThrow(case) => self.replay_potion_throw(&case),
                 Line::PotionDispense(case) => self.replay_potion_dispense(&case),

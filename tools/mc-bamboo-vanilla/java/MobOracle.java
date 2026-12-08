@@ -844,6 +844,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("rider_splash")) {
                 cases += playRiderSplash(official, out, only);
             }
+            if (only == null || only.startsWith("push_override")) {
+                cases += playPushOverride(official, out, only);
+            }
             if (only == null || only.startsWith("thrown")) {
                 cases += playThrownScenes(official, out, only);
                 for (String name : List.of("thrown_throw_splash", "thrown_throw_splash_moving",
@@ -17536,6 +17539,181 @@ public final class MobOracle {
      * player's `doTick` are dropped on this side (the Rust side does not run the player). Also
      * compares the player's velocity y after each `doTick`.
      */
+    /**
+     * `isPushable()` 各种覆写的推挤对拍：石地板上的不跑 AI 的生物和船，按 ID 顺序只 tick 场景点名的实体，
+     * 逐刻记下每个实体的位置和速度。
+     * - `push_override_mannequin`：牛和人偶互相推（人偶没有覆写，能推也能被推）；
+     * - `push_override_parrot_ladder`：梯子里的鹦鹉和牛（`Parrot.isPushable` 恒真，爬梯子照样被自己的推挤推开）；
+     * - `push_override_ridden_horse` / `_ridden_pig`：牛推一匹 / 一头驮着蝙蝠的马 / 猪（马 `!isVehicle()`
+     *   不进名单，猪进名单但 `Entity.push` 不推载具）；
+     * - `push_override_warden_emerging`：牛推正在钻出的监守者；`push_override_creaking_frozen`：牛推不能动的嘎枝；
+     * - `push_override_boat_ridden`：空船推驮着蝙蝠的船（有乘客的船不被推）。
+     *
+     * Pushing replays for the `isPushable()` overrides: no-AI mobs and boats on a stone floor; only
+     * the entities a scene names tick, in id order, and every entity's position and velocity are
+     * recorded per tick.
+     */
+    private static int playPushOverride(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "push_override_mannequin",
+                "push_override_parrot_ladder",
+                "push_override_ridden_horse",
+                "push_override_ridden_pig",
+                "push_override_warden_emerging",
+                "push_override_creaking_frozen",
+                "push_override_boat_ridden",
+        };
+        Field canMoveF = net.minecraft.world.entity.monster.creaking.Creaking.class.getDeclaredField("CAN_MOVE");
+        canMoveF.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var CAN_MOVE = (net.minecraft.network.syncher.EntityDataAccessor<Boolean>) canMoveF.get(null);
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            String kind = name.substring("push_override_".length());
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.getRandom().setSeed(1L);
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            if (kind.equals("parrot_ladder")) {
+                world.blocks.put(BlockPos.asLong(0, 64, 0), Blocks.LADDER.defaultBlockState());
+            }
+            world.nextId = FIRST_ID;
+            // 每个实体：种类名、位置；`ticked` 是这一场 tick 的实体下标，`rider` 是 [乘客, 载具]。
+            String[] kinds;
+            double[][] at;
+            int[] ticked;
+            int[] rider = null;
+            switch (kind) {
+                case "mannequin" -> {
+                    kinds = new String[] {"cow", "mannequin"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {0.9, 64.0, 0.7}};
+                    ticked = new int[] {0, 1};
+                }
+                case "parrot_ladder" -> {
+                    // 牛站在梯子外面那一格：它自己不爬梯子，照常能被推。
+                    // The cow stands in the cell next to the ladder, so it is not climbing.
+                    kinds = new String[] {"parrot", "cow"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {1.1, 64.0, 0.6}};
+                    ticked = new int[] {0, 1};
+                }
+                case "ridden_horse", "ridden_pig" -> {
+                    kinds = new String[] {kind.equals("ridden_horse") ? "horse" : "pig", "bat", "cow"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {0.5, 64.0, 0.5}, {1.3, 64.0, 0.6}};
+                    ticked = new int[] {2};
+                    rider = new int[] {1, 0};
+                }
+                case "warden_emerging" -> {
+                    kinds = new String[] {"warden", "cow"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {1.2, 64.0, 0.6}};
+                    ticked = new int[] {1};
+                }
+                case "creaking_frozen" -> {
+                    kinds = new String[] {"creaking", "cow"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {1.0, 64.0, 0.6}};
+                    ticked = new int[] {1};
+                }
+                default -> {
+                    kinds = new String[] {"boat", "bat", "boat"};
+                    at = new double[][] {{0.5, 64.0, 0.5}, {0.5, 64.0, 0.5}, {1.5, 64.0, 0.6}};
+                    ticked = new int[] {2};
+                    rider = new int[] {1, 0};
+                }
+            }
+            List<Entity> entities = new ArrayList<>();
+            for (int i = 0; i < kinds.length; i++) {
+                Entity entity = switch (kinds[i]) {
+                    case "cow" -> EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                    case "mannequin" -> EntityTypes.MANNEQUIN.create(world, EntitySpawnReason.COMMAND);
+                    case "parrot" -> EntityTypes.PARROT.create(world, EntitySpawnReason.COMMAND);
+                    case "horse" -> EntityTypes.HORSE.create(world, EntitySpawnReason.COMMAND);
+                    case "pig" -> EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
+                    case "bat" -> EntityTypes.BAT.create(world, EntitySpawnReason.COMMAND);
+                    case "warden" -> EntityTypes.WARDEN.create(world, EntitySpawnReason.COMMAND);
+                    case "creaking" -> EntityTypes.CREAKING.create(world, EntitySpawnReason.COMMAND);
+                    default -> new net.minecraft.world.entity.vehicle.boat.Boat(
+                            EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                };
+                entity.setId(FIRST_ID + i);
+                entity.snapTo(at[i][0], at[i][1], at[i][2], 0.0F, 0.0F);
+                entity.setDeltaMovement(Vec3.ZERO);
+                setRandom(entity, 7L + i);
+                if (entity instanceof LivingEntity living) {
+                    living.setYHeadRot(0.0F);
+                    living.setYBodyRot(0.0F);
+                }
+                if (entity instanceof Mob mob) mob.setNoAi(true);
+                if (entity instanceof Warden warden) warden.setPose(net.minecraft.world.entity.Pose.EMERGING);
+                if (entity instanceof net.minecraft.world.entity.monster.creaking.Creaking creaking) {
+                    creaking.getEntityData().set(CAN_MOVE, false);
+                }
+                entities.add(entity);
+                world.tracked.add(entity);
+            }
+            if (rider != null) {
+                Entity passenger = entities.get(rider[0]);
+                Entity vehicle = entities.get(rider[1]);
+                if (!passenger.startRiding(vehicle, true, false)) throw new IllegalStateException(name + ": no ride");
+                vehicle.positionRider(passenger);
+            }
+            StringBuilder start = new StringBuilder("[");
+            for (int i = 0; i < entities.size(); i++) {
+                Entity e = entities.get(i);
+                if (i > 0) start.append(',');
+                start.append('[').append(Double.doubleToRawLongBits(e.getX())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getY())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getZ())).append(']');
+            }
+            start.append(']');
+            JsonArray frames = new JsonArray();
+            for (int tick = 1; tick <= 4; tick++) {
+                world.gameTime = 1000L + tick;
+                for (int index : ticked) {
+                    Entity entity = entities.get(index);
+                    if (entity.isRemoved()) continue;
+                    entity.commonTick();
+                    entity.tick();
+                }
+                for (Entity e : entities) {
+                    Vec3 d = e.getDeltaMovement();
+                    frames.add(tick + ":" + (e.getId() - FIRST_ID) + ":" + Double.doubleToRawLongBits(e.getX()) + ","
+                            + Double.doubleToRawLongBits(e.getY()) + "," + Double.doubleToRawLongBits(e.getZ()) + ":"
+                            + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y) + ","
+                            + Double.doubleToRawLongBits(d.z));
+                }
+            }
+            // 覆盖自查：骑着的马、钻出的监守者、不能动的嘎枝不进名单，整场谁也不动；别的场景至少有一个
+            // 实体被推动过（速度非零）。
+            // Coverage self-check: the ridden horse, the emerging warden and the frozen creaking stay
+            // off the list, so nothing moves at all; every other scene pushes at least one entity.
+            boolean moved = false;
+            for (Entity e : entities) moved |= e.getDeltaMovement().horizontalDistanceSqr() > 0.0;
+            boolean still = kind.equals("ridden_horse") || kind.equals("warden_emerging")
+                    || kind.equals("creaking_frozen");
+            if (moved == still) throw new IllegalStateException(name + ": pushed " + moved);
+            StringBuilder kindList = new StringBuilder("[");
+            for (int i = 0; i < kinds.length; i++) {
+                if (i > 0) kindList.append(',');
+                kindList.append(jsonString(kinds[i]));
+            }
+            kindList.append(']');
+            out.write("{\"type\":\"pushOverride\",\"name\":" + jsonString(name)
+                    + ",\"kinds\":" + kindList
+                    + ",\"start\":" + start
+                    + ",\"ticked\":" + java.util.Arrays.toString(ticked).replace(" ", "")
+                    + ",\"rider\":" + (rider == null ? "null" : java.util.Arrays.toString(rider).replace(" ", ""))
+                    + ",\"frames\":" + frames + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
     private static int playRiderSplash(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (String name : List.of("rider_splash_boat", "rider_splash_boat_slow_falling")) {

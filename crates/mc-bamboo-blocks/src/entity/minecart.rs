@@ -1063,26 +1063,24 @@ pub(super) fn emit_movement_in_kind(me: &mut Entity, ctx: &mut dyn EntityCtx, mo
 }
 
 /// 表里实体的 `isPushable()`：船和矿车恒为真；生物是 `LivingEntity.isPushable`（所在位置在
-/// 跑实体 tick 的区块里、活着、不在爬梯子），再去掉覆写成假的种类。载具的
-/// `canVehicleCollide` 拿它挑碰撞体。
+/// 跑实体 tick 的区块里、活着、不在爬梯子）加各种类的覆写（[`super::mob::MobType::pushable`]）。
+/// 载具的 `canVehicleCollide` 拿它挑碰撞体。
 ///
 /// `isPushable()` for an entity in the table: always true for boats and minecarts; for mobs
-/// `LivingEntity.isPushable` (standing in an entity-ticking chunk, alive, not climbing) minus the
-/// kinds that override it to false. Vehicles' `canVehicleCollide` picks colliders with it.
+/// `LivingEntity.isPushable` (standing in an entity-ticking chunk, alive, not climbing) with each
+/// kind's override ([`super::mob::MobType::pushable`]). Vehicles' `canVehicleCollide` picks
+/// colliders with it.
 pub(crate) fn is_pushable(other: &super::store::EntityPublic, view: &dyn BlockView) -> bool {
     match &other.kind {
-        KindPublic::Mob(mob) => {
-            mob.is_alive()
-                && mob.mob_type.is_pushable()
-                && view
-                    .chunk_ticks_entities(ChunkPos::containing(other.position.x, other.position.z))
+        KindPublic::Mob(mob) => mob.is_pushable(!other.passengers.is_empty(), || {
+            view.chunk_ticks_entities(ChunkPos::containing(other.position.x, other.position.z))
                 && !living::is_climbing(
                     mob.mob_type,
                     mob.spider_flags != 0,
                     other.block_position(),
                     view,
                 )
-        }
+        }),
         KindPublic::Boat(_) | KindPublic::Minecart(_) => true,
         _ => false,
     }
@@ -1413,14 +1411,25 @@ fn collide_with_entity(
             return false;
         }
         if other.kind.mob().is_some() {
-            let pushable = world
-                .level()
-                .chunk_ticks_entities(ChunkPos::containing(other.position.x, other.position.z))
-                && other.with_mob(|entity, mob| {
-                    mob.health > 0.0
-                        && mob.mob_type.is_pushable()
-                        && !living::on_climbable(entity, mob, world)
-                }) == Some(true);
+            let pushable = other.with_mob(|entity, mob| {
+                let (kind, alive) = (mob.mob_type, living::is_alive(entity, mob));
+                let (can_move, digging) = (
+                    mob.creaking.can_move,
+                    mob.warden.pose.is_digging_or_emerging(),
+                );
+                kind.pushable(
+                    alive,
+                    !entity.passengers.is_empty(),
+                    can_move,
+                    digging,
+                    || {
+                        world.level().chunk_ticks_entities(ChunkPos::containing(
+                            entity.position.x,
+                            entity.position.z,
+                        )) && !living::on_climbable(entity, mob, world)
+                    },
+                )
+            }) == Some(true);
             if !pushable {
                 return false;
             }

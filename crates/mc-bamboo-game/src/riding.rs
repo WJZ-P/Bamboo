@@ -1848,7 +1848,7 @@ fn vehicle_colliders(
             }
             let pushable = boat
                 && match &other.kind {
-                    KindPublic::Mob(mob) => mob.mob_type.is_pushable() && mob.is_alive(),
+                    KindPublic::Mob(mob) => mob.is_pushable(!other.passengers.is_empty(), || true),
                     KindPublic::Minecart(_) => true,
                     _ => false,
                 };
