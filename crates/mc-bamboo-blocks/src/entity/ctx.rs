@@ -3108,6 +3108,20 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.with_entity_mut(passenger, &mut |rider| {
                 rider.vehicle = Some(vehicle);
             });
+            // `Entity.startRiding(boat)` 在 `addPassenger` 之后：乘客在船的位置发
+            // `ENTITY_MOUNT`，再给船上的玩家触发 `started_riding`（游戏层按玩家表找）。
+            // After `addPassenger`, `Entity.startRiding(boat)` posts `ENTITY_MOUNT` from the
+            // passenger at the boat, then triggers `started_riding` for the players on board
+            // (found by the game layer in the player table).
+            world.game_event(
+                crate::game_event::GameEvent::EntityMount,
+                me.position,
+                crate::game_event::dispatch::EventContext {
+                    source_entity: Some(passenger),
+                    ..Default::default()
+                },
+            );
+            world.push_effect(crate::Effect::StartedRiding { vehicle });
         }
         Command::SetEntityOnShoulder { player, tag } => {
             // 目标里已经按官方 `Entity.save` 写好整份 NBT（含 `id`）：交给游戏层

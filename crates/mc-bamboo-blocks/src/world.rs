@@ -3409,6 +3409,10 @@ impl<'a> World<'a> {
                 ..Default::default()
             },
         );
+        // `START_RIDING_TRIGGER`：载具的间接乘客里的玩家，游戏层按玩家表找。
+        // `START_RIDING_TRIGGER`: the players among the vehicle's indirect passengers, found
+        // by the game layer in the player table.
+        self.effects.push(Effect::StartedRiding { vehicle });
     }
 
     /// 矛横扫路径中的非生物也会受伤。 / Apply a spear contact to a non-living entity.
@@ -7805,6 +7809,7 @@ mod tests {
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
                 | Effect::RidingEvents(_)
+                | Effect::StartedRiding { .. }
                 | Effect::PassengerFall { .. }
                 | Effect::StructureBlockPlaced { .. }
                 | Effect::StructureBlockSignal { .. }

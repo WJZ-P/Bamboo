@@ -34084,7 +34084,24 @@ public final class MobOracle {
             fire(all);
             goldenDandelion(all);
             hands(all);
+            boatPickup(all);
             return all;
+        }
+
+        /**
+         * 船把碰到的生物拉上去（`AbstractBoat.tick` → `entity.startRiding(this)`）：
+         * `Entity.startRiding` 在 `addPassenger` 之后让乘客在船的位置发 `ENTITY_MOUNT`。
+         *
+         * A boat picking up the mob it touches (`AbstractBoat.tick` →
+         * `entity.startRiding(this)`): after `addPassenger`, `Entity.startRiding` posts
+         * `ENTITY_MOUNT` from the passenger at the boat.
+         */
+        private static void boatPickup(List<Sc> all) {
+            Sc pickup = new Sc("boat_picks_up_pig", 4);
+            pickup.entity("oak_boat", 5.5, 64.0, 0.5);
+            pickup.entity("pig", 6.5, 64.0, 0.5);
+            pickup.player();
+            all.add(pickup);
         }
 
         /** 金蒲公英锁 / 解年龄时比的两种声音。 / The two sounds of locking / unlocking the age. */
@@ -35790,6 +35807,14 @@ public final class MobOracle {
                 entities.add(entity);
             }
             world.nextId = FIRST_ID + 2048;
+            // `ServerLevel.tickPassenger` 只 tick 在 `entityTickList` 里的非玩家乘客（船拉上去的
+            // 生物）；假世界没有这张表，场景里的实体都算在 tick 的区块里。
+            // `ServerLevel.tickPassenger` only ticks non-player passengers (a mob a boat picked
+            // up) found in `entityTickList`; the fake level has none, and every scene entity
+            // counts as in a ticking chunk.
+            var tickList = new net.minecraft.world.level.entity.EntityTickList();
+            entities.forEach(tickList::add);
+            put(ServerLevel.class, world, "entityTickList", tickList);
 
             Method tickPlayer = ServerGamePacketListenerImpl.class.getDeclaredMethod("tickPlayer");
             tickPlayer.setAccessible(true);

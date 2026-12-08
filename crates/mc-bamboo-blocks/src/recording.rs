@@ -881,6 +881,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::Overlay { .. } => 17,
         Effect::OpenCommandBlock { .. } => 18,
         Effect::RidingEvents(_) => 66,
+        Effect::StartedRiding { .. } => 70,
         Effect::PassengerFall { .. } => 67,
         Effect::UpdateSleepingPlayerList => 63,
         Effect::StructureBlockPlaced { .. } => 64,
@@ -1404,6 +1405,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             entry.hash(&mut hasher);
         }
         Effect::EndPortalTransit { entity } => entity.hash(&mut hasher),
+        Effect::StartedRiding { vehicle } => vehicle.hash(&mut hasher),
         Effect::ResolveThrownPickup {
             thrower,
             ref stack,

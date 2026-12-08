@@ -1446,3 +1446,59 @@ fn moving_a_riding_tree_between_tables_keeps_every_link() {
     assert_eq!(super::passengers(&target, horse), vec![id.0, cow]);
     assert_eq!(target.entities.public_at(cow).unwrap().vehicle, Some(horse));
 }
+
+/// 方块层让实体骑上载具也走 `Entity.startRiding` 的 `START_RIDING_TRIGGER`：船把骑着玩家的猪
+/// 拉上去时，猪背上的玩家（船的间接乘客）再触发一次 `started_riding`。`ENTITY_MOUNT` 由玩家事件
+/// 对拍的 `boat_picks_up_pig` 比。
+///
+/// Block-layer mounting runs `Entity.startRiding`'s `START_RIDING_TRIGGER` too: when a boat
+/// picks up a pig a player rides, the player on its back (an indirect passenger of the boat)
+/// triggers `started_riding` once more. `ENTITY_MOUNT` is compared by the player event oracle's
+/// `boat_picks_up_pig`.
+#[test]
+fn a_boat_picking_up_a_ridden_pig_triggers_started_riding() {
+    use mc_bamboo_blocks::entity::Entity;
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+    use uuid::Uuid;
+
+    use crate::{inbound::PlayerId, player::Player, region::Region};
+
+    let mut region = Region::new(2, 20, false);
+    let y = f64::from(mc_bamboo_world::flat::surface_y() + 1);
+    let id = PlayerId(1);
+    region.insert_player(Player::new(
+        id,
+        Uuid::from_u128(1),
+        "Rider".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(0.5, y, 0.5),
+    ));
+    let pig = region.entities.spawn({
+        let mut pig = Entity::by_mob_type(MobType::Pig, Vec3::new(0.5, y, 0.5));
+        pig.with_mob(|_, mob| mob.no_ai = true);
+        pig
+    });
+    super::mount(&mut region, id, pig);
+    let started = |region: &Region| {
+        region
+            .pending_triggers
+            .iter()
+            .filter(|event| event.player == id && event.trigger == "minecraft:started_riding")
+            .count()
+    };
+    assert_eq!(started(&region), 1);
+
+    // 船的 `inflate(0.2, -0.01, 0.2)` 盒子碰到猪。 / The boat's inflated box touches the pig.
+    let boat = region.entities.spawn(Entity::boat(
+        mc_bamboo_data::registries::entity_type::OAK_BOAT,
+        Vec3::new(1.5, y, 0.5),
+    ));
+    crate::interaction::run_entity_ticks(0, &mut region, None);
+
+    assert_eq!(
+        region.entities.public_at(pig).and_then(|pig| pig.vehicle),
+        Some(boat)
+    );
+    assert_eq!(started(&region), 2);
+}

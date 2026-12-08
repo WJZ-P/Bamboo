@@ -1279,6 +1279,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::EnderPearlTeleport { target, position } => {
                 crate::ender_pearl::teleport(region, target, position);
             }
+            Effect::StartedRiding { vehicle } => {
+                crate::riding::started_riding_triggers(region, vehicle);
+            }
             Effect::RidingEvents(ref events) => {
                 let mut pending = std::mem::take(&mut region.riding_global_effects);
                 crate::entity_tracking::send_mob_events(
