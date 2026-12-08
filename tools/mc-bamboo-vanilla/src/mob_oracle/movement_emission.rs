@@ -1,12 +1,14 @@
 //! `Entity.move` 末尾 `applyMovementEmissionAndPlaySound` 的对拍：潜影盒开盖推水里的船和铁轨上的
 //! 矿车、活塞推水里的船（载具是 `MovementEmission.EVENTS`），以及烟花自己的移动（`ALL`）：贴地滑、
-//! 顺着梯子往上飞、水里平射，`_silent` 的烟花静音。官方侧场景见 `MobOracle.playMovementEmission`；
-//! 两侧都不滤事件和声音。
+//! 顺着梯子往上飞、水里平射，`_silent` 的烟花静音；活塞推悬在空气上的恼鬼（`tickCount % 4 == 0`
+//! 那一推发 `FLAP`，`_odd` 那一推不发）。官方侧场景见 `MobOracle.playMovementEmission`；两侧都不滤事件和声音。
 //!
 //! Oracle replays for the `applyMovementEmissionAndPlaySound` at the end of `Entity.move`: an
 //! opening shulker box pushing a boat in water and a minecart on rails, a piston pushing a boat in
 //! water (vehicles are `MovementEmission.EVENTS`), and a firework's own move (`ALL`) sliding along
-//! the ground, climbing a ladder shaft and shot level under water, muted for `_silent` rockets.
+//! the ground, climbing a ladder shaft and shot level under water, muted for `_silent` rockets,
+//! and a piston pushing a vex hovering over air (the push on `tickCount % 4 == 0` posts `FLAP`,
+//! the `_odd` push does not).
 //! The reference scene is
 //! `MobOracle.playMovementEmission`; neither side filters events or sounds.
 
@@ -54,6 +56,7 @@ impl Report {
         let piston = scene.contains("_piston_");
         let boat = scene.ends_with("_boat");
         let cart = scene.ends_with("_minecart");
+        let vex = scene.contains("_vex");
         let slide = scene.ends_with("_slide");
         let ladder = scene.ends_with("_ladder");
         let swim = scene.ends_with("_swim");
@@ -123,6 +126,18 @@ impl Report {
                 let uid = world.spawn_entity(entity);
                 world.with_entity_mut(uid, &mut |e| e.random = JavaRandom::new(4242));
                 uid
+            } else if vex {
+                let mut entity = Entity::by_mob_type(
+                    mc_bamboo_blocks::entity::mob::MobType::Vex,
+                    Vec3::new(1.1, 64.5, 0.5),
+                );
+                entity.with_mob(|_, mob| {
+                    mob.no_ai = true;
+                    mob.no_gravity = true;
+                });
+                let uid = world.spawn_entity(entity);
+                world.with_entity_mut(uid, &mut |e| e.random = JavaRandom::new(4242));
+                uid
             } else {
                 let start = if slide {
                     Vec3::new(0.5, 64.3, 0.5)
@@ -161,7 +176,16 @@ impl Report {
         };
         let _ = level.entities.take_spawn_snapshots();
         level.game_event_listeners.observed = Some(Vec::new());
-        let trigger = if cart { 5 } else { 20 };
+        // 恼鬼要活塞第二刻才碰到：`_vex` 早一刻起推，让那一推落在 `tickCount % 4 == 0` 上。
+        // The piston reaches the vex on its second tick: `_vex` starts a tick early so that
+        // push lands on `tickCount % 4 == 0`.
+        let trigger = if cart {
+            5
+        } else if vex && !scene.ends_with("_odd") {
+            19
+        } else {
+            20
+        };
         let mut frames = Vec::new();
         let mut events = Vec::new();
         let mut sounds = Vec::new();

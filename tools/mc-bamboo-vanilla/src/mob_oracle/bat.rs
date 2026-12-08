@@ -1,9 +1,9 @@
 //! 蝙蝠对拍：逐刻比位置、速度、朝向、随机源、血量、标志字节、飞行目标、摔落距离、
-//! 世界事件 1025、掉落、世界随机源和出站包（配对、同步、音效）。
+//! 世界事件 1025、游戏事件（`FLAP` 等）、掉落、世界随机源和出站包（配对、同步、音效）。
 //!
 //! Bat comparison: each tick compares position, velocity, rotation, random, health, the
-//! flag byte, the flight target, fall distance, level event 1025, drops, the level random
-//! and the outgoing packets (pairing, sync, sounds).
+//! flag byte, the flight target, fall distance, level event 1025, the game events (`FLAP`
+//! and the rest), drops, the level random and the outgoing packets (pairing, sync, sounds).
 
 use mc_bamboo_blocks::entity::{KindPublic, mob::MobType};
 use mc_bamboo_protocol::{frame::packet_body, packet::play::RemoveEntities};
@@ -45,6 +45,10 @@ struct BatFrame {
     drops: Vec<[i32; 2]>,
     level_seed: i64,
     level_events: Vec<[i32; 5]>,
+    /// 这一刻的游戏事件，写法见 [`super::game_event_line`]。
+    ///
+    /// This tick's game events, written as [`super::game_event_line`].
+    game_events: Vec<String>,
     packets: Vec<String>,
 }
 
@@ -206,6 +210,7 @@ impl Report {
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let (bat_id, cow_id) = case.spawn(&mut World::new(&mut level, &mut ticks));
+        level.game_event_listeners.observed = Some(Vec::new());
         let mut tracking = EntityTracking::default();
         let sound_source = mc_bamboo_blocks::LegacyRandom::new(12345);
         let mut was_gone = false;
@@ -293,6 +298,21 @@ impl Report {
                 self.mismatch(format!(
                     "{label} level events: official {:?}, bamboo {level_events:?}",
                     expected.level_events
+                ));
+            }
+            let game_events: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(event, at, context)| game_event_line(event, at, &context))
+                .collect();
+            if game_events != expected.game_events {
+                self.mismatch(format!(
+                    "{label} game events: official {:?}, bamboo {game_events:?}",
+                    expected.game_events
                 ));
             }
             let level_seed = level.random.source().seed();

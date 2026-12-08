@@ -1219,7 +1219,11 @@ fn grown_state(state: BlockState) -> Option<BlockState> {
     None
 }
 
-/// `Command::BeeEnterHive` 的落地：存进巢、发进巢声，然后把自己丢掉。
+/// `Command::BeeEnterHive` 的落地：存进巢、发进巢声和 `BLOCK_CHANGE`（来源是这只蜂、状态是巢），
+/// 然后把自己丢掉。
+///
+/// Lands `Command::BeeEnterHive`: store the bee, play the enter sound and post `BLOCK_CHANGE`
+/// (sourced from the bee, with the hive's state), then discard the bee.
 pub fn apply_enter_hive(
     me: &mut Entity,
     world: &mut World,
@@ -1249,6 +1253,17 @@ pub fn apply_enter_hive(
             1.0,
             1.0,
             false,
+        );
+        let context = crate::game_event::dispatch::EventContext {
+            source_entity: Some(me.id),
+            affected_state: Some(world.block_state(hive)),
+            ..Default::default()
+        };
+        world.game_event_for_entity(
+            crate::game_event::GameEvent::BlockChange,
+            crate::world::block_center_public(hive),
+            context,
+            Some(me),
         );
         me.removed = true;
     }

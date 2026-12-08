@@ -552,6 +552,20 @@ fn movement_emission(
                 mob.chicken_next_flap = mob.fly_dist + mob.chicken_flap_speed / 2.0;
                 event = Some((crate::game_event::GameEvent::Flap, None));
             }
+            // 这几种按刻数扑腾，`onFlap` 都是空的，只发 `FLAP`（蝙蝠是 `EVENTS`，也发）。
+            // 恼鬼在自己的 `tick` 里开着 `noPhysics`，只有活塞推它时才走到这里。
+            // These flap by tick count with an empty `onFlap` and only post `FLAP` (the bat's
+            // `EVENTS` emission posts it too). A vex runs its own `tick` with `noPhysics` on,
+            // so only a piston push gets here.
+            super::MobType::Bat
+            | super::MobType::Bee
+            | super::MobType::Allay
+            | super::MobType::Phantom
+            | super::MobType::Vex
+                if ticks_flapping(me, mob) =>
+            {
+                event = Some((crate::game_event::GameEvent::Flap, None));
+            }
             _ => {}
         }
     }
@@ -570,6 +584,25 @@ fn movement_emission(
             },
             me,
         );
+    }
+}
+
+/// 按刻数扑腾的几种生物的 `isFlapping()`（`TICKS_PER_FLAP` 是类里 `Mth.ceil` 出来的常量）：
+/// 蝙蝠醒着且 `(float) tickCount % 10 == 0`；蜜蜂离地且 `tickCount % 2 == 0`；悦灵离地就算；
+/// 幻翼 `(getId() * 3 + tickCount) % 25 == 0`；恼鬼 `tickCount % 4 == 0`。
+///
+/// `isFlapping()` of the mobs that flap by tick count (`TICKS_PER_FLAP` is each class's
+/// `Mth.ceil` constant): an awake bat on `(float) tickCount % 10 == 0`, an airborne bee on
+/// `tickCount % 2 == 0`, any airborne allay, a phantom on `(getId() * 3 + tickCount) % 25 == 0`
+/// and a vex on `tickCount % 4 == 0`.
+fn ticks_flapping(me: &Entity, mob: &Mob) -> bool {
+    match mob.mob_type {
+        super::MobType::Bat => !mob.bat.is_resting() && me.tick_count as f32 % 10.0 == 0.0,
+        super::MobType::Bee => !me.on_ground && me.tick_count % 2 == 0,
+        super::MobType::Allay => !me.on_ground,
+        super::MobType::Phantom => me.id.wrapping_mul(3).wrapping_add(me.tick_count) % 25 == 0,
+        super::MobType::Vex => me.tick_count % 4 == 0,
+        _ => false,
     }
 }
 

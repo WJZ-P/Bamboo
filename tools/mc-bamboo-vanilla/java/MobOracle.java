@@ -16383,6 +16383,13 @@ public final class MobOracle {
             int stungCount = 0;
             int enteredCount = 0;
 
+            // 逐刻比游戏事件（离地的蜜蜂每 2 刻 `FLAP` 一次）；玩家自己的受伤 / 死亡事件两侧都不比。
+            // Game events are compared per tick (an airborne bee posts `FLAP` every other tick);
+            // neither side keeps the player's own hurt / death events.
+            level.gameEventLog = new ArrayList<>();
+            level.gameEventSources = true;
+            level.skipPlayerHurtEvents = true;
+            boolean flapped = false;
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 List<String> tickPackets = new ArrayList<>();
@@ -16579,6 +16586,12 @@ public final class MobOracle {
                     }
                 }
                 frames.append("],\"levelSeed\":").append(levelSeed(level));
+                frames.append(",\"gameEvents\":").append(level.gameEventLog.stream().map(MobOracle::jsonString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+                for (String event : level.gameEventLog) {
+                    if (event.startsWith("minecraft:flap@")) flapped = true;
+                }
+                level.gameEventLog.clear();
                 frames.append(",\"packets\":[");
                 for (int i = 0; i < tickPackets.size(); i++) {
                     if (i > 0) frames.append(',');
@@ -16594,6 +16607,9 @@ public final class MobOracle {
             frames.append(']');
 
             // 确认每个场景确实跑通了目标分支，防止空对拍。
+            if (!flapped) {
+                throw new IllegalStateException(name + " never flapped");
+            }
             if (name.equals("bee_full_hive_cycle") && (enteredCount < 1 || releasedCount < 1)) {
                 throw new IllegalStateException("bee_full_hive_cycle missed enter/exit: entered=" + enteredCount + " released=" + releasedCount);
             }
@@ -21525,6 +21541,11 @@ public final class MobOracle {
         FakeLevel world = FakeLevel.create(official);
         ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
         world.levelEvents = new ArrayList<>();
+        // 逐刻比全部游戏事件（醒着的蝙蝠每 10 刻在空中 `FLAP` 一次）。
+        // Every game event is compared per tick (an awake bat posts `FLAP` every ten ticks
+        // above air).
+        world.gameEventLog = new ArrayList<>();
+        world.gameEventSources = true;
         for (int x = -6; x <= 6; x++) {
             for (int z = -6; z <= 6; z++) {
                 boolean wall = Math.abs(x) == 6 || Math.abs(z) == 6;
@@ -21584,6 +21605,7 @@ public final class MobOracle {
         boolean gone = false;
         int rests = 0;
         int wakes = 0;
+        int flaps = 0;
         boolean wasResting = bat.isResting();
         var frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
@@ -21653,12 +21675,22 @@ public final class MobOracle {
             frames.append(",\"levelEvents\":").append(world.levelEvents.stream().map(Arrays::toString)
                     .collect(java.util.stream.Collectors.joining(",", "[", "]")));
             world.levelEvents.clear();
+            for (String event : world.gameEventLog) {
+                if (event.startsWith("minecraft:flap@")) flaps++;
+            }
+            frames.append(",\"gameEvents\":").append(world.gameEventLog.stream().map(MobOracle::jsonString)
+                    .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+            world.gameEventLog.clear();
             frames.append(",\"packets\":").append(packets.stream().map(MobOracle::jsonString)
                     .collect(java.util.stream.Collectors.joining(",", "[", "]")));
             frames.append('}');
         }
-        // 每个场景都要真的走到自己那条分支，否则对拍等于没比。
-        // Every scene must reach its own branch, or the comparison proves nothing.
+        // 每个场景都要真的走到自己那条分支，否则对拍等于没比；醒过来飞的蝙蝠必须扑腾过。
+        // Every scene must reach its own branch, or the comparison proves nothing; a bat that
+        // woke up and flew must have flapped.
+        if (wakes >= 1 && flaps == 0) {
+            throw new IllegalStateException("bat scene never flapped: " + name);
+        }
         boolean reached = hurt ? gone && wakes == 1
                 : low ? rests >= 1 && wakes >= 2
                 : wakes >= 1;
@@ -23154,6 +23186,10 @@ public final class MobOracle {
             official.server.levels = levels;
             put(MinecraftServer.class, official.server, "levels", levels);
             world.enableGameEvents();
+            // 逐刻比全部游戏事件（离地的悦灵每刻都 `FLAP`）。
+            // Every game event is compared per tick (an airborne allay posts `FLAP` every tick).
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
             world.gameTime = 1000L;
             world.nextId = FIRST_ID;
             world.getRandom().setSeed(1L);
@@ -23220,6 +23256,7 @@ public final class MobOracle {
             long mobSeed = randomSeed(allay);
             long levelSeed = randomSeed(world.getRandom());
             StringBuilder frames = new StringBuilder("[");
+            boolean flapped = false;
             for (int tick = 0; tick <= scene.ticks(); tick++) {
                 // 这一刻扔出去的物品（`addFreshEntity` 只进 `spawned`）从这个下标起。
                 // Items thrown this tick (`addFreshEntity` only fills `spawned`) start here.
@@ -23293,9 +23330,18 @@ public final class MobOracle {
                         .append(",\"thrownDelays\":").append(thrownPickupDelays(world, spawnedMark))
                         .append(",\"mobSeed\":").append(randomSeed(allay))
                         .append(",\"levelSeed\":").append(randomSeed(world.getRandom()))
+                        .append(",\"gameEvents\":").append(world.gameEventLog.stream().map(MobOracle::jsonString)
+                                .collect(java.util.stream.Collectors.joining(",", "[", "]")))
                         .append('}');
+                for (String event : world.gameEventLog) {
+                    if (event.startsWith("minecraft:flap@")) flapped = true;
+                }
+                world.gameEventLog.clear();
             }
             frames.append(']');
+            if (!flapped) {
+                throw new IllegalStateException("allay scene never flapped: " + scene.name());
+            }
             out.write("{\"type\":\"allay\",\"name\":" + jsonString(scene.name())
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"startTime\":1000"
@@ -28722,6 +28768,14 @@ public final class MobOracle {
             world.nextId = FIRST_ID;
             world.spawned = new ArrayList<>();
             world.levelEvents = new ArrayList<>();
+            // 逐刻比游戏事件（幻翼每 25 刻错开 `getId() * 3` 在空中 `FLAP` 一次）；玩家自己的受伤 /
+            // 死亡事件不比，Bamboo 一侧的玩家只是个视图。
+            // Game events are compared per tick (a phantom posts `FLAP` above air every 25 ticks,
+            // offset by `getId() * 3`); the player's own hurt / death events are skipped, as the
+            // Bamboo player is only a view.
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
+            world.skipPlayerHurtEvents = true;
             Bytes events = new Bytes(official.registries);
             world.packets = events::add;
             double[] start = new double[] {0.5, 72.0, 0.5};
@@ -28782,6 +28836,7 @@ public final class MobOracle {
             boolean burned = false;
             boolean bit = false;
             boolean scared = false;
+            boolean flapped = false;
             Field scaredField = null;
             for (WrappedGoal goal : phantom.getGoalSelector().getAvailableGoals()) {
                 if (goal.getGoal().getClass().getSimpleName().equals("PhantomSweepAttackGoal")) {
@@ -28868,6 +28923,12 @@ public final class MobOracle {
                     if (event[0] == 1039) bit = true;
                 }
                 world.levelEvents.clear();
+                for (String event : world.gameEventLog) {
+                    if (event.startsWith("minecraft:flap@")) flapped = true;
+                }
+                frames.append(",\"gameEvents\":").append(world.gameEventLog.stream().map(MobOracle::jsonString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+                world.gameEventLog.clear();
                 frames.append(",\"packets\":").append(packets.stream().map(MobOracle::jsonString)
                         .collect(java.util.stream.Collectors.joining(",", "[", "]")));
                 frames.append('}');
@@ -28875,13 +28936,13 @@ public final class MobOracle {
             frames.append(']');
             // 每个场景都要真的走到自己那条分支，否则对拍等于没比。
             // Every scene must reach its own branch, or the comparison proves nothing.
-            boolean reached = burn ? burned
+            boolean reached = flapped && (burn ? burned
                     : withCat ? sawTarget && swooped && scared
-                    : sawTarget && swooped && bit;
+                    : sawTarget && swooped && bit);
             if (!reached) {
                 throw new IllegalStateException("phantom scene missed its branch: " + name
                         + " target=" + sawTarget + " swoop=" + swooped + " bit=" + bit
-                        + " burned=" + burned + " scared=" + scared);
+                        + " burned=" + burned + " scared=" + scared + " flapped=" + flapped);
             }
             out.write("{\"type\":\"phantom\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
                     + ",\"blocks\":" + blocks + ",\"start\":" + Arrays.toString(start)
@@ -31988,6 +32049,8 @@ public final class MobOracle {
                 "movement_emission_lid_boat",
                 "movement_emission_lid_minecart",
                 "movement_emission_piston_boat",
+                "movement_emission_piston_vex",
+                "movement_emission_piston_vex_odd",
                 "movement_emission_firework_slide",
                 "movement_emission_firework_ladder",
                 "movement_emission_firework_swim",
@@ -32003,6 +32066,7 @@ public final class MobOracle {
             boolean piston = scene.contains("_piston_");
             boolean boat = scene.endsWith("_boat");
             boolean cart = scene.endsWith("_minecart");
+            boolean vex = scene.contains("_vex");
             boolean slide = scene.endsWith("_slide");
             boolean ladder = scene.endsWith("_ladder");
             boolean swim = scene.endsWith("_swim");
@@ -32061,6 +32125,21 @@ public final class MobOracle {
                 entity.setPos(1.6, 64.0625, 0.5);
                 setRandom(entity, 4242L);
                 putFloat(Entity.class, entity, "moveDist", 0.7F);
+            } else if (vex) {
+                // 悬在空气上的恼鬼（不跑 AI、无重力）：`Vex.tick` 只在自己那一刻开 `noPhysics`，
+                // 活塞推它时走完整的 `move`。活塞第二刻才碰到它：`_vex` 第 19 刻起推，第 20 刻
+                // `tickCount % 4 == 0` 发 `FLAP`；`_vex_odd` 第 20 刻起推，第 21 刻不发。
+                // A vex hovering over air (no AI, no gravity): `Vex.tick` turns `noPhysics` on only
+                // during its own tick, so a piston push runs the full `move`. The piston reaches it
+                // on its second tick: `_vex` starts on tick 19, so the push on tick 20 has
+                // `tickCount % 4 == 0` and posts `FLAP`; `_vex_odd` starts on tick 20 and the push on
+                // tick 21 posts nothing.
+                var hovering = new net.minecraft.world.entity.monster.Vex(EntityTypes.VEX, world);
+                hovering.setPos(1.1, 64.5, 0.5);
+                setRandom(hovering, 4242L);
+                hovering.setNoAi(true);
+                hovering.setNoGravity(true);
+                entity = hovering;
             } else {
                 // 和 `playFirework` 一样：先取种子，构造时的初速和寿命在带种子的随机源上重跑一遍。
                 // As in `playFirework`: seed first, then replay the constructor's motion and
@@ -32100,7 +32179,7 @@ public final class MobOracle {
             List<long[]> sounds = new ArrayList<>();
             StringBuilder frames = new StringBuilder("[");
             int ticks = 40;
-            int trigger = cart ? 5 : 20;
+            int trigger = cart ? 5 : vex && !scene.endsWith("_odd") ? 19 : 20;
             for (int tick = 1; tick <= ticks; tick++) {
                 world.gameTime = 1000L + tick;
                 if (!entity.isRemoved()) {
@@ -32156,6 +32235,10 @@ public final class MobOracle {
                 soundsJson.append(Arrays.toString(sounds.get(i)).replace(" ", ""));
             }
             soundsJson.append(']');
+            boolean flapped = events.stream().anyMatch(event -> event.contains(":minecraft:flap|"));
+            if (vex && flapped == scene.endsWith("_odd")) {
+                throw new IllegalStateException("vex piston scene flapped=" + flapped + ": " + name);
+            }
             out.write("{\"type\":\"movementEmission\",\"name\":" + jsonString(name)
                     + ",\"frames\":" + frames
                     + ",\"events\":" + eventsJson
