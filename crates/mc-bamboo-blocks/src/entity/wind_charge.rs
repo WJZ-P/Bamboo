@@ -316,18 +316,22 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
             best = Some((distance, location, uid, player));
         }
     };
+    let mut parts = Vec::new();
     ctx.for_each_other_in(area, &mut |other| {
-        if other.removed || matches!(other.kind, KindPublic::WindCharge(_)) {
+        if other.removed
+            || matches!(other.kind, KindPublic::WindCharge(_))
+            || super::arrow::collect_dragon_parts(other, area, &mut parts)
+        {
             return;
         }
         // `AbstractWindCharge.canHitEntity` 先排除风弹和末影水晶，其余照
         // `AbstractHurtingProjectile.canHitEntity`：活着的生物、依附实体、船、矿车、点燃的
-        // TNT 和下落方块等，`noPhysics` 的潜影弹不算。
+        // TNT 和下落方块等，`noPhysics` 的潜影弹和生物（末影龙打中的是分体）不算。
         // `AbstractWindCharge.canHitEntity` rules out wind charges and end crystals first;
         // the rest follow `AbstractHurtingProjectile.canHitEntity`: living mobs,
         // block-attached entities, boats, minecarts, primed TNT, falling blocks and so on,
-        // but not the `noPhysics` shulker bullet.
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        // but not the `noPhysics` shulker bullet or mobs (the dragon is hit through its parts).
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0 && !mob.no_physics)
             || (other.is_nonliving_hurting_projectile_target()
                 && !matches!(other.kind, KindPublic::EndCrystal(_)))
         {
@@ -340,6 +344,9 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
             consider(player.uid, bb, true);
         }
     });
+    for (uid, bb) in parts {
+        consider(uid, bb, false);
+    }
     match (best, block) {
         (Some((_, location, uid, player)), _) => Some(WindChargeHit {
             location,
@@ -429,10 +436,11 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
                     super::post_attack::Victim::Mob(target),
                 )
             };
-            // 打中活体之后、爆炸之前 `doPostAttackEffects`：被打者的荆棘反打扔出它的人。
+            // 打中活体之后、爆炸之前 `doPostAttackEffects`：被打者的荆棘反打扔出它的人。末影龙的
+            // 分体不是活体，不跑。
             // `doPostAttackEffects` after hurting a living target and before the explosion: the
-            // victim's Thorns hits whoever threw it.
-            if hurt {
+            // victim's Thorns hits whoever threw it. A dragon part is not living and skips it.
+            if hurt && (player || !world.is_dragon_part(target)) {
                 super::post_attack::after_world_hit(world, None, victim, &damage);
             }
         }

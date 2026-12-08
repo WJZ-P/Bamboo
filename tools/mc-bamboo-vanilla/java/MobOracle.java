@@ -859,6 +859,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("projectile_contact")) {
                 cases += playProjectileContact(official, out, only);
             }
+            if (only == null || only.startsWith("melee_deflect")) {
+                cases += playMeleeDeflects(official, out, only);
+            }
             if (only == null || only.startsWith("arrow_deflect")) {
                 cases += playArrowDeflect(official, out, only);
             }
@@ -17419,16 +17422,20 @@ public final class MobOracle {
     private static int playFirework(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         // `_amethyst` 把斜射的墙换成紫水晶块：`Projectile.onHitBlock` → `AmethystBlock.onProjectileHit`
-        // 用世界随机源取音高；`_plain` 是无星烟花，不爆，贴着墙每刻再撞一次。
+        // 用世界随机源取音高；`_cactus` 换成仙人掌：`onHitBlock` 的 `entityInside` → `hurt` →
+        // `markHurt`（`syncVelocity`）；`_plain` 是无星烟花，不爆，贴着墙每刻再撞一次。
         // `_amethyst` turns the crossbow wall into an amethyst block: `Projectile.onHitBlock` →
-        // `AmethystBlock.onProjectileHit` draws the pitch from the level random; `_plain` is a
-        // starless rocket that does not explode and hits the wall again every tick.
+        // `AmethystBlock.onProjectileHit` draws the pitch from the level random; `_cactus` makes it
+        // a cactus: `onHitBlock`'s `entityInside` → `hurt` → `markHurt`; `_plain` is a starless
+        // rocket that does not explode and hits the wall again every tick.
         for (String name : List.of("firework_vertical", "firework_star_cow", "firework_crossbow_wall",
-                "firework_crossbow_amethyst", "firework_crossbow_amethyst_plain")) {
+                "firework_crossbow_amethyst", "firework_crossbow_amethyst_plain",
+                "firework_crossbow_cactus", "firework_crossbow_cactus_plain")) {
             if (only != null && !name.startsWith(only)) continue;
             boolean star = name.equals("firework_star_cow");
             boolean crossbow = name.startsWith("firework_crossbow");
             boolean amethyst = name.contains("_amethyst");
+            boolean cactus = name.contains("_cactus");
             boolean plain = name.endsWith("_plain");
             boolean hasStar = star || crossbow && !plain;
             FakeLevel level = FakeLevel.create(official);
@@ -17452,7 +17459,8 @@ public final class MobOracle {
             // 斜射场景：命中面在 (2, 64, 0) 的一堵石墙，带星烟花撞墙即爆。
             if (crossbow) {
                 level.blocks.put(BlockPos.asLong(2, 64, 0),
-                        (amethyst ? Blocks.AMETHYST_BLOCK : Blocks.STONE).defaultBlockState());
+                        (amethyst ? Blocks.AMETHYST_BLOCK : cactus ? Blocks.CACTUS : Blocks.STONE)
+                                .defaultBlockState());
             }
             // 烟花起点：竖直 / 带星在 (0.5, 64.5, 0.5)，斜射从 (0.5, 64.5, 0.5) 朝 +X 飞。
             double[] start = new double[] {0.5, 64.5, 0.5};
@@ -17544,7 +17552,11 @@ public final class MobOracle {
                         .append(star ? Double.doubleToRawLongBits(cow.getDeltaMovement().x) : 0L).append(',')
                         .append(star ? Double.doubleToRawLongBits(cow.getDeltaMovement().y) : 0L).append(',')
                         .append(star ? Double.doubleToRawLongBits(cow.getDeltaMovement().z) : 0L).append(',')
-                        .append(randomSeed(level.getRandom())).append(']');
+                        .append(randomSeed(level.getRandom())).append(',')
+                        .append(firework.syncVelocity ? 1 : 0).append(']');
+                // `ServerEntity.sendChanges` 发过速度同步就把 `syncVelocity` 清掉。
+                // `ServerEntity.sendChanges` clears `syncVelocity` once it sends the velocity.
+                firework.syncVelocity = false;
             }
             frames.append(']');
             long[] keys = level.blocks.keySet().toLongArray();
@@ -17561,7 +17573,7 @@ public final class MobOracle {
             out.write("{\"type\":\"firework\",\"name\":" + jsonString(name)
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"star\":" + star + ",\"crossbow\":" + crossbow
-                    + ",\"amethyst\":" + amethyst + ",\"plain\":" + plain
+                    + ",\"amethyst\":" + amethyst + ",\"cactus\":" + cactus + ",\"plain\":" + plain
                     + ",\"start\":[0.5,64.5,0.5],\"direction\":[1.0,0.0,0.0]"
                     + ",\"frames\":" + frames
                     + ",\"finalBlocks\":" + blocks + "}\n");
@@ -17754,6 +17766,81 @@ public final class MobOracle {
             cases++;
         }
         return cases;
+    }
+
+    /**
+     * 玩家左键可改向的投射物：大火球、旋风人的风弹、`noDeflectTicks` 走完和刚出手的玩家风弹，
+     * 带疾跑和拿矛的变体。照 `handleAttack` 的够距、穿刺武器和 `cannotAttackWithItem` 几道门后走
+     * 官方 `Player.attack`，比主人、速度、加速度、移除、攻击冷却、饥饿和所有音效。
+     * A player punches a redirectable projectile (a large fireball, a breeze wind charge, a
+     * player wind charge past or within its `noDeflectTicks`, plus sprint and spear variants)
+     * through the `handleAttack` reach, piercing-weapon and `cannotAttackWithItem` gates and the
+     * official `Player.attack`; compared on owner, velocity, power, removal, cooldown,
+     * exhaustion and every sound.
+     */
+    private static int playMeleeDeflects(Official official, Writer out, String only) throws Exception {
+        int count = 0;
+        for (String path : List.of("fireball", "fireball_spear", "breeze", "wind_charge",
+                "wind_charge_fresh", "wind_charge_fresh_sprint")) {
+            String name = "melee_deflect_" + path;
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel level = contactLevel(official);
+            for (int x = -4; x <= 4; x++) for (int z = -4; z <= 4; z++) {
+                level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+            ServerPlayer player = pigPlayer(official, level);
+            player.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
+            player.setPos(0.5, 64, 0.5);
+            player.setYRot(-70.0F);
+            player.setXRot(-10.0F);
+            player.setItemInHand(InteractionHand.MAIN_HAND,
+                    new ItemStack(path.endsWith("_spear") ? Items.IRON_SPEAR : Items.IRON_SWORD));
+            putInt(LivingEntity.class, player, "attackStrengthTicker", 20);
+            if (path.endsWith("_sprint")) player.setSprinting(true);
+            Entity target;
+            if (path.startsWith("fireball")) {
+                target = EntityTypes.FIREBALL.create(level, EntitySpawnReason.COMMAND);
+            } else if (path.startsWith("breeze")) {
+                target = EntityTypes.BREEZE_WIND_CHARGE.create(level, EntitySpawnReason.COMMAND);
+            } else {
+                target = EntityTypes.WIND_CHARGE.create(level, EntitySpawnReason.COMMAND);
+                if (!path.startsWith("wind_charge_fresh")) {
+                    putInt(net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge.class,
+                            target, "noDeflectTicks", 0);
+                }
+            }
+            target.setPos(2.0, 65.0, 0.5);
+            target.setDeltaMovement(0, 0, -0.25);
+            target.setId(FIRST_ID);
+            level.tracked.add(target);
+            level.soundLog = new ArrayList<>();
+            ItemStack held = player.getMainHandItem();
+            if (player.isWithinAttackRange(held, target.getBoundingBox(), 3.0)
+                    && !held.has(net.minecraft.core.component.DataComponents.PIERCING_WEAPON)
+                    && !player.cannotAttackWithItem(held, 5)) {
+                player.attack(target);
+            }
+            var projectile = (net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile) target;
+            List<Long> values = new ArrayList<>(List.of(
+                    projectile.getOwner() == player ? 1L : 0L,
+                    Double.doubleToRawLongBits(target.getDeltaMovement().x),
+                    Double.doubleToRawLongBits(target.getDeltaMovement().y),
+                    Double.doubleToRawLongBits(target.getDeltaMovement().z),
+                    Double.doubleToRawLongBits(projectile.accelerationPower),
+                    target.isRemoved() ? 1L : 0L,
+                    (long) getInt(LivingEntity.class, player, "attackStrengthTicker"),
+                    (long) Float.floatToRawIntBits(getFloat(net.minecraft.world.food.FoodData.class,
+                            player.getFoodData(), "exhaustionLevel"))));
+            for (long[] sound : level.soundLog) {
+                values.add(sound[0]);
+                values.add(sound[2]);
+                values.add(sound[3]);
+                values.add(sound[4]);
+            }
+            out.write("{\"type\":\"meleeDeflect\",\"name\":" + jsonString(name) + ",\"values\":" + values + "}\n");
+            count++;
+        }
+        return count;
     }
 
     private static int playBulletContacts(Official official, Writer out, String only) throws Exception {
@@ -33294,6 +33381,16 @@ public final class MobOracle {
                 // well; their `hurtServer` returns false and the arrow bounces off.
                 "projectile_vehicle_arrow_primed",
                 "projectile_vehicle_arrow_sand",
+                // 读档时带 `NoGravity` 的盔甲架：`readAdditionalSaveData` 让它 `noPhysics`，
+                // 火球类（`AbstractHurtingProjectile.canHitEntity`）都打不到，从它身上穿过去。
+                // An armour stand loaded with `NoGravity`: `readAdditionalSaveData` makes it
+                // `noPhysics`, so the fireball family (`AbstractHurtingProjectile.canHitEntity`)
+                // passes straight through it.
+                "projectile_vehicle_small_fireball_stand",
+                "projectile_vehicle_large_fireball_stand",
+                "projectile_vehicle_wither_skull_stand",
+                "projectile_vehicle_dragon_fireball_stand",
+                "projectile_vehicle_wind_charge_stand",
         };
         int written = 0;
         for (String name : names) {
@@ -33333,6 +33430,13 @@ public final class MobOracle {
                         EntityTypes.FALLING_BLOCK, world);
                 case "bullet" -> target = new net.minecraft.world.entity.projectile.ShulkerBullet(
                         EntityTypes.SHULKER_BULLET, world);
+                case "stand" -> {
+                    target = EntityTypes.ARMOR_STAND.create(world, EntitySpawnReason.LOAD);
+                    var tag = new net.minecraft.nbt.CompoundTag();
+                    tag.putBoolean("NoGravity", true);
+                    target.load(net.minecraft.world.level.storage.TagValueInput.create(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries, tag));
+                }
                 default -> target = new net.minecraft.world.entity.boss.enderdragon.EndCrystal(
                         world, 4.5, 64.0, 1.5);
             }

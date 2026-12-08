@@ -1184,6 +1184,33 @@ pub(crate) fn resolve_owner(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<Entit
     player
 }
 
+/// `Level.getEntities` 把末影龙的分体排在别的实体后面；龙本身 `isPickable` 假，投射物打中的
+/// 是分体（编号 = 龙的编号 + 1 + 下标）。`other` 是龙时把和 `area` 相交的分体记进 `parts`，
+/// 返回真，调用方就不再把龙本身当候选。
+///
+/// `Level.getEntities` lists dragon parts after the other entities; the dragon itself is not
+/// pickable, so projectiles hit its parts (id = the dragon's id + 1 + index). When `other` is a
+/// dragon, the parts meeting `area` go into `parts` and this returns true, so the caller skips
+/// the dragon itself.
+pub(crate) fn collect_dragon_parts(
+    other: &super::store::EntityPublic,
+    area: Aabb,
+    parts: &mut Vec<(EntityUid, Aabb)>,
+) -> bool {
+    let KindPublic::Mob(mob) = &other.kind else {
+        return false;
+    };
+    let Some(boxes) = &mob.dragon_parts else {
+        return false;
+    };
+    for (index, bb) in boxes.iter().enumerate() {
+        if bb.intersects(area) {
+            parts.push((other.uid + 1 + index as i32, *bb));
+        }
+    }
+    true
+}
+
 pub(crate) fn player_box(player: &PlayerView) -> Aabb {
     let p = player.position;
     let half = f64::from(0.6_f32) / 2.0;

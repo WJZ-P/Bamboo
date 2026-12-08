@@ -102,6 +102,43 @@ impl Report {
     }
 }
 
+/// 玩家左键可改向的投射物：`melee_deflect_<路径>`，路径见
+/// [`mc_bamboo_game::replay_melee_projectile`]。
+///
+/// A player punching a redirectable projectile: `melee_deflect_<path>`, with the paths of
+/// [`mc_bamboo_game::replay_melee_projectile`].
+#[derive(Debug, Deserialize)]
+pub(super) struct MeleeCase {
+    name: String,
+    values: Vec<i64>,
+}
+
+impl Report {
+    pub(super) fn melee_deflect(&mut self, case: &MeleeCase) {
+        self.cases += 1;
+        let path = case.name.strip_prefix("melee_deflect_").unwrap();
+        let actual = mc_bamboo_game::replay_melee_projectile(path);
+        if case.values != actual {
+            self.mismatch(format!(
+                "{} official {:?}, bamboo {actual:?}",
+                case.name, case.values
+            ));
+        }
+        // 刚出手的玩家风弹和拿矛的那一下打不回去，别的都要打回去（主人换成玩家）。
+        // A fresh player wind charge and a spear hit are not sent back; every other path is
+        // (the player becomes the owner).
+        let refused = path.starts_with("wind_charge_fresh") || path.ends_with("_spear");
+        if (actual[0] != 0) == refused {
+            self.mismatch(format!(
+                "{} did not exercise the intended deflection",
+                case.name
+            ));
+        }
+        self.steps += 1;
+        println!("{}: 1 attack", case.name);
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct BulletCase {
     name: String,

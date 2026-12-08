@@ -718,14 +718,33 @@ pub fn explode(me: &mut Entity, world: &mut World<'_>, hit: Option<FireworkHit>)
     if let Some(uid) = hit.and_then(|hit| hit.target) {
         super::throwable_hit::redirect(me, world, uid);
     }
+    // `onHitBlock` 先对撞上的方块跑 `entityInside(level, pos, this, NOOP, true)`，再看爆不爆。
+    // 效果收集器是 `NOOP`：炼药锅、岩浆锅只往收集器里放，什么都不做；营火只伤活体，漏斗只收
+    // 物品，睡莲只认船，瓶子草只认劫掠兽，传送门、火、浆果丛这些没有碰撞，撞不上。剩下仙人掌
+    // 直接 `hurt` → `Projectile.hurtServer` 只 `markHurt`。蜂蜜块的滑落和大型垂滴叶的倾斜
+    // 这一层对任何实体都还没建模，这里也不做。
+    // `onHitBlock` first runs `entityInside(level, pos, this, NOOP, true)` on the block it hit,
+    // before deciding on the explosion. The applier is `NOOP`: cauldrons and lava cauldrons
+    // only feed the applier and do nothing, campfires only hurt the living, hoppers only take
+    // items, lily pads only boats, pitcher crops only ravagers, and portals, fire or berry
+    // bushes have no collision to hit. That leaves the cactus, whose direct `hurt` reaches
+    // `Projectile.hurtServer`, which only marks the rocket hurt. Honey-block sliding and big
+    // dripleaf tilting are not modelled for any entity at this layer, so not here either.
+    if let Some(FireworkHit {
+        block: Some(block), ..
+    }) = hit
+        && world
+            .block_state(block.pos)
+            .is(mc_bamboo_data::blocks::CACTUS)
+    {
+        me.mark_hurt_sync();
+    }
     let explodes = hit.is_none_or(|hit| hit.target.is_some() || has_explosion(me));
     let EntityKind::FireworkRocket(firework) = &mut me.kind else {
         return;
     };
     let owner = firework.owner;
     if explodes {
-        // `onHitBlock` 里命中方块还要先跑一遍 `entityInside`（营地火、炼药锅这些）。
-        // 对拍场景只有石墙，方块实体为空，这里按无效果跳过。
         firework.exploded = true;
         world.game_event_with_entity(
             crate::game_event::GameEvent::Explode,

@@ -270,7 +270,9 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFi
                         .map(|(index, bb)| (other.uid + 1 + index as i32, *bb)),
                 );
             }
-        } else if mob.health > 0.0 {
+        } else if mob.health > 0.0 && !mob.no_physics {
+            // `AbstractHurtingProjectile.canHitEntity` 不打 `noPhysics` 的生物。
+            // `AbstractHurtingProjectile.canHitEntity` skips `noPhysics` mobs.
             consider(other.uid, other.bounding_box());
         }
     });

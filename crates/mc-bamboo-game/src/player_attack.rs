@@ -147,6 +147,99 @@ pub fn replay_bullet_attack(far: bool) -> [i64; 5] {
     ]
 }
 
+/// 重放玩家左键一个 `#redirectable_projectile`：`fireball` 是大火球，`breeze` 是旋风人的风弹，
+/// `wind_charge` 是 `noDeflectTicks` 走完的玩家风弹，`wind_charge_fresh` 是刚出手的；后缀
+/// `_sprint` 时玩家在疾跑，`_spear` 时手里是矛。记录主人是不是玩家、速度、加速度、是否移除、
+/// 攻击冷却、饥饿消耗，以及每个音效的编号和坐标。
+///
+/// Replay a player punching a `#redirectable_projectile`: `fireball` is a large fireball,
+/// `breeze` a breeze wind charge, `wind_charge` a player wind charge past its `noDeflectTicks`
+/// and `wind_charge_fresh` one just thrown; a `_sprint` suffix makes the player sprint and
+/// `_spear` puts a spear in the hand. Records whether the player owns it, the velocity, the
+/// acceleration, removal, the attack cooldown, the exhaustion and each sound's id and position.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_melee_projectile(path: &str) -> Vec<i64> {
+    use mc_bamboo_blocks::entity::{
+        Entity, EntityKind,
+        wind_charge::{WindCharge, WindChargeVariant},
+    };
+    let mut region = Region::new(2, 20, false);
+    let id = PlayerId(1);
+    let mut player = Player::new(
+        id,
+        uuid::Uuid::from_u128(1),
+        "Rider".into(),
+        GameMode::Survival,
+        mc_bamboo_protocol::packet::play::ClientInformation::default(),
+        Vec3::new(0.5, 64.0, 0.5),
+    );
+    player.yaw = -70.0;
+    player.pitch = -10.0;
+    player.inventory.slots[36] = ItemStack::new(
+        if path.ends_with("_spear") {
+            items::IRON_SPEAR
+        } else {
+            items::IRON_SWORD
+        },
+        1,
+    );
+    player.attack_strength_ticker = 20;
+    region.insert_player(player);
+    if path.ends_with("_sprint") {
+        entity_sync::set_sprinting(&mut region, id, true);
+    }
+    let kind = if path.starts_with("fireball") {
+        EntityKind::LargeFireball(Box::default())
+    } else {
+        let variant = if path.starts_with("breeze") {
+            WindChargeVariant::Breeze
+        } else {
+            WindChargeVariant::Player
+        };
+        let mut charge = WindCharge::new(variant);
+        if !path.starts_with("wind_charge_fresh") {
+            charge.no_deflect_ticks = 0;
+        }
+        EntityKind::WindCharge(Box::new(charge))
+    };
+    let mut target = Entity::new(kind, Vec3::new(2.0, 65.0, 0.5));
+    target.delta = Vec3::new(0.0, 0.0, -0.25);
+    let target = region.entities.spawn(target);
+    region.sound_effects.clear();
+    on_attack(&mut region, id, target);
+    player_exhaustion::flush(&mut region);
+    let state = region.entities.get(target).expect("still listed");
+    let (owner, power) = match &state.kind {
+        EntityKind::LargeFireball(fireball) => {
+            (fireball.core.owner, fireball.core.acceleration_power)
+        }
+        EntityKind::WindCharge(charge) => (charge.owner, charge.acceleration_power),
+        _ => unreachable!("only redirectable projectiles"),
+    };
+    let player = &region.players[&id];
+    let mut values = vec![
+        i64::from(owner == Some(id.0)),
+        state.delta.x.to_bits() as i64,
+        state.delta.y.to_bits() as i64,
+        state.delta.z.to_bits() as i64,
+        power.to_bits() as i64,
+        i64::from(state.removed),
+        i64::from(player.attack_strength_ticker),
+        i64::from(player.health.food.exhaustion.to_bits()),
+    ];
+    for effect in &region.sound_effects {
+        if let mc_bamboo_blocks::Effect::Sound { sound, x, y, z, .. } = *effect {
+            values.extend([
+                i64::from(sound),
+                x.to_bits() as i64,
+                y.to_bits() as i64,
+                z.to_bits() as i64,
+            ]);
+        }
+    }
+    values
+}
+
 /// `ServerGamePacketListenerImpl.handlePunch`：`resetAttackStrengthTicker()`，
 /// 挥空也重置攻击冷却。
 ///
@@ -547,9 +640,9 @@ fn collect_mace_targets(region: &Region, attacker: PlayerId, enemy: &Enemy) -> V
 /// `MaceItem.hurtEnemy`'s smash tail: area knockback and the landing sound, called
 /// after a landed hit but before `post_attack_effects`.
 fn mace_smash_effects(world: &mut World<'_>, plan: &AttackPlan) {
-    // `levelEvent(2013, target.getOnPos(), 750)`：地面撞击事件。
-    let event_pos = BlockPos::containing(plan.enemy_position);
-    world.level_event(2013, event_pos, 750);
+    // `levelEvent(2013, target.getOnPos(), 750)`：地面撞击事件，位置是被打者的 `getOnPos()`。
+    // `levelEvent(2013, target.getOnPos(), 750)`: the ground impact at the enemy's `getOnPos()`.
+    world.level_event(2013, plan.enemy_on_pos, 750);
     // 落地音效三档：目标着地且摔落 > 5 格重音，否则普通落地音；空中是挥空音。
     let fall = plan.smash_fall_distance;
     let name = if plan.enemy_on_ground {
@@ -725,6 +818,28 @@ struct Enemy {
     ///
     /// Compared by the mace area knockback's `isOwnedBy(enemy)` against candidate pets.
     uuid: [u8; 16],
+    /// `getOnPos()`，重锤 `levelEvent(2013, enemy.getOnPos(), 750)` 的位置，见 [`on_pos`]。
+    ///
+    /// `getOnPos()`, where the mace's `levelEvent(2013, enemy.getOnPos(), 750)` goes; see
+    /// [`on_pos`].
+    on_pos: BlockPos,
+}
+
+/// `Entity.getOnPos()`（偏移 `1e-5`）：有 `mainSupportingBlockPos` 时就是它，没有时是
+/// `(floor(x), floor(y - 1e-5), floor(z))`。脚正好踩在方块顶上时这一格是下面那块，不是
+/// `BlockPos.containing(position)`。
+///
+/// `Entity.getOnPos()` (offset `1e-5`): the `mainSupportingBlockPos` when there is one, else
+/// `(floor(x), floor(y - 1e-5), floor(z))`. Feet resting on a block top give the block below,
+/// not `BlockPos.containing(position)`.
+fn on_pos(position: Vec3, supporting: Option<BlockPos>) -> BlockPos {
+    supporting.unwrap_or_else(|| {
+        BlockPos::new(
+            mth::floor(position.x),
+            mth::floor(position.y - f64::from(1.0e-5_f32)),
+            mth::floor(position.z),
+        )
+    })
 }
 
 /// 编号是某条末影龙的分体时，分体的位置和尺寸（类型按龙算，`EnderDragonPart` 的
@@ -768,12 +883,24 @@ fn dragon_part_target(region: &Region, entity_id: i32) -> Option<TargetInfo> {
             dimensions: public.kind.dimensions(),
             on_ground: public.on_ground,
             uuid: public.uuid,
+            on_pos: on_pos(public.position, supporting_block(region, owner)),
         }),
         vehicle: false,
     })
 }
 
-fn mob_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> TargetInfo {
+/// 实体表里一行的 `mainSupportingBlockPos`。
+///
+/// The `mainSupportingBlockPos` of a row in the entity table.
+fn supporting_block(region: &Region, uid: i32) -> Option<BlockPos> {
+    let row = region.entities.row_of(uid)?;
+    region.entities.row_at(row)?.state.main_supporting_block
+}
+
+fn mob_target(
+    public: &mc_bamboo_blocks::entity::EntityPublic,
+    supporting: Option<BlockPos>,
+) -> TargetInfo {
     let is_living = matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_));
     let health = match &public.kind {
         mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.health,
@@ -785,6 +912,7 @@ fn mob_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> TargetInfo {
         dimensions: public.kind.dimensions(),
         on_ground: public.on_ground,
         uuid: public.uuid,
+        on_pos: on_pos(public.position, supporting),
     });
     let vehicle = matches!(
         public.kind,
@@ -854,6 +982,10 @@ struct AttackPlan {
     ///
     /// The `hurtEnemy` subject's position: `levelEvent`'s `getOnPos` and the knockback distances.
     enemy_position: Vec3,
+    /// `hurtEnemy` 对象的 `getOnPos()`，`levelEvent(2013)` 的位置。
+    ///
+    /// The `hurtEnemy` subject's `getOnPos()`, where `levelEvent(2013)` goes.
+    enemy_on_pos: BlockPos,
     /// 范围击退的候选，见 [`collect_mace_targets`]。
     mace_targets: Vec<MaceTarget>,
 }
@@ -912,7 +1044,16 @@ fn attack_inner(
     ) {
         return;
     }
-    if try_deflect_projectile(region, id, entity_id, eye, game_mode, entity_reach, &held) {
+    if try_deflect_projectile(
+        region,
+        id,
+        entity_id,
+        eye,
+        game_mode,
+        entity_reach,
+        &held,
+        ticker,
+    ) {
         return;
     }
     let Some(target) = resolve_target(region, id, entity_id, eye, game_mode, entity_reach, &held)
@@ -1153,16 +1294,23 @@ fn attack_without_damage(region: &mut Region, id: PlayerId, held: &ItemStack, ti
     interaction::send_effects(region, Some(id), &effects);
 }
 
-/// `Player.attack` → `deflectProjectile`：`#redirectable_projectile` 里建模了的大火球。
-/// `cannotAttack` 对它为假，先 `onAttack()` 把充能清零，再 `AIM_DEFLECT`（速度换成玩家的视线、
-/// 主人换成玩家），在玩家位置放 `PLAYER_ATTACK_NODAMAGE`，不再往下走攻击。返回 `true` 表示
-/// 这一下已经由投射物接住。
+/// `Player.attack` → `deflectProjectile`：`#redirectable_projectile`（大火球、两种风弹）。
+/// `handleAttack` 先挡掉穿刺武器和 `cannotAttackWithItem`；`cannotAttack` 对它们为假，先
+/// `onAttack()` 把充能清零，再 `AIM_DEFLECT`（速度换成玩家的视线、主人换成玩家），成功时在
+/// 玩家位置放 `PLAYER_ATTACK_NODAMAGE`，不再往下走攻击。玩家的风弹 `noDeflectTicks` 没走完时
+/// `WindCharge.deflect` 拒绝，`Player.attack` 接着往下走：`AbstractHurtingProjectile.hurtServer`
+/// 恒假（也不 `markHurt`），于是和交互实体一样是一遍没有伤害的攻击。返回 `true` 表示这一下
+/// 已经由投射物接住。
 ///
-/// `Player.attack` → `deflectProjectile` for the modelled `#redirectable_projectile`, the
-/// large fireball. `cannotAttack` is false for it, so `onAttack()` resets the charge first,
-/// then `AIM_DEFLECT` (the player's look becomes the velocity and the player the owner) and
-/// `PLAYER_ATTACK_NODAMAGE` at the player; the attack goes no further. Returns `true` when
-/// the projectile took the hit.
+/// `Player.attack` → `deflectProjectile` for the `#redirectable_projectile` entities, the
+/// large fireball and both wind charges. `handleAttack` first turns away piercing weapons and
+/// `cannotAttackWithItem`; `cannotAttack` is false for them, so `onAttack()` resets the charge,
+/// then `AIM_DEFLECT` (the player's look becomes the velocity and the player the owner) and on
+/// success `PLAYER_ATTACK_NODAMAGE` at the player; the attack goes no further. While a player
+/// wind charge's `noDeflectTicks` runs `WindCharge.deflect` refuses and `Player.attack` carries
+/// on: `AbstractHurtingProjectile.hurtServer` is always false (with no `markHurt`), so it is an
+/// attack without damage, as for interactions. Returns `true` when the projectile took the hit.
+#[allow(clippy::too_many_arguments)]
 fn try_deflect_projectile(
     region: &mut Region,
     id: PlayerId,
@@ -1171,14 +1319,12 @@ fn try_deflect_projectile(
     game_mode: GameMode,
     entity_reach: f32,
     held: &ItemStack,
+    ticker: i32,
 ) -> bool {
     let Some(public) = region.entities.public_at(entity_id) else {
         return false;
     };
-    if !matches!(
-        public.kind,
-        mc_bamboo_blocks::entity::KindPublic::LargeFireball(_)
-    ) {
+    if !public.is_redirectable_projectile() {
         return false;
     }
     if public.removed {
@@ -1201,24 +1347,37 @@ fn try_deflect_projectile(
     let Some(player) = region.players.get_mut(&id) else {
         return true;
     };
+    // `handleAttack`：穿刺武器和 `cannotAttackWithItem(item, 5)` 在 `Player.attack` 之前就返回。
+    // `handleAttack`: piercing weapons and `cannotAttackWithItem(item, 5)` return before
+    // `Player.attack`.
+    if has_piercing_weapon(held) || cannot_attack_with_item(ticker, held, strength_delay(player)) {
+        return true;
+    }
     // `onAttack()` → `resetOnlyAttackStrengthTicker()`。
     player.attack_strength_ticker = 0;
     let look = Vec3::view_vector(player.yaw, player.pitch);
     let uuid = *player.uuid.as_bytes();
     let position = player.position();
-    let effects = {
+    let (deflected, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        if world.deflect_redirectable_projectile(entity_id, id.0, uuid, look) {
+        let deflected = world.deflect_redirectable_projectile(entity_id, id.0, uuid, look);
+        if deflected {
             push_sound(
                 &mut world,
                 position,
                 "minecraft:entity.player.attack.nodamage",
             );
         }
-        world.into_effects()
+        (deflected, world.into_effects())
     };
     interaction::send_effects(region, Some(id), &effects);
+    if !deflected {
+        // 附魔伤害只按 `#sensitive_to_*` 加成，风弹不在里面，和交互实体一样。
+        // Enchanted damage only adds for `#sensitive_to_*`, which holds no wind charge, as
+        // for interactions.
+        attack_without_damage(region, id, held, ticker);
+    }
     true
 }
 
@@ -1255,7 +1414,7 @@ fn resolve_target(
         let bounds = public.bounding_box();
         return range
             .is_in_range(eye, bounds, ATTACK_RANGE_BUFFER, creative)
-            .then(|| mob_target(public));
+            .then(|| mob_target(public, supporting_block(region, entity_id)));
     }
     // 末影龙的分体：客户端打的是 `龙的编号 + 1 + 下标`（`level.getEntityOrPart`），够不够得着
     // 按分体自己的碰撞盒算；伤害由 `hurtServer` 交给龙按分体分派。
@@ -1325,6 +1484,7 @@ fn resolve_target(
                 dimensions,
                 on_ground: other.on_ground,
                 uuid: *other.uuid.as_bytes(),
+                on_pos: on_pos(other.position(), other.motion.supporting_block),
             }),
             vehicle: false,
         })
@@ -1578,6 +1738,10 @@ fn plan_attack(
             .enemy
             .as_ref()
             .map_or(target.position, |enemy| enemy.position),
+        enemy_on_pos: target
+            .enemy
+            .as_ref()
+            .map_or(BlockPos::containing(target.position), |enemy| enemy.on_pos),
         mace_targets,
     })
 }
@@ -2281,6 +2445,17 @@ enum SpearTarget {
     /// `AbstractHurtingProjectile.hurtServer` is always false, `stabAttack` returns false and
     /// nothing happens.
     Redirectable,
+    /// 末影龙的分体（编号 = 龙的编号 + 1 + 下标）。龙本身 `isPickable` 假，矛刺到的是分体；
+    /// `EnderDragonPart.hurtServer` 交给龙按分体分派伤害，击退是分体自己的 `Entity.push`
+    /// （分体不 tick，看不出来）。它不是 `LivingEntity`，但 `itemAttackInteraction` 把
+    /// `hurtEnemy` 换成龙本体，照样扣耐久、记 `ITEM_USED`。
+    ///
+    /// An ender dragon part (id = the dragon's id + 1 + index). The dragon itself is not
+    /// pickable, so the spear meets its parts; `EnderDragonPart.hurtServer` hands the damage to
+    /// the dragon per part, and the knockback is the part's own `Entity.push` (parts do not
+    /// tick, so nothing shows). It is no `LivingEntity`, yet `itemAttackInteraction` swaps
+    /// `hurtEnemy` to the dragon itself, which still spends durability and awards `ITEM_USED`.
+    DragonPart,
 }
 
 /// 一次穿刺命中的目标。
@@ -2391,7 +2566,7 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
             let knockback = setup.spec.deals_knockback;
             let landed = match target.target {
                 SpearTarget::Living => stab_hit(&mut world, id, &setup, target),
-                SpearTarget::Vehicle | SpearTarget::Fragile => {
+                SpearTarget::Vehicle | SpearTarget::Fragile | SpearTarget::DragonPart => {
                     // 不在用物品：`magicBoost × s`、`base × baseDamageScaleFactor`。
                     // Not using an item: `magicBoost × s`, `base × baseDamageScaleFactor`.
                     let magic = damage_bonus(&setup.held, target.entity_type) * setup.s;
@@ -2636,6 +2811,7 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
             .and_then(|player| player.riding.vehicle),
     );
     let mut candidates: Vec<(Aabb, SpearHit, Option<BlockPos>)> = Vec::new();
+    let mut parts = Vec::new();
     region
         .entities
         .for_each_row_by_home_section(area, None, &mut |row| {
@@ -2649,6 +2825,29 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
                 may_interact: false,
                 cushion,
             };
+            // `Level.getEntities` 把末影龙的分体排在别的实体后面；龙本身 `isPickable` 假。
+            // `Level.getEntities` lists dragon parts after the other entities; the dragon
+            // itself is not pickable.
+            if let KindPublic::Mob(mob) = &public.kind
+                && let Some(boxes) = &mob.dragon_parts
+            {
+                for (index, bb) in boxes.iter().enumerate() {
+                    if bb.intersects(area) {
+                        parts.push((
+                            *bb,
+                            SpearHit {
+                                id: public.uid + 1 + index as i32,
+                                entity_type: public.kind.entity_type(),
+                                is_player: false,
+                                health: 0.0,
+                                target: SpearTarget::DragonPart,
+                            },
+                            None,
+                        ));
+                    }
+                }
+                return;
+            }
             let (target, health, attach_pos) = match (&public.kind, &row.state.kind) {
                 (KindPublic::Mob(mob), _) if mob.health > 0.0 => {
                     (SpearTarget::Living, mob.health, None)
@@ -2749,6 +2948,7 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
             ));
         }
     }
+    candidates.append(&mut parts);
     // 逐目标命中判定（借 `block_level` 做遮挡）。
     let context = spear_collision_context(setup);
     let mut hits = Vec::new();
@@ -2823,12 +3023,13 @@ fn stab_hit(
 }
 
 /// `Player.stabAttack` 打船、矿车、末影水晶或潜影弹（[`SpearTarget::Fragile`]，挨打就没，击退和
-/// 载具一样是 `Entity.push`）：`hurtOrSimulate` 走 `VehicleEntity.hurtServer`（和普通攻击、
+/// 载具一样是 `Entity.push`），或末影龙的分体（[`SpearTarget::DragonPart`]）：`hurtOrSimulate` 走 `VehicleEntity.hurtServer`（和普通攻击、
 /// 爆炸、投射物共用 [`World::hurt_vehicle_directly`]），击退是 `Entity.push`。受伤了还要跑
 /// 武器的 `doPostAttackEffectsWithItemSource`（火焰附加点着载具）。返回 `stabAttack` 的结果：
 /// 受伤或带击退都算命中。
 ///
-/// `Player.stabAttack` on a boat or minecart: `hurtOrSimulate` runs `VehicleEntity.hurtServer`
+/// `Player.stabAttack` on a boat or minecart (end crystals, shulker bullets and dragon parts go
+/// through `World::hurt_mob` instead): `hurtOrSimulate` runs `VehicleEntity.hurtServer`
 /// (shared with melee, explosions and projectiles through [`World::hurt_vehicle_directly`]) and
 /// the knockback is `Entity.push`. A hurt vehicle also gets the weapon's
 /// `doPostAttackEffectsWithItemSource` (Fire Aspect sets it alight). Returns what `stabAttack`
@@ -2852,11 +3053,15 @@ fn stab_vehicle(
         if let Ok(weapon) = u16::try_from(setup.held.item) {
             source = source.with_weapon(weapon);
         }
-        if target.target == SpearTarget::Fragile {
+        if matches!(
+            target.target,
+            SpearTarget::Fragile | SpearTarget::DragonPart
+        ) {
             // `EndCrystal.hurtServer` 挨打就炸、`ShulkerBullet.hurtServer` 挨打就碎，
-            // `World::hurt_mob` 分给它们。
+            // `EnderDragonPart.hurtServer` 交给龙按分体分派，`World::hurt_mob` 分给它们。
             // `EndCrystal.hurtServer` blows up and `ShulkerBullet.hurtServer` breaks on any
-            // hit; `World::hurt_mob` dispatches to them.
+            // hit, and `EnderDragonPart.hurtServer` hands the damage to the dragon per part;
+            // `World::hurt_mob` dispatches to them.
             world.hurt_mob(target.id, source, amount)
         } else {
             world.hurt_vehicle_directly(target.id, &source, amount)
@@ -2996,14 +3201,18 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
         }
         // 载具和依附实体不是 `LivingEntity`：`setLastHurtMob` 记成空，`itemAttackInteraction`
         // 没有 `hurtEnemy`（不掉耐久、不记 `ITEM_USED`），`damageStatsAndHearts` 什么都不做，
-        // 只剩饥饿。
+        // 只剩饥饿。末影龙的分体也不是，但 `hurtEnemy` 换成龙本体照样跑。
         // Vehicles and attached entities are not a `LivingEntity`: `setLastHurtMob` stores
         // null, `itemAttackInteraction` has no `hurtEnemy` (no durability, no `ITEM_USED`) and
-        // `damageStatsAndHearts` does nothing, leaving only the exhaustion.
+        // `damageStatsAndHearts` does nothing, leaving only the exhaustion. Nor is a dragon
+        // part, but its `hurtEnemy` still runs on the dragon itself.
         if target.target != SpearTarget::Living {
             if let Some(player) = region.players.get_mut(&id) {
                 let now = player.entity_ticks;
                 player.combat_memory.set_last_hurt_mob(None, now);
+            }
+            if target.target == SpearTarget::DragonPart {
+                dragon_part_hurt_enemy(region, id, &setup.held);
             }
             player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
             continue;
@@ -3028,6 +3237,22 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
         }
         player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
     }
+}
+
+/// 矛刺到末影龙分体时 `itemAttackInteraction` 的 `hurtEnemy`：对象换成龙本体，带 `WEAPON`
+/// 组件的武器记一次 `ITEM_USED`，主手扣 1 点耐久。
+///
+/// `itemAttackInteraction`'s `hurtEnemy` when a spear meets a dragon part: the dragon itself is
+/// the enemy, so a `WEAPON` item awards `ITEM_USED` and the main hand spends one durability.
+fn dragon_part_hurt_enemy(region: &mut Region, id: PlayerId, held: &ItemStack) {
+    if weapon_component(held) {
+        item_use_stats::award(region, id, held.item);
+    }
+    durability::run(region, id, Hand::Main, |region| {
+        let (mut level, ticks) = region.block_level();
+        let world = World::new(&mut level, ticks);
+        mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
+    });
 }
 
 /// `LivingEntity.postPiercingAttack` → `EnchantmentHelper.doPostPiercingAttackEffects`：
@@ -3305,14 +3530,16 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
                         }
                     }
                 }
-                SpearTarget::Vehicle | SpearTarget::Fragile => stab_vehicle(
-                    &mut world,
-                    id,
-                    &setup,
-                    hit,
-                    plan.damage.then_some(plan.dmg_amt + magic),
-                    plan.knockback,
-                ),
+                SpearTarget::Vehicle | SpearTarget::Fragile | SpearTarget::DragonPart => {
+                    stab_vehicle(
+                        &mut world,
+                        id,
+                        &setup,
+                        hit,
+                        plan.damage.then_some(plan.dmg_amt + magic),
+                        plan.knockback,
+                    )
+                }
                 SpearTarget::Attached {
                     may_interact,
                     cushion,
@@ -3351,6 +3578,9 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
             if let Some(player) = region.players.get_mut(&id) {
                 let now = player.entity_ticks;
                 player.combat_memory.set_last_hurt_mob(None, now);
+            }
+            if target.target == SpearTarget::DragonPart {
+                dragon_part_hurt_enemy(region, id, &setup.held);
             }
             player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
             continue;
@@ -4209,6 +4439,49 @@ mod tests {
         assert_eq!(player.pending_exhaustion, ATTACK_EXHAUSTION);
     }
 
+    /// 重锤下砸的 `levelEvent(2013, enemy.getOnPos(), 750)`：脚正踩在方块顶上（y = 64）、没有
+    /// `mainSupportingBlockPos` 时是下面那格（y = 63），有时就是它；不是 `containing(position)`。
+    /// 改坏确认：换回 `BlockPos::containing(enemy_position)` 时这条失败。
+    ///
+    /// The mace smash's `levelEvent(2013, enemy.getOnPos(), 750)`: feet resting on a block top
+    /// (y = 64) without a `mainSupportingBlockPos` give the cell below (y = 63), and the
+    /// supporting block when there is one; never `containing(position)`.
+    #[test]
+    fn a_mace_smash_event_sits_at_the_enemys_on_pos() {
+        use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+        for supporting in [None, Some(BlockPos::new(1, 63, 2))] {
+            let mut region = Region::new(2, 20, false);
+            let held = stack(mc_bamboo_data::items::MACE);
+            let mut player = player_holding(GameMode::Survival, held.clone());
+            player.attack_strength_ticker = 100;
+            player.on_ground = false;
+            player.motion.fall_distance = 2.0;
+            region.insert_player(player);
+            let id = PlayerId(1);
+            let mut cow = Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 64.0, 2.0));
+            cow.main_supporting_block = supporting;
+            let cow = region.entities.spawn(cow);
+            let eye = Vec3::new(0.5, 64.0 + f64::from(1.62_f32), 0.5);
+            let target = resolve_target(&region, id, cow, eye, GameMode::Survival, 3.0, &held)
+                .expect("够得着");
+            let request = AttackRequest {
+                id,
+                entity_id: cow,
+                held,
+                ticker: 100,
+                position: Vec3::new(0.5, 64.0, 0.5),
+                yaw: 0.0,
+                base_damage_override: None,
+            };
+            let plan = plan_attack(&mut region, &target, &request).expect("下砸");
+            assert!(plan.smash);
+            assert_eq!(
+                plan.enemy_on_pos,
+                supporting.unwrap_or(BlockPos::new(0, 63, 2))
+            );
+        }
+    }
+
     /// 重锤下砸打龙的分体：`MaceItem.hurtEnemy` 的对象是龙本体，范围击退的中心是龙、不推龙
     /// 自己；攻击者照样拿到下砸冲量。
     ///
@@ -4238,6 +4511,53 @@ mod tests {
         player.attack_strength_ticker = 100;
         region.insert_player(player);
         (region, PlayerId(1))
+    }
+
+    /// 矛刺末影龙：龙本身 `isPickable` 假，刺到的是分体（`Level.getEntities` 把它们排在最后）。
+    /// `EnderDragonPart` 不是 `LivingEntity`：`setLastHurtMob` 记成空、不记 `DAMAGE_DEALT`；
+    /// `hurtEnemy` 换成龙本体，照样记 `ITEM_USED`、扣 1 点耐久，伤害由龙按分体分派。改坏确认：
+    /// 候选不收分体、龙本身照生物算时这条失败。
+    ///
+    /// A spear meets an ender dragon's parts, not the dragon: the dragon is not pickable and
+    /// `Level.getEntities` lists the parts last. `EnderDragonPart` is no `LivingEntity`, so
+    /// `setLastHurtMob` stores nothing and `DAMAGE_DEALT` is not awarded, while `hurtEnemy` moves
+    /// on to the dragon itself (one `ITEM_USED`, one durability point) and the dragon takes the
+    /// damage per part.
+    #[test]
+    fn a_spear_stab_meets_dragon_parts_instead_of_the_dragon() {
+        use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+        use mc_bamboo_data::{items::IRON_SPEAR, registries::custom_stat::DAMAGE_DEALT};
+        let (mut region, id) = spear_region(GameMode::Survival);
+        let mut dragon = Entity::by_mob_type(MobType::EnderDragon, Vec3::new(0.5, 64.0, 4.0));
+        if let Some(mob) = dragon.kind.mob_mut() {
+            for (index, part) in mob.dragon.parts.iter_mut().enumerate() {
+                part.position = if index == 0 {
+                    Vec3::new(0.5, 65.0, 2.5)
+                } else {
+                    Vec3::new(0.5, 64.0, 40.0)
+                };
+            }
+        }
+        let dragon = region.entities.spawn(dragon);
+
+        on_stab(&mut region, id);
+
+        let health = region
+            .entities
+            .get(dragon)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.health))
+            .expect("龙");
+        assert!(health < 200.0, "龙头分体把伤害交给龙：{health}");
+        let player = region.players.get_mut(&id).expect("攻击者");
+        assert_eq!(player.item_use_stats.custom(DAMAGE_DEALT), 0);
+        assert_eq!(player.item_use_stats.item_used(IRON_SPEAR), 1);
+        let slot = player.inventory.hand_slot(Hand::Main);
+        assert_eq!(
+            mc_bamboo_blocks::durability::damage_of(&player.inventory.slots[slot]),
+            Some(1)
+        );
+        let now = player.entity_ticks;
+        assert_eq!(player.combat_memory.view(now).last_hurt_mob, None);
     }
 
     /// `PiercingWeapon.canHitEntity` 只要 `canBeHitByProjectile`：船也算，`Player.stabAttack`
@@ -4469,6 +4789,29 @@ mod tests {
                 assert_eq!(player.pending_exhaustion, ATTACK_EXHAUSTION);
             }
         }
+    }
+
+    /// 拿矛左键大火球：`handleAttack` 碰到穿刺武器直接返回，火球不被打回去、冷却不清零。
+    ///
+    /// A spear in the hand: `handleAttack` returns on a piercing weapon, so the fireball is not
+    /// sent back and the cooldown stays.
+    #[test]
+    fn a_spear_in_hand_does_not_punch_a_fireball_back() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+        let (mut region, id) = spear_region(GameMode::Survival);
+        let fireball = region.entities.spawn(Entity::new(
+            EntityKind::LargeFireball(Box::default()),
+            Vec3::new(0.5, 65.3, 2.0),
+        ));
+
+        on_attack(&mut region, id, fireball);
+
+        let EntityKind::LargeFireball(state) = &region.entities.get(fireball).expect("还在").kind
+        else {
+            panic!("大火球");
+        };
+        assert_eq!(state.core.owner, None);
+        assert_eq!(region.players[&id].attack_strength_ticker, 100);
     }
 
     /// `Invulnerable` 的画 `isInvulnerableToPiercingWeapon`，射线直接穿过：不然生存模式的矛

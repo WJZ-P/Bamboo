@@ -343,11 +343,13 @@ fn rotate_towards_movement(me: &mut Entity) {
 }
 
 /// `ProjectileUtil.getHitResultOnMoveVector`：`canHitEntity` 排除没离开的主人和 `noPhysics`
-/// 的潜影弹；末影水晶、点燃的 TNT 和下落方块照 `canBeHitByProjectile()` 能打中。
+/// 的实体（潜影弹、末影龙、无重力的盔甲架等）；末影水晶、点燃的 TNT 和下落方块照
+/// `canBeHitByProjectile()` 能打中。末影龙本身打不到，打中的是排在别的实体后面的分体。
 ///
 /// `ProjectileUtil.getHitResultOnMoveVector`: `canHitEntity` skips an owner not yet left and
-/// the `noPhysics` shulker bullet; end crystals, primed TNT and falling blocks are hit through
-/// `canBeHitByProjectile()`.
+/// `noPhysics` entities (shulker bullets, the ender dragon, armour stands without gravity and
+/// so on); end crystals, primed TNT and falling blocks are hit through `canBeHitByProjectile()`.
+/// The ender dragon itself is never hit; its parts, listed after the other entities, are.
 pub(super) fn find_hit(
     me: &Entity,
     ctx: &dyn EntityCtx,
@@ -377,11 +379,17 @@ pub(super) fn find_hit(
             best = Some((distance, location, uid, player));
         }
     };
+    let mut parts = Vec::new();
     ctx.for_each_other_in(area, &mut |other| {
-        if other.removed || tree.excludes(ctx, other.uid, other.vehicle) {
+        if other.removed {
             return;
         }
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        if super::arrow::collect_dragon_parts(other, area, &mut parts)
+            || tree.excludes(ctx, other.uid, other.vehicle)
+        {
+            return;
+        }
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0 && !mob.no_physics)
             || other.is_nonliving_hurting_projectile_target()
         {
             consider(other.uid, other.bounding_box(), false);
@@ -397,6 +405,9 @@ pub(super) fn find_hit(
             consider(player.uid, bb, true);
         }
     });
+    for (uid, bb) in parts {
+        consider(uid, bb, false);
+    }
     match (best, block) {
         (Some((_, location, uid, player)), _) => Some(FireballHit {
             location,

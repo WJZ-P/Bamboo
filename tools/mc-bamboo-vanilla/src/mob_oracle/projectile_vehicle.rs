@@ -1,11 +1,12 @@
 //! 投掷物打载具的对拍：雪球、鸡蛋、末影珍珠、附魔之瓶、小火球、大火球、凋灵之首、龙息火球、
-//! 羊驼唾沫、风弹和箭飞向船、矿车、TNT 矿车，以及不 tick 的末影水晶、潜影弹、点燃的 TNT 和下落方块。
+//! 羊驼唾沫、风弹和箭飞向船、矿车、TNT 矿车，以及不 tick 的末影水晶、潜影弹、点燃的 TNT、下落方块
+//! 和读档时无重力（`noPhysics`）的盔甲架。
 //! 官方侧场景见 `MobOracle.playProjectileVehicle`；只 tick 目标载具和投射物，两侧都不滤事件。
 //!
 //! Oracle replays for throwables hitting vehicles: snowballs, eggs, ender pearls, experience
 //! bottles, small and large fireballs, wither skulls, dragon fireballs, llama spit, wind
 //! charges and arrows flying at a boat, a minecart or a TNT minecart, and at a non-ticking end crystal,
-//! shulker bullet, primed TNT or falling block. The reference scene is
+//! shulker bullet, primed TNT, falling block or armour stand loaded without gravity (`noPhysics`). The reference scene is
 //! `MobOracle.playProjectileVehicle`; only the target vehicle and the projectile tick, and
 //! neither side filters events.
 
@@ -100,6 +101,19 @@ impl Report {
                 }
                 "sand" => Entity::falling_block(BlockPos::new(4, 64, 1), BlockState(blocks::SAND)),
                 "bullet" => Entity::new(EntityKind::ShulkerBullet(Box::default()), at),
+                // 读档时带 `NoGravity`：`noPhysics` 由读档设上。
+                // Loaded with `NoGravity`, which sets `noPhysics` on load.
+                "stand" => {
+                    let mut stand = Entity::by_mob_type(MobType::ArmorStand, at);
+                    let tag = mc_bamboo_nbt::parse_snbt("{Pos:[4.5d,64.0d,1.5d],NoGravity:1b}")
+                        .expect("armour stand snbt");
+                    if let Err(error) =
+                        mc_bamboo_blocks::entity::mob::nbt::load_into(&mut stand, &tag)
+                    {
+                        self.mismatch(format!("{name}: armour stand load failed: {error:?}"));
+                    }
+                    stand
+                }
                 _ => Entity::new(EntityKind::EndCrystal(Box::default()), at),
             };
             if target_name == "invulnerable"
