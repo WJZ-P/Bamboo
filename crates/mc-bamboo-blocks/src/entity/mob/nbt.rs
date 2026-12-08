@@ -1345,6 +1345,12 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             // `ArmorStand.readAdditionalSaveData`: the keys, no AI, and the flag-driven size.
             mob.armor_stand.read_nbt(tag);
             mob.no_ai = true;
+            // `readAdditionalSaveData` 读完 `Marker` 之后：`noPhysics = !hasPhysics()`，标记或
+            // 无重力的盔甲架不做碰撞、不被推，`AbstractHurtingProjectile` 也打不到它。
+            // After reading `Marker`, `readAdditionalSaveData` sets `noPhysics = !hasPhysics()`:
+            // a marker or gravity-free armour stand skips collisions and pushes, and
+            // `AbstractHurtingProjectile` never hits it.
+            mob.no_physics = !mob.armor_stand.has_physics(mob.no_gravity);
             let (width, height, eye) = mob.armor_stand.dimensions();
             me.dimensions = (width, height);
             mob.eye_height = eye;

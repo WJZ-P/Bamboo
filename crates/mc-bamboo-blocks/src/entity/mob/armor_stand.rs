@@ -828,6 +828,24 @@ mod tests {
     use mc_bamboo_core::{Hand, Vec3};
     use mc_bamboo_data::items;
 
+    /// `readAdditionalSaveData`：读档时 `noPhysics = !hasPhysics()`，标记或 `NoGravity` 都算。
+    ///
+    /// `readAdditionalSaveData`: loading sets `noPhysics = !hasPhysics()`, for markers and for
+    /// `NoGravity` alike.
+    #[test]
+    fn loading_sets_no_physics_for_markers_and_gravity_free_stands() {
+        let loaded = |snbt: &str| {
+            let mut entity = Entity::by_mob_type(MobType::ArmorStand, Vec3::default());
+            let tag = mc_bamboo_nbt::parse_snbt(snbt).expect("snbt");
+            nbt::load_into(&mut entity, &tag).expect("load");
+            entity.kind.mob().expect("mob").no_physics
+        };
+        assert!(!loaded("{}"));
+        assert!(loaded("{NoGravity:1b}"));
+        assert!(loaded("{Marker:1b}"));
+        assert!(!loaded("{NoGravity:0b,Marker:0b}"));
+    }
+
     #[test]
     fn dimensions_follow_the_client_flags() {
         let mut entity = Entity::by_mob_type(MobType::ArmorStand, Vec3::default());
