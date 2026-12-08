@@ -1605,6 +1605,14 @@ pub(crate) fn play_mob_splash(
     ctx: &mut dyn EntityCtx,
     splash: Splash,
 ) {
+    play_mob_splash_sound(me, mob, splash);
+    emit_splash(me, ctx);
+}
+
+/// [`play_mob_splash`] 的声音一半，不发 `SPLASH`。
+///
+/// The sound half of [`play_mob_splash`], without `SPLASH`.
+pub(crate) fn play_mob_splash_sound(me: &mut Entity, mob: &mut Mob, splash: Splash) {
     let sound = if !splash.is_slow() {
         "minecraft:entity.generic.splash"
     } else {
@@ -1617,7 +1625,6 @@ pub(crate) fn play_mob_splash(
         }
     };
     living::play_sound(me, mob, sound, splash.volume, splash.pitch);
-    emit_splash(me, ctx);
 }
 
 /// `doWaterSplashEffect` 里 `getControllingPassenger()` 的速度：玩家骑着时服务端那份速度在

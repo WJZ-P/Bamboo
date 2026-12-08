@@ -41619,23 +41619,70 @@ public final class MobOracle {
      */
     private static int playSulfurCube(Official official, Writer out, String only) throws Exception {
         String[] names = {"sulfur_cube_hop", "sulfur_cube_swallow", "sulfur_cube_hot",
-                "sulfur_cube_explosive", "sulfur_cube_fuse", "sulfur_cube_interact"};
+                "sulfur_cube_explosive", "sulfur_cube_fuse", "sulfur_cube_interact",
+                "sulfur_cube_grow", "sulfur_cube_grow_water"};
         int cases = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
+            if (name.equals("sulfur_cube_grow_water")) {
+                // 长大那一刻在水里 `nextInt(20)` 要掷中 0：换种子直到官方真的溅水。
+                // The `nextInt(20)` when it grows up in water must roll 0: try seeds until the
+                // official cube really splashes.
+                boolean splashed = false;
+                for (long seed = 0x5EED_5EEDL; seed < 0x5EED_5EEDL + 400 && !splashed; seed++) {
+                    StringBuilder line = new StringBuilder();
+                    splashed = playSulfurCubeScene(official, line, name, seed);
+                    if (splashed) out.write(line.toString());
+                }
+                if (!splashed) throw new IllegalStateException(name + " never splashed");
+            } else {
+                StringBuilder line = new StringBuilder();
+                boolean splashed = playSulfurCubeScene(official, line, name, 0x5EED_5EEDL);
+                if (splashed) throw new IllegalStateException(name + " splashed out of water");
+                out.write(line.toString());
+            }
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * {@link #playSulfurCube} 的一个场景，写进 `out`；返回官方的立方体有没有放过溅水声。
+     * `sulfur_cube_grow` / `_grow_water`：幼年（`setSize(1, true)` 顺带 `setBaby(true)`，再
+     * `setAge(-2)`）在石头地上 / 两格深的水池里，第 2 刻长成成年：`ageBoundaryReached` →
+     * `setSize(2, true)`（换尺寸、`fudgePositionAfterSizeChange`、朝向对齐头、在水里掷溅水、回满血）。
+     * 这两题逐刻再比游戏事件和全部声音。
+     *
+     * One scene of {@link #playSulfurCube}, written to `out`; returns whether the official cube
+     * played a splash. `sulfur_cube_grow` / `_grow_water`: a baby (`setSize(1, true)` also runs
+     * `setBaby(true)`, then `setAge(-2)`) on stone / in a two-deep pool grows up on tick 2:
+     * `ageBoundaryReached` → `setSize(2, true)` (resize, `fudgePositionAfterSizeChange`, yaw snapped
+     * to the head, the water splash roll, full health). These two also compare game events and every
+     * sound per tick.
+     */
+    private static boolean playSulfurCubeScene(Official official, StringBuilder out, String name, long seed)
+            throws Exception {
+        boolean splashed = false;
+        {
             // `sulfur_cube_interact`：吞着泥土的立方体被玩家喂煤块（吐出泥土）、再喂同种
             // （`PASS`）、剪刀剪下、再喂羊毛；逐刻再比游戏事件、新掉落物的位置和 BODY 掉落几率。
             // `sulfur_cube_interact`: a dirt cube is fed a coal block (spitting the dirt), the
             // same item again (`PASS`), sheared, then fed wool; each tick also compares game
             // events, the new drops' positions and the BODY drop chance.
             boolean interact = name.equals("sulfur_cube_interact");
-            int ticks = name.equals("sulfur_cube_fuse") ? 125 : interact ? 12 : 60;
+            boolean grow = name.startsWith("sulfur_cube_grow");
+            int ticks = name.equals("sulfur_cube_fuse") ? 125 : interact || grow ? 12 : 60;
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.levelEvents = new ArrayList<>();
             for (int x = -6; x <= 6; x++) {
                 for (int z = -6; z <= 6; z++) {
                     world.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
+                    if (name.equals("sulfur_cube_grow_water") && Math.abs(x) <= 3 && Math.abs(z) <= 3) {
+                        world.blocks.put(BlockPos.asLong(x, 61, z), Blocks.WATER.defaultBlockState());
+                        world.blocks.put(BlockPos.asLong(x, 62, z), Blocks.WATER.defaultBlockState());
+                    }
                 }
             }
             String blocks = blockArray(world.blocks);
@@ -41643,7 +41690,7 @@ public final class MobOracle {
             world.spawned = new ArrayList<>();
             var cube = (net.minecraft.world.entity.monster.cubemob.SulfurCube)
                     EntityTypes.SULFUR_CUBE.create(world, EntitySpawnReason.COMMAND);
-            setRandom(cube, 0x5EED_5EEDL);
+            setRandom(cube, seed);
             cube.setUUID(new UUID(1L, 2L));
             cube.setYRot(0.0F);
             cube.setYHeadRot(0.0F);
@@ -41657,7 +41704,12 @@ public final class MobOracle {
                 field.setAccessible(true);
                 field.setFloat(control, 0.0F);
             }
-            cube.setSize(2, true);
+            if (grow) {
+                cube.setSize(1, true);
+                cube.setAge(-2);
+            } else {
+                cube.setSize(2, true);
+            }
             // 吞下的方块用 setItemSlotAndDropWhenKilled 写进 BODY；官方的
             // collectEquipmentChanges 在 setItemSlot 时重算原型。
             if (name.equals("sulfur_cube_swallow") || name.equals("sulfur_cube_hot")
@@ -41689,9 +41741,13 @@ public final class MobOracle {
                 // 玩家不进世界的玩家表：Rust 侧只拿交互请求，`checkDespawn` 两边都找不到人。
                 // The player stays out of the level's player list: the Rust side only has
                 // the interaction request, so `checkDespawn` finds nobody on either side.
+            }
+            if (interact || grow) {
                 world.gameEventLog = new ArrayList<>();
                 world.gameEventSources = true;
             }
+            if (grow) world.soundLog = new ArrayList<>();
+            int splashSound = BuiltInRegistries.SOUND_EVENT.getId(net.minecraft.sounds.SoundEvents.GENERIC_SPLASH);
             var frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 if (tick > 0) {
@@ -41715,14 +41771,28 @@ public final class MobOracle {
                 }
                 frames.append(tick == 0 ? "" : ",");
                 frames.append("{\"gone\":").append(cube.isRemoved());
-                if (interact) {
+                if (grow) {
+                    frames.append(",\"sounds\":[");
+                    for (int i = 0; i < world.soundLog.size(); i++) {
+                        if (i > 0) frames.append(',');
+                        long[] sound = world.soundLog.get(i);
+                        splashed |= sound[0] == splashSound;
+                        frames.append(Arrays.toString(sound).replace(" ", ""));
+                    }
+                    world.soundLog.clear();
+                    frames.append(']');
+                }
+                if (interact || grow) {
                     frames.append(",\"events\":[");
                     for (int i = 0; i < world.gameEventLog.size(); i++) {
                         if (i > 0) frames.append(',');
                         frames.append(jsonString(world.gameEventLog.get(i)));
                     }
                     world.gameEventLog.clear();
-                    frames.append("],\"drops\":[");
+                    frames.append(']');
+                }
+                if (interact) {
+                    frames.append(",\"drops\":[");
                     boolean first = true;
                     for (Entity spawned : world.spawned) {
                         if (!(spawned instanceof net.minecraft.world.entity.item.ItemEntity drop)) continue;
@@ -41751,13 +41821,11 @@ public final class MobOracle {
                 frames.append(",\"spawned\":").append(world.spawned.size());
                 frames.append('}');
             }
-            out.write("{\"type\":\"sulfurCube\",\"name\":" + jsonString(name)
-                    + ",\"firstId\":" + FIRST_ID + ",\"blocks\":" + blocks
+            out.append("{\"type\":\"sulfurCube\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"seed\":" + seed + ",\"blocks\":" + blocks
                     + ",\"frames\":" + frames + "]}\n");
-            out.flush();
-            cases++;
         }
-        return cases;
+        return splashed;
     }
 
     /**

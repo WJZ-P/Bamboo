@@ -1284,15 +1284,20 @@ impl MobType {
             )
     }
 
-    /// `getSoundSource()` 是不是 HOSTILE：`Monster` 一支和史莱姆、幻翼、硫磺方块怪是，
-    /// 其余缺省 NEUTRAL。尸壳骆驼（`Camel` 的子类）和僵尸鹦鹉螺（`AbstractNautilus`）
-    /// 虽然算敌对，叫声来源仍是 NEUTRAL。
+    /// `getSoundSource()` 是不是 HOSTILE：`Monster` 一支和史莱姆、岩浆怪、幻翼是，其余缺省
+    /// NEUTRAL。尸壳骆驼（`Camel` 的子类）和僵尸鹦鹉螺（`AbstractNautilus`）虽然算敌对，叫声
+    /// 来源仍是 NEUTRAL；硫磺方块怪把 `AbstractCubeMob` 的 HOSTILE 覆写回 NEUTRAL。
     ///
-    /// Whether `getSoundSource()` is HOSTILE: `Monster` subclasses plus slimes, phantoms and
-    /// sulfur cubes; everything else keeps NEUTRAL. Camel husks (a `Camel`) and zombie nautili
-    /// (an `AbstractNautilus`) count as enemies but still sound NEUTRAL.
+    /// Whether `getSoundSource()` is HOSTILE: `Monster` subclasses plus slimes, magma cubes and
+    /// phantoms; everything else keeps NEUTRAL. Camel husks (a `Camel`) and zombie nautili (an
+    /// `AbstractNautilus`) count as enemies but still sound NEUTRAL, and sulfur cubes override
+    /// `AbstractCubeMob`'s HOSTILE back to NEUTRAL.
     pub const fn sound_is_hostile(self) -> bool {
-        self.is_enemy() && !matches!(self, Self::CamelHusk | Self::ZombieNautilus)
+        self.is_enemy()
+            && !matches!(
+                self,
+                Self::CamelHusk | Self::ZombieNautilus | Self::SulfurCube
+            )
     }
 
     /// `EntityType.getCategory()` 的消失距离。牛是 `CREATURE`（32），

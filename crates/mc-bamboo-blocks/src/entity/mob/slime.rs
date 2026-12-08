@@ -187,28 +187,35 @@ pub(crate) fn constructor_move_y_rot(y_rot: f32) -> f32 {
 
 /// `Slime.setSize`：夹到 `[1, 127]`，换尺寸，按大小设血量上限、移速、攻击力；
 /// `update_health` 时回满血。大小真的变了才走 `onSyncedDataUpdated`：身体和实体的朝向
-/// 都改成头的朝向，在水里再取一次 `nextInt(20)`。
+/// 都改成头的朝向，在水里再取 `nextInt(20)`，见 [`resized_in_water`]。
 ///
 /// `Slime.setSize`: clamp to `[1, 127]`, resize, set max health, speed and attack damage
 /// from the size and optionally refill health. `onSyncedDataUpdated` only runs when the
-/// size really changes: yaw and body yaw snap to the head yaw, and one `nextInt(20)` is
-/// drawn in water.
+/// size really changes: yaw and body yaw snap to the head yaw, and `nextInt(20)` is drawn in
+/// water, see [`resized_in_water`].
 pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) {
+    // 生成、分裂、读档走这里，实体还没进过水；读档数据改大小时在水里掷中的溅水只取数、不放。
+    // 放溅水的只有长大那条路（[`resize`]）。
+    // Spawning, splitting and loading come here before the entity has touched water; a splash
+    // rolled while loaded data resizes a mob in water is drawn but not played. Only growing up
+    // ([`resize`]) plays one.
+    let _ = resize(me, mob, size, update_health);
+}
+
+/// [`set_size`]，返回在水里掷中的溅水。 / [`set_size`], returning the splash rolled in water.
+pub(crate) fn resize(
+    me: &mut Entity,
+    mob: &mut Mob,
+    size: i32,
+    update_health: bool,
+) -> Option<super::motion::Splash> {
     let actual = size.clamp(MIN_SIZE, MAX_SIZE);
     let changed = mob.cube.size != actual;
     mob.cube.size = actual;
     let (width, height, eye) = dimensions(mob.mob_type, actual);
     me.dimensions = (width, height);
     mob.eye_height = eye;
-    if changed {
-        me.y_rot = mob.y_head_rot;
-        mob.y_body_rot = mob.y_head_rot;
-        if me.in_water {
-            // `doWaterSplashEffect` 的音效和粒子没有接，只保住这一次取数。
-            // The splash sound and particles are not wired; only the draw is kept.
-            let _ = me.random.next_int_bounded(20);
-        }
-    }
+    let splash = changed.then(|| resized_in_water(me, mob)).flatten();
     mob.attributes
         .set_base(attribute::MAX_HEALTH, f64::from(actual * actual));
     mob.attributes.set_base(
@@ -226,6 +233,23 @@ pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) 
         mob.attributes
             .set_base(attribute::ARMOR, f64::from(actual * 3));
     }
+    splash
+}
+
+/// `AbstractCubeMob.onSyncedDataUpdated(ID_SIZE)` 在尺寸换好之后的一段：实体和身体朝向对齐头，
+/// 在水里 `nextInt(20)` 掷中 0 就 `doWaterSplashEffect`（音高和粒子的随机数当场取）。返回要放的
+/// 溅水；声音和 `SPLASH` 由有世界的调用方发，见 [`super::motion::play_mob_splash`]。控制者乘客
+/// 按没有算（立方体怪只有命令能让人骑上去）。
+///
+/// The part of `AbstractCubeMob.onSyncedDataUpdated(ID_SIZE)` after the resize: the yaw and
+/// body yaw snap to the head, and in water a `nextInt(20)` of 0 runs `doWaterSplashEffect` (the
+/// pitch and particle draws happen right here). Returns the splash to play; a caller with a
+/// world plays the sound and posts `SPLASH`, see [`super::motion::play_mob_splash`]. No
+/// controlling passenger is assumed (only commands can put a rider on a cube mob).
+pub(super) fn resized_in_water(me: &mut Entity, mob: &mut Mob) -> Option<super::motion::Splash> {
+    me.y_rot = mob.y_head_rot;
+    mob.y_body_rot = mob.y_head_rot;
+    (me.in_water && me.random.next_int_bounded(20) == 0).then(|| super::motion::splash(me, None))
 }
 
 /// `isTiny()`。
@@ -303,7 +327,13 @@ pub(super) const fn death_sound(mob: &Mob) -> &'static str {
     )
 }
 
+/// `getSquishSound()`；硫磺方块怪用自己的（见 [`super::sulfur_cube::squish_sound`]）。
+///
+/// `getSquishSound()`; sulfur cubes use their own (see [`super::sulfur_cube::squish_sound`]).
 const fn squish_sound(mob: &Mob) -> &'static str {
+    if matches!(mob.mob_type, MobType::SulfurCube) {
+        return super::sulfur_cube::squish_sound(mob);
+    }
     sized_sound(
         mob,
         [
@@ -317,10 +347,14 @@ const fn squish_sound(mob: &Mob) -> &'static str {
     )
 }
 
-/// `getJumpSound()`：岩浆怪不分大小，只有 `MAGMA_CUBE_JUMP`。
+/// `getJumpSound()`：岩浆怪不分大小，只有 `MAGMA_CUBE_JUMP`；硫磺方块怪用自己的。
 ///
-/// `getJumpSound()`: magma cubes have the single `MAGMA_CUBE_JUMP` for every size.
+/// `getJumpSound()`: magma cubes have the single `MAGMA_CUBE_JUMP` for every size; sulfur
+/// cubes use their own.
 const fn jump_sound(mob: &Mob) -> &'static str {
+    if matches!(mob.mob_type, MobType::SulfurCube) {
+        return super::sulfur_cube::jump_sound(mob);
+    }
     sized_sound(
         mob,
         [

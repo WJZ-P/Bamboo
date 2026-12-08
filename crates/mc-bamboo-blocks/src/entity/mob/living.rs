@@ -2364,6 +2364,11 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         } else if mob.age > 0 {
             set_age(me, mob, mob.age - 1);
         }
+        // `SulfurCube.ageBoundaryReached`：长成成年时 `setSize(2, true)`。
+        // `SulfurCube.ageBoundaryReached`: growing up runs `setSize(2, true)`.
+        if was_baby && !mob.is_baby() && mob.mob_type == super::MobType::SulfurCube {
+            super::sulfur_cube::grow_up(me, mob, Some(&mut *ctx));
+        }
         // `Turtle.ageBoundaryReached`：长大成人时按 `turtle_grow` 表掉鳞甲。
         // `Turtle.ageBoundaryReached`: a turtle that grows up drops from `turtle_grow`.
         if was_baby
@@ -2462,7 +2467,16 @@ pub(crate) fn set_age(me: &mut Entity, mob: &mut Mob, age: i32) {
     if (old < 0) != (age < 0) {
         let old_width = me.dimensions.0;
         let old_height = me.dimensions.1;
-        let (width, height, eye) = mob.mob_type.dimensions(age < 0);
+        // `AbstractCubeMob.getDefaultDimensions` 只按大小缩放，不看年龄：换幼年标记时尺寸不变，
+        // 硫磺方块怪长大换尺寸走 `ageBoundaryReached` 里的 `setSize`。
+        // `AbstractCubeMob.getDefaultDimensions` scales by the size alone, not the age: the
+        // baby flag leaves the box alone, and a growing sulfur cube resizes through the
+        // `setSize` of `ageBoundaryReached`.
+        let (width, height, eye) = if mob.mob_type.is_cube_mob() {
+            (old_width, old_height, mob.eye_height)
+        } else {
+            mob.mob_type.dimensions(age < 0)
+        };
         me.dimensions = (width, height);
         mob.eye_height = eye;
         // `Entity.refreshDimensions` 只在「服务端、非首刻、非 noPhysics、尺寸变大且

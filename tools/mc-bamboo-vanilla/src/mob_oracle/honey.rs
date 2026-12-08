@@ -115,7 +115,7 @@ fn spawn(world: &mut World<'_>, spawn: &[f64; 8], target: Option<[f64; 3]>) -> i
     id
 }
 
-fn sound_row(
+pub(super) fn sound_row(
     sound: i32,
     source: sounds::SoundSource,
     at: Vec3,
