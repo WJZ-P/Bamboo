@@ -527,6 +527,11 @@ struct Case {
     /// 场景开始时给每头牛设的着火刻数。
     #[serde(default)]
     fire_ticks: i32,
+    /// 场景开始时给每头牛设的 `OXYGEN_BONUS` 基础值；0 不动。
+    ///
+    /// The `OXYGEN_BONUS` base each cow starts with; 0 leaves it alone.
+    #[serde(default)]
+    oxygen_bonus: f64,
     /// 逐刻右键交互的结果（JSON 对象数组，直接序列化成 [`Interaction`]）。
     #[serde(default)]
     interactions: Option<Vec<Vec<Interaction>>>,
@@ -4074,6 +4079,14 @@ impl Report {
                         }
                     }
                     entity.remaining_fire_ticks = case.fire_ticks;
+                    if case.oxygen_bonus > 0.0
+                        && let Some(mob) = entity.kind.mob_mut()
+                    {
+                        mob.attributes.set_base_for_oracle(
+                            mc_bamboo_data::registries::attribute::OXYGEN_BONUS,
+                            case.oxygen_bonus,
+                        );
+                    }
                     if let Some(mob) = entity.kind.mob_mut()
                         && kind == mc_bamboo_blocks::entity::mob::MobType::Fox
                     {

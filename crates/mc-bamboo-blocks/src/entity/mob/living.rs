@@ -943,13 +943,11 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
                 .block_state(eye)
                 .is(mc_bamboo_data::blocks::BUBBLE_COLUMN)
         {
-            // 牛不能在水下呼吸，没有效果；`OXYGEN_BONUS` 是 0，不取随机数。`#undead`
-            // 和水生生物都在 `#can_breathe_under_water` 里，水呼吸效果同理不消耗空气，
-            // 反而按官方补气；海豚 / 美西螈的最大氧气和补气方式按类型分派。
-            // A cow cannot breathe underwater and has no effect; `OXYGEN_BONUS` is zero so
-            // there is no draw. `#undead` and aquatic mobs are in `#can_breathe_under_water`,
-            // and the water-breathing effect refills air as vanilla does; dolphins and
-            // axolotls override the max and refill by kind.
+            // `#undead` 和水生生物都在 `#can_breathe_under_water` 里，水呼吸效果同理不消耗
+            // 空气，反而按官方补气；海豚 / 美西螈的最大氧气和补气方式按类型分派。
+            // `#undead` and aquatic mobs are in `#can_breathe_under_water`, and the
+            // water-breathing effect refills air as vanilla does; dolphins and axolotls
+            // override the max and refill by kind.
             let can_breathe = mob.mob_type.can_breathe_under_water()
                 || mob
                     .effects
@@ -960,7 +958,17 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
                     mob.air_supply = mob.mob_type.increase_air_supply(mob.air_supply);
                 }
             } else {
-                mob.air_supply -= 1;
+                // `LivingEntity.decreaseAirSupply`：`OXYGEN_BONUS`（水下呼吸附魔、`/attribute`）
+                // 大于 0 时取 `nextDouble()`，不小于 `1 / (加成 + 1)` 就这一刻不减。
+                // `LivingEntity.decreaseAirSupply`: with `OXYGEN_BONUS` (respiration,
+                // `/attribute`) above 0 it draws `nextDouble()`, and a roll of at least
+                // `1 / (bonus + 1)` keeps the air this tick.
+                let bonus = mob
+                    .attributes
+                    .value(mc_bamboo_data::registries::attribute::OXYGEN_BONUS);
+                if !(bonus > 0.0 && me.random.next_double() >= 1.0 / (bonus + 1.0)) {
+                    mob.air_supply -= 1;
+                }
                 if mob.air_supply <= -20 {
                     mob.air_supply = 0;
                     hurt_server(

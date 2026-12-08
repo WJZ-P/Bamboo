@@ -1471,6 +1471,8 @@ public final class MobOracle {
         int deathKind;
         /** 场景开始时给每头牛设的着火刻数。 */
         int fireTicks;
+        /** 场景开始时给每头牛设的 `OXYGEN_BONUS` 基础值；0 不动。 */
+        double oxygenBonus;
         /** 每项是（刻、牛下标、玩家下标、主手物品 ID、创造模式 1/0）。 */
         final List<int[]> interactions = new ArrayList<>();
         /** 玩家受伤场景：`getDifficulty()` 的值，缺省 NORMAL。 */
@@ -1963,6 +1965,12 @@ public final class MobOracle {
         /** 给每头牛设着火刻数，检验熟牛肉掉落。 */
         Scene fire(int ticks) {
             fireTicks = ticks;
+            return this;
+        }
+
+        /** 给每头牛设 `OXYGEN_BONUS` 的基础值（同 `/attribute`），检验水下减氧。 */
+        Scene oxygenBonus(double bonus) {
+            oxygenBonus = bonus;
             return this;
         }
 
@@ -8120,6 +8128,20 @@ public final class MobOracle {
             scenes.add(envBase("env_in_wall", 20, 8, 0, 300, 0, 0, 2));
             scenes.add(envBase("env_void", 20, 0, 0, 300, 0, 0, 2).envVoid());
             scenes.add(envBase("env_fall_4", 12, 0, 0, 300, 0, 4, 2));
+            // 生物的 `LivingEntity.decreaseAirSupply` 看 `OXYGEN_BONUS`：石头顶盖住两格深的水，牛憋在
+            // 水下；加成 3 时每刻取 `nextDouble()`，大约四分之一的刻才减氧。`_none` 是没有加成的对照。
+            // A mob's `LivingEntity.decreaseAirSupply` reads `OXYGEN_BONUS`: a stone lid over two
+            // blocks of water keeps the cow under; with a bonus of 3 every tick draws `nextDouble()`
+            // and only about a quarter of the ticks use air. `_none` is the control with no bonus.
+            for (double bonus : new double[] {3.0, 0.0}) {
+                Scene breath = new Scene(bonus > 0 ? "oxygen_bonus_cow" : "oxygen_bonus_cow_none")
+                        .ticks(60).difficulty(2).oxygenBonus(bonus);
+                ground(breath, 4);
+                breath.fill(-4, 64, -4, 4, 65, 4, WATER);
+                breath.fill(-4, 66, -4, 4, 66, 4, STONE);
+                breath.cow(0.5, 64.0, 0.5, 0.0F, 17L);
+                scenes.add(breath);
+            }
             // ---- 世界边界外的伤害（`LivingEntity.baseTick`，只有玩家） ----
             // ---- Damage outside the world border (`LivingEntity.baseTick`, players only) ----
             scenes.add(envBase("env_border_outside", 40, 0, 0, 300, 0, 0, 2)
@@ -8695,6 +8717,10 @@ public final class MobOracle {
             if (scene.fireTicks > 0) {
                 cow.setRemainingFireTicks(scene.fireTicks);
             }
+            if (scene.oxygenBonus > 0) {
+                cow.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.OXYGEN_BONUS)
+                        .setBaseValue(scene.oxygenBonus);
+            }
             if (scene.onGround) {
                 cow.setOnGround(true);
             }
@@ -9198,6 +9224,7 @@ public final class MobOracle {
         }
         line.append(",\"deathKind\":").append(scene.deathKind);
         line.append(",\"fireTicks\":").append(scene.fireTicks);
+        line.append(",\"oxygenBonus\":").append(scene.oxygenBonus);
         line.append(",\"cowEffectActions\":[");
         for (int i = 0; i < scene.cowEffectActions.size(); i++) {
             if (i > 0) line.append(',');
