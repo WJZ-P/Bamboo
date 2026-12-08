@@ -318,7 +318,22 @@ impl World {
                     crate::command::snap_player(region, id, pos, yaw, pitch);
                     return Landing::Done;
                 }
-                self.move_player_to(from, id, transit.to, pos, yaw, pitch)
+                let landing = self.move_player_to(from, id, transit.to, pos, yaw, pitch);
+                // 精确落点来自 `ServerPlayer.teleportTo`（`/tp`、旁观换镜头）：传送成功之后
+                // `resetFlyingTicks`。传送门、重生那几种走 `teleport`，不清。
+                // Exact landings come from `ServerPlayer.teleportTo` (`/tp`, a spectator's
+                // camera switch), which calls `resetFlyingTicks` once the teleport succeeds.
+                // Portals and respawns go through `teleport` and do not.
+                if matches!(landing, Landing::Done)
+                    && let Some(island) = self.islands.island_of_player(id)
+                    && let Some(player) = self
+                        .islands
+                        .get_mut(island)
+                        .and_then(|island| island.region.players.get_mut(&id))
+                {
+                    player.motion.reset_flying_ticks();
+                }
+                landing
             }
             TransitTarget::EndGateway { entry } => {
                 self.land_player_through_gateway(from, transit, entry, None)

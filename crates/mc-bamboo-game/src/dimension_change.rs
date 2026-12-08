@@ -269,7 +269,12 @@ pub(crate) fn spawn_info(region: &Region, id: PlayerId) -> Option<CommonPlayerSp
         last_death: player
             .last_death_location
             .map(|(dim, pos)| (dim.key(), pos)),
-        portal_cooldown: 0,
+        // `getPortalCooldown()`：过传送门时 `handlePortal` 刚设上的 10，`/tp` 换维度时是当时剩下的；
+        // 重生前新对象的冷却已经归零（[`crate::player_respawn::reset_after_respawn`]）。
+        // `getPortalCooldown()`: the 10 `handlePortal` has just set for a portal trip, whatever
+        // is left for a cross-dimension `/tp`; a respawn has already zeroed the fresh object's
+        // cooldown ([`crate::player_respawn::reset_after_respawn`]).
+        portal_cooldown: player.portal.cooldown,
         sea_level,
     })
 }
@@ -349,7 +354,7 @@ pub(crate) fn arrive(
         player.head_yaw = yaw;
         player.pitch = pitch;
         crate::movement::teleport(player, links, player_grid, tick, position);
-        player.motion.renew_keeping_client_load(position);
+        player.motion.arrive_in_dimension(position);
         player.chunks.sender.set_now(now);
         crate::chunk_tracking::update_player_view(
             player,
