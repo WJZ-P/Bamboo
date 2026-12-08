@@ -96,7 +96,7 @@ const ISLAND_SLOW_REPORT: Duration = Duration::from_secs(10);
 
 /// 多阶段生成、又没显式配 `chunk_worker_threads`（值为 0）时的默认线程数：逻辑核数减一，
 /// 至少 2 条（用户 2026-12-09 决定，和官方 `Util.getMaxThreads` 的 `availableProcessors - 1`
-/// 一样）。留下的一个核给每刻都要等的线程；那几条线程还提了一档调度优先级（见
+/// 一样）。留下的一个核给每刻都要等的线程；那几条线程还提了调度优先级（见
 /// `mc_bamboo_core::thread_priority`），生成线程占满 CPU 时它们醒来也能先排上。
 /// 真生成每区块几十毫秒，放进计算池才不至于把 20 TPS 的世界线程拖住。区块内容和线程数无关。
 ///
@@ -104,7 +104,7 @@ const ISLAND_SLOW_REPORT: Duration = Duration::from_secs(10);
 /// unset (0): the logical CPUs minus one, at least 2 (user decision,
 /// 2026-12-09, matching the official `Util.getMaxThreads`
 /// `availableProcessors - 1`). The spare core is for the threads every tick
-/// waits on, which also run one scheduling priority higher (see
+/// waits on, which also run at a raised scheduling priority (see
 /// `mc_bamboo_core::thread_priority`), so they still get scheduled first when
 /// generation saturates the CPUs. Real generation costs tens of ms per chunk,
 /// so it belongs in the compute pool rather than on the 20 TPS world thread.
@@ -131,7 +131,7 @@ pub const MAX_DEFAULT_ENTITY_THREADS: usize = 8;
 /// `bamboo.toml` 的 `entity_threads = 0`（自动）落到的实体并行线程数。
 ///
 /// 逻辑核数的一半，封顶 [`MAX_DEFAULT_ENTITY_THREADS`]。和区块计算池分开算：计算池几乎
-/// 占满所有核，实体工作池却每刻都要等，它提了一档调度优先级，和生成线程抢 CPU 时先排上。
+/// 占满所有核，实体工作池却每刻都要等，它提了调度优先级，和生成线程抢 CPU 时先排上。
 /// 实体阶段由岛的 tick 线程自己领最后一份，所以一个岛时它就是其中一条，不另占；岛线程
 /// 闲着时不占 CPU。算出来不到 2 条时给 0，走逐个落地的串行驱动：并行驱动只有 1 条线程时
 /// 比串行驱动慢（第 25 节的 0 / 1 两列）。
@@ -140,7 +140,7 @@ pub const MAX_DEFAULT_ENTITY_THREADS: usize = 8;
 /// `bamboo.toml`: half the logical cores, capped at
 /// [`MAX_DEFAULT_ENTITY_THREADS`]. It is independent of the chunk compute pool,
 /// which takes nearly every core: the entity workers are waited on every tick
-/// and run one scheduling priority higher, so they win the CPUs from
+/// and run at a raised scheduling priority, so they win the CPUs from
 /// generation. The island's own tick thread runs the last share of the entity
 /// phase, so with one island it is one of them. Below 2 threads this gives 0,
 /// the serial driver: the parallel driver on one thread is slower than the
@@ -1732,7 +1732,7 @@ impl World {
     /// Tick connections after the levels, including on paused master ticks.
     pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
         mc_bamboo_core::scope_profile::set_thread_prefix(Some("M:"));
-        // 世界（主控）线程按节拍开每一刻，和官方提服务端主线程的优先级一样提一档（见
+        // 世界（主控）线程按节拍开每一刻，和官方提服务端主线程的优先级一样提高（见
         // `thread_priority`）。
         // The world (master) thread starts every tick on schedule; raise it like the
         // official server raises its main thread (see `thread_priority`).
