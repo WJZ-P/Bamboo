@@ -1287,20 +1287,29 @@ pub(crate) fn blast_entities_for_test(
 
 /// `ServerExplosion.hurtEntities`：空间索引只查一次，按 `getEntities` 的表逐个处理
 /// （`ignoreExplosion`、距离、曝光度、`hurtServer`、击退和 `push`、可转向投射物改主人），
-/// 然后是玩家，最后是末影龙分体（官方 `Level.getEntities` 把分体排在表尾）。
+/// 最后是末影龙分体（官方 `Level.getEntities` 把分体排在表尾）。
 /// 返回被击退的玩家 `(uid, 击退向量)`，供爆炸包逐玩家带一份。
 ///
-/// 注：官方真实 `EntitySectionStorage` 按所在段顺序，`MobOracle` 的 `TrackedEntities` 按加入
-/// 顺序（等价 uid 升序，且 `wither_skeleton_creeper_skull` 依赖它），这里保持 uid 升序。
-/// 玩家不在实体表里，排在实体之后。
+/// 表的顺序照 `EntitySectionStorage.forEachAccessibleNonEmptySection`：只收所在段落在范围里的
+/// 实体，段按 `SectionPos.asLong` 有符号升序（外层 x，同一个 x 里 z、y 的负值排在正值后面），
+/// 段内是 `ClassInstanceMultiMap` 的进段顺序，这里和
+/// [`crate::entity::EntityStore::for_each_row_by_home_section`] 一样用 uid 升序近似。
+/// 玩家在官方也是段里的实体：Bamboo 的玩家不在实体表里，按同一个键插进去（玩家的 uid 比
+/// 实体小，同一段里排在实体前面）。对拍的 `MobOracle` / `EntityOracle` 在爆炸里也按段顺序查。
 ///
 /// `ServerExplosion.hurtEntities`: one spatial query, then the `getEntities` list in order
 /// (`ignoreExplosion`, distance, exposure, `hurtServer`, knockback and `push`, re-owning
-/// redirectable projectiles), then players, then ender dragon parts (vanilla `Level.getEntities`
-/// appends them last). Returns the hit players as `(uid, knockback)` for the per-player blast
-/// packet. Real `EntitySectionStorage` walks sections; `MobOracle`'s `TrackedEntities` walks
-/// insertion order (ascending uid, which `wither_skeleton_creeper_skull` relies on), so the
-/// list stays in ascending uid order. Players are not in the entity table and come after it.
+/// redirectable projectiles), then ender dragon parts (vanilla `Level.getEntities` appends
+/// them last). Returns the hit players as `(uid, knockback)` for the per-player blast packet.
+///
+/// The list follows `EntitySectionStorage.forEachAccessibleNonEmptySection`: entities whose
+/// home section is in range, sections by ascending signed `SectionPos.asLong` (x outside, then
+/// z and y with negatives after positives), and within a section the order entities entered it
+/// (`ClassInstanceMultiMap`), approximated by ascending uid as in
+/// [`crate::entity::EntityStore::for_each_row_by_home_section`]. Players are section entities
+/// in vanilla too; Bamboo keeps them outside the entity table, so they are slotted in by the
+/// same key (a player's uid is below every entity's, so it leads its section). The oracles'
+/// `MobOracle` / `EntityOracle` query in section order inside explosions as well.
 fn hurt_entities(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, Vec3)> {
     // `hurtEntities` 在半径小于 `1.0E-5F` 时整段跳过。
     // `hurtEntities` skips the whole pass when the radius is below `1.0E-5F`.
@@ -1342,16 +1351,18 @@ fn hurt_entities(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, 
         && blast
             .indirect
             .is_some_and(|uid| is_mob(world, uid, blast.source));
-    // `level.getEntities(source, area)`：用空间索引借读范围内命中的行，跳过来源实体自身，
-    // 不扫整张表、不克隆实体；`ignoreExplosion` 和距离在这里就筛掉。
-    // `level.getEntities(source, area)`: borrow the matching rows through the spatial index,
-    // skipping the source itself, without scanning the table or cloning rows;
-    // `ignoreExplosion` and the distance cut are applied here.
+    // `level.getEntities(source, area)`：用空间索引按段顺序借读范围内命中的行，跳过来源实体
+    // 自身，不扫整张表、不克隆实体；`ignoreExplosion` 和距离在这里就筛掉。每项记下所在段的
+    // 打包键，下面好把玩家按同一个键插进去。
+    // `level.getEntities(source, area)`: borrow the matching rows through the spatial index
+    // in section order, skipping the source itself, without scanning the table or cloning
+    // rows; `ignoreExplosion` and the distance cut are applied here. Each entry keeps its
+    // packed home-section key so players can be slotted in by the same key below.
     let mut targets = Vec::new();
     world
         .level()
         .entities_table()
-        .for_each_row_in(area, None, &mut |row| {
+        .for_each_row_by_home_section(area, None, &mut |row| {
             let uid = row.public.uid;
             if Some(uid) == blast.source_uid || row.public.removed {
                 return;
@@ -1373,7 +1384,7 @@ fn hurt_entities(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, 
             } else {
                 None
             };
-            targets.push(BlastTarget {
+            targets.push(BlastEntry::Entity(BlastTarget {
                 uid,
                 position: row.public.position,
                 bounds: row.public.bounding_box(),
@@ -1388,28 +1399,77 @@ fn hurt_entities(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, 
                 dist,
                 kind,
                 team,
-            });
+            }));
         });
-    for target in targets {
-        blast_entity(world, &facts, target);
-    }
+    // 玩家按所在段插进实体表的段顺序里：表已经按 (段键, uid) 排好，玩家的 uid 比实体都小，
+    // 所以插在同一段的实体前面。`blast_player` 只要碰撞箱和范围相交，所在段一定在官方扫的
+    // 段范围里，不必另筛。没有玩家时表原样不动。
+    // Slot players into the section order: the list is already sorted by (section key, uid)
+    // and a player's uid is below every entity's, so it goes before the entities of its
+    // section. A player whose box meets the area always has its home section in the scanned
+    // range, so no extra filter is needed. Without players the list stays untouched.
     let mut players = Vec::new();
-    world
-        .level()
-        .for_each_player(&mut |player| players.push(*player));
+    world.level().for_each_player(&mut |player| {
+        players.push((home_section_key(player.position), *player));
+    });
+    if !players.is_empty() {
+        players.sort_by_key(|(key, player)| (*key, player.uid));
+        let entities = std::mem::take(&mut targets);
+        let mut entities = entities.into_iter().peekable();
+        for (key, player) in players {
+            while let Some(entry) = entities.next_if(|entry| entry_key(entry) < (key, player.uid)) {
+                targets.push(entry);
+            }
+            targets.push(BlastEntry::Player(player));
+        }
+        targets.extend(entities);
+    }
     let mut hit_players = Vec::new();
-    for player in players {
-        let Some(knock) = blast_player(world, &facts, blast.source, &player) else {
-            continue;
-        };
-        // 创造且飞行中的玩家照官方不进 `getHitPlayers`（伤害和 push 照给）。
-        // A creative flying player stays out of `getHitPlayers` (damage and push still land).
-        if !(player.creative && player.flying) {
-            hit_players.push((player.uid, knock));
+    for target in targets {
+        match target {
+            BlastEntry::Entity(target) => blast_entity(world, &facts, target),
+            BlastEntry::Player(player) => {
+                let Some(knock) = blast_player(world, &facts, blast.source, &player) else {
+                    continue;
+                };
+                // 创造且飞行中的玩家照官方不进 `getHitPlayers`（伤害和 push 照给）。
+                // A creative flying player stays out of `getHitPlayers` (damage and push still
+                // land).
+                if !(player.creative && player.flying) {
+                    hit_players.push((player.uid, knock));
+                }
+            }
         }
     }
     blast_dragon_parts(world, &facts, blast.source_uid);
     hit_players
+}
+
+/// `hurtEntities` 表里的一项：实体表的目标，或者按段顺序插进来的玩家。
+///
+/// One entry of the `hurtEntities` list: an entity-table target or a player slotted in by
+/// section order.
+enum BlastEntry {
+    Entity(BlastTarget),
+    Player(PlayerView),
+}
+
+/// 表项的排序键 `(所在段的打包键, uid)`。
+///
+/// The sort key of an entry: `(packed home-section key, uid)`.
+fn entry_key(entry: &BlastEntry) -> (i64, EntityUid) {
+    match entry {
+        BlastEntry::Entity(target) => (home_section_key(target.position), target.uid),
+        BlastEntry::Player(player) => (home_section_key(player.position), player.uid),
+    }
+}
+
+/// 实体所在段（`blockPosition()` 那一段）的 `SectionPos.asLong` 打包键。
+///
+/// The `SectionPos.asLong` key of the section holding `blockPosition()`.
+fn home_section_key(position: Vec3) -> i64 {
+    let block = BlockPos::containing(position);
+    crate::entity::store::section_key((block.x >> 4, block.y >> 4, block.z >> 4))
 }
 
 /// `DamageSource.getEntity() instanceof Mob` 一类的判断：编号是表里的生物（盔甲架是活体但
@@ -2505,9 +2565,14 @@ mod wind_charge_tests {
         assert_ne!(after_other.delta, Vec3::default());
     }
 
-    /// 爆炸只命中范围内的实体，并保持 uid 升序处理（不漏跨段目标、不伤范围外实体）。
+    /// 爆炸只命中范围内的实体，按 `getEntities` 的段顺序处理（不漏跨段目标、不伤范围外实体）：
+    /// 先生成的坐垫在段 x = 1，后生成的在段 x = 0，段 x = 0 的先挨炸、先掉物。
+    ///
+    /// A blast hits only in-range entities, in the section order of `getEntities` (no target
+    /// across a section border is missed, nothing out of range is hurt): the first cushion sits
+    /// in section x = 1 and the second in x = 0, so the one in x = 0 is hit and drops first.
     #[test]
-    fn explosion_hits_only_in_range_entities_in_uid_order() {
+    fn explosion_hits_only_in_range_entities_in_section_order() {
         let mut level = TestLevel::new();
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
@@ -2527,8 +2592,8 @@ mod wind_charge_tests {
             .collect();
         assert_eq!(drops.len(), 2);
         assert!(
-            (drops[0] - 17.5).abs() < 1.0 && (drops[1] - 14.5).abs() < 1.0,
-            "应按 uid 升序依次掉物，实际顺序 {drops:?}"
+            (drops[0] - 14.5).abs() < 1.0 && (drops[1] - 17.5).abs() < 1.0,
+            "应按段顺序依次掉物，实际顺序 {drops:?}"
         );
     }
 
@@ -3016,11 +3081,12 @@ mod entity_pass_tests {
         assert_ne!(small.delta, Vec3::default());
     }
 
-    /// 事件按表里（uid 升序）的顺序发，不再先处理物品：先生成的画先 `ENTITY_DIE`，
-    /// 后生成的物品才 `ENTITY_DAMAGE`。
+    /// 事件按表里（段顺序）的顺序发，不再先处理物品：物品在段 (-1, 4, 0)，排在段 (0, 4, 0)
+    /// 里先生成的画前面，先 `ENTITY_DAMAGE`，画才 `ENTITY_DIE`。
     ///
-    /// Events follow the list (ascending uid) instead of items first: the painting spawned
-    /// first dies first, and only then is the later item hurt.
+    /// Events follow the list (section order) instead of items first: the item in section
+    /// (-1, 4, 0) comes before the painting of section (0, 4, 0) despite spawning later, so it
+    /// is hurt before the painting dies.
     #[test]
     fn blast_events_follow_the_list_order_across_kinds() {
         let mut level = TestLevel::new();
@@ -3042,6 +3108,64 @@ mod entity_pass_tests {
             .map(|(event, _, _)| event)
             .filter(|event| matches!(event, GameEvent::EntityDie | GameEvent::EntityDamage))
             .collect();
-        assert_eq!(events, [GameEvent::EntityDie, GameEvent::EntityDamage]);
+        assert_eq!(events, [GameEvent::EntityDamage, GameEvent::EntityDie]);
+    }
+
+    /// 玩家按所在段插进实体的段顺序：段 x = 0 里 uid 小的玩家排在画前面，段 x = 1 的玩家
+    /// 虽然 uid 最小也排在最后；同一个 x 里 z 为负的段排在 z 为正的后面。
+    ///
+    /// Players are slotted into the entities' section order: in section x = 0 the player
+    /// (lower uid) comes before the painting, while the player in section x = 1 comes last
+    /// despite the lowest uid; within one x a negative-z section sorts after a positive one.
+    #[test]
+    fn players_take_their_place_in_the_section_order() {
+        let mut level = TestLevel::new();
+        // 段 (1, 4, 0)、(0, 4, -1)、(0, 4, 0) 各一名玩家。
+        // One player each in sections (1, 4, 0), (0, 4, -1) and (0, 4, 0).
+        level
+            .players
+            .push(crate::entity::mob::throttle::test_player(
+                0,
+                Vec3::new(17.0, 64.0, 1.5),
+            ));
+        level
+            .players
+            .push(crate::entity::mob::throttle::test_player(
+                1,
+                Vec3::new(14.0, 64.0, -0.5),
+            ));
+        level
+            .players
+            .push(crate::entity::mob::throttle::test_player(
+                2,
+                Vec3::new(13.0, 64.0, 2.5),
+            ));
+        let mut ticks = BlockTicks::new();
+        let effects = {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.spawn_entity(Entity::painting(
+                BlockPos::new(15, 64, 1),
+                Direction::South,
+                mc_bamboo_data::painting::DEFAULT_VARIANT,
+            ));
+            blast_entities_for_test(&mut world, Vec3::new(15.0, 64.0, 1.0), 4.0, false, true);
+            world.drain_effects()
+        };
+        // 玩家挨炸在测试世界里记成 `HurtPlayer`，画被炸掉时放碎裂音效。按发生先后排。
+        // A hurt player is recorded as `HurtPlayer` in the test level and the painting plays
+        // its break sound. Ordered by when they happened.
+        let order: Vec<String> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::HurtPlayer { target, .. } => Some(format!("player {target}")),
+                Effect::Sound { .. } => Some("painting".to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            ["player 2", "painting", "player 1", "player 0"],
+            "段 (0,4,0) 的玩家、画，段 (0,4,-1)，段 (1,4,0)"
+        );
     }
 }

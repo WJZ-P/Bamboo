@@ -6540,13 +6540,19 @@ public final class MobOracle {
             loot.player(0.5, 64.0, 28.5, Items.AIR);
             scenes.add(loot);
             BlockState bedrock = Blocks.BEDROCK.defaultBlockState();
+            // 爆炸按 `getEntities` 的段顺序处理：四只都在段 (0, 4, 0)，段内按进段先后，凋灵骷髅
+            // 最先挨炸、拿走唯一一个头颅。僵尸原来在 x = -1.5（段 (-1, 4, 0)），段顺序会让它先挨炸。
+            // The blast walks `getEntities` in section order: all four share section (0, 4, 0)
+            // and go in the order they entered it, so the wither skeleton is hit first and takes
+            // the only head. The zombie used to stand at x = -1.5 (section (-1, 4, 0)), which
+            // section order would put first.
             Scene skull = new Scene("wither_skeleton_creeper_skull").ticks(40).difficulty(2).drops();
             skull.monstersBurn = false;
             skull.creeperFlags = 3;
             skull.fill(-14, 63, -14, 14, 63, 14, bedrock);
             skull.mob(40, 0.5, 64.0, 0.5, 0.0F, 2301L, 0);
             skull.mob(91, 2.5, 64.0, 0.5, 0.0F, 2303L, 0);
-            skull.mob(1, -1.5, 64.0, 0.5, 0.0F, 2307L, 0);
+            skull.mob(1, 2.5, 64.0, 2.5, 0.0F, 2307L, 0);
             skull.mob(44, 0.5, 64.0, 2.5, 0.0F, 2309L, 0);
             scenes.add(skull);
         }
@@ -30272,7 +30278,8 @@ public final class MobOracle {
 
     /**
      * 同一次爆炸里的多种实体：牛、画、船、物品按这个顺序进名单（编号递增），官方
-     * `ServerExplosion.hurtEntities` 按名单一个个处理（`ignoreExplosion`、伤害、击退）。
+     * `ServerExplosion.hurtEntities` 按 `getEntities` 的段顺序一个个处理（`ignoreExplosion`、
+     * 伤害、击退）：船在段 (-1, 4, 0) 排最前，牛、画、物品在段 (0, 4, 0) 按进段先后。
      * TNT 题 `mobGriefing` 开着，四个都挨到；苦力怕题关着，画和物品不理会
      * （`shouldAffectBlocklikeEntities` 为假），船也不理会（间接来源是生物）。牛、船、物品离
      * 中心 7.5 格，挨了伤都活着；画 2.5 格，被打掉。比较游戏事件的顺序、来源和位置，四个实体
@@ -30280,15 +30287,24 @@ public final class MobOracle {
      *
      * Several kinds in one blast: a cow, a painting, a boat and an item join the list in that
      * order (ascending ids), and vanilla `ServerExplosion.hurtEntities` handles them one by one
-     * (`ignoreExplosion`, damage, knockback). The TNT case has `mobGriefing` on and hits all
+     * in the section order of `getEntities` (`ignoreExplosion`, damage, knockback): the boat in
+     * section (-1, 4, 0) first, then the cow, painting and item of section (0, 4, 0) in the
+     * order they entered it. The TNT case has `mobGriefing` on and hits all
      * four; the creeper case has it off, so the painting and the item are ignored
      * (`shouldAffectBlocklikeEntities` is false) and so is the boat (a mob indirect source). The
      * cow, boat and item sit 7.5 blocks from the centre and survive their damage; the painting
      * at 2.5 blocks breaks. Compares the order, sources and positions of the game events, each
      * entity's state and velocity afterwards, and the drops.
+     *
+     * <p>`_sections` 题把牛挪到 (10.5, 64, -1.5)（段 (0, 4, -1)，负的 z 排在正的后面，还是 7.8 格
+     * 外挨了伤活着）：编号顺序是牛、画、船、物品，段顺序是船、画、物品、牛。
+     *
+     * <p>The `_sections` case moves the cow to (10.5, 64, -1.5) (section (0, 4, -1), negative z
+     * sorting after positive; still 7.8 blocks out, so it survives): id order is cow, painting,
+     * boat, item while section order is boat, painting, item, cow.
      */
     private static int playBlastMixed(Official official, Writer out, String only) throws Exception {
-        String[] names = {"blast_mixed_tnt", "blast_mixed_creeper_no_grief"};
+        String[] names = {"blast_mixed_tnt", "blast_mixed_creeper_no_grief", "blast_mixed_tnt_sections"};
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
@@ -30310,7 +30326,11 @@ public final class MobOracle {
             world.nextId = FIRST_ID + 20;
             Cow cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
             cow.setId(FIRST_ID);
-            cow.snapTo(4.5, 64.0, 11.0, 0.0F, 0.0F);
+            if (name.endsWith("_sections")) {
+                cow.snapTo(10.5, 64.0, -1.5, 0.0F, 0.0F);
+            } else {
+                cow.snapTo(4.5, 64.0, 11.0, 0.0F, 0.0F);
+            }
             cow.setNoAi(true);
             world.tracked.add(cow);
             var kebab = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT)
@@ -44348,18 +44368,67 @@ public final class MobOracle {
 
         @Override
         protected LevelEntityGetter<Entity> getEntities() {
-            return new TrackedEntities(tracked);
+            return new TrackedEntities(tracked, explosionDepth > 0);
+        }
+
+        /**
+         * 正在跑的 `ServerExplosion` 层数：大于 0 时范围查询按段顺序（见 {@link TrackedEntities}）。
+         *
+         * Depth of running `ServerExplosion`s: above 0, range queries go in section order
+         * (see {@link TrackedEntities}).
+         */
+        int explosionDepth;
+
+        /**
+         * 所有爆炸入口最后都到这个重载（它建 `ServerExplosion` 再 `explode()`），在这里记层数。
+         *
+         * Every explosion entry ends in this overload (which builds the `ServerExplosion`
+         * and runs `explode()`), so the depth is counted here.
+         */
+        @Override
+        public void explode(Entity source, net.minecraft.world.damagesource.DamageSource damageSource,
+                net.minecraft.world.level.ExplosionDamageCalculator calculator, double x, double y, double z,
+                float radius, boolean fire, net.minecraft.world.level.Level.ExplosionInteraction interaction,
+                net.minecraft.core.particles.ParticleOptions smallParticle,
+                net.minecraft.core.particles.ParticleOptions largeParticle,
+                net.minecraft.util.random.WeightedList<net.minecraft.core.particles.ExplosionParticleInfo> blockParticles,
+                Holder<net.minecraft.sounds.SoundEvent> sound) {
+            explosionDepth++;
+            try {
+                super.explode(source, damageSource, calculator, x, y, z, radius, fire, interaction,
+                        smallParticle, largeParticle, blockParticles, sound);
+            } finally {
+                explosionDepth--;
+            }
         }
 
         @Override
         public void updatePOIOnBlockStateChange(BlockPos pos, BlockState oldState, BlockState newState) {}
     }
 
+    /**
+     * 假世界的实体名单。范围查询在爆炸里（`ServerExplosion.hurtEntities` 的 `getEntities`）按
+     * 真实 `EntitySectionStorage` 的段顺序，和 Bamboo 的爆炸一致；别处仍按加入名单的顺序，
+     * 对应 Bamboo 其余查询的 uid 升序。真实世界里所有范围查询都是段顺序：全部切过去会让推挤、
+     * 捡东西、传感器同距离取舍等场景冒出几百处差别（Bamboo 那些查询还是 uid 升序），不在
+     * 爆炸这一项里改。
+     *
+     * The fake level's entity list. Range queries inside an explosion (the `getEntities` of
+     * `ServerExplosion.hurtEntities`) follow the real `EntitySectionStorage` section order,
+     * as Bamboo's explosions do; elsewhere they keep list order, matching the ascending uid
+     * of Bamboo's other queries. In the real level every range query is section ordered;
+     * switching all of them surfaces hundreds of differences in pushing, item pickup and
+     * equal-distance sensor picks (Bamboo still walks those by uid), which the explosion
+     * change leaves alone.
+     */
     private static final class TrackedEntities implements LevelEntityGetter<Entity> {
         private final List<Entity> entities;
+        /** 范围查询按段顺序。 / Range queries in section order. */
+        private final boolean sectionOrder;
 
-        TrackedEntities(List<Entity> entities) {
+        TrackedEntities(List<Entity> entities, boolean sectionOrder) {
             this.entities = entities;
+            this.sectionOrder = sectionOrder;
         }
 
         @Override
@@ -44404,7 +44473,7 @@ public final class MobOracle {
 
         @Override
         public void get(AABB box, Consumer<Entity> output) {
-            for (Entity entity : entities) {
+            for (Entity entity : sectionOrder ? bySection(box) : entities) {
                 if (entity.getBoundingBox().intersects(box)) {
                     output.accept(entity);
                 }
@@ -44413,12 +44482,49 @@ public final class MobOracle {
 
         @Override
         public <U extends Entity> void get(EntityTypeTest<Entity, U> type, AABB box, AbortableIterationConsumer<U> consumer) {
-            for (Entity entity : entities) {
+            for (Entity entity : sectionOrder ? bySection(box) : entities) {
                 U cast = type.tryCast(entity);
                 if (cast != null && entity.getBoundingBox().intersects(box) && consumer.accept(cast).shouldAbort()) {
                     return;
                 }
             }
+        }
+
+        /**
+         * 范围查询的候选和顺序照真实的 `EntitySectionStorage.forEachAccessibleNonEmptySection`：
+         * 只看所在段（`blockPosition()` 那一段）落在 `box` 的 x / z 各外扩 2 格、y 往下 4 格的
+         * 段范围里的实体；段按 `SectionPos.asLong` 有符号升序（外层 x 升序，同一个 x 里 z、y
+         * 各按掩码后的无符号值，负的排在正的后面）。段内真实世界是 `ClassInstanceMultiMap`
+         * 的进段顺序，这里用加入名单的顺序（排序是稳定的），和 Bamboo 的 uid 升序对应。
+         *
+         * Candidates and order of a range query as in the real
+         * `EntitySectionStorage.forEachAccessibleNonEmptySection`: only entities whose home
+         * section (the one holding `blockPosition()`) lies in the section range of `box`
+         * widened by 2 on x / z and 4 downwards; sections by ascending signed
+         * `SectionPos.asLong` (x ascending outside, then z and y by their masked unsigned
+         * value, negatives after positives). Within a section the real level keeps the
+         * order entities entered it (`ClassInstanceMultiMap`); this keeps the order they
+         * joined the list (the sort is stable), matching Bamboo's ascending uid.
+         */
+        private List<Entity> bySection(AABB box) {
+            int minX = net.minecraft.core.SectionPos.posToSectionCoord(box.minX - 2.0);
+            int minY = net.minecraft.core.SectionPos.posToSectionCoord(box.minY - 4.0);
+            int minZ = net.minecraft.core.SectionPos.posToSectionCoord(box.minZ - 2.0);
+            int maxX = net.minecraft.core.SectionPos.posToSectionCoord(box.maxX + 2.0);
+            int maxY = net.minecraft.core.SectionPos.posToSectionCoord(box.maxY);
+            int maxZ = net.minecraft.core.SectionPos.posToSectionCoord(box.maxZ + 2.0);
+            List<Entity> found = new ArrayList<>();
+            for (Entity entity : entities) {
+                BlockPos pos = entity.blockPosition();
+                int x = net.minecraft.core.SectionPos.blockToSectionCoord(pos.getX());
+                int y = net.minecraft.core.SectionPos.blockToSectionCoord(pos.getY());
+                int z = net.minecraft.core.SectionPos.blockToSectionCoord(pos.getZ());
+                if (x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ) {
+                    found.add(entity);
+                }
+            }
+            found.sort(java.util.Comparator.comparingLong(entity -> net.minecraft.core.SectionPos.asLong(entity.blockPosition())));
+            return found;
         }
     }
 
