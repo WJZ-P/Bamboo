@@ -1011,7 +1011,10 @@ pub(crate) fn started_riding(region: &mut Region, passenger: EntityUid, vehicle:
         .map(|public| public.passengers.iter().rev().copied().collect())
         .unwrap_or_default();
     while let Some(uid) = pending.pop() {
-        if uid < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+        // 按玩家表认人，不按 ID 段：玩家不会再载人，这一支就到头了。
+        // Players are found in the player table, not by id range; nobody rides a player, so
+        // this branch ends here.
+        if region.players.contains_key(&PlayerId(uid)) {
             riders.push(PlayerId(uid));
         } else if let Some(public) = region.entities.public_at(uid) {
             pending.extend(public.passengers.iter().rev().copied());
