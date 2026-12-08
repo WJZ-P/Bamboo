@@ -25208,7 +25208,22 @@ public final class MobOracle {
 
     /** 凋灵之首命中牛：逐刻比射弹轨迹、牛血量 / 击退、凋零效果和世界随机源。 */
     private static int playWitherSkull(Official official, Writer out, String only) throws Exception {
-        String name = "wither_skull_hit";
+        int cases = 0;
+        // wither_skull_hit：中间头朝 +z 的牛。owner_body / owner_passenger：侧头（凋灵左边 1.3 格）
+        // 朝 +x 的牛开火，路线横穿凋灵自己 / 骑在凋灵上的牛；`Projectile.canHitEntity` 在离开主人
+        // 之前跳过主人骑乘树上的实体（`owner.isPassengerOfSameVehicle(target)`），穿过去打中远处的牛。
+        // wither_skull_hit: the centre head fires at a cow towards +z. owner_body / owner_passenger:
+        // a side head (1.3 blocks left of the wither) fires at a cow towards +x, through the wither
+        // itself or a cow riding it; `Projectile.canHitEntity` skips the owner's riding tree
+        // (`owner.isPassengerOfSameVehicle(target)`) until the skull leaves it, so the far cow is hit.
+        cases += playWitherSkull(official, out, only, "wither_skull_hit", 0.5, 67.0, 0.5, 0.5, 64.0, 8.5, false);
+        cases += playWitherSkull(official, out, only, "wither_skull_owner_body", -0.8, 66.0, 0.5, 5.5, 64.0, 0.5, false);
+        cases += playWitherSkull(official, out, only, "wither_skull_owner_passenger", -0.8, 68.15, 0.5, 5.5, 67.5, 0.5, true);
+        return cases;
+    }
+
+    private static int playWitherSkull(Official official, Writer out, String only, String name,
+            double hx, double hy, double hz, double cx, double cy, double cz, boolean passenger) throws Exception {
         if (only != null && !name.startsWith(only)) return 0;
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
@@ -25239,11 +25254,24 @@ public final class MobOracle {
         setRandom(cow, 7L);
         cow.setUUID(new UUID(0L, 2L));
         cow.setId(FIRST_ID + 2);
-        cow.snapTo(0.5, 64.0, 8.5, 0.0F, 0.0F);
+        cow.snapTo(cx, cy, cz, 0.0F, 0.0F);
         cow.setPersistenceRequired();
         level.tracked.add(cow);
-        // 头 0 的位置 (0.5, 67, 0.5)，方向按官方瞄准 `cow.getY() + eyeHeight*0.5`。
-        double hx = 0.5, hy = 67.0, hz = 0.5;
+        String rider = "null";
+        if (passenger) {
+            var ridden = EntityTypes.COW.create(level, EntitySpawnReason.EVENT);
+            setRandom(ridden, 9L);
+            ridden.setUUID(new UUID(0L, 4L));
+            ridden.setId(FIRST_ID + 3);
+            ridden.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+            if (!ridden.startRiding(wither, true, false)) throw new IllegalStateException(name + ": no ride");
+            wither.positionRider(ridden);
+            level.tracked.add(ridden);
+            rider = "[" + Double.doubleToRawLongBits(ridden.getX()) + ","
+                    + Double.doubleToRawLongBits(ridden.getY()) + ","
+                    + Double.doubleToRawLongBits(ridden.getZ()) + "]";
+        }
+        // 头的位置（hit 场景是头 0 (0.5, 67, 0.5)），方向按官方瞄准 `cow.getY() + eyeHeight*0.5`。
         double ty = cow.getY() + cow.getEyeHeight() * 0.5;
         double dx = cow.getX() - hx, dy = ty - hy, dz = cow.getZ() - hz;
         var skull = new net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull(
@@ -25286,8 +25314,13 @@ public final class MobOracle {
                     .append(eff == null ? 0 : eff.getAmplifier()).append(']');
         }
         frames.append(']');
+        if (name.startsWith("wither_skull_owner") && cow.getHealth() >= cow.getMaxHealth()) {
+            throw new IllegalStateException(name + ": the far cow was not hit");
+        }
         out.write("{\"type\":\"witherSkull\",\"name\":" + jsonString(name)
                 + ",\"firstId\":" + FIRST_ID
+                + ",\"cow\":[" + cx + "," + cy + "," + cz + "]"
+                + ",\"rider\":" + rider
                 + ",\"start\":[" + hx + "," + hy + "," + hz + "]"
                 + ",\"direction\":[" + dx + "," + dy + "," + dz + "]"
                 + ",\"frames\":" + frames + "}\n");

@@ -211,7 +211,7 @@ fn apply_acceleration(delta: Vec3, in_water: bool, dangerous: bool, power: f64) 
 ///
 /// `AbstractHurtingProjectile.tick`: `applyInertia` → hit search → `setPos` → `onHit`.
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let (dangerous, power, first_shot, owner) = {
+    let (dangerous, power, first_shot, owner, left_owner) = {
         let EntityKind::WitherSkull(skull) = &mut me.kind else {
             return;
         };
@@ -219,11 +219,20 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         skull.sync_velocity = false;
         let first_shot = !skull.has_been_shot;
         skull.has_been_shot = true;
+        // `getOwner()` 按 UUID 解析读档后的主人。
+        // `getOwner()` resolves the owner by UUID after a reload.
+        let owner = skull.owner.or_else(|| {
+            skull
+                .owner_uuid
+                .and_then(|uuid| super::arrow::resolve_owner(ctx, uuid))
+        });
+        skull.owner = owner;
         (
             skull.dangerous,
             skull.acceleration_power,
             first_shot,
-            skull.owner,
+            owner,
+            skull.left_owner,
         )
     };
     let in_water = me.in_water;
@@ -235,7 +244,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // nothing is sent; only the inertia switches to `getLiquidInertia()`.
     me.delta = apply_acceleration(me.delta, in_water, dangerous, power);
     let movement = me.delta;
-    let hit = find_hit(me, ctx, movement);
+    let hit = find_hit(me, ctx, movement, owner, left_owner);
     let position = hit
         .as_ref()
         .map_or_else(|| me.position.add(movement), |hit| hit.location);
@@ -281,6 +290,13 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
     }
+    // `Projectile.tick` 的 `checkLeftOwner()`：在新位置上判断，下一刻的命中搜索才用到。
+    // `Projectile.tick`'s `checkLeftOwner()`: judged at the new position, used by the next
+    // tick's hit search.
+    let left = super::arrow::check_left_owner(me, ctx, owner, left_owner);
+    if let EntityKind::WitherSkull(skull) = &mut me.kind {
+        skull.left_owner = left;
+    }
     let transiting = me
         .portal_process
         .is_some_and(|process| process.inside_this_tick)
@@ -307,15 +323,25 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 /// `AbstractHurtingProjectile.canHitEntity` 要 `canBeHitByProjectile()`（活着且 `isPickable`）
 /// 而且不是 `noPhysics`：别的凋灵之首不可拾取，打不到；风弹和火球在
 /// `#redirectable_projectile` 里可拾取，打得到；潜影弹、末影龙、无重力的盔甲架这些
-/// `noPhysics` 的实体打不到，末影龙打中的是分体。
+/// `noPhysics` 的实体打不到，末影龙打中的是分体。`Projectile.canHitEntity` 的主人一半：还没离开
+/// 主人时，主人骑乘树上的实体（主人自己、它的载具和同车乘客）打不到，见
+/// [`super::arrow::OwnerTree`]。
 ///
 /// `ProjectileUtil.getHitResultOnMoveVector`, with the entity box inflated by
 /// `computeMargin`. `AbstractHurtingProjectile.canHitEntity` needs `canBeHitByProjectile()`
 /// (alive and `isPickable`) and no `noPhysics`: other wither skulls are not pickable and are
 /// never hit; wind charges and fireballs are pickable through `#redirectable_projectile` and
 /// are hit; `noPhysics` entities such as shulker bullets, the ender dragon and armour stands
-/// without gravity are not, and the dragon is hit through its parts.
-fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSkullHit> {
+/// without gravity are not, and the dragon is hit through its parts. The owner half of
+/// `Projectile.canHitEntity`: before leaving its owner, nothing in the owner's riding tree (the
+/// owner, its vehicle and fellow riders) is hit; see [`super::arrow::OwnerTree`].
+fn find_hit(
+    me: &Entity,
+    ctx: &dyn EntityCtx,
+    movement: Vec3,
+    owner: Option<EntityUid>,
+    left_owner: bool,
+) -> Option<WitherSkullHit> {
     let blocks = ctx.blocks();
     let from = me.position;
     let block = clip_including_border(blocks, from, from.add(movement), me.collision_context());
@@ -335,11 +361,13 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSk
             best = Some((distance, location, uid, player));
         }
     };
+    let tree = super::arrow::OwnerTree::new(ctx, owner, left_owner);
     let mut parts = Vec::new();
     ctx.for_each_other_in(area, &mut |other| {
         if other.removed
             || matches!(other.kind, KindPublic::WitherSkull(_))
             || super::arrow::collect_dragon_parts(other, area, &mut parts)
+            || tree.excludes(ctx, other.uid, other.vehicle)
         {
             return;
         }
@@ -355,7 +383,11 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSk
     });
     blocks.for_each_player(&mut |player: &PlayerView| {
         let bb = player_box(player);
-        if player.alive && !player.spectator && bb.intersects(area) {
+        if player.alive
+            && !player.spectator
+            && bb.intersects(area)
+            && !tree.excludes(ctx, player.uid, player.combat.vehicle)
+        {
             consider(player.uid, bb, true);
         }
     });
