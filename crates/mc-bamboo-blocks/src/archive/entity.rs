@@ -147,6 +147,15 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindState::Tnt { invulnerable, .. } => *invulnerable,
         crate::entity::KindState::ShulkerBullet(bullet) => bullet.invulnerable,
         crate::entity::KindState::WindCharge(charge) => charge.invulnerable,
+        crate::entity::KindState::Arrow(arrow) => arrow.invulnerable,
+        crate::entity::KindState::LlamaSpit(spit) => spit.invulnerable,
+        crate::entity::KindState::Egg(egg) => egg.invulnerable,
+        crate::entity::KindState::SplashPotion(potion) => potion.invulnerable,
+        crate::entity::KindState::SmallFireball(fireball) => fireball.invulnerable,
+        crate::entity::KindState::LargeFireball(fireball) => fireball.core.invulnerable,
+        crate::entity::KindState::WitherSkull(skull) => skull.invulnerable,
+        crate::entity::KindState::DragonFireball(fireball) => fireball.invulnerable,
+        crate::entity::KindState::FireworkRocket(rocket) => rocket.invulnerable,
         _ => {
             matches!(&public.kind, crate::entity::KindPublic::EndCrystal(crystal) if crystal.invulnerable)
                 || base.is_some_and(|base| base.invulnerable)
@@ -1048,6 +1057,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         exploded: false,
                         steps: Default::default(),
                         silent: tag::bool_or(tag, "Silent", false),
+                        invulnerable: tag::bool_or(tag, "Invulnerable", false),
                     },
                 ))
             }
@@ -1206,6 +1216,21 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         EntityKind::Decor(_) | EntityKind::Cushion(_) => {
             entity.y_rot = decor::yaw(rotation[0]);
         }
+        _ => {}
+    }
+    // `Entity.load` 的 `Invulnerable`：投射物各自记一份（烟花在上面构造时已经读过）。
+    // `Invulnerable` from `Entity.load`: each projectile keeps its own copy (the firework read
+    // it while being built above).
+    let invulnerable = tag::bool_or(tag, "Invulnerable", false);
+    match &mut entity.kind {
+        EntityKind::Arrow(arrow) => arrow.invulnerable = invulnerable,
+        EntityKind::LlamaSpit(spit) => spit.invulnerable = invulnerable,
+        EntityKind::Egg(egg) => egg.invulnerable = invulnerable,
+        EntityKind::SplashPotion(potion) => potion.invulnerable = invulnerable,
+        EntityKind::SmallFireball(fireball) => fireball.invulnerable = invulnerable,
+        EntityKind::LargeFireball(fireball) => fireball.core.invulnerable = invulnerable,
+        EntityKind::WitherSkull(skull) => skull.invulnerable = invulnerable,
+        EntityKind::DragonFireball(fireball) => fireball.invulnerable = invulnerable,
         _ => {}
     }
     if let Some(uuid) = arrow::uuid_from(tag, "UUID") {

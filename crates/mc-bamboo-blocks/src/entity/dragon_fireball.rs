@@ -47,6 +47,12 @@ pub struct DragonFireball {
     pub has_been_shot: bool,
     pub needs_sync: bool,
     pub sync_velocity: bool,
+    /// `Entity.invulnerable`（存档 `Invulnerable`）：`AbstractHurtingProjectile.hurtServer`
+    /// 恒假，只有存档读它。
+    ///
+    /// `Entity.invulnerable` (saved as `Invulnerable`): `AbstractHurtingProjectile.hurtServer`
+    /// is always false, so only saving reads it.
+    pub invulnerable: bool,
 }
 
 impl DragonFireball {

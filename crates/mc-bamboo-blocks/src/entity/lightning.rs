@@ -508,8 +508,11 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
                     }
                 });
             }
-            // `Projectile.hurtServer`：不在 `isInvulnerableToBase` 时 `markHurt`，返回假。
+            // `Projectile.hurtServer`：不在 `isInvulnerableToBase` 时 `markHurt`，返回假。闪电
+            // 不绕过无敌、也不是创造模式玩家，只剩已移除和 `Invulnerable`。
             // `Projectile.hurtServer`: marks hurt unless `isInvulnerableToBase`, returns false.
+            // Lightning neither bypasses invulnerability nor is a creative player, which leaves
+            // removal and `Invulnerable`.
             KindPublic::Arrow(_)
             | KindPublic::LlamaSpit(_)
             | KindPublic::Egg(_)
@@ -518,7 +521,7 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             | KindPublic::FishingHook(_) => {
                 thunder_fire(world, uid);
                 world.with_entity_mut(uid, &mut |entity| {
-                    if !entity.removed {
+                    if !entity.removed && !entity.kind.projectile_invulnerable() {
                         entity.mark_hurt_sync();
                     }
                 });

@@ -34064,6 +34064,14 @@ public final class MobOracle {
                 {"vehicle_melee_spear_invulnerable_tnt", 11, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
                 {"vehicle_melee_spear_invulnerable_bullet", 12, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
                 {"vehicle_melee_spear_invulnerable_wind_charge", 13, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                // 14 左键点燃的 TNT：`isAttackable` 默认真，`PrimedTnt.hurtServer` 恒假，只剩充能清零、
+                // 击退音和 `nodamage`。
+                // 14 left-clicking primed TNT: `isAttackable` defaults to true and
+                // `PrimedTnt.hurtServer` is always false, leaving the charge reset, the knockback
+                // sound and `nodamage`.
+                {"vehicle_melee_tnt", 14, Items.AIR, new String[0], 20, false, 0.0, true},
+                {"vehicle_melee_tnt_sprint", 14, Items.STICK,
+                        new String[] {"minecraft:sharpness", "1"}, 20, true, 0.0, true},
         };
         java.lang.reflect.Field dirtyField = net.minecraft.stats.ServerStatsCounter.class.getDeclaredField("dirty");
         dirtyField.setAccessible(true);
@@ -34103,7 +34111,12 @@ public final class MobOracle {
             world.particlePackets = true;
 
             Entity target;
-            if (kind >= 9) {
+            boolean spear = kind >= 6 && kind <= 13;
+            if (kind == 14) {
+                target = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, world);
+                target.setPos(0.5, 64.0, 2.5);
+                target.setId(FIRST_ID);
+            } else if (kind >= 9) {
                 // 都放在眼睛高度（65.62）上，`new X(type, level)` 不带初速。
                 // All at eye height (65.62); `new X(type, level)` starts still.
                 if (kind == 9 || kind == 10) {
@@ -34225,7 +34238,7 @@ public final class MobOracle {
             int dealtBefore = stats.getValue(damageDealt);
             all.takeRaw();
 
-            if (kind >= 6) {
+            if (spear) {
                 weapon.get(DataComponents.PIERCING_WEAPON)
                         .attack(attacker, net.minecraft.world.entity.EquipmentSlot.MAINHAND);
             } else {
@@ -42819,22 +42832,23 @@ public final class MobOracle {
 
     /**
      * 闪电劈非生物实体（`Entity.thunderHit` 和各类的 `hurtServer`）：船、矿车、TNT 矿车、经验球、
-     * 无重力的箭（一支碰撞箱跨段）、点燃的 TNT、盔甲架（`ArmorStand.thunderHit` 是空的），以及
-     * 不 tick 的潜影弹和末地水晶。闪电在 (0.5, 64, 0.5)（`flashes` 0、`life` 2，第 1、2 刻各劈一次），
-     * 目标在 (1.5, 64, 0.5) 的黑曜石地面上；简单难度不引火。按加入顺序 tick 全部实体（新生成的
-     * 掉落物当场入表，下一刻起 tick，也会被同一道闪电再劈），逐刻比目标的伤害 / 血量 / 火刻数 /
-     * `markHurt`、还在的掉落物、声音、世界事件、游戏事件（带来源）和世界随机源。
+     * 无重力的箭（一支碰撞箱跨段、一支 `Invulnerable`）、点燃的 TNT、盔甲架
+     * （`ArmorStand.thunderHit` 是空的），以及不 tick 的潜影弹和末地水晶。闪电在 (0.5, 64, 0.5)
+     * （`flashes` 0、`life` 2，第 1、2 刻各劈一次），目标在 (1.5, 64, 0.5) 的黑曜石地面上；简单
+     * 难度不引火。按加入顺序 tick 全部实体（新生成的掉落物当场入表，下一刻起 tick，也会被同一道
+     * 闪电再劈），逐刻比目标的伤害 / 血量 / 火刻数 / `markHurt`、还在的掉落物、声音、世界事件、
+     * 游戏事件（带来源）和世界随机源。
      *
      * Lightning striking non-living entities (`Entity.thunderHit` and each class's
      * `hurtServer`): a boat, a minecart, a TNT minecart, an experience orb, arrows without
-     * gravity (one straddling a section boundary), primed TNT, an armour stand
-     * (`ArmorStand.thunderHit` is empty), and a non-ticking shulker bullet and end crystal. The
-     * bolt stands at (0.5, 64, 0.5) (`flashes` 0, `life` 2, striking on ticks 1 and 2) with the
-     * target at (1.5, 64, 0.5) on an obsidian floor; easy difficulty lights no fire. Every entity
-     * ticks in insertion order (fresh drops are listed at once, tick from the next tick on and
-     * are struck by the same bolt again); compares the target's damage / health / fire /
-     * `markHurt`, the drops still present, sounds, level events, game events with their sources
-     * and the level random per tick.
+     * gravity (one straddling a section boundary, one `Invulnerable`), primed TNT, an armour
+     * stand (`ArmorStand.thunderHit` is empty), and a non-ticking shulker bullet and end
+     * crystal. The bolt stands at (0.5, 64, 0.5) (`flashes` 0, `life` 2, striking on ticks 1
+     * and 2) with the target at (1.5, 64, 0.5) on an obsidian floor; easy difficulty lights no
+     * fire. Every entity ticks in insertion order (fresh drops are listed at once, tick from the
+     * next tick on and are struck by the same bolt again); compares the target's damage / health
+     * / fire / `markHurt`, the drops still present, sounds, level events, game events with their
+     * sources and the level random per tick.
      */
     private static int playThunderEntity(Official official, Writer out, String only) throws Exception {
         String[] names = {
@@ -42847,6 +42861,10 @@ public final class MobOracle {
                 // The box straddles the z = 0 section boundary: `Level.getEntities` lists it once,
                 // by home section, so it is struck once.
                 "thunder_entity_arrow_edge",
+                // `Invulnerable` 的箭：`isInvulnerableToBase` 挡掉闪电，只着火、不 `markHurt`。
+                // An `Invulnerable` arrow: `isInvulnerableToBase` turns the bolt away, so it only
+                // catches fire and is not marked hurt.
+                "thunder_entity_arrow_invulnerable",
                 "thunder_entity_primed_tnt",
                 "thunder_entity_armor_stand",
                 "thunder_entity_shulker_bullet",
@@ -42889,9 +42907,10 @@ public final class MobOracle {
                 case "tnt_minecart" -> new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(
                         EntityTypes.TNT_MINECART, world);
                 case "orb" -> new net.minecraft.world.entity.ExperienceOrb(world, 1.5, y, z, 7);
-                case "arrow", "arrow_edge" -> {
+                case "arrow", "arrow_edge", "arrow_invulnerable" -> {
                     var arrow = EntityTypes.ARROW.create(world, EntitySpawnReason.COMMAND);
                     arrow.setNoGravity(true);
+                    arrow.setPermanentlyInvulnerable(kind.equals("arrow_invulnerable"));
                     yield arrow;
                 }
                 case "primed_tnt" -> new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, world);

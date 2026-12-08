@@ -18,12 +18,12 @@ use super::*;
 #[serde(rename_all = "camelCase")]
 pub(super) struct VehicleMeleeCase {
     name: String,
-    /// 0 船、1 矿车、2 永久无敌的船……6 起长矛穿刺，9 下落方块，10–13 `Invulnerable` 的下落方块、
-    /// 点燃的 TNT、潜影弹、风弹（见 `MobOracle.playVehicleMelee`）。
+    /// 0 船、1 矿车、2 永久无敌的船……6–13 长矛穿刺，9 下落方块，10–13 `Invulnerable` 的下落方块、
+    /// 点燃的 TNT、潜影弹、风弹，14 左键点燃的 TNT（见 `MobOracle.playVehicleMelee`）。
     ///
-    /// 0 boat, 1 minecart, 2 permanently invulnerable boat, ...; spear stabs from 6 on, 9 a
+    /// 0 boat, 1 minecart, 2 permanently invulnerable boat, ...; spear stabs for 6–13, 9 a
     /// falling block, 10–13 an `Invulnerable` falling block, primed TNT, shulker bullet and wind
-    /// charge (see `MobOracle.playVehicleMelee`).
+    /// charge, 14 a left click on primed TNT (see `MobOracle.playVehicleMelee`).
     kind: i32,
     item: i32,
     /// `[附魔名, 等级]`。 / `[enchantment, level]`.

@@ -1056,6 +1056,18 @@ fn attack_inner(
     ) {
         return;
     }
+    if try_attack_primed_tnt(
+        region,
+        id,
+        entity_id,
+        eye,
+        game_mode,
+        entity_reach,
+        &held,
+        ticker,
+    ) {
+        return;
+    }
     let Some(target) = resolve_target(region, id, entity_id, eye, game_mode, entity_reach, &held)
     else {
         return;
@@ -1292,6 +1304,63 @@ fn attack_without_damage(region: &mut Region, id: PlayerId, held: &ItemStack, ti
         world.into_effects()
     };
     interaction::send_effects(region, Some(id), &effects);
+}
+
+/// 左键点燃的 TNT：`PrimedTnt` 不覆写 `isAttackable`（默认真），`handleAttack` 过了世界边界、
+/// 攻击距离、穿刺武器和 `cannotAttackWithItem` 几道门就走 `Player.attack`；`PrimedTnt.hurtServer`
+/// 恒假，于是充能清零、疾跑满充能放 `PLAYER_ATTACK_KNOCKBACK`、再放 `PLAYER_ATTACK_NODAMAGE`，
+/// 没有饥饿、统计和击退。附魔伤害只按 `#sensitive_to_*` 加成，TNT 不在里面，和交互实体一样。
+/// 返回 `true` 表示这一下已由 TNT 接住。
+///
+/// Left-clicking primed TNT: `PrimedTnt` keeps the default `isAttackable` (true), so once
+/// `handleAttack` passes the world border, the attack reach, piercing weapons and
+/// `cannotAttackWithItem` it runs `Player.attack`; `PrimedTnt.hurtServer` is always false, so the
+/// charge resets, a full-strength sprint plays `PLAYER_ATTACK_KNOCKBACK`, then
+/// `PLAYER_ATTACK_NODAMAGE` plays, with no exhaustion, stats or knockback. Enchanted damage only
+/// adds for `#sensitive_to_*`, which holds no TNT, as for interactions. Returns `true` when the
+/// TNT took the hit.
+#[allow(clippy::too_many_arguments)]
+fn try_attack_primed_tnt(
+    region: &mut Region,
+    id: PlayerId,
+    entity_id: i32,
+    eye: Vec3,
+    game_mode: GameMode,
+    entity_reach: f32,
+    held: &ItemStack,
+    ticker: i32,
+) -> bool {
+    let Some(public) = region.entities.public_at(entity_id) else {
+        return false;
+    };
+    if !matches!(
+        public.kind,
+        mc_bamboo_blocks::entity::KindPublic::Tnt { .. }
+    ) {
+        return false;
+    }
+    if public.removed {
+        return true;
+    }
+    let creative = game_mode == GameMode::Creative;
+    let delay = strength_delay(&region.players[&id]);
+    if !region
+        .global
+        .world_border
+        .is_within_bounds_pos(BlockPos::containing(public.position))
+        || !attack_range(held, entity_reach).is_in_range(
+            eye,
+            public.bounding_box(),
+            ATTACK_RANGE_BUFFER,
+            creative,
+        )
+        || has_piercing_weapon(held)
+        || cannot_attack_with_item(ticker, held, delay)
+    {
+        return true;
+    }
+    attack_without_damage(region, id, held, ticker);
+    true
 }
 
 /// `Player.attack` → `deflectProjectile`：`#redirectable_projectile`（大火球、两种风弹）。
@@ -2904,6 +2973,7 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
                     (SpearTarget::Unattackable, 0.0, None)
                 }
                 (_, KindState::WindCharge(charge)) if charge.invulnerable => return,
+                (_, KindState::LargeFireball(fireball)) if fireball.core.invulnerable => return,
                 // `canHitEntity` 先放行交互实体（它的 `canBeHitByProjectile` 是假）。
                 // `canHitEntity` lets interactions through first (their `canBeHitByProjectile`
                 // is false).
@@ -4939,6 +5009,44 @@ mod tests {
                 assert_eq!(charge.delta, Vec3::default());
                 assert_eq!(state.owner, None);
                 assert_eq!(player.pending_exhaustion, ATTACK_EXHAUSTION);
+            }
+        }
+    }
+
+    /// 带击退的矛把大火球按视线打回去、改认玩家做主人；`Invulnerable` 的大火球
+    /// `isInvulnerableToPiercingWeapon`，射线穿过去，火球不动。改坏确认：候选不看大火球的
+    /// `invulnerable` 时这条失败。
+    ///
+    /// A knockback spear sends a large fireball back along the look and makes the player its
+    /// owner; an `Invulnerable` one is `isInvulnerableToPiercingWeapon`, so the ray passes
+    /// through and the fireball keeps going.
+    #[test]
+    fn a_spear_stab_passes_through_an_invulnerable_large_fireball() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+        for invulnerable in [false, true] {
+            let (mut region, id) = spear_region(GameMode::Survival);
+            let mut entity = Entity::new(
+                EntityKind::LargeFireball(Box::default()),
+                Vec3::new(0.5, 65.0, 2.5),
+            );
+            if let EntityKind::LargeFireball(fireball) = &mut entity.kind {
+                fireball.core.invulnerable = invulnerable;
+            }
+            let uid = region.entities.spawn(entity);
+
+            on_stab(&mut region, id);
+
+            let fireball = region.entities.get(uid).expect("还在");
+            let EntityKind::LargeFireball(state) = &fireball.kind else {
+                panic!("大火球");
+            };
+            let player = &region.players[&id];
+            if invulnerable {
+                assert_eq!(state.core.owner, None);
+                assert_eq!(fireball.delta, Vec3::default());
+            } else {
+                assert_eq!(state.core.owner, Some(id.0));
+                assert_eq!(fireball.delta, Vec3::view_vector(player.yaw, player.pitch));
             }
         }
     }

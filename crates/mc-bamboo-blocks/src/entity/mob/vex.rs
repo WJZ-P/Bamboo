@@ -347,12 +347,6 @@ pub(super) fn load(mob: &mut Mob, tag: &Tag) {
     mob.vex.owner_uuid = super::nbt::uuid_field(tag, "owner");
 }
 
-/// `Vex.tick` 在 `super.tick()` 之后的那一段：`setNoGravity(true)` 和有限生命扣血。
-/// 穿墙的 `noPhysics` 由 `move_living` 按 `mob.no_physics` 处理（恼鬼恒真）。
-///
-/// The part of `Vex.tick` after `super.tick()`: `setNoGravity(true)` and the limited
-/// life. The wall-phasing `noPhysics` is handled by `move_living` via `mob.no_physics`
-/// (always true for a vex).
 /// `Vex.tick` 在 `super.tick()` 之后的那一段：复位 `noPhysics`、`setNoGravity(true)` 和有限生命扣血。
 ///
 /// The part of `Vex.tick` after `super.tick()`: clear `noPhysics`, `setNoGravity(true)`

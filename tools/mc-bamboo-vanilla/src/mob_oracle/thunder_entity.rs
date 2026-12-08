@@ -1,21 +1,21 @@
 //! 闪电劈非生物实体的逐刻对拍（`Entity.thunderHit` 和各类的 `hurtServer`）：船、矿车、TNT
-//! 矿车、经验球、无重力的箭（一支碰撞箱跨段）、点燃的 TNT、盔甲架，以及不 tick 的潜影弹和
-//! 末地水晶。闪电在 (0.5, 64, 0.5)，`flashes` 0、`life` 2，第 1、2 刻各劈一次；目标在
-//! (1.5, 64, 0.5) 的黑曜石地面上，简单难度不引火。按 ID 顺序 tick 全部实体（掉落物当场入表、
-//! 下一刻起 tick），逐刻比目标的伤害 / 血量 / 火刻数 / `markHurt`、还在的掉落物、声音、世界
-//! 事件、游戏事件（带来源）和世界随机源。官方一侧见 `MobOracle.playThunderEntity`，两侧都不滤
-//! 事件。
+//! 矿车、经验球、无重力的箭（一支碰撞箱跨段、一支 `Invulnerable`）、点燃的 TNT、盔甲架，以及
+//! 不 tick 的潜影弹和末地水晶。闪电在 (0.5, 64, 0.5)，`flashes` 0、`life` 2，第 1、2 刻各劈
+//! 一次；目标在 (1.5, 64, 0.5) 的黑曜石地面上，简单难度不引火。按 ID 顺序 tick 全部实体（掉落物
+//! 当场入表、下一刻起 tick），逐刻比目标的伤害 / 血量 / 火刻数 / `markHurt`、还在的掉落物、
+//! 声音、世界事件、游戏事件（带来源）和世界随机源。官方一侧见 `MobOracle.playThunderEntity`，
+//! 两侧都不滤事件。
 //!
 //! Tick-by-tick comparison of lightning striking non-living entities (`Entity.thunderHit` and
 //! each class's `hurtServer`): a boat, a minecart, a TNT minecart, an experience orb, arrows
-//! without gravity (one straddling a section boundary), primed TNT, an armour stand, and a
-//! non-ticking shulker bullet and end crystal. The bolt stands at (0.5, 64, 0.5) with `flashes`
-//! 0 and `life` 2, striking on ticks 1 and 2; the target stands at (1.5, 64, 0.5) on an obsidian
-//! floor, and easy difficulty lights no fire. Every entity ticks in id order (drops join at once
-//! and tick from the next tick on); compares the target's damage / health / fire / `markHurt`,
-//! the drops still present, sounds, level events, game events with their sources and the level
-//! random per tick. The official side is `MobOracle.playThunderEntity`; neither side filters
-//! events.
+//! without gravity (one straddling a section boundary, one `Invulnerable`), primed TNT, an
+//! armour stand, and a non-ticking shulker bullet and end crystal. The bolt stands at
+//! (0.5, 64, 0.5) with `flashes` 0 and `life` 2, striking on ticks 1 and 2; the target stands at
+//! (1.5, 64, 0.5) on an obsidian floor, and easy difficulty lights no fire. Every entity ticks in
+//! id order (drops join at once and tick from the next tick on); compares the target's damage /
+//! health / fire / `markHurt`, the drops still present, sounds, level events, game events with
+//! their sources and the level random per tick. The official side is
+//! `MobOracle.playThunderEntity`; neither side filters events.
 
 use mc_bamboo_blocks::{
     BlockTicks, Effect, World,
@@ -127,7 +127,10 @@ impl Report {
         }
         let mut ticks = BlockTicks::default();
         ticks.set_time(START_TIME);
-        let y = if matches!(kind, "arrow" | "arrow_edge" | "shulker_bullet") {
+        let y = if matches!(
+            kind,
+            "arrow" | "arrow_edge" | "arrow_invulnerable" | "shulker_bullet"
+        ) {
             64.5
         } else {
             64.0
@@ -143,10 +146,11 @@ impl Report {
                 "minecart" => Entity::minecart(MinecartKind::Rideable, at),
                 "tnt_minecart" => Entity::minecart(MinecartKind::Tnt, at),
                 "orb" => Entity::experience_orb(at, 7),
-                "arrow" | "arrow_edge" => {
+                "arrow" | "arrow_edge" | "arrow_invulnerable" => {
                     let mut arrow = Entity::arrow(at);
                     if let EntityKind::Arrow(data) = &mut arrow.kind {
                         data.no_gravity = true;
+                        data.invulnerable = kind == "arrow_invulnerable";
                     }
                     arrow
                 }

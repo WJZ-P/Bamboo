@@ -84,6 +84,9 @@ pub struct FireworkRocket {
     /// `Entity.isSilent` (`DATA_SILENT`): a silent firework plays neither its launch sound
     /// nor its movement sounds, and saves `Silent`.
     pub silent: bool,
+    /// `Entity.invulnerable`，见 [`super::arrow::Arrow::invulnerable`]。
+    /// `Entity.invulnerable`, see [`super::arrow::Arrow::invulnerable`].
+    pub invulnerable: bool,
 }
 
 /// 烟花是 `MovementEmission.ALL`：`Entity` 上的 `moveDist`、`nextStep` 和紫水晶脚步声的两项。
@@ -127,6 +130,7 @@ impl FireworkRocket {
             exploded: false,
             steps: FireworkSteps::default(),
             silent: false,
+            invulnerable: false,
         }
     }
 
@@ -721,21 +725,25 @@ pub fn explode(me: &mut Entity, world: &mut World<'_>, hit: Option<FireworkHit>)
     // `onHitBlock` 先对撞上的方块跑 `entityInside(level, pos, this, NOOP, true)`，再看爆不爆。
     // 效果收集器是 `NOOP`：炼药锅、岩浆锅只往收集器里放，什么都不做；营火只伤活体，漏斗只收
     // 物品，睡莲只认船，瓶子草只认劫掠兽，传送门、火、浆果丛这些没有碰撞，撞不上。剩下仙人掌
-    // 直接 `hurt` → `Projectile.hurtServer` 只 `markHurt`。蜂蜜块的滑落和大型垂滴叶的倾斜
-    // 这一层对任何实体都还没建模，这里也不做。
+    // 直接 `hurt` → `Projectile.hurtServer` 只 `markHurt`（`Invulnerable` 的连这个也没有）。
+    // 蜂蜜块的滑落和大型垂滴叶的倾斜在这条撞方块的路上没接（垂滴叶要着地，蜂蜜要往下掉得够快
+    // 且贴着侧面，烟花撞上时几乎碰不到）。
     // `onHitBlock` first runs `entityInside(level, pos, this, NOOP, true)` on the block it hit,
     // before deciding on the explosion. The applier is `NOOP`: cauldrons and lava cauldrons
     // only feed the applier and do nothing, campfires only hurt the living, hoppers only take
     // items, lily pads only boats, pitcher crops only ravagers, and portals, fire or berry
     // bushes have no collision to hit. That leaves the cactus, whose direct `hurt` reaches
-    // `Projectile.hurtServer`, which only marks the rocket hurt. Honey-block sliding and big
-    // dripleaf tilting are not modelled for any entity at this layer, so not here either.
+    // `Projectile.hurtServer`, which only marks the rocket hurt (not even that when
+    // `Invulnerable`). Honey-block sliding and big dripleaf tilting are not wired on this
+    // block-hit path (the dripleaf needs the rocket on the ground, the honey a fast enough fall
+    // flush with a side, which a rocket hitting it hardly ever meets).
     if let Some(FireworkHit {
         block: Some(block), ..
     }) = hit
         && world
             .block_state(block.pos)
             .is(mc_bamboo_data::blocks::CACTUS)
+        && !me.kind.projectile_invulnerable()
     {
         me.mark_hurt_sync();
     }

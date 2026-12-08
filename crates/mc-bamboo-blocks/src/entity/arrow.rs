@@ -165,6 +165,12 @@ pub struct Arrow {
     /// runs in `baseTick`, so a fresh arrow that has not ticked yet (such as a wither
     /// skeleton's arrow, born burning) pairs with the bit still 0. Not saved.
     pub fire_flag_written: bool,
+    /// `Entity.invulnerable`（存档 `Invulnerable`）：`Projectile.hurtServer` 的
+    /// `isInvulnerableToBase` 成立时连 `markHurt` 都没有。
+    ///
+    /// `Entity.invulnerable` (saved as `Invulnerable`): when `isInvulnerableToBase` holds,
+    /// `Projectile.hurtServer` does not even `markHurt`.
+    pub invulnerable: bool,
 }
 
 impl Default for Arrow {
@@ -200,6 +206,7 @@ impl Default for Arrow {
             no_physics: false,
             client_side_return_trident_tick_count: 0,
             fire_flag_written: false,
+            invulnerable: false,
         }
     }
 }
