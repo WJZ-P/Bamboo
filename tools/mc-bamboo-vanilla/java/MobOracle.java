@@ -841,6 +841,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("item_fire")) {
                 cases += playItemFire(official, out, only);
             }
+            if (only == null || only.startsWith("rider_splash")) {
+                cases += playRiderSplash(official, out, only);
+            }
             if (only == null || only.startsWith("thrown")) {
                 cases += playThrownScenes(official, out, only);
                 for (String name : List.of("thrown_throw_splash", "thrown_throw_splash_moving",
@@ -17502,6 +17505,126 @@ public final class MobOracle {
             } finally {
                 setRule(official, GameRules.MOB_GRIEFING, previousGrief);
             }
+        }
+        return cases;
+    }
+
+    /**
+     * 玩家划的船入水：`Entity.doWaterSplashEffect` 的音量按 `getControllingPassenger()`（第一位乘客
+     * 是玩家）的速度乘 0.9。服务端先 tick 世界（船 `tick` → 溅水；再是乘客 `rideTick` 把玩家速度清零），
+     * 之后才是连接的 `tickPlayer → ServerPlayer.doTick`，玩家照样跑 `travel`，从零起步留下重力那一份；
+     * 所以船读到的是上一刻 `doTick` 之后的速度，不是零。船由客户端驱动（`isClientAuthoritative`），
+     * 这里每刻在 tick 之前把船挪到下一处（代替 `move_vehicle`），从 y = 64 每刻降 0.5 格到 62.5，浮在两格深的
+     * 水面上（船没沉，玩家脚不沾水）。
+     * `_slow_falling` 给玩家缓降（重力取 `min(重力, 0.01)`）。每刻：挪船、船 `commonTick` + `tick`、
+     * 玩家 `rideTick`、`doTick` 后 `absSnapTo` 回 `doTick` 之前的位置（同 `tickPlayer`）。帧同 `playHoney`，
+     * 只记船的：玩家 `doTick` 期间的声音、游戏事件和实体事件包在这一侧丢掉（Rust 一侧不跑玩家）。
+     * 另外逐刻比 `doTick` 之后玩家速度的 y。
+     *
+     * A boat paddled by a player entering water: `Entity.doWaterSplashEffect` takes its volume from
+     * `getControllingPassenger()` (a player first passenger) times 0.9. The server ticks the level
+     * first (the boat's `tick` splashes, then the passenger's `rideTick` zeroes the player's
+     * velocity) and only then the connection's `tickPlayer → ServerPlayer.doTick`, where the player
+     * still runs `travel` and leaves gravity's share from zero; so the boat reads the velocity left
+     * by last tick's `doTick`, not zero. The boat is client driven (`isClientAuthoritative`), so each
+     * tick it is moved to its next spot before ticking (in place of `move_vehicle`), dropping 0.5 a
+     * tick from y = 64 to 62.5, floating on water two deep (the boat stays above water, so
+     * the player's feet stay dry). `_slow_falling` gives the player slow falling (gravity
+     * `min(gravity, 0.01)`). Each tick: move the boat, boat `commonTick` + `tick`, player `rideTick`,
+     * then `doTick` and `absSnapTo` back to the position before it (as `tickPlayer` does). Frames as
+     * in `playHoney`, for the boat only: sounds, game events and entity event packets from the
+     * player's `doTick` are dropped on this side (the Rust side does not run the player). Also
+     * compares the player's velocity y after each `doTick`.
+     */
+    private static int playRiderSplash(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("rider_splash_boat", "rider_splash_boat_slow_falling")) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean slowFalling = name.endsWith("_slow_falling");
+            List<Integer> entityEvents = new ArrayList<>();
+            FakeLevel level = singleEntityLevel(official, entityEvents);
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
+                    if (Math.abs(x) <= 3 && Math.abs(z) <= 3) {
+                        level.blocks.put(BlockPos.asLong(x, 61, z), Blocks.WATER.defaultBlockState());
+                        level.blocks.put(BlockPos.asLong(x, 62, z), Blocks.WATER.defaultBlockState());
+                    }
+                }
+            }
+            String blocks = blockArray(level.blocks);
+            double[] spawn = {4, 0.5, 64.0, 0.5, 0.0, 0.0, 0.0, 0};
+            var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                    EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+            boat.setId(FIRST_ID);
+            setRandom(boat, 11L);
+            boat.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+            level.tracked.add(boat);
+            ServerPlayer player = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, 2L), "Oracle0"), ClientInformation.createDefault());
+            player.setId(FIRST_ID - 1024);
+            player.setPos(spawn[1], spawn[2], spawn[3]);
+            ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+            put(ServerGamePacketListenerImpl.class, connection, "player", player);
+            put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                    connection, "server", official.server);
+            put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                    connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
+            ((RecordingListener) connection).bytes = new Bytes(official.registries);
+            put(ServerPlayer.class, player, "connection", connection);
+            // `ServerPlayer.tick` 末尾 `flushDirty`、`doTick` 里的位置触发器都要进度表；换成一张
+            // 什么都不听的。
+            // `ServerPlayer.tick` ends with `flushDirty` and `doTick` fires the location trigger;
+            // both get a table that listens to nothing.
+            put(ServerPlayer.class, player, "advancements", allocate(QuietAdvancements.class));
+            if (slowFalling) {
+                player.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, 1000));
+            }
+            if (!player.startRiding(boat)) {
+                throw new IllegalStateException(name + ": the player did not board the boat");
+            }
+            // 上船那一刻不算：先让玩家跑一轮 `rideTick` + `doTick`，船读到的就是骑着时的速度。
+            // The boarding tick does not count: one `rideTick` + `doTick` first, so the boat reads
+            // the riding velocity.
+            player.rideTick();
+            Vec3 settled = player.position();
+            player.doTick();
+            player.absSnapTo(settled.x, settled.y, settled.z, player.getYRot(), player.getXRot());
+            level.soundLog.clear();
+            level.gameEventLog.clear();
+            entityEvents.clear();
+            List<Long> riderY = new ArrayList<>();
+            int[] tick = {0};
+            boat.setPos(spawn[1], spawn[2] - 0.5, spawn[3]);
+            boolean[] splashed = {false};
+            String frames = singleEntityFrames(level, boat, 12, entityEvents, e -> {
+                splashed[0] |= !level.soundLog.isEmpty();
+                int sounds = level.soundLog.size();
+                int events = level.gameEventLog.size();
+                int packets = entityEvents.size();
+                player.rideTick();
+                Vec3 at = player.position();
+                player.doTick();
+                player.absSnapTo(at.x, at.y, at.z, player.getYRot(), player.getXRot());
+                riderY.add(Double.doubleToRawLongBits(player.getDeltaMovement().y));
+                level.soundLog.subList(sounds, level.soundLog.size()).clear();
+                level.gameEventLog.subList(events, level.gameEventLog.size()).clear();
+                entityEvents.subList(packets, entityEvents.size()).clear();
+                tick[0]++;
+                boat.setPos(spawn[1], Math.max(62.5, spawn[2] - 0.5 * (tick[0] + 1)), spawn[3]);
+            });
+            if (!splashed[0]) {
+                throw new IllegalStateException(name + ": the official boat never splashed");
+            }
+            out.write("{\"type\":\"fluidEntity\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks
+                    + ",\"spawn\":" + Arrays.toString(spawn).replace(" ", "")
+                    + ",\"rider\":{\"uid\":" + (FIRST_ID - 1024) + ",\"slowFalling\":" + slowFalling
+                    + ",\"y\":" + riderY.toString().replace(" ", "") + "}"
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
         }
         return cases;
     }
@@ -42644,6 +42767,24 @@ public final class MobOracle {
     }
 
     /** 只记 `connection.send` 的包：玩家自己收到的 `set_health` / `hurt_animation`。 */
+    /** 没有任何进度在听：`flushDirty` 什么都不发，触发器拿到空表直接返回。 */
+    private static final class QuietAdvancements extends PlayerAdvancements {
+        private QuietAdvancements() {
+            super(null, null, null, null, null);
+        }
+
+        @Override
+        public void flushDirty(ServerPlayer player, boolean showAdvancements) {
+        }
+
+        @Override
+        public <T extends net.minecraft.advancements.CriterionTriggerInstance>
+                java.util.Map<PlayerAdvancements.TriggerInstanceKey, T> getTriggerMapForType(
+                        net.minecraft.advancements.triggers.CriterionTrigger<T> type) {
+            return null;
+        }
+    }
+
     private static final class RecordingListener extends ServerGamePacketListenerImpl {
         private RecordingListener() {
             super(null, null, null, null);

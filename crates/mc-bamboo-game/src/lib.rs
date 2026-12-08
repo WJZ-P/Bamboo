@@ -784,6 +784,36 @@ pub fn replay_experience_seed(saved: Option<i32>, seed: i64) -> [i32; 2] {
     [player.enchantment_seed, player.random.next_int()]
 }
 
+/// 供 `mc-bamboo-vanilla mob-oracle` 的 `rider_splash_*`：骑在船上（脚不沾水）的玩家这一刻末的
+/// 服务端速度，`slow_falling` 时带着缓降。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `rider_splash_*` scenes of `mc-bamboo-vanilla mob-oracle`: the server velocity a player
+/// riding a boat (feet dry) ends the tick with, with slow falling when `slow_falling`. Gated
+/// behind the `oracle-samples` feature.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_riding_travel_delta(slow_falling: bool) -> mc_bamboo_core::Vec3 {
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+
+    let mut player = player::Player::new(
+        inbound::PlayerId(1),
+        uuid::Uuid::nil(),
+        String::new(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::default(),
+    );
+    if slow_falling {
+        let _ = player
+            .effects
+            .add(mc_bamboo_blocks::entity::mob::effects::EffectInstance::new(
+                mc_bamboo_data::registries::mob_effect::SLOW_FALLING,
+                1000,
+            ));
+    }
+    player_move::riding_travel_delta(&player)
+}
+
 /// 供 `mc-bamboo-vanilla machine` 对拍砂轮经验：给定附魔 `min_cost` 之和与世界随机源
 /// 种子，返回 `(reward, 拆分出的每颗球的值)`。只在 `oracle-samples` feature 下编进库里。
 ///

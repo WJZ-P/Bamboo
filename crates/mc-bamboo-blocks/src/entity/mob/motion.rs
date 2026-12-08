@@ -1627,19 +1627,22 @@ pub(crate) fn play_mob_splash_sound(me: &mut Entity, mob: &mut Mob, splash: Spla
     living::play_sound(me, mob, sound, splash.volume, splash.pitch);
 }
 
-/// `doWaterSplashEffect` 里 `getControllingPassenger()` 的速度：玩家骑着时服务端那份速度在
-/// `rideTick` 里清零了，按零算；生物骑手要能控制载具、载具不是 NoAI。没有乘客时一次查表都不做。
+/// `doWaterSplashEffect` 里 `getControllingPassenger()` 的速度：玩家骑着时是服务端那份速度——
+/// 载具在实体阶段先 tick，读到的是上一刻 `rideTick` 清零后、`ServerPlayer.doTick` 的 `travel`
+/// 又填上的那份（主要是重力），不是零；生物骑手要能控制载具、载具不是 NoAI。没有乘客时一次
+/// 查表都不做。
 ///
-/// The `getControllingPassenger()` velocity of `doWaterSplashEffect`: a riding player's
-/// server-side velocity was zeroed by `rideTick`, so it counts as zero; a mob rider must be able
-/// to control the vehicle, and the vehicle must not be NoAI. Nothing is looked up without
-/// passengers.
+/// The `getControllingPassenger()` velocity of `doWaterSplashEffect`: for a riding player, the
+/// server-side velocity. The vehicle ticks first in the entity phase, so it reads what last
+/// tick's `ServerPlayer.doTick` `travel` put back after `rideTick` zeroed it (mostly gravity), not
+/// zero. A mob rider must be able to control the vehicle, and the vehicle must not be NoAI.
+/// Nothing is looked up without passengers.
 pub(crate) fn splash_controller(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<Vec3> {
     let &first = me.passengers.first()?;
     if first < crate::entity::FIRST_ENTITY_ID {
         return mob
             .controlling_passenger(Some(first))
-            .map(|_| Vec3::default());
+            .map(|_| rider_delta(ctx, first));
     }
     if mob.no_ai {
         return None;
@@ -1653,6 +1656,17 @@ pub(crate) fn splash_controller(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> 
         }
     });
     delta
+}
+
+/// 骑在载具上的玩家在服务端的速度（[`super::super::ctx::PlayerView::delta`]），玩家不在名单里
+/// 时按零算。
+///
+/// A riding player's server-side velocity ([`super::super::ctx::PlayerView::delta`]), zero when
+/// the player is not listed.
+pub(crate) fn rider_delta(ctx: &dyn EntityCtx, player: crate::entity::EntityUid) -> Vec3 {
+    ctx.blocks()
+        .player_by_uid(player)
+        .map_or(Vec3::default(), |view| view.delta)
 }
 
 /// `doWaterSplashEffect`：控制者乘客（没有就是自己）的速度定音量（乘客乘 0.9，自己乘 0.2），

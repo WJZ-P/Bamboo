@@ -480,6 +480,14 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
+    // 骑着的玩家：`rideTick` 在实体阶段把速度清了零（上面自己的溅水按零算），这里是
+    // `ServerPlayer.doTick` 里那次 `travel` 留下的速度，下一刻载具入水时读它。
+    // A riding player: `rideTick` zeroed the velocity in the entity phase (the player's own
+    // splash above counts it as zero); this is what the `travel` in `ServerPlayer.doTick`
+    // leaves, which the vehicle reads if it splashes next tick.
+    if player.riding.is_passenger() {
+        player.motion.delta = riding_travel_delta(player);
+    }
     if player.motion.client_loaded_timeout > 0 {
         player.motion.client_loaded_timeout -= 1;
     }
@@ -511,6 +519,61 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
             .links
             .kick(id, &movement::translated("multiplayer.disconnect.flying"));
     }
+}
+
+/// 骑着的玩家在 `ServerPlayer.doTick` 之后的服务端速度。`Entity.rideTick` 先把速度清零，
+/// 连接那边的 `doTick → Player.tick → LivingEntity.aiStep` 照样跑 `travel`（`Player.travel`
+/// 对乘客直接交给 `LivingEntity.travel`），从零起步走一次：
+/// - 脚在水里（`isInWater()`，船上没沉的不算）走 `travelInWater`：零速度乘 0.8 还是零，
+///   `getFluidFallingAdjustedMovement` 减 `重力 / 16`（靠近 0.005 时取 -0.003）；
+/// - 否则走 `travelInAir`：漂浮时 `0.05 × (等级 + 1) × 0.2`，不然减 `getEffectiveGravity()`
+///   （速度不朝上，缓降时 `min(重力, 0.01)`），再乘 `computeModifiedFriction(0.98F, AIR_DRAG_MODIFIER)`。
+///
+/// 水平方向是 `moveRelative` 的输入，这里不算：骑着时只有载具入水溅水声的音量读这份速度，输入最多
+/// 让音量差一成左右，听不出来。脚在岩浆里（`travelInLava`）也按空中算，那时载具不会进水。
+///
+/// A riding player's server velocity after `ServerPlayer.doTick`. `Entity.rideTick` zeroes the
+/// velocity first, and the connection's `doTick → Player.tick → LivingEntity.aiStep` still runs
+/// `travel` (`Player.travel` hands a passenger straight to `LivingEntity.travel`), one step from
+/// zero:
+/// - feet in water (`isInWater()`, not in a boat above water) go through `travelInWater`: zero
+///   times 0.8 stays zero and `getFluidFallingAdjustedMovement` subtracts `gravity / 16`
+///   (taking -0.003 near 0.005);
+/// - otherwise `travelInAir`: `0.05 × (amplifier + 1) × 0.2` while levitating, else minus
+///   `getEffectiveGravity()` (not moving up, so slow falling caps it at 0.01), times
+///   `computeModifiedFriction(0.98F, AIR_DRAG_MODIFIER)`.
+///
+/// The horizontal part, the `moveRelative` input, is left out: while riding only a vehicle's
+/// water splash volume reads this velocity, and the input moves it by about a tenth at most,
+/// which cannot be heard. Feet in lava (`travelInLava`) count as air too; the vehicle cannot
+/// enter water then.
+pub(crate) fn riding_travel_delta(player: &Player) -> Vec3 {
+    let gravity = player.attributes.value(attribute::GRAVITY);
+    let gravity = if player.effects.has(mob_effect::SLOW_FALLING) {
+        gravity.min(0.01)
+    } else {
+        gravity
+    };
+    let sprinting = player.sync.shared_flags & ENTITY_FLAG_SPRINTING != 0;
+    if player.motion.was_touching_water {
+        // 起步速度是零：`isFalling` 为真，`|0 - 0.005| >= 0.003` 恒真，只剩 `|0 - 重力 / 16| < 0.003`。
+        // Starting from zero, `isFalling` holds and `|0 - 0.005| >= 0.003` always does, leaving
+        // `|0 - gravity / 16| < 0.003`.
+        let y = if gravity != 0.0 && !sprinting {
+            let sink = gravity / 16.0;
+            if sink.abs() < 0.003 { -0.003 } else { -sink }
+        } else {
+            0.0
+        };
+        return Vec3::new(0.0, y, 0.0);
+    }
+    let y = match player.effects.amplifier(mob_effect::LEVITATION) {
+        Some(amplifier) => 0.05 * f64::from(amplifier + 1) * 0.2,
+        None => -gravity,
+    };
+    let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
+    let drag = (1.0 - (1.0 - 0.98_f32) * modifier).clamp(0.0, 1.0);
+    Vec3::new(0.0, y * f64::from(drag), 0.0)
 }
 
 /// `Player.doWaterSplashEffect` 到 `SPLASH` 之前的那一段：旁观者什么都不做（返回假）；否则按
@@ -2546,6 +2609,50 @@ mod client_load_tests {
         motion.mark_loaded();
         motion.renew_keeping_client_load(Vec3::default());
         assert!(motion.client_loaded());
+    }
+}
+
+#[cfg(test)]
+mod riding_delta_tests {
+    use super::*;
+    use mc_bamboo_blocks::entity::mob::effects::EffectInstance;
+
+    fn rider(slow_falling: bool, in_water: bool) -> Vec3 {
+        let mut player = Player::new(
+            PlayerId(1),
+            Uuid::nil(),
+            String::new(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::default(),
+        );
+        if slow_falling {
+            let _ = player
+                .effects
+                .add(EffectInstance::new(mob_effect::SLOW_FALLING, 100));
+        }
+        player.motion.was_touching_water = in_water;
+        riding_travel_delta(&player)
+    }
+
+    /// 官方 `rider_splash_*` 跑出来的值：脚不沾水时是重力乘 0.98F（缓降 0.01），沉进水里的船上
+    /// `getFluidFallingAdjustedMovement` 给 -0.005（缓降 -0.003）。
+    ///
+    /// The values the official `rider_splash_*` run gives: with dry feet, gravity times 0.98F
+    /// (0.01 under slow falling); in a sunken boat `getFluidFallingAdjustedMovement` gives -0.005
+    /// (-0.003 under slow falling).
+    #[test]
+    fn a_rider_keeps_one_travel_step_of_gravity_from_zero() {
+        assert_eq!(
+            rider(false, false),
+            Vec3::new(0.0, -0.0784000015258789, 0.0)
+        );
+        assert_eq!(
+            rider(true, false),
+            Vec3::new(0.0, -0.009800000190734863, 0.0)
+        );
+        assert_eq!(rider(false, true), Vec3::new(0.0, -0.005, 0.0));
+        assert_eq!(rider(true, true), Vec3::new(0.0, -0.003, 0.0));
     }
 }
 

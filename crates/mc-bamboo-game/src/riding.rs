@@ -1439,6 +1439,11 @@ pub(crate) fn tick(region: &mut Region) {
         // accepted for it.
         let saddled = controls_vehicle(region, id, vehicle);
         if let Some(player) = region.players.get_mut(&id) {
+            // `Entity.rideTick` 先 `setDeltaMovement(ZERO)`；这一刻末 `doTick` 的 `travel` 再填上，
+            // 见 `player_move::riding_travel_delta`。
+            // `Entity.rideTick` starts with `setDeltaMovement(ZERO)`; the `travel` in this tick's
+            // `doTick` fills it in later, see `player_move::riding_travel_delta`.
+            player.motion.delta = Vec3::default();
             player.motion.fall_distance = 0.0;
             player.riding.first_good = position;
             player.riding.last_good = position;

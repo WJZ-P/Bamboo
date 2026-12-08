@@ -59,7 +59,22 @@ pub(super) struct HoneyCase {
     /// `item_fire_*`：每刻结束时的剩余着火刻数。 / `item_fire_*`: remaining fire ticks after each tick.
     #[serde(default)]
     fire: Option<Vec<i32>>,
+    /// `rider_splash_*`：划船的玩家。 / `rider_splash_*`: the player paddling the boat.
+    #[serde(default)]
+    rider: Option<RiderCase>,
     frames: Vec<HoneyFrame>,
+}
+
+/// 船上的玩家：uid、有没有缓降，官方每刻 `doTick` 之后速度 y 的原始位。
+///
+/// The player in the boat: uid, whether slow falling, and the raw bits of the official velocity y
+/// after each `doTick`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RiderCase {
+    uid: i32,
+    slow_falling: bool,
+    y: Vec<i64>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -162,10 +177,32 @@ impl Report {
             let uid = spawn(&mut world, &case.spawn, case.target);
             world.with_entity_mut(uid, &mut |entity| {
                 entity.remaining_fire_ticks = case.fire_ticks;
+                if let Some(rider) = &case.rider {
+                    entity.passengers.push(rider.uid);
+                }
             });
             let _ = world.drain_effects();
             uid
         };
+        // 船上的玩家：服务端速度是游戏层骑乘那一套算的（`rideTick` 清零再 `doTick` 的 `travel`），
+        // 船由客户端驱动，每刻 tick 之前挪到下一处，和官方一侧一样从 y 起点每刻降 0.5 到 62.5。
+        // The player in the boat: its server velocity comes from the game layer's riding code
+        // (`rideTick` zeroes it, then `doTick`'s `travel`); the boat is client driven and moved
+        // before each tick, dropping 0.5 a tick from the start down to 62.5, as on the official side.
+        let rider_delta = case
+            .rider
+            .as_ref()
+            .map(|rider| mc_bamboo_game::replay_riding_travel_delta(rider.slow_falling));
+        let boat_y = |tick: i64| (case.spawn[2] - 0.5 * tick as f64).max(62.5);
+        if let (Some(rider), Some(delta)) = (&case.rider, rider_delta) {
+            let mut view =
+                super::bat::player_view(rider.uid, [case.spawn[1], case.spawn[2], case.spawn[3]]);
+            view.delta = delta;
+            level.players = vec![view];
+            level
+                .entities
+                .with_mut(uid, |boat| boat.position.y = boat_y(1));
+        }
         let _ = level.entities.take_spawn_snapshots();
         let _ = level.entities.take_mob_events();
         let mut last: Option<Entity> = None;
@@ -246,6 +283,19 @@ impl Report {
                 .into_iter()
                 .map(|(event, at, context)| game_event_line(event, at, &context))
                 .collect();
+            if let (Some(rider), Some(delta)) = (&case.rider, rider_delta) {
+                if rider.y.get(index) != Some(&(delta.y.to_bits() as i64)) {
+                    self.mismatch(format!(
+                        "{} tick {tick}: official rider velocity y {:?}, bamboo {}",
+                        case.name,
+                        rider.y.get(index).map(|&bits| f64::from_bits(bits as u64)),
+                        delta.y
+                    ));
+                }
+                level
+                    .entities
+                    .with_mut(uid, |boat| boat.position.y = boat_y(tick + 1));
+            }
             let entity = level.entities.get(uid).or_else(|| last.clone());
             let row = entity.as_ref().map_or([0, 0, 0, 0, 0, 0, 0, 0, 1], |e| {
                 [
@@ -277,7 +327,7 @@ impl Report {
                 game_events,
                 level_seed: level.random.source().seed(),
             };
-            slid |= if case.name.starts_with("item_fire") {
+            slid |= if case.name.starts_with("item_fire") || case.rider.is_some() {
                 // 官方一侧已经查过这一族的覆盖（`playItemFire`），这里只要它跑过。
                 // The official side checked this family's coverage (`playItemFire`).
                 true
