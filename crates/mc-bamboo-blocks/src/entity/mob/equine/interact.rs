@@ -51,13 +51,15 @@ fn success(shrink: bool, req: &MobInteractRequest) -> MobInteraction {
     }
 }
 
-/// `Horse.mobInteract` 和 `AbstractChestedHorse.mobInteract`（两者只差箱子那一支）。
+/// `Horse.mobInteract` 和 `AbstractChestedHorse.mobInteract`（两者只差箱子那一支），
+/// 以及 `ZombieHorse` / `SkeletonHorse` 的覆写。
 /// 没人骑（Bamboo 还没有骑乘）、不是潜行开物品栏、也不是幼崽拿金蒲公英时：
 /// 拿着食物就喂，没驯服就发脾气，箱子马没箱子时装箱子；其余交给 `AbstractHorse`。
 ///
 /// `Horse.mobInteract` and `AbstractChestedHorse.mobInteract`, which differ only
-/// by the chest branch: feed, get angry when untamed, or fit a chest; everything
-/// else falls through to `AbstractHorse.mobInteract`.
+/// by the chest branch, plus the `ZombieHorse` / `SkeletonHorse` overrides: feed, get angry
+/// when untamed, or fit a chest; everything else falls through to
+/// `AbstractHorse.mobInteract`.
 pub(in crate::entity::mob) fn interact(
     me: &mut Entity,
     mob: &mut Mob,
@@ -159,8 +161,20 @@ fn mob_interact(
     if mob.mob_type.is_camel() {
         return camel_interact(me, mob, req, level_next_float);
     }
+    // `SkeletonHorse.mobInteract`：没驯服的在上层就 `PASS` 了，驯服的直接交给
+    // `AbstractHorse.mobInteract`，没有喂食、发脾气和箱子这几支。
+    // `SkeletonHorse.mobInteract`: untamed ones already passed one level up, tamed ones go
+    // straight to `AbstractHorse.mobInteract`, without the feeding, anger and chest branches.
+    if mob.mob_type == MobType::SkeletonHorse {
+        return abstract_horse_interact(me, mob, req, level_next_float);
+    }
+    // `ZombieHorse.mobInteract` 和 `Horse` 一样喂食、发脾气，但不看金蒲公英（小僵尸马拿着它
+    // 也发脾气），也没有箱子那一支。
+    // `ZombieHorse.mobInteract` feeds and gets angry like `Horse` but ignores the golden
+    // dandelion (a zombie foal gets angry at it too) and has no chest branch.
+    let zombie = mob.mob_type == MobType::ZombieHorse;
     let open_inventory = !mob.is_baby() && tame(mob) && req.sneaking;
-    let baby_dandelion = mob.is_baby() && req.holding(items::GOLDEN_DANDELION);
+    let baby_dandelion = !zombie && mob.is_baby() && req.holding(items::GOLDEN_DANDELION);
     if me.passengers.is_empty() && !open_inventory && !baby_dandelion && !req.held.is_empty() {
         if is_food(mob.mob_type, &req.held) {
             return fed_food(me, mob, req);
@@ -169,7 +183,11 @@ fn mob_interact(
             life::make_mad(me, mob);
             return success(false, req);
         }
-        if mob.mob_type != MobType::Horse && !chested(mob) && req.held.item == items::CHEST {
+        if !zombie
+            && mob.mob_type != MobType::Horse
+            && !chested(mob)
+            && req.held.item == items::CHEST
+        {
             equip_chest(me, mob);
             return success(true, req);
         }
@@ -248,11 +266,10 @@ fn abstract_horse_interact(
     level_next_float: &mut dyn FnMut() -> f32,
 ) -> MobInteraction {
     if !me.passengers.is_empty() || mob.is_baby() {
-        let outcome = crate::entity::mob::interact::animal_interact(me, mob, req, level_next_float);
-        if outcome.result != InteractionResult::Pass {
-            return outcome;
-        }
-        return crate::entity::mob::interact::golden_dandelion(me, mob, req).unwrap_or(outcome);
+        // `Animal.mobInteract` 不是食物时自己就落到 `AgeableMob.mobInteract` 的金蒲公英。
+        // `Animal.mobInteract` falls through to `AgeableMob.mobInteract`'s golden dandelion
+        // by itself when the item is no food.
+        return crate::entity::mob::interact::animal_interact(me, mob, req, level_next_float);
     }
     if tame(mob) && req.sneaking {
         // `openCustomInventoryScreen`：驯服了就开坐骑物品栏，由调用方去开菜单。
@@ -807,6 +824,37 @@ mod tests {
                 assert!(mob.age_locked);
             })
             .expect("horse row");
+    }
+
+    /// `ZombieHorse.mobInteract` 不看金蒲公英：没驯服的小僵尸马拿着它也发脾气，年龄不锁；
+    /// 驯服的僵尸马没有箱子那一支，拿箱子右键就是骑上去。
+    ///
+    /// `ZombieHorse.mobInteract` ignores the golden dandelion: an untamed zombie foal gets
+    /// angry at it and its age stays unlocked; a tamed zombie horse has no chest branch, so a
+    /// click with a chest rides it.
+    #[test]
+    fn zombie_horses_ignore_golden_dandelions_and_chests() {
+        let mut foal = Entity::by_mob_type(MobType::ZombieHorse, Vec3::new(0.5, 64.0, 0.5));
+        foal.with_mob(|me, mob| {
+            mob.age = -24000;
+            let dandelion = req(ItemStack::new(items::GOLDEN_DANDELION, 1), false);
+            let mad = interact(me, mob, &dandelion, &mut || 0.0);
+            assert_eq!(mad.result, InteractionResult::Success);
+            assert!(!mad.shrink_held);
+            assert!(!mob.age_locked);
+            assert!(mob.equine.as_ref().is_some_and(|state| state.standing));
+        })
+        .expect("zombie horse row");
+        let mut tamed = Entity::by_mob_type(MobType::ZombieHorse, Vec3::new(0.5, 64.0, 0.5));
+        tamed
+            .with_mob(|me, mob| {
+                mob.equine.get_or_insert_default().tame = true;
+                let chest = req(ItemStack::new(items::CHEST, 1), false);
+                let ride = interact(me, mob, &chest, &mut || 0.0);
+                assert!(ride.ride);
+                assert!(!chested(mob));
+            })
+            .expect("zombie horse row");
     }
 
     /// 剪刀按槽位顺序先卸马铠再卸鞍，掉在附着点并扣耐久；羊驼卸地毯；潜行、被骑或

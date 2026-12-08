@@ -33837,6 +33837,17 @@ public final class MobOracle {
              * This scene turns `mobGriefing` off and puts it back afterwards.
              */
             boolean noGrief;
+            /**
+             * 逐刻比每个场景实体的年龄、年龄锁和持久化标记，每名玩家两只手的物品和数量，以及
+             * `hear` 里那几种声音（两侧按同一张名单挑）。
+             *
+             * Compare every scene entity's age, age lock and persistence flag, every player's
+             * two hands (item and count) and the sounds named in `hear` (both sides pick them by
+             * the same list) per tick.
+             */
+            boolean mobs;
+            /** `mobs` 场景要比的声音名。 / The sound names a `mobs` scene compares. */
+            final List<String> hear = new ArrayList<>();
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -34071,7 +34082,124 @@ public final class MobOracle {
             moreMounts(all);
             rideFollowups(all);
             fire(all);
+            goldenDandelion(all);
+            hands(all);
             return all;
+        }
+
+        /** 金蒲公英锁 / 解年龄时比的两种声音。 / The two sounds of locking / unlocking the age. */
+        static final List<String> DANDELION_SOUNDS =
+                List.of("item.golden_dandelion.use", "item.golden_dandelion.unuse");
+
+        /**
+         * 金蒲公英锁年龄（`AgeableMob.mobInteract`）：每种会长大的生物各一个幼年，主手拿三朵，
+         * 第 2 刻锁住、第 4 刻粒子计时还没走完不起作用、第 44 刻解开。`Animal.mobInteract` 不是
+         * 食物就落到这里；鱿鱼、海豚、硫磺方块怪、流浪商人直接继承它。标签
+         * `cannot_be_age_locked`（僵尸马、骷髅马、村民）和 `canBeABaby` 为假的（青蛙、鹦鹉）
+         * 不起作用；骷髅马、僵尸马的 `canAgeUp` 恒假，幼年不长。`baby_locked:` 开局已锁年龄：
+         * 猫和疣猪兽解锁也标持久化，嗅探兽的幼年起点是 -48000；锁住的海豚吃鱼只记
+         * `gotFish`，锁住的硫磺方块怪和疣猪兽吃了食物不长。逐刻比年龄、年龄锁、持久化、两只手
+         * 和锁 / 解锁声。
+         *
+         * Golden dandelion age locks (`AgeableMob.mobInteract`): a baby of every kind that grows
+         * up, three dandelions in the main hand, locked on tick 2, a no-op on tick 4 while the
+         * particle timer runs, unlocked on tick 44. `Animal.mobInteract` falls through to it for
+         * anything but food; squids, dolphins, sulfur cubes and wandering traders inherit it
+         * directly. The `cannot_be_age_locked` tag (zombie horses, skeleton horses, villagers) and
+         * a false `canBeABaby` (frogs, parrots) make it a no-op; skeleton and zombie horses never
+         * `canAgeUp`, so their babies do not grow. `baby_locked:` starts with the age locked: cats
+         * and hoglins become persistent on unlocking too, and a sniffer's baby start age is
+         * -48000; a locked dolphin fed a fish only records `gotFish`, and locked sulfur cubes and
+         * hoglins do not grow on food. Ages, age locks, persistence, both hands and the lock /
+         * unlock sounds are compared every tick.
+         */
+        private static void goldenDandelion(List<Sc> all) {
+            String[] kinds = {
+                "chicken", "cow", "mooshroom", "pig", "sheep", "strider", "wolf", "cat", "ocelot",
+                "hoglin", "goat", "armadillo", "axolotl", "sniffer", "turtle", "fox", "rabbit",
+                "polar_bear", "happy_ghast", "nautilus", "squid", "glow_squid", "dolphin",
+                "sulfur_cube", "wandering_trader", "villager", "zombie_horse", "skeleton_horse",
+                "frog", "parrot", "zombie"
+            };
+            for (String kind : kinds) {
+                Sc lock = new Sc("golden_dandelion_" + kind, 46);
+                lock.mobs = true;
+                lock.hear.addAll(DANDELION_SOUNDS);
+                lock.entity("baby:" + kind, 5.5, 64.0, 0.5);
+                give(lock.player(), "main", Items.GOLDEN_DANDELION, 3);
+                lock.interact(2, 0, 0, MAIN, false).interact(4, 0, 0, MAIN, false)
+                        .interact(44, 0, 0, MAIN, false);
+                all.add(lock);
+            }
+            for (String kind : new String[] {"cat", "hoglin", "chicken", "sniffer"}) {
+                Sc unlock = new Sc("golden_dandelion_unlock_" + kind, 6);
+                unlock.mobs = true;
+                unlock.hear.addAll(DANDELION_SOUNDS);
+                unlock.entity("baby_locked:" + kind, 5.5, 64.0, 0.5);
+                give(unlock.player(), "main", Items.GOLDEN_DANDELION, 2);
+                unlock.interact(2, 0, 0, MAIN, false);
+                all.add(unlock);
+            }
+            // 锁住年龄的幼年吃东西：`canAgeUp` 为假。
+            // Locked babies eating: `canAgeUp` is false.
+            Object[][] meals = {
+                {"dolphin", Items.COD}, {"sulfur_cube", Items.SLIME_BALL},
+                {"hoglin", Items.CRIMSON_FUNGUS}, {"cow", Items.WHEAT}
+            };
+            for (Object[] meal : meals) {
+                Sc fed = new Sc("golden_dandelion_locked_fed_" + meal[0], 6);
+                fed.mobs = true;
+                fed.entity("baby_locked:" + meal[0], 5.5, 64.0, 0.5);
+                give(fed.player(), "main", (net.minecraft.world.item.Item) meal[1], 2);
+                fed.interact(2, 0, 0, MAIN, false);
+                all.add(fed);
+            }
+        }
+
+        /**
+         * 一个交互包只用包里那只手（`ServerGamePacketListenerImpl.handleInteract` →
+         * `Player.interactOn(entity, hand)`）。原版客户端先发主手；客户端预判主手没消耗动作，再
+         * 发副手。主手空 / 拿桶、副手拿小麦喂小牛：主手包什么都不做，副手包喂一次。只发主手包
+         * 时一次都不喂。副手拿金蒲公英给小鸡锁年龄同理。
+         *
+         * One interact packet uses only its own hand (`ServerGamePacketListenerImpl.handleInteract`
+         * → `Player.interactOn(entity, hand)`). The vanilla client sends the main hand first and,
+         * when it predicts the main hand consumed nothing, the off hand next. An empty main hand or
+         * a bucket, and wheat in the off hand for a calf: the main-hand packet does nothing and the
+         * off-hand packet feeds once. With only the main-hand packet nothing is fed. Likewise for a
+         * golden dandelion in the off hand on a chick.
+         */
+        private static void hands(List<Sc> all) {
+            Sc both = new Sc("hands_off_wheat_baby_cow", 6);
+            both.mobs = true;
+            both.entity("baby:cow", 5.5, 64.0, 0.5);
+            give(both.player(), "off", Items.WHEAT, 3);
+            both.interact(2, 0, 0, MAIN, false).interact(2, 0, 0, OFF, false);
+            all.add(both);
+
+            Sc main = new Sc("hands_main_packet_off_wheat_baby_cow", 6);
+            main.mobs = true;
+            main.entity("baby:cow", 5.5, 64.0, 0.5);
+            give(main.player(), "off", Items.WHEAT, 3);
+            main.interact(2, 0, 0, MAIN, false);
+            all.add(main);
+
+            Sc bucket = new Sc("hands_bucket_and_wheat_baby_cow", 6);
+            bucket.mobs = true;
+            bucket.entity("baby:cow", 5.5, 64.0, 0.5);
+            JsonObject holder = bucket.player();
+            give(holder, "main", Items.BUCKET, 1);
+            give(holder, "off", Items.WHEAT, 3);
+            bucket.interact(2, 0, 0, MAIN, false).interact(2, 0, 0, OFF, false);
+            all.add(bucket);
+
+            Sc dandelion = new Sc("hands_off_golden_dandelion_baby_chicken", 6);
+            dandelion.mobs = true;
+            dandelion.hear.addAll(DANDELION_SOUNDS);
+            dandelion.entity("baby:chicken", 5.5, 64.0, 0.5);
+            give(dandelion.player(), "off", Items.GOLDEN_DANDELION, 2);
+            dandelion.interact(2, 0, 0, MAIN, false).interact(2, 0, 0, OFF, false);
+            all.add(dandelion);
         }
 
         private static void brokenContainers(List<Sc> all) {
@@ -35423,9 +35551,40 @@ public final class MobOracle {
             return stack;
         }
 
+        /**
+         * `baby:<实体类型>` / `baby_locked:<实体类型>`：不带 AI 的幼年（`AgeableMob.setAge(-24000)`，
+         * 僵尸一类是 `setBaby(true)`）；`baby_locked` 开局已锁年龄。
+         *
+         * `baby:<entity type>` / `baby_locked:<entity type>`: a baby without AI
+         * (`AgeableMob.setAge(-24000)`, `setBaby(true)` for the zombie kinds); `baby_locked`
+         * starts with its age locked.
+         */
+        private static Entity baby(FakeLevel world, String kind) {
+            String name = kind.substring(kind.indexOf(':') + 1);
+            var type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse("minecraft:" + name));
+            Entity entity = type.create(world, EntitySpawnReason.COMMAND);
+            if (entity instanceof net.minecraft.world.entity.AgeableMob ageable) {
+                ageable.setAge(-24000);
+                if (kind.startsWith("baby_locked:")) {
+                    try {
+                        Method lock = net.minecraft.world.entity.AgeableMob.class
+                                .getDeclaredMethod("setAgeLocked", boolean.class);
+                        lock.setAccessible(true);
+                        lock.invoke(ageable, true);
+                    } catch (ReflectiveOperationException error) {
+                        throw new IllegalStateException(error);
+                    }
+                }
+            } else if (entity instanceof net.minecraft.world.entity.monster.zombie.Zombie zombie) {
+                zombie.setBaby(true);
+            }
+            if (entity instanceof Mob mob) mob.setNoAi(true);
+            return entity;
+        }
+
         private static Entity entity(Official official, FakeLevel world, JsonObject spec) {
             String kind = spec.get("kind").getAsString();
-            Entity entity = switch (kind) {
+            Entity entity = kind.contains(":") ? baby(world, kind) : switch (kind) {
                 case "oak_boat" -> new net.minecraft.world.entity.vehicle.boat.Boat(
                         EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
                 case "minecart" -> new net.minecraft.world.entity.vehicle.minecart.Minecart(
@@ -35555,7 +35714,7 @@ public final class MobOracle {
             }
             // 比着火刻数的场景也比熄火声和岩浆的烧伤声。
             // Scenes comparing fire ticks also compare the extinguish and lava burn sounds.
-            if (!scene.watch.isEmpty()) world.soundLog = new ArrayList<>();
+            if (!scene.watch.isEmpty() || scene.mobs) world.soundLog = new ArrayList<>();
             // `ServerPlayer.tick` 末尾的 `advancements.flushDirty` 要读这两张表；共用的假进度对象
             // 没跑过构造器。
             // `advancements.flushDirty` at the end of `ServerPlayer.tick` reads these two sets; the
@@ -35645,6 +35804,14 @@ public final class MobOracle {
                     net.minecraft.sounds.SoundEvents.GENERIC_BURN);
             if (world.soundLog != null) world.soundLog.clear();
             JsonArray menus = new JsonArray();
+            JsonArray ages = new JsonArray();
+            JsonArray hands = new JsonArray();
+            JsonArray heardTicks = new JsonArray();
+            java.util.Set<Integer> hearIds = new java.util.HashSet<>();
+            for (String name : scene.hear) {
+                hearIds.add(BuiltInRegistries.SOUND_EVENT.getId(
+                        BuiltInRegistries.SOUND_EVENT.getValue(Identifier.withDefaultNamespace(name))));
+            }
             int sequence = 0;
             // 客户端对位置同步的回应：每名玩家最近看到的传送 ID 和要确认它的那一刻（-1 没有）。
             // The client's answer to position syncs: per player the latest teleport id seen and
@@ -35823,6 +35990,54 @@ public final class MobOracle {
                 }
                 world.gameEventLog.clear();
                 ticks.add(events);
+                if (scene.mobs) {
+                    // 每个实体 [年龄, 锁年龄 1/0, 持久化 1/0]；不是 `AgeableMob` 的年龄和锁记 0。
+                    // Per entity [age, age locked 1/0, persistent 1/0]; age and lock are 0 for
+                    // anything that is no `AgeableMob`.
+                    JsonArray row = new JsonArray();
+                    for (Entity entity : entities) {
+                        JsonArray one = new JsonArray();
+                        var ageable = entity instanceof net.minecraft.world.entity.AgeableMob a ? a : null;
+                        one.add(ageable == null ? 0 : ageable.getAge());
+                        one.add(ageable != null && ageable.isAgeLocked() ? 1 : 0);
+                        one.add(entity instanceof Mob mob && mob.isPersistenceRequired() ? 1 : 0);
+                        row.add(one);
+                    }
+                    ages.add(row);
+                    // 每名玩家 [主手物品, 数量, 副手物品, 数量]。
+                    // Per player [main hand item, count, off hand item, count].
+                    JsonArray held = new JsonArray();
+                    for (ServerPlayer player : players) {
+                        JsonArray one = new JsonArray();
+                        for (InteractionHand hand : InteractionHand.values()) {
+                            ItemStack stack = player.getItemInHand(hand);
+                            one.add(BuiltInRegistries.ITEM.getId(stack.getItem()));
+                            one.add(stack.getCount());
+                        }
+                        held.add(one);
+                    }
+                    hands.add(held);
+                    // `hear` 里的声音，`[ID, 声源序号, x*8, y*8, z*8, 音量位, 音高位]`：坐标照
+                    // `ClientboundSoundPacket` 乘 8 截成整数，和 Bamboo 一侧解出来的包一样。
+                    // The `hear` sounds as `[id, source ordinal, x*8, y*8, z*8, volume bits,
+                    // pitch bits]`: positions times 8 and truncated as `ClientboundSoundPacket`
+                    // does, matching the packets the Bamboo side decodes.
+                    JsonArray tickSounds = new JsonArray();
+                    for (long[] sound : world.soundLog) {
+                        if (!hearIds.contains((int) sound[0])) continue;
+                        JsonArray one = new JsonArray();
+                        one.add(sound[0]);
+                        one.add(sound[1]);
+                        for (int axis = 2; axis <= 4; axis++) {
+                            one.add((long) (int) (Double.longBitsToDouble(sound[axis]) * 8.0));
+                        }
+                        one.add(sound[5]);
+                        one.add(sound[6]);
+                        tickSounds.add(one);
+                    }
+                    heardTicks.add(tickSounds);
+                    if (scene.watch.isEmpty()) world.soundLog.clear();
+                }
                 if (!scene.watch.isEmpty()) {
                     JsonArray fire = new JsonArray();
                     for (ServerPlayer player : players) fire.add(player.getRemainingFireTicks());
@@ -35879,6 +36094,14 @@ public final class MobOracle {
                 row.add("sounds", sounds);
             }
             if (scene.menus) row.add("menus", menus);
+            if (scene.mobs) {
+                JsonArray hearRows = new JsonArray();
+                scene.hear.forEach(hearRows::add);
+                row.add("hear", hearRows);
+                row.add("ages", ages);
+                row.add("hands", hands);
+                row.add("heard", heardTicks);
+            }
             if (scene.rain) row.addProperty("rain", true);
             if (scene.noGrief) row.addProperty("noGrief", true);
             return row + "\n";

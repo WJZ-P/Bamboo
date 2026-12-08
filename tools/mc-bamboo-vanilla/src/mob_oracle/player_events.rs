@@ -3,7 +3,9 @@
 //! 游戏事件一起写出来；这里把场景原样交给 `mc_bamboo_game::player_event_oracle`，它在一个完整
 //! 的世界里把同样的包发给玩家。逐刻比事件的名字、位置、来源、受影响状态和先后；两侧都不滤事件。
 //! 场景带 `watch` 时（着火的玩家进炼药锅、水、雨、细雪），每刻还比每名玩家的着火刻数、那几格
-//! 的方块状态和熄火 / 岩浆烧伤声；带 `menus` 时（坐骑物品栏），每刻还比每名玩家开着的菜单编号。
+//! 的方块状态和熄火 / 岩浆烧伤声；带 `menus` 时（坐骑物品栏），每刻还比每名玩家开着的菜单编号；
+//! 带 `hear` 时（金蒲公英、交互包的手），每刻还比实体的年龄、年龄锁和持久化，每名玩家两只手的
+//! 物品和数量，以及 0 号玩家收到的 `hear` 里那几种声音包。
 //!
 //! Player-side game event parity: block containers opening and closing, item use start and
 //! finish, eating and drinking, mounting and dismounting, damage and death. The official side
@@ -14,7 +16,9 @@
 //! neither side filters events. Scenes with `watch` (burning players in cauldrons, water, rain,
 //! powder snow) also compare each player's remaining fire ticks, those cells' block states and
 //! the extinguish / lava burn sounds every tick; scenes with `menus` (mount inventories) also
-//! compare each player's open menu id every tick.
+//! compare each player's open menu id every tick; scenes with `hear` (golden dandelions, the
+//! interact packet's hand) also compare entity ages, age locks and persistence, the items and
+//! counts in each player's hands, and the `hear` sound packets player 0 receives every tick.
 //!
 //! 唯一的例外是 `projectile_shoot` 的坐标：它是投射物第一刻移动之后的位置，取决于投射物自己
 //! 的随机源（`Projectile.getMovementToShoot` 的散布），官方给新实体的随机源不带种子，同一个场景
@@ -54,6 +58,20 @@ pub(super) struct PlayerEventsCase {
     /// compares menus.
     #[serde(default)]
     menus: Vec<Vec<i32>>,
+    /// 场景有 `hear` 时每刻每个场景实体的 `[年龄, 锁年龄, 持久化]`。
+    /// Each scene entity's `[age, age locked, persistent]` per tick, when the scene has `hear`.
+    #[serde(default)]
+    ages: Vec<Vec<[i32; 3]>>,
+    /// 场景有 `hear` 时每刻每名玩家的 `[主手物品, 数量, 副手物品, 数量]`。
+    /// Each player's `[main hand item, count, off hand item, count]` per tick, when the scene
+    /// has `hear`.
+    #[serde(default)]
+    hands: Vec<Vec<[i32; 4]>>,
+    /// 场景有 `hear` 时每刻名字在 `hear` 里的声音，`[ID, 声源, x*8, y*8, z*8, 音量位, 音高位]`。
+    /// The sounds named in `hear` per tick, when the scene has it, as `[id, source, x*8, y*8,
+    /// z*8, volume bits, pitch bits]`.
+    #[serde(default)]
+    heard: Vec<Vec<[i64; 7]>>,
     /// 场景的其余部分（刻数、方块、玩家、实体、动作），原样交给游戏层。
     /// The rest of the scene (ticks, blocks, players, entities, actions), handed on as is.
     #[serde(flatten)]
@@ -138,6 +156,27 @@ impl Report {
                         index + 1,
                         readable_sounds(sounds),
                         readable_sounds(&tick.sounds)
+                    ));
+                }
+            }
+            if case.scene.get("hear").is_some() {
+                let ages = case.ages.get(index).map_or(&[][..], Vec::as_slice);
+                let hands = case.hands.get(index).map_or(&[][..], Vec::as_slice);
+                if ages != tick.ages.as_slice() || hands != tick.hands.as_slice() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official ages {ages:?} hands {hands:?}, \
+                         bamboo ages {:?} hands {:?}",
+                        index + 1,
+                        tick.ages,
+                        tick.hands
+                    ));
+                }
+                let heard = case.heard.get(index).map_or(&[][..], Vec::as_slice);
+                if heard != tick.heard.as_slice() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official heard {heard:?}, bamboo heard {:?}",
+                        index + 1,
+                        tick.heard
                     ));
                 }
             }

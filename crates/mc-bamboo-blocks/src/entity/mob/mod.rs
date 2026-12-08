@@ -1383,9 +1383,16 @@ impl MobType {
         // `MagmaCube.canBeABaby()` 也恒假：存档不写 `Age` 三个键。
         // `CamelHusk.canBeABaby()` is always false (no love or breeding either), and so are
         // `Slime.canBeABaby()` and `MagmaCube.canBeABaby()`: no `Age` keys in the save.
+        // `ZombieNautilus.canBeABaby()` 也恒假：存档里年龄是负的也不算幼年。
+        // `ZombieNautilus.canBeABaby()` is always false too: a negative saved age is no baby.
         !matches!(
             self,
-            Self::Frog | Self::Parrot | Self::CamelHusk | Self::Slime | Self::MagmaCube
+            Self::Frog
+                | Self::Parrot
+                | Self::CamelHusk
+                | Self::Slime
+                | Self::MagmaCube
+                | Self::ZombieNautilus
         )
     }
 
@@ -5224,6 +5231,29 @@ impl Mob {
         } else {
             // `AgeableMob.isBaby`：`canBeABaby() && getAge() < 0`。
             self.mob_type.can_be_a_baby() && self.age < 0
+        }
+    }
+
+    /// `AgeableMob.canAgeUp()`：幼年且没锁年龄。骷髅马和僵尸马覆写成恒假，幼年在
+    /// `AgeableMob.aiStep` 里一直长不大（马科自己的 `handleEating` 不看它）。
+    ///
+    /// `AgeableMob.canAgeUp()`: a baby whose age is not locked. Skeleton and zombie horses
+    /// override it to false, so `AgeableMob.aiStep` never grows their babies up (the equine
+    /// `handleEating` does not consult it).
+    pub fn can_age_up(&self) -> bool {
+        self.is_baby()
+            && !self.age_locked
+            && !matches!(self.mob_type, MobType::SkeletonHorse | MobType::ZombieHorse)
+    }
+
+    /// `AgeableMob.getBabyStartAge()`：嗅探兽覆写成 -48000，别的都是 -24000。
+    ///
+    /// `AgeableMob.getBabyStartAge()`: -48000 for sniffers, -24000 for everything else.
+    pub const fn baby_start_age(&self) -> i32 {
+        if matches!(self.mob_type, MobType::Sniffer) {
+            -48000
+        } else {
+            spawn::BABY_START_AGE
         }
     }
 

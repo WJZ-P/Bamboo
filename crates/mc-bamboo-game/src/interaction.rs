@@ -3128,6 +3128,19 @@ pub(crate) fn on_interact_entity_at(
             && let Some(result) =
                 crate::merchant::interact(region, id, entity_id, try_hand == Hand::Main)
         {
+            // `Mob.interact`：`mobInteract` 消耗了动作就 `gameEvent(ENTITY_INTERACT, player)`，
+            // 幼年摇头、交易都算。
+            // `Mob.interact`: a consumed `mobInteract` emits `gameEvent(ENTITY_INTERACT,
+            // player)`, for a baby's head shake and for trading alike.
+            if result.consumes_action() {
+                crate::riding::interacted_event(
+                    region,
+                    id,
+                    entity_id,
+                    using_secondary_action,
+                    game_mode == GameMode::Spectator,
+                );
+            }
             swing(region, id, try_hand, result);
             return;
         }
