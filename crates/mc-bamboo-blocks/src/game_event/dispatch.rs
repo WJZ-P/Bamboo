@@ -10,7 +10,7 @@ use mc_bamboo_data::tags::block_tags;
 use crate::{
     game_event::{
         GameEvent,
-        registry::{GameEventListeners, ListenerRef},
+        registry::{GameEventListeners, ListenerRef, ListenerSections},
         vibration::VibrationData,
     },
     state::BlockState,
@@ -153,16 +153,28 @@ pub struct EntityListener {
     pub vibration: VibrationData,
 }
 
-/// 实体监听者当前所在区段（按眼睛位置，`EntityPositionSource`）；不是监听者就 `None`。
+/// 实体监听者这一刻的脚下实体区段和监听点（眼睛，`EntityPositionSource`）区段；不是监听者
+/// 就 `None`。
 ///
-/// The section an entity listener belongs to (by eye position, `EntityPositionSource`);
-/// `None` for a mob that is not a listener.
-pub(crate) fn entity_listener_section(entity: &crate::entity::Entity) -> Option<(ChunkPos, i32)> {
+/// An entity listener's entity section under its feet and the section of its listener
+/// point (the eye, `EntityPositionSource`) right now; `None` for a mob that is not a
+/// listener.
+pub(crate) fn entity_listener_section(entity: &crate::entity::Entity) -> Option<ListenerSections> {
     let mob = entity.kind.mob()?;
     mob.entity_listener.as_ref()?;
-    let eye_y = entity.position.y + f64::from(mob.eye_height);
-    let block = BlockPos::containing(Vec3::new(entity.position.x, eye_y, entity.position.z));
-    Some((block.chunk(), block.y >> 4))
+    Some(listener_sections(entity.position, mob.eye_height))
+}
+
+/// 脚下 `blockPosition()` 的区段和眼睛（`position + yOffset`）的区段。
+///
+/// The section of `blockPosition()` and the section of the eye (`position + yOffset`).
+pub(crate) fn listener_sections(position: Vec3, eye_height: f32) -> ListenerSections {
+    let key = |block: BlockPos| (block.chunk(), block.y >> 4);
+    let eye = Vec3::new(position.x, position.y + f64::from(eye_height), position.z);
+    ListenerSections {
+        feet: key(BlockPos::containing(position)),
+        eye: key(BlockPos::containing(eye)),
+    }
 }
 
 /// `GameEventListener.DeliveryMode`：感测体等都是 `BY_DISTANCE`。
@@ -301,7 +313,7 @@ fn collect_candidates(
 }
 
 /// `listener_info` 返回（监听点、半径、投递模式），`None` 表示这个监听者
-/// 不在这一区段或距离外。`EuclideanGameEventListenerRegistry` 的距离判定用
+/// 不在这一区段（方块实体）或距离外。`EuclideanGameEventListenerRegistry` 的距离判定用
 /// 整数格的 `distSqr`，不是精确坐标。
 fn listener_info(
     world: &World<'_>,
@@ -339,11 +351,11 @@ fn listener_info(
                 entity.position.y + f64::from(mob.eye_height),
                 entity.position.z,
             );
-            let block = BlockPos::containing(eye);
-            let chunk = block.chunk();
-            if (chunk.x, section(block.y), chunk.z) != key {
-                return None;
-            }
+            // 官方 `visitInRangeListeners` 只看登记在这一区段的监听者、按它现在的位置量距离，
+            // 不问眼睛现在落在哪一段：脚下区段没变时眼睛跨了段，监听者还留在原区段。
+            // Vanilla `visitInRangeListeners` takes the listeners registered in this
+            // section and measures from where they are now, whatever section the eye is in:
+            // an eye that crossed while the feet stayed leaves the listener where it was.
             (eye, state.radius, state.delivery_mode)
         }
     };
@@ -683,6 +695,80 @@ mod tests {
                 || listener.vibration.selector.codec_event().is_some(),
             "事件记成振动候选"
         );
+    }
+
+    /// 官方只在第一次见到和脚下的实体区段变了时调 `DynamicGameEventListener.move`。牛脚在
+    /// y = 63（第 3 段）、眼睛在 64.3（第 4 段），生成时登记在第 4 段；往下挪到脚 y = 62，
+    /// 眼睛落回第 3 段，脚下还是第 3 段，监听者留在第 4 段。正下方 y = 47 的事件只扫到第
+    /// 1–3 段，到眼睛整 16 格，听不到；y = 49 的事件扫到第 4 段，按眼睛现在的位置量 14 格，
+    /// 听得到。脚跨到第 2 段时才按眼睛（第 3 段）重新登记，这时 y = 47 的事件听得到。
+    ///
+    /// Vanilla calls `DynamicGameEventListener.move` only on first sight and when the
+    /// entity section under the feet changes. A cow with its feet at y = 63 (section 3)
+    /// and its eye at 64.3 (section 4) registers in section 4. Lowered to feet y = 62, its
+    /// eye drops into section 3 while its feet stay there, so the listener stays in section
+    /// 4. An event straight below at y = 47 scans sections 1 to 3 and, 16 blocks from the
+    /// eye, is not heard; one at y = 49 scans section 4 and, measured from the eye where it
+    /// is now, is 14 blocks away and heard. Only when the feet cross into section 2 does it
+    /// re-register at the eye (section 3), and then the y = 47 event is heard.
+    #[test]
+    fn an_entity_listener_moves_only_when_its_feet_change_section() {
+        use crate::{
+            BlockTicks, World,
+            entity::{Entity, mob::MobType},
+            testing::TestLevel,
+        };
+        use mc_bamboo_core::Vec3;
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut entity = Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 63.0, 0.5));
+        entity.with_mob(|_, mob| {
+            mob.entity_listener = Some(EntityListener {
+                radius: 16,
+                delivery_mode: DeliveryMode::ByDistance,
+                vibration: VibrationData::default(),
+            });
+        });
+        let uid = world.spawn_entity(entity);
+        let chunk = ChunkPos::new(0, 0);
+        let registered = |world: &World<'_>| {
+            world
+                .level()
+                .game_event_listeners()
+                .and_then(|table| table.entity_section(uid))
+        };
+        let hears = |world: &World<'_>, y: f64| {
+            post(
+                world,
+                GameEvent::Step,
+                Vec3::new(0.5, y, 0.5),
+                EventContext::default(),
+            )
+            .iter()
+            .any(|delivery| delivery.listener == ListenerRef::Entity(uid))
+        };
+        assert_eq!(registered(&world), Some((chunk, 4)), "眼睛在第 4 段");
+
+        world.with_listed_entity_mut(uid, &mut |entity| entity.position.y = 62.0);
+        // 同一刻里还没同步：眼睛已经在第 3 段，监听者仍在第 4 段，照样按眼睛听。
+        // Before the sync: the eye is in section 3, the listener still in section 4,
+        // and it still hears from the eye.
+        assert!(hears(&world, 49.5), "第 4 段扫得到，14 格内");
+        world.sync_entity_listeners();
+        assert_eq!(registered(&world), Some((chunk, 4)), "脚下没换段，不搬");
+        assert!(!hears(&world, 47.5), "只扫第 1–3 段，监听者在第 4 段");
+        assert!(hears(&world, 49.5), "第 4 段扫得到，14 格内");
+
+        world.with_listed_entity_mut(uid, &mut |entity| entity.position.y = 47.0);
+        world.sync_entity_listeners();
+        assert_eq!(
+            registered(&world),
+            Some((chunk, 3)),
+            "脚跨到第 2 段，按眼睛登记"
+        );
+        assert!(hears(&world, 33.5), "眼睛 48.3，正下方 15 格");
     }
 
     /// 这一格的方块实体是不是登记在监听表里。

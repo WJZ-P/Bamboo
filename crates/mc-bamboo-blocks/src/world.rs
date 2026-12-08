@@ -4781,10 +4781,10 @@ impl<'a> World<'a> {
     pub fn spawn_entity(&mut self, entity: Entity) -> i32 {
         let section = crate::game_event::dispatch::entity_listener_section(&entity);
         let uid = self.level.spawn_entity(entity);
-        if let Some((chunk, y)) = section
+        if let Some(at) = section
             && let Some(table) = self.level.game_event_listeners_mut()
         {
-            table.sync_entity(uid, chunk, y);
+            table.sync_entity(uid, at);
         }
         uid
     }
@@ -4857,11 +4857,11 @@ impl<'a> World<'a> {
     pub fn add_prepared_entity(&mut self, entity: Entity) -> i32 {
         let section = crate::game_event::dispatch::entity_listener_section(&entity);
         let uid = self.level.add_prepared_entity(entity);
-        if let Some((chunk, y)) = section
+        if let Some(at) = section
             && self.level.entities_table().spawn_was_accepted(uid)
             && let Some(table) = self.level.game_event_listeners_mut()
         {
-            table.sync_entity(uid, chunk, y);
+            table.sync_entity(uid, at);
         }
         uid
     }
@@ -6311,15 +6311,20 @@ impl<'a> World<'a> {
         self.level.entity_uids()
     }
 
-    /// 每刻把实体监听者同步到所在区段：按 uid 升序，`sync_entity` 搬家、实体没了就注销。
-    /// 官方是 `onTrackingStart` / `onSectionChange` / `onTrackingEnd` 三个回调，这里在
-    /// 一刻末尾统一做，精确与并行驱动都按同样的 uid 顺序落地，逐位一致。
+    /// 每刻把实体监听者同步到所在区段：按 uid 升序，`sync_entity` 在第一次见到或脚下的
+    /// 实体区段变了时按眼睛搬家，实体没了就注销。官方是 `onTrackingStart` /
+    /// `onSectionChange` / `onTrackingEnd` 三个回调，在实体移动的当下做；这里在一刻末尾
+    /// 统一做，精确与并行驱动都按同样的 uid 顺序落地，逐位一致。分发不要求眼睛还在登记的
+    /// 区段，所以一刻之内晚到的搬家只在事件刚好够得着新旧区段之一时才有差别。
     ///
     /// Sync entity listeners to their section each tick in ascending uid order:
-    /// `sync_entity` moves them, departed ones are removed. Vanilla uses the
-    /// `onTrackingStart` / `onSectionChange` / `onTrackingEnd` callbacks; doing it
-    /// once at the end of the tick in the same uid order keeps precise and parallel
-    /// drives bit-identical.
+    /// `sync_entity` moves them to the eye's section on first sight or when the entity
+    /// section under the feet changed, and departed ones are removed. Vanilla uses the
+    /// `onTrackingStart` / `onSectionChange` / `onTrackingEnd` callbacks at the moment the
+    /// entity moves; doing it once at the end of the tick in the same uid order keeps
+    /// precise and parallel drives bit-identical. Dispatch does not require the eye to
+    /// still be in the registered section, so the late move within a tick only matters
+    /// when an event reaches exactly one of the old and new sections.
     pub(crate) fn sync_entity_listeners(&mut self) {
         self.sync_entity_listeners_for(None);
     }
@@ -6332,7 +6337,7 @@ impl<'a> World<'a> {
             let section = self.level.entities_table().entity_listener_section(uid);
             if let Some(table) = self.level.game_event_listeners_mut() {
                 match section {
-                    Some((chunk, y)) => table.sync_entity(uid, chunk, y),
+                    Some(at) => table.sync_entity(uid, at),
                     None => table.remove_entity(uid),
                 }
             }
@@ -6364,8 +6369,7 @@ impl<'a> World<'a> {
                 cursor += 1;
             }
             if cursor < active.len() && active[cursor].0 == uid {
-                let (chunk, y) = active[cursor].1;
-                table.sync_entity(uid, chunk, y);
+                table.sync_entity(uid, active[cursor].1);
             } else {
                 table.remove_entity(uid);
             }
