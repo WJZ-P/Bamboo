@@ -85,6 +85,7 @@ pub(crate) fn move_living_with(
                 ctx,
                 me.id,
                 me.vehicle,
+                mob.mob_type == super::MobType::HappyGhast,
                 me.bounding_box(),
                 delta,
             );

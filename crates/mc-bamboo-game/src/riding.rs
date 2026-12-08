@@ -1668,6 +1668,13 @@ pub(crate) fn on_move_vehicle(
         &public.kind,
         KindPublic::Mob(mob) if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Strider
     );
+    // 别的快乐恶魂背着东西时只挡快乐恶魂（`HappyGhast.canBeCollidedWith`）。
+    // Another happy ghast carrying something only blocks happy ghasts
+    // (`HappyGhast.canBeCollidedWith`).
+    let happy_ghast = matches!(
+        &public.kind,
+        KindPublic::Mob(mob) if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::HappyGhast
+    );
     let requested = target.subtract(player.riding.last_good);
     let area = old_box
         .expanded_towards(requested.x, requested.y, requested.z)
@@ -1677,7 +1684,7 @@ pub(crate) fn on_move_vehicle(
             target.z - start.z - requested.z,
         )
         .inflated(1.0e-7);
-    let colliders = vehicle_colliders(region, vehicle, boat, area);
+    let colliders = vehicle_colliders(region, vehicle, boat, happy_ghast, area);
     let (mut level, ticks) = region.entity_level();
     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
     let Some((swept, stood, distance)) = world.run_on_entity(vehicle, |entity, ctx| {
@@ -1765,6 +1772,7 @@ fn vehicle_colliders(
     region: &Region,
     vehicle: EntityUid,
     boat: bool,
+    happy_ghast: bool,
     area: mc_bamboo_blocks::Aabb,
 ) -> Vec<mc_bamboo_blocks::Aabb> {
     let mut result = Vec::new();
@@ -1779,7 +1787,8 @@ fn vehicle_colliders(
                     KindPublic::Minecart(_) => true,
                     _ => false,
                 };
-            if (pushable || mc_bamboo_blocks::entity::store::is_hard_colliding(other))
+            if (pushable
+                || mc_bamboo_blocks::entity::store::can_be_collided_with(other, happy_ghast))
                 && root_vehicle(region, other.uid) != vehicle
             {
                 result.push(other.bounding_box());

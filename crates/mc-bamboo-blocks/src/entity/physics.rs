@@ -217,16 +217,23 @@ impl Entity {
 
     /// `Entity.move`：先按轴解算碰撞，再落地判定、摔落伤害、反弹，最后按方块速度系数收尾。
     pub(crate) fn move_entity(&mut self, ctx: &mut dyn EntityCtx, movement: Vec3) -> Option<Moved> {
-        // 船和潜影贝是硬碰撞体，掉落物、经验球、浮漂、烟花这些会落在上面或被挡住。
+        // 船和潜影贝是硬碰撞体，掉落物、经验球、浮漂、烟花这些会落在上面或被挡住。船自己的
+        // `canCollideWith` 是 `canVehicleCollide`，还会被可推动的实体挡住。
         // Boats and shulkers are hard colliders: items, orbs, hooks, fireworks and the like
-        // land on them or stop against them.
-        let colliders = super::mob::shulker::movement_colliders(
-            ctx,
-            self.id,
-            self.vehicle,
-            self.bounding_box(),
-            movement,
-        );
+        // land on them or stop against them. A boat's own `canCollideWith` is
+        // `canVehicleCollide`, so pushable entities stop it as well.
+        let colliders = if matches!(self.kind, EntityKind::Boat(_)) {
+            super::mob::shulker::boat_movement_colliders(self, ctx, movement)
+        } else {
+            super::mob::shulker::movement_colliders(
+                ctx,
+                self.id,
+                self.vehicle,
+                false,
+                self.bounding_box(),
+                movement,
+            )
+        };
         self.move_entity_with_colliders(ctx, movement, &colliders)
     }
 

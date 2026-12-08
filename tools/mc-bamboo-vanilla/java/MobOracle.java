@@ -32551,6 +32551,11 @@ public final class MobOracle {
      * `move` 停在船的侧面，再在那里爆炸。船停在石头上不 tick，只 tick 掉落物 / 烟花，跑 40 刻。
      * 比每刻位置、速度、着地和是否移除，全部游戏事件、全部声音和最后实体随机源的下一个数；两侧
      * 都不滤。
+     * `_onto_cow` 反过来让船动：没人控制的船由服务端跑 `move`，`AbstractBoat.canCollideWith` 是
+     * `canVehicleCollide`，可推动的实体也挡它，所以从牛头顶掉下来的船落在牛背上。
+     * `_happy_ghast_still` 是石头掉落物落向一只在静止计时里（`serverStillTimeout > 0`）的成年
+     * 快乐恶魂，`HappyGhast.canBeCollidedWith` 为真，落在它头顶；`_happy_ghast` 没有静止计时，
+     * 掉落物穿过它落到地上。牛和快乐恶魂都不 tick。
      *
      * Entities moving into boats: `Entity.collide` gathers `getEntityCollisions(this,
      * box.expandTowards(movement))` with the default `canCollideWith` (the other side
@@ -32561,13 +32566,22 @@ public final class MobOracle {
      * side before the rocket explodes there. The boat rests on stone without ticking; only the item
      * or rocket ticks, for 40 ticks. Compares per-tick positions, velocities, on-ground and removed
      * flags, every game event, every sound and the entity random's next draw; neither side filters.
+     * `_onto_cow` moves the boat instead: the server runs `move` for a boat nobody controls, and
+     * `AbstractBoat.canCollideWith` is `canVehicleCollide`, which pushable entities also pass, so
+     * a boat dropped above a cow lands on its back. `_happy_ghast_still` drops a stone item onto an
+     * adult happy ghast on its still timeout (`serverStillTimeout > 0`), where
+     * `HappyGhast.canBeCollidedWith` is true and the item lands on its head; `_happy_ghast` has no
+     * still timeout and the item falls through to the ground. Neither the cow nor the ghast ticks.
      */
     private static int playBoatCollide(Official official, Writer out, String only) throws Exception {
-        String[] names = {"boat_collide_item", "boat_collide_firework"};
+        String[] names = {"boat_collide_item", "boat_collide_firework", "boat_collide_onto_cow",
+                "boat_collide_happy_ghast_still", "boat_collide_happy_ghast"};
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             boolean firework = name.endsWith("_firework");
+            boolean ontoCow = name.endsWith("_onto_cow");
+            boolean ghast = name.contains("_happy_ghast");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
@@ -32598,19 +32612,38 @@ public final class MobOracle {
                                 + rocket.getRandom().nextInt(7));
                 rocket.shoot(1.0, 0.0, 0.0, 1.6F, 1.0F);
                 entity = rocket;
+            } else if (ontoCow) {
+                var dropped = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                dropped.setPos(5.5, 67.0, 0.5);
+                setRandom(dropped, 4242L);
+                entity = dropped;
             } else {
-                var item = new net.minecraft.world.entity.item.ItemEntity(world, 5.5, 67.0, 0.5,
-                        new ItemStack(Items.STONE), 0.0, 0.0, 0.0);
+                var item = new net.minecraft.world.entity.item.ItemEntity(world, 5.5,
+                        ghast ? 70.0 : 67.0, 0.5, new ItemStack(Items.STONE), 0.0, 0.0, 0.0);
                 setRandom(item, 4242L);
                 entity = item;
             }
             entity.setId(FIRST_ID);
             world.tracked.add(entity);
-            var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
-                    EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
-            boat.setId(FIRST_ID + 1);
-            boat.setPos(5.5, 64.0, 0.5);
-            world.tracked.add(boat);
+            Entity obstacle;
+            if (ontoCow) {
+                obstacle = new Cow(EntityTypes.COW, world);
+            } else if (ghast) {
+                var happy = new net.minecraft.world.entity.animal.happyghast.HappyGhast(
+                        EntityTypes.HAPPY_GHAST, world);
+                if (name.endsWith("_still")) {
+                    putInt(net.minecraft.world.entity.animal.happyghast.HappyGhast.class, happy,
+                            "serverStillTimeout", 10);
+                }
+                obstacle = happy;
+            } else {
+                obstacle = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+            }
+            obstacle.setId(FIRST_ID + 1);
+            obstacle.setPos(5.5, 64.0, 0.5);
+            world.tracked.add(obstacle);
             world.gameEventDetailLog = new ArrayList<>();
             world.soundLog = new ArrayList<>();
             List<String> events = new ArrayList<>();
