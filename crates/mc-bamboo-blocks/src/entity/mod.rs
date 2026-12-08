@@ -24,6 +24,7 @@ pub mod firework_rocket;
 pub mod fishing_hook;
 pub mod hanging;
 mod identity;
+pub mod inside_effects;
 pub mod landing;
 pub mod large_fireball;
 pub mod leash_knot;
@@ -72,8 +73,9 @@ pub use mob::villager::VillagerPublic;
 pub use orb::{award, award_values, experience_value, pick_up, spawn as spawn_experience_orb};
 pub(crate) use physics::collide_along;
 pub use physics::{
-    TravelSegment, collide_border_only, enclosed_in_air, find_supporting_block, inside_cells,
-    no_block_collision, on_pos, overlaps_new_blocks, stuck_multiplier, sweep_movement,
+    InsideVisit, TravelSegment, collide_border_only, enclosed_in_air, find_supporting_block,
+    inside_visits, no_block_collision, on_pos, overlaps_new_blocks, stuck_multiplier,
+    sweep_movement,
 };
 pub use random::{EntityRandom, JavaRandom};
 pub use store::{
@@ -161,6 +163,12 @@ impl FallingBlock {
 pub struct LeashKnot {
     /// `BlockAttachedEntity.pos`：挂着的栅栏那一格。
     pub pos: BlockPos,
+    /// `Entity.invulnerable`（存档 `Invulnerable`）：为真时 `hurtServer` 只认创造模式玩家和
+    /// `#bypasses_invulnerability` 的伤害。
+    ///
+    /// `Entity.invulnerable` (saved as `Invulnerable`): when set, `hurtServer` only accepts
+    /// creative players and `#bypasses_invulnerability` damage.
+    pub invulnerable: bool,
 }
 
 /// 点燃的 TNT，对应 `PrimedTnt`。
@@ -238,6 +246,11 @@ pub struct GroundItem {
     /// bypass invulnerability; `commonTick` counts it down and saves write
     /// `invulnerable_time`. A cushion broken by lightning gives its drop 20.
     pub invulnerable_time: i32,
+    /// `Entity.isSilent`（`DATA_SILENT`）：静音的物品不播岩浆烧灼声，存档写 `Silent`。
+    ///
+    /// `Entity.isSilent` (`DATA_SILENT`): a silent item skips the lava burn sound and
+    /// saves `Silent`.
+    pub silent: bool,
 }
 
 /// 经验球，对应 `ExperienceOrb`。字段在 [`orb`] 里读写。

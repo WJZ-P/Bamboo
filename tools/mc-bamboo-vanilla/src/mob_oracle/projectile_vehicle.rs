@@ -1,12 +1,13 @@
 //! 投掷物打载具的对拍：雪球、鸡蛋、末影珍珠、附魔之瓶、小火球、大火球、凋灵之首、龙息火球、
-//! 羊驼唾沫和风弹飞向船、矿车、TNT 矿车（风弹另有一题飞向末影水晶）。官方侧场景见
-//! `MobOracle.playProjectileVehicle`；只 tick 目标载具和投射物，两侧都不滤事件。
+//! 羊驼唾沫、风弹和箭飞向船、矿车、TNT 矿车，以及不 tick 的末影水晶、潜影弹、点燃的 TNT 和下落方块。
+//! 官方侧场景见 `MobOracle.playProjectileVehicle`；只 tick 目标载具和投射物，两侧都不滤事件。
 //!
 //! Oracle replays for throwables hitting vehicles: snowballs, eggs, ender pearls, experience
-//! bottles, small and large fireballs, wither skulls, dragon fireballs, llama spit and wind
-//! charges flying at a boat, a minecart or a TNT minecart (plus a wind charge at an end crystal).
-//! The reference scene is `MobOracle.playProjectileVehicle`; only the target vehicle and the
-//! projectile tick, and neither side filters events.
+//! bottles, small and large fireballs, wither skulls, dragon fireballs, llama spit, wind
+//! charges and arrows flying at a boat, a minecart or a TNT minecart, and at a non-ticking end crystal,
+//! shulker bullet, primed TNT or falling block. The reference scene is
+//! `MobOracle.playProjectileVehicle`; only the target vehicle and the projectile tick, and
+//! neither side filters events.
 
 use super::*;
 
@@ -91,6 +92,14 @@ impl Report {
                 "boat" | "invulnerable" => Entity::boat(ids::OAK_BOAT, at),
                 "minecart" => Entity::minecart(MinecartKind::Rideable, at),
                 "tnt" => Entity::minecart(MinecartKind::Tnt, at),
+                // `new PrimedTnt(TNT, level)` 没有初速。 / `new PrimedTnt(TNT, level)` starts still.
+                "primed" => {
+                    let mut tnt = Entity::primed_tnt(at, 0.0);
+                    tnt.delta = Vec3::default();
+                    tnt
+                }
+                "sand" => Entity::falling_block(BlockPos::new(4, 64, 1), BlockState(blocks::SAND)),
+                "bullet" => Entity::new(EntityKind::ShulkerBullet(Box::default()), at),
                 _ => Entity::new(EntityKind::EndCrystal(Box::default()), at),
             };
             if target_name == "invulnerable"
@@ -198,6 +207,7 @@ impl Report {
                 }
                 "wind_charge" => world.spawn_entity(wind_charge(WindChargeVariant::Player)),
                 "breeze_wind_charge" => world.spawn_entity(wind_charge(WindChargeVariant::Breeze)),
+                "arrow" => world.spawn_entity(Entity::arrow(position)),
                 _ => {
                     self.mismatch(format!("{name}: unknown projectile"));
                     return;
@@ -210,7 +220,7 @@ impl Report {
             let _ = world.drain_effects();
             (target, owner, proj)
         };
-        let vehicle = !matches!(target_name, "crystal");
+        let vehicle = matches!(target_name, "boat" | "invulnerable" | "minecart" | "tnt");
         level.game_event_listeners.observed = Some(Vec::new());
         let mut frames = Vec::new();
         let mut projectile = Vec::new();

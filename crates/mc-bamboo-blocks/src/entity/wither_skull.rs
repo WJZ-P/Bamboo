@@ -327,10 +327,12 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSk
         if other.removed || matches!(other.kind, KindPublic::WitherSkull(_)) {
             return;
         }
-        if other.is_redirectable_projectile()
-            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
-            || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
-            || super::hanging::is_block_attached_public(&other.kind)
+        // `AbstractHurtingProjectile.canHitEntity`：末影水晶、点燃的 TNT 和下落方块也算，
+        // `noPhysics` 的潜影弹不算。
+        // `AbstractHurtingProjectile.canHitEntity`: end crystals, primed TNT and falling blocks
+        // count too; the `noPhysics` shulker bullet does not.
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || other.is_nonliving_hurting_projectile_target()
         {
             consider(other.uid, other.bounding_box(), false);
         }

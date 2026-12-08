@@ -170,6 +170,11 @@ pub(crate) struct PlayerSide<'a> {
     /// 精确驱动的实体循环把受伤产生的进度事件也攒回区域队列。
     pub(crate) neutral_deaths: &'a mut Vec<mc_bamboo_blocks::entity::mob::neutral::PlayerDeath>,
     pub(crate) pending_triggers: &'a mut Vec<crate::advancement_triggers::PendingEvent>,
+    /// 活塞正在推的那名玩家的 `applyEffectsFromBlocks`，推完由 `finish_contacts` 收尾。
+    ///
+    /// The `applyEffectsFromBlocks` of the player a piston is pushing, closed by
+    /// `finish_contacts`.
+    pub(crate) push_effects: Option<crate::player_environment::PushEffects>,
 }
 
 impl LevelTables for RegionLevel<'_> {

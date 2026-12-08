@@ -53,10 +53,12 @@ pub struct PlayerEvent {
     pub state: i64,
 }
 
-/// 一刻的结果：游戏事件，以及场景要逐刻比时每名玩家的着火刻数和被盯的方块状态。
+/// 一刻的结果：游戏事件，以及场景要逐刻比时每名玩家的着火刻数、被盯的方块状态和熄火 / 岩浆
+/// 烧伤声。
 ///
 /// One tick's outcome: the game events and, when the scene asks for per-tick checks, each
-/// player's remaining fire ticks and the watched block states.
+/// player's remaining fire ticks, the watched block states and the extinguish / lava burn
+/// sounds.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlayerEventTick {
     pub events: Vec<PlayerEvent>,
@@ -66,6 +68,12 @@ pub struct PlayerEventTick {
     /// `watch` 里每格的方块状态。
     /// The block state of every `watch` cell.
     pub watched: Vec<u32>,
+    /// 场景有 `watch` 时这一刻的 `entity.generic.extinguish_fire` 和 `entity.generic.burn`，
+    /// 每条是 `[声音 ID, 声源序号, x, y, z, 音量, 音高]`，数值都是原始位。
+    ///
+    /// This tick's `entity.generic.extinguish_fire` and `entity.generic.burn` when the scene has
+    /// `watch`, each `[sound id, source ordinal, x, y, z, volume, pitch]` as raw bits.
+    pub sounds: Vec<[i64; 7]>,
     /// 每名玩家开着的菜单编号，0 是自己的物品栏。官方一侧只有场景要比菜单时才写出来。
     /// Each player's open menu id, 0 for their own inventory. The official side writes them
     /// only for scenes that compare menus.
@@ -423,12 +431,46 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         .global
         .rules_mut()
         .assign(mc_bamboo_data::gamerules::RESPAWN_RADIUS, "0");
+    // 官方假世界也不推天气：天气倒计时会从世界随机源取数，着火玩家踩火时
+    // `BaseFireBlock.fireIgnite` 也从它取。
+    // The fake level never advances the weather either: its timers draw from the level random,
+    // which `BaseFireBlock.fireIgnite` also uses for a burning player.
+    let _ = world
+        .master
+        .global
+        .rules_mut()
+        .assign(mc_bamboo_data::gamerules::ADVANCE_WEATHER, "false");
+    // 官方假世界不跑区块随机刻，这边的随机刻（草方块蔓延等）也从世界随机源取数。
+    // The fake level runs no random ticks; here they (grass spreading and so on) draw from the
+    // level random too.
+    let _ = world
+        .master
+        .global
+        .rules_mut()
+        .assign(mc_bamboo_data::gamerules::RANDOM_TICK_SPEED, "0");
     if flag(scene, "keepInventory")? {
         let _ = world
             .master
             .global
             .rules_mut()
             .assign(mc_bamboo_data::gamerules::KEEP_INVENTORY, "true");
+    }
+    // 关掉 `mobGriefing` 的场景。 / Scenes with `mobGriefing` off.
+    if scene.get("noGrief").and_then(Value::as_bool) == Some(true) {
+        let _ = world
+            .master
+            .global
+            .rules_mut()
+            .assign(mc_bamboo_data::gamerules::MOB_GRIEFING, "false");
+    }
+    // 下雨的场景：官方一侧让 `isRaining()` 为真、处处看得见天，按方块表算高度图。
+    // Rainy scenes: the official side makes `isRaining()` true and every cell see the sky, with
+    // the heightmap from the block table.
+    if scene.get("rain").and_then(Value::as_bool) == Some(true) {
+        let weather = &mut world.master.global.state_mut().weather;
+        weather.raining = true;
+        weather.rain_level = 1.0;
+        weather.o_rain_level = 1.0;
     }
     // 官方一侧的假世界从 `gameTime = 1000` 起，每刻开头加一；骆驼的姿势时间
     // （`gameTime - |LastPoseTick|`）跟着它算。
@@ -477,7 +519,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             player.health.health = number(spec, "health")? as f32;
             player.health.food.food_level = int(spec, "food")?;
             if spec.get("fire").is_some() {
-                player.environment.remaining_fire_ticks = int(spec, "fire")?;
+                crate::player_environment::set_player_fire_ticks(&mut player, int(spec, "fire")?);
             }
             player.health_sync = crate::player_hurt::HealthSync::of(&player);
             // 场景里要执行命令的玩家（`rideCommand`）是 4 级管理员，和官方一侧的
@@ -531,6 +573,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             uids.push(uid);
         }
         region.game_event_listeners.observed = Some(Vec::new());
+        region.sound_effects.clear();
     }
 
     let quota = Arc::new(AtomicUsize::new(0));
@@ -811,6 +854,12 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             .observed
             .replace(Vec::new())
             .unwrap_or_default();
+        let heard = std::mem::take(&mut region.sound_effects);
+        let sounds = if watch.is_empty() {
+            Vec::new()
+        } else {
+            heard.iter().filter_map(fire_sound).collect()
+        };
         let (fires, watched) = if watch.is_empty() {
             (Vec::new(), Vec::new())
         } else {
@@ -863,8 +912,48 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             events,
             fires,
             watched,
+            sounds,
             menus,
         });
     }
     Ok(out)
+}
+
+/// 熄火声和岩浆烧伤声换成和官方一侧一样的原始位，别的声音不比。
+///
+/// The extinguish and lava burn sounds as the same raw bits as the official side; other sounds
+/// are not compared.
+fn fire_sound(effect: &mc_bamboo_blocks::Effect) -> Option<[i64; 7]> {
+    let mc_bamboo_blocks::Effect::Sound {
+        sound,
+        source,
+        x,
+        y,
+        z,
+        volume,
+        pitch,
+        ..
+    } = *effect
+    else {
+        return None;
+    };
+    let wanted = [
+        "minecraft:entity.generic.extinguish_fire",
+        "minecraft:entity.generic.burn",
+    ];
+    if !wanted
+        .iter()
+        .any(|name| i32::from(mc_bamboo_data::sounds::sound_event(name)) == sound)
+    {
+        return None;
+    }
+    Some([
+        i64::from(sound),
+        i64::from(source.id()),
+        x.to_bits() as i64,
+        y.to_bits() as i64,
+        z.to_bits() as i64,
+        i64::from(volume.to_bits()),
+        i64::from(pitch.to_bits()),
+    ])
 }

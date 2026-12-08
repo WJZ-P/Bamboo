@@ -874,6 +874,76 @@ fn a_pumpkin_needs_a_golem_base_and_a_wither_skull_needs_the_base() {
     );
 }
 
+/// 发射器放南瓜走 `onPlace` 的 `trySpawnGolem`，放凋灵头走 `WitherSkullBlock.checkSpawn`：
+/// 图案对上时生成雪傀儡、带无敌期的凋灵，和玩家放置走同一条路。
+///
+/// A dispensed pumpkin runs `trySpawnGolem` from `onPlace` and a dispensed wither skull runs
+/// `WitherSkullBlock.checkSpawn`: a completed pattern spawns the snow golem and the wither in
+/// its invulnerable phase, the same path a player's placement takes.
+#[test]
+fn a_dispensed_pumpkin_and_wither_skull_spawn_their_mobs() {
+    use crate::{entity::mob::MobType, level::Effect};
+    fn mobs(level: &TestLevel, kind: MobType) -> Vec<(Vec3, i32, f32)> {
+        level
+            .entities()
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Mob(mob) if mob.mob_type == kind => {
+                    Some((entity.position, mob.wither.invulnerable_ticks, mob.health))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    let target = POS.relative(Direction::East);
+    let mut level = TestLevel::new();
+    level.set(target.below(), BlockState(blocks::SNOW_BLOCK));
+    level.set(target.below().below(), BlockState(blocks::SNOW_BLOCK));
+    fire_id(&mut level, Direction::East, items::CARVED_PUMPKIN);
+    let golems = mobs(&level, MobType::SnowGolem);
+    assert_eq!(golems.len(), 1);
+    assert_eq!(golems[0].0, Vec3::new(1.5, 62.05, 0.5));
+
+    // 头颅放在图案最左上角，另外两个头和四块灵魂沙先摆好。
+    // The dispensed skull is the pattern's top-left cell; the other two skulls and the four
+    // soul sand blocks are already there.
+    let mut level = TestLevel::new();
+    for x in 1..4 {
+        level.set(BlockPos::new(x, 63, 0), BlockState(blocks::SOUL_SAND));
+    }
+    level.set(BlockPos::new(2, 62, 0), BlockState(blocks::SOUL_SAND));
+    for x in 2..4 {
+        level.set(
+            BlockPos::new(x, 64, 0),
+            BlockState(blocks::WITHER_SKELETON_SKULL),
+        );
+    }
+    let built = fire_id(&mut level, Direction::East, items::WITHER_SKELETON_SKULL);
+    assert!(built.left.is_empty());
+    assert!(built.front.is_air());
+    let withers = mobs(&level, MobType::Wither);
+    assert_eq!(withers, [(Vec3::new(2.5, 62.55, 0.5), 220, 100.0)]);
+    for x in 1..4 {
+        assert!(level.get(BlockPos::new(x, 64, 0)).is_air());
+        assert!(level.get(BlockPos::new(x, 63, 0)).is_air());
+    }
+    assert!(level.get(BlockPos::new(2, 62, 0)).is_air());
+    assert_eq!(
+        built
+            .effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Destroyed { .. }))
+            .count(),
+        9
+    );
+    assert!(built.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::SummonedEntity { entity: "minecraft:wither", position, radius }
+            if *position == Vec3::new(2.5, 62.55, 0.5) && *radius == 50.0
+    )));
+}
+
 #[test]
 fn a_glass_bottle_fills_from_water_and_a_hive_and_throws_at_stone() {
     let mut level = TestLevel::new();

@@ -415,8 +415,12 @@ pub(super) fn furnish_with_sand(
         );
     }
 
-    // 一格水，流开要好几刻。
-    let water = at(center, 10, Y, 8 + salt);
+    // 一格水，流开要好几刻。放在角上，最远流 7 格也碰不到玩家（(8, 8) 和 (11, 8)）：
+    // 玩家进水要放溅水声，从世界的音效种子源取数。
+    // One water cell that takes several ticks to spread. It sits in a corner, so even
+    // its 7-cell reach never touches the players at (8, 8) and (11, 8): a player entering
+    // water plays the splash sound, which draws from the level's sound seed source.
+    let water = at(center, 14, Y, 1 + salt);
     region.chunks.set_block(water, blocks::WATER);
     region
         .block_ticks
@@ -955,7 +959,7 @@ pub(super) fn assert_alive(scene: &Scene) {
             "第 {group} 组的沙子没有落地"
         );
         assert_ne!(
-            region.chunks.block(at(center, 11, Y, 8 + group as i32)),
+            region.chunks.block(at(center, 13, Y, 1 + group as i32)),
             Some(blocks::AIR),
             "第 {group} 组的水没有流开"
         );

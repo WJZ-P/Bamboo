@@ -16,6 +16,7 @@
 use mc_bamboo_blocks::{
     BlockState, Effect, World,
     entity::{
+        inside_effects::{InsideEffect, StepCollector},
         landing,
         mob::{DamageKind, DamageSource},
     },
@@ -111,12 +112,13 @@ pub(crate) fn ignite_player(player: &mut Player, ticks: i32) {
     player.sync.metadata_dirty = true;
 }
 
-/// `Player.setRemainingFireTicks`：能力无敌的玩家最多保留 1 刻。
+/// `Player.setRemainingFireTicks`：能力无敌（创造和旁观）的玩家最多保留 1 刻。
 ///
-/// `Player.setRemainingFireTicks`: ability invulnerability caps the timer at one tick.
+/// `Player.setRemainingFireTicks`: ability invulnerability (creative and spectator) caps the
+/// timer at one tick.
 pub(crate) fn set_player_fire_ticks(player: &mut Player, ticks: i32) {
     player.environment.remaining_fire_ticks =
-        if player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative {
+        if matches!(player.game_mode, GameMode::Creative | GameMode::Spectator) {
             ticks.min(1)
         } else {
             ticks
@@ -127,32 +129,437 @@ pub(crate) fn set_player_fire_ticks(player: &mut Player, ticks: i32) {
 ///
 /// `Entity.clearFire`: `setRemainingFireTicks(min(0, remaining))`.
 pub(crate) fn clear_fire(region: &mut Region, id: PlayerId) {
-    if let Some(player) = region.players.get_mut(&id)
-        && player.environment.remaining_fire_ticks > 0
-    {
+    if let Some(player) = region.players.get_mut(&id) {
+        clear_player_fire(player);
+    }
+}
+
+/// [`clear_fire`] 落在一名玩家上。 / [`clear_fire`] on one player.
+fn clear_player_fire(player: &mut Player) {
+    if player.environment.remaining_fire_ticks > 0 {
         player.environment.remaining_fire_ticks = 0;
         player.sync.metadata_dirty = true;
     }
 }
 
-/// 玩家 `applyEffectsFromBlocks` 的收尾，只管这一趟格子灭掉的火：进格子之前着火、现在不着火时
-/// `playEntityOnFireExtinguishedSound`，再因为剩余刻数没有涨，设成 `-getFireImmuneTicks()`。
-/// 点燃（火、岩浆）和每刻的 `-getFireImmuneTicks()` 在 [`tick_environment`] 里。
+/// 玩家 `applyEffectsFromBlocks` 的收集器里排着的一个动作。
 ///
-/// The tail of the player's `applyEffectsFromBlocks`, only for a fire this pass over the cells
-/// put out: burning before and not now plays `playEntityOnFireExtinguishedSound`, then, the
-/// remaining ticks not having grown, sets `-getFireImmuneTicks()`. Ignition (fire, lava) and
-/// the per-tick `-getFireImmuneTicks()` live in [`tick_environment`].
-pub(crate) fn finish_block_extinguish(region: &mut Region, id: PlayerId, was_on_fire: bool) {
+/// One action queued in the collector of the player's `applyEffectsFromBlocks`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum InsideAction {
+    /// 收集器自己的五种效果。 / One of the collector's own five effects.
+    Effect(InsideEffect),
+    /// `BaseFireBlock.entityInside` 排在 `FIRE_IGNITE` 之后的 `hurt(inFire, fireDamage)`。
+    ///
+    /// The `hurt(inFire, fireDamage)` a fire block queues after `FIRE_IGNITE`.
+    HurtInFire(f32),
+    /// `Entity.lavaHurt`，排在 `LAVA_IGNITE` 之后。 / `Entity.lavaHurt`, after `LAVA_IGNITE`.
+    LavaHurt,
+    /// `LayeredCauldronBlock.entityInside` 排在 `EXTINGUISH` 之前的那一步：着火时让锅降一层，
+    /// 状态是访问时读到的那一份。
+    ///
+    /// The step a layered cauldron queues before `EXTINGUISH`: while burning, lower it one
+    /// level, with the state read at the visit.
+    CauldronOnFire(BlockPos, BlockState),
+    /// `PowderSnowBlock.entityInside` 排在 `EXTINGUISH` 之前的那一步：着火时烧掉这格细雪。
+    ///
+    /// The step powder snow queues before `EXTINGUISH`: while burning, melt the snow.
+    MeltPowderSnow(BlockPos),
+}
+
+impl From<InsideEffect> for InsideAction {
+    fn from(effect: InsideEffect) -> Self {
+        Self::Effect(effect)
+    }
+}
+
+/// 玩家的 `InsideBlockEffectApplier.StepBasedCollector`。
+pub(crate) type InsideCollector = StepCollector<InsideAction>;
+
+/// `BaseFireBlock.entityInside`：火是 1 点、灵魂火是 2 点。
+///
+/// `BaseFireBlock.entityInside`: 1 damage for fire, 2 for soul fire.
+pub(crate) fn fire_inside(collector: &mut InsideCollector, state: BlockState) {
+    let damage = if state.is(blocks::SOUL_FIRE) {
+        2.0
+    } else {
+        1.0
+    };
+    collector.apply(InsideEffect::ClearFreeze);
+    collector.apply(InsideEffect::FireIgnite);
+    collector.run_after(InsideEffect::FireIgnite, InsideAction::HurtInFire(damage));
+}
+
+/// `LavaFluid.entityInside` 和 `LavaCauldronBlock.entityInside`。
+pub(crate) fn lava_inside(collector: &mut InsideCollector) {
+    collector.apply(InsideEffect::ClearFreeze);
+    collector.apply(InsideEffect::LavaIgnite);
+    collector.run_after(InsideEffect::LavaIgnite, InsideAction::LavaHurt);
+}
+
+/// 流体的 `entityInside`：岩浆点着烫人，水灭火，别的流体没有。
+///
+/// A fluid's `entityInside`: lava ignites and burns, water extinguishes, nothing else.
+pub(crate) fn fluid_inside(collector: &mut InsideCollector, state: BlockState) {
+    let fluid = state.fluid();
+    if fluid.is_tagged(fluid_tags::LAVA) {
+        lava_inside(collector);
+    } else if fluid.is_tagged(fluid_tags::WATER) {
+        collector.apply(InsideEffect::Extinguish);
+    }
+}
+
+/// `LayeredCauldronBlock.entityInside`（水锅、细雪锅）。
+pub(crate) fn cauldron_inside(collector: &mut InsideCollector, pos: BlockPos, state: BlockState) {
+    collector.run_before(
+        InsideEffect::Extinguish,
+        InsideAction::CauldronOnFire(pos, state),
+    );
+    collector.apply(InsideEffect::Extinguish);
+}
+
+/// `PowderSnowBlock.entityInside` 排进收集器的那部分（卡住和雪花在调用方）。
+///
+/// The part of `PowderSnowBlock.entityInside` that goes into the collector (the slowdown and
+/// the snowflakes stay with the caller).
+pub(crate) fn powder_snow_inside(collector: &mut InsideCollector, pos: BlockPos) {
+    collector.run_before(InsideEffect::Extinguish, InsideAction::MeltPowderSnow(pos));
+    collector.apply(InsideEffect::Freeze);
+    collector.apply(InsideEffect::Extinguish);
+}
+
+/// 进格子之前记下的火和冻结：`wasOnFire`、`wasFreezing` 和那时的剩余刻数。
+///
+/// The fire and freeze state before the cells: `wasOnFire`, `wasFreezing` and the remaining
+/// ticks at that point.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BlockEffectsStart {
+    was_on_fire: bool,
+    was_freezing: bool,
+    fire_before: i32,
+}
+
+impl BlockEffectsStart {
+    pub(crate) fn of(player: &Player) -> Self {
+        Self {
+            was_on_fire: is_on_fire(player),
+            was_freezing: player.environment.ticks_frozen > 0,
+            fire_before: player.environment.remaining_fire_ticks,
+        }
+    }
+}
+
+/// 玩家 `applyEffectsFromBlocks` 在格子之后的那一段：`applyAndClear` 跑排着的动作（每个之前看
+/// 人还活着），`isInRain()` 时 `clearFire`，火灭了或冻结解了就放熄火声，没着火、剩余刻数也没涨
+/// 就设成 `-getFireImmuneTicks()`。雨只在着火时才查：不着火时 `clearFire` 什么都不改。
+///
+/// The part of the player's `applyEffectsFromBlocks` after the cells: `applyAndClear` runs the
+/// queued actions (each only while alive), `isInRain()` runs `clearFire`, a fire put out or a
+/// freeze cleared plays the extinguish sound, and with no fire and no growth the timer becomes
+/// `-getFireImmuneTicks()`. Rain is only checked while burning: otherwise `clearFire` changes
+/// nothing.
+pub(crate) fn finish_block_effects(
+    region: &mut Region,
+    id: PlayerId,
+    start: BlockEffectsStart,
+    mut collector: InsideCollector,
+) {
+    collector.flush_step();
+    for action in collector.take_actions() {
+        if !region
+            .players
+            .get(&id)
+            .is_some_and(|player| !player.dead && player.health.health > 0.0)
+        {
+            break;
+        }
+        run_inside_action(region, id, action);
+    }
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if is_on_fire(player) {
+        let cells = rain_cells(player);
+        if in_rain(region, cells) {
+            clear_fire(region, id);
+        }
+    }
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    if !was_on_fire || is_on_fire(player) {
-        return;
+    if let Some(pitch) = block_effects_tail(player, start) {
+        let position = player.position();
+        play_player_sound(
+            region,
+            position,
+            sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
+            0.7,
+            pitch,
+        );
     }
-    set_player_fire_ticks(player, -FIRE_IMMUNE_TICKS);
-    player.sync.metadata_dirty = true;
-    play_extinguished_sound(region, id);
+}
+
+/// `applyEffectsFromBlocks` 雨之后的尾巴：火灭了或冻结解了就取熄火声的音高（玩家自己的随机源，
+/// 返回给调用方去放），没着火、剩余刻数也没涨就设成 `-getFireImmuneTicks()`。
+///
+/// The tail of `applyEffectsFromBlocks` after the rain: a fire put out or a freeze cleared
+/// draws the extinguish pitch from the player's own random (returned for the caller to play),
+/// and with no fire and no growth the timer becomes `-getFireImmuneTicks()`.
+fn block_effects_tail(player: &mut Player, start: BlockEffectsStart) -> Option<f32> {
+    let on_fire = is_on_fire(player);
+    let extinguished = (start.was_on_fire && !on_fire)
+        || (start.was_freezing && player.environment.ticks_frozen <= 0);
+    let gained = player.environment.remaining_fire_ticks > start.fire_before;
+    let pitch =
+        extinguished.then(|| 1.6 + (player.random.next_float() - player.random.next_float()) * 0.4);
+    if !on_fire && !gained {
+        set_player_fire_ticks(player, -FIRE_IMMUNE_TICKS);
+    }
+    pitch
+}
+
+/// 活塞推一名玩家时的 `applyEffectsFromBlocks(old, new)`：推之前记下的起点、收集器，以及
+/// `isAlive()` 为假之后不再进格子的标记。
+///
+/// `applyEffectsFromBlocks(old, new)` while a piston pushes a player: the start state taken
+/// before the push, the collector, and whether `isAlive()` already stopped the cells.
+pub(crate) struct PushEffects {
+    pub(crate) id: PlayerId,
+    pub(crate) start: BlockEffectsStart,
+    pub(crate) collector: InsideCollector,
+    pub(crate) stopped: bool,
+}
+
+impl PushEffects {
+    pub(crate) fn start(player: &Player) -> Self {
+        Self {
+            id: player.id,
+            start: BlockEffectsStart::of(player),
+            collector: InsideCollector::new(),
+            stopped: false,
+        }
+    }
+}
+
+/// 活塞推完一名玩家，`applyAndClear` 那一段：玩家身上的效果当场改，写世界的（降锅、烧细雪）
+/// 按先后交回。着火和熔岩的伤害不在这里打：玩家同一刻自己的 `applyEffectsFromBlocks` 还会在
+/// 原地再收集一次，那一次照打（官方这里先打中，自己那一次落在受伤无敌里）。
+///
+/// `applyAndClear` after a piston pushed a player: effects on the player apply at once, the
+/// world writes (lowering cauldrons, melting snow) come back in order. Fire and lava damage
+/// are left out: the player's own `applyEffectsFromBlocks` collects again in place and deals
+/// them there (vanilla hits here first and its own pass lands in the hurt cooldown).
+pub(crate) fn run_pushed_actions(
+    player: &mut Player,
+    random: &mc_bamboo_blocks::LevelRandom,
+    mut collector: InsideCollector,
+) -> Vec<mc_bamboo_blocks::world::block_push::PushFollowUp> {
+    use mc_bamboo_blocks::world::block_push::PushFollowUp;
+    collector.flush_step();
+    let mut follow_ups = Vec::new();
+    for action in collector.take_actions() {
+        if player.dead || player.health.health <= 0.0 {
+            break;
+        }
+        match action {
+            InsideAction::Effect(effect) => player_effect(player, random, effect),
+            InsideAction::HurtInFire(_) | InsideAction::LavaHurt => {}
+            InsideAction::CauldronOnFire(pos, state) => {
+                if is_on_fire(player) {
+                    follow_ups.push(PushFollowUp::CauldronOnFire { pos, state });
+                }
+            }
+            InsideAction::MeltPowderSnow(pos) => {
+                if is_on_fire(player) {
+                    follow_ups.push(PushFollowUp::MeltPowderSnow { pos });
+                }
+            }
+        }
+    }
+    follow_ups
+}
+
+/// 活塞推完一名玩家，收集器之后的那一段：`raining` 是雨的两格查下来的结果（只在着火时才查），
+/// 熄火声排在写世界的动作后面。
+///
+/// After the collector, for a player a piston pushed: `raining` is the two rain cells'
+/// answer (only asked while burning); the extinguish sound goes after the world writes.
+pub(crate) fn finish_pushed_block_effects(
+    player: &mut Player,
+    start: BlockEffectsStart,
+    raining: bool,
+    follow_ups: &mut Vec<mc_bamboo_blocks::world::block_push::PushFollowUp>,
+) {
+    if raining {
+        clear_player_fire(player);
+    }
+    if let Some(pitch) = block_effects_tail(player, start) {
+        follow_ups.push(mc_bamboo_blocks::world::block_push::PushFollowUp::Sound {
+            position: player.position(),
+            sound: sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
+            volume: 0.7,
+            pitch,
+        });
+    }
+}
+
+/// `Entity.isInRain` 看的两格：脚下那一格和 `(blockX, 碰撞盒顶, blockZ)`。
+///
+/// The two cells `Entity.isInRain` checks: the feet cell and `(blockX, box top, blockZ)`.
+pub(crate) fn rain_cells(player: &Player) -> [BlockPos; 2] {
+    let feet = BlockPos::containing(player.position());
+    let top = BlockPos::containing(Vec3::new(
+        f64::from(feet.x),
+        player_move::movement_box(player).max_y,
+        f64::from(feet.z),
+    ));
+    [feet, top]
+}
+
+/// `Entity.isInRain`：[`rain_cells`] 里有一格在下雨。
+///
+/// `Entity.isInRain`: rain at either of the [`rain_cells`].
+fn in_rain(region: &mut Region, [feet, top]: [BlockPos; 2]) -> bool {
+    let (mut level, ticks) = region.block_level();
+    let world = World::new(&mut level, ticks);
+    world.is_raining_at(feet) || world.is_raining_at(top)
+}
+
+/// `LivingEntity.igniteForTicks(floor(seconds * 20))`：乘上 `BURNING_TIME` 属性向上取整，再走
+/// `Entity.igniteForTicks`。
+///
+/// `LivingEntity.igniteForTicks(floor(seconds * 20))`: times the `BURNING_TIME` attribute,
+/// rounded up, then `Entity.igniteForTicks`.
+fn ignite_player_for_seconds(player: &mut Player, seconds: f32) {
+    let ticks = mc_bamboo_core::mth::floor_f32(seconds * 20.0);
+    let burning = player.attributes.value(attribute::BURNING_TIME);
+    ignite_player(
+        player,
+        mc_bamboo_core::mth::ceil(f64::from(ticks) * burning),
+    );
+}
+
+/// 收集器的五种效果落在玩家身上。
+///
+/// The collector's five effects applied to a player.
+fn player_effect(
+    player: &mut Player,
+    random: &mc_bamboo_blocks::LevelRandom,
+    effect: InsideEffect,
+) {
+    match effect {
+        // 冻结刻数和「在细雪里」由 [`tick_environment`] 按身体所在的格子推进。
+        // The frozen ticks and the in-powder-snow flag advance in [`tick_environment`] from
+        // the cells the body is in.
+        InsideEffect::Freeze => {}
+        InsideEffect::ClearFreeze => {
+            if player.environment.ticks_frozen != 0 {
+                player.environment.ticks_frozen = 0;
+                player.sync.metadata_dirty = true;
+            }
+        }
+        // `BaseFireBlock.fireIgnite`：还在 `-getFireImmuneTicks()` 里时每刻只加 1；
+        // 否则服务端玩家加世界随机源的 `nextInt(1, 3)`；不是负数了就 `igniteForSeconds(8)`。
+        // `BaseFireBlock.fireIgnite`: still below zero adds just 1; otherwise a server player
+        // adds the level random's `nextInt(1, 3)`; once not negative, `igniteForSeconds(8)`.
+        InsideEffect::FireIgnite => {
+            let remaining = player.environment.remaining_fire_ticks;
+            let step = if remaining < 0 {
+                1
+            } else {
+                random.source().next_int_between(1, 3)
+            };
+            set_player_fire_ticks(player, remaining + step);
+            if player.environment.remaining_fire_ticks >= 0 {
+                ignite_player_for_seconds(player, 8.0);
+            }
+        }
+        InsideEffect::LavaIgnite => ignite_player_for_seconds(player, 15.0),
+        InsideEffect::Extinguish => clear_player_fire(player),
+    }
+}
+
+fn run_inside_action(region: &mut Region, id: PlayerId, action: InsideAction) {
+    match action {
+        InsideAction::Effect(effect) => {
+            let Region {
+                players, random, ..
+            } = region;
+            if let Some(player) = players.get_mut(&id) {
+                player_effect(player, random, effect);
+            }
+        }
+        InsideAction::HurtInFire(damage) => hurt(region, id, DamageKind::InFire, damage),
+        // `Entity.lavaHurt`：烫到了就放 `GENERIC_BURN`，`playSound(null, ...)`，音量 0.4，
+        // 音高 `2 + nextFloat() * 0.4`（玩家自己的随机源）。
+        // `Entity.lavaHurt`: a hit plays `GENERIC_BURN` via `playSound(null, ...)` at volume
+        // 0.4 and pitch `2 + nextFloat() * 0.4` from the player's own random.
+        InsideAction::LavaHurt => {
+            let hurt = crate::player_hurt::hurt_player(
+                region,
+                id,
+                DamageSource::environment(DamageKind::Lava),
+                4.0,
+                &mut None,
+            );
+            if hurt && let Some(player) = region.players.get_mut(&id) {
+                let pitch = 2.0 + player.random.next_float() * 0.4;
+                let position = player.position();
+                play_player_sound(
+                    region,
+                    position,
+                    sounds::sound_event("minecraft:entity.generic.burn"),
+                    0.4,
+                    pitch,
+                );
+            }
+        }
+        InsideAction::CauldronOnFire(pos, state) => {
+            if !region.players.get(&id).is_some_and(is_on_fire) {
+                return;
+            }
+            let effects = {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                if world.player_may_interact(id.0, pos) {
+                    mc_bamboo_blocks::behaviour::misc::handle_entity_on_fire_inside(
+                        &mut world, pos, state,
+                    );
+                }
+                world.into_effects()
+            };
+            crate::interaction::send_effects(region, Some(id), &effects);
+        }
+        // 玩家不看 `mobGriefing`，只要着火并且 `ServerPlayer.mayInteract`。
+        // Players ignore `mobGriefing`; burning and `ServerPlayer.mayInteract` suffice.
+        InsideAction::MeltPowderSnow(pos) => {
+            if !region.players.get(&id).is_some_and(is_on_fire) {
+                return;
+            }
+            let effects = {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                if world.player_may_interact(id.0, pos) {
+                    world.destroy_block(pos, false, 512);
+                }
+                world.into_effects()
+            };
+            crate::interaction::send_effects(region, Some(id), &effects);
+        }
+    }
+}
+
+/// `level.playSound(null, x, y, z, sound, PLAYERS, volume, pitch)`：谁都听得见。
+///
+/// `level.playSound(null, x, y, z, sound, PLAYERS, volume, pitch)`: heard by everyone.
+fn play_player_sound(region: &mut Region, position: Vec3, sound: u16, volume: f32, pitch: f32) {
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.play_sound(position, sound, sounds::PLAYERS, volume, pitch, false);
+        world.drain_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
 }
 
 /// `Entity.playEntityOnFireExtinguishedSound`：`playSound(null, ...)`，谁都听得见，声源是玩家的
@@ -167,20 +574,13 @@ fn play_extinguished_sound(region: &mut Region, id: PlayerId) {
     };
     let pitch = 1.6 + (player.random.next_float() - player.random.next_float()) * 0.4;
     let position = player.position();
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        world.play_sound(
-            position,
-            mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
-            mc_bamboo_data::sounds::PLAYERS,
-            0.7,
-            pitch,
-            false,
-        );
-        world.drain_effects()
-    };
-    crate::interaction::send_effects(region, None, &effects);
+    play_player_sound(
+        region,
+        position,
+        sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
+        0.7,
+        pitch,
+    );
 }
 
 /// `LivingEntity.extinguishFire`：活着且着火的玩家放灭火声（音高用玩家自己的随机源），
@@ -530,9 +930,6 @@ fn tick_player(region: &mut Region, id: PlayerId) {
         }
         found
     };
-    let in_fire = body
-        .iter()
-        .any(|(state, _)| state.is(blocks::FIRE) || state.is(blocks::SOUL_FIRE));
     let in_lava = body
         .iter()
         .any(|(state, _)| state.fluid().is_tagged(fluid_tags::LAVA));
@@ -568,32 +965,28 @@ fn tick_player(region: &mut Region, id: PlayerId) {
         )
     };
 
-    // `Entity.baseTick`：着火每 20 刻 1 点 `on_fire`，岩浆里不重复扣。
+    // `Entity.baseTick`：着火时每 20 刻 1 点 `onFire`（岩浆里不扣），再减一刻。没着火的
+    // 剩余刻数（`-getFireImmuneTicks()` 那一段）这里不动；点燃、灭火和回到 `-20` 都在
+    // 移动收尾的 `applyEffectsFromBlocks` 里（[`finish_block_effects`]）。
+    // `Entity.baseTick`: while burning, 1 `onFire` damage every 20 ticks (not in lava), then one
+    // tick less. A timer that is not burning (the `-getFireImmuneTicks()` stretch) is left alone;
+    // ignition, extinguishing and the return to `-20` happen in the `applyEffectsFromBlocks` at
+    // the end of the move ([`finish_block_effects`]).
     if fire > 0 && fire % FIRE_TICKS_PER_SECOND == 0 && !in_lava {
         hurt(region, id, DamageKind::OnFire, 1.0);
     }
-    // `Entity.baseTick` 先把剩余刻数减 1（后面 `applyEffectsFromBlocks`
-    // 的火焰 / 岩浆可能重新点燃，`gained` 由那时比较得出）。
-    let fire_before_blocks = fire.saturating_sub(1).max(0);
     if let Some(player) = region.players.get_mut(&id) {
         if victim_died {
             player.combat_memory.forget_victim();
         }
-        player.environment.remaining_fire_ticks = fire_before_blocks;
+        let remaining = player.environment.remaining_fire_ticks;
+        if remaining > 0 {
+            set_player_fire_ticks(player, remaining - 1);
+        }
     }
     // 虚空：`minY - 64`，Bamboo 的超平坦下界是 -64。
     if position.y < -128.0 {
         hurt(region, id, DamageKind::OutOfWorld, 4.0);
-    }
-    // `Entity.applyEffectsFromBlocks` 的 `InsideBlockEffectApplier`：
-    // 火焰 / 岩浆点燃并扣血，发生在 `baseTick` 的减刻之后。
-    if in_lava {
-        hurt(region, id, DamageKind::Lava, 4.0);
-        ignite_for_ticks(region, id, 15 * FIRE_TICKS_PER_SECOND);
-    }
-    if in_fire {
-        hurt(region, id, DamageKind::InFire, 1.0);
-        ignite_for_ticks(region, id, 8 * FIRE_TICKS_PER_SECOND);
     }
     // 边界伤害在 `Entity.baseTick` 之后、氧气之前。
     // The border damage comes after `Entity.baseTick` and before the air supply.
@@ -649,13 +1042,6 @@ fn tick_player(region: &mut Region, id: PlayerId) {
         (frozen - 2).max(0)
     };
     if let Some(player) = region.players.get_mut(&id) {
-        // `Entity.baseTick` 末尾：没在火里、这一刻也没重新点燃时设成
-        // `-getFireImmuneTicks()`（玩家是 -20）；点燃过的保留新值。
-        let burning = player.environment.remaining_fire_ticks;
-        let gained = burning > fire_before_blocks;
-        if burning <= 0 && !gained {
-            player.environment.remaining_fire_ticks = -FIRE_IMMUNE_TICKS;
-        }
         player.environment.air_supply = air;
         player.environment.ticks_frozen = frozen;
         player.environment.in_powder_snow = in_powder;
@@ -771,12 +1157,8 @@ pub(crate) fn is_in_water_or_rain(region: &mut Region, id: PlayerId) -> bool {
     if in_water {
         return true;
     }
-    // `Entity.isInRain`：`isRainingAt(blockPosition) || isRainingAt(containing(x, bb.maxY, z))`。
-    let feet = BlockPos::containing(position);
-    let top = BlockPos::containing(Vec3::new(position.x, position.y + 1.8, position.z));
-    let (mut level, ticks) = region.block_level();
-    let world = mc_bamboo_blocks::World::new(&mut level, ticks);
-    world.is_raining_at(feet) || world.is_raining_at(top)
+    let cells = rain_cells(player);
+    in_rain(region, cells)
 }
 
 pub(crate) struct EnvironmentView<'a> {

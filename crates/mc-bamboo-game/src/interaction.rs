@@ -984,6 +984,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 except_initiator,
                 seed,
             } => {
+                // 只有单测和对拍回放会取走这份记录；正式构建不收，免得每个音效都克隆一份、
+                // 越攒越多。
+                // Only unit tests and the oracle replays drain this record; production builds
+                // skip it so every sound is not cloned into an ever-growing list.
+                #[cfg(any(test, feature = "oracle-samples"))]
                 region.sound_effects.push(effect.clone());
                 let except = initiator.filter(|_| except_initiator);
                 let packet = Sound {

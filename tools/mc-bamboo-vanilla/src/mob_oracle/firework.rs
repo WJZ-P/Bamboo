@@ -27,6 +27,17 @@ pub(super) struct FireworkCase {
     pub(super) first_id: i32,
     pub(super) star: bool,
     pub(super) crossbow: bool,
+    /// 斜射的墙是紫水晶块（`AmethystBlock.onProjectileHit` 用世界随机源取音高）。
+    ///
+    /// The crossbow wall is an amethyst block (`AmethystBlock.onProjectileHit` draws its pitch
+    /// from the level random).
+    #[serde(default)]
+    pub(super) amethyst: bool,
+    /// 斜射的是无星烟花：不爆，贴着墙每刻再撞一次。
+    ///
+    /// The crossbow rocket has no stars: it does not explode and hits the wall every tick.
+    #[serde(default)]
+    pub(super) plain: bool,
     pub(super) start: [f64; 3],
     pub(super) direction: [f64; 3],
     /// 每刻：`[x,y,z,dx,dy,dz,yRot,xRot,removed,life,lifetime,event17,cowHealth,cowDx,cowDy,cowDz,levelSeed]`。
@@ -53,10 +64,12 @@ impl FireworkCase {
             ));
         }
         if self.crossbow {
-            blocks.push((
-                BlockPos::new(2, 64, 0),
-                BlockState(mc_bamboo_data::blocks::STONE),
-            ));
+            let wall = if self.amethyst {
+                mc_bamboo_data::blocks::AMETHYST_BLOCK
+            } else {
+                mc_bamboo_data::blocks::STONE
+            };
+            blocks.push((BlockPos::new(2, 64, 0), BlockState(wall)));
         }
         MobLevel {
             raid: None,
@@ -95,7 +108,7 @@ impl FireworkCase {
 
     /// 带星场景的物品堆：`SMALL_BALL` 形状、白色、飞行时长 1。
     fn stack(&self) -> ItemStack {
-        if !self.star && !self.crossbow {
+        if !self.star && (!self.crossbow || self.plain) {
             return ItemStack::new(items::FIREWORK_ROCKET, 1);
         }
         let mut patch = ComponentPatch::new();

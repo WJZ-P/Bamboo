@@ -1,11 +1,13 @@
 //! `Entity.move` 末尾 `applyMovementEmissionAndPlaySound` 的对拍：潜影盒开盖推水里的船和铁轨上的
 //! 矿车、活塞推水里的船（载具是 `MovementEmission.EVENTS`），以及烟花自己的移动（`ALL`）：贴地滑、
-//! 顺着梯子往上飞、水里平射。官方侧场景见 `MobOracle.playMovementEmission`；两侧都不滤事件和声音。
+//! 顺着梯子往上飞、水里平射，`_silent` 的烟花静音。官方侧场景见 `MobOracle.playMovementEmission`；
+//! 两侧都不滤事件和声音。
 //!
 //! Oracle replays for the `applyMovementEmissionAndPlaySound` at the end of `Entity.move`: an
 //! opening shulker box pushing a boat in water and a minecart on rails, a piston pushing a boat in
 //! water (vehicles are `MovementEmission.EVENTS`), and a firework's own move (`ALL`) sliding along
-//! the ground, climbing a ladder shaft and shot level under water. The reference scene is
+//! the ground, climbing a ladder shaft and shot level under water, muted for `_silent` rockets.
+//! The reference scene is
 //! `MobOracle.playMovementEmission`; neither side filters events or sounds.
 
 use super::*;
@@ -46,13 +48,15 @@ impl Report {
 
         self.cases += 1;
         let name = case.name.as_str();
-        let lid = name.contains("_lid_");
-        let piston = name.contains("_piston_");
-        let boat = name.ends_with("_boat");
-        let cart = name.ends_with("_minecart");
-        let slide = name.ends_with("_slide");
-        let ladder = name.ends_with("_ladder");
-        let swim = name.ends_with("_swim");
+        let silent = name.ends_with("_silent");
+        let scene = name.trim_end_matches("_silent");
+        let lid = scene.contains("_lid_");
+        let piston = scene.contains("_piston_");
+        let boat = scene.ends_with("_boat");
+        let cart = scene.ends_with("_minecart");
+        let slide = scene.ends_with("_slide");
+        let ladder = scene.ends_with("_ladder");
+        let swim = scene.ends_with("_swim");
         let mut level = super::arrow_deflect::projectile_level(1 << 24);
         level
             .entities
@@ -132,7 +136,7 @@ impl Report {
                 } else {
                     Vec3::new(1.0, 0.0, 0.0)
                 };
-                world.spawn_firework(&FireworkShot {
+                let uid = world.spawn_firework(&FireworkShot {
                     position: start,
                     owner: None,
                     owner_uuid: None,
@@ -144,7 +148,13 @@ impl Report {
                         power: 1.6,
                         uncertainty: 1.0,
                     }),
-                })
+                });
+                world.with_entity_mut(uid, &mut |e| {
+                    if let EntityKind::FireworkRocket(rocket) = &mut e.kind {
+                        rocket.silent = silent;
+                    }
+                });
+                uid
             };
             let _ = world.drain_effects();
             uid

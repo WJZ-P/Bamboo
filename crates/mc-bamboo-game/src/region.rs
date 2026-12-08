@@ -293,11 +293,16 @@ pub(crate) struct Region {
     /// Entities leaving this island for another dimension (the rows of the
     /// whole riding tree, root first), collected by the master at the tick tail.
     pub(crate) dimension_departures: Vec<crate::dimension_change::EntityDeparture>,
-    /// 这一刻发出去的音效效果，对拍回放逐刻取走比较。正式驱动不读它，
-    /// 每刻由 `send_effects` 累加、由回放清空。
+    /// 这一刻发出去的音效效果，对拍回放逐刻取走比较。只在单测和 `oracle-samples`
+    /// 构建里由 `send_effects` 累加、由回放清空；正式构建一直是空的。
     ///
     /// Sound effects emitted this tick; the oracle replay drains them for
-    /// per-tick comparison. The production driver does not read it.
+    /// per-tick comparison. Only unit tests and `oracle-samples` builds fill it
+    /// in `send_effects`; in production builds it stays empty.
+    #[cfg_attr(
+        not(any(test, feature = "oracle-samples")),
+        allow(dead_code, reason = "only unit tests and oracle replays read it")
+    )]
     pub(crate) sound_effects: Vec<mc_bamboo_blocks::Effect>,
     pub(crate) chunks: ChunkStore,
     /// POI 段：`SectionPos → PoiSection`，按 `ChunkPos` 分脏。和 `chunks` 平级，
@@ -1054,6 +1059,7 @@ impl Region {
             rules: &self.global.rules,
             neutral_deaths: &mut self.neutral_deaths,
             pending_triggers: &mut self.pending_triggers,
+            push_effects: None,
         });
         let level = RegionLevel {
             crafted_maps: &mut self.crafted_maps,

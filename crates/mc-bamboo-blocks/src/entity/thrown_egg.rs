@@ -457,11 +457,12 @@ fn find_hit(
             KindPublic::Mob(mob) if mob.health > 0.0 => {
                 consider(bb, EggTarget::Mob(other.uid));
             }
-            // 末影水晶 `isPickable` 为真；打中时和生物一样走 `World::hurt_mob`，那边转给
-            // `end_crystal::hurt`（0 点也炸）。
-            // End crystals are pickable; a hit goes through `World::hurt_mob`, which
-            // hands it to `end_crystal::hurt` (even 0 damage explodes it).
-            KindPublic::EndCrystal(_) => {
+            // 末影水晶和潜影弹 `isPickable` 为真；打中时和生物一样走 `World::hurt_mob`，那边
+            // 转给 `end_crystal::hurt`（0 点也炸）或 `shulker_bullet::hurt`（0 点也碎）。
+            // End crystals and shulker bullets are pickable; a hit goes through
+            // `World::hurt_mob`, which hands it to `end_crystal::hurt` (even 0 damage explodes
+            // it) or `shulker_bullet::hurt` (even 0 damage breaks it).
+            KindPublic::EndCrystal(_) | KindPublic::ShulkerBullet(_) => {
                 consider(bb, EggTarget::Mob(other.uid));
             }
             KindPublic::Cushion(_) => consider(bb, EggTarget::Cushion(other.uid)),

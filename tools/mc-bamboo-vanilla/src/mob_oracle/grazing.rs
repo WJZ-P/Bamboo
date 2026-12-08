@@ -1,7 +1,9 @@
-//! 逐刻比方块的场景（吃草、着火的小牛进炼药锅）的覆盖检查：官方那一侧确实发生了场景想测的事。
+//! 逐刻比方块的场景（吃草、着火的小牛进炼药锅和细雪）的覆盖检查：官方那一侧确实发生了
+//! 场景想测的事。
 //!
 //! Coverage checks for the scenes that compare blocks per tick (grazing, burning calves in
-//! cauldrons): the official side really did what the scene is meant to exercise.
+//! cauldrons and powder snow): the official side really did what the scene is meant to
+//! exercise.
 
 /// 一格方块在某一刻换了状态。
 ///
@@ -60,14 +62,21 @@ pub fn coverage_error(name: &str, blocks: &[[i32; 4]], steps: &[Vec<u32>]) -> Op
         "cow_cauldron_fire" if !every_cauldron_changed(blocks, &found) => Some(format!(
             "{name}: not every cauldron was lowered; changes {found:?}"
         )),
+        "cow_powder_snow_fire" if !every_cauldron_changed(blocks, &found) => Some(format!(
+            "{name}: not every powder snow cell melted; changes {found:?}"
+        )),
+        "cow_powder_snow_fire_no_grief" if !found.is_empty() => Some(format!(
+            "{name}: powder snow changed with mobGriefing off: {found:?}"
+        )),
         _ => None,
     }
 }
 
-/// `cow_cauldron_fire` 的本意：场景里每一口锅（地面上方那一层的方块）都变过。
+/// `cow_cauldron_fire` 的本意：场景里每一口锅（地面上方那一层的方块）都变过；
+/// `cow_powder_snow_fire` 同理，每一格细雪都烧掉过。
 ///
 /// What `cow_cauldron_fire` is for: every cauldron (the cells above the ground layer)
-/// changed.
+/// changed; likewise every powder snow cell melted in `cow_powder_snow_fire`.
 fn every_cauldron_changed(blocks: &[[i32; 4]], found: &[Change]) -> bool {
     let cauldrons: Vec<[i32; 3]> = blocks
         .iter()
@@ -109,6 +118,7 @@ mod tests {
     fn no_grief_scene_must_not_change_blocks() {
         let changed = [vec![9, 2048], vec![10, 2048]];
         assert!(coverage_error("sheep_eat_no_grief", &BLOCKS, &changed).is_some());
+        assert!(coverage_error("cow_powder_snow_fire_no_grief", &BLOCKS, &changed).is_some());
         assert_eq!(coverage_error("other", &BLOCKS, &changed), None);
     }
 }

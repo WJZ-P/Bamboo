@@ -62,6 +62,32 @@ pub enum PlayerContact {
     BubbleParticles,
 }
 
+/// 活塞推完一名玩家后，`applyEffectsFromBlocks` 收集器里要写世界的动作，按官方的先后。
+///
+/// The world-writing actions the collector of `applyEffectsFromBlocks` leaves after a piston
+/// pushed a player, in vanilla order.
+pub enum PushFollowUp {
+    /// `LayeredCauldronBlock.handleEntityOnFireInside`：着火的玩家让锅降一层，`state` 是访问时
+    /// 读到的那一份；执行时再看 `mayInteract`。
+    ///
+    /// `LayeredCauldronBlock.handleEntityOnFireInside`: a burning player lowers the cauldron,
+    /// `state` being the one read at the visit; `mayInteract` is checked when it runs.
+    CauldronOnFire { pos: BlockPos, state: BlockState },
+    /// `PowderSnowBlock.entityInside` 里着火的玩家烧掉细雪，执行时再看 `mayInteract`。
+    ///
+    /// A burning player melting powder snow; `mayInteract` is checked when it runs.
+    MeltPowderSnow { pos: BlockPos },
+    /// `playEntityOnFireExtinguishedSound`：`playSound(null, ...)`，声源 `PLAYERS`。
+    ///
+    /// `playEntityOnFireExtinguishedSound`: `playSound(null, ...)` in the `PLAYERS` source.
+    Sound {
+        position: Vec3,
+        sound: u16,
+        volume: f32,
+        pitch: f32,
+    },
+}
+
 /// 推动目标在轮到它时的姿势和位置。
 /// A player's current pose and position when their turn comes.
 pub struct PushBody {
@@ -83,17 +109,22 @@ pub trait PushPlayers {
     fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, i32));
     /// 取当前位置，并在精筛之前赋粘液速度。 / Read the body and apply slime velocity before narrow-phase checks.
     fn body(&mut self, uid: i32, slime: Option<Direction>) -> Option<PushBody>;
-    /// 当场移动并更新索引，返回活塞沿途需结算的格子。
-    /// Move and reindex immediately, returning cells the piston must dispatch.
+    /// 当场移动并更新索引，返回活塞沿途要结算的访问（方块和流体，带步号）。
+    /// Move and reindex immediately, returning the visits (blocks and fluids, with their
+    /// steps) the piston must dispatch.
     fn move_player(
         &mut self,
         uid: i32,
         source: PushSource,
         now: i64,
         delta: Vec3,
-    ) -> Vec<(BlockPos, BlockState)>;
-    /// 在下一次移动之前处理这一格。 / Handle this cell before the next move.
-    fn contact(&mut self, uid: i32, now: i64, pos: BlockPos, state: BlockState) -> PlayerContact;
+    ) -> Vec<crate::entity::InsideVisit>;
+    /// 在下一次移动之前处理这一次访问。 / Handle this visit before the next move.
+    fn contact(&mut self, uid: i32, now: i64, visit: crate::entity::InsideVisit) -> PlayerContact;
+    /// 这名玩家的访问都处理完了：跑收集器、雨和熄火的尾巴，交回要写世界的动作。
+    /// Every visit of this player is handled: run the collector, the rain and the extinguish
+    /// tail, and hand back the world-writing actions.
+    fn finish_contacts(&mut self, uid: i32) -> Vec<PushFollowUp>;
     /// 在床已清空后继续方块接触伤害。 / Resume block contact damage after vacating the bed.
     fn finish_waking_contact(
         &mut self,
@@ -403,12 +434,13 @@ impl World<'_> {
         let Some(players) = self.level.push_players() else {
             return;
         };
-        let cells = players.move_player(uid, source, now, delta);
-        for (pos, state) in cells {
+        let visits = players.move_player(uid, source, now, delta);
+        for visit in visits {
+            let (pos, state) = (visit.pos, visit.state);
             let Some(players) = self.level.push_players() else {
                 return;
             };
-            match players.contact(uid, now, pos, state) {
+            match players.contact(uid, now, visit) {
                 PlayerContact::Done => {}
                 PlayerContact::BubbleParticles => {
                     crate::entity::bubble_column::send_particles(self, pos);
@@ -434,6 +466,97 @@ impl World<'_> {
                 }
             }
         }
+        // `moveEntityByPiston` 的 `applyEffectsFromBlocks(old, new)` 剩下的那一半：收集器里
+        // 排着的动作、雨、熄火声和 `-getFireImmuneTicks()`。
+        // The rest of `moveEntityByPiston`'s `applyEffectsFromBlocks(old, new)`: the queued
+        // collector actions, rain, the extinguish sound and `-getFireImmuneTicks()`.
+        let Some(players) = self.level.push_players() else {
+            return;
+        };
+        for follow_up in players.finish_contacts(uid) {
+            match follow_up {
+                PushFollowUp::CauldronOnFire { pos, state } => {
+                    if self.player_may_interact(uid, pos) {
+                        crate::behaviour::misc::handle_entity_on_fire_inside(self, pos, state);
+                    }
+                }
+                PushFollowUp::MeltPowderSnow { pos } => {
+                    if self.player_may_interact(uid, pos) {
+                        let _ = self.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
+                    }
+                }
+                PushFollowUp::Sound {
+                    position,
+                    sound,
+                    volume,
+                    pitch,
+                } => self.play_sound(
+                    position,
+                    sound,
+                    mc_bamboo_data::sounds::PLAYERS,
+                    volume,
+                    pitch,
+                    false,
+                ),
+            }
+        }
+    }
+}
+
+impl World<'_> {
+    /// 潜影贝开壳时对一个目标的 `entity.move(MoverType.SHULKER, movement)`。官方遍历时才看
+    /// `noPhysics`，这里也在挪之前看：开着的不动。依附实体走 `BlockAttachedEntity.move`（被推就
+    /// `kill` 加掉落，固定展示框不理），箭在外力移动后看 `shouldFall`，其余照 `Entity.move` 带碰撞地挪。
+    ///
+    /// One `entity.move(MoverType.SHULKER, movement)` from an opening shulker lid. Vanilla reads
+    /// `noPhysics` while iterating, so it is checked right before the move: such entities stay.
+    /// Block-attached entities take `BlockAttachedEntity.move` (killed and dropped when pushed,
+    /// fixed frames ignore it), arrows check `shouldFall` after an outside move, and the rest
+    /// move with collisions like `Entity.move`.
+    pub(crate) fn move_by_shulker_lid(&mut self, uid: i32, movement: Vec3) {
+        let Some(mut entity) = self.level.take_entity(uid) else {
+            return;
+        };
+        if !entity.removed && !no_physics_for_lid(&entity) {
+            let mut ctx = PreciseCtx::new(self, uid);
+            if !move_attached(&mut entity, &mut ctx) {
+                if matches!(entity.kind, EntityKind::Mob(_)) {
+                    entity
+                        .with_mob(|me, mob| mob::motion::move_living(me, mob, &mut ctx, movement));
+                } else {
+                    entity.move_entity(&mut ctx, movement);
+                }
+                if matches!(entity.kind, EntityKind::Arrow(_)) {
+                    crate::entity::arrow::fall_after_external_move(&mut entity, &ctx);
+                }
+            }
+        }
+        let removed = entity.removed;
+        self.level.put_entity(entity);
+        if removed {
+            self.remove_entity(uid);
+        }
+    }
+}
+
+/// 潜影贝开壳那一刻目标的 `noPhysics`：潜影贝不推它们。生物看自己的标记（恼鬼只在自己那一刻里
+/// 打开），掉落物看卡在方块里时的标记，箭看 `noPhysics`；潜影弹、药水云、不祥之物生成器和展示类
+/// 实体（展示实体、交互实体、标记）恒为真。
+///
+/// A target's `noPhysics` when the lid opens; shulkers skip such entities. Mobs read their own
+/// flag (a vex only sets it inside its own tick), items the stuck-in-a-block flag and arrows
+/// `noPhysics`; shulker bullets, area effect clouds, ominous item spawners and the decor kinds
+/// (displays, interactions, markers) always have it.
+fn no_physics_for_lid(entity: &Entity) -> bool {
+    match &entity.kind {
+        EntityKind::Mob(mob) => mob.no_physics,
+        EntityKind::Item(_) => entity.item_no_physics,
+        EntityKind::Arrow(arrow) => arrow.no_physics,
+        EntityKind::ShulkerBullet(_)
+        | EntityKind::AreaEffectCloud(_)
+        | EntityKind::OminousItemSpawner(_)
+        | EntityKind::Decor(_) => true,
+        _ => false,
     }
 }
 

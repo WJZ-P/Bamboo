@@ -74,6 +74,21 @@ pub const UPDATE_SKIP_ALL_SIDEEFFECTS: u32 = UPDATE_KNOWN_SHAPE
 /// `Block.UPDATE_LIMIT`：形状更新最多连锁这么多层。
 pub const UPDATE_LIMIT: u32 = 512;
 
+/// `Level.isRainingAt(pos)` 直接对着 [`Level`]：手里没有 [`World`]（比如正借着玩家表）时用，
+/// 判法和 [`World::is_raining_at`] 一样。
+///
+/// `Level.isRainingAt(pos)` against a [`Level`] directly, for callers without a [`World`]
+/// (holding the player table, say); the same test as [`World::is_raining_at`].
+pub fn level_is_raining_at(level: &(impl Level + ?Sized), pos: BlockPos) -> bool {
+    if !level.block_weather().is_raining() || !level.can_see_sky(pos) {
+        return false;
+    }
+    if level.heightmap_y(pos) > pos.y {
+        return false;
+    }
+    level.precipitation_facts(pos).precipitation == crate::weather::Precipitation::Rain
+}
+
 /// `BlockBehaviour.UPDATE_SHAPE_ORDER`。
 const UPDATE_SHAPE_ORDER: [Direction; 6] = [
     Direction::West,
@@ -2845,13 +2860,7 @@ impl<'a> World<'a> {
     /// 而且群系在这一格的降水类型是雨（雪不算）。
     pub fn is_raining_at(&self, pos: BlockPos) -> bool {
         self.note_access(pos, false);
-        if !self.is_raining() || !self.level.can_see_sky(pos) {
-            return false;
-        }
-        if self.level.heightmap_y(pos) > pos.y {
-            return false;
-        }
-        self.level.precipitation_facts(pos).precipitation == crate::weather::Precipitation::Rain
+        level_is_raining_at(&*self.level, pos)
     }
 
     /// `FireBlock.isNearRain(pos)`：这一格和四个水平邻居里有一格在下 RAIN。
@@ -5629,40 +5638,6 @@ impl<'a> World<'a> {
         };
         self.level.put_entity(entity);
         hurt
-    }
-
-    /// 外力带碰撞地挪一个实体（潜影贝开壳的 `entity.move(MoverType.SHULKER, movement)`）。
-    /// 生物走 `Entity.move` 的生物版，掉落物、经验球、下落方块、TNT、船和矿车走普通版
-    /// （载具的移动事件在里面发）；别的种类不挪。
-    ///
-    /// Move an entity by an outside force with collisions (the shulker lid's
-    /// `entity.move(MoverType.SHULKER, movement)`). Mobs use the living `Entity.move`;
-    /// items, orbs, falling blocks, TNT, boats and minecarts the plain one (which posts the
-    /// vehicles' movement events); other kinds stay put.
-    pub fn move_entity_by(&mut self, id: i32, movement: Vec3) {
-        let Some(mut entity) = self.level.take_entity(id) else {
-            return;
-        };
-        {
-            let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
-            match entity.kind {
-                crate::entity::EntityKind::Mob(_) => {
-                    entity.with_mob(|me, mob| {
-                        crate::entity::mob::motion::move_living(me, mob, &mut ctx, movement);
-                    });
-                }
-                crate::entity::EntityKind::Item(_)
-                | crate::entity::EntityKind::ExperienceOrb(_)
-                | crate::entity::EntityKind::FallingBlock(_)
-                | crate::entity::EntityKind::Tnt(_)
-                | crate::entity::EntityKind::Boat(_)
-                | crate::entity::EntityKind::Minecart(_) => {
-                    entity.move_entity(&mut ctx, movement);
-                }
-                _ => {}
-            }
-        }
-        self.level.put_entity(entity);
     }
 
     /// `Player.interactOn` 里的 `Entity.interact`：对一头生物跑右键交互。

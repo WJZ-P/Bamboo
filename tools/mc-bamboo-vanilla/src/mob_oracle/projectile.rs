@@ -104,6 +104,10 @@ struct ProjectileFrame {
     ///
     /// Extinguish sounds this tick: raw x/y/z bits, volume, pitch, and source ordinal.
     extinguished: Option<Vec<[i64; 6]>>,
+    /// 着火的箭掉进炼药锅的场景：(3, 64, 0) 那口锅这一刻的方块状态。
+    ///
+    /// The burning-arrow cauldron scene: the cauldron's block state at (3, 64, 0) this tick.
+    cauldron: Option<u32>,
     /// 骷髅一支的射手：实体 ID、类型、index 16 的布尔、冻结刻数、血量位、主手物品。
     ///
     /// The skeleton-family shooter: id, type, the index-16 boolean, frozen ticks, health
@@ -350,12 +354,19 @@ impl ProjectileCase {
         self.name.starts_with("arrow_water_")
     }
 
+    /// 着火的箭从上面掉进三层的水炼药锅。
+    ///
+    /// A burning arrow dropping into a level-3 water cauldron.
+    fn cauldron(&self) -> bool {
+        self.name == "arrow_cauldron_fire"
+    }
+
     /// 凋灵骷髅射的箭着火：和水场景一样逐刻比箭的着火刻数。
     ///
     /// Wither-skeleton arrows burn: compare the arrow's fire ticks per tick like the water
     /// scenes do.
     fn burning_arrow(&self) -> bool {
-        self.water() || self.name.starts_with("wither_skeleton_")
+        self.water() || self.cauldron() || self.name.starts_with("wither_skeleton_")
     }
 
     fn water_tail(&self) -> bool {
@@ -752,7 +763,12 @@ impl ProjectileCase {
             } else {
                 65.5
             };
-            let mut arrow = world.prepare_entity(Entity::arrow(Vec3::new(0.5, y, 0.5)));
+            let start = if self.cauldron() {
+                Vec3::new(3.5, 66.5, 0.5)
+            } else {
+                Vec3::new(0.5, y, 0.5)
+            };
+            let mut arrow = world.prepare_entity(Entity::arrow(start));
             if let EntityKind::Arrow(data) = &mut arrow.kind {
                 data.no_gravity = self.starts_without_gravity();
                 if self.name.starts_with("arrow_memory_") {
@@ -799,7 +815,9 @@ impl ProjectileCase {
                     data.base_damage = 0.5;
                 }
             }
-            if !self.overlaps_flight() {
+            if self.cauldron() {
+                arrow.shoot_arrow(Vec3::new(0.0, -1.0, 0.0), 1.0, 0.0);
+            } else if !self.overlaps_flight() {
                 let power = if self.water() {
                     7.0
                 } else if self.piercing() {
@@ -1139,7 +1157,7 @@ impl Report {
             let mut drops: Vec<[i64; 5]> = Vec::new();
             let mut bolts: Vec<[i64; 4]> = Vec::new();
             if tick != 0 {
-                if (case.flaming() || case.water()) && tick == 1 {
+                if (case.flaming() || case.water() || case.cauldron()) && tick == 1 {
                     level
                         .entities
                         .with_mut(case.first_id, |arrow| arrow.remaining_fire_ticks = 200);
@@ -1489,6 +1507,17 @@ impl Report {
                 if ours != victim {
                     self.mismatch(format!(
                         "{label} last victim: official {victim}, bamboo {ours}"
+                    ));
+                }
+            }
+            if let Some(theirs) = expected.cauldron {
+                let ours = level
+                    .blocks
+                    .get(&BlockPos::new(3, 64, 0))
+                    .map_or(0, |state| state.0);
+                if ours != theirs {
+                    self.mismatch(format!(
+                        "{label} cauldron: official {theirs}, bamboo {ours}"
                     ));
                 }
             }

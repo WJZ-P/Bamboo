@@ -1347,7 +1347,7 @@ pub trait EntityCtx {
                 center.z + 1.0,
             ),
             &mut |entity| {
-                if matches!(entity.kind, super::KindPublic::LeashKnot{pos: p} if p == pos) {
+                if matches!(entity.kind, super::KindPublic::LeashKnot{pos: p, ..} if p == pos) {
                     found = Some(entity.uid);
                 }
             },
@@ -1823,6 +1823,18 @@ pub enum Command {
     /// 浮漂挂住可转向投射物前命中它。
     /// A fishing hook strikes a redirectable projectile before attaching.
     RedirectProjectile(EntityUid),
+    /// `FishingHook.onHitBlock` 里的 `Projectile.onHitBlock`：浮漂打中的方块按
+    /// `BlockState.onProjectileHit` 反应（紫水晶响一声）。速度和位置是命中那一刻的，
+    /// 并行驱动落地时浮漂已经挪过了。
+    ///
+    /// `Projectile.onHitBlock` inside `FishingHook.onHitBlock`: the block the hook struck
+    /// reacts through `BlockState.onProjectileHit` (amethyst chimes). Velocity and position are
+    /// as of the hit, since the hook has already moved by the parallel driver's commit.
+    FishingHookHitBlock {
+        hit: crate::context::BlockHit,
+        delta: Vec3,
+        position: Vec3,
+    },
     /// `Shulker.onPeekAmountChange`：张开的壳把这些实体按 `MoverType.SHULKER` 推开。
     ///
     /// `Shulker.onPeekAmountChange`: the opening lid moves these entities with
@@ -2883,6 +2895,24 @@ pub enum Command {
         pos: BlockPos,
         state: BlockState,
     },
+    /// `PowderSnowBlock.entityInside` 里着火的生物烧掉细雪：`level.destroyBlock(pos, false)`，
+    /// 不带破坏者，`BLOCK_DESTROY` 没有源实体。
+    ///
+    /// A burning mob melting powder snow in `PowderSnowBlock.entityInside`:
+    /// `level.destroyBlock(pos, false)` with no breaker, so `BLOCK_DESTROY` has no source entity.
+    MeltPowderSnow {
+        pos: BlockPos,
+    },
+    /// 着火的箭或蛋这类弹射物进了分层炼药锅：`Projectile.mayInteract` 过了就让锅降一层。
+    /// `owner` 是弹射物的主人。
+    ///
+    /// A burning arrow or thrown item inside a layered cauldron: the cauldron is lowered one
+    /// level when `Projectile.mayInteract` allows. `owner` is the projectile's owner.
+    ProjectileCauldronOnFire {
+        pos: BlockPos,
+        state: BlockState,
+        owner: Option<EntityUid>,
+    },
     /// `HarvestFarmland` 播种：放置作物默认状态并播放 `minecraft:item.crop.plant`。
     ///
     /// `HarvestFarmland` planting: sets crop default state and plays `minecraft:item.crop.plant`.
@@ -3298,6 +3328,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::shulker_bullet::spawn(world, &shot);
         }
         Command::RedirectProjectile(uid) => super::throwable_hit::redirect(me, world, uid),
+        Command::FishingHookHitBlock {
+            hit,
+            delta,
+            position,
+        } => super::fishing_hook::hit_block(me, world, hit, delta, position),
         Command::BreezeDeflectSound(at) => super::arrow::breeze_deflect_sound(world, at),
         Command::ShulkerBulletHit(hit) => super::shulker_bullet::hit(me, world, hit),
         Command::ShulkerPush { targets, movement } => {
@@ -4260,6 +4295,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::CauldronOnFire { pos, state } => {
             crate::behaviour::misc::handle_entity_on_fire_inside(world, pos, state);
+        }
+        Command::MeltPowderSnow { pos } => {
+            let _ = world.destroy_block(pos, false, 512);
+        }
+        Command::ProjectileCauldronOnFire { pos, state, owner } => {
+            super::physics::projectile_cauldron_on_fire(world, pos, state, owner);
         }
         Command::PlantCrop { pos, state } => {
             let _ = world.set_block_and_update(pos, state);

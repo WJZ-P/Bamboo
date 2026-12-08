@@ -16,6 +16,7 @@ use crate::{
     entity::{
         Entity, Movement, axis_component,
         ctx::{BlockView, Command, EntityCtx},
+        inside_effects::{InsideEffect as EffectType, StepCollector},
         item::{apply_current, flow_vector, fluid_box},
         landing,
         physics::{
@@ -74,14 +75,19 @@ pub(crate) fn move_living_with(
         me.stuck_speed_multiplier = Vec3::default();
         me.delta = Vec3::default();
     }
-    // 潜影贝是硬碰撞体：`Entity.collide` 把扫过范围里的潜影贝碰撞箱和方块一起算。
-    // Shulkers are hard colliders: `Entity.collide` adds their boxes in the swept area.
+    // 船和潜影贝是硬碰撞体：`Entity.collide` 把扫过范围里它们的碰撞箱和方块一起算。
+    // Boats and shulkers are hard colliders: `Entity.collide` adds their boxes in the swept area.
     let server_colliders;
     let colliders = match client_colliders {
         Some(colliders) => colliders,
         None => {
-            server_colliders =
-                super::shulker::movement_colliders(ctx, me.id, me.bounding_box(), delta);
+            server_colliders = super::shulker::movement_colliders(
+                ctx,
+                me.id,
+                me.vehicle,
+                me.bounding_box(),
+                delta,
+            );
             &server_colliders
         }
     };
@@ -524,12 +530,25 @@ fn movement_emission(
                 super::living::play_sound(me, mob, mob.mob_type.swim_sound(), volume, pitch);
             }
         }
-    } else if on_state.is_air() && mob.mob_type == super::MobType::Parrot {
-        // `Parrot.isFlapping()` 加 `onFlap()`：脚下是空气时按飞行距离放翅膀声。
-        // `Parrot.isFlapping()` and `onFlap()`: above air, play the wing sound per distance.
-        if mob.fly_dist > mob.parrot.next_flap {
-            super::living::play_sound(me, mob, "minecraft:entity.parrot.fly", 0.15, 1.0);
-            mob.parrot.next_flap = mob.fly_dist + mob.parrot.flap_speed / 2.0;
+    } else if on_state.is_air() {
+        // `processFlappingMovement`：脚下是空气时 `isFlapping()` 为真就 `onFlap()`，再发 `FLAP`
+        // （鸡和鹦鹉的 `MovementEmission` 都发事件）。两者都按飞行距离：超过 `nextFlap` 就扑腾，
+        // `nextFlap` 挪到 `flyDist + flapSpeed / 2`；鹦鹉的 `onFlap` 还放翅膀声。
+        // `processFlappingMovement`: above air, `isFlapping()` leads to `onFlap()` and `FLAP`
+        // (both chickens and parrots emit events). Both go by flight distance: past `nextFlap`
+        // they flap and move `nextFlap` to `flyDist + flapSpeed / 2`; a parrot's `onFlap` also
+        // plays the wing sound.
+        match mob.mob_type {
+            super::MobType::Parrot if mob.fly_dist > mob.parrot.next_flap => {
+                super::living::play_sound(me, mob, "minecraft:entity.parrot.fly", 0.15, 1.0);
+                mob.parrot.next_flap = mob.fly_dist + mob.parrot.flap_speed / 2.0;
+                event = Some((crate::game_event::GameEvent::Flap, None));
+            }
+            super::MobType::Chicken if mob.fly_dist > mob.chicken_next_flap => {
+                mob.chicken_next_flap = mob.fly_dist + mob.chicken_flap_speed / 2.0;
+                event = Some((crate::game_event::GameEvent::Flap, None));
+            }
+            _ => {}
         }
     }
 
@@ -691,24 +710,6 @@ pub(crate) fn is_free(me: &Entity, mob: &Mob, view: &dyn BlockView, bounds: Aabb
 
 // ---- 方块效果 ----
 
-/// `InsideBlockEffectType`，按应用顺序。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EffectType {
-    Freeze = 0,
-    ClearFreeze = 1,
-    FireIgnite = 2,
-    LavaIgnite = 3,
-    Extinguish = 4,
-}
-
-const EFFECT_ORDER: [EffectType; 5] = [
-    EffectType::Freeze,
-    EffectType::ClearFreeze,
-    EffectType::FireIgnite,
-    EffectType::LavaIgnite,
-    EffectType::Extinguish,
-];
-
 /// 收集器里排着的一个动作。
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Action {
@@ -721,66 +722,21 @@ enum Action {
     /// The step `LayeredCauldronBlock.entityInside` queues before `EXTINGUISH`: while burning,
     /// lower this cauldron one level, with the state read at the visit.
     CauldronOnFire(BlockPos, BlockState),
+    /// `PowderSnowBlock.entityInside` 排在 `EXTINGUISH` 之前的那一步：着火且 `mobGriefing`
+    /// 开着时烧掉这一格细雪。
+    ///
+    /// The step `PowderSnowBlock.entityInside` queues before `EXTINGUISH`: while burning, with
+    /// `mobGriefing` on, melt this powder snow.
+    MeltPowderSnow(BlockPos),
 }
 
-/// `InsideBlockEffectApplier.StepBasedCollector`。
-#[derive(Default)]
-struct Collector {
-    last_step: i32,
-    applied: [bool; 5],
-    before: Vec<(EffectType, Action)>,
-    after: Vec<(EffectType, Action)>,
-    finals: Vec<Action>,
-}
-
-impl Collector {
-    fn new() -> Self {
-        Self {
-            last_step: -1,
-            ..Self::default()
-        }
-    }
-
-    fn advance_step(&mut self, step: i32) {
-        if self.last_step != step {
-            self.last_step = step;
-            self.flush_step();
-        }
-    }
-
-    fn flush_step(&mut self) {
-        for effect in EFFECT_ORDER {
-            for (owner, action) in &self.before {
-                if *owner == effect {
-                    self.finals.push(*action);
-                }
-            }
-            if self.applied[effect as usize] {
-                self.finals.push(Action::Effect(effect));
-            }
-            for (owner, action) in &self.after {
-                if *owner == effect {
-                    self.finals.push(*action);
-                }
-            }
-        }
-        self.applied = [false; 5];
-        self.before.clear();
-        self.after.clear();
-    }
-
-    fn apply(&mut self, effect: EffectType) {
-        self.applied[effect as usize] = true;
-    }
-
-    fn run_before(&mut self, effect: EffectType, action: Action) {
-        self.before.push((effect, action));
-    }
-
-    fn run_after(&mut self, effect: EffectType, action: Action) {
-        self.after.push((effect, action));
+impl From<EffectType> for Action {
+    fn from(effect: EffectType) -> Self {
+        Self::Effect(effect)
     }
 }
+
+type Collector = StepCollector<Action>;
 
 /// `Entity.applyEffectsFromBlocks()` 的整段。
 pub(crate) fn apply_effects_from_blocks(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
@@ -846,7 +802,7 @@ fn apply_effects_for_segments(
     let mut collector = Collector::new();
     check_inside_blocks(me, mob, ctx, segments, &mut collector);
     collector.flush_step();
-    for action in std::mem::take(&mut collector.finals) {
+    for action in collector.take_actions() {
         if !living::is_alive(me, mob) {
             break;
         }
@@ -991,6 +947,13 @@ fn run_action(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, action: A
         Action::CauldronOnFire(pos, state) => {
             if living::is_on_fire(me.remaining_fire_ticks, mob) {
                 ctx.emit(Command::CauldronOnFire { pos, state }, me);
+            }
+        }
+        Action::MeltPowderSnow(pos) => {
+            if living::is_on_fire(me.remaining_fire_ticks, mob)
+                && ctx.blocks().block_game_rules().mob_griefing
+            {
+                ctx.emit(Command::MeltPowderSnow { pos }, me);
             }
         }
     }
@@ -1247,6 +1210,13 @@ fn entity_inside(
             me.stuck_speed_multiplier = Vec3::new(0.25, f64::from(0.05_f32), 0.25);
         }
     } else if state.is_a(BlockAncestor::PowderSnowBlock) {
+        // 活体只在 `getInBlockState()`（脚下那一格）也是细雪时才卡住、才为雪花粒子取世界随机数：
+        // `getKnownMovement()`（生物就是速度）水平上动了才 `nextBoolean()`，为真再取两个
+        // `randomBetween`。
+        // A living entity is stuck, and draws the level random for the snowflakes, only when
+        // `getInBlockState()` (the feet cell) is powder snow too: `nextBoolean()` when
+        // `getKnownMovement()` (the velocity for mobs) moves horizontally, then two
+        // `randomBetween` when true.
         if ctx
             .blocks()
             .block_state(me.block_position())
@@ -1254,14 +1224,15 @@ fn entity_inside(
         {
             me.fall_distance = 0.0;
             me.stuck_speed_multiplier = Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32));
-        }
-        if me.delta.x != 0.0 || me.delta.z != 0.0 {
-            let random = ctx.blocks();
-            if random.level_random_boolean() {
-                random.level_random_float();
-                random.level_random_float();
+            if me.delta.x != 0.0 || me.delta.z != 0.0 {
+                let random = ctx.blocks();
+                if random.level_random_boolean() {
+                    random.level_random_float();
+                    random.level_random_float();
+                }
             }
         }
+        collector.run_before(EffectType::Extinguish, Action::MeltPowderSnow(pos));
         collector.apply(EffectType::Freeze);
         collector.apply(EffectType::Extinguish);
     } else if state.is_a(BlockAncestor::BaseFireBlock) {
@@ -1505,10 +1476,15 @@ fn camera_height(view: &dyn BlockView, fluid: FluidState, pos: BlockPos) -> f32 
     }
 }
 
-/// `doWaterSplashEffect`：两个音高，再按宽度跑两轮粒子。
-pub(crate) fn splash(me: &mut Entity) {
-    me.random.next_float();
-    me.random.next_float();
+/// `doWaterSplashEffect`：两个音高，再按宽度跑两轮粒子。返回溅水声的音高
+/// `1 + (a - b) * 0.4`。
+///
+/// `doWaterSplashEffect`: the two pitch draws, then two particle loops sized by the width.
+/// Returns the splash pitch `1 + (a - b) * 0.4`.
+pub(crate) fn splash(me: &mut Entity) -> f32 {
+    let a = me.random.next_float();
+    let b = me.random.next_float();
+    let pitch = 1.0 + (a - b) * 0.4;
     let width = me.dimensions.0;
     let limit = 1.0 + width * 20.0;
     let mut index = 0;
@@ -1524,6 +1500,7 @@ pub(crate) fn splash(me: &mut Entity) {
         me.random.next_double();
         index += 1;
     }
+    pitch
 }
 
 #[cfg(test)]

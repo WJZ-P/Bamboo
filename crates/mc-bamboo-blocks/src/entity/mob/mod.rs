@@ -3753,6 +3753,16 @@ pub struct Mob {
     pub move_dist: f32,
     pub fly_dist: f32,
     pub next_step: f32,
+    /// `Chicken.flapSpeed`：在空中时涨、落地时降，夹在 0..1，只拿来算 `nextFlap`。鹦鹉用
+    /// 自己的那一份（[`parrot::Parrot`]）。
+    ///
+    /// `Chicken.flapSpeed`: rises in the air and falls on the ground, clamped to 0..1, only
+    /// used for `nextFlap`. Parrots keep their own ([`parrot::Parrot`]).
+    pub chicken_flap_speed: f32,
+    /// `Chicken.nextFlap`：`flyDist` 超过它就扑腾一下（`FLAP`），初值 1。
+    ///
+    /// `Chicken.nextFlap`: once `flyDist` passes it the chicken flaps (`FLAP`); starts at 1.
+    pub chicken_next_flap: f32,
     pub crystal_sound_intensity: f32,
     pub last_crystal_sound_tick: i32,
     pub silent: bool,
@@ -4804,6 +4814,8 @@ impl Mob {
             move_dist: 0.0,
             fly_dist: 0.0,
             next_step: 1.0,
+            chicken_flap_speed: 0.0,
+            chicken_next_flap: 1.0,
             crystal_sound_intensity: 0.0,
             last_crystal_sound_tick: 0,
             silent: false,

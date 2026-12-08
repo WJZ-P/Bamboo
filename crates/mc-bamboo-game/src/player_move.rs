@@ -46,7 +46,7 @@ use crate::{
     movement::{self, set_rotation},
     outgoing::Outgoing,
     player::Player,
-    player_environment::Landing,
+    player_environment::{self, Landing},
     region::Region,
 };
 
@@ -460,7 +460,7 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
             false
         }
     };
-    if splashed {
+    if splashed && water_splash(region, id) {
         crate::player_fishing::player_game_event(
             region,
             id,
@@ -474,8 +474,8 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
         std::mem::take(&mut player.motion.pending_inside)
     };
     if inside && let Some(player) = region.players.get(&id) {
-        let cells = inside_cells(&region.chunks, player, &pending);
-        apply_inside_cells(region, id, cells);
+        let visits = inside_visits(&region.chunks, player, &pending);
+        apply_inside_cells(region, id, visits);
     }
     let Some(player) = region.players.get_mut(&id) else {
         return;
@@ -511,6 +511,58 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
             .links
             .kick(id, &movement::translated("multiplayer.disconnect.flying"));
     }
+}
+
+/// `Player.doWaterSplashEffect` 到 `SPLASH` 之前的那一段：旁观者什么都不做（返回假）；否则按
+/// 速度放 `entity.player.splash`（快的是 `splash.high_speed`），`Player.playSound` 不发给自己，
+/// 音高用玩家随机源的两个 `nextFloat`；气泡和水花粒子在服务端的 `addParticle` 里什么都不做，
+/// 但位置照样从玩家随机源取：13 个气泡各 3 个 `nextDouble`，13 个水花各 2 个。
+///
+/// `Player.doWaterSplashEffect` up to `SPLASH`: nothing for spectators (returns false);
+/// otherwise the speed picks `entity.player.splash` or `splash.high_speed`, sent by
+/// `Player.playSound` to everyone but the player, with the pitch from two `nextFloat` of the
+/// player's random. The bubble and splash particles do nothing in the server's `addParticle`,
+/// but their positions still draw from the player's random: 3 `nextDouble` for each of 13
+/// bubbles, 2 for each of 13 splashes.
+fn water_splash(region: &mut Region, id: PlayerId) -> bool {
+    let Some(player) = region.players.get_mut(&id) else {
+        return false;
+    };
+    if player.game_mode == GameMode::Spectator {
+        return false;
+    }
+    let delta = player.motion.delta;
+    let weight = f64::from(0.2_f32);
+    let speed = ((delta.x * delta.x * weight + delta.y * delta.y + delta.z * delta.z * weight)
+        .sqrt() as f32
+        * 0.2)
+        .min(1.0);
+    let sound = if speed < 0.25 {
+        "minecraft:entity.player.splash"
+    } else {
+        "minecraft:entity.player.splash.high_speed"
+    };
+    let pitch = 1.0 + (player.random.next_float() - player.random.next_float()) * 0.4;
+    // `1.0F + width * 20.0F`：玩家宽 0.6，13 个。 / A 0.6-wide player makes 13 of each.
+    for _ in 0..13 * 3 + 13 * 2 {
+        player.random.next_double();
+    }
+    let position = player.position();
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.play_sound(
+            position,
+            mc_bamboo_data::sounds::sound_event(sound),
+            mc_bamboo_data::sounds::PLAYERS,
+            speed,
+            pitch,
+            true,
+        );
+        world.drain_effects()
+    };
+    crate::interaction::send_effects(region, Some(id), &effects);
+    true
 }
 
 /// 推进服务端的滑翔运动，并在速度因撞墙损失时结算伤害。
@@ -620,11 +672,11 @@ fn glide_velocity(player: &Player, prior: Vec3) -> Vec3 {
 ///
 /// Without movement this tick vanilla adds `oldPosition() → position()`, which for a player is
 /// the current position on both ends, so a standing player still checks its cells.
-fn inside_cells(
+fn inside_visits(
     chunks: &ChunkStore,
     player: &Player,
     pending: &[TravelSegment],
-) -> Vec<(BlockPos, BlockState)> {
+) -> Vec<entity::InsideVisit> {
     let template = movement_box(player);
     let origin = player.position();
     let standing = [TravelSegment {
@@ -646,7 +698,7 @@ fn inside_cells(
         powder_snow_walkable: wears_leather_boots(player),
         stands_on_lava: false,
     };
-    entity::inside_cells(
+    entity::inside_visits(
         pending,
         |feet| {
             let delta = feet.subtract(origin);
@@ -675,104 +727,146 @@ fn berry_bush_pricks(state: BlockState, known_movement: Vec3) -> bool {
         && (known_movement.x.abs() >= threshold || known_movement.z.abs() >= threshold)
 }
 
-/// 玩家的 `applyEffectsFromBlocks`：按 `checkInsideBlocks` 的访问顺序逐格分发 `entityInside`。
+/// 玩家的 `applyEffectsFromBlocks`：按 `checkInsideBlocks` 的访问顺序逐格分发方块和流体的
+/// `entityInside`，火、岩浆、水、细雪和炼药锅的效果排进收集器，扫完一起跑，再看雨、熄火声和
+/// `-getFireImmuneTicks()`（[`player_environment::finish_block_effects`]）。
 ///
-/// 旁观者 `noPhysics`，整段跳过；玩家死了就停（官方的 `isAlive()` 检查）。蜘蛛网、细雪、
-/// 甜浆果丛的减速和甜浆果丛的伤害在这里，压力板和绊线交给方块层。
+/// 旁观者 `noPhysics`，整段跳过；玩家死了就不再进格子（官方的 `isAlive()` 检查）。蜘蛛网、
+/// 细雪、甜浆果丛的减速和甜浆果丛的伤害在这里，压力板和绊线交给方块层。
 ///
-/// The player's `applyEffectsFromBlocks`: dispatch `entityInside` cell by cell in visit order.
-fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, BlockState)>) {
-    let was_on_fire = region
-        .players
-        .get(&id)
-        .is_some_and(crate::player_environment::is_on_fire);
-    for (pos, state) in cells {
-        let Some(player) = region.players.get_mut(&id) else {
-            return;
-        };
-        let contact = player_cell::<false>(
-            player,
-            &mut region.pending_triggers,
-            &mut region.links,
-            &mut region.dimension_requests,
-            region.dim,
-            region.tick.game_time(),
-            pos,
-            state,
-        );
-        match contact {
-            Cell::Stop => break,
-            Cell::Hurt(kind) => {
-                crate::player_hurt::hurt_player(
-                    region,
-                    id,
-                    DamageSource::environment(kind),
-                    1.0,
-                    &mut None,
-                );
-            }
-            Cell::Block(entity) => {
-                let (mut level, ticks) = region.block_level();
-                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-                mc_bamboo_blocks::behaviour::entity_inside::entity_inside(
-                    &mut world, pos, state, &entity,
-                );
-                let effects = world.into_effects();
-                crate::interaction::send_effects(region, Some(id), &effects);
-            }
-            Cell::Gateway => {
-                let (mut level, ticks) = region.block_level();
-                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-                if mc_bamboo_blocks::behaviour::misc::end_gateway::EndGatewayBlockEntity::enter(
-                    &mut world, pos,
-                ) && let Some(player) = region.players.get_mut(&id)
-                {
-                    crate::end_gateway::touch_portal(player, pos, PortalKind::EndGateway);
-                }
-            }
-            Cell::Bubble(down) => {
-                let above = entity::bubble_column::open_above_state(
-                    block_state(&region.chunks, pos.above()),
-                    pos,
-                );
-                if let Some(player) = region.players.get_mut(&id)
-                    && bubble_column(player, down, above)
-                {
-                    let effects = entity::bubble_column::particles(region.random.source(), pos);
-                    crate::interaction::send_effects(region, Some(id), &effects);
-                }
-            }
-            Cell::Wither => wither_rose(&mut region.hurt_parts(), id),
-            Cell::Cauldron => cauldron(region, id, pos, state),
-            Cell::Done => {}
-        }
-    }
-    crate::player_environment::finish_block_extinguish(region, id, was_on_fire);
-}
-
-/// `LayeredCauldronBlock.entityInside` 给玩家：先跑排在 `EXTINGUISH` 之前的那一步，着火并且
-/// `ServerPlayer.mayInteract`（出生点保护、世界边界）时让锅降一层，状态用访问时读到的那一份；
-/// 再 `EXTINGUISH`（`clearFire`）。熄火声和 `-getFireImmuneTicks()` 在这一趟格子走完之后。
-///
-/// `LayeredCauldronBlock.entityInside` for a player: first the step queued before
-/// `EXTINGUISH`, which lowers the cauldron one level (with the state read at the visit) while
-/// the player burns and `ServerPlayer.mayInteract` passes (spawn protection, world border);
-/// then `EXTINGUISH` (`clearFire`). The extinguish sound and `-getFireImmuneTicks()` follow
-/// once the cells are done.
-fn cauldron(region: &mut Region, id: PlayerId, pos: BlockPos, state: BlockState) {
+/// The player's `applyEffectsFromBlocks`: dispatch the block and fluid `entityInside` per visit;
+/// fire, lava, water, powder snow and cauldron effects queue in the collector and run after the
+/// scan, followed by rain, the extinguish sound and `-getFireImmuneTicks()`.
+fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::InsideVisit>) {
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    if crate::player_environment::is_on_fire(player) {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        if world.player_may_interact(id.0, pos) {
-            mc_bamboo_blocks::behaviour::misc::handle_entity_on_fire_inside(&mut world, pos, state);
-        }
-        let effects = world.into_effects();
-        crate::interaction::send_effects(region, Some(id), &effects);
+    if player.game_mode == GameMode::Spectator {
+        return;
     }
-    crate::player_environment::clear_fire(region, id);
+    let start = player_environment::BlockEffectsStart::of(player);
+    let mut collector = player_environment::InsideCollector::new();
+    for visit in visits {
+        let (pos, state) = (visit.pos, visit.state);
+        if visit.block {
+            let Some(player) = region.players.get_mut(&id) else {
+                return;
+            };
+            collector.advance_step(visit.step);
+            let contact = player_cell::<false>(
+                player,
+                &mut region.pending_triggers,
+                &mut region.links,
+                &mut region.dimension_requests,
+                region.dim,
+                region.tick.game_time(),
+                pos,
+                state,
+                &mut collector,
+            );
+            match contact {
+                Cell::Stop => break,
+                Cell::Hurt(kind) => {
+                    crate::player_hurt::hurt_player(
+                        region,
+                        id,
+                        DamageSource::environment(kind),
+                        1.0,
+                        &mut None,
+                    );
+                }
+                Cell::Block(entity) => {
+                    let (mut level, ticks) = region.block_level();
+                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    mc_bamboo_blocks::behaviour::entity_inside::entity_inside(
+                        &mut world, pos, state, &entity,
+                    );
+                    let effects = world.into_effects();
+                    crate::interaction::send_effects(region, Some(id), &effects);
+                }
+                Cell::Gateway => {
+                    let (mut level, ticks) = region.block_level();
+                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    if mc_bamboo_blocks::behaviour::misc::end_gateway::EndGatewayBlockEntity::enter(
+                        &mut world, pos,
+                    ) && let Some(player) = region.players.get_mut(&id)
+                    {
+                        crate::end_gateway::touch_portal(player, pos, PortalKind::EndGateway);
+                    }
+                }
+                Cell::Bubble(down) => {
+                    let above = entity::bubble_column::open_above_state(
+                        block_state(&region.chunks, pos.above()),
+                        pos,
+                    );
+                    if let Some(player) = region.players.get_mut(&id)
+                        && bubble_column(player, down, above)
+                    {
+                        let effects = entity::bubble_column::particles(region.random.source(), pos);
+                        crate::interaction::send_effects(region, Some(id), &effects);
+                    }
+                }
+                Cell::Wither => wither_rose(&mut region.hurt_parts(), id),
+                Cell::PowderSnow => {
+                    if let Some(player) = region.players.get_mut(&id) {
+                        powder_snow(player, &region.chunks, &region.random);
+                    }
+                    player_environment::powder_snow_inside(&mut collector, pos);
+                }
+                Cell::Done => {}
+            }
+        }
+        if visit.fluid {
+            if !region.players.get(&id).is_some_and(is_alive) {
+                break;
+            }
+            collector.advance_step(visit.step);
+            player_environment::fluid_inside(&mut collector, state);
+        }
+    }
+    player_environment::finish_block_effects(region, id, start, collector);
+}
+
+/// 原地一段的 `applyEffectsFromBlocks`：环境对拍在 `baseTick` 之后调官方的
+/// `applyEffectsFromBlocks(position(), position())`，这里是同一段。
+///
+/// The `applyEffectsFromBlocks` of a standing segment: the environment oracle calls the
+/// official `applyEffectsFromBlocks(position(), position())` after `baseTick`.
+#[cfg(feature = "oracle-samples")]
+pub(crate) fn apply_standing_block_effects(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let visits = inside_visits(&region.chunks, player, &[]);
+    apply_inside_cells(region, id, visits);
+}
+
+fn is_alive(player: &Player) -> bool {
+    !player.dead && player.health.health > 0.0
+}
+
+/// `PowderSnowBlock.entityInside` 给玩家的那一半：脚下那一格（`getInBlockState()`）也是细雪
+/// 才 `makeStuckInBlock`；这时客户端报的位移水平上动了，就用世界随机源 `nextBoolean()`，
+/// 为真再给雪花粒子取两个 `randomBetween`。雪花粒子本身没有发。
+///
+/// The player half of `PowderSnowBlock.entityInside`: `makeStuckInBlock` only when the feet
+/// cell (`getInBlockState()`) is powder snow too; then, with horizontal known movement, the
+/// level random's `nextBoolean()`, and when true two `randomBetween` for the snowflakes. The
+/// snowflake particles themselves are not sent.
+fn powder_snow(player: &mut Player, chunks: &ChunkStore, random: &mc_bamboo_blocks::LevelRandom) {
+    let feet = BlockPos::containing(player.position());
+    if !block_state(chunks, feet).is_a(mc_bamboo_data::BlockAncestor::PowderSnowBlock) {
+        return;
+    }
+    make_stuck_in_block(
+        player,
+        Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32)),
+    );
+    let known = player.motion.known_movement;
+    if (known.x != 0.0 || known.z != 0.0) && random.source().next_boolean() {
+        random.source().next_float();
+        random.source().next_float();
+    }
 }
 
 /// `WitherRoseBlock.getBeeInteractionEffect`：凋零 40 刻，等级 0。
@@ -818,8 +912,9 @@ enum Cell {
     Hurt(DamageKind),
     /// 碰到凋灵玫瑰。 / Inside a wither rose.
     Wither,
-    /// 在水锅或细雪锅里（`LayeredCauldronBlock`）。 / Inside a water or powder snow cauldron.
-    Cauldron,
+    /// 在细雪里：卡住要看脚下那一格，效果已经排进收集器之外的部分由调用方做。
+    /// Inside powder snow: the slowdown depends on the feet cell; the caller does it.
+    PowderSnow,
     Block(mc_bamboo_blocks::behaviour::entity_inside::InsideEntity),
     Gateway,
     /// 不在飞的玩家碰到气泡柱，带 `DRAG_DOWN`。
@@ -850,9 +945,13 @@ fn player_cell<const PISTON: bool>(
     now: i64,
     pos: BlockPos,
     state: BlockState,
+    collector: &mut player_environment::InsideCollector,
 ) -> Cell {
     if player.game_mode == GameMode::Spectator || player.dead || player.health.health <= 0.0 {
         return Cell::Stop;
+    }
+    if state.is_a(mc_bamboo_data::BlockAncestor::PowderSnowBlock) {
+        return Cell::PowderSnow;
     }
     if let Some(multiplier) = entity::stuck_multiplier(state) {
         make_stuck_in_block(player, multiplier);
@@ -887,11 +986,12 @@ fn player_cell<const PISTON: bool>(
         return Cell::Block(inside_entity(player, player.id));
     } else if state.is_a(mc_bamboo_data::BlockAncestor::WitherRoseBlock) {
         return Cell::Wither;
-    } else if !PISTON && state.is_a(mc_bamboo_data::BlockAncestor::LayeredCauldronBlock) {
-        // 活塞把着火的玩家推进锅里没有接：方块层的推动回调拿不到收尾的熄火声和改锅。
-        // A piston pushing a burning player into a cauldron is not wired: the block layer's
-        // push callback has no hook for the cauldron write and the extinguish sound.
-        return Cell::Cauldron;
+    } else if state.is_a(mc_bamboo_data::BlockAncestor::BaseFireBlock) {
+        player_environment::fire_inside(collector, state);
+    } else if state.is_a(mc_bamboo_data::BlockAncestor::LavaCauldronBlock) {
+        player_environment::lava_inside(collector);
+    } else if state.is_a(mc_bamboo_data::BlockAncestor::LayeredCauldronBlock) {
+        player_environment::cauldron_inside(collector, pos, state);
     }
     Cell::Done
 }
@@ -2639,6 +2739,17 @@ mod inside_tests {
         }
     }
 
+    /// 只进方块形状、不碰流体的一次访问。 / A visit inside the block shape, no fluid.
+    fn block_visit(pos: BlockPos, state: mc_bamboo_blocks::BlockState) -> entity::InsideVisit {
+        entity::InsideVisit {
+            pos,
+            state,
+            step: 0,
+            block: true,
+            fluid: false,
+        }
+    }
+
     /// 凋灵玫瑰给玩家挂 40 刻凋零：创造模式照挂；和平难度、临时无敌、客户端还没加载完时不挂；
     /// 旁观者整段跳过。
     ///
@@ -2665,7 +2776,7 @@ mod inside_tests {
             player.motion.mark_loaded();
             setup(&mut player);
             region.insert_player(player);
-            apply_inside_cells(&mut region, id, vec![(pos, rose)]);
+            apply_inside_cells(&mut region, id, vec![block_visit(pos, rose)]);
             let player = &region.players[&id];
             player
                 .effects
@@ -2729,7 +2840,7 @@ mod inside_tests {
             player.motion.mark_loaded();
             player.environment.remaining_fire_ticks = fire;
             region.insert_player(player);
-            apply_inside_cells(&mut region, id, vec![(pos, state)]);
+            apply_inside_cells(&mut region, id, vec![block_visit(pos, state)]);
             (
                 region.chunks.block(pos),
                 region.players[&id].environment.remaining_fire_ticks,
@@ -2752,7 +2863,7 @@ mod inside_tests {
             (water(1), -20)
         );
         assert_eq!(run(blocks::WATER_CAULDRON, 3, 100, true), (water(3), -20));
-        assert_eq!(run(blocks::WATER_CAULDRON, 3, 0, false), (water(3), 0));
+        assert_eq!(run(blocks::WATER_CAULDRON, 3, 0, false), (water(3), -20));
     }
 
     /// 玩家非首刻从空气进入水里时发出 `SPLASH`，首刻已在水里不发。

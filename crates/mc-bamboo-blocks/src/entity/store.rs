@@ -193,14 +193,21 @@ pub enum KindPublic {
         age: i32,
         health: i32,
         target: Option<[u8; 16]>,
+        /// `Entity.isSilent`：同步 `DATA_SILENT`，存档写 `Silent`。
+        /// `Entity.isSilent`: synced as `DATA_SILENT` and saved as `Silent`.
+        silent: bool,
     },
     /// 经验球：同步只需要 `Value`。
     ExperienceOrb {
         value: i32,
     },
-    /// 拴绳结：同步只需要它的位置（`add_entity` 的 data 是 0）。
+    /// 拴绳结：同步只需要它的位置（`add_entity` 的 data 是 0）；`invulnerable` 给矛和伤害判断读。
+    ///
+    /// A leash knot: syncing only needs its position (`add_entity` data 0); spears and
+    /// damage read `invulnerable`.
     LeashKnot {
         pos: BlockPos,
+        invulnerable: bool,
     },
     /// 画：位置、朝向和变体 ID。
     ///
@@ -380,12 +387,14 @@ impl KindPublic {
     }
 }
 
-/// 官方 `Entity.canBeCollidedWith()` 为真的硬碰撞实体（船、矿车、潜影贝等）。
-/// `AbstractBoat` 覆写为 true，船会挡住 `CollisionGetter.noCollision(AABB)`。
+/// 官方 `Entity.canBeCollidedWith()` 为真的硬碰撞实体：船和活着的潜影贝。
+/// `AbstractBoat` 覆写为 true，船会挡住 `CollisionGetter.noCollision(AABB)`；矿车用默认的
+/// false。快乐恶魂的条件覆写（静止计时、背着别的快乐恶魂）没建模。
 ///
-/// Entities whose vanilla `Entity.canBeCollidedWith()` is true (boats, minecarts,
-/// shulkers, ...). `AbstractBoat` overrides it to true, so a boat blocks
-/// `CollisionGetter.noCollision(AABB)`.
+/// Entities whose vanilla `Entity.canBeCollidedWith()` is true: boats and living shulkers.
+/// `AbstractBoat` overrides it to true, so a boat blocks `CollisionGetter.noCollision(AABB)`;
+/// minecarts keep the default false. The happy ghast's conditional override (still timeout,
+/// carrying another happy ghast) is not modelled.
 pub fn is_hard_colliding(public: &EntityPublic) -> bool {
     match &public.kind {
         KindPublic::Boat(_) => true,
@@ -657,6 +666,15 @@ impl EntityPublic {
             ) || self.is_redirectable_projectile())
     }
 
+    /// `AbstractHurtingProjectile.canHitEntity` 的非活体那一半：[`Self::is_nonliving_projectile_target`]
+    /// 再去掉 `noPhysics` 的潜影弹。
+    ///
+    /// The non-living half of `AbstractHurtingProjectile.canHitEntity`:
+    /// [`Self::is_nonliving_projectile_target`] minus the `noPhysics` shulker bullet.
+    pub fn is_nonliving_hurting_projectile_target(&self) -> bool {
+        self.is_nonliving_projectile_target() && !matches!(self.kind, KindPublic::ShulkerBullet(_))
+    }
+
     /// 实体仍在世界中，且覆写了官方的 `isPickable`。
     /// Whether this entity is still present and implements the vanilla pickable override.
     pub fn is_pickable(&self) -> bool {
@@ -770,6 +788,7 @@ impl EntityRow {
                     age,
                     health,
                     target,
+                    silent,
                     ..
                 },
                 KindState::Item(private),
@@ -784,12 +803,13 @@ impl EntityRow {
                 target,
                 item_destroy_pending: false,
                 invulnerable_time: private.invulnerable_time,
+                silent,
             }),
             (KindPublic::ExperienceOrb { value }, KindState::ExperienceOrb(mut orb)) => {
                 orb.value = value;
                 EntityKind::ExperienceOrb(orb)
             }
-            (KindPublic::LeashKnot { pos: _ }, KindState::LeashKnot(knot)) => {
+            (KindPublic::LeashKnot { .. }, KindState::LeashKnot(knot)) => {
                 EntityKind::LeashKnot(knot)
             }
             (KindPublic::Painting(_), KindState::Painting(painting)) => {
@@ -938,6 +958,7 @@ impl Entity {
                     age,
                     health,
                     target,
+                    silent,
                     ..
                 },
                 KindState::Item(private),
@@ -952,12 +973,13 @@ impl Entity {
                 target: *target,
                 item_destroy_pending: false,
                 invulnerable_time: private.invulnerable_time,
+                silent: *silent,
             }),
             (KindPublic::ExperienceOrb { value }, KindState::ExperienceOrb(mut orb)) => {
                 orb.value = *value;
                 EntityKind::ExperienceOrb(orb)
             }
-            (KindPublic::LeashKnot { pos: _ }, KindState::LeashKnot(knot)) => {
+            (KindPublic::LeashKnot { .. }, KindState::LeashKnot(knot)) => {
                 EntityKind::LeashKnot(knot)
             }
             (KindPublic::Painting(_), KindState::Painting(painting)) => {
@@ -1107,6 +1129,7 @@ impl Entity {
                     age: data.age,
                     health: data.health,
                     target: data.target,
+                    silent: data.silent,
                 },
                 KindState::Item(ItemState {
                     bob_offs: data.bob_offs,
@@ -1120,7 +1143,10 @@ impl Entity {
                 KindState::ExperienceOrb(orb),
             ),
             EntityKind::LeashKnot(knot) => (
-                KindPublic::LeashKnot { pos: knot.pos },
+                KindPublic::LeashKnot {
+                    pos: knot.pos,
+                    invulnerable: knot.invulnerable,
+                },
                 KindState::LeashKnot(knot),
             ),
             EntityKind::Painting(painting) => (

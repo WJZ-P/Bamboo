@@ -1,18 +1,18 @@
 //! 潜影盒、雕刻南瓜和凋灵骷髅头。
 //!
 //! 别的头颅官方不放方块，走可装备分支。南瓜和凋灵头放不下去时只试穿装备，不抛。
-//! 傀儡和凋灵实体不生成。南瓜放下后 `onPlace` 会清掉图案。凋灵在 `checkSpawn` 里清，
-//! 这里在完整图案对上之后照样清方块，不把凋灵放进世界。
+//! 南瓜放下后 `onPlace` 走 `trySpawnGolem`，图案对上就清方块、生成傀儡。凋灵头放下后
+//! 照官方调 `WitherSkullBlock.checkSpawn`，和玩家放头颅走同一条生成路径。
 //!
 //! Shulker boxes, carved pumpkins and wither skeleton skulls.
 //!
 //! Other skulls are not placed. Official sends them through the equippable branch.
 //! A pumpkin or wither skull that cannot be placed only tries equipment. It does not throw.
-//! Golem and wither entities are not spawned. Placing the pumpkin runs `onPlace`, which
-//! clears the pattern. The wither clear lives in `checkSpawn`. After the full pattern matches,
-//! the blocks are cleared here without adding the wither to the world.
+//! Placing the pumpkin runs `onPlace`, whose `trySpawnGolem` clears a matching pattern and
+//! spawns the golem. A placed wither skull runs `WitherSkullBlock.checkSpawn` like vanilla,
+//! the same spawn path a player's skull takes.
 
-use mc_bamboo_core::{BlockPos, Direction, Vec3};
+use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{blocks, items, tags::block_tags};
 use mc_bamboo_protocol::item::ItemStack;
 
@@ -21,10 +21,9 @@ use crate::{
     behaviour::{common::item_of, machines::can_spawn_golem},
     dispenser::without_one,
     game_event::GameEvent,
-    level::Effect,
     placement::place_from_dispenser,
     state::{BlockState, ROTATION_16},
-    world::{UPDATE_CLIENTS, World},
+    world::World,
 };
 
 pub(super) fn handles(item: i32) -> bool {
@@ -103,21 +102,12 @@ fn wither_skull(world: &mut World, pos: BlockPos, facing: Direction, mut stack: 
             BlockState(blocks::WITHER_SKELETON_SKULL).with(ROTATION_16, skull_rotation(facing));
         world.set_block_and_update(target, skull);
         world.game_event_at_block(GameEvent::BlockPlace, target, None, None);
-        // `checkSpawn`：实体 `create` 成功才清图案。凋灵不生成，方块照清。
+        // 官方先取方块实体，是 `SkullBlockEntity` 才 `checkSpawn`；凋灵头总带方块实体，
+        // `check_spawn_wither` 自己再看这一格是不是凋灵头。
         //
-        // `checkSpawn` clears the pattern only after `create` succeeds. The wither is not
-        // spawned. The blocks are still cleared.
-        clear_wither(world, target);
-        // `WitherSkullBlock.checkSpawn`：给包围盒膨胀 50 格内的玩家触发。
-        world.push_effect(Effect::SummonedEntity {
-            entity: "minecraft:wither",
-            position: Vec3::new(
-                f64::from(target.x) + 0.5,
-                f64::from(target.y) + 0.5,
-                f64::from(target.z) + 0.5,
-            ),
-            radius: 50.0,
-        });
+        // Vanilla runs `checkSpawn` only when the block entity is a `SkullBlockEntity`; a
+        // wither skull always has one, and `check_spawn_wither` checks the cell itself.
+        crate::behaviour::machines::pumpkin::check_spawn_wither(world, target);
         Shot::optional(without_one(&stack), true)
     } else {
         let equipped = equipment::equip(world, pos, facing, &mut stack);
@@ -153,30 +143,12 @@ fn can_spawn_wither(world: &World, pos: BlockPos) -> bool {
         && find(world, WITHER_BASE, pos).is_some()
 }
 
-fn clear_wither(world: &mut World, pos: BlockPos) {
-    let Some(cells) = find(world, WITHER_FULL, pos) else {
-        return;
-    };
-    for &(cell, state) in &cells {
-        world.set_block(cell, BlockState::AIR, UPDATE_CLIENTS);
-        world.push_effect(Effect::Destroyed {
-            pos: cell,
-            state,
-            except_initiator: false,
-        });
-    }
-    for &(cell, _) in &cells {
-        world.update_neighbors_at(cell, BlockState::AIR.block());
-    }
-}
-
 /// 图案里的一格。`' '` 匹配任何方块。
 #[derive(Clone, Copy)]
 enum Cell {
     Any,
     Air,
     Base,
-    Skull,
 }
 
 impl Cell {
@@ -185,10 +157,6 @@ impl Cell {
             Self::Any => true,
             Self::Air => state.is_air(),
             Self::Base => state.is_tagged(block_tags::WITHER_SUMMON_BASE_BLOCKS),
-            Self::Skull => {
-                state.is(blocks::WITHER_SKELETON_SKULL)
-                    || state.is(blocks::WITHER_SKELETON_WALL_SKULL)
-            }
         }
     }
 }
@@ -196,13 +164,6 @@ impl Cell {
 /// `getOrCreateWitherBase`：`"   ", "###", "~#~"`。
 const WITHER_BASE: &[&[Cell]] = &[
     &[Cell::Any, Cell::Any, Cell::Any],
-    &[Cell::Base, Cell::Base, Cell::Base],
-    &[Cell::Air, Cell::Base, Cell::Air],
-];
-
-/// `getOrCreateWitherFull`：`"^^^", "###", "~#~"`。
-const WITHER_FULL: &[&[Cell]] = &[
-    &[Cell::Skull, Cell::Skull, Cell::Skull],
     &[Cell::Base, Cell::Base, Cell::Base],
     &[Cell::Air, Cell::Base, Cell::Air],
 ];
