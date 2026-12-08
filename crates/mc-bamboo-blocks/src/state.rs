@@ -1237,11 +1237,12 @@ pub fn block_of_item(item: i32) -> BlockState {
 }
 
 /// `EntityTypes` 里调了 `Builder.fireImmune()` 的全部类型（不只是已建模的生物）：
-/// 岩浆块的 `isValidSpawn` 读它。
+/// 岩浆块的 `isValidSpawn` 和实体进炼药锅时的 `isOnFire()` 读它。
 ///
 /// Every type whose `EntityTypes` builder calls `fireImmune()` (not only the modelled
-/// mobs); the magma block's `isValidSpawn` reads it.
-const fn fire_immune_entity_type(entity_type: i32) -> bool {
+/// mobs); the magma block's `isValidSpawn` and `isOnFire()` for an entity entering a
+/// cauldron read it.
+pub(crate) const fn fire_immune_entity_type(entity_type: i32) -> bool {
     use mc_bamboo_data::registries::entity_type as ids;
     matches!(
         entity_type,

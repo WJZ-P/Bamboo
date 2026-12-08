@@ -707,15 +707,25 @@ pub(crate) fn shear_off_all(
     dropped
 }
 
-/// 金蒲公英切换年龄锁，年龄恢复到该物种的幼年起点。
-/// Toggle the age lock and restore the species' starting baby age.
+/// `AgeableMob.mobInteract` 的金蒲公英一支（`canUseGoldenDandelion` + `setAgeLocked`）：只看
+/// 这只手的物品；切换年龄锁，年龄恢复到该物种的幼年起点（`getBabyStartAge`，嗅探兽
+/// -48000），锁住时标持久化，在自己那一格放 `USE` / `UNUSE`。蝌蚪不是 `AgeableMob`，但
+/// `Tadpole.mobInteract` 调的是同一对静态方法（幼年恒真，年龄归零）。
+///
+/// The golden dandelion branch of `AgeableMob.mobInteract` (`canUseGoldenDandelion` +
+/// `setAgeLocked`): only this hand's item counts; toggle the age lock and reset the age to the
+/// species' starting baby age (`getBabyStartAge`, -48000 for sniffers), mark the mob persistent
+/// once locked and play `USE` / `UNUSE` at its block. Tadpoles are no `AgeableMob`, but
+/// `Tadpole.mobInteract` calls the same static pair (always a baby, age back to 0).
 pub(super) fn golden_dandelion(
     me: &mut Entity,
     mob: &mut Mob,
     req: &MobInteractRequest,
 ) -> Option<MobInteraction> {
+    // 僵尸一类的幼年标志不是年龄，它们也不是 `AgeableMob`。
+    // The zombie kinds' baby flag is no age, and they are no `AgeableMob`.
     if req.held.item == items::GOLDEN_DANDELION
-        && (mob.is_baby() || mob.mob_type == MobType::Tadpole)
+        && ((mob.mob_type.is_ageable() && mob.is_baby()) || mob.mob_type == MobType::Tadpole)
         && mob.age_lock_particle_timer == 0
         && !mob.mob_type.in_entity_tag("minecraft:cannot_be_age_locked")
     {
@@ -723,7 +733,7 @@ pub(super) fn golden_dandelion(
         if mob.mob_type == MobType::Tadpole {
             mob.tadpole_age = 0;
         } else {
-            living::set_age(me, mob, super::spawn::BABY_START_AGE);
+            living::set_age(me, mob, mob.baby_start_age());
         }
         mob.age_lock_particle_timer = 40;
         if mob.age_locked {
@@ -770,7 +780,7 @@ pub(super) fn animal_interact(
     }
     let food = !req.held.is_empty() && is_food(mob.mob_type, req.held.item);
     if !food {
-        return match mob.mob_type {
+        let outcome = match mob.mob_type {
             // `Strider.mobInteract` 和 `Pig.mobInteract` 的非食物分支一模一样：骑上去，
             // 否则装鞍。
             // `Strider.mobInteract`'s non-food branch matches `Pig.mobInteract`: mount,
@@ -779,6 +789,15 @@ pub(super) fn animal_interact(
             MobType::Sheep => sheep::interact_dye(me, mob, req),
             _ => MobInteraction::pass(),
         };
+        if outcome.result != InteractionResult::Pass {
+            return outcome;
+        }
+        // 不是食物时 `Animal.mobInteract` 交给 `AgeableMob.mobInteract`：金蒲公英锁年龄。
+        // 鞍和染料要的是别的物品，和它互斥，放在它们后面判也一样。
+        // With no food `Animal.mobInteract` defers to `AgeableMob.mobInteract`: the golden
+        // dandelion age lock. Saddles and dyes need other items, so checking it after them is
+        // the same.
+        return ageable_interact(me, mob, req).unwrap_or(outcome);
     }
     let age = mob.age;
     // `Turtle.canFallInLove`：身上有蛋时不进求爱；
@@ -793,8 +812,7 @@ pub(super) fn animal_interact(
     // `Hoglin.mobInteract`：父类的结果消耗了动作就 `setPersistenceRequired`。
     // `Hoglin.mobInteract`: `setPersistenceRequired` whenever the superclass consumed it.
     if mob.mob_type == MobType::Hoglin
-        && ((age == 0 && mob.in_love <= 0 && can_fall_in_love)
-            || (mob.is_baby() && !mob.age_locked))
+        && ((age == 0 && mob.in_love <= 0 && can_fall_in_love) || mob.can_age_up())
     {
         mob.persistence_required = true;
     }
@@ -820,7 +838,7 @@ pub(super) fn animal_interact(
             ..MobInteraction::pass()
         };
     }
-    if mob.is_baby() && !mob.age_locked {
+    if mob.can_age_up() {
         // `getSpeedUpSecondsWhenFeeding(-age)`：int 除法先算，再乘 0.1F 截成 int。
         let seconds = (((-age) / 20) as f32 * 0.1_f32) as i32;
         age_up(me, mob, seconds, true);
@@ -832,8 +850,31 @@ pub(super) fn animal_interact(
             ..MobInteraction::pass()
         };
     }
-    // 官方只有客户端这一支返回 `CONSUME`，服务端返回 `PASS`。
+    // 官方只有客户端这一支返回 `CONSUME`；服务端落到 `AgeableMob.mobInteract`，手里是食物，
+    // 金蒲公英那一支不中，`PASS`。
+    // Only the client side returns `CONSUME` here; the server falls through to
+    // `AgeableMob.mobInteract`, whose golden dandelion branch misses food, so `PASS`.
     MobInteraction::pass()
+}
+
+/// `AgeableMob.mobInteract`：金蒲公英锁年龄，不中就是 `Mob.mobInteract` 的 `PASS`（这里给
+/// `None`）。疣猪兽的 `mobInteract` 在父类消耗了动作时一律 `setPersistenceRequired`，解锁也算。
+/// 直接继承它的鱿鱼、海豚、硫磺方块怪幼年和流浪商人幼年也从这里进来。
+///
+/// `AgeableMob.mobInteract`: the golden dandelion age lock, otherwise the `PASS` of
+/// `Mob.mobInteract` (`None` here). `Hoglin.mobInteract` calls `setPersistenceRequired` whenever
+/// the superclass consumed the action, unlocking included. Squids, dolphins, baby sulfur cubes
+/// and baby wandering traders, which inherit it directly, come in here too.
+pub(super) fn ageable_interact(
+    me: &mut Entity,
+    mob: &mut Mob,
+    req: &MobInteractRequest,
+) -> Option<MobInteraction> {
+    let outcome = golden_dandelion(me, mob, req)?;
+    if mob.mob_type == MobType::Hoglin {
+        mob.persistence_required = true;
+    }
+    Some(outcome)
 }
 
 /// `Animal.playEatingSound`：缺省不出声，猪、犰狳和青蛙各有自己的。
@@ -1037,5 +1078,54 @@ mod tests {
             })
             .expect("an axolotl mob");
         assert_eq!(outcome.result, InteractionResult::Pass);
+    }
+
+    /// `AgeableMob.mobInteract` 的金蒲公英：不是 `Animal` 的鱿鱼也能锁年龄，锁住就不长；
+    /// 嗅探兽幼年的起点是 `getBabyStartAge()` 的 -48000；`cannot_be_age_locked` 里的村民
+    /// 不起作用，骷髅马幼年 `canAgeUp` 恒假。
+    ///
+    /// `AgeableMob.mobInteract`'s golden dandelion: a squid, which is no `Animal`, locks its
+    /// age too and stops growing; a sniffer's baby restarts at `getBabyStartAge()`'s -48000;
+    /// villagers in `cannot_be_age_locked` ignore it, and a skeleton foal never `canAgeUp`.
+    #[test]
+    fn golden_dandelions_lock_every_ageable_baby() {
+        let dandelion = request(items::GOLDEN_DANDELION);
+        for (kind, start) in [(MobType::Squid, -24000), (MobType::Sniffer, -48000)] {
+            let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            entity
+                .with_mob(|me, mob| {
+                    living::set_age(me, mob, -100);
+                    let outcome = interact(me, mob, &dandelion, 0, false, &mut || 0.0);
+                    assert_eq!(outcome.result, InteractionResult::Success, "{kind:?}");
+                    assert!(outcome.shrink_held);
+                    assert!(mob.age_locked && mob.persistence_required, "{kind:?}");
+                    assert_eq!(mob.age, start, "{kind:?}");
+                    assert!(!mob.can_age_up());
+                    assert!(matches!(
+                        mob.events.last(),
+                        Some(MobEvent::PlayerSound {
+                            sound: "minecraft:item.golden_dandelion.use",
+                            ..
+                        })
+                    ));
+                })
+                .expect("a mob");
+        }
+        let mut villager = Entity::by_mob_type(MobType::Villager, Vec3::new(0.5, 64.0, 0.5));
+        villager
+            .with_mob(|me, mob| {
+                living::set_age(me, mob, -100);
+                let outcome = interact(me, mob, &dandelion, 0, false, &mut || 0.0);
+                assert!(!outcome.result.consumes_action());
+                assert!(!mob.age_locked);
+            })
+            .expect("a villager");
+        let mut foal = Entity::by_mob_type(MobType::SkeletonHorse, Vec3::new(0.5, 64.0, 0.5));
+        foal.with_mob(|me, mob| {
+            living::set_age(me, mob, -100);
+            assert!(mob.is_baby());
+            assert!(!mob.can_age_up());
+        })
+        .expect("a skeleton horse");
     }
 }

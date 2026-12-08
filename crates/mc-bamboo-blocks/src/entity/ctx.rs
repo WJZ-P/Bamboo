@@ -2903,12 +2903,14 @@ pub enum Command {
     MeltPowderSnow {
         pos: BlockPos,
     },
-    /// 着火的箭或蛋这类弹射物进了分层炼药锅：`Projectile.mayInteract` 过了就让锅降一层。
-    /// `owner` 是弹射物的主人。
+    /// 着火（且不防火）的非生物实体进了分层炼药锅：`mayInteract` 过了就让锅降一层。`owner`
+    /// 是弹射物的主人，别的实体是 `None`（`Entity.mayInteract` 恒真）。生物走 [`Self::CauldronOnFire`]。
     ///
-    /// A burning arrow or thrown item inside a layered cauldron: the cauldron is lowered one
-    /// level when `Projectile.mayInteract` allows. `owner` is the projectile's owner.
-    ProjectileCauldronOnFire {
+    /// A burning (and not fire-immune) non-mob entity inside a layered cauldron: the cauldron
+    /// is lowered one level when `mayInteract` allows. `owner` is a projectile's owner, `None`
+    /// for other entities (`Entity.mayInteract` is always true). Mobs use
+    /// [`Self::CauldronOnFire`].
+    EntityCauldronOnFire {
         pos: BlockPos,
         state: BlockState,
         owner: Option<EntityUid>,
@@ -3108,6 +3110,20 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.with_entity_mut(passenger, &mut |rider| {
                 rider.vehicle = Some(vehicle);
             });
+            // `Entity.startRiding(boat)` 在 `addPassenger` 之后：乘客在船的位置发
+            // `ENTITY_MOUNT`，再给船上的玩家触发 `started_riding`（游戏层按玩家表找）。
+            // After `addPassenger`, `Entity.startRiding(boat)` posts `ENTITY_MOUNT` from the
+            // passenger at the boat, then triggers `started_riding` for the players on board
+            // (found by the game layer in the player table).
+            world.game_event(
+                crate::game_event::GameEvent::EntityMount,
+                me.position,
+                crate::game_event::dispatch::EventContext {
+                    source_entity: Some(passenger),
+                    ..Default::default()
+                },
+            );
+            world.push_effect(crate::Effect::StartedRiding { vehicle });
         }
         Command::SetEntityOnShoulder { player, tag } => {
             // 目标里已经按官方 `Entity.save` 写好整份 NBT（含 `id`）：交给游戏层
@@ -4299,8 +4315,8 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::MeltPowderSnow { pos } => {
             let _ = world.destroy_block(pos, false, 512);
         }
-        Command::ProjectileCauldronOnFire { pos, state, owner } => {
-            super::physics::projectile_cauldron_on_fire(world, pos, state, owner);
+        Command::EntityCauldronOnFire { pos, state, owner } => {
+            super::physics::cauldron_on_fire(world, pos, state, owner);
         }
         Command::PlantCrop { pos, state } => {
             let _ = world.set_block_and_update(pos, state);

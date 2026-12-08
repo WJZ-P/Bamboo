@@ -13,7 +13,7 @@
 //! on the official side. Only direct damage from the world and directly moving a player are
 //! not client packets; those call the game layer's production entries.
 
-use std::sync::{Arc, atomic::AtomicUsize};
+use std::sync::{Arc, Mutex, atomic::AtomicUsize};
 
 use mc_bamboo_blocks::{
     entity::{
@@ -65,6 +65,9 @@ pub struct PlayerEventTick {
     /// 场景有 `watch` 时每名玩家的 `remainingFireTicks`，否则为空。
     /// Each player's `remainingFireTicks` when the scene has `watch`, empty otherwise.
     pub fires: Vec<i32>,
+    /// 场景有 `watch` 时每名玩家的 `ticksFrozen`，否则为空。
+    /// Each player's `ticksFrozen` when the scene has `watch`, empty otherwise.
+    pub frozens: Vec<i32>,
     /// `watch` 里每格的方块状态。
     /// The block state of every `watch` cell.
     pub watched: Vec<u32>,
@@ -78,6 +81,23 @@ pub struct PlayerEventTick {
     /// Each player's open menu id, 0 for their own inventory. The official side writes them
     /// only for scenes that compare menus.
     pub menus: Vec<i32>,
+    /// 场景有 `hear` 时每个场景实体的 `[年龄, 锁年龄 1/0, 持久化 1/0]`；不会长大的
+    /// （不是 `AgeableMob`）年龄和锁记 0。
+    ///
+    /// Each scene entity's `[age, age locked 1/0, persistent 1/0]` when the scene has `hear`;
+    /// age and lock are 0 for anything that is no `AgeableMob`.
+    pub ages: Vec<[i32; 3]>,
+    /// 场景有 `hear` 时每名玩家的 `[主手物品, 数量, 副手物品, 数量]`，空手是 `0, 0`。
+    /// Each player's `[main hand item, count, off hand item, count]` when the scene has
+    /// `hear`, `0, 0` for an empty hand.
+    pub hands: Vec<[i32; 4]>,
+    /// 场景有 `hear` 时 0 号玩家这一刻收到的、名字在 `hear` 里的声音包，每条是
+    /// `[声音 ID, 声源序号, x*8, y*8, z*8, 音量位, 音高位]`（包里的样子）。
+    ///
+    /// The sound packets player 0 received this tick whose names are in `hear`, when the
+    /// scene has it, each `[sound id, source ordinal, x*8, y*8, z*8, volume bits, pitch bits]`
+    /// (as in the packet).
+    pub heard: Vec<[i64; 7]>,
 }
 
 /// 官方一侧假世界的起始 `gameTime`（`MobOracle.START_TIME`）。
@@ -92,6 +112,70 @@ impl crate::inbound::PlayerSink for Sink {
     }
 
     fn close(&mut self) {}
+}
+
+/// 场景有 `hear` 时 0 号玩家的连接：把发给他的帧原样攒起来，每刻末解出声音包。
+///
+/// Player 0's connection when the scene has `hear`: keeps the frames sent to them as they
+/// are, and the sound packets are decoded at the end of every tick.
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl crate::inbound::PlayerSink for Capture {
+    fn send(&mut self, frames: crate::outgoing::Outgoing) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .extend(frames.to_raw_bytes());
+        true
+    }
+
+    fn close(&mut self) {}
+}
+
+/// 攒下的帧里 ID 在 `wanted` 里的 `sound` 包：`[ID, 声源, x*8, y*8, z*8, 音量位, 音高位]`。
+///
+/// The `sound` packets among the kept frames whose ids are in `wanted`: `[id, source, x*8,
+/// y*8, z*8, volume bits, pitch bits]`.
+fn heard_sounds(frames: &[u8], wanted: &[i32]) -> Vec<[i64; 7]> {
+    use mc_bamboo_protocol::components::cursor::Cursor;
+    let mut out = Vec::new();
+    let mut cursor = Cursor::new(frames);
+    while !cursor.remaining().is_empty() {
+        let Ok(length) = cursor.varint() else {
+            break;
+        };
+        let Ok(body) = cursor.bytes(length.max(0) as usize) else {
+            break;
+        };
+        let mut packet = Cursor::new(body);
+        if packet.varint().ok() != Some(mc_bamboo_data::packets::play::clientbound::SOUND) {
+            continue;
+        }
+        let (Ok(holder), Ok(source), Ok(x), Ok(y), Ok(z), Ok(volume), Ok(pitch)) = (
+            packet.varint(),
+            packet.varint(),
+            packet.i32(),
+            packet.i32(),
+            packet.i32(),
+            packet.f32(),
+            packet.f32(),
+        ) else {
+            continue;
+        };
+        if holder > 0 && wanted.contains(&(holder - 1)) {
+            out.push([
+                i64::from(holder - 1),
+                i64::from(source),
+                i64::from(x),
+                i64::from(y),
+                i64::from(z),
+                i64::from(volume.to_bits()),
+                i64::from(pitch.to_bits()),
+            ]);
+        }
+    }
+    out
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, String> {
@@ -191,6 +275,9 @@ fn stack(item: &Value) -> Result<ItemStack, String> {
 fn entity(spec: &Value) -> Result<Entity, String> {
     let at = position(spec)?;
     let kind = text(spec, "kind")?;
+    if let Some((prefix, name)) = kind.split_once(':') {
+        return baby(prefix, name, at);
+    }
     Ok(match kind {
         "oak_boat" => Entity::boat(mc_bamboo_data::registries::entity_type::OAK_BOAT, at),
         "minecart" => Entity::minecart(MinecartKind::Rideable, at),
@@ -295,6 +382,36 @@ fn entity(spec: &Value) -> Result<Entity, String> {
         }
         other => return Err(format!("unknown entity kind {other:?}")),
     })
+}
+
+/// `baby:<实体类型>` / `baby_locked:<实体类型>`：不带 AI 的幼年，会长大的走正式的
+/// `setAge(-24000)`（[`set_age`](mc_bamboo_blocks::entity::mob::living::set_age)），僵尸一类
+/// 换幼年标志；`baby_locked` 开局已锁年龄。
+///
+/// `baby:<entity type>` / `baby_locked:<entity type>`: a baby without AI; anything that grows
+/// up takes the production `setAge(-24000)`
+/// ([`set_age`](mc_bamboo_blocks::entity::mob::living::set_age)), the zombie kinds flip their
+/// baby flag; `baby_locked` starts with the age locked.
+fn baby(prefix: &str, name: &str, at: Vec3) -> Result<Entity, String> {
+    let mob_type = MobType::by_name(&format!("minecraft:{name}"))
+        .ok_or_else(|| format!("unknown mob {name:?}"))?;
+    let locked = match prefix {
+        "baby" => false,
+        "baby_locked" => true,
+        other => return Err(format!("unknown entity prefix {other:?}")),
+    };
+    let mut entity = Entity::by_mob_type(mob_type, at);
+    entity.with_mob(|me, mob| {
+        mob.no_ai = true;
+        if mob_type.is_ageable() {
+            mc_bamboo_blocks::entity::mob::living::set_age(me, mob, -24000);
+            mob.age_locked = locked;
+        } else {
+            mob.set_zombie_baby(true);
+            me.dimensions = mob.dimensions();
+        }
+    });
+    Ok(entity)
 }
 
 /// `setAge(-24000)`：跨过 0，换成幼年尺寸。
@@ -481,6 +598,27 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
     world.islands.region.start_clock(time);
     world.publish_global();
 
+    // 场景有 `hear` 时逐刻比实体年龄、两只手和 0 号玩家收到的这几种声音。
+    // Scenes with `hear` compare entity ages, both hands and these sounds as player 0 receives
+    // them every tick.
+    let hear = match scene.get("hear") {
+        Some(_) => Some(
+            list(scene, "hear")?
+                .iter()
+                .map(|name| {
+                    name.as_str()
+                        .map(|name| {
+                            i32::from(mc_bamboo_data::sounds::sound_event(&format!(
+                                "minecraft:{name}"
+                            )))
+                        })
+                        .ok_or_else(|| format!("bad sound name {name}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        None => None,
+    };
+    let capture = Capture::default();
     let mut senders: Vec<(PlayerId, PlayerSender)> = Vec::new();
     let mut uids: Vec<EntityUid> = Vec::new();
     {
@@ -521,6 +659,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             if spec.get("fire").is_some() {
                 crate::player_environment::set_player_fire_ticks(&mut player, int(spec, "fire")?);
             }
+            if spec.get("frozen").is_some() {
+                player.environment.ticks_frozen = int(spec, "frozen")?;
+            }
             player.health_sync = crate::player_hurt::HealthSync::of(&player);
             // 场景里要执行命令的玩家（`rideCommand`）是 4 级管理员，和官方一侧的
             // `LevelBasedPermissionSet.GAMEMASTER` 一样够用。
@@ -547,7 +688,11 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             player.motion.mark_loaded();
             let (sender, player_inbox) = inbox.player_channel();
             player.inbox = player_inbox;
-            region.links.add(id, Box::new(Sink));
+            if index == 0 && hear.is_some() {
+                region.links.add(id, Box::new(capture.clone()));
+            } else {
+                region.links.add(id, Box::new(Sink));
+            }
             region.insert_player(player);
             senders.push((id, sender));
         }
@@ -860,8 +1005,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         } else {
             heard.iter().filter_map(fire_sound).collect()
         };
-        let (fires, watched) = if watch.is_empty() {
-            (Vec::new(), Vec::new())
+        let (fires, frozens, watched) = if watch.is_empty() {
+            (Vec::new(), Vec::new(), Vec::new())
         } else {
             (
                 senders
@@ -871,6 +1016,15 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                             .players
                             .get(id)
                             .map_or(0, |player| player.environment.remaining_fire_ticks)
+                    })
+                    .collect(),
+                senders
+                    .iter()
+                    .map(|(id, _)| {
+                        region
+                            .players
+                            .get(id)
+                            .map_or(0, |player| player.environment.ticks_frozen)
                     })
                     .collect(),
                 watch
@@ -908,12 +1062,55 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             .iter()
             .map(|(id, _)| region.menus.get(id).map_or(0, |menu| menu.container_id))
             .collect();
+        let (ages, hands, heard) = match &hear {
+            None => (Vec::new(), Vec::new(), Vec::new()),
+            Some(wanted) => {
+                let ages = uids
+                    .iter()
+                    .map(|&uid| {
+                        region.entities.get(uid).map_or([0; 3], |entity| {
+                            entity.kind.mob().map_or([0; 3], |mob| {
+                                let ageable = mob.mob_type.is_ageable();
+                                [
+                                    if ageable { mob.age } else { 0 },
+                                    i32::from(ageable && mob.age_locked),
+                                    i32::from(mob.persistence_required),
+                                ]
+                            })
+                        })
+                    })
+                    .collect();
+                let hands = senders
+                    .iter()
+                    .map(|(id, _)| {
+                        region.players.get(id).map_or([0; 4], |player| {
+                            let [main, off] = [Hand::Main, Hand::Off].map(|hand| {
+                                let stack = player.inventory.held(hand);
+                                if stack.is_empty() {
+                                    (0, 0)
+                                } else {
+                                    (stack.item, stack.count)
+                                }
+                            });
+                            [main.0, main.1, off.0, off.1]
+                        })
+                    })
+                    .collect();
+                let frames =
+                    std::mem::take(&mut *capture.0.lock().unwrap_or_else(|p| p.into_inner()));
+                (ages, hands, heard_sounds(&frames, wanted))
+            }
+        };
         out.push(PlayerEventTick {
             events,
             fires,
+            frozens,
             watched,
             sounds,
             menus,
+            ages,
+            hands,
+            heard,
         });
     }
     Ok(out)

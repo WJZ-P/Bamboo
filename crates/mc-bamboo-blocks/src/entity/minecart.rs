@@ -1349,6 +1349,9 @@ pub(super) fn push_and_pickup(me: &mut Entity, world: &mut World) {
                     ..EventContext::default()
                 },
             );
+            // `startRiding` 的 `START_RIDING_TRIGGER`：生物身上骑着的玩家也算上车。
+            // `startRiding`'s `START_RIDING_TRIGGER`: players riding the mob get on as well.
+            world.push_effect(crate::Effect::StartedRiding { vehicle: me.id });
         }
     }
     if fast {

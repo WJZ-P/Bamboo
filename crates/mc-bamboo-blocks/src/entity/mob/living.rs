@@ -2359,7 +2359,7 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     }
     if mob.mob_type.is_ageable() && is_alive(me, mob) {
         let was_baby = mob.is_baby();
-        if mob.is_baby() && !mob.age_locked {
+        if mob.can_age_up() {
             set_age(me, mob, mob.age + 1);
         } else if mob.age > 0 {
             set_age(me, mob, mob.age - 1);
@@ -2456,7 +2456,7 @@ pub(crate) fn can_freeze(mob: &Mob) -> bool {
 const POWDER_SNOW_SLOW: &str = "minecraft:powder_snow";
 
 /// `AgeableMob.setAge`：跨过 0 时换尺寸。
-pub(crate) fn set_age(me: &mut Entity, mob: &mut Mob, age: i32) {
+pub fn set_age(me: &mut Entity, mob: &mut Mob, age: i32) {
     let old = mob.age;
     mob.age = age;
     if (old < 0) != (age < 0) {

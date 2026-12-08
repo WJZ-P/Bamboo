@@ -305,7 +305,9 @@ pub(super) fn travel_in_water(
 /// `gotFish` is set. Item consumption and the eat sound land in the game layer;
 /// here only the mob state changes.
 pub(super) fn feed(me: &mut Entity, mob: &mut Mob) {
-    if mob.is_baby() {
+    // `canAgeUp()`：锁了年龄的幼年海豚和成年的一样记下 `gotFish`。
+    // `canAgeUp()`: an age-locked baby records `gotFish` like an adult.
+    if mob.can_age_up() {
         // `getSpeedUpSecondsWhenFeeding(-age)`：int 除法先算，再乘 0.1F 截成 int。
         // `getSpeedUpSecondsWhenFeeding(-age)`: integer division first, then × 0.1F.
         let seconds = (((-mob.age) / 20) as f32 * 0.1_f32) as i32;

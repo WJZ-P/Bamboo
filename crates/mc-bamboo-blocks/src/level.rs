@@ -3548,6 +3548,15 @@ pub enum Effect {
     /// 骑乘移动中的实体事件，保留与乘客摔落的相对顺序。
     /// Entity events in emission order, interleaved with passenger falls.
     RidingEvents((EntityUid, Vec<crate::entity::mob::MobEvent>)),
+    /// 方块层让一个实体骑上了载具（船、矿车把生物拉上去，猪灵骑上去）：`Entity.startRiding`
+    /// 的 `ENTITY_MOUNT` 方块层已经发过，剩下的 `START_RIDING_TRIGGER` 交给游戏层，按玩家表
+    /// 给载具的间接乘客里每名玩家触发 `started_riding`。
+    ///
+    /// The block layer put an entity on a vehicle (a boat or minecart picking up a mob, a
+    /// piglin mounting): the block layer already posted `Entity.startRiding`'s `ENTITY_MOUNT`,
+    /// and the game layer runs the remaining `START_RIDING_TRIGGER` for every player, found in
+    /// the player table, among the vehicle's indirect passengers.
+    StartedRiding { vehicle: EntityUid },
     /// 骑手的摔落。 / A player's fall propagated from their mount.
     PassengerFall {
         target: EntityUid,

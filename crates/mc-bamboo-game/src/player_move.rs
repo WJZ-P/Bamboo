@@ -193,16 +193,32 @@ impl Motion {
         self.client_loaded_timeout = 0;
     }
 
-    /// 跨维度到达时换一份新的移动状态，但客户端加载计时照旧：官方只在进服和重生
-    /// （`restartClientLoadTimerAfterRespawn`）时把它设成 60，换维度不动它。
+    /// 跨维度到达（`ServerPlayer.teleport` 的换维度一支）：玩家和连接都还是原来那一个，移动
+    /// 状态只有三处变：`connection.teleport` 的 `teleportSetPosition` 把速度换成传送给的
+    /// （这里是零）并 `clearMovementThisTick`，`connection.resetPosition` 把两个 good 点设到
+    /// 落点。连接的刻数和收包计数、悬空计数（飞行踢人）、客户端加载计时（官方只在进服和重生
+    /// 时设成 60）、步数、在不在水里、摔落距离这些都照旧。
     ///
-    /// A fresh movement state for a cross-dimension arrival that keeps the client-load
-    /// timer: vanilla sets it to 60 only on joining and respawning
-    /// (`restartClientLoadTimerAfterRespawn`), never on a dimension change.
-    pub(crate) fn renew_keeping_client_load(&mut self, position: Vec3) {
-        let client_loaded_timeout = self.client_loaded_timeout;
-        *self = Self::new(position);
-        self.client_loaded_timeout = client_loaded_timeout;
+    /// A cross-dimension arrival (the dimension-changing branch of `ServerPlayer.teleport`):
+    /// the player and the connection stay the same objects, so only three things change:
+    /// `connection.teleport`'s `teleportSetPosition` sets the velocity the transition gives
+    /// (zero here) and calls `clearMovementThisTick`, and `connection.resetPosition` moves both
+    /// good points to the landing spot. The connection's tick and move packet counts, the
+    /// floating count (the flight kick), the client-load timer (vanilla sets it to 60 only on
+    /// joining and respawning), the steps, the water state and the fall distance all stay.
+    pub(crate) fn arrive_in_dimension(&mut self, position: Vec3) {
+        self.sync_goods(position);
+        self.delta = Vec3::default();
+        self.pending_inside.clear();
+    }
+
+    /// `ServerGamePacketListenerImpl.resetFlyingTicks`：`ServerPlayer.teleportTo`（`/tp`、
+    /// 旁观换镜头）传送成功之后清掉悬空计数。
+    ///
+    /// `ServerGamePacketListenerImpl.resetFlyingTicks`: `ServerPlayer.teleportTo` (`/tp`, a
+    /// spectator's camera switch) clears the floating count after a successful teleport.
+    pub(crate) fn reset_flying_ticks(&mut self) {
+        self.above_ground_ticks = 0;
     }
 
     /// 把本 tick 的起点和上一个接受的位置都设成 `position`。
@@ -480,6 +496,10 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
+    // `aiStep` 在方块效果之后结算冻结。 / `aiStep` settles the freeze after the block effects.
+    if inside {
+        player_environment::settle_freeze(player);
+    }
     if player.motion.client_loaded_timeout > 0 {
         player.motion.client_loaded_timeout -= 1;
     }
@@ -839,6 +859,9 @@ pub(crate) fn apply_standing_block_effects(region: &mut Region, id: PlayerId) {
     };
     let visits = inside_visits(&region.chunks, player, &[]);
     apply_inside_cells(region, id, visits);
+    if let Some(player) = region.players.get_mut(&id) {
+        player_environment::settle_freeze(player);
+    }
 }
 
 fn is_alive(player: &Player) -> bool {
@@ -2473,21 +2496,39 @@ impl ReplaySink {
 mod client_load_tests {
     use super::*;
 
-    /// 跨维度到达换新的移动状态，但加载计时原样留着：走完的不重来，没走完的接着走。
+    /// 跨维度到达只动 good 点、速度和这一刻的移动段：加载计时原样留着（走完的不重来，没走完
+    /// 的接着走），连接的刻数、收包计数和悬空计数也照旧，飞行踢人不会因为过一次传送门清零。
     ///
-    /// A cross-dimension arrival renews the movement state but keeps the load timer as it was:
-    /// an elapsed timer does not restart and a running one carries on.
+    /// A cross-dimension arrival touches only the good points, the velocity and this tick's
+    /// movement: the load timer stays as it was (an elapsed timer does not restart and a
+    /// running one carries on), and so do the connection's tick, the move packet counts and the
+    /// floating count, so a portal trip does not reset the flight kick.
     #[test]
-    fn renewing_after_a_dimension_change_keeps_the_client_load_timer() {
+    fn arriving_in_another_dimension_keeps_the_connection_counters() {
         let mut motion = Motion::new(Vec3::default());
         motion.client_loaded_timeout = 17;
         motion.tick_count = 40;
-        motion.renew_keeping_client_load(Vec3::new(1.0, 2.0, 3.0));
+        motion.received_move_packets = 9;
+        motion.known_move_packets = 8;
+        motion.client_is_floating = true;
+        motion.above_ground_ticks = 70;
+        motion.delta = Vec3::new(0.5, 0.0, 0.5);
+        motion.arrive_in_dimension(Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(motion.client_loaded_timeout, 17);
-        assert_eq!(motion.tick_count, 0);
+        assert_eq!(motion.tick_count, 40);
+        assert_eq!(
+            (motion.received_move_packets, motion.known_move_packets),
+            (9, 8)
+        );
+        assert!(motion.client_is_floating);
+        assert_eq!(motion.above_ground_ticks, 70);
+        assert_eq!(motion.first_good, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(motion.last_good, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(motion.delta, Vec3::default());
+        motion.reset_flying_ticks();
+        assert_eq!(motion.above_ground_ticks, 0);
         motion.mark_loaded();
-        motion.renew_keeping_client_load(Vec3::default());
+        motion.arrive_in_dimension(Vec3::default());
         assert!(motion.client_loaded());
     }
 }

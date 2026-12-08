@@ -923,7 +923,13 @@ pub fn interact(
 
     let held = &req.held;
     if mob.is_baby() {
-        if crate::state::item_is_tagged(held.item, item_tags::SULFUR_CUBE_FOOD) {
+        // `SulfurCube.mobInteract`：食物且 `canAgeUp()`（没锁年龄）才催熟；别的交给
+        // `AbstractCubeMob.mobInteract`，也就是 `AgeableMob` 的金蒲公英锁年龄。
+        // `SulfurCube.mobInteract`: food ages it up only while `canAgeUp()` (age not locked);
+        // anything else goes to `AbstractCubeMob.mobInteract`, i.e. `AgeableMob`'s golden
+        // dandelion age lock.
+        if crate::state::item_is_tagged(held.item, item_tags::SULFUR_CUBE_FOOD) && mob.can_age_up()
+        {
             // `getSpeedUpSecondsWhenFeeding(-age)`：int 除法先算，再乘 0.1F 截成 int。
             let seconds = (((-mob.age) / 20) as f32 * 0.1_f32) as i32;
             super::interact::age_up(me, mob, seconds, true);
@@ -940,7 +946,10 @@ pub fn interact(
                 ..super::interact::MobInteraction::pass()
             });
         }
-        return Some(super::interact::MobInteraction::pass());
+        return Some(
+            super::interact::ageable_interact(me, mob, req)
+                .unwrap_or_else(super::interact::MobInteraction::pass),
+        );
     }
     if is_primed(&mob.sulfur_cube) {
         return Some(super::interact::MobInteraction::pass());

@@ -385,6 +385,11 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
             crate::camera::set_camera(region, id, None);
             crate::riding::remove_vehicle(region, id);
             move_player(region, id, absolute, plan);
+            // `ServerPlayer.teleportTo` 成功以后 `connection.resetFlyingTicks()`。
+            // `ServerPlayer.teleportTo` calls `connection.resetFlyingTicks()` once it succeeds.
+            if let Some(player) = region.players.get_mut(&id) {
+                player.motion.reset_flying_ticks();
+            }
         }
         Target::World(uid) => {
             crate::riding::entity_remove_vehicle(region, uid);

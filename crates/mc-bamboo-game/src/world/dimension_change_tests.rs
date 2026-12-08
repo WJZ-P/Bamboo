@@ -773,6 +773,102 @@ fn walk_through_and_back_inner() -> (bool, Vec3) {
     )
 }
 
+/// 重生包里的传送门冷却（`CommonPlayerSpawnInfo.portalCooldown`）。
+fn respawn_portal_cooldown(frame: &Frame) -> i32 {
+    let body = &frame.body;
+    let mut at = 0;
+    let _dimension_type = read_varint(body, &mut at);
+    let len = read_varint(body, &mut at) as usize;
+    // 维度键、种子、游戏模式。 / Dimension key, seed, game mode.
+    at += len + 8 + 1;
+    let _previous_game_mode = read_varint(body, &mut at);
+    // `isDebug`、`isFlat`。
+    at += 2;
+    let has_death = body[at] != 0;
+    at += 1;
+    if has_death {
+        let len = read_varint(body, &mut at) as usize;
+        at += len + 8;
+    }
+    read_varint(body, &mut at)
+}
+
+/// 走进下界传送门：重生包带 `handlePortal` 刚设上的冷却 10（`createCommonSpawnInfo` 用
+/// `getPortalCooldown()`），和服务端到达时的冷却一样。改坏确认：固定发 0 时这里是 0。
+///
+/// Walking through a nether portal: the respawn packet carries the 10 that
+/// `handlePortal` has just set (`createCommonSpawnInfo` uses
+/// `getPortalCooldown()`), the server's value on arrival. Break-it: sending a
+/// fixed 0 shows 0 here.
+#[test]
+fn a_portal_trip_sends_the_real_portal_cooldown() {
+    let (mut server, client) = precise_world();
+    run(
+        &mut server,
+        &client,
+        "gamerule players_nether_portal_default_delay 3",
+    );
+    build_overworld_portal(&mut server, client.id);
+    server.move_to_position(&client, Vec3::new(0.5, -60.0, 0.5));
+    client.take_frames();
+    let mut frames = Vec::new();
+    for _ in 0..120 {
+        server.tick();
+        frames.extend(client.take_frames());
+        if dim_of_player(&server, client.id) == DimId::Nether {
+            break;
+        }
+    }
+    assert_eq!(dim_of_player(&server, client.id), DimId::Nether);
+    let respawns = frames_with_id(&frames, clientbound::RESPAWN);
+    assert_eq!(respawns.len(), 1, "一个重生包");
+    let sent = respawn_portal_cooldown(respawns[0]);
+    assert_eq!(sent, 10);
+    assert_eq!(sent, player_mut(&mut server, client.id).portal.cooldown);
+}
+
+/// `ServerPlayer.teleportTo`（`/tp`，同维度和跨维度）成功以后 `resetFlyingTicks`：悬空计数归零。
+/// 同维度的命令在刻首执行，这一刻的 `tick` 再加一，是 1；跨维度在刻尾到达，是 0。跨维度到达
+/// 本身（`teleport` 那一支）不清，单测在 `player_move`。改坏确认：去掉同维度、跨维度那一处，
+/// 那一步各是 71。
+///
+/// `ServerPlayer.teleportTo` (`/tp`, same and cross dimension) calls
+/// `resetFlyingTicks` once it succeeds. A same-dimension command runs at the tick
+/// head and this tick's `tick` adds one, giving 1; a cross-dimension trip lands
+/// at the tick tail, giving 0. The cross-dimension arrival itself (`teleport`)
+/// keeps the count, unit-tested in `player_move`. Break-it: dropping either
+/// reset leaves 71 at that step.
+#[test]
+fn teleport_commands_reset_the_flying_ticks() {
+    // 客户端说自己悬空了 70 刻（不悬空时每刻 `tick` 都会清零）。
+    // The client has reported floating for 70 ticks (without it every `tick` clears the count).
+    fn float(server: &mut Harness, id: PlayerId) {
+        let motion = &mut player_mut(server, id).motion;
+        motion.client_is_floating = true;
+        motion.above_ground_ticks = 70;
+    }
+    let (mut server, client) = precise_world();
+    float(&mut server, client.id);
+    run(&mut server, &client, "tp @s 5.5 -60 5.5");
+    assert_eq!(
+        player_mut(&mut server, client.id).motion.above_ground_ticks,
+        1,
+        "同维度 /tp"
+    );
+    float(&mut server, client.id);
+    run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp @s 100.5 70 100.5",
+    );
+    assert_eq!(dim_of_player(&server, client.id), DimId::Nether);
+    assert_eq!(
+        player_mut(&mut server, client.id).motion.above_ground_ticks,
+        0,
+        "跨维度 /tp"
+    );
+}
+
 /// 物品和猪站进门里：下一刻（非玩家等待 0）就离开主世界，在下界的出口门边出现，冷却 300。
 ///
 /// An item and a pig in the portal leave the overworld at once (no wait for
@@ -1905,14 +2001,14 @@ fn a_minecart_carrying_a_player_crosses_a_nether_portal_together() {
 
 /// 换维度不重启客户端加载计时（官方只在进服和重生时设 60）；无敌窗口靠
 /// `isChangingDimension`：跨维度传送确认之前，末影珍珠以外的伤害都挡掉、传送门冷却不走；
-/// 确认（id 对上）之后两样都恢复。改坏确认见 [`Motion::renew_keeping_client_load`] 的单测。
+/// 确认（id 对上）之后两样都恢复。改坏确认见 [`Motion::arrive_in_dimension`] 的单测。
 ///
 /// A dimension change does not restart the client-load timer (vanilla sets it to 60 only on
 /// joining and respawning); the invulnerable window comes from `isChangingDimension`: until the
 /// cross-dimension teleport is confirmed every damage but the ender pearl's is blocked and the
 /// portal cooldown stands still; the confirmation with the matching id ends both.
 ///
-/// [`Motion::renew_keeping_client_load`]: crate::player_move::Motion::renew_keeping_client_load
+/// [`Motion::arrive_in_dimension`]: crate::player_move::Motion::arrive_in_dimension
 #[test]
 fn changing_dimension_blocks_damage_until_the_teleport_is_confirmed() {
     use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};

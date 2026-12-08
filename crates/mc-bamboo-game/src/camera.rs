@@ -72,6 +72,10 @@ pub(crate) fn set_camera(region: &mut Region, id: PlayerId, camera: Option<i32>)
         None => own,
     };
     crate::command::snap_player(region, id, target, yaw, pitch);
+    // `teleportTo` 的最后一步。 / The last step of `teleportTo`.
+    if let Some(player) = region.players.get_mut(&id) {
+        player.motion.reset_flying_ticks();
+    }
     region.links.send(
         id,
         &SetCamera {

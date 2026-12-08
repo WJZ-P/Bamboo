@@ -1004,6 +1004,18 @@ pub(crate) fn started_riding(region: &mut Region, passenger: EntityUid, vehicle:
         mc_bamboo_blocks::game_event::GameEvent::EntityMount,
         vehicle,
     );
+    started_riding_triggers(region, vehicle);
+}
+
+/// [`started_riding`] 的后一半：载具的间接乘客里每名玩家触发 `started_riding`。方块层让实体
+/// 骑上载具时自己发了 `ENTITY_MOUNT`，再经 [`mc_bamboo_blocks::Effect::StartedRiding`] 走到
+/// 这里。
+///
+/// The second half of [`started_riding`]: every player among the vehicle's indirect
+/// passengers triggers `started_riding`. When the block layer puts an entity on a vehicle it
+/// posts `ENTITY_MOUNT` itself and comes here through
+/// [`mc_bamboo_blocks::Effect::StartedRiding`].
+pub(crate) fn started_riding_triggers(region: &mut Region, vehicle: EntityUid) {
     let mut riders = Vec::new();
     let mut pending: Vec<EntityUid> = region
         .entities
