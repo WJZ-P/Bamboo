@@ -208,6 +208,13 @@ pub struct EyeOfEnderFinish {
 ///
 /// `EyeOfEnder.tick`, running after `commonTick`.
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    // `Entity.tick` → `baseTick`：`updateFluidInteraction`（水流、岩浆流加进速度，第一刻以后
+    // 进水溅水：`GENERIC_SPLASH` 和 `SPLASH`），然后清 `firstTick`。下面的飞行用加过水流的速度。
+    // `Entity.tick` → `baseTick`: `updateFluidInteraction` (the water and lava currents join the
+    // velocity; entering water after the first tick splashes with `GENERIC_SPLASH` and
+    // `SPLASH`), then `firstTick` clears. The flight below uses the pushed velocity.
+    me.update_projectile_fluid(ctx);
+    me.first_tick = false;
     let new_pos = me.position.add(me.delta);
     let target = match &me.kind {
         EntityKind::EyeOfEnder(eye) => eye.target,

@@ -835,6 +835,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("honey")) {
                 cases += playHoney(official, out, only);
             }
+            if (only == null || only.startsWith("fluid_entity")) {
+                cases += playFluidEntity(official, out, only);
+            }
             if (only == null || only.startsWith("thrown")) {
                 cases += playThrownScenes(official, out, only);
                 for (String name : List.of("thrown_throw_splash", "thrown_throw_splash_moving",
@@ -17113,22 +17116,8 @@ public final class MobOracle {
         for (String name : List.of("honey_stand", "honey_stand_silent", "honey_stand_slow", "honey_stand_push",
                 "honey_item", "honey_tnt", "honey_minecart", "honey_boat")) {
             if (only != null && !name.startsWith(only)) continue;
-            FakeLevel level = FakeLevel.create(official);
-            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
-            level.nextId = FIRST_ID;
-            level.spawned = new ArrayList<>();
-            level.tracked = new ArrayList<>();
-            level.soundLog = new ArrayList<>();
-            level.gameEventLog = new ArrayList<>();
-            level.gameEventSources = true;
-            level.getRandom().setSeed(1L);
-            level.gameTime = START_TIME;
             List<Integer> entityEvents = new ArrayList<>();
-            level.packets = packet -> {
-                if (packet instanceof ClientboundEntityEventPacket ev) {
-                    entityEvents.add((int) ev.getEventId());
-                }
-            };
+            FakeLevel level = singleEntityLevel(official, entityEvents);
             for (int x = -4; x <= 4; x++) {
                 for (int z = -4; z <= 4; z++) {
                     level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
@@ -17173,53 +17162,206 @@ public final class MobOracle {
             if (spawn[7] != 0) entity.setSilent(true);
             if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) item.setPickUpDelay(40);
             level.tracked.add(entity);
-            StringBuilder frames = new StringBuilder("[");
-            boolean slid = false;
-            for (int tick = 1; tick <= 100; tick++) {
-                level.gameTime++;
-                if (!entity.isRemoved()) {
-                    if (entity instanceof Mob mob) mob.checkDespawn();
-                    entity.commonTick();
-                    entity.tick();
-                }
-                Vec3 v = entity.getDeltaMovement();
+            boolean[] slid = {false};
+            String frames = singleEntityFrames(level, entity, 100, entityEvents, e -> {
+                Vec3 v = e.getDeltaMovement();
                 // 滑落：在空中往下走得比 0.1 快，摔落距离却一直是 0（每刻都被清掉）。
                 // Sliding: airborne and falling faster than 0.1, yet with no fall distance (it is
                 // reset every tick).
-                slid |= !entity.onGround() && entity.fallDistance == 0.0 && v.y < -0.1;
-                if (tick > 1) frames.append(',');
-                frames.append("{\"entity\":[").append(Double.doubleToRawLongBits(entity.getX()))
-                        .append(',').append(Double.doubleToRawLongBits(entity.getY()))
-                        .append(',').append(Double.doubleToRawLongBits(entity.getZ()))
-                        .append(',').append(Double.doubleToRawLongBits(v.x))
-                        .append(',').append(Double.doubleToRawLongBits(v.y))
-                        .append(',').append(Double.doubleToRawLongBits(v.z))
-                        .append(',').append(Double.doubleToRawLongBits(entity.fallDistance))
-                        .append(',').append(entity.onGround() ? 1 : 0)
-                        .append(',').append(entity.isRemoved() ? 1 : 0).append("],\"sounds\":[");
-                for (int i = 0; i < level.soundLog.size(); i++) {
-                    if (i > 0) frames.append(',');
-                    frames.append(Arrays.toString(level.soundLog.get(i)).replace(" ", ""));
-                }
-                level.soundLog.clear();
-                frames.append("],\"entityEvents\":").append(entityEvents.toString().replace(" ", ""));
-                entityEvents.clear();
-                frames.append(",\"gameEvents\":[");
-                for (int i = 0; i < level.gameEventLog.size(); i++) {
-                    if (i > 0) frames.append(',');
-                    frames.append(jsonString(level.gameEventLog.get(i)));
-                }
-                level.gameEventLog.clear();
-                frames.append("],\"levelSeed\":").append(levelSeed(level)).append('}');
-            }
-            frames.append(']');
-            if (!slid) {
+                slid[0] |= !e.onGround() && e.fallDistance == 0.0 && v.y < -0.1;
+            });
+            if (!slid[0]) {
                 throw new IllegalStateException(name + ": the official entity never slid down the honey");
             }
             out.write("{\"type\":\"honey\",\"name\":" + jsonString(name)
                     + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
                     + ",\"blocks\":" + blocks
                     + ",\"spawn\":" + Arrays.toString(spawn).replace(" ", "")
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 只 tick 一个实体的场景用的世界：普通难度、世界随机源种子 1、记声音和带来源的游戏事件，
+     * 实体事件包的编号记进 `entityEvents`。
+     *
+     * The level for scenes where only one entity ticks: normal difficulty, level random seeded 1,
+     * logging sounds and game events with their sources, and entity event packet ids into
+     * `entityEvents`.
+     */
+    private static FakeLevel singleEntityLevel(Official official, List<Integer> entityEvents) {
+        FakeLevel level = FakeLevel.create(official);
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.tracked = new ArrayList<>();
+        level.soundLog = new ArrayList<>();
+        level.gameEventLog = new ArrayList<>();
+        level.gameEventSources = true;
+        level.getRandom().setSeed(1L);
+        level.gameTime = START_TIME;
+        level.packets = packet -> {
+            if (packet instanceof ClientboundEntityEventPacket ev) {
+                entityEvents.add((int) ev.getEventId());
+            }
+        };
+        return level;
+    }
+
+    /**
+     * 只 tick 这一个实体 `ticks` 刻（生物先 `checkDespawn`，再 `commonTick` + `tick`），逐刻写一帧：
+     * 位置、速度、摔落距离、着地、已移除，这一刻的全部声音、实体事件、游戏事件和世界随机源。
+     * `afterTick` 每刻看一眼实体，给覆盖检查用。
+     *
+     * Ticks only this entity for `ticks` ticks (a mob runs `checkDespawn` first, then
+     * `commonTick` + `tick`) and writes one frame per tick: position, velocity, fall distance,
+     * ground and removed flags, plus every sound, entity event, game event and the level random of
+     * that tick. `afterTick` looks at the entity each tick for coverage checks.
+     */
+    private static String singleEntityFrames(FakeLevel level, Entity entity, int ticks, List<Integer> entityEvents,
+            java.util.function.Consumer<Entity> afterTick) throws Exception {
+        StringBuilder frames = new StringBuilder("[");
+        for (int tick = 1; tick <= ticks; tick++) {
+            level.gameTime++;
+            if (!entity.isRemoved()) {
+                if (entity instanceof Mob mob) mob.checkDespawn();
+                entity.commonTick();
+                entity.tick();
+            }
+            afterTick.accept(entity);
+            Vec3 v = entity.getDeltaMovement();
+            if (tick > 1) frames.append(',');
+            frames.append("{\"entity\":[").append(Double.doubleToRawLongBits(entity.getX()))
+                    .append(',').append(Double.doubleToRawLongBits(entity.getY()))
+                    .append(',').append(Double.doubleToRawLongBits(entity.getZ()))
+                    .append(',').append(Double.doubleToRawLongBits(v.x))
+                    .append(',').append(Double.doubleToRawLongBits(v.y))
+                    .append(',').append(Double.doubleToRawLongBits(v.z))
+                    .append(',').append(Double.doubleToRawLongBits(entity.fallDistance))
+                    .append(',').append(entity.onGround() ? 1 : 0)
+                    .append(',').append(entity.isRemoved() ? 1 : 0).append("],\"sounds\":[");
+            for (int i = 0; i < level.soundLog.size(); i++) {
+                if (i > 0) frames.append(',');
+                frames.append(Arrays.toString(level.soundLog.get(i)).replace(" ", ""));
+            }
+            level.soundLog.clear();
+            frames.append("],\"entityEvents\":").append(entityEvents.toString().replace(" ", ""));
+            entityEvents.clear();
+            frames.append(",\"gameEvents\":[");
+            for (int i = 0; i < level.gameEventLog.size(); i++) {
+                if (i > 0) frames.append(',');
+                frames.append(jsonString(level.gameEventLog.get(i)));
+            }
+            level.gameEventLog.clear();
+            frames.append("],\"levelSeed\":").append(levelSeed(level)).append('}');
+        }
+        return frames.append(']').toString();
+    }
+
+    /**
+     * 实体在流体里：`PrimedTnt.tick` 没炸的那一拍调 `updateFluidInteraction`（水流 0.014、岩浆流
+     * 0.0023333333333333335 推它，水里清摔落距离）；它不调 `baseTick`，`firstTick` 一直是真，掉进水里不溅水。
+     * `EyeOfEnder.tick` 先跑 `Entity.tick` → `baseTick`：同样的水流、岩浆流加进速度，第一刻以后进水溅水
+     * （`GENERIC_SPLASH`、粒子随机数、`SPLASH`），再按加过水流的速度飞。
+     * 水道：石头地板 y = 63，z = 0 一条，两侧 z = ±1 是石墙，x = -2 是水源、往 +x 每格降一级到 x = 5，
+     * x = 6 封墙。`_tnt_water` 是 TNT 从 y = 66 掉进水道；`_tnt_lava` 是同样的岩浆道，TNT 放在里面；
+     * `_eye_water` 是末影之眼从 y = 64 起飞（目标截到 12 格外、高 8 格），y = 66 是一层往 -x 流的水。
+     * 只 tick 这一个实体，逐刻比的内容同 `playHoney`。
+     *
+     * Entities in fluids: `PrimedTnt.tick` runs `updateFluidInteraction` on a tick it does not
+     * explode (the water current at 0.014 and lava at 0.0023333333333333335 push it, water resets the
+     * fall distance); it never runs `baseTick`, so `firstTick` stays true and dropping into water does
+     * not splash. `EyeOfEnder.tick` first runs `Entity.tick` → `baseTick`: the same currents join the
+     * velocity and entering water after the first tick splashes (`GENERIC_SPLASH`, the particle draws,
+     * `SPLASH`), then it flies on the pushed velocity. The channel: a stone floor at y = 63, one row
+     * at z = 0 between stone walls at z = ±1, a water source at x = -2 dropping one level per block
+     * towards +x down to x = 5, closed by a wall at x = 6. `_tnt_water` drops TNT from y = 66 into
+     * the channel; `_tnt_lava` sits TNT in the same channel of lava; `_eye_water` launches an eye of
+     * ender from y = 64 (its target clamped 12 blocks out and 8 up) into a layer of water at y = 66
+     * flowing towards -x. Only that entity ticks; the frames are as in `playHoney`.
+     */
+    private static int playFluidEntity(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("fluid_entity_tnt_water", "fluid_entity_tnt_lava", "fluid_entity_eye_water")) {
+            if (only != null && !name.startsWith(only)) continue;
+            List<Integer> entityEvents = new ArrayList<>();
+            FakeLevel level = singleEntityLevel(official, entityEvents);
+            boolean eye = name.equals("fluid_entity_eye_water");
+            for (int x = -4; x <= 14; x++) {
+                for (int z = -4; z <= 12; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            if (eye) {
+                for (int x = -2; x <= 12; x++) {
+                    for (int z = -2; z <= 10; z++) {
+                        int fluidLevel = Math.max(1, Math.min(7, (12 - x) / 2));
+                        level.blocks.put(BlockPos.asLong(x, 66, z), Blocks.WATER.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, fluidLevel));
+                    }
+                }
+            } else {
+                Block fluid = name.endsWith("_lava") ? Blocks.LAVA : Blocks.WATER;
+                for (int x = -3; x <= 6; x++) {
+                    for (int y = 64; y <= 65; y++) {
+                        level.blocks.put(BlockPos.asLong(x, y, -1), Blocks.STONE.defaultBlockState());
+                        level.blocks.put(BlockPos.asLong(x, y, 1), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                for (int y = 64; y <= 65; y++) {
+                    level.blocks.put(BlockPos.asLong(-3, y, 0), Blocks.STONE.defaultBlockState());
+                    level.blocks.put(BlockPos.asLong(6, y, 0), Blocks.STONE.defaultBlockState());
+                }
+                for (int x = -2; x <= 5; x++) {
+                    level.blocks.put(BlockPos.asLong(x, 64, 0), fluid.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, x + 2));
+                }
+            }
+            String blocks = blockArray(level.blocks);
+            // `[种类, x, y, z, dx, dy, dz, 静音]`，种类同 `playHoney`，5 是末影之眼。
+            // `[kind, x, y, z, dx, dy, dz, silent]`, kinds as in `playHoney`, 5 being an eye of ender.
+            double[] spawn = switch (name) {
+                case "fluid_entity_tnt_lava" -> new double[] {2, -0.5, 64.0, 0.5, 0.0, 0.0, 0.0, 0};
+                case "fluid_entity_eye_water" -> new double[] {5, 0.5, 64.0, 0.5, 0.0, 0.0, 0.0, 0};
+                default -> new double[] {2, -0.5, 66.0, 0.5, 0.0, 0.0, 0.0, 0};
+            };
+            double[] target = {100.0, 20.0, 60.0};
+            Entity entity;
+            if (eye) {
+                entity = new net.minecraft.world.entity.projectile.EyeOfEnder(EntityTypes.EYE_OF_ENDER, level);
+            } else {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                tnt.setFuse(200);
+                entity = tnt;
+            }
+            entity.setId(FIRST_ID);
+            setRandom(entity, 11L);
+            entity.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+            entity.setDeltaMovement(spawn[4], spawn[5], spawn[6]);
+            if (entity instanceof net.minecraft.world.entity.projectile.EyeOfEnder flying) {
+                flying.signalTo(new Vec3(target[0], target[1], target[2]));
+            }
+            level.tracked.add(entity);
+            boolean[] covered = {false};
+            int[] splashes = {0};
+            String frames = singleEntityFrames(level, entity, eye ? 40 : 60, entityEvents, e -> {
+                if (!level.soundLog.isEmpty()) splashes[0]++;
+                covered[0] |= e.getDeltaMovement().x != 0.0;
+            });
+            // 覆盖：TNT 从静止起步，x 方向的速度只能来自水流 / 岩浆流；末影之眼真的溅过水，TNT 从不溅水。
+            // Coverage: the TNT starts still, so any x velocity comes from the current; the eye did
+            // splash, and the TNT never does.
+            if (!covered[0] || (splashes[0] > 0) != eye) {
+                throw new IllegalStateException(name + ": the official entity did not show the fluid behaviour");
+            }
+            out.write("{\"type\":\"fluidEntity\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks
+                    + ",\"spawn\":" + Arrays.toString(spawn).replace(" ", "")
+                    + (eye ? ",\"target\":" + Arrays.toString(target).replace(" ", "") : "")
                     + ",\"frames\":" + frames + "}\n");
             out.flush();
             cases++;

@@ -1,19 +1,27 @@
-//! 实体贴着蜂蜜块侧面往下滑的逐刻对拍：盔甲架（出声 / 静音 / 贴墙慢慢起步 / 半腰撞墙）、掉落物、
-//! TNT、矿车和船贴着蜂蜜墙掉下来，一路滑到地面。只 tick 这一个实体，逐刻比位置、速度、摔落距离、
-//! 着地和是否移除，全部声音、实体事件、游戏事件（带来源）和世界随机源。官方一侧见
-//! `MobOracle.playHoney`，两侧都不滤声音和事件。
+//! 只 tick 一个实体的逐刻对拍，两类场景共用：
+//! - `honey_*`：实体贴着蜂蜜块侧面往下滑。盔甲架（出声 / 静音 / 贴墙慢慢起步 / 半腰撞墙）、掉落物、
+//!   TNT、矿车和船贴着蜂蜜墙掉下来，一路滑到地面（官方 `MobOracle.playHoney`）；
+//! - `fluid_entity_*`：点燃的 TNT 掉进流动的水里、泡在流动的岩浆里，末影之眼往上飞进流动的水层
+//!   （官方 `MobOracle.playFluidEntity`）。
 //!
-//! Tick-by-tick comparison of entities sliding down the side of honey blocks: armor stands
-//! (audible, silent, starting slowly against the wall and thrown into it halfway up), an item,
-//! TNT, a minecart and a boat drop along a honey wall and slide to the floor. Only that entity
-//! ticks; compares the position, velocity, fall distance, ground and removed flags, every sound,
-//! entity event, game event (with its source) and the level random per tick. The official side is
-//! `MobOracle.playHoney`; neither side filters sounds or events.
+//! 逐刻比位置、速度、摔落距离、着地和是否移除，全部声音、实体事件、游戏事件（带来源）和世界随机源；
+//! 两侧都不滤声音和事件。
+//!
+//! Tick-by-tick comparisons where only one entity ticks, shared by two families:
+//! - `honey_*`: entities sliding down the side of honey blocks. Armor stands (audible, silent,
+//!   starting slowly against the wall and thrown into it halfway up), an item, TNT, a minecart and
+//!   a boat drop along a honey wall and slide to the floor (`MobOracle.playHoney`);
+//! - `fluid_entity_*`: primed TNT dropped into flowing water or sitting in flowing lava, and an
+//!   eye of ender flying up into a flowing water layer (`MobOracle.playFluidEntity`).
+//!
+//! Compares the position, velocity, fall distance, ground and removed flags, every sound, entity
+//! event, game event (with its source) and the level random per tick; neither side filters sounds
+//! or events.
 
 use mc_bamboo_blocks::{
     BlockState, BlockTicks, Effect, World,
     entity::{
-        Entity, EntityKind, JavaRandom,
+        Entity, EntityKind, JavaRandom, eye_of_ender,
         minecart::MinecartKind,
         mob::{MobEvent, MobType},
     },
@@ -32,11 +40,14 @@ pub(super) struct HoneyCase {
     first_id: i32,
     start_time: i64,
     blocks: Vec<[i32; 4]>,
-    /// `[种类, x, y, z, dx, dy, dz, 静音]`：种类 0 盔甲架、1 物品、2 TNT、3 矿车、4 船。
+    /// `[种类, x, y, z, dx, dy, dz, 静音]`：种类 0 盔甲架、1 物品、2 TNT、3 矿车、4 船、5 末影之眼。
     ///
     /// `[kind, x, y, z, dx, dy, dz, silent]`: kind 0 armor stand, 1 item, 2 TNT, 3 minecart,
-    /// 4 boat.
+    /// 4 boat, 5 eye of ender.
     spawn: [f64; 8],
+    /// 末影之眼 `signalTo` 的目标点。 / The eye of ender's `signalTo` target.
+    #[serde(default)]
+    target: Option<[f64; 3]>,
     frames: Vec<HoneyFrame>,
 }
 
@@ -57,11 +68,12 @@ struct HoneyFrame {
     level_seed: i64,
 }
 
-/// 照官方一侧的构造：`snapTo(x, y, z, 0, 0)`、`setDeltaMovement`、`RandomSource.create(11)`。
+/// 照官方一侧的构造：`snapTo(x, y, z, 0, 0)`、`setDeltaMovement`、`RandomSource.create(11)`，
+/// 末影之眼再用这个随机源 `signalTo(target)`。
 ///
 /// Built like the official side: `snapTo(x, y, z, 0, 0)`, `setDeltaMovement` and
-/// `RandomSource.create(11)`.
-fn spawn(world: &mut World<'_>, spawn: &[f64; 8]) -> i32 {
+/// `RandomSource.create(11)`; an eye of ender then runs `signalTo(target)` on that random.
+fn spawn(world: &mut World<'_>, spawn: &[f64; 8], target: Option<[f64; 3]>) -> i32 {
     let position = Vec3::new(spawn[1], spawn[2], spawn[3]);
     let delta = Vec3::new(spawn[4], spawn[5], spawn[6]);
     let silent = spawn[7] != 0.0;
@@ -76,6 +88,7 @@ fn spawn(world: &mut World<'_>, spawn: &[f64; 8]) -> i32 {
         }
         3 => Entity::minecart(MinecartKind::Rideable, position),
         4 => Entity::boat(ids::OAK_BOAT, position),
+        5 => eye_of_ender::entity(position, ItemStack::new(items::ENDER_EYE, 1)),
         _ => Entity::by_mob_type(MobType::ArmorStand, position),
     };
     match &mut entity.kind {
@@ -95,6 +108,9 @@ fn spawn(world: &mut World<'_>, spawn: &[f64; 8]) -> i32 {
         entity.old_position = position;
         entity.delta = delta;
         entity.y_rot = 0.0;
+        if let (EntityKind::EyeOfEnder(eye), Some([x, y, z])) = (&mut entity.kind, target) {
+            eye.signal_to(position, Vec3::new(x, y, z), &mut entity.random);
+        }
     });
     id
 }
@@ -131,7 +147,7 @@ impl Report {
         ticks.set_time(case.start_time);
         let uid = {
             let mut world = World::new(&mut level, &mut ticks);
-            let uid = spawn(&mut world, &case.spawn);
+            let uid = spawn(&mut world, &case.spawn, case.target);
             let _ = world.drain_effects();
             uid
         };
@@ -236,9 +252,15 @@ impl Report {
                 game_events,
                 level_seed: level.random.source().seed(),
             };
-            slid |= expected.entity[7] == 0
-                && expected.entity[6] == 0
-                && f64::from_bits(expected.entity[4] as u64) < -0.1;
+            slid |= if case.name.starts_with("honey") {
+                expected.entity[7] == 0
+                    && expected.entity[6] == 0
+                    && f64::from_bits(expected.entity[4] as u64) < -0.1
+            } else if case.spawn[0] == 5.0 {
+                !expected.sounds.is_empty()
+            } else {
+                expected.entity[3] != 0
+            };
             self.steps += 1;
             if &ours != expected {
                 let show = |bits: &[i64; 9]| {
@@ -268,12 +290,15 @@ impl Report {
                 ));
             }
         }
-        // 覆盖检查：官方的实体真的滑过——在空中往下走得比 0.1 快，摔落距离却是 0（每刻都被清掉）。
-        // Coverage: the official entity really slid: airborne and falling faster than 0.1, yet
-        // with no fall distance (it is reset every tick).
+        // 覆盖检查。蜂蜜：官方的实体真的滑过——在空中往下走得比 0.1 快，摔落距离却是 0（每刻都被
+        // 清掉）。流体：末影之眼进水时溅过水；TNT 从静止起步，有过 x 方向的速度（只能来自水流 /
+        // 岩浆流）。
+        // Coverage. Honey: the official entity really slid: airborne and falling faster than 0.1,
+        // yet with no fall distance (it is reset every tick). Fluids: the eye of ender splashed
+        // into water; the TNT, starting still, had some x velocity (only a current gives it).
         if !slid {
             self.mismatch(format!(
-                "{}: the official entity never slid down the honey",
+                "{}: the official entity never showed what the scene is about",
                 case.name
             ));
         }
