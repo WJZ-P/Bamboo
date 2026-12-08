@@ -496,6 +496,10 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
+    // `aiStep` 在方块效果之后结算冻结。 / `aiStep` settles the freeze after the block effects.
+    if inside {
+        player_environment::settle_freeze(player);
+    }
     if player.motion.client_loaded_timeout > 0 {
         player.motion.client_loaded_timeout -= 1;
     }
@@ -855,6 +859,9 @@ pub(crate) fn apply_standing_block_effects(region: &mut Region, id: PlayerId) {
     };
     let visits = inside_visits(&region.chunks, player, &[]);
     apply_inside_cells(region, id, visits);
+    if let Some(player) = region.players.get_mut(&id) {
+        player_environment::settle_freeze(player);
+    }
 }
 
 fn is_alive(player: &Player) -> bool {

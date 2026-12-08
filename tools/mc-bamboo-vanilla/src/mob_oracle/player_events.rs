@@ -2,8 +2,8 @@
 //! 官方一侧（`MobOracle.PlayerEvents`）让真的 `ServerPlayer` 按脚本收客户端包，把场景和每刻的
 //! 游戏事件一起写出来；这里把场景原样交给 `mc_bamboo_game::player_event_oracle`，它在一个完整
 //! 的世界里把同样的包发给玩家。逐刻比事件的名字、位置、来源、受影响状态和先后；两侧都不滤事件。
-//! 场景带 `watch` 时（着火的玩家进炼药锅、水、雨、细雪），每刻还比每名玩家的着火刻数、那几格
-//! 的方块状态和熄火 / 岩浆烧伤声；带 `menus` 时（坐骑物品栏），每刻还比每名玩家开着的菜单编号；
+//! 场景带 `watch` 时（着火的玩家进炼药锅、水、雨、细雪，冻着的玩家踩火），每刻还比每名玩家的
+//! 着火刻数、冻结刻数、那几格的方块状态和熄火 / 岩浆烧伤声；带 `menus` 时（坐骑物品栏），每刻还比每名玩家开着的菜单编号；
 //! 带 `hear` 时（金蒲公英、交互包的手），每刻还比实体的年龄、年龄锁和持久化，每名玩家两只手的
 //! 物品和数量，以及 0 号玩家收到的 `hear` 里那几种声音包。
 //!
@@ -14,8 +14,9 @@
 //! `mc_bamboo_game::player_event_oracle`, which sends the same packets to players in a whole
 //! world. Events are compared per tick by name, position, source, affected state and order;
 //! neither side filters events. Scenes with `watch` (burning players in cauldrons, water, rain,
-//! powder snow) also compare each player's remaining fire ticks, those cells' block states and
-//! the extinguish / lava burn sounds every tick; scenes with `menus` (mount inventories) also
+//! powder snow; frozen players stepping into fire) also compare each player's remaining fire
+//! ticks, frozen ticks, those cells' block states and the extinguish / lava burn sounds every
+//! tick; scenes with `menus` (mount inventories) also
 //! compare each player's open menu id every tick; scenes with `hear` (golden dandelions, the
 //! interact packet's hand) also compare entity ages, age locks and persistence, the items and
 //! counts in each player's hands, and the `hear` sound packets player 0 receives every tick.
@@ -44,6 +45,10 @@ pub(super) struct PlayerEventsCase {
     /// Each player's remaining fire ticks per tick, when the scene has `watch`.
     #[serde(default)]
     fires: Vec<Vec<i32>>,
+    /// 场景有 `watch` 时每刻每名玩家的冻结刻数。
+    /// Each player's frozen ticks per tick, when the scene has `watch`.
+    #[serde(default)]
+    frozens: Vec<Vec<i32>>,
     /// 场景有 `watch` 时每刻被盯格子的方块状态。
     /// The watched cells' block states per tick, when the scene has `watch`.
     #[serde(default)]
@@ -139,13 +144,18 @@ impl Report {
             self.steps += 1;
             if !case.fires.is_empty() || !case.watched.is_empty() {
                 let fires = case.fires.get(index).map_or(&[][..], Vec::as_slice);
+                let frozens = case.frozens.get(index).map_or(&[][..], Vec::as_slice);
                 let watched = case.watched.get(index).map_or(&[][..], Vec::as_slice);
-                if fires != tick.fires.as_slice() || watched != tick.watched.as_slice() {
+                if fires != tick.fires.as_slice()
+                    || frozens != tick.frozens.as_slice()
+                    || watched != tick.watched.as_slice()
+                {
                     self.mismatch(format!(
-                        "{name} tick {}: official fire {fires:?} blocks {watched:?}, \
-                         bamboo fire {:?} blocks {:?}",
+                        "{name} tick {}: official fire {fires:?} frozen {frozens:?} blocks \
+                         {watched:?}, bamboo fire {:?} frozen {:?} blocks {:?}",
                         index + 1,
                         tick.fires,
+                        tick.frozens,
                         tick.watched
                     ));
                 }

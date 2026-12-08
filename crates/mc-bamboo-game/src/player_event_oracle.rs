@@ -65,6 +65,9 @@ pub struct PlayerEventTick {
     /// 场景有 `watch` 时每名玩家的 `remainingFireTicks`，否则为空。
     /// Each player's `remainingFireTicks` when the scene has `watch`, empty otherwise.
     pub fires: Vec<i32>,
+    /// 场景有 `watch` 时每名玩家的 `ticksFrozen`，否则为空。
+    /// Each player's `ticksFrozen` when the scene has `watch`, empty otherwise.
+    pub frozens: Vec<i32>,
     /// `watch` 里每格的方块状态。
     /// The block state of every `watch` cell.
     pub watched: Vec<u32>,
@@ -656,6 +659,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             if spec.get("fire").is_some() {
                 crate::player_environment::set_player_fire_ticks(&mut player, int(spec, "fire")?);
             }
+            if spec.get("frozen").is_some() {
+                player.environment.ticks_frozen = int(spec, "frozen")?;
+            }
             player.health_sync = crate::player_hurt::HealthSync::of(&player);
             // 场景里要执行命令的玩家（`rideCommand`）是 4 级管理员，和官方一侧的
             // `LevelBasedPermissionSet.GAMEMASTER` 一样够用。
@@ -999,8 +1005,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         } else {
             heard.iter().filter_map(fire_sound).collect()
         };
-        let (fires, watched) = if watch.is_empty() {
-            (Vec::new(), Vec::new())
+        let (fires, frozens, watched) = if watch.is_empty() {
+            (Vec::new(), Vec::new(), Vec::new())
         } else {
             (
                 senders
@@ -1010,6 +1016,15 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                             .players
                             .get(id)
                             .map_or(0, |player| player.environment.remaining_fire_ticks)
+                    })
+                    .collect(),
+                senders
+                    .iter()
+                    .map(|(id, _)| {
+                        region
+                            .players
+                            .get(id)
+                            .map_or(0, |player| player.environment.ticks_frozen)
                     })
                     .collect(),
                 watch
@@ -1089,6 +1104,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         out.push(PlayerEventTick {
             events,
             fires,
+            frozens,
             watched,
             sounds,
             menus,

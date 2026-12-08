@@ -34543,6 +34543,35 @@ public final class MobOracle {
             back.walkX(34, 0, 4.7, 64.0, 0.5, -0.3, 4);
             all.add(back);
 
+            // 冻结刻还剩一点就踩火：`applyEffectsFromBlocks` 在 `aiStep` 的冻结结算之前跑，`wasFreezing`
+            // 看的是减二之前的值，火的 `CLEAR_FREEZE` 清零就放熄火声。
+            // Stepping on fire with a little freeze left: the `applyEffectsFromBlocks` of `aiStep`
+            // runs before the freeze update, so `wasFreezing` reads the value before the two-tick
+            // drop and the fire's `CLEAR_FREEZE` plays the extinguish sound.
+            for (int frozen : new int[] {1, 2}) {
+                Sc thaw = new Sc("frozen_" + frozen + "_into_fire", 8);
+                thaw.block(4, 64, 0, Blocks.FIRE.defaultBlockState());
+                thaw.watch(4, 64, 0);
+                thaw.player(3.5, 64.0, 0.5, -90.0F, 0.0F).addProperty("frozen", frozen);
+                thaw.walkX(1, 0, 3.5, 64.0, 0.5, 0.3, 3);
+                all.add(thaw);
+            }
+
+            // 一步走出细雪：这一刻的扫掠从细雪里出发，`FREEZE` 记下在细雪里，冻结刻加一而不是减二；
+            // 下一步踩火时还在冻着，放熄火声。
+            // One step out of powder snow: this tick's sweep starts inside the snow, so `FREEZE`
+            // sets the in-snow flag and the freeze grows by one instead of dropping by two; the next
+            // step onto fire still finds it freezing and plays the extinguish sound.
+            for (int frozen : new int[] {0, 2, 4}) {
+                Sc exit = new Sc("powder_snow_exit_" + frozen + "_into_fire", 8);
+                exit.block(2, 64, 0, Blocks.POWDER_SNOW.defaultBlockState());
+                exit.block(4, 64, 0, Blocks.FIRE.defaultBlockState());
+                exit.watch(4, 64, 0);
+                exit.player(2.5, 64.0, 0.5, -90.0F, 0.0F).addProperty("frozen", frozen);
+                exit.move(1, 0, 3.4, 64.0, 0.5, true).move(2, 0, 4.0, 64.0, 0.5, true);
+                all.add(exit);
+            }
+
             // 岩浆当场点着、烫伤并放烧伤声，走进水里灭掉。
             // Lava ignites, burns with the burn sound, and the water puts it out.
             Sc lava = new Sc("lava_then_water", 16);
@@ -35783,6 +35812,7 @@ public final class MobOracle {
                 player.setHealth(spec.get("health").getAsFloat());
                 player.getFoodData().setFoodLevel(spec.get("food").getAsInt());
                 if (spec.has("fire")) player.setRemainingFireTicks(spec.get("fire").getAsInt());
+                if (spec.has("frozen")) player.setTicksFrozen(spec.get("frozen").getAsInt());
                 for (var element : spec.getAsJsonArray("items")) {
                     JsonObject item = element.getAsJsonObject();
                     String slot = item.get("slot").getAsString();
@@ -35821,6 +35851,7 @@ public final class MobOracle {
             world.gameEventLog.clear();
             JsonArray ticks = new JsonArray();
             JsonArray fires = new JsonArray();
+            JsonArray frozens = new JsonArray();
             JsonArray watched = new JsonArray();
             JsonArray sounds = new JsonArray();
             int extinguish = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
@@ -36067,6 +36098,9 @@ public final class MobOracle {
                     JsonArray fire = new JsonArray();
                     for (ServerPlayer player : players) fire.add(player.getRemainingFireTicks());
                     fires.add(fire);
+                    JsonArray frozen = new JsonArray();
+                    for (ServerPlayer player : players) frozen.add(player.getTicksFrozen());
+                    frozens.add(frozen);
                     JsonArray cells = new JsonArray();
                     for (int[] at : scene.watch) {
                         cells.add(Block.getId(world.getBlockState(new BlockPos(at[0], at[1], at[2]))));
@@ -36115,6 +36149,7 @@ public final class MobOracle {
                 for (int[] at : scene.watch) watchRows.add(spawnInts(at[0], at[1], at[2]));
                 row.add("watch", watchRows);
                 row.add("fires", fires);
+                row.add("frozens", frozens);
                 row.add("watched", watched);
                 row.add("sounds", sounds);
             }
