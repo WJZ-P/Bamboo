@@ -295,6 +295,8 @@ mod tests {
                 c.y + 0.25,
                 c.z + 0.25,
             ),
+            y: c.y - 0.25,
+            on_ground: false,
             living: !arrow,
             ignores_triggers: false,
             arrow,

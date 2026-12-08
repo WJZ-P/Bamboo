@@ -117,6 +117,19 @@ impl Report {
             ));
             return;
         }
+        // 覆盖检查：大型垂滴叶的场景里，官方盯着的叶子真的一路倒到了 `FULL`。
+        // Coverage: in the big dripleaf scenes the official leaf really went all the way to
+        // `FULL`.
+        if name.contains("dripleaf")
+            && !case.watched.iter().flatten().any(|&state| {
+                let state = mc_bamboo_blocks::BlockState(state);
+                state.is(mc_bamboo_data::blocks::BIG_DRIPLEAF)
+                    && state.get(mc_bamboo_blocks::state::TILT)
+                        == mc_bamboo_blocks::state::Tilt::Full
+            })
+        {
+            self.mismatch(format!("{name}: the official leaf never reached FULL"));
+        }
         for (index, (official, tick)) in case.events.iter().zip(&ticks).enumerate() {
             self.steps += 1;
             if !case.fires.is_empty() || !case.watched.is_empty() {

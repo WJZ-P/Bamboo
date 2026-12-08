@@ -68,11 +68,13 @@ pub struct PlayerEventTick {
     /// `watch` 里每格的方块状态。
     /// The block state of every `watch` cell.
     pub watched: Vec<u32>,
-    /// 场景有 `watch` 时这一刻的 `entity.generic.extinguish_fire` 和 `entity.generic.burn`，
-    /// 每条是 `[声音 ID, 声源序号, x, y, z, 音量, 音高]`，数值都是原始位。
+    /// 场景有 `watch` 时这一刻的 `entity.generic.extinguish_fire`、`entity.generic.burn` 和
+    /// `block.big_dripleaf.tilt_down` / `tilt_up`，每条是 `[声音 ID, 声源序号, x, y, z, 音量,
+    /// 音高]`，数值都是原始位。
     ///
-    /// This tick's `entity.generic.extinguish_fire` and `entity.generic.burn` when the scene has
-    /// `watch`, each `[sound id, source ordinal, x, y, z, volume, pitch]` as raw bits.
+    /// This tick's `entity.generic.extinguish_fire`, `entity.generic.burn` and
+    /// `block.big_dripleaf.tilt_down` / `tilt_up` when the scene has `watch`, each `[sound id,
+    /// source ordinal, x, y, z, volume, pitch]` as raw bits.
     pub sounds: Vec<[i64; 7]>,
     /// 每名玩家开着的菜单编号，0 是自己的物品栏。官方一侧只有场景要比菜单时才写出来。
     /// Each player's open menu id, 0 for their own inventory. The official side writes them
@@ -919,10 +921,10 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
     Ok(out)
 }
 
-/// 熄火声和岩浆烧伤声换成和官方一侧一样的原始位，别的声音不比。
+/// 熄火声、岩浆烧伤声和大型垂滴叶的倾倒声换成和官方一侧一样的原始位，别的声音不比。
 ///
-/// The extinguish and lava burn sounds as the same raw bits as the official side; other sounds
-/// are not compared.
+/// The extinguish, lava burn and big dripleaf tilt sounds as the same raw bits as the official
+/// side; other sounds are not compared.
 fn fire_sound(effect: &mc_bamboo_blocks::Effect) -> Option<[i64; 7]> {
     let mc_bamboo_blocks::Effect::Sound {
         sound,
@@ -940,6 +942,8 @@ fn fire_sound(effect: &mc_bamboo_blocks::Effect) -> Option<[i64; 7]> {
     let wanted = [
         "minecraft:entity.generic.extinguish_fire",
         "minecraft:entity.generic.burn",
+        "minecraft:block.big_dripleaf.tilt_down",
+        "minecraft:block.big_dripleaf.tilt_up",
     ];
     if !wanted
         .iter()

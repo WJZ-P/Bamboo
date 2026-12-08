@@ -1,13 +1,14 @@
-//! 会写世界的 `entityInside`：压力板（`BasePressurePlateBlock`）、绊线（`TripWireBlock`）和
-//! 能被箭按下的按钮（`ButtonBlock`）。
+//! 会写世界的 `entityInside`：压力板（`BasePressurePlateBlock`）、绊线（`TripWireBlock`）、
+//! 能被箭按下的按钮（`ButtonBlock`）和被压倒的大型垂滴叶（`BigDripleafBlock`）。
 //!
 //! 官方在 `Entity.checkInsideBlocks` 里逐格当场调用 `entityInside`。蜘蛛网、细雪、甜浆果丛
-//! 这些只改实体自己的效果留在三条实体路径里（通用实体、生物、玩家）；这里的两种要改方块、
+//! 这些只改实体自己的效果留在三条实体路径里（通用实体、生物、玩家）；这里的几种要改方块、
 //! 排计划刻、数范围里的实体，所以三条路径都把触发它们的实体描述成 [`InsideEntity`] 交过来。
 //!
-//! Block `entityInside` overrides that write the world: pressure plates and tripwires. The three
-//! entity paths (plain entities, mobs, players) hand the touching entity over as an
-//! [`InsideEntity`]; effects that only change the entity itself stay on those paths.
+//! Block `entityInside` overrides that write the world: pressure plates, tripwires, buttons
+//! and big dripleaves. The three entity paths (plain entities, mobs, players) hand the touching
+//! entity over as an [`InsideEntity`]; effects that only change the entity itself stay on those
+//! paths.
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::BlockAncestor;
@@ -33,6 +34,14 @@ pub struct InsideEntity {
     pub uid: EntityUid,
     /// `getBoundingBox()`，移动之后的位置。
     pub bounds: Aabb,
+    /// `position().y`，移动之后的位置。大型垂滴叶的 `canEntityTilt` 读它。
+    ///
+    /// `position().y` after the move, read by the big dripleaf's `canEntityTilt`.
+    pub y: f64,
+    /// `onGround()`，移动之后的值。
+    ///
+    /// `onGround()` after the move.
+    pub on_ground: bool,
     /// `instanceof LivingEntity`：石质压力板只认它。
     pub living: bool,
     /// `isIgnoringBlockTriggers()`。
@@ -64,6 +73,8 @@ impl InsideEntity {
         Self {
             uid: me.id,
             bounds: me.bounding_box(),
+            y: me.position.y,
+            on_ground: me.on_ground,
             living: false,
             // `Display` / `Interaction` / `Marker.isIgnoringBlockTriggers()` 恒真。
             // Displays, interactions and markers always ignore block triggers.
@@ -88,6 +99,8 @@ impl InsideEntity {
         Self {
             uid: me.id,
             bounds: me.bounding_box(),
+            y: me.position.y,
+            on_ground: me.on_ground,
             living: true,
             ignores_triggers: mob_ignores_block_triggers(mob.mob_type, mob.armor_stand.is_marker()),
             arrow: false,
@@ -202,6 +215,7 @@ pub fn writes_world(state: BlockState) -> bool {
     state.is_a(BlockAncestor::BasePressurePlateBlock)
         || state.is_a(BlockAncestor::TripWireBlock)
         || state.is_a(BlockAncestor::ButtonBlock)
+        || state.is(mc_bamboo_data::blocks::BIG_DRIPLEAF)
 }
 
 /// `state.entityInside(level, pos, entity, ...)` 写世界的那部分。`state` 是
@@ -225,6 +239,8 @@ pub fn entity_inside(world: &mut World, pos: BlockPos, state: BlockState, entity
         super::machines::tripwire::entity_inside(state, world, pos, entity);
     } else if state.is_a(BlockAncestor::ButtonBlock) {
         super::attached::button_entity_inside(state, world, pos, entity);
+    } else if state.is(mc_bamboo_data::blocks::BIG_DRIPLEAF) {
+        super::plants::big_dripleaf_entity_inside(state, world, pos, entity);
     } else if entity.falling_block && state.is(mc_bamboo_data::blocks::FROGSPAWN) {
         world.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
     }
@@ -253,6 +269,8 @@ mod tests {
         let entity = InsideEntity {
             uid: 7,
             bounds: Aabb::new(0.2, 64.0, 0.2, 0.8, 65.8, 0.8),
+            y: 64.0,
+            on_ground: true,
             living: true,
             ignores_triggers: false,
             arrow: false,

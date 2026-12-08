@@ -1039,7 +1039,8 @@ fn honey_slide_advancement(
     }
 }
 
-/// 压力板、绊线眼里的这名玩家：活的、不忽略方块触发，碰撞盒是移动之后的位置。
+/// 压力板、绊线、大型垂滴叶眼里的这名玩家：活的、不忽略方块触发，碰撞盒、位置和着地都是
+/// 移动之后的。
 fn inside_entity(
     player: &Player,
     id: PlayerId,
@@ -1047,6 +1048,8 @@ fn inside_entity(
     mc_bamboo_blocks::behaviour::entity_inside::InsideEntity {
         uid: id.0,
         bounds: movement_box(player),
+        y: player.position().y,
+        on_ground: player.on_ground,
         living: true,
         ignores_triggers: false,
         arrow: false,

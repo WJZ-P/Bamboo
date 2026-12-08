@@ -829,6 +829,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("pressure_plate")) {
                 cases += playPressurePlates(official, out, only);
             }
+            if (only == null || only.startsWith("dripleaf")) {
+                cases += playDripleaf(official, out, only);
+            }
             if (only == null || only.startsWith("thrown")) {
                 cases += playThrownScenes(official, out, only);
                 for (String name : List.of("thrown_throw_splash", "thrown_throw_splash_moving",
@@ -16835,6 +16838,176 @@ public final class MobOracle {
             }
             spawnJson.append(']');
             out.write("{\"type\":\"pressurePlate\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 实体站在大型垂滴叶上：`BigDripleafBlock.entityInside` 让平着的叶子晃起来（`UNSTABLE`，不响），
+     * 计划刻接着倒成 `PARTIAL`、`FULL`，100 刻后复位。猪（无 AI）站上去、物品落上去、叶子旁边有
+     * 红石块（有信号，不倒）、盔甲架从半空落下、盔甲架往上蹦一点（离地时不算）。每刻先跑到期的计划刻，再按生成顺序
+     * tick 实体；逐刻比叶子的状态、有没有排着计划刻、实体位置、方块音效、游戏事件（带来源）和
+     * 世界随机源。
+     *
+     * Entities on a big dripleaf: `BigDripleafBlock.entityInside` starts a level leaf wobbling
+     * (`UNSTABLE`, silent), scheduled ticks tilt it to `PARTIAL` and `FULL` and reset it 100
+     * ticks later. A pig without AI standing on it, an item falling onto it, a leaf next to a
+     * redstone block (powered, never tilts), an armor stand dropping from above and one hopping
+     * off it (no tilt while off the ground). Each tick runs the due block ticks, then the entities in spawn order; every tick
+     * compares the leaf, its scheduled tick, the entity positions, the block sounds, the game
+     * events with their sources and the level random.
+     */
+    private static int playDripleaf(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("dripleaf_pig", "dripleaf_item", "dripleaf_powered", "dripleaf_stand_drop",
+                "dripleaf_stand_hop")) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel level = FakeLevel.create(official);
+            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+            level.nextId = FIRST_ID;
+            level.spawned = new ArrayList<>();
+            level.tracked = new ArrayList<>();
+            level.soundLog = new ArrayList<>();
+            level.gameEventLog = new ArrayList<>();
+            level.gameEventSources = true;
+            level.getRandom().setSeed(1L);
+            level.gameTime = START_TIME;
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            BlockPos leaf = new BlockPos(0, 64, 0);
+            level.blocks.put(BlockPos.asLong(0, 63, 0), Blocks.MOSS_BLOCK.defaultBlockState());
+            level.blocks.put(leaf.asLong(), Blocks.BIG_DRIPLEAF.defaultBlockState());
+            if (name.equals("dripleaf_powered")) {
+                level.blocks.put(BlockPos.asLong(1, 64, 0), Blocks.REDSTONE_BLOCK.defaultBlockState());
+            }
+            String blocks = blockArray(level.blocks);
+            level.getBlockTicks().addContainer(new net.minecraft.world.level.ChunkPos(0, 0),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+            // 生成清单：`[种类, x, y, z, dx, dy, dz, 生成刻, 拿走刻, 物品]`，种类 0 猪、1 物品、2 盔甲架。
+            // 无 AI 的猪不 `travel`，一直不着地，所以开场直接 `setOnGround(true)`；盔甲架照常下落。
+            // Spawns: `[kind, x, y, z, dx, dy, dz, spawn tick, removal tick, item]`, kind 0 pig,
+            // 1 item, 2 armor stand. A pig without AI never `travel`s and so never lands, so it
+            // starts with `setOnGround(true)`; armor stands fall as usual.
+            List<double[]> spawns = new ArrayList<>();
+            int ticks = 140;
+            switch (name) {
+                case "dripleaf_item" -> spawns.add(new double[] {1, 0.5, 65.3, 0.5, 0, 0, 0, 0, -1,
+                        BuiltInRegistries.ITEM.getId(Items.STICK)});
+                case "dripleaf_powered" -> {
+                    spawns.add(new double[] {0, 0.5, 64.9375, 0.5, 0, 0, 0, 0, -1});
+                    ticks = 40;
+                }
+                case "dripleaf_stand_drop" -> spawns.add(new double[] {2, 0.5, 67.0, 0.5, 0, 0, 0, 0, -1});
+                // 往上蹦一点：头两刻盒子还碰着叶子那一格，但不着地，不算。
+                // A small hop: for two ticks the box still touches the leaf cell but is off the
+                // ground, so it does not count.
+                case "dripleaf_stand_hop" -> spawns.add(new double[] {2, 0.5, 64.9375, 0.5, 0, 0.05, 0, 0, -1});
+                default -> spawns.add(new double[] {0, 0.5, 64.9375, 0.5, 0, 0, 0, 0, -1});
+            }
+            Entity[] entities = new Entity[spawns.size()];
+            StringBuilder frames = new StringBuilder("[");
+            boolean tilted = false;
+            for (int tick = 0; tick <= ticks; tick++) {
+                if (tick > 0) {
+                    level.gameTime++;
+                    level.getBlockTicks().tick(level.gameTime, Integer.MAX_VALUE, (pos, block) -> {
+                        BlockState state = level.getBlockState(pos);
+                        if (state.is(block)) {
+                            state.tick(level, pos, level.getRandom());
+                        }
+                    });
+                }
+                for (int i = 0; i < spawns.size(); i++) {
+                    double[] spawn = spawns.get(i);
+                    if ((int) spawn[7] != tick) continue;
+                    Entity entity = switch ((int) spawn[0]) {
+                        case 0 -> {
+                            var pig = EntityTypes.PIG.create(level, EntitySpawnReason.COMMAND);
+                            pig.setNoAi(true);
+                            pig.setPersistenceRequired();
+                            yield pig;
+                        }
+                        case 1 -> new net.minecraft.world.entity.item.ItemEntity(level, spawn[1], spawn[2], spawn[3],
+                                new ItemStack(BuiltInRegistries.ITEM.byId((int) spawn[9])), 0.0, 0.0, 0.0);
+                        default -> EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND);
+                    };
+                    setRandom(entity, 11L + i);
+                    entity.setUUID(new UUID(0L, 1L + i));
+                    entity.setId(FIRST_ID + i);
+                    entity.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+                    entity.setDeltaMovement(spawn[4], spawn[5], spawn[6]);
+                    if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                        item.setPickUpDelay(40);
+                    }
+                    if (spawn[0] == 0) entity.setOnGround(true);
+                    entities[i] = entity;
+                    level.tracked.add(entity);
+                }
+                if (tick > 0) {
+                    for (Entity entity : new ArrayList<>(level.tracked)) {
+                        if (entity.isRemoved()) continue;
+                        if (entity instanceof Mob mob) mob.checkDespawn();
+                        entity.commonTick();
+                        entity.tick();
+                    }
+                    level.tracked.removeIf(Entity::isRemoved);
+                }
+                if (tick > 0) frames.append(',');
+                BlockState current = level.getBlockState(leaf);
+                tilted |= current.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.TILT) == net.minecraft.world.level.block.state.properties.Tilt.FULL;
+                frames.append("{\"leaf\":").append(Block.getId(current))
+                        .append(",\"scheduled\":").append(level.getBlockTicks().hasScheduledTick(leaf, current.getBlock()))
+                        .append(",\"entities\":[");
+                for (int i = 0; i < entities.length; i++) {
+                    if (i > 0) frames.append(',');
+                    Entity entity = entities[i];
+                    if (entity == null || entity.isRemoved()) {
+                        frames.append("[0,0,0,1]");
+                    } else {
+                        frames.append('[').append(Double.doubleToRawLongBits(entity.getX())).append(',')
+                                .append(Double.doubleToRawLongBits(entity.getY())).append(',')
+                                .append(Double.doubleToRawLongBits(entity.getZ())).append(',')
+                                .append(entity.onGround() ? 2 : 0).append(']');
+                    }
+                }
+                frames.append("],\"sounds\":[");
+                boolean firstSound = true;
+                for (long[] sound : level.soundLog) {
+                    if (sound[1] != net.minecraft.sounds.SoundSource.BLOCKS.ordinal()) continue;
+                    if (!firstSound) frames.append(',');
+                    firstSound = false;
+                    frames.append(Arrays.toString(sound).replace(" ", ""));
+                }
+                level.soundLog.clear();
+                frames.append("],\"gameEvents\":[");
+                for (int i = 0; i < level.gameEventLog.size(); i++) {
+                    if (i > 0) frames.append(',');
+                    frames.append(jsonString(level.gameEventLog.get(i)));
+                }
+                level.gameEventLog.clear();
+                frames.append("],\"levelSeed\":").append(levelSeed(level)).append('}');
+            }
+            frames.append(']');
+            if (tilted == name.equals("dripleaf_powered")) {
+                throw new IllegalStateException(name + ": the official leaf "
+                        + (tilted ? "tilted all the way" : "never tilted all the way"));
+            }
+            StringBuilder spawnJson = new StringBuilder("[");
+            for (int i = 0; i < spawns.size(); i++) {
+                if (i > 0) spawnJson.append(',');
+                double[] spawn = spawns.get(i);
+                spawnJson.append(Arrays.toString(Arrays.copyOf(spawn, 10)).replace(" ", ""));
+            }
+            spawnJson.append(']');
+            out.write("{\"type\":\"dripleaf\",\"name\":" + jsonString(name)
                     + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
                     + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson
                     + ",\"frames\":" + frames + "}\n");
@@ -34298,6 +34471,16 @@ public final class MobOracle {
              * This scene turns `mobGriefing` off and puts it back afterwards.
              */
             boolean noGrief;
+            /**
+             * 这个场景跑方块计划刻：区块 (0, 0) 有计划刻容器，每刻处理完包之后、实体 tick 之前跑到期的
+             * 计划刻，和 `ServerLevel.tick` 一样。别的场景照旧不跑（假世界没有容器时 `scheduleTick`
+             * 静默丢弃）。
+             *
+             * This scene runs scheduled block ticks: chunk (0, 0) has a tick container and the due
+             * ticks run after the packets and before the entities, as in `ServerLevel.tick`. The
+             * other scenes still run none (without a container `scheduleTick` drops them).
+             */
+            boolean blockTicks;
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -34517,6 +34700,57 @@ public final class MobOracle {
             return i;
         }
 
+        /**
+         * 玩家站在大型垂滴叶上：`BigDripleafBlock.entityInside` 在玩家着地、脚高过叶子 11/16 时让叶子
+         * 晃起来（`UNSTABLE`，不响），计划刻接着倒成 `PARTIAL`、`FULL`；玩家随后落到叶子那一格的底部，
+         * 100 刻后复位时脚太低，不再压倒。另一题玩家从旁边走上嵌在地面里的叶子。逐刻比叶子、游戏事件
+         * 和倾倒声。
+         *
+         * <p>只用客户端报着地的场景：官方服务端在没收到移动包的刻里也替玩家跑一遍 `travel`
+         * （`Player.isEffectiveAi` 服务端恒真），位置在 `tickPlayer` 末尾还原，`onGround` 却留下；
+         * Bamboo 只认客户端报的。客户端报不着地却站在叶子上这种自相矛盾的情形不比。
+         *
+         * A player standing on a big dripleaf: `BigDripleafBlock.entityInside` starts the leaf
+         * wobbling (`UNSTABLE`, silent) when the player is on the ground with the feet above 11/16
+         * of the cell; scheduled ticks tilt it to `PARTIAL` and `FULL`. The player then drops to the
+         * bottom of the leaf cell, too low to tilt it again when it resets 100 ticks later. In the
+         * other scene the player walks onto a leaf set into the floor. Compares the leaf, the game
+         * events and the tilt sounds per tick.
+         *
+         * <p>Only scenes where the client reports the ground: on ticks without a move packet the
+         * official server runs `travel` for the player too (`Player.isEffectiveAi` is always true
+         * there), restores the position at the end of `tickPlayer` but keeps `onGround`; Bamboo
+         * goes by what the client reports. A client claiming to be airborne while standing on the
+         * leaf contradicts itself and is not compared.
+         */
+        private static void dripleaf(List<Sc> all) {
+            Sc stand = new Sc("dripleaf_stand", 130);
+            stand.blockTicks = true;
+            stand.block(4, 63, 0, Blocks.MOSS_BLOCK.defaultBlockState());
+            stand.block(4, 64, 0, Blocks.BIG_DRIPLEAF.defaultBlockState());
+            stand.watch(4, 64, 0);
+            stand.player(4.5, 64.9375, 0.5, -90.0F, 0.0F);
+            stand.move(1, 0, 4.5, 64.9375, 0.5, true);
+            stand.move(25, 0, 4.5, 64.0, 0.5, true);
+            all.add(stand);
+
+            // 叶子嵌在地面里：玩家从黑曜石上走过去，脚下还是黑曜石（盒子没碰到叶子那一格）时不算，
+            // 整个站到叶子上（低 1/16）才压倒；倒到底以后掉进坑里。
+            // A leaf set into the floor: the player walks over from the obsidian and does not
+            // count while still held up by the obsidian (the box misses the leaf cell); standing
+            // fully on the leaf (1/16 lower) tilts it, and once it is down the player drops in.
+            Sc walk = new Sc("dripleaf_walk_onto", 40);
+            walk.blockTicks = true;
+            walk.block(4, 62, 0, Blocks.MOSS_BLOCK.defaultBlockState());
+            walk.block(4, 63, 0, Blocks.BIG_DRIPLEAF.defaultBlockState());
+            walk.watch(4, 63, 0);
+            walk.player();
+            walk.walkX(1, 0, 2.5, 64.0, 0.5, 0.3, 5);
+            walk.move(6, 0, 4.5, 63.9375, 0.5, true);
+            walk.move(28, 0, 4.5, 63.0, 0.5, true);
+            all.add(walk);
+        }
+
         static List<Sc> scenes(Official official) {
             List<Sc> all = new ArrayList<>();
             containers(all);
@@ -34532,6 +34766,7 @@ public final class MobOracle {
             moreMounts(all);
             rideFollowups(all);
             fire(all);
+            dripleaf(all);
             return all;
         }
 
@@ -36014,8 +36249,9 @@ public final class MobOracle {
                 world.injectedCanSeeSky = true;
                 world.officialRain = true;
             }
-            // 比着火刻数的场景也比熄火声和岩浆的烧伤声。
-            // Scenes comparing fire ticks also compare the extinguish and lava burn sounds.
+            // 比着火刻数的场景也比熄火声、岩浆的烧伤声和大型垂滴叶的倾倒声。
+            // Scenes comparing fire ticks also compare the extinguish, lava burn and big dripleaf
+            // tilt sounds.
             if (!scene.watch.isEmpty()) world.soundLog = new ArrayList<>();
             // `ServerPlayer.tick` 末尾的 `advancements.flushDirty` 要读这两张表；共用的假进度对象
             // 没跑过构造器。
@@ -36083,6 +36319,10 @@ public final class MobOracle {
                 players.add(player);
                 connections.add(connection);
             }
+            if (scene.blockTicks) {
+                world.getBlockTicks().addContainer(new net.minecraft.world.level.ChunkPos(0, 0),
+                        new net.minecraft.world.ticks.LevelChunkTicks<>());
+            }
             List<Entity> entities = new ArrayList<>();
             for (int i = 0; i < scene.entities.size(); i++) {
                 Entity entity = entity(official, world, scene.entities.get(i));
@@ -36104,6 +36344,10 @@ public final class MobOracle {
                     net.minecraft.sounds.SoundEvents.GENERIC_EXTINGUISH_FIRE);
             int burn = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
                     net.minecraft.sounds.SoundEvents.GENERIC_BURN);
+            int tiltDown = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.BIG_DRIPLEAF_TILT_DOWN);
+            int tiltUp = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.BIG_DRIPLEAF_TILT_UP);
             if (world.soundLog != null) world.soundLog.clear();
             JsonArray menus = new JsonArray();
             int sequence = 0;
@@ -36249,6 +36493,14 @@ public final class MobOracle {
                     }
                 }
                 if (!confirmed) confirmTeleports(tick, connections, seenTeleport, confirmAt);
+                // `ServerLevel.tick` 在实体之前跑到期的方块计划刻。
+                // `ServerLevel.tick` runs the due block ticks before the entities.
+                if (scene.blockTicks) {
+                    world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (pos, block) -> {
+                        BlockState state = world.getBlockState(pos);
+                        if (state.is(block)) state.tick(world, pos, world.getRandom());
+                    });
+                }
                 // `ServerLevel.tick` 的实体段：没被移除的非乘客实体按进入世界的先后 tick，乘客跟着载具。
                 // The entity part of `ServerLevel.tick`: non-passenger entities tick in join order
                 // and passengers follow their vehicle.
@@ -36297,7 +36549,8 @@ public final class MobOracle {
                     // Each sound is [id, source ordinal, x, y, z, volume, pitch], numbers as raw bits.
                     JsonArray heard = new JsonArray();
                     for (long[] sound : world.soundLog) {
-                        if (sound[0] != extinguish && sound[0] != burn) continue;
+                        if (sound[0] != extinguish && sound[0] != burn && sound[0] != tiltDown
+                                && sound[0] != tiltUp) continue;
                         JsonArray one = new JsonArray();
                         for (long part : sound) one.add(part);
                         heard.add(one);

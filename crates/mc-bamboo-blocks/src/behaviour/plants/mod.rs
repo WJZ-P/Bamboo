@@ -15,7 +15,9 @@ mod crop;
 pub(crate) use crop::{is_crop_block, is_crop_max_age};
 mod double_plant;
 mod dripleaf;
-pub(crate) use dripleaf::tilt_full_by_projectile as tilt_big_dripleaf_full;
+pub(crate) use dripleaf::{
+    entity_inside as big_dripleaf_entity_inside, tilt_full_by_projectile as tilt_big_dripleaf_full,
+};
 mod eyeblossom;
 pub(super) use eyeblossom::potted_random_tick as potted_eyeblossom_random_tick;
 mod grass;

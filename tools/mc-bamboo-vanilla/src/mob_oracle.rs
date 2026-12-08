@@ -59,6 +59,7 @@ mod copper_golem;
 mod creaking;
 mod death_loot;
 mod dispenser_bottle;
+mod dripleaf;
 mod egg;
 mod ender_eye;
 mod ender_pearl;
@@ -357,6 +358,7 @@ enum Line {
     WindCharge(Box<wind_charge::WindChargeCase>),
     WindChargeTrigger(Box<wind_charge_trigger::WindChargeTriggerCase>),
     PressurePlate(Box<pressure_plate::PressurePlateCase>),
+    Dripleaf(Box<dripleaf::DripleafCase>),
     ThrownScene(Box<thrown_scene::ThrownSceneCase>),
     PotionThrow(Box<thrown_scene::PotionThrowCase>),
     PotionDispense(Box<thrown_scene::PotionDispenseCase>),
@@ -3002,6 +3004,7 @@ impl Report {
                 Line::WindCharge(case) => self.replay_wind_charge(&case),
                 Line::WindChargeTrigger(case) => self.replay_wind_charge_trigger(&case),
                 Line::PressurePlate(case) => self.replay_pressure_plate(&case),
+                Line::Dripleaf(case) => self.replay_dripleaf(&case),
                 Line::ThrownScene(case) => self.replay_thrown_scene(&case),
                 Line::PotionThrow(case) => self.replay_potion_throw(&case),
                 Line::PotionDispense(case) => self.replay_potion_dispense(&case),
