@@ -3811,13 +3811,17 @@ fn event_packet(
                     x_dist: offset.x as f32,
                     y_dist: offset.y as f32,
                     z_dist: offset.z as f32,
-                    max_speed: *speed,
+                    max_speed: [*speed; 3],
                     count: *count,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 }),
                 position: *position,
             }
         }
+        MobEvent::Snowflake(flake) => EventPacket::Particles {
+            body: snowflake_body(flake),
+            position: flake.position,
+        },
         MobEvent::Damage {
             kind,
             attacker,
@@ -3955,6 +3959,10 @@ pub(crate) fn send_mob_events(
                 }
                 continue;
             }
+            if let mc_bamboo_blocks::entity::mob::MobEvent::Snowflake(flake) = event {
+                send_snowflake(region, flake);
+                continue;
+            }
             let packet = event_packet(*id, event, &mut || {
                 region.sound_seed_generator.source().next_long()
             });
@@ -3976,6 +3984,49 @@ pub(crate) fn send_mob_events(
             }
         }
     }
+}
+
+/// 细雪雪花粒子的包体：`sendParticles(SNOWFLAKE, x, y, z, 1, 0, 0, 0, x速度, 0.05, z速度,
+/// ALTERNATIVE)`，不放宽限制、不强制显示。
+///
+/// The body of a powder snow snowflake: `sendParticles(SNOWFLAKE, x, y, z, 1, 0, 0, 0,
+/// x speed, 0.05, z speed, ALTERNATIVE)`, neither overriding the limiter nor always shown.
+pub(crate) fn snowflake_body(flake: &mc_bamboo_blocks::entity::powder_snow::Snowflake) -> Vec<u8> {
+    let mut options = Vec::new();
+    mc_bamboo_protocol::codec::write_varint(
+        &mut options,
+        mc_bamboo_data::registries::particle_type::SNOWFLAKE,
+    );
+    packet_body(&mc_bamboo_protocol::packet::play::LevelParticles {
+        options: &options,
+        override_limiter: false,
+        always_show: false,
+        x: flake.position.x,
+        y: flake.position.y,
+        z: flake.position.z,
+        x_dist: 0.0,
+        y_dist: 0.0,
+        z_dist: 0.0,
+        max_speed: [
+            flake.x_speed,
+            mc_bamboo_blocks::entity::powder_snow::SNOWFLAKE_Y_SPEED,
+            flake.z_speed,
+        ],
+        count: 1,
+        randomization: mc_bamboo_protocol::packet::play::Randomization::Alternative,
+    })
+}
+
+/// 发一个雪花粒子：所在方块中心离粒子不到 32 格的玩家才收到。
+///
+/// Send one snowflake to the players whose block centre is within 32 blocks.
+pub(crate) fn send_snowflake(
+    region: &mut Region,
+    flake: &mc_bamboo_blocks::entity::powder_snow::Snowflake,
+) {
+    #[cfg(any(test, feature = "oracle-samples"))]
+    region.snowflakes.push(*flake);
+    send_particles(region, &snowflake_body(flake), flake.position);
 }
 
 /// `ServerLevel.sendParticles(player, false, x, y, z, packet)`：玩家所在方块的中心离粒子

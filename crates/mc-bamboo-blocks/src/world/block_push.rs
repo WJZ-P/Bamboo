@@ -60,6 +60,9 @@ pub enum PlayerContact {
     /// 玩家在气泡柱顶格，`sendBubbleColumnParticles` 要用世界随机数。
     /// The player is on a bubble column's top cell; the particles draw from the level random.
     BubbleParticles,
+    /// 玩家被推着在细雪里水平移动，随机数已经取过，发这个雪花粒子。
+    /// The player was pushed through powder snow; the draws are done, send this snowflake.
+    Snowflake(crate::entity::powder_snow::Snowflake),
 }
 
 /// 活塞推完一名玩家后，`applyEffectsFromBlocks` 收集器里要写世界的动作，按官方的先后。
@@ -444,6 +447,9 @@ impl World<'_> {
                 PlayerContact::Done => {}
                 PlayerContact::BubbleParticles => {
                     crate::entity::bubble_column::send_particles(self, pos);
+                }
+                PlayerContact::Snowflake(flake) => {
+                    self.push_effect(crate::Effect::Snowflake(flake));
                 }
                 PlayerContact::Block(entity) => {
                     crate::behaviour::entity_inside::entity_inside(self, pos, state, &entity)

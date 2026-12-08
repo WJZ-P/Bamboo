@@ -56,6 +56,7 @@ mod orb;
 mod physics;
 pub mod piston;
 pub mod post_attack;
+pub mod powder_snow;
 pub(crate) mod resize;
 #[cfg(test)]
 mod scan_bench;

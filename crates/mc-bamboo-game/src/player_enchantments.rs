@@ -450,7 +450,7 @@ fn soul_particles(region: &mut Region, id: PlayerId, position: Vec3) {
         x_dist: 0.0,
         y_dist: 0.0,
         z_dist: 0.0,
-        max_speed: 1.0,
+        max_speed: [1.0; 3],
         count: 0,
         randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
     });

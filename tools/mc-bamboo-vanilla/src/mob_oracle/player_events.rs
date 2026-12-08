@@ -3,7 +3,8 @@
 //! 游戏事件一起写出来；这里把场景原样交给 `mc_bamboo_game::player_event_oracle`，它在一个完整
 //! 的世界里把同样的包发给玩家。逐刻比事件的名字、位置、来源、受影响状态和先后；两侧都不滤事件。
 //! 场景带 `watch` 时（着火的玩家进炼药锅、水、雨、细雪），每刻还比每名玩家的着火刻数、那几格
-//! 的方块状态和熄火 / 岩浆烧伤声；带 `menus` 时（坐骑物品栏），每刻还比每名玩家开着的菜单编号。
+//! 的方块状态、熄火 / 岩浆烧伤声和细雪的雪花粒子包；带 `menus` 时（坐骑物品栏），每刻还比每名
+//! 玩家开着的菜单编号。
 //!
 //! Player-side game event parity: block containers opening and closing, item use start and
 //! finish, eating and drinking, mounting and dismounting, damage and death. The official side
@@ -12,9 +13,9 @@
 //! `mc_bamboo_game::player_event_oracle`, which sends the same packets to players in a whole
 //! world. Events are compared per tick by name, position, source, affected state and order;
 //! neither side filters events. Scenes with `watch` (burning players in cauldrons, water, rain,
-//! powder snow) also compare each player's remaining fire ticks, those cells' block states and
-//! the extinguish / lava burn sounds every tick; scenes with `menus` (mount inventories) also
-//! compare each player's open menu id every tick.
+//! powder snow) also compare each player's remaining fire ticks, those cells' block states,
+//! the extinguish / lava burn sounds and powder snow's snowflake packets every tick; scenes
+//! with `menus` (mount inventories) also compare each player's open menu id every tick.
 //!
 //! 唯一的例外是 `projectile_shoot` 的坐标：它是投射物第一刻移动之后的位置，取决于投射物自己
 //! 的随机源（`Projectile.getMovementToShoot` 的散布），官方给新实体的随机源不带种子，同一个场景
@@ -49,6 +50,13 @@ pub(super) struct PlayerEventsCase {
     /// `[id, source, x, y, z, volume, pitch]`.
     #[serde(default)]
     sounds: Vec<Vec<[i64; 7]>>,
+    /// 场景有 `watch` 时每刻发出的细雪雪花粒子包，`[粒子 ID, overrideLimiter, alwaysShow, x, y,
+    /// z, xDist, yDist, zDist, xMaxSpeed, yMaxSpeed, zMaxSpeed, count, 随机化方式]` 的原始位。
+    /// The powder snow snowflake packets per tick when the scene has `watch`, as raw bits of
+    /// `[particle id, overrideLimiter, alwaysShow, x, y, z, xDist, yDist, zDist, xMaxSpeed,
+    /// yMaxSpeed, zMaxSpeed, count, randomization]`.
+    #[serde(default)]
+    snowflakes: Vec<Vec<[i64; 14]>>,
     /// 场景要比菜单时每刻每名玩家开着的菜单编号（0 是自己的物品栏）。
     /// Each player's open menu id per tick (0 for their own inventory), when the scene
     /// compares menus.
@@ -90,6 +98,36 @@ fn readable_sounds(sounds: &[[i64; 7]]) -> Vec<String> {
                 f64::from_bits(*z as u64),
                 f32::from_bits(*volume as u32),
                 f32::from_bits(*pitch as u32)
+            )
+        })
+        .collect()
+}
+
+/// 把原始位的雪花粒子包换成看得懂的样子，只用在差异信息里。
+///
+/// The raw-bit snowflake packets in a readable form, only for mismatch messages.
+fn readable_snowflakes(flakes: &[[i64; 14]]) -> Vec<String> {
+    flakes
+        .iter()
+        .map(|fields| {
+            let double = |index: usize| f64::from_bits(fields[index] as u64);
+            let float = |index: usize| f32::from_bits(fields[index] as u32);
+            format!(
+                "{}/{}{}@{},{},{} dist {},{},{} speed {},{},{} x{} r{}",
+                fields[0],
+                fields[1],
+                fields[2],
+                double(3),
+                double(4),
+                double(5),
+                float(6),
+                float(7),
+                float(8),
+                float(9),
+                float(10),
+                float(11),
+                fields[12],
+                fields[13]
             )
         })
         .collect()
@@ -138,6 +176,15 @@ impl Report {
                         index + 1,
                         readable_sounds(sounds),
                         readable_sounds(&tick.sounds)
+                    ));
+                }
+                let flakes = case.snowflakes.get(index).map_or(&[][..], Vec::as_slice);
+                if flakes != tick.snowflakes.as_slice() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official snowflakes {:?}, bamboo snowflakes {:?}",
+                        index + 1,
+                        readable_snowflakes(flakes),
+                        readable_snowflakes(&tick.snowflakes)
                     ));
                 }
             }

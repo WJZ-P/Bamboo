@@ -7839,6 +7839,7 @@ mod tests {
                 | Effect::Explode { .. }
                 | Effect::PlayerShoulder { .. }
                 | Effect::Particles { .. }
+                | Effect::Snowflake(_)
                 | Effect::BlockParticles { .. }
                 | Effect::VibrationParticle { .. }
                 | Effect::TrailParticle { .. }

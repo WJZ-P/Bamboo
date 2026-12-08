@@ -304,6 +304,17 @@ pub(crate) struct Region {
         allow(dead_code, reason = "only unit tests and oracle replays read it")
     )]
     pub(crate) sound_effects: Vec<mc_bamboo_blocks::Effect>,
+    /// 这一刻发出去的细雪雪花粒子，对拍回放逐刻取走比较。和 `sound_effects` 一样只在单测和
+    /// `oracle-samples` 构建里累加；正式构建一直是空的。
+    ///
+    /// Powder snow snowflakes sent this tick; the oracle replay drains them for per-tick
+    /// comparison. Like `sound_effects` only unit tests and `oracle-samples` builds fill it;
+    /// in production builds it stays empty.
+    #[cfg_attr(
+        not(any(test, feature = "oracle-samples")),
+        allow(dead_code, reason = "only unit tests and oracle replays read it")
+    )]
+    pub(crate) snowflakes: Vec<mc_bamboo_blocks::entity::powder_snow::Snowflake>,
     pub(crate) chunks: ChunkStore,
     /// POI 段：`SectionPos → PoiSection`，按 `ChunkPos` 分脏。和 `chunks` 平级，
     /// 改动不进 `ChunkRevision`，也不进区块包缓存；单独存到 `poi/`。
@@ -697,6 +708,7 @@ impl Region {
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
+            snowflakes: Vec::new(),
             tick_levels: TickLevels::new(chunks.is_loaded_mode()),
             chunks,
             poi: PoiStore::new(),

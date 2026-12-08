@@ -29,7 +29,12 @@ pub struct LevelParticles<'a> {
     pub x_dist: f32,
     pub y_dist: f32,
     pub z_dist: f32,
-    pub max_speed: f32,
+    /// `xMaxSpeed` / `yMaxSpeed` / `zMaxSpeed`。只带一个速度的 `sendParticles` 三个都填它；
+    /// 细雪的雪花粒子三个轴各不相同。
+    ///
+    /// `xMaxSpeed` / `yMaxSpeed` / `zMaxSpeed`. The single-speed `sendParticles` fills all
+    /// three with it; powder snow's snowflakes differ per axis.
+    pub max_speed: [f32; 3],
     pub count: i32,
     pub randomization: Randomization,
 }
@@ -47,9 +52,9 @@ impl ClientboundPacket for LevelParticles<'_> {
         write_f32(out, self.x_dist);
         write_f32(out, self.y_dist);
         write_f32(out, self.z_dist);
-        write_f32(out, self.max_speed);
-        write_f32(out, self.max_speed);
-        write_f32(out, self.max_speed);
+        for speed in self.max_speed {
+            write_f32(out, speed);
+        }
         write_varint(out, self.count);
         write_varint(out, self.randomization as i32);
     }
@@ -71,7 +76,7 @@ mod tests {
             x_dist: 0.25,
             y_dist: 0.5,
             z_dist: 0.75,
-            max_speed: 2.0,
+            max_speed: [2.0; 3],
             count: 3,
             randomization: Randomization::Default,
         }

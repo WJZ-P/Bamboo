@@ -35576,6 +35576,8 @@ public final class MobOracle {
             // 比着火刻数的场景也比熄火声和岩浆的烧伤声。
             // Scenes comparing fire ticks also compare the extinguish and lava burn sounds.
             if (!scene.watch.isEmpty()) world.soundLog = new ArrayList<>();
+            // 也比细雪的雪花粒子包。 / And powder snow's snowflake packets.
+            if (!scene.watch.isEmpty()) world.snowflakeLog = new ArrayList<>();
             // `ServerPlayer.tick` 末尾的 `advancements.flushDirty` 要读这两张表；共用的假进度对象
             // 没跑过构造器。
             // `advancements.flushDirty` at the end of `ServerPlayer.tick` reads these two sets; the
@@ -35659,6 +35661,8 @@ public final class MobOracle {
             JsonArray fires = new JsonArray();
             JsonArray watched = new JsonArray();
             JsonArray sounds = new JsonArray();
+            JsonArray snowflakes = new JsonArray();
+            if (world.snowflakeLog != null) world.snowflakeLog.clear();
             int extinguish = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
                     net.minecraft.sounds.SoundEvents.GENERIC_EXTINGUISH_FIRE);
             int burn = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
@@ -35863,6 +35867,14 @@ public final class MobOracle {
                     }
                     world.soundLog.clear();
                     sounds.add(heard);
+                    JsonArray flakes = new JsonArray();
+                    for (long[] flake : world.snowflakeLog) {
+                        JsonArray one = new JsonArray();
+                        for (long part : flake) one.add(part);
+                        flakes.add(one);
+                    }
+                    world.snowflakeLog.clear();
+                    snowflakes.add(flakes);
                 }
                 if (scene.menus) {
                     JsonArray open = new JsonArray();
@@ -35897,6 +35909,7 @@ public final class MobOracle {
                 row.add("fires", fires);
                 row.add("watched", watched);
                 row.add("sounds", sounds);
+                row.add("snowflakes", snowflakes);
             }
             if (scene.menus) row.add("menus", menus);
             if (scene.rain) row.addProperty("rain", true);
@@ -42815,6 +42828,14 @@ public final class MobOracle {
         List<long[]> projectileExtinguishes;
         /** 末影珍珠 / 三叉戟场景：这一刻 `playSound` 的原始参数（音效 ID、音源、坐标位、音量位、音高位）。 */
         List<long[]> soundLog;
+        /**
+         * 玩家事件场景：这一刻 `sendParticles` 发出的细雪雪花粒子包，照官方建的
+         * `ClientboundLevelParticlesPacket` 读回字段原始位。
+         *
+         * Player event scenes: this tick's powder snow snowflake packets from `sendParticles`,
+         * read back as raw field bits from the `ClientboundLevelParticlesPacket` vanilla builds.
+         */
+        List<long[]> snowflakeLog;
         /** 引雷场景：只记录 `item.trident.*` 的世界音效，跳过受害者叫声（那是实体事件包）。 */
         /// Channeling scenes: log only `item.trident.*` level sounds, skipping the
         /// victim's voice (an entity event packet on the Bamboo side).
@@ -43874,13 +43895,39 @@ public final class MobOracle {
         }
 
         /** 按幼崽 / 掉落物的构造顺序给新实体换上岛的种子源，并重放构造取数。 */
-        /** 假世界的玩家没有连接，粒子包不发（哞菇喂花 / 剪毛会走到这里）。 */
+        /**
+         * 假世界的玩家没有连接，粒子包不发（哞菇喂花 / 剪毛会走到这里）。玩家事件场景要比细雪的
+         * 雪花粒子：照官方一样建出包，按字段记下来。
+         *
+         * The fake world's players have no connection, so no particle packet goes out. Player
+         * event scenes compare powder snow's snowflakes: the packet is built as vanilla does and
+         * its fields are logged.
+         */
         @Override
         public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(T particle,
                 boolean overrideLimiter, boolean alwaysShow, double x, double y, double z, int count,
                 double xDist, double yDist, double zDist, double xSpeed, double ySpeed, double zSpeed,
                 net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.RandomizationType type) {
+            if (snowflakeLog != null && particle.getType() == net.minecraft.core.particles.ParticleTypes.SNOWFLAKE) {
+                var packet = new net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket(particle,
+                        overrideLimiter, alwaysShow, x, y, z, (float) xDist, (float) yDist, (float) zDist,
+                        (float) xSpeed, (float) ySpeed, (float) zSpeed, count, type);
+                snowflakeLog.add(new long[] {
+                        BuiltInRegistries.PARTICLE_TYPE.getId(packet.particle().getType()),
+                        packet.overrideLimiter() ? 1 : 0, packet.alwaysShow() ? 1 : 0,
+                        Double.doubleToRawLongBits(packet.x()), Double.doubleToRawLongBits(packet.y()),
+                        Double.doubleToRawLongBits(packet.z()),
+                        floatBits(packet.xDist()), floatBits(packet.yDist()), floatBits(packet.zDist()),
+                        floatBits(packet.xMaxSpeed()), floatBits(packet.yMaxSpeed()),
+                        floatBits(packet.zMaxSpeed()),
+                        packet.count(), packet.randomizationType().ordinal()});
+            }
             return 0;
+        }
+
+        /** `float` 的原始位按无符号读，和 Rust 一侧的 `u32` 一样。 / Raw float bits read unsigned, as Rust's `u32`. */
+        private static long floatBits(float value) {
+            return Integer.toUnsignedLong(Float.floatToRawIntBits(value));
         }
 
         void reseedBorn(Entity entity) {

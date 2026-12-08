@@ -1210,13 +1210,13 @@ fn entity_inside(
             me.stuck_speed_multiplier = Vec3::new(0.25, f64::from(0.05_f32), 0.25);
         }
     } else if state.is_a(BlockAncestor::PowderSnowBlock) {
-        // 活体只在 `getInBlockState()`（脚下那一格）也是细雪时才卡住、才为雪花粒子取世界随机数：
+        // 活体只在 `getInBlockState()`（脚下那一格）也是细雪时才卡住、才发雪花粒子：
         // `getKnownMovement()`（生物就是速度）水平上动了才 `nextBoolean()`，为真再取两个
-        // `randomBetween`。
-        // A living entity is stuck, and draws the level random for the snowflakes, only when
-        // `getInBlockState()` (the feet cell) is powder snow too: `nextBoolean()` when
-        // `getKnownMovement()` (the velocity for mobs) moves horizontally, then two
-        // `randomBetween` when true.
+        // `randomBetween`，发一个雪花粒子包。
+        // A living entity is stuck, and sends snowflakes, only when `getInBlockState()` (the
+        // feet cell) is powder snow too: `nextBoolean()` when `getKnownMovement()` (the
+        // velocity for mobs) moves horizontally, then two `randomBetween` and one snowflake
+        // packet when true.
         if ctx
             .blocks()
             .block_state(me.block_position())
@@ -1224,12 +1224,15 @@ fn entity_inside(
         {
             me.fall_distance = 0.0;
             me.stuck_speed_multiplier = Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32));
-            if me.delta.x != 0.0 || me.delta.z != 0.0 {
-                let random = ctx.blocks();
-                if random.level_random_boolean() {
-                    random.level_random_float();
-                    random.level_random_float();
-                }
+            let random = ctx.blocks();
+            if let Some(flake) = crate::entity::powder_snow::snowflake(
+                me.delta,
+                (me.position.x, me.position.z),
+                pos,
+                || random.level_random_boolean(),
+                || random.level_random_float(),
+            ) {
+                mob.events.push(super::MobEvent::Snowflake(flake));
             }
         }
         collector.run_before(EffectType::Extinguish, Action::MeltPowderSnow(pos));
@@ -1816,6 +1819,59 @@ mod tests {
             poison_after_touching(MobType::Bee, blocks::OPEN_EYEBLOSSOM, 2, true),
             Some(400)
         );
+    }
+
+    /// `PowderSnowBlock.entityInside`：活体脚下那一格也是细雪、`getKnownMovement()` 水平在动时，
+    /// 世界随机数 `nextBoolean()` 为真就发一个雪花粒子，位置是 `(getX(), 细雪格 y + 1, getZ())`，
+    /// 两个水平速度在 ±0.083333336 以内；不动时不发也不取数。
+    ///
+    /// `PowderSnowBlock.entityInside`: a living entity whose feet cell is powder snow too and
+    /// whose `getKnownMovement()` moves horizontally sends one snowflake when the level random's
+    /// `nextBoolean()` comes out true, at `(getX(), snow cell y + 1, getZ())` with both
+    /// horizontal speeds within ±0.083333336; standing still sends and draws nothing.
+    #[test]
+    fn a_mob_moving_in_powder_snow_sends_snowflakes() {
+        use super::super::{MobEvent, MobType};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        level.set(BlockPos::new(0, 63, 0), BlockState(blocks::STONE));
+        let snow = BlockPos::new(0, 64, 0);
+        level.set(snow, BlockState(blocks::POWDER_SNOW));
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cow = Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 64.0, 0.5));
+        cow.with_mob(|_, mob| mob.no_ai = true);
+        let uid = world.spawn_entity(cow);
+        let mut flakes = Vec::new();
+        let run = |world: &mut World<'_>, flakes: &mut Vec<_>, delta: Vec3| {
+            let seed = world.random().seed();
+            world.with_listed_entity_mut(uid, &mut |entity| entity.delta = delta);
+            world.tick_entities();
+            let position = world.entity(uid).expect("cow").position;
+            for (_, events) in world.level_mut().entities_table_mut().take_mob_events() {
+                for event in events {
+                    if let MobEvent::Snowflake(flake) = event {
+                        flakes.push((flake, position));
+                    }
+                }
+            }
+            seed != world.random().seed()
+        };
+        assert!(
+            !run(&mut world, &mut flakes, Vec3::default()),
+            "不动时不取数"
+        );
+        assert!(flakes.is_empty());
+        for _ in 0..20 {
+            assert!(
+                run(&mut world, &mut flakes, Vec3::new(0.01, 0.0, 0.0)),
+                "水平在动就取数"
+            );
+        }
+        assert!(!flakes.is_empty(), "20 刻里总有 nextBoolean 为真");
+        for (flake, position) in flakes {
+            assert_eq!(flake.position, Vec3::new(position.x, 65.0, position.z));
+            assert!(flake.x_speed.abs() <= 0.083_333_336 && flake.z_speed.abs() <= 0.083_333_336);
+        }
     }
 
     /// 摔落免疫照官方 `minecraft:fall_damage_immune` 实体标签：旋风人、鸡、蜜蜂、铁傀儡

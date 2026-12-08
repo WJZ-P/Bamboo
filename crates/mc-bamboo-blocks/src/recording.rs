@@ -907,6 +907,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::RaidSetLeader { .. } => 36,
         Effect::Particles { .. } => 37,
         Effect::BlockParticles { .. } => 60,
+        Effect::Snowflake(_) => 70,
         Effect::Firework { .. } => 38,
         Effect::SpearDismountPlayer { .. } => 61,
         Effect::BoatBubbleEvent { .. } => 39,
@@ -1324,6 +1325,13 @@ fn hash_effect(effect: &Effect) -> u64 {
             offset.z.to_bits().hash(&mut hasher);
             speed.to_bits().hash(&mut hasher);
             count.hash(&mut hasher);
+        }
+        Effect::Snowflake(flake) => {
+            flake.position.x.to_bits().hash(&mut hasher);
+            flake.position.y.to_bits().hash(&mut hasher);
+            flake.position.z.to_bits().hash(&mut hasher);
+            flake.x_speed.to_bits().hash(&mut hasher);
+            flake.z_speed.to_bits().hash(&mut hasher);
         }
         Effect::BlockParticles {
             particle,

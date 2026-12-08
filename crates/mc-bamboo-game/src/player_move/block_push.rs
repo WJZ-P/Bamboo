@@ -203,13 +203,15 @@ impl PushPlayers for RegionLevel<'_> {
                 PlayerContact::Done
             }
             Cell::PowderSnow => {
-                if let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) {
-                    super::powder_snow(player, &self.chunks, self.random);
-                }
+                let flake = self
+                    .players
+                    .players_mut()
+                    .get_mut(&PlayerId(uid))
+                    .and_then(|player| super::powder_snow(player, &self.chunks, self.random, pos));
                 if let Some(effects) = side.push_effects.as_mut() {
                     crate::player_environment::powder_snow_inside(&mut effects.collector, pos);
                 }
-                PlayerContact::Done
+                flake.map_or(PlayerContact::Done, PlayerContact::Snowflake)
             }
             Cell::Stop => {
                 if let Some(effects) = side.push_effects.as_mut() {

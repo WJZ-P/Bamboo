@@ -4374,6 +4374,12 @@ pub enum MobEvent {
         speed: f32,
         count: i32,
     },
+    /// 细雪里的雪花粒子（`PowderSnowBlock.entityInside`），发给所在方块中心离粒子不到 32 格的
+    /// 玩家。
+    ///
+    /// A snowflake in powder snow (`PowderSnowBlock.entityInside`), for players whose block
+    /// centre is within 32 blocks.
+    Snowflake(crate::entity::powder_snow::Snowflake),
     /// 玩家音源（`SoundSource.PLAYERS`）的音效，比如给羊染色。
     ///
     /// A sound in the player category, such as dyeing a sheep.
