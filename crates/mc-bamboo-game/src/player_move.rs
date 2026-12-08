@@ -1293,33 +1293,43 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
         );
     }
     let old_box = movement_box(player);
+    let (old_hits_entity, newly_hits_entity) = entity_collisions(
+        &region.entities,
+        old_box,
+        box_at(player, end).moved(
+            change.target.x - end.x,
+            change.target.y - end.y,
+            change.target.z - end.z,
+        ),
+    );
     // 官方 `level.noCollision(player, oldAABB)` 是方块、实体、边界三样都不碰。
-    // 方块和实体在 `no_block_collision` 里，边界单独补上。
+    // 方块在 `no_block_collision` 里，实体和边界单独补上。
     //
     // Vanilla `level.noCollision(player, oldAABB)` means no block, entity or border
-    // collision. Blocks and entities live in `no_block_collision`; the border is added here.
-    let old_clear =
-        no_block_collision(
-            old_box,
-            context_at(player, end.y, false),
-            CollisionBlocks {
-                block_at: |pos: BlockPos| blocks.state(pos),
-                piston_at: |pos| blocks.piston(pos),
-                shulker_at: |pos| blocks.shulker(pos),
-            },
-        ) && border.no_border_collision(player.position().x, player.position().z, old_box);
-    let newly = overlaps_new_blocks(
+    // collision. Blocks live in `no_block_collision`; entities and the border are added here.
+    let old_clear = no_block_collision(
         old_box,
-        box_at(player, end),
-        end,
-        change.target,
-        context_at(player, old_box.min_y, true),
+        context_at(player, end.y, false),
         CollisionBlocks {
             block_at: |pos: BlockPos| blocks.state(pos),
             piston_at: |pos| blocks.piston(pos),
             shulker_at: |pos| blocks.shulker(pos),
         },
-    );
+    ) && !old_hits_entity
+        && border.no_border_collision(player.position().x, player.position().z, old_box);
+    let newly = newly_hits_entity
+        || overlaps_new_blocks(
+            old_box,
+            box_at(player, end),
+            end,
+            change.target,
+            context_at(player, old_box.min_y, true),
+            CollisionBlocks {
+                block_at: |pos: BlockPos| blocks.state(pos),
+                piston_at: |pos| blocks.piston(pos),
+                shulker_at: |pos| blocks.shulker(pos),
+            },
+        );
     let accept = player.motion.no_physics || (!fail || !old_clear) && !newly;
     if !accept {
         set_rotation(player, change.yaw, change.pitch);
@@ -1958,6 +1968,56 @@ fn body_fits(player: &Player, height: f64, blocks: &PlayerBlocks<'_>) -> bool {
 }
 
 /// 移动校验使用的当前姿势碰撞盒。
+/// `handleMovePlayer` 里实体碰撞的两处：`noCollision(player, oldBox)` 的 `noEntityCollision`，和
+/// `isEntityCollidingWithAnythingNew` 里 `getPreMoveCollisions` 的 `getEntityCollisions` 一半。挡玩家的
+/// 是服务端 `canBeCollidedWith(player)` 为真的实体：船、活着的潜影贝、静止计时里的快乐恶魂。表里
+/// 一个这类实体都没有时（绝大多数时候）什么都不查；有的话只按两个盒子查这一小块。
+///
+/// 返回（旧盒子 `inflate(1e-7)` 碰到这类实体，新盒子 `deflate(1e-5).inflate(1e-7)` 碰到了旧盒子
+/// `deflate(1e-5)` 没碰到的这类实体）。
+///
+/// The entity half of `handleMovePlayer`'s two collision checks: `noEntityCollision` in
+/// `noCollision(player, oldBox)`, and the `getEntityCollisions` part of `getPreMoveCollisions` in
+/// `isEntityCollidingWithAnythingNew`. What stops a player is an entity whose server-side
+/// `canBeCollidedWith(player)` holds: boats, living shulkers and happy ghasts on their still
+/// timeout. With none of them in the table (nearly always) nothing is queried; otherwise only the
+/// small area around both boxes is.
+///
+/// Returns (the old box `inflate(1e-7)` touches such an entity, the new box
+/// `deflate(1e-5).inflate(1e-7)` touches one the old box `deflate(1e-5)` does not).
+fn entity_collisions(
+    entities: &mc_bamboo_blocks::entity::Entities,
+    old_box: Aabb,
+    new_box: Aabb,
+) -> (bool, bool) {
+    if !entities.has_hard_colliders() {
+        return (false, false);
+    }
+    let pad = 1.0e-7;
+    let shrink = f64::from(1.0e-5_f32);
+    let old_query = old_box.inflated(pad);
+    let old_deflated = old_box.deflated(shrink);
+    let new_query = new_box.deflated(shrink).inflated(pad);
+    let area = Aabb::new(
+        old_query.min_x.min(new_query.min_x),
+        old_query.min_y.min(new_query.min_y),
+        old_query.min_z.min(new_query.min_z),
+        old_query.max_x.max(new_query.max_x),
+        old_query.max_y.max(new_query.max_y),
+        old_query.max_z.max(new_query.max_z),
+    );
+    let (mut old_hit, mut newly) = (false, false);
+    entities.for_each_in(area, &mut |other| {
+        if other.removed || !entity::store::can_be_collided_with(other, false) {
+            return;
+        }
+        let bounds = other.bounding_box();
+        old_hit |= bounds.intersects(old_query);
+        newly |= bounds.intersects(new_query) && !bounds.intersects(old_deflated);
+    });
+    (old_hit, newly)
+}
+
 pub(crate) fn movement_box(player: &Player) -> Aabb {
     body_box(player, player.motion.body_height)
 }
@@ -2145,6 +2205,13 @@ enum ReplayMode {
     },
     /// 碰方块场景：同样抓包；服务端刻先跑到期的计划刻、广播方块变化，每一步记下观察。
     Inside,
+    /// 身边有一个不 tick 的硬碰撞实体：船或潜影贝，放在起点 +x 两格，`overlap` 时就在起点。
+    /// One hard-colliding entity that never ticks: a boat or shulker two blocks +x from the
+    /// start, or at the start itself with `overlap`.
+    Collider {
+        shulker: bool,
+        overlap: bool,
+    },
 }
 
 /// 落地场景的实测方块与包体。
@@ -2201,6 +2268,13 @@ pub fn replay_steps(sample: &MoveReplay) -> MoveReplayReport {
     replay_moves(sample, ReplayMode::Steps)
 }
 
+/// 重放身边有船或潜影贝的普通移动，检查移动校验把实体碰撞体算进去。
+/// Replays a plain move next to a boat or shulker, checking that move validation counts
+/// entity collision boxes.
+pub fn replay_collider(sample: &MoveReplay, shulker: bool, overlap: bool) -> MoveReplayReport {
+    replay_moves(sample, ReplayMode::Collider { shulker, overlap })
+}
+
 /// 重放碰方块场景：服务端刻里先跑到期的计划刻、广播方块变化，再收尾玩家的这一刻
 /// （`applyEffectsFromBlocks`）；每一步之后记下样本方块的状态、计划刻和信号，并抓包。
 ///
@@ -2230,7 +2304,7 @@ fn observe_inside(region: &mut Region, sample: &MoveReplay, report: &mut MoveIns
 
 fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
     let landing_fall_damage = match mode {
-        ReplayMode::Plain => None,
+        ReplayMode::Plain | ReplayMode::Collider { .. } => None,
         ReplayMode::Landing(fall_damage) => Some(fall_damage),
         ReplayMode::Inside
         | ReplayMode::Steps
@@ -2320,6 +2394,18 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         observer_sink
     });
 
+    if let ReplayMode::Collider { shulker, overlap } = mode {
+        let at = if overlap {
+            sample.start
+        } else {
+            sample.start.add(Vec3::new(2.0, 0.0, 0.0))
+        };
+        region.entities.spawn(if shulker {
+            entity::Entity::by_mob_type(entity::mob::MobType::Shulker, at)
+        } else {
+            entity::Entity::boat(mc_bamboo_data::registries::entity_type::OAK_BOAT, at)
+        });
+    }
     if let ReplayMode::MountedFall(kind, distance) = mode {
         region.use_entity_ids(mc_bamboo_blocks::EntityIds::starting_at(3));
         let mut vehicle = entity::Entity::by_mob_type(kind, Vec3::new(0.5, 80.0, 0.5));
