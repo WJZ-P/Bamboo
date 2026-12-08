@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "start": "tauri dev",
+    "start": "tauri dev --release",
+    "start:debug": "tauri dev",
     "portable": "tauri build --no-bundle",
     "tauri": "tauri"
   },

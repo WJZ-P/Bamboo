@@ -59,6 +59,9 @@ pnpm install
 pnpm start
 ```
 
+`pnpm start` 用 release 构建（`tauri dev --release`）。debug 构建不做优化，世界生成会明显变慢，
+跑图时区块会跟不上，只在需要调试器时用 `pnpm start:debug`。
+
 打包用 `pnpm tauri build`（生成 MSI 和 NSIS 安装包）。只要免安装的单个程序时用 `pnpm portable`
 （即 `tauri build --no-bundle`），产物是 `target/release/bamboo-desktop.exe`，不生成安装包。
 
