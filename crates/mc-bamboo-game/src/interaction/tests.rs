@@ -3046,6 +3046,60 @@ fn a_cod_bucket_pours_water_and_spawns_a_cod() {
     );
 }
 
+/// 一个交互包只用包里那只手：主手空着、副手拿小麦时，主手包什么都不喂，副手包喂一次。
+///
+/// One interact packet uses only its own hand: with an empty main hand and wheat in the off
+/// hand the main-hand packet feeds nothing and the off-hand packet feeds once.
+#[test]
+fn an_interact_packet_uses_only_its_own_hand() {
+    let (mut server, client) = settled();
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    let uid = server.region().entities.spawn({
+        let mut calf = mc_bamboo_blocks::entity::Entity::by_mob_type(
+            mc_bamboo_blocks::entity::mob::MobType::Cow,
+            Vec3::new(11.5, -60.0, 8.5),
+        );
+        calf.with_mob(|me, mob| {
+            mob.no_ai = true;
+            mc_bamboo_blocks::entity::mob::living::set_age(me, mob, -24000);
+        });
+        calf
+    });
+    {
+        let player = player_mut(&mut server, &client);
+        let off = player.inventory.hand_slot(Hand::Off);
+        player.inventory.slots[off] = ItemStack::new(items::WHEAT, 3);
+    }
+    client.take_frames();
+    let age = |server: &mut Harness| {
+        server
+            .region()
+            .entities
+            .get(uid)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.age))
+    };
+    crate::interaction::on_interact_entity_at(
+        server.region(),
+        client.id,
+        uid,
+        Hand::Main,
+        false,
+        Vec3::default(),
+    );
+    assert_eq!(age(&mut server), Some(-24000), "the main hand is empty");
+    assert_eq!(server.player(&client).inventory.held(Hand::Off).count, 3);
+    crate::interaction::on_interact_entity_at(
+        server.region(),
+        client.id,
+        uid,
+        Hand::Off,
+        false,
+        Vec3::default(),
+    );
+    assert!(age(&mut server).is_some_and(|age| age > -24000));
+    assert_eq!(server.player(&client).inventory.held(Hand::Off).count, 2);
+}
+
 /// `ServerboundInteractPacket` 的 `INTERACT_AT` 点击位置要传到盔甲架：点脚部不动，
 /// 点头部取下头盔。
 #[test]

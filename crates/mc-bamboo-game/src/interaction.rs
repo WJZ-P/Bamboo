@@ -2752,10 +2752,11 @@ mod experience_tests;
 mod rule_effect_tests;
 
 /// `ServerGamePacketListenerImpl.handleInteract`：官方先校验实体存在、世界边界和够距，
-/// 再按 `Player.interactOn` 的顺序用请求的手试一次，没成功再试另一只手。
+/// 再用包里那只手走 `Player.interactOn`；另一只手要客户端另发一个包。
 ///
-/// Vanilla's `handleInteract`: validate the entity and the reach, then let
-/// `Player.interactOn` try the requested hand and fall back to the other one.
+/// Vanilla's `handleInteract`: validate the entity and the reach, then run
+/// `Player.interactOn` with the packet's hand; the other hand takes another packet from the
+/// client.
 #[cfg(test)]
 pub(crate) fn on_interact_entity(
     region: &mut Region,
@@ -2907,10 +2908,15 @@ pub(crate) fn on_interact_entity_at(
         return;
     }
     let creative = game_mode == GameMode::Creative;
-    let other = match hand {
-        Hand::Main => Hand::Off,
-        Hand::Off => Hand::Main,
-    };
+    // 官方 `handleInteract` 只用包里那只手（`player.interactOn(target, packet.hand(), ...)`）。
+    // 原版客户端一只手没消耗动作才为另一只手再发一个包，所以这里不替它试另一只手：试了，
+    // 主手空着、副手拿小麦喂小牛就会喂两次。另一只手的物品只给 `isHolding` 那种两手都看的
+    // 判断（`other_item`）。
+    // Vanilla `handleInteract` uses only the packet's hand (`player.interactOn(target,
+    // packet.hand(), ...)`). The vanilla client sends another packet for the other hand only
+    // when one hand consumed nothing, so the other hand is never tried here: trying it would
+    // feed a calf twice with an empty main hand and wheat in the off hand. The other hand's
+    // item only serves checks that look at both hands such as `isHolding` (`other_item`).
     if let Some(kind) = minecart_kind {
         use mc_bamboo_blocks::entity::minecart::MinecartKind;
         match kind {
@@ -2978,269 +2984,149 @@ pub(crate) fn on_interact_entity_at(
     if is_item_frame {
         // 物品展示框：空框放手上物品，已有物品则顺时针旋转 45 度。
         // Item frame: place held item when empty, otherwise rotate by 45 degrees.
-        for try_hand in [hand, other] {
-            let held = match try_hand {
-                Hand::Main => main_held.clone(),
-                Hand::Off => off_held.clone(),
-            };
-            // `ItemFrame.interact`：空框放带 `map_id` 的地图前，若地图数据
-            // `isTrackedCountOverLimit(256)` 则返 `FAIL`，不放入。
-            // `ItemFrame.interact`: inserting a map into an empty frame fails when
-            // the saved data is over the tracked-decoration limit (256).
-            if frame_empty
-                && let Some(map_id) = crate::map::stack_map_id(&held)
-                && region
-                    .global
-                    .maps
-                    .get(map_id)
-                    .is_some_and(|data| data.is_tracked_count_over_limit(256))
-            {
-                swing(region, id, try_hand, InteractionResult::Fail);
-                return;
-            }
-            let (outcome, effects) = {
-                let (mut level, ticks) = region.block_level();
-                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-                let out = world.interact_item_frame_by(entity_id, &held, creative, Some(id.0));
-                (out, world.into_effects())
-            };
-            send_effects(region, Some(id), &effects);
-            if outcome.consume_held {
-                inventory::apply_item_exchange(
-                    region,
-                    id,
-                    try_hand,
-                    &mc_bamboo_blocks::ItemExchange::Shrink,
-                );
-            }
-            if !outcome.result.consumes_action() {
-                continue;
-            }
-            swing(region, id, try_hand, outcome.result);
+        let held = match hand {
+            Hand::Main => main_held.clone(),
+            Hand::Off => off_held.clone(),
+        };
+        // `ItemFrame.interact`：空框放带 `map_id` 的地图前，若地图数据
+        // `isTrackedCountOverLimit(256)` 则返 `FAIL`，不放入。
+        // `ItemFrame.interact`: inserting a map into an empty frame fails when
+        // the saved data is over the tracked-decoration limit (256).
+        if frame_empty
+            && let Some(map_id) = crate::map::stack_map_id(&held)
+            && region
+                .global
+                .maps
+                .get(map_id)
+                .is_some_and(|data| data.is_tracked_count_over_limit(256))
+        {
+            swing(region, id, hand, InteractionResult::Fail);
             return;
+        }
+        let (outcome, effects) = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let out = world.interact_item_frame_by(entity_id, &held, creative, Some(id.0));
+            (out, world.into_effects())
+        };
+        send_effects(region, Some(id), &effects);
+        if outcome.consume_held {
+            inventory::apply_item_exchange(
+                region,
+                id,
+                hand,
+                &mc_bamboo_blocks::ItemExchange::Shrink,
+            );
+        }
+        if outcome.result.consumes_action() {
+            swing(region, id, hand, outcome.result);
         }
         return;
     }
     if is_knot {
         // 拴绳结：剪刀剪断绳子，或把玩家 / 结之间的生物转来转去。
-        for try_hand in [hand, other] {
-            let held = match try_hand {
-                Hand::Main => main_held.clone(),
-                Hand::Off => off_held.clone(),
-            };
-            let result = crate::durability::run(region, id, try_hand, |region| {
-                let (mut level, ticks) = region.block_level();
-                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-                world.interact_knot(
-                    entity_id,
-                    id.0,
-                    player_uuid,
-                    &held,
-                    try_hand,
-                    using_secondary_action,
-                )
-            });
-            if !result.consumes_action() {
-                continue;
-            }
-            swing(region, id, try_hand, result);
-            return;
-        }
-        return;
-    }
-    for try_hand in [hand, other] {
-        let held = match try_hand {
+        let held = match hand {
             Hand::Main => main_held.clone(),
             Hand::Off => off_held.clone(),
         };
-        let held_name = item_name_of(held.item);
-        let request = mc_bamboo_blocks::entity::mob::interact::MobInteractRequest {
-            player_uid: id.0,
-            player_uuid,
-            hand: try_hand,
-            held,
-            other_item: match try_hand {
-                Hand::Main => off_held.item,
-                Hand::Off => main_held.item,
-            },
-            creative,
-            position,
-            player_height,
-            sneaking: using_secondary_action,
-            difficulty: region.global.difficulty as i32,
-            hit_pos: Some(location),
-            spectator: game_mode == GameMode::Spectator,
-        };
-        // `SulfurCube.mobInteract`：走到点燃那一支时 `tntExplodes` 关着就提示
-        // `block.minecraft.tnt.disabled` 并返回 `PASS`（不点燃、不扣物品）。生物交互读不到
-        // 游戏规则，所以在这里先拦。旁观者到不了 `mobInteract`。
-        // `SulfurCube.mobInteract`: the priming branch shows `block.minecraft.tnt.disabled`
-        // and passes while `tntExplodes` is off. Mob interaction cannot read game rules, so
-        // it is intercepted here. Spectators never reach `mobInteract`.
-        if game_mode != GameMode::Spectator
-            && (request.held.item == items::FLINT_AND_STEEL
-                || request.held.item == items::FIRE_CHARGE)
-            && !region
-                .global
-                .rules
-                .bool(mc_bamboo_data::gamerules::TNT_EXPLODES)
-            && let Some(target) = region.entities.get(entity_id)
-            && let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &target.kind
-            && mc_bamboo_blocks::entity::mob::sulfur_cube::primes_on_use(mob, request.held.item)
-        {
-            let content = Component::translate("block.minecraft.tnt.disabled", Vec::new());
-            crate::chat::send_system_message(region, id, &content, true);
-            continue;
-        }
-        // 剪刀在交互里扣耐久，所以交互期间把玩家的手交给方块逻辑。
-        // Shears lose durability inside the interaction, so lend the hands to block logic.
-        let outcome = crate::durability::run(region, id, try_hand, |region| {
+        let result = crate::durability::run(region, id, hand, |region| {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-            world.interact_mob(entity_id, &request)
+            world.interact_knot(
+                entity_id,
+                id.0,
+                player_uuid,
+                &held,
+                hand,
+                using_secondary_action,
+            )
         });
-        if is_boat && !outcome.result.consumes_action() {
-            let is_chest = boat_is_chest;
-            // `AbstractBoat.interact`：`super.interact` 放行后，非潜行且
-            // `outOfControlTicks < 60` 时 `player.startRiding(this)`。
-            if !using_secondary_action {
-                crate::riding::mount(region, id, entity_id);
-                if crate::riding::passengers(region, entity_id).contains(&id.0) {
-                    swing(region, id, try_hand, InteractionResult::Success);
-                    return;
-                }
-            }
-            // `AbstractChestBoat.interact`：super 返回 PASS（没上成船或潜行）时
-            // `interactWithContainerVehicle(player)` 打开 27 格菜单。
-            if is_chest {
-                crate::menu::open_entity_container(region, id, entity_id);
+        if result.consumes_action() {
+            swing(region, id, hand, result);
+        }
+        return;
+    }
+    let held = match hand {
+        Hand::Main => main_held.clone(),
+        Hand::Off => off_held.clone(),
+    };
+    let held_name = item_name_of(held.item);
+    let request = mc_bamboo_blocks::entity::mob::interact::MobInteractRequest {
+        player_uid: id.0,
+        player_uuid,
+        hand,
+        held,
+        other_item: match hand {
+            Hand::Main => off_held.item,
+            Hand::Off => main_held.item,
+        },
+        creative,
+        position,
+        player_height,
+        sneaking: using_secondary_action,
+        difficulty: region.global.difficulty as i32,
+        hit_pos: Some(location),
+        spectator: game_mode == GameMode::Spectator,
+    };
+    // `SulfurCube.mobInteract`：走到点燃那一支时 `tntExplodes` 关着就提示
+    // `block.minecraft.tnt.disabled` 并返回 `PASS`（不点燃、不扣物品）。生物交互读不到
+    // 游戏规则，所以在这里先拦。旁观者到不了 `mobInteract`。
+    // `SulfurCube.mobInteract`: the priming branch shows `block.minecraft.tnt.disabled`
+    // and passes while `tntExplodes` is off. Mob interaction cannot read game rules, so
+    // it is intercepted here. Spectators never reach `mobInteract`.
+    if game_mode != GameMode::Spectator
+        && (request.held.item == items::FLINT_AND_STEEL || request.held.item == items::FIRE_CHARGE)
+        && !region
+            .global
+            .rules
+            .bool(mc_bamboo_data::gamerules::TNT_EXPLODES)
+        && let Some(target) = region.entities.get(entity_id)
+        && let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &target.kind
+        && mc_bamboo_blocks::entity::mob::sulfur_cube::primes_on_use(mob, request.held.item)
+    {
+        let content = Component::translate("block.minecraft.tnt.disabled", Vec::new());
+        crate::chat::send_system_message(region, id, &content, true);
+        return;
+    }
+    // 剪刀在交互里扣耐久，所以交互期间把玩家的手交给方块逻辑。
+    // Shears lose durability inside the interaction, so lend the hands to block logic.
+    let outcome = crate::durability::run(region, id, hand, |region| {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.interact_mob(entity_id, &request)
+    });
+    if is_boat && !outcome.result.consumes_action() {
+        let is_chest = boat_is_chest;
+        // `AbstractBoat.interact`：`super.interact` 放行后，非潜行且
+        // `outOfControlTicks < 60` 时 `player.startRiding(this)`。
+        if !using_secondary_action {
+            crate::riding::mount(region, id, entity_id);
+            if crate::riding::passengers(region, entity_id).contains(&id.0) {
+                swing(region, id, hand, InteractionResult::Success);
                 return;
             }
-            continue;
         }
-        // 村民不由 `mobInteract` 处理：右键按 `Villager.mobInteract` 分支走
-        // （幼年摇头、`NONE` 职业摇头 + 消耗、有职业进交易菜单）。
-        // Bamboo's mobInteract does not implement villagers; handle `Villager.mobInteract`
-        // here before the generic "pass" filter.
-        if !using_secondary_action
-            && let Some(target) = region.entities.public_at(entity_id)
-            && matches!(target.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
-            && let Some(result) =
-                crate::merchant::interact(region, id, entity_id, try_hand == Hand::Main)
-        {
-            // `Mob.interact`：`mobInteract` 消耗了动作就 `gameEvent(ENTITY_INTERACT, player)`，
-            // 幼年摇头、交易都算。
-            // `Mob.interact`: a consumed `mobInteract` emits `gameEvent(ENTITY_INTERACT,
-            // player)`, for a baby's head shake and for trading alike.
-            if result.consumes_action() {
-                crate::riding::interacted_event(
-                    region,
-                    id,
-                    entity_id,
-                    using_secondary_action,
-                    game_mode == GameMode::Spectator,
-                );
-            }
-            swing(region, id, try_hand, result);
-            return;
+        // `AbstractChestBoat.interact`：super 返回 PASS（没上成船或潜行）时
+        // `interactWithContainerVehicle(player)` 打开 27 格菜单。
+        if is_chest {
+            crate::menu::open_entity_container(region, id, entity_id);
         }
-        if !outcome.result.consumes_action() {
-            continue;
-        }
-        // `Mob.shearItem` 在 `interact` 里面就触发 `PLAYER_SHEARED_EQUIPMENT(player, 剪下的那件,
-        // 生物)`，早于下面的 `PLAYER_INTERACTED_WITH_ENTITY`。
-        // `Mob.shearItem` fires `PLAYER_SHEARED_EQUIPMENT(player, the item sheared off, mob)`
-        // inside `interact`, before `PLAYER_INTERACTED_WITH_ENTITY` below.
-        if outcome.sheared_equipment
-            && let Some(sheared) = &outcome.drop_stack
-        {
-            let payload = serde_json::json!({
-                "item": item_name_of(sheared.item),
-                "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
-            });
-            crate::advancement_triggers::record(
-                region,
-                id,
-                "minecraft:player_sheared_equipment",
-                payload,
-            );
-        }
-        // `handleInteract` 的 `PLAYER_INTERACTED_WITH_ENTITY.trigger(player, 交互前手里那件的
-        // 拷贝, entity)`：交互成功就报。
-        // `handleInteract`'s `PLAYER_INTERACTED_WITH_ENTITY.trigger(player, a copy of the
-        // stack held before, entity)` once the interaction succeeds.
-        let payload = serde_json::json!({
-            "item": held_name,
-            "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
-            "player": crate::advancement_triggers::player_descriptor(region, id),
-        });
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:player_interacted_with_entity",
-            payload,
-        );
-        // `TamableAnimal.tame` / `AbstractHorse.tameWithName`：交互里当场驯服成功。
-        // 实体描述带上品种组件：「恋猫狂」「狼群」按 `minecraft:components` 判品种。
-        // The description carries the variant components: A Complete Catalogue and The
-        // Whole Pack judge the variant through `minecraft:components`.
-        if outcome.tamed {
-            let entity = crate::advancement_triggers::entity_descriptor(region, entity_id);
-            crate::advancement_triggers::record(
-                region,
-                id,
-                "minecraft:tame_animal",
-                serde_json::json!({ "entity": entity }),
-            );
-        }
-        // `Bucketable.bucketMobPickup`：鱼桶 / 美西螈桶 / 蝌蚪桶也是 FILLED_BUCKET。
-        if outcome.filled_bucket {
-            let item = outcome
-                .replacement
-                .as_ref()
-                .map(|stack| item_name_of(stack.item))
-                .unwrap_or_default();
-            crate::advancement_triggers::record(
-                region,
-                id,
-                "minecraft:filled_bucket",
-                serde_json::json!({"item": item}),
-            );
-        }
-        // `createFilledResult` 自己会消耗手里的一个，有交回物品时不再另扣。
-        // `createFilledResult` consumes the held item itself, so no extra shrink then.
-        if outcome.shrink_held && outcome.replacement.is_none() {
-            // 狼铠修复走官方 `ItemStack.shrink`：创造模式也扣一个鳞甲。
-            if outcome.shrink_even_creative {
-                inventory::shrink_held_force(region, id, try_hand);
-            } else {
-                inventory::shrink_held(region, id, try_hand);
-            }
-        }
-        if let Some(replacement) = outcome.replacement {
-            inventory::give_filled_result(
-                region,
-                id,
-                try_hand,
-                replacement,
-                outcome.limit_creative,
-            );
-        }
-        // 马科 `openCustomInventoryScreen` 在 `mobInteract` 里当场开菜单，先于挥手。
-        // Equine `openCustomInventoryScreen` opens the menu inside `mobInteract`, before the swing.
-        if outcome.open_inventory {
-            crate::menu::station::open_mount(region, id, entity_id);
-        }
-        // `doPlayerRide` 的 `startRiding`：骑手和载具两边一起改，排在开菜单之后、挥手之前。
-        //
-        // `startRiding` from `doPlayerRide` touches both sides; it goes after the
-        // menu and before the swing.
-        if outcome.ride {
-            crate::riding::mount(region, id, entity_id);
-            // `Mob.interact` 在 `mobInteract` 返回之后才 `gameEvent(ENTITY_INTERACT, player)`，
-            // 所以排在 `startRiding` 的 `ENTITY_MOUNT` 后面；上没上成都发。
-            // `Mob.interact` emits `gameEvent(ENTITY_INTERACT, player)` once `mobInteract`
-            // has returned, hence after `startRiding`'s `ENTITY_MOUNT`, mounted or not.
+        return;
+    }
+    // 村民不由 `mobInteract` 处理：右键按 `Villager.mobInteract` 分支走
+    // （幼年摇头、`NONE` 职业摇头 + 消耗、有职业进交易菜单）。
+    // Bamboo's mobInteract does not implement villagers; handle `Villager.mobInteract`
+    // here before the generic "pass" filter.
+    if !using_secondary_action
+        && let Some(target) = region.entities.public_at(entity_id)
+        && matches!(target.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
+        && let Some(result) = crate::merchant::interact(region, id, entity_id, hand == Hand::Main)
+    {
+        // `Mob.interact`：`mobInteract` 消耗了动作就 `gameEvent(ENTITY_INTERACT, player)`，
+        // 幼年摇头、交易都算。
+        // `Mob.interact`: a consumed `mobInteract` emits `gameEvent(ENTITY_INTERACT,
+        // player)`, for a baby's head shake and for trading alike.
+        if result.consumes_action() {
             crate::riding::interacted_event(
                 region,
                 id,
@@ -3249,10 +3135,110 @@ pub(crate) fn on_interact_entity_at(
                 game_mode == GameMode::Spectator,
             );
         }
-        // 生物事件（爱心、挤奶音效）留在实体表里，同步阶段按官方收件人发出去。
-        swing(region, id, try_hand, outcome.result);
+        swing(region, id, hand, result);
         return;
     }
+    if !outcome.result.consumes_action() {
+        return;
+    }
+    // `Mob.shearItem` 在 `interact` 里面就触发 `PLAYER_SHEARED_EQUIPMENT(player, 剪下的那件,
+    // 生物)`，早于下面的 `PLAYER_INTERACTED_WITH_ENTITY`。
+    // `Mob.shearItem` fires `PLAYER_SHEARED_EQUIPMENT(player, the item sheared off, mob)`
+    // inside `interact`, before `PLAYER_INTERACTED_WITH_ENTITY` below.
+    if outcome.sheared_equipment
+        && let Some(sheared) = &outcome.drop_stack
+    {
+        let payload = serde_json::json!({
+            "item": item_name_of(sheared.item),
+            "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
+        });
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:player_sheared_equipment",
+            payload,
+        );
+    }
+    // `handleInteract` 的 `PLAYER_INTERACTED_WITH_ENTITY.trigger(player, 交互前手里那件的
+    // 拷贝, entity)`：交互成功就报。
+    // `handleInteract`'s `PLAYER_INTERACTED_WITH_ENTITY.trigger(player, a copy of the
+    // stack held before, entity)` once the interaction succeeds.
+    let payload = serde_json::json!({
+        "item": held_name,
+        "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
+        "player": crate::advancement_triggers::player_descriptor(region, id),
+    });
+    crate::advancement_triggers::record(
+        region,
+        id,
+        "minecraft:player_interacted_with_entity",
+        payload,
+    );
+    // `TamableAnimal.tame` / `AbstractHorse.tameWithName`：交互里当场驯服成功。
+    // 实体描述带上品种组件：「恋猫狂」「狼群」按 `minecraft:components` 判品种。
+    // The description carries the variant components: A Complete Catalogue and The
+    // Whole Pack judge the variant through `minecraft:components`.
+    if outcome.tamed {
+        let entity = crate::advancement_triggers::entity_descriptor(region, entity_id);
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:tame_animal",
+            serde_json::json!({ "entity": entity }),
+        );
+    }
+    // `Bucketable.bucketMobPickup`：鱼桶 / 美西螈桶 / 蝌蚪桶也是 FILLED_BUCKET。
+    if outcome.filled_bucket {
+        let item = outcome
+            .replacement
+            .as_ref()
+            .map(|stack| item_name_of(stack.item))
+            .unwrap_or_default();
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:filled_bucket",
+            serde_json::json!({"item": item}),
+        );
+    }
+    // `createFilledResult` 自己会消耗手里的一个，有交回物品时不再另扣。
+    // `createFilledResult` consumes the held item itself, so no extra shrink then.
+    if outcome.shrink_held && outcome.replacement.is_none() {
+        // 狼铠修复走官方 `ItemStack.shrink`：创造模式也扣一个鳞甲。
+        if outcome.shrink_even_creative {
+            inventory::shrink_held_force(region, id, hand);
+        } else {
+            inventory::shrink_held(region, id, hand);
+        }
+    }
+    if let Some(replacement) = outcome.replacement {
+        inventory::give_filled_result(region, id, hand, replacement, outcome.limit_creative);
+    }
+    // 马科 `openCustomInventoryScreen` 在 `mobInteract` 里当场开菜单，先于挥手。
+    // Equine `openCustomInventoryScreen` opens the menu inside `mobInteract`, before the swing.
+    if outcome.open_inventory {
+        crate::menu::station::open_mount(region, id, entity_id);
+    }
+    // `doPlayerRide` 的 `startRiding`：骑手和载具两边一起改，排在开菜单之后、挥手之前。
+    //
+    // `startRiding` from `doPlayerRide` touches both sides; it goes after the
+    // menu and before the swing.
+    if outcome.ride {
+        crate::riding::mount(region, id, entity_id);
+        // `Mob.interact` 在 `mobInteract` 返回之后才 `gameEvent(ENTITY_INTERACT, player)`，
+        // 所以排在 `startRiding` 的 `ENTITY_MOUNT` 后面；上没上成都发。
+        // `Mob.interact` emits `gameEvent(ENTITY_INTERACT, player)` once `mobInteract`
+        // has returned, hence after `startRiding`'s `ENTITY_MOUNT`, mounted or not.
+        crate::riding::interacted_event(
+            region,
+            id,
+            entity_id,
+            using_secondary_action,
+            game_mode == GameMode::Spectator,
+        );
+    }
+    // 生物事件（爱心、挤奶音效）留在实体表里，同步阶段按官方收件人发出去。
+    swing(region, id, hand, outcome.result);
 }
 
 #[cfg(test)]
