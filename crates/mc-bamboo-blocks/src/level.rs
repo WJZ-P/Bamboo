@@ -3868,6 +3868,12 @@ pub enum Effect {
         speed: f32,
         count: i32,
     },
+    /// 细雪里的雪花粒子：`sendParticles(SNOWFLAKE, ..., 1, 0, 0, 0, x速度, 0.05, z速度,
+    /// ALTERNATIVE)`。游戏层发给所在方块中心离粒子不到 32 格的玩家。
+    ///
+    /// A snowflake in powder snow: `sendParticles(SNOWFLAKE, ..., 1, 0, 0, 0, x speed, 0.05,
+    /// z speed, ALTERNATIVE)`, sent to players whose block centre is within 32 blocks.
+    Snowflake(crate::entity::powder_snow::Snowflake),
     /// `ServerLevel.sendParticles` 带方块状态的粒子（`BlockParticleOption`，坐垫碎裂的羊毛粒子）。
     /// 游戏层发给 32 格内的玩家。
     ///

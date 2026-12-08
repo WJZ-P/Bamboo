@@ -702,23 +702,7 @@ fn trusted_attacker(
         let allied = view
             .entity_team(&me.uuid)
             .is_some_and(|team| view.entity_team(&other.uuid) == Some(team));
-        let mut visibility = if attacker.shift_key_down { 0.8 } else { 1.0 };
-        if attacker.invisible {
-            let worn = attacker
-                .equipment
-                .iter()
-                .filter(|(slot, _)| {
-                    matches!(
-                        slot,
-                        EquipmentSlot::Head
-                            | EquipmentSlot::Chest
-                            | EquipmentSlot::Legs
-                            | EquipmentSlot::Feet
-                    )
-                })
-                .count();
-            visibility *= 0.7 * f64::from((worn as f32 / 4.0).max(0.1));
-        }
+        let visibility = attacker.visibility_percent();
         let limit = (range * visibility).max(2.0);
         last_hit < attacker.tick_count.wrapping_add(600)
             && !allied

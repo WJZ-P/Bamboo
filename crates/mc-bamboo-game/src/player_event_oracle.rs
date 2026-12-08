@@ -77,6 +77,15 @@ pub struct PlayerEventTick {
     /// This tick's `entity.generic.extinguish_fire` and `entity.generic.burn` when the scene has
     /// `watch`, each `[sound id, source ordinal, x, y, z, volume, pitch]` as raw bits.
     pub sounds: Vec<[i64; 7]>,
+    /// 场景有 `watch` 时这一刻发出的细雪雪花粒子包，按线上字节读回成
+    /// `[粒子 ID, overrideLimiter, alwaysShow, x, y, z, xDist, yDist, zDist, xMaxSpeed,
+    /// yMaxSpeed, zMaxSpeed, count, 随机化方式]`，数值都是原始位。
+    ///
+    /// The powder snow snowflake packets sent this tick when the scene has `watch`, read back
+    /// from their wire bytes as `[particle id, overrideLimiter, alwaysShow, x, y, z, xDist,
+    /// yDist, zDist, xMaxSpeed, yMaxSpeed, zMaxSpeed, count, randomization]`, numbers as raw
+    /// bits.
+    pub snowflakes: Vec<[i64; 14]>,
     /// 每名玩家开着的菜单编号，0 是自己的物品栏。官方一侧只有场景要比菜单时才写出来。
     /// Each player's open menu id, 0 for their own inventory. The official side writes them
     /// only for scenes that compare menus.
@@ -719,6 +728,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         }
         region.game_event_listeners.observed = Some(Vec::new());
         region.sound_effects.clear();
+        region.snowflakes.clear();
     }
 
     let quota = Arc::new(AtomicUsize::new(0));
@@ -1005,6 +1015,15 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         } else {
             heard.iter().filter_map(fire_sound).collect()
         };
+        let flakes = std::mem::take(&mut region.snowflakes);
+        let snowflakes = if watch.is_empty() {
+            Vec::new()
+        } else {
+            flakes
+                .iter()
+                .map(snowflake_fields)
+                .collect::<Result<_, _>>()?
+        };
         let (fires, frozens, watched) = if watch.is_empty() {
             (Vec::new(), Vec::new(), Vec::new())
         } else {
@@ -1107,6 +1126,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             frozens,
             watched,
             sounds,
+            snowflakes,
             menus,
             ages,
             hands,
@@ -1114,6 +1134,50 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         });
     }
     Ok(out)
+}
+
+/// 雪花粒子包按线上字节读回成和官方一侧一样的字段原始位。
+///
+/// A snowflake packet read back from its wire bytes into the same raw field bits as the
+/// official side.
+fn snowflake_fields(
+    flake: &mc_bamboo_blocks::entity::powder_snow::Snowflake,
+) -> Result<[i64; 14], String> {
+    let body = crate::entity_tracking::snowflake_body(flake);
+    let mut reader = mc_bamboo_protocol::codec::Reader::new(&body);
+    let mut read = || -> Result<[i64; 14], mc_bamboo_protocol::codec::DecodeError> {
+        // 包体开头是包 ID。 / The body starts with the packet id.
+        reader.varint()?;
+        let particle = i64::from(reader.varint()?);
+        let override_limiter = i64::from(reader.bool()?);
+        let always_show = i64::from(reader.bool()?);
+        let mut fields = [
+            particle,
+            override_limiter,
+            always_show,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        for field in &mut fields[3..6] {
+            *field = reader.f64()?.to_bits() as i64;
+        }
+        for field in &mut fields[6..12] {
+            *field = i64::from(reader.f32()?.to_bits());
+        }
+        fields[12] = i64::from(reader.varint()?);
+        fields[13] = i64::from(reader.varint()?);
+        Ok(fields)
+    };
+    read().map_err(|error| format!("snowflake packet: {error}"))
 }
 
 /// 熄火声和岩浆烧伤声换成和官方一侧一样的原始位，别的声音不比。

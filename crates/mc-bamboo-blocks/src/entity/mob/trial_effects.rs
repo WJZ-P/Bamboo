@@ -378,10 +378,10 @@ pub fn spawn_silverfish(level: &mut dyn Level, spawn: &SilverfishSpawn) {
     });
     let section = crate::game_event::dispatch::entity_listener_section(&entity);
     let uid = level.add_prepared_entity(entity);
-    if let Some((chunk, y)) = section
+    if let Some(at) = section
         && let Some(table) = level.game_event_listeners_mut()
     {
-        table.sync_entity(uid, chunk, y);
+        table.sync_entity(uid, at);
     }
 }
 

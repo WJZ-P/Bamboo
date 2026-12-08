@@ -646,6 +646,7 @@ impl Region {
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
+            snowflakes: Vec::new(),
             chunks: new_chunks,
             poi,
             tick_levels,
@@ -949,6 +950,7 @@ impl Region {
             dimension_requests,
             dimension_departures,
             sound_effects: _,
+            snowflakes: _,
         } = other;
         let identity = IslandIdentity {
             random,

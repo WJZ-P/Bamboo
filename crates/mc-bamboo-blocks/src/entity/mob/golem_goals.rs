@@ -173,19 +173,12 @@ fn nearest_gift_candidate(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> Op
             if other.removed || !public.is_alive() {
                 return;
             }
-            // `getVisibilityPercent(golem)`：隐身时乘 `0.7 * max(护甲覆盖, 0.1)`；这两种生物平时
-            // 不穿护甲，覆盖率按 0 算。潜行和头颅减半都轮不到它们。
+            // `getVisibilityPercent(golem)`：隐身时乘 `0.7 * max(护甲覆盖, 0.1)`，覆盖率按身上
+            // 四个盔甲槽算（命令能给村民和铜傀儡穿盔甲）。缺省的头颅组件不针对铁傀儡。
             // `getVisibilityPercent(golem)`: invisible ones scale by `0.7 * max(armor cover,
-            // 0.1)`; these two kinds wear no armor in play, so the cover counts as 0. Sneaking
-            // and the matching-head halving never apply to them.
-            let visibility = if public
-                .status_effects
-                .has(mc_bamboo_data::registries::mob_effect::INVISIBILITY)
-            {
-                0.7 * f64::from(0.1_f32)
-            } else {
-                1.0
-            };
+            // 0.1)`, the cover counted over their four armour slots (commands can dress
+            // villagers and copper golems). No default head component targets iron golems.
+            let visibility = public.visibility_percent();
             let eye = f64::from(public.mob_type.dimensions(public.baby).2);
             candidates.push((other.uid, other.position, eye, visibility));
         }

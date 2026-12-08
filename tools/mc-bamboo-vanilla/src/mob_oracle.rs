@@ -3932,6 +3932,17 @@ impl Report {
                                     MemoryValue::Int(65),
                                 );
                             }
+                            // 隐身场景：和官方一样一开始就挂上隐身效果。
+                            // Invisible scenes: invisibility from the start, as vanilla does.
+                            if case.name.starts_with("golem_offer_flower_invisible_") {
+                                mob.effects.add(
+                                    mc_bamboo_blocks::entity::mob::effects::EffectInstance::with_amplifier(
+                                        mc_bamboo_data::registries::mob_effect::INVISIBILITY,
+                                        1_000_000,
+                                        0,
+                                    ),
+                                );
+                            }
                         }
                         if case.name.starts_with("fox_alert_") && index == 1 {
                             mob.no_ai = true;

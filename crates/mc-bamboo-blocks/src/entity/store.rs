@@ -2134,23 +2134,26 @@ impl EntityStore {
             .is_ok()
     }
 
-    /// 零克隆查询实体游戏事件监听者所在区段，给 `sync_entity_listeners` 用。
+    /// 零克隆查询实体游戏事件监听者的脚下 / 眼睛区段，给 `sync_entity_listeners` 用。
     ///
-    /// Zero-clone lookup of an entity's game-event listener section for
+    /// Zero-clone lookup of an entity game-event listener's feet / eye sections for
     /// `sync_entity_listeners`.
-    pub(crate) fn entity_listener_section(&self, uid: EntityUid) -> Option<(ChunkPos, i32)> {
+    pub(crate) fn entity_listener_section(
+        &self,
+        uid: EntityUid,
+    ) -> Option<crate::game_event::registry::ListenerSections> {
         let row = *self.index.get(&uid)?;
         let entry = self.slots.get(row)?.as_ref()?;
         Self::row_listener_section(entry)
     }
 
-    /// 零克隆列出表里所有带游戏事件监听者的实体及其所在区段（按 uid 升序）。
+    /// 零克隆列出表里所有带游戏事件监听者的实体及其脚下 / 眼睛区段（按 uid 升序）。
     ///
-    /// Zero-clone list of all entities carrying a game-event listener and their
-    /// sections, in ascending uid order.
+    /// Zero-clone list of all entities carrying a game-event listener with their feet /
+    /// eye sections, in ascending uid order.
     pub(crate) fn collect_entity_listener_sections(
         &self,
-        out: &mut Vec<(EntityUid, (ChunkPos, i32))>,
+        out: &mut Vec<(EntityUid, crate::game_event::registry::ListenerSections)>,
     ) {
         for (&uid, &row) in &self.index {
             if let Some(entry) = self.slots.get(row).and_then(Option::as_ref)
@@ -2161,18 +2164,17 @@ impl EntityStore {
         }
     }
 
-    fn row_listener_section(entry: &EntityRow) -> Option<(ChunkPos, i32)> {
+    fn row_listener_section(
+        entry: &EntityRow,
+    ) -> Option<crate::game_event::registry::ListenerSections> {
         let KindState::Mob(mob) = &entry.state.kind else {
             return None;
         };
         mob.entity_listener.as_ref()?;
-        let eye_y = entry.public.position.y + f64::from(mob.eye_height);
-        let block = BlockPos::containing(Vec3::new(
-            entry.public.position.x,
-            eye_y,
-            entry.public.position.z,
-        ));
-        Some((block.chunk(), block.y >> 4))
+        Some(crate::game_event::dispatch::listener_sections(
+            entry.public.position,
+            mob.eye_height,
+        ))
     }
 
     /// 改一行：原地移出、交给回调、再复用旧公开缓冲拆回两半，不克隆整行。

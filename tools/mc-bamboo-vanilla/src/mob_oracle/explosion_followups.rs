@@ -644,10 +644,10 @@ impl Report {
         }
     }
 
-    /// 同一次爆炸里的牛、画、船、物品：一张表、一遍处理，事件按表里的顺序发。
+    /// 同一次爆炸里的牛、画、船、物品：一张表、一遍处理，事件按表里的段顺序发。
     ///
     /// A cow, a painting, a boat and an item in one blast: one list, one pass, with events in
-    /// list order.
+    /// the list's section order.
     pub(super) fn replay_blast_mixed(&mut self, case: &BlastMixedCase) {
         use mc_bamboo_data::{items, registries::entity_type};
         use mc_bamboo_protocol::item::ItemStack;
@@ -668,7 +668,14 @@ impl Report {
         ticks.set_time(1000);
         let (cow, painting, boat, item) = {
             let mut world = World::new(&mut level, &mut ticks);
-            let mut cow = Entity::by_mob_type(MobType::Cow, Vec3::new(4.5, 64.0, 11.0));
+            // `_sections` 题把牛挪进段 (0, 4, -1)，段顺序排到最后。
+            // The `_sections` case moves the cow into section (0, 4, -1), last in section order.
+            let cow_at = if case.name.ends_with("_sections") {
+                Vec3::new(10.5, 64.0, -1.5)
+            } else {
+                Vec3::new(4.5, 64.0, 11.0)
+            };
+            let mut cow = Entity::by_mob_type(MobType::Cow, cow_at);
             cow.with_mob(|_, mob| mob.no_ai = true);
             let cow = world.spawn_entity(cow);
             let painting = world.spawn_entity(Entity::painting(

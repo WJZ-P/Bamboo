@@ -74,7 +74,7 @@ pub(crate) fn run(
         x_dist: spread.x as f32,
         y_dist: spread.y as f32,
         z_dist: spread.z as f32,
-        max_speed: speed,
+        max_speed: [speed; 3],
         count,
         randomization: Randomization::Default,
     };

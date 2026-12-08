@@ -749,7 +749,7 @@ fn send_particles(region: &mut Region, spec: ParticleSpec) {
         x_dist: spec.spread.0,
         y_dist: spec.spread.1,
         z_dist: spec.spread.2,
-        max_speed: spec.speed,
+        max_speed: [spec.speed; 3],
         count: spec.count,
         randomization: Randomization::Default,
     };

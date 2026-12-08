@@ -31,6 +31,36 @@ pub enum ListenerRef {
     Entity(EntityUid),
 }
 
+/// 实体监听者这一刻的两个区段：脚下 `blockPosition()` 所在的实体区段（官方
+/// `EntitySectionStorage` 按它分段，变了才回调 `onSectionChange`），和监听点
+/// （`EntityPositionSource`，眼睛）所在的区段（`DynamicGameEventListener.move` 登记到这里）。
+///
+/// The two sections of an entity listener right now: the entity section holding its
+/// `blockPosition()` (vanilla `EntitySectionStorage` keys entities by it and calls
+/// `onSectionChange` only when it changes), and the section of the listener point
+/// (`EntityPositionSource`, the eye) where `DynamicGameEventListener.move` registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListenerSections {
+    /// 脚下的实体区段。
+    /// The entity section under the feet.
+    pub feet: (ChunkPos, i32),
+    /// 监听点（眼睛）所在的区段。
+    /// The section of the listener point (the eye).
+    pub eye: (ChunkPos, i32),
+}
+
+/// 一个实体监听者的登记记录。
+/// One entity listener's registration record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EntityRecord {
+    /// 登记在哪个区段：官方 `DynamicGameEventListener.lastSection`。
+    /// Where it is registered: vanilla `DynamicGameEventListener.lastSection`.
+    registered: (ChunkPos, i32),
+    /// 上次 `move` 时脚下的实体区段。
+    /// The entity section under the feet at the last `move`.
+    feet: (ChunkPos, i32),
+}
+
 /// 按岛的监听者登记表。
 #[derive(Clone, Debug, Default)]
 pub struct GameEventListeners {
@@ -45,13 +75,15 @@ pub struct GameEventListeners {
         )>,
     >,
     sections: HashMap<(ChunkPos, i32), Vec<ListenerRef>>,
-    /// 实体监听者当前登记在哪个区段，对应官方 `DynamicGameEventListener.lastSection`。
-    /// 用 `BTreeMap` 让每刻的同步按 uid 升序，精确与并行驱动逐位一致。
+    /// 实体监听者当前登记在哪个区段（对应官方 `DynamicGameEventListener.lastSection`），
+    /// 以及上次 `move` 时脚下的实体区段。用 `BTreeMap` 让每刻的同步按 uid 升序，精确与
+    /// 并行驱动逐位一致。
     ///
-    /// Which section each entity listener is registered in, the counterpart of vanilla
-    /// `DynamicGameEventListener.lastSection`. A `BTreeMap` keeps the per-tick sync in
-    /// ascending uid order so precise and parallel drives agree bit for bit.
-    entity_sections: BTreeMap<EntityUid, (ChunkPos, i32)>,
+    /// Which section each entity listener is registered in (vanilla
+    /// `DynamicGameEventListener.lastSection`) and the entity section under its feet at
+    /// the last `move`. A `BTreeMap` keeps the per-tick sync in ascending uid order so
+    /// precise and parallel drives agree bit for bit.
+    entity_sections: BTreeMap<EntityUid, EntityRecord>,
 }
 
 impl GameEventListeners {
@@ -119,27 +151,51 @@ impl GameEventListeners {
             .is_some_and(|l| l.contains(&listener))
     }
 
-    /// `DynamicGameEventListener.move`：区段没变就不动，变了就注销旧的、登记新的。
+    /// 官方什么时候调 `DynamicGameEventListener.move`：第一次见到（`onTrackingStart` 的
+    /// `add`）和脚下的实体区段变了（`onSectionChange`）。脚下区段没变时眼睛跨了区段也不动，
+    /// 监听者留在原区段，分发时按眼睛的当前位置量距离。`move` 本身是监听点区段没变就不动，
+    /// 变了就注销旧的、登记新的。
     ///
-    /// `DynamicGameEventListener.move`: a no-op when the section is unchanged;
-    /// otherwise unregister the old one and register the new one.
-    pub fn sync_entity(&mut self, uid: EntityUid, chunk: ChunkPos, section_y: i32) {
-        let key = (chunk, section_y);
-        if self.entity_sections.get(&uid).copied() == Some(key) {
-            return;
-        }
+    /// When vanilla calls `DynamicGameEventListener.move`: on first sight (`add` from
+    /// `onTrackingStart`) and when the entity section under the feet changes
+    /// (`onSectionChange`). An eye crossing a section while the feet stay put moves
+    /// nothing; the listener stays where it is and dispatch measures from the current
+    /// eye. `move` itself is a no-op when the listener point's section is unchanged,
+    /// otherwise it unregisters the old one and registers the new one.
+    pub fn sync_entity(&mut self, uid: EntityUid, at: ListenerSections) {
+        let old = match self.entity_sections.get_mut(&uid) {
+            Some(record) if record.feet == at.feet => return,
+            Some(record) => {
+                record.feet = at.feet;
+                if record.registered == at.eye {
+                    return;
+                }
+                Some(std::mem::replace(&mut record.registered, at.eye))
+            }
+            None => {
+                self.entity_sections.insert(
+                    uid,
+                    EntityRecord {
+                        registered: at.eye,
+                        feet: at.feet,
+                    },
+                );
+                None
+            }
+        };
         let listener = ListenerRef::Entity(uid);
-        if let Some((old_chunk, old_y)) = self.entity_sections.insert(uid, key) {
+        if let Some((old_chunk, old_y)) = old {
             self.unregister(old_chunk, old_y, listener);
         }
-        self.register(chunk, section_y, listener);
+        self.register(at.eye.0, at.eye.1, listener);
     }
 
     /// `DynamicGameEventListener.remove`：按记录的区段注销。
     ///
     /// `DynamicGameEventListener.remove`: unregister from the recorded section.
     pub fn remove_entity(&mut self, uid: EntityUid) {
-        if let Some((chunk, y)) = self.entity_sections.remove(&uid) {
+        if let Some(record) = self.entity_sections.remove(&uid) {
+            let (chunk, y) = record.registered;
             self.unregister(chunk, y, ListenerRef::Entity(uid));
         }
     }
@@ -155,13 +211,16 @@ impl GameEventListeners {
     ///
     /// The section an entity listener is currently registered in.
     pub fn entity_section(&self, uid: EntityUid) -> Option<(ChunkPos, i32)> {
-        self.entity_sections.get(&uid).copied()
+        self.entity_sections
+            .get(&uid)
+            .map(|record| record.registered)
     }
 
     /// 区块卸载：丢掉这一列的全部区段。
     pub fn remove_chunk(&mut self, chunk: ChunkPos) {
         self.sections.retain(|(c, _), _| *c != chunk);
-        self.entity_sections.retain(|_, (c, _)| *c != chunk);
+        self.entity_sections
+            .retain(|_, record| record.registered.0 != chunk);
     }
 
     /// 一批区块卸载：丢掉这些列的全部区段。官方卸载时整个 `LevelChunk` 连同它的区段
@@ -175,7 +234,8 @@ impl GameEventListeners {
             return;
         }
         self.sections.retain(|(c, _), _| !chunks.contains(c));
-        self.entity_sections.retain(|_, (c, _)| !chunks.contains(c));
+        self.entity_sections
+            .retain(|_, record| !chunks.contains(&record.registered.0));
     }
 
     /// 拆岛：把这些区块的行搬到新表。
@@ -189,9 +249,9 @@ impl GameEventListeners {
                 true
             }
         });
-        self.entity_sections.retain(|uid, key| {
-            if chunks.contains(&key.0) {
-                moved.entity_sections.insert(*uid, *key);
+        self.entity_sections.retain(|uid, record| {
+            if chunks.contains(&record.registered.0) {
+                moved.entity_sections.insert(*uid, *record);
                 false
             } else {
                 true
@@ -216,7 +276,8 @@ impl GameEventListeners {
                 return Err(format!("listener section {chunk:?} y={y} outside island"));
             }
         }
-        for (uid, (chunk, y)) in &self.entity_sections {
+        for (uid, record) in &self.entity_sections {
+            let (chunk, y) = &record.registered;
             if !chunks.contains(chunk) {
                 return Err(format!("entity listener {uid} outside island"));
             }
@@ -277,15 +338,26 @@ mod tests {
         let a = ChunkPos::new(0, 0);
         let b = ChunkPos::new(1, 0);
         let uid = 7;
+        let at = |chunk, feet, eye| ListenerSections {
+            feet: (chunk, feet),
+            eye: (chunk, eye),
+        };
         let mut t = GameEventListeners::default();
-        t.sync_entity(uid, a, 4);
+        t.sync_entity(uid, at(a, 4, 4));
         assert_eq!(t.entity_section(uid), Some((a, 4)));
         assert_eq!(t.section(a, 4), vec![ListenerRef::Entity(uid)]);
         // 同区段是幂等的 `move`。
-        t.sync_entity(uid, a, 4);
+        t.sync_entity(uid, at(a, 4, 4));
         assert_eq!(t.section(a, 4), vec![ListenerRef::Entity(uid)]);
-        // 跨区段：旧区段注销、新区段登记。
-        t.sync_entity(uid, a, 5);
+        // 脚下的实体区段没变、眼睛跨到上一段：官方不调 `move`，留在原区段。
+        // The feet stay in their entity section while the eye crosses up: vanilla does
+        // not call `move`, so the listener stays.
+        t.sync_entity(uid, at(a, 4, 5));
+        assert_eq!(t.entity_section(uid), Some((a, 4)));
+        assert!(t.section(a, 5).is_empty());
+        // 脚下跨区段：`onSectionChange` 按眼睛重新登记，旧区段注销。
+        // The feet cross a section: `onSectionChange` re-registers at the eye.
+        t.sync_entity(uid, at(a, 5, 5));
         assert!(t.section(a, 4).is_empty());
         assert_eq!(t.section(a, 5), vec![ListenerRef::Entity(uid)]);
         assert_eq!(t.entity_section(uid), Some((a, 5)));
@@ -296,7 +368,7 @@ mod tests {
         assert!(moved.check_invariants(&[a].into_iter().collect()).is_ok());
         // 合岛并进另一张表的实体记录，uid 仍升序。
         let mut other = GameEventListeners::default();
-        other.sync_entity(9, b, 2);
+        other.sync_entity(9, at(b, 2, 2));
         let mut joined = GameEventListeners::default();
         joined.absorb(moved);
         joined.absorb(other);

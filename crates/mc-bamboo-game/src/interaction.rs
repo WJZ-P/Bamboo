@@ -1090,7 +1090,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     x_dist: offset.x as f32,
                     y_dist: offset.y as f32,
                     z_dist: offset.z as f32,
-                    max_speed: speed,
+                    max_speed: [speed; 3],
                     count,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
@@ -1121,7 +1121,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     x_dist: offset.x as f32,
                     y_dist: offset.y as f32,
                     z_dist: offset.z as f32,
-                    max_speed: speed,
+                    max_speed: [speed; 3],
                     count,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
@@ -1161,7 +1161,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     x_dist: 0.0,
                     y_dist: 0.0,
                     z_dist: 0.0,
-                    max_speed: 0.0,
+                    max_speed: [0.0; 3],
                     count: 1,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
@@ -1614,7 +1614,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                         x_dist: 0.0,
                         y_dist: 0.0,
                         z_dist: 0.0,
-                        max_speed: 0.0,
+                        max_speed: [0.0; 3],
                         count: 1,
                         randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                     },
@@ -1667,6 +1667,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             // A firework rocket is only recorded, not spawned (the entity is a separate
             // task), so the game layer ignores it.
             Effect::Firework { .. } => {}
+            Effect::Snowflake(flake) => crate::entity_tracking::send_snowflake(region, &flake),
         }
     }
 }

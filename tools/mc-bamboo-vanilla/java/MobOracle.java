@@ -3941,6 +3941,25 @@ public final class MobOracle {
                 offer.mob((Integer) variant[1], 3.5, 64.0, 0.5, 0.0F, 9701L, 0);
                 scenes.add(offer);
             }
+            // 隐身的村民：`getVisibilityPercent` 按四个盔甲槽穿了几件折算 6 格。穿满四件还剩 4.2 格，
+            // 3 格外的村民照样被找到（`_invisible_armored`）；穿两件只剩 2.1 格，找不到
+            // （`_invisible_half`）。
+            // An invisible villager: `getVisibilityPercent` scales the 6 blocks by how many of the
+            // four armour slots are worn. A full set leaves 4.2 blocks, so the villager 3 blocks
+            // away is still found (`_invisible_armored`); two pieces leave 2.1 and it is not
+            // (`_invisible_half`).
+            for (Object[] variant : new Object[][] {{"invisible_armored", 4}, {"invisible_half", 2}}) {
+                Scene offer = new Scene("golem_offer_flower_" + variant[0]).ticks(700)
+                        .difficulty(2).gameEvents();
+                Scenes.ground(offer, 24);
+                offer.mob(96, 0.5, 64.0, 0.5, 0.0F, 90115L, 0);
+                offer.mob(56, 3.5, 64.0, 0.5, 0.0F, 9701L, 0);
+                Item[] armour = {Items.IRON_BOOTS, Items.IRON_LEGGINGS, Items.IRON_CHESTPLATE, Items.IRON_HELMET};
+                for (int slot = 0; slot < (Integer) variant[1]; slot++) {
+                    offer.mobArmor.add(new int[] {1, slot, BuiltInRegistries.ITEM.getId(armour[slot]), 0});
+                }
+                scenes.add(offer);
+            }
             // 袭击判负庆祝：一只掠夺者在已判负的袭击里，`RaiderCelebration` 开始庆祝。
             Scene celebrate = new Scene("raid_mob_celebration").ticks(160).difficulty(2);
             Scenes.ground(celebrate, 24);
@@ -6546,13 +6565,19 @@ public final class MobOracle {
             loot.player(0.5, 64.0, 28.5, Items.AIR);
             scenes.add(loot);
             BlockState bedrock = Blocks.BEDROCK.defaultBlockState();
+            // 爆炸按 `getEntities` 的段顺序处理：四只都在段 (0, 4, 0)，段内按进段先后，凋灵骷髅
+            // 最先挨炸、拿走唯一一个头颅。僵尸原来在 x = -1.5（段 (-1, 4, 0)），段顺序会让它先挨炸。
+            // The blast walks `getEntities` in section order: all four share section (0, 4, 0)
+            // and go in the order they entered it, so the wither skeleton is hit first and takes
+            // the only head. The zombie used to stand at x = -1.5 (section (-1, 4, 0)), which
+            // section order would put first.
             Scene skull = new Scene("wither_skeleton_creeper_skull").ticks(40).difficulty(2).drops();
             skull.monstersBurn = false;
             skull.creeperFlags = 3;
             skull.fill(-14, 63, -14, 14, 63, 14, bedrock);
             skull.mob(40, 0.5, 64.0, 0.5, 0.0F, 2301L, 0);
             skull.mob(91, 2.5, 64.0, 0.5, 0.0F, 2303L, 0);
-            skull.mob(1, -1.5, 64.0, 0.5, 0.0F, 2307L, 0);
+            skull.mob(1, 2.5, 64.0, 2.5, 0.0F, 2307L, 0);
             skull.mob(44, 0.5, 64.0, 2.5, 0.0F, 2309L, 0);
             scenes.add(skull);
         }
@@ -30442,7 +30467,8 @@ public final class MobOracle {
 
     /**
      * 同一次爆炸里的多种实体：牛、画、船、物品按这个顺序进名单（编号递增），官方
-     * `ServerExplosion.hurtEntities` 按名单一个个处理（`ignoreExplosion`、伤害、击退）。
+     * `ServerExplosion.hurtEntities` 按 `getEntities` 的段顺序一个个处理（`ignoreExplosion`、
+     * 伤害、击退）：船在段 (-1, 4, 0) 排最前，牛、画、物品在段 (0, 4, 0) 按进段先后。
      * TNT 题 `mobGriefing` 开着，四个都挨到；苦力怕题关着，画和物品不理会
      * （`shouldAffectBlocklikeEntities` 为假），船也不理会（间接来源是生物）。牛、船、物品离
      * 中心 7.5 格，挨了伤都活着；画 2.5 格，被打掉。比较游戏事件的顺序、来源和位置，四个实体
@@ -30450,15 +30476,24 @@ public final class MobOracle {
      *
      * Several kinds in one blast: a cow, a painting, a boat and an item join the list in that
      * order (ascending ids), and vanilla `ServerExplosion.hurtEntities` handles them one by one
-     * (`ignoreExplosion`, damage, knockback). The TNT case has `mobGriefing` on and hits all
+     * in the section order of `getEntities` (`ignoreExplosion`, damage, knockback): the boat in
+     * section (-1, 4, 0) first, then the cow, painting and item of section (0, 4, 0) in the
+     * order they entered it. The TNT case has `mobGriefing` on and hits all
      * four; the creeper case has it off, so the painting and the item are ignored
      * (`shouldAffectBlocklikeEntities` is false) and so is the boat (a mob indirect source). The
      * cow, boat and item sit 7.5 blocks from the centre and survive their damage; the painting
      * at 2.5 blocks breaks. Compares the order, sources and positions of the game events, each
      * entity's state and velocity afterwards, and the drops.
+     *
+     * <p>`_sections` 题把牛挪到 (10.5, 64, -1.5)（段 (0, 4, -1)，负的 z 排在正的后面，还是 7.8 格
+     * 外挨了伤活着）：编号顺序是牛、画、船、物品，段顺序是船、画、物品、牛。
+     *
+     * <p>The `_sections` case moves the cow to (10.5, 64, -1.5) (section (0, 4, -1), negative z
+     * sorting after positive; still 7.8 blocks out, so it survives): id order is cow, painting,
+     * boat, item while section order is boat, painting, item, cow.
      */
     private static int playBlastMixed(Official official, Writer out, String only) throws Exception {
-        String[] names = {"blast_mixed_tnt", "blast_mixed_creeper_no_grief"};
+        String[] names = {"blast_mixed_tnt", "blast_mixed_creeper_no_grief", "blast_mixed_tnt_sections"};
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
@@ -30480,7 +30515,11 @@ public final class MobOracle {
             world.nextId = FIRST_ID + 20;
             Cow cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
             cow.setId(FIRST_ID);
-            cow.snapTo(4.5, 64.0, 11.0, 0.0F, 0.0F);
+            if (name.endsWith("_sections")) {
+                cow.snapTo(10.5, 64.0, -1.5, 0.0F, 0.0F);
+            } else {
+                cow.snapTo(4.5, 64.0, 11.0, 0.0F, 0.0F);
+            }
             cow.setNoAi(true);
             world.tracked.add(cow);
             var kebab = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT)
@@ -36222,6 +36261,8 @@ public final class MobOracle {
             // 比着火刻数的场景也比熄火声和岩浆的烧伤声。
             // Scenes comparing fire ticks also compare the extinguish and lava burn sounds.
             if (!scene.watch.isEmpty() || scene.mobs) world.soundLog = new ArrayList<>();
+            // 也比细雪的雪花粒子包。 / And powder snow's snowflake packets.
+            if (!scene.watch.isEmpty()) world.snowflakeLog = new ArrayList<>();
             // `ServerPlayer.tick` 末尾的 `advancements.flushDirty` 要读这两张表；共用的假进度对象
             // 没跑过构造器。
             // `advancements.flushDirty` at the end of `ServerPlayer.tick` reads these two sets; the
@@ -36315,6 +36356,8 @@ public final class MobOracle {
             JsonArray frozens = new JsonArray();
             JsonArray watched = new JsonArray();
             JsonArray sounds = new JsonArray();
+            JsonArray snowflakes = new JsonArray();
+            if (world.snowflakeLog != null) world.snowflakeLog.clear();
             int extinguish = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
                     net.minecraft.sounds.SoundEvents.GENERIC_EXTINGUISH_FIRE);
             int burn = net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(
@@ -36578,6 +36621,14 @@ public final class MobOracle {
                     }
                     world.soundLog.clear();
                     sounds.add(heard);
+                    JsonArray flakes = new JsonArray();
+                    for (long[] flake : world.snowflakeLog) {
+                        JsonArray one = new JsonArray();
+                        for (long part : flake) one.add(part);
+                        flakes.add(one);
+                    }
+                    world.snowflakeLog.clear();
+                    snowflakes.add(flakes);
                 }
                 if (scene.menus) {
                     JsonArray open = new JsonArray();
@@ -36613,6 +36664,7 @@ public final class MobOracle {
                 row.add("frozens", frozens);
                 row.add("watched", watched);
                 row.add("sounds", sounds);
+                row.add("snowflakes", snowflakes);
             }
             if (scene.menus) row.add("menus", menus);
             if (scene.mobs) {
@@ -37981,6 +38033,13 @@ public final class MobOracle {
                     mob.getBrain().setMemory(
                             net.minecraft.world.entity.ai.memory.MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS, 65);
                 }
+                // 隐身场景：挂上隐身效果，隐身标志当场就置上（不等第一次 `tickEffects`）。
+                // Invisible scenes: add the effect and set the flag right away (not waiting for
+                // the first `tickEffects`).
+                if (scene.name.startsWith("golem_offer_flower_invisible_")) {
+                    mob.addEffect(new MobEffectInstance(MobEffects.INVISIBILITY, 1000000));
+                    mob.setInvisible(true);
+                }
             }
             if (scene.name.startsWith("fox_alert_") && i == 1) {
                 mob.setNoAi(true);
@@ -38625,8 +38684,12 @@ public final class MobOracle {
                     boolean gift = mobs.get(1).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.SADDLE)
                             .is(Items.POPPY);
                     boolean cut = offerEnd >= 0 && offerEnd - offerStart < 390;
-                    if (offerStart < 0 || offerEnd < 0 || gift != scene.name.endsWith("_copper")
-                            || cut != scene.name.endsWith("_cut"))
+                    // `_invisible_half` 的村民太隐蔽，一次都不该举花。
+                    // The `_invisible_half` villager is too well hidden for any offer.
+                    boolean hidden = scene.name.endsWith("_invisible_half");
+                    if (hidden ? offerStart >= 0
+                            : offerStart < 0 || offerEnd < 0 || gift != scene.name.endsWith("_copper")
+                                    || cut != scene.name.endsWith("_cut"))
                         throw new AssertionError(scene.name + " start=" + offerStart + " end=" + offerEnd
                                 + " gift=" + gift);
                 }
@@ -43539,6 +43602,14 @@ public final class MobOracle {
         List<long[]> projectileExtinguishes;
         /** 末影珍珠 / 三叉戟场景：这一刻 `playSound` 的原始参数（音效 ID、音源、坐标位、音量位、音高位）。 */
         List<long[]> soundLog;
+        /**
+         * 玩家事件场景：这一刻 `sendParticles` 发出的细雪雪花粒子包，照官方建的
+         * `ClientboundLevelParticlesPacket` 读回字段原始位。
+         *
+         * Player event scenes: this tick's powder snow snowflake packets from `sendParticles`,
+         * read back as raw field bits from the `ClientboundLevelParticlesPacket` vanilla builds.
+         */
+        List<long[]> snowflakeLog;
         /** 引雷场景：只记录 `item.trident.*` 的世界音效，跳过受害者叫声（那是实体事件包）。 */
         /// Channeling scenes: log only `item.trident.*` level sounds, skipping the
         /// victim's voice (an entity event packet on the Bamboo side).
@@ -44598,13 +44669,39 @@ public final class MobOracle {
         }
 
         /** 按幼崽 / 掉落物的构造顺序给新实体换上岛的种子源，并重放构造取数。 */
-        /** 假世界的玩家没有连接，粒子包不发（哞菇喂花 / 剪毛会走到这里）。 */
+        /**
+         * 假世界的玩家没有连接，粒子包不发（哞菇喂花 / 剪毛会走到这里）。玩家事件场景要比细雪的
+         * 雪花粒子：照官方一样建出包，按字段记下来。
+         *
+         * The fake world's players have no connection, so no particle packet goes out. Player
+         * event scenes compare powder snow's snowflakes: the packet is built as vanilla does and
+         * its fields are logged.
+         */
         @Override
         public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(T particle,
                 boolean overrideLimiter, boolean alwaysShow, double x, double y, double z, int count,
                 double xDist, double yDist, double zDist, double xSpeed, double ySpeed, double zSpeed,
                 net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.RandomizationType type) {
+            if (snowflakeLog != null && particle.getType() == net.minecraft.core.particles.ParticleTypes.SNOWFLAKE) {
+                var packet = new net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket(particle,
+                        overrideLimiter, alwaysShow, x, y, z, (float) xDist, (float) yDist, (float) zDist,
+                        (float) xSpeed, (float) ySpeed, (float) zSpeed, count, type);
+                snowflakeLog.add(new long[] {
+                        BuiltInRegistries.PARTICLE_TYPE.getId(packet.particle().getType()),
+                        packet.overrideLimiter() ? 1 : 0, packet.alwaysShow() ? 1 : 0,
+                        Double.doubleToRawLongBits(packet.x()), Double.doubleToRawLongBits(packet.y()),
+                        Double.doubleToRawLongBits(packet.z()),
+                        floatBits(packet.xDist()), floatBits(packet.yDist()), floatBits(packet.zDist()),
+                        floatBits(packet.xMaxSpeed()), floatBits(packet.yMaxSpeed()),
+                        floatBits(packet.zMaxSpeed()),
+                        packet.count(), packet.randomizationType().ordinal()});
+            }
             return 0;
+        }
+
+        /** `float` 的原始位按无符号读，和 Rust 一侧的 `u32` 一样。 / Raw float bits read unsigned, as Rust's `u32`. */
+        private static long floatBits(float value) {
+            return Integer.toUnsignedLong(Float.floatToRawIntBits(value));
         }
 
         void reseedBorn(Entity entity) {
@@ -45092,18 +45189,67 @@ public final class MobOracle {
 
         @Override
         protected LevelEntityGetter<Entity> getEntities() {
-            return new TrackedEntities(tracked);
+            return new TrackedEntities(tracked, explosionDepth > 0);
+        }
+
+        /**
+         * 正在跑的 `ServerExplosion` 层数：大于 0 时范围查询按段顺序（见 {@link TrackedEntities}）。
+         *
+         * Depth of running `ServerExplosion`s: above 0, range queries go in section order
+         * (see {@link TrackedEntities}).
+         */
+        int explosionDepth;
+
+        /**
+         * 所有爆炸入口最后都到这个重载（它建 `ServerExplosion` 再 `explode()`），在这里记层数。
+         *
+         * Every explosion entry ends in this overload (which builds the `ServerExplosion`
+         * and runs `explode()`), so the depth is counted here.
+         */
+        @Override
+        public void explode(Entity source, net.minecraft.world.damagesource.DamageSource damageSource,
+                net.minecraft.world.level.ExplosionDamageCalculator calculator, double x, double y, double z,
+                float radius, boolean fire, net.minecraft.world.level.Level.ExplosionInteraction interaction,
+                net.minecraft.core.particles.ParticleOptions smallParticle,
+                net.minecraft.core.particles.ParticleOptions largeParticle,
+                net.minecraft.util.random.WeightedList<net.minecraft.core.particles.ExplosionParticleInfo> blockParticles,
+                Holder<net.minecraft.sounds.SoundEvent> sound) {
+            explosionDepth++;
+            try {
+                super.explode(source, damageSource, calculator, x, y, z, radius, fire, interaction,
+                        smallParticle, largeParticle, blockParticles, sound);
+            } finally {
+                explosionDepth--;
+            }
         }
 
         @Override
         public void updatePOIOnBlockStateChange(BlockPos pos, BlockState oldState, BlockState newState) {}
     }
 
+    /**
+     * 假世界的实体名单。范围查询在爆炸里（`ServerExplosion.hurtEntities` 的 `getEntities`）按
+     * 真实 `EntitySectionStorage` 的段顺序，和 Bamboo 的爆炸一致；别处仍按加入名单的顺序，
+     * 对应 Bamboo 其余查询的 uid 升序。真实世界里所有范围查询都是段顺序：全部切过去会让推挤、
+     * 捡东西、传感器同距离取舍等场景冒出几百处差别（Bamboo 那些查询还是 uid 升序），不在
+     * 爆炸这一项里改。
+     *
+     * The fake level's entity list. Range queries inside an explosion (the `getEntities` of
+     * `ServerExplosion.hurtEntities`) follow the real `EntitySectionStorage` section order,
+     * as Bamboo's explosions do; elsewhere they keep list order, matching the ascending uid
+     * of Bamboo's other queries. In the real level every range query is section ordered;
+     * switching all of them surfaces hundreds of differences in pushing, item pickup and
+     * equal-distance sensor picks (Bamboo still walks those by uid), which the explosion
+     * change leaves alone.
+     */
     private static final class TrackedEntities implements LevelEntityGetter<Entity> {
         private final List<Entity> entities;
+        /** 范围查询按段顺序。 / Range queries in section order. */
+        private final boolean sectionOrder;
 
-        TrackedEntities(List<Entity> entities) {
+        TrackedEntities(List<Entity> entities, boolean sectionOrder) {
             this.entities = entities;
+            this.sectionOrder = sectionOrder;
         }
 
         @Override
@@ -45148,7 +45294,7 @@ public final class MobOracle {
 
         @Override
         public void get(AABB box, Consumer<Entity> output) {
-            for (Entity entity : entities) {
+            for (Entity entity : sectionOrder ? bySection(box) : entities) {
                 if (entity.getBoundingBox().intersects(box)) {
                     output.accept(entity);
                 }
@@ -45157,12 +45303,49 @@ public final class MobOracle {
 
         @Override
         public <U extends Entity> void get(EntityTypeTest<Entity, U> type, AABB box, AbortableIterationConsumer<U> consumer) {
-            for (Entity entity : entities) {
+            for (Entity entity : sectionOrder ? bySection(box) : entities) {
                 U cast = type.tryCast(entity);
                 if (cast != null && entity.getBoundingBox().intersects(box) && consumer.accept(cast).shouldAbort()) {
                     return;
                 }
             }
+        }
+
+        /**
+         * 范围查询的候选和顺序照真实的 `EntitySectionStorage.forEachAccessibleNonEmptySection`：
+         * 只看所在段（`blockPosition()` 那一段）落在 `box` 的 x / z 各外扩 2 格、y 往下 4 格的
+         * 段范围里的实体；段按 `SectionPos.asLong` 有符号升序（外层 x 升序，同一个 x 里 z、y
+         * 各按掩码后的无符号值，负的排在正的后面）。段内真实世界是 `ClassInstanceMultiMap`
+         * 的进段顺序，这里用加入名单的顺序（排序是稳定的），和 Bamboo 的 uid 升序对应。
+         *
+         * Candidates and order of a range query as in the real
+         * `EntitySectionStorage.forEachAccessibleNonEmptySection`: only entities whose home
+         * section (the one holding `blockPosition()`) lies in the section range of `box`
+         * widened by 2 on x / z and 4 downwards; sections by ascending signed
+         * `SectionPos.asLong` (x ascending outside, then z and y by their masked unsigned
+         * value, negatives after positives). Within a section the real level keeps the
+         * order entities entered it (`ClassInstanceMultiMap`); this keeps the order they
+         * joined the list (the sort is stable), matching Bamboo's ascending uid.
+         */
+        private List<Entity> bySection(AABB box) {
+            int minX = net.minecraft.core.SectionPos.posToSectionCoord(box.minX - 2.0);
+            int minY = net.minecraft.core.SectionPos.posToSectionCoord(box.minY - 4.0);
+            int minZ = net.minecraft.core.SectionPos.posToSectionCoord(box.minZ - 2.0);
+            int maxX = net.minecraft.core.SectionPos.posToSectionCoord(box.maxX + 2.0);
+            int maxY = net.minecraft.core.SectionPos.posToSectionCoord(box.maxY);
+            int maxZ = net.minecraft.core.SectionPos.posToSectionCoord(box.maxZ + 2.0);
+            List<Entity> found = new ArrayList<>();
+            for (Entity entity : entities) {
+                BlockPos pos = entity.blockPosition();
+                int x = net.minecraft.core.SectionPos.blockToSectionCoord(pos.getX());
+                int y = net.minecraft.core.SectionPos.blockToSectionCoord(pos.getY());
+                int z = net.minecraft.core.SectionPos.blockToSectionCoord(pos.getZ());
+                if (x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ) {
+                    found.add(entity);
+                }
+            }
+            found.sort(java.util.Comparator.comparingLong(entity -> net.minecraft.core.SectionPos.asLong(entity.blockPosition())));
+            return found;
         }
     }
 

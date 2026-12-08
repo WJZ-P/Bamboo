@@ -323,11 +323,11 @@ impl TrackedEntity {
         }
         self.tick_count += 1;
         if sync_velocity {
-            // 箭的 syncVelocity 来自 markHurt；官方这个分支不更新常规速度基线。
-            // Arrow syncVelocity comes from markHurt; vanilla leaves its regular velocity baseline intact.
-            if !snapshot.data.is_projectile() {
-                self.last_movement = snapshot.delta;
-            }
+            // `syncVelocity`（`markHurt`）这一支只发包，不动 `lastSentMovement`：下一次常规速度
+            // 检查仍和上次常规发出的速度比，配对包也带那个速度。
+            // The `syncVelocity` (`markHurt`) branch only sends; `lastSentMovement` stays, so
+            // the next regular velocity check still compares with the last regular send, and
+            // pairing packets carry that value too.
             packets.push(packet_body(&SetEntityMotion {
                 entity_id: snapshot.id,
                 movement: snapshot.delta,

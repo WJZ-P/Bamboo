@@ -828,8 +828,11 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
                 }
                 Cell::Wither => wither_rose(&mut region.hurt_parts(), id),
                 Cell::PowderSnow => {
-                    if let Some(player) = region.players.get_mut(&id) {
-                        powder_snow(player, &region.chunks, &region.random);
+                    let flake = region.players.get_mut(&id).and_then(|player| {
+                        powder_snow(player, &region.chunks, &region.random, pos)
+                    });
+                    if let Some(flake) = flake {
+                        crate::entity_tracking::send_snowflake(region, &flake);
                     }
                     player_environment::powder_snow_inside(&mut collector, pos);
                 }
@@ -870,26 +873,34 @@ fn is_alive(player: &Player) -> bool {
 
 /// `PowderSnowBlock.entityInside` 给玩家的那一半：脚下那一格（`getInBlockState()`）也是细雪
 /// 才 `makeStuckInBlock`；这时客户端报的位移水平上动了，就用世界随机源 `nextBoolean()`，
-/// 为真再给雪花粒子取两个 `randomBetween`。雪花粒子本身没有发。
+/// 为真再取两个 `randomBetween`，返回要发的雪花粒子。
 ///
 /// The player half of `PowderSnowBlock.entityInside`: `makeStuckInBlock` only when the feet
 /// cell (`getInBlockState()`) is powder snow too; then, with horizontal known movement, the
-/// level random's `nextBoolean()`, and when true two `randomBetween` for the snowflakes. The
-/// snowflake particles themselves are not sent.
-fn powder_snow(player: &mut Player, chunks: &ChunkStore, random: &mc_bamboo_blocks::LevelRandom) {
+/// level random's `nextBoolean()`, and when true two `randomBetween`, returning the snowflake
+/// to send.
+fn powder_snow(
+    player: &mut Player,
+    chunks: &ChunkStore,
+    random: &mc_bamboo_blocks::LevelRandom,
+    pos: BlockPos,
+) -> Option<entity::powder_snow::Snowflake> {
     let feet = BlockPos::containing(player.position());
     if !block_state(chunks, feet).is_a(mc_bamboo_data::BlockAncestor::PowderSnowBlock) {
-        return;
+        return None;
     }
     make_stuck_in_block(
         player,
         Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32)),
     );
-    let known = player.motion.known_movement;
-    if (known.x != 0.0 || known.z != 0.0) && random.source().next_boolean() {
-        random.source().next_float();
-        random.source().next_float();
-    }
+    let at = player.position();
+    entity::powder_snow::snowflake(
+        player.motion.known_movement,
+        (at.x, at.z),
+        pos,
+        || random.source().next_boolean(),
+        || random.source().next_float(),
+    )
 }
 
 /// `WitherRoseBlock.getBeeInteractionEffect`：凋零 40 刻，等级 0。

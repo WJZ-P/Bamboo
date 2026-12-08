@@ -1892,6 +1892,71 @@ fn a_pushed_interaction_sends_its_motion_before_the_next_interval() {
     assert!(tracked.step(&pushed, false, false).is_empty());
 }
 
+/// `ServerEntity.sendChanges` 末尾的 `syncVelocity`（`markHurt`）只发速度包，不改
+/// `lastSentMovement`。物品在两次周期之间挨了一下（着火、仙人掌、爆炸里只受伤），这一刻只有
+/// 这一个速度包；之后配对的玩家拿到的仍是上次常规发出的零速度；到下一个 20 刻周期，常规检查
+/// 拿当前速度和零比，再发一次。以前这一支把基线改成当前速度，周期那次就少发了。
+///
+/// The `syncVelocity` (`markHurt`) tail of `ServerEntity.sendChanges` only sends; it leaves
+/// `lastSentMovement` alone. An item hurt between two intervals (fire, a cactus, a hurt-only
+/// blast) gets just that velocity packet; a player paired afterwards still gets the zero
+/// velocity last sent regularly; and at the next 20-tick interval the regular check compares
+/// the current velocity with zero and sends it again. The branch used to move the baseline to
+/// the current velocity, which dropped the interval send.
+#[test]
+fn a_hurt_velocity_sync_leaves_the_regular_baseline_alone() {
+    use mc_bamboo_protocol::packet::play::AddEntity;
+
+    let mut item = mc_bamboo_blocks::entity::Entity::ground_item_with_delta(
+        Vec3::new(0.5, 64.0, 0.5),
+        ItemStack::new(mc_bamboo_data::items::STONE, 1),
+        Vec3::default(),
+    );
+    item.id = 4243;
+    let row = item.clone().split();
+    let resting = Snapshot::of(&row.public);
+    let mut tracked = TrackedEntity::new(&resting);
+    // 第 0 刻是周期刻，送出构造时的脏项；速度仍是零，不发速度包。
+    // Tick 0 is an interval tick that flushes the initial dirty items; the velocity stays zero.
+    let _ = tracked.step(&resting, false, false);
+    let moving = Vec3::new(0.1, 0.0, 0.0);
+    item.delta = moving;
+    let row = item.split();
+    let hurt = Snapshot::of(&row.public);
+    let motion = mc_bamboo_protocol::frame::packet_body(&SetEntityMotion {
+        entity_id: hurt.id,
+        movement: moving,
+    });
+    assert_eq!(
+        tracked.step(&hurt, false, true),
+        vec![motion.clone()],
+        "tick 1: only the syncVelocity packet"
+    );
+    let add = mc_bamboo_protocol::frame::packet_body(&AddEntity {
+        entity_id: hurt.id,
+        uuid: Uuid::from_bytes(*hurt.uuid),
+        entity_type: entity_type::ITEM,
+        position: hurt.position,
+        movement: Vec3::default(),
+        pitch: 0,
+        yaw: pack_degrees(hurt.yaw),
+        head_yaw: 0,
+        data: hurt.add_data(),
+    });
+    assert_eq!(
+        tracked.pairing_packets(&hurt)[0],
+        add,
+        "pairing still carries the last regular velocity"
+    );
+    for tick in 2..20 {
+        assert!(tracked.step(&hurt, false, false).is_empty(), "tick {tick}");
+    }
+    assert!(
+        tracked.step(&hurt, false, false).contains(&motion),
+        "tick 20: the regular check sends the velocity again"
+    );
+}
+
 /// 配对包的速度是上次发出去的速度：官方 `ClientboundAddEntityPacket` 读
 /// `ServerEntity.getLastSentMovement()`，`sendChanges` 每发一次 `set_entity_motion` 就把它换掉。
 /// 扔出去的物品生成时配对，带的是扔出去的速度；等它停稳、零速度发出去以后才看到它的玩家拿到
