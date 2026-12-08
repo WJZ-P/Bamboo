@@ -119,6 +119,7 @@ mod structure_spawn;
 mod sulfur_cube;
 mod thrown_scene;
 mod thunder;
+mod thunder_entity;
 mod trial_spawner;
 mod undead_horse;
 mod vault;
@@ -361,6 +362,7 @@ enum Line {
     PressurePlate(Box<pressure_plate::PressurePlateCase>),
     Dripleaf(Box<dripleaf::DripleafCase>),
     Honey(Box<honey::HoneyCase>),
+    ThunderEntity(Box<thunder_entity::ThunderEntityCase>),
     ThrownScene(Box<thrown_scene::ThrownSceneCase>),
     PotionThrow(Box<thrown_scene::PotionThrowCase>),
     PotionDispense(Box<thrown_scene::PotionDispenseCase>),
@@ -3008,6 +3010,7 @@ impl Report {
                 Line::PressurePlate(case) => self.replay_pressure_plate(&case),
                 Line::Dripleaf(case) => self.replay_dripleaf(&case),
                 Line::Honey(case) => self.replay_honey(&case),
+                Line::ThunderEntity(case) => self.replay_thunder_entity(&case),
                 Line::ThrownScene(case) => self.replay_thrown_scene(&case),
                 Line::PotionThrow(case) => self.replay_potion_throw(&case),
                 Line::PotionDispense(case) => self.replay_potion_dispense(&case),

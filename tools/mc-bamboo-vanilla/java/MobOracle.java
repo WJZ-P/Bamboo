@@ -928,7 +928,8 @@ public final class MobOracle {
             if (only == null || only.startsWith("trap_gear")) {
                 cases += playTrapGear(official, out);
             }
-            if (only == null || only.startsWith("thunder_target") || only.startsWith("thunder_hit")) {
+            if (only == null || only.startsWith("thunder_target") || only.startsWith("thunder_hit")
+                    || "thunder_entity".startsWith(only) || only.startsWith("thunder_entity")) {
                 cases += playThunder(official, out, only);
             }
             if (only == null || only.startsWith("undead_horse")) {
@@ -42810,7 +42811,213 @@ public final class MobOracle {
         if (only == null || only.startsWith("thunder_hit")) {
             cases += playThunderHit(official, out, only);
         }
+        if (only == null || "thunder_entity".startsWith(only) || only.startsWith("thunder_entity")) {
+            cases += playThunderEntity(official, out, only);
+        }
         return cases;
+    }
+
+    /**
+     * 闪电劈非生物实体（`Entity.thunderHit` 和各类的 `hurtServer`）：船、矿车、TNT 矿车、经验球、
+     * 无重力的箭（一支碰撞箱跨段）、点燃的 TNT、盔甲架（`ArmorStand.thunderHit` 是空的），以及
+     * 不 tick 的潜影弹和末地水晶。闪电在 (0.5, 64, 0.5)（`flashes` 0、`life` 2，第 1、2 刻各劈一次），
+     * 目标在 (1.5, 64, 0.5) 的黑曜石地面上；简单难度不引火。按加入顺序 tick 全部实体（新生成的
+     * 掉落物当场入表，下一刻起 tick，也会被同一道闪电再劈），逐刻比目标的伤害 / 血量 / 火刻数 /
+     * `markHurt`、还在的掉落物、声音、世界事件、游戏事件（带来源）和世界随机源。
+     *
+     * Lightning striking non-living entities (`Entity.thunderHit` and each class's
+     * `hurtServer`): a boat, a minecart, a TNT minecart, an experience orb, arrows without
+     * gravity (one straddling a section boundary), primed TNT, an armour stand
+     * (`ArmorStand.thunderHit` is empty), and a non-ticking shulker bullet and end crystal. The
+     * bolt stands at (0.5, 64, 0.5) (`flashes` 0, `life` 2, striking on ticks 1 and 2) with the
+     * target at (1.5, 64, 0.5) on an obsidian floor; easy difficulty lights no fire. Every entity
+     * ticks in insertion order (fresh drops are listed at once, tick from the next tick on and
+     * are struck by the same bolt again); compares the target's damage / health / fire /
+     * `markHurt`, the drops still present, sounds, level events, game events with their sources
+     * and the level random per tick.
+     */
+    private static int playThunderEntity(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "thunder_entity_boat",
+                "thunder_entity_minecart",
+                "thunder_entity_tnt_minecart",
+                "thunder_entity_orb",
+                "thunder_entity_arrow",
+                // 碰撞箱跨过 z = 0 的段界：`Level.getEntities` 按所在段只收一次，只劈一下。
+                // The box straddles the z = 0 section boundary: `Level.getEntities` lists it once,
+                // by home section, so it is struck once.
+                "thunder_entity_arrow_edge",
+                "thunder_entity_primed_tnt",
+                "thunder_entity_armor_stand",
+                "thunder_entity_shulker_bullet",
+                "thunder_entity_end_crystal",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            String kind = name.substring("thunder_entity_".length());
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.EASY;
+            setRule(official, GameRules.MOB_GRIEFING, true);
+            setRule(official, GameRules.TNT_EXPLODES, true);
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
+            world.soundLog = new ArrayList<>();
+            world.levelEvents = new ArrayList<>();
+            world.spawned = new ArrayList<>();
+            world.listFresh = true;
+            // 掉落物照 Bamboo `prepare_entity` 换种并重放构造取数。
+            // Drops are reseeded like Bamboo's `prepare_entity`, constructor draws replayed.
+            world.netherScene = true;
+            world.getRandom().setSeed(1L);
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            double y = kind.startsWith("arrow") || kind.equals("shulker_bullet") ? 64.5 : 64.0;
+            double z = kind.equals("arrow_edge") ? 0.0 : 0.5;
+            Entity victim = switch (kind) {
+                case "boat" -> new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                case "minecart" -> new net.minecraft.world.entity.vehicle.minecart.Minecart(
+                        EntityTypes.MINECART, world);
+                case "tnt_minecart" -> new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(
+                        EntityTypes.TNT_MINECART, world);
+                case "orb" -> new net.minecraft.world.entity.ExperienceOrb(world, 1.5, y, z, 7);
+                case "arrow", "arrow_edge" -> {
+                    var arrow = EntityTypes.ARROW.create(world, EntitySpawnReason.COMMAND);
+                    arrow.setNoGravity(true);
+                    yield arrow;
+                }
+                case "primed_tnt" -> new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, world);
+                case "armor_stand" -> EntityTypes.ARMOR_STAND.create(world, EntitySpawnReason.COMMAND);
+                case "shulker_bullet" -> new net.minecraft.world.entity.projectile.ShulkerBullet(
+                        EntityTypes.SHULKER_BULLET, world);
+                default -> new net.minecraft.world.entity.boss.enderdragon.EndCrystal(world, 1.5, y, z);
+            };
+            victim.setId(FIRST_ID);
+            victim.snapTo(1.5, y, z, 0.0F, 0.0F);
+            victim.setDeltaMovement(Vec3.ZERO);
+            setRandom(victim, 7L);
+            world.tracked.add(victim);
+            // 潜影弹和末地水晶不 tick（没有目标的潜影弹会落地自毁）。
+            // The shulker bullet and end crystal do not tick (a bullet without a target falls and
+            // breaks itself).
+            boolean frozen = kind.equals("shulker_bullet") || kind.equals("end_crystal");
+            net.minecraft.world.entity.LightningBolt bolt =
+                    EntityTypes.LIGHTNING_BOLT.create(world, EntitySpawnReason.EVENT);
+            bolt.setVisualOnly(false);
+            bolt.snapTo(0.5, 64.0, 0.5);
+            bolt.setId(FIRST_ID + 1);
+            setRandom(bolt, 9L);
+            putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "flashes", 0);
+            putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "life", 2);
+            world.tracked.add(bolt);
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.levelEvents.clear();
+            world.spawned.clear();
+            JsonArray frames = new JsonArray();
+            JsonArray drops = new JsonArray();
+            JsonArray events = new JsonArray();
+            StringBuilder sounds = new StringBuilder("[");
+            StringBuilder levelEvents = new StringBuilder("[");
+            StringBuilder seeds = new StringBuilder("[");
+            boolean firstSound = true;
+            boolean firstLevelEvent = true;
+            for (int tick = 1; tick <= 5; tick++) {
+                world.gameTime = 1000L + tick;
+                for (Entity entity : new ArrayList<>(world.tracked)) {
+                    if (entity.isRemoved() || (frozen && entity == victim)) continue;
+                    entity.commonTick();
+                    entity.tick();
+                }
+                int fire = victim.getRemainingFireTicks();
+                int marked = victim.syncVelocity ? 1 : 0;
+                victim.syncVelocity = false;
+                if (victim.isRemoved()) {
+                    frames.add(tick + ":removed");
+                } else if (victim instanceof net.minecraft.world.entity.vehicle.VehicleEntity car) {
+                    int fuse = car instanceof net.minecraft.world.entity.vehicle.minecart.MinecartTNT tnt
+                            ? tnt.getFuse() : -1;
+                    Vec3 d = car.getDeltaMovement();
+                    frames.add(tick + ":" + Float.floatToRawIntBits(car.getDamage()) + ":" + car.getHurtTime()
+                            + ":" + car.getHurtDir() + ":" + fire + ":" + fuse
+                            + ":" + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y)
+                            + "," + Double.doubleToRawLongBits(d.z) + ":" + marked);
+                } else if (victim instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                    frames.add(tick + ":orb:" + getInt(net.minecraft.world.entity.ExperienceOrb.class, orb, "health")
+                            + ":" + fire + ":" + marked);
+                } else if (victim instanceof LivingEntity living) {
+                    frames.add(tick + ":living:" + Float.floatToRawIntBits(living.getHealth()) + ":" + fire
+                            + ":" + marked);
+                } else {
+                    // 点燃的 TNT 第 2 刻起不比火刻数：Bamboo 的 TNT 不跑 `baseTick` 的着火倒数，它的
+                    // 元数据也不带着火标志，玩家看不到。
+                    // Primed TNT's fire is compared on tick 1 only: Bamboo's TNT skips the
+                    // `baseTick` fire countdown, and its metadata carries no burning flag, so no
+                    // player can see it.
+                    String fireText = kind.equals("primed_tnt") && tick > 1 ? "-" : String.valueOf(fire);
+                    frames.add(tick + ":present:" + fireText + ":" + marked);
+                }
+                StringBuilder present = new StringBuilder(tick + ":");
+                boolean firstDrop = true;
+                for (Entity e : world.spawned) {
+                    if (e.isRemoved()) continue;
+                    if (!firstDrop) present.append(';');
+                    firstDrop = false;
+                    present.append(BuiltInRegistries.ENTITY_TYPE.getId(e.getType())).append('@')
+                            .append(Double.doubleToRawLongBits(e.getX())).append(',')
+                            .append(Double.doubleToRawLongBits(e.getY())).append(',')
+                            .append(Double.doubleToRawLongBits(e.getZ())).append(':')
+                            .append(e.getRemainingFireTicks());
+                }
+                drops.add(present.toString());
+                for (long[] sound : world.soundLog) {
+                    if (!firstSound) sounds.append(',');
+                    firstSound = false;
+                    sounds.append('[').append(tick);
+                    for (long v : sound) sounds.append(',').append(v);
+                    sounds.append(']');
+                }
+                world.soundLog.clear();
+                for (int[] ev : world.levelEvents) {
+                    if (!firstLevelEvent) levelEvents.append(',');
+                    firstLevelEvent = false;
+                    levelEvents.append('[').append(tick).append(',').append(ev[0]).append(',').append(ev[1])
+                            .append(',').append(ev[2]).append(',').append(ev[3]).append(',').append(ev[4])
+                            .append(']');
+                }
+                world.levelEvents.clear();
+                for (String ev : world.gameEventLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventLog.clear();
+                if (tick > 1) seeds.append(',');
+                seeds.append(levelSeed(world));
+            }
+            sounds.append(']');
+            levelEvents.append(']');
+            seeds.append(']');
+            long victimRandom = victim.isRemoved() ? 0L : victim.getRandom().nextLong();
+            out.write("{\"type\":\"thunderEntity\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"drops\":" + drops
+                    + ",\"sounds\":" + sounds
+                    + ",\"levelEvents\":" + levelEvents
+                    + ",\"events\":" + events
+                    + ",\"levelSeeds\":" + seeds
+                    + ",\"victimRandom\":" + victimRandom + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
     }
 
     /** `findLightningTargetAround` 的活物列表顺序：四头牛在三个不同实体段里。 */
