@@ -94,15 +94,21 @@ const ISLAND_WAIT_SLICE: Duration = Duration::from_millis(100);
 /// Warn when an island tick has run this long, and again at this interval.
 const ISLAND_SLOW_REPORT: Duration = Duration::from_secs(10);
 
-/// 多阶段生成、又没显式配 `chunk_worker_threads`（值为 0）时的默认线程数：取逻辑核数的
-/// 一半，夹在 2..=8（用户 2026-11-28 决定）。真生成每区块几十毫秒，放进计算池才不至于
-/// 把 20 TPS 的世界线程拖住。区块内容和线程数无关。
+/// 多阶段生成、又没显式配 `chunk_worker_threads`（值为 0）时的默认线程数：逻辑核数减一，
+/// 至少 2 条（用户 2026-12-09 决定，和官方 `Util.getMaxThreads` 的 `availableProcessors - 1`
+/// 一样）。留下的一个核给每刻都要等的线程；那几条线程还提了一档调度优先级（见
+/// `mc_bamboo_core::thread_priority`），生成线程占满 CPU 时它们醒来也能先排上。
+/// 真生成每区块几十毫秒，放进计算池才不至于把 20 TPS 的世界线程拖住。区块内容和线程数无关。
 ///
 /// Default worker threads for staged generation when `chunk_worker_threads` is
-/// unset (0): half the logical CPUs, clamped to 2..=8 (user decision,
-/// 2026-11-28). Real generation costs tens of ms per chunk, so it belongs in
-/// the compute pool rather than on the 20 TPS world thread. Chunk content does
-/// not depend on the thread count.
+/// unset (0): the logical CPUs minus one, at least 2 (user decision,
+/// 2026-12-09, matching the official `Util.getMaxThreads`
+/// `availableProcessors - 1`). The spare core is for the threads every tick
+/// waits on, which also run one scheduling priority higher (see
+/// `mc_bamboo_core::thread_priority`), so they still get scheduled first when
+/// generation saturates the CPUs. Real generation costs tens of ms per chunk,
+/// so it belongs in the compute pool rather than on the 20 TPS world thread.
+/// Chunk content does not depend on the thread count.
 fn default_staged_worker_threads() -> usize {
     staged_worker_threads_for(std::thread::available_parallelism().map_or(0, |n| n.get()))
 }
@@ -112,10 +118,7 @@ fn default_staged_worker_threads() -> usize {
 /// The automatic compute-pool size for a given logical core count (pass 0
 /// when unknown, which gives 2).
 fn staged_worker_threads_for(cores: usize) -> usize {
-    if cores == 0 {
-        return 2;
-    }
-    (cores / 2).clamp(2, 8)
+    cores.saturating_sub(1).max(2)
 }
 
 /// 自动实体线程数的上限：再多也几乎不再变快（落地阶段是串行的），见
@@ -127,20 +130,21 @@ pub const MAX_DEFAULT_ENTITY_THREADS: usize = 8;
 
 /// `bamboo.toml` 的 `entity_threads = 0`（自动）落到的实体并行线程数。
 ///
-/// 逻辑核数减去计算池的自动线程数（[`default_staged_worker_threads`]，核数一半、夹在
-/// 2 到 8），再封顶 [`MAX_DEFAULT_ENTITY_THREADS`]：实体阶段和区块生成同时满载时两者加起来
-/// 不超过核数。实体阶段由岛的 tick 线程自己领最后一份，所以一个岛时它就是其中一条，
-/// 不另占；岛线程闲着时不占 CPU。算出来不到 2 条时给 0，走逐个落地的串行驱动：并行
-/// 驱动只有 1 条线程时比串行驱动慢（第 25 节的 0 / 1 两列）。
+/// 逻辑核数的一半，封顶 [`MAX_DEFAULT_ENTITY_THREADS`]。和区块计算池分开算：计算池几乎
+/// 占满所有核，实体工作池却每刻都要等，它提了一档调度优先级，和生成线程抢 CPU 时先排上。
+/// 实体阶段由岛的 tick 线程自己领最后一份，所以一个岛时它就是其中一条，不另占；岛线程
+/// 闲着时不占 CPU。算出来不到 2 条时给 0，走逐个落地的串行驱动：并行驱动只有 1 条线程时
+/// 比串行驱动慢（第 25 节的 0 / 1 两列）。
 ///
 /// The entity thread count behind `entity_threads = 0` (automatic) in
-/// `bamboo.toml`: the logical cores minus the compute pool's automatic size
-/// (half the cores, clamped to 2..=8), capped at
-/// [`MAX_DEFAULT_ENTITY_THREADS`], so the entity phase and chunk generation
-/// together never ask for more than the cores. The island's own tick thread
-/// runs the last share of the entity phase, so with one island it is one of
-/// them. Below 2 threads this gives 0, the serial driver: the parallel driver
-/// on one thread is slower than the serial one.
+/// `bamboo.toml`: half the logical cores, capped at
+/// [`MAX_DEFAULT_ENTITY_THREADS`]. It is independent of the chunk compute pool,
+/// which takes nearly every core: the entity workers are waited on every tick
+/// and run one scheduling priority higher, so they win the CPUs from
+/// generation. The island's own tick thread runs the last share of the entity
+/// phase, so with one island it is one of them. Below 2 threads this gives 0,
+/// the serial driver: the parallel driver on one thread is slower than the
+/// serial one.
 pub fn recommended_entity_threads() -> usize {
     entity_threads_for(std::thread::available_parallelism().map_or(0, |n| n.get()))
 }
@@ -150,12 +154,7 @@ pub fn recommended_entity_threads() -> usize {
 /// The automatic entity thread count for a given logical core count (0 when
 /// unknown).
 fn entity_threads_for(cores: usize) -> usize {
-    if cores == 0 {
-        return 0;
-    }
-    let threads = cores
-        .saturating_sub(staged_worker_threads_for(cores))
-        .min(MAX_DEFAULT_ENTITY_THREADS);
+    let threads = (cores / 2).min(MAX_DEFAULT_ENTITY_THREADS);
     if threads < 2 { 0 } else { threads }
 }
 
@@ -163,29 +162,27 @@ fn entity_threads_for(cores: usize) -> usize {
 mod default_thread_tests {
     use super::*;
 
-    /// 实体线程 + 计算池线程不超过核数；太少的机器走串行驱动；上限 8。
+    /// 计算池留一个核、至少 2 条；实体线程取核数一半、上限 8，太少的机器走串行驱动。
     ///
-    /// Entity plus compute-pool threads never exceed the cores; small machines
-    /// take the serial driver; the cap is 8.
+    /// The compute pool leaves one core and has at least 2 threads; entity
+    /// threads are half the cores, capped at 8, and small machines take the
+    /// serial driver.
     #[test]
-    fn automatic_entity_threads_leave_room_for_the_compute_pool() {
+    fn automatic_thread_counts_follow_the_core_count() {
         for (cores, entity, pool) in [
             (0, 0, 2),
             (1, 0, 2),
             (2, 0, 2),
             (3, 0, 2),
-            (4, 2, 2),
-            (6, 3, 3),
-            (8, 4, 4),
-            (14, 7, 7),
-            (16, 8, 8),
-            (64, 8, 8),
+            (4, 2, 3),
+            (6, 3, 5),
+            (8, 4, 7),
+            (14, 7, 13),
+            (16, 8, 15),
+            (64, 8, 63),
         ] {
             assert_eq!(entity_threads_for(cores), entity, "{cores} cores");
             assert_eq!(staged_worker_threads_for(cores), pool, "{cores} cores");
-            if cores >= 4 {
-                assert!(entity + pool <= cores, "{cores} cores");
-            }
         }
     }
 }
