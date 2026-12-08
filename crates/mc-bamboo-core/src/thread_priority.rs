@@ -4,7 +4,7 @@
 //! Java 优先级 8（Windows 上的 JVM 映射成 `THREAD_PRIORITY_ABOVE_NORMAL`；Linux 上的 JVM
 //! 缺省不理会线程优先级），区块生成用的后台线程池保持普通优先级。Bamboo 一刻的活分在
 //! 世界（主控）线程、岛的 tick 线程、Director 线程和实体工作池几条线程上，主控每刻都要等
-//! 它们，所以这几条一起提一档；区块计算池、存盘 IO 和网络线程保持普通优先级，和官方的
+//! 它们，所以这几条一起提高；区块计算池、存盘 IO 和网络线程保持普通优先级，和官方的
 //! 后台线程一样。
 //!
 //! 只改调度的先后，不改谁做什么、做多少：CPU 闲着时没有任何区别；CPU 被同机的客户端、
@@ -12,7 +12,10 @@
 //!
 //! - macOS：`QOS_CLASS_USER_INTERACTIVE`（系统给交互线程的那一档，也优先排到性能核上，
 //!   定时器唤醒的合并余量也最小）。
-//! - Windows：`THREAD_PRIORITY_ABOVE_NORMAL`，和官方在 Windows 上的效果相同。
+//! - Windows：`THREAD_PRIORITY_HIGHEST`，比官方在 Windows 上的 `ABOVE_NORMAL` 再高一档。只高一档时，
+//!   生成线程占满 CPU 的情况下开刻晚到的 p95 是 2–5 ms；和生成线程隔开两档后是 1 ms 以内，生成吞吐
+//!   不变（`docs/unified-scheduling-design.md` 第 5 节的同轮交替对比）。把生成线程降一档也能隔开
+//!   两档，但同机别的普通优先级程序占满 CPU 时生成会被饿住，所以选提这一边。
 //! - 其它平台（Linux 等）：不改，和官方 JVM 的缺省一样（普通用户也没法调高）。
 //!
 //! Scheduling priority for the threads every tick waits on.
@@ -33,7 +36,13 @@
 //!
 //! - macOS: `QOS_CLASS_USER_INTERACTIVE` (the class for interactive threads; it also prefers
 //!   performance cores and gets the smallest timer coalescing leeway).
-//! - Windows: `THREAD_PRIORITY_ABOVE_NORMAL`, the same effect as the official server there.
+//! - Windows: `THREAD_PRIORITY_HIGHEST`, one step above the official server's `ABOVE_NORMAL`
+//!   there. One step alone leaves tick starts 2-5 ms late at p95 while generation saturates the
+//!   CPUs; two steps between these threads and the generation threads bring that under 1 ms
+//!   with the same generation throughput (same-round alternation in
+//!   `docs/unified-scheduling-design.md` section 5). Lowering the generation threads one step
+//!   gives the same gap, but then other normal-priority programs on the machine starve
+//!   generation when they saturate the CPUs, so this side is raised instead.
 //! - Other platforms (Linux and the rest): unchanged, like the official JVM's default (an
 //!   unprivileged user could not raise it anyway).
 
@@ -76,12 +85,12 @@ fn raise_current() -> bool {
 #[cfg(windows)]
 fn raise_current() -> bool {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
     };
     // SAFETY: `GetCurrentThread` 返回调用线程的伪句柄，不用关；只改它自己的优先级。
     // SAFETY: `GetCurrentThread` returns the calling thread's pseudo handle (never closed);
     // only that thread's own priority changes.
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) != 0 }
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) != 0 }
 }
 
 #[cfg(not(any(target_vendor = "apple", windows)))]
