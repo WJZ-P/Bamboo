@@ -927,25 +927,29 @@ impl Entity {
                     }
                 }
             }
-            let projectile = matches!(
-                self.kind,
-                super::EntityKind::Arrow(_) | super::EntityKind::Egg(_)
-            );
             // `LayeredCauldronBlock.entityInside`：`runBefore(EXTINGUISH, 着火且 mayInteract 时
-            // 锅降一层)`，再 `EXTINGUISH`。降锅要写世界，交给调用方。
+            // 锅降一层)`，再 `EXTINGUISH`（`clearFire`）。任何实体都这样，不只是箭和蛋；没着火时
+            // 两步都不改什么，先看着火刻数，不着火的实体不多查方块。`isOnFire()` 的防火那一半和
+            // `mayInteract` 在调用方看（矿车走格子时 `kind` 被临时换走了）。降锅要写世界，交给调用方。
             // `LayeredCauldronBlock.entityInside`: `runBefore(EXTINGUISH, lower the cauldron
-            // while burning and allowed)`, then `EXTINGUISH`. Lowering writes the world, so the
-            // caller does it.
-            if projectile
+            // while burning and allowed)`, then `EXTINGUISH` (`clearFire`). Every entity does
+            // this, not only arrows and eggs; without fire neither step changes anything, so the
+            // fire ticks come first and entities not burning read nothing more. The fire-immune
+            // half of `isOnFire()` and `mayInteract` are checked by the caller (a minecart's
+            // `kind` is swapped out during the walk). Lowering writes the world, so the caller
+            // does it.
+            if self.remaining_fire_ticks > 0
                 && inside_block
                 && first_visit
                 && state.is_a(BlockAncestor::LayeredCauldronBlock)
             {
-                if self.remaining_fire_ticks > 0 {
-                    triggers.cauldron_fires.push((pos, state));
-                }
-                self.remaining_fire_ticks = self.remaining_fire_ticks.min(0);
+                triggers.cauldron_fires.push((pos, state));
+                self.remaining_fire_ticks = 0;
             }
+            let projectile = matches!(
+                self.kind,
+                super::EntityKind::Arrow(_) | super::EntityKind::Egg(_)
+            );
             if self.remaining_fire_ticks > 0 && projectile {
                 self.extinguish_projectile_in_water(world, pos, from, to);
             }
@@ -1057,9 +1061,9 @@ pub(crate) struct InsideTriggers {
     /// Lava cells whose fluid shape was crossed: each queues one `lavaHurt` through
     /// `LavaFluid.entityInside`.
     lava: u32,
-    /// 着火的箭、蛋这类弹射物进了分层炼药锅：`mayInteract` 过了就让锅降一层，带访问时的状态。
-    /// Layered cauldrons a burning arrow or thrown item entered: each is lowered one level
-    /// when `mayInteract` allows, with the state read at the visit.
+    /// 着火的实体进了分层炼药锅：不防火、`mayInteract` 也过了就让锅降一层，带访问时的状态。
+    /// Layered cauldrons a burning entity entered: each is lowered one level when the entity
+    /// is not fire immune and `mayInteract` allows, with the state read at the visit.
     cauldron_fires: Vec<(BlockPos, BlockState)>,
 }
 
@@ -1091,9 +1095,11 @@ impl InsideTriggers {
         for (pos, kind) in self.portals {
             me.enter_portal(pos, kind, |delay| ctx.enter_end_gateway(pos, delay));
         }
-        for (pos, state) in self.cauldron_fires {
+        if !self.cauldron_fires.is_empty() && !fire_immune(me) {
             let owner = projectile_owner(me);
-            ctx.emit(Command::ProjectileCauldronOnFire { pos, state, owner }, me);
+            for (pos, state) in self.cauldron_fires {
+                ctx.emit(Command::EntityCauldronOnFire { pos, state, owner }, me);
+            }
         }
         if self.cells.is_empty() {
             return;
@@ -1118,8 +1124,11 @@ impl InsideTriggers {
         for (pos, kind) in self.portals {
             me.enter_portal(pos, kind, |_| EndGatewayBlockEntity::enter(world, pos));
         }
-        for (pos, state) in self.cauldron_fires {
-            projectile_cauldron_on_fire(world, pos, state, projectile_owner(me));
+        if !self.cauldron_fires.is_empty() && !fire_immune(me) {
+            let owner = projectile_owner(me);
+            for (pos, state) in self.cauldron_fires {
+                cauldron_on_fire(world, pos, state, owner);
+            }
         }
         if self.cells.is_empty() {
             return;
@@ -1131,24 +1140,51 @@ impl InsideTriggers {
     }
 }
 
-/// `Projectile.getOwner()`：箭和蛋这类弹射物记着的主人。
+/// `Projectile.getOwner()`：弹射物记着的主人；别的实体没有，`mayInteract` 按
+/// `Entity.mayInteract` 恒真算（[`cauldron_on_fire`] 里没有主人就过）。
 ///
-/// `Projectile.getOwner()`: the owner an arrow or thrown item remembers.
+/// `Projectile.getOwner()`: the owner a projectile remembers; other entities have none and
+/// `Entity.mayInteract` is always true for them (no owner passes in [`cauldron_on_fire`]).
 fn projectile_owner(me: &Entity) -> Option<super::EntityUid> {
     match &me.kind {
         EntityKind::Arrow(arrow) => arrow.owner,
         EntityKind::Egg(egg) => egg.owner,
+        EntityKind::SplashPotion(potion) => potion.owner,
+        EntityKind::SmallFireball(_) | EntityKind::LargeFireball(_) => {
+            super::small_fireball::core(&me.kind).and_then(|core| core.owner)
+        }
+        EntityKind::WindCharge(charge) => charge.owner,
+        EntityKind::WitherSkull(skull) => skull.owner,
+        EntityKind::DragonFireball(fireball) => fireball.owner,
+        EntityKind::ShulkerBullet(bullet) => bullet.owner,
+        EntityKind::FireworkRocket(rocket) => rocket.owner,
+        EntityKind::FishingHook(hook) => hook.owner,
+        EntityKind::LlamaSpit(spit) => spit.owner,
         _ => None,
     }
 }
 
-/// `LayeredCauldronBlock.entityInside` 排在 `EXTINGUISH` 之前的那一步落在弹射物上：
-/// `Projectile.mayInteract` 过了才让锅降一层（细雪锅先换成水锅）。
+/// `Entity.isOnFire()` 的 `!fireImmune()` 那一半：类型本身防火（TNT 等），物品看物品本身
+/// （`ItemEntity.fireImmune`）。
 ///
-/// The step `LayeredCauldronBlock.entityInside` queues before `EXTINGUISH`, for a
-/// projectile: the cauldron is lowered (a powder snow one becomes water first) only when
-/// `Projectile.mayInteract` allows.
-pub(crate) fn projectile_cauldron_on_fire(
+/// The `!fireImmune()` half of `Entity.isOnFire()`: fire-immune types (TNT and others), and
+/// for an item the stack itself (`ItemEntity.fireImmune`).
+fn fire_immune(me: &Entity) -> bool {
+    match &me.kind {
+        EntityKind::Item(_) => me.item_fire_immune(),
+        kind => crate::state::fire_immune_entity_type(kind.entity_type()),
+    }
+}
+
+/// `LayeredCauldronBlock.entityInside` 排在 `EXTINGUISH` 之前的那一步：着火的实体 `mayInteract`
+/// 过了才让锅降一层（细雪锅先换成水锅）。弹射物按 `Projectile.mayInteract` 看主人，别的实体
+/// 没有主人，恒过。
+///
+/// The step `LayeredCauldronBlock.entityInside` queues before `EXTINGUISH`: the cauldron is
+/// lowered (a powder snow one becomes water first) only when the burning entity's
+/// `mayInteract` allows. A projectile asks `Projectile.mayInteract` about its owner; other
+/// entities have no owner and always pass.
+pub(crate) fn cauldron_on_fire(
     world: &mut world::World,
     pos: BlockPos,
     state: BlockState,

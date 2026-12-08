@@ -195,6 +195,7 @@ public final class EntityOracle {
             cases += itemFall(official, out);
             cases += itemWater(official, out);
             cases += itemLava(official, out);
+            cases += itemCauldronFire(official, out);
             cases += itemMerge(official, out);
             cases += itemMergeIntoLater(official, out);
             cases += itemHopper(official, out);
@@ -2057,6 +2058,34 @@ public final class EntityOracle {
         return 1;
     }
 
+    /**
+     * 着火的物品掉进分层炼药锅：`LayeredCauldronBlock.entityInside` 在 `EXTINGUISH` 之前让锅降一层
+     * （细雪锅先换成同层数的水锅），`Entity.mayInteract` 对物品恒真；然后灭火。
+     *
+     * A burning item drops into a layered cauldron: `LayeredCauldronBlock.entityInside` lowers
+     * it one level before `EXTINGUISH` (a powder snow cauldron first becomes a water cauldron of
+     * the same level), `Entity.mayInteract` being always true for items; then the fire goes out.
+     */
+    private static int itemCauldronFire(Official official, Writer out) throws Exception {
+        BlockState[] cauldrons = {
+            Blocks.WATER_CAULDRON.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL, 3),
+            Blocks.POWDER_SNOW_CAULDRON.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL, 1),
+        };
+        String[] names = {"item_water_cauldron_fire", "item_powder_snow_cauldron_fire"};
+        for (int i = 0; i < cauldrons.length; i++) {
+            Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
+            blocks.put(BlockPos.asLong(0, 63, 0), Blocks.STONE.defaultBlockState());
+            blocks.put(BlockPos.asLong(0, 64, 0), cauldrons[i]);
+            // 直接放在锅里（锅底以上）：物品生成时的水平速度会把它从高处带出锅口。
+            // Spawned inside the cauldron, above its floor: the spawn's horizontal velocity would
+            // carry an item dropped from higher up past the rim.
+            playBurningItem(official, out, names[i], Items.COBBLESTONE, 1, 0.5, 64.3, 0.5, 10, blocks, 12, 100);
+        }
+        return cauldrons.length;
+    }
+
     /** 两堆同类物品靠在一起，按官方合并。 */
     private static int itemMerge(Official official, Writer out) throws Exception {
         Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
@@ -2464,8 +2493,48 @@ public final class EntityOracle {
             int ticks,
             double... extra)
             throws Exception {
+        playItem(official, out, name, item, count, x, y, z, pickupDelay, blocks, hopper, ticks, 0, extra);
+    }
+
+    /** [`playItem`]，主物品生成后点着 `fire` 刻。 / [`playItem`] with the main item set burning for `fire` ticks. */
+    private static void playBurningItem(
+            Official official,
+            Writer out,
+            String name,
+            net.minecraft.world.item.Item item,
+            int count,
+            double x,
+            double y,
+            double z,
+            int pickupDelay,
+            Long2ObjectMap<BlockState> blocks,
+            int ticks,
+            int fire)
+            throws Exception {
+        playItem(official, out, name, item, count, x, y, z, pickupDelay, blocks, false, ticks, fire, new double[0]);
+    }
+
+    private static void playItem(
+            Official official,
+            Writer out,
+            String name,
+            net.minecraft.world.item.Item item,
+            int count,
+            double x,
+            double y,
+            double z,
+            int pickupDelay,
+            Long2ObjectMap<BlockState> blocks,
+            boolean hopper,
+            int ticks,
+            int fire,
+            double[] extra)
+            throws Exception {
         Scene scene = Scene.items(official, blocks, hopper);
         scene.spawnItem(x, y, z, new ItemStack(item, count), pickupDelay);
+        if (fire != 0) {
+            scene.active.getLast().setRemainingFireTicks(fire);
+        }
         // 第五个数是第二堆晚生成的刻数：在第这么多刻的 tick 之前生成。
         // A fifth number delays the second stack: it spawns before that tick runs.
         int delay = extra.length == 5 ? (int) extra[4] : -1;
@@ -2502,6 +2571,10 @@ public final class EntityOracle {
         out.write(Integer.toString(pickupDelay));
         out.write(",\"hopper\":");
         out.write(Boolean.toString(hopper));
+        if (fire != 0) {
+            out.write(",\"fire\":");
+            out.write(Integer.toString(fire));
+        }
         if (extra.length >= 4) {
             out.write(",\"extras\":[{\"item\":");
             out.write(Integer.toString(BuiltInRegistries.ITEM.getId(item)));

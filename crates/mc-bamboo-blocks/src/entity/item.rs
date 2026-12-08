@@ -220,7 +220,10 @@ impl Entity {
         } else if in_lava {
             me.set_fluid_movement(f64::from(0.95_f32));
         } else {
-            me.delta.y -= GRAVITY;
+            // 官方是 `add(0, -g, 0)`：水平分量加 0，把撞墙留下的 `-x * 0 = -0` 变回 `+0`。
+            // Vanilla's `add(0, -g, 0)` adds zero horizontally, turning the `-x * 0 = -0` a wall
+            // hit leaves back into `+0`.
+            me.delta = me.delta.add(Vec3::new(0.0, -GRAVITY, 0.0));
         }
 
         let no_physics = !block_space_free(ctx.blocks(), me, me.bounding_box().deflated(1.0e-7));
@@ -763,7 +766,7 @@ impl Entity {
     /// `ItemEntity.fireImmune`：物品扛得住 `inFire`，或者实体类型本身免疫（物品不是）。
     ///
     /// `ItemEntity.fireImmune`: the stack resists `inFire`. The item entity type itself is not immune.
-    fn item_fire_immune(&self) -> bool {
+    pub(super) fn item_fire_immune(&self) -> bool {
         self.ground()
             .is_some_and(|item| !can_be_hurt_by(&item.stack, DamageKind::InFire))
     }

@@ -279,6 +279,10 @@ struct Case {
     pz: f64,
     #[serde(default)]
     pickup_delay: Option<i32>,
+    /// 主物品生成后点着的刻数（0 是没点）。
+    /// The main item's fire ticks right after it spawns (0 when not burning).
+    #[serde(default)]
+    fire: i32,
     #[serde(default)]
     extras: Vec<ExtraItem>,
     /// 跟在主实体后面生成的一颗点燃 TNT：方块坐标和引信，随机种子同主实体。
@@ -899,7 +903,7 @@ impl Report {
                         ));
                     }
                 } else {
-                    spawn_ground_item(
+                    let main = spawn_ground_item(
                         &mut world,
                         case.px,
                         case.py,
@@ -908,6 +912,13 @@ impl Report {
                         case.count,
                         case.pickup_delay.unwrap_or(10),
                     );
+                    if case.fire != 0
+                        && let Some(main) = main
+                    {
+                        world.with_entity_mut(main, &mut |entity| {
+                            entity.remaining_fire_ticks = case.fire;
+                        });
+                    }
                 }
                 for extra in case.extras.iter().filter(|extra| extra.delay.is_none()) {
                     spawn_ground_item(
@@ -2449,10 +2460,16 @@ fn snap_of(entity: Entity) -> OfficialEntity {
 /// `spawnAtLocation`：实体随机源在分配 ID 之后取朝向和初速度，拾取延迟 10。
 ///
 /// `spawnAtLocation`: facing and velocity are drawn after the id is assigned. Pickup delay is 10.
-fn spawn_ground_item(world: &mut World, x: f64, y: f64, z: f64, item: i32, count: i32, delay: i32) {
-    let Some(id) = world.spawn_at_location(Vec3::new(x, y, z), ItemStack::new(item, count)) else {
-        return;
-    };
+fn spawn_ground_item(
+    world: &mut World,
+    x: f64,
+    y: f64,
+    z: f64,
+    item: i32,
+    count: i32,
+    delay: i32,
+) -> Option<i32> {
+    let id = world.spawn_at_location(Vec3::new(x, y, z), ItemStack::new(item, count))?;
     if delay != 10 {
         world.with_entity_mut(id, &mut |entity| {
             if let Some(ground) = entity.ground_mut() {
@@ -2460,6 +2477,7 @@ fn spawn_ground_item(world: &mut World, x: f64, y: f64, z: f64, item: i32, count
             }
         });
     }
+    Some(id)
 }
 
 /// 玩家脚在 (0.5, 64, 0.5)，身体宽 0.6、高 1.8，再按 `Player.aiStep` 膨胀 (1, 0.5, 1)。
