@@ -3323,6 +3323,28 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
             let world = World::new(&mut level, ticks);
             mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
         });
+        // `damageStatsAndHearts` 的另一半：`actualDamage > 2` 时在目标半高处发伤害指示粒子，
+        // 和左键、蓄力冲刺一样。
+        // The other half of `damageStatsAndHearts`: damage-indicator particles at half the
+        // target's height when `actualDamage > 2`, as for a left click or a charge.
+        if actual_damage > 2.0
+            && let Some((position, height)) = kinetic_target_center(region, target)
+        {
+            send_particles(
+                region,
+                ParticleSpec {
+                    particle: particle_type::DAMAGE_INDICATOR,
+                    position: Vec3::new(
+                        position.x,
+                        position.y + f64::from(height) * 0.5,
+                        position.z,
+                    ),
+                    spread: (0.1, 0.0, 0.1),
+                    speed: 0.2,
+                    count: (actual_damage * 0.5) as i32,
+                },
+            );
+        }
         if let Some(player) = region.players.get_mut(&id) {
             let now = player.entity_ticks;
             player.combat_memory.record_attack(target.id, now);
@@ -3350,13 +3372,28 @@ fn dragon_part_hurt_enemy(region: &mut Region, id: PlayerId, held: &ItemStack) {
 }
 
 /// `LivingEntity.postPiercingAttack` → `EnchantmentHelper.doPostPiercingAttackEffects`：
-/// 突进附魔 `lunge` 的 `post_piercing_attack` 效果（前冲、扣耐久、饥饿和音效）。
+/// 突进附魔 `lunge` 的 `post_piercing_attack` 效果（前冲、扣耐久、饥饿和音效）。附魔读的是
+/// 这时的 `getWeaponItem()`：刺中时矛用坏了，主手已经空了，不突进。
+///
+/// `LivingEntity.postPiercingAttack` → `EnchantmentHelper.doPostPiercingAttackEffects`: the
+/// `lunge` enchantment's `post_piercing_attack` effects. They read `getWeaponItem()` as it is
+/// now: a spear that broke on the stab has left the main hand empty, so there is no lunge.
 fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
-    let lunge = enchantment_level(&setup.held, "minecraft:lunge").max(0);
+    // `runIterationOnItem` 遇到空物品堆什么都不做；用坏的矛数量是 0，组件还在。
+    // `runIterationOnItem` does nothing for an empty stack; a broken spear has count 0 but
+    // keeps its components.
+    let lunge = region.players.get(&id).map_or(0, |player| {
+        let held = player.inventory.held(Hand::Main);
+        if held.is_empty() {
+            0
+        } else {
+            enchantment_level(held, "minecraft:lunge").max(0)
+        }
+    });
     if lunge == 0 {
         return;
     }
-    let mut random = {
+    {
         let Some(player) = region.players.get(&id) else {
             return;
         };
@@ -3376,17 +3413,16 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
         if player.game_mode != GameMode::Creative && player.health.food.food_level < 7 {
             return;
         }
-        player.random
-    };
-    // `play_sound`：[lunge_1, lunge_2, lunge_3] 三选一，`getRandomElement` 取一次随机。
-    let sound_index = random.next_int_bounded(3);
+    }
     // `apply_impulse`：方向 `[0,0,1]` 经视线四元数旋转后 y 归零（`coordinate_scale`），
-    // 量级 `linear base 0.458 / +0.458`。
-    let magnitude = 0.458_f64 * lunge as f64;
+    // 量级 `linear base 0.458 / +0.458` 是 `LevelBasedValue` 的 `float`，再放宽成 `double`。
+    // `apply_impulse`: `[0,0,1]` turned by the look quaternion with y zeroed
+    // (`coordinate_scale`); the `linear base 0.458 / +0.458` magnitude is the `float` of
+    // `LevelBasedValue`, widened to `double`.
+    let magnitude = f64::from(0.458_f32 + 0.458_f32 * (lunge - 1) as f32);
     let impulse = Vec3::new(setup.look.x * magnitude, 0.0, setup.look.z * magnitude);
     let movement = {
         let player = region.players.get_mut(&id).expect("玩家");
-        player.random = random;
         player.motion.delta = player.motion.delta.add(impulse);
         player.motion.delta
     };
@@ -3403,11 +3439,15 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
         mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
     });
     player_exhaustion::add_in(region, id, 4.0 * lunge as f32);
+    // `PlaySoundEffect`：按附魔等级取 `clamp(level - 1, 0, size - 1)`，突进 I/II/III 各是
+    // lunge_1/2/3，不取随机数（音量音高是常数）。
+    // `PlaySoundEffect` picks `clamp(level - 1, 0, size - 1)` by enchantment level, so Lunge
+    // I/II/III play lunge_1/2/3 without a random draw (volume and pitch are constants).
     let name = [
         "minecraft:item.spear.lunge_1",
         "minecraft:item.spear.lunge_2",
         "minecraft:item.spear.lunge_3",
-    ][sound_index as usize];
+    ][(lunge - 1).clamp(0, 2) as usize];
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);

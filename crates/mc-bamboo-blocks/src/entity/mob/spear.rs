@@ -263,6 +263,12 @@ fn contacts(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, reach: (f32, f32, f32))
     .inflated(1.0 + margin / 2.0);
     let mut hits = Vec::new();
     let root = living::root_vehicle(me.id, me.vehicle, ctx);
+    // `Level.getEntities` 把末影龙的分体排在别的实体（含玩家）后面；`KineticWeapon` 把打中的
+    // 分体换成龙本体（`parentMob`），同一头龙的后几个分体由接触冷却挡掉。龙本身 `isPickable` 假。
+    // `Level.getEntities` lists dragon parts after every other entity (players included);
+    // `KineticWeapon` swaps a hit part for the dragon (`parentMob`), and the contact cooldown
+    // turns away its later parts. The dragon itself is not pickable.
+    let mut parts: Vec<(Contact, Aabb)> = Vec::new();
     let mut intersects = |c: Contact, bb: Aabb| {
         if bb.contains(start.x, start.y, start.z)
             || clip_entity_with_margin(view, bb, start, end, collision, margin).is_some()
@@ -271,6 +277,26 @@ fn contacts(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, reach: (f32, f32, f32))
         }
     };
     ctx.for_each_other_in(area, &mut |other| {
+        if let KindPublic::Mob(m) = &other.kind
+            && let Some(boxes) = &m.dragon_parts
+        {
+            if other.uid != me.id && !other.removed {
+                for bb in boxes.iter().filter(|bb| bb.intersects(area)) {
+                    parts.push((
+                        Contact {
+                            id: other.uid,
+                            kind: other.kind.entity_type(),
+                            movement: known_speed(other, ctx),
+                            player: false,
+                            mounted: other.vehicle.is_some(),
+                            living: true,
+                        },
+                        *bb,
+                    ));
+                }
+            }
+            return;
+        }
         if other.uid == me.id
             || !other.is_pickable()
             || match &other.kind {
@@ -334,6 +360,9 @@ fn contacts(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, reach: (f32, f32, f32))
             );
         }
     });
+    for (contact, bb) in parts {
+        intersects(contact, bb);
+    }
     hits
 }
 
@@ -627,5 +656,54 @@ fn after_hit(
             post_attack::held_victim_side(me, mob, &mut ctx, victim, source).is_some()
         }
         None => world.post_attack_victim(victim).is_some(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockTicks, World, testing::TestLevel};
+
+    /// 冲锋的矛碰到末影龙的分体：`Level.getEntities` 收的是分体，`KineticWeapon` 换成龙本体；
+    /// 龙本身 `isPickable` 假，分体不在射线上时什么也碰不到。改坏确认：候选不收分体时这条失败。
+    ///
+    /// A charging spear meets an ender dragon's parts: `Level.getEntities` lists the parts and
+    /// `KineticWeapon` swaps them for the dragon; the dragon itself is not pickable, so with no
+    /// part on the ray nothing is met.
+    #[test]
+    fn a_charging_spear_meets_dragon_parts_as_the_dragon() {
+        for on_ray in [true, false] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut dragon = Entity::by_mob_type(MobType::EnderDragon, Vec3::new(0.5, 64.0, 4.0));
+            if let Some(mob) = dragon.kind.mob_mut() {
+                for part in &mut mob.dragon.parts {
+                    part.position = if on_ray {
+                        Vec3::new(0.5, 65.0, 2.5)
+                    } else {
+                        Vec3::new(6.5, 70.0, 9.5)
+                    };
+                }
+            }
+            let dragon = world.spawn_entity(dragon);
+            let mut me = Entity::by_mob_type(MobType::Zombie, Vec3::new(0.5, 64.0, 0.5));
+            me.id = dragon + 100;
+            me.y_rot = 0.0;
+            let mut mob = me.kind.mob_mut().expect("僵尸").clone();
+            mob.y_head_rot = 0.0;
+            mob.x_rot = 0.0;
+            let ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+            let met = contacts(&me, &mob, &ctx, (0.0, 4.0, 0.0));
+            if on_ray {
+                assert!(!met.is_empty(), "分体挡在矛前");
+                assert!(
+                    met.iter()
+                        .all(|contact| contact.id == dragon && contact.living)
+                );
+            } else {
+                assert!(met.is_empty(), "龙本身不算");
+            }
+        }
     }
 }

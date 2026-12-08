@@ -624,6 +624,11 @@ struct Case {
     /// 长矛场景：这一刻触发 `PiercingWeapon.attack`，-1 表示不触发。
     #[serde(default = "minus_one")]
     stab_tick: i32,
+    /// 长矛场景：主手武器先用掉的耐久，0 不改。
+    ///
+    /// Spear scenes: durability already used on the main-hand weapon, 0 to leave it.
+    #[serde(default)]
+    attack_weapon_damage: i32,
     /// 长矛蓄力场景：这一刻 `startUsingItem` 开始蓄力，-1 不蓄力；前向速度是
     /// `setKnownMovement` 的 x 分量（方块 / tick）。
     #[serde(default = "minus_one")]
@@ -5630,7 +5635,9 @@ impl Report {
             equipment,
             protection,
             protection_enchantment,
-            attack_cow: actions.iter().any(|action| action.attack_cow) || case.kinetic_start >= 0,
+            attack_cow: actions.iter().any(|action| action.attack_cow)
+                || case.kinetic_start >= 0
+                || case.stab_tick >= 0,
             actions,
             no_cooldown: false,
             no_knockback: false,
@@ -5640,6 +5647,7 @@ impl Report {
             attack_ground: case.attack_ground,
             attack_enchants: case.attack_enchants.clone(),
             stab_tick: case.stab_tick,
+            attack_weapon_damage: case.attack_weapon_damage,
             kinetic_start: case.kinetic_start,
             kinetic_speed: f64::from_bits(case.kinetic_speed as u64),
             main_cow_position: case

@@ -1742,6 +1742,8 @@ public final class MobOracle {
         boolean attackGround;
         /** 攻击场景：主手武器上的附魔，成对存 (名字, 等级)。 */
         final List<String[]> attackEnchants = new ArrayList<>();
+        /** 长矛场景：主手武器的已用耐久（`setDamageValue`），0 不改。 */
+        int attackWeaponDamage;
         /** 攻击场景：这些下标的生物是驯服的狼，值是其主人玩家下标（范围击退要排除它）。 */
         final java.util.Map<Integer, Integer> tamedWolves = new java.util.HashMap<>();
         /** 长矛场景：在这一刻触发 `PiercingWeapon.attack(player, MAINHAND)`，-1 不触发。 */
@@ -2214,6 +2216,12 @@ public final class MobOracle {
         /** 攻击场景：把第 `mobIndex` 头生物标记成第 `ownerIndex` 名玩家驯服的狼。 */
         Scene tamedWolfOwner(int mobIndex, int ownerIndex) {
             tamedWolves.put(mobIndex, ownerIndex);
+            return this;
+        }
+
+        /** 长矛场景：主手武器先用掉这么多耐久。 */
+        Scene attackWeaponDamage(int damage) {
+            attackWeaponDamage = damage;
             return this;
         }
 
@@ -7446,6 +7454,38 @@ public final class MobOracle {
                 stab.equipment(new int[] {0, 0, 0, 0, spear}, new int[] {0, 0, 0, 0});
                 stab.attackSetup(33, false, 0.0, true).stab(1);
                 scenes.add(stab);
+                // 突进 I 的长矛刺一头牛：`postPiercingAttack` 前冲（`set_entity_motion`）、扣 1 点
+                // 耐久、加饥饿、按等级取的突进声（I 是 lunge_1，不取随机数）。`_break` 版的矛只剩
+                // 1 点耐久，刺中就坏，`getWeaponItem()` 成了空手，不再突进。
+                // A Lunge I spear stabs one cow: `postPiercingAttack` pushes the player forward
+                // (`set_entity_motion`), costs 1 durability, adds exhaustion and plays the lunge
+                // sound picked by level (lunge_1 for I, no random draw). In `_break` the spear has
+                // 1 durability left and breaks on the hit, so `getWeaponItem()` is empty and there
+                // is no lunge.
+                for (boolean breaks : new boolean[] {false, true}) {
+                    Scene lunge = new Scene("player_attack_spear_stab_lunge" + (breaks ? "_break" : ""))
+                            .ticks(6).playerPackets().packets();
+                    ground(lunge, 4);
+                    lunge.player(0.5, 64.0, 0.5, Items.IRON_SPEAR);
+                    // 玩家朝 +Z。`_break` 的牛抬到 64.5 挡在正前方，眼高的水平射线穿进它的身体；
+                    // 另一题的牛在 +X 侧刺不到，突进的 4 点饥饿不超过 4（两边的对拍都不跑
+                    // `FoodData` 扣饱和度那一步之前的同一刻）。
+                    // The player faces +Z. In `_break` the cow is raised to 64.5 right ahead, so
+                    // the eye-level ray goes through its body; in the other scene it stands off
+                    // to +X and is missed, keeping the lunge's 4 exhaustion from going past 4.
+                    if (breaks) {
+                        lunge.cow(0.5, 64.5, 2.5, 0.0F, 247L);
+                    } else {
+                        lunge.cow(2.5, 64.0, 0.5, 0.0F, 247L);
+                    }
+                    lunge.equipment(new int[] {0, 0, 0, 0, spear}, new int[] {0, 0, 0, 0});
+                    lunge.attackEnchant("minecraft:lunge", 1);
+                    if (breaks) {
+                        lunge.attackWeaponDamage(new ItemStack(Items.IRON_SPEAR).getMaxDamage() - 1);
+                    }
+                    lunge.attackSetup(33, false, 0.0, true).stab(1);
+                    scenes.add(lunge);
+                }
                 // 风爆：带 wind_burst 的重锤下砸，爆炸把攻击者弹起来。5 格摔落
                 // 满足 `fall_distance >= 1.5`，攻击者竖直速度 +1.2（等级 1 的 lookup）。
                 Scene windBurst = new Scene("player_attack_mace_wind_burst").ticks(6)
@@ -8973,6 +9013,29 @@ public final class MobOracle {
                     attacker.fallDistance = scene.attackFall;
                     putBoolean(net.minecraft.world.entity.Entity.class, attacker,
                             "onGround", scene.attackGround);
+                    if (!scene.attackEnchants.isEmpty() || scene.attackWeaponDamage > 0) {
+                        // 主手长矛照场景加附魔、扣耐久；Bamboo 一侧在布置时做同样的事。
+                        // The main-hand spear gets the scene's enchantments and damage; the
+                        // Bamboo side does the same while setting up.
+                        ItemStack spearStack = attacker.getMainHandItem().copy();
+                        net.minecraft.world.item.enchantment.ItemEnchantments.Mutable enchants =
+                                new net.minecraft.world.item.enchantment.ItemEnchantments.Mutable(
+                                        spearStack.getOrDefault(DataComponents.ENCHANTMENTS,
+                                                net.minecraft.world.item.enchantment.ItemEnchantments.EMPTY));
+                        for (String[] pair : scene.attackEnchants) {
+                            var holder = official.registries.lookupOrThrow(Registries.ENCHANTMENT)
+                                    .getOrThrow(ResourceKey.create(Registries.ENCHANTMENT,
+                                            Identifier.parse(pair[0])));
+                            enchants.set(holder, Integer.parseInt(pair[1]));
+                        }
+                        spearStack.set(DataComponents.ENCHANTMENTS, enchants.toImmutable());
+                        if (scene.attackWeaponDamage > 0) spearStack.setDamageValue(scene.attackWeaponDamage);
+                        attacker.setItemInHand(InteractionHand.MAIN_HAND, spearStack);
+                        java.lang.reflect.Method detect = LivingEntity.class
+                                .getDeclaredMethod("detectEquipmentUpdates");
+                        detect.setAccessible(true);
+                        detect.invoke(attacker);
+                    }
                     net.minecraft.world.item.ItemStack weapon = attacker.getMainHandItem();
                     if (!attacker.cannotAttackWithItem(weapon, 5)) {
                         net.minecraft.world.item.component.PiercingWeapon piercing =
@@ -9220,6 +9283,7 @@ public final class MobOracle {
         line.append(",\"attackFall\":").append(Double.doubleToRawLongBits(scene.attackFall));
         line.append(",\"attackGround\":").append(scene.attackGround);
         line.append(",\"stabTick\":").append(scene.stabTick);
+        line.append(",\"attackWeaponDamage\":").append(scene.attackWeaponDamage);
         line.append(",\"kineticStart\":").append(scene.kineticStart);
         line.append(",\"kineticSpeed\":").append(Double.doubleToRawLongBits(scene.kineticSpeed));
         line.append(",\"attackEnchants\":[");

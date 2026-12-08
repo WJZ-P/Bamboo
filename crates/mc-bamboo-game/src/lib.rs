@@ -1658,9 +1658,13 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
         }
         player.inventory.slots[menu] = stack;
     }
-    if !scene.attack_enchants.is_empty() {
+    if !scene.attack_enchants.is_empty() || scene.attack_weapon_damage > 0 {
         let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
-        player.inventory.slots[slot] = enchanted_weapon(scene.equipment[4], &scene.attack_enchants);
+        let mut weapon = enchanted_weapon(scene.equipment[4], &scene.attack_enchants);
+        if scene.attack_weapon_damage > 0 {
+            mc_bamboo_blocks::durability::set_damage_value(&mut weapon, scene.attack_weapon_damage);
+        }
+        player.inventory.slots[slot] = weapon;
     }
     player.random = mc_bamboo_blocks::entity::JavaRandom::from_state(scene.seed);
     let capture = Capture::default();
@@ -2543,6 +2547,10 @@ pub struct ReplayPlayerHurt {
     pub extra_cow_positions: Vec<(f64, f64, f64)>,
     /// 长矛场景：这一刻触发 `PiercingWeapon.attack`，-1 表示不触发。
     pub stab_tick: i32,
+    /// 长矛场景：主手武器先用掉的耐久，0 不改。
+    ///
+    /// Spear scenes: durability already used on the main-hand weapon, 0 to leave it.
+    pub attack_weapon_damage: i32,
     /// 长矛蓄力场景：这一刻 `startUsingItem` 开始蓄力，-1 不蓄力；`kinetic_speed`
     /// 是玩家前向速度（`setKnownMovement`，方块 / tick）。
     pub kinetic_start: i32,
