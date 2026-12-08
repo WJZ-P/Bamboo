@@ -1412,6 +1412,34 @@ struct TakenSlot {
     mob_public: Option<Box<super::mob::MobPublic>>,
 }
 
+/// 带着玩家乘客离表的载具，离表那一刻的样子。官方 `Entity.setRemoved` 当场让乘客
+/// `stopRiding`，`ServerPlayer.removeVehicle` 给每名玩家发载具身上效果的
+/// `remove_mob_effect` 和载具的 `set_passengers`；Bamboo 的游戏层稍后才让玩家下车，载具已经
+/// 不在表里，就读这一份。
+///
+/// A vehicle that left the table with player passengers, as it was when it left. Vanilla
+/// `Entity.setRemoved` stops the passengers riding at once, and `ServerPlayer.removeVehicle`
+/// sends each player a `remove_mob_effect` per effect on the vehicle and the vehicle's
+/// `set_passengers`; Bamboo's game layer dismounts the players later, when the vehicle is no
+/// longer in the table, so it reads this record instead.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DepartedVehicle {
+    /// 那时载具身上的效果（`getActiveEffects()` 的顺序）。杀死和丢弃（`KILLED` /
+    /// `DISCARDED`）在 `LivingEntity.remove` 里先 `triggerOnDeathMobEffects` 清空效果，
+    /// 再 `setRemoved`，所以只有卸载才留着。
+    ///
+    /// The effects on the vehicle then (`getActiveEffects()` order). Killing and discarding
+    /// (`KILLED` / `DISCARDED`) clear them in `LivingEntity.remove` through
+    /// `triggerOnDeathMobEffects` before `setRemoved`, so only unloading keeps them.
+    pub effects: Vec<i32>,
+    /// 离表时的乘客名单（上车顺序）。官方按这个顺序让乘客下车，第 `k` 名收到的名单是它后面
+    /// 的那些。
+    ///
+    /// The passenger list on leaving (boarding order). Vanilla stops them in this order, so
+    /// passenger `k` is sent the ones after it.
+    pub passengers: Vec<EntityUid>,
+}
+
 /// [`EntityStore::with_mut`] 里当场离表的那一行在回调之前登记的样子：各索引里按这些摘。
 ///
 /// What the indices recorded for a row that leaves the table inside
@@ -1425,6 +1453,12 @@ struct Departure {
     /// 有方块实体在关注时，这一行原来的碰撞箱。
     /// The row's old box when block entities are watching.
     watched_box: Option<Aabb>,
+}
+
+/// 名单里有没有玩家（玩家 ID 都小于 [`FIRST_ENTITY_ID`]）。
+/// Whether the list holds a player (player ids are all below [`FIRST_ENTITY_ID`]).
+fn has_player(passengers: &[EntityUid]) -> bool {
+    passengers.iter().any(|&uid| uid < FIRST_ENTITY_ID)
 }
 
 /// 空间索引的段坐标哈希：三个 `i32` 混合成 64 位，不用默认的 SipHash。
@@ -1768,6 +1802,13 @@ pub struct EntityStore {
     /// phase and applies vanilla `Avatar.removeVehicle` landing. This field
     /// splits and merges with the entity table.
     ejected_player_passengers: BTreeSet<EntityUid>,
+    /// 带着玩家乘客离表的载具（[`DepartedVehicle`]），按载具 uid 记。游戏层处理完被甩的玩家后
+    /// 清空；拆岛、合岛和 [`Self::ejected_player_passengers`] 一样。
+    ///
+    /// Vehicles that left with player passengers ([`DepartedVehicle`]), by vehicle uid. The
+    /// game layer clears them once the ejected players are handled; splits and merges treat
+    /// them like [`Self::ejected_player_passengers`].
+    departed_vehicles: BTreeMap<EntityUid, DepartedVehicle>,
     /// 对拍用：开着时，当场离表的实体按离场那一刻的样子记在这里，见
     /// [`Self::log_departures`]。平时是 `None`，离场路径只多一次判断。
     ///
@@ -1816,6 +1857,7 @@ impl Clone for EntityStore {
             spawn_snapshots: self.spawn_snapshots.clone(),
             departed_mob_events: self.departed_mob_events.clone(),
             ejected_player_passengers: self.ejected_player_passengers.clone(),
+            departed_vehicles: self.departed_vehicles.clone(),
             departure_log: self.departure_log.clone(),
             wake_tokens: self.wake_tokens,
             pathfinding: self.pathfinding.clone(),
@@ -1981,6 +2023,7 @@ impl EntityStore {
             spawn_snapshots: Vec::new(),
             departed_mob_events: BTreeMap::new(),
             ejected_player_passengers: BTreeSet::new(),
+            departed_vehicles: BTreeMap::new(),
             departure_log: None,
             wake_tokens: super::mob::throttle::WakeTokens::full(
                 0,
@@ -3141,11 +3184,19 @@ impl EntityStore {
         {
             self.destroyed_holders.push(public.uuid);
         }
-        self.unload(uid);
+        self.leave(uid, true);
     }
 
     /// 卸载保留计分板和队伍。 / Unloading preserves scores and team membership.
     pub fn unload(&mut self, uid: EntityUid) {
+        self.leave(uid, false);
+    }
+
+    /// 一行离表：`destroyed` 是杀死或丢弃（`LivingEntity.remove` 先清掉效果），否则是卸载。
+    ///
+    /// A row leaves the table: `destroyed` for killing or discarding (`LivingEntity.remove`
+    /// clears the effects first), unloading otherwise.
+    fn leave(&mut self, uid: EntityUid, destroyed: bool) {
         let Some(row) = self.index.remove(&uid) else {
             return;
         };
@@ -3172,6 +3223,14 @@ impl EntityStore {
             KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
             _ => None,
         };
+        let effects = match &entry.public.kind {
+            KindPublic::Mob(mob) if !destroyed && has_player(&passengers) => mob
+                .status_effects
+                .iter()
+                .map(|instance| instance.effect)
+                .collect(),
+            _ => Vec::new(),
+        };
         let chunk = entry.public.chunk_position();
         let sections = section_range(&bounds);
         self.slots[row] = None;
@@ -3179,7 +3238,7 @@ impl EntityStore {
         self.grid_remove_range(row, sections);
         self.free.push(row);
         self.release_uuid(uuid, uid);
-        self.cut_departed_links(uid, vehicle, &passengers, caravan);
+        self.cut_departed_links(uid, vehicle, &passengers, caravan, effects);
     }
 
     /// [`Self::with_mut`] 的回调把实体标成 removed：这一行当场离表。行已经从槽位里
@@ -3227,7 +3286,7 @@ impl EntityStore {
             .mob()
             .and_then(|mob| mob.equine.as_ref())
             .map(|equine| equine.caravan);
-        self.cut_departed_links(uid, entity.vehicle, &entity.passengers, caravan);
+        self.cut_departed_links(uid, entity.vehicle, &entity.passengers, caravan, Vec::new());
         if let Some(log) = &mut self.departure_log {
             log.push(entity.clone());
         }
@@ -3278,17 +3337,20 @@ impl EntityStore {
     }
 
     /// `Entity.setRemoved` 当场断开的关系：商队前后两头、自己的载具、自己的乘客。
-    /// 离场的行已经不在表里了。
+    /// 离场的行已经不在表里了。有玩家乘客时按 [`DepartedVehicle`] 记下载具离表时的样子，
+    /// `effects` 是那时还在的效果。
     ///
     /// The links vanilla `Entity.setRemoved` cuts at once: both caravan
     /// neighbours, the entity's own vehicle and its passengers. The departing row
-    /// is already out of the table.
+    /// is already out of the table. With player passengers the vehicle is recorded as a
+    /// [`DepartedVehicle`], `effects` being the effects still on it.
     fn cut_departed_links(
         &mut self,
         uid: EntityUid,
         vehicle: Option<EntityUid>,
         passengers: &crate::entity::riding::Passengers,
         caravan: Option<super::mob::equine::caravan::Links>,
+        effects: Vec<i32>,
     ) {
         if let Some(links) = caravan {
             for (other, is_head) in [(links.head, true), (links.tail, false)] {
@@ -3316,6 +3378,15 @@ impl EntityStore {
         // ejects its passengers immediately, without a dismount reposition.
         if let Some(vehicle) = vehicle {
             self.detach_passenger(vehicle, uid);
+        }
+        if has_player(passengers) {
+            self.note_departed_vehicle(
+                uid,
+                DepartedVehicle {
+                    effects,
+                    passengers: passengers.to_vec(),
+                },
+            );
         }
         for &passenger in passengers.iter() {
             if passenger < FIRST_ENTITY_ID {
@@ -3345,6 +3416,29 @@ impl EntityStore {
         std::mem::take(&mut self.ejected_player_passengers)
             .into_iter()
             .collect()
+    }
+
+    /// 记下一辆带着玩家乘客离表的载具，见 [`DepartedVehicle`]。
+    ///
+    /// Record a vehicle that left with player passengers, see [`DepartedVehicle`].
+    pub fn note_departed_vehicle(&mut self, uid: EntityUid, departed: DepartedVehicle) {
+        self.departed_vehicles.insert(uid, departed);
+    }
+
+    /// 已经离表的载具 `uid` 离表时的样子；没有记过（不在离表前带着玩家乘客）时是 `None`。
+    ///
+    /// The departed vehicle `uid` as it left; `None` unless it left with player passengers.
+    pub fn departed_vehicle(&self, uid: EntityUid) -> Option<&DepartedVehicle> {
+        self.departed_vehicles.get(&uid)
+    }
+
+    /// 游戏层让被甩的玩家都下了车，忘掉记着的离表载具。
+    ///
+    /// The game layer has dismounted the ejected players; forget the departed vehicles.
+    pub fn clear_departed_vehicles(&mut self) {
+        if !self.departed_vehicles.is_empty() {
+            self.departed_vehicles.clear();
+        }
     }
 
     /// 待下车的玩家乘客，只读（拆合核对用）。
@@ -4201,6 +4295,7 @@ impl EntityStore {
         self.append_spawn_snapshots(&mut other.spawn_snapshots);
         self.ejected_player_passengers
             .extend(std::mem::take(&mut other.ejected_player_passengers));
+        self.departed_vehicles.append(&mut other.departed_vehicles);
     }
 
     /// 还没交给同步层的生成快照：实体 ID 和快照所在的区块，uid 升序。拆合核对用。

@@ -3059,6 +3059,10 @@ pub(crate) fn on_interact_entity_at(
             player_uuid,
             hand: try_hand,
             held,
+            other_item: match try_hand {
+                Hand::Main => off_held.item,
+                Hand::Off => main_held.item,
+            },
             creative,
             position,
             player_height,

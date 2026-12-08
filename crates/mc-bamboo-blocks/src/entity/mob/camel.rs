@@ -22,7 +22,7 @@ use mc_bamboo_core::mth;
 use mc_bamboo_data::registries::attribute;
 
 use super::{
-    Mob, MobType,
+    Mob, MobPublic, MobType,
     attributes::Attributes,
     brain::{
         Activity, ActivityData, Brain, Cx,
@@ -45,6 +45,8 @@ const FULL_STAND_BACKDATE: i64 = 53;
 const SITTING_HEIGHT_DIFFERENCE: f32 = 1.43;
 /// 骆驼 `getMaxHeadYRot()`。
 const MAX_HEAD_Y_ROT: f32 = 30.0;
+/// `Camel.getAgeScale()`：幼年 0.6。
+const BABY_AGE_SCALE: f32 = 0.6;
 
 /// `Pose.STANDING / SITTING`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -79,6 +81,118 @@ pub(super) const fn dimensions(baby: bool, sitting: bool) -> (f32, f32, f32) {
         (true, false) => (0.95, 1.4, 1.38),
         (true, true) => (0.95, 0.425, 0.41),
     }
+}
+
+/// `Camel.getPassengerAttachmentPoint`：共 `passengers` 名乘客时第 `index` 名的挂点，相对
+/// 骆驼位置，已按骆驼朝向（`Vec3.yRot(-yRot * 0.017453292f)`）转好。
+///
+/// `y` 来自 [`body_anchor_y`]；`z` 前座 0.5，两人以上时后座 -0.7、乘客是 `Animal` 再加 0.2，
+/// 最后乘 `getScale() * getAgeScale()`。`getPassengerRidingPosition` 传进来的尺寸是当前姿势的
+/// `getDimensions(getPose())`，高度按 `getScale()` 缩放。
+///
+/// `Camel.getPassengerAttachmentPoint`: the point of passenger `index` out of `passengers`,
+/// relative to the camel and already turned by its facing (`Vec3.yRot(-yRot * 0.017453292f)`).
+/// `y` comes from [`body_anchor_y`]; `z` is 0.5 in front, -0.7 behind once there are two or
+/// more passengers, plus 0.2 for an `Animal`, then times `getScale() * getAgeScale()`. The
+/// dimensions `getPassengerRidingPosition` hands in are those of the current pose,
+/// `getDimensions(getPose())`, with the height scaled by `getScale()`.
+pub fn passenger_attachment(
+    mob: &MobPublic,
+    yaw: f32,
+    time: i64,
+    index: usize,
+    passengers: usize,
+    animal: bool,
+) -> mc_bamboo_core::Vec3 {
+    let size = mob.attributes.value(attribute::SCALE) as f32;
+    let scale = size * if mob.baby { BABY_AGE_SCALE } else { 1.0 };
+    let height = dimensions(mob.baby, mob.camel.pose == Pose::Sitting).1 * size;
+    let first = index == 0;
+    let y = body_anchor_y(&mob.camel, mob.baby, first, height, scale, time) as f32;
+    let mut z = 0.5_f32;
+    if passengers > 1 {
+        if !first {
+            z = -0.7;
+        }
+        if animal {
+            z += 0.2;
+        }
+    }
+    let angle = -yaw * 0.017_453_292_f32;
+    let sin = f64::from(mth::sin(f64::from(angle)));
+    let cos = f64::from(mth::cos(f64::from(angle)));
+    let z = f64::from(z * scale);
+    mc_bamboo_core::Vec3::new(z * sin, f64::from(y), z * cos)
+}
+
+/// `Camel.getBodyAnchorAnimationYOffset(first, 0, dimensions, scale)`：背上的高度。站稳时是
+/// 身高减 0.375（幼年减 0.09375）；坐下 / 站起的过渡里按姿势时间分两段插值（前后座的分段点和
+/// 权重不同）；坐稳了再加 `0.2 * scale`。服务端的骑手位置（交互距离、碰撞箱、骑手发出的事件
+/// 位置）都跟着它走。
+///
+/// `Camel.getBodyAnchorAnimationYOffset(first, 0, dimensions, scale)`: the height of the
+/// back. Settled and standing it is the height minus 0.375 (0.09375 for a baby); through a
+/// sit-down or stand-up transition it is interpolated in two stretches of the pose time (the
+/// split and weight differ for the front and back seat); once seated `0.2 * scale` is added.
+/// The rider's server-side position (reach, bounding box, the positions of the rider's game
+/// events) follows it.
+fn body_anchor_y(
+    camel: &Camel,
+    baby: bool,
+    first: bool,
+    height: f32,
+    scale: f32,
+    time: i64,
+) -> f64 {
+    let mut y = f64::from(height) - if baby { 0.093_75 } else { 0.375 };
+    let standing = scale * SITTING_HEIGHT_DIFFERENCE;
+    let lowered = standing - scale * 0.2;
+    let seated = standing - lowered;
+    let sitting = camel.last_pose_change_tick < 0;
+    let length = if sitting {
+        SITDOWN_DURATION_TICKS
+    } else {
+        STANDUP_DURATION_TICKS
+    };
+    let pose_time = time - camel.last_pose_change_tick.abs();
+    let transition = pose_time < length;
+    if transition {
+        let (split, weight) = match (sitting, first) {
+            (true, true) => (28, 0.5_f32),
+            (true, false) => (28, 0.1),
+            (false, true) => (24, 0.6),
+            (false, false) => (32, 0.35),
+        };
+        let progress = mth::clamp_f32(pose_time as f32 + 0.0, 0.0, length as f32);
+        let early = progress < split as f32;
+        let delta = if early {
+            progress / split as f32
+        } else {
+            (progress - split as f32) / (length - split) as f32
+        };
+        let middle = standing - weight * lowered;
+        y += f64::from(if sitting {
+            mth::lerp_f32(
+                delta,
+                if early { standing } else { middle },
+                if early { middle } else { seated },
+            )
+        } else {
+            mth::lerp_f32(
+                delta,
+                if early {
+                    seated - standing
+                } else {
+                    seated - middle
+                },
+                if early { seated - middle } else { 0.0 },
+            )
+        });
+    }
+    if sitting && !transition {
+        y += f64::from(seated);
+    }
+    y
 }
 
 /// `Camel.createAttributes`：`createBaseHorseAttributes()` 再盖四个值。
@@ -546,7 +660,7 @@ pub(super) fn finalize_pose(entity: &mut Entity, time: i64) {
 /// `readAdditionalSaveData`：读 `LastPoseTick`，负数设成坐姿。
 ///
 /// `readAdditionalSaveData`: read `LastPoseTick`; a negative value means sitting.
-pub(super) fn read_pose(mob: &mut Mob, pose_tick: i64) {
+pub fn read_pose(mob: &mut Mob, pose_tick: i64) {
     set_pose(
         mob,
         if pose_tick < 0 {
@@ -716,5 +830,57 @@ mod tests {
         mob.age = -24000;
         set_pose(&mut mob, Pose::Sitting);
         assert_eq!(mob.eye_height, 0.41);
+    }
+    fn public(baby: bool, pose_tick: i64) -> MobPublic {
+        let mut camel = Entity::by_mob_type(MobType::Camel, mc_bamboo_core::Vec3::default());
+        camel.with_mob(|_, mob| {
+            if baby {
+                mob.age = -24000;
+            }
+            read_pose(mob, pose_tick);
+        });
+        match camel.split().public.kind {
+            crate::entity::KindPublic::Mob(mob) => *mob,
+            _ => unreachable!("a camel is a mob"),
+        }
+    }
+
+    /// `Camel.getPassengerAttachmentPoint` 在过渡之外的几个点：站稳时背高 `2.375 - 0.375`，
+    /// 坐稳时 `0.945 - 0.375 + 0.2`；两人时后座 z = -0.7，乘客是动物再加 0.2；幼年的身高另算、
+    /// 减 0.09375，z 乘 `getAgeScale() = 0.6`。过渡里的插值由 `player_event_ride_camel_*` 对拍。
+    ///
+    /// A few points of `Camel.getPassengerAttachmentPoint` outside transitions: settled and
+    /// standing the back is at `2.375 - 0.375`, seated at `0.945 - 0.375 + 0.2`; with two
+    /// passengers the back seat is at z = -0.7, plus 0.2 for an animal; a baby has its own
+    /// height, minus 0.09375, and z times `getAgeScale() = 0.6`. The interpolation through
+    /// transitions is covered by the `player_event_ride_camel_*` oracle cases.
+    #[test]
+    fn passenger_attachment_follows_pose_seat_and_age() {
+        let time = 1000;
+        let standing = public(false, 0);
+        let at = passenger_attachment(&standing, 0.0, time, 0, 1, false);
+        assert_eq!((at.x, at.y, at.z), (0.0, 2.0, 0.5));
+        let at = passenger_attachment(&standing, 0.0, time, 1, 2, false);
+        assert_eq!((at.y, at.z), (2.0, f64::from(-0.7_f32)));
+        let at = passenger_attachment(&standing, 0.0, time, 1, 2, true);
+        assert_eq!(at.z, f64::from(-0.7_f32 + 0.2));
+        let at = passenger_attachment(&standing, 0.0, time, 0, 1, true);
+        assert_eq!(at.z, 0.5, "the animal bonus needs two passengers");
+
+        let seated = public(false, -1);
+        let at = passenger_attachment(&seated, 0.0, time, 0, 1, false);
+        let back = 1.43_f32 - (1.43_f32 - 0.2);
+        let expected = (f64::from(2.375_f32 - 1.43) - 0.375 + f64::from(back)) as f32;
+        assert_eq!(at.y, f64::from(expected));
+
+        let baby = public(true, 0);
+        let at = passenger_attachment(&baby, 0.0, time, 0, 1, false);
+        assert_eq!(at.y, f64::from((f64::from(1.4_f32) - 0.093_75) as f32));
+        assert_eq!(at.z, f64::from(0.5_f32 * 0.6));
+
+        // 朝向 90 度（面朝 -x）时前座挪到 x = -0.5。 / Facing 90 degrees (-x) moves the
+        // front seat to x = -0.5.
+        let at = passenger_attachment(&standing, 90.0, time, 0, 1, false);
+        assert!((at.x + 0.5).abs() < 1.0e-6 && at.z.abs() < 1.0e-6, "{at:?}");
     }
 }

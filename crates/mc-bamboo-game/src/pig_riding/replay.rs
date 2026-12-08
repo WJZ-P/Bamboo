@@ -108,6 +108,7 @@ fn replay_mount(kind: MobType, setup: i32, item: i32, sneak: bool, seed: i64) ->
         player_uuid: uuid,
         hand: Hand::Main,
         held: held.clone(),
+        other_item: mc_bamboo_data::items::AIR,
         creative: false,
         position: Vec3::new(1.5, 64.0, 0.5),
         player_height: 1.8,

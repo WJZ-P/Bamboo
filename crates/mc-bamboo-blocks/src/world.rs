@@ -6785,7 +6785,12 @@ impl<'a> World<'a> {
                 continue;
             };
             let passenger_public = passenger.clone().split().public;
-            let at = crate::entity::riding::rider_position(&current, &passenger_public, index);
+            let at = crate::entity::riding::rider_position(
+                &current,
+                &passenger_public,
+                index,
+                world.game_time(),
+            );
             passenger.position = at;
             // `AbstractBoat.positionRider` 末尾的 `clampRotation`。
             if matches!(current.kind, crate::entity::KindPublic::Boat(_)) {
@@ -6842,6 +6847,18 @@ impl<'a> World<'a> {
         let Some(list) = entity_passengers(vehicle) else {
             return;
         };
+        // 自己 tick 里死掉 / 被丢弃的载具：效果在 `LivingEntity.remove` 里已经清空。
+        // A vehicle that died or was discarded in its own tick: `LivingEntity.remove` already
+        // cleared its effects.
+        if vehicle.removed && list.iter().any(|&uid| uid < crate::entity::FIRST_ENTITY_ID) {
+            self.level.entities_table_mut().note_departed_vehicle(
+                vehicle.id,
+                crate::entity::DepartedVehicle {
+                    effects: Vec::new(),
+                    passengers: list.clone(),
+                },
+            );
+        }
         self.eject_passenger_ids(&list);
         self.dismount_events(&list, vehicle.position, vehicle.removed);
     }

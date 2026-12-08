@@ -193,6 +193,18 @@ impl Motion {
         self.client_loaded_timeout = 0;
     }
 
+    /// 跨维度到达时换一份新的移动状态，但客户端加载计时照旧：官方只在进服和重生
+    /// （`restartClientLoadTimerAfterRespawn`）时把它设成 60，换维度不动它。
+    ///
+    /// A fresh movement state for a cross-dimension arrival that keeps the client-load
+    /// timer: vanilla sets it to 60 only on joining and respawning
+    /// (`restartClientLoadTimerAfterRespawn`), never on a dimension change.
+    pub(crate) fn renew_keeping_client_load(&mut self, position: Vec3) {
+        let client_loaded_timeout = self.client_loaded_timeout;
+        *self = Self::new(position);
+        self.client_loaded_timeout = client_loaded_timeout;
+    }
+
     /// 把本 tick 的起点和上一个接受的位置都设成 `position`。
     ///
     /// Sets both the start-of-tick position and the last accepted position to `position`.
@@ -338,6 +350,9 @@ pub(crate) fn on_accept_teleportation(
         .expect("上面已经确认过");
     player.set_position(player_grid, awaiting);
     player.motion.last_good = awaiting;
+    // `hasChangedDimension()`：确认了最新的传送，换维度结束。
+    // `hasChangedDimension()`: the latest teleport is confirmed and the dimension change is over.
+    player.teleport.changing_dimension = false;
     // `handlePlayerPositionChange` 对乘客只 `absSnapTo(当前坐标, 包里的朝向)`：上车的位置同步
     // 确认之后，位置仍由 `positionRider` 决定。
     //
@@ -2451,6 +2466,29 @@ impl ReplaySink {
             .iter()
             .filter(|packet| Reader::new(packet).varint().expect("packet id") == PlayerPosition::ID)
             .count() as u32
+    }
+}
+
+#[cfg(test)]
+mod client_load_tests {
+    use super::*;
+
+    /// 跨维度到达换新的移动状态，但加载计时原样留着：走完的不重来，没走完的接着走。
+    ///
+    /// A cross-dimension arrival renews the movement state but keeps the load timer as it was:
+    /// an elapsed timer does not restart and a running one carries on.
+    #[test]
+    fn renewing_after_a_dimension_change_keeps_the_client_load_timer() {
+        let mut motion = Motion::new(Vec3::default());
+        motion.client_loaded_timeout = 17;
+        motion.tick_count = 40;
+        motion.renew_keeping_client_load(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(motion.client_loaded_timeout, 17);
+        assert_eq!(motion.tick_count, 0);
+        assert_eq!(motion.last_good, Vec3::new(1.0, 2.0, 3.0));
+        motion.mark_loaded();
+        motion.renew_keeping_client_load(Vec3::default());
+        assert!(motion.client_loaded());
     }
 }
 

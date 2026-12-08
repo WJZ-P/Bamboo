@@ -1909,6 +1909,7 @@ fn shear_shooter(world: &mut World<'_>, case: &ProjectileCase) -> (bool, Vec<[i6
         player_uuid: ((1_u128 << 64) | 2).to_be_bytes(),
         hand: mc_bamboo_core::Hand::Main,
         held: ItemStack::new(mc_bamboo_data::items::SHEARS, 1),
+        other_item: mc_bamboo_data::items::AIR,
         creative: false,
         player_height: 1.8,
         sneaking: false,

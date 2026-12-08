@@ -66,6 +66,7 @@ fn interact_request(first_id: i32, held: ItemStack) -> MobInteractRequest {
         player_uuid: ((1_u128 << 64) | 3).to_be_bytes(),
         hand: Hand::Main,
         held,
+        other_item: mc_bamboo_data::items::AIR,
         creative: false,
         position: Vec3::new(2.5, 61.0, 0.5),
         player_height: 1.8,

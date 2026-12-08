@@ -130,6 +130,29 @@ fn run(server: &mut Harness, client: &Client, command: &str) -> Vec<Frame> {
     client.take_frames()
 }
 
+/// 像客户端那样确认最近一次传送（排进队列，下一刻处理）：跨维度之后要靠它结束
+/// `isChangingDimension`。
+///
+/// Confirms the latest teleport as a client does (queued for the next tick): after a
+/// cross-dimension trip it ends `isChangingDimension`.
+fn confirm_latest_teleport(server: &mut Harness, client: &Client) {
+    let player = player_mut(server, client.id);
+    let id = player.teleport.latest_id;
+    let at = player.teleport.awaiting_position.expect("有传送等着确认");
+    let (yaw, pitch) = (player.yaw, player.pitch);
+    server.request(
+        client,
+        PlayRequest::AcceptTeleportation {
+            id,
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            yaw,
+            pitch,
+        },
+    );
+}
+
 /// 帧 `id` 第一次出现的下标。
 fn index_of(frames: &[Frame], id: i32) -> Option<usize> {
     frames.iter().position(|frame| frame.id == id)
@@ -379,9 +402,11 @@ fn dying_in_the_nether_respawns_in_the_overworld() {
                 &client,
                 "execute in minecraft:the_nether run tp @s 8.5 70 8.5",
             );
-            // 换维度后客户端重新加载完再发 `player_loaded`，之后 `/kill` 才打得到。
-            // After the dimension change the client loads again and sends `player_loaded`;
-            // only then does `/kill` land.
+            // 换维度后客户端确认新维度的传送（结束 `isChangingDimension`），之后 `/kill`
+            // 才打得到。
+            // After the dimension change the client confirms the teleport in the new
+            // dimension (ending `isChangingDimension`); only then does `/kill` land.
+            confirm_latest_teleport(&mut server, &client);
             server.load_player(&client);
             server.tick();
             run(&mut server, &client, "kill @s");
@@ -715,6 +740,11 @@ fn walk_through_and_back_inner() -> (bool, Vec3) {
         }
     }
     assert!(arrived, "玩家到了下界");
+    // 客户端确认新维度的传送，`isChangingDimension` 结束、传送门冷却才开始走。
+    // The client confirms the teleport in the new dimension: `isChangingDimension` ends and
+    // the portal cooldown starts counting.
+    confirm_latest_teleport(&mut server, &client);
+    server.tick();
     let position = player_mut(&mut server, client.id).position();
     let exit = BlockPos::containing(position);
     let region = region_of(&mut server, client.id);
@@ -1871,4 +1901,80 @@ fn a_minecart_carrying_a_player_crosses_a_nether_portal_together() {
         crate::riding::check_consistency(region).is_empty(),
         "骑乘关系必须双向一致"
     );
+}
+
+/// 换维度不重启客户端加载计时（官方只在进服和重生时设 60）；无敌窗口靠
+/// `isChangingDimension`：跨维度传送确认之前，末影珍珠以外的伤害都挡掉、传送门冷却不走；
+/// 确认（id 对上）之后两样都恢复。改坏确认见 [`Motion::renew_keeping_client_load`] 的单测。
+///
+/// A dimension change does not restart the client-load timer (vanilla sets it to 60 only on
+/// joining and respawning); the invulnerable window comes from `isChangingDimension`: until the
+/// cross-dimension teleport is confirmed every damage but the ender pearl's is blocked and the
+/// portal cooldown stands still; the confirmation with the matching id ends both.
+///
+/// [`Motion::renew_keeping_client_load`]: crate::player_move::Motion::renew_keeping_client_load
+#[test]
+fn changing_dimension_blocks_damage_until_the_teleport_is_confirmed() {
+    use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+
+    let (mut server, client) = precise_world();
+    let id = client.id;
+    run(&mut server, &client, "gamemode survival");
+    assert!(!player_mut(&mut server, id).teleport.changing_dimension);
+    run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp @s 8.5 70 8.5",
+    );
+    assert_eq!(dim_of_player(&server, id), DimId::Nether);
+    let player = player_mut(&mut server, id);
+    assert!(player.motion.client_loaded(), "换维度不重启加载计时");
+    assert!(player.teleport.changing_dimension);
+    player.health.invulnerable_time = 0;
+    player.health.damage_cooldown = 0;
+    player.portal.cooldown = 5;
+    let health = player.health.health;
+
+    let region = region_of(&mut server, id);
+    let generic = DamageSource::environment(DamageKind::Generic);
+    assert!(!crate::player_hurt::hurt_player(
+        region, id, generic, 2.0, &mut None
+    ));
+    assert_eq!(
+        region.players[&id].health.health, health,
+        "换维度途中不吃伤害"
+    );
+    crate::nether_portal::tick_players(region);
+    assert_eq!(region.players[&id].portal.cooldown, 5, "换维度途中冷却不走");
+    let pearl = DamageSource::environment(DamageKind::EnderPearl);
+    assert!(crate::player_hurt::hurt_player(
+        region, id, pearl, 2.0, &mut None
+    ));
+    assert_eq!(
+        region.players[&id].health.health,
+        health - 2.0,
+        "末影珍珠照吃"
+    );
+
+    // 确认一次旧的传送 id 不算数。 / A stale teleport id does not count.
+    let player = &region.players[&id];
+    let (latest, at) = (
+        player.teleport.latest_id,
+        player.teleport.awaiting_position.expect("等着确认"),
+    );
+    let rotation = (player.yaw, player.pitch);
+    crate::player_move::on_accept_teleportation(region, id, latest - 1, at, rotation);
+    assert!(region.players[&id].teleport.changing_dimension);
+    crate::player_move::on_accept_teleportation(region, id, latest, at, rotation);
+    let player = region.players.get_mut(&id).expect("玩家在");
+    assert!(!player.teleport.changing_dimension, "确认之后换维度结束");
+    // 末影珍珠那一下留下的受击冷却清掉。 / Clear the ender pearl hit's damage cooldown.
+    player.health.damage_cooldown = 0;
+    let health = player.health.health;
+    assert!(crate::player_hurt::hurt_player(
+        region, id, generic, 2.0, &mut None
+    ));
+    assert_eq!(region.players[&id].health.health, health - 2.0);
+    crate::nether_portal::tick_players(region);
+    assert_eq!(region.players[&id].portal.cooldown, 4, "确认之后冷却照走");
 }

@@ -1140,7 +1140,75 @@ fn removing_the_vehicle_dismounts_player_and_mob_together() {
         position
     );
     assert!(super::check_consistency(&region).is_empty());
-    // 载具离表之后没有新的 `set_passengers` 包：移除包由实体跟踪发。
+}
+
+/// 官方 `ServerPlayer.removeVehicle` 不看载具还在不在：载具被杀死 / 丢弃以后，骑手照样单独
+/// 收到载具的 `set_passengers`，名单是排在他后面的乘客（`setRemoved` 按名单顺序让乘客下车）；
+/// 杀死和丢弃在 `LivingEntity.remove` 里先清空了效果，不发 `remove_mob_effect`。卸载的载具
+/// 效果还在，逐个发，排在名单前面。
+///
+/// Vanilla `ServerPlayer.removeVehicle` ignores whether the vehicle is still around: after the
+/// vehicle is killed or discarded the rider is still sent its `set_passengers`, listing the
+/// passengers after him (`setRemoved` stops them in list order); killing and discarding clear
+/// the effects first in `LivingEntity.remove`, so no `remove_mob_effect` goes out. An unloaded
+/// vehicle keeps its effects, sent one by one ahead of the list.
+#[test]
+fn a_departed_vehicle_still_sends_the_rider_its_list() {
+    use mc_bamboo_blocks::entity::{Entity, mob::effects::EffectInstance};
+    use mc_bamboo_data::registries::mob_effect;
+    use mc_bamboo_protocol::packet::play::{RemoveMobEffect, SetPassengers};
+
+    for unload in [false, true] {
+        let (mut server, client, horse) = staged_horse();
+        let region = server.region();
+        let at = region.entities.public_at(horse).expect("horse").position;
+        let cow = region.entities.spawn(Entity::cow(at));
+        region.entities.with_mut(horse, |entity| {
+            mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, cow, false);
+            entity.with_mob(|_, mob| {
+                let _ = mob.effects.add(EffectInstance::new(mob_effect::SPEED, 200));
+            });
+        });
+        region
+            .entities
+            .with_mut(cow, |entity| entity.vehicle = Some(horse));
+        assert_eq!(
+            region.entities.public_at(horse).expect("horse").passengers[..],
+            [client.id.0, cow]
+        );
+        let _ = client.take_frames();
+
+        if unload {
+            region.entities.unload(horse);
+        } else {
+            region.entities.remove(horse);
+        }
+        super::tick(region);
+        region.links.flush();
+        let frames = client.take_frames();
+
+        assert_eq!(region.players[&client.id].riding.vehicle, None);
+        let list = frame_of(&SetPassengers {
+            vehicle: horse,
+            passengers: &[cow],
+        });
+        let effect = frame_of(&RemoveMobEffect {
+            entity_id: horse,
+            effect: mob_effect::SPEED,
+        });
+        let list_at = frames.iter().position(|frame| *frame == list);
+        let effect_at = frames.iter().position(|frame| *frame == effect);
+        assert!(
+            list_at.is_some(),
+            "unload {unload}: the rider gets the list"
+        );
+        assert_eq!(effect_at.is_some(), unload, "unload {unload}");
+        assert!(effect_at < list_at, "the effects come first");
+        assert!(
+            region.entities.departed_vehicle(horse).is_none(),
+            "forgotten after the tick"
+        );
+    }
 }
 
 /// `ServerPlayer.saveParentVehicle` / `loadAndSpawnParentVehicle`：骑着带生物乘客

@@ -165,11 +165,16 @@ pub(crate) fn tick_players(region: &mut Region) {
         } else {
             0
         };
-        if let Some(entry) =
-            player
-                .portal
-                .tick(can_use, transition, portal_travel::DelayKind::Player)
-        {
+        // `ServerPlayer.processPortalCooldown`：换维度途中（新维度的传送还没确认）冷却不走。
+        // `ServerPlayer.processPortalCooldown`: the cooldown stands still while changing
+        // dimension (the teleport in the new dimension is unconfirmed).
+        let delay = portal_travel::DelayKind::Player;
+        let entry = if player.teleport.changing_dimension {
+            player.portal.tick_process(can_use, transition, delay)
+        } else {
+            player.portal.tick(can_use, transition, delay)
+        };
+        if let Some(entry) = entry {
             fired.push((id, entry, kind));
         }
     }

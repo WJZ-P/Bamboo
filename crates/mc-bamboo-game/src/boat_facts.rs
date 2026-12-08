@@ -904,6 +904,11 @@ pub fn replay_catalyst_mob_xp(name: &str) -> CatalystMobXpSample {
     let wool_between = name == "catalyst_mob_xp_wool_between";
 
     let mut region = Region::new(2, 20, false);
+    // 经验球 `tryMergeToExisting` 取 `Level.random`；照官方一侧的 `RandomSource.create(1L)`
+    // 固定种子，合不合并每次都一样。
+    // `tryMergeToExisting` draws from `Level.random`; seed it like the official side's
+    // `RandomSource.create(1L)` so merging is the same on every run.
+    region.random = mc_bamboo_blocks::LevelRandom::new(1);
     for x in 0..=12 {
         for z in -3..=5 {
             region
@@ -1602,5 +1607,26 @@ pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
             .counter
             .get(Stat::custom(DAMAGE_DEALT)),
         damage_dealt_dirty,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// 没有催发体时僵尸掉的 1 点经验球合不合并取决于 `Level.random`；回放照官方一侧
+    /// （`RandomSource.create(1L)`）固定种子，连跑多次结果一样。
+    ///
+    /// Without a catalyst, whether the zombie's 1-point orbs merge depends on `Level.random`;
+    /// the replay fixes its seed like the official side (`RandomSource.create(1L)`), so repeated
+    /// runs agree.
+    #[test]
+    fn catalyst_mob_xp_without_catalyst_is_deterministic() {
+        let first = super::replay_catalyst_mob_xp("catalyst_mob_xp_no_catalyst");
+        assert_eq!((first.xp_orbs, first.xp_total), (3, 5));
+        for _ in 0..120 {
+            assert_eq!(
+                super::replay_catalyst_mob_xp("catalyst_mob_xp_no_catalyst"),
+                first
+            );
+        }
     }
 }

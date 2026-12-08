@@ -18,7 +18,7 @@ fn a_spider_skeleton_jockey_sits_at_the_registered_attachment_point() {
     let mut skeleton = entity(2, MobType::Skeleton, 10.0).split().public;
     skeleton.yaw = 0.0;
     // 蜘蛛的 PASSENGER 是 y=0.765，骷髅的 ridingOffset(-0.7) 让 VEHICLE 变成 y=+0.7。
-    let at = rider_position(&spider, &skeleton, 0);
+    let at = rider_position(&spider, &skeleton, 0, 0);
     assert_eq!(at.x, 0.5);
     assert_eq!(at.z, 0.5);
     assert!((at.y - (64.0 + 0.765 - 0.7)).abs() < 1.0e-6, "{at:?}");
@@ -30,7 +30,7 @@ fn a_chicken_jockey_sits_behind_the_chickens_head() {
     chicken.yaw = 0.0;
     let mut zombie = entity(2, MobType::Zombie, 10.0).split().public;
     zombie.yaw = 0.0;
-    let at = rider_position(&chicken, &zombie, 0);
+    let at = rider_position(&chicken, &zombie, 0, 0);
     assert_eq!(at.x, 0.5);
     assert!((at.z - (0.5 - 0.1)).abs() < 1.0e-6, "{at:?}");
     assert!((at.y - (64.0 + 0.7 - 0.7)).abs() < 1.0e-6, "{at:?}");
@@ -49,7 +49,7 @@ fn a_skeleton_rider_uses_the_undead_horse_passenger_point() {
         horse.yaw = 0.0;
         let mut skeleton = entity(2, MobType::Skeleton, 10.0).split().public;
         skeleton.yaw = 0.0;
-        let at = rider_position(&horse, &skeleton, 0);
+        let at = rider_position(&horse, &skeleton, 0, 0);
         assert_eq!(at.x, 0.5, "{mount:?}");
         assert_eq!(at.z, 0.5, "{mount:?}");
         assert!(
@@ -71,7 +71,7 @@ fn a_baby_chicken_jockey_uses_the_baby_vehicle_attachment_point() {
     // 成年鸡的 PASSENGER 点仍是 (0, 0.7, -0.1)，故 y = 64 + 0.7 - 0.1875。
     // The baby zombie's VEHICLE point is 0.1875f (BABY_DIMENSIONS), so the rider
     // sits at y = 64.5125 rather than 64.0 for an adult.
-    let at = rider_position(&chicken, &zombie, 0);
+    let at = rider_position(&chicken, &zombie, 0, 0);
     assert!((at.y - 64.5125).abs() < 1.0e-6, "{at:?}");
 }
 
@@ -80,7 +80,7 @@ fn a_turned_vehicle_rotates_the_attachment_point() {
     let mut chicken = entity(1, MobType::Chicken, 0.5).split().public;
     chicken.yaw = 90.0;
     let zombie = entity(2, MobType::Zombie, 10.0).split().public;
-    let at = rider_position(&chicken, &zombie, 0);
+    let at = rider_position(&chicken, &zombie, 0, 0);
     // `Vec3(0, 0.7, -0.1).yRot(-90°)` → x = +0.1, z = 0。
     assert!((at.x - 0.6).abs() < 1.0e-5, "{at:?}");
     assert!((at.z - 0.5).abs() < 1.0e-5, "{at:?}");

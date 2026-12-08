@@ -405,6 +405,7 @@ fn mob_lead_transfer(entities: usize, rounds: usize) {
         player_uuid: PLAYER_UUID,
         hand: Hand::Main,
         held: ItemStack::empty(),
+        other_item: mc_bamboo_data::items::AIR,
         creative: false,
         position: Vec3::new(-3.5, 64.0, 9.5),
         player_height: 1.8,

@@ -232,6 +232,20 @@ impl PortalState {
         if self.on_cooldown() {
             self.cooldown -= 1;
         }
+        self.tick_process(can_use, transition, delay)
+    }
+
+    /// [`Self::tick`] 去掉开头的 `processPortalCooldown`：`ServerPlayer` 换维度途中冷却不走，
+    /// 计时照常。
+    ///
+    /// [`Self::tick`] without the leading `processPortalCooldown`: a `ServerPlayer` changing
+    /// dimension keeps its cooldown while the timer runs on.
+    pub fn tick_process(
+        &mut self,
+        can_use: bool,
+        transition: i32,
+        delay: DelayKind,
+    ) -> Option<BlockPos> {
         let process = self.process.as_mut()?;
         let fire = if process.inside_this_tick {
             process.inside_this_tick = false;

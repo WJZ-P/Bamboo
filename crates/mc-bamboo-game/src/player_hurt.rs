@@ -508,16 +508,18 @@ fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSour
     }
 }
 
-/// `ServerPlayer.isInvulnerableTo` 里能在这里判的部分：客户端还没加载完；
-/// `LivingEntity.isInvulnerableTo` 的 `EnchantmentHelper.isImmuneToDamage`（冰霜行者踩岩浆块）；
-/// 再按伤害标签依次看 `drowning_damage`、`fall_damage`（滴水石也在 `#is_fall` 里）、
-/// `fire_damage`、`freeze_damage` 四条规则：命中哪个标签就由那条规则定，后面的不再看。
+/// `ServerPlayer.isInvulnerableTo` 里能在这里判的部分：客户端还没加载完；换维度途中
+/// （末影珍珠除外）；`LivingEntity.isInvulnerableTo` 的 `EnchantmentHelper.isImmuneToDamage`
+/// （冰霜行者踩岩浆块）；再按伤害标签依次看 `drowning_damage`、`fall_damage`（滴水石也在
+/// `#is_fall` 里）、`fire_damage`、`freeze_damage` 四条规则：命中哪个标签就由那条规则定，
+/// 后面的不再看。
 ///
 /// The part of `ServerPlayer.isInvulnerableTo` decided here: a client that has not finished
-/// loading; `LivingEntity.isInvulnerableTo`'s `EnchantmentHelper.isImmuneToDamage` (frost walker
-/// on magma blocks); then, by damage tag in turn, the `drowning_damage`, `fall_damage`
-/// (stalagmites are `#is_fall` too), `fire_damage` and `freeze_damage` rules: the first matching
-/// tag's rule decides.
+/// loading; a dimension change in progress (but for ender pearls);
+/// `LivingEntity.isInvulnerableTo`'s `EnchantmentHelper.isImmuneToDamage` (frost walker on magma
+/// blocks); then, by damage tag in turn, the `drowning_damage`, `fall_damage` (stalagmites are
+/// `#is_fall` too), `fire_damage` and `freeze_damage` rules: the first matching tag's rule
+/// decides.
 pub(crate) fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -> bool {
     use mc_bamboo_blocks::entity::mob::damage;
     use mc_bamboo_data::gamerules;
@@ -528,6 +530,15 @@ pub(crate) fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &Dama
         // `ServerPlayer.isInvulnerableTo`'s `!connection.hasClientLoaded()`: after joining or
         // respawning, no damage lands until the client sends `player_loaded` (or 60 ticks pass).
         if !player.motion.client_loaded() {
+            return true;
+        }
+        // `isChangingDimension() && !source.is(ENDER_PEARL)`：跨维度传送还没被确认时，
+        // 末影珍珠以外的伤害都挡掉。
+        // `isChangingDimension() && !source.is(ENDER_PEARL)`: until the cross-dimension teleport
+        // is confirmed, every damage but the ender pearl's is blocked.
+        if player.teleport.changing_dimension
+            && kind != mc_bamboo_blocks::entity::mob::DamageKind::EnderPearl
+        {
             return true;
         }
         let empty = mc_bamboo_protocol::item::ItemStack::empty();

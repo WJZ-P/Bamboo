@@ -495,20 +495,7 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
             })
         });
     }
-    // 官方 `StartRidingTrigger.trigger(ServerPlayer)`。
-    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
-    ride_event(
-        region,
-        id,
-        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
-        vehicle,
-    );
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:started_riding",
-        serde_json::json!({}),
-    );
+    started_riding(region, id.0, vehicle);
     after_start_riding(region, id, vehicle);
 }
 
@@ -562,19 +549,7 @@ fn mount_minecart(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
-    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
-    ride_event(
-        region,
-        id,
-        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
-        vehicle,
-    );
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:started_riding",
-        serde_json::json!({}),
-    );
+    started_riding(region, id.0, vehicle);
     after_start_riding(region, id, vehicle);
 }
 
@@ -621,19 +596,7 @@ fn mount_cushion(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
-    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
-    ride_event(
-        region,
-        id,
-        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
-        vehicle,
-    );
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:started_riding",
-        serde_json::json!({}),
-    );
+    started_riding(region, id.0, vehicle);
     after_start_riding(region, id, vehicle);
 }
 
@@ -700,19 +663,7 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
-    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
-    ride_event(
-        region,
-        id,
-        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
-        vehicle,
-    );
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:started_riding",
-        serde_json::json!({}),
-    );
+    started_riding(region, id.0, vehicle);
     after_start_riding(region, id, vehicle);
 }
 
@@ -1038,6 +989,47 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
     true
 }
 
+/// `Entity.startRiding(vehicle, force, true)` 在 `addPassenger` 之后的两步：乘客发
+/// `ENTITY_MOUNT`（载具的坐标），再给载具的间接乘客（`getIndirectPassengersStream`，按名单
+/// 先序）里每名玩家触发 `started_riding`，不只是刚上去的那一个。
+///
+/// The two steps `Entity.startRiding(vehicle, force, true)` takes after `addPassenger`: the
+/// passenger posts `ENTITY_MOUNT` (at the vehicle), then every player among the vehicle's
+/// indirect passengers (`getIndirectPassengersStream`, list pre-order) triggers
+/// `started_riding`, not only the one who just got on.
+pub(crate) fn started_riding(region: &mut Region, passenger: EntityUid, vehicle: EntityUid) {
+    vehicle_event(
+        region,
+        passenger,
+        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
+        vehicle,
+    );
+    let mut riders = Vec::new();
+    let mut pending: Vec<EntityUid> = region
+        .entities
+        .public_at(vehicle)
+        .map(|public| public.passengers.iter().rev().copied().collect())
+        .unwrap_or_default();
+    while let Some(uid) = pending.pop() {
+        // 按玩家表认人，不按 ID 段：玩家不会再载人，这一支就到头了。
+        // Players are found in the player table, not by id range; nobody rides a player, so
+        // this branch ends here.
+        if region.players.contains_key(&PlayerId(uid)) {
+            riders.push(PlayerId(uid));
+        } else if let Some(public) = region.entities.public_at(uid) {
+            pending.extend(public.passengers.iter().rev().copied());
+        }
+    }
+    for rider in riders {
+        crate::advancement_triggers::record(
+            region,
+            rider,
+            "minecraft:started_riding",
+            serde_json::json!({}),
+        );
+    }
+}
+
 /// `level.gameEvent(passenger, ENTITY_MOUNT / ENTITY_DISMOUNT, vehicle.position)`。载具已经
 /// 不在实体表里时没有坐标可用，不发。
 ///
@@ -1046,6 +1038,16 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
 fn ride_event(
     region: &mut Region,
     id: PlayerId,
+    event: mc_bamboo_blocks::game_event::GameEvent,
+    vehicle: EntityUid,
+) {
+    vehicle_event(region, id.0, event, vehicle);
+}
+
+/// [`ride_event`] 的乘客可以是任何实体。 / [`ride_event`] for any passenger entity.
+fn vehicle_event(
+    region: &mut Region,
+    source: EntityUid,
     event: mc_bamboo_blocks::game_event::GameEvent,
     vehicle: EntityUid,
 ) {
@@ -1062,7 +1064,7 @@ fn ride_event(
         if !world.has_game_event_observers() {
             return;
         }
-        world.game_event_with_entity(event, at, Some(id.0), None);
+        world.game_event_with_entity(event, at, Some(source), None);
         world.into_effects()
     };
     crate::interaction::send_effects(region, None, &effects);
@@ -1107,11 +1109,12 @@ pub(crate) fn interacted_event(
 
 /// `OPEN_INVENTORY`：骑着驯服的马科时打开坐骑物品栏。官方
 /// `AbstractHorse.openCustomInventoryScreen` 的条件是「没人在骑，或者骑的就是这名玩家」
-/// 再加 `isTamed()`；骑着的时候前一半恒真。
+/// 再加 `isTamed()`；骑着的时候前一半恒真。骆驼（和尸壳骆驼）覆写成直接打开，什么都不看。
 ///
 /// `OPEN_INVENTORY`: open the mount's inventory while riding a tamed equine.
 /// Vanilla `AbstractHorse.openCustomInventoryScreen` needs "not ridden, or ridden
-/// by this player" and `isTamed()`; the first half is always true while riding.
+/// by this player" and `isTamed()`; the first half is always true while riding. Camels (and
+/// camel husks) override it to open outright, checking nothing.
 pub(crate) fn open_vehicle_inventory(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get(&id) else {
         return;
@@ -1131,9 +1134,13 @@ pub(crate) fn open_vehicle_inventory(region: &mut Region, id: PlayerId) {
         crate::menu::open_entity_container(region, id, vehicle);
         return;
     }
-    let KindPublic::Mob(_) = &public.kind else {
+    let KindPublic::Mob(mob) = &public.kind else {
         return;
     };
+    if mob.mob_type.is_camel() {
+        crate::menu::station::open_mount(region, id, vehicle);
+        return;
+    }
     if !public.passengers.contains(&id.0) {
         return;
     }
@@ -1186,14 +1193,32 @@ fn passenger_offset(
 }
 
 /// 官方 `Entity.positionRider`：载具的乘客挂点减去玩家缩放后的
-/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`（0.6 格）。
+/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`（0.6 格）。`time` 是 `getGameTime()`：骆驼背的高度随
+/// 坐下 / 站起的过渡变。
 ///
 /// Vanilla `Entity.positionRider`: the vehicle's passenger point minus the player's scaled
-/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT` (0.6 blocks).
-fn seat(public: &mc_bamboo_blocks::entity::EntityPublic, id: PlayerId, scale: f32) -> Vec3 {
+/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT` (0.6 blocks). `time` is `getGameTime()`: a camel's back
+/// moves through its sit / stand transitions.
+fn seat(
+    public: &mc_bamboo_blocks::entity::EntityPublic,
+    id: PlayerId,
+    scale: f32,
+    time: i64,
+) -> Vec3 {
     let listed = &public.passengers;
     let index = listed.iter().position(|&uid| uid == id.0).unwrap_or(0);
     let offset = match &public.kind {
+        // 玩家不是 `Animal`。 / A player is no `Animal`.
+        KindPublic::Mob(mob) if mob.mob_type.is_camel() => {
+            mc_bamboo_blocks::entity::mob::camel::passenger_attachment(
+                mob,
+                public.yaw,
+                time,
+                index,
+                listed.len(),
+                false,
+            )
+        }
         KindPublic::Mob(mob) => passenger_offset(mob, public.yaw, index),
         KindPublic::Boat(boat) => {
             // 玩家不是动物；`passenger_attachment_point` 已按 `-yRot` 旋转。
@@ -1241,7 +1266,7 @@ pub(crate) fn after_start_riding(region: &mut Region, id: PlayerId, vehicle: Ent
         return;
     };
     let scale = player.attributes.value(attribute::SCALE) as f32;
-    let at = seat(public, id, scale);
+    let at = seat(public, id, scale, region.tick.game_time());
     crate::movement::teleport_onto_vehicle(
         player,
         &mut region.links,
@@ -1276,14 +1301,46 @@ pub(crate) fn after_start_riding(region: &mut Region, id: PlayerId, vehicle: Ent
 }
 
 /// `ServerPlayer.removeVehicle` 在 `Entity.removeVehicle` 之后补的包：载具是生物时把它的效果
-/// 逐个 `remove_mob_effect`，再单独给这名玩家发一次载具的 `set_passengers`。载具已经不在实体表里时
-/// 没有名单可发，什么都不做。
+/// 逐个 `remove_mob_effect`，再单独给这名玩家发一次载具的 `set_passengers`。官方不看载具还在
+/// 不在世界里；载具已经离表时按它离表时记下的样子发（[`DepartedVehicle`]）：名单是排在这名
+/// 玩家后面的乘客，官方 `setRemoved` 就是按名单顺序一个个让乘客下车的。
 ///
 /// The packets `ServerPlayer.removeVehicle` adds after `Entity.removeVehicle`: a
 /// `remove_mob_effect` per effect of a living vehicle, then the vehicle's `set_passengers` to
-/// this player alone. Nothing is sent once the vehicle has left the entity table.
+/// this player alone. Vanilla does not care whether the vehicle is still in the world; once it
+/// has left the entity table, they are sent from the record kept when it left
+/// ([`DepartedVehicle`]): the list holds the passengers after this player, since vanilla
+/// `setRemoved` stops them one by one in list order.
+///
+/// [`DepartedVehicle`]: mc_bamboo_blocks::entity::DepartedVehicle
 fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     let Some(public) = region.entities.public_at(vehicle) else {
+        let Some(departed) = region.entities.departed_vehicle(vehicle) else {
+            return;
+        };
+        for &effect in &departed.effects {
+            region.links.send(
+                id,
+                &mc_bamboo_protocol::packet::play::RemoveMobEffect {
+                    entity_id: vehicle,
+                    effect,
+                },
+            );
+        }
+        let after = departed
+            .passengers
+            .iter()
+            .position(|&uid| uid == id.0)
+            .map_or(&departed.passengers[..], |at| {
+                &departed.passengers[at + 1..]
+            });
+        region.links.send(
+            id,
+            &mc_bamboo_protocol::packet::play::SetPassengers {
+                vehicle,
+                passengers: after,
+            },
+        );
         return;
     };
     if let KindPublic::Mob(mob) = &public.kind {
@@ -1356,7 +1413,7 @@ pub(crate) fn tick(region: &mut Region) {
             (
                 public.passengers.contains(&id.0),
                 public.position,
-                seat(public, id, scale),
+                seat(public, id, scale, region.tick.game_time()),
                 crate::stats::movement::vehicle_stat(&public.kind),
             )
         };
@@ -1426,6 +1483,9 @@ pub(crate) fn tick(region: &mut Region) {
             }
         }
     }
+    // 离表载具的记录只给上面这两趟下车用。 / The departed vehicle records only serve the
+    // dismounts above.
+    region.entities.clear_departed_vehicles();
     debug_assert!(
         check_consistency(region).is_empty(),
         "riding links disagree: {:?}",

@@ -4622,6 +4622,7 @@ impl Report {
                         player_uuid: uuid,
                         hand: mc_bamboo_core::Hand::Main,
                         held: held.clone(),
+                        other_item: mc_bamboo_data::items::AIR,
                         creative: creative != 0,
                         position: Vec3::new(
                             f64::from_bits(player.x as u64),
