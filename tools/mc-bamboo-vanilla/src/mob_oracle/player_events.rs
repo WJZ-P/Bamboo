@@ -153,10 +153,12 @@ impl Report {
         {
             self.mismatch(format!("{name}: the official leaf never reached FULL"));
         }
-        // 覆盖检查：蜂蜜块的场景里官方真的滑过（放过滑落声）、落了地，落地时没有受伤。
-        // Coverage: in the honey scenes the official player really slid (the slide sound
-        // played) and landed, without getting hurt.
-        if name.contains("honey") {
+        // 覆盖检查：蜂蜜块滑落的场景里官方真的滑过（放过滑落声）、落了地，落地时没有受伤。
+        // 喝蜂蜜瓶的场景名字里也有 honey，不算。
+        // Coverage: in the honey slide scene the official player really slid (the slide sound
+        // played) and landed, without getting hurt. The honey bottle scenes also mention honey
+        // and are left out.
+        if name.contains("honey_slide") {
             let slide = i64::from(mc_bamboo_data::sounds::sound_event(
                 "minecraft:block.honey_block.slide",
             ));
