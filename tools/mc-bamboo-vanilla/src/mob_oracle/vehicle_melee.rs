@@ -18,7 +18,12 @@ use super::*;
 #[serde(rename_all = "camelCase")]
 pub(super) struct VehicleMeleeCase {
     name: String,
-    /// 0 船、1 矿车、2 永久无敌的船。 / 0 boat, 1 minecart, 2 permanently invulnerable boat.
+    /// 0 船、1 矿车、2 永久无敌的船……6 起长矛穿刺，9 下落方块，10–13 `Invulnerable` 的下落方块、
+    /// 点燃的 TNT、潜影弹、风弹（见 `MobOracle.playVehicleMelee`）。
+    ///
+    /// 0 boat, 1 minecart, 2 permanently invulnerable boat, ...; spear stabs from 6 on, 9 a
+    /// falling block, 10–13 an `Invulnerable` falling block, primed TNT, shulker bullet and wind
+    /// charge (see `MobOracle.playVehicleMelee`).
     kind: i32,
     item: i32,
     /// `[附魔名, 等级]`。 / `[enchantment, level]`.
@@ -31,9 +36,11 @@ pub(super) struct VehicleMeleeCase {
     /// 攻击者这一下收到的包（base64，包 ID + 包体）。
     /// The packets the attacker received for the hit (base64 of id + body).
     packets: Vec<String>,
-    /// 目标还在时 `[伤害位, 受伤时间, 受伤方向, dx, dy, dz, 火刻数]`，速度是原始位。
+    /// 目标还在时 `[伤害位, 受伤时间, 受伤方向, dx, dy, dz, 火刻数]`，速度是原始位；下落方块和
+    /// 点燃的 TNT 的第一位是有没有 `markHurt`。
     /// `[damage bits, hurt time, hurt dir, dx, dy, dz, fire ticks]` while the target is
-    /// present, velocity as raw bits.
+    /// present, velocity as raw bits; for falling blocks and primed TNT the first slot is
+    /// whether it marked hurt.
     target: Option<[i64; 7]>,
     exhaustion: i32,
     delta: [i64; 3],

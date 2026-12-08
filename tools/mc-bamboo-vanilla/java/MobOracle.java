@@ -33391,12 +33391,29 @@ public final class MobOracle {
                 "projectile_vehicle_wither_skull_stand",
                 "projectile_vehicle_dragon_fireball_stand",
                 "projectile_vehicle_wind_charge_stand",
+                // 第五批：`FallingBlockEntity.hurtServer` 不在 `isInvulnerableToBase` 时 `markHurt`
+                // （`syncVelocity`），雪球的 0 点伤害也算；`locked` 前缀的目标 `Invulnerable`：
+                // 下落方块不再 `markHurt`（大火球的直接命中和爆炸都一样），潜影弹的
+                // `hurtServer` 不看无敌、照碎。
+                // Batch five: `FallingBlockEntity.hurtServer` marks hurt (`syncVelocity`) unless
+                // `isInvulnerableToBase`, even for a snowball's zero damage; `locked` targets are
+                // `Invulnerable`: the falling block stops marking hurt (for the large fireball's
+                // direct hit and its blast alike), while `ShulkerBullet.hurtServer` ignores
+                // invulnerability and still breaks.
+                "projectile_vehicle_snowball_sand",
+                "projectile_vehicle_snowball_lockedsand",
+                "projectile_vehicle_large_fireball_lockedsand",
+                "projectile_vehicle_snowball_lockedbullet",
         };
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             String rest = name.substring("projectile_vehicle_".length());
             String targetName = rest.substring(rest.lastIndexOf('_') + 1);
+            boolean locked = targetName.startsWith("locked");
+            if (locked) {
+                targetName = targetName.substring("locked".length());
+            }
             String projName = rest.substring(0, rest.lastIndexOf('_'));
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
@@ -33441,7 +33458,7 @@ public final class MobOracle {
                         world, 4.5, 64.0, 1.5);
             }
             target.setPos(4.5, 64.0, 1.5);
-            if (targetName.equals("invulnerable")) {
+            if (targetName.equals("invulnerable") || locked) {
                 target.setPermanentlyInvulnerable(true);
             }
             setRandom(target, 7L);
@@ -33520,7 +33537,11 @@ public final class MobOracle {
                             + ":" + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y)
                             + "," + Double.doubleToRawLongBits(d.z));
                 } else {
-                    frames.add(tick + ":present");
+                    // 非载具目标这一刻有没有 `markHurt`；`ServerEntity.sendChanges` 发过速度同步就清掉。
+                    // Whether a non-vehicle target marked hurt this tick; `ServerEntity.sendChanges`
+                    // clears it once the velocity is sent.
+                    frames.add(tick + ":present:" + (target.syncVelocity ? 1 : 0));
+                    target.syncVelocity = false;
                 }
                 Vec3 p = proj.position();
                 projFrames.add(tick + ":" + proj.isRemoved() + "@" + p.x + "," + p.y + "," + p.z);
@@ -33624,6 +33645,17 @@ public final class MobOracle {
                 {"vehicle_melee_spear_cooldown_zombie", 6, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
                 {"vehicle_melee_spear_interaction", 7, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
                 {"vehicle_melee_spear_fireball", 8, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                // 9 下落方块（`hurtOrSimulate` → `markHurt`）；10 起 `Invulnerable`，
+                // `isInvulnerableToPiercingWeapon` 让长矛穿过去：10 下落方块、11 点燃的 TNT、
+                // 12 潜影弹、13 风弹。
+                // 9 a falling block (`hurtOrSimulate` → `markHurt`); from 10 on `Invulnerable`, so
+                // `isInvulnerableToPiercingWeapon` lets the spear pass: 10 a falling block, 11 primed
+                // TNT, 12 a shulker bullet, 13 a wind charge.
+                {"vehicle_melee_spear_sand", 9, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_invulnerable_sand", 10, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_invulnerable_tnt", 11, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_invulnerable_bullet", 12, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
+                {"vehicle_melee_spear_invulnerable_wind_charge", 13, Items.IRON_SPEAR, new String[0], 100, false, 0.0, true},
         };
         java.lang.reflect.Field dirtyField = net.minecraft.stats.ServerStatsCounter.class.getDeclaredField("dirty");
         dirtyField.setAccessible(true);
@@ -33663,7 +33695,28 @@ public final class MobOracle {
             world.particlePackets = true;
 
             Entity target;
-            if (kind == 6) {
+            if (kind >= 9) {
+                // 都放在眼睛高度（65.62）上，`new X(type, level)` 不带初速。
+                // All at eye height (65.62); `new X(type, level)` starts still.
+                if (kind == 9 || kind == 10) {
+                    target = new net.minecraft.world.entity.item.FallingBlockEntity(EntityTypes.FALLING_BLOCK, world);
+                    target.setPos(0.5, 65.0, 2.5);
+                } else if (kind == 11) {
+                    target = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, world);
+                    target.setPos(0.5, 65.0, 2.5);
+                } else if (kind == 12) {
+                    target = new net.minecraft.world.entity.projectile.ShulkerBullet(EntityTypes.SHULKER_BULLET, world);
+                    target.setPos(0.5, 65.5, 2.5);
+                } else {
+                    target = EntityTypes.WIND_CHARGE.create(world, EntitySpawnReason.COMMAND);
+                    target.setPos(0.5, 65.5, 2.5);
+                    target.setDeltaMovement(Vec3.ZERO);
+                }
+                target.setId(FIRST_ID);
+                if (kind >= 10) {
+                    target.setPermanentlyInvulnerable(true);
+                }
+            } else if (kind == 6) {
                 // 受伤冷却：`damageCooldownTime > 10` 且伤害不超过 `lastHurt` 时 `hurtServer` 是假。
                 // Hurt cooldown: `hurtServer` is false while `damageCooldownTime > 10` and the
                 // damage does not exceed `lastHurt`.
@@ -33795,6 +33848,14 @@ public final class MobOracle {
                 targetState = "[" + Float.floatToRawIntBits(living.getHealth()) + "," + living.hurtTime + ",0,"
                         + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y) + ","
                         + Double.doubleToRawLongBits(d.z) + "," + living.getRemainingFireTicks() + "]";
+            } else if (!target.isRemoved() && (target instanceof net.minecraft.world.entity.item.FallingBlockEntity
+                    || target instanceof net.minecraft.world.entity.item.PrimedTnt)) {
+                // 下落方块和点燃的 TNT：`[有没有 markHurt, 0, 0, dx, dy, dz, 火刻数]`。
+                // Falling blocks and primed TNT: `[marked hurt, 0, 0, dx, dy, dz, fire ticks]`.
+                Vec3 d = target.getDeltaMovement();
+                targetState = "[" + (target.syncVelocity ? 1 : 0) + ",0,0," + Double.doubleToRawLongBits(d.x) + ","
+                        + Double.doubleToRawLongBits(d.y) + "," + Double.doubleToRawLongBits(d.z) + ","
+                        + target.getRemainingFireTicks() + "]";
             } else if (!target.isRemoved() && (target instanceof net.minecraft.world.entity.Interaction
                     || target instanceof net.minecraft.world.entity.projectile.Projectile)) {
                 // 交互实体和投射物：`[0, 0, 0, dx, dy, dz, 火刻数]`。

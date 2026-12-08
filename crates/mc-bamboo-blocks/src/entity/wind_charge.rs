@@ -99,6 +99,12 @@ pub struct WindCharge {
     pub no_deflect_ticks: i32,
     pub needs_sync: bool,
     pub sync_velocity: bool,
+    /// `Entity.invulnerable`（存档 `Invulnerable`）：`AbstractHurtingProjectile.hurtServer` 恒假，
+    /// 只有长矛看它（`isInvulnerableToPiercingWeapon`）。
+    ///
+    /// `Entity.invulnerable` (saved as `Invulnerable`): `AbstractHurtingProjectile.hurtServer` is
+    /// always false, so only spears read it (`isInvulnerableToPiercingWeapon`).
+    pub invulnerable: bool,
 }
 
 impl WindCharge {

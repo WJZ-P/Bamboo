@@ -17,10 +17,11 @@ use super::*;
 pub(super) struct ProjectileVehicleCase {
     name: String,
     /// 载具：`刻:伤害位:受伤时间:受伤方向:火刻数:引信:dx,dy,dz`（速度是原始位，不是 TNT 矿车时
-    /// 引信记 -1）；移除后 `刻:removed`；末影水晶 `刻:present`。
+    /// 引信记 -1）；移除后 `刻:removed`；别的目标 `刻:present:这一刻有没有 markHurt`。
     ///
     /// Vehicles: `tick:damageBits:hurtTime:hurtDir:fireTicks:fuse:dx,dy,dz` (velocity as raw
-    /// bits, fuse -1 unless a TNT cart); `tick:removed` once removed; `tick:present` for a crystal.
+    /// bits, fuse -1 unless a TNT cart); `tick:removed` once removed; other targets
+    /// `tick:present:markedHurtThisTick`.
     frames: Vec<String>,
     /// `刻:已移除@x,y,z`。 / `tick:removed@x,y,z`.
     projectile: Vec<String>,
@@ -73,6 +74,12 @@ impl Report {
             self.mismatch(format!("{name}: unknown case"));
             return;
         };
+        // `locked` 前缀：目标 `setPermanentlyInvulnerable(true)`。
+        // A `locked` prefix makes the target `setPermanentlyInvulnerable(true)`.
+        let (locked, target_name) = match target_name.strip_prefix("locked") {
+            Some(target_name) => (true, target_name),
+            None => (false, target_name),
+        };
         let mut level = super::arrow_deflect::projectile_level(1 << 24);
         level
             .entities
@@ -116,10 +123,12 @@ impl Report {
                 }
                 _ => Entity::new(EntityKind::EndCrystal(Box::default()), at),
             };
-            if target_name == "invulnerable"
-                && let EntityKind::Boat(boat) = &mut entity.kind
-            {
-                boat.invulnerable = true;
+            match &mut entity.kind {
+                EntityKind::Boat(boat) if target_name == "invulnerable" => boat.invulnerable = true,
+                EntityKind::FallingBlock(falling) => falling.invulnerable = locked,
+                EntityKind::Tnt(tnt) => tnt.invulnerable = locked,
+                EntityKind::ShulkerBullet(bullet) => bullet.invulnerable = locked,
+                _ => {}
             }
             let target = world.spawn_entity(entity);
             world.with_entity_mut(target, &mut |e| e.random = JavaRandom::new(7));
@@ -242,6 +251,10 @@ impl Report {
         let mut level_events = Vec::new();
         let mut events = Vec::new();
         let mut last_proj: Option<Entity> = None;
+        let mut hurt_seen = level
+            .entities
+            .get(target)
+            .map_or(0, |entity| entity.split().public.outside_sync.hurt);
         for tick in 1..=4_i64 {
             ticks.set_time(1000 + tick);
             {
@@ -320,7 +333,12 @@ impl Report {
                             -1
                         },
                     ),
-                    _ => format!("{tick}:present"),
+                    _ => {
+                        let hurt = entity.clone().split().public.outside_sync.hurt;
+                        let marked = u8::from(hurt != hurt_seen);
+                        hurt_seen = hurt;
+                        format!("{tick}:present:{marked}")
+                    }
                 },
             });
             let current = level.entities.get(proj).or_else(|| last_proj.clone());

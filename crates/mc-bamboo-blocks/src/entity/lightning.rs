@@ -465,6 +465,10 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
                     world.entities_mut().put_entity(entity);
                 }
             }
+            // 下落方块走基类 `Entity.thunderHit`：着火，再 `hurtServer` → `markHurt`。
+            // A falling block takes the base `Entity.thunderHit`: fire, then `hurtServer` →
+            // `markHurt`.
+            KindPublic::FallingBlock { .. } => general_thunder_hit(world, uid, source),
             // 非生物实体也走 `Entity.thunderHit`；Bamboo 的非生物实体没有血量，只处理着火。
             _ => set_remaining_fire(world, uid, |left| left + 1),
         }
@@ -683,5 +687,34 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         power_lightning_rod(&mut world, pos);
         assert!(world.block_state(pos).is(blocks::STONE));
+    }
+
+    /// 下落方块被闪电劈：基类 `Entity.thunderHit` 着火刻数加一，再 `hurtServer` →
+    /// `markHurt`；`Invulnerable` 的照样着火，但不 `markHurt`。
+    ///
+    /// Lightning on a falling block: the base `Entity.thunderHit` adds one fire tick, then
+    /// `hurtServer` marks hurt; an `Invulnerable` one still burns but does not mark hurt.
+    #[test]
+    fn lightning_marks_a_falling_block_hurt_unless_invulnerable() {
+        for invulnerable in [false, true] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let uid = world.spawn_falling_block(BlockPos::new(0, 70, 0), BlockState(blocks::SAND));
+            world.with_entity_mut(uid, &mut |entity| {
+                if let EntityKind::FallingBlock(data) = &mut entity.kind {
+                    data.invulnerable = invulnerable;
+                }
+            });
+            let before = world.entity(uid).expect("下落方块");
+            let public = world.level().entity_public(uid).expect("下落方块");
+            thunder_hit(&mut world, &public, [0; 16]);
+            let after = world.entity(uid).expect("下落方块");
+            assert_eq!(after.remaining_fire_ticks, before.remaining_fire_ticks + 1);
+            assert_eq!(
+                after.outside_sync.hurt != before.outside_sync.hurt,
+                !invulnerable
+            );
+        }
     }
 }

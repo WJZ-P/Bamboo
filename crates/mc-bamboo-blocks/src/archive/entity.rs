@@ -143,6 +143,10 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindState::Painting(painting) => painting.invulnerable,
         crate::entity::KindState::ItemFrame(frame) => frame.invulnerable,
         crate::entity::KindState::LeashKnot(knot) => knot.invulnerable,
+        crate::entity::KindState::FallingBlock(falling) => falling.invulnerable,
+        crate::entity::KindState::Tnt { invulnerable, .. } => *invulnerable,
+        crate::entity::KindState::ShulkerBullet(bullet) => bullet.invulnerable,
+        crate::entity::KindState::WindCharge(charge) => charge.invulnerable,
         _ => {
             matches!(&public.kind, crate::entity::KindPublic::EndCrystal(crystal) if crystal.invulnerable)
                 || base.is_some_and(|base| base.invulnerable)
@@ -821,7 +825,9 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             ))),
             "minecraft:llama_spit" => EntityKind::LlamaSpit(Box::new(spit::read(tag, rotation[1]))),
             "minecraft:shulker_bullet" => {
-                EntityKind::ShulkerBullet(Box::new(shulker_bullet::read(tag, rotation[1])))
+                let mut bullet = shulker_bullet::read(tag, rotation[1]);
+                bullet.invulnerable = tag::bool_or(tag, "Invulnerable", false);
+                EntityKind::ShulkerBullet(Box::new(bullet))
             }
             "minecraft:evoker_fangs" => EntityKind::EvokerFangs(Box::new(
                 super::super::entity::evoker_fangs::EvokerFangs::new(
@@ -937,12 +943,14 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     Some(data @ Tag::Compound(_)) => Some(Box::new(data.clone())),
                     _ => None,
                 };
+                falling.invulnerable = tag::bool_or(tag, "Invulnerable", false);
                 EntityKind::FallingBlock(falling)
             }
             "minecraft:tnt" => EntityKind::Tnt(PrimedTnt {
                 fuse: i32::from(tag::short_or(tag, "fuse", 80)),
                 owner: None,
                 owner_uuid: arrow::uuid_from(tag, "owner"),
+                invulnerable: tag::bool_or(tag, "Invulnerable", false),
             }),
             "minecraft:item" => {
                 let stack = match tag::field(tag, "Item") {
@@ -982,6 +990,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     pitch: rotation[1],
                     left_owner: tag::bool_or(tag, "LeftOwner", false),
                     has_been_shot: tag::bool_or(tag, "HasBeenShot", false),
+                    invulnerable: tag::bool_or(tag, "Invulnerable", false),
                     ..crate::entity::wind_charge::WindCharge::new(variant)
                 }))
             }

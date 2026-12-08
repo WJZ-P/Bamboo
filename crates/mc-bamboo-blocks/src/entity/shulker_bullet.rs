@@ -91,6 +91,12 @@ pub struct ShulkerBullet {
     ///
     /// `Entity.needsSync`: set when a new heading is picked, cleared next tick.
     pub needs_sync: bool,
+    /// `Entity.invulnerable`（存档 `Invulnerable`）：`ShulkerBullet.hurtServer` 不看它，挨打照碎；
+    /// 只有长矛穿过去（`isInvulnerableToPiercingWeapon`）。
+    ///
+    /// `Entity.invulnerable` (saved as `Invulnerable`): `ShulkerBullet.hurtServer` ignores it and
+    /// breaks on any hit; only spears pass through (`isInvulnerableToPiercingWeapon`).
+    pub invulnerable: bool,
 }
 
 impl ShulkerBullet {

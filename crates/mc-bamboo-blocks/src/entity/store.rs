@@ -445,6 +445,7 @@ impl Default for KindState {
         Self::Tnt {
             owner: None,
             owner_uuid: None,
+            invulnerable: false,
         }
     }
 }
@@ -456,6 +457,9 @@ pub enum KindState {
     Tnt {
         owner: Option<EntityUid>,
         owner_uuid: Option<[u8; 16]>,
+        /// `Entity.invulnerable`，见 [`super::PrimedTnt::invulnerable`]。
+        /// `Entity.invulnerable`, see [`super::PrimedTnt::invulnerable`].
+        invulnerable: bool,
     },
     Item(ItemState),
     /// 经验球自己的字段（年龄、健康、数量、跟随的玩家）。
@@ -539,6 +543,9 @@ pub struct FallingBlockState {
     pub fall_damage_max: i32,
     /// `blockData`（`TileEntityData`）。
     pub block_data: Option<Box<mc_bamboo_nbt::Tag>>,
+    /// `Entity.invulnerable`，见 [`super::FallingBlock::invulnerable`]。
+    /// `Entity.invulnerable`, see [`super::FallingBlock::invulnerable`].
+    pub invulnerable: bool,
 }
 
 /// `ItemEntity` 里别人不读的字段。
@@ -805,15 +812,22 @@ impl EntityRow {
                     fall_damage_per_distance: private.fall_damage_per_distance,
                     fall_damage_max: private.fall_damage_max,
                     block_data: private.block_data,
+                    invulnerable: private.invulnerable,
                 })
             }
-            (KindPublic::Tnt { fuse }, KindState::Tnt { owner, owner_uuid }) => {
-                EntityKind::Tnt(PrimedTnt {
-                    fuse,
+            (
+                KindPublic::Tnt { fuse },
+                KindState::Tnt {
                     owner,
                     owner_uuid,
-                })
-            }
+                    invulnerable,
+                },
+            ) => EntityKind::Tnt(PrimedTnt {
+                fuse,
+                owner,
+                owner_uuid,
+                invulnerable,
+            }),
             (
                 KindPublic::Item {
                     stack,
@@ -975,15 +989,22 @@ impl Entity {
                     fall_damage_per_distance: private.fall_damage_per_distance,
                     fall_damage_max: private.fall_damage_max,
                     block_data: private.block_data,
+                    invulnerable: private.invulnerable,
                 })
             }
-            (KindPublic::Tnt { fuse }, KindState::Tnt { owner, owner_uuid }) => {
-                EntityKind::Tnt(PrimedTnt {
-                    fuse: *fuse,
+            (
+                KindPublic::Tnt { fuse },
+                KindState::Tnt {
                     owner,
                     owner_uuid,
-                })
-            }
+                    invulnerable,
+                },
+            ) => EntityKind::Tnt(PrimedTnt {
+                fuse: *fuse,
+                owner,
+                owner_uuid,
+                invulnerable,
+            }),
             (
                 KindPublic::Item {
                     stack,
@@ -1145,6 +1166,7 @@ impl Entity {
                     fall_damage_per_distance: data.fall_damage_per_distance,
                     fall_damage_max: data.fall_damage_max,
                     block_data: data.block_data,
+                    invulnerable: data.invulnerable,
                 }),
             ),
             EntityKind::Tnt(data) => (
@@ -1152,6 +1174,7 @@ impl Entity {
                 KindState::Tnt {
                     owner: data.owner,
                     owner_uuid: data.owner_uuid,
+                    invulnerable: data.invulnerable,
                 },
             ),
             EntityKind::Item(data) => (

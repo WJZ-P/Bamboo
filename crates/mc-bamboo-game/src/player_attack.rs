@@ -2421,12 +2421,17 @@ enum SpearTarget {
     /// An end crystal or a shulker bullet: `EndCrystal.hurtServer` blows it up and
     /// `ShulkerBullet.hurtServer` breaks it on any hit; neither is a `LivingEntity`.
     Fragile,
-    /// 点燃的 TNT 或下落方块：`hurtServer` 恒假（下落方块的 `markHurt` 没建模），带击退时
-    /// `Entity.push` 照样算命中。
+    /// 点燃的 TNT：`hurtServer` 恒假，带击退时 `Entity.push` 照样算命中。
     ///
-    /// Primed TNT or a falling block: `hurtServer` is always false (the falling block's
-    /// `markHurt` is not modelled), and a knockback `Entity.push` still counts as a hit.
+    /// Primed TNT: `hurtServer` is always false, and a knockback `Entity.push` still counts as
+    /// a hit.
     Inert,
+    /// 下落方块：`FallingBlockEntity.isAttackable()` 假，`stabAttack` 一开头的 `cannotAttack`
+    /// 就返回假，不受伤（也不 `markHurt`）、不被推、不算命中。
+    ///
+    /// A falling block: `FallingBlockEntity.isAttackable()` is false, so `cannotAttack` at the
+    /// top of `stabAttack` returns false; no hurt (not even `markHurt`), no push, no hit.
+    Unattackable,
     /// 交互实体：`skipAttackInteraction` 记下攻击，`response` 为假时到此为止；
     /// `hurtServer` 恒假，带击退时 `push` 照样算命中。
     ///
@@ -2455,6 +2460,13 @@ enum SpearTarget {
     /// the dragon per part, and the knockback is the part's own `Entity.push` (parts do not
     /// tick, so nothing shows). It is no `LivingEntity`, yet `itemAttackInteraction` swaps
     /// `hurtEnemy` to the dragon itself, which still spends durability and awards `ITEM_USED`.
+    ///
+    /// 只有穿刺（`PiercingWeapon.attack`）这样打分体；蓄力冲刺（`KineticWeapon.damageEntities`）
+    /// 先把分体换成 `parentMob`，按活体打龙本身，见 [`kinetic_target`]。
+    ///
+    /// Only the stab (`PiercingWeapon.attack`) hits parts like this; the charge
+    /// (`KineticWeapon.damageEntities`) swaps a part for its `parentMob` first and hits the
+    /// dragon itself as a living target, see [`kinetic_target`].
     DragonPart,
 }
 
@@ -2589,6 +2601,7 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
                 SpearTarget::Inert => {
                     stab_unhurtable(&mut world, &setup, target.id, knockback, true)
                 }
+                SpearTarget::Unattackable => false,
                 SpearTarget::Redirectable => {
                     match stab_redirectable(&mut world, id, &setup, target.id, knockback) {
                         Some(landed) => landed,
@@ -2873,13 +2886,24 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
                 (KindPublic::EndCrystal(crystal), _) if !crystal.invulnerable => {
                     (SpearTarget::Fragile, 0.0, None)
                 }
-                // 潜影弹、点燃的 TNT 和下落方块 `isPickable`（`Invulnerable` 标签对它们没建模）。
-                // Shulker bullets, primed TNT and falling blocks are pickable (their
-                // `Invulnerable` tag is not modelled).
-                (KindPublic::ShulkerBullet(_), _) => (SpearTarget::Fragile, 0.0, None),
-                (KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. }, _) => {
-                    (SpearTarget::Inert, 0.0, None)
+                // 潜影弹、点燃的 TNT 和下落方块 `isPickable`；`Invulnerable` 的照
+                // `isInvulnerableToPiercingWeapon` 穿过去。
+                // Shulker bullets, primed TNT and falling blocks are pickable; invulnerable
+                // ones are passed through by `isInvulnerableToPiercingWeapon`.
+                (_, KindState::ShulkerBullet(bullet)) if !bullet.invulnerable => {
+                    (SpearTarget::Fragile, 0.0, None)
                 }
+                (
+                    _,
+                    KindState::Tnt {
+                        invulnerable: false,
+                        ..
+                    },
+                ) => (SpearTarget::Inert, 0.0, None),
+                (_, KindState::FallingBlock(falling)) if !falling.invulnerable => {
+                    (SpearTarget::Unattackable, 0.0, None)
+                }
+                (_, KindState::WindCharge(charge)) if charge.invulnerable => return,
                 // `canHitEntity` 先放行交互实体（它的 `canBeHitByProjectile` 是假）。
                 // `canHitEntity` lets interactions through first (their `canBeHitByProjectile`
                 // is false).
@@ -3093,12 +3117,12 @@ fn push_non_living(world: &mut World<'_>, entity_id: i32, amount: f32, yaw: f32)
     world.push_mob(entity_id, Vec3::new(dx, 0.1, dz));
 }
 
-/// `Player.stabAttack` 打 `hurtServer` 恒假的非生物（交互实体、点燃的 TNT、下落方块，打不回去的
+/// `Player.stabAttack` 打 `hurtServer` 恒假的非生物（交互实体、点燃的 TNT，打不回去的
 /// 风弹）：伤害不成立，`knockback` 时两下 `causeExtraKnockback` 走 `Entity.push`（`pushes` 为假时
 /// 是 `AbstractWindCharge.push` 那样的空推），算命中；否则 `stabAttack` 返回假。
 ///
 /// `Player.stabAttack` on a non-living target whose `hurtServer` is always false (an
-/// interaction, primed TNT, a falling block, a wind charge that refuses the deflection): the
+/// interaction, primed TNT, a wind charge that refuses the deflection): the
 /// damage fails, and with `knockback` both `causeExtraKnockback`s go through `Entity.push`
 /// (a no-op like `AbstractWindCharge.push` when `pushes` is false) and count as a hit;
 /// otherwise `stabAttack` returns false.
@@ -3453,10 +3477,28 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         uuid: *player.uuid.as_bytes(),
     };
     let hits = spear_hits(region, id, &setup);
-    // 逐实体：`wasRecentlyStabbed` 跳过、记下、算 `rel`、三组条件，全假跳过。
+    // 逐实体：分体换成龙本身，`wasRecentlyStabbed` 跳过，`rememberStabbedEntity` 先记下（条件
+    // 全假的也记），再算 `rel` 和三组条件，全假跳过。同一刻里先记下的那个也算「刚刺过」。
+    // Per entity: a part becomes the dragon itself, `wasRecentlyStabbed` skips,
+    // `rememberStabbedEntity` records it first (even when every condition fails), then `rel`
+    // and the three conditions, skipping when all fail. One recorded earlier in the same tick
+    // counts as recently stabbed too.
     let now = region.players[&id].entity_ticks;
     let mut to_hit: Vec<(SpearHit, KineticHitPlan)> = Vec::new();
+    let mut remembered: Vec<i32> = Vec::new();
     for hit in hits {
+        let Some(hit) = kinetic_target(region, hit) else {
+            continue;
+        };
+        if remembered.contains(&hit.id)
+            || region.players[&id]
+                .recent_kinetic_enemies
+                .get(&hit.id)
+                .is_some_and(|stamp| now - *stamp < spec.contact_cooldown_ticks)
+        {
+            continue;
+        }
+        remembered.push(hit.id);
         let delta = kinetic_entity_delta(region, &hit);
         let tspeed = look.x * delta.x + look.y * delta.y + look.z * delta.z;
         let rel = (speed - tspeed).max(0.0);
@@ -3472,13 +3514,6 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         if !dism && !knock && !dmg {
             continue;
         }
-        if region.players[&id]
-            .recent_kinetic_enemies
-            .get(&hit.id)
-            .is_some_and(|stamp| now - *stamp < spec.contact_cooldown_ticks)
-        {
-            continue;
-        }
         let plan = KineticHitPlan {
             dmg_amt: base as f32 + mth::floor(rel * f64::from(spec.damage_multiplier)) as f32,
             damage: dmg,
@@ -3486,14 +3521,14 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         };
         to_hit.push((hit, plan));
     }
-    if to_hit.is_empty() {
-        return;
-    }
     // `rememberStabbedEntity`。
     if let Some(player) = region.players.get_mut(&id) {
-        for (hit, _) in &to_hit {
-            player.recent_kinetic_enemies.insert(hit.id, now);
+        for uid in remembered {
+            player.recent_kinetic_enemies.insert(uid, now);
         }
+    }
+    if to_hit.is_empty() {
+        return;
     }
     // `stabAttack` 的 `cannotAttack` → `Interaction.skipAttackInteraction`，见 [`on_stab`]。
     // `stabAttack`'s `cannotAttack` → `Interaction.skipAttackInteraction`; see [`on_stab`].
@@ -3521,6 +3556,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
                 SpearTarget::Inert => {
                     stab_unhurtable(&mut world, &setup, hit.id, plan.knockback, true)
                 }
+                SpearTarget::Unattackable => false,
                 SpearTarget::Redirectable => {
                     match stab_redirectable(&mut world, id, &setup, hit.id, plan.knockback) {
                         Some(landed) => landed,
@@ -3578,9 +3614,6 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
             if let Some(player) = region.players.get_mut(&id) {
                 let now = player.entity_ticks;
                 player.combat_memory.set_last_hurt_mob(None, now);
-            }
-            if target.target == SpearTarget::DragonPart {
-                dragon_part_hurt_enemy(region, id, &setup.held);
             }
             player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
             continue;
@@ -3651,6 +3684,38 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
             serde_json::json!({ "count": stabbed }),
         );
     }
+}
+
+/// `KineticWeapon.damageEntities` 的 `entity instanceof EnderDragonPart part ? part.parentMob`：
+/// 分体换成龙本身，按活体打（`EnderDragon.hurtServer` 算身体那一节）；龙已经不在了就跳过。
+///
+/// `KineticWeapon.damageEntities`'s `entity instanceof EnderDragonPart part ? part.parentMob`:
+/// a part becomes the dragon itself, hit as a living target (`EnderDragon.hurtServer` takes it
+/// as the body); skipped when the dragon is gone.
+fn kinetic_target(region: &Region, hit: SpearHit) -> Option<SpearHit> {
+    use mc_bamboo_blocks::entity::{KindPublic, mob::MobType};
+    if hit.target != SpearTarget::DragonPart {
+        return Some(hit);
+    }
+    let dragon_health = |uid| {
+        region
+            .entities
+            .public_at(uid)
+            .map(|public| match &public.kind {
+                KindPublic::Mob(mob) if mob.mob_type == MobType::EnderDragon => Some(mob.health),
+                _ => None,
+            })
+    };
+    let (dragon, _) = mc_bamboo_blocks::entity::mob::ender_dragon::part_owner(hit.id, |uid| {
+        dragon_health(uid).map(|health| health.is_some())
+    })?;
+    Some(SpearHit {
+        id: dragon,
+        entity_type: MobType::EnderDragon.entity_type(),
+        is_player: false,
+        health: dragon_health(dragon)??,
+        target: SpearTarget::Living,
+    })
 }
 
 /// 命中目标的位置和高度，伤害指示粒子的中心用它。
@@ -4560,6 +4625,87 @@ mod tests {
         assert_eq!(player.combat_memory.view(now).last_hurt_mob, None);
     }
 
+    /// 蓄力冲刺（`KineticWeapon.damageEntities`）先把分体换成 `parentMob`：龙按活体挨打
+    /// （`EnderDragon.hurtServer` 算身体那一节），记 `DAMAGE_DEALT`、`lastHurtMob` 是龙，
+    /// 记下「刚刺过」的也是龙本身。改坏确认：冲刺照穿刺那样打分体时这条失败。
+    ///
+    /// The charge (`KineticWeapon.damageEntities`) swaps a part for its `parentMob` first: the
+    /// dragon is hit as a living target (`EnderDragon.hurtServer` takes it as the body),
+    /// `DAMAGE_DEALT` is awarded, `lastHurtMob` is the dragon, and the dragon itself is what gets
+    /// remembered as recently stabbed.
+    #[test]
+    fn a_spear_charge_hits_the_dragon_itself_through_its_parts() {
+        use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+        use mc_bamboo_data::registries::custom_stat::DAMAGE_DEALT;
+        let (mut region, id) = spear_region(GameMode::Survival);
+        let mut dragon = Entity::by_mob_type(MobType::EnderDragon, Vec3::new(0.5, 64.0, 4.0));
+        if let Some(mob) = dragon.kind.mob_mut() {
+            for (index, part) in mob.dragon.parts.iter_mut().enumerate() {
+                part.position = if index < 2 {
+                    Vec3::new(0.5, 65.0, 2.5)
+                } else {
+                    Vec3::new(0.5, 64.0, 40.0)
+                };
+            }
+        }
+        let dragon = region.entities.spawn(dragon);
+        region
+            .players
+            .get_mut(&id)
+            .expect("玩家")
+            .motion
+            .known_movement = Vec3::new(0.0, 0.0, 0.5);
+
+        kinetic_tick(&mut region, id, 32);
+
+        let health = region
+            .entities
+            .get(dragon)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.health))
+            .expect("龙");
+        assert!(health < 200.0, "龙按身体挨打：{health}");
+        let player = region.players.get_mut(&id).expect("攻击者");
+        assert!(player.item_use_stats.custom(DAMAGE_DEALT) > 0);
+        let now = player.entity_ticks;
+        assert_eq!(player.combat_memory.view(now).last_hurt_mob, Some(dragon));
+        assert_eq!(
+            player
+                .recent_kinetic_enemies
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![dragon]
+        );
+    }
+
+    /// `rememberStabbedEntity` 在三组条件之前：站着不动、条件全假，碰到的牛也记下，
+    /// 但不挨打。改坏确认：只记真打到的目标时这条失败。
+    ///
+    /// `rememberStabbedEntity` comes before the three conditions: standing still with every
+    /// condition failing, the touched cow is still remembered, though not hit.
+    #[test]
+    fn a_spear_charge_remembers_targets_that_fail_every_condition() {
+        use mc_bamboo_blocks::entity::Entity;
+        let (mut region, id) = spear_region(GameMode::Survival);
+        let cow = region
+            .entities
+            .spawn(Entity::cow(Vec3::new(0.5, 64.5, 2.5)));
+
+        kinetic_tick(&mut region, id, 32);
+
+        let health = region
+            .entities
+            .get(cow)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.health))
+            .expect("牛");
+        assert_eq!(health, 10.0);
+        let player = region.players.get(&id).expect("攻击者");
+        assert_eq!(
+            player.recent_kinetic_enemies.get(&cow),
+            Some(&player.entity_ticks)
+        );
+    }
+
     /// `PiercingWeapon.canHitEntity` 只要 `canBeHitByProjectile`：船也算，`Player.stabAttack`
     /// 走 `VehicleEntity.hurtServer`。
     ///
@@ -4706,13 +4852,17 @@ mod tests {
         );
     }
 
-    /// 点燃的 TNT 和下落方块 `isPickable`：`hurtServer` 恒假，带击退的矛照样 `push` 它们
-    /// （偏航 0 朝 +Z），算命中、走收尾。
+    /// 点燃的 TNT 和下落方块都 `isPickable`。TNT 的 `hurtServer` 恒假，带击退的矛照样 `push` 它
+    /// （偏航 0 朝 +Z），算命中、走收尾；下落方块 `isAttackable()` 假，`stabAttack` 一开头的
+    /// `cannotAttack` 就返回假：不被推、不 `markHurt`、不算命中。改坏确认：下落方块照 TNT 那样
+    /// 推时这条失败。
     ///
-    /// Primed TNT and falling blocks are pickable: `hurtServer` is always false, but a knockback
-    /// spear still `push`es them (yaw 0 faces +Z), which counts as a hit with the tail.
+    /// Primed TNT and falling blocks are both pickable. TNT's `hurtServer` is always false, but
+    /// a knockback spear still `push`es it (yaw 0 faces +Z), which counts as a hit with the tail;
+    /// a falling block is not `isAttackable()`, so `cannotAttack` at the top of `stabAttack`
+    /// returns false: no push, no `markHurt`, no hit.
     #[test]
-    fn a_spear_stab_pushes_primed_tnt_and_falling_blocks() {
+    fn a_spear_stab_pushes_primed_tnt_but_not_falling_blocks() {
         use mc_bamboo_blocks::entity::Entity;
         for falling in [false, true] {
             let (mut region, id) = spear_region(GameMode::Survival);
@@ -4726,22 +4876,24 @@ mod tests {
             };
             entity.delta = Vec3::default();
             let uid = region.entities.spawn(entity);
+            let hurt_before = region
+                .entities
+                .get(uid)
+                .map(|entity| entity.split().public.outside_sync.hurt);
 
             on_stab(&mut region, id);
 
             let entity = region.entities.get(uid).expect("还在");
             assert!(!entity.removed);
             assert_eq!(entity.delta.x, 0.0);
-            assert!(
-                entity.delta.y >= 0.1,
-                "falling={falling}: {:?}",
-                entity.delta
-            );
-            assert!(
-                entity.delta.z >= 0.4,
-                "falling={falling}: {:?}",
-                entity.delta
-            );
+            if falling {
+                assert_eq!(entity.delta, Vec3::default());
+                assert_eq!(Some(entity.split().public.outside_sync.hurt), hurt_before);
+                assert_eq!(region.players[&id].pending_exhaustion, 0.0);
+                continue;
+            }
+            assert!(entity.delta.y >= 0.1, "{:?}", entity.delta);
+            assert!(entity.delta.z >= 0.4, "{:?}", entity.delta);
             assert_eq!(region.players[&id].pending_exhaustion, ATTACK_EXHAUSTION);
         }
     }

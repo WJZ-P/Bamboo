@@ -282,9 +282,10 @@ enum EggTarget {
     ///
     /// A block or the world border (eggs do not bounce off the border).
     Block,
-    /// 生物或末影水晶：都走 `World::hurt_mob`。
+    /// 生物、末影水晶、潜影弹或下落方块：都走 `World::hurt_mob`。
     ///
-    /// A mob or an end crystal: both go through `World::hurt_mob`.
+    /// A mob, an end crystal, a shulker bullet or a falling block: all go through
+    /// `World::hurt_mob`.
     Mob(EntityUid),
     Cushion(EntityUid),
     Hanging(EntityUid),
@@ -293,9 +294,9 @@ enum EggTarget {
     /// Boats and minecarts: `VehicleEntity.hurtServer`, which rocks them even at 0 damage.
     Vehicle(EntityUid),
     Player(EntityUid),
-    /// TNT 和下落方块：`isPickable` 为真，但 `hurt` 不改任何状态。
+    /// 点燃的 TNT：`isPickable` 为真，但 `PrimedTnt.hurtServer` 什么都不做。
     ///
-    /// Primed TNT and falling blocks: pickable, but `hurt` changes nothing here.
+    /// Primed TNT: pickable, but `PrimedTnt.hurtServer` does nothing.
     Other,
 }
 
@@ -479,9 +480,11 @@ fn find_hit(
             KindPublic::Boat(_) | KindPublic::Minecart(_) => {
                 consider(bb, EggTarget::Vehicle(other.uid));
             }
-            KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. } => {
-                consider(bb, EggTarget::Other);
-            }
+            // 下落方块的 `hurtServer` 会 `markHurt`（0 点也算），交给 `World::hurt_mob`。
+            // A falling block's `hurtServer` marks hurt (even at 0 damage); `World::hurt_mob`
+            // handles it.
+            KindPublic::FallingBlock { .. } => consider(bb, EggTarget::Mob(other.uid)),
+            KindPublic::Tnt { .. } => consider(bb, EggTarget::Other),
             _ => {}
         }
     });

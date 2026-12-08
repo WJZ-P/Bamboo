@@ -335,6 +335,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
                 fall_damage_per_distance: 0.0,
                 fall_damage_max: 40,
                 block_data: None,
+                invulnerable: false,
             }),
         ),
         _ => (
@@ -344,6 +345,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
             KindState::Tnt {
                 owner: None,
                 owner_uuid: None,
+                invulnerable: false,
             },
         ),
     };
