@@ -6453,6 +6453,48 @@ impl MobPublic {
     pub fn is_alive(&self) -> bool {
         self.health > 0.0
     }
+
+    /// `LivingEntity.getArmorCoverPercentage()`：头、胸、腿、脚四个人形盔甲槽里非空的比例。
+    ///
+    /// `LivingEntity.getArmorCoverPercentage()`: the share of the four humanoid armour slots
+    /// (head, chest, legs, feet) that hold something.
+    pub fn armor_cover(&self) -> f32 {
+        use mc_bamboo_protocol::packet::play::EquipmentSlot;
+        let worn = self
+            .equipment
+            .iter()
+            .filter(|(slot, _)| {
+                matches!(
+                    slot,
+                    EquipmentSlot::Head
+                        | EquipmentSlot::Chest
+                        | EquipmentSlot::Legs
+                        | EquipmentSlot::Feet
+                )
+            })
+            .count();
+        worn as f32 / 4.0
+    }
+
+    /// `LivingEntity.getVisibilityPercent(level, looker)` 里和看的一方无关的部分：
+    /// `isDiscrete()` 乘 0.8，`isInvisible()` 乘 `0.7 * max(getArmorCoverPercentage(), 0.1F)`。
+    /// 按看的一方种类打折的 `MOB_VISIBILITY` 物品组件没算（缺省只有四种头颅带它，对象是骷髅、
+    /// 僵尸、苦力怕和猪灵）；不算它时结果落不出 `[0, 10]`，夹取省掉。
+    ///
+    /// The looker-independent part of `LivingEntity.getVisibilityPercent(level, looker)`:
+    /// `isDiscrete()` scales by 0.8 and `isInvisible()` by `0.7 * max(getArmorCoverPercentage(),
+    /// 0.1F)`. The per-looker `MOB_VISIBILITY` item component is left out (by default only the
+    /// four heads carry it, aimed at skeletons, zombies, creepers and piglins); without it the
+    /// result never leaves `[0, 10]`, so the clamp is skipped.
+    pub fn visibility_percent(&self) -> f64 {
+        let mut visibility = if self.shift_key_down { 0.8 } else { 1.0 };
+        if self.invisible {
+            let cover = self.armor_cover();
+            let cover = if cover < 0.1 { 0.1_f32 } else { cover };
+            visibility *= 0.7 * f64::from(cover);
+        }
+        visibility
+    }
 }
 
 /// `makeBrain(Brain.Packed.EMPTY)`：跑大脑的种类建一个新大脑（传感器延迟还没取），
@@ -6854,6 +6896,65 @@ mod tests {
         assert_eq!(
             vpublic.villager.as_deref().unwrap() as *const villager::VillagerPublic,
             vptr
+        );
+    }
+
+    /// `getVisibilityPercent`：隐身时按四个盔甲槽里穿了几件折算（不到 0.1 按 0.1），
+    /// 手上的东西和马铠槽不算；潜行再乘 0.8。
+    ///
+    /// `getVisibilityPercent`: invisibility scales by how many of the four armour slots are
+    /// worn (floored at 0.1), ignoring hands and the body slot; sneaking adds 0.8.
+    #[test]
+    fn visibility_counts_the_worn_armour_of_an_invisible_mob() {
+        use mc_bamboo_data::{items, registries::mob_effect};
+        use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+        let mut villager = Mob::new(MobType::Villager);
+        villager.equipment.set(
+            EquipmentSlot::MainHand,
+            ItemStack::new(items::IRON_HELMET, 1),
+        );
+        villager
+            .equipment
+            .set(EquipmentSlot::Body, ItemStack::new(items::IRON_HELMET, 1));
+        assert_eq!(
+            MobPublic::of(&villager, false, &[]).visibility_percent(),
+            1.0
+        );
+        villager
+            .effects
+            .add(effects::EffectInstance::with_amplifier(
+                mob_effect::INVISIBILITY,
+                600,
+                0,
+            ));
+        let bare = MobPublic::of(&villager, false, &[]);
+        assert_eq!(bare.armor_cover(), 0.0);
+        assert_eq!(bare.visibility_percent(), 0.7 * f64::from(0.1_f32));
+        let mut worn = Vec::new();
+        for (slot, item) in [
+            (EquipmentSlot::Head, items::IRON_HELMET),
+            (EquipmentSlot::Chest, items::IRON_CHESTPLATE),
+            (EquipmentSlot::Legs, items::IRON_LEGGINGS),
+            (EquipmentSlot::Feet, items::IRON_BOOTS),
+        ] {
+            villager.equipment.set(slot, ItemStack::new(item, 1));
+            let public = MobPublic::of(&villager, false, &[]);
+            worn.push((public.armor_cover(), public.visibility_percent()));
+        }
+        assert_eq!(
+            worn,
+            [
+                (0.25, 0.7 * f64::from(0.25_f32)),
+                (0.5, 0.35),
+                (0.75, 0.7 * 0.75),
+                (1.0, 0.7)
+            ]
+        );
+        villager.shift_key_down = true;
+        assert_eq!(
+            MobPublic::of(&villager, false, &[]).visibility_percent(),
+            0.8 * 0.7
         );
     }
 }

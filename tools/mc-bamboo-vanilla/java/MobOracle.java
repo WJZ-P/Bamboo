@@ -3935,6 +3935,25 @@ public final class MobOracle {
                 offer.mob((Integer) variant[1], 3.5, 64.0, 0.5, 0.0F, 9701L, 0);
                 scenes.add(offer);
             }
+            // 隐身的村民：`getVisibilityPercent` 按四个盔甲槽穿了几件折算 6 格。穿满四件还剩 4.2 格，
+            // 3 格外的村民照样被找到（`_invisible_armored`）；穿两件只剩 2.1 格，找不到
+            // （`_invisible_half`）。
+            // An invisible villager: `getVisibilityPercent` scales the 6 blocks by how many of the
+            // four armour slots are worn. A full set leaves 4.2 blocks, so the villager 3 blocks
+            // away is still found (`_invisible_armored`); two pieces leave 2.1 and it is not
+            // (`_invisible_half`).
+            for (Object[] variant : new Object[][] {{"invisible_armored", 4}, {"invisible_half", 2}}) {
+                Scene offer = new Scene("golem_offer_flower_" + variant[0]).ticks(700)
+                        .difficulty(2).gameEvents();
+                Scenes.ground(offer, 24);
+                offer.mob(96, 0.5, 64.0, 0.5, 0.0F, 90115L, 0);
+                offer.mob(56, 3.5, 64.0, 0.5, 0.0F, 9701L, 0);
+                Item[] armour = {Items.IRON_BOOTS, Items.IRON_LEGGINGS, Items.IRON_CHESTPLATE, Items.IRON_HELMET};
+                for (int slot = 0; slot < (Integer) variant[1]; slot++) {
+                    offer.mobArmor.add(new int[] {1, slot, BuiltInRegistries.ITEM.getId(armour[slot]), 0});
+                }
+                scenes.add(offer);
+            }
             // 袭击判负庆祝：一只掠夺者在已判负的袭击里，`RaiderCelebration` 开始庆祝。
             Scene celebrate = new Scene("raid_mob_celebration").ticks(160).difficulty(2);
             Scenes.ground(celebrate, 24);
@@ -37270,6 +37289,13 @@ public final class MobOracle {
                     mob.getBrain().setMemory(
                             net.minecraft.world.entity.ai.memory.MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS, 65);
                 }
+                // 隐身场景：挂上隐身效果，隐身标志当场就置上（不等第一次 `tickEffects`）。
+                // Invisible scenes: add the effect and set the flag right away (not waiting for
+                // the first `tickEffects`).
+                if (scene.name.startsWith("golem_offer_flower_invisible_")) {
+                    mob.addEffect(new MobEffectInstance(MobEffects.INVISIBILITY, 1000000));
+                    mob.setInvisible(true);
+                }
             }
             if (scene.name.startsWith("fox_alert_") && i == 1) {
                 mob.setNoAi(true);
@@ -37914,8 +37940,12 @@ public final class MobOracle {
                     boolean gift = mobs.get(1).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.SADDLE)
                             .is(Items.POPPY);
                     boolean cut = offerEnd >= 0 && offerEnd - offerStart < 390;
-                    if (offerStart < 0 || offerEnd < 0 || gift != scene.name.endsWith("_copper")
-                            || cut != scene.name.endsWith("_cut"))
+                    // `_invisible_half` 的村民太隐蔽，一次都不该举花。
+                    // The `_invisible_half` villager is too well hidden for any offer.
+                    boolean hidden = scene.name.endsWith("_invisible_half");
+                    if (hidden ? offerStart >= 0
+                            : offerStart < 0 || offerEnd < 0 || gift != scene.name.endsWith("_copper")
+                                    || cut != scene.name.endsWith("_cut"))
                         throw new AssertionError(scene.name + " start=" + offerStart + " end=" + offerEnd
                                 + " gift=" + gift);
                 }
