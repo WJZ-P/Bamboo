@@ -186,6 +186,20 @@ pub(crate) fn note_inventory_slot(player: &mut Player, slot: usize) {
     }
 }
 
+/// 整套物品栏和光标刚发给客户端：远程槽全部记成一致，待发的标记清掉（官方
+/// `sendAllDataToRemote` 里更新 `remoteSlots` / `remoteCarried` 的部分）。
+///
+/// The whole inventory and the cursor were just sent: every remote slot now matches and no
+/// slot is pending (the `remoteSlots` / `remoteCarried` part of vanilla
+/// `sendAllDataToRemote`).
+pub(crate) fn note_inventory_sent(player: &mut Player) {
+    for slot in 0..INVENTORY_SLOTS {
+        note_inventory_slot(player, slot);
+    }
+    let cursor = &mut player.inventory_cursor;
+    cursor.remote_carried.force(&cursor.carried);
+}
+
 /// 打开的是哪一种菜单。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {

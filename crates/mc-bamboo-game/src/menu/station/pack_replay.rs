@@ -420,6 +420,7 @@ fn join(
             permission_level: 0,
             is_op: false,
             experience: Default::default(),
+            selected_slot: 0,
             new_player: false,
             recipe_book: book,
         },

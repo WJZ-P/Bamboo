@@ -735,28 +735,41 @@ fn send_pairing_packets(region: &mut Region, id: PlayerId) {
 /// `InventoryMenu.sendAllDataToRemote` (46 slots plus the cursor) and the held
 /// slot. The caller resets the sentinels for `resetSentInfo`.
 pub(crate) fn send_all_player_info(region: &mut Region, id: PlayerId) {
+    send_inventory_menu(region, id);
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    let mut inventory = player.inventory.slots.clone();
-    if inventory.len() < 46 {
-        inventory.resize(46, ItemStack::empty());
-    }
     let selected = player.inventory.selected;
-    let carried = ItemStack::empty();
-    region.links.send(
-        id,
-        &ContainerSetContent {
-            container_id: 0,
-            state_id: 0,
-            items: &inventory[..46],
-            carried: &carried,
-        },
-    );
     region.links.send(
         id,
         &SetHeldSlot {
             slot: i32::from(selected),
         },
     );
+}
+
+/// 官方 `InventoryMenu.sendAllDataToRemote`：整套物品栏（46 个槽）加光标，一个包发完，
+/// 并把远程槽记成一致。进服的 `initInventoryMenu`、重生和换维度共用。
+///
+/// Vanilla `InventoryMenu.sendAllDataToRemote`: all 46 inventory slots plus the cursor in one
+/// packet, with the remote slots marked as matching. Shared by `initInventoryMenu` on join,
+/// respawning and changing dimension.
+pub(crate) fn send_inventory_menu(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let mut inventory = player.inventory.slots.clone();
+    if inventory.len() < 46 {
+        inventory.resize(46, ItemStack::empty());
+    }
+    region.links.send(
+        id,
+        &ContainerSetContent {
+            container_id: 0,
+            state_id: 0,
+            items: &inventory[..46],
+            carried: player.inventory_cursor.carried(),
+        },
+    );
+    crate::menu::station::note_inventory_sent(player);
 }

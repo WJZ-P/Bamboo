@@ -4022,6 +4022,9 @@ impl World {
                 permission_level,
                 is_op,
                 experience: join_experience,
+                selected_slot: restored
+                    .as_ref()
+                    .map_or(0, |data| data.selected_item_slot.clamp(0, 8) as u8),
                 new_player: restored.is_none(),
                 recipe_book: crate::recipe_book::RecipeBook::read(
                     restored.as_ref().and_then(|data| data.recipe_book.as_ref()),
@@ -4098,6 +4101,12 @@ impl World {
             crate::player_effects::send_active(region, id);
         }
         crate::player_effects::send_post_effects(region, id);
+        // 官方 `placeNewPlayer` 最后的 `initInventoryMenu`：把整套物品栏发给客户端。少了它，
+        // 客户端以为自己身上是空的，读回来的装备看不见，创造模式放物品还会把它们盖掉。
+        // `initInventoryMenu`, the last step of vanilla `placeNewPlayer`: send the whole
+        // inventory. Without it the client believes it carries nothing, so restored items are
+        // invisible and creative-mode slot edits overwrite them.
+        crate::player_respawn::send_inventory_menu(region, id);
         region.start_loading_chunks(id);
         // `loadAndSpawnEnderPearls`：把存下来的飞行珍珠放回实体表并注册到玩家身上。
         if let Some(data) = &restored {
@@ -6259,6 +6268,8 @@ mod registry_save_tests;
 mod reward_tests;
 #[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
+#[cfg(test)]
+mod join_inventory_tests;
 #[cfg(test)]
 #[path = "world/tests/legacy_palette.rs"]
 mod legacy_palette;

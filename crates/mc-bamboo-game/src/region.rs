@@ -20,7 +20,7 @@ use mc_bamboo_data::registries::world_clock;
 use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_protocol::packet::play::{
     EntityData, GameEvent, GameMode, InitializeBorder, Login, PlayerAbilities,
-    SetDefaultSpawnPosition, SetEntityData, SetTime,
+    SetDefaultSpawnPosition, SetEntityData, SetHeldSlot, SetTime,
 };
 use mc_bamboo_world::{flat, light::LightChanges, poi::PoiStore, store::ChunkStore};
 
@@ -574,6 +574,10 @@ pub(crate) struct JoinSettings<'a> {
     pub(crate) permission_level: u8,
     pub(crate) is_op: bool,
     pub(crate) experience: Experience,
+    /// 存档里选中的快捷栏格（新玩家是 0），能力包之后发给客户端。
+    ///
+    /// The saved hotbar selection (0 for a new player), sent right after the abilities.
+    pub(crate) selected_slot: u8,
     /// 官方 `PrepareSpawnTask.start`：只有新玩家（`SavedPosition.position()` 为空）
     /// 才跑 `PlayerSpawnFinder.findSpawn`；老玩家用存档里的精确位置。
     /// Official `PrepareSpawnTask.start`: only a new player (empty
@@ -1150,6 +1154,7 @@ impl Region {
             permission_level,
             is_op,
             experience,
+            selected_slot,
             new_player,
             recipe_book,
         } = settings;
@@ -1214,8 +1219,14 @@ impl Region {
         // 官方在 login 后立刻同步难度；帧已经由 `Global` 编码好，广播时也用它。
         self.links.send_frames(id, difficulty_frames);
         self.links.send(id, &abilities);
-        // 官方在能力包（和 `set_held_slot`）之后发配方同步表。
-        // Official sends the recipe sync tables after abilities (and `set_held_slot`).
+        self.links.send(
+            id,
+            &SetHeldSlot {
+                slot: i32::from(selected_slot),
+            },
+        );
+        // 官方在能力包和 `set_held_slot` 之后发配方同步表。
+        // Official sends the recipe sync tables after abilities and `set_held_slot`.
         if configuration_tags
             .is_some_and(|sent| !std::sync::Arc::ptr_eq(&sent, &self.global.data.tag_frames))
         {
