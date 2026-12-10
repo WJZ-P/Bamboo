@@ -36103,6 +36103,16 @@ public final class MobOracle {
         }
 
         private static void villagerInteraction(List<Sc> all) {
+            for (int activeHand : new int[] {MAIN, OFF}) {
+                Sc shake = new Sc("villager_shake_" + (activeHand == MAIN ? "main" : "off"), 1);
+                shake.entity("villager", 5.5, 64.0, 0.5);
+                shake.entities.getFirst().addProperty("seed", ENTITY_RANDOM_SEED + 100);
+                shake.player();
+                shake.mobs = true;
+                shake.hear.add("entity.villager.no");
+                shake.interact(1, 0, 0, activeHand, false);
+                all.add(shake);
+            }
             for (String kind : new String[] {
                     "baby:villager", "villager", "villager_farmer", "villager_farmer_sneaking",
                     "villager_dead", "spectator"
@@ -37864,9 +37874,10 @@ public final class MobOracle {
             }
             List<Entity> entities = new ArrayList<>();
             for (int i = 0; i < scene.entities.size(); i++) {
-                Entity entity = entity(official, world, scene.entities.get(i));
+                JsonObject spec = scene.entities.get(i);
+                Entity entity = entity(official, world, spec);
                 entity.setId(FIRST_ID + i);
-                setRandom(entity, ENTITY_RANDOM_SEED + 100 + i);
+                setRandom(entity, spec.has("seed") ? spec.get("seed").getAsLong() : ENTITY_RANDOM_SEED + 100 + i);
                 world.tracked.add(entity);
                 entities.add(entity);
             }

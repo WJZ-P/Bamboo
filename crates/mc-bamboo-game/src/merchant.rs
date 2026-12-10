@@ -312,6 +312,9 @@ pub(crate) fn interact(
     // `Stats.TALKED_TO_VILLAGER` 只在主手交互时记，村民与流浪商人共用。
     // `Stats.TALKED_TO_VILLAGER` is awarded on a main-hand interaction by both kinds.
     if main_hand {
+        if offers.is_empty() && kind == MobType::Villager {
+            set_unhappy(region, villager_id, position);
+        }
         crate::item_use_stats::award_custom(
             region,
             player,
@@ -320,9 +323,6 @@ pub(crate) fn interact(
         );
     }
     if offers.is_empty() {
-        if kind == MobType::Villager {
-            set_unhappy(region, villager_id, position);
-        }
         return Some(InteractionResult::Consume);
     }
     open_screen(region, player, villager_id, villager, kind);
@@ -336,11 +336,14 @@ pub(crate) fn interact(
 /// The client plays the head-shake from `DATA_UNHAPPY_COUNTER`; the countdown
 /// runs in the villager brain.
 fn set_unhappy(region: &mut Region, villager_id: i32, position: Vec3) {
-    region.entities.with_mut(villager_id, |entity| {
-        if let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &mut entity.kind {
-            mob.villager.unhappy = 40;
-        }
-    });
+    let Some(pitch) = region
+        .entities
+        .with_mut(villager_id, |entity| entity.with_mob(villager::set_unhappy))
+        .flatten()
+        .flatten()
+    else {
+        return;
+    };
     crate::interaction::send_sound(
         region,
         None,
@@ -354,7 +357,7 @@ fn set_unhappy(region: &mut Region, villager_id: i32, position: Vec3) {
             y: position.y,
             z: position.z,
             volume: 1.0,
-            pitch: 1.0,
+            pitch,
             seed: region.sound_seed_generator.source().next_long(),
         },
     );

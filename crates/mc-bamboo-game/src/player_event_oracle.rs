@@ -869,6 +869,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             // Square the facing drawn at construction to 0, as on the official side (whose
             // `Math.random()` differs on every run).
             region.entities.with_mut(uid, |row| {
+                if let Some(seed) = spec.get("seed").and_then(Value::as_i64) {
+                    row.random = mc_bamboo_blocks::entity::JavaRandom::new(seed);
+                }
                 row.y_rot = 0.0;
                 row.with_mob(|_, mob| {
                     mob.y_head_rot = 0.0;
