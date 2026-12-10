@@ -1074,6 +1074,7 @@ impl Region {
     ) {
         let entity_rules = self.entity_game_rules();
         let player_side = with_players.then(|| crate::interaction::level::PlayerSide {
+            tracking: &self.entity_tracking,
             grid: &mut self.player_grid,
             tick: self.tick,
             links: &mut self.links,

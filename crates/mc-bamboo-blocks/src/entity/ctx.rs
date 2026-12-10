@@ -2265,6 +2265,11 @@ pub enum Command {
     MeleeHit(super::mob::living::MeleeHit),
     /// 保留刻初行，在岛线程完整运行这只攻击玩家的生物。 / Tick this player attacker from its starting row on the island.
     PlayerMeleeTick(ThrottlePlan),
+    /// 监守者的命中前动画和声音。 / The warden's pre-hit animation and sound.
+    WardenAttack {
+        at: Vec3,
+        pitch: Option<f32>,
+    },
     /// `Mob.doHurtTarget` 打到玩家：本刻实体循环内按玩家 `hurtServer` 的正式入口落地。
     HurtPlayer {
         target: EntityUid,
@@ -3974,6 +3979,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                         brain.memories.set_or_erase(memory, value.take());
                     }
                 });
+            });
+        }
+        Command::WardenAttack { at, pitch } => {
+            me.with_mob(|me, mob| {
+                super::mob::warden_ai::announce_attack(world, me.id, mob, at, pitch)
             });
         }
         Command::HoglinHit(hit) => super::mob::hoglin_ai::apply_hit(me, world, hit),

@@ -60,6 +60,7 @@ struct Metadata {
     effect_particles: Vec<i32>,
     /// `LivingEntity.DATA_EFFECT_AMBIENCE_ID`。
     effect_ambience: bool,
+    stingers: i32,
     /// `Player.DATA_SHOULDER_PARROT_LEFT` / `RIGHT`：肩膀上鹦鹉的品种 ID。
     shoulder_left: Option<i32>,
     shoulder_right: Option<i32>,
@@ -77,6 +78,7 @@ impl Metadata {
         model_customisation: 0,
         effect_particles: Vec::new(),
         effect_ambience: false,
+        stingers: 0,
         shoulder_left: None,
         shoulder_right: None,
     };
@@ -103,6 +105,7 @@ impl Metadata {
             model_customisation: player.client.model_customisation,
             effect_particles: player.effects.particle_colors(),
             effect_ambience: player.effects.all_ambient(),
+            stingers: player.stingers.count,
             shoulder_left: player.shoulder.left_variant(),
             shoulder_right: player.shoulder.right_variant(),
         }
@@ -131,6 +134,7 @@ impl Metadata {
             model.then_some(EntityData::ModelCustomisation(self.model_customisation)),
             particles.then_some(EntityData::EffectParticles(self.effect_particles.clone())),
             ambience.then_some(EntityData::EffectAmbience(self.effect_ambience)),
+            (self.stingers != previous.stingers).then_some(EntityData::StingerCount(self.stingers)),
             shoulder_left.then_some(EntityData::ShoulderParrotLeft(self.shoulder_left)),
             shoulder_right.then_some(EntityData::ShoulderParrotRight(self.shoulder_right)),
         ]

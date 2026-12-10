@@ -179,6 +179,7 @@ pub(crate) struct Player {
     /// Health, hurt cooldowns and hunger. All relative countdowns, moved with
     /// the whole player row and needing no clock rebasing.
     pub(crate) health: PlayerHealth,
+    pub(crate) stingers: mc_bamboo_blocks::entity::mob::bee::Stingers,
     /// `LivingEntity.activeEffects`：和生物层共用同一份表，只存相对剩余刻数。
     ///
     /// `LivingEntity.activeEffects`: the same shared map as mobs, with
@@ -470,6 +471,7 @@ impl Player {
             inbox: crate::inbound::PlayerInbox::default(),
             recorded_criteria: crate::scoreboard::UNRECORDED_CRITERIA,
             health: PlayerHealth::default(),
+            stingers: Default::default(),
             effects: EffectMap::new(),
             post_effects: Vec::new(),
             post_effects_dirty: true,

@@ -3839,6 +3839,8 @@ pub struct Mob {
     /// `activeEffects`. Relative countdowns only; moved with the entity row.
     pub effects: EffectMap,
     pub attributes: Attributes,
+    /// 活体蜂针及其移除计时。 / Embedded stingers and their removal timer.
+    pub stingers: bee::Stingers,
     pub health: f32,
     pub dead: bool,
     pub hurt_time: i32,
@@ -4880,6 +4882,7 @@ impl Mob {
             passthrough: Vec::new(),
             effects: EffectMap::new(),
             attributes,
+            stingers: bee::Stingers::default(),
             health,
             dead: false,
             hurt_time: 0,
@@ -5622,6 +5625,8 @@ pub struct MobPublic {
     ///
     /// The attribute table for `update_attributes` (instantiated entries only).
     pub attributes: Attributes,
+    /// 活体蜂针元数据。 / Embedded stinger count for metadata.
+    pub stinger_count: i32,
     pub health: f32,
     /// 当前挂着的状态效果，同步 `DATA_EFFECT_PARTICLES` / `DATA_EFFECT_AMBIENCE_ID` 用。
     ///
@@ -6067,6 +6072,7 @@ impl MobPublic {
             bee_anger_end_time: mob.bee.anger_end_time,
             mob_type: mob.mob_type,
             attributes: mob.attributes.clone(),
+            stinger_count: mob.stingers.count,
             health: mob.health,
             status_effects: mob.effects.clone(),
             baby: mob.is_baby(),
@@ -6269,6 +6275,7 @@ impl MobPublic {
                 "attributes mutated without bumping generation"
             );
         }
+        self.stinger_count = mob.stingers.count;
         self.health = mob.health;
         let effects_gen = mob.effects.generation();
         if self.effects_gen.0 != effects_gen {

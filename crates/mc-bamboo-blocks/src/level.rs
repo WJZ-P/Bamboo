@@ -1051,6 +1051,20 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 给被蜇的玩家加一根蜂针。 / Embed a stinger in the player.
+    fn sting_player_now(&mut self, _target: crate::entity::EntityUid) {}
+
+    /// 在伤害包之前广播监守者的攻击动画和声音。
+    /// Broadcast the warden's animation and impact sound before the damage packet.
+    fn warden_attack_now(
+        &mut self,
+        _uid: i32,
+        _at: mc_bamboo_core::Vec3,
+        _pitch: Option<f32>,
+    ) -> bool {
+        false
+    }
+
     /// 在并行提交的一次玩家近战期间借出玩家侧状态，返回是否切换成功。
     /// Lend the player side for one melee command during parallel commit.
     fn set_parallel_melee_players(&mut self, _enabled: bool) -> bool {

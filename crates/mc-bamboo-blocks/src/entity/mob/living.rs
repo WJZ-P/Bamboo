@@ -219,6 +219,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.spear_charge.is_some() && !me.removed {
         super::spear::use_tick(me, mob, ctx);
     }
+    mob.stingers.tick();
     detect_equipment_updates(me, mob, ctx);
     // `LivingEntity.tick`：睡在床上但床没了时立刻起床。
     // `LivingEntity.tick`: wake up if sleeping and the bed no longer exists.
@@ -5230,6 +5231,16 @@ impl MeleeHit {
             }
         }
         crate::entity::post_attack::after_held_hit(me, mob, ctx, self.victim, &self.source);
+        if mob.mob_type == MobType::Bee {
+            ctx.with_world(&mut |world| match self.victim {
+                Victim::Player(uid) => world.level_mut().sting_player_now(uid),
+                Victim::Mob(uid) => {
+                    world.with_entity_mut(uid, &mut |entity| {
+                        entity.with_mob(|_, victim| victim.stingers.add());
+                    });
+                }
+            });
+        }
         let give_effect = |world: &mut crate::World, effect| match self.victim {
             Victim::Player(uid) => world.give_player_effect(uid, effect),
             Victim::Mob(uid) => world.give_mob_effect(uid, effect),

@@ -299,6 +299,8 @@ pub enum EntityData {
     EffectParticles(Vec<i32>),
     /// index 11，BOOLEAN。`LivingEntity.DATA_EFFECT_AMBIENCE_ID`。
     EffectAmbience(bool),
+    /// 活体的蜂针数量，index 13，INT。 / Embedded stinger count, index 13, INT.
+    StingerCount(i32),
     /// index 14，OPTIONAL_BLOCK_POS。`LivingEntity.SLEEPING_POS_ID`。
     ///
     /// index 14, OPTIONAL_BLOCK_POS. `LivingEntity.SLEEPING_POS_ID`.
@@ -916,6 +918,7 @@ impl EntityData {
             | Self::FireworksShotAtAngle(_)
             | Self::ItemFrameRotation(_) => 10,
             Self::EffectAmbience(_) => 11,
+            Self::StingerCount(_) => 13,
             Self::SleepingPos(_) => 14,
             Self::MobFlags(_) | Self::MainHand(_) => 15,
             Self::ModelCustomisation(_)
@@ -1077,7 +1080,7 @@ impl EntityData {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 write_bool(out, *value);
             }
-            Self::WolfCollar(value) => {
+            Self::WolfCollar(value) | Self::StingerCount(value) => {
                 write_data_header(out, self.index(), SERIALIZER_INT);
                 write_varint(out, *value);
             }

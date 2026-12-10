@@ -164,6 +164,7 @@ pub(crate) struct RegionLevel<'a> {
 
 /// [`RegionLevel::player_side`]：玩家受伤链路在玩家表之外要用的连接、音效种子和规则。
 pub(crate) struct PlayerSide<'a> {
+    pub(crate) tracking: &'a crate::entity_tracking::EntityTracking,
     pub(crate) grid: &'a mut crate::player_grid::PlayerGrid,
     pub(crate) tick: crate::region::RegionTick,
     pub(crate) dimension_requests: &'a mut Vec<crate::dimension_change::DimensionRequest>,
@@ -346,6 +347,52 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn sting_player_now(&mut self, target: i32) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
+            player.stingers.add();
+        }
+    }
+
+    fn warden_attack_now(
+        &mut self,
+        uid: i32,
+        at: mc_bamboo_core::Vec3,
+        pitch: Option<f32>,
+    ) -> bool {
+        use mc_bamboo_protocol::packet::play::{EntityEvent, Sound};
+        let Some(side) = self
+            .player_side
+            .as_mut()
+            .or(self.melee_player_side.as_mut())
+        else {
+            return false;
+        };
+        let animation = EntityEvent {
+            entity_id: uid,
+            event: 4,
+        };
+        for watcher in side.tracking.seen_by(uid) {
+            side.links.send(watcher, &animation);
+        }
+        if let Some(pitch) = pitch {
+            let impact = Sound {
+                sound: i32::from(mc_bamboo_data::sounds::sound_event(
+                    "minecraft:entity.warden.attack_impact",
+                )),
+                inline: None,
+                source: mc_bamboo_data::sounds::HOSTILE,
+                x: at.x,
+                y: at.y,
+                z: at.z,
+                volume: 10.0,
+                pitch,
+                seed: side.sound_seeds.source().next_long(),
+            };
+            crate::interaction::send_sound_to(&self.players, side.links, None, &impact);
+        }
+        true
+    }
+
     fn set_parallel_melee_players(&mut self, enabled: bool) -> bool {
         let (from, to) = if enabled {
             (&mut self.melee_player_side, &mut self.player_side)

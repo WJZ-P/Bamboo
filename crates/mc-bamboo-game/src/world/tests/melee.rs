@@ -20,6 +20,8 @@ struct Hit {
     hungry: bool,
     fire_ticks: i32,
     sounds: Vec<i32>,
+    stinger_metadata: bool,
+    impact_before_damage: bool,
     shield_damage: Option<i32>,
     stunned_ticks: i32,
     player_delta: Vec3,
@@ -139,13 +141,26 @@ fn attack(kind: MobType, threads: usize, defense: Defense, retaliate: bool) -> H
     let attacker = server.region().entities.get(uid).unwrap();
     let mob = attacker.kind.mob().unwrap();
     let player = server.player(&client);
+    let frames = client.take_frames();
+    let impact = i32::from(mc_bamboo_data::sounds::sound_event(
+        "minecraft:entity.warden.attack_impact",
+    ));
+    let warden_sound = frames.iter().position(|f| {
+        f.id == super::clientbound::SOUND
+            && super::Reader::new(&f.body).varint().ok() == Some(impact + 1)
+    });
+    let damage = frames
+        .iter()
+        .position(|f| f.id == super::clientbound::DAMAGE_EVENT);
     Hit {
         health: player.health.health,
         poisoned: player.effects.has(mob_effect::POISON),
         withered: player.effects.has(mob_effect::WITHER),
         hungry: player.effects.has(mob_effect::HUNGER),
         fire_ticks: player.environment.remaining_fire_ticks,
-        sounds: super::sound_event_ids(&client.take_frames()),
+        stinger_metadata: sent_stinger(&frames, client.id.0),
+        impact_before_damage: warden_sound.zip(damage).is_some_and(|(a, b)| a < b),
+        sounds: super::sound_event_ids(&frames),
         shield_damage: mc_bamboo_blocks::durability::damage_of(
             &player.inventory.slots[crate::inventory::OFF_HAND],
         ),
@@ -299,6 +314,7 @@ struct MobHit {
     health: f32,
     victim_delta: Vec3,
     victim_fire: i32,
+    stinger_metadata: bool,
     hunger_duration: Option<i32>,
     has_stung: bool,
     sounds: Vec<i32>,
@@ -343,7 +359,9 @@ fn attack_cow(kind: MobType, threads: usize, refused: bool) -> MobHit {
     let attacker = server.region().entities.get(attacker).unwrap();
     let mob = attacker.kind.mob().unwrap();
     let cow = server.region().entities.get(victim).unwrap();
+    let frames = client.take_frames();
     MobHit {
+        stinger_metadata: sent_stinger(&frames, victim),
         health: cow.kind.mob().unwrap().health,
         victim_delta: cow.delta,
         victim_fire: cow.remaining_fire_ticks,
@@ -355,7 +373,7 @@ fn attack_cow(kind: MobType, threads: usize, refused: bool) -> MobHit {
             .get(mob_effect::HUNGER)
             .map(|effect| effect.duration),
         has_stung: mob.bee.has_stung(),
-        sounds: super::sound_event_ids(&client.take_frames()),
+        sounds: super::sound_event_ids(&frames),
     }
 }
 
@@ -458,5 +476,46 @@ fn visible_zombie_fire_on_mobs() {
                 hit.victim_fire
             );
         }
+    }
+}
+
+fn sent_stinger(frames: &[super::Frame], uid: i32) -> bool {
+    frames.iter().any(|frame| {
+        let mut reader = super::Reader::new(&frame.body);
+        frame.id == super::clientbound::SET_ENTITY_DATA
+            && reader.varint().ok() == Some(uid)
+            && reader
+                .remaining()
+                .windows(3)
+                .any(|bytes| bytes == [13, 1, 1])
+    })
+}
+
+#[test]
+fn visible_stinger_metadata_on_living_targets() {
+    for threads in [0, 4] {
+        for refused in [false, true] {
+            let defense = if refused {
+                Defense::Invulnerability
+            } else {
+                Defense::None
+            };
+            assert_eq!(
+                attack(MobType::Bee, threads, defense, false).stinger_metadata,
+                !refused
+            );
+            assert_eq!(
+                attack_cow(MobType::Bee, threads, refused).stinger_metadata,
+                !refused
+            );
+        }
+    }
+}
+
+#[test]
+fn visible_warden_impact_precedes_player_damage() {
+    for threads in [0, 4] {
+        let hit = attack(MobType::Warden, threads, Defense::None, false);
+        assert!(hit.impact_before_damage, "{hit:?}");
     }
 }

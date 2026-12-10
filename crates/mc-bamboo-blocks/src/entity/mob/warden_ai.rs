@@ -550,12 +550,9 @@ impl Behavior {
                         target_eye: false,
                     }),
                 );
-                entity_event(cx, 4);
+                melee_damage(cx, target);
                 cx.memories
                     .set_with_ttl(M::AttackCoolingDown, MemoryValue::Bool(true), 18);
-                cx.memories
-                    .set_with_ttl(M::SonicBoomCooldown, MemoryValue::Unit, 40);
-                melee_damage(cx, target);
                 true
             }
             _ => false,
@@ -800,19 +797,46 @@ fn voice_pitch(me: &mut Entity) -> f32 {
     (first - second) * 0.2 + 1.0
 }
 
-/// `Warden.doHurtTarget`：`super.doHurtTarget`（ATTACK_DAMAGE = 30 的近战伤害）、
-/// `WARDEN_ATTACK_IMPACT`（`getVoicePitch` 消耗实体随机源两次）、40 刻音波冷却。
+/// 攻击表现和音波冷却在父类伤害之前。 / Announce the attack and set the sonic cooldown before hitting.
 fn melee_damage(cx: &mut Cx, target: crate::entity::EntityUid) {
-    super::living::do_hurt_target(cx.me, cx.mob, cx.ctx, target);
     let pitch = voice_pitch(cx.me);
-    cx.mob.events.push(MobEvent::Sound {
-        sound: "minecraft:entity.warden.attack_impact",
-        volume: 10.0,
-        pitch,
-        position: cx.me.position,
-        hostile: true,
-        seed: None,
-    });
+    let pitch = (!cx.mob.silent).then_some(pitch);
+    let at = cx.me.position;
+    if !cx
+        .ctx
+        .with_world(&mut |world| announce_attack(world, cx.me.id, cx.mob, at, pitch))
+    {
+        cx.ctx.emit(
+            crate::entity::ctx::Command::WardenAttack { at, pitch },
+            cx.me,
+        );
+    }
+    cx.memories
+        .set_with_ttl(M::SonicBoomCooldown, MemoryValue::Unit, 40);
+    super::living::do_hurt_target(cx.me, cx.mob, cx.ctx, target);
+}
+
+pub(crate) fn announce_attack(
+    world: &mut crate::World,
+    uid: i32,
+    mob: &mut Mob,
+    at: Vec3,
+    pitch: Option<f32>,
+) {
+    if world.level_mut().warden_attack_now(uid, at, pitch) {
+        return;
+    }
+    mob.events.push(MobEvent::EntityEvent { event: 4 });
+    if let Some(pitch) = pitch {
+        mob.events.push(MobEvent::Sound {
+            sound: "minecraft:entity.warden.attack_impact",
+            volume: 10.0,
+            pitch,
+            position: at,
+            hostile: true,
+            seed: None,
+        });
+    }
 }
 
 /// `SonicBoom.lambda$tick$2`：从胸口附着点到目标眼睛发一串 `sonic_boom` 粒子，
