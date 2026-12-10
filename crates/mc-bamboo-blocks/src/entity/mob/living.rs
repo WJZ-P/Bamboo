@@ -5179,14 +5179,13 @@ impl MeleeHit {
                         self.source = self.source.with_villager_conversion_roll(me.random.next_boolean());
                     }
                 }
-                let effect = hit_effect(mob, ctx.blocks().difficulty());
                 crate::entity::ctx::land_hurt_mob(
                     ctx.into_world(),
                     me,
                     target,
                     self.source,
                     self.amount,
-                    effect,
+                    None,
                 )
             }
         };
@@ -5204,7 +5203,14 @@ impl MeleeHit {
         let target = self.victim.uid();
         let player = matches!(self.victim, Victim::Player(_));
         if let Some(lift) = self.lift {
-            ctx.emit(Command::LiftMob { target, lift }, me);
+            if player {
+                ctx.with_world(&mut |world| {
+                    let scale = (1.0 - world.player_knockback_resistance(target)).max(0.0);
+                    world.push_player(target, Vec3::new(0.0, f64::from(0.4_f32) * scale, 0.0));
+                });
+            } else {
+                ctx.emit(Command::LiftMob { target, lift }, me);
+            }
         } else {
             let knockback = (mob.attributes.value(attribute::ATTACK_KNOCKBACK) as f32) / 2.0;
             if knockback > 0.0 {
@@ -5224,19 +5230,14 @@ impl MeleeHit {
             }
         }
         crate::entity::post_attack::after_held_hit(me, mob, ctx, self.victim, &self.source);
-        if player && let Some(effect) = hit_effect(mob, ctx.blocks().difficulty()) {
-            ctx.emit(
-                Command::AddPlayerEffect {
-                    target,
-                    effect: effect.effect,
-                    duration: effect.duration,
-                    amplifier: effect.amplifier,
-                },
-                me,
-            );
+        let give_effect = |world: &mut crate::World, effect| match self.victim {
+            Victim::Player(uid) => world.give_player_effect(uid, effect),
+            Victim::Mob(uid) => world.give_mob_effect(uid, effect),
+        };
+        if let Some(effect) = hit_effect(mob, ctx.blocks().difficulty()) {
+            ctx.with_world(&mut |world| give_effect(world, effect.clone()));
         }
-        if player
-            && mob.mob_type.is_zombie()
+        if mob.mob_type.is_zombie()
             && mob
                 .equipment
                 .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
@@ -5245,25 +5246,32 @@ impl MeleeHit {
             let difficulty = ctx.blocks().effective_difficulty(me.block_position());
             if is_on_fire(me.remaining_fire_ticks, mob) && me.random.next_float() < difficulty * 0.3
             {
-                ctx.emit(
-                    Command::IgnitePlayer {
-                        target,
-                        ticks: 40 * difficulty as i32,
-                    },
-                    me,
-                );
+                let ticks = 40 * difficulty as i32;
+                ctx.with_world(&mut |world| match self.victim {
+                    Victim::Player(uid) => world.ignite_player_from_mob(uid, ticks),
+                    Victim::Mob(uid) => {
+                        world.ignite_mob(uid, ticks);
+                    }
+                });
             }
             if mob.mob_type == MobType::Husk {
-                ctx.emit(
-                    Command::AddPlayerEffect {
-                        target,
-                        effect: mob_effect::HUNGER,
-                        duration: 140 * difficulty as i32,
-                        amplifier: 0,
-                    },
-                    me,
-                );
+                ctx.with_world(&mut |world| {
+                    give_effect(
+                        world,
+                        super::effects::EffectInstance::with_amplifier(
+                            mob_effect::HUNGER,
+                            140 * difficulty as i32,
+                            0,
+                        ),
+                    )
+                });
             }
+        }
+        match mob.mob_type {
+            MobType::Axolotl => play_sound(me, mob, "minecraft:entity.axolotl.attack", 1.0, 1.0),
+            MobType::Dolphin => play_sound(me, mob, "minecraft:entity.dolphin.attack", 1.0, 1.0),
+            MobType::Creaking => make_sound(me, mob, "minecraft:entity.creaking.attack"),
+            _ => {}
         }
         if super::rabbit::is_evil(mob) {
             super::rabbit::play_attack_sound(me, mob);

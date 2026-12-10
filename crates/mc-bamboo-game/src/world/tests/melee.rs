@@ -298,6 +298,8 @@ fn mob_melee_on_the_last_invulnerable_tick() {
 struct MobHit {
     health: f32,
     victim_delta: Vec3,
+    victim_fire: i32,
+    hunger_duration: Option<i32>,
     has_stung: bool,
     sounds: Vec<i32>,
 }
@@ -321,6 +323,9 @@ fn attack_cow(kind: MobType, threads: usize, refused: bool) -> MobHit {
     let victim_uuid = server.region().entities.get(victim).unwrap().uuid;
     let mut attacker = Entity::by_mob_type(kind, position.add(Vec3::new(0.5, 0.0, 0.0)));
     attacker.on_ground = true;
+    if kind.is_zombie() {
+        attacker.remaining_fire_ticks = 100;
+    }
     attacker.with_mob(|_, mob| {
         mob.target = Some(victim);
         if kind == MobType::Rabbit {
@@ -341,6 +346,14 @@ fn attack_cow(kind: MobType, threads: usize, refused: bool) -> MobHit {
     MobHit {
         health: cow.kind.mob().unwrap().health,
         victim_delta: cow.delta,
+        victim_fire: cow.remaining_fire_ticks,
+        hunger_duration: cow
+            .kind
+            .mob()
+            .unwrap()
+            .effects
+            .get(mob_effect::HUNGER)
+            .map(|effect| effect.duration),
         has_stung: mob.bee.has_stung(),
         sounds: super::sound_event_ids(&client.take_frames()),
     }
@@ -374,6 +387,76 @@ fn mob_hit_effects_follow_the_committed_damage() {
                     assert_eq!(hit.victim_delta.y > 0.3, landed);
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn visible_golem_player_lift() {
+    for threads in [0, 4] {
+        let hit = attack(MobType::IronGolem, threads, Defense::None, false);
+        assert!(hit.player_delta.y >= f64::from(0.4_f32), "{hit:?}");
+        let refused = attack(MobType::IronGolem, threads, Defense::Invulnerability, false);
+        assert_eq!(refused.player_delta.y, 0.0);
+    }
+}
+
+#[test]
+fn visible_hoglin_block_throws_the_player() {
+    for kind in [MobType::Hoglin, MobType::Zoglin] {
+        for threads in [0, 4] {
+            let hit = attack(kind, threads, Defense::Shield, false);
+            assert_eq!(hit.health, 20.0);
+            assert!(hit.shield_damage.is_some_and(|n| n > 0));
+            assert!(hit.player_delta.y > 0.0, "{kind:?} {hit:?}");
+        }
+    }
+}
+
+macro_rules! attack_sound {
+    ($($case:ident: $kind:ident, $sound:literal),* $(,)?) => {$(
+        #[test]
+        fn $case() {
+            let sound = i32::from(mc_bamboo_data::sounds::sound_event($sound));
+            for defense in [Defense::None, Defense::Invulnerability] {
+                let hit = attack(MobType::$kind, 0, defense, false);
+                let landed = defense == Defense::None;
+                assert_eq!(hit.health < 20.0, landed, "{hit:?}");
+                assert_eq!(hit.sounds.contains(&sound), landed, "{hit:?}");
+                assert_eq!(attack(MobType::$kind, 4, defense, false), hit);
+            }
+        }
+    )*};
+}
+attack_sound! {
+    visible_axolotl_sound: Axolotl, "minecraft:entity.axolotl.attack",
+    visible_dolphin_sound: Dolphin, "minecraft:entity.dolphin.attack",
+    visible_creaking_sound: Creaking, "minecraft:entity.creaking.attack",
+}
+
+#[test]
+fn visible_husk_hunger_on_mobs() {
+    for threads in [0, 4] {
+        for refused in [true, false] {
+            let hit = attack_cow(MobType::Husk, threads, refused);
+            assert_eq!(hit.health < 80.0, !refused);
+            assert_eq!(hit.hunger_duration, (!refused).then_some(140));
+        }
+    }
+}
+
+#[test]
+fn visible_zombie_fire_on_mobs() {
+    for threads in [0, 4] {
+        for refused in [true, false] {
+            let hit = attack_cow(MobType::Zombie, threads, refused);
+            assert_eq!(hit.health < 80.0, !refused);
+            assert_eq!(
+                hit.victim_fire > 0,
+                !refused,
+                "fire ticks {}",
+                hit.victim_fire
+            );
         }
     }
 }
