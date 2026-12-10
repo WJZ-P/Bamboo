@@ -88,6 +88,23 @@ impl Report {
                 .blocks
                 .insert(BlockPos::new(0, 64, 0), BlockState(blocks::LADDER));
         }
+        let mut pushers = (name == "push_override_player").then(|| {
+            mc_bamboo_game::ReplayPlayers::new(
+                2,
+                &[mc_bamboo_game::ReplayPlayerSetup {
+                    id: 1,
+                    uuid: (1 << 64) | 2,
+                    name: "Oracle0".to_owned(),
+                    position: Vec3::new(0.5, 64.0, 0.5),
+                    health: 20.0,
+                    seed: 7,
+                    creative: false,
+                }],
+            )
+        });
+        if let Some(players) = &pushers {
+            level.players = players.views();
+        }
         let mut ticks = BlockTicks::default();
         ticks.set_time(START_TIME);
         let mut uids = Vec::new();
@@ -158,11 +175,16 @@ impl Report {
                 let mut world = World::new(&mut level, &mut ticks);
                 for &index in &case.ticked {
                     let uid = uids[index];
-                    if world.entity(uid).is_some_and(|entity| !entity.removed) {
+                    if (pushers.is_none() || tick != 2)
+                        && world.entity(uid).is_some_and(|entity| !entity.removed)
+                    {
                         let _ = world.tick_one_entity_kept(uid);
                     }
                 }
                 let _ = world.drain_effects();
+            }
+            if let Some(pushers) = &mut pushers {
+                pushers.push_nearby_mobs(&mut level.entities, tick != 2);
             }
             let _ = level.entities.take_mob_events();
             for (index, &uid) in uids.iter().enumerate() {

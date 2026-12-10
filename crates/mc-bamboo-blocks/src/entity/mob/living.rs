@@ -3796,6 +3796,59 @@ pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> 
     }
 }
 
+/// 玩家在自己的 aiStep 里推开碰撞盒相交的生物。
+/// Push intersecting mobs during the player's own aiStep.
+pub fn push_mobs_from_player(
+    world: &mut crate::World,
+    player: EntityUid,
+    position: Vec3,
+    bounds: crate::Aabb,
+    vehicle: Option<EntityUid>,
+    team: Option<u32>,
+) {
+    let mut pushes = Vec::new();
+    {
+        let ctx = crate::entity::ctx::PreciseCtx::new(world, player);
+        let view = ctx.blocks();
+        let root = root_vehicle(player, vehicle, &ctx);
+        let teams = PushTeams::of_team(view, || team);
+        let cap = view.block_game_rules().max_entity_collisions;
+        ctx.pushable_others(
+            bounds,
+            if cap == 0 { usize::MAX } else { cap },
+            &mut |other| {
+                let KindPublic::Mob(mob) = &other.kind else {
+                    return false;
+                };
+                if other.removed
+                    || !other.passengers.is_empty()
+                    || mob.no_physics
+                    || mob.mob_type == super::MobType::Shulker
+                    || !crate::entity::minecart::is_pushable(other, view)
+                    || !teams.allows_entity(other, view)
+                    || root_vehicle(other.uid, other.vehicle, &ctx) == root
+                {
+                    return false;
+                }
+                if let Some((dx, dz)) = push_amount(other.position, position) {
+                    pushes.push((other.uid, Vec3::new(-dx, 0.0, -dz)));
+                }
+                true
+            },
+        );
+    }
+    for (uid, velocity) in pushes {
+        world.with_entity_mut(uid, &mut |entity| {
+            entity.with_mob(|entity, mob| {
+                if !is_sleeping_for_push(mob) {
+                    entity.delta = entity.delta.add(velocity);
+                    mob.needs_sync = true;
+                }
+            });
+        });
+    }
+}
+
 fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.mob_type == super::MobType::ArmorStand {
         if !mob.no_physics {

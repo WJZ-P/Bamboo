@@ -17580,6 +17580,7 @@ public final class MobOracle {
      */
     private static int playPushOverride(Official official, Writer out, String only) throws Exception {
         String[] names = {
+                "push_override_player",
                 "push_override_mannequin",
                 "push_override_parrot_ladder",
                 "push_override_ridden_horse",
@@ -17615,6 +17616,11 @@ public final class MobOracle {
             int[] ticked;
             int[] rider = null;
             switch (kind) {
+                case "player" -> {
+                    kinds = new String[] {"cow"};
+                    at = new double[][] {{0.8, 64.0, 0.6}};
+                    ticked = new int[] {0};
+                }
                 case "mannequin" -> {
                     kinds = new String[] {"cow", "mannequin"};
                     at = new double[][] {{0.5, 64.0, 0.5}, {0.9, 64.0, 0.7}};
@@ -17686,6 +17692,16 @@ public final class MobOracle {
                 if (!passenger.startRiding(vehicle, true, false)) throw new IllegalStateException(name + ": no ride");
                 vehicle.positionRider(passenger);
             }
+            ServerPlayer pusher = null;
+            Method push = null;
+            if (kind.equals("player")) {
+                pusher = pigPlayer(official, world);
+                pusher.setId(1);
+                pusher.setPos(0.5, 64.0, 0.5);
+                world.tracked.add(pusher);
+                push = ServerPlayer.class.getDeclaredMethod("pushEntities");
+                push.setAccessible(true);
+            }
             StringBuilder start = new StringBuilder("[");
             for (int i = 0; i < entities.size(); i++) {
                 Entity e = entities.get(i);
@@ -17698,12 +17714,18 @@ public final class MobOracle {
             JsonArray frames = new JsonArray();
             for (int tick = 1; tick <= 4; tick++) {
                 world.gameTime = 1000L + tick;
+                if (pusher != null) {
+                    world.tickRate.setFrozen(tick == 2);
+                    world.tickRate.tick();
+                }
                 for (int index : ticked) {
+                    if (pusher != null && !world.tickRate.runsNormally()) continue;
                     Entity entity = entities.get(index);
                     if (entity.isRemoved()) continue;
                     entity.commonTick();
                     entity.tick();
                 }
+                if (pusher != null) push.invoke(pusher);
                 for (Entity e : entities) {
                     Vec3 d = e.getDeltaMovement();
                     frames.add(tick + ":" + (e.getId() - FIRST_ID) + ":" + Double.doubleToRawLongBits(e.getX()) + ","
