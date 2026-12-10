@@ -1150,27 +1150,25 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let EntityKind::Minecart(cart) = &mut kind else {
         return;
     };
-    if on_rails {
-        if state.is(blocks::ACTIVATOR_RAIL) {
-            let powered = state.try_get(POWERED).unwrap_or(false);
-            if powered && cart.kind().is_rideable() {
-                ejected = std::mem::take(&mut me.passengers).into_vec();
-            }
-            if powered
-                && let Some(command) = &mut cart.command_block
-                && me.tick_count.wrapping_sub(command.last_activated) >= 4
-            {
-                command.last_activated = me.tick_count;
-                command_activation = Some(CommandActivation {
-                    entity: me.id,
-                    position: me.position,
-                    yaw: me.y_rot,
-                    pitch: cart.pitch,
-                    game_time: ctx.blocks().game_time(),
-                });
-            }
-            primed = activate_minecart(cart, powered, ctx);
+    if on_rails && state.is(blocks::ACTIVATOR_RAIL) {
+        let powered = state.try_get(POWERED).unwrap_or(false);
+        if powered && cart.kind().is_rideable() {
+            ejected = std::mem::take(&mut me.passengers).into_vec();
         }
+        if powered
+            && let Some(command) = &mut cart.command_block
+            && me.tick_count.wrapping_sub(command.last_activated) >= 4
+        {
+            command.last_activated = me.tick_count;
+            command_activation = Some(CommandActivation {
+                entity: me.id,
+                position: me.position,
+                yaw: me.y_rot,
+                pitch: cart.pitch,
+                game_time: ctx.blocks().game_time(),
+            });
+        }
+        primed = activate_minecart(cart, powered, ctx);
     }
     let detectors = detector_rails(ctx.blocks(), me);
     cart.pitch = 0.0;

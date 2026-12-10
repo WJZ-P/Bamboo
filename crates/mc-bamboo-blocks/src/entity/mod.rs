@@ -50,7 +50,7 @@ pub mod weapon;
 pub mod wind_charge;
 pub mod wither_skull;
 
-mod explosion;
+pub(crate) mod explosion;
 mod falling;
 pub mod item;
 pub(crate) mod orb;
