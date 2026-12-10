@@ -582,6 +582,7 @@ impl ServerHandle {
 
 /// 绑定好端口、等待运行的服务端。
 pub struct Server {
+    plugins: Option<mc_bamboo_plugin::HookTable>,
     listener: TcpListener,
     shared: Arc<Shared>,
     inbox: InboundReceiver,
@@ -618,6 +619,7 @@ impl Server {
         let (rate_registrations, rate_samples) = (config.rate_limit > 0)
             .then(|| crate::rate::Samples::new(config.rate_limit))
             .unzip();
+        let plugins = mc_bamboo_plugin::discover(&config.list_directory.join("plugins"));
         let shared = Arc::new(Shared {
             configuration_ready: OnceLock::new(),
             rate_registrations,
@@ -641,6 +643,7 @@ impl Server {
             force_stop: CancellationToken::new(),
         });
         Ok(Self {
+            plugins,
             listener,
             shared,
             inbox,
@@ -702,12 +705,13 @@ impl Server {
                 .clone()
         });
         let samples = self.rate_samples.take();
+        let plugins = self.plugins.take();
         self.run_with_world(
             move |mut inbox| {
                 if let Some(ready) = ready {
                     inbox.on_initial_tags(move || ready.cancel());
                 }
-                let world = World::with_admin(config, inbox, keys, admin);
+                let world = World::with_admin(config, inbox, keys, admin).with_plugins(plugins);
                 if let Some(mut samples) = samples {
                     world.run_with_tick_hook(move || samples.tick());
                 } else {
@@ -730,6 +734,7 @@ impl Server {
             shared,
             inbox,
             rate_samples: _,
+            plugins: _,
             admin: _,
             message_receiver,
             inbox_sender,

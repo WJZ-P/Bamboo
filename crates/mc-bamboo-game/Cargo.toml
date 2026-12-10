@@ -29,6 +29,7 @@ mc-bamboo-core.workspace = true
 mc-bamboo-data.workspace = true
 mc-bamboo-datapack.workspace = true
 mc-bamboo-nbt.workspace = true
+mc-bamboo-plugin.workspace = true
 mc-bamboo-protocol.workspace = true
 mc-bamboo-recipes.workspace = true
 mc-bamboo-storage.workspace = true

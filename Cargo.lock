@@ -1996,7 +1996,10 @@ checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
 name = "mc-bamboo"
 version = "0.0.0"
 dependencies = [
+ "mc-bamboo-plugin",
  "mc-bamboo-server",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2124,6 +2127,7 @@ dependencies = [
  "mc-bamboo-datapack",
  "mc-bamboo-loot",
  "mc-bamboo-nbt",
+ "mc-bamboo-plugin",
  "mc-bamboo-protocol",
  "mc-bamboo-recipes",
  "mc-bamboo-storage",
@@ -2275,6 +2279,7 @@ dependencies = [
  "mc-bamboo-game",
  "mc-bamboo-loot",
  "mc-bamboo-nbt",
+ "mc-bamboo-plugin",
  "mc-bamboo-protocol",
  "md-5",
  "rand",

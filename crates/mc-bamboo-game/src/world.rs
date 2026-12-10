@@ -473,6 +473,7 @@ impl DirectorMode {
 /// island lives in an [`IslandSlot`] and, under the detached drive, is handed
 /// whole to a tick thread every tick and handed back.
 pub struct World {
+    plugins: Option<mc_bamboo_plugin::HookTable>,
     pub(crate) master: Master,
     /// 全部岛。`Deref` 到家岛：只有一个岛时（`islands = false`）它就是唯一的岛。
     ///
@@ -1013,6 +1014,7 @@ impl World {
             ..DirectorConfig::default()
         };
         let mut world = Self {
+            plugins: None,
             master: Master {
                 entity_ids,
                 editor_tickets: Default::default(),
@@ -1720,6 +1722,19 @@ impl World {
     #[must_use = "the binding ends when the guard is dropped"]
     pub fn bind_data(&self) -> Option<mc_bamboo_data::world_data::Bound> {
         self.master.global.packs.data.bound.ensure()
+    }
+
+    /// 世界线程打开存档后，在第一刻前接过冻结的插件表。
+    /// Install the frozen table on the world thread after open and before the first tick.
+    pub fn with_plugins(mut self, mut plugins: Option<mc_bamboo_plugin::HookTable>) -> Self {
+        if self.master.startup_error.is_none()
+            && let Some(table) = &mut plugins
+        {
+            let _bound = self.bind_data();
+            table.enable();
+        }
+        self.plugins = plugins;
+        self
     }
 
     /// 按计划运行主控刻，直到关服。
@@ -5349,6 +5364,9 @@ impl World {
         if self.hybrid() {
             self.flush_held_writes(true);
         }
+        if let Some(plugins) = &mut self.plugins {
+            plugins.disable();
+        }
         // 官方顺序：玩家 → 区块 → level.dat / data/ → 解锁。
         // level.dat/data 的字节也在关服的阻塞栅栏之前交给 IO 线程，
         // 世界线程只编码，不逐文件同步写（F3 / R5）。
@@ -5421,6 +5439,9 @@ impl World {
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
         self.master.watchdog.take();
         self.stop_director();
+        if self.plugins.is_some() {
+            warn!("岛超时未归还，跳过插件停用回调");
+        }
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
             island_chunks = self
