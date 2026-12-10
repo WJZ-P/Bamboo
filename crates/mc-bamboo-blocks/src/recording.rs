@@ -2293,6 +2293,11 @@ impl Level for Recording<'_> {
         self.level.player_view(uid)
     }
 
+    fn player_visibility_equipment(&self, uid: EntityUid) -> [Option<&ItemStack>; 8] {
+        self.note_entities(5);
+        self.level.player_visibility_equipment(uid)
+    }
+
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {
         let value = self.level.brightness(layer, pos);
         self.read(Some(pos), K_BRIGHTNESS, (layer, value));
