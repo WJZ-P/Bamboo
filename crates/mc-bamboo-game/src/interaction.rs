@@ -2831,6 +2831,22 @@ pub(crate) fn on_interact_entity_at(
     let Some(target) = region.entities.public_at(entity_id) else {
         return;
     };
+    if target.removed
+        || !region
+            .global
+            .world_border
+            .is_within_bounds_pos(target.block_position())
+    {
+        return;
+    }
+    let eye = Vec3::new(position.x, position.y + eye_height, position.z);
+    let range = entity_reach + 3.0;
+    // 大实体的碰撞箱会伸出所在方块，按眼睛到碰撞箱的最短距离判断。
+    // Large entities extend past their block, so measure from the eye to the nearest point on the box.
+    let within_reach = target.bounding_box().distance_to_sqr(eye) < range * range;
+    if !within_reach {
+        return;
+    }
     let is_knot = matches!(
         target.kind,
         mc_bamboo_blocks::entity::KindPublic::LeashKnot { .. }
@@ -2858,14 +2874,12 @@ pub(crate) fn on_interact_entity_at(
         _ => None,
     };
     let target_position = target.position;
-    let target_removed = target.removed;
     let target_is_mob = matches!(target.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_));
     let boat_is_chest = matches!(
         &target.kind,
         mc_bamboo_blocks::entity::KindPublic::Boat(boat)
             if mc_bamboo_blocks::entity::boat::is_chest(boat.entity_type)
     );
-    let target_bounds = target.bounding_box();
     let is_decor_target = matches!(
         &target.kind,
         mc_bamboo_blocks::entity::KindPublic::Cushion(_)
@@ -2874,15 +2888,6 @@ pub(crate) fn on_interact_entity_at(
         mc_bamboo_blocks::entity::KindPublic::Decor(data) if data.interaction().is_some()
     );
     if is_decor_target {
-        // `isWithinEntityInteractionRange(target.getBoundingBox(), 3.0)`：交互实体可以很大，
-        // 照官方按碰撞箱算距离。
-        // `isWithinEntityInteractionRange(target.getBoundingBox(), 3.0)`: an interaction
-        // can be large, so the distance goes to its box as in vanilla.
-        let eye = Vec3::new(position.x, position.y + eye_height, position.z);
-        let range = entity_reach + 3.0;
-        if target_removed || target_bounds.distance_to_sqr(eye) >= range * range {
-            return;
-        }
         let held = match hand {
             Hand::Main => &main_held,
             Hand::Off => &off_held,
@@ -2898,17 +2903,7 @@ pub(crate) fn on_interact_entity_at(
         );
         return;
     }
-    if target_removed || !(target_is_mob || is_knot || is_boat || is_item_frame || is_minecart) {
-        return;
-    }
-    // 够距：官方 `ServerGamePacketListenerImpl.handleInteract` 用 `ENTITY_INTERACTION_RANGE` + 3.0 缓冲。
-    if !within_block_interaction_range(
-        position,
-        eye_height,
-        entity_reach,
-        mc_bamboo_core::BlockPos::containing(target_position),
-        3.0,
-    ) {
+    if !(target_is_mob || is_knot || is_boat || is_item_frame || is_minecart) {
         return;
     }
     let creative = game_mode == GameMode::Creative;

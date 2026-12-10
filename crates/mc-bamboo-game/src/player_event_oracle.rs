@@ -308,6 +308,11 @@ fn entity(spec: &Value) -> Result<Entity, String> {
             });
             horse
         }
+        "happy_ghast" => {
+            let mut ghast = Entity::by_mob_type(MobType::HappyGhast, at);
+            ghast.with_mob(|_, mob| mob.no_ai = true);
+            ghast
+        }
         "pig" | "pig_saddled" => {
             let mut pig = Entity::by_mob_type(MobType::Pig, at);
             pig.with_mob(|_, mob| {

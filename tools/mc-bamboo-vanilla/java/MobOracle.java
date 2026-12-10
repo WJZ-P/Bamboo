@@ -35683,6 +35683,7 @@ public final class MobOracle {
             fire(all);
             goldenDandelion(all);
             hands(all);
+            interactionReach(all);
             boatPickup(all);
             dripleaf(all);
             honey(all);
@@ -35818,6 +35819,36 @@ public final class MobOracle {
             give(dandelion.player(), "off", Items.GOLDEN_DANDELION, 2);
             dandelion.interact(2, 0, 0, MAIN, false).interact(2, 0, 0, OFF, false);
             all.add(dandelion);
+        }
+
+        private static void interactionReach(List<Sc> all) {
+            // 玩家眼睛在 x=2.5，快乐恶魂的半宽为 2。边缘距离正好为 6 时不接受交互。
+            // The player's eye is at x=2.5 and the happy ghast's half-width is 2.
+            // A distance of exactly 6 to the edge does not allow an interaction.
+            for (double x : new double[] {10.25, 10.5, 10.75}) {
+                Sc ghast = new Sc("interaction_reach_happy_ghast_" + x, 1);
+                ghast.mobs = true;
+                ghast.entity("happy_ghast", x, 64.0, 0.5);
+                give(ghast.player(), "main", Items.HARNESS.white(), 1);
+                ghast.interact(1, 0, 0, MAIN, false);
+                all.add(ghast);
+            }
+
+            Sc horse = new Sc("interaction_reach_horse", 1);
+            horse.mobs = true;
+            horse.entity("horse_wild", 9.1, 64.0, 0.5);
+            give(horse.player(), "main", Items.WHEAT, 1);
+            horse.interact(1, 0, 0, MAIN, false);
+            all.add(horse);
+
+            // 小牛在可达的那格里，但眼睛到小牛碰撞箱的距离超过 6。
+            // The calf is in a reachable block, but its box is over 6 blocks from the eye.
+            Sc calf = new Sc("interaction_reach_calf", 1);
+            calf.mobs = true;
+            calf.entity("baby:cow", 8.95, 64.0, 0.5);
+            give(calf.player(), "main", Items.WHEAT, 1);
+            calf.interact(1, 0, 0, MAIN, false);
+            all.add(calf);
         }
 
         private static void brokenContainers(List<Sc> all) {
@@ -37245,6 +37276,11 @@ public final class MobOracle {
                     if (horse.isTamed()) horse.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
                     horse.setNoAi(true);
                     yield horse;
+                }
+                case "happy_ghast" -> {
+                    Mob mob = EntityTypes.HAPPY_GHAST.create(world, EntitySpawnReason.COMMAND);
+                    mob.setNoAi(true);
+                    yield mob;
                 }
                 case "pig", "pig_saddled" -> {
                     var pig = (net.minecraft.world.entity.animal.pig.Pig)
