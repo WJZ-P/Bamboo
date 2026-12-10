@@ -1225,7 +1225,9 @@ fn entity_inside(
         );
     } else if state.is(blocks::HONEY_BLOCK) {
         honey_slide(me, mob, ctx, pos);
-    } else if state.is(blocks::SWEET_BERRY_BUSH) && mob.mob_type != super::MobType::Fox {
+    } else if state.is(blocks::SWEET_BERRY_BUSH)
+        && !matches!(mob.mob_type, super::MobType::Fox | super::MobType::Bee)
+    {
         // 狐狸（和蜜蜂）不被浆果丛卡住也不扎。
         // Foxes (and bees) are neither slowed nor pricked by berry bushes.
         me.fall_distance = 0.0;
@@ -1732,6 +1734,39 @@ mod tests {
         world::World,
     };
     use mc_bamboo_data::blocks;
+
+    #[test]
+    fn berry_bush_contact_leaves_bees_and_foxes_unharmed_and_unstuck() {
+        use crate::entity::mob::MobType;
+
+        let pos = BlockPos::new(0, 64, 0);
+        let bush = BlockState(blocks::SWEET_BERRY_BUSH).with(AGE_3, 3);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        for kind in [MobType::Fox, MobType::Bee, MobType::Cow] {
+            let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            entity.old_position.x -= 0.1;
+            entity.fall_distance = 1.0;
+            let mut ctx = PreciseCtx::new(&mut world, entity.id);
+            entity.with_mob(|me, mob| {
+                let health = mob.health;
+                entity_inside(me, mob, &mut ctx, bush, pos, &mut Collector::default());
+                if kind == MobType::Cow {
+                    assert_eq!(mob.health, health - 1.0);
+                    assert_eq!(me.fall_distance, 0.0);
+                    assert_eq!(
+                        me.stuck_speed_multiplier,
+                        Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32))
+                    );
+                } else {
+                    assert_eq!(mob.health, health, "{kind:?}");
+                    assert_eq!(me.fall_distance, 1.0, "{kind:?}");
+                    assert_eq!(me.stuck_speed_multiplier, Vec3::default(), "{kind:?}");
+                }
+            });
+        }
+    }
 
     const EGG_POS: BlockPos = BlockPos::new(0, 63, 0);
 
