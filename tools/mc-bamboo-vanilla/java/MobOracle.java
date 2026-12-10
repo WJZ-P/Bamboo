@@ -35689,6 +35689,7 @@ public final class MobOracle {
             rideFollowups(all);
             fire(all);
             goldenDandelion(all);
+            sulfurCubeBabyBucket(all);
             hands(all);
             interactionReach(all);
             villagerInteraction(all);
@@ -35780,6 +35781,20 @@ public final class MobOracle {
                 give(fed.player(), "main", (net.minecraft.world.item.Item) meal[1], 2);
                 fed.interact(2, 0, 0, MAIN, false);
                 all.add(fed);
+            }
+        }
+
+        private static void sulfurCubeBabyBucket(List<Sc> all) {
+            // 幼年分支先返回，空桶要等到成年分支才会处理。
+            // The baby branch returns before the adult branch can handle an empty bucket.
+            for (boolean locked : new boolean[] {false, true}) {
+                Sc scene = new Sc(locked ? "sulfur_cube_baby_bucket_locked" : "sulfur_cube_baby_bucket", 1);
+                scene.mobs = true;
+                scene.hear.add("item.bucket.fill_sulfur_cube");
+                scene.entity((locked ? "baby_locked:" : "baby:") + "sulfur_cube", 5.5, 64.0, 0.5);
+                give(scene.player(), "main", Items.BUCKET, 1);
+                scene.interact(1, 0, 0, MAIN, false);
+                all.add(scene);
             }
         }
 
