@@ -492,6 +492,7 @@ struct Shared<'a> {
     rows: &'a [usize],
     entities: &'a EntityStore,
     replayed: std::sync::atomic::AtomicBool,
+    lone_player: Option<&'a PlayerView>,
 }
 
 /// 在这一批任务自己的读视图上跑 `run`：视图由 `shared` 在当前线程的栈上建
@@ -1200,8 +1201,8 @@ fn compute_timed(
     // 算阶段只能读快照，所以这一步在 `take_states_for_tick` 之前改实体表。
     let rules = blocks.block_game_rules();
     let config = throttle::Config::of(&rules);
+    let mut players = Vec::new();
     let plans = if config.enabled() {
-        let mut players = Vec::new();
         blocks.for_each_player(&mut |player| players.push(*player));
         throttle::plans_for_tick(entities, blocks.game_time(), config, &players)
     } else {
@@ -1214,6 +1215,7 @@ fn compute_timed(
 
     let shared = Shared {
         replayed: std::sync::atomic::AtomicBool::new(false),
+        lone_player: (players.len() == 1).then(|| &players[0]),
         uids: &uids,
         rows: &rows,
         entities,
@@ -1389,7 +1391,7 @@ fn run_single_entity(
         result.entity = Some(me);
         return;
     }
-    let starting_row = player_melee_candidate(&me, blocks, plan).then(|| me.clone());
+    let candidate = player_melee_candidate(&me, blocks, plan, shared.lone_player);
     with_entity_blocks(blocks, uid, |parallel_blocks| {
         let mut ctx = ParallelCtx {
             uid,
@@ -1398,25 +1400,39 @@ fn run_single_entity(
             commands: &mut result.commands,
             plan,
         };
-        if blocks.chunk_ticks_entities(chunk) {
+        if candidate {
+            tick_player_melee_candidate(&mut me, &mut ctx);
+        } else {
             me.tick(&mut ctx);
         }
     });
-    if let Some(start) = starting_row
-        && result.commands.commands.iter().any(player_melee)
-    {
-        result.commands.commands.clear();
-        result.commands.push(Command::PlayerMeleeTick(plan));
-        shared
-            .replayed
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        me = start;
-    }
     result.removed = me.removed;
     result.entity = Some(me);
 }
 
-fn player_melee_candidate(me: &Entity, blocks: &dyn BlockView, plan: ThrottlePlan) -> bool {
+// 只让已接近玩家的候选者在栈上保留第二行。
+// Keep the second row off the regular worker tick's stack.
+#[inline(never)]
+fn tick_player_melee_candidate(me: &mut Entity, ctx: &mut ParallelCtx) {
+    let mut predicted = me.clone();
+    predicted.tick(ctx);
+    if ctx.commands.commands.iter().any(player_melee) {
+        ctx.commands.commands.clear();
+        ctx.commands.push(Command::PlayerMeleeTick(ctx.plan));
+        ctx.shared
+            .replayed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        *me = predicted;
+    }
+}
+
+fn player_melee_candidate(
+    me: &Entity,
+    blocks: &dyn BlockView,
+    plan: ThrottlePlan,
+    lone_player: Option<&PlayerView>,
+) -> bool {
     use super::mob::{brain::memory::MemoryType, goals::Goal};
     let Some(mob) = me.kind.mob() else {
         return false;
@@ -1428,8 +1444,18 @@ fn player_melee_candidate(me: &Entity, blocks: &dyn BlockView, plan: ThrottlePla
     let target = mob
         .target
         .or_else(|| brain?.memories.entity(MemoryType::AttackTarget));
-    let Some(player) = target.and_then(|uid| blocks.player_by_uid(uid)) else {
-        return false;
+    let Some(target) = target else { return false };
+    let fetched;
+    let player = match lone_player {
+        Some(player) if player.uid == target => player,
+        Some(_) => return false,
+        None => {
+            let Some(player) = blocks.player_by_uid(target) else {
+                return false;
+            };
+            fetched = player;
+            &fetched
+        }
     };
     if !player.alive
         || player.creative
@@ -1448,7 +1474,16 @@ fn player_melee_candidate(me: &Entity, blocks: &dyn BlockView, plan: ThrottlePla
         Goal::MeleeAttack {
             ticks_until_next_attack,
             ..
-        } => !g.running || ticks_until_next_attack <= 1,
+        } => {
+            let ready = !g.running || ticks_until_next_attack <= 1;
+            // 普通近战在移动前检查攻击盒；一格余量涵盖标准攻击距离。
+            // Ordinary melee checks its box before travel. One block covers the default reach.
+            ready
+                && me
+                    .bounding_box()
+                    .inflated(1.0)
+                    .intersects(super::mob::goals::CombatTarget::player(*player, false).hitbox())
+        }
         Goal::OcelotAttack { attack_time, .. } => attack_time <= 1,
         _ => false,
     })
@@ -2474,6 +2509,7 @@ pub(crate) fn shared_rows_in(
 ) -> Vec<Vec<EntityUid>> {
     let shared = Shared {
         replayed: std::sync::atomic::AtomicBool::new(false),
+        lone_player: None,
         uids,
         rows,
         entities,
