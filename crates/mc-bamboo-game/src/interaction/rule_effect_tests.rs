@@ -175,3 +175,51 @@ fn tnt_explosion_drop_decay_thins_the_drops() {
     assert!(full > 20, "{full}");
     assert!(decayed * 2 < full, "{decayed} vs {full}");
 }
+
+#[test]
+fn particle_range_uses_the_center_of_the_players_block() {
+    use mc_bamboo_blocks::Effect;
+    use mc_bamboo_data::registries::particle_type;
+    for (x, particle_x, reaches_player) in [
+        (32.99, 0.75, true),
+        (-31.01, 0.75, false),
+        (32.01, 0.5, false),
+        (31.99, 0.5, true),
+    ] {
+        let (mut region, captures) = region_with(&[(1, Vec3::new(x, 64.5, 0.5))], true);
+        let position = Vec3::new(particle_x, 64.5, 0.5);
+        let offset = Vec3::default();
+        for effect in [
+            Effect::Particles {
+                particle: particle_type::SNOWFLAKE,
+                position,
+                offset,
+                speed: 0.0,
+                count: 1,
+            },
+            Effect::BlockParticles {
+                particle: particle_type::BLOCK,
+                state: mc_bamboo_blocks::BlockState(mc_bamboo_data::blocks::STONE),
+                position,
+                offset,
+                speed: 0.0,
+                count: 1,
+            },
+            Effect::TrailParticle {
+                position,
+                target: position,
+                color: 0,
+                duration: 10,
+            },
+        ] {
+            super::send_effects(&mut region, None, &[effect]);
+            region.links.flush();
+            let frames = std::mem::take(&mut *captures[0].0.lock().unwrap());
+            assert_eq!(
+                !frames.is_empty(),
+                reaches_player,
+                "viewer x={x}, particle x={particle_x}"
+            );
+        }
+    }
+}

@@ -1094,13 +1094,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     count,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
-                let frames = encode_frames(&packet);
-                for player in region.players.values() {
-                    let delta = player.position().subtract(position);
-                    if delta.length_sqr() < 32.0 * 32.0 {
-                        region.links.send_frames(player.id, &frames);
-                    }
-                }
+                crate::entity_tracking::send_particle_frames(
+                    region,
+                    &encode_frames(&packet),
+                    position,
+                );
             }
             Effect::Particles {
                 particle,
@@ -1125,13 +1123,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     count,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
-                let frames = encode_frames(&packet);
-                for player in region.players.values() {
-                    let delta = player.position().subtract(position);
-                    if delta.length_sqr() < 32.0 * 32.0 {
-                        region.links.send_frames(player.id, &frames);
-                    }
-                }
+                crate::entity_tracking::send_particle_frames(
+                    region,
+                    &encode_frames(&packet),
+                    position,
+                );
             }
             Effect::TrailParticle {
                 position,
@@ -1165,13 +1161,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     count: 1,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
-                let frames = encode_frames(&packet);
-                for player in region.players.values() {
-                    let delta = player.position().subtract(position);
-                    if delta.length_sqr() < 32.0 * 32.0 {
-                        region.links.send_frames(player.id, &frames);
-                    }
-                }
+                crate::entity_tracking::send_particle_frames(
+                    region,
+                    &encode_frames(&packet),
+                    position,
+                );
             }
             // 音符盒的声音在方块事件里算好了，这里换成音效包。粒子仍靠方块事件。
             Effect::NoteBlockPlayed {

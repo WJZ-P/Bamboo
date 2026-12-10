@@ -4065,21 +4065,26 @@ pub(crate) fn send_landing_particles(
 }
 
 fn send_particles(region: &mut Region, body: &[u8], position: mc_bamboo_core::Vec3) {
-    let frames = frame_from_body(body);
-    let near: Vec<_> = region
-        .players
-        .iter()
-        .filter(|(_, player)| {
-            let block = mc_bamboo_core::BlockPos::containing(player.position());
-            let dx = f64::from(block.x) + 0.5 - position.x;
-            let dy = f64::from(block.y) + 0.5 - position.y;
-            let dz = f64::from(block.z) + 0.5 - position.z;
-            dx * dx + dy * dy + dz * dz < 32.0 * 32.0
-        })
-        .map(|(id, _)| *id)
-        .collect();
-    for player in near {
-        region.links.send_frames(player, &frames);
+    send_particle_frames(region, &frame_from_body(body), position);
+}
+
+/// `ServerLevel.sendParticles` 用玩家所在方块中心判定普通粒子的 32 格范围。
+/// Ordinary particles reach viewers whose block center lies within 32 blocks.
+pub(crate) fn send_particle_frames(
+    region: &mut Region,
+    frames: &[u8],
+    position: mc_bamboo_core::Vec3,
+) {
+    for player in region.players.values() {
+        let block = mc_bamboo_core::BlockPos::containing(player.position());
+        let center = mc_bamboo_core::Vec3::new(
+            f64::from(block.x) + 0.5,
+            f64::from(block.y) + 0.5,
+            f64::from(block.z) + 0.5,
+        );
+        if center.distance_to_sqr(position) < 32.0 * 32.0 {
+            region.links.send_frames(player.id, frames);
+        }
     }
 }
 
