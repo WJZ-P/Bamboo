@@ -33,7 +33,7 @@ layout!(Uuid, 16, U; high: 0, low: 8);
 layout!(PlayerInfo, aligned(49, U), U; uuid: 0, dimension: 16, x: 24, y: 32, z: 40, game_mode: 48);
 layout!(TextBuffer, 3 * P, P; ptr: 0, capacity: P, len: 2 * P);
 layout!(Task, 2 * P + 8, U; call: 0, retired: P, user: 2 * P);
-layout!(HostTable, 8 + 16 * P, P; size: 0, abi_minor: 4, log: 8, listen: 8 + P, command: 8 + 2 * P, player_info: 8 + 3 * P, player_name: 8 + 4 * P, message: 8 + 5 * P, read_block: 8 + 6 * P, write_block: 8 + 7 * P, find_block: 8 + 8 * P, block_name: 8 + 9 * P, game_tick: 8 + 10 * P, run_global: 8 + 11 * P, run_at: 8 + 12 * P, run_on_player: 8 + 13 * P, inventory_slot: 8 + 14 * P, set_inventory_slot: 8 + 15 * P);
+layout!(HostTable, 8 + 31 * P, P; size: 0, abi_minor: 4, log: 8, listen: 8 + P, command: 8 + 2 * P, player_info: 8 + 3 * P, player_name: 8 + 4 * P, message: 8 + 5 * P, read_block: 8 + 6 * P, write_block: 8 + 7 * P, find_block: 8 + 8 * P, block_name: 8 + 9 * P, game_tick: 8 + 10 * P, run_global: 8 + 11 * P, run_at: 8 + 12 * P, run_on_player: 8 + 13 * P, inventory_slot: 8 + 14 * P, set_inventory_slot: 8 + 15 * P, health: 8 + 16 * P, set_health: 8 + 17 * P, food: 8 + 18 * P, set_food: 8 + 19 * P, experience: 8 + 20 * P, set_experience: 8 + 21 * P, set_game_mode: 8 + 22 * P, effect: 8 + 23 * P, add_effect: 8 + 24 * P, remove_effect: 8 + 25 * P, kick: 8 + 26 * P, title: 8 + 27 * P, action_bar: 8 + 28 * P, sound: 8 + 29 * P, particles: 8 + 30 * P);
 layout!(LoadInfo, 3 * P, P; size: 0, plugin_dir: P);
 layout!(PluginDescriptor, 8 + 3 * P, P; size: 0, abi_major: 4, abi_minor: 6, on_load: 8, on_enable: 8 + P, on_disable: 8 + 2 * P);
 
@@ -83,9 +83,9 @@ record_layout!(PlayerDeath; header: EventHeader, player: Handle, damage_type: i3
 
 record_layout!(PlayerHurt; header: EventHeader, player: Handle, damage_type: i32, amount: f32);
 
-record_layout!(FoodChange; header: EventHeader, player: Handle, previous: i32, proposed: i32);
+record_layout!(FoodChange; header: EventHeader, player: Handle, previous: i32, proposed: i32, previous_saturation: f32, saturation: f32);
 
-record_layout!(ExperienceChange; header: EventHeader, player: Handle, old_level: i32, old_progress: f32, level: i32, progress: f32);
+record_layout!(ExperienceChange; header: EventHeader, player: Handle, old_level: i32, old_progress: f32, level: i32, progress: f32, old_total: i32, total: i32);
 
 record_layout!(InventoryClick; header: EventHeader, player: Handle, container: i32, slot: i32, button: i32, input: i32);
 
@@ -96,3 +96,7 @@ record_layout!(ContainerClose; header: EventHeader, player: Handle, container: i
 record_layout!(ItemDrop; header: EventHeader, player: Handle, item: i32, count: i32);
 
 record_layout!(ItemPickup; header: EventHeader, player: Handle, entity: i32, item: i32, count: i32);
+
+record_layout!(Food; level: i32, saturation: f32);
+record_layout!(Experience; level: i32, total: i32, progress: f32);
+record_layout!(MobEffect; id: i32, duration: i32, amplifier: u8, ambient: u8, particles: u8, icon: u8);

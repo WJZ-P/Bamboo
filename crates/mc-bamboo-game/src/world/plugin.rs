@@ -65,19 +65,31 @@ impl World {
                 GlobalEffect::PluginTask { at, task } => {
                     self.master.global.plugin_timers.insert(at, task)
                 }
-                GlobalEffect::PluginMessage { target, content } => {
-                    let send: crate::links::IslandTask =
-                        Arc::new(move |r| crate::plugin::deliver(r, target, &content));
-                    for island in self.islands.parked_mut() {
-                        send(&mut island.region);
+                GlobalEffect::GameMode { player, mode } => {
+                    if let Some(frames) = self.master.global.set_game_mode(player, mode) {
+                        self.broadcast_all(&frames);
                     }
-                    let deliveries = vec![crate::links::FanOut::Run(send)];
-                    self.master.dim_transits.credits.apply_fan_out(&deliveries);
-                    self.post_fan_out(&self.islands.away_ids(), deliveries);
+                }
+                GlobalEffect::PluginMessage { target, content } => {
+                    self.route_plugin_delivery(Arc::new(move |r| {
+                        crate::plugin::deliver(r, target, &content)
+                    }));
+                }
+                GlobalEffect::PluginKick { target, reason } => {
+                    self.route_plugin_delivery(Arc::new(move |r| r.links.kick(target, &reason)));
                 }
                 _ => unreachable!("plugin context produced an unrelated effect"),
             }
         }
+    }
+
+    fn route_plugin_delivery(&mut self, send: crate::links::IslandTask) {
+        for island in self.islands.parked_mut() {
+            send(&mut island.region);
+        }
+        let deliveries = vec![crate::links::FanOut::Run(send)];
+        self.master.dim_transits.credits.apply_fan_out(&deliveries);
+        self.post_fan_out(&self.islands.away_ids(), deliveries);
     }
 
     pub(super) fn start_plugin_tasks(&mut self) -> Due {
@@ -169,3 +181,7 @@ mod interaction_tests;
 #[cfg(test)]
 #[path = "plugin/player_state_tests.rs"]
 mod player_state_tests;
+
+#[cfg(test)]
+#[path = "plugin/player_api_tests.rs"]
+mod player_api_tests;

@@ -591,7 +591,14 @@ impl Level for RegionLevel<'_> {
         saturation_modifier: f32,
     ) {
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) {
-            crate::player_effects::eat_in(player, nutrition, saturation_modifier);
+            crate::player_effects::eat_in(
+                player,
+                nutrition,
+                saturation_modifier,
+                *self.hook_mask,
+                self.plugins,
+                self.loot_global.time.0,
+            );
         }
     }
 

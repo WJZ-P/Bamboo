@@ -416,25 +416,59 @@ pub(crate) fn eat_food(region: &mut Region, id: PlayerId, nutrition: i32, satura
 
 fn add_food(region: &mut Region, id: PlayerId, nutrition: i32, saturation: f32) {
     if let Some(player) = region.players.get_mut(&id) {
-        add_food_in(player, nutrition, saturation);
+        add_food_in(
+            player,
+            nutrition,
+            saturation,
+            region.hook_mask,
+            &mut region.plugins,
+            region.global.time.0,
+        );
     }
 }
 
-fn add_food_in(player: &mut crate::player::Player, nutrition: i32, saturation: f32) {
-    let food = &mut player.health.food;
-    food.food_level = (food.food_level + nutrition.max(0)).clamp(0, 20);
-    food.saturation = (food.saturation + saturation).clamp(0.0, food.food_level as f32);
+fn add_food_in(
+    player: &mut crate::player::Player,
+    nutrition: i32,
+    saturation: f32,
+    mask: u64,
+    plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: i64,
+) {
+    let food = player.health.food;
+    let level = food
+        .food_level
+        .saturating_add(nutrition.max(0))
+        .clamp(0, 20);
+    crate::plugin::set_food(
+        mask,
+        plugins,
+        now,
+        player,
+        level,
+        (food.saturation + saturation).clamp(0.0, level as f32),
+    );
 }
 
 /// [`eat`] 只借这一名玩家的版本：方块交互途中（蛋糕）整张 `Region` 借不出来。
 ///
 /// [`eat`] borrowing just the player, for a block interaction (cake) that cannot lend the
 /// whole `Region`.
-pub(crate) fn eat_in(player: &mut crate::player::Player, nutrition: i32, saturation: f32) {
+pub(crate) fn eat_in(
+    player: &mut crate::player::Player,
+    nutrition: i32,
+    saturation: f32,
+    mask: u64,
+    plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: i64,
+) {
     add_food_in(
         player,
         nutrition,
         nutrition.max(0) as f32 * saturation * 2.0,
+        mask,
+        plugins,
+        now,
     );
 }
 

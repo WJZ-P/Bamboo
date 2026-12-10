@@ -7,6 +7,7 @@
 //! Grammar, checks, translation keys and feedback follow the official
 //! `ExperienceCommand` and `CommandResponseTracker` bytecode.
 
+use crate::experience::Change;
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
@@ -43,9 +44,7 @@ pub(crate) fn add_points(
     let _ = port;
     let (targets, amount) = many(region, id, parsed)?;
     for target in &targets {
-        if let Some(player) = region.players.get_mut(target) {
-            player.give_experience_points(amount);
-        }
+        Change::AddPoints(amount).on_player(region, *target);
     }
     respond(region, id, ADD_POINTS, amount, &targets);
     Ok(())
@@ -60,9 +59,7 @@ pub(crate) fn add_levels(
     let _ = port;
     let (targets, amount) = many(region, id, parsed)?;
     for target in &targets {
-        if let Some(player) = region.players.get_mut(target) {
-            player.give_experience_levels(amount);
-        }
+        Change::AddLevels(amount).on_player(region, *target);
     }
     respond(region, id, ADD_LEVELS, amount, &targets);
     Ok(())
@@ -88,8 +85,9 @@ pub(crate) fn set_points(
         {
             // 官方的 BiPredicate 无论进度有没有变都返回 true。
             // The official BiPredicate returns true even if progress is unchanged.
-            let _ = player.set_experience_points(amount);
-            succeeded.push(*target);
+            if Change::SetPoints(amount).on_player(region, *target) {
+                succeeded.push(*target);
+            }
         }
     }
     if succeeded.is_empty() {
@@ -108,9 +106,7 @@ pub(crate) fn set_levels(
     let _ = port;
     let (targets, amount) = many(region, id, parsed)?;
     for target in &targets {
-        if let Some(player) = region.players.get_mut(target) {
-            player.set_experience_levels(amount);
-        }
+        Change::SetLevel(amount).on_player(region, *target);
     }
     respond(region, id, SET_LEVELS, amount, &targets);
     Ok(())

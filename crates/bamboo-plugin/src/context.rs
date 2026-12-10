@@ -47,6 +47,93 @@ fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
     }
 }
 impl Api {
+    /// 生命值 / health points.
+    pub fn health(self, player: abi::Handle) -> Result<f32, Status> {
+        let f = self.0.health.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, out) })
+    }
+    /// 设置生命值 / Set health points.
+    pub fn set_health(self, player: abi::Handle, value: f32) -> Result<(), Status> {
+        let f = self.0.set_health.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, value) })
+    }
+    /// 饥饿及饱和度 / Food and saturation.
+    pub fn food(self, player: abi::Handle) -> Result<abi::Food, Status> {
+        let f = self.0.food.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, out) })
+    }
+    /// 设置饥饿及饱和度 / Set food and saturation.
+    pub fn set_food(self, player: abi::Handle, value: abi::Food) -> Result<(), Status> {
+        let f = self.0.set_food.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, value) })
+    }
+    /// 等级、经验值及进度 / Level, total experience and progress.
+    pub fn experience(self, player: abi::Handle) -> Result<abi::Experience, Status> {
+        let f = self.0.experience.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, out) })
+    }
+    /// 设置经验 / Set experience.
+    pub fn set_experience(self, player: abi::Handle, value: abi::Experience) -> Result<(), Status> {
+        let f = self.0.set_experience.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, value) })
+    }
+    /// 设置游戏模式 / Set game mode.
+    pub fn set_game_mode(self, player: abi::Handle, mode: u8) -> Result<(), Status> {
+        let f = self.0.set_game_mode.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, mode) })
+    }
+    /// 查当前效果 / Read an active effect.
+    pub fn effect(self, player: abi::Handle, effect: i32) -> Result<abi::MobEffect, Status> {
+        let f = self.0.effect.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, effect, out) })
+    }
+    /// 施加效果 / Apply a status effect.
+    pub fn add_effect(self, player: abi::Handle, value: abi::MobEffect) -> Result<(), Status> {
+        let f = self.0.add_effect.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, value) })
+    }
+    /// 移除效果 / Remove a status effect.
+    pub fn remove_effect(self, player: abi::Handle, effect: i32) -> Result<(), Status> {
+        let f = self.0.remove_effect.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, effect) })
+    }
+    /// 踢出玩家 / Disconnect a player.
+    pub fn kick(self, player: abi::Handle, reason: &str) -> Result<(), Status> {
+        let f = self.0.kick.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, abi::Str::borrowed(reason)) })
+    }
+    /// 发送标题与副标题 / Send title and subtitle.
+    pub fn title(self, player: abi::Handle, title: &str, subtitle: &str) -> Result<(), Status> {
+        let f = self.0.title.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                player,
+                abi::Str::borrowed(title),
+                abi::Str::borrowed(subtitle),
+            )
+        })
+    }
+    /// 发送动作栏 / Show action bar text.
+    pub fn action_bar(self, player: abi::Handle, message: &str) -> Result<(), Status> {
+        let f = self.0.action_bar.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, abi::Str::borrowed(message)) })
+    }
+    /// 在玩家位置播放声音 / Play a sound at the player.
+    pub fn sound(
+        self,
+        player: abi::Handle,
+        sound: i32,
+        volume: f32,
+        pitch: f32,
+    ) -> Result<(), Status> {
+        let f = self.0.sound.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, sound, volume, pitch) })
+    }
+    /// 在玩家位置显示粒子 / Show particles at the player.
+    pub fn particles(self, player: abi::Handle, options: &str, count: i32) -> Result<(), Status> {
+        let f = self.0.particles.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, abi::Str::borrowed(options), count) })
+    }
     /// 玩家背包格 0–40。部分岛状态返回 UNAVAILABLE，可改用 run_on_player。
     /// Read inventory slots 0–40. Use run_on_player when this callback returns UNAVAILABLE.
     pub fn inventory_slot(self, player: abi::Handle, slot: i32) -> Result<abi::Item, Status> {

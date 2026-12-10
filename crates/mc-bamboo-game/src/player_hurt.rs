@@ -105,7 +105,32 @@ fn tick_inner(region: &mut Region, defer_food: fn(&Player) -> bool) -> Vec<Playe
         if !player.dead {
             let max_health = crate::player_effects::max_health(player);
             if difficulty == 0 && natural_regen {
-                let _ = player.health.tick_peaceful(player.entity_ticks, max_health);
+                let tick = player.entity_ticks;
+                if tick % 20 == 0 && player.health.health > 0.0 && player.health.health < max_health
+                {
+                    player.health.heal(1.0, max_health);
+                }
+                if tick % 10 == 0 {
+                    let food = player.health.food;
+                    let level = if food.food_level < 20 {
+                        food.food_level + 1
+                    } else {
+                        food.food_level
+                    };
+                    let saturation = if tick % 20 == 0 && food.saturation < 20.0 {
+                        (food.saturation + 1.0).min(20.0)
+                    } else {
+                        food.saturation
+                    };
+                    crate::plugin::set_food(
+                        region.hook_mask,
+                        &mut region.plugins,
+                        region.global.time.0,
+                        player,
+                        level,
+                        saturation,
+                    );
+                }
             }
             if player.health.death_time > 0 && player.health.death_time < 20 {
                 // `LivingEntity.baseTick` 每刻推一次死亡动画，20 刻后才 discard。
@@ -115,7 +140,15 @@ fn tick_inner(region: &mut Region, defer_food: fn(&Player) -> bool) -> Vec<Playe
                 deferred.push(*id);
                 continue;
             }
-            if tick_food(player, difficulty, natural_regen, max_health) {
+            if tick_food(
+                player,
+                difficulty,
+                natural_regen,
+                max_health,
+                &region.hook_mask,
+                &mut region.plugins,
+                &region.global.time.0,
+            ) {
                 starve.push(*id);
             }
         }
@@ -147,7 +180,16 @@ pub(crate) fn finish_food_after_freeze(region: &mut Region, ids: Vec<PlayerId>) 
             continue;
         };
         let max_health = crate::player_effects::max_health(player);
-        let starves = !player.dead && tick_food(player, difficulty, natural_regen, max_health);
+        let starves = !player.dead
+            && tick_food(
+                player,
+                difficulty,
+                natural_regen,
+                max_health,
+                &region.hook_mask,
+                &mut region.plugins,
+                &region.global.time.0,
+            );
         sync_health(&mut region.links, player);
         if starves {
             hurt_from_starvation(region, id);
@@ -155,7 +197,38 @@ pub(crate) fn finish_food_after_freeze(region: &mut Region, ids: Vec<PlayerId>) 
     }
 }
 
-fn tick_food(player: &mut Player, difficulty: i32, natural_regen: bool, max_health: f32) -> bool {
+fn tick_food(
+    player: &mut Player,
+    difficulty: i32,
+    natural_regen: bool,
+    max_health: f32,
+    mask: &u64,
+    plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: &i64,
+) -> bool {
+    if player.health.food.exhaustion > 4.0 {
+        player.health.food.exhaustion -= 4.0;
+        let food = player.health.food;
+        if food.saturation > 0.0 {
+            crate::plugin::set_food(
+                *mask,
+                plugins,
+                *now,
+                player,
+                food.food_level,
+                (food.saturation - 1.0).max(0.0),
+            );
+        } else if difficulty != 0 {
+            crate::plugin::set_food(
+                *mask,
+                plugins,
+                *now,
+                player,
+                (food.food_level - 1).max(0),
+                food.saturation,
+            );
+        }
+    }
     match player
         .health
         .tick_food(difficulty, natural_regen, max_health)
@@ -407,14 +480,38 @@ fn hurt_in_region(
         }
     };
     let infested = std::mem::take(&mut parts.infested);
-    if !outcome.game_events.is_empty() || outcome.death_drops.is_some() {
+    finish_damage(region, id, outcome.game_events, outcome.death_drops);
+    crate::player_trial_effects::spawn_silverfish(region, &infested);
+    outcome.hurt
+}
+
+/// 直接写零生命值时也结算死亡及掉落。 / Settle death and drops when health is explicitly set to zero.
+pub(crate) fn die_at_zero_health(region: &mut Region, id: PlayerId) {
+    let mut parts = region.hurt_parts();
+    let drops = crate::player_death::die_in(
+        &mut parts,
+        id,
+        DamageSource::environment(mc_bamboo_blocks::entity::mob::DamageKind::Generic),
+        &mut None,
+    );
+    let events = std::mem::take(&mut parts.game_events);
+    finish_damage(region, id, events, drops);
+}
+
+fn finish_damage(
+    region: &mut Region,
+    id: PlayerId,
+    events: Vec<PendingGameEvent>,
+    drops: Option<PlayerDeathDrops>,
+) {
+    if !events.is_empty() || drops.is_some() {
         let effects = {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-            for pending in outcome.game_events {
+            for pending in events {
                 world.game_event(pending.event, pending.position, pending.context);
             }
-            if let Some(mut drops) = outcome.death_drops {
+            if let Some(mut drops) = drops {
                 if drops.experience > 0 && world.level().player_catalyst_experience(id.0).is_none()
                 {
                     drops.experience = 0;
@@ -425,8 +522,6 @@ fn hurt_in_region(
         };
         crate::interaction::send_effects(region, Some(id), &effects);
     }
-    crate::player_trial_effects::spawn_silverfish(region, &infested);
-    outcome.hurt
 }
 
 /// 生物打玩家（`Mob.doHurtTarget` 里的 `hurtServer`）：玩家自己的实体随机源

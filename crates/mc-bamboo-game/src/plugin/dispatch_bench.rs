@@ -61,8 +61,8 @@ fn dispatch_bench() {
     measure!(ChangeGameMode, previous: black_box(1), proposed: black_box(1));
     measure!(PlayerDeath, damage_type: black_box(1));
     measure!(PlayerHurt, damage_type: black_box(1), amount: black_box(1.0));
-    measure!(FoodChange, previous: black_box(1), proposed: black_box(1));
-    measure!(ExperienceChange, old_level: black_box(1), old_progress: black_box(1.0), level: black_box(1), progress: black_box(1.0));
+    measure!(FoodChange, previous: black_box(1), proposed: black_box(1), previous_saturation: black_box(3.0), saturation: black_box(2.0));
+    measure!(ExperienceChange, old_level: black_box(1), old_progress: black_box(1.0), level: black_box(1), progress: black_box(1.0), old_total: black_box(1), total: black_box(2));
     measure!(InventoryClick, container: black_box(1), slot: black_box(1), button: black_box(1), input: black_box(1));
     measure!(ContainerOpen, menu_type: black_box(1));
     measure!(ContainerClose, container: black_box(1));

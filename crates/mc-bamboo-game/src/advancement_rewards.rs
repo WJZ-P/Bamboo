@@ -67,11 +67,9 @@ fn grant_items(region: &mut Region, player: PlayerId, index: usize) -> Option<St
     let tree = region.global.data.advancements.tree();
     let rewards = tree.nodes[index].advancement.rewards.clone();
     // 官方 `AdvancementRewards.grant` 的顺序：经验 → 战利品表 → 配方 → 函数。
-    if rewards.experience != 0
-        && let Some(target) = region.players.get_mut(&player)
-    {
+    if rewards.experience != 0 {
         // 官方 `AdvancementRewards.grant`：直接 `giveExperiencePoints`，不发包广播反馈。
-        target.give_experience_points(rewards.experience);
+        crate::experience::Change::AddPoints(rewards.experience).on_player(region, player);
     }
     // 官方 `AdvancementRewards.grant` 的战利品表奖励：按世界当前那一代的表
     // + `get_random_items_with_seed` 求值，产物走

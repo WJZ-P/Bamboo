@@ -129,6 +129,76 @@ impl Experience {
     }
 }
 
+/// 玩家在本刻请求的经验改动。 / An experience change requested during this tick.
+#[derive(Clone, Copy)]
+pub(crate) enum Change {
+    AddPoints(i32),
+    AddLevels(i32),
+    SetPoints(i32),
+    SetLevel(i32),
+}
+
+impl Change {
+    fn apply(self, experience: &mut Experience, score: &mut i32) -> bool {
+        match self {
+            Self::AddPoints(n) if n != 0 => {
+                experience.give_points(n, score);
+                true
+            }
+            Self::AddLevels(n) if n != 0 => {
+                experience.give_levels(n);
+                true
+            }
+            Self::SetPoints(n) => experience.set_points(n),
+            Self::SetLevel(n) if experience.level != n => {
+                experience.set_level(n);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 在写回经验和分数之前通知监听器。 / Notify before writing the experience and score.
+    pub(crate) fn on_player(self, r: &mut Region, id: crate::inbound::PlayerId) -> bool {
+        let Some(p) = r.players.get_mut(&id) else {
+            return false;
+        };
+        if r.hook_mask & (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE) == 0 {
+            match self {
+                Self::AddPoints(n) => p.give_experience_points(n),
+                Self::AddLevels(n) => p.give_experience_levels(n),
+                Self::SetPoints(n) => {
+                    p.set_experience_points(n);
+                }
+                Self::SetLevel(n) => p.set_experience_levels(n),
+            }
+            return true;
+        }
+        self.checked(p, &mut r.plugins, r.global.time.0)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn checked(
+        self,
+        p: &mut crate::player::Player,
+        plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+        now: i64,
+    ) -> bool {
+        let mut next = p.experience;
+        let mut score = p.score;
+        if self.apply(&mut next, &mut score) {
+            if crate::plugin::experience_change(plugins, now, p, next) {
+                return false;
+            }
+            p.experience = next;
+            p.score = score;
+            p.last_sent_exp = -1;
+        }
+        true
+    }
+}
+
 /// 官方 `ServerPlayer.doTick` 末尾：总经验和上次发包时不同才补发一包。
 /// `set_experience` 系列方法会把 `lastSentExp` 改成 `-1` 强制下一刻发。
 ///

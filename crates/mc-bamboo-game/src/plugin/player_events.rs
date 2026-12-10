@@ -232,3 +232,75 @@ pub(crate) fn change_mode(
         },
     )
 }
+
+pub(crate) fn set_food(
+    mask: u64,
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    player: &mut Player,
+    level: i32,
+    saturation: f32,
+) -> bool {
+    if mask & (1 << abi::FOOD_CHANGE) != 0 && food_change(local, now, player, level, saturation) {
+        return false;
+    }
+    player.health.food.food_level = level;
+    player.health.food.saturation = saturation;
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn food_change(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    proposed: i32,
+    saturation: f32,
+) -> bool {
+    let prev = p.health.food;
+    if prev.food_level == proposed && prev.saturation == saturation {
+        return false;
+    }
+    subject_event(
+        local,
+        now,
+        p,
+        abi::FoodChange {
+            header: header::<abi::FoodChange>(),
+            player: handle(p.id),
+            previous: prev.food_level,
+            proposed,
+            previous_saturation: prev.saturation,
+            saturation,
+        },
+    )
+}
+#[cold]
+#[inline(never)]
+pub(crate) fn experience_change(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    next: crate::experience::Experience,
+) -> bool {
+    let prev = p.experience;
+    if prev == next {
+        return false;
+    }
+    subject_event(
+        local,
+        now,
+        p,
+        abi::ExperienceChange {
+            header: header::<abi::ExperienceChange>(),
+            player: handle(p.id),
+            old_level: prev.level,
+            old_progress: prev.progress,
+            level: next.level,
+            progress: next.progress,
+            old_total: prev.total,
+            total: next.total,
+        },
+    )
+}

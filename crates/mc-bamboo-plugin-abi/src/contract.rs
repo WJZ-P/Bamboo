@@ -4,7 +4,7 @@ macro_rules! records {
             ABI_MAJOR: u16 = 0);
         number!(/// 实验期要求完全相同的小版本 / Exact-match experimental minor version.
             ABI_MINOR: u16 = 2);
-        status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7);
+        status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
         record!(/// 借用的 UTF-8 字符串 / Borrowed UTF-8 string.
@@ -380,6 +380,10 @@ macro_rules! records {
                 previous: i32,
                 /// 拟写值 / Proposed.
                 proposed: i32,
+                /// 原饱和度 / Previous saturation.
+                previous_saturation: f32,
+                /// 拟写饱和度 / Proposed saturation.
+                saturation: f32,
             });
         number!(/// 经验变化 / ExperienceChange.
             EXPERIENCE_CHANGE: u16 = 21);
@@ -397,6 +401,10 @@ macro_rules! records {
                 level: i32,
                 /// 等级内进度 / Progress.
                 progress: f32,
+                /// 原累计经验 / Previous total.
+                old_total: i32,
+                /// 拟写累计经验 / Proposed total.
+                total: i32,
             });
         number!(/// 点击物品栏 / InventoryClick.
             INVENTORY_CLICK: u16 = 22);
@@ -539,6 +547,37 @@ macro_rules! records {
             RunAtFn(dim: Handle, chunk_x: i32, chunk_z: i32, delay: u32, task: Task) -> Status);
         callback!(/// 跟随玩家调度 / Schedule on a player.
             RunOnPlayerFn(uuid: Uuid, delay: u32, task: Task) -> Status);
+        record!(/// 饥饿状态 / Food and saturation.
+            Food {
+                /// 饥饿值 / Food level.
+                level: i32,
+                /// 饱和度 / Saturation.
+                saturation: f32,
+            });
+        record!(/// 玩家经验 / Player experience.
+            Experience {
+                /// 等级 / Level.
+                level: i32,
+                /// 累计点数 / Total points.
+                total: i32,
+                /// 等级内进度 / Fraction of level.
+                progress: f32,
+            });
+        record!(/// 效果实例 / Active status effect.
+            MobEffect {
+                /// 效果注册编号 / Effect registry ID.
+                id: i32,
+                /// 持续刻数，-1 表示无限 / Ticks, or -1 for infinite.
+                duration: i32,
+                /// 零起算等级 / Zero-based amplifier.
+                amplifier: u8,
+                /// 环境效果 / Ambient flag.
+                ambient: u8,
+                /// 显示粒子 / Show particles.
+                particles: u8,
+                /// 显示图标 / Show icon.
+                icon: u8,
+            });
         record!(/// 物品概要 / Item stack summary.
             Item {
                 /// 注册编号 / Registry ID.
@@ -546,6 +585,36 @@ macro_rules! records {
                 /// 堆叠数 / Stack count.
                 count: i32,
             });
+        callback!(/// 生命值 / health points.
+            HealthFn(player: Handle, out: *mut f32) -> Status);
+        callback!(/// 设置生命值 / Set health points.
+            SetHealthFn(player: Handle, value: f32) -> Status);
+        callback!(/// 饥饿及饱和度 / Food and saturation.
+            FoodFn(player: Handle, out: *mut Food) -> Status);
+        callback!(/// 设置饥饿及饱和度 / Set food and saturation.
+            SetFoodFn(player: Handle, value: Food) -> Status);
+        callback!(/// 等级、经验值及进度 / Level, total experience and progress.
+            ExperienceFn(player: Handle, out: *mut Experience) -> Status);
+        callback!(/// 设置经验 / Set experience.
+            SetExperienceFn(player: Handle, value: Experience) -> Status);
+        callback!(/// 设置游戏模式 / Set game mode.
+            SetGameModeFn(player: Handle, mode: u8) -> Status);
+        callback!(/// 查当前效果 / Read an active effect.
+            EffectFn(player: Handle, effect: i32, out: *mut MobEffect) -> Status);
+        callback!(/// 施加效果 / Apply a status effect.
+            AddEffectFn(player: Handle, value: MobEffect) -> Status);
+        callback!(/// 移除效果 / Remove a status effect.
+            RemoveEffectFn(player: Handle, effect: i32) -> Status);
+        callback!(/// 踢出玩家 / Disconnect a player.
+            KickFn(player: Handle, reason: Str) -> Status);
+        callback!(/// 发送标题与副标题 / Send title and subtitle.
+            TitleFn(player: Handle, title: Str, subtitle: Str) -> Status);
+        callback!(/// 发送动作栏 / Show action bar text.
+            ActionBarFn(player: Handle, message: Str) -> Status);
+        callback!(/// 在玩家位置播放声音 / Play a sound at the player.
+            SoundFn(player: Handle, sound: i32, volume: f32, pitch: f32) -> Status);
+        callback!(/// 在玩家位置显示粒子 / Show particles at the player.
+            ParticlesFn(player: Handle, options: Str, count: i32) -> Status);
         callback!(/// 读取玩家物品栏格 / Read a player inventory slot.
             InventorySlotFn(player: Handle, slot: i32, out: *mut Item) -> Status);
         callback!(/// 设置玩家物品栏格 / Set a player inventory slot.
@@ -588,6 +657,36 @@ macro_rules! records {
                 inventory_slot: Option<InventorySlotFn>,
                 /// 设置玩家物品栏格 / Set a player inventory slot.
                 set_inventory_slot: Option<SetInventorySlotFn>,
+                /// 生命值 / health points.
+                health: Option<HealthFn>,
+                /// 设置生命值 / Set health points.
+                set_health: Option<SetHealthFn>,
+                /// 饥饿及饱和度 / Food and saturation.
+                food: Option<FoodFn>,
+                /// 设置饥饿及饱和度 / Set food and saturation.
+                set_food: Option<SetFoodFn>,
+                /// 等级、经验值及进度 / Level, total experience and progress.
+                experience: Option<ExperienceFn>,
+                /// 设置经验 / Set experience.
+                set_experience: Option<SetExperienceFn>,
+                /// 设置游戏模式 / Set game mode.
+                set_game_mode: Option<SetGameModeFn>,
+                /// 查当前效果 / Read an active effect.
+                effect: Option<EffectFn>,
+                /// 施加效果 / Apply a status effect.
+                add_effect: Option<AddEffectFn>,
+                /// 移除效果 / Remove a status effect.
+                remove_effect: Option<RemoveEffectFn>,
+                /// 踢出玩家 / Disconnect a player.
+                kick: Option<KickFn>,
+                /// 发送标题与副标题 / Send title and subtitle.
+                title: Option<TitleFn>,
+                /// 发送动作栏 / Show action bar text.
+                action_bar: Option<ActionBarFn>,
+                /// 在玩家位置播放声音 / Play a sound at the player.
+                sound: Option<SoundFn>,
+                /// 在玩家位置显示粒子 / Show particles at the player.
+                particles: Option<ParticlesFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

@@ -61,6 +61,66 @@ pub struct Scheduled {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 生命值 / health points.
+    fn health(&mut self, _: abi::Handle) -> Result<f32, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 设置生命值 / Set health points.
+    fn set_health(&mut self, _: abi::Handle, _: f32) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 饥饿及饱和度 / Food and saturation.
+    fn food(&mut self, _: abi::Handle) -> Result<abi::Food, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 设置饥饿及饱和度 / Set food and saturation.
+    fn set_food(&mut self, _: abi::Handle, _: abi::Food) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 等级、经验值及进度 / Level, total experience and progress.
+    fn experience(&mut self, _: abi::Handle) -> Result<abi::Experience, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 设置经验 / Set experience.
+    fn set_experience(&mut self, _: abi::Handle, _: abi::Experience) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 设置游戏模式 / Set game mode.
+    fn set_game_mode(&mut self, _: abi::Handle, _: u8) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 查当前效果 / Read an active effect.
+    fn effect(&mut self, _: abi::Handle, _: i32) -> Result<abi::MobEffect, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 施加效果 / Apply a status effect.
+    fn add_effect(&mut self, _: abi::Handle, _: abi::MobEffect) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 移除效果 / Remove a status effect.
+    fn remove_effect(&mut self, _: abi::Handle, _: i32) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 踢出玩家 / Disconnect a player.
+    fn kick(&mut self, _: abi::Handle, _: &str) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 发送标题与副标题 / Send title and subtitle.
+    fn title(&mut self, _: abi::Handle, _: &str, _: &str) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 发送动作栏 / Show action bar text.
+    fn action_bar(&mut self, _: abi::Handle, _: &str) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 在玩家位置播放声音 / Play a sound at the player.
+    fn sound(&mut self, _: abi::Handle, _: i32, _: f32, _: f32) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 在玩家位置显示粒子 / Show particles at the player.
+    fn particles(&mut self, _: abi::Handle, _: &str, _: i32) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
     /// 读取玩家物品栏格 / Read a player inventory slot.
     fn inventory_slot(&mut self, _: abi::Handle, _: i32) -> Result<abi::Item, Status> {
         Err(Status::NOT_OWNED)
@@ -489,6 +549,121 @@ pub(super) extern "C" fn run_on_player(p: abi::Uuid, d: u32, t: abi::Task) -> St
     schedule(Target::Player(p), d, t)
 }
 
+pub(super) unsafe extern "C" fn health(player: abi::Handle, out: *mut f32) -> Status {
+    context(|c, _| unsafe { output(out, c.health(player)) })
+}
+pub(super) unsafe extern "C" fn set_health(player: abi::Handle, value: f32) -> Status {
+    context(|c, _| {
+        c.set_health(player, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn food(player: abi::Handle, out: *mut abi::Food) -> Status {
+    context(|c, _| unsafe { output(out, c.food(player)) })
+}
+pub(super) unsafe extern "C" fn set_food(player: abi::Handle, value: abi::Food) -> Status {
+    context(|c, _| {
+        c.set_food(player, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn experience(
+    player: abi::Handle,
+    out: *mut abi::Experience,
+) -> Status {
+    context(|c, _| unsafe { output(out, c.experience(player)) })
+}
+pub(super) unsafe extern "C" fn set_experience(
+    player: abi::Handle,
+    value: abi::Experience,
+) -> Status {
+    context(|c, _| {
+        c.set_experience(player, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn set_game_mode(player: abi::Handle, mode: u8) -> Status {
+    context(|c, _| {
+        c.set_game_mode(player, mode)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn effect(
+    player: abi::Handle,
+    effect: i32,
+    out: *mut abi::MobEffect,
+) -> Status {
+    context(|c, _| unsafe { output(out, c.effect(player, effect)) })
+}
+pub(super) unsafe extern "C" fn add_effect(player: abi::Handle, value: abi::MobEffect) -> Status {
+    context(|c, _| {
+        c.add_effect(player, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn remove_effect(player: abi::Handle, effect: i32) -> Status {
+    context(|c, _| {
+        c.remove_effect(player, effect)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn kick(player: abi::Handle, reason: abi::Str) -> Status {
+    context(|c, _| {
+        let Some(reason) = (unsafe { reason.as_str() }) else {
+            return Status::INVALID;
+        };
+        c.kick(player, reason).map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn title(
+    player: abi::Handle,
+    title: abi::Str,
+    subtitle: abi::Str,
+) -> Status {
+    context(|c, _| {
+        let Some(title) = (unsafe { title.as_str() }) else {
+            return Status::INVALID;
+        };
+        let Some(subtitle) = (unsafe { subtitle.as_str() }) else {
+            return Status::INVALID;
+        };
+        c.title(player, title, subtitle)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn action_bar(player: abi::Handle, message: abi::Str) -> Status {
+    context(|c, _| {
+        let Some(message) = (unsafe { message.as_str() }) else {
+            return Status::INVALID;
+        };
+        c.action_bar(player, message)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn sound(
+    player: abi::Handle,
+    sound: i32,
+    volume: f32,
+    pitch: f32,
+) -> Status {
+    context(|c, _| {
+        c.sound(player, sound, volume, pitch)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn particles(
+    player: abi::Handle,
+    options: abi::Str,
+    count: i32,
+) -> Status {
+    context(|c, _| {
+        let Some(options) = (unsafe { options.as_str() }) else {
+            return Status::INVALID;
+        };
+        c.particles(player, options, count)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
 pub(super) unsafe extern "C" fn inventory_slot(
     player: abi::Handle,
     slot: i32,

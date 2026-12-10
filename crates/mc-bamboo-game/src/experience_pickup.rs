@@ -152,11 +152,7 @@ pub(crate) fn pickup_orb(region: &mut Region, id: PlayerId, uid: i32) {
         &mut changed,
     );
     if points > 0 {
-        region
-            .players
-            .get_mut(&id)
-            .expect("玩家还在")
-            .give_experience_points(points);
+        crate::experience::Change::AddPoints(points).on_player(region, id);
     }
     for slot in changed {
         if let Some(player) = region.players.get_mut(&id) {

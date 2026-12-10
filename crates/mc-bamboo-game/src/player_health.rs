@@ -98,16 +98,6 @@ pub(crate) enum FoodTick {
     Starve,
 }
 
-/// 官方 `ServerPlayer.tickRegeneration` 在和平难度下的回血 / 回饥饿。
-/// 只在 `natural_health_regeneration` 打开时调用；两处计时都取
-/// `tickCount` 的模，Bamboo 存的是相对倒计时，拆岛不需平移。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PeacefulRegen {
-    pub heal: bool,
-    pub saturation_up: bool,
-    pub food_up: bool,
-}
-
 impl PlayerHealth {
     /// 官方 `LivingEntity.isDeadOrDying()`：血量不大于 0 或已经死了。
     pub fn is_dead_or_dying(self) -> bool {
@@ -123,9 +113,8 @@ impl PlayerHealth {
         self.invulnerable_time = invulnerable;
     }
 
-    /// 官方 `FoodData.tick(ServerPlayer)` 的完整分支。
+    /// 官方 `FoodData.tick(ServerPlayer)` 扣完消耗后的回血与掉血。
     ///
-    /// `exhaustion > 4` 先消耗 4 点：饱和度够就扣饱和度，否则非和平扣饥饿。
     /// 之后按 `natural_health_regeneration` 走「满饥饿快速回血 / 半饱慢回血 /
     /// 饥饿掉血」三段；没落在任何一段里 `tickTimer` 归零。
     /// `isHurt()` 是 `getHealth() > 0 && getHealth() < getMaxHealth()`。
@@ -136,14 +125,6 @@ impl PlayerHealth {
         max_health: f32,
     ) -> FoodTick {
         let food = &mut self.food;
-        if food.exhaustion > 4.0 {
-            food.exhaustion -= 4.0;
-            if food.saturation > 0.0 {
-                food.saturation = (food.saturation - 1.0).max(0.0);
-            } else if difficulty != 0 {
-                food.food_level = (food.food_level - 1).max(0);
-            }
-        }
         let is_hurt = self.health > 0.0 && self.health < max_health;
         if natural_regen && food.saturation > 0.0 && is_hurt && food.food_level >= 20 {
             food.tick_timer += 1;
@@ -174,32 +155,6 @@ impl PlayerHealth {
             food.tick_timer = 0;
         }
         FoodTick::Idle
-    }
-
-    /// 官方 `ServerPlayer.tickRegeneration`：和平 + 自然回血时每 20 刻回 1 血
-    /// 并加 1 饱和度（上限 20），每 10 刻加 1 饥饿（上限 20）。
-    /// `tick` 是玩家的实体 tick 数，调用方存相对计数。
-    pub fn tick_peaceful(&mut self, tick: i32, max_health: f32) -> PeacefulRegen {
-        let mut result = PeacefulRegen {
-            heal: false,
-            saturation_up: false,
-            food_up: false,
-        };
-        if tick % 20 == 0 {
-            if self.health > 0.0 && self.health < max_health {
-                self.health = (self.health + 1.0).min(max_health);
-                result.heal = true;
-            }
-            if self.food.saturation < 20.0 {
-                self.food.saturation = (self.food.saturation + 1.0).min(20.0);
-                result.saturation_up = true;
-            }
-        }
-        if tick % 10 == 0 && self.food.food_level < 20 {
-            self.food.food_level += 1;
-            result.food_up = true;
-        }
-        result
     }
 
     /// `LivingEntity.heal`：夹到最大血量。

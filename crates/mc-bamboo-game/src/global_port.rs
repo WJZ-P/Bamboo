@@ -40,6 +40,10 @@ pub(crate) enum GlobalEffect {
         target: Option<PlayerId>,
         content: mc_bamboo_protocol::text::Component,
     },
+    PluginKick {
+        target: PlayerId,
+        reason: mc_bamboo_protocol::text::Component,
+    },
     PluginTask {
         at: i64,
         task: mc_bamboo_plugin::Scheduled,
@@ -464,6 +468,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::PluginMessage { target, content } => {
             crate::plugin::deliver(region, target, &content)
         }
+        GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::RunMinecartCommand(activation) => {
             crate::minecart_command::perform(global, region, activation);
