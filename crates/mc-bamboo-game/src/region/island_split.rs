@@ -124,7 +124,7 @@ impl IslandRandom {
 /// and the chunk packet cache are not here: they would miss invalidations
 /// while joined and can only be cleared.
 pub(crate) struct IslandIdentity {
-    plugins: Option<Box<crate::plugin::IslandPlugins>>,
+    pub(crate) plugins: Option<Box<crate::plugin::IslandPlugins>>,
     random: LevelRandom,
     sound_seed_generator: LevelRandom,
     loot_sequences: RandomSequences,
@@ -703,7 +703,6 @@ impl Region {
             clock_millis: self.clock_millis,
             hook_mask: self.hook_mask,
             plugins: self.plugins.as_ref().map(|p| p.blank()),
-            plugin_due: Vec::new(),
             global: self.global.clone(),
             broadcast_console_to_ops: self.broadcast_console_to_ops,
             command_blocks,
@@ -743,6 +742,10 @@ impl Region {
         // The absorbed island's unreported samples join the absorber's
         // instead of being lost (profilers never affect behaviour).
         self.profiler.merge(&identity.profiler);
+        if let (Some(local), Some(mut donor)) = (&mut self.plugins, identity.plugins) {
+            local.due.append(&mut donor.due);
+            local.bridge.append(donor.bridge.take());
+        }
     }
 
     /// 同 [`Self::absorb_island`]，但把被吸收方「只属于它自己」的东西交还给调用方，而不是
@@ -940,7 +943,6 @@ impl Region {
             clock_millis: _,
             hook_mask: _,
             plugins,
-            plugin_due: _,
             global: _,
             broadcast_console_to_ops: _,
             command_blocks,

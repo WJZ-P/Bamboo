@@ -246,7 +246,6 @@ impl ClockParts {
 pub(crate) struct Region {
     pub(crate) hook_mask: u64,
     pub(crate) plugins: Option<Box<crate::plugin::IslandPlugins>>,
-    pub(crate) plugin_due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
     /// 这块区域在哪个维度。一个岛只属于一个维度，不同维度的岛永不合并。
     ///
     /// The dimension this region belongs to. An island never spans dimensions.
@@ -769,7 +768,6 @@ impl Region {
             clock_millis: None,
             hook_mask: 0,
             plugins: None,
-            plugin_due: Vec::new(),
             global: crate::global::GlobalView::default(),
             broadcast_console_to_ops: true,
             command_blocks: crate::pos_map::PosMap::default(),

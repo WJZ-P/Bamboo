@@ -49,13 +49,16 @@ impl Ownership {
     }
 }
 mod entity_events;
-pub(crate) use entity_events::{EntityBridge, attack_entity, bind_entities};
+pub(crate) use entity_events::{
+    EntityBridge, attack_entity, bind_borrowed_entities, bind_entities,
+};
 
 pub(crate) struct IslandPlugins {
     pub session: Arc<Session>,
     pub lease: Option<Arc<Lease>>,
     pub bridge: Arc<EntityBridge>,
     pub owner: Option<Ownership>,
+    pub due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
 }
 impl IslandPlugins {
     pub fn new(session: Arc<Session>) -> Box<Self> {
@@ -64,6 +67,7 @@ impl IslandPlugins {
             session,
             lease: None,
             owner: None,
+            due: Vec::new(),
         })
     }
     pub fn blank(&self) -> Box<Self> {
@@ -481,7 +485,11 @@ fn with_block_dispatch<T>(
 }
 
 pub(crate) fn run_due(r: &mut Region) {
-    let mut due = std::mem::take(&mut r.plugin_due);
+    let Some(local) = &mut r.plugins else { return };
+    if local.due.is_empty() {
+        return;
+    }
+    let mut due = std::mem::take(&mut local.due);
     for (task, player) in due.drain(..) {
         if let mc_bamboo_plugin::Target::Entity(id) = task.target {
             let uuid = uuid::Uuid::from_u64_pair(id.high, id.low);
@@ -501,7 +509,7 @@ pub(crate) fn run_due(r: &mut Region) {
         }
         scoped(r, |s, c, l| s.hooks.task(task, player, false, c, l));
     }
-    r.plugin_due = due;
+    r.plugins.as_mut().unwrap().due = due;
 }
 pub(crate) fn command(r: &mut Region, index: Option<usize>, source: PlayerId, args: &str) {
     if let Some(index) = index {

@@ -5676,9 +5676,7 @@ fn run_island_world(
             _ => GlobalPort::Queued(&mut island.effects),
         };
         crate::datapack::tick_island(&mut port, &mut island.region, primary);
-        if !island.region.plugin_due.is_empty() {
-            crate::plugin::run_due(&mut island.region);
-        }
+        crate::plugin::run_due(&mut island.region);
     }
     crate::sleep::wake_from_skip(&mut island.region);
     // 划分阶段串行、只算不用；三个阶段的执行顺序和行为不变。读岛的时钟。

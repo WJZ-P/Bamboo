@@ -69,6 +69,7 @@ mod entity_services {
     use mc_bamboo_data::registries::entity_type::{COW, PIG, SHEEP};
     use std::sync::Mutex;
     const COUNT: IslandLocal<u64> = IslandLocal::new(0);
+    const COMMAND_SHEEP: IslandLocal<u64> = IslandLocal::new(1);
     static CALLS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
     struct Services(Api);
     impl Plugin for Services {
@@ -102,6 +103,9 @@ mod entity_services {
                     self.0.remove_entity(s.subject.entity),
                     Err(Status::UNAVAILABLE)
                 );
+                if s.reason == abi::SPAWN_COMMAND && s.subject.entity_type == SHEEP {
+                    COMMAND_SHEEP.set(self.0, &(COMMAND_SHEEP.get(self.0)? + 1))?;
+                }
                 if s.reason == abi::SPAWN_SUMMON && s.subject.entity_type == SHEEP {
                     e.set_cancelled(true);
                 }
@@ -125,6 +129,10 @@ mod entity_services {
                 let uid: i32 = id.parse().unwrap();
                 assert_eq!(api.entity_by_id(uid), Err(Status::NOT_OWNED));
                 CALLS.lock().unwrap().push((2, 0));
+                return Ok(());
+            }
+            if args.trim() == "sheep" {
+                CALLS.lock().unwrap().push((8, COMMAND_SHEEP.get(api)?));
                 return Ok(());
             }
             if args.trim() == "count" {
@@ -267,6 +275,59 @@ mod entity_services {
             for _ in 0..12 {
                 h.tick();
             }
+            let player = h.player_region(&guest).players.get_mut(&guest.id).unwrap();
+            player.is_op = true;
+            player.permission_level = 4;
+            h.request(
+                &guest,
+                PlayRequest::unsigned_command("summon sheep 408 64 8"),
+            );
+            h.tick();
+            for client in [&guest, &remote] {
+                h.request(client, PlayRequest::unsigned_command("entities sheep"));
+                h.tick();
+            }
+            assert_eq!(
+                std::mem::take(&mut *CALLS.lock().unwrap()),
+                [(8, 0), (8, 1)]
+            );
+            let cow = mc_bamboo_blocks::entity::Entity::cow(h.player(&remote).position());
+            let uid = h.player_region(&remote).entities.spawn(cow);
+            h.request(
+                &remote,
+                PlayRequest::unsigned_command(format!("entities follow {uid}")),
+            );
+            h.tick();
+            let scheduled = h
+                .world
+                .master
+                .global
+                .plugin_timers
+                .queue
+                .pop_first()
+                .unwrap();
+            h.world.route_plugin_tasks(vec![scheduled]);
+            let get_due = |h: &mut Harness| {
+                h.world
+                    .islands
+                    .get_mut(dest)
+                    .unwrap()
+                    .region
+                    .plugins
+                    .as_ref()
+                    .unwrap()
+                    .due
+                    .len()
+            };
+            assert_eq!(get_due(&mut h), 1);
+            let joined = h.world.islands.unify(source);
+            h.world.islands.divide(source, joined);
+            assert_eq!(get_due(&mut h), 1);
+            h.tick();
+            assert_eq!(
+                std::mem::take(&mut *CALLS.lock().unwrap()),
+                [(7, DimId::Overworld.index() as u64)]
+            );
             let cow = mc_bamboo_blocks::entity::Entity::cow(h.player(&guest).position());
             let uid = h.player_region(&guest).entities.spawn(cow);
             h.request(
@@ -292,6 +353,32 @@ mod entity_services {
             h.shut_down();
         }
     }
+}
+
+#[test]
+fn entity_tasks_wait_for_live_boxes_and_retire_abandoned_rows() {
+    use crate::world::tests::Harness;
+    use mc_bamboo_blocks::entity::Entity;
+    use mc_bamboo_core::{ChunkPos, Vec3};
+
+    let mut h = Harness::new_with_island_threads(2, false, 0);
+    h.world.install_plugins(mc_bamboo_plugin::noop(), false);
+    let chunk = ChunkPos::new(0, 0);
+    h.ensure_loaded(&[chunk]);
+    let uid = h.spawn_entity(Entity::cow(Vec3::new(8.5, 64.0, 8.5)));
+    let store = &mut h.region().entities;
+    let uuid = store
+        .row_at(store.row_of(uid).unwrap())
+        .unwrap()
+        .public
+        .uuid;
+    let transfer = store.take_chunk(chunk).unwrap();
+    assert!(h.world.pending_entity_task(0, &uuid));
+    h.region().entities.insert_chunk(transfer);
+    assert_eq!(h.region().entities.uid_by_uuid(&uuid), Some(uid));
+    let _lost = h.region().entities.take_row(uid).unwrap();
+    assert!(!h.world.pending_entity_task(1, &uuid));
+    h.shut_down();
 }
 
 mod event_sequence {

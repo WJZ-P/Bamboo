@@ -11,7 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicI32, AtomicI64, Ordering},
     },
 };
@@ -55,6 +55,7 @@ pub struct EntityIds {
 struct EntityCounters {
     uid: AtomicI32,
     store_seed: AtomicI64,
+    handoffs: OnceLock<Mutex<BTreeSet<([u8; 16], EntityUid)>>>,
 }
 
 impl Default for EntityIds {
@@ -68,12 +69,39 @@ impl EntityIds {
         self.dimensions[dim.index()].get_or_init(Default::default)
     }
 
-    /// 同维度移交中的非玩家实体仍占有 UUID。 / A live same-dimension handoff retains its claim.
-    pub fn has_entity_uuid(&self, uuid: &[u8; 16]) -> bool {
-        self.dimensions
-            .iter()
-            .filter_map(OnceLock::get)
-            .any(|index| index.get(uuid).is_some_and(|uid| uid >= FIRST_ENTITY_ID))
+    /// 启用活区块盒的实体查询。 / Enable UUID lookups for entities moving in live chunk boxes.
+    pub fn track_entity_handoffs(&self) {
+        self.counter.handoffs.get_or_init(Default::default);
+    }
+
+    /// UUID 当前是否正在区块盒里移交。 / Does a live chunk box currently hold this UUID?
+    pub fn entity_in_handoff(&self, uuid: &[u8; 16]) -> bool {
+        self.counter.handoffs.get().is_some_and(|handoffs| {
+            handoffs
+                .lock()
+                .unwrap()
+                .range((*uuid, i32::MIN)..=(*uuid, i32::MAX))
+                .next()
+                .is_some()
+        })
+    }
+
+    fn update_handoffs(&self, rows: &[EntityRow], adding: bool) {
+        if rows.is_empty() {
+            return;
+        }
+        let Some(handoffs) = self.counter.handoffs.get() else {
+            return;
+        };
+        let mut handoffs = handoffs.lock().unwrap();
+        for row in rows {
+            let key = (row.public.uuid, row.public.uid);
+            if adding {
+                handoffs.insert(key);
+            } else {
+                handoffs.remove(&key);
+            }
+        }
     }
 
     /// 为进维度的玩家占用身份；返回须先在其归属岛移除的非玩家实体。
@@ -101,6 +129,7 @@ impl EntityIds {
             counter: Arc::new(EntityCounters {
                 uid: AtomicI32::new(next),
                 store_seed: AtomicI64::new(ENTITY_RANDOM_SEED),
+                handoffs: OnceLock::new(),
             }),
             dimensions: Default::default(),
         }
@@ -1463,6 +1492,7 @@ impl ChunkEntities {
     /// Release the dimension claims on unload. A live same-dimension handoff retains them.
     pub fn release_on_unload(&mut self) {
         if let Some((ids, dim)) = self.registration.take() {
+            ids.update_handoffs(&self.rows, false);
             let index = ids.identities(dim);
             for row in &self.rows {
                 index.release(row.public.uuid, row.public.uid);
@@ -4238,6 +4268,7 @@ impl EntityStore {
             rows.push(entry);
         }
         rows.sort_by_key(|entry| entry.public.uid);
+        self.ids.update_handoffs(&rows, true);
         Ok(ChunkEntities {
             rows,
             preserved: self.take_preserved(chunk),
@@ -4665,6 +4696,9 @@ impl EntityStore {
     pub fn insert_chunk(&mut self, mut entities: ChunkEntities) -> Vec<LoadedRaider> {
         let mut raiders = Vec::new();
         let transfer = entities.registration.take();
+        if let Some((ids, _)) = &transfer {
+            ids.update_handoffs(&entities.rows, false);
+        }
         let same_dimension = transfer.as_ref().is_some_and(|(ids, dim)| {
             Arc::ptr_eq(&ids.dimensions, &self.ids.dimensions) && *dim == self.dimension
         });

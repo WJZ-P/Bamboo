@@ -57,6 +57,7 @@ impl EntityBridge {
     ) -> bool {
         let target = subject(dim, Subject::published(target));
         self.dispatch(
+            self,
             target,
             abi::PlayerAttackEntity {
                 header: header::<abi::PlayerAttackEntity>(),
@@ -65,12 +66,17 @@ impl EntityBridge {
             },
         )
     }
-    fn dispatch<E: Event>(&self, subject: abi::EntitySubject, mut e: E) -> bool {
-        let lease = self.lease.lock().unwrap().clone();
+    fn dispatch<E: Event>(
+        &self,
+        owner: &EntityBridge,
+        subject: abi::EntitySubject,
+        mut e: E,
+    ) -> bool {
+        let lease = owner.lease.lock().unwrap().clone();
         let mut ctx = Call {
-            local: Some(self),
+            local: Some(owner),
             access: Access::Entity(subject),
-            now: self.now.load(Ordering::Relaxed),
+            now: owner.now.load(Ordering::Relaxed),
             effects: Vec::new(),
         };
         unsafe {
@@ -83,10 +89,23 @@ impl EntityBridge {
     }
 }
 struct Bound {
+    others: Vec<(
+        std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
+        Arc<EntityBridge>,
+    )>,
     dim: DimId,
     bridge: Arc<EntityBridge>,
 }
 pub(crate) fn bind_entities(r: &mut Region) {
+    bind_borrowed_entities(r, Vec::new());
+}
+pub(crate) fn bind_borrowed_entities(
+    r: &mut Region,
+    others: Vec<(
+        std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
+        Arc<EntityBridge>,
+    )>,
+) {
     let Some(local) = &r.plugins else { return };
     let mut mask = 0;
     for (kind, bit) in [
@@ -106,6 +125,7 @@ pub(crate) fn bind_entities(r: &mut Region) {
         EntityHooks::new(
             mask,
             Arc::new(Bound {
+                others,
                 dim: r.dim,
                 bridge: local.bridge.clone(),
             }),
@@ -135,8 +155,14 @@ impl BlockHooks for Bound {
     fn entity_event(&self, e: Subject, event: EntityEvent<'_>) -> bool {
         let subject = subject(self.dim, e);
         let hooks = &self.bridge;
+        let owner = self
+            .others
+            .iter()
+            .find(|(chunks, _)| chunks.contains(&BlockPos::containing(e.position).chunk()))
+            .map_or(hooks, |(_, bridge)| bridge);
         match event {
             EntityEvent::Spawn(reason) => hooks.dispatch(
+                owner,
                 subject,
                 abi::EntitySpawn {
                     header: header::<abi::EntitySpawn>(),
@@ -157,6 +183,7 @@ impl BlockHooks for Bound {
                 },
             ),
             EntityEvent::Remove(reason) => hooks.dispatch(
+                owner,
                 subject,
                 abi::EntityRemove {
                     header: header::<abi::EntityRemove>(),
@@ -176,6 +203,7 @@ impl BlockHooks for Bound {
             EntityEvent::Hurt(s, amount) => {
                 let attacker = s.attacker.map_or(0, |uid| handle(PlayerId(uid)));
                 hooks.dispatch(
+                    owner,
                     subject,
                     abi::EntityHurt {
                         header: header::<abi::EntityHurt>(),
@@ -191,6 +219,7 @@ impl BlockHooks for Bound {
             EntityEvent::Death(s) => {
                 let attacker = s.attacker.map_or(0, |uid| handle(PlayerId(uid)));
                 hooks.dispatch(
+                    owner,
                     subject,
                     abi::EntityDeath {
                         header: header::<abi::EntityDeath>(),

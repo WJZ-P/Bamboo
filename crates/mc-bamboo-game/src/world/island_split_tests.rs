@@ -1626,13 +1626,13 @@ fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
         assert_ne!(parent_stream, child_stream);
         write(&mut child.region, "child");
         assert_eq!(child.region.hook_mask, mask);
-        assert!(child.region.plugin_due.is_empty());
+        assert!(child.region.plugins.as_ref().unwrap().due.is_empty());
         assert_eq!(child.region.blank_like().hook_mask, mask);
         let parent = island(&mut scene);
-        assert!(parent.region.plugin_due.is_empty());
+        assert!(parent.region.plugins.as_ref().unwrap().due.is_empty());
         parent.absorb_island(child, 0);
         assert_eq!(read(&mut parent.region).unwrap(), "parent");
         assert_eq!(parent.region.hook_mask, mask);
-        assert!(parent.region.plugin_due.is_empty());
+        assert!(parent.region.plugins.as_ref().unwrap().due.is_empty());
     });
 }

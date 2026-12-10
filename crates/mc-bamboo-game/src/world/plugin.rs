@@ -12,6 +12,7 @@ impl World {
         if self.master.startup_error.is_some() {
             return;
         }
+        self.master.entity_ids.track_entity_handoffs();
         let _bound = self.bind_data();
         let session = Arc::new(Session {
             names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
@@ -154,7 +155,7 @@ impl World {
                     .any(|d| d.rows.iter().any(|row| &row.public.uuid == uuid))
             });
         let searches = &mut self.master.global.plugin_timers.entity_searches;
-        if in_transit || self.master.entity_ids.has_entity_uuid(uuid) {
+        if in_transit || self.master.entity_ids.entity_in_handoff(uuid) {
             searches.remove(&serial);
             return true;
         }
@@ -230,7 +231,10 @@ impl World {
                     .get_mut(id)
                     .unwrap()
                     .region
-                    .plugin_due
+                    .plugins
+                    .as_mut()
+                    .expect("parked plugin task owner")
+                    .due
                     .push((task, player)),
                 Some(_) => {
                     self.master.global.plugin_timers.queue.insert(key, task);
