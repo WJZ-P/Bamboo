@@ -573,7 +573,7 @@ pub(crate) fn apply_split(
     for child in children {
         let mut entity = world.prepare_entity(Entity::by_mob_type(from.mob_type, Vec3::default()));
         entity.with_mob(|cube, mob| {
-            super::conversion::copy_common(from, mob, false);
+            super::conversion::convert_common(me, from, cube, mob, false);
             set_size(cube, mob, half_size, true);
         });
         let pos = Vec3::new(

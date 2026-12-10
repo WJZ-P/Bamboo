@@ -766,7 +766,7 @@ fn preferred_weapon(mob: &Mob) -> Option<mc_bamboo_data::ItemTag> {
 
 /// `EnchantmentHelper.has(stack, PREVENT_ARMOR_CHANGE)`：26.3 里只有
 /// `minecraft:binding_curse`（绑定诅咒）带这个效果。
-fn has_prevent_armor_change(stack: &ItemStack) -> bool {
+pub(super) fn has_prevent_armor_change(stack: &ItemStack) -> bool {
     crate::entity::arrow::enchantment_level(stack, "minecraft:binding_curse") > 0
 }
 
@@ -1436,6 +1436,54 @@ mod tests {
             Some(ItemStack::new(mc_bamboo_data::items::LEATHER_HELMET, 1)),
             "必掉几率下旧头盔掉出来"
         );
+    }
+
+    #[test]
+    fn cure_places_bound_gear_in_inventory_and_drops_preserved_equipment() {
+        use crate::{BlockTicks, World, entity::Entity, testing::TestLevel};
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_data::items;
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut source = Entity::by_mob_type(MobType::ZombieVillager, Vec3::default());
+        let helmet = enchanted_item(items::IRON_HELMET, "minecraft:binding_curse", 1);
+        source.with_mob(|_, mob| {
+            mob.equipment.set(EquipmentSlot::Head, helmet.clone());
+            mob.equipment.set(
+                EquipmentSlot::MainHand,
+                ItemStack::new(items::IRON_SWORD, 1),
+            );
+            mob.equipment
+                .set_drop_chance(EquipmentSlot::MainHand, GUARANTEED_DROP_CHANCE);
+            mob.equipment.set(
+                EquipmentSlot::Chest,
+                ItemStack::new(items::IRON_CHESTPLATE, 1),
+            );
+        });
+        super::super::conversion::apply_convert(
+            &source,
+            source.kind.mob().unwrap(),
+            MobType::Villager,
+            -1,
+            false,
+            &mut world,
+        );
+        let entities = world.live_entities();
+        let villager = entities.iter().find_map(|e| e.kind.mob()).unwrap();
+        assert_eq!(villager.villager.inventory.get(3), helmet);
+        assert!(
+            SLOTS
+                .iter()
+                .all(|slot| villager.equipment.get(*slot).is_empty())
+        );
+        let drops: Vec<_> = entities
+            .iter()
+            .filter_map(Entity::ground)
+            .map(|item| &item.stack)
+            .collect();
+        assert_eq!(drops, [&ItemStack::new(items::IRON_SWORD, 1)]);
     }
 
     #[test]
