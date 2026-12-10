@@ -491,6 +491,7 @@ struct Shared<'a> {
     uids: &'a [EntityUid],
     rows: &'a [usize],
     entities: &'a EntityStore,
+    replayed: std::sync::atomic::AtomicBool,
 }
 
 /// 在这一批任务自己的读视图上跑 `run`：视图由 `shared` 在当前线程的栈上建
@@ -1197,7 +1198,8 @@ fn compute_timed(
     let clone_start = Instant::now();
     // 降频开着时按 uid 升序算好这一刻的计划；和精确驱动共用 `plans_for_tick`。
     // 算阶段只能读快照，所以这一步在 `take_states_for_tick` 之前改实体表。
-    let config = throttle::Config::of(&blocks.block_game_rules());
+    let rules = blocks.block_game_rules();
+    let config = throttle::Config::of(&rules);
     let plans = if config.enabled() {
         let mut players = Vec::new();
         blocks.for_each_player(&mut |player| players.push(*player));
@@ -1211,6 +1213,7 @@ fn compute_timed(
     times.clone = clone_start.elapsed();
 
     let shared = Shared {
+        replayed: std::sync::atomic::AtomicBool::new(false),
         uids: &uids,
         rows: &rows,
         entities,
@@ -1323,16 +1326,11 @@ fn compute_timed(
 
     // 重跑可能产生不同的寻路请求；整批用最终的请求排一次优先级和节点预算。
     // A replay can request a different path. Rank the final requests under one node budget.
-    let deferred_paths = crate::entity::mob::pathfinding::Config::of(&blocks.block_game_rules())
-        .enabled
-        && results.iter().any(|row| {
-            matches!(
-                row.commands.commands.first(),
-                Some(Command::PlayerMeleeTick(_))
-            )
-        });
-    if !deferred_paths {
-        run_pathfinding_phase(blocks, entities, &mut results, executor);
+    let path_config = crate::entity::mob::pathfinding::Config::of(&rules);
+    let deferred_paths =
+        path_config.enabled && shared.replayed.load(std::sync::atomic::Ordering::Relaxed);
+    if path_config.enabled && !deferred_paths {
+        run_pathfinding_phase(blocks, entities, &mut results, path_config, executor);
     }
 
     (
@@ -1409,6 +1407,9 @@ fn run_single_entity(
     {
         result.commands.commands.clear();
         result.commands.push(Command::PlayerMeleeTick(plan));
+        shared
+            .replayed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         me = start;
     }
     result.removed = me.removed;
@@ -1541,13 +1542,10 @@ fn run_pathfinding_phase(
     blocks: &(dyn BlockView + Sync),
     entities: &mut EntityStore,
     results: &mut [RowResult],
+    config: crate::entity::mob::pathfinding::Config,
     executor: &dyn Executor,
 ) {
     use crate::entity::mob::pathfinding;
-    let config = pathfinding::Config::of(&blocks.block_game_rules());
-    if !config.enabled {
-        return;
-    }
     let now = blocks.game_time();
     let mut requests = Vec::new();
     for result in results.iter_mut() {
@@ -1575,6 +1573,29 @@ fn run_pathfinding_phase(
         ));
     }
     requests.sort_by_key(|pending| (pending.uid, pending.local_serial));
+    solve_paths(blocks, entities, config, requests, executor);
+}
+
+/// 从已经提交的实体行收齐寻路请求，仍交给原先的工作线程池。
+/// Collect paths from the committed rows and solve them with the same worker pool.
+pub fn finish_replayed_paths(
+    blocks: &(dyn BlockView + Sync),
+    entities: &mut EntityStore,
+    executor: &dyn Executor,
+) {
+    let requests = entities.take_path_requests(blocks.game_time());
+    let config = crate::entity::mob::pathfinding::Config::of(&blocks.block_game_rules());
+    solve_paths(blocks, entities, config, requests, executor);
+}
+
+fn solve_paths(
+    blocks: &(dyn BlockView + Sync),
+    entities: &mut EntityStore,
+    config: crate::entity::mob::pathfinding::Config,
+    requests: Vec<crate::entity::mob::pathfinding::Pending>,
+    executor: &dyn Executor,
+) {
+    let now = blocks.game_time();
     let mut players = Vec::new();
     blocks.for_each_player(&mut |player| players.push(*player));
     let groups = entities
@@ -2129,6 +2150,18 @@ pub fn commit_with_executor(computed: Computed, world: &mut World<'_>, executor:
     let _ = commit_timed(computed, world, executor);
 }
 
+/// 发布、落地实体刻。若重跑的实体可能产生新寻路请求，由调用方借出只读视图并行求解。
+/// Publish and commit the entity ticks. A replay can leave pathfinding for the caller's read-only view.
+pub fn commit_before_pathfinding(
+    mut computed: Computed,
+    world: &mut World,
+    executor: &dyn Executor,
+) -> bool {
+    let deferred = std::mem::take(&mut computed.deferred_paths);
+    commit_with_executor(computed, world, executor);
+    deferred
+}
+
 fn is_conversion(command: &Command) -> bool {
     matches!(
         command,
@@ -2440,6 +2473,7 @@ pub(crate) fn shared_rows_in(
     area: Aabb,
 ) -> Vec<Vec<EntityUid>> {
     let shared = Shared {
+        replayed: std::sync::atomic::AtomicBool::new(false),
         uids,
         rows,
         entities,
