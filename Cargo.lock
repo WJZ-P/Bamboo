@@ -2202,6 +2202,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-bamboo-plugin-abi"
+version = "0.0.0"
+
+[[package]]
 name = "mc-bamboo-protocol"
 version = "0.0.0"
 dependencies = [

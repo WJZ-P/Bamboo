@@ -1,0 +1,70 @@
+#![no_std]
+//! 原生插件契约。指针和视图仅在所属回调期间有效，句柄仅在当前服务实例内有效。
+//! Native plugin contract. Views are borrowed for one call and handles are local to one server.
+
+macro_rules! number {
+    ($(#[$doc:meta])* $name:ident: $ty:ty = $value:expr) => {
+        $(#[$doc])* pub const $name: $ty = $value;
+    };
+}
+
+macro_rules! status {
+    ($($name:ident = $value:literal),* $(,)?) => {
+        /// 宿主和插件之间的结果码。未知值也是错误。
+        /// Host/plugin result code. Unknown values also indicate failure.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(transparent)]
+        pub struct Status(pub i32);
+        impl Status {
+            $(#[doc = stringify!($name)] pub const $name: Self = Self($value);)*
+        }
+    };
+}
+
+macro_rules! alias {
+    ($(#[$doc:meta])* $name:ident = $ty:ty) => {
+        $(#[$doc])* pub type $name = $ty;
+    };
+}
+
+macro_rules! callback {
+    ($(#[$doc:meta])* $name:ident($($arg:ident: $ty:ty),*) -> $ret:ty) => {
+        $(#[$doc])* pub type $name = unsafe extern "C" fn($($arg: $ty),*) -> $ret;
+    };
+}
+
+macro_rules! record {
+    ($(#[$doc:meta])* $name:ident { $($(#[$field_doc:meta])* $field:ident: $ty:ty),* $(,)? }) => {
+        $(#[$doc])* #[repr(C)] #[derive(Clone, Copy, Debug)]
+        pub struct $name { $($(#[$field_doc])* pub $field: $ty,)* }
+    };
+}
+
+include!("contract.rs");
+records!();
+
+impl Str {
+    /// 借用 UTF-8 文本；调用者必须在原字符串失效前用完。
+    /// Borrow UTF-8 text for use within the source string's lifetime.
+    pub fn borrowed(text: &str) -> Self {
+        Self {
+            ptr: text.as_ptr(),
+            len: text.len(),
+        }
+    }
+
+    /// # Safety
+    /// 非空切片指向至少 len 个可读字节，并在返回的借用期内保持不变。
+    /// A nonempty view must reference len readable, immutable bytes for the returned lifetime.
+    pub unsafe fn as_str<'a>(self) -> Option<&'a str> {
+        if self.len == 0 {
+            return Some("");
+        }
+        if self.ptr.is_null() || self.len > isize::MAX as usize {
+            return None;
+        }
+        core::str::from_utf8(unsafe { core::slice::from_raw_parts(self.ptr, self.len) }).ok()
+    }
+}
+
+mod layout;
