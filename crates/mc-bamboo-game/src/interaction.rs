@@ -1342,6 +1342,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 pos,
                 progress,
             } => mining::send_destroy_progress(region, breaker, pos, progress),
+            Effect::LightningFirePlayer { target } => {
+                if let Some(player) = region.players.get_mut(&PlayerId(target)) {
+                    crate::player_environment::lightning_fire(player);
+                }
+            }
             Effect::IgnitePlayer { target, ticks } => {
                 crate::player_environment::ignite_for_ticks(
                     region,

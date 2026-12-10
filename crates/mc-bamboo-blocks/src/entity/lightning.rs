@@ -19,7 +19,9 @@ use crate::{
     entity::{
         Entity, EntityKind, EntityPublic, JavaRandom, KindPublic,
         ctx::{Command, EntityCtx, PlayerView},
+        minecart::player_bounds,
         mob::{self, DamageKind, DamageSource, MobType},
+        store::home_section_key,
     },
     shape::Aabb,
     state::{BlockState, FACING, POWERED},
@@ -295,62 +297,39 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
         facts.position.y + HIT_ABOVE,
         facts.position.z + HIT_HORIZONTAL,
     );
-    let mut hits: Vec<EntityPublic> = Vec::new();
-    world
-        .level()
-        .entities_table()
-        .for_each_row_by_home_section(area, None, &mut |row| {
-            let public = &row.public;
-            let alive = match &public.kind {
-                KindPublic::Mob(mob) => mob.is_alive(),
-                _ => true,
-            };
-            if !public.removed && alive && public.uid != facts.bolt_id {
-                hits.push(public.clone());
-            }
-        });
+    let mut hits = Vec::new();
+    for_each_alive_target(
+        world,
+        &world.player_views(),
+        area,
+        facts.bolt_id,
+        |uid, public| {
+            hits.push((uid, public.cloned()));
+        },
+    );
     let mut dragon_parts = Vec::new();
     for_each_dragon_part_in(world, area, |dragon, part| {
         dragon_parts.push((dragon, part))
     });
     let bolt_uuid = me.uuid;
-    for public in &hits {
-        facts.hit.insert(public.uid);
-        thunder_hit(world, public, bolt_uuid);
-    }
-    // 玩家不在世界实体表里，用只读玩家视图补上 `Entity.thunderHit`。
-    let mut players: Vec<PlayerView> = Vec::new();
-    world
-        .level()
-        .for_each_player(&mut |player| players.push(*player));
-    players.retain(|player| {
-        !facts.hit.contains(&player.uid)
-            && area.min_x <= player.position.x
-            && player.position.x < area.max_x
-            && area.min_y <= player.position.y
-            && player.position.y < area.max_y
-            && area.min_z <= player.position.z
-            && player.position.z < area.max_z
-    });
-    players.sort_by_key(|player| player.uid);
-    let mut struck: Vec<(i32, i32)> = hits
-        .iter()
-        .map(|public| (public.uid, public.kind.entity_type()))
-        .collect();
-    for player in players {
-        facts.hit.insert(player.uid);
-        struck.push((player.uid, mc_bamboo_data::registries::entity_type::PLAYER));
-        world.ignite_player_from_mob(player.uid, 1);
-        world.hurt_player_from_mob(
-            player.uid,
-            DamageSource::environment(DamageKind::LightningBolt),
-            THUNDER_DAMAGE,
-            None,
-        );
+    let damage = DamageSource::environment(DamageKind::LightningBolt);
+    let mut struck = Vec::new();
+    for (uid, public) in hits {
+        facts.hit.insert(uid);
+        let entity_type = if let Some(public) = public {
+            thunder_hit(world, &public, bolt_uuid);
+            public.kind.entity_type()
+        } else {
+            if !world.level_mut().lightning_fire_player_now(uid) {
+                world.push_effect(crate::Effect::LightningFirePlayer { target: uid });
+            }
+            world.hurt_player_from_mob(uid, damage, THUNDER_DAMAGE, None);
+            mc_bamboo_data::registries::entity_type::PLAYER
+        };
+        struck.push((uid, entity_type));
     }
     // `Level.getEntities` 在普通实体后追加龙的分体，分体自己的碰撞盒可以单独命中。
     // `Level.getEntities` appends dragon parts; a part can intersect independently of its parent.
-    let damage = DamageSource::environment(DamageKind::LightningBolt);
     for (dragon, part) in dragon_parts {
         let uid = dragon + 1 + part as i32;
         facts.hit.insert(uid);
@@ -401,40 +380,16 @@ fn lightning_strike_trigger(me: &Entity, world: &mut World, facts: &LightningTic
         position.y + BYSTANDER_EXTRA_ABOVE + BYSTANDER_REACH,
         position.z + BYSTANDER_REACH,
     );
+    let players = world.player_views();
     let mut bystanders = Vec::new();
-    world
-        .level()
-        .for_each_entity_in_section_order(area, &mut |public| {
-            let alive = match &public.kind {
-                crate::entity::KindPublic::Mob(mob) => mob.is_alive(),
-                _ => true,
-            };
-            if !public.removed
-                && alive
-                && public.uid != facts.bolt_id
-                && !facts.hit.contains(&public.uid)
-            {
-                bystanders.push((public.uid, public.kind.entity_type()));
-            }
-        });
-    let mut players: Vec<PlayerView> = Vec::new();
-    world
-        .level()
-        .for_each_player(&mut |player| players.push(*player));
-    players.sort_by_key(|player| player.uid);
-    for player in &players {
-        if player.alive
-            && !facts.hit.contains(&player.uid)
-            && area.min_x <= player.position.x
-            && player.position.x < area.max_x
-            && area.min_y <= player.position.y
-            && player.position.y < area.max_y
-            && area.min_z <= player.position.z
-            && player.position.z < area.max_z
-        {
-            bystanders.push((player.uid, mc_bamboo_data::registries::entity_type::PLAYER));
+    for_each_alive_target(world, &players, area, facts.bolt_id, |uid, public| {
+        if !facts.hit.contains(&uid) {
+            let entity_type = public.map_or(mc_bamboo_data::registries::entity_type::PLAYER, |e| {
+                e.kind.entity_type()
+            });
+            bystanders.push((uid, entity_type));
         }
-    }
+    });
     for_each_dragon_part_in(world, area, |dragon, index| {
         let uid = dragon + 1 + index as i32;
         if !facts.hit.contains(&uid) {
@@ -445,7 +400,7 @@ fn lightning_strike_trigger(me: &Entity, world: &mut World, facts: &LightningTic
         EntityKind::LightningBolt(bolt) => bolt.blocks_set_on_fire,
         _ => 0,
     };
-    for player in &players {
+    for player in players {
         // `Entity.distanceTo`：三个差先转 `float` 再开方。
         // `Entity.distanceTo`: the three differences go to `float` before the square root.
         let dx = (player.position.x - position.x) as f32;
@@ -461,6 +416,43 @@ fn lightning_strike_trigger(me: &Entity, world: &mut World, facts: &LightningTic
                 },
             });
         }
+    }
+}
+
+/// 把相交的活玩家并入已有区段查询，玩家在回调里的实体表行是 `None`。
+///
+/// Merge intersecting live players into the section query. Players have no entity-table row.
+fn for_each_alive_target(
+    world: &World<'_>,
+    players: &[PlayerView],
+    area: Aabb,
+    except: i32,
+    mut visit: impl FnMut(i32, Option<&EntityPublic>),
+) {
+    let mut player_targets: Vec<_> = players
+        .iter()
+        .filter(|player| player.alive && area.intersects(player_bounds(player)))
+        .map(|player| (home_section_key(player.position), player.uid))
+        .collect();
+    player_targets.sort_unstable();
+    let mut players = player_targets.into_iter().peekable();
+    world
+        .level()
+        .for_each_entity_in_section_order(area, &mut |public| {
+            if public.uid == except
+                || public.removed
+                || matches!(&public.kind, KindPublic::Mob(mob) if !mob.is_alive())
+            {
+                return;
+            }
+            let key = (home_section_key(public.position), public.uid);
+            while let Some((_, uid)) = players.next_if(|&player| player < key) {
+                visit(uid, None);
+            }
+            visit(public.uid, Some(public));
+        });
+    for (_, uid) in players {
+        visit(uid, None);
     }
 }
 
@@ -610,7 +602,7 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
 }
 
 /// `Entity.thunderHit` 的基类：`setRemainingFireTicks(old + 1)`，接着官方读的是
-/// **设置之后的** `remainingFireTicks`；只有它等于 0（`i32` 回绕）才
+/// **设置之后的** `remainingFireTicks`；只有它等于 0（原先为 -1）才
 /// `igniteForSeconds(8)`。所以正常命中只加 1 刻火，长时间燃烧来自脚下的火方块。
 /// 最后受 5 点雷击伤害。
 fn general_thunder_hit(world: &mut World, uid: i32, source: DamageSource) {

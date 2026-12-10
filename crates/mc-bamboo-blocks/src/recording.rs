@@ -890,6 +890,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::HurtPlayerBetween { .. } => 68,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
+        Effect::LightningFirePlayer { .. } => 71,
         Effect::PlayerEffect { .. } => 22,
         Effect::HealPlayer { .. } => 23,
         Effect::DestroyProgress { .. } => 24,
@@ -1084,6 +1085,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             min.to_bits().hash(&mut hasher);
             max.to_bits().hash(&mut hasher);
         }
+        Effect::LightningFirePlayer { target } => target.hash(&mut hasher),
         Effect::IgnitePlayer { target, ticks } => {
             target.hash(&mut hasher);
             ticks.hash(&mut hasher);
@@ -3654,6 +3656,11 @@ impl Level for Recording<'_> {
     fn ignite_player_now(&mut self, target: EntityUid, ticks: i32) -> bool {
         self.note_entities(38);
         self.level.ignite_player_now(target, ticks)
+    }
+
+    fn lightning_fire_player_now(&mut self, target: EntityUid) -> bool {
+        self.note_entities(45);
+        self.level.lightning_fire_player_now(target)
     }
 
     fn give_player_effect_now(
