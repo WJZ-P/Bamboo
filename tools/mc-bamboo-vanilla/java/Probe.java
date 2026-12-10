@@ -6108,6 +6108,10 @@ public final class Probe {
         private void onLogin(ClientboundLoginPacket packet) {
             var spawn = packet.commonPlayerSpawnInfo();
             entityId = packet.playerId();
+            // 进服时 `PlayerList.placeNewPlayer` 也发一遍物品栏（容器 0），和换维度一样。
+            // Joining, `PlayerList.placeNewPlayer` also sends the inventory (container 0), as a
+            // dimension change does.
+            inventoryAfterRespawn = true;
             check("play: login lists the overworld", packet.levels().contains(Level.OVERWORLD));
             // 三个维度一直存在：官方 `MinecraftServer.levelKeys()` 列全主世界、下界、末地。
             // All three dimensions always exist: vanilla `MinecraftServer.levelKeys()` lists them all.
