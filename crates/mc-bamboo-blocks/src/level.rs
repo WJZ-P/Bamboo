@@ -1781,6 +1781,13 @@ pub trait Level: LevelSideState + LevelEntities {
         found
     }
 
+    /// 玩家装备按装备槽枚举顺序排列，供可见度查询读取。
+    ///
+    /// Player equipment in slot ordinal order for visibility queries.
+    fn player_visibility_equipment(&self, _uid: EntityUid) -> [Option<&ItemStack>; 8] {
+        [None; 8]
+    }
+
     /// 和 [`Self::for_each_player`] 同一份名单，按值返回；给降频算档用。
     /// 默认实现仍然走一遍 `for_each_player`，两种驱动看到同一份玩家。
     fn player_views(&self) -> Vec<crate::entity::ctx::PlayerView> {

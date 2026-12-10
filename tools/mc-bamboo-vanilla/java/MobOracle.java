@@ -100,6 +100,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader;
 import net.minecraft.world.entity.npc.wanderingtrader.WanderingTraderSpawner;
@@ -455,6 +456,9 @@ public final class MobOracle {
             }
             if (only == null || "minecart_activate".startsWith(only) || only.startsWith("minecart_activate")) {
                 cases += playMinecartActivate(official, out, only);
+            }
+            if (only == null || "mob_visibility".startsWith(only) || only.startsWith("mob_visibility")) {
+                cases += playMobVisibility(official, out, only);
             }
             if (only == null || "arrow_left_owner".startsWith(only) || only.startsWith("arrow_left_owner")) {
                 cases += playArrowLeftOwner(official, out, only);
@@ -34059,6 +34063,76 @@ public final class MobOracle {
                     + ",\"vehicleAlive\":" + !vehicle.isRemoved()
                     + ",\"nestedRiding\":" + nestedRiding
                     + ",\"events\":" + eventsArr + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    private static int playMobVisibility(Official official, Writer out, String only) throws Exception {
+        Object[][] specs = {
+                {"skeleton_far", EntityTypes.SKELETON, Items.SKELETON_SKULL, EquipmentSlot.HEAD, 12.0, false},
+                {"skeleton_near", EntityTypes.SKELETON, Items.SKELETON_SKULL, EquipmentSlot.HEAD, 6.0, true},
+                {"skeleton_wrong_head", EntityTypes.SKELETON, Items.ZOMBIE_HEAD, EquipmentSlot.HEAD, 12.0, true},
+                {"skeleton_wrong_slot", EntityTypes.SKELETON, Items.SKELETON_SKULL, EquipmentSlot.OFFHAND, 12.0, true},
+                {"zombie_far", EntityTypes.ZOMBIE, Items.ZOMBIE_HEAD, EquipmentSlot.HEAD, 12.0, false},
+                {"husk_far", EntityTypes.HUSK, Items.ZOMBIE_HEAD, EquipmentSlot.HEAD, 12.0, true},
+                {"creeper_far", EntityTypes.CREEPER, Items.CREEPER_HEAD, EquipmentSlot.HEAD, 12.0, false},
+                {"piglin_far", EntityTypes.PIGLIN, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 12.0, false},
+                {"piglin_near", EntityTypes.PIGLIN, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 6.0, true},
+                {"brute_far", EntityTypes.PIGLIN_BRUTE, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 12.0, false},
+                {"brute_near", EntityTypes.PIGLIN_BRUTE, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 6.0, true},
+        };
+        int written = 0;
+        for (Object[] spec : specs) {
+            String name = "mob_visibility_" + spec[0];
+            if (only != null && !name.startsWith(only)) continue;
+            EntityType<?> type = (EntityType<?>) spec[1];
+            Item item = (Item) spec[2];
+            EquipmentSlot slot = (EquipmentSlot) spec[3];
+            double distance = (double) spec[4];
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.netherScene = true;
+            world.injectedMonstersBurn = false;
+            for (int x = -4; x <= 17; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            Mob mob = (Mob) type.create(world, EntitySpawnReason.COMMAND);
+            mob.setId(FIRST_ID);
+            mob.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE).setBaseValue(16.0);
+            setRandom(mob, 7L);
+            world.tracked.add(mob);
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "VisibilityOracle"), ClientInformation.createDefault());
+            player.setId(FIRST_ID + 1024);
+            player.setPos(0.5 + distance, 64.0, 0.5);
+            player.setItemSlot(slot, new ItemStack(item));
+            world.playersList().add(player);
+            world.tracked.add(player);
+            boolean targeted = false;
+            for (int tick = 1; tick <= 80; tick++) {
+                world.gameTime = 1000L + tick;
+                mob.setPos(0.5, 64.0, 0.5);
+                mob.setDeltaMovement(Vec3.ZERO);
+                mob.commonTick();
+                mob.tick();
+                if (mob.getTarget() == player) {
+                    targeted = true;
+                    break;
+                }
+            }
+            if (targeted != (boolean) spec[5]) {
+                throw new IllegalStateException(name + ": unexpected target selection " + targeted);
+            }
+            out.write("{\"type\":\"mobVisibility\",\"name\":" + jsonString(name)
+                    + ",\"observer\":" + BuiltInRegistries.ENTITY_TYPE.getId(type)
+                    + ",\"item\":" + BuiltInRegistries.ITEM.getId(item)
+                    + ",\"slot\":" + slot.ordinal()
+                    + ",\"distance\":" + distance
+                    + ",\"targeted\":" + targeted + "}\n");
             written++;
         }
         out.flush();

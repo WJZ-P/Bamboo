@@ -291,6 +291,14 @@ pub trait BlockSource {
         found
     }
 
+    /// 按枚举顺序借用玩家装备。 / Borrow player equipment in slot ordinal order.
+    fn player_visibility_equipment(
+        &self,
+        _uid: super::EntityUid,
+    ) -> [Option<&mc_bamboo_protocol::item::ItemStack>; 8] {
+        [None; 8]
+    }
+
     /// 见 [`super::ctx::BlockView::player_sleep`]。默认醒着。
     ///
     /// See [`super::ctx::BlockView::player_sleep`]. Awake by default.
@@ -684,6 +692,13 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn player_by_uid(&self, uid: super::EntityUid) -> Option<PlayerView> {
         self.0.player_by_uid(uid)
+    }
+
+    fn player_visibility_equipment(
+        &self,
+        uid: super::EntityUid,
+    ) -> [Option<&mc_bamboo_protocol::item::ItemStack>; 8] {
+        self.0.player_visibility_equipment(uid)
     }
 
     fn player_sleep(&self, uid: super::EntityUid) -> super::ctx::PlayerSleep {

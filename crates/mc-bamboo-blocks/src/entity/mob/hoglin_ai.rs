@@ -1091,7 +1091,7 @@ fn set_attack_target(brain: &mut Brain) {
 
 /// 不在大脑里时读一个活体（受伤路径用）。
 fn living_view(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<LivingView> {
-    sensor::living_in(ctx, uid)
+    sensor::living_in(ctx, uid, None)
 }
 
 /// `LivingEntity.canAttack(target)`：和平难度不打玩家，目标要 `canBeSeenAsEnemy`

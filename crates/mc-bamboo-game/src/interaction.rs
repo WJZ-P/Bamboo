@@ -469,6 +469,10 @@ pub(crate) fn parallel_entity_ticks(
             block_change_stamp: block_change_stamp.get(),
             world_border: global.world_border.clone(),
             players: player_views,
+            player_inventories: players
+                .iter()
+                .map(|(id, player)| (id.0, &player.inventory))
+                .collect(),
             player_sleeps,
             scoreboard: &global.scoreboard,
             pvp: global.rules.bool(mc_bamboo_data::gamerules::PVP),

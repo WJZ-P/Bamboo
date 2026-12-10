@@ -178,7 +178,7 @@ fn nearest_gift_candidate(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> Op
             // `getVisibilityPercent(golem)`: invisible ones scale by `0.7 * max(armor cover,
             // 0.1)`, the cover counted over their four armour slots (commands can dress
             // villagers and copper golems). No default head component targets iron golems.
-            let visibility = public.visibility_percent();
+            let visibility = public.visibility_percent(Some(mob.mob_type.entity_type()));
             let eye = f64::from(public.mob_type.dimensions(public.baby).2);
             candidates.push((other.uid, other.position, eye, visibility));
         }

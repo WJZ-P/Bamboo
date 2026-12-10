@@ -6569,24 +6569,21 @@ impl MobPublic {
         worn as f32 / 4.0
     }
 
-    /// `LivingEntity.getVisibilityPercent(level, looker)` 里和看的一方无关的部分：
-    /// `isDiscrete()` 乘 0.8，`isInvisible()` 乘 `0.7 * max(getArmorCoverPercentage(), 0.1F)`。
-    /// 按看的一方种类打折的 `MOB_VISIBILITY` 物品组件没算（缺省只有四种头颅带它，对象是骷髅、
-    /// 僵尸、苦力怕和猪灵）；不算它时结果落不出 `[0, 10]`，夹取省掉。
+    /// `LivingEntity.getVisibilityPercent`：先算潜行和隐身，再乘适用于观察者的装备倍率。
     ///
-    /// The looker-independent part of `LivingEntity.getVisibilityPercent(level, looker)`:
-    /// `isDiscrete()` scales by 0.8 and `isInvisible()` by `0.7 * max(getArmorCoverPercentage(),
-    /// 0.1F)`. The per-looker `MOB_VISIBILITY` item component is left out (by default only the
-    /// four heads carry it, aimed at skeletons, zombies, creepers and piglins); without it the
-    /// result never leaves `[0, 10]`, so the clamp is skipped.
-    pub fn visibility_percent(&self) -> f64 {
+    /// `LivingEntity.getVisibilityPercent`: apply sneaking and invisibility before equipment
+    /// modifiers for the observer's entity type.
+    pub fn visibility_percent(&self, observer: Option<i32>) -> f64 {
         let mut visibility = if self.shift_key_down { 0.8 } else { 1.0 };
         if self.invisible {
-            let cover = self.armor_cover();
-            let cover = if cover < 0.1 { 0.1_f32 } else { cover };
-            visibility *= 0.7 * f64::from(cover);
+            visibility *=
+                0.7 * f64::from(mc_bamboo_core::mth::java_max_f32(self.armor_cover(), 0.1));
         }
-        visibility
+        equipment::visibility_with_equipment(
+            visibility,
+            observer,
+            self.equipment.iter().map(|(slot, stack)| (*slot, stack)),
+        )
     }
 
     /// 别人眼里这只生物的 `isPushable()`（[`MobType::pushable`]），不查方块：爬梯子和区块
@@ -7027,7 +7024,7 @@ mod tests {
             .equipment
             .set(EquipmentSlot::Body, ItemStack::new(items::IRON_HELMET, 1));
         assert_eq!(
-            MobPublic::of(&villager, false, &[]).visibility_percent(),
+            MobPublic::of(&villager, false, &[]).visibility_percent(None),
             1.0
         );
         villager
@@ -7039,7 +7036,7 @@ mod tests {
             ));
         let bare = MobPublic::of(&villager, false, &[]);
         assert_eq!(bare.armor_cover(), 0.0);
-        assert_eq!(bare.visibility_percent(), 0.7 * f64::from(0.1_f32));
+        assert_eq!(bare.visibility_percent(None), 0.7 * f64::from(0.1_f32));
         let mut worn = Vec::new();
         for (slot, item) in [
             (EquipmentSlot::Head, items::IRON_HELMET),
@@ -7049,7 +7046,7 @@ mod tests {
         ] {
             villager.equipment.set(slot, ItemStack::new(item, 1));
             let public = MobPublic::of(&villager, false, &[]);
-            worn.push((public.armor_cover(), public.visibility_percent()));
+            worn.push((public.armor_cover(), public.visibility_percent(None)));
         }
         assert_eq!(
             worn,
@@ -7062,7 +7059,7 @@ mod tests {
         );
         villager.shift_key_down = true;
         assert_eq!(
-            MobPublic::of(&villager, false, &[]).visibility_percent(),
+            MobPublic::of(&villager, false, &[]).visibility_percent(None),
             0.8 * 0.7
         );
     }

@@ -279,6 +279,11 @@ pub trait BlockView {
         found
     }
 
+    /// 按枚举顺序借用玩家装备。 / Borrow player equipment in slot ordinal order.
+    fn player_visibility_equipment(&self, _uid: EntityUid) -> [Option<&ItemStack>; 8] {
+        [None; 8]
+    }
+
     /// 这名玩家的睡眠状态（猫趴主人身上、清晨送礼读它）。默认醒着、计数 0。
     ///
     /// This player's sleep state, read by cats relaxing on their owner and the
@@ -794,6 +799,27 @@ pub struct PlayerCombat {
 }
 
 impl PlayerView {
+    /// 潜行和隐身对可见度的倍率，装备倍率按观察者另算。
+    ///
+    /// Visibility from sneaking and invisibility, before observer-specific equipment.
+    pub fn base_visibility_percent(&self) -> f64 {
+        let mut visibility = if self.sneaking { 0.8 } else { 1.0 };
+        if self.invisible {
+            visibility *= 0.7 * f64::from(mc_bamboo_core::mth::java_max_f32(self.armor_cover, 0.1));
+        }
+        visibility
+    }
+
+    /// 给定观察者类型时的可见度。 / Visibility to the given observer type.
+    pub fn visibility_percent(&self, blocks: &dyn BlockView, observer: i32) -> f64 {
+        super::mob::equipment::player_visibility(
+            blocks,
+            self.uid,
+            self.base_visibility_percent(),
+            observer,
+        )
+    }
+
     pub fn eye_y(&self) -> f64 {
         self.position.y + f64::from(self.eye_height)
     }
@@ -1027,6 +1053,10 @@ impl BlockView for World<'_> {
 
     fn player_by_uid(&self, uid: EntityUid) -> Option<PlayerView> {
         self.level().player_view(uid)
+    }
+
+    fn player_visibility_equipment(&self, uid: EntityUid) -> [Option<&ItemStack>; 8] {
+        self.level().player_visibility_equipment(uid)
     }
 
     fn player_sleep(&self, uid: EntityUid) -> PlayerSleep {

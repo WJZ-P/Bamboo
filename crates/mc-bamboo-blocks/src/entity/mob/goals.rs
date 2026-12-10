@@ -5482,15 +5482,7 @@ pub(super) fn targeting_test(
         return false;
     }
     if range > 0.0 {
-        let mut visibility = 1.0_f64;
-        if player.sneaking {
-            visibility *= 0.8;
-        }
-        if player.invisible {
-            let cover = mth::java_max_f32(player.armor_cover, 0.1);
-            visibility *= 0.7 * f64::from(cover);
-        }
-        let visibility = mth::clamp(visibility, 0.0, 10.0);
+        let visibility = player.visibility_percent(view, mob.mob_type.entity_type());
         let limit = mth::java_max(range * visibility, 2.0);
         if me.position.distance_to_sqr(player.position) > limit * limit {
             return false;
@@ -7286,17 +7278,18 @@ pub(crate) fn nearest_mob_target_with(
             return;
         }
         let (_, _, eye) = public.mob_type.dimensions(public.baby);
-        candidates.push((other.uid, other.position, eye));
+        let visibility = public.visibility_percent(Some(mob.mob_type.entity_type()));
+        candidates.push((other.uid, other.position, eye, visibility));
     });
     let eye = Vec3::new(
         me.position.x,
         me.position.y + f64::from(mob.eye_height),
         me.position.z,
     );
-    let limit = mth::java_max(range, 2.0);
     let mut best = -1.0_f64;
     let mut found = None;
-    for (uid, position, target_eye) in candidates {
+    for (uid, position, target_eye, visibility) in candidates {
+        let limit = mth::java_max(range * visibility, 2.0);
         if me.position.distance_to_sqr(position) > limit * limit {
             continue;
         }
