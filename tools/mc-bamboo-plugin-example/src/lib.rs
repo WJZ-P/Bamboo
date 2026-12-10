@@ -7,6 +7,11 @@ use std::{fs, io, sync::OnceLock};
 #[path = "../examples/spawn_guard/plugin.rs"]
 pub mod spawn_guard;
 
+/// 实体规则示例的静态登记入口。 / Static entry for the entity rules example.
+#[cfg(feature = "static-registration")]
+#[path = "../examples/entity_rules/plugin.rs"]
+pub mod entity_rules;
+
 struct Protected {
     dimension: u64,
     min: [i32; 3],

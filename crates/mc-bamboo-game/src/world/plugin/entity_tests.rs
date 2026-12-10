@@ -514,3 +514,65 @@ fn entity_admission_on_a_precise_island() {
     assert_eq!(h.region().entities.uid_by_uuid(&uuid), Some(uid));
     h.shut_down();
 }
+
+#[test]
+fn entity_rules_reward_the_killer_and_count_on_the_victims_island() {
+    use crate::world::{PlayRequest, tests::Harness};
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    for threads in [0, 2] {
+        let mut h = Harness::new_islands(2, threads);
+        if let Some(s) = h.world.plugins.take() {
+            s.hooks.disable();
+            h.world.master.global.plugin_timers = Default::default();
+        }
+        let mut loader = mc_bamboo_plugin::Loader::default();
+        unsafe {
+            loader
+                .register(
+                    "entity_rules",
+                    std::path::Path::new("."),
+                    guard::entity_rules::bamboo_plugin_v1(),
+                )
+                .unwrap();
+        }
+        h.world.install_plugins(loader.freeze().unwrap(), true);
+        let guest = h.join_and_settle("Guest");
+        let away = h.join_and_settle("Away");
+        h.move_to(&away, 408.5, 8.5);
+        h.receive_all_chunks(&away);
+        assert_ne!(
+            h.world.islands.island_of_player(guest.id),
+            h.world.islands.island_of_player(away.id)
+        );
+        let p = h.player(&guest).position();
+        let r = h.player_region(&guest);
+        assert_eq!(
+            r.entities.spawn(Entity::by_mob_type(MobType::Phantom, p)),
+            -1
+        );
+        let mut cow = Entity::cow(p);
+        cow.with_mob(|_, m| {
+            m.health = 0.1;
+            m.no_ai = true;
+        });
+        let victim = r.entities.spawn(cow);
+        r.players.get_mut(&guest.id).unwrap().attack_strength_ticker = 100;
+        h.request(&guest, PlayRequest::Attack { entity_id: victim });
+        for _ in 0..4 {
+            h.tick();
+        }
+        assert!(
+            h.player(&guest)
+                .inventory
+                .slots
+                .iter()
+                .any(|s| s.item == mc_bamboo_data::items::EMERALD && s.count == 1)
+        );
+        for (client, expected) in [(&guest, "Island kills: 1"), (&away, "Island kills: 0")] {
+            h.request(client, PlayRequest::unsigned_command("islandkills"));
+            h.tick();
+            assert!(super::tests::has_message(&client.take_frames(), expected));
+        }
+        h.shut_down();
+    }
+}

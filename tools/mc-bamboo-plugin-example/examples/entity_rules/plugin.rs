@@ -58,4 +58,4 @@ impl Plugin for Rules {
         Ok(())
     }
 }
-bamboo_plugin::export_plugin!(Rules);
+bamboo_plugin::export_plugin!(Rules, static_when = feature = "static-registration");
