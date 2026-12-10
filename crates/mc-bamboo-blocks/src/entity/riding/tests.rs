@@ -281,3 +281,68 @@ fn stop_riding_on_a_live_vehicle_lands_the_rider_on_its_box_top() {
     assert_eq!(zombie.vehicle, None);
     assert_eq!(zombie.position, before);
 }
+
+fn assert_pickup_drops_a_lead(vehicle: Entity) {
+    use crate::{
+        BlockTicks, World,
+        entity::mob::leash::{LeashDelayed, leash_holder, set_leashed_to},
+        testing::TestLevel,
+    };
+
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    let at = vehicle.position;
+    let vehicle = world.spawn_entity(vehicle);
+
+    let mut holder = Entity::cow(at.add(Vec3::new(3.0, 0.0, 0.0)));
+    holder.with_mob(|_, mob| mob.no_ai = true);
+    let holder = world.spawn_entity(holder);
+    let attachment = LeashDelayed::Entity(world.entity(holder).unwrap().uuid);
+    let mut rider = Entity::cow(at);
+    rider.with_mob(|_, mob| {
+        mob.no_ai = true;
+        set_leashed_to(mob, holder, attachment);
+    });
+    let rider = world.spawn_entity(rider);
+    world.tick_entities_kept();
+
+    let boarded = world.entity(rider).expect("the rider is alive");
+    assert_eq!(boarded.vehicle, Some(vehicle));
+    assert_eq!(
+        world.entity(vehicle).unwrap().passengers.as_slice(),
+        &[rider]
+    );
+    assert_eq!(leash_holder(boarded.kind.mob().unwrap()), None);
+    drop(world);
+
+    let leads = level
+        .entities()
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Item(item) if item.stack.item == mc_bamboo_data::items::LEAD => {
+                Some(item.stack.count)
+            }
+            _ => None,
+        })
+        .sum::<i32>();
+    assert_eq!(leads, 1);
+}
+
+#[test]
+fn a_boat_picking_up_a_leashed_mob_drops_the_lead() {
+    assert_pickup_drops_a_lead(Entity::boat(
+        mc_bamboo_data::registries::entity_type::OAK_BOAT,
+        Vec3::new(0.5, 64.0, 0.5),
+    ));
+}
+
+#[test]
+fn a_minecart_picking_up_a_leashed_mob_drops_the_lead() {
+    let mut cart = Entity::minecart(
+        crate::entity::minecart::MinecartKind::Rideable,
+        Vec3::new(0.5, 64.0, 0.5),
+    );
+    cart.delta = Vec3::new(0.2, 0.0, 0.0);
+    assert_pickup_drops_a_lead(cart);
+}
