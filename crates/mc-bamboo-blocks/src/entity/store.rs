@@ -51,11 +51,13 @@ pub struct EntityIds {
     dimensions: Arc<[OnceLock<Box<super::identity::UuidIndex>>; DimId::COUNT]>,
 }
 
+type HandoffEntities = BTreeSet<([u8; 16], EntityUid)>;
+
 #[derive(Debug)]
 struct EntityCounters {
     uid: AtomicI32,
     store_seed: AtomicI64,
-    handoffs: OnceLock<Mutex<BTreeSet<([u8; 16], EntityUid)>>>,
+    handoffs: OnceLock<Mutex<HandoffEntities>>,
 }
 
 impl Default for EntityIds {
