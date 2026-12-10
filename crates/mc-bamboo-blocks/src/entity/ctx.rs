@@ -1990,6 +1990,7 @@ pub enum Command {
     /// Sound and particles from a shulker bullet taking damage.
     HurtShulkerBullet {
         pos: Vec3,
+        silent: bool,
     },
     /// 载具已经在本刻承受伤害，这里按顺序发事件、掉落和下车。
     /// The vehicle has taken the hit locally; publish events, drops and dismounts in order.
@@ -3072,23 +3073,24 @@ pub(crate) fn vehicle_environment_hit(
     hit.removed.is_some()
 }
 
+/// 岩浆伤害成功后的烧灼声；静音实体连音高的随机数也不取。
+/// Play the burn sound after a lava hit. A silent entity skips the pitch draw.
 pub(crate) fn lava_hurt_sound(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let silent = match &me.kind {
-        super::EntityKind::Boat(boat) => boat.silent,
-        super::EntityKind::Minecart(cart) => cart.silent,
-        _ => false,
+    use mc_bamboo_data::sounds;
+    let (source, silent) = match &me.kind {
+        super::EntityKind::Item(item) => (sounds::AMBIENT, item.silent),
+        super::EntityKind::ExperienceOrb(orb) => (sounds::AMBIENT, orb.silent),
+        super::EntityKind::ShulkerBullet(bullet) => (sounds::HOSTILE, bullet.silent),
+        super::EntityKind::Boat(boat) => (sounds::NEUTRAL, boat.silent),
+        super::EntityKind::Minecart(cart) => (sounds::NEUTRAL, cart.silent),
+        _ => return,
     };
     if !silent {
         let pitch = 2.0 + me.random.next_float() * 0.4;
-        let source = match me.kind {
-            super::EntityKind::ExperienceOrb(_) => mc_bamboo_data::sounds::AMBIENT,
-            super::EntityKind::ShulkerBullet(_) => mc_bamboo_data::sounds::HOSTILE,
-            _ => mc_bamboo_data::sounds::NEUTRAL,
-        };
         ctx.emit(
             Command::PlaySound {
                 position: me.position,
-                sound: mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.burn"),
+                sound: sounds::sound_event("minecraft:entity.generic.burn"),
                 source,
                 volume: 0.4,
                 pitch,
@@ -3524,8 +3526,8 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.spawn_at_location(me.position, stack);
         }
         Command::Snowflake(flake) => world.push_effect(crate::Effect::Snowflake(flake)),
-        Command::HurtShulkerBullet { pos } => {
-            super::shulker_bullet::hurt_effects(world, me.id, pos)
+        Command::HurtShulkerBullet { pos, silent } => {
+            super::shulker_bullet::hurt_effects(world, me.id, pos, silent)
         }
         Command::VehicleDamage { hit, kind, pos } => {
             world.finish_vehicle_damage(

@@ -13,6 +13,7 @@ pub(super) struct Case {
     block: u32,
     east: u32,
     damage: f32,
+    soundframes: Vec<Vec<[i32; 4]>>,
     snowframes: Vec<(i64, Vec<String>)>,
     frames: Vec<[i32; 8]>,
 }
@@ -63,15 +64,41 @@ impl Report {
                 self.mismatch(format!("{} tick {}: missing entity", case.name, index + 1));
                 break;
             };
+            let effects = world.drain_effects();
+            if let Some(sounds) = case.soundframes.get(index) {
+                let actual: Vec<_> = effects
+                    .iter()
+                    .filter_map(|effect| match effect {
+                        mc_bamboo_blocks::Effect::Sound {
+                            sound,
+                            source,
+                            volume,
+                            pitch,
+                            ..
+                        } => Some([
+                            *sound,
+                            i32::from(source.id()),
+                            volume.to_bits() as i32,
+                            pitch.to_bits() as i32,
+                        ]),
+                        _ => None,
+                    })
+                    .collect();
+                self.field(
+                    &format!("{} tick {}", case.name, index + 1),
+                    "sounds",
+                    sounds,
+                    &actual,
+                );
+            }
             if let Some((seed, packets)) = case.snowframes.get(index) {
                 let label = format!("{} tick {}", case.name, index + 1);
                 self.field(&label, "level random", *seed, world.random().seed());
-                let actual: Vec<_> = world
-                    .drain_effects()
-                    .into_iter()
+                let actual: Vec<_> = effects
+                    .iter()
                     .filter_map(|effect| match effect {
                         mc_bamboo_blocks::Effect::Snowflake(flake) => {
-                            Some(mc_bamboo_game::entity_tracking::snowflake_body(&flake))
+                            Some(mc_bamboo_game::entity_tracking::snowflake_body(flake))
                         }
                         _ => None,
                     })

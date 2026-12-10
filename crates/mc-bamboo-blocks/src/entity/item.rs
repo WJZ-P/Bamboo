@@ -553,26 +553,11 @@ impl Entity {
         if kind != DamageKind::Lava {
             return;
         }
-        let (health, silent) = self
-            .ground()
-            .map_or((0, false), |item| (item.health, item.silent));
-        // `ItemEntity.shouldPlayLavaHurtSound`：烧没了或者每 10 刻一次；静音的物品连音高的随机数
-        // 都不取。声音在物品此刻的位置，音源是 `ItemEntity.getSoundSource()` 的 `AMBIENT`。
-        // `ItemEntity.shouldPlayLavaHurtSound`: when burnt up or every 10 ticks; a silent item
-        // does not even draw the pitch. The sound plays at the item's current position on
-        // `ItemEntity.getSoundSource()`'s `AMBIENT`.
-        if hurt && (health <= 0 || self.tick_count % 10 == 0) && !silent {
-            let pitch = 2.0 + self.random.next_float() * 0.4;
-            ctx.emit(
-                Command::PlaySound {
-                    sound: mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.burn"),
-                    source: mc_bamboo_data::sounds::AMBIENT,
-                    position: self.position,
-                    volume: 0.4,
-                    pitch,
-                },
-                self,
-            );
+        // 物品只在烧毁时或每十刻播烧灼声。
+        // Items play the burn sound on destruction or every ten ticks.
+        if hurt && (self.ground().is_some_and(|item| item.health <= 0) || self.tick_count % 10 == 0)
+        {
+            super::ctx::lava_hurt_sound(self, ctx);
         }
     }
 

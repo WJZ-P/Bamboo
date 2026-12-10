@@ -1224,8 +1224,14 @@ impl InsideTriggers {
                                 super::ctx::lava_hurt_sound(me, ctx);
                             }
                         }
-                        EntityKind::ShulkerBullet(_) => {
-                            ctx.emit(Command::HurtShulkerBullet { pos: me.position }, me);
+                        EntityKind::ShulkerBullet(bullet) => {
+                            ctx.emit(
+                                Command::HurtShulkerBullet {
+                                    pos: me.position,
+                                    silent: bullet.silent,
+                                },
+                                me,
+                            );
                             me.discard();
                             if kind == super::mob::DamageKind::Lava {
                                 super::ctx::lava_hurt_sound(me, ctx);

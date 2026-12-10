@@ -279,6 +279,9 @@ pub struct GroundItem {
 /// An experience orb, vanilla `ExperienceOrb`. [`orb`] holds its behaviour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExperienceOrb {
+    /// 静音实体跳过受伤声。
+    /// Silent entities skip their hurt sounds.
+    pub silent: bool,
     /// 存档的永久无敌标志。
     /// Permanent invulnerability from entity data.
     pub invulnerable: bool,
@@ -302,6 +305,7 @@ impl ExperienceOrb {
     pub const fn new(value: i32) -> Self {
         Self {
             invulnerable: false,
+            silent: false,
             age: 0,
             health: Self::DEFAULT_HEALTH,
             value,

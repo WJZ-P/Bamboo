@@ -184,9 +184,11 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     // `Entity.saveWithoutId`：静音才写 `Silent`，在 `UUID`（和没建模的 `CustomName`）之后。
     // `Entity.saveWithoutId` writes `Silent` only when set, after `UUID` (and the unmodelled
     // `CustomName`).
-    let silent = match &public.kind {
-        crate::entity::KindPublic::Item { silent, .. } => *silent,
-        crate::entity::KindPublic::FireworkRocket(firework) => firework.silent,
+    let silent = match (&public.kind, &state.kind) {
+        (crate::entity::KindPublic::Item { silent, .. }, _) => *silent,
+        (crate::entity::KindPublic::FireworkRocket(data), _) => data.silent,
+        (_, crate::entity::KindState::ExperienceOrb(data)) => data.silent,
+        (_, crate::entity::KindState::ShulkerBullet(data)) => data.silent,
         _ => false,
     };
     if silent {
@@ -842,6 +844,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             "minecraft:shulker_bullet" => {
                 let mut bullet = shulker_bullet::read(tag, rotation[1]);
                 bullet.invulnerable = tag::bool_or(tag, "Invulnerable", false);
+                bullet.silent = tag::bool_or(tag, "Silent", false);
                 EntityKind::ShulkerBullet(Box::new(bullet))
             }
             "minecraft:evoker_fangs" => EntityKind::EvokerFangs(Box::new(
@@ -1121,6 +1124,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             "minecraft:experience_orb" => {
                 let value = i32::from(tag::short_or(tag, "Value", 0));
                 let mut orb = ExperienceOrb::new(value);
+                orb.silent = tag::bool_or(tag, "Silent", false);
                 orb.health = i32::from(tag::short_or(tag, "Health", 5));
                 orb.age = i32::from(tag::short_or(tag, "Age", 0));
                 orb.count = tag::int_or(tag, "Count", 1).max(1);

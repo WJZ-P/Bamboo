@@ -288,6 +288,10 @@ public final class EntityOracle {
             writeContactScene(official, out, kind, Blocks.POWDER_SNOW, null, 0.0F, "_prelit", 0.5, 0.125, ",Fire:41s");
             cases++;
         }
+        for (String kind : List.of("experience_orb", "shulker_bullet")) {
+            writeContactScene(official, out, kind, Blocks.LAVA, null, 0.0F, "_silent", 0.5, 0.125, ",Silent:1b");
+            cases++;
+        }
         return cases + 2;
     }
 
@@ -327,6 +331,10 @@ public final class EntityOracle {
         setRandom(entity, 11);
         List<String> frames = new ArrayList<>();
         List<String> snowFrames = new ArrayList<>();
+        List<String> soundFrames = new ArrayList<>();
+        if (block == Blocks.LAVA && (kind.equals("experience_orb") || kind.equals("shulker_bullet"))) {
+            level.contactSounds = new ArrayList<>();
+        }
         if (watchFlakes) level.getRandom().setSeed(17L);
         for (int tick = 1; tick <= (watchFlakes ? 12 : 4) && !entity.isRemoved(); tick++) {
             if (!watchFlakes && tick == 2) level.blocks.remove(pos.asLong());
@@ -347,6 +355,10 @@ public final class EntityOracle {
                     + (level.getBlockState(powder).is(Blocks.POWDER_SNOW) ? 1 : 0) + ","
                     + (level.getBlockState(pos).is(Blocks.POWDER_SNOW) ? 1 : 0) + "]");
             if (watchFlakes) snowFrames.add("[" + levelSeed(level) + "," + jsonStrings(level.snowflakes.take()) + "]");
+            if (level.contactSounds != null) {
+                soundFrames.add(level.contactSounds.toString());
+                level.contactSounds.clear();
+            }
             entity.syncVelocity = false;
         }
         String name = kind + "_" + BuiltInRegistries.BLOCK.getKey(block).getPath();
@@ -355,6 +367,7 @@ public final class EntityOracle {
                 + ",\"id\":" + entity.getId() + ",\"tag\":" + jsonString(tag.toString())
                 + ",\"east\":" + (east == null ? 0 : Block.getId(east.defaultBlockState())) + ",\"damage\":" + initialDamage
                 + ",\"block\":" + Block.getId(block.defaultBlockState())
+                + ",\"soundframes\":[" + String.join(",", soundFrames) + "]"
                 + ",\"snowframes\":[" + String.join(",", snowFrames) + "]"
                 + ",\"frames\":[" + String.join(",", frames) + "]}\n");
     }
@@ -4840,11 +4853,16 @@ public final class EntityOracle {
 
         /** 坐垫场景开着时记下播过的音效名。 */
         List<String> sounds;
+        List<List<Integer>> contactSounds;
 
         @Override
         public void playSeededSound(
                 Entity except, double x, double y, double z, Holder<net.minecraft.sounds.SoundEvent> sound,
                 net.minecraft.sounds.SoundSource source, float volume, float pitch, long seed) {
+            if (contactSounds != null) {
+                contactSounds.add(List.of(BuiltInRegistries.SOUND_EVENT.getId(sound.value()), source.ordinal(),
+                        Float.floatToIntBits(volume), Float.floatToIntBits(pitch)));
+            }
             if (sounds != null) {
                 sounds.add(sound.unwrapKey().orElseThrow().identifier().toString());
             }
