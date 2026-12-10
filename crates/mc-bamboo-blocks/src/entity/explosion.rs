@@ -29,6 +29,7 @@ use crate::{
             DamageKind, DamageSource,
             living::{mob_team, public_team},
         },
+        store::home_section_key,
     },
     shape::{Aabb, CollisionContext},
     state::{BlockState, FluidState},
@@ -1462,14 +1463,6 @@ fn entry_key(entry: &BlastEntry) -> (i64, EntityUid) {
         BlastEntry::Entity(target) => (home_section_key(target.position), target.uid),
         BlastEntry::Player(player) => (home_section_key(player.position), player.uid),
     }
-}
-
-/// 实体所在段（`blockPosition()` 那一段）的 `SectionPos.asLong` 打包键。
-///
-/// The `SectionPos.asLong` key of the section holding `blockPosition()`.
-fn home_section_key(position: Vec3) -> i64 {
-    let block = BlockPos::containing(position);
-    crate::entity::store::section_key((block.x >> 4, block.y >> 4, block.z >> 4))
 }
 
 /// `DamageSource.getEntity() instanceof Mob` 一类的判断：编号是表里的生物（盔甲架是活体但
