@@ -119,6 +119,10 @@ pub(crate) fn spawn_from_egg(
         apply_components(mob, &resolve);
         if kind == MobType::Villager {
             mob::villager_ai::register_brain_goals(mob, world, world.game_time());
+        } else if kind == MobType::Fox {
+            // 入表时会复制出生快照，先写入幼狐的信任名单。
+            // Insertion copies the spawn snapshot, so write the cub's trust list first.
+            mob.fox.add_trusted(request.player_uuid);
         }
     });
     let child_at = child.block_position();
@@ -131,10 +135,6 @@ pub(crate) fn spawn_from_egg(
         let can_pick_up_loot = entity.random.next_float() < 0.55 * difficulty;
         world.with_entity_mut(uid, &mut |child| {
             child.with_mob(|_, mob| mob.can_pick_up_loot = can_pick_up_loot);
-        });
-    } else if kind == MobType::Fox {
-        world.with_entity_mut(uid, &mut |child| {
-            child.with_mob(|_, mob| mob.fox.add_trusted(request.player_uuid));
         });
     }
     Some(MobInteraction {
