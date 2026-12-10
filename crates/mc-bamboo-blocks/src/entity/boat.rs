@@ -750,7 +750,11 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
                 .in_entity_tag("minecraft:cannot_be_pushed_onto_boats")
             && other_box.max_x - other_box.min_x < 1.375
         {
-            board_targets.push(public.uid);
+            // `canRide` 因上船冷却拒绝时，既不占乘客名额，也不走推挤分支。
+            // A boarding cooldown makes `canRide` fail without reserving a seat or pushing.
+            if public.boarding_cooldown <= 0 {
+                board_targets.push(public.uid);
+            }
             return;
         }
         // `AbstractBoat.push` 的高度门控：对方是船时比它的 minY 与本船 maxY，
@@ -1536,6 +1540,31 @@ mod tests {
             world.entity(cow).and_then(|entity| entity.vehicle),
             Some(boat)
         );
+    }
+
+    #[test]
+    fn a_boat_waits_for_the_passengers_boarding_cooldown() {
+        use crate::{BlockTicks, World, testing::TestLevel};
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let position = Vec3::new(0.5, 64.0, 0.5);
+        let boat = world.spawn_entity(Entity::boat(ids::OAK_BOAT, position));
+        let mut cow = Entity::cow(position);
+        cow.boarding_cooldown = 1;
+        cow.with_mob(|_, mob| mob.no_ai = true);
+        let cow = world.spawn_entity(cow);
+
+        world.tick_entities_kept();
+        let passenger = world.entity(cow).expect("the cow is alive");
+        assert_eq!(passenger.vehicle, None);
+        assert_eq!(passenger.boarding_cooldown, 0);
+        assert!(world.entity(boat).unwrap().passengers.is_empty());
+
+        world.tick_entities_kept();
+        assert_eq!(world.entity(cow).unwrap().vehicle, Some(boat));
+        assert_eq!(world.entity(boat).unwrap().passengers.as_slice(), &[cow]);
     }
 
     /// `AbstractBoat.tick` 的划桨声：玩家划桨、桨的角度越过 `PADDLE_SOUND_TIME` 的那一刻，在

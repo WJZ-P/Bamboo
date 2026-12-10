@@ -2244,6 +2244,7 @@ mod tnt_tests {
             sync_position: false,
             outside_sync: Default::default(),
             vehicle: None,
+            boarding_cooldown: 0,
         };
         let plain = tnt_blast_source(&tnt, None);
         assert_eq!(plain.kind, DamageKind::Explosion);
@@ -2283,6 +2284,7 @@ mod tnt_tests {
                 sync_position: false,
                 outside_sync: Default::default(),
                 vehicle: None,
+                boarding_cooldown: 0,
             }),
             None,
         );
@@ -2318,6 +2320,7 @@ mod tnt_tests {
             sync_position: false,
             outside_sync: Default::default(),
             vehicle: None,
+            boarding_cooldown: 0,
         }
     }
 

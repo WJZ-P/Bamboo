@@ -174,6 +174,10 @@ pub struct EntityPublic {
     /// `Entity.vehicle` at the start of this tick; other entities only see this
     /// snapshot of the riding relation.
     pub vehicle: Option<EntityUid>,
+    /// `Entity.boardingCooldown`，每刻 `baseTick` 减一；不存档。
+    ///
+    /// `Entity.boardingCooldown`, decremented in `baseTick` every tick; not saved.
+    pub boarding_cooldown: i32,
 }
 
 /// 种类里别人读得到的部分，其余字段在 [`KindState`]。
@@ -592,10 +596,6 @@ pub struct EntityState {
     pub movement_this_tick: Vec<Movement>,
     pub final_movements: Vec<Movement>,
     pub random: JavaRandom,
-    /// `Entity.boardingCooldown`，每刻 `baseTick` 减一；不存档。
-    ///
-    /// `Entity.boardingCooldown`, decremented in `baseTick` every tick; not saved.
-    pub boarding_cooldown: i32,
     /// 非生物实体的 `Entity.tags`，见 [`super::Entity::tags`]。
     ///
     /// `Entity.tags` of a non-mob entity, see [`super::Entity::tags`].
@@ -962,7 +962,7 @@ impl EntityRow {
             first_tick: state.first_tick,
             remaining_fire_ticks: state.remaining_fire_ticks,
             vehicle: public.vehicle,
-            boarding_cooldown: state.boarding_cooldown,
+            boarding_cooldown: public.boarding_cooldown,
             tags: state.tags,
             portal_cooldown: state.portal_cooldown,
             portal_process: state.portal_process,
@@ -1135,7 +1135,7 @@ impl Entity {
             first_tick: state.first_tick,
             remaining_fire_ticks: state.remaining_fire_ticks,
             vehicle: public.vehicle,
-            boarding_cooldown: state.boarding_cooldown,
+            boarding_cooldown: public.boarding_cooldown,
             tags: state.tags,
             portal_cooldown: state.portal_cooldown,
             portal_process: state.portal_process,
@@ -1339,6 +1339,7 @@ impl Entity {
                 sync_position: self.sync_position,
                 outside_sync: self.outside_sync,
                 vehicle: self.vehicle,
+                boarding_cooldown: self.boarding_cooldown,
             },
             state: EntityState {
                 kind: state_kind,
@@ -1362,7 +1363,6 @@ impl Entity {
                 movement_this_tick: self.movement_this_tick,
                 final_movements: self.final_movements,
                 random: self.random,
-                boarding_cooldown: self.boarding_cooldown,
                 tags: self.tags,
                 portal_cooldown: self.portal_cooldown,
                 portal_process: self.portal_process,
@@ -3223,7 +3223,7 @@ impl EntityStore {
             .filter(|entry| entry.public.vehicle == Some(vehicle))
         {
             entry.public.vehicle = None;
-            entry.state.boarding_cooldown = 60;
+            entry.public.boarding_cooldown = 60;
         }
     }
 

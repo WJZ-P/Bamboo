@@ -1259,6 +1259,7 @@ pub fn replay(
                 sync_position: false,
                 outside_sync: Default::default(),
                 vehicle: None,
+                boarding_cooldown: 0,
             });
             world.explode_tnt(centre, 1.0, source, None);
             mc_bamboo_blocks::Outcome {
