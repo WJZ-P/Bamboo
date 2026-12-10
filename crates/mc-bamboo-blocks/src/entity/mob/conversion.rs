@@ -325,6 +325,37 @@ mod tests {
     }
 
     #[test]
+    fn submerged_husk_becomes_a_zombie_and_plays_1041() {
+        use crate::{BlockState, BlockTicks, testing::TestLevel};
+        use mc_bamboo_core::BlockPos;
+
+        let mut level = TestLevel::new();
+        for y in 64..=66 {
+            level.set(
+                BlockPos::new(0, y, 0),
+                BlockState(mc_bamboo_data::blocks::WATER),
+            );
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut husk = Entity::by_mob_type(MobType::Husk, Vec3::new(0.5, 64.0, 0.5));
+        husk.with_mob(|_, mob| mob.drown_conversion.start(0));
+        let id = world.spawn_entity(husk);
+        world.tick_entities();
+        assert!(world.entity(id).is_none());
+        assert_eq!(
+            world.entity(id + 1).unwrap().kind.mob().unwrap().mob_type,
+            MobType::Zombie
+        );
+        assert!(
+            world
+                .into_effects()
+                .iter()
+                .any(|effect| matches!(effect, crate::Effect::LevelEvent { event: 1041, .. }))
+        );
+    }
+
+    #[test]
     fn converting_hoglin_keeps_its_leash_and_sleeping_position() {
         use super::super::leash::{self, LeashDelayed};
         use crate::{BlockTicks, testing::TestLevel};
