@@ -3141,6 +3141,7 @@ pub(crate) fn on_interact_entity_at(
     // Bamboo's mobInteract does not implement villagers; handle `Villager.mobInteract`
     // here before the generic "pass" filter.
     if !outcome.result.consumes_action()
+        && request.held.item != items::VILLAGER_SPAWN_EGG
         && let Some(result) = crate::merchant::interact(region, id, entity_id, hand == Hand::Main)
     {
         // `Mob.interact`：`mobInteract` 消耗了动作就 `gameEvent(ENTITY_INTERACT, player)`，

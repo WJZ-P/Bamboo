@@ -267,11 +267,6 @@ pub fn interact(
     {
         return MobInteraction::pass();
     }
-    // `ZombieHorse.interact`：任何交互都先标成持久（不会被距离消失）。
-    // `ZombieHorse.interact`: every interaction marks it persistent.
-    if mob.mob_type == MobType::ZombieHorse {
-        mob.persistence_required = true;
-    }
     if mob.mob_type == MobType::Panda
         && let Some(outcome) =
             super::panda::interact(me, mob, req, super::panda::is_scared(mob, thundering))

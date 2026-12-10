@@ -106,9 +106,9 @@ pub struct PlayerEventTick {
     /// Each scene entity's `[age, age locked 1/0, persistent 1/0]` when the scene has `hear`;
     /// age and lock are 0 for anything that is no `AgeableMob`.
     pub ages: Vec<[i32; 3]>,
-    /// 现存生物的类型、年龄、锁、无 AI、血量位、BODY 物品和硫磺方块怪的出桶标记。
-    /// Live mob type, age, age lock, no AI, health bits, BODY item and sulfur cube bucket flag.
-    pub mob_states: Vec<[i32; 7]>,
+    /// 现存生物的类型、年龄、锁、无 AI、血量位、BODY 物品、出桶标记、幼年和持久化。
+    /// Live mob type, age, age lock, no AI, health bits, BODY item, bucket flag, baby and persistence.
+    pub mob_states: Vec<[i32; 9]>,
     /// 场景有 `hear` 时每名玩家的 `[主手物品, 数量, 副手物品, 数量]`，空手是 `0, 0`。
     /// Each player's `[main hand item, count, off hand item, count]` when the scene has
     /// `hear`, `0, 0` for an empty hand.
@@ -531,6 +531,11 @@ fn named_mob(prefix: &str, name: &str, at: Vec3) -> Result<Entity, String> {
         if prefix == "adult" {
             if mob_type == MobType::SulfurCube {
                 mc_bamboo_blocks::entity::mob::sulfur_cube::set_size(me, mob, 2, true);
+            }
+            if mob_type.is_llama()
+                && let Some(equine) = mob.equine.as_mut()
+            {
+                equine.strength = 2;
             }
         } else if mob_type.is_ageable() {
             mc_bamboo_blocks::entity::mob::living::set_age(me, mob, -24000);
@@ -1315,7 +1320,11 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         };
         let mut mob_states = Vec::new();
         if scene.get("traceMobs").and_then(Value::as_bool) == Some(true) {
+            let only_offspring = scene.get("onlyOffspring").and_then(Value::as_bool) == Some(true);
             mob_states.extend(region.entities.iter().filter_map(|entity| {
+                if only_offspring && uids.contains(&entity.id) {
+                    return None;
+                }
                 let mob = entity.kind.mob()?;
                 Some([
                     entity.kind.entity_type(),
@@ -1329,6 +1338,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     mob.health.to_bits() as i32,
                     mob.equipment.get(EquipmentSlot::Body).item,
                     i32::from(mob.sulfur_cube.from_bucket),
+                    i32::from(mob.is_baby()),
+                    i32::from(mob.persistence_required),
                 ])
             }));
         }

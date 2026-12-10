@@ -79,7 +79,7 @@ pub(super) struct PlayerEventsCase {
     #[serde(default)]
     ages: Vec<Vec<[i32; 3]>>,
     #[serde(default, rename = "mobStates")]
-    mob_states: Vec<Vec<[i32; 7]>>,
+    mob_states: Vec<Vec<[i32; 9]>>,
     /// 场景有 `hear` 时每刻每名玩家的 `[主手物品, 数量, 副手物品, 数量]`。
     /// Each player's `[main hand item, count, off hand item, count]` per tick, when the scene
     /// has `hear`.

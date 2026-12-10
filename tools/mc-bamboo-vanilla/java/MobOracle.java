@@ -35557,6 +35557,7 @@ public final class MobOracle {
             boolean mobs;
             /** 逐刻比世界里现存的生物，包括场景开始后生成的。 / Compare live mobs, including spawns. */
             boolean mobStates;
+            boolean onlyOffspring;
             /** `mobs` 场景要比的声音名。 / The sound names a `mobs` scene compares. */
             final List<String> hear = new ArrayList<>();
             /**
@@ -35890,6 +35891,7 @@ public final class MobOracle {
             goldenDandelion(all);
             sulfurCubeBabyBucket(all);
             sulfurCubeAdultBucket(all);
+            spawnEggOffspring(all);
             hands(all);
             interactionReach(all);
             villagerInteraction(all);
@@ -36024,6 +36026,40 @@ public final class MobOracle {
             pour.watch(4, 64, 0);
             pour.useItem(1, 1, MAIN);
             all.add(pour);
+        }
+
+        private static void spawnEggOffspring(List<Sc> all) {
+            String[] kinds = {
+                "cow", "pig", "sheep", "chicken", "horse", "villager", "wolf", "cat", "bee",
+                "axolotl", "rabbit", "mooshroom", "donkey", "mule", "goat", "llama", "camel",
+                "ocelot", "turtle", "panda", "polar_bear", "dolphin", "armadillo", "hoglin",
+                "strider", "nautilus", "happy_ghast", "sulfur_cube", "trader_llama", "skeleton_horse",
+                "zombie_horse", "zombie", "husk", "drowned", "zombie_villager", "zombified_piglin",
+                "piglin", "zoglin", "fox", "sniffer", "squid", "glow_squid",
+                "camel_husk", "zombie_nautilus", "frog", "parrot", "slime", "magma_cube",
+                "wandering_trader", "creeper", "piglin_brute"
+            };
+            for (String kind : kinds) {
+                Sc scene = new Sc("spawn_egg_offspring_" + kind, 1);
+                scene.mobs = true;
+                scene.mobStates = true;
+                scene.onlyOffspring = true;
+                scene.entity("adult:" + kind, 5.5, 64.0, 0.5);
+                scene.entities.getFirst().addProperty("seed", ENTITY_RANDOM_SEED + 100);
+                var egg = BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(kind + "_spawn_egg"));
+                if (!(egg instanceof net.minecraft.world.item.SpawnEggItem)) throw new IllegalStateException(kind);
+                give(scene.player(), "main", egg, 2);
+                scene.interact(1, 0, 0, MAIN, false);
+                all.add(scene);
+            }
+            Sc other = new Sc("spawn_egg_offspring_mismatched", 1);
+            other.mobs = true;
+            other.mobStates = true;
+            other.onlyOffspring = true;
+            other.entity("adult:cow", 5.5, 64.0, 0.5);
+            give(other.player(), "off", Items.PIG_SPAWN_EGG, 2);
+            other.interact(1, 0, 0, OFF, false);
+            all.add(other);
         }
 
         /**
@@ -37579,6 +37615,16 @@ public final class MobOracle {
             Entity entity = type.create(world, EntitySpawnReason.COMMAND);
             if (kind.startsWith("adult:")) {
                 if (entity instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube cube) cube.setSize(2, true);
+                if (entity instanceof net.minecraft.world.entity.animal.equine.Llama llama) {
+                    try {
+                        Method strength = net.minecraft.world.entity.animal.equine.Llama.class
+                                .getDeclaredMethod("setStrength", int.class);
+                        strength.setAccessible(true);
+                        strength.invoke(llama, 2);
+                    } catch (ReflectiveOperationException error) {
+                        throw new IllegalStateException(error);
+                    }
+                }
             } else if (entity instanceof net.minecraft.world.entity.AgeableMob ageable) {
                 ageable.setAge(-24000);
                 if (kind.startsWith("baby_locked:")) setAgeLocked(ageable, true);
@@ -38181,7 +38227,7 @@ public final class MobOracle {
                 if (scene.mobStates) {
                     JsonArray mobRows = new JsonArray();
                     for (Entity entity : world.tracked) {
-                        if (!(entity instanceof Mob mob)) continue;
+                        if (!(entity instanceof Mob mob) || scene.onlyOffspring && entities.contains(entity)) continue;
                         var ageable = mob instanceof net.minecraft.world.entity.AgeableMob a ? a : null;
                         var cube = mob instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube c ? c : null;
                         mobRows.add(spawnInts(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()),
@@ -38189,7 +38235,8 @@ public final class MobOracle {
                                 ageable != null && ageable.isAgeLocked() ? 1 : 0,
                                 mob.isNoAi() ? 1 : 0, Float.floatToIntBits(mob.getHealth()),
                                 BuiltInRegistries.ITEM.getId(mob.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.BODY).getItem()),
-                                cube != null && cube.fromBucket() ? 1 : 0));
+                                cube != null && cube.fromBucket() ? 1 : 0,
+                                mob.isBaby() ? 1 : 0, mob.isPersistenceRequired() ? 1 : 0));
                     }
                     mobStates.add(mobRows);
                 }
@@ -38288,6 +38335,7 @@ public final class MobOracle {
             }
             if (scene.mobStates) {
                 row.addProperty("traceMobs", true);
+                if (scene.onlyOffspring) row.addProperty("onlyOffspring", true);
                 row.add("mobStates", mobStates);
             }
             if (scene.rain) row.addProperty("rain", true);

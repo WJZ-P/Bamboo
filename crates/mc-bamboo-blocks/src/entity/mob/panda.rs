@@ -745,20 +745,47 @@ pub fn offspring_genes(
     mother: &mut crate::entity::JavaRandom,
     mother_genes: (Gene, Gene),
 ) -> (Gene, Gene) {
-    // `getOneOfGenesRandomly` 是父 / 母自己的方法，取的是**父母各自的**随机源。
-    // `getOneOfGenesRandomly` runs on each parent, so it draws from that parent's random.
-    let one_of = |random: &mut crate::entity::JavaRandom, genes: (Gene, Gene)| {
-        if random.next_boolean() {
-            genes.0
+    offspring_genes_with(baby, |from_father| {
+        if from_father {
+            one_of_genes(father, father_genes)
         } else {
-            genes.1
+            one_of_genes(mother, mother_genes)
         }
-    };
-    let (mut main, mut hidden) = if baby.random.next_boolean() {
-        (one_of(father, father_genes), one_of(mother, mother_genes))
+    })
+}
+
+/// 同种刷怪蛋以同一只熊猫作两名亲本。
+/// A matching egg uses the same panda as both parents.
+pub(super) fn inherit_from_one_parent(
+    baby: &mut Entity,
+    random: &mut crate::entity::JavaRandom,
+    parent: &Panda,
+) {
+    let genes = (parent.main_gene, parent.hidden_gene);
+    let (main, hidden) = offspring_genes_with(baby, |_| one_of_genes(random, genes));
+    baby.with_mob(|_, mob| {
+        mob.panda.main_gene = main;
+        mob.panda.hidden_gene = hidden;
+        set_attributes(mob);
+    });
+}
+
+fn one_of_genes(random: &mut crate::entity::JavaRandom, genes: (Gene, Gene)) -> Gene {
+    if random.next_boolean() {
+        genes.0
     } else {
-        (one_of(mother, mother_genes), one_of(father, father_genes))
-    };
+        genes.1
+    }
+}
+
+fn offspring_genes_with(
+    baby: &mut Entity,
+    mut pick_gene: impl FnMut(bool) -> Gene,
+) -> (Gene, Gene) {
+    // `getOneOfGenesRandomly` 从每个亲本的随机源各抽一次。
+    // `getOneOfGenesRandomly` draws once from each parent's random source.
+    let father_first = baby.random.next_boolean();
+    let (mut main, mut hidden) = (pick_gene(father_first), pick_gene(!father_first));
     if baby.random.next_int_bounded(32) == 0 {
         main = Gene::random(baby);
     }
