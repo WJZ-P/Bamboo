@@ -773,6 +773,55 @@ fn walk_through_and_back_inner() -> (bool, Vec3) {
     )
 }
 
+#[test]
+fn mode_history_survives_dimension_change_respawn_and_save() {
+    fn check_respawn(frames: &[Frame]) {
+        let packets = frames_with_id(frames, clientbound::RESPAWN);
+        assert_eq!(packets.len(), 1);
+        let mut r = mc_bamboo_protocol::codec::Reader::new(&packets[0].body);
+        r.varint().unwrap();
+        r.string(32767).unwrap();
+        r.i64().unwrap();
+        assert_eq!(r.varint(), Ok(0));
+        assert_eq!(r.varint(), Ok(3)); // Adventure + 1
+    }
+    let (mut server, client) = precise_world();
+    run(&mut server, &client, "gamemode adventure");
+    run(&mut server, &client, "gamemode survival");
+    run(&mut server, &client, "gamemode survival");
+    let frames = run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp @s 2 70 2",
+    );
+    check_respawn(&frames);
+    confirm_latest_teleport(&mut server, &client);
+    server.load_player(&client);
+    server.tick();
+    run(&mut server, &client, "kill @s");
+    server.request(
+        &client,
+        PlayRequest::ClientCommand {
+            action: ClientCommandKind::PerformRespawn,
+        },
+    );
+    server.tick();
+    check_respawn(&client.take_frames());
+    let saved = crate::player_save::runtime_player_data(player_mut(&mut server, client.id));
+    let bytes = saved.to_gzip().unwrap();
+    let decoded = mc_bamboo_storage::player_data::PlayerData::from_gzip(&bytes).unwrap();
+    assert_eq!(decoded.previous_game_type, Some(2));
+
+    let other = server.join_uuid_with_data("Explorer", uuid::Uuid::from_u128(77), Some(bytes));
+    server.tick();
+    player_mut(&mut server, other.id).permission_level = 4;
+    check_respawn(&run(
+        &mut server,
+        &other,
+        "execute in minecraft:the_nether run tp @s 2 70 2",
+    ));
+}
+
 /// 重生包里的传送门冷却（`CommonPlayerSpawnInfo.portalCooldown`）。
 fn respawn_portal_cooldown(frame: &Frame) -> i32 {
     let body = &frame.body;

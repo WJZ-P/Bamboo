@@ -246,7 +246,7 @@ pub(crate) fn spawn_info(region: &Region, id: PlayerId) -> Option<CommonPlayerSp
     Some(common_spawn_info(
         region,
         player.game_mode,
-        None,
+        player.previous_game_mode,
         player.last_death_location,
         player.portal.cooldown,
     ))

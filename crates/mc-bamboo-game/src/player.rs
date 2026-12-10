@@ -49,6 +49,9 @@ pub(crate) struct Player {
     pub(crate) name: String,
     pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
     pub(crate) game_mode: GameMode,
+    /// 最近一次切换游戏模式前的模式。
+    /// The game mode before the most recent change.
+    pub(crate) previous_game_mode: Option<GameMode>,
     /// 命令权限等级，0 到 4，来自 `ops.json`。
     ///
     /// Command permission level, 0 through 4, from `ops.json`.
@@ -426,6 +429,7 @@ impl Player {
             name,
             profile_properties: Vec::new(),
             game_mode,
+            previous_game_mode: None,
             permission_level: 0,
             is_op: false,
             position,

@@ -829,8 +829,10 @@ impl PlayerData {
         data.dimension = opt_string(entries, "Dimension", OVERWORLD)?;
         data.game_type = opt_int(entries, "playerGameType", DEFAULT_GAME_TYPE)?;
         data.previous_game_type = match field_of(entries, "previousPlayerGameType") {
-            Some(tag) => Some(as_int(tag, "previousPlayerGameType")?),
-            None => None,
+            // Codec.INT 调 Number.intValue；Long 只取低 32 位。
+            // Codec.INT reads Number.intValue, using the low 32 bits of a Long.
+            Some(Tag::Long(value)) => Some(*value as i32),
+            tag => tag.and_then(number).map(|value| value as i32),
         };
         data.seen_credits = opt_bool(entries, "seenCredits", false)?;
         data.entered_nether_pos = match field_of(entries, "entered_nether_pos") {
@@ -1547,6 +1549,20 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(broken.shoulder_right, None);
+    }
+
+    #[test]
+    fn previous_game_type_reads_an_optional_legacy_id() {
+        for (tag, expected) in [
+            (Tag::String("2".into()), None),
+            (Tag::Long(0x100000002), Some(2)),
+        ] {
+            let root = Tag::Compound(vec![("previousPlayerGameType".into(), tag)]);
+            assert_eq!(
+                PlayerData::decode(&root).unwrap().previous_game_type,
+                expected
+            );
+        }
     }
 
     #[test]

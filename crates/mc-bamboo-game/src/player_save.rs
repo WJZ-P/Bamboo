@@ -58,7 +58,6 @@ pub(crate) struct CarriedSave {
     nested_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     equipment_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     seen_credits: bool,
-    previous_game_type: Option<i32>,
     spawn_extra_particles_on_fall: bool,
 }
 
@@ -88,7 +87,6 @@ impl CarriedSave {
             nested_preserved: data.nested_preserved.clone(),
             equipment_preserved: data.equipment.preserved.clone(),
             seen_credits: data.seen_credits,
-            previous_game_type: data.previous_game_type,
             spawn_extra_particles_on_fall: data.spawn_extra_particles_on_fall,
         }
     }
@@ -100,7 +98,6 @@ impl CarriedSave {
             .preserved
             .clone_from(&self.equipment_preserved);
         data.seen_credits = self.seen_credits;
-        data.previous_game_type = self.previous_game_type;
         data.spawn_extra_particles_on_fall = self.spawn_extra_particles_on_fall;
     }
 }
@@ -128,6 +125,7 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
     data.equipment.body.clone_from(&player.inventory.body);
     data.equipment.saddle.clone_from(&player.inventory.saddle);
     player.carried_save.write(&mut data);
+    data.previous_game_type = player.previous_game_mode.map(|mode| mode as i32);
     if let Some(icon) = player.waypoints.icon.save() {
         data.preserved.push(("locator_bar_icon".to_owned(), icon));
     }
@@ -285,6 +283,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         .map(mc_bamboo_blocks::entity::mob::nbt::read_effects_tag)
         .unwrap_or_default();
     player.carried_save = CarriedSave::of(data);
+    player.previous_game_mode = data.previous_game_type.map(game_mode_from_id);
     player.warden_spawn_tracker = mc_bamboo_blocks::behaviour::misc::warden::WardenSpawnTracker {
         ticks_since_last_warning: data.warden_spawn_tracker.ticks_since_last_warning,
         warning_level: data.warden_spawn_tracker.warning_level,

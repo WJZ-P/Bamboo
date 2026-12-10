@@ -404,6 +404,7 @@ pub(crate) fn apply_mode(
         GameMode::Survival | GameMode::Adventure => false,
     };
     if let Some(player) = region.players.get_mut(&target) {
+        player.previous_game_mode = Some(player.game_mode);
         player.game_mode = protocol;
         player.sync.flying = flying;
     }
