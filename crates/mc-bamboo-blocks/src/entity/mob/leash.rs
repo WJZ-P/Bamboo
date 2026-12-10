@@ -438,7 +438,11 @@ fn resolve_holder(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<HolderInfo> {
         );
         out = Some(HolderInfo {
             position: public.position,
-            delta: public.delta,
+            delta: if matches!(public.kind, crate::entity::KindPublic::Mob(_)) {
+                super::living::public_rider_movement(public, ctx).unwrap_or(public.delta)
+            } else {
+                public.delta
+            },
             width,
             height,
             interactable: !public.removed,
@@ -682,7 +686,7 @@ pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mu
         .map_or(LEASH_ELASTIC_DIST, |m| elastic_distance_of(m.mob_type))
         - f64::from(holder.width)
         - f64::from(me.dimensions.0);
-    if dist > elastic_threshold && elastic_interactions(me, mob, &holder) {
+    if dist > elastic_threshold && elastic_interactions(me, mob, &holder, ctx) {
         // `onElasticLeashPull()`：默认 `checkFallDistanceAccumulation()`，马科 / 骆驼
         // 另有附加行为。
         let time = ctx.blocks().game_time();
@@ -719,6 +723,7 @@ fn elastic_interactions(
     me: &mut Entity,
     mob: &mut (impl Leashable + ?Sized),
     holder: &HolderInfo,
+    ctx: &dyn EntityCtx,
 ) -> bool {
     // `getHolderMovement(holder)`：STIFFNESS 项用。NoAI 生物 / 服务端玩家都是 ZERO。
     let holder_movement = if holder.no_ai_mob {
@@ -728,10 +733,14 @@ fn elastic_interactions(
     };
     // `computeDampenedSpringInteraction` 的 dampening 判断用「被拴生物」自己的
     // `getKnownMovement`（NoAI→ZERO），不是 holder 的。
+    let known = mob
+        .mob()
+        .and_then(|m| super::living::controlling_player_movement(me, m, ctx))
+        .unwrap_or(me.delta);
     let leashed_movement = if mob.mob().is_some_and(|m| m.no_ai) {
         Vec3::default()
     } else {
-        me.delta
+        known
     };
     // `holder.supportQuadLeashAsHolder() && this.supportQuadLeash()`：牵引者
     // 支持四点（快乐恶魂）且被拴的一方也支持四点（船）时走四点路径。
@@ -828,7 +837,7 @@ fn elastic_interactions(
         force.y * AXIS_SPECIFIC_ELASTICITY.1,
         force.z * AXIS_SPECIFIC_ELASTICITY.2,
     )
-    .add(holder_movement.subtract(me.delta).scale(STIFFNESS));
+    .add(holder_movement.subtract(known).scale(STIFFNESS));
     me.delta = me.delta.add(delta);
     true
 }

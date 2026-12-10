@@ -217,23 +217,8 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
 
-fn controlling_player_speed(
-    entity: &crate::entity::EntityPublic,
-    ctx: &dyn EntityCtx,
-) -> Option<Vec3> {
-    let first = match &entity.kind {
-        KindPublic::Boat(_) => entity.passengers.first(),
-        KindPublic::Mob(mob) if mob.first_passenger_controls && mob.is_alive() => {
-            entity.passengers.first()
-        }
-        _ => None,
-    }?;
-    ctx.player(*first)
-        .map(|player| player.combat.known_movement)
-}
-
 fn known_speed(entity: &crate::entity::EntityPublic, ctx: &dyn EntityCtx) -> Vec3 {
-    controlling_player_speed(entity, ctx).unwrap_or(entity.known_speed)
+    living::public_rider_movement(entity, ctx).unwrap_or(entity.known_speed)
 }
 
 fn contacts(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, reach: (f32, f32, f32)) -> Vec<Contact> {

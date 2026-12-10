@@ -1228,7 +1228,8 @@ fn entity_inside(
         me.fall_distance = 0.0;
         me.stuck_speed_multiplier = Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32));
         if state.try_get(AGE_3).unwrap_or(0) != 0 {
-            let moved = me.old_position.subtract(me.position);
+            let moved = living::controlling_player_movement(me, mob, ctx)
+                .unwrap_or_else(|| me.old_position.subtract(me.position));
             if moved.x * moved.x + moved.z * moved.z > 0.0
                 && (moved.x.abs() >= f64::from(0.003_f32) || moved.z.abs() >= f64::from(0.003_f32))
             {
@@ -1250,11 +1251,11 @@ fn entity_inside(
         }
     } else if state.is_a(BlockAncestor::PowderSnowBlock) {
         // 活体只在 `getInBlockState()`（脚下那一格）也是细雪时才卡住、才发雪花粒子：
-        // `getKnownMovement()`（生物就是速度）水平上动了才 `nextBoolean()`，为真再取两个
+        // `getKnownMovement()` 水平上动了才 `nextBoolean()`，为真再取两个
         // `randomBetween`，发一个雪花粒子包。
         // A living entity is stuck, and sends snowflakes, only when `getInBlockState()` (the
-        // feet cell) is powder snow too: `nextBoolean()` when `getKnownMovement()` (the
-        // velocity for mobs) moves horizontally, then two `randomBetween` and one snowflake
+        // feet cell) is powder snow too: `nextBoolean()` when `getKnownMovement()`
+        // moves horizontally, then two `randomBetween` and one snowflake
         // packet when true.
         if ctx
             .blocks()
@@ -1263,9 +1264,10 @@ fn entity_inside(
         {
             me.fall_distance = 0.0;
             me.stuck_speed_multiplier = Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32));
+            let known = living::controlling_player_movement(me, mob, ctx).unwrap_or(me.delta);
             let random = ctx.blocks();
             if let Some(flake) = crate::entity::powder_snow::snowflake(
-                me.delta,
+                known,
                 (me.position.x, me.position.z),
                 pos,
                 || random.level_random_boolean(),
@@ -2075,6 +2077,78 @@ mod tests {
         for (flake, position) in flakes {
             assert_eq!(flake.position, Vec3::new(position.x, 65.0, position.z));
             assert!(flake.x_speed.abs() <= 0.083_333_336 && flake.z_speed.abs() <= 0.083_333_336);
+        }
+    }
+
+    #[test]
+    fn snow_and_berries_use_the_controlling_players_reported_movement() {
+        use super::super::{MobType, throttle::test_player};
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+        let pos = BlockPos::new(0, 64, 0);
+        let position = Vec3::new(0.5, 64.0, 0.5);
+        for (kind, held, controlled) in [
+            (MobType::Horse, 0, true),
+            (MobType::Pig, items::CARROT_ON_A_STICK, true),
+            (MobType::Pig, 0, false),
+            (MobType::Strider, items::WARPED_FUNGUS_ON_A_STICK, true),
+        ] {
+            for moving_rider in [false, true] {
+                let mut level = TestLevel::new();
+                let mut ticks = BlockTicks::new();
+                let mut rider = test_player(7, position);
+                rider.off_hand = held;
+                let motion = Vec3::new(0.125, 0.0, 0.0);
+                if moving_rider {
+                    rider.combat.known_movement = motion;
+                }
+                level.players.push(rider);
+                level.set(pos, BlockState(blocks::POWDER_SNOW));
+                let mut world = World::new(&mut level, &mut ticks);
+                let mut me = Entity::by_mob_type(kind, position);
+                me.passengers = vec![7].into();
+                me.delta = if moving_rider {
+                    Vec3::default()
+                } else {
+                    motion
+                };
+                me.old_position = me.position.subtract(me.delta);
+                let before = world.random().seed();
+                me.with_mob(|me, mob| {
+                    mob.equipment
+                        .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+                    entity_inside(
+                        me,
+                        mob,
+                        &mut PreciseCtx::new(&mut world, me.id),
+                        BlockState(blocks::POWDER_SNOW),
+                        pos,
+                        &mut Collector::new(),
+                    );
+                });
+                let should_move = if controlled {
+                    moving_rider
+                } else {
+                    !moving_rider
+                };
+                assert_eq!(
+                    world.random().seed() != before,
+                    should_move,
+                    "{kind:?}, snow"
+                );
+                me.with_mob(|me, mob| {
+                    let health = mob.health;
+                    entity_inside(
+                        me,
+                        mob,
+                        &mut PreciseCtx::new(&mut world, me.id),
+                        BlockState(blocks::SWEET_BERRY_BUSH).with(AGE_3, 1),
+                        pos,
+                        &mut Collector::new(),
+                    );
+                    assert_eq!(mob.health < health, should_move, "{kind:?}, berries");
+                });
+            }
         }
     }
 
