@@ -129,6 +129,19 @@ impl ReplayPlayers {
         std::mem::swap(&mut self.region.entities, entities);
     }
 
+    /// 借用场景的实体表，跑玩家这一刻的推挤。
+    /// Run the player push phase against the replay's entities.
+    pub fn push_nearby_mobs(
+        &mut self,
+        entities: &mut mc_bamboo_blocks::entity::Entities,
+        runs_normally: bool,
+    ) {
+        self.region.global.ticking.runs_normally = runs_normally;
+        std::mem::swap(&mut self.region.entities, entities);
+        crate::world::push_nearby_mobs(&mut self.region);
+        std::mem::swap(&mut self.region.entities, entities);
+    }
+
     /// 向对拍世界借出正式的受伤入口，盔甲和盾牌使用外层世界的随机源。
     /// Lend the production damage hooks to the replay world, sharing its random source for armour and shields.
     pub fn damage_level<'a>(

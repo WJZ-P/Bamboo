@@ -87,6 +87,8 @@ pub(crate) struct ReadOnlyWorld<'a> {
     /// This island's players, copied in join order at the start of the
     /// compute phase.
     pub(crate) players: Vec<PlayerView>,
+    /// 按 ID 排序的攀爬玩家。 / Climbing players in id order.
+    pub(crate) climbing_players: Vec<i32>,
     /// 算阶段开始时拷下来的睡眠状态（`PlayerId` 升序，只列睡着或醒来计数没归零的）。
     ///
     /// Sleep states copied at the start of the compute phase, in `PlayerId` order,
@@ -401,6 +403,10 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
         self.tick_levels.has_entity_ticking_status(chunk)
     }
 
+    fn player_on_climbable(&self, player: &PlayerView) -> bool {
+        self.climbing_players.binary_search(&player.uid).is_ok()
+    }
+
     fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
         for player in &self.players {
             visit(player);
@@ -581,6 +587,7 @@ mod tests {
             container_open_counts: Vec::new(),
             world_border: region.global.world_border.clone(),
             players: Vec::new(),
+            climbing_players: Vec::new(),
             player_sleeps: Vec::new(),
             block_change_stamp: 0,
             scoreboard: &region.global.scoreboard,

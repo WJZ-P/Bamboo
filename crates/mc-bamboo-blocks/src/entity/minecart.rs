@@ -968,6 +968,7 @@ fn move_minecart(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx, 
         if player.alive
             && !player.spectator
             && bounds.intersects(bounds_player)
+            && !view.player_on_climbable(player)
             && !me.passengers.contains(&player.uid)
         {
             colliders.push(bounds_player);
@@ -1071,15 +1072,12 @@ pub(super) fn emit_movement_in_kind(me: &mut Entity, ctx: &mut dyn EntityCtx, mo
 /// colliders with it.
 pub(crate) fn is_pushable(other: &super::store::EntityPublic, view: &dyn BlockView) -> bool {
     match &other.kind {
-        KindPublic::Mob(mob) => mob.is_pushable(!other.passengers.is_empty(), || {
-            view.chunk_ticks_entities(ChunkPos::containing(other.position.x, other.position.z))
-                && !living::is_climbing(
-                    mob.mob_type,
-                    mob.spider_flags != 0,
-                    other.block_position(),
-                    view,
-                )
-        }),
+        KindPublic::Mob(mob) => mob.pushable_at(
+            other.block_position(),
+            !other.passengers.is_empty(),
+            || view.chunk_ticks_entities(ChunkPos::containing(other.position.x, other.position.z)),
+            |pos| view.block_state(pos),
+        ),
         KindPublic::Boat(_) | KindPublic::Minecart(_) => true,
         _ => false,
     }
@@ -1506,6 +1504,7 @@ fn push_players(me: &mut Entity, bounds: Aabb, team: Option<u32>, world: &mut Wo
         if player.alive
             && !player.spectator
             && player_bounds(player).intersects(bounds)
+            && !world.level().player_on_climbable(player)
             && !me.passengers.contains(&player.uid)
             && can_push_teams(team, player.team, world)
         {

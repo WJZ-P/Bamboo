@@ -187,7 +187,11 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.level.entity.EntityLookup;
+import net.minecraft.world.level.entity.EntitySectionStorage;
 import net.minecraft.world.level.entity.LevelEntityGetter;
+import net.minecraft.world.level.entity.LevelEntityGetterAdapter;
+import net.minecraft.world.level.entity.Visibility;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.gamerules.GameRule;
@@ -17586,6 +17590,10 @@ public final class MobOracle {
      */
     private static int playPushOverride(Official official, Writer out, String only) throws Exception {
         String[] names = {
+                "push_override_player",
+                "push_override_candidate_vine",
+                "push_override_candidate_player_ladder",
+                "push_override_candidate_chunk",
                 "push_override_mannequin",
                 "push_override_parrot_ladder",
                 "push_override_ridden_horse",
@@ -17611,7 +17619,11 @@ public final class MobOracle {
                     world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
                 }
             }
-            if (kind.equals("parrot_ladder")) {
+            if (kind.equals("candidate_chunk")) world.nonTickingChunk = new ChunkPos(-1, 0);
+            if (kind.equals("candidate_vine")) {
+                world.blocks.put(BlockPos.asLong(0, 64, 0), Blocks.VINE.defaultBlockState());
+            }
+            if (kind.endsWith("_ladder")) {
                 world.blocks.put(BlockPos.asLong(0, 64, 0), Blocks.LADDER.defaultBlockState());
             }
             world.nextId = FIRST_ID;
@@ -17621,6 +17633,23 @@ public final class MobOracle {
             int[] ticked;
             int[] rider = null;
             switch (kind) {
+                case "player" -> {
+                    kinds = new String[] {"cow"};
+                    at = new double[][] {{0.8, 64.0, 0.6}};
+                    ticked = new int[] {0};
+                }
+                case "candidate_player_ladder" -> {
+                    kinds = new String[] {"cow"};
+                    at = new double[][] {{1.1, 64.0, 0.6}};
+                    ticked = new int[] {0};
+                }
+                case "candidate_vine", "candidate_chunk" -> {
+                    kinds = new String[] {"pig", "cow"};
+                    at = kind.equals("candidate_chunk")
+                            ? new double[][] {{-0.2, 64.0, 0.5}, {0.3, 64.0, 0.6}}
+                            : new double[][] {{0.6, 64.0, 0.5}, {1.1, 64.0, 0.6}};
+                    ticked = new int[] {1};
+                }
                 case "mannequin" -> {
                     kinds = new String[] {"cow", "mannequin"};
                     at = new double[][] {{0.5, 64.0, 0.5}, {0.9, 64.0, 0.7}};
@@ -17692,6 +17721,22 @@ public final class MobOracle {
                 if (!passenger.startRiding(vehicle, true, false)) throw new IllegalStateException(name + ": no ride");
                 vehicle.positionRider(passenger);
             }
+            if (kind.equals("candidate_player_ladder")) {
+                ServerPlayer player = pigPlayer(official, world);
+                player.setId(1);
+                player.setPos(0.5, 64.0, 0.5);
+                world.tracked.add(player);
+            }
+            ServerPlayer pusher = null;
+            Method push = null;
+            if (kind.equals("player")) {
+                pusher = pigPlayer(official, world);
+                pusher.setId(1);
+                pusher.setPos(0.5, 64.0, 0.5);
+                world.tracked.add(pusher);
+                push = ServerPlayer.class.getDeclaredMethod("pushEntities");
+                push.setAccessible(true);
+            }
             StringBuilder start = new StringBuilder("[");
             for (int i = 0; i < entities.size(); i++) {
                 Entity e = entities.get(i);
@@ -17704,12 +17749,18 @@ public final class MobOracle {
             JsonArray frames = new JsonArray();
             for (int tick = 1; tick <= 4; tick++) {
                 world.gameTime = 1000L + tick;
+                if (pusher != null) {
+                    world.tickRate.setFrozen(tick == 2);
+                    world.tickRate.tick();
+                }
                 for (int index : ticked) {
+                    if (pusher != null && !world.tickRate.runsNormally()) continue;
                     Entity entity = entities.get(index);
                     if (entity.isRemoved()) continue;
                     entity.commonTick();
                     entity.tick();
                 }
+                if (pusher != null) push.invoke(pusher);
                 for (Entity e : entities) {
                     Vec3 d = e.getDeltaMovement();
                     frames.add(tick + ":" + (e.getId() - FIRST_ID) + ":" + Double.doubleToRawLongBits(e.getX()) + ","
@@ -17724,7 +17775,7 @@ public final class MobOracle {
             // off the list, so nothing moves at all; every other scene pushes at least one entity.
             boolean moved = false;
             for (Entity e : entities) moved |= e.getDeltaMovement().horizontalDistanceSqr() > 0.0;
-            boolean still = kind.equals("ridden_horse") || kind.equals("warden_emerging")
+            boolean still = kind.startsWith("candidate_") || kind.equals("ridden_horse") || kind.equals("warden_emerging")
                     || kind.equals("creaking_frozen");
             if (moved == still) throw new IllegalStateException(name + ": pushed " + moved);
             StringBuilder kindList = new StringBuilder("[");
@@ -44247,7 +44298,9 @@ public final class MobOracle {
     private static int playThunder(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         if (only == null || only.startsWith("thunder_target")) {
-            cases += playThunderTarget(official, out);
+            for (String name : List.of("thunder_target_sections", "thunder_target_straddling")) {
+                if (only == null || name.startsWith(only)) cases += playThunderTarget(official, out, name);
+            }
         }
         if (only == null || only.startsWith("thunder_hit")) {
             cases += playThunderHit(official, out, only);
@@ -44467,8 +44520,11 @@ public final class MobOracle {
         return written;
     }
 
-    /** `findLightningTargetAround` 的活物列表顺序：四头牛在三个不同实体段里。 */
-    private static int playThunderTarget(Official official, Writer out) throws Exception {
+    /**
+     * `findLightningTargetAround` 的候选中，跨段的牛也只占一个名额。
+     * A cow crossing a section boundary occupies one slot in the lightning target list.
+     */
+    private static int playThunderTarget(Official official, Writer out, String name) throws Exception {
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.nextId = FIRST_ID;
@@ -44476,7 +44532,13 @@ public final class MobOracle {
         level.spawned = new ArrayList<>();
         level.tracked = new ArrayList<>();
         level.injectedCanSeeSky = true;
-        level.getRandom().setSeed(1L);
+        boolean straddling = name.endsWith("_straddling");
+        // 第一次取 31 位是 Integer.MAX_VALUE：nextInt(2) 直接返回，nextInt(3) 要重取。
+        // The first 31 bits are Integer.MAX_VALUE: bound 2 accepts, bound 3 retries.
+        long seed = straddling ? 116012468844318L : 1L;
+        var storage = new EntitySectionStorage<>(Entity.class, ignored -> Visibility.TICKING);
+        var lookup = new EntityLookup<Entity>();
+        level.sectionEntities = new LevelEntityGetterAdapter<>(lookup, storage);
         for (int x = -8; x <= 24; x++) {
             for (int z = -8; z <= 8; z++) {
                 level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.GRASS_BLOCK.defaultBlockState());
@@ -44492,8 +44554,9 @@ public final class MobOracle {
                     .append(pos.getZ()).append(',').append(Block.getId(level.blocks.get(keys[i]))).append(']');
         }
         blockJson.append(']');
-        // 三头牛分处三个 16³ 实体段；用同一种生物避免类序遍历的差。
-        double[][] at = {{0.5, 64.0, 0.5}, {1.5, 64.0, 0.5}, {17.5, 64.0, 0.5}, {18.5, 64.0, 0.5}};
+        double[][] at = straddling
+                ? new double[][] {{15.9, 64.0, 2.5}, {17.5, 64.0, 2.5}}
+                : new double[][] {{0.5, 64.0, 0.5}, {1.5, 64.0, 0.5}, {17.5, 64.0, 0.5}, {18.5, 64.0, 0.5}};
         StringBuilder mobs = new StringBuilder("[");
         for (int i = 0; i < at.length; i++) {
             if (i > 0) mobs.append(',');
@@ -44503,7 +44566,8 @@ public final class MobOracle {
             setRandom(cow, 900L + i);
             cow.snapTo(at[i][0], at[i][1], at[i][2], 0.0F, 0.0F);
             cow.setNoAi(true);
-            level.tracked.add(cow);
+            lookup.add(cow);
+            storage.getOrCreateSection(net.minecraft.core.SectionPos.asLong(cow.blockPosition())).add(cow);
             mobs.append('[').append(Double.doubleToRawLongBits(at[i][0])).append(',')
                     .append(Double.doubleToRawLongBits(at[i][1])).append(',')
                     .append(Double.doubleToRawLongBits(at[i][2])).append(",0,")
@@ -44513,14 +44577,17 @@ public final class MobOracle {
         // `findLightningTargetAround` 是 protected，用反射调。 rolled 是 chunk (0,0) 的一格。
         Method find = ServerLevel.class.getDeclaredMethod("findLightningTargetAround", BlockPos.class);
         find.setAccessible(true);
-        BlockPos rolled = new BlockPos(8, 64, 0);
+        BlockPos rolled = straddling ? new BlockPos(15, 64, 2) : new BlockPos(8, 64, 0);
+        BlockPos top = level.getHeightmapPos(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, rolled);
+        AABB area = AABB.encapsulatingFullBlocks(top, top.atY(level.getMaxY() + 1)).inflate(3.0);
+        int candidates = level.getEntitiesOfClass(LivingEntity.class, area,
+                mob -> mob.isAlive() && level.canSeeSky(mob.blockPosition())).size();
+        level.getRandom().setSeed(seed);
         BlockPos target = (BlockPos) find.invoke(level, rolled);
-        int candidates = 0;
-        for (double[] one : at) {
-            if (Math.abs(one[0] - 8.5) <= 4.0 && Math.abs(one[2] - 0.5) <= 4.0) candidates++;
-        }
-        out.write("{\"type\":\"thunderTarget\",\"name\":\"thunder_target_sections\""
-                + ",\"firstId\":" + FIRST_ID + ",\"seed\":1,\"rolled\":[8,64,0]"
+        if (straddling && (candidates != 2 || target.getX() != 17)) throw new IllegalStateException(name);
+        out.write("{\"type\":\"thunderTarget\",\"name\":" + jsonString(name)
+                + ",\"firstId\":" + FIRST_ID + ",\"seed\":" + seed
+                + ",\"rolled\":[" + rolled.getX() + ",64," + rolled.getZ() + "]"
                 + ",\"blocks\":" + blockJson + ",\"mobs\":" + mobs
                 + ",\"target\":[" + target.getX() + "," + target.getY() + "," + target.getZ() + "]"
                 + ",\"randomSeed\":" + levelSeed(level) + ",\"candidates\":" + candidates + "}\n");
@@ -45905,9 +45972,11 @@ public final class MobOracle {
             return waypoints;
         }
 
+        private ChunkPos nonTickingChunk;
+
         @Override
         public boolean isPositionEntityTicking(BlockPos pos) {
-            return true;
+            return nonTickingChunk == null || !nonTickingChunk.contains(pos);
         }
 
         @Override
@@ -46925,8 +46994,11 @@ public final class MobOracle {
             return List.of();
         }
 
+        private LevelEntityGetter<Entity> sectionEntities;
+
         @Override
         protected LevelEntityGetter<Entity> getEntities() {
+            if (sectionEntities != null) return sectionEntities;
             return new TrackedEntities(tracked, explosionDepth > 0);
         }
 

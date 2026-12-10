@@ -5,13 +5,12 @@ use mc_bamboo_blocks::{
     World,
     durability::{damage_of, hurt_and_break, next_damage_will_break},
     game_event::{GameEvent, dispatch::EventContext},
-    state,
 };
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{
-    BlockAncestor, blocks, items,
+    items,
     registries::{data_component_type as components, mob_effect},
-    tags::{block_tags, fluid_tags},
+    tags::fluid_tags,
 };
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, defaults},
@@ -91,23 +90,35 @@ fn gliders(player: &Player) -> impl Iterator<Item = EquipmentSlot> + '_ {
 /// 玩家脚下有可攀爬方块，或方向相同的梯子延伸到打开的活板门。
 /// The player's feet are in a climbable block or an open trapdoor above a matching ladder.
 pub(crate) fn on_climbable(player: &Player, blocks: &PlayerBlocks<'_>) -> bool {
+    climbable_at_feet(player, blocks, |pos| {
+        let state = blocks.state(pos);
+        let _ = player.in_block_state.set(state);
+        state
+    })
+}
+
+/// 推挤候选复用本刻移动读过的脚部方块。
+/// Reuse the feet block read during movement when checking push candidates.
+pub(crate) fn on_climbable_for_push(player: &Player, blocks: &PlayerBlocks<'_>) -> bool {
+    climbable_at_feet(player, blocks, |pos| {
+        *player.in_block_state.get_or_init(|| blocks.state(pos))
+    })
+}
+
+fn climbable_at_feet(
+    player: &Player,
+    blocks: &PlayerBlocks<'_>,
+    feet: impl FnOnce(BlockPos) -> mc_bamboo_blocks::BlockState,
+) -> bool {
     if player.sync.flying || player.game_mode == GameMode::Spectator {
         return false;
     }
     let pos = BlockPos::containing(player.position());
-    let state = blocks.state(pos);
-    if player.sync.is_fall_flying() && state.is_tagged(block_tags::CAN_GLIDE_THROUGH) {
-        return false;
-    }
-    if state.is_tagged(block_tags::CLIMBABLE) {
-        return true;
-    }
-    if state.is_a(BlockAncestor::TrapDoorBlock) && state.try_get(state::OPEN) == Some(true) {
-        let below = blocks.state(pos.below());
-        return below.is(blocks::LADDER)
-            && below.try_get(state::HORIZONTAL_FACING) == state.try_get(state::HORIZONTAL_FACING);
-    }
-    false
+    mc_bamboo_blocks::entity::mob::living::climbable_block(
+        feet(pos),
+        player.sync.is_fall_flying(),
+        || blocks.state(pos.below()),
+    )
 }
 
 /// 处理开始滑翔请求，成功时设置共享标志。

@@ -1023,7 +1023,7 @@ pub(crate) fn boat_movement_colliders(
             return;
         }
         let bounds = crate::entity::minecart::player_bounds(player);
-        if !bounds.intersects(area) {
+        if !bounds.intersects(area) || view.player_on_climbable(player) {
             return;
         }
         let mine = *root.get_or_insert_with(|| living::root_vehicle(me.id, me.vehicle, ctx));

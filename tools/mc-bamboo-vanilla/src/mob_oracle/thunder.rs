@@ -36,7 +36,6 @@ pub(super) struct ThunderTargetCase {
     /// 官方 `findLightningTargetAround` 后的世界随机源种子。
     pub(super) random_seed: i64,
     /// 候选个数（官方与 Bamboo 都要收齐）。
-    #[allow(dead_code)]
     pub(super) candidates: i32,
 }
 
@@ -140,6 +139,29 @@ impl Report {
         let mut world = World::new(&mut level, &mut ticks);
         spawn_mobs(case, &mut world);
         let rolled = BlockPos::new(case.rolled[0], case.rolled[1], case.rolled[2]);
+        let top = world.level().heightmap_y(rolled);
+        let area = mc_bamboo_core::Aabb::new(
+            f64::from(rolled.x) - 3.0,
+            f64::from(top) - 3.0,
+            f64::from(rolled.z) - 3.0,
+            f64::from(rolled.x) + 4.0,
+            f64::from(world.max_y()) + 5.0,
+            f64::from(rolled.z) + 4.0,
+        );
+        let mut candidates = 0;
+        world.level().for_each_entity_in_section_order(area, &mut |other| {
+            if matches!(&other.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob) if mob.is_alive())
+                && world.level().can_see_sky(other.block_position())
+            {
+                candidates += 1;
+            }
+        });
+        if candidates != case.candidates {
+            self.mismatch(format!(
+                "{} candidates: official {}, bamboo {candidates}",
+                case.name, case.candidates
+            ));
+        }
         let target = mc_bamboo_blocks::lightning_target_around(&world, rolled);
         let mut ours = [target.x, target.y, target.z];
         let seed = world.random().seed();

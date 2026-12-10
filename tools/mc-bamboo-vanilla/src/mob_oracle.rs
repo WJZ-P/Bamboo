@@ -1320,6 +1320,7 @@ struct End {
 #[derive(Debug, Clone, Copy, Default)]
 struct ZombieFacts {
     halloween: bool,
+    non_ticking_chunk: Option<mc_bamboo_core::ChunkPos>,
     /// 主世界时钟（真实时间模式逐刻推进，否则 0）。
     clock: i64,
     /// `WorldGenLevel.getSeed()`，史莱姆区块读它。
@@ -1609,6 +1610,10 @@ impl EntityTables for MobLevel {
 }
 
 impl Level for MobLevel {
+    fn chunk_ticks_entities(&self, chunk: mc_bamboo_core::ChunkPos) -> bool {
+        self.facts.non_ticking_chunk != Some(chunk)
+    }
+
     fn player_sleeping(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
         self.facts
             .player_sleep
@@ -3590,6 +3595,7 @@ impl Report {
             rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
             facts: ZombieFacts {
                 halloween: false,
+                non_ticking_chunk: None,
                 clock: 0,
                 world_seed: 0,
                 inhabited_time: 0,

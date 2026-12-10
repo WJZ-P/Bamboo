@@ -721,6 +721,7 @@ pub(crate) fn max_up_step(mob: &Mob) -> f32 {
 /// `AgeableWaterCreature.baseTick` remembers the air first and handles it after
 /// `super.baseTick()`; every other mob only runs the latter.
 fn base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
+    mob.in_block_state = None;
     let pre_tick_air = mob.air_supply;
     // 官方 `LivingEntity.baseTick` 开头的 `EnchantmentHelper.tickEffects`（TICK 组件）。
     // `EnchantmentHelper.tickEffects` at the head of vanilla `LivingEntity.baseTick`.
@@ -3406,41 +3407,66 @@ pub(crate) fn move_relative(me: &mut Entity, speed: f32, input: Vec3) {
 /// ladder. Spiders override it to read their own climbing flag.
 pub(crate) fn on_climbable(me: &Entity, mob: &mut Mob, view: &dyn BlockView) -> bool {
     let pos = me.block_position();
-    let climbing = is_climbing(mob.mob_type, mob.spider.climbing, pos, view);
-    if climbing
-        && !mob.mob_type.climbs_walls()
-        && view.block_state(pos).is_tagged(block_tags::CLIMBABLE)
-    {
-        mob.last_climbable_pos = Some(pos);
-    }
-    climbing
+    is_climbing(mob.mob_type, mob.spider.climbing, || {
+        let feet = match mob.in_block_state {
+            Some((cached, state)) if cached == pos => state,
+            _ => {
+                let state = view.block_state(pos);
+                mob.in_block_state = Some((pos, state));
+                state
+            }
+        };
+        let climbing = climbable_block(feet, mob.fall_flying, || view.block_state(pos.below()));
+        if climbing {
+            mob.last_climbable_pos = Some(pos);
+        }
+        climbing
+    })
 }
 
-pub(in crate::entity) fn is_climbing(
+pub(super) fn is_climbing(
     kind: super::MobType,
     climbing_walls: bool,
-    pos: BlockPos,
-    view: &dyn BlockView,
+    feet: impl FnOnce() -> bool,
 ) -> bool {
     if kind.climbs_walls() {
         return climbing_walls;
     }
-    // `Ghast.onClimbable()` 恒假。
-    // `Ghast.onClimbable()` is always false.
-    if kind.is_equine() || matches!(kind, super::MobType::Phantom | super::MobType::Ghast) {
+    !kind.is_equine() && !matches!(kind, super::MobType::Phantom | super::MobType::Ghast) && feet()
+}
+
+/// 玩家飞行和旁观时忽略可攀爬方块。
+/// Flying players and spectators ignore climbable blocks.
+pub fn player_climbing(
+    player: &crate::entity::ctx::PlayerView,
+    block: impl Fn(BlockPos) -> crate::BlockState,
+) -> bool {
+    let pos = BlockPos::containing(player.position);
+    !player.flying
+        && !player.spectator
+        && climbable_block(block(pos), player.fall_flying, || block(pos.below()))
+}
+
+/// 脚部方块的攀爬条件；仅开着的活板门还需读取下方梯子。
+/// Climbing from the feet block; only an open trapdoor needs the ladder underneath.
+pub fn climbable_block(
+    feet: crate::BlockState,
+    fall_flying: bool,
+    below: impl FnOnce() -> crate::BlockState,
+) -> bool {
+    if fall_flying && feet.is_tagged(block_tags::CAN_GLIDE_THROUGH) {
         return false;
     }
-    let state = view.block_state(pos);
-    if state.is_tagged(block_tags::CLIMBABLE) {
+    if feet.is_tagged(block_tags::CLIMBABLE) {
         return true;
     }
-    if state.is_a(mc_bamboo_data::BlockAncestor::TrapDoorBlock)
-        && state.try_get(crate::state::OPEN) == Some(true)
+    if feet.is_a(mc_bamboo_data::BlockAncestor::TrapDoorBlock)
+        && feet.try_get(crate::state::OPEN) == Some(true)
     {
-        let below = view.block_state(pos.below());
+        let below = below();
         return below.is(mc_bamboo_data::blocks::LADDER)
             && below.try_get(crate::state::HORIZONTAL_FACING)
-                == state.try_get(crate::state::HORIZONTAL_FACING);
+                == feet.try_get(crate::state::HORIZONTAL_FACING);
     }
     false
 }
@@ -3796,6 +3822,59 @@ pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> 
     }
 }
 
+/// 玩家在自己的 aiStep 里推开碰撞盒相交的生物。
+/// Push intersecting mobs during the player's own aiStep.
+pub fn push_mobs_from_player(
+    world: &mut crate::World,
+    player: EntityUid,
+    position: Vec3,
+    bounds: crate::Aabb,
+    vehicle: Option<EntityUid>,
+    team: Option<u32>,
+) {
+    let mut pushes = Vec::new();
+    {
+        let ctx = crate::entity::ctx::PreciseCtx::new(world, player);
+        let view = ctx.blocks();
+        let root = root_vehicle(player, vehicle, &ctx);
+        let teams = PushTeams::of_team(view, || team);
+        let cap = view.block_game_rules().max_entity_collisions;
+        ctx.pushable_others(
+            bounds,
+            if cap == 0 { usize::MAX } else { cap },
+            &mut |other| {
+                let KindPublic::Mob(mob) = &other.kind else {
+                    return false;
+                };
+                if other.removed
+                    || !other.passengers.is_empty()
+                    || mob.no_physics
+                    || mob.mob_type == super::MobType::Shulker
+                    || !crate::entity::minecart::is_pushable(other, view)
+                    || !teams.allows_entity(other, view)
+                    || root_vehicle(other.uid, other.vehicle, &ctx) == root
+                {
+                    return false;
+                }
+                if let Some((dx, dz)) = push_amount(other.position, position) {
+                    pushes.push((other.uid, Vec3::new(-dx, 0.0, -dz)));
+                }
+                true
+            },
+        );
+    }
+    for (uid, velocity) in pushes {
+        world.with_entity_mut(uid, &mut |entity| {
+            entity.with_mob(|entity, mob| {
+                if !is_sleeping_for_push(mob) {
+                    entity.delta = entity.delta.add(velocity);
+                    mob.needs_sync = true;
+                }
+            });
+        });
+    }
+}
+
 fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.mob_type == super::MobType::ArmorStand {
         if !mob.no_physics {
@@ -3866,11 +3945,9 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             carts.push(other.uid);
             return true;
         }
-        // `isPushable()` 里爬梯子和区块 tick 两条要查方块，这里不查（见范围外记录）。
-        // The climbing and chunk-ticking parts of `isPushable()` read blocks and are skipped here.
         if let KindPublic::Mob(public) = &other.kind
             && !other.removed
-            && public.is_pushable(!other.passengers.is_empty(), || true)
+            && crate::entity::minecart::is_pushable(other, ctx.blocks())
             && root_vehicle(other.uid, other.vehicle, ctx) != my_root
             && teams.allows_entity(other, ctx.blocks())
         {
@@ -3898,6 +3975,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             && !me.passengers.contains(&player.uid)
             && ejected != Some(player.uid)
             && super::avoid::player_box(player).intersects(bounds)
+            && !ctx.blocks().player_on_climbable(player)
             && teams.allows(player.team, ctx.blocks())
         {
             players.push(player.position);
@@ -3922,8 +4000,8 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         let mut count = 0;
         ctx.for_each_other_in(bounds, &mut |other| {
             if !other.removed
-                && (matches!(&other.kind, KindPublic::Mob(public)
-                if public.is_pushable(!other.passengers.is_empty(), || true))
+                && (matches!(&other.kind, KindPublic::Mob(_)
+                if crate::entity::minecart::is_pushable(other, ctx.blocks()))
                     || matches!(other.kind, KindPublic::Minecart(_)))
                 && teams.allows_entity(other, ctx.blocks())
             {
@@ -3967,7 +4045,12 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let pushable_self = me.passengers.is_empty()
         && !sleeping
         && kind.pushable(alive, false, can_move, digging, || {
-            !on_climbable(me, mob, ctx.blocks())
+            ctx.blocks()
+                .chunk_ticks_entities(mc_bamboo_core::ChunkPos::containing(
+                    me.position.x,
+                    me.position.z,
+                ))
+                && !on_climbable(me, mob, ctx.blocks())
         });
     // `Parrot.doPush` 碰到玩家直接返回：鹦鹉不被玩家推开。
     // `Parrot.doPush` returns early for players: a parrot is not pushed away from them.
@@ -6252,7 +6335,11 @@ pub(crate) fn apply_push(
             // `Shulker.setDeltaMovement` is empty; a boat pushing it only moves itself.
             EntityKind::Mob(mob) => {
                 mob.mob_type != super::MobType::Shulker
-                    && mob.is_pushable(mob.health > 0.0, false, || true)
+                    && world
+                        .level()
+                        .entities_table()
+                        .public_at(other)
+                        .is_some_and(|public| crate::entity::minecart::is_pushable(public, world))
             }
             // `AbstractBoat.isPushable()` 为真：空船会被推开。
             // `AbstractBoat.isPushable()` is true: an empty boat gets pushed.

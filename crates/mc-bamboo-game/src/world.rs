@@ -5750,7 +5750,42 @@ fn run_island_world(
     region.profiler.lap(Phase::BlockEntities);
 }
 
+/// 服务端玩家在自旋攻击之后推挤附近的生物。
+/// Push nearby mobs after the server player's spin attack.
+pub(crate) fn push_nearby_mobs(region: &mut Region) {
+    if !region.global.ticking.runs_normally
+        || region.players.is_empty()
+        || region.entities.is_empty()
+    {
+        return;
+    }
+    let pushers: Vec<_> = region
+        .players
+        .values()
+        .filter(|player| player.game_mode != GameMode::Spectator)
+        .map(|player| {
+            (
+                player.id.0,
+                player.position(),
+                player.bounding_box(),
+                player.riding.vehicle,
+                region.global.scoreboard.team_index_of(&player.name),
+            )
+        })
+        .collect();
+    let (mut level, ticks) = region.block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    for (id, position, bounds, vehicle, team) in pushers {
+        mc_bamboo_blocks::entity::mob::living::push_mobs_from_player(
+            &mut world, id, position, bounds, vehicle, team,
+        );
+    }
+}
+
 fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
+    for player in region.players.values_mut() {
+        player.in_block_state.take();
+    }
     // 玩家属性表：每刻按装备 / 效果 / 游戏模式重算修饰符。挖掘、攻击、效果、同步
     // 都在这一刻之后读它，和官方实体 tick 里先 `detectEquipmentUpdates` 一致。
     //
@@ -5788,6 +5823,7 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     // The `push` section of `LivingEntity.tick`: the spin-attack timer and the
     // `Player.attack` on contact.
     crate::player_auto_spin::tick(region);
+    push_nearby_mobs(region);
     // `Player.tick` 的 `cooldowns.tick()`、清掉已经离表的珍珠和每刻的存档快照。
     crate::ender_pearl::tick(region);
     crate::player_fishing::tick(region);

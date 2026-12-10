@@ -41,6 +41,9 @@ pub(crate) const HALF_WIDTH: f64 = 0.3;
 
 /// 世界里的一名玩家。
 pub(crate) struct Player {
+    /// Entity.getInBlockState 的脚部状态，在自己的 baseTick 或换格时失效。
+    /// The feet block cached by Entity.getInBlockState until baseTick or a change of cell.
+    pub(crate) in_block_state: std::sync::OnceLock<mc_bamboo_blocks::BlockState>,
     pub(crate) id: PlayerId,
     /// 玩家和普通实体用独立编号段；进场时记下下一实体编号以合并查询顺序。
     /// Player and entity ids use separate ranges. Remember the next entity id on entry to merge queries.
@@ -420,6 +423,7 @@ impl Player {
         // (see [`restore_experience_seed`]).
         let enchantment_seed = 0;
         let mut player = Self {
+            in_block_state: Default::default(),
             id,
             push_order: 0,
             uuid,
@@ -597,6 +601,9 @@ impl Player {
     /// Moves the player and updates the grid. Broadcasts find nearby players through the grid,
     /// so changing the position any other way would make the player miss packets.
     pub(crate) fn set_position(&mut self, grid: &mut PlayerGrid, position: Vec3) {
+        if BlockPos::containing(self.position) != BlockPos::containing(position) {
+            self.in_block_state.take();
+        }
         self.position = position;
         grid.place(self.id, position);
     }
