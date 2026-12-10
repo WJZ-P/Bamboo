@@ -1985,6 +1985,9 @@ pub enum Command {
     },
     /// 载具已经在本刻承受伤害，这里按顺序发事件、掉落和下车。
     /// The vehicle has taken the hit locally; publish events, drops and dismounts in order.
+    /// 非活体在细雪中移动产生的一片雪花。
+    /// One snowflake from a nonliving entity moving in powder snow.
+    Snowflake(super::powder_snow::Snowflake),
     HurtShulkerBullet {
         pos: Vec3,
     },
@@ -3518,6 +3521,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::DropItem { stack } => {
             world.spawn_at_location(me.position, stack);
         }
+        Command::Snowflake(flake) => world.push_effect(crate::Effect::Snowflake(flake)),
         Command::HurtShulkerBullet { pos } => {
             super::shulker_bullet::hurt_effects(world, me.id, pos)
         }

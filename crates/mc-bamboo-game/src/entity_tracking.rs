@@ -4008,7 +4008,7 @@ pub(crate) fn send_mob_events(
 ///
 /// The body of a powder snow snowflake: `sendParticles(SNOWFLAKE, x, y, z, 1, 0, 0, 0,
 /// x speed, 0.05, z speed, ALTERNATIVE)`, neither overriding the limiter nor always shown.
-pub(crate) fn snowflake_body(flake: &mc_bamboo_blocks::entity::powder_snow::Snowflake) -> Vec<u8> {
+pub fn snowflake_body(flake: &mc_bamboo_blocks::entity::powder_snow::Snowflake) -> Vec<u8> {
     let mut options = Vec::new();
     mc_bamboo_protocol::codec::write_varint(
         &mut options,

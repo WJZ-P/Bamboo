@@ -32,7 +32,7 @@ pub(super) struct DecorCase {
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn decode(input: &str) -> Vec<u8> {
+pub(super) fn decode(input: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buffer = 0_u32;
     let mut bits = 0;

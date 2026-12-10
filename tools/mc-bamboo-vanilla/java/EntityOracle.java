@@ -262,6 +262,10 @@ public final class EntityOracle {
                 cases++;
             }
         }
+        for (String kind : List.of("item", "minecart", "oak_boat")) {
+            writeContactScene(official, out, kind, Blocks.POWDER_SNOW, false, 0.0F);
+            cases++;
+        }
         return cases + 2;
     }
 
@@ -275,7 +279,13 @@ public final class EntityOracle {
         level.blocks.put(pos.asLong(), block.defaultBlockState());
         BlockPos powder = pos.east();
         if (snow) level.blocks.put(powder.asLong(), Blocks.POWDER_SNOW.defaultBlockState());
+        boolean watchFlakes = block == Blocks.POWDER_SNOW;
+        if (watchFlakes) {
+            level.snowflakes = new DecorPackets(official.registries);
+            level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+        }
         String extra = kind.equals("falling_block") ? ",BlockState:'minecraft:sand'" : "";
+        if (kind.equals("item")) extra += ",Item:{id:'minecraft:stone',count:1}";
         if (kind.equals("firework_rocket")) extra += ",LifeTime:50";
         var tag = net.minecraft.nbt.TagParser.parseCompoundFully("{id:'minecraft:" + kind
                 + "',Pos:[0.5d,64.1d,0.5d],Motion:[0.125d,0.0d,0.0d]" + extra + "}");
@@ -288,8 +298,10 @@ public final class EntityOracle {
         level.tracked.add(entity);
         setRandom(entity, 11);
         List<String> frames = new ArrayList<>();
-        for (int tick = 1; tick <= 4 && !entity.isRemoved(); tick++) {
-            if (tick == 2) level.blocks.remove(pos.asLong());
+        List<String> snowFrames = new ArrayList<>();
+        if (watchFlakes) level.getRandom().setSeed(17L);
+        for (int tick = 1; tick <= (watchFlakes ? 12 : 4) && !entity.isRemoved(); tick++) {
+            if (!watchFlakes && tick == 2) level.blocks.remove(pos.asLong());
             level.gameTime = tick;
             entity.commonTick();
             entity.tick();
@@ -305,6 +317,7 @@ public final class EntityOracle {
                     + (entity instanceof net.minecraft.world.entity.vehicle.VehicleEntity v
                             ? Float.floatToIntBits(v.getDamage()) : 0) + ","
                     + (level.getBlockState(powder).is(Blocks.POWDER_SNOW) ? 1 : 0) + "]");
+            if (watchFlakes) snowFrames.add("[" + levelSeed(level) + "," + jsonStrings(level.snowflakes.take()) + "]");
             entity.syncVelocity = false;
         }
         String name = kind + "_" + BuiltInRegistries.BLOCK.getKey(block).getPath();
@@ -313,6 +326,7 @@ public final class EntityOracle {
                 + ",\"id\":" + entity.getId() + ",\"tag\":" + jsonString(tag.toString())
                 + ",\"snow\":" + snow + ",\"damage\":" + initialDamage
                 + ",\"block\":" + Block.getId(block.defaultBlockState())
+                + ",\"snowframes\":[" + String.join(",", snowFrames) + "]"
                 + ",\"frames\":[" + String.join(",", frames) + "]}\n");
     }
 
@@ -4378,6 +4392,20 @@ public final class EntityOracle {
     }
 
     private static final class FakeLevel extends ServerLevel {
+        private DecorPackets snowflakes;
+
+        @Override
+        public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(T particle,
+                boolean overrideLimiter, boolean alwaysShow, double x, double y, double z, int count,
+                double xDist, double yDist, double zDist, double xSpeed, double ySpeed, double zSpeed,
+                net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.RandomizationType type) {
+            if (snowflakes != null && particle.getType() == net.minecraft.core.particles.ParticleTypes.SNOWFLAKE) {
+                snowflakes.add(new net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket(particle,
+                        overrideLimiter, alwaysShow, x, y, z, (float) xDist, (float) yDist, (float) zDist,
+                        (float) xSpeed, (float) ySpeed, (float) zSpeed, count, type));
+            }
+            return 0;
+        }
         private Official official;
         private Long2ObjectOpenHashMap<BlockState> blocks;
         private List<Entity> fresh;

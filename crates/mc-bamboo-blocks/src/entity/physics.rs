@@ -929,6 +929,25 @@ impl Entity {
                             .run_after(InsideEffect::Extinguish, Contact::Water(pos, from, to));
                     }
                 }
+                if state.is(blocks::POWDER_SNOW) && !matches!(self.kind, EntityKind::Mob(_)) {
+                    let mut known = self.delta;
+                    if boat
+                        && let Some(&rider) = self.passengers.first()
+                        && rider < super::FIRST_ENTITY_ID
+                        && let Some(player) = world.player_by_uid(rider)
+                    {
+                        known = player.combat.known_movement;
+                    }
+                    if let Some(flake) = super::powder_snow::snowflake(
+                        known,
+                        (self.position.x, self.position.z),
+                        pos,
+                        || world.level_random_boolean(),
+                        || world.level_random_float(),
+                    ) {
+                        triggers.snowflakes.push(flake);
+                    }
+                }
                 if self.block_inside(state, pos) {
                     triggers.honey_slides += 1;
                 }
@@ -1042,8 +1061,6 @@ impl Entity {
     /// `entityInside` 里只改实体自己的部分：蜘蛛网和细雪的减速，贴着蜂蜜块侧面的滑落
     /// （`doSlideMovement`）。压力板和绊线另外交回去。返回这一格有没有让实体滑下来，
     /// `maybeDoSlideEffects` 由 [`InsideTriggers::emit`] 接着做。
-    ///
-    /// 细雪在实体水平移动时还会消耗一个世界随机来生成粒子，那个不在范围里。
     ///
     /// The parts of `entityInside` that only touch the entity: cobweb and powder snow slowdown
     /// and the slide down the side of a honey block (`doSlideMovement`). Pressure plates and
@@ -1173,6 +1190,7 @@ pub(crate) struct InsideTriggers {
     /// 别的实体 `onAboveBubbleColumn` 要发粒子的格子，按访问顺序。
     /// Cells where another entity's `onAboveBubbleColumn` sends particles, in visit order.
     bubble_particles: Vec<BlockPos>,
+    snowflakes: Vec<super::powder_snow::Snowflake>,
     /// 着火的实体进了分层炼药锅：不防火、`mayInteract` 也过了就让锅降一层，带访问时的状态。
     /// Layered cauldrons a burning entity entered: each is lowered one level when the entity
     /// is not fire immune and `mayInteract` allows, with the state read at the visit.
@@ -1327,6 +1345,9 @@ impl InsideTriggers {
                 ctx.emit(Command::HoneySlideEffects { source }, me);
             }
         }
+        for flake in self.snowflakes.drain(..) {
+            ctx.emit(Command::Snowflake(flake), me);
+        }
         for pos in self.bubble_particles.drain(..) {
             ctx.emit(Command::BubbleColumnParticles { pos }, me);
         }
@@ -1349,7 +1370,10 @@ impl InsideTriggers {
                 me,
             );
         }
-        has_fire_contact(&me.kind) && !me.removed && self.finish_fire_contact(me, ctx)
+        (self.has_contact() || me.remaining_fire_ticks != 0)
+            && has_fire_contact(&me.kind)
+            && !me.removed
+            && self.finish_fire_contact(me, ctx)
     }
 
     /// 已经在落地阶段、手里有 `World` 时直接执行。

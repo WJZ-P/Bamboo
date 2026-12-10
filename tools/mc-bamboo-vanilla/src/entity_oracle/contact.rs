@@ -13,6 +13,7 @@ pub(super) struct Case {
     block: u32,
     snow: bool,
     damage: f32,
+    snowframes: Vec<(i64, Vec<String>)>,
     frames: Vec<[i32; 7]>,
 }
 
@@ -33,6 +34,11 @@ impl Report {
                 .blocks
                 .insert(pos.east(), BlockState(mc_bamboo_data::blocks::POWDER_SNOW));
         }
+        if !case.snowframes.is_empty() {
+            level
+                .blocks
+                .insert(pos.below(), BlockState(mc_bamboo_data::blocks::STONE));
+        }
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
         let uid = world.spawn_entity(entity);
@@ -45,9 +51,12 @@ impl Report {
                 _ => {}
             }
         });
+        if !case.snowframes.is_empty() {
+            world.random().set_seed(17);
+        }
         let mut last_hurt = 0;
         for (index, expected) in case.frames.iter().enumerate() {
-            if index == 1 {
+            if index == 1 && case.snowframes.is_empty() {
                 level.blocks.remove(&pos);
             }
             ticks.set_time(index as i64 + 1);
@@ -56,6 +65,22 @@ impl Report {
                 self.mismatch(format!("{} tick {}: missing entity", case.name, index + 1));
                 break;
             };
+            if let Some((seed, packets)) = case.snowframes.get(index) {
+                let label = format!("{} tick {}", case.name, index + 1);
+                self.field(&label, "level random", *seed, world.random().seed());
+                let actual: Vec<_> = world
+                    .drain_effects()
+                    .into_iter()
+                    .filter_map(|effect| match effect {
+                        mc_bamboo_blocks::Effect::Snowflake(flake) => {
+                            Some(mc_bamboo_game::entity_tracking::snowflake_body(&flake))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let expected: Vec<_> = packets.iter().map(|s| super::decor::decode(s)).collect();
+                self.field(&label, "snowflake packets", expected, actual);
+            }
             let health = match &entity.kind {
                 EntityKind::ExperienceOrb(orb) => orb.health,
                 EntityKind::Item(item) => item.health,
