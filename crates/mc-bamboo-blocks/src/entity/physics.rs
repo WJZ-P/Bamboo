@@ -23,10 +23,11 @@ use mc_bamboo_data::{
 
 use crate::{
     WorldBorder,
-    behaviour::{entity_inside, misc::end_gateway::EndGatewayBlockEntity},
+    behaviour::entity_inside,
     entity::{
         Entity, EntityKind, Movement, axis_component,
         ctx::{BlockView, Command, EntityCtx},
+        inside_effects::{InsideEffect, StepCollector},
         landing, with_axis,
     },
     portal_travel::{PortalKind, PortalState},
@@ -815,6 +816,7 @@ impl Entity {
         if self.removed {
             return triggers;
         }
+        let fire_before = self.remaining_fire_ticks;
         let mut visited: Vec<BlockPos> = Vec::new();
         for movement in movements {
             let mut pos = movement.from;
@@ -857,6 +859,9 @@ impl Entity {
                 );
             }
         }
+        if contact_marks_hurt(&self.kind) {
+            triggers.finish_fire_contact(self, world, fire_before);
+        }
         triggers
     }
 
@@ -877,6 +882,7 @@ impl Entity {
         let long_move =
             from.distance_to_sqr(to) > 0.999_990_000_000_252_6 * 0.999_990_000_000_252_6;
         let boat = matches!(self.kind, EntityKind::Boat(_));
+        let fire_contact = contact_marks_hurt(&self.kind);
         let mut iterations = 0;
         let mut visit = |pos: BlockPos, iteration: i32| -> bool {
             if self.removed || iteration >= max_iterations {
@@ -899,12 +905,41 @@ impl Entity {
                 if super::item::fluid_box(world, pos, fluid).is_some_and(|fluid_box| {
                     self.collided_with_shape_moving_from(from, to, &[fluid_box])
                 }) {
-                    triggers.lava += 1;
+                    if fire_contact {
+                        triggers.contact.advance_step(iteration);
+                        triggers.contact.apply(InsideEffect::LavaIgnite);
+                        triggers
+                            .contact
+                            .run_after(InsideEffect::LavaIgnite, Contact::Hurt);
+                    } else {
+                        triggers.lava += 1;
+                    }
                 }
             }
             let first_visit = !visited.contains(&pos);
             if inside_block && first_visit {
                 visited.push(pos);
+                if fire_contact {
+                    triggers.contact.advance_step(iteration);
+                    if state.is_a(BlockAncestor::BaseFireBlock) {
+                        triggers.contact.apply(InsideEffect::FireIgnite);
+                        triggers
+                            .contact
+                            .run_after(InsideEffect::FireIgnite, Contact::Hurt);
+                    } else if state.is_a(BlockAncestor::LayeredCauldronBlock) {
+                        triggers
+                            .contact
+                            .run_before(InsideEffect::Extinguish, Contact::Cauldron(pos, state));
+                        triggers.contact.apply(InsideEffect::Extinguish);
+                    }
+                    if state.fluid().is_water() {
+                        // 同一步里水可能先被访问、火后被访问。等到灭火时再查水面高度。
+                        // A water cell may precede fire within the step. Check its surface at extinguish time.
+                        triggers
+                            .contact
+                            .run_after(InsideEffect::Extinguish, Contact::Water(pos, from, to));
+                    }
+                }
                 if self.block_inside(state, pos) {
                     triggers.honey_slides += 1;
                 }
@@ -950,7 +985,8 @@ impl Entity {
             // half of `isOnFire()` and `mayInteract` are checked by the caller (a minecart's
             // `kind` is swapped out during the walk). Lowering writes the world, so the caller
             // does it.
-            if self.remaining_fire_ticks > 0
+            if !fire_contact
+                && self.remaining_fire_ticks > 0
                 && inside_block
                 && first_visit
                 && state.is_a(BlockAncestor::LayeredCauldronBlock)
@@ -958,33 +994,10 @@ impl Entity {
                 triggers.cauldron_fires.push((pos, state));
                 self.remaining_fire_ticks = 0;
             }
-            let projectile = matches!(
-                self.kind,
-                super::EntityKind::Arrow(_) | super::EntityKind::Egg(_)
-            );
-            // 箭和蛋：`WaterFluid.entityInside` 的 `EXTINGUISH` 当场做。掉落物的要排到火和岩浆之后，
-            // 见 [`Self::item_extinguish_inside`]。
-            // Arrows and eggs: `WaterFluid.entityInside`'s `EXTINGUISH` right away. An item's waits
-            // until after fire and lava; see [`Self::item_extinguish_inside`].
-            if self.remaining_fire_ticks > 0 && projectile {
-                self.extinguish_projectile_in_water(world, pos, from, to);
-            }
             true
         };
         for_each_block_intersected_between(from, to, deflated, &mut visit);
         iterations
-    }
-
-    fn extinguish_projectile_in_water(
-        &mut self,
-        world: &dyn BlockView,
-        pos: BlockPos,
-        from: Vec3,
-        to: Vec3,
-    ) {
-        if self.touches_water(world, pos, from, to) {
-            self.remaining_fire_ticks = 0;
-        }
     }
 
     /// `collidedWithFluid` 落在水上：这一段移动扫过这格水的流体形状，`WaterFluid.entityInside`
@@ -1112,6 +1125,30 @@ impl Entity {
     }
 }
 
+fn contact_marks_hurt(kind: &EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Arrow(_)
+            | EntityKind::Egg(_)
+            | EntityKind::SplashPotion(_)
+            | EntityKind::FallingBlock(_)
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Contact {
+    Effect(InsideEffect),
+    Hurt,
+    Cauldron(BlockPos, BlockState),
+    Water(BlockPos, Vec3, Vec3),
+}
+
+impl From<InsideEffect> for Contact {
+    fn from(effect: InsideEffect) -> Self {
+        Self::Effect(effect)
+    }
+}
+
 /// `checkInsideBlocks` 碰到的、`entityInside` 要写世界的格子（压力板、绊线），按访问顺序，
 /// 带着访问时读到的状态。
 ///
@@ -1125,6 +1162,8 @@ impl Entity {
 #[must_use = "压力板和绊线要由调用方发出去"]
 #[derive(Debug, Default)]
 pub(crate) struct InsideTriggers {
+    contact: StepCollector<Contact>,
+    extinguish_pitch: Option<f32>,
     cells: Vec<(BlockPos, BlockState)>,
     portals: Vec<(BlockPos, PortalKind)>,
     sculk_sensor_step: Option<BlockPos>,
@@ -1155,6 +1194,54 @@ pub(crate) struct InsideTriggers {
 }
 
 impl InsideTriggers {
+    fn finish_fire_contact(&mut self, me: &mut Entity, world: &dyn BlockView, fire_before: i32) {
+        self.contact.flush_step();
+        for action in self.contact.take_actions() {
+            match action {
+                Contact::Effect(InsideEffect::FireIgnite) => {
+                    if me.remaining_fire_ticks < 0 {
+                        me.remaining_fire_ticks += 1;
+                    }
+                    if me.remaining_fire_ticks >= 0 {
+                        me.remaining_fire_ticks = me.remaining_fire_ticks.max(160);
+                    }
+                }
+                Contact::Effect(InsideEffect::LavaIgnite) => {
+                    me.remaining_fire_ticks = me.remaining_fire_ticks.max(300);
+                }
+                Contact::Hurt => {
+                    if !me.kind.projectile_invulnerable()
+                        && !matches!(&me.kind, EntityKind::FallingBlock(data) if data.invulnerable)
+                    {
+                        me.mark_hurt_sync();
+                    }
+                }
+                Contact::Cauldron(pos, state) if me.remaining_fire_ticks > 0 => {
+                    self.cauldron_fires.push((pos, state));
+                }
+                Contact::Water(pos, from, to)
+                    if me.remaining_fire_ticks > 0 && me.touches_water(world, pos, from, to) =>
+                {
+                    me.remaining_fire_ticks = 0;
+                }
+                Contact::Effect(InsideEffect::Extinguish) => {
+                    me.remaining_fire_ticks = me.remaining_fire_ticks.min(0);
+                }
+                _ => {}
+            }
+        }
+        if me.remaining_fire_ticks > 0 && super::minecart::in_rain(me, world) {
+            me.remaining_fire_ticks = 0;
+        }
+        if fire_before > 0 && me.remaining_fire_ticks <= 0 {
+            self.extinguish_pitch =
+                Some(1.6 + (me.random.next_float() - me.random.next_float()) * 0.4);
+        }
+        if me.remaining_fire_ticks <= 0 && me.remaining_fire_ticks <= fire_before {
+            me.remaining_fire_ticks = 0;
+        }
+    }
+
     /// 这一次 `applyEffectsFromBlocks` 排下的 `lavaHurt` 次数（每个碰到的岩浆格一次）。
     ///
     /// How many `lavaHurt` calls this `applyEffectsFromBlocks` queued (one per lava cell).
@@ -1204,49 +1291,27 @@ impl InsideTriggers {
                 ctx.emit(Command::EntityCauldronOnFire { pos, state, owner }, me);
             }
         }
-        if self.cells.is_empty() {
-            return;
+        if !self.cells.is_empty() {
+            let entity = entity_inside::InsideEntity::of_entity(me);
+            ctx.emit(
+                Command::EntityInsideBlocks {
+                    cells: self.cells,
+                    entity,
+                },
+                me,
+            );
         }
-        let entity = entity_inside::InsideEntity::of_entity(me);
-        ctx.emit(
-            Command::EntityInsideBlocks {
-                cells: self.cells,
-                entity,
-            },
-            me,
-        );
+        if let Some(pitch) = self.extinguish_pitch {
+            ctx.emit(Command::ProjectileExtinguished { pitch }, me);
+        }
     }
 
     /// 已经在落地阶段、手里有 `World` 时直接执行。
     ///
     /// Run directly when the caller already holds the `World`.
     pub(crate) fn apply(self, me: &mut Entity, world: &mut world::World) {
-        if self.honey_slides > 0
-            && let Some(source) = honey_slide_sound(me)
-        {
-            for _ in 0..self.honey_slides {
-                super::ctx::apply(Command::HoneySlideEffects { source }, me, world);
-            }
-        }
-        for pos in self.bubble_particles {
-            super::bubble_column::send_particles(world, pos);
-        }
-        for (pos, kind) in self.portals {
-            me.enter_portal(pos, kind, |_| EndGatewayBlockEntity::enter(world, pos));
-        }
-        if !self.cauldron_fires.is_empty() && !fire_immune(me) {
-            let owner = projectile_owner(me);
-            for (pos, state) in self.cauldron_fires {
-                cauldron_on_fire(world, pos, state, owner);
-            }
-        }
-        if self.cells.is_empty() {
-            return;
-        }
-        let entity = entity_inside::InsideEntity::of_entity(me);
-        for (pos, state) in self.cells {
-            entity_inside::entity_inside(world, pos, state, &entity);
-        }
+        let mut ctx = super::ctx::PreciseCtx::new(world, me.id);
+        self.emit(me, &mut ctx);
     }
 }
 

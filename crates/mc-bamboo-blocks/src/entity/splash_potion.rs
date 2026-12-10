@@ -403,8 +403,10 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
 fn base_tick(me: &mut Entity, blocks: &dyn BlockView) -> Option<super::mob::motion::Splash> {
     let (scan, splash) = me.update_fluid_interaction(blocks);
     let in_lava = scan.lava > 0.0;
-    let sync_velocity =
-        me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 && !in_lava;
+    let sync_velocity = me.remaining_fire_ticks > 0
+        && me.remaining_fire_ticks % 20 == 0
+        && !in_lava
+        && !me.kind.projectile_invulnerable();
     if me.remaining_fire_ticks > 0 {
         me.remaining_fire_ticks -= 1;
     }

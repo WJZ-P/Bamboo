@@ -176,6 +176,7 @@ public final class EntityOracle {
             out.write(Integer.toString(SharedConstants.getCurrentVersion().protocolVersion()));
             out.write("}\n");
             int cases = 0;
+            cases += contactScenes(official, out);
             cases += sandOnStone(official, out);
             cases += sandOnTorch(official, out);
             cases += concreteIntoWater(official, out);
@@ -248,6 +249,54 @@ public final class EntityOracle {
             out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
             out.flush();
         }
+    }
+
+    private static int contactScenes(Official official, Writer out) throws Exception {
+        int cases = 0;
+        for (String kind : List.of("arrow", "egg", "splash_potion", "falling_block", "tnt")) {
+            for (Block block : List.of(Blocks.FIRE, Blocks.LAVA)) {
+                FakeLevel level = FakeLevel.create(official, 17);
+                level.fullBlockChunks = true;
+                level.nextId = FIRST_ITEM_ID;
+                level.firstId = FIRST_ITEM_ID;
+                BlockPos pos = new BlockPos(0, 64, 0);
+                level.blocks.put(pos.asLong(), block.defaultBlockState());
+                String extra = kind.equals("falling_block") ? ",BlockState:'minecraft:sand'" : "";
+                var tag = net.minecraft.nbt.TagParser.parseCompoundFully("{id:'minecraft:" + kind
+                        + "',Pos:[0.5d,64.1d,0.5d],Motion:[0.125d,0.0d,0.0d]" + extra + "}");
+                Entity entity = EntityType.loadEntityRecursive(tag, level,
+                        new net.minecraft.world.entity.EntitySpawnRequest(EntitySpawnReason.COMMAND, false), e -> e);
+                if (entity == null) throw new IllegalStateException(kind);
+                level.tracked.add(entity);
+                setRandom(entity, 11);
+                List<String> frames = new ArrayList<>();
+                for (int tick = 1; tick <= 4 && !entity.isRemoved(); tick++) {
+                    if (tick == 2) level.blocks.remove(pos.asLong());
+                    level.gameTime = tick;
+                    entity.commonTick();
+                    entity.tick();
+                    var metadata = entity.getEntityData().getNonDefaultValues();
+                    boolean flag = metadata != null && metadata.stream()
+                            .anyMatch(v -> v.id() == 0 && (((Byte)v.value()) & 1) != 0);
+                    var nbt = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                    entity.saveWithoutId(nbt);
+                    frames.add("[" + entity.getRemainingFireTicks() + "," + (flag ? 1 : 0) + ","
+                            + (entity.syncVelocity ? 1 : 0) + "," + (entity.isRemoved() ? 1 : 0) + ","
+                            + nbt.buildResult().getShortOr("Health", (short)-1) + ","
+                            + (entity instanceof net.minecraft.world.entity.vehicle.VehicleEntity v
+                                    ? Float.floatToIntBits(v.getDamage()) : 0) + "]");
+                    entity.syncVelocity = false;
+                }
+                String name = kind + "_" + BuiltInRegistries.BLOCK.getKey(block).getPath();
+                out.write("{\"type\":\"contact\",\"name\":" + jsonString(name)
+                        + ",\"id\":" + entity.getId() + ",\"tag\":" + jsonString(tag.toString())
+                        + ",\"block\":" + Block.getId(block.defaultBlockState())
+                        + ",\"frames\":[" + String.join(",", frames) + "]}\n");
+                cases++;
+            }
+        }
+        return cases;
     }
 
     /**
