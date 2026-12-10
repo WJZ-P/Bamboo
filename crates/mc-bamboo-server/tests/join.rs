@@ -124,6 +124,8 @@ async fn join_order_matches_the_official_server() {
             play::clientbound::LOGIN,
             play::clientbound::CHANGE_DIFFICULTY,
             play::clientbound::PLAYER_ABILITIES,
+            // `placeNewPlayer` 在能力包之后发手持槽位。 / The held slot follows the abilities.
+            play::clientbound::SET_HELD_SLOT,
             play::clientbound::UPDATE_RECIPES,
             play::clientbound::ENTITY_EVENT,
             play::clientbound::COMMANDS,
@@ -141,6 +143,8 @@ async fn join_order_matches_the_official_server() {
             play::clientbound::TICKING_STATE,
             play::clientbound::TICKING_STEP,
             play::clientbound::POST_EFFECTS,
+            // 进服末尾发整个物品栏（容器 0）。 / The join ends with the whole inventory menu.
+            play::clientbound::CONTAINER_SET_CONTENT,
             play::clientbound::SET_CHUNK_CACHE_CENTER,
         ]
     );
