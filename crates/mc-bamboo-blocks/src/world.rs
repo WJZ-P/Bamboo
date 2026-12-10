@@ -7898,6 +7898,7 @@ mod tests {
                 | Effect::HurtPlayerBetween { .. }
                 | Effect::UpdateSleepingPlayerList
                 | Effect::IgnitePlayer { .. }
+                | Effect::LightningFirePlayer { .. }
                 | Effect::DestroyProgress { .. }
                 | Effect::PlayerEffect { .. }
                 | Effect::HealPlayer { .. }

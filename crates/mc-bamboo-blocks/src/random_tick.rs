@@ -8,7 +8,7 @@ use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_data::{BlockAncestor, blocks, tags::block_tags};
 
 use crate::{
-    entity::{Entity, mob::MobType},
+    entity::{Entity, KindPublic, minecart::player_bounds, mob::MobType, store::home_section_key},
     fluid,
     interact::{InteractionResult, Outcome, finish},
     level::Level,
@@ -175,23 +175,34 @@ pub fn lightning_target_around(world: &World, rolled: BlockPos) -> BlockPos {
         f64::from(sky_top.y + 1) + 3.0,
         f64::from(sky_top.z + 1) + 3.0,
     );
-    // `getEntitiesOfClass(LivingEntity, box, predicate)`：按实体分区顺序收候选，
-    // 之后 `nextInt(list.size())` 挑一个。只有生物（`LivingEntity`）在列表里。
-    let mut candidates: Vec<BlockPos> = Vec::new();
+    let mut candidates = Vec::new();
     world
         .level()
         .for_each_entity_in_section_order(area, &mut |public| {
-            if public.removed || !matches!(public.kind, crate::entity::KindPublic::Mob(_)) {
-                return;
-            }
-            let pos = public.block_position();
-            if world.level().can_see_sky(pos) {
-                candidates.push(pos);
+            if !public.removed && matches!(&public.kind, KindPublic::Mob(mob) if mob.is_alive()) {
+                let pos = public.block_position();
+                if world.level().can_see_sky(pos) {
+                    candidates.push((home_section_key(public.position), public.uid, pos));
+                }
             }
         });
+    let entity_count = candidates.len();
+    world.level().for_each_player(&mut |player| {
+        if player.alive && area.intersects(player_bounds(player)) {
+            let pos = BlockPos::containing(player.position);
+            if world.level().can_see_sky(pos) {
+                candidates.push((home_section_key(player.position), player.uid, pos));
+            }
+        }
+    });
+    // 玩家和生物共用一次按段抽样；段内沿用区段查询的 uid 顺序。
+    // Players and mobs share the sample in section order, using the section query's UID order within a section.
+    if candidates.len() != entity_count {
+        candidates.sort_unstable_by_key(|&(section, uid, _)| (section, uid));
+    }
     if !candidates.is_empty() {
         let index = world.random().next_int(candidates.len() as i32) as usize;
-        return candidates[index.min(candidates.len() - 1)];
+        return candidates[index.min(candidates.len() - 1)].2;
     }
     if top.y == world.min_y() - 1 {
         top = top.above().above();

@@ -402,3 +402,155 @@ impl Report {
         }
     }
 }
+
+/// 闪电每刻命中候选、玩家伤害和火刻、退场旁观者及游戏事件。
+///
+/// Lightning candidates, player damage and fire, bystanders and game events.
+#[derive(Debug, Deserialize)]
+pub(super) struct LightningCandidatesCase {
+    frames: Vec<LightningCandidatesFrame>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct LightningCandidatesFrame {
+    candidates: Vec<i32>,
+    receivers: Vec<i32>,
+    players: Vec<[i64; 4]>,
+    dying_fire: i32,
+    events: Vec<String>,
+}
+
+impl Report {
+    pub(super) fn replay_lightning_candidates(&mut self, case: &LightningCandidatesCase) {
+        use mc_bamboo_blocks::{Effect, LevelSideState, level::AdvancementEvent};
+        use mc_bamboo_game::{ReplayPlayerSetup, ReplayPlayers};
+
+        self.cases += 1;
+        let first_id = mc_bamboo_blocks::entity::FIRST_ENTITY_ID;
+        let player_x = [12.25, 14.5, 14.0, 19.0, 30.7, 13.5, 26.0, 271.5];
+        let setups: Vec<_> = player_x
+            .into_iter()
+            .enumerate()
+            .map(|(index, x)| ReplayPlayerSetup {
+                id: index as i32 + 1,
+                uuid: (1_u128 << 64) | (index as u128 + 1),
+                name: format!("Lightning{index}"),
+                position: Vec3::new(x, 64.0, 0.5),
+                health: if index == 5 { 0.0 } else { 20.0 },
+                seed: 1,
+                creative: false,
+            })
+            .collect();
+        let mut players = ReplayPlayers::new(1, &setups);
+        players.set_game_mode(3, 3);
+        players.set_game_mode(7, 3);
+        players.set_arrow_target(2, false, Some([-2, 40]));
+        let mut level = super::arrow_deflect::projectile_level(first_id);
+        level.facts.difficulty = 1;
+        level.blocks.clear();
+        players
+            .damage_level(&level.random)
+            .game_event_listeners_mut()
+            .unwrap()
+            .observed = Some(Vec::new());
+        level.game = Some(players);
+        level.game_event_listeners.observed = Some(Vec::new());
+        let mut ticks = BlockTicks::default();
+        let (dying, bolt) = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let dying = world.spawn_entity(Entity::by_mob_type(
+                MobType::Cow,
+                Vec3::new(14.75, 64.0, 0.5),
+            ));
+            world.with_entity_mut(dying, &mut |entity| {
+                entity.with_mob(|_, mob| {
+                    mob.health = 0.0;
+                    mob.death_time = 5;
+                });
+            });
+            world.spawn_entity(Entity::by_mob_type(
+                MobType::Cow,
+                Vec3::new(14.875, 64.0, 0.5),
+            ));
+            let bolt = world.spawn_entity(mc_bamboo_blocks::entity::lightning::entity(
+                Vec3::new(15.5, 64.0, 0.5),
+                false,
+            ));
+            world.with_entity_mut(bolt, &mut |entity| {
+                entity.random = JavaRandom::new(489);
+                if let EntityKind::LightningBolt(bolt) = &mut entity.kind {
+                    bolt.cause = Some(1);
+                    bolt.life = 2;
+                    bolt.flashes = 1;
+                }
+            });
+            (dying, bolt)
+        };
+        for (index, expected) in case.frames.iter().enumerate() {
+            self.steps += 1;
+            let tick = index + 1;
+            ticks.set_time(1000 + tick as i64);
+            if tick == 2 {
+                level
+                    .game
+                    .as_mut()
+                    .unwrap()
+                    .teleport(4, Vec3::new(18.0, 64.0, 0.5));
+            }
+            level.game.as_mut().unwrap().tick_cooldowns();
+            let effects = {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.tick_one_entity_kept(bolt);
+                world.drain_effects()
+            };
+            let mut candidates = Vec::new();
+            let mut receivers = Vec::new();
+            for effect in effects {
+                if let Effect::Advancement { player, event } = effect {
+                    match event {
+                        AdvancementEvent::ChanneledLightning { struck } => {
+                            candidates = struck.into_iter().map(|(uid, _)| uid).collect();
+                        }
+                        AdvancementEvent::LightningStrike { bystanders, .. } => {
+                            receivers.push(player);
+                            candidates = bystanders.into_iter().map(|(uid, _)| uid).collect();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let game = level.game.as_ref().unwrap();
+            let ours = LightningCandidatesFrame {
+                candidates,
+                receivers,
+                players: setups
+                    .iter()
+                    .map(|setup| {
+                        let [health, cooldown, _, _, fire] = game.state(setup.id);
+                        [
+                            health,
+                            cooldown,
+                            fire,
+                            i64::from(game.arrow_target_thermal(setup.id)[1]),
+                        ]
+                    })
+                    .collect(),
+                dying_fire: level.entities.get(dying).unwrap().remaining_fire_ticks,
+                events: level
+                    .game_event_listeners
+                    .observed
+                    .as_mut()
+                    .unwrap()
+                    .drain(..)
+                    .map(|(event, at, context)| game_event_line(event, at, &context))
+                    .collect(),
+            };
+            if &ours != expected {
+                self.mismatch(format!(
+                    "lightning_candidates tick {tick}: official {expected:?}, bamboo {ours:?}"
+                ));
+            }
+        }
+    }
+}

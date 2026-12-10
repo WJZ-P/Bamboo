@@ -29,14 +29,21 @@ pub(super) struct ThunderTargetCase {
     pub(super) rolled: [i32; 3],
     /// 场景方块（x, y, z, state）。
     pub(super) blocks: Vec<[i32; 4]>,
-    /// 每个活物的 [x, y, z, `MobType` 名字序号, seed, yaw]，按加入顺序。
-    pub(super) mobs: Vec<[i64; 6]>,
+    /// 每个活物的 [x, y, z, `MobType` 名字序号, seed, yaw, health]，按加入顺序。
+    pub(super) mobs: Vec<[i64; 7]>,
+    players: Vec<ThunderTargetPlayer>,
     /// 官方选中的落点。
     pub(super) target: [i32; 3],
     /// 官方 `findLightningTargetAround` 后的世界随机源种子。
     pub(super) random_seed: i64,
     /// 候选个数（官方与 Bamboo 都要收齐）。
     pub(super) candidates: i32,
+}
+
+#[derive(Debug, Deserialize)]
+struct ThunderTargetPlayer {
+    x: f64,
+    spectator: bool,
 }
 
 /// `thunderHit` 场景：苦力怕 / 海龟 / 牛。
@@ -104,7 +111,7 @@ fn fresh_level(
 fn spawn_mobs(case: &ThunderTargetCase, world: &mut World<'_>) -> Vec<i32> {
     let kinds = [MobType::Cow, MobType::Pig, MobType::Sheep, MobType::Chicken];
     let mut uids = Vec::new();
-    for (index, &[x, y, z, kind, seed, yaw]) in case.mobs.iter().enumerate() {
+    for &[x, y, z, kind, seed, yaw, health] in &case.mobs {
         let kind = kinds[(kind as usize).min(kinds.len() - 1)];
         let position = Vec3::new(
             f64::from_bits(x as u64),
@@ -121,10 +128,10 @@ fn spawn_mobs(case: &ThunderTargetCase, world: &mut World<'_>) -> Vec<i32> {
                 mob.no_ai = true;
                 mob.y_head_rot = yaw;
                 mob.y_body_rot = yaw;
+                mob.health = f32::from_bits(health as u32);
             });
         });
         uids.push(uid);
-        let _ = index;
     }
     uids
 }
@@ -135,6 +142,14 @@ impl Report {
         self.steps += 1;
         let broken = self.break_test.as_deref() == Some("thunder_target");
         let mut level = fresh_level(&case.blocks, case.seed, case.first_id, true, 2);
+        for (index, spec) in case.players.iter().enumerate() {
+            let mut player = bat::player_view(index as i32 + 1, [spec.x, 64.0, 2.5]);
+            if spec.spectator {
+                player.spectator = true;
+                player.game_mode = 3;
+            }
+            level.players.push(player);
+        }
         let mut ticks = BlockTicks::default();
         let mut world = World::new(&mut level, &mut ticks);
         spawn_mobs(case, &mut world);
@@ -152,6 +167,23 @@ impl Report {
         world.level().for_each_entity_in_section_order(area, &mut |other| {
             if matches!(&other.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob) if mob.is_alive())
                 && world.level().can_see_sky(other.block_position())
+            {
+                candidates += 1;
+            }
+        });
+        world.level().for_each_player(&mut |player| {
+            let p = player.position;
+            let half = f64::from(player.width) / 2.0;
+            if player.alive
+                && area.intersects_coords(
+                    p.x - half,
+                    p.y,
+                    p.z - half,
+                    p.x + half,
+                    p.y + f64::from(player.height),
+                    p.z + half,
+                )
+                && world.level().can_see_sky(BlockPos::containing(p))
             {
                 candidates += 1;
             }

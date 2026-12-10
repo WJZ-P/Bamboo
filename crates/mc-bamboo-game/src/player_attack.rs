@@ -14,7 +14,7 @@ use mc_bamboo_blocks::{
     CollisionContext, EntityContext, ExplosionStyle, World,
     entity::{
         arrow::{clip_entity, clip_including_border},
-        mob::{DamageSource, PostAttack},
+        mob::{DamageSource, MobType, PostAttack},
         post_attack::{self, Victim},
         weapon::{damage_bonus, post_attack_effects},
     },
@@ -508,19 +508,6 @@ struct MaceTarget {
     is_player: bool,
 }
 
-/// `MaceItem.knockbackPredicate` 里的候选收集：主目标碰撞盒 inflate(3.5) 与
-/// 候选碰撞盒相交、距主目标 ≤ 3.5 的其它 `LivingEntity`（玩家也算，攻击者和
-/// 主目标不算）。和攻击者同队的、攻击者自己驯服的、以及主目标驯服的宠物都不
-/// 算（`isAlliedTo` 和 `isOwnedBy(target)`）；标记盔甲架 / 旁观者 / 飞行中的
-/// 创造玩家同样不在候选里（旁观者和创造飞行玩家由攻击路径排除，标记盔甲架已建模并排除）。
-/// 玩家排在生物之后（玩家不在实体表里）。
-///
-/// The `MaceItem.knockbackPredicate` candidates: other `LivingEntity`s whose box
-/// intersects the target's inflated by 3.5 and that are within 3.5 of the target
-/// (players included, attacker and main target excluded). Teammates, the attacker's
-/// own pets and pets owned by the main target are excluded (`isAlliedTo` and
-/// `isOwnedBy(target)`); spectators, marker armour stands and creative flying
-/// players are excluded too.
 /// 候选生物的有效队伍下标：先看自己所在的队；`TamableAnimal.getTeam()` 覆写——
 /// 驯服动物自己没队时返回主人的队，这里也回退到主人（玩家）的队伍。
 ///
@@ -546,6 +533,12 @@ fn mob_team_index(
         .and_then(|player| region.global.scoreboard.team_index_of(&player.name))
 }
 
+/// `MaceItem.knockbackPredicate`：在主目标扩张的碰撞盒和 3.5 格距离内收集 `LivingEntity`，排除攻击者、
+/// 主目标、盟友、主目标的宠物、旁观者、飞行中的创造玩家和标记盔甲架。
+///
+/// `MaceItem.knockbackPredicate` selects `LivingEntity` candidates in the inflated target box and
+/// within 3.5 blocks, excluding the attacker, target, allies, the target's pets, spectators,
+/// flying creative players and marker armour stands.
 fn collect_mace_targets(region: &Region, attacker: PlayerId, enemy: &Enemy) -> Vec<MaceTarget> {
     let main_target = enemy.id;
     let area = entity_bounds(enemy.position, enemy.dimensions).inflate(
@@ -573,6 +566,7 @@ fn collect_mace_targets(region: &Region, attacker: PlayerId, enemy: &Enemy) -> V
             if public.removed
                 || public.uid == main_target
                 || public.uid == attacker.0
+                || (mob.mob_type == MobType::ArmorStand && mob.armor_stand.is_marker())
                 || !within(public.position)
             {
                 return;
@@ -603,7 +597,11 @@ fn collect_mace_targets(region: &Region, attacker: PlayerId, enemy: &Enemy) -> V
         });
     let mob_count = out.len();
     for player in region.players.values() {
-        if player.id == attacker || player.id.0 == main_target {
+        if player.id == attacker
+            || player.id.0 == main_target
+            || player.game_mode == GameMode::Spectator
+            || (player.game_mode == GameMode::Creative && player.sync.flying)
+        {
             continue;
         }
         // `attacker.isAlliedTo(player)`：玩家不是宠物，只比队伍。
@@ -4604,6 +4602,54 @@ mod tests {
             .map(|target| target.id)
             .collect();
         assert_eq!(hits, [3, first_mob, 2, middle_mob, 1, last_mob]);
+    }
+
+    #[test]
+    fn mace_targets_exclude_spectators_creative_flyers_and_marker_stands() {
+        use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+
+        let mut region = Region::new(2, 20, false);
+        let position = Vec3::new(0.5, 64.0, 0.5);
+        let candidate_position = Vec3::new(1.5, 64.0, 0.5);
+        let enemy = Enemy {
+            id: region
+                .entities
+                .spawn(Entity::by_mob_type(MobType::Cow, position)),
+            position,
+            dimensions: (0.9, 1.4),
+            on_ground: true,
+            uuid: [0; 16],
+            on_pos: BlockPos::new(0, 63, 0),
+        };
+        let mut marker = Entity::by_mob_type(MobType::ArmorStand, candidate_position);
+        marker.with_mob(|_, mob| mob.armor_stand.set_marker(true));
+        region.entities.spawn(marker);
+        let stand = region
+            .entities
+            .spawn(Entity::by_mob_type(MobType::ArmorStand, candidate_position));
+        for (id, mode, flying) in [
+            (1, GameMode::Survival, false),
+            (2, GameMode::Spectator, true),
+            (3, GameMode::Creative, true),
+            (4, GameMode::Creative, false),
+            (5, GameMode::Adventure, false),
+        ] {
+            let mut player = Player::new(
+                PlayerId(id),
+                uuid::Uuid::from_u128(id as u128),
+                format!("Player{id}"),
+                mode,
+                mc_bamboo_protocol::packet::play::ClientInformation::default(),
+                candidate_position,
+            );
+            player.sync.flying = flying;
+            region.insert_player(player);
+        }
+        let hits: Vec<_> = collect_mace_targets(&region, PlayerId(1), &enemy)
+            .into_iter()
+            .map(|target| target.id)
+            .collect();
+        assert_eq!(hits, [4, 5, stand]);
     }
 
     /// 一条龙停在玩家正前方，八个分体都挪到 (0.5, 64, 3)，玩家满充能、悬空下落 2 格（够暴击，

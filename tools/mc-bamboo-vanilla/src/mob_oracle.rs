@@ -272,6 +272,7 @@ enum Line {
     Squid(Box<squid::SquidCase>),
     Bat(Box<bat::BatCase>),
     Lightning(Box<lightning::LightningCase>),
+    LightningCandidates(lightning::LightningCandidatesCase),
     SkeletonTrap(Box<lightning::TrapCase>),
     ThunderTarget(Box<thunder::ThunderTargetCase>),
     ThunderHit(Box<thunder::ThunderHitCase>),
@@ -2069,6 +2070,13 @@ impl Level for MobLevel {
         true
     }
 
+    fn lightning_fire_player_now(&mut self, target: mc_bamboo_blocks::entity::EntityUid) -> bool {
+        self.game.as_mut().is_some_and(|game| {
+            game.damage_level(&self.random)
+                .lightning_fire_player_now(target)
+        })
+    }
+
     fn give_player_effect_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
@@ -2966,6 +2974,7 @@ impl Report {
                 Line::Squid(case) => self.replay_squid(&case),
                 Line::Bat(case) => self.replay_bat(&case),
                 Line::Lightning(case) => self.replay_lightning(&case),
+                Line::LightningCandidates(case) => self.replay_lightning_candidates(&case),
                 Line::SkeletonTrap(case) => self.replay_trap(&case),
                 Line::ThunderTarget(case) => self.replay_thunder_target(&case),
                 Line::ThunderHit(case) => self.replay_thunder_hit(&case),

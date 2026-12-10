@@ -954,6 +954,9 @@ public final class MobOracle {
             }
             if (only == null || only.startsWith("lightning") || only.startsWith("trap")) {
                 cases += playLightning(official, out, only);
+                if (only == null || "lightning_candidates".startsWith(only)) {
+                    cases += playLightningCandidates(official, out);
+                }
             }
             if (only == null || only.startsWith("trap_gear")) {
                 cases += playTrapGear(official, out);
@@ -44039,6 +44042,120 @@ public final class MobOracle {
         }
     }
 
+    /**
+     * 只让闪电走刻，比较它每刻的候选、玩家受伤和着火、进度旁观者和全部游戏事件。
+     * Tick only the bolt and compare its candidates, player damage and fire,
+     * advancement bystanders and every game event.
+     */
+    private static int playLightningCandidates(Official official, Writer out) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.EASY;
+        level.gameEventSources = true;
+        level.gameEventLog = new ArrayList<>();
+        level.gameTime = 1000L;
+        level.getRandom().setSeed(1L);
+        var storage = new EntitySectionStorage<>(Entity.class, ignored -> Visibility.TICKING);
+        var lookup = new EntityLookup<Entity>();
+        level.sectionEntities = new LevelEntityGetterAdapter<>(lookup, storage);
+        java.util.function.Consumer<Entity> add = entity -> {
+            lookup.add(entity);
+            storage.getOrCreateSection(net.minecraft.core.SectionPos.asLong(entity.blockPosition())).add(entity);
+        };
+        double[] playerX = {12.25, 14.5, 14.0, 19.0, 30.7, 13.5, 26.0, 271.5};
+        var players = new ArrayList<ServerPlayer>();
+        for (int i = 0; i < playerX.length; i++) {
+            ServerPlayer player = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, i + 1), "Lightning" + i), ClientInformation.createDefault());
+            player.setId(i + 1);
+            player.snapTo(playerX[i], 64.0, 0.5, 0.0F, 0.0F);
+            GameType mode = i == 2 || i == 6 ? GameType.SPECTATOR : GameType.SURVIVAL;
+            put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode, "gameModeForPlayer", mode);
+            mode.updatePlayerAbilities(player.getAbilities());
+            player.setHealth(i == 5 ? 0.0F : 20.0F);
+            player.setRemainingFireTicks(i == 1 ? -2 : 0);
+            player.setTicksFrozen(i == 1 ? 40 : 0);
+            RecordingListener connection = allocate(RecordingListener.class);
+            put(ServerGamePacketListenerImpl.class, connection, "player", player);
+            put(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+            connection.bytes = new Bytes(official.registries);
+            put(ServerPlayer.class, player, "connection", connection);
+            players.add(player);
+            level.playersList().add(player);
+            add.accept(player);
+        }
+        Cow dying = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+        dying.setId(FIRST_ID);
+        dying.snapTo(14.75, 64.0, 0.5, 0.0F, 0.0F);
+        dying.setHealth(0.0F);
+        dying.deathTime = 5;
+        add.accept(dying);
+        Cow living = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+        living.setId(FIRST_ID + 1);
+        living.snapTo(14.875, 64.0, 0.5, 0.0F, 0.0F);
+        add.accept(living);
+        var bolt = EntityTypes.LIGHTNING_BOLT.create(level, EntitySpawnReason.EVENT);
+        bolt.setId(FIRST_ID + 2);
+        bolt.snapTo(15.5, 64.0, 0.5);
+        // 第二次闪光在第 12 刻，首击后的伤害冷却已降到可再次扣血。
+        // This seed delays the next flash until tick 12, when equal damage can land again.
+        setRandom(bolt, 489L);
+        putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "flashes", 1);
+        putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "life", 2);
+        add.accept(bolt);
+
+        JsonArray frames = new JsonArray();
+        for (int tick = 1; tick <= 14; tick++) {
+            for (ServerPlayer player : players) {
+                if (player.damageCooldownTime > 0) player.damageCooldownTime--;
+            }
+            if (tick == 2) players.get(3).setPos(18.0, 64.0, 0.5);
+            level.gameTime++;
+            level.gameEventLog.clear();
+            level.lightningCandidateIds = new ArrayList<>();
+            level.lightningReceiverIds = new ArrayList<>();
+            bolt.commonTick();
+            bolt.tick();
+
+            List<Integer> expected = switch (tick) {
+                case 1 -> List.of(1, 2, 3, FIRST_ID + 1);
+                case 2, 12, 13 -> List.of(1, 2, 3, FIRST_ID + 1, 4);
+                case 14 -> List.of(5, 7);
+                default -> List.of();
+            };
+            if (!level.lightningCandidateIds.equals(expected)) {
+                throw new IllegalStateException("lightning candidates " + tick + ": " + level.lightningCandidateIds);
+            }
+            JsonObject frame = new JsonObject();
+            JsonArray receivers = new JsonArray();
+            level.lightningReceiverIds.forEach(receivers::add);
+            frame.add("receivers", receivers);
+            JsonArray candidates = new JsonArray();
+            level.lightningCandidateIds.forEach(candidates::add);
+            frame.add("candidates", candidates);
+            JsonArray states = new JsonArray();
+            for (ServerPlayer player : players) {
+                JsonArray state = new JsonArray();
+                state.add(Float.floatToRawIntBits(player.getHealth()));
+                state.add(player.damageCooldownTime);
+                state.add(player.getRemainingFireTicks());
+                state.add(player.getTicksFrozen());
+                states.add(state);
+            }
+            frame.add("players", states);
+            frame.addProperty("dyingFire", dying.getRemainingFireTicks());
+            JsonArray events = new JsonArray();
+            level.gameEventLog.forEach(events::add);
+            frame.add("events", events);
+            frames.add(frame);
+        }
+        JsonObject scene = new JsonObject();
+        scene.addProperty("type", "lightningCandidates");
+        scene.add("frames", frames);
+        out.write(scene.toString());
+        out.write('\n');
+        return 1;
+    }
+
     /** 闪电自己对拍：构造、逐刻的 life / flashes / 实体随机源，以及第一刻引火后场景方块。 */
     private static int playLightning(Official official, Writer out, String only) throws Exception {
         int cases = 0;
@@ -44539,7 +44656,8 @@ public final class MobOracle {
     private static int playThunder(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         if (only == null || only.startsWith("thunder_target")) {
-            for (String name : List.of("thunder_target_sections", "thunder_target_straddling")) {
+            for (String name : List.of("thunder_target_sections", "thunder_target_straddling",
+                    "thunder_target_dying", "thunder_target_player_edge", "thunder_target_spectator")) {
                 if (only == null || name.startsWith(only)) cases += playThunderTarget(official, out, name);
             }
         }
@@ -44795,9 +44913,32 @@ public final class MobOracle {
                     .append(pos.getZ()).append(',').append(Block.getId(level.blocks.get(keys[i]))).append(']');
         }
         blockJson.append(']');
-        double[][] at = straddling
-                ? new double[][] {{15.9, 64.0, 2.5}, {17.5, 64.0, 2.5}}
-                : new double[][] {{0.5, 64.0, 0.5}, {1.5, 64.0, 0.5}, {17.5, 64.0, 0.5}, {18.5, 64.0, 0.5}};
+        boolean dying = name.endsWith("_dying");
+        boolean playerEdge = name.endsWith("_player_edge");
+        boolean spectator = name.endsWith("_spectator");
+        JsonArray players = new JsonArray();
+        if (playerEdge || spectator) {
+            double x = playerEdge ? 19.2 : 17.5;
+            ServerPlayer player = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, 2L), "ThunderTarget"), ClientInformation.createDefault());
+            player.setId(1);
+            player.snapTo(x, 64.0, 2.5, 0.0F, 0.0F);
+            put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode, "gameModeForPlayer",
+                    spectator ? GameType.SPECTATOR : GameType.SURVIVAL);
+            level.playersList().add(player);
+            lookup.add(player);
+            storage.getOrCreateSection(net.minecraft.core.SectionPos.asLong(player.blockPosition())).add(player);
+            JsonObject spec = new JsonObject();
+            spec.addProperty("x", x);
+            spec.addProperty("spectator", spectator);
+            players.add(spec);
+        }
+        double[][] at = switch (name) {
+            case "thunder_target_straddling" -> new double[][] {{15.9, 64.0, 2.5}, {17.5, 64.0, 2.5}};
+            case "thunder_target_dying", "thunder_target_spectator" -> new double[][] {{13.5, 64.0, 2.5}};
+            case "thunder_target_player_edge" -> new double[0][];
+            default -> new double[][] {{0.5, 64.0, 0.5}, {1.5, 64.0, 0.5}, {17.5, 64.0, 0.5}, {18.5, 64.0, 0.5}};
+        };
         StringBuilder mobs = new StringBuilder("[");
         for (int i = 0; i < at.length; i++) {
             if (i > 0) mobs.append(',');
@@ -44807,29 +44948,35 @@ public final class MobOracle {
             setRandom(cow, 900L + i);
             cow.snapTo(at[i][0], at[i][1], at[i][2], 0.0F, 0.0F);
             cow.setNoAi(true);
+            if (dying) cow.setHealth(0.0F);
             lookup.add(cow);
             storage.getOrCreateSection(net.minecraft.core.SectionPos.asLong(cow.blockPosition())).add(cow);
             mobs.append('[').append(Double.doubleToRawLongBits(at[i][0])).append(',')
                     .append(Double.doubleToRawLongBits(at[i][1])).append(',')
                     .append(Double.doubleToRawLongBits(at[i][2])).append(",0,")
-                    .append(900L + i).append(",0]");
+                    .append(900L + i).append(",0,").append(Float.floatToRawIntBits(cow.getHealth())).append(']');
         }
         mobs.append(']');
         // `findLightningTargetAround` 是 protected，用反射调。 rolled 是 chunk (0,0) 的一格。
         Method find = ServerLevel.class.getDeclaredMethod("findLightningTargetAround", BlockPos.class);
         find.setAccessible(true);
-        BlockPos rolled = straddling ? new BlockPos(15, 64, 2) : new BlockPos(8, 64, 0);
+        BlockPos rolled = name.endsWith("_sections") ? new BlockPos(8, 64, 0) : new BlockPos(15, 64, 2);
         BlockPos top = level.getHeightmapPos(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, rolled);
         AABB area = AABB.encapsulatingFullBlocks(top, top.atY(level.getMaxY() + 1)).inflate(3.0);
         int candidates = level.getEntitiesOfClass(LivingEntity.class, area,
                 mob -> mob.isAlive() && level.canSeeSky(mob.blockPosition())).size();
         level.getRandom().setSeed(seed);
         BlockPos target = (BlockPos) find.invoke(level, rolled);
-        if (straddling && (candidates != 2 || target.getX() != 17)) throw new IllegalStateException(name);
+        if (straddling && (candidates != 2 || target.getX() != 17)
+                || dying && (candidates != 0 || !target.equals(top))
+                || playerEdge && (candidates != 1 || target.getX() != 19)
+                || spectator && (candidates != 2 || target.getX() != 17)) {
+            throw new IllegalStateException(name + ": " + candidates + " candidates, target " + target);
+        }
         out.write("{\"type\":\"thunderTarget\",\"name\":" + jsonString(name)
                 + ",\"firstId\":" + FIRST_ID + ",\"seed\":" + seed
                 + ",\"rolled\":[" + rolled.getX() + ",64," + rolled.getZ() + "]"
-                + ",\"blocks\":" + blockJson + ",\"mobs\":" + mobs
+                + ",\"blocks\":" + blockJson + ",\"mobs\":" + mobs + ",\"players\":" + players
                 + ",\"target\":[" + target.getX() + "," + target.getY() + "," + target.getZ() + "]"
                 + ",\"randomSeed\":" + levelSeed(level) + ",\"candidates\":" + candidates + "}\n");
         return 1;
@@ -47233,6 +47380,25 @@ public final class MobOracle {
         @Override
         public Collection<EnderDragonPart> dragonParts() {
             return List.of();
+        }
+
+        private List<Integer> lightningCandidateIds;
+        private List<Integer> lightningReceiverIds;
+
+        @Override
+        public List<ServerPlayer> getPlayers(java.util.function.Predicate<? super ServerPlayer> filter) {
+            List<ServerPlayer> players = super.getPlayers(filter);
+            if (lightningReceiverIds != null) players.forEach(player -> lightningReceiverIds.add(player.getId()));
+            return players;
+        }
+
+        @Override
+        public List<Entity> getEntities(Entity except, AABB area, java.util.function.Predicate<? super Entity> filter) {
+            List<Entity> entities = super.getEntities(except, area, filter);
+            if (lightningCandidateIds != null && except instanceof net.minecraft.world.entity.LightningBolt) {
+                entities.forEach(entity -> lightningCandidateIds.add(entity.getId()));
+            }
+            return entities;
         }
 
         private LevelEntityGetter<Entity> sectionEntities;

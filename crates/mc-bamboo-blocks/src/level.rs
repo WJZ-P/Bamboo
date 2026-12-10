@@ -2387,6 +2387,13 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// `Entity.thunderHit` 写玩家火刻。返回 `false` 时改由游戏层落地。
+    ///
+    /// Update a player's fire timer for `Entity.thunderHit`. Returns `false` to defer to the game layer.
+    fn lightning_fire_player_now(&mut self, _target: EntityUid) -> bool {
+        false
+    }
+
     /// 精确驱动当场给玩家挂一个状态效果（药水箭命中）。`false` 表示不能当场做，
     /// 调用方改成延后的 [`Effect::PlayerEffect`]。
     ///
@@ -4001,6 +4008,8 @@ pub enum Effect {
     },
     /// `Zombie.doHurtTarget` 的着火传染打到玩家：`igniteForTicks(ticks)`。
     IgnitePlayer { target: EntityUid, ticks: i32 },
+    /// 闪电命中玩家的火刻更新。 / Fire timer update from a lightning hit on a player.
+    LightningFirePlayer { target: EntityUid },
     /// 药水箭 / 光灵箭命中玩家：`LivingEntity.addEffect`。瞬间效果由游戏层当场结算。
     ///
     /// A tipped or spectral arrow hit a player: `LivingEntity.addEffect`.
