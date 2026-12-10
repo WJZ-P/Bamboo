@@ -32,6 +32,7 @@ use crate::{
 
 mod fuzz;
 mod inbound_order;
+mod melee;
 
 pub(crate) const QUOTA: usize = 4096;
 pub(crate) const SPAWN_X: f64 = 8.5;
