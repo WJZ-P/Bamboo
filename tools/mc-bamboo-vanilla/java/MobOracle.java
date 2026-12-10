@@ -34086,6 +34086,8 @@ public final class MobOracle {
                 {"piglin_near", EntityTypes.PIGLIN, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 6.0, true},
                 {"brute_far", EntityTypes.PIGLIN_BRUTE, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 12.0, false},
                 {"brute_near", EntityTypes.PIGLIN_BRUTE, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 6.0, true},
+                {"piglin_keeps_target", EntityTypes.PIGLIN, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 12.0, true},
+                {"brute_keeps_target", EntityTypes.PIGLIN_BRUTE, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 12.0, true},
         };
         int written = 0;
         for (Object[] spec : specs) {
@@ -34095,6 +34097,7 @@ public final class MobOracle {
             Item item = (Item) spec[2];
             EquipmentSlot slot = (EquipmentSlot) spec[3];
             double distance = (double) spec[4];
+            boolean keepsTarget = name.endsWith("_keeps_target");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.netherScene = true;
@@ -34113,19 +34116,25 @@ public final class MobOracle {
                     new GameProfile(new UUID(1L, 2L), "VisibilityOracle"), ClientInformation.createDefault());
             player.setId(FIRST_ID + 1024);
             player.setPos(0.5 + distance, 64.0, 0.5);
-            player.setItemSlot(slot, new ItemStack(item));
+            if (!keepsTarget) player.setItemSlot(slot, new ItemStack(item));
             world.playersList().add(player);
             world.tracked.add(player);
             boolean targeted = false;
-            for (int tick = 1; tick <= 80; tick++) {
+            for (int tick = 1; tick <= (keepsTarget ? 120 : 80); tick++) {
                 world.gameTime = 1000L + tick;
                 mob.setPos(0.5, 64.0, 0.5);
                 mob.setDeltaMovement(Vec3.ZERO);
                 mob.commonTick();
                 mob.tick();
-                if (mob.getTarget() == player) {
-                    targeted = true;
+                boolean currentTarget = mob.getTarget() == player;
+                if (keepsTarget && targeted && !currentTarget) {
+                    targeted = false;
                     break;
+                }
+                if (currentTarget && !targeted) {
+                    targeted = true;
+                    if (!keepsTarget) break;
+                    player.setItemSlot(slot, new ItemStack(item));
                 }
             }
             if (targeted != (boolean) spec[5]) {

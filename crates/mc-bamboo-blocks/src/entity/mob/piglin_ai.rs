@@ -3425,10 +3425,10 @@ fn brain_can_see(
     let Some(mob) = entity.kind.mob() else {
         return false;
     };
-    let Some(MemoryValue::Visible(visible)) = mob
-        .brain
-        .as_ref()
-        .and_then(|brain| brain.memories.get(NearestVisibleLivingEntities))
+    let Some(brain) = &mob.brain else {
+        return false;
+    };
+    let Some(MemoryValue::Visible(visible)) = brain.memories.get(NearestVisibleLivingEntities)
     else {
         return false;
     };
@@ -3444,7 +3444,8 @@ fn brain_can_see(
     }
     let mut probe = mob.clone();
     let view = super::brain::sensor::player_view(player);
-    let seen = super::brain::sensor::is_entity_targetable_in(entity, &mut probe, &*world, &view);
+    let current_target = brain.memories.entity(AttackTarget) == Some(player.uid);
+    let seen = sensor::is_entity_targetable_in(entity, &mut probe, &*world, &view, current_target);
     let sensed = probe
         .seen
         .iter()

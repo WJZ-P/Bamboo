@@ -508,14 +508,17 @@ fn mob_view(
 }
 
 /// `Sensor.isEntityTargetable` 用的 `TARGET_CONDITIONS`（非战斗、看视线、测隐身，
-/// 距离是跟随距离）。官方那个距离是全局静态的、跟着最后一个扫描的生物变；
+/// 距离是跟随距离）。已经记为攻击目标时跳过可见度修正。官方那个距离是全局静态的、
+/// 跟着最后一个扫描的生物变；
 /// 这里用自己的跟随距离。
 ///
 /// The `TARGET_CONDITIONS` behind `Sensor.isEntityTargetable` (non-combat, line of
-/// sight, invisibility test, follow range). Vanilla keeps that range in a global static
+/// sight, visibility modifiers, follow range). The current attack target ignores the modifiers.
+/// Vanilla keeps that range in a global static
 /// updated by whichever mob scanned last; Bamboo uses the mob's own follow range.
 fn is_entity_targetable(cx: &mut Cx, view: &LivingView) -> bool {
-    is_entity_targetable_in(cx.me, cx.mob, cx.ctx.blocks(), view)
+    let current_target = cx.memories.entity(MemoryType::AttackTarget) == Some(view.uid);
+    is_entity_targetable_in(cx.me, cx.mob, cx.ctx.blocks(), view, current_target)
 }
 
 /// [`is_entity_targetable`] 不经过大脑上下文的版本：世界层（比如 `angerNearbyPiglins`）
@@ -528,13 +531,18 @@ pub(crate) fn is_entity_targetable_in(
     mob: &mut super::super::Mob,
     blocks: &dyn crate::entity::ctx::BlockView,
     view: &LivingView,
+    current_target: bool,
 ) -> bool {
     if view.uid == me.id || !view.alive || view.spectator {
         return false;
     }
     let range = mob.attributes.value(attribute::FOLLOW_RANGE);
     if range > 0.0 {
-        let visibility = view.visibility_percent(blocks, mob.mob_type.entity_type());
+        let visibility = if current_target {
+            1.0
+        } else {
+            view.visibility_percent(blocks, mob.mob_type.entity_type())
+        };
         let limit = mth::java_max(range * visibility, 2.0);
         if me.position.distance_to_sqr(view.position) > limit * limit {
             return false;
@@ -668,7 +676,10 @@ pub(crate) fn find_all_visible_in(
             let visible = match cached {
                 Some(cached) => cached,
                 None => {
-                    let result = is_entity_targetable_in(me, mob, ctx.blocks(), &view);
+                    let current_target =
+                        brain.memories.entity(MemoryType::AttackTarget) == Some(uid);
+                    let result =
+                        is_entity_targetable_in(me, mob, ctx.blocks(), &view, current_target);
                     if let Some(MemoryValue::Visible(visible)) = brain
                         .memories
                         .get_mut(MemoryType::NearestVisibleLivingEntities)

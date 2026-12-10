@@ -54,7 +54,10 @@ impl Report {
                 creative: false,
             }],
         );
-        game.equip(player, slot, ItemStack::new(case.item, 1));
+        let keeps_target = case.name.ends_with("_keeps_target");
+        if !keeps_target {
+            game.equip(player, slot, ItemStack::new(case.item, 1));
+        }
         level.game = Some(game);
         let mut ticks = BlockTicks::default();
         let start = Vec3::new(0.5, 64.0, 0.5);
@@ -71,7 +74,7 @@ impl Report {
             uid
         };
         let mut targeted = false;
-        for tick in 1..=80 {
+        for tick in 1..=if keeps_target { 120 } else { 80 } {
             ticks.set_time(1000 + tick);
             let mut world = World::new(&mut level, &mut ticks);
             world.with_entity_mut(uid, &mut |e| {
@@ -81,15 +84,25 @@ impl Report {
             let Some(entity) = world.tick_one_entity_kept(uid) else {
                 break;
             };
-            if entity.kind.mob().is_some_and(|mob| {
+            let current_target = entity.kind.mob().is_some_and(|mob| {
                 let target = mob
                     .brain
                     .as_ref()
                     .and_then(|brain| brain.memories.entity(MemoryType::AttackTarget));
                 target.or(mob.target) == Some(player)
-            }) {
-                targeted = true;
+            });
+            if keeps_target && targeted && !current_target {
+                targeted = false;
                 break;
+            }
+            if current_target && !targeted {
+                targeted = true;
+                if !keeps_target {
+                    break;
+                }
+                if let Some(game) = &mut level.game {
+                    game.equip(player, slot, ItemStack::new(case.item, 1));
+                }
             }
         }
         self.steps += 1;
