@@ -3361,6 +3361,37 @@ impl<'a> World<'a> {
         });
     }
 
+    /// 船或矿车已挂好乘客关系：发上车事件，再按 `Mob.startRiding` 解开生物的拴绳。
+    /// After a boat or minecart links a passenger, emit the mount effects before
+    /// dropping a leashed mob's lead, as in `Mob.startRiding`.
+    pub(crate) fn finish_vehicle_pickup(
+        &mut self,
+        position: Vec3,
+        passenger: EntityUid,
+        vehicle: EntityUid,
+    ) {
+        use crate::entity::mob::leash;
+
+        self.game_event(
+            crate::game_event::GameEvent::EntityMount,
+            position,
+            crate::game_event::dispatch::EventContext {
+                source_entity: Some(passenger),
+                ..Default::default()
+            },
+        );
+        self.effects.push(Effect::StartedRiding { vehicle });
+        let mut drop = None;
+        self.with_entity_mut(passenger, &mut |entity| {
+            drop = entity
+                .with_mob(|me, mob| leash::begin_drop_leash(me, mob))
+                .flatten();
+        });
+        if let Some(drop) = drop {
+            leash::finish_drop_leash(self, drop);
+        }
+    }
+
     /// `LivingEntity.startRiding(vehicle)`（`force = false`）：骑手 `me` 正被驱动拿在手里。
     /// 按 `Entity.startRiding` 的顺序：已经骑着它就算了；载具得能接受乘客；
     /// 不能成环；`canRide`（冷却已过，生物不潜行）；`canAddPassenger`（载具现在没有乘客）。
@@ -5691,8 +5722,12 @@ impl<'a> World<'a> {
                     let kind = mob.mob_type;
                     let offspring = if kind == crate::entity::mob::MobType::Fox {
                         crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
-                    } else if crate::entity::mob::squid::is_squid(kind) {
-                        crate::entity::mob::squid::spawn_from_egg(self, me, kind, request)
+                    } else if kind == crate::entity::mob::MobType::Sniffer
+                        || crate::entity::mob::squid::is_squid(kind)
+                    {
+                        crate::entity::mob::spawn::spawn_same_type_offspring_from_egg(
+                            self, me, kind, request,
+                        )
                     } else {
                         None
                     };

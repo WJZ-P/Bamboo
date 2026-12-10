@@ -88,6 +88,9 @@ pub(super) struct PlayerEventsCase {
     /// z*8, volume bits, pitch bits]`.
     #[serde(default)]
     heard: Vec<Vec<[i64; 7]>>,
+    /// 逐刻每名玩家完成的场景进度。 / Scene advancements completed per player and tick.
+    #[serde(default)]
+    awarded: Vec<Vec<Vec<String>>>,
     /// 场景的其余部分（刻数、方块、玩家、实体、动作），原样交给游戏层。
     /// The rest of the scene (ticks, blocks, players, entities, actions), handed on as is.
     #[serde(flatten)]
@@ -329,6 +332,16 @@ impl Report {
                         "{name} tick {}: official menus {menus:?}, bamboo {:?}",
                         index + 1,
                         tick.menus
+                    ));
+                }
+            }
+            if !case.awarded.is_empty() {
+                let awarded = case.awarded.get(index).map_or(&[][..], Vec::as_slice);
+                if awarded != tick.awarded.as_slice() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official awarded {awarded:?}, bamboo {:?}",
+                        index + 1,
+                        tick.awarded
                     ));
                 }
             }

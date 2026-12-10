@@ -21,8 +21,14 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicLong;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import java.util.function.Consumer;
 import net.minecraft.SharedConstants;
+import net.minecraft.advancements.Advancement;
+import net.minecraft.advancements.AdvancementHolder;
+import net.minecraft.advancements.triggers.CriteriaTriggers;
+import net.minecraft.advancements.triggers.PlayerInteractTrigger;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
@@ -35308,6 +35314,7 @@ public final class MobOracle {
             final List<JsonObject> players = new ArrayList<>();
             final List<JsonObject> entities = new ArrayList<>();
             final List<JsonObject> actions = new ArrayList<>();
+            final JsonObject advancements = new JsonObject();
             int difficulty = 2;
             /**
              * 逐刻比的方块格子；非空时每刻还比每名玩家的 `getRemainingFireTicks()`。
@@ -35688,7 +35695,10 @@ public final class MobOracle {
             fire(all);
             freezing(all);
             goldenDandelion(all);
+            sulfurCubeBabyBucket(all);
             hands(all);
+            interactionReach(all);
+            villagerInteraction(all);
             boatPickup(all);
             dripleaf(all);
             honey(all);
@@ -35780,6 +35790,20 @@ public final class MobOracle {
             }
         }
 
+        private static void sulfurCubeBabyBucket(List<Sc> all) {
+            // 幼年分支先返回，空桶要等到成年分支才会处理。
+            // The baby branch returns before the adult branch can handle an empty bucket.
+            for (boolean locked : new boolean[] {false, true}) {
+                Sc scene = new Sc(locked ? "sulfur_cube_baby_bucket_locked" : "sulfur_cube_baby_bucket", 1);
+                scene.mobs = true;
+                scene.hear.add("item.bucket.fill_sulfur_cube");
+                scene.entity((locked ? "baby_locked:" : "baby:") + "sulfur_cube", 5.5, 64.0, 0.5);
+                give(scene.player(), "main", Items.BUCKET, 1);
+                scene.interact(1, 0, 0, MAIN, false);
+                all.add(scene);
+            }
+        }
+
         /**
          * 一个交互包只用包里那只手（`ServerGamePacketListenerImpl.handleInteract` →
          * `Player.interactOn(entity, hand)`）。原版客户端先发主手；客户端预判主手没消耗动作，再
@@ -35824,6 +35848,75 @@ public final class MobOracle {
             give(dandelion.player(), "off", Items.GOLDEN_DANDELION, 2);
             dandelion.interact(2, 0, 0, MAIN, false).interact(2, 0, 0, OFF, false);
             all.add(dandelion);
+        }
+
+        private static void interactionReach(List<Sc> all) {
+            // 玩家眼睛在 x=2.5，快乐恶魂的半宽为 2。边缘距离正好为 6 时不接受交互。
+            // The player's eye is at x=2.5 and the happy ghast's half-width is 2.
+            // A distance of exactly 6 to the edge does not allow an interaction.
+            for (double x : new double[] {10.25, 10.5, 10.75}) {
+                Sc ghast = new Sc("interaction_reach_happy_ghast_" + x, 1);
+                ghast.mobs = true;
+                ghast.entity("happy_ghast", x, 64.0, 0.5);
+                give(ghast.player(), "main", Items.HARNESS.white(), 1);
+                ghast.interact(1, 0, 0, MAIN, false);
+                all.add(ghast);
+            }
+
+            Sc horse = new Sc("interaction_reach_horse", 1);
+            horse.mobs = true;
+            horse.entity("horse_wild", 9.1, 64.0, 0.5);
+            give(horse.player(), "main", Items.WHEAT, 1);
+            horse.interact(1, 0, 0, MAIN, false);
+            all.add(horse);
+
+            // 小牛在可达的那格里，但眼睛到小牛碰撞箱的距离超过 6。
+            // The calf is in a reachable block, but its box is over 6 blocks from the eye.
+            Sc calf = new Sc("interaction_reach_calf", 1);
+            calf.mobs = true;
+            calf.entity("baby:cow", 8.95, 64.0, 0.5);
+            give(calf.player(), "main", Items.WHEAT, 1);
+            calf.interact(1, 0, 0, MAIN, false);
+            all.add(calf);
+        }
+
+        private static void villagerInteraction(List<Sc> all) {
+            for (String kind : new String[] {
+                    "baby:villager", "villager", "villager_farmer", "villager_farmer_sneaking",
+                    "villager_dead", "spectator"
+            }) {
+                boolean spectator = kind.equals("spectator");
+                boolean farmer = kind.startsWith("villager_farmer");
+                Sc scene = new Sc("villager_interaction_" + kind.replace(':', '_'), 1);
+                String entity = farmer ? "villager_farmer" : spectator ? "villager" : kind;
+                scene.entity(entity, 5.5, 64.0, 0.5);
+                scene.menus = true;
+                JsonObject player = scene.player();
+                if (spectator) player.addProperty("mode", 3);
+                boolean offhand = kind.equals("villager");
+                if (offhand) {
+                    give(player, "main", Items.APPLE, 1);
+                    give(player, "off", Items.STICK, 2);
+                } else if (farmer) {
+                    give(player, "main", Items.STICK, 2);
+                }
+                scene.interact(1, 0, 0, offhand ? OFF : MAIN, kind.endsWith("_sneaking"));
+                interactionCriterion(scene, "test:any", "{}");
+                interactionCriterion(scene, "test:empty", "{\"item\":{\"count\":0}}");
+                interactionCriterion(scene, "test:sticks", "{\"item\":{\"items\":\"minecraft:stick\",\"count\":2}}");
+                all.add(scene);
+            }
+        }
+
+        private static void interactionCriterion(Sc scene, String name, String conditions) {
+            JsonObject criterion = new JsonObject();
+            criterion.addProperty("trigger", "minecraft:player_interacted_with_entity");
+            criterion.add("conditions", JsonParser.parseString(conditions));
+            JsonObject criteria = new JsonObject();
+            criteria.add("interact", criterion);
+            JsonObject advancement = new JsonObject();
+            advancement.add("criteria", criteria);
+            scene.advancements.add(name, advancement);
         }
 
         private static void brokenContainers(List<Sc> all) {
@@ -37288,6 +37381,22 @@ public final class MobOracle {
                     horse.setNoAi(true);
                     yield horse;
                 }
+                case "villager", "villager_farmer", "villager_dead" -> {
+                    var villager = EntityTypes.VILLAGER.create(world, EntitySpawnReason.COMMAND);
+                    villager.setNoAi(true);
+                    if (kind.equals("villager_dead")) villager.setHealth(0);
+                    if (kind.equals("villager_farmer")) {
+                        var profession = official.registries.lookupOrThrow(Registries.VILLAGER_PROFESSION)
+                                .getOrThrow(net.minecraft.world.entity.npc.villager.VillagerProfession.FARMER);
+                        villager.setVillagerData(villager.getVillagerData().withProfession(profession));
+                    }
+                    yield villager;
+                }
+                case "happy_ghast" -> {
+                    Mob mob = EntityTypes.HAPPY_GHAST.create(world, EntitySpawnReason.COMMAND);
+                    mob.setNoAi(true);
+                    yield mob;
+                }
                 case "pig", "pig_saddled" -> {
                     var pig = (net.minecraft.world.entity.animal.pig.Pig)
                             EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
@@ -37377,6 +37486,41 @@ public final class MobOracle {
             return entity;
         }
 
+        /** 由官方判据判断点击，记录完成的进度。 / Let the official criteria evaluate each click. */
+        private static final class InteractionAdvancements extends PlayerAdvancements {
+            private InteractionAdvancements() {
+                super(null, null, null, null, null);
+            }
+
+            java.util.Set<String> awarded;
+
+            @Override
+            public boolean award(AdvancementHolder advancement, String criterion) {
+                return awarded.add(advancement.id().toString());
+            }
+
+            @Override
+            public void flushDirty(ServerPlayer player, boolean showAdvancements) {}
+        }
+
+        private static void listenForInteractions(Official official, Sc scene, ServerPlayer player) throws Exception {
+            var recorder = allocate(InteractionAdvancements.class);
+            recorder.awarded = new java.util.TreeSet<>();
+            var listeners = new java.util.LinkedHashMap<PlayerAdvancements.TriggerInstanceKey,
+                    PlayerInteractTrigger.TriggerInstance>();
+            var ops = official.registries.createSerializationContext(JsonOps.INSTANCE);
+            for (var entry : scene.advancements.entrySet()) {
+                var advancement = Advancement.CODEC.parse(ops, entry.getValue()).getOrThrow();
+                var holder = new AdvancementHolder(Identifier.parse(entry.getKey()), advancement);
+                var criterion = advancement.criteria().get("interact").triggerInstance();
+                listeners.put(new PlayerAdvancements.TriggerInstanceKey(holder, "interact"),
+                        (PlayerInteractTrigger.TriggerInstance) criterion);
+            }
+            put(PlayerAdvancements.class, recorder, "activeTriggers",
+                    java.util.Map.of(CriteriaTriggers.PLAYER_INTERACTED_WITH_ENTITY, listeners));
+            put(ServerPlayer.class, player, "advancements", recorder);
+        }
+
         private static String run(Official official, Sc scene) throws Exception {
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.byId(scene.difficulty);
@@ -37454,6 +37598,7 @@ public final class MobOracle {
                 connection.bytes = new Bytes(official.registries);
                 connection.official = true;
                 put(ServerPlayer.class, player, "connection", connection);
+                if (!scene.advancements.isEmpty()) listenForInteractions(official, scene, player);
                 player.setGameMode(GameType.byId(spec.get("mode").getAsInt()));
                 player.setHealth(spec.get("health").getAsFloat());
                 player.getFoodData().setFoodLevel(spec.get("food").getAsInt());
@@ -37528,6 +37673,7 @@ public final class MobOracle {
             JsonArray ages = new JsonArray();
             JsonArray hands = new JsonArray();
             JsonArray heardTicks = new JsonArray();
+            JsonArray awardedTicks = new JsonArray();
             java.util.Set<Integer> hearIds = new java.util.HashSet<>();
             for (String name : scene.hear) {
                 hearIds.add(BuiltInRegistries.SOUND_EVENT.getId(
@@ -37724,6 +37870,15 @@ public final class MobOracle {
                 }
                 world.gameEventLog.clear();
                 ticks.add(events);
+                if (!scene.advancements.isEmpty()) {
+                    JsonArray awardedTick = new JsonArray();
+                    for (ServerPlayer player : players) {
+                        JsonArray awarded = new JsonArray();
+                        ((InteractionAdvancements) player.getAdvancements()).awarded.forEach(awarded::add);
+                        awardedTick.add(awarded);
+                    }
+                    awardedTicks.add(awardedTick);
+                }
                 if (scene.mobs) {
                     // 每个实体 [年龄, 锁年龄 1/0, 持久化 1/0]；不是 `AgeableMob` 的年龄和锁记 0。
                     // Per entity [age, age locked 1/0, persistent 1/0]; age and lock are 0 for
@@ -37837,6 +37992,10 @@ public final class MobOracle {
             scene.actions.forEach(actionRows::add);
             row.add("actions", actionRows);
             row.add("events", ticks);
+            if (!scene.advancements.isEmpty()) {
+                row.add("advancements", scene.advancements);
+                row.add("awarded", awardedTicks);
+            }
             if (!scene.watch.isEmpty()) {
                 JsonArray watchRows = new JsonArray();
                 for (int[] at : scene.watch) watchRows.add(spawnInts(at[0], at[1], at[2]));

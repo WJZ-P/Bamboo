@@ -13,7 +13,10 @@
 //! on the official side. Only direct damage from the world and directly moving a player are
 //! not client packets; those call the game layer's production entries.
 
-use std::sync::{Arc, Mutex, atomic::AtomicUsize};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, atomic::AtomicUsize},
+};
 
 use mc_bamboo_blocks::{
     entity::{
@@ -114,6 +117,8 @@ pub struct PlayerEventTick {
     /// scene has it, each `[sound id, source ordinal, x*8, y*8, z*8, volume bits, pitch bits]`
     /// (as in the packet).
     pub heard: Vec<[i64; 7]>,
+    /// 每名玩家已完成的场景进度。 / Completed scene advancements for each player.
+    pub awarded: Vec<Vec<String>>,
 }
 
 /// 官方一侧假世界的起始 `gameTime`（`MobOracle.START_TIME`）。
@@ -374,6 +379,27 @@ fn entity(spec: &Value) -> Result<Entity, String> {
                 }
             });
             horse
+        }
+        "villager" | "villager_farmer" | "villager_dead" => {
+            let mut villager = Entity::by_mob_type(MobType::Villager, at);
+            let farmer = mc_bamboo_data::villager::profession_id("minecraft:farmer");
+            villager.with_mob(|_, mob| {
+                mob.no_ai = true;
+                if kind == "villager_farmer"
+                    && let Some(profession) = farmer
+                {
+                    mob.villager.set_profession(profession);
+                }
+                if kind == "villager_dead" {
+                    mob.health = 0.0;
+                }
+            });
+            villager
+        }
+        "happy_ghast" => {
+            let mut ghast = Entity::by_mob_type(MobType::HappyGhast, at);
+            ghast.with_mob(|_, mob| mob.no_ai = true);
+            ghast
         }
         "pig" | "pig_saddled" => {
             let mut pig = Entity::by_mob_type(MobType::Pig, at);
@@ -671,6 +697,20 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
     // （`gameTime - |LastPoseTick|`）跟着它算。
     // The official fake level starts at `gameTime = 1000` and adds one at the start of each
     // tick; a camel's pose time (`gameTime - |LastPoseTick|`) follows it.
+    let definitions: BTreeMap<String, Value> = scene
+        .get("advancements")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    if !definitions.is_empty() {
+        let tree = mc_bamboo_advancements::AdvancementTree::from_definitions(&definitions)
+            .map_err(|error| error.to_string())?;
+        world.master.global.packs.data = Arc::new(crate::datapack::DataGeneration {
+            advancements: crate::datapack::advancements::AdvancementSource::from_tree(tree),
+            ..Default::default()
+        });
+    }
     world.master.global.restore_game_time(START_TIME);
     let time = world.master.global.time();
     world.islands.region.start_clock(time);
@@ -776,6 +816,11 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 }
             }
             player.motion.mark_loaded();
+            if !definitions.is_empty() {
+                player
+                    .advancements
+                    .rebuild_listeners(region.global.data.advancements.tree());
+            }
             let (sender, player_inbox) = inbox.player_channel();
             player.inbox = player_inbox;
             if freeze_trace || index == 0 && hear.is_some() {
@@ -1218,7 +1263,30 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 (ages, hands, heard)
             }
         };
+        let awarded = if definitions.is_empty() {
+            Vec::new()
+        } else {
+            let tree = region.global.data.advancements.tree();
+            senders
+                .iter()
+                .map(|(id, _)| {
+                    let Some(player) = region.players.get(id) else {
+                        return Vec::new();
+                    };
+                    definitions
+                        .keys()
+                        .filter(|key| {
+                            tree.index(key)
+                                .and_then(|index| player.advancements.progress.get(&index))
+                                .is_some_and(|progress| progress.is_done())
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .collect()
+        };
         out.push(PlayerEventTick {
+            awarded,
             events,
             fires,
             frozens,

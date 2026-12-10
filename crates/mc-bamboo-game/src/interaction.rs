@@ -2781,6 +2781,25 @@ pub(crate) fn on_interact_entity(
     );
 }
 
+fn record_interacted_with_entity(
+    region: &mut Region,
+    id: PlayerId,
+    entity_id: i32,
+    item: serde_json::Value,
+) {
+    let payload = serde_json::json!({
+        "item": item,
+        "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
+        "player": crate::advancement_triggers::player_descriptor(region, id),
+    });
+    crate::advancement_triggers::record(
+        region,
+        id,
+        "minecraft:player_interacted_with_entity",
+        payload,
+    );
+}
+
 /// `ServerGamePacketListenerImpl.handleInteract`：带 `INTERACT_AT` 的点击位置。
 ///
 /// `ServerGamePacketListenerImpl.handleInteract`: with the `INTERACT_AT` hit point.
@@ -2831,6 +2850,22 @@ pub(crate) fn on_interact_entity_at(
     let Some(target) = region.entities.public_at(entity_id) else {
         return;
     };
+    if target.removed
+        || !region
+            .global
+            .world_border
+            .is_within_bounds_pos(target.block_position())
+    {
+        return;
+    }
+    let eye = Vec3::new(position.x, position.y + eye_height, position.z);
+    let range = entity_reach + 3.0;
+    // 大实体的碰撞箱会伸出所在方块，按眼睛到碰撞箱的最短距离判断。
+    // Large entities extend past their block, so measure from the eye to the nearest point on the box.
+    let within_reach = target.bounding_box().distance_to_sqr(eye) < range * range;
+    if !within_reach {
+        return;
+    }
     let is_knot = matches!(
         target.kind,
         mc_bamboo_blocks::entity::KindPublic::LeashKnot { .. }
@@ -2858,14 +2893,12 @@ pub(crate) fn on_interact_entity_at(
         _ => None,
     };
     let target_position = target.position;
-    let target_removed = target.removed;
     let target_is_mob = matches!(target.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_));
     let boat_is_chest = matches!(
         &target.kind,
         mc_bamboo_blocks::entity::KindPublic::Boat(boat)
             if mc_bamboo_blocks::entity::boat::is_chest(boat.entity_type)
     );
-    let target_bounds = target.bounding_box();
     let is_decor_target = matches!(
         &target.kind,
         mc_bamboo_blocks::entity::KindPublic::Cushion(_)
@@ -2874,15 +2907,6 @@ pub(crate) fn on_interact_entity_at(
         mc_bamboo_blocks::entity::KindPublic::Decor(data) if data.interaction().is_some()
     );
     if is_decor_target {
-        // `isWithinEntityInteractionRange(target.getBoundingBox(), 3.0)`：交互实体可以很大，
-        // 照官方按碰撞箱算距离。
-        // `isWithinEntityInteractionRange(target.getBoundingBox(), 3.0)`: an interaction
-        // can be large, so the distance goes to its box as in vanilla.
-        let eye = Vec3::new(position.x, position.y + eye_height, position.z);
-        let range = entity_reach + 3.0;
-        if target_removed || target_bounds.distance_to_sqr(eye) >= range * range {
-            return;
-        }
         let held = match hand {
             Hand::Main => &main_held,
             Hand::Off => &off_held,
@@ -2898,17 +2922,7 @@ pub(crate) fn on_interact_entity_at(
         );
         return;
     }
-    if target_removed || !(target_is_mob || is_knot || is_boat || is_item_frame || is_minecart) {
-        return;
-    }
-    // 够距：官方 `ServerGamePacketListenerImpl.handleInteract` 用 `ENTITY_INTERACTION_RANGE` + 3.0 缓冲。
-    if !within_block_interaction_range(
-        position,
-        eye_height,
-        entity_reach,
-        mc_bamboo_core::BlockPos::containing(target_position),
-        3.0,
-    ) {
+    if !(target_is_mob || is_knot || is_boat || is_item_frame || is_minecart) {
         return;
     }
     let creative = game_mode == GameMode::Creative;
@@ -3121,9 +3135,7 @@ pub(crate) fn on_interact_entity_at(
     // （幼年摇头、`NONE` 职业摇头 + 消耗、有职业进交易菜单）。
     // Bamboo's mobInteract does not implement villagers; handle `Villager.mobInteract`
     // here before the generic "pass" filter.
-    if !using_secondary_action
-        && let Some(target) = region.entities.public_at(entity_id)
-        && matches!(target.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
+    if !outcome.result.consumes_action()
         && let Some(result) = crate::merchant::interact(region, id, entity_id, hand == Hand::Main)
     {
         // `Mob.interact`：`mobInteract` 消耗了动作就 `gameEvent(ENTITY_INTERACT, player)`，
@@ -3138,6 +3150,10 @@ pub(crate) fn on_interact_entity_at(
                 using_secondary_action,
                 game_mode == GameMode::Spectator,
             );
+            // 村民的 SUCCESS / CONSUME 保留交互前本手的物品，空手就是空堆。
+            // Villager SUCCESS / CONSUME keep the stack from the packet's hand before interaction.
+            let item = crate::advancement_triggers::item_stack_json(&request.held);
+            record_interacted_with_entity(region, id, entity_id, item);
         }
         swing(region, id, hand, result);
         return;
@@ -3167,17 +3183,7 @@ pub(crate) fn on_interact_entity_at(
     // 拷贝, entity)`：交互成功就报。
     // `handleInteract`'s `PLAYER_INTERACTED_WITH_ENTITY.trigger(player, a copy of the
     // stack held before, entity)` once the interaction succeeds.
-    let payload = serde_json::json!({
-        "item": held_name,
-        "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
-        "player": crate::advancement_triggers::player_descriptor(region, id),
-    });
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:player_interacted_with_entity",
-        payload,
-    );
+    record_interacted_with_entity(region, id, entity_id, held_name.into());
     // `TamableAnimal.tame` / `AbstractHorse.tameWithName`：交互里当场驯服成功。
     // 实体描述带上品种组件：「恋猫狂」「狼群」按 `minecraft:components` 判品种。
     // The description carries the variant components: A Complete Catalogue and The

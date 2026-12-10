@@ -1280,6 +1280,7 @@ mod tests {
             sync_position: false,
             outside_sync: Default::default(),
             vehicle: None,
+            boarding_cooldown: 0,
         };
         let mut source = DamageSource::environment(DamageKind::Explosion);
         source.direct = Some(7);

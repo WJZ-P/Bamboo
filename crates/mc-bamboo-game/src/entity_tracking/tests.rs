@@ -365,6 +365,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
             sync_position: false,
             outside_sync: Default::default(),
             vehicle: None,
+            boarding_cooldown: 0,
         },
         state: EntityState {
             kind: state,

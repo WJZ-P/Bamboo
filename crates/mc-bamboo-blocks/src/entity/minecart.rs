@@ -20,7 +20,6 @@ use crate::{
         mob::{MobType, living},
         physics::Moved,
     },
-    game_event::{GameEvent, dispatch::EventContext},
     state::{POWERED, RAIL_SHAPE, RailShape},
 };
 
@@ -1378,17 +1377,7 @@ pub(super) fn push_and_pickup(me: &mut Entity, world: &mut World) {
         let mounted = collide_with_entity(me, &mut other, fast, team, root, world);
         world.level_mut().put_entity(other);
         if mounted {
-            world.game_event(
-                GameEvent::EntityMount,
-                me.position,
-                EventContext {
-                    source_entity: Some(uid),
-                    ..EventContext::default()
-                },
-            );
-            // `startRiding` 的 `START_RIDING_TRIGGER`：生物身上骑着的玩家也算上车。
-            // `startRiding`'s `START_RIDING_TRIGGER`: players riding the mob get on as well.
-            world.push_effect(crate::Effect::StartedRiding { vehicle: me.id });
+            world.finish_vehicle_pickup(me.position, uid, me.id);
         }
     }
     if fast {

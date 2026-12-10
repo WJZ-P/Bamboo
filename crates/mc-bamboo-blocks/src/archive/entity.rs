@@ -696,7 +696,7 @@ fn read_tree(tag: &Tag, next: &mut EntityUid, depth: usize) -> Result<Option<Vec
             // `loadPassengersRecursive` 是 `startRiding(vehicle, true, false)`：
             // 两边的关系直接建立，不看冷却和乘客数。
             sub[0].public.vehicle = Some(uid);
-            sub[0].state.boarding_cooldown = 0;
+            sub[0].public.boarding_cooldown = 0;
             crate::entity::riding::add_passenger(&mut entity.passengers, child_id, false);
             out.extend(sub);
         }
