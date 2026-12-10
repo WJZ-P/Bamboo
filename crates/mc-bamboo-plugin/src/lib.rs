@@ -223,7 +223,17 @@ impl Loader {
         }
         self.listeners
             .sort_by_key(|l| (l.kind, l.priority, l.plugin));
+        let offsets = std::array::from_fn(|kind| {
+            self.listeners
+                .partition_point(|registration| usize::from(registration.kind) < kind)
+        });
+        let hook_mask = self
+            .listeners
+            .iter()
+            .fold(0, |mask, listener| mask | (1u64 << listener.kind));
         Some(HookTable {
+            offsets,
+            hook_mask,
             plugins: self.plugins.into_boxed_slice(),
             listeners: self.listeners.into_boxed_slice(),
             phase: Phase::Loaded,
@@ -264,6 +274,8 @@ enum Phase {
 
 /// 成功装载的插件与不可变监听登记。 / Loaded plugins and immutable registrations.
 pub struct HookTable {
+    offsets: [usize; abi::BLOCK_PLACE as usize + 2],
+    hook_mask: u64,
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,
     phase: Phase,
@@ -277,6 +289,22 @@ impl HookTable {
     /// 依次按种类、优先级、装载序、登记序排列。 / Kind, priority, load order, then registration order.
     pub fn listeners(&self) -> &[Registration] {
         &self.listeners
+    }
+
+    /// 至少有一个已登记监听器的事件位，在建岛时复制。
+    /// Bits for events with registered listeners, copied when creating a region.
+    pub fn hook_mask(&self) -> u64 {
+        self.hook_mask
+    }
+
+    /// 指定事件的有序监听器；未知种类返回空切片。
+    /// Ordered listeners of one event, or an empty slice for an unknown kind.
+    pub fn listeners_for(&self, kind: u16) -> &[Registration] {
+        let index = usize::from(kind);
+        match self.offsets.get(index..index + 2) {
+            Some([start, end]) => &self.listeners[*start..*end],
+            _ => &[],
+        }
     }
 
     /// 在世界主控线程上、第一刻开始前调用一次。 / Run once on the master before the first tick.

@@ -145,6 +145,62 @@ fn registration_is_transactional_and_disable_continues_in_reverse_order() {
 }
 
 #[test]
+fn frozen_event_ranges_include_only_committed_registrations() {
+    unsafe extern "C" fn register(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let (id, _) = current_callback().unwrap();
+        let listen = unsafe { (*host).listen.unwrap() };
+        let kinds = if id == "broken" {
+            [abi::PLAYER_CHAT, abi::PLAYER_CHAT]
+        } else {
+            [abi::BLOCK_PLACE, abi::PLAYER_JOIN]
+        };
+        for kind in kinds {
+            let status = unsafe { listen(kind, abi::NORMAL, 0, Some(event), 0) };
+            if status != Status::OK {
+                return status;
+            }
+        }
+        if id == "broken" {
+            Status::INVALID
+        } else {
+            Status::OK
+        }
+    }
+
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(register),
+        ..DESCRIPTOR
+    };
+    let mut loader = Loader::default();
+    assert!(unsafe { loader.register("broken", Path::new("."), &descriptor) }.is_err());
+    for id in ["first", "second"] {
+        unsafe { loader.register(id, Path::new("."), &descriptor) }.unwrap();
+    }
+    let table = loader.freeze().unwrap();
+    assert_eq!(
+        table.hook_mask(),
+        (1 << abi::PLAYER_JOIN) | (1 << abi::BLOCK_PLACE)
+    );
+    for kind in [abi::PLAYER_JOIN, abi::BLOCK_PLACE] {
+        let selected: Vec<_> = table
+            .listeners_for(kind)
+            .iter()
+            .map(|r| (r.kind, r.plugin))
+            .collect();
+        assert_eq!(selected, [(kind, 0), (kind, 1)]);
+    }
+    for kind in [
+        abi::PLAYER_QUIT,
+        abi::PLAYER_CHAT,
+        abi::BLOCK_BREAK,
+        abi::BLOCK_PLACE + 1,
+        u16::MAX,
+    ] {
+        assert!(table.listeners_for(kind).is_empty());
+    }
+}
+
+#[test]
 fn static_example_uses_the_same_descriptor_and_registrar() {
     let root = tempfile::tempdir().unwrap();
     let mut loader = Loader::default();
