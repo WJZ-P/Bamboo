@@ -1836,6 +1836,8 @@ pub struct EntityStore {
     /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
     taken: BTreeMap<EntityUid, TakenSlot>,
     track_score_removals: bool,
+    /// 待交回主控的珍珠事件。 / Pearl events awaiting hand-back.
+    pub pearl_events: Vec<super::thrown_egg::PearlEvent>,
     destroyed_holders: Vec<[u8; 16]>,
     team_conversions: Vec<TeamConversion>,
     pending_forgiveness: Vec<(EntityUid, super::mob::neutral::PlayerDeath)>,
@@ -1939,6 +1941,7 @@ impl Clone for EntityStore {
             index: self.index.clone(),
             taken: self.taken.clone(),
             track_score_removals: self.track_score_removals,
+            pearl_events: self.pearl_events.clone(),
             destroyed_holders: self.destroyed_holders.clone(),
             team_conversions: self.team_conversions.clone(),
             pending_forgiveness: self.pending_forgiveness.clone(),
@@ -2106,6 +2109,7 @@ impl EntityStore {
             index: BTreeMap::new(),
             taken: BTreeMap::new(),
             track_score_removals: false,
+            pearl_events: Vec::new(),
             destroyed_holders: Vec::new(),
             team_conversions: Vec::new(),
             pending_forgiveness: Vec::new(),
@@ -3121,7 +3125,22 @@ impl EntityStore {
         row
     }
 
+    fn register_pearl(&mut self, row: &EntityRow) {
+        if let KindState::Egg(egg) = &row.state.kind
+            && egg.kind == super::thrown_egg::ThrowableKind::EnderPearl
+            && let Some(owner) = egg.owner_uuid
+        {
+            self.pearl_events
+                .push(super::thrown_egg::PearlEvent::Register {
+                    uid: row.public.uid,
+                    owner,
+                    chunk: row.public.chunk_position(),
+                });
+        }
+    }
+
     fn insert_row(&mut self, row: EntityRow) {
+        self.register_pearl(&row);
         if !self.watched_sections.is_empty() {
             self.note_entity_change(row.public.bounding_box());
         }
@@ -3300,6 +3319,11 @@ impl EntityStore {
                 .collect(),
             _ => Vec::new(),
         };
+        if matches!(&entry.public.kind, KindPublic::Egg(egg) if egg.kind == super::thrown_egg::ThrowableKind::EnderPearl)
+        {
+            self.pearl_events
+                .push(super::thrown_egg::PearlEvent::Remove(uid));
+        }
         let chunk = entry.public.chunk_position();
         let sections = section_range(&bounds);
         self.slots[row] = None;
@@ -3846,6 +3870,12 @@ impl EntityStore {
     ///
     /// Keep a discarded entity's pending events for the sync layer.
     pub fn keep_departed_events(&mut self, entity: &Entity) {
+        if entity.removed
+            && matches!(&entity.kind, EntityKind::Egg(egg) if egg.kind == super::thrown_egg::ThrowableKind::EnderPearl)
+        {
+            self.pearl_events
+                .push(super::thrown_egg::PearlEvent::Remove(entity.id));
+        }
         if self.track_score_removals && entity.removed {
             self.destroyed_holders.push(entity.uuid);
         }
@@ -4350,6 +4380,7 @@ impl EntityStore {
             debug_assert!(!self.index.contains_key(&entry.public.uid), "实体 ID 重复");
             self.insert_row_quietly(entry);
         }
+        self.pearl_events.append(&mut other.pearl_events);
         self.destroyed_holders.append(&mut other.destroyed_holders);
         self.team_conversions.append(&mut other.team_conversions);
         self.preserved.append(&mut other.preserved);

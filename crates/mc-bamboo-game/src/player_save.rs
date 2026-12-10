@@ -31,7 +31,12 @@ use crate::{experience::Experience, player::Player};
 /// `DataVersion` that `PlayerDataStorage` adds. `RootVehicle` while riding is not written
 /// here, as it needs the whole vehicle tree.
 pub(crate) fn entity_tag(player: &Player) -> mc_bamboo_nbt::Tag {
-    let mut tag = runtime_player_data(player).encode();
+    comparison_tag(player, runtime_player_data(player))
+}
+
+/// 玩家比较标签还带有手持物品。 / Include the selected item when comparing player NBT.
+pub(crate) fn comparison_tag(player: &Player, data: PlayerData) -> mc_bamboo_nbt::Tag {
+    let mut tag = data.encode();
     if let mc_bamboo_nbt::Tag::Compound(entries) = &mut tag {
         entries.retain(|(key, _)| key != "DataVersion");
         let selected = player.inventory.held(mc_bamboo_core::Hand::Main);
@@ -62,6 +67,16 @@ pub(crate) struct CarriedSave {
 }
 
 impl CarriedSave {
+    /// 清除持久化的冲量落点和宽限期。 / Clear the saved impulse position and grace period.
+    pub(crate) fn reset_impulse_context(&mut self) {
+        self.preserved.retain_mut(|(key, value)| {
+            if key == "current_impulse_context_reset_grace_time" {
+                *value = mc_bamboo_nbt::Tag::Int(0);
+            }
+            key != "current_explosion_impact_pos"
+        });
+    }
+
     /// 官方 `ServerPlayer.seenCredits`：看过片尾（存档键 `seenCredits`）。
     ///
     /// Vanilla `ServerPlayer.seenCredits` (save key `seenCredits`).

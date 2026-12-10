@@ -39,7 +39,7 @@ use mc_bamboo_blocks::{
     end_platform::{
         END_SPAWN_POINT, create_end_platform, end_landing, end_platform_arrival, end_return_arrival,
     },
-    entity::{EntityRow, EntityUid},
+    entity::EntityRow,
     respawn::RespawnSpot,
 };
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
@@ -100,6 +100,11 @@ impl std::fmt::Debug for EndCredits {
 }
 
 impl EndCredits {
+    /// 片尾期间仍需更新玩家珍珠。 / Maintain owned pearls while the player is in the credits.
+    pub(super) fn region_mut(&mut self, id: PlayerId) -> Option<&mut Region> {
+        Some(&mut self.players.get_mut(&id)?.carrier.region)
+    }
+
     /// 取片尾中的玩家的入站队列（他们不在任何岛上，收包阶段由主控取）。
     ///
     /// Drain the inbound queues of players in the credits (on no island, so
@@ -258,11 +263,8 @@ pub(crate) fn arrive_entities_keeping_motion(
     position: Vec3,
     rotate: impl Fn(f32, f32, Vec3) -> (f32, f32, Vec3),
 ) {
-    let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
-    for row in rows {
-        region.entities.admit_row(row);
-    }
-    for (index, uid) in uids.into_iter().enumerate() {
+    let uids = crate::dimension_change::admit_travelers(region, rows, position, true);
+    for (index, uid) in uids {
         region.entities.with_mut(uid, |entity| {
             entity.position = position;
             entity.old_position = position;

@@ -26,7 +26,6 @@ use crate::{
     alloc_count,
     command::{looking_at, select},
     dragon_fight::{FightLevel, region_level::RegionFightLevel},
-    ender_pearl,
     global::Global,
     global_port::GlobalPort,
     inbound::PlayerId,
@@ -129,10 +128,10 @@ fn wither_boss_tick(entities: usize, rounds: usize) {
 }
 
 fn ender_pearl_live(entities: usize, rounds: usize) {
-    let (_, region, _) = build_region(entities);
+    let (_, mut region, _) = build_region(entities);
     let mut samples = Samples::default();
     for _ in 0..rounds {
-        let out = samples.measure(|| ender_pearl::live_pearls(&region));
+        let out = samples.measure(|| std::mem::take(&mut region.entities.pearl_events));
         let _ = std::hint::black_box(out);
     }
     samples.report("ender_pearl_live", entities);

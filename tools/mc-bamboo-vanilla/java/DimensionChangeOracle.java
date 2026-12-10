@@ -146,6 +146,11 @@ public final class DimensionChangeOracle {
                     FakeLevel.create(server, registries, overworldType, Level.OVERWORLD, overworldSea, true),
                     new Vec3(12.5, 70.0, 4.5), new Vec3(8.5, 64.0, 8.5), 45.0F, -20.0F, null, 1);
 
+            teleport(out, server, registries, "remote_pearl",
+                    FakeLevel.create(server, registries, netherType, Level.NETHER, netherSea, false),
+                    FakeLevel.create(server, registries, overworldType, Level.OVERWORLD, overworldSea, false),
+                    new Vec3(12.5, 70.0, 4.5), new Vec3(5.5, 65.0, 5.5), 77.0F, 13.0F, null, null);
+
             BlockPos at = new BlockPos(8, 64, 8);
             BlockState anchor = Blocks.RESPAWN_ANCHOR.defaultBlockState();
             respawn(out, server, registries, netherType, Level.NETHER, netherSea, "anchor_charged",
@@ -204,8 +209,19 @@ public final class DimensionChangeOracle {
         levels.put(from.dimension(), from);
         levels.put(to.dimension(), to);
         put(MinecraftServer.class, server, "levels", levels);
-        player.teleport(new TeleportTransition(to, target, Vec3.ZERO, yaw, pitch, Set.of(),
-                TeleportTransition.DO_NOTHING));
+        if (name.equals("remote_pearl")) {
+            player.setYRot(yaw);
+            player.setXRot(pitch);
+            player.setDeltaMovement(0.25, -0.5, 1.25);
+            var pearl = new LandingPearl(to, player);
+            pearl.setOldPosAndRot(target, 0, 0);
+            pearl.setPos(target.add(0, -1, 0));
+            pearl.land();
+            if (player.level() != to || !pearl.isRemoved()) throw new IllegalStateException("pearl did not land");
+        } else {
+            player.teleport(new TeleportTransition(to, target, Vec3.ZERO, yaw, pitch, Set.of(),
+                    TeleportTransition.DO_NOTHING));
+        }
         StringBuilder line = new StringBuilder();
         line.append("{\"type\":\"teleport\",\"name\":\"").append(name).append("\",\"packets\":[");
         for (int index = 0; index < connection.packets.size(); index += 1) {
@@ -286,9 +302,10 @@ public final class DimensionChangeOracle {
         } else if (packet instanceof ClientboundPlayerPositionPacket position) {
             Vec3 at = position.change().position();
             json.append(",\"pos\":").append(vec(at))
+                    .append(",\"motion\":").append(vec(position.change().deltaMovement()))
                     .append(",\"yaw\":").append(Float.floatToRawIntBits(position.change().yRot()))
                     .append(",\"pitch\":").append(Float.floatToRawIntBits(position.change().xRot()))
-                    .append(",\"relative\":").append(position.relatives().size());
+                    .append(",\"relative\":").append(net.minecraft.world.entity.Relative.pack(position.relatives()));
         } else if (packet instanceof ClientboundGameEventPacket event) {
             json.append(",\"event\":").append(gameEventId(event.getEvent()));
         } else if (packet instanceof ClientboundSetChunkCacheCenterPacket center) {
@@ -331,6 +348,18 @@ public final class DimensionChangeOracle {
         return managers;
     }
 
+    /** 调用真正的珍珠命中入口。 / Expose the pearl's protected impact entry. */
+    private static final class LandingPearl extends net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl {
+        LandingPearl(ServerLevel level, ServerPlayer owner) {
+            super(level, owner, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_PEARL));
+            getRandom().setSeed(0L);
+        }
+
+        void land() {
+            onHit(net.minecraft.world.phys.BlockHitResult.miss(position(), Direction.UP, blockPosition()));
+        }
+    }
+
     /** 记下每个发出去的包。 */
     private static final class Recording extends ServerGamePacketListenerImpl {
         private List<String> packets;
@@ -348,6 +377,12 @@ public final class DimensionChangeOracle {
         public void send(Packet<?> packet, io.netty.channel.ChannelFutureListener listener) {
             send(packet);
         }
+
+        @Override
+        public boolean isAcceptingMessages() { return true; }
+
+        @Override
+        public boolean hasClientLoaded() { return false; }
 
         @Override
         protected boolean isSingleplayerOwner() {
@@ -434,6 +469,7 @@ public final class DimensionChangeOracle {
         private int sea;
         private boolean raining;
         private Recording recording;
+        private net.minecraft.world.level.gamerules.GameRules gameRules;
 
         private FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -443,6 +479,8 @@ public final class DimensionChangeOracle {
                 ResourceKey<Level> key, int sea, boolean raining) {
             FakeLevel level = allocate(FakeLevel.class);
             level.blocks = new Long2ObjectOpenHashMap<>();
+            level.gameRules = new net.minecraft.world.level.gamerules.GameRules(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+            put(Level.class, level, "damageSources", new net.minecraft.world.damagesource.DamageSources(registries));
             level.border = new net.minecraft.world.level.border.WorldBorder();
             level.sea = sea;
             level.raining = raining;
@@ -568,6 +606,13 @@ public final class DimensionChangeOracle {
         public boolean isFlat() {
             return false;
         }
+
+        @Override
+        public void playSound(Entity except, double x, double y, double z, net.minecraft.sounds.SoundEvent sound,
+                net.minecraft.sounds.SoundSource source) {}
+
+        @Override
+        public net.minecraft.world.level.gamerules.GameRules getGameRules() { return gameRules; }
 
         @Override
         public int getSeaLevel() {

@@ -147,6 +147,19 @@ pub(crate) fn send_entity_through(region: &mut Region, uid: EntityUid) {
     {
         return;
     }
+    if region.dim == DimId::End
+        && to == DimId::Overworld
+        && public.kind.entity_type() == mc_bamboo_data::registries::entity_type::ENDER_PEARL
+        && let Some(entity) = region.entities.get(uid)
+        && let mc_bamboo_blocks::entity::EntityKind::Egg(egg) = &entity.kind
+        && let Some(owner) = egg.owner_uuid
+    {
+        region
+            .entities
+            .pearl_events
+            .push(mc_bamboo_blocks::entity::thrown_egg::PearlEvent::EndReturn { uid, owner });
+        return;
+    }
     dimension_change::send_entity(region, uid, to, target);
 }
 
@@ -154,7 +167,7 @@ pub(crate) fn send_entity_through(region: &mut Region, uid: EntityUid) {
 ///
 /// The `Entity.canTeleport` condition: a direct passenger of `uid` is a
 /// player who has not seen the credits.
-fn carries_player_without_credits(region: &Region, uid: EntityUid) -> bool {
+pub(crate) fn carries_player_without_credits(region: &Region, uid: EntityUid) -> bool {
     crate::riding::passengers(region, uid)
         .into_iter()
         .filter(|&passenger| passenger < FIRST_ENTITY_ID)

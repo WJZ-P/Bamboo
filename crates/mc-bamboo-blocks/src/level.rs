@@ -618,6 +618,9 @@ impl<T: LevelTables + ?Sized> LevelSideState for T {
 /// 按区块存或者要录制读写的实现者可以直接实现这个 trait，不必交出整张表。
 /// 漏斗吸物品这类方块实体阶段的写入是串行的，直接走这里，不经过实体命令。
 pub trait LevelEntities {
+    /// 岛交回时处理的珍珠状态变化。 / A pearl change for island hand-back.
+    fn pearl_event(&mut self, _event: crate::entity::thrown_egg::PearlEvent) {}
+
     fn entity_count(&self) -> usize;
     /// 按 uid 升序，也就是生成的先后。
     fn entity_uids(&self) -> Vec<EntityUid>;
@@ -814,6 +817,10 @@ pub trait EntityTables {
 }
 
 impl<T: EntityTables + ?Sized> LevelEntities for T {
+    fn pearl_event(&mut self, event: crate::entity::thrown_egg::PearlEvent) {
+        self.entities_table_mut().pearl_events.push(event);
+    }
+
     fn entity_count(&self) -> usize {
         self.entities_table().len()
     }
@@ -1044,6 +1051,10 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 玩家传送由岛主控落地。 / Player pearl teleports are routed by the island master.
+    fn routes_pearl_impacts(&self) -> bool {
+        false
+    }
     /// 当前活动方块可推动的玩家。 / Players available to the active block.
     fn push_players(&mut self) -> Option<&mut dyn crate::world::block_push::PushPlayers> {
         None

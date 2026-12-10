@@ -345,6 +345,9 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn routes_pearl_impacts(&self) -> bool {
+        true
+    }
     fn map_scale(&self, id: i32) -> Option<i8> {
         self.saved_map(id).map(|map| map.scale)
     }

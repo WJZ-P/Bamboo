@@ -478,10 +478,12 @@ impl World {
                 Ok(())
             }
             Inbound::Leave { player } => {
-                if self
-                    .islands
-                    .island_of_player(player)
-                    .is_some_and(|island| !self.islands.is_parked(island))
+                self.collect_pearl_events();
+                if !self.owned_pearls_ready(player)
+                    || self
+                        .islands
+                        .island_of_player(player)
+                        .is_some_and(|island| !self.islands.is_parked(island))
                 {
                     return wait(Inbound::Leave { player });
                 }

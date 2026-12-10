@@ -1904,6 +1904,10 @@ impl LevelSideState for Recording<'_> {
 /// 录制包装直接实现实体窄接口（不经过 `EntityTables`）：碰到实体就标记不可缓存，
 /// 每个方法都原样转发，返回值和副作用不变。
 impl LevelEntities for Recording<'_> {
+    fn pearl_event(&mut self, event: crate::entity::thrown_egg::PearlEvent) {
+        self.level.pearl_event(event);
+    }
+
     fn entity_count(&self) -> usize {
         self.note_entities(0);
         let value = self.level.entity_count();
@@ -2153,6 +2157,9 @@ impl LevelEntities for Recording<'_> {
 }
 
 impl Level for Recording<'_> {
+    fn routes_pearl_impacts(&self) -> bool {
+        self.level.routes_pearl_impacts()
+    }
     #[cfg(any(test, feature = "oracle-samples"))]
     fn records_game_events(&self) -> bool {
         self.level.records_game_events()

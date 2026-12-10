@@ -1279,7 +1279,7 @@ pub(crate) fn after_start_riding(region: &mut Region, id: PlayerId, vehicle: Ent
     };
     let scale = player.attributes.value(attribute::SCALE) as f32;
     let at = seat(public, id, scale, region.tick.game_time());
-    crate::movement::teleport_onto_vehicle(
+    crate::movement::teleport_with_relative_rotation(
         player,
         &mut region.links,
         &mut region.player_grid,

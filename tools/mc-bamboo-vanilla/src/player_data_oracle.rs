@@ -1610,7 +1610,7 @@ fn player_cases() -> Vec<(String, PlayerData)> {
 
     // 末影珍珠：`ender_pearls` 是 childrenList，每项是一份完整的
     // `ThrownEnderpearl.save()` 实体 NBT 加 `ender_pearl_dimension`。
-    let pearl = |x: f64, y: f64, z: f64, owner: bool| -> Tag {
+    let pearl = |x: f64, y: f64, z: f64, owner: bool, dim: mc_bamboo_core::DimId| -> Tag {
         let item = slots::encode_item(&ItemStack::new(mc_bamboo_data::items::ENDER_PEARL, 1))
             .expect("pearl item encodes");
         let mut entries = vec![
@@ -1646,7 +1646,7 @@ fn player_cases() -> Vec<(String, PlayerData)> {
             ("Item".into(), item),
             (
                 "ender_pearl_dimension".into(),
-                Tag::String(player_data::OVERWORLD.to_owned()),
+                Tag::String(dim.key().to_owned()),
             ),
         ];
         if owner {
@@ -1654,17 +1654,23 @@ fn player_cases() -> Vec<(String, PlayerData)> {
         }
         Tag::Compound(entries)
     };
+    use mc_bamboo_core::DimId;
     let mut one_pearl = cases[0].1.clone();
-    one_pearl.ender_pearls = vec![pearl(3.5, 70.25, -8.0, true)];
+    one_pearl.ender_pearls = vec![pearl(3.5, 70.25, -8.0, true, DimId::Overworld)];
     cases.push(("player one ender pearl".into(), one_pearl));
 
     let mut two_pearls = cases[1].1.clone();
     two_pearls.ender_pearls = vec![
-        pearl(1.0e300, -64.0, -1.0e300, false),
+        pearl(1.0e300, -64.0, -1.0e300, false, DimId::Overworld),
         // 官方 `DoubleTag.valueOf` 把 -0.0 归一成 +0.0，这里用普通 0.0。
-        pearl(0.0, 320.0, 0.125, true),
+        pearl(0.0, 320.0, 0.125, true, DimId::Overworld),
     ];
     cases.push(("player two ender pearls".into(), two_pearls));
+
+    let mut remote_pearl = cases[0].1.clone();
+    remote_pearl.dimension = DimId::Nether.key().to_owned();
+    remote_pearl.ender_pearls = vec![pearl(-25.5, 79.0, 11.5, true, DimId::End)];
+    cases.push(("nether player with an end pearl".into(), remote_pearl));
 
     // `ServerPlayer.saveParentVehicle`：根载具连同嵌套的 `Passengers` 一起写进玩家档。
     // 官方一侧按 `ValueInput.child("RootVehicle")` 读回，逐键和 Bamboo 写的比。
