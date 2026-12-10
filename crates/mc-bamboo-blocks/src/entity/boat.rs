@@ -633,7 +633,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     for _ in 0..2 {
         let mut triggers = me.apply_effects_from_blocks(ctx.blocks());
         let columns = triggers.take_bubble_columns();
-        if triggers.has_contact() {
+        if triggers.has_fire_damage {
             if let super::EntityKind::Boat(active) = &mut me.kind {
                 boat.damage = active.damage;
                 boat.hurt_time = active.hurt_time;

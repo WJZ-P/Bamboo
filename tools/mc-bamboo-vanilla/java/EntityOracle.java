@@ -266,6 +266,9 @@ public final class EntityOracle {
             writeContactScene(official, out, kind, Blocks.POWDER_SNOW, false, 0.0F);
             cases++;
         }
+        writeContactScene(official, out, "item", Blocks.FIRE, null, 0.0F, "_crossing", -1.25, 3.0, "");
+        writeContactScene(official, out, "item", Blocks.FIRE, Blocks.LAVA, 0.0F, "_before_lava", 0.95, 0, ",Health:1s");
+        cases += 2;
         for (String kind : List.of("item", "experience_orb")) {
             for (Block block : List.of(Blocks.FIRE, Blocks.LAVA, Blocks.CACTUS)) {
                 for (boolean invulnerable : List.of(false, true)) {
@@ -275,6 +278,15 @@ public final class EntityOracle {
                     cases++;
                 }
             }
+        }
+        for (String kind : List.of("end_crystal", "area_effect_cloud", "eye_of_ender", "evoker_fangs", "ominous_item_spawner", "llama_spit", "shulker_bullet", "tnt")) {
+            writeContactScene(official, out, kind, Blocks.FIRE, null, 0.0F, "_prelit", 0.5, 0.125,
+                    ",Fire:20s" + (kind.equals("ominous_item_spawner") ? ",spawn_item_after_ticks:50L" : ""));
+            cases++;
+        }
+        for (String kind : List.of("minecart", "oak_boat", "falling_block", "arrow", "experience_orb", "tnt")) {
+            writeContactScene(official, out, kind, Blocks.POWDER_SNOW, null, 0.0F, "_prelit", 0.5, 0.125, ",Fire:41s");
+            cases++;
         }
         return cases + 2;
     }

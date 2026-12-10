@@ -157,6 +157,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         return;
     };
     crystal.time = crystal.time.wrapping_add(1);
+    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
     let blocks = ctx.blocks();
     if !blocks.dimension().has_ender_dragon_fight {
         return;

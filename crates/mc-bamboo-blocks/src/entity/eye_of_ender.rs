@@ -217,8 +217,8 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `Entity.tick` → `baseTick`: `updateFluidInteraction` (the water and lava currents join the
     // velocity; entering water after the first tick splashes with `GENERIC_SPLASH` and
     // `SPLASH`), then `firstTick` clears. The flight below uses the pushed velocity.
-    me.update_projectile_fluid(ctx);
-    me.first_tick = false;
+    let lava = me.update_projectile_fluid(ctx);
+    me.tick_base_fire(lava);
     let new_pos = me.position.add(me.delta);
     let target = match &me.kind {
         EntityKind::EyeOfEnder(eye) => eye.target,

@@ -1983,14 +1983,16 @@ pub enum Command {
     DropItem {
         stack: ItemStack,
     },
-    /// 载具已经在本刻承受伤害，这里按顺序发事件、掉落和下车。
-    /// The vehicle has taken the hit locally; publish events, drops and dismounts in order.
     /// 非活体在细雪中移动产生的一片雪花。
     /// One snowflake from a nonliving entity moving in powder snow.
     Snowflake(super::powder_snow::Snowflake),
+    /// 潜影弹受伤时的声音和粒子。
+    /// Sound and particles from a shulker bullet taking damage.
     HurtShulkerBullet {
         pos: Vec3,
     },
+    /// 载具已经在本刻承受伤害，这里按顺序发事件、掉落和下车。
+    /// The vehicle has taken the hit locally; publish events, drops and dismounts in order.
     VehicleDamage {
         hit: crate::world::VehicleDamage,
         kind: super::mob::DamageKind,
@@ -3078,10 +3080,10 @@ pub(crate) fn lava_hurt_sound(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     };
     if !silent {
         let pitch = 2.0 + me.random.next_float() * 0.4;
-        let source = if matches!(me.kind, super::EntityKind::ExperienceOrb(_)) {
-            mc_bamboo_data::sounds::AMBIENT
-        } else {
-            mc_bamboo_data::sounds::NEUTRAL
+        let source = match me.kind {
+            super::EntityKind::ExperienceOrb(_) => mc_bamboo_data::sounds::AMBIENT,
+            super::EntityKind::ShulkerBullet(_) => mc_bamboo_data::sounds::HOSTILE,
+            _ => mc_bamboo_data::sounds::NEUTRAL,
         };
         ctx.emit(
             Command::PlaySound {

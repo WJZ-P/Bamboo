@@ -1324,7 +1324,11 @@ pub(super) fn play_extinguished_sound(me: &Entity, world: &mut World<'_>, pitch:
     world.play_sound(
         me.position,
         sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
-        sounds::NEUTRAL,
+        match me.kind {
+            EntityKind::Item(_) | EntityKind::ExperienceOrb(_) => sounds::AMBIENT,
+            EntityKind::ShulkerBullet(_) => sounds::HOSTILE,
+            _ => sounds::NEUTRAL,
+        },
         0.7,
         pitch,
         false,

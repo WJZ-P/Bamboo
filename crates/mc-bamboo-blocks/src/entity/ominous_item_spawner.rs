@@ -89,6 +89,7 @@ pub const fn is_projectile_item(item: i32) -> bool {
 /// 掉物品或投射物、发 3021 世界事件和 ENTITY_PLACE 游戏事件，然后 `kill`（Bamboo 里
 /// 用 `discard()`）。
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    me.tick_base_fire(false);
     let EntityKind::OminousItemSpawner(spawner) = &me.kind else {
         return;
     };

@@ -60,17 +60,6 @@ const EXPLOSION_MERGE_LIMIT: i32 = 16;
 const HALF_ITEM_HEIGHT: f64 = 0.125;
 /// `Containers.dropItemStack` 里三个 `triangle` 的展开宽度，官方的字面量。
 const DROP_SPREAD: f64 = 0.11485000171139836;
-/// 火和灵魂火的伤害。`FireBlock` 是 1，`SoulFireBlock` 是 2。
-const FIRE_DAMAGE: f32 = 1.0;
-const SOUL_FIRE_DAMAGE: f32 = 2.0;
-/// `lavaHurt` 的伤害。
-const LAVA_DAMAGE: f32 = 4.0;
-/// `CactusBlock.entityInside` 的伤害。
-const CACTUS_DAMAGE: f32 = 1.0;
-/// 岩浆里点燃 15 秒，火里点燃 8 秒。
-const LAVA_FIRE_SECONDS: f32 = 15.0;
-const FIRE_SECONDS: f32 = 8.0;
-
 /// 这一拍流体扫描的结果。高度是流体顶面减去实体盒子底，和 `getFluidHeight` 一样。
 ///
 /// One fluid scan; heights are the fluid top minus the box bottom, like `getFluidHeight`.
@@ -86,6 +75,7 @@ impl GroundItem {
     /// also draws the two horizontal speeds.
     pub fn new(stack: ItemStack, roll_velocity: bool) -> Self {
         Self {
+            invulnerable: false,
             stack,
             age: 0,
             pickup_delay: 0,
@@ -95,7 +85,6 @@ impl GroundItem {
             target: None,
             thrower: None,
             item_destroy_pending: false,
-            invulnerable: false,
             invulnerable_time: 0,
             silent: false,
         }
@@ -326,69 +315,14 @@ impl Entity {
         (scan, fire_hurt, splash)
     }
 
-    /// `Entity.applyEffectsFromBlocks` 对掉落物的整段：先记下进来时着没着火和火刻数，再扫格子、
-    /// 跑仙人掌 / 火 / 岩浆，之后才是水和细雪排下的 `EXTINGUISH`（细雪先看要不要烧掉），
-    /// `isInRain()` 也 `clearFire`；进来时着火、出去不着了就放灭火声（AMBIENT，不看 `Silent`，
-    /// 实体随机数两次 `nextFloat`）；最后不着火且火刻数没涨就设成 `-getFireImmuneTicks()`（0）。
-    /// 不着火时不查雨。
-    ///
-    /// The whole of `Entity.applyEffectsFromBlocks` for an item: note whether it burns and its
-    /// fire ticks, scan the cells, run the cactus / fire / lava hazards, then the `EXTINGUISH`
-    /// that water and powder snow queued (powder snow may melt first), and `isInRain()` clears
-    /// the fire too. Burning on entry and not after plays the extinguish sound (AMBIENT, ignoring
-    /// `Silent`, two `nextFloat` from the entity random). Last, an item not burning whose fire
-    /// ticks did not grow gets `-getFireImmuneTicks()` (0). Rain is only read while burning.
     fn item_block_effects(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-        let was_on_fire = me.item_on_fire();
-        let fire_before = me.remaining_fire_ticks;
-        let mut triggers = me.apply_effects_from_blocks(ctx.blocks());
-        let extinguish = triggers.take_item_extinguish();
-        triggers.emit(me, ctx);
-        Self::item_hazards(me, ctx);
-        // `EXTINGUISH` 排在火和岩浆（连同它们的受伤）之后；烧没了就不再往下跑。之前的
-        // `runBefore`：还着火、`mobGriefing` 开着就烧掉进过的细雪（物品的 `mayInteract` 恒真）。
-        // `EXTINGUISH` comes after fire and lava with their hurts, and not at all once the item
-        // burnt up. Its `runBefore` first melts the powder snow entered while the item still burns
-        // and `mobGriefing` is on (an item's `mayInteract` is always true).
-        if let Some(powder_snow) = extinguish
-            && !me.removed
-        {
-            if me.item_on_fire() && ctx.blocks().block_game_rules().mob_griefing {
-                for pos in powder_snow {
-                    ctx.emit(Command::MeltPowderSnow { pos }, me);
-                }
+        me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
+        if !me.removed {
+            let (min, max) = crate::hopper::hopper_cells_touched(me.bounding_box());
+            if ctx.blocks().any_hopper_in(min, max) {
+                ctx.emit(Command::SuckIntoHopper, me);
             }
-            me.remaining_fire_ticks = me.remaining_fire_ticks.min(0);
         }
-        if me.remaining_fire_ticks > 0 && super::minecart::in_rain(me, ctx.blocks()) {
-            me.remaining_fire_ticks = 0;
-        }
-        let on_fire = me.item_on_fire();
-        if was_on_fire && !on_fire {
-            let pitch = 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4;
-            ctx.emit(
-                Command::PlaySound {
-                    sound: mc_bamboo_data::sounds::sound_event(
-                        "minecraft:entity.generic.extinguish_fire",
-                    ),
-                    source: mc_bamboo_data::sounds::AMBIENT,
-                    position: me.position,
-                    volume: 0.7,
-                    pitch,
-                },
-                me,
-            );
-        }
-        if !on_fire && me.remaining_fire_ticks <= fire_before {
-            me.remaining_fire_ticks = 0;
-        }
-    }
-
-    /// `ItemEntity` 的 `isOnFire()`（服务端）：扛不住火且火刻数大于 0。
-    ///
-    /// `isOnFire()` for an item on the server: not fire-immune and fire ticks above 0.
-    fn item_on_fire(&self) -> bool {
-        self.remaining_fire_ticks > 0 && !self.item_fire_immune()
     }
 
     /// `setFluidMovement`。`y < 0.06F` 的比较发生在 float 上。
@@ -590,81 +524,6 @@ impl Entity {
         }
     }
 
-    /// 仙人掌、火和岩浆。`noPhysics` 时官方的 `isAffectedByBlocks` 为假，这里也不做。
-    ///
-    /// Cactus, fire, and lava. Vanilla skips these while `noPhysics` is set.
-    fn item_hazards(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-        if me.removed {
-            return;
-        }
-        if me.ground().is_some_and(|item| item.item_destroy_pending) {
-            me.item_destroyed(ctx);
-            return;
-        }
-        let bounds = me.bounding_box().deflated(1.0e-5);
-        let min = BlockPos::new(
-            mth::floor(bounds.min_x),
-            mth::floor(bounds.min_y),
-            mth::floor(bounds.min_z),
-        );
-        let max = BlockPos::new(
-            mth::floor(bounds.max_x),
-            mth::floor(bounds.max_y),
-            mth::floor(bounds.max_z),
-        );
-        let mut lava = false;
-        let mut fires: Vec<(BlockPos, f32)> = Vec::new();
-        let mut cactus = false;
-        for y in min.y..=max.y {
-            for z in min.z..=max.z {
-                for x in min.x..=max.x {
-                    let pos = BlockPos::new(x, y, z);
-                    let state = ctx.blocks().block_state(pos);
-                    if state.is(blocks::CACTUS) {
-                        cactus = true;
-                    } else if state.is(blocks::SOUL_FIRE) {
-                        fires.push((pos, SOUL_FIRE_DAMAGE));
-                    } else if state.is(blocks::FIRE) || state.is_a(BlockAncestor::BaseFireBlock) {
-                        fires.push((pos, FIRE_DAMAGE));
-                    }
-                    let fluid_state = state.fluid();
-                    if fluid_state.is_tagged(mc_bamboo_data::tags::fluid_tags::LAVA)
-                        && fluid_box(ctx.blocks(), pos, fluid_state)
-                            .is_some_and(|fluid| bounds.intersects(fluid))
-                    {
-                        lava = true;
-                    }
-                }
-            }
-        }
-        if lava {
-            me.lava_hurt(ctx);
-        }
-        if me.removed {
-            return;
-        }
-        for (_, damage) in fires {
-            me.fire_ignite();
-            if me.removed {
-                return;
-            }
-            me.item_hurt_in_tick(ctx, DamageKind::InFire, damage);
-            if me.removed {
-                return;
-            }
-        }
-        if cactus {
-            me.item_hurt_in_tick(ctx, DamageKind::Cactus, CACTUS_DAMAGE);
-        }
-        // 漏斗不存在时整段 `entityInside` 什么也不会做。精确和并行两种模式用同一个
-        // 只读判定，所以两种模式都不发这条命令，落地阶段省掉一次全格扫描。
-        // 这里用和 `suck_touching_item` 完全相同的未缩进包围盒与 y 下界。
-        let (hopper_min, hopper_max) = crate::hopper::hopper_cells_touched(me.bounding_box());
-        if !me.removed && ctx.blocks().any_hopper_in(hopper_min, hopper_max) {
-            ctx.emit(Command::SuckIntoHopper, me);
-        }
-    }
-
     /// `Entity.thunderHit`（`ItemEntity` 不覆写）：着火刻数加一，正好变成 0 时点着 8 秒，
     /// 再受 5 点闪电伤害（血量 5，挨一下就碎，除非还在临时无敌里）。
     ///
@@ -684,30 +543,16 @@ impl Entity {
         self.hurt_item(DamageKind::LightningBolt, 5.0, false)
     }
 
-    /// `BaseFireBlock.fireIgnite`。物品不是 `ServerPlayer`，不会额外取 `level.random`。
-    ///
-    /// `BaseFireBlock.fireIgnite`. An item is not a `ServerPlayer`, so this draws no `level.random`.
-    fn fire_ignite(&mut self) {
-        if self.item_fire_immune() {
+    pub(super) fn item_contact_hurt(
+        &mut self,
+        ctx: &mut dyn EntityCtx,
+        kind: DamageKind,
+        damage: f32,
+    ) {
+        let hurt = self.item_hurt_in_tick(ctx, kind, damage);
+        if kind != DamageKind::Lava {
             return;
         }
-        if self.remaining_fire_ticks < 0 {
-            self.remaining_fire_ticks += 1;
-        }
-        if self.remaining_fire_ticks >= 0 {
-            self.ignite_for_seconds(FIRE_SECONDS);
-        }
-    }
-
-    /// `Entity.lavaIgnite` 然后 `lavaHurt`。
-    ///
-    /// `Entity.lavaIgnite` followed by `lavaHurt`.
-    fn lava_hurt(&mut self, ctx: &mut dyn EntityCtx) {
-        if self.item_fire_immune() {
-            return;
-        }
-        self.ignite_for_seconds(LAVA_FIRE_SECONDS);
-        let hurt = self.item_hurt_in_tick(ctx, DamageKind::Lava, LAVA_DAMAGE);
         let (health, silent) = self
             .ground()
             .map_or((0, false), |item| (item.health, item.silent));

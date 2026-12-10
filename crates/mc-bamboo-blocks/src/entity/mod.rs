@@ -792,17 +792,24 @@ impl Entity {
         self.outside_sync.hurt = self.outside_sync.hurt.wrapping_add(1);
     }
 
-    /// 弹射物 baseTick 的受火倒数和共享标志；浮漂的周期性伤害还会同步速度。
-    /// Projectile fire countdown and shared flag; periodic fire damage marks a fishing hook hurt.
-    pub(super) fn tick_projectile_fire(&mut self, lava: bool) {
+    /// 基类火刻倒数和共享标志；普通弹射物的周期性伤害设置速度同步。
+    /// Base fire countdown and shared flag. Fire damage marks ordinary projectiles for velocity sync.
+    pub(super) fn tick_base_fire(&mut self, lava: bool) {
         if self.remaining_fire_ticks > 0 {
-            if matches!(self.kind, EntityKind::FishingHook(_))
-                && self.remaining_fire_ticks % 20 == 0
-                && (self.first_tick || !lava)
-            {
-                self.mark_hurt_sync();
+            if crate::state::fire_immune_entity_type(self.kind.entity_type()) {
+                self.remaining_fire_ticks = 0;
+            } else {
+                if matches!(
+                    self.kind,
+                    EntityKind::FishingHook(_) | EntityKind::LlamaSpit(_)
+                ) && self.remaining_fire_ticks % 20 == 0
+                    && (self.first_tick || !lava)
+                    && !self.kind.projectile_invulnerable()
+                {
+                    self.mark_hurt_sync();
+                }
+                self.remaining_fire_ticks -= 1;
             }
-            self.remaining_fire_ticks -= 1;
         }
         self.shared_burning = self.remaining_fire_ticks > 0;
         self.first_tick = false;

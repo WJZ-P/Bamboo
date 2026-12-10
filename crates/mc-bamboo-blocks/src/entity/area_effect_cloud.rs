@@ -425,7 +425,7 @@ fn set_radius(me: &mut Entity, radius: f32) {
 /// `serverTick` up to the effect pass, which changes other entities and lands through
 /// [`Command::AreaEffectCloudApply`].
 pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    me.first_tick = false;
+    me.tick_base_fire(false);
     if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
         me.discard();
         return;

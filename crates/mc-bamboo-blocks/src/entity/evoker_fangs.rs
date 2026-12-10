@@ -83,6 +83,7 @@ pub(crate) fn spawn(
 
 /// `EvokerFangs.tick` 的服务端分支。
 pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    me.tick_base_fire(false);
     let mut hit = false;
     let mut remove = false;
     let (owner, owner_uuid) = {
