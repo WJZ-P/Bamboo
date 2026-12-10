@@ -11,7 +11,9 @@ pub(super) struct Case {
     id: i32,
     tag: String,
     block: u32,
-    frames: Vec<[i32; 6]>,
+    snow: bool,
+    damage: f32,
+    frames: Vec<[i32; 7]>,
 }
 
 impl Report {
@@ -26,11 +28,23 @@ impl Report {
         let mut level = PhysicsLevel::new(17);
         level.entities = Entities::with_next_id(case.id);
         level.blocks.insert(pos, BlockState(case.block));
+        if case.snow {
+            level
+                .blocks
+                .insert(pos.east(), BlockState(mc_bamboo_data::blocks::POWDER_SNOW));
+        }
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
         let uid = world.spawn_entity(entity);
         self.field(&case.name, "id", case.id, uid);
-        world.with_entity_mut(uid, &mut |e| e.random = JavaRandom::new(11));
+        world.with_entity_mut(uid, &mut |e| {
+            e.random = JavaRandom::new(11);
+            match &mut e.kind {
+                EntityKind::Boat(boat) => boat.damage = case.damage,
+                EntityKind::Minecart(cart) => cart.damage = case.damage,
+                _ => {}
+            }
+        });
         let mut last_hurt = 0;
         for (index, expected) in case.frames.iter().enumerate() {
             if index == 1 {
@@ -64,7 +78,7 @@ impl Report {
             self.steps += 1;
             self.field(
                 &format!("{} tick {}", case.name, index + 1),
-                "fire, flag, hurt, removed, health, damage",
+                "fire, flag, hurt, removed, health, damage, snow",
                 *expected,
                 [
                     fire,
@@ -73,6 +87,11 @@ impl Report {
                     i32::from(removed),
                     health,
                     damage.to_bits() as i32,
+                    i32::from(
+                        world
+                            .block_state(pos.east())
+                            .is(mc_bamboo_data::blocks::POWDER_SNOW),
+                    ),
                 ],
             );
         }
