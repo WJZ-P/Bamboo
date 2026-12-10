@@ -1987,8 +1987,16 @@ impl LevelEntities for Recording<'_> {
     }
 
     fn spawn_entity(&mut self, entity: Entity) -> EntityUid {
+        self.spawn_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Other)
+    }
+
+    fn spawn_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> EntityUid {
         self.note_entities(5);
-        let uid = self.level.spawn_entity(entity);
+        let uid = self.level.spawn_entity_with_reason(entity, reason);
         self.read(None, K_ENTITIES, (5_u8, uid));
         uid
     }

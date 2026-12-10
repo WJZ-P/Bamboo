@@ -204,8 +204,7 @@ fn spawn_member(world: &mut World, pos: BlockPos, leader: bool) -> bool {
         &mut entity,
         spawn::SpawnReason::Patrol,
     );
-    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Natural);
-    true
+    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Natural) >= 0
 }
 
 /// `can_pillager_patrol_spawn` 的默认实现里用到的两个事实（供真实世界调用）：

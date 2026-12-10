@@ -260,6 +260,10 @@ pub(crate) fn hurt(
     if super::hooks::rejects_damage(me, source, amount) {
         return false;
     }
+    apply_damage(me, amount, bypass)
+}
+
+fn apply_damage(me: &mut Entity, amount: f32, bypass: bool) -> bool {
     let EntityKind::ExperienceOrb(orb) = &mut me.kind else {
         return false;
     };
@@ -282,13 +286,11 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         me.play_splash(ctx, splash);
     }
     if me.remaining_fire_ticks > 0 {
-        if me.remaining_fire_ticks % 20 == 0 && (me.first_tick || fluid.lava == 0.0) {
-            hurt(
-                me,
-                1.0,
-                false,
-                &super::mob::DamageSource::environment(super::mob::DamageKind::OnFire),
-            );
+        if me.remaining_fire_ticks % 20 == 0
+            && (me.first_tick || fluid.lava == 0.0)
+            && !super::hooks::rejects_environmental_damage(me, super::mob::DamageKind::OnFire, 1.0)
+        {
+            apply_damage(me, 1.0, false);
         }
         me.remaining_fire_ticks -= 1;
     }

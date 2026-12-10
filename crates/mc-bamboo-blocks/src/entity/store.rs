@@ -68,6 +68,14 @@ impl EntityIds {
         self.dimensions[dim.index()].get_or_init(Default::default)
     }
 
+    /// 同维度移交中的非玩家实体仍占有 UUID。 / A live same-dimension handoff retains its claim.
+    pub fn has_entity_uuid(&self, uuid: &[u8; 16]) -> bool {
+        self.dimensions
+            .iter()
+            .filter_map(OnceLock::get)
+            .any(|index| index.get(uuid).is_some_and(|uid| uid >= FIRST_ENTITY_ID))
+    }
+
     /// 为进维度的玩家占用身份；返回须先在其归属岛移除的非玩家实体。
     /// Reserve an arriving player's identity, or return the non-player to discard on its island first.
     pub fn claim_player(

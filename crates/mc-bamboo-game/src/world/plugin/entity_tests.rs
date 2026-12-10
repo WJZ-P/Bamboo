@@ -117,6 +117,10 @@ mod entity_services {
                 y: player.y,
                 z: player.z,
             };
+            if let Some(id) = args.trim().strip_prefix("follow ") {
+                let handle = api.entity_by_id(id.parse().map_err(|_| Status::INVALID)?)?;
+                return api.run_on_entity(api.entity_subject(handle)?.uuid, 1, 7);
+            }
             if let Some(id) = args.trim().strip_prefix("foreign ") {
                 let uid: i32 = id.parse().unwrap();
                 assert_eq!(api.entity_by_id(uid), Err(Status::NOT_OWNED));
@@ -176,6 +180,10 @@ mod entity_services {
         }
         fn on_task(&self, p: u64, user: u64) -> Result<(), Status> {
             let s = self.0.entity_subject(p)?;
+            if user == 7 {
+                CALLS.lock().unwrap().push((7, s.location.dimension));
+                return Ok(());
+            }
             CALLS.lock().unwrap().push((user, s.location.x as u64));
             self.0.run_on_entity(s.uuid, 1, 5)?;
             self.0.remove_entity(p)
@@ -250,6 +258,37 @@ mod entity_services {
             assert_eq!(calls[4].0, 3);
             assert!(calls[4].1 >= 400);
             assert_eq!(calls[5], (5, 0));
+            use crate::dimension_change::{DimensionTransition, EntityDeparture, TransitTarget};
+            use mc_bamboo_core::{ChunkPos, DimId, Vec3};
+            let target = Vec3::new(8.5, 64.0, 8.5);
+            assert!(h.world.ensure_host(DimId::Nether));
+            h.world
+                .force_chunk_in(DimId::Nether, ChunkPos::new(0, 0), true);
+            for _ in 0..12 {
+                h.tick();
+            }
+            let cow = mc_bamboo_blocks::entity::Entity::cow(h.player(&guest).position());
+            let uid = h.player_region(&guest).entities.spawn(cow);
+            h.request(
+                &guest,
+                PlayRequest::unsigned_command(format!("entities follow {uid}")),
+            );
+            h.tick();
+            let r = h.player_region(&guest);
+            let row = r.entities.take_row_leaving_dimension(uid).unwrap();
+            r.dimension_departures.push(EntityDeparture {
+                rows: vec![row],
+                players: Vec::new(),
+                to: DimId::Nether,
+                target: TransitTarget::Exact(DimensionTransition::absolute(target, 0.0, 0.0)),
+            });
+            for _ in 0..20 {
+                h.tick();
+            }
+            assert_eq!(
+                std::mem::take(&mut *CALLS.lock().unwrap()),
+                [(7, DimId::Nether.index() as u64)]
+            );
             h.shut_down();
         }
     }

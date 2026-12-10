@@ -174,6 +174,19 @@ pub(crate) fn rejects_damage(e: &Entity, source: &DamageSource, amount: f32) -> 
         )
 }
 
+#[inline]
+pub(crate) fn rejects_environmental_damage(
+    e: &Entity,
+    kind: super::mob::DamageKind,
+    amount: f32,
+) -> bool {
+    active(HURT)
+        && detached(
+            Subject::of(e, e.kind.entity_type()),
+            EntityEvent::Hurt(&DamageSource::environment(kind), amount),
+        )
+}
+
 pub(crate) fn removal_reason(entity: &Entity) -> RemoveReason {
     if entity
         .kind

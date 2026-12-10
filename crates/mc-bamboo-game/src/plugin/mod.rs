@@ -522,6 +522,8 @@ pub(crate) fn command(r: &mut Region, index: Option<usize>, source: PlayerId, ar
 #[derive(Default)]
 pub(crate) struct Timers {
     pub queue: std::collections::BTreeMap<(i64, u64), Scheduled>,
+    pub entity_searches:
+        std::collections::BTreeMap<u64, Vec<(mc_bamboo_world::director::RegionId, u64)>>,
     serial: u64,
 }
 impl Timers {

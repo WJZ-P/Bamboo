@@ -558,7 +558,10 @@ pub(crate) fn apply_birth(world: &mut World, birth: Birth) {
             );
         }
     });
-    world.add_prepared_entity_with_reason(child, crate::entity::hooks::SpawnReason::Breeding);
+    if world.add_prepared_entity_with_reason(child, crate::entity::hooks::SpawnReason::Breeding) < 0
+    {
+        world.poi_release(birth.bed);
+    }
 }
 
 /// [`crate::entity::ctx::Command::SpawnSummonedGolem`] 的内容：落点和 tick 里已经取好的
@@ -595,7 +598,7 @@ pub(crate) fn apply_summoned_golem(world: &mut World, golem: SummonedGolem) {
         spawn::apply_follow_range_bonus(mob, golem.follow_range_bonus);
         mob.left_handed = golem.left_handed;
     });
-    world.add_prepared_entity(entity);
+    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon);
 }
 
 /// 落地 [`crate::entity::ctx::Command::VillagerGift`]：抽礼物表，从眼睛下方 0.3 格逐件朝

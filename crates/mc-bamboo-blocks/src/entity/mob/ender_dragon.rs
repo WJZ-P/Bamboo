@@ -698,8 +698,8 @@ pub fn spawn_for_fight(
         mob.y_body_rot = me.y_rot;
         me.uuid
     })?;
-    world.add_prepared_entity(entity);
-    Some(uuid)
+    (world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon) >= 0)
+        .then_some(uuid)
 }
 
 /// 这一行是不是末影龙（`/kill` 走 [`kill`]）。
@@ -725,7 +725,15 @@ pub fn kill(world: &mut World<'_>, uid: EntityUid) {
     let (uuid, position, name) = (entity.uuid, entity.position, mob.custom_name.clone());
     // `getHealth() / getMaxHealth()`。
     let progress = mob.health / max_health(mob);
-    world.remove_entity(uid);
+    use crate::entity::hooks::{DEATH, EntityEvent, RemoveReason, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & DEATH != 0 {
+        hooks.notify(
+            Subject::of(&entity, mob.mob_type.entity_type()),
+            EntityEvent::Death(&DamageSource::environment(super::DamageKind::GenericKill)),
+        );
+    }
+    world.remove_entity_with_reason(uid, RemoveReason::Command);
     world.game_event(
         GameEvent::EntityDie,
         position,

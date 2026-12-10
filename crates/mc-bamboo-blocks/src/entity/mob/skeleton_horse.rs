@@ -203,8 +203,10 @@ pub fn spawn_trap(world: &mut World, vehicle: &mut Entity, facts: TrapSpawn) {
     let first_seed = facts.rider_seeds.first().copied();
     let rider = trap_rider(world, facts.position, special, first_seed);
     let first = world.add_prepared_entity(rider);
-    world.with_entity_mut(first, &mut |entity| entity.vehicle = Some(vehicle.id));
-    crate::entity::riding::add_passenger(&mut vehicle.passengers, first, false);
+    if first >= 0 {
+        world.with_entity_mut(first, &mut |entity| entity.vehicle = Some(vehicle.id));
+        crate::entity::riding::add_passenger(&mut vehicle.passengers, first, false);
+    }
     for (index, (dx, dz)) in facts.pushes.iter().enumerate() {
         let seed = facts.rider_seeds.get(index + 1).copied();
         let mut horse = Entity::by_mob_type(MobType::SkeletonHorse, facts.position);
@@ -218,9 +220,14 @@ pub fn spawn_trap(world: &mut World, vehicle: &mut Entity, facts: TrapSpawn) {
         });
         horse.delta = Vec3::new(*dx, 0.0, *dz);
         let horse_id = world.spawn_entity(horse);
+        if horse_id < 0 {
+            continue;
+        }
         let rider = trap_rider(world, facts.position, special, seed);
         let rider_id = world.add_prepared_entity(rider);
-        world.start_riding(rider_id, horse_id);
+        if rider_id >= 0 {
+            world.start_riding(rider_id, horse_id);
+        }
     }
 }
 
@@ -250,6 +257,53 @@ pub fn set_trap(mob: &mut Mob, trap: bool) {
 mod tests {
     use super::*;
     use crate::{BlockTicks, World, testing::TestLevel};
+
+    #[test]
+    fn a_refused_trap_root_never_produces_a_rider_or_links_a_refused_id() {
+        use crate::entity::hooks::{BlockHooks, EntityEvent, EntityHooks, SPAWN, Subject};
+        use crate::level::EntityTables;
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Reject(Mutex<Vec<i32>>);
+        impl BlockHooks for Reject {
+            fn entity_event(&self, entity: Subject, _: EntityEvent<'_>) -> bool {
+                self.0.lock().unwrap().push(entity.kind);
+                true
+            }
+        }
+        let mut level = TestLevel::new();
+        let sink = Arc::new(Reject::default());
+        level.entities_table_mut().hooks = EntityHooks::new(SPAWN, sink.clone());
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let position = Vec3::new(0.5, 64.0, 0.5);
+        let mut trap = world.prepare_entity(Entity::by_mob_type(MobType::SkeletonHorse, position));
+        spawn_trap(
+            &mut world,
+            &mut trap,
+            TrapSpawn {
+                position,
+                pushes: vec![(0., 0.); 3],
+                effective: 0.,
+                rider_seeds: Vec::new(),
+            },
+        );
+        let seen = sink.0.lock().unwrap();
+        assert_eq!(
+            seen.iter()
+                .filter(|&&t| t == MobType::Skeleton.entity_type())
+                .count(),
+            1
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|&&t| t == MobType::SkeletonHorse.entity_type())
+                .count(),
+            3
+        );
+        assert!(trap.passengers.is_empty());
+        assert!(world.live_entities().is_empty());
+    }
 
     /// 陷阱触发后四名骑士各自坐在一匹骷髅马上：原陷阱马一名、三匹新马各一名。
     ///

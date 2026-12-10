@@ -140,6 +140,41 @@ impl World {
         due
     }
 
+    fn pending_entity_task(&mut self, serial: u64, uuid: &[u8; 16]) -> bool {
+        let in_transit = self
+            .master
+            .dim_transits
+            .departures
+            .iter()
+            .any(|d| d.rows.iter().any(|row| &row.public.uuid == uuid))
+            || self.islands.parked().any(|i| {
+                i.region
+                    .dimension_departures
+                    .iter()
+                    .any(|d| d.rows.iter().any(|row| &row.public.uuid == uuid))
+            });
+        let searches = &mut self.master.global.plugin_timers.entity_searches;
+        if in_transit || self.master.entity_ids.has_entity_uuid(uuid) {
+            searches.remove(&serial);
+            return true;
+        }
+        // 只等这次查找尚未交回的派出号；别岛在后续刻再派出不会推迟 retired。
+        // Wait for the dispatches outstanding at lookup, independent of later unrelated work.
+        let pending = searches.entry(serial).or_insert_with(|| {
+            self.islands
+                .away_ids()
+                .into_iter()
+                .filter_map(|id| Some((id, self.islands.away_ticket(id)?)))
+                .collect()
+        });
+        pending.retain(|&(id, ticket)| self.islands.away_ticket(id) == Some(ticket));
+        if pending.is_empty() {
+            searches.remove(&serial);
+            return false;
+        }
+        true
+    }
+
     pub(super) fn route_plugin_tasks(&mut self, due: Due) {
         let session = self.plugins.as_ref().unwrap().clone();
         for (key, task) in due {
@@ -164,15 +199,13 @@ impl World {
                         Some((island.id, crate::plugin::handle(PlayerId(uid))))
                     });
                     if let Some((id, handle)) = found {
+                        self.master
+                            .global
+                            .plugin_timers
+                            .entity_searches
+                            .remove(&key.1);
                         (Some(id), handle)
-                    } else if !self.islands.away_ids().is_empty()
-                        || self
-                            .master
-                            .dim_transits
-                            .departures
-                            .iter()
-                            .any(|d| d.rows.iter().any(|row| row.public.uuid == bytes))
-                    {
+                    } else if self.pending_entity_task(key.1, &bytes) {
                         self.master.global.plugin_timers.queue.insert(key, task);
                         continue;
                     } else {

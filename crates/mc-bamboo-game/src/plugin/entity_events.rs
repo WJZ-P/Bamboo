@@ -208,7 +208,13 @@ impl BlockHooks for Bound {
 #[cold]
 #[inline(never)]
 pub(crate) fn attack_entity(r: &mut Region, id: PlayerId, target: i32) -> bool {
-    let Some(target) = r.entities.public_at(target) else {
+    let target = r.entities.public_at(target).or_else(|| {
+        let (owner, _) = mc_bamboo_blocks::entity::mob::ender_dragon::part_owner(target, |id| {
+            r.entities.public_at(id).map(|row| row.is_ender_dragon())
+        })?;
+        r.entities.public_at(owner)
+    });
+    let Some(target) = target else {
         return false;
     };
     let e = abi::PlayerAttackEntity {

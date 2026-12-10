@@ -727,7 +727,15 @@ pub trait LevelEntities {
     /// `addFreshEntity`: the entity enters the table at once and every query sees
     /// it; the tick list is taken at the start of the tick, so one spawned during
     /// the tick first moves next tick.
-    fn spawn_entity(&mut self, entity: Entity) -> EntityUid;
+    fn spawn_entity(&mut self, entity: Entity) -> EntityUid {
+        self.spawn_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Other)
+    }
+    /// 新建行的加入来源。 / Cause of this newly constructed row.
+    fn spawn_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> EntityUid;
     /// 构造实体：分配 ID、取种子和构造时的随机数，还不放进世界，见 [`EntityStore::prepare`]。
     fn prepare_entity(&mut self, entity: Entity) -> Entity;
     /// 放进一个 [`Self::prepare_entity`] 过的实体。
@@ -896,9 +904,15 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
             .for_each_in_limited(area, limit, visit);
     }
 
-    fn spawn_entity(&mut self, entity: Entity) -> EntityUid {
+    fn spawn_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> EntityUid {
         self.mark_chunk_dirty(entity.block_position().chunk());
-        self.entities_table_mut().spawn(entity)
+        let table = self.entities_table_mut();
+        let entity = table.prepare(entity);
+        table.add_with_reason(entity, reason)
     }
 
     fn prepare_entity(&mut self, entity: Entity) -> Entity {

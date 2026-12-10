@@ -232,6 +232,9 @@ impl WanderingTraderSpawner {
             )
         };
         let (trader_uid, trader_uuid) = trader_uid;
+        if trader_uid < 0 {
+            return false;
+        }
         for _ in 0..2 {
             self.try_to_spawn_llama_for(world, pos, trader_uid, trader_uuid);
         }

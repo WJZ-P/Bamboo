@@ -975,23 +975,35 @@ fn attack_inner(
     let game_mode = player.game_mode;
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) as f32;
     let eye = Vec3::new(position.x, position.y + eye_height, position.z);
-    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0
-        && region.entities.public_at(entity_id).is_some_and(|target| {
-            !target.removed
-                && region
-                    .global
-                    .world_border
-                    .is_within_bounds_pos(BlockPos::containing(target.position))
-                && attack_range(&held, entity_reach).is_in_range(
-                    eye,
-                    target.bounding_box(),
-                    ATTACK_RANGE_BUFFER,
-                    game_mode == GameMode::Creative,
-                )
-        })
-        && crate::plugin::attack_entity(region, id, entity_id)
-    {
-        return;
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0 {
+        let target = region
+            .entities
+            .public_at(entity_id)
+            .filter(|p| !p.removed)
+            .map(|p| (entity_id, p.position, p.bounding_box()))
+            .or_else(|| {
+                let part = dragon_part_target(region, entity_id)?;
+                Some((
+                    part.enemy?.id,
+                    part.position,
+                    entity_bounds(part.position, part.dimensions),
+                ))
+            });
+        if let Some((subject, position, bounds)) = target
+            && region
+                .global
+                .world_border
+                .is_within_bounds_pos(BlockPos::containing(position))
+            && attack_range(&held, entity_reach).is_in_range(
+                eye,
+                bounds,
+                ATTACK_RANGE_BUFFER,
+                game_mode == GameMode::Creative,
+            )
+            && crate::plugin::attack_entity(region, id, subject)
+        {
+            return;
+        }
     }
     if try_attack_hanging(region, id, entity_id, eye, game_mode, entity_reach, &held) {
         return;

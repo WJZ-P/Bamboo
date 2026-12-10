@@ -4938,8 +4938,17 @@ impl<'a> World<'a> {
 
     /// `addFreshEntity`：放进世界，返回实体 ID。tick 的时候生成的实体下一 tick 才开始动。
     pub fn spawn_entity(&mut self, entity: Entity) -> i32 {
+        self.spawn_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Other)
+    }
+
+    /// 创建并登记带来源的实体。 / Create and admit an entity with its cause.
+    pub fn spawn_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> i32 {
         let section = crate::game_event::dispatch::entity_listener_section(&entity);
-        let uid = self.level.spawn_entity(entity);
+        let uid = self.level.spawn_entity_with_reason(entity, reason);
         if let Some(at) = section
             && uid >= 0
             && let Some(table) = self.level.game_event_listeners_mut()

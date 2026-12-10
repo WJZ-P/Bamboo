@@ -6315,8 +6315,11 @@ pub(crate) fn apply_breed(
     let calf_id = if panda_prepared {
         world.add_prepared_entity_with_reason(calf, crate::entity::hooks::SpawnReason::Breeding)
     } else {
-        world.spawn_entity(calf)
+        world.spawn_entity_with_reason(calf, crate::entity::hooks::SpawnReason::Breeding)
     };
+    if calf_id < 0 {
+        return;
+    }
     // `finish_mob_random` 在分配 ID 之后重取了朝向；`snapTo` 把 yRot 清成 0，
     // 但构造时的 yHeadRot 要保留。
     world.with_entity_mut(calf_id, &mut |entity| {
