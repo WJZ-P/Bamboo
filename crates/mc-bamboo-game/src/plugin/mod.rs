@@ -13,11 +13,17 @@ use mc_bamboo_plugin::{
     abi::{self, Handle, Status},
 };
 use mc_bamboo_protocol::{packet::play::SystemChat, text::Component};
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, RwLock},
+};
+
+pub(crate) type Names = Arc<RwLock<Arc<BTreeMap<PlayerId, String>>>>;
 
 pub(crate) struct Session {
     pub hooks: HookTable,
     pub commands: Option<Commands>,
+    pub names: Option<Names>,
 }
 
 // 主控为命令临时拼岛时，上下文仍只拥有发起人的岛。
@@ -94,11 +100,14 @@ fn checked_pos(pos: abi::BlockPos) -> Result<BlockPos, Status> {
     Ok(BlockPos::new(pos.x, pos.y, pos.z))
 }
 
-type Players = Vec<(Handle, abi::PlayerInfo, String)>;
 enum Access<'a, 'w> {
     Global,
     Island(&'a mut Region),
-    Placing(&'a mut BlockWorld<'w>, &'a Players, DimId, &'a Ownership),
+    Placing(
+        &'a mut BlockWorld<'w>,
+        DimId,
+        &'a BTreeMap<PlayerId, String>,
+    ),
 }
 pub(crate) struct Call<'a, 'w> {
     access: Access<'a, 'w>,
@@ -127,10 +136,19 @@ impl Context for Call<'_, '_> {
                 })
                 .and_then(|id| r.players.get(&id))
                 .map(|p| (player_info(p, r.dim), p.name.as_str())),
-            Access::Placing(_, players, _, _) => players
-                .iter()
-                .find(|(key, _, _)| *key == id)
-                .map(|(_, info, name)| (*info, name.as_str())),
+            Access::Placing(world, dim, names) => player_id(id).and_then(|id| {
+                let p = world.level().player_view(id.0)?;
+                let (high, low) = uuid::Uuid::from_bytes(p.uuid?).as_u64_pair();
+                let info = abi::PlayerInfo {
+                    uuid: abi::Uuid { high, low },
+                    dimension: dim.index() as u64,
+                    x: p.position.x,
+                    y: p.position.y,
+                    z: p.position.z,
+                    game_mode: p.game_mode as u8,
+                };
+                Some((info, names.get(&id)?.as_str()))
+            }),
         }
         .ok_or(Status::NOT_OWNED)
     }
@@ -178,9 +196,9 @@ impl Context for Call<'_, '_> {
             {
                 r.chunks.block(pos).map(u64::from)
             }
-            Access::Placing(w, _, d, owner)
+            Access::Placing(w, d, _)
                 if d.index() as u64 == dim
-                    && owner.owns(pos)
+                    && w.level().chunk_is_loaded(pos.chunk())
                     && w.is_inside_build_height(pos.y) =>
             {
                 Some(u64::from(w.block_state(pos).0))
@@ -215,9 +233,9 @@ impl Context for Call<'_, '_> {
                 let effects = w.into_effects();
                 crate::interaction::send_effects(r, None, &effects);
             }
-            Access::Placing(w, _, d, owner)
+            Access::Placing(w, d, _)
                 if d.index() as u64 == dim
-                    && owner.owns(pos)
+                    && w.level().chunk_is_loaded(pos.chunk())
                     && w.is_inside_build_height(pos.y) =>
             {
                 w.set_block(pos, BlockState(id), UPDATE_ALL);
@@ -372,12 +390,6 @@ pub(crate) fn placing(
     let lease = local.lease.clone();
     let dim = r.dim;
     let now = r.global.time.0;
-    let players = r
-        .players
-        .iter()
-        .map(|(&id, p)| (handle(id), player_info(p, dim), p.name.clone()))
-        .collect();
-    let owner = Ownership::of(r);
     let mut effects = Vec::new();
     let (mut level, ticks) = r.block_level();
     let outcome = mc_bamboo_blocks::use_item_on_with_placement_check(
@@ -396,8 +408,11 @@ pub(crate) fn placing(
                 previous: u64::from(world.block_state(pos).0),
                 placed: u64::from(state.0),
             };
+            // 只借本岛实时的玩家/区块；名字快照不在原生回调期间持锁。
+            // Consult the live island for ownership and release the name lock before calling native code.
+            let names = session.names.as_ref().unwrap().read().unwrap().clone();
             let mut call = Call {
-                access: Access::Placing(world, &players, dim, &owner),
+                access: Access::Placing(world, dim, &names),
                 now,
                 effects: Vec::new(),
             };

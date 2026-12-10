@@ -14,6 +14,8 @@ impl World {
         }
         let _bound = self.bind_data();
         let session = Arc::new(Session {
+            names: (hooks.hook_mask() & (1 << mc_bamboo_plugin::abi::BLOCK_PLACE) != 0)
+                .then(|| self.master.global.share_plugin_names()),
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
             hooks,
         });

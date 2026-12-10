@@ -31,6 +31,7 @@ impl Plugin for Routing {
         reg.command("route", 0, 0)?;
         reg.monitor(abi::PLAYER_JOIN, false, 0)?;
         reg.monitor(abi::PLAYER_COMMAND, false, 0)?;
+        reg.monitor(abi::BLOCK_PLACE, false, 0)?;
         Ok(Self(reg.api(), Default::default()))
     }
     fn on_enable(&self) -> Status {
@@ -46,6 +47,18 @@ impl Plugin for Routing {
                 "join"
             }
             EventData::Command(_) => "command",
+            EventData::Place(dim, pos, previous, _) => {
+                let remote = self.1.load(std::sync::atomic::Ordering::Relaxed);
+                if self.0.player_name(e.player)? != "Guest"
+                    || self.0.player(e.player)?.game_mode != GameMode::Creative as u8
+                    || self.0.player(remote).err() != Some(Status::NOT_OWNED)
+                    || self.0.read_block(dim, pos)? != previous
+                    || !e.cancelled()
+                {
+                    return Err(Status::INVALID);
+                }
+                "place"
+            }
             _ => return Err(Status::INVALID),
         };
         SAMPLES.lock().unwrap().push(Sample::Event(name));
@@ -304,9 +317,10 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
     let tasks: Vec<_> = order
         .iter()
         .copied()
-        .filter(|s| !matches!(*s, "join" | "command" | "clock"))
+        .filter(|s| !matches!(*s, "join" | "command" | "clock" | "place"))
         .collect();
     assert_eq!(tasks, ["foreign", "retired", "at", "follow"]);
+    assert!(order.contains(&"place"));
     h.shut_down();
     order
 }
