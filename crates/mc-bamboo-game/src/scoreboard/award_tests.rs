@@ -370,6 +370,11 @@ fn verify_split_slime(threads: usize) {
         .unwrap();
     let uuid = region.entities.public_at(cow).unwrap().uuid;
     assert_eq!(region.entities.public_at(cow).unwrap().vehicle, Some(slime));
+    let values = vec![("example:family".into(), mc_bamboo_nbt::Tag::Long(41))];
+    region
+        .entities
+        .persistent_data_mut()
+        .insert(slime, values.clone());
     region.entities.with_mut(slime, |e| {
         e.with_mob(|_, m| {
             m.health = 0.;
@@ -381,6 +386,10 @@ fn verify_split_slime(threads: usize) {
     let region = server.region();
     assert!(region.entities.public_at(slime).is_none());
     assert_eq!(region.entities.public_at(cow).unwrap().vehicle, None);
+    assert!(!region.entities.persistent_data().contains_key(&slime));
+    for uid in region.entities.uids_of_type(entity_type::SLIME) {
+        assert_eq!(region.entities.persistent_data().get(&uid), Some(&values));
+    }
     let children: Vec<_> = region
         .entities
         .uids_of_type(entity_type::SLIME)

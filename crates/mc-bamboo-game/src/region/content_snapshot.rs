@@ -19,9 +19,8 @@ use std::{
 };
 
 use mc_bamboo_blocks::{
-    ChunkRedstone, ChunkTicks,
-    archive::block_entity::write_block_entity_additional,
-    entity::{ChunkEntities, EntityRow},
+    ChunkRedstone, ChunkTicks, archive::block_entity::write_block_entity_additional,
+    entity::ChunkEntities,
 };
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_nbt::Tag;
@@ -138,12 +137,8 @@ impl EncodeParts for BorrowedParts {
         self.books.get(&pos)
     }
 
-    fn entity_rows(&self) -> &[EntityRow] {
-        self.entities.rows()
-    }
-
-    fn preserved_entities(&self) -> &[Tag] {
-        self.entities.preserved()
+    fn entities(&self) -> &ChunkEntities {
+        &self.entities
     }
 
     fn poi(&self) -> Option<&mc_bamboo_world::poi::PoiColumn> {

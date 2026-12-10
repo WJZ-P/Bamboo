@@ -338,6 +338,7 @@ mod entity_services {
             let r = h.player_region(&guest);
             let row = r.entities.take_row_leaving_dimension(uid).unwrap();
             r.dimension_departures.push(EntityDeparture {
+                persistent_data: Default::default(),
                 rows: vec![row],
                 players: Vec::new(),
                 to: DimId::Nether,

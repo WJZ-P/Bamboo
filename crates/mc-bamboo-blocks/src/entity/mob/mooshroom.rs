@@ -273,7 +273,7 @@ pub(crate) fn apply_shear(
             world.spawn_item_with_delay(at, single, 0);
         }
     }
-    world.add_prepared_entity_with_reason(cow, crate::entity::hooks::SpawnReason::Conversion);
+    super::conversion::add_replacement(world, entity.id, cow);
     entity.discard();
 }
 

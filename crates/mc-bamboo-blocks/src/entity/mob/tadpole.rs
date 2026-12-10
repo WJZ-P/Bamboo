@@ -230,7 +230,7 @@ pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) -> b
     if let Some(position) = crate::entity::resize::fudge_position(world, &frog, me.dimensions) {
         frog.position = position;
     }
-    world.add_prepared_entity_with_reason(frog, crate::entity::hooks::SpawnReason::Conversion) >= 0
+    super::conversion::add_replacement(world, me.id, frog) >= 0
 }
 
 /// `Tadpole.mobInteract` 里桶之前的两支：喂粘液球催熟，金蒲公英锁住 / 解开年龄。

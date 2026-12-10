@@ -461,6 +461,11 @@ fn an_entity_goes_to_the_nether() {
                     Vec3::new(2.5, -60.0, 2.5),
                 ))
             };
+            let values = vec![("example:trip".into(), mc_bamboo_nbt::Tag::Long(29))];
+            region_of(&mut server, client.id)
+                .entities
+                .persistent_data_mut()
+                .insert(uid, values.clone());
             run(
                 &mut server,
                 &client,
@@ -473,11 +478,18 @@ fn an_entity_goes_to_the_nether() {
                     .is_none(),
                 "猪离开了主世界"
             );
+            assert!(
+                !region_of(&mut server, client.id)
+                    .entities
+                    .persistent_data()
+                    .contains_key(&uid)
+            );
             for _ in 0..8 {
                 server.tick();
             }
             let chunk = ChunkPos::new(1, 1);
             let region = region_holding(&mut server, DimId::Nether, chunk);
+            assert_eq!(region.entities.persistent_data().get(&uid), Some(&values));
             let position = region
                 .entities
                 .public_at(uid)
@@ -2618,6 +2630,11 @@ fn remote_pearl_round_trips_through_logout_and_login() {
         load_in(&mut server, DimId::Overworld, chunk);
         let pos = Vec3::new(6.5, 82.0, 7.5);
         let uid = hovering_pearl(region_of(&mut server, client.id), &client, pos);
+        let values = vec![("example:owner".into(), mc_bamboo_nbt::Tag::Long(32))];
+        region_of(&mut server, client.id)
+            .entities
+            .persistent_data_mut()
+            .insert(uid, values.clone());
         server.tick();
         run(
             &mut server,
@@ -2654,11 +2671,12 @@ fn remote_pearl_round_trips_through_logout_and_login() {
         .unwrap();
         assert_eq!(auto.ender_pearls.len(), 1);
         assert!(
-            matches!(recorded,Some(mc_bamboo_nbt::Tag::List(ref tags)) if tags.len() == 1 && crate::ender_pearl::read_tag(&tags[0]).is_some_and(|(dim,row)| (dim,row.public.uuid) == (DimId::Overworld,uuid)))
+            matches!(recorded,Some(mc_bamboo_nbt::Tag::List(ref tags)) if tags.len() == 1 && crate::ender_pearl::read_tag(&tags[0]).is_some_and(|pearl| (pearl.dim,pearl.row.public.uuid) == (DimId::Overworld,uuid)))
         );
-        let (actual_dim, row) = crate::ender_pearl::read_tag(&auto.ender_pearls[0]).unwrap();
+        let saved = crate::ender_pearl::read_tag(&auto.ender_pearls[0]).unwrap();
+        assert_eq!(saved.data.as_ref(), Some(&values));
         assert_eq!(
-            (actual_dim, row.public.uuid, row.public.position),
+            (saved.dim, saved.row.public.uuid, saved.row.public.position),
             (DimId::Overworld, uuid, pos)
         );
         if parallel {
@@ -2711,10 +2729,9 @@ fn remote_pearl_round_trips_through_logout_and_login() {
         assert_eq!(known.len(), 1);
         let new_id = *known.first().unwrap();
         assert_ne!(new_id, uid);
-        let pearl = region_holding(&mut server, DimId::Overworld, chunk)
-            .entities
-            .get(new_id)
-            .unwrap();
+        let entities = &region_holding(&mut server, DimId::Overworld, chunk).entities;
+        assert_eq!(entities.persistent_data().get(&new_id), Some(&values));
+        let pearl = entities.get(new_id).unwrap();
         assert_eq!((pearl.uuid, pearl.position), (uuid, pos));
         assert!(
             server

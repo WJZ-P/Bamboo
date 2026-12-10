@@ -747,6 +747,11 @@ fn teleporting_a_ridden_vehicle_to_another_island_keeps_the_rider_on_it() {
                 mc_bamboo_data::registries::entity_type::OAK_BOAT,
                 feet,
             ));
+        let values = vec![("example:vessel".into(), mc_bamboo_nbt::Tag::Int(3))];
+        region
+            .entities
+            .persistent_data_mut()
+            .insert(boat, values.clone());
         crate::riding::mount(region, a.id, boat);
         run_checked(&mut scene, 2, &everyone);
         assert_eq!(
@@ -793,6 +798,7 @@ fn teleporting_a_ridden_vehicle_to_another_island_keeps_the_rider_on_it() {
             Some(boat),
             "a 还骑着船"
         );
+        assert_eq!(region.entities.persistent_data().get(&boat), Some(&values));
         let boat_at = region
             .entities
             .public_at(boat)

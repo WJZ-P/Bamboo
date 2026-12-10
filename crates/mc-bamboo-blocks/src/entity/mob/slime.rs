@@ -591,10 +591,7 @@ pub(crate) fn apply_split(
             me.position.z + f64::from(child.zd),
         );
         super::spawn::snap_to(&mut entity, pos, child.y_rot, 0.0);
-        if world
-            .add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Conversion)
-            >= 0
-        {
+        if super::conversion::add_replacement(world, me.id, entity) >= 0 {
             targets.push(child_uuid);
         }
     }

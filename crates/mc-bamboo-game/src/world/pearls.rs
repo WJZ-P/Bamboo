@@ -14,7 +14,7 @@ use mc_bamboo_world::{
 };
 
 use super::World;
-use crate::{inbound::PlayerId, island::dim_of, links::FanOut};
+use crate::{ender_pearl::SavedPearl, inbound::PlayerId, island::dim_of, links::FanOut};
 
 #[derive(Clone, Copy)]
 struct RegisteredPearl {
@@ -37,10 +37,55 @@ impl RegisteredPearl {
     }
 }
 
+/// 等待区块的行保持存档顺序，仅有附加数据的珍珠另占表项。
+/// Keep pending rows in save order with separate entries only for annotated pearls.
+#[derive(Default)]
+struct PendingPearls {
+    rows: Vec<(PlayerId, DimId, EntityRow)>,
+    data: BTreeMap<usize, Vec<(String, Tag)>>,
+}
+
+impl PendingPearls {
+    fn push(&mut self, id: PlayerId, pearl: SavedPearl) {
+        if let Some(data) = pearl.data {
+            self.data.insert(self.rows.len(), data);
+        }
+        self.rows.push((id, pearl.dim, pearl.row));
+    }
+
+    fn into_rows(mut self) -> impl Iterator<Item = (PlayerId, SavedPearl)> {
+        self.rows
+            .into_iter()
+            .enumerate()
+            .map(move |(i, (id, dim, row))| {
+                (
+                    id,
+                    SavedPearl {
+                        dim,
+                        row,
+                        data: self.data.remove(&i),
+                    },
+                )
+            })
+    }
+
+    fn remove_owner(&mut self, owner: PlayerId) {
+        if self.data.is_empty() {
+            self.rows.retain(|(id, _, _)| *id != owner);
+            return;
+        }
+        for (id, pearl) in std::mem::take(self).into_rows() {
+            if id != owner {
+                self.push(id, pearl);
+            }
+        }
+    }
+}
+
 /// 主控保存的在线玩家珍珠登记与待交付事件。 / Online pearl registrations and pending deliveries.
 #[derive(Default)]
 pub(super) struct PearlTickets {
-    loads: Vec<(PlayerId, DimId, EntityRow)>,
+    loads: PendingPearls,
     dead_owner_pearls: BTreeMap<i32, PlayerId>,
     end_returns: BTreeMap<i32, ([u8; 16], RegionId)>,
     hits: Vec<(PlayerId, DimId, PearlLanding)>,
@@ -509,11 +554,9 @@ impl PearlTickets {
 
     /// 解码待恢复的玩家珍珠。 / Decode player pearls awaiting restoration.
     pub(super) fn queue_loads(&mut self, id: PlayerId, tags: &[Tag]) {
-        self.loads.extend(
-            tags.iter()
-                .filter_map(crate::ender_pearl::read_tag)
-                .map(|(dim, row)| (id, dim, row)),
-        );
+        for pearl in tags.iter().filter_map(crate::ender_pearl::read_tag) {
+            self.loads.push(id, pearl);
+        }
     }
 }
 
@@ -521,13 +564,15 @@ impl World {
     /// 在存档指定的维度生成珍珠并挂票。 / Spawn and ticket pearls in their saved dimensions.
     pub(super) fn restore_saved_pearls(&mut self) {
         let mut ops = PerDim::<Vec<TicketOp>>::default();
-        for (session, dim, row) in std::mem::take(&mut self.master.pearl_tickets.loads) {
+        for (session, pearl) in std::mem::take(&mut self.master.pearl_tickets.loads).into_rows() {
+            let dim = pearl.dim;
+            let row = &pearl.row;
             if !self.ensure_host(dim) {
                 continue;
             }
             let chunk = row.public.chunk_position();
             let Some(island) = self.usable_island_for(dim, chunk) else {
-                self.master.pearl_tickets.loads.push((session, dim, row));
+                self.master.pearl_tickets.loads.push(session, pearl);
                 continue;
             };
             let owner = match &row.state.kind {
@@ -542,7 +587,7 @@ impl World {
                 .islands
                 .ensure(island, crate::island_partition::SectionPos::of(chunk))
                 .region;
-            if crate::ender_pearl::restore(region, row, owner).is_some() {
+            if crate::ender_pearl::restore(region, pearl, owner).is_some() {
                 ops[dim].push(ticket(chunk));
             }
         }
@@ -582,6 +627,7 @@ impl World {
                 Some(crate::ender_pearl::save_tag(
                     island.region.dim,
                     &row.split(),
+                    island.region.entities.persistent_data().get(&uid),
                 ))
             });
             let tag = live.unwrap_or_else(|| {
@@ -591,30 +637,35 @@ impl World {
                         i.region
                             .dimension_departures
                             .iter()
-                            .map(move |d| (i.region.dim, &d.rows))
+                            .map(move |d| (i.region.dim, &d.rows, &d.persistent_data))
                     })
                     .chain(
                         self.master
                             .dim_transits
                             .departures
                             .iter()
-                            .map(|d| (dim_of(d.from), &d.rows)),
+                            .map(|d| (dim_of(d.from), &d.rows, &d.persistent_data)),
                     )
-                    .find_map(|(dim, rows)| {
+                    .find_map(|(dim, rows, data)| {
                         rows.iter()
                             .find(|r| r.public.uid == uid)
-                            .and_then(|row| crate::ender_pearl::save_tag(dim, row))
+                            .and_then(|row| crate::ender_pearl::save_tag(dim, row, data.get(&uid)))
                     })
             });
             tags.extend(tag);
         }
+        let pending = &self.master.pearl_tickets.loads;
         tags.extend(
-            self.master
-                .pearl_tickets
-                .loads
+            pending
+                .rows
                 .iter()
-                .filter(|(id, _, _)| *id == owner)
-                .filter_map(|(_, dim, row)| crate::ender_pearl::save_tag(*dim, row)),
+                .enumerate()
+                .filter_map(|(i, (id, dim, row))| {
+                    if *id != owner {
+                        return None;
+                    }
+                    crate::ender_pearl::save_tag(*dim, row, pending.data.get(&i))
+                }),
         );
         let region = if let Some(island) = local {
             self.islands.get_mut(island).map(|i| &mut i.region)
@@ -638,10 +689,7 @@ impl World {
         for uid in ids {
             self.remove_registered_pearl(uid, false);
         }
-        self.master
-            .pearl_tickets
-            .loads
-            .retain(|(id, _, _)| *id != owner);
+        self.master.pearl_tickets.loads.remove_owner(owner);
         self.master
             .pearl_tickets
             .hits
@@ -665,6 +713,7 @@ impl World {
             }
             for d in &mut island.region.dimension_departures {
                 remove_traveling_pearl(uid, &mut d.rows, &mut d.players);
+                d.persistent_data.remove(&uid);
             }
             island
                 .region
@@ -673,6 +722,7 @@ impl World {
         }
         for d in &mut self.master.dim_transits.departures {
             remove_traveling_pearl(uid, &mut d.rows, &mut d.players);
+            d.persistent_data.remove(&uid);
         }
         self.master
             .dim_transits
