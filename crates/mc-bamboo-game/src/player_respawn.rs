@@ -98,6 +98,7 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
         ..Default::default()
     };
     player.environment = crate::player_environment::Environment::default();
+    player.stingers = Default::default();
     let mut fresh_attributes = mc_bamboo_blocks::entity::mob::attributes::Attributes::player();
     for old in &player.attributes.entries {
         if let Some(entry) = fresh_attributes
@@ -191,6 +192,7 @@ pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
         explosion: player.trigger_tracking.explosion,
     };
     player.environment = crate::player_environment::Environment::default();
+    player.stingers = Default::default();
     player.sync.sent_attributes.clear();
     player.location_effects = Default::default();
     player.soul_speed_level = 0;

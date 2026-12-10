@@ -295,7 +295,7 @@ pub(super) fn do_hurt_target(
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
     target: CombatTarget,
-) -> bool {
+) {
     mob.iron_golem.attack_animation_tick = 10;
     mob.events.push(MobEvent::EntityEvent {
         event: ATTACK_EVENT,
@@ -307,42 +307,20 @@ pub(super) fn do_hurt_target(
     source.attacker_uuid = Some(me.uuid);
     source.position = Some(me.position);
     source.post_attack = super::PostAttack::OnHurt;
-    // 精确驱动当场知道打没打中；并行驱动按打中算，生物目标的命中后效果在落地阶段补跑。
-    // The precise driver knows at once whether it landed; the parallel driver counts a hit
-    // and a mob target's post-attack effects run at commit.
-    let (hit, landed_now) = if target.is_player {
-        let attacker = me.clone().split().public;
-        let hit = ctx.hurt_player(target.uid, source, amount, me, &attacker);
-        (hit, hit)
+    let victim = if target.is_player {
+        crate::entity::post_attack::Victim::Player(target.uid)
     } else {
-        match ctx.hurt_mob_now(target.uid, source, amount, None, me) {
-            Some(hit) => (hit, hit),
-            None => (true, false),
-        }
+        crate::entity::post_attack::Victim::Mob(target.uid)
     };
-    if hit {
-        let resistance = target.knockback_resistance;
-        let lift = 0.400_000_005_960_464_5_f64 * (1.0 - resistance);
-        ctx.emit(
-            crate::entity::ctx::Command::LiftMob {
-                target: target.uid,
-                lift,
-            },
-            me,
-        );
+    living::MeleeHit {
+        victim,
+        source,
+        amount,
+        yaw: me.y_rot,
+        fall: 0.0,
+        lift: Some(f64::from(0.4_f32) * (1.0 - target.knockback_resistance).max(0.0)),
     }
-    // `IronGolem.doHurtTarget`：抛起目标之后 `doPostAttackEffects`，再放攻击声。
-    // `IronGolem.doHurtTarget`: `doPostAttackEffects` after the lift, before the attack sound.
-    if landed_now {
-        let victim = if target.is_player {
-            crate::entity::post_attack::Victim::Player(target.uid)
-        } else {
-            crate::entity::post_attack::Victim::Mob(target.uid)
-        };
-        crate::entity::post_attack::after_held_hit(me, mob, ctx, victim, &source);
-    }
-    living::play_sound(me, mob, "minecraft:entity.iron_golem.attack", 1.0, 1.0);
-    hit
+    .attack(me, mob, ctx);
 }
 
 /// `IronGolem.doHurtTarget` 的伤害：`floor(damage)/2 + nextInt(floor(damage))`。

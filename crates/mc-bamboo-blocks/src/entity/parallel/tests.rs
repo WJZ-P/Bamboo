@@ -2249,6 +2249,7 @@ fn bucketed_commit_matches_serial_apply_bit_for_bit() {
             uids: store_uids,
             rows,
             results,
+            deferred_paths: false,
             times: PhaseTimes::default(),
         };
         commit_with_executor(computed, &mut world, &pool);

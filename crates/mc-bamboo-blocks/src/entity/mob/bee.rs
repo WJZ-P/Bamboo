@@ -303,6 +303,37 @@ pub fn custom_server_ai_step(
     mob.bee.anger_end_time = mob.anger.end_time;
 }
 
+/// 活体身上的蜂针和距离移除下一根的刻数。只同步根数。
+/// Bee stingers embedded in a living entity. Only the count is synchronized.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stingers {
+    /// 客户端显示的根数。 / Count shown by the client.
+    pub count: i32,
+    removal_time: i32,
+}
+
+impl Stingers {
+    /// 蜇中时加一根。 / Embed one stinger on a landed sting.
+    pub fn add(&mut self) {
+        self.count = self.count.saturating_add(1);
+    }
+
+    /// `LivingEntity.tick` 按当前根数设定下一次脱落时间。
+    /// Advance the removal timer from the current count as in `LivingEntity.tick`.
+    pub fn tick(&mut self) {
+        if self.count <= 0 {
+            return;
+        }
+        if self.removal_time <= 0 {
+            self.removal_time = (30 - self.count).saturating_mul(20);
+        }
+        self.removal_time = self.removal_time.saturating_sub(1);
+        if self.removal_time <= 0 {
+            self.count -= 1;
+        }
+    }
+}
+
 /// `Bee.doHurtTarget`：命中后按难度给中毒；只有普通 / 困难有 poisoning。
 pub fn poison_instance(mob: &Mob, difficulty: i32) -> Option<super::effects::EffectInstance> {
     if mob.mob_type != MobType::Bee {
@@ -335,4 +366,26 @@ pub fn anger_seconds(random: &mut crate::entity::JavaRandom) -> i64 {
     let low = entity_types::BEE_ANGER_MIN_SECONDS as i64;
     let high = entity_types::BEE_ANGER_MAX_SECONDS as i64;
     low + i64::from(random.next_int_bounded((high - low + 1) as i32))
+}
+
+#[cfg(test)]
+mod stinger_tests {
+    use super::Stingers;
+
+    #[test]
+    fn a_second_sting_keeps_the_running_removal_timer() {
+        let mut stingers = Stingers::default();
+        stingers.add();
+        for _ in 0..579 {
+            stingers.tick();
+        }
+        assert_eq!(stingers.count, 1);
+        stingers.add();
+        stingers.tick();
+        assert_eq!(stingers.count, 1);
+        for _ in 0..580 {
+            stingers.tick();
+        }
+        assert_eq!(stingers.count, 0);
+    }
 }

@@ -30,12 +30,7 @@ use crate::{
 /// 官方有、这里不建模，原样保留写回的键。
 ///
 /// Vanilla keys kept verbatim and written back.
-const PASSTHROUGH: &[&str] = &[
-    "data",
-    "HasVisualFire",
-    "locator_bar_icon",
-    "current_explosion_impact_pos",
-];
+const PASSTHROUGH: &[&str] = &["data", "HasVisualFire", "locator_bar_icon"];
 
 /// `MobEffectInstance.CODEC` 的一项：`id` 加 `Details` 的六个字段（可递归的
 /// `hidden_effect`）。官方 `optionalFieldOf` 在等于缺省值时省键：
@@ -241,6 +236,9 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         "current_impulse_context_reset_grace_time",
         Tag::Int(mob.impulse_grace_time),
     );
+    if let Some(impact) = mob.impulse_impact {
+        put(&mut out, "current_explosion_impact_pos", vec3_tag(impact));
+    }
     put(&mut out, "attributes", attributes_tag(&mob.attributes));
     if !mob.effects.is_empty() {
         put(&mut out, "active_effects", effects_tag(&mob.effects));
@@ -932,6 +930,9 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         mob.last_hurt_by_mob_timestamp =
             me.tick_count
                 .wrapping_sub(tag::int_or(tag, "ticks_since_last_hurt_by_mob", 0));
+        let [x, y, z] = tag::vec3(tag, "current_explosion_impact_pos", [f64::NAN; 3]);
+        mob.impulse_impact =
+            (x.is_finite() && y.is_finite() && z.is_finite()).then_some(Vec3::new(x, y, z));
         mob.impulse_grace_time = tag::int_or(tag, "current_impulse_context_reset_grace_time", 0);
         // `equipment`：官方读失败时取部分结果，坏的条目丢掉、好的留下。
         mob.equipment.read_equipment(tag::field(tag, "equipment"));

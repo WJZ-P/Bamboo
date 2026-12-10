@@ -2157,6 +2157,31 @@ impl LevelEntities for Recording<'_> {
 }
 
 impl Level for Recording<'_> {
+    fn player_footing(&self, uid: i32) -> (bool, Option<BlockPos>) {
+        self.note_entities(50);
+        self.level.player_footing(uid)
+    }
+
+    fn sting_player_now(&mut self, target: EntityUid) {
+        self.note_entities(51);
+        self.level.sting_player_now(target);
+    }
+
+    fn warden_attack_now(
+        &mut self,
+        uid: i32,
+        at: mc_bamboo_core::Vec3,
+        pitch: Option<f32>,
+    ) -> bool {
+        self.note_entities(52);
+        self.level.warden_attack_now(uid, at, pitch)
+    }
+
+    fn set_parallel_melee_players(&mut self, enabled: bool) -> bool {
+        self.note_entities(53);
+        self.level.set_parallel_melee_players(enabled)
+    }
+
     fn routes_pearl_impacts(&self) -> bool {
         self.level.routes_pearl_impacts()
     }

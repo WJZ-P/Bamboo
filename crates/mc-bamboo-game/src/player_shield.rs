@@ -246,7 +246,7 @@ fn hurt_blocking_item(
 /// `LivingEntity.blockUsingItem` → the attacker's `blockedByItem`, then the disable of
 /// `Player.blockUsingItem` when the attacker's `getSecondsToDisableBlocking()` is
 /// positive and the shield is still raised. The base `blockedByItem` only pulls the
-/// blocker 0.5 towards the attacker on a partial block; the ravager override goes back
+/// blocker 0.5 towards the attacker on a partial block; the ravager and hoglin overrides go back
 /// to the mob side.
 fn block_using_item(
     parts: &mut HurtParts<'_>,
@@ -257,7 +257,8 @@ fn block_using_item(
     full: bool,
 ) -> Option<ItemBlocked> {
     let mut attacker = None;
-    if source.attacker_type == Some(mc_bamboo_data::registries::entity_type::RAVAGER) {
+    use mc_bamboo_data::registries::entity_type::{HOGLIN, RAVAGER, ZOGLIN};
+    if matches!(source.attacker_type, Some(HOGLIN | RAVAGER | ZOGLIN)) {
         attacker = Some(ItemBlocked {
             blocker: id.0,
             blocker_position: position,

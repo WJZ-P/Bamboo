@@ -372,11 +372,8 @@ pub(crate) fn parallel_entity_ticks(
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
 ) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
-    let game_time = region.tick.game_time();
-    let entity_rules = region.entity_game_rules();
-    use mc_bamboo_blocks::entity::{
-        parallel::{commit_with_executor, compute},
-        view::ViewFacts,
+    use mc_bamboo_blocks::entity::parallel::{
+        commit_before_pathfinding, compute, finish_replayed_paths,
     };
 
     let owned_pool = match pool {
@@ -387,128 +384,137 @@ pub(crate) fn parallel_entity_ticks(
         .or(owned_pool.as_deref())
         .expect("上面二选一必有执行器");
 
-    let computed = {
-        let Region {
-            chunks,
-            poi,
-            entities,
-            block_entities,
-            containers,
-            global,
-            tick_levels,
-            profiler,
-            players,
-            block_change_stamp,
-            raids,
-            facts: dimension,
-            dragon_fight,
-            ..
-        } = &mut *region;
-        let player_views = crate::player::player_views(&*players, &global.scoreboard);
-        let player_blocks = crate::player_move::PlayerBlocks::new(chunks, block_entities);
-        let climbing_players = players
-            .values()
-            .filter(|player| crate::player_glide::on_climbable_for_push(player, &player_blocks))
-            .map(|player| player.id.0)
-            .collect();
-        let player_sleeps = crate::player::player_sleeps(players);
-        let block_entity_shapes = crate::entity_view::block_entity_shapes(chunks, block_entities);
-        // `pickup_before_entities` 已经跑过；把实体表切进「这一刻正在 tick」的状态。
-        // 这里只用实体表，不需要完整的 `RegionLevel`：区块表接下来要借给只读视图。
-        entities.begin_tick();
-        // 算阶段开始的容器槽位快照（按位置升序），铜傀儡只读查询用它；
-        // 精确驱动读的是当前容器表。只有铜傀儡读，没有铜傀儡就不拷整张容器表。
-        // The start-of-tick container snapshot for the copper golem's queries;
-        // only golems read it, so without one the table is not copied.
-        let golems = entities
-            .uids_of_type(mc_bamboo_data::registries::entity_type::COPPER_GOLEM)
-            .next()
-            .is_some();
-        let (container_snapshot, container_open_counts): (Vec<_>, Vec<_>) = if golems {
-            containers
-                .iter()
-                .map(|(pos, entry)| ((*pos, entry.slots.clone()), (*pos, entry.open_count)))
-                .unzip()
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        // `getRaidAt` 的快照：队长还在不在按算阶段开头的实体表判断，和精确驱动
-        // `RegionLevel::raid_at` 同一套字段。
-        // The `getRaidAt` snapshot: whether a leader is still there follows the entity
-        // table at the start of the compute phase, with the same fields as the precise
-        // driver's `RegionLevel::raid_at`.
-        let raid_views = raids.views(|uid| {
-            entities
-                .public_at(uid)
-                .is_some_and(|public| !public.removed)
-        });
-        let facts = ViewFacts {
-            min_y: chunks.height().min_y(),
-            max_y: chunks.height().max_y(),
-            rules: entity_rules,
-            difficulty: global.difficulty as i32,
-            sky_darken: global.sky_darken,
-            villager_activity: global.villager_activity,
-            baby_villager_activity: global.baby_villager_activity,
-            game_time,
-            weather: global.block_weather,
-            clock_ticks: global.clock.total_ticks,
-            monsters_burn: mc_bamboo_blocks::sky::monsters_burn_in(
-                dimension,
-                global.clock.total_ticks,
-            ),
-            sea_level: crate::natural_spawn::sea_level_of(global),
-            ..ViewFacts::default()
-        };
-        let read_only = crate::entity_view::ReadOnlyWorld {
-            chunks,
-            biomes: crate::biome_lookup::LevelBiomes::new(chunks, &global.world_gen),
-            poi,
-            tick_levels,
-            facts,
-            dimension,
-            open_shulker_boxes: block_entity_shapes.open_shulker_boxes,
-            moving_piston_shapes: block_entity_shapes.moving_piston_shapes,
-            shulker_box_shapes: block_entity_shapes.shulker_box_shapes,
-            container_snapshot,
-            container_open_counts,
-            block_change_stamp: block_change_stamp.get(),
-            world_border: global.world_border.clone(),
-            players: player_views,
-            climbing_players,
-            player_inventories: players
-                .iter()
-                .map(|(id, player)| (id.0, &player.inventory))
-                .collect(),
-            player_sleeps,
-            scoreboard: &global.scoreboard,
-            pvp: global.rules.bool(mc_bamboo_data::gamerules::PVP),
-            raids: raid_views,
-            dragon_fight: dragon_fight
-                .as_deref()
-                .map(crate::dragon_fight::DragonFight::view),
-        };
-        // 几条工作线程共享这一份；每批任务另在自己的线程上开一份记住上一个区块的视图
-        // （`BlockSource::with_batch_source`），都只活在算阶段里。
-        // The workers share this view; every batch of jobs opens its own
-        // last-chunk view on its thread. Both live only for the compute phase.
-        let view = crate::entity_view::EntityBlockView::new(
-            crate::entity_view::WorldReads::shared(&read_only),
-        );
-        let computed = compute(&view, entities, executor);
-        profiler.lap(crate::profiler::Phase::EntityCompute);
-        computed
-    };
-
-    let effects = {
-        let (mut level, ticks) = region.block_level();
+    region.entities.begin_tick();
+    let computed = with_entity_view(region, |view, entities| compute(view, entities, executor));
+    region.profiler.lap(crate::profiler::Phase::EntityCompute);
+    let (effects, deferred_paths) = {
+        let (mut level, ticks) = region.entity_level();
+        level.melee_player_side = level.player_side.take();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        commit_with_executor(computed, &mut world, executor);
-        world.drain_effects()
+        let deferred = commit_before_pathfinding(computed, &mut world, executor);
+        (world.drain_effects(), deferred)
     };
+    if deferred_paths {
+        with_entity_view(region, |view, entities| {
+            finish_replayed_paths(view, entities, executor)
+        });
+    }
     let activations = send_entity_effects(region, &effects);
     region.profiler.lap(crate::profiler::Phase::EntityCommit);
     activations
+}
+
+fn with_entity_view<R>(
+    region: &mut Region,
+    run: impl FnOnce(
+        &crate::entity_view::EntityBlockView<'_, '_>,
+        &mut mc_bamboo_blocks::entity::Entities,
+    ) -> R,
+) -> R {
+    use mc_bamboo_blocks::entity::view::ViewFacts;
+    let game_time = region.tick.game_time();
+    let entity_rules = region.entity_game_rules();
+    let Region {
+        chunks,
+        poi,
+        entities,
+        block_entities,
+        containers,
+        global,
+        tick_levels,
+        players,
+        block_change_stamp,
+        raids,
+        facts: dimension,
+        dragon_fight,
+        ..
+    } = &mut *region;
+    let player_views = crate::player::player_views(&*players, &global.scoreboard);
+    let player_blocks = crate::player_move::PlayerBlocks::new(chunks, block_entities);
+    let climbing_players = players
+        .values()
+        .filter(|player| crate::player_glide::on_climbable_for_push(player, &player_blocks))
+        .map(|player| player.id.0)
+        .collect();
+    let player_sleeps = crate::player::player_sleeps(players);
+    let block_entity_shapes = crate::entity_view::block_entity_shapes(chunks, block_entities);
+    // 算阶段开始的容器槽位快照（按位置升序），铜傀儡只读查询用它；
+    // 精确驱动读的是当前容器表。只有铜傀儡读，没有铜傀儡就不拷整张容器表。
+    // The start-of-tick container snapshot for the copper golem's queries;
+    // only golems read it, so without one the table is not copied.
+    let golems = entities
+        .uids_of_type(mc_bamboo_data::registries::entity_type::COPPER_GOLEM)
+        .next()
+        .is_some();
+    let (container_snapshot, container_open_counts): (Vec<_>, Vec<_>) = if golems {
+        containers
+            .iter()
+            .map(|(pos, entry)| ((*pos, entry.slots.clone()), (*pos, entry.open_count)))
+            .unzip()
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    // `getRaidAt` 的快照：队长还在不在按算阶段开头的实体表判断，和精确驱动
+    // `RegionLevel::raid_at` 同一套字段。
+    // The `getRaidAt` snapshot: whether a leader is still there follows the entity
+    // table at the start of the compute phase, with the same fields as the precise
+    // driver's `RegionLevel::raid_at`.
+    let raid_views = raids.views(|uid| {
+        entities
+            .public_at(uid)
+            .is_some_and(|public| !public.removed)
+    });
+    let facts = ViewFacts {
+        min_y: chunks.height().min_y(),
+        max_y: chunks.height().max_y(),
+        rules: entity_rules,
+        difficulty: global.difficulty as i32,
+        sky_darken: global.sky_darken,
+        villager_activity: global.villager_activity,
+        baby_villager_activity: global.baby_villager_activity,
+        game_time,
+        weather: global.block_weather,
+        clock_ticks: global.clock.total_ticks,
+        monsters_burn: mc_bamboo_blocks::sky::monsters_burn_in(dimension, global.clock.total_ticks),
+        sea_level: crate::natural_spawn::sea_level_of(global),
+        ..ViewFacts::default()
+    };
+    let read_only = crate::entity_view::ReadOnlyWorld {
+        chunks,
+        biomes: crate::biome_lookup::LevelBiomes::new(chunks, &global.world_gen),
+        poi,
+        tick_levels,
+        facts,
+        dimension,
+        open_shulker_boxes: block_entity_shapes.open_shulker_boxes,
+        moving_piston_shapes: block_entity_shapes.moving_piston_shapes,
+        shulker_box_shapes: block_entity_shapes.shulker_box_shapes,
+        container_snapshot,
+        container_open_counts,
+        block_change_stamp: block_change_stamp.get(),
+        world_border: global.world_border.clone(),
+        players: player_views,
+        climbing_players,
+        player_inventories: players
+            .iter()
+            .map(|(id, player)| (id.0, &player.inventory))
+            .collect(),
+        player_sleeps,
+        scoreboard: &global.scoreboard,
+        pvp: global.rules.bool(mc_bamboo_data::gamerules::PVP),
+        raids: raid_views,
+        dragon_fight: dragon_fight
+            .as_deref()
+            .map(crate::dragon_fight::DragonFight::view),
+    };
+    // 几条工作线程共享这一份；每批任务另在自己的线程上开一份记住上一个区块的视图
+    // （`BlockSource::with_batch_source`），都只活在算阶段里。
+    // The workers share this view; every batch of jobs opens its own
+    // last-chunk view on its thread. Both live only for the compute phase.
+    let view = crate::entity_view::EntityBlockView::new(crate::entity_view::WorldReads::shared(
+        &read_only,
+    ));
+    run(&view, entities)
 }
 
 fn send_entity_effects(

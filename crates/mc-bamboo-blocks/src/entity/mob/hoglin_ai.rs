@@ -1199,9 +1199,12 @@ pub(crate) fn land_hit(me: &Entity, world: &mut World, hit: &hoglin::HoglinHit) 
             world.hurt_player_blocked(hit.target, hit.source, hit.amount, Some(&public));
         // `Player.applyItemBlocking` 挡下时调攻击者的 `blockedByItem`：成年才顶。
         // A shield block calls the attacker's `blockedByItem`, which throws for adults.
+        if hit.throw && blocked.is_some() {
+            throw_target(world, hit);
+        }
         return Landed {
             hurt,
-            throw: hit.throw && (hurt || blocked.is_some()),
+            throw: hurt && hit.throw,
         };
     }
     let hurt = world.hurt_mob(hit.target, hit.source, hit.amount);

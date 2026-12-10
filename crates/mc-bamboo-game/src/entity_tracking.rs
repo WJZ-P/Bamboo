@@ -1692,7 +1692,7 @@ impl<'a> KindData<'a> {
                 data
             }
             Self::Mob(mob) => {
-                if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Creaking {
+                let mut data = if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Creaking {
                     creaking_non_default_data(mob)
                 } else if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Shulker {
                     shulker_non_default_data(mob)
@@ -1700,7 +1700,11 @@ impl<'a> KindData<'a> {
                     monster_non_default_data(mob)
                 } else {
                     mob_non_default_data(mob)
+                };
+                if mob.stinger_count > 0 {
+                    data.push(EntityData::StingerCount(mob.stinger_count));
                 }
+                data
             }
             Self::Egg(egg) => {
                 let mut data = Vec::new();
@@ -2448,6 +2452,7 @@ fn default_data_for_type(
             9 => EntityData::Health(1.0),
             10 => EntityData::EffectParticles(Vec::new()),
             11 => EntityData::EffectAmbience(false),
+            13 => EntityData::StingerCount(0),
             14 => EntityData::SleepingPos(None),
             15 => EntityData::MobFlags(0),
             16 => EntityData::Baby(false),

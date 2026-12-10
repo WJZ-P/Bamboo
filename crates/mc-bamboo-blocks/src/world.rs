@@ -1000,10 +1000,10 @@ impl<'a> World<'a> {
     }
 
     /// 同 [`World::hurt_player_from_mob`]，另外交回玩家举盾挡下时要给攻击者
-    /// `blockedByItem` 的事实（只有当场落地的精确驱动才有）。
+    /// `blockedByItem` 的事实（当场结算玩家伤害时可用）。
     ///
     /// Like [`World::hurt_player_from_mob`], also returning what the attacker's
-    /// `blockedByItem` needs when the player's shield stopped the blow (precise driver only).
+    /// `blockedByItem` needs when the player's shield stopped a blow resolved on the spot.
     pub fn hurt_player_blocked(
         &mut self,
         target: crate::entity::EntityUid,
@@ -6535,7 +6535,7 @@ impl<'a> World<'a> {
     /// **根实体**按 ID 顺序各 tick 一次，载具 tick 完再按乘客名单递归
     /// `commonTick + rideTick + positionRider` 跑它的乘客树。玩家乘客不在实体表里，
     /// 仍由游戏层自己的一刻跑。
-    fn run_pathfinding_phase(&mut self) {
+    pub(crate) fn run_pathfinding_phase(&mut self) {
         let config = crate::entity::mob::pathfinding::Config::of(
             &crate::entity::ctx::BlockView::block_game_rules(self),
         );

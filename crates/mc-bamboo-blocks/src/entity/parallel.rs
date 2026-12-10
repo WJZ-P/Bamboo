@@ -456,6 +456,7 @@ pub struct Computed {
     uids: Vec<EntityUid>,
     rows: Vec<usize>,
     results: Vec<RowResult>,
+    deferred_paths: bool,
     times: PhaseTimes,
 }
 
@@ -490,6 +491,8 @@ struct Shared<'a> {
     uids: &'a [EntityUid],
     rows: &'a [usize],
     entities: &'a EntityStore,
+    replayed: std::sync::atomic::AtomicBool,
+    lone_player: Option<&'a PlayerView>,
 }
 
 /// 在这一批任务自己的读视图上跑 `run`：视图由 `shared` 在当前线程的栈上建
@@ -1196,9 +1199,10 @@ fn compute_timed(
     let clone_start = Instant::now();
     // 降频开着时按 uid 升序算好这一刻的计划；和精确驱动共用 `plans_for_tick`。
     // 算阶段只能读快照，所以这一步在 `take_states_for_tick` 之前改实体表。
-    let config = throttle::Config::of(&blocks.block_game_rules());
+    let rules = blocks.block_game_rules();
+    let config = throttle::Config::of(&rules);
+    let mut players = Vec::new();
     let plans = if config.enabled() {
-        let mut players = Vec::new();
         blocks.for_each_player(&mut |player| players.push(*player));
         throttle::plans_for_tick(entities, blocks.game_time(), config, &players)
     } else {
@@ -1210,6 +1214,8 @@ fn compute_timed(
     times.clone = clone_start.elapsed();
 
     let shared = Shared {
+        replayed: std::sync::atomic::AtomicBool::new(false),
+        lone_player: (players.len() == 1).then(|| &players[0]),
         uids: &uids,
         rows: &rows,
         entities,
@@ -1320,13 +1326,21 @@ fn compute_timed(
     crate::entity::mob::timing::imp::flush_counters();
     times.compute = compute_start.elapsed();
 
-    run_pathfinding_phase(blocks, entities, &mut results, executor);
+    // 重跑可能产生不同的寻路请求；整批用最终的请求排一次优先级和节点预算。
+    // A replay can request a different path. Rank the final requests under one node budget.
+    let path_config = crate::entity::mob::pathfinding::Config::of(&rules);
+    let deferred_paths =
+        path_config.enabled && shared.replayed.load(std::sync::atomic::Ordering::Relaxed);
+    if path_config.enabled && !deferred_paths {
+        run_pathfinding_phase(blocks, entities, &mut results, path_config, executor);
+    }
 
     (
         Computed {
             uids,
             rows,
             results,
+            deferred_paths,
             times,
         },
         clone_start.elapsed(),
@@ -1377,6 +1391,7 @@ fn run_single_entity(
         result.entity = Some(me);
         return;
     }
+    let candidate = player_melee_candidate(&me, blocks, plan, shared.lone_player);
     with_entity_blocks(blocks, uid, |parallel_blocks| {
         let mut ctx = ParallelCtx {
             uid,
@@ -1385,12 +1400,110 @@ fn run_single_entity(
             commands: &mut result.commands,
             plan,
         };
-        if blocks.chunk_ticks_entities(chunk) {
+        if candidate {
+            tick_player_melee_candidate(&mut me, &mut ctx);
+        } else {
             me.tick(&mut ctx);
         }
     });
     result.removed = me.removed;
     result.entity = Some(me);
+}
+
+// 只让已接近玩家的候选者在栈上保留第二行。
+// Keep the second row off the regular worker tick's stack.
+#[inline(never)]
+fn tick_player_melee_candidate(me: &mut Entity, ctx: &mut ParallelCtx) {
+    let mut predicted = me.clone();
+    predicted.tick(ctx);
+    if ctx.commands.commands.iter().any(player_melee) {
+        ctx.commands.commands.clear();
+        ctx.commands.push(Command::PlayerMeleeTick(ctx.plan));
+        ctx.shared
+            .replayed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        *me = predicted;
+    }
+}
+
+fn player_melee_candidate(
+    me: &Entity,
+    blocks: &dyn BlockView,
+    plan: ThrottlePlan,
+    lone_player: Option<&PlayerView>,
+) -> bool {
+    use super::mob::{brain::memory::MemoryType, goals::Goal};
+    let Some(mob) = me.kind.mob() else {
+        return false;
+    };
+    if mob.no_ai || !plan.decisions_run || me.vehicle.is_some() || !me.passengers.is_empty() {
+        return false;
+    }
+    let brain = mob.brain.as_deref();
+    let target = mob
+        .target
+        .or_else(|| brain?.memories.entity(MemoryType::AttackTarget));
+    let Some(target) = target else { return false };
+    let fetched;
+    let player = match lone_player {
+        Some(player) if player.uid == target => player,
+        Some(_) => return false,
+        None => {
+            let Some(player) = blocks.player_by_uid(target) else {
+                return false;
+            };
+            fetched = player;
+            &fetched
+        }
+    };
+    if !player.alive
+        || player.creative
+        || player.spectator
+        || me.position.distance_to_sqr(player.position) > 16.0
+    {
+        return false;
+    }
+    if brain.is_some_and(|b| b.memories.has(MemoryType::AttackCoolingDown)) {
+        return false;
+    }
+    if brain.is_some_and(|b| b.memories.entity(MemoryType::AttackTarget).is_some()) {
+        return true;
+    }
+    mob.goals.goals.iter().any(|g| match g.goal {
+        Goal::MeleeAttack {
+            ticks_until_next_attack,
+            ..
+        } => {
+            let ready = !g.running || ticks_until_next_attack <= 1;
+            // 普通近战在移动前检查攻击盒；一格余量涵盖标准攻击距离。
+            // Ordinary melee checks its box before travel. One block covers the default reach.
+            ready
+                && me
+                    .bounding_box()
+                    .inflated(1.0)
+                    .intersects(super::mob::goals::CombatTarget::player(*player, false).hitbox())
+        }
+        Goal::OcelotAttack { attack_time, .. } => attack_time <= 1,
+        _ => false,
+    })
+}
+
+fn player_melee(command: &Command) -> bool {
+    match command {
+        Command::MeleeHit(hit) => matches!(hit.victim, super::post_attack::Victim::Player(_)),
+        Command::HoglinHit(hit) => hit.player,
+        _ => false,
+    }
+}
+
+fn apply_parallel_command(command: Command, me: &mut Entity, world: &mut World) {
+    let players = (matches!(command, Command::PlayerMeleeTick(_)) || player_melee(&command))
+        && world.level_mut().set_parallel_melee_players(true);
+    ctx::apply(command, me, world);
+    if players {
+        world.level_mut().set_parallel_melee_players(false);
+    }
 }
 
 /// 一份活里的一行：`index` 是它在 uid 升序总名单里的位置，`vehicle_slot` 是它的
@@ -1464,13 +1577,10 @@ fn run_pathfinding_phase(
     blocks: &(dyn BlockView + Sync),
     entities: &mut EntityStore,
     results: &mut [RowResult],
+    config: crate::entity::mob::pathfinding::Config,
     executor: &dyn Executor,
 ) {
     use crate::entity::mob::pathfinding;
-    let config = pathfinding::Config::of(&blocks.block_game_rules());
-    if !config.enabled {
-        return;
-    }
     let now = blocks.game_time();
     let mut requests = Vec::new();
     for result in results.iter_mut() {
@@ -1498,6 +1608,29 @@ fn run_pathfinding_phase(
         ));
     }
     requests.sort_by_key(|pending| (pending.uid, pending.local_serial));
+    solve_paths(blocks, entities, config, requests, executor);
+}
+
+/// 从已经提交的实体行收齐寻路请求，仍交给原先的工作线程池。
+/// Collect paths from the committed rows and solve them with the same worker pool.
+pub fn finish_replayed_paths(
+    blocks: &(dyn BlockView + Sync),
+    entities: &mut EntityStore,
+    executor: &dyn Executor,
+) {
+    let requests = entities.take_path_requests(blocks.game_time());
+    let config = crate::entity::mob::pathfinding::Config::of(&blocks.block_game_rules());
+    solve_paths(blocks, entities, config, requests, executor);
+}
+
+fn solve_paths(
+    blocks: &(dyn BlockView + Sync),
+    entities: &mut EntityStore,
+    config: crate::entity::mob::pathfinding::Config,
+    requests: Vec<crate::entity::mob::pathfinding::Pending>,
+    executor: &dyn Executor,
+) {
+    let now = blocks.game_time();
     let mut players = Vec::new();
     blocks.for_each_player(&mut |player| players.push(*player));
     let groups = entities
@@ -1551,6 +1684,12 @@ fn run_pathfinding_phase(
 /// the tick-start snapshot for other entities but are positioned against their
 /// just-ticked vehicle.
 fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
+    if let [row] = tree
+        && let Some(state) = row.state.take()
+    {
+        run_single_entity(row.index, state, row.plan, shared, blocks, &mut row.result);
+        return;
+    }
     // 根实体不在实体 tick 范围（也没被丢掉）时，官方 `tickNonPassenger` 整个不跑，乘客
     // 跟着载具一起不动；和精确驱动同一个判断。
     // When the root is outside the entity-ticking range (and not discarded),
@@ -2046,6 +2185,18 @@ pub fn commit_with_executor(computed: Computed, world: &mut World<'_>, executor:
     let _ = commit_timed(computed, world, executor);
 }
 
+/// 发布、落地实体刻。若重跑的实体可能产生新寻路请求，由调用方借出只读视图并行求解。
+/// Publish and commit the entity ticks. A replay can leave pathfinding for the caller's read-only view.
+pub fn commit_before_pathfinding(
+    mut computed: Computed,
+    world: &mut World,
+    executor: &dyn Executor,
+) -> bool {
+    let deferred = std::mem::take(&mut computed.deferred_paths);
+    commit_with_executor(computed, world, executor);
+    deferred
+}
+
 fn is_conversion(command: &Command) -> bool {
     matches!(
         command,
@@ -2058,6 +2209,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
         uids,
         rows,
         mut results,
+        deferred_paths,
         mut times,
     } = computed;
     let publish_start = Instant::now();
@@ -2132,7 +2284,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                 {
                     let converting = result.commands.commands.iter().any(is_conversion);
                     for command in result.commands.commands.drain(..) {
-                        ctx::apply(command, &mut me, world);
+                        apply_parallel_command(command, &mut me, world);
                     }
                     if converting {
                         world.depart_taken_entity(&me);
@@ -2279,9 +2431,9 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         flush_game_events(&mut pending_game_events, world);
                     }
                     if let Some(mut me) = world.entities_mut().take_entity(uid) {
-                        ctx::apply(first_barrier, &mut me, world);
+                        apply_parallel_command(first_barrier, &mut me, world);
                         for rest in commands {
-                            ctx::apply(rest, &mut me, world);
+                            apply_parallel_command(rest, &mut me, world);
                         }
                         if me.removed {
                             world.removed_rider_dismount(&me);
@@ -2303,6 +2455,9 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
     // 和精确驱动同样在落地后按 uid 升序同步实体监听者，逐位一致。
     // Sync entity listeners after apply in the same uid order as the precise drive.
     world.sync_entity_listeners();
+    if deferred_paths {
+        world.run_pathfinding_phase();
+    }
     times
 }
 
@@ -2353,6 +2508,8 @@ pub(crate) fn shared_rows_in(
     area: Aabb,
 ) -> Vec<Vec<EntityUid>> {
     let shared = Shared {
+        replayed: std::sync::atomic::AtomicBool::new(false),
+        lone_player: None,
         uids,
         rows,
         entities,
