@@ -571,6 +571,50 @@ pub(crate) fn send_entity(
     true
 }
 
+/// 到达时保留实体身份；跨维珍珠拥有新的计时器，并在落点报告登记与传送门票。
+/// Admit arriving identities. A replacement pearl starts a fresh timer and reports its landing.
+pub(crate) fn admit_travelers(
+    region: &mut Region,
+    rows: Vec<EntityRow>,
+    position: Vec3,
+    cross_dimension: bool,
+) -> Vec<(usize, EntityUid)> {
+    use mc_bamboo_blocks::entity::{
+        KindState,
+        thrown_egg::{PearlEvent, ThrowableKind},
+    };
+    let chunk = mc_bamboo_core::ChunkPos::containing(position.x, position.z);
+    let mut admitted = Vec::with_capacity(rows.len());
+    for (index, mut row) in rows.into_iter().enumerate() {
+        let uid = row.public.uid;
+        let pearl = match &mut row.state.kind {
+            KindState::Egg(egg) if egg.kind == ThrowableKind::EnderPearl => {
+                if cross_dimension {
+                    egg.reset_pearl_timer();
+                }
+                Some(egg.owner_uuid)
+            }
+            _ => None,
+        };
+        if region.entities.admit_row(row) {
+            admitted.push((index, uid));
+            if let Some(owner) = pearl {
+                if let Some(owner) = owner {
+                    region
+                        .entities
+                        .pearl_events
+                        .push(PearlEvent::Register { uid, owner, chunk });
+                }
+                region
+                    .entities
+                    .pearl_events
+                    .push(PearlEvent::PortalTicket(chunk));
+            }
+        }
+    }
+    admitted
+}
+
 /// 非玩家实体到达目标维度：整棵树放进这个岛，根落在 `position`、朝向 `yaw` / `pitch`，乘客先
 /// 放在同一点（下一刻按骑乘关系摆好），速度清零。网络编号不换（全进程唯一；官方是新建一个
 /// 对象、换新编号，客户端看不出区别）。
@@ -586,16 +630,14 @@ pub(crate) fn arrive_entities(
     position: Vec3,
     yaw: f32,
     pitch: f32,
+    cross_dimension: bool,
 ) {
-    let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
-    for row in rows {
-        region.entities.admit_row(row);
-    }
+    let uids = admit_travelers(region, rows, position, cross_dimension);
     #[cfg(test)]
     if broken(TransitBreak::EntityKeepsPosition) {
         return;
     }
-    for (index, uid) in uids.into_iter().enumerate() {
+    for (index, uid) in uids {
         region.entities.with_mut(uid, |entity| {
             entity.position = position;
             entity.old_position = position;
@@ -626,11 +668,8 @@ pub(crate) fn arrive_entities_through_portal(
     position: Vec3,
     turn_yaw: f32,
 ) {
-    let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
-    for row in rows {
-        region.entities.admit_row(row);
-    }
-    for (index, uid) in uids.into_iter().enumerate() {
+    let uids = admit_travelers(region, rows, position, true);
+    for (index, uid) in uids {
         region.entities.with_mut(uid, |entity| {
             entity.position = position;
             entity.old_position = position;

@@ -205,6 +205,7 @@ impl World {
     /// is nothing and this is a few emptiness checks.
     pub(super) fn process_transits(&mut self) {
         self.collect_pearl_events();
+        self.check_pearl_end_returns();
         self.collect_dimension_requests();
         self.land_pearl_hits();
         self.release_pending_pois();
@@ -1043,7 +1044,14 @@ impl World {
             .island_of_chunk_in(departure.to, chunk)
             .unwrap_or(target);
         let region = &mut self.islands.get_mut(target).expect("在表里").region;
-        crate::dimension_change::arrive_entities(region, departure.rows, pos, yaw, pitch);
+        crate::dimension_change::arrive_entities(
+            region,
+            departure.rows,
+            pos,
+            yaw,
+            pitch,
+            dim_of(departure.from) != departure.to,
+        );
         for (id, vehicle) in moved {
             crate::riding::reattach_passenger(region, id, vehicle);
         }
@@ -1070,7 +1078,14 @@ impl World {
                 });
                 if let Some(pearl) = pearl {
                     let uid = pearl.public.uid;
-                    crate::dimension_change::arrive_entities(region, departure.rows, pos, 0.0, 0.0);
+                    crate::dimension_change::arrive_entities(
+                        region,
+                        departure.rows,
+                        pos,
+                        0.0,
+                        0.0,
+                        false,
+                    );
                     region.entities.with_mut(uid, |entity| {
                         if let EntityKind::Egg(pearl) = &mut entity.kind {
                             pearl.x_rot = 0.0;

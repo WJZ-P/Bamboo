@@ -172,6 +172,10 @@ pub enum PearlEvent {
     },
     /// 离开实体表。 / Left the entity table.
     Remove(EntityUid),
+    /// 珍珠成功传送后在目的地挂门票。 / Place a portal ticket after teleporting.
+    PortalTicket(mc_bamboo_core::ChunkPos),
+    /// 离开末地前核对在线主人的片尾标记。 / Check the online owner's credits before leaving the End.
+    EndReturn { uid: EntityUid, owner: [u8; 16] },
     /// 转给主人所在岛的命中。 / A landing routed to the owner's island.
     Impact {
         owner: [u8; 16],

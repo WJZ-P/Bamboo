@@ -39,7 +39,7 @@ use mc_bamboo_blocks::{
     end_platform::{
         END_SPAWN_POINT, create_end_platform, end_landing, end_platform_arrival, end_return_arrival,
     },
-    entity::{EntityRow, EntityUid},
+    entity::EntityRow,
     respawn::RespawnSpot,
 };
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
@@ -258,11 +258,8 @@ pub(crate) fn arrive_entities_keeping_motion(
     position: Vec3,
     rotate: impl Fn(f32, f32, Vec3) -> (f32, f32, Vec3),
 ) {
-    let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
-    for row in rows {
-        region.entities.admit_row(row);
-    }
-    for (index, uid) in uids.into_iter().enumerate() {
+    let uids = crate::dimension_change::admit_travelers(region, rows, position, true);
+    for (index, uid) in uids {
         region.entities.with_mut(uid, |entity| {
             entity.position = position;
             entity.old_position = position;

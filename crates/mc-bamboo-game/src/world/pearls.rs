@@ -25,9 +25,17 @@ struct RegisteredPearl {
 
 #[derive(Default)]
 pub(super) struct PearlTickets {
+    end_returns: BTreeMap<i32, ([u8; 16], RegionId)>,
     hits: Vec<(PlayerId, DimId, PearlLanding)>,
     registered: BTreeMap<i32, RegisteredPearl>,
     deadlines: BTreeSet<(u64, i32)>,
+}
+
+#[cfg(test)]
+impl PearlTickets {
+    pub(super) fn location(&self, uid: i32) -> Option<(DimId, ChunkPos)> {
+        self.registered.get(&uid).map(|p| (p.dim, p.chunk))
+    }
 }
 
 fn ticket(chunk: ChunkPos) -> TicketOp {
@@ -51,6 +59,18 @@ impl World {
         for (island, event) in events {
             let dim = dim_of(island);
             match event {
+                PearlEvent::PortalTicket(chunk) => ops[dim].push(TicketOp::WithRadius {
+                    ty: TicketType::Portal,
+                    pos: chunk,
+                    radius: 3,
+                    add: true,
+                }),
+                PearlEvent::EndReturn { uid, owner } => {
+                    self.master
+                        .pearl_tickets
+                        .end_returns
+                        .insert(uid, (owner, island));
+                }
                 PearlEvent::Impact { owner, landing } => {
                     if let Some(id) = self
                         .master
@@ -220,6 +240,53 @@ impl World {
 }
 
 impl World {
+    pub(super) fn check_pearl_end_returns(&mut self) {
+        for (uid, (uuid, source)) in std::mem::take(&mut self.master.pearl_tickets.end_returns) {
+            if let Some(owner) = self
+                .master
+                .global
+                .player_with_uuid(uuid::Uuid::from_bytes(uuid))
+                && let Some(island) = self.islands.island_of_player(owner)
+            {
+                let Some(parked) = self.islands.get(island) else {
+                    self.master
+                        .pearl_tickets
+                        .end_returns
+                        .insert(uid, (uuid, source));
+                    continue;
+                };
+                if !parked.region.players[&owner].carried_save.seen_credits() {
+                    continue;
+                }
+            }
+            let island = self
+                .islands
+                .parked()
+                .find(|i| i.region.dim == DimId::End && i.region.entities.public_at(uid).is_some())
+                .map(|i| i.id);
+            if let Some(island) = island {
+                let region = &mut self
+                    .islands
+                    .get_mut(island)
+                    .expect("珍珠所在岛已交回")
+                    .region;
+                if !crate::end_portal::carries_player_without_credits(region, uid) {
+                    crate::dimension_change::send_entity(
+                        region,
+                        uid,
+                        DimId::Overworld,
+                        crate::dimension_change::TransitTarget::EndReturn,
+                    );
+                }
+            } else if self.islands.contains(source) && !self.islands.is_parked(source) {
+                self.master
+                    .pearl_tickets
+                    .end_returns
+                    .insert(uid, (uuid, source));
+            }
+        }
+    }
+
     pub(super) fn land_pearl_hits(&mut self) {
         let mut waiting = Vec::new();
         for (owner, dim, landing) in std::mem::take(&mut self.master.pearl_tickets.hits) {

@@ -2488,3 +2488,81 @@ fn a_cross_dimension_pearl_returns_its_online_owner_to_the_impact() {
         assert_eq!(player.portal.cooldown, 10);
     }
 }
+fn hovering_pearl(region: &mut Region, owner: &Client, position: Vec3) -> i32 {
+    use mc_bamboo_blocks::entity::{
+        EntityKind,
+        thrown_egg::{EggShot, ThrowableKind},
+    };
+    let mut pearl = Entity::thrown_egg(&EggShot {
+        position,
+        direction: Vec3::default(),
+        power: 0.0,
+        uncertainty: 0.0,
+        projectile: ThrowableKind::EnderPearl,
+        source_movement: None,
+        owner: Some(owner.id.0),
+        owner_uuid: Some(*owner.uuid.as_bytes()),
+        item: mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::ENDER_PEARL, 1),
+    });
+    let EntityKind::Egg(egg) = &mut pearl.kind else {
+        unreachable!()
+    };
+    egg.no_gravity = true;
+    region.entities.spawn(pearl)
+}
+
+#[test]
+fn the_remote_pearl_owner_must_have_seen_the_credits_to_leave_the_end() {
+    let (mut server, client) = precise_world();
+    let chunk = ChunkPos::new(0, 0);
+    load_in(&mut server, DimId::End, chunk);
+    let region = region_holding(&mut server, DimId::End, chunk);
+    let uid = hovering_pearl(region, &client, Vec3::new(5.5, 180.0, 5.5));
+    crate::end_portal::send_entity_through(region, uid);
+    server.tick();
+    assert!(
+        region_holding(&mut server, DimId::End, chunk)
+            .entities
+            .get(uid)
+            .is_some()
+    );
+    player_mut(&mut server, client.id)
+        .carried_save
+        .set_seen_credits(true);
+    let region = region_holding(&mut server, DimId::End, chunk);
+    crate::end_portal::send_entity_through(region, uid);
+    for _ in 0..64 {
+        server.tick();
+        if server
+            .world
+            .islands
+            .parked()
+            .any(|i| i.region.dim == DimId::Overworld && i.region.entities.public_at(uid).is_some())
+        {
+            break;
+        }
+    }
+    assert!(server.world.islands.parked().any(|i| i.region.dim == DimId::Overworld && i.region.entities.public_at(uid).is_some()));
+    server.world.collect_pearl_events();
+    let (dim, chunk) = server.world.master.pearl_tickets.location(uid).unwrap();
+    assert_eq!(dim, DimId::Overworld);
+    let pearl = region_holding(&mut server, dim, chunk)
+        .entities
+        .get(uid)
+        .unwrap();
+    assert!(
+        matches!(&pearl.kind,mc_bamboo_blocks::entity::EntityKind::Egg(egg) if egg.owner_uuid == Some(*client.uuid.as_bytes()))
+    );
+    assert!(
+        server
+            .tickets()
+            .tickets_at(chunk)
+            .iter()
+            .any(|t| t.ty == mc_bamboo_world::ticket::TicketType::Portal)
+    );
+    assert!(
+        player_mut(&mut server, client.id)
+            .ender_pearls
+            .contains(&uid)
+    );
+}
