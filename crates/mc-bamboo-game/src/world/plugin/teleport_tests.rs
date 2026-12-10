@@ -28,8 +28,13 @@ impl Plugin for Listener {
             y: here.y,
             z: 8.5,
         };
-        if args.trim() == "refuse" {
+        let action = args.trim();
+        if matches!(action, "refuse" | "nether") {
             destination.dimension = DimId::Nether.index() as u64;
+        }
+        if action == "nether" {
+            destination.x = 24.5;
+            destination.y = 5.0;
         }
         if args.trim() == "replace" {
             self.0.request_teleport(p, destination, 0.0, 0.0, 3)?;
@@ -39,7 +44,11 @@ impl Plugin for Listener {
             destination,
             35.0,
             -7.0,
-            if args.trim() == "refuse" { 2 } else { 1 },
+            match action {
+                "refuse" => 2,
+                "nether" => 4,
+                _ => 1,
+            },
         )
     }
     fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
@@ -58,7 +67,7 @@ impl Plugin for Listener {
                     e.from.dimension,
                     e.to.dimension,
                 ));
-                event.set_cancelled(true);
+                event.set_cancelled(e.to.x == 408.5);
             }
             _ => {}
         }
@@ -69,8 +78,8 @@ impl Plugin for Listener {
         self.0.read_block(
             here.dimension,
             abi::BlockPos {
-                x: 408,
-                y: -62,
+                x: here.x.floor() as i32,
+                y: if user == 4 { 4 } else { -62 },
                 z: 8,
             },
         )?;
@@ -123,19 +132,31 @@ fn requested_teleports_complete_on_the_destination_island_or_retire_on_the_maste
         for _ in 0..8 {
             h.tick();
         }
+        h.request(&c, PlayRequest::unsigned_command("travel nether"));
+        for _ in 0..64 {
+            h.tick();
+            if CALLBACKS.lock().unwrap().len() == 4 {
+                break;
+            }
+        }
+        assert_eq!(h.player(&c).dim, DimId::Nether);
         let main = std::thread::current().name().unwrap().to_string();
         let results = std::mem::take(&mut *CALLBACKS.lock().unwrap());
-        assert_eq!(results.len(), 3, "{results:?}");
+        assert_eq!(results.len(), 4, "{results:?}");
         assert_eq!(results[0], (3, main.clone(), 0));
         assert_eq!((results[1].0, results[1].2), (1, 408));
         assert_eq!(results[1].1.starts_with("bamboo-island-"), threads > 0);
         assert_eq!(results[2], (2, main, 0));
+        assert_eq!((results[3].0, results[3].2), (4, 24));
+        assert_eq!(results[3].1.starts_with("bamboo-island-"), threads > 0);
         let over = DimId::Overworld.index() as u64;
         let nether = DimId::Nether.index() as u64;
         assert_eq!(
             std::mem::take(&mut *EVENTS.lock().unwrap()),
             [
                 (abi::PLAYER_TELEPORT, over, over),
+                (abi::PLAYER_TELEPORT, over, nether),
+                (abi::CHANGE_DIMENSION, over, nether),
                 (abi::PLAYER_TELEPORT, over, nether),
                 (abi::CHANGE_DIMENSION, over, nether)
             ]
