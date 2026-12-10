@@ -15,7 +15,7 @@ use mc_bamboo_data::{
 };
 
 use super::{
-    DamageKind, DamageSource, FluidTracker, Mob, MobEvent,
+    DamageKind, DamageSource, FluidTracker, Mob, MobEvent, MobType,
     control::{
         self, MAX_HEAD_Y_ROT, Operation, clamp_x_rot, look_x_rot, look_y_rot, move_rotlerp,
         rotate_towards,
@@ -515,6 +515,57 @@ fn range_checks(me: &Entity, mob: &mut Mob) {
 /// `isAlive()`。
 pub(crate) fn is_alive(me: &Entity, mob: &Mob) -> bool {
     !me.removed && mob.health > 0.0
+}
+
+/// 控制坐骑的玩家两手都能持控制物品。 / Either hand can hold the mount's steering item.
+fn rider_movement(kind: MobType, uid: EntityUid, ctx: &dyn EntityCtx) -> Option<Vec3> {
+    let rider = ctx.player(uid)?;
+    let stick = match kind {
+        MobType::Pig => mc_bamboo_data::items::CARROT_ON_A_STICK,
+        MobType::Strider => mc_bamboo_data::items::WARPED_FUNGUS_ON_A_STICK,
+        MobType::HappyGhast | MobType::Nautilus | MobType::ZombieNautilus => {
+            return Some(rider.combat.known_movement);
+        }
+        kind if kind.is_equine() => return Some(rider.combat.known_movement),
+        _ => return None,
+    };
+    [rider.main_hand, rider.off_hand]
+        .contains(&stick)
+        .then_some(rider.combat.known_movement)
+}
+
+/// 活坐骑的 `getKnownMovement` 优先读控制者最近上报的位移。
+/// A live mount's known movement comes from its controlling player's last report.
+pub(super) fn controlling_player_movement(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+) -> Option<Vec3> {
+    let first = me.passengers.first().copied()?;
+    if !is_alive(me, mob) {
+        return None;
+    }
+    rider_movement(mob.mob_type, mob.controlling_passenger(Some(first))?, ctx)
+}
+
+/// 公开快照上与 `getKnownMovement`、`getKnownSpeed` 共用的玩家控制判定。
+/// Player control shared by known movement and known speed on a public snapshot.
+pub(super) fn public_rider_movement(
+    entity: &crate::entity::EntityPublic,
+    ctx: &dyn EntityCtx,
+) -> Option<Vec3> {
+    let first = *entity.passengers.first()?;
+    match &entity.kind {
+        crate::entity::KindPublic::Boat(_) if !entity.removed => {
+            ctx.player(first).map(|p| p.combat.known_movement)
+        }
+        crate::entity::KindPublic::Mob(mob)
+            if !entity.removed && mob.first_passenger_controls && mob.is_alive() =>
+        {
+            rider_movement(mob.mob_type, first, ctx)
+        }
+        _ => None,
+    }
 }
 
 /// `Mob.checkDespawn`。牛不会被远离玩家删掉，但最近的玩家决定 `noActionTime` 归不归零。

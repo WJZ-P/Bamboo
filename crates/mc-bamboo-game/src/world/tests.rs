@@ -1461,6 +1461,48 @@ fn login_uses_the_clamped_server_view_distance() {
     }
 }
 
+#[test]
+fn login_sends_saved_spawn_info() {
+    let mut server = Harness::new(8);
+    let death = BlockPos::new(-349, 78, 521);
+    let saved = mc_bamboo_storage::player_data::PlayerData {
+        game_type: 1,
+        previous_game_type: Some(2),
+        last_death_location: Some(("minecraft:the_end".into(), [death.x, death.y, death.z])),
+        portal_cooldown: 173,
+        ..Default::default()
+    };
+    let client = server.join_uuid_with_data(
+        "Explorer",
+        Uuid::from_u128(19),
+        Some(saved.to_gzip().unwrap()),
+    );
+    server.tick();
+    let frames = client.take_frames();
+    let login = frames_with_id(&frames, clientbound::LOGIN);
+    assert_eq!(login.len(), 1);
+    let mut r = Reader::new(&login[0].body);
+    r.i32().unwrap();
+    r.bool().unwrap();
+    for _ in 0..r.varint().unwrap() {
+        r.string(32767).unwrap();
+    }
+    for _ in 0..3 {
+        r.varint().unwrap();
+    }
+    r.bytes(3).unwrap();
+    r.varint().unwrap();
+    r.string(32767).unwrap();
+    r.i64().unwrap();
+    assert_eq!(r.varint(), Ok(1));
+    assert_eq!(r.varint(), Ok(3));
+    r.bytes(2).unwrap();
+    assert_eq!(r.bool(), Ok(true));
+    assert_eq!(r.string(32767).unwrap(), "minecraft:the_end");
+    assert_eq!(r.i64(), Ok(death.pack()));
+    assert_eq!(r.varint(), Ok(173));
+}
+
 /// 官方 `PlayerList.placeNewPlayer`：进服的 login 包里 `showDeathScreen` 是
 /// `!IMMEDIATE_RESPAWN`；规则只通知客户端，不让服务端自己重生。
 ///

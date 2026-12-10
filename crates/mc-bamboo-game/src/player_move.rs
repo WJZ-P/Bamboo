@@ -170,6 +170,29 @@ impl Motion {
         }
     }
 
+    /// 玩家或受控载具成功移动时记入本客户端刻。 / Record an accepted player or vehicle move this client tick.
+    pub(crate) fn record_known_movement(&mut self, movement: Vec3) {
+        self.known_movement = movement;
+        self.received_movement_this_tick = true;
+    }
+
+    /// 重生只重建实体的移动状态；连接沿用，再等客户端加载。
+    /// Respawn recreates entity movement state and rearms the listener's load timer.
+    pub(crate) fn respawn(&mut self) {
+        *self = Self {
+            last_good: self.last_good,
+            tick_count: self.tick_count,
+            last_supported_blocks_send: self.last_supported_blocks_send,
+            received_move_packets: self.received_move_packets,
+            known_move_packets: self.known_move_packets,
+            received_position_this_tick: self.received_position_this_tick,
+            received_movement_this_tick: self.received_movement_this_tick,
+            client_is_floating: self.client_is_floating,
+            above_ground_ticks: self.above_ground_ticks,
+            ..Self::new(self.first_good)
+        };
+    }
+
     /// 客户端发了 `player_loaded`，或者加载超时已经走完。
     ///
     /// The client sent `player_loaded`, or the load timeout has elapsed.
@@ -195,20 +218,20 @@ impl Motion {
 
     /// 跨维度到达（`ServerPlayer.teleport` 的换维度一支）：玩家和连接都还是原来那一个，移动
     /// 状态只有三处变：`connection.teleport` 的 `teleportSetPosition` 把速度换成传送给的
-    /// （这里是零）并 `clearMovementThisTick`，`connection.resetPosition` 把两个 good 点设到
+    /// 并 `clearMovementThisTick`，`connection.resetPosition` 把两个 good 点设到
     /// 落点。连接的刻数和收包计数、悬空计数（飞行踢人）、客户端加载计时（官方只在进服和重生
     /// 时设成 60）、步数、在不在水里、摔落距离这些都照旧。
     ///
     /// A cross-dimension arrival (the dimension-changing branch of `ServerPlayer.teleport`):
     /// the player and the connection stay the same objects, so only three things change:
     /// `connection.teleport`'s `teleportSetPosition` sets the velocity the transition gives
-    /// (zero here) and calls `clearMovementThisTick`, and `connection.resetPosition` moves both
+    /// and calls `clearMovementThisTick`, and `connection.resetPosition` moves both
     /// good points to the landing spot. The connection's tick and move packet counts, the
     /// floating count (the flight kick), the client-load timer (vanilla sets it to 60 only on
     /// joining and respawning), the steps, the water state and the fall distance all stay.
-    pub(crate) fn arrive_in_dimension(&mut self, position: Vec3) {
+    pub(crate) fn arrive_in_dimension(&mut self, position: Vec3, delta: Vec3) {
         self.sync_goods(position);
-        self.delta = Vec3::default();
+        self.delta = delta;
         self.pending_inside.clear();
     }
 
@@ -1388,8 +1411,7 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
     player.motion.client_horizontal_collision = change.horizontal_collision;
     let client_delta = change.target.subtract(start);
     emission::check_support(player, blocks, change.target, client_delta);
-    player.motion.known_movement = client_delta;
-    player.motion.received_movement_this_tick = true;
+    player.motion.record_known_movement(client_delta);
     // `ServerPlayer.checkMovementStatistics`：按客户端报告的位移算消耗的厘米数。
     // 水 / 梯子 / 游泳的判定直接从玩家当前所在格和脚下格读方块状态，
     // 和官方 `isEyeInFluid` / `isInWater` / `onClimbable` 的方块查询一致。
@@ -2722,6 +2744,72 @@ impl ReplaySink {
 mod client_load_tests {
     use super::*;
 
+    #[test]
+    fn respawns_keep_the_connections_counts_and_allocate_a_new_teleport_id() {
+        use crate::world::tests::{Harness, frames_with_id};
+        use mc_bamboo_data::packets::play::clientbound;
+        let mut server = Harness::new(2);
+        let client = server.join_and_settle("Traveller");
+        let region = server.region();
+        client.take_frames();
+        for credits in [false, true] {
+            let player = region.players.get_mut(&client.id).unwrap();
+            player.dead = !credits;
+            player.motion.tick_count = 125;
+            player.motion.last_supported_blocks_send = 99;
+            player.motion.received_move_packets = 18;
+            player.motion.known_move_packets = 15;
+            player.motion.received_movement_this_tick = true;
+            player.motion.received_position_this_tick = true;
+            player.motion.client_is_floating = true;
+            player.motion.above_ground_ticks = 70;
+            player.motion.mark_loaded();
+            player.motion.known_movement = Vec3::new(1.0, 2.0, 3.0);
+            player.prediction.pending_ack = 17;
+            player.teleport.changing_dimension = true;
+            let previous_id = player.teleport.latest_id;
+            let landing = player.position().add(Vec3::new(96.0, 0.0, 0.0));
+            let spot = Some(mc_bamboo_blocks::respawn::RespawnSpot {
+                position: landing,
+                yaw: 10.0,
+                pitch: 5.0,
+            });
+            if credits {
+                crate::player_respawn::respawn_after_credits(region, client.id, spot, false);
+            } else {
+                crate::player_respawn::respawn_resolved(region, client.id, spot, false);
+            }
+            let player = &region.players[&client.id];
+            let motion = &player.motion;
+            assert_eq!((motion.first_good, motion.last_good), (landing, landing));
+            assert_eq!(motion.tick_count, 125);
+            assert_eq!(motion.last_supported_blocks_send, 99);
+            assert_eq!(
+                (motion.received_move_packets, motion.known_move_packets),
+                (18, 15)
+            );
+            assert!(motion.received_movement_this_tick && motion.received_position_this_tick);
+            assert!(motion.client_is_floating);
+            assert_eq!(motion.above_ground_ticks, 70);
+            assert_eq!(motion.client_loaded_timeout, 60);
+            assert_eq!(motion.known_movement, Vec3::default());
+            assert_eq!(player.prediction.pending_ack, 17);
+            assert!(!player.teleport.changing_dimension);
+            assert_eq!(player.teleport.latest_id, previous_id + 1);
+            region.links.flush();
+            let frames = client.take_frames();
+            let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+            assert_eq!(positions.len(), 1);
+            assert_eq!(
+                Reader::new(&positions[0].body).varint(),
+                Ok(previous_id + 1)
+            );
+            on_accept_teleportation(region, client.id, previous_id + 1, landing, (10.0, 5.0));
+            region.links.flush();
+            assert!(frames_with_id(&client.take_frames(), clientbound::PLAYER_POSITION).is_empty());
+        }
+    }
+
     /// 跨维度到达只动 good 点、速度和这一刻的移动段：加载计时原样留着（走完的不重来，没走完
     /// 的接着走），连接的刻数、收包计数和悬空计数也照旧，飞行踢人不会因为过一次传送门清零。
     ///
@@ -2739,7 +2827,7 @@ mod client_load_tests {
         motion.client_is_floating = true;
         motion.above_ground_ticks = 70;
         motion.delta = Vec3::new(0.5, 0.0, 0.5);
-        motion.arrive_in_dimension(Vec3::new(1.0, 2.0, 3.0));
+        motion.arrive_in_dimension(Vec3::new(1.0, 2.0, 3.0), Vec3::default());
         assert_eq!(motion.client_loaded_timeout, 17);
         assert_eq!(motion.tick_count, 40);
         assert_eq!(
@@ -2754,7 +2842,7 @@ mod client_load_tests {
         motion.reset_flying_ticks();
         assert_eq!(motion.above_ground_ticks, 0);
         motion.mark_loaded();
-        motion.arrive_in_dimension(Vec3::default());
+        motion.arrive_in_dimension(Vec3::default(), Vec3::default());
         assert!(motion.client_loaded());
     }
 }

@@ -17,8 +17,8 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
         ChangeDifficulty, ClockState, ContainerSetContent, GameEvent, GameMode, InitializeBorder,
-        PlayerPosition, Respawn, SetDefaultSpawnPosition, SetEntityData, SetEquipment,
-        SetExperience, SetHeldSlot, SetTime,
+        Respawn, SetDefaultSpawnPosition, SetEntityData, SetEquipment, SetExperience, SetHeldSlot,
+        SetTime,
     },
 };
 
@@ -51,7 +51,7 @@ fn transfer_inventory_xp_and_score(player: &mut Player, keep: bool) {
 /// **重置**：生命 / 吸收 / 三个受伤倒计时 / 饥饿四字段（构造默认值）、
 /// `dead` / `deathTime` / `combat_entries` / 击杀归属 / `in_combat` / `awaiting_respawn`、
 /// `lastSent*` 三个同步哨兵、经验 / Score（非 keepInventory）、物品栏（非 keepInventory）、
-/// 菜单光标 / 采矿 / 移动速度 / 传送确认、`takeXpDelay`、`recorded_criteria`、
+/// 菜单光标 / 采矿 / 实体移动状态、`takeXpDelay`、`recorded_criteria`、
 /// `entity_ticks` 归零（新实体从 0 开始）。
 ///
 /// **保留**：`id` / `uuid` / `name` / `game_mode` / 权限、客户端设置、位置与朝向、
@@ -66,7 +66,7 @@ fn transfer_inventory_xp_and_score(player: &mut Player, keep: bool) {
 /// Equivalent of the official constructor + `restoreFrom(old, false)`.
 /// Reset: health / absorption / three hurt countdowns / four food fields,
 /// death flags, the three last-sent sentinels, XP / score / inventory (unless
-/// keepInventory), cursor / mining / motion / teleport state, XP pickup delay,
+/// keepInventory), cursor / mining / entity motion, XP pickup delay,
 /// scoreboard criteria and the relative entity tick counter.
 /// Kept: identity, game mode, permissions, client settings, position and
 /// rotation, `EntitySync` (including `seen_by`), menus, grid, links, inbox,
@@ -154,10 +154,8 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
     player.combat_memory = Default::default();
     player.inventory_cursor = crate::menu::station::InventoryCursor::new();
     player.mining = crate::interaction::mining::Mining::default();
-    player.prediction = crate::interaction::BlockPrediction::default();
-    let position = player.position();
-    player.motion = crate::player_move::Motion::new(position);
-    player.teleport = crate::movement::Teleport::default();
+    player.motion.respawn();
+    player.teleport.changing_dimension = false;
     player.sync.metadata_dirty = true;
 }
 
@@ -225,10 +223,8 @@ pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
     player.combat_memory = Default::default();
     player.inventory_cursor = crate::menu::station::InventoryCursor::new();
     player.mining = crate::interaction::mining::Mining::default();
-    player.prediction = crate::interaction::BlockPrediction::default();
-    let position = player.position();
-    player.motion = crate::player_move::Motion::new(position);
-    player.teleport = crate::movement::Teleport::default();
+    player.motion.respawn();
+    player.teleport.changing_dimension = false;
     player.sync.metadata_dirty = true;
 }
 
@@ -523,18 +519,10 @@ fn respawn_placed(
     // zero velocity. When the covered chunks are not ready `finish_pending`
     // sends this packet later.
     if ready {
-        region.links.send(
-            id,
-            &PlayerPosition {
-                teleport_id: 1,
-                x: position.x,
-                y: position.y,
-                z: position.z,
-                yaw: spawn.yaw,
-                pitch: spawn.pitch,
-                relative: 0,
-            },
-        );
+        crate::command::place_player_at_respawn(region, id, position, spawn.yaw, spawn.pitch);
+    } else if let Some(player) = region.players.get_mut(&id) {
+        player.set_position(&mut region.player_grid, position);
+        player.teleport.awaiting_position = None;
     }
     let spawn_packet = SetDefaultSpawnPosition {
         dimension: world_spawn.dim.key(),
@@ -636,10 +624,6 @@ fn respawn_placed(
     crate::command::send_session(&mut region.links, id, permission_level, id.0);
     send_pairing_packets(region, id);
 
-    // 位置和朝向走和 `/tp` 相同的移动路径，更新 player_grid；
-    // `player_position` 已在上面发过，这里不再发第二包。跨岛搬运由主控
-    // 按玩家所在区块完成，不能直接改坐标。
-    crate::command::place_player_at_respawn(region, id, position, spawn.yaw, spawn.pitch);
     if let Some(finder) = pending_finder {
         region
             .players

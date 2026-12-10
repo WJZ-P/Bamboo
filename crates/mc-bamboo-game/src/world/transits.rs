@@ -34,7 +34,7 @@ use tracing::warn;
 
 use super::World;
 use crate::{
-    dimension_change::TransitTarget,
+    dimension_change::{DimensionTransition, TransitTarget},
     inbound::PlayerId,
     island::{dim_of, home_of},
     island_partition::SectionPos,
@@ -300,7 +300,10 @@ impl World {
             return Landing::Wait;
         }
         match transit.target {
-            TransitTarget::Exact { pos, yaw, pitch } => {
+            TransitTarget::Exact(transition) => {
+                let DimensionTransition {
+                    pos, yaw, pitch, ..
+                } = transition;
                 // 等的时候死了：这条作废（设计稿 3.4）。 / Died while waiting: void.
                 let dead = self
                     .islands
@@ -318,7 +321,7 @@ impl World {
                     crate::command::snap_player(region, id, pos, yaw, pitch);
                     return Landing::Done;
                 }
-                let landing = self.move_player_to(from, id, transit.to, pos, yaw, pitch);
+                let landing = self.move_player_to(from, id, transit.to, transition);
                 // 精确落点来自 `ServerPlayer.teleportTo`（`/tp`、旁观换镜头）：传送成功之后
                 // `resetFlyingTicks`。传送门、重生那几种走 `teleport`，不清。
                 // Exact landings come from `ServerPlayer.teleportTo` (`/tp`, a spectator's
@@ -456,7 +459,6 @@ impl World {
             spectator: spectator_use
                 || player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
         };
-        let (yaw, pitch) = (player.yaw, player.pitch);
         match self.resolve_nether_portal(trip) {
             super::portal_landing::PortalExit::Wait => Landing::Wait,
             super::portal_landing::PortalExit::Fail => {
@@ -468,7 +470,12 @@ impl World {
                 if !transit.can_enter_portal(region, to) {
                     return Landing::Done;
                 }
-                let landing = self.move_player_to(from, id, to, pos, yaw + turn, pitch);
+                let landing = self.move_player_to(
+                    from,
+                    id,
+                    to,
+                    DimensionTransition::nether_portal(pos, turn),
+                );
                 if matches!(landing, Landing::Done)
                     && let Some(island) = self.islands.island_of_player(id)
                 {
@@ -499,10 +506,9 @@ impl World {
         from: RegionId,
         id: PlayerId,
         to: DimId,
-        pos: Vec3,
-        yaw: f32,
-        pitch: f32,
+        transition: DimensionTransition,
     ) -> Landing {
+        let pos = transition.pos;
         let chunk = ChunkPos::containing(pos.x, pos.z);
         if !self.ensure_host(to) {
             warn!(player = id.0, %to, "the target dimension could not be built; the dimension change is dropped");
@@ -528,7 +534,7 @@ impl World {
         };
         self.carry_player(from, target, id, chunk);
         let region = &mut self.islands.get_mut(target).expect("刚并进去").region;
-        crate::dimension_change::arrive(region, id, from_dim, pos, yaw, pitch);
+        crate::dimension_change::arrive(region, id, from_dim, transition);
         Landing::Done
     }
 
@@ -849,10 +855,11 @@ impl World {
                 moved.push((id, vehicle));
                 continue;
             }
-            if matches!(
-                self.move_player_to(from, id, to, pos, yaw, pitch),
-                Landing::Done
-            ) {
+            let transition = match turn_yaw {
+                Some(turn) => DimensionTransition::nether_portal(pos, turn),
+                None => DimensionTransition::absolute(pos, yaw, pitch),
+            };
+            if matches!(self.move_player_to(from, id, to, transition), Landing::Done) {
                 self.master.cancel_player_transit(id);
                 if portal_sound && let Some(island) = self.islands.island_of_player(id) {
                     let region = &mut self.islands.get_mut(island).expect("在表里").region;
@@ -942,7 +949,10 @@ impl World {
         ) {
             return self.land_departure_through_end_portal(departure, now);
         }
-        let TransitTarget::Exact { pos, yaw, pitch } = departure.target else {
+        let TransitTarget::Exact(DimensionTransition {
+            pos, yaw, pitch, ..
+        }) = departure.target
+        else {
             // 传送门和末地的目标由那两个任务解析。 / Resolved by the portal and end tasks.
             return self.wait_or_return(departure, now);
         };

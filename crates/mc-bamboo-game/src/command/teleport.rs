@@ -430,11 +430,13 @@ fn move_across(
                 region,
                 id,
                 dim,
-                crate::dimension_change::TransitTarget::Exact {
-                    pos: absolute,
-                    yaw: wrap_degrees(yaw),
-                    pitch: pitch.clamp(-90.0, 90.0),
-                },
+                crate::dimension_change::TransitTarget::Exact(
+                    crate::dimension_change::DimensionTransition::absolute(
+                        absolute,
+                        wrap_degrees(yaw),
+                        pitch.clamp(-90.0, 90.0),
+                    ),
+                ),
             );
         }
         Target::World(uid) => {
@@ -456,11 +458,9 @@ fn move_across(
                 region,
                 uid,
                 dim,
-                crate::dimension_change::TransitTarget::Exact {
-                    pos: absolute,
-                    yaw,
-                    pitch,
-                },
+                crate::dimension_change::TransitTarget::Exact(
+                    crate::dimension_change::DimensionTransition::absolute(absolute, yaw, pitch),
+                ),
             );
         }
     }
@@ -642,13 +642,8 @@ fn move_passengers(region: &mut Region, vehicle: i32, destination: Vec3, turn: T
     }
 }
 
-/// 重生时把玩家放到出生点：和 `/tp` 的 `RotationPlan::Absolute` 走同一段移动，
-/// `player_grid`、朝向和带确认的 `player_position` 都交给 `move_player`。
-/// 重生点在别的岛时，主控按玩家所在区块整行搬过去。
-///
-/// Respawn placement: the same move as `/tp` with an absolute rotation. The
-/// grid, facing and teleport-confirmation packet all come from `move_player`;
-/// a spawn on another island is relocated by the master.
+/// 重生落地后发确认包，并把连接的移动基准放到落点（`handleClientCommand` 调用 `resetPosition`）。
+/// Send the respawn teleport and reset the listener's movement baselines to the landing.
 pub(crate) fn place_player_at_respawn(
     region: &mut Region,
     id: PlayerId,
@@ -656,23 +651,19 @@ pub(crate) fn place_player_at_respawn(
     yaw: f32,
     pitch: f32,
 ) {
-    // `PlayerList.respawn` 的 `connection.teleport` 已经发过 player_position；
-    // 这里只更新服务端位置 / 朝向 / player_grid，不再发第二包。
-    let tick = region.tick;
-    let Region {
-        players,
-        player_grid,
-        ..
-    } = region;
-    if let Some(player) = players.get_mut(&id) {
-        let yaw = mc_bamboo_command::wrap_degrees(yaw);
-        let pitch = pitch.clamp(-90.0, 90.0);
-        player.yaw = yaw;
-        player.head_yaw = yaw;
-        player.pitch = pitch;
+    if let Some(player) = region.players.get_mut(&id) {
+        player.yaw = mc_bamboo_command::wrap_degrees(yaw);
+        player.head_yaw = player.yaw;
+        player.pitch = pitch.clamp(-90.0, 90.0);
         player.on_ground = true;
-        player.teleport.sent_at = tick;
-        crate::movement::teleport_command_state(player, player_grid, position);
+        crate::movement::teleport(
+            player,
+            &mut region.links,
+            &mut region.player_grid,
+            region.tick,
+            position,
+        );
+        player.motion.sync_goods(position);
     }
 }
 

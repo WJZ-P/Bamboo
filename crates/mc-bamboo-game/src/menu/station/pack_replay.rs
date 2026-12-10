@@ -416,12 +416,11 @@ fn join(
             difficulty_frames: &[],
             spawn: Default::default(),
             bed_exit: None,
-            hashed_seed: 0,
+            restored: Some(&Default::default()),
             permission_level: 0,
             is_op: false,
             experience: Default::default(),
             selected_slot: 0,
-            new_player: false,
             recipe_book: book,
         },
     );

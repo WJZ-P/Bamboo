@@ -4441,9 +4441,7 @@ pub fn replay_dimension_change(scene: &DimensionChangeScene) -> DimensionChangeS
         &mut target,
         id,
         scene.from,
-        Vec3::new(x, y, z),
-        scene.yaw,
-        scene.pitch,
+        dimension_change::DimensionTransition::absolute(Vec3::new(x, y, z), scene.yaw, scene.pitch),
     );
     target.links.flush();
     let bytes = std::mem::take(&mut *capture.0.lock().unwrap_or_else(|p| p.into_inner()));

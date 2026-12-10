@@ -782,11 +782,11 @@ fn the_transit_table_records_and_voids_requests() {
     master.request_player_transit(
         client.id,
         DimId::End,
-        TransitTarget::Exact {
-            pos: Vec3::new(0.5, 64.0, 0.5),
-            yaw: 0.0,
-            pitch: 0.0,
-        },
+        TransitTarget::Exact(crate::dimension_change::DimensionTransition::absolute(
+            Vec3::new(0.5, 64.0, 0.5),
+            0.0,
+            0.0,
+        )),
         false,
     );
     master.accept_departures([Departure {
@@ -794,11 +794,11 @@ fn the_transit_table_records_and_voids_requests() {
         rows: Vec::new(),
         players: Vec::new(),
         to: DimId::End,
-        target: TransitTarget::Exact {
-            pos: Vec3::new(100.5, 50.0, 0.5),
-            yaw: 0.0,
-            pitch: 0.0,
-        },
+        target: TransitTarget::Exact(crate::dimension_change::DimensionTransition::absolute(
+            Vec3::new(100.5, 50.0, 0.5),
+            0.0,
+            0.0,
+        )),
         since: 0,
     }]);
     assert_eq!(
@@ -951,9 +951,12 @@ fn arriving_player_replaces_a_nonplayer_uuid_in_another_dimension() {
             .island_of_player(client.id)
             .expect("玩家已登录");
         assert!(matches!(
-            server
-                .world
-                .move_player_to(from, client.id, DimId::Nether, at, 0.0, 0.0),
+            server.world.move_player_to(
+                from,
+                client.id,
+                DimId::Nether,
+                crate::dimension_change::DimensionTransition::absolute(at, 0.0, 0.0)
+            ),
             super::transits::Landing::Done
         ));
         let to = server

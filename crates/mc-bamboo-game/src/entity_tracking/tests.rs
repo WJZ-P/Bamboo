@@ -2540,3 +2540,92 @@ fn outside_pushes_sync_between_update_intervals() {
     push(&mut pair, uid, true);
     assert!(motion_sent(&mut pair), "a counted push syncs at once");
 }
+
+#[test]
+fn hurt_mob_sends_the_same_velocity_frame_twice_then_consumes_the_mark() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    let mut pair = Pair::new(2, &[(1, 0.5, 0.5, 2)]);
+    pair.settle_chunks();
+    let uid = pair.spawn_entity(Entity::by_mob_type(
+        MobType::Cow,
+        Vec3::new(1.5, -60.0, 0.5),
+    ));
+    pair.step();
+    let movement = Vec3::new(0.25, 0.4, -0.5);
+    pair.edit(uid, |entity| {
+        entity.delta = movement;
+        let mob = entity.kind.mob_mut().unwrap();
+        mob.needs_sync = true;
+        mob.hurt_marked = true;
+    });
+    let velocity = encode_frames(&SetEntityMotion {
+        entity_id: uid,
+        movement,
+    });
+    assert_eq!(pair.step().0[0].1, velocity.repeat(2));
+    assert!(pair.step().0[0].1.is_empty());
+    pair.edit(uid, |entity| {
+        entity.kind.mob_mut().unwrap().hurt_marked = true
+    });
+    assert_eq!(pair.step().0[0].1, velocity);
+}
+
+#[test]
+fn a_ridden_mobs_landing_sound_follows_its_pending_entity_event() {
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        ctx::PreciseCtx,
+        mob::{MobEvent, MobType},
+    };
+    use mc_bamboo_data::packets::play::clientbound::{ENTITY_EVENT, SOUND};
+    let mut pair = Pair::new(2, &[(1, 0.5, 0.5, 2)]);
+    pair.settle_chunks();
+    let uid = pair.spawn_entity(Entity::by_mob_type(
+        MobType::Horse,
+        Vec3::new(1.5, -60.0, 0.5),
+    ));
+    pair.step();
+    let region = &mut pair.new;
+    let mut horse = region.entities.get(uid).unwrap();
+    horse
+        .kind
+        .mob_mut()
+        .unwrap()
+        .events
+        .push(MobEvent::EntityEvent { event: 7 });
+    horse.passengers = vec![1].into();
+    horse.fall_distance = 2.0;
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        horse.check_client_vehicle_fall(
+            &mut PreciseCtx::new(&mut world, uid),
+            Vec3::default(),
+            true,
+        );
+        world.drain_effects()
+    };
+    region
+        .entities
+        .with_mut(uid, |entity| *entity = horse)
+        .unwrap();
+    crate::interaction::send_effects(region, None, &effects);
+    let mut global = crate::global::Global::default();
+    flush_mob_events(
+        &mut crate::global_port::GlobalPort::Direct(&mut global),
+        region,
+    );
+    region.links.flush();
+    let bytes = pair.sinks[&PlayerId(1)].1.lock().unwrap();
+    let packets: Vec<_> = packet_ids(&bytes)
+        .into_iter()
+        .filter(|id| matches!(*id, ENTITY_EVENT | SOUND))
+        .collect();
+    assert_eq!(packets, [ENTITY_EVENT, SOUND]);
+    assert!(bytes.starts_with(&encode_frames(
+        &mc_bamboo_protocol::packet::play::EntityEvent {
+            entity_id: uid,
+            event: 7,
+        }
+    )));
+}

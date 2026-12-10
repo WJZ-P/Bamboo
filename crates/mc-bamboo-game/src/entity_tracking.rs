@@ -4082,21 +4082,26 @@ pub(crate) fn send_landing_particles(
 }
 
 fn send_particles(region: &mut Region, body: &[u8], position: mc_bamboo_core::Vec3) {
-    let frames = frame_from_body(body);
-    let near: Vec<_> = region
-        .players
-        .iter()
-        .filter(|(_, player)| {
-            let block = mc_bamboo_core::BlockPos::containing(player.position());
-            let dx = f64::from(block.x) + 0.5 - position.x;
-            let dy = f64::from(block.y) + 0.5 - position.y;
-            let dz = f64::from(block.z) + 0.5 - position.z;
-            dx * dx + dy * dy + dz * dz < 32.0 * 32.0
-        })
-        .map(|(id, _)| *id)
-        .collect();
-    for player in near {
-        region.links.send_frames(player, &frames);
+    send_particle_frames(region, &frame_from_body(body), position);
+}
+
+/// `ServerLevel.sendParticles` 用玩家所在方块中心判定普通粒子的 32 格范围。
+/// Ordinary particles reach viewers whose block center lies within 32 blocks.
+pub(crate) fn send_particle_frames(
+    region: &mut Region,
+    frames: &[u8],
+    position: mc_bamboo_core::Vec3,
+) {
+    for player in region.players.values() {
+        let block = mc_bamboo_core::BlockPos::containing(player.position());
+        let center = mc_bamboo_core::Vec3::new(
+            f64::from(block.x) + 0.5,
+            f64::from(block.y) + 0.5,
+            f64::from(block.z) + 0.5,
+        );
+        if center.distance_to_sqr(position) < 32.0 * 32.0 {
+            region.links.send_frames(player.id, frames);
+        }
     }
 }
 
@@ -4139,20 +4144,14 @@ fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Regi
     let mut missing = Vec::new();
     {
         let mut keys = region.entity_tracking.tracked.keys().copied().peekable();
-        for public in region.entities.iter_public() {
+        region.entities.publish_tracking_changes(|public| {
             while keys.next_if(|&id| id < public.uid).is_some() {}
             if keys.peek() != Some(&public.uid) {
-                missing.push(public.uid);
+                missing.push((public.uid, TrackedEntity::new(&Snapshot::of(public))));
             }
-        }
+        });
     }
-    for uid in missing {
-        let public = region.entities.public_at(uid).expect("刚在表里看到");
-        region
-            .entity_tracking
-            .tracked
-            .insert(uid, TrackedEntity::new(&Snapshot::of(public)));
-    }
+    region.entity_tracking.tracked.extend(missing);
 }
 
 /// tick 第 6 阶段：世界实体的配对、同步和移除。对应 `ChunkMap.tick`。

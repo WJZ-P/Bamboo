@@ -773,6 +773,55 @@ fn walk_through_and_back_inner() -> (bool, Vec3) {
     )
 }
 
+#[test]
+fn mode_history_survives_dimension_change_respawn_and_save() {
+    fn check_respawn(frames: &[Frame]) {
+        let packets = frames_with_id(frames, clientbound::RESPAWN);
+        assert_eq!(packets.len(), 1);
+        let mut r = mc_bamboo_protocol::codec::Reader::new(&packets[0].body);
+        r.varint().unwrap();
+        r.string(32767).unwrap();
+        r.i64().unwrap();
+        assert_eq!(r.varint(), Ok(0));
+        assert_eq!(r.varint(), Ok(3)); // Adventure + 1
+    }
+    let (mut server, client) = precise_world();
+    run(&mut server, &client, "gamemode adventure");
+    run(&mut server, &client, "gamemode survival");
+    run(&mut server, &client, "gamemode survival");
+    let frames = run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp @s 2 70 2",
+    );
+    check_respawn(&frames);
+    confirm_latest_teleport(&mut server, &client);
+    server.load_player(&client);
+    server.tick();
+    run(&mut server, &client, "kill @s");
+    server.request(
+        &client,
+        PlayRequest::ClientCommand {
+            action: ClientCommandKind::PerformRespawn,
+        },
+    );
+    server.tick();
+    check_respawn(&client.take_frames());
+    let saved = crate::player_save::runtime_player_data(player_mut(&mut server, client.id));
+    let bytes = saved.to_gzip().unwrap();
+    let decoded = mc_bamboo_storage::player_data::PlayerData::from_gzip(&bytes).unwrap();
+    assert_eq!(decoded.previous_game_type, Some(2));
+
+    let other = server.join_uuid_with_data("Explorer", uuid::Uuid::from_u128(77), Some(bytes));
+    server.tick();
+    player_mut(&mut server, other.id).permission_level = 4;
+    check_respawn(&run(
+        &mut server,
+        &other,
+        "execute in minecraft:the_nether run tp @s 2 70 2",
+    ));
+}
+
 /// 重生包里的传送门冷却（`CommonPlayerSpawnInfo.portalCooldown`）。
 fn respawn_portal_cooldown(frame: &Frame) -> i32 {
     let body = &frame.body;
@@ -791,6 +840,21 @@ fn respawn_portal_cooldown(frame: &Frame) -> i32 {
         at += len + 8;
     }
     read_varint(body, &mut at)
+}
+
+#[test]
+fn cross_dimension_command_preserves_the_last_portal_cooldown_tick() {
+    let (mut server, client) = precise_world();
+    player_mut(&mut server, client.id).portal.cooldown = 1;
+    let frames = run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp @s 2 70 2",
+    );
+    let respawn = frames_with_id(&frames, clientbound::RESPAWN);
+    assert_eq!(respawn.len(), 1);
+    assert_eq!(respawn_portal_cooldown(respawn[0]), 1);
+    assert_eq!(player_mut(&mut server, client.id).portal.cooldown, 1);
 }
 
 /// 走进下界传送门：重生包带 `handlePortal` 刚设上的冷却 10（`createCommonSpawnInfo` 用
@@ -1802,6 +1866,34 @@ fn nether_portal_arrival_rotates_velocity_by_90_degrees() {
     // Original velocity along +Z turns 90° to -X (drag still leaves -X dominant).
     assert!(delta.x < -0.5, "速度应转到 -X：{delta:?}");
     assert!(delta.z.abs() < 0.05, "原 +Z 分量应转成 0：{delta:?}");
+    let id = client.id;
+    client.take_frames();
+    let region = region_of(&mut server, id);
+    region.move_player(id, Vec3::new(0.5, -60.0, 0.5));
+    let player = region.players.get_mut(&id).unwrap();
+    player.yaw = 160.0;
+    player.pitch = 12.0;
+    player.motion.delta = Vec3::new(0.0, 0.25, 1.0);
+    crate::nether_portal::send_player_through(region, id, BlockPos::new(0, -60, 0), false);
+    server.world.process_transits();
+    let target = region_of(&mut server, id);
+    assert_eq!(target.dim, DimId::Nether);
+    target.links.flush();
+    let frames = client.take_frames();
+    let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+    assert_eq!(positions.len(), 1);
+    let mut packet = mc_bamboo_protocol::codec::Reader::new(&positions[0].body);
+    packet.varint().unwrap();
+    packet.bytes(24).unwrap();
+    assert_eq!(packet.bytes(24).unwrap(), &[0; 24]);
+    assert_eq!(packet.f32(), Ok(90.0));
+    assert_eq!(packet.f32(), Ok(0.0));
+    assert_eq!(packet.i32(), Ok(0x1f8));
+    let player = &target.players[&id];
+    assert_eq!((player.yaw, player.pitch), (250.0, 12.0));
+    assert_eq!(player.motion.delta.x, -1.0);
+    assert_eq!(player.motion.delta.y, 0.25);
+    assert!(player.motion.delta.z.abs() < 1.0e-6);
 }
 
 /// 风弹、旋风弹、凋灵之首和潜影弹都会调用方块内碰撞（`applyEffectsFromBlocks`），

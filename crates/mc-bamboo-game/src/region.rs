@@ -551,11 +551,11 @@ const _: () = {
     assert_send::<Region>();
 };
 
-/// 进服时世界线程替这名玩家定好的东西：游戏模式、全局状态里的难度包、出生点和种子哈希，
+/// 进服时世界线程替这名玩家定好的东西：游戏模式、全局状态里的难度包、出生点，
 /// 以及按权威 OP 名单查出的权限和存档里的经验。
 ///
 /// What the world thread settled for a joining player: the game mode, the difficulty frames,
-/// spawn and seed hash from the world state, the permissions from the authoritative op list,
+/// spawn from the world state, the permissions from the authoritative op list,
 /// and the saved experience.
 pub(crate) struct JoinSettings<'a> {
     pub(crate) game_mode: GameMode,
@@ -570,7 +570,9 @@ pub(crate) struct JoinSettings<'a> {
     /// 在睡眠中保存的玩家，首次位置同步用离床点。
     /// Use a saved sleeper's dismount for the initial position packet.
     pub(crate) bed_exit: Option<Vec3>,
-    pub(crate) hashed_seed: i64,
+    /// 登录包发送时玩家仍在构造中，出生信息从已选中的存档读取。
+    /// The login packet uses the selected save while the player is being constructed.
+    pub(crate) restored: Option<&'a mc_bamboo_storage::player_data::PlayerData>,
     pub(crate) permission_level: u8,
     pub(crate) is_op: bool,
     pub(crate) experience: Experience,
@@ -578,12 +580,6 @@ pub(crate) struct JoinSettings<'a> {
     ///
     /// The saved hotbar selection (0 for a new player), sent right after the abilities.
     pub(crate) selected_slot: u8,
-    /// 官方 `PrepareSpawnTask.start`：只有新玩家（`SavedPosition.position()` 为空）
-    /// 才跑 `PlayerSpawnFinder.findSpawn`；老玩家用存档里的精确位置。
-    /// Official `PrepareSpawnTask.start`: only a new player (empty
-    /// `SavedPosition.position()`) runs `PlayerSpawnFinder.findSpawn`; a
-    /// returning player keeps the exact saved position.
-    pub(crate) new_player: bool,
     /// 存档里读出的配方书（新玩家是空的）。官方 `placeNewPlayer` 在命令树之后发初始配方书。
     ///
     /// The recipe book from the save (empty for a new player). Official
@@ -1150,12 +1146,11 @@ impl Region {
             difficulty_frames,
             spawn,
             bed_exit,
-            hashed_seed: state_seed_hash,
+            restored,
             permission_level,
             is_op,
             experience,
             selected_slot,
-            new_player,
             recipe_book,
         } = settings;
         let JoinRequest {
@@ -1178,7 +1173,6 @@ impl Region {
         } = request;
         self.links.add(id, sink);
         self.peer_ips.insert(id, peer_ip);
-        let (is_flat, sea_level) = crate::spawn_landing::search_from(self).level_flags();
 
         let login = Login {
             entity_id: id.0,
@@ -1194,12 +1188,15 @@ impl Region {
             max_players: self.max_players,
             view_distance: self.view_distance,
             simulation_distance: self.global.properties.simulation_distance,
-            dimension_type: self.facts.type_id,
-            dimension: self.facts.key,
-            hashed_seed: state_seed_hash,
-            game_mode,
-            is_flat,
-            sea_level,
+            info: crate::dimension_change::common_spawn_info(
+                self,
+                game_mode,
+                restored
+                    .and_then(|data| data.previous_game_type)
+                    .map(crate::player_save::game_mode_from_id),
+                restored.and_then(crate::player_save::saved_death_location),
+                restored.map_or(0, |data| data.portal_cooldown),
+            ),
             online_mode: self.online_mode,
             enforces_secure_chat: crate::secure_chat::enforces(self),
             // 官方 `PlayerList.placeNewPlayer`：规则开着就不显示死亡界面。
@@ -1251,7 +1248,7 @@ impl Region {
         // delivers the candidate chunk.
         let (position, pending_finder) = if let Some(exit) = bed_exit {
             (exit, None)
-        } else if new_player {
+        } else if restored.is_none() {
             match crate::spawn_landing::start_world_spawn(self, true) {
                 Ok(landing) => (landing.position, None),
                 Err(finder) => (temporary_position(self), Some(finder)),

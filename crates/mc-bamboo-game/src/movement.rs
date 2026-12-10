@@ -71,7 +71,15 @@ pub(crate) fn teleport(
     now: RegionTick,
     target: Vec3,
 ) {
-    teleport_to(player, links, grid, now, target, 0);
+    teleport_to(
+        player,
+        links,
+        grid,
+        now,
+        target,
+        0,
+        (player.yaw, player.pitch),
+    );
 }
 
 /// 折跃门的坐标是绝对值，速度和两个角度用相对零。
@@ -97,6 +105,7 @@ pub(crate) fn teleport_through_gateway(
             | relative::DELTA_X
             | relative::DELTA_Y
             | relative::DELTA_Z,
+        (0.0, 0.0),
     );
     player.motion.sync_goods(target);
 }
@@ -115,6 +124,18 @@ pub(crate) fn teleport_keeping_motion(
     now: RegionTick,
     target: Vec3,
 ) {
+    teleport_with_relative_turn(player, links, grid, now, target, 0.0);
+}
+
+/// 保持速度并按相对朝向旋转。 / Keep velocity and rotate it with the relative yaw.
+pub(crate) fn teleport_with_relative_turn(
+    player: &mut Player,
+    links: &mut Links,
+    grid: &mut PlayerGrid,
+    now: RegionTick,
+    target: Vec3,
+    turn: f32,
+) {
     use mc_bamboo_protocol::packet::play::relative;
 
     teleport_to(
@@ -129,6 +150,7 @@ pub(crate) fn teleport_keeping_motion(
             | relative::DELTA_Y
             | relative::DELTA_Z
             | relative::ROTATE_DELTA,
+        (turn, 0.0),
     );
 }
 
@@ -156,6 +178,7 @@ pub(crate) fn teleport_onto_vehicle(
         now,
         seat,
         relative::X_ROT | relative::Y_ROT,
+        (0.0, 0.0),
     );
 }
 
@@ -166,17 +189,13 @@ fn teleport_to(
     now: RegionTick,
     target: Vec3,
     relative: i32,
+    (yaw, pitch): (f32, f32),
 ) {
     let teleport_id = player.teleport.next_id();
     player.teleport.sent_at = now;
     player.teleport.awaiting_position = Some(target);
     player.set_position(grid, target);
     let Vec3 { x, y, z } = target;
-    let (yaw, pitch) = if relative == 0 {
-        (player.yaw, player.pitch)
-    } else {
-        (0.0, 0.0)
-    };
     let packet = PlayerPosition {
         teleport_id,
         x,
@@ -212,14 +231,6 @@ pub(crate) fn push_player_up(region: &mut Region, id: PlayerId, distance: f64) {
             relative: mc_bamboo_protocol::packet::play::relative::ALL,
         },
     );
-}
-
-/// 只更新位置和朝向，不发 `player_position`（重生包序列里已经发过一次）。
-///
-/// Updates position and rotation without sending another `player_position`.
-pub(crate) fn teleport_command_state(player: &mut Player, grid: &mut PlayerGrid, absolute: Vec3) {
-    player.set_position(grid, absolute);
-    player.teleport.awaiting_position = Some(absolute);
 }
 
 /// `/tp` 的一次传送。包里相对轴传差值，绝对轴传落点，朝向按算好的值。

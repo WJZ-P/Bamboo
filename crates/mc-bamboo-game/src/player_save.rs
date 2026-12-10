@@ -58,7 +58,6 @@ pub(crate) struct CarriedSave {
     nested_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     equipment_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     seen_credits: bool,
-    previous_game_type: Option<i32>,
     spawn_extra_particles_on_fall: bool,
 }
 
@@ -88,7 +87,6 @@ impl CarriedSave {
             nested_preserved: data.nested_preserved.clone(),
             equipment_preserved: data.equipment.preserved.clone(),
             seen_credits: data.seen_credits,
-            previous_game_type: data.previous_game_type,
             spawn_extra_particles_on_fall: data.spawn_extra_particles_on_fall,
         }
     }
@@ -100,7 +98,6 @@ impl CarriedSave {
             .preserved
             .clone_from(&self.equipment_preserved);
         data.seen_credits = self.seen_credits;
-        data.previous_game_type = self.previous_game_type;
         data.spawn_extra_particles_on_fall = self.spawn_extra_particles_on_fall;
     }
 }
@@ -128,6 +125,7 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
     data.equipment.body.clone_from(&player.inventory.body);
     data.equipment.saddle.clone_from(&player.inventory.saddle);
     player.carried_save.write(&mut data);
+    data.previous_game_type = player.previous_game_mode.map(|mode| mode as i32);
     if let Some(icon) = player.waypoints.icon.save() {
         data.preserved.push(("locator_bar_icon".to_owned(), icon));
     }
@@ -244,6 +242,19 @@ pub fn restore_experience_seed(player: &mut Player, data: Option<&PlayerData>) {
     };
 }
 
+/// 读取死亡地点的维度和方块坐标。
+/// Read the dimension and block position of the last death.
+pub(crate) fn saved_death_location(
+    data: &PlayerData,
+) -> Option<(mc_bamboo_core::DimId, mc_bamboo_core::BlockPos)> {
+    data.last_death_location
+        .as_ref()
+        .and_then(|(dimension, pos)| {
+            let dim = mc_bamboo_core::DimId::from_key(dimension)?;
+            Some((dim, mc_bamboo_core::BlockPos::new(pos[0], pos[1], pos[2])))
+        })
+}
+
 /// 把 `PlayerData` 里的物品栏、末影箱、经验、生命和饥饿写回玩家。
 /// 能力还没有对应的运行时状态，保存时用官方默认值。
 /// `XpSeed` 由 [`restore_experience_seed`] 单独处理，因为要不要取随机数取决于它。
@@ -272,6 +283,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         .map(mc_bamboo_blocks::entity::mob::nbt::read_effects_tag)
         .unwrap_or_default();
     player.carried_save = CarriedSave::of(data);
+    player.previous_game_mode = data.previous_game_type.map(game_mode_from_id);
     player.warden_spawn_tracker = mc_bamboo_blocks::behaviour::misc::warden::WardenSpawnTracker {
         ticks_since_last_warning: data.warden_spawn_tracker.ticks_since_last_warning,
         warning_level: data.warden_spawn_tracker.warning_level,
@@ -336,13 +348,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     // 不认识的维度（数据包自定义维度）读不进来：Bamboo 只有三个原版维度。
     // Unknown dimensions (datapack ones) do not load: Bamboo has the three vanilla ones.
     player.portal.cooldown = data.portal_cooldown;
-    player.last_death_location = data
-        .last_death_location
-        .as_ref()
-        .and_then(|(dimension, pos)| {
-            let dim = mc_bamboo_core::DimId::from_key(dimension)?;
-            Some((dim, mc_bamboo_core::BlockPos::new(pos[0], pos[1], pos[2])))
-        });
+    player.last_death_location = saved_death_location(data);
     player.entered_nether_position = data
         .entered_nether_pos
         .map(|[x, y, z]| mc_bamboo_core::Vec3::new(x, y, z));

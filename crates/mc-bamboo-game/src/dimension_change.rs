@@ -20,7 +20,7 @@
 //! discarded; Bamboo does not send them.
 
 use mc_bamboo_core::{BlockPos, DimId, Vec3};
-use mc_bamboo_protocol::packet::play::{CommonPlayerSpawnInfo, Respawn, respawn_keep};
+use mc_bamboo_protocol::packet::play::{CommonPlayerSpawnInfo, GameMode, Respawn, respawn_keep};
 
 use mc_bamboo_blocks::entity::{EntityRow, EntityUid};
 
@@ -102,6 +102,38 @@ pub(crate) fn broken(which: TransitBreak) -> bool {
     TRANSIT_BREAK.with(|cell| cell.get() == Some(which))
 }
 
+/// 已解析的跨维度落点。命令发起时读取玩家的传送门冷却，落地成功时才恢复。
+/// A resolved dimension transition. A command captures the player's portal cooldown
+/// when issued and restores it only on arrival.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DimensionTransition {
+    pub(crate) pos: Vec3,
+    pub(crate) yaw: f32,
+    pub(crate) pitch: f32,
+    nether_portal: bool,
+    portal_cooldown: Option<i32>,
+}
+
+impl DimensionTransition {
+    /// 绝对坐标和朝向。 / Absolute position and rotation.
+    pub(crate) fn absolute(pos: Vec3, yaw: f32, pitch: f32) -> Self {
+        Self {
+            pos,
+            yaw,
+            pitch,
+            nether_portal: false,
+            portal_cooldown: None,
+        }
+    }
+    /// 下界传送门的朝向和速度相对入口。 / Portal rotation and velocity are relative to entry.
+    pub(crate) fn nether_portal(pos: Vec3, turn: f32) -> Self {
+        Self {
+            nether_portal: true,
+            ..Self::absolute(pos, turn, 0.0)
+        }
+    }
+}
+
 /// 在途的人或物要去哪（设计稿 3.4 的 `target`）。
 ///
 /// Where a traveller is going (design 3.4's `target`).
@@ -110,7 +142,7 @@ pub(crate) enum TransitTarget {
     /// 精确的位置和朝向：`/tp`、`/execute in … tp`、珍珠。
     ///
     /// An exact position and facing: `/tp`, `/execute in … tp`, pearls.
-    Exact { pos: Vec3, yaw: f32, pitch: f32 },
+    Exact(DimensionTransition),
     /// 死亡重生：重生点在别的维度（`PlayerList.respawn` 按 `RespawnConfig` 的维度找床 /
     /// 重生锚，找不到用世界出生点）。主控在目标维度上解析位置。
     ///
@@ -182,7 +214,10 @@ pub(crate) struct DimensionRequest {
 ///
 /// Record a dimension-change request on the island (commands, respawn). The
 /// player stays on this island until the master moves them at the tick tail.
-pub(crate) fn request(region: &mut Region, player: PlayerId, to: DimId, target: TransitTarget) {
+pub(crate) fn request(region: &mut Region, player: PlayerId, to: DimId, mut target: TransitTarget) {
+    if let TransitTarget::Exact(transition) = &mut target {
+        transition.portal_cooldown = region.players.get(&player).map(|p| p.portal.cooldown);
+    }
     request_portal(region, player, to, target, false);
 }
 
@@ -239,6 +274,19 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// 在线玩家重生或抵达另一维度时的出生信息。
+/// Spawn information when a player respawns or enters another dimension.
+pub(crate) fn spawn_info(region: &Region, id: PlayerId) -> Option<CommonPlayerSpawnInfo<'static>> {
+    let player = region.players.get(&id)?;
+    Some(common_spawn_info(
+        region,
+        player.game_mode,
+        player.previous_game_mode,
+        player.last_death_location,
+        player.portal.cooldown,
+    ))
+}
+
 /// 官方 `ServerPlayer.createCommonSpawnInfo(level)`：维度类型、维度键、种子、游戏模式、
 /// `isFlat`（世界的超平坦标志，三个维度一样）、上次死亡地点、传送门冷却、这个维度的海平面。
 ///
@@ -246,8 +294,13 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
 /// key, seed, game mode, `isFlat` (the world's flag, the same in every
 /// dimension), last death location, portal cooldown and this dimension's sea
 /// level.
-pub(crate) fn spawn_info(region: &Region, id: PlayerId) -> Option<CommonPlayerSpawnInfo<'static>> {
-    let player = region.players.get(&id)?;
+pub(crate) fn common_spawn_info(
+    region: &Region,
+    game_mode: GameMode,
+    previous_game_mode: Option<GameMode>,
+    last_death: Option<(DimId, BlockPos)>,
+    portal_cooldown: i32,
+) -> CommonPlayerSpawnInfo<'static> {
     let (is_flat, overworld_sea_level) = crate::spawn_landing::search_from(region).level_flags();
     // 下界和末地在超平坦世界里也用噪声生成器（`WorldPresets.FLAT` 只换主世界）：海平面取维度表的。
     // The nether and the end keep their noise generators in a flat world
@@ -258,25 +311,23 @@ pub(crate) fn spawn_info(region: &Region, id: PlayerId) -> Option<CommonPlayerSp
     } else {
         region.facts.sea_level
     };
-    Some(CommonPlayerSpawnInfo {
+    CommonPlayerSpawnInfo {
         dimension_type: region.facts.type_id,
         dimension: region.facts.key,
         hashed_seed: region.global.hashed_seed(),
-        game_mode: player.game_mode,
-        previous_game_mode: None,
+        game_mode,
+        previous_game_mode,
         is_debug: false,
         is_flat,
-        last_death: player
-            .last_death_location
-            .map(|(dim, pos)| (dim.key(), pos)),
+        last_death: last_death.map(|(dim, pos)| (dim.key(), pos)),
         // `getPortalCooldown()`：过传送门时 `handlePortal` 刚设上的 10，`/tp` 换维度时是当时剩下的；
         // 重生前新对象的冷却已经归零（[`crate::player_respawn::reset_after_respawn`]）。
         // `getPortalCooldown()`: the 10 `handlePortal` has just set for a portal trip, whatever
         // is left for a cross-dimension `/tp`; a respawn has already zeroed the fresh object's
         // cooldown ([`crate::player_respawn::reset_after_respawn`]).
-        portal_cooldown: player.portal.cooldown,
+        portal_cooldown,
         sea_level,
-    })
+    }
 }
 
 /// 到达目标维度（已经并进目标岛，`from` 是原来的维度）：照 `ServerPlayer.teleport` 的跨维度
@@ -290,14 +341,22 @@ pub(crate) fn arrive(
     region: &mut Region,
     id: PlayerId,
     from: DimId,
-    position: Vec3,
-    yaw: f32,
-    pitch: f32,
+    transition: DimensionTransition,
 ) {
+    let DimensionTransition {
+        pos: position,
+        yaw,
+        pitch,
+        nether_portal,
+        portal_cooldown,
+    } = transition;
     let to = region.dim;
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
+    if let Some(cooldown) = portal_cooldown {
+        player.portal.cooldown = cooldown;
+    }
     // `ServerPlayer.teleport`：主世界 → 下界时，换位置之前记下 `enteredNetherPosition`。
     // `ServerPlayer.teleport`: overworld → nether records
     // `enteredNetherPosition` before the position changes.
@@ -348,13 +407,36 @@ pub(crate) fn arrive(
         let Some(player) = players.get_mut(&id) else {
             return;
         };
-        let yaw = mc_bamboo_command::wrap_degrees(yaw);
-        let pitch = pitch.clamp(-90.0, 90.0);
-        player.yaw = yaw;
-        player.head_yaw = yaw;
-        player.pitch = pitch;
-        crate::movement::teleport(player, links, player_grid, tick, position);
-        player.motion.arrive_in_dimension(position);
+        let (landing_yaw, landing_pitch, delta) = if nether_portal {
+            mc_bamboo_blocks::portal_travel::nether_portal_arrival(
+                player.yaw,
+                player.pitch,
+                player.motion.delta,
+                yaw,
+            )
+        } else {
+            (
+                mc_bamboo_command::wrap_degrees(yaw),
+                pitch.clamp(-90.0, 90.0),
+                Vec3::default(),
+            )
+        };
+        player.yaw = landing_yaw;
+        player.head_yaw = landing_yaw;
+        player.pitch = landing_pitch;
+        if nether_portal {
+            crate::movement::teleport_with_relative_turn(
+                player,
+                links,
+                player_grid,
+                tick,
+                position,
+                yaw,
+            );
+        } else {
+            crate::movement::teleport(player, links, player_grid, tick, position);
+        }
+        player.motion.arrive_in_dimension(position, delta);
         player.chunks.sender.set_now(now);
         crate::chunk_tracking::update_player_view(
             player,
