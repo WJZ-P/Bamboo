@@ -1335,6 +1335,11 @@ impl World {
     /// Autosave: every online player plus `level.dat` and `data/` (enqueue
     /// only). Waits for every island.
     pub(super) fn autosave(&mut self) {
+        crate::plugin::world_events::save(
+            &mut self.master.global,
+            mc_bamboo_plugin::abi::SAVE_AUTO,
+            false,
+        );
         // 自动保存照官方 autoSave：只入队，不 join、不排阻塞栅栏（R5 / F3）。
         // Autosave like official autoSave: enqueue only, never join or block.
         self.save_all_players();

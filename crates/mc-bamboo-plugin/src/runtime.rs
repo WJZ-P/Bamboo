@@ -40,6 +40,8 @@ pub struct Command {
 pub enum Target {
     /// 主控 / Master.
     Global,
+    /// 主控借用整个世界 / Master borrows the whole world.
+    Exclusive,
     /// 维度、区块 X/Z / Dimension and chunk.
     At(Handle, i32, i32),
     /// 跟随 UUID / Follow a player UUID.
@@ -65,8 +67,44 @@ pub struct Scheduled {
     task: abi::Task,
 }
 
+/// 交回后生效的插件区块票操作。 / Plugin chunk ticket change applied on hand-back.
+#[derive(Clone, Copy, Debug)]
+pub enum TicketChange {
+    /// 申请一张新的加载票。 / Acquire one load ticket.
+    Acquire {
+        /// 本次运行的票句柄。 / Runtime ticket handle.
+        ticket: Handle,
+        /// 维度。 / Dimension.
+        dim: Handle,
+        /// 区块 X。 / Chunk X.
+        x: i32,
+        /// 区块 Z。 / Chunk Z.
+        z: i32,
+    },
+    /// 释放自有票。 / Release an owned ticket.
+    Release(Handle),
+}
+
+impl TicketChange {
+    /// 票归属插件的装载序。 / Owning plugin's load index.
+    pub fn owner(self) -> usize {
+        let id = match self {
+            Self::Acquire { ticket, .. } | Self::Release(ticket) => ticket,
+        };
+        ((id >> 32) as usize).saturating_sub(1)
+    }
+}
+
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 提交插件票操作。 / Submit a plugin ticket change.
+    fn chunk_ticket(&mut self, _: TicketChange) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 独占上下文的世界统计。 / Counts from an exclusively borrowed world.
+    fn world_stats(&mut self) -> Result<abi::WorldStats, Status> {
+        Err(Status::NOT_OWNED)
+    }
     /// 读取完整方块实体 NBT / Read full block entity NBT.
     fn read_block_entity(&mut self, _: Handle, _: abi::BlockPos) -> Result<Vec<u8>, Status> {
         Err(Status::NOT_OWNED)
@@ -352,7 +390,8 @@ fn context(f: impl FnOnce(&mut dyn Context, usize) -> Status) -> Status {
     })
 }
 const COMMAND: usize = abi::EVENT_COUNT;
-const TASK: usize = COMMAND + 1;
+const SUGGESTION: usize = COMMAND + 1;
+const TASK: usize = SUGGESTION + 1;
 const RETIRED: usize = TASK + 1;
 const ENABLE: usize = RETIRED + 1;
 const DISABLE: usize = ENABLE + 1;
@@ -390,7 +429,14 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "EntityHurt",
     "EntityDeath",
     "PlayerAttackEntity",
+    "ChunkDelivered",
+    "ChunkReclaimed",
+    "WeatherChange",
+    "TimeJump",
+    "WorldSave",
+    "DatapackReload",
     "command",
+    "suggestion",
     "task",
     "retired",
     "on_enable",
@@ -510,6 +556,60 @@ impl HookTable {
             (cmd.call)(sender, abi::Str::borrowed(args), cmd.user)
         })
     }
+    /// 冻结的参数命令树。 / Frozen parameter command trees.
+    pub fn command_trees(&self) -> &[super::CommandTree] {
+        &self.trees
+    }
+
+    /// 执行一个参数节点。 / Execute a parameter command node.
+    pub fn parsed_command(
+        &self,
+        tree: usize,
+        node: usize,
+        sender: Handle,
+        args: &[super::Argument],
+        ctx: &mut dyn Context,
+    ) -> Status {
+        let Some(tree) = self.trees.get(tree) else {
+            return Status::NOT_FOUND;
+        };
+        let Some(node) = tree.nodes.get(node) else {
+            return Status::NOT_FOUND;
+        };
+        let Some(call) = node.execute else {
+            return Status::NOT_FOUND;
+        };
+        self.callback(tree.plugin, COMMAND, ctx, None, || {
+            super::command::with_arguments(args, |args| unsafe { call(sender, args, node.user) })
+        })
+    }
+
+    /// 在补全线程上调用插件，整个调用期间无宿主上下文。 / Run a suggestion on its worker without a host context.
+    pub fn suggest(
+        &self,
+        tree: usize,
+        node: usize,
+        input: &super::SuggestionInput,
+        values: &mut Vec<String>,
+    ) {
+        let tree = &self.trees[tree];
+        let node = &tree.nodes[node];
+        let Some(call) = node.suggest else {
+            return;
+        };
+        let plugin = &self.plugins[tree.plugin];
+        let count = &plugin.active[SUGGESTION];
+        count.fetch_add(1, Ordering::SeqCst);
+        if !self.stopped.load(Ordering::SeqCst) && !plugin.disabled() {
+            let status = input.call(call, node.suggest_user, values);
+            plugin.result(NAMES[SUGGESTION], status);
+            if status != Status::OK {
+                values.clear();
+            }
+        }
+        count.fetch_sub(1, Ordering::SeqCst);
+    }
+
     /// 调用任务或目标消失回调。 / Run a task or its retired callback.
     pub fn task(
         &self,
@@ -595,7 +695,13 @@ EntitySpawn:ENTITY_SPAWN,
 EntityRemove:ENTITY_REMOVE,
 EntityHurt:ENTITY_HURT,
 EntityDeath:ENTITY_DEATH,
-PlayerAttackEntity:PLAYER_ATTACK_ENTITY);
+PlayerAttackEntity:PLAYER_ATTACK_ENTITY,
+ChunkDelivered:CHUNK_DELIVERED,
+ChunkReclaimed:CHUNK_RECLAIMED,
+WeatherChange:WEATHER_CHANGE,
+TimeJump:TIME_JUMP,
+WorldSave:WORLD_SAVE,
+DatapackReload:DATAPACK_RELOAD);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
@@ -1024,4 +1130,59 @@ pub(super) unsafe extern "C" fn heightmap(
     out: *mut i32,
 ) -> Status {
     context(|c, _| unsafe { output(out, c.heightmap(dim, x, z, kind)) })
+}
+
+pub(super) extern "C" fn run_exclusive(delay: u32, task: abi::Task) -> Status {
+    schedule(Target::Exclusive, delay, task)
+}
+
+pub(super) unsafe extern "C" fn acquire_chunk_ticket(
+    dim: Handle,
+    x: i32,
+    z: i32,
+    out: *mut Handle,
+) -> Status {
+    if active(|frame| frame.is_none_or(|frame| frame.lease.is_some_and(Lease::revoked))) {
+        return Status::NO_CONTEXT;
+    }
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return Status::INVALID;
+    };
+    if !(-1_875_000..1_875_000).contains(&x) || !(-1_875_000..1_875_000).contains(&z) {
+        return Status::NOT_OWNED;
+    }
+    let ticket = active(|frame| {
+        let frame = frame?;
+        let owner = u32::try_from(frame.index).ok()?.checked_add(1)?;
+        let serial = frame.plugin.next_ticket.fetch_add(1, Ordering::Relaxed);
+        let serial = u32::try_from(serial).ok()?.checked_add(1)?;
+        Some((u64::from(owner) << 32) | u64::from(serial))
+    });
+    let Some(ticket) = ticket else {
+        return active(|frame| {
+            if frame.is_some() {
+                Status::REFUSED
+            } else {
+                Status::NO_CONTEXT
+            }
+        });
+    };
+    let status = context(|ctx, _| ctx.chunk_ticket(TicketChange::Acquire { ticket, dim, x, z }));
+    if status == Status::OK {
+        *out = ticket;
+    }
+    status
+}
+
+pub(super) extern "C" fn release_chunk_ticket(ticket: Handle) -> Status {
+    context(|ctx, plugin| {
+        if ticket >> 32 != plugin as u64 + 1 || ticket as u32 == 0 {
+            return Status::NOT_OWNED;
+        }
+        ctx.chunk_ticket(TicketChange::Release(ticket))
+    })
+}
+
+pub(super) unsafe extern "C" fn world_stats(out: *mut abi::WorldStats) -> Status {
+    context(|ctx, _| unsafe { output(out, ctx.world_stats()) })
 }

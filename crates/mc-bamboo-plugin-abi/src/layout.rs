@@ -34,7 +34,7 @@ layout!(PlayerInfo, aligned(49, U), U; uuid: 0, dimension: 16, x: 24, y: 32, z: 
 layout!(ByteBuffer, 3 * P, P; ptr: 0, capacity: P, len: 2 * P);
 layout!(TextBuffer, 3 * P, P; ptr: 0, capacity: P, len: 2 * P);
 layout!(Task, 2 * P + 8, U; call: 0, retired: P, user: 2 * P);
-layout!(HostTable, 8 + 58 * P, P; size: 0, abi_minor: 4, log: 8, listen: 8 + P, command: 8 + 2 * P, player_info: 8 + 3 * P, player_name: 8 + 4 * P, message: 8 + 5 * P, read_block: 8 + 6 * P, write_block: 8 + 7 * P, find_block: 8 + 8 * P, block_name: 8 + 9 * P, game_tick: 8 + 10 * P, run_global: 8 + 11 * P, run_at: 8 + 12 * P, run_on_player: 8 + 13 * P, inventory_slot: 8 + 14 * P, set_inventory_slot: 8 + 15 * P, health: 8 + 16 * P, set_health: 8 + 17 * P, food: 8 + 18 * P, set_food: 8 + 19 * P, experience: 8 + 20 * P, set_experience: 8 + 21 * P, set_game_mode: 8 + 22 * P, effect: 8 + 23 * P, add_effect: 8 + 24 * P, remove_effect: 8 + 25 * P, kick: 8 + 26 * P, title: 8 + 27 * P, action_bar: 8 + 28 * P, sound: 8 + 29 * P, particles: 8 + 30 * P, request_teleport: 8 + 31 * P, run_on_entity: 8 + 32 * P, entity_by_uuid: 8 + 33 * P, entity_by_id: 8 + 34 * P, entity_subject: 8 + 35 * P, entity_velocity: 8 + 36 * P, set_entity_velocity: 8 + 37 * P, set_entity_position: 8 + 38 * P, set_entity_type: 8 + 39 * P, entity_health: 8 + 40 * P, set_entity_health: 8 + 41 * P, entity_name: 8 + 42 * P, set_entity_name: 8 + 43 * P, entity_tags: 8 + 44 * P, set_entity_tag: 8 + 45 * P, spawn_entity: 8 + 46 * P, remove_entity: 8 + 47 * P, ride_entity: 8 + 48 * P, island_random: 8 + 49 * P, island_value: 8 + 50 * P, set_island_value: 8 + 51 * P, read_block_entity: 8 + 52 * P, write_block_entity: 8 + 53 * P, container_slot: 8 + 54 * P, set_container_slot: 8 + 55 * P, biome: 8 + 56 * P, heightmap: 8 + 57 * P);
+layout!(HostTable, 8 + 63 * P, P; size: 0, abi_minor: 4, log: 8, listen: 8 + P, command: 8 + 2 * P, player_info: 8 + 3 * P, player_name: 8 + 4 * P, message: 8 + 5 * P, read_block: 8 + 6 * P, write_block: 8 + 7 * P, find_block: 8 + 8 * P, block_name: 8 + 9 * P, game_tick: 8 + 10 * P, run_global: 8 + 11 * P, run_at: 8 + 12 * P, run_on_player: 8 + 13 * P, inventory_slot: 8 + 14 * P, set_inventory_slot: 8 + 15 * P, health: 8 + 16 * P, set_health: 8 + 17 * P, food: 8 + 18 * P, set_food: 8 + 19 * P, experience: 8 + 20 * P, set_experience: 8 + 21 * P, set_game_mode: 8 + 22 * P, effect: 8 + 23 * P, add_effect: 8 + 24 * P, remove_effect: 8 + 25 * P, kick: 8 + 26 * P, title: 8 + 27 * P, action_bar: 8 + 28 * P, sound: 8 + 29 * P, particles: 8 + 30 * P, request_teleport: 8 + 31 * P, run_on_entity: 8 + 32 * P, entity_by_uuid: 8 + 33 * P, entity_by_id: 8 + 34 * P, entity_subject: 8 + 35 * P, entity_velocity: 8 + 36 * P, set_entity_velocity: 8 + 37 * P, set_entity_position: 8 + 38 * P, set_entity_type: 8 + 39 * P, entity_health: 8 + 40 * P, set_entity_health: 8 + 41 * P, entity_name: 8 + 42 * P, set_entity_name: 8 + 43 * P, entity_tags: 8 + 44 * P, set_entity_tag: 8 + 45 * P, spawn_entity: 8 + 46 * P, remove_entity: 8 + 47 * P, ride_entity: 8 + 48 * P, island_random: 8 + 49 * P, island_value: 8 + 50 * P, set_island_value: 8 + 51 * P, read_block_entity: 8 + 52 * P, write_block_entity: 8 + 53 * P, container_slot: 8 + 54 * P, set_container_slot: 8 + 55 * P, biome: 8 + 56 * P, heightmap: 8 + 57 * P, command_tree: 8 + 58 * P, run_exclusive: 8 + 59 * P, acquire_chunk_ticket: 8 + 60 * P, release_chunk_ticket: 8 + 61 * P, world_stats: 8 + 62 * P);
 layout!(Velocity, 24, U; x: 0, y: 8, z: 16);
 layout!(LoadInfo, 3 * P, P; size: 0, plugin_dir: P);
 layout!(PluginDescriptor, 8 + 3 * P, P; size: 0, abi_major: 4, abi_minor: 6, on_load: 8, on_enable: 8 + P, on_disable: 8 + 2 * P);
@@ -102,3 +102,17 @@ record_layout!(ItemPickup; header: EventHeader, player: Handle, entity: i32, ite
 record_layout!(Food; level: i32, saturation: f32);
 record_layout!(Experience; level: i32, total: i32, progress: f32);
 record_layout!(MobEffect; id: i32, duration: i32, amplifier: u8, ambient: u8, particles: u8, icon: u8);
+
+record_layout!(CommandTarget; handle: Handle, dimension: Handle, flags: u8);
+record_layout!(CommandArgument; name: Str, kind: u8, integer: i64, number: f64, text: Str, location: Location, targets: *const CommandTarget, target_count: usize);
+record_layout!(CommandArguments; ptr: *const CommandArgument, len: usize);
+record_layout!(SuggestionRequest; player: Str, uuid: Uuid, level: u8, input: Str, cursor: u32, remaining: Str, arguments: CommandArguments);
+record_layout!(CommandTreeNode; parent: u32, name: Str, kind: u8, level: u8, flags: u8, min: i64, max: i64, execute: Option<ParsedCommandFn>, suggest: Option<SuggestionFn>, user: u64, suggest_user: u64);
+
+layout!(WorldStats, 24, U; players: 0, entities: 8, chunks: 16);
+record_layout!(ChunkDelivered; header: EventHeader, dimension: Handle, island: u32, x: i32, z: i32, generation: u64);
+record_layout!(ChunkReclaimed; header: EventHeader, dimension: Handle, island: u32, x: i32, z: i32, generation: u64);
+record_layout!(WeatherChange; header: EventHeader, dimension: Handle, previous: u8, weather: u8);
+record_layout!(TimeJump; header: EventHeader, dimension: Handle, previous: i64, time: i64);
+record_layout!(WorldSave; header: EventHeader, game_tick: i64, reason: u8, flush: u8);
+record_layout!(DatapackReload; header: EventHeader, previous: u64, generation: u64);

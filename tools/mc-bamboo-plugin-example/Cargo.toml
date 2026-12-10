@@ -28,3 +28,8 @@ crate-type = ["cdylib"]
 name = "entity_rules"
 path = "examples/entity_rules/plugin.rs"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "warp"
+path = "examples/warp/plugin.rs"
+crate-type = ["cdylib"]

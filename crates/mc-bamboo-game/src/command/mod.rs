@@ -79,6 +79,7 @@ mod particle;
 pub(crate) mod place;
 mod players;
 mod playsound;
+mod plugin_tree;
 pub(crate) mod predicate_view;
 mod random;
 pub(crate) mod rcon_text;
@@ -182,6 +183,7 @@ pub(crate) enum Action {
     Island(IslandFn),
     Global(CommandFn),
     Plugin(Option<usize>),
+    PluginTree(usize, usize),
 }
 
 pub(crate) struct Commands {
@@ -191,6 +193,7 @@ pub(crate) struct Commands {
     ///
     /// Parallel to `actions`. `/gamerule` nodes store the rule index; other commands are `None`.
     pub(crate) rules: Vec<Option<u16>>,
+    plugin_roots: std::collections::BTreeMap<String, bool>,
 }
 
 fn reject_unsigned_signable(region: &mut Region, id: PlayerId, command: &str) {
@@ -223,47 +226,7 @@ pub(crate) fn commands() -> &'static Commands {
 }
 
 pub(crate) fn plugin_commands(hooks: &mc_bamboo_plugin::HookTable) -> Commands {
-    let mut tree = catalog::build();
-    let mut add = |name: &str, level: u8, action: Option<usize>, args: bool| {
-        if tree
-            .graph
-            .node(0)
-            .children
-            .iter()
-            .any(|&i| matches!(&tree.graph.node(i).kind,NodeKind::Literal(lit) if lit==name))
-        {
-            tracing::warn!(command = name, "plugin command root already registered");
-            return;
-        }
-        let root = tree.graph.literal(0, name, level);
-        tree.graph.executable(root);
-        tree.actions.resize(root + 1, None);
-        tree.rules.resize(root + 1, None);
-        tree.actions[root] = Some(Action::Plugin(action));
-        if args {
-            let arg = tree.graph.argument(
-                root,
-                "arguments",
-                mc_bamboo_command::ArgumentType::String(mc_bamboo_command::StringKind::Greedy),
-                level,
-            );
-            tree.graph.executable(arg);
-            tree.actions.resize(arg + 1, None);
-            tree.rules.resize(arg + 1, None);
-            tree.actions[arg] = Some(Action::Plugin(action));
-        }
-    };
-    add("plugins", 0, None, false);
-    for (index, cmd) in hooks.commands().iter().enumerate() {
-        add(
-            &format!("{}:{}", hooks.plugins()[cmd.plugin].id(), cmd.name),
-            cmd.level,
-            Some(index),
-            true,
-        );
-        add(&cmd.name, cmd.level, Some(index), true);
-    }
-    tree
+    plugin_tree::build(hooks)
 }
 pub(crate) fn region_commands(region: &Region) -> &Commands {
     region
@@ -469,6 +432,11 @@ fn dispatch_ready(
             source,
             command.split_once(' ').map_or("", |(_, s)| s),
         ),
+        Some(Action::PluginTree(tree, node)) => {
+            if let Err(error) = plugin_tree::execute(region, source, &parsed, tree, node) {
+                feedback::report(region, source, command, &error);
+            }
+        }
         None => feedback::report(region, source, command, &feedback::fail("command.failed")),
     }
 }
@@ -519,6 +487,9 @@ fn run_compiled_here(
                 parsed.input.split_once(' ').map_or("", |(_, s)| s),
             );
             Ok(())
+        }
+        Some(Action::PluginTree(tree, node)) => {
+            plugin_tree::execute(region, source, parsed, tree, node)
         }
         Some(Action::Island(action)) => action(port, region, source, parsed),
         Some(Action::Global(action)) => {
@@ -913,7 +884,24 @@ pub(crate) fn on_suggestion(
     command: &str,
     snapshot: datapack_suggestions::Snapshot,
 ) {
+    prepare_suggestions(region, id, transaction, command, snapshot, false);
+}
+
+pub(crate) fn prepare_suggestions(
+    region: &mut Region,
+    id: PlayerId,
+    transaction: i32,
+    command: &str,
+    snapshot: datapack_suggestions::Snapshot,
+    plugins: bool,
+) -> Option<crate::plugin::suggestions::Request> {
     let level = level_of(region, id);
+    let mut providers = Vec::new();
+    let session = region
+        .plugins
+        .as_ref()
+        .filter(|_| plugins)
+        .map(|p| &p.session);
     let (body, slash) = command
         .strip_prefix('/')
         .map(|body| (body, 1))
@@ -936,13 +924,81 @@ pub(crate) fn on_suggestion(
                 tag::while_suggesting(region, id, body, || {
                     attribute::while_suggesting(region, id, body, || {
                         region.global.data.with_parser(|| {
-                            commands().graph.suggestions(body, cursor, level, &names)
+                            region_commands(region).graph.suggestions_with(
+                                body,
+                                cursor,
+                                level,
+                                &names,
+                                |(tree, node), values, remaining| {
+                                    let Some(session) = session else {
+                                        return;
+                                    };
+                                    if let Ok(args) =
+                                        plugin_tree::arguments(region, id, level, values, |name| {
+                                            plugin_tree::argument_kind(
+                                                &session.hooks,
+                                                tree,
+                                                node,
+                                                name,
+                                            )
+                                        })
+                                    {
+                                        providers.push((tree, node, args, remaining.to_owned()));
+                                    }
+                                },
+                            )
                         })
                     })
                 })
             })
         })
     };
+    let mut list = list;
+    if let Some(session) = session
+        && let Some((tree, _, _, remaining)) = providers.first()
+    {
+        let player = region.players.get(&id)?;
+        let plugin = session.hooks.command_trees()[*tree].plugin;
+        let remaining = remaining.clone();
+        let (high, low) = player.uuid.as_u64_pair();
+        list.start = body
+            .chars()
+            .take(list.start)
+            .map(char::len_utf16)
+            .sum::<usize>()
+            + slash;
+        list.length = remaining.encode_utf16().count();
+        return Some(crate::plugin::suggestions::Request {
+            plugin,
+            player: id,
+            transaction,
+            input: mc_bamboo_plugin::SuggestionInput {
+                player: player.name.clone(),
+                uuid: mc_bamboo_plugin::abi::Uuid { high, low },
+                level,
+                input: command.to_owned(),
+                cursor: command.encode_utf16().count() as u32,
+                remaining,
+                arguments: Vec::new(),
+            },
+            providers: providers
+                .into_iter()
+                .map(|(tree, node, args, _)| (tree, node, args))
+                .collect(),
+            list,
+        });
+    }
+    list.start += slash;
+    send_suggestions(region, id, transaction, &list);
+    None
+}
+
+pub(crate) fn send_suggestions(
+    region: &mut Region,
+    id: PlayerId,
+    transaction: i32,
+    list: &mc_bamboo_command::SuggestionList,
+) {
     let values: Vec<Suggestion<'_>> = list
         .values
         .iter()
@@ -956,7 +1012,7 @@ pub(crate) fn on_suggestion(
         id,
         &CommandSuggestions {
             id: transaction,
-            start: (list.start + slash) as i32,
+            start: list.start as i32,
             length: list.length as i32,
             suggestions: &values,
         },

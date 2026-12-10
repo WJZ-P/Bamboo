@@ -14,7 +14,6 @@ use crate::{
     command::{
         CommandWorld,
         command_world::Dims,
-        commands,
         data_source::{self, Kind, Source},
         feedback::{self, CommandFail, fail, fail_with},
         function, predicate_view,
@@ -596,7 +595,10 @@ fn run_chain(
     let reparsed;
     let tail: &ParsedCommand = match &parsed.run_parsed {
         Some(tail) => tail,
-        None => match commands().graph.parse(line, branches[0].context.permission) {
+        None => match super::region_commands(region)
+            .graph
+            .parse(line, branches[0].context.permission)
+        {
             Ok(tail) => {
                 reparsed = tail;
                 &reparsed
@@ -878,7 +880,7 @@ fn run_action(
     forked: bool,
 ) -> bool {
     let leaf = parsed.chain.is_empty();
-    let action = commands()
+    let action = super::region_commands(region)
         .actions
         .get(parsed.action)
         .and_then(|action| *action);

@@ -11,14 +11,25 @@ use crate::{
 };
 
 impl Call<'_, '_> {
+    pub(super) fn dimension_region(&mut self, dim: Handle) -> Result<&mut Region, Status> {
+        let dim = dimension(dim)?;
+        match &mut self.access {
+            Access::World(world) => world.region_mut(dim).ok_or(Status::NOT_OWNED),
+            Access::Island(region) if region.dim == dim => Ok(region),
+            Access::Island(_) | Access::Global => Err(Status::NOT_OWNED),
+            _ => Err(Status::UNAVAILABLE),
+        }
+    }
+
     fn world_cell(
         &mut self,
         dim: Handle,
         pos: abi::BlockPos,
     ) -> Result<(&mut Region, BlockPos), Status> {
         let pos = checked_pos(pos)?;
-        let region = self.region()?;
-        if region.dim.index() as u64 != dim || !owns_chunk(region, pos.chunk()) {
+        let whole = matches!(self.access, Access::World(_));
+        let region = self.dimension_region(dim)?;
+        if !owns_chunk(region, pos.chunk(), whole) {
             return Err(Status::NOT_OWNED);
         }
         Ok((region, pos))
@@ -99,11 +110,12 @@ impl Call<'_, '_> {
     }
 
     pub(super) fn biome(&mut self, dim: Handle, pos: abi::BlockPos) -> Result<u32, Status> {
+        let whole = matches!(self.access, Access::World(_));
         let (region, pos) = self.world_cell(dim, pos)?;
         let zoom = crate::biome_lookup::zoom_seed(region.global.world_gen.seed);
         let (x, y, z) =
             mc_bamboo_worldgen::biome_manager::fiddled_corner(zoom, pos.x, pos.y, pos.z);
-        if !owns_chunk(region, ChunkPos::new(x >> 2, z >> 2)) {
+        if !owns_chunk(region, ChunkPos::new(x >> 2, z >> 2), whole) {
             return Err(Status::NOT_OWNED);
         }
         region.chunks.noise_biome(x, y, z).ok_or(Status::NOT_OWNED)
@@ -138,14 +150,15 @@ fn codec_status(error: CellError) -> Status {
     }
 }
 
-fn owns_chunk(region: &Region, pos: ChunkPos) -> bool {
+fn owns_chunk(region: &Region, pos: ChunkPos, whole: bool) -> bool {
     region.chunks.is_loaded(pos)
-        && region
-            .plugins
-            .as_ref()
-            .and_then(|plugin| plugin.owner.as_ref())
-            .and_then(|owner| owner.chunks.as_ref())
-            .is_none_or(|chunks| chunks.contains(&pos))
+        && (whole
+            || region
+                .plugins
+                .as_ref()
+                .and_then(|plugin| plugin.owner.as_ref())
+                .and_then(|owner| owner.chunks.as_ref())
+                .is_none_or(|chunks| chunks.contains(&pos)))
 }
 
 enum Container {

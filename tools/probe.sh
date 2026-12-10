@@ -190,6 +190,21 @@ echo "probe config: $PROBE_CONFIG (island threads: ${BAMBOO_ISLAND_THREADS:-defa
 
 (cd "$TREE" && cargo build -q --bin bamboo) || exit 1
 
+if [ "${PROBE_PLUGIN_WARP:-0}" = 1 ]; then
+    (cd "$TREE" && cargo build -q -p mc-bamboo-plugin-example --example warp) || exit 1
+    plugin_target=$(rustc -vV | sed -n 's/^host: //p')
+    case "$plugin_target" in
+        *apple*) plugin_library=libwarp.dylib ;;
+        *windows*) plugin_library=warp.dll ;;
+        *) plugin_library=libwarp.so ;;
+    esac
+    plugin_dir="$TMP/plugins/warp"
+    mkdir -p "$plugin_dir/lib/$plugin_target"
+    cp "$TREE/tools/mc-bamboo-plugin-example/examples/warp/plugin.toml" "$plugin_dir/" || exit 1
+    cp "$TREE/target/debug/examples/$plugin_library" "$plugin_dir/lib/$plugin_target/" || exit 1
+    export BAMBOO_PROBE_WARP=1
+fi
+
 start_server() {
     local port=$1 name=$2
     # 后台起的原生进程在这台 Windows 上没有可用 stdin，直接给 /dev/null：

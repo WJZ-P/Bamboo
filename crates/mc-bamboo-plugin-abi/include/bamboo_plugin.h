@@ -435,6 +435,57 @@ typedef BambooStatus (*BambooRideEntityFn)(BambooHandle entity, BambooHandle veh
 typedef BambooStatus (*BambooIslandRandomFn)(uint64_t * out);
 typedef BambooStatus (*BambooIslandValueFn)(uint64_t slot, BambooTextBuffer * out);
 typedef BambooStatus (*BambooSetIslandValueFn)(uint64_t slot, BambooStr value);
+#define BAMBOO_CHUNK_DELIVERED ((uint16_t)32)
+typedef struct BambooChunkDelivered {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    uint32_t island;
+    int32_t x;
+    int32_t z;
+    uint64_t generation;
+} BambooChunkDelivered;
+#define BAMBOO_CHUNK_RECLAIMED ((uint16_t)33)
+typedef struct BambooChunkReclaimed {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    uint32_t island;
+    int32_t x;
+    int32_t z;
+    uint64_t generation;
+} BambooChunkReclaimed;
+#define BAMBOO_WEATHER_CHANGE ((uint16_t)34)
+typedef struct BambooWeatherChange {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    uint8_t previous;
+    uint8_t weather;
+} BambooWeatherChange;
+#define BAMBOO_TIME_JUMP ((uint16_t)35)
+typedef struct BambooTimeJump {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    int64_t previous;
+    int64_t time;
+} BambooTimeJump;
+#define BAMBOO_WORLD_SAVE ((uint16_t)36)
+typedef struct BambooWorldSave {
+    BambooEventHeader header;
+    int64_t game_tick;
+    uint8_t reason;
+    uint8_t flush;
+} BambooWorldSave;
+#define BAMBOO_DATAPACK_RELOAD ((uint16_t)37)
+typedef struct BambooDatapackReload {
+    BambooEventHeader header;
+    uint64_t previous;
+    uint64_t generation;
+} BambooDatapackReload;
+#define BAMBOO_WEATHER_CLEAR ((uint8_t)0)
+#define BAMBOO_WEATHER_RAIN ((uint8_t)1)
+#define BAMBOO_WEATHER_THUNDER ((uint8_t)2)
+#define BAMBOO_SAVE_AUTO ((uint8_t)0)
+#define BAMBOO_SAVE_COMMAND ((uint8_t)1)
+#define BAMBOO_SAVE_SHUTDOWN ((uint8_t)2)
 typedef struct BambooByteBuffer {
     uint8_t * ptr;
     size_t capacity;
@@ -450,6 +501,79 @@ typedef BambooStatus (*BambooContainerSlotFn)(BambooHandle dim, BambooBlockPos p
 typedef BambooStatus (*BambooSetContainerSlotFn)(BambooHandle dim, BambooBlockPos pos, int32_t slot, BambooItem value);
 typedef BambooStatus (*BambooBiomeFn)(BambooHandle dim, BambooBlockPos pos, uint32_t * out);
 typedef BambooStatus (*BambooHeightmapFn)(BambooHandle dim, int32_t x, int32_t z, uint8_t kind, int32_t * out);
+#define BAMBOO_COMMAND_SENDER ((uint8_t)0)
+#define BAMBOO_COMMAND_WORLD ((uint8_t)1)
+#define BAMBOO_ARG_LITERAL ((uint8_t)0)
+#define BAMBOO_ARG_BOOL ((uint8_t)1)
+#define BAMBOO_ARG_INTEGER ((uint8_t)2)
+#define BAMBOO_ARG_LONG ((uint8_t)3)
+#define BAMBOO_ARG_FLOAT ((uint8_t)4)
+#define BAMBOO_ARG_DOUBLE ((uint8_t)5)
+#define BAMBOO_ARG_WORD ((uint8_t)6)
+#define BAMBOO_ARG_QUOTED ((uint8_t)7)
+#define BAMBOO_ARG_GREEDY ((uint8_t)8)
+#define BAMBOO_ARG_BLOCK_POS ((uint8_t)9)
+#define BAMBOO_ARG_ENTITY ((uint8_t)10)
+#define BAMBOO_ARG_PLAYER ((uint8_t)11)
+#define BAMBOO_ARG_VEC3 ((uint8_t)12)
+#define BAMBOO_ARG_IDENTIFIER ((uint8_t)13)
+#define BAMBOO_SELECT_SINGLE ((uint8_t)1)
+#define BAMBOO_TARGET_PLAYER ((uint8_t)1)
+#define BAMBOO_COMMAND_ROOT ((uint32_t)4294967295)
+typedef struct BambooCommandTarget {
+    BambooHandle handle;
+    BambooHandle dimension;
+    uint8_t flags;
+} BambooCommandTarget;
+typedef struct BambooCommandArgument {
+    BambooStr name;
+    uint8_t kind;
+    int64_t integer;
+    double number;
+    BambooStr text;
+    BambooLocation location;
+    const BambooCommandTarget * targets;
+    size_t target_count;
+} BambooCommandArgument;
+typedef struct BambooCommandArguments {
+    const BambooCommandArgument * ptr;
+    size_t len;
+} BambooCommandArguments;
+typedef BambooStatus (*BambooParsedCommandFn)(BambooHandle sender, BambooCommandArguments arguments, uint64_t user);
+typedef struct BambooSuggestionRequest {
+    BambooStr player;
+    BambooUuid uuid;
+    uint8_t level;
+    BambooStr input;
+    uint32_t cursor;
+    BambooStr remaining;
+    BambooCommandArguments arguments;
+} BambooSuggestionRequest;
+typedef BambooStatus (*BambooSuggestionAddFn)(uint8_t * output, BambooStr text);
+typedef BambooStatus (*BambooSuggestionFn)(const BambooSuggestionRequest * request, BambooSuggestionAddFn add, uint8_t * output, uint64_t user);
+typedef struct BambooCommandTreeNode {
+    uint32_t parent;
+    BambooStr name;
+    uint8_t kind;
+    uint8_t level;
+    uint8_t flags;
+    int64_t min;
+    int64_t max;
+    BambooParsedCommandFn execute;
+    BambooSuggestionFn suggest;
+    uint64_t user;
+    uint64_t suggest_user;
+} BambooCommandTreeNode;
+typedef BambooStatus (*BambooRegisterCommandTreeFn)(uint8_t scope, const BambooCommandTreeNode * nodes, size_t count);
+typedef BambooStatus (*BambooRunExclusiveFn)(uint32_t delay, BambooTask task);
+typedef struct BambooWorldStats {
+    uint64_t players;
+    uint64_t entities;
+    uint64_t chunks;
+} BambooWorldStats;
+typedef BambooStatus (*BambooAcquireChunkTicketFn)(BambooHandle dim, int32_t chunk_x, int32_t chunk_z, BambooHandle * out);
+typedef BambooStatus (*BambooReleaseChunkTicketFn)(BambooHandle ticket);
+typedef BambooStatus (*BambooWorldStatsFn)(BambooWorldStats * out);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -511,6 +635,11 @@ typedef struct BambooHostTable {
     BambooSetContainerSlotFn set_container_slot;
     BambooBiomeFn biome;
     BambooHeightmapFn heightmap;
+    BambooRegisterCommandTreeFn command_tree;
+    BambooRunExclusiveFn run_exclusive;
+    BambooAcquireChunkTicketFn acquire_chunk_ticket;
+    BambooReleaseChunkTicketFn release_chunk_ticket;
+    BambooWorldStatsFn world_stats;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

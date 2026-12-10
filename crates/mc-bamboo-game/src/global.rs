@@ -173,6 +173,9 @@ impl RosterEntry {
 /// 不属于任何区块的状态。`WorldState` 里的随机序列没有 `Debug`。
 pub(crate) struct Global {
     pub(crate) plugin_timers: crate::plugin::Timers,
+    pub(crate) plugin_session: Option<Arc<crate::plugin::Session>>,
+    pub(crate) plugin_world_effects: Vec<crate::global_port::GlobalEffect>,
+    pub(crate) plugin_ticket_changes: Vec<mc_bamboo_plugin::TicketChange>,
     plugin_names: Option<crate::plugin::Names>,
     time: GameTime,
     /// 主世界时钟。官方初值；老存档从 `world_clocks.dat` 恢复。
@@ -454,6 +457,9 @@ impl Default for Global {
     fn default() -> Self {
         Self {
             plugin_timers:Default::default(),
+            plugin_session: None,
+            plugin_world_effects: Vec::new(),
+            plugin_ticket_changes: Vec::new(),
             plugin_names: None,
             time: GameTime::default(),
             clock: Clock::default(),

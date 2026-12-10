@@ -149,7 +149,7 @@ fn suggest_pack(id: &str, lower: &str, out: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use mc_bamboo_command::graph::SuggestFn;
+    use mc_bamboo_command::graph::BuiltinSuggest;
 
     use super::*;
 
@@ -167,7 +167,7 @@ mod tests {
         }
     }
 
-    fn suggest(provider: SuggestFn, lower: &str) -> Vec<String> {
+    fn suggest(provider: BuiltinSuggest, lower: &str) -> Vec<String> {
         let mut out = Vec::new();
         while_suggesting(snapshot(), || provider(&[], lower, &mut out));
         out

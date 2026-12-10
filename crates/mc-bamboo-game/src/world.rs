@@ -474,6 +474,8 @@ impl DirectorMode {
 /// whole to a tick thread every tick and handed back.
 pub struct World {
     plugins: Option<Arc<crate::plugin::Session>>,
+    plugin_suggestions: Option<crate::plugin::suggestions::Suggestions>,
+    plugin_tickets: plugin::Tickets,
     pub(crate) master: Master,
     /// 全部岛。`Deref` 到家岛：只有一个岛时（`islands = false`）它就是唯一的岛。
     ///
@@ -1021,6 +1023,8 @@ impl World {
         };
         let mut world = Self {
             plugins: None,
+            plugin_suggestions: None,
+            plugin_tickets: Default::default(),
             master: Master {
                 entity_ids,
                 editor_tickets: Default::default(),
@@ -2552,6 +2556,12 @@ impl World {
             self.start_island_ticks();
         }
         self.inbound_phase()?;
+        if self.plugins.is_some() {
+            self.drain_plugin_world_events();
+        }
+        if self.plugin_suggestions.is_some() {
+            self.poll_plugin_suggestions();
+        }
         if let Some(due) = due
             && !due.is_empty()
         {
@@ -2689,6 +2699,9 @@ impl World {
         self.consume_save_commands();
         let tickets = scope("tick.player_tickets");
         self.consume_ticket_requests();
+        if self.plugins.is_some() {
+            self.consume_plugin_tickets(false);
+        }
         self.sync_player_tickets();
         drop(tickets);
         // 这一刻玩家票刚挂上；推进挂着的出生落点搜索，未就绪的候选区块按官方
@@ -2937,6 +2950,9 @@ impl World {
         // is the original code above and comes first; nothing here touches
         // overworld state.
         self.other_dimension_preludes();
+        if !self.master.global.plugin_world_effects.is_empty() {
+            self.drain_plugin_world_events();
+        }
         // 天气、跳早和时间推进完再发布一次，这一刻的方块逻辑读它。
         // Publish again after weather, skip and time; this tick's block logic reads it.
         self.publish_global();
@@ -4353,6 +4369,11 @@ impl World {
     /// thread only encodes, never blocks on IO. The island is parked here.
     fn save_all(&mut self, flush: bool, source: PlayerId) {
         debug_assert!(self.islands.all_parked());
+        crate::plugin::world_events::save(
+            &mut self.master.global,
+            mc_bamboo_plugin::abi::SAVE_COMMAND,
+            flush,
+        );
         self.snapshot_dirty_dimensions();
         self.save_all_players();
         let raid_tables = self.raid_tables();
@@ -4752,9 +4773,29 @@ impl World {
                 // Data pack candidates are a snapshot of the master's authoritative
                 // state: suggestions run on an island where the functions cannot reach it.
                 let snapshot = crate::datapack::suggestion_snapshot(&self.master.global);
-                self.with_players(island, Borrow::All, |_, region| {
-                    command::on_suggestion(region, player, transaction, &command, snapshot);
-                });
+                if let Some(suggestions) = &mut self.plugin_suggestions {
+                    suggestions.forget(player);
+                    let prepared = self.on_master(island, Borrow::All, |_, region| {
+                        command::prepare_suggestions(
+                            region,
+                            player,
+                            transaction,
+                            &command,
+                            snapshot,
+                            true,
+                        )
+                    });
+                    if let Some(prepared) = prepared {
+                        self.plugin_suggestions
+                            .as_mut()
+                            .unwrap()
+                            .submit(self.plugins.as_ref().unwrap(), prepared);
+                    }
+                } else {
+                    self.with_players(island, Borrow::All, |_, region| {
+                        command::on_suggestion(region, player, transaction, &command, snapshot);
+                    });
+                }
                 return;
             }
             PlayRequest::ChatSession(session) => {
@@ -5397,7 +5438,15 @@ impl World {
             self.flush_held_writes(true);
         }
         if let Some(session) = self.plugins.clone() {
+            self.plugin_suggestions = None;
+            crate::plugin::world_events::save(
+                &mut self.master.global,
+                mc_bamboo_plugin::abi::SAVE_SHUTDOWN,
+                true,
+            );
+            self.drain_plugin_world_events();
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
+            self.consume_plugin_tickets(true);
         }
         // 官方顺序：玩家 → 区块 → level.dat / data/ → 解锁。
         // level.dat/data 的字节也在关服的阻塞栅栏之前交给 IO 线程，
@@ -5649,6 +5698,9 @@ fn run_island_world(
     };
     #[cfg(test)]
     dimensions::trace_segment(island.id, dimensions::Segment::World);
+    if island.region.hook_mask & crate::plugin::world_events::CHUNK_EVENTS != 0 {
+        crate::plugin::world_events::run_chunk_events(&mut island.region);
+    }
     // 官方 `ServerLevel.tick` 开头（天气之后、时间推进之前）决定跳早，
     // `wakeUpAllPlayers` 在这一刻的玩家 tick 之前叫醒所有人。主控已经把
     // 标志发布到全局快照里，岛在自己一刻开头照它做。

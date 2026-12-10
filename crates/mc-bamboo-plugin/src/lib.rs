@@ -1,11 +1,14 @@
 //! 插件的发现、装载和生命周期。 / Native plugin discovery and lifecycle.
+mod command;
 mod logging;
 mod manifest;
 mod noop;
 mod runtime;
+pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, spawn_veto_noop,
 };
+pub use runtime::TicketChange;
 pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
 
 pub use mc_bamboo_plugin_abi as abi;
@@ -44,6 +47,7 @@ pub struct Registration {
 pub struct Plugin {
     id: String,
     disabled: AtomicBool,
+    next_ticket: std::sync::atomic::AtomicU64,
     active: [AtomicUsize; runtime::CALLBACK_COUNT],
     logs: &'static logging::LogSites,
     enable: abi::LifecycleFn,
@@ -74,6 +78,7 @@ struct Frame {
     callback: &'static str,
     registrations: Option<Vec<Registration>>,
     commands: Vec<Command>,
+    trees: Vec<CommandTree>,
 }
 
 thread_local! { static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) }; }
@@ -112,7 +117,7 @@ unsafe extern "C" fn log(level: u8, text: abi::Str) -> abi::Status {
         })
     })
 }
-unsafe extern "C" fn command(
+unsafe extern "C" fn register_command(
     name: abi::Str,
     level: u8,
     call: Option<abi::CommandFn>,
@@ -128,6 +133,7 @@ unsafe extern "C" fn command(
         if !manifest::valid_id(name)
             || level > 4
             || frame.commands.iter().any(|cmd| cmd.name == name)
+            || frame.trees.iter().any(|tree| tree.nodes[0].name == name)
         {
             return abi::Status::INVALID;
         }
@@ -182,7 +188,7 @@ static HOST: abi::HostTable = abi::HostTable {
     abi_minor: abi::ABI_MINOR,
     log: Some(log),
     listen: Some(listen),
-    command: Some(command),
+    command: Some(register_command),
     player_info: Some(runtime::player_info),
     player_name: Some(runtime::player_name),
     message: Some(runtime::message),
@@ -236,6 +242,11 @@ static HOST: abi::HostTable = abi::HostTable {
     set_container_slot: Some(runtime::set_container_slot),
     biome: Some(runtime::biome),
     heightmap: Some(runtime::heightmap),
+    command_tree: Some(command::register_tree),
+    run_exclusive: Some(runtime::run_exclusive),
+    acquire_chunk_ticket: Some(runtime::acquire_chunk_ticket),
+    release_chunk_ticket: Some(runtime::release_chunk_ticket),
+    world_stats: Some(runtime::world_stats),
     inventory_slot: Some(runtime::inventory_slot),
     set_inventory_slot: Some(runtime::set_inventory_slot),
 };
@@ -247,6 +258,7 @@ pub struct Loader {
     plugins: Vec<Arc<Plugin>>,
     listeners: Vec<Registration>,
     commands: Vec<Command>,
+    trees: Vec<CommandTree>,
 }
 
 impl Loader {
@@ -290,6 +302,7 @@ impl Loader {
             id: id.to_owned(),
             logs: logging::LogSites::for_id(id),
             disabled: AtomicBool::new(false),
+            next_ticket: std::sync::atomic::AtomicU64::new(0),
             active: std::array::from_fn(|_| AtomicUsize::new(0)),
             enable,
             disable,
@@ -304,12 +317,14 @@ impl Loader {
             callback: "on_load",
             registrations: Some(Vec::new()),
             commands: Vec::new(),
+            trees: Vec::new(),
         };
         let (status, frame) = invoke(frame, || unsafe { load(&HOST, &info) });
         if status != abi::Status::OK {
             return Err(format!("on_load returned {}", status.0));
         }
         self.commands.extend(frame.commands);
+        self.trees.extend(frame.trees);
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
         Ok(())
@@ -347,6 +362,7 @@ impl Loader {
             plugins: self.plugins.into_boxed_slice(),
             listeners: self.listeners.into_boxed_slice(),
             commands: self.commands.into_boxed_slice(),
+            trees: self.trees.into_boxed_slice(),
             enabled: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         })
@@ -384,6 +400,7 @@ pub struct HookTable {
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
+    trees: Box<[CommandTree]>,
     enabled: AtomicBool,
     stopped: AtomicBool,
 }

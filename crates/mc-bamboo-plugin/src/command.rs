@@ -1,0 +1,257 @@
+use std::collections::HashSet;
+
+use super::{CURRENT, abi};
+use abi::Status;
+
+/// 冻结后的插件命令树。 / A frozen plugin command tree.
+pub struct CommandTree {
+    /// 所属插件的装载序。 / Owning plugin's load index.
+    pub plugin: usize,
+    /// 回调是否借到全部世界。 / Whether execution borrows the world.
+    pub world: bool,
+    /// 节点按父节点优先排列。 / Nodes in parent-first order.
+    pub nodes: Vec<CommandNode>,
+}
+
+/// 一个冻结的插件命令节点。 / One frozen plugin command node.
+pub struct CommandNode {
+    /// 父节点下标。 / Parent index.
+    pub parent: Option<usize>,
+    /// 字面量或参数名。 / Literal or argument name.
+    pub name: String,
+    /// ABI 参数编号。 / ABI argument identifier.
+    pub kind: u8,
+    /// 最低权限等级。 / Minimum permission level.
+    pub level: u8,
+    /// 选择器标志。 / Selector flags.
+    pub flags: u8,
+    /// 下限。 / Lower bound.
+    pub min: i64,
+    /// 上限。 / Upper bound.
+    pub max: i64,
+    /// 可执行节点的入口。 / Entry for an executable node.
+    pub execute: Option<abi::ParsedCommandFn>,
+    /// 自定义补全入口。 / Custom suggestion entry.
+    pub suggest: Option<abi::SuggestionFn>,
+    /// 执行的插件自有值。 / Execution cookie.
+    pub user: u64,
+    /// 补全的插件自有值。 / Suggestion cookie.
+    pub suggest_user: u64,
+}
+
+/// 跨线程拥有的参数值。 / Argument value owned across threads.
+#[derive(Clone)]
+pub enum ArgumentValue {
+    /// 布尔和整型。 / Boolean and integer.
+    Integer(i64),
+    /// 浮点。 / Floating point.
+    Number(f64),
+    /// 字符串。 / String.
+    Text(String),
+    /// 按发起者解析的位置。 / Source-resolved coordinates.
+    Position(abi::Location),
+    /// 选择器解析结果。 / Selector results.
+    Targets(Vec<abi::CommandTarget>),
+}
+
+/// 跨线程拥有的带名参数。 / Named argument owned across threads.
+#[derive(Clone)]
+pub struct Argument {
+    /// 参数名。 / Parameter name.
+    pub name: String,
+    /// ABI 参数编号。 / ABI argument ID.
+    pub kind: u8,
+    /// 已解析值。 / Parsed value.
+    pub value: ArgumentValue,
+}
+
+/// 完整的补全输入快照。 / Owned suggestion input snapshot.
+pub struct SuggestionInput {
+    /// 玩家名字。 / Player name.
+    pub player: String,
+    /// 玩家 UUID。 / Player UUID.
+    pub uuid: abi::Uuid,
+    /// 玩家权限。 / Player permission level.
+    pub level: u8,
+    /// 完整输入。 / Whole input.
+    pub input: String,
+    /// 光标 UTF-16 下标。 / Cursor in UTF-16 units.
+    pub cursor: u32,
+    /// 即将替换的文本。 / Text being replaced.
+    pub remaining: String,
+    /// 此处已解析的参数。 / Parsed arguments at this position.
+    pub arguments: Vec<Argument>,
+}
+
+impl Argument {
+    fn view(&self) -> abi::CommandArgument {
+        let mut view = abi::CommandArgument {
+            name: abi::Str::borrowed(&self.name),
+            kind: self.kind,
+            ..Default::default()
+        };
+        match &self.value {
+            ArgumentValue::Integer(value) => view.integer = *value,
+            ArgumentValue::Number(value) => view.number = *value,
+            ArgumentValue::Text(value) => view.text = abi::Str::borrowed(value),
+            ArgumentValue::Position(value) => view.location = *value,
+            ArgumentValue::Targets(values) => {
+                view.targets = values.as_ptr();
+                view.target_count = values.len();
+            }
+        }
+        view
+    }
+}
+
+pub(super) fn with_arguments<R>(
+    args: &[Argument],
+    work: impl FnOnce(abi::CommandArguments) -> R,
+) -> R {
+    let views: Vec<_> = args.iter().map(Argument::view).collect();
+    work(abi::CommandArguments {
+        ptr: views.as_ptr(),
+        len: views.len(),
+    })
+}
+
+impl SuggestionInput {
+    pub(super) fn call(
+        &self,
+        callback: abi::SuggestionFn,
+        user: u64,
+        values: &mut Vec<String>,
+    ) -> Status {
+        with_arguments(&self.arguments, |arguments| {
+            let request = abi::SuggestionRequest {
+                player: abi::Str::borrowed(&self.player),
+                uuid: self.uuid,
+                level: self.level,
+                input: abi::Str::borrowed(&self.input),
+                cursor: self.cursor,
+                remaining: abi::Str::borrowed(&self.remaining),
+                arguments,
+            };
+            unsafe {
+                callback(
+                    &request,
+                    add_suggestion,
+                    (values as *mut Vec<String>).cast(),
+                    user,
+                )
+            }
+        })
+    }
+}
+
+unsafe extern "C" fn add_suggestion(output: *mut u8, text: abi::Str) -> Status {
+    let values = unsafe { &mut *output.cast::<Vec<String>>() };
+    if values.len() >= 1000 || text.len > 1024 {
+        return Status::REFUSED;
+    }
+    let Some(text) = (unsafe { text.as_str() }) else {
+        return Status::INVALID;
+    };
+    values.push(text.to_owned());
+    Status::OK
+}
+
+pub(super) unsafe extern "C" fn register_tree(
+    scope: u8,
+    nodes: *const abi::CommandTreeNode,
+    count: usize,
+) -> Status {
+    CURRENT.with_borrow_mut(|frame| {
+        let Some(frame) = frame else {
+            return Status::NO_CONTEXT;
+        };
+        if scope > abi::COMMAND_WORLD || nodes.is_null() || !(1..=4096).contains(&count) {
+            return Status::INVALID;
+        }
+        let nodes = unsafe { std::slice::from_raw_parts(nodes, count) };
+        let Some(nodes) = validate(nodes) else {
+            return Status::INVALID;
+        };
+        let name = &nodes[0].name;
+        if frame.commands.iter().any(|command| &command.name == name)
+            || frame.trees.iter().any(|tree| &tree.nodes[0].name == name)
+        {
+            return Status::INVALID;
+        }
+        frame.trees.push(CommandTree {
+            plugin: frame.index,
+            world: scope == abi::COMMAND_WORLD,
+            nodes,
+        });
+        Status::OK
+    })
+}
+
+fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
+    let mut nodes = Vec::with_capacity(raw.len());
+    let mut depths = Vec::with_capacity(raw.len());
+    let mut names = HashSet::with_capacity(raw.len());
+    for (index, node) in raw.iter().enumerate() {
+        let name = unsafe { node.name.as_str() }?;
+        if !super::manifest::valid_id(name)
+            || node.level > 4
+            || !valid_kind(node)
+            || node.kind == abi::ARG_LITERAL && node.suggest.is_some()
+        {
+            return None;
+        }
+        let parent = if index == 0 {
+            if node.parent != abi::COMMAND_ROOT || node.kind != abi::ARG_LITERAL {
+                return None;
+            }
+            None
+        } else {
+            Some((node.parent as usize).min(index))
+        };
+        let depth = match parent {
+            Some(parent) => *depths.get(parent)? + 1,
+            None => 0,
+        };
+        if depth >= 64 || !names.insert((parent, node.kind == abi::ARG_LITERAL, name)) {
+            return None;
+        }
+        depths.push(depth);
+        nodes.push(CommandNode {
+            parent,
+            name: name.to_owned(),
+            kind: node.kind,
+            level: node.level,
+            flags: node.flags,
+            min: node.min,
+            max: node.max,
+            execute: node.execute,
+            suggest: node.suggest,
+            user: node.user,
+            suggest_user: node.suggest_user,
+        });
+    }
+    Some(nodes)
+}
+
+fn valid_kind(node: &abi::CommandTreeNode) -> bool {
+    match node.kind {
+        abi::ARG_ENTITY | abi::ARG_PLAYER => node.flags & !abi::SELECT_SINGLE == 0,
+        _ if node.flags != 0 => false,
+        abi::ARG_INTEGER => {
+            node.min >= i64::from(i32::MIN)
+                && node.max <= i64::from(i32::MAX)
+                && node.min <= node.max
+        }
+        abi::ARG_LONG => node.min <= node.max,
+        abi::ARG_FLOAT | abi::ARG_DOUBLE => {
+            let lo = f64::from_bits(node.min as u64);
+            let hi = f64::from_bits(node.max as u64);
+            lo.is_finite()
+                && hi.is_finite()
+                && lo <= hi
+                && (node.kind == abi::ARG_DOUBLE
+                    || lo >= -f64::from(f32::MAX) && hi <= f64::from(f32::MAX))
+        }
+        kind => kind <= abi::ARG_IDENTIFIER,
+    }
+}

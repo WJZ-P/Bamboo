@@ -93,7 +93,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = PLAYER_ATTACK_ENTITY as usize + 1;
+pub const EVENT_COUNT: usize = DATAPACK_RELOAD as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -107,6 +107,12 @@ pub const fn cancellable(kind: u16) -> bool {
                 | CONTAINER_CLOSE
                 | ENTITY_REMOVE
                 | ENTITY_DEATH
+                | CHUNK_DELIVERED
+                | CHUNK_RECLAIMED
+                | WEATHER_CHANGE
+                | TIME_JUMP
+                | WORLD_SAVE
+                | DATAPACK_RELOAD
         )
 }
 

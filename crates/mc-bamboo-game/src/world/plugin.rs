@@ -1,6 +1,7 @@
 use super::*;
 use crate::plugin::{Call, IslandPlugins, Session};
 use mc_bamboo_plugin::{Scheduled, Target};
+use std::collections::BTreeMap;
 type Due = Vec<((i64, u64), Scheduled)>;
 
 impl World {
@@ -39,7 +40,40 @@ impl World {
             install(r);
         }
         self.with_global_plugin(|ctx| session.hooks.enable_with(ctx));
+        self.plugin_suggestions = (public_commands
+            && session
+                .hooks
+                .command_trees()
+                .iter()
+                .any(|tree| tree.nodes.iter().any(|node| node.suggest.is_some())))
+        .then(Default::default);
+        self.master.global.plugin_session = Some(session.clone());
         self.plugins = Some(session);
+    }
+
+    pub(super) fn poll_plugin_suggestions(&mut self) {
+        let ready = self
+            .plugin_suggestions
+            .as_mut()
+            .unwrap()
+            .poll(self.plugins.as_ref().unwrap());
+        for reply in ready {
+            self.route_plugin_delivery(Arc::new(move |region| {
+                if region
+                    .players
+                    .get(&reply.player)
+                    .is_some_and(|p| p.uuid.as_u64_pair() == (reply.uuid.high, reply.uuid.low))
+                    && region.links.is_open(reply.player)
+                {
+                    crate::command::send_suggestions(
+                        region,
+                        reply.player,
+                        reply.transaction,
+                        &reply.list,
+                    );
+                }
+            }));
+        }
     }
 
     pub(super) fn begin_plugin_borrow(&mut self, id: mc_bamboo_world::director::RegionId) {
@@ -68,9 +102,17 @@ impl World {
         self.apply_plugin_effects(ctx.effects);
     }
 
+    pub(super) fn drain_plugin_world_events(&mut self) {
+        let effects = std::mem::take(&mut self.master.global.plugin_world_effects);
+        self.apply_plugin_effects(effects);
+    }
+
     pub(super) fn apply_plugin_effects(&mut self, effects: Vec<GlobalEffect>) {
         for effect in effects {
             match effect {
+                GlobalEffect::PluginTicket(change) => {
+                    self.master.global.plugin_ticket_changes.push(change)
+                }
                 GlobalEffect::PluginTask { at, task } => {
                     self.master.global.plugin_timers.insert(at, task)
                 }
@@ -123,7 +165,11 @@ impl World {
         // Freeze this tick's batch before callbacks and inbound can submit more tasks.
         let session = self.plugins.as_ref().unwrap().clone();
         due.retain(|(_, task)| {
-            if matches!(task.target, Target::Global | Target::Retired) {
+            if matches!(task.target, Target::Exclusive) {
+                let task = *task;
+                self.run_or_hold(Box::new(move |world| world.run_exclusive_plugin_task(task)));
+                false
+            } else if matches!(task.target, Target::Global | Target::Retired) {
                 let mut ctx = Call::global(now);
                 session.hooks.task(
                     *task,
@@ -139,6 +185,17 @@ impl World {
             }
         });
         due
+    }
+
+    fn run_exclusive_plugin_task(&mut self, task: Scheduled) {
+        let Some(session) = self.plugins.clone() else {
+            return;
+        };
+        let home = self.islands.template().unwrap_or(HOME_REGION);
+        let effects = self.on_master_world(home, Borrow::World(BorrowClass::Other), |_, world| {
+            crate::plugin::with_world(world, |ctx| session.hooks.task(task, 0, false, ctx, None))
+        });
+        self.apply_plugin_effects(effects);
     }
 
     fn pending_entity_task(&mut self, serial: u64, uuid: &[u8; 16]) -> bool {
@@ -180,7 +237,9 @@ impl World {
         let session = self.plugins.as_ref().unwrap().clone();
         for (key, task) in due {
             let (owner, player) = match task.target {
-                Target::Global | Target::Retired => unreachable!("global tasks ran before inbound"),
+                Target::Global | Target::Retired | Target::Exclusive => {
+                    unreachable!("global tasks ran before inbound")
+                }
                 Target::At(dim, x, z) => {
                     let dim = usize::try_from(dim).ok().and_then(DimId::from_index);
                     let pos = ChunkPos::new(x, z);
@@ -280,3 +339,80 @@ mod bucket_tests;
 #[cfg(test)]
 #[path = "plugin/world_api_tests.rs"]
 mod world_api_tests;
+
+#[derive(Default)]
+pub(super) struct Tickets {
+    owned: BTreeMap<u64, (DimId, ChunkPos)>,
+    columns: BTreeMap<(DimId, ChunkPos), usize>,
+}
+
+impl World {
+    pub(super) fn consume_plugin_tickets(&mut self, shutdown: bool) {
+        use mc_bamboo_plugin::TicketChange;
+        let changes = std::mem::take(&mut self.master.global.plugin_ticket_changes);
+        if changes.is_empty() && self.plugin_tickets.owned.is_empty() {
+            return;
+        }
+        let Some(session) = &self.plugins else {
+            return;
+        };
+        let mut operations: [Vec<TicketOp>; DimId::COUNT] = Default::default();
+        let mut changes: Vec<_> = changes;
+        changes.extend(self.plugin_tickets.owned.keys().filter_map(|&ticket| {
+            let change = TicketChange::Release(ticket);
+            (shutdown || session.hooks.plugins()[change.owner()].disabled()).then_some(change)
+        }));
+        let mut affected = std::collections::BTreeMap::new();
+        for change in changes {
+            match change {
+                TicketChange::Acquire { ticket, dim, x, z }
+                    if !shutdown && !session.hooks.plugins()[change.owner()].disabled() =>
+                {
+                    let Some(dim) = DimId::from_index(dim as usize) else {
+                        continue;
+                    };
+                    let key = (dim, ChunkPos::new(x, z));
+                    if self.plugin_tickets.owned.insert(ticket, key).is_none() {
+                        let count = self.plugin_tickets.columns.entry(key).or_default();
+                        affected.entry(key).or_insert(*count != 0);
+                        *count += 1;
+                    }
+                }
+                TicketChange::Acquire { .. } => {}
+                TicketChange::Release(ticket) => {
+                    if let Some(key) = self.plugin_tickets.owned.remove(&ticket) {
+                        let count = self.plugin_tickets.columns.get_mut(&key).unwrap();
+                        affected.entry(key).or_insert(true);
+                        *count -= 1;
+                        if *count == 0 {
+                            self.plugin_tickets.columns.remove(&key);
+                        }
+                    }
+                }
+            }
+        }
+        use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, TicketType};
+        for (key @ (dim, pos), old) in affected {
+            match (old, self.plugin_tickets.columns.contains_key(&key)) {
+                (false, true) => operations[dim.index()].push(TicketOp::Add {
+                    ty: TicketType::Plugin,
+                    pos,
+                    level: FULL_CHUNK_LEVEL,
+                }),
+                (true, false) => operations[dim.index()].push(TicketOp::Remove {
+                    ty: TicketType::Plugin,
+                    pos,
+                    level: FULL_CHUNK_LEVEL,
+                }),
+                _ => {}
+            }
+        }
+        for (dim, ops) in DimId::ALL.into_iter().zip(operations) {
+            self.apply_ticket_ops_in(dim, ops);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "plugin/phase3_tests.rs"]
+mod phase3_tests;

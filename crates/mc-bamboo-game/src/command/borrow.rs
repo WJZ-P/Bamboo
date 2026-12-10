@@ -83,21 +83,23 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     let Some(home) = islands.parked().find(|island| island.id == into) else {
         return Borrow::World(BorrowClass::Other);
     };
-    let plugin_commands = home
-        .region
-        .plugins
-        .as_ref()
-        .and_then(|p| p.session.commands.as_ref());
-    if plugin_commands.is_some_and(|commands| {
-        commands.graph.node(0).children.iter().any(|&index| {
-            matches!(&commands.graph.node(index).kind, mc_bamboo_command::graph::NodeKind::Literal(name) if name == root)
-                && matches!(commands.actions[index], Some(crate::command::Action::Plugin(_)))
-        })
-    }) {
-        return Borrow::Islands(BTreeSet::from([into]), BorrowClass::Other);
-    }
     let source = source::of(&home.region, id);
     let level = source::level(&home.region, id);
+    if home.region.plugins.is_some()
+        && let Some(world) = super::plugin_tree::scope(&home.region, command, level)
+    {
+        return if world {
+            Borrow::World(BorrowClass::Other)
+        } else {
+            Borrow::Islands(BTreeSet::from([into]), BorrowClass::Other)
+        };
+    }
+    if home.region.plugins.is_some()
+        && root == "execute"
+        && super::plugin_tree::world_tail(&home.region, command, level)
+    {
+        return Borrow::World(BorrowClass::Execute);
+    }
     // 权限门（4.5 原文）：不够的解析一定失败，不能让没有权限的玩家随手让全服顿一下。
     // Permission gate (plan 4.5): such a line cannot parse, and a player
     // without permission must not stall the whole server at will.
