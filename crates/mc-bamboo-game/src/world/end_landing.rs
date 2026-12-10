@@ -100,6 +100,11 @@ impl std::fmt::Debug for EndCredits {
 }
 
 impl EndCredits {
+    /// 片尾期间仍需更新玩家珍珠。 / Maintain owned pearls while the player is in the credits.
+    pub(super) fn region_mut(&mut self, id: PlayerId) -> Option<&mut Region> {
+        Some(&mut self.players.get_mut(&id)?.carrier.region)
+    }
+
     /// 取片尾中的玩家的入站队列（他们不在任何岛上，收包阶段由主控取）。
     ///
     /// Drain the inbound queues of players in the credits (on no island, so

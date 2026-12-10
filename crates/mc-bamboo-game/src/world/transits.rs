@@ -205,6 +205,7 @@ impl World {
     /// is nothing and this is a few emptiness checks.
     pub(super) fn process_transits(&mut self) {
         self.collect_pearl_events();
+        self.restore_saved_pearls();
         self.check_pearl_end_returns();
         self.collect_dimension_requests();
         self.land_pearl_hits();

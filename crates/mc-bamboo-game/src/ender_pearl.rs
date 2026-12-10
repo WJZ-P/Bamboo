@@ -10,19 +10,18 @@
 //! in-flight pearls, chunk tickets, save/load across sessions, and the landing
 //! teleport. Vanilla keeps a `Set<ThrownEnderpearl>` on the player, saves each
 //! pearl's full entity NBT in `ender_pearls`, and refreshes the
-//! `TicketType.ENDER_PEARL` ticket every tick.
+//! `TicketType.ENDER_PEARL` ticket when its timer expires or it crosses a chunk boundary.
 
 use mc_bamboo_blocks::{
     archive,
-    entity::{KindPublic, KindState},
+    entity::{EntityRow, KindPublic, KindState, thrown_egg::ThrowableKind},
 };
-use mc_bamboo_core::Vec3;
+use mc_bamboo_core::{DimId, Vec3};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     components::{ComponentValue, defaults},
     item::ItemStack,
 };
-use mc_bamboo_storage::player_data::PlayerData;
 
 use crate::{inbound::PlayerId, region::Region};
 
@@ -128,76 +127,60 @@ pub(crate) fn teleport(region: &mut Region, target: i32, position: Vec3) {
 ///
 /// `ServerPlayer.saveEnderPearls`: one full entity tag plus
 /// `ender_pearl_dimension` per live pearl. An empty set omits the key.
-fn pearl_tags(region: &Region, id: PlayerId) -> Vec<Tag> {
-    let Some(player) = region.players.get(&id) else {
-        return Vec::new();
-    };
-    let mut tags = Vec::new();
-    for &uid in &player.ender_pearls {
-        let Some(entity) = region.entities.get(uid) else {
-            // 官方跳过已经 `isRemoved()` 的珍珠；表里查不到同义。
-            continue;
-        };
-        if entity.removed {
-            continue;
-        }
-        let Ok(mut tag) = archive::write_entity(&entity.split()) else {
-            continue;
-        };
-        if let Tag::Compound(entries) = &mut tag {
-            entries.push((
-                DIMENSION_KEY.to_owned(),
-                Tag::String(region.dim.key().to_owned()),
-            ));
-        }
-        tags.push(tag);
+pub(crate) fn save_tag(dim: DimId, row: &EntityRow) -> Option<Tag> {
+    if row.public.removed {
+        return None;
     }
-    tags
+    let mut tag = archive::write_entity(row).ok()?;
+    if let Tag::Compound(entries) = &mut tag {
+        entries.push((DIMENSION_KEY.to_owned(), Tag::String(dim.key().to_owned())));
+    }
+    Some(tag)
 }
 
-/// `loadAndSpawnEnderPearls`：把存档里的珍珠放回实体表，注册到玩家的集合里。
-/// 官方按每颗珍珠的 `ender_pearl_dimension` 放进那个维度；Bamboo 只放和玩家同一个维度的
-/// （玩家在别的维度扔出的珍珠下线时还在飞的，重进时丢掉，记为已知差异）。
-///
-/// 官方 `loadEntityRecursive` 保留存档里的 `Owner`，不会改成读档的玩家；只有主人
-/// 就是这名玩家时才能解析成实体号，也才注册（其余情况等珍珠自己 tick 时再找主人）。
-pub(crate) fn load(region: &mut Region, id: PlayerId, data: &PlayerData) {
-    let Some(player_uuid) = region.players.get(&id).map(|p| *p.uuid.as_bytes()) else {
-        return;
+/// 按实体标签里的维度和主人恢复，不改写 Owner。
+/// Restore the saved dimension and owner without rewriting the Owner tag.
+pub(crate) fn read_tag(tag: &Tag) -> Option<(DimId, EntityRow)> {
+    let Tag::Compound(entries) = tag else {
+        return None;
     };
-    for tag in &data.ender_pearls {
-        let Tag::Compound(entries) = tag else {
-            continue;
-        };
-        let dimension = entries.iter().find(|(key, _)| key == DIMENSION_KEY);
-        let Some((_, Tag::String(dimension))) = dimension else {
-            continue;
-        };
-        if mc_bamboo_core::DimId::from_key(dimension) != Some(region.dim) {
-            continue;
-        }
-        let mut saved = tag.clone();
-        if let Tag::Compound(entries) = &mut saved {
-            entries.retain(|(key, _)| key != DIMENSION_KEY);
-        }
-        let Ok(Some(mut row)) = archive::read_entity(&saved, 0) else {
-            continue;
-        };
-        let KindState::Egg(state) = &mut row.state.kind else {
-            continue;
-        };
-        let owned = state.owner_uuid == Some(player_uuid);
-        if owned {
-            state.owner = Some(id.0);
-            if let KindPublic::Egg(public) = &mut row.public.kind {
-                public.owner = Some(id.0);
-            }
-        }
-        let uid = region.entities.spawn_row(row);
-        if owned && let Some(player) = region.players.get_mut(&id) {
-            player.ender_pearls.insert(uid);
-        }
+    let (_, Tag::String(key)) = entries.iter().find(|(key, _)| key == DIMENSION_KEY)? else {
+        return None;
+    };
+    let dim = DimId::from_key(key)?;
+    let saved = Tag::Compound(
+        entries
+            .iter()
+            .filter(|(k, _)| k != DIMENSION_KEY)
+            .cloned()
+            .collect(),
+    );
+    let row = archive::read_entity(&saved, 0).ok()??;
+    matches!(&row.state.kind,KindState::Egg(egg) if egg.kind == ThrowableKind::EnderPearl)
+        .then_some((dim, row))
+}
+
+/// 在记录的维度生成珍珠，用已解析的主人编号重建运行时引用。
+/// Spawn in the saved dimension and rebuild the runtime reference to the resolved owner.
+pub(crate) fn restore(
+    region: &mut Region,
+    mut row: EntityRow,
+    owner: Option<PlayerId>,
+) -> Option<i32> {
+    if let KindState::Egg(egg) = &mut row.state.kind {
+        egg.owner = owner.map(|p| p.0);
     }
+    if let KindPublic::Egg(egg) = &mut row.public.kind {
+        egg.owner = owner.map(|p| p.0);
+    }
+    let uid = region.entities.spawn_row(row);
+    if region.entities.public_at(uid).is_none() {
+        return None;
+    }
+    if let Some(owner) = owner {
+        register(region, owner, uid);
+    }
+    Some(uid)
 }
 
 /// `ThrownEnderpearl.tick` 开头：主人死了且 `ender_pearls_vanish_on_death` 为真
@@ -241,8 +224,13 @@ pub(crate) fn remove_on_leave(region: &mut Region, id: PlayerId) {
 /// 保存前刷新这名玩家的 `ender_pearls` 快照。
 ///
 /// Refresh one player's `ender_pearls` snapshot before saving.
-pub(crate) fn refresh_snapshot(region: &mut Region, id: PlayerId) {
-    let tags = pearl_tags(region, id);
+pub(crate) fn refresh_snapshot(region: &mut Region, id: PlayerId, mut tags: Vec<Tag>) {
+    if let Some(player) = region.players.get(&id) {
+        tags.extend(player.ender_pearls.iter().filter_map(|&uid| {
+            let entity = region.entities.get(uid)?;
+            save_tag(region.dim, &entity.split())
+        }));
+    }
     if let Some(player) = region.players.get_mut(&id) {
         player.saved_ender_pearls = tags;
     }

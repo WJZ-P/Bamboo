@@ -131,7 +131,7 @@ fn flying_pearls_round_trip_through_the_player_save() {
         world.spawn_egg_shot(&shot)
     };
     register(&mut region, id, uid);
-    refresh_snapshot(&mut region, id);
+    refresh_snapshot(&mut region, id, Vec::new());
     let player = &region.players[&id];
     assert_eq!(player.saved_ender_pearls.len(), 1);
     let data = PlayerData {
@@ -156,7 +156,11 @@ fn flying_pearls_round_trip_through_the_player_save() {
     assert_eq!(decoded.ender_pearls.len(), 1);
 
     let (mut rejoin, rejoin_id) = region_with_pearl_player();
-    load(&mut rejoin, rejoin_id, &decoded);
+    for tag in &decoded.ender_pearls {
+        let (dim, row) = read_tag(tag).unwrap();
+        assert_eq!(dim, rejoin.dim);
+        restore(&mut rejoin, row, Some(rejoin_id)).unwrap();
+    }
     let loaded = &rejoin.players[&rejoin_id];
     assert_eq!(loaded.ender_pearls.len(), 1);
     let restored_uid = *loaded.ender_pearls.iter().next().unwrap();
@@ -214,7 +218,7 @@ fn leaving_saves_the_pearl_and_removes_it_from_the_world() {
         world.spawn_egg_shot(&shot)
     };
     register(&mut region, id, uid);
-    refresh_snapshot(&mut region, id);
+    refresh_snapshot(&mut region, id, Vec::new());
     let saved = region.players[&id].saved_ender_pearls.clone();
     assert_eq!(saved.len(), 1);
     remove_on_leave(&mut region, id);

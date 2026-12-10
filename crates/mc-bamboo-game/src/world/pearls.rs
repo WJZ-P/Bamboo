@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mc_bamboo_blocks::entity::thrown_egg::{PearlEvent, PearlLanding};
+use mc_bamboo_blocks::entity::{EntityRow, KindState};
 use mc_bamboo_core::{ChunkPos, DimId, PerDim};
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
     ticket::TicketType,
@@ -25,6 +27,7 @@ struct RegisteredPearl {
 
 #[derive(Default)]
 pub(super) struct PearlTickets {
+    loads: Vec<(PlayerId, DimId, EntityRow)>,
     end_returns: BTreeMap<i32, ([u8; 16], RegionId)>,
     hits: Vec<(PlayerId, DimId, PearlLanding)>,
     registered: BTreeMap<i32, RegisteredPearl>,
@@ -178,6 +181,8 @@ impl World {
             } else {
                 self.post_fan_out(&[island], vec![FanOut::Run(Arc::new(update))]);
             }
+        } else if let Some(region) = self.master.dim_transits.credits.region_mut(owner) {
+            update(region);
         }
     }
 
@@ -418,5 +423,187 @@ impl World {
             );
         }
         true
+    }
+}
+
+impl PearlTickets {
+    pub(super) fn queue_loads(&mut self, id: PlayerId, tags: &[Tag]) {
+        self.loads.extend(
+            tags.iter()
+                .filter_map(crate::ender_pearl::read_tag)
+                .map(|(dim, row)| (id, dim, row)),
+        );
+    }
+}
+
+impl World {
+    pub(super) fn restore_saved_pearls(&mut self) {
+        let mut ops = PerDim::<Vec<TicketOp>>::default();
+        for (session, dim, row) in std::mem::take(&mut self.master.pearl_tickets.loads) {
+            if !self.ensure_host(dim) {
+                continue;
+            }
+            let chunk = row.public.chunk_position();
+            let Some(island) = self.usable_island_for(dim, chunk) else {
+                self.master.pearl_tickets.loads.push((session, dim, row));
+                continue;
+            };
+            let owner = match &row.state.kind {
+                KindState::Egg(egg) => egg.owner_uuid.and_then(|uuid| {
+                    self.master
+                        .global
+                        .player_with_uuid(uuid::Uuid::from_bytes(uuid))
+                }),
+                _ => continue,
+            };
+            let region = &mut self
+                .islands
+                .ensure(island, crate::island_partition::SectionPos::of(chunk))
+                .region;
+            if crate::ender_pearl::restore(region, row, owner).is_some() {
+                ops[dim].push(ticket(chunk));
+            }
+        }
+        self.place_pearl_tickets(ops);
+    }
+
+    pub(super) fn owned_pearls_ready(&mut self, owner: PlayerId) -> bool {
+        self.master
+            .pearl_tickets
+            .registered
+            .values()
+            .filter(|p| p.owner == owner)
+            .all(|p| {
+                let holder = self
+                    .master
+                    .host
+                    .get_mut(p.dim)
+                    .and_then(|h| h.island_of(p.chunk))
+                    .unwrap_or(p.island);
+                !self.islands.contains(holder) || self.islands.is_parked(holder)
+            })
+    }
+
+    pub(super) fn snapshot_owned_pearls(&mut self, owner: PlayerId) {
+        let local = self.islands.island_of_player(owner);
+        let mut tags = Vec::new();
+        for (&uid, entry) in &self.master.pearl_tickets.registered {
+            if entry.owner != owner {
+                continue;
+            }
+            let live = self.islands.parked().find_map(|island| {
+                let row = island.region.entities.get(uid)?;
+                // 本岛的登记由 refresh_snapshot 一次写入。 / Local registrations are written together below.
+                if Some(island.id) == local
+                    && island
+                        .region
+                        .players
+                        .get(&owner)
+                        .is_some_and(|p| p.ender_pearls.contains(&uid))
+                {
+                    return Some(None);
+                }
+                Some(crate::ender_pearl::save_tag(
+                    island.region.dim,
+                    &row.split(),
+                ))
+            });
+            let tag = live.unwrap_or_else(|| {
+                self.islands
+                    .parked()
+                    .flat_map(|i| {
+                        i.region
+                            .dimension_departures
+                            .iter()
+                            .map(move |d| (i.region.dim, &d.rows))
+                    })
+                    .chain(
+                        self.master
+                            .dim_transits
+                            .departures
+                            .iter()
+                            .map(|d| (dim_of(d.from), &d.rows)),
+                    )
+                    .find_map(|(dim, rows)| {
+                        rows.iter()
+                            .find(|r| r.public.uid == uid)
+                            .and_then(|row| crate::ender_pearl::save_tag(dim, row))
+                    })
+            });
+            tags.extend(tag);
+        }
+        tags.extend(
+            self.master
+                .pearl_tickets
+                .loads
+                .iter()
+                .filter(|(id, _, _)| *id == owner)
+                .filter_map(|(_, dim, row)| crate::ender_pearl::save_tag(*dim, row)),
+        );
+        let region = if let Some(island) = local {
+            self.islands.get_mut(island).map(|i| &mut i.region)
+        } else {
+            self.master.dim_transits.credits.region_mut(owner)
+        };
+        if let Some(region) = region {
+            crate::ender_pearl::refresh_snapshot(region, owner, tags);
+        }
+    }
+
+    pub(super) fn unload_owned_pearls(&mut self, owner: PlayerId) {
+        let ids: Vec<_> = self
+            .master
+            .pearl_tickets
+            .registered
+            .iter()
+            .filter_map(|(&uid, p)| (p.owner == owner).then_some(uid))
+            .collect();
+        for uid in ids {
+            self.remove_registered_pearl(uid);
+        }
+        self.master
+            .pearl_tickets
+            .loads
+            .retain(|(id, _, _)| *id != owner);
+        self.master
+            .pearl_tickets
+            .hits
+            .retain(|(id, _, _)| *id != owner);
+    }
+
+    fn remove_registered_pearl(&mut self, uid: i32) {
+        for island in self.islands.parked_mut() {
+            island.region.entities.unload(uid);
+            for d in &mut island.region.dimension_departures {
+                remove_traveling_pearl(uid, &mut d.rows, &mut d.players);
+            }
+            island
+                .region
+                .dimension_departures
+                .retain(|d| !d.rows.is_empty());
+        }
+        for d in &mut self.master.dim_transits.departures {
+            remove_traveling_pearl(uid, &mut d.rows, &mut d.players);
+        }
+        self.master
+            .dim_transits
+            .departures
+            .retain(|d| !d.rows.is_empty());
+        self.master.pearl_tickets.end_returns.remove(&uid);
+        self.forget_pearl(uid);
+    }
+}
+
+fn remove_traveling_pearl(uid: i32, rows: &mut Vec<EntityRow>, riders: &mut Vec<(PlayerId, i32)>) {
+    let Some(index) = rows.iter().position(|row| row.public.uid == uid) else {
+        return;
+    };
+    rows.remove(index);
+    riders.retain(|&(_, vehicle)| vehicle != uid);
+    for row in rows {
+        row.public.passengers.remove_uid(uid);
+        if row.public.vehicle == Some(uid) {
+            row.public.vehicle = None;
+        }
     }
 }

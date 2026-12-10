@@ -4073,7 +4073,9 @@ impl World {
         region.start_loading_chunks(id);
         // `loadAndSpawnEnderPearls`：把存下来的飞行珍珠放回实体表并注册到玩家身上。
         if let Some(data) = &restored {
-            crate::ender_pearl::load(region, id, data);
+            self.master
+                .pearl_tickets
+                .queue_loads(id, &data.ender_pearls);
             // `PrepareSpawnTask` 的 `loadAndSpawnParentVehicle`：把根载具连整棵
             // 乘客树放回世界，按 `Attach` 重新骑上。
             if let Some(tag) = &data.root_vehicle {
@@ -4103,6 +4105,7 @@ impl World {
             // calls `markAllDirty`.
             player.item_use_stats.counter = crate::stats::join_state(request_stats.as_deref());
         }
+        self.restore_saved_pearls();
         Ok(())
     }
 
@@ -4494,6 +4497,16 @@ impl World {
 
     /// 存档所有在线玩家（自动保存、关服、`save-all`）。
     pub(crate) fn save_all_players(&mut self) {
+        self.collect_pearl_events();
+        let owners: Vec<_> = self
+            .islands
+            .parked()
+            .flat_map(|island| island.region.players.keys().copied())
+            .chain(self.master.dim_transits.credits.player_ids())
+            .collect();
+        for id in owners {
+            self.snapshot_owned_pearls(id);
+        }
         // 先把所有存档编出来，避免遍历 `region.players` 时又可变借 `host`。
         // Encode every save first so we don't hold a borrow of `region.players`
         // while mutably borrowing `host`.
@@ -4551,6 +4564,8 @@ impl World {
     /// 处理离开，顺序见 `coverage.md` 4.2。可以重复调用：世界里没有这名玩家时直接忽略，
     /// 连接任务还没发 `Join` 就结束时走的就是这条路。
     fn on_leave(&mut self, id: PlayerId) {
+        self.collect_pearl_events();
+        self.snapshot_owned_pearls(id);
         self.master
             .refused_inboxes
             .retain(|(refused, _)| *refused != id);
@@ -4561,6 +4576,7 @@ impl World {
             // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。
             // A player in the credits is on no island (dimension design 8.2).
             self.leave_credits(id);
+            self.unload_owned_pearls(id);
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
@@ -4591,8 +4607,8 @@ impl World {
         // Official `PlayerList.remove` saves before removing; `PlayerList.save`
         // / `saveAll` ignore `noSave`, so a leave during `/save-off` still saves.
         // `saveEnderPearls` 用当下还在飞的珍珠，先把快照刷到这一刻。
-        crate::ender_pearl::refresh_snapshot(region, id);
         self.save_one_player(id);
+        self.unload_owned_pearls(id);
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         // 存完之后按 `UNLOADED_WITH_PLAYER` 把珍珠从世界里移除。
         crate::ender_pearl::remove_on_leave(region, id);
