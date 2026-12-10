@@ -200,8 +200,21 @@ impl World<'_> {
     }
 }
 
-/// `AbstractHurtingProjectile.tick`：`applyInertia` → 命中搜索 → `setPos` → `onHit`。
+/// `WindCharge.tick` 在父类刻结束后推进防偏转计时。
+///
+/// `WindCharge.tick` advances its deflection cooldown after the parent tick returns.
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    tick_abstract_wind_charge(me, ctx);
+    if let EntityKind::WindCharge(charge) = &mut me.kind
+        && charge.variant == WindChargeVariant::Player
+        && charge.no_deflect_ticks > 0
+    {
+        charge.no_deflect_ticks -= 1;
+    }
+}
+
+/// `AbstractHurtingProjectile.tick`：`applyInertia` → 命中搜索 → `setPos` → `onHit`。
+fn tick_abstract_wind_charge(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `AbstractWindCharge.tick`：服务端先看 `getBlockY() > getMaxY() + 30`，是就在原地
     // `explode(position())` 再 `discard`，这一刻不再走 `AbstractHurtingProjectile.tick`。
     // `AbstractWindCharge.tick`: on the server, `getBlockY() > getMaxY() + 30` first explodes
@@ -224,9 +237,6 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         .or_else(|| charge.owner_uuid.and_then(|uuid| resolve_owner(ctx, uuid)));
     charge.owner = owner;
     let left_owner = charge.left_owner;
-    if charge.no_deflect_ticks > 0 {
-        charge.no_deflect_ticks -= 1;
-    }
     if charge.acceleration_power != 0.0 {
         me.delta = me
             .delta
@@ -542,4 +552,100 @@ pub(crate) fn explode(me: &Entity, world: &mut World<'_>, center: Vec3) {
         variant.style(),
         true,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{EntityPublic, ctx::BlockView};
+    use super::*;
+    use crate::{BlockState, BlockTicks, testing::TestLevel};
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+
+    struct ImpactObserver<'w, 'a> {
+        world: &'w World<'a>,
+        cooldown: Option<i32>,
+    }
+
+    impl EntityCtx for ImpactObserver<'_, '_> {
+        fn uid(&self) -> EntityUid {
+            1
+        }
+
+        fn blocks(&self) -> &dyn BlockView {
+            self.world
+        }
+
+        fn other(&self, _uid: EntityUid) -> Option<EntityPublic> {
+            None
+        }
+
+        fn registered_uid(&self, _uuid: &[u8; 16]) -> Option<EntityUid> {
+            None
+        }
+
+        fn entity_uids(&self) -> Vec<EntityUid> {
+            Vec::new()
+        }
+
+        fn for_each_other_in(&self, _area: Aabb, _visit: &mut dyn FnMut(&EntityPublic)) {}
+
+        fn for_each_other_uid_in(&self, _area: Aabb, _visit: &mut dyn FnMut(EntityUid)) {}
+
+        fn emit(&mut self, command: Command, me: &mut Entity) {
+            if matches!(command, Command::WindChargeImpact(_))
+                && let EntityKind::WindCharge(charge) = &me.kind
+            {
+                self.cooldown = Some(charge.no_deflect_ticks);
+            }
+        }
+    }
+
+    #[test]
+    fn wind_charge_keeps_its_last_deflection_tick_during_impact() {
+        let mut level = TestLevel::new();
+        level.set(BlockPos::new(2, 64, 0), BlockState(blocks::STONE));
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut level, &mut ticks);
+        let mut observer = ImpactObserver {
+            world: &world,
+            cooldown: None,
+        };
+        let mut charge = WindCharge::new(WindChargeVariant::Player);
+        charge.no_deflect_ticks = 1;
+        let mut entity = Entity::new(
+            EntityKind::WindCharge(Box::new(charge)),
+            Vec3::new(0.5, 64.0, 0.5),
+        );
+        entity.delta = Vec3::new(2.0, 0.0, 0.0);
+        tick(&mut entity, &mut observer);
+
+        assert_eq!(observer.cooldown, Some(1));
+        assert!(entity.removed);
+        let EntityKind::WindCharge(charge) = entity.kind else {
+            panic!("wind charge");
+        };
+        assert_eq!(charge.no_deflect_ticks, 0);
+    }
+
+    #[test]
+    fn wind_charge_decrements_deflection_cooldown_after_burst_at_height_limit() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let position = Vec3::new(0.5, f64::from(world.max_y() + 31), 0.5);
+        let mut charge = WindCharge::new(WindChargeVariant::Player);
+        charge.no_deflect_ticks = 1;
+        let id = world.spawn_entity(Entity::new(
+            EntityKind::WindCharge(Box::new(charge)),
+            position,
+        ));
+
+        let ticked = world.tick_one_entity_kept(id).unwrap();
+        assert!(ticked.removed);
+        let EntityKind::WindCharge(charge) = ticked.kind else {
+            panic!("wind charge");
+        };
+        assert_eq!(charge.no_deflect_ticks, 0);
+    }
 }
