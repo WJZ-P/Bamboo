@@ -1670,6 +1670,11 @@ pub enum Command {
     EggImpact {
         hit: super::thrown_egg::EggHit,
     },
+    /// 将存活珍珠的续票交给所属维度。 / Renew a surviving pearl's ticket in its dimension.
+    PearlTicket {
+        owner: [u8; 16],
+        chunk: mc_bamboo_core::ChunkPos,
+    },
     /// 玩家 / 雪傀儡 / 发射器扔出的一枚 `ThrowableItemProjectile`。
     ///
     /// A `ThrowableItemProjectile` thrown by a player, snow golem or dispenser.
@@ -3265,6 +3270,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.spawn_trident_shot(shot);
         }
         Command::SpitHit(hit) => super::spit::hit_entity(me, world, hit),
+        Command::PearlTicket { owner, chunk } => {
+            if !me.removed {
+                world
+                    .level_mut()
+                    .pearl_event(super::thrown_egg::PearlEvent::Ticket {
+                        uid: me.id,
+                        owner,
+                        chunk,
+                    });
+            }
+        }
         Command::EggImpact { hit } => super::thrown_egg::impact(me, world, hit),
         Command::ThrowThrowable { shot } => {
             world.spawn_egg_shot(&shot);

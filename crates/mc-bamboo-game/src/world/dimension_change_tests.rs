@@ -2340,3 +2340,78 @@ fn stopping_a_potential_job_search_releases_the_remembered_column() {
         1
     );
 }
+
+#[test]
+fn a_stalled_pearl_island_keeps_its_ticket_until_the_next_simulation_tick() {
+    use mc_bamboo_blocks::entity::{
+        EntityKind,
+        thrown_egg::{EggShot, ThrowableKind},
+    };
+    use mc_bamboo_protocol::item::ItemStack;
+    use mc_bamboo_world::ticket::TicketType;
+
+    let mut server = Harness::new_islands(2, 2);
+    let client = server.join_and_settle("Kitten");
+    player_mut(&mut server, client.id).permission_level = 4;
+    let chunk = ChunkPos::new(0, 0);
+    load_in(&mut server, DimId::Overworld, chunk);
+    let region = region_of(&mut server, client.id);
+    let mut pearl = Entity::thrown_egg(&EggShot {
+        position: Vec3::new(5.5, 90.0, 5.5),
+        direction: Vec3::default(),
+        power: 0.0,
+        uncertainty: 0.0,
+        projectile: ThrowableKind::EnderPearl,
+        source_movement: None,
+        owner: Some(client.id.0),
+        owner_uuid: Some(*client.uuid.as_bytes()),
+        item: ItemStack::new(mc_bamboo_data::items::ENDER_PEARL, 1),
+    });
+    let EntityKind::Egg(egg) = &mut pearl.kind else {
+        unreachable!()
+    };
+    egg.no_gravity = true;
+    let uid = region.entities.spawn(pearl);
+    crate::ender_pearl::register(region, client.id, uid);
+    server.tick();
+    run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp @s 8.5 100 8.5",
+    );
+    let away = server
+        .world
+        .islands
+        .island_of_chunk_in(DimId::Overworld, chunk)
+        .unwrap();
+    assert_ne!(Some(away), server.world.islands.island_of_player(client.id));
+    let remaining = |server: &Harness| {
+        server
+            .tickets()
+            .tickets_at(chunk)
+            .into_iter()
+            .find(|t| t.ty == TicketType::EnderPearl)
+            .map(|t| t.ticks_left)
+    };
+    let initial = remaining(&server);
+    let mut counts = vec![initial];
+    server.world.stall_island(away, 1, 45);
+    for _ in 0..45 {
+        server.tick();
+        assert!(!server.world.islands.is_parked(away));
+        counts.push(remaining(&server));
+    }
+    server.tick();
+    let region = region_holding(&mut server, DimId::Overworld, chunk);
+    let still_alive = region.entities.get(uid).is_some();
+    assert!(initial.is_some() && still_alive);
+    assert!(counts.iter().all(Option::is_some));
+    let renewals: Vec<_> = counts.windows(2).filter(|pair| pair[1] > pair[0]).collect();
+    assert_eq!(renewals.len(), 1);
+    assert!(renewals[0][0].is_some_and(|left| left <= 3));
+    assert!(
+        player_mut(&mut server, client.id)
+            .ender_pearls
+            .contains(&uid)
+    );
+}

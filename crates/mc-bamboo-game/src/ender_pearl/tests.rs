@@ -9,7 +9,6 @@ use mc_bamboo_protocol::{
     packet::play::{ClientInformation, GameMode},
 };
 use mc_bamboo_storage::player_data::PlayerData;
-use mc_bamboo_world::{director::TicketOp, ticket::TicketType};
 use uuid::Uuid;
 
 use super::*;
@@ -80,41 +79,46 @@ fn throwing_a_pearl_registers_it_and_the_cooldown_blocks_the_next_throw() {
 
 #[test]
 fn pearl_tickets_refresh_after_39_ticks_and_expire_independently_of_the_pearl() {
-    let mut tracked = BTreeMap::new();
-    let mut live = BTreeMap::new();
-    live.insert(7, ChunkPos::new(3, -2));
-    let ops = sync_tickets(&live, &mut tracked);
-    assert_eq!(
-        ops,
-        vec![TicketOp::WithRadius {
-            ty: TicketType::EnderPearl,
-            pos: ChunkPos::new(3, -2),
-            radius: 2,
-            add: true,
-        }]
-    );
-    // 同一区块里 38 刻不续票，第 39 刻续一次。
-    for tick in 1..39 {
-        assert!(sync_tickets(&live, &mut tracked).is_empty(), "tick {tick}");
+    use mc_bamboo_blocks::entity::{Entity, thrown_egg::PearlEvent};
+    let (mut region, id) = region_with_pearl_player();
+    let mut shot = pearl_shot(id);
+    shot.position = Vec3::new(63.5, 80.0, -24.0);
+    let spawn = |region: &mut Region| {
+        let mut pearl = Entity::thrown_egg(&shot);
+        let EntityKind::Egg(egg) = &mut pearl.kind else {
+            unreachable!()
+        };
+        egg.no_gravity = true;
+        region.entities.spawn(pearl)
+    };
+    let first = spawn(&mut region);
+    let second = spawn(&mut region);
+    let renew = |region: &mut Region| {
+        let (mut level, ticks) = region.block_level();
+        mc_bamboo_blocks::World::new(&mut level, ticks).tick_entities();
+        std::mem::take(&mut region.entities.pearl_events)
+            .into_iter()
+            .filter_map(|e| match e {
+                PearlEvent::Ticket { uid, chunk, .. } => Some((uid, chunk)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let old = ChunkPos::new(3, -2);
+    let new = ChunkPos::new(4, -2);
+    assert_eq!(renew(&mut region), [(first, old), (second, old)]);
+    for _ in 1..39 {
+        assert!(renew(&mut region).is_empty());
     }
-    assert_eq!(sync_tickets(&live, &mut tracked).len(), 1);
-    // 同一格的票可以由多枚珍珠续期，离开这格的珍珠让旧票自然到期。
-    // Pearls in one chunk share a ticket. Leaving lets the old ticket expire.
-    live.insert(8, ChunkPos::new(3, -2));
-    assert_eq!(sync_tickets(&live, &mut tracked).len(), 1);
-    live.insert(7, ChunkPos::new(4, -2));
-    assert_eq!(
-        sync_tickets(&live, &mut tracked),
-        vec![TicketOp::WithRadius {
-            ty: TicketType::EnderPearl,
-            pos: ChunkPos::new(4, -2),
-            radius: 2,
-            add: true,
-        }]
+    assert_eq!(renew(&mut region), [(first, old), (second, old)]);
+    region.edit_entity(first, |e| e.delta = Vec3::new(1.0, 0.0, 0.0));
+    assert_eq!(renew(&mut region), [(first, new)]);
+    region.entities.remove(first);
+    assert!(
+        matches!(&region.entities.pearl_events[..], [PearlEvent::Remove(uid)] if *uid == first)
     );
-    live.clear();
-    assert_eq!(sync_tickets(&live, &mut tracked), Vec::new());
-    assert!(tracked.is_empty());
+    region.entities.remove(second);
+    assert!(renew(&mut region).is_empty());
 }
 
 #[test]
@@ -127,7 +131,7 @@ fn flying_pearls_round_trip_through_the_player_save() {
         world.spawn_egg_shot(&shot)
     };
     register(&mut region, id, uid);
-    tick(&mut region);
+    refresh_snapshot(&mut region, id);
     let player = &region.players[&id];
     assert_eq!(player.saved_ender_pearls.len(), 1);
     let data = PlayerData {

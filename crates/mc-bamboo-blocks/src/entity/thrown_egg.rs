@@ -87,6 +87,7 @@ impl ThrowableKind {
 pub struct ThrownEgg {
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
+    ticket_timer: i32,
     /// `DATA_ITEM_STACK`：`setItem` 存的是数量为 1 的拷贝。
     ///
     /// `DATA_ITEM_STACK`: `setItem` stores a copy with count 1.
@@ -118,6 +119,7 @@ impl ThrownEgg {
         Self {
             owner: None,
             owner_uuid: None,
+            ticket_timer: 0,
             item: crate::container::copy_with_count(stack, 1),
             kind,
             x_rot: 0.0,
@@ -148,6 +150,43 @@ impl ThrownEgg {
             no_gravity: self.no_gravity,
             needs_sync: self.needs_sync,
             sync_velocity: self.sync_velocity,
+        }
+    }
+}
+
+/// 珍珠的登记、续票和移除只在状态变化时交给主控。
+/// Report registration, ticket refresh and removal to the master on change.
+#[derive(Debug, Clone, Copy)]
+pub enum PearlEvent {
+    /// 加入维度；保留未开始模拟的珍珠。 / Entered the dimension.
+    Register {
+        uid: EntityUid,
+        owner: [u8; 16],
+        chunk: mc_bamboo_core::ChunkPos,
+    },
+    /// 珍珠飞行后续票。 / Refresh after a simulation tick.
+    Ticket {
+        uid: EntityUid,
+        owner: [u8; 16],
+        chunk: mc_bamboo_core::ChunkPos,
+    },
+    /// 离开实体表。 / Left the entity table.
+    Remove(EntityUid),
+}
+
+impl ThrownEgg {
+    /// 过维度后新珍珠的计时器从零开始。 / A dimension replacement starts a fresh timer.
+    pub fn reset_pearl_timer(&mut self) {
+        self.ticket_timer = 0;
+    }
+
+    fn ticket_due(&mut self, crossed_chunk: bool) -> bool {
+        self.ticket_timer -= 1;
+        if self.ticket_timer <= 0 || crossed_chunk {
+            self.ticket_timer = 39;
+            true
+        } else {
+            false
         }
     }
 }
@@ -397,6 +436,17 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         && !me.removed
     {
         ctx.emit(Command::EggImpact { hit }, me);
+    }
+    if !me.removed
+        && let EntityKind::Egg(egg) = &mut me.kind
+        && egg.kind == ThrowableKind::EnderPearl
+        && let Some(owner) = egg.owner_uuid
+    {
+        let chunk = mc_bamboo_core::ChunkPos::containing(me.position.x, me.position.z);
+        let old = mc_bamboo_core::ChunkPos::containing(me.old_position.x, me.old_position.z);
+        if egg.ticket_due(old != chunk) {
+            ctx.emit(Command::PearlTicket { owner, chunk }, me);
+        }
     }
 }
 

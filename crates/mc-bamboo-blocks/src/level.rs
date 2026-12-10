@@ -618,6 +618,9 @@ impl<T: LevelTables + ?Sized> LevelSideState for T {
 /// 按区块存或者要录制读写的实现者可以直接实现这个 trait，不必交出整张表。
 /// 漏斗吸物品这类方块实体阶段的写入是串行的，直接走这里，不经过实体命令。
 pub trait LevelEntities {
+    /// 岛交回时处理的珍珠状态变化。 / A pearl change for island hand-back.
+    fn pearl_event(&mut self, _event: crate::entity::thrown_egg::PearlEvent) {}
+
     fn entity_count(&self) -> usize;
     /// 按 uid 升序，也就是生成的先后。
     fn entity_uids(&self) -> Vec<EntityUid>;
@@ -814,6 +817,10 @@ pub trait EntityTables {
 }
 
 impl<T: EntityTables + ?Sized> LevelEntities for T {
+    fn pearl_event(&mut self, event: crate::entity::thrown_egg::PearlEvent) {
+        self.entities_table_mut().pearl_events.push(event);
+    }
+
     fn entity_count(&self) -> usize {
         self.entities_table().len()
     }

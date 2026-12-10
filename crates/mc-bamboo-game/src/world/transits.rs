@@ -204,6 +204,7 @@ impl World {
     /// departures recorded on parked islands, then land each; normally there
     /// is nothing and this is a few emptiness checks.
     pub(super) fn process_transits(&mut self) {
+        self.collect_pearl_events();
         self.collect_dimension_requests();
         self.release_pending_pois();
         self.land_end_credits();

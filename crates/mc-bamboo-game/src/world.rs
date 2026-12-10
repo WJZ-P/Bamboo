@@ -591,15 +591,7 @@ pub(crate) struct Master {
     /// the player's dimension (dimension design 2.2); changing dimension moves
     /// it from the old host to the new one.
     pub(crate) ticket_centers: std::collections::BTreeMap<PlayerId, (DimId, ChunkPos)>,
-    /// 飞行中的末影珍珠：`uid -> (上次挂票的区块, 距下次续票的刻数)`。
-    /// 官方 `ThrownEnderpearl.ticketTimer` 落在实体上，这里放在主控的票表里。
-    ///
-    /// In-flight ender pearls: `uid -> (chunk last ticketed, ticks to refresh)`.
-    /// Vanilla stores `ticketTimer` on the entity; the master keeps it here.
-    ///
-    /// 每个维度一份：珍珠票挂在珍珠所在维度的宿主上。
-    /// One per dimension: a pearl's ticket lives on its dimension's host.
-    ender_pearl_tickets: PerDim<std::collections::BTreeMap<i32, (ChunkPos, i32)>>,
+    pearl_tickets: pearls::PearlTickets,
     /// 末地的龙战在没有岛拥有末地 (0, 0) 区块时由主控存着（见 `world/dragon_fight.rs`）；
     /// 落到岛上时这里是 `None`。
     ///
@@ -1055,7 +1047,7 @@ impl World {
                 pending_poi_releases: Vec::new(),
                 remote_pickups: Vec::new(),
                 ticket_centers: std::collections::BTreeMap::new(),
-                ender_pearl_tickets: PerDim::default(),
+                pearl_tickets: pearls::PearlTickets::default(),
                 dragon_fight: Some(dragon_fight::startup_fight(save.as_ref(), world_gen.seed)),
                 dragon_ticket: false,
                 player_directions: std::collections::BTreeMap::new(),
@@ -1488,37 +1480,8 @@ impl World {
                 }
             }
         }
-        // `ThrownEnderpearl.tick` 的区块票：把本刻所有停放岛上的飞行珍珠收集起来，
-        // 跨区块 / 计时到点重挂，旧票自然到期。珍珠静滞室靠它继续 tick。
-        // 每个维度各一份，票挂在珍珠所在维度的宿主上。
-        // One per dimension, ticketed on the pearl's dimension's host.
-        let mut live: PerDim<std::collections::BTreeMap<i32, ChunkPos>> = PerDim::default();
-        for island in self.islands.parked() {
-            live[crate::island::dim_of(island.id)]
-                .extend(crate::ender_pearl::live_pearls(&island.region));
-        }
-        for dim in DimId::ALL {
-            let pearl_ops = crate::ender_pearl::sync_tickets(
-                &live[dim],
-                &mut self.master.ender_pearl_tickets[dim],
-            );
-            if pearl_ops.is_empty() {
-                continue;
-            }
-            #[cfg(test)]
-            let dim = if crate::dimension_change::broken(
-                crate::dimension_change::TransitBreak::OverworldPearlTickets,
-            ) {
-                DimId::Overworld
-            } else {
-                dim
-            };
-            if dim == DimId::Overworld {
-                self.apply_ticket_ops(pearl_ops);
-            } else {
-                self.apply_ticket_ops_in(dim, pearl_ops);
-            }
-        }
+        self.collect_pearl_events();
+        self.renew_away_pearl_tickets();
         if changed {
             self.publish_player_demand();
         }
@@ -6314,6 +6277,8 @@ mod loaded_tests;
 #[cfg(test)]
 #[path = "world/tests/named_block_reload.rs"]
 mod named_block_reload;
+#[path = "world/pearls.rs"]
+mod pearls;
 #[cfg(test)]
 #[path = "world/player_death_tests.rs"]
 mod player_death_tests;

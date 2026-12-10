@@ -12,31 +12,20 @@
 //! pearl's full entity NBT in `ender_pearls`, and refreshes the
 //! `TicketType.ENDER_PEARL` ticket every tick.
 
-use std::collections::BTreeMap;
-
 use mc_bamboo_blocks::{
     archive,
     entity::{KindPublic, KindState},
 };
-use mc_bamboo_core::{ChunkPos, Vec3};
+use mc_bamboo_core::Vec3;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     components::{ComponentValue, defaults},
     item::ItemStack,
 };
 use mc_bamboo_storage::player_data::PlayerData;
-use mc_bamboo_world::{director::TicketOp, ticket::TicketType};
 
 use crate::{inbound::PlayerId, region::Region};
 
-/// `TicketType.ENDER_PEARL.timeout()`；`registerAndUpdateEnderPearlTicket`
-/// 返回超时减一，所以每次续票之间隔 39 刻。
-///
-/// `TicketType.ENDER_PEARL.timeout()`; `registerAndUpdateEnderPearlTicket`
-/// returns timeout - 1, so a refresh happens every 39 ticks.
-const TICKET_TIMEOUT: i32 = 40;
-/// `ServerChunkCache.addTicketWithRadius(TicketType.ENDER_PEARL, pos, 2)`。
-const TICKET_RADIUS: i32 = 2;
 /// `saveEnderPearls` 里每枚珍珠带的维度键。
 const DIMENSION_KEY: &str = "ender_pearl_dimension";
 
@@ -131,79 +120,6 @@ pub(crate) fn teleport(region: &mut Region, target: i32, position: Vec3) {
     crate::movement::teleport(player, links, grid, now, position);
     player.motion.fall_distance = 0.0;
     player.on_ground = false;
-}
-
-/// 按官方 `ThrownEnderpearl.tick` 的节奏维护珍珠票。
-///
-/// 主控每刻调用：对每枚还在飞的珍珠，跨区块或计时到点就重挂半径 2 的
-/// `ENDER_PEARL` 票（票表自己有 40 刻超时，重挂会重置）；离开的区块靠票自己倒计时。
-///
-/// Refreshes the pearl tickets like `ThrownEnderpearl.tick`: whenever a live
-/// pearl changes chunk or its 39-tick timer runs out, re-add the radius-2
-/// `ENDER_PEARL` ticket; tickets in vacated chunks expire on their own.
-pub(crate) fn sync_tickets(
-    live: &BTreeMap<i32, ChunkPos>,
-    tracked: &mut BTreeMap<i32, (ChunkPos, i32)>,
-) -> Vec<TicketOp> {
-    let mut ops = Vec::new();
-    tracked.retain(|uid, _| live.contains_key(uid));
-    for (&uid, &pos) in live {
-        match tracked.get_mut(&uid) {
-            Some((old, timer)) => {
-                *timer -= 1;
-                if *old != pos {
-                    *old = pos;
-                    *timer = TICKET_TIMEOUT - 1;
-                } else if *timer > 0 {
-                    continue;
-                } else {
-                    *timer = TICKET_TIMEOUT - 1;
-                }
-            }
-            None => {
-                tracked.insert(uid, (pos, TICKET_TIMEOUT - 1));
-            }
-        }
-        ops.push(TicketOp::WithRadius {
-            ty: TicketType::EnderPearl,
-            pos,
-            radius: TICKET_RADIUS,
-            add: true,
-        });
-    }
-    ops
-}
-
-/// 从一个岛的实体表里读出所有还在飞的、由玩家扔出的末影珍珠所在区块。
-/// 官方只在主人是 `ServerPlayer` 时挂票，所以没有玩家主人的珍珠不算。
-pub(crate) fn live_pearls(region: &Region) -> BTreeMap<i32, ChunkPos> {
-    let mut out = BTreeMap::new();
-    for uid in region
-        .entities
-        .uids_of_type(mc_bamboo_data::registries::entity_type::ENDER_PEARL)
-    {
-        let Some(public) = region.entities.public_at(uid) else {
-            continue;
-        };
-        if public.removed {
-            continue;
-        }
-        let KindPublic::Egg(egg) = &public.kind else {
-            continue;
-        };
-        if egg.kind != mc_bamboo_blocks::entity::thrown_egg::ThrowableKind::EnderPearl
-            || !egg
-                .owner
-                .is_some_and(|uid| region.players.values().any(|player| player.id.0 == uid))
-        {
-            continue;
-        }
-        out.insert(
-            public.uid,
-            ChunkPos::containing(public.position.x, public.position.z),
-        );
-    }
-    out
 }
 
 /// `ServerPlayer.saveEnderPearls`：每枚未移除的珍珠写整份实体 NBT 加
@@ -331,12 +247,7 @@ pub(crate) fn refresh_snapshot(region: &mut Region, id: PlayerId) {
     }
 }
 
-/// 玩家 tick：推进物品冷却，清掉已经不在实体表里的珍珠号，并把当前飞行中的
-/// 珍珠 NBT 快照写进玩家（存档编码是 `&Player` 的纯函数，需要这份快照）。
-///
-/// Player tick: advance item cooldowns, forget pearls that left the entity
-/// table, and snapshot the in-flight pearl NBT on the player (save encoding is
-/// a pure function of `&Player`).
+/// 推进玩家的物品冷却。 / Advance item cooldowns.
 pub(crate) fn tick(region: &mut Region) {
     for (id, player) in &mut region.players {
         // `ServerItemCooldowns.onCooldownEnded`：到点的冷却各发一个 0 刻的冷却包。
@@ -350,19 +261,6 @@ pub(crate) fn tick(region: &mut Region) {
                 },
             );
         }
-    }
-    let ids: Vec<PlayerId> = region.players.keys().copied().collect();
-    for id in &ids {
-        // `onRemoval`：离开世界的珍珠从 `enderPearls` 里注销。
-        if let Some(player) = region.players.get_mut(id) {
-            player.ender_pearls.retain(|uid| {
-                region
-                    .entities
-                    .public_at(*uid)
-                    .is_some_and(|public| !public.removed)
-            });
-        }
-        refresh_snapshot(region, *id);
     }
 }
 
