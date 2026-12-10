@@ -23,8 +23,6 @@ const HATCH_STAGES: i32 = 3;
 const RANDOM_EXTRA_DELAY: i32 = 300;
 /// `MAX_HATCH_LEVEL`：到这一级就孵出嗅探兽。
 const MAX_HATCH_LEVEL: i32 = 2;
-/// `getBabyStartAge`：孵出来的是幼年。
-const BABY_START_AGE: i32 = -48_000;
 
 /// `SnifferEggBlock`。
 pub(super) struct SnifferEgg;
@@ -89,7 +87,7 @@ impl Behaviour for SnifferEgg {
         let mut sniffer =
             world.prepare_entity(Entity::by_mob_type(MobType::Sniffer, Vec3::default()));
         sniffer.with_mob(|me, mob| {
-            living::set_age(me, mob, BABY_START_AGE);
+            living::set_age(me, mob, mob.baby_start_age());
         });
         let yaw = mc_bamboo_core::mth::wrap_degrees(world.random().next_float() * 360.0);
         spawn::snap_to(
@@ -179,7 +177,7 @@ mod tests {
             panic!("a hatchling is a mob");
         };
         assert_eq!(mob.mob_type, MobType::Sniffer);
-        assert_eq!(mob.age, BABY_START_AGE);
+        assert_eq!(mob.age, -48_000);
         assert!((babies[0].position.x - f64::from(EGG_POS.x) - 0.5).abs() < 1.0e-9);
         assert!((babies[0].position.y - f64::from(EGG_POS.y) - 0.5).abs() < 1.0e-9);
         assert!((babies[0].position.z - f64::from(EGG_POS.z) - 0.5).abs() < 1.0e-9);

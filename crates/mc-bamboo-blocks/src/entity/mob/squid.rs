@@ -470,56 +470,6 @@ pub(super) fn finalize_spawn(
     water::finalize_ageable(entity, random, group, 0.05);
 }
 
-/// `Mob.checkAndHandleImportantInteractions` 的刷怪蛋分支落在鱿鱼 / 发光鱿鱼上：
-/// `SpawnEggItem.spawnOffspringFromSpawnEgg`。物品的 `entity_data` 类型必须就是这只的
-/// 类型；幼崽是 `getBreedOffspring` 的同类型 `create(BREEDING)`（不跑 `finalizeSpawn`、
-/// 不取世界随机数），`setBaby(true)`、`snapTo(父位置, 0, 0)`，再套上物品的
-/// `custom_name` / `custom_data`，非创造模式消耗一枚。类型不对时返回 `None`（`PASS`）。
-///
-/// The spawn-egg branch of `Mob.checkAndHandleImportantInteractions` on a squid or glow
-/// squid: `SpawnEggItem.spawnOffspringFromSpawnEgg`. The item's `entity_data` type must be
-/// this squid's type; the baby is `getBreedOffspring`'s same-type `create(BREEDING)` (no
-/// `finalizeSpawn`, no level random), made a baby, snapped to the parent with zero
-/// rotation, given the item's `custom_name` / `custom_data`, and one egg is consumed
-/// outside creative. `None` (`PASS`) for any other type.
-pub(crate) fn spawn_from_egg(
-    world: &mut World,
-    me: &Entity,
-    kind: MobType,
-    request: &super::interact::MobInteractRequest,
-) -> Option<super::interact::MobInteraction> {
-    use mc_bamboo_data::registries::data_component_type as kinds;
-    use mc_bamboo_protocol::components::{ComponentValue, defaults};
-
-    let held = &request.held;
-    let patch = held.patch();
-    let resolve = |component| defaults::resolve(held.item, &patch, component);
-    if !matches!(
-        resolve(kinds::ENTITY_DATA),
-        Some(ComponentValue::EntityData(data)) if data.kind == kind.entity_type()
-    ) {
-        return None;
-    }
-    let mut child = world.prepare_entity(Entity::by_mob_type(kind, me.position));
-    child.with_mob(|baby, mob| {
-        living::set_age(baby, mob, super::spawn::BABY_START_AGE);
-        if let Some(ComponentValue::CustomName(name)) = resolve(kinds::CUSTOM_NAME) {
-            mob.custom_name = Some(name.tag().clone());
-        }
-        if let Some(ComponentValue::CustomData(data)) = resolve(kinds::CUSTOM_DATA) {
-            mob.passthrough
-                .push(("data".into(), mc_bamboo_nbt::Tag::Compound(data.clone())));
-        }
-    });
-    super::spawn::snap_to(&mut child, me.position, 0.0, 0.0);
-    world.add_prepared_entity(child);
-    Some(super::interact::MobInteraction {
-        result: crate::InteractionResult::SuccessServer,
-        shrink_held: !request.creative,
-        ..super::interact::MobInteraction::pass()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use mc_bamboo_core::Vec3;
@@ -561,65 +511,5 @@ mod tests {
         assert!(!MobType::Squid.is_pushed_by_fluid());
         assert!(!MobType::GlowSquid.is_animal());
         assert!(MobType::Cow.is_animal());
-    }
-
-    fn egg_request(item: i32, creative: bool) -> super::super::interact::MobInteractRequest {
-        super::super::interact::MobInteractRequest {
-            player_uid: 7,
-            player_uuid: [7; 16],
-            hand: mc_bamboo_core::Hand::Main,
-            held: mc_bamboo_protocol::item::ItemStack::new(item, 2),
-            other_item: mc_bamboo_data::items::AIR,
-            creative,
-            player_height: 1.8,
-            sneaking: false,
-            difficulty: 2,
-            hit_pos: None,
-            spectator: false,
-            position: Vec3::new(2.5, 62.0, 0.5),
-        }
-    }
-
-    /// 同种刷怪蛋对着鱿鱼 / 发光鱿鱼：在父母的位置生一只同类型幼崽（朝向清零、年龄
-    /// -24000），生存模式扣一枚；别的刷怪蛋不生，交互往下走。
-    ///
-    /// A matching egg on a squid or glow squid spawns a same-type baby at the parent (zero
-    /// rotation, age -24000) and costs one egg in survival; another egg spawns nothing.
-    #[test]
-    fn a_matching_egg_breeds_a_baby_squid() {
-        use mc_bamboo_data::items;
-
-        use crate::{BlockTicks, entity::mob::spawn::summon_mob, testing::TestLevel};
-        for (kind, egg) in [
-            (MobType::Squid, items::SQUID_SPAWN_EGG),
-            (MobType::GlowSquid, items::GLOW_SQUID_SPAWN_EGG),
-        ] {
-            let mut level = TestLevel::new();
-            let mut ticks = BlockTicks::default();
-            let mut world = World::new(&mut level, &mut ticks);
-            let at = Vec3::new(0.5, 62.0, 0.5);
-            let parent = summon_mob(&mut world, kind, at, None).expect("summoned");
-            let other = world.interact_mob(parent, &egg_request(items::COW_SPAWN_EGG, false));
-            assert!(!other.result.consumes_action(), "cow egg on {kind:?}");
-            assert_eq!(world.entities_mut().entity_uids(), vec![parent]);
-            let outcome = world.interact_mob(parent, &egg_request(egg, false));
-            assert_eq!(outcome.result, crate::InteractionResult::SuccessServer);
-            assert!(outcome.shrink_held);
-            let babies: Vec<_> = world
-                .entities_mut()
-                .entity_uids()
-                .into_iter()
-                .filter(|&id| id != parent)
-                .collect();
-            assert_eq!(babies.len(), 1);
-            let baby = world.entity(babies[0]).expect("the baby");
-            assert_eq!(baby.position, at);
-            assert_eq!(baby.y_rot, 0.0);
-            let mob = baby.kind.mob().expect("a squid");
-            assert_eq!(mob.mob_type, kind);
-            assert_eq!(mob.age, super::super::spawn::BABY_START_AGE);
-            let creative = world.interact_mob(parent, &egg_request(egg, true));
-            assert!(!creative.shrink_held, "creative keeps the egg");
-        }
     }
 }

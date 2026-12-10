@@ -769,6 +769,50 @@ pub fn finalize_spawn_with_group(
 /// `AgeableMob.getBabyStartAge()`。
 pub(crate) const BABY_START_AGE: i32 = -24000;
 
+/// 用刷怪蛋生出同类型幼崽。设置幼年、定位到亲本、应用物品组件，
+/// 跳过 `finalizeSpawn`。
+///
+/// Spawn an offspring from a matching egg for species whose `getBreedOffspring`
+/// directly creates the same type. Set the baby age, place it at the parent and
+/// apply the item components without running `finalizeSpawn`.
+pub(crate) fn spawn_same_type_offspring_from_egg(
+    world: &mut World,
+    me: &Entity,
+    kind: MobType,
+    request: &super::interact::MobInteractRequest,
+) -> Option<super::interact::MobInteraction> {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::{ComponentValue, defaults};
+
+    let held = &request.held;
+    let patch = held.patch();
+    let resolve = |component| defaults::resolve(held.item, &patch, component);
+    if !matches!(
+        resolve(kinds::ENTITY_DATA),
+        Some(ComponentValue::EntityData(data)) if data.kind == kind.entity_type()
+    ) {
+        return None;
+    }
+    let mut child = world.prepare_entity(Entity::by_mob_type(kind, me.position));
+    child.with_mob(|baby, mob| living::set_age(baby, mob, mob.baby_start_age()));
+    snap_to(&mut child, me.position, 0.0, 0.0);
+    child.with_mob(|_, mob| {
+        if let Some(ComponentValue::CustomName(name)) = resolve(kinds::CUSTOM_NAME) {
+            mob.custom_name = Some(name.tag().clone());
+        }
+        if let Some(ComponentValue::CustomData(data)) = resolve(kinds::CUSTOM_DATA) {
+            mob.passthrough
+                .push(("data".into(), mc_bamboo_nbt::Tag::Compound(data.clone())));
+        }
+    });
+    world.add_prepared_entity(child);
+    Some(super::interact::MobInteraction {
+        result: crate::InteractionResult::SuccessServer,
+        shrink_held: !request.creative,
+        ..super::interact::MobInteraction::pass()
+    })
+}
+
 fn finalize_spawn_in_group(
     world: &mut World,
     kind: MobType,
@@ -1221,7 +1265,7 @@ pub(super) fn finalize_ageable(
     let baby = data.roll_baby(random);
     entity.with_mob(|me, mob| {
         if baby {
-            living::set_age(me, mob, BABY_START_AGE);
+            living::set_age(me, mob, mob.baby_start_age());
         }
         finalize_mob(random, mob);
     });
@@ -1418,5 +1462,83 @@ mod spawn_offset_tests {
         );
         let world = World::new(&mut level, &mut ticks);
         assert_eq!(spawn_y_offset(&world, head, false, rabbit), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod offspring_tests {
+    use super::*;
+    use crate::{BlockTicks, entity::mob::interact::MobInteractRequest, testing::TestLevel};
+    use mc_bamboo_data::items;
+
+    fn egg_request(item: i32, creative: bool) -> MobInteractRequest {
+        MobInteractRequest {
+            player_uid: 7,
+            player_uuid: [7; 16],
+            hand: mc_bamboo_core::Hand::Main,
+            held: mc_bamboo_protocol::item::ItemStack::new(item, 2),
+            other_item: mc_bamboo_data::items::AIR,
+            creative,
+            player_height: 1.8,
+            sneaking: false,
+            difficulty: 2,
+            hit_pos: None,
+            spectator: false,
+            position: Vec3::new(2.5, 62.0, 0.5),
+        }
+    }
+
+    #[test]
+    fn a_matching_egg_uses_the_offsprings_baby_start_age() {
+        for (kind, egg, age) in [
+            (MobType::Squid, items::SQUID_SPAWN_EGG, -24000),
+            (MobType::GlowSquid, items::GLOW_SQUID_SPAWN_EGG, -24000),
+            (MobType::Sniffer, items::SNIFFER_SPAWN_EGG, -48000),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let at = Vec3::new(0.5, 62.0, 0.5);
+            let parent = summon_mob(&mut world, kind, at, None).expect("summoned");
+            let other = world.interact_mob(parent, &egg_request(items::COW_SPAWN_EGG, false));
+            assert!(!other.result.consumes_action(), "cow egg on {kind:?}");
+            assert_eq!(world.entities_mut().entity_uids(), vec![parent]);
+            let outcome = world.interact_mob(parent, &egg_request(egg, false));
+            assert_eq!(outcome.result, crate::InteractionResult::SuccessServer);
+            assert!(outcome.shrink_held);
+            let babies: Vec<_> = world
+                .entities_mut()
+                .entity_uids()
+                .into_iter()
+                .filter(|&id| id != parent)
+                .collect();
+            assert_eq!(babies.len(), 1);
+            let baby = world.entity(babies[0]).expect("the baby");
+            assert_eq!(baby.position, at);
+            assert_eq!(baby.y_rot, 0.0);
+            let mob = baby.kind.mob().expect("the offspring is a mob");
+            assert_eq!(mob.mob_type, kind);
+            assert_eq!(mob.age, age, "{kind:?}");
+            let creative = world.interact_mob(parent, &egg_request(egg, true));
+            assert!(!creative.shrink_held, "creative keeps the egg");
+        }
+    }
+
+    #[test]
+    fn a_baby_sniffer_in_a_spawn_group_uses_its_baby_start_age() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let kind = MobType::Sniffer;
+        let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 62.0, 0.5));
+        let mut group = Some(SpawnGroup::Ageable(AgeableGroupData {
+            group_size: 1,
+            should_spawn_baby: true,
+            baby_spawn_chance: 1.0,
+        }));
+        finalize_spawn_with_group(&mut world, kind, &mut entity, &mut group);
+        let mob = entity.kind.mob().unwrap();
+        assert!(mob.is_baby());
+        assert_eq!(mob.age, -48000);
     }
 }

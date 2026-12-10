@@ -5722,8 +5722,12 @@ impl<'a> World<'a> {
                     let kind = mob.mob_type;
                     let offspring = if kind == crate::entity::mob::MobType::Fox {
                         crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
-                    } else if crate::entity::mob::squid::is_squid(kind) {
-                        crate::entity::mob::squid::spawn_from_egg(self, me, kind, request)
+                    } else if kind == crate::entity::mob::MobType::Sniffer
+                        || crate::entity::mob::squid::is_squid(kind)
+                    {
+                        crate::entity::mob::spawn::spawn_same_type_offspring_from_egg(
+                            self, me, kind, request,
+                        )
                     } else {
                         None
                     };
