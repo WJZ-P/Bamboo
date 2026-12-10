@@ -621,7 +621,7 @@ fn respawn_placed(
         },
     );
     region.send_ticking_state(id);
-    crate::command::send_session(&mut region.links, id, permission_level, id.0);
+    crate::command::send_session(region, id, permission_level, id.0);
     send_pairing_packets(region, id);
 
     if let Some(finder) = pending_finder {

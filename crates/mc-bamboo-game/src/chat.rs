@@ -190,6 +190,11 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
     };
     match secure_chat::accept_chat(region, id, &message, signature, time_millis, salt) {
         Ok(signed) => {
+            if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_CHAT) != 0
+                && crate::plugin::chat_event(region, id, &message)
+            {
+                return false;
+            }
             let trusted = signed.is_trusted(region.now_millis());
             log_player_broadcast(trusted, chat_type_id(ChatKey::Chat), &name, &message);
             let display = region.global.scoreboard.format_player_name(&name);

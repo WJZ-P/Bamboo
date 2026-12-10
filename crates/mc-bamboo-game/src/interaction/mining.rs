@@ -393,6 +393,11 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
     // 官方 `destroyBlock` 在 `removeBlock` 之前先取方块实体，掉落求值时还在。
     // Vanilla `destroyBlock` takes the block entity before `removeBlock`; the
     // loot table still sees it.
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::BLOCK_BREAK) != 0
+        && crate::plugin::breaking(region, snapshot.id, pos, broken)
+    {
+        return false;
+    }
     let block_entity = crate::block_drops::collect_from_region(region, pos);
     // 主手物品：`playerWillDestroy`（饰纹陶罐）、掉落和 `spawnAfterBreak`
     // （`processBlockExperience`、虫蚀方块）都读它上面的附魔。

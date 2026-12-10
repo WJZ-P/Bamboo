@@ -150,7 +150,6 @@ use crate::{
     global::Global,
     global_port::{GlobalEffect, GlobalPort},
     inbound::PlayerId,
-    links::Links,
     region::Region,
     secure_chat,
 };
@@ -182,6 +181,7 @@ pub(crate) type IslandFn = fn(
 pub(crate) enum Action {
     Island(IslandFn),
     Global(CommandFn),
+    Plugin(Option<usize>),
 }
 
 pub(crate) struct Commands {
@@ -222,6 +222,57 @@ pub(crate) fn commands() -> &'static Commands {
     COMMANDS.get_or_init(catalog::build)
 }
 
+pub(crate) fn plugin_commands(hooks: &mc_bamboo_plugin::HookTable) -> Commands {
+    let mut tree = catalog::build();
+    let mut add = |name: &str, level: u8, action: Option<usize>, args: bool| {
+        if tree
+            .graph
+            .node(0)
+            .children
+            .iter()
+            .any(|&i| matches!(&tree.graph.node(i).kind,NodeKind::Literal(lit) if lit==name))
+        {
+            tracing::warn!(command = name, "plugin command root already registered");
+            return;
+        }
+        let root = tree.graph.literal(0, name, level);
+        tree.graph.executable(root);
+        tree.actions.resize(root + 1, None);
+        tree.rules.resize(root + 1, None);
+        tree.actions[root] = Some(Action::Plugin(action));
+        if args {
+            let arg = tree.graph.argument(
+                root,
+                "arguments",
+                mc_bamboo_command::ArgumentType::String(mc_bamboo_command::StringKind::Greedy),
+                level,
+            );
+            tree.graph.executable(arg);
+            tree.actions.resize(arg + 1, None);
+            tree.rules.resize(arg + 1, None);
+            tree.actions[arg] = Some(Action::Plugin(action));
+        }
+    };
+    add("plugins", 0, None, false);
+    for (index, cmd) in hooks.commands().iter().enumerate() {
+        add(
+            &format!("{}:{}", hooks.plugins()[cmd.plugin].id(), cmd.name),
+            cmd.level,
+            Some(index),
+            true,
+        );
+        add(&cmd.name, cmd.level, Some(index), true);
+    }
+    tree
+}
+pub(crate) fn region_commands(region: &Region) -> &Commands {
+    region
+        .plugins
+        .as_ref()
+        .and_then(|p| p.session.commands.as_ref())
+        .unwrap_or_else(|| commands())
+}
+
 /// 集成测试用：另建一棵树，不经过 `OnceLock`，方便对比官方的命令树报告。
 ///
 /// Returns the graph and the executable action of every node.
@@ -242,18 +293,18 @@ pub fn test_commands() -> (CommandGraph, Vec<bool>) {
 /// On join, tell the client its permission level and send the command tree it can use.
 ///
 /// Official `PlayerList.sendPlayerPermissionLevel` sits right after `player_abilities` and before the teleport.
-pub(crate) fn send_session(links: &mut Links, id: PlayerId, level: u8, entity_id: i32) {
+pub(crate) fn send_session(region: &mut Region, id: PlayerId, level: u8, entity_id: i32) {
     let level = level.min(permission::OWNERS);
-    links.send(
+    region.links.send(
         id,
         &EntityEvent {
             entity_id,
             event: PERMISSION_LEVEL_ALL + level,
         },
     );
-    let owned = filter_tree(&commands().graph, level);
+    let owned = filter_tree(&region_commands(region).graph, level);
     let nodes: Vec<CommandNode<'_>> = owned.iter().map(view_node).collect();
-    links.send(
+    region.links.send(
         id,
         &CommandTree {
             nodes: &nodes,
@@ -286,11 +337,23 @@ pub(crate) fn on_player_command(
     if chat::reject_illegal_command(region, id, command) {
         return;
     }
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_COMMAND) != 0
+        && crate::plugin::preprocess(region, id, command)
+    {
+        if let Some(signed) = signed {
+            let expected = region_commands(region)
+                .graph
+                .signable_messages(command, level_of(region, id));
+            secure_chat::collect_arguments(region, id, &expected, signed);
+        }
+        chat::detect_command_rate_spam(region, id);
+        return;
+    }
     let level = level_of(region, id);
     match region
         .global
         .data
-        .with_parser(|| commands().graph.parse(command, level))
+        .with_parser(|| region_commands(region).graph.parse(command, level))
     {
         Ok(parsed) => {
             if signed.is_none()
@@ -315,7 +378,9 @@ pub(crate) fn on_player_command(
             // Official `performSignedChatCommand` calls `collectSignedArguments` on the
             // parse result before it decides whether to run the command. A failed parse
             // still goes through that step.
-            let expected = commands().graph.signable_messages(command, level);
+            let expected = region_commands(region)
+                .graph
+                .signable_messages(command, level);
             if let Some(signed) = signed {
                 if secure_chat::collect_arguments(region, id, &expected, signed) {
                     feedback::report(
@@ -379,7 +444,7 @@ fn dispatch_ready(
     command: &str,
     parsed: ParsedCommand,
 ) {
-    match commands()
+    match region_commands(region)
         .actions
         .get(parsed.action)
         .and_then(|action| *action)
@@ -397,6 +462,12 @@ fn dispatch_ready(
                 parsed,
                 action,
             },
+        ),
+        Some(Action::Plugin(index)) => crate::plugin::command(
+            region,
+            index,
+            source,
+            command.split_once(' ').map_or("", |(_, s)| s),
         ),
         None => feedback::report(region, source, command, &feedback::fail("command.failed")),
     }
@@ -440,6 +511,15 @@ fn run_compiled_here(
     action: Option<Action>,
 ) -> Result<(), CommandFail> {
     match action {
+        Some(Action::Plugin(index)) => {
+            crate::plugin::command(
+                region,
+                index,
+                source,
+                parsed.input.split_once(' ').map_or("", |(_, s)| s),
+            );
+            Ok(())
+        }
         Some(Action::Island(action)) => action(port, region, source, parsed),
         Some(Action::Global(action)) => {
             let global = match port {
@@ -600,11 +680,11 @@ pub(crate) fn run_prefixed(
     line: &str,
 ) {
     let command = line.strip_prefix('/').unwrap_or(line);
-    match region
-        .global
-        .data
-        .with_parser(|| commands().graph.parse(command, source::level(region, id)))
-    {
+    match region.global.data.with_parser(|| {
+        region_commands(region)
+            .graph
+            .parse(command, source::level(region, id))
+    }) {
         Ok(parsed) => run(port, region, id, command, parsed),
         Err(failure) => feedback::report(
             region,

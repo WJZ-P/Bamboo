@@ -868,6 +868,12 @@ impl World {
             return;
         };
         let region = &mut entry.carrier.region;
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0 {
+            crate::plugin::quit(region, id);
+            if let Some(local) = &mut region.plugins {
+                self.apply_plugin_effects(std::mem::take(&mut local.effects));
+            }
+        }
         region.links.remove(id);
         let tracked = region.global.scoreboard.tracks_awards();
         let Some(player) = region.players.get_mut(&id) else {

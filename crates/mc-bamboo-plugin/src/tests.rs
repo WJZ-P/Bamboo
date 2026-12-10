@@ -206,7 +206,24 @@ fn static_example_uses_the_same_descriptor_and_registrar() {
     let mut loader = Loader::default();
     unsafe { loader.register("guard", root.path(), guard::bamboo_plugin_v1()) }.unwrap();
     let table = loader.freeze().unwrap();
-    table.enable();
+    struct Registry;
+    impl Context for Registry {
+        fn find_block(&self, name: &str) -> Result<abi::Handle, Status> {
+            match name {
+                "minecraft:gold_block" => Ok(17),
+                _ => Err(Status::NOT_FOUND),
+            }
+        }
+    }
+    assert_eq!(
+        table
+            .commands()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["hello", "guard"]
+    );
+    table.enable_with(&mut Registry);
     table.disable();
     assert!(!table.plugins()[0].disabled());
 }
@@ -259,7 +276,7 @@ fn dispatch_orders_listeners_and_isolates_monitor_writes() {
     for _ in 0..2 {
         let mut e = abi::PlayerChat::default();
         e.header.kind = abi::PLAYER_CHAT;
-        assert_eq!(table.dispatch(&mut e, &mut (), None), Status::OK);
+        assert_eq!(unsafe { table.dispatch(&mut e, &mut (), None) }, Status::OK);
         assert_eq!(e.header.flags, abi::CANCELLED);
         assert_eq!(e.header.kind, abi::PLAYER_CHAT);
         ORDER.with_borrow_mut(|order| {
@@ -277,9 +294,63 @@ fn dispatch_orders_listeners_and_isolates_monitor_writes() {
     let revoked = Lease::default();
     revoked.revoke();
     assert_eq!(
-        table.dispatch(&mut abi::PlayerChat::default(), &mut (), Some(&revoked)),
+        unsafe { table.dispatch(&mut abi::PlayerChat::default(), &mut (), Some(&revoked)) },
         Status::OK
     );
     ORDER.with_borrow(|order| assert!(order.is_empty()));
     assert_eq!(unsafe { runtime::game_tick(&mut 0) }, Status::NO_CONTEXT);
+}
+
+#[test]
+fn abandoning_a_ticket_revokes_context_and_retains_only_the_busy_plugin() {
+    use std::sync::{Barrier, OnceLock, atomic::AtomicI32};
+    static ENTERED: OnceLock<Barrier> = OnceLock::new();
+    static RELEASE: OnceLock<Barrier> = OnceLock::new();
+    static LATE: AtomicI32 = AtomicI32::new(-1);
+    static STOPPED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn wait(_: *mut abi::EventHeader, _: u64) -> Status {
+        ENTERED.get_or_init(|| Barrier::new(2)).wait();
+        RELEASE.get_or_init(|| Barrier::new(2)).wait();
+        LATE.store(unsafe { runtime::game_tick(&mut 0) }.0, Ordering::SeqCst);
+        Status::OK
+    }
+    unsafe extern "C" fn load(h: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        if current_callback().unwrap().0 == "busy" {
+            unsafe { (*h).listen.unwrap()(abi::PLAYER_JOIN, abi::NORMAL, 0, Some(wait), 0) }
+        } else {
+            Status::OK
+        }
+    }
+    extern "C" fn stop() -> Status {
+        let add = if current_callback().unwrap().0 == "busy" {
+            100
+        } else {
+            1
+        };
+        STOPPED.fetch_add(add, Ordering::SeqCst);
+        Status::OK
+    }
+    let desc = abi::PluginDescriptor {
+        on_load: Some(load),
+        on_disable: Some(stop),
+        ..DESCRIPTOR
+    };
+    let mut loader = Loader::default();
+    for id in ["quiet", "busy"] {
+        unsafe { loader.register(id, Path::new("."), &desc) }.unwrap();
+    }
+    let hooks = loader.freeze().unwrap();
+    hooks.enable();
+    let lease = Lease::default();
+    std::thread::scope(|s| {
+        s.spawn(|| unsafe {
+            hooks.dispatch(&mut abi::PlayerJoin::default(), &mut (), Some(&lease))
+        });
+        ENTERED.get_or_init(|| Barrier::new(2)).wait();
+        lease.revoke();
+        hooks.disable();
+        RELEASE.get_or_init(|| Barrier::new(2)).wait();
+    });
+    assert_eq!(LATE.load(Ordering::SeqCst), Status::NO_CONTEXT.0);
+    assert_eq!(STOPPED.load(Ordering::SeqCst), 1);
 }

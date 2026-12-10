@@ -50,13 +50,13 @@ pub enum Target {
 #[derive(Clone, Copy, Debug)]
 pub struct Scheduled {
     /// 插件装载序 / Plugin index.
-    pub plugin: usize,
+    pub(super) plugin: usize,
     /// 到期目标 / Target at execution.
     pub target: Target,
     /// 延时刻数 / Delay in ticks.
     pub delay: u32,
     /// 入口和不透明值 / Callbacks and cookie.
-    pub task: abi::Task,
+    task: abi::Task,
 }
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
@@ -217,7 +217,10 @@ impl HookTable {
     }
 
     /// 按冻结的顺序分发，每个监听器只可改取消位。 / Dispatch in frozen order, committing only cancellation.
-    pub fn dispatch<E: Event>(
+    ///
+    /// # Safety
+    /// 事件中的文本视图必须指向在分发期间有效的 UTF-8。 / Text views must remain valid UTF-8 for dispatch.
+    pub unsafe fn dispatch<E: Event>(
         &self,
         event: &mut E,
         ctx: &mut dyn Context,
@@ -230,9 +233,13 @@ impl HookTable {
                 continue;
             }
             let mut copy = *event;
-            copy.header().flags = flags;
+            *copy.header() = abi::EventHeader {
+                kind,
+                size: size_of::<E>() as u32,
+                flags,
+            };
             let status = self.callback(listener.plugin, usize::from(kind), ctx, lease, || unsafe {
-                (listener.call)(copy.header(), listener.user)
+                (listener.call)((&raw mut copy).cast(), listener.user)
             });
             if status == Status::INVALID && active(|s| s.is_some_and(|s| s.depth >= 8)) {
                 return status;

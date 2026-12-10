@@ -83,6 +83,10 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     let Some(home) = islands.parked().find(|island| island.id == into) else {
         return Borrow::World(BorrowClass::Other);
     };
+    if let Some(commands)=home.region.plugins.as_ref().and_then(|p|p.session.commands.as_ref())
+        && commands.graph.node(0).children.iter().any(|&i|matches!(&commands.graph.node(i).kind,mc_bamboo_command::graph::NodeKind::Literal(lit) if lit==root) && matches!(commands.actions[i],Some(crate::command::Action::Plugin(_)))) {
+        return Borrow::Islands(BTreeSet::from([into]),BorrowClass::Other);
+    }
     let source = source::of(&home.region, id);
     let level = source::level(&home.region, id);
     // 权限门（4.5 原文）：不够的解析一定失败，不能让没有权限的玩家随手让全服顿一下。

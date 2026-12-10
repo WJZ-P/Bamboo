@@ -174,6 +174,7 @@ mod player_totem;
 mod player_trial_effects;
 pub mod player_weapon;
 pub mod player_wind_charge;
+mod plugin;
 pub mod poi_query;
 mod portal_index;
 mod pos_map;

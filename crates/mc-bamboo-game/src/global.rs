@@ -172,6 +172,7 @@ impl RosterEntry {
 
 /// 不属于任何区块的状态。`WorldState` 里的随机序列没有 `Debug`。
 pub(crate) struct Global {
+    pub(crate) plugin_timers: crate::plugin::Timers,
     time: GameTime,
     /// 主世界时钟。官方初值；老存档从 `world_clocks.dat` 恢复。
     ///
@@ -451,6 +452,7 @@ pub(crate) fn with_shadow<W: AsMut<Region> + ?Sized, T>(
 impl Default for Global {
     fn default() -> Self {
         Self {
+            plugin_timers:Default::default(),
             time: GameTime::default(),
             clock: Clock::default(),
             end_clock: Clock::default(),

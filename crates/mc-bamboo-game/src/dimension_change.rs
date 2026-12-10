@@ -386,7 +386,7 @@ pub(crate) fn arrive(
     );
     let difficulty = region.global.difficulty_frames();
     region.links.send_frames(id, &difficulty);
-    crate::command::send_session(&mut region.links, id, permission_level, id.0);
+    crate::command::send_session(region, id, permission_level, id.0);
     // `connection.teleport(PositionMoveRotation.of(transition), relatives)` 和 `resetPosition`，
     // 然后 `addDuringTeleport`（`ChunkMap.addEntity` 发区块中心、排新视野）。
     // `connection.teleport(...)` and `resetPosition`, then `addDuringTeleport`

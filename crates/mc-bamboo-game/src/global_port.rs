@@ -36,6 +36,14 @@ use crate::{
 ///
 /// One change to global state the island hands to the master.
 pub(crate) enum GlobalEffect {
+    PluginMessage {
+        target: Option<PlayerId>,
+        content: mc_bamboo_protocol::text::Component,
+    },
+    PluginTask {
+        at: i64,
+        task: mc_bamboo_plugin::Scheduled,
+    },
     /// 激活的命令矿车在主控借区执行命令。 / Run the cart command with world access.
     RunMinecartCommand(mc_bamboo_blocks::entity::minecart::CommandActivation),
     /// 全局类命令（计划 4.4）：主控用权威的 `Global` 执行，失败反馈也在那时发出。
@@ -179,7 +187,8 @@ impl GlobalEffect {
     pub(crate) fn needs_other_players(&self) -> bool {
         !matches!(
             self,
-            Self::WanderingTraderData(_)
+            Self::PluginTask { .. }
+                | Self::WanderingTraderData(_)
                 | Self::InsertMaps(_)
                 | Self::MapTick(_)
                 | Self::FramedMapTick(_)
@@ -450,6 +459,10 @@ pub(crate) fn apply(global: &mut Global, region: &mut CommandWorld<'_>, effect: 
 
 fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: GlobalEffect) {
     match effect {
+        GlobalEffect::PluginMessage { target, content } => {
+            crate::plugin::deliver(region, target, &content)
+        }
+        GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::RunMinecartCommand(activation) => {
             crate::minecart_command::perform(global, region, activation);
         }
