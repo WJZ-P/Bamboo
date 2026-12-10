@@ -29,9 +29,16 @@ struct Routing(Api, std::sync::atomic::AtomicU64);
 impl Plugin for Routing {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.command("route", 0, 0)?;
-        reg.monitor(abi::PLAYER_JOIN, false, 0)?;
-        reg.monitor(abi::PLAYER_COMMAND, false, 0)?;
-        reg.monitor(abi::BLOCK_PLACE, false, 0)?;
+        for kind in [
+            abi::PLAYER_JOIN,
+            abi::PLAYER_QUIT,
+            abi::PLAYER_CHAT,
+            abi::PLAYER_COMMAND,
+            abi::BLOCK_BREAK,
+            abi::BLOCK_PLACE,
+        ] {
+            reg.monitor(kind, false, 0)?;
+        }
         Ok(Self(reg.api(), Default::default()))
     }
     fn on_enable(&self) -> Status {
@@ -46,7 +53,10 @@ impl Plugin for Routing {
                 }
                 "join"
             }
+            EventData::Quit if self.0.player_name(e.player)? == "Guest" => "quit",
+            EventData::Chat("across") => "chat",
             EventData::Command(_) => "command",
+            EventData::Break(_, _, _) if e.cancelled() => "break",
             EventData::Place(dim, pos, previous, _) => {
                 let remote = self.1.load(std::sync::atomic::Ordering::Relaxed);
                 if self.0.player_name(e.player)? != "Guest"
@@ -287,6 +297,18 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
         h.player_region(&c).chunks.block(marked),
         Some(blocks::GOLD_BLOCK)
     );
+    h.request(&c, PlayRequest::unsigned_chat("across"));
+    h.tick();
+    assert!(
+        elder
+            .take_frames()
+            .iter()
+            .any(|frame| frame.id == clientbound::PLAYER_CHAT)
+    );
+    h.inbox_sender()
+        .send(Inbound::Leave { player: c.id })
+        .unwrap();
+    h.tick();
     let samples = std::mem::take(&mut *SAMPLES.lock().unwrap());
     let mut order = Vec::new();
     for sample in samples {
@@ -317,10 +339,12 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
     let tasks: Vec<_> = order
         .iter()
         .copied()
-        .filter(|s| !matches!(*s, "join" | "command" | "clock" | "place"))
+        .filter(|s| matches!(*s, "foreign" | "retired" | "at" | "follow"))
         .collect();
     assert_eq!(tasks, ["foreign", "retired", "at", "follow"]);
-    assert!(order.contains(&"place"));
+    for event in ["join", "quit", "chat", "command", "break", "place"] {
+        assert!(order.contains(&event), "{event} missing in {order:?}");
+    }
     h.shut_down();
     order
 }
