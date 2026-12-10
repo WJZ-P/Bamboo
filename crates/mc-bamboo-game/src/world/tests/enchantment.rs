@@ -44,6 +44,18 @@ impl EnchantmentClient {
         }
     }
 
+    fn press_button(&mut self, harness: &mut Harness, button_id: i32) {
+        harness.request(
+            &self.client,
+            PlayRequest::ContainerButtonClick {
+                container_id: self.container,
+                button_id,
+            },
+        );
+        harness.tick();
+        self.receive_changes();
+    }
+
     fn quick_move(&mut self, harness: &mut Harness, slot: i16) {
         harness.request(
             &self.client,
@@ -158,15 +170,7 @@ fn real_enchantment_sends_offers_and_charges_for_the_selected_one() {
     assert_eq!(offers.data[2], 30);
     assert_eq!(menu.data.as_slice(), wire_data(&offers.data));
 
-    harness.request(
-        &menu.client,
-        PlayRequest::ContainerButtonClick {
-            container_id: menu.container,
-            button_id: 2,
-        },
-    );
-    harness.tick();
-    menu.receive_changes();
+    menu.press_button(&mut harness, 2);
     let player = harness.player(&menu.client);
     assert_eq!(player.experience.level, 27);
     assert_ne!(player.enchantment_seed, SEED);
@@ -216,4 +220,25 @@ fn real_enchantment_recounts_bookshelves_when_lapis_changes() {
         menu.data.as_slice(),
         wire_data(&fixed_offers(15).open().data)
     );
+}
+
+#[test]
+fn real_enchantment_button_checks_the_players_current_game_mode() {
+    let (mut harness, mut menu) = open_enchantment_table();
+    menu.quick_move(&mut harness, 29);
+    assert_eq!(menu.data[2], 30);
+    menu.press_button(&mut harness, 2);
+    assert_eq!(harness.player(&menu.client).enchantment_seed, SEED);
+    assert_eq!(harness.player(&menu.client).experience.level, 30);
+
+    let player = harness
+        .player_region(&menu.client)
+        .players
+        .get_mut(&menu.client.id)
+        .unwrap();
+    player.game_mode = GameMode::Creative;
+    player.experience.level = 0;
+    menu.press_button(&mut harness, 2);
+    assert_ne!(harness.player(&menu.client).enchantment_seed, SEED);
+    assert_eq!(menu.data[..3], [0, 0, 0]);
 }

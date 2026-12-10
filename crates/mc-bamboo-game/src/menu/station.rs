@@ -2562,29 +2562,30 @@ impl Station {
         list: &[enchantment::Instance],
         chunks: Option<&ChunkStore>,
     ) {
-        let mut enchanted = self.slots[0].clone();
-        let mut used = self.slots[1].clone();
-        // `onEnchantmentPerformed` 换新种子，官方从玩家自己的随机源取；种子由调用方传入。
-        if enchanted.item == items::BOOK {
-            enchanted = enchantment::transmute_book(&enchanted);
+        if self.slots[0].item == items::BOOK {
+            self.slots[0] = enchantment::transmute_book(&self.slots[0]);
+            self.refresh_current_enchantment(chunks);
         }
-        enchantment::enchant(&mut enchanted, list);
-        self.slots[0] = enchanted;
-        if !self.creative && !used.is_empty() {
-            used.count = (used.count - (button + 1)).max(0);
+        enchantment::enchant(&mut self.slots[0], list);
+        if !self.creative && !self.slots[1].is_empty() {
+            self.slots[1].count -= button + 1;
         }
-        self.slots[1] = if used.count <= 0 {
-            ItemStack::empty()
-        } else {
-            used
-        };
-        if let Some(slot) = self.data.get_mut(enchantment::SEED_SLOT) {
-            *slot = seed;
+        if self.slots[1].is_empty() {
+            self.slots[1] = ItemStack::empty();
+            self.refresh_current_enchantment(chunks);
         }
-        self.refresh_enchantment(&self.slots[0].clone(), chunks);
+        // 官方显式 setChanged，然后写入 onEnchantmentPerformed 换出的种子再刷新。
+        // Vanilla explicitly calls setChanged, then refreshes again with the new player seed.
+        self.refresh_current_enchantment(chunks);
+        self.data[enchantment::SEED_SLOT] = seed;
+        self.refresh_current_enchantment(chunks);
         if self.in_world {
             self.effects.push(WorldEffect::Enchant);
         }
+    }
+
+    fn refresh_current_enchantment(&mut self, chunks: Option<&ChunkStore>) {
+        self.refresh_enchantment(&self.slots[0].clone(), chunks);
     }
 
     fn official_get(&self, official: usize) -> ItemStack {
@@ -4086,6 +4087,7 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
     if let Some(station) = menu.station.as_mut() {
         if station.kind == Kind::Enchantment {
             if let Some(player) = region.players.get(&id) {
+                station.creative = player.game_mode == GameMode::Creative;
                 station.experience_level = player.experience.level;
             }
             // 官方只在 `getEnchantmentList` 非空时才 `onEnchantmentPerformed`：

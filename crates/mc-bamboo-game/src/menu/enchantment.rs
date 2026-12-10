@@ -33,10 +33,10 @@ pub(super) fn is_enchantable(stack: &ItemStack) -> bool {
     if resolved(stack, kinds::ENCHANTABLE).is_none() {
         return false;
     }
-    match resolved(stack, kinds::ENCHANTMENTS) {
-        Some(ComponentValue::Enchantments(levels)) => levels.is_empty(),
-        _ => true,
-    }
+    matches!(
+        resolved(stack, kinds::ENCHANTMENTS),
+        Some(ComponentValue::Enchantments(levels)) if levels.is_empty()
+    )
 }
 
 /// 官方 `getEnchantmentCost`。
@@ -340,6 +340,10 @@ mod tests {
     fn a_book_with_no_enchantments_can_be_enchanted() {
         assert!(is_enchantable(&ItemStack::new(items::BOOK, 1)));
         assert!(!is_enchantable(&ItemStack::new(items::STONE, 1)));
+
+        let mut sword = ItemStack::new(items::DIAMOND_SWORD, 1);
+        assign(&mut sword, kinds::ENCHANTMENTS, None);
+        assert!(!is_enchantable(&sword));
     }
 
     #[test]
@@ -349,6 +353,11 @@ mod tests {
             &mut stack,
             kinds::ENCHANTABLE,
             Some(ComponentValue::Enchantable(1)),
+        );
+        assign(
+            &mut stack,
+            kinds::ENCHANTMENTS,
+            Some(ComponentValue::Enchantments(Vec::new())),
         );
         assert!(is_enchantable(&stack));
 
