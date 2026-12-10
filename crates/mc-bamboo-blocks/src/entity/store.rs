@@ -2286,6 +2286,23 @@ impl EntityStore {
         })
     }
 
+    /// 按 uid 访问同步基准，再把生物的待发速度标记交给追踪器。首次跟踪也能看到本刻的标记。
+    /// Visit each baseline in uid order before publishing pending velocity marks, including
+    /// those on newly tracked mobs.
+    pub fn publish_tracking_changes(&mut self, mut baseline: impl FnMut(&EntityPublic)) {
+        for &slot in self.index.values() {
+            let Some(row) = self.slots[slot].as_mut() else {
+                continue;
+            };
+            baseline(&row.public);
+            if let KindState::Mob(mob) = &mut row.state.kind
+                && std::mem::take(&mut mob.hurt_marked)
+            {
+                row.public.outside_sync.hurt = row.public.outside_sync.hurt.wrapping_add(1);
+            }
+        }
+    }
+
     /// 按 uid 升序遍历公开数据。
     pub fn iter_public(&self) -> impl Iterator<Item = &EntityPublic> + '_ {
         self.index

@@ -2537,3 +2537,32 @@ fn outside_pushes_sync_between_update_intervals() {
     push(&mut pair, uid, true);
     assert!(motion_sent(&mut pair), "a counted push syncs at once");
 }
+
+#[test]
+fn hurt_mob_sends_the_same_velocity_frame_twice_then_consumes_the_mark() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    let mut pair = Pair::new(2, &[(1, 0.5, 0.5, 2)]);
+    pair.settle_chunks();
+    let uid = pair.spawn_entity(Entity::by_mob_type(
+        MobType::Cow,
+        Vec3::new(1.5, -60.0, 0.5),
+    ));
+    pair.step();
+    let movement = Vec3::new(0.25, 0.4, -0.5);
+    pair.edit(uid, |entity| {
+        entity.delta = movement;
+        let mob = entity.kind.mob_mut().unwrap();
+        mob.needs_sync = true;
+        mob.hurt_marked = true;
+    });
+    let velocity = encode_frames(&SetEntityMotion {
+        entity_id: uid,
+        movement,
+    });
+    assert_eq!(pair.step().0[0].1, velocity.repeat(2));
+    assert!(pair.step().0[0].1.is_empty());
+    pair.edit(uid, |entity| {
+        entity.kind.mob_mut().unwrap().hurt_marked = true
+    });
+    assert_eq!(pair.step().0[0].1, velocity);
+}

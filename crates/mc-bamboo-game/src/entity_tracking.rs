@@ -4122,20 +4122,14 @@ fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Regi
     let mut missing = Vec::new();
     {
         let mut keys = region.entity_tracking.tracked.keys().copied().peekable();
-        for public in region.entities.iter_public() {
+        region.entities.publish_tracking_changes(|public| {
             while keys.next_if(|&id| id < public.uid).is_some() {}
             if keys.peek() != Some(&public.uid) {
-                missing.push(public.uid);
+                missing.push((public.uid, TrackedEntity::new(&Snapshot::of(public))));
             }
-        }
+        });
     }
-    for uid in missing {
-        let public = region.entities.public_at(uid).expect("刚在表里看到");
-        region
-            .entity_tracking
-            .tracked
-            .insert(uid, TrackedEntity::new(&Snapshot::of(public)));
-    }
+    region.entity_tracking.tracked.extend(missing);
 }
 
 /// tick 第 6 阶段：世界实体的配对、同步和移除。对应 `ChunkMap.tick`。

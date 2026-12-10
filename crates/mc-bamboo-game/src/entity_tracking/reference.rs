@@ -23,6 +23,13 @@ pub(super) fn sync_reference(region: &mut Region) {
 
 fn sync_reference_with_port(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     prepare_reference(port, region);
+    region.entities.publish_tracking_changes(|public| {
+        region
+            .entity_tracking
+            .tracked
+            .entry(public.uid)
+            .or_insert_with(|| TrackedEntity::new(&Snapshot::of(public)));
+    });
     let rows: Vec<EntityPublic> = region
         .entities
         .iter()
@@ -35,9 +42,6 @@ fn sync_reference_with_port(port: &mut crate::global_port::GlobalPort<'_>, regio
     for snapshot in &snapshots {
         let framed_effect = {
             let tracked = &mut region.entity_tracking.tracked;
-            tracked
-                .entry(snapshot.id)
-                .or_insert_with(|| TrackedEntity::new(snapshot));
             let tracked = tracked.get_mut(&snapshot.id).expect("刚放进去");
             update_pairings_full_scan(
                 &region.players,
