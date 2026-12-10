@@ -183,14 +183,18 @@ pub(crate) fn restore(
     Some(uid)
 }
 
-/// `ThrownEnderpearl.tick` 开头：主人死了且 `ender_pearls_vanish_on_death` 为真
-/// 就丢弃珍珠。官方条件是 `!isAlive() && !wonGame`；Bamboo 没有终末之诗，
-/// 所以只看 `dead`（`ServerPlayer.dead`，也就是死亡流程已开始）。
+/// 在主人维度检查死亡规则；片尾中的玩家仍保留珍珠。
+/// Check the death rule in the owner's dimension. Players in the credits retain their pearls.
 pub(crate) fn remove_dead_owners_pearls(region: &mut Region, vanish: bool) {
     let doomed: Vec<(i32, [u8; 16])> = region
         .players
         .iter()
-        .filter(|(_, player)| vanish && player.dead && !player.ender_pearls.is_empty())
+        .filter(|(_, player)| {
+            vanish
+                && (player.dead || player.health.health <= 0.0)
+                && !player.won_game
+                && !player.ender_pearls.is_empty()
+        })
         .flat_map(|(_, player)| {
             let uuid = *player.uuid.as_bytes();
             player
@@ -201,7 +205,14 @@ pub(crate) fn remove_dead_owners_pearls(region: &mut Region, vanish: bool) {
         })
         .collect();
     for (uid, uuid) in doomed {
-        region.edit_entity(uid, |entity| entity.removed = true);
+        if region
+            .edit_entity(uid, |entity| entity.removed = true)
+            .is_none()
+        {
+            region.entities.pearl_events.push(
+                mc_bamboo_blocks::entity::thrown_egg::PearlEvent::OwnerDied { uid, owner: uuid },
+            );
+        }
         unregister(region, uuid, uid);
     }
 }

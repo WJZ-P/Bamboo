@@ -2651,3 +2651,46 @@ fn remote_pearl_round_trips_through_logout_and_login() {
         matches!(&pearl.kind,mc_bamboo_blocks::entity::EntityKind::Egg(egg) if egg.owner == Some(rejoin.id.0) && egg.owner_uuid == Some(*client.uuid.as_bytes()))
     );
 }
+
+#[test]
+fn dead_remote_pearl_owner_uses_the_owner_rule_and_credits_state() {
+    let (mut server, client) = precise_world();
+    let chunk = ChunkPos::new(0, 0);
+    load_in(&mut server, DimId::Overworld, chunk);
+    let uid = hovering_pearl(
+        region_of(&mut server, client.id),
+        &client,
+        Vec3::new(4.5, 131.0, 5.5),
+    );
+    server.tick();
+    run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp @s 8.5 100 8.5",
+    );
+    for (won, vanish, alive) in [
+        (false, false, true),
+        (true, true, true),
+        (false, true, false),
+    ] {
+        let region = region_of(&mut server, client.id);
+        let player = region.players.get_mut(&client.id).unwrap();
+        player.dead = true;
+        player.won_game = won;
+        crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
+        server.world.process_transits();
+        assert_eq!(
+            player_mut(&mut server, client.id)
+                .ender_pearls
+                .contains(&uid),
+            alive
+        );
+        assert_eq!(
+            region_holding(&mut server, DimId::Overworld, chunk)
+                .entities
+                .public_at(uid)
+                .is_some(),
+            alive
+        );
+    }
+}

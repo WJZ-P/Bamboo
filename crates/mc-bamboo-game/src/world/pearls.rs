@@ -28,6 +28,7 @@ struct RegisteredPearl {
 #[derive(Default)]
 pub(super) struct PearlTickets {
     loads: Vec<(PlayerId, DimId, EntityRow)>,
+    dead_owner_pearls: BTreeMap<i32, PlayerId>,
     end_returns: BTreeMap<i32, ([u8; 16], RegionId)>,
     hits: Vec<(PlayerId, DimId, PearlLanding)>,
     registered: BTreeMap<i32, RegisteredPearl>,
@@ -62,6 +63,15 @@ impl World {
         for (island, event) in events {
             let dim = dim_of(island);
             match event {
+                PearlEvent::OwnerDied { uid, owner } => {
+                    if let Some(id) = self
+                        .master
+                        .global
+                        .player_with_uuid(uuid::Uuid::from_bytes(owner))
+                    {
+                        self.master.pearl_tickets.dead_owner_pearls.insert(uid, id);
+                    }
+                }
                 PearlEvent::PortalTicket(chunk) => ops[dim].push(TicketOp::WithRadius {
                     ty: TicketType::Portal,
                     pos: chunk,
@@ -126,6 +136,31 @@ impl World {
             }
         }
         self.place_pearl_tickets(ops);
+        for (uid, owner) in std::mem::take(&mut self.master.pearl_tickets.dead_owner_pearls) {
+            let Some(p) = self
+                .master
+                .pearl_tickets
+                .registered
+                .get(&uid)
+                .filter(|p| p.owner == owner)
+            else {
+                continue;
+            };
+            let holder = self
+                .master
+                .host
+                .get_mut(p.dim)
+                .and_then(|h| h.island_of(p.chunk))
+                .unwrap_or(p.island);
+            if self.islands.contains(holder) && !self.islands.is_parked(holder) {
+                self.master
+                    .pearl_tickets
+                    .dead_owner_pearls
+                    .insert(uid, owner);
+            } else {
+                self.remove_registered_pearl(uid, true);
+            }
+        }
     }
 
     fn record_pearl(&mut self, uid: i32, mut entry: RegisteredPearl, refresh: bool) {
@@ -559,7 +594,7 @@ impl World {
             .filter_map(|(&uid, p)| (p.owner == owner).then_some(uid))
             .collect();
         for uid in ids {
-            self.remove_registered_pearl(uid);
+            self.remove_registered_pearl(uid, false);
         }
         self.master
             .pearl_tickets
@@ -571,9 +606,21 @@ impl World {
             .retain(|(id, _, _)| *id != owner);
     }
 
-    fn remove_registered_pearl(&mut self, uid: i32) {
+    fn remove_registered_pearl(&mut self, uid: i32, destroyed: bool) {
         for island in self.islands.parked_mut() {
-            island.region.entities.unload(uid);
+            if let Some(chunk) = island
+                .region
+                .entities
+                .public_at(uid)
+                .map(|p| p.chunk_position())
+            {
+                if destroyed {
+                    island.region.entities.remove(uid);
+                } else {
+                    island.region.entities.unload(uid);
+                }
+                island.region.dirty.mark_entities(chunk);
+            }
             for d in &mut island.region.dimension_departures {
                 remove_traveling_pearl(uid, &mut d.rows, &mut d.players);
             }

@@ -170,6 +170,8 @@ pub enum PearlEvent {
         owner: [u8; 16],
         chunk: mc_bamboo_core::ChunkPos,
     },
+    /// 主人死亡且本维度的规则要求移除。 / The owner's death rule discards a remote pearl.
+    OwnerDied { uid: EntityUid, owner: [u8; 16] },
     /// 离开实体表。 / Left the entity table.
     Remove(EntityUid),
     /// 珍珠成功传送后在目的地挂门票。 / Place a portal ticket after teleporting.
