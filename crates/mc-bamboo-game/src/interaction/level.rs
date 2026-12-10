@@ -55,6 +55,8 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) chunks: ChunkStoreMut<'a>,
     /// POI 表和 `chunks` 平级：方块写入时同刻登记 / 注销；查询走这一份。
     pub(crate) poi: &'a mut PoiStore,
+    pub(crate) remote_poi_releases:
+        &'a mut Vec<mc_bamboo_blocks::entity::mob::villager::RememberedPoi>,
     pub(crate) changes: &'a mut BlockChanges,
     /// 方块实体从物品带来的组件，换了方块就丢，见 [`crate::block_items`]。
     pub(crate) block_items: &'a mut crate::pos_map::PosMap<ComponentPatch>,
@@ -1411,6 +1413,19 @@ impl Level for RegionLevel<'_> {
                 1,
             )
             .is_some()
+    }
+
+    fn release_remembered_poi(
+        &mut self,
+        poi: mc_bamboo_blocks::entity::mob::villager::RememberedPoi,
+    ) {
+        if self.dimension().dim == poi.dimension && self.chunks.is_loaded(poi.pos.chunk()) {
+            if self.poi.exists(poi.pos, |kind| poi.matches(kind)) {
+                self.poi.release(poi.pos);
+            }
+        } else {
+            self.remote_poi_releases.push(poi);
+        }
     }
 
     fn poi_release(&mut self, pos: BlockPos) -> bool {

@@ -1361,6 +1361,15 @@ impl DirectorHost {
         self.paced_writes_held = held;
     }
 
+    /// POI 归还只读取已有的列，包含正在交还或等写盘的列。
+    /// A POI release may load an existing column, including one being reclaimed or saved.
+    pub(crate) fn has_column_for_poi(&self, pos: ChunkPos) -> bool {
+        self.assert_real_host();
+        self.director.owner_at(pos).is_some()
+            || self.parking.contains(pos)
+            || self.io.as_ref().is_some_and(|io| io.has_chunk(pos))
+    }
+
     /// 这个位置的盒子是不是还停放着（卸载写盘的回执没到）。
     ///
     /// Whether this position's box is still parked (its unload write is not

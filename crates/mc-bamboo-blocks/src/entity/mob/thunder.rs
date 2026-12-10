@@ -31,10 +31,11 @@ use crate::{
 /// or sword) and `setPersistenceRequired`; it joins the world and the pig is discarded. A
 /// removed pig returns false (vanilla `convertTo` returns null and the parent runs).
 pub fn pig_to_zombified_piglin(world: &mut World, uid: i32) -> bool {
-    let Some(pig) = world.entity(uid) else {
+    let Some(mut pig) = world.entities_mut().take_entity(uid) else {
         return false;
     };
     if pig.removed {
+        world.depart_taken_entity(&pig);
         return false;
     }
     let mut piglin = world.prepare_entity(Entity::by_mob_type(
@@ -49,10 +50,8 @@ pub fn pig_to_zombified_piglin(world: &mut World, uid: i32) -> bool {
             preserve_can_pick_up_loot: true,
         },
     );
-    let mut spear = false;
-    world.with_entity_mut(uid, &mut |entity| {
-        spear = entity.random.next_int_bounded(20) == 0;
-    });
+    conversion::transfer_single_links(world, &mut pig, &mut piglin);
+    let spear = pig.random.next_int_bounded(20) == 0;
     piglin.with_mob(|_, mob| {
         let item = if spear {
             mc_bamboo_data::items::GOLDEN_SPEAR
@@ -64,7 +63,8 @@ pub fn pig_to_zombified_piglin(world: &mut World, uid: i32) -> bool {
         mob.persistence_required = true;
     });
     world.add_prepared_entity(piglin);
-    world.with_entity_mut(uid, &mut |entity| entity.discard());
+    pig.discard();
+    world.depart_taken_entity(&pig);
     true
 }
 
@@ -73,10 +73,11 @@ pub fn pig_to_zombified_piglin(world: &mut World, uid: i32) -> bool {
 /// `Villager.thunderHit`: finalize the converted witch, make her persistent and release the
 /// villager's POI tickets.
 pub(in crate::entity) fn villager_to_witch(world: &mut World, uid: i32) -> bool {
-    let Some(mut villager) = world.entity(uid) else {
+    let Some(mut villager) = world.entities_mut().take_entity(uid) else {
         return false;
     };
     if villager.removed {
+        world.depart_taken_entity(&villager);
         return false;
     }
     let mut witch = world.prepare_entity(Entity::by_mob_type(MobType::Witch, Vec3::default()));
@@ -88,13 +89,15 @@ pub(in crate::entity) fn villager_to_witch(world: &mut World, uid: i32) -> bool 
             preserve_can_pick_up_loot: false,
         },
     );
+    conversion::transfer_single_links(world, &mut villager, &mut witch);
     spawn::finalize_spawn(world, MobType::Witch, &mut witch, SpawnReason::Conversion);
     witch.with_mob(|_, mob| mob.persistence_required = true);
 
     let mut ctx = PreciseCtx::new(world, uid);
     villager.with_mob(|me, mob| villager::release_all_pois(me, mob, &mut ctx));
     world.add_prepared_entity(witch);
-    world.with_entity_mut(uid, &mut |entity| entity.discard());
+    villager.discard();
+    world.depart_taken_entity(&villager);
     true
 }
 

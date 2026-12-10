@@ -2584,6 +2584,7 @@ pub enum Command {
         from: Box<super::mob::Mob>,
         half_size: i32,
         children: Vec<super::mob::slime::SplitChild>,
+        leash_drop: Option<super::mob::leash::LeashDrop>,
     },
     /// 试炼效果的落地（编织放网、盘旋风爆、渗浆生史莱姆、寄生生蠹虫），取数已经在发出者身上
     /// 做完。
@@ -2879,6 +2880,8 @@ pub enum Command {
     /// `PoiManager.release`：归还 `pos` 处 POI 的一张票。
     ///
     /// `PoiManager.release`: releases one ticket for the POI at `pos`.
+    ReleaseRememberedPoi(super::mob::villager::RememberedPoi),
+    /// 归还本地 POI。 / Release a local POI.
     PoiRelease {
         pos: BlockPos,
     },
@@ -4102,7 +4105,8 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             from,
             half_size,
             children,
-        } => super::mob::slime::apply_split(me, &from, half_size, &children, world),
+            leash_drop,
+        } => super::mob::slime::apply_split(me, &from, half_size, &children, leash_drop, world),
         Command::TrialEffect(command) => super::mob::trial_effects::apply(me, world, command),
         Command::TrampleTurtleEgg { pos, chance } => {
             super::landing::trample_turtle_egg(world, pos, chance);
@@ -4352,6 +4356,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::SetDoorOpen { pos, open } => {
             crate::behaviour::building::set_door_open(world, pos, open, me.id);
         }
+        Command::ReleaseRememberedPoi(poi) => world.level_mut().release_remembered_poi(poi),
         Command::PoiRelease { pos } => {
             let _ = world.poi_release(pos);
         }

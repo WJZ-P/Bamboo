@@ -882,6 +882,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::OpenCommandBlock { .. } => 18,
         Effect::RidingEvents(_) => 66,
         Effect::StartedRiding { .. } => 70,
+        Effect::TransferPlayerRide { .. } => 71,
         Effect::PassengerFall { .. } => 67,
         Effect::UpdateSleepingPlayerList => 63,
         Effect::StructureBlockPlaced { .. } => 64,
@@ -1416,6 +1417,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         }
         Effect::EndPortalTransit { entity } => entity.hash(&mut hasher),
         Effect::StartedRiding { vehicle } => vehicle.hash(&mut hasher),
+        Effect::TransferPlayerRide { player, from, to } => (player, from, to).hash(&mut hasher),
         Effect::ResolveThrownPickup {
             thrower,
             ref stack,
@@ -3521,6 +3523,11 @@ impl Level for Recording<'_> {
         let value = self.level.poi_take(pos, type_mask);
         self.fact_write(pos, 39, (type_mask, value));
         value
+    }
+
+    fn release_remembered_poi(&mut self, poi: crate::entity::mob::villager::RememberedPoi) {
+        self.fact_write(poi.pos, 40, (poi.dimension, poi.mask));
+        self.level.release_remembered_poi(poi);
     }
 
     fn poi_release(&mut self, pos: BlockPos) -> bool {

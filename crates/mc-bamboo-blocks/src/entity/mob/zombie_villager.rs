@@ -341,6 +341,37 @@ pub fn after_cure(me: &mut Entity, mob: &mut Mob) {
     super::villager_ai::refresh_brain_offline(me, mob);
 }
 
+/// 治疗回调把绑定装备放进村民背包，并在旧实体处掉落带保留标记的其余装备。
+/// The cure callback puts bound gear in the villager inventory and drops other preserved gear at the source.
+pub(super) fn restore_cured_equipment(
+    old: &Mob,
+    new: &mut Mob,
+    world: &mut crate::World,
+    position: mc_bamboo_core::Vec3,
+) {
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+    for slot in super::equipment::SLOTS {
+        let stack = old.equipment.get(slot);
+        if stack.is_empty() {
+            continue;
+        }
+        if super::equipment::has_prevent_armor_change(stack) {
+            let index = match slot {
+                EquipmentSlot::MainHand
+                | EquipmentSlot::Feet
+                | EquipmentSlot::Body
+                | EquipmentSlot::Saddle => 0,
+                EquipmentSlot::OffHand | EquipmentSlot::Legs => 1,
+                EquipmentSlot::Chest => 2,
+                EquipmentSlot::Head => 3,
+            };
+            new.villager.inventory.set(index, stack.clone());
+        } else if old.equipment.is_preserved(slot) {
+            world.spawn_at_location(position, stack.clone());
+        }
+    }
+}
+
 /// `ZombieVillager.getVoicePitch()`：幼年基础音高 2.0，成年 1.0。
 ///
 /// `ZombieVillager.getVoicePitch()`: base pitch 2.0 for babies, 1.0 for adults.

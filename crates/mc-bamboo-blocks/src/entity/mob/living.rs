@@ -264,7 +264,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     }
     // `Zombie.tick` 结尾的 `drowningTracker.tick()`，在 `super.tick()` 之后。
     // The `drowningTracker.tick()` at the end of `Zombie.tick`, after `super.tick()`.
-    if mob.mob_type == super::MobType::Zombie {
+    if matches!(mob.mob_type, super::MobType::Zombie | super::MobType::Husk) {
         super::drowned::tick_drowning(me, mob, ctx);
     }
     // `Spider.tick` 在 `super.tick()` 之后把这一刻的 `horizontalCollision` 写进攀爬标志。

@@ -7890,6 +7890,7 @@ mod tests {
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
                 | Effect::RidingEvents(_)
+                | Effect::TransferPlayerRide { .. }
                 | Effect::StartedRiding { .. }
                 | Effect::PassengerFall { .. }
                 | Effect::StructureBlockPlaced { .. }

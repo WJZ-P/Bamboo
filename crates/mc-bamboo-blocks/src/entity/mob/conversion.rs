@@ -15,7 +15,7 @@
 use mc_bamboo_core::Vec3;
 use mc_bamboo_nbt::Tag;
 
-use super::{Mob, MobType, equipment::SLOTS, living, spawn};
+use super::{Mob, MobType, brain::memory::MemoryType, equipment::SLOTS, living, spawn};
 use crate::{
     archive::tag,
     entity::{
@@ -157,7 +157,7 @@ pub(super) fn tick_freezing(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
 /// in its tick; this creates the target, moves the state, adds it to the world and then
 /// plays the conversion level event.
 pub(crate) fn apply_convert(
-    me: &Entity,
+    me: &mut Entity,
     from: &Mob,
     to: MobType,
     level_event: i32,
@@ -167,18 +167,22 @@ pub(crate) fn apply_convert(
     // `EntityType.create`：构造函数取种子、UUID 和朝向，和 `/summon` 同一条路。
     // `EntityType.create`: the constructor draws the seed, UUID and facing as `/summon` does.
     let mut entity = world.prepare_entity(Entity::by_mob_type(to, Vec3::default()));
-    // `ConversionType.SINGLE.convert`：`copyPosition` 就是 `snapTo`。
-    // `ConversionType.SINGLE.convert`: `copyPosition` is a `snapTo`.
-    spawn::snap_to(&mut entity, me.position, me.y_rot, from.x_rot);
-    entity.delta = me.delta;
-    entity.fall_distance = me.fall_distance;
-    entity.on_ground = me.on_ground;
+    let cure = from.mob_type == MobType::ZombieVillager && to == MobType::Villager;
+    copy_single(
+        me,
+        from,
+        &mut entity,
+        ConversionParams {
+            keep_equipment: !cure,
+            preserve_can_pick_up_loot: !cure && from.mob_type != MobType::Hoglin,
+        },
+    );
+    transfer_single_links(world, me, &mut entity);
     // `ZombieVillager.finishConversion`：`getPlayerByUUID(conversionStarter)` 是在线玩家才
     // 发进度和 `ZOMBIE_VILLAGER_CURED` 声望。
     // `ZombieVillager.finishConversion`: the advancement and the `ZOMBIE_VILLAGER_CURED`
     // reputation only fire when `getPlayerByUUID(conversionStarter)` is an online player.
-    let curer_online = from.mob_type == MobType::ZombieVillager
-        && to == MobType::Villager
+    let curer_online = cure
         && from.zombie_villager.conversion_player.is_some_and(|uuid| {
             let mut found = false;
             crate::entity::ctx::BlockView::for_each_player(&*world, &mut |player| {
@@ -187,7 +191,6 @@ pub(crate) fn apply_convert(
             found
         });
     entity.with_mob(|me, mob| {
-        copy_state(from, mob);
         // `ZombieVillager` 与 `Villager` 的互转：官方的 `AfterConversion` 把
         // `VillagerData` / `Gossips` / `Offers` / `Xp` 和 finalized 一起搬过去。
         //
@@ -201,7 +204,7 @@ pub(crate) fn apply_convert(
         ) {
             super::zombie_villager::copy_villager_state(from, mob);
         }
-        if to == super::MobType::Villager && from.mob_type == super::MobType::ZombieVillager {
+        if cure {
             if let Some(player) = from.zombie_villager.conversion_player {
                 mob.events
                     .push(super::MobEvent::CuredZombieVillager { player });
@@ -218,6 +221,7 @@ pub(crate) fn apply_convert(
             // Cure complete: the new villager gets 200 ticks of nausea. The
             // player's advancement trigger is emitted by the game layer from
             // `ConversionPlayer`; the reputation went into the gossip above.
+            super::zombie_villager::restore_cured_equipment(from, mob, world, me.position);
             super::zombie_villager::after_cure(me, mob);
         }
         // `Hoglin.finishConversion` 和 `AbstractPiglin.finishConversion` 的
@@ -295,75 +299,6 @@ pub(crate) fn apply_convert(
     }
 }
 
-/// `SINGLE.convert` 里装备以下的部分加 `convertCommon`。乘客、载具、睡觉位置和队伍
-/// Bamboo 没有建模；拴绳和官方一样不在转化时转移。
-///
-/// The part of `SINGLE.convert` from the equipment on, plus `convertCommon`. Passengers,
-/// vehicles, sleeping positions and teams are not modelled; leashes are not carried
-/// over, matching vanilla.
-fn copy_state(from: &Mob, to: &mut Mob) {
-    for slot in SLOTS {
-        let stack = from.equipment.get(slot);
-        if !stack.is_empty() {
-            to.equipment.set(slot, stack.clone());
-            to.equipment
-                .set_drop_chance(slot, from.equipment.drop_chance(slot));
-        }
-    }
-    to.fall_flying = from.fall_flying;
-    to.last_hurt_by_player_memory_time = from.last_hurt_by_player_memory_time;
-    to.hurt_time = from.hurt_time;
-    to.y_body_rot = from.y_body_rot;
-    copy_common(from, to, true);
-}
-
-/// `ConversionType.convertCommon`：两种转化共用的部分。`SPLIT_ON_DEATH`（史莱姆分裂）只跑
-/// 这一段。`preserve_can_pick_up_loot` 是 `ConversionParams.preserveCanPickUpLoot`。
-/// `setSharedFlagOnFire` 有意略过：着火标志由剩余火焰刻数推出来。
-///
-/// `ConversionType.convertCommon`: the part both conversion types share; `SPLIT_ON_DEATH`
-/// (slime splitting) runs only this. `preserve_can_pick_up_loot` is
-/// `ConversionParams.preserveCanPickUpLoot`. `setSharedFlagOnFire` is deliberately skipped:
-/// the fire flag derives from the remaining fire ticks.
-pub(super) fn copy_common(from: &Mob, to: &mut Mob, preserve_can_pick_up_loot: bool) {
-    to.absorption = from.absorption;
-    for effect in from.effects.entries() {
-        living::add_effect(to, effect);
-    }
-    if from.is_baby() && to.mob_type.uses_baby_metadata() {
-        to.set_zombie_baby(true);
-    }
-    if preserve_can_pick_up_loot {
-        to.can_pick_up_loot = from.can_pick_up_loot;
-    }
-    to.left_handed = from.left_handed;
-    to.no_ai = from.no_ai;
-    to.persistence_required |= from.persistence_required;
-    to.custom_name_visible = from.custom_name_visible;
-    to.invulnerable = from.invulnerable;
-    to.invulnerable_time = from.invulnerable_time;
-    to.no_gravity = from.no_gravity;
-    to.portal_cooldown = from.portal_cooldown;
-    to.silent = from.silent;
-    for name in &from.tags {
-        if to.tags.len() < MAX_ENTITY_TAGS && !to.tags.contains(name) {
-            to.tags.push(name.clone());
-        }
-    }
-    // `COMPONENTS_TO_COPY`：`custom_name` 和 `custom_data`（存档里的 `data`）。
-    // `COMPONENTS_TO_COPY`: `custom_name` and `custom_data` (the saved `data` key).
-    if from.custom_name.is_some() {
-        to.custom_name.clone_from(&from.custom_name);
-    }
-    if let Some(data) = from.passthrough.iter().find(|(key, _)| key == "data") {
-        to.passthrough.retain(|(key, _)| key != "data");
-        to.passthrough.push(data.clone());
-    }
-    if from.can_break_doors && to.mob_type.uses_baby_metadata() {
-        to.can_break_doors = true;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,6 +323,69 @@ mod tests {
         assert!(tracker.tick(true, 140, 300));
         assert!(!tracker.tick(false, 140, 300));
         assert_eq!((tracker.affliction_time, tracker.converting), (-1, false));
+    }
+
+    #[test]
+    fn submerged_husk_becomes_a_zombie_and_plays_1041() {
+        use crate::{BlockState, BlockTicks, testing::TestLevel};
+        use mc_bamboo_core::BlockPos;
+
+        let mut level = TestLevel::new();
+        for y in 64..=66 {
+            level.set(
+                BlockPos::new(0, y, 0),
+                BlockState(mc_bamboo_data::blocks::WATER),
+            );
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut husk = Entity::by_mob_type(MobType::Husk, Vec3::new(0.5, 64.0, 0.5));
+        husk.with_mob(|_, mob| mob.drown_conversion.start(0));
+        let id = world.spawn_entity(husk);
+        world.tick_entities();
+        assert!(world.entity(id).is_none());
+        assert_eq!(
+            world.entity(id + 1).unwrap().kind.mob().unwrap().mob_type,
+            MobType::Zombie
+        );
+        assert!(
+            world
+                .into_effects()
+                .iter()
+                .any(|effect| matches!(effect, crate::Effect::LevelEvent { event: 1041, .. }))
+        );
+    }
+
+    #[test]
+    fn converting_hoglin_keeps_its_leash_and_sleeping_position() {
+        use super::super::leash::{self, LeashDelayed};
+        use crate::{BlockTicks, testing::TestLevel};
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let holder = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::default()));
+        let target = world.entity(holder).unwrap();
+        let mut source = Entity::by_mob_type(MobType::Hoglin, Vec3::default());
+        let bed = mc_bamboo_core::BlockPos::new(1, 64, 3);
+        source.with_mob(|_, mob| {
+            mob.villager.sleeping_pos = Some(bed);
+            leash::set_leashed_to(mob, holder, LeashDelayed::Entity(target.uuid));
+            mob.can_pick_up_loot = true;
+        });
+        apply_convert(
+            &mut source.clone(),
+            source.kind.mob().unwrap(),
+            MobType::Zoglin,
+            NO_LEVEL_EVENT,
+            false,
+            &mut world,
+        );
+        let result = world.entity(holder + 1).unwrap();
+        let mob = result.kind.mob().unwrap();
+        assert_eq!(leash::leash_holder(mob), Some(holder));
+        assert_eq!(mob.villager.sleeping_pos, Some(bed));
+        assert!(!mob.can_pick_up_loot);
     }
 
     #[test]
@@ -430,13 +428,19 @@ pub(crate) fn convert_single(from: &Entity, to: &mut Entity, params: ConversionP
     let Some(old) = from.kind.mob() else {
         return;
     };
+    copy_single(from, old, to, params);
+}
+
+/// 为正在 tick 或已从表中取出的源实体复制单体转化状态。
+/// Copy single-conversion state while the source mob may be checked out for its tick.
+pub(super) fn copy_single(from: &Entity, old: &Mob, to: &mut Entity, params: ConversionParams) {
     spawn::snap_to(to, from.position, from.y_rot, old.x_rot);
     to.delta = from.delta;
     to.fall_distance = from.fall_distance;
     to.on_ground = from.on_ground;
     to.with_mob(|me, mob| {
         if params.keep_equipment {
-            for slot in super::equipment::SLOTS {
+            for slot in SLOTS {
                 let stack = old.equipment.get(slot);
                 if !stack.is_empty() {
                     mob.equipment.set(slot, stack.clone());
@@ -449,18 +453,147 @@ pub(crate) fn convert_single(from: &Entity, to: &mut Entity, params: ConversionP
         mob.last_hurt_by_player_memory_time = old.last_hurt_by_player_memory_time;
         mob.hurt_time = old.hurt_time;
         mob.y_body_rot = old.y_body_rot;
-        convert_common(old, me, mob, params);
+        if let Some(pos) = old.villager.sleeping_pos {
+            mob.villager.sleeping_pos = Some(pos);
+        }
+        if let Some(leash) = &old.leash
+            && let Some(holder) = leash.holder
+        {
+            super::leash::set_leashed_to(mob, holder, leash.attachment.clone());
+        }
+        convert_common(from, old, me, mob, params.preserve_can_pick_up_loot);
     });
+}
+
+/// 把首乘客从源实体摘下。表外的玩家在游戏层完成下车和重新挂接。
+/// Detach the first rider. The game layer completes a player's dismount and remount.
+pub(super) fn transfer_first_passenger(
+    world: &mut World,
+    source: &mut Entity,
+    target: Option<&mut Entity>,
+) {
+    use crate::entity::{FIRST_ENTITY_ID, riding};
+
+    let Some(&uid) = source.passengers.first() else {
+        return;
+    };
+    source.passengers.remove_uid(uid);
+    let player = uid < FIRST_ENTITY_ID;
+    let mount = if player {
+        let Some(view) = world.level().player_view(uid) else {
+            return;
+        };
+        target.is_some() && !view.sneaking
+    } else {
+        let mut linked = false;
+        world.with_entity_mut(uid, &mut |rider| {
+            if rider.vehicle == Some(source.id) && !rider.removed {
+                linked = true;
+                riding::dismount(rider, None);
+                if let Some(to) = target.as_deref() {
+                    rider.boarding_cooldown = 0;
+                    rider.vehicle = Some(to.id);
+                }
+            }
+        });
+        if !linked {
+            return;
+        }
+        target.is_some()
+    };
+    world.dismount_events(&[uid], source.position, true);
+    if let Some(to) = target.filter(|_| mount) {
+        riding::add_passenger(&mut to.passengers, uid, player);
+        if player {
+            world.push_effect(crate::Effect::TransferPlayerRide {
+                player: uid,
+                from: source.id,
+                to: to.id,
+            });
+        }
+        world.finish_vehicle_pickup(to.position, uid, to.id);
+    } else if player {
+        world
+            .entities_mut()
+            .entities_table_mut()
+            .enqueue_ejected_player(uid);
+    }
+}
+
+/// 源和目标均可在表外。处理骑乘关系后，再由调用方运行转化回调和登记新实体。
+/// Both mobs can be checked out. Link their peers before the callback and insertion.
+pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, target: &mut Entity) {
+    use crate::{
+        entity::{EntityKind, riding},
+        game_event::GameEvent,
+    };
+    transfer_first_passenger(world, source, Some(target));
+    world
+        .entities_mut()
+        .entities_table_mut()
+        .record_team_conversion(source.uuid, vec![target.uuid]);
+    let Some(vehicle) = source.vehicle.take() else {
+        return;
+    };
+    let mut detached = false;
+    let mut boarded = false;
+    let mut at = Vec3::default();
+    world.with_entity_mut(vehicle, &mut |v| {
+        if v.removed || !v.passengers.contains(&source.id) {
+            return;
+        }
+        detached = true;
+        v.passengers.remove_uid(source.id);
+        at = v.position;
+        if !riding::accepts_passengers(v.kind.entity_type()) {
+            return;
+        }
+        let count = v.passengers.len();
+        let accepts = match &v.kind {
+            EntityKind::Boat(boat) => {
+                !boat.eye_in_water && count < if boat.is_chest() { 1 } else { 2 }
+            }
+            EntityKind::Mob(m) => match m.mob_type {
+                MobType::HappyGhast => super::happy_ghast::can_add_passenger(count),
+                MobType::Camel | MobType::CamelHusk => count <= 2,
+                MobType::Strider => {
+                    count == 0 && !living::eye_in_fluid(m, mc_bamboo_data::tags::fluid_tags::LAVA)
+                }
+                _ => count == 0,
+            },
+            _ => count == 0,
+        };
+        if accepts {
+            boarded = true;
+            target.vehicle = Some(vehicle);
+            riding::add_passenger(&mut v.passengers, target.id, false);
+        }
+    });
+    if detached {
+        source.boarding_cooldown = 60;
+        world.game_event_with_entity(GameEvent::EntityDismount, at, Some(source.id), None);
+    }
+    if boarded
+        && target
+            .kind
+            .mob()
+            .and_then(super::leash::leash_holder)
+            .is_some()
+    {
+        world.mob_stop_riding(target);
+        world.game_event_with_entity(GameEvent::EntityDismount, at, Some(target.id), None);
+    }
 }
 
 /// `ConversionType.convertCommon`。
 ///
 /// `ConversionType.convertCommon`.
-fn convert_common(
-    old: &super::Mob,
+pub(super) fn convert_common(
+    source: &Entity,
+    old: &Mob,
     me: &mut Entity,
-    mob: &mut super::Mob,
-    params: ConversionParams,
+    mob: &mut Mob,
+    preserve_can_pick_up_loot: bool,
 ) {
     mob.absorption = old.absorption;
     for effect in old.effects.entries() {
@@ -475,12 +608,23 @@ fn convert_common(
         mob.set_zombie_baby(true);
         me.dimensions = mob.dimensions();
     }
-    if !old.mob_type.is_monster() && !mob.mob_type.is_monster() {
+    if old.is_baby() && mob.mob_type.is_ageable() {
+        living::set_age(me, mob, mob.baby_start_age());
+    }
+    if old.mob_type.is_ageable() && mob.mob_type.is_ageable() {
         living::set_age(me, mob, old.age);
         mob.forced_age = old.forced_age;
         mob.forced_age_timer = old.forced_age_timer;
     }
-    if params.preserve_can_pick_up_loot {
+    if let Some(anger) = old
+        .brain
+        .as_deref()
+        .and_then(|b| b.memories.get(MemoryType::AngryAt))
+        && let Some(brain) = &mut mob.brain
+    {
+        brain.memories.set(MemoryType::AngryAt, anger.clone());
+    }
+    if preserve_can_pick_up_loot {
         mob.can_pick_up_loot = old.can_pick_up_loot;
     }
     mob.left_handed = old.left_handed;
@@ -489,14 +633,14 @@ fn convert_common(
         mob.persistence_required = true;
     }
     mob.custom_name_visible = old.custom_name_visible;
-    mob.visible_fire = old.visible_fire;
+    mob.visible_fire = living::is_on_fire(source.remaining_fire_ticks, old);
     mob.invulnerable = old.invulnerable;
     mob.invulnerable_time = old.invulnerable_time;
     mob.no_gravity = old.no_gravity;
     mob.portal_cooldown = old.portal_cooldown;
     mob.silent = old.silent;
     for tag in &old.tags {
-        if !mob.tags.contains(tag) {
+        if mob.tags.len() < MAX_ENTITY_TAGS && !mob.tags.contains(tag) {
             mob.tags.push(tag.clone());
         }
     }
@@ -508,6 +652,9 @@ fn convert_common(
     if let Some(data) = old.passthrough.iter().find(|(key, _)| key == "data") {
         mob.passthrough.retain(|(key, _)| key != "data");
         mob.passthrough.push(data.clone());
+    }
+    if old.mob_type.is_zombie() && mob.mob_type.is_zombie() && old.can_break_doors {
+        super::zombie_spawn::set_can_break_doors(mob, true);
     }
 }
 

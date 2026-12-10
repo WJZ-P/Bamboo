@@ -1284,6 +1284,17 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::EnderPearlTeleport { target, position } => {
                 crate::ender_pearl::teleport(region, target, position);
             }
+            Effect::TransferPlayerRide { player, from, to } => {
+                let id = PlayerId(player);
+                if region
+                    .players
+                    .get(&id)
+                    .is_some_and(|p| p.riding.vehicle == Some(from))
+                {
+                    crate::riding::dismount(region, id);
+                    crate::riding::reattach_passenger(region, id, to);
+                }
+            }
             Effect::StartedRiding { vehicle } => {
                 crate::riding::started_riding_triggers(region, vehicle);
             }

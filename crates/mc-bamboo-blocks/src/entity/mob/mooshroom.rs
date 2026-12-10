@@ -240,6 +240,7 @@ pub(crate) fn apply_shear(
             preserve_can_pick_up_loot: false,
         },
     );
+    conversion::transfer_single_links(world, entity, &mut cow);
     // 剪毛声（玩家音源）挂在新牛的事件上：哞菇这一刻就丢弃了，事件跟着活下来的实体走。
     // The shear sound (player category) rides on the new cow's events, because the
     // mooshroom is discarded this very tick.

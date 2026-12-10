@@ -301,11 +301,16 @@ pub(super) fn tick_drowning(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     if !due || ctx.blocks().difficulty() == 0 {
         return;
     }
+    let (to, level_event) = if mob.mob_type == MobType::Husk {
+        (MobType::Zombie, 1041)
+    } else {
+        (MobType::Drowned, ZOMBIE_CONVERTED_TO_DROWNED)
+    };
     ctx.emit(
         Command::ConvertMob {
             from: Box::new(mob.clone()),
-            to: MobType::Drowned,
-            level_event: ZOMBIE_CONVERTED_TO_DROWNED,
+            to,
+            level_event,
             zombie_attributes: true,
         },
         me,

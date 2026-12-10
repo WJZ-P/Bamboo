@@ -2166,3 +2166,177 @@ fn changing_dimension_blocks_damage_until_the_teleport_is_confirmed() {
     crate::nether_portal::tick_players(region);
     assert_eq!(region.players[&id].portal.cooldown, 4, "确认之后冷却照走");
 }
+
+#[test]
+fn a_villager_releases_only_matching_pois_in_the_remembered_dimension() {
+    use mc_bamboo_blocks::entity::{
+        ctx::PreciseCtx,
+        mob::{
+            brain::memory::{MemoryType, MemoryValue},
+            villager,
+        },
+    };
+    use mc_bamboo_protocol::components::value::GlobalPos;
+
+    let (mut server, _) = precise_world();
+    let chunk = ChunkPos::new(0, 0);
+    load_in(&mut server, DimId::Nether, chunk);
+    let home = mc_bamboo_data::poi::poi_type_id("home").unwrap();
+    let bed = BlockPos::new(1, 55, 2);
+    let other = bed.offset(1, 0, 0);
+    for dim in [DimId::Nether, DimId::Overworld] {
+        let poi = &mut region_holding(&mut server, dim, chunk).poi;
+        for pos in [bed, other] {
+            poi.add(pos, home);
+            assert!(poi.take(|_| true, |_, p| p == pos, pos, 1).is_some());
+        }
+    }
+    let (mut level, ticks) = region_holding(&mut server, DimId::Nether, chunk).block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    let mut source = Entity::by_mob_type(MobType::Villager, Vec3::default());
+    let mut ctx = PreciseCtx::new(&mut world, source.id);
+    source.with_mob(|me, mob| {
+        let brain = mob.brain.as_mut().unwrap();
+        for (memory, pos) in [(MemoryType::Home, bed), (MemoryType::MeetingPoint, other)] {
+            brain.memories.set(
+                memory,
+                MemoryValue::GlobalPos(GlobalPos {
+                    dimension: DimId::Overworld.key().into(),
+                    pos,
+                }),
+            );
+        }
+        villager::release_all_pois(me, mob, &mut ctx);
+    });
+    server.tick();
+    let tickets = |region: &Region| [region.poi.free_tickets(bed), region.poi.free_tickets(other)];
+    assert_eq!(
+        tickets(region_holding(&mut server, DimId::Nether, chunk)),
+        [0, 0]
+    );
+    assert_eq!(
+        tickets(region_holding(&mut server, DimId::Overworld, chunk)),
+        [1, 0]
+    );
+}
+
+#[test]
+fn a_remembered_poi_ticket_survives_a_cold_column_release() {
+    use mc_bamboo_blocks::entity::mob::villager::RememberedPoi;
+    use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
+
+    let dir = super::tests::D6TempDir::new("cold-poi-ticket");
+    let disk = WorldDir::new(&dir.0);
+    disk.create_layout().unwrap();
+    let (mut server, _client) = precise_world();
+    server
+        .world
+        .master
+        .host
+        .set_io(ChunkIo::open(&disk).unwrap());
+    server.world.master.host.set_reclaim_delay(0);
+    let chunk = ChunkPos::new(20, 0);
+    let pos = BlockPos::new(324, -60, 2);
+    let home = mc_bamboo_data::poi::poi_type_id("home").unwrap();
+    load_in(&mut server, DimId::Overworld, chunk);
+    let region = region_holding(&mut server, DimId::Overworld, chunk);
+    let (mut level, ticks) = region.block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    let head = mc_bamboo_data::poi::POI_TYPES[usize::from(home)].states[0];
+    world.set_block(pos, BlockState(head), 18);
+    assert!(world.poi_take(pos, 1 << home));
+    server.world.force_chunk_in(DimId::Overworld, chunk, false);
+    for _ in 0..120 {
+        server.tick();
+        if server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none()
+        {
+            break;
+        }
+    }
+    assert!(
+        server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none()
+    );
+    server
+        .world
+        .master
+        .pending_poi_releases
+        .push(RememberedPoi {
+            dimension: DimId::Overworld,
+            pos,
+            mask: 1 << home,
+        });
+    for _ in 0..120 {
+        server.tick();
+        if server.world.master.pending_poi_releases.is_empty() {
+            break;
+        }
+    }
+    assert!(server.world.master.pending_poi_releases.is_empty());
+    assert_eq!(
+        region_holding(&mut server, DimId::Overworld, chunk)
+            .poi
+            .free_tickets(pos),
+        1
+    );
+}
+
+#[test]
+fn stopping_a_potential_job_search_releases_the_remembered_column() {
+    use mc_bamboo_blocks::entity::{
+        ctx::PreciseCtx,
+        mob::brain::{
+            Activity,
+            memory::{MemoryType, MemoryValue},
+        },
+    };
+    use mc_bamboo_protocol::components::value::GlobalPos;
+
+    let (mut server, _) = precise_world();
+    let chunk = ChunkPos::new(0, 0);
+    load_in(&mut server, DimId::Nether, chunk);
+    let pos = BlockPos::new(1, 55, 2);
+    let home = mc_bamboo_data::poi::poi_type_id("home").unwrap();
+    let poi = &mut region_holding(&mut server, DimId::Overworld, chunk).poi;
+    poi.add(pos, home);
+    assert!(poi.take(|_| true, |_, p| p == pos, pos, 1).is_some());
+
+    let (mut level, ticks) = region_holding(&mut server, DimId::Nether, chunk).block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    let mut source = Entity::by_mob_type(MobType::Villager, Vec3::new(9.5, 65.0, 9.5));
+    let mut ctx = PreciseCtx::new(&mut world, source.id);
+    source.with_mob(|me, mob| {
+        let mut brain = mob.brain.take().unwrap();
+        brain.memories.set(
+            MemoryType::PotentialJobSite,
+            MemoryValue::GlobalPos(GlobalPos {
+                dimension: DimId::Overworld.key().into(),
+                pos,
+            }),
+        );
+        brain.set_active_activity_if_possible(Activity::Idle);
+        brain.tick(me, mob, &mut ctx);
+        assert!(
+            brain
+                .running_names()
+                .iter()
+                .any(|name| name == "GoToPotentialJobSite")
+        );
+        brain.stop_all(me, mob, &mut ctx);
+        assert!(!brain.memories.has(MemoryType::PotentialJobSite));
+    });
+    server.tick();
+    assert_eq!(
+        region_holding(&mut server, DimId::Overworld, chunk)
+            .poi
+            .free_tickets(pos),
+        1
+    );
+}

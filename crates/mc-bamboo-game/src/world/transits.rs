@@ -205,6 +205,7 @@ impl World {
     /// is nothing and this is a few emptiness checks.
     pub(super) fn process_transits(&mut self) {
         self.collect_dimension_requests();
+        self.release_pending_pois();
         self.land_end_credits();
         if self.master.dim_transits.is_empty() {
             return;
@@ -260,6 +261,9 @@ impl World {
         let since = self.master.director_tick;
         for island in self.islands.parked_mut() {
             let region = &mut island.region;
+            self.master
+                .pending_poi_releases
+                .append(&mut region.remote_poi_releases);
             if !region.dimension_requests.is_empty() {
                 requests.append(&mut region.dimension_requests);
             }
@@ -285,6 +289,44 @@ impl World {
             );
         }
         self.master.accept_departures(departures);
+    }
+
+    fn release_pending_pois(&mut self) {
+        if self.master.pending_poi_releases.is_empty() {
+            return;
+        }
+        let mut waiting = Vec::new();
+        for poi in std::mem::take(&mut self.master.pending_poi_releases) {
+            let chunk = poi.pos.chunk();
+            if let Some(owner) = self.islands.island_of_chunk_in(poi.dimension, chunk)
+                && let Some(island) = self.islands.get_mut(owner)
+            {
+                let store = &mut island.region.poi;
+                if store.exists(poi.pos, |kind| poi.matches(kind)) {
+                    store.release(poi.pos);
+                }
+            } else if self.ensure_host(poi.dimension)
+                && self
+                    .master
+                    .host
+                    .get(poi.dimension)
+                    .is_some_and(|host| host.has_column_for_poi(chunk))
+            {
+                // 票只覆盖目标列；交付后重查类型，防止等待期间方块被替换。
+                // Load just the target column and recheck its type after delivery.
+                self.apply_ticket_ops_in(
+                    poi.dimension,
+                    [TicketOp::WithRadius {
+                        ty: TicketType::Unknown,
+                        pos: chunk,
+                        radius: 0,
+                        add: true,
+                    }],
+                );
+                waiting.push(poi);
+            }
+        }
+        self.master.pending_poi_releases = waiting;
     }
 
     /// 落地一名玩家的在途。

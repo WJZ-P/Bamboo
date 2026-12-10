@@ -1537,6 +1537,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             // 生物对玩家的伤害意图不属于方块题，游戏层单独处理。
             | Effect::RidingEvents(_)
             | Effect::StartedRiding { .. }
+            | Effect::TransferPlayerRide { .. }
             | Effect::PassengerFall { .. }
             | Effect::UpdateSleepingPlayerList
             | Effect::ResolveThrownPickup { .. }
@@ -1747,6 +1748,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::OpenCommandBlock { .. }
             | Effect::RidingEvents(_)
             | Effect::StartedRiding { .. }
+            | Effect::TransferPlayerRide { .. }
             | Effect::PassengerFall { .. }
             | Effect::UpdateSleepingPlayerList
             | Effect::ResolveThrownPickup { .. }

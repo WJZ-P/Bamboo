@@ -468,6 +468,9 @@ public final class MobOracle {
             if (only == null || "minecart_activate".startsWith(only) || only.startsWith("minecart_activate")) {
                 cases += playMinecartActivate(official, out, only);
             }
+            if (only == null || "conversion_link".startsWith(only) || only.startsWith("conversion_link")) {
+                cases += playConversionLinks(official, out, only);
+            }
             if (only == null || "thunder_villager".startsWith(only) || only.startsWith("thunder_villager")) {
                 cases += playThunderVillager(official, out, only);
             }
@@ -44570,6 +44573,78 @@ public final class MobOracle {
             }
         }
         return cases;
+    }
+
+    private static int playConversionLinks(Official official, Writer out, String only) throws Exception {
+        int written = 0;
+        for (String link : List.of("minecart", "passenger", "leash", "item_passenger")) {
+            String name = "conversion_link_" + link;
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.EASY;
+            boolean tickWorld = link.equals("item_passenger");
+            world.nextId = FIRST_ID;
+            var bolt = EntityTypes.LIGHTNING_BOLT.create(world, EntitySpawnReason.EVENT);
+            if (!tickWorld) world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            world.spawned = new ArrayList<>();
+            world.listFresh = true;
+            var pig = EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
+            Entity other;
+            if (tickWorld) {
+                var item = new net.minecraft.world.entity.item.ItemEntity(world, 18.0, 64.0, 0.5, new ItemStack(Items.APPLE));
+                putInt(net.minecraft.world.entity.item.ItemEntity.class, item, "age", 35);
+                other = item;
+                bolt.snapTo(0.5, 64.0, 0.5);
+                putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "flashes", 0);
+                putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "life", 2);
+                for (int x = -4; x <= 4; x++) for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+                world.tracked.add(bolt);
+            } else {
+                other = (link.equals("minecart") ? EntityTypes.MINECART : EntityTypes.CHICKEN)
+                        .create(world, EntitySpawnReason.COMMAND);
+                other.snapTo(1.5, 64.0, 0.5);
+            }
+            pig.snapTo(0.5, 64.0, 0.5);
+            world.tracked.add(pig);
+            world.tracked.add(other);
+            switch (link) {
+                case "minecart" -> { if (!pig.startRiding(other)) throw new IllegalStateException(name); }
+                case "passenger", "item_passenger" -> { if (!other.startRiding(pig)) throw new IllegalStateException(name); }
+                case "leash" -> pig.setLeashedTo(other, false);
+            }
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
+            if (tickWorld) {
+                for (Entity entity : List.of(bolt, pig, other)) {
+                    if (!entity.isRemoved() && !entity.isPassenger()) world.tickNonPassenger(entity);
+                }
+            } else {
+                pig.thunderHit(world, bolt);
+            }
+            Mob target = (Mob) world.spawned.stream().filter(e -> e.is(EntityTypes.ZOMBIFIED_PIGLIN))
+                    .findFirst().orElseThrow();
+            JsonObject result = new JsonObject();
+            result.addProperty("type", "conversionLink");
+            result.addProperty("name", name);
+            result.addProperty("link", link);
+            result.addProperty("removed", pig.isRemoved());
+            if (tickWorld) result.addProperty("age", other.isRemoved() ? -1
+                    : getInt(net.minecraft.world.entity.item.ItemEntity.class, other, "age"));
+            JsonArray peers = new JsonArray();
+            for (Entity peer : new Entity[]{target.getVehicle(), target.getFirstPassenger(), target.getLeashHolder(),
+                    other.getVehicle(), other.getFirstPassenger()}) peers.add(peer == null ? -1 : peer.getId());
+            result.add("peers", peers);
+            JsonArray events = new JsonArray();
+            world.gameEventLog.forEach(events::add);
+            result.add("events", events);
+            out.write(result + "\n");
+            written++;
+        }
+        out.flush();
+        return written;
     }
 
     private static int playThunderVillager(Official official, Writer out, String only) throws Exception {
