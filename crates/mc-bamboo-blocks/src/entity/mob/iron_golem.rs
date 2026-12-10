@@ -317,6 +317,7 @@ pub(super) fn do_hurt_target(
         source,
         amount,
         yaw: me.y_rot,
+        fall: 0.0,
         lift: Some(f64::from(0.4_f32) * (1.0 - target.knockback_resistance).max(0.0)),
     }
     .attack(me, mob, ctx);

@@ -20,8 +20,10 @@ use mc_bamboo_blocks::{
     },
 };
 use mc_bamboo_core::{Aabb, BlockPos, Hand, Vec3, mth};
+#[cfg(feature = "oracle-samples")]
+use mc_bamboo_data::items;
 use mc_bamboo_data::{
-    SOUND_EVENTS, gamerules, items,
+    SOUND_EVENTS, gamerules,
     registries::{attribute, data_component_type as kinds, mob_effect, particle_type},
     sounds,
     tags::item_tags,
@@ -388,18 +390,6 @@ fn is_sweep_attack(
 ///
 /// `MaceItem.SMASH_ATTACK_FALL_THRESHOLD`: over 1.5 blocks of fall is a smash.
 const SMASH_FALL_THRESHOLD: f64 = 1.5;
-/// `MaceItem.SMASH_ATTACK_HEAVY_THRESHOLD`：重落地音和范围击退倍率的分界。
-///
-/// `MaceItem.SMASH_ATTACK_HEAVY_THRESHOLD`: heavy landing sound / knockback multiplier.
-const SMASH_HEAVY_THRESHOLD: f64 = 5.0;
-/// `MaceItem.SMASH_ATTACK_KNOCKBACK_RADIUS`。
-const SMASH_KNOCKBACK_RADIUS: f64 = 3.5;
-/// `MaceItem.SMASH_ATTACK_KNOCKBACK_POWER` = `0.7F`。字节码里的
-/// `0.699999988079071d` 是 float 0.7 宽化成的 double，不是 double 0.7。
-///
-/// `MaceItem.SMASH_ATTACK_KNOCKBACK_POWER` = `0.7F`. The bytecode's
-/// `0.699999988079071d` is the float 0.7 widened to double, not double 0.7.
-const SMASH_KNOCKBACK_POWER: f64 = 0.699_999_988_079_071;
 /// `MaceItem.hurtEnemy` 里 `setDeltaMovement(delta.with(Y, 0.009999999776482582))` 的
 /// 下砸竖直速度。
 ///
@@ -461,41 +451,12 @@ fn send_wind_burst_explode(region: &mut Region, center: Vec3, burst: &WindBurst)
     );
 }
 
-/// `MaceItem.getAttackDamageBonus` 的分段摔落加伤（不含致密）：
-/// `fall<=3 → 4·fall`，`3<fall<=8 → 12 + 2·(fall−3)`，`fall>8 → 22 + fall − 8`。
-///
-/// The piecewise fall bonus of `MaceItem.getAttackDamageBonus`, without Density:
-/// `fall<=3 → 4·fall`, `3<fall<=8 → 12 + 2·(fall−3)`, `fall>8 → 22 + fall − 8`.
-fn mace_smash_damage(fall: f64) -> f64 {
-    if fall <= 3.0 {
-        4.0 * fall
-    } else if fall <= 8.0 {
-        12.0 + 2.0 * (fall - 3.0)
-    } else {
-        22.0 + fall - 8.0
-    }
-}
-
-/// 致密 `smash_damage_per_fallen_block`：`add linear base 0.5 / +0.5`，即每级 0.5。
-///
-/// Density's `smash_damage_per_fallen_block` is `add linear base 0.5 / +0.5`,
-/// so 0.5 per level.
-fn density_bonus(held: &ItemStack) -> f32 {
-    0.5 * enchantment_level(held, "minecraft:density").max(0) as f32
-}
-
-/// `MaceItem.getAttackDamageBonus`：下砸分段加伤 + 致密 × 摔落距离。
-/// 非重锤、或没在下砸时返回 0。
-///
-/// `MaceItem.getAttackDamageBonus`: the smash bonus plus Density × fall distance.
-/// Returns 0 for a non-mace, or when not smashing.
-fn mace_attack_damage_bonus(held: &ItemStack, fall: f64) -> f32 {
-    if held.item != items::MACE || fall <= SMASH_FALL_THRESHOLD {
-        return 0.0;
-    }
-    let density = f64::from(density_bonus(held));
-    (mace_smash_damage(fall) + density * fall) as f32
-}
+#[cfg(test)]
+use mc_bamboo_blocks::entity::mob::melee_weapon::smash_damage as mace_smash_damage;
+use mc_bamboo_blocks::entity::mob::melee_weapon::{
+    RADIUS as SMASH_KNOCKBACK_RADIUS, damage_bonus as mace_attack_damage_bonus, impact_push,
+    impact_sound,
+};
 
 /// 重锤范围击退的一个候选：主目标碰撞盒 inflate(3.5) 内的其它生物或玩家。
 ///
@@ -654,40 +615,16 @@ fn mace_smash_effects(world: &mut World<'_>, plan: &AttackPlan) {
     world.level_event(2013, plan.enemy_on_pos, 750);
     // 落地音效三档：目标着地且摔落 > 5 格重音，否则普通落地音；空中是挥空音。
     let fall = plan.smash_fall_distance;
-    let name = if plan.enemy_on_ground {
-        if fall > SMASH_HEAVY_THRESHOLD {
-            "minecraft:item.mace.smash_ground_heavy"
-        } else {
-            "minecraft:item.mace.smash_ground"
-        }
-    } else {
-        "minecraft:item.mace.smash_air"
-    };
+    let name = impact_sound(plan.enemy_on_ground, fall);
     // `ServerLevel.playSound(null, attacker.x/y/z, sound, attacker.getSoundSource(), 1, 1)`。
     push_sound(world, plan.position, name);
     // `MaceItem.getKnockbackPower`：`(3.5 − dist) · 0.7 · (fall>5 ? 2 : 1) · (1 − 击退抗性)`，
     // 其中 `dist` 是候选到**主目标**的距离（`candidate − target`），乘数是攻击者的摔落。
-    let heavy = if fall > SMASH_HEAVY_THRESHOLD {
-        2.0
-    } else {
-        1.0
-    };
     for candidate in &plan.mace_targets {
         let vector = candidate.position.subtract(plan.enemy_position);
-        let dist = vector.length();
-        let power = (SMASH_KNOCKBACK_RADIUS - dist)
-            * SMASH_KNOCKBACK_POWER
-            * heavy
-            * (1.0 - candidate.knockback_resistance);
-        if power <= 0.0 {
+        let Some(push) = impact_push(vector, candidate.knockback_resistance, fall) else {
             continue;
-        }
-        let normalized = vector.normalize();
-        let push = Vec3::new(
-            normalized.x * power,
-            SMASH_KNOCKBACK_POWER,
-            normalized.z * power,
-        );
+        };
         if candidate.is_player {
             world.push_player(candidate.id, push);
         } else {

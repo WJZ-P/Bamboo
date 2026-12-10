@@ -326,6 +326,16 @@ pub(crate) fn cause_fall_damage(
     if mob.mob_type == super::MobType::Breeze && distance > 3.0 {
         living::play_sound(me, mob, "minecraft:entity.breeze.land", 1.0, 1.0);
     }
+    let distance = if let Some(impact) = mob.impulse_impact {
+        let distance = distance.min(impact.y - me.position.y);
+        if distance <= 0.0 || mob.impulse_grace_time == 0 {
+            mob.impulse_impact = None;
+            mob.impulse_grace_time = 0;
+        }
+        distance
+    } else {
+        distance
+    };
     if mob.mob_type.fall_damage_immune() {
         flush_riding_events(me, mob, ctx, first, ordered);
         return false;
@@ -348,6 +358,8 @@ pub(crate) fn cause_fall_damage(
         damage -= 5;
     }
     if damage > 0 {
+        mob.impulse_impact = None;
+        mob.impulse_grace_time = 0;
         let pos = landing::fall_sound_pos(me.position);
         if mob.mob_type.is_equine() {
             if !mob.mob_type.is_llama() || distance >= 6.0 {

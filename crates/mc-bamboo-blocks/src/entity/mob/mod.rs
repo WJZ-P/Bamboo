@@ -70,6 +70,7 @@ pub mod iron_golem;
 pub mod leash;
 pub mod living;
 pub mod mannequin;
+pub mod melee_weapon;
 pub mod mooshroom;
 pub mod motion;
 pub mod move_through_village;
@@ -3870,6 +3871,8 @@ pub struct Mob {
     pub last_hurt_by_player_memory_time: i32,
     /// `currentImpulseContextResetGraceTime`。牛不会被风弹推，只为存档往返。
     pub impulse_grace_time: i32,
+    /// 冲击发生的位置，用于截断摔落伤害。 / Impulse impact position limiting fall damage.
+    pub impulse_impact: Option<Vec3>,
     pub no_action_time: i32,
     pub speed: f32,
     pub xxa: f32,
@@ -4901,6 +4904,7 @@ impl Mob {
             last_hurt_by_player_ref: None,
             last_hurt_by_player_memory_time: 0,
             impulse_grace_time: 0,
+            impulse_impact: None,
             no_action_time: 0,
             speed: 0.0,
             xxa: 0.0,

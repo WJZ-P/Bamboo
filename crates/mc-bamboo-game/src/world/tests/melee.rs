@@ -22,6 +22,8 @@ struct Hit {
     sounds: Vec<i32>,
     stinger_metadata: bool,
     impact_before_damage: bool,
+    smash_event: bool,
+    nearby_lift: Option<f64>,
     shield_damage: Option<i32>,
     stunned_ticks: i32,
     player_delta: Vec3,
@@ -59,6 +61,16 @@ fn scene(threads: usize) -> (Harness, super::Client) {
 }
 
 fn attack(kind: MobType, threads: usize, defense: Defense, retaliate: bool) -> Hit {
+    attack_with(kind, threads, defense, retaliate, |_, _| {})
+}
+
+fn attack_with(
+    kind: MobType,
+    threads: usize,
+    defense: Defense,
+    retaliate: bool,
+    equip: impl FnOnce(&mut Entity, &mut mc_bamboo_blocks::entity::mob::Mob),
+) -> Hit {
     let (mut server, client) = scene(threads);
     let player = server.region().players.get_mut(&client.id).unwrap();
     player.game_mode = GameMode::Survival;
@@ -135,11 +147,26 @@ fn attack(kind: MobType, threads: usize, defense: Defense, retaliate: bool) -> H
             mob.anger.target = Some(*client.uuid.as_bytes());
         }
     });
+    attacker.with_mob(equip);
+    let nearby = attacker.kind.mob().and_then(|mob| {
+        (mob.equipment
+            .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
+            .item
+            == mc_bamboo_data::items::MACE)
+            .then(|| {
+                let mut bystander = Entity::cow(pos.add(Vec3::new(1.0, 0.0, 0.0)));
+                bystander.with_mob(|_, m| m.no_ai = true);
+                server.spawn_entity(bystander)
+            })
+    });
     client.take_frames();
     let uid = server.spawn_entity(attacker);
     server.tick();
     let attacker = server.region().entities.get(uid).unwrap();
     let mob = attacker.kind.mob().unwrap();
+    let nearby_lift = nearby
+        .and_then(|id| server.region().entities.get(id))
+        .map(|row| row.delta.y);
     let player = server.player(&client);
     let frames = client.take_frames();
     let impact = i32::from(mc_bamboo_data::sounds::sound_event(
@@ -159,6 +186,11 @@ fn attack(kind: MobType, threads: usize, defense: Defense, retaliate: bool) -> H
         hungry: player.effects.has(mob_effect::HUNGER),
         fire_ticks: player.environment.remaining_fire_ticks,
         stinger_metadata: sent_stinger(&frames, client.id.0),
+        nearby_lift,
+        smash_event: frames.iter().any(|f| {
+            f.id == super::clientbound::LEVEL_EVENT
+                && super::Reader::new(&f.body).i32().ok() == Some(2013)
+        }),
         impact_before_damage: warden_sound.zip(damage).is_some_and(|(a, b)| a < b),
         sounds: super::sound_event_ids(&frames),
         shield_damage: mc_bamboo_blocks::durability::damage_of(
@@ -517,5 +549,76 @@ fn visible_warden_impact_precedes_player_damage() {
     for threads in [0, 4] {
         let hit = attack(MobType::Warden, threads, Defense::None, false);
         assert!(hit.impact_before_damage, "{hit:?}");
+    }
+}
+
+#[test]
+fn visible_weapon_mace_smash() {
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+    for threads in [0, 4] {
+        for refused in [false, true] {
+            let defense = if refused {
+                Defense::Invulnerability
+            } else {
+                Defense::None
+            };
+            let hit = attack_with(MobType::Zombie, threads, defense, false, |me, mob| {
+                me.fall_distance = 2.0;
+                me.on_ground = false;
+                mob.equipment.set(
+                    EquipmentSlot::MainHand,
+                    ItemStack::new(mc_bamboo_data::items::MACE, 1),
+                );
+            });
+            assert_eq!(hit.smash_event, !refused);
+            assert_eq!(hit.nearby_lift.unwrap() > 0.5, !refused);
+            assert_eq!(hit.health < 12.0, !refused, "{hit:?}");
+            let air = i32::from(mc_bamboo_data::sounds::sound_event(
+                "minecraft:item.mace.smash_air",
+            ));
+            assert_eq!(hit.sounds.contains(&air), !refused);
+        }
+    }
+}
+
+#[test]
+fn visible_weapon_lunge_on_landed_and_refused_hits() {
+    use mc_bamboo_protocol::{
+        components::{ComponentPatch, ComponentValue, PatchEntry},
+        item::ItemStack,
+        packet::play::EquipmentSlot,
+    };
+    let lunge = mc_bamboo_data::registries::SYNCED_REGISTRIES
+        .iter()
+        .find(|r| r.name == "minecraft:enchantment")
+        .unwrap()
+        .entries
+        .iter()
+        .position(|name| *name == "minecraft:lunge")
+        .unwrap() as i32;
+    for threads in [0, 4] {
+        for defense in [Defense::None, Defense::Invulnerability] {
+            let hit = attack_with(MobType::Zombie, threads, defense, false, |_, mob| {
+                let mut patch = ComponentPatch::new();
+                patch.put(
+                    mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+                    PatchEntry::Set(ComponentValue::Enchantments(vec![(lunge, 2)])),
+                );
+                let mut weapon = ItemStack::new(mc_bamboo_data::items::IRON_SWORD, 1);
+                (weapon.added, weapon.removed) = patch.to_opaque();
+                mob.equipment.set(EquipmentSlot::MainHand, weapon);
+            });
+            assert_eq!(hit.health < 20.0, defense == Defense::None);
+            assert!(
+                hit.sounds
+                    .contains(&i32::from(mc_bamboo_data::sounds::sound_event(
+                        "minecraft:item.spear.lunge_2"
+                    )))
+            );
+            assert!(
+                (hit.attacker_delta.x.powi(2) + hit.attacker_delta.z.powi(2)) > 0.09,
+                "{hit:?}"
+            );
+        }
     }
 }

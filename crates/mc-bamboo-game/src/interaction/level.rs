@@ -347,6 +347,12 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn player_footing(&self, uid: i32) -> (bool, Option<BlockPos>) {
+        self.players
+            .get(&PlayerId(uid))
+            .map_or((false, None), |p| (p.on_ground, p.motion.supporting_block))
+    }
+
     fn sting_player_now(&mut self, target: i32) {
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
             player.stingers.add();

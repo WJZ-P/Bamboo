@@ -1051,6 +1051,11 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 重锤着地点所需的玩家脚下状态。 / Player footing for a mace impact.
+    fn player_footing(&self, _uid: i32) -> (bool, Option<BlockPos>) {
+        (false, None)
+    }
+
     /// 给被蜇的玩家加一根蜂针。 / Embed a stinger in the player.
     fn sting_player_now(&mut self, _target: crate::entity::EntityUid) {}
 

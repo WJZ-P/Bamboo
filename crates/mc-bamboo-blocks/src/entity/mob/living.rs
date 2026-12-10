@@ -435,6 +435,9 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
             mob.no_physics = false;
         }
     }
+    if mob.impulse_grace_time > 0 {
+        mob.impulse_grace_time -= 1;
+    }
     // `Shulker.tick` 在 `super.tick()` 之后：贴面检查和开合。速度恒为 0。
     // `Shulker.tick` after `super.tick()`: the face check and the lid. Velocity stays 0.
     if mob.mob_type == super::MobType::Shulker {
@@ -5083,7 +5086,7 @@ pub(crate) fn do_hurt_target(
     let raw_damage = mob.attributes.value(attribute::ATTACK_DAMAGE).max(0.0);
     // `Bee.doHurtTarget` 把攻击力先截成整数再转浮点：`(float)(int)getAttributeValue(ATTACK_DAMAGE)`。
     // `Bee.doHurtTarget` truncates attack damage to `int` before casting to `float`.
-    let amount = if mob.mob_type == super::MobType::Bee {
+    let mut amount = if mob.mob_type == super::MobType::Bee {
         (raw_damage as i32) as f32
     } else {
         raw_damage as f32
@@ -5119,6 +5122,19 @@ pub(crate) fn do_hurt_target(
         mob.equipment
             .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand),
     );
+    let held = mob
+        .equipment
+        .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
+    let fall = me.fall_distance;
+    if mob.mob_type != MobType::Bee
+        && !mob.fall_flying
+        && fall > 1.5
+        && held.item == mc_bamboo_data::items::MACE
+        && !held.is_empty()
+    {
+        source.kind = DamageKind::Mace;
+        amount += super::melee_weapon::damage_bonus(held, fall);
+    }
     let victim = if ctx.blocks().player_by_uid(target).is_some_and(|p| p.alive) {
         crate::entity::post_attack::Victim::Player(target)
     } else {
@@ -5130,6 +5146,7 @@ pub(crate) fn do_hurt_target(
         amount,
         yaw: me.y_rot,
         lift: None,
+        fall,
     }
     .attack(me, mob, ctx);
 }
@@ -5144,6 +5161,7 @@ pub struct MeleeHit {
     pub(super) amount: f32,
     pub(super) yaw: f32,
     pub(super) lift: Option<f64>,
+    pub(super) fall: f64,
 }
 
 impl MeleeHit {
@@ -5194,6 +5212,12 @@ impl MeleeHit {
         if hurt {
             self.after_hit(me, mob, &mut ctx);
         }
+        if self.lift.is_none() && mob.mob_type != MobType::Bee {
+            super::melee_weapon::post_piercing(me, mob, &mut ctx);
+        }
+        if hurt {
+            self.after_species_hit(me, mob, world);
+        }
         if self.lift.is_some() {
             play_sound(me, mob, "minecraft:entity.iron_golem.attack", 1.0, 1.0);
         }
@@ -5212,7 +5236,7 @@ impl MeleeHit {
             } else {
                 ctx.emit(Command::LiftMob { target, lift }, me);
             }
-        } else {
+        } else if mob.mob_type != MobType::Bee {
             let knockback = (mob.attributes.value(attribute::ATTACK_KNOCKBACK) as f32) / 2.0;
             if knockback > 0.0 {
                 let angle = f64::from(self.yaw * 0.017_453_292_f32);
@@ -5230,54 +5254,12 @@ impl MeleeHit {
                 me.delta.z *= 0.6;
             }
         }
-        crate::entity::post_attack::after_held_hit(me, mob, ctx, self.victim, &self.source);
-        if mob.mob_type == MobType::Bee {
-            ctx.with_world(&mut |world| match self.victim {
-                Victim::Player(uid) => world.level_mut().sting_player_now(uid),
-                Victim::Mob(uid) => {
-                    world.with_entity_mut(uid, &mut |entity| {
-                        entity.with_mob(|_, victim| victim.stingers.add());
-                    });
-                }
+        if self.source.kind == DamageKind::Mace {
+            ctx.with_world(&mut |world| {
+                super::melee_weapon::smash(world, me, mob, self.victim, self.fall)
             });
         }
-        let give_effect = |world: &mut crate::World, effect| match self.victim {
-            Victim::Player(uid) => world.give_player_effect(uid, effect),
-            Victim::Mob(uid) => world.give_mob_effect(uid, effect),
-        };
-        if let Some(effect) = hit_effect(mob, ctx.blocks().difficulty()) {
-            ctx.with_world(&mut |world| give_effect(world, effect.clone()));
-        }
-        if mob.mob_type.is_zombie()
-            && mob
-                .equipment
-                .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
-                .is_empty()
-        {
-            let difficulty = ctx.blocks().effective_difficulty(me.block_position());
-            if is_on_fire(me.remaining_fire_ticks, mob) && me.random.next_float() < difficulty * 0.3
-            {
-                let ticks = 40 * difficulty as i32;
-                ctx.with_world(&mut |world| match self.victim {
-                    Victim::Player(uid) => world.ignite_player_from_mob(uid, ticks),
-                    Victim::Mob(uid) => {
-                        world.ignite_mob(uid, ticks);
-                    }
-                });
-            }
-            if mob.mob_type == MobType::Husk {
-                ctx.with_world(&mut |world| {
-                    give_effect(
-                        world,
-                        super::effects::EffectInstance::with_amplifier(
-                            mob_effect::HUNGER,
-                            140 * difficulty as i32,
-                            0,
-                        ),
-                    )
-                });
-            }
-        }
+        crate::entity::post_attack::after_held_hit(me, mob, ctx, self.victim, &self.source);
         match mob.mob_type {
             MobType::Axolotl => play_sound(me, mob, "minecraft:entity.axolotl.attack", 1.0, 1.0),
             MobType::Dolphin => play_sound(me, mob, "minecraft:entity.dolphin.attack", 1.0, 1.0),
@@ -5289,6 +5271,55 @@ impl MeleeHit {
         }
         if mob.mob_type == MobType::Panda {
             play_sound(me, mob, "minecraft:entity.panda.bite", 1.0, 1.0);
+        }
+    }
+
+    fn after_species_hit(self, me: &mut Entity, mob: &mut Mob, world: &mut crate::World) {
+        use crate::entity::post_attack::Victim;
+        if mob.mob_type == MobType::Bee {
+            match self.victim {
+                Victim::Player(uid) => world.level_mut().sting_player_now(uid),
+                Victim::Mob(uid) => {
+                    world.with_entity_mut(uid, &mut |entity| {
+                        entity.with_mob(|_, victim| victim.stingers.add());
+                    });
+                }
+            }
+        }
+        let give_effect = |world: &mut crate::World, effect| match self.victim {
+            Victim::Player(uid) => world.give_player_effect(uid, effect),
+            Victim::Mob(uid) => world.give_mob_effect(uid, effect),
+        };
+        if let Some(effect) = hit_effect(mob, world.difficulty()) {
+            give_effect(world, effect);
+        }
+        if mob.mob_type.is_zombie()
+            && mob
+                .equipment
+                .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
+                .is_empty()
+        {
+            let difficulty = world.effective_difficulty(me.block_position());
+            if is_on_fire(me.remaining_fire_ticks, mob) && me.random.next_float() < difficulty * 0.3
+            {
+                let ticks = 40 * difficulty as i32;
+                match self.victim {
+                    Victim::Player(uid) => world.ignite_player_from_mob(uid, ticks),
+                    Victim::Mob(uid) => {
+                        world.ignite_mob(uid, ticks);
+                    }
+                }
+            }
+            if mob.mob_type == MobType::Husk {
+                give_effect(
+                    world,
+                    super::effects::EffectInstance::with_amplifier(
+                        mob_effect::HUNGER,
+                        140 * difficulty as i32,
+                        0,
+                    ),
+                );
+            }
         }
         if mob.mob_type == MobType::Bee {
             super::bee::after_attack(mob);
