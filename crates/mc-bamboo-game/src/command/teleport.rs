@@ -642,13 +642,8 @@ fn move_passengers(region: &mut Region, vehicle: i32, destination: Vec3, turn: T
     }
 }
 
-/// 重生时把玩家放到出生点：和 `/tp` 的 `RotationPlan::Absolute` 走同一段移动，
-/// `player_grid`、朝向和带确认的 `player_position` 都交给 `move_player`。
-/// 重生点在别的岛时，主控按玩家所在区块整行搬过去。
-///
-/// Respawn placement: the same move as `/tp` with an absolute rotation. The
-/// grid, facing and teleport-confirmation packet all come from `move_player`;
-/// a spawn on another island is relocated by the master.
+/// 重生落地后发确认包，并把连接的移动基准放到落点（`handleClientCommand` 调用 `resetPosition`）。
+/// Send the respawn teleport and reset the listener's movement baselines to the landing.
 pub(crate) fn place_player_at_respawn(
     region: &mut Region,
     id: PlayerId,
@@ -668,6 +663,7 @@ pub(crate) fn place_player_at_respawn(
             region.tick,
             position,
         );
+        player.motion.sync_goods(position);
     }
 }
 

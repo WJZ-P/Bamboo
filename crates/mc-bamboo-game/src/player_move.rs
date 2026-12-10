@@ -2759,8 +2759,9 @@ mod client_load_tests {
             player.prediction.pending_ack = 17;
             player.teleport.changing_dimension = true;
             let previous_id = player.teleport.latest_id;
+            let landing = player.position().add(Vec3::new(96.0, 0.0, 0.0));
             let spot = Some(mc_bamboo_blocks::respawn::RespawnSpot {
-                position: player.position(),
+                position: landing,
                 yaw: 10.0,
                 pitch: 5.0,
             });
@@ -2771,6 +2772,7 @@ mod client_load_tests {
             }
             let player = &region.players[&client.id];
             let motion = &player.motion;
+            assert_eq!((motion.first_good, motion.last_good), (landing, landing));
             assert_eq!(motion.tick_count, 125);
             assert_eq!(motion.last_supported_blocks_send, 99);
             assert_eq!(
@@ -2793,6 +2795,9 @@ mod client_load_tests {
                 Reader::new(&positions[0].body).varint(),
                 Ok(previous_id + 1)
             );
+            on_accept_teleportation(region, client.id, previous_id + 1, landing, (10.0, 5.0));
+            region.links.flush();
+            assert!(frames_with_id(&client.take_frames(), clientbound::PLAYER_POSITION).is_empty());
         }
     }
 
