@@ -311,8 +311,15 @@ fn a_spider_that_acquires_its_target_during_compute_uses_the_real_hurt_result() 
 
 #[test]
 fn mob_melee_on_the_last_invulnerable_tick() {
-    fn run(threads: usize, victim_first: bool) -> (f32, bool) {
+    fn run(
+        threads: usize,
+        victim_first: bool,
+        hooks: Option<mc_bamboo_plugin::HookTable>,
+    ) -> (f32, bool) {
         let (mut server, client) = scene(threads);
+        if let Some(hooks) = hooks {
+            server.world.install_plugins(hooks, false);
+        }
         let pos = server.player(&client).position();
         let mut cow = Entity::cow(pos);
         cow.with_mob(|_, mob| {
@@ -336,8 +343,9 @@ fn mob_melee_on_the_last_invulnerable_tick() {
         (mob.health, mob.effects.has(mob_effect::POISON))
     }
 
+    let precise_noop = std::env::var("BAMBOO_TEST_PLUGIN").as_deref() == Ok("noop-precise");
     for victim_first in [true, false] {
-        let precise = run(0, victim_first);
+        let precise = run(0, victim_first, None);
         assert_eq!(
             precise,
             if victim_first {
@@ -348,9 +356,19 @@ fn mob_melee_on_the_last_invulnerable_tick() {
         );
         // 并行提交读到牛刻末的无敌时间。中毒必须跟随此时的伤害结果。
         // Parallel commit sees the cow after its tick. Poison must follow that hurt result.
-        let (health, poisoned) = run(4, victim_first);
-        assert_eq!(health, 8.0);
-        assert_eq!(poisoned, health < 10.0);
+        let parallel = (8.0, true);
+        assert_eq!(
+            run(4, victim_first, None),
+            if precise_noop { precise } else { parallel },
+        );
+        assert_eq!(
+            run(4, victim_first, Some(mc_bamboo_plugin::parallel_noop())),
+            parallel,
+        );
+        assert_eq!(
+            run(4, victim_first, Some(mc_bamboo_plugin::noop())),
+            precise
+        );
     }
 }
 
