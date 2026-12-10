@@ -2508,6 +2508,9 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
 pub(crate) fn can_freeze(mob: &Mob) -> bool {
     use mc_bamboo_data::tags::item_tags::FREEZE_IMMUNE_WEARABLES;
     use mc_bamboo_protocol::packet::play::EquipmentSlot::{Body, Chest, Feet, Head, Legs};
+    if mob.mob_type == super::MobType::SulfurCube && super::sulfur_cube::has_body_item(mob) {
+        return false;
+    }
     // `EquipmentSlotGroup.ARMOR`：四件人形盔甲加身体槽。
     // `EquipmentSlotGroup.ARMOR`: the four humanoid armour slots plus the body slot.
     let immune = [Feet, Legs, Chest, Head, Body].into_iter().any(|slot| {

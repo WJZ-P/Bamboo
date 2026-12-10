@@ -349,6 +349,18 @@ pub fn offspring(
     position: mc_bamboo_core::Vec3,
 ) -> Option<Entity> {
     let kind = offspring_kind(parent.mob_type, partner.mob_type)?;
+    offspring_of_kind(random, parent, partner, position, kind)
+}
+
+/// 已知幼崽类型时遗传马科属性，行商羊驼刷怪蛋也走这一条。
+/// Inherit equine traits for a known child type, including a trader llama from an egg.
+pub(super) fn offspring_of_kind(
+    random: &mut JavaRandom,
+    parent: &Mob,
+    partner: &Mob,
+    position: mc_bamboo_core::Vec3,
+    kind: MobType,
+) -> Option<Entity> {
     let mut baby = Entity::by_mob_type(kind, position);
     let first = parent.equine.as_ref()?;
     let second = partner.equine.as_ref()?;

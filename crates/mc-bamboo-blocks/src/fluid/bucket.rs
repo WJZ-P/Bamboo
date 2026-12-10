@@ -131,11 +131,7 @@ pub(crate) fn use_bucket(
                 Some(actor.uid),
             );
         }
-        // 装着流体的桶倒成功才交还空桶。只有生物、没有流体的桶不在这里消耗。
-        // A bucket that held fluid hands an empty one back. A mob-only bucket is not consumed here.
-        if bucket.content.is_some() {
-            world.push_effect(Effect::EmptiedBucket { hand });
-        }
+        world.push_effect(Effect::EmptiedBucket { hand });
         return InteractionResult::Success;
     }
     if bucket.content.is_none() {
@@ -658,20 +654,15 @@ mod tests {
                 && *volume == 1.0
                 && *pitch == 1.0
         ));
+        assert_eq!(outcome.effects.len(), 2);
         assert_eq!(
-            outcome.effects.len(),
-            if bucket.content.is_some() { 2 } else { 1 }
+            outcome.effects[1],
+            Effect::EmptiedBucket { hand: Hand::Main }
         );
-        if bucket.content.is_some() {
-            assert_eq!(
-                outcome.effects[1],
-                Effect::EmptiedBucket { hand: Hand::Main }
-            );
-        }
     }
 
     #[test]
-    fn a_fish_bucket_pours_water_and_a_sulfur_cube_bucket_only_succeeds() {
+    fn a_fish_bucket_pours_water_and_a_sulfur_cube_bucket_does_not() {
         let mut level = TestLevel::new();
         level.set(FLOOR, BlockState(blocks::STONE));
         let sulfur = Bucket::of(items::SULFUR_CUBE_BUCKET).expect("硫磺立方桶");

@@ -478,6 +478,14 @@ pub(crate) fn apply_other(world: &mut World, target: EntityUid, op: OtherOp) {
     });
 }
 
+/// 设置摇头计数并返回拒绝声的音高。静音村民照样取数。
+/// Set the head-shake counter and return the refusal pitch. Silent villagers still draw it.
+pub fn set_unhappy(entity: &mut Entity, mob: &mut super::Mob) -> Option<f32> {
+    mob.villager.unhappy = 40;
+    let pitch = super::living::voice_pitch(entity, mob);
+    (!mob.silent).then_some(pitch)
+}
+
 /// 幼崽的品种从哪里来（`Villager.getBreedOffspring` 的三支）。
 ///
 /// Where the child's type comes from (the three branches of `Villager.getBreedOffspring`).

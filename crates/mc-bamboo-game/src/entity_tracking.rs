@@ -680,6 +680,7 @@ impl TrackedEntity {
         // dropping it.
         let recompute_data = recompute_data
             && (snapshot.shared_burning
+                || snapshot.ticks_frozen != 0
                 || !snapshot.data.pairing_values_unchanged(&self.last_data));
         let data = recompute_data.then(|| pairing_metadata(snapshot));
         let changed = data.as_ref().is_some_and(|data| *data != self.last_data);
@@ -1078,6 +1079,7 @@ pub struct Snapshot<'a> {
     /// 最近一次 baseTick 发布的着火标志。
     /// Burning flag published by the latest base tick.
     pub shared_burning: bool,
+    ticks_frozen: i32,
     /// `LivingEntity.isFallFlying()`：为真时即使 `trackDelta` 为假也查速度。
     pub fall_flying: bool,
     /// 骑在上面的玩家，官方的 `Entity.getPassengers()`。
@@ -1278,6 +1280,7 @@ impl<'a> Snapshot<'a> {
             sync_position: public.sync_position,
             outside_sync: public.outside_sync,
             shared_burning: public.shared_burning,
+            ticks_frozen: public.ticks_frozen,
             fall_flying: false,
             passengers: &public.passengers[..],
             vehicle: public.vehicle,
@@ -1822,6 +1825,13 @@ pub fn pairing_metadata(snapshot: &Snapshot<'_>) -> Vec<EntityData> {
             data.insert(0, EntityData::SharedFlags(1));
         }
     }
+    if snapshot.ticks_frozen != 0 {
+        let index = data
+            .iter()
+            .position(|item| item.index() > 7)
+            .unwrap_or(data.len());
+        data.insert(index, EntityData::TicksFrozen(snapshot.ticks_frozen));
+    }
     data
 }
 
@@ -1843,8 +1853,10 @@ pub fn metadata_reset(snapshot: &Snapshot<'_>, index: u8) -> Option<EntityData> 
 /// through to another type's serializer (which throws `IllegalStateException` in
 /// vanilla `SynchedEntityData.assignValue`).
 fn default_entity_data(data: &KindData<'_>, index: u8) -> Option<EntityData> {
-    if index == 0 {
-        return Some(EntityData::SharedFlags(0));
+    match index {
+        0 => return Some(EntityData::SharedFlags(0)),
+        7 => return Some(EntityData::TicksFrozen(0)),
+        _ => {}
     }
     match data {
         KindData::FallingBlock { .. } => match index {

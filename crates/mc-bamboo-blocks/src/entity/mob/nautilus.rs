@@ -432,9 +432,6 @@ pub fn interact(
 ) -> super::interact::MobInteraction {
     use super::interact::MobInteraction;
 
-    // `AbstractNautilus.interact` 先标成持久。
-    // `AbstractNautilus.interact` marks the mob persistent first.
-    mob.persistence_required = true;
     if mob.is_baby() {
         return super::interact::animal_interact(me, mob, req, level_next_float);
     }

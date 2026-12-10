@@ -106,6 +106,9 @@ pub struct PlayerEventTick {
     /// Each scene entity's `[age, age locked 1/0, persistent 1/0]` when the scene has `hear`;
     /// age and lock are 0 for anything that is no `AgeableMob`.
     pub ages: Vec<[i32; 3]>,
+    /// 现存生物的类型、年龄、锁、无 AI、血量位、BODY 物品、出桶标记、幼年和持久化。
+    /// Live mob type, age, age lock, no AI, health bits, BODY item, bucket flag, baby and persistence.
+    pub mob_states: Vec<[i32; 9]>,
     /// 场景有 `hear` 时每名玩家的 `[主手物品, 数量, 副手物品, 数量]`，空手是 `0, 0`。
     /// Each player's `[main hand item, count, off hand item, count]` when the scene has
     /// `hear`, `0, 0` for an empty hand.
@@ -359,7 +362,22 @@ fn entity(spec: &Value) -> Result<Entity, String> {
     let at = position(spec)?;
     let kind = text(spec, "kind")?;
     if let Some((prefix, name)) = kind.split_once(':') {
-        return baby(prefix, name, at);
+        let mut entity = named_mob(prefix, name, at)?;
+        entity.with_mob(|_, mob| {
+            if let Some(health) = spec.get("health").and_then(Value::as_f64) {
+                mob.health = health as f32;
+            }
+            if let Some(body) = spec.get("body").and_then(Value::as_i64) {
+                mc_bamboo_blocks::entity::mob::sulfur_cube::collect_equipment_changes(
+                    mob,
+                    ItemStack::new(body as i32, 1),
+                );
+            }
+            if let Some(locked) = spec.get("ageLocked").and_then(Value::as_bool) {
+                mob.age_locked = locked;
+            }
+        });
+        return Ok(entity);
     }
     Ok(match kind {
         "oak_boat" => Entity::boat(mc_bamboo_data::registries::entity_type::OAK_BOAT, at),
@@ -488,6 +506,9 @@ fn entity(spec: &Value) -> Result<Entity, String> {
     })
 }
 
+/// `adult:<实体类型>` 是不带 AI 的成年生物。
+/// `adult:<entity type>` is an adult without AI.
+///
 /// `baby:<实体类型>` / `baby_locked:<实体类型>`：不带 AI 的幼年，会长大的走正式的
 /// `setAge(-24000)`（[`set_age`](mc_bamboo_blocks::entity::mob::living::set_age)），僵尸一类
 /// 换幼年标志；`baby_locked` 开局已锁年龄。
@@ -496,18 +517,27 @@ fn entity(spec: &Value) -> Result<Entity, String> {
 /// up takes the production `setAge(-24000)`
 /// ([`set_age`](mc_bamboo_blocks::entity::mob::living::set_age)), the zombie kinds flip their
 /// baby flag; `baby_locked` starts with the age locked.
-fn baby(prefix: &str, name: &str, at: Vec3) -> Result<Entity, String> {
+fn named_mob(prefix: &str, name: &str, at: Vec3) -> Result<Entity, String> {
     let mob_type = MobType::by_name(&format!("minecraft:{name}"))
         .ok_or_else(|| format!("unknown mob {name:?}"))?;
     let locked = match prefix {
-        "baby" => false,
+        "adult" | "baby" => false,
         "baby_locked" => true,
         other => return Err(format!("unknown entity prefix {other:?}")),
     };
     let mut entity = Entity::by_mob_type(mob_type, at);
     entity.with_mob(|me, mob| {
         mob.no_ai = true;
-        if mob_type.is_ageable() {
+        if prefix == "adult" {
+            if mob_type == MobType::SulfurCube {
+                mc_bamboo_blocks::entity::mob::sulfur_cube::set_size(me, mob, 2, true);
+            }
+            if mob_type.is_llama()
+                && let Some(equine) = mob.equine.as_mut()
+            {
+                equine.strength = 2;
+            }
+        } else if mob_type.is_ageable() {
             mc_bamboo_blocks::entity::mob::living::set_age(me, mob, -24000);
             mob.age_locked = locked;
         } else {
@@ -844,6 +874,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             // Square the facing drawn at construction to 0, as on the official side (whose
             // `Math.random()` differs on every run).
             region.entities.with_mut(uid, |row| {
+                if let Some(seed) = spec.get("seed").and_then(Value::as_i64) {
+                    row.random = mc_bamboo_blocks::entity::JavaRandom::new(seed);
+                }
                 row.y_rot = 0.0;
                 row.with_mob(|_, mob| {
                     mob.y_head_rot = 0.0;
@@ -1285,6 +1318,31 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 })
                 .collect()
         };
+        let mut mob_states = Vec::new();
+        if scene.get("traceMobs").and_then(Value::as_bool) == Some(true) {
+            let only_offspring = scene.get("onlyOffspring").and_then(Value::as_bool) == Some(true);
+            mob_states.extend(region.entities.iter().filter_map(|entity| {
+                if only_offspring && uids.contains(&entity.id) {
+                    return None;
+                }
+                let mob = entity.kind.mob()?;
+                Some([
+                    entity.kind.entity_type(),
+                    if mob.mob_type.is_ageable() {
+                        mob.age
+                    } else {
+                        0
+                    },
+                    i32::from(mob.mob_type.is_ageable() && mob.age_locked),
+                    i32::from(mob.no_ai),
+                    mob.health.to_bits() as i32,
+                    mob.equipment.get(EquipmentSlot::Body).item,
+                    i32::from(mob.sulfur_cube.from_bucket),
+                    i32::from(mob.is_baby()),
+                    i32::from(mob.persistence_required),
+                ])
+            }));
+        }
         out.push(PlayerEventTick {
             awarded,
             events,
@@ -1297,6 +1355,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             snowflakes,
             menus,
             ages,
+            mob_states,
             hands,
             heard,
         });

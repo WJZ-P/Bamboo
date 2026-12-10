@@ -5443,6 +5443,8 @@ impl Mob {
         self.persistence_required
             || (fish::is_fish(self.mob_type) && self.fish.from_bucket)
             || (self.mob_type == MobType::Axolotl && self.axolotl.from_bucket)
+            || (self.mob_type == MobType::SulfurCube
+                && (self.sulfur_cube.from_bucket || sulfur_cube::has_body_item(self)))
             || self.enderman.carried.is_some()
             || leash::is_leashed(self)
     }
@@ -6528,6 +6530,11 @@ impl MobPublic {
     pub fn requires_custom_persistence(&self) -> bool {
         self.persistence_required
             || (fish::is_fish(self.mob_type) && self.fish_from_bucket)
+            || (self.mob_type == MobType::SulfurCube
+                && (self.sulfur_cube_from_bucket
+                    || self.equipment.iter().any(|(slot, _)| {
+                        *slot == mc_bamboo_protocol::packet::play::EquipmentSlot::Body
+                    })))
             || self.enderman_carried.is_some()
             || self.leash_holder.is_some()
     }
