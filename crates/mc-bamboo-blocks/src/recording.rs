@@ -3209,6 +3209,12 @@ impl Level for Recording<'_> {
         self.level.player_views()
     }
 
+    fn player_on_climbable(&self, player: &crate::entity::ctx::PlayerView) -> bool {
+        let value = self.level.player_on_climbable(player);
+        self.read(Some(BlockPos::containing(player.position)), K_BLOCK, value);
+        value
+    }
+
     fn player_in_water_or_rain(&self, player: &crate::entity::ctx::PlayerView) -> bool {
         self.note_entities(19);
         self.level.player_in_water_or_rain(player)

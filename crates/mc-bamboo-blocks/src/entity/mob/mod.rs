@@ -3886,6 +3886,7 @@ pub struct Mob {
     /// `activeLocationDependentEnchantments`: active state of each location effect.
     pub active_location_effects: enchantment_effects::ActiveLocationEffects,
     pub last_climbable_pos: Option<BlockPos>,
+    pub(crate) in_block_state: Option<(BlockPos, crate::BlockState)>,
     pub fall_flying: bool,
     /// `Entity.setSharedFlagOnFire` 写进共享标志位的那一位。每刻 `baseTick` 末尾按
     /// `remainingFireTicks > 0` 重算，所以点燃后晚一刻才显示、熄灭当刻就消失。
@@ -4451,27 +4452,6 @@ pub enum MobEvent {
 
 /// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。
 impl Mob {
-    /// 这只生物自己的 `isPushable()`（[`MobType::pushable`]）。`alive` 是 `isAlive()`（没移除、
-    /// 血量大于 0），`vehicle` 是有没有乘客，`living` 给爬梯子和区块 tick 两条。
-    ///
-    /// This mob's own `isPushable()` ([`MobType::pushable`]). `alive` is `isAlive()` (not removed,
-    /// health above 0), `vehicle` says whether it carries passengers, and `living` gives the
-    /// climbing and chunk-ticking checks.
-    pub(crate) fn is_pushable(
-        &self,
-        alive: bool,
-        vehicle: bool,
-        living: impl FnOnce() -> bool,
-    ) -> bool {
-        self.mob_type.pushable(
-            alive,
-            vehicle,
-            self.creaking.can_move,
-            self.warden.pose.is_digging_or_emerging(),
-            living,
-        )
-    }
-
     /// `EntityType.create`：构造函数链。随机数（UUID 两个 `nextLong`、`yRot` 一个
     /// `nextFloat`）由调用方在实体拿到 ID 之后取，见 [`super::Entity::cow`]。
     pub fn cow() -> Self {
@@ -4933,6 +4913,7 @@ impl Mob {
             last_pos: None,
             active_location_effects: enchantment_effects::ActiveLocationEffects::default(),
             last_climbable_pos: None,
+            in_block_state: None,
             fall_flying: false,
             visible_fire: false,
             ambient_sound_time: 0,
@@ -5615,6 +5596,10 @@ impl Mob {
 /// 别的实体和追踪同步能读到的生物数据。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobPublic {
+    /// 只在这一行的脚部坐标首次用于碰撞时读方块，移动已读过的状态随行发布。
+    /// Read the feet block once on first contact, seeded by the mob's movement.
+    pub(crate) in_block_state: std::sync::OnceLock<crate::BlockState>,
+    fall_flying: bool,
     /// 视线控制器的目标坐标。 / The position requested by the look control.
     pub look_wanted: Vec3,
     /// 当前姿势的眼高。 / Eye height in the current pose.
@@ -6068,6 +6053,8 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
 impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool, passengers: &[EntityUid]) -> Self {
         Self {
+            in_block_state: Default::default(),
+            fall_flying: mob.fall_flying,
             look_wanted: Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z),
             eye_height: mob.eye_height,
             allay_dancing: mob.allay.dancing,
@@ -6267,6 +6254,8 @@ impl MobPublic {
         self.bee_flags = mob.bee.flags;
         self.bee_flags_dirty = mob.bee.flags_dirty;
         self.bee_anger_end_time = mob.bee.anger_end_time;
+        self.in_block_state.take();
+        self.fall_flying = mob.fall_flying;
         self.mob_type = mob.mob_type;
         let attributes_gen = mob.attributes.generation();
         if self.attributes_gen.0 != attributes_gen {
@@ -6587,6 +6576,24 @@ impl MobPublic {
             visibility *= 0.7 * f64::from(cover);
         }
         visibility
+    }
+
+    /// 查询所在区块的实体刻状态和脚下方块，物种覆写决定是否需要这两个条件。
+    /// Check chunk ticking and the feet block only when the species override needs them.
+    pub fn pushable_at(
+        &self,
+        pos: BlockPos,
+        vehicle: bool,
+        ticking: impl FnOnce() -> bool,
+        block: impl Fn(BlockPos) -> crate::BlockState,
+    ) -> bool {
+        self.is_pushable(vehicle, || {
+            ticking()
+                && !living::is_climbing(self.mob_type, self.spider_flags != 0, || {
+                    let feet = *self.in_block_state.get_or_init(|| block(pos));
+                    living::climbable_block(feet, self.fall_flying, || block(pos.below()))
+                })
+        })
     }
 
     /// 别人眼里这只生物的 `isPushable()`（[`MobType::pushable`]），不查方块：爬梯子和区块

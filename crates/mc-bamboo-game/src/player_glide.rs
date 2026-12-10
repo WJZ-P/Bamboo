@@ -5,13 +5,12 @@ use mc_bamboo_blocks::{
     World,
     durability::{damage_of, hurt_and_break, next_damage_will_break},
     game_event::{GameEvent, dispatch::EventContext},
-    state,
 };
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{
-    BlockAncestor, blocks, items,
+    items,
     registries::{data_component_type as components, mob_effect},
-    tags::{block_tags, fluid_tags},
+    tags::fluid_tags,
 };
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, defaults},
@@ -95,19 +94,12 @@ pub(crate) fn on_climbable(player: &Player, blocks: &PlayerBlocks<'_>) -> bool {
         return false;
     }
     let pos = BlockPos::containing(player.position());
-    let state = blocks.state(pos);
-    if player.sync.is_fall_flying() && state.is_tagged(block_tags::CAN_GLIDE_THROUGH) {
-        return false;
-    }
-    if state.is_tagged(block_tags::CLIMBABLE) {
-        return true;
-    }
-    if state.is_a(BlockAncestor::TrapDoorBlock) && state.try_get(state::OPEN) == Some(true) {
-        let below = blocks.state(pos.below());
-        return below.is(blocks::LADDER)
-            && below.try_get(state::HORIZONTAL_FACING) == state.try_get(state::HORIZONTAL_FACING);
-    }
-    false
+    let feet = *player.in_block_state.get_or_init(|| blocks.state(pos));
+    mc_bamboo_blocks::entity::mob::living::climbable_block(
+        feet,
+        player.sync.is_fall_flying(),
+        || blocks.state(pos.below()),
+    )
 }
 
 /// 处理开始滑翔请求，成功时设置共享标志。

@@ -1860,7 +1860,26 @@ fn vehicle_colliders(
             }
             let pushable = boat
                 && match &other.kind {
-                    KindPublic::Mob(mob) => mob.is_pushable(!other.passengers.is_empty(), || true),
+                    KindPublic::Mob(mob) => mob.pushable_at(
+                        other.block_position(),
+                        !other.passengers.is_empty(),
+                        || {
+                            region.tick_levels.chunk_ticks_entities(
+                                mc_bamboo_core::ChunkPos::containing(
+                                    other.position.x,
+                                    other.position.z,
+                                ),
+                            )
+                        },
+                        |pos| {
+                            mc_bamboo_blocks::BlockState(
+                                region
+                                    .chunks
+                                    .block(pos)
+                                    .unwrap_or(mc_bamboo_data::blocks::VOID_AIR),
+                            )
+                        },
+                    ),
                     KindPublic::Minecart(_) => true,
                     _ => false,
                 };
@@ -1895,7 +1914,15 @@ fn vehicle_colliders(
                     at.y + f64::from(player.height()),
                     at.z + half,
                 );
-                if area.intersects(bounds) {
+                if area.intersects(bounds)
+                    && !crate::player_glide::on_climbable(
+                        player,
+                        &crate::player_move::PlayerBlocks::new(
+                            &region.chunks,
+                            &region.block_entities,
+                        ),
+                    )
+                {
                     result.push(bounds);
                 }
             }

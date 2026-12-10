@@ -5783,6 +5783,9 @@ pub(crate) fn push_nearby_mobs(region: &mut Region) {
 }
 
 fn tick_player_state(region: &mut Region) {
+    for player in region.players.values_mut() {
+        player.in_block_state.take();
+    }
     // 玩家属性表：每刻按装备 / 效果 / 游戏模式重算修饰符。挖掘、攻击、效果、同步
     // 都在这一刻之后读它，和官方实体 tick 里先 `detectEquipmentUpdates` 一致。
     //

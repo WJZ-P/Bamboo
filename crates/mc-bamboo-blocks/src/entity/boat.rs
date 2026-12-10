@@ -722,13 +722,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let view = ctx.blocks();
     let teams = super::mob::living::PushTeams::of_team(view, || view.entity_team(&me.uuid));
     ctx.for_each_other_in(push_box, &mut |public| {
-        let pushable = match &public.kind {
-            KindPublic::Boat(_) | KindPublic::Minecart(_) => true,
-            // 爬梯子和区块 tick 两条要查方块，这里不查。
-            // The climbing and chunk-ticking checks read blocks and are skipped here.
-            KindPublic::Mob(mob) => mob.is_pushable(!public.passengers.is_empty(), || true),
-            _ => false,
-        };
+        let pushable = super::minecart::is_pushable(public, view);
         if !pushable
             || public.removed
             || me.passengers.contains(&public.uid)

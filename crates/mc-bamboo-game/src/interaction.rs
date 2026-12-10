@@ -405,6 +405,12 @@ pub(crate) fn parallel_entity_ticks(
             ..
         } = &mut *region;
         let player_views = crate::player::player_views(&*players, &global.scoreboard);
+        let player_blocks = crate::player_move::PlayerBlocks::new(chunks, block_entities);
+        let climbing_players = players
+            .values()
+            .filter(|player| crate::player_glide::on_climbable(player, &player_blocks))
+            .map(|player| player.id.0)
+            .collect();
         let player_sleeps = crate::player::player_sleeps(players);
         let block_entity_shapes = crate::entity_view::block_entity_shapes(chunks, block_entities);
         // `pickup_before_entities` 已经跑过；把实体表切进「这一刻正在 tick」的状态。
@@ -469,6 +475,7 @@ pub(crate) fn parallel_entity_ticks(
             block_change_stamp: block_change_stamp.get(),
             world_border: global.world_border.clone(),
             players: player_views,
+            climbing_players,
             player_sleeps,
             scoreboard: &global.scoreboard,
             pvp: global.rules.bool(mc_bamboo_data::gamerules::PVP),

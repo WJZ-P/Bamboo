@@ -35,6 +35,11 @@ use super::{
 /// 方法名和 [`World`] 的只读方法一致，实体逻辑改参数类型时函数体不用改。
 pub trait BlockView {
     fn block_state(&self, pos: BlockPos) -> BlockState;
+    /// 玩家作为推挤候选时的 onClimbable。
+    /// Player climbing state for push selection.
+    fn player_on_climbable(&self, player: &PlayerView) -> bool {
+        super::mob::living::player_climbing(player, |pos| self.block_state(pos))
+    }
     /// 并行驱动的每个工作线程每批任务调一次：实现可以在自己的栈上建一份只归这一批、
     /// 这条线程用的读视图（比如记住上一次读到的区块），拿它调 `run` **恰好一次**，
     /// `run` 返回后视图就没了。视图给出的答案必须和 `self` 逐位相同。
@@ -804,6 +809,10 @@ impl PlayerView {
 }
 
 impl BlockView for World<'_> {
+    fn player_on_climbable(&self, player: &PlayerView) -> bool {
+        self.level().player_on_climbable(player)
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState {
         World::block_state(self, pos)
     }

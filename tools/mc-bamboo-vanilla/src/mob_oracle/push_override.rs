@@ -83,7 +83,22 @@ impl Report {
                     .insert(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
             }
         }
-        if name.ends_with("_parrot_ladder") {
+        if name.ends_with("_candidate_vine") {
+            level
+                .blocks
+                .insert(BlockPos::new(0, 64, 0), BlockState(blocks::VINE));
+        }
+        if name.ends_with("_candidate_chunk") {
+            level.facts.non_ticking_chunk = Some(mc_bamboo_core::ChunkPos::new(-1, 0));
+        }
+        if name.ends_with("_candidate_player_ladder") {
+            level.players = vec![super::attached_followups::oracle_player_view(
+                1,
+                Vec3::new(0.5, 64.0, 0.5),
+                false,
+            )];
+        }
+        if name.ends_with("_ladder") {
             level
                 .blocks
                 .insert(BlockPos::new(0, 64, 0), BlockState(blocks::LADDER));

@@ -845,6 +845,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.game_time
     }
 
+    fn player_on_climbable(&self, player: &PlayerView) -> bool {
+        self.inner.player_on_climbable(player)
+    }
+
     fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
         self.inner.for_each_player(visit)
     }
@@ -1745,7 +1749,7 @@ enum PushKind {
 struct EntityCommitMeta {
     row: usize,
     position: Vec3,
-    kind: PushKind,
+    kind: Option<PushKind>,
 }
 
 /// 8 字节紧凑单目标操作：同目标桶内天然按（来源 uid，命令序号）升序。
@@ -1836,7 +1840,8 @@ impl TargetBatch {
         }
     }
 
-    fn ensure_meta(&mut self, uids: &[EntityUid], store: &EntityStore) {
+    fn ensure_meta(&mut self, uids: &[EntityUid], world: &World) {
+        let store = world.level().entities_table();
         if self.meta_valid {
             return;
         }
@@ -1849,29 +1854,23 @@ impl TargetBatch {
             match entry {
                 Some((row, entry)) => {
                     let kind = match &entry.state.kind {
-                        KindState::Minecart(_) => PushKind::Minecart,
-                        KindState::Mob(mob) if living::is_sleeping_for_push(mob) => PushKind::Skip,
-                        // 和 `living::apply_push` 同一个条件：`!isVehicle() && isPushable()`。
-                        // The same test as `living::apply_push`: `!isVehicle() && isPushable()`.
-                        KindState::Mob(mob) => {
+                        KindState::Minecart(_) => Some(PushKind::Minecart),
+                        KindState::Mob(mob) if living::is_sleeping_for_push(mob) => {
+                            Some(PushKind::Skip)
+                        }
+                        KindState::Mob(mob)
                             if !entry.public.removed
                                 && entry.public.passengers.is_empty()
-                                && mob.mob_type != crate::entity::mob::MobType::Shulker
-                                && mob.is_pushable(mob.health > 0.0, false, || true)
-                            {
-                                PushKind::Pushable
-                            } else {
-                                PushKind::NonPushable
-                            }
+                                && mob.mob_type != crate::entity::mob::MobType::Shulker =>
+                        {
+                            None
                         }
-                        KindState::Boat(_) => {
-                            if !entry.public.removed && entry.public.passengers.is_empty() {
-                                PushKind::Pushable
-                            } else {
-                                PushKind::NonPushable
-                            }
+                        KindState::Boat(_)
+                            if !entry.public.removed && entry.public.passengers.is_empty() =>
+                        {
+                            Some(PushKind::Pushable)
                         }
-                        _ => PushKind::NonPushable,
+                        _ => Some(PushKind::NonPushable),
                     };
                     self.meta.push(EntityCommitMeta {
                         row,
@@ -1882,7 +1881,7 @@ impl TargetBatch {
                 None => self.meta.push(EntityCommitMeta {
                     row: usize::MAX,
                     position: Vec3::default(),
-                    kind: PushKind::Skip,
+                    kind: Some(PushKind::Skip),
                 }),
             }
         }
@@ -2131,7 +2130,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         from,
                         self_pushable,
                     } => {
-                        batch.ensure_meta(&uids, world.entities_mut().entities_table());
+                        batch.ensure_meta(&uids, world);
                         if batch.meta[source_dense].row == usize::MAX {
                             // 已被前面命令移除：与串行 `take_entity` 返回 `None` 整批跳过一致。
                             break;
@@ -2139,7 +2138,24 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         if other == uid {
                             None
                         } else if let Some(other_dense) = uid_lookup.get(other) {
-                            match batch.meta[other_dense].kind {
+                            // 只在该行第一次收到推动时查询环境，别的命令也会建这张表。
+                            // Resolve the environment on the first push to this row; other commands build metadata too.
+                            let target = &mut batch.meta[other_dense];
+                            let kind = *target.kind.get_or_insert_with(|| {
+                                if world
+                                    .level()
+                                    .entities_table()
+                                    .row_at(target.row)
+                                    .is_some_and(|entry| {
+                                        super::minecart::is_pushable(&entry.public, world)
+                                    })
+                                {
+                                    PushKind::Pushable
+                                } else {
+                                    PushKind::NonPushable
+                                }
+                            });
+                            match kind {
                                 PushKind::Skip => None,
                                 PushKind::Minecart => Some(Command::PushMob {
                                     other,
@@ -2174,7 +2190,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         }
                     }
                     Command::LiftMob { target, lift } => {
-                        batch.ensure_meta(&uids, world.entities_mut().entities_table());
+                        batch.ensure_meta(&uids, world);
                         if batch.meta[source_dense].row == usize::MAX {
                             break;
                         }
@@ -2189,7 +2205,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         None
                     }
                     Command::AddMobDelta { target, delta } => {
-                        batch.ensure_meta(&uids, world.entities_mut().entities_table());
+                        batch.ensure_meta(&uids, world);
                         if batch.meta[source_dense].row == usize::MAX {
                             break;
                         }
@@ -2204,7 +2220,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         None
                     }
                     Command::SetMobDelta { target, delta } => {
-                        batch.ensure_meta(&uids, world.entities_mut().entities_table());
+                        batch.ensure_meta(&uids, world);
                         if batch.meta[source_dense].row == usize::MAX {
                             break;
                         }
@@ -2224,7 +2240,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         context,
                     } => {
                         if has_listeners {
-                            batch.ensure_meta(&uids, world.entities_mut().entities_table());
+                            batch.ensure_meta(&uids, world);
                             if batch.meta[source_dense].row == usize::MAX {
                                 break;
                             }

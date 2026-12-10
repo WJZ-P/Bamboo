@@ -17585,6 +17585,9 @@ public final class MobOracle {
     private static int playPushOverride(Official official, Writer out, String only) throws Exception {
         String[] names = {
                 "push_override_player",
+                "push_override_candidate_vine",
+                "push_override_candidate_player_ladder",
+                "push_override_candidate_chunk",
                 "push_override_mannequin",
                 "push_override_parrot_ladder",
                 "push_override_ridden_horse",
@@ -17610,7 +17613,11 @@ public final class MobOracle {
                     world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
                 }
             }
-            if (kind.equals("parrot_ladder")) {
+            if (kind.equals("candidate_chunk")) world.nonTickingChunk = new ChunkPos(-1, 0);
+            if (kind.equals("candidate_vine")) {
+                world.blocks.put(BlockPos.asLong(0, 64, 0), Blocks.VINE.defaultBlockState());
+            }
+            if (kind.endsWith("_ladder")) {
                 world.blocks.put(BlockPos.asLong(0, 64, 0), Blocks.LADDER.defaultBlockState());
             }
             world.nextId = FIRST_ID;
@@ -17624,6 +17631,18 @@ public final class MobOracle {
                     kinds = new String[] {"cow"};
                     at = new double[][] {{0.8, 64.0, 0.6}};
                     ticked = new int[] {0};
+                }
+                case "candidate_player_ladder" -> {
+                    kinds = new String[] {"cow"};
+                    at = new double[][] {{1.1, 64.0, 0.6}};
+                    ticked = new int[] {0};
+                }
+                case "candidate_vine", "candidate_chunk" -> {
+                    kinds = new String[] {"pig", "cow"};
+                    at = kind.equals("candidate_chunk")
+                            ? new double[][] {{-0.2, 64.0, 0.5}, {0.3, 64.0, 0.6}}
+                            : new double[][] {{0.6, 64.0, 0.5}, {1.1, 64.0, 0.6}};
+                    ticked = new int[] {1};
                 }
                 case "mannequin" -> {
                     kinds = new String[] {"cow", "mannequin"};
@@ -17696,6 +17715,12 @@ public final class MobOracle {
                 if (!passenger.startRiding(vehicle, true, false)) throw new IllegalStateException(name + ": no ride");
                 vehicle.positionRider(passenger);
             }
+            if (kind.equals("candidate_player_ladder")) {
+                ServerPlayer player = pigPlayer(official, world);
+                player.setId(1);
+                player.setPos(0.5, 64.0, 0.5);
+                world.tracked.add(player);
+            }
             ServerPlayer pusher = null;
             Method push = null;
             if (kind.equals("player")) {
@@ -17744,7 +17769,7 @@ public final class MobOracle {
             // off the list, so nothing moves at all; every other scene pushes at least one entity.
             boolean moved = false;
             for (Entity e : entities) moved |= e.getDeltaMovement().horizontalDistanceSqr() > 0.0;
-            boolean still = kind.equals("ridden_horse") || kind.equals("warden_emerging")
+            boolean still = kind.startsWith("candidate_") || kind.equals("ridden_horse") || kind.equals("warden_emerging")
                     || kind.equals("creaking_frozen");
             if (moved == still) throw new IllegalStateException(name + ": pushed " + moved);
             StringBuilder kindList = new StringBuilder("[");
@@ -45625,9 +45650,11 @@ public final class MobOracle {
             return waypoints;
         }
 
+        private ChunkPos nonTickingChunk;
+
         @Override
         public boolean isPositionEntityTicking(BlockPos pos) {
-            return true;
+            return nonTickingChunk == null || !nonTickingChunk.contains(pos);
         }
 
         @Override

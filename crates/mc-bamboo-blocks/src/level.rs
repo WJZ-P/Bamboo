@@ -1071,6 +1071,11 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 世界外返回 `void_air`。
     fn block_state(&self, pos: BlockPos) -> BlockState;
 
+    /// 玩家脚下的攀爬状态。 / Climbing at the player's feet.
+    fn player_on_climbable(&self, player: &crate::entity::ctx::PlayerView) -> bool {
+        crate::entity::mob::living::player_climbing(player, |pos| self.block_state(pos))
+    }
+
     /// 写入一格，不做任何连锁。高度超出世界时什么也不做，返回 `false`。
     ///
     /// `flags` 是 [`set_block`](crate::World::set_block) 的那一组，存储只需要看

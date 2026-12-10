@@ -466,6 +466,15 @@ impl Level for RegionLevel<'_> {
     ///
     /// This island's players. `ServerLevel.players()` does not filter
     /// spectators or dead players; each caller applies its own predicates.
+    fn player_on_climbable(&self, view: &mc_bamboo_blocks::entity::ctx::PlayerView) -> bool {
+        self.players.get(&PlayerId(view.uid)).is_some_and(|player| {
+            crate::player_glide::on_climbable(
+                player,
+                &crate::player_move::PlayerBlocks::new(&self.chunks, self.block_entities),
+            )
+        })
+    }
+
     fn for_each_player(&self, visit: &mut dyn FnMut(&mc_bamboo_blocks::entity::ctx::PlayerView)) {
         for view in self.players.views() {
             visit(view);

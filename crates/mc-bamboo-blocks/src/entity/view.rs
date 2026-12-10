@@ -84,6 +84,11 @@ impl Default for ViewFacts {
 /// view ([`BlockSource::with_batch_source`]) carries an interior-mutable
 /// cache and is not `Sync`.
 pub trait BlockSource {
+    /// 玩家脚下的攀爬状态。 / Climbing at the player's feet.
+    fn player_on_climbable(&self, player: &PlayerView) -> bool {
+        super::mob::living::player_climbing(player, |pos| self.block_state(pos))
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState;
     /// [`BlockView::with_batch_view`] 的实现：要给每批任务一份自己的读视图的来源，在自己的
     /// 栈上建好、套上 [`SourceView`]，拿它调 `run` 恰好一次。缺省不调，驱动用共享的这一份。
@@ -476,6 +481,10 @@ impl<T: BlockSource> SourceView<T> {
 }
 
 impl<T: BlockSource> BlockView for SourceView<T> {
+    fn player_on_climbable(&self, player: &PlayerView) -> bool {
+        self.0.player_on_climbable(player)
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState {
         self.0.block_state(pos)
     }

@@ -909,7 +909,11 @@ impl EntityRow {
             (KindPublic::EndCrystal(_), KindState::EndCrystal(crystal)) => {
                 EntityKind::EndCrystal(crystal)
             }
-            (KindPublic::Mob(mob_public), KindState::Mob(mob)) => {
+            (KindPublic::Mob(mob_public), KindState::Mob(mut mob)) => {
+                mob.in_block_state = mob_public
+                    .in_block_state
+                    .get()
+                    .map(|&state| (BlockPos::containing(public.position), state));
                 reusable_mob = Some(mob_public);
                 EntityKind::Mob(mob)
             }
@@ -1086,7 +1090,13 @@ impl Entity {
             (KindPublic::EndCrystal(_), KindState::EndCrystal(crystal)) => {
                 EntityKind::EndCrystal(crystal)
             }
-            (KindPublic::Mob(_), KindState::Mob(mob)) => EntityKind::Mob(mob),
+            (KindPublic::Mob(snapshot), KindState::Mob(mut mob)) => {
+                mob.in_block_state = snapshot
+                    .in_block_state
+                    .get()
+                    .map(|&state| (BlockPos::containing(public.position), state));
+                EntityKind::Mob(mob)
+            }
             (KindPublic::Minecart(_), KindState::Minecart(cart)) => EntityKind::Minecart(cart),
             (KindPublic::Boat(_), KindState::Boat(boat)) => EntityKind::Boat(boat),
             (KindPublic::Decor(_), KindState::Decor(decor)) => EntityKind::Decor(decor),
@@ -1296,6 +1306,11 @@ impl Entity {
                         &self.passengers,
                     )),
                 };
+                if let Some((pos, state)) = mob.in_block_state
+                    && pos == BlockPos::containing(self.position)
+                {
+                    let _ = public.in_block_state.set(state);
+                }
                 // `isInLava()` 在第一刻恒假。
                 // `isInLava()` is always false on the first tick.
                 public.in_lava &= !self.first_tick;
@@ -4658,6 +4673,44 @@ mod tests {
             seen.push(public.uid)
         });
         assert_eq!(seen, [uid]);
+    }
+
+    #[test]
+    fn push_candidates_reuse_the_feet_block_until_the_entity_changes_cell() {
+        use std::cell::Cell;
+        let mut store = EntityStore::new();
+        let uid = store.spawn(Entity::cow(Vec3::new(0.5, 64.0, 0.5)));
+        let reads = Cell::new(0);
+        let pushable = |store: &EntityStore, ticking| {
+            let public = store.public_at(uid).unwrap();
+            let KindPublic::Mob(mob) = &public.kind else {
+                unreachable!()
+            };
+            mob.pushable_at(
+                public.block_position(),
+                false,
+                || ticking,
+                |pos| {
+                    reads.set(reads.get() + 1);
+                    if pos.x == 0 {
+                        BlockState(mc_bamboo_data::blocks::VINE)
+                    } else {
+                        BlockState::AIR
+                    }
+                },
+            )
+        };
+        assert!(!pushable(&store, false));
+        assert_eq!(reads.get(), 0);
+        for _ in 0..10 {
+            assert!(!pushable(&store, true));
+        }
+        store.with_mut(uid, |entity| entity.position.x = 0.9);
+        assert!(!pushable(&store, true));
+        assert_eq!(reads.get(), 1);
+        store.with_mut(uid, |entity| entity.position.x = 1.1);
+        assert!(pushable(&store, true));
+        assert_eq!(reads.get(), 2);
     }
 
     fn home_section_uids(store: &EntityStore, area: Aabb, types: Option<&[i32]>) -> Vec<EntityUid> {
