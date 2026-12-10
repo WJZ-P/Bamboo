@@ -69,6 +69,7 @@ enum Break {
     SwapPackets,
     EnteredNether,
     AnchorCharge,
+    PearlRotation,
 }
 
 pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
@@ -111,6 +112,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             Break::SwapPackets,
             Break::EnteredNether,
             Break::AnchorCharge,
+            Break::PearlRotation,
         ];
         let mut caught = Vec::new();
         for which in breaks {
@@ -170,9 +172,9 @@ fn compare_all(lines: &[Value], report: &mut Report, which: Option<Break>) -> Re
             other => return Err(format!("unknown line type {other:?}")),
         }
     }
-    if teleports != 3 || respawns != 10 {
+    if teleports != 4 || respawns != 10 {
         return Err(format!(
-            "expected 3 teleports and 10 respawn points, got {teleports} and {respawns}"
+            "expected 4 teleports and 10 respawn points, got {teleports} and {respawns}"
         ));
     }
     Ok(())
@@ -190,6 +192,7 @@ fn teleport_scene(name: &str) -> Result<DimensionChangeScene, String> {
         raining: false,
         entered_nether: None,
         effect: None,
+        pearl: false,
     };
     Ok(match name {
         "overworld_to_nether" => scene(
@@ -209,6 +212,17 @@ fn teleport_scene(name: &str) -> Result<DimensionChangeScene, String> {
                 [1600.5, 64.0, 40.5],
                 -90.0,
                 0.0,
+            )
+        },
+        "remote_pearl" => DimensionChangeScene {
+            pearl: true,
+            ..scene(
+                DimId::Nether,
+                DimId::Overworld,
+                [12.5, 70.0, 4.5],
+                [5.5, 65.0, 5.5],
+                77.0,
+                13.0,
             )
         },
         "into_rain_with_an_effect" => DimensionChangeScene {
@@ -233,7 +247,11 @@ fn compare_teleport(
     report: &mut Report,
     which: Option<Break>,
 ) -> Result<(), String> {
-    let sample = replay_dimension_change(&teleport_scene(name)?);
+    let mut scene = teleport_scene(name)?;
+    if which == Some(Break::PearlRotation) {
+        scene.pearl = false;
+    }
+    let sample = replay_dimension_change(&scene);
     let mut bamboo: Vec<Value> = sample
         .frames
         .iter()
@@ -358,7 +376,11 @@ fn describe(frame: &[u8]) -> Result<Value, String> {
             let x = reader.f64()?;
             let y = reader.f64()?;
             let z = reader.f64()?;
-            let _motion = reader.take(24)?;
+            let motion = [
+                bits(reader.f64()?),
+                bits(reader.f64()?),
+                bits(reader.f64()?),
+            ];
             let yaw = reader.f32()?;
             let pitch = reader.f32()?;
             let relative = reader.i32()?;
@@ -367,7 +389,8 @@ fn describe(frame: &[u8]) -> Result<Value, String> {
                 "pos": [bits(x), bits(y), bits(z)],
                 "yaw": float_bits(yaw),
                 "pitch": float_bits(pitch),
-                "relative": relative.count_ones(),
+                "relative": relative,
+                "motion": motion,
             })
         }
         clientbound::GAME_EVENT => {

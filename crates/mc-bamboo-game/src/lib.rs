@@ -4341,6 +4341,8 @@ pub fn replay_soul_speed_sync_packet(omit_soul_speed: bool) -> Vec<u8> {
 #[cfg(feature = "oracle-samples")]
 #[derive(Debug, Clone)]
 pub struct DimensionChangeScene {
+    /// 珍珠命中触发换维度。 / Change dimension after a pearl impact.
+    pub pearl: bool,
     pub from: mc_bamboo_core::DimId,
     pub to: mc_bamboo_core::DimId,
     pub start: [f64; 3],
@@ -4412,6 +4414,11 @@ pub fn replay_dimension_change(scene: &DimensionChangeScene) -> DimensionChangeS
         Vec3::new(x, y, z),
     );
     player.dim = scene.from;
+    if scene.pearl {
+        player.yaw = scene.yaw;
+        player.pitch = scene.pitch;
+        player.motion.delta = Vec3::new(0.25, -0.5, 1.25);
+    }
     player.permission_level = 2;
     player.entered_nether_position = scene.entered_nether.map(|[x, y, z]| Vec3::new(x, y, z));
     if let Some(effect) = scene.effect {
@@ -4441,7 +4448,15 @@ pub fn replay_dimension_change(scene: &DimensionChangeScene) -> DimensionChangeS
         &mut target,
         id,
         scene.from,
-        dimension_change::DimensionTransition::absolute(Vec3::new(x, y, z), scene.yaw, scene.pitch),
+        if scene.pearl {
+            dimension_change::DimensionTransition::ender_pearl(Vec3::new(x, y, z), None)
+        } else {
+            dimension_change::DimensionTransition::absolute(
+                Vec3::new(x, y, z),
+                scene.yaw,
+                scene.pitch,
+            )
+        },
     );
     target.links.flush();
     let bytes = std::mem::take(&mut *capture.0.lock().unwrap_or_else(|p| p.into_inner()));
