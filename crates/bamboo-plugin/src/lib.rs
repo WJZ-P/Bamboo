@@ -1,0 +1,207 @@
+//! 原生插件的登记与生命周期。/ Native plugin registration and lifecycle.
+pub use abi::Status;
+pub use mc_bamboo_plugin_abi as abi;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+/// 当前回调的日志出口，可以由插件保存。 / Log sink scoped by the host to the active callback.
+#[derive(Clone, Copy)]
+pub struct Logger(abi::LogFn);
+
+impl Logger {
+    /// 把文本转给宿主。 / Forward text to the host.
+    pub fn log(self, level: u8, message: &str) {
+        unsafe { (self.0)(level, abi::Str::borrowed(message)) }
+    }
+}
+
+/// 插件自己的状态必须能由多个岛同时访问。 / State must support concurrent island callbacks.
+pub trait Plugin: Send + Sync + Sized + 'static {
+    /// 读取配置并登记监听器。 / Read configuration and register listeners.
+    fn on_load(registrar: &Registrar) -> Result<Self, Status>;
+    /// 世界就绪，第一刻尚未开始。 / The world is ready, before the first tick.
+    fn on_enable(&self) -> Status;
+    /// 正常关服的最后一次存盘之前。 / Before the final save on normal shutdown.
+    fn on_disable(&self) -> Status;
+}
+
+/// 监听器入口；user 是登记时指定的值。 / Listener receiving its registration cookie.
+pub trait Listener {
+    /// 在事件所属线程执行。 / Run on the thread owning the event.
+    fn on_event(header: &mut abi::EventHeader, user: u64) -> Status;
+}
+
+/// 只在装载回调中登记，目录由本对象拥有。 / Load-time registrar with an owned directory.
+pub struct Registrar {
+    dir: PathBuf,
+    log: Logger,
+    listen: abi::ListenFn,
+}
+
+impl Registrar {
+    unsafe fn read(
+        host: *const abi::HostTable,
+        info: *const abi::LoadInfo,
+    ) -> Result<Self, Status> {
+        if host.is_null() || info.is_null() {
+            return Err(Status::INVALID);
+        }
+        // 先读共同前缀，尺寸足够才借完整结构。 / Read the size before borrowing the full record.
+        if unsafe { host.cast::<u32>().read() } < size_of::<abi::HostTable>() as u32
+            || unsafe { info.cast::<u32>().read() } < size_of::<abi::LoadInfo>() as u32
+        {
+            return Err(Status::TOO_OLD);
+        }
+        let host = unsafe { &*host };
+        if host.abi_minor != abi::ABI_MINOR {
+            return Err(Status::INVALID);
+        }
+        let path = unsafe { (*info).plugin_dir.as_str() }.ok_or(Status::INVALID)?;
+        let dir = PathBuf::from(path);
+        if !dir.is_absolute() {
+            return Err(Status::INVALID);
+        }
+        Ok(Self {
+            dir,
+            log: Logger(host.log.ok_or(Status::INVALID)?),
+            listen: host.listen.ok_or(Status::INVALID)?,
+        })
+    }
+
+    /// 插件根目录的绝对路径。 / Absolute plugin root.
+    pub fn plugin_dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// 本插件的日志出口。 / Logger for this plugin.
+    pub fn logger(&self) -> Logger {
+        self.log
+    }
+
+    /// 按种类和优先级登记监听器。 / Register a listener for a kind and priority.
+    pub fn listen<L: Listener>(&self, kind: u16, priority: u8, flags: u8, user: u64) -> Status {
+        unsafe extern "C" fn call<L: Listener>(event: *mut abi::EventHeader, user: u64) -> Status {
+            guarded(None, || match unsafe { event.as_mut() } {
+                Some(header) => L::on_event(header, user),
+                None => Status::INVALID,
+            })
+        }
+        unsafe { (self.listen)(kind, priority, flags, Some(call::<L>), user) }
+    }
+}
+
+fn guarded(log: Option<Logger>, f: impl FnOnce() -> Status) -> Status {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(status) => status,
+        Err(payload) => {
+            if let Some(logger) = log {
+                let text = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("plugin panicked");
+                logger.log(abi::LOG_ERROR, text);
+            }
+            // panic_any 的载荷也可能在析构时 panic。 / A panic payload can itself panic on drop.
+            if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+                std::mem::forget(second);
+            }
+            Status::PANICKED
+        }
+    }
+}
+
+/// 导出宏的状态，每个入口独立。 / Per-entry state for the export macro.
+#[doc(hidden)]
+pub struct Instance<P>(Mutex<Option<(Arc<P>, Logger)>>);
+
+impl<P: Plugin> Instance<P> {
+    #[doc(hidden)]
+    pub const EMPTY: Self = Self(Mutex::new(None));
+
+    /// # Safety
+    /// 两个参数都必须指向带有效尺寸前缀的契约记录，视图在本次调用内有效。
+    /// Both pointers must identify ABI records with valid size prefixes and call-scoped views.
+    pub unsafe fn load(&self, host: *const abi::HostTable, info: *const abi::LoadInfo) -> Status {
+        let reg = match unsafe { Registrar::read(host, info) } {
+            Ok(reg) => reg,
+            Err(status) => return status,
+        };
+        guarded(Some(reg.log), || match P::on_load(&reg) {
+            Ok(plugin) => {
+                let mut active = self.0.lock().unwrap();
+                if active.is_some() {
+                    return Status::INVALID;
+                }
+                *active = Some((Arc::new(plugin), reg.log));
+                Status::OK
+            }
+            Err(status) if status != Status::OK => status,
+            Err(_) => Status::INVALID,
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn enable(&self) -> Status {
+        let Some((plugin, log)) = self.0.lock().unwrap().clone() else {
+            return Status::NO_CONTEXT;
+        };
+        guarded(Some(log), || {
+            let status = guarded(Some(log), || plugin.on_enable());
+            if status != Status::OK {
+                self.0.lock().unwrap().take();
+            }
+            drop(plugin);
+            status
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn disable(&self) -> Status {
+        let Some((plugin, log)) = self.0.lock().unwrap().take() else {
+            return Status::NO_CONTEXT;
+        };
+        guarded(Some(log), move || plugin.on_disable())
+    }
+}
+
+/// 导出动态入口；静态测试可直接调用同一个 bamboo_plugin_v1。
+/// Export the library entry point, also callable directly from static tests.
+#[macro_export]
+macro_rules! export_plugin {
+    ($plugin:ty) => {
+        #[cfg(panic = "abort")]
+        compile_error!("native plugins require panic = \"unwind\"");
+
+        /// 返回本插件的静态描述符。 / Return this plugin's static descriptor.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn bamboo_plugin_v1() -> *const $crate::abi::PluginDescriptor {
+            use $crate::abi;
+            static INSTANCE: $crate::Instance<$plugin> = $crate::Instance::EMPTY;
+            unsafe extern "C" fn load(
+                host: *const abi::HostTable,
+                info: *const abi::LoadInfo,
+            ) -> abi::Status {
+                unsafe { INSTANCE.load(host, info) }
+            }
+            extern "C" fn enable() -> abi::Status {
+                INSTANCE.enable()
+            }
+            extern "C" fn disable() -> abi::Status {
+                INSTANCE.disable()
+            }
+            static DESCRIPTOR: abi::PluginDescriptor = abi::PluginDescriptor {
+                size: std::mem::size_of::<abi::PluginDescriptor>() as u32,
+                abi_major: abi::ABI_MAJOR,
+                abi_minor: abi::ABI_MINOR,
+                on_load: Some(load),
+                on_enable: Some(enable),
+                on_disable: Some(disable),
+            };
+            &DESCRIPTOR
+        }
+    };
+}

@@ -1,0 +1,11 @@
+[package]
+name = "bamboo-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+description = "Safe registration and lifecycle callbacks for native Bamboo plugins."
+
+[dependencies]
+mc-bamboo-plugin-abi.workspace = true
