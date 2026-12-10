@@ -475,3 +475,6 @@ mod dispatch_bench;
 
 mod player_events;
 pub(crate) use player_events::*;
+
+mod inventory_events;
+pub(crate) use inventory_events::*;

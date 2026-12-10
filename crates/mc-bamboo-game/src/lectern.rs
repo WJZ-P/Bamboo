@@ -416,6 +416,11 @@ pub(crate) fn open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool {
     if !region.players.contains_key(&id) {
         return false;
     }
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
+        && crate::plugin::container_open(region, id, menu::LECTERN)
+    {
+        return false;
+    }
     ensure_book(region, pos);
     if region.menus.contains_key(&id) {
         menus::close_menu(region, id);
@@ -802,10 +807,38 @@ fn notify_empty(region: &mut Region, id: PlayerId) {
     }
 }
 
+pub(crate) fn refuse_click(region: &mut Region, id: PlayerId, packet: &menus::ClickPacket) -> bool {
+    let Some(view) = region.lecterns.views.get(&id) else {
+        return false;
+    };
+    let (container_id, pos, state_id) = (view.container_id, view.pos, view.state_id);
+    if packet.container_id != container_id
+        || packet.slot >= 1
+        || !still_valid(region, id, pos)
+        || !crate::plugin::inventory_click(region, id, packet)
+    {
+        return false;
+    }
+    if let Some(book) = region.lecterns.books.get(&pos) {
+        region.links.send(
+            id,
+            &ContainerSetContent {
+                container_id,
+                state_id,
+                items: std::slice::from_ref(&book.stack),
+                carried: &ItemStack::empty(),
+            },
+        );
+    }
+    true
+}
 fn close_view(region: &mut Region, id: PlayerId, notify: bool) {
     let Some(view) = region.lecterns.views.remove(&id) else {
         return;
     };
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_CLOSE) != 0 {
+        crate::plugin::container_close(region, id, view.container_id);
+    }
     if notify {
         region.links.send(
             id,

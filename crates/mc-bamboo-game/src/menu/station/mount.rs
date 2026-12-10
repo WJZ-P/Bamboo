@@ -30,6 +30,7 @@ const MOUNT_REACH_BUFFER: f64 = 4.0;
 /// 菜单记住的那头坐骑。
 ///
 /// The mount a menu points at.
+#[derive(Clone)]
 pub(super) struct Mount {
     pub(super) entity: i32,
     pub(super) mob_type: MobType,
@@ -148,6 +149,11 @@ pub(crate) fn open(region: &mut Region, id: PlayerId, entity: i32) -> bool {
     let Ok(columns) = u8::try_from(columns) else {
         return false;
     };
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
+        && crate::plugin::container_open(region, id, -1)
+    {
+        return false;
+    }
     crate::lectern::close_for_other_menu(region, id);
     if region.menus.contains_key(&id) {
         crate::menu::close_menu(region, id);

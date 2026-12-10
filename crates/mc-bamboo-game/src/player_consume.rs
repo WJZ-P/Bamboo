@@ -283,7 +283,25 @@ fn bundle_tick(
         };
         let slot = player.inventory.hand_slot(hand);
         let stack = &mut player.inventory.slots[slot];
-        crate::menu::bundle::drop_one(stack)
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0 {
+            let mut bundle = stack.clone();
+            let taken = crate::menu::bundle::drop_one(&mut bundle);
+            if taken.as_ref().is_some_and(|s| {
+                crate::plugin::drop_stack(
+                    &mut region.plugins,
+                    region.global.time.0,
+                    player,
+                    s.item,
+                    s.count,
+                )
+            }) {
+                return;
+            }
+            player.inventory.slots[slot] = bundle;
+            taken
+        } else {
+            crate::menu::bundle::drop_one(stack)
+        }
     };
     let Some(taken) = taken else {
         return;

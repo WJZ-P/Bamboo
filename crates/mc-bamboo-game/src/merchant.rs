@@ -374,6 +374,11 @@ fn open_screen(
     mut villager: Villager,
     kind: MobType,
 ) {
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
+        && crate::plugin::container_open(region, player, registries::menu::MERCHANT)
+    {
+        return;
+    }
     let hero_amplifier = region.players.get(&player).and_then(|p| {
         p.effects
             .get(registries::mob_effect::HERO_OF_THE_VILLAGE)

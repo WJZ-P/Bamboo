@@ -402,6 +402,7 @@ impl Kind {
     }
 }
 
+#[derive(Clone)]
 enum Outgoing {
     Content {
         state_id: i32,
@@ -477,6 +478,7 @@ enum MoveResult {
 }
 
 /// 一个工作台菜单的槽位、光标、数据槽和远程槽。
+#[derive(Clone)]
 pub(crate) struct Station {
     kind: Kind,
     pos: BlockPos,
@@ -813,7 +815,7 @@ impl Station {
         Aabb::new(x, y, z, x + 1.0, y + 1.0, z + 1.0).distance_to_sqr(eye) < range * range
     }
 
-    fn valid_slot(&self, slot: i16) -> bool {
+    pub(super) fn valid_slot(&self, slot: i16) -> bool {
         let slot = i32::from(slot);
         slot == -1 || slot == -999 || slot < self.slots.len() as i32
     }
@@ -3623,6 +3625,60 @@ fn roll_grindstone(region: &mut Region, station: &mut Station) {
     crate::interaction::send_effects(region, None, &effects);
 }
 
+#[cold]
+#[inline(never)]
+fn checked_station_click(
+    region: &mut Region,
+    id: PlayerId,
+    station: &mut Station,
+    packet: &ClickPacket,
+) -> bool {
+    let watches_drops = region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0;
+    if !watches_drops && station.kind != Kind::Anvil {
+        station.click(
+            i32::from(packet.slot),
+            i32::from(packet.button),
+            packet.input,
+        );
+        return false;
+    }
+    // 槽位、菜单随机源和地图改动一起提交。 / Commit slots, menu randomness and map changes together.
+    let mut proposed = station.clone();
+    proposed.click(
+        i32::from(packet.slot),
+        i32::from(packet.button),
+        packet.input,
+    );
+    let Some(player) = region.players.get(&id) else {
+        return true;
+    };
+    if watches_drops
+        && proposed.thrown.iter().any(|s| {
+            crate::plugin::drop_stack(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                s.item,
+                s.count,
+            )
+        })
+    {
+        return true;
+    }
+    if proposed.anvil_cost > 0
+        && region.hook_mask & (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE) != 0
+    {
+        let mut next = player.experience;
+        next.give_levels(-proposed.anvil_cost);
+        if crate::plugin::experience_change(&mut region.plugins, region.global.time.0, player, next)
+        {
+            return true;
+        }
+    }
+    *station = proposed;
+    false
+}
+
 fn apply_click(
     region: &mut Region,
     maps: Option<&mut crate::map::MapStore>,
@@ -3658,17 +3714,30 @@ fn apply_click(
         station.world_maps = Some(std::mem::take(store));
     }
     let before = station.state_id;
-    station.click(
-        i32::from(packet.slot),
-        i32::from(packet.button),
-        packet.input,
-    );
+    let checked = region.hook_mask
+        & ((1 << mc_bamboo_plugin::abi::ITEM_DROP)
+            | (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE))
+        != 0;
+    let refused = if checked {
+        checked_station_click(region, id, station, packet)
+    } else {
+        station.click(
+            i32::from(packet.slot),
+            i32::from(packet.button),
+            packet.input,
+        );
+        false
+    };
     if let Some(taken) = station.world_maps.take() {
         let store = match maps {
             Some(store) => store,
             None => std::sync::Arc::make_mut(&mut region.global.maps),
         };
         *store = taken;
+    }
+    if refused {
+        station.send_all();
+        return;
     }
     for (slot, hash) in &packet.changed_slots {
         station.receive(*slot, hash.clone());
@@ -3719,6 +3788,11 @@ pub(crate) fn try_open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool
         return false;
     }
     if kind.lockable() && super::locked_message(region, id, &Target::Single(pos), kind.title()) {
+        return false;
+    }
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
+        && crate::plugin::container_open(region, id, kind.menu_type())
+    {
         return false;
     }
     crate::lectern::close_for_other_menu(region, id);
@@ -3820,10 +3894,7 @@ pub(crate) fn click_menu_with_maps(
                 "ignoring a click on an unknown slot"
             );
         } else if spectator(region, id) {
-            station.send_all();
-            let packets = std::mem::take(&mut station.packets);
-            let container_id = station.container_id;
-            send_outgoing(region, id, container_id, packets);
+            resend(region, id, station);
         } else {
             apply_click(region, maps, id, station, &packet);
             let packets = std::mem::take(&mut station.packets);
@@ -3860,19 +3931,29 @@ pub(crate) fn set_crafting_input(
     true
 }
 
+pub(super) fn resend(region: &mut Region, id: PlayerId, station: &mut Station) {
+    station.send_all();
+    let packets = std::mem::take(&mut station.packets);
+    send_outgoing(region, id, station.container_id, packets);
+}
+
+pub(super) fn resend_inventory(region: &mut Region, id: PlayerId) {
+    let packets = {
+        let Some(player) = region.players.get_mut(&id) else {
+            return;
+        };
+        let mut station = Station::from_player(player);
+        station.send_all();
+        player.inventory.set_state_id(station.state_id);
+        station.store_cursor(&mut player.inventory_cursor);
+        std::mem::take(&mut station.packets)
+    };
+    send_outgoing(region, id, 0, packets);
+}
+
 pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPacket) {
     if spectator(region, id) {
-        let packets = {
-            let Some(player) = region.players.get_mut(&id) else {
-                return;
-            };
-            let mut station = Station::from_player(player);
-            station.send_all();
-            player.inventory.set_state_id(station.state_id);
-            station.store_cursor(&mut player.inventory_cursor);
-            std::mem::take(&mut station.packets)
-        };
-        send_outgoing(region, id, 0, packets);
+        resend_inventory(region, id);
         return;
     }
     let limited = limited_for(region, id);
@@ -3896,6 +3977,20 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
             i32::from(packet.button),
             packet.input,
         );
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0
+            && station.thrown.iter().any(|s| {
+                crate::plugin::drop_stack(
+                    &mut region.plugins,
+                    region.global.time.0,
+                    player,
+                    s.item,
+                    s.count,
+                )
+            })
+        {
+            resend_inventory(region, id);
+            return;
+        }
         for (slot, hash) in &packet.changed_slots {
             station.receive(*slot, hash.clone());
         }
@@ -4023,6 +4118,22 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
             // Official calls `onEnchantmentPerformed` only when the list is
             // non-empty: deduct levels, draw a new seed, then set the DataSlot.
             if station.enchantment_click_possible(button) {
+                if region.hook_mask & (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE) != 0
+                    && let Some(p) = region.players.get(&id)
+                {
+                    let mut next = p.experience;
+                    next.pay_enchantment(button + 1);
+                    if crate::plugin::experience_change(
+                        &mut region.plugins,
+                        region.global.time.0,
+                        p,
+                        next,
+                    ) {
+                        resend(region, id, station);
+                        region.menus.insert(id, menu);
+                        return;
+                    }
+                }
                 let seed = region
                     .players
                     .get_mut(&id)

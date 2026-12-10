@@ -106,6 +106,14 @@ impl Experience {
         }
     }
 
+    /// 附魔时先扣除等级，再由玩家更新种子。 / Deduct the enchantment cost before the player draws a seed.
+    pub(crate) fn pay_enchantment(&mut self, levels: i32) {
+        self.level = self.level.wrapping_sub(levels);
+        if self.level < 0 {
+            *self = Self::default();
+        }
+    }
+
     /// 官方 `ServerPlayer.setExperienceLevels`：等级没变就什么也不做。
     ///
     /// Official `ServerPlayer.setExperienceLevels`: a no-op when the level is unchanged.

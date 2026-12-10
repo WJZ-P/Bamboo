@@ -43,7 +43,7 @@ const PLAYER_CONTAINER: i32 = 0;
 const STATE_ID_MASK: i32 = 32767;
 
 /// 一名玩家的物品栏。`blocks-inventory.md` 8.3。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Inventory {
     /// 下标是菜单槽位，`blocks-inventory.md` 8.1。
     pub(crate) slots: Vec<ItemStack>,

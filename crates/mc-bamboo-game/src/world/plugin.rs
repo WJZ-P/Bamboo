@@ -196,3 +196,7 @@ mod player_api_tests;
 #[cfg(test)]
 #[path = "plugin/teleport_tests.rs"]
 mod teleport_tests;
+
+#[cfg(test)]
+#[path = "plugin/inventory_tests.rs"]
+mod inventory_tests;
