@@ -191,6 +191,8 @@ async fn second_player_gets_the_merged_join_sequence() {
             clientbound::LOGIN,
             clientbound::CHANGE_DIFFICULTY,
             clientbound::PLAYER_ABILITIES,
+            // `placeNewPlayer` 在能力包之后发手持槽位。 / The held slot follows the abilities.
+            clientbound::SET_HELD_SLOT,
             clientbound::UPDATE_RECIPES,
             clientbound::ENTITY_EVENT,
             clientbound::COMMANDS,
@@ -209,6 +211,8 @@ async fn second_player_gets_the_merged_join_sequence() {
             clientbound::TICKING_STATE,
             clientbound::TICKING_STEP,
             clientbound::POST_EFFECTS,
+            // 进服末尾发整个物品栏（容器 0）。 / The join ends with the whole inventory menu.
+            clientbound::CONTAINER_SET_CONTENT,
             clientbound::SET_CHUNK_CACHE_CENTER,
         ]
     );

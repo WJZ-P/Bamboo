@@ -1230,6 +1230,9 @@ fn join_writes_the_ten_steps_in_order_in_one_tick() {
         clientbound::LOGIN,
         clientbound::CHANGE_DIFFICULTY,
         clientbound::PLAYER_ABILITIES,
+        // `placeNewPlayer` 在能力包之后发手持槽位。
+        // `placeNewPlayer` sends the held slot right after the abilities.
+        clientbound::SET_HELD_SLOT,
         clientbound::UPDATE_RECIPES,
         clientbound::ENTITY_EVENT,
         clientbound::COMMANDS,
@@ -1246,6 +1249,9 @@ fn join_writes_the_ten_steps_in_order_in_one_tick() {
         clientbound::TICKING_STATE,
         clientbound::TICKING_STEP,
         clientbound::POST_EFFECTS,
+        // 进服末尾 `initInventoryMenu` 发整个物品栏（容器 0）。
+        // The end of the join sends the whole inventory menu (container 0).
+        clientbound::CONTAINER_SET_CONTENT,
         clientbound::SET_CHUNK_CACHE_CENTER,
         // 官方 `placeNewPlayer` 不发这两包；`ServerPlayer.doTick` 在进服这一刻
         // 发现 `lastSentHealth` 和 `lastSentExp` 还是构造时的哨兵值，
@@ -1349,13 +1355,14 @@ fn second_player_gets_the_roster_first_and_the_others_get_the_new_player() {
     server.tick();
 
     let frames = second.take_frames();
-    let ids: Vec<i32> = frames.iter().take(12).map(|frame| frame.id).collect();
+    let ids: Vec<i32> = frames.iter().take(13).map(|frame| frame.id).collect();
     assert_eq!(
         ids,
         [
             clientbound::LOGIN,
             clientbound::CHANGE_DIFFICULTY,
             clientbound::PLAYER_ABILITIES,
+            clientbound::SET_HELD_SLOT,
             clientbound::UPDATE_RECIPES,
             clientbound::ENTITY_EVENT,
             clientbound::COMMANDS,
@@ -1368,12 +1375,13 @@ fn second_player_gets_the_roster_first_and_the_others_get_the_new_player() {
         ]
     );
     // 已有的玩家先发给新玩家，然后才是它自己，两次都是全部 8 个动作。
-    // 难度包、配方同步表、权限事件/命令树和初始配方书插在能力包和传送前后，所以名单从
-    // 第 10 个包开始。
+    // 难度包、手持槽位、配方同步表、权限事件/命令树和初始配方书插在能力包和传送前后，
+    // 所以名单从第 11 个包开始。
     //
-    // The difficulty packet, recipe sync tables, permission event, command tree and the
-    // initial recipe book come before the roster, so it starts at the tenth packet.
-    for (frame, uuid) in [(&frames[9], first.uuid), (&frames[10], second.uuid)] {
+    // The difficulty packet, the held slot, recipe sync tables, permission event, command
+    // tree and the initial recipe book come before the roster, so it starts at the
+    // eleventh packet.
+    for (frame, uuid) in [(&frames[10], first.uuid), (&frames[11], second.uuid)] {
         assert_eq!(frame.body[..2], [0xff, 0x01]);
         assert_eq!(frame.body[2..18], *uuid.as_bytes());
     }
