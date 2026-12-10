@@ -505,9 +505,13 @@ impl Region {
         };
         lap("CommandBlocks");
         let mut entities = if moves(IslandPart::Entities) {
-            self.entities
-                .split_off(chunks, random.entity_seeds)
-                .unwrap_or_else(|_| unreachable!("前提已经检查过"))
+            let split = if AFTER_COMMAND {
+                self.entities
+                    .split_off_following_vehicles(chunks, random.entity_seeds)
+            } else {
+                self.entities.split_off(chunks, random.entity_seeds)
+            };
+            split.unwrap_or_else(|_| unreachable!("前提已经检查过"))
         } else {
             let mut empty = Entities::with_ids(self.entities.ids_handle().clone());
             empty.set_dimension(self.dim);

@@ -729,8 +729,8 @@ fn an_experience_command_across_islands_matches_one_island() {
 /// vehicle.
 #[test]
 fn teleporting_a_ridden_vehicle_to_another_island_keeps_the_rider_on_it() {
-    with_stack(|| {
-        let mut scene = set_up(31, Harness::new_islands(2, 0));
+    fn check(threads: usize) {
+        let mut scene = set_up(31, Harness::new_islands(2, threads));
         let (a, b) = (first_of(&scene, 0), first_of(&scene, 1));
         make_op(&mut scene, &a);
         assert_ne!(
@@ -812,7 +812,10 @@ fn teleporting_a_ridden_vehicle_to_another_island_keeps_the_rider_on_it() {
             let gap = (position.x - destination.x).hypot(position.z - destination.z);
             assert!(gap < 2.0, "{what} 到了 b 身边：差 {gap}");
         }
-    });
+    }
+    for threads in [0, 2] {
+        with_stack(move || check(threads));
+    }
 }
 
 /// `/ride` 骑上别的岛上的坐骑：主控借岛执行完拆回去时，坐骑在别的岛的区块上、骑手记在
@@ -894,11 +897,16 @@ fn cross_island_teleport_replaces_a_cows_viewers() {
                 (
                     &new,
                     &old,
-                    "execute as @e[type=minecraft:cow] run tp @s Keeper".to_owned(),
+                    "execute as @e[type=minecraft:cow] run tp Keeper".to_owned(),
                 ),
             ] {
                 h.request(&old, PlayRequest::unsigned_command(command.clone()));
                 assert_viewer_transfer(&mut h, uid, previous, next, &command);
+                for client in [&old, &new, &far] {
+                    if client.id != previous.id && client.id != next.id {
+                        assert!(entity_packets(client, uid).is_empty(), "{command}");
+                    }
+                }
             }
             h.shut_down();
         }
@@ -926,6 +934,82 @@ fn spread_and_data_commands_reassign_entity_viewers() {
             );
             h.request(&old, PlayRequest::unsigned_command(data.clone()));
             assert_viewer_transfer(&mut h, uid, &new, &old, &data);
+            h.shut_down();
+        }
+    });
+}
+
+/// 骑上别的岛的马时，生物和载具到载具的岛；传送乘客时按原版先下马。
+///
+/// A mob mounting across islands goes with its mount; teleporting the passenger dismounts it.
+#[test]
+fn riding_mob_crosses_islands_and_dismounts_on_teleport() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            h.player_region(&new)
+                .players
+                .get_mut(&new.id)
+                .unwrap()
+                .permission_level = 4;
+            let mut horse = Entity::by_mob_type(MobType::Horse, h.player(&new).position());
+            horse.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.no_gravity = true;
+            });
+            let horse = h.player_region(&new).entities.spawn(horse);
+            let (cow, uuid) = spawn_tracked_cow(&mut h, &old);
+            assert_eq!(
+                entity_packets(&new, horse).first(),
+                Some(&clientbound::ADD_ENTITY)
+            );
+            assert!(entity_packets(&old, horse).is_empty());
+
+            h.request(
+                &new,
+                PlayRequest::unsigned_command(format!(
+                    "ride {uuid} mount @e[type=minecraft:horse,limit=1]"
+                )),
+            );
+            for _ in 0..8 {
+                h.tick();
+            }
+            assert_eq!(entity_packets(&old, cow), [clientbound::REMOVE_ENTITIES]);
+            assert_eq!(
+                entity_packets(&new, cow).first(),
+                Some(&clientbound::ADD_ENTITY)
+            );
+            assert!(
+                entity_packets(&new, horse)
+                    .into_iter()
+                    .all(is_position_sync)
+            );
+            let region = h.player_region(&new);
+            assert_eq!(region.entities.public_at(cow).unwrap().vehicle, Some(horse));
+            assert_eq!(
+                region.entities.public_at(horse).unwrap().passengers[..],
+                [cow]
+            );
+
+            let command = format!("tp {uuid} Keeper");
+            h.request(&new, PlayRequest::unsigned_command(command.clone()));
+            assert_viewer_transfer(&mut h, cow, &new, &old, &command);
+            assert_eq!(
+                h.player_region(&old)
+                    .entities
+                    .public_at(cow)
+                    .unwrap()
+                    .vehicle,
+                None
+            );
+            assert!(
+                h.player_region(&new)
+                    .entities
+                    .public_at(horse)
+                    .unwrap()
+                    .passengers
+                    .is_empty()
+            );
             h.shut_down();
         }
     });
@@ -994,12 +1078,6 @@ fn tracking_islands(threads: usize) -> (Harness, Client, Client) {
         .get_mut(&old.id)
         .unwrap()
         .permission_level = 4;
-    // 另一个岛也有实体，令传送的规划借两边的实体表。
-    // Put an entity on the other island too so teleport planning borrows both stores.
-    let there = h.player(&new).position();
-    h.player_region(&new)
-        .entities
-        .spawn(Entity::by_mob_type(MobType::Pig, there));
     (h, old, new)
 }
 
