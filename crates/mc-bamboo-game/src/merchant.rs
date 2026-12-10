@@ -260,7 +260,10 @@ pub(crate) fn interact(
         if !matches!(kind, MobType::Villager | MobType::WanderingTrader) {
             return None;
         }
-        if mob.villager.is_trading() || (kind == MobType::Villager && mob.villager.sleeping) {
+        if mob.health <= 0.0
+            || mob.villager.is_trading()
+            || (kind == MobType::Villager && mob.villager.sleeping)
+        {
             return None;
         }
         let baby = mob.is_baby();

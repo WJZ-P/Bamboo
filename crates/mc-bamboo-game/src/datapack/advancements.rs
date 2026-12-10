@@ -27,6 +27,19 @@ pub(crate) struct LoadedAdvancements {
 pub(crate) struct AdvancementSource(pub(super) Option<Arc<LoadedAdvancements>>);
 
 impl AdvancementSource {
+    /// 建立进度树对应的判据缓存。 / Compile the criterion cache for this advancement tree.
+    pub(crate) fn from_tree(tree: AdvancementTree) -> Self {
+        let conditions = PlayerConditions::compile(&tree);
+        Self(Some(Arc::new(LoadedAdvancements {
+            has_reward_functions: tree
+                .nodes
+                .iter()
+                .any(|node| node.advancement.rewards.function.is_some()),
+            tree,
+            conditions,
+        })))
+    }
+
     pub(crate) fn has_reward_functions(&self) -> bool {
         self.0
             .as_ref()
@@ -186,13 +199,5 @@ pub(super) fn build(
         definitions.insert(key, definition);
     }
     let tree = AdvancementTree::from_definitions(&definitions).map_err(io::Error::other)?;
-    let conditions = PlayerConditions::compile(&tree);
-    Ok(AdvancementSource(Some(Arc::new(LoadedAdvancements {
-        has_reward_functions: tree
-            .nodes
-            .iter()
-            .any(|node| node.advancement.rewards.function.is_some()),
-        tree,
-        conditions,
-    }))))
+    Ok(AdvancementSource::from_tree(tree))
 }

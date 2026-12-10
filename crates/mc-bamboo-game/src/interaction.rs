@@ -2781,6 +2781,25 @@ pub(crate) fn on_interact_entity(
     );
 }
 
+fn record_interacted_with_entity(
+    region: &mut Region,
+    id: PlayerId,
+    entity_id: i32,
+    item: serde_json::Value,
+) {
+    let payload = serde_json::json!({
+        "item": item,
+        "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
+        "player": crate::advancement_triggers::player_descriptor(region, id),
+    });
+    crate::advancement_triggers::record(
+        region,
+        id,
+        "minecraft:player_interacted_with_entity",
+        payload,
+    );
+}
+
 /// `ServerGamePacketListenerImpl.handleInteract`：带 `INTERACT_AT` 的点击位置。
 ///
 /// `ServerGamePacketListenerImpl.handleInteract`: with the `INTERACT_AT` hit point.
@@ -3116,9 +3135,7 @@ pub(crate) fn on_interact_entity_at(
     // （幼年摇头、`NONE` 职业摇头 + 消耗、有职业进交易菜单）。
     // Bamboo's mobInteract does not implement villagers; handle `Villager.mobInteract`
     // here before the generic "pass" filter.
-    if !using_secondary_action
-        && let Some(target) = region.entities.public_at(entity_id)
-        && matches!(target.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
+    if !outcome.result.consumes_action()
         && let Some(result) = crate::merchant::interact(region, id, entity_id, hand == Hand::Main)
     {
         // `Mob.interact`：`mobInteract` 消耗了动作就 `gameEvent(ENTITY_INTERACT, player)`，
@@ -3133,6 +3150,10 @@ pub(crate) fn on_interact_entity_at(
                 using_secondary_action,
                 game_mode == GameMode::Spectator,
             );
+            // 村民的 SUCCESS / CONSUME 保留交互前本手的物品，空手就是空堆。
+            // Villager SUCCESS / CONSUME keep the stack from the packet's hand before interaction.
+            let item = crate::advancement_triggers::item_stack_json(&request.held);
+            record_interacted_with_entity(region, id, entity_id, item);
         }
         swing(region, id, hand, result);
         return;
@@ -3162,17 +3183,7 @@ pub(crate) fn on_interact_entity_at(
     // 拷贝, entity)`：交互成功就报。
     // `handleInteract`'s `PLAYER_INTERACTED_WITH_ENTITY.trigger(player, a copy of the
     // stack held before, entity)` once the interaction succeeds.
-    let payload = serde_json::json!({
-        "item": held_name,
-        "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
-        "player": crate::advancement_triggers::player_descriptor(region, id),
-    });
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:player_interacted_with_entity",
-        payload,
-    );
+    record_interacted_with_entity(region, id, entity_id, held_name.into());
     // `TamableAnimal.tame` / `AbstractHorse.tameWithName`：交互里当场驯服成功。
     // 实体描述带上品种组件：「恋猫狂」「狼群」按 `minecraft:components` 判品种。
     // The description carries the variant components: A Complete Catalogue and The

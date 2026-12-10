@@ -672,9 +672,19 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
                     .is_none_or(|damage| damage_matches(damage, payload.get("damage")))
                 && entity_field_matches(conditions, payload, "entity")
         }
-        // 玩家右键、剪下装备都检查手中物品和交互对象。
-        // Interacting or shearing checks the held item and the target.
-        "minecraft:player_interacted_with_entity" | "minecraft:player_sheared_equipment" => {
+        "minecraft:player_interacted_with_entity" => {
+            known_conditions(&["item", "entity"])
+                && fields.get("item").is_none_or(|expected| {
+                    let actual = payload.get("item");
+                    if actual.is_some_and(Value::is_object) {
+                        item_stack_matches(expected, actual)
+                    } else {
+                        item_predicate_matches(expected, actual)
+                    }
+                })
+                && entity_field_matches(conditions, payload, "entity")
+        }
+        "minecraft:player_sheared_equipment" => {
             known_conditions(&["item", "entity"])
                 && matches_item_field(conditions, payload)
                 && entity_field_matches(conditions, payload, "entity")
