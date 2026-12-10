@@ -44,6 +44,7 @@ impl Report {
         self.cases += 1;
         let name = case.name.as_str();
         let wall = name.ends_with("_wall");
+        let owner_removed = name.ends_with("_owner_removed");
         // `AbstractWindCharge.tick`：高出 `getMaxY() + 30` 时原地爆炸再丢弃。
         // `AbstractWindCharge.tick`: above `getMaxY() + 30` it explodes in place and discards.
         let high = name.ends_with("_high");
@@ -55,7 +56,7 @@ impl Report {
                     .insert(BlockPos::new(x, 63, z), BlockState(blocks::OBSIDIAN));
             }
         }
-        if wall {
+        if wall || owner_removed {
             for y in 64..=67 {
                 for z in -3..=3 {
                     level
@@ -87,6 +88,8 @@ impl Report {
 
         let start = if wall {
             Vec3::new(4.3, 65.5, 0.5)
+        } else if owner_removed {
+            Vec3::new(2.5, 65.5, 0.5)
         } else if high {
             Vec3::new(2.5, 350.5, -1.5)
         } else {
@@ -106,6 +109,8 @@ impl Report {
                     MobType::Breeze
                 } else if name.contains("llama") {
                     MobType::Llama
+                } else if owner_removed {
+                    MobType::EnderDragon
                 } else {
                     MobType::Blaze
                 };
@@ -170,14 +175,14 @@ impl Report {
                         owner_y_rot: 0.0,
                         owner_x_rot: 0.0,
                     }),
-                "projectile_shoot_dragon_fireball" => {
-                    world.spawn_dragon_fireball_shot(&DragonFireballShot {
+                "projectile_shoot_dragon_fireball"
+                | "projectile_shoot_dragon_fireball_owner_removed" => world
+                    .spawn_dragon_fireball_shot(&DragonFireballShot {
                         position: start,
                         direction: forward,
                         owner,
                         owner_uuid,
-                    })
-                }
+                    }),
                 "projectile_shoot_wind_charge"
                 | "projectile_shoot_wind_charge_wall"
                 | "projectile_shoot_wind_charge_high" => {
@@ -234,7 +239,16 @@ impl Report {
             ticks.set_time(1000 + tick);
             {
                 let mut world = World::new(&mut level, &mut ticks);
-                world.tick_entities();
+                if owner_removed {
+                    if tick == 2
+                        && let Some(owner) = owner
+                    {
+                        world.with_entity_mut(owner, &mut |entity| entity.discard());
+                    }
+                    let _ = world.tick_one_entity_kept(proj);
+                } else {
+                    world.tick_entities();
+                }
                 let _ = world.drain_effects();
             }
             for (event, at, context) in level
@@ -256,6 +270,22 @@ impl Report {
                     egg::SpawnEggDataCase::java_double(at.x),
                     egg::SpawnEggDataCase::java_double(at.y),
                     egg::SpawnEggDataCase::java_double(at.z),
+                ));
+            }
+        }
+        if owner_removed {
+            self.steps += 1;
+            let clouds: Vec<_> = level
+                .entities
+                .iter()
+                .filter_map(|entity| match entity.kind {
+                    EntityKind::AreaEffectCloud(cloud) => Some((cloud.owner, cloud.owner_uuid)),
+                    _ => None,
+                })
+                .collect();
+            if clouds != [(None, None)] {
+                self.mismatch(format!(
+                    "{name} expected one unowned breath cloud, bamboo {clouds:?}"
                 ));
             }
         }

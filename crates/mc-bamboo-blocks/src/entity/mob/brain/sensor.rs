@@ -353,9 +353,9 @@ pub struct LivingView {
     pub baby: bool,
     pub in_love: bool,
     pub panicking: bool,
-    /// `getVisibilityPercent`：潜行 0.8、隐身按盔甲覆盖。
+    /// 生物对当前观察者的可见度，玩家这里先记潜行和隐身。
     ///
-    /// `getVisibilityPercent`: 0.8 when sneaking, armour cover when invisible.
+    /// Visibility to the observer for mobs. For players this holds sneaking and invisibility.
     pub visibility: f64,
     /// 村民的 `Villager.canBreed()`；别的实体恒假。
     ///
@@ -364,6 +364,18 @@ pub struct LivingView {
 }
 
 impl LivingView {
+    pub(crate) fn visibility_percent(
+        &self,
+        blocks: &dyn crate::entity::ctx::BlockView,
+        observer: i32,
+    ) -> f64 {
+        if self.player {
+            super::super::equipment::player_visibility(blocks, self.uid, self.visibility, observer)
+        } else {
+            self.visibility
+        }
+    }
+
     fn eye_position(&self) -> Vec3 {
         self.position
             .add(Vec3::new(0.0, f64::from(self.eye_height), 0.0))
@@ -378,13 +390,17 @@ impl LivingView {
 /// entity is a player; only a miss falls back to the player list. The mob itself is
 /// not visible (it is taken out while ticking).
 pub fn living(cx: &Cx, uid: EntityUid) -> Option<LivingView> {
-    living_in(&*cx.ctx, uid)
+    living_in(&*cx.ctx, uid, Some(cx.mob.mob_type.entity_type()))
 }
 
 /// [`living`] 的不借大脑版本：受伤路径里大脑不在 tick 中，直接拿上下文读。
 ///
 /// [`living`] without the brain context, for the hurt path where no brain tick is running.
-pub fn living_in(ctx: &dyn crate::entity::ctx::EntityCtx, uid: EntityUid) -> Option<LivingView> {
+pub fn living_in(
+    ctx: &dyn crate::entity::ctx::EntityCtx,
+    uid: EntityUid,
+    observer: Option<i32>,
+) -> Option<LivingView> {
     let mut mob = None;
     ctx.with_other(uid, &mut |public| {
         if let KindPublic::Mob(m) = &public.kind {
@@ -394,6 +410,7 @@ pub fn living_in(ctx: &dyn crate::entity::ctx::EntityCtx, uid: EntityUid) -> Opt
                 public.yaw,
                 public.removed,
                 m,
+                observer,
             ));
         }
     });
@@ -416,13 +433,6 @@ pub(crate) fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView
     // `EntityDimensions.makeBoundingBox` halves the width in float before widening.
     let half = f64::from(0.6_f32 / 2.0);
     let height = f64::from(if player.sneaking { 1.5_f32 } else { 1.8_f32 });
-    let mut visibility = 1.0_f64;
-    if player.sneaking {
-        visibility *= 0.8;
-    }
-    if player.invisible {
-        visibility *= 0.7 * f64::from(mth::java_max_f32(player.armor_cover, 0.1));
-    }
     LivingView {
         uid: player.uid,
         player: true,
@@ -446,7 +456,7 @@ pub(crate) fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView
         baby: false,
         in_love: false,
         panicking: false,
-        visibility: mth::clamp(visibility, 0.0, 10.0),
+        visibility: player.base_visibility_percent(),
         villager_breedable: false,
     }
 }
@@ -457,6 +467,7 @@ fn mob_view(
     yaw: f32,
     removed: bool,
     mob: &KindPublicMob,
+    observer: Option<i32>,
 ) -> LivingView {
     let (width, height) = mob.dimensions();
     let half = f64::from(width) / 2.0;
@@ -491,20 +502,23 @@ fn mob_view(
         baby: mob.baby,
         in_love: mob.in_love > 0,
         panicking: mob.panicking,
-        visibility: 1.0,
+        visibility: mob.visibility_percent(observer),
         villager_breedable: mob.villager.as_deref().is_some_and(|v| v.breedable),
     }
 }
 
 /// `Sensor.isEntityTargetable` 用的 `TARGET_CONDITIONS`（非战斗、看视线、测隐身，
-/// 距离是跟随距离）。官方那个距离是全局静态的、跟着最后一个扫描的生物变；
+/// 距离是跟随距离）。已经记为攻击目标时跳过可见度修正。官方那个距离是全局静态的、
+/// 跟着最后一个扫描的生物变；
 /// 这里用自己的跟随距离。
 ///
 /// The `TARGET_CONDITIONS` behind `Sensor.isEntityTargetable` (non-combat, line of
-/// sight, invisibility test, follow range). Vanilla keeps that range in a global static
+/// sight, visibility modifiers, follow range). The current attack target ignores the modifiers.
+/// Vanilla keeps that range in a global static
 /// updated by whichever mob scanned last; Bamboo uses the mob's own follow range.
 fn is_entity_targetable(cx: &mut Cx, view: &LivingView) -> bool {
-    is_entity_targetable_in(cx.me, cx.mob, cx.ctx.blocks(), view)
+    let current_target = cx.memories.entity(MemoryType::AttackTarget) == Some(view.uid);
+    is_entity_targetable_in(cx.me, cx.mob, cx.ctx.blocks(), view, current_target)
 }
 
 /// [`is_entity_targetable`] 不经过大脑上下文的版本：世界层（比如 `angerNearbyPiglins`）
@@ -517,13 +531,19 @@ pub(crate) fn is_entity_targetable_in(
     mob: &mut super::super::Mob,
     blocks: &dyn crate::entity::ctx::BlockView,
     view: &LivingView,
+    current_target: bool,
 ) -> bool {
     if view.uid == me.id || !view.alive || view.spectator {
         return false;
     }
     let range = mob.attributes.value(attribute::FOLLOW_RANGE);
     if range > 0.0 {
-        let limit = mth::java_max(range * view.visibility, 2.0);
+        let visibility = if current_target {
+            1.0
+        } else {
+            view.visibility_percent(blocks, mob.mob_type.entity_type())
+        };
+        let limit = mth::java_max(range * visibility, 2.0);
         if me.position.distance_to_sqr(view.position) > limit * limit {
             return false;
         }
@@ -641,7 +661,7 @@ pub(crate) fn find_all_visible_in(
     let mut out = Vec::new();
     if let Some(list) = list {
         for (index, uid) in list.iter().copied().enumerate() {
-            let Some(view) = living_in(ctx, uid) else {
+            let Some(view) = living_in(ctx, uid, Some(mob.mob_type.entity_type())) else {
                 continue;
             };
             if !filter(&view) {
@@ -656,7 +676,10 @@ pub(crate) fn find_all_visible_in(
             let visible = match cached {
                 Some(cached) => cached,
                 None => {
-                    let result = is_entity_targetable_in(me, mob, ctx.blocks(), &view);
+                    let current_target =
+                        brain.memories.entity(MemoryType::AttackTarget) == Some(uid);
+                    let result =
+                        is_entity_targetable_in(me, mob, ctx.blocks(), &view, current_target);
                     if let Some(MemoryValue::Visible(visible)) = brain
                         .memories
                         .get_mut(MemoryType::NearestVisibleLivingEntities)

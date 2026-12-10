@@ -10,7 +10,10 @@ use mc_bamboo_data::registries::entity_type as types;
 
 use super::{
     Entity, EntityKind, EntityUid, KindPublic,
-    arrow::{clip_entity, clip_including_border, player_box, rotation},
+    arrow::{
+        OwnerTree, check_left_owner, clip_entity, clip_including_border, player_box, resolve_owner,
+        rotation,
+    },
     ctx::{Command, EntityCtx, PlayerView},
 };
 use crate::{ExplosionStyle, World};
@@ -216,7 +219,11 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     charge.sync_velocity = false;
     let first_shot = !charge.has_been_shot;
     charge.has_been_shot = true;
-    let owner = charge.owner;
+    let owner = charge
+        .owner
+        .or_else(|| charge.owner_uuid.and_then(|uuid| resolve_owner(ctx, uuid)));
+    charge.owner = owner;
+    let left_owner = charge.left_owner;
     if charge.no_deflect_ticks > 0 {
         charge.no_deflect_ticks -= 1;
     }
@@ -226,7 +233,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             .add(me.delta.normalize().scale(charge.acceleration_power));
     }
     let movement = me.delta;
-    let hit = find_hit(me, ctx, movement);
+    let hit = find_hit(me, ctx, movement, owner, left_owner);
     let position = hit
         .as_ref()
         .map_or_else(|| me.position.add(movement), |hit| hit.location);
@@ -260,6 +267,10 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // position, before `handlePortal` and the hit.
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
+    }
+    let left_owner = check_left_owner(me, ctx, owner, left_owner);
+    if let EntityKind::WindCharge(charge) = &mut me.kind {
+        charge.left_owner = left_owner;
     }
     let transiting = me
         .portal_process
@@ -299,7 +310,13 @@ pub struct WindChargeHit {
 /// The hit entity box is inflated by `computeMargin` (`max(0, min(0.3, (tickCount - 2) /
 /// 20))`, all float). The margin reaches 0.3 after a few ticks, which keeps the hit point
 /// (and therefore the explosion centre) identical to vanilla.
-fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChargeHit> {
+fn find_hit(
+    me: &Entity,
+    ctx: &dyn EntityCtx,
+    movement: Vec3,
+    owner: Option<EntityUid>,
+    left_owner: bool,
+) -> Option<WindChargeHit> {
     let blocks = ctx.blocks();
     let from = me.position;
     let block = clip_including_border(blocks, from, from.add(movement), me.collision_context());
@@ -314,12 +331,17 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
         f64::from(((me.tick_count - 2) as f32 / 20.0).clamp(0.0, 0.3))
     };
     let mut best: Option<(f64, Vec3, EntityUid, bool)> = None;
-    let mut consider = |uid: EntityUid, bb: Aabb, player: bool| {
+    let mut tree = None;
+    let mut consider = |uid: EntityUid, bb: Aabb, player: bool, vehicle| {
         let Some(location) = clip_entity(bb.inflated(margin), from, to) else {
             return;
         };
         let distance = from.distance_to_sqr(location);
-        if best.is_none_or(|(nearest, _, _, _)| distance < nearest) {
+        if best.is_none_or(|(nearest, _, _, _)| distance < nearest)
+            && !tree
+                .get_or_insert_with(|| OwnerTree::new(ctx, owner, left_owner))
+                .excludes(ctx, uid, vehicle)
+        {
             best = Some((distance, location, uid, player));
         }
     };
@@ -342,17 +364,17 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
             || (other.is_nonliving_hurting_projectile_target()
                 && !matches!(other.kind, KindPublic::EndCrystal(_)))
         {
-            consider(other.uid, other.bounding_box(), false);
+            consider(other.uid, other.bounding_box(), false, other.vehicle);
         }
     });
     blocks.for_each_player(&mut |player: &PlayerView| {
         let bb = player_box(player);
         if player.alive && !player.spectator && bb.intersects(area) {
-            consider(player.uid, bb, true);
+            consider(player.uid, bb, true, player.combat.vehicle);
         }
     });
     for (uid, bb) in parts {
-        consider(uid, bb, false);
+        consider(uid, bb, false, None);
     }
     match (best, block) {
         (Some((_, location, uid, player)), _) => Some(WindChargeHit {

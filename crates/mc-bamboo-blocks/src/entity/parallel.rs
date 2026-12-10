@@ -857,6 +857,13 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.player_by_uid(uid)
     }
 
+    fn player_visibility_equipment(
+        &self,
+        uid: EntityUid,
+    ) -> [Option<&mc_bamboo_protocol::item::ItemStack>; 8] {
+        self.inner.player_visibility_equipment(uid)
+    }
+
     fn player_sleep(&self, uid: EntityUid) -> super::ctx::PlayerSleep {
         self.inner.player_sleep(uid)
     }

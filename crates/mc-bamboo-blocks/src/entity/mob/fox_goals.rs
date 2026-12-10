@@ -623,10 +623,7 @@ fn alertable(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
         if !super::avoid::player_box(player).intersects(area) {
             return;
         }
-        let mut visibility = 1.0_f64;
-        if player.invisible {
-            visibility *= 0.7 * f64::from(mth::java_max_f32(player.armor_cover, 0.1));
-        }
+        let visibility = player.visibility_percent(view, mob.mob_type.entity_type());
         let limit = mth::java_max(12.0 * visibility, 2.0);
         found = me.position.distance_to_sqr(player.position) <= limit * limit;
     });
@@ -702,7 +699,7 @@ fn trusted_attacker(
         let allied = view
             .entity_team(&me.uuid)
             .is_some_and(|team| view.entity_team(&other.uuid) == Some(team));
-        let visibility = attacker.visibility_percent();
+        let visibility = attacker.visibility_percent(Some(mob.mob_type.entity_type()));
         let limit = (range * visibility).max(2.0);
         last_hit < attacker.tick_count.wrapping_add(600)
             && !allied

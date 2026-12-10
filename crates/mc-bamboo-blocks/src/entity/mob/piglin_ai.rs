@@ -1960,7 +1960,6 @@ fn attacker_from_source(
         spectator: false,
         creative: source.creative_player,
         invulnerable: false,
-        visibility: 1.0,
         eye_y: position.y + f64::from(eye),
     })
 }
@@ -1981,8 +1980,6 @@ struct TargetInfo {
     spectator: bool,
     creative: bool,
     invulnerable: bool,
-    /// `getVisibilityPercent` 的潜行 / 隐身部分。
-    visibility: f64,
     eye_y: f64,
 }
 
@@ -2002,7 +1999,6 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
                 spectator: false,
                 creative: false,
                 invulnerable: mob.invulnerable,
-                visibility: 1.0,
                 eye_y: public.position.y + f64::from(eye),
             });
         }
@@ -2013,13 +2009,6 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
     let Some(player) = ctx.blocks().player_by_uid(uid) else {
         return ticking_attacker(uid);
     };
-    let mut visibility = 1.0_f64;
-    if player.sneaking {
-        visibility *= 0.8;
-    }
-    if player.invisible {
-        visibility *= 0.7 * f64::from(mth::java_max_f32(player.armor_cover, 0.1));
-    }
     Some(TargetInfo {
         uid,
         uuid: player.uuid,
@@ -2031,7 +2020,6 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
         spectator: player.spectator,
         creative: player.creative,
         invulnerable: false,
-        visibility: mth::clamp(visibility, 0.0, 10.0),
         eye_y: player.eye_y(),
     })
 }
@@ -2078,7 +2066,9 @@ fn is_entity_attackable(
         let visibility = if memories.entity(AttackTarget) == Some(target) {
             1.0
         } else {
-            info.visibility
+            let observer = mob.mob_type.entity_type();
+            sensor::living_in(ctx, target, Some(observer))
+                .map_or(1.0, |view| view.visibility_percent(ctx.blocks(), observer))
         };
         let limit = mth::java_max(range * visibility, 2.0);
         if me.position.distance_to_sqr(info.position) > limit * limit {
@@ -2941,15 +2931,8 @@ struct AlertTarget {
 }
 
 impl AlertTarget {
-    fn read(world: &crate::World<'_>, uid: EntityUid) -> Option<Self> {
+    fn read(world: &crate::World<'_>, uid: EntityUid, observer: Option<i32>) -> Option<Self> {
         if let Some(player) = goals::player_by_uid(world, uid) {
-            let mut visibility = 1.0_f64;
-            if player.sneaking {
-                visibility *= 0.8;
-            }
-            if player.invisible {
-                visibility *= 0.7 * f64::from(mth::java_max_f32(player.armor_cover, 0.1));
-            }
             return Some(Self {
                 uid,
                 uuid: player.uuid,
@@ -2960,7 +2943,10 @@ impl AlertTarget {
                 spectator: player.spectator,
                 creative: player.creative,
                 invulnerable: false,
-                visibility: mth::clamp(visibility, 0.0, 10.0),
+                visibility: observer.map_or_else(
+                    || player.base_visibility_percent(),
+                    |observer| player.visibility_percent(world, observer),
+                ),
             });
         }
         let Some(entity) = world.entity(uid) else {
@@ -2977,7 +2963,13 @@ impl AlertTarget {
             spectator: false,
             creative: false,
             invulnerable: mob.invulnerable,
-            visibility: 1.0,
+            visibility: super::equipment::visibility_with_equipment(
+                1.0,
+                observer,
+                super::equipment::SLOTS
+                    .into_iter()
+                    .map(|slot| (slot, mob.equipment.get(slot))),
+            ),
         })
     }
 
@@ -2995,18 +2987,18 @@ impl AlertTarget {
             spectator: info.spectator,
             creative: info.creative,
             invulnerable: info.invulnerable,
-            visibility: info.visibility,
+            visibility: 1.0,
         }
     }
 
-    fn by_uuid(world: &crate::World<'_>, uuid: [u8; 16]) -> Option<Self> {
+    fn by_uuid(world: &crate::World<'_>, uuid: [u8; 16], observer: Option<i32>) -> Option<Self> {
         for player in world.player_views() {
             if player.uuid == Some(uuid) {
-                return Self::read(world, player.uid);
+                return Self::read(world, player.uid, observer);
             }
         }
         if let Some(uid) = world.level().entities_table().uid_by_uuid(&uuid) {
-            return Self::read(world, uid);
+            return Self::read(world, uid, observer);
         }
         // 正在 tick 的攻击者已经从表里取出，登记表找得到编号、表里读不到行。
         // The ticking attacker is out of the table: the registry knows its ID but the
@@ -3021,20 +3013,20 @@ impl AlertTarget {
 impl AlertView {
     fn new(world: &crate::World<'_>, other: EntityUid, alert: PiglinAlert) -> Self {
         let entity = world.entity(other);
-        let memories = entity
-            .as_ref()
-            .and_then(|entity| entity.kind.mob())
+        let mob = entity.as_ref().and_then(|entity| entity.kind.mob());
+        let observer = mob.map(|mob| mob.mob_type.entity_type());
+        let memories = mob
             .and_then(|mob| mob.brain.as_ref())
             .map(|brain| brain.memories.clone());
         let read_entity = |kind: MemoryType| {
             memories
                 .as_ref()
                 .and_then(|memories| memories.entity(kind))
-                .and_then(|uid| AlertTarget::read(world, uid))
+                .and_then(|uid| AlertTarget::read(world, uid, observer))
         };
         let target = match alert {
             PiglinAlert::AngerIfCloser(uid) | PiglinAlert::Retreat(uid) => {
-                AlertTarget::read(world, uid)
+                AlertTarget::read(world, uid, observer)
             }
             PiglinAlert::UniversalAnger => read_entity(NearestVisibleAttackablePlayer),
             PiglinAlert::DontHuntForAWhile => None,
@@ -3042,7 +3034,7 @@ impl AlertView {
         let current_anger = memories
             .as_ref()
             .and_then(|memories| memories.uuid(AngryAt))
-            .and_then(|uuid| AlertTarget::by_uuid(world, uuid));
+            .and_then(|uuid| AlertTarget::by_uuid(world, uuid, observer));
         let rules = world.block_game_rules();
         // 随机数按官方先后取：不打猎的时长、撤退的时长。
         // Random draws in vanilla order: the no-hunt and retreat durations.
@@ -3400,7 +3392,7 @@ fn apply_direct_anger(
         && view.target.is_none()
     {
         // `setAngerTargetToNearestTargetablePlayerIfFound` 找不到就打这名玩家。
-        view.target = AlertTarget::read(world, player);
+        view.target = AlertTarget::read(world, player, Some(entity_type::PIGLIN));
     }
     world.with_listed_entity_mut(id, &mut |entity| {
         let position = entity.position;
@@ -3433,10 +3425,10 @@ fn brain_can_see(
     let Some(mob) = entity.kind.mob() else {
         return false;
     };
-    let Some(MemoryValue::Visible(visible)) = mob
-        .brain
-        .as_ref()
-        .and_then(|brain| brain.memories.get(NearestVisibleLivingEntities))
+    let Some(brain) = &mob.brain else {
+        return false;
+    };
+    let Some(MemoryValue::Visible(visible)) = brain.memories.get(NearestVisibleLivingEntities)
     else {
         return false;
     };
@@ -3452,7 +3444,8 @@ fn brain_can_see(
     }
     let mut probe = mob.clone();
     let view = super::brain::sensor::player_view(player);
-    let seen = super::brain::sensor::is_entity_targetable_in(entity, &mut probe, &*world, &view);
+    let current_target = brain.memories.entity(AttackTarget) == Some(player.uid);
+    let seen = sensor::is_entity_targetable_in(entity, &mut probe, &*world, &view, current_target);
     let sensed = probe
         .seen
         .iter()

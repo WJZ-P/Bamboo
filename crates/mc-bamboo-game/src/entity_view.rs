@@ -89,6 +89,10 @@ pub(crate) struct ReadOnlyWorld<'a> {
     pub(crate) players: Vec<PlayerView>,
     /// 按 ID 排序的攀爬玩家。 / Climbing players in id order.
     pub(crate) climbing_players: Vec<i32>,
+    /// 算阶段只读的玩家物品栏，按玩家 ID 排列。
+    ///
+    /// Players' read-only inventories during the compute phase, sorted by player ID.
+    pub(crate) player_inventories: Vec<(i32, &'a crate::inventory::Inventory)>,
     /// 算阶段开始时拷下来的睡眠状态（`PlayerId` 升序，只列睡着或醒来计数没归零的）。
     ///
     /// Sleep states copied at the start of the compute phase, in `PlayerId` order,
@@ -423,6 +427,18 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
             .map(|index| self.players[index])
     }
 
+    fn player_visibility_equipment(
+        &self,
+        uid: mc_bamboo_blocks::entity::EntityUid,
+    ) -> [Option<&mc_bamboo_protocol::item::ItemStack>; 8] {
+        self.player_inventories
+            .binary_search_by_key(&uid, |(id, _)| *id)
+            .ok()
+            .map_or([None; 8], |index| {
+                self.player_inventories[index].1.visibility_equipment()
+            })
+    }
+
     fn player_sleep(
         &self,
         uid: mc_bamboo_blocks::entity::EntityUid,
@@ -589,6 +605,7 @@ mod tests {
             players: Vec::new(),
             climbing_players: Vec::new(),
             player_sleeps: Vec::new(),
+            player_inventories: Vec::new(),
             block_change_stamp: 0,
             scoreboard: &region.global.scoreboard,
             pvp: true,

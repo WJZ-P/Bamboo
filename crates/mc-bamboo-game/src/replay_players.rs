@@ -106,6 +106,16 @@ impl ReplayPlayers {
             .collect()
     }
 
+    /// 观察者读取的玩家装备，按槽位枚举顺序。
+    ///
+    /// The player's equipment as seen by the observer, in slot ordinal order.
+    pub fn visibility_equipment(&self, target: EntityUid) -> [Option<&ItemStack>; 8] {
+        self.region
+            .players
+            .get(&PlayerId(target))
+            .map_or([None; 8], |player| player.inventory.visibility_equipment())
+    }
+
     /// 用场景的实体表走正式玩家死亡入口，核对中立生物的消气。
     /// Exercise the production death path with the scene's entities.
     pub fn kill_with_entities(

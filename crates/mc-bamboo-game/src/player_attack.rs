@@ -601,6 +601,7 @@ fn collect_mace_targets(region: &Region, attacker: PlayerId, enemy: &Enemy) -> V
                 is_player: false,
             });
         });
+    let mob_count = out.len();
     for player in region.players.values() {
         if player.id == attacker || player.id.0 == main_target {
             continue;
@@ -628,6 +629,16 @@ fn collect_mace_targets(region: &Region, attacker: PlayerId, enemy: &Enemy) -> V
             position,
             knockback_resistance: player.attributes.value(attribute::KNOCKBACK_RESISTANCE),
             is_player: true,
+        });
+    }
+    // 和爆炸一样把玩家插进所在段，段内保持生物访问顺序。
+    // Slot players into their home sections as for explosions, preserving mob order within each section.
+    if out.len() != mob_count {
+        out.sort_by_key(|target| {
+            (
+                mc_bamboo_blocks::entity::store::home_section_key(target.position),
+                !target.is_player,
+            )
         });
     }
     out
@@ -4544,6 +4555,55 @@ mod tests {
                 "非生物目标不标脏 DAMAGE_DEALT"
             );
         }
+    }
+
+    /// 重锤范围内的玩家和生物按所在段混排，负 z 段排在同 x 的非负 z 段后面。
+    ///
+    /// Order nearby mobs and players by their home section, with negative z after nonnegative z
+    /// within the same x section.
+    #[test]
+    fn mace_targets_include_players_in_section_order() {
+        use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+
+        let mut region = Region::new(2, 20, false);
+        let negative_z = Vec3::new(16.5, 64.0, -0.5);
+        let left = Vec3::new(15.5, 64.0, 0.5);
+        let right = Vec3::new(16.5, 64.0, 0.5);
+        let last_mob = region
+            .entities
+            .spawn(Entity::by_mob_type(MobType::Cow, negative_z));
+        let first_mob = region
+            .entities
+            .spawn(Entity::by_mob_type(MobType::Cow, left));
+        let middle_mob = region
+            .entities
+            .spawn(Entity::by_mob_type(MobType::Cow, right));
+        for (id, position) in [(3, left), (1, negative_z), (2, right)] {
+            region.insert_player(Player::new(
+                PlayerId(id),
+                uuid::Uuid::from_u128(id as u128),
+                format!("Player{id}"),
+                GameMode::Survival,
+                mc_bamboo_protocol::packet::play::ClientInformation::default(),
+                position,
+            ));
+        }
+        let enemy = Enemy {
+            id: region.entities.spawn(Entity::by_mob_type(
+                MobType::Cow,
+                Vec3::new(16.0, 64.0, 0.0),
+            )),
+            position: Vec3::new(16.0, 64.0, 0.0),
+            dimensions: (0.9, 1.4),
+            on_ground: true,
+            uuid: [0; 16],
+            on_pos: BlockPos::new(16, 63, 0),
+        };
+        let hits: Vec<_> = collect_mace_targets(&region, PlayerId(4), &enemy)
+            .into_iter()
+            .map(|target| target.id)
+            .collect();
+        assert_eq!(hits, [3, first_mob, 2, middle_mob, 1, last_mob]);
     }
 
     /// 一条龙停在玩家正前方，八个分体都挪到 (0.5, 64, 3)，玩家满充能、悬空下落 2 格（够暴击，

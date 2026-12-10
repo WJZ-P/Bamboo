@@ -520,6 +520,15 @@ impl Level for RegionLevel<'_> {
             || mc_bamboo_blocks::Level::is_raining_at(self, top)
     }
 
+    fn player_visibility_equipment(
+        &self,
+        uid: mc_bamboo_blocks::entity::EntityUid,
+    ) -> [Option<&ItemStack>; 8] {
+        self.players
+            .get(&PlayerId(uid))
+            .map_or([None; 8], |player| player.inventory.visibility_equipment())
+    }
+
     /// `LivingEntity.isSleeping()`：玩家 `sleep` 非空就是在床上。
     fn player_sleeping(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
         self.players

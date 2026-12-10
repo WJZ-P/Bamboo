@@ -352,6 +352,61 @@ pub const SLOTS: [EquipmentSlot; 8] = [
     EquipmentSlot::Saddle,
 ];
 
+pub(crate) fn player_visibility(
+    blocks: &dyn crate::entity::ctx::BlockView,
+    uid: crate::entity::EntityUid,
+    base: f64,
+    observer: i32,
+) -> f64 {
+    let equipment = SLOTS
+        .into_iter()
+        .zip(blocks.player_visibility_equipment(uid));
+    visibility_with_equipment(
+        base,
+        Some(observer),
+        equipment.filter_map(|(slot, stack)| Some((slot, stack?))),
+    )
+}
+
+/// `LivingEntity.getVisibilityPercent`：按装备槽顺序乘以适用于观察者种类的倍率。
+///
+/// `LivingEntity.getVisibilityPercent`: multiply matching observer-type modifiers in slot order.
+pub(super) fn visibility_with_equipment<'a>(
+    mut visibility: f64,
+    observer: Option<i32>,
+    equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
+) -> f64 {
+    if let Some(observer) = observer {
+        for (slot, stack) in equipment {
+            if stack.is_empty() {
+                continue;
+            }
+            let patch = stack.patch();
+            let Some(ComponentValue::MobVisibility {
+                targeting_entity_types,
+                visibility: factor,
+            }) = defaults::resolve(stack.item, &patch, kinds::MOB_VISIBILITY)
+            else {
+                continue;
+            };
+            let Some(ComponentValue::Equippable(equippable)) =
+                defaults::resolve(stack.item, &patch, kinds::EQUIPPABLE)
+            else {
+                continue;
+            };
+            let name = usize::try_from(equippable.slot)
+                .ok()
+                .and_then(|id| component_enums::names::EQUIPMENT_SLOT.get(id));
+            if name == Some(&slot_name(slot))
+                && crate::dispense::equippable_allows(Some(targeting_entity_types), observer)
+            {
+                visibility *= f64::from(*factor);
+            }
+        }
+    }
+    mc_bamboo_core::mth::clamp(visibility, 0.0, 10.0)
+}
+
 /// `DropChances.DEFAULT_EQUIPMENT_DROP_CHANCE`。
 pub const DEFAULT_DROP_CHANCE: f32 = 0.085;
 

@@ -106,6 +106,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader;
 import net.minecraft.world.entity.npc.wanderingtrader.WanderingTraderSpawner;
@@ -123,6 +124,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.WrappedGoal;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.cow.Cow;
@@ -465,6 +467,12 @@ public final class MobOracle {
             }
             if (only == null || "minecart_activate".startsWith(only) || only.startsWith("minecart_activate")) {
                 cases += playMinecartActivate(official, out, only);
+            }
+            if (only == null || "thunder_villager".startsWith(only) || only.startsWith("thunder_villager")) {
+                cases += playThunderVillager(official, out, only);
+            }
+            if (only == null || "mob_visibility".startsWith(only) || only.startsWith("mob_visibility")) {
+                cases += playMobVisibility(official, out, only);
             }
             if (only == null || "arrow_left_owner".startsWith(only) || only.startsWith("arrow_left_owner")) {
                 cases += playArrowLeftOwner(official, out, only);
@@ -34135,6 +34143,85 @@ public final class MobOracle {
         return written;
     }
 
+    private static int playMobVisibility(Official official, Writer out, String only) throws Exception {
+        Object[][] specs = {
+                {"skeleton_far", EntityTypes.SKELETON, Items.SKELETON_SKULL, EquipmentSlot.HEAD, 12.0, false},
+                {"skeleton_near", EntityTypes.SKELETON, Items.SKELETON_SKULL, EquipmentSlot.HEAD, 6.0, true},
+                {"skeleton_wrong_head", EntityTypes.SKELETON, Items.ZOMBIE_HEAD, EquipmentSlot.HEAD, 12.0, true},
+                {"skeleton_wrong_slot", EntityTypes.SKELETON, Items.SKELETON_SKULL, EquipmentSlot.OFFHAND, 12.0, true},
+                {"zombie_far", EntityTypes.ZOMBIE, Items.ZOMBIE_HEAD, EquipmentSlot.HEAD, 12.0, false},
+                {"husk_far", EntityTypes.HUSK, Items.ZOMBIE_HEAD, EquipmentSlot.HEAD, 12.0, true},
+                {"creeper_far", EntityTypes.CREEPER, Items.CREEPER_HEAD, EquipmentSlot.HEAD, 12.0, false},
+                {"piglin_far", EntityTypes.PIGLIN, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 12.0, false},
+                {"piglin_near", EntityTypes.PIGLIN, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 6.0, true},
+                {"brute_far", EntityTypes.PIGLIN_BRUTE, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 12.0, false},
+                {"brute_near", EntityTypes.PIGLIN_BRUTE, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 6.0, true},
+                {"piglin_keeps_target", EntityTypes.PIGLIN, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 12.0, true},
+                {"brute_keeps_target", EntityTypes.PIGLIN_BRUTE, Items.PIGLIN_HEAD, EquipmentSlot.HEAD, 12.0, true},
+        };
+        int written = 0;
+        for (Object[] spec : specs) {
+            String name = "mob_visibility_" + spec[0];
+            if (only != null && !name.startsWith(only)) continue;
+            EntityType<?> type = (EntityType<?>) spec[1];
+            Item item = (Item) spec[2];
+            EquipmentSlot slot = (EquipmentSlot) spec[3];
+            double distance = (double) spec[4];
+            boolean keepsTarget = name.endsWith("_keeps_target");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.netherScene = true;
+            world.injectedMonstersBurn = false;
+            for (int x = -4; x <= 17; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            Mob mob = (Mob) type.create(world, EntitySpawnReason.COMMAND);
+            mob.setId(FIRST_ID);
+            mob.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE).setBaseValue(16.0);
+            setRandom(mob, 7L);
+            world.tracked.add(mob);
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "VisibilityOracle"), ClientInformation.createDefault());
+            player.setId(FIRST_ID + 1024);
+            player.setPos(0.5 + distance, 64.0, 0.5);
+            if (!keepsTarget) player.setItemSlot(slot, new ItemStack(item));
+            world.playersList().add(player);
+            world.tracked.add(player);
+            boolean targeted = false;
+            for (int tick = 1; tick <= (keepsTarget ? 120 : 80); tick++) {
+                world.gameTime = 1000L + tick;
+                mob.setPos(0.5, 64.0, 0.5);
+                mob.setDeltaMovement(Vec3.ZERO);
+                mob.commonTick();
+                mob.tick();
+                boolean currentTarget = mob.getTarget() == player;
+                if (keepsTarget && targeted && !currentTarget) {
+                    targeted = false;
+                    break;
+                }
+                if (currentTarget && !targeted) {
+                    targeted = true;
+                    if (!keepsTarget) break;
+                    player.setItemSlot(slot, new ItemStack(item));
+                }
+            }
+            if (targeted != (boolean) spec[5]) {
+                throw new IllegalStateException(name + ": unexpected target selection " + targeted);
+            }
+            out.write("{\"type\":\"mobVisibility\",\"name\":" + jsonString(name)
+                    + ",\"observer\":" + BuiltInRegistries.ENTITY_TYPE.getId(type)
+                    + ",\"item\":" + BuiltInRegistries.ITEM.getId(item)
+                    + ",\"slot\":" + slot.ordinal()
+                    + ",\"distance\":" + distance
+                    + ",\"targeted\":" + targeted + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
     /**
      * 箭「离开主人」：`Projectile.isOutsideOwnerCollisionRange` 看主人的根载具连同它身上全部乘客
      * （`getRootVehicle().getSelfAndPassengers()`，只留 `CAN_BE_PICKED`），一个都碰不到「箭的碰撞盒沿
@@ -34235,6 +34322,9 @@ public final class MobOracle {
                 "projectile_left_owner_firework",
                 "projectile_left_owner_bullet",
                 "projectile_left_owner_snowball_rider",
+                "projectile_left_owner_wind_charge_boat",
+                "projectile_left_owner_breeze_charge_rider",
+                "projectile_left_owner_dragon_fireball_rider",
         };
         java.lang.reflect.Field leftOwner = net.minecraft.world.entity.projectile.Projectile.class
                 .getDeclaredField("leftOwner");
@@ -34243,6 +34333,10 @@ public final class MobOracle {
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             boolean rider = name.endsWith("_rider");
+            boolean wind = name.endsWith("_wind_charge_boat");
+            boolean breeze = name.endsWith("_breeze_charge_rider");
+            boolean dragon = name.endsWith("_dragon_fireball_rider");
+            boolean compareEvents = wind || breeze || dragon;
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
@@ -34257,13 +34351,28 @@ public final class MobOracle {
             boat.setId(FIRST_ID);
             boat.setPos(0.5, 64.0, 0.5);
             world.tracked.add(boat);
-            Mob pig = EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
-            pig.setId(FIRST_ID + 1);
-            pig.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
-            pig.setNoAi(true);
-            world.tracked.add(pig);
-            pig.startRiding(boat, true, false);
-            pig.setPos(0.5, 64.2, 0.5);
+            Entity owner;
+            if (wind) {
+                ServerPlayer player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 2L), "WindChargeOracle"), ClientInformation.createDefault());
+                player.setId(FIRST_ID + 1024);
+                RecordingListener connection = allocate(RecordingListener.class);
+                put(ServerGamePacketListenerImpl.class, connection, "player", player);
+                connection.bytes = new Bytes(official.registries);
+                put(ServerPlayer.class, player, "connection", connection);
+                world.playersList().add(player);
+                world.tracked.add(player);
+                owner = player;
+            } else {
+                Mob mob = (breeze ? EntityTypes.BREEZE : EntityTypes.PIG).create(world, EntitySpawnReason.COMMAND);
+                mob.setId(FIRST_ID + 1);
+                mob.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+                mob.setNoAi(true);
+                world.tracked.add(mob);
+                owner = mob;
+            }
+            if (!owner.startRiding(boat, true, false)) throw new IllegalStateException(name + ": no ride");
+            owner.setPos(0.5, wind ? 65.0 : 64.2, breeze || dragon ? 1.25 : 0.5);
             if (rider) {
                 Mob other = EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
                 other.setId(FIRST_ID + 2);
@@ -34273,9 +34382,9 @@ public final class MobOracle {
                 other.startRiding(boat, true, false);
                 other.setPos(0.5, 64.2, 0.5);
             }
-            double px = rider ? 0.5 : 2.25;
-            double py = rider ? 66.0 : 64.6;
-            Vec3 delta = rider ? new Vec3(0.0, -0.5, 0.0) : new Vec3(0.02, 0.2, 0.0);
+            double px = wind ? -1.5 : rider ? 0.5 : 2.25;
+            double py = wind ? 64.2 : rider ? 66.0 : 64.6;
+            Vec3 delta = wind ? new Vec3(0.8, 0.0, 0.0) : rider ? new Vec3(0.0, compareEvents ? -0.55 : -0.5, 0.0) : new Vec3(0.02, 0.2, 0.0);
             net.minecraft.world.entity.projectile.Projectile proj;
             if (name.startsWith("projectile_left_owner_snowball")) {
                 proj = new net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball(
@@ -34291,16 +34400,24 @@ public final class MobOracle {
             } else if (name.endsWith("_firework")) {
                 proj = new net.minecraft.world.entity.projectile.FireworkRocketEntity(
                         world, new ItemStack(Items.FIREWORK_ROCKET), px, py, 0.5, true);
+            } else if (wind) {
+                proj = EntityTypes.WIND_CHARGE.create(world, EntitySpawnReason.COMMAND);
+            } else if (breeze) {
+                proj = EntityTypes.BREEZE_WIND_CHARGE.create(world, EntitySpawnReason.COMMAND);
+            } else if (dragon) {
+                proj = EntityTypes.DRAGON_FIREBALL.create(world, EntitySpawnReason.COMMAND);
             } else {
                 proj = EntityTypes.SHULKER_BULLET.create(world, EntitySpawnReason.COMMAND);
             }
-            proj.setOwner(pig);
+            proj.setOwner(owner);
             proj.setPos(px, py, 0.5);
             proj.setDeltaMovement(delta);
             proj.setId(FIRST_ID + 20);
             setRandom(proj, 11L);
             world.tracked.add(proj);
             JsonArray frames = new JsonArray();
+            JsonArray events = new JsonArray();
+            if (compareEvents) world.gameEventLog = new ArrayList<>();
             for (int tick = 1; tick <= 6; tick++) {
                 world.gameTime = 1000L + tick;
                 if (!proj.isRemoved()) {
@@ -34308,13 +34425,23 @@ public final class MobOracle {
                     proj.tickCount++;
                     proj.tick();
                 }
+                if (compareEvents) {
+                    for (String event : world.gameEventLog) events.add(tick + ":" + event);
+                    world.gameEventLog.clear();
+                }
                 Vec3 pos = proj.position();
                 frames.add(tick + ":" + leftOwner.getBoolean(proj) + ":" + !proj.isRemoved()
                         + "@" + pos.x + "," + pos.y + "," + pos.z);
             }
+            if (wind && (proj.isRemoved() || !leftOwner.getBoolean(proj))) {
+                throw new IllegalStateException(name + ": wind charge must pass the boat and leave its owner");
+            }
+            if ((breeze || dragon) && (!proj.isRemoved() || proj.getY() != 64.0)) {
+                throw new IllegalStateException(name + ": projectile must pass the rider and hit the floor: " + frames);
+            }
             out.write("{\"type\":\"projectileLeftOwner\",\"name\":" + jsonString(name)
-                    + ",\"riding\":" + (pig.getVehicle() != null)
-                    + ",\"frames\":" + frames + "}\n");
+                    + ",\"riding\":" + (owner.getVehicle() != null)
+                    + ",\"frames\":" + frames + ",\"events\":" + events + "}\n");
             written++;
         }
         out.flush();
@@ -38363,6 +38490,7 @@ public final class MobOracle {
                 "projectile_shoot_large_fireball",
                 "projectile_shoot_wither_skull",
                 "projectile_shoot_dragon_fireball",
+                "projectile_shoot_dragon_fireball_owner_removed",
                 "projectile_shoot_wind_charge",
                 "projectile_shoot_breeze_wind_charge",
                 "projectile_shoot_llama_spit",
@@ -38383,10 +38511,16 @@ public final class MobOracle {
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             boolean wall = name.endsWith("_wall");
+            boolean ownerRemoved = name.endsWith("_owner_removed");
             // `AbstractWindCharge.tick`：`getBlockY() > getMaxY() + 30` 时在原地 `explode` 再 `discard`。
             // `AbstractWindCharge.tick`: above `getMaxY() + 30` it explodes in place and discards.
             boolean high = name.endsWith("_high");
             FakeLevel world = FakeLevel.create(official);
+            var previousLevels = get(MinecraftServer.class, official.server, "levels");
+            if (ownerRemoved) {
+                put(MinecraftServer.class, official.server, "levels", java.util.Map.of(Level.OVERWORLD, world));
+                world.spawned = new ArrayList<>();
+            }
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             setRule(official, GameRules.MOB_GRIEFING, true);
             world.gameTime = 1000L;
@@ -38396,7 +38530,7 @@ public final class MobOracle {
                     world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
                 }
             }
-            if (wall) {
+            if (wall || ownerRemoved) {
                 for (int y = 64; y <= 67; y++) {
                     for (int z = -3; z <= 3; z++) {
                         world.blocks.put(BlockPos.asLong(5, y, z), Blocks.OBSIDIAN.defaultBlockState());
@@ -38439,6 +38573,7 @@ public final class MobOracle {
                 EntityType<? extends Mob> type = name.contains("wither_skull") ? EntityTypes.WITHER
                         : name.contains("breeze") ? EntityTypes.BREEZE
                         : name.contains("llama") ? EntityTypes.LLAMA
+                        : ownerRemoved ? EntityTypes.ENDER_DRAGON
                         : EntityTypes.BLAZE;
                 Mob mob = type.create(world, EntitySpawnReason.COMMAND);
                 mob.setId(FIRST_ID + 10);
@@ -38452,8 +38587,8 @@ public final class MobOracle {
             }
 
             double px = wall ? 4.3 : 2.5;
-            double py = high ? 350.5 : wall ? 65.5 : 66.0;
-            double pz = wall ? 0.5 : -1.5;
+            double py = high ? 350.5 : (wall || ownerRemoved) ? 65.5 : 66.0;
+            double pz = (wall || ownerRemoved) ? 0.5 : -1.5;
             Vec3 delta = new Vec3(wall ? 1.0 : 0.4, 0.0, 0.0);
             Vec3 forward = new Vec3(1.0, 0.0, 0.0);
             Entity proj;
@@ -38469,7 +38604,7 @@ public final class MobOracle {
             } else if (name.startsWith("projectile_shoot_wither_skull")) {
                 proj = new net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull(
                         world, (LivingEntity) owner, forward);
-            } else if (name.equals("projectile_shoot_dragon_fireball")) {
+            } else if (name.startsWith("projectile_shoot_dragon_fireball")) {
                 proj = new net.minecraft.world.entity.projectile.hurtingprojectile.DragonFireball(
                         world, (LivingEntity) owner, forward);
             } else if (name.startsWith("projectile_shoot_wind_charge")) {
@@ -38507,6 +38642,10 @@ public final class MobOracle {
             List<String> events = new ArrayList<>();
             for (int tick = 1; tick <= 6; tick++) {
                 world.gameTime = 1000L + tick;
+                if (ownerRemoved && tick == 2) {
+                    owner.discard();
+                    world.tracked.remove(owner);
+                }
                 int before = world.gameEventSourceLog.size();
                 if (!proj.isRemoved()) {
                     proj.setOldPosAndRot();
@@ -38524,6 +38663,15 @@ public final class MobOracle {
                             : "other";
                     events.add(tick + ":" + ev.substring(0, bar) + ":" + label + ev.substring(at));
                 }
+            }
+            if (ownerRemoved) {
+                boolean cloud = world.spawned.stream().anyMatch(e ->
+                        e instanceof net.minecraft.world.entity.AreaEffectCloud breath && breath.getOwner() == null);
+                if (!proj.isRemoved() || !cloud
+                        || events.stream().noneMatch(e -> e.contains("projectile_land:self"))) {
+                    throw new IllegalStateException(name + ": lost-owner fireball did not leave a cloud: " + events);
+                }
+                put(MinecraftServer.class, official.server, "levels", previousLevels);
             }
             StringBuilder eventsJson = new StringBuilder("[");
             for (int i = 0; i < events.size(); i++) {
@@ -44305,6 +44453,86 @@ public final class MobOracle {
             }
         }
         return cases;
+    }
+
+    private static int playThunderVillager(Official official, Writer out, String only) throws Exception {
+        int written = 0;
+        for (Difficulty difficulty : List.of(Difficulty.EASY, Difficulty.PEACEFUL)) {
+            String name = "thunder_villager_" + difficulty.getSerializedName();
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = difficulty;
+            var previousLevels = official.server.levels;
+            official.server.levels = java.util.Map.of(Level.OVERWORLD, world);
+            world.getRandom().setSeed(1L);
+            world.gameTime = 1001L;
+            world.nextId = FIRST_ID + 2;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            world.spawned = new ArrayList<>();
+            world.listFresh = true;
+
+            BlockPos bell = new BlockPos(0, 64, 3);
+            world.blocks.put(bell.asLong(), Blocks.BELL.defaultBlockState());
+            world.enableRealPoi();
+            var poi = world.getPoiManager();
+            if (poi.take(h -> true, (h, p) -> p.equals(bell), bell, 1).isEmpty()) {
+                throw new IllegalStateException(name + ": no meeting point ticket");
+            }
+            Villager villager = EntityTypes.VILLAGER.create(world, EntitySpawnReason.COMMAND);
+            villager.setId(FIRST_ID);
+            villager.snapTo(1.5, 64.0, 0.5, 75.0F, -10.0F);
+            villager.setNoAi(true);
+            villager.setCanPickUpLoot(true);
+            villager.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+            villager.getBrain().setMemory(MemoryModuleType.MEETING_POINT,
+                    net.minecraft.core.GlobalPos.of(Level.OVERWORLD, bell));
+            setRandom(villager, 7L);
+            world.tracked.add(villager);
+
+            var bolt = EntityTypes.LIGHTNING_BOLT.create(world, EntitySpawnReason.EVENT);
+            bolt.setId(FIRST_ID + 1);
+            bolt.snapTo(0.5, 64.0, 0.5);
+            setRandom(bolt, 9L);
+            putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "flashes", 0);
+            putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "life", 2);
+            world.tracked.add(bolt);
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
+            bolt.commonTick();
+            bolt.tick();
+
+            List<Mob> newMobs = world.spawned.stream().filter(Mob.class::isInstance).map(Mob.class::cast).toList();
+            boolean converted = difficulty != Difficulty.PEACEFUL;
+            if (villager.isRemoved() != converted
+                    || (converted ? newMobs.size() != 1 || !newMobs.getFirst().is(EntityTypes.WITCH) : !newMobs.isEmpty())) {
+                throw new IllegalStateException(name + ": unexpected conversion");
+            }
+            Mob result = converted ? newMobs.getFirst() : villager;
+            var followRange = net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE;
+            long occupied = poi.getCountInRange(h -> true, bell, 1,
+                    net.minecraft.world.entity.ai.village.poi.PoiManager.Occupancy.IS_OCCUPIED);
+            JsonArray events = new JsonArray();
+            world.gameEventLog.forEach(events::add);
+            out.write("{\"type\":\"thunderVillager\",\"name\":" + jsonString(name)
+                    + ",\"difficulty\":" + difficulty.getId()
+                    + ",\"result\":" + BuiltInRegistries.ENTITY_TYPE.getId(result.getType())
+                    + ",\"health\":" + Float.floatToRawIntBits(result.getHealth())
+                    + ",\"fire\":" + result.getRemainingFireTicks()
+                    + ",\"head\":" + BuiltInRegistries.ITEM.getId(result.getItemBySlot(EquipmentSlot.HEAD).getItem())
+                    + ",\"noAi\":" + result.isNoAi()
+                    + ",\"lootPickup\":" + result.canPickUpLoot()
+                    + ",\"persistent\":" + result.isPersistenceRequired()
+                    + ",\"followRange\":" + Double.doubleToRawLongBits(result.getAttributeValue(followRange))
+                    + ",\"yaw\":" + Float.floatToRawIntBits(result.getYRot())
+                    + ",\"pitch\":" + Float.floatToRawIntBits(result.getXRot())
+                    + ",\"occupied\":" + occupied
+                    + ",\"events\":" + events + "}\n");
+            world.closeRealPoi();
+            official.server.levels = previousLevels;
+            written++;
+        }
+        out.flush();
+        return written;
     }
 
     /** 雷击落点（多活物的实体分区顺序）与 `thunderHit` 的逐刻对拍。 */

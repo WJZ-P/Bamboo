@@ -383,3 +383,141 @@ impl Report {
         println!("{name}: {} ticks", case.frames.len());
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ThunderVillagerCase {
+    name: String,
+    difficulty: i32,
+    #[serde(flatten)]
+    state: ThunderVillagerState,
+    events: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct ThunderVillagerState {
+    result: i32,
+    health: i32,
+    fire: i32,
+    head: i32,
+    no_ai: bool,
+    loot_pickup: bool,
+    persistent: bool,
+    follow_range: i64,
+    yaw: i32,
+    pitch: i32,
+    occupied: usize,
+}
+
+impl Report {
+    pub(super) fn replay_thunder_villager(&mut self, case: &ThunderVillagerCase) {
+        use mc_bamboo_blocks::entity::mob::brain::memory::{MemoryType, MemoryValue};
+        use mc_bamboo_data::{items, registries::attribute};
+        use mc_bamboo_protocol::{components::value::GlobalPos, packet::play::EquipmentSlot};
+        use mc_bamboo_world::poi::Occupancy;
+
+        self.cases += 1;
+        let mut level = super::arrow_deflect::projectile_level(FIRST_ID);
+        level.facts.difficulty = case.difficulty;
+        let bell = BlockPos::new(0, 64, 3);
+        level.blocks.insert(bell, BlockState(blocks::BELL));
+        level.register_poi_from_blocks();
+        if level
+            .poi
+            .take(|_| true, |_, p| p == bell, bell, 1)
+            .is_none()
+        {
+            self.mismatch(format!("{}: no meeting point ticket", case.name));
+            return;
+        }
+
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+        let bolt = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let uid = world.spawn_entity(Entity::by_mob_type(
+                MobType::Villager,
+                Vec3::new(1.5, 64.0, 0.5),
+            ));
+            world.with_entity_mut(uid, &mut |villager| {
+                villager.y_rot = 75.0;
+                villager.random = JavaRandom::new(7);
+                villager.with_mob(|_, mob| {
+                    mob.x_rot = -10.0;
+                    mob.no_ai = true;
+                    mob.can_pick_up_loot = true;
+                    mob.equipment
+                        .set(EquipmentSlot::Head, ItemStack::new(items::IRON_HELMET, 1));
+                    if let Some(brain) = &mut mob.brain {
+                        brain.memories.set(
+                            MemoryType::MeetingPoint,
+                            MemoryValue::GlobalPos(GlobalPos {
+                                dimension: "minecraft:overworld".into(),
+                                pos: bell,
+                            }),
+                        );
+                    }
+                });
+            });
+            let bolt = world.spawn_entity(lightning::entity(Vec3::new(0.5, 64.0, 0.5), false));
+            world.with_entity_mut(bolt, &mut |entity| {
+                entity.random = JavaRandom::new(9);
+                if let EntityKind::LightningBolt(state) = &mut entity.kind {
+                    state.flashes = 0;
+                    state.life = 2;
+                }
+            });
+            bolt
+        };
+
+        level.game_event_listeners.observed = Some(Vec::new());
+        ticks.set_time(1001);
+        let _ = World::new(&mut level, &mut ticks).tick_one_entity_kept(bolt);
+
+        let occupied = level
+            .poi
+            .get_count_in_range(|_| true, bell, 1, Occupancy::IsOccupied);
+        let results: Vec<_> = level
+            .entities
+            .iter()
+            .filter(|e| !e.removed)
+            .filter_map(|e| {
+                e.kind.mob().map(|mob| ThunderVillagerState {
+                    result: mob.mob_type.entity_type(),
+                    health: mob.health.to_bits() as i32,
+                    fire: e.remaining_fire_ticks,
+                    head: mob.equipment.get(EquipmentSlot::Head).item,
+                    no_ai: mob.no_ai,
+                    loot_pickup: mob.can_pick_up_loot,
+                    persistent: mob.persistence_required,
+                    follow_range: mob.attributes.value(attribute::FOLLOW_RANGE).to_bits() as i64,
+                    yaw: e.y_rot.to_bits() as i32,
+                    pitch: mob.x_rot.to_bits() as i32,
+                    occupied,
+                })
+            })
+            .collect();
+        self.steps += 1;
+        if results.as_slice() != std::slice::from_ref(&case.state) {
+            self.mismatch(format!(
+                "{} result: official {:?}, bamboo {results:?}",
+                case.name, case.state
+            ));
+        }
+        let events: Vec<_> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(event, at, context)| super::game_event_line(event, at, &context))
+            .collect();
+        self.steps += 1;
+        if events != case.events {
+            self.mismatch(format!(
+                "{} events: official {:?}, bamboo {events:?}",
+                case.name, case.events
+            ));
+        }
+    }
+}

@@ -82,6 +82,11 @@ impl Inventory {
         })
     }
 
+    /// 按枚举顺序借用玩家装备。 / Borrow player equipment in slot ordinal order.
+    pub(crate) fn visibility_equipment(&self) -> [Option<&ItemStack>; 8] {
+        mc_bamboo_blocks::entity::mob::equipment::SLOTS.map(|slot| self.equipment(slot))
+    }
+
     /// 这个装备槽现在的物品。主手是快捷栏选中的那格。
     /// The item in the equipment slot. The main hand is the selected hotbar slot.
     pub(crate) fn equipment(&self, slot: EquipmentSlot) -> Option<&ItemStack> {

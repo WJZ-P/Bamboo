@@ -99,6 +99,8 @@ pub struct FightLink {
 pub struct Part {
     pub position: Vec3,
     pub old: Vec3,
+    /// 分体自己的火刻数。 / The part's own remaining fire ticks.
+    pub remaining_fire_ticks: i32,
 }
 
 /// `DragonFlightHistory`：64 格环形记录（高度、朝向），`head` 从 -1 开始。

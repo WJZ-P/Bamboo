@@ -4582,6 +4582,12 @@ fn note_grid_rows_read(count: usize) {
     let _ = count;
 }
 
+/// 实体脚下方块所在段的排序键。 / The section order key of the entity's feet.
+pub fn home_section_key(position: Vec3) -> i64 {
+    let block = BlockPos::containing(position);
+    section_key((block.x >> 4, block.y >> 4, block.z >> 4))
+}
+
 /// `SectionPos.asLong(x, y, z)`：`x << 42 | z << 20 | y`（各轴按官方位宽掩码）。
 pub(crate) fn section_key((x, y, z): (i32, i32, i32)) -> i64 {
     ((i64::from(x) & 0x3F_FFFF) << 42)

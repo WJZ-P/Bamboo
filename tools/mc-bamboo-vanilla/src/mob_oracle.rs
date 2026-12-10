@@ -84,6 +84,7 @@ mod lightning;
 mod llama_spit;
 mod minecart_activate;
 mod minecart_water;
+mod mob_visibility;
 mod movement_emission;
 mod natural_spawn;
 mod nautilus;
@@ -312,6 +313,7 @@ enum Line {
     EntitySplash(Box<entity_splash::EntitySplashCase>),
     ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
     ProjectileLeftOwner(Box<arrow_left_owner::ProjectileLeftOwnerCase>),
+    MobVisibility(mob_visibility::MobVisibilityCase),
     BoatEnvironment(Box<boat_environment::BoatEnvironmentCase>),
     ItemEnvironment(Box<boat_environment::ItemEnvironmentCase>),
     ProjectileVehicle(Box<projectile_vehicle::ProjectileVehicleCase>),
@@ -365,6 +367,7 @@ enum Line {
     Honey(Box<honey::HoneyCase>),
     FluidEntity(Box<honey::HoneyCase>),
     ThunderEntity(Box<thunder_entity::ThunderEntityCase>),
+    ThunderVillager(Box<thunder_entity::ThunderVillagerCase>),
     PushOverride(Box<push_override::PushOverrideCase>),
     ThrownScene(Box<thrown_scene::ThrownSceneCase>),
     PotionThrow(Box<thrown_scene::PotionThrowCase>),
@@ -1917,6 +1920,15 @@ impl Level for MobLevel {
         }
     }
 
+    fn player_visibility_equipment(
+        &self,
+        uid: mc_bamboo_blocks::entity::EntityUid,
+    ) -> [Option<&ItemStack>; 8] {
+        self.game
+            .as_ref()
+            .map_or([None; 8], |game| game.visibility_equipment(uid))
+    }
+
     fn hurt_player_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
@@ -3030,6 +3042,7 @@ impl Report {
                 Line::Honey(case) => self.replay_honey(&case),
                 Line::FluidEntity(case) => self.replay_honey(&case),
                 Line::ThunderEntity(case) => self.replay_thunder_entity(&case),
+                Line::ThunderVillager(case) => self.replay_thunder_villager(&case),
                 Line::PushOverride(case) => self.replay_push_override(&case),
                 Line::ThrownScene(case) => self.replay_thrown_scene(&case),
                 Line::PotionThrow(case) => self.replay_potion_throw(&case),
@@ -3109,6 +3122,7 @@ impl Report {
                 Line::EntitySplash(case) => self.replay_entity_splash(&case),
                 Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),
                 Line::ProjectileLeftOwner(case) => self.replay_projectile_left_owner(&case),
+                Line::MobVisibility(case) => self.replay_mob_visibility(&case),
                 Line::BoatEnvironment(case) => self.replay_boat_environment(&case),
                 Line::ItemEnvironment(case) => self.replay_item_environment(&case),
                 Line::ProjectileVehicle(case) => self.replay_projectile_vehicle(&case),
