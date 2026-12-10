@@ -206,6 +206,7 @@ impl World {
     pub(super) fn process_transits(&mut self) {
         self.collect_pearl_events();
         self.collect_dimension_requests();
+        self.land_pearl_hits();
         self.release_pending_pois();
         self.land_end_credits();
         if self.master.dim_transits.is_empty() {

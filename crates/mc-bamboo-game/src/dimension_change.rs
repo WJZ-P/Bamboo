@@ -110,25 +110,40 @@ pub(crate) struct DimensionTransition {
     pub(crate) pos: Vec3,
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
-    nether_portal: bool,
+    kind: TransitionKind,
     portal_cooldown: Option<i32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransitionKind {
+    Absolute,
+    NetherPortal,
+    EnderPearl,
+}
+
 impl DimensionTransition {
+    /// 珍珠只保留朝向。 / Pearls preserve only rotation.
+    pub(crate) fn ender_pearl(pos: Vec3, portal_cooldown: Option<i32>) -> Self {
+        Self {
+            kind: TransitionKind::EnderPearl,
+            portal_cooldown,
+            ..Self::absolute(pos, 0.0, 0.0)
+        }
+    }
     /// 绝对坐标和朝向。 / Absolute position and rotation.
     pub(crate) fn absolute(pos: Vec3, yaw: f32, pitch: f32) -> Self {
         Self {
             pos,
             yaw,
             pitch,
-            nether_portal: false,
+            kind: TransitionKind::Absolute,
             portal_cooldown: None,
         }
     }
     /// 下界传送门的朝向和速度相对入口。 / Portal rotation and velocity are relative to entry.
     pub(crate) fn nether_portal(pos: Vec3, turn: f32) -> Self {
         Self {
-            nether_portal: true,
+            kind: TransitionKind::NetherPortal,
             ..Self::absolute(pos, turn, 0.0)
         }
     }
@@ -347,7 +362,7 @@ pub(crate) fn arrive(
         pos: position,
         yaw,
         pitch,
-        nether_portal,
+        kind,
         portal_cooldown,
     } = transition;
     let to = region.dim;
@@ -407,13 +422,15 @@ pub(crate) fn arrive(
         let Some(player) = players.get_mut(&id) else {
             return;
         };
-        let (landing_yaw, landing_pitch, delta) = if nether_portal {
+        let (landing_yaw, landing_pitch, delta) = if kind == TransitionKind::NetherPortal {
             mc_bamboo_blocks::portal_travel::nether_portal_arrival(
                 player.yaw,
                 player.pitch,
                 player.motion.delta,
                 yaw,
             )
+        } else if kind == TransitionKind::EnderPearl {
+            (player.yaw, player.pitch, Vec3::default())
         } else {
             (
                 mc_bamboo_command::wrap_degrees(yaw),
@@ -424,7 +441,7 @@ pub(crate) fn arrive(
         player.yaw = landing_yaw;
         player.head_yaw = landing_yaw;
         player.pitch = landing_pitch;
-        if nether_portal {
+        if kind == TransitionKind::NetherPortal {
             crate::movement::teleport_with_relative_turn(
                 player,
                 links,
@@ -432,6 +449,14 @@ pub(crate) fn arrive(
                 tick,
                 position,
                 yaw,
+            );
+        } else if kind == TransitionKind::EnderPearl {
+            crate::movement::teleport_with_relative_rotation(
+                player,
+                links,
+                player_grid,
+                tick,
+                position,
             );
         } else {
             crate::movement::teleport(player, links, player_grid, tick, position);

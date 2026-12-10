@@ -117,7 +117,8 @@ pub(crate) fn teleport(region: &mut Region, target: i32, position: Vec3) {
     // Split the borrows: `movement::teleport` needs all three.
     let links = &mut region.links;
     let grid = &mut region.player_grid;
-    crate::movement::teleport(player, links, grid, now, position);
+    crate::movement::teleport_with_relative_rotation(player, links, grid, now, position);
+    player.motion.delta = Vec3::default();
     player.motion.fall_distance = 0.0;
     player.on_ground = false;
 }

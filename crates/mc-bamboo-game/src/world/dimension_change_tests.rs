@@ -2415,3 +2415,76 @@ fn a_stalled_pearl_island_keeps_its_ticket_until_the_next_simulation_tick() {
             .contains(&uid)
     );
 }
+#[test]
+fn a_cross_dimension_pearl_returns_its_online_owner_to_the_impact() {
+    use mc_bamboo_blocks::entity::thrown_egg::{EggShot, ThrowableKind};
+    use mc_bamboo_protocol::item::ItemStack;
+    for (to, parallel) in [
+        (DimId::Nether, false),
+        (DimId::Nether, true),
+        (DimId::Overworld, true),
+    ] {
+        let mut server = if parallel {
+            Harness::new_islands(2, 2)
+        } else {
+            Harness::new_loaded_with_drive(2, IslandDrive::Lockstep)
+        };
+        let client = server.join_and_settle("Kitten");
+        player_mut(&mut server, client.id).permission_level = 4;
+        run(&mut server, &client, "gamemode survival");
+        let chunk = ChunkPos::new(0, 0);
+        load_in(&mut server, DimId::Overworld, chunk);
+        let shot = EggShot {
+            position: Vec3::new(5.5, 65.0, 5.5),
+            direction: Vec3::default(),
+            power: 0.0,
+            uncertainty: 0.0,
+            projectile: ThrowableKind::EnderPearl,
+            source_movement: None,
+            owner: Some(client.id.0),
+            owner_uuid: Some(*client.uuid.as_bytes()),
+            item: ItemStack::new(mc_bamboo_data::items::ENDER_PEARL, 1),
+        };
+        let mut pearl = Entity::thrown_egg(&shot);
+        pearl.portal_cooldown = 7;
+        pearl.delta = Vec3::new(0.0, -2.0, 0.0);
+        run(
+            &mut server,
+            &client,
+            &format!("execute in {} run tp @s 1608.5 70 1608.5 77 13", to.key()),
+        );
+        assert_eq!(dim_of_player(&server, client.id), to);
+        confirm_latest_teleport(&mut server, &client);
+        server.tick();
+        assert_ne!(
+            server.world.islands.island_of_player(client.id),
+            server
+                .world
+                .islands
+                .island_of_chunk_in(DimId::Overworld, chunk)
+        );
+        let owner = player_mut(&mut server, client.id);
+        owner.health.invulnerable_time = 0;
+        owner.health.damage_cooldown = 0;
+        owner.motion.fall_distance = 19.0;
+        let health = owner.health.health;
+        let region = region_holding(&mut server, DimId::Overworld, chunk);
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.set_block(BlockPos::new(5, 63, 5), BlockState(blocks::STONE), 18);
+        let id = world.spawn_entity(pearl);
+        world.tick_entities();
+        assert!(world.entity(id).is_none());
+        let effects = world.into_effects();
+        crate::interaction::send_effects(region, None, &effects);
+        server.tick();
+        assert_eq!(dim_of_player(&server, client.id), DimId::Overworld);
+        let player = player_mut(&mut server, client.id);
+        assert_eq!(player.position(), shot.position);
+        assert_eq!((player.yaw, player.pitch), (77.0, 13.0));
+        assert_eq!(player.health.health, health - 5.0);
+        assert_eq!(player.motion.fall_distance, 0.0);
+        assert_eq!(player.motion.delta, Vec3::default());
+        assert_eq!(player.portal.cooldown, 10);
+    }
+}

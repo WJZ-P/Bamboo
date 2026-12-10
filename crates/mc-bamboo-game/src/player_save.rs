@@ -62,6 +62,16 @@ pub(crate) struct CarriedSave {
 }
 
 impl CarriedSave {
+    /// 清除持久化的冲量落点和宽限期。 / Clear the saved impulse position and grace period.
+    pub(crate) fn reset_impulse_context(&mut self) {
+        self.preserved.retain_mut(|(key, value)| {
+            if key == "current_impulse_context_reset_grace_time" {
+                *value = mc_bamboo_nbt::Tag::Int(0);
+            }
+            key != "current_explosion_impact_pos"
+        });
+    }
+
     /// 官方 `ServerPlayer.seenCredits`：看过片尾（存档键 `seenCredits`）。
     ///
     /// Vanilla `ServerPlayer.seenCredits` (save key `seenCredits`).

@@ -172,6 +172,22 @@ pub enum PearlEvent {
     },
     /// 离开实体表。 / Left the entity table.
     Remove(EntityUid),
+    /// 转给主人所在岛的命中。 / A landing routed to the owner's island.
+    Impact {
+        owner: [u8; 16],
+        landing: PearlLanding,
+    },
+}
+
+/// 玩家珍珠命中时由珍珠确定的数据。 / Impact data sampled on the pearl's island.
+#[derive(Debug, Clone, Copy)]
+pub struct PearlLanding {
+    /// 命中前的位置。 / Position before impact.
+    pub position: Vec3,
+    /// 珍珠自身的传送门冷却。 / Whether the pearl is on portal cooldown.
+    pub portal_cooldown: bool,
+    /// 珍珠随机源和本维度规则允许生成末影螨。 / The pearl roll and dimension rules allow an endermite.
+    pub endermite: bool,
 }
 
 impl ThrownEgg {
@@ -681,7 +697,7 @@ fn land(me: &Entity, world: &mut World<'_>, hit: EggHit) {
 /// 但取数照发生），然后传送主人、造成 5 点 `ender_pearl` 伤害、发传送声。
 ///
 /// 落点是 `oldPosition()`（`commonTick` 记下的命中前位置），不是 `HitResult.getLocation()`。
-/// 主人是玩家时保留朝向（`Relative.ROTATION`）；玩家下线 / 死亡 / 睡觉 / 跨维度时
+/// 主人是玩家时保留朝向（`Relative.ROTATION`）；玩家下线 / 死亡 / 睡觉时
 /// 不传送，直接消失。5% 刷末影螨要求 `nextFloat() < 0.05`、两条刷怪游戏规则都为真
 /// 且难度不是和平，末影螨 `snapTo` 到主人当时的位置与朝向。
 ///
@@ -709,6 +725,23 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
     };
     // 主人按 UUID 找（官方 `findOwnerIncludingDeadPlayer` 连死了的玩家也找得到）。
     // Look the owner up by UUID, including dead players as vanilla does.
+    if let Some(owner) = pearl.owner_uuid
+        && world.level().routes_pearl_impacts()
+    {
+        let rules = world.block_game_rules();
+        let landing = PearlLanding {
+            position: me.old_position,
+            portal_cooldown: me.portal_cooldown > 0,
+            endermite: me.random.next_float() < 0.05
+                && rules.spawn_mobs
+                && rules.spawn_monsters
+                && world.difficulty_id() != 0,
+        };
+        world
+            .level_mut()
+            .pearl_event(PearlEvent::Impact { owner, landing });
+        return;
+    }
     let views = world.player_views();
     let owner = pearl
         .owner
@@ -722,13 +755,6 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
     let Some(owner) = owner else {
         return;
     };
-    // `isAllowedToTeleportOwner`：同维度时要求活着且不在睡觉。这里的玩家表只有本岛（也就是
-    // 本维度）的玩家；主人在别的维度时走 `canUsePortal(true)` 和跨维度传送，那是玩家换维度的事，
-    // 这里找不到主人就不传送。
-    // `isAllowedToTeleportOwner`: alive and not sleeping in the same dimension. The player
-    // list only holds this island's (hence this dimension's) players; an owner in another
-    // dimension goes through `canUsePortal(true)` and a cross-dimension teleport, which
-    // belongs to the player dimension change and is not found here.
     if !owner.alive || world.player_sleeping(owner.uid) {
         return;
     }
@@ -741,12 +767,8 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
         && rules.spawn_monsters
         && world.difficulty_id() != 0
     {
-        spawn_endermite(world, owner);
+        spawn_endermite(world, owner.position, owner.yaw, owner.pitch);
     }
-    // `isOnPortalCooldown()` 只有珍珠自己跨过传送门才为真；Bamboo 的实体还没有
-    // `portalCooldown`，缺省 0，这里照官方的假分支跳过 `setPortalCooldown`。
-    // `isOnPortalCooldown()` is false for a pearl that never teleported; Bamboo
-    // entities have no `portalCooldown` yet.
     world.teleport_player(owner.uid, landing);
     world.hurt_player_from_mob(
         owner.uid,
@@ -772,15 +794,17 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
 ///
 /// `EntityTypes.ENDERMITE.create(level, TRIGGERED)` then `snapTo` the owner's
 /// position and facing.
-fn spawn_endermite(world: &mut World<'_>, owner: super::ctx::PlayerView) {
-    let mut mite = world.prepare_entity(Entity::by_mob_type(MobType::Endermite, owner.position));
+/// 在珍珠维度用主人传送前的位置与朝向生成末影螨。
+/// Spawn in the pearl's dimension at the owner's pre-teleport position and facing.
+pub fn spawn_endermite(world: &mut World<'_>, position: Vec3, yaw: f32, pitch: f32) {
+    let mut mite = world.prepare_entity(Entity::by_mob_type(MobType::Endermite, position));
     mite.with_mob(|entity, mob| {
-        entity.y_rot = owner.yaw;
-        mob.y_rot_o = owner.yaw;
-        mob.x_rot = owner.pitch;
-        mob.x_rot_o = owner.pitch;
+        entity.y_rot = yaw;
+        mob.y_rot_o = yaw;
+        mob.x_rot = pitch;
+        mob.x_rot_o = pitch;
     });
-    mite.old_position = owner.position;
+    mite.old_position = position;
     world.add_prepared_entity(mite);
 }
 

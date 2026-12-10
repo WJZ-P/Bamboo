@@ -154,20 +154,14 @@ pub(crate) fn teleport_with_relative_turn(
     );
 }
 
-/// `ServerPlayer.startRiding` 成功后的位置同步：`PositionMoveRotation(position(), ZERO, 0, 0)`
-/// 加 `Relative.ROTATION`，坐标和速度是绝对值，两个角度相对不变。确认之前右键方块、
-/// 载具移动都不作数。
-///
-/// The position sync after a successful `ServerPlayer.startRiding`:
-/// `PositionMoveRotation(position(), ZERO, 0, 0)` with `Relative.ROTATION`, so the coordinates
-/// and velocity are absolute and both angles are kept. Block uses and vehicle moves do not
-/// count until it is confirmed.
-pub(crate) fn teleport_onto_vehicle(
+/// 骑乘或珍珠命中时传送到绝对坐标，速度归零，保留两个角度。
+/// Move to an absolute position with zero velocity and relative rotation for riding or a pearl hit.
+pub(crate) fn teleport_with_relative_rotation(
     player: &mut Player,
     links: &mut Links,
     grid: &mut PlayerGrid,
     now: RegionTick,
-    seat: Vec3,
+    position: Vec3,
 ) {
     use mc_bamboo_protocol::packet::play::relative;
 
@@ -176,7 +170,7 @@ pub(crate) fn teleport_onto_vehicle(
         links,
         grid,
         now,
-        seat,
+        position,
         relative::X_ROT | relative::Y_ROT,
         (0.0, 0.0),
     );

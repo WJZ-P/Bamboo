@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use mc_bamboo_blocks::entity::thrown_egg::PearlEvent;
+use mc_bamboo_blocks::entity::thrown_egg::{PearlEvent, PearlLanding};
 use mc_bamboo_core::{ChunkPos, DimId, PerDim};
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
@@ -25,6 +25,7 @@ struct RegisteredPearl {
 
 #[derive(Default)]
 pub(super) struct PearlTickets {
+    hits: Vec<(PlayerId, DimId, PearlLanding)>,
     registered: BTreeMap<i32, RegisteredPearl>,
     deadlines: BTreeSet<(u64, i32)>,
 }
@@ -50,6 +51,15 @@ impl World {
         for (island, event) in events {
             let dim = dim_of(island);
             match event {
+                PearlEvent::Impact { owner, landing } => {
+                    if let Some(id) = self
+                        .master
+                        .global
+                        .player_with_uuid(uuid::Uuid::from_bytes(owner))
+                    {
+                        self.master.pearl_tickets.hits.push((id, dim, landing));
+                    }
+                }
                 PearlEvent::Remove(uid) => {
                     if self
                         .master
@@ -206,5 +216,140 @@ impl World {
             };
             self.apply_ticket_ops_in(dim, requests);
         }
+    }
+}
+
+impl World {
+    pub(super) fn land_pearl_hits(&mut self) {
+        let mut waiting = Vec::new();
+        for (owner, dim, landing) in std::mem::take(&mut self.master.pearl_tickets.hits) {
+            if !self.land_pearl_hit(owner, dim, landing) {
+                waiting.push((owner, dim, landing));
+            }
+        }
+        self.master.pearl_tickets.hits = waiting;
+    }
+
+    fn land_pearl_hit(&mut self, id: PlayerId, dim: DimId, hit: PearlLanding) -> bool {
+        use crate::dimension_change::DimensionTransition;
+        use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+        let Some(from) = self.islands.island_of_player(id) else {
+            return true;
+        };
+        if !self.islands.acks_handed_back(from) {
+            return false;
+        }
+        let region = &self.islands.get(from).expect("岛已交回").region;
+        let player = &region.players[&id];
+        if !region.links.is_open(id)
+            || player.dead
+            || player.health.health <= 0.0
+            || player.sleep.is_some()
+        {
+            return true;
+        }
+        let (old, yaw, pitch) = (player.position(), player.yaw, player.pitch);
+        let chunk = ChunkPos::containing(hit.position.x, hit.position.z);
+        let old_chunk = ChunkPos::containing(old.x, old.z);
+        if self.usable_island_for(dim, chunk).is_none()
+            || (hit.endermite && self.usable_island_for(dim, old_chunk).is_none())
+        {
+            return false;
+        }
+        let cooldown = hit
+            .portal_cooldown
+            .then(|| mc_bamboo_blocks::portal_travel::DelayKind::Player.dimension_changing_delay());
+        if dim_of(from) == dim {
+            let region = &mut self.islands.get_mut(from).expect("岛已交回").region;
+            if let Some(cd) = cooldown
+                && let Some(player) = region.players.get_mut(&id)
+            {
+                player.portal.cooldown = cd;
+            }
+            crate::ender_pearl::teleport(region, id.0, hit.position);
+        } else {
+            let transition = DimensionTransition::ender_pearl(hit.position, cooldown);
+            if matches!(
+                self.move_player_to(from, id, dim, transition),
+                super::transits::Landing::Wait
+            ) {
+                return false;
+            }
+        }
+        let Some(island) = self
+            .islands
+            .island_of_player(id)
+            .filter(|i| dim_of(*i) == dim)
+        else {
+            return true;
+        };
+        if hit.endermite
+            && let Some(target) = self.usable_island_for(dim, old_chunk)
+        {
+            let region = &mut self
+                .islands
+                .ensure(target, crate::island_partition::SectionPos::of(old_chunk))
+                .region;
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            mc_bamboo_blocks::entity::thrown_egg::spawn_endermite(&mut world, old, yaw, pitch);
+            let effects = world.into_effects();
+            crate::interaction::send_effects(region, None, &effects);
+        }
+        let region = &mut self.islands.get_mut(island).expect("玩家已到达").region;
+        if let Some(player) = region.players.get_mut(&id) {
+            player.motion.fall_distance = 0.0;
+            player.carried_save.reset_impulse_context();
+        }
+        crate::player_hurt::hurt_player(
+            region,
+            id,
+            DamageSource::environment(DamageKind::EnderPearl),
+            5.0,
+            &mut None,
+        );
+        let source = self
+            .islands
+            .island_of_chunk_in(dim, chunk)
+            .unwrap_or(island);
+        let seed = self
+            .islands
+            .get(source)
+            .expect("珍珠所在岛已交回")
+            .region
+            .sound_seed_generator
+            .source()
+            .next_long();
+        let sound = mc_bamboo_protocol::packet::play::Sound {
+            sound: i32::from(mc_bamboo_data::sounds::sound_event(
+                "minecraft:entity.player.teleport",
+            )),
+            inline: None,
+            source: mc_bamboo_data::sounds::PLAYERS,
+            x: hit.position.x,
+            y: hit.position.y,
+            z: hit.position.z,
+            volume: 1.0,
+            pitch: 1.0,
+            seed,
+        };
+        for island in self.islands.parked_mut().filter(|i| i.region.dim == dim) {
+            crate::interaction::send_sound(&mut island.region, None, &sound);
+        }
+        let away: Vec<_> = self
+            .islands
+            .away_ids()
+            .into_iter()
+            .filter(|&i| dim_of(i) == dim)
+            .collect();
+        if !away.is_empty() {
+            self.post_fan_out(
+                &away,
+                vec![FanOut::Run(Arc::new(move |region| {
+                    crate::interaction::send_sound(region, None, &sound)
+                }))],
+            );
+        }
+        true
     }
 }
