@@ -181,7 +181,8 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         .portal_process
         .is_some_and(|process| process.inside_this_tick)
         && me.handle_portal(ctx, crate::portal_travel::DelayKind::Projectile);
-    me.update_projectile_fluid(ctx);
+    let lava = me.update_projectile_fluid(ctx);
+    me.tick_projectile_fire(lava);
     if transiting {
         return;
     }

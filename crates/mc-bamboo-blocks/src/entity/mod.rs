@@ -675,6 +675,10 @@ pub struct Entity {
     ///
     /// `push` / `markHurt` raised by others; see [`OutsideSync`].
     pub(crate) outside_sync: OutsideSync,
+
+    /// 最近一次 baseTick 发布的着火标志。
+    /// Burning flag published by the latest base tick.
+    pub(crate) shared_burning: bool,
     /// 这个实体自己的随机源，官方的 `this.random`。
     pub random: JavaRandom,
     /// `yRot`。物品构造时取一次，配对时发给客户端。
@@ -754,6 +758,7 @@ impl Entity {
             requires_precise_position: false,
             sync_position: false,
             outside_sync: OutsideSync::default(),
+            shared_burning: false,
             random: JavaRandom::new(ENTITY_RANDOM_SEED),
             y_rot: 0.0,
             first_tick: true,
@@ -778,6 +783,22 @@ impl Entity {
     /// The sync half of `Entity.markHurt`: vanilla sets `syncVelocity`; this bumps the counter.
     pub(crate) fn mark_hurt_sync(&mut self) {
         self.outside_sync.hurt = self.outside_sync.hurt.wrapping_add(1);
+    }
+
+    /// 弹射物 baseTick 的受火倒数和共享标志；浮漂的周期性伤害还会同步速度。
+    /// Projectile fire countdown and shared flag; periodic fire damage marks a fishing hook hurt.
+    pub(super) fn tick_projectile_fire(&mut self, lava: bool) {
+        if self.remaining_fire_ticks > 0 {
+            if matches!(self.kind, EntityKind::FishingHook(_))
+                && self.remaining_fire_ticks % 20 == 0
+                && (self.first_tick || !lava)
+            {
+                self.mark_hurt_sync();
+            }
+            self.remaining_fire_ticks -= 1;
+        }
+        self.shared_burning = self.remaining_fire_ticks > 0;
+        self.first_tick = false;
     }
 
     /// 设置构造或读档取得的 UUID。种类代码没有自己的副本，一律读 [`Self::uuid`]。

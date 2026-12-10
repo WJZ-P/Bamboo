@@ -1279,6 +1279,7 @@ mod tests {
             precise: false,
             sync_position: false,
             outside_sync: Default::default(),
+            shared_burning: false,
             vehicle: None,
         };
         let mut source = DamageSource::environment(DamageKind::Explosion);

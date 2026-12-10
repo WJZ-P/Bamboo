@@ -296,12 +296,12 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `Projectile.tick`: the first-tick `PROJECTILE_SHOOT` (posted below, after the block
     // effects), `checkLeftOwner`, then `Entity.tick` → `baseTick`.
     check_left_owner(me, ctx, owner);
-    let splash = base_tick(me, blocks);
+    triggers.emit(me, ctx);
+    let splash = base_tick(me, ctx.blocks());
     // `shouldBurn()` → `igniteForSeconds(1)`。
     if me.remaining_fire_ticks < 20 {
         me.remaining_fire_ticks = 20;
     }
-    triggers.emit(me, ctx);
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
     }

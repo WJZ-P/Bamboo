@@ -384,7 +384,7 @@ pub struct TrackedEntity {
 impl TrackedEntity {
     /// 和 `ServerEntity` 的构造函数一样，记下实体现在的样子当作已经发过。
     fn new(snapshot: &Snapshot) -> Self {
-        let last_data = snapshot.data.pairing_values();
+        let last_data = pairing_metadata(snapshot);
         let mut pending_dirty = last_data.clone();
         // 官方 `SynchedEntityData.packDirty`：若某字段在出生前被改过又改回默认值
         // （如出巢蜜蜂先读入 `HasNectar=true` 再由 `dropOffNectar` 清回 0），
@@ -678,9 +678,10 @@ impl TrackedEntity {
         // Drops and the like (at most one item) compare in place first; when
         // equal nothing is recomputed, the same as computing, comparing and
         // dropping it.
-        let recompute_data =
-            recompute_data && !snapshot.data.pairing_values_unchanged(&self.last_data);
-        let data = recompute_data.then(|| snapshot.data.pairing_values());
+        let recompute_data = recompute_data
+            && (snapshot.shared_burning
+                || !snapshot.data.pairing_values_unchanged(&self.last_data));
+        let data = recompute_data.then(|| pairing_metadata(snapshot));
         let changed = data.as_ref().is_some_and(|data| *data != self.last_data);
         // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 每 10 刻（含第 0 刻）先发一次
         // 脏元数据（`sendDirtyEntityData`），再进入移动/朝向判定分支。
@@ -1073,6 +1074,10 @@ pub struct Snapshot<'a> {
     /// and hurts); a change from the tracker's last view folds into `needs_sync` /
     /// `sync_velocity`.
     pub outside_sync: mc_bamboo_blocks::entity::OutsideSync,
+
+    /// 最近一次 baseTick 发布的着火标志。
+    /// Burning flag published by the latest base tick.
+    pub shared_burning: bool,
     /// `LivingEntity.isFallFlying()`：为真时即使 `trackDelta` 为假也查速度。
     pub fall_flying: bool,
     /// 骑在上面的玩家，官方的 `Entity.getPassengers()`。
@@ -1272,6 +1277,7 @@ impl<'a> Snapshot<'a> {
             },
             sync_position: public.sync_position,
             outside_sync: public.outside_sync,
+            shared_burning: public.shared_burning,
             fall_flying: false,
             passengers: &public.passengers[..],
             vehicle: public.vehicle,
@@ -1808,7 +1814,15 @@ fn vehicle_name_data(name: Option<&mc_bamboo_nbt::Tag>, visible: bool) -> Vec<En
 /// [`TrackedEntity::pairing_packets`] sends.
 #[doc(hidden)]
 pub fn pairing_metadata(snapshot: &Snapshot<'_>) -> Vec<EntityData> {
-    snapshot.data.pairing_values()
+    let mut data = snapshot.data.pairing_values();
+    if snapshot.shared_burning {
+        if let Some(EntityData::SharedFlags(flags)) = data.first_mut() {
+            *flags |= 1;
+        } else {
+            data.insert(0, EntityData::SharedFlags(1));
+        }
+    }
+    data
 }
 
 /// 对拍工具用：第 `index` 项元数据从非默认回到默认时发的值；`None` 表示不发。
@@ -1829,6 +1843,9 @@ pub fn metadata_reset(snapshot: &Snapshot<'_>, index: u8) -> Option<EntityData> 
 /// through to another type's serializer (which throws `IllegalStateException` in
 /// vanilla `SynchedEntityData.assignValue`).
 fn default_entity_data(data: &KindData<'_>, index: u8) -> Option<EntityData> {
+    if index == 0 {
+        return Some(EntityData::SharedFlags(0));
+    }
     match data {
         KindData::FallingBlock { .. } => match index {
             8 => Some(EntityData::FallingBlockStart(BlockPos::new(0, 0, 0))),

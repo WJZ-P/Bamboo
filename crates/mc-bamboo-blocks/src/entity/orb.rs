@@ -249,12 +249,34 @@ pub fn award_values<R: crate::random::RandomSource + ?Sized>(random: &R, amount:
     values
 }
 
+/// 经验球挨打时同步速度，再扣除整型生命值。
+/// Mark velocity for sync before reducing an orb's integer health.
+pub(super) fn hurt(me: &mut Entity, amount: f32) -> bool {
+    let EntityKind::ExperienceOrb(orb) = &mut me.kind else {
+        return false;
+    };
+    orb.health = (orb.health as f32 - amount) as i32;
+    me.removed |= orb.health <= 0;
+    me.mark_hurt_sync();
+    true
+}
+
 /// `ExperienceOrb.tick()`。
 pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let EntityKind::ExperienceOrb(_) = &me.kind else {
         return;
     };
-    // 官方先调 `Entity.tick()`；经验球不调 `baseTick`，所以只把 `firstTick` 清掉。
+    let (fluid, splash) = me.update_fluid_interaction(ctx.blocks());
+    if let Some(splash) = splash {
+        me.play_splash(ctx, splash);
+    }
+    if me.remaining_fire_ticks > 0 {
+        if me.remaining_fire_ticks % 20 == 0 && (me.first_tick || fluid.lava == 0.0) {
+            hurt(me, 1.0);
+        }
+        me.remaining_fire_ticks -= 1;
+    }
+    me.shared_burning = me.remaining_fire_ticks > 0;
     me.first_tick = false;
     // 玩家和合并候选都从上下文抄出来，后面借用只读方块视图时不再碰 `ctx`。
     // Copy players and merge candidates out of the context before the block view is borrowed.

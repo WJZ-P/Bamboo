@@ -2243,6 +2243,7 @@ mod tnt_tests {
             precise: false,
             sync_position: false,
             outside_sync: Default::default(),
+            shared_burning: false,
             vehicle: None,
         };
         let plain = tnt_blast_source(&tnt, None);
@@ -2282,6 +2283,7 @@ mod tnt_tests {
                 precise: false,
                 sync_position: false,
                 outside_sync: Default::default(),
+                shared_burning: false,
                 vehicle: None,
             }),
             None,
@@ -2317,6 +2319,7 @@ mod tnt_tests {
             precise: false,
             sync_position: false,
             outside_sync: Default::default(),
+            shared_burning: false,
             vehicle: None,
         }
     }

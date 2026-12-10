@@ -255,7 +255,8 @@ public final class EntityOracle {
         int cases = 0;
         writeContactScene(official, out, "oak_boat", Blocks.LAVA, true, 0.0F);
         writeContactScene(official, out, "oak_boat", Blocks.LAVA, true, 10.0F);
-        for (String kind : List.of("oak_boat", "minecart", "experience_orb", "arrow", "egg", "splash_potion", "falling_block", "tnt")) {
+        for (String kind : List.of("oak_boat", "minecart", "experience_orb", "arrow", "egg", "splash_potion", "falling_block", "tnt",
+                "firework_rocket", "shulker_bullet", "wind_charge", "dragon_fireball", "wither_skull", "small_fireball", "fireball")) {
             for (Block block : List.of(Blocks.FIRE, Blocks.LAVA)) {
                 writeContactScene(official, out, kind, block, false, 0.0F);
                 cases++;
@@ -275,6 +276,7 @@ public final class EntityOracle {
         BlockPos powder = pos.east();
         if (snow) level.blocks.put(powder.asLong(), Blocks.POWDER_SNOW.defaultBlockState());
         String extra = kind.equals("falling_block") ? ",BlockState:'minecraft:sand'" : "";
+        if (kind.equals("firework_rocket")) extra += ",LifeTime:50";
         var tag = net.minecraft.nbt.TagParser.parseCompoundFully("{id:'minecraft:" + kind
                 + "',Pos:[0.5d,64.1d,0.5d],Motion:[0.125d,0.0d,0.0d]" + extra + "}");
         Entity entity = EntityType.loadEntityRecursive(tag, level,

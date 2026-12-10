@@ -764,7 +764,10 @@ fn start_from_conductor(ctx: &dyn BlockView, pos: BlockPos, shape: RailShape, v:
 }
 
 /// `OldMinecartBehavior.moveAlongTrack`。
-fn move_along_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx) {
+fn move_along_track(me: &mut Entity, kind: &mut EntityKind, ctx: &mut dyn EntityCtx) -> bool {
+    let EntityKind::Minecart(cart) = kind else {
+        return false;
+    };
     let view = ctx.blocks();
     let pos = current_rail_pos(view, me.position);
     let state = view.block_state(pos);
@@ -868,7 +871,10 @@ fn move_along_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCt
         0.0,
         (factor * v.z).clamp(-max, max),
     );
-    move_minecart(me, cart, ctx, movement);
+    let killed = move_minecart(me, kind, ctx, movement);
+    let EntityKind::Minecart(cart) = kind else {
+        return killed;
+    };
     let view = ctx.blocks();
 
     if first[1] != 0
@@ -921,12 +927,16 @@ fn move_along_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCt
             me.delta = start_from_conductor(view, pos, shape, v);
         }
     }
+    killed
 }
 
 /// `AbstractMinecart.comeOffTrack`：出轨后的普通物理。
 ///
 /// `AbstractMinecart.comeOffTrack`: ordinary physics off the rails.
-fn come_off_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx) {
+fn come_off_track(me: &mut Entity, kind: &mut EntityKind, ctx: &mut dyn EntityCtx) -> bool {
+    let EntityKind::Minecart(cart) = kind else {
+        return false;
+    };
     let max = max_speed(me, cart);
     let v = me.delta;
     me.delta = Vec3::new(v.x.clamp(-max, max), v.y, v.z.clamp(-max, max));
@@ -934,15 +944,24 @@ fn come_off_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx)
         me.delta = me.delta.scale(0.5);
     }
     let movement = me.delta;
-    move_minecart(me, cart, ctx, movement);
+    let killed = move_minecart(me, kind, ctx, movement);
     // `getAirDrag()` 是 float 0.95F，转成 double 再乘。
     // `getAirDrag()` is the float 0.95F, widened to double before scaling.
     if !me.on_ground {
         me.delta = me.delta.scale(f64::from(0.95_f32));
     }
+    killed
 }
 
-fn move_minecart(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx, movement: Vec3) {
+fn move_minecart(
+    me: &mut Entity,
+    kind: &mut EntityKind,
+    ctx: &mut dyn EntityCtx,
+    movement: Vec3,
+) -> bool {
+    let EntityKind::Minecart(cart) = kind else {
+        return false;
+    };
     let view = ctx.blocks();
     let multiplier = me.stuck_speed_multiplier;
     let swept = if multiplier.length_sqr() > 1.0e-7 {
@@ -988,53 +1007,10 @@ fn move_minecart(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx, 
         );
         me.emit_movement_event(ctx, event);
     }
-    // `AbstractMinecart.move`：旧行为在 `super.move` 之后马上原地 `applyEffectsFromBlocks()`，
-    // 这时铁轨上的矿车还没被 `setPos` 贴回轨面。这里碰到的岩浆格由一刻末尾那次一起算。
-    // `AbstractMinecart.move`: the old behaviour runs a stationary `applyEffectsFromBlocks()`
-    // right after `super.move`, before a cart on rails is `setPos`-snapped back onto the rail.
-    // The lava cells it touches are counted with the call at the end of the tick.
-    stationary_honey_slide(me, cart, ctx);
-    if let Some(pitch) = stationary_fire_effects(me, ctx.blocks(), 0) {
-        play_extinguish_sound(me, ctx, pitch);
-    }
-}
-
-/// 同一次原地 `applyEffectsFromBlocks()` 里的 `HoneyBlock.entityInside`：贴着蜂蜜块侧面就
-/// `doSlideMovement`，再 `maybeDoSlideEffects`。这一次滑落发生在 `comeOffTrack` 的空气阻力之前；
-/// 一刻末尾那次扫描再碰到蜂蜜块时速度已经慢下来，不会再滑。只有不着地、掉得够快时才读格子；
-/// 滑过一格之后 `getOldDeltaY` 就不够快了，剩下的格子不用再看。
-///
-/// `HoneyBlock.entityInside` within the same stationary `applyEffectsFromBlocks()`: against the
-/// side of a honey block the cart runs `doSlideMovement`, then `maybeDoSlideEffects`. This slide
-/// comes before `comeOffTrack`'s air drag; when the scan at the end of the tick reaches the honey
-/// again the cart is too slow to slide twice. Cells are read only while airborne and falling fast
-/// enough; after one slide `getOldDeltaY` is no longer fast enough, so the rest are skipped.
-fn stationary_honey_slide(me: &mut Entity, cart: &Minecart, ctx: &mut dyn EntityCtx) {
-    if !super::honey_slide::falls_fast_enough(me.on_ground, me.delta.y) {
-        return;
-    }
-    let inside = me.bounding_box().deflate(1.0e-5, 1.0e-5, 1.0e-5);
-    let view = ctx.blocks();
-    let mut slid = false;
-    'cells: for y in mth::floor(inside.min_y)..=mth::floor(inside.max_y) {
-        for z in mth::floor(inside.min_z)..=mth::floor(inside.max_z) {
-            for x in mth::floor(inside.min_x)..=mth::floor(inside.max_x) {
-                let pos = BlockPos::new(x, y, z);
-                if view.block_state(pos).is(blocks::HONEY_BLOCK)
-                    && super::honey_slide::against_side(pos, me.position, me.dimensions.0)
-                {
-                    slid = true;
-                    break 'cells;
-                }
-            }
-        }
-    }
-    if slid {
-        me.delta = super::honey_slide::slide_delta(me.delta);
-        me.reset_fall_distance();
-        let source = (!cart.silent).then_some(mc_bamboo_data::sounds::NEUTRAL);
-        ctx.emit(Command::HoneySlideEffects { source }, me);
-    }
+    std::mem::swap(&mut me.kind, kind);
+    let killed = me.stationary_cart_effects(ctx);
+    std::mem::swap(&mut me.kind, kind);
+    killed
 }
 
 /// 不在自己一刻里的 `Entity.move`（活塞、潜影贝推）：矿车状态还在 `kind` 里。
@@ -1107,37 +1083,6 @@ pub(crate) fn player_bounds(player: &super::ctx::PlayerView) -> Aabb {
 /// the fire ticks never count down.
 const LAVA_FIRE_TICKS: i32 = 300;
 
-/// 旧行为停在原地的一次 `applyEffectsFromBlocks` 对火的作用：碰到的岩浆格 `lavaIgnite`，
-/// 碰到水形状的格子 `EXTINGUISH`（`clearFire`），`isInRain()` 也 `clearFire`；进来时还着火、
-/// 做完不着了就要放灭火声，返回它的音高（实体随机数两次 `nextFloat`）。一刻里有两次（`move`
-/// 之后和一刻末尾），灭了之后第二次什么也不做。不着火时不查水和雨。
-///
-/// What one stationary `applyEffectsFromBlocks` of the old behaviour does to fire: touched lava
-/// cells `lavaIgnite`, touched water shapes `EXTINGUISH` (`clearFire`), and `isInRain()` clears
-/// the fire too. A cart burning on entry and no longer burning after plays the extinguish
-/// sound; returns its pitch (two `nextFloat` from the entity random). There are two calls a
-/// tick (after `move` and at the end); once out, the second does nothing. Water and rain are
-/// only read while burning.
-fn stationary_fire_effects(me: &mut Entity, view: &dyn BlockView, lava_cells: u32) -> Option<f32> {
-    let was_burning = me.remaining_fire_ticks > 0;
-    if lava_cells > 0 {
-        me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
-    }
-    if me.remaining_fire_ticks <= 0 || !(touches_water_at_rest(me, view) || in_rain(me, view)) {
-        return None;
-    }
-    me.remaining_fire_ticks = 0;
-    was_burning.then(|| 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4)
-}
-
-fn touches_water_at_rest(me: &Entity, view: &dyn BlockView) -> bool {
-    let mut water = false;
-    me.for_each_fluid_touched_at_rest(view, &mut |fluid| {
-        water |= fluid.is_tagged(mc_bamboo_data::tags::fluid_tags::WATER);
-    });
-    water
-}
-
 /// `Entity.isInRain`：脚下那格或者同一列盒子顶那格在下雨。
 ///
 /// `Entity.isInRain`: rain at the block position or at the box top in the same column.
@@ -1149,22 +1094,6 @@ pub(super) fn in_rain(me: &Entity, view: &dyn BlockView) -> bool {
             me.bounding_box().max_y,
             f64::from(pos.z),
         )))
-}
-
-/// `Entity.playEntityOnFireExtinguishedSound`：直接 `level.playSound`，不看 `Silent`。
-///
-/// `Entity.playEntityOnFireExtinguishedSound`: a plain `level.playSound` that ignores `Silent`.
-fn play_extinguish_sound(me: &mut Entity, ctx: &mut dyn EntityCtx, pitch: f32) {
-    ctx.emit(
-        Command::PlaySound {
-            sound: mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
-            source: mc_bamboo_data::sounds::NEUTRAL,
-            position: me.position,
-            volume: 0.7,
-            pitch,
-        },
-        me,
-    );
 }
 
 /// `Entity.updateFluidInteraction`：`isInWater()` 下一刻起改重力、限速和减速；刚进水时
@@ -1187,12 +1116,10 @@ fn update_fluids(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
 ///
 /// `AbstractMinecart.tick`: the per-tick order of `OldMinecartBehavior.tick`.
 pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let mut cart = match std::mem::replace(&mut me.kind, EntityKind::Tnt(PrimedTnt::new())) {
-        EntityKind::Minecart(cart) => cart,
-        other => {
-            me.kind = other;
-            return;
-        }
+    let mut kind = std::mem::replace(&mut me.kind, EntityKind::Tnt(PrimedTnt::new()));
+    let EntityKind::Minecart(cart) = &mut kind else {
+        me.kind = kind;
+        return;
     };
     if cart.hurt_time > 0 {
         cart.hurt_time -= 1;
@@ -1215,8 +1142,15 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let mut ejected = Vec::new();
     let mut command_activation = None;
     let mut primed = false;
+    let killed = if on_rails {
+        move_along_track(me, &mut kind, ctx)
+    } else {
+        come_off_track(me, &mut kind, ctx)
+    };
+    let EntityKind::Minecart(cart) = &mut kind else {
+        return;
+    };
     if on_rails {
-        move_along_track(me, &mut cart, ctx);
         if state.is(blocks::ACTIVATOR_RAIL) {
             let powered = state.try_get(POWERED).unwrap_or(false);
             if powered && cart.kind().is_rideable() {
@@ -1235,30 +1169,10 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
                     game_time: ctx.blocks().game_time(),
                 });
             }
-            primed = activate_minecart(&mut cart, powered, ctx);
+            primed = activate_minecart(cart, powered, ctx);
         }
-    } else {
-        come_off_track(me, &mut cart, ctx);
     }
     let detectors = detector_rails(ctx.blocks(), me);
-    let inside = me.apply_effects_from_blocks(ctx.blocks());
-    // 岩浆：旧行为的 `move` 和 `OldMinecartBehavior.tick` 各调一次停在原地的
-    // `applyEffectsFromBlocks(position(), position())`，每个碰到的岩浆格 `lavaIgnite` +
-    // `lavaHurt`。扫掠没碰到岩浆时原地也碰不到，不多查。
-    // Lava: the old behaviour's `move` and `OldMinecartBehavior.tick` each run a stationary
-    // `applyEffectsFromBlocks(position(), position())`, one `lavaIgnite` + `lavaHurt` per lava
-    // cell touched. The final position cannot touch lava the sweep missed, so nothing more is
-    // read then.
-    let lava_cells = if inside.lava_hits() > 0 {
-        let mut cells = 0;
-        me.for_each_fluid_touched_at_rest(ctx.blocks(), &mut |fluid| {
-            cells += u32::from(fluid.is_lava());
-        });
-        cells
-    } else {
-        0
-    };
-    let extinguish_pitch = stationary_fire_effects(me, ctx.blocks(), lava_cells);
     cart.pitch = 0.0;
 
     let dx = me.old_position.x - me.position.x;
@@ -1276,7 +1190,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     me.y_rot %= 360.0;
     me.set_requires_precise_position(me.horizontal_collision || me.vertical_collision);
-    me.kind = EntityKind::Minecart(cart);
+    me.kind = kind;
     if let Some(activation) = command_activation {
         ctx.emit(Command::ActivateMinecartCommand(activation), me);
     }
@@ -1287,13 +1201,11 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // 之后再触发，这样数实体时认得出正在 tick 的矿车自己。
     // Plates, tripwires and `DetectorRailBlock.checkPressed` run after restoring
     // `EntityKind::Minecart` so the counts recognize the ticking cart itself.
-    inside.emit(me, ctx);
+    let killed = killed || me.stationary_cart_effects(ctx);
     for at in detectors {
         ctx.emit(Command::MinecartDetectorRail { pos: at }, me);
     }
-    if let Some(pitch) = extinguish_pitch {
-        play_extinguish_sound(me, ctx, pitch);
-    }
+
     if !ejected.is_empty() {
         ctx.emit(
             Command::MinecartEject {
@@ -1313,17 +1225,12 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         me.fall_distance *= 0.5;
     }
     me.first_tick = false;
-    let lava = Some((lava_cells * 2, in_lava)).filter(|&(hits, tail)| hits > 0 || tail);
-    if let Some((hits, tail)) = lava {
-        ctx.emit(
-            Command::VehicleEnvironmentHurt {
-                kind: super::mob::DamageKind::Lava,
-                amount: 4.0,
-                hits,
-                tail,
-            },
-            me,
-        );
+    if in_lava {
+        if killed {
+            super::ctx::lava_hurt_sound(me, ctx);
+        } else {
+            super::ctx::vehicle_environment_hit(me, ctx, super::mob::DamageKind::Lava, 4.0);
+        }
     }
     tick_furnace(me);
     tick_tnt(me, ctx);
@@ -1713,6 +1620,24 @@ fn activate_minecart(cart: &mut Minecart, active: bool, ctx: &dyn EntityCtx) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_cart_does_not_replay_a_previous_move_through_a_cobweb() {
+        let at = Vec3::new(5.5, 64.1, 0.5);
+        let mut cart = Entity::minecart(MinecartKind::Rideable, at);
+        cart.movement_this_tick.push(super::super::Movement {
+            from: Vec3::new(0.5, 64.1, 0.5),
+            to: at,
+            original: None,
+        });
+        let mut level = crate::testing::TestLevel::new();
+        level.set(BlockPos::new(2, 64, 0), BlockState(blocks::COBWEB));
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let uid = world.spawn_entity(cart);
+        let cart = world.tick_one_entity_kept(uid).unwrap();
+        assert_eq!(cart.stuck_speed_multiplier, Vec3::default());
+    }
 
     #[test]
     fn furnace_fuel_is_capped_and_sets_a_horizontal_push() {

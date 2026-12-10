@@ -169,6 +169,10 @@ pub struct EntityPublic {
     /// Counters of `push` / `markHurt` raised by others; the tracker compares them with the
     /// values it saw last.
     pub outside_sync: super::OutsideSync,
+
+    /// 最近一次 baseTick 发布的着火标志。
+    /// Burning flag published by the latest base tick.
+    pub shared_burning: bool,
     /// `Entity.vehicle`：这一刻开始时骑着的载具；别的实体只看得到这份快照。
     ///
     /// `Entity.vehicle` at the start of this tick; other entities only see this
@@ -957,6 +961,7 @@ impl EntityRow {
             requires_precise_position: public.precise,
             sync_position: public.sync_position,
             outside_sync: public.outside_sync,
+            shared_burning: public.shared_burning,
             random: state.random,
             y_rot: public.yaw,
             first_tick: state.first_tick,
@@ -1130,6 +1135,7 @@ impl Entity {
             requires_precise_position: public.precise,
             sync_position: public.sync_position,
             outside_sync: public.outside_sync,
+            shared_burning: public.shared_burning,
             random: state.random,
             y_rot: public.yaw,
             first_tick: state.first_tick,
@@ -1338,6 +1344,7 @@ impl Entity {
                 precise: self.requires_precise_position,
                 sync_position: self.sync_position,
                 outside_sync: self.outside_sync,
+                shared_burning: self.shared_burning,
                 vehicle: self.vehicle,
             },
             state: EntityState {

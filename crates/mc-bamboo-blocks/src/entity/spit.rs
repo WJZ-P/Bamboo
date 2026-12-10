@@ -242,6 +242,7 @@ fn base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if me.position.y < f64::from(blocks.min_y() - 64) {
         me.removed = true;
     }
+    me.shared_burning = me.remaining_fire_ticks > 0;
     me.first_tick = false;
 }
 

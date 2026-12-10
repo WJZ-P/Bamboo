@@ -159,6 +159,104 @@ pub(crate) struct VehicleHitProjectile {
     pub(crate) arrow_speed_sqr: Option<f64>,
 }
 
+/// 载具受到一次伤害后，按顺序写入世界的效果。
+/// World effects of one accepted hit on a vehicle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleDamage {
+    pub(crate) removed: Option<bool>,
+    primed: bool,
+    primed_quietly: bool,
+    container: bool,
+}
+
+impl VehicleDamage {
+    pub(crate) fn apply(
+        entity: &mut Entity,
+        source: &crate::entity::mob::DamageSource,
+        amount: f32,
+        projectile: Option<VehicleHitProjectile>,
+        tnt_explodes: bool,
+    ) -> Option<Self> {
+        use crate::entity::{EntityKind, minecart::MinecartKind};
+        let (is_tnt, invulnerable) = match &entity.kind {
+            EntityKind::Boat(boat) => (false, boat.invulnerable),
+            EntityKind::Minecart(cart) => (cart.kind() == MinecartKind::Tnt, cart.invulnerable),
+            _ => return None,
+        };
+        let creative = source.creative_player;
+        if invulnerable && !source.kind.bypasses_invulnerability() && !creative {
+            return None;
+        }
+        entity.mark_hurt_sync();
+        let damage = match &mut entity.kind {
+            EntityKind::Boat(boat) => {
+                boat.hurt_dir = -boat.hurt_dir;
+                boat.hurt_time = 10;
+                boat.damage += amount * 10.0;
+                boat.damage
+            }
+            EntityKind::Minecart(cart) => {
+                cart.hurt_dir = -cart.hurt_dir;
+                cart.hurt_time = 10;
+                cart.damage += amount * 10.0;
+                cart.damage
+            }
+            _ => unreachable!("只剩船和矿车"),
+        };
+        // `MinecartTNT.damageSourceIgnitesTnt`：直接伤害者是投射物时只看它 `isOnFire()`，
+        // 否则看 `#is_fire` / `#is_explosion`。
+        // `MinecartTNT.damageSourceIgnitesTnt`: a projectile direct entity decides by
+        // `isOnFire()` alone; otherwise `#is_fire` or `#is_explosion`.
+        let ignites = is_tnt
+            && projectile.map_or_else(
+                || source.kind.is_fire() || source.kind.is_explosion(),
+                |p| p.on_fire,
+            );
+        let destroy = (!creative && damage > 40.0) || ignites;
+        let mut primed = false;
+        // `primeFuse`：`isSilent()` 时不放 `TNT_PRIMED`。 / Quiet when the cart is silent.
+        let mut primed_quietly = false;
+        let removed = if destroy && is_tnt {
+            // `MinecartTNT.destroy`：被点燃或水平速度够快时只点引信、不掉物品。
+            // `MinecartTNT.destroy`: ignited or fast enough, it only primes the fuse.
+            let horizontal = entity.delta.x * entity.delta.x + entity.delta.z * entity.delta.z;
+            if ignites || horizontal >= f64::from(0.01_f32) {
+                if let EntityKind::Minecart(cart) = &mut entity.kind
+                    && cart.fuse < 0
+                {
+                    // `primeFuse` 受 `TNT_EXPLODES` 门控，之后无条件重抽短引信。
+                    // `primeFuse` is gated by `TNT_EXPLODES`; the short fuse is drawn regardless.
+                    if tnt_explodes {
+                        cart.fuse = 80;
+                        primed = true;
+                        primed_quietly = cart.silent;
+                    }
+                    let first = entity.random.next_int_bounded(20);
+                    let second = entity.random.next_int_bounded(20);
+                    cart.fuse = first + second;
+                }
+                None
+            } else {
+                Some(true)
+            }
+        } else if destroy {
+            Some(true)
+        } else if creative {
+            Some(false)
+        } else {
+            None
+        };
+        let container = matches!(&entity.kind, EntityKind::Boat(b) if b.chest.is_some())
+            || matches!(&entity.kind, EntityKind::Minecart(c) if c.is_container());
+        Some(Self {
+            removed,
+            primed,
+            primed_quietly,
+            container,
+        })
+    }
+}
+
 /// `ClipContext.Fluid` 里用得到的两种：射线穿过所有流体，或者停在源头上。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipFluid {
@@ -5228,23 +5326,7 @@ impl<'a> World<'a> {
         amount: f32,
         projectile: Option<VehicleHitProjectile>,
     ) -> bool {
-        self.hurt_vehicle_keeping(id, source, amount, projectile, None)
-    }
-
-    /// [`World::hurt_vehicle`]；`kept` 给了的话，载具被丢弃离表时把它最后的样子留在里面。
-    ///
-    /// [`World::hurt_vehicle`]; with `kept`, a vehicle discarded out of the table leaves its
-    /// final state there.
-    fn hurt_vehicle_keeping(
-        &mut self,
-        id: EntityUid,
-        source: &crate::entity::mob::DamageSource,
-        amount: f32,
-        projectile: Option<VehicleHitProjectile>,
-        mut kept: Option<&mut Option<Entity>>,
-    ) -> bool {
         use crate::entity::{EntityKind, minecart::MinecartKind};
-        use crate::game_event::{GameEvent, dispatch::EventContext};
 
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
@@ -5253,9 +5335,9 @@ impl<'a> World<'a> {
             self.level.put_entity(entity);
             return true;
         }
-        let (is_tnt, invulnerable) = match &entity.kind {
-            EntityKind::Boat(boat) => (false, boat.invulnerable),
-            EntityKind::Minecart(cart) => (cart.kind() == MinecartKind::Tnt, cart.invulnerable),
+        let is_tnt = match &entity.kind {
+            EntityKind::Boat(_) => false,
+            EntityKind::Minecart(cart) => cart.kind() == MinecartKind::Tnt,
             _ => {
                 self.level.put_entity(entity);
                 return false;
@@ -5284,95 +5366,33 @@ impl<'a> World<'a> {
                 let exploding = Box::new(entity.clone().split().public);
                 entity.discard();
                 self.depart_taken_entity(&entity);
-                if let Some(slot) = kept {
-                    *slot = Some(entity);
-                }
                 self.explode_minecart(pos, radius, exploding, source.attacker);
                 return true;
             }
             if cart.fuse >= 0 {
                 entity.discard();
                 self.depart_taken_entity(&entity);
-                if let Some(slot) = kept {
-                    *slot = Some(entity);
-                }
                 return true;
             }
         }
-        let creative = source.creative_player;
-        if invulnerable && !source.kind.bypasses_invulnerability() && !creative {
-            self.level.put_entity(entity);
-            return false;
-        }
-        let damage = match &mut entity.kind {
-            EntityKind::Boat(boat) => {
-                boat.hurt_dir = -boat.hurt_dir;
-                boat.hurt_time = 10;
-                boat.damage += amount * 10.0;
-                boat.damage
-            }
-            EntityKind::Minecart(cart) => {
-                cart.hurt_dir = -cart.hurt_dir;
-                cart.hurt_time = 10;
-                cart.damage += amount * 10.0;
-                cart.damage
-            }
-            _ => unreachable!("只剩船和矿车"),
-        };
-        // `MinecartTNT.damageSourceIgnitesTnt`：直接伤害者是投射物时只看它 `isOnFire()`，
-        // 否则看 `#is_fire` / `#is_explosion`。
-        // `MinecartTNT.damageSourceIgnitesTnt`: a projectile direct entity decides by
-        // `isOnFire()` alone; otherwise `#is_fire` or `#is_explosion`.
-        let ignites = is_tnt
-            && projectile.map_or_else(
-                || source.kind.is_fire() || source.kind.is_explosion(),
-                |p| p.on_fire,
-            );
-        let destroy = (!creative && damage > 40.0) || ignites;
-        let mut primed = false;
-        // `primeFuse`：`isSilent()` 时不放 `TNT_PRIMED`。 / Quiet when the cart is silent.
-        let mut primed_quietly = false;
-        let removed = if destroy && is_tnt {
-            // `MinecartTNT.destroy`：被点燃或水平速度够快时只点引信、不掉物品。
-            // `MinecartTNT.destroy`: ignited or fast enough, it only primes the fuse.
-            let horizontal = entity.delta.x * entity.delta.x + entity.delta.z * entity.delta.z;
-            if ignites || horizontal >= f64::from(0.01_f32) {
-                if let EntityKind::Minecart(cart) = &mut entity.kind
-                    && cart.fuse < 0
-                {
-                    // `primeFuse` 受 `TNT_EXPLODES` 门控，之后无条件重抽短引信。
-                    // `primeFuse` is gated by `TNT_EXPLODES`; the short fuse is drawn regardless.
-                    if tnt_explodes {
-                        cart.fuse = 80;
-                        primed = true;
-                        primed_quietly = cart.silent;
-                    }
-                    let first = entity.random.next_int_bounded(20);
-                    let second = entity.random.next_int_bounded(20);
-                    cart.fuse = first + second;
-                }
-                None
-            } else {
-                Some(true)
-            }
-        } else if destroy {
-            Some(true)
-        } else if creative {
-            Some(false)
-        } else {
-            None
-        };
-        let container = match &entity.kind {
-            EntityKind::Boat(boat) => boat.chest.is_some(),
-            EntityKind::Minecart(cart) => cart.is_container(),
-            _ => false,
-        };
-        // 先原样放回表里：`remove` 倒箱子时要读写载具自己（解包战利品表），丢弃之后这一行
-        // 当场离表，所以丢弃放到最后。
-        // Put it back as is: spilling in `remove` reads and writes the vehicle itself
-        // (unpacking the loot table), and a discard takes the row out at once, so the
-        // discard comes last.
+        let hit = VehicleDamage::apply(&mut entity, source, amount, projectile, tnt_explodes);
         self.level.put_entity(entity);
+        if let Some(hit) = hit {
+            self.finish_vehicle_damage(id, pos, source, hit, None);
+        }
+        hit.is_some()
+    }
+
+    pub(crate) fn finish_vehicle_damage(
+        &mut self,
+        id: EntityUid,
+        pos: Vec3,
+        source: &crate::entity::mob::DamageSource,
+        hit: VehicleDamage,
+        mut ticking: Option<&mut Entity>,
+    ) {
+        use crate::entity::EntityKind;
+        use crate::game_event::{GameEvent, dispatch::EventContext};
         let damage_ctx = match source.attacker {
             Some(attacker) => self.level.player_view(attacker).map_or(
                 EventContext {
@@ -5390,12 +5410,12 @@ impl<'a> World<'a> {
             None => EventContext::default(),
         };
         self.game_event(GameEvent::EntityDamage, pos, damage_ctx);
-        if primed {
+        if hit.primed {
             self.push_effect(Effect::EntityEvent {
                 entity: id,
                 event: 70,
             });
-            if !primed_quietly {
+            if !hit.primed_quietly {
                 self.play_sound(
                     pos,
                     mc_bamboo_data::sounds::sound_event("minecraft:entity.tnt.primed"),
@@ -5406,15 +5426,21 @@ impl<'a> World<'a> {
                 );
             }
         }
-        let Some(killed) = removed else {
-            return true;
+        let Some(killed) = hit.removed else {
+            return;
         };
         // `remove(KILLED / DISCARDED)`：容器载具先倒出内容（先解包战利品表），船再解开拴绳，
         // 然后 `setRemoved` 让乘客下车、离表。
         // `remove(KILLED / DISCARDED)`: container vehicles spill first (after unpacking the
         // loot table), boats then drop their leash, and `setRemoved` dismounts the
         // passengers and takes the vehicle out.
-        let slots = if container {
+        // 销毁时才把正在 tick 的实体移回表中，供容器解包和下车读取。
+        // Only destruction needs the ticking row in the table for loot and dismounts.
+        if let Some(me) = ticking.as_deref_mut() {
+            let placeholder = Entity::experience_orb(pos, 0);
+            self.level.put_entity(std::mem::replace(me, placeholder));
+        }
+        let slots = if hit.container {
             self.drop_vehicle_contents(id, pos)
         } else {
             0
@@ -5440,14 +5466,19 @@ impl<'a> World<'a> {
             self.eject_passenger_ids(&list);
             self.dismount_events(&list, pos, true);
         }
-        self.with_entity_mut(id, &mut |entity| {
-            entity.discard();
-            if let Some(slot) = kept.as_deref_mut() {
-                *slot = Some(entity.clone());
+        if let Some(me) = ticking {
+            if let Some(mut vehicle) = self.level.take_entity(id) {
+                vehicle.discard();
+                vehicle.passengers = Default::default();
+                *me = vehicle;
+            } else {
+                me.discard();
             }
-        });
+        } else {
+            self.with_entity_mut(id, &mut |entity| entity.discard());
+        }
         if !killed {
-            return true;
+            return;
         }
         self.game_event(
             GameEvent::EntityDie,
@@ -5465,7 +5496,7 @@ impl<'a> World<'a> {
             // 直接伤害者是玩家时再 `PiglinAi.angerNearbyPiglins(level, player, true)`。
             // `ContainerEntity.chestVehicleDestroyed` spills again (all empty, three draws a
             // slot), then angers nearby piglins when the direct entity is a player.
-            if container {
+            if hit.container {
                 for _ in 0..slots {
                     self.drop_container_stack(pos.x, pos.y, pos.z, ItemStack::empty());
                 }
@@ -5477,38 +5508,6 @@ impl<'a> World<'a> {
                 }
             }
         }
-        true
-    }
-
-    /// 正在 tick 的载具（这时不在表里）自己挨一下 `VehicleEntity.hurtServer`：岩浆、着火这类
-    /// 环境伤害。先把它的一份拷贝放回表里，走同一条 [`World::hurt_vehicle`]，再取回来；
-    /// 被摧毁的已经当场离表（乘客、拴绳、掉落都处理完了），手上这份换成它离表时的样子。
-    /// 已移除的照官方直接返回真。只在环境伤害那几刻调用，拷贝的开销可以接受。
-    ///
-    /// `VehicleEntity.hurtServer` on the vehicle that is ticking (and so out of the table), for
-    /// environmental damage such as lava and fire. A copy goes back into the table, takes the
-    /// same [`World::hurt_vehicle`] path and is taken out again; a destroyed vehicle has already
-    /// left the table (passengers, leash and drops all handled), so the held copy becomes its
-    /// state at departure. A removed vehicle returns true like vanilla. Called only on the ticks with
-    /// environmental damage, so the copy is affordable.
-    pub(crate) fn hurt_ticking_vehicle(
-        &mut self,
-        me: &mut Entity,
-        source: &crate::entity::mob::DamageSource,
-        amount: f32,
-    ) -> bool {
-        if me.removed {
-            return true;
-        }
-        let id = me.id;
-        self.level.put_entity(me.clone());
-        let mut kept = None;
-        let hurt = self.hurt_vehicle_keeping(id, source, amount, None, Some(&mut kept));
-        match self.level.take_entity(id).or(kept) {
-            Some(entity) => *me = entity,
-            None => me.discard(),
-        }
-        hurt
     }
 
     /// 没有投射物的 `VehicleEntity.hurtServer`：玩家攻击、矛这类直接伤害走这里，和爆炸、投射物

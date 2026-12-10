@@ -552,6 +552,7 @@ fn base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if me.position.y < f64::from(blocks.min_y() - 64) {
         me.removed = true;
     }
+    me.shared_burning = me.remaining_fire_ticks > 0;
     me.first_tick = false;
 }
 
@@ -822,6 +823,11 @@ pub fn hurt(world: &mut World<'_>, uid: EntityUid) -> bool {
     let Some(position) = found else {
         return false;
     };
+    hurt_effects(world, uid, position);
+    true
+}
+
+pub(super) fn hurt_effects(world: &mut World, uid: EntityUid, position: Vec3) {
     play_sound(world, position, "minecraft:entity.shulker_bullet.hurt");
     world.push_effect(crate::Effect::Particles {
         particle: particle_type::CRIT,
@@ -831,7 +837,6 @@ pub fn hurt(world: &mut World<'_>, uid: EntityUid) -> bool {
         count: 15,
     });
     destroy_event(world, uid, position);
-    true
 }
 
 #[cfg(test)]

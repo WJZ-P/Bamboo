@@ -325,6 +325,7 @@ impl Entity {
         if me.position.y < f64::from(world.min_y() - 64) {
             me.discard();
         }
+        me.shared_burning = me.remaining_fire_ticks > 0;
         me.first_tick = false;
         (scan, fire_hurt, splash)
     }
