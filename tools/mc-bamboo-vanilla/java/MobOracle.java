@@ -44539,7 +44539,8 @@ public final class MobOracle {
     private static int playThunder(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         if (only == null || only.startsWith("thunder_target")) {
-            for (String name : List.of("thunder_target_sections", "thunder_target_straddling")) {
+            for (String name : List.of("thunder_target_sections", "thunder_target_straddling",
+                    "thunder_target_dying", "thunder_target_player_edge", "thunder_target_spectator")) {
                 if (only == null || name.startsWith(only)) cases += playThunderTarget(official, out, name);
             }
         }
@@ -44795,9 +44796,32 @@ public final class MobOracle {
                     .append(pos.getZ()).append(',').append(Block.getId(level.blocks.get(keys[i]))).append(']');
         }
         blockJson.append(']');
-        double[][] at = straddling
-                ? new double[][] {{15.9, 64.0, 2.5}, {17.5, 64.0, 2.5}}
-                : new double[][] {{0.5, 64.0, 0.5}, {1.5, 64.0, 0.5}, {17.5, 64.0, 0.5}, {18.5, 64.0, 0.5}};
+        boolean dying = name.endsWith("_dying");
+        boolean playerEdge = name.endsWith("_player_edge");
+        boolean spectator = name.endsWith("_spectator");
+        JsonArray players = new JsonArray();
+        if (playerEdge || spectator) {
+            double x = playerEdge ? 19.2 : 17.5;
+            ServerPlayer player = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, 2L), "ThunderTarget"), ClientInformation.createDefault());
+            player.setId(1);
+            player.snapTo(x, 64.0, 2.5, 0.0F, 0.0F);
+            put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode, "gameModeForPlayer",
+                    spectator ? GameType.SPECTATOR : GameType.SURVIVAL);
+            level.playersList().add(player);
+            lookup.add(player);
+            storage.getOrCreateSection(net.minecraft.core.SectionPos.asLong(player.blockPosition())).add(player);
+            JsonObject spec = new JsonObject();
+            spec.addProperty("x", x);
+            spec.addProperty("spectator", spectator);
+            players.add(spec);
+        }
+        double[][] at = switch (name) {
+            case "thunder_target_straddling" -> new double[][] {{15.9, 64.0, 2.5}, {17.5, 64.0, 2.5}};
+            case "thunder_target_dying", "thunder_target_spectator" -> new double[][] {{13.5, 64.0, 2.5}};
+            case "thunder_target_player_edge" -> new double[0][];
+            default -> new double[][] {{0.5, 64.0, 0.5}, {1.5, 64.0, 0.5}, {17.5, 64.0, 0.5}, {18.5, 64.0, 0.5}};
+        };
         StringBuilder mobs = new StringBuilder("[");
         for (int i = 0; i < at.length; i++) {
             if (i > 0) mobs.append(',');
@@ -44807,29 +44831,35 @@ public final class MobOracle {
             setRandom(cow, 900L + i);
             cow.snapTo(at[i][0], at[i][1], at[i][2], 0.0F, 0.0F);
             cow.setNoAi(true);
+            if (dying) cow.setHealth(0.0F);
             lookup.add(cow);
             storage.getOrCreateSection(net.minecraft.core.SectionPos.asLong(cow.blockPosition())).add(cow);
             mobs.append('[').append(Double.doubleToRawLongBits(at[i][0])).append(',')
                     .append(Double.doubleToRawLongBits(at[i][1])).append(',')
                     .append(Double.doubleToRawLongBits(at[i][2])).append(",0,")
-                    .append(900L + i).append(",0]");
+                    .append(900L + i).append(",0,").append(Float.floatToRawIntBits(cow.getHealth())).append(']');
         }
         mobs.append(']');
         // `findLightningTargetAround` 是 protected，用反射调。 rolled 是 chunk (0,0) 的一格。
         Method find = ServerLevel.class.getDeclaredMethod("findLightningTargetAround", BlockPos.class);
         find.setAccessible(true);
-        BlockPos rolled = straddling ? new BlockPos(15, 64, 2) : new BlockPos(8, 64, 0);
+        BlockPos rolled = name.endsWith("_sections") ? new BlockPos(8, 64, 0) : new BlockPos(15, 64, 2);
         BlockPos top = level.getHeightmapPos(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, rolled);
         AABB area = AABB.encapsulatingFullBlocks(top, top.atY(level.getMaxY() + 1)).inflate(3.0);
         int candidates = level.getEntitiesOfClass(LivingEntity.class, area,
                 mob -> mob.isAlive() && level.canSeeSky(mob.blockPosition())).size();
         level.getRandom().setSeed(seed);
         BlockPos target = (BlockPos) find.invoke(level, rolled);
-        if (straddling && (candidates != 2 || target.getX() != 17)) throw new IllegalStateException(name);
+        if (straddling && (candidates != 2 || target.getX() != 17)
+                || dying && (candidates != 0 || !target.equals(top))
+                || playerEdge && (candidates != 1 || target.getX() != 19)
+                || spectator && (candidates != 2 || target.getX() != 17)) {
+            throw new IllegalStateException(name + ": " + candidates + " candidates, target " + target);
+        }
         out.write("{\"type\":\"thunderTarget\",\"name\":" + jsonString(name)
                 + ",\"firstId\":" + FIRST_ID + ",\"seed\":" + seed
                 + ",\"rolled\":[" + rolled.getX() + ",64," + rolled.getZ() + "]"
-                + ",\"blocks\":" + blockJson + ",\"mobs\":" + mobs
+                + ",\"blocks\":" + blockJson + ",\"mobs\":" + mobs + ",\"players\":" + players
                 + ",\"target\":[" + target.getX() + "," + target.getY() + "," + target.getZ() + "]"
                 + ",\"randomSeed\":" + levelSeed(level) + ",\"candidates\":" + candidates + "}\n");
         return 1;
