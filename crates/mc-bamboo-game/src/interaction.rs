@@ -2131,7 +2131,7 @@ fn use_held_item(
     let mut outcome = durability::run(region, id, packet.hand, |region| {
         let hit = block_hit(packet);
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::BLOCK_PLACE) != 0 {
-            return crate::plugin::placing(region, id, &actor, packet.hand, &hit, &held);
+            return crate::plugin::placing(region, id, &actor, packet.hand, Some(&hit), &held);
         }
         let (mut level, ticks) = region.block_level();
         mc_bamboo_blocks::use_item_on_checked_with_stack(
@@ -2703,8 +2703,12 @@ pub(crate) fn on_use_item_with_maps(
         return;
     }
 
-    let (mut level, ticks) = region.block_level();
-    let outcome = mc_bamboo_blocks::use_item_with_stack(&mut level, ticks, &actor, hand, &held);
+    let outcome = if region.hook_mask & (1 << mc_bamboo_plugin::abi::BLOCK_PLACE) != 0 {
+        crate::plugin::placing(region, id, &actor, hand, None, &held)
+    } else {
+        let (mut level, ticks) = region.block_level();
+        mc_bamboo_blocks::use_item_with_stack(&mut level, ticks, &actor, hand, &held)
+    };
     // `BucketItem.use` / `BoatItem.use` 成功时记 `ITEM_USED`。
     // `BucketItem.use` / `BoatItem.use` award `ITEM_USED` on success.
     award_item_used(region, id, &outcome, held.item);

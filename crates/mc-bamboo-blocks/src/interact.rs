@@ -229,18 +229,7 @@ pub fn use_item(
     actor: &Actor,
     hand: Hand,
 ) -> Outcome {
-    let mut world = World::new(level, ticks);
-    let held = actor.item_in(hand);
-    let awards = awards_item_used_in_air(held);
-    let result = if crate::entity::boat::entity_type_for_item(held).is_some() {
-        crate::item_use::boat::use_in_air(&mut world, actor, hand, None)
-    } else {
-        match Bucket::of(held) {
-            Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, None),
-            None => use_other_in_air(&mut world, actor, hand, None),
-        }
-    };
-    outcome_with_source(world, result, false, awards)
+    use_item_with_placement_check(World::new(level, ticks), actor, hand, None, |_, _, _| true)
 }
 
 /// 和 [`use_item`] 一样，另外带上这只手里的物品堆。生物桶要从 `bucket_entity_data`
@@ -255,15 +244,32 @@ pub fn use_item_with_stack(
     hand: Hand,
     stack: &ItemStack,
 ) -> Outcome {
-    let mut world = World::new(level, ticks);
+    use_item_with_placement_check(
+        World::new(level, ticks),
+        actor,
+        hand,
+        Some(stack),
+        |_, _, _| true,
+    )
+}
+
+/// 对空气用物品时，在实际放置的第一次写入前检查目标。
+/// Check the resolved target before the first write when using an item in air.
+pub fn use_item_with_placement_check(
+    mut world: World<'_>,
+    actor: &Actor,
+    hand: Hand,
+    stack: Option<&ItemStack>,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
+) -> Outcome {
     let held = actor.item_in(hand);
     let awards = awards_item_used_in_air(held);
     let result = if crate::entity::boat::entity_type_for_item(held).is_some() {
-        crate::item_use::boat::use_in_air(&mut world, actor, hand, Some(stack))
+        crate::item_use::boat::use_in_air(&mut world, actor, hand, stack)
     } else {
         match Bucket::of(held) {
-            Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, Some(stack)),
-            None => use_other_in_air(&mut world, actor, hand, Some(stack)),
+            Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, stack),
+            None => use_other_in_air(&mut world, actor, hand, stack, may_place),
         }
     };
     outcome_with_source(world, result, false, awards)
@@ -280,10 +286,11 @@ fn use_other_in_air(
     actor: &Actor,
     hand: Hand,
     stack: Option<&ItemStack>,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
 ) -> InteractionResult {
     crate::item_use::bottle::use_in_air(world, actor, hand)
         .or_else(|| crate::item_use::spawn_egg::use_in_air(world, actor, hand, stack))
-        .unwrap_or_else(|| placement::use_in_air(world, actor, hand))
+        .unwrap_or_else(|| placement::use_in_air(world, actor, hand, may_place))
 }
 
 /// 对着空气用物品时，成功会记 `ITEM_USED` 的是船、桶、玻璃瓶和刷怪蛋（`BoatItem.use`、

@@ -382,7 +382,7 @@ pub(crate) fn placing(
     id: PlayerId,
     actor: &mc_bamboo_blocks::Actor,
     hand: mc_bamboo_core::Hand,
-    hit: &mc_bamboo_blocks::BlockHit,
+    hit: Option<&mc_bamboo_blocks::BlockHit>,
     stack: &mc_bamboo_protocol::item::ItemStack,
 ) -> mc_bamboo_blocks::Outcome {
     let local = r.plugins.as_ref().unwrap();
@@ -392,39 +392,50 @@ pub(crate) fn placing(
     let now = r.global.time.0;
     let mut effects = Vec::new();
     let (mut level, ticks) = r.block_level();
-    let outcome = mc_bamboo_blocks::use_item_on_with_placement_check(
-        BlockWorld::new(&mut level, ticks),
-        actor,
-        hand,
-        hit,
-        Some(stack),
-        |s| actor.may_build || crate::interaction::adventure::can_place_on(stack, s),
-        |world, pos, state| {
-            let mut event = abi::BlockPlace {
-                header: header::<abi::BlockPlace>(),
-                player: handle(id),
-                dimension: dim.index() as u64,
-                pos: position(pos),
-                previous: u64::from(world.block_state(pos).0),
-                placed: u64::from(state.0),
-            };
-            // 只借本岛实时的玩家/区块；名字快照不在原生回调期间持锁。
-            // Consult the live island for ownership and release the name lock before calling native code.
-            let names = session.names.as_ref().unwrap().read().unwrap().clone();
-            let mut call = Call {
-                access: Access::Placing(world, dim, &names),
-                now,
-                effects: Vec::new(),
-            };
-            unsafe {
-                session
-                    .hooks
-                    .dispatch(&mut event, &mut call, lease.as_deref())
-            };
-            effects = call.effects;
-            event.header.flags & abi::CANCELLED == 0
-        },
-    );
+    let may_place = |world: &mut BlockWorld<'_>, pos: BlockPos, state: BlockState| {
+        let mut event = abi::BlockPlace {
+            header: header::<abi::BlockPlace>(),
+            player: handle(id),
+            dimension: dim.index() as u64,
+            pos: position(pos),
+            previous: u64::from(world.block_state(pos).0),
+            placed: u64::from(state.0),
+        };
+        // 只借本岛实时的玩家/区块；名字快照不在原生回调期间持锁。
+        // Consult the live island for ownership and release the name lock before calling native code.
+        let names = session.names.as_ref().unwrap().read().unwrap().clone();
+        let mut call = Call {
+            access: Access::Placing(world, dim, &names),
+            now,
+            effects: Vec::new(),
+        };
+        unsafe {
+            session
+                .hooks
+                .dispatch(&mut event, &mut call, lease.as_deref())
+        };
+        effects = call.effects;
+        event.header.flags & abi::CANCELLED == 0
+    };
+    let world = BlockWorld::new(&mut level, ticks);
+    let outcome = match hit {
+        Some(hit) => mc_bamboo_blocks::use_item_on_with_placement_check(
+            world,
+            actor,
+            hand,
+            hit,
+            Some(stack),
+            |s| actor.may_build || crate::interaction::adventure::can_place_on(stack, s),
+            may_place,
+        ),
+        None => mc_bamboo_blocks::use_item_with_placement_check(
+            world,
+            actor,
+            hand,
+            Some(stack),
+            may_place,
+        ),
+    };
     for effect in effects {
         match effect {
             GlobalEffect::PluginMessage {
