@@ -5278,6 +5278,32 @@ impl<'a> World<'a> {
             return crate::entity::shulker_bullet::hurt(self, id);
         }
         source = self.resolve_player_attacker(source);
+        if matches!(entity.kind, crate::entity::EntityKind::Item(_)) {
+            self.level.put_entity(entity);
+            let griefing_blocked = !self.block_game_rules().mob_griefing
+                && source.attacker.is_some_and(|uid| {
+                    self.level
+                        .entity_public(uid)
+                        .is_some_and(|actor| actor.kind.mob_type().is_some())
+                });
+            return crate::entity::item::hurt_and_push(
+                self,
+                id,
+                Some(amount),
+                source,
+                griefing_blocked,
+                None,
+            );
+        }
+        if matches!(entity.kind, crate::entity::EntityKind::ExperienceOrb(_)) {
+            let hurt = crate::entity::orb::hurt(
+                &mut entity,
+                amount,
+                source.creative_player || source.kind.bypasses_invulnerability(),
+            );
+            self.level.put_entity(entity);
+            return hurt;
+        }
         // `FallingBlockEntity.hurtServer`：`isInvulnerableToBase` 不成立就 `markHurt`，总是返回假。
         // 下落方块不防火、不在 `#fall_damage_immune` 里，只剩已移除和 `Invulnerable` 两条。
         // `FallingBlockEntity.hurtServer`: `markHurt` unless `isInvulnerableToBase`, always false.

@@ -53,7 +53,7 @@ pub mod wither_skull;
 mod explosion;
 mod falling;
 pub mod item;
-mod orb;
+pub(crate) mod orb;
 mod physics;
 pub mod piston;
 pub mod post_attack;
@@ -223,6 +223,9 @@ impl Default for PrimedTnt {
 /// A ground item, vanilla `ItemEntity`. [`item`] reads and writes the fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroundItem {
+    /// 存档的永久无敌标志。
+    /// Permanent invulnerability from entity data.
+    pub invulnerable: bool,
     pub stack: ItemStack,
     /// `age`。到 6000 消失，`-32768` 表示无限。
     ///
@@ -276,6 +279,9 @@ pub struct GroundItem {
 /// An experience orb, vanilla `ExperienceOrb`. [`orb`] holds its behaviour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExperienceOrb {
+    /// 存档的永久无敌标志。
+    /// Permanent invulnerability from entity data.
+    pub invulnerable: bool,
     /// `age`：到 6000 刻消失。
     pub age: i32,
     /// `health`，默认 5。
@@ -295,6 +301,7 @@ impl ExperienceOrb {
 
     pub const fn new(value: i32) -> Self {
         Self {
+            invulnerable: false,
             age: 0,
             health: Self::DEFAULT_HEALTH,
             value,

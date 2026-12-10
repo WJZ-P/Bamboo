@@ -251,10 +251,13 @@ pub fn award_values<R: crate::random::RandomSource + ?Sized>(random: &R, amount:
 
 /// 经验球挨打时同步速度，再扣除整型生命值。
 /// Mark velocity for sync before reducing an orb's integer health.
-pub(super) fn hurt(me: &mut Entity, amount: f32) -> bool {
+pub(crate) fn hurt(me: &mut Entity, amount: f32, bypass: bool) -> bool {
     let EntityKind::ExperienceOrb(orb) = &mut me.kind else {
         return false;
     };
+    if me.removed || (orb.invulnerable && !bypass) {
+        return false;
+    }
     orb.health = (orb.health as f32 - amount) as i32;
     me.removed |= orb.health <= 0;
     me.mark_hurt_sync();
@@ -272,7 +275,7 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     if me.remaining_fire_ticks > 0 {
         if me.remaining_fire_ticks % 20 == 0 && (me.first_tick || fluid.lava == 0.0) {
-            hurt(me, 1.0);
+            hurt(me, 1.0, false);
         }
         me.remaining_fire_ticks -= 1;
     }

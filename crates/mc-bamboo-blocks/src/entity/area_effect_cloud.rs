@@ -46,6 +46,9 @@ const BASE_POTION_COLOR: i32 = -13_083_194;
 /// The vanilla fields, defaulting as the constructor and `defineSynchedData` do.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AreaEffectCloud {
+    /// 存档的永久无敌标志。
+    /// Permanent invulnerability from entity data.
+    pub invulnerable: bool,
     /// `DATA_RADIUS`，夹在 `[0, 32]`。
     pub radius: f32,
     /// `DATA_WAITING`。
@@ -92,6 +95,7 @@ pub struct AreaEffectCloud {
 impl Default for AreaEffectCloud {
     fn default() -> Self {
         Self {
+            invulnerable: false,
             radius: DEFAULT_RADIUS,
             waiting: false,
             duration: -1,

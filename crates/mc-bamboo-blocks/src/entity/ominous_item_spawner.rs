@@ -33,6 +33,9 @@ const ABOUT_TO_SPAWN_SOUND: &str = "minecraft:block.trial_spawner.about_to_spawn
 /// `OminousItemSpawner` 自己的状态。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OminousItemSpawner {
+    /// 存档的永久无敌标志。
+    /// Permanent invulnerability from entity data.
+    pub invulnerable: bool,
     /// `DATA_ITEM`；掉完东西后清成空堆。
     pub item: ItemStack,
     /// `spawnItemAfterTicks`，进存档。
@@ -44,6 +47,7 @@ impl OminousItemSpawner {
     /// 世界随机源由调用方传进来（官方用的是 `level.getRandom()`）。
     pub fn new(stack: ItemStack, level_random: &crate::LegacyRandom) -> Self {
         Self {
+            invulnerable: false,
             item: stack,
             spawn_item_after_ticks: i64::from(
                 level_random.next_int_between_inclusive(SPAWN_ITEM_DELAY_MIN, SPAWN_ITEM_DELAY_MAX),
@@ -288,6 +292,7 @@ mod tests {
             Vec3::new(0.5, 70.0, 0.5),
             OminousItemSpawner {
                 item: stack,
+                invulnerable: false,
                 spawn_item_after_ticks: delay,
             },
         );

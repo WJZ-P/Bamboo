@@ -26,7 +26,7 @@ use crate::{
     entity::{
         Entity, EntityKind, EntityUid, GroundItem,
         ctx::{BlockView, Command, EntityCtx},
-        mob::motion::Splash,
+        mob::{DamageKind, DamageSource, motion::Splash},
     },
     fluid::Fluid,
     shape::Aabb,
@@ -95,6 +95,7 @@ impl GroundItem {
             target: None,
             thrower: None,
             item_destroy_pending: false,
+            invulnerable: false,
             invulnerable_time: 0,
             silent: false,
         }
@@ -311,13 +312,8 @@ impl Entity {
                 if me.remaining_fire_ticks % 20 == 0 && !in_lava {
                     fire_hurt = me.hurt_item(DamageKind::OnFire, 1.0, false);
                 }
-                if !me.removed {
-                    me.remaining_fire_ticks -= 1;
-                }
+                me.remaining_fire_ticks -= 1;
             }
-        }
-        if me.removed {
-            return (scan, fire_hurt, splash);
         }
         if !first && scan.lava > 0.0 {
             me.fall_distance *= 0.5;
@@ -742,22 +738,17 @@ impl Entity {
         }
     }
 
-    /// `ItemEntity.hurtServer` 里改自己的那部分：`griefing_blocked` 是
-    /// `!mobGriefing && source.getEntity() instanceof Mob`，为真时直接返回假；挨到伤害时
-    /// `markHurt`（速度同步一次）、扣血，归零时记下 `onDestroyed` 并 `discard`。
-    /// `gameEvent(ENTITY_DAMAGE, source.getEntity())` 由调用方在返回真之后发，
-    /// 见 [`Self::item_hurt_in_tick`] 和 [`blast_item`]。
-    ///
-    /// The self-contained part of `ItemEntity.hurtServer`: `griefing_blocked` is
-    /// `!mobGriefing && source.getEntity() instanceof Mob` and returns false at once; a hit
-    /// marks hurt (one velocity sync), lowers the health and, at zero, records `onDestroyed`
-    /// and discards. The caller posts `gameEvent(ENTITY_DAMAGE, source.getEntity())` after a
-    /// true result; see [`Self::item_hurt_in_tick`] and [`blast_item`].
-    fn hurt_item(&mut self, kind: DamageKind, damage: f32, griefing_blocked: bool) -> bool {
+    /// 扣除物品生命并标记速度同步；调用方负责伤害事件和容器掉落。
+    /// Reduce item health and mark velocity for sync. The caller posts damage and spills contents.
+    fn hurt_item(&mut self, kind: DamageKind, damage: f32, bypass: bool) -> bool {
         let Some(item) = self.ground() else {
             return false;
         };
-        if item.invulnerable_time > 0 || griefing_blocked || !can_be_hurt_by(&item.stack, kind) {
+        if self.removed
+            || ((item.invulnerable || item.invulnerable_time > 0) && !bypass)
+            || (kind != DamageKind::InFire && kind.is_fire() && self.item_fire_immune())
+            || !can_be_hurt_by(&item.stack, kind)
+        {
             return false;
         }
         self.mark_hurt_sync();
@@ -929,32 +920,6 @@ struct FluidDetail {
     heights: FluidScan,
     water_flow: Vec3,
     lava_flow: Vec3,
-}
-
-/// 伤害种类，对应物品能不能被这一种 `DamageType` 打掉。
-///
-/// Which `DamageType` is being applied, for `ItemStack.canBeHurtBy`.
-#[derive(Clone, Copy)]
-enum DamageKind {
-    InFire,
-    OnFire,
-    Lava,
-    Cactus,
-    LightningBolt,
-    Explosion,
-}
-
-impl DamageKind {
-    fn name(self) -> &'static str {
-        match self {
-            Self::InFire => "minecraft:in_fire",
-            Self::OnFire => "minecraft:on_fire",
-            Self::Lava => "minecraft:lava",
-            Self::LightningBolt => "minecraft:lightning_bolt",
-            Self::Cactus => "minecraft:cactus",
-            Self::Explosion => "minecraft:explosion",
-        }
-    }
 }
 
 /// `ItemStack.canBeHurtBy`：带 `damage_resistant` 且类型集合包含这个伤害时不受伤。
@@ -1515,31 +1480,26 @@ impl World<'_> {
     }
 }
 
-/// 爆炸打物品：`amount` 有值时先走 `ItemEntity.hurtServer` 的全部（[`Entity::hurt_item`]
-/// 打中后在物品原位发 `ENTITY_DAMAGE`，来源是伤害的 `getEntity()` 即 `cause`；血量归零时
-/// 容器内容物原地掉出，`onDestroyed`），再照 `push(Vec3)` 加上 `push`（还在世界里时）。
-/// 两步都只改这一个物品，合在一次借出里做，免得同一行取出放回两次。
-/// `griefing_blocked` 见 [`Entity::hurt_item`]。
-///
-/// A blast against an item: with an `amount`, all of `ItemEntity.hurtServer` first (after
-/// [`Entity::hurt_item`] hits, post `ENTITY_DAMAGE` at the item with the damage's
-/// `getEntity()` (`cause`) as the source, and spill container contents in place at zero
-/// health, `onDestroyed`), then `push(Vec3)` adds `push` while it is still in the world.
-/// Both touch only this item, so they share one borrow instead of taking the row out twice.
-/// See [`Entity::hurt_item`] for `griefing_blocked`.
-pub(crate) fn blast_item(
+/// 按实际伤害来源处理掉落物的受伤、游戏事件和内容物掉落，再施加可选的爆炸推力。
+/// Damage an item using the actual source, publish the event and spilled contents, and apply optional blast knockback.
+pub(crate) fn hurt_and_push(
     world: &mut World,
-    uid: crate::entity::EntityUid,
+    uid: EntityUid,
     amount: Option<f32>,
+    source: DamageSource,
     griefing_blocked: bool,
-    cause: Option<crate::entity::EntityUid>,
     push: Option<Vec3>,
-) {
+) -> bool {
     let mut hit_at = None;
     let mut spilled = Vec::new();
     world.with_entity_mut(uid, &mut |entity| {
         if let Some(amount) = amount
-            && entity.hurt_item(DamageKind::Explosion, amount, griefing_blocked)
+            && !griefing_blocked
+            && entity.hurt_item(
+                source.kind,
+                amount,
+                source.creative_player || source.kind.bypasses_invulnerability(),
+            )
         {
             hit_at = Some(entity.position);
             if let Some(item) = entity.ground_mut()
@@ -1557,12 +1517,12 @@ pub(crate) fn blast_item(
         }
     });
     let Some(position) = hit_at else {
-        return;
+        return false;
     };
     world.game_event_with_entity(
         crate::game_event::GameEvent::EntityDamage,
         position,
-        cause,
+        source.attacker,
         None,
     );
     for stack in spilled {
@@ -1570,6 +1530,7 @@ pub(crate) fn blast_item(
             world.spawn_entity(Entity::ground_item(position, stack));
         }
     }
+    true
 }
 
 /// [`seen_percent_of`]：从盒子里取样，看有几条线没被方块挡住（`ServerExplosion.getSeenPercent`）。

@@ -496,16 +496,7 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             KindPublic::ExperienceOrb { .. } => {
                 thunder_fire(world, uid);
                 world.with_entity_mut(uid, &mut |entity| {
-                    if entity.removed {
-                        return;
-                    }
-                    entity.mark_hurt_sync();
-                    if let EntityKind::ExperienceOrb(orb) = &mut entity.kind {
-                        orb.health = (orb.health as f32 - THUNDER_DAMAGE) as i32;
-                        if orb.health <= 0 {
-                            entity.discard();
-                        }
-                    }
+                    super::orb::hurt(entity, THUNDER_DAMAGE, false);
                 });
             }
             // `Projectile.hurtServer`：不在 `isInvulnerableToBase` 时 `markHurt`，返回假。闪电
@@ -773,6 +764,60 @@ mod tests {
                 after.outside_sync.hurt != before.outside_sync.hurt,
                 !invulnerable
             );
+        }
+    }
+    #[test]
+    fn item_and_orb_invulnerability_blocks_lightning_and_blast_but_allows_bypass() {
+        use crate::entity::explosion::blast_entities_for_test;
+        for kind in [
+            "item",
+            "experience_orb",
+            "eye_of_ender",
+            "evoker_fangs",
+            "area_effect_cloud",
+            "ominous_item_spawner",
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let tag = mc_bamboo_nbt::parse_snbt(&format!("{{id:'minecraft:{kind}',Pos:[0.5d,64d,0.5d],Invulnerable:1b,Item:{{id:'minecraft:stone',count:1}}}}")).unwrap();
+            let entity = crate::archive::read_entity(&tag, 1)
+                .unwrap()
+                .unwrap()
+                .into_entity();
+            let uid = world.spawn_entity(entity);
+            let public = world.level().entity_public(uid).unwrap();
+            thunder_hit(&mut world, &public, [0; 16]);
+            blast_entities_for_test(&mut world, Vec3::new(1.0, 64.0, 0.5), 2.0, false, true);
+            let entity = world.entity(uid).expect("permanently invulnerable entity");
+            assert!(!entity.removed, "{kind}");
+            assert_eq!(entity.outside_sync.hurt, 0, "{kind}");
+            let accepts_damage = matches!(kind, "item" | "experience_orb");
+            let generic = DamageSource::environment(DamageKind::Generic);
+            assert!(!world.hurt_mob(uid, generic, 1.0), "{kind}");
+            assert_eq!(
+                world.hurt_mob(
+                    uid,
+                    DamageSource {
+                        creative_player: true,
+                        ..generic
+                    },
+                    1.0
+                ),
+                accepts_damage,
+                "{kind}"
+            );
+            assert_eq!(
+                world.hurt_mob(uid, DamageSource::environment(DamageKind::GenericKill), 1.0),
+                accepts_damage,
+                "{kind}"
+            );
+            let entity = world.entity(uid).unwrap();
+            match entity.kind {
+                EntityKind::Item(item) => assert_eq!(item.health, 3),
+                EntityKind::ExperienceOrb(orb) => assert_eq!(orb.health, 3),
+                _ => {}
+            }
         }
     }
 }

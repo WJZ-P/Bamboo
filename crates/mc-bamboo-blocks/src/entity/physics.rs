@@ -963,6 +963,9 @@ impl Entity {
                 {
                     triggers.cells.push((pos, state));
                 }
+                if state.is(blocks::CACTUS) && matches!(self.kind, EntityKind::ExperienceOrb(_)) {
+                    triggers.cactus_hits += 1;
+                }
                 if matches!(self.kind, super::EntityKind::Item(_)) {
                     self.item_extinguish_inside(world, state, pos, (from, to), triggers);
                 }
@@ -1181,6 +1184,7 @@ impl From<InsideEffect> for Contact {
 #[derive(Debug, Default)]
 pub(crate) struct InsideTriggers {
     contact: StepCollector<Contact>,
+    cactus_hits: u32,
     cells: Vec<(BlockPos, BlockState)>,
     portals: Vec<(BlockPos, PortalKind)>,
     sculk_sensor_step: Option<BlockPos>,
@@ -1239,7 +1243,7 @@ impl InsideTriggers {
                             );
                         }
                         EntityKind::ExperienceOrb(_) => {
-                            if super::orb::hurt(me, f32::from(amount))
+                            if super::orb::hurt(me, f32::from(amount), false)
                                 && kind == super::mob::DamageKind::Lava
                             {
                                 super::ctx::lava_hurt_sound(me, ctx);
@@ -1369,6 +1373,11 @@ impl InsideTriggers {
                 },
                 me,
             );
+        }
+        for _ in 0..self.cactus_hits {
+            if !super::orb::hurt(me, 1.0, false) {
+                break;
+            }
         }
         (self.has_contact() || me.remaining_fire_ticks != 0)
             && has_fire_contact(&me.kind)

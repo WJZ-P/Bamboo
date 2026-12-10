@@ -1811,26 +1811,29 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
         }
     }
     match kind {
-        BlastTargetKind::Item => crate::entity::item::blast_item(
-            world,
-            uid,
-            amount,
-            facts.griefing_blocked,
-            facts.damage.attacker,
-            finite.then_some(knock),
-        ),
+        BlastTargetKind::Item => {
+            super::item::hurt_and_push(
+                world,
+                uid,
+                amount,
+                DamageSource {
+                    creative_player: facts.creative,
+                    ..facts.damage
+                },
+                facts.griefing_blocked,
+                finite.then_some(knock),
+            );
+        }
         BlastTargetKind::Orb => {
             world.with_entity_mut(uid, &mut |entity| {
                 // `ExperienceOrb.hurtServer`：`markHurt`，`(int)(health - damage)`，归零 `discard`。
                 // `ExperienceOrb.hurtServer`: mark hurt, `(int)(health - damage)`, discard at zero.
                 if let Some(amount) = amount {
-                    entity.mark_hurt_sync();
-                    if let crate::entity::EntityKind::ExperienceOrb(orb) = &mut entity.kind {
-                        orb.health = (orb.health as f32 - amount) as i32;
-                        if orb.health <= 0 {
-                            entity.discard();
-                        }
-                    }
+                    super::orb::hurt(
+                        entity,
+                        amount,
+                        facts.creative || facts.damage.kind.bypasses_invulnerability(),
+                    );
                 }
                 if finite && !entity.removed {
                     entity.delta = entity.delta.add(knock);

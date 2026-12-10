@@ -26,6 +26,9 @@ const LIFE_TICKS: i32 = 22;
 /// 尖牙自己的状态。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EvokerFangs {
+    /// 存档的永久无敌标志。
+    /// Permanent invulnerability from entity data.
+    pub invulnerable: bool,
     /// `warmupDelayTicks`。
     pub warmup_delay_ticks: i32,
     /// `sentSpikeEvent`：服务端是否已经触发过 4 号事件（永久标志，不复位）。
@@ -46,6 +49,7 @@ impl EvokerFangs {
         owner_uuid: Option<[u8; 16]>,
     ) -> Self {
         Self {
+            invulnerable: false,
             warmup_delay_ticks,
             sent_spike_event: false,
             pending_spike_event: false,

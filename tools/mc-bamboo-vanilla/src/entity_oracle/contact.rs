@@ -11,28 +11,26 @@ pub(super) struct Case {
     id: i32,
     tag: String,
     block: u32,
-    snow: bool,
+    east: u32,
     damage: f32,
     snowframes: Vec<(i64, Vec<String>)>,
-    frames: Vec<[i32; 7]>,
+    frames: Vec<[i32; 8]>,
 }
 
 impl Report {
     pub(super) fn replay_contact(&mut self, case: &Case) -> Result<(), String> {
         self.cases += 1;
         let tag = mc_bamboo_nbt::parse_snbt(&case.tag).map_err(|e| e.to_string())?;
-        let entity = mc_bamboo_blocks::archive::read_entity(&tag, case.id)
+        let row = mc_bamboo_blocks::archive::read_entity(&tag, case.id)
             .map_err(|e| e.to_string())?
-            .ok_or("unknown contact entity")?
-            .into_entity();
+            .ok_or("unknown contact entity")?;
         let pos = BlockPos::new(0, 64, 0);
         let mut level = PhysicsLevel::new(17);
-        level.entities = Entities::with_next_id(case.id);
+        level.entities = Entities::with_next_id(case.id + 1);
+        let row = level.entities.seed_loaded_row(row);
         level.blocks.insert(pos, BlockState(case.block));
-        if case.snow {
-            level
-                .blocks
-                .insert(pos.east(), BlockState(mc_bamboo_data::blocks::POWDER_SNOW));
+        if case.east != 0 {
+            level.blocks.insert(pos.east(), BlockState(case.east));
         }
         if !case.snowframes.is_empty() {
             level
@@ -41,7 +39,7 @@ impl Report {
         }
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
-        let uid = world.spawn_entity(entity);
+        let uid = world.add_prepared_entity(row.into_entity());
         self.field(&case.name, "id", case.id, uid);
         world.with_entity_mut(uid, &mut |e| {
             e.random = JavaRandom::new(11);
@@ -103,7 +101,7 @@ impl Report {
             self.steps += 1;
             self.field(
                 &format!("{} tick {}", case.name, index + 1),
-                "fire, flag, hurt, removed, health, damage, snow",
+                "fire, flag, hurt, removed, health, damage, east snow, snow",
                 *expected,
                 [
                     fire,
@@ -115,6 +113,11 @@ impl Report {
                     i32::from(
                         world
                             .block_state(pos.east())
+                            .is(mc_bamboo_data::blocks::POWDER_SNOW),
+                    ),
+                    i32::from(
+                        world
+                            .block_state(pos)
                             .is(mc_bamboo_data::blocks::POWDER_SNOW),
                     ),
                 ],

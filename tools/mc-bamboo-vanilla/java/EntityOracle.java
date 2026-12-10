@@ -266,11 +266,27 @@ public final class EntityOracle {
             writeContactScene(official, out, kind, Blocks.POWDER_SNOW, false, 0.0F);
             cases++;
         }
+        for (String kind : List.of("item", "experience_orb")) {
+            for (Block block : List.of(Blocks.FIRE, Blocks.LAVA, Blocks.CACTUS)) {
+                for (boolean invulnerable : List.of(false, true)) {
+                    writeContactScene(official, out, kind, block, null, 0.0F,
+                            invulnerable ? "_invulnerable" : "_vulnerable", 0.5, 0.125,
+                            invulnerable ? ",Invulnerable:1b" : "");
+                    cases++;
+                }
+            }
+        }
         return cases + 2;
     }
 
     private static void writeContactScene(Official official, Writer out, String kind, Block block,
             boolean snow, float initialDamage) throws Exception {
+        writeContactScene(official, out, kind, block, snow ? Blocks.POWDER_SNOW : null, initialDamage,
+                snow ? "_snow_damage_" + (int) initialDamage : "", 0.5, 0.125, "");
+    }
+
+    private static void writeContactScene(Official official, Writer out, String kind, Block block,
+            Block east, float initialDamage, String suffix, double startX, double velocityX, String extraTag) throws Exception {
         FakeLevel level = FakeLevel.create(official, 17);
         level.fullBlockChunks = true;
         level.nextId = FIRST_ITEM_ID;
@@ -278,7 +294,7 @@ public final class EntityOracle {
         BlockPos pos = new BlockPos(0, 64, 0);
         level.blocks.put(pos.asLong(), block.defaultBlockState());
         BlockPos powder = pos.east();
-        if (snow) level.blocks.put(powder.asLong(), Blocks.POWDER_SNOW.defaultBlockState());
+        if (east != null) level.blocks.put(powder.asLong(), east.defaultBlockState());
         boolean watchFlakes = block == Blocks.POWDER_SNOW;
         if (watchFlakes) {
             level.snowflakes = new DecorPackets(official.registries);
@@ -288,7 +304,7 @@ public final class EntityOracle {
         if (kind.equals("item")) extra += ",Item:{id:'minecraft:stone',count:1}";
         if (kind.equals("firework_rocket")) extra += ",LifeTime:50";
         var tag = net.minecraft.nbt.TagParser.parseCompoundFully("{id:'minecraft:" + kind
-                + "',Pos:[0.5d,64.1d,0.5d],Motion:[0.125d,0.0d,0.0d]" + extra + "}");
+                + "',Pos:[" + startX + "d,64.1d,0.5d],Motion:[" + velocityX + "d,0.0d,0.0d]" + extra + extraTag + "}");
         Entity entity = EntityType.loadEntityRecursive(tag, level,
                 new net.minecraft.world.entity.EntitySpawnRequest(EntitySpawnReason.COMMAND, false), e -> e);
         if (entity == null) throw new IllegalStateException(kind);
@@ -316,15 +332,16 @@ public final class EntityOracle {
                     + nbt.buildResult().getShortOr("Health", (short)-1) + ","
                     + (entity instanceof net.minecraft.world.entity.vehicle.VehicleEntity v
                             ? Float.floatToIntBits(v.getDamage()) : 0) + ","
-                    + (level.getBlockState(powder).is(Blocks.POWDER_SNOW) ? 1 : 0) + "]");
+                    + (level.getBlockState(powder).is(Blocks.POWDER_SNOW) ? 1 : 0) + ","
+                    + (level.getBlockState(pos).is(Blocks.POWDER_SNOW) ? 1 : 0) + "]");
             if (watchFlakes) snowFrames.add("[" + levelSeed(level) + "," + jsonStrings(level.snowflakes.take()) + "]");
             entity.syncVelocity = false;
         }
         String name = kind + "_" + BuiltInRegistries.BLOCK.getKey(block).getPath();
-        if (snow) name += "_snow_damage_" + (int) initialDamage;
+        name += suffix;
         out.write("{\"type\":\"contact\",\"name\":" + jsonString(name)
                 + ",\"id\":" + entity.getId() + ",\"tag\":" + jsonString(tag.toString())
-                + ",\"snow\":" + snow + ",\"damage\":" + initialDamage
+                + ",\"east\":" + (east == null ? 0 : Block.getId(east.defaultBlockState())) + ",\"damage\":" + initialDamage
                 + ",\"block\":" + Block.getId(block.defaultBlockState())
                 + ",\"snowframes\":[" + String.join(",", snowFrames) + "]"
                 + ",\"frames\":[" + String.join(",", frames) + "]}\n");

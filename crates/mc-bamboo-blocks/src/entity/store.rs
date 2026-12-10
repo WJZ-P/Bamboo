@@ -555,6 +555,9 @@ pub struct FallingBlockState {
 /// `ItemEntity` 里别人不读的字段。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ItemState {
+    /// 存档的永久无敌标志。
+    /// Permanent invulnerability from entity data.
+    pub invulnerable: bool,
     pub bob_offs: f32,
     pub roll_velocity: bool,
     pub invulnerable_time: i32,
@@ -853,6 +856,7 @@ impl EntityRow {
                 thrower: private.thrower,
                 target,
                 item_destroy_pending: false,
+                invulnerable: private.invulnerable,
                 invulnerable_time: private.invulnerable_time,
                 silent,
             }),
@@ -1031,6 +1035,7 @@ impl Entity {
                 thrower: private.thrower,
                 target: *target,
                 item_destroy_pending: false,
+                invulnerable: private.invulnerable,
                 invulnerable_time: private.invulnerable_time,
                 silent: *silent,
             }),
@@ -1196,6 +1201,7 @@ impl Entity {
                 KindState::Item(ItemState {
                     bob_offs: data.bob_offs,
                     roll_velocity: data.roll_velocity,
+                    invulnerable: data.invulnerable,
                     invulnerable_time: data.invulnerable_time,
                     thrower: data.thrower,
                 }),

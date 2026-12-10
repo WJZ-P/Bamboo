@@ -138,6 +138,12 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     );
     put(&mut out, "OnGround", Tag::Byte(i8::from(public.on_ground)));
     let invulnerable = match &state.kind {
+        crate::entity::KindState::Item(data) => data.invulnerable,
+        crate::entity::KindState::ExperienceOrb(data) => data.invulnerable,
+        crate::entity::KindState::EvokerFangs(data) => data.invulnerable,
+        crate::entity::KindState::EyeOfEnder(data) => data.invulnerable,
+        crate::entity::KindState::OminousItemSpawner(data) => data.invulnerable,
+        crate::entity::KindState::AreaEffectCloud(data) => data.invulnerable,
         crate::entity::KindState::Boat(boat) => boat.invulnerable,
         crate::entity::KindState::Minecart(cart) => cart.invulnerable,
         crate::entity::KindState::Painting(painting) => painting.invulnerable,
@@ -981,6 +987,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     },
                     thrower: arrow::uuid_from(tag, "Thrower"),
                     item_destroy_pending: false,
+                    invulnerable: tag::bool_or(tag, "Invulnerable", false),
                     invulnerable_time: tag::int_or(tag, "invulnerable_time", 0),
                     silent: tag::bool_or(tag, "Silent", false),
                 })
@@ -1010,6 +1017,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 EntityKind::OminousItemSpawner(Box::new(
                     crate::entity::ominous_item_spawner::OminousItemSpawner {
                         item,
+                        invulnerable: tag::bool_or(tag, "Invulnerable", false),
                         spawn_item_after_ticks: tag::long_or(tag, "spawn_item_after_ticks", 0),
                     },
                 ))
@@ -1224,6 +1232,10 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
     // it while being built above).
     let invulnerable = tag::bool_or(tag, "Invulnerable", false);
     match &mut entity.kind {
+        EntityKind::ExperienceOrb(data) => data.invulnerable = invulnerable,
+        EntityKind::EvokerFangs(data) => data.invulnerable = invulnerable,
+        EntityKind::EyeOfEnder(data) => data.invulnerable = invulnerable,
+        EntityKind::AreaEffectCloud(data) => data.invulnerable = invulnerable,
         EntityKind::Arrow(arrow) => arrow.invulnerable = invulnerable,
         EntityKind::LlamaSpit(spit) => spit.invulnerable = invulnerable,
         EntityKind::Egg(egg) => egg.invulnerable = invulnerable,
