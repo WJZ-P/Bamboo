@@ -1477,7 +1477,7 @@ fn home_section_key(position: Vec3) -> i64 {
 ///
 /// Whether `uid` is a `Mob` (an armour stand is living but not a `Mob`): a mob row in the
 /// table, or the blast source itself (which may be out of the table during its own tick).
-fn is_mob(world: &World, uid: EntityUid, source: Option<&EntityPublic>) -> bool {
+pub(crate) fn is_mob(world: &World, uid: EntityUid, source: Option<&EntityPublic>) -> bool {
     let mob_type = match source.filter(|source| source.uid == uid) {
         Some(source) => source.kind.mob_type(),
         None => world

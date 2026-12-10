@@ -5281,11 +5281,9 @@ impl<'a> World<'a> {
         if matches!(entity.kind, crate::entity::EntityKind::Item(_)) {
             self.level.put_entity(entity);
             let griefing_blocked = !self.block_game_rules().mob_griefing
-                && source.attacker.is_some_and(|uid| {
-                    self.level
-                        .entity_public(uid)
-                        .is_some_and(|actor| actor.kind.mob_type().is_some())
-                });
+                && source
+                    .attacker
+                    .is_some_and(|uid| crate::entity::explosion::is_mob(self, uid, None));
             return crate::entity::item::hurt_and_push(
                 self,
                 id,
@@ -5389,10 +5387,13 @@ impl<'a> World<'a> {
                         * entity.random.next_double()
                         * 1.5
                         * speed_sqr.sqrt().min(5.0)) as f32;
-                let exploding = Box::new(entity.clone().split().public);
                 entity.discard();
                 self.depart_taken_entity(&entity);
-                self.explode_minecart(pos, radius, exploding, source.attacker);
+                // 爆炸引用移除前的来源状态；此时整行已离表，可直接消耗。
+                // The blast sees the pre-removal source. Consume the departed row for that snapshot.
+                let mut exploding = entity.split().public;
+                exploding.removed = false;
+                self.explode_minecart(pos, radius, Box::new(exploding), source.attacker);
                 return true;
             }
             if cart.fuse >= 0 {
