@@ -2517,77 +2517,10 @@ impl EntityStore {
         (uids, rows, states)
     }
 
-    /// 官方 `EntitySectionStorage` 的分区遍历顺序：`SectionPos.asLong` 升序。
-    /// 打包顺序是 `x << 42 | z << 20 | y`，所以外层 x、中层 z、内层 y；段内
-    /// `ClassInstanceMultiMap` 是加入顺序，等价 uid 升序。`getEntitiesOfClass`
-    /// 用这个顺序建列表，再由 `nextInt(list.size())` 挑一个。
-    ///
-    /// Vanilla `EntitySectionStorage` order: ascending packed `SectionPos.asLong`
-    /// (`x << 42 | z << 20 | y`), then insertion order within a section.
+    /// 按实体所在段遍历相交的碰撞盒，每个实体访问一次。
+    /// Visit each intersecting entity once, in home section order.
     pub fn for_each_in_section_order(&self, area: Aabb, visit: &mut dyn FnMut(&EntityPublic)) {
-        let (first, last) = section_range(&area);
-        // 只遍历真的登记过的段，按官方的打包键排序（负数坐标也按打包后的值）。
-        //
-        // 跨段的实体每一段都登记一次，这里每段各访问一次，所以访问次数取决于取了哪些段。
-        // 以前取的是字典序区间 `first..=last`，比段盒子多出一条带；带上那些段里如果有和
-        // `area` 相交的实体（它的碰撞盒伸出了段盒子），它会被多访问几次。先只取盒子里的
-        // 段，碰到这种实体再退回字典序区间，访问的序列和以前逐项相同。
-        //
-        // An entity spanning sections is registered, and visited, once per
-        // section, so the visit sequence depends on which sections are read.
-        // The old code read the lexicographic range `first..=last`, a band wider
-        // than the section box; an entity in that band whose box reaches into
-        // `area` was visited extra times. Read the box first and fall back to
-        // the lexicographic range when such an entity exists, so the sequence
-        // stays exactly the same as before.
-        let mut keys: Vec<(i64, (i32, i32, i32))> = Vec::new();
-        let mut spills = false;
-        self.for_each_grid_section_in(first, last, &mut |&key, rows| {
-            keys.push((section_key(key), key));
-            spills = spills
-                || rows.iter().any(|&row| {
-                    let bounds = self.boxes[row].bounds;
-                    self.slots.get(row).and_then(Option::as_ref).is_some()
-                        && bounds.intersects(area)
-                        && spills_into_band(bounds, first, last)
-                });
-        });
-        if spills {
-            keys = self
-                .grid
-                .iter()
-                .filter(|&(&key, _)| key >= first && key <= last)
-                .map(|(&key, rows)| {
-                    note_grid_rows_read(rows.len());
-                    (section_key(key), key)
-                })
-                .collect();
-        }
-        keys.sort_by_key(|(packed, key)| (*packed, *key));
-        keys.dedup_by_key(|(packed, _)| *packed);
-        for (_, key) in keys {
-            let Some(rows) = self.grid.get(&key) else {
-                continue;
-            };
-            let mut candidates: Vec<(EntityUid, usize)> = rows
-                .as_slice()
-                .iter()
-                .copied()
-                .filter_map(|row| {
-                    let entry = self.slots.get(row)?.as_ref()?;
-                    Some((entry.public.uid, row))
-                })
-                .collect();
-            candidates.sort_unstable_by_key(|(uid, _)| *uid);
-            for (_, row) in candidates {
-                let Some(entry) = self.slots.get(row).and_then(|slot| slot.as_ref()) else {
-                    continue;
-                };
-                if self.boxes[row].bounds.intersects(area) {
-                    visit(&entry.public);
-                }
-            }
-        }
+        self.for_each_row_by_home_section(area, None, &mut |row| visit(&row.public));
     }
 
     /// 官方 `Level.getEntities(EntityTypeTest, AABB, ...)`（`getEntitiesOfClass` 也走它）
@@ -2599,7 +2532,7 @@ impl EntityStore {
     /// 段范围是 `area` 的 x / z 各外扩 2 格、y 往下 4 格往上 0 格（碰撞箱伸出这个范围的
     /// 特大实体会漏掉，官方也漏）；外层段 x 升序，同一个 x 里按 `SectionPos.asLong` 升序
     /// （负的 z / y 排在正的后面），合起来就是有符号打包键升序。段内是实体进段的先后，
-    /// 这里和 [`Self::for_each_in_section_order`] 一样用 uid 升序近似。候选从空间索引里取
+    /// 这里用 uid 升序近似。候选从空间索引里取
     /// （实体登记在碰撞箱盖到的每一段，相交的一定在 `area` 的段盒子里），只读过了碰撞箱
     /// 筛选的那几行。
     ///
@@ -2614,8 +2547,8 @@ impl EntityStore {
     /// down and 0 up (an oversized entity whose box reaches in from further away is
     /// missed, as in vanilla); sections go by x ascending, then by `SectionPos.asLong`
     /// within one x (negative z / y after positive), which together is ascending signed
-    /// packed key. Within a section vanilla keeps the order entities entered it; like
-    /// [`Self::for_each_in_section_order`] this uses ascending uid instead. Candidates
+    /// packed key. Within a section vanilla keeps the order entities entered it; here
+    /// ascending uid approximates insertion order. Candidates
     /// come from the spatial index (an entity is registered in every section its box
     /// touches, so one meeting `area` is in the section box of `area`), and only rows
     /// that pass the box filter are read.
@@ -4589,20 +4522,6 @@ fn preserved_chunk(tag: &Tag) -> ChunkPos {
     ChunkPos::new(x.floor() as i32 >> 4, z.floor() as i32 >> 4)
 }
 
-/// 一个盒子可能跨多个 16³ 段，每一段都要登记，范围查询才不会漏。
-fn sections_of(bounds: Aabb) -> Vec<(i32, i32, i32)> {
-    let (first, last) = section_range(&bounds);
-    let mut keys = Vec::new();
-    for x in first.0..=last.0 {
-        for y in first.1..=last.1 {
-            for z in first.2..=last.2 {
-                keys.push((x, y, z));
-            }
-        }
-    }
-    keys
-}
-
 /// [`EntityStore::for_each_grid_section_in`] 的访问回调：段键和这一段登记的行。
 ///
 /// The visitor of [`EntityStore::for_each_grid_section_in`]: a section key and its rows.
@@ -4613,21 +4532,6 @@ fn in_section_box(key: (i32, i32, i32), first: (i32, i32, i32), last: (i32, i32,
     (first.0..=last.0).contains(&key.0)
         && (first.1..=last.1).contains(&key.1)
         && (first.2..=last.2).contains(&key.2)
-}
-
-/// 碰撞盒 `bounds` 登记的段里，有没有落在字典序区间 `first..=last` 里、却不在段盒子里的。
-/// [`EntityStore::for_each_in_section_order`] 据此判断只读段盒子会不会少访问。
-///
-/// Whether `bounds` is registered in a section inside the lexicographic range
-/// `first..=last` but outside the section box.
-fn spills_into_band(bounds: Aabb, first: (i32, i32, i32), last: (i32, i32, i32)) -> bool {
-    let (low, high) = section_range(&bounds);
-    if in_section_box(low, first, last) && in_section_box(high, first, last) {
-        return false;
-    }
-    sections_of(bounds)
-        .into_iter()
-        .any(|key| (first..=last).contains(&key) && !in_section_box(key, first, last))
 }
 
 #[cfg(test)]
@@ -5782,34 +5686,34 @@ mod grid_box_tests {
         found
     }
 
-    /// 以前的 `for_each_in_section_order`，`box_only` 时只取段盒子里的段。
-    fn section_order_reference(store: &EntityStore, area: Aabb, box_only: bool) -> Vec<i32> {
-        let (first, last) = section_range(&area);
-        let mut keys: Vec<(i64, (i32, i32, i32))> = store
-            .grid
-            .iter()
-            .filter(|&(&key, _)| key >= first && key <= last)
-            .filter(|(key, _)| !box_only || in_section_box(**key, first, last))
-            .map(|(&key, _)| (section_key(key), key))
-            .collect();
-        keys.sort_by_key(|(packed, key)| (*packed, *key));
-        keys.dedup_by_key(|(packed, _)| *packed);
-        let mut seen = Vec::new();
-        for (_, key) in keys {
-            let mut candidates: Vec<(i32, usize)> = store.grid[&key]
-                .as_slice()
-                .iter()
-                .filter_map(|&row| Some((store.slots.get(row)?.as_ref()?.public.uid, row)))
-                .collect();
-            candidates.sort_unstable_by_key(|(uid, _)| *uid);
-            for (uid, row) in candidates {
-                let entry = store.slots[row].as_ref().unwrap();
-                if entry.public.bounding_box().intersects(area) {
-                    seen.push(uid);
+    /// 逐实体全表筛选并排序，独立于空间索引。
+    /// Scan and sort the full table independently of the spatial index.
+    fn section_order_reference(store: &EntityStore, area: Aabb) -> Vec<i32> {
+        let scan = Aabb::new(
+            area.min_x - 2.0,
+            area.min_y - 4.0,
+            area.min_z - 2.0,
+            area.max_x + 2.0,
+            area.max_y,
+            area.max_z + 2.0,
+        );
+        let (low, high) = section_range(&scan);
+        let mut found = Vec::new();
+        for entry in store.slots.iter().flatten() {
+            if entry.public.bounding_box().intersects(area) {
+                let pos = entry.public.block_position();
+                let home = (
+                    pos.x.div_euclid(16),
+                    pos.y.div_euclid(16),
+                    pos.z.div_euclid(16),
+                );
+                if in_section_box(home, low, high) {
+                    found.push((section_key(home), entry.public.uid));
                 }
             }
         }
-        seen
+        found.sort_unstable();
+        found.into_iter().map(|(_, uid)| uid).collect()
     }
 
     fn rows_read(read: impl FnOnce()) -> usize {
@@ -5821,16 +5725,9 @@ mod grid_box_tests {
     /// 方案 2：空间索引按三维段盒子取段。2000 头牛摊在 400 × 400 格、站在 y = 63（碰撞盒
     /// 跨 y = 64 的段界），再加几个跨段的物品，用一大批随机查询盒比较：
     /// `for_each_in`、`for_each_of_types_in` 和以前按字典序区间取的结果逐项相同，
-    /// `for_each_in_section_order` 的访问序列（含跨段实体的重复访问）也逐项相同；
-    /// `grid_rows_in` 取出的行数大幅下降。改坏确认：把 `spills_into_band` 恒返回假，
-    /// 按段顺序的比较失败。
+    /// 按段访问的顺序和次数与逐实体全表筛选逐项相同，`grid_rows_in` 取出的行数大幅下降。
     ///
-    /// Plan 2: the spatial index reads the section box. 2000 cows over 400 × 400
-    /// blocks standing at y = 63 (their boxes cross y = 64), plus items spanning
-    /// section borders, against many random query boxes: the results of
-    /// `for_each_in` and `for_each_of_types_in` match the old lexicographic
-    /// range exactly, the visit sequence of `for_each_in_section_order` matches
-    /// too (repeated visits included), and `grid_rows_in` reads far fewer rows.
+    /// Check the section walk against a full entity scan and count rows read by the grid.
     #[test]
     fn box_scans_match_the_lexicographic_range_and_read_fewer_rows() {
         use mc_bamboo_data::registries::entity_type as ids;
@@ -5873,13 +5770,14 @@ mod grid_box_tests {
         areas.push(Aabb::new(-1.0e6, -64.0, -1.0e6, 1.0e6, 320.0, 1.0e6));
         areas.push(Aabb::new(-1.0e6, 62.5, -3.0, 1.0e6, 64.5, 3.0));
 
-        let (mut old_read, mut new_read, mut found, mut repeats) = (0, 0, 0, 0);
+        let (mut old_read, mut new_read, mut found, mut overlapping_rows) = (0, 0, 0, 0);
         for &area in &areas {
             let (_, read) = lexicographic_rows(&store, area);
             old_read += read;
-            new_read += rows_read(|| {
-                store.grid_rows_in(area);
-            });
+            let mut unique_rows = 0;
+            let raw_rows = rows_read(|| unique_rows = store.grid_rows_in(area).len());
+            new_read += raw_rows;
+            overlapping_rows += raw_rows - unique_rows;
 
             let mut seen = Vec::new();
             store.for_each_in(area, &mut |public| seen.push(public.uid));
@@ -5897,22 +5795,18 @@ mod grid_box_tests {
 
             let mut seen = Vec::new();
             store.for_each_in_section_order(area, &mut |public| seen.push(public.uid));
-            let old = section_order_reference(&store, area, false);
-            assert_eq!(seen, old, "{area:?}");
-            if section_order_reference(&store, area, true) != old {
-                repeats += 1;
-            }
+            assert_eq!(seen, section_order_reference(&store, area), "{area:?}");
         }
         println!(
             "rows read: lexicographic {old_read}, box {new_read}; {found} hits; \
-             {repeats} section-order queries needed the fallback"
+             {overlapping_rows} repeated row references"
         );
         assert!(found > 0);
         assert!(
             new_read * 3 < old_read,
             "box {new_read} vs lexicographic {old_read}"
         );
-        assert!(repeats > 0, "这批查询要碰到需要退回字典序区间的情形");
+        assert!(overlapping_rows > 0, "这批查询要碰到跨段重复登记的实体");
     }
 
     /// 参考写法：整表按 uid 排好，逐个访问，`visit` 返回真的够 `limit` 个就停。

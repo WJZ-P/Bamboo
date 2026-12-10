@@ -181,7 +181,11 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.level.entity.EntityLookup;
+import net.minecraft.world.level.entity.EntitySectionStorage;
 import net.minecraft.world.level.entity.LevelEntityGetter;
+import net.minecraft.world.level.entity.LevelEntityGetterAdapter;
+import net.minecraft.world.level.entity.Visibility;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.gamerules.GameRule;
@@ -43950,7 +43954,9 @@ public final class MobOracle {
     private static int playThunder(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         if (only == null || only.startsWith("thunder_target")) {
-            cases += playThunderTarget(official, out);
+            for (String name : List.of("thunder_target_sections", "thunder_target_straddling")) {
+                if (only == null || name.startsWith(only)) cases += playThunderTarget(official, out, name);
+            }
         }
         if (only == null || only.startsWith("thunder_hit")) {
             cases += playThunderHit(official, out, only);
@@ -44170,8 +44176,8 @@ public final class MobOracle {
         return written;
     }
 
-    /** `findLightningTargetAround` 的活物列表顺序：四头牛在三个不同实体段里。 */
-    private static int playThunderTarget(Official official, Writer out) throws Exception {
+    /** `findLightningTargetAround` 的活物列表顺序：整段内和跨段的牛都只各占一个名额。。 */
+    private static int playThunderTarget(Official official, Writer out, String name) throws Exception {
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.nextId = FIRST_ID;
@@ -44179,7 +44185,13 @@ public final class MobOracle {
         level.spawned = new ArrayList<>();
         level.tracked = new ArrayList<>();
         level.injectedCanSeeSky = true;
-        level.getRandom().setSeed(1L);
+        boolean straddling = name.endsWith("_straddling");
+        // 第一次取 31 位是 Integer.MAX_VALUE：nextInt(2) 直接返回，nextInt(3) 要重取。
+        // The first 31 bits are Integer.MAX_VALUE: bound 2 accepts, bound 3 retries.
+        long seed = straddling ? 116012468844318L : 1L;
+        var storage = new EntitySectionStorage<>(Entity.class, ignored -> Visibility.TICKING);
+        var lookup = new EntityLookup<Entity>();
+        level.sectionEntities = new LevelEntityGetterAdapter<>(lookup, storage);
         for (int x = -8; x <= 24; x++) {
             for (int z = -8; z <= 8; z++) {
                 level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.GRASS_BLOCK.defaultBlockState());
@@ -44195,8 +44207,9 @@ public final class MobOracle {
                     .append(pos.getZ()).append(',').append(Block.getId(level.blocks.get(keys[i]))).append(']');
         }
         blockJson.append(']');
-        // 三头牛分处三个 16³ 实体段；用同一种生物避免类序遍历的差。
-        double[][] at = {{0.5, 64.0, 0.5}, {1.5, 64.0, 0.5}, {17.5, 64.0, 0.5}, {18.5, 64.0, 0.5}};
+        double[][] at = straddling
+                ? new double[][] {{15.9, 64.0, 2.5}, {17.5, 64.0, 2.5}}
+                : new double[][] {{0.5, 64.0, 0.5}, {1.5, 64.0, 0.5}, {17.5, 64.0, 0.5}, {18.5, 64.0, 0.5}};
         StringBuilder mobs = new StringBuilder("[");
         for (int i = 0; i < at.length; i++) {
             if (i > 0) mobs.append(',');
@@ -44206,7 +44219,8 @@ public final class MobOracle {
             setRandom(cow, 900L + i);
             cow.snapTo(at[i][0], at[i][1], at[i][2], 0.0F, 0.0F);
             cow.setNoAi(true);
-            level.tracked.add(cow);
+            lookup.add(cow);
+            storage.getOrCreateSection(net.minecraft.core.SectionPos.asLong(cow.blockPosition())).add(cow);
             mobs.append('[').append(Double.doubleToRawLongBits(at[i][0])).append(',')
                     .append(Double.doubleToRawLongBits(at[i][1])).append(',')
                     .append(Double.doubleToRawLongBits(at[i][2])).append(",0,")
@@ -44216,14 +44230,17 @@ public final class MobOracle {
         // `findLightningTargetAround` 是 protected，用反射调。 rolled 是 chunk (0,0) 的一格。
         Method find = ServerLevel.class.getDeclaredMethod("findLightningTargetAround", BlockPos.class);
         find.setAccessible(true);
-        BlockPos rolled = new BlockPos(8, 64, 0);
+        BlockPos rolled = straddling ? new BlockPos(15, 64, 2) : new BlockPos(8, 64, 0);
+        BlockPos top = level.getHeightmapPos(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, rolled);
+        AABB area = AABB.encapsulatingFullBlocks(top, top.atY(level.getMaxY() + 1)).inflate(3.0);
+        int candidates = level.getEntitiesOfClass(LivingEntity.class, area,
+                mob -> mob.isAlive() && level.canSeeSky(mob.blockPosition())).size();
+        level.getRandom().setSeed(seed);
         BlockPos target = (BlockPos) find.invoke(level, rolled);
-        int candidates = 0;
-        for (double[] one : at) {
-            if (Math.abs(one[0] - 8.5) <= 4.0 && Math.abs(one[2] - 0.5) <= 4.0) candidates++;
-        }
-        out.write("{\"type\":\"thunderTarget\",\"name\":\"thunder_target_sections\""
-                + ",\"firstId\":" + FIRST_ID + ",\"seed\":1,\"rolled\":[8,64,0]"
+        if (straddling && (candidates != 2 || target.getX() != 17)) throw new IllegalStateException(name);
+        out.write("{\"type\":\"thunderTarget\",\"name\":" + jsonString(name)
+                + ",\"firstId\":" + FIRST_ID + ",\"seed\":" + seed
+                + ",\"rolled\":[" + rolled.getX() + ",64," + rolled.getZ() + "]"
                 + ",\"blocks\":" + blockJson + ",\"mobs\":" + mobs
                 + ",\"target\":[" + target.getX() + "," + target.getY() + "," + target.getZ() + "]"
                 + ",\"randomSeed\":" + levelSeed(level) + ",\"candidates\":" + candidates + "}\n");
@@ -46628,8 +46645,11 @@ public final class MobOracle {
             return List.of();
         }
 
+        private LevelEntityGetter<Entity> sectionEntities;
+
         @Override
         protected LevelEntityGetter<Entity> getEntities() {
+            if (sectionEntities != null) return sectionEntities;
             return new TrackedEntities(tracked, explosionDepth > 0);
         }
 
