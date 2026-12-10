@@ -78,6 +78,8 @@ pub(super) struct PlayerEventsCase {
     /// Each scene entity's `[age, age locked, persistent]` per tick, when the scene has `hear`.
     #[serde(default)]
     ages: Vec<Vec<[i32; 3]>>,
+    #[serde(default, rename = "mobStates")]
+    mob_states: Vec<Vec<[i32; 9]>>,
     /// 场景有 `hear` 时每刻每名玩家的 `[主手物品, 数量, 副手物品, 数量]`。
     /// Each player's `[main hand item, count, off hand item, count]` per tick, when the scene
     /// has `hear`.
@@ -303,6 +305,15 @@ impl Report {
                         tick.freeze_packets
                     ));
                 }
+            }
+            if let Some(states) = case.mob_states.get(index)
+                && states != &tick.mob_states
+            {
+                self.mismatch(format!(
+                    "{name} tick {}: official mobs {states:?}, bamboo {:?}",
+                    index + 1,
+                    tick.mob_states
+                ));
             }
             if case.scene.get("hear").is_some() {
                 let ages = case.ages.get(index).map_or(&[][..], Vec::as_slice);

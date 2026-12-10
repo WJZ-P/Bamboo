@@ -25,6 +25,9 @@ use crate::{
     world::World,
 };
 
+mod offspring;
+pub(crate) use offspring::spawn_from_egg;
+
 /// 官方 `EntitySpawnReason` 里牛用得到的几种。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnReason {
@@ -768,50 +771,6 @@ pub fn finalize_spawn_with_group(
 
 /// `AgeableMob.getBabyStartAge()`。
 pub(crate) const BABY_START_AGE: i32 = -24000;
-
-/// 用刷怪蛋生出同类型幼崽。设置幼年、定位到亲本、应用物品组件，
-/// 跳过 `finalizeSpawn`。
-///
-/// Spawn an offspring from a matching egg for species whose `getBreedOffspring`
-/// directly creates the same type. Set the baby age, place it at the parent and
-/// apply the item components without running `finalizeSpawn`.
-pub(crate) fn spawn_same_type_offspring_from_egg(
-    world: &mut World,
-    me: &Entity,
-    kind: MobType,
-    request: &super::interact::MobInteractRequest,
-) -> Option<super::interact::MobInteraction> {
-    use mc_bamboo_data::registries::data_component_type as kinds;
-    use mc_bamboo_protocol::components::{ComponentValue, defaults};
-
-    let held = &request.held;
-    let patch = held.patch();
-    let resolve = |component| defaults::resolve(held.item, &patch, component);
-    if !matches!(
-        resolve(kinds::ENTITY_DATA),
-        Some(ComponentValue::EntityData(data)) if data.kind == kind.entity_type()
-    ) {
-        return None;
-    }
-    let mut child = world.prepare_entity(Entity::by_mob_type(kind, me.position));
-    child.with_mob(|baby, mob| living::set_age(baby, mob, mob.baby_start_age()));
-    snap_to(&mut child, me.position, 0.0, 0.0);
-    child.with_mob(|_, mob| {
-        if let Some(ComponentValue::CustomName(name)) = resolve(kinds::CUSTOM_NAME) {
-            mob.custom_name = Some(name.tag().clone());
-        }
-        if let Some(ComponentValue::CustomData(data)) = resolve(kinds::CUSTOM_DATA) {
-            mob.passthrough
-                .push(("data".into(), mc_bamboo_nbt::Tag::Compound(data.clone())));
-        }
-    });
-    world.add_prepared_entity(child);
-    Some(super::interact::MobInteraction {
-        result: crate::InteractionResult::SuccessServer,
-        shrink_held: !request.creative,
-        ..super::interact::MobInteraction::pass()
-    })
-}
 
 fn finalize_spawn_in_group(
     world: &mut World,

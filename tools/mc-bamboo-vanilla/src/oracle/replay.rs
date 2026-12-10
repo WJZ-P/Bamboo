@@ -1259,6 +1259,7 @@ pub fn replay(
                 sync_position: false,
                 outside_sync: Default::default(),
                 shared_burning: false,
+                ticks_frozen: 0,
                 vehicle: None,
                 boarding_cooldown: 0,
             });
@@ -1537,6 +1538,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             // 生物对玩家的伤害意图不属于方块题，游戏层单独处理。
             | Effect::RidingEvents(_)
             | Effect::StartedRiding { .. }
+            | Effect::TransferPlayerRide { .. }
             | Effect::PassengerFall { .. }
             | Effect::UpdateSleepingPlayerList
             | Effect::ResolveThrownPickup { .. }
@@ -1747,6 +1749,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::OpenCommandBlock { .. }
             | Effect::RidingEvents(_)
             | Effect::StartedRiding { .. }
+            | Effect::TransferPlayerRide { .. }
             | Effect::PassengerFall { .. }
             | Effect::UpdateSleepingPlayerList
             | Effect::ResolveThrownPickup { .. }

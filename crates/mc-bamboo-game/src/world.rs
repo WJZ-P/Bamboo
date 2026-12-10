@@ -580,6 +580,7 @@ pub(crate) struct Master {
     /// entities and players waiting to change dimension. A skeleton for now;
     /// the dimension-change and portal tasks fill it in.
     pub(crate) dim_transits: transits::Transits,
+    pending_poi_releases: Vec<mc_bamboo_blocks::entity::mob::villager::RememberedPoi>,
     /// 目标岛正在线程上运行时，保留已解析出玩家的拾取事件。
     /// Keep resolved pickup events while the recipient's island is running.
     remote_pickups: Vec<(DimId, crate::advancement_triggers::PendingEvent)>,
@@ -1066,6 +1067,7 @@ impl World {
                     .map(JoinServerData::frame)
                     .unwrap_or_default(),
                 dim_transits: transits::Transits::default(),
+                pending_poi_releases: Vec::new(),
                 remote_pickups: Vec::new(),
                 ticket_centers: std::collections::BTreeMap::new(),
                 ender_pearl_tickets: PerDim::default(),

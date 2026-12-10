@@ -885,8 +885,9 @@ impl Entity {
                 && super::item::fluid_box(world, pos, state.fluid())
                     .is_some_and(|bounds| self.collided_with_shape_moving_from(from, to, &[bounds]))
             {
-                triggers.has_fire_damage = true;
+                triggers.contact_kind = ContactKind::FireDamage;
                 triggers.contact.advance_step(iteration);
+                triggers.contact.apply(InsideEffect::ClearFreeze);
                 triggers.contact.apply(InsideEffect::LavaIgnite);
                 triggers.contact.run_after(
                     InsideEffect::LavaIgnite,
@@ -897,8 +898,9 @@ impl Entity {
                 visited.push(pos);
                 if fire_contact {
                     if state.is_a(BlockAncestor::BaseFireBlock) {
-                        triggers.has_fire_damage = true;
+                        triggers.contact_kind = ContactKind::FireDamage;
                         triggers.contact.advance_step(iteration);
+                        triggers.contact.apply(InsideEffect::ClearFreeze);
                         triggers.contact.apply(InsideEffect::FireIgnite);
                         triggers.contact.run_after(
                             InsideEffect::FireIgnite,
@@ -930,6 +932,11 @@ impl Entity {
                     }
                 }
                 if state.is(blocks::POWDER_SNOW) && !matches!(self.kind, EntityKind::Mob(_)) {
+                    if triggers.contact_kind == ContactKind::None {
+                        triggers.contact_kind = ContactKind::Freeze;
+                    }
+                    triggers.contact.advance_step(iteration);
+                    triggers.contact.apply(InsideEffect::Freeze);
                     let mut known = self.delta;
                     if boat
                         && let Some(&rider) = self.passengers.first()
@@ -1160,7 +1167,7 @@ impl From<InsideEffect> for Contact {
 #[derive(Debug, Default)]
 pub(crate) struct InsideTriggers {
     contact: StepCollector<Contact>,
-    pub(super) has_fire_damage: bool,
+    contact_kind: ContactKind,
     cells: Vec<(BlockPos, BlockState)>,
     portals: Vec<(BlockPos, PortalKind)>,
     sculk_sensor_step: Option<BlockPos>,
@@ -1184,9 +1191,24 @@ pub(crate) struct InsideTriggers {
     cactus_hits: u32,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ContactKind {
+    #[default]
+    None,
+    Freeze,
+    FireDamage,
+}
+
 impl InsideTriggers {
+    /// 船需要先装回局部状态才能处理火焰伤害。
+    /// A boat must restore its local state before applying fire damage.
+    pub(super) fn has_fire_damage(&self) -> bool {
+        self.contact_kind == ContactKind::FireDamage
+    }
+
     fn finish_fire_contact(&mut self, me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
         let fire_before = me.remaining_fire_ticks;
+        let was_freezing = me.ticks_frozen > 0;
         let immune = fire_immune(me);
         let can_burn = !immune && !matches!(me.kind, EntityKind::WitherSkull(_));
         let mut killed = false;
@@ -1195,6 +1217,16 @@ impl InsideTriggers {
         }
         for action in self.contact.take_actions() {
             match action {
+                Contact::Effect(InsideEffect::Freeze) => {
+                    if !mc_bamboo_data::in_tag(
+                        "minecraft:entity_type",
+                        "minecraft:freeze_immune_entity_types",
+                        me.kind.entity_type(),
+                    ) {
+                        me.ticks_frozen = me.ticks_frozen.wrapping_add(1).min(140);
+                    }
+                }
+                Contact::Effect(InsideEffect::ClearFreeze) => me.ticks_frozen = 0,
                 Contact::Effect(InsideEffect::FireIgnite) if !immune => {
                     if me.remaining_fire_ticks < 0 {
                         me.remaining_fire_ticks += 1;
@@ -1285,7 +1317,9 @@ impl InsideTriggers {
         if me.remaining_fire_ticks > 0 && super::minecart::in_rain(me, ctx.blocks()) {
             me.remaining_fire_ticks = 0;
         }
-        if can_burn && fire_before > 0 && me.remaining_fire_ticks <= 0 {
+        if (can_burn && fire_before > 0 && me.remaining_fire_ticks <= 0)
+            || (was_freezing && me.ticks_frozen <= 0)
+        {
             let pitch = 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4;
             ctx.emit(Command::ProjectileExtinguished { pitch }, me);
         }
@@ -1359,8 +1393,8 @@ impl InsideTriggers {
                 _ => {}
             }
         }
-        (self.has_fire_damage || me.remaining_fire_ticks != 0)
-            && has_fire_contact(&me.kind)
+        (self.contact_kind != ContactKind::None
+            || (me.remaining_fire_ticks != 0 && has_fire_contact(&me.kind)))
             && !me.removed
             && self.finish_fire_contact(me, ctx)
     }

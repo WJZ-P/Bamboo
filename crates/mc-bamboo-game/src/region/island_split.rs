@@ -643,6 +643,7 @@ impl Region {
             crafted_maps: Vec::new(),
             riding_global_effects: Vec::new(),
             remote_advancements: Vec::new(),
+            remote_poi_releases: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
@@ -953,6 +954,7 @@ impl Region {
             crafted_maps,
             riding_global_effects,
             remote_advancements,
+            remote_poi_releases,
             dimension_requests,
             dimension_departures,
             sound_effects: _,
@@ -994,6 +996,7 @@ impl Region {
         self.crafted_maps.extend(crafted_maps);
         self.riding_global_effects.extend(riding_global_effects);
         self.remote_advancements.extend(remote_advancements);
+        self.remote_poi_releases.extend(remote_poi_releases);
         self.dimension_requests.extend(dimension_requests);
         self.dimension_departures.extend(dimension_departures);
         self.chunks

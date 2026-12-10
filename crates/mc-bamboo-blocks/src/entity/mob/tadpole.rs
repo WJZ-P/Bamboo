@@ -201,19 +201,18 @@ pub(super) fn set_age(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, a
 /// `ConversionType.SINGLE` does (no equipment, pick-up flag not preserved), then run
 /// `afterConversion`: `finalizeSpawn(CONVERSION)`, `setPersistenceRequired` and
 /// `fudgePositionAfterSizeChange`.
-pub(crate) fn apply_grow_up(me: &Entity, from: &Mob, world: &mut World) {
+pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) {
     let mut frog = world.prepare_entity(Entity::by_mob_type(MobType::Frog, Vec3::default()));
-    spawn::snap_to(&mut frog, me.position, me.y_rot, from.x_rot);
-    frog.delta = me.delta;
-    frog.fall_distance = me.fall_distance;
-    frog.on_ground = me.on_ground;
-    frog.with_mob(|_, mob| {
-        mob.fall_flying = from.fall_flying;
-        mob.last_hurt_by_player_memory_time = from.last_hurt_by_player_memory_time;
-        mob.hurt_time = from.hurt_time;
-        mob.y_body_rot = from.y_body_rot;
-        super::conversion::copy_common(from, mob, false);
-    });
+    super::conversion::copy_single(
+        me,
+        from,
+        &mut frog,
+        super::conversion::ConversionParams {
+            keep_equipment: false,
+            preserve_can_pick_up_loot: false,
+        },
+    );
+    super::conversion::transfer_single_links(world, me, &mut frog);
     let biome = world.biome_id(frog.block_position());
     spawn::finalize_cow(MobType::Frog, &mut frog, biome, world.random(), &mut None);
     frog.with_mob(|_, mob| mob.persistence_required = true);

@@ -478,6 +478,14 @@ pub(crate) fn apply_other(world: &mut World, target: EntityUid, op: OtherOp) {
     });
 }
 
+/// 设置摇头计数并返回拒绝声的音高。静音村民照样取数。
+/// Set the head-shake counter and return the refusal pitch. Silent villagers still draw it.
+pub fn set_unhappy(entity: &mut Entity, mob: &mut super::Mob) -> Option<f32> {
+    mob.villager.unhappy = 40;
+    let pitch = super::living::voice_pitch(entity, mob);
+    (!mob.silent).then_some(pitch)
+}
+
 /// 幼崽的品种从哪里来（`Villager.getBreedOffspring` 的三支）。
 ///
 /// Where the child's type comes from (the three branches of `Villager.getBreedOffspring`).
@@ -1734,6 +1742,26 @@ pub fn poi_memory_mask(profession: i32, memory: MemoryType) -> u32 {
     }
 }
 
+/// 归还时按记忆的维度和职业筛选原来的 POI。 / A remembered POI and its allowed types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RememberedPoi {
+    /// 记忆的维度。 / Dimension stored in the memory.
+    pub dimension: mc_bamboo_core::DimId,
+    /// 记忆的方块坐标。 / Remembered block position.
+    pub pos: mc_bamboo_core::BlockPos,
+    /// 此记忆允许的 POI 类型。 / Allowed POI types for this memory.
+    pub mask: u32,
+}
+
+impl RememberedPoi {
+    /// 目标格是否仍是要归还的类型。 / Whether the current POI still matches the memory.
+    pub fn matches(self, kind: u8) -> bool {
+        self.mask
+            .checked_shr(u32::from(kind))
+            .is_some_and(|bits| bits & 1 != 0)
+    }
+}
+
 /// `Villager.releasePoi(MemoryModuleType)`：从指定记忆表查 `GlobalPos`，若该处仍是对应
 /// POI 类型则归还一张票。
 ///
@@ -1753,15 +1781,25 @@ pub fn release_poi_from_memories(
     let Some(gp) = memories.global_pos(memory) else {
         return;
     };
-    if gp.dimension != ctx.blocks().dimension().key {
-        return;
-    }
-    if ctx
-        .blocks()
-        .poi_type_at(gp.pos)
-        .is_some_and(|kind| (mask & (1_u32 << kind)) != 0)
-    {
-        ctx.emit(crate::entity::ctx::Command::PoiRelease { pos: gp.pos }, me);
+    release_remembered_poi(me, ctx, gp, mask);
+}
+
+/// 归还前由持有目标区块的一方重查类型。 / The target column checks its current POI type.
+pub(super) fn release_remembered_poi(
+    me: &mut Entity,
+    ctx: &mut dyn crate::entity::ctx::EntityCtx,
+    gp: &GlobalPos,
+    mask: u32,
+) {
+    if let Some(dimension) = mc_bamboo_core::DimId::from_key(&gp.dimension) {
+        ctx.emit(
+            crate::entity::ctx::Command::ReleaseRememberedPoi(RememberedPoi {
+                dimension,
+                pos: gp.pos,
+                mask,
+            }),
+            me,
+        );
     }
 }
 

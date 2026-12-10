@@ -5734,6 +5734,19 @@ impl<'a> World<'a> {
         let now = self.game_time();
         let outcome = entity
             .with_leashable(|me, mob| {
+                // 尸壳骆驼、僵尸马和鹦鹉螺类的 `interact` 先标持久，再交给父类。
+                // Camel husks, zombie horses and nautiluses mark persistence before the parent interaction.
+                if let Some(mob) = mob.mob_mut()
+                    && matches!(
+                        mob.mob_type,
+                        crate::entity::mob::MobType::CamelHusk
+                            | crate::entity::mob::MobType::ZombieHorse
+                            | crate::entity::mob::MobType::Nautilus
+                            | crate::entity::mob::MobType::ZombieNautilus
+                    )
+                {
+                    mob.persistence_required = true;
+                }
                 // `Mob.interact`：活着时先走 `checkAndHandleImportantInteractions` 的
                 // 刷怪蛋分支（`spawnOffspringFromSpawnEgg`），再到 `Entity.interact` 的
                 // 拴绳分支，最后 `mobInteract`。
@@ -5744,36 +5757,21 @@ impl<'a> World<'a> {
                 if crate::dispense::is_spawn_egg(request.held.item)
                     && let Some(mob) = mob.mob_mut()
                     && crate::entity::mob::living::is_alive(me, mob)
+                    && let Some(outcome) =
+                        crate::entity::mob::spawn::spawn_from_egg(self, me, mob, request)
                 {
-                    let kind = mob.mob_type;
-                    let offspring = if kind == crate::entity::mob::MobType::Fox {
-                        crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
-                    } else if kind == crate::entity::mob::MobType::Sniffer
-                        || crate::entity::mob::squid::is_squid(kind)
-                    {
-                        crate::entity::mob::spawn::spawn_same_type_offspring_from_egg(
-                            self, me, kind, request,
-                        )
-                    } else {
-                        None
-                    };
-                    if let Some(outcome) = offspring {
-                        // 消耗了动作：`gameEvent(ENTITY_INTERACT, player)`，在父母的位置。
-                        // The action was consumed: `gameEvent(ENTITY_INTERACT, player)` at
-                        // the parent.
-                        self.game_event(
-                            crate::game_event::GameEvent::EntityInteract,
-                            me.position,
-                            crate::game_event::dispatch::EventContext {
-                                sneaking: request.sneaking,
-                                spectator: request.spectator,
-                                source_player: Some(request.player_uid),
-                                source_entity: Some(request.player_uid),
-                                ..Default::default()
-                            },
-                        );
-                        return outcome;
-                    }
+                    self.game_event(
+                        crate::game_event::GameEvent::EntityInteract,
+                        me.position,
+                        crate::game_event::dispatch::EventContext {
+                            sneaking: request.sneaking,
+                            spectator: request.spectator,
+                            source_player: Some(request.player_uid),
+                            source_entity: Some(request.player_uid),
+                            ..Default::default()
+                        },
+                    );
+                    return outcome;
                 }
                 if let Some(outcome) =
                     crate::entity::mob::interact::leash_interact(self, me, mob, request)
@@ -7890,6 +7888,7 @@ mod tests {
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
                 | Effect::RidingEvents(_)
+                | Effect::TransferPlayerRide { .. }
                 | Effect::StartedRiding { .. }
                 | Effect::PassengerFall { .. }
                 | Effect::StructureBlockPlaced { .. }

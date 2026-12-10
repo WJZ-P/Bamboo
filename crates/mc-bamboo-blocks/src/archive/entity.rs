@@ -123,6 +123,9 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         "Fire",
         Tag::Short(clamp_short(state.remaining_fire_ticks)),
     );
+    if public.ticks_frozen > 0 {
+        put(&mut out, "TicksFrozen", Tag::Int(public.ticks_frozen));
+    }
     // 官方 getAirSupply() 默认 300；Bamboo 的非生物实体只有装饰实体和坐垫记了空气值。
     // Vanilla's getAirSupply() defaults to 300; among non-mobs only decor entities
     // and cushions keep an air value.
@@ -1190,6 +1193,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         sync_position: false,
         outside_sync: crate::entity::OutsideSync::default(),
         shared_burning: false,
+        ticks_frozen: 0,
         // 占位，放进实体表时换成从岛的种子源取的种子。
         // Placeholder; replaced by a seed from the island's source on insert.
         random: JavaRandom::default(),
@@ -1202,6 +1206,9 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         portal_cooldown: tag::int_or(tag, "PortalCooldown", 0),
         portal_process: None,
     };
+    if !matches!(entity.kind, EntityKind::Decor(_) | EntityKind::Cushion(_)) {
+        entity.ticks_frozen = tag::int_or(tag, "TicksFrozen", 0);
+    }
     // 读盘不是新建实体：朝向按 `Rotation` 还原，不再取构造时的随机数，
     // `bob_offs` 这类官方不存的视觉量保持构造器默认值。
     // 悬挂实体在 `readAdditionalSaveData` 里按 `facing`/`Facing` 重算位置与朝向。

@@ -1121,11 +1121,8 @@ impl Behavior {
                 cx.memories.erase(LookTarget);
             }
             Self::GoToPotentialJobSite { .. } => {
-                if let Some(gp) = cx.memories.global_pos(PotentialJobSite).cloned()
-                    && gp.dimension == cx.dimension_key()
-                    && cx.ctx.blocks().poi_type_at(gp.pos).is_some()
-                {
-                    cx.ctx.emit(Command::PoiRelease { pos: gp.pos }, cx.me);
+                if let Some(gp) = cx.memories.global_pos(PotentialJobSite) {
+                    villager::release_remembered_poi(cx.me, cx.ctx, gp, u32::MAX);
                 }
                 cx.memories.erase(PotentialJobSite);
             }

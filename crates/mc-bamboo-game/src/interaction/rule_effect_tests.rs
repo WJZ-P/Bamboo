@@ -148,6 +148,7 @@ fn tnt_dirt(decay: bool) -> i32 {
                 sync_position: false,
                 outside_sync: Default::default(),
                 shared_burning: false,
+                ticks_frozen: 0,
                 vehicle: None,
                 boarding_cooldown: 0,
             }),

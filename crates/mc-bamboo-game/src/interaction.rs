@@ -1284,6 +1284,17 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::EnderPearlTeleport { target, position } => {
                 crate::ender_pearl::teleport(region, target, position);
             }
+            Effect::TransferPlayerRide { player, from, to } => {
+                let id = PlayerId(player);
+                if region
+                    .players
+                    .get(&id)
+                    .is_some_and(|p| p.riding.vehicle == Some(from))
+                {
+                    crate::riding::dismount(region, id);
+                    crate::riding::reattach_passenger(region, id, to);
+                }
+            }
             Effect::StartedRiding { vehicle } => {
                 crate::riding::started_riding_triggers(region, vehicle);
             }
@@ -3149,6 +3160,7 @@ pub(crate) fn on_interact_entity_at(
     // Bamboo's mobInteract does not implement villagers; handle `Villager.mobInteract`
     // here before the generic "pass" filter.
     if !outcome.result.consumes_action()
+        && request.held.item != items::VILLAGER_SPAWN_EGG
         && let Some(result) = crate::merchant::interact(region, id, entity_id, hand == Hand::Main)
     {
         // `Mob.interact`：`mobInteract` 消耗了动作就 `gameEvent(ENTITY_INTERACT, player)`，

@@ -992,49 +992,6 @@ pub(crate) fn offspring(
     fox
 }
 
-/// 刷怪蛋生下的幼狐只信任使用者。
-/// An egg-born cub trusts the player who used the egg.
-pub(crate) fn spawn_from_egg(
-    world: &mut crate::world::World,
-    me: &mut Entity,
-    parent: &Mob,
-    request: &super::interact::MobInteractRequest,
-) -> Option<super::interact::MobInteraction> {
-    use mc_bamboo_data::registries::{data_component_type as kinds, entity_type};
-    use mc_bamboo_protocol::components::{ComponentValue, defaults};
-
-    let held = &request.held;
-    let patch = held.patch();
-    let resolve = |kind| defaults::resolve(held.item, &patch, kind);
-    if !matches!(resolve(kinds::ENTITY_DATA), Some(ComponentValue::EntityData(data)) if data.kind == entity_type::FOX)
-    {
-        return None;
-    }
-    let mut child = world.prepare_entity(Entity::by_mob_type(MobType::Fox, me.position));
-    child.with_mob(|baby, mob| {
-        mob.fox = offspring(me, parent.fox.variant, parent.fox.variant, [None, None]);
-        living::set_age(baby, mob, super::spawn::BABY_START_AGE);
-        if let Some(ComponentValue::FoxVariant(id)) = resolve(kinds::FOX_VARIANT) {
-            mob.fox.variant = Variant::from_id(*id);
-        }
-        if let Some(ComponentValue::CustomName(name)) = resolve(kinds::CUSTOM_NAME) {
-            mob.custom_name = Some(name.tag().clone());
-        }
-        if let Some(ComponentValue::CustomData(data)) = resolve(kinds::CUSTOM_DATA) {
-            mob.passthrough
-                .push(("data".into(), mc_bamboo_nbt::Tag::Compound(data.clone())));
-        }
-        mob.fox.add_trusted(request.player_uuid);
-    });
-    super::spawn::snap_to(&mut child, me.position, 0.0, 0.0);
-    world.add_prepared_entity(child);
-    Some(super::interact::MobInteraction {
-        result: crate::InteractionResult::SuccessServer,
-        shrink_held: !request.creative,
-        ..super::interact::MobInteraction::pass()
-    })
-}
-
 /// `SleepGoal` 字段初始化：`random.nextInt(WAIT_TIME_BEFORE_SLEEP)`，构造时取。
 ///
 /// The `SleepGoal` field initialiser, drawn while the fox is constructed.

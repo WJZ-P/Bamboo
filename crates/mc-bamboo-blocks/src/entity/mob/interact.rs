@@ -267,11 +267,6 @@ pub fn interact(
     {
         return MobInteraction::pass();
     }
-    // `ZombieHorse.interact`：任何交互都先标成持久（不会被距离消失）。
-    // `ZombieHorse.interact`: every interaction marks it persistent.
-    if mob.mob_type == MobType::ZombieHorse {
-        mob.persistence_required = true;
-    }
     if mob.mob_type == MobType::Panda
         && let Some(outcome) =
             super::panda::interact(me, mob, req, super::panda::is_scared(mob, thundering))
@@ -283,17 +278,9 @@ pub fn interact(
     // `AbstractFish.mobInteract`: try `Bucketable.bucketMobPickup` first, then fall
     // back to `super.mobInteract` (which is `PASS` for fish).
     if req.held.item == items::WATER_BUCKET
-        && living::is_alive(me, mob)
-        && let Some(bucket) = super::bucketable::pickup(me, mob)
+        && let Some(outcome) = super::bucketable::pickup(me, mob, req.held.item)
     {
-        return MobInteraction {
-            result: InteractionResult::Success,
-            replacement: Some(bucket),
-            discard: true,
-            limit_creative: false,
-            filled_bucket: true,
-            ..MobInteraction::pass()
-        };
+        return outcome;
     }
     if mob.mob_type == MobType::Tadpole {
         // 蝌蚪不是 `Animal`：自己的两支都不中就是 `Mob.mobInteract` 的 `PASS`。
