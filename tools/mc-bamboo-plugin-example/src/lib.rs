@@ -2,6 +2,11 @@
 use bamboo_plugin::{Api, Event, EventData, Logger, Plugin, Registrar, Status, abi, export_plugin};
 use std::{fs, io, sync::OnceLock};
 
+/// 出生点保护示例的静态登记入口。 / Static entry for the spawn protection example.
+#[cfg(feature = "static-registration")]
+#[path = "../examples/spawn_guard/plugin.rs"]
+pub mod spawn_guard;
+
 struct Protected {
     dimension: u64,
     min: [i32; 3],

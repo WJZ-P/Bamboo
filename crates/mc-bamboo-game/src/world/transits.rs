@@ -78,7 +78,7 @@ pub(crate) struct Departure {
 ///
 /// A player waiting to change dimension: still on the source island,
 /// sending and receiving as usual.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct PlayerTransit {
     pub(crate) player: PlayerId,
     pub(crate) to: DimId,
@@ -89,6 +89,9 @@ pub(crate) struct PlayerTransit {
     /// 出末地回世界出生点时跨刻保持的落点搜索状态机（[`crate::spawn_landing::SpawnFinder`]）。
     /// Incremental spawn search state kept across ticks for `EndReturn` to world spawn.
     pub(crate) spawn_finder: Option<crate::spawn_landing::SpawnFinder>,
+    completion: Option<mc_bamboo_plugin::Scheduled>,
+    /// 坐标已写入，等待视野和玩家经正常跨岛流程到达。 / Position committed, waiting for the view and player to migrate.
+    awaiting_island: bool,
 }
 
 impl PlayerTransit {
@@ -146,6 +149,8 @@ impl Transits {
 pub(super) enum Landing {
     /// 落地了，或者作废了：从表里拿掉。
     Done,
+    /// 事件否决 / Refused by a listener.
+    Refused,
     /// 还要等（岛不在主控手里、目的地没加载）。
     Wait,
 }
@@ -165,9 +170,21 @@ impl crate::world::Master {
         target: TransitTarget,
         spectator_use: bool,
     ) {
+        self.replace_player_transit(player, to, target, spectator_use, None);
+    }
+
+    fn replace_player_transit(
+        &mut self,
+        player: PlayerId,
+        to: DimId,
+        target: TransitTarget,
+        spectator_use: bool,
+        completion: Option<mc_bamboo_plugin::Scheduled>,
+    ) {
+        self.cancel_player_transit(player);
         let since = self.director_tick;
         let transits = &mut self.dim_transits.players;
-        transits.retain(|transit| transit.player != player);
+
         transits.push(PlayerTransit {
             player,
             to,
@@ -175,6 +192,8 @@ impl crate::world::Master {
             since,
             spectator_use,
             spawn_finder: None,
+            completion,
+            awaiting_island: false,
         });
     }
 
@@ -194,9 +213,25 @@ impl crate::world::Master {
     ///
     /// A player left or died: their transit is void.
     pub(crate) fn cancel_player_transit(&mut self, player: PlayerId) {
-        self.dim_transits
+        if let Some(index) = self
+            .dim_transits
             .players
-            .retain(|transit| transit.player != player);
+            .iter()
+            .position(|t| t.player == player)
+        {
+            let old = self.dim_transits.players.remove(index);
+            self.finish_teleport(old.completion, false);
+        }
+    }
+    fn finish_teleport(&mut self, completion: Option<mc_bamboo_plugin::Scheduled>, arrived: bool) {
+        if let Some(mut task) = completion {
+            if !arrived {
+                task.target = mc_bamboo_plugin::Target::Retired;
+            }
+            self.global
+                .plugin_timers
+                .insert(self.global.time().0.saturating_add(1), task);
+        }
     }
 }
 
@@ -224,7 +259,9 @@ impl World {
         let mut waiting = Vec::new();
         for mut transit in players {
             match self.land_player(&mut transit) {
-                Landing::Done => {}
+                Landing::Done | Landing::Refused => {
+                    self.master.finish_teleport(transit.completion, false)
+                }
                 // 世界出生点的落点搜索已经开始、在等 `SPAWN_SEARCH` 票的区块：官方
                 // `adjustSpawnLocation` 用 `managedBlock` 一直等到搜索完成，没有超时，这里也不作废。
                 // A world-spawn search already waiting on its `SPAWN_SEARCH` chunk:
@@ -234,6 +271,7 @@ impl World {
                     if transit.spawn_finder.is_none()
                         && now.saturating_sub(transit.since) > TRANSIT_TIMEOUT =>
                 {
+                    self.master.finish_teleport(transit.completion, false);
                     warn!(
                         player = transit.player.0,
                         to = %transit.to,
@@ -293,11 +331,12 @@ impl World {
             }
         }
         for request in requests {
-            self.master.request_player_transit(
+            self.master.replace_player_transit(
                 request.player,
                 request.to,
                 request.target,
                 request.spectator_use,
+                request.completion,
             );
         }
         self.master.accept_departures(departures);
@@ -367,12 +406,35 @@ impl World {
                 if dead {
                     return Landing::Done;
                 }
+                if transit.awaiting_island {
+                    let chunk = ChunkPos::containing(pos.x, pos.z);
+                    let r = &self.islands.get(from).expect("岛已交回").region;
+                    if r.dim != transit.to || r.players[&id].chunk_pos() != chunk {
+                        return Landing::Refused;
+                    }
+                    if !r.chunks.is_loaded(chunk)
+                        || self
+                            .islands
+                            .island_of_chunk_in(transit.to, chunk)
+                            .is_some_and(|owner| owner != from)
+                    {
+                        return Landing::Wait;
+                    }
+                    self.master.finish_teleport(transit.completion.take(), true);
+                    return Landing::Done;
+                }
                 if dim_of(from) == transit.to {
                     // 同一个维度：就是一次普通的传送（命令层不会这样请求，留个兜底）。
                     // The same dimension: a plain teleport (commands never ask
                     // for this; a fallback).
                     let region = &mut self.islands.get_mut(from).expect("在表里").region;
-                    crate::command::snap_player(region, id, pos, yaw, pitch);
+                    if !crate::command::snap_player(region, id, pos, yaw, pitch) {
+                        return Landing::Refused;
+                    }
+                    if transit.completion.is_some() {
+                        transit.awaiting_island = true;
+                        return Landing::Wait;
+                    }
                     return Landing::Done;
                 }
                 let landing = self.move_player_to(from, id, transit.to, transition);
@@ -389,6 +451,10 @@ impl World {
                         .and_then(|island| island.region.players.get_mut(&id))
                 {
                     player.motion.reset_flying_ticks();
+                    if transit.completion.is_some() && player.dim == transit.to {
+                        transit.awaiting_island = true;
+                        return Landing::Wait;
+                    }
                 }
                 landing
             }
@@ -456,6 +522,9 @@ impl World {
                         crate::end_gateway::teleport_riding_tree(region, vehicle, pos);
                     }
                     return Landing::Done;
+                }
+                if crate::plugin::refuses_teleport(region, id, dim, pos) {
+                    return Landing::Refused;
                 }
                 crate::riding::remove_vehicle(region, id);
                 if let Some(player) = region.players.get_mut(&id) {
@@ -572,6 +641,12 @@ impl World {
             return Landing::Wait;
         };
         let from_dim = dim_of(from);
+        if !transition.checked_teleport
+            && let Some(island) = self.islands.get_mut(from)
+            && crate::plugin::refuses_teleport(&mut island.region, id, to, pos)
+        {
+            return Landing::Refused;
+        }
         if !self.reserve_transit_uuid(from, id, to) {
             return Landing::Wait;
         }
@@ -905,8 +980,9 @@ impl World {
             };
             if dim_of(from) == to {
                 let region = &mut self.islands.get_mut(from).expect("在表里").region;
-                crate::command::snap_player(region, id, pos, yaw, pitch);
-                moved.push((id, vehicle));
+                if crate::command::snap_player(region, id, pos, yaw, pitch) {
+                    moved.push((id, vehicle));
+                }
                 continue;
             }
             let transition = match turn_yaw {

@@ -1,6 +1,51 @@
 use super::*;
 
 impl Context for Call<'_, '_> {
+    fn request_teleport(
+        &mut self,
+        player: Handle,
+        location: abi::Location,
+        yaw: f32,
+        pitch: f32,
+        task: Scheduled,
+    ) -> Status {
+        let (r, id) = match self.owned_region(player) {
+            Ok(owner) => owner,
+            Err(s) => return s,
+        };
+        let Some(to) = usize::try_from(location.dimension)
+            .ok()
+            .and_then(DimId::from_index)
+        else {
+            return Status::INVALID;
+        };
+        let pos = mc_bamboo_core::Vec3::new(location.x, location.y, location.z);
+        if !yaw.is_finite()
+            || !pitch.is_finite()
+            || !(-30_000_000.0..30_000_000.0).contains(&pos.x)
+            || !(-30_000_000.0..30_000_000.0).contains(&pos.z)
+            || !(-20_000_000.0..20_000_000.0).contains(&pos.y)
+        {
+            return Status::INVALID;
+        }
+        let p = &r.players[&id];
+        if p.dead {
+            return Status::REFUSED;
+        }
+        let landing = crate::dimension_change::DimensionTransition::absolute(
+            pos,
+            mc_bamboo_command::wrap_degrees(yaw),
+            pitch.clamp(-90.0, 90.0),
+        );
+        crate::dimension_change::request_with_completion(
+            r,
+            id,
+            to,
+            crate::dimension_change::TransitTarget::Exact(landing),
+            Some(task),
+        );
+        Status::OK
+    }
     fn health(&mut self, player: Handle) -> Result<f32, Status> {
         let (r, id) = self.owned_region(player)?;
         Ok(r.players[&id].health.health)

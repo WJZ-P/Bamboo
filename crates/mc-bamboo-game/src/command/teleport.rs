@@ -379,6 +379,10 @@ fn move_to(world: &mut CommandWorld<'_>, target: Target, absolute: Vec3, plan: R
 fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) {
     match target {
         Target::Player(id) => {
+            if crate::plugin::refuses_teleport(region, id, region.dim, absolute) {
+                return;
+            }
+
             // `ServerPlayer.teleportTo(..., setCamera = true)`：被传送的旁观者先回到自己的镜头。
             // `ServerPlayer.teleportTo(..., setCamera = true)`: a teleported spectator first
             // gets its own camera back.
@@ -392,6 +396,17 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
             }
         }
         Target::World(uid) => {
+            if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
+                && let Some(from) = region.entities.public_at(uid).map(|e| e.position)
+                && crate::plugin::refuses_passenger_teleport(
+                    region,
+                    uid,
+                    absolute.subtract(from),
+                    0,
+                )
+            {
+                return;
+            }
             crate::riding::entity_remove_vehicle(region, uid);
             if let Some(turn) = Turn::of_root(region, uid, &plan) {
                 move_passengers(region, uid, absolute, turn, 0);
@@ -420,23 +435,26 @@ fn move_across(
 ) {
     match target {
         Target::Player(id) => {
+            if crate::plugin::refuses_teleport(region, id, dim, absolute) {
+                return;
+            }
             crate::camera::set_camera(region, id, None);
             crate::riding::remove_vehicle(region, id);
             let Some(player) = region.players.get(&id) else {
                 return;
             };
             let (_, _, _, yaw, pitch) = player_rotation(player, plan);
+            let mut landing = crate::dimension_change::DimensionTransition::absolute(
+                absolute,
+                wrap_degrees(yaw),
+                pitch.clamp(-90.0, 90.0),
+            );
+            landing.checked_teleport = true;
             crate::dimension_change::request(
                 region,
                 id,
                 dim,
-                crate::dimension_change::TransitTarget::Exact(
-                    crate::dimension_change::DimensionTransition::absolute(
-                        absolute,
-                        wrap_degrees(yaw),
-                        pitch.clamp(-90.0, 90.0),
-                    ),
-                ),
+                crate::dimension_change::TransitTarget::Exact(landing),
             );
         }
         Target::World(uid) => {
@@ -803,7 +821,16 @@ pub(crate) fn teleport_keeping_rotation_into(
 /// Official `ServerPlayer.teleportTo(level, x, y, z, Set.of(), yRot, xRot, false)`: one
 /// teleport with absolute coordinates and rotation, without dismounting or changing the
 /// camera. `ServerPlayer.setCamera` uses it.
-pub(crate) fn snap_player(region: &mut Region, id: PlayerId, absolute: Vec3, yaw: f32, pitch: f32) {
+pub(crate) fn snap_player(
+    region: &mut Region,
+    id: PlayerId,
+    absolute: Vec3,
+    yaw: f32,
+    pitch: f32,
+) -> bool {
+    if crate::plugin::refuses_teleport(region, id, region.dim, absolute) {
+        return false;
+    }
     move_player(
         region,
         id,
@@ -816,6 +843,7 @@ pub(crate) fn snap_player(region: &mut Region, id: PlayerId, absolute: Vec3, yaw
             stored_pitch: pitch,
         },
     );
+    true
 }
 
 fn move_player(region: &mut Region, id: PlayerId, absolute: Vec3, plan: RotationPlan) {

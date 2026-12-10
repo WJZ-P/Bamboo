@@ -44,6 +44,10 @@ pub enum Target {
     At(Handle, i32, i32),
     /// 跟随 UUID / Follow a player UUID.
     Player(abi::Uuid),
+    /// 等待传送落地的连接 / The connection whose teleport landed.
+    Arrival(abi::Uuid, Handle),
+    /// 在主控报告请求已作废 / Report a void request on the master.
+    Retired,
 }
 
 /// 等待主控编号或派出的任务。 / Submitted task awaiting numbering or dispatch.
@@ -61,6 +65,17 @@ pub struct Scheduled {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 将传送及回执交给玩家岛。 / Submit a teleport and its completion to the owning island.
+    fn request_teleport(
+        &mut self,
+        _: Handle,
+        _: abi::Location,
+        _: f32,
+        _: f32,
+        _: Scheduled,
+    ) -> Status {
+        Status::NOT_OWNED
+    }
     /// 生命值 / health points.
     fn health(&mut self, _: abi::Handle) -> Result<f32, Status> {
         Err(Status::NOT_OWNED)
@@ -537,6 +552,35 @@ fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
                 task,
             })
         }
+    })
+}
+pub(super) extern "C" fn request_teleport(
+    player: Handle,
+    location: abi::Location,
+    yaw: f32,
+    pitch: f32,
+    task: abi::Task,
+) -> Status {
+    context(|c, plugin| {
+        if task.call.is_none() || task.retired.is_none() {
+            return Status::INVALID;
+        }
+        let uuid = match c.player(player) {
+            Ok((info, _)) => info.uuid,
+            Err(code) => return code,
+        };
+        c.request_teleport(
+            player,
+            location,
+            yaw,
+            pitch,
+            Scheduled {
+                plugin,
+                target: Target::Arrival(uuid, player),
+                delay: 1,
+                task,
+            },
+        )
     })
 }
 pub(super) extern "C" fn run_global(d: u32, t: abi::Task) -> Status {

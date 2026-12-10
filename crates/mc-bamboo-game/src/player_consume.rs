@@ -841,6 +841,9 @@ fn teleport_randomly(region: &mut Region, id: PlayerId, diameter: f32, direction
         let Some(landing) = landing else {
             continue;
         };
+        if crate::plugin::refuses_teleport(region, id, region.dim, landing) {
+            return;
+        }
         let now = region.tick;
         let Some(player) = region.players.get_mut(&id) else {
             return;

@@ -114,9 +114,15 @@ impl World {
         // Freeze this tick's batch before callbacks and inbound can submit more tasks.
         let session = self.plugins.as_ref().unwrap().clone();
         due.retain(|(_, task)| {
-            if matches!(task.target, Target::Global) {
+            if matches!(task.target, Target::Global | Target::Retired) {
                 let mut ctx = Call::global(now);
-                session.hooks.task(*task, 0, false, &mut ctx, None);
+                session.hooks.task(
+                    *task,
+                    0,
+                    matches!(task.target, Target::Retired),
+                    &mut ctx,
+                    None,
+                );
                 self.apply_plugin_effects(ctx.effects);
                 false
             } else {
@@ -130,7 +136,7 @@ impl World {
         let session = self.plugins.as_ref().unwrap().clone();
         for (key, task) in due {
             let (owner, player) = match task.target {
-                Target::Global => unreachable!("global tasks ran before inbound"),
+                Target::Global | Target::Retired => unreachable!("global tasks ran before inbound"),
                 Target::At(dim, x, z) => {
                     let dim = usize::try_from(dim).ok().and_then(DimId::from_index);
                     let pos = ChunkPos::new(x, z);
@@ -142,11 +148,12 @@ impl World {
                     };
                     (parked.or_else(away), 0)
                 }
-                Target::Player(uuid) => {
+                Target::Player(uuid) | Target::Arrival(uuid, _) => {
                     let player = self
                         .master
                         .global
-                        .player_with_uuid(uuid::Uuid::from_u64_pair(uuid.high, uuid.low));
+                        .player_with_uuid(uuid::Uuid::from_u64_pair(uuid.high, uuid.low))
+                        .filter(|p| !matches!(task.target, Target::Arrival(_, original) if original != crate::plugin::handle(*p)));
                     (
                         player.and_then(|p| self.islands.island_of_player(p)),
                         player.map_or(0, crate::plugin::handle),
@@ -185,3 +192,7 @@ mod player_state_tests;
 #[cfg(test)]
 #[path = "plugin/player_api_tests.rs"]
 mod player_api_tests;
+
+#[cfg(test)]
+#[path = "plugin/teleport_tests.rs"]
+mod teleport_tests;

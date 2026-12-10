@@ -619,6 +619,8 @@ macro_rules! records {
             InventorySlotFn(player: Handle, slot: i32, out: *mut Item) -> Status);
         callback!(/// 设置玩家物品栏格 / Set a player inventory slot.
             SetInventorySlotFn(player: Handle, slot: i32, value: Item) -> Status);
+        callback!(/// 请求传送并在落地或作废后通知 / Request a teleport with arrival and retirement callbacks.
+            RequestTeleportFn(player: Handle, location: Location, yaw: f32, pitch: f32, task: Task) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -687,6 +689,8 @@ macro_rules! records {
                 sound: Option<SoundFn>,
                 /// 在玩家位置显示粒子 / Show particles at the player.
                 particles: Option<ParticlesFn>,
+                /// 请求式传送 / Request a teleport.
+                request_teleport: Option<RequestTeleportFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

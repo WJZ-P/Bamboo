@@ -400,6 +400,9 @@ impl World {
             .then(|| mc_bamboo_blocks::portal_travel::DelayKind::Player.dimension_changing_delay());
         if dim_of(from) == dim {
             let region = &mut self.islands.get_mut(from).expect("岛已交回").region;
+            if crate::plugin::refuses_teleport(region, id, dim, hit.position) {
+                return true;
+            }
             if let Some(cd) = cooldown
                 && let Some(player) = region.players.get_mut(&id)
             {
@@ -408,11 +411,10 @@ impl World {
             crate::ender_pearl::teleport(region, id.0, hit.position);
         } else {
             let transition = DimensionTransition::ender_pearl(hit.position, cooldown);
-            if matches!(
-                self.move_player_to(from, id, dim, transition),
-                super::transits::Landing::Wait
-            ) {
-                return false;
+            match self.move_player_to(from, id, dim, transition) {
+                super::transits::Landing::Wait => return false,
+                super::transits::Landing::Refused => return true,
+                super::transits::Landing::Done => {}
             }
         }
         let Some(island) = self

@@ -108,6 +108,7 @@ fn show_end_credits(
         to: DimId::Overworld,
         target: TransitTarget::Credits,
         spectator_use: false,
+        completion: None,
     });
 }
 

@@ -81,7 +81,7 @@ pub(crate) fn sign_edit(
     )
 }
 
-fn subject_event<E: Event>(
+pub(super) fn subject_event<E: Event>(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,
     player: &Player,
@@ -303,4 +303,72 @@ pub(crate) fn experience_change(
             total: next.total,
         },
     )
+}
+
+#[inline]
+pub(crate) fn refuses_teleport(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> bool {
+    r.hook_mask & ((1 << abi::PLAYER_TELEPORT) | (1 << abi::CHANGE_DIMENSION)) != 0
+        && teleport_events(r, id, to_dim, to)
+}
+
+#[cold]
+#[inline(never)]
+fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    let from = location(p.dim, p.position());
+    let to = location(to_dim, to);
+    let player = handle(id);
+    if r.hook_mask & (1 << abi::PLAYER_TELEPORT) != 0
+        && subject_event(
+            &mut r.plugins,
+            r.global.time.0,
+            p,
+            abi::PlayerTeleport {
+                header: header::<abi::PlayerTeleport>(),
+                player,
+                from,
+                to,
+            },
+        )
+    {
+        return true;
+    }
+    from.dimension != to.dimension
+        && r.hook_mask & (1 << abi::CHANGE_DIMENSION) != 0
+        && subject_event(
+            &mut r.plugins,
+            r.global.time.0,
+            p,
+            abi::ChangeDimension {
+                header: header::<abi::ChangeDimension>(),
+                player,
+                from,
+                to,
+            },
+        )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn refuses_passenger_teleport(
+    r: &mut Region,
+    root: i32,
+    shift: Vec3,
+    depth: u8,
+) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    crate::riding::passengers(r, root).into_iter().any(|rider| {
+        if rider >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            return refuses_passenger_teleport(r, rider, shift, depth + 1);
+        }
+        let id = PlayerId(rider);
+        let Some(pos) = r.players.get(&id).map(Player::position) else {
+            return false;
+        };
+        teleport_events(r, id, r.dim, pos.add(shift))
+    })
 }

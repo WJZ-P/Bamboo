@@ -347,6 +347,7 @@ typedef BambooStatus (*BambooSoundFn)(BambooHandle player, int32_t sound, float 
 typedef BambooStatus (*BambooParticlesFn)(BambooHandle player, BambooStr options, int32_t count);
 typedef BambooStatus (*BambooInventorySlotFn)(BambooHandle player, int32_t slot, BambooItem * out);
 typedef BambooStatus (*BambooSetInventorySlotFn)(BambooHandle player, int32_t slot, BambooItem value);
+typedef BambooStatus (*BambooRequestTeleportFn)(BambooHandle player, BambooLocation location, float yaw, float pitch, BambooTask task);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -381,6 +382,7 @@ typedef struct BambooHostTable {
     BambooActionBarFn action_bar;
     BambooSoundFn sound;
     BambooParticlesFn particles;
+    BambooRequestTeleportFn request_teleport;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

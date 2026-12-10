@@ -111,6 +111,7 @@ pub(crate) struct DimensionTransition {
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
     kind: TransitionKind,
+    pub(crate) checked_teleport: bool,
     portal_cooldown: Option<i32>,
 }
 
@@ -137,6 +138,7 @@ impl DimensionTransition {
             yaw,
             pitch,
             kind: TransitionKind::Absolute,
+            checked_teleport: false,
             portal_cooldown: None,
         }
     }
@@ -216,24 +218,42 @@ pub(crate) enum TransitTarget {
 ///
 /// A dimension-change request recorded on an island, collected by the master
 /// at the tick tail.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct DimensionRequest {
     pub(crate) player: PlayerId,
     pub(crate) to: DimId,
     pub(crate) target: TransitTarget,
     /// 这次请求来自旁观者点门。 / The request came from a spectator clicking a portal.
     pub(crate) spectator_use: bool,
+    pub(crate) completion: Option<mc_bamboo_plugin::Scheduled>,
 }
 
 /// 岛上记下一次换维度请求（命令、重生）。玩家照常留在这个岛上，直到主控在刻尾搬他。
 ///
 /// Record a dimension-change request on the island (commands, respawn). The
 /// player stays on this island until the master moves them at the tick tail.
-pub(crate) fn request(region: &mut Region, player: PlayerId, to: DimId, mut target: TransitTarget) {
+pub(crate) fn request(region: &mut Region, player: PlayerId, to: DimId, target: TransitTarget) {
+    request_with_completion(region, player, to, target, None);
+}
+
+/// 为传送保留原连接的异步回执。 / Keep the completion bound to the connection that requested a teleport.
+pub(crate) fn request_with_completion(
+    region: &mut Region,
+    player: PlayerId,
+    to: DimId,
+    mut target: TransitTarget,
+    completion: Option<mc_bamboo_plugin::Scheduled>,
+) {
     if let TransitTarget::Exact(transition) = &mut target {
         transition.portal_cooldown = region.players.get(&player).map(|p| p.portal.cooldown);
     }
-    request_portal(region, player, to, target, false);
+    region.dimension_requests.push(DimensionRequest {
+        player,
+        to,
+        target,
+        spectator_use: false,
+        completion,
+    });
 }
 
 /// 右键过门时要在查到出口后切回镜头，失败时回提示。
@@ -250,6 +270,7 @@ pub(crate) fn request_portal(
         to,
         target,
         spectator_use,
+        completion: None,
     });
 }
 
@@ -364,6 +385,7 @@ pub(crate) fn arrive(
         pitch,
         kind,
         portal_cooldown,
+        ..
     } = transition;
     let to = region.dim;
     let Some(player) = region.players.get_mut(&id) else {

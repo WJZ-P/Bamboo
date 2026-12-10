@@ -60,7 +60,6 @@ pub(crate) fn set_camera(region: &mut Region, id: PlayerId, camera: Option<i32>)
     if player.camera == camera {
         return;
     }
-    player.camera = camera;
     let (yaw, pitch) = (player.yaw, player.pitch);
     let own = player.position();
     // `teleportTo(level, camera.getX/Y/Z, Set.of(), getYRot(), getXRot(), false)`：位置是镜头
@@ -71,9 +70,12 @@ pub(crate) fn set_camera(region: &mut Region, id: PlayerId, camera: Option<i32>)
         Some(entity) => camera_pose(region, entity).map_or(own, |(position, _, _)| position),
         None => own,
     };
-    crate::command::snap_player(region, id, target, yaw, pitch);
+    if !crate::command::snap_player(region, id, target, yaw, pitch) && camera.is_some() {
+        return;
+    }
     // `teleportTo` 的最后一步。 / The last step of `teleportTo`.
     if let Some(player) = region.players.get_mut(&id) {
+        player.camera = camera;
         player.motion.reset_flying_ticks();
     }
     region.links.send(

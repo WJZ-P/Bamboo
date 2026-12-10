@@ -206,6 +206,19 @@ impl Api {
             user,
         }
     }
+    /// 请求传送；落地后的 on_task 在玩家岛上执行，作废后的 on_retired 在主控执行。
+    /// Request a teleport. Arrival calls on_task on the player's island, retirement calls on_retired on the master.
+    pub fn request_teleport(
+        self,
+        player: Handle,
+        location: abi::Location,
+        yaw: f32,
+        pitch: f32,
+        user: u64,
+    ) -> Result<(), Status> {
+        let f = self.0.request_teleport.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, location, yaw, pitch, self.task(user)) })
+    }
     /// 主控延时任务 / Delayed master callback.
     pub fn run_global(self, delay: u32, user: u64) -> Result<(), Status> {
         let f = self.0.run_global.ok_or(Status::TOO_OLD)?;

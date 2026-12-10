@@ -207,6 +207,7 @@ static HOST: abi::HostTable = abi::HostTable {
     action_bar: Some(runtime::action_bar),
     sound: Some(runtime::sound),
     particles: Some(runtime::particles),
+    request_teleport: Some(runtime::request_teleport),
     inventory_slot: Some(runtime::inventory_slot),
     set_inventory_slot: Some(runtime::set_inventory_slot),
 };
