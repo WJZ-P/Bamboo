@@ -120,7 +120,9 @@ pub struct Instance<P>(Mutex<Option<(Arc<P>, Logger)>>);
 
 impl<P: Plugin> Instance<P> {
     #[doc(hidden)]
-    pub const EMPTY: Self = Self(Mutex::new(None));
+    pub const fn empty() -> Self {
+        Self(Mutex::new(None))
+    }
 
     /// # Safety
     /// 两个参数都必须指向带有效尺寸前缀的契约记录，视图在本次调用内有效。
@@ -180,7 +182,7 @@ macro_rules! export_plugin {
         #[unsafe(no_mangle)]
         pub extern "C" fn bamboo_plugin_v1() -> *const $crate::abi::PluginDescriptor {
             use $crate::abi;
-            static INSTANCE: $crate::Instance<$plugin> = $crate::Instance::EMPTY;
+            static INSTANCE: $crate::Instance<$plugin> = $crate::Instance::empty();
             unsafe extern "C" fn load(
                 host: *const abi::HostTable,
                 info: *const abi::LoadInfo,
