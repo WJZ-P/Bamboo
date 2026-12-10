@@ -7087,7 +7087,7 @@ public final class MobOracle {
                 web.cow(0.5, 66.0, 0.5, 0.0F, 37L);
                 web.player(-20.5, 70.0, 0.5, Items.AIR);
                 scenes.add(web);
-                Scene snow = new Scene("powder_snow").ticks(800);
+                Scene snow = new Scene("powder_snow").ticks(800).drops();
                 ground(snow, 8);
                 snow.fill(-1, 63, -1, 1, 63, 1, Blocks.POWDER_SNOW.defaultBlockState());
                 snow.cow(0.5, 64.0, 0.5, 0.0F, 38L);
@@ -9193,6 +9193,19 @@ public final class MobOracle {
                 cow.checkDespawn();
                 cow.commonTick();
                 cow.tick();
+            }
+            if (scene.name.equals("powder_snow")) {
+                // 冻死掉出的物品从下一刻起按分配的 ID 移动、触雪，和牛共用世界随机源。
+                // Drops from the frozen cow start ticking next tick and share the level random.
+                for (Entity drop : List.copyOf(level.tracked)) {
+                    if (drop instanceof net.minecraft.world.entity.item.ItemEntity && !drop.isRemoved()) {
+                        drop.commonTick();
+                        drop.tick();
+                    }
+                }
+                for (Entity born : level.spawned) {
+                    if (born instanceof net.minecraft.world.entity.item.ItemEntity) level.tracked.add(born);
+                }
             }
             level.tracked.removeIf(Entity::isRemoved);
             // 实体 tick 里也会生成实体（繁殖的幼崽、死亡掉落物和经验球），在这一刻收齐。
