@@ -149,6 +149,7 @@ import net.minecraft.network.protocol.game.ClientboundCommandsPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
+import net.minecraft.network.protocol.game.ClientboundContainerSetDataPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundDisguisedChatPacket;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
@@ -1047,6 +1048,7 @@ public final class Probe {
             section("containers", () -> containers(kitten, mochi));
             section("crafting", () -> crafting(kitten));
             section("loom", () -> loom(kitten));
+            section("enchantment", () -> enchantment(kitten));
             section("spectator crafting", () -> spectatorCrafting(kitten));
 
             Join late = connect(LATE_PLAYER, HumanoidArm.RIGHT, false);
@@ -3554,6 +3556,39 @@ public final class Probe {
             pumpFor(TICK_MILLIS);
         }
 
+        private void enchantment(Join actor) throws IOException {
+            BlockPos table = BlockPos.containing(actor.position).offset(-1, 0, 2);
+            actor.send(new ServerboundChatCommandPacket("setblock "
+                    + table.getX() + " " + table.getY() + " " + table.getZ() + " enchanting_table"));
+            await("enchantment: the table is placed",
+                    () -> actor.blocks.containsKey(table) && actor.blocks.get(table).is(Blocks.ENCHANTING_TABLE));
+
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START, new ItemStack(Items.DIAMOND_SWORD)));
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 1, new ItemStack(Items.LAPIS_LAZULI, 3)));
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 8, ItemStack.EMPTY));
+            actor.send(new ServerboundSetCarriedItemPacket(8));
+            actor.openMenuType = null;
+            actor.lastContentState = -1;
+            actor.send(new ServerboundUseItemOnPacket(
+                    InteractionHand.MAIN_HAND,
+                    new BlockHitResult(Vec3.upFromBottomCenterOf(table, 0.75), Direction.UP, table, false),
+                    actor.nextSequence()));
+            await("enchantment: the screen and its slots arrive",
+                    () -> MenuType.ENCHANTMENT.equals(actor.openMenuType) && actor.lastContentState >= 0);
+
+            actor.send(actor.click(29, 0, ContainerInput.QUICK_MOVE));
+            await("enchantment: the sword is in the input slot",
+                    () -> is(actor.menuSlots.get(0), Items.DIAMOND_SWORD, 1));
+            actor.send(actor.click(30, 0, ContainerInput.QUICK_MOVE));
+            await("enchantment: the table sends a positive cost with sword and lapis",
+                    () -> is(actor.menuSlots.get(1), Items.LAPIS_LAZULI, 3)
+                            && (actor.menuData.getOrDefault(0, 0) > 0
+                                    || actor.menuData.getOrDefault(1, 0) > 0
+                                    || actor.menuData.getOrDefault(2, 0) > 0));
+            actor.send(new ServerboundContainerClosePacket(actor.openContainerId));
+            pumpFor(TICK_MILLIS);
+        }
+
         /** 旗帜上的图案层数。没有这个组件时是 0。 */
         private static int bannerLayers(ItemStack stack) {
             if (stack == null || stack.isEmpty()) {
@@ -5319,6 +5354,7 @@ public final class Probe {
         final Map<Integer, ItemStack> slots = new HashMap<>();
         /** 打开的菜单里的槽，和容器 0 的 `slots` 分开记。 */
         final Map<Integer, ItemStack> menuSlots = new HashMap<>();
+        final Map<Integer, Integer> menuData = new HashMap<>();
         /** 活塞伸出、收回的动画事件，箱子开合的人数也走这个包。 */
         final List<ClientboundBlockEventPacket> blockEvents = new ArrayList<>();
         final List<Edit> edits = new ArrayList<>();
@@ -5992,6 +6028,12 @@ public final class Probe {
                     value -> onContainerContent((ClientboundContainerSetContentPacket) value));
             handlers.put("handleContainerClose", value -> onContainerClose((ClientboundContainerClosePacket) value));
             handlers.put("handleContainerSetSlot", value -> onSetSlot((ClientboundContainerSetSlotPacket) value));
+            handlers.put("handleContainerSetData", value -> {
+                var packet = (ClientboundContainerSetDataPacket) value;
+                if (packet.getContainerId() == openContainerId) {
+                    menuData.put(packet.getId(), packet.getValue());
+                }
+            });
             handlers.put("handleSetHeldSlot", value -> heldSlot = ((ClientboundSetHeldSlotPacket) value).slot());
             handlers.put("handleSetExperience",
                     value -> onExperience((ClientboundSetExperiencePacket) value));
@@ -6913,6 +6955,7 @@ public final class Probe {
             openMenuType = packet.getType();
             openMenuTitle = packet.getTitle();
             menuSlots.clear();
+            menuData.clear();
             menuStateId = -1;
             events.add("open " + openContainerId);
         }

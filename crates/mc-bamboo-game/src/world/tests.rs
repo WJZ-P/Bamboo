@@ -30,6 +30,7 @@ use crate::{
     profiler::{Metric, Phase, Series},
 };
 
+mod enchantment;
 mod fuzz;
 mod inbound_order;
 mod melee;

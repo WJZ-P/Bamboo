@@ -221,28 +221,33 @@ fn inventory_events_preserve_the_cursor_slots_and_ground_stack_on_refusal() {
                 .iter()
                 .any(|s| s.item == items::DIAMOND_SWORD)
         );
+        let sword_slot = h
+            .player(&c)
+            .inventory
+            .slots
+            .iter()
+            .position(|s| s.item == items::DIAMOND_SWORD)
+            .unwrap();
+        h.player_region(&c)
+            .players
+            .get_mut(&c.id)
+            .unwrap()
+            .inventory
+            .slots[44] = ItemStack::new(items::LAPIS_LAZULI, 3);
         h.player_region(&c)
             .chunks
             .set_block(pos, blocks::ENCHANTING_TABLE);
         h.request(&c, open(5));
         h.tick();
         let mid = h.player_region(&c).menus[&c.id].container_id;
-        let station = h
-            .player_region(&c)
-            .menus
-            .get_mut(&c.id)
-            .unwrap()
-            .station
-            .as_mut()
-            .unwrap();
-        // 提供确定的附魔选项，以检验支付和种子更新的边界。
-        // Supply deterministic offers to exercise the payment and seed boundary.
-        station.replay_seed(42, true, 0, false, 0);
-        station.set_slot(0, ItemStack::new(items::DIAMOND_SWORD, 1));
-        station.set_slot(1, ItemStack::new(items::LAPIS_LAZULI, 3));
-        let button = (0..3)
-            .find(|&b| station.enchantment_click_possible(b))
-            .unwrap();
+        h.request(
+            &c,
+            click(mid, (sword_slot - 9 + 2) as i16, ContainerInput::QuickMove),
+        );
+        h.tick();
+        h.request(&c, click(mid, 37, ContainerInput::QuickMove));
+        h.tick();
+        let button = 0;
         EVENTS.lock().unwrap().clear();
         h.request(
             &c,
