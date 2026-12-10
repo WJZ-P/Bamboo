@@ -1341,6 +1341,23 @@ mod tests {
     }
 
     #[test]
+    fn any_body_item_prevents_sulfur_cube_from_freezing() {
+        use mc_bamboo_protocol::packet::play::EquipmentSlot::{Body, MainHand};
+
+        let mut mob = Mob::new(MobType::SulfurCube);
+        assert!(super::super::living::can_freeze(&mob));
+
+        mob.equipment.set(MainHand, ItemStack::new(items::DIRT, 1));
+        assert!(super::super::living::can_freeze(&mob));
+
+        mob.equipment.set(Body, ItemStack::new(items::DIRT, 1));
+        assert!(!super::super::living::can_freeze(&mob));
+
+        mob.equipment.set(Body, ItemStack::empty());
+        assert!(super::super::living::can_freeze(&mob));
+    }
+
+    #[test]
     fn equipping_a_block_recomputes_derived_values() {
         let mut me = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
         let mut mob = Mob::new(MobType::SulfurCube);
