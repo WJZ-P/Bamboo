@@ -2046,6 +2046,13 @@ pub fn commit_with_executor(computed: Computed, world: &mut World<'_>, executor:
     let _ = commit_timed(computed, world, executor);
 }
 
+fn is_conversion(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::ConvertMob { .. } | Command::TadpoleGrowUp { .. } | Command::SplitCubeMob { .. }
+    )
+}
+
 fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Executor) -> PhaseTimes {
     let Computed {
         uids,
@@ -2089,6 +2096,10 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
     // vehicle is published, so at its position this tick), and each of its own passengers
     // posts one at its position.
     for (index, entity) in &removed_entities {
+        if results[*index].commands.commands.iter().any(is_conversion) {
+            world.entities_mut().take_entity(uids[*index]);
+            continue;
+        }
         world.entities_mut().remove_entity(uids[*index]);
         if let Some(entity) = entity {
             world.removed_rider_dismount(entity);
@@ -2119,10 +2130,13 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                     removed_entities.binary_search_by_key(&source_dense, |&(index, _)| index)
                     && let Some(mut me) = removed_entities[at].1.take()
                 {
+                    let converting = result.commands.commands.iter().any(is_conversion);
                     for command in result.commands.commands.drain(..) {
                         ctx::apply(command, &mut me, world);
                     }
-                    if me.removed {
+                    if converting {
+                        world.depart_taken_entity(&me);
+                    } else if me.removed {
                         world.entities_mut().keep_departed_mob_events(&me);
                     }
                 }

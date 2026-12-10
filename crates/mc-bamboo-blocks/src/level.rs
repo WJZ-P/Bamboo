@@ -3569,6 +3569,12 @@ pub enum Effect {
     /// and the game layer runs the remaining `START_RIDING_TRIGGER` for every player, found in
     /// the player table, among the vehicle's indirect passengers.
     StartedRiding { vehicle: EntityUid },
+    /// 生物转化时首乘客是玩家。 / A converting mob carries a player as its first rider.
+    TransferPlayerRide {
+        player: EntityUid,
+        from: EntityUid,
+        to: EntityUid,
+    },
     /// 骑手的摔落。 / A player's fall propagated from their mount.
     PassengerFall {
         target: EntityUid,

@@ -44460,12 +44460,12 @@ public final class MobOracle {
 
     private static int playConversionLinks(Official official, Writer out, String only) throws Exception {
         int written = 0;
-        for (String link : List.of("minecart", "passenger", "leash", "expiring_passenger")) {
+        for (String link : List.of("minecart", "passenger", "leash", "item_passenger")) {
             String name = "conversion_link_" + link;
             if (only != null && !name.startsWith(only)) continue;
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.EASY;
-            boolean tickWorld = link.equals("expiring_passenger");
+            boolean tickWorld = link.equals("item_passenger");
             world.nextId = FIRST_ID;
             var bolt = EntityTypes.LIGHTNING_BOLT.create(world, EntitySpawnReason.EVENT);
             if (!tickWorld) world.nextId = FIRST_ID;
@@ -44476,7 +44476,7 @@ public final class MobOracle {
             Entity other;
             if (tickWorld) {
                 var item = new net.minecraft.world.entity.item.ItemEntity(world, 18.0, 64.0, 0.5, new ItemStack(Items.APPLE));
-                putInt(net.minecraft.world.entity.item.ItemEntity.class, item, "age", 5999);
+                putInt(net.minecraft.world.entity.item.ItemEntity.class, item, "age", 35);
                 other = item;
                 bolt.snapTo(0.5, 64.0, 0.5);
                 putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "flashes", 0);
@@ -44495,7 +44495,7 @@ public final class MobOracle {
             world.tracked.add(other);
             switch (link) {
                 case "minecart" -> { if (!pig.startRiding(other)) throw new IllegalStateException(name); }
-                case "passenger", "expiring_passenger" -> { if (!other.startRiding(pig)) throw new IllegalStateException(name); }
+                case "passenger", "item_passenger" -> { if (!other.startRiding(pig)) throw new IllegalStateException(name); }
                 case "leash" -> pig.setLeashedTo(other, false);
             }
             world.gameEventLog = new ArrayList<>();

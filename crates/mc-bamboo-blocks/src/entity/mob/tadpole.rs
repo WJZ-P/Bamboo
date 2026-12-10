@@ -201,7 +201,7 @@ pub(super) fn set_age(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, a
 /// `ConversionType.SINGLE` does (no equipment, pick-up flag not preserved), then run
 /// `afterConversion`: `finalizeSpawn(CONVERSION)`, `setPersistenceRequired` and
 /// `fudgePositionAfterSizeChange`.
-pub(crate) fn apply_grow_up(me: &Entity, from: &Mob, world: &mut World) {
+pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) {
     let mut frog = world.prepare_entity(Entity::by_mob_type(MobType::Frog, Vec3::default()));
     super::conversion::copy_single(
         me,
@@ -212,6 +212,7 @@ pub(crate) fn apply_grow_up(me: &Entity, from: &Mob, world: &mut World) {
             preserve_can_pick_up_loot: false,
         },
     );
+    super::conversion::transfer_single_links(world, me, &mut frog);
     let biome = world.biome_id(frog.block_position());
     spawn::finalize_cow(MobType::Frog, &mut frog, biome, world.random(), &mut None);
     frog.with_mob(|_, mob| mob.persistence_required = true);

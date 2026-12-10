@@ -1792,6 +1792,15 @@ pub(crate) fn visit_in_uid_order(
     }
 }
 
+/// 单体转化或一次分裂产生的新队员。 / New team members from a conversion or split.
+#[derive(Debug, Clone)]
+pub struct TeamConversion {
+    /// 原实体 UUID。 / Source entity UUID.
+    pub source: [u8; 16],
+    /// 同次转化的目标 UUID。 / Target UUIDs in creation order.
+    pub targets: Vec<[u8; 16]>,
+}
+
 /// 一个 region 的实体表。
 ///
 /// 行槽的下标稳定，`take` / `put` O(1)；`index` 是 uid 到行号的映射，`grid` 是 16³ 段的行号索引。
@@ -1822,6 +1831,7 @@ pub struct EntityStore {
     taken: BTreeMap<EntityUid, TakenSlot>,
     track_score_removals: bool,
     destroyed_holders: Vec<[u8; 16]>,
+    team_conversions: Vec<TeamConversion>,
     pending_forgiveness: Vec<(EntityUid, super::mob::neutral::PlayerDeath)>,
     free: Vec<usize>,
     grid: HashMap<(i32, i32, i32), SectionRows, SectionHasherBuilder>,
@@ -1924,6 +1934,7 @@ impl Clone for EntityStore {
             taken: self.taken.clone(),
             track_score_removals: self.track_score_removals,
             destroyed_holders: self.destroyed_holders.clone(),
+            team_conversions: self.team_conversions.clone(),
             pending_forgiveness: self.pending_forgiveness.clone(),
             free: self.free.clone(),
             grid: self.grid.clone(),
@@ -2090,6 +2101,7 @@ impl EntityStore {
             taken: BTreeMap::new(),
             track_score_removals: false,
             destroyed_holders: Vec::new(),
+            team_conversions: Vec::new(),
             pending_forgiveness: Vec::new(),
             free: Vec::new(),
             grid: HashMap::with_hasher(SectionHasherBuilder),
@@ -3203,6 +3215,19 @@ impl EntityStore {
             entry.public.vehicle = None;
             entry.public.boarding_cooldown = 60;
         }
+    }
+
+    /// 保留转化当时的一组子代。 / Record the group of offspring from one conversion.
+    pub(crate) fn record_team_conversion(&mut self, source: [u8; 16], targets: Vec<[u8; 16]>) {
+        if self.track_score_removals {
+            self.team_conversions
+                .push(TeamConversion { source, targets });
+        }
+    }
+
+    /// 取走本刻待移交的队伍成员。 / Drain pending team transfers in conversion order.
+    pub fn take_team_conversions(&mut self) -> Vec<TeamConversion> {
+        std::mem::take(&mut self.team_conversions)
     }
 
     /// 计分板有目标或队伍成员时记录销毁。 / Track destruction while the scoreboard has holders or objectives.
@@ -4320,6 +4345,7 @@ impl EntityStore {
             self.insert_row_quietly(entry);
         }
         self.destroyed_holders.append(&mut other.destroyed_holders);
+        self.team_conversions.append(&mut other.team_conversions);
         self.preserved.append(&mut other.preserved);
         self.watched_sections.extend(other.watched_sections);
         // 合并：两个岛的刻号已经对齐，按类别取两份里剩余令牌较多的那份。

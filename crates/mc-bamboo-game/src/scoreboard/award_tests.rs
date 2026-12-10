@@ -294,3 +294,99 @@ fn destroyed_corpse_loses_team_and_scores_after_the_death_animation() {
         Some("hunters")
     );
 }
+
+#[test]
+fn a_converted_pig_keeps_its_player_rider_and_team() {
+    let (mut server, client) = operator("Rider");
+    for cmd in [
+        "summon pig ~1 ~ ~ {NoAI:1b}",
+        "team add herd",
+        "team join herd @e[type=pig]",
+        "ride @s mount @e[type=pig,limit=1]",
+    ] {
+        run(&mut server, &client, cmd);
+    }
+    let region = server.region();
+    let pig = region
+        .entities
+        .uids_of_type(entity_type::PIG)
+        .next()
+        .unwrap();
+    let old = super::entity_holder(region.entities.public_at(pig).unwrap());
+    assert_eq!(region.players[&client.id].riding.vehicle, Some(pig));
+    let (mut level, ticks) = region.block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    assert!(mc_bamboo_blocks::entity::mob::thunder::pig_to_zombified_piglin(&mut world, pig));
+    let effects = world.into_effects();
+    crate::interaction::send_effects(region, None, &effects);
+    server.tick();
+    let region = server.region();
+    let target = region
+        .entities
+        .uids_of_type(entity_type::ZOMBIFIED_PIGLIN)
+        .next()
+        .unwrap();
+    let row = region.entities.public_at(target).unwrap();
+    assert_eq!(row.passengers.as_slice(), &[client.id.0]);
+    assert_eq!(region.players[&client.id].riding.vehicle, Some(target));
+    let new = super::entity_holder(row);
+    assert_eq!(server.global().scoreboard().team_of(&old), None);
+    assert_eq!(server.global().scoreboard().team_of(&new), Some("herd"));
+}
+
+#[test]
+fn split_slimes_inherit_the_parent_team_and_eject_the_first_rider() {
+    use mc_bamboo_blocks::entity::mob::leash::{self, LeashDelayed};
+    let (mut server, client) = operator("Rider");
+    for cmd in [
+        "summon slime ~3 ~ ~ {Size:3,NoAI:1b}",
+        "summon cow ~4 ~ ~ {NoAI:1b}",
+        "team add colony",
+        "team join colony @e[type=slime]",
+        "ride @e[type=cow,limit=1] mount @e[type=slime,limit=1]",
+    ] {
+        run(&mut server, &client, cmd);
+    }
+    let region = server.region();
+    let slime = region
+        .entities
+        .uids_of_type(entity_type::SLIME)
+        .next()
+        .unwrap();
+    let cow = region
+        .entities
+        .uids_of_type(entity_type::COW)
+        .next()
+        .unwrap();
+    let uuid = region.entities.public_at(cow).unwrap().uuid;
+    assert_eq!(region.entities.public_at(cow).unwrap().vehicle, Some(slime));
+    region.entities.with_mut(slime, |e| {
+        e.with_mob(|_, m| {
+            m.health = 0.;
+            m.death_time = 19;
+            leash::set_leashed_to(m, cow, LeashDelayed::Entity(uuid));
+        });
+    });
+    server.tick();
+    let region = server.region();
+    assert!(region.entities.public_at(slime).is_none());
+    assert_eq!(region.entities.public_at(cow).unwrap().vehicle, None);
+    let children: Vec<_> = region
+        .entities
+        .uids_of_type(entity_type::SLIME)
+        .map(|id| super::entity_holder(region.entities.public_at(id).unwrap()))
+        .collect();
+    assert!((2..=4).contains(&children.len()));
+    let leads: i32 = region
+        .entities
+        .uids_of_type(entity_type::ITEM)
+        .filter_map(|id| region.entities.get(id))
+        .filter_map(|item| item.ground().map(|g| g.stack.clone()))
+        .filter(|s| s.item == items::LEAD)
+        .map(|s| s.count)
+        .sum();
+    assert_eq!(leads, 1);
+    for child in children {
+        assert_eq!(server.global().scoreboard().team_of(&child), Some("colony"));
+    }
+}

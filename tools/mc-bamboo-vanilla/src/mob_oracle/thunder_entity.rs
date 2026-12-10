@@ -541,7 +541,7 @@ impl Report {
         level.facts.difficulty = 1;
         let mut ticks = BlockTicks::default();
         let mut world = World::new(&mut level, &mut ticks);
-        let tick_world = case.link == "expiring_passenger";
+        let tick_world = case.link == "item_passenger";
         if tick_world {
             let bolt = world.spawn_entity(lightning::entity(Vec3::new(0.5, 64.0, 0.5), false));
             world.with_entity_mut(bolt, &mut |e| {
@@ -560,14 +560,14 @@ impl Report {
                 Vec3::new(18.0, 64.0, 0.5),
                 ItemStack::new(mc_bamboo_data::items::APPLE, 1),
             );
-            item.ground_mut().unwrap().age = 5999;
+            item.ground_mut().unwrap().age = 35;
             item
         } else {
             Entity::by_mob_type(MobType::Chicken, pos)
         });
         match case.link.as_str() {
             "minecart" => assert!(world.start_riding(pig, other)),
-            "passenger" | "expiring_passenger" => assert!(world.start_riding(other, pig)),
+            "passenger" | "item_passenger" => assert!(world.start_riding(other, pig)),
             "leash" => {
                 let uuid = world.entity(other).unwrap().uuid;
                 world.with_entity_mut(pig, &mut |e| {

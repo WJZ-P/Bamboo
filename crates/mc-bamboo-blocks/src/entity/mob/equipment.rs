@@ -1463,7 +1463,7 @@ mod tests {
             );
         });
         super::super::conversion::apply_convert(
-            &source,
+            &mut source.clone(),
             source.kind.mob().unwrap(),
             MobType::Villager,
             -1,

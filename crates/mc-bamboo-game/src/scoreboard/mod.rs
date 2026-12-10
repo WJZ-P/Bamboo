@@ -1426,6 +1426,10 @@ pub(crate) fn flush_entity_scores(port: &mut GlobalPort<'_>, region: &mut Region
             },
         );
     }
+    let groups = region.entities.take_team_conversions();
+    if !groups.is_empty() {
+        port.submit(region, GlobalEffect::ConvertTeamMembers(groups));
+    }
     let names = region.entities.take_destroyed_holders();
     if !names.is_empty() {
         port.submit(region, GlobalEffect::RemoveEntityScores(names));

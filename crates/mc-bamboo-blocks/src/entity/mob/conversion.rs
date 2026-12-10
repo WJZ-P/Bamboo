@@ -157,7 +157,7 @@ pub(super) fn tick_freezing(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
 /// in its tick; this creates the target, moves the state, adds it to the world and then
 /// plays the conversion level event.
 pub(crate) fn apply_convert(
-    me: &Entity,
+    me: &mut Entity,
     from: &Mob,
     to: MobType,
     level_event: i32,
@@ -177,6 +177,7 @@ pub(crate) fn apply_convert(
             preserve_can_pick_up_loot: !cure && from.mob_type != MobType::Hoglin,
         },
     );
+    transfer_single_links(world, me, &mut entity);
     // `ZombieVillager.finishConversion`：`getPlayerByUUID(conversionStarter)` 是在线玩家才
     // 发进度和 `ZOMBIE_VILLAGER_CURED` 声望。
     // `ZombieVillager.finishConversion`: the advancement and the `ZOMBIE_VILLAGER_CURED`
@@ -373,7 +374,7 @@ mod tests {
             mob.can_pick_up_loot = true;
         });
         apply_convert(
-            &source,
+            &mut source.clone(),
             source.kind.mob().unwrap(),
             MobType::Zoglin,
             NO_LEVEL_EVENT,
@@ -464,6 +465,126 @@ pub(super) fn copy_single(from: &Entity, old: &Mob, to: &mut Entity, params: Con
     });
 }
 
+/// 把首乘客从源实体摘下。表外的玩家在游戏层完成下车和重新挂接。
+/// Detach the first rider. The game layer completes a player's dismount and remount.
+pub(super) fn transfer_first_passenger(
+    world: &mut World,
+    source: &mut Entity,
+    target: Option<&mut Entity>,
+) {
+    use crate::entity::{FIRST_ENTITY_ID, riding};
+
+    let Some(&uid) = source.passengers.first() else {
+        return;
+    };
+    source.passengers.remove_uid(uid);
+    let player = uid < FIRST_ENTITY_ID;
+    let mount = if player {
+        let Some(view) = world.level().player_view(uid) else {
+            return;
+        };
+        target.is_some() && !view.sneaking
+    } else {
+        let mut linked = false;
+        world.with_entity_mut(uid, &mut |rider| {
+            if rider.vehicle == Some(source.id) && !rider.removed {
+                linked = true;
+                riding::dismount(rider, None);
+                if let Some(to) = target.as_deref() {
+                    rider.boarding_cooldown = 0;
+                    rider.vehicle = Some(to.id);
+                }
+            }
+        });
+        if !linked {
+            return;
+        }
+        target.is_some()
+    };
+    world.dismount_events(&[uid], source.position, true);
+    if let Some(to) = target.filter(|_| mount) {
+        riding::add_passenger(&mut to.passengers, uid, player);
+        if player {
+            world.push_effect(crate::Effect::TransferPlayerRide {
+                player: uid,
+                from: source.id,
+                to: to.id,
+            });
+        }
+        world.finish_vehicle_pickup(to.position, uid, to.id);
+    } else if player {
+        world
+            .entities_mut()
+            .entities_table_mut()
+            .enqueue_ejected_player(uid);
+    }
+}
+
+/// 源和目标均可在表外。处理骑乘关系后，再由调用方运行转化回调和登记新实体。
+/// Both mobs can be checked out. Link their peers before the callback and insertion.
+pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, target: &mut Entity) {
+    use crate::{
+        entity::{EntityKind, riding},
+        game_event::GameEvent,
+    };
+    transfer_first_passenger(world, source, Some(target));
+    world
+        .entities_mut()
+        .entities_table_mut()
+        .record_team_conversion(source.uuid, vec![target.uuid]);
+    let Some(vehicle) = source.vehicle.take() else {
+        return;
+    };
+    let mut detached = false;
+    let mut boarded = false;
+    let mut at = Vec3::default();
+    world.with_entity_mut(vehicle, &mut |v| {
+        if v.removed || !v.passengers.contains(&source.id) {
+            return;
+        }
+        detached = true;
+        v.passengers.remove_uid(source.id);
+        at = v.position;
+        if !riding::accepts_passengers(v.kind.entity_type()) {
+            return;
+        }
+        let count = v.passengers.len();
+        let accepts = match &v.kind {
+            EntityKind::Boat(boat) => {
+                !boat.eye_in_water && count < if boat.is_chest() { 1 } else { 2 }
+            }
+            EntityKind::Mob(m) => match m.mob_type {
+                MobType::HappyGhast => super::happy_ghast::can_add_passenger(count),
+                MobType::Camel | MobType::CamelHusk => count <= 2,
+                MobType::Strider => {
+                    count == 0 && !living::eye_in_fluid(m, mc_bamboo_data::tags::fluid_tags::LAVA)
+                }
+                _ => count == 0,
+            },
+            _ => count == 0,
+        };
+        if accepts {
+            boarded = true;
+            target.vehicle = Some(vehicle);
+            riding::add_passenger(&mut v.passengers, target.id, false);
+        }
+    });
+    if detached {
+        source.boarding_cooldown = 60;
+        world.game_event_with_entity(GameEvent::EntityDismount, at, Some(source.id), None);
+    }
+    if boarded
+        && target
+            .kind
+            .mob()
+            .and_then(super::leash::leash_holder)
+            .is_some()
+    {
+        world.mob_stop_riding(target);
+        world.game_event_with_entity(GameEvent::EntityDismount, at, Some(target.id), None);
+    }
+}
+
 /// `ConversionType.convertCommon`。
 ///
 /// `ConversionType.convertCommon`.
@@ -533,7 +654,7 @@ pub(super) fn convert_common(
         mob.passthrough.push(data.clone());
     }
     if old.mob_type.is_zombie() && mob.mob_type.is_zombie() && old.can_break_doors {
-        mob.can_break_doors = true;
+        super::zombie_spawn::set_can_break_doors(mob, true);
     }
 }
 

@@ -285,7 +285,7 @@ fn roll_chicken_jockey(
 /// `Zombie.setCanBreakDoors`：地面寻路才生效；值变了才改寻路和目标。
 ///
 /// `Zombie.setCanBreakDoors`: only for ground navigation, and only on a change.
-fn set_can_break_doors(mob: &mut Mob, can_break_doors: bool) {
+pub(super) fn set_can_break_doors(mob: &mut Mob, can_break_doors: bool) {
     if mob.can_break_doors == can_break_doors {
         return;
     }

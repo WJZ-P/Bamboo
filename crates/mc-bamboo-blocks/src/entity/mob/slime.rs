@@ -530,7 +530,7 @@ pub struct SplitChild {
 /// count is `2 + nextInt(3)` and each facing `nextFloat() * 360`, all on the parent's
 /// random. In peaceful `EntityType.create` returns null, so `setUpSplitCube` never runs and
 /// no facing is drawn.
-pub(super) fn split_on_remove(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) {
+pub(super) fn split_on_remove(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let size = mob.cube.size;
     if size <= 1 || !mob.is_dead_or_dying() {
         return;
@@ -547,10 +547,12 @@ pub(super) fn split_on_remove(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCt
             y_rot: me.random.next_float() * 360.0,
         })
         .collect();
+    let leash_drop = super::leash::begin_drop_leash(me, mob);
     ctx.emit(
         Command::SplitCubeMob {
             from: Box::new(mob.clone()),
             half_size: size / 2,
+            leash_drop,
             children,
         },
         me,
@@ -564,14 +566,21 @@ pub(super) fn split_on_remove(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCt
 /// ConversionParams(SPLIT_ON_DEATH, false, false, team), TRIGGERED, setUpSplitCube)` per
 /// child.
 pub(crate) fn apply_split(
-    me: &Entity,
+    me: &mut Entity,
     from: &Mob,
     half_size: i32,
     children: &[SplitChild],
+    mut leash_drop: Option<super::leash::LeashDrop>,
     world: &mut World,
 ) {
+    let mut targets = Vec::with_capacity(children.len());
     for child in children {
         let mut entity = world.prepare_entity(Entity::by_mob_type(from.mob_type, Vec3::default()));
+        super::conversion::transfer_first_passenger(world, me, None);
+        if let Some(drop) = leash_drop.take() {
+            super::leash::finish_drop_leash(world, drop);
+        }
+        targets.push(entity.uuid);
         entity.with_mob(|cube, mob| {
             super::conversion::convert_common(me, from, cube, mob, false);
             set_size(cube, mob, half_size, true);
@@ -584,6 +593,10 @@ pub(crate) fn apply_split(
         super::spawn::snap_to(&mut entity, pos, child.y_rot, 0.0);
         world.add_prepared_entity(entity);
     }
+    world
+        .entities_mut()
+        .entities_table_mut()
+        .record_team_conversion(me.uuid, targets);
 }
 
 // ---- 碰到玩家 ----

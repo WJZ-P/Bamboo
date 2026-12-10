@@ -116,6 +116,8 @@ pub(crate) enum GlobalEffect {
     },
     /// 已销毁实体的持久 UUID。 / Persistent UUIDs of destroyed entities.
     RemoveEntityScores(Vec<[u8; 16]>),
+    /// 转化中的计分板队伍移交。 / Scoreboard team transfers during conversion.
+    ConvertTeamMembers(Vec<mc_bamboo_blocks::entity::store::TeamConversion>),
     /// 官方 `ServerPlayer.awardStat` / `resetStat` 和击杀、死亡事件对计分板的改动：
     /// 岛按发生顺序记下，主控找出用这些准则的目标写进去。
     ///
@@ -560,6 +562,25 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
                 region,
             );
             global.publish(region);
+        }
+        GlobalEffect::ConvertTeamMembers(groups) => {
+            let mut changed = false;
+            for group in groups {
+                let source = uuid::Uuid::from_bytes(group.source).to_string();
+                if let Some(team) = global.scoreboard().team_of(&source).map(str::to_owned) {
+                    let board = global.scoreboard_mut();
+                    for (index, uuid) in group.targets.into_iter().enumerate() {
+                        board.join(&uuid::Uuid::from_bytes(uuid).to_string(), &team, region);
+                        if index == 0 {
+                            board.leave(&source, region);
+                        }
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                global.publish(region);
+            }
         }
         GlobalEffect::RemoveEntityScores(uuids) => {
             let mut changed = false;
