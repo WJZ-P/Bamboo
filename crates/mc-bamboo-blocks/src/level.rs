@@ -618,6 +618,11 @@ impl<T: LevelTables + ?Sized> LevelSideState for T {
 /// 按区块存或者要录制读写的实现者可以直接实现这个 trait，不必交出整张表。
 /// 漏斗吸物品这类方块实体阶段的写入是串行的，直接走这里，不经过实体命令。
 pub trait LevelEntities {
+    /// 岛的冻结监听表，读取它不构成世界状态依赖。 / Frozen listeners, outside recorded world inputs.
+    fn entity_hooks(&self) -> &crate::entity::hooks::EntityHooks {
+        &self.entities_table().hooks
+    }
+
     /// 岛交回时处理的珍珠状态变化。 / A pearl change for island hand-back.
     fn pearl_event(&mut self, _event: crate::entity::thrown_egg::PearlEvent) {}
 
@@ -722,11 +727,27 @@ pub trait LevelEntities {
     /// `addFreshEntity`: the entity enters the table at once and every query sees
     /// it; the tick list is taken at the start of the tick, so one spawned during
     /// the tick first moves next tick.
-    fn spawn_entity(&mut self, entity: Entity) -> EntityUid;
+    fn spawn_entity(&mut self, entity: Entity) -> EntityUid {
+        self.spawn_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Other)
+    }
+    /// 新建行的加入来源。 / Cause of this newly constructed row.
+    fn spawn_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> EntityUid;
     /// 构造实体：分配 ID、取种子和构造时的随机数，还不放进世界，见 [`EntityStore::prepare`]。
     fn prepare_entity(&mut self, entity: Entity) -> Entity;
     /// 放进一个 [`Self::prepare_entity`] 过的实体。
-    fn add_prepared_entity(&mut self, entity: Entity) -> EntityUid;
+    fn add_prepared_entity(&mut self, entity: Entity) -> EntityUid {
+        self.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Other)
+    }
+    /// 按来源加入已准备的实体。 / Admit a prepared entity with its origin.
+    fn add_prepared_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> EntityUid;
     /// 查找已经发布的活物，不加载区块。 / Look up a published living entity without loading chunks.
     fn loaded_anger_target(
         &self,
@@ -751,7 +772,15 @@ pub trait LevelEntities {
     /// `discard`: the entity leaves the table at once, see [`EntityStore::with_mut`].
     fn discard_entity(&mut self, uid: EntityUid) -> bool;
     /// 从 tick 列表里立刻拿掉。
-    fn remove_entity(&mut self, uid: EntityUid);
+    fn remove_entity(&mut self, uid: EntityUid) {
+        self.remove_entity_with_reason(uid, crate::entity::hooks::RemoveReason::Other);
+    }
+    /// 按原因移除。 / Remove a row with its cause.
+    fn remove_entity_with_reason(
+        &mut self,
+        uid: EntityUid,
+        reason: crate::entity::hooks::RemoveReason,
+    );
     fn begin_entity_tick(&mut self);
     fn end_entity_tick(&mut self);
     /// 独立寻路阶段：把上一刻的结果挂到各生物的导航上。缺省什么都不做。
@@ -875,18 +904,28 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
             .for_each_in_limited(area, limit, visit);
     }
 
-    fn spawn_entity(&mut self, entity: Entity) -> EntityUid {
+    fn spawn_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> EntityUid {
         self.mark_chunk_dirty(entity.block_position().chunk());
-        self.entities_table_mut().spawn(entity)
+        let table = self.entities_table_mut();
+        let entity = table.prepare(entity);
+        table.add_with_reason(entity, reason)
     }
 
     fn prepare_entity(&mut self, entity: Entity) -> Entity {
         self.entities_table_mut().prepare(entity)
     }
 
-    fn add_prepared_entity(&mut self, entity: Entity) -> EntityUid {
+    fn add_prepared_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> EntityUid {
         self.mark_chunk_dirty(entity.block_position().chunk());
-        self.entities_table_mut().add(entity)
+        self.entities_table_mut().add_with_reason(entity, reason)
     }
 
     fn loaded_anger_target(
@@ -936,11 +975,15 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
             .is_some()
     }
 
-    fn remove_entity(&mut self, uid: EntityUid) {
+    fn remove_entity_with_reason(
+        &mut self,
+        uid: EntityUid,
+        reason: crate::entity::hooks::RemoveReason,
+    ) {
         if let Some(public) = self.entities_table().public_at(uid) {
             self.mark_chunk_dirty(public.chunk_position());
         }
-        self.entities_table_mut().remove(uid);
+        self.entities_table_mut().remove_with_reason(uid, reason);
     }
 
     fn begin_entity_tick(&mut self) {

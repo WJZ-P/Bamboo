@@ -24,6 +24,7 @@ pub mod firework_rocket;
 pub mod fishing_hook;
 pub mod hanging;
 pub mod honey_slide;
+pub mod hooks;
 mod identity;
 pub mod inside_effects;
 pub mod landing;
@@ -664,6 +665,8 @@ pub struct Entity {
     pub in_water: bool,
     /// `isRemoved()`。
     pub removed: bool,
+    /// 实体真正离场时报告。 / Cause reported when the row leaves.
+    pub removal_reason: hooks::RemoveReason,
     /// `LivingEntity.skipDropExperience` 的实体壳镜像：供 `with_mob` 期间 `me.kind`
     /// 临时移出时由催发体与 `AwardDeathExperience` 直接读写，退出 `with_mob` 后回写 `Mob`。
     ///
@@ -722,6 +725,8 @@ pub struct Entity {
     /// iteration order. A mob's tags live in [`mob::Mob::tags`]; this copy serves the
     /// other entities. Go through [`Entity::tags`] / [`Entity::tags_mut`].
     pub tags: Vec<String>,
+    /// 其余实体的基类自定义名。 / Base custom name for other entity kinds.
+    pub base_name: Option<Box<mc_bamboo_nbt::Tag>>,
     /// `Entity.portalCooldown`，生物的在 [`mob::Mob::portal_cooldown`] 里，这一份只给别的实体用。
     ///
     /// `Entity.portalCooldown`; a mob's lives in [`mob::Mob::portal_cooldown`],
@@ -765,6 +770,7 @@ impl Entity {
             on_ground_no_blocks: false,
             in_water: false,
             removed: false,
+            removal_reason: hooks::RemoveReason::Other,
             experience_consumed: false,
             stuck_speed_multiplier: Vec3::default(),
             movement_this_tick: Vec::new(),
@@ -781,6 +787,7 @@ impl Entity {
             vehicle: None,
             boarding_cooldown: 0,
             tags: Vec::new(),
+            base_name: None,
             portal_cooldown: 0,
             portal_process: None,
         }
@@ -850,6 +857,37 @@ impl Entity {
         }
     }
 
+    /// 实体基类或类别持有的自定义名。 / Read the entity's custom name.
+    pub fn custom_name(&self) -> Option<&mc_bamboo_nbt::Tag> {
+        match &self.kind {
+            EntityKind::Mob(v) => v.custom_name.as_ref(),
+            EntityKind::Boat(v) => v.custom_name.as_ref(),
+            EntityKind::Minecart(v) => v.custom_name.as_ref(),
+            EntityKind::Painting(v) => v.custom_name.as_ref(),
+            EntityKind::ItemFrame(v) => v.custom_name.as_ref(),
+            EntityKind::Decor(v) => v.base.custom_name.as_ref(),
+            EntityKind::Cushion(v) => v.base.custom_name.as_ref(),
+            _ => self.base_name.as_deref(),
+        }
+    }
+    /// 写入或清除自定义名。 / Set or clear the entity's custom name.
+    pub fn set_custom_name(&mut self, name: Option<mc_bamboo_nbt::Tag>) {
+        match &mut self.kind {
+            EntityKind::Mob(v) => v.custom_name = name,
+            EntityKind::Boat(v) => v.custom_name = name,
+            EntityKind::Minecart(v) => v.custom_name = name,
+            EntityKind::Painting(v) => v.custom_name = name,
+            EntityKind::ItemFrame(v) => v.custom_name = name,
+            EntityKind::Decor(v) => std::sync::Arc::make_mut(v).base.custom_name = name,
+            EntityKind::Cushion(v) => v.base.custom_name = name,
+            _ => self.base_name = name.map(Box::new),
+        }
+    }
+    /// 更新速度并通知观察者。 / Update motion and synchronize it to watchers.
+    pub fn set_velocity(&mut self, velocity: Vec3) {
+        self.delta = velocity;
+        self.mark_hurt_sync();
+    }
     /// 下落方块，位置是方块的中心、底部。
     pub fn falling_block(pos: BlockPos, state: BlockState) -> Self {
         let position = Vec3::new(
@@ -1315,6 +1353,11 @@ impl Entity {
     }
 
     /// `discard()`。
+    pub const fn discard_with_reason(&mut self, reason: hooks::RemoveReason) {
+        self.removal_reason = reason;
+        self.discard();
+    }
+    /// 标记实体离场。 / Mark the entity removed.
     pub const fn discard(&mut self) {
         self.removed = true;
     }

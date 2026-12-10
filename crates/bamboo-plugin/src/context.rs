@@ -47,6 +47,111 @@ fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
     }
 }
 impl Api {
+    /// 跟随实体跨岛和跨维度 / Follow an entity across islands and dimensions.
+    pub fn run_on_entity(self, uuid: abi::Uuid, delay: u32, user: u64) -> Result<(), Status> {
+        let f = self.0.run_on_entity.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(uuid, delay, self.task(user)) })
+    }
+    /// 按持久身份查本岛实体 / Look up a local entity by UUID.
+    pub fn entity_by_uuid(self, uuid: abi::Uuid) -> Result<Handle, Status> {
+        let f = self.0.entity_by_uuid.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(uuid, out) })
+    }
+    /// 按运行时编号查本岛实体 / Look up a local entity by runtime ID.
+    pub fn entity_by_id(self, id: i32) -> Result<Handle, Status> {
+        let f = self.0.entity_by_id.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(id, out) })
+    }
+    /// 读取实体身份、类型和位置 / Read entity identity, type and position.
+    pub fn entity_subject(self, entity: Handle) -> Result<abi::EntitySubject, Status> {
+        let f = self.0.entity_subject.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(entity, out) })
+    }
+    /// 读取实体速度 / Read entity velocity.
+    pub fn entity_velocity(self, entity: Handle) -> Result<abi::Velocity, Status> {
+        let f = self.0.entity_velocity.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(entity, out) })
+    }
+    /// 设置实体速度 / Set entity velocity.
+    pub fn set_entity_velocity(self, entity: Handle, value: abi::Velocity) -> Result<(), Status> {
+        let f = self.0.set_entity_velocity.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity, value) })
+    }
+    /// 移动本岛实体 / Move an entity within its island.
+    pub fn set_entity_position(
+        self,
+        entity: Handle,
+        location: abi::Location,
+    ) -> Result<(), Status> {
+        let f = self.0.set_entity_position.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity, location) })
+    }
+    /// 转换本岛实体类型 / Convert the type of a local entity.
+    pub fn set_entity_type(self, entity: Handle, kind: i32) -> Result<(), Status> {
+        let f = self.0.set_entity_type.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity, kind) })
+    }
+    /// 读取活体生命值 / Read a living entity's health.
+    pub fn entity_health(self, entity: Handle) -> Result<f32, Status> {
+        let f = self.0.entity_health.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(entity, out) })
+    }
+    /// 设置活体生命值 / Set a living entity's health.
+    pub fn set_entity_health(self, entity: Handle, value: f32) -> Result<(), Status> {
+        let f = self.0.set_entity_health.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity, value) })
+    }
+    /// 读取自定义名的文本组件 / Read the custom name as a JSON text component.
+    pub fn entity_name(self, entity: Handle) -> Result<String, Status> {
+        let f = self.0.entity_name.ok_or(Status::TOO_OLD)?;
+        name(|out| unsafe { f(entity, out) })
+    }
+    /// 写入自定义名，空串清除 / Set a JSON text component or clear it with an empty string.
+    pub fn set_entity_name(self, entity: Handle, value: &str) -> Result<(), Status> {
+        let f = self.0.set_entity_name.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity, abi::Str::borrowed(value)) })
+    }
+    /// 读取标签字符串数组 / Read the tags as a JSON array of strings.
+    pub fn entity_tags(self, entity: Handle) -> Result<String, Status> {
+        let f = self.0.entity_tags.ok_or(Status::TOO_OLD)?;
+        name(|out| unsafe { f(entity, out) })
+    }
+    /// 添加或删除标签 / Add or remove a tag.
+    pub fn set_entity_tag(self, entity: Handle, name: &str, present: u8) -> Result<(), Status> {
+        let f = self.0.set_entity_tag.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity, abi::Str::borrowed(name), present) })
+    }
+    /// 在本岛生成实体 / Spawn an entity on this island.
+    pub fn spawn_entity(self, kind: i32, location: abi::Location) -> Result<Handle, Status> {
+        let f = self.0.spawn_entity.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(kind, location, out) })
+    }
+    /// 永久移除本岛实体 / Permanently remove a local entity.
+    pub fn remove_entity(self, entity: Handle) -> Result<(), Status> {
+        let f = self.0.remove_entity.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity) })
+    }
+    /// 上坐骑，零载具表示下坐骑 / Mount a vehicle or dismount with a zero vehicle.
+    pub fn ride_entity(self, entity: Handle, vehicle: Handle) -> Result<(), Status> {
+        let f = self.0.ride_entity.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity, vehicle) })
+    }
+    /// 读取本插件本岛的独立随机源 / Draw from this plugin's island random stream.
+    pub fn island_random(self) -> Result<u64, Status> {
+        let f = self.0.island_random.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(out) })
+    }
+    /// 读取本岛插件槽 / Read a slot from this plugin's island storage.
+    pub fn island_value(self, slot: u64) -> Result<String, Status> {
+        let f = self.0.island_value.ok_or(Status::TOO_OLD)?;
+        name(|out| unsafe { f(slot, out) })
+    }
+    /// 写入本岛插件槽 / Write a slot in this plugin's island storage.
+    pub fn set_island_value(self, slot: u64, value: &str) -> Result<(), Status> {
+        let f = self.0.set_island_value.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(slot, abi::Str::borrowed(value)) })
+    }
+
     /// 生命值 / health points.
     pub fn health(self, player: abi::Handle) -> Result<f32, Status> {
         let f = self.0.health.ok_or(Status::TOO_OLD)?;
@@ -293,6 +398,16 @@ pub enum EventData<'a> {
     ItemDrop(abi::ItemDrop),
     /// 捡物品 / ItemPickup.
     ItemPickup(abi::ItemPickup),
+    /// 实体生成 / EntitySpawn.
+    EntitySpawn(abi::EntitySpawn),
+    /// 实体移除 / EntityRemove.
+    EntityRemove(abi::EntityRemove),
+    /// 实体受伤 / EntityHurt.
+    EntityHurt(abi::EntityHurt),
+    /// 实体死亡 / EntityDeath.
+    EntityDeath(abi::EntityDeath),
+    /// 玩家攻击实体 / PlayerAttackEntity.
+    PlayerAttackEntity(abi::PlayerAttackEntity),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -316,6 +431,8 @@ impl Event<'_> {
                 | EventData::PlayerDeath(_)
                 | EventData::PlayerRespawn(_)
                 | EventData::ContainerClose(_)
+                | EventData::EntityDeath(_)
+                | EventData::EntityRemove(_)
         ) {
             self.cancelled = cancel;
         }
@@ -451,6 +568,26 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::ITEM_DROP => {
             let e = record!(abi::ItemDrop);
             (e.player, EventData::ItemDrop(e))
+        }
+        abi::ENTITY_SPAWN => {
+            let e = record!(abi::EntitySpawn);
+            (e.player, EventData::EntitySpawn(e))
+        }
+        abi::ENTITY_REMOVE => {
+            let e = record!(abi::EntityRemove);
+            (e.player, EventData::EntityRemove(e))
+        }
+        abi::ENTITY_HURT => {
+            let e = record!(abi::EntityHurt);
+            (e.player, EventData::EntityHurt(e))
+        }
+        abi::ENTITY_DEATH => {
+            let e = record!(abi::EntityDeath);
+            (e.player, EventData::EntityDeath(e))
+        }
+        abi::PLAYER_ATTACK_ENTITY => {
+            let e = record!(abi::PlayerAttackEntity);
+            (e.player, EventData::PlayerAttackEntity(e))
         }
         abi::ITEM_PICKUP => {
             let e = record!(abi::ItemPickup);

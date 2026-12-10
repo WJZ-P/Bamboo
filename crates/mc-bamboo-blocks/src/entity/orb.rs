@@ -251,7 +251,19 @@ pub fn award_values<R: crate::random::RandomSource + ?Sized>(random: &R, amount:
 
 /// 经验球挨打时同步速度，再扣除整型生命值。
 /// Mark velocity for sync before reducing an orb's integer health.
-pub(crate) fn hurt(me: &mut Entity, amount: f32, bypass: bool) -> bool {
+pub(crate) fn hurt(
+    me: &mut Entity,
+    amount: f32,
+    bypass: bool,
+    source: &super::mob::DamageSource,
+) -> bool {
+    if super::hooks::rejects_damage(me, source, amount) {
+        return false;
+    }
+    apply_damage(me, amount, bypass)
+}
+
+fn apply_damage(me: &mut Entity, amount: f32, bypass: bool) -> bool {
     let EntityKind::ExperienceOrb(orb) = &mut me.kind else {
         return false;
     };
@@ -274,8 +286,11 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         me.play_splash(ctx, splash);
     }
     if me.remaining_fire_ticks > 0 {
-        if me.remaining_fire_ticks % 20 == 0 && (me.first_tick || fluid.lava == 0.0) {
-            hurt(me, 1.0, false);
+        if me.remaining_fire_ticks % 20 == 0
+            && (me.first_tick || fluid.lava == 0.0)
+            && !super::hooks::rejects_environmental_damage(me, super::mob::DamageKind::OnFire, 1.0)
+        {
+            apply_damage(me, 1.0, false);
         }
         me.remaining_fire_ticks -= 1;
     }
@@ -339,7 +354,7 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     orb.age += 1;
     let value = orb.value;
     if orb.age >= LIFETIME {
-        me.discard();
+        me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
     }
     if !merge.is_empty() {
         ctx.emit(
@@ -450,7 +465,7 @@ pub(crate) fn apply_merge(
         }
         orb.count += other_orb.count;
         orb.age = orb.age.min(other_orb.age);
-        world.remove_entity(uid);
+        world.remove_entity_with_reason(uid, super::hooks::RemoveReason::Merge);
     }
 }
 

@@ -113,6 +113,8 @@ name = "bamboo-plugin"
 version = "0.0.0"
 dependencies = [
  "mc-bamboo-plugin-abi",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2238,6 +2240,7 @@ name = "mc-bamboo-plugin-example"
 version = "0.0.0"
 dependencies = [
  "bamboo-plugin",
+ "mc-bamboo-data",
  "toml 1.2.1+spec-1.1.0",
 ]
 

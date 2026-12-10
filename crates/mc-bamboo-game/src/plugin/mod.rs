@@ -48,19 +48,26 @@ impl Ownership {
             .is_none_or(|set| set.contains(&pos.chunk()))
     }
 }
+mod entity_events;
+pub(crate) use entity_events::{
+    EntityBridge, attack_entity, bind_borrowed_entities, bind_entities,
+};
+
 pub(crate) struct IslandPlugins {
     pub session: Arc<Session>,
     pub lease: Option<Arc<Lease>>,
-    pub effects: Vec<GlobalEffect>,
+    pub bridge: Arc<EntityBridge>,
     pub owner: Option<Ownership>,
+    pub due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
 }
 impl IslandPlugins {
     pub fn new(session: Arc<Session>) -> Box<Self> {
         Box::new(Self {
+            bridge: Arc::new(EntityBridge::new(session.clone())),
             session,
             lease: None,
             owner: None,
-            effects: Vec::new(),
+            due: Vec::new(),
         })
     }
     pub fn blank(&self) -> Box<Self> {
@@ -102,6 +109,7 @@ fn checked_pos(pos: abi::BlockPos) -> Result<BlockPos, Status> {
 
 enum Access<'a, 'w> {
     Global,
+    Entity(abi::EntitySubject),
     Island(&'a mut Region),
     Subject(&'a Player),
     Placing(
@@ -111,6 +119,7 @@ enum Access<'a, 'w> {
     ),
 }
 pub(crate) struct Call<'a, 'w> {
+    local: Option<&'a EntityBridge>,
     access: Access<'a, 'w>,
     now: i64,
     pub effects: Vec<GlobalEffect>,
@@ -118,6 +127,7 @@ pub(crate) struct Call<'a, 'w> {
 impl Call<'_, '_> {
     pub fn global(now: i64) -> Self {
         Self {
+            local: None,
             access: Access::Global,
             now,
             effects: Vec::new(),
@@ -146,6 +156,7 @@ impl Call<'_, '_> {
             {
                 Ok((r, id))
             }
+            Access::Entity(_) => Err(Status::UNAVAILABLE),
             Access::Subject(p) if p.id == id => Err(Status::UNAVAILABLE),
             Access::Placing(world, ..) if world.level().player_view(id.0).is_some() => {
                 Err(Status::UNAVAILABLE)
@@ -156,6 +167,8 @@ impl Call<'_, '_> {
 }
 
 mod context;
+mod entity_api;
+mod island_state;
 
 pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Component) {
     if let Some(id) = target {
@@ -173,14 +186,16 @@ pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Compon
     }
 }
 
-fn scoped<R>(
+pub(crate) fn scoped<R>(
     region: &mut Region,
     f: impl FnOnce(&Session, &mut Call<'_, '_>, Option<&Lease>) -> R,
 ) -> Option<R> {
     let local = region.plugins.as_ref()?;
     let session = local.session.clone();
     let lease = local.lease.clone();
+    let bridge = local.bridge.clone();
     let mut call = Call {
+        local: Some(&bridge),
         now: region.global.time.0,
         access: Access::Island(region),
         effects: Vec::new(),
@@ -188,7 +203,7 @@ fn scoped<R>(
     let result = f(&session, &mut call, lease.as_deref());
     let effects = call.effects;
     if !effects.is_empty() {
-        region.plugins.as_mut().unwrap().effects.extend(effects);
+        region.plugins.as_ref().unwrap().bridge.append(effects);
     }
     Some(result)
 }
@@ -268,6 +283,7 @@ pub(crate) const USE_CHECKS: u64 =
     (1 << abi::BLOCK_PLACE) | (1 << abi::BUCKET_EMPTY) | (1 << abi::BUCKET_FILL);
 
 struct BlockUseDispatch<'a> {
+    bridge: &'a EntityBridge,
     session: &'a Session,
     lease: Option<&'a Lease>,
     dim: DimId,
@@ -326,6 +342,7 @@ impl BlockUseDispatch<'_> {
     fn allows<E: Event>(&mut self, world: &mut BlockWorld<'_>, mut event: E) -> bool {
         let names = self.session.names.as_ref().unwrap().read().unwrap().clone();
         let mut call = Call {
+            local: Some(self.bridge),
             access: Access::Placing(world, self.dim, &names),
             now: self.now,
             effects: Vec::new(),
@@ -443,7 +460,9 @@ fn with_block_dispatch<T>(
     let session = local.session.clone();
     let lease = local.lease.clone();
     let dim = r.dim;
+    let bridge = local.bridge.clone();
     let mut listener = BlockUseDispatch {
+        bridge: &bridge,
         session: &session,
         lease: lease.as_deref(),
         dim,
@@ -459,18 +478,38 @@ fn with_block_dispatch<T>(
                 target: Some(p),
                 content,
             } if r.players.contains_key(&p) => chat::send_system_message(r, p, &content, false),
-            other => r.plugins.as_mut().unwrap().effects.push(other),
+            other => r.plugins.as_ref().unwrap().bridge.append(vec![other]),
         }
     }
     result
 }
 
 pub(crate) fn run_due(r: &mut Region) {
-    let mut due = std::mem::take(&mut r.plugin_due);
+    let Some(local) = &mut r.plugins else { return };
+    if local.due.is_empty() {
+        return;
+    }
+    let mut due = std::mem::take(&mut local.due);
     for (task, player) in due.drain(..) {
+        if let mc_bamboo_plugin::Target::Entity(id) = task.target {
+            let uuid = uuid::Uuid::from_u64_pair(id.high, id.low);
+            if r.entities
+                .uid_by_uuid(uuid.as_bytes())
+                .map(|uid| handle(PlayerId(uid)))
+                != Some(player)
+            {
+                if let Some(local) = &r.plugins {
+                    local.bridge.append(vec![GlobalEffect::PluginTask {
+                        at: r.global.time.0,
+                        task,
+                    }]);
+                }
+                continue;
+            }
+        }
         scoped(r, |s, c, l| s.hooks.task(task, player, false, c, l));
     }
-    r.plugin_due = due;
+    r.plugins.as_mut().unwrap().due = due;
 }
 pub(crate) fn command(r: &mut Region, index: Option<usize>, source: PlayerId, args: &str) {
     if let Some(index) = index {
@@ -491,6 +530,8 @@ pub(crate) fn command(r: &mut Region, index: Option<usize>, source: PlayerId, ar
 #[derive(Default)]
 pub(crate) struct Timers {
     pub queue: std::collections::BTreeMap<(i64, u64), Scheduled>,
+    pub entity_searches:
+        std::collections::BTreeMap<u64, Vec<(mc_bamboo_world::director::RegionId, u64)>>,
     serial: u64,
 }
 impl Timers {

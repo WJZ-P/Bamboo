@@ -486,6 +486,124 @@ macro_rules! records {
                 /// 低位 / Low word.
                 low: u64,
             });
+        record!(/// 当前事件的实体身份和位置。 / Subject at the event boundary.
+            EntitySubject {
+                /// 运行时句柄 / Runtime handle.
+                entity: Handle,
+                /// 持久身份 / Persistent identity.
+                uuid: Uuid,
+                /// 实体类型 / Entity type.
+                entity_type: i32,
+                /// 事件发生的位置 / Location.
+                location: Location,
+            });
+        number!(/// 实体生成 / EntitySpawn.
+            ENTITY_SPAWN: u16 = 27);
+        record!(/// 实体生成 / EntitySpawn.
+            EntitySpawn {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+                /// 原因编号 / Reason.
+                reason: u8,
+            });
+        number!(/// 实体移除 / EntityRemove.
+            ENTITY_REMOVE: u16 = 28);
+        record!(/// 实体移除 / EntityRemove.
+            EntityRemove {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+                /// 原因编号 / Reason.
+                reason: u8,
+            });
+        number!(/// 实体受伤 / EntityHurt.
+            ENTITY_HURT: u16 = 29);
+        record!(/// 实体受伤 / EntityHurt.
+            EntityHurt {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+                /// 伤害类型 / Damage type.
+                damage_type: i32,
+                /// 原始伤害 / Damage before mitigation.
+                amount: f32,
+                /// 来源实体句柄 / Causing entity handle.
+                attacker: Handle,
+                /// 来源的持久身份，未知时为零 / Causing UUID, zero when unknown.
+                attacker_uuid: Uuid,
+            });
+        number!(/// 实体死亡 / EntityDeath.
+            ENTITY_DEATH: u16 = 30);
+        record!(/// 实体死亡 / EntityDeath.
+            EntityDeath {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+                /// 伤害类型 / Damage type.
+                damage_type: i32,
+                /// 来源实体句柄 / Causing entity handle.
+                attacker: Handle,
+                /// 来源的持久身份，未知时为零 / Causing UUID, zero when unknown.
+                attacker_uuid: Uuid,
+            });
+        number!(/// 玩家攻击实体 / PlayerAttackEntity.
+            PLAYER_ATTACK_ENTITY: u16 = 31);
+        record!(/// 玩家攻击实体 / PlayerAttackEntity.
+            PlayerAttackEntity {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+            });
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_OTHER: u8 = 0);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_NATURAL: u8 = 1);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_SPAWNER: u8 = 2);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_BREEDING: u8 = 3);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_SPAWN_EGG: u8 = 4);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_CONVERSION: u8 = 5);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_SUMMON: u8 = 6);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_COMMAND: u8 = 7);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_DROP: u8 = 8);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_PROJECTILE: u8 = 9);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_OTHER: u8 = 0);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_DEATH: u8 = 1);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_DESPAWN: u8 = 2);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_BUCKET: u8 = 3);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_MERGE: u8 = 4);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_CONVERSION: u8 = 5);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_COMMAND: u8 = 6);
         record!(/// 回调时的玩家状态。 / Player state during this call.
             PlayerInfo {
                 /// 玩家 UUID / Player UUID.
@@ -621,6 +739,55 @@ macro_rules! records {
             SetInventorySlotFn(player: Handle, slot: i32, value: Item) -> Status);
         callback!(/// 请求传送并在落地或作废后通知 / Request a teleport with arrival and retirement callbacks.
             RequestTeleportFn(player: Handle, location: Location, yaw: f32, pitch: f32, task: Task) -> Status);
+        record!(/// 每刻位移 / Motion per tick.
+            Velocity {
+                /// X.
+                x: f64,
+                /// Y.
+                y: f64,
+                /// Z.
+                z: f64,
+            });
+        callback!(/// 跟随实体跨岛和跨维度 / Follow an entity across islands and dimensions.
+            RunOnEntityFn(uuid: Uuid, delay: u32, task: Task) -> Status);
+        callback!(/// 按持久身份查本岛实体 / Look up a local entity by UUID.
+            EntityByUuidFn(uuid: Uuid, out: *mut Handle) -> Status);
+        callback!(/// 按运行时编号查本岛实体 / Look up a local entity by runtime ID.
+            EntityByIdFn(id: i32, out: *mut Handle) -> Status);
+        callback!(/// 读取实体身份、类型和位置 / Read entity identity, type and position.
+            EntitySubjectFn(entity: Handle, out: *mut EntitySubject) -> Status);
+        callback!(/// 读取实体速度 / Read entity velocity.
+            EntityVelocityFn(entity: Handle, out: *mut Velocity) -> Status);
+        callback!(/// 设置实体速度 / Set entity velocity.
+            SetEntityVelocityFn(entity: Handle, value: Velocity) -> Status);
+        callback!(/// 移动本岛实体 / Move an entity within its island.
+            SetEntityPositionFn(entity: Handle, location: Location) -> Status);
+        callback!(/// 转换本岛实体类型 / Convert the type of a local entity.
+            SetEntityTypeFn(entity: Handle, kind: i32) -> Status);
+        callback!(/// 读取活体生命值 / Read a living entity's health.
+            EntityHealthFn(entity: Handle, out: *mut f32) -> Status);
+        callback!(/// 设置活体生命值 / Set a living entity's health.
+            SetEntityHealthFn(entity: Handle, value: f32) -> Status);
+        callback!(/// 读取自定义名的文本组件 / Read the custom name as a JSON text component.
+            EntityNameFn(entity: Handle, out: *mut TextBuffer) -> Status);
+        callback!(/// 写入自定义名，空串清除 / Set a JSON text component or clear it with an empty string.
+            SetEntityNameFn(entity: Handle, value: Str) -> Status);
+        callback!(/// 读取标签字符串数组 / Read the tags as a JSON array of strings.
+            EntityTagsFn(entity: Handle, out: *mut TextBuffer) -> Status);
+        callback!(/// 添加或删除标签 / Add or remove a tag.
+            SetEntityTagFn(entity: Handle, name: Str, present: u8) -> Status);
+        callback!(/// 在本岛生成实体 / Spawn an entity on this island.
+            SpawnEntityFn(kind: i32, location: Location, out: *mut Handle) -> Status);
+        callback!(/// 永久移除本岛实体 / Permanently remove a local entity.
+            RemoveEntityFn(entity: Handle) -> Status);
+        callback!(/// 上坐骑，零载具表示下坐骑 / Mount a vehicle or dismount with a zero vehicle.
+            RideEntityFn(entity: Handle, vehicle: Handle) -> Status);
+        callback!(/// 读取本插件本岛的独立随机源 / Draw from this plugin's island random stream.
+            IslandRandomFn(out: *mut u64) -> Status);
+        callback!(/// 读取本岛插件槽 / Read a slot from this plugin's island storage.
+            IslandValueFn(slot: u64, out: *mut TextBuffer) -> Status);
+        callback!(/// 写入本岛插件槽 / Write a slot in this plugin's island storage.
+            SetIslandValueFn(slot: u64, value: Str) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -691,6 +858,46 @@ macro_rules! records {
                 particles: Option<ParticlesFn>,
                 /// 请求式传送 / Request a teleport.
                 request_teleport: Option<RequestTeleportFn>,
+                /// 跟随实体跨岛和跨维度 / Follow an entity across islands and dimensions.
+                run_on_entity: Option<RunOnEntityFn>,
+                /// 按持久身份查本岛实体 / Look up a local entity by UUID.
+                entity_by_uuid: Option<EntityByUuidFn>,
+                /// 按运行时编号查本岛实体 / Look up a local entity by runtime ID.
+                entity_by_id: Option<EntityByIdFn>,
+                /// 读取实体身份、类型和位置 / Read entity identity, type and position.
+                entity_subject: Option<EntitySubjectFn>,
+                /// 读取实体速度 / Read entity velocity.
+                entity_velocity: Option<EntityVelocityFn>,
+                /// 设置实体速度 / Set entity velocity.
+                set_entity_velocity: Option<SetEntityVelocityFn>,
+                /// 移动本岛实体 / Move an entity within its island.
+                set_entity_position: Option<SetEntityPositionFn>,
+                /// 转换本岛实体类型 / Convert the type of a local entity.
+                set_entity_type: Option<SetEntityTypeFn>,
+                /// 读取活体生命值 / Read a living entity's health.
+                entity_health: Option<EntityHealthFn>,
+                /// 设置活体生命值 / Set a living entity's health.
+                set_entity_health: Option<SetEntityHealthFn>,
+                /// 读取自定义名的文本组件 / Read the custom name as a JSON text component.
+                entity_name: Option<EntityNameFn>,
+                /// 写入自定义名，空串清除 / Set a JSON text component or clear it with an empty string.
+                set_entity_name: Option<SetEntityNameFn>,
+                /// 读取标签字符串数组 / Read the tags as a JSON array of strings.
+                entity_tags: Option<EntityTagsFn>,
+                /// 添加或删除标签 / Add or remove a tag.
+                set_entity_tag: Option<SetEntityTagFn>,
+                /// 在本岛生成实体 / Spawn an entity on this island.
+                spawn_entity: Option<SpawnEntityFn>,
+                /// 永久移除本岛实体 / Permanently remove a local entity.
+                remove_entity: Option<RemoveEntityFn>,
+                /// 上坐骑，零载具表示下坐骑 / Mount a vehicle or dismount with a zero vehicle.
+                ride_entity: Option<RideEntityFn>,
+                /// 读取本插件本岛的独立随机源 / Draw from this plugin's island random stream.
+                island_random: Option<IslandRandomFn>,
+                /// 读取本岛插件槽 / Read a slot from this plugin's island storage.
+                island_value: Option<IslandValueFn>,
+                /// 写入本岛插件槽 / Write a slot in this plugin's island storage.
+                set_island_value: Option<SetIslandValueFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

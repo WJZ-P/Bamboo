@@ -580,7 +580,7 @@ pub(crate) fn apply_split(
         if let Some(drop) = leash_drop.take() {
             super::leash::finish_drop_leash(world, drop);
         }
-        targets.push(entity.uuid);
+        let child_uuid = entity.uuid;
         entity.with_mob(|cube, mob| {
             super::conversion::convert_common(me, from, cube, mob, false);
             set_size(cube, mob, half_size, true);
@@ -591,7 +591,12 @@ pub(crate) fn apply_split(
             me.position.z + f64::from(child.zd),
         );
         super::spawn::snap_to(&mut entity, pos, child.y_rot, 0.0);
-        world.add_prepared_entity(entity);
+        if world
+            .add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Conversion)
+            >= 0
+        {
+            targets.push(child_uuid);
+        }
     }
     world
         .entities_mut()

@@ -2249,7 +2249,13 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
     // posts one at its position.
     for (index, entity) in &removed_entities {
         if results[*index].commands.commands.iter().any(is_conversion) {
-            world.entities_mut().take_entity(uids[*index]);
+            let level = world.entities_mut();
+            if let Some(chunk) = level
+                .entities_table_mut()
+                .take_computed_conversion(uids[*index])
+            {
+                level.mark_entity_chunk_dirty(chunk);
+            }
             continue;
         }
         world.entities_mut().remove_entity(uids[*index]);

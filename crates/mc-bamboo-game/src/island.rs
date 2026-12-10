@@ -1553,6 +1553,20 @@ impl Islands {
                 delta,
             });
         }
+        if !unified.0.is_empty() {
+            let r = &mut self.get_mut(into).expect("joined island").region;
+            if r.entities.hooks.mask != 0 {
+                let owners = unified
+                    .0
+                    .iter()
+                    .filter_map(|part| {
+                        let local = part.identity.plugins.as_ref()?;
+                        Some((part.chunks.clone(), local.bridge.clone()))
+                    })
+                    .collect();
+                crate::plugin::bind_borrowed_entities(r, owners);
+            }
+        }
         unified
     }
 
@@ -1570,6 +1584,12 @@ impl Islands {
     /// and is moved later by `World::relocate_players`. Failing to split
     /// means this is not a tick boundary and panics.
     pub(crate) fn divide(&mut self, into: RegionId, unified: Unified) {
+        if !unified.0.is_empty() {
+            let r = &mut self.get_mut(into).expect("joined island").region;
+            if r.entities.hooks.mask != 0 {
+                crate::plugin::bind_entities(r);
+            }
+        }
         #[cfg(test)]
         let break_identity = self.borrow_break == BorrowBreak::MissIdentity;
         #[cfg_attr(not(test), allow(unused_mut))]
@@ -1854,7 +1874,11 @@ impl Island {
         }
     }
 
-    pub(crate) fn new(id: RegionId, region: Region, budget: MailBudget) -> Self {
+    pub(crate) fn new(id: RegionId, mut region: Region, budget: MailBudget) -> Self {
+        if let Some(local) = &region.plugins {
+            local.bridge.set_identity(region.global.seed, id);
+            crate::plugin::bind_entities(&mut region);
+        }
         Self {
             id,
             region,

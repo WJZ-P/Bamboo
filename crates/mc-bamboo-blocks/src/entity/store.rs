@@ -11,7 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicI32, AtomicI64, Ordering},
     },
 };
@@ -51,10 +51,13 @@ pub struct EntityIds {
     dimensions: Arc<[OnceLock<Box<super::identity::UuidIndex>>; DimId::COUNT]>,
 }
 
+type HandoffEntities = BTreeSet<([u8; 16], EntityUid)>;
+
 #[derive(Debug)]
 struct EntityCounters {
     uid: AtomicI32,
     store_seed: AtomicI64,
+    handoffs: OnceLock<Mutex<HandoffEntities>>,
 }
 
 impl Default for EntityIds {
@@ -66,6 +69,41 @@ impl Default for EntityIds {
 impl EntityIds {
     fn identities(&self, dim: DimId) -> &super::identity::UuidIndex {
         self.dimensions[dim.index()].get_or_init(Default::default)
+    }
+
+    /// 启用活区块盒的实体查询。 / Enable UUID lookups for entities moving in live chunk boxes.
+    pub fn track_entity_handoffs(&self) {
+        self.counter.handoffs.get_or_init(Default::default);
+    }
+
+    /// UUID 当前是否正在区块盒里移交。 / Does a live chunk box currently hold this UUID?
+    pub fn entity_in_handoff(&self, uuid: &[u8; 16]) -> bool {
+        self.counter.handoffs.get().is_some_and(|handoffs| {
+            handoffs
+                .lock()
+                .unwrap()
+                .range((*uuid, i32::MIN)..=(*uuid, i32::MAX))
+                .next()
+                .is_some()
+        })
+    }
+
+    fn update_handoffs(&self, rows: &[EntityRow], adding: bool) {
+        if rows.is_empty() {
+            return;
+        }
+        let Some(handoffs) = self.counter.handoffs.get() else {
+            return;
+        };
+        let mut handoffs = handoffs.lock().unwrap();
+        for row in rows {
+            let key = (row.public.uuid, row.public.uid);
+            if adding {
+                handoffs.insert(key);
+            } else {
+                handoffs.remove(&key);
+            }
+        }
     }
 
     /// 为进维度的玩家占用身份；返回须先在其归属岛移除的非玩家实体。
@@ -93,6 +131,7 @@ impl EntityIds {
             counter: Arc::new(EntityCounters {
                 uid: AtomicI32::new(next),
                 store_seed: AtomicI64::new(ENTITY_RANDOM_SEED),
+                handoffs: OnceLock::new(),
             }),
             dimensions: Default::default(),
         }
@@ -147,6 +186,8 @@ const SECTION_SIZE: i32 = 16;
 /// 别人能读到的部分：别的实体的逻辑、方块逻辑、追踪同步会读的字段。
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityPublic {
+    /// 其余实体的基类自定义名。 / Base custom name for other entity kinds.
+    pub base_name: Option<Box<mc_bamboo_nbt::Tag>>,
     /// 实体的持久身份。 / Persistent entity identity.
     pub uuid: [u8; 16],
     /// 载具的有序乘客。 / The riders in boarding order.
@@ -965,6 +1006,7 @@ impl EntityRow {
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
+            removal_reason: super::hooks::RemoveReason::Other,
             experience_consumed,
             stuck_speed_multiplier: state.stuck_speed_multiplier,
             movement_this_tick: state.movement_this_tick,
@@ -981,6 +1023,7 @@ impl EntityRow {
             vehicle: public.vehicle,
             boarding_cooldown: public.boarding_cooldown,
             tags: state.tags,
+            base_name: public.base_name,
             portal_cooldown: state.portal_cooldown,
             portal_process: state.portal_process,
         };
@@ -1147,6 +1190,7 @@ impl Entity {
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
+            removal_reason: super::hooks::RemoveReason::Other,
             experience_consumed,
             stuck_speed_multiplier: state.stuck_speed_multiplier,
             movement_this_tick: state.movement_this_tick,
@@ -1163,6 +1207,7 @@ impl Entity {
             vehicle: public.vehicle,
             boarding_cooldown: public.boarding_cooldown,
             tags: state.tags,
+            base_name: public.base_name.clone(),
             portal_cooldown: state.portal_cooldown,
             portal_process: state.portal_process,
         }
@@ -1357,6 +1402,7 @@ impl Entity {
         };
         EntityRow {
             public: EntityPublic {
+                base_name: self.base_name,
                 uid: self.id,
                 uuid: self.uuid,
                 passengers: self.passengers,
@@ -1420,6 +1466,7 @@ pub struct ChunkEntities {
     /// unseeded. Inserting takes new ids and seeds in row order. Boxes moved live
     /// between islands lack the flag and go back unchanged.
     from_disk: bool,
+    generated_start: Option<usize>,
 }
 
 impl Clone for ChunkEntities {
@@ -1428,6 +1475,7 @@ impl Clone for ChunkEntities {
             rows: self.rows.clone(),
             preserved: self.preserved.clone(),
             from_disk: self.from_disk,
+            generated_start: self.generated_start,
             registration: None,
         }
     }
@@ -1446,6 +1494,7 @@ impl ChunkEntities {
     /// Release the dimension claims on unload. A live same-dimension handoff retains them.
     pub fn release_on_unload(&mut self) {
         if let Some((ids, dim)) = self.registration.take() {
+            ids.update_handoffs(&self.rows, false);
             let index = ids.identities(dim);
             for row in &self.rows {
                 index.release(row.public.uuid, row.public.uid);
@@ -1472,6 +1521,16 @@ impl ChunkEntities {
         &mut self.rows
     }
 
+    /// 生成期新行排在读档行之后，首度交付时在岛线程检查生成。
+    /// Newly generated rows follow decoded rows and are admitted on their island.
+    pub fn append_generated(&mut self, rows: Vec<EntityRow>) {
+        if !rows.is_empty() {
+            self.generated_start.get_or_insert(self.rows.len());
+            self.rows.extend(rows);
+            self.from_disk = true;
+        }
+    }
+
     /// 原样保留的实体条目。
     pub fn preserved(&self) -> &[Tag] {
         &self.preserved
@@ -1486,6 +1545,7 @@ impl ChunkEntities {
             rows,
             preserved,
             from_disk: true,
+            generated_start: None,
             registration: None,
         }
     }
@@ -1820,6 +1880,8 @@ pub struct TeamConversion {
 /// `forEach` iterates as it was at the start.
 #[derive(Debug)]
 pub struct EntityStore {
+    /// 所有者只在真实世界安装回调。 / The owner binds callbacks only on live worlds.
+    pub hooks: super::hooks::EntityHooks,
     slots: Vec<Option<EntityRow>>,
     /// 每一行的碰撞箱（`EntityPublic::bounding_box`）、uid 和注册表实体类型，和 `slots`
     /// 同长同下标。活行的这一项总是等于那一行现在的值：行只在登记空间索引的那几处换内容，
@@ -1936,6 +1998,7 @@ impl Clone for EntityStore {
             })),
         };
         Self {
+            hooks: Default::default(),
             slots: self.slots.clone(),
             boxes: self.boxes.clone(),
             index: self.index.clone(),
@@ -2104,6 +2167,7 @@ impl EntityStore {
             .store_seed
             .fetch_add(0x61c8_8646_80b5_83eb, Ordering::Relaxed);
         Self {
+            hooks: Default::default(),
             slots: Vec::new(),
             boxes: Vec::new(),
             index: BTreeMap::new(),
@@ -2998,6 +3062,46 @@ impl EntityStore {
     ///
     /// The other half of `addFreshEntity`: put a prepared entity in the table.
     pub fn add(&mut self, entity: Entity) -> EntityUid {
+        self.add_with_reason(entity, super::hooks::SpawnReason::Other)
+    }
+
+    /// 将已准备的行加入世界；回调拒绝时返回 -1。 / Admit a prepared row, returning -1 for an owner veto.
+    pub fn add_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: super::hooks::SpawnReason,
+    ) -> EntityUid {
+        use super::hooks::{EntityEvent, SPAWN, SpawnReason, Subject};
+        if self.hooks.mask & SPAWN != 0 && !entity.removed && !entity.uuid_reserved {
+            let kind = entity.kind.entity_type();
+            let reason = match (&entity.kind, reason) {
+                (EntityKind::Item(_) | EntityKind::ExperienceOrb(_), SpawnReason::Other) => {
+                    SpawnReason::Drop
+                }
+                (
+                    EntityKind::Arrow(_)
+                    | EntityKind::Egg(_)
+                    | EntityKind::FireworkRocket(_)
+                    | EntityKind::SmallFireball(_)
+                    | EntityKind::LargeFireball(_)
+                    | EntityKind::ShulkerBullet(_)
+                    | EntityKind::WindCharge(_)
+                    | EntityKind::FishingHook(_)
+                    | EntityKind::DragonFireball(_)
+                    | EntityKind::WitherSkull(_)
+                    | EntityKind::LlamaSpit(_)
+                    | EntityKind::SplashPotion(_),
+                    SpawnReason::Other,
+                ) => SpawnReason::Projectile,
+                _ => reason,
+            };
+            if self
+                .hooks
+                .notify(Subject::of(&entity, kind), EntityEvent::Spawn(reason))
+            {
+                return -1;
+            }
+        }
         let uid = entity.id;
         if !entity.removed && (entity.uuid_reserved || self.claim_uuid(entity.uuid, uid)) {
             self.queue_spawn(entity.split());
@@ -3267,6 +3371,18 @@ impl EntityStore {
 
     /// 实体被丢弃或杀死，通知计分板。 / Discard or kill an entity and notify the scoreboard.
     pub fn remove(&mut self, uid: EntityUid) {
+        self.remove_with_reason(uid, super::hooks::RemoveReason::Other)
+    }
+    /// 永久移除，卸载和移交另走原路径。 / Destroy a row with its cause.
+    pub fn remove_with_reason(&mut self, uid: EntityUid, reason: super::hooks::RemoveReason) {
+        if self.hooks.mask & super::hooks::REMOVE != 0
+            && let Some(e) = self.public_at(uid)
+        {
+            self.hooks.notify(
+                super::hooks::Subject::published(e),
+                super::hooks::EntityEvent::Remove(reason),
+            );
+        }
         if self.track_score_removals
             && let Some(public) = self.public_at(uid)
         {
@@ -3596,16 +3712,7 @@ impl EntityStore {
     /// tick 期间取出一行。取出的行不在表里，别的实体读不到它，和现在的 `take` 一致；
     /// 生物的 `Box<MobPublic>` 留在 `taken` 里，等 `put` 时原地刷新复用。
     pub fn take(&mut self, uid: EntityUid) -> Option<Entity> {
-        let row = self.index.remove(&uid)?;
-        self.unindex_sub(uid, row);
-        let entry = self.slots[row].take()?;
-        self.chunk_index_remove(uid, entry.public.chunk_position());
-        self.grid_remove(row, &entry.public);
-        if !self.watched_sections.is_empty() {
-            // 只记旧状态；站住的实体不该在每刻 tick 里把自己的漏斗吵醒。
-            self.taken_snapshots
-                .insert(uid, Self::watch_facts(&entry.public));
-        }
+        let (row, entry) = self.take_tick_row(uid)?;
         let (entity, mob_public) = entry.into_entity_reusing();
         self.taken.insert(
             uid,
@@ -3616,6 +3723,40 @@ impl EntityStore {
             },
         );
         Some(entity)
+    }
+
+    /// 转换命令已持有完整原实体，只摘下表中留给它的槽。保留 UUID 和骑乘关系供串行落地。
+    /// The conversion owns the computed entity. Reserve its old slot and links until serial commit.
+    pub(crate) fn take_computed_conversion(&mut self, uid: EntityUid) -> Option<ChunkPos> {
+        let (row, entry) = self.take_tick_row(uid)?;
+        let chunk = entry.public.chunk_position();
+        let mob_public = match entry.public.kind {
+            KindPublic::Mob(mob) => Some(mob),
+            _ => None,
+        };
+        self.taken.insert(
+            uid,
+            TakenSlot {
+                row,
+                uuid: entry.public.uuid,
+                mob_public,
+            },
+        );
+        Some(chunk)
+    }
+
+    fn take_tick_row(&mut self, uid: EntityUid) -> Option<(usize, EntityRow)> {
+        let row = self.index.remove(&uid)?;
+        self.unindex_sub(uid, row);
+        let entry = self.slots[row].take()?;
+        self.chunk_index_remove(uid, entry.public.chunk_position());
+        self.grid_remove(row, &entry.public);
+        if !self.watched_sections.is_empty() {
+            // 只记旧状态；站住的实体不该在每刻 tick 里把自己的漏斗吵醒。
+            self.taken_snapshots
+                .insert(uid, Self::watch_facts(&entry.public));
+        }
+        Some((row, entry))
     }
 
     /// 为精确驱动正在 tick 的攻击者保留玩家死亡通知。
@@ -3866,10 +4007,23 @@ impl EntityStore {
         out
     }
 
+    /// 通知持岛者借出的行已经永久离场。 / Notify the owner of a detached row's final removal.
+    pub fn notify_removed(&self, entity: &Entity) {
+        if self.hooks.mask & super::hooks::REMOVE != 0 {
+            self.hooks.notify(
+                super::hooks::Subject::of(entity, entity.kind.entity_type()),
+                super::hooks::EntityEvent::Remove(super::hooks::removal_reason(entity)),
+            );
+        }
+    }
+
     /// 实体这一拍被丢弃时，把它身上攒下的事件留给同步层。
     ///
     /// Keep a discarded entity's pending events for the sync layer.
     pub fn keep_departed_events(&mut self, entity: &Entity) {
+        if entity.removed {
+            self.notify_removed(entity);
+        }
         if entity.removed
             && matches!(&entity.kind, EntityKind::Egg(egg) if egg.kind == super::thrown_egg::ThrowableKind::EnderPearl)
         {
@@ -4141,10 +4295,12 @@ impl EntityStore {
             rows.push(entry);
         }
         rows.sort_by_key(|entry| entry.public.uid);
+        self.ids.update_handoffs(&rows, true);
         Ok(ChunkEntities {
             rows,
             preserved: self.take_preserved(chunk),
             from_disk: false,
+            generated_start: None,
             registration: Some((self.ids.clone(), self.dimension)),
         })
     }
@@ -4174,6 +4330,7 @@ impl EntityStore {
             rows,
             preserved,
             from_disk: false,
+            generated_start: None,
             registration: None,
         })
     }
@@ -4482,7 +4639,7 @@ impl EntityStore {
     /// 恢复玩家的载具树，返回此次成功加入的成员。
     /// Restore a player's saved riding tree and return the members actually admitted.
     pub fn spawn_saved_tree(&mut self, rows: Vec<EntityRow>) -> Vec<EntityUid> {
-        self.load_rows(rows, true)
+        self.load_rows(rows, true, None)
             .into_iter()
             .map(|row| {
                 let uid = row.public.uid;
@@ -4492,11 +4649,29 @@ impl EntityStore {
             .collect()
     }
 
-    fn load_rows(&mut self, rows: Vec<EntityRow>, require_parent: bool) -> Vec<EntityRow> {
+    /// 放置模板时加入新实体树。 / Admit a newly placed template tree and its riders.
+    pub fn insert_template_tree(&mut self, rows: Vec<EntityRow>) {
+        use super::hooks::{SPAWN, SpawnReason};
+        if self.hooks.mask & SPAWN == 0 {
+            self.insert_chunk(ChunkEntities::from_parts(rows, Vec::new()));
+            return;
+        }
+        for row in self.load_rows(rows, true, Some((0, SpawnReason::Command))) {
+            self.insert_row(row);
+        }
+    }
+
+    fn load_rows(
+        &mut self,
+        rows: Vec<EntityRow>,
+        require_parent: bool,
+        reason: Option<(usize, super::hooks::SpawnReason)>,
+    ) -> Vec<EntityRow> {
         let mut fresh = BTreeMap::new();
         let mut accepted = Vec::with_capacity(rows.len());
-        for mut row in rows {
-            if require_parent
+        for (index, mut row) in rows.into_iter().enumerate() {
+            let spawn = reason.filter(|(first, _)| index >= *first);
+            if (require_parent || spawn.is_some())
                 && row
                     .public
                     .vehicle
@@ -4510,6 +4685,14 @@ impl EntityStore {
             let old = row.public.uid;
             row.public.uid = uid;
             let row = self.seed_loaded_row(row);
+            if let Some((_, reason)) = spawn
+                && self.hooks.notify(
+                    super::hooks::Subject::published(&row.public),
+                    super::hooks::EntityEvent::Spawn(reason),
+                )
+            {
+                continue;
+            }
             if self.claim_uuid(row.public.uuid, uid) {
                 fresh.insert(old, uid);
                 accepted.push(row);
@@ -4540,12 +4723,22 @@ impl EntityStore {
     pub fn insert_chunk(&mut self, mut entities: ChunkEntities) -> Vec<LoadedRaider> {
         let mut raiders = Vec::new();
         let transfer = entities.registration.take();
+        if let Some((ids, _)) = &transfer {
+            ids.update_handoffs(&entities.rows, false);
+        }
         let same_dimension = transfer.as_ref().is_some_and(|(ids, dim)| {
             Arc::ptr_eq(&ids.dimensions, &self.ids.dimensions) && *dim == self.dimension
         });
         let mut rows = std::mem::take(&mut entities.rows);
         if entities.from_disk {
-            rows = self.load_rows(rows, false);
+            let spawn = if self.hooks.mask & super::hooks::SPAWN != 0 {
+                entities
+                    .generated_start
+                    .map(|i| (i, super::hooks::SpawnReason::Natural))
+            } else {
+                None
+            };
+            rows = self.load_rows(rows, false, spawn);
             raiders.extend(rows.iter().filter_map(LoadedRaider::of));
         }
         for row in rows {

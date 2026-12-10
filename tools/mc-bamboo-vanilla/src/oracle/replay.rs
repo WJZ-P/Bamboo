@@ -1245,6 +1245,7 @@ pub fn replay(
             );
             let mut world = mc_bamboo_blocks::World::new(&mut level, &mut ticks);
             let source = Box::new(mc_bamboo_blocks::entity::EntityPublic {
+                base_name: None,
                 passengers: Default::default(),
                 uuid: [0; 16],
                 uid: 0,

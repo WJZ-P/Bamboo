@@ -124,6 +124,7 @@ impl IslandRandom {
 /// and the chunk packet cache are not here: they would miss invalidations
 /// while joined and can only be cleared.
 pub(crate) struct IslandIdentity {
+    pub(crate) plugins: Option<Box<crate::plugin::IslandPlugins>>,
     random: LevelRandom,
     sound_seed_generator: LevelRandom,
     loot_sequences: RandomSequences,
@@ -629,7 +630,7 @@ impl Region {
         // 一场袭击整个跟着中心所在的区块搬到新岛。
         // A raid moves whole with the chunk holding its center.
         let raids = self.raids.split_off(inside);
-        Ok(Region {
+        let mut region = Region {
             dim: self.dim,
             facts: self.facts,
             players: new_players,
@@ -702,7 +703,6 @@ impl Region {
             clock_millis: self.clock_millis,
             hook_mask: self.hook_mask,
             plugins: self.plugins.as_ref().map(|p| p.blank()),
-            plugin_due: Vec::new(),
             global: self.global.clone(),
             broadcast_console_to_ops: self.broadcast_console_to_ops,
             command_blocks,
@@ -720,7 +720,9 @@ impl Region {
             wandering_trader_spawner: self.wandering_trader_spawner,
             cat_spawner: self.cat_spawner,
             village_siege: self.village_siege,
-        })
+        };
+        crate::plugin::bind_entities(&mut region);
+        Ok(region)
     }
 
     /// 岛合并：把 `other` 整批倒进自己。`delta = 自己的时钟 − other 的时钟`：先按它平移
@@ -740,6 +742,10 @@ impl Region {
         // The absorbed island's unreported samples join the absorber's
         // instead of being lost (profilers never affect behaviour).
         self.profiler.merge(&identity.profiler);
+        if let (Some(local), Some(mut donor)) = (&mut self.plugins, identity.plugins) {
+            local.due.append(&mut donor.due);
+            local.bridge.append(donor.bridge.take());
+        }
     }
 
     /// 同 [`Self::absorb_island`]，但把被吸收方「只属于它自己」的东西交还给调用方，而不是
@@ -783,6 +789,7 @@ impl Region {
             loot_sequences,
             entity_seeds,
             profiler,
+            plugins,
         } = identity;
         let mut region = self.split_off_island(
             chunks,
@@ -796,6 +803,10 @@ impl Region {
         )?;
         region.entities.set_entity_seed_source(entity_seeds);
         region.profiler = profiler;
+        if plugins.is_some() {
+            region.plugins = plugins;
+            crate::plugin::bind_entities(&mut region);
+        }
         Ok(region)
     }
 
@@ -931,8 +942,7 @@ impl Region {
             service_keys: _,
             clock_millis: _,
             hook_mask: _,
-            plugins: _,
-            plugin_due: _,
+            plugins,
             global: _,
             broadcast_console_to_ops: _,
             command_blocks,
@@ -961,6 +971,7 @@ impl Region {
             snowflakes: _,
         } = other;
         let identity = IslandIdentity {
+            plugins,
             random,
             sound_seed_generator,
             loot_sequences,

@@ -1269,6 +1269,7 @@ mod tests {
         let players = BTreeMap::new();
         let entities = mc_bamboo_blocks::entity::Entities::new();
         let tnt = EntityPublic {
+            base_name: None,
             passengers: Default::default(),
             uuid: [0; 16],
             uid: 7,

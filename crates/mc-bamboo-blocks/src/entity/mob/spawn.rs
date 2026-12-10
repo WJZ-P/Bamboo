@@ -77,6 +77,23 @@ pub enum SpawnReason {
     TrialSpawner,
 }
 
+impl From<SpawnReason> for crate::entity::hooks::SpawnReason {
+    fn from(value: SpawnReason) -> Self {
+        match value {
+            SpawnReason::Reinforcement | SpawnReason::Jockey => Self::Summon,
+            SpawnReason::Command => Self::Command,
+            SpawnReason::SpawnItemUse | SpawnReason::Dispenser => Self::SpawnEgg,
+            SpawnReason::Breeding => Self::Breeding,
+            SpawnReason::Natural
+            | SpawnReason::Patrol
+            | SpawnReason::Event
+            | SpawnReason::Structure => Self::Natural,
+            SpawnReason::Spawner | SpawnReason::TrialSpawner => Self::Spawner,
+            SpawnReason::Conversion => Self::Conversion,
+            SpawnReason::Bucket => Self::Other,
+        }
+    }
+}
 /// `/summon` 失败的原因，对应官方的四条错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SummonError {
@@ -266,7 +283,11 @@ pub fn summon_mob(
     if world.has_mob_uuid(&uuid) {
         return Err(SummonError::DuplicateUuid);
     }
-    let uid = world.add_prepared_entity(entity);
+    let uid =
+        world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Command);
+    if uid < 0 {
+        return Err(SummonError::Failed("Entity admission refused".into()));
+    }
     world.finish_jockeys(uid);
     Ok(uid)
 }
@@ -316,6 +337,29 @@ impl SummonTree {
     /// 按根优先的顺序把整棵树加入世界。
     /// Insert the tree into the world in root-first order.
     pub fn add_to_world(self, world: &mut World) -> Result<EntityUid, SummonError> {
+        self.add_with_reason(world, crate::entity::hooks::SpawnReason::Command)
+    }
+
+    /// 按调用者给出的原因加入整棵树。 / Admit the tree under its caller's spawn reason.
+    pub fn add_with_reason(
+        self,
+        world: &mut World,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> Result<EntityUid, SummonError> {
+        let hooks = world.level().entity_hooks();
+        if hooks.mask & crate::entity::hooks::SPAWN != 0
+            && self.members.iter().any(|(e, fresh)| {
+                *fresh
+                    && !e.removed
+                    && hooks.notify(
+                        crate::entity::hooks::Subject::of(e, e.kind.entity_type()),
+                        crate::entity::hooks::EntityEvent::Spawn(reason),
+                    )
+            })
+        {
+            world.cancel_jockeys();
+            return Err(SummonError::Failed("Entity admission refused".into()));
+        }
         let members = self
             .members
             .iter()
@@ -639,7 +683,10 @@ fn spawn_egg_with(
     // `loadInto` too and `setHealth` clamps to the post-`finalizeSpawn` maximum. Clamp on
     // both paths.
     entity.with_mob(|_, mob| living::clamp_health(mob));
-    let uid = world.add_prepared_entity(entity);
+    let uid = world.add_prepared_entity_with_reason(entity, reason.into());
+    if uid < 0 {
+        return uid;
+    }
     world.finish_jockeys(uid);
     if !is_mob {
         return uid;

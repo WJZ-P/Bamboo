@@ -1904,6 +1904,10 @@ impl LevelSideState for Recording<'_> {
 /// 录制包装直接实现实体窄接口（不经过 `EntityTables`）：碰到实体就标记不可缓存，
 /// 每个方法都原样转发，返回值和副作用不变。
 impl LevelEntities for Recording<'_> {
+    fn entity_hooks(&self) -> &crate::entity::hooks::EntityHooks {
+        self.level.entity_hooks()
+    }
+
     fn pearl_event(&mut self, event: crate::entity::thrown_egg::PearlEvent) {
         self.level.pearl_event(event);
     }
@@ -1983,8 +1987,16 @@ impl LevelEntities for Recording<'_> {
     }
 
     fn spawn_entity(&mut self, entity: Entity) -> EntityUid {
+        self.spawn_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Other)
+    }
+
+    fn spawn_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> EntityUid {
         self.note_entities(5);
-        let uid = self.level.spawn_entity(entity);
+        let uid = self.level.spawn_entity_with_reason(entity, reason);
         self.read(None, K_ENTITIES, (5_u8, uid));
         uid
     }
@@ -1997,8 +2009,16 @@ impl LevelEntities for Recording<'_> {
     }
 
     fn add_prepared_entity(&mut self, entity: Entity) -> EntityUid {
+        self.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Other)
+    }
+
+    fn add_prepared_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> EntityUid {
         self.note_entities(5);
-        let uid = self.level.add_prepared_entity(entity);
+        let uid = self.level.add_prepared_entity_with_reason(entity, reason);
         self.read(None, K_ENTITIES, (5_u8, uid));
         uid
     }
@@ -2035,9 +2055,17 @@ impl LevelEntities for Recording<'_> {
     }
 
     fn remove_entity(&mut self, uid: EntityUid) {
+        self.remove_entity_with_reason(uid, crate::entity::hooks::RemoveReason::Other);
+    }
+
+    fn remove_entity_with_reason(
+        &mut self,
+        uid: EntityUid,
+        reason: crate::entity::hooks::RemoveReason,
+    ) {
         self.note_entities(8);
         self.write(Write::Effect(stable_hash(&(8_u8, uid))));
-        self.level.remove_entity(uid);
+        self.level.remove_entity_with_reason(uid, reason);
     }
 
     fn begin_entity_tick(&mut self) {

@@ -179,7 +179,7 @@ fn ride_in(
 }
 
 /// `Entity.startRiding` 的防环判定：从载具沿 `vehicle` 往上走，遇到目标就拒绝。
-fn would_loop(region: &Region, target: Target, vehicle: EntityUid) -> bool {
+pub(crate) fn would_loop(region: &Region, target: Target, vehicle: EntityUid) -> bool {
     let target_uid = match target {
         Target::Player(id) => id.0,
         Target::World(uid) => uid,
@@ -210,7 +210,7 @@ fn would_loop(region: &Region, target: Target, vehicle: EntityUid) -> bool {
 /// `canRide` / `canAddPassenger`, still building both sides from the single `passengers` list;
 /// once on, the passenger still posts `ENTITY_MOUNT` and the players on the vehicle trigger
 /// `started_riding`.
-fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool {
+pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool {
     if region
         .entities
         .public_at(vehicle)
@@ -270,7 +270,7 @@ fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool 
 }
 
 /// `Entity.stopRiding`：玩家按官方 `Avatar.removeVehicle` 找落点，生物乘客停原地。
-fn force_dismount(region: &mut Region, target: Target, vehicle: EntityUid) {
+pub(crate) fn force_dismount(region: &mut Region, target: Target, vehicle: EntityUid) {
     match target {
         Target::Player(id) => crate::riding::stop_riding(region, id),
         Target::World(uid) => {

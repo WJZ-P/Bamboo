@@ -658,6 +658,7 @@ fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, bod
             };
             let plugin_lease = job.island.region.plugins.as_mut().map(|local| {
                 let lease = Arc::new(mc_bamboo_plugin::Lease::default());
+                local.bridge.set_lease(lease.clone());
                 local.lease = Some(lease.clone());
                 lease
             });

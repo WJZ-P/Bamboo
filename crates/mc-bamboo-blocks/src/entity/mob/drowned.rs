@@ -306,16 +306,7 @@ pub(super) fn tick_drowning(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     } else {
         (MobType::Drowned, ZOMBIE_CONVERTED_TO_DROWNED)
     };
-    ctx.emit(
-        Command::ConvertMob {
-            from: Box::new(mob.clone()),
-            to,
-            level_event,
-            zombie_attributes: true,
-        },
-        me,
-    );
-    me.discard();
+    super::conversion::convert_and_discard(me, mob, ctx, to, level_event, true);
 }
 
 /// `Drowned.populateDefaultEquipmentSlots`：`nextFloat() > 0.9` 时，`nextInt(16)` 小于 10

@@ -581,7 +581,7 @@ pub(crate) fn check_despawn(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     }
     // 和平难度 + `!isAllowedInPeaceful()` 直接丢弃，且不再取随机数。
     if ctx.blocks().difficulty() == 0 && !mob.mob_type.allowed_in_peaceful() {
-        me.discard();
+        me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
         return;
     }
     // `WitherBoss.checkDespawn` 覆写：和平难度之外从不因为离玩家远而消失，只把
@@ -612,7 +612,7 @@ pub(crate) fn check_despawn(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     // 官方第一段：超过 `despawnDistance` 且 `removeWhenFarAway` 为真立刻丢弃，
     // 不看 `noActionTime`，也不取随机数。牛恒为假，行为与原来一致。
     if !persistent && distance > far_sqr && mob.removes_when_far_away_at(distance, me.tick_count) {
-        me.discard();
+        me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
         return;
     }
     if !persistent
@@ -622,7 +622,7 @@ pub(crate) fn check_despawn(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     {
         // 官方第二段：`noDespawnDistance`（所有类别都是 32）之外的 1/800 消失。
         if mob.removes_when_far_away_at(distance, me.tick_count) {
-            me.discard();
+            me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
         }
     } else if distance < near_sqr {
         mob.no_action_time = 0;
@@ -4241,6 +4241,15 @@ pub(crate) fn hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::HURT)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Hurt(&source, amount),
+        )
+    {
+        return false;
+    }
     // `EnderDragon.hurtServer` = `hurt(level, body, source, damage)`。
     if mob.mob_type == super::MobType::EnderDragon {
         return super::ender_dragon::hurt(me, mob, ctx, super::ender_dragon::BODY, source, amount);
@@ -5448,6 +5457,13 @@ pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, sourc
     if me.removed || mob.dead {
         return;
     }
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::DEATH) {
+        hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Death(&source),
+        );
+    }
     if let Some(owner) = mob.tame.owner
         && super::tame::is_tamable(mob.mob_type)
     {
@@ -6297,10 +6313,13 @@ pub(crate) fn apply_breed(
         mob.y_body_rot_o = 0.0;
     });
     let calf_id = if panda_prepared {
-        world.add_prepared_entity(calf)
+        world.add_prepared_entity_with_reason(calf, crate::entity::hooks::SpawnReason::Breeding)
     } else {
-        world.spawn_entity(calf)
+        world.spawn_entity_with_reason(calf, crate::entity::hooks::SpawnReason::Breeding)
     };
+    if calf_id < 0 {
+        return;
+    }
     // `finish_mob_random` 在分配 ID 之后重取了朝向；`snapTo` 把 yRot 清成 0，
     // 但构造时的 yHeadRot 要保留。
     world.with_entity_mut(calf_id, &mut |entity| {

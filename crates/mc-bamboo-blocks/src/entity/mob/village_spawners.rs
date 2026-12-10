@@ -155,7 +155,7 @@ fn spawn_cat(world: &mut World, pos: BlockPos, persistent: bool) {
         entity.with_mob(|_, mob| mob.persistence_required = true);
     }
     spawn::snap_to(&mut entity, bottom_center(pos), 0.0, 0.0);
-    world.add_prepared_entity(entity);
+    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Natural);
 }
 
 /// `Vec3.atBottomCenterOf(pos)`。
@@ -315,7 +315,7 @@ impl VillageSiege {
         );
         let yaw = world.random().next_float() * 360.0;
         spawn::snap_to(&mut entity, at, yaw, 0.0);
-        world.add_prepared_entity(entity);
+        world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Natural);
     }
 }
 

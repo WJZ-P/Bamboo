@@ -184,6 +184,9 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         );
     }
     put(&mut out, "UUID", uuid_tag(&entity_uuid_of(row)));
+    if let Some(name) = &public.base_name {
+        put(&mut out, "CustomName", (**name).clone());
+    }
     // `Entity.saveWithoutId`：静音才写 `Silent`，在 `UUID`（和没建模的 `CustomName`）之后。
     // `Entity.saveWithoutId` writes `Silent` only when set, after `UUID` (and the unmodelled
     // `CustomName`).
@@ -824,6 +827,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         passengers: Default::default(),
         uuid_assigned: false,
         uuid_reserved: false,
+        base_name: None,
         // `split` 不读尺寸，拼回来时按 `kind` 重算。
         dimensions: (0.0, 0.0),
         box_override: None,
@@ -1185,6 +1189,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         on_ground_no_blocks: false,
         in_water: false,
         removed: false,
+        removal_reason: crate::entity::hooks::RemoveReason::Other,
         experience_consumed: false,
         stuck_speed_multiplier: Vec3::default(),
         movement_this_tick: Vec::new(),
@@ -1259,6 +1264,11 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
     }
     if let Some(uuid) = arrow::uuid_from(tag, "UUID") {
         entity.set_uuid(uuid);
+    }
+    if entity.custom_name().is_none()
+        && let Some(n) = tag::field(tag, "CustomName")
+    {
+        entity.set_custom_name(Some(n.clone()));
     }
     Ok(Some(entity.split()))
 }

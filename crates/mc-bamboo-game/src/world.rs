@@ -1314,7 +1314,14 @@ impl World {
             world.install_plugins(hooks, true);
         } else {
             match std::env::var("BAMBOO_TEST_PLUGIN").as_deref() {
-                Ok("noop") => world.install_plugins(mc_bamboo_plugin::noop(), false),
+                Ok("noop") => world.install_plugins(mc_bamboo_plugin::parallel_noop(), false),
+                Ok("noop-precise") => world.install_plugins(mc_bamboo_plugin::noop(), false),
+                Ok("noop-cancel-spawn") => {
+                    world.install_plugins(mc_bamboo_plugin::spawn_veto_noop(), false)
+                }
+                Ok("noop-cancel-attack") => {
+                    world.install_plugins(mc_bamboo_plugin::attack_veto_noop(), false)
+                }
                 Ok("noop-cancel-air") => {
                     world.install_plugins(mc_bamboo_plugin::air_veto_noop(), false)
                 }
@@ -5243,7 +5250,7 @@ impl World {
             return;
         };
         if let Some(local) = &mut island.region.plugins {
-            island.effects.append(&mut local.effects);
+            island.effects.extend(local.bridge.take());
         }
         let effects = std::mem::take(&mut island.effects);
         // 混合驱动下函数的全局写排起来、按确定的先后落地（`world/held_writes.rs`）。
@@ -5669,9 +5676,7 @@ fn run_island_world(
             _ => GlobalPort::Queued(&mut island.effects),
         };
         crate::datapack::tick_island(&mut port, &mut island.region, primary);
-        if !island.region.plugin_due.is_empty() {
-            crate::plugin::run_due(&mut island.region);
-        }
+        crate::plugin::run_due(&mut island.region);
     }
     crate::sleep::wake_from_skip(&mut island.region);
     // 划分阶段串行、只算不用；三个阶段的执行顺序和行为不变。读岛的时钟。
@@ -5754,13 +5759,15 @@ fn run_island_world(
         let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
-    let tick_entities =
-        |region: &mut Region| interaction::run_entity_ticks(entity_threads, region, entity_pool);
-    let activations = if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut()) {
-        crate::advancement_rewards::with_authority(global, region, tick_entities)
-    } else {
-        tick_entities(region)
+    let tick_entities = |region: &mut Region| {
+        interaction::run_entity_ticks_with_mode(entity_threads, region, entity_pool)
     };
+    let (activations, precise_entities) =
+        if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut()) {
+            crate::advancement_rewards::with_authority(global, region, tick_entities)
+        } else {
+            tick_entities(region)
+        };
     if !activations.is_empty() {
         let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
@@ -5783,7 +5790,7 @@ fn run_island_world(
     // The camera part of `ServerPlayer.tick`: a possessing spectator follows the camera
     // entity's position for this tick.
     crate::camera::tick(region);
-    if island.entity_threads == 0 {
+    if precise_entities {
         region.profiler.lap(Phase::Entities);
     }
     if !simulate {

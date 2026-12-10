@@ -70,13 +70,23 @@ impl Str {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = ITEM_PICKUP as usize + 1;
+pub const EVENT_COUNT: usize = PLAYER_ATTACK_ENTITY as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
     kind < EVENT_COUNT as u16
         && !matches!(
             kind,
-            PLAYER_JOIN | PLAYER_QUIT | PLAYER_DEATH | PLAYER_RESPAWN | CONTAINER_CLOSE
+            PLAYER_JOIN
+                | PLAYER_QUIT
+                | PLAYER_DEATH
+                | PLAYER_RESPAWN
+                | CONTAINER_CLOSE
+                | ENTITY_REMOVE
+                | ENTITY_DEATH
         )
 }
+
+/// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
+pub const PRECISE_ENTITY_EVENTS: u64 =
+    (1 << ENTITY_HURT) | (1 << ENTITY_DEATH) | (1 << ENTITY_REMOVE) | (1 << ENTITY_SPAWN);

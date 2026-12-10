@@ -414,6 +414,10 @@ impl Level for RegionLevel<'_> {
         if from.is_none() {
             return false;
         }
+        #[cfg(test)]
+        if enabled {
+            SERIAL_MELEE_COMMITS.set(SERIAL_MELEE_COMMITS.get() + 1);
+        }
         *to = from.take();
         true
     }
@@ -3010,4 +3014,9 @@ mod tests {
             ]
         );
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SERIAL_MELEE_COMMITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

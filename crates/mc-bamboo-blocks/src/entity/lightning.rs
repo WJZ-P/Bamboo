@@ -532,7 +532,14 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             KindPublic::ExperienceOrb { .. } => {
                 thunder_fire(world, uid);
                 world.with_entity_mut(uid, &mut |entity| {
-                    super::orb::hurt(entity, THUNDER_DAMAGE, false);
+                    super::orb::hurt(
+                        entity,
+                        THUNDER_DAMAGE,
+                        false,
+                        &super::mob::DamageSource::environment(
+                            super::mob::DamageKind::LightningBolt,
+                        ),
+                    );
                 });
             }
             // `Projectile.hurtServer`：不在 `isInvulnerableToBase` 时 `markHurt`，返回假。闪电

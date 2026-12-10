@@ -3103,6 +3103,9 @@ pub(crate) fn vehicle_environment_hit(
     amount: f32,
 ) -> bool {
     let source = super::mob::DamageSource::environment(kind);
+    if super::hooks::rejects_damage(me, &source, amount) {
+        return false;
+    }
     let hit = crate::world::VehicleDamage::apply(
         me,
         &source,
@@ -3782,7 +3785,15 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             me.with_mob(|me, mob| hit.land(me, mob, world));
         }
         Command::PlayerMeleeTick(plan) => {
-            me.tick(&mut PreciseCtx::with_plan(world, me.id, plan));
+            if world.level().entity_hooks().mask & (super::hooks::HURT | super::hooks::DEATH) != 0 {
+                world
+                    .level()
+                    .entity_hooks()
+                    .clone()
+                    .scope(|| me.tick(&mut PreciseCtx::with_plan(world, me.id, plan)));
+            } else {
+                me.tick(&mut PreciseCtx::with_plan(world, me.id, plan));
+            }
         }
         Command::HurtPlayer {
             target,
@@ -4117,14 +4128,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             to,
             level_event,
             zombie_attributes,
-        } => super::mob::conversion::apply_convert(
-            me,
-            &from,
-            to,
-            level_event,
-            zombie_attributes,
-            world,
-        ),
+        } => {
+            super::mob::conversion::apply_convert(
+                me,
+                &from,
+                to,
+                level_event,
+                zombie_attributes,
+                world,
+            );
+        }
         Command::SplitCubeMob {
             from,
             half_size,
@@ -4262,7 +4275,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 false,
             );
         }
-        Command::TadpoleGrowUp { from } => super::mob::tadpole::apply_grow_up(me, &from, world),
+        Command::TadpoleGrowUp { from } => {
+            super::mob::tadpole::apply_grow_up(me, &from, world);
+        }
         Command::LayFrogspawn { pos } => {
             let state = crate::state::BlockState(mc_bamboo_data::blocks::FROGSPAWN);
             world.set_block(pos, state, 3);

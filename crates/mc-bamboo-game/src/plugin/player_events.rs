@@ -89,6 +89,7 @@ pub(super) fn subject_event<E: Event>(
 ) -> bool {
     let Some(local) = local else { return false };
     let mut call = Call {
+        local: Some(&local.bridge),
         access: Access::Subject(player),
         now,
         effects: Vec::new(),
@@ -99,7 +100,7 @@ pub(super) fn subject_event<E: Event>(
             .hooks
             .dispatch(&mut event, &mut call, local.lease.as_deref());
     }
-    local.effects.extend(call.effects);
+    local.bridge.append(call.effects);
     event.header().flags & abi::CANCELLED != 0
 }
 

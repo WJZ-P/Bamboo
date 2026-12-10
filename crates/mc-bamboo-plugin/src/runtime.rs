@@ -44,6 +44,8 @@ pub enum Target {
     At(Handle, i32, i32),
     /// 跟随 UUID / Follow a player UUID.
     Player(abi::Uuid),
+    /// 跟随实体持久身份 / Follow a non-player entity UUID.
+    Entity(abi::Uuid),
     /// 等待传送落地的连接 / The connection whose teleport landed.
     Arrival(abi::Uuid, Handle),
     /// 在主控报告请求已作废 / Report a void request on the master.
@@ -65,6 +67,83 @@ pub struct Scheduled {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 按持久身份查本岛实体 / Look up a local entity by UUID.
+    fn entity_by_uuid(&mut self, _: abi::Uuid) -> Result<Handle, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 按运行时编号查本岛实体 / Look up a local entity by runtime ID.
+    fn entity_by_id(&mut self, _: i32) -> Result<Handle, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取实体身份、类型和位置 / Read entity identity, type and position.
+    fn entity_subject(&mut self, _: Handle) -> Result<abi::EntitySubject, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取实体速度 / Read entity velocity.
+    fn entity_velocity(&mut self, _: Handle) -> Result<abi::Velocity, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 设置实体速度 / Set entity velocity.
+    fn set_entity_velocity(&mut self, _: Handle, _: abi::Velocity) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 移动本岛实体 / Move an entity within its island.
+    fn set_entity_position(&mut self, _: Handle, _: abi::Location) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 转换本岛实体类型 / Convert the type of a local entity.
+    fn set_entity_type(&mut self, _: Handle, _: i32) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取活体生命值 / Read a living entity's health.
+    fn entity_health(&mut self, _: Handle) -> Result<f32, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 设置活体生命值 / Set a living entity's health.
+    fn set_entity_health(&mut self, _: Handle, _: f32) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取自定义名的文本组件 / Read the custom name as a JSON text component.
+    fn entity_name(&mut self, _: Handle) -> Result<String, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 写入自定义名，空串清除 / Set a JSON text component or clear it with an empty string.
+    fn set_entity_name(&mut self, _: Handle, _: &str) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取标签字符串数组 / Read the tags as a JSON array of strings.
+    fn entity_tags(&mut self, _: Handle) -> Result<String, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 添加或删除标签 / Add or remove a tag.
+    fn set_entity_tag(&mut self, _: Handle, _: &str, _: u8) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 在本岛生成实体 / Spawn an entity on this island.
+    fn spawn_entity(&mut self, _: i32, _: abi::Location) -> Result<Handle, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 永久移除本岛实体 / Permanently remove a local entity.
+    fn remove_entity(&mut self, _: Handle) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 上坐骑，零载具表示下坐骑 / Mount a vehicle or dismount with a zero vehicle.
+    fn ride_entity(&mut self, _: Handle, _: Handle) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取本插件本岛的独立随机源 / Draw from this plugin's island random stream.
+    fn island_random(&mut self, _: usize) -> Result<u64, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取本岛插件槽 / Read a slot from this plugin's island storage.
+    fn island_value(&mut self, _: usize, _: u64) -> Result<String, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 写入本岛插件槽 / Write a slot in this plugin's island storage.
+    fn set_island_value(&mut self, _: usize, _: u64, _: &str) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+
     /// 将传送及回执交给玩家岛。 / Submit a teleport and its completion to the owning island.
     fn request_teleport(
         &mut self,
@@ -276,6 +355,11 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "ContainerClose",
     "ItemDrop",
     "ItemPickup",
+    "EntitySpawn",
+    "EntityRemove",
+    "EntityHurt",
+    "EntityDeath",
+    "PlayerAttackEntity",
     "command",
     "task",
     "retired",
@@ -476,7 +560,12 @@ InventoryClick:INVENTORY_CLICK,
 ContainerOpen:CONTAINER_OPEN,
 ContainerClose:CONTAINER_CLOSE,
 ItemDrop:ITEM_DROP,
-ItemPickup:ITEM_PICKUP);
+ItemPickup:ITEM_PICKUP,
+EntitySpawn:ENTITY_SPAWN,
+EntityRemove:ENTITY_REMOVE,
+EntityHurt:ENTITY_HURT,
+EntityDeath:ENTITY_DEATH,
+PlayerAttackEntity:PLAYER_ATTACK_ENTITY);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
@@ -722,6 +811,118 @@ pub(super) unsafe extern "C" fn set_inventory_slot(
 ) -> Status {
     context(|c, _| {
         c.set_inventory_slot(player, slot, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) extern "C" fn run_on_entity(uuid: abi::Uuid, delay: u32, task: abi::Task) -> Status {
+    schedule(Target::Entity(uuid), delay, task)
+}
+pub(super) unsafe extern "C" fn entity_by_uuid(uuid: abi::Uuid, out: *mut Handle) -> Status {
+    context(|c, _| unsafe { output(out, c.entity_by_uuid(uuid)) })
+}
+pub(super) unsafe extern "C" fn entity_by_id(id: i32, out: *mut Handle) -> Status {
+    context(|c, _| unsafe { output(out, c.entity_by_id(id)) })
+}
+pub(super) unsafe extern "C" fn entity_subject(
+    entity: Handle,
+    out: *mut abi::EntitySubject,
+) -> Status {
+    context(|c, _| unsafe { output(out, c.entity_subject(entity)) })
+}
+pub(super) unsafe extern "C" fn entity_velocity(entity: Handle, out: *mut abi::Velocity) -> Status {
+    context(|c, _| unsafe { output(out, c.entity_velocity(entity)) })
+}
+pub(super) unsafe extern "C" fn set_entity_velocity(
+    entity: Handle,
+    value: abi::Velocity,
+) -> Status {
+    context(|c, _| {
+        c.set_entity_velocity(entity, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn set_entity_position(
+    entity: Handle,
+    location: abi::Location,
+) -> Status {
+    context(|c, _| {
+        c.set_entity_position(entity, location)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn set_entity_type(entity: Handle, kind: i32) -> Status {
+    context(|c, _| {
+        c.set_entity_type(entity, kind)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn entity_health(entity: Handle, out: *mut f32) -> Status {
+    context(|c, _| unsafe { output(out, c.entity_health(entity)) })
+}
+pub(super) unsafe extern "C" fn set_entity_health(entity: Handle, value: f32) -> Status {
+    context(|c, _| {
+        c.set_entity_health(entity, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn entity_name(entity: Handle, out: *mut abi::TextBuffer) -> Status {
+    context(|c, _| unsafe { text(out, c.entity_name(entity).as_deref().map_err(|e| *e)) })
+}
+pub(super) unsafe extern "C" fn set_entity_name(entity: Handle, value: abi::Str) -> Status {
+    context(|c, _| {
+        let Some(value) = (unsafe { value.as_str() }) else {
+            return Status::INVALID;
+        };
+        c.set_entity_name(entity, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn entity_tags(entity: Handle, out: *mut abi::TextBuffer) -> Status {
+    context(|c, _| unsafe { text(out, c.entity_tags(entity).as_deref().map_err(|e| *e)) })
+}
+pub(super) unsafe extern "C" fn set_entity_tag(
+    entity: Handle,
+    name: abi::Str,
+    present: u8,
+) -> Status {
+    context(|c, _| {
+        let Some(name) = (unsafe { name.as_str() }) else {
+            return Status::INVALID;
+        };
+        c.set_entity_tag(entity, name, present)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn spawn_entity(
+    kind: i32,
+    location: abi::Location,
+    out: *mut Handle,
+) -> Status {
+    context(|c, _| unsafe { output(out, c.spawn_entity(kind, location)) })
+}
+pub(super) unsafe extern "C" fn remove_entity(entity: Handle) -> Status {
+    context(|c, _| c.remove_entity(entity).map_or_else(|s| s, |()| Status::OK))
+}
+pub(super) unsafe extern "C" fn ride_entity(entity: Handle, vehicle: Handle) -> Status {
+    context(|c, _| {
+        c.ride_entity(entity, vehicle)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn island_random(out: *mut u64) -> Status {
+    context(|c, plugin| unsafe { output(out, c.island_random(plugin)) })
+}
+pub(super) unsafe extern "C" fn island_value(slot: u64, out: *mut abi::TextBuffer) -> Status {
+    context(|c, plugin| unsafe {
+        text(out, c.island_value(plugin, slot).as_deref().map_err(|e| *e))
+    })
+}
+pub(super) unsafe extern "C" fn set_island_value(slot: u64, value: abi::Str) -> Status {
+    context(|c, plugin| {
+        let Some(value) = (unsafe { value.as_str() }) else {
+            return Status::INVALID;
+        };
+        c.set_island_value(plugin, slot, value)
             .map_or_else(|s| s, |()| Status::OK)
     })
 }

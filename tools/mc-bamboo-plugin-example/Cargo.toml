@@ -17,8 +17,14 @@ static-registration = []
 [dependencies]
 bamboo-plugin = { path = "../../crates/bamboo-plugin" }
 toml.workspace = true
+mc-bamboo-data.workspace = true
 
 [[example]]
 name = "spawn_guard"
 path = "examples/spawn_guard/plugin.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "entity_rules"
+path = "examples/entity_rules/plugin.rs"
 crate-type = ["cdylib"]

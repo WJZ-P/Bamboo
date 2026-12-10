@@ -67,5 +67,15 @@ fn dispatch_bench() {
     measure!(ContainerOpen, menu_type: black_box(1));
     measure!(ContainerClose, container: black_box(1));
     measure!(ItemDrop, item: black_box(1), count: black_box(1));
+    let subject = abi::EntitySubject {
+        entity: 17,
+        entity_type: 8,
+        ..Default::default()
+    };
+    measure!(EntitySpawn, subject: black_box(subject), reason: black_box(abi::SPAWN_NATURAL));
+    measure!(EntityRemove, subject: black_box(subject), reason: black_box(abi::REMOVE_DESPAWN));
+    measure!(EntityHurt, subject: black_box(subject), damage_type: black_box(1), amount: black_box(2.0), attacker: black_box(8), attacker_uuid: black_box(abi::Uuid::default()));
+    measure!(EntityDeath, subject: black_box(subject), damage_type: black_box(1), attacker: black_box(8), attacker_uuid: black_box(abi::Uuid::default()));
+    measure!(PlayerAttackEntity, subject: black_box(subject));
     measure!(ItemPickup, entity: black_box(1), item: black_box(1), count: black_box(1));
 }

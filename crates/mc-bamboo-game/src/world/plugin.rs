@@ -12,6 +12,7 @@ impl World {
         if self.master.startup_error.is_some() {
             return;
         }
+        self.master.entity_ids.track_entity_handoffs();
         let _bound = self.bind_data();
         let session = Arc::new(Session {
             names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
@@ -22,9 +23,17 @@ impl World {
         let install = |r: &mut Region| {
             r.hook_mask = session.hooks.hook_mask();
             r.plugins = Some(IslandPlugins::new(session.clone()));
+            crate::plugin::bind_entities(r);
         };
         for island in self.islands.parked_mut() {
             install(&mut island.region);
+            island
+                .region
+                .plugins
+                .as_ref()
+                .unwrap()
+                .bridge
+                .set_identity(island.region.global.seed, island.id);
         }
         if let Some(r) = self.islands.blueprint_region_mut() {
             install(r);
@@ -48,7 +57,7 @@ impl World {
             && let Some(local) = &mut island.region.plugins
         {
             local.owner = None;
-            let effects = std::mem::take(&mut local.effects);
+            let effects = local.bridge.take();
             self.apply_plugin_effects(effects);
         }
     }
@@ -132,6 +141,41 @@ impl World {
         due
     }
 
+    fn pending_entity_task(&mut self, serial: u64, uuid: &[u8; 16]) -> bool {
+        let in_transit = self
+            .master
+            .dim_transits
+            .departures
+            .iter()
+            .any(|d| d.rows.iter().any(|row| &row.public.uuid == uuid))
+            || self.islands.parked().any(|i| {
+                i.region
+                    .dimension_departures
+                    .iter()
+                    .any(|d| d.rows.iter().any(|row| &row.public.uuid == uuid))
+            });
+        let searches = &mut self.master.global.plugin_timers.entity_searches;
+        if in_transit || self.master.entity_ids.entity_in_handoff(uuid) {
+            searches.remove(&serial);
+            return true;
+        }
+        // 只等这次查找尚未交回的派出号；别岛在后续刻再派出不会推迟 retired。
+        // Wait for the dispatches outstanding at lookup, independent of later unrelated work.
+        let pending = searches.entry(serial).or_insert_with(|| {
+            self.islands
+                .away_ids()
+                .into_iter()
+                .filter_map(|id| Some((id, self.islands.away_ticket(id)?)))
+                .collect()
+        });
+        pending.retain(|&(id, ticket)| self.islands.away_ticket(id) == Some(ticket));
+        if pending.is_empty() {
+            searches.remove(&serial);
+            return false;
+        }
+        true
+    }
+
     pub(super) fn route_plugin_tasks(&mut self, due: Due) {
         let session = self.plugins.as_ref().unwrap().clone();
         for (key, task) in due {
@@ -147,6 +191,27 @@ impl World {
                             .filter(|&id| self.islands.contains(id) && !self.islands.is_parked(id))
                     };
                     (parked.or_else(away), 0)
+                }
+                Target::Entity(uuid) => {
+                    let bytes = *uuid::Uuid::from_u64_pair(uuid.high, uuid.low).as_bytes();
+                    let found = self.islands.parked().find_map(|island| {
+                        let store = &island.region.entities;
+                        let uid = store.uid_by_uuid(&bytes)?;
+                        Some((island.id, crate::plugin::handle(PlayerId(uid))))
+                    });
+                    if let Some((id, handle)) = found {
+                        self.master
+                            .global
+                            .plugin_timers
+                            .entity_searches
+                            .remove(&key.1);
+                        (Some(id), handle)
+                    } else if self.pending_entity_task(key.1, &bytes) {
+                        self.master.global.plugin_timers.queue.insert(key, task);
+                        continue;
+                    } else {
+                        (None, 0)
+                    }
                 }
                 Target::Player(uuid) | Target::Arrival(uuid, _) => {
                     let player = self
@@ -166,7 +231,10 @@ impl World {
                     .get_mut(id)
                     .unwrap()
                     .region
-                    .plugin_due
+                    .plugins
+                    .as_mut()
+                    .expect("parked plugin task owner")
+                    .due
                     .push((task, player)),
                 Some(_) => {
                     self.master.global.plugin_timers.queue.insert(key, task);
@@ -176,6 +244,10 @@ impl World {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "plugin/entity_tests.rs"]
+mod entity_tests;
 
 #[cfg(test)]
 #[path = "plugin/tests.rs"]

@@ -184,13 +184,21 @@ pub(super) fn set_age(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, a
     // `afterConversion` 最后的 `this.playSound(TADPOLE_GROW_UP, 0.15F, 1.0F)`。
     // The closing `this.playSound(TADPOLE_GROW_UP, 0.15F, 1.0F)` of `afterConversion`.
     living::play_sound(me, mob, "minecraft:entity.tadpole.grow_up", 0.15, 1.0);
-    ctx.emit(
-        Command::TadpoleGrowUp {
-            from: Box::new(mob.clone()),
-        },
-        me,
-    );
-    me.discard();
+    if crate::entity::hooks::active(crate::entity::hooks::SPAWN) {
+        let mut admitted = false;
+        ctx.with_world(&mut |world| admitted = apply_grow_up(me, mob, world));
+        if !admitted {
+            return;
+        }
+    } else {
+        ctx.emit(
+            Command::TadpoleGrowUp {
+                from: Box::new(mob.clone()),
+            },
+            me,
+        );
+    }
+    me.discard_with_reason(crate::entity::hooks::RemoveReason::Conversion);
 }
 
 /// 落地 [`Command::TadpoleGrowUp`]：造一只青蛙，按 `ConversionType.SINGLE` 搬状态（不带
@@ -201,7 +209,7 @@ pub(super) fn set_age(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, a
 /// `ConversionType.SINGLE` does (no equipment, pick-up flag not preserved), then run
 /// `afterConversion`: `finalizeSpawn(CONVERSION)`, `setPersistenceRequired` and
 /// `fudgePositionAfterSizeChange`.
-pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) {
+pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) -> bool {
     let mut frog = world.prepare_entity(Entity::by_mob_type(MobType::Frog, Vec3::default()));
     super::conversion::copy_single(
         me,
@@ -212,6 +220,9 @@ pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) {
             preserve_can_pick_up_loot: false,
         },
     );
+    if !super::conversion::reserve_replacement(world, &mut frog) {
+        return false;
+    }
     super::conversion::transfer_single_links(world, me, &mut frog);
     let biome = world.biome_id(frog.block_position());
     spawn::finalize_cow(MobType::Frog, &mut frog, biome, world.random(), &mut None);
@@ -219,7 +230,7 @@ pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) {
     if let Some(position) = crate::entity::resize::fudge_position(world, &frog, me.dimensions) {
         frog.position = position;
     }
-    world.add_prepared_entity(frog);
+    world.add_prepared_entity_with_reason(frog, crate::entity::hooks::SpawnReason::Conversion) >= 0
 }
 
 /// `Tadpole.mobInteract` 里桶之前的两支：喂粘液球催熟，金蒲公英锁住 / 解开年龄。

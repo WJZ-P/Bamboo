@@ -336,8 +336,18 @@ fn a_converted_pig_keeps_its_player_rider_and_team() {
 
 #[test]
 fn split_slimes_inherit_the_parent_team_and_eject_the_first_rider() {
+    verify_split_slime(0);
+}
+
+#[test]
+fn parallel_slime_split_releases_the_computed_parent_and_preserves_riders() {
+    verify_split_slime(4);
+}
+
+fn verify_split_slime(threads: usize) {
     use mc_bamboo_blocks::entity::mob::leash::{self, LeashDelayed};
     let (mut server, client) = operator("Rider");
+    server.set_entity_threads(threads);
     for cmd in [
         "summon slime ~3 ~ ~ {Size:3,NoAI:1b}",
         "summon cow ~4 ~ ~ {NoAI:1b}",

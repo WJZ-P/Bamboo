@@ -1604,14 +1604,35 @@ fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
             .install_plugins(mc_bamboo_plugin::noop(), false);
         let mask = island(&mut scene).region.hook_mask;
         assert_eq!(mask, (1_u64 << mc_bamboo_plugin::abi::EVENT_COUNT) - 1);
-        let child = split(&mut scene, &BTreeSet::from([1]));
+        use mc_bamboo_plugin::{Context, abi::Status};
+        let read = |r: &mut Region| {
+            crate::plugin::scoped(r, |_, call, _| call.island_value(0, 29)).unwrap()
+        };
+        let write = |r: &mut Region, value: &str| {
+            crate::plugin::scoped(r, |_, call, _| call.set_island_value(0, 29, value))
+                .unwrap()
+                .unwrap()
+        };
+        let next = |r: &mut Region| {
+            crate::plugin::scoped(r, |_, call, _| call.island_random(0))
+                .unwrap()
+                .unwrap()
+        };
+        write(&mut island(&mut scene).region, "parent");
+        let parent_stream = next(&mut island(&mut scene).region);
+        let mut child = split(&mut scene, &BTreeSet::from([1]));
+        assert_eq!(read(&mut child.region), Err(Status::NOT_FOUND));
+        let child_stream = next(&mut child.region);
+        assert_ne!(parent_stream, child_stream);
+        write(&mut child.region, "child");
         assert_eq!(child.region.hook_mask, mask);
-        assert!(child.region.plugin_due.is_empty());
+        assert!(child.region.plugins.as_ref().unwrap().due.is_empty());
         assert_eq!(child.region.blank_like().hook_mask, mask);
         let parent = island(&mut scene);
-        assert!(parent.region.plugin_due.is_empty());
+        assert!(parent.region.plugins.as_ref().unwrap().due.is_empty());
         parent.absorb_island(child, 0);
+        assert_eq!(read(&mut parent.region).unwrap(), "parent");
         assert_eq!(parent.region.hook_mask, mask);
-        assert!(parent.region.plugin_due.is_empty());
+        assert!(parent.region.plugins.as_ref().unwrap().due.is_empty());
     });
 }

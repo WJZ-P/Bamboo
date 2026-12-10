@@ -228,7 +228,7 @@ fn revive_statue(state: BlockState, world: &mut World, ctx: &UseContext) -> Inte
         mob.y_body_rot_o = facing;
         mob.custom_name = custom_name.clone();
     });
-    world.add_prepared_entity(entity);
+    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon);
     world.play_sound(
         position,
         sound_event("minecraft:entity.copper_golem.spawn"),

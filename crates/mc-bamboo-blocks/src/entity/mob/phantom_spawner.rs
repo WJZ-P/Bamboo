@@ -131,7 +131,10 @@ impl PhantomSpawner {
                     &mut entity,
                     spawn::SpawnReason::Natural,
                 );
-                world.add_prepared_entity(entity);
+                world.add_prepared_entity_with_reason(
+                    entity,
+                    crate::entity::hooks::SpawnReason::Natural,
+                );
             }
         }
     }

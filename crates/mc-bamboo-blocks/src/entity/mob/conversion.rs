@@ -136,16 +136,68 @@ pub(super) fn tick_freezing(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     if !due || ctx.blocks().difficulty() == 0 {
         return;
     }
-    ctx.emit(
-        Command::ConvertMob {
-            from: Box::new(mob.clone()),
-            to: MobType::Stray,
-            level_event: SKELETON_CONVERTED_TO_STRAY,
-            zombie_attributes: false,
-        },
+    convert_and_discard(
         me,
+        mob,
+        ctx,
+        MobType::Stray,
+        SKELETON_CONVERTED_TO_STRAY,
+        false,
     );
-    me.discard();
+}
+
+/// 生成监听能拒绝替身；两条驱动原有的命令顺序保持不变。
+/// A spawn veto preserves the source and all of its links.
+pub(super) fn convert_and_discard(
+    me: &mut Entity,
+    mob: &Mob,
+    ctx: &mut dyn EntityCtx,
+    to: MobType,
+    level_event: i32,
+    zombie_attributes: bool,
+) -> bool {
+    if crate::entity::hooks::active(crate::entity::hooks::SPAWN) {
+        let mut admitted = false;
+        ctx.with_world(&mut |world| {
+            admitted = apply_convert(me, mob, to, level_event, zombie_attributes, world)
+        });
+        if !admitted {
+            return false;
+        }
+    } else {
+        ctx.emit(
+            Command::ConvertMob {
+                from: Box::new(mob.clone()),
+                to,
+                level_event,
+                zombie_attributes,
+            },
+            me,
+        );
+    }
+    me.discard_with_reason(crate::entity::hooks::RemoveReason::Conversion);
+    true
+}
+
+/// 改动乘骑关系之前检查并保留新 UUID。 / Reserve a replacement before transferring any links.
+pub(super) fn reserve_replacement(world: &World, entity: &mut Entity) -> bool {
+    use crate::entity::hooks::{EntityEvent, SPAWN, SpawnReason, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & SPAWN == 0 {
+        return true;
+    }
+    if hooks.notify(
+        Subject::of(entity, entity.kind.entity_type()),
+        EntityEvent::Spawn(SpawnReason::Conversion),
+    ) || !world
+        .level()
+        .entities_table()
+        .claim_uuid(entity.uuid, entity.id)
+    {
+        return false;
+    }
+    entity.uuid_reserved = true;
+    true
 }
 
 /// 落地 [`crate::entity::ctx::Command::ConvertMob`]：`Mob.convertTo(type,
@@ -163,7 +215,7 @@ pub(crate) fn apply_convert(
     level_event: i32,
     zombie_attributes: bool,
     world: &mut World,
-) {
+) -> bool {
     // `EntityType.create`：构造函数取种子、UUID 和朝向，和 `/summon` 同一条路。
     // `EntityType.create`: the constructor draws the seed, UUID and facing as `/summon` does.
     let mut entity = world.prepare_entity(Entity::by_mob_type(to, Vec3::default()));
@@ -177,6 +229,9 @@ pub(crate) fn apply_convert(
             preserve_can_pick_up_loot: !cure && from.mob_type != MobType::Hoglin,
         },
     );
+    if !reserve_replacement(world, &mut entity) {
+        return false;
+    }
     transfer_single_links(world, me, &mut entity);
     // `ZombieVillager.finishConversion`：`getPlayerByUUID(conversionStarter)` 是在线玩家才
     // 发进度和 `ZOMBIE_VILLAGER_CURED` 声望。
@@ -288,7 +343,7 @@ pub(crate) fn apply_convert(
         // left-handedness. The game layer uses the starter UUID for the trigger.
     }
     let pos = entity.block_position();
-    world.add_prepared_entity(entity);
+    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Conversion);
     if !from.silent && level_event != NO_LEVEL_EVENT {
         world.push_effect(crate::Effect::LevelEvent {
             event: level_event,
@@ -297,6 +352,7 @@ pub(crate) fn apply_convert(
             except_initiator: false,
         });
     }
+    true
 }
 
 #[cfg(test)]
@@ -688,19 +744,12 @@ pub(crate) fn zombie_killed_villager(
     if source.villager_conversion_roll.is_some_and(|roll| roll) {
         return false;
     }
-    ctx.emit(
-        Command::ConvertMob {
-            from: Box::new(mob.clone()),
-            to: super::MobType::ZombieVillager,
-            level_event: super::zombie_villager::ZOMBIE_INFECTED_EVENT,
-            zombie_attributes: false,
-        },
+    convert_and_discard(
         me,
-    );
-    // `ConversionType.SINGLE` 在 `convertTo` 里丢掉原来那只；`die` 之后
-    // 的死亡动画也不该再跑。
-    // `ConversionType.SINGLE` discards the source in `convertTo`; the death
-    // animation after `die` does not run either.
-    me.discard();
-    true
+        mob,
+        ctx,
+        super::MobType::ZombieVillager,
+        super::zombie_villager::ZOMBIE_INFECTED_EVENT,
+        false,
+    )
 }

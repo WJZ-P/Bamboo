@@ -975,6 +975,36 @@ fn attack_inner(
     let game_mode = player.game_mode;
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) as f32;
     let eye = Vec3::new(position.x, position.y + eye_height, position.z);
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0 {
+        let target = region
+            .entities
+            .public_at(entity_id)
+            .filter(|p| !p.removed)
+            .map(|p| (entity_id, p.position, p.bounding_box()))
+            .or_else(|| {
+                let part = dragon_part_target(region, entity_id)?;
+                Some((
+                    part.enemy?.id,
+                    part.position,
+                    entity_bounds(part.position, part.dimensions),
+                ))
+            });
+        if let Some((subject, position, bounds)) = target
+            && region
+                .global
+                .world_border
+                .is_within_bounds_pos(BlockPos::containing(position))
+            && attack_range(&held, entity_reach).is_in_range(
+                eye,
+                bounds,
+                ATTACK_RANGE_BUFFER,
+                game_mode == GameMode::Creative,
+            )
+            && crate::plugin::attack_entity(region, id, subject)
+        {
+            return;
+        }
+    }
     if try_attack_hanging(region, id, entity_id, eye, game_mode, entity_reach, &held) {
         return;
     }
@@ -1794,6 +1824,15 @@ fn land_attack(
     // 风爆打到的方块数和被推开的玩家，先在这个块里算出来。
     // The wind burst's block count and pushed players are computed in this block.
     let mut wind_burst = None;
+    let sweep_hooks = (plan.sweep
+        && region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0)
+        .then(|| {
+            region
+                .plugins
+                .as_ref()
+                .map(|p| (p.bridge.clone(), region.dim))
+        })
+        .flatten();
     let hit = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -1829,7 +1868,13 @@ fn land_attack(
                     creative: plan.source.creative_player,
                     yaw: plan.yaw,
                 };
-                do_sweep(&mut world, id, &plan.sweep_targets, &spec);
+                do_sweep(
+                    &mut world,
+                    id,
+                    &plan.sweep_targets,
+                    &spec,
+                    sweep_hooks.as_ref(),
+                );
             }
             // `attackVisualEffects`：暴击音 + CRITICAL_HIT 动画，或 strong/weak 音；
             // 附魔加成 > 0 时再发 MAGIC_CRITICAL_HIT 动画。
@@ -2344,12 +2389,23 @@ fn do_sweep(
     attacker: PlayerId,
     nearby: &[SweepTarget],
     spec: &SweepSpec<'_>,
+    hooks: Option<&(
+        std::sync::Arc<crate::plugin::EntityBridge>,
+        mc_bamboo_core::DimId,
+    )>,
 ) {
     let sweep_base = 1.0 + spec.sweeping_ratio * spec.base_damage;
     let radians = f64::from(spec.yaw * (std::f32::consts::PI / 180.0));
     let dx = mth::sin(radians);
     let dz = -mth::cos(radians);
     for target in nearby {
+        if let Some((hooks, dim)) = hooks
+            && !target.is_player
+            && let Some(public) = world.level().entities_table().public_at(target.id)
+            && hooks.sweep_attack(*dim, attacker, public)
+        {
+            continue;
+        }
         let enchanted = (sweep_base + damage_bonus(spec.held, target.entity_type)) * spec.s;
         let mut source = DamageSource::player(attacker.0, spec.player_position, spec.creative);
         source.post_attack = PostAttack::OnHurt;
@@ -2563,6 +2619,9 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
         return;
     };
     let mut hits = spear_hits(region, id, &setup);
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0 {
+        hits.retain(|hit| !crate::plugin::attack_entity(region, id, hit.id));
+    }
     // `cannotAttack` → `Interaction.skipAttackInteraction`：记下攻击者、触发
     // `PLAYER_HURT_ENTITY`，返回值是 `!response`。只碰交互实体自己和进度，提前按目标顺序做。
     // `cannotAttack` → `Interaction.skipAttackInteraction`: record the attacker and fire
@@ -3568,6 +3627,12 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
             .damage
             .is_some_and(|cond| kinetic_condition(&cond, dur, speed, rel, 1.0));
         if !dism && !knock && !dmg {
+            continue;
+        }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0
+            && crate::plugin::attack_entity(region, id, hit.id)
+        {
+            remembered.pop();
             continue;
         }
         let plan = KineticHitPlan {

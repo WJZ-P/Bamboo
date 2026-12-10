@@ -227,16 +227,14 @@ fn finish_conversion(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, pe
     if peaceful || me.removed {
         return;
     }
-    ctx.emit(
-        Command::ConvertMob {
-            from: Box::new(mob.clone()),
-            to: MobType::ZombifiedPiglin,
-            level_event: super::conversion::NO_LEVEL_EVENT,
-            zombie_attributes: false,
-        },
+    super::conversion::convert_and_discard(
         me,
+        mob,
+        ctx,
+        MobType::ZombifiedPiglin,
+        super::conversion::NO_LEVEL_EVENT,
+        false,
     );
-    me.discard();
 }
 
 /// `SimpleContainer.removeAllItems`：按槽位顺序取出全部非空物品。

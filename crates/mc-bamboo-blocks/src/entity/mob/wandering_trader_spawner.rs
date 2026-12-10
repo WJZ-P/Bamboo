@@ -223,9 +223,18 @@ impl WanderingTraderSpawner {
                 mob.home = Some((target, 16));
             }
             let uuid = entity.kind.mob().map(|_| entity.uuid);
-            (world.add_prepared_entity(entity), uuid)
+            (
+                world.add_prepared_entity_with_reason(
+                    entity,
+                    crate::entity::hooks::SpawnReason::Natural,
+                ),
+                uuid,
+            )
         };
         let (trader_uid, trader_uuid) = trader_uid;
+        if trader_uid < 0 {
+            return false;
+        }
         for _ in 0..2 {
             self.try_to_spawn_llama_for(world, pos, trader_uid, trader_uuid);
         }
@@ -271,7 +280,7 @@ impl WanderingTraderSpawner {
             mob.age = 0;
             leash::set_leashed_to(mob, trader_uid, leash::LeashDelayed::Entity(uuid));
         }
-        world.add_prepared_entity(entity);
+        world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Natural);
     }
 
     /// `findSpawnPositionNear(level, pos, radius)`：10 次 `x/z` 各一次 `nextInt(2R)`，

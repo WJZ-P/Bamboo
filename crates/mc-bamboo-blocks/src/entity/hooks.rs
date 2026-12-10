@@ -1,0 +1,200 @@
+//! 实体实际加入、受伤和离场时由世界所有者裁定。 / Admission and lifecycle decisions at the owning world.
+use super::{Entity, EntityPublic, EntityUid, mob::DamageSource};
+use mc_bamboo_core::Vec3;
+use std::{
+    cell::{Cell, RefCell},
+    sync::Arc,
+};
+
+/// 生成来源。 / Origin of a fresh entity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpawnReason {
+    /// 其它来源 / Other source.
+    #[default]
+    Other,
+    /// 自然生成 / Natural spawning.
+    Natural,
+    /// 刷怪笼 / Spawner.
+    Spawner,
+    /// 繁殖 / Breeding.
+    Breeding,
+    /// 刷怪蛋 / Spawn egg.
+    SpawnEgg,
+    /// 转换 / Conversion.
+    Conversion,
+    /// 召唤 / Summoned.
+    Summon,
+    /// 命令 / Command.
+    Command,
+    /// 掉落或经验 / Drop or experience.
+    Drop,
+    /// 投射物 / Projectile.
+    Projectile,
+}
+
+/// 永久离场的原因。 / Reason for final removal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RemoveReason {
+    /// 其它原因 / Other cause.
+    #[default]
+    Other,
+    /// 死亡 / Death.
+    Death,
+    /// 自然消失 / Despawn.
+    Despawn,
+    /// 被收进桶 / Bucket capture.
+    Bucket,
+    /// 合并 / Merged.
+    Merge,
+    /// 转换 / Conversion.
+    Conversion,
+    /// 命令 / Command.
+    Command,
+}
+
+/// 借出实体行时仍有效的身份。 / Identity available while an entity row is checked out.
+#[derive(Clone, Copy)]
+pub struct Subject {
+    /// 运行时编号 / Runtime ID.
+    pub uid: EntityUid,
+    /// 持久身份 / Persistent identity.
+    pub uuid: [u8; 16],
+    /// 注册类型 / Registry ID.
+    pub kind: i32,
+    /// 事件位置 / Position.
+    pub position: Vec3,
+}
+impl Subject {
+    /// 从持有中的行取身份，生物刻中其种类数据单独借出。 / Snapshot a row with its current kind.
+    pub fn of(e: &Entity, kind: i32) -> Self {
+        Self {
+            uid: e.id,
+            uuid: e.uuid,
+            kind,
+            position: e.position,
+        }
+    }
+    /// 读取已发布的身份。 / Snapshot a published row.
+    pub fn published(e: &EntityPublic) -> Self {
+        Self {
+            uid: e.uid,
+            uuid: e.uuid,
+            kind: e.kind.entity_type(),
+            position: e.position,
+        }
+    }
+}
+/// 串行实体事件。 / Entity event on the owning thread.
+pub enum EntityEvent<'a> {
+    /// 加入之前 / Before admission.
+    Spawn(SpawnReason),
+    /// 实际离场 / Final departure.
+    Remove(RemoveReason),
+    /// 结算伤害之前 / Before settling damage.
+    Hurt(&'a DamageSource, f32),
+    /// 确认死亡 / Confirmed death.
+    Death(&'a DamageSource),
+}
+/// 方块层和持岛调用者之间的检查边界。 / Decision boundary between block logic and its island owner.
+pub trait BlockHooks: Send + Sync {
+    /// 返回 true 表示拒绝可取消的操作。 / True vetoes a cancellable action.
+    fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool;
+}
+/// 登记的事件位和所属岛回调。 / Frozen subscriptions and owner.
+#[derive(Clone, Default)]
+pub struct EntityHooks {
+    /// 生成、离场、伤害和死亡的监听位。 / Admission, departure, hurt and death bits.
+    pub mask: u8,
+    sink: Option<Arc<dyn BlockHooks>>,
+}
+impl std::fmt::Debug for EntityHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("EntityHooks").field(&self.mask).finish()
+    }
+}
+/// 生成检查。 / Admission check.
+pub const SPAWN: u8 = 1;
+/// 离场通知。 / Removal notification.
+pub const REMOVE: u8 = 2;
+/// 伤害检查。 / Damage check.
+pub const HURT: u8 = 4;
+/// 死亡通知。 / Death notification.
+pub const DEATH: u8 = 8;
+thread_local! {
+    static ACTIVE_MASK:Cell<u8>=const { Cell::new(0) };
+    static ACTIVE:RefCell<Option<Arc<dyn BlockHooks>>>=const { RefCell::new(None) };
+}
+impl EntityHooks {
+    /// 在所属岛安装回调。 / Bind the callbacks of the owner.
+    pub fn new(mask: u8, sink: Arc<dyn BlockHooks>) -> Self {
+        Self {
+            mask,
+            sink: Some(sink),
+        }
+    }
+    #[cold]
+    pub(crate) fn notify(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
+        self.sink
+            .as_ref()
+            .is_some_and(|s| s.entity_event(subject, event))
+    }
+    /// 持岛线程临时借出实体行，嵌套返回时恢复原岛。 / Bind detached rows to the island for this call.
+    pub fn scope<R>(&self, run: impl FnOnce() -> R) -> R {
+        struct Reset(u8, Option<Arc<dyn BlockHooks>>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ACTIVE.set(self.1.take());
+                ACTIVE_MASK.set(self.0);
+            }
+        }
+        let _reset = Reset(
+            ACTIVE_MASK.replace(self.mask),
+            ACTIVE.replace(self.sink.clone()),
+        );
+        run()
+    }
+}
+#[inline]
+pub(crate) fn active(bit: u8) -> bool {
+    ACTIVE_MASK.get() & bit != 0
+}
+#[cold]
+#[inline(never)]
+pub(crate) fn detached(subject: Subject, event: EntityEvent<'_>) -> bool {
+    let sink = ACTIVE.with_borrow(Clone::clone);
+    sink.is_some_and(|s| s.entity_event(subject, event))
+}
+
+#[inline]
+pub(crate) fn rejects_damage(e: &Entity, source: &DamageSource, amount: f32) -> bool {
+    active(HURT)
+        && detached(
+            Subject::of(e, e.kind.entity_type()),
+            EntityEvent::Hurt(source, amount),
+        )
+}
+
+#[inline]
+pub(crate) fn rejects_environmental_damage(
+    e: &Entity,
+    kind: super::mob::DamageKind,
+    amount: f32,
+) -> bool {
+    active(HURT)
+        && detached(
+            Subject::of(e, e.kind.entity_type()),
+            EntityEvent::Hurt(&DamageSource::environment(kind), amount),
+        )
+}
+
+pub(crate) fn removal_reason(entity: &Entity) -> RemoveReason {
+    if entity
+        .kind
+        .mob()
+        .is_some_and(|mob| mob.is_dead_or_dying() || mob.dead)
+    {
+        RemoveReason::Death
+    } else {
+        entity.removal_reason
+    }
+}

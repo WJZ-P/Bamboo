@@ -635,7 +635,14 @@ const WOBBLE_TIME: i64 = 5;
 /// `ArmorStand.kill(ServerLevel, Entity)`: `remove(KILLED)` then emit `ENTITY_DIE`
 /// sourced by `source != null ? source : this`.
 fn kill(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source: &DamageSource) {
-    me.discard();
+    use crate::entity::hooks;
+    if hooks::active(hooks::DEATH) {
+        hooks::detached(
+            hooks::Subject::of(me, mob.mob_type.entity_type()),
+            hooks::EntityEvent::Death(source),
+        );
+    }
+    me.discard_with_reason(hooks::RemoveReason::Death);
     let mut context = event_context_for(ctx, source.attacker.or(Some(me.id)));
     // 无攻击者时 `sourceEntity` 是盔甲架自己（它继承 `LivingEntity`，基础经验为 0，
     // 幽匿催发体收到后仍会 `bloom` 一次但不产生游标）。这时实体已从表里取走，带一份快照。

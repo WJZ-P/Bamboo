@@ -252,7 +252,7 @@ pub fn kill(world: &mut World<'_>, uid: EntityUid) {
     };
     let (uuid, position) = (entity.uuid, entity.position);
     destroyed(world, uid, uuid, position, None);
-    world.remove_entity(uid);
+    world.remove_entity_with_reason(uid, super::hooks::RemoveReason::Command);
 }
 
 /// `onDestroyedBy` → `EnderDragonFight.onCrystalDestroyed`：龙战在游戏层，交给它。

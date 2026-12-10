@@ -3,7 +3,9 @@ mod logging;
 mod manifest;
 mod noop;
 mod runtime;
-pub use noop::{air_veto_noop, cancelling_noop, noop};
+pub use noop::{
+    air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, spawn_veto_noop,
+};
 pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
 
 pub use mc_bamboo_plugin_abi as abi;
@@ -208,6 +210,26 @@ static HOST: abi::HostTable = abi::HostTable {
     sound: Some(runtime::sound),
     particles: Some(runtime::particles),
     request_teleport: Some(runtime::request_teleport),
+    run_on_entity: Some(runtime::run_on_entity),
+    entity_by_uuid: Some(runtime::entity_by_uuid),
+    entity_by_id: Some(runtime::entity_by_id),
+    entity_subject: Some(runtime::entity_subject),
+    entity_velocity: Some(runtime::entity_velocity),
+    set_entity_velocity: Some(runtime::set_entity_velocity),
+    set_entity_position: Some(runtime::set_entity_position),
+    set_entity_type: Some(runtime::set_entity_type),
+    entity_health: Some(runtime::entity_health),
+    set_entity_health: Some(runtime::set_entity_health),
+    entity_name: Some(runtime::entity_name),
+    set_entity_name: Some(runtime::set_entity_name),
+    entity_tags: Some(runtime::entity_tags),
+    set_entity_tag: Some(runtime::set_entity_tag),
+    spawn_entity: Some(runtime::spawn_entity),
+    remove_entity: Some(runtime::remove_entity),
+    ride_entity: Some(runtime::ride_entity),
+    island_random: Some(runtime::island_random),
+    island_value: Some(runtime::island_value),
+    set_island_value: Some(runtime::set_island_value),
     inventory_slot: Some(runtime::inventory_slot),
     set_inventory_slot: Some(runtime::set_inventory_slot),
 };
@@ -262,7 +284,7 @@ impl Loader {
             id: id.to_owned(),
             logs: logging::LogSites::for_id(id),
             disabled: AtomicBool::new(false),
-            active: Default::default(),
+            active: std::array::from_fn(|_| AtomicUsize::new(0)),
             enable,
             disable,
         });

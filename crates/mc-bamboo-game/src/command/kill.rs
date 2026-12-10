@@ -216,7 +216,10 @@ fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {
             if is_crystal {
                 mc_bamboo_blocks::entity::end_crystal::kill(world, uid);
             } else {
-                world.remove_entity(uid);
+                world.remove_entity_with_reason(
+                    uid,
+                    mc_bamboo_blocks::entity::hooks::RemoveReason::Command,
+                );
             }
             world.game_event(
                 mc_bamboo_blocks::game_event::GameEvent::EntityDie,

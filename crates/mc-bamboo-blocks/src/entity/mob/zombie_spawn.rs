@@ -77,7 +77,8 @@ pub(crate) fn reinforce(
             m.target = valid.then_some(target);
         });
         super::spawn::finalize_spawn(world, kind, &mut callee, SpawnReason::Reinforcement);
-        let uid = world.add_prepared_entity(callee);
+        let uid = world
+            .add_prepared_entity_with_reason(callee, crate::entity::hooks::SpawnReason::Summon);
         world.finish_jockeys(uid);
         const CALLER: &str = "minecraft:reinforcement_caller_charge";
         let previous = mob
@@ -267,7 +268,9 @@ fn roll_chicken_jockey(
         )
         .inflate(5.0, 3.0, 5.0);
         if let Some(chicken) = world.nearby_unridden_chickens(box_).into_iter().next() {
-            world.mark_chicken_jockey(chicken);
+            if world.level().entity_hooks().mask & crate::entity::hooks::SPAWN == 0 {
+                world.mark_chicken_jockey(chicken);
+            }
             world.set_existing_jockey_vehicle(chicken);
         }
     } else if f64::from(random.next_float()) < 0.05 {

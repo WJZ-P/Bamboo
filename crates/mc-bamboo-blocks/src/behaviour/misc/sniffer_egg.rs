@@ -100,7 +100,7 @@ impl Behaviour for SnifferEgg {
             yaw,
             0.0,
         );
-        world.add_prepared_entity(sniffer);
+        world.add_prepared_entity_with_reason(sniffer, crate::entity::hooks::SpawnReason::Breeding);
     }
 }
 
