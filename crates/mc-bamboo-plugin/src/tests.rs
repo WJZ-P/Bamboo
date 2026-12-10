@@ -307,10 +307,23 @@ fn abandoning_a_ticket_revokes_context_and_retains_only_the_busy_plugin() {
     static ENTERED: OnceLock<Barrier> = OnceLock::new();
     static RELEASE: OnceLock<Barrier> = OnceLock::new();
     static LATE: AtomicI32 = AtomicI32::new(-1);
+    static LATE_LOG: AtomicI32 = AtomicI32::new(-1);
+    fn log_invalid_text() -> Status {
+        unsafe {
+            log(
+                abi::LOG_INFO,
+                abi::Str {
+                    ptr: std::ptr::null(),
+                    len: 1,
+                },
+            )
+        }
+    }
     static STOPPED: AtomicUsize = AtomicUsize::new(0);
     extern "C" fn wait(_: *mut abi::EventHeader, _: u64) -> Status {
         ENTERED.get_or_init(|| Barrier::new(2)).wait();
         RELEASE.get_or_init(|| Barrier::new(2)).wait();
+        LATE_LOG.store(log_invalid_text().0, Ordering::SeqCst);
         LATE.store(unsafe { runtime::game_tick(&mut 0) }.0, Ordering::SeqCst);
         Status::OK
     }
@@ -352,6 +365,8 @@ fn abandoning_a_ticket_revokes_context_and_retains_only_the_busy_plugin() {
         RELEASE.get_or_init(|| Barrier::new(2)).wait();
     });
     assert_eq!(LATE.load(Ordering::SeqCst), Status::NO_CONTEXT.0);
+    assert_eq!(LATE_LOG.load(Ordering::SeqCst), Status::NO_CONTEXT.0);
+    assert_eq!(log_invalid_text(), Status::NO_CONTEXT);
     assert_eq!(STOPPED.load(Ordering::SeqCst), 1);
 }
 
@@ -397,4 +412,20 @@ fn ninth_nested_dispatch_is_rejected_and_outer_context_is_restored() {
     assert_eq!(ENTERED.load(Ordering::Relaxed), 8);
     assert_eq!(REJECTED.load(Ordering::Relaxed), 1);
     assert!(current_callback().is_none());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn entity_worker_cannot_enter_a_plugin_callback() {
+    let hooks = noop();
+    let worker = std::thread::Builder::new()
+        .name("bamboo-entity-0".into())
+        .spawn(move || unsafe { hooks.dispatch(&mut abi::PlayerJoin::default(), &mut (), None) })
+        .unwrap();
+    let panic = worker.join().expect_err("worker entered native code");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied());
+    assert_eq!(message, Some("plugin callback on an entity worker"));
 }

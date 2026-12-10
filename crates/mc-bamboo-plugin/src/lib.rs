@@ -84,6 +84,7 @@ pub fn current_callback() -> Option<(String, &'static str)> {
 }
 
 fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Frame) {
+    runtime::assert_callback_thread();
     let previous = CURRENT.replace(Some(frame));
     let status = call();
     let completed = CURRENT
@@ -94,18 +95,19 @@ fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Fra
 }
 
 unsafe extern "C" fn log(level: u8, text: abi::Str) -> abi::Status {
-    let Some(message) = (unsafe { text.as_str() }) else {
-        return abi::Status::INVALID;
+    let write = |plugin: &Plugin| {
+        let Some(message) = (unsafe { text.as_str() }) else {
+            return abi::Status::INVALID;
+        };
+        plugin.logs.write(level, message);
+        abi::Status::OK
     };
-    if let Some(status) = runtime::log(level, message) {
-        return status;
-    }
-    CURRENT.with_borrow(|f| match f {
-        Some(f) => {
-            f.plugin.logs.write(level, message);
-            abi::Status::OK
-        }
-        None => abi::Status::NO_CONTEXT,
+    runtime::with_logger(write).unwrap_or_else(|| {
+        CURRENT.with_borrow(|frame| {
+            frame
+                .as_ref()
+                .map_or(abi::Status::NO_CONTEXT, |f| write(&f.plugin))
+        })
     })
 }
 unsafe extern "C" fn command(

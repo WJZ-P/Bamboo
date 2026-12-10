@@ -107,6 +107,18 @@ struct Active<'a> {
 
 thread_local! { static ACTIVE: Cell<*const Active<'static>> = const { Cell::new(std::ptr::null()) }; }
 
+// 实体工作池的线程名在创建时固定，每条线程只判断一次。
+// Entity workers keep their assigned name for life; classify each thread once.
+#[cfg(debug_assertions)]
+thread_local! {
+    static ENTITY_WORKER: bool = std::thread::current().name().is_some_and(|n| n.starts_with("bamboo-entity-"));
+}
+
+pub(super) fn assert_callback_thread() {
+    #[cfg(debug_assertions)]
+    ENTITY_WORKER.with(|worker| debug_assert!(!worker, "plugin callback on an entity worker"));
+}
+
 // 指针只在同步调用内安装，恢复守卫覆盖提前返回和展开；外部无法拿到该指针。
 // Installed only for the synchronous call; the guard restores it even on unwind.
 fn active<R>(f: impl FnOnce(Option<&Active<'_>>) -> R) -> R {
@@ -123,14 +135,13 @@ pub(super) fn current() -> Option<(String, &'static str)> {
     active(|s| s.map(|s| (s.plugin.id.clone(), s.callback)))
 }
 
-pub(super) fn log(level: u8, message: &str) -> Option<Status> {
+pub(super) fn with_logger(write: impl FnOnce(&Plugin) -> Status) -> Option<Status> {
     active(|s| {
         s.map(|s| {
             if s.lease.is_some_and(Lease::revoked) {
                 return Status::NO_CONTEXT;
             }
-            s.plugin.logs.write(level, message);
-            Status::OK
+            write(s.plugin)
         })
     })
 }
@@ -177,6 +188,7 @@ impl HookTable {
         lease: Option<&Lease>,
         call: impl FnOnce() -> Status,
     ) -> Status {
+        assert_callback_thread();
         let plugin = &self.plugins[index];
         if plugin.disabled() {
             return Status::NO_CONTEXT;
