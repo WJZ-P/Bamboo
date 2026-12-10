@@ -619,7 +619,7 @@ macro_rules! records {
                 /// 游戏模式 / Game mode.
                 game_mode: u8,
             });
-        record!(/// 调用方持有输出缓冲区。len 总是返回所需字节数。 / Caller-owned UTF-8 buffer; len receives the required byte count.
+        record!(/// 调用方持有输出缓冲区。len 总是返回所需字节数。 / Caller-owned byte buffer; len receives the required byte count.
             TextBuffer {
                 /// 可写地址 / Writable output.
                 ptr: *mut u8,
@@ -788,6 +788,53 @@ macro_rules! records {
             IslandValueFn(slot: u64, out: *mut TextBuffer) -> Status);
         callback!(/// 写入本岛插件槽 / Write a slot in this plugin's island storage.
             SetIslandValueFn(slot: u64, value: Str) -> Status);
+        number!(/// 数据对象种类 / Persistent target kind.
+            DATA_PLAYER: u8 = 1);
+        number!(/// 数据对象种类 / Persistent target kind.
+            DATA_ENTITY: u8 = 2);
+        number!(/// 数据对象种类 / Persistent target kind.
+            DATA_CHUNK: u8 = 3);
+        number!(/// 数据对象种类 / Persistent target kind.
+            DATA_BLOCK_ENTITY: u8 = 4);
+        number!(/// 数据对象种类 / Persistent target kind.
+            DATA_ITEM: u8 = 5);
+        record!(/// 数据归属。位置对象使用维度句柄和坐标；区块使用区块 X/Z。 / Owner or dimension with block or chunk coordinates.
+            DataTarget {
+                /// 对象或维度句柄 / Object or dimension handle.
+                owner: Handle,
+                /// 区块或方块坐标 / Chunk or block position.
+                pos: BlockPos,
+                /// 对象种类 / Target kind.
+                kind: u8,
+            });
+        callback!(/// 复制目标格 / Copy the target slot.
+            ItemFromSlotFn(target: DataTarget, slot: i32, out: *mut Handle) -> Status);
+        callback!(/// 用副本覆盖目标格 / Overwrite the target slot.
+            ItemToSlotFn(target: DataTarget, slot: i32, item: Handle) -> Status);
+        callback!(/// 创建物品副本 / Create a stack.
+            ItemNewFn(value: Item, out: *mut Handle) -> Status);
+        callback!(/// 读取种类和数量 / Read stack kind and count.
+            ItemInfoFn(item: Handle, out: *mut Item) -> Status);
+        callback!(/// 修改副本数量 / Set stack count.
+            ItemCountFn(item: Handle, count: i32) -> Status);
+        callback!(/// 编码存档 NBT / Encode archive NBT.
+            ItemEncodeFn(item: Handle, out: *mut TextBuffer) -> Status);
+        callback!(/// 解码存档 NBT / Decode archive NBT.
+            ItemDecodeFn(bytes: Bytes, out: *mut Handle) -> Status);
+        callback!(/// 读取组件；名称与描述使用 JSON / Read a component, using JSON for name and lore.
+            ItemComponentFn(item: Handle, name: Str, out: *mut TextBuffer) -> Status);
+        callback!(/// 写入组件；空字节清除 / Set a component or remove it with an empty span.
+            SetItemComponentFn(item: Handle, name: Str, bytes: Bytes) -> Status);
+        callback!(/// 按类型读持久键 / Read a typed persistent value.
+            PersistentGetFn(target: DataTarget, key: Str, kind: u8, out: *mut TextBuffer) -> Status);
+        callback!(/// 按类型写持久键 / Write a typed persistent value.
+            PersistentSetFn(target: DataTarget, key: Str, kind: u8, bytes: Bytes) -> Status);
+        callback!(/// 删除本插件的键 / Remove a plugin key.
+            PersistentRemoveFn(target: DataTarget, key: Str) -> Status);
+        callback!(/// 查询本插件的键 / Test a plugin key.
+            PersistentHasFn(target: DataTarget, key: Str, out: *mut u8) -> Status);
+        callback!(/// 列出本插件键名的 JSON 数组 / List plugin keys as a JSON array.
+            PersistentKeysFn(target: DataTarget, out: *mut TextBuffer) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -898,6 +945,34 @@ macro_rules! records {
                 island_value: Option<IslandValueFn>,
                 /// 写入本岛插件槽 / Write a slot in this plugin's island storage.
                 set_island_value: Option<SetIslandValueFn>,
+                /// 复制目标格 / Copy the target slot.
+                item_from_slot: Option<ItemFromSlotFn>,
+                /// 用副本覆盖目标格 / Overwrite the target slot.
+                item_to_slot: Option<ItemToSlotFn>,
+                /// 创建物品副本 / Create a stack.
+                item_new: Option<ItemNewFn>,
+                /// 读取种类和数量 / Read stack kind and count.
+                item_info: Option<ItemInfoFn>,
+                /// 修改副本数量 / Set stack count.
+                item_count: Option<ItemCountFn>,
+                /// 编码存档 NBT / Encode archive NBT.
+                item_encode: Option<ItemEncodeFn>,
+                /// 解码存档 NBT / Decode archive NBT.
+                item_decode: Option<ItemDecodeFn>,
+                /// 读取组件；名称与描述使用 JSON / Read a component, using JSON for name and lore.
+                item_component: Option<ItemComponentFn>,
+                /// 写入组件；空字节清除 / Set a component or remove it with an empty span.
+                set_item_component: Option<SetItemComponentFn>,
+                /// 按类型读持久键 / Read a typed persistent value.
+                persistent_get: Option<PersistentGetFn>,
+                /// 按类型写持久键 / Write a typed persistent value.
+                persistent_set: Option<PersistentSetFn>,
+                /// 删除本插件的键 / Remove a plugin key.
+                persistent_remove: Option<PersistentRemoveFn>,
+                /// 查询本插件的键 / Test a plugin key.
+                persistent_has: Option<PersistentHasFn>,
+                /// 列出本插件键名的 JSON 数组 / List plugin keys as a JSON array.
+                persistent_keys: Option<PersistentKeysFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

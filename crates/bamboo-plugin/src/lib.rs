@@ -3,10 +3,13 @@
 //! Spawn, remove, hurt and death subscriptions select precise island-thread entity ticks, including their world random stream. Islands can still run concurrently. PlayerAttackEntity preserves entity parallelism.
 mod context;
 mod island_local;
+mod persistent;
+pub use abi::DataTarget;
 pub use abi::Status;
 pub use context::{Api, Entries, Event, EventData};
 pub use island_local::IslandLocal;
 pub use mc_bamboo_plugin_abi as abi;
+pub use persistent::{Compound, ItemCopy, PersistentKey, PersistentValue, Tag};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},

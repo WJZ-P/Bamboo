@@ -276,3 +276,7 @@ mod inventory_tests;
 #[cfg(test)]
 #[path = "plugin/bucket_tests.rs"]
 mod bucket_tests;
+
+#[cfg(test)]
+#[path = "plugin/persistent_tests.rs"]
+mod persistent_tests;

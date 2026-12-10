@@ -1036,6 +1036,10 @@ impl Chunk {
         &self.archive
     }
 
+    pub(crate) fn preserved_fields_mut(&mut self) -> &mut Vec<(String, Tag)> {
+        &mut self.archive.preserved
+    }
+
     pub(crate) fn clear_post_processing(&mut self) {
         self.archive.post_processing = None;
     }
