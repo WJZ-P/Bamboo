@@ -5,6 +5,7 @@
 
 use std::{
     error::Error,
+    ffi::{OsStr, OsString},
     future,
     path::{Path, PathBuf},
 };
@@ -22,7 +23,7 @@ const DEFAULT_HOST: &str = "0.0.0.0";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let (directory, address_override) = parse_args(std::env::args().skip(1))?;
+    let (directory, address_override) = parse_args(std::env::args_os().skip(1))?;
     // 先只读看一眼日志级别，把订阅者装起来；随后 load_or_create 再读一次并写回，
     // 那一次的配置告警这时能被日志收下。
     // Peek at the log config read-only to install the subscriber; load_or_create
@@ -87,31 +88,33 @@ async fn run(directory: &Path, address_override: Option<String>) -> Result<(), B
 
 /// 解析命令行。只有 `--server-dir=<目录>` / `--server-dir <目录>` 和一个可选的
 /// `host:port` 位置参数；多余参数直接报错，不猜用户想干什么。
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(PathBuf, Option<String>), String> {
+fn parse_args(
+    args: impl IntoIterator<Item = OsString>,
+) -> Result<(PathBuf, Option<String>), String> {
     let mut directory = PathBuf::from(".");
     let mut address = None;
-    let mut args = args.into_iter().peekable();
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if let Some(value) = arg.strip_prefix("--server-dir=") {
-            if value.is_empty() {
-                return Err("--server-dir 后面要有目录路径".to_owned());
-            }
-            directory = PathBuf::from(value);
-        } else if arg == "--server-dir" {
-            let value = args
-                .next()
-                .ok_or_else(|| "--server-dir 后面要有目录路径".to_owned())?;
-            if value.is_empty() {
-                return Err("--server-dir 后面要有目录路径".to_owned());
-            }
-            directory = PathBuf::from(value);
-        } else if arg.starts_with('-') {
-            return Err(format!("不认识的参数：{arg}"));
-        } else if address.is_some() {
-            return Err("最多只能给一个监听地址".to_owned());
+        let value = if arg == "--server-dir" {
+            args.next().ok_or("--server-dir 后面要有目录路径")?
+        } else if let Some(bytes) = arg.as_encoded_bytes().strip_prefix(b"--server-dir=") {
+            // 从原参数剥去 ASCII 前缀，边界一定在完整字符之间。
+            // Removing the ASCII prefix preserves the original OS-string encoding boundary.
+            unsafe { OsStr::from_encoded_bytes_unchecked(bytes) }.to_owned()
         } else {
-            address = Some(arg);
+            let arg = arg.into_string().map_err(|_| "监听地址必须是 UTF-8")?;
+            if arg.starts_with('-') {
+                return Err(format!("不认识的参数：{arg}"));
+            }
+            if address.replace(arg).is_some() {
+                return Err("最多只能给一个监听地址".to_owned());
+            }
+            continue;
+        };
+        if value.is_empty() {
+            return Err("--server-dir 后面要有目录路径".to_owned());
         }
+        directory = PathBuf::from(value);
     }
     Ok((directory, address))
 }
@@ -127,8 +130,8 @@ async fn shutdown_signal() {
 mod tests {
     use super::*;
 
-    fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| (*value).to_owned()).collect()
+    fn strings(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
     }
 
     #[test]
@@ -144,6 +147,21 @@ mod tests {
         assert_eq!(directory, PathBuf::from("/tmp/bamboo"));
         let (directory, _) = parse_args(strings(&["--server-dir=/tmp/bamboo"])).unwrap();
         assert_eq!(directory, PathBuf::from("/tmp/bamboo"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn server_directories_preserve_non_utf8_bytes_in_both_forms() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = OsString::from_vec(b"world-\xff".to_vec());
+        let mut option = OsString::from("--server-dir=");
+        option.push(&dir);
+        for args in [
+            vec![OsString::from("--server-dir"), dir.clone()],
+            vec![option],
+        ] {
+            assert_eq!(parse_args(args).unwrap().0, PathBuf::from(&dir));
+        }
     }
 
     #[test]

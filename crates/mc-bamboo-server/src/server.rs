@@ -711,7 +711,7 @@ impl Server {
                 if let Some(ready) = ready {
                     inbox.on_initial_tags(move || ready.cancel());
                 }
-                let world = World::with_admin(config, inbox, keys, admin).with_plugins(plugins);
+                let world = World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
                 if let Some(mut samples) = samples {
                     world.run_with_tick_hook(move || samples.tick());
                 } else {

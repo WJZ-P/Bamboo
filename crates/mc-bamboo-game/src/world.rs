@@ -823,6 +823,26 @@ impl World {
         Self::build(config, inbox, keys, Some(admin), false)
     }
 
+    /// 世界线程打开存档后，在第一刻前接过冻结的插件表。
+    /// Install the frozen table on the world thread after open and before the first tick.
+    pub fn with_admin_and_plugins(
+        config: WorldConfig,
+        inbox: InboundReceiver,
+        keys: Arc<ServiceProfileKeys>,
+        admin: crate::admin::AdminInit,
+        mut plugins: Option<mc_bamboo_plugin::HookTable>,
+    ) -> Self {
+        let mut world = Self::with_admin(config, inbox, keys, admin);
+        if world.master.startup_error.is_none()
+            && let Some(table) = &mut plugins
+        {
+            let _bound = world.bind_data();
+            table.enable();
+        }
+        world.plugins = plugins;
+        world
+    }
+
     fn build(
         config: WorldConfig,
         inbox: InboundReceiver,
@@ -1722,19 +1742,6 @@ impl World {
     #[must_use = "the binding ends when the guard is dropped"]
     pub fn bind_data(&self) -> Option<mc_bamboo_data::world_data::Bound> {
         self.master.global.packs.data.bound.ensure()
-    }
-
-    /// 世界线程打开存档后，在第一刻前接过冻结的插件表。
-    /// Install the frozen table on the world thread after open and before the first tick.
-    pub fn with_plugins(mut self, mut plugins: Option<mc_bamboo_plugin::HookTable>) -> Self {
-        if self.master.startup_error.is_none()
-            && let Some(table) = &mut plugins
-        {
-            let _bound = self.bind_data();
-            table.enable();
-        }
-        self.plugins = plugins;
-        self
     }
 
     /// 按计划运行主控刻，直到关服。
