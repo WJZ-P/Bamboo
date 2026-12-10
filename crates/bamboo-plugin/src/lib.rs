@@ -35,6 +35,7 @@ pub trait Listener {
 }
 
 /// 只在装载回调中登记，目录由本对象拥有。 / Load-time registrar with an owned directory.
+#[derive(Clone)]
 pub struct Registrar {
     dir: PathBuf,
     log: Logger,
@@ -166,20 +167,37 @@ impl<P: Plugin> Instance<P> {
         let Some((plugin, log)) = self.0.lock().unwrap().take() else {
             return Status::NO_CONTEXT;
         };
-        guarded(Some(log), move || plugin.on_disable())
+        let status = guarded(Some(log), || plugin.on_disable());
+        let dropped = guarded(Some(log), || {
+            drop(plugin);
+            Status::OK
+        });
+        if status != Status::OK {
+            status
+        } else {
+            dropped
+        }
     }
 }
 
 /// 导出动态入口；静态测试可直接调用同一个 bamboo_plugin_v1。
-/// Export the library entry point, also callable directly from static tests.
+/// 多个静态插件链接进同一测试时，用 static_when 指定取消符号导出的条件。
+/// Export the library entry point, also callable directly from static tests. Use
+/// `static_when = feature = "static-registration"` to link multiple plugins into one test.
 #[macro_export]
 macro_rules! export_plugin {
     ($plugin:ty) => {
+        $crate::export_plugin!(@entry #[unsafe(no_mangle)] $plugin);
+    };
+    ($plugin:ty, static_when = $condition:meta) => {
+        $crate::export_plugin!(@entry #[cfg_attr(not($condition), unsafe(no_mangle))] $plugin);
+    };
+    (@entry #[$export:meta] $plugin:ty) => {
         #[cfg(panic = "abort")]
         compile_error!("native plugins require panic = \"unwind\"");
 
         /// 返回本插件的静态描述符。 / Return this plugin's static descriptor.
-        #[unsafe(no_mangle)]
+        #[$export]
         pub extern "C" fn bamboo_plugin_v1() -> *const $crate::abi::PluginDescriptor {
             use $crate::abi;
             static INSTANCE: $crate::Instance<$plugin> = $crate::Instance::empty();
@@ -206,4 +224,62 @@ macro_rules! export_plugin {
             &DESCRIPTOR
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Closing;
+    impl Plugin for Closing {
+        fn on_load(_: &Registrar) -> Result<Self, Status> {
+            Ok(Self)
+        }
+        fn on_enable(&self) -> Status {
+            Status::OK
+        }
+        fn on_disable(&self) -> Status {
+            panic!("closing")
+        }
+    }
+    impl Drop for Closing {
+        fn drop(&mut self) {
+            panic!("dropping")
+        }
+    }
+    mod first {
+        export_plugin!(super::Closing, static_when = test);
+    }
+    mod second {
+        export_plugin!(super::Closing, static_when = test);
+    }
+
+    #[test]
+    fn static_entries_isolate_disable_and_destructor_panics() {
+        extern "C" fn log(_: u8, _: abi::Str) {}
+        extern "C" fn listen(_: u16, _: u8, _: u8, _: Option<abi::ListenerFn>, _: u64) -> Status {
+            Status::OK
+        }
+        let host = abi::HostTable {
+            size: size_of::<abi::HostTable>() as u32,
+            abi_minor: abi::ABI_MINOR,
+            log: Some(log),
+            listen: Some(listen),
+        };
+        let dir = std::env::current_dir().unwrap();
+        let dir = dir.to_str().unwrap();
+        let info = abi::LoadInfo {
+            size: size_of::<abi::LoadInfo>() as u32,
+            plugin_dir: abi::Str::borrowed(dir),
+        };
+        let entries = [first::bamboo_plugin_v1(), second::bamboo_plugin_v1()];
+        for ptr in entries {
+            let desc = unsafe { &*ptr };
+            assert_eq!(unsafe { (desc.on_load.unwrap())(&host, &info) }, Status::OK);
+            assert_eq!(unsafe { (desc.on_enable.unwrap())() }, Status::OK);
+        }
+        for ptr in entries {
+            assert_eq!(unsafe { ((*ptr).on_disable.unwrap())() }, Status::PANICKED);
+        }
+    }
 }

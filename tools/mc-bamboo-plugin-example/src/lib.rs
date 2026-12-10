@@ -38,4 +38,4 @@ impl Plugin for Guard {
     }
 }
 
-export_plugin!(Guard);
+export_plugin!(Guard, static_when = feature = "static-registration");

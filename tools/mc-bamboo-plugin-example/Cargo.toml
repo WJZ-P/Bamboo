@@ -11,6 +11,9 @@ description = "Example native plugin for Bamboo."
 name = "guard"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+static-registration = []
+
 [dependencies]
 bamboo-plugin = { path = "../../crates/bamboo-plugin" }
 toml.workspace = true
