@@ -1318,8 +1318,14 @@ impl World {
         }
         if let Some(hooks) = plugins {
             world.install_plugins(hooks, true);
-        } else if std::env::var_os("BAMBOO_TEST_PLUGIN").is_some_and(|v| v == "noop") {
-            world.install_plugins(mc_bamboo_plugin::noop(), false);
+        } else {
+            match std::env::var("BAMBOO_TEST_PLUGIN").as_deref() {
+                Ok("noop") => world.install_plugins(mc_bamboo_plugin::noop(), false),
+                Ok("noop-cancel-chat") => {
+                    world.install_plugins(mc_bamboo_plugin::cancelling_noop(), false)
+                }
+                _ => {}
+            }
         }
         world
     }
@@ -2564,14 +2570,17 @@ impl World {
         // Ticks home owed too many of under the hybrid drive and dropped whole: the master
         // makes up their context-free share of `#tick`.
         self.run_dropped_home_ticks();
+        let due = self.plugins.is_some().then(|| self.start_plugin_tasks());
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
             let _scope = scope("tick.start_islands");
             self.start_island_ticks();
         }
         self.inbound_phase()?;
-        if self.plugins.is_some() {
-            self.route_plugin_tasks();
+        if let Some(due) = due
+            && !due.is_empty()
+        {
+            self.route_plugin_tasks(due);
         }
         if hybrid {
             self.advance_world_clock();

@@ -354,3 +354,47 @@ fn abandoning_a_ticket_revokes_context_and_retains_only_the_busy_plugin() {
     assert_eq!(LATE.load(Ordering::SeqCst), Status::NO_CONTEXT.0);
     assert_eq!(STOPPED.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn ninth_nested_dispatch_is_rejected_and_outer_context_is_restored() {
+    use std::sync::OnceLock;
+    static HOOKS: OnceLock<HookTable> = OnceLock::new();
+    static ENTERED: AtomicUsize = AtomicUsize::new(0);
+    static REJECTED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn recurse(_: *mut abi::EventHeader, _: u64) -> Status {
+        ENTERED.fetch_add(1, Ordering::Relaxed);
+        let status = unsafe {
+            HOOKS
+                .get()
+                .unwrap()
+                .dispatch(&mut abi::PlayerJoin::default(), &mut (), None)
+        };
+        if status == Status::INVALID {
+            REJECTED.fetch_add(1, Ordering::Relaxed);
+        }
+        Status::OK
+    }
+    unsafe extern "C" fn load(h: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*h).listen.unwrap()(abi::PLAYER_JOIN, abi::NORMAL, 0, Some(recurse), 0) }
+    }
+    let mut loader = Loader::default();
+    unsafe {
+        loader.register(
+            "nested",
+            Path::new("."),
+            &abi::PluginDescriptor {
+                on_load: Some(load),
+                ..DESCRIPTOR
+            },
+        )
+    }
+    .unwrap();
+    let hooks = HOOKS.get_or_init(|| loader.freeze().unwrap());
+    assert_eq!(
+        unsafe { hooks.dispatch(&mut abi::PlayerJoin::default(), &mut (), None) },
+        Status::OK
+    );
+    assert_eq!(ENTERED.load(Ordering::Relaxed), 8);
+    assert_eq!(REJECTED.load(Ordering::Relaxed), 1);
+    assert!(current_callback().is_none());
+}

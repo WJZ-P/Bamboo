@@ -3,7 +3,7 @@ mod logging;
 mod manifest;
 mod noop;
 mod runtime;
-pub use noop::noop;
+pub use noop::{cancelling_noop, noop};
 pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
 
 pub use mc_bamboo_plugin_abi as abi;

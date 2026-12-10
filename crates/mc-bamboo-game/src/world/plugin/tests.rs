@@ -14,36 +14,74 @@ use std::sync::Mutex;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Sample {
-    Foreign(Status),
+    Event(&'static str),
+    Foreign(Status, String),
+    Clock(i64),
     At(bool, String),
     Retired(String),
     Follow(i32, String),
 }
 static SAMPLES: Mutex<Vec<Sample>> = Mutex::new(Vec::new());
 
-struct Routing(Api);
+const SUBMIT: u64 = 1 << 32;
+const CLOCK: u64 = u64::MAX - 1;
+struct Routing(Api, std::sync::atomic::AtomicU64);
 impl Plugin for Routing {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.command("route", 0, 0)?;
-        Ok(Self(reg.api()))
+        reg.monitor(abi::PLAYER_JOIN, false, 0)?;
+        reg.monitor(abi::PLAYER_COMMAND, false, 0)?;
+        Ok(Self(reg.api(), Default::default()))
     }
     fn on_enable(&self) -> Status {
-        Status::OK
+        self.0.run_global(1, CLOCK).err().unwrap_or(Status::OK)
+    }
+    fn on_monitor(&self, e: &bamboo_plugin::Event<'_>, _: u64) -> Result<(), Status> {
+        use bamboo_plugin::EventData;
+        let name = match e.data {
+            EventData::Join => {
+                if self.0.player_name(e.player)? == "Remote" {
+                    self.1.store(e.player, std::sync::atomic::Ordering::Relaxed);
+                }
+                "join"
+            }
+            EventData::Command(_) => "command",
+            _ => return Err(Status::INVALID),
+        };
+        SAMPLES.lock().unwrap().push(Sample::Event(name));
+        Ok(())
     }
     fn on_disable(&self) -> Status {
         Status::OK
     }
     fn on_command(&self, p: u64, args: &str, _: u64) -> Result<(), Status> {
         let x = args.parse::<i32>().map_err(|_| Status::INVALID)?;
-        let pos = abi::BlockPos { x, y: -60, z: 8 };
-        let status = self.0.read_block(0, pos).err().unwrap_or(Status::OK);
-        SAMPLES.lock().unwrap().push(Sample::Foreign(status));
-        self.0.run_at(0, x >> 4, 0, 1, x as u64)?;
-        self.0.run_at(0, 900_000, 900_000, 1, u64::MAX)?;
-        self.0.run_on_player(self.0.player(p)?.uuid, 20, 0)
+        let uuid = self.0.player(p)?.uuid;
+        self.0.run_on_player(uuid, 1, SUBMIT | x as u64)?;
+        self.0.run_on_player(uuid, 20, 0)
     }
     fn on_task(&self, p: u64, user: u64) -> Result<(), Status> {
         let thread = std::thread::current().name().unwrap_or_default().to_owned();
+        if user == CLOCK {
+            SAMPLES
+                .lock()
+                .unwrap()
+                .push(Sample::Clock(self.0.game_tick()?));
+            return Ok(());
+        }
+        if user & SUBMIT != 0 {
+            let x = user as i32;
+            let pos = abi::BlockPos { x, y: -60, z: 8 };
+            let status = self.0.read_block(0, pos).err().unwrap_or(Status::OK);
+            SAMPLES
+                .lock()
+                .unwrap()
+                .push(Sample::Foreign(status, thread));
+            let remote = self.1.load(std::sync::atomic::Ordering::Relaxed);
+            self.0.message(remote, "Across islands")?;
+            self.0.run_at(0, x >> 4, 0, 1, x as u64)?;
+            return self.0.run_at(0, 900_000, 900_000, 1, u64::MAX);
+        }
         let value = if p == 0 {
             Sample::At(
                 self.0
@@ -112,6 +150,12 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
         h.world.master.global.plugin_timers = Default::default();
     }
     h.world.install_plugins(loader.freeze().unwrap(), true);
+    let first_tick = h.world.master.global.time().0 + 1;
+    h.tick();
+    assert_eq!(
+        SAMPLES.lock().unwrap().as_slice(),
+        [Sample::Clock(first_tick)]
+    );
     let c = h.join("Guest");
     h.tick();
     let frames = c.take_frames();
@@ -191,15 +235,14 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
     command(&mut h, &c, "guard:hello");
     assert!(has_message(&c.take_frames(), "Hello!"));
     command(&mut h, &c, &format!("route {x}"));
+    let mark_due = h.player_region(&c).global.time.0 + 20;
     command(&mut h, &c, "guard mark");
     command(&mut h, &c, "tp Guest Remote");
     assert_eq!(
         h.world.islands.island_of_player(c.id),
         h.world.islands.island_of_player(elder.id)
     );
-    for _ in 0..21 {
-        h.tick();
-    }
+    assert!(has_message(&elder.take_frames(), "Across islands"));
     let p = h.player(&c).position();
     let marked = BlockPos::new(
         p.x.floor() as i32,
@@ -207,6 +250,15 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
         p.z.floor() as i32,
     );
     assert_eq!(marked.x, x);
+    while h.world.master.global.time().0 < mark_due - 1 {
+        h.tick();
+        assert_ne!(
+            h.player_region(&c).chunks.block(marked),
+            Some(blocks::GOLD_BLOCK)
+        );
+    }
+    h.tick();
+    assert_eq!(h.world.master.global.time().0, mark_due);
     assert_eq!(
         h.player_region(&c).chunks.block(marked),
         Some(blocks::GOLD_BLOCK)
@@ -215,7 +267,10 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
     let mut order = Vec::new();
     for sample in samples {
         match sample {
-            Sample::Foreign(status) => {
+            Sample::Event(name) => order.push(name),
+            Sample::Clock(_) => order.push("clock"),
+            Sample::Foreign(status, thread) => {
+                assert_eq!(thread.starts_with("bamboo-island-"), threads > 0);
                 assert_eq!(status, Status::NOT_OWNED);
                 order.push("foreign");
             }
@@ -235,7 +290,12 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
             }
         }
     }
-    assert_eq!(order, ["foreign", "retired", "at", "follow"]);
+    let tasks: Vec<_> = order
+        .iter()
+        .copied()
+        .filter(|s| !matches!(*s, "join" | "command" | "clock"))
+        .collect();
+    assert_eq!(tasks, ["foreign", "retired", "at", "follow"]);
     h.shut_down();
     order
 }

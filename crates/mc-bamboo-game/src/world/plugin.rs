@@ -1,6 +1,7 @@
 use super::*;
 use crate::plugin::{Call, IslandPlugins, Session};
-use mc_bamboo_plugin::Target;
+use mc_bamboo_plugin::{Scheduled, Target};
+type Due = Vec<((i64, u64), Scheduled)>;
 
 impl World {
     pub(super) fn install_plugins(
@@ -77,18 +78,17 @@ impl World {
         }
     }
 
-    pub(super) fn route_plugin_tasks(&mut self) {
-        let now = self.master.global.time().0;
+    pub(super) fn start_plugin_tasks(&mut self) -> Due {
+        let now = self.master.global.time().0.saturating_add(i64::from(
+            self.master.global.tick_rate.snapshot.runs_normally,
+        ));
         let timers = &mut self.master.global.plugin_timers.queue;
         if timers
             .first_key_value()
             .is_none_or(|(&(at, _), _)| at > now)
         {
-            return;
+            return Vec::new();
         }
-        let Some(session) = self.plugins.clone() else {
-            return;
-        };
         let mut due = Vec::new();
         while timers
             .first_key_value()
@@ -96,12 +96,27 @@ impl World {
         {
             due.push(timers.pop_first().unwrap());
         }
+        // 先冻结本刻的批次；回调和随后收包时提交的任务只能进下一批。
+        // Freeze this tick's batch before callbacks and inbound can submit more tasks.
+        let session = self.plugins.as_ref().unwrap().clone();
+        due.retain(|(_, task)| {
+            if matches!(task.target, Target::Global) {
+                let mut ctx = Call::global(now);
+                session.hooks.task(*task, 0, false, &mut ctx, None);
+                self.apply_plugin_effects(ctx.effects);
+                false
+            } else {
+                true
+            }
+        });
+        due
+    }
+
+    pub(super) fn route_plugin_tasks(&mut self, due: Due) {
+        let session = self.plugins.as_ref().unwrap().clone();
         for (key, task) in due {
             let (owner, player) = match task.target {
-                Target::Global => {
-                    self.with_global_plugin(|ctx| session.hooks.task(task, 0, false, ctx, None));
-                    continue;
-                }
+                Target::Global => unreachable!("global tasks ran before inbound"),
                 Target::At(dim, x, z) => {
                     let dim = usize::try_from(dim).ok().and_then(DimId::from_index);
                     let pos = ChunkPos::new(x, z);

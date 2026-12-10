@@ -60,6 +60,10 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 }
 ```
 
+## 行为对照
+
+`BAMBOO_TEST_PLUGIN=noop` 通过静态描述符登记六个空监听器，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。
+
 ## 与初稿的偏离
 
 - `on_disable` 返回 `Status`。装载时另传带尺寸前缀的 `LoadInfo`，目录无法表示为 UTF-8 时跳过该插件。

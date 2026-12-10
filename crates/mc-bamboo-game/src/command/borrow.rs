@@ -83,9 +83,18 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     let Some(home) = islands.parked().find(|island| island.id == into) else {
         return Borrow::World(BorrowClass::Other);
     };
-    if let Some(commands)=home.region.plugins.as_ref().and_then(|p|p.session.commands.as_ref())
-        && commands.graph.node(0).children.iter().any(|&i|matches!(&commands.graph.node(i).kind,mc_bamboo_command::graph::NodeKind::Literal(lit) if lit==root) && matches!(commands.actions[i],Some(crate::command::Action::Plugin(_)))) {
-        return Borrow::Islands(BTreeSet::from([into]),BorrowClass::Other);
+    let plugin_commands = home
+        .region
+        .plugins
+        .as_ref()
+        .and_then(|p| p.session.commands.as_ref());
+    if plugin_commands.is_some_and(|commands| {
+        commands.graph.node(0).children.iter().any(|&index| {
+            matches!(&commands.graph.node(index).kind, mc_bamboo_command::graph::NodeKind::Literal(name) if name == root)
+                && matches!(commands.actions[index], Some(crate::command::Action::Plugin(_)))
+        })
+    }) {
+        return Borrow::Islands(BTreeSet::from([into]), BorrowClass::Other);
     }
     let source = source::of(&home.region, id);
     let level = source::level(&home.region, id);
