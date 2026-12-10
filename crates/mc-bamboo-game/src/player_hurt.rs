@@ -67,22 +67,30 @@ impl HealthSync {
     }
 }
 
-/// `ServerPlayer.tick` / `doTick`：实体 tick 数递增、和平回血、三个倒计时的推进、
-/// `FoodData.tick` 的回血 / 饥饿伤害，最后按需补 `set_health`。
-/// 官方顺序是 `Player.aiStep`（tickRegeneration）→ `Player.tick` →
-/// `ServerPlayer.doTick`（FoodData.tick）→ `set_health`；这些都在同一刻的
-/// 玩家阶段里，包只在最后按快照发一次。
+/// 独立推进健康的夹具没有后续的方块效果阶段。
 ///
-/// Per-tick player health: entity ticks, peaceful regeneration, hurt
-/// countdowns, `FoodData.tick`, then one `set_health` if the snapshot moved.
+/// The isolated health fixtures run without a later block effects phase.
+#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn tick(region: &mut Region) {
+    tick_inner(region, |_| false);
+}
+
+/// 推进健康和伤害冷却，返回要在冻伤判定之后完成 `FoodData.tick` 的玩家。
+///
+/// Advances health and hurt cooldowns, returning players whose `FoodData.tick` must follow
+/// the freeze damage check.
+pub(crate) fn tick_before_freeze(region: &mut Region) -> Vec<PlayerId> {
+    tick_inner(region, crate::player_environment::may_take_freeze_damage)
+}
+
+fn tick_inner(region: &mut Region, defer_food: fn(&Player) -> bool) -> Vec<PlayerId> {
     let difficulty = region.global.difficulty as i32;
     let natural_regen = region
         .global
         .rules
         .bool(mc_bamboo_data::gamerules::NATURAL_HEALTH_REGENERATION);
-    let mut pending = Vec::new();
     let mut starve = Vec::new();
+    let mut deferred = Vec::new();
     for (id, player) in &mut region.players {
         player.entity_ticks = player.entity_ticks.wrapping_add(1);
         // 官方 `ServerPlayer.tick` 在死亡后仍递减 damageCooldownTime，
@@ -104,34 +112,16 @@ pub(crate) fn tick(region: &mut Region) {
                 // `LivingEntity.baseTick` 每刻推一次死亡动画，20 刻后才 discard。
                 player.health.death_time += 1;
             }
-            let food_tick = player
-                .health
-                .tick_food(difficulty, natural_regen, max_health);
-            match food_tick {
-                crate::player_health::FoodTick::Heal(amount) => {
-                    player.health.heal(amount, max_health)
-                }
-                crate::player_health::FoodTick::Starve => starve.push(*id),
-                crate::player_health::FoodTick::Idle => {}
+            if defer_food(player) {
+                deferred.push(*id);
+                continue;
+            }
+            if tick_food(player, difficulty, natural_regen, max_health) {
+                starve.push(*id);
             }
         }
-        let now = HealthSync::of(player);
-        if now != player.health_sync {
-            player.health_sync = now;
-            pending.push((
-                *id,
-                SetHealth {
-                    health: now.health,
-                    food: now.food,
-                    saturation: player.health.food.saturation,
-                },
-            ));
-        }
+        sync_health(&mut region.links, player);
     }
-    for (id, packet) in pending {
-        region.links.send(id, &packet);
-    }
-    // 饥饿伤害是一次真正的 `hurtServer(starve, 1.0)`，走完整受伤链路。
     // `LivingEntity.baseTick` 的击杀归属过期 + `CombatTracker.recheckStatus`。
     crate::player_death::tick_combat(region);
     // 死了的玩家 `tickDeath` 到第 20 刻 `remove(KILLED)`：编织 / 盘旋 / 渗浆。
@@ -139,17 +129,69 @@ pub(crate) fn tick(region: &mut Region) {
     // oozing.
     crate::player_trial_effects::tick_dead(region);
     for id in starve {
-        hurt_player(
-            region,
-            id,
-            mc_bamboo_blocks::entity::mob::DamageSource::environment(
-                mc_bamboo_blocks::entity::mob::DamageKind::Starve,
-            )
-            .with_non_player_cause(true),
-            1.0,
-            &mut None,
+        hurt_from_starvation(region, id);
+    }
+    deferred
+}
+
+/// `Player.aiStep` 冻伤之后，`ServerPlayer.doTick` 才推进 `FoodData`。
+///
+/// `ServerPlayer.doTick` advances `FoodData` after the freeze damage in `Player.aiStep`.
+pub(crate) fn finish_food_after_freeze(region: &mut Region, ids: Vec<PlayerId>) {
+    let difficulty = region.global.difficulty as i32;
+    let natural_regen = region
+        .global
+        .rules
+        .bool(mc_bamboo_data::gamerules::NATURAL_HEALTH_REGENERATION);
+    for id in ids {
+        let Some(player) = region.players.get_mut(&id) else {
+            continue;
+        };
+        let max_health = crate::player_effects::max_health(player);
+        let starves = !player.dead && tick_food(player, difficulty, natural_regen, max_health);
+        sync_health(&mut region.links, player);
+        if starves {
+            hurt_from_starvation(region, id);
+        }
+    }
+}
+
+fn tick_food(player: &mut Player, difficulty: i32, natural_regen: bool, max_health: f32) -> bool {
+    match player
+        .health
+        .tick_food(difficulty, natural_regen, max_health)
+    {
+        crate::player_health::FoodTick::Heal(amount) => player.health.heal(amount, max_health),
+        crate::player_health::FoodTick::Starve => return true,
+        crate::player_health::FoodTick::Idle => {}
+    }
+    false
+}
+
+fn sync_health(links: &mut Links, player: &mut Player) {
+    let now = HealthSync::of(player);
+    if now != player.health_sync {
+        player.health_sync = now;
+        links.send(
+            player.id,
+            &SetHealth {
+                health: now.health,
+                food: now.food,
+                saturation: player.health.food.saturation,
+            },
         );
     }
+}
+
+fn hurt_from_starvation(region: &mut Region, id: PlayerId) {
+    hurt_player(
+        region,
+        id,
+        DamageSource::environment(mc_bamboo_blocks::entity::mob::DamageKind::Starve)
+            .with_non_player_cause(true),
+        1.0,
+        &mut None,
+    );
 }
 
 /// 受伤链路要用到的那一部分区域状态：玩家表、连接、音效种子、实体表（读攻击者名字）

@@ -1568,6 +1568,9 @@ pub struct InsideVisit {
     pub fluid: bool,
 }
 
+/// 一段移动最多检查的步数，另补终点。 / Maximum steps checked per move, plus the endpoint.
+pub const INSIDE_VISIT_STEPS_PER_MOVE: usize = 16;
+
 /// `checkInsideBlocks` 的全部访问，按访问顺序，每格一次。玩家的 `applyEffectsFromBlocks`
 /// 用它：调用方逐格分发方块和流体的 `entityInside`，按 [`InsideVisit::step`] 推进收集器。
 ///
@@ -1584,7 +1587,7 @@ pub fn inside_visits(
     for segment in segments {
         let mut pos = segment.from;
         let delta = segment.to.subtract(segment.from);
-        let mut max_iterations = 16;
+        let mut max_iterations = INSIDE_VISIT_STEPS_PER_MOVE as i32;
         match segment.original {
             Some(original) if delta.length_sqr() > 0.0 => {
                 for axis in Direction::axis_step_order(original) {
@@ -1612,7 +1615,7 @@ pub fn inside_visits(
                     context,
                     &mut block_at,
                     &mut visits,
-                    16,
+                    max_iterations,
                 );
             }
         }

@@ -24,9 +24,9 @@ use mc_bamboo_blocks::{
     game_event::GameEvent,
 };
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
-use mc_bamboo_data::packets::play::serverbound;
+use mc_bamboo_data::packets::play::{clientbound, serverbound};
 use mc_bamboo_protocol::{
-    components::{ComponentPatch, ComponentValue, PatchEntry},
+    components::{ComponentPatch, ComponentValue, PatchEntry, cursor::Cursor},
     item::ItemStack,
     packet::play::{
         ClientCommandKind, ClientInformation, EquipmentSlot, GameMode, PlayRequest,
@@ -68,6 +68,11 @@ pub struct PlayerEventTick {
     /// 场景有 `watch` 时每名玩家的 `ticksFrozen`，否则为空。
     /// Each player's `ticksFrozen` when the scene has `watch`, empty otherwise.
     pub frozens: Vec<i32>,
+    /// `freezeTrace` 场景的逐刻血量。 / Health per tick in a `freezeTrace` scene.
+    pub healths: Vec<f32>,
+    /// `freezeTrace` 中每位收件人收到的 [玩家下标, 包类型（0 伤害，1 冻结数据）, 值]。
+    /// For each recipient in `freezeTrace`: [player index, packet kind (0 damage, 1 freeze data), value].
+    pub freeze_packets: Vec<Vec<[i32; 3]>>,
     /// `watch` 里每格的方块状态。
     /// The block state of every `watch` cell.
     pub watched: Vec<u32>,
@@ -125,12 +130,17 @@ impl crate::inbound::PlayerSink for Sink {
     fn close(&mut self) {}
 }
 
-/// 场景有 `hear` 时 0 号玩家的连接：把发给他的帧原样攒起来，每刻末解出声音包。
+/// 攒下发给一个玩家的帧，逐刻解出场景要对拍的包。
 ///
-/// Player 0's connection when the scene has `hear`: keeps the frames sent to them as they
-/// are, and the sound packets are decoded at the end of every tick.
+/// Keeps a player's frames so the scenario can decode the relevant packets each tick.
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl Capture {
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+}
 
 impl crate::inbound::PlayerSink for Capture {
     fn send(&mut self, frames: crate::outgoing::Outgoing) -> bool {
@@ -144,12 +154,69 @@ impl crate::inbound::PlayerSink for Capture {
     fn close(&mut self) {}
 }
 
+fn freeze_packets(
+    frames: &[u8],
+    players: &[(PlayerId, PlayerSender)],
+) -> Result<Vec<[i32; 3]>, String> {
+    fn frozen_value(packet: &mut Cursor<'_>) -> Result<Option<i32>, String> {
+        loop {
+            let index = packet.bytes(1).map_err(|e| e.to_string())?[0];
+            if index > 7 {
+                return Ok(None);
+            }
+            let serializer = packet.varint().map_err(|e| e.to_string())?;
+            match (index, serializer) {
+                (0, 0) | (3..=5, 8) => {
+                    packet.bytes(1).map_err(|e| e.to_string())?;
+                }
+                (1, 1) | (6, 20) => {
+                    packet.varint().map_err(|e| e.to_string())?;
+                }
+                (2, 6) => {
+                    mc_bamboo_protocol::components::text::read_optional(packet)
+                        .map_err(|e| e.to_string())?;
+                }
+                (7, 1) => return packet.varint().map(Some).map_err(|e| e.to_string()),
+                _ => {
+                    return Err(format!(
+                        "bad serializer {serializer} for entity data {index}"
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut cursor = Cursor::new(frames);
+    while !cursor.remaining().is_empty() {
+        let length = cursor.varint().map_err(|e| e.to_string())?;
+        let body = cursor.bytes(length as usize).map_err(|e| e.to_string())?;
+        let mut packet = Cursor::new(body);
+        let packet_id = packet.varint().map_err(|e| e.to_string())?;
+        if !matches!(
+            packet_id,
+            clientbound::DAMAGE_EVENT | clientbound::SET_ENTITY_DATA
+        ) {
+            continue;
+        }
+        let id = packet.varint().map_err(|e| e.to_string())?;
+        let Some(index) = players.iter().position(|(player, _)| player.0 == id) else {
+            continue;
+        };
+        if packet_id == clientbound::DAMAGE_EVENT {
+            out.push([index as i32, 0, packet.varint().map_err(|e| e.to_string())?]);
+        } else if let Some(value) = frozen_value(&mut packet)? {
+            out.push([index as i32, 1, value]);
+        }
+    }
+    Ok(out)
+}
+
 /// 攒下的帧里 ID 在 `wanted` 里的 `sound` 包：`[ID, 声源, x*8, y*8, z*8, 音量位, 音高位]`。
 ///
 /// The `sound` packets among the kept frames whose ids are in `wanted`: `[id, source, x*8,
 /// y*8, z*8, volume bits, pitch bits]`.
 fn heard_sounds(frames: &[u8], wanted: &[i32]) -> Vec<[i64; 7]> {
-    use mc_bamboo_protocol::components::cursor::Cursor;
     let mut out = Vec::new();
     let mut cursor = Cursor::new(frames);
     while !cursor.remaining().is_empty() {
@@ -629,7 +696,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         ),
         None => None,
     };
-    let capture = Capture::default();
+    let freeze_trace = scene.get("freezeTrace").and_then(Value::as_bool) == Some(true);
+    let mut captures = Vec::new();
     let mut senders: Vec<(PlayerId, PlayerSender)> = Vec::new();
     let mut uids: Vec<EntityUid> = Vec::new();
     {
@@ -682,25 +750,38 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 player.permission_level = 4;
             }
             for item in list(spec, "items")? {
-                let selected = player.inventory.hand_slot(Hand::Main);
-                let slot = match text(item, "slot")? {
-                    "main" => selected,
-                    "off" => player.inventory.hand_slot(Hand::Off),
-                    other => {
-                        let offset: usize = other
-                            .strip_prefix("hotbar")
-                            .and_then(|offset| offset.parse().ok())
-                            .ok_or_else(|| format!("unknown slot {other:?}"))?;
-                        selected + offset
-                    }
-                };
-                player.inventory.slots[slot] = stack(item)?;
+                use mc_bamboo_blocks::entity::mob::equipment::{SLOTS, slot_name};
+                let name = text(item, "slot")?;
+                if let Some(offset) = name.strip_prefix("hotbar") {
+                    let offset: usize = offset
+                        .parse()
+                        .map_err(|_| format!("unknown slot {name:?}"))?;
+                    let selected = player.inventory.hand_slot(Hand::Main);
+                    let slot = player
+                        .inventory
+                        .slots
+                        .get_mut(selected.saturating_add(offset))
+                        .ok_or_else(|| format!("unknown slot {name:?}"))?;
+                    *slot = stack(item)?;
+                } else {
+                    let equipment = match name {
+                        "main" => Some(EquipmentSlot::MainHand),
+                        "off" => Some(EquipmentSlot::OffHand),
+                        _ => SLOTS.into_iter().find(|&slot| slot_name(slot) == name),
+                    };
+                    let slot = equipment
+                        .and_then(|slot| player.inventory.equipment_mut(slot))
+                        .ok_or_else(|| format!("unknown slot {name:?}"))?;
+                    *slot = stack(item)?;
+                }
             }
             player.motion.mark_loaded();
             let (sender, player_inbox) = inbox.player_channel();
             player.inbox = player_inbox;
-            if index == 0 && hear.is_some() {
+            if freeze_trace || index == 0 && hear.is_some() {
+                let capture = Capture::default();
                 region.links.add(id, Box::new(capture.clone()));
+                captures.push(capture);
             } else {
                 region.links.add(id, Box::new(Sink));
             }
@@ -1083,6 +1164,20 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             .iter()
             .map(|(id, _)| region.menus.get(id).map_or(0, |menu| menu.container_id))
             .collect();
+        let frames: Vec<_> = captures.iter().map(Capture::take).collect();
+        let (healths, freeze_packets) = if freeze_trace {
+            let healths = senders
+                .iter()
+                .map(|(id, _)| region.players[id].health.health)
+                .collect();
+            let packets = frames
+                .iter()
+                .map(|bytes| freeze_packets(bytes, &senders))
+                .collect::<Result<_, _>>()?;
+            (healths, packets)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let (ages, hands, heard) = match &hear {
             None => (Vec::new(), Vec::new(), Vec::new()),
             Some(wanted) => {
@@ -1117,15 +1212,18 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         })
                     })
                     .collect();
-                let frames =
-                    std::mem::take(&mut *capture.0.lock().unwrap_or_else(|p| p.into_inner()));
-                (ages, hands, heard_sounds(&frames, wanted))
+                let heard = frames
+                    .first()
+                    .map_or_else(Vec::new, |bytes| heard_sounds(bytes, wanted));
+                (ages, hands, heard)
             }
         };
         out.push(PlayerEventTick {
             events,
             fires,
             frozens,
+            healths,
+            freeze_packets,
             watched,
             sounds,
             snowflakes,

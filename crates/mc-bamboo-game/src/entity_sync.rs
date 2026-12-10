@@ -51,6 +51,7 @@ const NO_EQUIPMENT: ItemStack = ItemStack::empty();
 struct Metadata {
     shared_flags: u8,
     pose: Pose,
+    ticks_frozen: i32,
     health: f32,
     weapon_use_flags: u8,
     main_hand: HumanoidArm,
@@ -69,6 +70,7 @@ impl Metadata {
     const DEFAULT: Self = Self {
         shared_flags: 0,
         pose: Pose::Standing,
+        ticks_frozen: 0,
         health: 1.0,
         weapon_use_flags: 0,
         main_hand: HumanoidArm::Right,
@@ -83,6 +85,7 @@ impl Metadata {
         Self {
             shared_flags: player.sync.shared_flags,
             pose: player.sync.pose(player.motion.is_fall_flying_pose()),
+            ticks_frozen: player.environment.ticks_frozen,
             health: player.health.health,
             // `DATA_LIVING_ENTITY_FLAGS`：使用物品位（0/1）加自旋攻击位（4）。武器、盾牌和
             // 吃喝、山羊角一样都走 `startUsingItem`，两种使用状态不会同时存在。
@@ -106,7 +109,7 @@ impl Metadata {
     }
 
     /// 和 `previous` 不同的项，index 升序。
-    fn changes_since(&self, previous: &Self) -> Vec<EntityData> {
+    fn changes_since(&self, previous: &Self, frozen_dirty: bool) -> Vec<EntityData> {
         let flags = self.shared_flags != previous.shared_flags;
         let pose = self.pose != previous.pose;
         let health = self.health != previous.health;
@@ -119,6 +122,8 @@ impl Metadata {
         [
             flags.then_some(EntityData::SharedFlags(self.shared_flags)),
             pose.then_some(EntityData::Pose(self.pose)),
+            (frozen_dirty || self.ticks_frozen != previous.ticks_frozen)
+                .then_some(EntityData::TicksFrozen(self.ticks_frozen)),
             (self.weapon_use_flags != previous.weapon_use_flags)
                 .then_some(EntityData::LivingFlags(self.weapon_use_flags)),
             health.then_some(EntityData::Health(self.health)),
@@ -149,6 +154,9 @@ pub(crate) struct EntitySync {
     last_sent_movement: Vec3,
     /// 元数据变了：这一 tick 进入周期，把变化发给观察者和玩家自己。
     pub(crate) metadata_dirty: bool,
+    /// 冻结值在两次同步之间变了又变回去时，`packDirty` 仍然带上这项。
+    /// `packDirty` includes the frozen value even after it changes back between syncs.
+    frozen_ticks_dirty: bool,
     /// 0 号标志字节在 `SynchedEntityData` 里被强制标脏：值没变也要在下一个周期发出。
     /// 官方 `stopFallFlying` 先设再清这一位，`packDirty` 只看 `DataItem.isDirty()`。
     pub(crate) force_shared_flags: bool,
@@ -217,6 +225,7 @@ impl EntitySync {
             shared_flags: 0,
             last_sent_movement: Vec3::default(),
             metadata_dirty: false,
+            frozen_ticks_dirty: false,
             force_shared_flags: false,
             shift_key_down: false,
             last_input_flags: 0,
@@ -294,6 +303,12 @@ impl EntitySync {
         } else {
             self.shared_flags &= !flag;
         }
+    }
+
+    /// 将 `DATA_TICKS_FROZEN` 标脏。 / Marks `DATA_TICKS_FROZEN` dirty.
+    pub(crate) fn mark_frozen_ticks_dirty(&mut self) {
+        self.frozen_ticks_dirty = true;
+        self.metadata_dirty = true;
     }
 
     /// 把同一份字节发给每个观察者。
@@ -436,7 +451,7 @@ fn pairing_frames(player: &Player) -> Vec<u8> {
         head_yaw: sync.last_head,
         data: 0,
     }));
-    let mut metadata = sync.sent_metadata.changes_since(&Metadata::DEFAULT);
+    let mut metadata = sync.sent_metadata.changes_since(&Metadata::DEFAULT, false);
     if let Some(bed) = player.sleep {
         metadata.push(EntityData::SleepingPos(Some(bed.pos)));
     }
@@ -640,7 +655,8 @@ fn take_metadata_frames(player: &mut Player) -> Vec<u8> {
         return Vec::new();
     }
     let current = Metadata::of(player);
-    let mut items = current.changes_since(&player.sync.sent_metadata);
+    let frozen_dirty = mem::take(&mut player.sync.frozen_ticks_dirty);
+    let mut items = current.changes_since(&player.sync.sent_metadata, frozen_dirty);
     player.sync.sent_metadata = current;
     if forced && !items.first().is_some_and(|item| item.index() == 0) {
         items.insert(0, EntityData::SharedFlags(player.sync.shared_flags));

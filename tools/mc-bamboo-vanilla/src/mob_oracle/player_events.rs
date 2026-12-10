@@ -49,6 +49,10 @@ pub(super) struct PlayerEventsCase {
     /// Each player's frozen ticks per tick, when the scene has `watch`.
     #[serde(default)]
     frozens: Vec<Vec<i32>>,
+    #[serde(default)]
+    healths: Vec<Vec<f32>>,
+    #[serde(default, rename = "freezePackets")]
+    freeze_packets: Vec<Vec<Vec<[i32; 3]>>>,
     /// 场景有 `watch` 时每刻被盯格子的方块状态。
     /// The watched cells' block states per tick, when the scene has `watch`.
     #[serde(default)]
@@ -271,6 +275,29 @@ impl Report {
                         index + 1,
                         readable_snowflakes(flakes),
                         readable_snowflakes(&tick.snowflakes)
+                    ));
+                }
+            }
+            if case
+                .scene
+                .get("freezeTrace")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                let healths = case.healths.get(index);
+                let packets = case.freeze_packets.get(index);
+                if healths != Some(&tick.healths) {
+                    self.mismatch(format!(
+                        "{name} tick {}: official health {healths:?}, bamboo {:?}",
+                        index + 1,
+                        tick.healths
+                    ));
+                }
+                if packets != Some(&tick.freeze_packets) {
+                    self.mismatch(format!(
+                        "{name} tick {}: official freeze packets {packets:?}, bamboo {:?}",
+                        index + 1,
+                        tick.freeze_packets
                     ));
                 }
             }

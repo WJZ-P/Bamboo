@@ -18,16 +18,16 @@ use mc_bamboo_blocks::{
     entity::{
         inside_effects::{InsideEffect, StepCollector},
         landing,
-        mob::{DamageKind, DamageSource},
+        mob::{DamageKind, DamageSource, equipment::is_armor_slot},
     },
     game_event::{GameEvent, dispatch::EventContext},
 };
 use mc_bamboo_core::{Aabb, BlockPos, Vec3};
 use mc_bamboo_data::{
     blocks,
-    registries::{attribute, custom_stat, mob_effect},
+    registries::{attribute, custom_stat, entity_type, mob_effect},
     sounds,
-    tags::fluid_tags,
+    tags::{fluid_tags, item_tags::FREEZE_IMMUNE_WEARABLES},
 };
 
 use mc_bamboo_protocol::packet::play::{GameMode, Sound};
@@ -45,6 +45,7 @@ const FIRE_TICKS_PER_SECOND: i32 = 20;
 const FIRE_IMMUNE_TICKS: i32 = 20;
 /// 细雪每刻涨的冻结值上限，官方 `Entity.TICKS_FROZEN_MAX` = 140。
 const MAX_FROZEN: i32 = 140;
+const FREEZE_DAMAGE_INTERVAL: i32 = 40;
 /// 官方 `LivingEntity.calculateFallPower` 的 `1.0E-6` 容差。
 const FALL_EPSILON: f64 = 1.0e-6;
 
@@ -115,9 +116,7 @@ pub(crate) fn ignite_player(player: &mut Player, ticks: i32) {
     if player.environment.remaining_fire_ticks < ticks {
         set_player_fire_ticks(player, ticks);
     }
-    if player.environment.ticks_frozen != 0 {
-        player.environment.ticks_frozen = 0;
-    }
+    set_ticks_frozen(player, 0);
     player.sync.metadata_dirty = true;
 }
 
@@ -308,21 +307,64 @@ pub(crate) fn finish_block_effects(
     }
 }
 
-/// `LivingEntity.aiStep` 在 `applyEffectsFromBlocks` 之后的冻结结算：这一刻没跑过细雪的
-/// `FREEZE`（或者不能冻）就减二，不低于 0。玩家的 `canFreeze` 只算旁观者（其余没有建模）。
-/// 死了不结算，和 [`tick_environment`] 一样。
+fn set_ticks_frozen(player: &mut Player, ticks: i32) {
+    if player.environment.ticks_frozen != ticks {
+        player.environment.ticks_frozen = ticks;
+        player.sync.mark_frozen_ticks_dirty();
+    }
+}
+
+fn can_freeze(player: &Player) -> bool {
+    player.game_mode != GameMode::Spectator
+        && !crate::entity_sync::EQUIPMENT_SLOTS
+            .into_iter()
+            .filter(|&slot| is_armor_slot(slot))
+            .filter_map(|slot| player.inventory.equipment(slot))
+            .any(|stack| {
+                !stack.is_empty()
+                    && mc_bamboo_blocks::state::item_is_tagged(stack.item, FREEZE_IMMUNE_WEARABLES)
+            })
+        && !mc_bamboo_data::in_tag(
+            "minecraft:entity_type",
+            "minecraft:freeze_immune_entity_types",
+            entity_type::PLAYER,
+        )
+}
+
+/// 在方块效果之前，判断本刻需要等冻结结算再推进 `FoodData`。
 ///
-/// The freeze update `LivingEntity.aiStep` runs after `applyEffectsFromBlocks`: without
-/// powder snow's `FREEZE` this tick (or unable to freeze) it drops by two, not below zero. A
-/// player's `canFreeze` only counts spectators (the rest is not modelled). Dead players are
-/// skipped, as in [`tick_environment`].
-pub(crate) fn settle_freeze(player: &mut Player) {
-    if player.dead {
+/// Before block effects, checks if `FoodData` needs to wait for possible freezing damage.
+pub(crate) fn may_take_freeze_damage(player: &Player) -> bool {
+    player.entity_ticks % FREEZE_DAMAGE_INTERVAL == 0
+        && !matches!(player.game_mode, GameMode::Creative | GameMode::Spectator)
+        && player_move::max_freeze_gain(player)
+            >= MAX_FROZEN
+                .saturating_sub(player.environment.ticks_frozen)
+                .max(0) as usize
+}
+
+/// `LivingEntity.aiStep` 在方块效果之后结算冻结，再用本刻的冻结值和实体刻数判冻伤。
+///
+/// `LivingEntity.aiStep` settles freezing after block effects, then checks the current
+/// frozen ticks and entity age for freeze damage.
+pub(crate) fn settle_freeze(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let in_powder_snow = std::mem::take(&mut player.environment.froze_this_tick);
+    let frozen = player.environment.ticks_frozen;
+    if frozen == 0 {
         return;
     }
-    let froze = std::mem::take(&mut player.environment.froze_this_tick);
-    if !froze || player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator {
-        player.environment.ticks_frozen = (player.environment.ticks_frozen - 2).max(0);
+    let can_freeze = can_freeze(player);
+    if !in_powder_snow || !can_freeze {
+        set_ticks_frozen(player, frozen.wrapping_sub(2).max(0));
+    }
+    if player.entity_ticks % FREEZE_DAMAGE_INTERVAL == 0
+        && player.environment.ticks_frozen >= MAX_FROZEN
+        && can_freeze
+    {
+        hurt(region, id, DamageKind::Freeze, 1.0);
     }
 }
 
@@ -480,20 +522,19 @@ fn player_effect(
 ) {
     match effect {
         // `InsideBlockEffectType.FREEZE`：记下在细雪里，冻结刻加一（上限 `getTicksRequiredToFreeze`）。
-        // 玩家的 `canFreeze`（皮革护甲）没有建模，按能冻算。
-        // `InsideBlockEffectType.FREEZE`: note the powder snow and add one frozen tick (capped
-        // at `getTicksRequiredToFreeze`). A player's `canFreeze` (leather armour) is not
-        // modelled and taken as true.
+        // `InsideBlockEffectType.FREEZE`: note the powder snow, then add a frozen tick if susceptible.
         InsideEffect::Freeze => {
             player.environment.froze_this_tick = true;
-            player.environment.ticks_frozen = (player.environment.ticks_frozen + 1).min(MAX_FROZEN);
-        }
-        InsideEffect::ClearFreeze => {
-            if player.environment.ticks_frozen != 0 {
-                player.environment.ticks_frozen = 0;
-                player.sync.metadata_dirty = true;
+            if can_freeze(player) {
+                let ticks = player
+                    .environment
+                    .ticks_frozen
+                    .wrapping_add(1)
+                    .min(MAX_FROZEN);
+                set_ticks_frozen(player, ticks);
             }
         }
+        InsideEffect::ClearFreeze => set_ticks_frozen(player, 0),
         // `BaseFireBlock.fireIgnite`：还在 `-getFireImmuneTicks()` 里时每刻只加 1；
         // 否则服务端玩家加世界随机源的 `nextInt(1, 3)`；不是负数了就 `igniteForSeconds(8)`。
         // `BaseFireBlock.fireIgnite`: still below zero adds just 1; otherwise a server player
@@ -923,7 +964,6 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     let position = player.position();
     let fire = player.environment.remaining_fire_ticks;
     let air = player.environment.air_supply;
-    let frozen = player.environment.ticks_frozen;
     let eye_y = position.y + player.eye_height();
     let eye = BlockPos::containing(Vec3::new(position.x, eye_y, position.z));
     let feet = BlockPos::containing(position);
@@ -1079,13 +1119,6 @@ fn tick_player(region: &mut Region, id: PlayerId) {
             },
         );
     }
-    // 冻结刻数的加减不在这里：官方 `aiStep` 先 `applyEffectsFromBlocks`（细雪的 `FREEZE` 加一），
-    // 再看 `isInPowderSnow` 减二，Bamboo 的方块效果在刻尾的移动收尾，结算跟在它后面
-    // （[`settle_freeze`]）。下面的冻伤读的是上一刻结算完的值。
-    // The frozen ticks do not move here: vanilla's `aiStep` runs `applyEffectsFromBlocks`
-    // (powder snow's `FREEZE` adds one) and then drops two unless `isInPowderSnow`; Bamboo's
-    // block effects come with the end of the move at the tick tail, and the update follows
-    // them ([`settle_freeze`]). The freeze damage below reads the value settled last tick.
     if let Some(player) = region.players.get_mut(&id) {
         player.environment.air_supply = air;
         player.environment.in_powder_snow = in_powder;
@@ -1093,10 +1126,6 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     if drown {
         // `damageSources().drown()` 2 点。
         hurt(region, id, DamageKind::Drown, 2.0);
-    }
-    // 细雪每 40 刻 1 点冻伤；和平难度不掉血。
-    if in_powder && frozen >= 40 && frozen % 40 == 0 && region.global.difficulty as i32 != 0 {
-        hurt(region, id, DamageKind::Freeze, 1.0);
     }
     // 卡墙 / 仙人掌 / 岩浆块。甜浆果丛的伤害要看位移，在 `player_move` 的
     // `applyEffectsFromBlocks` 里逐格分发。

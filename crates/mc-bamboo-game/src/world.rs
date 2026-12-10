@@ -5750,7 +5750,7 @@ fn run_island_world(
     region.profiler.lap(Phase::BlockEntities);
 }
 
-fn tick_player_state(region: &mut Region) {
+fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     // 玩家属性表：每刻按装备 / 效果 / 游戏模式重算修饰符。挖掘、攻击、效果、同步
     // 都在这一刻之后读它，和官方实体 tick 里先 `detectEquipmentUpdates` 一致。
     //
@@ -5791,17 +5791,14 @@ fn tick_player_state(region: &mut Region) {
     // `Player.tick` 的 `cooldowns.tick()`、清掉已经离表的珍珠和每刻的存档快照。
     crate::ender_pearl::tick(region);
     crate::player_fishing::tick(region);
-    // 官方 `ServerPlayer.doTick` 里 `set_health` 在 `set_experience` 之前。
-    // 伤害冷却递减、按需补 `set_health`。
-    //
-    // In `ServerPlayer.doTick` `set_health` comes before `set_experience`:
-    // tick the hurt cooldowns and send health if the snapshot moved.
-    crate::player_hurt::tick(region);
+    // 伤害冷却先递减。可能在本刻受冻伤的玩家在方块效果之后再推进 `FoodData`。
+    // Tick hurt cooldowns first. Players who may take freeze damage finish `FoodData` after block effects.
+    let deferred_food = crate::player_hurt::tick_before_freeze(region);
     // `LivingEntity.baseTick` 的 `tickEffects`：在受伤冷却之后跑持续效果，
     // 治疗和伤害走同一个 `hurt_player` 入口。
     crate::player_effects::tick(region);
     // `Entity.baseTick` / `LivingEntity.baseTick` 的环境伤害：着火、溺水、
-    // 卡墙、虚空、仙人掌 / 甜浆果 / 岩浆块、细雪冻伤。
+    // 卡墙、虚空、仙人掌 / 甜浆果 / 岩浆块。
     crate::player_environment::tick_environment(region);
     // `LivingEntity.updateUsingItem`：吃东西的剩余刻数和完成结算。
     crate::player_consume::tick(region);
@@ -5819,6 +5816,7 @@ fn tick_player_state(region: &mut Region) {
     // 官方 `ServerPlayer.doTick`：进度触发器、首包/增量包都在玩家 tick 末尾 flush。
     crate::advancements::tick(region);
     crate::command::admin::tick_idle(region);
+    deferred_food
 }
 
 /// 岛一刻的玩家段（多维度设计稿 3.2）：玩家每刻的那几十趟、视野、方块广播、实体同步、
@@ -5839,11 +5837,12 @@ fn run_island_players(
     };
     #[cfg(test)]
     dimensions::trace_segment(island.id, dimensions::Segment::Players);
-    if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut()) {
-        crate::advancement_rewards::with_authority(global, &mut island.region, tick_player_state);
+    let deferred_food = if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut())
+    {
+        crate::advancement_rewards::with_authority(global, &mut island.region, tick_player_state)
     } else {
-        tick_player_state(&mut island.region);
-    }
+        tick_player_state(&mut island.region)
+    };
     // 官方 `ServerPlayer.doTick` 每刻加的五项时间统计。
     //
     // The five time stats official `ServerPlayer.doTick` awards every tick.
@@ -5930,6 +5929,7 @@ fn run_island_players(
     region.profiler.lap(Phase::EntitySyncAndTracking);
     chunk_tracking::send_chunks_with_pool(region, entity_pool, entity_threads);
     movement::finish_tick(region);
+    crate::player_hurt::finish_food_after_freeze(region, deferred_food);
     region.profiler.lap(Phase::ChunkSending);
 }
 

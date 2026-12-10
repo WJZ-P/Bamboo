@@ -493,13 +493,12 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
         let visits = inside_visits(&region.chunks, player, &pending);
         apply_inside_cells(region, id, visits);
     }
+    if inside {
+        player_environment::settle_freeze(region, id);
+    }
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    // `aiStep` 在方块效果之后结算冻结。 / `aiStep` settles the freeze after the block effects.
-    if inside {
-        player_environment::settle_freeze(player);
-    }
     // 骑着的玩家：`rideTick` 在实体阶段把速度清了零（上面自己的溅水按零算），这里是
     // `ServerPlayer.doTick` 里那次 `travel` 留下的速度，下一刻载具入水时读它。
     // A riding player: `rideTick` zeroed the velocity in the entity phase (the player's own
@@ -748,6 +747,18 @@ fn glide_velocity(player: &Player, prior: Vec3) -> Vec3 {
     )
 }
 
+/// 本刻还能增加的冻结刻数上界，每个方块访问步最多一次 `FREEZE`。
+///
+/// Upper bound on freeze gained this tick, with at most one `FREEZE` per block visit step.
+pub(crate) fn max_freeze_gain(player: &Player) -> usize {
+    let segments = player.motion.pending_inside.len() + usize::from(player.sync.is_fall_flying());
+    if segments == 0 {
+        1
+    } else {
+        segments.saturating_mul(entity::INSIDE_VISIT_STEPS_PER_MOVE + 1)
+    }
+}
+
 /// 这一刻记下的移动段里，`checkInsideBlocks` 访问到、玩家确实在里面的格子。
 ///
 /// 这一刻没有移动时官方补一段 `oldPosition() → position()`；玩家的 `xOld` 在实体 tick 时
@@ -934,9 +945,7 @@ pub(crate) fn apply_standing_block_effects(region: &mut Region, id: PlayerId) {
     };
     let visits = inside_visits(&region.chunks, player, &[]);
     apply_inside_cells(region, id, visits);
-    if let Some(player) = region.players.get_mut(&id) {
-        player_environment::settle_freeze(player);
-    }
+    player_environment::settle_freeze(region, id);
 }
 
 fn is_alive(player: &Player) -> bool {
