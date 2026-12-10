@@ -3782,7 +3782,19 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             me.with_mob(|me, mob| hit.land(me, mob, world));
         }
         Command::PlayerMeleeTick(plan) => {
-            me.tick(&mut PreciseCtx::with_plan(world, me.id, plan));
+            if world.level().entities_table().hooks.mask
+                & (super::hooks::HURT | super::hooks::DEATH)
+                != 0
+            {
+                world
+                    .level()
+                    .entities_table()
+                    .hooks
+                    .clone()
+                    .scope(|| me.tick(&mut PreciseCtx::with_plan(world, me.id, plan)));
+            } else {
+                me.tick(&mut PreciseCtx::with_plan(world, me.id, plan));
+            }
         }
         Command::HurtPlayer {
             target,

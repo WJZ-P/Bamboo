@@ -486,6 +486,120 @@ macro_rules! records {
                 /// 低位 / Low word.
                 low: u64,
             });
+        record!(/// 当前事件的实体身份和位置。 / Subject at the event boundary.
+            EntitySubject {
+                /// 运行时句柄 / Runtime handle.
+                entity: Handle,
+                /// 持久身份 / Persistent identity.
+                uuid: Uuid,
+                /// 实体类型 / Entity type.
+                entity_type: i32,
+                /// 事件发生的位置 / Location.
+                location: Location,
+            });
+        number!(/// 实体生成 / EntitySpawn.
+            ENTITY_SPAWN: u16 = 27);
+        record!(/// 实体生成 / EntitySpawn.
+            EntitySpawn {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+                /// 原因编号 / Reason.
+                reason: u8,
+            });
+        number!(/// 实体移除 / EntityRemove.
+            ENTITY_REMOVE: u16 = 28);
+        record!(/// 实体移除 / EntityRemove.
+            EntityRemove {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+                /// 原因编号 / Reason.
+                reason: u8,
+            });
+        number!(/// 实体受伤 / EntityHurt.
+            ENTITY_HURT: u16 = 29);
+        record!(/// 实体受伤 / EntityHurt.
+            EntityHurt {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+                /// 伤害类型 / Damage type.
+                damage_type: i32,
+                /// 原始伤害 / Damage before mitigation.
+                amount: f32,
+                /// 来源实体句柄 / Causing entity handle.
+                attacker: Handle,
+            });
+        number!(/// 实体死亡 / EntityDeath.
+            ENTITY_DEATH: u16 = 30);
+        record!(/// 实体死亡 / EntityDeath.
+            EntityDeath {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+                /// 伤害类型 / Damage type.
+                damage_type: i32,
+                /// 来源实体句柄 / Causing entity handle.
+                attacker: Handle,
+            });
+        number!(/// 玩家攻击实体 / PlayerAttackEntity.
+            PLAYER_ATTACK_ENTITY: u16 = 31);
+        record!(/// 玩家攻击实体 / PlayerAttackEntity.
+            PlayerAttackEntity {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 相关玩家，零表示无 / Associated player, zero if absent.
+                player: Handle,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+            });
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_OTHER: u8 = 0);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_NATURAL: u8 = 1);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_SPAWNER: u8 = 2);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_BREEDING: u8 = 3);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_SPAWN_EGG: u8 = 4);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_CONVERSION: u8 = 5);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_SUMMON: u8 = 6);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_COMMAND: u8 = 7);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_DROP: u8 = 8);
+        number!(/// 生成原因 / spawn reason.
+            SPAWN_PROJECTILE: u8 = 9);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_OTHER: u8 = 0);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_DEATH: u8 = 1);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_DESPAWN: u8 = 2);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_BUCKET: u8 = 3);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_MERGE: u8 = 4);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_CONVERSION: u8 = 5);
+        number!(/// 移除原因 / remove reason.
+            REMOVE_COMMAND: u8 = 6);
         record!(/// 回调时的玩家状态。 / Player state during this call.
             PlayerInfo {
                 /// 玩家 UUID / Player UUID.

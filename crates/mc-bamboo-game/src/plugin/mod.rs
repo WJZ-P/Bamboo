@@ -48,19 +48,22 @@ impl Ownership {
             .is_none_or(|set| set.contains(&pos.chunk()))
     }
 }
+mod entity_events;
+pub(crate) use entity_events::{EntityBridge, attack_entity, bind_entities};
+
 pub(crate) struct IslandPlugins {
     pub session: Arc<Session>,
     pub lease: Option<Arc<Lease>>,
-    pub effects: Vec<GlobalEffect>,
+    pub bridge: Arc<EntityBridge>,
     pub owner: Option<Ownership>,
 }
 impl IslandPlugins {
     pub fn new(session: Arc<Session>) -> Box<Self> {
         Box::new(Self {
+            bridge: Arc::new(EntityBridge::new(session.clone())),
             session,
             lease: None,
             owner: None,
-            effects: Vec::new(),
         })
     }
     pub fn blank(&self) -> Box<Self> {
@@ -102,6 +105,7 @@ fn checked_pos(pos: abi::BlockPos) -> Result<BlockPos, Status> {
 
 enum Access<'a, 'w> {
     Global,
+    Entity(abi::EntitySubject),
     Island(&'a mut Region),
     Subject(&'a Player),
     Placing(
@@ -146,6 +150,7 @@ impl Call<'_, '_> {
             {
                 Ok((r, id))
             }
+            Access::Entity(_) => Err(Status::UNAVAILABLE),
             Access::Subject(p) if p.id == id => Err(Status::UNAVAILABLE),
             Access::Placing(world, ..) if world.level().player_view(id.0).is_some() => {
                 Err(Status::UNAVAILABLE)
@@ -188,7 +193,7 @@ fn scoped<R>(
     let result = f(&session, &mut call, lease.as_deref());
     let effects = call.effects;
     if !effects.is_empty() {
-        region.plugins.as_mut().unwrap().effects.extend(effects);
+        region.plugins.as_ref().unwrap().bridge.append(effects);
     }
     Some(result)
 }
@@ -459,7 +464,7 @@ fn with_block_dispatch<T>(
                 target: Some(p),
                 content,
             } if r.players.contains_key(&p) => chat::send_system_message(r, p, &content, false),
-            other => r.plugins.as_mut().unwrap().effects.push(other),
+            other => r.plugins.as_ref().unwrap().bridge.append(vec![other]),
         }
     }
     result

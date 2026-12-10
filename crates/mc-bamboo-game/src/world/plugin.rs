@@ -22,6 +22,7 @@ impl World {
         let install = |r: &mut Region| {
             r.hook_mask = session.hooks.hook_mask();
             r.plugins = Some(IslandPlugins::new(session.clone()));
+            crate::plugin::bind_entities(r);
         };
         for island in self.islands.parked_mut() {
             install(&mut island.region);
@@ -48,7 +49,7 @@ impl World {
             && let Some(local) = &mut island.region.plugins
         {
             local.owner = None;
-            let effects = std::mem::take(&mut local.effects);
+            let effects = local.bridge.take();
             self.apply_plugin_effects(effects);
         }
     }
@@ -176,6 +177,10 @@ impl World {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "plugin/entity_tests.rs"]
+mod entity_tests;
 
 #[cfg(test)]
 #[path = "plugin/tests.rs"]

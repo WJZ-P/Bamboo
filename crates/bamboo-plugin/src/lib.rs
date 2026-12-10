@@ -1,4 +1,6 @@
 //! 原生插件的登记与生命周期。/ Native plugin registration and lifecycle.
+//! 监听实体生成、移除、受伤或死亡时，持岛线程按实体线程数 0 执行整个实体阶段，各岛仍可并行。即使监听器只读，世界随机序列、随后方块随机刻和实体存档值也跟随精确驱动。只关心玩家打实体时，登记 PlayerAttackEntity 可保留配置的实体并行度。
+//! Spawn, remove, hurt and death subscriptions select precise island-thread entity ticks, including their world random stream. Islands can still run concurrently. PlayerAttackEntity preserves entity parallelism.
 mod context;
 pub use abi::Status;
 pub use context::{Api, Entries, Event, EventData};

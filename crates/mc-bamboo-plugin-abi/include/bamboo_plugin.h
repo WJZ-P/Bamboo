@@ -277,6 +277,66 @@ typedef struct BambooUuid {
     uint64_t high;
     uint64_t low;
 } BambooUuid;
+typedef struct BambooEntitySubject {
+    BambooHandle entity;
+    BambooUuid uuid;
+    int32_t entity_type;
+    BambooLocation location;
+} BambooEntitySubject;
+#define BAMBOO_ENTITY_SPAWN ((uint16_t)27)
+typedef struct BambooEntitySpawn {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    uint8_t reason;
+} BambooEntitySpawn;
+#define BAMBOO_ENTITY_REMOVE ((uint16_t)28)
+typedef struct BambooEntityRemove {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    uint8_t reason;
+} BambooEntityRemove;
+#define BAMBOO_ENTITY_HURT ((uint16_t)29)
+typedef struct BambooEntityHurt {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    int32_t damage_type;
+    float amount;
+    BambooHandle attacker;
+} BambooEntityHurt;
+#define BAMBOO_ENTITY_DEATH ((uint16_t)30)
+typedef struct BambooEntityDeath {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    int32_t damage_type;
+    BambooHandle attacker;
+} BambooEntityDeath;
+#define BAMBOO_PLAYER_ATTACK_ENTITY ((uint16_t)31)
+typedef struct BambooPlayerAttackEntity {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+} BambooPlayerAttackEntity;
+#define BAMBOO_SPAWN_OTHER ((uint8_t)0)
+#define BAMBOO_SPAWN_NATURAL ((uint8_t)1)
+#define BAMBOO_SPAWN_SPAWNER ((uint8_t)2)
+#define BAMBOO_SPAWN_BREEDING ((uint8_t)3)
+#define BAMBOO_SPAWN_SPAWN_EGG ((uint8_t)4)
+#define BAMBOO_SPAWN_CONVERSION ((uint8_t)5)
+#define BAMBOO_SPAWN_SUMMON ((uint8_t)6)
+#define BAMBOO_SPAWN_COMMAND ((uint8_t)7)
+#define BAMBOO_SPAWN_DROP ((uint8_t)8)
+#define BAMBOO_SPAWN_PROJECTILE ((uint8_t)9)
+#define BAMBOO_REMOVE_OTHER ((uint8_t)0)
+#define BAMBOO_REMOVE_DEATH ((uint8_t)1)
+#define BAMBOO_REMOVE_DESPAWN ((uint8_t)2)
+#define BAMBOO_REMOVE_BUCKET ((uint8_t)3)
+#define BAMBOO_REMOVE_MERGE ((uint8_t)4)
+#define BAMBOO_REMOVE_CONVERSION ((uint8_t)5)
+#define BAMBOO_REMOVE_COMMAND ((uint8_t)6)
 typedef struct BambooPlayerInfo {
     BambooUuid uuid;
     BambooHandle dimension;

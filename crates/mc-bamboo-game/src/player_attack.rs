@@ -975,6 +975,24 @@ fn attack_inner(
     let game_mode = player.game_mode;
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) as f32;
     let eye = Vec3::new(position.x, position.y + eye_height, position.z);
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0
+        && region.entities.public_at(entity_id).is_some_and(|target| {
+            !target.removed
+                && region
+                    .global
+                    .world_border
+                    .is_within_bounds_pos(BlockPos::containing(target.position))
+                && attack_range(&held, entity_reach).is_in_range(
+                    eye,
+                    target.bounding_box(),
+                    ATTACK_RANGE_BUFFER,
+                    game_mode == GameMode::Creative,
+                )
+        })
+        && crate::plugin::attack_entity(region, id, entity_id)
+    {
+        return;
+    }
     if try_attack_hanging(region, id, entity_id, eye, game_mode, entity_reach, &held) {
         return;
     }
@@ -2563,6 +2581,9 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
         return;
     };
     let mut hits = spear_hits(region, id, &setup);
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0 {
+        hits.retain(|hit| !crate::plugin::attack_entity(region, id, hit.id));
+    }
     // `cannotAttack` → `Interaction.skipAttackInteraction`：记下攻击者、触发
     // `PLAYER_HURT_ENTITY`，返回值是 `!response`。只碰交互实体自己和进度，提前按目标顺序做。
     // `cannotAttack` → `Interaction.skipAttackInteraction`: record the attacker and fire

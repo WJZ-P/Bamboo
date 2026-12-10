@@ -194,6 +194,21 @@ pub(crate) fn run_entity_ticks(
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
 ) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
+    if region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0 {
+        return region
+            .entities
+            .hooks
+            .clone()
+            .scope(|| run_owned_entity_ticks(0, region, pool));
+    }
+    run_owned_entity_ticks(entity_threads, region, pool)
+}
+
+fn run_owned_entity_ticks(
+    entity_threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
     // 玩家不在实体列表里。官方玩家通常先于后生成的物品 tick，捡起看到的是移动前的位置。
     // Players are not in the entity list. Vanilla players usually tick before later items,
     // so pickup sees the item where it was before this tick's movement.

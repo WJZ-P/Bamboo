@@ -441,9 +441,15 @@ fn spawn_category_for_position(
                 continue;
             }
             spawn::finalize_spawn_with_group(world, kind, &mut entity, &mut group);
-            cluster_size += 1;
             let group_reached = is_max_group_size_reached(kind, entity.kind.mob());
-            let uid = world.add_prepared_entity(entity);
+            let uid = world.add_prepared_entity_with_reason(
+                entity,
+                crate::entity::hooks::SpawnReason::Natural,
+            );
+            if uid < 0 {
+                continue;
+            }
+            cluster_size += 1;
             world.finish_jockeys(uid);
             state.after_spawn(world, kind, pos);
             if cluster_size >= max_spawn_cluster_size(kind) {

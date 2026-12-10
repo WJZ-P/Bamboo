@@ -629,7 +629,7 @@ impl Region {
         // 一场袭击整个跟着中心所在的区块搬到新岛。
         // A raid moves whole with the chunk holding its center.
         let raids = self.raids.split_off(inside);
-        Ok(Region {
+        let mut region = Region {
             dim: self.dim,
             facts: self.facts,
             players: new_players,
@@ -720,7 +720,9 @@ impl Region {
             wandering_trader_spawner: self.wandering_trader_spawner,
             cat_spawner: self.cat_spawner,
             village_siege: self.village_siege,
-        })
+        };
+        crate::plugin::bind_entities(&mut region);
+        Ok(region)
     }
 
     /// 岛合并：把 `other` 整批倒进自己。`delta = 自己的时钟 − other 的时钟`：先按它平移

@@ -4241,6 +4241,15 @@ pub(crate) fn hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::HURT)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Hurt(&source, amount),
+        )
+    {
+        return false;
+    }
     // `EnderDragon.hurtServer` = `hurt(level, body, source, damage)`。
     if mob.mob_type == super::MobType::EnderDragon {
         return super::ender_dragon::hurt(me, mob, ctx, super::ender_dragon::BODY, source, amount);
@@ -5447,6 +5456,13 @@ pub(super) fn blame_source_for_damage(
 pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
     if me.removed || mob.dead {
         return;
+    }
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::DEATH) {
+        hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Death(&source),
+        );
     }
     if let Some(owner) = mob.tame.owner
         && super::tame::is_tamable(mob.mob_type)

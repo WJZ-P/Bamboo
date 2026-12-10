@@ -1,0 +1,182 @@
+use super::*;
+use mc_bamboo_blocks::entity::hooks::{self, BlockHooks, EntityEvent, EntityHooks, Subject};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicI64, Ordering},
+};
+
+pub(crate) struct EntityBridge {
+    session: Arc<Session>,
+    now: AtomicI64,
+    lease: Mutex<Option<Arc<Lease>>>,
+    effects: Mutex<Vec<GlobalEffect>>,
+}
+impl EntityBridge {
+    pub(super) fn new(session: Arc<Session>) -> Self {
+        Self {
+            session,
+            now: AtomicI64::new(0),
+            lease: Mutex::default(),
+            effects: Mutex::default(),
+        }
+    }
+    pub(crate) fn set_tick(&self, now: i64) {
+        self.now.store(now, Ordering::Relaxed);
+    }
+    pub(crate) fn set_lease(&self, lease: Arc<Lease>) {
+        *self.lease.lock().unwrap() = Some(lease);
+    }
+    pub(crate) fn append(&self, effects: Vec<GlobalEffect>) {
+        if !effects.is_empty() {
+            self.effects.lock().unwrap().extend(effects);
+        }
+    }
+    pub(crate) fn take(&self) -> Vec<GlobalEffect> {
+        std::mem::take(&mut *self.effects.lock().unwrap())
+    }
+    fn dispatch<E: Event>(&self, subject: abi::EntitySubject, mut e: E) -> bool {
+        let lease = self.lease.lock().unwrap().clone();
+        let mut ctx = Call {
+            access: Access::Entity(subject),
+            now: self.now.load(Ordering::Relaxed),
+            effects: Vec::new(),
+        };
+        unsafe {
+            self.session
+                .hooks
+                .dispatch(&mut e, &mut ctx, lease.as_deref());
+        }
+        self.append(ctx.effects);
+        e.header().flags & abi::CANCELLED != 0
+    }
+}
+struct Bound {
+    dim: DimId,
+    bridge: Arc<EntityBridge>,
+}
+pub(crate) fn bind_entities(r: &mut Region) {
+    let Some(local) = &r.plugins else { return };
+    let mut mask = 0;
+    for (kind, bit) in [
+        (abi::ENTITY_SPAWN, hooks::SPAWN),
+        (abi::ENTITY_REMOVE, hooks::REMOVE),
+        (abi::ENTITY_HURT, hooks::HURT),
+        (abi::ENTITY_DEATH, hooks::DEATH),
+    ] {
+        if r.hook_mask & (1 << kind) != 0 {
+            mask |= bit;
+        }
+    }
+    local.bridge.set_tick(r.global.time.0);
+    r.entities.hooks = if mask == 0 {
+        EntityHooks::default()
+    } else {
+        EntityHooks::new(
+            mask,
+            Arc::new(Bound {
+                dim: r.dim,
+                bridge: local.bridge.clone(),
+            }),
+        )
+    };
+}
+pub(super) fn subject(dim: DimId, event: Subject) -> abi::EntitySubject {
+    let (high, low) = uuid::Uuid::from_bytes(event.uuid).as_u64_pair();
+    let pos = event.position;
+    abi::EntitySubject {
+        entity: handle(PlayerId(event.uid)),
+        uuid: abi::Uuid { high, low },
+        entity_type: event.kind,
+        location: abi::Location {
+            dimension: dim.index() as u64,
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
+        },
+    }
+}
+impl BlockHooks for Bound {
+    fn entity_event(&self, e: Subject, event: EntityEvent<'_>) -> bool {
+        let subject = subject(self.dim, e);
+        let hooks = &self.bridge;
+        match event {
+            EntityEvent::Spawn(reason) => hooks.dispatch(
+                subject,
+                abi::EntitySpawn {
+                    header: header::<abi::EntitySpawn>(),
+                    player: 0,
+                    subject,
+                    reason: match reason {
+                        hooks::SpawnReason::Other => abi::SPAWN_OTHER,
+                        hooks::SpawnReason::Natural => abi::SPAWN_NATURAL,
+                        hooks::SpawnReason::Spawner => abi::SPAWN_SPAWNER,
+                        hooks::SpawnReason::Breeding => abi::SPAWN_BREEDING,
+                        hooks::SpawnReason::SpawnEgg => abi::SPAWN_SPAWN_EGG,
+                        hooks::SpawnReason::Conversion => abi::SPAWN_CONVERSION,
+                        hooks::SpawnReason::Summon => abi::SPAWN_SUMMON,
+                        hooks::SpawnReason::Command => abi::SPAWN_COMMAND,
+                        hooks::SpawnReason::Drop => abi::SPAWN_DROP,
+                        hooks::SpawnReason::Projectile => abi::SPAWN_PROJECTILE,
+                    },
+                },
+            ),
+            EntityEvent::Remove(reason) => hooks.dispatch(
+                subject,
+                abi::EntityRemove {
+                    header: header::<abi::EntityRemove>(),
+                    player: 0,
+                    subject,
+                    reason: match reason {
+                        hooks::RemoveReason::Other => abi::REMOVE_OTHER,
+                        hooks::RemoveReason::Death => abi::REMOVE_DEATH,
+                        hooks::RemoveReason::Despawn => abi::REMOVE_DESPAWN,
+                        hooks::RemoveReason::Bucket => abi::REMOVE_BUCKET,
+                        hooks::RemoveReason::Merge => abi::REMOVE_MERGE,
+                        hooks::RemoveReason::Conversion => abi::REMOVE_CONVERSION,
+                        hooks::RemoveReason::Command => abi::REMOVE_COMMAND,
+                    },
+                },
+            ),
+            EntityEvent::Hurt(s, amount) => {
+                let attacker = s.attacker.map_or(0, |uid| handle(PlayerId(uid)));
+                hooks.dispatch(
+                    subject,
+                    abi::EntityHurt {
+                        header: header::<abi::EntityHurt>(),
+                        player: if s.attacker_is_player { attacker } else { 0 },
+                        subject,
+                        attacker,
+                        amount,
+                        damage_type: mc_bamboo_data::damage_type_id(s.kind.name()).unwrap_or(0),
+                    },
+                )
+            }
+            EntityEvent::Death(s) => {
+                let attacker = s.attacker.map_or(0, |uid| handle(PlayerId(uid)));
+                hooks.dispatch(
+                    subject,
+                    abi::EntityDeath {
+                        header: header::<abi::EntityDeath>(),
+                        player: if s.attacker_is_player { attacker } else { 0 },
+                        subject,
+                        attacker,
+                        damage_type: mc_bamboo_data::damage_type_id(s.kind.name()).unwrap_or(0),
+                    },
+                )
+            }
+        }
+    }
+}
+#[cold]
+#[inline(never)]
+pub(crate) fn attack_entity(r: &mut Region, id: PlayerId, target: i32) -> bool {
+    let Some(target) = r.entities.public_at(target) else {
+        return false;
+    };
+    let e = abi::PlayerAttackEntity {
+        header: header::<abi::PlayerAttackEntity>(),
+        player: handle(id),
+        subject: subject(r.dim, Subject::published(target)),
+    };
+    dispatch(r, e)
+}

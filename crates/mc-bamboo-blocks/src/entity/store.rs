@@ -1820,6 +1820,8 @@ pub struct TeamConversion {
 /// `forEach` iterates as it was at the start.
 #[derive(Debug)]
 pub struct EntityStore {
+    /// 所有者只在真实世界安装回调。 / The owner binds callbacks only on live worlds.
+    pub hooks: super::hooks::EntityHooks,
     slots: Vec<Option<EntityRow>>,
     /// 每一行的碰撞箱（`EntityPublic::bounding_box`）、uid 和注册表实体类型，和 `slots`
     /// 同长同下标。活行的这一项总是等于那一行现在的值：行只在登记空间索引的那几处换内容，
@@ -1936,6 +1938,7 @@ impl Clone for EntityStore {
             })),
         };
         Self {
+            hooks: Default::default(),
             slots: self.slots.clone(),
             boxes: self.boxes.clone(),
             index: self.index.clone(),
@@ -2104,6 +2107,7 @@ impl EntityStore {
             .store_seed
             .fetch_add(0x61c8_8646_80b5_83eb, Ordering::Relaxed);
         Self {
+            hooks: Default::default(),
             slots: Vec::new(),
             boxes: Vec::new(),
             index: BTreeMap::new(),
@@ -2998,6 +3002,44 @@ impl EntityStore {
     ///
     /// The other half of `addFreshEntity`: put a prepared entity in the table.
     pub fn add(&mut self, entity: Entity) -> EntityUid {
+        self.add_with_reason(entity, super::hooks::SpawnReason::Other)
+    }
+
+    /// 将已准备的行加入世界；回调拒绝时返回 -1。 / Admit a prepared row, returning -1 for an owner veto.
+    pub fn add_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: super::hooks::SpawnReason,
+    ) -> EntityUid {
+        use super::hooks::{EntityEvent, SPAWN, SpawnReason, Subject};
+        if self.hooks.mask & SPAWN != 0 && !entity.removed && !entity.uuid_reserved {
+            let kind = entity.kind.entity_type();
+            let reason = match (&entity.kind, reason) {
+                (EntityKind::Item(_) | EntityKind::ExperienceOrb(_), SpawnReason::Other) => {
+                    SpawnReason::Drop
+                }
+                (
+                    EntityKind::Arrow(_)
+                    | EntityKind::Egg(_)
+                    | EntityKind::FireworkRocket(_)
+                    | EntityKind::SmallFireball(_)
+                    | EntityKind::LargeFireball(_)
+                    | EntityKind::ShulkerBullet(_)
+                    | EntityKind::WindCharge(_)
+                    | EntityKind::WitherSkull(_)
+                    | EntityKind::LlamaSpit(_)
+                    | EntityKind::SplashPotion(_),
+                    SpawnReason::Other,
+                ) => SpawnReason::Projectile,
+                _ => reason,
+            };
+            if self
+                .hooks
+                .notify(Subject::of(&entity, kind), EntityEvent::Spawn(reason))
+            {
+                return -1;
+            }
+        }
         let uid = entity.id;
         if !entity.removed && (entity.uuid_reserved || self.claim_uuid(entity.uuid, uid)) {
             self.queue_spawn(entity.split());
@@ -3267,6 +3309,18 @@ impl EntityStore {
 
     /// 实体被丢弃或杀死，通知计分板。 / Discard or kill an entity and notify the scoreboard.
     pub fn remove(&mut self, uid: EntityUid) {
+        self.remove_with_reason(uid, super::hooks::RemoveReason::Other)
+    }
+    /// 永久移除，卸载和移交另走原路径。 / Destroy a row with its cause.
+    pub fn remove_with_reason(&mut self, uid: EntityUid, reason: super::hooks::RemoveReason) {
+        if self.hooks.mask & super::hooks::REMOVE != 0
+            && let Some(e) = self.public_at(uid)
+        {
+            self.hooks.notify(
+                super::hooks::Subject::published(e),
+                super::hooks::EntityEvent::Remove(reason),
+            );
+        }
         if self.track_score_removals
             && let Some(public) = self.public_at(uid)
         {
@@ -3870,6 +3924,12 @@ impl EntityStore {
     ///
     /// Keep a discarded entity's pending events for the sync layer.
     pub fn keep_departed_events(&mut self, entity: &Entity) {
+        if self.hooks.mask & super::hooks::REMOVE != 0 && entity.removed {
+            self.hooks.notify(
+                super::hooks::Subject::of(entity, entity.kind.entity_type()),
+                super::hooks::EntityEvent::Remove(super::hooks::removal_reason(entity)),
+            );
+        }
         if entity.removed
             && matches!(&entity.kind, EntityKind::Egg(egg) if egg.kind == super::thrown_egg::ThrowableKind::EnderPearl)
         {

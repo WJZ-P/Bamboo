@@ -814,6 +814,7 @@ impl Region {
         );
         blank.hook_mask = self.hook_mask;
         blank.plugins = self.plugins.as_ref().map(|p| p.blank());
+        crate::plugin::bind_entities(&mut blank);
         blank.global = self.global.clone();
         blank
             .block_entities
@@ -868,6 +869,9 @@ impl Region {
 
     pub(crate) fn advance_tick(&mut self) {
         self.tick.0 += i64::from(self.global.ticking.runs_normally);
+        if let Some(local) = &self.plugins {
+            local.bridge.set_tick(self.global.time.0);
+        }
         // 这一刻交付的区块已经进 region：照官方 `PrepareSpawnTask.tick`
         // 完成挂着的落位搜索，位置包排在下一刻的客户端确认之前。
         // Chunks delivered this tick are now in the region: like vanilla

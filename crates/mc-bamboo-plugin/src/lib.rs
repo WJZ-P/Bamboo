@@ -3,7 +3,9 @@ mod logging;
 mod manifest;
 mod noop;
 mod runtime;
-pub use noop::{air_veto_noop, cancelling_noop, noop};
+pub use noop::{
+    air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, spawn_veto_noop,
+};
 pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
 
 pub use mc_bamboo_plugin_abi as abi;
@@ -262,7 +264,7 @@ impl Loader {
             id: id.to_owned(),
             logs: logging::LogSites::for_id(id),
             disabled: AtomicBool::new(false),
-            active: Default::default(),
+            active: std::array::from_fn(|_| AtomicUsize::new(0)),
             enable,
             disable,
         });

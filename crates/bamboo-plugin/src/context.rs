@@ -293,6 +293,16 @@ pub enum EventData<'a> {
     ItemDrop(abi::ItemDrop),
     /// 捡物品 / ItemPickup.
     ItemPickup(abi::ItemPickup),
+    /// 实体生成 / EntitySpawn.
+    EntitySpawn(abi::EntitySpawn),
+    /// 实体移除 / EntityRemove.
+    EntityRemove(abi::EntityRemove),
+    /// 实体受伤 / EntityHurt.
+    EntityHurt(abi::EntityHurt),
+    /// 实体死亡 / EntityDeath.
+    EntityDeath(abi::EntityDeath),
+    /// 玩家攻击实体 / PlayerAttackEntity.
+    PlayerAttackEntity(abi::PlayerAttackEntity),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -316,6 +326,8 @@ impl Event<'_> {
                 | EventData::PlayerDeath(_)
                 | EventData::PlayerRespawn(_)
                 | EventData::ContainerClose(_)
+                | EventData::EntityDeath(_)
+                | EventData::EntityRemove(_)
         ) {
             self.cancelled = cancel;
         }
@@ -451,6 +463,26 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::ITEM_DROP => {
             let e = record!(abi::ItemDrop);
             (e.player, EventData::ItemDrop(e))
+        }
+        abi::ENTITY_SPAWN => {
+            let e = record!(abi::EntitySpawn);
+            (e.player, EventData::EntitySpawn(e))
+        }
+        abi::ENTITY_REMOVE => {
+            let e = record!(abi::EntityRemove);
+            (e.player, EventData::EntityRemove(e))
+        }
+        abi::ENTITY_HURT => {
+            let e = record!(abi::EntityHurt);
+            (e.player, EventData::EntityHurt(e))
+        }
+        abi::ENTITY_DEATH => {
+            let e = record!(abi::EntityDeath);
+            (e.player, EventData::EntityDeath(e))
+        }
+        abi::PLAYER_ATTACK_ENTITY => {
+            let e = record!(abi::PlayerAttackEntity);
+            (e.player, EventData::PlayerAttackEntity(e))
         }
         abi::ITEM_PICKUP => {
             let e = record!(abi::ItemPickup);

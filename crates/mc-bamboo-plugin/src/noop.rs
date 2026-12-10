@@ -7,19 +7,42 @@ extern "C" fn event(_: *mut abi::EventHeader, _: u64) -> abi::Status {
     abi::Status::OK
 }
 unsafe extern "C" fn load(h: *const abi::HostTable, _: *const abi::LoadInfo) -> abi::Status {
-    register(unsafe { &*h }, event, 0)
+    register(unsafe { &*h }, event, 0, true)
+}
+unsafe extern "C" fn load_parallel(
+    h: *const abi::HostTable,
+    _: *const abi::LoadInfo,
+) -> abi::Status {
+    register(unsafe { &*h }, event, 0, false)
+}
+unsafe extern "C" fn load_spawn_veto(
+    h: *const abi::HostTable,
+    _: *const abi::LoadInfo,
+) -> abi::Status {
+    register(unsafe { &*h }, veto, u64::from(abi::ENTITY_SPAWN), true)
+}
+unsafe extern "C" fn load_attack_veto(
+    h: *const abi::HostTable,
+    _: *const abi::LoadInfo,
+) -> abi::Status {
+    register(
+        unsafe { &*h },
+        veto,
+        u64::from(abi::PLAYER_ATTACK_ENTITY),
+        false,
+    )
 }
 unsafe extern "C" fn load_negative(
     h: *const abi::HostTable,
     _: *const abi::LoadInfo,
 ) -> abi::Status {
-    register(unsafe { &*h }, veto, u64::from(abi::PLAYER_CHAT))
+    register(unsafe { &*h }, veto, u64::from(abi::PLAYER_CHAT), false)
 }
 unsafe extern "C" fn load_air_veto(
     h: *const abi::HostTable,
     _: *const abi::LoadInfo,
 ) -> abi::Status {
-    register(unsafe { &*h }, veto, u64::from(abi::USE_AIR))
+    register(unsafe { &*h }, veto, u64::from(abi::USE_AIR), false)
 }
 unsafe extern "C" fn veto(e: *mut abi::EventHeader, kind: u64) -> abi::Status {
     let e = unsafe { &mut *e };
@@ -28,9 +51,17 @@ unsafe extern "C" fn veto(e: *mut abi::EventHeader, kind: u64) -> abi::Status {
     }
     abi::Status::OK
 }
-fn register(host: &abi::HostTable, listener: abi::ListenerFn, cookie: u64) -> abi::Status {
+fn register(
+    host: &abi::HostTable,
+    listener: abi::ListenerFn,
+    cookie: u64,
+    precise: bool,
+) -> abi::Status {
     RUN.get_or_init(|| host.run_global.unwrap());
     for kind in abi::PLAYER_JOIN..abi::EVENT_COUNT as u16 {
+        if !precise && abi::PRECISE_ENTITY_EVENTS & (1 << kind) != 0 {
+            continue;
+        }
         let status = unsafe { host.listen.unwrap()(kind, abi::NORMAL, 0, Some(listener), cookie) };
         if status != abi::Status::OK {
             return status;
@@ -69,6 +100,19 @@ pub fn cancelling_noop() -> HookTable {
 /// 取消对空气使用，用于校验交互门槛。 / Veto air use for the interaction parity control.
 pub fn air_veto_noop() -> HookTable {
     build(load_air_veto)
+}
+
+/// 空监听，保留配置的实体驱动。 / Identity listeners compatible with parallel entity ticks.
+pub fn parallel_noop() -> HookTable {
+    build(load_parallel)
+}
+/// 拒绝生成的精确驱动负对照。 / Negative control for the precise parity group.
+pub fn spawn_veto_noop() -> HookTable {
+    build(load_spawn_veto)
+}
+/// 拒绝玩家攻击的并行负对照。 / Negative control for the parallel parity group.
+pub fn attack_veto_noop() -> HookTable {
+    build(load_attack_veto)
 }
 
 fn build(on_load: abi::LoadFn) -> HookTable {

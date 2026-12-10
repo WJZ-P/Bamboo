@@ -1314,7 +1314,14 @@ impl World {
             world.install_plugins(hooks, true);
         } else {
             match std::env::var("BAMBOO_TEST_PLUGIN").as_deref() {
-                Ok("noop") => world.install_plugins(mc_bamboo_plugin::noop(), false),
+                Ok("noop") => world.install_plugins(mc_bamboo_plugin::parallel_noop(), false),
+                Ok("noop-precise") => world.install_plugins(mc_bamboo_plugin::noop(), false),
+                Ok("noop-cancel-spawn") => {
+                    world.install_plugins(mc_bamboo_plugin::spawn_veto_noop(), false)
+                }
+                Ok("noop-cancel-attack") => {
+                    world.install_plugins(mc_bamboo_plugin::attack_veto_noop(), false)
+                }
                 Ok("noop-cancel-air") => {
                     world.install_plugins(mc_bamboo_plugin::air_veto_noop(), false)
                 }
@@ -5243,7 +5250,7 @@ impl World {
             return;
         };
         if let Some(local) = &mut island.region.plugins {
-            island.effects.append(&mut local.effects);
+            island.effects.extend(local.bridge.take());
         }
         let effects = std::mem::take(&mut island.effects);
         // 混合驱动下函数的全局写排起来、按确定的先后落地（`world/held_writes.rs`）。

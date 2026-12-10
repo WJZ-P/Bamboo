@@ -4987,6 +4987,32 @@ impl<'a> World<'a> {
     }
 
     /// 放进一个 [`Self::prepare_entity`] 过的实体。
+    /// 按已知的来源加入；未安装监听时保留 Level 自身的写入路径。 / Admit with an explicit origin.
+    pub fn add_prepared_entity_with_reason(
+        &mut self,
+        entity: Entity,
+        reason: crate::entity::hooks::SpawnReason,
+    ) -> i32 {
+        if self.level.entities_table().hooks.mask & crate::entity::hooks::SPAWN == 0 {
+            return self.add_prepared_entity(entity);
+        }
+        let section = crate::game_event::dispatch::entity_listener_section(&entity);
+        self.level
+            .mark_entity_chunk_dirty(entity.block_position().chunk());
+        let uid = self
+            .level
+            .entities_table_mut()
+            .add_with_reason(entity, reason);
+        if let Some(at) = section
+            && self.level.entities_table().spawn_was_accepted(uid)
+            && let Some(table) = self.level.game_event_listeners_mut()
+        {
+            table.sync_entity(uid, at);
+        }
+        uid
+    }
+
+    /// 加入准备好的实体。 / Admit a prepared entity.
     pub fn add_prepared_entity(&mut self, entity: Entity) -> i32 {
         let section = crate::game_event::dispatch::entity_listener_section(&entity);
         let uid = self.level.add_prepared_entity(entity);
@@ -5292,12 +5318,41 @@ impl<'a> World<'a> {
     pub fn hurt_mob(
         &mut self,
         id: i32,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> bool {
+        use crate::entity::hooks::{DEATH, HURT};
+        if self.level.entities_table().hooks.mask & (HURT | DEATH) != 0 {
+            return self
+                .level
+                .entities_table()
+                .hooks
+                .clone()
+                .scope(|| self.hurt_mob_inner(id, source, amount));
+        }
+        self.hurt_mob_inner(id, source, amount)
+    }
+
+    fn hurt_mob_inner(
+        &mut self,
+        id: i32,
         mut source: crate::entity::mob::DamageSource,
         amount: f32,
     ) -> bool {
         let Some(mut entity) = self.level.take_entity(id) else {
             return self.hurt_dragon_part(id, source, amount);
         };
+        use crate::entity::hooks;
+        if hooks::active(hooks::HURT)
+            && !matches!(entity.kind, crate::entity::EntityKind::Mob(_))
+            && hooks::detached(
+                hooks::Subject::of(&entity, entity.kind.entity_type()),
+                hooks::EntityEvent::Hurt(&source, amount),
+            )
+        {
+            self.level.put_entity(entity);
+            return false;
+        }
         // 末影水晶不是生物：`EndCrystal.hurtServer` 不看伤害多少，挨打就炸（见 `end_crystal`）。
         // An end crystal is no mob: `EndCrystal.hurtServer` ignores the amount.
         if matches!(entity.kind, crate::entity::EntityKind::EndCrystal(_)) {

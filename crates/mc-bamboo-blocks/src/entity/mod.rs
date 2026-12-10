@@ -24,6 +24,7 @@ pub mod firework_rocket;
 pub mod fishing_hook;
 pub mod hanging;
 pub mod honey_slide;
+pub mod hooks;
 mod identity;
 pub mod inside_effects;
 pub mod landing;

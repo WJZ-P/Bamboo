@@ -276,6 +276,11 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "ContainerClose",
     "ItemDrop",
     "ItemPickup",
+    "EntitySpawn",
+    "EntityRemove",
+    "EntityHurt",
+    "EntityDeath",
+    "PlayerAttackEntity",
     "command",
     "task",
     "retired",
@@ -476,7 +481,12 @@ InventoryClick:INVENTORY_CLICK,
 ContainerOpen:CONTAINER_OPEN,
 ContainerClose:CONTAINER_CLOSE,
 ItemDrop:ITEM_DROP,
-ItemPickup:ITEM_PICKUP);
+ItemPickup:ITEM_PICKUP,
+EntitySpawn:ENTITY_SPAWN,
+EntityRemove:ENTITY_REMOVE,
+EntityHurt:ENTITY_HURT,
+EntityDeath:ENTITY_DEATH,
+PlayerAttackEntity:PLAYER_ATTACK_ENTITY);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

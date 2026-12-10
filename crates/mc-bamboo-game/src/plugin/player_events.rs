@@ -99,7 +99,7 @@ pub(super) fn subject_event<E: Event>(
             .hooks
             .dispatch(&mut event, &mut call, local.lease.as_deref());
     }
-    local.effects.extend(call.effects);
+    local.bridge.append(call.effects);
     event.header().flags & abi::CANCELLED != 0
 }
 

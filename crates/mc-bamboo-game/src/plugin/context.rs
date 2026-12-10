@@ -336,6 +336,7 @@ impl Context for Call<'_, '_> {
             Access::Subject(p) => {
                 (handle(p.id) == id).then(|| (player_info(p, p.dim), p.name.as_str()))
             }
+            Access::Entity(_) => return Err(Status::UNAVAILABLE),
             Access::Global => None,
             Access::Island(r) => player_id(id)
                 .filter(|id| {
@@ -413,7 +414,7 @@ impl Context for Call<'_, '_> {
             {
                 Some(u64::from(w.block_state(pos).0))
             }
-            Access::Subject(..) => return Err(Status::UNAVAILABLE),
+            Access::Entity(_) | Access::Subject(..) => return Err(Status::UNAVAILABLE),
             _ => None,
         }
         .ok_or(Status::NOT_OWNED)
@@ -451,7 +452,7 @@ impl Context for Call<'_, '_> {
             {
                 w.set_block(pos, BlockState(id), UPDATE_ALL);
             }
-            Access::Subject(..) => return Status::UNAVAILABLE,
+            Access::Entity(_) | Access::Subject(..) => return Status::UNAVAILABLE,
             _ => return Status::NOT_OWNED,
         }
         Status::OK

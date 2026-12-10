@@ -266,7 +266,11 @@ pub fn summon_mob(
     if world.has_mob_uuid(&uuid) {
         return Err(SummonError::DuplicateUuid);
     }
-    let uid = world.add_prepared_entity(entity);
+    let uid =
+        world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Command);
+    if uid < 0 {
+        return Err(SummonError::Failed("Entity admission refused".into()));
+    }
     world.finish_jockeys(uid);
     Ok(uid)
 }
@@ -316,6 +320,21 @@ impl SummonTree {
     /// 按根优先的顺序把整棵树加入世界。
     /// Insert the tree into the world in root-first order.
     pub fn add_to_world(self, world: &mut World) -> Result<EntityUid, SummonError> {
+        let hooks = &world.level().entities_table().hooks;
+        if hooks.mask & crate::entity::hooks::SPAWN != 0
+            && self.members.iter().any(|(e, fresh)| {
+                *fresh
+                    && !e.removed
+                    && hooks.notify(
+                        crate::entity::hooks::Subject::of(e, e.kind.entity_type()),
+                        crate::entity::hooks::EntityEvent::Spawn(
+                            crate::entity::hooks::SpawnReason::Command,
+                        ),
+                    )
+            })
+        {
+            return Err(SummonError::Failed("Entity admission refused".into()));
+        }
         let members = self
             .members
             .iter()
