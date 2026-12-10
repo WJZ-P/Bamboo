@@ -55,19 +55,27 @@ pub(super) fn cost(random: &LegacyRandom, slot: i32, bookshelves: i32, stack: &I
 }
 
 /// `EnchantingTableBlock.BOOKSHELF_OFFSETS`：x/z -2..2、y 0..1，且 |x|==2 或 |z|==2。
-fn bookshelf_offsets() -> Vec<BlockPos> {
-    let mut result = Vec::new();
-    for x in -2i32..=2 {
-        for y in 0..=1 {
-            for z in -2i32..=2 {
-                if x.abs() == 2 || z.abs() == 2 {
-                    result.push(BlockPos::new(x, y, z));
+const BOOKSHELF_OFFSETS: [BlockPos; 32] = {
+    let mut offsets = [BlockPos::new(0, 0, 0); 32];
+    let mut index = 0;
+    let mut z = -2;
+    while z <= 2 {
+        let mut y = 0;
+        while y <= 1 {
+            let mut x = -2;
+            while x <= 2 {
+                if x == -2 || x == 2 || z == -2 || z == 2 {
+                    offsets[index] = BlockPos::new(x, y, z);
+                    index += 1;
                 }
+                x += 1;
             }
+            y += 1;
         }
+        z += 1;
     }
-    result
-}
+    offsets
+};
 
 /// `EnchantingTableBlock.isValidBookShelf` 的两次方块查找。
 fn valid_bookshelf(
@@ -91,7 +99,7 @@ fn valid_bookshelf(
 
 /// 数有效书架；`block_at` 读世界里的方块状态。
 pub(super) fn bookshelf_count(block_at: impl Fn(BlockPos) -> Option<u32>, pos: BlockPos) -> i32 {
-    bookshelf_offsets()
+    BOOKSHELF_OFFSETS
         .into_iter()
         .filter(|&offset| valid_bookshelf(&block_at, pos, offset))
         .count() as i32
@@ -191,6 +199,19 @@ fn java_round(value: f32) -> i32 {
     (value + 0.5).floor() as i32
 }
 
+/// `slotsChanged` 对空槽或不可附魔物品清除选项。
+pub(super) fn clear_offers(data: &mut [i32]) {
+    data[..OPTIONS].fill(0);
+    data[CLUE_SLOT..CLUE_SLOT + OPTIONS].fill(-1);
+    data[LEVEL_SLOT..LEVEL_SLOT + OPTIONS].fill(-1);
+}
+
+/// `getEnchantmentList` 先用 Java int 加上选项编号，再转成 long。
+/// `getEnchantmentList` adds the option index as a Java int before converting to long.
+pub(super) fn set_option_seed(random: &LegacyRandom, seed: i32, option: i32) {
+    random.set_seed(i64::from(seed.wrapping_add(option)));
+}
+
 /// `EnchantmentMenu.slotsChanged` 的 `access.execute` 部分，只算数据槽。
 pub(super) fn refresh(
     random: &LegacyRandom,
@@ -198,14 +219,6 @@ pub(super) fn refresh(
     stack: &ItemStack,
     bookshelves: i32,
 ) {
-    if stack.is_empty() || !is_enchantable(stack) {
-        for index in 0..OPTIONS {
-            data[index] = 0;
-            data[CLUE_SLOT + index] = -1;
-            data[LEVEL_SLOT + index] = -1;
-        }
-        return;
-    }
     random.set_seed(i64::from(data[SEED_SLOT]));
     for index in 0..OPTIONS {
         data[index] = cost(random, index as i32, bookshelves, stack);
@@ -220,11 +233,12 @@ pub(super) fn refresh(
             continue;
         }
         // `EnchantmentMenu.getEnchantmentList` 每槽都重新 `setSeed(seed + slot)`。
-        random.set_seed(i64::from(data[SEED_SLOT]) + index as i64);
+        set_option_seed(random, data[SEED_SLOT], index as i32);
         let list = select(random, stack, index as i32, data[index]);
-        let Some(clue) = list.get(random.next_int(list.len() as i32) as usize) else {
+        if list.is_empty() {
             continue;
-        };
+        }
+        let clue = list[random.next_int(list.len() as i32) as usize];
         data[CLUE_SLOT + index] = clue.id;
         data[LEVEL_SLOT + index] = clue.level;
     }
@@ -299,7 +313,19 @@ mod tests {
         assert_eq!(SEED_SLOT, 3);
         assert_eq!(CLUE_SLOT, 4);
         assert_eq!(LEVEL_SLOT, 7);
-        assert_eq!(bookshelf_offsets().len(), 32);
+        assert_eq!(
+            bookshelf_count(
+                |pos| {
+                    Some(if pos.x.abs() == 2 || pos.z.abs() == 2 {
+                        mc_bamboo_data::blocks::BOOKSHELF
+                    } else {
+                        mc_bamboo_data::blocks::AIR
+                    })
+                },
+                BlockPos::new(0, 0, 0),
+            ),
+            32
+        );
     }
 
     #[test]
@@ -314,6 +340,32 @@ mod tests {
     fn a_book_with_no_enchantments_can_be_enchanted() {
         assert!(is_enchantable(&ItemStack::new(items::BOOK, 1)));
         assert!(!is_enchantable(&ItemStack::new(items::STONE, 1)));
+    }
+
+    #[test]
+    fn offers_with_no_applicable_enchantment_keep_their_cost_and_have_no_clue() {
+        let mut stack = ItemStack::new(items::STICK, 1);
+        assign(
+            &mut stack,
+            kinds::ENCHANTABLE,
+            Some(ComponentValue::Enchantable(1)),
+        );
+        assert!(is_enchantable(&stack));
+
+        let mut data = [0; DATA_LEN];
+        refresh(&LegacyRandom::new(0), &mut data, &stack, 15);
+        assert_eq!(data[2], 30);
+        assert_eq!(data[CLUE_SLOT..], [-1; 6]);
+    }
+
+    #[test]
+    fn the_option_index_is_added_before_widening_the_seed() {
+        let random = LegacyRandom::new(0);
+        set_option_seed(&random, i32::MAX, 2);
+        assert_eq!(
+            random.next_int_unbounded(),
+            LegacyRandom::new(i64::from(i32::MIN) + 1).next_int_unbounded()
+        );
     }
 
     #[test]

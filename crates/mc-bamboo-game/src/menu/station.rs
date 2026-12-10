@@ -40,6 +40,7 @@ use mc_bamboo_recipes::{
     assemble, equipment_slot_for_item, is_brewing_fuel, is_cooking_fuel, is_equippable_in_slot,
     remaining_items,
 };
+use mc_bamboo_world::store::ChunkStore;
 use tracing::{debug, warn};
 
 use super::{
@@ -595,10 +596,12 @@ pub(crate) struct Station {
     ///
     /// A menu-owned `LegacyRandomSource` for the enchanting table and anvil.
     menu_random: LegacyRandom,
-    /// 世界上数出来的有效书架数，由调用方在打开/点击/tick 时刷新。
-    ///
-    /// The number of valid bookshelves, refreshed by the caller on open, click and tick.
-    bookshelves: i32,
+    /// 固定重放题给出的书架数。
+    /// The bookshelf count supplied by a fixed replay.
+    replay_bookshelves: i32,
+    /// 真菜单在一次容器点击内收到的 slotsChanged，恢复同步前按顺序处理。
+    /// Live slotsChanged inputs to process in order with the world before resuming updates.
+    enchantment_changes: Vec<ItemStack>,
     /// 重放题里假世界的地图比例和锁定状态；真实世界点击时由 `world_maps` 直接查 `Region.maps`。
     map_scale: i32,
     map_locked: bool,
@@ -649,6 +652,10 @@ enum WorldEffect {
 impl Station {
     fn create(kind: Kind, container_id: i32, pos: BlockPos) -> Self {
         let len = kind.slot_count();
+        let mut data = vec![0; kind.data_len()];
+        if kind == Kind::Enchantment {
+            enchantment::clear_offers(&mut data);
+        }
         Self {
             kind,
             pos,
@@ -659,7 +666,7 @@ impl Station {
             state_id: 0,
             remote_slots: vec![RemoteSlot::synchronized(); len],
             remote_carried: RemoteSlot::synchronized(),
-            data: vec![0; kind.data_len()],
+            data,
             remote_data: vec![0; kind.data_len()],
             quickcraft_status: 0,
             quickcraft_type: 0,
@@ -692,7 +699,8 @@ impl Station {
             anvil_outcome: anvil::Outcome::default(),
             anvil_cost: 0,
             menu_random: LegacyRandom::new(0),
-            bookshelves: 0,
+            replay_bookshelves: 0,
+            enchantment_changes: Vec::new(),
             map_scale: 0,
             map_locked: false,
             world_maps: None,
@@ -1082,7 +1090,7 @@ impl Station {
             Role::GrindInput => self.refresh_grindstone(),
             Role::AnvilInput => self.refresh_anvil(),
             Role::CartoMap | Role::CartoAdditional => self.refresh_cartography(),
-            Role::EnchantItem | Role::EnchantLapis => self.refresh_enchantment(),
+            Role::EnchantItem | Role::EnchantLapis => self.enchantment_slots_changed(),
             Role::Machine => self.mark_set(index),
             _ => {}
         }
@@ -1097,7 +1105,7 @@ impl Station {
             Role::GrindInput => self.refresh_grindstone(),
             Role::AnvilInput => self.refresh_anvil(),
             Role::CartoMap | Role::CartoAdditional => self.refresh_cartography(),
-            Role::EnchantItem | Role::EnchantLapis => self.refresh_enchantment(),
+            Role::EnchantItem | Role::EnchantLapis => self.enchantment_slots_changed(),
             Role::Machine => self.mark_content(index),
             _ => {}
         }
@@ -2165,25 +2173,23 @@ impl Station {
             return self.click_loom(button);
         }
         if self.kind == Kind::Enchantment {
+            if !self.can_click_enchantment(button) {
+                return false;
+            }
             if self.replay_world {
-                // 重放的假世界执行官方附魔 lambda；新种子由题目给出。
-                let seed = self
-                    .replay_next_seeds
-                    .get(self.replay_seed_index)
-                    .copied()
-                    .unwrap_or_else(|| self.data.get(enchantment::SEED_SLOT).copied().unwrap_or(0));
-                self.replay_seed_index += 1;
-                let done = self.click_enchantment(button, seed);
-                if done {
-                    // 官方 `onEnchantmentPerformed` 扣 `button + 1` 级，之后的
-                    // 按钮点击会看到更低的等级。
-                    // Official `onEnchantmentPerformed` subtracts `button + 1`
-                    // levels; later button clicks see the lower level.
+                let list = self.enchantment_selection(button);
+                if !list.is_empty() {
+                    let seed = self
+                        .replay_next_seeds
+                        .get(self.replay_seed_index)
+                        .copied()
+                        .unwrap_or(self.data[enchantment::SEED_SLOT]);
+                    self.click_enchantment(button, seed, &list, None);
+                    self.replay_seed_index += 1;
                     self.experience_level = (self.experience_level - (button + 1)).max(0);
                 }
-                return done;
             }
-            return false;
+            return true;
         }
         if self.kind != Kind::Stonecutter {
             return false;
@@ -2500,86 +2506,70 @@ impl Station {
     }
 
     /// `EnchantmentMenu.slotsChanged`。
-    ///
-    /// 菜单 oracle 的 `ContainerLevelAccess.NULL` 让官方整个 lambda 都不跑；
-    /// 重放里不重算数据槽。真实世界里按官方公式算书架和三个选项。
-    fn refresh_enchantment(&mut self) {
+    fn enchantment_slots_changed(&mut self) {
         let stack = self.slots[0].clone();
-        if stack.is_empty() || !enchantment::is_enchantable(&stack) {
-            // 官方 `slotsChanged` 的这一段不走 `access.execute`，重放也要跑。
-            for index in 0..enchantment::OPTIONS {
-                self.data[index] = 0;
-                self.data[enchantment::CLUE_SLOT + index] = -1;
-                self.data[enchantment::LEVEL_SLOT + index] = -1;
-            }
-            self.broadcast();
+        if self.in_world {
+            self.enchantment_changes.push(stack);
+        } else {
+            self.refresh_enchantment(&stack, None);
+        }
+    }
+
+    /// 每次通知都在当前世界重新查找书架。容器点击期间的世界方块保持不变。
+    /// Each notification scans the current world. Blocks stay unchanged during a menu click.
+    fn refresh_enchantment(&mut self, stack: &ItemStack, chunks: Option<&ChunkStore>) {
+        if stack.is_empty() || !enchantment::is_enchantable(stack) {
+            enchantment::clear_offers(&mut self.data);
             return;
         }
-        if !self.replay_world {
+        let bookshelves = if let Some(chunks) = chunks {
+            enchantment::bookshelf_count(|pos| chunks.block(pos), self.pos)
+        } else if self.replay_world {
+            self.replay_bookshelves
+        } else {
             return;
-        }
-        enchantment::refresh(&self.menu_random, &mut self.data, &stack, self.bookshelves);
+        };
+        enchantment::refresh(&self.menu_random, &mut self.data, stack, bookshelves);
         self.broadcast();
     }
 
-    /// 官方 `clickMenuButton` 在 `access.execute` 里的前置判定：等级够不够、
-    /// 青金石够不够，以及 `getEnchantmentList` 会不会返回空表。空表时官方
-    /// 不调用 `onEnchantmentPerformed`，玩家随机源不取数，种子也不换。
-    /// 这里重算一次菜单随机源（每次都会 `setSeed`，所以没有额外副作用）。
-    ///
-    /// Official `clickMenuButton`'s pre-check inside `access.execute`: level,
-    /// lapis, and whether `getEnchantmentList` is non-empty. An empty list
-    /// skips `onEnchantmentPerformed`, so the player random source is not
-    /// consumed and the seed does not change. Recomputing here is harmless
-    /// because the menu random is reseeded on each call.
-    pub(crate) fn enchantment_click_possible(&self, button: i32) -> bool {
-        let item = &self.slots[0];
-        let lapis = &self.slots[1];
-        if !enchantment::can_click(
+    fn can_click_enchantment(&self, button: i32) -> bool {
+        enchantment::can_click(
             button,
             &self.data,
-            item,
-            lapis,
+            &self.slots[0],
+            &self.slots[1],
             self.creative,
             self.experience_level,
-        ) {
-            return false;
-        }
-        let random = LegacyRandom::new(0);
-        random.set_seed(i64::from(self.data[enchantment::SEED_SLOT]) + i64::from(button));
-        !enchantment::select(&random, item, button, self.data[button as usize]).is_empty()
+        )
+    }
+
+    fn enchantment_selection(&self, button: i32) -> Vec<enchantment::Instance> {
+        enchantment::set_option_seed(&self.menu_random, self.data[enchantment::SEED_SLOT], button);
+        enchantment::select(
+            &self.menu_random,
+            &self.slots[0],
+            button,
+            self.data[button as usize],
+        )
     }
 
     /// `EnchantmentMenu.clickMenuButton` 的 `access.execute` 部分。
-    fn click_enchantment(&mut self, button: i32, seed: i32) -> bool {
-        let item = self.slots[0].clone();
-        let lapis = self.slots[1].clone();
-        if !enchantment::can_click(
-            button,
-            &self.data,
-            &item,
-            &lapis,
-            self.creative,
-            self.experience_level,
-        ) {
-            return false;
-        }
-        let level = self.data[button as usize];
-        // `getEnchantmentList` 用 `seed + slot` 重设菜单随机源。
-        self.menu_random
-            .set_seed(i64::from(self.data[enchantment::SEED_SLOT]) + i64::from(button));
-        let list = enchantment::select(&self.menu_random, &item, button, level);
-        if list.is_empty() {
-            return false;
-        }
+    fn click_enchantment(
+        &mut self,
+        button: i32,
+        seed: i32,
+        list: &[enchantment::Instance],
+        chunks: Option<&ChunkStore>,
+    ) {
+        let mut enchanted = self.slots[0].clone();
+        let mut used = self.slots[1].clone();
         // `onEnchantmentPerformed` 换新种子，官方从玩家自己的随机源取；种子由调用方传入。
-        let mut enchanted = item.clone();
         if enchanted.item == items::BOOK {
             enchanted = enchantment::transmute_book(&enchanted);
         }
-        enchantment::enchant(&mut enchanted, &list);
+        enchantment::enchant(&mut enchanted, list);
         self.slots[0] = enchanted;
-        let mut used = lapis;
         if !self.creative && !used.is_empty() {
             used.count = (used.count - (button + 1)).max(0);
         }
@@ -2591,11 +2581,10 @@ impl Station {
         if let Some(slot) = self.data.get_mut(enchantment::SEED_SLOT) {
             *slot = seed;
         }
-        self.refresh_enchantment();
+        self.refresh_enchantment(&self.slots[0].clone(), chunks);
         if self.in_world {
             self.effects.push(WorldEffect::Enchant);
         }
-        true
     }
 
     fn official_get(&self, official: usize) -> ItemStack {
@@ -2909,7 +2898,7 @@ impl Station {
     }
 
     /// 重放的假世界：附魔台的种子、书架数，制图台的地图比例和锁定状态都固定下来。
-    pub(crate) fn replay_seed(
+    fn replay_seed(
         &mut self,
         seed: i32,
         fixed_world: bool,
@@ -2921,7 +2910,7 @@ impl Station {
             if let Some(slot) = self.data.get_mut(enchantment::SEED_SLOT) {
                 *slot = seed;
             }
-            self.bookshelves = bookshelves;
+            self.replay_bookshelves = bookshelves;
         }
         if self.kind == Kind::Cartography {
             self.map_scale = map_scale;
@@ -3049,13 +3038,6 @@ pub(crate) fn prepare_replay(
         slots[index] = stack.clone();
     }
     station.load_player(&slots, 0);
-    if station.kind == Kind::Enchantment {
-        // 官方构造时把两条 clue 数组都填成 -1。
-        for index in 0..enchantment::OPTIONS {
-            station.data[enchantment::CLUE_SLOT + index] = -1;
-            station.data[enchantment::LEVEL_SLOT + index] = -1;
-        }
-    }
     for (index, value) in data.iter().enumerate() {
         if let Some(slot) = station.data.get_mut(index) {
             *slot = *value;
@@ -3472,15 +3454,6 @@ fn award_furnace_recipes(
     }
 }
 
-/// 砂轮取出结果时的经验和 `levelEvent(1042)`。重放没有 `in_world`，这里的表是空的。
-///
-/// Experience and `levelEvent(1042)` for a grindstone take. A replay has no `in_world`, so the
-/// list is empty.
-/// 数真实世界里的有效书架。
-fn refresh_bookshelves(region: &Region, pos: BlockPos) -> i32 {
-    enchantment::bookshelf_count(|at| region.chunks.block(at), pos)
-}
-
 /// `EnchantmentMenu.clickMenuButton` 附魔成功后的 `player.awardStat(Stats.ENCHANT_ITEM)`，
 /// 每次附魔记一次。
 ///
@@ -3700,9 +3673,6 @@ fn apply_click(
     station.creative = creative;
     station.experience_level = experience_level;
     station.load_player(&inv, selected);
-    if station.kind == Kind::Enchantment {
-        station.bookshelves = refresh_bookshelves(region, station.pos);
-    }
     pull_machine(region, station);
     station.set_limited(limited_for(region, id).as_ref());
     let mut maps = maps;
@@ -3738,6 +3708,13 @@ fn apply_click(
     if refused {
         station.send_all();
         return;
+    }
+    if !station.enchantment_changes.is_empty() {
+        station.suppress = true;
+        for stack in std::mem::take(&mut station.enchantment_changes) {
+            station.refresh_enchantment(&stack, Some(&region.chunks));
+        }
+        station.suppress = false;
     }
     for (slot, hash) in &packet.changed_slots {
         station.receive(*slot, hash.clone());
@@ -3825,7 +3802,6 @@ pub(crate) fn try_open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool
             .get(&id)
             .map(|player| player.enchantment_seed)
             .unwrap_or(0);
-        station.bookshelves = refresh_bookshelves(region, pos);
         if let Some(slot) = station.data.get_mut(enchantment::SEED_SLOT) {
             *slot = seed;
         }
@@ -4109,7 +4085,6 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
     };
     if let Some(station) = menu.station.as_mut() {
         if station.kind == Kind::Enchantment {
-            station.bookshelves = refresh_bookshelves(region, station.pos);
             if let Some(player) = region.players.get(&id) {
                 station.experience_level = player.experience.level;
             }
@@ -4117,37 +4092,39 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
             // 扣等级、从玩家随机源换新种子，再把 DataSlot 设成新种子。
             // Official calls `onEnchantmentPerformed` only when the list is
             // non-empty: deduct levels, draw a new seed, then set the DataSlot.
-            if station.enchantment_click_possible(button) {
-                if region.hook_mask & (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE) != 0
-                    && let Some(p) = region.players.get(&id)
-                {
-                    let mut next = p.experience;
-                    next.pay_enchantment(button + 1);
-                    if crate::plugin::experience_change(
-                        &mut region.plugins,
-                        region.global.time.0,
-                        p,
-                        next,
-                    ) {
-                        resend(region, id, station);
-                        region.menus.insert(id, menu);
-                        return;
+            if station.can_click_enchantment(button) {
+                let list = station.enchantment_selection(button);
+                if !list.is_empty() {
+                    if region.hook_mask & (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE) != 0
+                        && let Some(p) = region.players.get(&id)
+                    {
+                        let mut next = p.experience;
+                        next.pay_enchantment(button + 1);
+                        if crate::plugin::experience_change(
+                            &mut region.plugins,
+                            region.global.time.0,
+                            p,
+                            next,
+                        ) {
+                            resend(region, id, station);
+                            region.menus.insert(id, menu);
+                            return;
+                        }
                     }
+                    let seed = region
+                        .players
+                        .get_mut(&id)
+                        .map(|player| player.on_enchantment_performed(button + 1))
+                        .unwrap_or_else(|| {
+                            station
+                                .data
+                                .get(enchantment::SEED_SLOT)
+                                .copied()
+                                .unwrap_or(0)
+                        });
+                    station.click_enchantment(button, seed, &list, Some(&region.chunks));
                 }
-                let seed = region
-                    .players
-                    .get_mut(&id)
-                    .map(|player| player.on_enchantment_performed(button + 1))
-                    .unwrap_or_else(|| {
-                        station
-                            .data
-                            .get(enchantment::SEED_SLOT)
-                            .copied()
-                            .unwrap_or(0)
-                    });
-                if station.click_enchantment(button, seed) {
-                    station.broadcast();
-                }
+                station.broadcast();
             }
             roll_world_effects(region, id, station);
         } else if station.click_button(button) {
