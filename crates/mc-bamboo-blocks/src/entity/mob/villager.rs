@@ -1773,6 +1773,16 @@ pub fn release_poi_from_memories(
     let Some(gp) = memories.global_pos(memory) else {
         return;
     };
+    release_remembered_poi(me, ctx, gp, mask);
+}
+
+/// 归还前由持有目标区块的一方重查类型。 / The target column checks its current POI type.
+pub(super) fn release_remembered_poi(
+    me: &mut Entity,
+    ctx: &mut dyn crate::entity::ctx::EntityCtx,
+    gp: &GlobalPos,
+    mask: u32,
+) {
     if let Some(dimension) = mc_bamboo_core::DimId::from_key(&gp.dimension) {
         ctx.emit(
             crate::entity::ctx::Command::ReleaseRememberedPoi(RememberedPoi {

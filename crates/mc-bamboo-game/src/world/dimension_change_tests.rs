@@ -2287,3 +2287,56 @@ fn a_remembered_poi_ticket_survives_a_cold_column_release() {
         1
     );
 }
+
+#[test]
+fn stopping_a_potential_job_search_releases_the_remembered_column() {
+    use mc_bamboo_blocks::entity::{
+        ctx::PreciseCtx,
+        mob::brain::{
+            Activity,
+            memory::{MemoryType, MemoryValue},
+        },
+    };
+    use mc_bamboo_protocol::components::value::GlobalPos;
+
+    let (mut server, _) = precise_world();
+    let chunk = ChunkPos::new(0, 0);
+    load_in(&mut server, DimId::Nether, chunk);
+    let pos = BlockPos::new(1, 55, 2);
+    let home = mc_bamboo_data::poi::poi_type_id("home").unwrap();
+    let poi = &mut region_holding(&mut server, DimId::Overworld, chunk).poi;
+    poi.add(pos, home);
+    assert!(poi.take(|_| true, |_, p| p == pos, pos, 1).is_some());
+
+    let (mut level, ticks) = region_holding(&mut server, DimId::Nether, chunk).block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    let mut source = Entity::by_mob_type(MobType::Villager, Vec3::new(9.5, 65.0, 9.5));
+    let mut ctx = PreciseCtx::new(&mut world, source.id);
+    source.with_mob(|me, mob| {
+        let mut brain = mob.brain.take().unwrap();
+        brain.memories.set(
+            MemoryType::PotentialJobSite,
+            MemoryValue::GlobalPos(GlobalPos {
+                dimension: DimId::Overworld.key().into(),
+                pos,
+            }),
+        );
+        brain.set_active_activity_if_possible(Activity::Idle);
+        brain.tick(me, mob, &mut ctx);
+        assert!(
+            brain
+                .running_names()
+                .iter()
+                .any(|name| name == "GoToPotentialJobSite")
+        );
+        brain.stop_all(me, mob, &mut ctx);
+        assert!(!brain.memories.has(MemoryType::PotentialJobSite));
+    });
+    server.tick();
+    assert_eq!(
+        region_holding(&mut server, DimId::Overworld, chunk)
+            .poi
+            .free_tickets(pos),
+        1
+    );
+}
