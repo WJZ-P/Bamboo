@@ -35333,6 +35333,8 @@ public final class MobOracle {
              * their own inventory.
              */
             boolean menus;
+            /** 逐刻比血量、伤害类型和冻结元数据。 / Compare health, damage types and frozen entity data per tick. */
+            boolean freezeTrace;
             /**
              * 下雨：官方 `Level.isRainingAt` 照方块表算高度图，有顶棚的格子不下雨。
              *
@@ -35574,7 +35576,10 @@ public final class MobOracle {
         static final int MAIN = 0;
         static final int OFF = 1;
 
-        /** 往玩家身上放物品：`slot` 是 `main`、`off` 或 `hotbarN`。 / Give an item: `slot` is `main`, `off` or `hotbarN`. */
+        /**
+         * 往玩家身上放物品：`slot` 是 `main`、`off`、`hotbarN` 或装备槽名。
+         * Give an item: `slot` is `main`, `off`, `hotbarN` or an equipment slot name.
+         */
         static JsonObject give(JsonObject player, String slot, net.minecraft.world.item.Item item, int count) {
             JsonObject i = new JsonObject();
             i.addProperty("slot", slot);
@@ -35681,6 +35686,7 @@ public final class MobOracle {
             moreMounts(all);
             rideFollowups(all);
             fire(all);
+            freezing(all);
             goldenDandelion(all);
             hands(all);
             boatPickup(all);
@@ -36182,6 +36188,42 @@ public final class MobOracle {
             lava.player();
             lava.walkX(6, 0, 2.5, 64.0, 0.5, 0.5, 5);
             all.add(lava);
+        }
+
+        private static void freezing(List<Sc> all) {
+            Sc full = freezeScene("full_and_thaw", 315);
+            give(full.player(), "main", Items.LEATHER_CHESTPLATE, 1);
+            full.player(5.5, 64.0, 0.5, 90.0F, 0.0F);
+            full.teleport(240, 0, 4.5, 64.0, 0.5);
+            all.add(full);
+
+            Sc boundary = freezeScene("threshold_on_damage_tick", 84);
+            boundary.player().addProperty("frozen", 100);
+            boundary.teleport(80, 0, 4.5, 64.0, 0.5);
+            all.add(boundary);
+
+            Sc leather = freezeScene("leather", 151);
+            JsonObject dressed = leather.player();
+            dressed.addProperty("frozen", 140);
+            give(dressed, "chest", Items.LEATHER_CHESTPLATE, 1);
+            all.add(leather);
+
+            Sc peaceful = freezeScene("peaceful", 49);
+            peaceful.difficulty = 0;
+            peaceful.player().addProperty("frozen", 101);
+            all.add(peaceful);
+
+            Sc spectator = freezeScene("spectator", 45);
+            JsonObject watching = spectator.player();
+            watching.addProperty("mode", 3);
+            watching.addProperty("frozen", 9);
+            all.add(spectator);
+        }
+
+        private static Sc freezeScene(String name, int ticks) {
+            Sc scene = new Sc("freeze_" + name, ticks);
+            scene.freezeTrace = true;
+            return scene.block(2, 64, 0, Blocks.POWDER_SNOW.defaultBlockState()).watch(2, 64, 0);
         }
 
         /**
@@ -37421,10 +37463,14 @@ public final class MobOracle {
                     JsonObject item = element.getAsJsonObject();
                     String slot = item.get("slot").getAsString();
                     int selected = player.getInventory().getSelectedSlot();
-                    int index = slot.equals("main") ? selected
-                            : slot.equals("off") ? net.minecraft.world.entity.player.Inventory.SLOT_OFFHAND
-                            : selected + Integer.parseInt(slot.substring("hotbar".length()));
-                    player.getInventory().setItem(index, stack(item));
+                    if (slot.equals("main") || slot.equals("off") || slot.startsWith("hotbar")) {
+                        int index = slot.equals("main") ? selected
+                                : slot.equals("off") ? net.minecraft.world.entity.player.Inventory.SLOT_OFFHAND
+                                : selected + Integer.parseInt(slot.substring("hotbar".length()));
+                        player.getInventory().setItem(index, stack(item));
+                    } else {
+                        player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.byName(slot), stack(item));
+                    }
                 }
                 player.initInventoryMenu();
                 world.playersList().add(player);
@@ -37454,6 +37500,9 @@ public final class MobOracle {
             entities.forEach(tickList::add);
             put(ServerLevel.class, world, "entityTickList", tickList);
 
+            FreezeTrace freezeTrace = scene.freezeTrace ? new FreezeTrace(world, players, connections) : null;
+            JsonArray healths = new JsonArray();
+            JsonArray freezePackets = new JsonArray();
             Method tickPlayer = ServerGamePacketListenerImpl.class.getDeclaredMethod("tickPlayer");
             tickPlayer.setAccessible(true);
             world.gameEventLog.clear();
@@ -37635,6 +37684,11 @@ public final class MobOracle {
                         if (state.is(block)) state.tick(world, pos, world.getRandom());
                     });
                 }
+                // `ServerChunkCache.tick` 的追踪在实体和连接刻之前。场景的玩家在同一区块，
+                // 第一批区块发出后的第 2 刻开始互相追踪。
+                // `ServerChunkCache.tick` tracks entities before entity and connection ticks. The
+                // players share a chunk and start tracking one another on tick 2, after the first batch.
+                if (freezeTrace != null) freezeTrace.sync(tick);
                 // `ServerLevel.tick` 的实体段：没被移除的非乘客实体按进入世界的先后 tick，乘客跟着载具。
                 // The entity part of `ServerLevel.tick`: non-passenger entities tick in join order
                 // and passengers follow their vehicle.
@@ -37751,6 +37805,12 @@ public final class MobOracle {
                     world.snowflakeLog.clear();
                     snowflakes.add(flakes);
                 }
+                if (freezeTrace != null) {
+                    JsonArray health = new JsonArray();
+                    for (ServerPlayer player : players) health.add(player.getHealth());
+                    healths.add(health);
+                    freezePackets.add(freezeTrace.takePackets());
+                }
                 if (scene.menus) {
                     JsonArray open = new JsonArray();
                     for (ServerPlayer player : players) open.add(player.containerMenu.containerId);
@@ -37787,6 +37847,11 @@ public final class MobOracle {
                 row.add("sounds", sounds);
                 row.add("snowflakes", snowflakes);
             }
+            if (freezeTrace != null) {
+                row.addProperty("freezeTrace", true);
+                row.add("healths", healths);
+                row.add("freezePackets", freezePackets);
+            }
             if (scene.menus) row.add("menus", menus);
             if (scene.mobs) {
                 JsonArray hearRows = new JsonArray();
@@ -37799,6 +37864,101 @@ public final class MobOracle {
             if (scene.rain) row.addProperty("rain", true);
             if (scene.noGrief) row.addProperty("noGrief", true);
             return row + "\n";
+        }
+
+        /**
+         * 比每个连接收到的玩家伤害事件和冻结槽，不比较同包的其它槽。
+         *
+         * Compare every connection's player damage events and frozen data slot, leaving other
+         * slots in the same packet out of the comparison.
+         */
+        private static final class FreezeTrace {
+            private final List<ServerPlayer> players;
+            private final List<ServerEntity.Synchronizer> synchronizers = new ArrayList<>();
+            private final List<ServerEntity> trackers = new ArrayList<>();
+            private final List<java.util.Set<net.minecraft.server.network.ServerPlayerConnection>> viewers
+                    = new ArrayList<>();
+            private final List<List<int[]>> packets = new ArrayList<>();
+
+            @SuppressWarnings("unchecked")
+            FreezeTrace(FakeLevel world, List<ServerPlayer> players, List<RecordingListener> connections)
+                    throws Exception {
+                this.players = players;
+                ChunkMap map = world.chunkSource.chunkMap;
+                put(ChunkMap.class, map, "level", world);
+                var trackedType = Class.forName("net.minecraft.server.level.ChunkMap$TrackedEntity");
+                var constructor = trackedType.getDeclaredConstructor(ChunkMap.class, Entity.class, int.class,
+                        net.minecraft.world.entity.UpdateInterval.class, boolean.class);
+                constructor.setAccessible(true);
+                var damageTypes = world.registryAccess().lookupOrThrow(Registries.DAMAGE_TYPE);
+                int frozenIndex = ((net.minecraft.network.syncher.EntityDataAccessor<?>)
+                        readStatic(Entity.class, "DATA_TICKS_FROZEN")).id();
+                for (int i = 0; i < players.size(); i++) {
+                    ServerPlayer player = players.get(i);
+                    var type = player.getType();
+                    Object tracked = constructor.newInstance(map, player, type.clientTrackingRange() * 16,
+                            net.minecraft.world.entity.UpdateInterval.periodic(type.updateInterval()),
+                            type.trackDeltas());
+                    synchronizers.add((ServerEntity.Synchronizer) tracked);
+                    trackers.add((ServerEntity) get(trackedType, tracked, "serverEntity"));
+                    viewers.add((java.util.Set<net.minecraft.server.network.ServerPlayerConnection>)
+                            get(trackedType, tracked, "seenBy"));
+                    List<int[]> received = new ArrayList<>();
+                    packets.add(received);
+                    connections.get(i).bytes.filter = packet -> {
+                        if (packet instanceof net.minecraft.network.protocol.game.ClientboundDamageEventPacket damage) {
+                            int index = playerIndex(damage.entityId());
+                            if (index >= 0) received.add(new int[] {index, 0, damageTypes.getId(damage.sourceType().value())});
+                        } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket data) {
+                            int index = playerIndex(data.id());
+                            if (index >= 0) for (var value : data.packedItems()) {
+                                if (value.id() == frozenIndex) received.add(new int[] {index, 1, (int) value.value()});
+                            }
+                        }
+                        return false;
+                    };
+                }
+                world.packets = packet -> {
+                    if (packet instanceof net.minecraft.network.protocol.game.ClientboundDamageEventPacket damage) {
+                        int index = playerIndex(damage.entityId());
+                        if (index >= 0) synchronizers.get(index).sendToTrackingPlayersAndSelf(packet);
+                    }
+                };
+            }
+
+            private int playerIndex(int id) {
+                for (int i = 0; i < players.size(); i++) {
+                    if (players.get(i).getId() == id) return i;
+                }
+                return -1;
+            }
+
+            void sync(int tick) {
+                for (int i = 0; i < players.size(); i++) {
+                    ServerPlayer target = players.get(i);
+                    ServerEntity tracker = trackers.get(i);
+                    if (tick == 2) {
+                        for (ServerPlayer viewer : players) {
+                            if (viewer != target && target.broadcastToPlayer(viewer)) {
+                                viewers.get(i).add(viewer.connection);
+                                tracker.sendPairingData(viewer, viewer.connection::send);
+                            }
+                        }
+                    }
+                    tracker.sendChanges();
+                }
+            }
+
+            JsonArray takePackets() {
+                JsonArray row = new JsonArray();
+                for (List<int[]> received : packets) {
+                    JsonArray connection = new JsonArray();
+                    for (int[] packet : received) connection.add(spawnInts(packet));
+                    received.clear();
+                    row.add(connection);
+                }
+                return row;
+            }
         }
 
         private static InteractionHand hand(JsonObject action) {

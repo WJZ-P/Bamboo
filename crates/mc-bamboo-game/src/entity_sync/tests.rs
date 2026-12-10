@@ -794,6 +794,47 @@ fn metadata_that_went_back_to_the_sent_value_sends_nothing() {
 }
 
 #[test]
+fn frozen_ticks_send_to_self_and_observers_even_if_they_return_to_the_sent_value() {
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks::{AIR, POWDER_SNOW};
+
+    let mut stage = Stage::at(POSITION);
+    stage.skip_first_cycle();
+    let feet = BlockPos::containing(POSITION);
+    let frozen = frame(clientbound::SET_ENTITY_DATA, "07 07 01 01 ff");
+    stage.region.chunks.set_block(feet, POWDER_SNOW);
+    crate::player_move::finish_tick(&mut stage.region);
+    stage.step();
+    assert_eq!(
+        stage.take_received().as_slice(),
+        std::slice::from_ref(&frozen)
+    );
+    assert_eq!(stage.flush_own().as_slice(), std::slice::from_ref(&frozen));
+    assert_eq!(
+        parse_frames(&pairing_frames(stage.player()))[2],
+        frame(
+            clientbound::SET_ENTITY_DATA,
+            "07 07 01 01 09 03 41 a0 00 00 ff"
+        )
+    );
+
+    stage.region.chunks.set_block(feet, AIR);
+    crate::player_move::finish_tick(&mut stage.region);
+    stage.region.chunks.set_block(feet, POWDER_SNOW);
+    crate::player_move::finish_tick(&mut stage.region);
+    stage.step();
+    assert_eq!(
+        stage.take_received().as_slice(),
+        std::slice::from_ref(&frozen)
+    );
+    assert_eq!(stage.flush_own(), [frozen]);
+
+    stage.step();
+    assert!(stage.take_received().is_empty());
+    assert!(stage.flush_own().is_empty());
+}
+
+#[test]
 fn join_values_count_as_already_sent() {
     let mut stage = Stage::with_client(POSITION, left_handed_client());
 
