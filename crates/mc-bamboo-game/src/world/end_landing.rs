@@ -423,8 +423,16 @@ impl World {
                 if !transit.can_enter_portal(region, DimId::End) {
                     return Landing::Done;
                 }
-                let landing =
-                    self.move_player_to(from, id, DimId::End, platform_landing(true), yaw, pitch);
+                let landing = self.move_player_to(
+                    from,
+                    id,
+                    DimId::End,
+                    crate::dimension_change::DimensionTransition::absolute(
+                        platform_landing(true),
+                        yaw,
+                        pitch,
+                    ),
+                );
                 if matches!(landing, Landing::Done) {
                     self.play_portal_sound(id);
                 }
@@ -598,7 +606,12 @@ impl World {
             crate::command::snap_player(region, id, position, yaw, pitch);
             return Landing::Done;
         }
-        self.move_player_to(from, id, dim, position, yaw, pitch)
+        self.move_player_to(
+            from,
+            id,
+            dim,
+            crate::dimension_change::DimensionTransition::absolute(position, yaw, pitch),
+        )
     }
 
     /// 落地一个过末地传送门的实体（进末地或者出末地）；还要等时原样还回来。

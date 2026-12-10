@@ -430,11 +430,13 @@ fn move_across(
                 region,
                 id,
                 dim,
-                crate::dimension_change::TransitTarget::Exact {
-                    pos: absolute,
-                    yaw: wrap_degrees(yaw),
-                    pitch: pitch.clamp(-90.0, 90.0),
-                },
+                crate::dimension_change::TransitTarget::Exact(
+                    crate::dimension_change::DimensionTransition::absolute(
+                        absolute,
+                        wrap_degrees(yaw),
+                        pitch.clamp(-90.0, 90.0),
+                    ),
+                ),
             );
         }
         Target::World(uid) => {
@@ -456,11 +458,9 @@ fn move_across(
                 region,
                 uid,
                 dim,
-                crate::dimension_change::TransitTarget::Exact {
-                    pos: absolute,
-                    yaw,
-                    pitch,
-                },
+                crate::dimension_change::TransitTarget::Exact(
+                    crate::dimension_change::DimensionTransition::absolute(absolute, yaw, pitch),
+                ),
             );
         }
     }

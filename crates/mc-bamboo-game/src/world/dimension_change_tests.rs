@@ -842,6 +842,21 @@ fn respawn_portal_cooldown(frame: &Frame) -> i32 {
     read_varint(body, &mut at)
 }
 
+#[test]
+fn cross_dimension_command_preserves_the_last_portal_cooldown_tick() {
+    let (mut server, client) = precise_world();
+    player_mut(&mut server, client.id).portal.cooldown = 1;
+    let frames = run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp @s 2 70 2",
+    );
+    let respawn = frames_with_id(&frames, clientbound::RESPAWN);
+    assert_eq!(respawn.len(), 1);
+    assert_eq!(respawn_portal_cooldown(respawn[0]), 1);
+    assert_eq!(player_mut(&mut server, client.id).portal.cooldown, 1);
+}
+
 /// 走进下界传送门：重生包带 `handlePortal` 刚设上的冷却 10（`createCommonSpawnInfo` 用
 /// `getPortalCooldown()`），和服务端到达时的冷却一样。改坏确认：固定发 0 时这里是 0。
 ///

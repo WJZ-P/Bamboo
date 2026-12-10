@@ -369,11 +369,13 @@ impl<'a> BenchWorld<'a> {
                 continue;
             };
             if let Some(dim) = to.filter(|&dim| dim != region.dim) {
-                let target = crate::dimension_change::TransitTarget::Exact {
-                    pos: at,
-                    yaw: player.yaw,
-                    pitch: player.pitch,
-                };
+                let target = crate::dimension_change::TransitTarget::Exact(
+                    crate::dimension_change::DimensionTransition::absolute(
+                        at,
+                        player.yaw,
+                        player.pitch,
+                    ),
+                );
                 crate::dimension_change::request(region, id, dim, target);
             } else {
                 crate::command::place_player(region, id, at);

@@ -102,6 +102,29 @@ pub(crate) fn broken(which: TransitBreak) -> bool {
     TRANSIT_BREAK.with(|cell| cell.get() == Some(which))
 }
 
+/// 已解析的跨维度落点。命令发起时读取玩家的传送门冷却，落地成功时才恢复。
+/// A resolved dimension transition. A command captures the player's portal cooldown
+/// when issued and restores it only on arrival.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DimensionTransition {
+    pub(crate) pos: Vec3,
+    pub(crate) yaw: f32,
+    pub(crate) pitch: f32,
+    portal_cooldown: Option<i32>,
+}
+
+impl DimensionTransition {
+    /// 绝对坐标和朝向。 / Absolute position and rotation.
+    pub(crate) fn absolute(pos: Vec3, yaw: f32, pitch: f32) -> Self {
+        Self {
+            pos,
+            yaw,
+            pitch,
+            portal_cooldown: None,
+        }
+    }
+}
+
 /// 在途的人或物要去哪（设计稿 3.4 的 `target`）。
 ///
 /// Where a traveller is going (design 3.4's `target`).
@@ -110,7 +133,7 @@ pub(crate) enum TransitTarget {
     /// 精确的位置和朝向：`/tp`、`/execute in … tp`、珍珠。
     ///
     /// An exact position and facing: `/tp`, `/execute in … tp`, pearls.
-    Exact { pos: Vec3, yaw: f32, pitch: f32 },
+    Exact(DimensionTransition),
     /// 死亡重生：重生点在别的维度（`PlayerList.respawn` 按 `RespawnConfig` 的维度找床 /
     /// 重生锚，找不到用世界出生点）。主控在目标维度上解析位置。
     ///
@@ -182,7 +205,10 @@ pub(crate) struct DimensionRequest {
 ///
 /// Record a dimension-change request on the island (commands, respawn). The
 /// player stays on this island until the master moves them at the tick tail.
-pub(crate) fn request(region: &mut Region, player: PlayerId, to: DimId, target: TransitTarget) {
+pub(crate) fn request(region: &mut Region, player: PlayerId, to: DimId, mut target: TransitTarget) {
+    if let TransitTarget::Exact(transition) = &mut target {
+        transition.portal_cooldown = region.players.get(&player).map(|p| p.portal.cooldown);
+    }
     request_portal(region, player, to, target, false);
 }
 
@@ -306,14 +332,21 @@ pub(crate) fn arrive(
     region: &mut Region,
     id: PlayerId,
     from: DimId,
-    position: Vec3,
-    yaw: f32,
-    pitch: f32,
+    transition: DimensionTransition,
 ) {
+    let DimensionTransition {
+        pos: position,
+        yaw,
+        pitch,
+        portal_cooldown,
+    } = transition;
     let to = region.dim;
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
+    if let Some(cooldown) = portal_cooldown {
+        player.portal.cooldown = cooldown;
+    }
     // `ServerPlayer.teleport`：主世界 → 下界时，换位置之前记下 `enteredNetherPosition`。
     // `ServerPlayer.teleport`: overworld → nether records
     // `enteredNetherPosition` before the position changes.

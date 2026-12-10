@@ -128,7 +128,9 @@ pub(crate) fn spectate(
                 here,
                 player,
                 to,
-                crate::dimension_change::TransitTarget::Exact { pos, yaw, pitch },
+                crate::dimension_change::TransitTarget::Exact(
+                    crate::dimension_change::DimensionTransition::absolute(pos, yaw, pitch),
+                ),
             );
         }
         _ => crate::camera::set_camera(here, player, target.map(entity_id)),
