@@ -3523,6 +3523,11 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn release_remembered_poi(&mut self, poi: crate::entity::mob::villager::RememberedPoi) {
+        self.fact_write(poi.pos, 40, (poi.dimension, poi.mask));
+        self.level.release_remembered_poi(poi);
+    }
+
     fn poi_release(&mut self, pos: BlockPos) -> bool {
         let value = self.level.poi_release(pos);
         self.fact_write(pos, 40, value);

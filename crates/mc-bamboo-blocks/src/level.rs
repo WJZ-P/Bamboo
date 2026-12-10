@@ -2187,6 +2187,17 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// 向记忆所在的维度归还村民的票。 / Return a villager's ticket in its remembered dimension.
+    fn release_remembered_poi(&mut self, poi: crate::entity::mob::villager::RememberedPoi) {
+        if self.dimension().dim == poi.dimension
+            && self
+                .poi_type_at(poi.pos)
+                .is_some_and(|kind| poi.matches(kind))
+        {
+            self.poi_release(poi.pos);
+        }
+    }
+
     /// `ServerLevel.sectionsToVillage(SectionPos.of(pos))`。默认 7（不可达）。
     fn poi_sections_to_village(&self, _pos: BlockPos) -> i32 {
         7
