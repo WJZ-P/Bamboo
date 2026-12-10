@@ -521,3 +521,120 @@ impl Report {
         }
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ConversionLinkCase {
+    name: String,
+    link: String,
+    removed: bool,
+    peers: [i32; 5],
+    age: Option<i32>,
+    events: Vec<String>,
+}
+
+impl Report {
+    pub(super) fn replay_conversion_link(&mut self, case: &ConversionLinkCase) {
+        use mc_bamboo_blocks::entity::mob::{leash, thunder};
+
+        self.cases += 1;
+        let mut level = super::arrow_deflect::projectile_level(FIRST_ID);
+        level.facts.difficulty = 1;
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let tick_world = case.link == "expiring_passenger";
+        if tick_world {
+            let bolt = world.spawn_entity(lightning::entity(Vec3::new(0.5, 64.0, 0.5), false));
+            world.with_entity_mut(bolt, &mut |e| {
+                if let EntityKind::LightningBolt(state) = &mut e.kind {
+                    state.flashes = 0;
+                    state.life = 2;
+                }
+            });
+        }
+        let pig = world.spawn_entity(Entity::by_mob_type(MobType::Pig, Vec3::new(0.5, 64.0, 0.5)));
+        let pos = Vec3::new(1.5, 64.0, 0.5);
+        let other = world.spawn_entity(if case.link == "minecart" {
+            Entity::minecart(MinecartKind::Rideable, pos)
+        } else if tick_world {
+            let mut item = Entity::ground_item(
+                Vec3::new(18.0, 64.0, 0.5),
+                ItemStack::new(mc_bamboo_data::items::APPLE, 1),
+            );
+            item.ground_mut().unwrap().age = 5999;
+            item
+        } else {
+            Entity::by_mob_type(MobType::Chicken, pos)
+        });
+        match case.link.as_str() {
+            "minecart" => assert!(world.start_riding(pig, other)),
+            "passenger" | "expiring_passenger" => assert!(world.start_riding(other, pig)),
+            "leash" => {
+                let uuid = world.entity(other).unwrap().uuid;
+                world.with_entity_mut(pig, &mut |e| {
+                    e.with_mob(|_, mob| {
+                        leash::set_leashed_to(mob, other, leash::LeashDelayed::Entity(uuid))
+                    });
+                });
+            }
+            _ => unreachable!(),
+        }
+        world
+            .level_mut()
+            .game_event_listeners_mut()
+            .unwrap()
+            .observed = Some(Vec::new());
+        if tick_world {
+            world.tick_entities();
+        } else {
+            assert!(thunder::pig_to_zombified_piglin(&mut world, pig));
+        }
+        let target = world.entity(other + 1).unwrap();
+        let other = world.entity(other);
+        if let Some(expected) = case.age {
+            self.steps += 1;
+            let age = other
+                .as_ref()
+                .and_then(Entity::ground)
+                .map_or(-1, |item| item.age);
+            if expected != age {
+                self.mismatch(format!(
+                    "{} age: official {expected}, bamboo {age}",
+                    case.name
+                ));
+            }
+        }
+        let peers = [
+            target.vehicle,
+            target.passengers.first().copied(),
+            leash::leash_holder(target.kind.mob().unwrap()),
+            other.as_ref().and_then(|e| e.vehicle),
+            other.as_ref().and_then(|e| e.passengers.first().copied()),
+        ]
+        .map(|id| id.unwrap_or(-1));
+        self.steps += 1;
+        let removed = world.entity(pig).is_none_or(|e| e.removed);
+        if (removed, peers) != (case.removed, case.peers) {
+            self.mismatch(format!(
+                "{} removed/peers: official {:?}, bamboo {:?}",
+                case.name,
+                (case.removed, case.peers),
+                (removed, peers)
+            ));
+        }
+        let events: Vec<_> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap()
+            .into_iter()
+            .map(|(event, at, ctx)| super::game_event_line(event, at, &ctx))
+            .collect();
+        self.steps += 1;
+        if events != case.events {
+            self.mismatch(format!(
+                "{} events: official {:?}, bamboo {events:?}",
+                case.name, case.events
+            ));
+        }
+    }
+}

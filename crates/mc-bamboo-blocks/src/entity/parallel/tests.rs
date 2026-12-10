@@ -2661,3 +2661,40 @@ fn a_vehicle_dying_under_a_rider_posts_the_riders_dismount_in_both_drivers() {
         assert_eq!(dismounts(&mut level), expected, "threads {threads}");
     }
 }
+
+/// 闪电先于载具转化时，已移交的乘客等新载具下一刻才 tick。
+/// A transferred passenger first ticks with its new vehicle on the next tick.
+#[test]
+fn a_passenger_stays_alive_when_lightning_converts_its_vehicle_before_its_tick() {
+    use crate::entity::{lightning, mob::MobType};
+
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let pos = Vec3::new(0.5, 65.0, 0.5);
+    let bolt = world.spawn_entity(lightning::entity(pos, false));
+    world.with_entity_mut(bolt, &mut |e| {
+        if let crate::entity::EntityKind::LightningBolt(state) = &mut e.kind {
+            state.flashes = 0;
+            state.life = 2;
+        }
+    });
+    let pig = world.spawn_entity(Entity::by_mob_type(MobType::Pig, pos));
+    let item = world.spawn_entity(Entity::ground_item(
+        Vec3::new(18.0, 65.0, 0.5),
+        ItemStack::new(mc_bamboo_data::items::APPLE, 1),
+    ));
+    world.with_entity_mut(item, &mut |e| e.ground_mut().unwrap().age = 5999);
+    assert!(world.start_riding(item, pig));
+
+    tick_entities_parallel(&flat_blocks(), &mut world, &InlineExecutor);
+    let converted = world.entity(item + 1).expect("雷击转化生成了新生物");
+    assert_eq!(
+        converted.kind.mob().unwrap().mob_type,
+        MobType::ZombifiedPiglin
+    );
+    let rider = world
+        .entity(item)
+        .map(|e| (e.vehicle, e.ground().unwrap().age));
+    assert_eq!(rider, Some((Some(converted.id), 5999)));
+}
