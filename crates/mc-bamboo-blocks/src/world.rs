@@ -1000,10 +1000,10 @@ impl<'a> World<'a> {
     }
 
     /// 同 [`World::hurt_player_from_mob`]，另外交回玩家举盾挡下时要给攻击者
-    /// `blockedByItem` 的事实（只有当场落地的精确驱动才有）。
+    /// `blockedByItem` 的事实（当场结算玩家伤害时可用）。
     ///
     /// Like [`World::hurt_player_from_mob`], also returning what the attacker's
-    /// `blockedByItem` needs when the player's shield stopped the blow (precise driver only).
+    /// `blockedByItem` needs when the player's shield stopped a blow resolved on the spot.
     pub fn hurt_player_blocked(
         &mut self,
         target: crate::entity::EntityUid,

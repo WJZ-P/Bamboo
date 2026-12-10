@@ -5106,7 +5106,6 @@ pub(crate) fn do_hurt_target(
     source.attacker = Some(me.id);
     source.direct = Some(me.id);
     source.attacker_uuid = Some(me.uuid);
-    source.remember_melee_victim = true;
     source.post_attack = super::PostAttack::OnHurt;
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
@@ -5198,14 +5197,7 @@ impl MeleeHit {
                         self.source = self.source.with_villager_conversion_roll(me.random.next_boolean());
                     }
                 }
-                crate::entity::ctx::land_hurt_mob(
-                    ctx.into_world(),
-                    me,
-                    target,
-                    self.source,
-                    self.amount,
-                    None,
-                )
+                world.hurt_mob(target, self.source, self.amount)
             }
         };
         let mut ctx = PreciseCtx::new(world, me.id);
@@ -5260,6 +5252,9 @@ impl MeleeHit {
             });
         }
         crate::entity::post_attack::after_held_hit(me, mob, ctx, self.victim, &self.source);
+        if self.lift.is_none() && mob.mob_type != MobType::Bee {
+            me.last_hurt_mob = Some((target, me.tick_count));
+        }
         match mob.mob_type {
             MobType::Axolotl => play_sound(me, mob, "minecraft:entity.axolotl.attack", 1.0, 1.0),
             MobType::Dolphin => play_sound(me, mob, "minecraft:entity.dolphin.attack", 1.0, 1.0),

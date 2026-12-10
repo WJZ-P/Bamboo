@@ -30,6 +30,9 @@ struct Hit {
     attacker_position: Vec3,
     attacker_delta: Vec3,
     attacker_random: JavaRandom,
+    world_random_seed: i64,
+    anger_at_player: bool,
+    targeting_player: bool,
     remembered_target: bool,
     has_stung: bool,
     time_since_sting: i32,
@@ -162,6 +165,7 @@ fn attack_with(
     client.take_frames();
     let uid = server.spawn_entity(attacker);
     server.tick();
+    let world_random_seed = server.region().random.source().seed();
     let attacker = server.region().entities.get(uid).unwrap();
     let mob = attacker.kind.mob().unwrap();
     let nearby_lift = nearby
@@ -201,6 +205,9 @@ fn attack_with(
         attacker_position: attacker.position,
         attacker_delta: attacker.delta,
         attacker_random: attacker.random,
+        world_random_seed,
+        anger_at_player: mob.anger.target == Some(*client.uuid.as_bytes()),
+        targeting_player: mob.target == Some(client.id.0),
         remembered_target: attacker
             .last_hurt_mob
             .is_some_and(|(id, _)| id == client.id.0),
@@ -214,7 +221,10 @@ fn compare(kind: MobType, defense: Defense) {
     let parallel = attack(kind, 4, defense, false);
     let landed = defense == Defense::None;
     assert_eq!(precise.health < 20.0, landed, "{kind:?} {precise:?}");
-    let records = !matches!(kind, MobType::Hoglin | MobType::Zoglin | MobType::IronGolem);
+    let records = !matches!(
+        kind,
+        MobType::Hoglin | MobType::Zoglin | MobType::IronGolem | MobType::Bee
+    );
     assert_eq!(precise.remembered_target, landed && records);
     assert_eq!(precise.withered, landed && kind == MobType::WitherSkeleton);
     assert_eq!(precise.hungry, landed && kind == MobType::Husk);
@@ -223,6 +233,8 @@ fn compare(kind: MobType, defense: Defense) {
         landed && matches!(kind, MobType::Bee | MobType::CaveSpider)
     );
     if kind == MobType::Bee {
+        assert_eq!(precise.anger_at_player, !landed);
+        assert_eq!(precise.targeting_player, !landed);
         assert_eq!(
             (precise.has_stung, precise.time_since_sting),
             (landed, i32::from(landed))
@@ -344,6 +356,7 @@ fn mob_melee_on_the_last_invulnerable_tick() {
 
 struct MobHit {
     health: f32,
+    attacker_delta: Vec3,
     victim_delta: Vec3,
     victim_fire: i32,
     stinger_metadata: bool,
@@ -353,6 +366,15 @@ struct MobHit {
 }
 
 fn attack_cow(kind: MobType, threads: usize, refused: bool) -> MobHit {
+    attack_cow_with(kind, threads, refused, |_, _| {})
+}
+
+fn attack_cow_with(
+    kind: MobType,
+    threads: usize,
+    refused: bool,
+    equip: impl FnOnce(&mut Entity, &mut mc_bamboo_blocks::entity::mob::Mob),
+) -> MobHit {
     let (mut server, client) = scene(threads);
     let position = server
         .player(&client)
@@ -385,6 +407,7 @@ fn attack_cow(kind: MobType, threads: usize, refused: bool) -> MobHit {
             mob.anger.target = Some(victim_uuid);
         }
     });
+    attacker.with_mob(equip);
     let attacker = server.spawn_entity(attacker);
     client.take_frames();
     server.tick();
@@ -393,6 +416,7 @@ fn attack_cow(kind: MobType, threads: usize, refused: bool) -> MobHit {
     let cow = server.region().entities.get(victim).unwrap();
     let frames = client.take_frames();
     MobHit {
+        attacker_delta: attacker.delta,
         stinger_metadata: sent_stinger(&frames, victim),
         health: cow.kind.mob().unwrap().health,
         victim_delta: cow.delta,
@@ -437,6 +461,28 @@ fn mob_hit_effects_follow_the_committed_damage() {
                     assert_eq!(hit.victim_delta.y > 0.3, landed);
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn extra_knockback_and_attacker_slowdown_require_accepted_mob_damage() {
+    for threads in [0, 4] {
+        for refused in [true, false] {
+            let attack = |strength| {
+                attack_cow_with(MobType::Panda, threads, refused, |me, mob| {
+                    me.delta.x = 0.1;
+                    mob.attributes.set_base(
+                        mc_bamboo_data::registries::attribute::ATTACK_KNOCKBACK,
+                        strength,
+                    );
+                })
+            };
+            let normal = attack(0.0);
+            let extra = attack(2.0);
+            assert_eq!(extra.health < 80.0, !refused);
+            assert_eq!(normal.attacker_delta == extra.attacker_delta, refused);
+            assert_eq!(normal.victim_delta == extra.victim_delta, refused);
         }
     }
 }

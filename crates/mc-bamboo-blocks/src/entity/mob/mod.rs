@@ -3414,9 +3414,6 @@ pub struct DamageSource {
     /// The direct entity is an arrow with a positive pierce level: `applyItemBlocking`
     /// returns 0 for it, so a shield cannot stop it.
     pub direct_piercing: bool,
-    /// 普通近战在伤害成立后记住目标，缓冲的命令也在实际结算时更新。
-    /// Base melee attacks remember their victim after damage resolves.
-    pub remember_melee_victim: bool,
     /// 直接实体是 `AbstractThrownPotion` 时，药水在不在 `hurts_water_sensitive_entities`
     /// 标签里；不是投掷药水时为 `None`。末影人按它走 `hurtWithCleanWater`。
     ///
@@ -3506,7 +3503,6 @@ impl DamageSource {
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
-            remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
             post_attack: PostAttack::No,
@@ -3652,7 +3648,6 @@ impl DamageSource {
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
-            remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
             post_attack: PostAttack::No,

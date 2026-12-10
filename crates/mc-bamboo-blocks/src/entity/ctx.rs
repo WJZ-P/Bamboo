@@ -2287,11 +2287,7 @@ pub enum Command {
         push: mc_bamboo_core::Vec3,
     },
     /// `LivingEntity.causeExtraKnockback` 给受害者补的那一次 `knockback`。
-    /// 伤害在 [`Command::HurtPlayer`] / [`Command::HurtMob`] 里落地之后才轮到它，
-    /// 所以单独排一条命令，保持官方的先后顺序。
-    ///
-    /// The extra `knockback` from `LivingEntity.causeExtraKnockback`, queued after
-    /// the damage command so the official order is preserved.
+    /// 普通近战在受理伤害之后施加。 / Ordinary melee applies this after damage is accepted.
     ExtraKnockback {
         target: EntityUid,
         player: bool,
@@ -3794,9 +3790,6 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             amount,
         } => {
             let hurt = super::mob::living::apply_hurt_player(world, me, target, source, amount);
-            if hurt && source.remember_melee_victim {
-                me.last_hurt_mob = Some((target, me.tick_count));
-            }
             // 当场落地了才读得到玩家的装备；延后的伤害带着 `post_attack`，由游戏层补跑。
             // The player's equipment is readable only when the hit landed now; a deferred hit
             // carries `post_attack` and the game layer runs it.
@@ -3840,12 +3833,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             amount,
             on_hit,
         } => {
-            // 并行驱动落地生物近战：攻击者这时整个拿在手里，命中后的附魔效果当场补跑
-            // （官方排在额外击退之后，这里排在它前面，同一刻内的性能模式差异）。
-            // The parallel commit of a mob melee hit: the attacker is held whole here, so the
-            // post-attack enchantment effects run now (vanilla runs them after the extra
-            // knockback; this runs them before it, a same-tick performance-mode difference).
-            let hurt = land_hurt_mob(world, me, target, source, amount, on_hit);
+            let hurt = land_hurt_mob(world, target, source, amount, on_hit);
             if source.post_attack.runs(hurt) {
                 super::post_attack::after_command_hit(
                     me,
@@ -4717,16 +4705,11 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         target: EntityUid,
         source: crate::entity::mob::DamageSource,
         amount: f32,
-        me: &mut Entity,
+        _me: &mut Entity,
         attacker: &EntityPublic,
     ) -> (bool, Option<crate::level::ItemBlocked>) {
-        let hit = self
-            .world
-            .hurt_player_blocked(target, source, amount, Some(attacker));
-        if hit.0 && source.remember_melee_victim {
-            me.last_hurt_mob = Some((target, me.tick_count));
-        }
-        hit
+        self.world
+            .hurt_player_blocked(target, source, amount, Some(attacker))
     }
 
     fn hurt_mob_now(
@@ -4735,11 +4718,9 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         source: crate::entity::mob::DamageSource,
         amount: f32,
         on_hit: Option<super::mob::effects::EffectInstance>,
-        me: &mut Entity,
+        _me: &mut Entity,
     ) -> Option<bool> {
-        Some(land_hurt_mob(
-            self.world, me, target, source, amount, on_hit,
-        ))
+        Some(land_hurt_mob(self.world, target, source, amount, on_hit))
     }
 
     fn with_world(&mut self, run: &mut dyn FnMut(&mut World<'_>)) -> bool {
@@ -4748,13 +4729,9 @@ impl EntityCtx for PreciseCtx<'_, '_> {
     }
 }
 
-/// [`Command::HurtMob`] 的伤害部分：`hurtServer`，打中时记 `lastHurtMob`、挂近战附带的效果。
-///
-/// The damage part of [`Command::HurtMob`]: `hurtServer`, then on a hit `lastHurtMob` and the
-/// melee's attached effect.
-pub(super) fn land_hurt_mob(
+/// 给受理的生物伤害施加随附效果。 / Apply the attached effect when mob damage lands.
+fn land_hurt_mob(
     world: &mut World<'_>,
-    me: &mut Entity,
     target: EntityUid,
     source: crate::entity::mob::DamageSource,
     amount: f32,
@@ -4762,9 +4739,6 @@ pub(super) fn land_hurt_mob(
 ) -> bool {
     if !world.hurt_mob(target, source, amount) {
         return false;
-    }
-    if source.remember_melee_victim {
-        me.last_hurt_mob = Some((target, me.tick_count));
     }
     if let Some(effect) = on_hit {
         world.give_mob_effect(target, effect);

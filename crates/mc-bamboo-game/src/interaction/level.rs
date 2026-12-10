@@ -156,9 +156,10 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) partition_profiler: Option<&'a crate::profiler::Profiler>,
     /// `halo = 1 / 2` 两套划分，观察点据此判断触发碰到的区块在不在范围内。
     pub(crate) partitions: &'a [crate::region::partition::Partition],
-    /// 精确驱动的实体循环额外借出的玩家那一半；有它时生物打玩家当场落地，
-    /// 没有时（方块逻辑、并行驱动的落地阶段）记成延后的效果。
+    /// 允许当场结算玩家伤害的连接和状态。 / Connections and state for immediate player damage.
     pub(crate) player_side: Option<PlayerSide<'a>>,
+    /// 并行提交时暂存，运行玩家近战时移入 player_side。
+    /// Parked during parallel commit and lent to player melee.
     pub(crate) melee_player_side: Option<PlayerSide<'a>>,
 }
 
