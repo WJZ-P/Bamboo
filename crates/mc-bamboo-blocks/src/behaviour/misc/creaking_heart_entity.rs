@@ -350,7 +350,8 @@ impl CreakingHeartEntity {
             let mut entity = world.prepare_entity(Entity::by_mob_type(MobType::Creaking, position));
             entity.with_mob(|_, mob| mob_creaking::bind(mob, self.pos));
             let uuid = entity.uuid;
-            let id = world.add_prepared_entity(entity);
+            let id = world
+                .add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon);
             // `CreakingHeartBlockEntity.spawnProtector`：生成嘎枝后发 `ENTITY_PLACE`。
             // `CreakingHeartBlockEntity.spawnProtector`: emit `ENTITY_PLACE` from the spawned creaking.
             world.game_event_with_entity(

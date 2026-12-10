@@ -190,7 +190,7 @@ pub(super) fn set_age(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, a
         },
         me,
     );
-    me.discard();
+    me.discard_with_reason(crate::entity::hooks::RemoveReason::Conversion);
 }
 
 /// 落地 [`Command::TadpoleGrowUp`]：造一只青蛙，按 `ConversionType.SINGLE` 搬状态（不带
@@ -219,7 +219,7 @@ pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) {
     if let Some(position) = crate::entity::resize::fudge_position(world, &frog, me.dimensions) {
         frog.position = position;
     }
-    world.add_prepared_entity(frog);
+    world.add_prepared_entity_with_reason(frog, crate::entity::hooks::SpawnReason::Conversion);
 }
 
 /// `Tadpole.mobInteract` 里桶之前的两支：喂粘液球催熟，金蒲公英锁住 / 解开年龄。

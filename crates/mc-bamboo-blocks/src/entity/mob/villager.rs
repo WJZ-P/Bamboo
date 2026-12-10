@@ -558,7 +558,7 @@ pub(crate) fn apply_birth(world: &mut World, birth: Birth) {
             );
         }
     });
-    world.add_prepared_entity(child);
+    world.add_prepared_entity_with_reason(child, crate::entity::hooks::SpawnReason::Breeding);
 }
 
 /// [`crate::entity::ctx::Command::SpawnSummonedGolem`] 的内容：落点和 tick 里已经取好的

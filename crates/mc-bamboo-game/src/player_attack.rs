@@ -3591,6 +3591,12 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         if !dism && !knock && !dmg {
             continue;
         }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0
+            && crate::plugin::attack_entity(region, id, hit.id)
+        {
+            remembered.pop();
+            continue;
+        }
         let plan = KineticHitPlan {
             dmg_amt: base as f32 + mth::floor(rel * f64::from(spec.damage_multiplier)) as f32,
             damage: dmg,

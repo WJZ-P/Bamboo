@@ -126,7 +126,11 @@ pub(crate) fn spawn_from_egg(
         }
     });
     let child_at = child.block_position();
-    let uid = world.add_prepared_entity(child);
+    let uid =
+        world.add_prepared_entity_with_reason(child, crate::entity::hooks::SpawnReason::SpawnEgg);
+    if uid < 0 {
+        return Some(MobInteraction::pass());
+    }
     // `Mob.onOffspringSpawnedFromEgg` 在幼崽入世界后调用。
     // `Mob.onOffspringSpawnedFromEgg` runs after adding the child.
     if kind.is_zombie() {

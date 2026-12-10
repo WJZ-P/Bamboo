@@ -49,7 +49,7 @@ fn spawn_tadpoles(world: &mut World, pos: BlockPos) {
             0.0,
         );
         tadpole.with_mob(|_, mob| mob.persistence_required = true);
-        world.add_prepared_entity(tadpole);
+        world.add_prepared_entity_with_reason(tadpole, crate::entity::hooks::SpawnReason::Breeding);
     }
 }
 

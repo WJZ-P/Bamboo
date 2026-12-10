@@ -89,6 +89,7 @@ pub(super) fn subject_event<E: Event>(
 ) -> bool {
     let Some(local) = local else { return false };
     let mut call = Call {
+        local: Some(&local.bridge),
         access: Access::Subject(player),
         now,
         effects: Vec::new(),

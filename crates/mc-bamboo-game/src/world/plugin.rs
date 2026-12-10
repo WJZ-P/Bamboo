@@ -26,6 +26,13 @@ impl World {
         };
         for island in self.islands.parked_mut() {
             install(&mut island.region);
+            island
+                .region
+                .plugins
+                .as_ref()
+                .unwrap()
+                .bridge
+                .set_identity(island.region.global.seed, island.id);
         }
         if let Some(r) = self.islands.blueprint_region_mut() {
             install(r);
@@ -148,6 +155,30 @@ impl World {
                             .filter(|&id| self.islands.contains(id) && !self.islands.is_parked(id))
                     };
                     (parked.or_else(away), 0)
+                }
+                Target::Entity(uuid) => {
+                    let bytes = *uuid::Uuid::from_u64_pair(uuid.high, uuid.low).as_bytes();
+                    let found = self.islands.parked().find_map(|island| {
+                        let store = &island.region.entities;
+                        let uid = store.uid_by_uuid(&bytes)?;
+                        store.public_at(uid).filter(|e| !e.removed)?;
+                        Some((island.id, crate::plugin::handle(PlayerId(uid))))
+                    });
+                    if let Some((id, handle)) = found {
+                        (Some(id), handle)
+                    } else if !self.islands.away_ids().is_empty()
+                        || self
+                            .master
+                            .dim_transits
+                            .departures
+                            .iter()
+                            .any(|d| d.rows.iter().any(|row| row.public.uuid == bytes))
+                    {
+                        self.master.global.plugin_timers.queue.insert(key, task);
+                        continue;
+                    } else {
+                        (None, 0)
+                    }
                 }
                 Target::Player(uuid) | Target::Arrival(uuid, _) => {
                     let player = self

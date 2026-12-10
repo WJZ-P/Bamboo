@@ -77,7 +77,8 @@ pub(crate) fn reinforce(
             m.target = valid.then_some(target);
         });
         super::spawn::finalize_spawn(world, kind, &mut callee, SpawnReason::Reinforcement);
-        let uid = world.add_prepared_entity(callee);
+        let uid = world
+            .add_prepared_entity_with_reason(callee, crate::entity::hooks::SpawnReason::Summon);
         world.finish_jockeys(uid);
         const CALLER: &str = "minecraft:reinforcement_caller_charge";
         let previous = mob

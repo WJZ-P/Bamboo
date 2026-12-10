@@ -145,7 +145,7 @@ pub(super) fn tick_freezing(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         },
         me,
     );
-    me.discard();
+    me.discard_with_reason(crate::entity::hooks::RemoveReason::Conversion);
 }
 
 /// 落地 [`crate::entity::ctx::Command::ConvertMob`]：`Mob.convertTo(type,
@@ -288,7 +288,7 @@ pub(crate) fn apply_convert(
         // left-handedness. The game layer uses the starter UUID for the trigger.
     }
     let pos = entity.block_position();
-    world.add_prepared_entity(entity);
+    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Conversion);
     if !from.silent && level_event != NO_LEVEL_EVENT {
         world.push_effect(crate::Effect::LevelEvent {
             event: level_event,
@@ -701,6 +701,6 @@ pub(crate) fn zombie_killed_villager(
     // 的死亡动画也不该再跑。
     // `ConversionType.SINGLE` discards the source in `convertTo`; the death
     // animation after `die` does not run either.
-    me.discard();
+    me.discard_with_reason(crate::entity::hooks::RemoveReason::Conversion);
     true
 }

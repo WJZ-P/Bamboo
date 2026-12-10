@@ -10,6 +10,7 @@ pub(crate) struct EntityBridge {
     now: AtomicI64,
     lease: Mutex<Option<Arc<Lease>>>,
     effects: Mutex<Vec<GlobalEffect>>,
+    pub(super) state: Mutex<super::island_state::IslandState>,
 }
 impl EntityBridge {
     pub(super) fn new(session: Arc<Session>) -> Self {
@@ -18,6 +19,7 @@ impl EntityBridge {
             now: AtomicI64::new(0),
             lease: Mutex::default(),
             effects: Mutex::default(),
+            state: Mutex::default(),
         }
     }
     pub(crate) fn set_tick(&self, now: i64) {
@@ -34,9 +36,23 @@ impl EntityBridge {
     pub(crate) fn take(&self) -> Vec<GlobalEffect> {
         std::mem::take(&mut *self.effects.lock().unwrap())
     }
+    pub(crate) fn set_identity(&self, seed: i64, id: u32) {
+        self.state.lock().unwrap().set_identity(seed, id);
+    }
+    pub(super) fn random(&self, plugin: usize) -> Result<u64, Status> {
+        let id = self
+            .session
+            .hooks
+            .plugins()
+            .get(plugin)
+            .ok_or(Status::INVALID)?
+            .id();
+        Ok(self.state.lock().unwrap().random(plugin, id))
+    }
     fn dispatch<E: Event>(&self, subject: abi::EntitySubject, mut e: E) -> bool {
         let lease = self.lease.lock().unwrap().clone();
         let mut ctx = Call {
+            local: Some(self),
             access: Access::Entity(subject),
             now: self.now.load(Ordering::Relaxed),
             effects: Vec::new(),
@@ -95,6 +111,10 @@ pub(super) fn subject(dim: DimId, event: Subject) -> abi::EntitySubject {
         },
     }
 }
+fn attacker_uuid(id: Option<[u8; 16]>) -> abi::Uuid {
+    let (high, low) = uuid::Uuid::from_bytes(id.unwrap_or_default()).as_u64_pair();
+    abi::Uuid { high, low }
+}
 impl BlockHooks for Bound {
     fn entity_event(&self, e: Subject, event: EntityEvent<'_>) -> bool {
         let subject = subject(self.dim, e);
@@ -146,6 +166,7 @@ impl BlockHooks for Bound {
                         player: if s.attacker_is_player { attacker } else { 0 },
                         subject,
                         attacker,
+                        attacker_uuid: attacker_uuid(s.attacker_uuid),
                         amount,
                         damage_type: mc_bamboo_data::damage_type_id(s.kind.name()).unwrap_or(0),
                     },
@@ -160,6 +181,7 @@ impl BlockHooks for Bound {
                         player: if s.attacker_is_player { attacker } else { 0 },
                         subject,
                         attacker,
+                        attacker_uuid: attacker_uuid(s.attacker_uuid),
                         damage_type: mc_bamboo_data::damage_type_id(s.kind.name()).unwrap_or(0),
                     },
                 )

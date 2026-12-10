@@ -62,7 +62,7 @@ pub fn pig_to_zombified_piglin(world: &mut World, uid: i32) -> bool {
             .set(EquipmentSlot::MainHand, ItemStack::new(item, 1));
         mob.persistence_required = true;
     });
-    world.add_prepared_entity(piglin);
+    world.add_prepared_entity_with_reason(piglin, crate::entity::hooks::SpawnReason::Conversion);
     pig.discard();
     world.depart_taken_entity(&pig);
     true
@@ -95,7 +95,7 @@ pub(in crate::entity) fn villager_to_witch(world: &mut World, uid: i32) -> bool 
 
     let mut ctx = PreciseCtx::new(world, uid);
     villager.with_mob(|me, mob| villager::release_all_pois(me, mob, &mut ctx));
-    world.add_prepared_entity(witch);
+    world.add_prepared_entity_with_reason(witch, crate::entity::hooks::SpawnReason::Conversion);
     villager.discard();
     world.depart_taken_entity(&villager);
     true

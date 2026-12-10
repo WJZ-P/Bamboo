@@ -248,7 +248,7 @@ fn spawn_golem(
             crate::entity::mob::copper_golem::spawn(mob, weather);
         }
     });
-    world.add_prepared_entity(entity);
+    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon);
     // `CarvedPumpkinBlock.spawnGolemInWorld` 在实体落地后给包围盒膨胀 5 格内的
     // 所有 ServerPlayer 触发 SUMMONED_ENTITY。
     world.push_effect(Effect::SummonedEntity {
@@ -385,7 +385,7 @@ fn spawn_wither(world: &mut World, position: Vec3, angle: f32) {
             / 3.0;
         mob.wither.make_invulnerable();
     });
-    world.add_prepared_entity(entity);
+    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon);
 }
 
 /// `trySpawnGolem`。

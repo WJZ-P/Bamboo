@@ -62,3 +62,187 @@ fn entity_listener_mask_selects_the_world_random_stream() {
     assert_eq!(run(4, Some(mc_bamboo_plugin::noop())), precise);
     assert_eq!(run(4, Some(mc_bamboo_plugin::parallel_noop())), parallel);
 }
+
+mod entity_services {
+    use crate::world::{PlayRequest, tests::Harness};
+    use bamboo_plugin::{Api, Event, EventData, IslandLocal, Plugin, Registrar, Status, abi};
+    use mc_bamboo_data::registries::entity_type::{COW, PIG, SHEEP};
+    use std::sync::Mutex;
+    const COUNT: IslandLocal<u64> = IslandLocal::new(0);
+    static CALLS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+    struct Services(Api);
+    impl Plugin for Services {
+        fn on_load(reg: &Registrar) -> Result<Self, Status> {
+            reg.command("entities", 0, 0)?;
+            reg.event(abi::ENTITY_SPAWN, abi::NORMAL, false, 0)?;
+            reg.monitor(abi::ENTITY_REMOVE, false, 0)?;
+            Ok(Self(reg.api()))
+        }
+        fn on_enable(&self) -> Status {
+            Status::OK
+        }
+        fn on_disable(&self) -> Status {
+            Status::OK
+        }
+        fn on_event(&self, e: &mut Event<'_>, _: u64) -> Result<(), Status> {
+            if let EventData::EntitySpawn(s) = e.data {
+                assert_eq!(self.0.entity_by_uuid(s.subject.uuid)?, s.subject.entity);
+                assert_eq!(
+                    self.0.entity_subject(s.subject.entity)?.entity_type,
+                    s.subject.entity_type
+                );
+                assert_eq!(
+                    self.0.remove_entity(s.subject.entity),
+                    Err(Status::UNAVAILABLE)
+                );
+                if s.reason == abi::SPAWN_SUMMON && s.subject.entity_type == SHEEP {
+                    e.set_cancelled(true);
+                }
+            }
+            Ok(())
+        }
+        fn on_command(&self, p: u64, args: &str, _: u64) -> Result<(), Status> {
+            let api = self.0;
+            let player = api.player(p)?;
+            let pos = abi::Location {
+                dimension: player.dimension,
+                x: player.x,
+                y: player.y,
+                z: player.z,
+            };
+            if let Some(id) = args.trim().strip_prefix("foreign ") {
+                let uid: i32 = id.parse().unwrap();
+                assert_eq!(api.entity_by_id(uid), Err(Status::NOT_OWNED));
+                CALLS.lock().unwrap().push((2, 0));
+                return Ok(());
+            }
+            if args.trim() == "count" {
+                CALLS.lock().unwrap().push((4, COUNT.get(api)?));
+                return Ok(());
+            }
+            let cow = api.spawn_entity(COW, pos)?;
+            let info = api.entity_subject(cow)?;
+            assert_eq!(info.entity_type, COW);
+            assert_eq!(api.entity_by_uuid(info.uuid)?, cow);
+            assert_eq!(api.entity_by_id((cow - 1) as i32)?, cow);
+            assert_eq!(api.spawn_entity(SHEEP, pos), Err(Status::REFUSED));
+            api.set_entity_type(cow, PIG)?;
+            assert_eq!(api.entity_subject(cow)?.entity_type, PIG);
+            api.set_entity_position(
+                cow,
+                abi::Location {
+                    x: pos.x + 0.5,
+                    ..pos
+                },
+            )?;
+            assert_eq!(api.entity_subject(cow)?.location.x, pos.x + 0.5);
+            api.set_entity_velocity(
+                cow,
+                abi::Velocity {
+                    x: 0.25,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            )?;
+            assert_eq!(api.entity_velocity(cow)?.x, 0.25);
+            api.set_entity_health(cow, 3.0)?;
+            assert_eq!(api.entity_health(cow)?, 3.0);
+            api.set_entity_name(cow, r#""Moss""#)?;
+            assert!(api.entity_name(cow)?.contains("Moss"));
+            api.set_entity_tag(cow, "green", 1)?;
+            assert_eq!(api.entity_tags(cow)?, r#"["green"]"#);
+            api.set_entity_tag(cow, "green", 0)?;
+            assert_eq!(api.entity_tags(cow)?, "[]");
+            let vehicle = api.spawn_entity(COW, pos)?;
+            api.ride_entity(cow, vehicle)?;
+            assert_eq!(api.ride_entity(vehicle, cow), Err(Status::REFUSED));
+            api.ride_entity(cow, 0)?;
+            api.remove_entity(vehicle)?;
+            assert!(api.entity_subject(vehicle).is_err());
+            let a = api.island_random()?;
+            assert_ne!(api.island_random()?, a);
+            COUNT.set(api, &(COUNT.get(api)? + 1))?;
+            api.run_on_entity(info.uuid, 12, 3)?;
+            CALLS.lock().unwrap().push((1, cow));
+            Ok(())
+        }
+        fn on_task(&self, p: u64, user: u64) -> Result<(), Status> {
+            let s = self.0.entity_subject(p)?;
+            CALLS.lock().unwrap().push((user, s.location.x as u64));
+            self.0.run_on_entity(s.uuid, 1, 5)?;
+            self.0.remove_entity(p)
+        }
+        fn on_retired(&self, user: u64) -> Result<(), Status> {
+            CALLS.lock().unwrap().push((user, 0));
+            Ok(())
+        }
+    }
+    bamboo_plugin::export_plugin!(Services, static_when = test);
+
+    #[test]
+    fn entity_services_follow_the_row_and_observe_island_ownership() {
+        for threads in [0, 2] {
+            let mut h = Harness::new_islands(2, threads);
+            if let Some(session) = h.world.plugins.take() {
+                session.hooks.disable();
+                h.world.master.global.plugin_timers = Default::default();
+            }
+            let mut loader = mc_bamboo_plugin::Loader::default();
+            unsafe {
+                loader
+                    .register("entities", std::path::Path::new("."), bamboo_plugin_v1())
+                    .unwrap();
+            }
+            h.world.install_plugins(loader.freeze().unwrap(), true);
+            let guest = h.join_and_settle("Guest");
+            let remote = h.join_and_settle("Remote");
+            h.move_to(&remote, 408.5, 8.5);
+            h.receive_all_chunks(&remote);
+            let source = h.world.islands.island_of_player(guest.id).unwrap();
+            let dest = h.world.islands.island_of_player(remote.id).unwrap();
+            assert_ne!(source, dest);
+            h.request(&guest, PlayRequest::unsigned_command("entities"));
+            h.tick();
+            let results = CALLS.lock().unwrap().clone();
+            assert_eq!(results.len(), 1, "{results:?}");
+            let uid = (results[0].1 - 1) as i32;
+            h.request(
+                &remote,
+                PlayRequest::unsigned_command(format!("entities foreign {uid}")),
+            );
+            h.tick();
+            h.request(&remote, PlayRequest::unsigned_command("entities count"));
+            h.tick();
+            h.request(&guest, PlayRequest::unsigned_command("entities count"));
+            h.tick();
+            let mut row = h
+                .world
+                .islands
+                .get_mut(source)
+                .unwrap()
+                .region
+                .entities
+                .take_row(uid)
+                .unwrap()
+                .into_entity();
+            row.teleport_preserving_motion(h.player(&remote).position());
+            h.world
+                .islands
+                .get_mut(dest)
+                .unwrap()
+                .region
+                .entities
+                .insert_row_preserving(row.split());
+            for _ in 0..18 {
+                h.tick();
+            }
+            let calls = std::mem::take(&mut *CALLS.lock().unwrap());
+            assert_eq!(&calls[1..4], &[(2, 0), (4, 0), (4, 1)]);
+            assert_eq!(calls.len(), 6, "{calls:?}");
+            assert_eq!(calls[4].0, 3);
+            assert!(calls[4].1 >= 400);
+            assert_eq!(calls[5], (5, 0));
+            h.shut_down();
+        }
+    }
+}

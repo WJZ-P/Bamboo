@@ -277,7 +277,7 @@ impl Entity {
         }
         let expired = me.ground().is_some_and(|item| item.age >= LIFETIME);
         if expired {
-            me.discard();
+            me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
         }
     }
 
@@ -498,7 +498,7 @@ impl Entity {
             if let Some(mine) = me.ground_mut() {
                 mine.stack = from_stack.clone();
                 if from_stack.is_empty() {
-                    me.discard();
+                    me.discard_with_reason(crate::entity::hooks::RemoveReason::Merge);
                 }
             }
         } else {
@@ -518,7 +518,7 @@ impl Entity {
                     item.stack = from_stack.clone();
                 }
                 if empty {
-                    other.discard();
+                    other.discard_with_reason(crate::entity::hooks::RemoveReason::Merge);
                 }
             });
         }

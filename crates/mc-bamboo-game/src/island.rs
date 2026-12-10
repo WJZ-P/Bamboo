@@ -1854,7 +1854,11 @@ impl Island {
         }
     }
 
-    pub(crate) fn new(id: RegionId, region: Region, budget: MailBudget) -> Self {
+    pub(crate) fn new(id: RegionId, mut region: Region, budget: MailBudget) -> Self {
+        if let Some(local) = &region.plugins {
+            local.bridge.set_identity(region.global.seed, id);
+            crate::plugin::bind_entities(&mut region);
+        }
         Self {
             id,
             region,

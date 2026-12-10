@@ -581,7 +581,7 @@ pub(crate) fn check_despawn(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     }
     // 和平难度 + `!isAllowedInPeaceful()` 直接丢弃，且不再取随机数。
     if ctx.blocks().difficulty() == 0 && !mob.mob_type.allowed_in_peaceful() {
-        me.discard();
+        me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
         return;
     }
     // `WitherBoss.checkDespawn` 覆写：和平难度之外从不因为离玩家远而消失，只把
@@ -612,7 +612,7 @@ pub(crate) fn check_despawn(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     // 官方第一段：超过 `despawnDistance` 且 `removeWhenFarAway` 为真立刻丢弃，
     // 不看 `noActionTime`，也不取随机数。牛恒为假，行为与原来一致。
     if !persistent && distance > far_sqr && mob.removes_when_far_away_at(distance, me.tick_count) {
-        me.discard();
+        me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
         return;
     }
     if !persistent
@@ -622,7 +622,7 @@ pub(crate) fn check_despawn(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     {
         // 官方第二段：`noDespawnDistance`（所有类别都是 32）之外的 1/800 消失。
         if mob.removes_when_far_away_at(distance, me.tick_count) {
-            me.discard();
+            me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
         }
     } else if distance < near_sqr {
         mob.no_action_time = 0;
@@ -6313,7 +6313,7 @@ pub(crate) fn apply_breed(
         mob.y_body_rot_o = 0.0;
     });
     let calf_id = if panda_prepared {
-        world.add_prepared_entity(calf)
+        world.add_prepared_entity_with_reason(calf, crate::entity::hooks::SpawnReason::Breeding)
     } else {
         world.spawn_entity(calf)
     };

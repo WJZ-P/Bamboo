@@ -339,7 +339,7 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     orb.age += 1;
     let value = orb.value;
     if orb.age >= LIFETIME {
-        me.discard();
+        me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
     }
     if !merge.is_empty() {
         ctx.emit(

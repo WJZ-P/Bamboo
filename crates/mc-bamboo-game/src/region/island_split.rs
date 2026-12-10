@@ -124,6 +124,7 @@ impl IslandRandom {
 /// and the chunk packet cache are not here: they would miss invalidations
 /// while joined and can only be cleared.
 pub(crate) struct IslandIdentity {
+    plugins: Option<Box<crate::plugin::IslandPlugins>>,
     random: LevelRandom,
     sound_seed_generator: LevelRandom,
     loot_sequences: RandomSequences,
@@ -785,6 +786,7 @@ impl Region {
             loot_sequences,
             entity_seeds,
             profiler,
+            plugins,
         } = identity;
         let mut region = self.split_off_island(
             chunks,
@@ -798,6 +800,10 @@ impl Region {
         )?;
         region.entities.set_entity_seed_source(entity_seeds);
         region.profiler = profiler;
+        if plugins.is_some() {
+            region.plugins = plugins;
+            crate::plugin::bind_entities(&mut region);
+        }
         Ok(region)
     }
 
@@ -933,7 +939,7 @@ impl Region {
             service_keys: _,
             clock_millis: _,
             hook_mask: _,
-            plugins: _,
+            plugins,
             plugin_due: _,
             global: _,
             broadcast_console_to_ops: _,
@@ -963,6 +969,7 @@ impl Region {
             snowflakes: _,
         } = other;
         let identity = IslandIdentity {
+            plugins,
             random,
             sound_seed_generator,
             loot_sequences,

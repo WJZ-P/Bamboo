@@ -305,6 +305,7 @@ typedef struct BambooEntityHurt {
     int32_t damage_type;
     float amount;
     BambooHandle attacker;
+    BambooUuid attacker_uuid;
 } BambooEntityHurt;
 #define BAMBOO_ENTITY_DEATH ((uint16_t)30)
 typedef struct BambooEntityDeath {
@@ -313,6 +314,7 @@ typedef struct BambooEntityDeath {
     BambooEntitySubject subject;
     int32_t damage_type;
     BambooHandle attacker;
+    BambooUuid attacker_uuid;
 } BambooEntityDeath;
 #define BAMBOO_PLAYER_ATTACK_ENTITY ((uint16_t)31)
 typedef struct BambooPlayerAttackEntity {
@@ -408,6 +410,31 @@ typedef BambooStatus (*BambooParticlesFn)(BambooHandle player, BambooStr options
 typedef BambooStatus (*BambooInventorySlotFn)(BambooHandle player, int32_t slot, BambooItem * out);
 typedef BambooStatus (*BambooSetInventorySlotFn)(BambooHandle player, int32_t slot, BambooItem value);
 typedef BambooStatus (*BambooRequestTeleportFn)(BambooHandle player, BambooLocation location, float yaw, float pitch, BambooTask task);
+typedef struct BambooVelocity {
+    double x;
+    double y;
+    double z;
+} BambooVelocity;
+typedef BambooStatus (*BambooRunOnEntityFn)(BambooUuid uuid, uint32_t delay, BambooTask task);
+typedef BambooStatus (*BambooEntityByUuidFn)(BambooUuid uuid, BambooHandle * out);
+typedef BambooStatus (*BambooEntityByIdFn)(int32_t id, BambooHandle * out);
+typedef BambooStatus (*BambooEntitySubjectFn)(BambooHandle entity, BambooEntitySubject * out);
+typedef BambooStatus (*BambooEntityVelocityFn)(BambooHandle entity, BambooVelocity * out);
+typedef BambooStatus (*BambooSetEntityVelocityFn)(BambooHandle entity, BambooVelocity value);
+typedef BambooStatus (*BambooSetEntityPositionFn)(BambooHandle entity, BambooLocation location);
+typedef BambooStatus (*BambooSetEntityTypeFn)(BambooHandle entity, int32_t kind);
+typedef BambooStatus (*BambooEntityHealthFn)(BambooHandle entity, float * out);
+typedef BambooStatus (*BambooSetEntityHealthFn)(BambooHandle entity, float value);
+typedef BambooStatus (*BambooEntityNameFn)(BambooHandle entity, BambooTextBuffer * out);
+typedef BambooStatus (*BambooSetEntityNameFn)(BambooHandle entity, BambooStr value);
+typedef BambooStatus (*BambooEntityTagsFn)(BambooHandle entity, BambooTextBuffer * out);
+typedef BambooStatus (*BambooSetEntityTagFn)(BambooHandle entity, BambooStr name, uint8_t present);
+typedef BambooStatus (*BambooSpawnEntityFn)(int32_t kind, BambooLocation location, BambooHandle * out);
+typedef BambooStatus (*BambooRemoveEntityFn)(BambooHandle entity);
+typedef BambooStatus (*BambooRideEntityFn)(BambooHandle entity, BambooHandle vehicle);
+typedef BambooStatus (*BambooIslandRandomFn)(uint64_t * out);
+typedef BambooStatus (*BambooIslandValueFn)(uint64_t slot, BambooTextBuffer * out);
+typedef BambooStatus (*BambooSetIslandValueFn)(uint64_t slot, BambooStr value);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -443,6 +470,26 @@ typedef struct BambooHostTable {
     BambooSoundFn sound;
     BambooParticlesFn particles;
     BambooRequestTeleportFn request_teleport;
+    BambooRunOnEntityFn run_on_entity;
+    BambooEntityByUuidFn entity_by_uuid;
+    BambooEntityByIdFn entity_by_id;
+    BambooEntitySubjectFn entity_subject;
+    BambooEntityVelocityFn entity_velocity;
+    BambooSetEntityVelocityFn set_entity_velocity;
+    BambooSetEntityPositionFn set_entity_position;
+    BambooSetEntityTypeFn set_entity_type;
+    BambooEntityHealthFn entity_health;
+    BambooSetEntityHealthFn set_entity_health;
+    BambooEntityNameFn entity_name;
+    BambooSetEntityNameFn set_entity_name;
+    BambooEntityTagsFn entity_tags;
+    BambooSetEntityTagFn set_entity_tag;
+    BambooSpawnEntityFn spawn_entity;
+    BambooRemoveEntityFn remove_entity;
+    BambooRideEntityFn ride_entity;
+    BambooIslandRandomFn island_random;
+    BambooIslandValueFn island_value;
+    BambooSetIslandValueFn set_island_value;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

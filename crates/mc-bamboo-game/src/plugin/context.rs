@@ -1,6 +1,237 @@
 use super::*;
 
 impl Context for Call<'_, '_> {
+    fn entity_by_uuid(&mut self, uuid: abi::Uuid) -> Result<Handle, Status> {
+        if let Access::Entity(s) = self.access {
+            return (s.uuid.high == uuid.high && s.uuid.low == uuid.low)
+                .then_some(s.entity)
+                .ok_or(Status::UNAVAILABLE);
+        }
+        let r = self.region()?;
+        let id = r
+            .entities
+            .uid_by_uuid(uuid::Uuid::from_u64_pair(uuid.high, uuid.low).as_bytes())
+            .ok_or(Status::NOT_OWNED)?;
+        self.entity_by_id(id)
+    }
+    fn entity_by_id(&mut self, id: i32) -> Result<Handle, Status> {
+        self.subject_by_handle(handle(PlayerId(id)))
+            .map(|s| s.entity)
+    }
+    fn entity_subject(&mut self, entity: Handle) -> Result<abi::EntitySubject, Status> {
+        self.subject_by_handle(entity)
+    }
+    fn entity_velocity(&mut self, entity: Handle) -> Result<abi::Velocity, Status> {
+        let (r, id) = self.entity_owner(entity)?;
+        let v = r.entities.public_at(id).ok_or(Status::NOT_OWNED)?.delta;
+        Ok(abi::Velocity {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+        })
+    }
+    fn set_entity_velocity(&mut self, entity: Handle, value: abi::Velocity) -> Result<(), Status> {
+        if ![value.x, value.y, value.z]
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= 10.0)
+        {
+            return Err(Status::INVALID);
+        }
+        self.mutate_entity(entity, |e| {
+            e.set_velocity(mc_bamboo_core::Vec3::new(value.x, value.y, value.z));
+            Ok(())
+        })
+    }
+    fn set_entity_position(
+        &mut self,
+        entity: Handle,
+        location: abi::Location,
+    ) -> Result<(), Status> {
+        let (r, _) = self.entity_owner(entity)?;
+        let pos = entity_api::valid_position(r, location)?;
+        self.mutate_entity(entity, |e| {
+            e.teleport_preserving_motion(pos);
+            Ok(())
+        })?;
+        self.region()?
+            .dirty
+            .mark_entities(BlockPos::containing(pos).chunk());
+        Ok(())
+    }
+    fn set_entity_type(&mut self, entity: Handle, kind: i32) -> Result<(), Status> {
+        use mc_bamboo_nbt::Tag;
+        let (r, id) = self.entity_owner(entity)?;
+        let old = r.entities.public_at(id).ok_or(Status::NOT_OWNED)?;
+        if kind == old.kind.entity_type() {
+            return Ok(());
+        }
+        if old.vehicle.is_some() || !old.passengers.is_empty() {
+            return Err(Status::REFUSED);
+        }
+        let name = mc_bamboo_data::registries::entity_type::name_of(kind).ok_or(Status::INVALID)?;
+        let tag = Tag::Compound(vec![("id".into(), Tag::String(name.to_owned()))]);
+        let replacement = mc_bamboo_blocks::archive::read_entity(&tag, id)
+            .map_err(|_| Status::REFUSED)?
+            .ok_or(Status::REFUSED)?
+            .into_entity();
+        self.mutate_entity(entity, |e| {
+            let tags = e.tags().to_vec();
+            let name = e.custom_name().cloned();
+            e.kind = replacement.kind;
+            e.dimensions = replacement.dimensions;
+            e.box_override = replacement.box_override;
+            *e.tags_mut() = tags;
+            e.set_custom_name(name);
+            Ok(())
+        })?;
+        crate::entity_tracking::remove_tracked(self.region()?, id);
+        Ok(())
+    }
+    fn entity_health(&mut self, entity: Handle) -> Result<f32, Status> {
+        self.entity_snapshot(entity)?
+            .kind
+            .mob()
+            .map(|m| m.health)
+            .ok_or(Status::REFUSED)
+    }
+    fn set_entity_health(&mut self, entity: Handle, value: f32) -> Result<(), Status> {
+        use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+        let (r, uid) = self.entity_owner(entity)?;
+        let row = r.entities.get(uid).ok_or(Status::NOT_OWNED)?;
+        let mob = row.kind.mob().ok_or(Status::REFUSED)?;
+        if mob.dead || mob.is_dead_or_dying() {
+            return Err(Status::REFUSED);
+        }
+        let max = mob
+            .attributes
+            .value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
+        if !(0.0..=max).contains(&value) {
+            return Err(Status::INVALID);
+        }
+        if value == 0.0 {
+            return entity_api::block_world(r, |w| {
+                w.hurt_mob(
+                    uid,
+                    DamageSource::environment(DamageKind::GenericKill),
+                    f32::MAX,
+                )
+            })
+            .then_some(())
+            .ok_or(Status::REFUSED);
+        }
+        self.mutate_entity(entity, |e| {
+            e.kind.mob_mut().ok_or(Status::REFUSED)?.health = value;
+            Ok(())
+        })
+    }
+    fn entity_name(&mut self, entity: Handle) -> Result<String, Status> {
+        Ok(self
+            .entity_snapshot(entity)?
+            .custom_name()
+            .map(|n| mc_bamboo_nbt::json::tag_to_json(n).to_string())
+            .unwrap_or_default())
+    }
+    fn set_entity_name(&mut self, entity: Handle, value: &str) -> Result<(), Status> {
+        let name = if value.is_empty() {
+            None
+        } else {
+            let v = serde_json::from_str(value).map_err(|_| Status::INVALID)?;
+            let tag = mc_bamboo_nbt::json::json_to_tag(&v);
+            Some(
+                mc_bamboo_protocol::components::text::checked_component(&tag)
+                    .ok_or(Status::INVALID)?
+                    .tag()
+                    .clone(),
+            )
+        };
+        self.mutate_entity(entity, |e| {
+            e.set_custom_name(name);
+            Ok(())
+        })
+    }
+    fn entity_tags(&mut self, entity: Handle) -> Result<String, Status> {
+        serde_json::to_string(self.entity_snapshot(entity)?.tags()).map_err(|_| Status::INVALID)
+    }
+    fn set_entity_tag(&mut self, entity: Handle, name: &str, present: u8) -> Result<(), Status> {
+        if present > 1 {
+            return Err(Status::INVALID);
+        }
+        self.mutate_entity(entity, |e| {
+            let tags = e.tags_mut();
+            if present == 0 {
+                tags.retain(|s| s != name);
+            } else if !tags.iter().any(|s| s == name) {
+                if !crate::command::tag::would_add(tags, name) {
+                    return Err(Status::REFUSED);
+                }
+                crate::command::tag::insert(tags, name);
+            }
+            Ok(())
+        })
+    }
+    fn spawn_entity(&mut self, kind: i32, location: abi::Location) -> Result<Handle, Status> {
+        let r = self.region()?;
+        let pos = entity_api::valid_position(r, location)?;
+        let name = mc_bamboo_data::registries::entity_type::name_of(kind).ok_or(Status::INVALID)?;
+        entity_api::block_world(r, |w| {
+            let tree = mc_bamboo_blocks::entity::mob::spawn::prepare_summon(w, name, pos, None)
+                .map_err(|_| Status::REFUSED)?;
+            let uid = tree
+                .add_with_reason(w, mc_bamboo_blocks::entity::hooks::SpawnReason::Summon)
+                .map_err(|_| Status::REFUSED)?;
+            w.entity(uid)
+                .is_some()
+                .then(|| handle(PlayerId(uid)))
+                .ok_or(Status::REFUSED)
+        })
+    }
+    fn remove_entity(&mut self, entity: Handle) -> Result<(), Status> {
+        let (r, id) = self.entity_owner(entity)?;
+        entity_api::block_world(r, |w| w.remove_entity(id));
+        Ok(())
+    }
+    fn ride_entity(&mut self, entity: Handle, vehicle: Handle) -> Result<(), Status> {
+        use crate::command::{ride, select::Target};
+        if vehicle != 0 {
+            self.entity_owner(vehicle)?;
+        }
+        let (r, id) = self.entity_owner(entity)?;
+        let rider = Target::World(id);
+        let old = r.entities.public_at(id).and_then(|p| p.vehicle);
+        if let Some(v) = player_id(vehicle) {
+            if old.is_some() || ride::would_loop(r, rider, v.0) || !ride::force_mount(r, rider, v.0)
+            {
+                return Err(Status::REFUSED);
+            }
+        } else {
+            ride::force_dismount(r, rider, old.ok_or(Status::REFUSED)?);
+        }
+        Ok(())
+    }
+    fn island_random(&mut self, plugin: usize) -> Result<u64, Status> {
+        self.local.ok_or(Status::NOT_OWNED)?.random(plugin)
+    }
+    fn island_value(&mut self, plugin: usize, slot: u64) -> Result<String, Status> {
+        self.local
+            .ok_or(Status::NOT_OWNED)?
+            .state
+            .lock()
+            .unwrap()
+            .slots
+            .get(&(plugin, slot))
+            .cloned()
+            .ok_or(Status::NOT_FOUND)
+    }
+    fn set_island_value(&mut self, plugin: usize, slot: u64, value: &str) -> Result<(), Status> {
+        self.local
+            .ok_or(Status::NOT_OWNED)?
+            .state
+            .lock()
+            .unwrap()
+            .slots
+            .insert((plugin, slot), value.to_owned());
+        Ok(())
+    }
     fn request_teleport(
         &mut self,
         player: Handle,

@@ -610,6 +610,8 @@ pub struct EntityState {
     ///
     /// `Entity.tags` of a non-mob entity, see [`super::Entity::tags`].
     pub tags: Vec<String>,
+    /// 其余实体的基类自定义名。 / Base custom name for other entity kinds.
+    pub base_name: Option<Box<mc_bamboo_nbt::Tag>>,
     /// 非生物实体的 `Entity.portalCooldown`，见 [`super::Entity::portal_cooldown`]。
     ///
     /// `Entity.portalCooldown` of a non-mob entity.
@@ -965,6 +967,7 @@ impl EntityRow {
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
+            removal_reason: super::hooks::RemoveReason::Other,
             experience_consumed,
             stuck_speed_multiplier: state.stuck_speed_multiplier,
             movement_this_tick: state.movement_this_tick,
@@ -981,6 +984,7 @@ impl EntityRow {
             vehicle: public.vehicle,
             boarding_cooldown: public.boarding_cooldown,
             tags: state.tags,
+            base_name: state.base_name,
             portal_cooldown: state.portal_cooldown,
             portal_process: state.portal_process,
         };
@@ -1147,6 +1151,7 @@ impl Entity {
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
+            removal_reason: super::hooks::RemoveReason::Other,
             experience_consumed,
             stuck_speed_multiplier: state.stuck_speed_multiplier,
             movement_this_tick: state.movement_this_tick,
@@ -1163,6 +1168,7 @@ impl Entity {
             vehicle: public.vehicle,
             boarding_cooldown: public.boarding_cooldown,
             tags: state.tags,
+            base_name: state.base_name,
             portal_cooldown: state.portal_cooldown,
             portal_process: state.portal_process,
         }
@@ -1398,6 +1404,7 @@ impl Entity {
                 final_movements: self.final_movements,
                 random: self.random,
                 tags: self.tags,
+                base_name: self.base_name,
                 portal_cooldown: self.portal_cooldown,
                 portal_process: self.portal_process,
             },

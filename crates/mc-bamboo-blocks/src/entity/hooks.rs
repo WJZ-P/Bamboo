@@ -173,6 +173,6 @@ pub(crate) fn removal_reason(entity: &Entity) -> RemoveReason {
     {
         RemoveReason::Death
     } else {
-        RemoveReason::Other
+        entity.removal_reason
     }
 }

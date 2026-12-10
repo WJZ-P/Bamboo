@@ -115,6 +115,7 @@ enum Access<'a, 'w> {
     ),
 }
 pub(crate) struct Call<'a, 'w> {
+    local: Option<&'a EntityBridge>,
     access: Access<'a, 'w>,
     now: i64,
     pub effects: Vec<GlobalEffect>,
@@ -122,6 +123,7 @@ pub(crate) struct Call<'a, 'w> {
 impl Call<'_, '_> {
     pub fn global(now: i64) -> Self {
         Self {
+            local: None,
             access: Access::Global,
             now,
             effects: Vec::new(),
@@ -161,6 +163,8 @@ impl Call<'_, '_> {
 }
 
 mod context;
+mod entity_api;
+mod island_state;
 
 pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Component) {
     if let Some(id) = target {
@@ -185,7 +189,9 @@ fn scoped<R>(
     let local = region.plugins.as_ref()?;
     let session = local.session.clone();
     let lease = local.lease.clone();
+    let bridge = local.bridge.clone();
     let mut call = Call {
+        local: Some(&bridge),
         now: region.global.time.0,
         access: Access::Island(region),
         effects: Vec::new(),
@@ -273,6 +279,7 @@ pub(crate) const USE_CHECKS: u64 =
     (1 << abi::BLOCK_PLACE) | (1 << abi::BUCKET_EMPTY) | (1 << abi::BUCKET_FILL);
 
 struct BlockUseDispatch<'a> {
+    bridge: &'a EntityBridge,
     session: &'a Session,
     lease: Option<&'a Lease>,
     dim: DimId,
@@ -331,6 +338,7 @@ impl BlockUseDispatch<'_> {
     fn allows<E: Event>(&mut self, world: &mut BlockWorld<'_>, mut event: E) -> bool {
         let names = self.session.names.as_ref().unwrap().read().unwrap().clone();
         let mut call = Call {
+            local: Some(self.bridge),
             access: Access::Placing(world, self.dim, &names),
             now: self.now,
             effects: Vec::new(),
@@ -448,7 +456,9 @@ fn with_block_dispatch<T>(
     let session = local.session.clone();
     let lease = local.lease.clone();
     let dim = r.dim;
+    let bridge = local.bridge.clone();
     let mut listener = BlockUseDispatch {
+        bridge: &bridge,
         session: &session,
         lease: lease.as_deref(),
         dim,

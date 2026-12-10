@@ -133,7 +133,10 @@ impl Behaviour for TurtleEgg {
                 0.0,
                 0.0,
             );
-            world.add_prepared_entity(turtle);
+            world.add_prepared_entity_with_reason(
+                turtle,
+                crate::entity::hooks::SpawnReason::Breeding,
+            );
         }
     }
 }

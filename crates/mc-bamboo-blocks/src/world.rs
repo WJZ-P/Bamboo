@@ -4915,6 +4915,7 @@ impl<'a> World<'a> {
         let section = crate::game_event::dispatch::entity_listener_section(&entity);
         let uid = self.level.spawn_entity(entity);
         if let Some(at) = section
+            && uid >= 0
             && let Some(table) = self.level.game_event_listeners_mut()
         {
             table.sync_entity(uid, at);
@@ -5069,10 +5070,9 @@ impl<'a> World<'a> {
             return None;
         }
         snap_to(&mut entity, position, yaw, pitch);
-        Some(
-            self.commit_spawn_data_entity(entity, kind, is_id_only, reason, true, equipment)
-                .0,
-        )
+        let (uuid, uid) =
+            self.commit_spawn_data_entity(entity, kind, is_id_only, reason, true, equipment);
+        (uid >= 0).then_some(uuid)
     }
 
     /// `SpawnData.entityToSpawn` 的提交阶段：只有 `id` 时跑 `finalizeSpawn`、可选的
@@ -5110,8 +5110,10 @@ impl<'a> World<'a> {
             }
         }
         let uuid = entity.uuid;
-        let uid = self.add_prepared_entity(entity);
-        self.finish_jockeys(uid);
+        let uid = self.add_prepared_entity_with_reason(entity, reason.into());
+        if uid >= 0 {
+            self.finish_jockeys(uid);
+        }
         (uuid, uid)
     }
 
@@ -5956,7 +5958,7 @@ impl<'a> World<'a> {
             // 就等于从表里拿掉，攒下的事件留给同步层。
             // `pickupEntity.discard()`: leaving it out of the table removes it; keep
             // the events it queued for the sync layer.
-            entity.discard();
+            entity.discard_with_reason(crate::entity::hooks::RemoveReason::Bucket);
             self.level.keep_departed_mob_events(&entity);
         } else {
             self.level.put_entity(entity);

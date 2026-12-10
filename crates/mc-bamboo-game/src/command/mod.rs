@@ -84,7 +84,7 @@ mod random;
 pub(crate) mod rcon_text;
 mod recipe;
 mod response;
-mod ride;
+pub(crate) mod ride;
 mod rotate;
 mod save;
 mod scoreboard;
@@ -98,7 +98,7 @@ pub(crate) mod stopwatch;
 mod structure_predicate;
 mod summon;
 mod swing;
-mod tag;
+pub(crate) mod tag;
 mod team;
 mod teleport;
 

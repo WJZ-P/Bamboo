@@ -495,6 +495,9 @@ impl BaseSpawner {
                 false,
                 None,
             );
+            if uid < 0 {
+                continue;
+            }
             world.level_event(2004, pos, 0);
             // `gameEvent(entity, ENTITY_PLACE, BlockPos.containing(落点))`：源头是新刷出的实体，
             // 位置取落点所在格的格心。
