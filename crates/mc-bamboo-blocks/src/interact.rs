@@ -268,11 +268,32 @@ pub fn use_item_with_placement_check(
         crate::item_use::boat::use_in_air(&mut world, actor, hand, stack)
     } else {
         match Bucket::of(held) {
-            Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, stack),
+            Some(bucket) => bucket::use_bucket(
+                &mut world,
+                actor,
+                hand,
+                bucket,
+                stack,
+                None::<bucket::BucketCheck>,
+            ),
             None => use_other_in_air(&mut world, actor, hand, stack, may_place),
         }
     };
     outcome_with_source(world, result, false, awards)
+}
+
+/// 对使用中的桶在实际目标就绪后、任何写入或音效之前作检查。
+/// Check a bucket at its resolved target before any writes or sounds.
+pub fn use_bucket_with_check(
+    mut world: World<'_>,
+    actor: &Actor,
+    hand: Hand,
+    bucket: Bucket,
+    stack: Option<&ItemStack>,
+    check: impl FnOnce(&mut World, bucket::BucketChange) -> bool,
+) -> Outcome {
+    let result = bucket::use_bucket(&mut world, actor, hand, bucket, stack, Some(check));
+    outcome_with_source(world, result, false, true)
 }
 
 /// 船和桶以外对着空气用的物品：玻璃瓶（`BottleItem.use`）、刷怪蛋（`SpawnEggItem.use`），
