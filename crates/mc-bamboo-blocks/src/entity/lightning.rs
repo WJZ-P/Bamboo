@@ -309,6 +309,10 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
                 hits.push(public.clone());
             }
         });
+    let mut dragon_parts = Vec::new();
+    for_each_dragon_part_in(world, area, |dragon, part| {
+        dragon_parts.push((dragon, part))
+    });
     let bolt_uuid = me.uuid;
     for public in &hits {
         facts.hit.insert(public.uid);
@@ -343,6 +347,21 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
             THUNDER_DAMAGE,
             None,
         );
+    }
+    // `Level.getEntities` 在普通实体后追加龙的分体，分体自己的碰撞盒可以单独命中。
+    // `Level.getEntities` appends dragon parts; a part can intersect independently of its parent.
+    let damage = DamageSource::environment(DamageKind::LightningBolt);
+    for (dragon, part) in dragon_parts {
+        let uid = dragon + 1 + part as i32;
+        facts.hit.insert(uid);
+        struck.push((uid, mc_bamboo_data::registries::entity_type::ENDER_DRAGON));
+        world.with_entity_mut(dragon, &mut |entity| {
+            if let Some(mob) = entity.kind.mob_mut() {
+                let ticks = &mut mob.dragon.parts[part].remaining_fire_ticks;
+                *ticks = after_thunder_fire(*ticks);
+            }
+        });
+        world.hurt_mob(uid, damage, THUNDER_DAMAGE);
     }
     // `cause != null` 时 `CHANNELED_LIGHTNING.trigger(cause, 这一批实体)`；只有玩家能是 cause，
     // 游戏层再核对一次。
@@ -416,6 +435,12 @@ fn lightning_strike_trigger(me: &Entity, world: &mut World, facts: &LightningTic
             bystanders.push((player.uid, mc_bamboo_data::registries::entity_type::PLAYER));
         }
     }
+    for_each_dragon_part_in(world, area, |dragon, index| {
+        let uid = dragon + 1 + index as i32;
+        if !facts.hit.contains(&uid) {
+            bystanders.push((uid, mc_bamboo_data::registries::entity_type::ENDER_DRAGON));
+        }
+    });
     let blocks_set_on_fire = match &me.kind {
         EntityKind::LightningBolt(bolt) => bolt.blocks_set_on_fire,
         _ => 0,
@@ -435,6 +460,25 @@ fn lightning_strike_trigger(me: &Entity, world: &mut World, facts: &LightningTic
                     bystanders: bystanders.clone(),
                 },
             });
+        }
+    }
+}
+
+fn for_each_dragon_part_in(world: &World<'_>, area: Aabb, mut visit: impl FnMut(i32, usize)) {
+    let table = world.level().entities_table();
+    for dragon in table.uids_of_type(mc_bamboo_data::registries::entity_type::ENDER_DRAGON) {
+        let Some(public) = table.public_at(dragon).filter(|public| !public.removed) else {
+            continue;
+        };
+        let KindPublic::Mob(mob) = &public.kind else {
+            continue;
+        };
+        if let Some(boxes) = &mob.dragon_parts {
+            for (index, bounds) in boxes.iter().enumerate() {
+                if bounds.intersects(area) {
+                    visit(dragon, index);
+                }
+            }
         }
     }
 }
@@ -590,9 +634,13 @@ fn general_thunder_hit(world: &mut World, uid: i32, source: DamageSource) {
 /// `igniteForSeconds(8)` when that lands exactly on 0 (`igniteForTicks` only lengthens).
 fn thunder_fire(world: &mut World, uid: i32) {
     world.with_entity_mut(uid, &mut |entity| {
-        let after = entity.remaining_fire_ticks.wrapping_add(1);
-        entity.remaining_fire_ticks = if after == 0 { IGNITE_SECONDS } else { after };
+        entity.remaining_fire_ticks = after_thunder_fire(entity.remaining_fire_ticks);
     });
+}
+
+fn after_thunder_fire(remaining_fire_ticks: i32) -> i32 {
+    let after = remaining_fire_ticks.wrapping_add(1);
+    if after == 0 { IGNITE_SECONDS } else { after }
 }
 
 /// `LightningRodBlock.onLightningStrike`：置 `POWERED`，通知背面、排 8 刻、发 3002。
@@ -750,6 +798,84 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         power_lightning_rod(&mut world, pos);
         assert!(world.block_state(pos).is(blocks::STONE));
+    }
+
+    /// 龙身体在范围外时，受击的分体仍在普通实体之后，未受击的分体仍能成为旁观者。
+    ///
+    /// Even with the parent out of range, struck parts follow ordinary entities and unstruck
+    /// parts can still count as bystanders.
+    #[test]
+    fn lightning_counts_dragon_parts_independently_of_the_body() {
+        use mc_bamboo_data::registries::entity_type as types;
+
+        let mut level = TestLevel::new();
+        level
+            .players
+            .push(mob::throttle::test_player(1, Vec3::new(17.0, 64.0, 0.0)));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let cow = world.spawn_entity(Entity::by_mob_type(MobType::Cow, at));
+        let far = Vec3::new(30.0, 64.0, 0.5);
+        let mut dragon = Entity::by_mob_type(MobType::EnderDragon, far);
+        dragon.with_mob(|_, mob| {
+            for part in &mut mob.dragon.parts {
+                part.position = far;
+            }
+            mob.dragon.parts[0].position = Vec3::new(1.5, 64.0, 0.5);
+            mob.dragon.parts[1].position = Vec3::new(10.0, 64.0, 0.5);
+        });
+        let dragon_id = world.spawn_entity(dragon);
+        let mut lightning = entity(at, false);
+        lightning.id = dragon_id + 9;
+        if let EntityKind::LightningBolt(bolt) = &mut lightning.kind {
+            bolt.cause = Some(1);
+        }
+        apply(
+            &mut lightning,
+            &mut world,
+            LightningTick {
+                bolt_id: dragon_id + 9,
+                position: at,
+                life: 1,
+                ..LightningTick::default()
+            },
+        );
+        assert!(world.drain_effects().into_iter().any(|effect| matches!(
+            effect,
+            crate::Effect::Advancement {
+                event: crate::level::AdvancementEvent::ChanneledLightning { struck },
+                ..
+            } if struck == [(cow, types::COW), (dragon_id + 1, types::ENDER_DRAGON)]
+        )));
+        let EntityKind::LightningBolt(bolt) = &lightning.kind else {
+            panic!("lightning bolt");
+        };
+        assert_eq!(bolt.hit_entities, BTreeSet::from([cow, dragon_id + 1]));
+        let dragon = world.entity(dragon_id).expect("dragon remains present");
+        let dragon = dragon.kind.mob().expect("dragon body is a mob");
+        assert_eq!(dragon.health, 200.0);
+        assert_eq!(dragon.dragon.parts[0].remaining_fire_ticks, 1);
+        assert_eq!(dragon.dragon.parts[1].remaining_fire_ticks, 0);
+        let hit = bolt.hit_entities.clone();
+        apply(
+            &mut lightning,
+            &mut world,
+            LightningTick {
+                bolt_id: dragon_id + 9,
+                position: at,
+                life: -1,
+                hit,
+                ..LightningTick::default()
+            },
+        );
+        assert!(world.drain_effects().into_iter().any(|effect| matches!(
+            effect,
+            crate::Effect::Advancement {
+                event: crate::level::AdvancementEvent::LightningStrike { bystanders, .. },
+                ..
+            } if bystanders == [(dragon_id + 2, types::ENDER_DRAGON)]
+        )));
     }
 
     /// 下落方块被闪电劈：基类 `Entity.thunderHit` 着火刻数加一，再 `hurtServer` →
