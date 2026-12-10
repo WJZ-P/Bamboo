@@ -118,6 +118,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.WrappedGoal;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.cow.Cow;
@@ -456,6 +457,9 @@ public final class MobOracle {
             }
             if (only == null || "minecart_activate".startsWith(only) || only.startsWith("minecart_activate")) {
                 cases += playMinecartActivate(official, out, only);
+            }
+            if (only == null || "thunder_villager".startsWith(only) || only.startsWith("thunder_villager")) {
+                cases += playThunderVillager(official, out, only);
             }
             if (only == null || "mob_visibility".startsWith(only) || only.startsWith("mob_visibility")) {
                 cases += playMobVisibility(official, out, only);
@@ -44036,6 +44040,86 @@ public final class MobOracle {
             }
         }
         return cases;
+    }
+
+    private static int playThunderVillager(Official official, Writer out, String only) throws Exception {
+        int written = 0;
+        for (Difficulty difficulty : List.of(Difficulty.EASY, Difficulty.PEACEFUL)) {
+            String name = "thunder_villager_" + difficulty.getSerializedName();
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = difficulty;
+            var previousLevels = official.server.levels;
+            official.server.levels = java.util.Map.of(Level.OVERWORLD, world);
+            world.getRandom().setSeed(1L);
+            world.gameTime = 1001L;
+            world.nextId = FIRST_ID + 2;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            world.spawned = new ArrayList<>();
+            world.listFresh = true;
+
+            BlockPos bell = new BlockPos(0, 64, 3);
+            world.blocks.put(bell.asLong(), Blocks.BELL.defaultBlockState());
+            world.enableRealPoi();
+            var poi = world.getPoiManager();
+            if (poi.take(h -> true, (h, p) -> p.equals(bell), bell, 1).isEmpty()) {
+                throw new IllegalStateException(name + ": no meeting point ticket");
+            }
+            Villager villager = EntityTypes.VILLAGER.create(world, EntitySpawnReason.COMMAND);
+            villager.setId(FIRST_ID);
+            villager.snapTo(1.5, 64.0, 0.5, 75.0F, -10.0F);
+            villager.setNoAi(true);
+            villager.setCanPickUpLoot(true);
+            villager.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+            villager.getBrain().setMemory(MemoryModuleType.MEETING_POINT,
+                    net.minecraft.core.GlobalPos.of(Level.OVERWORLD, bell));
+            setRandom(villager, 7L);
+            world.tracked.add(villager);
+
+            var bolt = EntityTypes.LIGHTNING_BOLT.create(world, EntitySpawnReason.EVENT);
+            bolt.setId(FIRST_ID + 1);
+            bolt.snapTo(0.5, 64.0, 0.5);
+            setRandom(bolt, 9L);
+            putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "flashes", 0);
+            putInt(net.minecraft.world.entity.LightningBolt.class, bolt, "life", 2);
+            world.tracked.add(bolt);
+            world.gameEventLog = new ArrayList<>();
+            world.gameEventSources = true;
+            bolt.commonTick();
+            bolt.tick();
+
+            List<Mob> newMobs = world.spawned.stream().filter(Mob.class::isInstance).map(Mob.class::cast).toList();
+            boolean converted = difficulty != Difficulty.PEACEFUL;
+            if (villager.isRemoved() != converted
+                    || (converted ? newMobs.size() != 1 || !newMobs.getFirst().is(EntityTypes.WITCH) : !newMobs.isEmpty())) {
+                throw new IllegalStateException(name + ": unexpected conversion");
+            }
+            Mob result = converted ? newMobs.getFirst() : villager;
+            var followRange = net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE;
+            long occupied = poi.getCountInRange(h -> true, bell, 1,
+                    net.minecraft.world.entity.ai.village.poi.PoiManager.Occupancy.IS_OCCUPIED);
+            JsonArray events = new JsonArray();
+            world.gameEventLog.forEach(events::add);
+            out.write("{\"type\":\"thunderVillager\",\"name\":" + jsonString(name)
+                    + ",\"difficulty\":" + difficulty.getId()
+                    + ",\"result\":" + BuiltInRegistries.ENTITY_TYPE.getId(result.getType())
+                    + ",\"health\":" + Float.floatToRawIntBits(result.getHealth())
+                    + ",\"fire\":" + result.getRemainingFireTicks()
+                    + ",\"head\":" + BuiltInRegistries.ITEM.getId(result.getItemBySlot(EquipmentSlot.HEAD).getItem())
+                    + ",\"noAi\":" + result.isNoAi()
+                    + ",\"lootPickup\":" + result.canPickUpLoot()
+                    + ",\"persistent\":" + result.isPersistenceRequired()
+                    + ",\"followRange\":" + Double.doubleToRawLongBits(result.getAttributeValue(followRange))
+                    + ",\"yaw\":" + Float.floatToRawIntBits(result.getYRot())
+                    + ",\"pitch\":" + Float.floatToRawIntBits(result.getXRot())
+                    + ",\"occupied\":" + occupied
+                    + ",\"events\":" + events + "}\n");
+            world.closeRealPoi();
+            official.server.levels = previousLevels;
+            written++;
+        }
+        out.flush();
+        return written;
     }
 
     /** 雷击落点（多活物的实体分区顺序）与 `thunderHit` 的逐刻对拍。 */

@@ -1,7 +1,7 @@
 //! 被闪电劈中的生物，官方 `Entity.thunderHit` 的覆盖层。
 //!
-//! 哞菇、苦力怕、海龟各自覆写了它，猪变成僵尸猪灵，其余走基类（着火 + 5 点雷击伤害）。
-//! 村民变女巫不在建模范围，README 记为已知限制。
+//! 哞菇、苦力怕、海龟和铜傀儡各有覆盖；非和平难度时猪变成僵尸猪灵、村民变成女巫。
+//! 其余走基类（着火 + 5 点雷击伤害）。
 
 use mc_bamboo_core::Vec3;
 use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
@@ -10,8 +10,13 @@ use super::{
     MobType,
     conversion::{self, ConversionParams},
     mooshroom,
+    spawn::{self, SpawnReason},
+    villager,
 };
-use crate::{entity::Entity, world::World};
+use crate::{
+    entity::{Entity, ctx::PreciseCtx},
+    world::World,
+};
 
 /// `Pig.thunderHit` 的转化：`convertTo(ZOMBIFIED_PIGLIN, ConversionParams.single(this, false,
 /// true), ...)`。新的一只照 `/summon` 构造，`SINGLE.convert` 抄状态（不带装备，保留捡东西），
@@ -59,6 +64,36 @@ pub fn pig_to_zombified_piglin(world: &mut World, uid: i32) -> bool {
         mob.persistence_required = true;
     });
     world.add_prepared_entity(piglin);
+    world.with_entity_mut(uid, &mut |entity| entity.discard());
+    true
+}
+
+/// `Villager.thunderHit`：女巫完成转化生成后标为持久，同时归还村民登记的 POI 票。
+///
+/// `Villager.thunderHit`: finalize the converted witch, make her persistent and release the
+/// villager's POI tickets.
+pub(in crate::entity) fn villager_to_witch(world: &mut World, uid: i32) -> bool {
+    let Some(mut villager) = world.entity(uid) else {
+        return false;
+    };
+    if villager.removed {
+        return false;
+    }
+    let mut witch = world.prepare_entity(Entity::by_mob_type(MobType::Witch, Vec3::default()));
+    conversion::convert_single(
+        &villager,
+        &mut witch,
+        ConversionParams {
+            keep_equipment: false,
+            preserve_can_pick_up_loot: false,
+        },
+    );
+    spawn::finalize_spawn(world, MobType::Witch, &mut witch, SpawnReason::Conversion);
+    witch.with_mob(|_, mob| mob.persistence_required = true);
+
+    let mut ctx = PreciseCtx::new(world, uid);
+    villager.with_mob(|me, mob| villager::release_all_pois(me, mob, &mut ctx));
+    world.add_prepared_entity(witch);
     world.with_entity_mut(uid, &mut |entity| entity.discard());
     true
 }

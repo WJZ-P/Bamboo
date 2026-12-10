@@ -2968,15 +2968,14 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 `trap_near` / `trap_far` 比 `isTrap` / `isTame`、生成实体数和随机源。
 三匹新马的跳跃力随机化走 `randomize_skeleton`，同样写进属性表。
 
+非和平难度下，猪被闪电劈会变成持久的僵尸猪灵，村民会变成持久的女巫并归还占用的 POI 票。
+和平难度下，两者照常着火、受雷击伤害。
+
 **已知限制**：
 
 - 官方 POI 记录在区块未加载时也存在，`getHeight` 还会强制加载区块；Bamboo 只看已加载的区块。
   同一个 POI 段里多根等距避雷针的并列顺序官方由 `HashMap` 决定，Bamboo 取确定顺序。
-- 村民被雷劈变女巫未建模（女巫虽已建模，但 `thunder.rs` 只接了哞菇 / 苦力怕 / 海龟 /
-  铜傀儡 / 猪的覆盖层），村民只按基类着火受伤。猪的雷击转化已照官方 `Pig.thunderHit`
-  接上：非和平难度下 `convertTo(ZOMBIFIED_PIGLIN, ConversionParams.single(this, false, true))`，
-  转换时 `convertCommon` 不转移乘客——新僵尸猪灵不带乘客生成，原来的猪被 `discard` 掉，
-  骑在上面的玩家走「生物骑乘」一节里载具被移除时的下车（这一步没有单独对拍）。
+- 猪雷击转化生成的僵尸猪灵不带乘客，猪被移除后，骑在上面的玩家按「生物骑乘」一节的规则下车。
 - 雷声和撞击声由客户端播放。服务端在闪电第一刻以闪电实体为源发出一次 `LIGHTNING_STRIKE` 振动，视觉闪电也会触发；`lightning_strike` 进度在闪电消失时检查，引雷三叉戟命中后的 `channeled_lightning` 会检查被击中的实体。
 - 僵尸马的自然刷怪照官方 `SpawnPlacements` 走 `Monster::checkMonsterSpawnRules`（要够黑），
   类别是 `MobCategory.MONSTER`（算怪物上限）；`mob-oracle --only natural_spawn` 的

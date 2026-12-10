@@ -565,6 +565,11 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
                 general_thunder_hit(world, uid, source);
             }
         }
+        MobType::Villager => {
+            if world.level().difficulty_id() == 0 || !mob::thunder::villager_to_witch(world, uid) {
+                general_thunder_hit(world, uid, source);
+            }
+        }
         _ => general_thunder_hit(world, uid, source),
     }
 }
