@@ -57,6 +57,14 @@ pub(crate) fn drop_held(region: &mut Region, id: PlayerId, all: bool) {
         return;
     }
     let amount = if all { selected.count } else { 1 };
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0
+        && crate::plugin::drop_item(region, id, selected.item, amount)
+    {
+        if let Some(p) = region.players.get_mut(&id) {
+            inventory::send_slot(p, &mut region.links, slot);
+        }
+        return;
+    }
     let mut removed = selected.clone();
     removed.count = amount;
     if let Some(player) = region.players.get_mut(&id) {
@@ -81,6 +89,17 @@ pub(crate) fn creative_drop_outside(region: &mut Region, id: PlayerId, stack: It
             return;
         };
         if player.game_mode != GameMode::Creative || player.drop_spam >= CREATIVE_DROP_THRESHOLD {
+            return;
+        }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0
+            && crate::plugin::drop_stack(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                stack.item,
+                stack.count,
+            )
+        {
             return;
         }
         player.drop_spam += CREATIVE_DROP_STEP;
@@ -329,6 +348,11 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
             .map(|item| item.stack.clone())
             .unwrap_or_else(ItemStack::empty);
         let thrower = entity.ground().and_then(|item| item.thrower);
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_PICKUP) != 0
+            && crate::plugin::pickup_item(region, id, entity_id, stack.item, stack.count)
+        {
+            continue;
+        }
         let original_stack = stack.clone();
         let original = stack.count;
         let picked_item = stack.item;
@@ -431,6 +455,17 @@ fn pickup_arrow(
         Pickup::CreativeOnly if !creative => return,
         Pickup::CreativeOnly => {}
         Pickup::Allowed => {
+            if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_PICKUP) != 0
+                && crate::plugin::pickup_item(
+                    region,
+                    id,
+                    uid,
+                    arrow.pickup_item.item,
+                    arrow.pickup_item.count,
+                )
+            {
+                return;
+            }
             let Some(player) = region.players.get_mut(&id) else {
                 return;
             };

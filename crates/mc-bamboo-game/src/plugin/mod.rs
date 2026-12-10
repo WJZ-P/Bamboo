@@ -103,6 +103,7 @@ fn checked_pos(pos: abi::BlockPos) -> Result<BlockPos, Status> {
 enum Access<'a, 'w> {
     Global,
     Island(&'a mut Region),
+    Subject(&'a Player),
     Placing(
         &'a mut BlockWorld<'w>,
         DimId,
@@ -123,150 +124,38 @@ impl Call<'_, '_> {
         }
     }
 }
-impl Context for Call<'_, '_> {
-    fn player(&self, id: Handle) -> Result<(abi::PlayerInfo, &str), Status> {
-        match &self.access {
-            Access::Global => None,
-            Access::Island(r) => player_id(id)
-                .filter(|id| {
-                    r.plugins
-                        .as_ref()
-                        .and_then(|p| p.owner.as_ref())
-                        .is_none_or(|o| o.players.contains(id))
-                })
-                .and_then(|id| r.players.get(&id))
-                .map(|p| (player_info(p, r.dim), p.name.as_str())),
-            Access::Placing(world, dim, names) => player_id(id).and_then(|id| {
-                let p = world.level().player_view(id.0)?;
-                let (high, low) = uuid::Uuid::from_bytes(p.uuid?).as_u64_pair();
-                let info = abi::PlayerInfo {
-                    uuid: abi::Uuid { high, low },
-                    dimension: dim.index() as u64,
-                    x: p.position.x,
-                    y: p.position.y,
-                    z: p.position.z,
-                    game_mode: p.game_mode as u8,
-                };
-                Some((info, names.get(&id)?.as_str()))
-            }),
-        }
-        .ok_or(Status::NOT_OWNED)
-    }
-    fn message(&mut self, id: Handle, text: &str, json: bool) -> Status {
-        let content = if json {
-            let Ok(value) = serde_json::from_str(text) else {
-                return Status::INVALID;
-            };
-            let Some(c) = mc_bamboo_protocol::components::text::checked_component(
-                &mc_bamboo_nbt::json::json_to_tag(&value),
-            ) else {
-                return Status::INVALID;
-            };
-            c
-        } else {
-            Component::text(text)
-        };
-        let target = if id == 0 {
-            None
-        } else if let Some(p) = player_id(id) {
-            Some(p)
-        } else {
-            return Status::INVALID;
-        };
-        if let (Access::Island(r), Some(p)) = (&mut self.access, target)
-            && r.players.contains_key(&p)
-        {
-            chat::send_system_message(r, p, &content, false);
-        } else {
-            self.effects
-                .push(GlobalEffect::PluginMessage { target, content });
-        }
-        Status::OK
-    }
-    fn read_block(&self, dim: Handle, pos: abi::BlockPos) -> Result<Handle, Status> {
-        let pos = checked_pos(pos)?;
-        match &self.access {
-            Access::Island(r)
-                if r.dim.index() as u64 == dim
-                    && r.plugins
-                        .as_ref()
-                        .and_then(|p| p.owner.as_ref())
-                        .is_none_or(|o| o.owns(pos))
-                    && r.chunks.is_loaded(pos.chunk()) =>
-            {
-                r.chunks.block(pos).map(u64::from)
-            }
-            Access::Placing(w, d, _)
-                if d.index() as u64 == dim
-                    && w.level().chunk_is_loaded(pos.chunk())
-                    && w.is_inside_build_height(pos.y) =>
-            {
-                Some(u64::from(w.block_state(pos).0))
-            }
-            _ => None,
-        }
-        .ok_or(Status::NOT_OWNED)
-    }
-    fn write_block(&mut self, dim: Handle, pos: abi::BlockPos, state: Handle) -> Status {
-        let Ok(pos) = checked_pos(pos) else {
-            return Status::NOT_OWNED;
-        };
-        let Ok(id) = u32::try_from(state) else {
-            return Status::INVALID;
-        };
-        if mc_bamboo_data::block_id_of_state(id).is_none() {
-            return Status::INVALID;
-        }
-        match &mut self.access {
-            Access::Island(r)
-                if r.dim.index() as u64 == dim
-                    && r.plugins
-                        .as_ref()
-                        .and_then(|p| p.owner.as_ref())
-                        .is_none_or(|o| o.owns(pos))
-                    && r.chunks.is_loaded(pos.chunk())
-                    && r.chunks.height().contains(pos.y) =>
-            {
-                let (mut level, ticks) = r.block_level();
-                let mut w = BlockWorld::new(&mut level, ticks);
-                w.set_block(pos, BlockState(id), UPDATE_ALL);
-                let effects = w.into_effects();
-                crate::interaction::send_effects(r, None, &effects);
-            }
-            Access::Placing(w, d, _)
-                if d.index() as u64 == dim
-                    && w.level().chunk_is_loaded(pos.chunk())
-                    && w.is_inside_build_height(pos.y) =>
-            {
-                w.set_block(pos, BlockState(id), UPDATE_ALL);
-            }
-            _ => return Status::NOT_OWNED,
-        }
-        Status::OK
-    }
-    fn find_block(&self, name: &str) -> Result<Handle, Status> {
-        mc_bamboo_data::block_by_name(name)
-            .map(|b| u64::from(b.default_state))
-            .ok_or(Status::NOT_FOUND)
-    }
-    fn block_name(&self, state: Handle) -> Result<&str, Status> {
-        let id = u32::try_from(state)
-            .ok()
-            .and_then(mc_bamboo_data::block_id_of_state)
-            .ok_or(Status::NOT_FOUND)?;
-        Ok(mc_bamboo_data::blocks::BLOCKS[id].name)
-    }
-    fn tick(&self) -> i64 {
-        self.now
-    }
-    fn schedule(&mut self, task: Scheduled) -> Status {
-        self.effects.push(GlobalEffect::PluginTask {
-            at: self.now.saturating_add(i64::from(task.delay)),
-            task,
-        });
-        Status::OK
+fn inventory_index(slot: i32) -> Result<usize, Status> {
+    match slot {
+        0..=35 => Ok(crate::inventory::menu_slot(slot as usize)),
+        36..=39 => Ok((44 - slot) as usize),
+        40 => Ok(45),
+        _ => Err(Status::INVALID),
     }
 }
+
+impl Call<'_, '_> {
+    fn owned_region(&mut self, player: Handle) -> Result<(&mut Region, PlayerId), Status> {
+        let id = player_id(player).ok_or(Status::NOT_OWNED)?;
+        match &mut self.access {
+            Access::Island(r)
+                if r.players.contains_key(&id)
+                    && r.plugins
+                        .as_ref()
+                        .and_then(|local| local.owner.as_ref())
+                        .is_none_or(|owner| owner.players.contains(&id)) =>
+            {
+                Ok((r, id))
+            }
+            Access::Subject(p) if p.id == id => Err(Status::UNAVAILABLE),
+            Access::Placing(world, ..) if world.level().player_view(id.0).is_some() => {
+                Err(Status::UNAVAILABLE)
+            }
+            _ => Err(Status::NOT_OWNED),
+        }
+    }
+}
+
+mod context;
 
 pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Component) {
     if let Some(id) = target {
@@ -375,6 +264,82 @@ pub(crate) fn breaking(r: &mut Region, id: PlayerId, p: BlockPos, state: BlockSt
     )
 }
 
+pub(crate) const USE_CHECKS: u64 =
+    (1 << abi::BLOCK_PLACE) | (1 << abi::BUCKET_EMPTY) | (1 << abi::BUCKET_FILL);
+
+struct BlockUseDispatch<'a> {
+    session: &'a Session,
+    lease: Option<&'a Lease>,
+    dim: DimId,
+    now: i64,
+    effects: Vec<GlobalEffect>,
+}
+impl BlockUseDispatch<'_> {
+    fn allows_bucket(
+        &mut self,
+        w: &mut BlockWorld<'_>,
+        change: mc_bamboo_blocks::fluid::bucket::BucketChange,
+        id: PlayerId,
+        hand: mc_bamboo_core::Hand,
+        item: i32,
+        mask: u64,
+    ) -> bool {
+        let fill = item == mc_bamboo_data::items::BUCKET;
+        let pos = position(change.pos);
+        let previous = u64::from(change.previous.0);
+        let proposed = u64::from(change.proposed.0);
+        let player = handle(id);
+        let dimension = self.dim.index() as u64;
+        let hand = hand as u8;
+        if fill {
+            mask & (1 << abi::BUCKET_FILL) == 0
+                || self.allows(
+                    w,
+                    abi::BucketFill {
+                        header: header::<abi::BucketFill>(),
+                        player,
+                        dimension,
+                        pos,
+                        previous,
+                        proposed,
+                        item,
+                        hand,
+                    },
+                )
+        } else {
+            mask & (1 << abi::BUCKET_EMPTY) == 0
+                || self.allows(
+                    w,
+                    abi::BucketEmpty {
+                        header: header::<abi::BucketEmpty>(),
+                        player,
+                        dimension,
+                        pos,
+                        previous,
+                        proposed,
+                        item,
+                        hand,
+                    },
+                )
+        }
+    }
+    fn allows<E: Event>(&mut self, world: &mut BlockWorld<'_>, mut event: E) -> bool {
+        let names = self.session.names.as_ref().unwrap().read().unwrap().clone();
+        let mut call = Call {
+            access: Access::Placing(world, self.dim, &names),
+            now: self.now,
+            effects: Vec::new(),
+        };
+        unsafe {
+            self.session
+                .hooks
+                .dispatch(&mut event, &mut call, self.lease)
+        };
+        self.effects.extend(call.effects);
+        event.header().flags & abi::CANCELLED == 0
+    }
+}
+
 #[cold]
 #[inline(never)]
 pub(crate) fn placing(
@@ -382,50 +347,113 @@ pub(crate) fn placing(
     id: PlayerId,
     actor: &mc_bamboo_blocks::Actor,
     hand: mc_bamboo_core::Hand,
-    hit: &mc_bamboo_blocks::BlockHit,
+    hit: Option<&mc_bamboo_blocks::BlockHit>,
     stack: &mc_bamboo_protocol::item::ItemStack,
 ) -> mc_bamboo_blocks::Outcome {
+    let mask = r.hook_mask;
+    let dim = r.dim;
+    with_block_dispatch(r, |world, listener| {
+        let item = stack.item;
+        let bucket = mc_bamboo_blocks::fluid::bucket::Bucket::of(item);
+        if hit.is_none()
+            && let Some(bucket) = bucket
+        {
+            mc_bamboo_blocks::use_bucket_with_check(
+                world,
+                actor,
+                hand,
+                bucket,
+                Some(stack),
+                |w, change| listener.allows_bucket(w, change, id, hand, item, mask),
+            )
+        } else {
+            let may_place = |listener: &mut BlockUseDispatch,
+                             world: &mut BlockWorld<'_>,
+                             pos: BlockPos,
+                             state: BlockState| {
+                let previous = u64::from(world.block_state(pos).0);
+                let pos = position(pos);
+                let dimension = dim.index() as u64;
+                let player = handle(id);
+                if item == mc_bamboo_data::items::POWDER_SNOW_BUCKET
+                    && mask & (1 << abi::BUCKET_EMPTY) != 0
+                    && !listener.allows(
+                        world,
+                        abi::BucketEmpty {
+                            header: header::<abi::BucketEmpty>(),
+                            player,
+                            dimension,
+                            pos,
+                            previous,
+                            proposed: u64::from(state.0),
+                            item,
+                            hand: hand as u8,
+                        },
+                    )
+                {
+                    return false;
+                }
+                mask & (1 << abi::BLOCK_PLACE) == 0
+                    || listener.allows(
+                        world,
+                        abi::BlockPlace {
+                            header: header::<abi::BlockPlace>(),
+                            player,
+                            dimension,
+                            pos,
+                            previous,
+                            placed: u64::from(state.0),
+                        },
+                    )
+            };
+            match hit {
+                Some(hit) => mc_bamboo_blocks::interact::use_item_on_with_checks(
+                    world,
+                    actor,
+                    hand,
+                    hit,
+                    stack,
+                    |s| actor.may_build || crate::interaction::adventure::can_place_on(stack, s),
+                    |w, write| match write {
+                        mc_bamboo_blocks::interact::ItemOnWrite::Place(pos, state) => {
+                            may_place(listener, w, pos, state)
+                        }
+                        mc_bamboo_blocks::interact::ItemOnWrite::Bucket(change) => {
+                            listener.allows_bucket(w, change, id, hand, item, mask)
+                        }
+                    },
+                ),
+                None => mc_bamboo_blocks::use_item_with_placement_check(
+                    world,
+                    actor,
+                    hand,
+                    Some(stack),
+                    |w, pos, state| may_place(listener, w, pos, state),
+                ),
+            }
+        }
+    })
+}
+
+fn with_block_dispatch<T>(
+    r: &mut Region,
+    work: impl FnOnce(BlockWorld<'_>, &mut BlockUseDispatch<'_>) -> T,
+) -> T {
     let local = r.plugins.as_ref().unwrap();
     let session = local.session.clone();
     let lease = local.lease.clone();
     let dim = r.dim;
-    let now = r.global.time.0;
-    let mut effects = Vec::new();
+    let mut listener = BlockUseDispatch {
+        session: &session,
+        lease: lease.as_deref(),
+        dim,
+        now: r.global.time.0,
+        effects: Vec::new(),
+    };
     let (mut level, ticks) = r.block_level();
-    let outcome = mc_bamboo_blocks::use_item_on_with_placement_check(
-        BlockWorld::new(&mut level, ticks),
-        actor,
-        hand,
-        hit,
-        Some(stack),
-        |s| actor.may_build || crate::interaction::adventure::can_place_on(stack, s),
-        |world, pos, state| {
-            let mut event = abi::BlockPlace {
-                header: header::<abi::BlockPlace>(),
-                player: handle(id),
-                dimension: dim.index() as u64,
-                pos: position(pos),
-                previous: u64::from(world.block_state(pos).0),
-                placed: u64::from(state.0),
-            };
-            // 只借本岛实时的玩家/区块；名字快照不在原生回调期间持锁。
-            // Consult the live island for ownership and release the name lock before calling native code.
-            let names = session.names.as_ref().unwrap().read().unwrap().clone();
-            let mut call = Call {
-                access: Access::Placing(world, dim, &names),
-                now,
-                effects: Vec::new(),
-            };
-            unsafe {
-                session
-                    .hooks
-                    .dispatch(&mut event, &mut call, lease.as_deref())
-            };
-            effects = call.effects;
-            event.header.flags & abi::CANCELLED == 0
-        },
-    );
-    for effect in effects {
+    let world = BlockWorld::new(&mut level, ticks);
+    let result = work(world, &mut listener);
+    for effect in listener.effects {
         match effect {
             GlobalEffect::PluginMessage {
                 target: Some(p),
@@ -434,7 +462,7 @@ pub(crate) fn placing(
             other => r.plugins.as_mut().unwrap().effects.push(other),
         }
     }
-    outcome
+    result
 }
 
 pub(crate) fn run_due(r: &mut Region) {
@@ -474,3 +502,9 @@ impl Timers {
 
 #[cfg(test)]
 mod dispatch_bench;
+
+mod player_events;
+pub(crate) use player_events::*;
+
+mod inventory_events;
+pub(crate) use inventory_events::*;

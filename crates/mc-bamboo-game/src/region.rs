@@ -1085,6 +1085,8 @@ impl Region {
             push_effects: None,
         });
         let level = RegionLevel {
+            hook_mask: &self.hook_mask,
+            plugins: &mut self.plugins,
             crafted_maps: &mut self.crafted_maps,
             dragon_fight: self
                 .dragon_fight

@@ -1397,13 +1397,27 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
             },
         );
     let accept = player.motion.no_physics || (!fail || !old_clear) && !newly;
-    if !accept {
+    let crossed = BlockPos::containing(start) != BlockPos::containing(change.target);
+    if !accept
+        || (crossed
+            && region.hook_mask
+                & ((1 << mc_bamboo_plugin::abi::MOVE_BLOCK)
+                    | (1 << mc_bamboo_plugin::abi::MOVE_CHUNK))
+                != 0
+            && crate::plugin::crossing(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                change.target,
+                region.hook_mask,
+            ))
+    {
         set_rotation(player, change.yaw, change.pitch);
         movement::teleport(player, links, grid, now, start);
         return check_fall(player, blocks, Vec3::default(), change.on_ground);
     }
 
-    player.set_position(grid, change.target);
+    player.set_position_after_cell_check(grid, change.target, crossed);
     set_rotation(player, change.yaw, change.pitch);
     player.motion.client_is_floating =
         floating_now(player, from_last.y, stands, change.allow_flight, blocks);

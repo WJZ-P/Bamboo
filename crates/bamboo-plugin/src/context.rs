@@ -47,6 +47,111 @@ fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
     }
 }
 impl Api {
+    /// 生命值 / health points.
+    pub fn health(self, player: abi::Handle) -> Result<f32, Status> {
+        let f = self.0.health.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, out) })
+    }
+    /// 设置生命值 / Set health points.
+    pub fn set_health(self, player: abi::Handle, value: f32) -> Result<(), Status> {
+        let f = self.0.set_health.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, value) })
+    }
+    /// 饥饿及饱和度 / Food and saturation.
+    pub fn food(self, player: abi::Handle) -> Result<abi::Food, Status> {
+        let f = self.0.food.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, out) })
+    }
+    /// 设置饥饿及饱和度 / Set food and saturation.
+    pub fn set_food(self, player: abi::Handle, value: abi::Food) -> Result<(), Status> {
+        let f = self.0.set_food.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, value) })
+    }
+    /// 等级、经验值及进度 / Level, total experience and progress.
+    pub fn experience(self, player: abi::Handle) -> Result<abi::Experience, Status> {
+        let f = self.0.experience.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, out) })
+    }
+    /// 设置经验 / Set experience.
+    pub fn set_experience(self, player: abi::Handle, value: abi::Experience) -> Result<(), Status> {
+        let f = self.0.set_experience.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, value) })
+    }
+    /// 设置游戏模式 / Set game mode.
+    pub fn set_game_mode(self, player: abi::Handle, mode: u8) -> Result<(), Status> {
+        let f = self.0.set_game_mode.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, mode) })
+    }
+    /// 查当前效果 / Read an active effect.
+    pub fn effect(self, player: abi::Handle, effect: i32) -> Result<abi::MobEffect, Status> {
+        let f = self.0.effect.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, effect, out) })
+    }
+    /// 施加效果 / Apply a status effect.
+    pub fn add_effect(self, player: abi::Handle, value: abi::MobEffect) -> Result<(), Status> {
+        let f = self.0.add_effect.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, value) })
+    }
+    /// 移除效果 / Remove a status effect.
+    pub fn remove_effect(self, player: abi::Handle, effect: i32) -> Result<(), Status> {
+        let f = self.0.remove_effect.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, effect) })
+    }
+    /// 踢出玩家 / Disconnect a player.
+    pub fn kick(self, player: abi::Handle, reason: &str) -> Result<(), Status> {
+        let f = self.0.kick.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, abi::Str::borrowed(reason)) })
+    }
+    /// 发送标题与副标题 / Send title and subtitle.
+    pub fn title(self, player: abi::Handle, title: &str, subtitle: &str) -> Result<(), Status> {
+        let f = self.0.title.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                player,
+                abi::Str::borrowed(title),
+                abi::Str::borrowed(subtitle),
+            )
+        })
+    }
+    /// 发送动作栏 / Show action bar text.
+    pub fn action_bar(self, player: abi::Handle, message: &str) -> Result<(), Status> {
+        let f = self.0.action_bar.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, abi::Str::borrowed(message)) })
+    }
+    /// 在玩家位置播放声音 / Play a sound at the player.
+    pub fn sound(
+        self,
+        player: abi::Handle,
+        sound: i32,
+        volume: f32,
+        pitch: f32,
+    ) -> Result<(), Status> {
+        let f = self.0.sound.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, sound, volume, pitch) })
+    }
+    /// 在玩家位置显示粒子 / Show particles at the player.
+    pub fn particles(self, player: abi::Handle, options: &str, count: i32) -> Result<(), Status> {
+        let f = self.0.particles.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, abi::Str::borrowed(options), count) })
+    }
+    /// 玩家背包格 0–40。部分岛状态返回 UNAVAILABLE，可改用 run_on_player。
+    /// Read inventory slots 0–40. Use run_on_player when this callback returns UNAVAILABLE.
+    pub fn inventory_slot(self, player: abi::Handle, slot: i32) -> Result<abi::Item, Status> {
+        let f = self.0.inventory_slot.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, slot, out) })
+    }
+    /// 设置格子的编号和数量。同种物品保留组件。部分岛状态下改用 run_on_player。
+    /// Set item and count, preserving components for the same item. Use run_on_player on UNAVAILABLE.
+    pub fn set_inventory_slot(
+        self,
+        player: abi::Handle,
+        slot: i32,
+        value: abi::Item,
+    ) -> Result<(), Status> {
+        let f = self.0.set_inventory_slot.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, slot, value) })
+    }
+
     /// 玩家资料 / Owned player information.
     pub fn player(self, p: Handle) -> Result<abi::PlayerInfo, Status> {
         let f = self.0.player_info.ok_or(Status::TOO_OLD)?;
@@ -101,6 +206,19 @@ impl Api {
             user,
         }
     }
+    /// 请求传送；落地后的 on_task 在玩家岛上执行，作废后的 on_retired 在主控执行。
+    /// Request a teleport. Arrival calls on_task on the player's island, retirement calls on_retired on the master.
+    pub fn request_teleport(
+        self,
+        player: Handle,
+        location: abi::Location,
+        yaw: f32,
+        pitch: f32,
+        user: u64,
+    ) -> Result<(), Status> {
+        let f = self.0.request_teleport.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, location, yaw, pitch, self.task(user)) })
+    }
     /// 主控延时任务 / Delayed master callback.
     pub fn run_global(self, delay: u32, user: u64) -> Result<(), Status> {
         let f = self.0.run_global.ok_or(Status::TOO_OLD)?;
@@ -133,6 +251,48 @@ pub enum EventData<'a> {
     Break(Handle, abi::BlockPos, Handle),
     /// 维度、实际位置、原状态、拟放状态 / Dimension, target, previous and proposed states.
     Place(Handle, abi::BlockPos, Handle, Handle),
+    /// 装桶 / BucketFill.
+    BucketFill(abi::BucketFill),
+    /// 倒桶 / BucketEmpty.
+    BucketEmpty(abi::BucketEmpty),
+    /// 对方块交互 / UseBlock.
+    UseBlock(abi::UseBlock),
+    /// 对空气交互 / UseAir.
+    UseAir(abi::UseAir),
+    /// 对实体交互 / UseEntity.
+    UseEntity(abi::UseEntity),
+    /// 修改告示牌 / SignEdit.
+    SignEdit(Handle, abi::BlockPos, u8, [&'a str; 4]),
+    /// 跨方块移动 / MoveBlock.
+    MoveBlock(abi::MoveBlock),
+    /// 跨区块移动 / MoveChunk.
+    MoveChunk(abi::MoveChunk),
+    /// 玩家传送 / PlayerTeleport.
+    PlayerTeleport(abi::PlayerTeleport),
+    /// 换维度 / ChangeDimension.
+    ChangeDimension(abi::ChangeDimension),
+    /// 玩家重生 / PlayerRespawn.
+    PlayerRespawn(abi::PlayerRespawn),
+    /// 切换游戏模式 / ChangeGameMode.
+    ChangeGameMode(abi::ChangeGameMode),
+    /// 玩家死亡 / PlayerDeath.
+    PlayerDeath(abi::PlayerDeath),
+    /// 玩家受伤 / PlayerHurt.
+    PlayerHurt(abi::PlayerHurt),
+    /// 饥饿变化 / FoodChange.
+    FoodChange(abi::FoodChange),
+    /// 经验变化 / ExperienceChange.
+    ExperienceChange(abi::ExperienceChange),
+    /// 点击物品栏 / InventoryClick.
+    InventoryClick(abi::InventoryClick),
+    /// 打开容器 / ContainerOpen.
+    ContainerOpen(abi::ContainerOpen),
+    /// 关闭容器 / ContainerClose.
+    ContainerClose(abi::ContainerClose),
+    /// 丢物品 / ItemDrop.
+    ItemDrop(abi::ItemDrop),
+    /// 捡物品 / ItemPickup.
+    ItemPickup(abi::ItemPickup),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -149,7 +309,14 @@ impl Event<'_> {
     }
     /// 设置可取消事件的取消位 / Change a cancellable event's flag.
     pub fn set_cancelled(&mut self, cancel: bool) {
-        if !matches!(self.data, EventData::Join | EventData::Quit) {
+        if !matches!(
+            self.data,
+            EventData::Join
+                | EventData::Quit
+                | EventData::PlayerDeath(_)
+                | EventData::PlayerRespawn(_)
+                | EventData::ContainerClose(_)
+        ) {
             self.cancelled = cancel;
         }
     }
@@ -191,6 +358,103 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
                 e.player,
                 EventData::Place(e.dimension, e.pos, e.previous, e.placed),
             )
+        }
+        abi::BUCKET_FILL => {
+            let e = record!(abi::BucketFill);
+            (e.player, EventData::BucketFill(e))
+        }
+        abi::BUCKET_EMPTY => {
+            let e = record!(abi::BucketEmpty);
+            (e.player, EventData::BucketEmpty(e))
+        }
+        abi::USE_BLOCK => {
+            let e = record!(abi::UseBlock);
+            (e.player, EventData::UseBlock(e))
+        }
+        abi::USE_AIR => {
+            let e = record!(abi::UseAir);
+            (e.player, EventData::UseAir(e))
+        }
+        abi::USE_ENTITY => {
+            let e = record!(abi::UseEntity);
+            (e.player, EventData::UseEntity(e))
+        }
+        abi::SIGN_EDIT => {
+            let e = record!(abi::SignEdit);
+            (
+                e.player,
+                EventData::SignEdit(
+                    e.dimension,
+                    e.pos,
+                    e.side,
+                    [
+                        unsafe { e.first.as_str() }.ok_or(Status::INVALID)?,
+                        unsafe { e.second.as_str() }.ok_or(Status::INVALID)?,
+                        unsafe { e.third.as_str() }.ok_or(Status::INVALID)?,
+                        unsafe { e.fourth.as_str() }.ok_or(Status::INVALID)?,
+                    ],
+                ),
+            )
+        }
+        abi::MOVE_BLOCK => {
+            let e = record!(abi::MoveBlock);
+            (e.player, EventData::MoveBlock(e))
+        }
+        abi::MOVE_CHUNK => {
+            let e = record!(abi::MoveChunk);
+            (e.player, EventData::MoveChunk(e))
+        }
+        abi::PLAYER_TELEPORT => {
+            let e = record!(abi::PlayerTeleport);
+            (e.player, EventData::PlayerTeleport(e))
+        }
+        abi::CHANGE_DIMENSION => {
+            let e = record!(abi::ChangeDimension);
+            (e.player, EventData::ChangeDimension(e))
+        }
+        abi::PLAYER_RESPAWN => {
+            let e = record!(abi::PlayerRespawn);
+            (e.player, EventData::PlayerRespawn(e))
+        }
+        abi::CHANGE_GAME_MODE => {
+            let e = record!(abi::ChangeGameMode);
+            (e.player, EventData::ChangeGameMode(e))
+        }
+        abi::PLAYER_DEATH => {
+            let e = record!(abi::PlayerDeath);
+            (e.player, EventData::PlayerDeath(e))
+        }
+        abi::PLAYER_HURT => {
+            let e = record!(abi::PlayerHurt);
+            (e.player, EventData::PlayerHurt(e))
+        }
+        abi::FOOD_CHANGE => {
+            let e = record!(abi::FoodChange);
+            (e.player, EventData::FoodChange(e))
+        }
+        abi::EXPERIENCE_CHANGE => {
+            let e = record!(abi::ExperienceChange);
+            (e.player, EventData::ExperienceChange(e))
+        }
+        abi::INVENTORY_CLICK => {
+            let e = record!(abi::InventoryClick);
+            (e.player, EventData::InventoryClick(e))
+        }
+        abi::CONTAINER_OPEN => {
+            let e = record!(abi::ContainerOpen);
+            (e.player, EventData::ContainerOpen(e))
+        }
+        abi::CONTAINER_CLOSE => {
+            let e = record!(abi::ContainerClose);
+            (e.player, EventData::ContainerClose(e))
+        }
+        abi::ITEM_DROP => {
+            let e = record!(abi::ItemDrop);
+            (e.player, EventData::ItemDrop(e))
+        }
+        abi::ITEM_PICKUP => {
+            let e = record!(abi::ItemPickup);
+            (e.player, EventData::ItemPickup(e))
         }
         _ => return Err(Status::INVALID),
     };

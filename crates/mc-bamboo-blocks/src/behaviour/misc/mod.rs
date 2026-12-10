@@ -13,6 +13,7 @@ mod composter;
 pub mod conduit_entity;
 
 pub use cauldron::handle_entity_on_fire_inside;
+pub(crate) use cauldron::use_bucket as use_cauldron_bucket;
 pub(crate) use composter::{
     MAX_LEVEL as COMPOST_MAX_LEVEL, READY as COMPOST_READY, compost_empty, compost_fill,
     extract_produce, roll_layers as roll_compost_layers,

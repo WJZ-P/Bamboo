@@ -155,6 +155,55 @@ pub fn use_item_on_with_placement_check(
     outcome_with_source(world, result, used_without_item, awards_item_used)
 }
 
+/// 玩家对方块用物品时即将进行的写入。 / Pending writes when a player uses an item on a block.
+pub enum ItemOnWrite {
+    /// 方块物品放置 / Placement by a block item.
+    Place(BlockPos, BlockState),
+    /// 炼药锅装桶或倒桶 / A cauldron bucket exchange.
+    Bucket(bucket::BucketChange),
+}
+
+/// 在实际放置或炼药锅换桶前询问调用方。 / Check the resolved placement or cauldron exchange before writing.
+pub fn use_item_on_with_checks(
+    mut world: World<'_>,
+    actor: &Actor,
+    hand: Hand,
+    hit: &BlockHit,
+    stack: &ItemStack,
+    may_use_on: impl FnOnce(BlockState) -> bool,
+    mut check: impl FnMut(&mut World, ItemOnWrite) -> bool,
+) -> Outcome {
+    if !actor.secondary_use
+        && matches!(
+            stack.item,
+            items::BUCKET | items::WATER_BUCKET | items::LAVA_BUCKET | items::POWDER_SNOW_BUCKET
+        )
+    {
+        let state = world.block_state(hit.pos);
+        if state.is_a(BlockAncestor::AbstractCauldronBlock) {
+            let mut ctx = UseContext::new(actor, hand, *hit);
+            ctx.item = stack.item;
+            ctx.stack = Some(stack);
+            if let Some(result) =
+                crate::behaviour::misc::use_cauldron_bucket(state, &mut world, &ctx, |w, change| {
+                    check(w, ItemOnWrite::Bucket(change))
+                })
+            {
+                return outcome_with_source(world, result, false, false);
+            }
+        }
+    }
+    use_item_on_with_placement_check(
+        world,
+        actor,
+        hand,
+        hit,
+        Some(stack),
+        may_use_on,
+        |w, pos, state| check(w, ItemOnWrite::Place(pos, state)),
+    )
+}
+
 /// [`use_item_on`] 带上这只手里的物品堆。
 ///
 /// [`use_item_on`] with the stack in that hand.
@@ -229,18 +278,7 @@ pub fn use_item(
     actor: &Actor,
     hand: Hand,
 ) -> Outcome {
-    let mut world = World::new(level, ticks);
-    let held = actor.item_in(hand);
-    let awards = awards_item_used_in_air(held);
-    let result = if crate::entity::boat::entity_type_for_item(held).is_some() {
-        crate::item_use::boat::use_in_air(&mut world, actor, hand, None)
-    } else {
-        match Bucket::of(held) {
-            Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, None),
-            None => use_other_in_air(&mut world, actor, hand, None),
-        }
-    };
-    outcome_with_source(world, result, false, awards)
+    use_item_with_placement_check(World::new(level, ticks), actor, hand, None, |_, _, _| true)
 }
 
 /// 和 [`use_item`] 一样，另外带上这只手里的物品堆。生物桶要从 `bucket_entity_data`
@@ -255,18 +293,56 @@ pub fn use_item_with_stack(
     hand: Hand,
     stack: &ItemStack,
 ) -> Outcome {
-    let mut world = World::new(level, ticks);
+    use_item_with_placement_check(
+        World::new(level, ticks),
+        actor,
+        hand,
+        Some(stack),
+        |_, _, _| true,
+    )
+}
+
+/// 对空气用物品时，在实际放置的第一次写入前检查目标。
+/// Check the resolved target before the first write when using an item in air.
+pub fn use_item_with_placement_check(
+    mut world: World<'_>,
+    actor: &Actor,
+    hand: Hand,
+    stack: Option<&ItemStack>,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
+) -> Outcome {
     let held = actor.item_in(hand);
     let awards = awards_item_used_in_air(held);
     let result = if crate::entity::boat::entity_type_for_item(held).is_some() {
-        crate::item_use::boat::use_in_air(&mut world, actor, hand, Some(stack))
+        crate::item_use::boat::use_in_air(&mut world, actor, hand, stack)
     } else {
         match Bucket::of(held) {
-            Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, Some(stack)),
-            None => use_other_in_air(&mut world, actor, hand, Some(stack)),
+            Some(bucket) => bucket::use_bucket(
+                &mut world,
+                actor,
+                hand,
+                bucket,
+                stack,
+                None::<bucket::BucketCheck>,
+            ),
+            None => use_other_in_air(&mut world, actor, hand, stack, may_place),
         }
     };
     outcome_with_source(world, result, false, awards)
+}
+
+/// 对使用中的桶在实际目标就绪后、任何写入或音效之前作检查。
+/// Check a bucket at its resolved target before any writes or sounds.
+pub fn use_bucket_with_check(
+    mut world: World<'_>,
+    actor: &Actor,
+    hand: Hand,
+    bucket: Bucket,
+    stack: Option<&ItemStack>,
+    check: impl FnOnce(&mut World, bucket::BucketChange) -> bool,
+) -> Outcome {
+    let result = bucket::use_bucket(&mut world, actor, hand, bucket, stack, Some(check));
+    outcome_with_source(world, result, false, true)
 }
 
 /// 船和桶以外对着空气用的物品：玻璃瓶（`BottleItem.use`）、刷怪蛋（`SpawnEggItem.use`），
@@ -280,10 +356,11 @@ fn use_other_in_air(
     actor: &Actor,
     hand: Hand,
     stack: Option<&ItemStack>,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
 ) -> InteractionResult {
     crate::item_use::bottle::use_in_air(world, actor, hand)
         .or_else(|| crate::item_use::spawn_egg::use_in_air(world, actor, hand, stack))
-        .unwrap_or_else(|| placement::use_in_air(world, actor, hand))
+        .unwrap_or_else(|| placement::use_in_air(world, actor, hand, may_place))
 }
 
 /// 对着空气用物品时，成功会记 `ITEM_USED` 的是船、桶、玻璃瓶和刷怪蛋（`BoatItem.use`、

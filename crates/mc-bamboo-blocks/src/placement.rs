@@ -47,7 +47,12 @@ pub(crate) fn use_on(
 }
 
 /// `Item.use` 里方块物品的部分：只有 `PlaceOnWaterBlockItem` 用它放置。
-pub(crate) fn use_in_air(world: &mut World, actor: &Actor, hand: Hand) -> InteractionResult {
+pub(crate) fn use_in_air(
+    world: &mut World,
+    actor: &Actor,
+    hand: Hand,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
+) -> InteractionResult {
     let Some(item) = item_of(actor.item_in(hand)) else {
         return InteractionResult::Pass;
     };
@@ -63,12 +68,7 @@ pub(crate) fn use_in_air(world: &mut World, actor: &Actor, hand: Hand) -> Intera
         pos: hit.pos.above(),
         ..hit
     };
-    block_item_use_on(
-        world,
-        item,
-        UseContext::new(actor, hand, above),
-        |_, _, _| true,
-    )
+    block_item_use_on(world, item, UseContext::new(actor, hand, above), may_place)
 }
 
 /// 方块物品放置的方块。

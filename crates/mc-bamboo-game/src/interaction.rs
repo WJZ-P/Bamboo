@@ -2054,7 +2054,9 @@ pub(crate) fn on_use_item_on_with_maps(
     // `sendBuildLimitMessage(true, maxY)` branch as a position outside the border.
     if player.teleport.is_awaiting() {
         send_build_limit(&mut region.links, id, TOO_HIGH, height.max_y());
-    } else {
+    } else if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_BLOCK) == 0
+        || !crate::plugin::use_block(region, id, &packet)
+    {
         use_held_item(region, maps, id, &packet);
     }
 
@@ -2130,8 +2132,8 @@ fn use_held_item(
 
     let mut outcome = durability::run(region, id, packet.hand, |region| {
         let hit = block_hit(packet);
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::BLOCK_PLACE) != 0 {
-            return crate::plugin::placing(region, id, &actor, packet.hand, &hit, &held);
+        if region.hook_mask & crate::plugin::USE_CHECKS != 0 {
+            return crate::plugin::placing(region, id, &actor, packet.hand, Some(&hit), &held);
         }
         let (mut level, ticks) = region.block_level();
         mc_bamboo_blocks::use_item_on_checked_with_stack(
@@ -2467,6 +2469,18 @@ pub(crate) fn on_use_item_with_maps(
     if player.game_mode == GameMode::Spectator {
         return;
     }
+    let player = if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_AIR) != 0 {
+        if crate::plugin::use_air(region, id, hand) {
+            return;
+        }
+        let player = region.players.get_mut(&id).unwrap();
+        if player.game_mode == GameMode::Spectator || player.inventory.held(hand).is_empty() {
+            return;
+        }
+        player
+    } else {
+        player
+    };
     // 鱼桶要从这一堆上的组件还原鱼，先抄下来。
     // A fish bucket restores its fish from this stack's components, so copy it first.
     let held = player.inventory.held(hand).clone();
@@ -2703,8 +2717,12 @@ pub(crate) fn on_use_item_with_maps(
         return;
     }
 
-    let (mut level, ticks) = region.block_level();
-    let outcome = mc_bamboo_blocks::use_item_with_stack(&mut level, ticks, &actor, hand, &held);
+    let outcome = if region.hook_mask & crate::plugin::USE_CHECKS != 0 {
+        crate::plugin::placing(region, id, &actor, hand, None, &held)
+    } else {
+        let (mut level, ticks) = region.block_level();
+        mc_bamboo_blocks::use_item_with_stack(&mut level, ticks, &actor, hand, &held)
+    };
     // `BucketItem.use` / `BoatItem.use` 成功时记 `ITEM_USED`。
     // `BucketItem.use` / `BoatItem.use` award `ITEM_USED` on success.
     award_item_used(region, id, &outcome, held.item);
@@ -2843,34 +2861,15 @@ pub(crate) fn on_interact_entity_at(
     if let Some(player) = region.players.get_mut(&id) {
         crate::entity_sync::set_shift_key_down(player, using_secondary_action);
     }
-    // 先把玩家和目标的只读数据抄出来，`block_level()` 要独占借 `region`。
-    let Some((
-        game_mode,
-        position,
-        eye_height,
-        entity_reach,
-        player_uuid,
-        main_held,
-        off_held,
-        player_height,
-    )) = region.players.get(&id).map(|player| {
-        (
-            player.game_mode,
-            player.position(),
-            player.eye_height(),
-            player.attributes.value(attribute::ENTITY_INTERACTION_RANGE),
-            *player.uuid.as_bytes(),
-            player.inventory.held(Hand::Main).clone(),
-            player.inventory.held(Hand::Off).clone(),
-            player.height(),
-        )
-    })
-    else {
+    let Some(player) = region.players.get(&id) else {
         return;
     };
-    if game_mode == GameMode::Spectator {
+    if player.game_mode == GameMode::Spectator {
         return;
     }
+    let position = player.position();
+    let eye_height = player.eye_height();
+    let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE);
     let Some(target) = region.entities.public_at(entity_id) else {
         return;
     };
@@ -2890,6 +2889,29 @@ pub(crate) fn on_interact_entity_at(
     if !within_reach {
         return;
     }
+    let (player, target) = if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_ENTITY) != 0 {
+        let pos = target.position;
+        if crate::plugin::use_entity(region, id, entity_id, pos, hand) {
+            return;
+        }
+        let Some(player) = region.players.get(&id) else {
+            return;
+        };
+        let Some(target) = region.entities.public_at(entity_id) else {
+            return;
+        };
+        if target.removed || player.game_mode == GameMode::Spectator {
+            return;
+        }
+        (player, target)
+    } else {
+        (player, target)
+    };
+    let game_mode = player.game_mode;
+    let player_uuid = *player.uuid.as_bytes();
+    let main_held = player.inventory.held(Hand::Main).clone();
+    let off_held = player.inventory.held(Hand::Off).clone();
+    let player_height = player.height();
     let is_knot = matches!(
         target.kind,
         mc_bamboo_blocks::entity::KindPublic::LeashKnot { .. }
@@ -3128,6 +3150,15 @@ pub(crate) fn on_interact_entity_at(
     {
         let content = Component::translate("block.minecraft.tnt.disabled", Vec::new());
         crate::chat::send_system_message(region, id, &content, true);
+        return;
+    }
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::BUCKET_FILL) != 0
+        && crate::plugin::refuses_bucket_capture(region, id, entity_id, &request)
+    {
+        if let Some(p) = region.players.get_mut(&id) {
+            let slot = p.inventory.hand_slot(hand);
+            inventory::send_slot(p, &mut region.links, slot);
+        }
         return;
     }
     // 剪刀在交互里扣耐久，所以交互期间把玩家的手交给方块逻辑。

@@ -1,0 +1,106 @@
+use super::player_events::subject_event;
+use super::*;
+
+#[cold]
+#[inline(never)]
+pub(crate) fn container_open(r: &mut Region, id: PlayerId, menu_type: i32) -> bool {
+    dispatch(
+        r,
+        abi::ContainerOpen {
+            header: header::<abi::ContainerOpen>(),
+            player: handle(id),
+            menu_type,
+        },
+    )
+}
+#[cold]
+#[inline(never)]
+pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
+    let Some(p) = r.players.get(&id) else {
+        return;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::ContainerClose {
+            header: header::<abi::ContainerClose>(),
+            player: handle(id),
+            container,
+        },
+    );
+}
+#[cold]
+#[inline(never)]
+pub(crate) fn inventory_click(
+    r: &mut Region,
+    id: PlayerId,
+    packet: &crate::menu::ClickPacket,
+) -> bool {
+    dispatch(
+        r,
+        abi::InventoryClick {
+            header: header::<abi::InventoryClick>(),
+            player: handle(id),
+            container: packet.container_id,
+            slot: i32::from(packet.slot),
+            button: i32::from(packet.button),
+            input: packet.input as i32,
+        },
+    )
+}
+#[cold]
+#[inline(never)]
+pub(crate) fn drop_item(r: &mut Region, id: PlayerId, item: i32, count: i32) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    drop_stack(&mut r.plugins, r.global.time.0, p, item, count)
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn drop_stack(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    item: i32,
+    count: i32,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::ItemDrop {
+            header: header::<abi::ItemDrop>(),
+            player: handle(p.id),
+            item,
+            count,
+        },
+    )
+}
+#[cold]
+#[inline(never)]
+pub(crate) fn pickup_item(
+    r: &mut Region,
+    id: PlayerId,
+    entity: i32,
+    item: i32,
+    count: i32,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::ItemPickup {
+            header: header::<abi::ItemPickup>(),
+            player: handle(id),
+            entity,
+            item,
+            count,
+        },
+    )
+}

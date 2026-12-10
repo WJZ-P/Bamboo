@@ -15,7 +15,7 @@ use crate::{
     context::{Actor, BlockHit},
     interact::InteractionResult,
     level::Effect,
-    state::BlockState,
+    state::{BlockState, LEVEL, LIT, WATERLOGGED},
     world::{ClipFluid, UPDATE_ALL_IMMEDIATE, UPDATE_LIMIT, World},
 };
 
@@ -81,6 +81,20 @@ impl Bucket {
     }
 }
 
+/// 桶实际作用格的原状态和拟写状态。蒸发或只放出生物时两者相同。
+/// Resolved bucket target before side effects. Evaporation and fluidless releases keep its state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BucketChange {
+    /// 作用格 / Affected cell.
+    pub pos: BlockPos,
+    /// 原状态 / Current state.
+    pub previous: BlockState,
+    /// 拟写状态 / Proposed state.
+    pub proposed: BlockState,
+}
+
+pub(crate) type BucketCheck = fn(&mut World, BucketChange) -> bool;
+
 /// `BucketItem.use`。
 pub(crate) fn use_bucket(
     world: &mut World,
@@ -88,6 +102,7 @@ pub(crate) fn use_bucket(
     hand: mc_bamboo_core::Hand,
     bucket: Bucket,
     stack: Option<&mc_bamboo_protocol::item::ItemStack>,
+    check: Option<impl FnOnce(&mut World, BucketChange) -> bool>,
 ) -> InteractionResult {
     let (from, to) = actor.view_segment();
     let Some(hit) = world.clip(from, to, bucket.clip_fluid(), actor.main_hand) else {
@@ -101,6 +116,9 @@ pub(crate) fn use_bucket(
     if !world.player_may_interact(actor.uid, pos) {
         return InteractionResult::Fail;
     }
+    if bucket.content.is_none() && !bucket.mob {
+        return pick_up(world, actor, pos, hand, check);
+    }
     let clicked = world.block_state(pos);
     let into_clicked =
         clicked.is_a(BlockAncestor::LiquidBlockContainer) && bucket.content == Some(Fluid::Water);
@@ -111,12 +129,12 @@ pub(crate) fn use_bucket(
     };
     if empty_contents(
         world,
-        true,
         actor.secondary_use,
         Some(actor.uid),
         bucket,
         place_pos,
         Some(hit),
+        check,
     ) {
         // `checkExtraContent`：水倒成功后把桶里的生物放出来，位置是外层的 `placePos`
         // （官方即使在水落进旁边那格时也用外层坐标）。
@@ -134,9 +152,6 @@ pub(crate) fn use_bucket(
         world.push_effect(Effect::EmptiedBucket { hand });
         return InteractionResult::Success;
     }
-    if bucket.content.is_none() {
-        return pick_up(world, actor, pos, hand);
-    }
     InteractionResult::Fail
 }
 
@@ -146,6 +161,7 @@ fn pick_up(
     actor: &Actor,
     pos: BlockPos,
     hand: mc_bamboo_core::Hand,
+    check: Option<impl FnOnce(&mut World, BucketChange) -> bool>,
 ) -> InteractionResult {
     let state = world.block_state(pos);
     if !state.is_a(BlockAncestor::BucketPickup) {
@@ -153,6 +169,26 @@ fn pick_up(
     }
     // `BucketPickup.getPickupSound`，生成器写在方块上。`ifPresent`：没有声音就不放。
     // `BucketPickup.getPickupSound`, stored on the block by the generator. No sound means silence.
+    if let Some(check) = check {
+        let proposed = match state.try_get(WATERLOGGED) {
+            Some(true) => state.with(WATERLOGGED, false),
+            Some(false) => return InteractionResult::Fail,
+            None if state.is_a(BlockAncestor::LiquidBlock) && state.get(LEVEL) != 0 => {
+                return InteractionResult::Fail;
+            }
+            None => BlockState::AIR,
+        };
+        if !check(
+            world,
+            BucketChange {
+                pos,
+                previous: state,
+                proposed,
+            },
+        ) {
+            return InteractionResult::Fail;
+        }
+    }
     let pickup_sound = state.block().pickup_sound;
     let taken = state.pickup_block(world, pos, true);
     if taken == items::AIR {
@@ -231,7 +267,7 @@ pub(crate) fn empty_from_dispenser(
     let Some(bucket) = Bucket::of(item_id) else {
         return false;
     };
-    let placed = empty_contents(world, false, false, None, bucket, pos, None);
+    let placed = empty_contents(world, false, None, bucket, pos, None, None::<BucketCheck>);
     // `DispenseItemBehavior` 在倒成功之后调 `checkExtraContent`。
     // The dispense behaviour calls `checkExtraContent` after a successful pour.
     if placed && bucket.mob {
@@ -243,18 +279,18 @@ pub(crate) fn empty_from_dispenser(
 /// `emptyContents`：把桶里的东西倒在 `pos`。`hit` 是视线的结果，倒不进去时改倒在它的面外面一格，
 /// 那次调用 `hit` 是空的。
 ///
-/// `by_player` 传给 `canPlaceLiquid`。`shift` 是玩家的潜行。发射器两样都是假，`hit` 是空的。
+/// 有玩家来源时向 `canPlaceLiquid` 传真。`shift` 是玩家的潜行。发射器两样都是假，`hit` 是空的。
 ///
-/// `by_player` is passed to `canPlaceLiquid`. `shift` is the player's sneak. A dispenser passes
+/// A player source sets the player flag for `canPlaceLiquid`. `shift` is the player's sneak. A dispenser passes
 /// false for both and a null `hit`.
 fn empty_contents(
     world: &mut World,
-    by_player: bool,
     shift: bool,
     user: Option<crate::entity::EntityUid>,
     bucket: Bucket,
     pos: BlockPos,
     hit: Option<BlockHit>,
+    check: Option<impl FnOnce(&mut World, BucketChange) -> bool>,
 ) -> bool {
     // 空桶不是 `FlowingFluid`，倒不出东西。硫磺立方桶的 `content` 是 `Fluids.EMPTY`，
     // `MobBucketItem.emptyContents` 只放 `emptySound` 然后返回真，不放方块。
@@ -262,6 +298,19 @@ fn empty_contents(
     // `MobBucketItem.emptyContents` plays `emptySound` and returns true, without placing a block.
     let Some(fluid) = bucket.content else {
         if bucket.mob {
+            if let Some(check) = check {
+                let state = world.block_state(pos);
+                if !check(
+                    world,
+                    BucketChange {
+                        pos,
+                        previous: state,
+                        proposed: state,
+                    },
+                ) {
+                    return false;
+                }
+            }
             play_empty_sound(world, pos, bucket, user);
             return true;
         }
@@ -270,18 +319,50 @@ fn empty_contents(
     let state = world.block_state(pos);
     let may_replace = can_be_replaced_by_fluid(state);
     let into_container = state.is_a(BlockAncestor::LiquidBlockContainer)
-        && state.can_place_liquid(world, pos, fluid.source(), by_player);
+        && state.can_place_liquid(world, pos, fluid.source(), user.is_some());
     let place_liquid = may_replace || into_container;
     let place_inside = state.is_air() || place_liquid && (!shift || hit.is_none());
     if !place_inside {
         return hit.is_some_and(|hit| {
             let beside = hit.pos.relative(hit.face);
-            empty_contents(world, by_player, shift, user, bucket, beside, None)
+            empty_contents(world, shift, user, bucket, beside, None, check)
         });
     }
     // `WATER_EVAPORATES`（下界）：水倒不出来，只有熄火声和烟。
     // Where water evaporates (the Nether) the bucket only hisses and smokes.
-    if fluid == Fluid::Water && world.water_evaporates(pos) {
+    let evaporates = fluid == Fluid::Water && world.water_evaporates(pos);
+    if let Some(check) = check {
+        let proposed = if evaporates {
+            state
+        } else if fluid == Fluid::Water && state.is_a(BlockAncestor::LiquidBlockContainer) {
+            if into_container && state.try_get(WATERLOGGED) == Some(false) {
+                let wet = state.with(WATERLOGGED, true);
+                if matches!(
+                    state.class(),
+                    BlockClass::CampfireBlock | BlockClass::CandleBlock
+                ) {
+                    wet.with(LIT, false)
+                } else {
+                    wet
+                }
+            } else {
+                state
+            }
+        } else {
+            fluid.source_state().legacy_block()
+        };
+        if !check(
+            world,
+            BucketChange {
+                pos,
+                previous: state,
+                proposed,
+            },
+        ) {
+            return false;
+        }
+    }
+    if evaporates {
         evaporate(world, pos, user.is_some());
         return true;
     }
@@ -367,6 +448,101 @@ mod tests {
 
     fn use_in_air(level: &mut TestLevel, actor: &Actor) -> Outcome {
         crate::use_item(level, &mut BlockTicks::new(), actor, Hand::Main)
+    }
+
+    fn veto_bucket(item: i32, clicked: BlockState, pos: BlockPos, proposed: BlockState) {
+        let mut level = TestLevel::new();
+        level.set(FLOOR, clicked);
+        let previous = level.get(pos);
+        let actor = looking_down(item);
+        let mut seen = None;
+        let outcome = crate::use_bucket_with_check(
+            World::new(&mut level, &mut BlockTicks::new()),
+            &actor,
+            Hand::Main,
+            Bucket::of(item).unwrap(),
+            None,
+            |world, change| {
+                assert_eq!(world.block_state(pos), previous);
+                seen = Some(change);
+                change.pos.y < pos.y
+            },
+        );
+        assert_eq!(
+            seen,
+            Some(BucketChange {
+                pos,
+                previous,
+                proposed
+            })
+        );
+        assert_eq!(outcome.result, InteractionResult::Fail);
+        assert_eq!(level.get(pos), previous);
+        assert_eq!(level.get(FLOOR), clicked);
+        assert!(outcome.effects.is_empty());
+        assert!(outcome.item_exchange.is_none());
+    }
+
+    #[test]
+    fn veto_water_pickup() {
+        veto_bucket(items::BUCKET, BlockState::WATER, FLOOR, BlockState::AIR);
+    }
+
+    #[test]
+    fn veto_water_pour_across_the_protected_boundary_on_retry() {
+        let double = BlockState(blocks::OAK_SLAB).with(SLAB_TYPE, SlabType::Double);
+        veto_bucket(
+            items::WATER_BUCKET,
+            double,
+            FLOOR.above(),
+            BlockState::WATER,
+        );
+    }
+
+    #[test]
+    fn veto_lava_pickup() {
+        veto_bucket(
+            items::BUCKET,
+            BlockState(blocks::LAVA),
+            FLOOR,
+            BlockState::AIR,
+        );
+    }
+
+    #[test]
+    fn veto_lava_pour() {
+        veto_bucket(
+            items::LAVA_BUCKET,
+            BlockState(blocks::STONE),
+            FLOOR.above(),
+            BlockState(blocks::LAVA),
+        );
+    }
+
+    #[test]
+    fn veto_powder_snow_pickup() {
+        veto_bucket(
+            items::BUCKET,
+            BlockState(blocks::POWDER_SNOW),
+            FLOOR,
+            BlockState::AIR,
+        );
+    }
+
+    #[test]
+    fn veto_mob_bucket_release() {
+        veto_bucket(
+            items::SALMON_BUCKET,
+            BlockState(blocks::STONE),
+            FLOOR.above(),
+            BlockState::WATER,
+        );
+        veto_bucket(
+            items::SULFUR_CUBE_BUCKET,
+            BlockState(blocks::STONE),
+            FLOOR.above(),
+            BlockState::AIR,
+        );
     }
 
     fn exported(item: i32, name: &str, source: sounds::SoundSource) {

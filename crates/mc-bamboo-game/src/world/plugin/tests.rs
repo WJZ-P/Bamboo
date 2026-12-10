@@ -15,6 +15,7 @@ use std::sync::Mutex;
 #[derive(Debug, PartialEq, Eq)]
 enum Sample {
     Event(&'static str),
+    Placement(BlockPos, u64, u64),
     Foreign(Status, String),
     Clock(i64),
     At(bool, String),
@@ -57,17 +58,34 @@ impl Plugin for Routing {
             EventData::Chat("across") => "chat",
             EventData::Command(_) => "command",
             EventData::Break(_, _, _) if e.cancelled() => "break",
-            EventData::Place(dim, pos, previous, _) => {
+            EventData::Place(dim, pos, previous, placed) => {
+                let mode = if placed == u64::from(blocks::LILY_PAD) {
+                    GameMode::Survival
+                } else {
+                    GameMode::Creative
+                };
                 let remote = self.1.load(std::sync::atomic::Ordering::Relaxed);
                 if self.0.player_name(e.player)? != "Guest"
-                    || self.0.player(e.player)?.game_mode != GameMode::Creative as u8
+                    || self.0.player(e.player)?.game_mode != mode as u8
                     || self.0.player(remote).err() != Some(Status::NOT_OWNED)
+                    || self.0.inventory_slot(e.player, 0).err() != Some(Status::UNAVAILABLE)
+                    || self
+                        .0
+                        .set_inventory_slot(e.player, 0, abi::Item::default())
+                        .err()
+                        != Some(Status::UNAVAILABLE)
+                    || self.0.inventory_slot(remote, 0).err() != Some(Status::NOT_OWNED)
                     || self.0.read_block(dim, pos)? != previous
                     || !e.cancelled()
                 {
                     return Err(Status::INVALID);
                 }
-                "place"
+                SAMPLES.lock().unwrap().push(Sample::Placement(
+                    BlockPos::new(pos.x, pos.y, pos.z),
+                    previous,
+                    placed,
+                ));
+                return Ok(());
             }
             _ => return Err(Status::INVALID),
         };
@@ -134,7 +152,7 @@ impl Plugin for Routing {
 }
 bamboo_plugin::export_plugin!(Routing, static_when = test);
 
-fn has_message(frames: &[Frame], text: &str) -> bool {
+pub(super) fn has_message(frames: &[Frame], text: &str) -> bool {
     let body = super::super::tests::body_of(crate::links::encode_frames(
         &mc_bamboo_protocol::packet::play::SystemChat {
             content: &mc_bamboo_protocol::text::Component::text(text),
@@ -255,6 +273,45 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
             .count()
             >= 2
     );
+    let water = BlockPos::new(
+        p.x.floor() as i32,
+        p.y.floor() as i32 - 2,
+        p.z.floor() as i32,
+    );
+    let r = h.player_region(&c);
+    r.chunks.set_block(water, blocks::WATER);
+    r.chunks.set_block(water.above(), blocks::AIR);
+    let player = r.players.get_mut(&c.id).unwrap();
+    player.game_mode = GameMode::Survival;
+    let slot = player.inventory.hand_slot(Hand::Off);
+    player.inventory.slots[slot] = ItemStack::new(items::LILY_PAD, 2);
+    h.request(
+        &c,
+        PlayRequest::UseItem {
+            hand: Hand::Off,
+            sequence: 3,
+            yaw: 0.0,
+            pitch: 90.0,
+        },
+    );
+    h.tick();
+    assert_eq!(
+        h.player_region(&c).chunks.block(water.above()),
+        Some(blocks::AIR)
+    );
+    assert_eq!(h.player(&c).inventory.held(Hand::Off).count, 2);
+    let frames = c.take_frames();
+    assert!(has_message(&frames, "This block is protected."));
+    assert!(
+        frames
+            .iter()
+            .any(|f| f.id == clientbound::BLOCK_CHANGED_ACK && f.body == [3])
+    );
+    h.player_region(&c)
+        .players
+        .get_mut(&c.id)
+        .unwrap()
+        .game_mode = GameMode::Creative;
     let (send, reply) = std::sync::mpsc::channel();
     h.inbox_sender()
         .send(Inbound::RconCommand(
@@ -311,9 +368,14 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
     h.tick();
     let samples = std::mem::take(&mut *SAMPLES.lock().unwrap());
     let mut order = Vec::new();
+    let mut placements = Vec::new();
     for sample in samples {
         match sample {
             Sample::Event(name) => order.push(name),
+            Sample::Placement(pos, previous, placed) => {
+                placements.push((pos, previous, placed));
+                order.push("place");
+            }
             Sample::Clock(_) => order.push("clock"),
             Sample::Foreign(status, thread) => {
                 assert_eq!(thread.starts_with("bamboo-island-"), threads > 0);
@@ -336,6 +398,21 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
             }
         }
     }
+    assert_eq!(
+        placements,
+        [
+            (
+                base.above(),
+                u64::from(blocks::AIR),
+                u64::from(blocks::DIRT)
+            ),
+            (
+                water.above(),
+                u64::from(blocks::AIR),
+                u64::from(blocks::LILY_PAD)
+            ),
+        ]
+    );
     let tasks: Vec<_> = order
         .iter()
         .copied()

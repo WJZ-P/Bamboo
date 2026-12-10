@@ -589,12 +589,7 @@ impl Player {
     /// seed from the player's random source, and returns it for the menu's
     /// `enchantmentSeed` DataSlot.
     pub(crate) fn on_enchantment_performed(&mut self, levels: i32) -> i32 {
-        self.experience.level = self.experience.level.wrapping_sub(levels);
-        if self.experience.level < 0 {
-            self.experience.level = 0;
-            self.experience.progress = 0.0;
-            self.experience.total = 0;
-        }
+        self.experience.pay_enchantment(levels);
         self.enchantment_seed = self.random.next_int();
         self.last_sent_exp = -1;
         self.enchantment_seed
@@ -605,7 +600,18 @@ impl Player {
     /// Moves the player and updates the grid. Broadcasts find nearby players through the grid,
     /// so changing the position any other way would make the player miss packets.
     pub(crate) fn set_position(&mut self, grid: &mut PlayerGrid, position: Vec3) {
-        if BlockPos::containing(self.position) != BlockPos::containing(position) {
+        let crossed = BlockPos::containing(self.position) != BlockPos::containing(position);
+        self.set_position_after_cell_check(grid, position, crossed);
+    }
+
+    /// 沿用移动校验的跨格结果更新位置。 / Reuse the movement check when updating position.
+    pub(crate) fn set_position_after_cell_check(
+        &mut self,
+        grid: &mut PlayerGrid,
+        position: Vec3,
+        crossed: bool,
+    ) {
+        if crossed {
             self.in_block_state.take();
         }
         self.position = position;

@@ -385,66 +385,9 @@ pub(crate) fn apply_mode(
     mode: CommandMode,
     protocol: GameMode,
 ) -> bool {
-    let (near, was_flying, name) = {
-        let Some(player) = region.players.get(&target) else {
-            return false;
-        };
-        if player.game_mode == protocol {
-            return false;
-        }
-        (
-            near_ground(&region.chunks, player),
-            player.sync.flying,
-            player.name.clone(),
-        )
-    };
-    let flying = match protocol {
-        GameMode::Spectator => true,
-        GameMode::Creative => was_flying && !near,
-        GameMode::Survival | GameMode::Adventure => false,
-    };
-    if let Some(player) = region.players.get_mut(&target) {
-        player.previous_game_mode = Some(player.game_mode);
-        player.game_mode = protocol;
-        player.sync.flying = flying;
+    if !set_mode(region, target, protocol) {
+        return false;
     }
-    let abilities = PlayerAbilities {
-        invulnerable: matches!(protocol, GameMode::Creative | GameMode::Spectator),
-        flying,
-        can_fly: matches!(protocol, GameMode::Creative | GameMode::Spectator),
-        instant_build: protocol == GameMode::Creative,
-        flying_speed: FLYING_SPEED,
-        walking_speed: WALKING_SPEED,
-    };
-    // 官方 `setGameMode` 先 `onUpdateAbilities`，再发 `CHANGE_GAME_MODE`，然后再发一次能力。
-    //
-    // Official `setGameMode` calls `onUpdateAbilities`, then `CHANGE_GAME_MODE`, then abilities again.
-    region.links.send(target, &abilities);
-    region.links.send(
-        target,
-        &GameEvent {
-            event: GameEvent::CHANGE_GAME_MODE,
-            param: mode.id() as f32,
-        },
-    );
-    // `ServerPlayer.setGameMode`：发完 `CHANGE_GAME_MODE`，除了旁观模式都 `setCamera(this)`，
-    // 然后才 `onUpdateAbilities`。
-    // `ServerPlayer.setGameMode`: after `CHANGE_GAME_MODE`, every mode but spectator calls
-    // `setCamera(this)` before `onUpdateAbilities`.
-    if protocol != GameMode::Spectator {
-        crate::camera::set_camera(region, target, None);
-    } else {
-        // `ServerPlayer.setGameMode`：切到旁观模式时先 `stopRiding()`（下车、位置同步），
-        // 再 `stopUsingItem()`。
-        // `ServerPlayer.setGameMode`: switching to spectator calls `stopRiding()` (getting off
-        // with its position sync), then `stopUsingItem()`.
-        crate::riding::stop_riding(region, target);
-        crate::player_consume::stop_using_item(region, target);
-    }
-    region.links.send(target, &abilities);
-    // 切模式后按新游戏模式重建属性（创造模式触及距离），立即同步变化的脏属性。
-    // Rebuild attributes for the new game mode and immediately sync dirty changes.
-    crate::player_attributes::sync_after_mode_change(region, target);
     // Tab 名单是全局的：经端口交给主控（直接实现下当场广播，和以前同一位置）。
     // The tab list is global: hand it to the master through the port (the
     // direct implementation broadcasts right here, as before).
@@ -481,11 +424,85 @@ pub(crate) fn apply_mode(
             source,
             Component::translate(
                 "commands.gamemode.success.other",
-                [Component::text(name).into(), mode_name.into()],
+                [
+                    Component::text(region.players[&target].name.clone()).into(),
+                    mode_name.into(),
+                ],
             ),
             true,
         );
     }
+    true
+}
+
+/// 切换本地玩家的模式及能力。 / Change the local player's mode and abilities.
+pub(crate) fn set_mode(region: &mut Region, target: PlayerId, protocol: GameMode) -> bool {
+    let (near, was_flying) = {
+        let Some(player) = region.players.get(&target) else {
+            return false;
+        };
+        if player.game_mode == protocol {
+            return false;
+        }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::CHANGE_GAME_MODE) != 0
+            && crate::plugin::change_mode(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                protocol as u8,
+            )
+        {
+            return false;
+        }
+        (near_ground(&region.chunks, player), player.sync.flying)
+    };
+    let flying = match protocol {
+        GameMode::Spectator => true,
+        GameMode::Creative => was_flying && !near,
+        GameMode::Survival | GameMode::Adventure => false,
+    };
+    if let Some(player) = region.players.get_mut(&target) {
+        player.previous_game_mode = Some(player.game_mode);
+        player.game_mode = protocol;
+        player.sync.flying = flying;
+    }
+    let abilities = PlayerAbilities {
+        invulnerable: matches!(protocol, GameMode::Creative | GameMode::Spectator),
+        flying,
+        can_fly: matches!(protocol, GameMode::Creative | GameMode::Spectator),
+        instant_build: protocol == GameMode::Creative,
+        flying_speed: FLYING_SPEED,
+        walking_speed: WALKING_SPEED,
+    };
+    // 官方 `setGameMode` 先 `onUpdateAbilities`，再发 `CHANGE_GAME_MODE`，然后再发一次能力。
+    //
+    // Official `setGameMode` calls `onUpdateAbilities`, then `CHANGE_GAME_MODE`, then abilities again.
+    region.links.send(target, &abilities);
+    region.links.send(
+        target,
+        &GameEvent {
+            event: GameEvent::CHANGE_GAME_MODE,
+            param: protocol as u8 as f32,
+        },
+    );
+    // `ServerPlayer.setGameMode`：发完 `CHANGE_GAME_MODE`，除了旁观模式都 `setCamera(this)`，
+    // 然后才 `onUpdateAbilities`。
+    // `ServerPlayer.setGameMode`: after `CHANGE_GAME_MODE`, every mode but spectator calls
+    // `setCamera(this)` before `onUpdateAbilities`.
+    if protocol != GameMode::Spectator {
+        crate::camera::set_camera(region, target, None);
+    } else {
+        // `ServerPlayer.setGameMode`：切到旁观模式时先 `stopRiding()`（下车、位置同步），
+        // 再 `stopUsingItem()`。
+        // `ServerPlayer.setGameMode`: switching to spectator calls `stopRiding()` (getting off
+        // with its position sync), then `stopUsingItem()`.
+        crate::riding::stop_riding(region, target);
+        crate::player_consume::stop_using_item(region, target);
+    }
+    region.links.send(target, &abilities);
+    // 切模式后按新游戏模式重建属性（创造模式触及距离），立即同步变化的脏属性。
+    // Rebuild attributes for the new game mode and immediately sync dirty changes.
+    crate::player_attributes::sync_after_mode_change(region, target);
     true
 }
 

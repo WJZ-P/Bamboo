@@ -14,7 +14,7 @@ impl World {
         }
         let _bound = self.bind_data();
         let session = Arc::new(Session {
-            names: (hooks.hook_mask() & (1 << mc_bamboo_plugin::abi::BLOCK_PLACE) != 0)
+            names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
                 .then(|| self.master.global.share_plugin_names()),
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
             hooks,
@@ -65,19 +65,31 @@ impl World {
                 GlobalEffect::PluginTask { at, task } => {
                     self.master.global.plugin_timers.insert(at, task)
                 }
-                GlobalEffect::PluginMessage { target, content } => {
-                    let send: crate::links::IslandTask =
-                        Arc::new(move |r| crate::plugin::deliver(r, target, &content));
-                    for island in self.islands.parked_mut() {
-                        send(&mut island.region);
+                GlobalEffect::GameMode { player, mode } => {
+                    if let Some(frames) = self.master.global.set_game_mode(player, mode) {
+                        self.broadcast_all(&frames);
                     }
-                    let deliveries = vec![crate::links::FanOut::Run(send)];
-                    self.master.dim_transits.credits.apply_fan_out(&deliveries);
-                    self.post_fan_out(&self.islands.away_ids(), deliveries);
+                }
+                GlobalEffect::PluginMessage { target, content } => {
+                    self.route_plugin_delivery(Arc::new(move |r| {
+                        crate::plugin::deliver(r, target, &content)
+                    }));
+                }
+                GlobalEffect::PluginKick { target, reason } => {
+                    self.route_plugin_delivery(Arc::new(move |r| r.links.kick(target, &reason)));
                 }
                 _ => unreachable!("plugin context produced an unrelated effect"),
             }
         }
+    }
+
+    fn route_plugin_delivery(&mut self, send: crate::links::IslandTask) {
+        for island in self.islands.parked_mut() {
+            send(&mut island.region);
+        }
+        let deliveries = vec![crate::links::FanOut::Run(send)];
+        self.master.dim_transits.credits.apply_fan_out(&deliveries);
+        self.post_fan_out(&self.islands.away_ids(), deliveries);
     }
 
     pub(super) fn start_plugin_tasks(&mut self) -> Due {
@@ -102,9 +114,15 @@ impl World {
         // Freeze this tick's batch before callbacks and inbound can submit more tasks.
         let session = self.plugins.as_ref().unwrap().clone();
         due.retain(|(_, task)| {
-            if matches!(task.target, Target::Global) {
+            if matches!(task.target, Target::Global | Target::Retired) {
                 let mut ctx = Call::global(now);
-                session.hooks.task(*task, 0, false, &mut ctx, None);
+                session.hooks.task(
+                    *task,
+                    0,
+                    matches!(task.target, Target::Retired),
+                    &mut ctx,
+                    None,
+                );
                 self.apply_plugin_effects(ctx.effects);
                 false
             } else {
@@ -118,7 +136,7 @@ impl World {
         let session = self.plugins.as_ref().unwrap().clone();
         for (key, task) in due {
             let (owner, player) = match task.target {
-                Target::Global => unreachable!("global tasks ran before inbound"),
+                Target::Global | Target::Retired => unreachable!("global tasks ran before inbound"),
                 Target::At(dim, x, z) => {
                     let dim = usize::try_from(dim).ok().and_then(DimId::from_index);
                     let pos = ChunkPos::new(x, z);
@@ -130,11 +148,12 @@ impl World {
                     };
                     (parked.or_else(away), 0)
                 }
-                Target::Player(uuid) => {
+                Target::Player(uuid) | Target::Arrival(uuid, _) => {
                     let player = self
                         .master
                         .global
-                        .player_with_uuid(uuid::Uuid::from_u64_pair(uuid.high, uuid.low));
+                        .player_with_uuid(uuid::Uuid::from_u64_pair(uuid.high, uuid.low))
+                        .filter(|p| !matches!(task.target, Target::Arrival(_, original) if original != crate::plugin::handle(*p)));
                     (
                         player.and_then(|p| self.islands.island_of_player(p)),
                         player.map_or(0, crate::plugin::handle),
@@ -161,3 +180,27 @@ impl World {
 #[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "plugin/interaction_tests.rs"]
+mod interaction_tests;
+
+#[cfg(test)]
+#[path = "plugin/player_state_tests.rs"]
+mod player_state_tests;
+
+#[cfg(test)]
+#[path = "plugin/player_api_tests.rs"]
+mod player_api_tests;
+
+#[cfg(test)]
+#[path = "plugin/teleport_tests.rs"]
+mod teleport_tests;
+
+#[cfg(test)]
+#[path = "plugin/inventory_tests.rs"]
+mod inventory_tests;
+
+#[cfg(test)]
+#[path = "plugin/bucket_tests.rs"]
+mod bucket_tests;

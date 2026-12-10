@@ -605,8 +605,11 @@ impl World {
             // teleport; a landing on another island moves through
             // `relocate_players` as before.
             let region = &mut self.islands.get_mut(from).expect("在表里").region;
-            crate::command::snap_player(region, id, position, yaw, pitch);
-            return Landing::Done;
+            return if crate::command::snap_player(region, id, position, yaw, pitch) {
+                Landing::Done
+            } else {
+                Landing::Refused
+            };
         }
         self.move_player_to(
             from,

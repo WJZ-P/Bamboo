@@ -1,0 +1,464 @@
+use super::*;
+use mc_bamboo_core::{Hand, Vec3, sign::SignTextSlot};
+
+#[cold]
+#[inline(never)]
+pub(crate) fn use_block(
+    r: &mut Region,
+    id: PlayerId,
+    packet: &crate::interaction::UseItemOn,
+) -> bool {
+    dispatch(
+        r,
+        abi::UseBlock {
+            header: header::<abi::UseBlock>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(packet.pos),
+            face: packet.face as u8,
+            hand: packet.hand as u8,
+            item: r.players[&id].inventory.held(packet.hand).item,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn use_air(r: &mut Region, id: PlayerId, hand: Hand) -> bool {
+    let p = &r.players[&id];
+    dispatch(
+        r,
+        abi::UseAir {
+            header: header::<abi::UseAir>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(BlockPos::containing(p.position())),
+            hand: hand as u8,
+            item: p.inventory.held(hand).item,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn use_entity(r: &mut Region, id: PlayerId, entity: i32, pos: Vec3, hand: Hand) -> bool {
+    dispatch(
+        r,
+        abi::UseEntity {
+            header: header::<abi::UseEntity>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(BlockPos::containing(pos)),
+            entity,
+            hand: hand as u8,
+            item: r.players[&id].inventory.held(hand).item,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn sign_edit(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    side: SignTextSlot,
+    lines: &[String; 4],
+) -> bool {
+    dispatch(
+        r,
+        abi::SignEdit {
+            header: header::<abi::SignEdit>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            side: side as u8,
+            first: abi::Str::borrowed(&lines[0]),
+            second: abi::Str::borrowed(&lines[1]),
+            third: abi::Str::borrowed(&lines[2]),
+            fourth: abi::Str::borrowed(&lines[3]),
+        },
+    )
+}
+
+pub(super) fn subject_event<E: Event>(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    player: &Player,
+    mut event: E,
+) -> bool {
+    let Some(local) = local else { return false };
+    let mut call = Call {
+        access: Access::Subject(player),
+        now,
+        effects: Vec::new(),
+    };
+    unsafe {
+        local
+            .session
+            .hooks
+            .dispatch(&mut event, &mut call, local.lease.as_deref());
+    }
+    local.effects.extend(call.effects);
+    event.header().flags & abi::CANCELLED != 0
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn hurt(
+    parts: &mut crate::player_hurt::HurtParts<'_>,
+    id: PlayerId,
+    source: &mc_bamboo_blocks::entity::mob::DamageSource,
+    amount: f32,
+) -> bool {
+    let Some(p) = parts.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        parts.plugins,
+        *parts.now,
+        p,
+        abi::PlayerHurt {
+            header: header::<abi::PlayerHurt>(),
+            player: handle(id),
+            damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or(0),
+            amount,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn death(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    source: &mc_bamboo_blocks::entity::mob::DamageSource,
+) {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerDeath {
+            header: header::<abi::PlayerDeath>(),
+            player: handle(p.id),
+            damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or(0),
+        },
+    );
+}
+
+fn location(dim: DimId, pos: Vec3) -> abi::Location {
+    abi::Location {
+        dimension: dim.index() as u64,
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn crossing(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    to: Vec3,
+    mask: u64,
+) -> bool {
+    let from = location(p.dim, p.position());
+    let to = location(p.dim, to);
+    let player = handle(p.id);
+    if mask & (1 << abi::MOVE_BLOCK) != 0
+        && subject_event(
+            local,
+            now,
+            p,
+            abi::MoveBlock {
+                header: header::<abi::MoveBlock>(),
+                player,
+                from,
+                to,
+            },
+        )
+    {
+        return true;
+    }
+    mask & (1 << abi::MOVE_CHUNK) != 0
+        && p.chunk_pos() != mc_bamboo_core::ChunkPos::containing(to.x, to.z)
+        && subject_event(
+            local,
+            now,
+            p,
+            abi::MoveChunk {
+                header: header::<abi::MoveChunk>(),
+                player,
+                from,
+                to,
+            },
+        )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn respawn(r: &mut Region, id: PlayerId) {
+    let p = &r.players[&id];
+    dispatch(
+        r,
+        abi::PlayerRespawn {
+            header: header::<abi::PlayerRespawn>(),
+            player: handle(id),
+            location: location(p.dim, p.position()),
+        },
+    );
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn change_mode(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    proposed: u8,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::ChangeGameMode {
+            header: header::<abi::ChangeGameMode>(),
+            player: handle(p.id),
+            previous: p.game_mode as u8,
+            proposed,
+        },
+    )
+}
+
+pub(crate) fn set_food(
+    mask: u64,
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    player: &mut Player,
+    level: i32,
+    saturation: f32,
+) -> bool {
+    if mask & (1 << abi::FOOD_CHANGE) != 0 && food_change(local, now, player, level, saturation) {
+        return false;
+    }
+    player.health.food.food_level = level;
+    player.health.food.saturation = saturation;
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn food_change(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    proposed: i32,
+    saturation: f32,
+) -> bool {
+    let prev = p.health.food;
+    if prev.food_level == proposed && prev.saturation == saturation {
+        return false;
+    }
+    subject_event(
+        local,
+        now,
+        p,
+        abi::FoodChange {
+            header: header::<abi::FoodChange>(),
+            player: handle(p.id),
+            previous: prev.food_level,
+            proposed,
+            previous_saturation: prev.saturation,
+            saturation,
+        },
+    )
+}
+#[cold]
+#[inline(never)]
+pub(crate) fn experience_change(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    next: crate::experience::Experience,
+) -> bool {
+    let prev = p.experience;
+    if prev == next {
+        return false;
+    }
+    subject_event(
+        local,
+        now,
+        p,
+        abi::ExperienceChange {
+            header: header::<abi::ExperienceChange>(),
+            player: handle(p.id),
+            old_level: prev.level,
+            old_progress: prev.progress,
+            level: next.level,
+            progress: next.progress,
+            old_total: prev.total,
+            total: next.total,
+        },
+    )
+}
+
+#[inline]
+pub(crate) fn refuses_teleport(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> bool {
+    r.hook_mask & ((1 << abi::PLAYER_TELEPORT) | (1 << abi::CHANGE_DIMENSION)) != 0
+        && teleport_events(r, id, to_dim, to)
+}
+
+#[cold]
+#[inline(never)]
+fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    let from = location(p.dim, p.position());
+    let to = location(to_dim, to);
+    let player = handle(id);
+    if r.hook_mask & (1 << abi::PLAYER_TELEPORT) != 0
+        && subject_event(
+            &mut r.plugins,
+            r.global.time.0,
+            p,
+            abi::PlayerTeleport {
+                header: header::<abi::PlayerTeleport>(),
+                player,
+                from,
+                to,
+            },
+        )
+    {
+        return true;
+    }
+    from.dimension != to.dimension
+        && r.hook_mask & (1 << abi::CHANGE_DIMENSION) != 0
+        && subject_event(
+            &mut r.plugins,
+            r.global.time.0,
+            p,
+            abi::ChangeDimension {
+                header: header::<abi::ChangeDimension>(),
+                player,
+                from,
+                to,
+            },
+        )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn refuses_passenger_teleport(
+    r: &mut Region,
+    root: i32,
+    shift: Vec3,
+    depth: u8,
+) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    crate::riding::passengers(r, root).into_iter().any(|rider| {
+        if rider >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            return refuses_passenger_teleport(r, rider, shift, depth + 1);
+        }
+        let id = PlayerId(rider);
+        let Some(pos) = r.players.get(&id).map(Player::position) else {
+            return false;
+        };
+        teleport_events(r, id, r.dim, pos.add(shift))
+    })
+}
+
+/// 收取生物时，桶改变的是实体和手持物，目标方块状态保持原值。
+/// Capturing a mob changes the entity and held stack while leaving the cell unchanged.
+#[cold]
+#[inline(never)]
+pub(crate) fn refuses_bucket_capture(
+    r: &mut Region,
+    id: PlayerId,
+    entity: i32,
+    request: &mc_bamboo_blocks::entity::mob::interact::MobInteractRequest,
+) -> bool {
+    use mc_bamboo_blocks::entity::mob::{MobType, bucketable, leash, sulfur_cube};
+    use mc_bamboo_data::items;
+    let item = request.held.item;
+    if !matches!(item, items::WATER_BUCKET | items::BUCKET) {
+        return false;
+    }
+    let Some(target) = r.entities.get(entity) else {
+        return false;
+    };
+    let Some(mob) = target.kind.mob() else {
+        return false;
+    };
+    if bucketable::bucket_item(mob.mob_type).is_none()
+        || target.removed
+        || mob.health <= 0.0
+        || leash::leash_holder(mob) == Some(id.0)
+    {
+        return false;
+    }
+    let sulfur = mob.mob_type == MobType::SulfurCube;
+    if sulfur != (item == items::BUCKET)
+        || (sulfur
+            && (mob.is_baby()
+                || sulfur_cube::is_primed(&mob.sulfur_cube)
+                || sulfur_cube::is_swallowable(&request.held)))
+    {
+        return false;
+    }
+    let now = r.global.time.0;
+    if request.sneaking && !mob.is_baby() && leash::can_be_leashed(mob, &target.passengers, now) {
+        // 转移拴绳优先于装桶。 / A successful leash transfer consumes the interaction before capture.
+        let area = leash::leashable_area(target.bounding_box().center());
+        let mut transfers = false;
+        r.entities
+            .for_each_row_by_home_section(area, None, &mut |row| {
+                if !transfers
+                    && row.public.uid != entity
+                    && leash::public_leash_holder(&row.public) == Some(id.0)
+                {
+                    let other = row.clone().into_entity();
+                    transfers = leash::of(&other.kind).is_some_and(|leashed| {
+                        leash::can_have_a_leash_attached_to(
+                            leashed,
+                            &other.passengers,
+                            other.position,
+                            other.dimensions.1,
+                            target.position,
+                            target.dimensions.1,
+                            now,
+                        )
+                    });
+                }
+            });
+        if transfers {
+            return false;
+        }
+    }
+    let pos = target.block_position();
+    let dimension = r.dim.index() as u64;
+    let (allowed, effects) = super::with_block_dispatch(r, |mut w, listener| {
+        let state = u64::from(w.block_state(pos).0);
+        let allowed = listener.allows(
+            &mut w,
+            abi::BucketFill {
+                header: header::<abi::BucketFill>(),
+                player: handle(id),
+                dimension,
+                pos: position(pos),
+                previous: state,
+                proposed: state,
+                item,
+                hand: request.hand as u8,
+            },
+        );
+        (allowed, w.into_effects())
+    });
+    crate::interaction::send_effects(r, None, &effects);
+    !allowed
+}

@@ -153,6 +153,7 @@ impl RemoteSlot {
 }
 
 /// 一名玩家打开着的菜单，官方 `AbstractContainerMenu` 加上具体子类的槽位布局。
+#[derive(Clone)]
 pub(crate) struct Menu {
     pub(crate) container_id: i32,
     kind: ContainerKind,
@@ -1170,6 +1171,12 @@ fn open_block_with_resolver(
     if locked_message(region, id, &target, title) {
         return false;
     }
+    if explorer.is_none()
+        && region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
+        && crate::plugin::container_open(region, id, menu_type)
+    {
+        return false;
+    }
     // 官方 `RandomizableContainerBlockEntity.createMenu`：`canOpen` 过了之后，
     // 非旁观者打开时把这一格（双箱的两半）的战利品表解包。
     // Vanilla `createMenu`: after `canOpen`, a non-spectator unpacks the table of
@@ -1267,6 +1274,11 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
     }
     // 官方 `createMenu`：旁观者返回 null，不开菜单。
     if is_spectator(region, id) {
+        return false;
+    }
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
+        && crate::plugin::container_open(region, id, kind.menu_type())
+    {
         return false;
     }
     // `unpackLootTable(player)`：`THIS_ENTITY` 与 `getLuck()` 都来自打开菜单的玩家。
@@ -1508,6 +1520,11 @@ pub(crate) fn close_menu(region: &mut Region, id: PlayerId) {
 /// stack and the 2×2 crafting ingredients back into the inventory.
 pub(crate) fn on_close_request(region: &mut Region, id: PlayerId) {
     let Some(mut menu) = region.menus.remove(&id) else {
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_CLOSE) != 0
+            && !crate::lectern::menu_open(region, id)
+        {
+            crate::plugin::container_close(region, id, 0);
+        }
         station::return_player_grid(region, id, GiveBack::Inventory);
         return;
     };
@@ -1724,6 +1741,10 @@ pub(crate) fn on_slot_state_changed(
 
 /// 官方 `AbstractContainerMenu.removed` 加子类的 `stopOpen`。
 fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, how: GiveBack) {
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_CLOSE) != 0 {
+        crate::plugin::container_close(region, id, menu.container_id);
+    }
+
     if let Some(state) = menu.merchant.take() {
         let carried = std::mem::take(&mut menu.carried);
         // `MerchantMenu.removed`：先 `super.removed`（光标），再两个付款格。
@@ -2058,6 +2079,11 @@ pub(crate) fn on_click_with_maps(
     id: PlayerId,
     packet: ClickPacket,
 ) {
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::INVENTORY_CLICK) != 0
+        && refuse_click(region, id, &packet)
+    {
+        return;
+    }
     if region
         .menus
         .get(&id)
@@ -2067,6 +2093,44 @@ pub(crate) fn on_click_with_maps(
         return;
     }
     on_click_default_with_maps(region, maps, id, packet);
+}
+
+#[cold]
+#[inline(never)]
+fn refuse_click(region: &mut Region, id: PlayerId, packet: &ClickPacket) -> bool {
+    if !region.players.contains_key(&id) || is_spectator(region, id) {
+        return false;
+    }
+    if let Some(menu) = region.menus.get(&id) {
+        if menu.container_id != packet.container_id
+            || !still_valid(region, id, menu)
+            || !menu.station.as_ref().map_or_else(
+                || menu.valid_slot_index(packet.slot),
+                |s| s.valid_slot(packet.slot),
+            )
+        {
+            return false;
+        }
+    } else if crate::lectern::menu_open(region, id) {
+        return crate::lectern::refuse_click(region, id, packet);
+    } else if packet.container_id != 0 || i32::from(packet.slot) > crate::inventory::OFF_HAND as i32
+    {
+        return false;
+    }
+    if !crate::plugin::inventory_click(region, id, packet) {
+        return false;
+    }
+    if let Some(mut menu) = region.menus.remove(&id) {
+        if let Some(s) = &mut menu.station {
+            station::resend(region, id, s);
+        } else {
+            broadcast_full_state(region, id, &mut menu);
+        }
+        region.menus.insert(id, menu);
+    } else {
+        station::resend_inventory(region, id);
+    }
+    true
 }
 
 /// 通用点击（箱子 / 工作站 / 商人菜单的付款格和玩家物品栏）。
@@ -2148,34 +2212,58 @@ fn on_click_default_with_maps(
         .unwrap_or_default();
     let uses_before: Vec<i32> = offers.iter().map(|offer| offer.uses).collect();
     if let Some(player) = region.players.get_mut(&id) {
-        let merchant = menu.merchant.as_mut().map(|state| MerchantCtx {
-            offers: &mut offers,
-            selection_hint: &mut state.selection_hint,
-        });
-        let mut ctx = Ctx {
-            kind: menu.kind,
-            container_size: menu.container_size,
-            container: &mut slots,
-            inventory: &mut player.inventory,
-            carried: &mut menu.carried,
-            quickcraft_status: &mut menu.quickcraft_status,
-            quickcraft_type: &mut menu.quickcraft_type,
-            quickcraft_slots: &mut menu.quickcraft_slots,
-            creative,
-            thrown: &mut thrown,
-            merchant,
-            sounds: &mut sounds,
+        let mut apply = |menu: &mut Menu, inventory: &mut Inventory| {
+            let merchant = menu.merchant.as_mut().map(|state| MerchantCtx {
+                offers: &mut offers,
+                selection_hint: &mut state.selection_hint,
+            });
+            let mut ctx = Ctx {
+                kind: menu.kind,
+                container_size: menu.container_size,
+                container: &mut slots,
+                inventory,
+                carried: &mut menu.carried,
+                quickcraft_status: &mut menu.quickcraft_status,
+                quickcraft_type: &mut menu.quickcraft_type,
+                quickcraft_slots: &mut menu.quickcraft_slots,
+                creative,
+                thrown: &mut thrown,
+                merchant,
+                sounds: &mut sounds,
+            };
+            // 结果格是按当前交易表算出来的预览；交易表可能在两次点击之间变过（补货、升级）。
+            // The result slot is a preview of the current offers, which may have changed
+            // between clicks (restock, level-up).
+            ctx.settle_merchant();
+            do_click(
+                &mut ctx,
+                i32::from(packet.slot),
+                i32::from(packet.button),
+                packet.input,
+            );
         };
-        // 结果格是按当前交易表算出来的预览；交易表可能在两次点击之间变过（补货、升级）。
-        // The result slot is a preview of the current offers, which may have changed
-        // between clicks (restock, level-up).
-        ctx.settle_merchant();
-        do_click(
-            &mut ctx,
-            i32::from(packet.slot),
-            i32::from(packet.button),
-            packet.input,
-        );
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0 {
+            let mut next_menu = menu.clone();
+            let mut next_inventory = player.inventory.clone();
+            apply(&mut next_menu, &mut next_inventory);
+            if thrown.iter().any(|s| {
+                crate::plugin::drop_stack(
+                    &mut region.plugins,
+                    region.global.time.0,
+                    player,
+                    s.item,
+                    s.count,
+                )
+            }) {
+                broadcast_full_state(region, id, &mut menu);
+                region.menus.insert(id, menu);
+                return;
+            }
+            menu = next_menu;
+            player.inventory = next_inventory;
+        } else {
+            apply(&mut menu, &mut player.inventory);
+        }
     }
     for stack in thrown {
         crate::drops::throw_from_hand(region, id, stack);

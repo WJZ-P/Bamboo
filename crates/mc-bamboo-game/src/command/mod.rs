@@ -8,7 +8,7 @@
 //! Parsing lives in `mc-bamboo-command`. This module turns a parsed command into world
 //! changes and sends each player the command tree they can use when they join.
 
-pub(crate) use players::change_own_mode;
+pub(crate) use players::{change_own_mode, set_mode};
 
 /// 权限等级 `level` 够不够用这一行命令的顶层字面量（另见 [`borrow::plan_borrow`]）。
 ///

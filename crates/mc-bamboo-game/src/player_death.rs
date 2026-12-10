@@ -521,6 +521,9 @@ pub(crate) fn die_in(
     if player.dead || player.health.health > 0.0 {
         return None;
     }
+    if *parts.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_DEATH) != 0 {
+        crate::plugin::death(parts.plugins, *parts.now, player, &source);
+    }
     // `Entity.awardKillScore`：死亡时给死者触发 ENTITY_KILLED_PLAYER，
     // 比较的是击杀者实体（这里用攻击者的实体类型）。
     let killer = source

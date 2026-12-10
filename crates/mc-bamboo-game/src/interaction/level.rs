@@ -44,6 +44,8 @@ fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
 
 /// 一次方块操作借用的 [`Region`](crate::region::Region) 字段。
 pub(crate) struct RegionLevel<'a> {
+    pub(crate) hook_mask: &'a u64,
+    pub(crate) plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
     pub(crate) crafted_maps: &'a mut Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>,
     /// 这个岛持有的龙战的快照（`ServerLevel.getDragonFight()`），没有时 `None`。
     ///
@@ -255,6 +257,9 @@ impl RegionLevel<'_> {
         let has_game_event_observers = self.has_game_event_observers();
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
+            hook_mask: self.hook_mask,
+            plugins: self.plugins,
+            now: &self.loot_global.time.0,
             dim: self.dimension.dim,
             players: self.players.players_mut(),
             links: &mut *side.links,
@@ -586,7 +591,14 @@ impl Level for RegionLevel<'_> {
         saturation_modifier: f32,
     ) {
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) {
-            crate::player_effects::eat_in(player, nutrition, saturation_modifier);
+            crate::player_effects::eat_in(
+                player,
+                nutrition,
+                saturation_modifier,
+                *self.hook_mask,
+                self.plugins,
+                self.loot_global.time.0,
+            );
         }
     }
 
@@ -1496,6 +1508,9 @@ impl Level for RegionLevel<'_> {
         let has_game_event_observers = self.has_game_event_observers();
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
+            hook_mask: self.hook_mask,
+            plugins: self.plugins,
+            now: &self.loot_global.time.0,
             dim: self.dimension.dim,
             players: self.players.players_mut(),
             links: &mut *side.links,
@@ -1538,6 +1553,9 @@ impl Level for RegionLevel<'_> {
             return false;
         };
         let mut parts = crate::player_hurt::HurtParts {
+            hook_mask: self.hook_mask,
+            plugins: self.plugins,
+            now: &self.loot_global.time.0,
             dim: self.dimension.dim,
             players: self.players.players_mut(),
             links: &mut *side.links,
@@ -1578,6 +1596,9 @@ impl Level for RegionLevel<'_> {
             return false;
         };
         let mut parts = crate::player_hurt::HurtParts {
+            hook_mask: self.hook_mask,
+            plugins: self.plugins,
+            now: &self.loot_global.time.0,
             dim: self.dimension.dim,
             players: self.players.players_mut(),
             links: &mut *side.links,

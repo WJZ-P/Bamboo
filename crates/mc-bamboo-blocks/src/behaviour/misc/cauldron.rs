@@ -97,66 +97,63 @@ fn fluid_picked_up(world: &mut World, pos: BlockPos) {
     world.game_event_at_block(crate::game_event::GameEvent::FluidPickup, pos, None, None);
 }
 
-/// `emptyBucket`：倒进去，放倒空的声音，创造模式按 `createFilledResult` 补一个空桶。
-///
-/// `emptyBucket`: pour, play the empty sound, then `createFilledResult` may add an empty bucket.
-fn pour_bucket(
-    filled: BlockState,
-    sound: &str,
-    world: &mut World,
-    ctx: &UseContext,
-    pos: BlockPos,
-    replacement: i32,
-) -> InteractionResult {
-    world.set_block_and_update(pos, filled);
-    play_cauldron_sound(world, pos, sound);
-    fluid_placed(world, pos);
-    record_fill(world, ctx, ItemStack::new(replacement, 1), true);
-    InteractionResult::Success
-}
-
-/// 水下倒不进去时是 `CONSUME`，桶还在手里，不补空桶。
-///
-/// Under water the click is `CONSUME` and the bucket stays, so no empty bucket is added.
-fn pour_bucket_unless_under_water(
-    filled: BlockState,
-    sound: &str,
-    world: &mut World,
-    ctx: &UseContext,
-    pos: BlockPos,
-    replacement: i32,
-) -> InteractionResult {
-    if world.is_water_at(pos.above()) {
-        InteractionResult::Consume
-    } else {
-        pour_bucket(filled, sound, world, ctx, pos, replacement)
-    }
-}
-
-/// `fillBucket`：舀满，创造模式按 `createFilledResult` 补一个满桶。
-///
-/// `fillBucket`: scoop, then `createFilledResult` may add the filled bucket in creative.
-fn scoop_bucket(
+/// 炼药锅桶交换的写入边界。 / The write boundary for cauldron bucket exchanges.
+pub(crate) fn use_bucket(
     state: BlockState,
     world: &mut World,
     ctx: &UseContext,
-    pos: BlockPos,
-) -> InteractionResult {
-    let Some(replacement) = scooped_bucket(state) else {
-        return InteractionResult::TryEmptyHandInteraction;
+    check: impl FnOnce(&mut World, crate::fluid::bucket::BucketChange) -> bool,
+) -> Option<InteractionResult> {
+    let pos = ctx.clicked_pos();
+    let (proposed, sound, replacement) = match ctx.item {
+        items::WATER_BUCKET => (
+            full_layered(blocks::WATER_CAULDRON),
+            "minecraft:item.bucket.empty",
+            items::BUCKET,
+        ),
+        items::LAVA_BUCKET | items::POWDER_SNOW_BUCKET if world.is_water_at(pos.above()) => {
+            return Some(InteractionResult::Consume);
+        }
+        items::LAVA_BUCKET => (
+            BlockState(blocks::LAVA_CAULDRON),
+            "minecraft:item.bucket.empty_lava",
+            items::BUCKET,
+        ),
+        items::POWDER_SNOW_BUCKET => (
+            full_layered(blocks::POWDER_SNOW_CAULDRON),
+            "minecraft:item.bucket.empty_powder_snow",
+            items::BUCKET,
+        ),
+        items::BUCKET => {
+            let replacement = scooped_bucket(state)?;
+            let sound = match replacement {
+                items::LAVA_BUCKET => "minecraft:item.bucket.fill_lava",
+                items::POWDER_SNOW_BUCKET => "minecraft:item.bucket.fill_powder_snow",
+                _ => "minecraft:item.bucket.fill",
+            };
+            (BlockState(blocks::CAULDRON), sound, replacement)
+        }
+        _ => return None,
     };
-    let sound = if state.is(blocks::LAVA_CAULDRON) {
-        "minecraft:item.bucket.fill_lava"
-    } else if state.is(blocks::POWDER_SNOW_CAULDRON) {
-        "minecraft:item.bucket.fill_powder_snow"
-    } else {
-        "minecraft:item.bucket.fill"
-    };
-    world.set_block_and_update(pos, BlockState(blocks::CAULDRON));
+    if !check(
+        world,
+        crate::fluid::bucket::BucketChange {
+            pos,
+            previous: state,
+            proposed,
+        },
+    ) {
+        return Some(InteractionResult::Fail);
+    }
+    world.set_block_and_update(pos, proposed);
     play_cauldron_sound(world, pos, sound);
-    fluid_picked_up(world, pos);
+    if replacement == items::BUCKET {
+        fluid_placed(world, pos);
+    } else {
+        fluid_picked_up(world, pos);
+    }
     record_fill(world, ctx, ItemStack::new(replacement, 1), true);
-    InteractionResult::Success
+    Some(InteractionResult::Success)
 }
 
 /// 水和细雪要满了才能舀，岩浆总是满的。舀不了时返回 `None`。
@@ -396,32 +393,10 @@ impl Behaviour for Cauldron {
         {
             return wash_dye(state, world, ctx, pos);
         }
+        if let Some(result) = use_bucket(state, world, ctx, |_, _| true) {
+            return result;
+        }
         match item {
-            items::WATER_BUCKET => pour_bucket(
-                full_layered(blocks::WATER_CAULDRON),
-                "minecraft:item.bucket.empty",
-                world,
-                ctx,
-                pos,
-                items::BUCKET,
-            ),
-            items::LAVA_BUCKET => pour_bucket_unless_under_water(
-                BlockState(blocks::LAVA_CAULDRON),
-                "minecraft:item.bucket.empty_lava",
-                world,
-                ctx,
-                pos,
-                items::BUCKET,
-            ),
-            items::POWDER_SNOW_BUCKET => pour_bucket_unless_under_water(
-                full_layered(blocks::POWDER_SNOW_CAULDRON),
-                "minecraft:item.bucket.empty_powder_snow",
-                world,
-                ctx,
-                pos,
-                items::BUCKET,
-            ),
-            items::BUCKET => scoop_bucket(state, world, ctx, pos),
             items::POTION => pour_potion(state, world, ctx, pos),
             items::GLASS_BOTTLE => fill_bottle(state, world, ctx, pos),
             item if state.is(blocks::WATER_CAULDRON)

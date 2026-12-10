@@ -47,4 +47,25 @@ fn dispatch_bench() {
         previous: u64::from(black_box(state).0));
     measure!(BlockPlace, dimension: black_box(dim).index() as u64, pos: position(black_box(pos)),
         previous: u64::from(black_box(state).0), placed: u64::from(black_box(BlockState(456)).0));
+    measure!(BucketFill, dimension: black_box(8), pos: position(black_box(pos)), previous: black_box(8), proposed: black_box(8), item: black_box(1), hand: black_box(1));
+    measure!(BucketEmpty, dimension: black_box(8), pos: position(black_box(pos)), previous: black_box(8), proposed: black_box(8), item: black_box(1), hand: black_box(1));
+    measure!(UseBlock, dimension: black_box(8), pos: position(black_box(pos)), face: black_box(1), hand: black_box(1), item: black_box(1));
+    measure!(UseAir, dimension: black_box(8), pos: position(black_box(pos)), hand: black_box(1), item: black_box(1));
+    measure!(UseEntity, dimension: black_box(8), pos: position(black_box(pos)), entity: black_box(1), hand: black_box(1), item: black_box(1));
+    measure!(SignEdit, dimension: black_box(8), pos: position(black_box(pos)), side: black_box(1), first: abi::Str::borrowed(black_box(message)), second: abi::Str::borrowed(black_box(message)), third: abi::Str::borrowed(black_box(message)), fourth: abi::Str::borrowed(black_box(message)));
+    measure!(MoveBlock, from: abi::Location { dimension: black_box(0), x: black_box(8.5), y: black_box(64.0), z: black_box(8.5) }, to: abi::Location { dimension: black_box(0), x: black_box(8.5), y: black_box(64.0), z: black_box(8.5) });
+    measure!(MoveChunk, from: abi::Location { dimension: black_box(0), x: black_box(8.5), y: black_box(64.0), z: black_box(8.5) }, to: abi::Location { dimension: black_box(0), x: black_box(8.5), y: black_box(64.0), z: black_box(8.5) });
+    measure!(PlayerTeleport, from: abi::Location { dimension: black_box(0), x: black_box(8.5), y: black_box(64.0), z: black_box(8.5) }, to: abi::Location { dimension: black_box(0), x: black_box(8.5), y: black_box(64.0), z: black_box(8.5) });
+    measure!(ChangeDimension, from: abi::Location { dimension: black_box(0), x: black_box(8.5), y: black_box(64.0), z: black_box(8.5) }, to: abi::Location { dimension: black_box(0), x: black_box(8.5), y: black_box(64.0), z: black_box(8.5) });
+    measure!(PlayerRespawn, location: abi::Location { dimension: black_box(0), x: black_box(8.5), y: black_box(64.0), z: black_box(8.5) });
+    measure!(ChangeGameMode, previous: black_box(1), proposed: black_box(1));
+    measure!(PlayerDeath, damage_type: black_box(1));
+    measure!(PlayerHurt, damage_type: black_box(1), amount: black_box(1.0));
+    measure!(FoodChange, previous: black_box(1), proposed: black_box(1), previous_saturation: black_box(3.0), saturation: black_box(2.0));
+    measure!(ExperienceChange, old_level: black_box(1), old_progress: black_box(1.0), level: black_box(1), progress: black_box(1.0), old_total: black_box(1), total: black_box(2));
+    measure!(InventoryClick, container: black_box(1), slot: black_box(1), button: black_box(1), input: black_box(1));
+    measure!(ContainerOpen, menu_type: black_box(1));
+    measure!(ContainerClose, container: black_box(1));
+    measure!(ItemDrop, item: black_box(1), count: black_box(1));
+    measure!(ItemPickup, entity: black_box(1), item: black_box(1), count: black_box(1));
 }

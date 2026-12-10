@@ -1603,7 +1603,7 @@ fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
             .world
             .install_plugins(mc_bamboo_plugin::noop(), false);
         let mask = island(&mut scene).region.hook_mask;
-        assert_eq!(mask, (1 << (mc_bamboo_plugin::abi::BLOCK_PLACE + 1)) - 1);
+        assert_eq!(mask, (1_u64 << mc_bamboo_plugin::abi::EVENT_COUNT) - 1);
         let child = split(&mut scene, &BTreeSet::from([1]));
         assert_eq!(child.region.hook_mask, mask);
         assert!(child.region.plugin_due.is_empty());

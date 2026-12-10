@@ -87,9 +87,24 @@ pub(crate) fn on_sign_update(
         return;
     }
 
-    let text = content.text_mut(slot);
-    for (line, new) in text.messages.iter_mut().zip(lines) {
-        *line = strip_formatting(&new);
+    let cancelled = if region.hook_mask & (1 << mc_bamboo_plugin::abi::SIGN_EDIT) != 0 {
+        let veto = crate::plugin::sign_edit(region, player, pos, slot, &lines);
+        let Some(current) = region.chunks.sign(pos) else {
+            return;
+        };
+        if current.waxed || current.editor != Some(uuid) {
+            return;
+        }
+        content = current;
+        veto
+    } else {
+        false
+    };
+    if !cancelled {
+        let text = content.text_mut(slot);
+        for (line, new) in text.messages.iter_mut().zip(lines) {
+            *line = strip_formatting(&new);
+        }
     }
     content.editor = None;
     // `updateSignText` 末尾总会 `sendBlockUpdated`，方块本身没变，但要重发方块实体数据。

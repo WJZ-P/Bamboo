@@ -1315,6 +1315,9 @@ impl World {
         } else {
             match std::env::var("BAMBOO_TEST_PLUGIN").as_deref() {
                 Ok("noop") => world.install_plugins(mc_bamboo_plugin::noop(), false),
+                Ok("noop-cancel-air") => {
+                    world.install_plugins(mc_bamboo_plugin::air_veto_noop(), false)
+                }
                 Ok("noop-cancel-chat") => {
                     world.install_plugins(mc_bamboo_plugin::cancelling_noop(), false)
                 }
