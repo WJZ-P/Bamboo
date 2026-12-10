@@ -1915,7 +1915,7 @@ fn vehicle_colliders(
                     at.z + half,
                 );
                 if area.intersects(bounds)
-                    && !crate::player_glide::on_climbable(
+                    && !crate::player_glide::on_climbable_for_push(
                         player,
                         &crate::player_move::PlayerBlocks::new(
                             &region.chunks,

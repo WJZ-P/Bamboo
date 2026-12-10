@@ -44201,7 +44201,10 @@ public final class MobOracle {
         return written;
     }
 
-    /** `findLightningTargetAround` 的活物列表顺序：整段内和跨段的牛都只各占一个名额。。 */
+    /**
+     * `findLightningTargetAround` 的候选中，跨段的牛也只占一个名额。
+     * A cow crossing a section boundary occupies one slot in the lightning target list.
+     */
     private static int playThunderTarget(Official official, Writer out, String name) throws Exception {
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;

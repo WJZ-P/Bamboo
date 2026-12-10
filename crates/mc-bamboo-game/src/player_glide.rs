@@ -90,13 +90,32 @@ fn gliders(player: &Player) -> impl Iterator<Item = EquipmentSlot> + '_ {
 /// 玩家脚下有可攀爬方块，或方向相同的梯子延伸到打开的活板门。
 /// The player's feet are in a climbable block or an open trapdoor above a matching ladder.
 pub(crate) fn on_climbable(player: &Player, blocks: &PlayerBlocks<'_>) -> bool {
+    climbable_at_feet(player, blocks, |pos| {
+        let state = blocks.state(pos);
+        let _ = player.in_block_state.set(state);
+        state
+    })
+}
+
+/// 推挤候选复用本刻移动读过的脚部方块。
+/// Reuse the feet block read during movement when checking push candidates.
+pub(crate) fn on_climbable_for_push(player: &Player, blocks: &PlayerBlocks<'_>) -> bool {
+    climbable_at_feet(player, blocks, |pos| {
+        *player.in_block_state.get_or_init(|| blocks.state(pos))
+    })
+}
+
+fn climbable_at_feet(
+    player: &Player,
+    blocks: &PlayerBlocks<'_>,
+    feet: impl FnOnce(BlockPos) -> mc_bamboo_blocks::BlockState,
+) -> bool {
     if player.sync.flying || player.game_mode == GameMode::Spectator {
         return false;
     }
     let pos = BlockPos::containing(player.position());
-    let feet = *player.in_block_state.get_or_init(|| blocks.state(pos));
     mc_bamboo_blocks::entity::mob::living::climbable_block(
-        feet,
+        feet(pos),
         player.sync.is_fall_flying(),
         || blocks.state(pos.below()),
     )

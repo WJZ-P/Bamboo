@@ -408,7 +408,7 @@ pub(crate) fn parallel_entity_ticks(
         let player_blocks = crate::player_move::PlayerBlocks::new(chunks, block_entities);
         let climbing_players = players
             .values()
-            .filter(|player| crate::player_glide::on_climbable(player, &player_blocks))
+            .filter(|player| crate::player_glide::on_climbable_for_push(player, &player_blocks))
             .map(|player| player.id.0)
             .collect();
         let player_sleeps = crate::player::player_sleeps(players);

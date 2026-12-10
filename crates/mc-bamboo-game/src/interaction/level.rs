@@ -468,7 +468,7 @@ impl Level for RegionLevel<'_> {
     /// spectators or dead players; each caller applies its own predicates.
     fn player_on_climbable(&self, view: &mc_bamboo_blocks::entity::ctx::PlayerView) -> bool {
         self.players.get(&PlayerId(view.uid)).is_some_and(|player| {
-            crate::player_glide::on_climbable(
+            crate::player_glide::on_climbable_for_push(
                 player,
                 &crate::player_move::PlayerBlocks::new(&self.chunks, self.block_entities),
             )
