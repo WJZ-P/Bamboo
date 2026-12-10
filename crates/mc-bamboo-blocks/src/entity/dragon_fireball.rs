@@ -1,15 +1,15 @@
 //! 龙息弹，官方 `DragonFireball`（`AbstractHurtingProjectile` 的一支）。
 //!
 //! 飞行和凋灵之首一样：`applyInertia` 每刻沿速度方向加 0.1 再乘 0.95（水里 0.8），沿本刻
-//! 速度找方块和实体命中（实体盒按 `computeMargin` 膨胀，末影龙按八个分体算），射手没了
-//! 就消失。命中时：打中的是射手本身就当没打中、接着飞；否则在原地（或者 4 格内第一个
+//! 速度找方块和实体命中（实体盒按 `computeMargin` 膨胀，末影龙按八个分体算）。
+//! 射手移除后按无主投射物接着飞。命中射手本身时继续飞；否则在原地（或者 4 格内第一个
 //! 离得够近的活物脚下）放一朵龙息云（半径 3、600 刻、每刻涨到 7、瞬间伤害 II、药效
 //! 时长四分之一），发 2006 号世界事件，然后消失。
 //!
 //! The dragon fireball, vanilla `DragonFireball`: flies like a wither skull,
 //! hits dragon parts, and on impact leaves a dragon-breath cloud (radius 3,
 //! 600 ticks, growing to 7, instant damage II at a quarter duration), sends
-//! level event 2006 and vanishes. Hitting its owner does nothing.
+//! level event 2006 and vanishes. Flight continues if its owner is removed or it hits its owner.
 
 use mc_bamboo_core::{Aabb, Vec3, mth};
 use mc_bamboo_data::registries::{entity_type as types, mob_effect};
@@ -147,11 +147,20 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         fireball.sync_velocity = false;
         let first_shot = !fireball.has_been_shot;
         fireball.has_been_shot = true;
-        let owner = fireball.owner.or_else(|| {
-            fireball
-                .owner_uuid
-                .and_then(|uuid| resolve_owner(ctx, uuid))
-        });
+        // `EntityReference.getEntity`：移除的主人退回 UUID，重新查找，找不到就返回空。
+        // `EntityReference.getEntity`: resolve a removed owner by UUID, returning null if missing.
+        let owner = fireball
+            .owner
+            .filter(|&uid| {
+                let mut present = false;
+                ctx.with_other(uid, &mut |entity| present = !entity.removed);
+                present || ctx.player(uid).is_some()
+            })
+            .or_else(|| {
+                fireball
+                    .owner_uuid
+                    .and_then(|uuid| resolve_owner(ctx, uuid))
+            });
         fireball.owner = owner;
         (
             owner,
@@ -160,13 +169,6 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             fireball.left_owner,
         )
     };
-    // `owner == null || !owner.isRemoved()`：射手（龙）不在了就 `discard()`。
-    if let Some(owner) = owner
-        && ctx.other(owner).is_none_or(|other| other.removed)
-    {
-        me.removed = true;
-        return;
-    }
     let inertia = if me.in_water { LIQUID_INERTIA } else { INERTIA };
     me.delta = me
         .delta
@@ -363,9 +365,16 @@ pub fn impact(me: &mut Entity, world: &mut World<'_>, hit: DragonFireballHit) {
     if hit.target.is_some() && hit.target == owner {
         return;
     }
+    let living_owner = owner.filter(|&uid| {
+        world.level().player_view(uid).is_some()
+            || world
+                .level()
+                .entity_public(uid)
+                .is_some_and(|entity| !entity.removed && matches!(entity.kind, KindPublic::Mob(_)))
+    });
     let mut cloud = AreaEffectCloud {
-        owner: owner.filter(|&uid| world.entity(uid).is_some()),
-        owner_uuid,
+        owner: living_owner,
+        owner_uuid: living_owner.and(owner_uuid),
         custom_particle: Some(dragon_breath_particle()),
         duration: 600,
         potion_duration_scale: 0.25,

@@ -38098,6 +38098,7 @@ public final class MobOracle {
                 "projectile_shoot_large_fireball",
                 "projectile_shoot_wither_skull",
                 "projectile_shoot_dragon_fireball",
+                "projectile_shoot_dragon_fireball_owner_removed",
                 "projectile_shoot_wind_charge",
                 "projectile_shoot_breeze_wind_charge",
                 "projectile_shoot_llama_spit",
@@ -38118,10 +38119,16 @@ public final class MobOracle {
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             boolean wall = name.endsWith("_wall");
+            boolean ownerRemoved = name.endsWith("_owner_removed");
             // `AbstractWindCharge.tick`：`getBlockY() > getMaxY() + 30` 时在原地 `explode` 再 `discard`。
             // `AbstractWindCharge.tick`: above `getMaxY() + 30` it explodes in place and discards.
             boolean high = name.endsWith("_high");
             FakeLevel world = FakeLevel.create(official);
+            var previousLevels = get(MinecraftServer.class, official.server, "levels");
+            if (ownerRemoved) {
+                put(MinecraftServer.class, official.server, "levels", java.util.Map.of(Level.OVERWORLD, world));
+                world.spawned = new ArrayList<>();
+            }
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             setRule(official, GameRules.MOB_GRIEFING, true);
             world.gameTime = 1000L;
@@ -38131,7 +38138,7 @@ public final class MobOracle {
                     world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
                 }
             }
-            if (wall) {
+            if (wall || ownerRemoved) {
                 for (int y = 64; y <= 67; y++) {
                     for (int z = -3; z <= 3; z++) {
                         world.blocks.put(BlockPos.asLong(5, y, z), Blocks.OBSIDIAN.defaultBlockState());
@@ -38174,6 +38181,7 @@ public final class MobOracle {
                 EntityType<? extends Mob> type = name.contains("wither_skull") ? EntityTypes.WITHER
                         : name.contains("breeze") ? EntityTypes.BREEZE
                         : name.contains("llama") ? EntityTypes.LLAMA
+                        : ownerRemoved ? EntityTypes.ENDER_DRAGON
                         : EntityTypes.BLAZE;
                 Mob mob = type.create(world, EntitySpawnReason.COMMAND);
                 mob.setId(FIRST_ID + 10);
@@ -38187,8 +38195,8 @@ public final class MobOracle {
             }
 
             double px = wall ? 4.3 : 2.5;
-            double py = high ? 350.5 : wall ? 65.5 : 66.0;
-            double pz = wall ? 0.5 : -1.5;
+            double py = high ? 350.5 : (wall || ownerRemoved) ? 65.5 : 66.0;
+            double pz = (wall || ownerRemoved) ? 0.5 : -1.5;
             Vec3 delta = new Vec3(wall ? 1.0 : 0.4, 0.0, 0.0);
             Vec3 forward = new Vec3(1.0, 0.0, 0.0);
             Entity proj;
@@ -38204,7 +38212,7 @@ public final class MobOracle {
             } else if (name.startsWith("projectile_shoot_wither_skull")) {
                 proj = new net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull(
                         world, (LivingEntity) owner, forward);
-            } else if (name.equals("projectile_shoot_dragon_fireball")) {
+            } else if (name.startsWith("projectile_shoot_dragon_fireball")) {
                 proj = new net.minecraft.world.entity.projectile.hurtingprojectile.DragonFireball(
                         world, (LivingEntity) owner, forward);
             } else if (name.startsWith("projectile_shoot_wind_charge")) {
@@ -38242,6 +38250,10 @@ public final class MobOracle {
             List<String> events = new ArrayList<>();
             for (int tick = 1; tick <= 6; tick++) {
                 world.gameTime = 1000L + tick;
+                if (ownerRemoved && tick == 2) {
+                    owner.discard();
+                    world.tracked.remove(owner);
+                }
                 int before = world.gameEventSourceLog.size();
                 if (!proj.isRemoved()) {
                     proj.setOldPosAndRot();
@@ -38259,6 +38271,15 @@ public final class MobOracle {
                             : "other";
                     events.add(tick + ":" + ev.substring(0, bar) + ":" + label + ev.substring(at));
                 }
+            }
+            if (ownerRemoved) {
+                boolean cloud = world.spawned.stream().anyMatch(e ->
+                        e instanceof net.minecraft.world.entity.AreaEffectCloud breath && breath.getOwner() == null);
+                if (!proj.isRemoved() || !cloud
+                        || events.stream().noneMatch(e -> e.contains("projectile_land:self"))) {
+                    throw new IllegalStateException(name + ": lost-owner fireball did not leave a cloud: " + events);
+                }
+                put(MinecraftServer.class, official.server, "levels", previousLevels);
             }
             StringBuilder eventsJson = new StringBuilder("[");
             for (int i = 0; i < events.size(); i++) {
