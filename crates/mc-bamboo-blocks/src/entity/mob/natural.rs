@@ -1749,6 +1749,73 @@ mod tests {
     }
 
     #[test]
+    fn refused_groups_leave_no_counts_identities_or_jockeys() {
+        use crate::{
+            entity::hooks::{self, BlockHooks, EntityEvent, EntityHooks, Subject},
+            level::EntityTables,
+        };
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Reject(Mutex<Vec<Subject>>);
+        impl BlockHooks for Reject {
+            fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
+                if matches!(event, EntityEvent::Spawn(hooks::SpawnReason::Natural)) {
+                    self.0.lock().unwrap().push(subject);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        let mut level = TestLevel::new();
+        grass_platform(&mut level);
+        level.players.push(player(1, Vec3::new(8.5, 64.0, 40.5)));
+        let sink = Arc::new(Reject::default());
+        level.entities_table_mut().hooks = EntityHooks::new(hooks::SPAWN, sink.clone());
+        let mut ticks = BlockTicks::new();
+        let mut w = World::new(&mut level, &mut ticks);
+        let params = params(289 * 4, true);
+        let mut state = SpawnState::create(&w, params.spawnable_chunk_count);
+        let cats = state.filtered_categories(true, true);
+        w.queue_husk_jockey();
+        for _ in 0..3000 {
+            spawn_for_chunk(&mut w, ChunkPos::new(0, 0), &mut state, &params, &cats);
+            if !sink.0.lock().unwrap().is_empty() {
+                break;
+            }
+        }
+        let seen = sink.0.lock().unwrap();
+        assert!(!seen.is_empty());
+        for subject in seen.iter() {
+            assert!(
+                w.level()
+                    .entities_table()
+                    .registered_uid(&subject.uuid)
+                    .is_none()
+            );
+            assert!(w.entity(subject.uid).is_none());
+        }
+        assert_eq!(state.count(MobCategory::Creature), 0);
+        assert!(state.player_counts.iter().flatten().all(|&n| n == 0));
+        let uid = w.spawn_entity(Entity::cow(Vec3::new(8.5, 64.0, 8.5)));
+        assert!(w.finish_jockeys(uid).is_empty());
+        assert_eq!(w.level().entities_table().len(), 1);
+        drop(seen);
+        let mut disk = Entity::cow(Vec3::default());
+        disk.set_uuid([0x44; 16]);
+        let mut generated = Entity::cow(Vec3::default());
+        generated.set_uuid([0x55; 16]);
+        let mut column = crate::entity::ChunkEntities::from_parts(vec![disk.split()], Vec::new());
+        column.append_generated(vec![generated.split()]);
+        let previous = sink.0.lock().unwrap().len();
+        let table = w.entities_mut().entities_table_mut();
+        table.insert_chunk(column);
+        assert_eq!(sink.0.lock().unwrap().len(), previous + 1);
+        assert!(table.uid_by_uuid(&[0x44; 16]).is_some());
+        assert!(table.registered_uid(&[0x55; 16]).is_none());
+    }
+
+    #[test]
     fn no_spawn_within_twenty_four_blocks_of_a_player() {
         let mut level = TestLevel::new();
         grass_platform(&mut level);

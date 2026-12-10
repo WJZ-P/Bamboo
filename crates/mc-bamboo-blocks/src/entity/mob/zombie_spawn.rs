@@ -268,7 +268,9 @@ fn roll_chicken_jockey(
         )
         .inflate(5.0, 3.0, 5.0);
         if let Some(chicken) = world.nearby_unridden_chickens(box_).into_iter().next() {
-            world.mark_chicken_jockey(chicken);
+            if world.level().entity_hooks().mask & crate::entity::hooks::SPAWN == 0 {
+                world.mark_chicken_jockey(chicken);
+            }
             world.set_existing_jockey_vehicle(chicken);
         }
     } else if f64::from(random.next_float()) < 0.05 {

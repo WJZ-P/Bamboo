@@ -944,16 +944,14 @@ pub(in crate::entity::mob) fn tick_conversion(
     if ctx.blocks().difficulty() == 0 {
         return;
     }
-    ctx.emit(
-        Command::ConvertMob {
-            from: Box::new(mob.clone()),
-            to: MobType::Zoglin,
-            level_event: super::conversion::NO_LEVEL_EVENT,
-            zombie_attributes: false,
-        },
+    super::conversion::convert_and_discard(
         me,
+        mob,
+        ctx,
+        MobType::Zoglin,
+        super::conversion::NO_LEVEL_EVENT,
+        false,
     );
-    me.discard();
 }
 
 /// `Hoglin.hurtServer` / `Zoglin.hurtServer` 在 `super.hurtServer` 打中、来源是活体之后。

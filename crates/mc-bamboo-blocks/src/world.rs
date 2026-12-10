@@ -3223,6 +3223,14 @@ impl<'a> World<'a> {
         self.husk_jockey = true;
     }
 
+    /// 加入被拒则作废本次备好的骑手，下一次生成从空队列开始。 / Discard riders prepared for a refused root.
+    pub(crate) fn cancel_jockeys(&mut self) {
+        self.jockeys.clear();
+        self.ready_riders.clear();
+        self.existing_jockey_vehicle = None;
+        self.husk_jockey = false;
+    }
+
     /// 生成入口在 `finalizeSpawn` 之后调用：按官方顺序构造排队的坐骑/骑手，
     /// 跑它们的 `finalizeSpawn`，放进世界，再 `startRiding`。返回这一批新实体的 ID。
     ///
@@ -3239,7 +3247,11 @@ impl<'a> World<'a> {
         // After `Mob.startRiding(vehicle, true, false)`, `addFreshEntityWithPassengers`
         // brings them in with the parent.
         for rider in std::mem::take(&mut self.ready_riders) {
-            let uid = self.add_prepared_entity(rider);
+            let uid = self
+                .add_prepared_entity_with_reason(rider, crate::entity::hooks::SpawnReason::Summon);
+            if uid < 0 {
+                continue;
+            }
             added.push(uid);
             self.start_riding(uid, root);
         }
@@ -3247,6 +3259,9 @@ impl<'a> World<'a> {
             added.extend(self.finish_husk_jockey(root));
         }
         if let Some(vehicle) = existing {
+            if self.level.entity_hooks().mask & crate::entity::hooks::SPAWN != 0 {
+                self.mark_chicken_jockey(vehicle);
+            }
             self.start_riding(root, vehicle);
         }
         for request in requests {
@@ -3276,7 +3291,10 @@ impl<'a> World<'a> {
                     me.with_mob(|_, mob| mob.chicken_jockey = true);
                 });
             }
-            let uid = self.add_prepared_entity(entity);
+            let uid = self.add_prepared_entity_with_reason(entity, reason.into());
+            if uid < 0 {
+                continue;
+            }
             added.push(uid);
             let (vehicle, passenger) = if request.rider_is_vehicle {
                 (uid, root)
@@ -3321,7 +3339,11 @@ impl<'a> World<'a> {
             &mut camel,
             super::entity::mob::spawn::SpawnReason::Natural,
         );
-        let camel_uid = self.add_prepared_entity(camel);
+        let camel_uid =
+            self.add_prepared_entity_with_reason(camel, crate::entity::hooks::SpawnReason::Natural);
+        if camel_uid < 0 {
+            return added;
+        }
         added.push(camel_uid);
         // `Husk.startRiding(camelHusk, true, true)`。
         self.start_riding_camel(root, camel_uid);
@@ -3342,7 +3364,11 @@ impl<'a> World<'a> {
             &mut parched,
             super::entity::mob::spawn::SpawnReason::Natural,
         );
-        let parched_uid = self.add_prepared_entity(parched);
+        let parched_uid = self
+            .add_prepared_entity_with_reason(parched, crate::entity::hooks::SpawnReason::Natural);
+        if parched_uid < 0 {
+            return added;
+        }
         added.push(parched_uid);
         // `Parched.startRiding(camelHusk, false, false)`：骆驼还能再带一名乘客。
         self.start_riding_with_limit(parched_uid, camel_uid, 2);
@@ -4994,16 +5020,12 @@ impl<'a> World<'a> {
         entity: Entity,
         reason: crate::entity::hooks::SpawnReason,
     ) -> i32 {
-        if self.level.entities_table().hooks.mask & crate::entity::hooks::SPAWN == 0 {
-            return self.add_prepared_entity(entity);
-        }
         let section = crate::game_event::dispatch::entity_listener_section(&entity);
-        self.level
-            .mark_entity_chunk_dirty(entity.block_position().chunk());
-        let uid = self
-            .level
-            .entities_table_mut()
-            .add_with_reason(entity, reason);
+        let uid = self.level.add_prepared_entity_with_reason(entity, reason);
+        if uid < 0 {
+            self.cancel_jockeys();
+            return uid;
+        }
         if let Some(at) = section
             && self.level.entities_table().spawn_was_accepted(uid)
             && let Some(table) = self.level.game_event_listeners_mut()
@@ -5015,15 +5037,7 @@ impl<'a> World<'a> {
 
     /// 加入准备好的实体。 / Admit a prepared entity.
     pub fn add_prepared_entity(&mut self, entity: Entity) -> i32 {
-        let section = crate::game_event::dispatch::entity_listener_section(&entity);
-        let uid = self.level.add_prepared_entity(entity);
-        if let Some(at) = section
-            && self.level.entities_table().spawn_was_accepted(uid)
-            && let Some(table) = self.level.game_event_listeners_mut()
-        {
-            table.sync_entity(uid, at);
-        }
-        uid
+        self.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Other)
     }
 
     /// 世界里有没有这个 UUID 的生物。
@@ -5324,11 +5338,10 @@ impl<'a> World<'a> {
         amount: f32,
     ) -> bool {
         use crate::entity::hooks::{DEATH, HURT};
-        if self.level.entities_table().hooks.mask & (HURT | DEATH) != 0 {
+        if self.level.entity_hooks().mask & (HURT | DEATH) != 0 {
             return self
                 .level
-                .entities_table()
-                .hooks
+                .entity_hooks()
                 .clone()
                 .scope(|| self.hurt_mob_inner(id, source, amount));
         }
@@ -5346,7 +5359,12 @@ impl<'a> World<'a> {
         };
         use crate::entity::hooks;
         if hooks::active(hooks::HURT)
-            && !matches!(entity.kind, crate::entity::EntityKind::Mob(_))
+            && !matches!(
+                entity.kind,
+                crate::entity::EntityKind::Mob(_)
+                    | crate::entity::EntityKind::Item(_)
+                    | crate::entity::EntityKind::ExperienceOrb(_)
+            )
             && hooks::detached(
                 hooks::Subject::of(&entity, entity.kind.entity_type()),
                 hooks::EntityEvent::Hurt(&source, amount),
@@ -5386,6 +5404,7 @@ impl<'a> World<'a> {
                 &mut entity,
                 amount,
                 source.creative_player || source.kind.bypasses_invulnerability(),
+                &source,
             );
             self.level.put_entity(entity);
             return hurt;
@@ -5446,6 +5465,16 @@ impl<'a> World<'a> {
         if entity.removed {
             self.level.put_entity(entity);
             return true;
+        }
+        let hooks = self.level.entity_hooks();
+        if hooks.mask & crate::entity::hooks::HURT != 0
+            && hooks.notify(
+                crate::entity::hooks::Subject::of(&entity, entity.kind.entity_type()),
+                crate::entity::hooks::EntityEvent::Hurt(source, amount),
+            )
+        {
+            self.level.put_entity(entity);
+            return false;
         }
         let is_tnt = match &entity.kind {
             EntityKind::Boat(_) => false,
@@ -5762,6 +5791,10 @@ impl<'a> World<'a> {
             return false;
         };
         source = self.resolve_player_attacker(source);
+        if crate::entity::hooks::rejects_damage(&entity, &source, amount) {
+            self.level.put_entity(entity);
+            return false;
+        }
         let hurt = {
             let mut ctx = crate::entity::ctx::PreciseCtx::new(self, owner);
             entity
@@ -6522,6 +6555,14 @@ impl<'a> World<'a> {
     /// `ENTITY_DISMOUNT` from itself at the vehicle's position; then each direct passenger
     /// `stopRiding`s and posts from itself at this entity's position.
     pub fn remove_entity(&mut self, id: i32) {
+        self.remove_entity_with_reason(id, crate::entity::hooks::RemoveReason::Other);
+    }
+    /// 解除乘骑并以指定原因销毁实体。 / Break riding links and remove an entity with its cause.
+    pub fn remove_entity_with_reason(
+        &mut self,
+        id: i32,
+        reason: crate::entity::hooks::RemoveReason,
+    ) {
         let links = self
             .level
             .entities_table()
@@ -6533,7 +6574,7 @@ impl<'a> World<'a> {
         if let Some((vehicle, passengers, position)) = links {
             self.removal_dismount_events(id, vehicle, &passengers, position);
         }
-        self.level.remove_entity(id);
+        self.level.remove_entity_with_reason(id, reason);
     }
 
     /// [`Self::remove_entity`] 的冷路径：离表前的两次 `stopRiding` 发的 `ENTITY_DISMOUNT`。

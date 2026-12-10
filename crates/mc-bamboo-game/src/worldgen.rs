@@ -1715,7 +1715,9 @@ fn generated_entity_box(chunk: &GeneratedChunk, seed: i64) -> ChunkEntities {
             .cloned(),
     );
     if entries.is_empty() {
-        return ChunkEntities::from_parts(rows, Vec::new());
+        let mut entities = ChunkEntities::default();
+        entities.append_generated(rows);
+        return entities;
     }
     let first_uid = rows
         .iter()
@@ -1726,7 +1728,9 @@ fn generated_entity_box(chunk: &GeneratedChunk, seed: i64) -> ChunkEntities {
     // 条目读出来的行接在后面；编号放进岛时按行的先后重取。
     // Rows read from entries follow; ids are reassigned in row order on insertion.
     rows.extend(more);
-    ChunkEntities::from_parts(rows, preserved)
+    let mut entities = ChunkEntities::from_parts(Vec::new(), preserved);
+    entities.append_generated(rows);
+    entities
 }
 
 /// 一条装进柱子的方块实体：区块内 `x`、世界 `y`、区块内 `z`、类型、完整条目。

@@ -182,7 +182,7 @@ pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Compon
     }
 }
 
-fn scoped<R>(
+pub(crate) fn scoped<R>(
     region: &mut Region,
     f: impl FnOnce(&Session, &mut Call<'_, '_>, Option<&Lease>) -> R,
 ) -> Option<R> {
@@ -483,6 +483,22 @@ fn with_block_dispatch<T>(
 pub(crate) fn run_due(r: &mut Region) {
     let mut due = std::mem::take(&mut r.plugin_due);
     for (task, player) in due.drain(..) {
+        if let mc_bamboo_plugin::Target::Entity(id) = task.target {
+            let uuid = uuid::Uuid::from_u64_pair(id.high, id.low);
+            if r.entities
+                .uid_by_uuid(uuid.as_bytes())
+                .map(|uid| handle(PlayerId(uid)))
+                != Some(player)
+            {
+                if let Some(local) = &r.plugins {
+                    local.bridge.append(vec![GlobalEffect::PluginTask {
+                        at: r.global.time.0,
+                        task,
+                    }]);
+                }
+                continue;
+            }
+        }
         scoped(r, |s, c, l| s.hooks.task(task, player, false, c, l));
     }
     r.plugin_due = due;

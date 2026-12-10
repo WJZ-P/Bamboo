@@ -318,16 +318,14 @@ pub fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.zombie_villager.conversion_time > 0 {
         return;
     }
-    ctx.emit(
-        crate::entity::ctx::Command::ConvertMob {
-            from: Box::new(mob.clone()),
-            to: MobType::Villager,
-            level_event: ZOMBIE_VILLAGER_CURED_EVENT,
-            zombie_attributes: false,
-        },
+    super::conversion::convert_and_discard(
         me,
+        mob,
+        ctx,
+        MobType::Villager,
+        ZOMBIE_VILLAGER_CURED_EVENT,
+        false,
     );
-    me.discard();
 }
 
 /// 完成转化后给新村民挂 200 刻反胃并重建大脑（`Villager.refreshBrain`）。

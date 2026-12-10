@@ -49,6 +49,22 @@ impl EntityBridge {
             .id();
         Ok(self.state.lock().unwrap().random(plugin, id))
     }
+    pub(crate) fn sweep_attack(
+        &self,
+        dim: DimId,
+        player: PlayerId,
+        target: &mc_bamboo_blocks::entity::EntityPublic,
+    ) -> bool {
+        let target = subject(dim, Subject::published(target));
+        self.dispatch(
+            target,
+            abi::PlayerAttackEntity {
+                header: header::<abi::PlayerAttackEntity>(),
+                player: handle(player),
+                subject: target,
+            },
+        )
+    }
     fn dispatch<E: Event>(&self, subject: abi::EntitySubject, mut e: E) -> bool {
         let lease = self.lease.lock().unwrap().clone();
         let mut ctx = Call {

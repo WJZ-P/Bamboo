@@ -125,6 +125,9 @@ pub(crate) fn use_rod(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
             let mut world = World::new(&mut level, ticks);
             world.spawn_fishing_hook_cast(&cast)
         };
+        if hook_uid < 0 {
+            return false;
+        }
         if let Some(player) = region.players.get_mut(&id) {
             player.fishing = Some(hook_uid);
         }
@@ -254,6 +257,17 @@ fn retrieve_hook(region: &mut Region, id: PlayerId, hook_uid: i32, rod: &ItemSta
         player.fishing = None;
     }
 
+    let damage = retrieve_taken(region, id, &mut hook_entity, rod);
+    region.entities.notify_removed(&hook_entity);
+    damage
+}
+
+fn retrieve_taken(
+    region: &mut Region,
+    id: PlayerId,
+    hook_entity: &mut Entity,
+    rod: &ItemStack,
+) -> i32 {
     let Some((owner_view, owner_pos, player_luck)) = region.players.get(&id).map(|player| {
         (
             player.view(id),
@@ -300,7 +314,7 @@ fn retrieve_hook(region: &mut Region, id: PlayerId, hook_uid: i32, rod: &ItemSta
         if let EntityKind::FishingHook(hook) = &mut hook_entity.kind {
             hook.pending_pull_event = true;
         }
-        region.entities.keep_departed_events(&hook_entity);
+        region.entities.keep_departed_events(hook_entity);
         dmg = if hooked_is_item { 3 } else { 5 };
     } else if nibble > 0 {
         let loot_stacks = evaluate_fishing_loot(

@@ -561,13 +561,7 @@ impl RegionColumn {
     /// rows read from disk, they take fresh ids and seeds when the box joins an island;
     /// existing entities and preserved entries stay.
     pub fn add_generated_entities(&mut self, rows: Vec<EntityRow>) {
-        if rows.is_empty() {
-            return;
-        }
-        let mut all = self.entities.rows().to_vec();
-        all.extend(rows);
-        let preserved = self.entities.preserved().to_vec();
-        self.entities = ChunkEntities::from_parts(all, preserved);
+        self.entities.append_generated(rows);
     }
 
     /// 保存解码期记录的实体行号。

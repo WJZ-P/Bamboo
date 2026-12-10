@@ -65,7 +65,11 @@ impl Context for Call<'_, '_> {
         if kind == old.kind.entity_type() {
             return Ok(());
         }
-        if old.vehicle.is_some() || !old.passengers.is_empty() {
+        if old.vehicle.is_some()
+            || !old.passengers.is_empty()
+            || kind == mc_bamboo_data::registries::entity_type::ENDER_DRAGON
+            || old.is_ender_dragon()
+        {
             return Err(Status::REFUSED);
         }
         let name = mc_bamboo_data::registries::entity_type::name_of(kind).ok_or(Status::INVALID)?;
@@ -84,7 +88,9 @@ impl Context for Call<'_, '_> {
             e.set_custom_name(name);
             Ok(())
         })?;
-        crate::entity_tracking::remove_tracked(self.region()?, id);
+        let r = self.region()?;
+        r.entities.cancel_spawn_snapshot(id);
+        crate::entity_tracking::remove_tracked(r, id);
         Ok(())
     }
     fn entity_health(&mut self, entity: Handle) -> Result<f32, Status> {

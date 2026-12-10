@@ -27,3 +27,20 @@ impl IslandState {
         mix(*state)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manifest_stream_is_independent_of_load_order_and_other_consumers() {
+        let mut a = IslandState::default();
+        let mut b = IslandState::default();
+        a.set_identity(-123, 77);
+        b.set_identity(-123, 77);
+        for _ in 0..32 {
+            let expected = a.random(0, "count");
+            b.random(0, "other");
+            assert_eq!(expected, b.random(1, "count"));
+        }
+    }
+}

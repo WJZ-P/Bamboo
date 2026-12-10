@@ -5,10 +5,7 @@
 use mc_bamboo_blocks::{
     World,
     archive::entity::read_entity_tree,
-    entity::{
-        ChunkEntities,
-        mob::spawn::{SpawnReason, finalize_spawn},
-    },
+    entity::mob::spawn::{SpawnReason, finalize_spawn},
 };
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_data::{block_of_state, blocks};
@@ -217,9 +214,7 @@ pub(super) fn spawn_entity(region: &mut Region, entity: PlacedEntity, finalize: 
             }
             rows.insert(0, root.split());
         }
-        region
-            .entities
-            .insert_chunk(ChunkEntities::from_parts(rows, Vec::new()));
+        region.entities.insert_template_tree(rows);
         region.dirty.mark(chunk);
     }
 }

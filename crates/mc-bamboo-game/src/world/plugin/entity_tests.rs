@@ -75,6 +75,7 @@ mod entity_services {
         fn on_load(reg: &Registrar) -> Result<Self, Status> {
             reg.command("entities", 0, 0)?;
             reg.event(abi::ENTITY_SPAWN, abi::NORMAL, false, 0)?;
+            reg.event(abi::ENTITY_HURT, abi::NORMAL, false, 0)?;
             reg.monitor(abi::ENTITY_REMOVE, false, 0)?;
             Ok(Self(reg.api()))
         }
@@ -85,6 +86,12 @@ mod entity_services {
             Status::OK
         }
         fn on_event(&self, e: &mut Event<'_>, _: u64) -> Result<(), Status> {
+            if let EventData::EntityHurt(hit) = e.data
+                && hit.subject.entity_type == PIG
+                && hit.amount == f32::MAX
+            {
+                e.set_cancelled(true);
+            }
             if let EventData::EntitySpawn(s) = e.data {
                 assert_eq!(self.0.entity_by_uuid(s.subject.uuid)?, s.subject.entity);
                 assert_eq!(
@@ -146,6 +153,7 @@ mod entity_services {
             )?;
             assert_eq!(api.entity_velocity(cow)?.x, 0.25);
             api.set_entity_health(cow, 3.0)?;
+            assert_eq!(api.set_entity_health(cow, 0.0), Err(Status::REFUSED));
             assert_eq!(api.entity_health(cow)?, 3.0);
             api.set_entity_name(cow, r#""Moss""#)?;
             assert!(api.entity_name(cow)?.contains("Moss"));
@@ -245,4 +253,264 @@ mod entity_services {
             h.shut_down();
         }
     }
+}
+
+mod event_sequence {
+    use crate::world::{PlayRequest, tests::Harness};
+    use bamboo_plugin::{Api, Event, EventData, Plugin, Registrar, Status, abi};
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        mob::{MobType, natural},
+    };
+    use mc_bamboo_core::{ChunkPos, Vec3};
+    use std::sync::Mutex;
+
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    struct Entry {
+        tick: i64,
+        kind: u16,
+        subject: u64,
+        source: u64,
+        detail: i32,
+    }
+    static LOG: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+    struct Recorder(Api);
+    impl Plugin for Recorder {
+        fn on_load(r: &Registrar) -> Result<Self, Status> {
+            for k in abi::ENTITY_SPAWN..=abi::PLAYER_ATTACK_ENTITY {
+                r.event(k, abi::NORMAL, false, 0)?;
+            }
+            Ok(Self(r.api()))
+        }
+        fn on_enable(&self) -> Status {
+            Status::OK
+        }
+        fn on_disable(&self) -> Status {
+            Status::OK
+        }
+        fn on_event(&self, e: &mut Event<'_>, _: u64) -> Result<(), Status> {
+            let (kind, subject, source, detail) = match e.data {
+                EventData::EntitySpawn(s) => (abi::ENTITY_SPAWN, s.subject, 0, i32::from(s.reason)),
+                EventData::EntityRemove(s) => {
+                    (abi::ENTITY_REMOVE, s.subject, 0, i32::from(s.reason))
+                }
+                EventData::EntityHurt(s) => {
+                    (abi::ENTITY_HURT, s.subject, s.attacker, s.damage_type)
+                }
+                EventData::EntityDeath(s) => {
+                    (abi::ENTITY_DEATH, s.subject, s.attacker, s.damage_type)
+                }
+                EventData::PlayerAttackEntity(s) => {
+                    (abi::PLAYER_ATTACK_ENTITY, s.subject, s.player, 0)
+                }
+                _ => return Ok(()),
+            };
+            assert!(
+                !std::thread::current()
+                    .name()
+                    .unwrap_or("")
+                    .starts_with("bamboo-entity-")
+            );
+            LOG.lock().unwrap().push(Entry {
+                tick: self.0.game_tick()?,
+                kind,
+                subject: subject.entity,
+                source,
+                detail,
+            });
+            Ok(())
+        }
+    }
+    bamboo_plugin::export_plugin!(Recorder, static_when = test);
+
+    fn scene(threads: usize) -> Harness {
+        let mut h = Harness::new_with_island_threads(3, false, 0);
+        if let Some(s) = h.world.plugins.take() {
+            s.hooks.disable();
+            h.world.master.global.plugin_timers = Default::default();
+        }
+        let mut loader = mc_bamboo_plugin::Loader::default();
+        unsafe {
+            loader
+                .register("record", std::path::Path::new("."), bamboo_plugin_v1())
+                .unwrap();
+        }
+        h.world.install_plugins(loader.freeze().unwrap(), false);
+        h.world
+            .master
+            .global
+            .set_difficulty(crate::world_state::Difficulty::Normal);
+        h.world.publish_global();
+        h.set_entity_threads(threads);
+        h
+    }
+    fn sequence(threads: usize) -> Vec<Entry> {
+        use crate::interaction::level::SERIAL_MELEE_COMMITS;
+        let mut h = scene(threads);
+        let guest = h.join_and_settle("Guest");
+        for _ in 0..21 {
+            h.tick();
+        }
+        let p = h.player(&guest).position();
+        let at = ChunkPos::new(2, 0);
+        h.ensure_loaded(&[at]);
+        h.region().random.source().set_seed(42);
+        h.region().entities.set_entity_seeds(7);
+        LOG.lock().unwrap().clear();
+        {
+            let (mut level, ticks) = h.region().block_level();
+            let mut w = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let params = natural::SpawnParams {
+                spawnable_chunk_count: 289 * 4,
+                spawn_enemies: false,
+                per_player_cap: true,
+                respawn_pos: None,
+                sea_level: 63,
+            };
+            let mut state = natural::SpawnState::create(&w, params.spawnable_chunk_count);
+            let categories = state.filtered_categories(false, true);
+            for _ in 0..3000 {
+                natural::spawn_for_chunk(&mut w, at, &mut state, &params, &categories);
+                if LOG.lock().unwrap().iter().any(|e| {
+                    e.kind == abi::ENTITY_SPAWN && e.detail == i32::from(abi::SPAWN_NATURAL)
+                }) {
+                    break;
+                }
+            }
+        }
+        let mut cow = Entity::cow(p);
+        cow.with_mob(|_, m| {
+            m.health = 0.1;
+            m.no_ai = true;
+        });
+        let victim = h.spawn_entity(cow);
+        let mut cow = Entity::cow(p.add(Vec3::new(4.0, 0.0, 0.0)));
+        cow.with_mob(|_, m| m.no_ai = true);
+        let other = h.spawn_entity(cow);
+        let mut zombie = Entity::by_mob_type(MobType::Husk, p.add(Vec3::new(4.5, 0.0, 0.0)));
+        zombie.on_ground = true;
+        zombie.with_mob(|_, m| m.target = Some(other));
+        let attacker = h.spawn_entity(zombie);
+        let player = h.region().players.get_mut(&guest.id).unwrap();
+        player.attack_strength_ticker = 100;
+        h.request(&guest, PlayRequest::Attack { entity_id: victim });
+        SERIAL_MELEE_COMMITS.set(0);
+        for _ in 0..23 {
+            h.tick();
+        }
+        assert_eq!(SERIAL_MELEE_COMMITS.get(), 0);
+        let entries = std::mem::take(&mut *LOG.lock().unwrap());
+        let handle = |id| crate::plugin::handle(crate::inbound::PlayerId(id));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == abi::ENTITY_SPAWN && e.detail == i32::from(abi::SPAWN_NATURAL)),
+            "natural admission"
+        );
+        assert!(
+            entries.iter().any(|e| e.kind == abi::ENTITY_HURT
+                && e.subject == handle(other)
+                && e.source == handle(attacker)),
+            "melee: {entries:?}"
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == abi::PLAYER_ATTACK_ENTITY && e.subject == handle(victim))
+        );
+        assert!(entries.iter().any(|e| e.kind == abi::ENTITY_DEATH
+            && e.subject == handle(victim)
+            && e.source == handle(guest.id.0)));
+        assert!(entries.iter().any(|e| e.kind == abi::ENTITY_REMOVE
+            && e.subject == handle(victim)
+            && e.detail == i32::from(abi::REMOVE_DEATH)));
+        h.shut_down();
+        entries
+    }
+
+    fn player_melee_commits(listen: bool) -> usize {
+        use crate::interaction::level::SERIAL_MELEE_COMMITS;
+        let mut h = scene(4);
+        if !listen {
+            h.world.plugins.take().unwrap().hooks.disable();
+            h.world
+                .install_plugins(mc_bamboo_plugin::parallel_noop(), false);
+        }
+        let guest = h.join_and_settle("Fighter");
+        for _ in 0..21 {
+            h.tick();
+        }
+        let p = h.region().players.get_mut(&guest.id).unwrap();
+        p.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        p.health.invulnerable_time = 0;
+        let mut mob =
+            Entity::by_mob_type(MobType::Husk, p.position().add(Vec3::new(0.5, 0.0, 0.0)));
+        mob.on_ground = true;
+        mob.with_mob(|_, m| m.target = Some(guest.id.0));
+        h.spawn_entity(mob);
+        SERIAL_MELEE_COMMITS.set(0);
+        h.tick();
+        assert!(h.player(&guest).health.health < 20.0);
+        let count = SERIAL_MELEE_COMMITS.get();
+        h.shut_down();
+        count
+    }
+
+    #[test]
+    fn ordered_entity_callbacks_and_serial_replay() {
+        let exact = sequence(0);
+        assert_eq!(exact, sequence(4));
+        assert_eq!(player_melee_commits(true), 0);
+        assert!(player_melee_commits(false) > 0);
+        // 直接驱动串行重跑命令，使自伤和判死来自该命令内部。 / Exercise detached self-damage during the serial replay itself.
+        use mc_bamboo_blocks::entity::ctx::{self, Command, ThrottlePlan};
+        let mut h = scene(4);
+        let guest = h.join_and_settle("Replay");
+        let p = h.player(&guest).position();
+        let id = h.spawn_entity(Entity::cow(p));
+        let r = h.region();
+        let mut cow = r.entities.take(id).unwrap();
+        cow.remaining_fire_ticks = 20;
+        cow.with_mob(|_, m| {
+            m.health = 1.0;
+            m.no_ai = true;
+        });
+        LOG.lock().unwrap().clear();
+        let (mut level, ticks) = r.entity_level();
+        let mut w = mc_bamboo_blocks::World::new(&mut level, ticks);
+        ctx::apply(
+            Command::PlayerMeleeTick(ThrottlePlan::FULL),
+            &mut cow,
+            &mut w,
+        );
+        let kinds: Vec<_> = LOG
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.subject == crate::plugin::handle(crate::inbound::PlayerId(id)))
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, [abi::ENTITY_HURT, abi::ENTITY_DEATH]);
+        r.entities.put(cow);
+        h.shut_down();
+    }
+}
+
+#[test]
+fn entity_admission_on_a_precise_island() {
+    use crate::world::tests::Harness;
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_core::{ChunkPos, Vec3};
+    let mut h = Harness::new(2);
+    h.ensure_loaded(&[ChunkPos::new(0, 0)]);
+    h.set_entity_threads(0);
+    let uid = h.spawn_entity(Entity::by_mob_type(
+        MobType::Cow,
+        Vec3::new(8.5, -59.0, 8.5),
+    ));
+    assert!(uid >= 0, "admission returned {uid}");
+    let uuid = h.region().entities.get(uid).unwrap().uuid;
+    h.tick();
+    assert_eq!(h.region().entities.uid_by_uuid(&uuid), Some(uid));
+    h.shut_down();
 }

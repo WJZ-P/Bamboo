@@ -184,7 +184,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         );
     }
     put(&mut out, "UUID", uuid_tag(&entity_uuid_of(row)));
-    if let Some(name) = &state.base_name {
+    if let Some(name) = &public.base_name {
         put(&mut out, "CustomName", (**name).clone());
     }
     // `Entity.saveWithoutId`：静音才写 `Silent`，在 `UUID`（和没建模的 `CustomName`）之后。

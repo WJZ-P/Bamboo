@@ -1812,6 +1812,15 @@ fn land_attack(
     // 风爆打到的方块数和被推开的玩家，先在这个块里算出来。
     // The wind burst's block count and pushed players are computed in this block.
     let mut wind_burst = None;
+    let sweep_hooks = (plan.sweep
+        && region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0)
+        .then(|| {
+            region
+                .plugins
+                .as_ref()
+                .map(|p| (p.bridge.clone(), region.dim))
+        })
+        .flatten();
     let hit = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -1847,7 +1856,13 @@ fn land_attack(
                     creative: plan.source.creative_player,
                     yaw: plan.yaw,
                 };
-                do_sweep(&mut world, id, &plan.sweep_targets, &spec);
+                do_sweep(
+                    &mut world,
+                    id,
+                    &plan.sweep_targets,
+                    &spec,
+                    sweep_hooks.as_ref(),
+                );
             }
             // `attackVisualEffects`：暴击音 + CRITICAL_HIT 动画，或 strong/weak 音；
             // 附魔加成 > 0 时再发 MAGIC_CRITICAL_HIT 动画。
@@ -2362,12 +2377,23 @@ fn do_sweep(
     attacker: PlayerId,
     nearby: &[SweepTarget],
     spec: &SweepSpec<'_>,
+    hooks: Option<&(
+        std::sync::Arc<crate::plugin::EntityBridge>,
+        mc_bamboo_core::DimId,
+    )>,
 ) {
     let sweep_base = 1.0 + spec.sweeping_ratio * spec.base_damage;
     let radians = f64::from(spec.yaw * (std::f32::consts::PI / 180.0));
     let dx = mth::sin(radians);
     let dz = -mth::cos(radians);
     for target in nearby {
+        if let Some((hooks, dim)) = hooks
+            && !target.is_player
+            && let Some(public) = world.level().entities_table().public_at(target.id)
+            && hooks.sweep_attack(*dim, attacker, public)
+        {
+            continue;
+        }
         let enchanted = (sweep_base + damage_bonus(spec.held, target.entity_type)) * spec.s;
         let mut source = DamageSource::player(attacker.0, spec.player_position, spec.creative);
         source.post_attack = PostAttack::OnHurt;

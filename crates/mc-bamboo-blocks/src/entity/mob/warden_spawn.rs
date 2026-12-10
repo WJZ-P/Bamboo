@@ -94,7 +94,11 @@ pub fn try_summon_warden(
                 );
             }
         });
-        let uid = world.add_prepared_entity(entity);
+        let uid = world
+            .add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon);
+        if uid < 0 {
+            return None;
+        }
         // `SpawnUtil` 里 `mob.playAmbientSound()`：刚生成的愤怒为 CALM，环境音是
         // `WARDEN_AMBIENT`、音量 `getSoundVolume()` = 4.0、音高取实体声音音高（简化为 1.0）。
         // `SpawnUtil`: `mob.playAmbientSound()` — a fresh warden is CALM, so the ambient

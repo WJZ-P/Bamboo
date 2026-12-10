@@ -571,6 +571,14 @@ impl Entity {
     /// 扣除物品生命并标记速度同步；调用方负责伤害事件和容器掉落。
     /// Reduce item health and mark velocity for sync. The caller posts damage and spills contents.
     fn hurt_item(&mut self, kind: DamageKind, damage: f32, bypass: bool) -> bool {
+        if super::hooks::active(super::hooks::HURT)
+            && super::hooks::rejects_damage(self, &DamageSource::environment(kind), damage)
+        {
+            return false;
+        }
+        self.apply_item_damage(kind, damage, bypass)
+    }
+    fn apply_item_damage(&mut self, kind: DamageKind, damage: f32, bypass: bool) -> bool {
         let Some(item) = self.ground() else {
             return false;
         };
@@ -1325,7 +1333,8 @@ pub(crate) fn hurt_and_push(
     world.with_entity_mut(uid, &mut |entity| {
         if let Some(amount) = amount
             && !griefing_blocked
-            && entity.hurt_item(
+            && !super::hooks::rejects_damage(entity, &source, amount)
+            && entity.apply_item_damage(
                 source.kind,
                 amount,
                 source.creative_player || source.kind.bypasses_invulnerability(),

@@ -189,19 +189,36 @@ pub(crate) fn run_block_entity_ticks(region: &mut Region) {
 /// `pool` 是启动时建好、按刻派活的常驻线程池，所有岛共用一份。
 ///
 /// `EntityTickList.forEach`. Entities spawned by scheduled ticks tick here for the first time.
+#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn run_entity_ticks(
     entity_threads: usize,
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
 ) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
+    run_entity_ticks_with_mode(entity_threads, region, pool).0
+}
+
+/// 同时交回实际使用的计时分类。 / Return the actual timing category with the tick result.
+pub(crate) fn run_entity_ticks_with_mode(
+    entity_threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> (
+    Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
+    bool,
+) {
     if region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0 {
-        return region
+        let activations = region
             .entities
             .hooks
             .clone()
             .scope(|| run_owned_entity_ticks(0, region, pool));
+        return (activations, true);
     }
-    run_owned_entity_ticks(entity_threads, region, pool)
+    (
+        run_owned_entity_ticks(entity_threads, region, pool),
+        entity_threads == 0,
+    )
 }
 
 fn run_owned_entity_ticks(

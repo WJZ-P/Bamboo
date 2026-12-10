@@ -161,7 +161,6 @@ impl World {
                     let found = self.islands.parked().find_map(|island| {
                         let store = &island.region.entities;
                         let uid = store.uid_by_uuid(&bytes)?;
-                        store.public_at(uid).filter(|e| !e.removed)?;
                         Some((island.id, crate::plugin::handle(PlayerId(uid))))
                     });
                     if let Some((id, handle)) = found {

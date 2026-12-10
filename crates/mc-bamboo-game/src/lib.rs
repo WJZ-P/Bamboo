@@ -95,6 +95,8 @@ mod island_beacon;
 mod island_partition;
 mod island_partition_stats;
 mod island_pool;
+/// 岛线程和同步执行岛操作的世界线程使用同样的栈预算。 / Stack for threads that own an island.
+pub const WORLD_THREAD_STACK: usize = island_pool::ISLAND_THREAD_STACK;
 mod item_cooldowns;
 mod item_names;
 mod item_use_stats;

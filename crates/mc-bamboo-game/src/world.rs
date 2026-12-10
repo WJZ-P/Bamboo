@@ -5761,13 +5761,15 @@ fn run_island_world(
         let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
-    let tick_entities =
-        |region: &mut Region| interaction::run_entity_ticks(entity_threads, region, entity_pool);
-    let activations = if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut()) {
-        crate::advancement_rewards::with_authority(global, region, tick_entities)
-    } else {
-        tick_entities(region)
+    let tick_entities = |region: &mut Region| {
+        interaction::run_entity_ticks_with_mode(entity_threads, region, entity_pool)
     };
+    let (activations, precise_entities) =
+        if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut()) {
+            crate::advancement_rewards::with_authority(global, region, tick_entities)
+        } else {
+            tick_entities(region)
+        };
     if !activations.is_empty() {
         let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
@@ -5790,7 +5792,7 @@ fn run_island_world(
     // The camera part of `ServerPlayer.tick`: a possessing spectator follows the camera
     // entity's position for this tick.
     crate::camera::tick(region);
-    if island.entity_threads == 0 {
+    if precise_entities {
         region.profiler.lap(Phase::Entities);
     }
     if !simulate {

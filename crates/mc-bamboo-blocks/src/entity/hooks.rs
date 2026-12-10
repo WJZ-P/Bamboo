@@ -165,6 +165,15 @@ pub(crate) fn detached(subject: Subject, event: EntityEvent<'_>) -> bool {
     sink.is_some_and(|s| s.entity_event(subject, event))
 }
 
+#[inline]
+pub(crate) fn rejects_damage(e: &Entity, source: &DamageSource, amount: f32) -> bool {
+    active(HURT)
+        && detached(
+            Subject::of(e, e.kind.entity_type()),
+            EntityEvent::Hurt(source, amount),
+        )
+}
+
 pub(crate) fn removal_reason(entity: &Entity) -> RemoveReason {
     if entity
         .kind

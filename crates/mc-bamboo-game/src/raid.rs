@@ -713,7 +713,13 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
         let mut entity = world.prepare_entity(Entity::by_mob_type(mob, at));
         finalize_spawn(world, mob, &mut entity, SpawnReason::Natural);
         let health = entity.kind.mob().map_or(0.0, |m| m.health);
-        let uid = world.add_prepared_entity(entity);
+        let uid = world.add_prepared_entity_with_reason(
+            entity,
+            mc_bamboo_blocks::entity::hooks::SpawnReason::Natural,
+        );
+        if uid < 0 {
+            continue;
+        }
         join_mob(world, uid, plan.raid_id, plan.wave, plan.enchant_odds);
         out.push((uid, health));
         for &(vehicle_index, rider) in &plan.riders {
@@ -731,7 +737,13 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
             let mut rider_entity = world.prepare_entity(Entity::by_mob_type(rider, rider_pos));
             finalize_spawn(world, rider, &mut rider_entity, SpawnReason::Natural);
             let rider_health = rider_entity.kind.mob().map_or(0.0, |m| m.health);
-            let rider_uid = world.add_prepared_entity(rider_entity);
+            let rider_uid = world.add_prepared_entity_with_reason(
+                rider_entity,
+                mc_bamboo_blocks::entity::hooks::SpawnReason::Natural,
+            );
+            if rider_uid < 0 {
+                continue;
+            }
             join_mob(world, rider_uid, plan.raid_id, plan.wave, plan.enchant_odds);
             world.with_entity_mut(rider_uid, &mut |rider_entity| {
                 rider_entity.position = rider_pos;

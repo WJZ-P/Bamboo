@@ -1250,8 +1250,12 @@ impl InsideTriggers {
                         }
                         EntityKind::Item(_) => me.item_contact_hurt(ctx, kind, f32::from(amount)),
                         EntityKind::ExperienceOrb(_) => {
-                            if super::orb::hurt(me, f32::from(amount), false)
-                                && kind == super::mob::DamageKind::Lava
+                            if super::orb::hurt(
+                                me,
+                                f32::from(amount),
+                                false,
+                                &super::mob::DamageSource::environment(kind),
+                            ) && kind == super::mob::DamageKind::Lava
                             {
                                 super::ctx::lava_hurt_sound(me, ctx);
                             }
@@ -1388,7 +1392,12 @@ impl InsideTriggers {
                     me.item_contact_hurt(ctx, super::mob::DamageKind::Cactus, 1.0)
                 }
                 EntityKind::ExperienceOrb(_) => {
-                    super::orb::hurt(me, 1.0, false);
+                    super::orb::hurt(
+                        me,
+                        1.0,
+                        false,
+                        &super::mob::DamageSource::environment(super::mob::DamageKind::Cactus),
+                    );
                 }
                 _ => {}
             }

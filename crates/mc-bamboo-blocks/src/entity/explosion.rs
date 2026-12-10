@@ -1312,6 +1312,15 @@ pub(crate) fn blast_entities_for_test(
 /// same key (a player's uid is below every entity's, so it leads its section). The oracles'
 /// `MobOracle` / `EntityOracle` query in section order inside explosions as well.
 fn hurt_entities(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, Vec3)> {
+    use super::hooks::{DEATH, HURT};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & (HURT | DEATH) != 0 {
+        return hooks.clone().scope(|| hurt_entities_inner(world, blast));
+    }
+    hurt_entities_inner(world, blast)
+}
+
+fn hurt_entities_inner(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, Vec3)> {
     // `hurtEntities` 在半径小于 `1.0E-5F` 时整段跳过。
     // `hurtEntities` skips the whole pass when the radius is below `1.0E-5F`.
     if blast.radius < 1.0e-5 {
@@ -1826,6 +1835,7 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
                         entity,
                         amount,
                         facts.creative || facts.damage.kind.bypasses_invulnerability(),
+                        &facts.damage,
                     );
                 }
                 if finite && !entity.removed {
@@ -2226,6 +2236,7 @@ mod tnt_tests {
     #[test]
     fn tnt_blast_source_sets_direct_and_owner() {
         let tnt = EntityPublic {
+            base_name: None,
             passengers: Default::default(),
             uuid: [0; 16],
             uid: 7,
@@ -2268,6 +2279,7 @@ mod tnt_tests {
             Vec3::new(0.0, 64.0, 0.0),
             4.0,
             Box::new(EntityPublic {
+                base_name: None,
                 passengers: Default::default(),
                 uuid: [0; 16],
                 uid: 0,
@@ -2306,6 +2318,7 @@ mod tnt_tests {
     /// A TNT at the blast centre, used as `ServerExplosion.source` in `hurtEntities`.
     fn tnt_source() -> EntityPublic {
         EntityPublic {
+            base_name: None,
             passengers: Default::default(),
             uuid: [0; 16],
             uid: 99,

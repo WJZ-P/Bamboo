@@ -27,6 +27,26 @@ use crate::{
 
 use super::{reference::sync_reference, *};
 
+#[test]
+fn generic_custom_name_is_paired_and_cleared_in_slot_two() {
+    use mc_bamboo_blocks::entity::Entity;
+    use mc_bamboo_nbt::Tag;
+    let mut row = Entity::ground_item(Vec3::default(), ItemStack::empty()).split();
+    let name = Tag::String("Moss".into());
+    row.public.base_name = Some(Box::new(name.clone()));
+    let snap = Snapshot::of(&row.public);
+    let named = pairing_metadata(&snap);
+    assert!(named.contains(&EntityData::CustomName(name)));
+    let mut tracked = TrackedEntity::new(&snap);
+    tracked.last_data = named;
+    row.public.base_name = None;
+    let snap = Snapshot::of(&row.public);
+    assert_eq!(
+        tracked.dirty_items(&snap, &pairing_metadata(&snap)),
+        vec![EntityData::NoCustomName]
+    );
+}
+
 /// 蓝色危险头同步 `WitherSkull.DATA_DANGEROUS`，普通头不发元数据。
 ///
 /// A dangerous (blue) skull syncs `WitherSkull.DATA_DANGEROUS`; a normal skull sends none.
@@ -352,6 +372,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
     };
     EntityRow {
         public: EntityPublic {
+            base_name: None,
             passengers: Default::default(),
             uuid: [0; 16],
             uid: 0,

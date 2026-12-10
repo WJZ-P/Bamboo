@@ -679,7 +679,8 @@ impl TrackedEntity {
         // equal nothing is recomputed, the same as computing, comparing and
         // dropping it.
         let recompute_data = recompute_data
-            && (snapshot.shared_burning
+            && (snapshot.base_name.is_some()
+                || snapshot.shared_burning
                 || snapshot.ticks_frozen != 0
                 || !snapshot.data.pairing_values_unchanged(&self.last_data));
         let data = recompute_data.then(|| pairing_metadata(snapshot));
@@ -842,6 +843,9 @@ impl TrackedEntity {
                 .find(|item| EntityData::index(item) == index);
             let item = match now {
                 Some(item) if Some(item) != before => item.clone(),
+                None if matches!(before, Some(EntityData::CustomName(_))) => {
+                    EntityData::NoCustomName
+                }
                 None if before.is_some() => {
                     let Some(item) = default_entity_data(&snapshot.data, index) else {
                         continue;
@@ -1043,6 +1047,7 @@ impl TrackedEntity {
 /// data. The oracle feeds the same snapshot to [`TrackedEntity::step`].
 #[derive(Debug, Clone)]
 pub struct Snapshot<'a> {
+    base_name: Option<&'a mc_bamboo_nbt::Tag>,
     uuid: &'a [u8; 16],
     id: i32,
     entity_type: i32,
@@ -1237,6 +1242,7 @@ impl<'a> Snapshot<'a> {
     /// Borrow the public half; nothing is cloned.
     pub fn of(public: &'a EntityPublic) -> Self {
         Self {
+            base_name: public.base_name.as_deref(),
             id: public.uid,
             uuid: &public.uuid,
             entity_type: public.kind.entity_type(),
@@ -1822,6 +1828,10 @@ fn vehicle_name_data(name: Option<&mc_bamboo_nbt::Tag>, visible: bool) -> Vec<En
 #[doc(hidden)]
 pub fn pairing_metadata(snapshot: &Snapshot<'_>) -> Vec<EntityData> {
     let mut data = snapshot.data.pairing_values();
+    if let Some(name) = snapshot.base_name {
+        let index = data.partition_point(|item| item.index() < 2);
+        data.insert(index, EntityData::CustomName(name.clone()));
+    }
     if snapshot.shared_burning {
         if let Some(EntityData::SharedFlags(flags)) = data.first_mut() {
             *flags |= 1;

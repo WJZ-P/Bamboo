@@ -346,7 +346,7 @@ impl SummonTree {
         world: &mut World,
         reason: crate::entity::hooks::SpawnReason,
     ) -> Result<EntityUid, SummonError> {
-        let hooks = &world.level().entities_table().hooks;
+        let hooks = world.level().entity_hooks();
         if hooks.mask & crate::entity::hooks::SPAWN != 0
             && self.members.iter().any(|(e, fresh)| {
                 *fresh
@@ -357,6 +357,7 @@ impl SummonTree {
                     )
             })
         {
+            world.cancel_jockeys();
             return Err(SummonError::Failed("Entity admission refused".into()));
         }
         let members = self
