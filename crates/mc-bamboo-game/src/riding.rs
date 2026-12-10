@@ -1831,7 +1831,7 @@ pub(crate) fn on_move_vehicle(
         && enclosed_in_air(new_box, |pos| blocks.state(pos));
     let movement = target.subtract(start);
     if let Some(player) = region.players.get_mut(&id) {
-        player.motion.known_movement = movement;
+        player.motion.record_known_movement(movement);
         player.riding.last_good = target;
         player.riding.client_vehicle_floating = floating;
     }

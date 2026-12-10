@@ -536,9 +536,20 @@ fn a_vehicle_move_over_open_ground_is_accepted() {
         .expect("horse")
         .position;
     let target = Vec3::new(at.x + 0.5, at.y, at.z);
+    crate::player_move::on_client_tick_end(server.region(), client.id);
     super::on_move_vehicle(server.region(), client.id, target, 0.0, 0.0, true);
     let public = server.region().entities.public_at(uid).expect("horse");
     assert_eq!(public.position, target);
+    crate::player_move::on_client_tick_end(server.region(), client.id);
+    assert_eq!(
+        server.region().players[&client.id].motion.known_movement,
+        target.subtract(at)
+    );
+    crate::player_move::on_client_tick_end(server.region(), client.id);
+    assert_eq!(
+        server.region().players[&client.id].motion.known_movement,
+        Vec3::default()
+    );
 }
 
 /// 穿过墙的位移被拉回：官方的 `vehicle.move` 撞在墙上，和包里的位置差超过 0.25 格，

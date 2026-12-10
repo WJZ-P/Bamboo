@@ -170,6 +170,12 @@ impl Motion {
         }
     }
 
+    /// 玩家或受控载具成功移动时记入本客户端刻。 / Record an accepted player or vehicle move this client tick.
+    pub(crate) fn record_known_movement(&mut self, movement: Vec3) {
+        self.known_movement = movement;
+        self.received_movement_this_tick = true;
+    }
+
     /// 重生只重建实体的移动状态；连接沿用，再等客户端加载。
     /// Respawn recreates entity movement state and rearms the listener's load timer.
     pub(crate) fn respawn(&mut self) {
@@ -1396,8 +1402,7 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
     player.motion.client_horizontal_collision = change.horizontal_collision;
     let client_delta = change.target.subtract(start);
     emission::check_support(player, blocks, change.target, client_delta);
-    player.motion.known_movement = client_delta;
-    player.motion.received_movement_this_tick = true;
+    player.motion.record_known_movement(client_delta);
     // `ServerPlayer.checkMovementStatistics`：按客户端报告的位移算消耗的厘米数。
     // 水 / 梯子 / 游泳的判定直接从玩家当前所在格和脚下格读方块状态，
     // 和官方 `isEyeInFluid` / `isInWater` / `onClimbable` 的方块查询一致。
