@@ -30792,7 +30792,7 @@ public final class MobOracle {
      * walks away (elastic pull + snap), or the rope is sheared / untied / the fence broken.
      */
     private static int playLeash(Official official, Writer out, String only) throws Exception {
-        String[] names = {"leash_player_walk", "leash_player_shear", "leash_fence_hold",
+        String[] names = {"leash_player_walk", "leash_player_reported_movement", "leash_player_shear", "leash_fence_hold",
                 "leash_fence_untie", "leash_fence_break",
                 "leash_ai_follow", "leash_ai_stop", "leash_ai_snap"};
         int written = 0;
@@ -30802,6 +30802,7 @@ public final class MobOracle {
             // 时的位置 / 速度 / 朝向 / 寻路目标 / 运行目标 / 随机源；其余场景沿用 NoAI
             // 只比拴绳物理。
             boolean ai = name.startsWith("leash_ai_");
+            boolean reportedMovement = name.equals("leash_player_reported_movement");
             boolean fence = name.startsWith("leash_fence");
             int fx = 8, fy = 64, fz = 0;
             BlockPos fencePos = new BlockPos(fx, fy, fz);
@@ -30873,7 +30874,13 @@ public final class MobOracle {
                 if (tick > 0) {
                     world.gameTime++;
                     player.setPos(px, 64.0, 0.5);
-                    player.setDeltaMovement(vx, 0.0, 0.0);
+                    if (reportedMovement) {
+                        // 只设置玩家收到的位移，服务端物理速度保持零。
+                        // Set the reported movement alone, with zero server physics velocity.
+                        player.setKnownMovement(new Vec3(vx, 0.0, 0.0));
+                    } else {
+                        player.setDeltaMovement(vx, 0.0, 0.0);
+                    }
                     if (tick == 10) {
                         if (name.equals("leash_player_shear")) {
                             cow.dropLeash();
@@ -30912,6 +30919,7 @@ public final class MobOracle {
                     + ",\"blocks\":" + blocks
                     + ",\"knotPos\":" + knotJson
                     + ",\"startLeash\":" + startLeash
+                    + ",\"reportedMovement\":" + reportedMovement
                     + ",\"playerMotion\":" + playerMotion
                     + ",\"frames\":" + frames + "}\n");
             written++;

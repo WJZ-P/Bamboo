@@ -412,14 +412,9 @@ fn resolve_holder(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<HolderInfo> {
     if let Some(view) = player {
         return Some(HolderInfo {
             position: view.position,
-            // `getHolderMovement(player)` 走 `player.getKnownMovement()`。26.3 服务端的
-            // 玩家移动是客户端权威，`getKnownMovement()` 返回 ZERO，不是 `getDeltaMovement()`；
-            // 拴绳的弹性力因此不把玩家的上报速度算进去（逐刻对拍确认）。
-            //
-            // `getHolderMovement(player)` uses `player.getKnownMovement()`, which on the
-            // 26.3 server is ZERO (client-authoritative movement), not `getDeltaMovement()`.
-            // The elastic force therefore ignores the player's reported velocity.
-            delta: Vec3::default(),
+            // 徒步玩家的 `getKnownMovement` 是最近收到的客户端位移。
+            // An on-foot player's `getKnownMovement` is the last reported client displacement.
+            delta: view.combat.known_movement,
             width: view.width,
             height: view.height,
             interactable: view.alive && !view.spectator,

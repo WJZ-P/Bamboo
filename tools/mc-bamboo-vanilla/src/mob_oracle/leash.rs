@@ -41,6 +41,10 @@ pub(super) struct LeashCase {
     start_leash: i32,
     /// 每刻玩家 `[x,y,z,dx,dy,dz]`（f64 位）；第 0 刻不用。
     player_motion: Vec<[i64; 6]>,
+    /// 轨迹里的速度是客户端已知位移时，玩家的物理速度保持零。
+    /// With reported movement, the player's physics velocity stays zero.
+    #[serde(default)]
+    reported_movement: bool,
     frames: Vec<LeashFrame>,
 }
 
@@ -238,6 +242,10 @@ impl Report {
                         level.players[0].position = v3(&m[0..3]);
                         level.players[0].delta = v3(&m[3..6]);
                     }
+                }
+                if case.reported_movement {
+                    let player = &mut level.players[0];
+                    player.combat.known_movement = std::mem::take(&mut player.delta);
                 }
                 // 拆栅栏场景：动作刻移除栅栏方块。
                 if case.name == "leash_fence_break"
