@@ -136,43 +136,22 @@ pub(crate) fn teleport(region: &mut Region, target: i32, position: Vec3) {
 /// 按官方 `ThrownEnderpearl.tick` 的节奏维护珍珠票。
 ///
 /// 主控每刻调用：对每枚还在飞的珍珠，跨区块或计时到点就重挂半径 2 的
-/// `ENDER_PEARL` 票（票表自己有 40 刻超时，重挂会重置）；消失的珍珠撤票。
+/// `ENDER_PEARL` 票（票表自己有 40 刻超时，重挂会重置）；离开的区块靠票自己倒计时。
 ///
 /// Refreshes the pearl tickets like `ThrownEnderpearl.tick`: whenever a live
 /// pearl changes chunk or its 39-tick timer runs out, re-add the radius-2
-/// `ENDER_PEARL` ticket; remove the ticket of pearls that are gone.
+/// `ENDER_PEARL` ticket; tickets in vacated chunks expire on their own.
 pub(crate) fn sync_tickets(
     live: &BTreeMap<i32, ChunkPos>,
     tracked: &mut BTreeMap<i32, (ChunkPos, i32)>,
 ) -> Vec<TicketOp> {
     let mut ops = Vec::new();
-    let gone: Vec<i32> = tracked
-        .keys()
-        .filter(|uid| !live.contains_key(uid))
-        .copied()
-        .collect();
-    for uid in gone {
-        let Some((pos, _)) = tracked.remove(&uid) else {
-            continue;
-        };
-        ops.push(TicketOp::WithRadius {
-            ty: TicketType::EnderPearl,
-            pos,
-            radius: TICKET_RADIUS,
-            add: false,
-        });
-    }
+    tracked.retain(|uid, _| live.contains_key(uid));
     for (&uid, &pos) in live {
         match tracked.get_mut(&uid) {
             Some((old, timer)) => {
                 *timer -= 1;
                 if *old != pos {
-                    ops.push(TicketOp::WithRadius {
-                        ty: TicketType::EnderPearl,
-                        pos: *old,
-                        radius: TICKET_RADIUS,
-                        add: false,
-                    });
                     *old = pos;
                     *timer = TICKET_TIMEOUT - 1;
                 } else if *timer > 0 {

@@ -1489,7 +1489,7 @@ impl World {
             }
         }
         // `ThrownEnderpearl.tick` 的区块票：把本刻所有停放岛上的飞行珍珠收集起来，
-        // 跨区块 / 计时到点重挂，消失的撤票。珍珠静滞室靠它继续 tick。
+        // 跨区块 / 计时到点重挂，旧票自然到期。珍珠静滞室靠它继续 tick。
         // 每个维度各一份，票挂在珍珠所在维度的宿主上。
         // One per dimension, ticketed on the pearl's dimension's host.
         let mut live: PerDim<std::collections::BTreeMap<i32, ChunkPos>> = PerDim::default();
