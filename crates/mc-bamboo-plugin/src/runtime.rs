@@ -61,6 +61,14 @@ pub struct Scheduled {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 读取玩家物品栏格 / Read a player inventory slot.
+    fn inventory_slot(&mut self, _: abi::Handle, _: i32) -> Result<abi::Item, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 设置玩家物品栏格 / Set a player inventory slot.
+    fn set_inventory_slot(&mut self, _: abi::Handle, _: i32, _: abi::Item) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
     /// 玩家资料和名字 / Owned player info and name.
     fn player(&self, _: Handle) -> Result<(abi::PlayerInfo, &str), Status> {
         Err(Status::NOT_OWNED)
@@ -159,13 +167,25 @@ fn context(f: impl FnOnce(&mut dyn Context, usize) -> Status) -> Status {
         f(*ctx, s.index)
     })
 }
-const NAMES: [&str; 11] = [
+const COMMAND: usize = abi::EVENT_COUNT;
+const TASK: usize = COMMAND + 1;
+const RETIRED: usize = TASK + 1;
+const ENABLE: usize = RETIRED + 1;
+const DISABLE: usize = ENABLE + 1;
+pub(super) const CALLBACK_COUNT: usize = DISABLE + 1;
+const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
     "PlayerChat",
     "PlayerCommand",
     "BlockBreak",
     "BlockPlace",
+    "BucketFill",
+    "BucketEmpty",
+    "UseBlock",
+    "UseAir",
+    "UseEntity",
+    "SignEdit",
     "command",
     "task",
     "retired",
@@ -211,7 +231,9 @@ impl HookTable {
             }
         }
         let _count = Count(count);
-        if lease.is_some_and(Lease::revoked) || self.stopped.load(Ordering::SeqCst) && kind != 10 {
+        if lease.is_some_and(Lease::revoked)
+            || self.stopped.load(Ordering::SeqCst) && kind != DISABLE
+        {
             return Status::NO_CONTEXT;
         }
         let frame = Active {
@@ -256,8 +278,7 @@ impl HookTable {
             if status == Status::INVALID && active(|s| s.is_some_and(|s| s.depth >= 8)) {
                 return status;
             }
-            if status == Status::OK && kind >= abi::PLAYER_CHAT && listener.priority != abi::MONITOR
-            {
+            if status == Status::OK && abi::cancellable(kind) && listener.priority != abi::MONITOR {
                 flags = copy.header().flags & abi::CANCELLED;
             }
         }
@@ -281,7 +302,7 @@ impl HookTable {
         let Some(cmd) = self.commands.get(index) else {
             return Status::NOT_FOUND;
         };
-        self.callback(cmd.plugin, 6, ctx, None, || unsafe {
+        self.callback(cmd.plugin, COMMAND, ctx, None, || unsafe {
             (cmd.call)(sender, abi::Str::borrowed(args), cmd.user)
         })
     }
@@ -304,7 +325,7 @@ impl HookTable {
         {
             self.callback(
                 task.plugin,
-                if retired { 8 } else { 7 },
+                if retired { RETIRED } else { TASK },
                 ctx,
                 lease,
                 || unsafe { call(player, task.task.user) },
@@ -318,16 +339,20 @@ impl HookTable {
         ctx: &mut dyn Context,
         call: abi::LifecycleFn,
     ) {
-        self.callback(index, if enable { 9 } else { 10 }, ctx, None, || unsafe {
-            call()
-        });
+        self.callback(
+            index,
+            if enable { ENABLE } else { DISABLE },
+            ctx,
+            None,
+            || unsafe { call() },
+        );
     }
 }
 
 mod sealed {
     pub trait Sealed {}
 }
-/// 允许分发的六种 ABI 记录。 / The six dispatchable ABI records.
+/// 可分发的 ABI 记录。 / Dispatchable ABI records.
 pub trait Event: sealed::Sealed + Copy {
     /// 契约种类 / Contract kind.
     const KIND: u16;
@@ -340,7 +365,13 @@ macro_rules! events {
         impl Event for abi::$name { const KIND:u16=abi::$kind; fn header(&mut self)-> &mut abi::EventHeader { &mut self.header } }
     )*}
 }
-events!(PlayerJoin:PLAYER_JOIN,PlayerQuit:PLAYER_QUIT,PlayerChat:PLAYER_CHAT,PlayerCommand:PLAYER_COMMAND,BlockBreak:BLOCK_BREAK,BlockPlace:BLOCK_PLACE);
+events!(PlayerJoin:PLAYER_JOIN,PlayerQuit:PLAYER_QUIT,PlayerChat:PLAYER_CHAT,PlayerCommand:PLAYER_COMMAND,BlockBreak:BLOCK_BREAK,BlockPlace:BLOCK_PLACE,
+BucketFill:BUCKET_FILL,
+BucketEmpty:BUCKET_EMPTY,
+UseBlock:USE_BLOCK,
+UseAir:USE_AIR,
+UseEntity:USE_ENTITY,
+SignEdit:SIGN_EDIT);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
@@ -426,4 +457,22 @@ pub(super) extern "C" fn run_at(dim: Handle, x: i32, z: i32, d: u32, t: abi::Tas
 }
 pub(super) extern "C" fn run_on_player(p: abi::Uuid, d: u32, t: abi::Task) -> Status {
     schedule(Target::Player(p), d, t)
+}
+
+pub(super) unsafe extern "C" fn inventory_slot(
+    player: abi::Handle,
+    slot: i32,
+    out: *mut abi::Item,
+) -> Status {
+    context(|c, _| unsafe { output(out, c.inventory_slot(player, slot)) })
+}
+pub(super) unsafe extern "C" fn set_inventory_slot(
+    player: abi::Handle,
+    slot: i32,
+    value: abi::Item,
+) -> Status {
+    context(|c, _| {
+        c.set_inventory_slot(player, slot, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
 }

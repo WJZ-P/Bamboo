@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define BAMBOO_ABI_MAJOR ((uint16_t)0)
-#define BAMBOO_ABI_MINOR ((uint16_t)1)
+#define BAMBOO_ABI_MINOR ((uint16_t)2)
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)
@@ -18,6 +18,7 @@ typedef int32_t BambooStatus;
 #define BAMBOO_NOT_FOUND ((BambooStatus)4)
 #define BAMBOO_INVALID ((BambooStatus)5)
 #define BAMBOO_TOO_OLD ((BambooStatus)6)
+#define BAMBOO_UNAVAILABLE ((BambooStatus)7)
 typedef uint64_t BambooHandle;
 typedef struct BambooStr {
     const uint8_t * ptr;
@@ -89,6 +90,69 @@ typedef struct BambooBlockPlace {
     BambooHandle previous;
     BambooHandle placed;
 } BambooBlockPlace;
+#define BAMBOO_BUCKET_FILL ((uint16_t)6)
+typedef struct BambooBucketFill {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+    int32_t item;
+    uint8_t hand;
+} BambooBucketFill;
+#define BAMBOO_BUCKET_EMPTY ((uint16_t)7)
+typedef struct BambooBucketEmpty {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+    int32_t item;
+    uint8_t hand;
+} BambooBucketEmpty;
+#define BAMBOO_USE_BLOCK ((uint16_t)8)
+typedef struct BambooUseBlock {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t face;
+    uint8_t hand;
+    int32_t item;
+} BambooUseBlock;
+#define BAMBOO_USE_AIR ((uint16_t)9)
+typedef struct BambooUseAir {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t hand;
+    int32_t item;
+} BambooUseAir;
+#define BAMBOO_USE_ENTITY ((uint16_t)10)
+typedef struct BambooUseEntity {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t entity;
+    uint8_t hand;
+    int32_t item;
+} BambooUseEntity;
+#define BAMBOO_SIGN_EDIT ((uint16_t)11)
+typedef struct BambooSignEdit {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t side;
+    BambooStr first;
+    BambooStr second;
+    BambooStr third;
+    BambooStr fourth;
+} BambooSignEdit;
 typedef BambooStatus (*BambooListenerFn)(BambooEventHeader * event, uint64_t user);
 typedef BambooStatus (*BambooLogFn)(uint8_t level, BambooStr text);
 typedef BambooStatus (*BambooListenFn)(uint16_t kind, uint8_t priority, uint8_t flags, BambooListenerFn call, uint64_t user);
@@ -128,6 +192,12 @@ typedef BambooStatus (*BambooTickFn)(int64_t * out);
 typedef BambooStatus (*BambooRunGlobalFn)(uint32_t delay, BambooTask task);
 typedef BambooStatus (*BambooRunAtFn)(BambooHandle dim, int32_t chunk_x, int32_t chunk_z, uint32_t delay, BambooTask task);
 typedef BambooStatus (*BambooRunOnPlayerFn)(BambooUuid uuid, uint32_t delay, BambooTask task);
+typedef struct BambooItem {
+    int32_t id;
+    int32_t count;
+} BambooItem;
+typedef BambooStatus (*BambooInventorySlotFn)(BambooHandle player, int32_t slot, BambooItem * out);
+typedef BambooStatus (*BambooSetInventorySlotFn)(BambooHandle player, int32_t slot, BambooItem value);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -145,6 +215,8 @@ typedef struct BambooHostTable {
     BambooRunGlobalFn run_global;
     BambooRunAtFn run_at;
     BambooRunOnPlayerFn run_on_player;
+    BambooInventorySlotFn inventory_slot;
+    BambooSetInventorySlotFn set_inventory_slot;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

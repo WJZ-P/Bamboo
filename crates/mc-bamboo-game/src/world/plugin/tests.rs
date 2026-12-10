@@ -68,6 +68,13 @@ impl Plugin for Routing {
                 if self.0.player_name(e.player)? != "Guest"
                     || self.0.player(e.player)?.game_mode != mode as u8
                     || self.0.player(remote).err() != Some(Status::NOT_OWNED)
+                    || self.0.inventory_slot(e.player, 0).err() != Some(Status::UNAVAILABLE)
+                    || self
+                        .0
+                        .set_inventory_slot(e.player, 0, abi::Item::default())
+                        .err()
+                        != Some(Status::UNAVAILABLE)
+                    || self.0.inventory_slot(remote, 0).err() != Some(Status::NOT_OWNED)
                     || self.0.read_block(dim, pos)? != previous
                     || !e.cancelled()
                 {

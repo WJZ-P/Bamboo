@@ -3,8 +3,8 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 0);
         number!(/// 实验期要求完全相同的小版本 / Exact-match experimental minor version.
-            ABI_MINOR: u16 = 1);
-        status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6);
+            ABI_MINOR: u16 = 2);
+        status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
         record!(/// 借用的 UTF-8 字符串 / Borrowed UTF-8 string.
@@ -137,6 +137,126 @@ macro_rules! records {
                 /// 待放置状态 / Proposed block state.
                 placed: Handle,
             });
+        number!(/// 装桶 / BucketFill.
+            BUCKET_FILL: u16 = 6);
+        record!(/// 装桶 / Bucket Fill.
+            BucketFill {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 实际方块坐标 / Pos.
+                pos: BlockPos,
+                /// 原值 / Previous.
+                previous: Handle,
+                /// 拟写值 / Proposed.
+                proposed: Handle,
+                /// 物品编号 / Item.
+                item: i32,
+                /// 手，主手为零 / Hand.
+                hand: u8,
+            });
+        number!(/// 倒桶 / BucketEmpty.
+            BUCKET_EMPTY: u16 = 7);
+        record!(/// 倒桶 / Bucket Empty.
+            BucketEmpty {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 实际方块坐标 / Pos.
+                pos: BlockPos,
+                /// 原值 / Previous.
+                previous: Handle,
+                /// 拟写值 / Proposed.
+                proposed: Handle,
+                /// 物品编号 / Item.
+                item: i32,
+                /// 手，主手为零 / Hand.
+                hand: u8,
+            });
+        number!(/// 对方块交互 / UseBlock.
+            USE_BLOCK: u16 = 8);
+        record!(/// 对方块交互 / Use Block.
+            UseBlock {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 实际方块坐标 / Pos.
+                pos: BlockPos,
+                /// 面序号 / Face.
+                face: u8,
+                /// 手，主手为零 / Hand.
+                hand: u8,
+                /// 物品编号 / Item.
+                item: i32,
+            });
+        number!(/// 对空气交互 / UseAir.
+            USE_AIR: u16 = 9);
+        record!(/// 对空气交互 / Use Air.
+            UseAir {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 实际方块坐标 / Pos.
+                pos: BlockPos,
+                /// 手，主手为零 / Hand.
+                hand: u8,
+                /// 物品编号 / Item.
+                item: i32,
+            });
+        number!(/// 对实体交互 / UseEntity.
+            USE_ENTITY: u16 = 10);
+        record!(/// 对实体交互 / Use Entity.
+            UseEntity {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 实际方块坐标 / Pos.
+                pos: BlockPos,
+                /// 实体网络编号 / Entity.
+                entity: i32,
+                /// 手，主手为零 / Hand.
+                hand: u8,
+                /// 物品编号 / Item.
+                item: i32,
+            });
+        number!(/// 修改告示牌 / SignEdit.
+            SIGN_EDIT: u16 = 11);
+        record!(/// 修改告示牌 / Sign Edit.
+            SignEdit {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 实际方块坐标 / Pos.
+                pos: BlockPos,
+                /// 背面为零，正面为一 / Back is zero and front is one.
+                side: u8,
+                /// 第一行 / First.
+                first: Str,
+                /// 第二行 / Second.
+                second: Str,
+                /// 第三行 / Third.
+                third: Str,
+                /// 第四行 / Fourth.
+                fourth: Str,
+            });
         callback!(/// 原生监听入口，user 是插件自己的不透明值 / Listener with an opaque plugin cookie.
             ListenerFn(event: *mut EventHeader, user: u64) -> Status);
         callback!(/// 在当前回调的插件名下写日志 / Log under the active plugin's target.
@@ -211,6 +331,17 @@ macro_rules! records {
             RunAtFn(dim: Handle, chunk_x: i32, chunk_z: i32, delay: u32, task: Task) -> Status);
         callback!(/// 跟随玩家调度 / Schedule on a player.
             RunOnPlayerFn(uuid: Uuid, delay: u32, task: Task) -> Status);
+        record!(/// 物品概要 / Item stack summary.
+            Item {
+                /// 注册编号 / Registry ID.
+                id: i32,
+                /// 堆叠数 / Stack count.
+                count: i32,
+            });
+        callback!(/// 读取玩家物品栏格 / Read a player inventory slot.
+            InventorySlotFn(player: Handle, slot: i32, out: *mut Item) -> Status);
+        callback!(/// 设置玩家物品栏格 / Set a player inventory slot.
+            SetInventorySlotFn(player: Handle, slot: i32, value: Item) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -245,6 +376,10 @@ macro_rules! records {
                 run_at: Option<RunAtFn>,
                 /// 跟随玩家调度 / Schedule on a player.
                 run_on_player: Option<RunOnPlayerFn>,
+                /// 读取玩家物品栏格 / Read a player inventory slot.
+                inventory_slot: Option<InventorySlotFn>,
+                /// 设置玩家物品栏格 / Set a player inventory slot.
+                set_inventory_slot: Option<SetInventorySlotFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

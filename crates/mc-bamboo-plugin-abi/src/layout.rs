@@ -33,6 +33,34 @@ layout!(Uuid, 16, U; high: 0, low: 8);
 layout!(PlayerInfo, aligned(49, U), U; uuid: 0, dimension: 16, x: 24, y: 32, z: 40, game_mode: 48);
 layout!(TextBuffer, 3 * P, P; ptr: 0, capacity: P, len: 2 * P);
 layout!(Task, 2 * P + 8, U; call: 0, retired: P, user: 2 * P);
-layout!(HostTable, 8 + 14 * P, P; size: 0, abi_minor: 4, log: 8, listen: 8 + P, command: 8 + 2 * P, player_info: 8 + 3 * P, player_name: 8 + 4 * P, message: 8 + 5 * P, read_block: 8 + 6 * P, write_block: 8 + 7 * P, find_block: 8 + 8 * P, block_name: 8 + 9 * P, game_tick: 8 + 10 * P, run_global: 8 + 11 * P, run_at: 8 + 12 * P, run_on_player: 8 + 13 * P);
+layout!(HostTable, 8 + 16 * P, P; size: 0, abi_minor: 4, log: 8, listen: 8 + P, command: 8 + 2 * P, player_info: 8 + 3 * P, player_name: 8 + 4 * P, message: 8 + 5 * P, read_block: 8 + 6 * P, write_block: 8 + 7 * P, find_block: 8 + 8 * P, block_name: 8 + 9 * P, game_tick: 8 + 10 * P, run_global: 8 + 11 * P, run_at: 8 + 12 * P, run_on_player: 8 + 13 * P, inventory_slot: 8 + 14 * P, set_inventory_slot: 8 + 15 * P);
 layout!(LoadInfo, 3 * P, P; size: 0, plugin_dir: P);
 layout!(PluginDescriptor, 8 + 3 * P, P; size: 0, abi_major: 4, abi_minor: 6, on_load: 8, on_enable: 8 + P, on_disable: 8 + 2 * P);
+
+macro_rules! record_layout {
+    ($ty:ty; $($field:ident: $t:ty),+) => {
+        const _: () = {
+            let mut end = 0;
+            $(
+                let offset = aligned(end, align_of::<$t>());
+                assert!(offset_of!($ty, $field) == offset);
+                end = offset + size_of::<$t>();
+            )+
+            assert!(size_of::<$ty>() == aligned(end, align_of::<$ty>()));
+        };
+    };
+}
+
+record_layout!(BucketFill; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, previous: Handle, proposed: Handle, item: i32, hand: u8);
+
+record_layout!(BucketEmpty; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, previous: Handle, proposed: Handle, item: i32, hand: u8);
+
+record_layout!(UseBlock; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, face: u8, hand: u8, item: i32);
+
+record_layout!(UseAir; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, hand: u8, item: i32);
+
+record_layout!(UseEntity; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, entity: i32, hand: u8, item: i32);
+
+record_layout!(SignEdit; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, side: u8, first: Str, second: Str, third: Str, fourth: Str);
+
+record_layout!(Item; id: i32, count: i32);

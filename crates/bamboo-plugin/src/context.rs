@@ -47,6 +47,24 @@ fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
     }
 }
 impl Api {
+    /// 玩家背包格 0–40。部分岛状态返回 UNAVAILABLE，可改用 run_on_player。
+    /// Read inventory slots 0–40. Use run_on_player when this callback returns UNAVAILABLE.
+    pub fn inventory_slot(self, player: abi::Handle, slot: i32) -> Result<abi::Item, Status> {
+        let f = self.0.inventory_slot.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, slot, out) })
+    }
+    /// 设置格子的编号和数量。同种物品保留组件。部分岛状态下改用 run_on_player。
+    /// Set item and count, preserving components for the same item. Use run_on_player on UNAVAILABLE.
+    pub fn set_inventory_slot(
+        self,
+        player: abi::Handle,
+        slot: i32,
+        value: abi::Item,
+    ) -> Result<(), Status> {
+        let f = self.0.set_inventory_slot.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, slot, value) })
+    }
+
     /// 玩家资料 / Owned player information.
     pub fn player(self, p: Handle) -> Result<abi::PlayerInfo, Status> {
         let f = self.0.player_info.ok_or(Status::TOO_OLD)?;
@@ -133,6 +151,18 @@ pub enum EventData<'a> {
     Break(Handle, abi::BlockPos, Handle),
     /// 维度、实际位置、原状态、拟放状态 / Dimension, target, previous and proposed states.
     Place(Handle, abi::BlockPos, Handle, Handle),
+    /// 装桶 / BucketFill.
+    BucketFill(abi::BucketFill),
+    /// 倒桶 / BucketEmpty.
+    BucketEmpty(abi::BucketEmpty),
+    /// 对方块交互 / UseBlock.
+    UseBlock(abi::UseBlock),
+    /// 对空气交互 / UseAir.
+    UseAir(abi::UseAir),
+    /// 对实体交互 / UseEntity.
+    UseEntity(abi::UseEntity),
+    /// 修改告示牌 / SignEdit.
+    SignEdit(Handle, abi::BlockPos, u8, [&'a str; 4]),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -190,6 +220,43 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             (
                 e.player,
                 EventData::Place(e.dimension, e.pos, e.previous, e.placed),
+            )
+        }
+        abi::BUCKET_FILL => {
+            let e = record!(abi::BucketFill);
+            (e.player, EventData::BucketFill(e))
+        }
+        abi::BUCKET_EMPTY => {
+            let e = record!(abi::BucketEmpty);
+            (e.player, EventData::BucketEmpty(e))
+        }
+        abi::USE_BLOCK => {
+            let e = record!(abi::UseBlock);
+            (e.player, EventData::UseBlock(e))
+        }
+        abi::USE_AIR => {
+            let e = record!(abi::UseAir);
+            (e.player, EventData::UseAir(e))
+        }
+        abi::USE_ENTITY => {
+            let e = record!(abi::UseEntity);
+            (e.player, EventData::UseEntity(e))
+        }
+        abi::SIGN_EDIT => {
+            let e = record!(abi::SignEdit);
+            (
+                e.player,
+                EventData::SignEdit(
+                    e.dimension,
+                    e.pos,
+                    e.side,
+                    [
+                        unsafe { e.first.as_str() }.ok_or(Status::INVALID)?,
+                        unsafe { e.second.as_str() }.ok_or(Status::INVALID)?,
+                        unsafe { e.third.as_str() }.ok_or(Status::INVALID)?,
+                        unsafe { e.fourth.as_str() }.ok_or(Status::INVALID)?,
+                    ],
+                ),
             )
         }
         _ => return Err(Status::INVALID),

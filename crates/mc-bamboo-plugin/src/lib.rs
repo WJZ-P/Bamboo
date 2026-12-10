@@ -3,7 +3,7 @@ mod logging;
 mod manifest;
 mod noop;
 mod runtime;
-pub use noop::{cancelling_noop, noop};
+pub use noop::{air_veto_noop, cancelling_noop, noop};
 pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
 
 pub use mc_bamboo_plugin_abi as abi;
@@ -42,7 +42,7 @@ pub struct Registration {
 pub struct Plugin {
     id: String,
     disabled: AtomicBool,
-    active: [AtomicUsize; 11],
+    active: [AtomicUsize; runtime::CALLBACK_COUNT],
     logs: &'static logging::LogSites,
     enable: abi::LifecycleFn,
     disable: abi::LifecycleFn,
@@ -157,7 +157,9 @@ unsafe extern "C" fn listen(
         let Some(call) = call else {
             return abi::Status::INVALID;
         };
-        if kind > abi::BLOCK_PLACE || priority > abi::MONITOR || flags & !abi::IGNORE_CANCELLED != 0
+        if usize::from(kind) >= abi::EVENT_COUNT
+            || priority > abi::MONITOR
+            || flags & !abi::IGNORE_CANCELLED != 0
         {
             return abi::Status::INVALID;
         }
@@ -190,6 +192,8 @@ static HOST: abi::HostTable = abi::HostTable {
     run_global: Some(runtime::run_global),
     run_at: Some(runtime::run_at),
     run_on_player: Some(runtime::run_on_player),
+    inventory_slot: Some(runtime::inventory_slot),
+    set_inventory_slot: Some(runtime::set_inventory_slot),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。
@@ -331,7 +335,7 @@ pub fn discover(directory: &Path) -> Option<HookTable> {
 
 /// 成功装载的插件与不可变监听登记。 / Loaded plugins and immutable registrations.
 pub struct HookTable {
-    offsets: [usize; abi::BLOCK_PLACE as usize + 2],
+    offsets: [usize; abi::EVENT_COUNT + 1],
     hook_mask: u64,
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,

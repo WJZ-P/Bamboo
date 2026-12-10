@@ -47,4 +47,10 @@ fn dispatch_bench() {
         previous: u64::from(black_box(state).0));
     measure!(BlockPlace, dimension: black_box(dim).index() as u64, pos: position(black_box(pos)),
         previous: u64::from(black_box(state).0), placed: u64::from(black_box(BlockState(456)).0));
+    measure!(BucketFill, dimension: black_box(8), pos: position(black_box(pos)), previous: black_box(8), proposed: black_box(8), item: black_box(1), hand: black_box(1));
+    measure!(BucketEmpty, dimension: black_box(8), pos: position(black_box(pos)), previous: black_box(8), proposed: black_box(8), item: black_box(1), hand: black_box(1));
+    measure!(UseBlock, dimension: black_box(8), pos: position(black_box(pos)), face: black_box(1), hand: black_box(1), item: black_box(1));
+    measure!(UseAir, dimension: black_box(8), pos: position(black_box(pos)), hand: black_box(1), item: black_box(1));
+    measure!(UseEntity, dimension: black_box(8), pos: position(black_box(pos)), entity: black_box(1), hand: black_box(1), item: black_box(1));
+    measure!(SignEdit, dimension: black_box(8), pos: position(black_box(pos)), side: black_box(1), first: abi::Str::borrowed(black_box(message)), second: abi::Str::borrowed(black_box(message)), third: abi::Str::borrowed(black_box(message)), fourth: abi::Str::borrowed(black_box(message)));
 }

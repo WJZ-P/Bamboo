@@ -7,25 +7,31 @@ extern "C" fn event(_: *mut abi::EventHeader, _: u64) -> abi::Status {
     abi::Status::OK
 }
 unsafe extern "C" fn load(h: *const abi::HostTable, _: *const abi::LoadInfo) -> abi::Status {
-    register(unsafe { &*h }, event)
+    register(unsafe { &*h }, event, 0)
 }
 unsafe extern "C" fn load_negative(
     h: *const abi::HostTable,
     _: *const abi::LoadInfo,
 ) -> abi::Status {
-    unsafe extern "C" fn cancel_chat(e: *mut abi::EventHeader, _: u64) -> abi::Status {
-        let e = unsafe { &mut *e };
-        if e.kind == abi::PLAYER_CHAT {
-            e.flags |= abi::CANCELLED;
-        }
-        abi::Status::OK
-    }
-    register(unsafe { &*h }, cancel_chat)
+    register(unsafe { &*h }, veto, u64::from(abi::PLAYER_CHAT))
 }
-fn register(host: &abi::HostTable, listener: abi::ListenerFn) -> abi::Status {
+unsafe extern "C" fn load_air_veto(
+    h: *const abi::HostTable,
+    _: *const abi::LoadInfo,
+) -> abi::Status {
+    register(unsafe { &*h }, veto, u64::from(abi::USE_AIR))
+}
+unsafe extern "C" fn veto(e: *mut abi::EventHeader, kind: u64) -> abi::Status {
+    let e = unsafe { &mut *e };
+    if u64::from(e.kind) == kind {
+        e.flags |= abi::CANCELLED;
+    }
+    abi::Status::OK
+}
+fn register(host: &abi::HostTable, listener: abi::ListenerFn, cookie: u64) -> abi::Status {
     RUN.get_or_init(|| host.run_global.unwrap());
-    for kind in abi::PLAYER_JOIN..=abi::BLOCK_PLACE {
-        let status = unsafe { host.listen.unwrap()(kind, abi::NORMAL, 0, Some(listener), 0) };
+    for kind in abi::PLAYER_JOIN..abi::EVENT_COUNT as u16 {
+        let status = unsafe { host.listen.unwrap()(kind, abi::NORMAL, 0, Some(listener), cookie) };
         if status != abi::Status::OK {
             return status;
         }
@@ -60,6 +66,11 @@ pub fn noop() -> HookTable {
 pub fn cancelling_noop() -> HookTable {
     build(load_negative)
 }
+/// 取消对空气使用，用于校验交互门槛。 / Veto air use for the interaction parity control.
+pub fn air_veto_noop() -> HookTable {
+    build(load_air_veto)
+}
+
 fn build(on_load: abi::LoadFn) -> HookTable {
     let descriptor = abi::PluginDescriptor {
         size: size_of::<abi::PluginDescriptor>() as u32,
