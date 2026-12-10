@@ -155,6 +155,55 @@ pub fn use_item_on_with_placement_check(
     outcome_with_source(world, result, used_without_item, awards_item_used)
 }
 
+/// 玩家对方块用物品时即将进行的写入。 / Pending writes when a player uses an item on a block.
+pub enum ItemOnWrite {
+    /// 方块物品放置 / Placement by a block item.
+    Place(BlockPos, BlockState),
+    /// 炼药锅装桶或倒桶 / A cauldron bucket exchange.
+    Bucket(bucket::BucketChange),
+}
+
+/// 在实际放置或炼药锅换桶前询问调用方。 / Check the resolved placement or cauldron exchange before writing.
+pub fn use_item_on_with_checks(
+    mut world: World<'_>,
+    actor: &Actor,
+    hand: Hand,
+    hit: &BlockHit,
+    stack: &ItemStack,
+    may_use_on: impl FnOnce(BlockState) -> bool,
+    mut check: impl FnMut(&mut World, ItemOnWrite) -> bool,
+) -> Outcome {
+    if !actor.secondary_use
+        && matches!(
+            stack.item,
+            items::BUCKET | items::WATER_BUCKET | items::LAVA_BUCKET | items::POWDER_SNOW_BUCKET
+        )
+    {
+        let state = world.block_state(hit.pos);
+        if state.is_a(BlockAncestor::AbstractCauldronBlock) {
+            let mut ctx = UseContext::new(actor, hand, *hit);
+            ctx.item = stack.item;
+            ctx.stack = Some(stack);
+            if let Some(result) =
+                crate::behaviour::misc::use_cauldron_bucket(state, &mut world, &ctx, |w, change| {
+                    check(w, ItemOnWrite::Bucket(change))
+                })
+            {
+                return outcome_with_source(world, result, false, false);
+            }
+        }
+    }
+    use_item_on_with_placement_check(
+        world,
+        actor,
+        hand,
+        hit,
+        Some(stack),
+        may_use_on,
+        |w, pos, state| check(w, ItemOnWrite::Place(pos, state)),
+    )
+}
+
 /// [`use_item_on`] 带上这只手里的物品堆。
 ///
 /// [`use_item_on`] with the stack in that hand.

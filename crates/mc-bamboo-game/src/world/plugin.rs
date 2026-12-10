@@ -200,3 +200,7 @@ mod teleport_tests;
 #[cfg(test)]
 #[path = "plugin/inventory_tests.rs"]
 mod inventory_tests;
+
+#[cfg(test)]
+#[path = "plugin/bucket_tests.rs"]
+mod bucket_tests;

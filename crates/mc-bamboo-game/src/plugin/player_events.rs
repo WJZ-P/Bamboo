@@ -372,3 +372,93 @@ pub(crate) fn refuses_passenger_teleport(
         teleport_events(r, id, r.dim, pos.add(shift))
     })
 }
+
+/// 收取生物时，桶改变的是实体和手持物，目标方块状态保持原值。
+/// Capturing a mob changes the entity and held stack while leaving the cell unchanged.
+#[cold]
+#[inline(never)]
+pub(crate) fn refuses_bucket_capture(
+    r: &mut Region,
+    id: PlayerId,
+    entity: i32,
+    request: &mc_bamboo_blocks::entity::mob::interact::MobInteractRequest,
+) -> bool {
+    use mc_bamboo_blocks::entity::mob::{MobType, bucketable, leash, sulfur_cube};
+    use mc_bamboo_data::items;
+    let item = request.held.item;
+    if !matches!(item, items::WATER_BUCKET | items::BUCKET) {
+        return false;
+    }
+    let Some(target) = r.entities.get(entity) else {
+        return false;
+    };
+    let Some(mob) = target.kind.mob() else {
+        return false;
+    };
+    if bucketable::bucket_item(mob.mob_type).is_none()
+        || target.removed
+        || mob.health <= 0.0
+        || leash::leash_holder(mob) == Some(id.0)
+    {
+        return false;
+    }
+    let sulfur = mob.mob_type == MobType::SulfurCube;
+    if sulfur != (item == items::BUCKET)
+        || (sulfur
+            && (mob.is_baby()
+                || sulfur_cube::is_primed(&mob.sulfur_cube)
+                || sulfur_cube::is_swallowable(&request.held)))
+    {
+        return false;
+    }
+    let now = r.global.time.0;
+    if request.sneaking && !mob.is_baby() && leash::can_be_leashed(mob, &target.passengers, now) {
+        // 转移拴绳优先于装桶。 / A successful leash transfer consumes the interaction before capture.
+        let area = leash::leashable_area(target.bounding_box().center());
+        let mut transfers = false;
+        r.entities
+            .for_each_row_by_home_section(area, None, &mut |row| {
+                if !transfers
+                    && row.public.uid != entity
+                    && leash::public_leash_holder(&row.public) == Some(id.0)
+                {
+                    let other = row.clone().into_entity();
+                    transfers = leash::of(&other.kind).is_some_and(|leashed| {
+                        leash::can_have_a_leash_attached_to(
+                            leashed,
+                            &other.passengers,
+                            other.position,
+                            other.dimensions.1,
+                            target.position,
+                            target.dimensions.1,
+                            now,
+                        )
+                    });
+                }
+            });
+        if transfers {
+            return false;
+        }
+    }
+    let pos = target.block_position();
+    let dimension = r.dim.index() as u64;
+    let (allowed, effects) = super::with_block_dispatch(r, |mut w, listener| {
+        let state = u64::from(w.block_state(pos).0);
+        let allowed = listener.allows(
+            &mut w,
+            abi::BucketFill {
+                header: header::<abi::BucketFill>(),
+                player: handle(id),
+                dimension,
+                pos: position(pos),
+                previous: state,
+                proposed: state,
+                item,
+                hand: request.hand as u8,
+            },
+        );
+        (allowed, w.into_effects())
+    });
+    crate::interaction::send_effects(r, None, &effects);
+    !allowed
+}

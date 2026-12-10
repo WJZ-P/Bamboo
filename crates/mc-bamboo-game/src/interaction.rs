@@ -2132,7 +2132,7 @@ fn use_held_item(
 
     let mut outcome = durability::run(region, id, packet.hand, |region| {
         let hit = block_hit(packet);
-        if region.hook_mask & crate::plugin::USE_ON_CHECKS != 0 {
+        if region.hook_mask & crate::plugin::USE_CHECKS != 0 {
             return crate::plugin::placing(region, id, &actor, packet.hand, Some(&hit), &held);
         }
         let (mut level, ticks) = region.block_level();
@@ -3150,6 +3150,15 @@ pub(crate) fn on_interact_entity_at(
     {
         let content = Component::translate("block.minecraft.tnt.disabled", Vec::new());
         crate::chat::send_system_message(region, id, &content, true);
+        return;
+    }
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::BUCKET_FILL) != 0
+        && crate::plugin::refuses_bucket_capture(region, id, entity_id, &request)
+    {
+        if let Some(p) = region.players.get_mut(&id) {
+            let slot = p.inventory.hand_slot(hand);
+            inventory::send_slot(p, &mut region.links, slot);
+        }
         return;
     }
     // 剪刀在交互里扣耐久，所以交互期间把玩家的手交给方块逻辑。
