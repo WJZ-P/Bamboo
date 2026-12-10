@@ -159,6 +159,7 @@ pub(crate) struct RegionLevel<'a> {
     /// 精确驱动的实体循环额外借出的玩家那一半；有它时生物打玩家当场落地，
     /// 没有时（方块逻辑、并行驱动的落地阶段）记成延后的效果。
     pub(crate) player_side: Option<PlayerSide<'a>>,
+    pub(crate) melee_player_side: Option<PlayerSide<'a>>,
 }
 
 /// [`RegionLevel::player_side`]：玩家受伤链路在玩家表之外要用的连接、音效种子和规则。
@@ -345,6 +346,19 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn set_parallel_melee_players(&mut self, enabled: bool) -> bool {
+        let (from, to) = if enabled {
+            (&mut self.melee_player_side, &mut self.player_side)
+        } else {
+            (&mut self.player_side, &mut self.melee_player_side)
+        };
+        if from.is_none() {
+            return false;
+        }
+        *to = from.take();
+        true
+    }
+
     fn routes_pearl_impacts(&self) -> bool {
         true
     }

@@ -2261,6 +2261,10 @@ pub enum Command {
         radius: i32,
         ticks: i32,
     },
+    /// 按真实受伤结果结算的一次近战。 / A melee attack resolved against the actual hurt result.
+    MeleeHit(super::mob::living::MeleeHit),
+    /// 保留刻初行，在岛线程完整运行这只攻击玩家的生物。 / Tick this player attacker from its starting row on the island.
+    PlayerMeleeTick(ThrottlePlan),
     /// `Mob.doHurtTarget` 打到玩家：本刻实体循环内按玩家 `hurtServer` 的正式入口落地。
     HurtPlayer {
         target: EntityUid,
@@ -3773,6 +3777,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => {
             world.darkness_around(center, radius, ticks);
         }
+        Command::MeleeHit(hit) => {
+            me.with_mob(|me, mob| hit.land(me, mob, world));
+        }
+        Command::PlayerMeleeTick(plan) => {
+            me.tick(&mut PreciseCtx::with_plan(world, me.id, plan));
+        }
         Command::HurtPlayer {
             target,
             source,
@@ -4732,7 +4742,7 @@ impl EntityCtx for PreciseCtx<'_, '_> {
 ///
 /// The damage part of [`Command::HurtMob`]: `hurtServer`, then on a hit `lastHurtMob` and the
 /// melee's attached effect.
-fn land_hurt_mob(
+pub(super) fn land_hurt_mob(
     world: &mut World<'_>,
     me: &mut Entity,
     target: EntityUid,

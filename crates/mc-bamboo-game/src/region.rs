@@ -1137,6 +1137,7 @@ impl Region {
             partition_profiler: self.profiler.partition_enabled().then_some(&self.profiler),
             partitions: &self.partitioning.partitions,
             player_side,
+            melee_player_side: None,
         };
         (level, &mut self.block_ticks, &mut self.redstone_cache)
     }

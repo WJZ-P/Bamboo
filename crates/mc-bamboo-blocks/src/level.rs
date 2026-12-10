@@ -1051,6 +1051,12 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 在并行提交的一次玩家近战期间借出玩家侧状态，返回是否切换成功。
+    /// Lend the player side for one melee command during parallel commit.
+    fn set_parallel_melee_players(&mut self, _enabled: bool) -> bool {
+        false
+    }
+
     /// 玩家传送由岛主控落地。 / Player pearl teleports are routed by the island master.
     fn routes_pearl_impacts(&self) -> bool {
         false

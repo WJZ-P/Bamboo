@@ -456,6 +456,7 @@ pub struct Computed {
     uids: Vec<EntityUid>,
     rows: Vec<usize>,
     results: Vec<RowResult>,
+    deferred_paths: bool,
     times: PhaseTimes,
 }
 
@@ -1320,13 +1321,26 @@ fn compute_timed(
     crate::entity::mob::timing::imp::flush_counters();
     times.compute = compute_start.elapsed();
 
-    run_pathfinding_phase(blocks, entities, &mut results, executor);
+    // 重跑可能产生不同的寻路请求；整批用最终的请求排一次优先级和节点预算。
+    // A replay can request a different path. Rank the final requests under one node budget.
+    let deferred_paths = crate::entity::mob::pathfinding::Config::of(&blocks.block_game_rules())
+        .enabled
+        && results.iter().any(|row| {
+            matches!(
+                row.commands.commands.first(),
+                Some(Command::PlayerMeleeTick(_))
+            )
+        });
+    if !deferred_paths {
+        run_pathfinding_phase(blocks, entities, &mut results, executor);
+    }
 
     (
         Computed {
             uids,
             rows,
             results,
+            deferred_paths,
             times,
         },
         clone_start.elapsed(),
@@ -1377,6 +1391,7 @@ fn run_single_entity(
         result.entity = Some(me);
         return;
     }
+    let starting_row = player_melee_candidate(&me, blocks, plan).then(|| me.clone());
     with_entity_blocks(blocks, uid, |parallel_blocks| {
         let mut ctx = ParallelCtx {
             uid,
@@ -1389,8 +1404,70 @@ fn run_single_entity(
             me.tick(&mut ctx);
         }
     });
+    if let Some(start) = starting_row
+        && result.commands.commands.iter().any(player_melee)
+    {
+        result.commands.commands.clear();
+        result.commands.push(Command::PlayerMeleeTick(plan));
+        me = start;
+    }
     result.removed = me.removed;
     result.entity = Some(me);
+}
+
+fn player_melee_candidate(me: &Entity, blocks: &dyn BlockView, plan: ThrottlePlan) -> bool {
+    use super::mob::{brain::memory::MemoryType, goals::Goal};
+    let Some(mob) = me.kind.mob() else {
+        return false;
+    };
+    if mob.no_ai || !plan.decisions_run || me.vehicle.is_some() || !me.passengers.is_empty() {
+        return false;
+    }
+    let brain = mob.brain.as_deref();
+    let target = mob
+        .target
+        .or_else(|| brain?.memories.entity(MemoryType::AttackTarget));
+    let Some(player) = target.and_then(|uid| blocks.player_by_uid(uid)) else {
+        return false;
+    };
+    if !player.alive
+        || player.creative
+        || player.spectator
+        || me.position.distance_to_sqr(player.position) > 16.0
+    {
+        return false;
+    }
+    if brain.is_some_and(|b| b.memories.has(MemoryType::AttackCoolingDown)) {
+        return false;
+    }
+    if brain.is_some_and(|b| b.memories.entity(MemoryType::AttackTarget).is_some()) {
+        return true;
+    }
+    mob.goals.goals.iter().any(|g| match g.goal {
+        Goal::MeleeAttack {
+            ticks_until_next_attack,
+            ..
+        } => !g.running || ticks_until_next_attack <= 1,
+        Goal::OcelotAttack { attack_time, .. } => attack_time <= 1,
+        _ => false,
+    })
+}
+
+fn player_melee(command: &Command) -> bool {
+    match command {
+        Command::MeleeHit(hit) => matches!(hit.victim, super::post_attack::Victim::Player(_)),
+        Command::HoglinHit(hit) => hit.player,
+        _ => false,
+    }
+}
+
+fn apply_parallel_command(command: Command, me: &mut Entity, world: &mut World) {
+    let players = (matches!(command, Command::PlayerMeleeTick(_)) || player_melee(&command))
+        && world.level_mut().set_parallel_melee_players(true);
+    ctx::apply(command, me, world);
+    if players {
+        world.level_mut().set_parallel_melee_players(false);
+    }
 }
 
 /// 一份活里的一行：`index` 是它在 uid 升序总名单里的位置，`vehicle_slot` 是它的
@@ -1551,6 +1628,12 @@ fn run_pathfinding_phase(
 /// the tick-start snapshot for other entities but are positioned against their
 /// just-ticked vehicle.
 fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
+    if let [row] = tree
+        && let Some(state) = row.state.take()
+    {
+        run_single_entity(row.index, state, row.plan, shared, blocks, &mut row.result);
+        return;
+    }
     // 根实体不在实体 tick 范围（也没被丢掉）时，官方 `tickNonPassenger` 整个不跑，乘客
     // 跟着载具一起不动；和精确驱动同一个判断。
     // When the root is outside the entity-ticking range (and not discarded),
@@ -2058,6 +2141,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
         uids,
         rows,
         mut results,
+        deferred_paths,
         mut times,
     } = computed;
     let publish_start = Instant::now();
@@ -2132,7 +2216,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                 {
                     let converting = result.commands.commands.iter().any(is_conversion);
                     for command in result.commands.commands.drain(..) {
-                        ctx::apply(command, &mut me, world);
+                        apply_parallel_command(command, &mut me, world);
                     }
                     if converting {
                         world.depart_taken_entity(&me);
@@ -2279,9 +2363,9 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         flush_game_events(&mut pending_game_events, world);
                     }
                     if let Some(mut me) = world.entities_mut().take_entity(uid) {
-                        ctx::apply(first_barrier, &mut me, world);
+                        apply_parallel_command(first_barrier, &mut me, world);
                         for rest in commands {
-                            ctx::apply(rest, &mut me, world);
+                            apply_parallel_command(rest, &mut me, world);
                         }
                         if me.removed {
                             world.removed_rider_dismount(&me);
@@ -2303,6 +2387,9 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
     // 和精确驱动同样在落地后按 uid 升序同步实体监听者，逐位一致。
     // Sync entity listeners after apply in the same uid order as the precise drive.
     world.sync_entity_listeners();
+    if deferred_paths {
+        world.run_pathfinding_phase();
+    }
     times
 }
 

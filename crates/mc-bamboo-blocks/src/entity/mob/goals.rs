@@ -6845,6 +6845,9 @@ fn target_by_uid(
                 | super::MobType::Witch
                 | super::MobType::Ocelot
                 | super::MobType::Cat
+                | super::MobType::Bee
+                | super::MobType::Panda
+                | super::MobType::Rabbit
                 | super::MobType::IronGolem
                 | super::MobType::SnowGolem
         );

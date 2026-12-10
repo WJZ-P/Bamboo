@@ -5061,7 +5061,6 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
 }
 
 /// `Mob.doHurtTarget`：ATTACK_DAMAGE 加空手的伤害修正，再走玩家/生物的伤害入口。
-/// 玩家不在实体表里，所以命中玩家记成同刻落地的 [`Command::HurtPlayer`]。
 ///
 /// `Mob.doHurtTarget`: ATTACK_DAMAGE through the player / mob hurt path.
 pub(crate) fn do_hurt_target(
@@ -5119,78 +5118,113 @@ pub(crate) fn do_hurt_target(
         mob.equipment
             .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand),
     );
-    // 玩家在 `for_each_player` 里；查不到（已离岛/死亡）就当作没打中。
-    let is_player = {
-        let mut found = false;
-        ctx.blocks().for_each_player(&mut |player| {
-            if player.uid == target && player.alive {
-                found = true;
-            }
-        });
-        found
+    let victim = if ctx.blocks().player_by_uid(target).is_some_and(|p| p.alive) {
+        crate::entity::post_attack::Victim::Player(target)
+    } else {
+        crate::entity::post_attack::Victim::Mob(target)
     };
-    if is_player {
-        let attacker = {
-            let mut whole = me.clone();
-            whole.kind = crate::entity::EntityKind::Mob(Box::new(mob.clone()));
-            whole.split().public
-        };
-        let (hurt, blocked) = ctx.hurt_player_blocked(target, source, amount, me, &attacker);
-        // 玩家举盾挡下时 `applyItemBlocking` 里调攻击者的 `blockedByItem`：劫掠兽眩晕
-        // 或强击退（基类的「部分格挡把举盾者拉过来」由游戏层当场做完）。
-        // When the player's shield stops the blow, `applyItemBlocking` calls the
-        // attacker's `blockedByItem`: the ravager stuns or knocks back (the base
-        // partial-block pull is applied by the game layer at once).
-        if let Some(blocked) = blocked
-            && mob.mob_type == super::MobType::Ravager
-        {
-            super::ravager::blocked_by_item(me, mob, ctx, blocked);
+    MeleeHit {
+        victim,
+        source,
+        amount,
+        yaw: me.y_rot,
+        lift: None,
+    }
+    .attack(me, mob, ctx);
+}
+
+/// 攻击瞬间确定的事实。受理、格挡和命中后果共用一次真实的伤害判定。
+///
+/// Facts at the instant of attack. Blocking and hit effects share one damage result.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeleeHit {
+    pub(crate) victim: crate::entity::post_attack::Victim,
+    pub(super) source: DamageSource,
+    pub(super) amount: f32,
+    pub(super) yaw: f32,
+    pub(super) lift: Option<f64>,
+}
+
+impl MeleeHit {
+    pub(super) fn attack(self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+        if !ctx.with_world(&mut |world| self.land(me, mob, world)) {
+            ctx.emit(Command::MeleeHit(self), me);
         }
-        // `Mob.doHurtTarget` → `LivingEntity.causeExtraKnockback`：ATTACK_KNOCKBACK / 2
-        // 大于 0 且这一下打中时，先按攻击者朝向给受害者补一次 `knockback`，再把
-        // 攻击者自己的水平速度压到 0.6 倍（监守者 / 劫掠兽是 1.5）。
-        // `Mob.doHurtTarget` → `LivingEntity.causeExtraKnockback`: with a positive
-        // ATTACK_KNOCKBACK and a landed hit, knock the victim back along the
-        // attacker's facing, then scale the attacker's horizontal velocity by 0.6.
-        let knockback = (mob.attributes.value(attribute::ATTACK_KNOCKBACK) as f32) / 2.0;
-        if hurt && knockback > 0.0 {
-            let angle = f64::from(me.y_rot * 0.017_453_292_f32);
-            let dx = f64::from(mth::sin(angle));
-            let dz = -f64::from(mth::cos(angle));
-            ctx.emit(
-                Command::ExtraKnockback {
+    }
+
+    pub(crate) fn land(mut self, me: &mut Entity, mob: &mut Mob, world: &mut crate::World) {
+        use crate::entity::{ctx::PreciseCtx, post_attack::Victim};
+        let target = self.victim.uid();
+        let mut ctx = PreciseCtx::new(world, me.id);
+        let hurt = match self.victim {
+            Victim::Player(_) => {
+                let mut whole = me.clone();
+                whole.kind = EntityKind::Mob(Box::new(mob.clone()));
+                let attacker = whole.split().public;
+                let (hurt, blocked) =
+                    ctx.hurt_player_blocked(target, self.source, self.amount, me, &attacker);
+                if mob.mob_type == MobType::Ravager
+                    && let Some(blocked) = blocked
+                {
+                    super::ravager::blocked_by_item(me, mob, &mut ctx, blocked);
+                }
+                hurt
+            }
+            Victim::Mob(_) => {
+                if mob.mob_type.is_zombie() && ctx.other(target).is_some_and(|other|
+                    matches!(other.kind, KindPublic::Mob(public) if public.mob_type == MobType::Villager
+                        && public.health > 0.0 && public.health <= self.amount)) {
+                    self.source = self.source.with_zombie_attacker();
+                    if ctx.blocks().difficulty() == 2 {
+                        self.source = self.source.with_villager_conversion_roll(me.random.next_boolean());
+                    }
+                }
+                let effect = hit_effect(mob, ctx.blocks().difficulty());
+                crate::entity::ctx::land_hurt_mob(
+                    ctx.into_world(),
+                    me,
                     target,
-                    player: true,
-                    strength: f64::from(knockback),
-                    dx,
-                    dz,
-                },
-                me,
-            );
-            me.delta.x *= 0.6;
-            me.delta.z *= 0.6;
-        }
-        // `Mob.doHurtTarget` 在额外击退、`hurtEnemy` 之后跑 `doPostAttackEffects`：被打玩家的
-        // 荆棘、自己武器的火焰附加。子类（洞穴蜘蛛、凋灵骷髅、僵尸、尸壳）在父类返回之后才挂
-        // 效果，蜜蜂在蜇中之后、挂毒之前跑它。
-        // `Mob.doHurtTarget` runs `doPostAttackEffects` after the extra knockback and
-        // `hurtEnemy`: the hit player's Thorns, this mob's weapon Fire Aspect. Subclasses (cave
-        // spider, wither skeleton, zombie, husk) add their effects after the parent returns;
-        // the bee runs it after the sting lands and before the poison.
+                    self.source,
+                    self.amount,
+                    effect,
+                )
+            }
+        };
+        let mut ctx = PreciseCtx::new(world, me.id);
         if hurt {
-            crate::entity::post_attack::after_held_hit(
-                me,
-                mob,
-                ctx,
-                crate::entity::post_attack::Victim::Player(target),
-                &source,
-            );
+            self.after_hit(me, mob, &mut ctx);
         }
-        // `CaveSpider.doHurtTarget`：打中之后按难度给中毒；`WitherSkeleton.doHurtTarget`
-        // 打中之后给 200 刻凋零。
-        // `CaveSpider.doHurtTarget`: poison the target after a landed hit;
-        // `WitherSkeleton.doHurtTarget`: 200 ticks of wither after a landed hit.
-        if hurt && let Some(effect) = hit_effect(mob, ctx.blocks().difficulty()) {
+        if self.lift.is_some() {
+            play_sound(me, mob, "minecraft:entity.iron_golem.attack", 1.0, 1.0);
+        }
+    }
+
+    fn after_hit(self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+        use crate::entity::post_attack::Victim;
+        let target = self.victim.uid();
+        let player = matches!(self.victim, Victim::Player(_));
+        if let Some(lift) = self.lift {
+            ctx.emit(Command::LiftMob { target, lift }, me);
+        } else {
+            let knockback = (mob.attributes.value(attribute::ATTACK_KNOCKBACK) as f32) / 2.0;
+            if knockback > 0.0 {
+                let angle = f64::from(self.yaw * 0.017_453_292_f32);
+                ctx.emit(
+                    Command::ExtraKnockback {
+                        target,
+                        player,
+                        strength: f64::from(knockback),
+                        dx: f64::from(mth::sin(angle)),
+                        dz: -f64::from(mth::cos(angle)),
+                    },
+                    me,
+                );
+                me.delta.x *= 0.6;
+                me.delta.z *= 0.6;
+            }
+        }
+        crate::entity::post_attack::after_held_hit(me, mob, ctx, self.victim, &self.source);
+        if player && let Some(effect) = hit_effect(mob, ctx.blocks().difficulty()) {
             ctx.emit(
                 Command::AddPlayerEffect {
                     target,
@@ -5201,134 +5235,43 @@ pub(crate) fn do_hurt_target(
                 me,
             );
         }
-        // `Zombie.doHurtTarget`：打中了、空手、自己着火时，按区域难度传染火焰：
-        // `nextFloat() < f * 0.3` 才 `igniteForSeconds(2 * (int) f)`。
-        if hurt
+        if player
             && mob.mob_type.is_zombie()
             && mob
                 .equipment
                 .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
                 .is_empty()
-            && is_on_fire(me.remaining_fire_ticks, mob)
         {
             let difficulty = ctx.blocks().effective_difficulty(me.block_position());
-            if me.random.next_float() < difficulty * 0.3 {
-                let seconds = 2 * difficulty as i32;
+            if is_on_fire(me.remaining_fire_ticks, mob) && me.random.next_float() < difficulty * 0.3
+            {
                 ctx.emit(
                     Command::IgnitePlayer {
                         target,
-                        ticks: mth::floor_f32(seconds as f32 * 20.0),
+                        ticks: 40 * difficulty as i32,
+                    },
+                    me,
+                );
+            }
+            if mob.mob_type == MobType::Husk {
+                ctx.emit(
+                    Command::AddPlayerEffect {
+                        target,
+                        effect: mob_effect::HUNGER,
+                        duration: 140 * difficulty as i32,
+                        amplifier: 0,
                     },
                     me,
                 );
             }
         }
-        // `Husk.doHurtTarget`：打中了、空手时给 `HUNGER`，时长 `140 * (int) f`。
-        // `LivingEntity.addEffect(new MobEffectInstance(effect, duration), mob)`：
-        // 等级 0、缺省标志，走和洞穴蜘蛛中毒同一个命令。
-        if hurt
-            && mob.mob_type == super::MobType::Husk
-            && mob
-                .equipment
-                .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
-                .is_empty()
-        {
-            let difficulty = ctx.blocks().effective_difficulty(me.block_position());
-            ctx.emit(
-                Command::AddPlayerEffect {
-                    target,
-                    effect: mc_bamboo_data::registries::mob_effect::HUNGER,
-                    duration: 140 * difficulty as i32,
-                    amplifier: 0,
-                },
-                me,
-            );
-        }
-        // `Mob.playAttackSound` 的熊猫版本：咬中才响。
-        // The panda `Mob.playAttackSound`: only on a hit.
-        if hurt && super::rabbit::is_evil(mob) {
-            super::rabbit::play_attack_sound(me, mob);
-        }
-        if bites && hurt {
-            play_sound(me, mob, "minecraft:entity.panda.bite", 1.0, 1.0);
-        }
-        // `Bee.doHurtTarget`：只有 `hurtServer` 返回真时才置 `HasStung`、熄怒、播蜇刺声。
-        // `Bee.doHurtTarget`: set `HasStung`, stop anger, and play sting sound only on a landed hit.
-        if hurt && mob.mob_type == super::MobType::Bee {
-            super::bee::after_attack(mob);
-            play_sound(me, mob, "minecraft:entity.bee.sting", 1.0, 1.0);
-        }
-    } else if let Some(other) = ctx.other(target) {
-        // `Zombie.killedEntity`：普通难度下僵尸打村民要先抽一次自己的
-        // `nextBoolean()`，为真不转化；困难必转、简单不抽也不转。官方在
-        // 死亡那一刻按攻击者判定，Bamboo 的受害者在自己的 tick 里结算，
-        // 所以在这里预读「目标是不是将要死的村民」，把抽签结果放进伤害源。
-        //
-        // `Zombie.killedEntity`: on NORMAL a zombie rolls its own `nextBoolean()`
-        // before converting a villager; HARD always converts, EASY neither draws
-        // nor converts. Vanilla checks the attacker at death time; Bamboo settles
-        // death in the victim's tick, so carry the roll in the damage source.
-        let lethal_villager = {
-            let crate::entity::EntityPublic { kind, .. } = &other;
-            matches!(kind, crate::entity::KindPublic::Mob(public)
-                if public.mob_type == super::MobType::Villager
-                    && public.health > 0.0
-                    && public.health <= amount)
-        };
-        let difficulty = ctx.blocks().difficulty();
-        let mut source = source;
-        if lethal_villager && mob.mob_type.is_zombie() {
-            source.attacker_type = Some(mob.mob_type.entity_type());
-            source = source.with_zombie_attacker();
-            if difficulty == 2 {
-                source = source.with_villager_conversion_roll(me.random.next_boolean());
-            }
-        }
-        let on_hit = hit_effect(mob, ctx.blocks().difficulty());
-        // 精确驱动当场知道打没打中；并行驱动缓冲命令，按打中算（落地时补跑命中后效果）。
-        // The precise driver knows at once whether it landed; the parallel driver buffers
-        // the command and counts it as a hit (the commit runs the post-attack effects).
-        let hurt = ctx.hurt_mob_now(target, source, amount, on_hit, me);
-        let landed = hurt != Some(false);
-        // `Mob.doHurtTarget` 的 `causeExtraKnockback` 在 `hurtServer` 返回真的分支里：
-        // ATTACK_KNOCKBACK 为正时给受害者补一次击退，并压平攻击者自己。
-        // `Mob.doHurtTarget`'s `causeExtraKnockback` sits in the branch where `hurtServer`
-        // returned true: a positive ATTACK_KNOCKBACK pushes the victim and damps the attacker.
-        let knockback = (mob.attributes.value(attribute::ATTACK_KNOCKBACK) as f32) / 2.0;
-        if landed && knockback > 0.0 {
-            let angle = f64::from(me.y_rot * 0.017_453_292_f32);
-            ctx.emit(
-                Command::ExtraKnockback {
-                    target,
-                    player: false,
-                    strength: f64::from(knockback),
-                    dx: f64::from(mth::sin(angle)),
-                    dz: -f64::from(mth::cos(angle)),
-                },
-                me,
-            );
-            me.delta.x *= 0.6;
-            me.delta.z *= 0.6;
-        }
-        if hurt == Some(true) {
-            crate::entity::post_attack::after_held_hit(
-                me,
-                mob,
-                ctx,
-                crate::entity::post_attack::Victim::Mob(target),
-                &source,
-            );
-        }
-        if !landed {
-            return;
-        }
         if super::rabbit::is_evil(mob) {
             super::rabbit::play_attack_sound(me, mob);
         }
-        if bites {
+        if mob.mob_type == MobType::Panda {
             play_sound(me, mob, "minecraft:entity.panda.bite", 1.0, 1.0);
         }
-        if mob.mob_type == super::MobType::Bee {
+        if mob.mob_type == MobType::Bee {
             super::bee::after_attack(mob);
             play_sound(me, mob, "minecraft:entity.bee.sting", 1.0, 1.0);
         }

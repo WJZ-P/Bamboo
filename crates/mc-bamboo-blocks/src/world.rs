@@ -6535,7 +6535,7 @@ impl<'a> World<'a> {
     /// **根实体**按 ID 顺序各 tick 一次，载具 tick 完再按乘客名单递归
     /// `commonTick + rideTick + positionRider` 跑它的乘客树。玩家乘客不在实体表里，
     /// 仍由游戏层自己的一刻跑。
-    fn run_pathfinding_phase(&mut self) {
+    pub(crate) fn run_pathfinding_phase(&mut self) {
         let config = crate::entity::mob::pathfinding::Config::of(
             &crate::entity::ctx::BlockView::block_game_rules(self),
         );

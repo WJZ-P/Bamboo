@@ -501,7 +501,8 @@ pub(crate) fn parallel_entity_ticks(
     };
 
     let effects = {
-        let (mut level, ticks) = region.block_level();
+        let (mut level, ticks) = region.entity_level();
+        level.melee_player_side = level.player_side.take();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
         commit_with_executor(computed, &mut world, executor);
         world.drain_effects()

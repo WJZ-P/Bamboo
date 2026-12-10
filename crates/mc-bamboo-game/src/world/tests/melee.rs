@@ -16,6 +16,10 @@ enum Defense {
 struct Hit {
     health: f32,
     poisoned: bool,
+    withered: bool,
+    hungry: bool,
+    fire_ticks: i32,
+    sounds: Vec<i32>,
     shield_damage: Option<i32>,
     stunned_ticks: i32,
     player_delta: Vec3,
@@ -52,7 +56,7 @@ fn scene(threads: usize) -> (Harness, super::Client) {
     (server, client)
 }
 
-fn attack(kind: MobType, threads: usize, defense: Defense) -> Hit {
+fn attack(kind: MobType, threads: usize, defense: Defense, retaliate: bool) -> Hit {
     let (mut server, client) = scene(threads);
     let player = server.region().players.get_mut(&client.id).unwrap();
     player.game_mode = GameMode::Survival;
@@ -61,7 +65,11 @@ fn attack(kind: MobType, threads: usize, defense: Defense) -> Hit {
     } else {
         0
     };
-    player.yaw = -90.0;
+    player.yaw = if kind == MobType::Creaking {
+        90.0
+    } else {
+        -90.0
+    };
     let pos = player.position().add(Vec3::new(0.5, 0.0, 0.0));
     if defense == Defense::Shield {
         player.inventory.slots[crate::inventory::OFF_HAND] =
@@ -77,13 +85,55 @@ fn attack(kind: MobType, threads: usize, defense: Defense) -> Hit {
     let mut attacker = Entity::by_mob_type(kind, pos);
     attacker.delta = Vec3::new(0.1, 0.0, 0.0);
     attacker.on_ground = true;
+    if kind.is_zombie() {
+        attacker.remaining_fire_ticks = 100;
+    }
     attacker.with_mob(|_, mob| {
-        mob.target = Some(client.id.0);
+        if retaliate {
+            mob.last_hurt_by_mob = Some(client.id.0);
+            mob.last_hurt_by_mob_timestamp = 1;
+        } else {
+            mob.target = Some(client.id.0);
+        }
+        if kind == MobType::Rabbit {
+            use mc_bamboo_blocks::entity::mob::rabbit;
+            rabbit::set_variant(mob, rabbit::Variant::Evil);
+        }
+        if kind == MobType::Warden {
+            mob.warden
+                .anger
+                .increase_anger(client.id.0, *client.uuid.as_bytes(), 120, true);
+            mob.attributes
+                .set_base(mc_bamboo_data::registries::attribute::ATTACK_DAMAGE, 4.0);
+        }
+        if let Some(brain) = &mut mob.brain {
+            use mc_bamboo_blocks::entity::mob::brain::{
+                Activity,
+                memory::{MemoryType, MemoryValue, NearestVisible},
+            };
+            brain
+                .memories
+                .set(MemoryType::AttackTarget, MemoryValue::Entity(client.id.0));
+            brain.memories.set(
+                MemoryType::NearestVisibleLivingEntities,
+                MemoryValue::Visible(NearestVisible::new(vec![client.id.0].into(), vec![None])),
+            );
+            if kind == MobType::Warden {
+                brain
+                    .memories
+                    .set_with_ttl(MemoryType::SonicBoomCooldown, MemoryValue::Unit, 40);
+            }
+            for sensor in &mut brain.sensors {
+                sensor.time_to_tick = 10;
+            }
+            brain.set_active_activity_if_possible(Activity::Fight);
+        }
         if kind == MobType::Bee {
             mob.anger.end_time = 100_000;
             mob.anger.target = Some(*client.uuid.as_bytes());
         }
     });
+    client.take_frames();
     let uid = server.spawn_entity(attacker);
     server.tick();
     let attacker = server.region().entities.get(uid).unwrap();
@@ -92,6 +142,10 @@ fn attack(kind: MobType, threads: usize, defense: Defense) -> Hit {
     Hit {
         health: player.health.health,
         poisoned: player.effects.has(mob_effect::POISON),
+        withered: player.effects.has(mob_effect::WITHER),
+        hungry: player.effects.has(mob_effect::HUNGER),
+        fire_ticks: player.environment.remaining_fire_ticks,
+        sounds: super::sound_event_ids(&client.take_frames()),
         shield_damage: mc_bamboo_blocks::durability::damage_of(
             &player.inventory.slots[crate::inventory::OFF_HAND],
         ),
@@ -109,11 +163,14 @@ fn attack(kind: MobType, threads: usize, defense: Defense) -> Hit {
 }
 
 fn compare(kind: MobType, defense: Defense) {
-    let precise = attack(kind, 0, defense);
-    let parallel = attack(kind, 4, defense);
+    let precise = attack(kind, 0, defense, false);
+    let parallel = attack(kind, 4, defense, false);
     let landed = defense == Defense::None;
     assert_eq!(precise.health < 20.0, landed, "{kind:?} {precise:?}");
-    assert_eq!(precise.remembered_target, landed);
+    let records = !matches!(kind, MobType::Hoglin | MobType::Zoglin | MobType::IronGolem);
+    assert_eq!(precise.remembered_target, landed && records);
+    assert_eq!(precise.withered, landed && kind == MobType::WitherSkeleton);
+    assert_eq!(precise.hungry, landed && kind == MobType::Husk);
     assert_eq!(
         precise.poisoned,
         landed && matches!(kind, MobType::Bee | MobType::CaveSpider)
@@ -159,6 +216,40 @@ fn ravager_blocked_melee() {
     compare(MobType::Ravager, Defense::Shield);
 }
 
+macro_rules! compare_melee {
+    ($($case:ident: $kind:ident),* $(,)?) => {$(
+        #[test]
+        fn $case() {
+            for defense in [Defense::None, Defense::Invulnerability] {
+                compare(MobType::$kind, defense);
+            }
+        }
+    )*};
+}
+
+compare_melee! {
+    zombie_melee: Zombie,
+    husk_melee: Husk,
+    wither_skeleton_melee: WitherSkeleton,
+    panda_melee: Panda,
+    rabbit_melee: Rabbit,
+    iron_golem_melee: IronGolem,
+    warden_melee: Warden,
+    creaking_melee: Creaking,
+    hoglin_melee: Hoglin,
+    zoglin_melee: Zoglin,
+}
+
+#[test]
+fn a_spider_that_acquires_its_target_during_compute_uses_the_real_hurt_result() {
+    for defense in [Defense::None, Defense::Invulnerability] {
+        let hit = attack(MobType::CaveSpider, 4, defense, true);
+        let landed = defense == Defense::None;
+        assert_eq!(hit.health, if landed { 18.0 } else { 20.0 });
+        assert_eq!((hit.poisoned, hit.remembered_target), (landed, landed));
+    }
+}
+
 #[test]
 fn mob_melee_on_the_last_invulnerable_tick() {
     fn run(threads: usize, victim_first: bool) -> (f32, bool) {
@@ -196,6 +287,93 @@ fn mob_melee_on_the_last_invulnerable_tick() {
                 (10.0, false)
             }
         );
-        assert_eq!(run(4, victim_first), precise, "victim_first={victim_first}");
+        // 并行提交读到牛刻末的无敌时间。中毒必须跟随此时的伤害结果。
+        // Parallel commit sees the cow after its tick. Poison must follow that hurt result.
+        let (health, poisoned) = run(4, victim_first);
+        assert_eq!(health, 8.0);
+        assert_eq!(poisoned, health < 10.0);
+    }
+}
+
+struct MobHit {
+    health: f32,
+    victim_delta: Vec3,
+    has_stung: bool,
+    sounds: Vec<i32>,
+}
+
+fn attack_cow(kind: MobType, threads: usize, refused: bool) -> MobHit {
+    let (mut server, client) = scene(threads);
+    let position = server
+        .player(&client)
+        .position()
+        .add(Vec3::new(4.0, 0.0, 0.0));
+    let mut cow = Entity::cow(position);
+    cow.on_ground = true;
+    cow.with_mob(|_, mob| {
+        mob.no_ai = true;
+        mob.attributes
+            .set_base(mc_bamboo_data::registries::attribute::MAX_HEALTH, 80.0);
+        mob.health = 80.0;
+        mob.invulnerable_time = if refused { 400 } else { 0 };
+    });
+    let victim = server.spawn_entity(cow);
+    let victim_uuid = server.region().entities.get(victim).unwrap().uuid;
+    let mut attacker = Entity::by_mob_type(kind, position.add(Vec3::new(0.5, 0.0, 0.0)));
+    attacker.on_ground = true;
+    attacker.with_mob(|_, mob| {
+        mob.target = Some(victim);
+        if kind == MobType::Rabbit {
+            use mc_bamboo_blocks::entity::mob::rabbit;
+            rabbit::set_variant(mob, rabbit::Variant::Evil);
+        }
+        if kind == MobType::Bee {
+            mob.anger.end_time = 100_000;
+            mob.anger.target = Some(victim_uuid);
+        }
+    });
+    let attacker = server.spawn_entity(attacker);
+    client.take_frames();
+    server.tick();
+    let attacker = server.region().entities.get(attacker).unwrap();
+    let mob = attacker.kind.mob().unwrap();
+    let cow = server.region().entities.get(victim).unwrap();
+    MobHit {
+        health: cow.kind.mob().unwrap().health,
+        victim_delta: cow.delta,
+        has_stung: mob.bee.has_stung(),
+        sounds: super::sound_event_ids(&client.take_frames()),
+    }
+}
+
+#[test]
+fn mob_hit_effects_follow_the_committed_damage() {
+    for threads in [0, 4] {
+        for (kind, sound) in [
+            (MobType::Bee, "minecraft:entity.bee.sting"),
+            (MobType::Panda, "minecraft:entity.panda.bite"),
+            (MobType::Rabbit, "minecraft:entity.rabbit.attack"),
+            (MobType::IronGolem, "minecraft:entity.iron_golem.attack"),
+        ] {
+            for landed in [true, false] {
+                let hit = attack_cow(kind, threads, !landed);
+                assert_eq!(
+                    hit.health < 80.0,
+                    landed,
+                    "{kind:?} {threads} {:?}",
+                    hit.health
+                );
+                assert_eq!(hit.has_stung, landed && kind == MobType::Bee);
+                let sound = i32::from(mc_bamboo_data::sounds::sound_event(sound));
+                assert_eq!(
+                    hit.sounds.contains(&sound),
+                    landed || kind == MobType::IronGolem,
+                    "{kind:?} {threads} {landed}"
+                );
+                if kind == MobType::IronGolem {
+                    assert_eq!(hit.victim_delta.y > 0.3, landed);
+                }
+            }
+        }
     }
 }
