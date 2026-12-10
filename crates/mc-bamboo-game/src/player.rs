@@ -605,7 +605,18 @@ impl Player {
     /// Moves the player and updates the grid. Broadcasts find nearby players through the grid,
     /// so changing the position any other way would make the player miss packets.
     pub(crate) fn set_position(&mut self, grid: &mut PlayerGrid, position: Vec3) {
-        if BlockPos::containing(self.position) != BlockPos::containing(position) {
+        let crossed = BlockPos::containing(self.position) != BlockPos::containing(position);
+        self.set_position_after_cell_check(grid, position, crossed);
+    }
+
+    /// 沿用移动校验的跨格结果更新位置。 / Reuse the movement check when updating position.
+    pub(crate) fn set_position_after_cell_check(
+        &mut self,
+        grid: &mut PlayerGrid,
+        position: Vec3,
+        crossed: bool,
+    ) {
+        if crossed {
             self.in_block_state.take();
         }
         self.position = position;

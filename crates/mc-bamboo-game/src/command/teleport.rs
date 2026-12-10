@@ -664,6 +664,9 @@ pub(crate) fn place_player_at_respawn(
             position,
         );
         player.motion.sync_goods(position);
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_RESPAWN) != 0 {
+            crate::plugin::respawn(region, id);
+        }
     }
 }
 

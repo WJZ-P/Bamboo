@@ -8,7 +8,14 @@ struct Listener(Api);
 
 impl Plugin for Listener {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
-        for kind in [abi::PLAYER_HURT, abi::PLAYER_DEATH] {
+        for kind in [
+            abi::PLAYER_HURT,
+            abi::PLAYER_DEATH,
+            abi::MOVE_BLOCK,
+            abi::MOVE_CHUNK,
+            abi::CHANGE_GAME_MODE,
+            abi::PLAYER_RESPAWN,
+        ] {
             reg.event(kind, abi::NORMAL, false, 0)?;
         }
         Ok(Self(reg.api()))
@@ -22,17 +29,38 @@ impl Plugin for Listener {
     fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
         let info = self.0.player(event.player)?;
         assert_eq!(self.0.player_name(event.player)?, "Guest");
-        assert_eq!(
-            self.0.inventory_slot(event.player, 0).err(),
-            Some(Status::UNAVAILABLE)
-        );
-        assert_eq!(
-            self.0
-                .read_block(info.dimension, abi::BlockPos::default())
-                .err(),
-            Some(Status::UNAVAILABLE)
-        );
+        if !matches!(event.data, EventData::PlayerRespawn(_)) {
+            assert_eq!(
+                self.0.inventory_slot(event.player, 0).err(),
+                Some(Status::UNAVAILABLE)
+            );
+            assert_eq!(
+                self.0
+                    .read_block(info.dimension, abi::BlockPos::default())
+                    .err(),
+                Some(Status::UNAVAILABLE)
+            );
+        }
         let sample = match event.data {
+            EventData::MoveBlock(e) => {
+                assert_eq!(info.x, e.from.x);
+                (abi::MOVE_BLOCK, e.to.x.floor() as i32)
+            }
+            EventData::MoveChunk(e) => {
+                event.set_cancelled(true);
+                (abi::MOVE_CHUNK, e.to.x.floor() as i32)
+            }
+            EventData::ChangeGameMode(e) => {
+                event.set_cancelled(true);
+                (abi::CHANGE_GAME_MODE, i32::from(e.proposed))
+            }
+            EventData::PlayerRespawn(e) => {
+                event.set_cancelled(true);
+                assert!(!event.cancelled());
+                assert_eq!(info.x, e.location.x);
+                self.0.inventory_slot(event.player, 0)?;
+                (abi::PLAYER_RESPAWN, e.location.dimension as i32)
+            }
             EventData::PlayerHurt(e) => {
                 if e.amount == 3.0 {
                     event.set_cancelled(true);
@@ -79,6 +107,24 @@ fn damage_can_be_refused_before_settlement_and_death_is_read_only() {
         p.permission_level = 4;
         p.is_op = true;
         p.health.invulnerable_time = 0;
+        h.request(&c, PlayRequest::unsigned_command("gamemode creative Guest"));
+        h.tick();
+        assert_eq!(h.player(&c).game_mode, GameMode::Survival);
+        let start = h.player(&c).position();
+        for x in [8.75, 12.5, 16.5] {
+            h.request(
+                &c,
+                PlayRequest::MovePlayer {
+                    position: Some(mc_bamboo_core::Vec3::new(x, start.y, start.z)),
+                    rotation: None,
+                    on_ground: true,
+                    horizontal_collision: false,
+                },
+            );
+            h.client_tick_end(&c);
+            h.tick();
+        }
+        assert_eq!(h.player(&c).position().x, 12.5);
         h.request(&c, PlayRequest::unsigned_command("damage Guest 3"));
         h.tick();
         assert_eq!(h.player(&c).health.health, 20.0);
@@ -92,14 +138,27 @@ fn damage_can_be_refused_before_settlement_and_death_is_read_only() {
         h.request(&c, PlayRequest::unsigned_command("kill Guest"));
         h.tick();
         assert!(h.player(&c).dead);
+        h.request(
+            &c,
+            PlayRequest::ClientCommand {
+                action: mc_bamboo_protocol::packet::play::ClientCommandKind::PerformRespawn,
+            },
+        );
+        h.tick();
+        assert!(!h.player(&c).dead);
         let generic = mc_bamboo_data::damage_type_id("minecraft:generic").unwrap();
         let kill = mc_bamboo_data::damage_type_id("minecraft:generic_kill").unwrap();
         assert_eq!(
             std::mem::take(&mut *EVENTS.lock().unwrap()),
             [
+                (abi::CHANGE_GAME_MODE, GameMode::Creative as i32),
+                (abi::MOVE_BLOCK, 12),
+                (abi::MOVE_BLOCK, 16),
+                (abi::MOVE_CHUNK, 16),
                 (abi::PLAYER_HURT, generic),
                 (abi::PLAYER_HURT, kill),
-                (abi::PLAYER_DEATH, kill)
+                (abi::PLAYER_DEATH, kill),
+                (abi::PLAYER_RESPAWN, 0)
             ]
         );
         h.shut_down();

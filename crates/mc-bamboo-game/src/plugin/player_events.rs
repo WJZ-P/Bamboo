@@ -146,3 +146,89 @@ pub(crate) fn death(
         },
     );
 }
+
+fn location(dim: DimId, pos: Vec3) -> abi::Location {
+    abi::Location {
+        dimension: dim.index() as u64,
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn crossing(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    to: Vec3,
+    mask: u64,
+) -> bool {
+    let from = location(p.dim, p.position());
+    let to = location(p.dim, to);
+    let player = handle(p.id);
+    if mask & (1 << abi::MOVE_BLOCK) != 0
+        && subject_event(
+            local,
+            now,
+            p,
+            abi::MoveBlock {
+                header: header::<abi::MoveBlock>(),
+                player,
+                from,
+                to,
+            },
+        )
+    {
+        return true;
+    }
+    mask & (1 << abi::MOVE_CHUNK) != 0
+        && p.chunk_pos() != mc_bamboo_core::ChunkPos::containing(to.x, to.z)
+        && subject_event(
+            local,
+            now,
+            p,
+            abi::MoveChunk {
+                header: header::<abi::MoveChunk>(),
+                player,
+                from,
+                to,
+            },
+        )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn respawn(r: &mut Region, id: PlayerId) {
+    let p = &r.players[&id];
+    dispatch(
+        r,
+        abi::PlayerRespawn {
+            header: header::<abi::PlayerRespawn>(),
+            player: handle(id),
+            location: location(p.dim, p.position()),
+        },
+    );
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn change_mode(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    proposed: u8,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::ChangeGameMode {
+            header: header::<abi::ChangeGameMode>(),
+            player: handle(p.id),
+            previous: p.game_mode as u8,
+            proposed,
+        },
+    )
+}
