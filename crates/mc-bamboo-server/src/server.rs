@@ -1054,6 +1054,7 @@ fn spawn_world(
     // registries once the save is open, and `World::run` keeps them bound until shutdown.
     thread::Builder::new()
         .name(WORLD_THREAD_NAME.to_owned())
+        .stack_size(mc_bamboo_game::WORLD_THREAD_STACK)
         .spawn(move || {
             let _stopped = stopped.drop_guard();
             if let Err(panic) = catch_unwind(AssertUnwindSafe(|| world(inbox))) {
