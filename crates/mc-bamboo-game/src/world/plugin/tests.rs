@@ -152,7 +152,7 @@ impl Plugin for Routing {
 }
 bamboo_plugin::export_plugin!(Routing, static_when = test);
 
-fn has_message(frames: &[Frame], text: &str) -> bool {
+pub(super) fn has_message(frames: &[Frame], text: &str) -> bool {
     let body = super::super::tests::body_of(crate::links::encode_frames(
         &mc_bamboo_protocol::packet::play::SystemChat {
             content: &mc_bamboo_protocol::text::Component::text(text),

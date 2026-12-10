@@ -30,6 +30,8 @@
 | `SignEdit` | 登记的编辑者提交的四行原文和面（背面 0，正面 1）。取消后保留原文字，结束本次编辑并同步告示牌。 |
 | `BucketFill`、`BucketEmpty` | 对流体源、可含水方块、细雪或生物桶放出进行检查，提供桶、使用的手、最终作用格的原状态及拟写状态。相邻格重试后才分发。取消后保留方块和桶，跳过桶的音效和生物放出。细雪桶放置先检查倒桶，再检查放置。 |
 
+`PlayerHurt` 在玩家岛受伤判定时提供伤害类型和原始量，取消走现有拒绝路径。`PlayerDeath` 在确认死亡、发出死亡消息前只读通知。两个回调都只借到受伤链路中的玩家资料，可通过 `run_on_player` 安排需要完整玩家岛的操作。并行实体近战已经排出的附带效果（如中毒、额外击退）目前可能在伤害被取消后仍然生效。并行近战拒绝路径的修复正在进行。
+
 监听器按优先级、插件装载序、插件内登记序执行。普通登记使用 `Registrar::event`。参数 `ignore_cancelled = true` 时跳过已经取消的事件。最后的 `Registrar::monitor` 在 SDK 层只收到只读事件。宿主只采纳普通监听器写回的取消位。嵌套最多八层。
 
 `Registrar::command("hello", 0, cookie)` 登记根字面量和可选的贪婪字符串参数。权限等级为 0 到 4。插件 `guard` 登记的命令也可写成 `/guard:hello`。遇到官方重名时使用带前缀的形式，插件间相同的短名由最先登记者取得。插件命令都在主控线程执行。玩家命令借用发起人的岛，控制台命令借用家岛，控制台的玩家句柄为零。`/plugins` 列出装载的插件。
@@ -42,6 +44,7 @@
 | --- | --- | --- | --- |
 | `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、插件命令、本岛任务 | 借到的岛 | 借到的岛 | 可用 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 借到的方块世界及其玩家视图 | 本岛玩家返回 `UNAVAILABLE` | 可用 |
+| `PlayerHurt`、`PlayerDeath` | 仅主体玩家资料；方块操作返回 `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | 可用 |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | 可用 |
 
 `inventory_slot(player, slot)` 和 `set_inventory_slot(player, slot, Item { id, count })` 使用玩家背包下标。0–8 是快捷栏，9–35 是主背包，36–39 从靴子到头盔，40 是副手。读取空格返回空气和数量 0。写入同种物品保留其组件并按实际堆叠上限检查数量。更换物品使用新物品的默认组件，合法写入同步到客户端。受限回调中可先读 `player(handle)?.uuid`，再用 `run_on_player` 排到完整玩家岛上下文。

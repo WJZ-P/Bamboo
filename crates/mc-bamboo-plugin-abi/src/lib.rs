@@ -70,9 +70,13 @@ impl Str {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = SIGN_EDIT as usize + 1;
+pub const EVENT_COUNT: usize = ITEM_PICKUP as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
-    kind >= PLAYER_CHAT && kind <= SIGN_EDIT
+    kind < EVENT_COUNT as u16
+        && !matches!(
+            kind,
+            PLAYER_JOIN | PLAYER_QUIT | PLAYER_DEATH | PLAYER_RESPAWN | CONTAINER_CLOSE
+        )
 }

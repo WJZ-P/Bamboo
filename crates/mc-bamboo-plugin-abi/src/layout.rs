@@ -64,3 +64,35 @@ record_layout!(UseEntity; header: EventHeader, player: Handle, dimension: Handle
 record_layout!(SignEdit; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, side: u8, first: Str, second: Str, third: Str, fourth: Str);
 
 record_layout!(Item; id: i32, count: i32);
+
+record_layout!(Location; dimension: Handle, x: f64, y: f64, z: f64);
+
+record_layout!(MoveBlock; header: EventHeader, player: Handle, from: Location, to: Location);
+
+record_layout!(MoveChunk; header: EventHeader, player: Handle, from: Location, to: Location);
+
+record_layout!(PlayerTeleport; header: EventHeader, player: Handle, from: Location, to: Location);
+
+record_layout!(ChangeDimension; header: EventHeader, player: Handle, from: Location, to: Location);
+
+record_layout!(PlayerRespawn; header: EventHeader, player: Handle, location: Location);
+
+record_layout!(ChangeGameMode; header: EventHeader, player: Handle, previous: u8, proposed: u8);
+
+record_layout!(PlayerDeath; header: EventHeader, player: Handle, damage_type: i32);
+
+record_layout!(PlayerHurt; header: EventHeader, player: Handle, damage_type: i32, amount: f32);
+
+record_layout!(FoodChange; header: EventHeader, player: Handle, previous: i32, proposed: i32);
+
+record_layout!(ExperienceChange; header: EventHeader, player: Handle, old_level: i32, old_progress: f32, level: i32, progress: f32);
+
+record_layout!(InventoryClick; header: EventHeader, player: Handle, container: i32, slot: i32, button: i32, input: i32);
+
+record_layout!(ContainerOpen; header: EventHeader, player: Handle, menu_type: i32);
+
+record_layout!(ContainerClose; header: EventHeader, player: Handle, container: i32);
+
+record_layout!(ItemDrop; header: EventHeader, player: Handle, item: i32, count: i32);
+
+record_layout!(ItemPickup; header: EventHeader, player: Handle, entity: i32, item: i32, count: i32);

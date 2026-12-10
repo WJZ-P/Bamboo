@@ -163,6 +163,36 @@ pub enum EventData<'a> {
     UseEntity(abi::UseEntity),
     /// 修改告示牌 / SignEdit.
     SignEdit(Handle, abi::BlockPos, u8, [&'a str; 4]),
+    /// 跨方块移动 / MoveBlock.
+    MoveBlock(abi::MoveBlock),
+    /// 跨区块移动 / MoveChunk.
+    MoveChunk(abi::MoveChunk),
+    /// 玩家传送 / PlayerTeleport.
+    PlayerTeleport(abi::PlayerTeleport),
+    /// 换维度 / ChangeDimension.
+    ChangeDimension(abi::ChangeDimension),
+    /// 玩家重生 / PlayerRespawn.
+    PlayerRespawn(abi::PlayerRespawn),
+    /// 切换游戏模式 / ChangeGameMode.
+    ChangeGameMode(abi::ChangeGameMode),
+    /// 玩家死亡 / PlayerDeath.
+    PlayerDeath(abi::PlayerDeath),
+    /// 玩家受伤 / PlayerHurt.
+    PlayerHurt(abi::PlayerHurt),
+    /// 饥饿变化 / FoodChange.
+    FoodChange(abi::FoodChange),
+    /// 经验变化 / ExperienceChange.
+    ExperienceChange(abi::ExperienceChange),
+    /// 点击物品栏 / InventoryClick.
+    InventoryClick(abi::InventoryClick),
+    /// 打开容器 / ContainerOpen.
+    ContainerOpen(abi::ContainerOpen),
+    /// 关闭容器 / ContainerClose.
+    ContainerClose(abi::ContainerClose),
+    /// 丢物品 / ItemDrop.
+    ItemDrop(abi::ItemDrop),
+    /// 捡物品 / ItemPickup.
+    ItemPickup(abi::ItemPickup),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -179,7 +209,14 @@ impl Event<'_> {
     }
     /// 设置可取消事件的取消位 / Change a cancellable event's flag.
     pub fn set_cancelled(&mut self, cancel: bool) {
-        if !matches!(self.data, EventData::Join | EventData::Quit) {
+        if !matches!(
+            self.data,
+            EventData::Join
+                | EventData::Quit
+                | EventData::PlayerDeath(_)
+                | EventData::PlayerRespawn(_)
+                | EventData::ContainerClose(_)
+        ) {
             self.cancelled = cancel;
         }
     }
@@ -258,6 +295,66 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
                     ],
                 ),
             )
+        }
+        abi::MOVE_BLOCK => {
+            let e = record!(abi::MoveBlock);
+            (e.player, EventData::MoveBlock(e))
+        }
+        abi::MOVE_CHUNK => {
+            let e = record!(abi::MoveChunk);
+            (e.player, EventData::MoveChunk(e))
+        }
+        abi::PLAYER_TELEPORT => {
+            let e = record!(abi::PlayerTeleport);
+            (e.player, EventData::PlayerTeleport(e))
+        }
+        abi::CHANGE_DIMENSION => {
+            let e = record!(abi::ChangeDimension);
+            (e.player, EventData::ChangeDimension(e))
+        }
+        abi::PLAYER_RESPAWN => {
+            let e = record!(abi::PlayerRespawn);
+            (e.player, EventData::PlayerRespawn(e))
+        }
+        abi::CHANGE_GAME_MODE => {
+            let e = record!(abi::ChangeGameMode);
+            (e.player, EventData::ChangeGameMode(e))
+        }
+        abi::PLAYER_DEATH => {
+            let e = record!(abi::PlayerDeath);
+            (e.player, EventData::PlayerDeath(e))
+        }
+        abi::PLAYER_HURT => {
+            let e = record!(abi::PlayerHurt);
+            (e.player, EventData::PlayerHurt(e))
+        }
+        abi::FOOD_CHANGE => {
+            let e = record!(abi::FoodChange);
+            (e.player, EventData::FoodChange(e))
+        }
+        abi::EXPERIENCE_CHANGE => {
+            let e = record!(abi::ExperienceChange);
+            (e.player, EventData::ExperienceChange(e))
+        }
+        abi::INVENTORY_CLICK => {
+            let e = record!(abi::InventoryClick);
+            (e.player, EventData::InventoryClick(e))
+        }
+        abi::CONTAINER_OPEN => {
+            let e = record!(abi::ContainerOpen);
+            (e.player, EventData::ContainerOpen(e))
+        }
+        abi::CONTAINER_CLOSE => {
+            let e = record!(abi::ContainerClose);
+            (e.player, EventData::ContainerClose(e))
+        }
+        abi::ITEM_DROP => {
+            let e = record!(abi::ItemDrop);
+            (e.player, EventData::ItemDrop(e))
+        }
+        abi::ITEM_PICKUP => {
+            let e = record!(abi::ItemPickup);
+            (e.player, EventData::ItemPickup(e))
         }
         _ => return Err(Status::INVALID),
     };

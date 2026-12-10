@@ -200,6 +200,9 @@ fn hurt_from_starvation(region: &mut Region, id: PlayerId) {
 /// The slice of region state the hurt path needs, so a mob's hit can run it from
 /// inside the entity loop where the region is already split up.
 pub(crate) struct HurtParts<'a> {
+    pub hook_mask: &'a u64,
+    pub plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
+    pub now: &'a i64,
     /// 玩家所在的维度（死亡地点 `LastDeathLocation` 带它）。
     ///
     /// The players' dimension (the `LastDeathLocation` carries it).
@@ -306,6 +309,9 @@ impl Region {
     pub(crate) fn hurt_parts(&mut self) -> HurtParts<'_> {
         let has_game_event_observers = self.has_game_event_observers();
         HurtParts {
+            hook_mask: &self.hook_mask,
+            plugins: &mut self.plugins,
+            now: &self.global.time.0,
             dim: self.dim,
             players: &mut self.players,
             links: &mut self.links,
@@ -698,6 +704,11 @@ fn accept_hit(
                     .holders_allow_damage(&victim_name, &attacker.name)
         });
     if harmless {
+        return None;
+    }
+    if *parts.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_HURT) != 0
+        && crate::plugin::hurt(parts, id, &source, amount)
+    {
         return None;
     }
     let player = parts.players.get_mut(&id)?;

@@ -137,6 +137,17 @@ macro_rules! records {
                 /// 待放置状态 / Proposed block state.
                 placed: Handle,
             });
+        record!(/// 维度和精确坐标 / Location.
+            Location {
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 横坐标 / X.
+                x: f64,
+                /// 高度 / Y.
+                y: f64,
+                /// 纵坐标 / Z.
+                z: f64,
+            });
         number!(/// 装桶 / BucketFill.
             BUCKET_FILL: u16 = 6);
         record!(/// 装桶 / Bucket Fill.
@@ -256,6 +267,203 @@ macro_rules! records {
                 third: Str,
                 /// 第四行 / Fourth.
                 fourth: Str,
+            });
+        number!(/// 跨方块移动 / MoveBlock.
+            MOVE_BLOCK: u16 = 12);
+        record!(/// 跨方块移动 / Move Block.
+            MoveBlock {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 出发位置 / From.
+                from: Location,
+                /// 目标位置 / To.
+                to: Location,
+            });
+        number!(/// 跨区块移动 / MoveChunk.
+            MOVE_CHUNK: u16 = 13);
+        record!(/// 跨区块移动 / Move Chunk.
+            MoveChunk {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 出发位置 / From.
+                from: Location,
+                /// 目标位置 / To.
+                to: Location,
+            });
+        number!(/// 玩家传送 / PlayerTeleport.
+            PLAYER_TELEPORT: u16 = 14);
+        record!(/// 玩家传送 / Player Teleport.
+            PlayerTeleport {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 出发位置 / From.
+                from: Location,
+                /// 目标位置 / To.
+                to: Location,
+            });
+        number!(/// 换维度 / ChangeDimension.
+            CHANGE_DIMENSION: u16 = 15);
+        record!(/// 换维度 / Change Dimension.
+            ChangeDimension {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 出发位置 / From.
+                from: Location,
+                /// 目标位置 / To.
+                to: Location,
+            });
+        number!(/// 玩家重生 / PlayerRespawn.
+            PLAYER_RESPAWN: u16 = 16);
+        record!(/// 玩家重生 / Player Respawn.
+            PlayerRespawn {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 位置 / Location.
+                location: Location,
+            });
+        number!(/// 切换游戏模式 / ChangeGameMode.
+            CHANGE_GAME_MODE: u16 = 17);
+        record!(/// 切换游戏模式 / Change Game Mode.
+            ChangeGameMode {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 原值 / Previous.
+                previous: u8,
+                /// 拟写值 / Proposed.
+                proposed: u8,
+            });
+        number!(/// 玩家死亡 / PlayerDeath.
+            PLAYER_DEATH: u16 = 18);
+        record!(/// 玩家死亡 / Player Death.
+            PlayerDeath {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 伤害类型编号 / Damage type.
+                damage_type: i32,
+            });
+        number!(/// 玩家受伤 / PlayerHurt.
+            PLAYER_HURT: u16 = 19);
+        record!(/// 玩家受伤 / Player Hurt.
+            PlayerHurt {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 伤害类型编号 / Damage type.
+                damage_type: i32,
+                /// 伤害量 / Amount.
+                amount: f32,
+            });
+        number!(/// 饥饿变化 / FoodChange.
+            FOOD_CHANGE: u16 = 20);
+        record!(/// 饥饿变化 / Food Change.
+            FoodChange {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 原值 / Previous.
+                previous: i32,
+                /// 拟写值 / Proposed.
+                proposed: i32,
+            });
+        number!(/// 经验变化 / ExperienceChange.
+            EXPERIENCE_CHANGE: u16 = 21);
+        record!(/// 经验变化 / Experience Change.
+            ExperienceChange {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 原等级 / Old level.
+                old_level: i32,
+                /// 原等级内进度 / Old progress.
+                old_progress: f32,
+                /// 等级 / Level.
+                level: i32,
+                /// 等级内进度 / Progress.
+                progress: f32,
+            });
+        number!(/// 点击物品栏 / InventoryClick.
+            INVENTORY_CLICK: u16 = 22);
+        record!(/// 点击物品栏 / Inventory Click.
+            InventoryClick {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 窗口编号 / Container.
+                container: i32,
+                /// 菜单格索引 / Slot.
+                slot: i32,
+                /// 按钮 / Button.
+                button: i32,
+                /// 点击类型 / Input.
+                input: i32,
+            });
+        number!(/// 打开容器 / ContainerOpen.
+            CONTAINER_OPEN: u16 = 23);
+        record!(/// 打开容器 / Container Open.
+            ContainerOpen {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 菜单类型 / Menu type.
+                menu_type: i32,
+            });
+        number!(/// 关闭容器 / ContainerClose.
+            CONTAINER_CLOSE: u16 = 24);
+        record!(/// 关闭容器 / Container Close.
+            ContainerClose {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 窗口编号 / Container.
+                container: i32,
+            });
+        number!(/// 丢物品 / ItemDrop.
+            ITEM_DROP: u16 = 25);
+        record!(/// 丢物品 / Item Drop.
+            ItemDrop {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 物品编号 / Item.
+                item: i32,
+                /// 物品数 / Count.
+                count: i32,
+            });
+        number!(/// 捡物品 / ItemPickup.
+            ITEM_PICKUP: u16 = 26);
+        record!(/// 捡物品 / Item Pickup.
+            ItemPickup {
+                /// 事件前缀 / Header.
+                header: EventHeader,
+                /// 发起玩家 / Player.
+                player: Handle,
+                /// 实体网络编号 / Entity.
+                entity: i32,
+                /// 物品编号 / Item.
+                item: i32,
+                /// 物品数 / Count.
+                count: i32,
             });
         callback!(/// 原生监听入口，user 是插件自己的不透明值 / Listener with an opaque plugin cookie.
             ListenerFn(event: *mut EventHeader, user: u64) -> Status);

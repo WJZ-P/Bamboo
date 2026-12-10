@@ -80,3 +80,69 @@ pub(crate) fn sign_edit(
         },
     )
 }
+
+fn subject_event<E: Event>(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    player: &Player,
+    mut event: E,
+) -> bool {
+    let Some(local) = local else { return false };
+    let mut call = Call {
+        access: Access::Subject(player),
+        now,
+        effects: Vec::new(),
+    };
+    unsafe {
+        local
+            .session
+            .hooks
+            .dispatch(&mut event, &mut call, local.lease.as_deref());
+    }
+    local.effects.extend(call.effects);
+    event.header().flags & abi::CANCELLED != 0
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn hurt(
+    parts: &mut crate::player_hurt::HurtParts<'_>,
+    id: PlayerId,
+    source: &mc_bamboo_blocks::entity::mob::DamageSource,
+    amount: f32,
+) -> bool {
+    let Some(p) = parts.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        parts.plugins,
+        *parts.now,
+        p,
+        abi::PlayerHurt {
+            header: header::<abi::PlayerHurt>(),
+            player: handle(id),
+            damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or(0),
+            amount,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn death(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    source: &mc_bamboo_blocks::entity::mob::DamageSource,
+) {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerDeath {
+            header: header::<abi::PlayerDeath>(),
+            player: handle(p.id),
+            damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or(0),
+        },
+    );
+}

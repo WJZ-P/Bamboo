@@ -165,3 +165,7 @@ mod tests;
 #[cfg(test)]
 #[path = "plugin/interaction_tests.rs"]
 mod interaction_tests;
+
+#[cfg(test)]
+#[path = "plugin/player_state_tests.rs"]
+mod player_state_tests;

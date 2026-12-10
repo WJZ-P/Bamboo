@@ -103,6 +103,7 @@ fn checked_pos(pos: abi::BlockPos) -> Result<BlockPos, Status> {
 enum Access<'a, 'w> {
     Global,
     Island(&'a mut Region),
+    Subject(&'a Player),
     Placing(
         &'a mut BlockWorld<'w>,
         DimId,
@@ -145,6 +146,7 @@ impl Call<'_, '_> {
             {
                 Ok((r, id))
             }
+            Access::Subject(p) if p.id == id => Err(Status::UNAVAILABLE),
             Access::Placing(world, ..) if world.level().player_view(id.0).is_some() => {
                 Err(Status::UNAVAILABLE)
             }
@@ -208,6 +210,9 @@ impl Context for Call<'_, '_> {
 
     fn player(&self, id: Handle) -> Result<(abi::PlayerInfo, &str), Status> {
         match &self.access {
+            Access::Subject(p) => {
+                (handle(p.id) == id).then(|| (player_info(p, p.dim), p.name.as_str()))
+            }
             Access::Global => None,
             Access::Island(r) => player_id(id)
                 .filter(|id| {
@@ -217,7 +222,7 @@ impl Context for Call<'_, '_> {
                         .is_none_or(|o| o.players.contains(id))
                 })
                 .and_then(|id| r.players.get(&id))
-                .map(|p| (player_info(p, r.dim), p.name.as_str())),
+                .map(|p| (player_info(p, p.dim), p.name.as_str())),
             Access::Placing(world, dim, names) => player_id(id).and_then(|id| {
                 let p = world.level().player_view(id.0)?;
                 let (high, low) = uuid::Uuid::from_bytes(p.uuid?).as_u64_pair();
@@ -285,6 +290,7 @@ impl Context for Call<'_, '_> {
             {
                 Some(u64::from(w.block_state(pos).0))
             }
+            Access::Subject(..) => return Err(Status::UNAVAILABLE),
             _ => None,
         }
         .ok_or(Status::NOT_OWNED)
@@ -322,6 +328,7 @@ impl Context for Call<'_, '_> {
             {
                 w.set_block(pos, BlockState(id), UPDATE_ALL);
             }
+            Access::Subject(..) => return Status::UNAVAILABLE,
             _ => return Status::NOT_OWNED,
         }
         Status::OK
