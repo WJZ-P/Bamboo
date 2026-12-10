@@ -2468,16 +2468,28 @@ fn a_cross_dimension_pearl_returns_its_online_owner_to_the_impact() {
         owner.health.damage_cooldown = 0;
         owner.motion.fall_distance = 19.0;
         let health = owner.health.health;
+        let origin = owner.position();
+        server
+            .world
+            .master
+            .global
+            .rules_mut()
+            .assign(mc_bamboo_data::gamerules::SPAWN_MOBS, "true");
+        server.world.publish_global();
         let region = region_holding(&mut server, DimId::Overworld, chunk);
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
         world.set_block(BlockPos::new(5, 63, 5), BlockState(blocks::STONE), 18);
         let id = world.spawn_entity(pearl);
+        // 32 组传送粒子后该种子的首个 nextFloat 小于 0.05。 / The first float after the portal particles rolls a mite.
+        world.with_entity_mut(id, &mut |e| {
+            e.random = mc_bamboo_blocks::entity::JavaRandom::new(10)
+        });
         world.tick_entities();
         assert!(world.entity(id).is_none());
         let effects = world.into_effects();
         crate::interaction::send_effects(region, None, &effects);
-        server.tick();
+        server.world.process_transits();
         assert_eq!(dim_of_player(&server, client.id), DimId::Overworld);
         let player = player_mut(&mut server, client.id);
         assert_eq!(player.position(), shot.position);
@@ -2486,6 +2498,22 @@ fn a_cross_dimension_pearl_returns_its_online_owner_to_the_impact() {
         assert_eq!(player.motion.fall_distance, 0.0);
         assert_eq!(player.motion.delta, Vec3::default());
         assert_eq!(player.portal.cooldown, 10);
+        let mites: Vec<_> = server
+            .world
+            .islands
+            .parked()
+            .flat_map(|i| {
+                i.region
+                    .entities
+                    .uids_of_type(mc_bamboo_data::registries::entity_type::ENDERMITE)
+                    .map(move |uid| (i.region.dim, i.region.entities.get(uid).unwrap()))
+            })
+            .collect();
+        assert_eq!(mites.len(), 1);
+        assert_eq!(
+            (mites[0].0, mites[0].1.position, mites[0].1.y_rot),
+            (DimId::Overworld, origin, 77.0)
+        );
     }
 }
 fn hovering_pearl(region: &mut Region, owner: &Client, position: Vec3) -> i32 {
@@ -2594,6 +2622,18 @@ fn remote_pearl_round_trips_through_logout_and_login() {
         .public_at(uid)
         .unwrap()
         .uuid;
+    run(
+        &mut server,
+        &client,
+        "data modify storage test:pearls saved set from entity @s ender_pearls",
+    );
+    let nbt = server
+        .world
+        .master
+        .global
+        .command_storage
+        .get("test:pearls");
+    let recorded = mc_bamboo_blocks::archive::field(&nbt, "saved").cloned();
     server.world.save_all_players();
     let auto = PlayerData::from_gzip(
         server
@@ -2605,6 +2645,9 @@ fn remote_pearl_round_trips_through_logout_and_login() {
     )
     .unwrap();
     assert_eq!(auto.ender_pearls.len(), 1);
+    assert!(
+        matches!(recorded,Some(mc_bamboo_nbt::Tag::List(ref tags)) if tags.len() == 1 && crate::ender_pearl::read_tag(&tags[0]).is_some_and(|(dim,row)| (dim,row.public.uuid) == (DimId::Overworld,uuid)))
+    );
     let (actual_dim, row) = crate::ender_pearl::read_tag(&auto.ender_pearls[0]).unwrap();
     assert_eq!(
         (actual_dim, row.public.uuid, row.public.position),
@@ -2693,4 +2736,49 @@ fn dead_remote_pearl_owner_uses_the_owner_rule_and_credits_state() {
             alive
         );
     }
+}
+
+#[test]
+fn removing_or_replacing_the_saved_owner_changes_the_pearl_registration() {
+    let (mut server, first) = precise_world();
+    let second = server.join_and_settle("Birch");
+    let uid = hovering_pearl(
+        region_of(&mut server, first.id),
+        &first,
+        Vec3::new(6.5, 145.0, 7.5),
+    );
+    server.tick();
+    let uuid = uuid::Uuid::from_bytes(
+        region_of(&mut server, first.id)
+            .entities
+            .public_at(uid)
+            .unwrap()
+            .uuid,
+    );
+    run(
+        &mut server,
+        &first,
+        &format!("data remove entity {uuid} Owner"),
+    );
+    assert!(
+        !player_mut(&mut server, first.id)
+            .ender_pearls
+            .contains(&uid)
+    );
+    let ints: Vec<_> = second
+        .uuid
+        .as_bytes()
+        .chunks_exact(4)
+        .map(|b| i32::from_be_bytes(b.try_into().unwrap()).to_string())
+        .collect();
+    run(
+        &mut server,
+        &first,
+        &format!("data merge entity {uuid} {{Owner:[I;{}]}}", ints.join(",")),
+    );
+    assert!(
+        player_mut(&mut server, second.id)
+            .ender_pearls
+            .contains(&uid)
+    );
 }

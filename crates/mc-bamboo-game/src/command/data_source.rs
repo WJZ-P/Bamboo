@@ -153,7 +153,7 @@ pub(crate) fn read_in(
     world: &impl crate::command::command_world::Dims,
     source: &Source,
 ) -> Result<Tag, &'static str> {
-    read(global, holder(world, source), source)
+    read_with(&global.command_storage, world, source)
 }
 
 /// 同 [`read_view`]，实体在拿着它的那一份里读。
@@ -163,7 +163,7 @@ pub(crate) fn read_view_in(
     world: &impl crate::command::command_world::Dims,
     source: &Source,
 ) -> Result<Tag, &'static str> {
-    read_view(&world.here().global, holder(world, source), source)
+    read_with(&world.here().global.command_storage, world, source)
 }
 
 /// 同 [`write`]，实体写进拿着它的那一份。
@@ -205,9 +205,10 @@ pub(crate) fn read_view(
 /// to build a whole global snapshot just to read the storage.
 fn read_with(
     storage: &CommandStorage,
-    region: &Region,
+    world: &impl crate::command::command_world::Dims,
     source: &Source,
 ) -> Result<Tag, &'static str> {
+    let region = holder(world, source);
     match source.kind {
         Kind::Storage => Ok(storage.get(source.storage.as_deref().unwrap_or(""))),
         Kind::Entity => {
@@ -219,7 +220,14 @@ fn read_with(
                 Target::Player(id) => region
                     .players
                     .get(&id)
-                    .map(crate::player_save::entity_tag)
+                    .map(|p| {
+                        let mut data = crate::player_save::runtime_player_data(p);
+                        data.ender_pearls = world
+                            .shares()
+                            .flat_map(|region| crate::ender_pearl::local_tags(region, p))
+                            .collect();
+                        crate::player_save::comparison_tag(p, data)
+                    })
                     .ok_or("argument.entity.notfound.entity"),
                 Target::World(uid) => {
                     let root = entity_row(region, uid).ok_or("argument.entity.notfound.entity")?;
@@ -281,6 +289,7 @@ pub(crate) fn write(
                     }
                 }
                 let region = world.holder_mut(target);
+                crate::ender_pearl::reload_owner(global, region, &row, &mut rebuilt);
                 let mut rebuilt = rebuilt.into_entity();
                 rebuilt.id = uid;
                 region.entities.with_mut(uid, |live| {

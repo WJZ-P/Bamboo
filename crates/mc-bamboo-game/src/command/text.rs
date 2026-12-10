@@ -399,13 +399,8 @@ fn nbt_source_tags(
     entries: &[(String, Tag)],
 ) -> Vec<Tag> {
     let command_source = source::of(region, source);
-    let read = |source_value: data_source::Source| {
-        let holder = match source_value.entity {
-            Some(entity) => region.holder(entity),
-            None => region.here(),
-        };
-        data_source::read_view(&region.here().global, holder, &source_value).ok()
-    };
+    let read =
+        |source_value: data_source::Source| data_source::read_view_in(region, &source_value).ok();
     let blank = || data_source::Source {
         kind: data_source::Kind::Storage,
         block: None,

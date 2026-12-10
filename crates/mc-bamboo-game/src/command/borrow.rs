@@ -614,6 +614,27 @@ impl Planner<'_> {
                 continue;
             };
             let candidates = self.note_candidates(source, selector);
+            for candidate in &candidates {
+                if let select::Target::Player(id) = candidate.target
+                    && let Some(player) = self
+                        .islands
+                        .get(candidate.island)
+                        .and_then(|i| i.region.players.get(&id))
+                    && !player.ender_pearls.is_empty()
+                {
+                    self.set.extend(
+                        self.islands
+                            .iter()
+                            .filter(|i| {
+                                player
+                                    .ender_pearls
+                                    .iter()
+                                    .any(|&uid| i.region.entities.public_at(uid).is_some())
+                            })
+                            .map(|i| i.id),
+                    );
+                }
+            }
             if edits
                 && key == "target"
                 && candidates.iter().any(|candidate| {

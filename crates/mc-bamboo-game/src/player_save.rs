@@ -31,7 +31,12 @@ use crate::{experience::Experience, player::Player};
 /// `DataVersion` that `PlayerDataStorage` adds. `RootVehicle` while riding is not written
 /// here, as it needs the whole vehicle tree.
 pub(crate) fn entity_tag(player: &Player) -> mc_bamboo_nbt::Tag {
-    let mut tag = runtime_player_data(player).encode();
+    comparison_tag(player, runtime_player_data(player))
+}
+
+/// 玩家比较标签还带有手持物品。 / Include the selected item when comparing player NBT.
+pub(crate) fn comparison_tag(player: &Player, data: PlayerData) -> mc_bamboo_nbt::Tag {
+    let mut tag = data.encode();
     if let mc_bamboo_nbt::Tag::Compound(entries) = &mut tag {
         entries.retain(|(key, _)| key != "DataVersion");
         let selected = player.inventory.held(mc_bamboo_core::Hand::Main);

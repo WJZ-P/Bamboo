@@ -88,6 +88,41 @@ pub(crate) fn register(region: &mut Region, id: PlayerId, pearl: i32) {
     }
 }
 
+/// 原地读 Owner 时更新运行时引用和登记；读档本身不续区块票。
+/// Update references and registration when reloading Owner, without refreshing the ticket.
+pub(crate) fn reload_owner(
+    global: &crate::global::Global,
+    region: &mut Region,
+    before: &EntityRow,
+    after: &mut EntityRow,
+) {
+    use mc_bamboo_blocks::entity::thrown_egg::PearlEvent;
+    if let (KindState::Egg(old), KindState::Egg(new)) = (&before.state.kind, &mut after.state.kind)
+        && new.kind == ThrowableKind::EnderPearl
+    {
+        new.keep_pearl_timer(old);
+        let id = new
+            .owner_uuid
+            .and_then(|uuid| global.player_with_uuid(uuid::Uuid::from_bytes(uuid)));
+        new.owner = id.map(|id| id.0);
+        if let KindPublic::Egg(public) = &mut after.public.kind {
+            public.owner = new.owner;
+        }
+        if old.owner_uuid != new.owner_uuid {
+            let uid = after.public.uid;
+            let event = match new.owner_uuid.filter(|_| id.is_some()) {
+                Some(owner) => PearlEvent::Register {
+                    uid,
+                    owner,
+                    chunk: after.public.chunk_position(),
+                },
+                None => PearlEvent::Remove(uid),
+            };
+            region.entities.pearl_events.push(event);
+        }
+    }
+}
+
 /// `ThrownEnderpearl.onRemoval`：注销一枚珍珠。
 pub(crate) fn unregister(region: &mut Region, owner: [u8; 16], pearl: i32) {
     for player in region.players.values_mut() {
@@ -232,15 +267,23 @@ pub(crate) fn remove_on_leave(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// 读取这份实体表里玩家登记的活珠。 / Read the player's registered live pearls in this entity table.
+pub(crate) fn local_tags<'a>(
+    region: &'a Region,
+    player: &'a crate::player::Player,
+) -> impl Iterator<Item = Tag> + 'a {
+    player.ender_pearls.iter().filter_map(move |&uid| {
+        let entity = region.entities.get(uid)?;
+        save_tag(region.dim, &entity.split())
+    })
+}
+
 /// 保存前刷新这名玩家的 `ender_pearls` 快照。
 ///
 /// Refresh one player's `ender_pearls` snapshot before saving.
 pub(crate) fn refresh_snapshot(region: &mut Region, id: PlayerId, mut tags: Vec<Tag>) {
     if let Some(player) = region.players.get(&id) {
-        tags.extend(player.ender_pearls.iter().filter_map(|&uid| {
-            let entity = region.entities.get(uid)?;
-            save_tag(region.dim, &entity.split())
-        }));
+        tags.extend(local_tags(region, player));
     }
     if let Some(player) = region.players.get_mut(&id) {
         player.saved_ender_pearls = tags;

@@ -202,6 +202,11 @@ impl ThrownEgg {
         self.ticket_timer = 0;
     }
 
+    /// 原地读实体标签保留未序列化的计时器。 / Reloading an existing entity preserves its unsaved timer.
+    pub fn keep_pearl_timer(&mut self, previous: &Self) {
+        self.ticket_timer = previous.ticket_timer;
+    }
+
     fn ticket_due(&mut self, crossed_chunk: bool) -> bool {
         self.ticket_timer -= 1;
         if self.ticket_timer <= 0 || crossed_chunk {
