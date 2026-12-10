@@ -6095,7 +6095,7 @@ public final class Probe {
             if (!commandTreeChecked) {
                 commandTreeChecked = true;
                 check("commands: the client accepted the command tree", !commands.getRoot().getChildren().isEmpty());
-                if ("1".equals(System.getenv("BAMBOO_PROBE_WARP"))) {
+                if (sessionUrl == null && "1".equals(System.getenv("BAMBOO_PROBE_WARP"))) {
                     checkWarpTree();
                 }
             }

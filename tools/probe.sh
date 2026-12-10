@@ -57,6 +57,7 @@
 #   JAVA        java 可执行文件（默认 $JAVA_HOME/bin/java 或 PATH 里的 java）
 #   KEEP        非空时保留临时目录（含各次的 server.log / probe.log）
 #   PORT2       --loaded 第二遍的端口（默认 <端口>+1）
+#   PROBE_PLUGIN_WARP=1  装载 warp 示例并核对客户端命令树
 #   SEED_RADIUS seed-world 的半径（默认 8，覆盖视距 8 的跟踪范围）
 #   PROBE_ISLAND_THREADS  岛的 tick 线程数（默认 0 = 精确模式）；default = 用服务端缺省
 #   PROBE_ISLANDS         多岛：默认 0（精确模式），1 打开；default = 用服务端缺省
