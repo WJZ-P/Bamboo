@@ -859,6 +859,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("item_fire")) {
                 cases += playItemFire(official, out, only);
             }
+            if (only == null || only.startsWith("item_freeze")) {
+                cases += playItemFreeze(official, out, only);
+            }
             if (only == null || only.startsWith("rider_splash")) {
                 cases += playRiderSplash(official, out, only);
             }
@@ -17564,6 +17567,70 @@ public final class MobOracle {
             } finally {
                 setRule(official, GameRules.MOB_GRIEFING, previousGrief);
             }
+        }
+        return cases;
+    }
+
+    /**
+     * 掉落物在细雪中冻结到上限。把细雪换成空气，确认冻结不会随时间消退，再换成火或岩浆。
+     * An item freezes to the cap, retains its ticks after the snow is removed, then thaws
+     * on contact with fire or lava.
+     */
+    private static int playItemFreeze(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("item_freeze_fire", "item_freeze_lava")) {
+            if (only != null && !name.startsWith(only)) continue;
+            List<Integer> entityEvents = new ArrayList<>();
+            FakeLevel level = singleEntityLevel(official, entityEvents);
+            BlockPos pos = new BlockPos(0, 64, 0);
+            boolean lava = name.endsWith("_lava");
+            BlockState heat = (lava ? Blocks.LAVA : Blocks.FIRE).defaultBlockState();
+            // 岩浆放到脚下，让物品靠这一刻的移动接触表面。
+            // The item reaches the lava below from outside it during the move.
+            BlockPos heatPos = lava ? pos.below() : pos;
+            level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+            level.blocks.put(pos.asLong(), Blocks.POWDER_SNOW.defaultBlockState());
+            String blocks = blockArray(level.blocks);
+            var entity = new net.minecraft.world.entity.item.ItemEntity(
+                    level, 0.5, 64.0, 0.5, new ItemStack(Items.STONE), 0.0, 0.0, 0.0);
+            entity.setId(FIRST_ID);
+            setRandom(entity, 11L);
+            entity.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+            entity.setPickUpDelay(40);
+            level.tracked.add(entity);
+            List<Integer> frozen = new ArrayList<>();
+            JsonArray changes = new JsonArray();
+            int extinguish = BuiltInRegistries.SOUND_EVENT.getId(net.minecraft.sounds.SoundEvents.GENERIC_EXTINGUISH_FIRE);
+            int[] thawSounds = {0};
+            String frames = singleEntityFrames(level, entity, lava ? 148 : 145, entityEvents, e -> {
+                frozen.add(e.getTicksFrozen());
+                BlockState next = switch (frozen.size()) {
+                    case 142 -> Blocks.AIR.defaultBlockState();
+                    case 144 -> heat;
+                    default -> null;
+                };
+                if (next != null) {
+                    BlockPos at = next == heat ? heatPos : pos;
+                    level.blocks.put(at.asLong(), next);
+                    changes.add(spawnInts(frozen.size() + 1, at.getX(), at.getY(), at.getZ(), Block.getId(next)));
+                }
+                for (long[] sound : level.soundLog) {
+                    if (sound[0] == extinguish) thawSounds[0]++;
+                }
+            });
+            if (frozen.get(0) != 1 || frozen.get(141) != 140 || frozen.get(143) != 140
+                    || frozen.getLast() != 0 || thawSounds[0] != 1) {
+                throw new IllegalStateException(name + ": final frozen ticks " + frozen.getLast()
+                        + ", thaw sounds " + thawSounds[0] + ", position " + entity.position());
+            }
+            out.write("{\"type\":\"fluidEntity\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks + ",\"blockChanges\":" + changes
+                    + ",\"spawn\":[1,0.5,64.0,0.5,0,0,0,0]"
+                    + ",\"frozen\":" + frozen.toString().replace(" ", "")
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
         }
         return cases;
     }

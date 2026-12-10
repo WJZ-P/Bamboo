@@ -45,6 +45,10 @@ pub(super) struct HoneyCase {
     first_id: i32,
     start_time: i64,
     blocks: Vec<[i32; 4]>,
+    /// 在该刻之前替换的方块，格式为 `[刻, x, y, z, 状态]`。
+    /// Block replacements before a tick, as `[tick, x, y, z, state]`.
+    #[serde(default)]
+    block_changes: Vec<[i32; 5]>,
     /// `[种类, x, y, z, dx, dy, dz, 静音]`：种类 0 盔甲架、1 物品、2 TNT、3 矿车、4 船、5 末影之眼。
     ///
     /// `[kind, x, y, z, dx, dy, dz, silent]`: kind 0 armor stand, 1 item, 2 TNT, 3 minecart,
@@ -59,6 +63,10 @@ pub(super) struct HoneyCase {
     /// `item_fire_*`：每刻结束时的剩余着火刻数。 / `item_fire_*`: remaining fire ticks after each tick.
     #[serde(default)]
     fire: Option<Vec<i32>>,
+    /// 每刻的冻结值，和存档的 `TicksFrozen` 比。
+    /// Frozen ticks per tick, compared against the saved `TicksFrozen`.
+    #[serde(default)]
+    frozen: Option<Vec<i32>>,
     /// `rider_splash_*`：划船的玩家。 / `rider_splash_*`: the player paddling the boat.
     #[serde(default)]
     rider: Option<RiderCase>,
@@ -210,6 +218,13 @@ impl Report {
         for (index, expected) in case.frames.iter().enumerate() {
             let tick = index as i64 + 1;
             ticks.set_time(case.start_time + tick);
+            for &[at, x, y, z, state] in &case.block_changes {
+                if i64::from(at) == tick {
+                    level
+                        .blocks
+                        .insert(BlockPos::new(x, y, z), BlockState(state as u32));
+                }
+            }
             let effects = {
                 let mut world = World::new(&mut level, &mut ticks);
                 if let Some(kept) = world.tick_one_entity_kept(uid) {
@@ -320,6 +335,41 @@ impl Report {
                     ));
                 }
             }
+            if let Some(frozen) = &case.frozen {
+                use mc_bamboo_blocks::archive;
+                use mc_bamboo_game::entity_tracking::{Snapshot, pairing_metadata};
+                use mc_bamboo_protocol::packet::play::EntityData;
+
+                let (stored, synced, reloaded) = entity.as_ref().map_or((0, 0, 0), |entity| {
+                    let row = entity.clone().split();
+                    let tag =
+                        archive::write_entity(&row).expect("the scenario entity can be saved");
+                    let stored = match archive::field(&tag, "TicksFrozen") {
+                        Some(mc_bamboo_nbt::Tag::Int(ticks)) => *ticks,
+                        _ => 0,
+                    };
+                    let frozen_data = |row: &mc_bamboo_blocks::entity::EntityRow| {
+                        pairing_metadata(&Snapshot::of(&row.public))
+                            .into_iter()
+                            .find_map(|data| match data {
+                                EntityData::TicksFrozen(ticks) => Some(ticks),
+                                _ => None,
+                            })
+                            .unwrap_or_default()
+                    };
+                    let restored = archive::read_entity(&tag, entity.id)
+                        .expect("the saved entity can be decoded")
+                        .expect("the saved entity type exists");
+                    (stored, frozen_data(&row), frozen_data(&restored))
+                });
+                if frozen.get(index) != Some(&stored) || stored != synced || stored != reloaded {
+                    self.mismatch(format!(
+                        "{} tick {tick}: official frozen ticks {:?}, bamboo saved {stored}, synced {synced}, reloaded {reloaded}",
+                        case.name,
+                        frozen.get(index)
+                    ));
+                }
+            }
             let ours = HoneyFrame {
                 entity: row,
                 sounds: sounds_heard,
@@ -327,7 +377,12 @@ impl Report {
                 game_events,
                 level_seed: level.random.source().seed(),
             };
-            slid |= if case.name.starts_with("item_fire") || case.rider.is_some() {
+            slid |= if case.frozen.is_some() {
+                let extinguish = i64::from(sounds::sound_event(
+                    "minecraft:entity.generic.extinguish_fire",
+                ));
+                expected.sounds.iter().any(|sound| sound[0] == extinguish)
+            } else if case.name.starts_with("item_fire") || case.rider.is_some() {
                 // 官方一侧已经查过这一族的覆盖（`playItemFire`），这里只要它跑过。
                 // The official side checked this family's coverage (`playItemFire`).
                 true

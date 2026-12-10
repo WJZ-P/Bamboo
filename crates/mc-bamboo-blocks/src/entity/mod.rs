@@ -690,6 +690,9 @@ pub struct Entity {
     /// 最近一次 baseTick 发布的着火标志。
     /// Burning flag published by the latest base tick.
     pub(crate) shared_burning: bool,
+    /// 共用方块接触路径上的非活体冻结值。
+    /// Non-living frozen ticks in the shared block-contact path.
+    pub(crate) ticks_frozen: i32,
     /// 这个实体自己的随机源，官方的 `this.random`。
     pub random: JavaRandom,
     /// `yRot`。物品构造时取一次，配对时发给客户端。
@@ -770,6 +773,7 @@ impl Entity {
             sync_position: false,
             outside_sync: OutsideSync::default(),
             shared_burning: false,
+            ticks_frozen: 0,
             random: JavaRandom::new(ENTITY_RANDOM_SEED),
             y_rot: 0.0,
             first_tick: true,

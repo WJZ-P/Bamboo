@@ -173,6 +173,9 @@ pub struct EntityPublic {
     /// 最近一次 baseTick 发布的着火标志。
     /// Burning flag published by the latest base tick.
     pub shared_burning: bool,
+    /// 共用方块接触路径上的非活体冻结值。
+    /// Non-living frozen ticks in the shared block-contact path.
+    pub ticks_frozen: i32,
     /// `Entity.vehicle`：这一刻开始时骑着的载具；别的实体只看得到这份快照。
     ///
     /// `Entity.vehicle` at the start of this tick; other entities only see this
@@ -970,6 +973,7 @@ impl EntityRow {
             sync_position: public.sync_position,
             outside_sync: public.outside_sync,
             shared_burning: public.shared_burning,
+            ticks_frozen: public.ticks_frozen,
             random: state.random,
             y_rot: public.yaw,
             first_tick: state.first_tick,
@@ -1151,6 +1155,7 @@ impl Entity {
             sync_position: public.sync_position,
             outside_sync: public.outside_sync,
             shared_burning: public.shared_burning,
+            ticks_frozen: public.ticks_frozen,
             random: state.random,
             y_rot: public.yaw,
             first_tick: state.first_tick,
@@ -1366,6 +1371,7 @@ impl Entity {
                 sync_position: self.sync_position,
                 outside_sync: self.outside_sync,
                 shared_burning: self.shared_burning,
+                ticks_frozen: self.ticks_frozen,
                 vehicle: self.vehicle,
                 boarding_cooldown: self.boarding_cooldown,
             },
