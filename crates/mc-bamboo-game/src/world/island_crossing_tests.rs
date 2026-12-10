@@ -9,7 +9,10 @@
 //! single-island world bit for bit; a teleport that changes islands lands a
 //! tick later (plan 4.3) and is checked through invariants.
 
-use mc_bamboo_protocol::packet::play::PlayRequest;
+use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+use mc_bamboo_core::DimId;
+use mc_bamboo_data::packets::play::clientbound;
+use mc_bamboo_protocol::{codec::Reader, packet::play::PlayRequest};
 use mc_bamboo_world::director::RegionId;
 
 use super::{
@@ -863,4 +866,242 @@ fn riding_a_mount_on_another_island_moves_the_rider_there() {
             "马和骑手在同一个岛上"
         );
     });
+}
+
+/// 牛跨岛和同岛的往返都按落点移除、添加和同步。
+///
+/// Cross-island and same-island trips both pair and sync the cow at its destination.
+#[test]
+fn cross_island_teleport_replaces_a_cows_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            let far = h.join_and_settle("FarKeeper");
+            h.move_to(&far, 452.5, 8.5);
+            h.receive_all_chunks(&far);
+            assert_eq!(
+                h.world.islands.island_of_player(new.id),
+                h.world.islands.island_of_player(far.id)
+            );
+            let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
+            assert!(entity_packets(&new, uid).is_empty());
+            assert!(entity_packets(&far, uid).is_empty());
+
+            for (previous, next, command) in [
+                (&old, &new, format!("tp {uuid} AwayKeeper")),
+                (&new, &far, format!("tp {uuid} FarKeeper")),
+                (&far, &new, format!("tp {uuid} AwayKeeper")),
+                (
+                    &new,
+                    &old,
+                    "execute as @e[type=minecraft:cow] run tp @s Keeper".to_owned(),
+                ),
+            ] {
+                h.request(&old, PlayRequest::unsigned_command(command.clone()));
+                assert_viewer_transfer(&mut h, uid, previous, next, &command);
+            }
+            h.shut_down();
+        }
+    });
+}
+
+/// `spreadplayers` 和重读实体的 `Pos` 也能把观察者留在切口另一边。
+///
+/// Both `spreadplayers` and reloading an entity's `Pos` can leave viewers across the cut.
+#[test]
+fn spread_and_data_commands_reassign_entity_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
+
+            let spread = format!("spreadplayers 408.5 8.5 0 1 false {uuid}");
+            h.request(&old, PlayRequest::unsigned_command(spread.clone()));
+            assert_viewer_transfer(&mut h, uid, &old, &new, &spread);
+
+            let position = h.player(&old).position();
+            let data = format!(
+                "data merge entity {uuid} {{Pos:[{}d,{}d,{}d]}}",
+                position.x, position.y, position.z,
+            );
+            h.request(&old, PlayRequest::unsigned_command(data.clone()));
+            assert_viewer_transfer(&mut h, uid, &new, &old, &data);
+            h.shut_down();
+        }
+    });
+}
+
+/// 换维度时在离境侧移除，目的维度在到达后配对。
+///
+/// A dimension change removes on departure and pairs again in the destination dimension.
+#[test]
+fn cross_dimension_teleport_replaces_a_cows_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            h.request(
+                &old,
+                PlayRequest::unsigned_command(
+                    "execute in minecraft:the_nether run tp AwayKeeper 24.5 100 8.5".to_owned(),
+                ),
+            );
+            for _ in 0..32 {
+                h.tick();
+                let player = h.player(&new);
+                if player.dim == DimId::Nether {
+                    let position = player.position();
+                    h.request(
+                        &new,
+                        PlayRequest::AcceptTeleportation {
+                            id: player.teleport.latest_id,
+                            x: position.x,
+                            y: position.y,
+                            z: position.z,
+                            yaw: player.yaw,
+                            pitch: player.pitch,
+                        },
+                    );
+                    break;
+                }
+            }
+            h.load_player(&new);
+            h.receive_all_chunks(&new);
+            assert_eq!(h.player(&new).dim, DimId::Nether);
+            let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
+            assert!(entity_packets(&new, uid).is_empty());
+
+            let command = format!("tp {uuid} AwayKeeper");
+            h.request(&old, PlayRequest::unsigned_command(command.clone()));
+            assert_viewer_transfer(&mut h, uid, &old, &new, &command);
+            assert!(h.player_region(&old).entities.public_at(uid).is_none());
+            h.shut_down();
+        }
+    });
+}
+
+fn tracking_islands(threads: usize) -> (Harness, Client, Client) {
+    let mut h = Harness::new_islands(2, threads);
+    let old = h.join_and_settle("Keeper");
+    let new = h.join_and_settle("AwayKeeper");
+    h.move_to(&new, 408.5, 8.5);
+    h.receive_all_chunks(&new);
+    assert_ne!(
+        h.world.islands.island_of_player(old.id),
+        h.world.islands.island_of_player(new.id)
+    );
+    h.player_region(&old)
+        .players
+        .get_mut(&old.id)
+        .unwrap()
+        .permission_level = 4;
+    // 另一个岛也有实体，令传送的规划借两边的实体表。
+    // Put an entity on the other island too so teleport planning borrows both stores.
+    let there = h.player(&new).position();
+    h.player_region(&new)
+        .entities
+        .spawn(Entity::by_mob_type(MobType::Pig, there));
+    (h, old, new)
+}
+
+fn spawn_tracked_cow(h: &mut Harness, viewer: &Client) -> (i32, uuid::Uuid) {
+    let from = h.player(viewer).position();
+    let mut cow = Entity::cow(from);
+    cow.with_mob(|_, mob| {
+        mob.no_ai = true;
+        mob.no_gravity = true;
+    });
+    let uid = h.player_region(viewer).entities.spawn(cow);
+    let uuid = uuid::Uuid::from_bytes(
+        h.player_region(viewer)
+            .entities
+            .public_at(uid)
+            .unwrap()
+            .uuid,
+    );
+    for _ in 0..4 {
+        h.tick();
+    }
+    let packets = entity_packets(viewer, uid);
+    assert_eq!(packets.first(), Some(&clientbound::ADD_ENTITY));
+    assert_eq!(
+        h.player_region(viewer).entity_tracking.seen_by(uid),
+        [viewer.id]
+    );
+    (uid, uuid)
+}
+
+fn assert_viewer_transfer(
+    h: &mut Harness,
+    uid: i32,
+    previous: &Client,
+    next: &Client,
+    command: &str,
+) {
+    for _ in 0..8 {
+        h.tick();
+    }
+    let previous_packets = entity_packets(previous, uid);
+    let next_packets = entity_packets(next, uid);
+    assert_eq!(
+        previous_packets,
+        [clientbound::REMOVE_ENTITIES],
+        "{command}, destination packets: {next_packets:?}"
+    );
+    assert_eq!(
+        next_packets.first(),
+        Some(&clientbound::ADD_ENTITY),
+        "{command}"
+    );
+    assert!(
+        next_packets[1..].iter().copied().all(is_position_sync),
+        "{command}"
+    );
+    for _ in 0..3 {
+        let region = h.player_region(next);
+        assert_eq!(region.entity_tracking.seen_by(uid), [next.id], "{command}");
+        region
+            .entities
+            .with_mut(uid, |entity| entity.position.x += 0.5)
+            .expect("实体在目的地岛上");
+        for _ in 0..4 {
+            h.tick();
+        }
+        assert!(entity_packets(previous, uid).is_empty(), "{command}");
+        let packets = entity_packets(next, uid);
+        assert!(
+            !packets.is_empty() && packets.into_iter().all(is_position_sync),
+            "{command}"
+        );
+    }
+}
+
+fn is_position_sync(id: i32) -> bool {
+    matches!(
+        id,
+        clientbound::MOVE_ENTITY_POS
+            | clientbound::MOVE_ENTITY_POS_ROT
+            | clientbound::ENTITY_POSITION_SYNC
+    )
+}
+
+fn entity_packets(client: &Client, uid: i32) -> Vec<i32> {
+    client
+        .take_frames()
+        .into_iter()
+        .filter_map(|frame| {
+            let mut body = Reader::new(&frame.body);
+            match frame.id {
+                clientbound::REMOVE_ENTITIES => {
+                    let count = body.varint().unwrap();
+                    (0..count)
+                        .any(|_| body.varint().unwrap() == uid)
+                        .then_some(frame.id)
+                }
+                id if id == clientbound::ADD_ENTITY || is_position_sync(id) => {
+                    (body.varint().unwrap() == uid).then_some(id)
+                }
+                _ => None,
+            }
+        })
+        .collect()
 }
