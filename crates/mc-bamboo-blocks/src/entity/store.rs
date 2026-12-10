@@ -3710,16 +3710,7 @@ impl EntityStore {
     /// tick 期间取出一行。取出的行不在表里，别的实体读不到它，和现在的 `take` 一致；
     /// 生物的 `Box<MobPublic>` 留在 `taken` 里，等 `put` 时原地刷新复用。
     pub fn take(&mut self, uid: EntityUid) -> Option<Entity> {
-        let row = self.index.remove(&uid)?;
-        self.unindex_sub(uid, row);
-        let entry = self.slots[row].take()?;
-        self.chunk_index_remove(uid, entry.public.chunk_position());
-        self.grid_remove(row, &entry.public);
-        if !self.watched_sections.is_empty() {
-            // 只记旧状态；站住的实体不该在每刻 tick 里把自己的漏斗吵醒。
-            self.taken_snapshots
-                .insert(uid, Self::watch_facts(&entry.public));
-        }
+        let (row, entry) = self.take_tick_row(uid)?;
         let (entity, mob_public) = entry.into_entity_reusing();
         self.taken.insert(
             uid,
@@ -3730,6 +3721,40 @@ impl EntityStore {
             },
         );
         Some(entity)
+    }
+
+    /// 转换命令已持有完整原实体，只摘下表中留给它的槽。保留 UUID 和骑乘关系供串行落地。
+    /// The conversion owns the computed entity. Reserve its old slot and links until serial commit.
+    pub(crate) fn take_computed_conversion(&mut self, uid: EntityUid) -> Option<ChunkPos> {
+        let (row, entry) = self.take_tick_row(uid)?;
+        let chunk = entry.public.chunk_position();
+        let mob_public = match entry.public.kind {
+            KindPublic::Mob(mob) => Some(mob),
+            _ => None,
+        };
+        self.taken.insert(
+            uid,
+            TakenSlot {
+                row,
+                uuid: entry.public.uuid,
+                mob_public,
+            },
+        );
+        Some(chunk)
+    }
+
+    fn take_tick_row(&mut self, uid: EntityUid) -> Option<(usize, EntityRow)> {
+        let row = self.index.remove(&uid)?;
+        self.unindex_sub(uid, row);
+        let entry = self.slots[row].take()?;
+        self.chunk_index_remove(uid, entry.public.chunk_position());
+        self.grid_remove(row, &entry.public);
+        if !self.watched_sections.is_empty() {
+            // 只记旧状态；站住的实体不该在每刻 tick 里把自己的漏斗吵醒。
+            self.taken_snapshots
+                .insert(uid, Self::watch_facts(&entry.public));
+        }
+        Some((row, entry))
     }
 
     /// 为精确驱动正在 tick 的攻击者保留玩家死亡通知。
