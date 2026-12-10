@@ -647,7 +647,8 @@ fn entity_rules_reward_the_killer_and_count_on_the_victims_island() {
     use crate::world::{PlayRequest, tests::Harness};
     use mc_bamboo_blocks::entity::{Entity, mob::MobType};
     for threads in [0, 2] {
-        let mut h = Harness::new_islands(2, threads);
+        let tmp = crate::world::tests::D6TempDir::new("entity-rules-reward");
+        let mut h = Harness::new_islands_with_save(2, &tmp.0, threads);
         if let Some(s) = h.world.plugins.take() {
             s.hooks.disable();
             h.world.master.global.plugin_timers = Default::default();
@@ -701,5 +702,49 @@ fn entity_rules_reward_the_killer_and_count_on_the_victims_island() {
             assert!(super::tests::has_message(&client.take_frames(), expected));
         }
         h.shut_down();
+        drop(h);
+        let dir = mc_bamboo_storage::world_dir::WorldDir::new(&tmp.0);
+        let bytes = std::fs::read(dir.player_dat(&guest.uuid.to_string())).unwrap();
+        let mut reopened = Harness::new_loaded_with_save(2, &tmp.0);
+        if let Some(s) = reopened.world.plugins.take() {
+            s.hooks.disable();
+            reopened.world.master.global.plugin_timers = Default::default();
+        }
+        let mut loader = mc_bamboo_plugin::Loader::default();
+        unsafe {
+            loader
+                .register(
+                    "entity_rules",
+                    std::path::Path::new("."),
+                    guard::entity_rules::bamboo_plugin_v1(),
+                )
+                .unwrap();
+        }
+        reopened
+            .world
+            .install_plugins(loader.freeze().unwrap(), true);
+        let player = reopened.join_uuid_with_data("Guest", guest.uuid, Some(bytes));
+        reopened.receive_all_chunks(&player);
+        let reward = reopened
+            .player(&player)
+            .inventory
+            .slots
+            .iter()
+            .find(|item| item.item == mc_bamboo_data::items::EMERALD)
+            .unwrap()
+            .patch();
+        use mc_bamboo_data::registries::data_component_type as c;
+        use mc_bamboo_protocol::components::ComponentValue;
+        assert!(matches!(reward.get(c::LORE),Some(ComponentValue::Lore(lines)) if lines.len()==1));
+        assert!(
+            matches!(reward.get(c::CUSTOM_DATA),Some(ComponentValue::CustomData(fields)) if fields.contains(&("PublicBukkitValues".into(),mc_bamboo_nbt::Tag::Compound(vec![("entity_rules:reward".into(),mc_bamboo_nbt::Tag::Byte(1))]))))
+        );
+        reopened.request(&player, PlayRequest::unsigned_command("islandkills"));
+        reopened.tick();
+        assert!(super::tests::has_message(
+            &player.take_frames(),
+            "Player kills: 1"
+        ));
+        reopened.shut_down();
     }
 }
