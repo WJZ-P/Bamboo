@@ -70,7 +70,6 @@ impl HealthSync {
 /// 独立推进健康的夹具没有后续的方块效果阶段。
 ///
 /// The isolated health fixtures run without a later block effects phase.
-#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn tick(region: &mut Region) {
     tick_inner(region, |_| false);
 }
