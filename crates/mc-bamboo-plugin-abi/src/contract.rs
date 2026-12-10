@@ -3,7 +3,7 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 0);
         number!(/// 实验期要求完全相同的小版本 / Exact-match experimental minor version.
-            ABI_MINOR: u16 = 0);
+            ABI_MINOR: u16 = 1);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
@@ -140,9 +140,77 @@ macro_rules! records {
         callback!(/// 原生监听入口，user 是插件自己的不透明值 / Listener with an opaque plugin cookie.
             ListenerFn(event: *mut EventHeader, user: u64) -> Status);
         callback!(/// 在当前回调的插件名下写日志 / Log under the active plugin's target.
-            LogFn(level: u8, text: Str) -> ());
+            LogFn(level: u8, text: Str) -> Status);
         callback!(/// 只能从 on_load 登记 / Register during on_load only.
             ListenFn(kind: u16, priority: u8, flags: u8, call: Option<ListenerFn>, user: u64) -> Status);
+        record!(/// 玩家 UUID，按网络字节序拆成两个数。 / Player UUID as two big-endian words.
+            Uuid {
+                /// 高位 / High word.
+                high: u64,
+                /// 低位 / Low word.
+                low: u64,
+            });
+        record!(/// 回调时的玩家状态。 / Player state during this call.
+            PlayerInfo {
+                /// 玩家 UUID / Player UUID.
+                uuid: Uuid,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// X.
+                x: f64,
+                /// Y.
+                y: f64,
+                /// Z.
+                z: f64,
+                /// 游戏模式 / Game mode.
+                game_mode: u8,
+            });
+        record!(/// 调用方持有输出缓冲区。len 总是返回所需字节数。 / Caller-owned UTF-8 buffer; len receives the required byte count.
+            TextBuffer {
+                /// 可写地址 / Writable output.
+                ptr: *mut u8,
+                /// 容量 / Capacity.
+                capacity: usize,
+                /// 写出长度 / Required length.
+                len: usize,
+            });
+        callback!(/// 执行命令 / Execute a command.
+            CommandFn(sender: Handle, arguments: Str, user: u64) -> Status);
+        callback!(/// 执行或退役任务 / Run or retire a task.
+            TaskFn(player: Handle, user: u64) -> Status);
+        record!(/// 回调与插件自有编号。 / Task callbacks and opaque plugin cookie.
+            Task {
+                /// 执行 / Run.
+                call: Option<TaskFn>,
+                /// 目标消失 / Target retired.
+                retired: Option<TaskFn>,
+                /// 不透明编号 / Cookie.
+                user: u64,
+            });
+        callback!(/// 登记根命令 / Register a literal command root.
+            RegisterCommandFn(name: Str, level: u8, call: Option<CommandFn>, user: u64) -> Status);
+        callback!(/// 读取玩家 / Read player state.
+            PlayerInfoFn(player: Handle, out: *mut PlayerInfo) -> Status);
+        callback!(/// 读取玩家名 / Read player name.
+            PlayerNameFn(player: Handle, out: *mut TextBuffer) -> Status);
+        callback!(/// 系统消息，零句柄广播 / System message; zero broadcasts.
+            MessageFn(player: Handle, text: Str, json: u8) -> Status);
+        callback!(/// 读取方块 / Read block state.
+            BlockReadFn(dim: Handle, pos: BlockPos, out: *mut Handle) -> Status);
+        callback!(/// 写方块 / Set block state.
+            BlockWriteFn(dim: Handle, pos: BlockPos, state: Handle) -> Status);
+        callback!(/// 查默认方块状态 / Resolve default block state.
+            BlockFindFn(name: Str, out: *mut Handle) -> Status);
+        callback!(/// 查注册名 / Look up block name.
+            BlockNameFn(state: Handle, out: *mut TextBuffer) -> Status);
+        callback!(/// 读全局游戏刻 / Read global game tick.
+            TickFn(out: *mut i64) -> Status);
+        callback!(/// 主控任务 / Schedule on the master.
+            RunGlobalFn(delay: u32, task: Task) -> Status);
+        callback!(/// 按区块调度 / Schedule at a chunk.
+            RunAtFn(dim: Handle, chunk_x: i32, chunk_z: i32, delay: u32, task: Task) -> Status);
+        callback!(/// 跟随玩家调度 / Schedule on a player.
+            RunOnPlayerFn(uuid: Uuid, delay: u32, task: Task) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -153,6 +221,30 @@ macro_rules! records {
                 log: Option<LogFn>,
                 /// 监听登记 / Listener registration.
                 listen: Option<ListenFn>,
+                /// 登记根命令 / Register a literal command root.
+                command: Option<RegisterCommandFn>,
+                /// 读取玩家 / Read player state.
+                player_info: Option<PlayerInfoFn>,
+                /// 读取玩家名 / Read player name.
+                player_name: Option<PlayerNameFn>,
+                /// 系统消息，零句柄广播 / System message; zero broadcasts.
+                message: Option<MessageFn>,
+                /// 读取方块 / Read block state.
+                read_block: Option<BlockReadFn>,
+                /// 写方块 / Set block state.
+                write_block: Option<BlockWriteFn>,
+                /// 查默认方块状态 / Resolve default block state.
+                find_block: Option<BlockFindFn>,
+                /// 查注册名 / Look up block name.
+                block_name: Option<BlockNameFn>,
+                /// 读全局游戏刻 / Read global game tick.
+                game_tick: Option<TickFn>,
+                /// 主控任务 / Schedule on the master.
+                run_global: Option<RunGlobalFn>,
+                /// 按区块调度 / Schedule at a chunk.
+                run_at: Option<RunAtFn>,
+                /// 跟随玩家调度 / Schedule on a player.
+                run_on_player: Option<RunOnPlayerFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

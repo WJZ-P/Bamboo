@@ -1,15 +1,17 @@
 //! 插件的发现、装载和生命周期。 / Native plugin discovery and lifecycle.
 mod logging;
 mod manifest;
+mod runtime;
+pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
 
-use mc_bamboo_plugin_abi as abi;
+pub use mc_bamboo_plugin_abi as abi;
 use std::{
     cell::RefCell,
     mem::ManuallyDrop,
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 use tracing::error;
@@ -38,6 +40,7 @@ pub struct Registration {
 pub struct Plugin {
     id: String,
     disabled: AtomicBool,
+    active: [AtomicUsize; 11],
     logs: &'static logging::LogSites,
     enable: abi::LifecycleFn,
     disable: abi::LifecycleFn,
@@ -66,13 +69,16 @@ struct Frame {
     index: usize,
     callback: &'static str,
     registrations: Option<Vec<Registration>>,
+    commands: Vec<Command>,
 }
 
 thread_local! { static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) }; }
 
 /// 崩溃报告可读取本线程的插件和回调。 / Current plugin and callback for thread diagnostics.
 pub fn current_callback() -> Option<(String, &'static str)> {
-    CURRENT.with_borrow(|frame| frame.as_ref().map(|f| (f.plugin.id.clone(), f.callback)))
+    runtime::current().or_else(|| {
+        CURRENT.with_borrow(|frame| frame.as_ref().map(|f| (f.plugin.id.clone(), f.callback)))
+    })
 }
 
 fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Frame) {
@@ -85,13 +91,49 @@ fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Fra
     (status, completed)
 }
 
-unsafe extern "C" fn log(level: u8, text: abi::Str) {
-    let sites = CURRENT.with_borrow(|f| f.as_ref().map(|f| f.plugin.logs));
-    if let Some(sites) = sites
-        && let Some(message) = unsafe { text.as_str() }
-    {
-        sites.write(level, message);
+unsafe extern "C" fn log(level: u8, text: abi::Str) -> abi::Status {
+    let Some(message) = (unsafe { text.as_str() }) else {
+        return abi::Status::INVALID;
+    };
+    if let Some(status) = runtime::log(level, message) {
+        return status;
     }
+    CURRENT.with_borrow(|f| match f {
+        Some(f) => {
+            f.plugin.logs.write(level, message);
+            abi::Status::OK
+        }
+        None => abi::Status::NO_CONTEXT,
+    })
+}
+unsafe extern "C" fn command(
+    name: abi::Str,
+    level: u8,
+    call: Option<abi::CommandFn>,
+    user: u64,
+) -> abi::Status {
+    CURRENT.with_borrow_mut(|frame| {
+        let Some(frame) = frame else {
+            return abi::Status::NO_CONTEXT;
+        };
+        let (Some(name), Some(call)) = (unsafe { name.as_str() }, call) else {
+            return abi::Status::INVALID;
+        };
+        if !manifest::valid_id(name)
+            || level > 4
+            || frame.commands.iter().any(|cmd| cmd.name == name)
+        {
+            return abi::Status::INVALID;
+        }
+        frame.commands.push(Command {
+            name: name.to_owned(),
+            level,
+            call,
+            user,
+            plugin: frame.index,
+        });
+        abi::Status::OK
+    })
 }
 
 unsafe extern "C" fn listen(
@@ -132,6 +174,18 @@ static HOST: abi::HostTable = abi::HostTable {
     abi_minor: abi::ABI_MINOR,
     log: Some(log),
     listen: Some(listen),
+    command: Some(command),
+    player_info: Some(runtime::player_info),
+    player_name: Some(runtime::player_name),
+    message: Some(runtime::message),
+    read_block: Some(runtime::read_block),
+    write_block: Some(runtime::write_block),
+    find_block: Some(runtime::find_block),
+    block_name: Some(runtime::block_name),
+    game_tick: Some(runtime::game_tick),
+    run_global: Some(runtime::run_global),
+    run_at: Some(runtime::run_at),
+    run_on_player: Some(runtime::run_on_player),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。
@@ -140,6 +194,7 @@ static HOST: abi::HostTable = abi::HostTable {
 pub struct Loader {
     plugins: Vec<Arc<Plugin>>,
     listeners: Vec<Registration>,
+    commands: Vec<Command>,
 }
 
 impl Loader {
@@ -183,6 +238,7 @@ impl Loader {
             id: id.to_owned(),
             logs: logging::LogSites::for_id(id),
             disabled: AtomicBool::new(false),
+            active: Default::default(),
             enable,
             disable,
         });
@@ -195,11 +251,13 @@ impl Loader {
             index: self.plugins.len(),
             callback: "on_load",
             registrations: Some(Vec::new()),
+            commands: Vec::new(),
         };
         let (status, frame) = invoke(frame, || unsafe { load(&HOST, &info) });
         if status != abi::Status::OK {
             return Err(format!("on_load returned {}", status.0));
         }
+        self.commands.extend(frame.commands);
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
         Ok(())
@@ -236,7 +294,9 @@ impl Loader {
             hook_mask,
             plugins: self.plugins.into_boxed_slice(),
             listeners: self.listeners.into_boxed_slice(),
-            phase: Phase::Loaded,
+            commands: self.commands.into_boxed_slice(),
+            enabled: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
         })
     }
 }
@@ -265,20 +325,15 @@ pub fn discover(directory: &Path) -> Option<HookTable> {
     loader.freeze()
 }
 
-#[derive(PartialEq, Eq)]
-enum Phase {
-    Loaded,
-    Enabled,
-    Stopped,
-}
-
 /// 成功装载的插件与不可变监听登记。 / Loaded plugins and immutable registrations.
 pub struct HookTable {
     offsets: [usize; abi::BLOCK_PLACE as usize + 2],
     hook_mask: u64,
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,
-    phase: Phase,
+    commands: Box<[Command]>,
+    enabled: AtomicBool,
+    stopped: AtomicBool,
 }
 
 impl HookTable {
@@ -308,43 +363,41 @@ impl HookTable {
     }
 
     /// 在世界主控线程上、第一刻开始前调用一次。 / Run once on the master before the first tick.
-    pub fn enable(&mut self) {
-        if self.phase != Phase::Loaded {
-            return;
-        }
-        self.phase = Phase::Enabled;
-        for (index, plugin) in self.plugins.iter().enumerate() {
-            self.lifecycle(index, plugin, "on_enable", plugin.enable);
-        }
+    pub fn enable(&self) {
+        self.enable_with(&mut ());
     }
 
-    /// 岛交回之后、最后一次存盘之前逆序停用。 / Disable in reverse order before final save.
-    pub fn disable(&mut self) {
-        if self.phase != Phase::Enabled {
+    /// 使用已打开世界的主控上下文。 / Enable with the opened world's master context.
+    pub fn enable_with(&self, ctx: &mut dyn Context) {
+        if self.enabled.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.phase = Phase::Stopped;
-        for (index, plugin) in self.plugins.iter().enumerate().rev() {
-            if !plugin.disabled() {
-                self.lifecycle(index, plugin, "on_disable", plugin.disable);
+        for (i, p) in self.plugins.iter().enumerate() {
+            self.lifecycle_context(i, true, ctx, p.enable);
+        }
+    }
+    /// 停用已启用的插件。 / Disable enabled plugins.
+    pub fn disable(&self) {
+        self.disable_with(&mut ());
+    }
+
+    /// 在最终存盘前逆序停用；仍在原生回调中的插件保持常驻。
+    /// Disable in reverse before saving, retaining plugins still executing native code.
+    pub fn disable_with(&self, ctx: &mut dyn Context) {
+        if !self.enabled.load(Ordering::Acquire) || self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for (i, p) in self.plugins.iter().enumerate().rev() {
+            if let Some(callback) = runtime::busy(p) {
+                tracing::warn!(
+                    plugin = p.id(),
+                    callback,
+                    "plugin callback still running; skipping disable"
+                );
+            } else if !p.disabled() {
+                self.lifecycle_context(i, false, ctx, p.disable);
             }
         }
-    }
-
-    fn lifecycle(
-        &self,
-        index: usize,
-        plugin: &Arc<Plugin>,
-        callback: &'static str,
-        call: abi::LifecycleFn,
-    ) {
-        let frame = Frame {
-            plugin: Arc::clone(plugin),
-            index,
-            callback,
-            registrations: None,
-        };
-        invoke(frame, || unsafe { call() });
     }
 }
 

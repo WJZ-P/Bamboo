@@ -35,7 +35,7 @@ macro_rules! callback {
 
 macro_rules! record {
     ($(#[$doc:meta])* $name:ident { $($(#[$field_doc:meta])* $field:ident: $ty:ty),* $(,)? }) => {
-        $(#[$doc])* #[repr(C)] #[derive(Clone, Copy, Debug)]
+        $(#[$doc])* #[repr(C)] #[derive(Clone, Copy, Debug, Default)]
         pub struct $name { $($(#[$field_doc])* pub $field: $ty,)* }
     };
 }

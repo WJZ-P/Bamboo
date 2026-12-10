@@ -23,6 +23,8 @@ fn c_type(ty: &str) -> String {
         "u32" => "uint32_t",
         "u64" => "uint64_t",
         "i32" => "int32_t",
+        "i64" => "int64_t",
+        "f64" => "double",
         other => return format!("Bamboo{other}"),
     }
     .into()

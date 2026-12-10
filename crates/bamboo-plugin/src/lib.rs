@@ -14,7 +14,9 @@ pub struct Logger(abi::LogFn);
 impl Logger {
     /// 把文本转给宿主。 / Forward text to the host.
     pub fn log(self, level: u8, message: &str) {
-        unsafe { (self.0)(level, abi::Str::borrowed(message)) }
+        unsafe {
+            (self.0)(level, abi::Str::borrowed(message));
+        }
     }
 }
 
@@ -256,7 +258,9 @@ mod tests {
 
     #[test]
     fn static_entries_isolate_disable_and_destructor_panics() {
-        extern "C" fn log(_: u8, _: abi::Str) {}
+        extern "C" fn log(_: u8, _: abi::Str) -> Status {
+            Status::OK
+        }
         extern "C" fn listen(_: u16, _: u8, _: u8, _: Option<abi::ListenerFn>, _: u64) -> Status {
             Status::OK
         }
@@ -265,6 +269,7 @@ mod tests {
             abi_minor: abi::ABI_MINOR,
             log: Some(log),
             listen: Some(listen),
+            ..Default::default()
         };
         let dir = std::env::current_dir().unwrap();
         let dir = dir.to_str().unwrap();

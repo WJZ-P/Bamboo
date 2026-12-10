@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define BAMBOO_ABI_MAJOR ((uint16_t)0)
-#define BAMBOO_ABI_MINOR ((uint16_t)0)
+#define BAMBOO_ABI_MINOR ((uint16_t)1)
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)
@@ -90,13 +90,61 @@ typedef struct BambooBlockPlace {
     BambooHandle placed;
 } BambooBlockPlace;
 typedef BambooStatus (*BambooListenerFn)(BambooEventHeader * event, uint64_t user);
-typedef void (*BambooLogFn)(uint8_t level, BambooStr text);
+typedef BambooStatus (*BambooLogFn)(uint8_t level, BambooStr text);
 typedef BambooStatus (*BambooListenFn)(uint16_t kind, uint8_t priority, uint8_t flags, BambooListenerFn call, uint64_t user);
+typedef struct BambooUuid {
+    uint64_t high;
+    uint64_t low;
+} BambooUuid;
+typedef struct BambooPlayerInfo {
+    BambooUuid uuid;
+    BambooHandle dimension;
+    double x;
+    double y;
+    double z;
+    uint8_t game_mode;
+} BambooPlayerInfo;
+typedef struct BambooTextBuffer {
+    uint8_t * ptr;
+    size_t capacity;
+    size_t len;
+} BambooTextBuffer;
+typedef BambooStatus (*BambooCommandFn)(BambooHandle sender, BambooStr arguments, uint64_t user);
+typedef BambooStatus (*BambooTaskFn)(BambooHandle player, uint64_t user);
+typedef struct BambooTask {
+    BambooTaskFn call;
+    BambooTaskFn retired;
+    uint64_t user;
+} BambooTask;
+typedef BambooStatus (*BambooRegisterCommandFn)(BambooStr name, uint8_t level, BambooCommandFn call, uint64_t user);
+typedef BambooStatus (*BambooPlayerInfoFn)(BambooHandle player, BambooPlayerInfo * out);
+typedef BambooStatus (*BambooPlayerNameFn)(BambooHandle player, BambooTextBuffer * out);
+typedef BambooStatus (*BambooMessageFn)(BambooHandle player, BambooStr text, uint8_t json);
+typedef BambooStatus (*BambooBlockReadFn)(BambooHandle dim, BambooBlockPos pos, BambooHandle * out);
+typedef BambooStatus (*BambooBlockWriteFn)(BambooHandle dim, BambooBlockPos pos, BambooHandle state);
+typedef BambooStatus (*BambooBlockFindFn)(BambooStr name, BambooHandle * out);
+typedef BambooStatus (*BambooBlockNameFn)(BambooHandle state, BambooTextBuffer * out);
+typedef BambooStatus (*BambooTickFn)(int64_t * out);
+typedef BambooStatus (*BambooRunGlobalFn)(uint32_t delay, BambooTask task);
+typedef BambooStatus (*BambooRunAtFn)(BambooHandle dim, int32_t chunk_x, int32_t chunk_z, uint32_t delay, BambooTask task);
+typedef BambooStatus (*BambooRunOnPlayerFn)(BambooUuid uuid, uint32_t delay, BambooTask task);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
     BambooLogFn log;
     BambooListenFn listen;
+    BambooRegisterCommandFn command;
+    BambooPlayerInfoFn player_info;
+    BambooPlayerNameFn player_name;
+    BambooMessageFn message;
+    BambooBlockReadFn read_block;
+    BambooBlockWriteFn write_block;
+    BambooBlockFindFn find_block;
+    BambooBlockNameFn block_name;
+    BambooTickFn game_tick;
+    BambooRunGlobalFn run_global;
+    BambooRunAtFn run_at;
+    BambooRunOnPlayerFn run_on_player;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

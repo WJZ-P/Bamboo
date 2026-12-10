@@ -81,7 +81,7 @@ fn registration_is_transactional_and_disable_continues_in_reverse_order() {
             id != "fail_load"
         );
     }
-    let mut table = loader.freeze().unwrap();
+    let table = loader.freeze().unwrap();
     let listeners: Vec<_> = table
         .listeners()
         .iter()
@@ -205,8 +205,81 @@ fn static_example_uses_the_same_descriptor_and_registrar() {
     let root = tempfile::tempdir().unwrap();
     let mut loader = Loader::default();
     unsafe { loader.register("guard", root.path(), guard::bamboo_plugin_v1()) }.unwrap();
-    let mut table = loader.freeze().unwrap();
+    let table = loader.freeze().unwrap();
     table.enable();
     table.disable();
     assert!(!table.plugins()[0].disabled());
+}
+
+#[test]
+fn dispatch_orders_listeners_and_isolates_monitor_writes() {
+    thread_local! { static ORDER: RefCell<Vec<(String,u64,u16)>> = const {RefCell::new(Vec::new())}; }
+    unsafe extern "C" fn listener(header: *mut abi::EventHeader, user: u64) -> Status {
+        let header = unsafe { &mut *header };
+        let plugin = current_callback().unwrap().0;
+        ORDER.with_borrow_mut(|order| order.push((plugin, user, header.flags)));
+        if user == 1 {
+            header.flags |= abi::CANCELLED;
+        }
+        if user == 3 {
+            header.flags = 0;
+            header.kind = u16::MAX;
+        }
+        Status::OK
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let f = unsafe { (*host).listen.unwrap() };
+        for (priority, flags, cookie) in [
+            (abi::MONITOR, 0, 3),
+            (abi::HIGH, abi::IGNORE_CANCELLED, 2),
+            (abi::LOW, 0, 1),
+        ] {
+            let status = unsafe { f(abi::PLAYER_CHAT, priority, flags, Some(listener), cookie) };
+            if status != Status::OK {
+                return status;
+            }
+        }
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    for id in ["alpha", "beta"] {
+        unsafe {
+            loader.register(
+                id,
+                Path::new("."),
+                &abi::PluginDescriptor {
+                    on_load: Some(load),
+                    ..DESCRIPTOR
+                },
+            )
+        }
+        .unwrap();
+    }
+    let table = loader.freeze().unwrap();
+    for _ in 0..2 {
+        let mut e = abi::PlayerChat::default();
+        e.header.kind = abi::PLAYER_CHAT;
+        assert_eq!(table.dispatch(&mut e, &mut (), None), Status::OK);
+        assert_eq!(e.header.flags, abi::CANCELLED);
+        assert_eq!(e.header.kind, abi::PLAYER_CHAT);
+        ORDER.with_borrow_mut(|order| {
+            assert_eq!(
+                std::mem::take(order),
+                [
+                    ("alpha".into(), 1, 0),
+                    ("beta".into(), 1, 1),
+                    ("alpha".into(), 3, 1),
+                    ("beta".into(), 3, 1)
+                ]
+            )
+        });
+    }
+    let revoked = Lease::default();
+    revoked.revoke();
+    assert_eq!(
+        table.dispatch(&mut abi::PlayerChat::default(), &mut (), Some(&revoked)),
+        Status::OK
+    );
+    ORDER.with_borrow(|order| assert!(order.is_empty()));
+    assert_eq!(unsafe { runtime::game_tick(&mut 0) }, Status::NO_CONTEXT);
 }
