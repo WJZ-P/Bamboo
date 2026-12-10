@@ -121,6 +121,7 @@ pub(super) struct ProjectileLeftOwnerCase {
     riding: bool,
     /// `刻:leftOwner:还在@x,y,z`。 / `tick:leftOwner:present@x,y,z`.
     frames: Vec<String>,
+    events: Vec<String>,
 }
 
 impl Report {
@@ -136,11 +137,13 @@ impl Report {
             BlockTicks, World,
             entity::{
                 Entity, EntityKind, JavaRandom,
+                dragon_fireball::DragonFireballShot,
                 firework_rocket::FireworkShot,
                 mob::MobType,
                 small_fireball::FireballShot,
                 splash_potion::SplashShot,
                 thrown_egg::{EggShot, ThrowableKind},
+                wind_charge::{WindChargeShot, WindChargeVariant},
             },
         };
         use mc_bamboo_data::{items, registries::entity_type as ids};
@@ -149,6 +152,10 @@ impl Report {
         self.cases += 1;
         let name = case.name.as_str();
         let rider = name.ends_with("_rider");
+        let wind = name.ends_with("_wind_charge_boat");
+        let breeze = name.ends_with("_breeze_charge_rider");
+        let dragon = name.ends_with("_dragon_fireball_rider");
+        let player_id = 1025;
         let mut level = super::arrow_deflect::projectile_level(1 << 24);
         for x in -4..=6 {
             for z in -4..=4 {
@@ -158,14 +165,23 @@ impl Report {
                 );
             }
         }
+        if wind {
+            level
+                .players
+                .push(super::attached_followups::oracle_player_view(
+                    player_id,
+                    Vec3::new(0.5, 65.0, 0.5),
+                    false,
+                ));
+        }
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
-        let (pig, proj) = {
+        let (owner, proj, boat) = {
             let mut world = World::new(&mut level, &mut ticks);
             let boat = world.spawn_entity(Entity::boat(ids::OAK_BOAT, Vec3::new(0.5, 64.0, 0.5)));
-            let mut seat = || {
-                let pig = world
-                    .spawn_entity(Entity::by_mob_type(MobType::Pig, Vec3::new(0.5, 64.0, 0.5)));
+            let mut seat = |mob_type, z| {
+                let pig =
+                    world.spawn_entity(Entity::by_mob_type(mob_type, Vec3::new(0.5, 64.0, 0.5)));
                 world.with_entity_mut(pig, &mut |e| {
                     if let Some(state) = e.kind.mob_mut() {
                         state.no_ai = true;
@@ -174,22 +190,41 @@ impl Report {
                 // 官方侧 `startRiding(boat, force=true, …)`；船坐得下两名乘客。
                 // The reference side forces `startRiding`; a boat seats two.
                 world.start_riding_with_limit(pig, boat, 2);
-                world.with_entity_mut(pig, &mut |e| e.position = Vec3::new(0.5, 64.2, 0.5));
+                world.with_entity_mut(pig, &mut |e| e.position = Vec3::new(0.5, 64.2, z));
                 pig
             };
-            let pig = seat();
-            if rider {
-                seat();
-            }
-            let owner = Some(pig);
-            let owner_uuid = world.entity(pig).map(|e| e.uuid);
-            let position = if rider {
+            let owner_id = if wind {
+                world.with_entity_mut(boat, &mut |entity| entity.passengers.push(player_id));
+                player_id
+            } else {
+                let kind = if breeze {
+                    MobType::Breeze
+                } else {
+                    MobType::Pig
+                };
+                let z = if breeze || dragon { 1.25 } else { 0.5 };
+                let owner = seat(kind, z);
+                if rider {
+                    seat(MobType::Pig, 0.5);
+                }
+                owner
+            };
+            let owner = Some(owner_id);
+            let owner_uuid = world
+                .entity(owner_id)
+                .map(|e| e.uuid)
+                .or_else(|| world.level().player_view(owner_id).and_then(|p| p.uuid));
+            let position = if wind {
+                Vec3::new(-1.5, 64.2, 0.5)
+            } else if rider {
                 Vec3::new(0.5, 66.0, 0.5)
             } else {
                 Vec3::new(2.25, 64.6, 0.5)
             };
-            let delta = if rider {
-                Vec3::new(0.0, -0.5, 0.0)
+            let delta = if wind {
+                Vec3::new(0.8, 0.0, 0.0)
+            } else if rider {
+                Vec3::new(0.0, if breeze || dragon { -0.55 } else { -0.5 }, 0.0)
             } else {
                 Vec3::new(0.02, 0.2, 0.0)
             };
@@ -250,6 +285,30 @@ impl Report {
                     }
                     world.spawn_entity(bullet)
                 }
+                "wind_charge_boat" | "breeze_charge_rider" => {
+                    let variant = if wind {
+                        WindChargeVariant::Player
+                    } else {
+                        WindChargeVariant::Breeze
+                    };
+                    world.spawn_entity(Entity::wind_charge(&WindChargeShot {
+                        position,
+                        direction: delta,
+                        power: 0.0,
+                        uncertainty: 0.0,
+                        variant,
+                        owner,
+                        owner_uuid,
+                    }))
+                }
+                "dragon_fireball_rider" => {
+                    world.spawn_entity(Entity::dragon_fireball(&DragonFireballShot {
+                        position,
+                        direction: delta,
+                        owner,
+                        owner_uuid,
+                    }))
+                }
                 _ => {
                     self.mismatch(format!("{name}: unknown case"));
                     return;
@@ -260,9 +319,16 @@ impl Report {
                 e.random = JavaRandom::new(11);
             });
             let _ = world.drain_effects();
-            (pig, proj)
+            (owner_id, proj, boat)
         };
+        if wind {
+            level.players[0].combat.vehicle = Some(boat);
+        }
+        if wind || breeze || dragon {
+            level.game_event_listeners.observed = Some(Vec::new());
+        }
         let mut frames = Vec::new();
+        let mut events = Vec::new();
         let mut last: Option<Entity> = None;
         for tick in 1..=6 {
             ticks.set_time(1000 + tick);
@@ -271,6 +337,21 @@ impl Report {
                 last = Some(kept);
             }
             let _ = world.drain_effects();
+            for (event, at, _) in level
+                .game_event_listeners
+                .observed
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+            {
+                events.push(format!(
+                    "{tick}:{}@{},{},{}",
+                    event.full_name(),
+                    egg::SpawnEggDataCase::java_double(at.x),
+                    egg::SpawnEggDataCase::java_double(at.y),
+                    egg::SpawnEggDataCase::java_double(at.z),
+                ));
+            }
             let Some(kept) = &last else {
                 break;
             };
@@ -281,6 +362,8 @@ impl Report {
                 EntityKind::SmallFireball(data) => data.left_owner,
                 EntityKind::FireworkRocket(data) => data.left_owner,
                 EntityKind::ShulkerBullet(data) => data.left_owner,
+                EntityKind::WindCharge(data) => data.left_owner,
+                EntityKind::DragonFireball(data) => data.left_owner,
                 _ => false,
             };
             frames.push(format!(
@@ -291,7 +374,14 @@ impl Report {
                 egg::SpawnEggDataCase::java_double(kept.position.z),
             ));
         }
-        let riding = level.entities.get(pig).is_some_and(|e| e.vehicle.is_some());
+        let riding = if wind {
+            level.players[0].combat.vehicle.is_some()
+        } else {
+            level
+                .entities
+                .get(owner)
+                .is_some_and(|e| e.vehicle.is_some())
+        };
         self.steps += 1;
         if riding != case.riding {
             self.mismatch(format!(
@@ -300,6 +390,15 @@ impl Report {
             ));
         }
         self.steps += 1;
+        if wind || breeze || dragon {
+            self.steps += 1;
+            if events != case.events {
+                self.mismatch(format!(
+                    "{name} events: official {:?}, bamboo {events:?}",
+                    case.events
+                ));
+            }
+        }
         if frames != case.frames {
             self.mismatch(format!(
                 "{name} frames: official {:?}, bamboo {frames:?}",

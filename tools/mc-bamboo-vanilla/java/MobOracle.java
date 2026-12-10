@@ -34165,6 +34165,9 @@ public final class MobOracle {
                 "projectile_left_owner_firework",
                 "projectile_left_owner_bullet",
                 "projectile_left_owner_snowball_rider",
+                "projectile_left_owner_wind_charge_boat",
+                "projectile_left_owner_breeze_charge_rider",
+                "projectile_left_owner_dragon_fireball_rider",
         };
         java.lang.reflect.Field leftOwner = net.minecraft.world.entity.projectile.Projectile.class
                 .getDeclaredField("leftOwner");
@@ -34173,6 +34176,10 @@ public final class MobOracle {
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             boolean rider = name.endsWith("_rider");
+            boolean wind = name.endsWith("_wind_charge_boat");
+            boolean breeze = name.endsWith("_breeze_charge_rider");
+            boolean dragon = name.endsWith("_dragon_fireball_rider");
+            boolean compareEvents = wind || breeze || dragon;
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
@@ -34187,13 +34194,28 @@ public final class MobOracle {
             boat.setId(FIRST_ID);
             boat.setPos(0.5, 64.0, 0.5);
             world.tracked.add(boat);
-            Mob pig = EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
-            pig.setId(FIRST_ID + 1);
-            pig.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
-            pig.setNoAi(true);
-            world.tracked.add(pig);
-            pig.startRiding(boat, true, false);
-            pig.setPos(0.5, 64.2, 0.5);
+            Entity owner;
+            if (wind) {
+                ServerPlayer player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 2L), "WindChargeOracle"), ClientInformation.createDefault());
+                player.setId(FIRST_ID + 1024);
+                RecordingListener connection = allocate(RecordingListener.class);
+                put(ServerGamePacketListenerImpl.class, connection, "player", player);
+                connection.bytes = new Bytes(official.registries);
+                put(ServerPlayer.class, player, "connection", connection);
+                world.playersList().add(player);
+                world.tracked.add(player);
+                owner = player;
+            } else {
+                Mob mob = (breeze ? EntityTypes.BREEZE : EntityTypes.PIG).create(world, EntitySpawnReason.COMMAND);
+                mob.setId(FIRST_ID + 1);
+                mob.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+                mob.setNoAi(true);
+                world.tracked.add(mob);
+                owner = mob;
+            }
+            if (!owner.startRiding(boat, true, false)) throw new IllegalStateException(name + ": no ride");
+            owner.setPos(0.5, wind ? 65.0 : 64.2, breeze || dragon ? 1.25 : 0.5);
             if (rider) {
                 Mob other = EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
                 other.setId(FIRST_ID + 2);
@@ -34203,9 +34225,9 @@ public final class MobOracle {
                 other.startRiding(boat, true, false);
                 other.setPos(0.5, 64.2, 0.5);
             }
-            double px = rider ? 0.5 : 2.25;
-            double py = rider ? 66.0 : 64.6;
-            Vec3 delta = rider ? new Vec3(0.0, -0.5, 0.0) : new Vec3(0.02, 0.2, 0.0);
+            double px = wind ? -1.5 : rider ? 0.5 : 2.25;
+            double py = wind ? 64.2 : rider ? 66.0 : 64.6;
+            Vec3 delta = wind ? new Vec3(0.8, 0.0, 0.0) : rider ? new Vec3(0.0, compareEvents ? -0.55 : -0.5, 0.0) : new Vec3(0.02, 0.2, 0.0);
             net.minecraft.world.entity.projectile.Projectile proj;
             if (name.startsWith("projectile_left_owner_snowball")) {
                 proj = new net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball(
@@ -34221,16 +34243,24 @@ public final class MobOracle {
             } else if (name.endsWith("_firework")) {
                 proj = new net.minecraft.world.entity.projectile.FireworkRocketEntity(
                         world, new ItemStack(Items.FIREWORK_ROCKET), px, py, 0.5, true);
+            } else if (wind) {
+                proj = EntityTypes.WIND_CHARGE.create(world, EntitySpawnReason.COMMAND);
+            } else if (breeze) {
+                proj = EntityTypes.BREEZE_WIND_CHARGE.create(world, EntitySpawnReason.COMMAND);
+            } else if (dragon) {
+                proj = EntityTypes.DRAGON_FIREBALL.create(world, EntitySpawnReason.COMMAND);
             } else {
                 proj = EntityTypes.SHULKER_BULLET.create(world, EntitySpawnReason.COMMAND);
             }
-            proj.setOwner(pig);
+            proj.setOwner(owner);
             proj.setPos(px, py, 0.5);
             proj.setDeltaMovement(delta);
             proj.setId(FIRST_ID + 20);
             setRandom(proj, 11L);
             world.tracked.add(proj);
             JsonArray frames = new JsonArray();
+            JsonArray events = new JsonArray();
+            if (compareEvents) world.gameEventLog = new ArrayList<>();
             for (int tick = 1; tick <= 6; tick++) {
                 world.gameTime = 1000L + tick;
                 if (!proj.isRemoved()) {
@@ -34238,13 +34268,23 @@ public final class MobOracle {
                     proj.tickCount++;
                     proj.tick();
                 }
+                if (compareEvents) {
+                    for (String event : world.gameEventLog) events.add(tick + ":" + event);
+                    world.gameEventLog.clear();
+                }
                 Vec3 pos = proj.position();
                 frames.add(tick + ":" + leftOwner.getBoolean(proj) + ":" + !proj.isRemoved()
                         + "@" + pos.x + "," + pos.y + "," + pos.z);
             }
+            if (wind && (proj.isRemoved() || !leftOwner.getBoolean(proj))) {
+                throw new IllegalStateException(name + ": wind charge must pass the boat and leave its owner");
+            }
+            if ((breeze || dragon) && (!proj.isRemoved() || proj.getY() != 64.0)) {
+                throw new IllegalStateException(name + ": projectile must pass the rider and hit the floor: " + frames);
+            }
             out.write("{\"type\":\"projectileLeftOwner\",\"name\":" + jsonString(name)
-                    + ",\"riding\":" + (pig.getVehicle() != null)
-                    + ",\"frames\":" + frames + "}\n");
+                    + ",\"riding\":" + (owner.getVehicle() != null)
+                    + ",\"frames\":" + frames + ",\"events\":" + events + "}\n");
             written++;
         }
         out.flush();

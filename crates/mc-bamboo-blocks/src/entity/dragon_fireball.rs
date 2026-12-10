@@ -18,7 +18,9 @@ use mc_bamboo_nbt::Tag;
 use super::{
     Entity, EntityKind, EntityUid, KindPublic,
     area_effect_cloud::{self, AreaEffectCloud},
-    arrow::{clip_entity, clip_including_border, player_box},
+    arrow::{
+        OwnerTree, check_left_owner, clip_entity, clip_including_border, player_box, resolve_owner,
+    },
     ctx::{Command, EntityCtx, PlayerView},
     mob::{MobType, effects::EffectInstance},
 };
@@ -137,7 +139,7 @@ impl World<'_> {
 ///
 /// `AbstractHurtingProjectile.tick`.
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let (owner, acceleration_power, first_shot) = {
+    let (owner, acceleration_power, first_shot, left_owner) = {
         let EntityKind::DragonFireball(fireball) = &mut me.kind else {
             return;
         };
@@ -145,7 +147,18 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         fireball.sync_velocity = false;
         let first_shot = !fireball.has_been_shot;
         fireball.has_been_shot = true;
-        (fireball.owner, fireball.acceleration_power, first_shot)
+        let owner = fireball.owner.or_else(|| {
+            fireball
+                .owner_uuid
+                .and_then(|uuid| resolve_owner(ctx, uuid))
+        });
+        fireball.owner = owner;
+        (
+            owner,
+            fireball.acceleration_power,
+            first_shot,
+            fireball.left_owner,
+        )
     };
     // `owner == null || !owner.isRemoved()`：射手（龙）不在了就 `discard()`。
     if let Some(owner) = owner
@@ -160,7 +173,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         .add(me.delta.normalize().scale(acceleration_power))
         .scale(f64::from(inertia));
     let movement = me.delta;
-    let hit = find_hit(me, ctx, movement);
+    let hit = find_hit(me, ctx, movement, owner, left_owner);
     let position = hit
         .as_ref()
         .map_or_else(|| me.position.add(movement), |hit| hit.location);
@@ -176,6 +189,10 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `Projectile.tick`: the first tick posts `PROJECTILE_SHOOT` from the owner.
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
+    }
+    let left_owner = check_left_owner(me, ctx, owner, left_owner);
+    if let EntityKind::DragonFireball(fireball) = &mut me.kind {
+        fireball.left_owner = left_owner;
     }
     let transiting = me
         .portal_process
@@ -229,7 +246,13 @@ fn rotate_towards_movement(me: &mut Entity, movement: Vec3) {
 /// 分体（编号 = 龙的编号 + 1 + 下标）。
 ///
 /// `ProjectileUtil.getHitResultOnMoveVector`; a dragon is replaced by its parts.
-fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFireballHit> {
+fn find_hit(
+    me: &Entity,
+    ctx: &dyn EntityCtx,
+    movement: Vec3,
+    owner: Option<EntityUid>,
+    left_owner: bool,
+) -> Option<DragonFireballHit> {
     let blocks = ctx.blocks();
     let from = me.position;
     let block = clip_including_border(blocks, from, from.add(movement), me.collision_context());
@@ -240,12 +263,17 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFi
         .inflated(1.0);
     let margin = f64::from(((me.tick_count - 2) as f32 / 20.0).clamp(0.0, 0.3));
     let mut best: Option<(f64, Vec3, EntityUid)> = None;
-    let mut consider = |uid: EntityUid, bb: Aabb| {
+    let mut tree = None;
+    let mut consider = |uid: EntityUid, bb: Aabb, vehicle| {
         let Some(location) = clip_entity(bb.inflated(margin), from, to) else {
             return;
         };
         let distance = from.distance_to_sqr(location);
-        if best.is_none_or(|(nearest, _, _)| distance < nearest) {
+        if best.is_none_or(|(nearest, _, _)| distance < nearest)
+            && !tree
+                .get_or_insert_with(|| OwnerTree::new(ctx, owner, left_owner))
+                .excludes(ctx, uid, vehicle)
+        {
             best = Some((distance, location, uid));
         }
     };
@@ -261,7 +289,7 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFi
         // dragon fireball keeps `onHitEntity` and bursts there; the `noPhysics` shulker bullet
         // is ruled out by `AbstractHurtingProjectile.canHitEntity`.
         if other.is_nonliving_hurting_projectile_target() {
-            consider(other.uid, other.bounding_box());
+            consider(other.uid, other.bounding_box(), other.vehicle);
             return;
         }
         let KindPublic::Mob(mob) = &other.kind else {
@@ -279,18 +307,18 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFi
         } else if mob.health > 0.0 && !mob.no_physics {
             // `AbstractHurtingProjectile.canHitEntity` 不打 `noPhysics` 的生物。
             // `AbstractHurtingProjectile.canHitEntity` skips `noPhysics` mobs.
-            consider(other.uid, other.bounding_box());
+            consider(other.uid, other.bounding_box(), other.vehicle);
         }
     });
     blocks.for_each_player(&mut |player: &PlayerView| {
         let bb = player_box(player);
         if player.alive && !player.spectator && bb.intersects(area) {
-            consider(player.uid, bb);
+            consider(player.uid, bb, player.combat.vehicle);
         }
     });
     for (uid, bb) in parts {
         if bb.intersects(area) {
-            consider(uid, bb);
+            consider(uid, bb, None);
         }
     }
     match (best, block) {
