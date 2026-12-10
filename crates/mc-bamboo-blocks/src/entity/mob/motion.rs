@@ -314,7 +314,7 @@ pub(crate) fn cause_fall_damage(
 ) -> bool {
     use mc_bamboo_data::registries::attribute;
     let ordered = !me.passengers.is_empty() || me.vehicle.is_some();
-    let first = mob.events.len();
+    let mut first = mob.events.len();
     if mob.mob_type.is_equine() {
         super::equine::land_sound(me, mob, distance);
     }
@@ -352,7 +352,7 @@ pub(crate) fn cause_fall_damage(
         if mob.mob_type.is_equine() {
             if !mob.mob_type.is_llama() || distance >= 6.0 {
                 living::hurt_server(me, mob, ctx, DamageSource::environment(kind), damage as f32);
-                flush_riding_events(me, mob, ctx, first, ordered);
+                first = flush_riding_events(me, mob, ctx, first, ordered);
                 propagate_fall(me, ctx, distance, multiplier, kind);
             }
             play_block_fall_sound(me, mob, ctx.blocks().block_state(pos));
@@ -375,10 +375,13 @@ fn flush_riding_events(
     ctx: &mut dyn EntityCtx,
     first: usize,
     ordered: bool,
-) {
+) -> usize {
     if ordered && mob.events.len() > first {
-        ctx.emit(Command::RidingEvents(mob.events.split_off(first)), me);
+        // 先前排队的同实体事件也须先于这次骑乘效果到达。
+        // Earlier events on this entity must reach viewers before the riding effect.
+        ctx.emit(Command::RidingEvents(std::mem::take(&mut mob.events)), me);
     }
+    mob.events.len()
 }
 
 fn propagate_fall(
