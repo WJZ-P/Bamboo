@@ -430,25 +430,19 @@ pub(crate) fn run_due(r: &mut Region) {
     r.plugin_due = due;
 }
 pub(crate) fn command(r: &mut Region, index: Option<usize>, source: PlayerId, args: &str) {
-    scoped(r, |s, c, _| match index {
-        Some(index) => {
-            s.hooks.command(index, handle(source), args, c);
-        }
-        None => {
-            let text = s
-                .hooks
-                .plugins()
-                .iter()
-                .map(|p| p.id())
-                .collect::<Vec<_>>()
-                .join(", ");
-            if handle(source) == 0 {
-                tracing::info!(plugins=%text,"installed plugins");
-            } else {
-                c.message(handle(source), &text, false);
-            }
-        }
-    });
+    if let Some(index) = index {
+        scoped(r, |s, c, _| s.hooks.command(index, handle(source), args, c));
+    } else if let Some(local) = &r.plugins {
+        let ids = local
+            .session
+            .hooks
+            .plugins()
+            .iter()
+            .map(|p| p.id())
+            .collect::<Vec<_>>()
+            .join(", ");
+        crate::command::feedback::success(r, source, Component::text(ids), false);
+    }
 }
 
 #[derive(Default)]

@@ -232,6 +232,17 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
             .count()
             >= 2
     );
+    let (send, reply) = std::sync::mpsc::channel();
+    h.inbox_sender()
+        .send(Inbound::RconCommand(
+            "plugins".into(),
+            Box::new(move |line| send.send(line).unwrap()),
+        ))
+        .unwrap();
+    h.tick();
+    assert_eq!(reply.try_recv().unwrap().trim(), "guard, routing");
+    command(&mut h, &c, "plugins");
+    assert!(has_message(&c.take_frames(), "guard, routing"));
     command(&mut h, &c, "guard:hello");
     assert!(has_message(&c.take_frames(), "Hello!"));
     command(&mut h, &c, &format!("route {x}"));
