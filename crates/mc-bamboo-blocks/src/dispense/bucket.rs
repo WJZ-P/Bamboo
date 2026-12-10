@@ -1,16 +1,13 @@
 //! 满桶和空桶。
 //!
-//! 满桶倒得出去时换成空桶。鱼桶只倒水，生物不生成，但 `EntityType.create` 和
-//! `finalizeSpawn` 要从 `level.random` 取的数照取。硫磺立方桶的流体是空的，只放倒空的
-//! 声音，不放方块，生成用的随机数同样照取。倒不出去时套一层默认抛出。
+//! 满桶倒得出去时换成空桶，生物桶同时放出生物。硫磺方块怪桶播放倒空声并放出生物，
+//! 不放流体。倒不出去时套一层默认抛出。
 //! 空桶舀起来就换成舀到的物品种类（不要那一堆上的组件）；舀不到时只抛一次，不套一层。
 //!
 //! Filled and empty buckets.
 //!
-//! A filled bucket that can pour becomes an empty bucket. A fish bucket pours water only.
-//! The mob in `checkExtraContent` is not spawned, but the `level.random` draws inside
-//! `EntityType.create` and `finalizeSpawn` still happen. A sulfur-cube bucket has an empty
-//! fluid: it plays the empty sound, places no block, and takes the same spawn draws.
+//! A filled bucket that can pour becomes an empty bucket. Mob buckets release the mob.
+//! The sulfur cube bucket plays its sound and releases the cube without placing fluid.
 //! A pour that fails nests a default throw.
 //! An empty bucket that picks something up becomes a fresh stack of that item type, without
 //! the picked stack's components. A miss throws once and does not nest.

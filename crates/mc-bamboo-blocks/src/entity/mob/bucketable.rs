@@ -50,9 +50,9 @@ pub const fn bucket_item(kind: MobType) -> Option<i32> {
     }
 }
 
-/// `saveDefaultDataToBucketTag`：只在非默认时写前面五个布尔，`Health` 总是写。
+/// `saveDefaultDataToBucketTag`：只在非默认时写布尔值，`Health` 总是写。
 ///
-/// `saveDefaultDataToBucketTag`: the five booleans only when non-default, `Health` always.
+/// `saveDefaultDataToBucketTag`: booleans only when non-default, `Health` always.
 pub fn save_default_data(entity: &Entity, mob: &Mob) -> Vec<(String, Tag)> {
     let _ = entity;
     let mut out = Vec::new();
@@ -331,12 +331,9 @@ fn apply_species_components(mob: &mut Mob, patch: &ComponentPatch) {
 
 /// `Bucketable.bucketMobPickup`：检查手上的桶和生物，再播放装桶声并交回满桶。
 ///
-/// 官方 `pickupEntity.playSound(sound, 1.0F, 1.0F)` 的音高固定 1，也不查 `isSilent()`：
-/// `ServerLevel.playSound` 只看被跳过的玩家。
+/// 拾取声的音量和音高固定为 1，仍遵守实体的静音标志。
 ///
-/// `Bucketable.bucketMobPickup`: validate the bucket and mob, play the sound and fill the bucket.
-/// Vanilla's `playSound(sound, 1.0F, 1.0F)` uses a fixed pitch and does not
-/// consult `isSilent()`: `ServerLevel.playSound` only looks at the skipped player.
+/// The pickup volume and pitch are fixed at 1 and respect the entity's silent flag.
 pub(crate) fn pickup(entity: &Entity, mob: &mut Mob, held: i32) -> Option<MobInteraction> {
     let bucket = if mob.mob_type == MobType::SulfurCube {
         items::BUCKET
@@ -355,14 +352,7 @@ pub(crate) fn pickup(entity: &Entity, mob: &mut Mob, held: i32) -> Option<MobInt
         MobType::SulfurCube => "minecraft:item.bucket.fill_sulfur_cube",
         _ => BUCKET_FILL_FISH,
     };
-    mob.events.push(super::MobEvent::Sound {
-        sound,
-        volume: 1.0,
-        pitch: 1.0,
-        position: entity.position,
-        hostile: false,
-        seed: None,
-    });
+    super::living::play_sound(entity, mob, sound, 1.0, 1.0);
     Some(MobInteraction {
         result: InteractionResult::Success,
         replacement: Some(stack),
@@ -477,6 +467,19 @@ mod tests {
 
     fn fish(kind: MobType) -> Entity {
         Entity::by_mob_type(kind, Vec3::new(0.5, 62.0, 0.5))
+    }
+
+    #[test]
+    fn a_silent_sulfur_cube_can_be_bucketed_without_a_pickup_sound() {
+        let entity = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
+        let mut mob = Mob::new(MobType::SulfurCube);
+        mob.silent = true;
+
+        assert!(pickup(&entity, &mut mob, items::WATER_BUCKET).is_none());
+        let outcome = pickup(&entity, &mut mob, items::BUCKET).expect("an empty bucket works");
+        assert!(outcome.discard);
+        assert_eq!(outcome.replacement.unwrap().item, items::SULFUR_CUBE_BUCKET);
+        assert!(mob.events.is_empty());
     }
 
     #[test]
