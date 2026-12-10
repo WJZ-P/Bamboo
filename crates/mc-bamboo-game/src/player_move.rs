@@ -170,6 +170,23 @@ impl Motion {
         }
     }
 
+    /// 重生只重建实体的移动状态；连接沿用，再等客户端加载。
+    /// Respawn recreates entity movement state and rearms the listener's load timer.
+    pub(crate) fn respawn(&mut self) {
+        *self = Self {
+            last_good: self.last_good,
+            tick_count: self.tick_count,
+            last_supported_blocks_send: self.last_supported_blocks_send,
+            received_move_packets: self.received_move_packets,
+            known_move_packets: self.known_move_packets,
+            received_position_this_tick: self.received_position_this_tick,
+            received_movement_this_tick: self.received_movement_this_tick,
+            client_is_floating: self.client_is_floating,
+            above_ground_ticks: self.above_ground_ticks,
+            ..Self::new(self.first_good)
+        };
+    }
+
     /// 客户端发了 `player_loaded`，或者加载超时已经走完。
     ///
     /// The client sent `player_loaded`, or the load timeout has elapsed.
@@ -2712,6 +2729,67 @@ impl ReplaySink {
 #[cfg(test)]
 mod client_load_tests {
     use super::*;
+
+    #[test]
+    fn respawns_keep_the_connections_counts_and_allocate_a_new_teleport_id() {
+        use crate::world::tests::{Harness, frames_with_id};
+        use mc_bamboo_data::packets::play::clientbound;
+        let mut server = Harness::new(2);
+        let client = server.join_and_settle("Traveller");
+        let region = server.region();
+        client.take_frames();
+        for credits in [false, true] {
+            let player = region.players.get_mut(&client.id).unwrap();
+            player.dead = !credits;
+            player.motion.tick_count = 125;
+            player.motion.last_supported_blocks_send = 99;
+            player.motion.received_move_packets = 18;
+            player.motion.known_move_packets = 15;
+            player.motion.received_movement_this_tick = true;
+            player.motion.received_position_this_tick = true;
+            player.motion.client_is_floating = true;
+            player.motion.above_ground_ticks = 70;
+            player.motion.mark_loaded();
+            player.motion.known_movement = Vec3::new(1.0, 2.0, 3.0);
+            player.prediction.pending_ack = 17;
+            player.teleport.changing_dimension = true;
+            let previous_id = player.teleport.latest_id;
+            let spot = Some(mc_bamboo_blocks::respawn::RespawnSpot {
+                position: player.position(),
+                yaw: 10.0,
+                pitch: 5.0,
+            });
+            if credits {
+                crate::player_respawn::respawn_after_credits(region, client.id, spot, false);
+            } else {
+                crate::player_respawn::respawn_resolved(region, client.id, spot, false);
+            }
+            let player = &region.players[&client.id];
+            let motion = &player.motion;
+            assert_eq!(motion.tick_count, 125);
+            assert_eq!(motion.last_supported_blocks_send, 99);
+            assert_eq!(
+                (motion.received_move_packets, motion.known_move_packets),
+                (18, 15)
+            );
+            assert!(motion.received_movement_this_tick && motion.received_position_this_tick);
+            assert!(motion.client_is_floating);
+            assert_eq!(motion.above_ground_ticks, 70);
+            assert_eq!(motion.client_loaded_timeout, 60);
+            assert_eq!(motion.known_movement, Vec3::default());
+            assert_eq!(player.prediction.pending_ack, 17);
+            assert!(!player.teleport.changing_dimension);
+            assert_eq!(player.teleport.latest_id, previous_id + 1);
+            region.links.flush();
+            let frames = client.take_frames();
+            let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+            assert_eq!(positions.len(), 1);
+            assert_eq!(
+                Reader::new(&positions[0].body).varint(),
+                Ok(previous_id + 1)
+            );
+        }
+    }
 
     /// 跨维度到达只动 good 点、速度和这一刻的移动段：加载计时原样留着（走完的不重来，没走完
     /// 的接着走），连接的刻数、收包计数和悬空计数也照旧，飞行踢人不会因为过一次传送门清零。

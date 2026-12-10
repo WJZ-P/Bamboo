@@ -761,8 +761,6 @@ pub(crate) fn finish_one(
     join: bool,
     landing: Landing,
 ) {
-    use mc_bamboo_protocol::packet::play::PlayerPosition;
-
     let position = landing.position;
     let yaw = landing.yaw;
     let pitch = landing.pitch;
@@ -780,18 +778,6 @@ pub(crate) fn finish_one(
             );
         }
     } else {
-        region.links.send(
-            id,
-            &PlayerPosition {
-                teleport_id: 1,
-                x: position.x,
-                y: position.y,
-                z: position.z,
-                yaw,
-                pitch,
-                relative: 0,
-            },
-        );
         crate::command::place_player_at_respawn(region, id, position, yaw, pitch);
     }
     if let Some(player) = region.players.get_mut(&id) {

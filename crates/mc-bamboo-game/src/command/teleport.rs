@@ -656,23 +656,18 @@ pub(crate) fn place_player_at_respawn(
     yaw: f32,
     pitch: f32,
 ) {
-    // `PlayerList.respawn` 的 `connection.teleport` 已经发过 player_position；
-    // 这里只更新服务端位置 / 朝向 / player_grid，不再发第二包。
-    let tick = region.tick;
-    let Region {
-        players,
-        player_grid,
-        ..
-    } = region;
-    if let Some(player) = players.get_mut(&id) {
-        let yaw = mc_bamboo_command::wrap_degrees(yaw);
-        let pitch = pitch.clamp(-90.0, 90.0);
-        player.yaw = yaw;
-        player.head_yaw = yaw;
-        player.pitch = pitch;
+    if let Some(player) = region.players.get_mut(&id) {
+        player.yaw = mc_bamboo_command::wrap_degrees(yaw);
+        player.head_yaw = player.yaw;
+        player.pitch = pitch.clamp(-90.0, 90.0);
         player.on_ground = true;
-        player.teleport.sent_at = tick;
-        crate::movement::teleport_command_state(player, player_grid, position);
+        crate::movement::teleport(
+            player,
+            &mut region.links,
+            &mut region.player_grid,
+            region.tick,
+            position,
+        );
     }
 }
 
