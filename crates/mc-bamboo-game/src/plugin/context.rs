@@ -1,6 +1,41 @@
 use super::*;
 
 impl Context for Call<'_, '_> {
+    fn read_block_entity(&mut self, dim: Handle, pos: abi::BlockPos) -> Result<Vec<u8>, Status> {
+        Call::read_block_entity(self, dim, pos)
+    }
+    fn write_block_entity(
+        &mut self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        bytes: &[u8],
+    ) -> Result<(), Status> {
+        Call::write_block_entity(self, dim, pos, bytes)
+    }
+    fn container_slot(
+        &mut self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        slot: i32,
+    ) -> Result<abi::Item, Status> {
+        Call::container_slot(self, dim, pos, slot)
+    }
+    fn set_container_slot(
+        &mut self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        slot: i32,
+        value: abi::Item,
+    ) -> Result<(), Status> {
+        Call::set_container_slot(self, dim, pos, slot, value)
+    }
+    fn biome(&mut self, dim: Handle, pos: abi::BlockPos) -> Result<u32, Status> {
+        Call::biome(self, dim, pos)
+    }
+    fn heightmap(&mut self, dim: Handle, x: i32, z: i32, kind: u8) -> Result<i32, Status> {
+        Call::heightmap(self, dim, x, z, kind)
+    }
+
     fn entity_by_uuid(&mut self, uuid: abi::Uuid) -> Result<Handle, Status> {
         if let Access::Entity(s) = self.access {
             return (s.uuid.high == uuid.high && s.uuid.low == uuid.low)

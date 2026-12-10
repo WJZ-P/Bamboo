@@ -67,6 +67,29 @@ impl Str {
     }
 }
 
+impl Bytes {
+    /// 借用二进制数据。 / Borrow binary data.
+    pub fn borrowed(bytes: &[u8]) -> Self {
+        Self {
+            ptr: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    /// # Safety
+    /// 非空视图在返回的借用期内必须指向至少 len 个可读且不变的字节。
+    /// A nonempty view must reference len readable, immutable bytes for the returned lifetime.
+    pub unsafe fn as_slice<'a>(self) -> Option<&'a [u8]> {
+        if self.len == 0 {
+            return Some(&[]);
+        }
+        if self.ptr.is_null() || self.len > isize::MAX as usize {
+            return None;
+        }
+        Some(unsafe { core::slice::from_raw_parts(self.ptr, self.len) })
+    }
+}
+
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.

@@ -47,6 +47,71 @@ fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
     }
 }
 impl Api {
+    /// 读取方块实体的无名 NBT 复合标签 / Read a block entity as an unnamed NBT compound.
+    pub fn read_block_entity(self, dim: Handle, pos: abi::BlockPos) -> Result<Vec<u8>, Status> {
+        let f = self.0.read_block_entity.ok_or(Status::TOO_OLD)?;
+        let mut bytes = vec![0; 256];
+        loop {
+            let mut out = abi::ByteBuffer {
+                ptr: bytes.as_mut_ptr(),
+                capacity: bytes.len(),
+                len: 0,
+            };
+            let status = unsafe { f(dim, pos, &mut out) };
+            if status == Status::TOO_OLD && out.len > bytes.len() {
+                bytes.resize(out.len, 0);
+                continue;
+            }
+            result(status)?;
+            if out.len > bytes.len() {
+                return Err(Status::INVALID);
+            }
+            bytes.truncate(out.len);
+            return Ok(bytes);
+        }
+    }
+    /// 写入方块实体的无名 NBT 复合标签 / Write an unnamed NBT compound to a block entity.
+    pub fn write_block_entity(
+        self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        value: &[u8],
+    ) -> Result<(), Status> {
+        let f = self.0.write_block_entity.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(dim, pos, abi::Bytes::borrowed(value)) })
+    }
+    /// 读单个方块容器的物品编号和数量 / Read the item ID and count in a block container slot.
+    pub fn container_slot(
+        self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        slot: i32,
+    ) -> Result<abi::Item, Status> {
+        let f = self.0.container_slot.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(dim, pos, slot, out) })
+    }
+    /// 写单个方块容器的槽位 / Write a block container slot.
+    pub fn set_container_slot(
+        self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        slot: i32,
+        value: abi::Item,
+    ) -> Result<(), Status> {
+        let f = self.0.set_container_slot.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(dim, pos, slot, value) })
+    }
+    /// 查询群系注册编号 / Get a biome registry ID.
+    pub fn biome(self, dim: Handle, pos: abi::BlockPos) -> Result<u32, Status> {
+        let f = self.0.biome.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(dim, pos, out) })
+    }
+    /// 查询指定高度图的首个空闲 Y / Get the first free Y for the given heightmap.
+    pub fn heightmap(self, dim: Handle, x: i32, z: i32, kind: u8) -> Result<i32, Status> {
+        let f = self.0.heightmap.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(dim, x, z, kind, out) })
+    }
+
     /// 跟随实体跨岛和跨维度 / Follow an entity across islands and dimensions.
     pub fn run_on_entity(self, uuid: abi::Uuid, delay: u32, user: u64) -> Result<(), Status> {
         let f = self.0.run_on_entity.ok_or(Status::TOO_OLD)?;

@@ -169,6 +169,7 @@ impl Call<'_, '_> {
 mod context;
 mod entity_api;
 mod island_state;
+mod world_api;
 
 pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Component) {
     if let Some(id) = target {

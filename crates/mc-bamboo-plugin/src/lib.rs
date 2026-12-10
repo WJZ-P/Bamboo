@@ -230,6 +230,12 @@ static HOST: abi::HostTable = abi::HostTable {
     island_random: Some(runtime::island_random),
     island_value: Some(runtime::island_value),
     set_island_value: Some(runtime::set_island_value),
+    read_block_entity: Some(runtime::read_block_entity),
+    write_block_entity: Some(runtime::write_block_entity),
+    container_slot: Some(runtime::container_slot),
+    set_container_slot: Some(runtime::set_container_slot),
+    biome: Some(runtime::biome),
+    heightmap: Some(runtime::heightmap),
     inventory_slot: Some(runtime::inventory_slot),
     set_inventory_slot: Some(runtime::set_inventory_slot),
 };

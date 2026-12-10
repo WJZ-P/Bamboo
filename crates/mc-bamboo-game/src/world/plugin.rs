@@ -276,3 +276,7 @@ mod inventory_tests;
 #[cfg(test)]
 #[path = "plugin/bucket_tests.rs"]
 mod bucket_tests;
+
+#[cfg(test)]
+#[path = "plugin/world_api_tests.rs"]
+mod world_api_tests;

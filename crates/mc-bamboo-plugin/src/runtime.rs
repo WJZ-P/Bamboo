@@ -67,6 +67,36 @@ pub struct Scheduled {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 读取完整方块实体 NBT / Read full block entity NBT.
+    fn read_block_entity(&mut self, _: Handle, _: abi::BlockPos) -> Result<Vec<u8>, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 通过方块实体编解码写入 NBT / Apply NBT through the block entity codec.
+    fn write_block_entity(&mut self, _: Handle, _: abi::BlockPos, _: &[u8]) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取方块容器格 / Read a block container slot.
+    fn container_slot(&mut self, _: Handle, _: abi::BlockPos, _: i32) -> Result<abi::Item, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 写入方块容器格 / Write a block container slot.
+    fn set_container_slot(
+        &mut self,
+        _: Handle,
+        _: abi::BlockPos,
+        _: i32,
+        _: abi::Item,
+    ) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取插值后的群系 / Read the interpolated biome.
+    fn biome(&mut self, _: Handle, _: abi::BlockPos) -> Result<u32, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取指定高度图的首个空闲 Y / Read the first free Y for the given heightmap.
+    fn heightmap(&mut self, _: Handle, _: i32, _: i32, _: u8) -> Result<i32, Status> {
+        Err(Status::NOT_OWNED)
+    }
     /// 按持久身份查本岛实体 / Look up a local entity by UUID.
     fn entity_by_uuid(&mut self, _: abi::Uuid) -> Result<Handle, Status> {
         Err(Status::NOT_OWNED)
@@ -587,15 +617,19 @@ unsafe fn text(out: *mut abi::TextBuffer, value: Result<&str, Status>) -> Status
         Ok(v) => v,
         Err(e) => return e,
     };
-    out.len = value.len();
-    if out.capacity < value.len() {
+    unsafe { copy_to_buffer(value.as_bytes(), out.ptr, out.capacity, &mut out.len) }
+}
+
+unsafe fn copy_to_buffer(value: &[u8], ptr: *mut u8, capacity: usize, len: &mut usize) -> Status {
+    *len = value.len();
+    if capacity < value.len() {
         return Status::TOO_OLD;
     }
     if !value.is_empty() {
-        if out.ptr.is_null() {
+        if ptr.is_null() {
             return Status::INVALID;
         }
-        unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out.ptr, value.len()) };
+        unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), ptr, value.len()) };
     }
     Status::OK
 }
@@ -925,4 +959,69 @@ pub(super) unsafe extern "C" fn set_island_value(slot: u64, value: abi::Str) -> 
         c.set_island_value(plugin, slot, value)
             .map_or_else(|s| s, |()| Status::OK)
     })
+}
+
+pub(super) unsafe extern "C" fn read_block_entity(
+    dim: Handle,
+    pos: abi::BlockPos,
+    out: *mut abi::ByteBuffer,
+) -> Status {
+    context(|c, _| {
+        let Some(out) = (unsafe { out.as_mut() }) else {
+            return Status::INVALID;
+        };
+        match c.read_block_entity(dim, pos) {
+            Ok(value) => unsafe { copy_to_buffer(&value, out.ptr, out.capacity, &mut out.len) },
+            Err(status) => status,
+        }
+    })
+}
+
+pub(super) unsafe extern "C" fn write_block_entity(
+    dim: Handle,
+    pos: abi::BlockPos,
+    value: abi::Bytes,
+) -> Status {
+    context(|c, _| {
+        let Some(bytes) = (unsafe { value.as_slice() }) else {
+            return Status::INVALID;
+        };
+        c.write_block_entity(dim, pos, bytes)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+
+pub(super) unsafe extern "C" fn container_slot(
+    dim: Handle,
+    pos: abi::BlockPos,
+    slot: i32,
+    out: *mut abi::Item,
+) -> Status {
+    context(|c, _| unsafe { output(out, c.container_slot(dim, pos, slot)) })
+}
+
+pub(super) unsafe extern "C" fn set_container_slot(
+    dim: Handle,
+    pos: abi::BlockPos,
+    slot: i32,
+    value: abi::Item,
+) -> Status {
+    context(|c, _| {
+        c.set_container_slot(dim, pos, slot, value)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+
+pub(super) unsafe extern "C" fn biome(dim: Handle, pos: abi::BlockPos, out: *mut u32) -> Status {
+    context(|c, _| unsafe { output(out, c.biome(dim, pos)) })
+}
+
+pub(super) unsafe extern "C" fn heightmap(
+    dim: Handle,
+    x: i32,
+    z: i32,
+    kind: u8,
+    out: *mut i32,
+) -> Status {
+    context(|c, _| unsafe { output(out, c.heightmap(dim, x, z, kind)) })
 }

@@ -3,7 +3,7 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 0);
         number!(/// 实验期要求完全相同的小版本 / Exact-match experimental minor version.
-            ABI_MINOR: u16 = 2);
+            ABI_MINOR: u16 = 3);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
@@ -788,6 +788,35 @@ macro_rules! records {
             IslandValueFn(slot: u64, out: *mut TextBuffer) -> Status);
         callback!(/// 写入本岛插件槽 / Write a slot in this plugin's island storage.
             SetIslandValueFn(slot: u64, value: Str) -> Status);
+        record!(/// 调用方持有的二进制输出缓冲区。 / Caller-owned binary output buffer.
+            ByteBuffer {
+                /// 可写地址 / Writable output.
+                ptr: *mut u8,
+                /// 容量 / Capacity.
+                capacity: usize,
+                /// 所需字节数 / Required byte count.
+                len: usize,
+            });
+        number!(/// 非空气方块 / Non-air blocks.
+            HEIGHT_WORLD_SURFACE: u8 = 0);
+        number!(/// 阻挡运动的方块 / Motion-blocking blocks.
+            HEIGHT_OCEAN_FLOOR: u8 = 1);
+        number!(/// 阻挡运动的方块和流体 / Motion-blocking blocks and fluids.
+            HEIGHT_MOTION_BLOCKING: u8 = 2);
+        number!(/// 阻挡运动的方块（除树叶）和流体 / Motion-blocking blocks except leaves, and fluids.
+            HEIGHT_MOTION_BLOCKING_NO_LEAVES: u8 = 3);
+        callback!(/// 读取一个无名 NBT 复合标签（包括类型字节）。 / Read an unnamed NBT compound, including its type byte.
+            ReadBlockEntityFn(dim: Handle, pos: BlockPos, out: *mut ByteBuffer) -> Status);
+        callback!(/// 写入无名 NBT 复合标签。 / Write an unnamed NBT compound.
+            WriteBlockEntityFn(dim: Handle, pos: BlockPos, value: Bytes) -> Status);
+        callback!(/// 读单个方块容器的一个格子。 / Read one slot of a block container.
+            ContainerSlotFn(dim: Handle, pos: BlockPos, slot: i32, out: *mut Item) -> Status);
+        callback!(/// 写单个方块容器的一个格子。 / Write one slot of a block container.
+            SetContainerSlotFn(dim: Handle, pos: BlockPos, slot: i32, value: Item) -> Status);
+        callback!(/// 读群系注册编号。 / Read the biome registry ID.
+            BiomeFn(dim: Handle, pos: BlockPos, out: *mut u32) -> Status);
+        callback!(/// 读指定高度图的首个空闲 Y。 / Read the first free Y of a heightmap.
+            HeightmapFn(dim: Handle, x: i32, z: i32, kind: u8, out: *mut i32) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -898,6 +927,18 @@ macro_rules! records {
                 island_value: Option<IslandValueFn>,
                 /// 写入本岛插件槽 / Write a slot in this plugin's island storage.
                 set_island_value: Option<SetIslandValueFn>,
+                /// 读取方块实体 NBT / Read block entity NBT.
+                read_block_entity: Option<ReadBlockEntityFn>,
+                /// 写入方块实体 NBT / Write block entity NBT.
+                write_block_entity: Option<WriteBlockEntityFn>,
+                /// 读取容器格 / Read a container slot.
+                container_slot: Option<ContainerSlotFn>,
+                /// 写入容器格 / Write a container slot.
+                set_container_slot: Option<SetContainerSlotFn>,
+                /// 查询群系 / Query biome.
+                biome: Option<BiomeFn>,
+                /// 查询高度图 / Query heightmap.
+                heightmap: Option<HeightmapFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

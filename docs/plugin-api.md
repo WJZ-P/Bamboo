@@ -4,7 +4,7 @@
 
 ## 契约与生命周期
 
-当前 ABI 为 0.2，实验期要求主、小版本都匹配。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前 ABI 为 0.3，实验期要求主、小版本都匹配。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 | 回调 | 可用操作 |
 | --- | --- |
@@ -137,6 +137,15 @@
 `IslandLocal<T>::new(slot)` 用插件内稳定的槽号标识数据，`get`、`set` 在当前岛保存支持序列化的值。新岛从 `T::default()` 开始，永久合并保留接收岛的值。命令临时借岛时，实体回调按实体位置使用原岛的槽和随机游标。拆回后各岛继续处理自己的到期任务，永久合并则由接收岛接手到期任务。插件卸载或关服结束这批内存状态。
 
 `island_random()` 每次返回一个 64 位值。派生输入是世界种子、含维度的岛编号，以及插件清单 ID 的 UTF-8 字节。ID 使用 64 位 FNV-1a，世界种子和岛号分别经 SplitMix64 的终结函数混合，与 ID 散列异或后再混合作为初态；每次按 SplitMix64 步进。各插件和各岛各有游标，调用不会推进世界或实体的随机源。示例 `entity_rules` 禁止幻翼生成、按岛累计玩家击杀数，并在击杀者所在岛给一颗绿宝石。
+
+## 方块与世界 API
+
+以下函数用于持有完整岛的回调。维度不符、区块未加载或由其它岛拥有时返回 `NOT_OWNED`。只借到事件主体的回调需要安排岛任务后再访问。
+
+- `read_block_entity`、`write_block_entity` 使用未压缩的网络 NBT，包含复合标签类型字节，根标签无名。读出数据与 `/data get block` 使用的完整标签相同，包含位置、类型和组件。写入走同一方块实体编解码、脏记号和客户端更新路径。坐标和类型取目标方块的实际值。没有方块实体时返回 `NOT_FOUND`，无效数据返回 `INVALID`。
+- `container_slot`、`set_container_slot` 按单个方块实体的零起算格号访问容器。双箱每半单独访问。熔炉类和酿造台使用各自的运行时物品栏。首次访问有战利品表的格子会解包。空格用空气和数量 0 表示，同种物品改数量保留组件。更换物品使用新物品默认组件。超出槽位或物品堆叠上限返回 `INVALID`。特殊容器可返回 `REFUSED`。
+- `biome` 返回经过官方八角插值的群系注册编号。若插值选中邻列，该列也必须已加载且属于当前岛。
+- `heightmap` 返回对应高度图中最高匹配方块上面一格的 Y，空列返回世界底部。种类为 `HEIGHT_WORLD_SURFACE`、`HEIGHT_OCEAN_FLOOR`、`HEIGHT_MOTION_BLOCKING`、`HEIGHT_MOTION_BLOCKING_NO_LEAVES`。
 
 ## 示例
 

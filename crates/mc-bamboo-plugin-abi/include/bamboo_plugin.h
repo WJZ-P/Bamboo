@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define BAMBOO_ABI_MAJOR ((uint16_t)0)
-#define BAMBOO_ABI_MINOR ((uint16_t)2)
+#define BAMBOO_ABI_MINOR ((uint16_t)3)
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)
@@ -435,6 +435,21 @@ typedef BambooStatus (*BambooRideEntityFn)(BambooHandle entity, BambooHandle veh
 typedef BambooStatus (*BambooIslandRandomFn)(uint64_t * out);
 typedef BambooStatus (*BambooIslandValueFn)(uint64_t slot, BambooTextBuffer * out);
 typedef BambooStatus (*BambooSetIslandValueFn)(uint64_t slot, BambooStr value);
+typedef struct BambooByteBuffer {
+    uint8_t * ptr;
+    size_t capacity;
+    size_t len;
+} BambooByteBuffer;
+#define BAMBOO_HEIGHT_WORLD_SURFACE ((uint8_t)0)
+#define BAMBOO_HEIGHT_OCEAN_FLOOR ((uint8_t)1)
+#define BAMBOO_HEIGHT_MOTION_BLOCKING ((uint8_t)2)
+#define BAMBOO_HEIGHT_MOTION_BLOCKING_NO_LEAVES ((uint8_t)3)
+typedef BambooStatus (*BambooReadBlockEntityFn)(BambooHandle dim, BambooBlockPos pos, BambooByteBuffer * out);
+typedef BambooStatus (*BambooWriteBlockEntityFn)(BambooHandle dim, BambooBlockPos pos, BambooBytes value);
+typedef BambooStatus (*BambooContainerSlotFn)(BambooHandle dim, BambooBlockPos pos, int32_t slot, BambooItem * out);
+typedef BambooStatus (*BambooSetContainerSlotFn)(BambooHandle dim, BambooBlockPos pos, int32_t slot, BambooItem value);
+typedef BambooStatus (*BambooBiomeFn)(BambooHandle dim, BambooBlockPos pos, uint32_t * out);
+typedef BambooStatus (*BambooHeightmapFn)(BambooHandle dim, int32_t x, int32_t z, uint8_t kind, int32_t * out);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -490,6 +505,12 @@ typedef struct BambooHostTable {
     BambooIslandRandomFn island_random;
     BambooIslandValueFn island_value;
     BambooSetIslandValueFn set_island_value;
+    BambooReadBlockEntityFn read_block_entity;
+    BambooWriteBlockEntityFn write_block_entity;
+    BambooContainerSlotFn container_slot;
+    BambooSetContainerSlotFn set_container_slot;
+    BambooBiomeFn biome;
+    BambooHeightmapFn heightmap;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;
