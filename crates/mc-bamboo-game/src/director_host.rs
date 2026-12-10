@@ -1364,6 +1364,7 @@ impl DirectorHost {
     /// POI 归还只读取已有的列，包含正在交还或等写盘的列。
     /// A POI release may load an existing column, including one being reclaimed or saved.
     pub(crate) fn has_column_for_poi(&self, pos: ChunkPos) -> bool {
+        self.assert_real_host();
         self.director.owner_at(pos).is_some()
             || self.parking.contains(pos)
             || self.io.as_ref().is_some_and(|io| io.has_chunk(pos))
