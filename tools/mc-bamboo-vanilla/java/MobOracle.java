@@ -35555,6 +35555,8 @@ public final class MobOracle {
              * the same list) per tick.
              */
             boolean mobs;
+            /** 逐刻比世界里现存的生物，包括场景开始后生成的。 / Compare live mobs, including spawns. */
+            boolean mobStates;
             /** `mobs` 场景要比的声音名。 / The sound names a `mobs` scene compares. */
             final List<String> hear = new ArrayList<>();
             /**
@@ -35887,6 +35889,7 @@ public final class MobOracle {
             freezing(all);
             goldenDandelion(all);
             sulfurCubeBabyBucket(all);
+            sulfurCubeAdultBucket(all);
             hands(all);
             interactionReach(all);
             villagerInteraction(all);
@@ -35993,6 +35996,34 @@ public final class MobOracle {
                 scene.interact(1, 0, 0, MAIN, false);
                 all.add(scene);
             }
+        }
+
+        private static void sulfurCubeAdultBucket(List<Sc> all) {
+            Sc scene = new Sc("sulfur_cube_adult_bucket", 3);
+            scene.mobs = true;
+            scene.mobStates = true;
+            scene.hear.add("item.bucket.fill_sulfur_cube");
+            scene.hear.add("item.bucket.empty_sulfur_cube");
+            scene.entity("adult:sulfur_cube", 5.5, 64.0, 0.5);
+            JsonObject cube = scene.entities.getFirst();
+            cube.addProperty("body", BuiltInRegistries.ITEM.getId(Items.MAGMA_BLOCK));
+            cube.addProperty("health", 3.0);
+            cube.addProperty("ageLocked", true);
+            scene.player(1.5, 64.0, 2.5, 0.0F, 0.0F);
+            give(scene.player(2.5, 64.0, 0.5, -90.0F, 45.0F), "main", Items.BUCKET, 1);
+            scene.watch(4, 64, 0);
+            scene.interact(1, 1, 0, MAIN, false).useItem(3, 1, MAIN);
+            all.add(scene);
+
+            Sc pour = new Sc("sulfur_cube_adult_bucket_pour", 1);
+            pour.mobs = true;
+            pour.mobStates = true;
+            pour.hear.add("item.bucket.empty_sulfur_cube");
+            pour.player(1.5, 64.0, 2.5, 0.0F, 0.0F);
+            give(pour.player(2.5, 64.0, 0.5, -90.0F, 45.0F), "main", Items.SULFUR_CUBE_BUCKET, 1);
+            pour.watch(4, 64, 0);
+            pour.useItem(1, 1, MAIN);
+            all.add(pour);
         }
 
         /**
@@ -37532,22 +37563,15 @@ public final class MobOracle {
          * (`AgeableMob.setAge(-24000)`, `setBaby(true)` for the zombie kinds); `baby_locked`
          * starts with its age locked.
          */
-        private static Entity baby(FakeLevel world, String kind) {
+        private static Entity namedMob(FakeLevel world, String kind) {
             String name = kind.substring(kind.indexOf(':') + 1);
             var type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse("minecraft:" + name));
             Entity entity = type.create(world, EntitySpawnReason.COMMAND);
-            if (entity instanceof net.minecraft.world.entity.AgeableMob ageable) {
+            if (kind.startsWith("adult:")) {
+                if (entity instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube cube) cube.setSize(2, true);
+            } else if (entity instanceof net.minecraft.world.entity.AgeableMob ageable) {
                 ageable.setAge(-24000);
-                if (kind.startsWith("baby_locked:")) {
-                    try {
-                        Method lock = net.minecraft.world.entity.AgeableMob.class
-                                .getDeclaredMethod("setAgeLocked", boolean.class);
-                        lock.setAccessible(true);
-                        lock.invoke(ageable, true);
-                    } catch (ReflectiveOperationException error) {
-                        throw new IllegalStateException(error);
-                    }
-                }
+                if (kind.startsWith("baby_locked:")) setAgeLocked(ageable, true);
             } else if (entity instanceof net.minecraft.world.entity.monster.zombie.Zombie zombie) {
                 zombie.setBaby(true);
             }
@@ -37555,9 +37579,19 @@ public final class MobOracle {
             return entity;
         }
 
+        private static void setAgeLocked(net.minecraft.world.entity.AgeableMob mob, boolean locked) {
+            try {
+                Method lock = net.minecraft.world.entity.AgeableMob.class.getDeclaredMethod("setAgeLocked", boolean.class);
+                lock.setAccessible(true);
+                lock.invoke(mob, locked);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException(error);
+            }
+        }
+
         private static Entity entity(Official official, FakeLevel world, JsonObject spec) {
             String kind = spec.get("kind").getAsString();
-            Entity entity = kind.contains(":") ? baby(world, kind) : switch (kind) {
+            Entity entity = kind.contains(":") ? namedMob(world, kind) : switch (kind) {
                 case "oak_boat" -> new net.minecraft.world.entity.vehicle.boat.Boat(
                         EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
                 case "minecart" -> new net.minecraft.world.entity.vehicle.minecart.Minecart(
@@ -37660,6 +37694,16 @@ public final class MobOracle {
                 }
                 default -> throw new IllegalArgumentException(kind);
             };
+            if (entity instanceof Mob mob) {
+                if (spec.has("health")) mob.setHealth(spec.get("health").getAsFloat());
+                if (spec.has("body")) {
+                    mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY,
+                            new ItemStack(BuiltInRegistries.ITEM.byId(spec.get("body").getAsInt())));
+                }
+                if (spec.has("ageLocked")) {
+                    setAgeLocked((net.minecraft.world.entity.AgeableMob) mob, spec.get("ageLocked").getAsBoolean());
+                }
+            }
             entity.setPos(spec.get("x").getAsDouble(), spec.get("y").getAsDouble(), spec.get("z").getAsDouble());
             // `LivingEntity` 构造器拿 `Math.random()` 给一个 0 到 6.28 度的朝向，每次运行都不一样；
             // 骆驼的座位在背上偏前，朝向会挪动骑手。和 Bamboo 一侧一样摆正成 0。
@@ -37862,6 +37906,7 @@ public final class MobOracle {
             if (world.soundLog != null) world.soundLog.clear();
             JsonArray menus = new JsonArray();
             JsonArray ages = new JsonArray();
+            JsonArray mobStates = new JsonArray();
             JsonArray hands = new JsonArray();
             JsonArray heardTicks = new JsonArray();
             JsonArray awardedTicks = new JsonArray();
@@ -38076,6 +38121,10 @@ public final class MobOracle {
                     // anything that is no `AgeableMob`.
                     JsonArray row = new JsonArray();
                     for (Entity entity : entities) {
+                        if (entity.isRemoved()) {
+                            row.add(spawnInts(0, 0, 0));
+                            continue;
+                        }
                         JsonArray one = new JsonArray();
                         var ageable = entity instanceof net.minecraft.world.entity.AgeableMob a ? a : null;
                         one.add(ageable == null ? 0 : ageable.getAge());
@@ -38117,6 +38166,21 @@ public final class MobOracle {
                     }
                     heardTicks.add(tickSounds);
                     if (scene.watch.isEmpty()) world.soundLog.clear();
+                }
+                if (scene.mobStates) {
+                    JsonArray mobRows = new JsonArray();
+                    for (Entity entity : world.tracked) {
+                        if (!(entity instanceof Mob mob)) continue;
+                        var ageable = mob instanceof net.minecraft.world.entity.AgeableMob a ? a : null;
+                        var cube = mob instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube c ? c : null;
+                        mobRows.add(spawnInts(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()),
+                                ageable == null ? 0 : ageable.getAge(),
+                                ageable != null && ageable.isAgeLocked() ? 1 : 0,
+                                mob.isNoAi() ? 1 : 0, Float.floatToIntBits(mob.getHealth()),
+                                BuiltInRegistries.ITEM.getId(mob.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.BODY).getItem()),
+                                cube != null && cube.fromBucket() ? 1 : 0));
+                    }
+                    mobStates.add(mobRows);
                 }
                 if (!scene.watch.isEmpty()) {
                     JsonArray fire = new JsonArray();
@@ -38210,6 +38274,10 @@ public final class MobOracle {
                 row.add("ages", ages);
                 row.add("hands", hands);
                 row.add("heard", heardTicks);
+            }
+            if (scene.mobStates) {
+                row.addProperty("traceMobs", true);
+                row.add("mobStates", mobStates);
             }
             if (scene.rain) row.addProperty("rain", true);
             if (scene.noGrief) row.addProperty("noGrief", true);

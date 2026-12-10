@@ -915,14 +915,14 @@ pub fn after_tick(me: &mut Entity, mob: &mut Mob) {
 ///
 /// `SulfurCubeContent`: wrap the BODY item into an `ItemStackTemplate` component.
 pub fn content_of(mob: &Mob) -> Option<mc_bamboo_protocol::components::stack::ItemStackTemplate> {
-    if mob.sulfur_cube.body.is_empty() {
-        return None;
-    }
-    Some(mc_bamboo_protocol::components::stack::ItemStackTemplate {
-        item: mob.sulfur_cube.body.item,
-        count: 1,
-        components: mob.sulfur_cube.body.patch(),
-    })
+    let body = mob.equipment.get(EquipmentSlot::Body);
+    (!body.is_empty()).then(
+        || mc_bamboo_protocol::components::stack::ItemStackTemplate {
+            item: body.item,
+            count: body.count,
+            components: body.patch(),
+        },
+    )
 }
 
 /// `applyImplicitComponent(SULFUR_CUBE_CONTENT)`：把组件里的物品放回 BODY 槽。
@@ -941,6 +941,10 @@ pub fn set_content(
         }
     }
     collect_equipment_changes(mob, stack);
+    mob.equipment.set_drop_chance(
+        EquipmentSlot::Body,
+        super::equipment::GUARANTEED_DROP_CHANCE,
+    );
 }
 
 /// `SulfurCube.mobInteract`：幼年用 slime_ball 长大；点火 / 火焰弹点燃可爆炸原型；
@@ -967,7 +971,7 @@ pub fn interact(
         if crate::state::item_is_tagged(held.item, item_tags::SULFUR_CUBE_FOOD) && mob.can_age_up()
         {
             // `getSpeedUpSecondsWhenFeeding(-age)`：int 除法先算，再乘 0.1F 截成 int。
-            let seconds = (((-mob.age) / 20) as f32 * 0.1_f32) as i32;
+            let seconds = ((mob.age.wrapping_neg() / 20) as f32 * 0.1_f32) as i32;
             super::interact::age_up(me, mob, seconds, true);
             crate::entity::mob::living::play_sound(
                 me,
@@ -1042,7 +1046,7 @@ pub fn interact(
             ..super::interact::MobInteraction::pass()
         });
     }
-    None
+    super::bucketable::pickup(me, mob, held.item)
 }
 
 /// `SulfurCube.tick`：先 `tickFuse()`，再 `primeWhenOnPoweredPosition()`，

@@ -1,11 +1,11 @@
-//! 官方 `Bucketable`：鱼桶上的组件、从水里捞起和放回世界。
+//! 官方 `Bucketable`：生物桶上的组件、装桶和放回世界。
 //!
 //! 桶里的生物数据有两个来源：`bucket_entity_data` 组件存 `saveDefaultDataToBucketTag`
 //! 写下的那几个键，物种自己的花纹走各自的组件（鲑鱼 `salmon/size`、热带鱼三个、
 //! 美西螈 `axolotl/variant`）。放回时先套组件（官方 `EntityType.create` 的
 //! `applyImplicitComponents`），再 `loadFromBucketTag`，最后置 `FromBucket`。
 //!
-//! Vanilla `Bucketable`: the components on a fish bucket, picking a mob up and putting it
+//! Vanilla `Bucketable`: the components on a mob bucket, picking a mob up and putting it
 //! back. `bucket_entity_data` holds the keys `saveDefaultDataToBucketTag` writes; the
 //! variant lives in the species component. On placement the components apply first
 //! (`applyImplicitComponents`), then `loadFromBucketTag`, then `FromBucket` is set.
@@ -21,8 +21,9 @@ use mc_bamboo_protocol::{
 use super::{
     Mob, MobType,
     brain::memory::{MemoryType, MemoryValue},
+    interact::MobInteraction,
 };
-use crate::{entity::Entity, world::World};
+use crate::{InteractionResult, archive::tag, entity::Entity, world::World};
 
 /// `SoundEvents.BUCKET_FILL_FISH`：所有可装桶的鱼共用。
 ///
@@ -44,6 +45,7 @@ pub const fn bucket_item(kind: MobType) -> Option<i32> {
         MobType::Pufferfish => Some(items::PUFFERFISH_BUCKET),
         MobType::Axolotl => Some(items::AXOLOTL_BUCKET),
         MobType::Tadpole => Some(items::TADPOLE_BUCKET),
+        MobType::SulfurCube => Some(items::SULFUR_CUBE_BUCKET),
         _ => None,
     }
 }
@@ -102,6 +104,10 @@ pub fn save_default_data(entity: &Entity, mob: &Mob) -> Vec<(String, Tag)> {
     if mob.mob_type == MobType::Tadpole {
         out.push(("Age".to_owned(), Tag::Int(mob.tadpole_age)));
         out.push(("AgeLocked".to_owned(), Tag::Byte(i8::from(mob.age_locked))));
+    }
+    if mob.mob_type == MobType::SulfurCube {
+        out.push(("age".to_owned(), Tag::Int(mob.age)));
+        out.push(("age_locked".to_owned(), Tag::Byte(i8::from(mob.age_locked))));
     }
     out
 }
@@ -171,6 +177,10 @@ pub fn load_default_data(entity: &mut Entity, mob: &mut Mob, tag: &Tag) {
             }
             _ => {}
         }
+    }
+    if mob.mob_type == MobType::SulfurCube {
+        super::living::set_age(entity, mob, tag::int_or(tag, "age", 0));
+        mob.age_locked = tag::bool_or(tag, "age_locked", false);
     }
 }
 
@@ -247,6 +257,14 @@ fn push_species_components(patch: &mut ComponentPatch, mob: &Mob) {
                 )),
             );
         }
+        MobType::SulfurCube => {
+            if let Some(content) = super::sulfur_cube::content_of(mob) {
+                patch.put(
+                    kinds::SULFUR_CUBE_CONTENT,
+                    PatchEntry::Set(ComponentValue::SulfurCubeContent(content)),
+                );
+            }
+        }
         _ => {}
     }
 }
@@ -300,25 +318,41 @@ fn apply_species_components(mob: &mut Mob, patch: &ComponentPatch) {
             }
             mob.fish.variant = variant;
         }
+        MobType::SulfurCube => {
+            if let Some(ComponentValue::SulfurCubeContent(content)) =
+                patch.get(kinds::SULFUR_CUBE_CONTENT)
+            {
+                super::sulfur_cube::set_content(mob, content);
+            }
+        }
         _ => {}
     }
 }
 
-/// `Bucketable.bucketMobPickup` 的前半：放 `getPickupSound()` 再交回桶。
+/// `Bucketable.bucketMobPickup`：检查手上的桶和生物，再播放装桶声并交回满桶。
 ///
 /// 官方 `pickupEntity.playSound(sound, 1.0F, 1.0F)` 的音高固定 1，也不查 `isSilent()`：
 /// `ServerLevel.playSound` 只看被跳过的玩家。
 ///
-/// The first half of `Bucketable.bucketMobPickup`: play `getPickupSound()` and hand back
-/// the bucket. Vanilla's `playSound(sound, 1.0F, 1.0F)` uses a fixed pitch and does not
+/// `Bucketable.bucketMobPickup`: validate the bucket and mob, play the sound and fill the bucket.
+/// Vanilla's `playSound(sound, 1.0F, 1.0F)` uses a fixed pitch and does not
 /// consult `isSilent()`: `ServerLevel.playSound` only looks at the skipped player.
-pub fn pickup(entity: &Entity, mob: &mut Mob) -> Option<ItemStack> {
+pub(crate) fn pickup(entity: &Entity, mob: &mut Mob, held: i32) -> Option<MobInteraction> {
+    let bucket = if mob.mob_type == MobType::SulfurCube {
+        items::BUCKET
+    } else {
+        items::WATER_BUCKET
+    };
+    if held != bucket || !super::living::is_alive(entity, mob) {
+        return None;
+    }
     let stack = bucket_stack(entity, mob)?;
     // `Tadpole.getPickupSound` 和其它可装桶物种的拾取音效。
     // `Tadpole.getPickupSound` and the pickup sound for every other bucketable species.
     let sound = match mob.mob_type {
         MobType::Axolotl => BUCKET_FILL_AXOLOTL,
         MobType::Tadpole => "minecraft:item.bucket.fill_tadpole",
+        MobType::SulfurCube => "minecraft:item.bucket.fill_sulfur_cube",
         _ => BUCKET_FILL_FISH,
     };
     mob.events.push(super::MobEvent::Sound {
@@ -329,7 +363,14 @@ pub fn pickup(entity: &Entity, mob: &mut Mob) -> Option<ItemStack> {
         hostile: false,
         seed: None,
     });
-    Some(stack)
+    Some(MobInteraction {
+        result: InteractionResult::Success,
+        replacement: Some(stack),
+        discard: true,
+        limit_creative: false,
+        filled_bucket: true,
+        ..MobInteraction::pass()
+    })
 }
 
 /// `MobBucketItem.checkExtraContent`：只在服务端生成，生成之后不论成没成都从 `user`
@@ -344,27 +385,9 @@ pub fn check_extra_content(
     pos: BlockPos,
     user: Option<crate::entity::EntityUid>,
 ) {
-    spawn_extra_content(world, item, stack, pos);
-    if kind_of_bucket(item).is_some() || is_mob_bucket(item) {
-        world.game_event_at_block(crate::game_event::GameEvent::EntityPlace, pos, user, None);
-    }
-}
-
-fn spawn_extra_content(world: &mut World, item: i32, stack: Option<&ItemStack>, pos: BlockPos) {
     let Some(kind) = kind_of_bucket(item) else {
-        // 还没建模的生物桶（只剩硫磺立方）不生成实体，但官方
-        // `EntityType.create` 对 `level.random` 的取数照取。美西螈和蝌蚪现已建模，
-        // 都走 `kind_of_bucket` 那一路，不进这里。
-        // Buckets of unmodelled mobs (only the sulfur cube left) spawn no entity, but
-        // vanilla's `EntityType.create` still draws from `level.random`. The axolotl and
-        // the tadpole are modelled now and both go through `kind_of_bucket`, not here.
-        if is_mob_bucket(item) {
-            unmodelled_spawn_draws(world, item);
-        }
         return;
     };
-    // 没有物品堆时按默认组件建一个空桶；组件缺省值和官方一致。
-    // Without a stack, build a bare bucket of that item; the component defaults match.
     let bare;
     let stack = match stack {
         Some(stack) => stack,
@@ -374,36 +397,7 @@ fn spawn_extra_content(world: &mut World, item: i32, stack: Option<&ItemStack>, 
         }
     };
     spawn_from_bucket(world, kind, stack, pos);
-}
-
-/// 有生物、但 Bamboo 还没建模的桶。
-///
-/// Mob buckets whose species Bamboo does not model yet.
-const fn is_mob_bucket(item: i32) -> bool {
-    // 美西螈和蝌蚪都现已建模，走 `kind_of_bucket`；只剩硫磺立方还没建模。
-    // The axolotl and the tadpole are modelled now and go through `kind_of_bucket`;
-    // only the sulfur cube is not modelled yet.
-    matches!(item, items::SULFUR_CUBE_BUCKET)
-}
-
-/// `MobBucketItem.spawn` 里 `EntityType.create` 对 `level.random` 的取数，用在没建模的生物上。
-///
-/// 先是 `snapTo` 的一次 `nextFloat`。美西螈在 `EntitySpawnReason.BUCKET` 时
-/// `finalizeSpawn` 直接返回，其余都进 `Mob.finalizeSpawn`：一次 `triangle` 再一次
-/// `nextFloat`。体型和 UUID 用实体自己的随机源，不占这里的数。
-///
-/// The `level.random` draws in `EntityType.create` from `MobBucketItem.spawn`, for the
-/// species Bamboo does not model. `snapTo` draws one `nextFloat` first. An axolotl's
-/// `finalizeSpawn` returns immediately for `EntitySpawnReason.BUCKET`; the rest reach
-/// `Mob.finalizeSpawn`: one `triangle`, then one `nextFloat`. Size and UUID use the
-/// entity's own random.
-fn unmodelled_spawn_draws(world: &mut World, item: i32) {
-    let _yaw = world.random().next_float();
-    if item == items::AXOLOTL_BUCKET {
-        return;
-    }
-    let _follow = world.random().triangle(0.0, 0.114_850_000_000_000_01);
-    let _hand = world.random().next_float();
+    world.game_event_at_block(crate::game_event::GameEvent::EntityPlace, pos, user, None);
 }
 
 /// 桶物品对应的物种（`MobBucketItem.type`），不是生物桶时是 `None`。
@@ -417,6 +411,7 @@ pub const fn kind_of_bucket(item: i32) -> Option<MobType> {
         items::PUFFERFISH_BUCKET => Some(MobType::Pufferfish),
         items::AXOLOTL_BUCKET => Some(MobType::Axolotl),
         items::TADPOLE_BUCKET => Some(MobType::Tadpole),
+        items::SULFUR_CUBE_BUCKET => Some(MobType::SulfurCube),
         _ => None,
     }
 }
@@ -459,12 +454,10 @@ pub fn spawn_from_bucket(
     // `postSpawnConfig` applies the components after `finalizeSpawn`.
     entity.with_mob(|me, mob| apply_bucket_stack(me, mob, stack));
     entity.with_mob(|_, mob| {
-        // 鱼写 `fish.from_bucket`，美西螈写 `axolotl.from_bucket`。
-        // Fish set `fish.from_bucket`; the axolotl sets `axolotl.from_bucket`.
-        if kind == MobType::Axolotl {
-            mob.axolotl.from_bucket = true;
-        } else {
-            mob.fish.from_bucket = true;
+        match kind {
+            MobType::Axolotl => mob.axolotl.from_bucket = true,
+            MobType::SulfurCube => mob.sulfur_cube.from_bucket = true,
+            _ => mob.fish.from_bucket = true,
         }
         crate::entity::mob::living::clamp_health(mob);
     });
