@@ -195,20 +195,20 @@ impl Motion {
 
     /// 跨维度到达（`ServerPlayer.teleport` 的换维度一支）：玩家和连接都还是原来那一个，移动
     /// 状态只有三处变：`connection.teleport` 的 `teleportSetPosition` 把速度换成传送给的
-    /// （这里是零）并 `clearMovementThisTick`，`connection.resetPosition` 把两个 good 点设到
+    /// 并 `clearMovementThisTick`，`connection.resetPosition` 把两个 good 点设到
     /// 落点。连接的刻数和收包计数、悬空计数（飞行踢人）、客户端加载计时（官方只在进服和重生
     /// 时设成 60）、步数、在不在水里、摔落距离这些都照旧。
     ///
     /// A cross-dimension arrival (the dimension-changing branch of `ServerPlayer.teleport`):
     /// the player and the connection stay the same objects, so only three things change:
     /// `connection.teleport`'s `teleportSetPosition` sets the velocity the transition gives
-    /// (zero here) and calls `clearMovementThisTick`, and `connection.resetPosition` moves both
+    /// and calls `clearMovementThisTick`, and `connection.resetPosition` moves both
     /// good points to the landing spot. The connection's tick and move packet counts, the
     /// floating count (the flight kick), the client-load timer (vanilla sets it to 60 only on
     /// joining and respawning), the steps, the water state and the fall distance all stay.
-    pub(crate) fn arrive_in_dimension(&mut self, position: Vec3) {
+    pub(crate) fn arrive_in_dimension(&mut self, position: Vec3, delta: Vec3) {
         self.sync_goods(position);
-        self.delta = Vec3::default();
+        self.delta = delta;
         self.pending_inside.clear();
     }
 
@@ -2730,7 +2730,7 @@ mod client_load_tests {
         motion.client_is_floating = true;
         motion.above_ground_ticks = 70;
         motion.delta = Vec3::new(0.5, 0.0, 0.5);
-        motion.arrive_in_dimension(Vec3::new(1.0, 2.0, 3.0));
+        motion.arrive_in_dimension(Vec3::new(1.0, 2.0, 3.0), Vec3::default());
         assert_eq!(motion.client_loaded_timeout, 17);
         assert_eq!(motion.tick_count, 40);
         assert_eq!(
@@ -2745,7 +2745,7 @@ mod client_load_tests {
         motion.reset_flying_ticks();
         assert_eq!(motion.above_ground_ticks, 0);
         motion.mark_loaded();
-        motion.arrive_in_dimension(Vec3::default());
+        motion.arrive_in_dimension(Vec3::default(), Vec3::default());
         assert!(motion.client_loaded());
     }
 }

@@ -110,6 +110,7 @@ pub(crate) struct DimensionTransition {
     pub(crate) pos: Vec3,
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
+    nether_portal: bool,
     portal_cooldown: Option<i32>,
 }
 
@@ -120,7 +121,15 @@ impl DimensionTransition {
             pos,
             yaw,
             pitch,
+            nether_portal: false,
             portal_cooldown: None,
+        }
+    }
+    /// 下界传送门的朝向和速度相对入口。 / Portal rotation and velocity are relative to entry.
+    pub(crate) fn nether_portal(pos: Vec3, turn: f32) -> Self {
+        Self {
+            nether_portal: true,
+            ..Self::absolute(pos, turn, 0.0)
         }
     }
 }
@@ -338,6 +347,7 @@ pub(crate) fn arrive(
         pos: position,
         yaw,
         pitch,
+        nether_portal,
         portal_cooldown,
     } = transition;
     let to = region.dim;
@@ -397,13 +407,36 @@ pub(crate) fn arrive(
         let Some(player) = players.get_mut(&id) else {
             return;
         };
-        let yaw = mc_bamboo_command::wrap_degrees(yaw);
-        let pitch = pitch.clamp(-90.0, 90.0);
-        player.yaw = yaw;
-        player.head_yaw = yaw;
-        player.pitch = pitch;
-        crate::movement::teleport(player, links, player_grid, tick, position);
-        player.motion.arrive_in_dimension(position);
+        let (landing_yaw, landing_pitch, delta) = if nether_portal {
+            mc_bamboo_blocks::portal_travel::nether_portal_arrival(
+                player.yaw,
+                player.pitch,
+                player.motion.delta,
+                yaw,
+            )
+        } else {
+            (
+                mc_bamboo_command::wrap_degrees(yaw),
+                pitch.clamp(-90.0, 90.0),
+                Vec3::default(),
+            )
+        };
+        player.yaw = landing_yaw;
+        player.head_yaw = landing_yaw;
+        player.pitch = landing_pitch;
+        if nether_portal {
+            crate::movement::teleport_with_relative_turn(
+                player,
+                links,
+                player_grid,
+                tick,
+                position,
+                yaw,
+            );
+        } else {
+            crate::movement::teleport(player, links, player_grid, tick, position);
+        }
+        player.motion.arrive_in_dimension(position, delta);
         player.chunks.sender.set_now(now);
         crate::chunk_tracking::update_player_view(
             player,

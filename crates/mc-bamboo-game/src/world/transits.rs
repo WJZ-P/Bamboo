@@ -459,7 +459,6 @@ impl World {
             spectator: spectator_use
                 || player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
         };
-        let (yaw, pitch) = (player.yaw, player.pitch);
         match self.resolve_nether_portal(trip) {
             super::portal_landing::PortalExit::Wait => Landing::Wait,
             super::portal_landing::PortalExit::Fail => {
@@ -475,7 +474,7 @@ impl World {
                     from,
                     id,
                     to,
-                    DimensionTransition::absolute(pos, yaw + turn, pitch),
+                    DimensionTransition::nether_portal(pos, turn),
                 );
                 if matches!(landing, Landing::Done)
                     && let Some(island) = self.islands.island_of_player(id)
@@ -856,10 +855,11 @@ impl World {
                 moved.push((id, vehicle));
                 continue;
             }
-            if matches!(
-                self.move_player_to(from, id, to, DimensionTransition::absolute(pos, yaw, pitch)),
-                Landing::Done
-            ) {
+            let transition = match turn_yaw {
+                Some(turn) => DimensionTransition::nether_portal(pos, turn),
+                None => DimensionTransition::absolute(pos, yaw, pitch),
+            };
+            if matches!(self.move_player_to(from, id, to, transition), Landing::Done) {
                 self.master.cancel_player_transit(id);
                 if portal_sound && let Some(island) = self.islands.island_of_player(id) {
                     let region = &mut self.islands.get_mut(island).expect("在表里").region;

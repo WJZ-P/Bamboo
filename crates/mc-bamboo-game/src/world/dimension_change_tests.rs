@@ -1866,6 +1866,34 @@ fn nether_portal_arrival_rotates_velocity_by_90_degrees() {
     // Original velocity along +Z turns 90° to -X (drag still leaves -X dominant).
     assert!(delta.x < -0.5, "速度应转到 -X：{delta:?}");
     assert!(delta.z.abs() < 0.05, "原 +Z 分量应转成 0：{delta:?}");
+    let id = client.id;
+    client.take_frames();
+    let region = region_of(&mut server, id);
+    region.move_player(id, Vec3::new(0.5, -60.0, 0.5));
+    let player = region.players.get_mut(&id).unwrap();
+    player.yaw = 160.0;
+    player.pitch = 12.0;
+    player.motion.delta = Vec3::new(0.0, 0.25, 1.0);
+    crate::nether_portal::send_player_through(region, id, BlockPos::new(0, -60, 0), false);
+    server.world.process_transits();
+    let target = region_of(&mut server, id);
+    assert_eq!(target.dim, DimId::Nether);
+    target.links.flush();
+    let frames = client.take_frames();
+    let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+    assert_eq!(positions.len(), 1);
+    let mut packet = mc_bamboo_protocol::codec::Reader::new(&positions[0].body);
+    packet.varint().unwrap();
+    packet.bytes(24).unwrap();
+    assert_eq!(packet.bytes(24).unwrap(), &[0; 24]);
+    assert_eq!(packet.f32(), Ok(90.0));
+    assert_eq!(packet.f32(), Ok(0.0));
+    assert_eq!(packet.i32(), Ok(0x1f8));
+    let player = &target.players[&id];
+    assert_eq!((player.yaw, player.pitch), (250.0, 12.0));
+    assert_eq!(player.motion.delta.x, -1.0);
+    assert_eq!(player.motion.delta.y, 0.25);
+    assert!(player.motion.delta.z.abs() < 1.0e-6);
 }
 
 /// 风弹、旋风弹、凋灵之首和潜影弹都会调用方块内碰撞（`applyEffectsFromBlocks`），
