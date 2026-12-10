@@ -235,7 +235,7 @@ fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8, op: bool)
             player.permission_level = level;
             player.is_op = op;
         }
-        crate::command::send_session(&mut region.links, id, level, id.0);
+        crate::command::send_session(region, id, level, id.0);
     }
 }
 

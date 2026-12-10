@@ -1593,3 +1593,25 @@ fn island_split_and_merge_bench() {
         );
     });
 }
+
+#[test]
+fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
+    with_stack(|| {
+        let mut scene = build(2);
+        scene
+            .server
+            .world
+            .install_plugins(mc_bamboo_plugin::noop(), false);
+        let mask = island(&mut scene).region.hook_mask;
+        assert_eq!(mask, (1 << (mc_bamboo_plugin::abi::BLOCK_PLACE + 1)) - 1);
+        let child = split(&mut scene, &BTreeSet::from([1]));
+        assert_eq!(child.region.hook_mask, mask);
+        assert!(child.region.plugin_due.is_empty());
+        assert_eq!(child.region.blank_like().hook_mask, mask);
+        let parent = island(&mut scene);
+        assert!(parent.region.plugin_due.is_empty());
+        parent.absorb_island(child, 0);
+        assert_eq!(parent.region.hook_mask, mask);
+        assert!(parent.region.plugin_due.is_empty());
+    });
+}

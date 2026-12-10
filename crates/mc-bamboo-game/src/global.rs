@@ -172,6 +172,8 @@ impl RosterEntry {
 
 /// 不属于任何区块的状态。`WorldState` 里的随机序列没有 `Debug`。
 pub(crate) struct Global {
+    pub(crate) plugin_timers: crate::plugin::Timers,
+    plugin_names: Option<crate::plugin::Names>,
     time: GameTime,
     /// 主世界时钟。官方初值；老存档从 `world_clocks.dat` 恢复。
     ///
@@ -451,6 +453,8 @@ pub(crate) fn with_shadow<W: AsMut<Region> + ?Sized, T>(
 impl Default for Global {
     fn default() -> Self {
         Self {
+            plugin_timers:Default::default(),
+            plugin_names: None,
             time: GameTime::default(),
             clock: Clock::default(),
             end_clock: Clock::default(),
@@ -1091,6 +1095,9 @@ impl Global {
             actions: PlayerInfoUpdate::ALL_ACTIONS,
             entries: &[entry.tab_entry()],
         });
+        if let Some(names) = &self.plugin_names {
+            Arc::make_mut(&mut names.write().unwrap()).insert(id, entry.name.clone());
+        }
         self.roster.insert(id, entry);
         frames
     }
@@ -1115,6 +1122,9 @@ impl Global {
     /// 把玩家从名单上删掉，返回发给所有人的 Tab 列表更新。不在名单上时返回 `None`。
     pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Vec<u8>> {
         let entry = self.roster.remove(&id)?;
+        if let Some(names) = &self.plugin_names {
+            Arc::make_mut(&mut names.write().unwrap()).remove(&id);
+        }
         Some(encode_frames(&PlayerInfoRemove {
             profile_ids: &[entry.uuid],
         }))
@@ -1126,6 +1136,21 @@ impl Global {
         self.roster
             .iter()
             .find_map(|(&id, entry)| (entry.uuid == uuid).then_some(id))
+    }
+
+    /// 放置上下文通过方块世界借本岛玩家；名字按名单变更发布。
+    /// Placement borrows local players through the block world; publish names on roster changes.
+    pub(crate) fn share_plugin_names(&mut self) -> crate::plugin::Names {
+        self.plugin_names
+            .get_or_insert_with(|| {
+                let names = self
+                    .roster
+                    .iter()
+                    .map(|(&id, entry)| (id, entry.name.clone()))
+                    .collect();
+                Arc::new(std::sync::RwLock::new(Arc::new(names)))
+            })
+            .clone()
     }
 
     /// 名单里这名玩家的名字。

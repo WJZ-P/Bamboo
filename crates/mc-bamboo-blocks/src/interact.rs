@@ -128,9 +128,30 @@ pub fn use_item_on_checked_with_stack(
     stack: Option<&ItemStack>,
     may_use_on: impl FnOnce(BlockState) -> bool,
 ) -> Outcome {
-    let mut world = World::new(level, ticks);
+    use_item_on_with_placement_check(
+        World::new(level, ticks),
+        actor,
+        hand,
+        hit,
+        stack,
+        may_use_on,
+        |_, _, _| true,
+    )
+}
+
+/// 在方块物品写入前检查最终位置和状态，拒绝时保留已有方块和物品。
+/// Check the resolved placement immediately before the first write; a veto preserves the item and blocks.
+pub fn use_item_on_with_placement_check(
+    mut world: World<'_>,
+    actor: &Actor,
+    hand: Hand,
+    hit: &BlockHit,
+    stack: Option<&ItemStack>,
+    may_use_on: impl FnOnce(BlockState) -> bool,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
+) -> Outcome {
     let (result, used_without_item, awards_item_used) =
-        run_use_item_on(&mut world, actor, hand, *hit, stack, may_use_on);
+        run_use_item_on(&mut world, actor, hand, *hit, stack, may_use_on, may_place);
     outcome_with_source(world, result, used_without_item, awards_item_used)
 }
 
@@ -155,6 +176,7 @@ fn run_use_item_on(
     hit: BlockHit,
     stack: Option<&ItemStack>,
     may_use_on: impl FnOnce(BlockState) -> bool,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
 ) -> (InteractionResult, bool, bool) {
     let state = world.block_state(hit.pos);
     let mut ctx = UseContext::new(actor, hand, hit);
@@ -173,7 +195,7 @@ fn run_use_item_on(
     if ctx.hand_is_empty() {
         (InteractionResult::Pass, false, false)
     } else if may_use_on(world.block_state(hit.pos)) {
-        (placement::use_on(world, &ctx), false, true)
+        (placement::use_on(world, &ctx, may_place), false, true)
     } else {
         (InteractionResult::Pass, false, false)
     }

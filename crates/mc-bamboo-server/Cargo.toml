@@ -20,6 +20,7 @@ mc-bamboo-core.workspace = true
 mc-bamboo-data.workspace = true
 mc-bamboo-game.workspace = true
 mc-bamboo-loot.workspace = true
+mc-bamboo-plugin.workspace = true
 mc-bamboo-protocol.workspace = true
 md-5.workspace = true
 serde.workspace = true

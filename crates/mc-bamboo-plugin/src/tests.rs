@@ -1,0 +1,431 @@
+use super::*;
+use abi::Status;
+use std::cell::RefCell;
+
+thread_local! { static CALLS: RefCell<Vec<(String, &'static str)>> = const { RefCell::new(Vec::new()) }; }
+
+extern "C" fn event(_: *mut abi::EventHeader, _: u64) -> Status {
+    Status::OK
+}
+
+fn record() -> String {
+    let call = current_callback().unwrap();
+    let id = call.0.clone();
+    CALLS.with_borrow_mut(|calls| calls.push(call));
+    id
+}
+
+unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+    let id = record();
+    let listen = unsafe { (*host).listen.unwrap() };
+    for (priority, cookie) in [(abi::HIGH, 10), (abi::LOW, 2), (abi::LOW, 1)] {
+        let result = unsafe { listen(abi::BLOCK_PLACE, priority, 0, Some(event), cookie) };
+        if result != Status::OK {
+            return result;
+        }
+    }
+    if id == "fail_load" {
+        Status::INVALID
+    } else {
+        Status::OK
+    }
+}
+
+extern "C" fn enable() -> Status {
+    let id = record();
+    if id == "fail_enable" {
+        Status::PANICKED
+    } else {
+        Status::OK
+    }
+}
+
+extern "C" fn disable() -> Status {
+    if record() == "fail_disable" {
+        Status::PANICKED
+    } else {
+        Status::OK
+    }
+}
+
+const DESCRIPTOR: abi::PluginDescriptor = abi::PluginDescriptor {
+    size: size_of::<abi::PluginDescriptor>() as u32,
+    abi_major: abi::ABI_MAJOR,
+    abi_minor: abi::ABI_MINOR,
+    on_load: Some(load),
+    on_enable: Some(enable),
+    on_disable: Some(disable),
+};
+
+#[test]
+fn abi_minor_and_prefix_size_checked_before_callbacks() {
+    let mut loader = Loader::default();
+    let short = 4u32;
+    assert!(
+        unsafe { loader.register("short", Path::new("."), (&raw const short).cast()) }.is_err()
+    );
+    let newer = abi::PluginDescriptor {
+        abi_minor: abi::ABI_MINOR + 1,
+        ..DESCRIPTOR
+    };
+    assert!(unsafe { loader.register("new", Path::new("."), &newer) }.is_err());
+    assert!(loader.freeze().is_none());
+}
+
+#[test]
+fn registration_is_transactional_and_disable_continues_in_reverse_order() {
+    let mut loader = Loader::default();
+    for id in ["first", "fail_load", "fail_enable", "fail_disable", "last"] {
+        assert_eq!(
+            unsafe { loader.register(id, Path::new("."), &DESCRIPTOR) }.is_ok(),
+            id != "fail_load"
+        );
+    }
+    let table = loader.freeze().unwrap();
+    let listeners: Vec<_> = table
+        .listeners()
+        .iter()
+        .map(|l| (l.plugin, l.user))
+        .collect();
+    assert_eq!(
+        listeners,
+        [
+            (0, 2),
+            (0, 1),
+            (1, 2),
+            (1, 1),
+            (2, 2),
+            (2, 1),
+            (3, 2),
+            (3, 1),
+            (0, 10),
+            (1, 10),
+            (2, 10),
+            (3, 10),
+        ]
+    );
+    table.enable();
+    table.enable();
+    table.disable();
+    table.disable();
+    assert_eq!(
+        table
+            .plugins()
+            .iter()
+            .map(|p| p.disabled())
+            .collect::<Vec<_>>(),
+        [false, true, true, false]
+    );
+    CALLS.with_borrow_mut(|c| {
+        let calls: Vec<_> = c.iter().map(|(id, cb)| (id.as_str(), *cb)).collect();
+        assert_eq!(
+            calls,
+            [
+                ("first", "on_load"),
+                ("fail_load", "on_load"),
+                ("fail_enable", "on_load"),
+                ("fail_disable", "on_load"),
+                ("last", "on_load"),
+                ("first", "on_enable"),
+                ("fail_enable", "on_enable"),
+                ("fail_disable", "on_enable"),
+                ("last", "on_enable"),
+                ("last", "on_disable"),
+                ("fail_disable", "on_disable"),
+                ("first", "on_disable"),
+            ]
+        );
+        c.clear();
+    });
+    assert!(current_callback().is_none());
+    assert_eq!(
+        unsafe { listen(abi::PLAYER_CHAT, abi::NORMAL, 0, Some(event), 0) },
+        Status::NO_CONTEXT
+    );
+}
+
+#[test]
+fn frozen_event_ranges_include_only_committed_registrations() {
+    unsafe extern "C" fn register(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let (id, _) = current_callback().unwrap();
+        let listen = unsafe { (*host).listen.unwrap() };
+        let kinds = if id == "broken" {
+            [abi::PLAYER_CHAT, abi::PLAYER_CHAT]
+        } else {
+            [abi::BLOCK_PLACE, abi::PLAYER_JOIN]
+        };
+        for kind in kinds {
+            let status = unsafe { listen(kind, abi::NORMAL, 0, Some(event), 0) };
+            if status != Status::OK {
+                return status;
+            }
+        }
+        if id == "broken" {
+            Status::INVALID
+        } else {
+            Status::OK
+        }
+    }
+
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(register),
+        ..DESCRIPTOR
+    };
+    let mut loader = Loader::default();
+    assert!(unsafe { loader.register("broken", Path::new("."), &descriptor) }.is_err());
+    for id in ["first", "second"] {
+        unsafe { loader.register(id, Path::new("."), &descriptor) }.unwrap();
+    }
+    let table = loader.freeze().unwrap();
+    assert_eq!(
+        table.hook_mask(),
+        (1 << abi::PLAYER_JOIN) | (1 << abi::BLOCK_PLACE)
+    );
+    for kind in [abi::PLAYER_JOIN, abi::BLOCK_PLACE] {
+        let selected: Vec<_> = table
+            .listeners_for(kind)
+            .iter()
+            .map(|r| (r.kind, r.plugin))
+            .collect();
+        assert_eq!(selected, [(kind, 0), (kind, 1)]);
+    }
+    for kind in [
+        abi::PLAYER_QUIT,
+        abi::PLAYER_CHAT,
+        abi::BLOCK_BREAK,
+        abi::BLOCK_PLACE + 1,
+        u16::MAX,
+    ] {
+        assert!(table.listeners_for(kind).is_empty());
+    }
+}
+
+#[test]
+fn static_example_uses_the_same_descriptor_and_registrar() {
+    let root = tempfile::tempdir().unwrap();
+    let mut loader = Loader::default();
+    unsafe { loader.register("guard", root.path(), guard::bamboo_plugin_v1()) }.unwrap();
+    let table = loader.freeze().unwrap();
+    struct Registry;
+    impl Context for Registry {
+        fn find_block(&self, name: &str) -> Result<abi::Handle, Status> {
+            match name {
+                "minecraft:gold_block" => Ok(17),
+                _ => Err(Status::NOT_FOUND),
+            }
+        }
+    }
+    assert_eq!(
+        table
+            .commands()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["hello", "guard"]
+    );
+    table.enable_with(&mut Registry);
+    table.disable();
+    assert!(!table.plugins()[0].disabled());
+}
+
+#[test]
+fn dispatch_orders_listeners_and_isolates_monitor_writes() {
+    thread_local! { static ORDER: RefCell<Vec<(String,u64,u16)>> = const {RefCell::new(Vec::new())}; }
+    unsafe extern "C" fn listener(header: *mut abi::EventHeader, user: u64) -> Status {
+        let header = unsafe { &mut *header };
+        let plugin = current_callback().unwrap().0;
+        ORDER.with_borrow_mut(|order| order.push((plugin, user, header.flags)));
+        if user == 1 {
+            header.flags |= abi::CANCELLED;
+        }
+        if user == 3 {
+            header.flags = 0;
+            header.kind = u16::MAX;
+        }
+        Status::OK
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let f = unsafe { (*host).listen.unwrap() };
+        for (priority, flags, cookie) in [
+            (abi::MONITOR, 0, 3),
+            (abi::HIGH, abi::IGNORE_CANCELLED, 2),
+            (abi::LOW, 0, 1),
+        ] {
+            let status = unsafe { f(abi::PLAYER_CHAT, priority, flags, Some(listener), cookie) };
+            if status != Status::OK {
+                return status;
+            }
+        }
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    for id in ["alpha", "beta"] {
+        unsafe {
+            loader.register(
+                id,
+                Path::new("."),
+                &abi::PluginDescriptor {
+                    on_load: Some(load),
+                    ..DESCRIPTOR
+                },
+            )
+        }
+        .unwrap();
+    }
+    let table = loader.freeze().unwrap();
+    for _ in 0..2 {
+        let mut e = abi::PlayerChat::default();
+        e.header.kind = abi::PLAYER_CHAT;
+        assert_eq!(unsafe { table.dispatch(&mut e, &mut (), None) }, Status::OK);
+        assert_eq!(e.header.flags, abi::CANCELLED);
+        assert_eq!(e.header.kind, abi::PLAYER_CHAT);
+        ORDER.with_borrow_mut(|order| {
+            assert_eq!(
+                std::mem::take(order),
+                [
+                    ("alpha".into(), 1, 0),
+                    ("beta".into(), 1, 1),
+                    ("alpha".into(), 3, 1),
+                    ("beta".into(), 3, 1)
+                ]
+            )
+        });
+    }
+    let revoked = Lease::default();
+    revoked.revoke();
+    assert_eq!(
+        unsafe { table.dispatch(&mut abi::PlayerChat::default(), &mut (), Some(&revoked)) },
+        Status::OK
+    );
+    ORDER.with_borrow(|order| assert!(order.is_empty()));
+    assert_eq!(unsafe { runtime::game_tick(&mut 0) }, Status::NO_CONTEXT);
+}
+
+#[test]
+fn abandoning_a_ticket_revokes_context_and_retains_only_the_busy_plugin() {
+    use std::sync::{Barrier, OnceLock, atomic::AtomicI32};
+    static ENTERED: OnceLock<Barrier> = OnceLock::new();
+    static RELEASE: OnceLock<Barrier> = OnceLock::new();
+    static LATE: AtomicI32 = AtomicI32::new(-1);
+    static LATE_LOG: AtomicI32 = AtomicI32::new(-1);
+    fn log_invalid_text() -> Status {
+        unsafe {
+            log(
+                abi::LOG_INFO,
+                abi::Str {
+                    ptr: std::ptr::null(),
+                    len: 1,
+                },
+            )
+        }
+    }
+    static STOPPED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn wait(_: *mut abi::EventHeader, _: u64) -> Status {
+        ENTERED.get_or_init(|| Barrier::new(2)).wait();
+        RELEASE.get_or_init(|| Barrier::new(2)).wait();
+        LATE_LOG.store(log_invalid_text().0, Ordering::SeqCst);
+        LATE.store(unsafe { runtime::game_tick(&mut 0) }.0, Ordering::SeqCst);
+        Status::OK
+    }
+    unsafe extern "C" fn load(h: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        if current_callback().unwrap().0 == "busy" {
+            unsafe { (*h).listen.unwrap()(abi::PLAYER_JOIN, abi::NORMAL, 0, Some(wait), 0) }
+        } else {
+            Status::OK
+        }
+    }
+    extern "C" fn stop() -> Status {
+        let add = if current_callback().unwrap().0 == "busy" {
+            100
+        } else {
+            1
+        };
+        STOPPED.fetch_add(add, Ordering::SeqCst);
+        Status::OK
+    }
+    let desc = abi::PluginDescriptor {
+        on_load: Some(load),
+        on_disable: Some(stop),
+        ..DESCRIPTOR
+    };
+    let mut loader = Loader::default();
+    for id in ["quiet", "busy"] {
+        unsafe { loader.register(id, Path::new("."), &desc) }.unwrap();
+    }
+    let hooks = loader.freeze().unwrap();
+    hooks.enable();
+    let lease = Lease::default();
+    std::thread::scope(|s| {
+        s.spawn(|| unsafe {
+            hooks.dispatch(&mut abi::PlayerJoin::default(), &mut (), Some(&lease))
+        });
+        ENTERED.get_or_init(|| Barrier::new(2)).wait();
+        lease.revoke();
+        hooks.disable();
+        RELEASE.get_or_init(|| Barrier::new(2)).wait();
+    });
+    assert_eq!(LATE.load(Ordering::SeqCst), Status::NO_CONTEXT.0);
+    assert_eq!(LATE_LOG.load(Ordering::SeqCst), Status::NO_CONTEXT.0);
+    assert_eq!(log_invalid_text(), Status::NO_CONTEXT);
+    assert_eq!(STOPPED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn ninth_nested_dispatch_is_rejected_and_outer_context_is_restored() {
+    use std::sync::OnceLock;
+    static HOOKS: OnceLock<HookTable> = OnceLock::new();
+    static ENTERED: AtomicUsize = AtomicUsize::new(0);
+    static REJECTED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn recurse(_: *mut abi::EventHeader, _: u64) -> Status {
+        ENTERED.fetch_add(1, Ordering::Relaxed);
+        let status = unsafe {
+            HOOKS
+                .get()
+                .unwrap()
+                .dispatch(&mut abi::PlayerJoin::default(), &mut (), None)
+        };
+        if status == Status::INVALID {
+            REJECTED.fetch_add(1, Ordering::Relaxed);
+        }
+        Status::OK
+    }
+    unsafe extern "C" fn load(h: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*h).listen.unwrap()(abi::PLAYER_JOIN, abi::NORMAL, 0, Some(recurse), 0) }
+    }
+    let mut loader = Loader::default();
+    unsafe {
+        loader.register(
+            "nested",
+            Path::new("."),
+            &abi::PluginDescriptor {
+                on_load: Some(load),
+                ..DESCRIPTOR
+            },
+        )
+    }
+    .unwrap();
+    let hooks = HOOKS.get_or_init(|| loader.freeze().unwrap());
+    assert_eq!(
+        unsafe { hooks.dispatch(&mut abi::PlayerJoin::default(), &mut (), None) },
+        Status::OK
+    );
+    assert_eq!(ENTERED.load(Ordering::Relaxed), 8);
+    assert_eq!(REJECTED.load(Ordering::Relaxed), 1);
+    assert!(current_callback().is_none());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn entity_worker_cannot_enter_a_plugin_callback() {
+    let hooks = noop();
+    let worker = std::thread::Builder::new()
+        .name("bamboo-entity-0".into())
+        .spawn(move || unsafe { hooks.dispatch(&mut abi::PlayerJoin::default(), &mut (), None) })
+        .unwrap();
+    let panic = worker.join().expect_err("worker entered native code");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied());
+    assert_eq!(message, Some("plugin callback on an entity worker"));
+}

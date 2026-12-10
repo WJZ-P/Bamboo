@@ -1,0 +1,127 @@
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn build_guard() -> PathBuf {
+    let output = Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "build",
+            "--locked",
+            "--offline",
+            "-p",
+            "mc-bamboo-plugin-example",
+            "--message-format=json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let name = library_name("guard");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let message: serde_json::Value = serde_json::from_str(line).ok()?;
+            message["filenames"]
+                .as_array()?
+                .iter()
+                .filter_map(|v| v.as_str().map(PathBuf::from))
+                .find(|p| p.file_name().is_some_and(|s| s == name.as_str()))
+        })
+        .expect("missing compiled guard library")
+}
+
+fn library_name(id: &str) -> String {
+    format!(
+        "{}{id}{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    )
+}
+
+fn install(root: &Path, id: &str, library: &Path) {
+    let dir = root.join("plugins").join(id);
+    let platform = dir.join("lib").join(mc_bamboo_plugin::TARGET);
+    fs::create_dir_all(&platform).unwrap();
+    fs::copy(library, platform.join(library_name(id))).unwrap();
+    let manifest = include_str!("../../../tools/mc-bamboo-plugin-example/plugin.toml")
+        .replace("id = \"guard\"", &format!("id = \"{id}\""));
+    fs::write(dir.join("plugin.toml"), manifest).unwrap();
+}
+
+#[test]
+fn dynamic_plugins_survive_an_enable_panic_and_save_the_world() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let lib = build_guard();
+    for id in ["last", "guard", "broken"] {
+        install(dir, id, &lib);
+    }
+    fs::write(
+        dir.join("plugins/broken/config.toml"),
+        "panic_on_enable = true\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("server.properties"),
+        "online-mode=false\nlevel-type=minecraft:flat\nlevel-seed=0\n",
+    )
+    .unwrap();
+
+    let stderr = dir.join("stderr.txt");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bamboo"))
+        .args(["127.0.0.1:0", "--server-dir"])
+        .arg(dir)
+        .env("RUST_LOG", "info")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"stop\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("server shutdown timed out");
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{}", fs::read_to_string(stderr).unwrap());
+    let logs = fs::read_to_string(dir.join("logs/latest.log")).unwrap();
+    let lifecycle: Vec<_> = logs
+        .lines()
+        .filter_map(|line| line.find("plugin::").map(|p| &line[p..]))
+        .collect();
+    assert_eq!(
+        lifecycle,
+        [
+            "plugin::broken: guard loaded",
+            "plugin::guard: guard loaded",
+            "plugin::last: guard loaded",
+            "plugin::broken: guard panic_on_enable",
+            "plugin::guard: guard enabled",
+            "plugin::last: guard enabled",
+            "plugin::last: guard disabled",
+            "plugin::guard: guard disabled",
+        ],
+        "{logs}"
+    );
+    assert!(logs.lines().any(|l| l.contains("plugin callback failed")
+        && l.contains("broken")
+        && l.contains("on_enable")));
+    assert!(dir.join("world/level.dat").is_file());
+}

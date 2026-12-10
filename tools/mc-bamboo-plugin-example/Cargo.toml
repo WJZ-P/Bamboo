@@ -1,0 +1,19 @@
+[package]
+name = "mc-bamboo-plugin-example"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Example native plugin for Bamboo."
+
+[lib]
+name = "guard"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+static-registration = []
+
+[dependencies]
+bamboo-plugin = { path = "../../crates/bamboo-plugin" }
+toml.workspace = true

@@ -522,6 +522,9 @@ impl World {
                 };
                 let borrow =
                     crate::command::borrow::plan_borrow(&self.islands, HOME_REGION, source, &line);
+                if self.plugins.is_some() {
+                    self.begin_plugin_borrow(HOME_REGION);
+                }
                 self.on_master_world(HOME_REGION, borrow, |global, world| {
                     if let Some(reply) = reply {
                         reply(crate::command::console::on_rcon_command_in(
@@ -531,6 +534,9 @@ impl World {
                         crate::command::console::on_console_command_in(global, world, &line);
                     }
                 });
+                if self.plugins.is_some() {
+                    self.finish_plugin_borrow(HOME_REGION);
+                }
                 Ok(())
             }
             Inbound::Shutdown => Ok(()),

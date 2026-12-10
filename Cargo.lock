@@ -109,6 +109,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "bamboo-plugin"
+version = "0.0.0"
+dependencies = [
+ "mc-bamboo-plugin-abi",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1989,7 +1996,10 @@ checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
 name = "mc-bamboo"
 version = "0.0.0"
 dependencies = [
+ "mc-bamboo-plugin",
  "mc-bamboo-server",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2106,6 +2116,7 @@ dependencies = [
 name = "mc-bamboo-game"
 version = "0.0.0"
 dependencies = [
+ "bamboo-plugin",
  "chrono",
  "flate2",
  "libc",
@@ -2117,6 +2128,8 @@ dependencies = [
  "mc-bamboo-datapack",
  "mc-bamboo-loot",
  "mc-bamboo-nbt",
+ "mc-bamboo-plugin",
+ "mc-bamboo-plugin-example",
  "mc-bamboo-protocol",
  "mc-bamboo-recipes",
  "mc-bamboo-storage",
@@ -2202,6 +2215,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-bamboo-plugin"
+version = "0.0.0"
+dependencies = [
+ "libloading",
+ "mc-bamboo-plugin-abi",
+ "mc-bamboo-plugin-example",
+ "semver",
+ "serde",
+ "tempfile",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "mc-bamboo-plugin-abi"
+version = "0.0.0"
+
+[[package]]
+name = "mc-bamboo-plugin-example"
+version = "0.0.0"
+dependencies = [
+ "bamboo-plugin",
+ "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
 name = "mc-bamboo-protocol"
 version = "0.0.0"
 dependencies = [
@@ -2241,6 +2281,7 @@ dependencies = [
  "mc-bamboo-game",
  "mc-bamboo-loot",
  "mc-bamboo-nbt",
+ "mc-bamboo-plugin",
  "mc-bamboo-protocol",
  "md-5",
  "rand",

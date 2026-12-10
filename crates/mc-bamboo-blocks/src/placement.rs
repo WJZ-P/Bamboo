@@ -33,10 +33,14 @@ use crate::{
 const SCAFFOLDING_MAX_HORIZONTAL: i32 = 7;
 
 /// `Item.useOn`：方块物品在这里放置，别的物品走 [`item_use`](crate::item_use)。
-pub(crate) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
+pub(crate) fn use_on(
+    world: &mut World,
+    ctx: &UseContext,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
+) -> InteractionResult {
     match item_of(ctx.item) {
         Some(item) if item.kind == ItemKind::PlaceOnWater => InteractionResult::Pass,
-        Some(item) if item.block.is_some() => block_item_use_on(world, item, *ctx),
+        Some(item) if item.block.is_some() => block_item_use_on(world, item, *ctx, may_place),
         Some(item) => crate::item_use::use_on(world, item, ctx),
         None => InteractionResult::Pass,
     }
@@ -59,7 +63,12 @@ pub(crate) fn use_in_air(world: &mut World, actor: &Actor, hand: Hand) -> Intera
         pos: hit.pos.above(),
         ..hit
     };
-    block_item_use_on(world, item, UseContext::new(actor, hand, above))
+    block_item_use_on(
+        world,
+        item,
+        UseContext::new(actor, hand, above),
+        |_, _, _| true,
+    )
 }
 
 /// 方块物品放置的方块。
@@ -68,9 +77,16 @@ fn block_of(item: &Item) -> &'static mc_bamboo_data::Block {
 }
 
 /// `BlockItem.useOn`。
-fn block_item_use_on(world: &mut World, item: &Item, ctx: UseContext) -> InteractionResult {
+fn block_item_use_on(
+    world: &mut World,
+    item: &Item,
+    ctx: UseContext,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
+) -> InteractionResult {
     let place_ctx = PlaceContext::new(ctx, world);
-    let result = place(world, item, place_ctx, true);
+    let Some(result) = place(world, item, place_ctx, true, may_place) else {
+        return InteractionResult::Fail;
+    };
     if result.consumes_action() {
         // `SolidBucketItem.useOn`：放成功后 `setItemInHand(BucketItem.getEmptySuccessItem)`，
         // 生存模式换成新的空桶，创造模式原样。
@@ -112,7 +128,7 @@ pub(crate) fn place_from_dispenser(
         return false;
     }
     let ctx = PlaceContext::directional(world, pos, clicked_face);
-    place(world, item, ctx, false).consumes_action()
+    place(world, item, ctx, false, |_, _, _| true).is_some_and(InteractionResult::consumes_action)
 }
 
 /// `BlockItem.place`。
@@ -124,18 +140,27 @@ pub(crate) fn place_from_dispenser(
 /// When `by_player` is set a player placed the block: the place sound skips them and the final
 /// `consume(1, player)` takes one (recorded as [`ItemExchange::Shrink`]; the game layer skips
 /// it in creative). A dispenser has no player, passes false and shrinks the stack itself.
-fn place(world: &mut World, item: &Item, ctx: PlaceContext, by_player: bool) -> InteractionResult {
+fn place(
+    world: &mut World,
+    item: &Item,
+    ctx: PlaceContext,
+    by_player: bool,
+    may_place: impl FnOnce(&mut World, BlockPos, BlockState) -> bool,
+) -> Option<InteractionResult> {
     if !ctx.can_place(world) {
-        return InteractionResult::Fail;
+        return Some(InteractionResult::Fail);
     }
     let Some(ctx) = update_placement_context(world, item, ctx) else {
-        return InteractionResult::Fail;
+        return Some(InteractionResult::Fail);
     };
     let Some(state) = placement_state(world, item, &ctx) else {
-        return InteractionResult::Fail;
+        return Some(InteractionResult::Fail);
     };
+    if !may_place(world, ctx.clicked_pos(), state) {
+        return None;
+    }
     if !place_block(world, item, &ctx, state) {
-        return InteractionResult::Fail;
+        return Some(InteractionResult::Fail);
     }
 
     let pos = ctx.clicked_pos();
@@ -193,7 +218,7 @@ fn place(world: &mut World, item: &Item, ctx: PlaceContext, by_player: bool) -> 
     if by_player {
         world.set_item_exchange(ItemExchange::Shrink);
     }
-    InteractionResult::Success
+    Some(InteractionResult::Success)
 }
 
 /// `BlockItem.updatePlacementContext`。
@@ -510,6 +535,61 @@ mod tests {
             scaffolding_target(&mut level, side, true),
             Some(first.east())
         );
+    }
+
+    #[test]
+    fn veto_checks_the_far_end_of_a_scaffolding_chain() {
+        let mut level = level();
+        let first = FLOOR.above();
+        let target = first.south().south();
+        level.set(first, BlockState(blocks::SCAFFOLDING));
+        level.set(first.south(), BlockState(blocks::SCAFFOLDING));
+        level.set(target.below(), BlockState(blocks::STONE));
+        let mut checked = None;
+        let outcome = crate::use_item_on_with_placement_check(
+            World::new(&mut level, &mut BlockTicks::new()),
+            &actor_holding(items::SCAFFOLDING),
+            Hand::Main,
+            &top_hit(FLOOR),
+            None,
+            |_| true,
+            |_, pos, state| {
+                checked = Some((pos, state.block().name));
+                false
+            },
+        );
+        assert_eq!(checked, Some((target, "minecraft:scaffolding")));
+        assert_eq!(outcome.result, InteractionResult::Fail);
+        assert!(level.get(target).is_air());
+        assert!(outcome.item_exchange.is_none());
+    }
+
+    #[test]
+    fn veto_preserves_both_cells_of_a_double_high_plant() {
+        let mut level = level();
+        level.set(FLOOR, BlockState(blocks::DIRT));
+        let lower = FLOOR.above();
+        let upper = lower.above();
+        level.set(upper, BlockState(blocks::SHORT_GRASS));
+        let mut checked = false;
+        let outcome = crate::use_item_on_with_placement_check(
+            World::new(&mut level, &mut BlockTicks::new()),
+            &actor_holding(items::SUNFLOWER),
+            Hand::Main,
+            &top_hit(FLOOR),
+            None,
+            |_| true,
+            |world, pos, _| {
+                assert_eq!(pos, lower);
+                assert_eq!(world.block_state(upper), BlockState(blocks::SHORT_GRASS));
+                checked = true;
+                false
+            },
+        );
+        assert!(checked);
+        assert_eq!(outcome.result, InteractionResult::Fail);
+        assert!(level.get(lower).is_air());
+        assert_eq!(level.get(upper), BlockState(blocks::SHORT_GRASS));
     }
 
     #[test]

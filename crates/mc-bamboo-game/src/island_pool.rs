@@ -152,8 +152,9 @@ struct Job {
     shared: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Running {
+    plugin_lease: Option<Arc<mc_bamboo_plugin::Lease>>,
     ticket: u64,
     started: Instant,
 }
@@ -269,7 +270,7 @@ impl IslandPool {
             .iter()
             .zip(&queues.retired)
             .filter(|(_, retired)| !**retired)
-            .filter_map(|(running, _)| *running)
+            .filter_map(|(running, _)| running.as_ref())
             .filter(|running| running.started.elapsed() >= limit)
             .map(|running| running.ticket)
             .collect()
@@ -287,7 +288,7 @@ impl IslandPool {
             .zip(&queues.beacons)
             .zip(&queues.retired)
             .filter(|(_, retired)| !**retired)
-            .filter_map(|((running, beacon), _)| running.map(|running| (running, beacon)))
+            .filter_map(|((running, beacon), _)| running.as_ref().map(|running| (running, beacon)))
             .filter(|(running, _)| running.started.elapsed() >= limit)
             .map(|(running, beacon)| (running.ticket, running.started.elapsed(), beacon.progress()))
             .collect()
@@ -303,7 +304,11 @@ impl IslandPool {
             .running
             .iter()
             .zip(&queues.beacons)
-            .find(|(running, _)| running.is_some_and(|running| running.ticket == ticket))
+            .find(|(running, _)| {
+                running
+                    .as_ref()
+                    .is_some_and(|running| running.ticket == ticket)
+            })
             .map(|(_, beacon)| beacon.progress())
     }
 
@@ -370,15 +375,21 @@ impl IslandPool {
     pub(crate) fn abandon(&mut self, ticket: u64) -> bool {
         let replace = {
             let mut queues = self.dispatch.lock();
-            let Some(index) = queues
-                .running
-                .iter()
-                .position(|running| running.is_some_and(|running| running.ticket == ticket))
-            else {
+            let Some(index) = queues.running.iter().position(|running| {
+                running
+                    .as_ref()
+                    .is_some_and(|running| running.ticket == ticket)
+            }) else {
                 return false;
             };
             if queues.retired[index] {
                 return false;
+            }
+            if let Some(lease) = queues.running[index]
+                .as_ref()
+                .and_then(|running| running.plugin_lease.as_ref())
+            {
+                lease.revoke();
             }
             queues.retired[index] = true;
             queues.alive = queues.alive.saturating_sub(1);
@@ -626,7 +637,7 @@ fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, bod
             shared,
         } = {
             let mut queues = dispatch.lock();
-            let job = loop {
+            let mut job = loop {
                 if queues.retired[index] {
                     return;
                 }
@@ -645,7 +656,13 @@ fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, bod
                     .wait(queues)
                     .unwrap_or_else(PoisonError::into_inner);
             };
+            let plugin_lease = job.island.region.plugins.as_mut().map(|local| {
+                let lease = Arc::new(mc_bamboo_plugin::Lease::default());
+                local.lease = Some(lease.clone());
+                lease
+            });
             queues.running[index] = Some(Running {
+                plugin_lease,
                 ticket: job.ticket,
                 started: Instant::now(),
             });

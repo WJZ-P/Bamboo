@@ -244,6 +244,9 @@ impl ClockParts {
 
 /// 世界的一块区域。`players` 和 `links` 是两个字段，遍历玩家时可以写链路。
 pub(crate) struct Region {
+    pub(crate) hook_mask: u64,
+    pub(crate) plugins: Option<Box<crate::plugin::IslandPlugins>>,
+    pub(crate) plugin_due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
     /// 这块区域在哪个维度。一个岛只属于一个维度，不同维度的岛永不合并。
     ///
     /// The dimension this region belongs to. An island never spans dimensions.
@@ -764,6 +767,9 @@ impl Region {
             enforce_secure_profile,
             service_keys,
             clock_millis: None,
+            hook_mask: 0,
+            plugins: None,
+            plugin_due: Vec::new(),
             global: crate::global::GlobalView::default(),
             broadcast_console_to_ops: true,
             command_blocks: crate::pos_map::PosMap::default(),
@@ -806,6 +812,8 @@ impl Region {
             self.enforce_secure_profile,
             self.service_keys.clone(),
         );
+        blank.hook_mask = self.hook_mask;
+        blank.plugins = self.plugins.as_ref().map(|p| p.blank());
         blank.global = self.global.clone();
         blank
             .block_entities
@@ -1238,7 +1246,7 @@ impl Region {
         // 官方在能力包之后、传送之前发权限事件和命令树。
         //
         // Official sends the permission event and the command tree after abilities and before the teleport.
-        crate::command::send_session(&mut self.links, id, permission_level, id.0);
+        crate::command::send_session(self, id, permission_level, id.0);
         // 官方 `ServerRecipeBook.sendInitialRecipeBook`，紧跟在命令树后面。
         // Official `ServerRecipeBook.sendInitialRecipeBook`, right after the command tree.
         crate::recipe_book::send_initial(&mut self.links, id, &recipe_book);

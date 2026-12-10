@@ -29,6 +29,7 @@ mc-bamboo-core.workspace = true
 mc-bamboo-data.workspace = true
 mc-bamboo-datapack.workspace = true
 mc-bamboo-nbt.workspace = true
+mc-bamboo-plugin.workspace = true
 mc-bamboo-protocol.workspace = true
 mc-bamboo-recipes.workspace = true
 mc-bamboo-storage.workspace = true
@@ -44,6 +45,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bamboo-plugin = { path = "../bamboo-plugin" }
+mc-bamboo-plugin-example = { path = "../../tools/mc-bamboo-plugin-example", features = ["static-registration"] }
 rand_core.workspace = true
 serde_json.workspace = true
 

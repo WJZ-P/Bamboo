@@ -473,6 +473,7 @@ impl DirectorMode {
 /// island lives in an [`IslandSlot`] and, under the detached drive, is handed
 /// whole to a tick thread every tick and handed back.
 pub struct World {
+    plugins: Option<Arc<crate::plugin::Session>>,
     pub(crate) master: Master,
     /// 全部岛。`Deref` 到家岛：只有一个岛时（`islands = false`）它就是唯一的岛。
     ///
@@ -801,7 +802,7 @@ impl World {
         inbox: InboundReceiver,
         keys: Arc<ServiceProfileKeys>,
     ) -> Self {
-        Self::build(config, inbox, keys, None, false)
+        Self::build(config, inbox, keys, None, false, None)
     }
 
     /// 连接层把启动时读到的名单和发布变更的通道交给世界线程。
@@ -812,7 +813,19 @@ impl World {
         keys: Arc<ServiceProfileKeys>,
         admin: crate::admin::AdminInit,
     ) -> Self {
-        Self::build(config, inbox, keys, Some(admin), false)
+        Self::build(config, inbox, keys, Some(admin), false, None)
+    }
+
+    /// 世界线程打开存档后，在第一刻前接过冻结的插件表。
+    /// Install the frozen table on the world thread after open and before the first tick.
+    pub fn with_admin_and_plugins(
+        config: WorldConfig,
+        inbox: InboundReceiver,
+        keys: Arc<ServiceProfileKeys>,
+        admin: crate::admin::AdminInit,
+        plugins: Option<mc_bamboo_plugin::HookTable>,
+    ) -> Self {
+        Self::build(config, inbox, keys, Some(admin), false, plugins)
     }
 
     fn build(
@@ -821,6 +834,7 @@ impl World {
         keys: Arc<ServiceProfileKeys>,
         admin: Option<crate::admin::AdminInit>,
         infinite_flat: bool,
+        plugins: Option<mc_bamboo_plugin::HookTable>,
     ) -> Self {
         let view_distance = config
             .view_distance
@@ -1006,6 +1020,7 @@ impl World {
             ..DirectorConfig::default()
         };
         let mut world = Self {
+            plugins: None,
             master: Master {
                 entity_ids,
                 editor_tickets: Default::default(),
@@ -1295,6 +1310,17 @@ impl World {
                     .publish_initial_tags(&packs.data.tag_frames),
             );
         }
+        if let Some(hooks) = plugins {
+            world.install_plugins(hooks, true);
+        } else {
+            match std::env::var("BAMBOO_TEST_PLUGIN").as_deref() {
+                Ok("noop") => world.install_plugins(mc_bamboo_plugin::noop(), false),
+                Ok("noop-cancel-chat") => {
+                    world.install_plugins(mc_bamboo_plugin::cancelling_noop(), false)
+                }
+                _ => {}
+            }
+        }
         world
     }
 
@@ -1304,7 +1330,7 @@ impl World {
     /// 区块由 Director 按 ticket 交付。这个退化实现只给不需要加载语义的单元测试、
     /// 集成测试和 oracle 用；不要在生产代码里调用。
     pub fn new_infinite_flat_for_tests(config: WorldConfig, inbox: InboundReceiver) -> Self {
-        Self::build(config, inbox, secure_chat::empty_keys(), None, true)
+        Self::build(config, inbox, secure_chat::empty_keys(), None, true, None)
     }
 
     /// 打报告的剖析器（见 [`report_profiler`]）。
@@ -2509,12 +2535,18 @@ impl World {
         // Ticks home owed too many of under the hybrid drive and dropped whole: the master
         // makes up their context-free share of `#tick`.
         self.run_dropped_home_ticks();
+        let due = self.plugins.is_some().then(|| self.start_plugin_tasks());
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
             let _scope = scope("tick.start_islands");
             self.start_island_ticks();
         }
         self.inbound_phase()?;
+        if let Some(due) = due
+            && !due.is_empty()
+        {
+            self.route_plugin_tasks(due);
+        }
         if hybrid {
             self.advance_world_clock();
             self.profiler().lap(Phase::WeatherAndTime);
@@ -4105,6 +4137,10 @@ impl World {
             // calls `markAllDirty`.
             player.item_use_stats.counter = crate::stats::join_state(request_stats.as_deref());
         }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_JOIN) != 0 {
+            crate::plugin::join(region, id);
+            self.finish_plugin_borrow(target);
+        }
         self.restore_saved_pearls();
         Ok(())
     }
@@ -4580,6 +4616,11 @@ impl World {
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0 {
+            crate::plugin::quit(region, id);
+            self.finish_plugin_borrow(island);
+        }
+        let region = &mut self.islands.get_mut(island).expect("在表里").region;
         // 连接已经结束了，后面的包都不用写给它。
         region.links.remove(id);
         crate::sleep::wake(region, id, true);
@@ -4682,9 +4723,15 @@ impl World {
                 // the block under a target, need the whole world; the rest only
                 // borrow players (plan 4.5).
                 let borrow = command::borrow::plan_borrow(&self.islands, island, player, &command);
+                if self.plugins.is_some() {
+                    self.begin_plugin_borrow(island);
+                }
                 self.with_players_world(island, borrow, |port, world| {
                     command::on_player_command(port, world, player, &command, signed.as_ref());
                 });
+                if self.plugins.is_some() {
+                    self.finish_plugin_borrow(island);
+                }
                 return;
             }
             PlayRequest::CommandSuggestion { id, command } => {
@@ -4734,6 +4781,9 @@ impl World {
                 // 当场执行：签名链和确认按这名玩家的包的先后走。
                 // Runs at once: the signature chain and acks follow this player's
                 // packet order.
+                if self.plugins.is_some() {
+                    self.begin_plugin_borrow(island);
+                }
                 self.with_players(island, Borrow::All, |_, region| {
                     if chat::on_chat(
                         region,
@@ -4749,6 +4799,9 @@ impl World {
                         chat::detect_chat_rate_spam(region, player);
                     }
                 });
+                if self.plugins.is_some() {
+                    self.finish_plugin_borrow(island);
+                }
                 return;
             }
             PlayRequest::SetGameRule { entries } => {
@@ -5186,6 +5239,9 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
+        if let Some(local) = &mut island.region.plugins {
+            island.effects.append(&mut local.effects);
+        }
         let effects = std::mem::take(&mut island.effects);
         // 混合驱动下函数的全局写排起来、按确定的先后落地（`world/held_writes.rs`）。
         // Under the hybrid drive function global writes are held and land in a fixed
@@ -5330,6 +5386,9 @@ impl World {
         if self.hybrid() {
             self.flush_held_writes(true);
         }
+        if let Some(session) = self.plugins.clone() {
+            self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
+        }
         // 官方顺序：玩家 → 区块 → level.dat / data/ → 解锁。
         // level.dat/data 的字节也在关服的阻塞栅栏之前交给 IO 线程，
         // 世界线程只编码，不逐文件同步写（F3 / R5）。
@@ -5402,6 +5461,9 @@ impl World {
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
         self.master.watchdog.take();
         self.stop_director();
+        if self.plugins.is_some() {
+            warn!("岛超时未归还，跳过插件停用回调");
+        }
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
             island_chunks = self
@@ -5604,6 +5666,9 @@ fn run_island_world(
             _ => GlobalPort::Queued(&mut island.effects),
         };
         crate::datapack::tick_island(&mut port, &mut island.region, primary);
+        if !island.region.plugin_due.is_empty() {
+            crate::plugin::run_due(&mut island.region);
+        }
     }
     crate::sleep::wake_from_skip(&mut island.region);
     // 划分阶段串行、只算不用；三个阶段的执行顺序和行为不变。读岛的时钟。
@@ -6277,6 +6342,8 @@ mod island_split_bench;
 #[cfg(test)]
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
+#[path = "world/plugin.rs"]
+mod plugin;
 #[cfg(test)]
 mod registry_save_tests;
 #[cfg(test)]
