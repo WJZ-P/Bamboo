@@ -3,8 +3,7 @@
 //! 实体在细雪里（活体还要脚下那一格也是细雪）、`getKnownMovement()` 水平上动了，就取世界随机源
 //! `nextBoolean()`；为真再取两次 `Mth.randomBetween(random, -1, 1)`，发一个
 //! `sendParticles(SNOWFLAKE, getX(), pos.getY() + 1, getZ(), 1, 0, 0, 0, x速度, 0.05, z速度,
-//! ALTERNATIVE)`。生物和玩家各走各的路径，随机数和粒子都由这里算。非活体（掉落物、矿车、船……）
-//! 官方也走这一支，Bamboo 的通用实体路径还没接上（见 `physics.rs` 的 `block_inside`）。
+//! ALTERNATIVE)`。生物和玩家各走各的路径，随机数和粒子都由这里算。非活体由通用方块接触路径调用。
 //!
 //! The snowflakes of the server branch of `PowderSnowBlock.entityInside`. An entity in powder
 //! snow (a living one only when its feet cell is powder snow too) whose `getKnownMovement()`
@@ -12,9 +11,7 @@
 //! `Mth.randomBetween(random, -1, 1)` and sends one
 //! `sendParticles(SNOWFLAKE, getX(), pos.getY() + 1, getZ(), 1, 0, 0, 0, x speed, 0.05, z speed,
 //! ALTERNATIVE)`. Mobs and players take their own paths; the draws and the particle are
-//! worked out here. Non-living entities (items, minecarts, boats...) take this branch in
-//! vanilla too; Bamboo's generic entity path does not yet (see `block_inside` in
-//! `physics.rs`).
+//! worked out here. Nonliving entities use the generic block contact path.
 
 use mc_bamboo_core::{BlockPos, Vec3};
 

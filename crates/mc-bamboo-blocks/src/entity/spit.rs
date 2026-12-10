@@ -234,15 +234,12 @@ fn owner(spit: &LlamaSpit, ctx: &dyn EntityCtx) -> Option<EntityUid> {
 /// countdown and falling out of the world. The 20-tick `hurtServer(onFire)`
 /// has no effect on spit and is not modelled.
 fn base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    me.update_projectile_fluid(ctx);
+    let lava = me.update_projectile_fluid(ctx);
+    me.tick_base_fire(lava);
     let blocks = ctx.blocks();
-    if me.remaining_fire_ticks > 0 {
-        me.remaining_fire_ticks -= 1;
-    }
     if me.position.y < f64::from(blocks.min_y() - 64) {
         me.removed = true;
     }
-    me.first_tick = false;
 }
 
 /// `ProjectileUtil.getHitResultOnMoveVector(this, this::canHitEntity)`：方块按 `COLLIDER`

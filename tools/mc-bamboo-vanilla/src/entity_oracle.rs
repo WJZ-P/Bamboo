@@ -38,6 +38,7 @@ use serde::Deserialize;
 use crate::oracle::collect_log;
 
 mod block_push;
+mod contact;
 mod decor;
 
 const MIN_Y: i32 = -64;
@@ -47,6 +48,7 @@ const MAX_Y: i32 = 319;
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Line {
     Header(Header),
+    Contact(contact::Case),
     Case(Box<Case>),
     End(End),
     BoatFacts(Box<BoatFacts>),
@@ -757,6 +759,7 @@ impl Report {
                 .map_err(|error| format!("bad entity oracle line: {error}: {line}"))?;
             match parsed {
                 Line::Header(header) => self.check_header(&header)?,
+                Line::Contact(case) => self.replay_contact(&case)?,
                 Line::Case(case) => self.replay(&case),
                 Line::PushOrder {
                     feet,

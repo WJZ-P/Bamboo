@@ -603,14 +603,17 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
 fn base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let in_lava = me.update_projectile_fluid(ctx);
     let blocks = ctx.blocks();
-    let sync_velocity =
-        me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 && !in_lava;
+    let sync_velocity = me.remaining_fire_ticks > 0
+        && me.remaining_fire_ticks % 20 == 0
+        && !in_lava
+        && !me.kind.projectile_invulnerable();
     if me.remaining_fire_ticks > 0 {
         me.remaining_fire_ticks -= 1;
     }
     if me.position.y < f64::from(blocks.min_y() - 64) {
         me.removed = true;
     }
+    me.shared_burning = me.remaining_fire_ticks > 0;
     me.first_tick = false;
     if let EntityKind::FireworkRocket(firework) = &mut me.kind {
         firework.has_been_shot = true;

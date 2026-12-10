@@ -406,12 +406,14 @@ fn three_entity_kinds_round_trip() {
             target: Some([7u8; 16]),
             thrower: Some([9u8; 16]),
             item_destroy_pending: false,
+            invulnerable: false,
             invulnerable_time: 0,
             silent: false,
         }),
         EntityKind::OminousItemSpawner(Box::new(
             crate::entity::ominous_item_spawner::OminousItemSpawner {
                 item: ItemStack::new(WIND_CHARGE, 2),
+                invulnerable: false,
                 spawn_item_after_ticks: 87,
             },
         )),
@@ -419,6 +421,7 @@ fn three_entity_kinds_round_trip() {
             item: crate::entity::eye_of_ender::default_item(),
             target: None,
             life: 12,
+            invulnerable: false,
             survive_after_death: true,
         })),
     ];
@@ -1568,6 +1571,32 @@ fn projectiles_and_fireballs_keep_invulnerable_across_a_reload() {
             );
             let reloaded = read_entity(&stored, 2).unwrap().unwrap();
             assert_eq!(invulnerable_of(&reloaded.state.kind), invulnerable);
+        }
+    }
+}
+
+#[test]
+fn six_nonliving_entities_preserve_permanent_invulnerability_on_reload() {
+    for name in [
+        "item",
+        "experience_orb",
+        "eye_of_ender",
+        "evoker_fangs",
+        "area_effect_cloud",
+        "ominous_item_spawner",
+    ] {
+        for (flag, value) in [("", 0), (",Invulnerable:0b", 0), (",Invulnerable:1b", 1)] {
+            let tag = mc_bamboo_nbt::parse_snbt(&format!(
+                "{{id:'minecraft:{name}',Item:{{id:'minecraft:stone',count:1}}{flag}}}"
+            ))
+            .unwrap();
+            let row = read_entity(&tag, 3).unwrap().unwrap();
+            let stored = write_entity(&row.into_entity().split()).unwrap();
+            assert_eq!(
+                field(&stored, "Invulnerable"),
+                Some(&Tag::Byte(value)),
+                "{name}{flag}"
+            );
         }
     }
 }

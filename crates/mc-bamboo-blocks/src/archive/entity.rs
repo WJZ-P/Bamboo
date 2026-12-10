@@ -138,6 +138,12 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     );
     put(&mut out, "OnGround", Tag::Byte(i8::from(public.on_ground)));
     let invulnerable = match &state.kind {
+        crate::entity::KindState::Item(data) => data.invulnerable,
+        crate::entity::KindState::ExperienceOrb(data) => data.invulnerable,
+        crate::entity::KindState::EvokerFangs(data) => data.invulnerable,
+        crate::entity::KindState::EyeOfEnder(data) => data.invulnerable,
+        crate::entity::KindState::OminousItemSpawner(data) => data.invulnerable,
+        crate::entity::KindState::AreaEffectCloud(data) => data.invulnerable,
         crate::entity::KindState::Boat(boat) => boat.invulnerable,
         crate::entity::KindState::Minecart(cart) => cart.invulnerable,
         crate::entity::KindState::Painting(painting) => painting.invulnerable,
@@ -178,9 +184,11 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     // `Entity.saveWithoutId`：静音才写 `Silent`，在 `UUID`（和没建模的 `CustomName`）之后。
     // `Entity.saveWithoutId` writes `Silent` only when set, after `UUID` (and the unmodelled
     // `CustomName`).
-    let silent = match &public.kind {
-        crate::entity::KindPublic::Item { silent, .. } => *silent,
-        crate::entity::KindPublic::FireworkRocket(firework) => firework.silent,
+    let silent = match (&public.kind, &state.kind) {
+        (crate::entity::KindPublic::Item { silent, .. }, _) => *silent,
+        (crate::entity::KindPublic::FireworkRocket(data), _) => data.silent,
+        (_, crate::entity::KindState::ExperienceOrb(data)) => data.silent,
+        (_, crate::entity::KindState::ShulkerBullet(data)) => data.silent,
         _ => false,
     };
     if silent {
@@ -836,6 +844,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             "minecraft:shulker_bullet" => {
                 let mut bullet = shulker_bullet::read(tag, rotation[1]);
                 bullet.invulnerable = tag::bool_or(tag, "Invulnerable", false);
+                bullet.silent = tag::bool_or(tag, "Silent", false);
                 EntityKind::ShulkerBullet(Box::new(bullet))
             }
             "minecraft:evoker_fangs" => EntityKind::EvokerFangs(Box::new(
@@ -981,6 +990,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     },
                     thrower: arrow::uuid_from(tag, "Thrower"),
                     item_destroy_pending: false,
+                    invulnerable: tag::bool_or(tag, "Invulnerable", false),
                     invulnerable_time: tag::int_or(tag, "invulnerable_time", 0),
                     silent: tag::bool_or(tag, "Silent", false),
                 })
@@ -1010,6 +1020,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 EntityKind::OminousItemSpawner(Box::new(
                     crate::entity::ominous_item_spawner::OminousItemSpawner {
                         item,
+                        invulnerable: tag::bool_or(tag, "Invulnerable", false),
                         spawn_item_after_ticks: tag::long_or(tag, "spawn_item_after_ticks", 0),
                     },
                 ))
@@ -1113,6 +1124,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             "minecraft:experience_orb" => {
                 let value = i32::from(tag::short_or(tag, "Value", 0));
                 let mut orb = ExperienceOrb::new(value);
+                orb.silent = tag::bool_or(tag, "Silent", false);
                 orb.health = i32::from(tag::short_or(tag, "Health", 5));
                 orb.age = i32::from(tag::short_or(tag, "Age", 0));
                 orb.count = tag::int_or(tag, "Count", 1).max(1);
@@ -1177,6 +1189,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         requires_precise_position: false,
         sync_position: false,
         outside_sync: crate::entity::OutsideSync::default(),
+        shared_burning: false,
         // 占位，放进实体表时换成从岛的种子源取的种子。
         // Placeholder; replaced by a seed from the island's source on insert.
         random: JavaRandom::default(),
@@ -1223,6 +1236,10 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
     // it while being built above).
     let invulnerable = tag::bool_or(tag, "Invulnerable", false);
     match &mut entity.kind {
+        EntityKind::ExperienceOrb(data) => data.invulnerable = invulnerable,
+        EntityKind::EvokerFangs(data) => data.invulnerable = invulnerable,
+        EntityKind::EyeOfEnder(data) => data.invulnerable = invulnerable,
+        EntityKind::AreaEffectCloud(data) => data.invulnerable = invulnerable,
         EntityKind::Arrow(arrow) => arrow.invulnerable = invulnerable,
         EntityKind::LlamaSpit(spit) => spit.invulnerable = invulnerable,
         EntityKind::Egg(egg) => egg.invulnerable = invulnerable,

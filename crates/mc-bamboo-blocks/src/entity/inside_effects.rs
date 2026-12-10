@@ -65,6 +65,12 @@ impl<A> StepCollector<A> {
         }
     }
 
+    /// 是否访问过有方块效果的移动步。
+    /// Whether a movement step queued any contact effects.
+    pub(crate) const fn has_steps(&self) -> bool {
+        self.last_step >= 0
+    }
+
     /// `advanceStep`：换步时先把上一步展开。 / `advanceStep`: a new step flushes the previous one.
     pub fn advance_step(&mut self, step: i32)
     where

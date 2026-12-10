@@ -176,6 +176,7 @@ public final class EntityOracle {
             out.write(Integer.toString(SharedConstants.getCurrentVersion().protocolVersion()));
             out.write("}\n");
             int cases = 0;
+            cases += contactScenes(official, out);
             cases += sandOnStone(official, out);
             cases += sandOnTorch(official, out);
             cases += concreteIntoWater(official, out);
@@ -248,6 +249,127 @@ public final class EntityOracle {
             out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
             out.flush();
         }
+    }
+
+    private static int contactScenes(Official official, Writer out) throws Exception {
+        int cases = 0;
+        writeContactScene(official, out, "oak_boat", Blocks.LAVA, true, 0.0F);
+        writeContactScene(official, out, "oak_boat", Blocks.LAVA, true, 10.0F);
+        for (String kind : List.of("oak_boat", "minecart", "experience_orb", "arrow", "egg", "splash_potion", "falling_block", "tnt",
+                "firework_rocket", "shulker_bullet", "wind_charge", "dragon_fireball", "wither_skull", "small_fireball", "fireball")) {
+            for (Block block : List.of(Blocks.FIRE, Blocks.LAVA)) {
+                writeContactScene(official, out, kind, block, false, 0.0F);
+                cases++;
+            }
+        }
+        for (String kind : List.of("item", "minecart", "oak_boat")) {
+            writeContactScene(official, out, kind, Blocks.POWDER_SNOW, false, 0.0F);
+            cases++;
+        }
+        writeContactScene(official, out, "item", Blocks.FIRE, null, 0.0F, "_crossing", -1.25, 3.0, "");
+        writeContactScene(official, out, "item", Blocks.FIRE, Blocks.LAVA, 0.0F, "_before_lava", 0.95, 0, ",Health:1s");
+        cases += 2;
+        for (String kind : List.of("item", "experience_orb")) {
+            for (Block block : List.of(Blocks.FIRE, Blocks.LAVA, Blocks.CACTUS)) {
+                for (boolean invulnerable : List.of(false, true)) {
+                    writeContactScene(official, out, kind, block, null, 0.0F,
+                            invulnerable ? "_invulnerable" : "_vulnerable", 0.5, 0.125,
+                            invulnerable ? ",Invulnerable:1b" : "");
+                    cases++;
+                }
+            }
+        }
+        for (String kind : List.of("end_crystal", "area_effect_cloud", "eye_of_ender", "evoker_fangs", "ominous_item_spawner", "llama_spit", "shulker_bullet", "tnt")) {
+            writeContactScene(official, out, kind, Blocks.FIRE, null, 0.0F, "_prelit", 0.5, 0.125,
+                    ",Fire:20s" + (kind.equals("ominous_item_spawner") ? ",spawn_item_after_ticks:50L" : ""));
+            cases++;
+        }
+        for (String kind : List.of("minecart", "oak_boat", "falling_block", "arrow", "experience_orb", "tnt")) {
+            writeContactScene(official, out, kind, Blocks.POWDER_SNOW, null, 0.0F, "_prelit", 0.5, 0.125, ",Fire:41s");
+            cases++;
+        }
+        for (String kind : List.of("experience_orb", "shulker_bullet")) {
+            writeContactScene(official, out, kind, Blocks.LAVA, null, 0.0F, "_silent", 0.5, 0.125, ",Silent:1b");
+            cases++;
+        }
+        return cases + 2;
+    }
+
+    private static void writeContactScene(Official official, Writer out, String kind, Block block,
+            boolean snow, float initialDamage) throws Exception {
+        writeContactScene(official, out, kind, block, snow ? Blocks.POWDER_SNOW : null, initialDamage,
+                snow ? "_snow_damage_" + (int) initialDamage : "", 0.5, 0.125, "");
+    }
+
+    private static void writeContactScene(Official official, Writer out, String kind, Block block,
+            Block east, float initialDamage, String suffix, double startX, double velocityX, String extraTag) throws Exception {
+        FakeLevel level = FakeLevel.create(official, 17);
+        level.fullBlockChunks = true;
+        level.nextId = FIRST_ITEM_ID;
+        level.firstId = FIRST_ITEM_ID;
+        BlockPos pos = new BlockPos(0, 64, 0);
+        level.blocks.put(pos.asLong(), block.defaultBlockState());
+        BlockPos powder = pos.east();
+        if (east != null) level.blocks.put(powder.asLong(), east.defaultBlockState());
+        boolean watchFlakes = block == Blocks.POWDER_SNOW;
+        if (watchFlakes) {
+            level.snowflakes = new DecorPackets(official.registries);
+            level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+        }
+        String extra = kind.equals("falling_block") ? ",BlockState:'minecraft:sand'" : "";
+        if (kind.equals("item")) extra += ",Item:{id:'minecraft:stone',count:1}";
+        if (kind.equals("firework_rocket")) extra += ",LifeTime:50";
+        var tag = net.minecraft.nbt.TagParser.parseCompoundFully("{id:'minecraft:" + kind
+                + "',Pos:[" + startX + "d,64.1d,0.5d],Motion:[" + velocityX + "d,0.0d,0.0d]" + extra + extraTag + "}");
+        Entity entity = EntityType.loadEntityRecursive(tag, level,
+                new net.minecraft.world.entity.EntitySpawnRequest(EntitySpawnReason.COMMAND, false), e -> e);
+        if (entity == null) throw new IllegalStateException(kind);
+        if (entity instanceof net.minecraft.world.entity.vehicle.VehicleEntity vehicle) {
+            vehicle.setDamage(initialDamage);
+        }
+        level.tracked.add(entity);
+        setRandom(entity, 11);
+        List<String> frames = new ArrayList<>();
+        List<String> snowFrames = new ArrayList<>();
+        List<String> soundFrames = new ArrayList<>();
+        if (block == Blocks.LAVA && (kind.equals("experience_orb") || kind.equals("shulker_bullet"))) {
+            level.contactSounds = new ArrayList<>();
+        }
+        if (watchFlakes) level.getRandom().setSeed(17L);
+        for (int tick = 1; tick <= (watchFlakes ? 12 : 4) && !entity.isRemoved(); tick++) {
+            if (!watchFlakes && tick == 2) level.blocks.remove(pos.asLong());
+            level.gameTime = tick;
+            entity.commonTick();
+            entity.tick();
+            var metadata = entity.getEntityData().getNonDefaultValues();
+            boolean flag = metadata != null && metadata.stream()
+                    .anyMatch(v -> v.id() == 0 && (((Byte)v.value()) & 1) != 0);
+            var nbt = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+            entity.saveWithoutId(nbt);
+            frames.add("[" + entity.getRemainingFireTicks() + "," + (flag ? 1 : 0) + ","
+                    + (entity.syncVelocity ? 1 : 0) + "," + (entity.isRemoved() ? 1 : 0) + ","
+                    + nbt.buildResult().getShortOr("Health", (short)-1) + ","
+                    + (entity instanceof net.minecraft.world.entity.vehicle.VehicleEntity v
+                            ? Float.floatToIntBits(v.getDamage()) : 0) + ","
+                    + (level.getBlockState(powder).is(Blocks.POWDER_SNOW) ? 1 : 0) + ","
+                    + (level.getBlockState(pos).is(Blocks.POWDER_SNOW) ? 1 : 0) + "]");
+            if (watchFlakes) snowFrames.add("[" + levelSeed(level) + "," + jsonStrings(level.snowflakes.take()) + "]");
+            if (level.contactSounds != null) {
+                soundFrames.add(level.contactSounds.toString());
+                level.contactSounds.clear();
+            }
+            entity.syncVelocity = false;
+        }
+        String name = kind + "_" + BuiltInRegistries.BLOCK.getKey(block).getPath();
+        name += suffix;
+        out.write("{\"type\":\"contact\",\"name\":" + jsonString(name)
+                + ",\"id\":" + entity.getId() + ",\"tag\":" + jsonString(tag.toString())
+                + ",\"east\":" + (east == null ? 0 : Block.getId(east.defaultBlockState())) + ",\"damage\":" + initialDamage
+                + ",\"block\":" + Block.getId(block.defaultBlockState())
+                + ",\"soundframes\":[" + String.join(",", soundFrames) + "]"
+                + ",\"snowframes\":[" + String.join(",", snowFrames) + "]"
+                + ",\"frames\":[" + String.join(",", frames) + "]}\n");
     }
 
     /**
@@ -4312,6 +4434,20 @@ public final class EntityOracle {
     }
 
     private static final class FakeLevel extends ServerLevel {
+        private DecorPackets snowflakes;
+
+        @Override
+        public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(T particle,
+                boolean overrideLimiter, boolean alwaysShow, double x, double y, double z, int count,
+                double xDist, double yDist, double zDist, double xSpeed, double ySpeed, double zSpeed,
+                net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.RandomizationType type) {
+            if (snowflakes != null && particle.getType() == net.minecraft.core.particles.ParticleTypes.SNOWFLAKE) {
+                snowflakes.add(new net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket(particle,
+                        overrideLimiter, alwaysShow, x, y, z, (float) xDist, (float) yDist, (float) zDist,
+                        (float) xSpeed, (float) ySpeed, (float) zSpeed, count, type));
+            }
+            return 0;
+        }
         private Official official;
         private Long2ObjectOpenHashMap<BlockState> blocks;
         private List<Entity> fresh;
@@ -4717,11 +4853,16 @@ public final class EntityOracle {
 
         /** 坐垫场景开着时记下播过的音效名。 */
         List<String> sounds;
+        List<List<Integer>> contactSounds;
 
         @Override
         public void playSeededSound(
                 Entity except, double x, double y, double z, Holder<net.minecraft.sounds.SoundEvent> sound,
                 net.minecraft.sounds.SoundSource source, float volume, float pitch, long seed) {
+            if (contactSounds != null) {
+                contactSounds.add(List.of(BuiltInRegistries.SOUND_EVENT.getId(sound.value()), source.ordinal(),
+                        Float.floatToIntBits(volume), Float.floatToIntBits(pitch)));
+            }
             if (sounds != null) {
                 sounds.add(sound.unwrapKey().orElseThrow().identifier().toString());
             }

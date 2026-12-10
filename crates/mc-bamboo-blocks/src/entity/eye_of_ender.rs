@@ -44,6 +44,9 @@ const DEATH_SOUND: &str = "minecraft:entity.ender_eye.death";
 /// State owned by an `EyeOfEnder`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EyeOfEnder {
+    /// 存档的永久无敌标志。
+    /// Permanent invulnerability from entity data.
+    pub invulnerable: bool,
     /// `DATA_ITEM_STACK`（index 8），默认 `minecraft:ender_eye` × 1。
     pub item: ItemStack,
     /// `EyeOfEnder.target`；由 `signalTo` 设好，存档不保存。
@@ -75,6 +78,7 @@ impl EyeOfEnder {
     /// as in `EyeOfEnder.setItem`.
     pub fn new(stack: ItemStack) -> Self {
         Self {
+            invulnerable: false,
             item: normalize_item(stack),
             target: None,
             life: 0,
@@ -213,8 +217,8 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `Entity.tick` → `baseTick`: `updateFluidInteraction` (the water and lava currents join the
     // velocity; entering water after the first tick splashes with `GENERIC_SPLASH` and
     // `SPLASH`), then `firstTick` clears. The flight below uses the pushed velocity.
-    me.update_projectile_fluid(ctx);
-    me.first_tick = false;
+    let lava = me.update_projectile_fluid(ctx);
+    me.tick_base_fire(lava);
     let new_pos = me.position.add(me.delta);
     let target = match &me.kind {
         EntityKind::EyeOfEnder(eye) => eye.target,

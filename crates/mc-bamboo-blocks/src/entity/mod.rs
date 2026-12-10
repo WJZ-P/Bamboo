@@ -50,10 +50,10 @@ pub mod weapon;
 pub mod wind_charge;
 pub mod wither_skull;
 
-mod explosion;
+pub(crate) mod explosion;
 mod falling;
 pub mod item;
-mod orb;
+pub(crate) mod orb;
 mod physics;
 pub mod piston;
 pub mod post_attack;
@@ -223,6 +223,9 @@ impl Default for PrimedTnt {
 /// A ground item, vanilla `ItemEntity`. [`item`] reads and writes the fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroundItem {
+    /// 存档的永久无敌标志。
+    /// Permanent invulnerability from entity data.
+    pub invulnerable: bool,
     pub stack: ItemStack,
     /// `age`。到 6000 消失，`-32768` 表示无限。
     ///
@@ -276,6 +279,12 @@ pub struct GroundItem {
 /// An experience orb, vanilla `ExperienceOrb`. [`orb`] holds its behaviour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExperienceOrb {
+    /// 静音实体跳过受伤声。
+    /// Silent entities skip their hurt sounds.
+    pub silent: bool,
+    /// 存档的永久无敌标志。
+    /// Permanent invulnerability from entity data.
+    pub invulnerable: bool,
     /// `age`：到 6000 刻消失。
     pub age: i32,
     /// `health`，默认 5。
@@ -295,6 +304,8 @@ impl ExperienceOrb {
 
     pub const fn new(value: i32) -> Self {
         Self {
+            invulnerable: false,
+            silent: false,
             age: 0,
             health: Self::DEFAULT_HEALTH,
             value,
@@ -675,6 +686,10 @@ pub struct Entity {
     ///
     /// `push` / `markHurt` raised by others; see [`OutsideSync`].
     pub(crate) outside_sync: OutsideSync,
+
+    /// 最近一次 baseTick 发布的着火标志。
+    /// Burning flag published by the latest base tick.
+    pub(crate) shared_burning: bool,
     /// 这个实体自己的随机源，官方的 `this.random`。
     pub random: JavaRandom,
     /// `yRot`。物品构造时取一次，配对时发给客户端。
@@ -754,6 +769,7 @@ impl Entity {
             requires_precise_position: false,
             sync_position: false,
             outside_sync: OutsideSync::default(),
+            shared_burning: false,
             random: JavaRandom::new(ENTITY_RANDOM_SEED),
             y_rot: 0.0,
             first_tick: true,
@@ -778,6 +794,29 @@ impl Entity {
     /// The sync half of `Entity.markHurt`: vanilla sets `syncVelocity`; this bumps the counter.
     pub(crate) fn mark_hurt_sync(&mut self) {
         self.outside_sync.hurt = self.outside_sync.hurt.wrapping_add(1);
+    }
+
+    /// 基类火刻倒数和共享标志；普通弹射物的周期性伤害设置速度同步。
+    /// Base fire countdown and shared flag. Fire damage marks ordinary projectiles for velocity sync.
+    pub(super) fn tick_base_fire(&mut self, lava: bool) {
+        if self.remaining_fire_ticks > 0 {
+            if crate::state::fire_immune_entity_type(self.kind.entity_type()) {
+                self.remaining_fire_ticks = 0;
+            } else {
+                if matches!(
+                    self.kind,
+                    EntityKind::FishingHook(_) | EntityKind::LlamaSpit(_)
+                ) && self.remaining_fire_ticks % 20 == 0
+                    && (self.first_tick || !lava)
+                    && !self.kind.projectile_invulnerable()
+                {
+                    self.mark_hurt_sync();
+                }
+                self.remaining_fire_ticks -= 1;
+            }
+        }
+        self.shared_burning = self.remaining_fire_ticks > 0;
+        self.first_tick = false;
     }
 
     /// 设置构造或读档取得的 UUID。种类代码没有自己的副本，一律读 [`Self::uuid`]。

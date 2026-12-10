@@ -318,6 +318,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
             KindState::Item(ItemState {
                 bob_offs: 0.0,
                 roll_velocity: false,
+                invulnerable: false,
                 invulnerable_time: 0,
                 thrower: None,
             }),
@@ -364,6 +365,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
             precise: false,
             sync_position: false,
             outside_sync: Default::default(),
+            shared_burning: false,
             vehicle: None,
             boarding_cooldown: 0,
         },

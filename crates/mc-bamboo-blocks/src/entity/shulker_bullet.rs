@@ -55,6 +55,9 @@ pub const LEVITATION_TICKS: i32 = 200;
 /// The bullet's own state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShulkerBullet {
+    /// 静音实体跳过受伤声。
+    /// Silent entities skip their hurt sounds.
+    pub silent: bool,
     /// 主人（射它的潜影贝）的实体 ID；读盘后为空，按 `owner_uuid` 再找。
     ///
     /// The owner's entity id; empty after loading until found by `owner_uuid`.
@@ -364,7 +367,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     );
     bullet.needs_sync = false;
     projectile_tick(me, &mut bullet, ctx);
-    base_tick(me, ctx);
+    base_tick(me, ctx, bullet.silent);
     let target = resolve_target(&mut bullet, ctx);
     if target.is_none() {
         bullet.target_uuid = None;
@@ -538,20 +541,30 @@ fn resolve_target(bullet: &mut ShulkerBullet, ctx: &dyn EntityCtx) -> Option<Tar
 ///
 /// The parts of `Entity.baseTick` that matter for a bullet: fluids, the fire
 /// countdown and falling out of the world.
-fn base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let (_, splash) = me.update_fluid_interaction(ctx.blocks());
+fn base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx, silent: bool) {
+    let (fluid, splash) = me.update_fluid_interaction(ctx.blocks());
     // 潜影弹的状态这时不在 `kind` 里，`getSoundSource()` 的 HOSTILE 直接给。
     // The bullet state is out of `kind` here, so `getSoundSource()`'s HOSTILE is passed in.
     if let Some(splash) = splash {
-        splash.play(me, ctx, mc_bamboo_data::sounds::HOSTILE, false);
+        splash.play(me, ctx, mc_bamboo_data::sounds::HOSTILE, silent);
     }
-    let blocks = ctx.blocks();
     if me.remaining_fire_ticks > 0 {
+        if me.remaining_fire_ticks % 20 == 0 && (me.first_tick || fluid.lava == 0.0) {
+            ctx.emit(
+                Command::HurtShulkerBullet {
+                    pos: me.position,
+                    silent,
+                },
+                me,
+            );
+            me.discard();
+        }
         me.remaining_fire_ticks -= 1;
     }
-    if me.position.y < f64::from(blocks.min_y() - 64) {
+    if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
         me.removed = true;
     }
+    me.shared_burning = me.remaining_fire_ticks > 0;
     me.first_tick = false;
 }
 
@@ -771,7 +784,9 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             speed: 0.0,
             count: 2,
         });
-        play_sound(world, me.position, "minecraft:entity.shulker_bullet.hit");
+        if !bullet.silent {
+            play_sound(world, me.position, "minecraft:entity.shulker_bullet.hit");
+        }
         super::throwable_hit::land_on_block(me, world, block, bullet.owner);
     }
     destroy_event(world, me.id, me.position);
@@ -814,15 +829,24 @@ fn play_sound(world: &mut World<'_>, position: Vec3, sound: &'static str) {
 pub fn hurt(world: &mut World<'_>, uid: EntityUid) -> bool {
     let mut found = None;
     world.with_entity_mut(uid, &mut |entity| {
-        if matches!(entity.kind, EntityKind::ShulkerBullet(_)) && !entity.removed {
-            found = Some(entity.position);
+        if let EntityKind::ShulkerBullet(bullet) = &entity.kind
+            && !entity.removed
+        {
+            found = Some((entity.position, bullet.silent));
             entity.discard();
         }
     });
-    let Some(position) = found else {
+    let Some((position, silent)) = found else {
         return false;
     };
-    play_sound(world, position, "minecraft:entity.shulker_bullet.hurt");
+    hurt_effects(world, uid, position, silent);
+    true
+}
+
+pub(super) fn hurt_effects(world: &mut World, uid: EntityUid, position: Vec3, silent: bool) {
+    if !silent {
+        play_sound(world, position, "minecraft:entity.shulker_bullet.hurt");
+    }
     world.push_effect(crate::Effect::Particles {
         particle: particle_type::CRIT,
         position,
@@ -831,7 +855,6 @@ pub fn hurt(world: &mut World<'_>, uid: EntityUid) -> bool {
         count: 15,
     });
     destroy_event(world, uid, position);
-    true
 }
 
 #[cfg(test)]

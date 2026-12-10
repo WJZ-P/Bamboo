@@ -1992,23 +1992,21 @@ pub enum Command {
     DropItem {
         stack: ItemStack,
     },
-    /// 正在 tick 的载具自己受环境伤害（岩浆、着火）：走 `VehicleEntity.hurtServer`
-    /// （[`crate::World::hurt_ticking_vehicle`]）；岩浆再按 `Entity.lavaHurt` 放烧伤声。
-    /// `hits` 是 `applyEffectsFromBlocks` 里排下的次数：`applyAndClear` 见到实体死了就停，
-    /// 已移除的实体也不再进 `applyEffectsFromBlocks`。`tail` 是矿车 `tick` 末尾
-    /// `isInLava()` 那一次，载具已移除时 `hurtServer` 照样返回真、照样放声。
-    ///
-    /// The ticking vehicle takes environmental damage (lava, fire) through
-    /// `VehicleEntity.hurtServer` ([`crate::World::hurt_ticking_vehicle`]); lava then plays the
-    /// burn sound like `Entity.lavaHurt`. `hits` are the calls queued in `applyEffectsFromBlocks`:
-    /// `applyAndClear` stops once the entity is dead, and a removed entity skips
-    /// `applyEffectsFromBlocks`. `tail` is the minecart's own `isInLava()` call at the end of its
-    /// `tick`, where a removed vehicle still returns true and still plays the sound.
-    VehicleEnvironmentHurt {
+    /// 非活体在细雪中移动产生的一片雪花。
+    /// One snowflake from a nonliving entity moving in powder snow.
+    Snowflake(super::powder_snow::Snowflake),
+    /// 潜影弹受伤时的声音和粒子。
+    /// Sound and particles from a shulker bullet taking damage.
+    HurtShulkerBullet {
+        pos: Vec3,
+        silent: bool,
+    },
+    /// 载具已经在本刻承受伤害，这里按顺序发事件、掉落和下车。
+    /// The vehicle has taken the hit locally; publish events, drops and dismounts in order.
+    VehicleDamage {
+        hit: crate::world::VehicleDamage,
         kind: super::mob::DamageKind,
-        amount: f32,
-        hits: u32,
-        tail: bool,
+        pos: Vec3,
     },
     /// `level.playSound(null, x, y, z, sound, source, volume, pitch)`：已经算好音高（随机数在
     /// tick 里按官方顺序取过）。
@@ -3055,27 +3053,58 @@ impl Command {
 /// like `Entity.lavaHurt`, `GENERIC_BURN` when `hurtServer` returned true (a removed vehicle
 /// does too), `shouldPlayLavaHurtSound` defaults to true and the vehicle is not silent, with a
 /// pitch from the entity random.
-fn vehicle_environment_hit(
+pub(crate) fn vehicle_environment_hit(
     me: &mut Entity,
-    world: &mut World,
-    source: &super::mob::DamageSource,
+    ctx: &mut dyn EntityCtx,
+    kind: super::mob::DamageKind,
     amount: f32,
-) {
-    let hurt = world.hurt_ticking_vehicle(me, source, amount);
-    let silent = match &me.kind {
-        super::EntityKind::Boat(boat) => boat.silent,
-        super::EntityKind::Minecart(cart) => cart.silent,
-        _ => false,
+) -> bool {
+    let source = super::mob::DamageSource::environment(kind);
+    let hit = crate::world::VehicleDamage::apply(
+        me,
+        &source,
+        amount,
+        None,
+        ctx.blocks().block_game_rules().tnt_explodes,
+    );
+    let Some(hit) = hit else { return false };
+    ctx.emit(
+        Command::VehicleDamage {
+            hit,
+            kind,
+            pos: me.position,
+        },
+        me,
+    );
+    if kind == super::mob::DamageKind::Lava {
+        lava_hurt_sound(me, ctx);
+    }
+    hit.removed.is_some()
+}
+
+/// 岩浆伤害成功后的烧灼声；静音实体连音高的随机数也不取。
+/// Play the burn sound after a lava hit. A silent entity skips the pitch draw.
+pub(crate) fn lava_hurt_sound(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    use mc_bamboo_data::sounds;
+    let (source, silent) = match &me.kind {
+        super::EntityKind::Item(item) => (sounds::AMBIENT, item.silent),
+        super::EntityKind::ExperienceOrb(orb) => (sounds::AMBIENT, orb.silent),
+        super::EntityKind::ShulkerBullet(bullet) => (sounds::HOSTILE, bullet.silent),
+        super::EntityKind::Boat(boat) => (sounds::NEUTRAL, boat.silent),
+        super::EntityKind::Minecart(cart) => (sounds::NEUTRAL, cart.silent),
+        _ => return,
     };
-    if hurt && source.kind == super::mob::DamageKind::Lava && !silent {
+    if !silent {
         let pitch = 2.0 + me.random.next_float() * 0.4;
-        world.play_sound(
-            me.position,
-            mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.burn"),
-            mc_bamboo_data::sounds::NEUTRAL,
-            0.4,
-            pitch,
-            false,
+        ctx.emit(
+            Command::PlaySound {
+                position: me.position,
+                sound: sounds::sound_event("minecraft:entity.generic.burn"),
+                source,
+                volume: 0.4,
+                pitch,
+            },
+            me,
         );
     }
 }
@@ -3492,22 +3521,18 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::DropItem { stack } => {
             world.spawn_at_location(me.position, stack);
         }
-        Command::VehicleEnvironmentHurt {
-            kind,
-            amount,
-            hits,
-            tail,
-        } => {
-            let source = super::mob::DamageSource::environment(kind);
-            for _ in 0..hits {
-                if me.removed {
-                    break;
-                }
-                vehicle_environment_hit(me, world, &source, amount);
-            }
-            if tail {
-                vehicle_environment_hit(me, world, &source, amount);
-            }
+        Command::Snowflake(flake) => world.push_effect(crate::Effect::Snowflake(flake)),
+        Command::HurtShulkerBullet { pos, silent } => {
+            super::shulker_bullet::hurt_effects(world, me.id, pos, silent)
+        }
+        Command::VehicleDamage { hit, kind, pos } => {
+            world.finish_vehicle_damage(
+                me.id,
+                pos,
+                &super::mob::DamageSource::environment(kind),
+                hit,
+                Some(me),
+            );
         }
         Command::PlaySound {
             sound,
@@ -4341,7 +4366,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             crate::behaviour::misc::handle_entity_on_fire_inside(world, pos, state);
         }
         Command::MeltPowderSnow { pos } => {
-            let _ = world.destroy_block(pos, false, 512);
+            let owner = super::physics::projectile_owner(me);
+            if crate::behaviour::misc::projectile_hit::projectile_may_interact(world, owner, pos) {
+                let _ = world.destroy_block(pos, false, 512);
+            }
         }
         Command::EntityCauldronOnFire { pos, state, owner } => {
             super::physics::cauldron_on_fire(world, pos, state, owner);

@@ -590,6 +590,18 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         let splash = super::mob::motion::splash(me, controller);
         splash.play(me, ctx, mc_bamboo_data::sounds::NEUTRAL, boat.silent);
     }
+    if let super::EntityKind::Boat(active) = &mut me.kind {
+        active.hurt_time = boat.hurt_time;
+        active.damage = boat.damage;
+    }
+    if me.remaining_fire_ticks > 0 {
+        let hit = me.remaining_fire_ticks % 20 == 0 && !in_lava;
+        me.remaining_fire_ticks -= 1;
+        if hit && super::ctx::vehicle_environment_hit(me, ctx, DamageKind::OnFire, 1.0) {
+            return;
+        }
+    }
+    me.shared_burning = me.remaining_fire_ticks > 0;
     // `baseTick` 末尾 `firstTick = false`。 / `baseTick` ends with `firstTick = false`.
     me.first_tick = false;
     let view = ctx.blocks();
@@ -618,34 +630,31 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         boat.delta_rotation = 0.0;
     }
 
-    // 官方 `Entity.baseTick` 的着火：`remainingFireTicks % 20 == 0 && !isInLava()` 时
-    // `hurtServer(onFire, 1)`，判断用递减前的值，之后每刻 `remainingFireTicks--`。
-    // Vanilla `Entity.baseTick` fire: `hurtServer(onFire, 1)` when `remainingFireTicks % 20 == 0
-    // && !isInLava()`, judged before the countdown, then `remainingFireTicks--` every tick.
-    let fire_hit = me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 && !in_lava;
-    if me.remaining_fire_ticks > 0 {
-        me.remaining_fire_ticks -= 1;
-    }
-    // `applyEffectsFromBlocks()` 调两次，每次都对穿过的气泡柱格子调 `entityInside`，每个碰到的
-    // 岩浆格排一次 `lavaHurt`。
-    // `applyEffectsFromBlocks()` runs twice, each time calling `entityInside` on the
-    // bubble-column cells it crosses and queueing one `lavaHurt` per lava cell it touches.
-    let mut lava_hits = 0;
     for _ in 0..2 {
         let mut triggers = me.apply_effects_from_blocks(ctx.blocks());
-        lava_hits += triggers.lava_hits();
         let columns = triggers.take_bubble_columns();
-        triggers.emit(me, ctx);
+        if triggers.has_fire_damage {
+            if let super::EntityKind::Boat(active) = &mut me.kind {
+                boat.damage = active.damage;
+                boat.hurt_time = active.hurt_time;
+                boat.hurt_dir = active.hurt_dir;
+                std::mem::swap(&mut **active, &mut boat);
+            }
+            if triggers.emit_contact(me, ctx) {
+                return;
+            }
+            if let super::EntityKind::Boat(active) = &mut me.kind {
+                std::mem::swap(&mut **active, &mut boat);
+                active.damage = boat.damage;
+                active.hurt_time = boat.hurt_time;
+                active.hurt_dir = boat.hurt_dir;
+            }
+        } else {
+            triggers.emit(me, ctx);
+        }
         for (pos, down) in columns {
             bubble_column_inside(&mut boat, me, ctx, pos, down);
         }
-    }
-    // `LavaFluid.entityInside` 的 `LAVA_IGNITE`：`lavaIgnite` → `igniteForSeconds(15)`，在
-    // `lavaHurt` 之前；船不防火。
-    // `LavaFluid.entityInside`'s `LAVA_IGNITE`: `lavaIgnite` → `igniteForSeconds(15)`, before
-    // `lavaHurt`; boats are not fire immune.
-    if lava_hits > 0 {
-        me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
     }
     tick_bubble_column(&mut boat, me, ctx);
 
@@ -785,33 +794,10 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         );
     }
     if let super::EntityKind::Boat(boat_box) = &mut me.kind {
+        boat.damage = boat_box.damage;
+        boat.hurt_time = boat_box.hurt_time;
+        boat.hurt_dir = boat_box.hurt_dir;
         **boat_box = boat;
-    }
-    // 状态写回之后再受伤：`World::hurt_vehicle` 读写的是整条船。着火（`baseTick`）在岩浆
-    // （`applyEffectsFromBlocks`）之前。
-    // Hurt only after the state is written back: `World::hurt_vehicle` works on the whole boat.
-    // Fire (`baseTick`) comes before lava (`applyEffectsFromBlocks`).
-    if fire_hit {
-        ctx.emit(
-            Command::VehicleEnvironmentHurt {
-                kind: DamageKind::OnFire,
-                amount: 1.0,
-                hits: 1,
-                tail: false,
-            },
-            me,
-        );
-    }
-    if lava_hits > 0 {
-        ctx.emit(
-            Command::VehicleEnvironmentHurt {
-                kind: DamageKind::Lava,
-                amount: 4.0,
-                hits: lava_hits,
-                tail: false,
-            },
-            me,
-        );
     }
 }
 
@@ -1334,9 +1320,6 @@ pub(crate) fn first_passenger_is_player(me: &Entity) -> bool {
         .first()
         .is_some_and(|&uid| uid < super::FIRST_ENTITY_ID)
 }
-
-/// `Entity.igniteForSeconds(15)` 的刻数。 / The ticks of `Entity.igniteForSeconds(15)`.
-const LAVA_FIRE_TICKS: i32 = 300;
 
 #[cfg(test)]
 mod tests {

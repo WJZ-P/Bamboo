@@ -374,21 +374,17 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let hit = find_hit(me, ctx, owner, left_owner);
     me.position = hit.map_or_else(|| me.position.add(me.delta), |hit| hit.location);
     update_rotation(me);
-    let (extinguish_pitch, triggers) =
-        super::arrow::projectile_travel_effects(me, blocks, me.old_position);
+    let triggers = me.apply_effects_along(blocks, me.old_position);
     // `super.tick()`（`Projectile.tick`）第一刻发 `PROJECTILE_SHOOT`；`hasBeenShot` 在
     // `base_tick` 里置上，所以先记下来。
     // `super.tick()` (`Projectile.tick`) emits `PROJECTILE_SHOOT` on the first tick;
     // `base_tick` sets `hasBeenShot`, so read it first.
     let first_shot = matches!(&me.kind, EntityKind::Egg(egg) if !egg.has_been_shot);
     check_left_owner(me, ctx, owner);
-    let splash = base_tick(me, blocks);
     triggers.emit(me, ctx);
+    let splash = base_tick(me, ctx.blocks());
     if first_shot {
         super::throwable_hit::shoot_event(me, ctx, owner);
-    }
-    if let Some(pitch) = extinguish_pitch {
-        ctx.emit(Command::ProjectileExtinguished { pitch }, me);
     }
     // `super.tick()` 的 `baseTick`：溅水在 `applyEffectsFromBlocks` 的灭火声和
     // `PROJECTILE_SHOOT` 之后。
@@ -533,8 +529,10 @@ fn base_tick(me: &mut Entity, blocks: &dyn BlockView) -> Option<super::mob::moti
     let in_lava = scan.lava > 0.0;
     // 着火伤害让 `Projectile.markHurt`，下一次同步要发速度。
     // The burning pulse calls `Projectile.markHurt`, so velocity is synced.
-    let sync_velocity =
-        me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 && !in_lava;
+    let sync_velocity = me.remaining_fire_ticks > 0
+        && me.remaining_fire_ticks % 20 == 0
+        && !in_lava
+        && !me.kind.projectile_invulnerable();
     if me.remaining_fire_ticks > 0 {
         me.remaining_fire_ticks -= 1;
     }

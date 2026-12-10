@@ -717,11 +717,7 @@ fn tick_or_check_ground(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
         arrow.in_ground_time += 1;
         fade_exposed_potion(arrow);
         if !me.removed {
-            let (pitch, triggers) = projectile_travel_effects(me, blocks, position);
-            triggers.emit(me, ctx);
-            if let Some(pitch) = pitch {
-                ctx.emit(Command::ProjectileExtinguished { pitch }, me);
-            }
+            me.apply_effects_along(blocks, position).emit(me, ctx);
         }
         true
     } else {
@@ -838,11 +834,7 @@ fn fly(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
     let hits = find_targets(me, ctx, end);
     if hits.is_empty() && block_hit.is_none() {
         me.position = end;
-        let (pitch, triggers) = projectile_travel_effects(me, blocks, position);
-        triggers.emit(me, ctx);
-        if let Some(pitch) = pitch {
-            ctx.emit(Command::ProjectileExtinguished { pitch }, me);
-        }
+        me.apply_effects_along(blocks, position).emit(me, ctx);
         // `super.tick()`（`Projectile.tick`）第一刻发 `PROJECTILE_SHOOT`。
         // `super.tick()` (`Projectile.tick`) emits `PROJECTILE_SHOOT` on the first tick.
         if let EntityKind::Arrow(arrow) = &me.kind
@@ -1282,11 +1274,7 @@ pub(super) fn impact(
     while !me.removed {
         let from = me.position;
         me.position = hits.first().map_or(end, |hit| hit.contact);
-        let (pitch, triggers) = projectile_travel_effects(me, world, from);
-        triggers.apply(me, world);
-        if let Some(pitch) = pitch {
-            play_extinguished_sound(me, world, pitch);
-        }
+        me.apply_effects_along(world, from).apply(me, world);
         if me.removed {
             break;
         }
@@ -1332,30 +1320,15 @@ pub(super) fn impact(
     finish_flight(me, &mut ctx);
 }
 
-/// `applyEffectsFromBlocks(from, to)`：返回灭火声的音高，和碰到的压力板 / 绊线。
-/// 官方先在 `checkInsideBlocks` 里踩压力板，再放灭火声，调用方照这个顺序发。
-///
-/// Returns the extinguish pitch and the plates / tripwires touched; vanilla steps on the
-/// plates inside `checkInsideBlocks` before the extinguish sound, and callers keep that order.
-pub(super) fn projectile_travel_effects(
-    me: &mut Entity,
-    blocks: &dyn BlockView,
-    from: Vec3,
-) -> (Option<f32>, super::physics::InsideTriggers) {
-    let burning = me.remaining_fire_ticks > 0;
-    let triggers = me.apply_effects_along(blocks, from);
-    // Entity.playEntityOnFireExtinguishedSound 使用本实体的随机源。
-    // Entity.playEntityOnFireExtinguishedSound uses the entity's own random stream.
-    let pitch = (burning && me.remaining_fire_ticks <= 0)
-        .then(|| 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4);
-    (pitch, triggers)
-}
-
 pub(super) fn play_extinguished_sound(me: &Entity, world: &mut World<'_>, pitch: f32) {
     world.play_sound(
         me.position,
         sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
-        sounds::NEUTRAL,
+        match me.kind {
+            EntityKind::Item(_) | EntityKind::ExperienceOrb(_) => sounds::AMBIENT,
+            EntityKind::ShulkerBullet(_) => sounds::HOSTILE,
+            _ => sounds::NEUTRAL,
+        },
         0.7,
         pitch,
         false,
@@ -2459,8 +2432,10 @@ fn finish_flight(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let blocks = ctx.blocks();
     // Entity.baseTick 的 on_fire 伤害会让 Projectile.markHurt，即使没有损血。
     // Entity.baseTick's on-fire pulse calls Projectile.markHurt even without health damage.
-    let sync_velocity =
-        me.remaining_fire_ticks > 0 && me.remaining_fire_ticks % 20 == 0 && !in_lava;
+    let sync_velocity = me.remaining_fire_ticks > 0
+        && me.remaining_fire_ticks % 20 == 0
+        && !in_lava
+        && !me.kind.projectile_invulnerable();
     if me.remaining_fire_ticks > 0 {
         me.remaining_fire_ticks -= 1;
     }
@@ -2505,6 +2480,23 @@ mod tests {
         assert_eq!(arrow.remaining_fire_ticks, 0);
         assert_eq!(arrow.random.state(), expected.state());
         assert!(!arrow.in_water);
+    }
+
+    #[test]
+    fn an_arrow_crossing_fire_ignites_its_target_on_the_same_tick() {
+        let mut level = crate::testing::TestLevel::new();
+        level.set(
+            BlockPos::new(1, 65, 0),
+            BlockState(mc_bamboo_data::blocks::FIRE),
+        );
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let cow = world.spawn_entity(Entity::cow(Vec3::new(3.5, 64.0, 0.5)));
+        let mut arrow = Entity::arrow(Vec3::new(0.5, 65.0, 0.5));
+        arrow.delta = Vec3::new(4.0, 0.0, 0.0);
+        let uid = world.spawn_entity(arrow);
+        world.tick_one_entity_kept(uid);
+        assert_eq!(world.entity(cow).unwrap().remaining_fire_ticks, 100);
     }
 
     #[test]

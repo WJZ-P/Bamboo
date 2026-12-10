@@ -1464,6 +1464,7 @@ fn cooldown_events(scene: &mut CooldownScene, now: i64) {
                     target: None,
                     thrower: None,
                     item_destroy_pending: false,
+                    invulnerable: false,
                     invulnerable_time: 0,
                     silent: false,
                 }),

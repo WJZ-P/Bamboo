@@ -26,10 +26,6 @@ use crate::{
     world::World,
 };
 
-/// `Entity.lavaIgnite` 的 `igniteForSeconds(15.0F)`：`floor(15 × 20)` 刻。
-/// `Entity.lavaIgnite`'s `igniteForSeconds(15.0F)`: `floor(15 × 20)` ticks.
-const LAVA_IGNITE_TICKS: i32 = 300;
-
 /// `FallingBlockEntity.tick()`：算的部分只做物理和只读判定，落地后果交给一条命令。
 ///
 /// 处理函数 `land_falling_block` 里有完整的 `&mut World`，所以 `canLand` 那几个
@@ -53,20 +49,7 @@ pub(crate) fn tick_falling_block(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         data.state = updated.state;
         data.cancel_drop = updated.cancel_drop;
     }
-    let inside = me.apply_effects_from_blocks(ctx.blocks());
-    // 穿过岩浆：`LavaFluid.entityInside` 的 `lavaIgnite`（`igniteForSeconds(15)`，
-    // 下落方块不防火）再 `lavaHurt` → `hurtServer(lava)`，`Invulnerable` 挡掉 `markHurt`。
-    // 一刻里碰几格都一样，所以只看有没有。
-    // Through lava: `LavaFluid.entityInside`'s `lavaIgnite` (`igniteForSeconds(15)`; a falling
-    // block is not fire immune), then `lavaHurt` → `hurtServer(lava)`, whose `markHurt`
-    // `Invulnerable` blocks. Several cells in one tick act like one.
-    if inside.lava_hits() > 0 {
-        me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_IGNITE_TICKS);
-        if !data.invulnerable {
-            me.mark_hurt_sync();
-        }
-    }
-    inside.emit(me, ctx);
+    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
     // `handlePortal` 不在范围里。
     let mut pos = me.block_position();
     let is_concrete = data.state.is_a(BlockAncestor::ConcretePowderBlock);

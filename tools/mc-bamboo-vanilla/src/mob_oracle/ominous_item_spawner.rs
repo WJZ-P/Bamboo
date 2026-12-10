@@ -100,6 +100,7 @@ impl Report {
                 start,
                 OminousItemSpawner {
                     item: stack.clone(),
+                    invulnerable: false,
                     spawn_item_after_ticks: delay,
                 },
             ));
