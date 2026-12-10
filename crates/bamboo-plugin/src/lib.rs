@@ -1,5 +1,7 @@
 //! 原生插件的登记与生命周期。/ Native plugin registration and lifecycle.
+mod context;
 pub use abi::Status;
+pub use context::{Api, Entries, Event, EventData};
 pub use mc_bamboo_plugin_abi as abi;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -13,10 +15,8 @@ pub struct Logger(abi::LogFn);
 
 impl Logger {
     /// 把文本转给宿主。 / Forward text to the host.
-    pub fn log(self, level: u8, message: &str) {
-        unsafe {
-            (self.0)(level, abi::Str::borrowed(message));
-        }
+    pub fn log(self, level: u8, message: &str) -> Status {
+        unsafe { (self.0)(level, abi::Str::borrowed(message)) }
     }
 }
 
@@ -28,6 +28,26 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     fn on_enable(&self) -> Status;
     /// 正常关服的最后一次存盘之前。 / Before the final save on normal shutdown.
     fn on_disable(&self) -> Status;
+    /// 普通事件回调 / Mutable listener.
+    fn on_event(&self, _: &mut Event<'_>, _: u64) -> Result<(), Status> {
+        Ok(())
+    }
+    /// 观察监听器 / Read-only monitor.
+    fn on_monitor(&self, _: &Event<'_>, _: u64) -> Result<(), Status> {
+        Ok(())
+    }
+    /// 根命令及其贪婪参数 / Command root and its greedy argument.
+    fn on_command(&self, _: abi::Handle, _: &str, _: u64) -> Result<(), Status> {
+        Ok(())
+    }
+    /// 到期任务；按玩家调度时传到期时的玩家 / Due task and resolved player handle.
+    fn on_task(&self, _: abi::Handle, _: u64) -> Result<(), Status> {
+        Ok(())
+    }
+    /// 目标消失 / Target retired.
+    fn on_retired(&self, _: u64) -> Result<(), Status> {
+        Ok(())
+    }
 }
 
 /// 监听器入口；user 是登记时指定的值。 / Listener receiving its registration cookie.
@@ -42,12 +62,14 @@ pub struct Registrar {
     dir: PathBuf,
     log: Logger,
     listen: abi::ListenFn,
+    api: Api,
 }
 
 impl Registrar {
     unsafe fn read(
         host: *const abi::HostTable,
         info: *const abi::LoadInfo,
+        entries: Entries,
     ) -> Result<Self, Status> {
         if host.is_null() || info.is_null() {
             return Err(Status::INVALID);
@@ -69,6 +91,7 @@ impl Registrar {
         }
         Ok(Self {
             dir,
+            api: Api(*host, entries),
             log: Logger(host.log.ok_or(Status::INVALID)?),
             listen: host.listen.ok_or(Status::INVALID)?,
         })
@@ -84,8 +107,64 @@ impl Registrar {
         self.log
     }
 
+    /// 可保存到插件状态 / Access functions safe to keep in the plugin.
+    pub fn api(&self) -> Api {
+        self.api
+    }
+    /// 登记普通监听器 / Register a mutable listener.
+    pub fn event(
+        &self,
+        kind: u16,
+        priority: u8,
+        ignore_cancelled: bool,
+        user: u64,
+    ) -> Result<(), Status> {
+        if priority >= abi::MONITOR {
+            return Err(Status::INVALID);
+        }
+        let s = unsafe {
+            (self.listen)(
+                kind,
+                priority,
+                u8::from(ignore_cancelled),
+                Some(self.api.1.event),
+                user,
+            )
+        };
+        if s == Status::OK { Ok(()) } else { Err(s) }
+    }
+    /// 登记只读观察者 / Register a read-only monitor.
+    pub fn monitor(&self, kind: u16, ignore_cancelled: bool, user: u64) -> Result<(), Status> {
+        let s = unsafe {
+            (self.listen)(
+                kind,
+                abi::MONITOR,
+                u8::from(ignore_cancelled),
+                Some(self.api.1.monitor),
+                user,
+            )
+        };
+        if s == Status::OK { Ok(()) } else { Err(s) }
+    }
+    /// 登记可带一段原文参数的根命令 / Register a command with an optional raw argument.
+    pub fn command(&self, name: &str, level: u8, user: u64) -> Result<(), Status> {
+        let f = self.api.0.command.ok_or(Status::TOO_OLD)?;
+        let s = unsafe {
+            f(
+                abi::Str::borrowed(name),
+                level,
+                Some(self.api.1.command),
+                user,
+            )
+        };
+        if s == Status::OK { Ok(()) } else { Err(s) }
+    }
+
     /// 按种类和优先级登记监听器。 / Register a listener for a kind and priority.
     pub fn listen<L: Listener>(&self, kind: u16, priority: u8, flags: u8, user: u64) -> Status {
+        if priority == abi::MONITOR {
+            return Status::INVALID;
+        }
         unsafe extern "C" fn call<L: Listener>(event: *mut abi::EventHeader, user: u64) -> Status {
             guarded(None, || match unsafe { event.as_mut() } {
                 Some(header) => L::on_event(header, user),
@@ -130,8 +209,13 @@ impl<P: Plugin> Instance<P> {
     /// # Safety
     /// 两个参数都必须指向带有效尺寸前缀的契约记录，视图在本次调用内有效。
     /// Both pointers must identify ABI records with valid size prefixes and call-scoped views.
-    pub unsafe fn load(&self, host: *const abi::HostTable, info: *const abi::LoadInfo) -> Status {
-        let reg = match unsafe { Registrar::read(host, info) } {
+    pub unsafe fn load(
+        &self,
+        host: *const abi::HostTable,
+        info: *const abi::LoadInfo,
+        entries: Entries,
+    ) -> Status {
+        let reg = match unsafe { Registrar::read(host, info, entries) } {
             Ok(reg) => reg,
             Err(status) => return status,
         };
@@ -149,6 +233,30 @@ impl<P: Plugin> Instance<P> {
         })
     }
 
+    #[doc(hidden)]
+    pub fn callback(&self, f: impl FnOnce(&P) -> Result<(), Status>) -> Status {
+        guarded(None, || {
+            let Some((plugin, log)) = self.0.lock().unwrap().clone() else {
+                return Status::NO_CONTEXT;
+            };
+            guarded(Some(log), || f(&plugin).err().unwrap_or(Status::OK))
+        })
+    }
+    /// # Safety
+    /// 指针指向完整的对应事件，借用截至回调结束。 / The complete matching event is borrowed for this call.
+    #[doc(hidden)]
+    pub unsafe fn event(&self, p: *mut abi::EventHeader, user: u64, monitor: bool) -> Status {
+        self.callback(|plugin| {
+            let mut e = unsafe { context::event(p) }?;
+            if monitor {
+                plugin.on_monitor(&e, user)
+            } else {
+                plugin.on_event(&mut e, user)?;
+                unsafe { (*p).flags = u16::from(e.cancelled()) };
+                Ok(())
+            }
+        })
+    }
     #[doc(hidden)]
     pub fn enable(&self) -> Status {
         let Some((plugin, log)) = self.0.lock().unwrap().clone() else {
@@ -207,7 +315,16 @@ macro_rules! export_plugin {
                 host: *const abi::HostTable,
                 info: *const abi::LoadInfo,
             ) -> abi::Status {
-                unsafe { INSTANCE.load(host, info) }
+                unsafe { INSTANCE.load(host, info,$crate::Entries{event,monitor,command,task,retired}) }
+            }
+            unsafe extern "C" fn event(p:*mut abi::EventHeader,user:u64)->abi::Status{unsafe{INSTANCE.event(p,user,false)}}
+            unsafe extern "C" fn monitor(p:*mut abi::EventHeader,user:u64)->abi::Status{unsafe{INSTANCE.event(p,user,true)}}
+            unsafe extern "C" fn command(p:abi::Handle,s:abi::Str,user:u64)->abi::Status{
+                INSTANCE.callback(|plugin| <$plugin as $crate::Plugin>::on_command(plugin,p,unsafe{s.as_str()}.ok_or(abi::Status::INVALID)?,user))
+            }
+            extern "C" fn task(p:abi::Handle,user:u64)->abi::Status{INSTANCE.callback(|plugin|<$plugin as $crate::Plugin>::on_task(plugin,p,user))}
+            extern "C" fn retired(_:abi::Handle,user:u64)->abi::Status{
+                INSTANCE.callback(|plugin|<$plugin as $crate::Plugin>::on_retired(plugin,user))
             }
             extern "C" fn enable() -> abi::Status {
                 INSTANCE.enable()

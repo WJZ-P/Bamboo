@@ -1,0 +1,6 @@
+mark_block = "minecraft:gold_block"
+
+[box]
+dimension = "minecraft:overworld"
+min = [0, 60, 0]
+max = [15, 80, 15]

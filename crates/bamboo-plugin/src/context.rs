@@ -1,0 +1,202 @@
+//! 回调内可用的服务。 / Services available inside callbacks.
+use super::{Status, abi};
+use abi::Handle;
+
+/// 按装载入口绑定的回调。 / Trampolines bound to one exported instance.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Entries {
+    pub event: abi::ListenerFn,
+    pub monitor: abi::ListenerFn,
+    pub command: abi::CommandFn,
+    pub task: abi::TaskFn,
+    pub retired: abi::TaskFn,
+}
+
+/// 可保存的宿主函数表副本，访问权限由调用时的线程决定。
+/// An owned host table; the calling thread determines access at use time.
+#[derive(Clone, Copy)]
+pub struct Api(pub(crate) abi::HostTable, pub(crate) Entries);
+fn result(s: Status) -> Result<(), Status> {
+    if s == Status::OK { Ok(()) } else { Err(s) }
+}
+fn read<T: Default>(f: impl FnOnce(&mut T) -> Status) -> Result<T, Status> {
+    let mut value = T::default();
+    result(f(&mut value))?;
+    Ok(value)
+}
+fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
+    let mut bytes = vec![0; 64];
+    loop {
+        let mut out = abi::TextBuffer {
+            ptr: bytes.as_mut_ptr(),
+            capacity: bytes.len(),
+            len: 0,
+        };
+        let status = f(&mut out);
+        if status == Status::TOO_OLD && out.len > bytes.len() {
+            bytes.resize(out.len, 0);
+            continue;
+        }
+        result(status)?;
+        if out.len > bytes.len() {
+            return Err(Status::INVALID);
+        }
+        bytes.truncate(out.len);
+        return String::from_utf8(bytes).map_err(|_| Status::INVALID);
+    }
+}
+impl Api {
+    /// 玩家资料 / Owned player information.
+    pub fn player(self, p: Handle) -> Result<abi::PlayerInfo, Status> {
+        let f = self.0.player_info.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(p, out) })
+    }
+    /// 玩家名字 / Owned player name.
+    pub fn player_name(self, p: Handle) -> Result<String, Status> {
+        let f = self.0.player_name.ok_or(Status::TOO_OLD)?;
+        name(|out| unsafe { f(p, out) })
+    }
+    /// 发纯文本。零句柄广播。 / Send plain text; zero broadcasts.
+    pub fn message(self, p: Handle, s: &str) -> Result<(), Status> {
+        self.send(p, s, false)
+    }
+    /// 发文本组件。零句柄广播。 / Send a JSON component; zero broadcasts.
+    pub fn message_json(self, p: Handle, s: &str) -> Result<(), Status> {
+        self.send(p, s, true)
+    }
+    fn send(self, p: Handle, s: &str, json: bool) -> Result<(), Status> {
+        let f = self.0.message.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(p, abi::Str::borrowed(s), u8::from(json)) })
+    }
+    /// 本岛方块 / Read an owned block.
+    pub fn read_block(self, dim: Handle, pos: abi::BlockPos) -> Result<Handle, Status> {
+        let f = self.0.read_block.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(dim, pos, out) })
+    }
+    /// 经邻居更新路径写本岛方块 / Set an owned block with neighbour updates.
+    pub fn write_block(self, dim: Handle, pos: abi::BlockPos, state: Handle) -> Result<(), Status> {
+        let f = self.0.write_block.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(dim, pos, state) })
+    }
+    /// 按注册名查默认状态 / Resolve a default block state.
+    pub fn find_block(self, s: &str) -> Result<Handle, Status> {
+        let f = self.0.find_block.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(abi::Str::borrowed(s), out) })
+    }
+    /// 方块状态的注册名 / Registry name of a state.
+    pub fn block_name(self, state: Handle) -> Result<String, Status> {
+        let f = self.0.block_name.ok_or(Status::TOO_OLD)?;
+        name(|out| unsafe { f(state, out) })
+    }
+    /// 当前全局刻 / Global game tick.
+    pub fn game_tick(self) -> Result<i64, Status> {
+        let f = self.0.game_tick.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(out) })
+    }
+    fn task(self, user: u64) -> abi::Task {
+        abi::Task {
+            call: Some(self.1.task),
+            retired: Some(self.1.retired),
+            user,
+        }
+    }
+    /// 主控延时任务 / Delayed master callback.
+    pub fn run_global(self, delay: u32, user: u64) -> Result<(), Status> {
+        let f = self.0.run_global.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(delay, self.task(user)) })
+    }
+    /// 在到期时拥有区块的岛上执行 / Run on the chunk owner at the due tick.
+    pub fn run_at(self, dim: Handle, x: i32, z: i32, delay: u32, user: u64) -> Result<(), Status> {
+        let f = self.0.run_at.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(dim, x, z, delay, self.task(user)) })
+    }
+    /// 跟随玩家跨岛或跨维度 / Follow a player across islands and dimensions.
+    pub fn run_on_player(self, p: abi::Uuid, delay: u32, user: u64) -> Result<(), Status> {
+        let f = self.0.run_on_player.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(p, delay, self.task(user)) })
+    }
+}
+
+/// 事件的只读载荷。 / Read-only event payload.
+#[derive(Clone, Copy, Debug)]
+pub enum EventData<'a> {
+    /// 进服 / Join.
+    Join,
+    /// 退出 / Quit.
+    Quit,
+    /// 聊天正文 / Chat body.
+    Chat(&'a str),
+    /// 命令原文 / Command input.
+    Command(&'a str),
+    /// 修改前状态 / State before breaking.
+    Break(Handle, abi::BlockPos, Handle),
+    /// 维度、实际位置、原状态、拟放状态 / Dimension, target, previous and proposed states.
+    Place(Handle, abi::BlockPos, Handle, Handle),
+}
+/// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
+pub struct Event<'a> {
+    /// 发起玩家 / Acting player.
+    pub player: Handle,
+    /// 只读事件内容 / Event payload.
+    pub data: EventData<'a>,
+    cancelled: bool,
+}
+impl Event<'_> {
+    /// 当前取消位 / Current cancellation flag.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    /// 设置可取消事件的取消位 / Change a cancellable event's flag.
+    pub fn set_cancelled(&mut self, cancel: bool) {
+        if !matches!(self.data, EventData::Join | EventData::Quit) {
+            self.cancelled = cancel;
+        }
+    }
+}
+pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, Status> {
+    let header = unsafe { ptr.as_ref() }.ok_or(Status::INVALID)?;
+    macro_rules! record {
+        ($ty:ty) => {{
+            if (header.size as usize) < size_of::<$ty>() {
+                return Err(Status::TOO_OLD);
+            }
+            unsafe { ptr.cast::<$ty>().read() }
+        }};
+    }
+    let (player, data) = match header.kind {
+        abi::PLAYER_JOIN => (record!(abi::PlayerJoin).player, EventData::Join),
+        abi::PLAYER_QUIT => (record!(abi::PlayerQuit).player, EventData::Quit),
+        abi::PLAYER_CHAT => {
+            let e = record!(abi::PlayerChat);
+            (
+                e.player,
+                EventData::Chat(unsafe { e.text.as_str() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::PLAYER_COMMAND => {
+            let e = record!(abi::PlayerCommand);
+            (
+                e.player,
+                EventData::Command(unsafe { e.text.as_str() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::BLOCK_BREAK => {
+            let e = record!(abi::BlockBreak);
+            (e.player, EventData::Break(e.dimension, e.pos, e.previous))
+        }
+        abi::BLOCK_PLACE => {
+            let e = record!(abi::BlockPlace);
+            (
+                e.player,
+                EventData::Place(e.dimension, e.pos, e.previous, e.placed),
+            )
+        }
+        _ => return Err(Status::INVALID),
+    };
+    Ok(Event {
+        player,
+        data,
+        cancelled: header.flags & abi::CANCELLED != 0,
+    })
+}
