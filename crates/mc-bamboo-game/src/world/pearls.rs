@@ -22,9 +22,22 @@ struct RegisteredPearl {
     dim: DimId,
     chunk: ChunkPos,
     due: Option<u64>,
-    island: RegionId,
+    island: Option<RegionId>,
 }
 
+impl RegisteredPearl {
+    fn away(self, hosts: &mut crate::hosts::Hosts, islands: &crate::island::Islands) -> bool {
+        self.island.is_some_and(|last| {
+            let holder = hosts
+                .get_mut(self.dim)
+                .and_then(|h| h.island_of(self.chunk))
+                .unwrap_or(last);
+            islands.contains(holder) && !islands.is_parked(holder)
+        })
+    }
+}
+
+/// 主控保存的在线玩家珍珠登记与待交付事件。 / Online pearl registrations and pending deliveries.
 #[derive(Default)]
 pub(super) struct PearlTickets {
     loads: Vec<(PlayerId, DimId, EntityRow)>,
@@ -37,6 +50,7 @@ pub(super) struct PearlTickets {
 
 #[cfg(test)]
 impl PearlTickets {
+    /// 测试读取主控最后一次确认的落点。 / Last reported position for tests.
     pub(super) fn location(&self, uid: i32) -> Option<(DimId, ChunkPos)> {
         self.registered.get(&uid).map(|p| (p.dim, p.chunk))
     }
@@ -52,6 +66,7 @@ fn ticket(chunk: ChunkPos) -> TicketOp {
 }
 
 impl World {
+    /// 接收已交回岛的珍珠事件。 / Drain pearl events from parked islands.
     pub(super) fn collect_pearl_events(&mut self) {
         let mut events = Vec::new();
         for island in self.islands.parked_mut() {
@@ -99,20 +114,35 @@ impl World {
                         .pearl_tickets
                         .registered
                         .get(&uid)
-                        .is_some_and(|entry| entry.dim == dim)
+                        .is_some_and(|entry| entry.dim == dim || entry.island.is_none())
                     {
                         self.forget_pearl(uid);
                     }
                 }
                 PearlEvent::Register { uid, owner, chunk }
                 | PearlEvent::Ticket { uid, owner, chunk } => {
+                    let uuid = owner;
                     let Some(owner) = self
                         .master
                         .global
-                        .player_with_uuid(uuid::Uuid::from_bytes(owner))
+                        .player_with_uuid(uuid::Uuid::from_bytes(uuid))
                     else {
+                        if matches!(event, PearlEvent::Register { .. }) {
+                            self.forget_pearl(uid);
+                        }
                         continue;
                     };
+                    if matches!(event, PearlEvent::Register { .. })
+                        && let Some(parked) = self.islands.get_mut(island)
+                        && parked.region.entities.public_at(uid).is_some_and(|p|
+                            matches!(&p.kind, mc_bamboo_blocks::entity::KindPublic::Egg(egg) if egg.owner != Some(owner.0)))
+                    {
+                        parked.region.entities.with_mut(uid, |entity| {
+                            if let mc_bamboo_blocks::entity::EntityKind::Egg(egg) = &mut entity.kind && egg.owner_uuid == Some(uuid) {
+                                egg.owner = Some(owner.0);
+                            }
+                        });
+                    }
                     let refresh = matches!(event, PearlEvent::Ticket { .. })
                         || self
                             .islands
@@ -124,7 +154,7 @@ impl World {
                             owner,
                             dim,
                             chunk,
-                            island,
+                            island: Some(island),
                             due: None,
                         },
                         refresh,
@@ -146,13 +176,7 @@ impl World {
             else {
                 continue;
             };
-            let holder = self
-                .master
-                .host
-                .get_mut(p.dim)
-                .and_then(|h| h.island_of(p.chunk))
-                .unwrap_or(p.island);
-            if self.islands.contains(holder) && !self.islands.is_parked(holder) {
+            if p.away(&mut self.master.host, &self.islands) {
                 self.master
                     .pearl_tickets
                     .dead_owner_pearls
@@ -191,7 +215,8 @@ impl World {
         }
     }
 
-    fn forget_pearl(&mut self, uid: i32) {
+    /// 注销已移除或在途丢失的珍珠。 / Forget a removed pearl or a lost departure.
+    pub(super) fn forget_pearl(&mut self, uid: i32) {
         if let Some(entry) = self.master.pearl_tickets.registered.remove(&uid) {
             if let Some(due) = entry.due {
                 self.master.pearl_tickets.deadlines.remove(&(due, uid));
@@ -221,6 +246,7 @@ impl World {
         }
     }
 
+    /// 迟归岛的珍珠票临近到期才代续。 / Renew expiring tickets whose islands are still away.
     pub(super) fn renew_away_pearl_tickets(&mut self) {
         let now = self.master.director_tick;
         let mut ops = PerDim::<Vec<TicketOp>>::default();
@@ -236,20 +262,24 @@ impl World {
             let Some(host) = self.master.host.get_mut(entry.dim) else {
                 continue;
             };
-            let island = host.island_of(entry.chunk).unwrap_or(entry.island);
-            let left = host
+            let Some(last) = entry.island else { continue };
+            let island = host.island_of(entry.chunk).unwrap_or(last);
+            let Some(left) = host
                 .director()
                 .tickets()
                 .tickets_at(entry.chunk)
                 .into_iter()
                 .find(|t| t.ty == TicketType::EnderPearl)
-                .map(|t| t.ticks_left);
-            let next = if left.is_some_and(|left| left > 2) {
-                now + (left.unwrap_or_default() - 2) as u64
+                .map(|t| t.ticks_left)
+            else {
+                continue;
+            };
+            let next = if left > 2 {
+                now + (left - 2) as u64
             } else if self.islands.contains(island) && !self.islands.is_parked(island) {
                 ops[entry.dim].push(ticket(entry.chunk));
                 now + 38
-            } else if left.is_some_and(|left| left >= 0) {
+            } else if left >= 0 {
                 now + 1
             } else {
                 continue;
@@ -280,6 +310,7 @@ impl World {
 }
 
 impl World {
+    /// 在珍珠和主人岛都可读时裁定末地返回。 / Resolve End returns when the pearl and owner are accessible.
     pub(super) fn check_pearl_end_returns(&mut self) {
         for (uid, (uuid, source)) in std::mem::take(&mut self.master.pearl_tickets.end_returns) {
             if let Some(owner) = self
@@ -327,6 +358,7 @@ impl World {
         }
     }
 
+    /// 处理命中；主人或落点未交回时保留请求。 / Keep impacts pending while the owner or destination is away.
     pub(super) fn land_pearl_hits(&mut self) {
         let mut waiting = Vec::new();
         for (owner, dim, landing) in std::mem::take(&mut self.master.pearl_tickets.hits) {
@@ -390,6 +422,7 @@ impl World {
         else {
             return true;
         };
+        self.master.cancel_player_transit(id);
         if hit.endermite
             && let Some(target) = self.usable_island_for(dim, old_chunk)
         {
@@ -462,6 +495,17 @@ impl World {
 }
 
 impl PearlTickets {
+    /// 实体已在主控的离境表中，不再为源岛代续。 / A pearl in transit no longer needs the source-island proxy.
+    pub(super) fn depart(&mut self, uid: i32) {
+        if let Some(p) = self.registered.get_mut(&uid) {
+            p.island = None;
+            if let Some(due) = p.due.take() {
+                self.deadlines.remove(&(due, uid));
+            }
+        }
+    }
+
+    /// 解码待恢复的玩家珍珠。 / Decode player pearls awaiting restoration.
     pub(super) fn queue_loads(&mut self, id: PlayerId, tags: &[Tag]) {
         self.loads.extend(
             tags.iter()
@@ -472,6 +516,7 @@ impl PearlTickets {
 }
 
 impl World {
+    /// 在存档指定的维度生成珍珠并挂票。 / Spawn and ticket pearls in their saved dimensions.
     pub(super) fn restore_saved_pearls(&mut self) {
         let mut ops = PerDim::<Vec<TicketOp>>::default();
         for (session, dim, row) in std::mem::take(&mut self.master.pearl_tickets.loads) {
@@ -502,23 +547,17 @@ impl World {
         self.place_pearl_tickets(ops);
     }
 
+    /// 下线前等登记的珍珠所在岛交回。 / Wait for registered pearls before saving a departing player.
     pub(super) fn owned_pearls_ready(&mut self, owner: PlayerId) -> bool {
         self.master
             .pearl_tickets
             .registered
             .values()
             .filter(|p| p.owner == owner)
-            .all(|p| {
-                let holder = self
-                    .master
-                    .host
-                    .get_mut(p.dim)
-                    .and_then(|h| h.island_of(p.chunk))
-                    .unwrap_or(p.island);
-                !self.islands.contains(holder) || self.islands.is_parked(holder)
-            })
+            .all(|p| !p.away(&mut self.master.host, &self.islands))
     }
 
+    /// 保存玩家在各岛和在途的珍珠。 / Snapshot the player’s live and traveling pearls.
     pub(super) fn snapshot_owned_pearls(&mut self, owner: PlayerId) {
         let local = self.islands.island_of_player(owner);
         let mut tags = Vec::new();
@@ -585,6 +624,7 @@ impl World {
         }
     }
 
+    /// 下线存盘后清理玩家的珍珠。 / Unload the player’s pearls after the logout save.
     pub(super) fn unload_owned_pearls(&mut self, owner: PlayerId) {
         let ids: Vec<_> = self
             .master

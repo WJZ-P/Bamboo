@@ -610,6 +610,8 @@ pub(crate) fn admit_travelers(
                     .pearl_events
                     .push(PearlEvent::PortalTicket(chunk));
             }
+        } else if pearl.is_some() {
+            region.entities.pearl_events.push(PearlEvent::Remove(uid));
         }
     }
     admitted

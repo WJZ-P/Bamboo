@@ -182,7 +182,12 @@ impl crate::world::Master {
     ///
     /// Take departed entities (collected at the tick tail after hand-back).
     pub(crate) fn accept_departures(&mut self, departures: impl IntoIterator<Item = Departure>) {
-        self.dim_transits.departures.extend(departures);
+        for departure in departures {
+            for row in &departure.rows {
+                self.pearl_tickets.depart(row.public.uid);
+            }
+            self.dim_transits.departures.push(departure);
+        }
     }
 
     /// 一名玩家下线或者死了：他的在途作废。
@@ -208,10 +213,10 @@ impl World {
         self.restore_saved_pearls();
         self.check_pearl_end_returns();
         self.collect_dimension_requests();
-        self.land_pearl_hits();
         self.release_pending_pois();
         self.land_end_credits();
         if self.master.dim_transits.is_empty() {
+            self.land_pearl_hits();
             return;
         }
         let now = self.master.director_tick;
@@ -243,6 +248,9 @@ impl World {
         // world spawn) go after.
         waiting.append(&mut self.master.dim_transits.players);
         self.master.dim_transits.players = waiting;
+        // 入站传送命令先于实体刻的命中，珍珠用玩家抵达后的朝向和位置。
+        // Inbound teleports precede entity impacts. Use the player's resulting pose.
+        self.land_pearl_hits();
 
         let departures = std::mem::take(&mut self.master.dim_transits.departures);
         let mut waiting = Vec::new();
@@ -1122,6 +1130,10 @@ impl World {
     /// Put the entity back where it was on its source island (handed back to
     /// retry next tick while that island is away).
     pub(super) fn return_departure(&mut self, departure: Departure) -> Option<Departure> {
+        use mc_bamboo_blocks::entity::{
+            KindState,
+            thrown_egg::{PearlEvent, ThrowableKind},
+        };
         let from = departure
             .rows
             .first()
@@ -1138,6 +1150,9 @@ impl World {
                 island = from,
                 "a departed entity's source island is gone; the entity is dropped"
             );
+            for row in &departure.rows {
+                self.forget_pearl(row.public.uid);
+            }
             return None;
         };
         warn!(
@@ -1145,8 +1160,27 @@ impl World {
             to = %departure.to,
             "a departed entity waited too long and goes back"
         );
-        for row in departure.rows {
-            island.region.entities.admit_row(row);
+        for mut row in departure.rows {
+            let uid = row.public.uid;
+            let event = match &mut row.state.kind {
+                KindState::Egg(egg) if egg.kind == ThrowableKind::EnderPearl => {
+                    egg.reset_pearl_timer();
+                    egg.owner_uuid.map(|owner| PearlEvent::Register {
+                        uid,
+                        owner,
+                        chunk: row.public.chunk_position(),
+                    })
+                }
+                _ => None,
+            };
+            let admitted = island.region.entities.admit_row(row);
+            if let Some(event) = event {
+                island.region.entities.pearl_events.push(if admitted {
+                    event
+                } else {
+                    PearlEvent::Remove(uid)
+                });
+            }
         }
         for (id, vehicle) in departure.players {
             crate::riding::reattach_passenger(&mut island.region, id, vehicle);

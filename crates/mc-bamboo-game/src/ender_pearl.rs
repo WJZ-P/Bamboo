@@ -90,27 +90,29 @@ pub(crate) fn register(region: &mut Region, id: PlayerId, pearl: i32) {
 
 /// 原地读 Owner 时更新运行时引用和登记；读档本身不续区块票。
 /// Update references and registration when reloading Owner, without refreshing the ticket.
-pub(crate) fn reload_owner(
-    global: &crate::global::Global,
-    region: &mut Region,
-    before: &EntityRow,
-    after: &mut EntityRow,
-) {
+pub(crate) fn reload_owner(region: &mut Region, before: &EntityRow, after: &mut EntityRow) {
     use mc_bamboo_blocks::entity::thrown_egg::PearlEvent;
     if let (KindState::Egg(old), KindState::Egg(new)) = (&before.state.kind, &mut after.state.kind)
         && new.kind == ThrowableKind::EnderPearl
     {
         new.keep_pearl_timer(old);
-        let id = new
-            .owner_uuid
-            .and_then(|uuid| global.player_with_uuid(uuid::Uuid::from_bytes(uuid)));
-        new.owner = id.map(|id| id.0);
+        if new.owner_uuid == old.owner_uuid {
+            new.owner = old.owner;
+        } else {
+            new.owner = new.owner_uuid.and_then(|uuid| {
+                region
+                    .players
+                    .values()
+                    .find(|p| p.uuid.as_bytes() == &uuid)
+                    .map(|p| p.id.0)
+            });
+        }
         if let KindPublic::Egg(public) = &mut after.public.kind {
             public.owner = new.owner;
         }
         if old.owner_uuid != new.owner_uuid {
             let uid = after.public.uid;
-            let event = match new.owner_uuid.filter(|_| id.is_some()) {
+            let event = match new.owner_uuid {
                 Some(owner) => PearlEvent::Register {
                     uid,
                     owner,
@@ -209,9 +211,7 @@ pub(crate) fn restore(
         egg.owner = owner.map(|p| p.0);
     }
     let uid = region.entities.spawn_row(row);
-    if region.entities.public_at(uid).is_none() {
-        return None;
-    }
+    region.entities.public_at(uid)?;
     if let Some(owner) = owner {
         register(region, owner, uid);
     }

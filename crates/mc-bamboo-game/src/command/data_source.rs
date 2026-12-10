@@ -140,13 +140,14 @@ impl CommandStorage {
 }
 
 /// 官方 `DataAccessor.getData()`：整条复合标签。
+#[cfg(test)]
 pub(crate) fn read(global: &Global, region: &Region, source: &Source) -> Result<Tag, &'static str> {
     read_with(&global.command_storage, region, source)
 }
 
-/// 同 [`read`]，实体在拿着它的那一份里读（命令看得到几个维度时）。
+/// 实体在拿着它的那一份里读（命令看得到几个维度时）。
 ///
-/// Like [`read`], reading an entity from the share holding it (when a command sees
+/// Read an entity from the share holding it (when a command sees
 /// several dimensions).
 pub(crate) fn read_in(
     global: &Global,
@@ -289,7 +290,7 @@ pub(crate) fn write(
                     }
                 }
                 let region = world.holder_mut(target);
-                crate::ender_pearl::reload_owner(global, region, &row, &mut rebuilt);
+                crate::ender_pearl::reload_owner(region, &row, &mut rebuilt);
                 let mut rebuilt = rebuilt.into_entity();
                 rebuilt.id = uid;
                 region.entities.with_mut(uid, |live| {

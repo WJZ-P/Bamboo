@@ -2597,102 +2597,136 @@ fn the_remote_pearl_owner_must_have_seen_the_credits_to_leave_the_end() {
 #[test]
 fn remote_pearl_round_trips_through_logout_and_login() {
     use mc_bamboo_storage::{chunk_io::ChunkIo, player_data::PlayerData, world_dir::WorldDir};
-    let tmp = super::tests::D6TempDir::new("remote-owned-pearl");
-    let dir = WorldDir::new(&tmp.0);
-    dir.create_layout().unwrap();
-    let (mut server, client) = precise_world();
-    server
-        .world
-        .master
-        .host
-        .set_io(ChunkIo::open(&dir).unwrap());
-    let chunk = ChunkPos::new(0, 0);
-    load_in(&mut server, DimId::Overworld, chunk);
-    let pos = Vec3::new(6.5, 82.0, 7.5);
-    let uid = hovering_pearl(region_of(&mut server, client.id), &client, pos);
-    server.tick();
-    run(
-        &mut server,
-        &client,
-        "execute in minecraft:the_nether run tp @s 8.5 100 8.5",
-    );
-    assert_eq!(dim_of_player(&server, client.id), DimId::Nether);
-    let uuid = region_holding(&mut server, DimId::Overworld, chunk)
-        .entities
-        .public_at(uid)
-        .unwrap()
-        .uuid;
-    run(
-        &mut server,
-        &client,
-        "data modify storage test:pearls saved set from entity @s ender_pearls",
-    );
-    let nbt = server
-        .world
-        .master
-        .global
-        .command_storage
-        .get("test:pearls");
-    let recorded = mc_bamboo_blocks::archive::field(&nbt, "saved").cloned();
-    server.world.save_all_players();
-    let auto = PlayerData::from_gzip(
+    for parallel in [false, true] {
+        let tmp = super::tests::D6TempDir::new("remote-owned-pearl");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let (mut server, client) = if parallel {
+            let mut server = Harness::new_islands(2, 2);
+            let client = server.join_and_settle("Kitten");
+            player_mut(&mut server, client.id).permission_level = 4;
+            (server, client)
+        } else {
+            precise_world()
+        };
         server
             .world
             .master
             .host
-            .pending_player(&client.uuid.to_string())
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(auto.ender_pearls.len(), 1);
-    assert!(
-        matches!(recorded,Some(mc_bamboo_nbt::Tag::List(ref tags)) if tags.len() == 1 && crate::ender_pearl::read_tag(&tags[0]).is_some_and(|(dim,row)| (dim,row.public.uuid) == (DimId::Overworld,uuid)))
-    );
-    let (actual_dim, row) = crate::ender_pearl::read_tag(&auto.ender_pearls[0]).unwrap();
-    assert_eq!(
-        (actual_dim, row.public.uuid, row.public.position),
-        (DimId::Overworld, uuid, pos)
-    );
-    server.world.on_leave(client.id);
-    let bytes = server
-        .world
-        .master
-        .host
-        .pending_player(&client.uuid.to_string())
-        .unwrap()
-        .to_vec();
-    let saved = PlayerData::from_gzip(&bytes).unwrap();
-    assert_eq!(saved.ender_pearls, auto.ender_pearls);
-    assert!(
-        region_holding(&mut server, DimId::Overworld, chunk)
-            .entities
-            .get(uid)
-            .is_none()
-    );
-    let rejoin = server.join_uuid_with_data("Kitten", client.uuid, Some(bytes));
-    for _ in 0..8 {
+            .set_io(ChunkIo::open(&dir).unwrap());
+        let chunk = ChunkPos::new(0, 0);
+        load_in(&mut server, DimId::Overworld, chunk);
+        let pos = Vec3::new(6.5, 82.0, 7.5);
+        let uid = hovering_pearl(region_of(&mut server, client.id), &client, pos);
         server.tick();
-    }
-    assert_eq!(dim_of_player(&server, rejoin.id), DimId::Nether);
-    let known = &player_mut(&mut server, rejoin.id).ender_pearls;
-    assert_eq!(known.len(), 1);
-    let new_id = *known.first().unwrap();
-    assert_ne!(new_id, uid);
-    let pearl = region_holding(&mut server, DimId::Overworld, chunk)
-        .entities
-        .get(new_id)
+        run(
+            &mut server,
+            &client,
+            "execute in minecraft:the_nether run tp @s 8.5 100 8.5",
+        );
+        assert_eq!(dim_of_player(&server, client.id), DimId::Nether);
+        let uuid = region_holding(&mut server, DimId::Overworld, chunk)
+            .entities
+            .public_at(uid)
+            .unwrap()
+            .uuid;
+        run(
+            &mut server,
+            &client,
+            "data modify storage test:pearls saved set from entity @s ender_pearls",
+        );
+        let nbt = server
+            .world
+            .master
+            .global
+            .command_storage
+            .get("test:pearls");
+        let recorded = mc_bamboo_blocks::archive::field(&nbt, "saved").cloned();
+        server.world.save_all_players();
+        let auto = PlayerData::from_gzip(
+            server
+                .world
+                .master
+                .host
+                .pending_player(&client.uuid.to_string())
+                .unwrap(),
+        )
         .unwrap();
-    assert_eq!((pearl.uuid, pearl.position), (uuid, pos));
-    assert!(
-        server
-            .tickets()
-            .tickets_at(chunk)
-            .iter()
-            .any(|t| t.ty == mc_bamboo_world::ticket::TicketType::EnderPearl)
-    );
-    assert!(
-        matches!(&pearl.kind,mc_bamboo_blocks::entity::EntityKind::Egg(egg) if egg.owner == Some(rejoin.id.0) && egg.owner_uuid == Some(*client.uuid.as_bytes()))
-    );
+        assert_eq!(auto.ender_pearls.len(), 1);
+        assert!(
+            matches!(recorded,Some(mc_bamboo_nbt::Tag::List(ref tags)) if tags.len() == 1 && crate::ender_pearl::read_tag(&tags[0]).is_some_and(|(dim,row)| (dim,row.public.uuid) == (DimId::Overworld,uuid)))
+        );
+        let (actual_dim, row) = crate::ender_pearl::read_tag(&auto.ender_pearls[0]).unwrap();
+        assert_eq!(
+            (actual_dim, row.public.uuid, row.public.position),
+            (DimId::Overworld, uuid, pos)
+        );
+        if parallel {
+            let pearl_island = server
+                .world
+                .islands
+                .island_of_chunk_in(DimId::Overworld, chunk)
+                .unwrap();
+            assert_ne!(
+                server.world.islands.island_of_player(client.id),
+                Some(pearl_island)
+            );
+            server.world.stall_island(pearl_island, 1, 5);
+            server.tick();
+            assert!(!server.world.islands.is_parked(pearl_island));
+            server.leave(&client);
+            server.tick();
+            assert!(server.world.islands.island_of_player(client.id).is_some());
+            for _ in 0..16 {
+                server.tick();
+                if server.world.islands.island_of_player(client.id).is_none() {
+                    break;
+                }
+            }
+            assert!(server.world.islands.island_of_player(client.id).is_none());
+        } else {
+            server.world.on_leave(client.id);
+        }
+        let bytes = server
+            .world
+            .master
+            .host
+            .pending_player(&client.uuid.to_string())
+            .map(<[u8]>::to_vec)
+            .unwrap_or_else(|| std::fs::read(dir.player_dat(&client.uuid.to_string())).unwrap());
+        let saved = PlayerData::from_gzip(&bytes).unwrap();
+        assert_eq!(saved.ender_pearls, auto.ender_pearls);
+        assert!(
+            region_holding(&mut server, DimId::Overworld, chunk)
+                .entities
+                .get(uid)
+                .is_none()
+        );
+        let rejoin = server.join_uuid_with_data("Kitten", client.uuid, Some(bytes));
+        for _ in 0..8 {
+            server.tick();
+        }
+        assert_eq!(dim_of_player(&server, rejoin.id), DimId::Nether);
+        let known = &player_mut(&mut server, rejoin.id).ender_pearls;
+        assert_eq!(known.len(), 1);
+        let new_id = *known.first().unwrap();
+        assert_ne!(new_id, uid);
+        let pearl = region_holding(&mut server, DimId::Overworld, chunk)
+            .entities
+            .get(new_id)
+            .unwrap();
+        assert_eq!((pearl.uuid, pearl.position), (uuid, pos));
+        assert!(
+            server
+                .tickets()
+                .tickets_at(chunk)
+                .iter()
+                .any(|t| t.ty == mc_bamboo_world::ticket::TicketType::EnderPearl)
+        );
+        assert!(
+            matches!(&pearl.kind,mc_bamboo_blocks::entity::EntityKind::Egg(egg) if egg.owner == Some(rejoin.id.0) && egg.owner_uuid == Some(*client.uuid.as_bytes()))
+        );
+    }
 }
 
 #[test]
@@ -2768,8 +2802,10 @@ fn removing_or_replacing_the_saved_owner_changes_the_pearl_registration() {
     let ints: Vec<_> = second
         .uuid
         .as_bytes()
-        .chunks_exact(4)
-        .map(|b| i32::from_be_bytes(b.try_into().unwrap()).to_string())
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| i32::from_be_bytes(*b).to_string())
         .collect();
     run(
         &mut server,
@@ -2780,5 +2816,155 @@ fn removing_or_replacing_the_saved_owner_changes_the_pearl_registration() {
         player_mut(&mut server, second.id)
             .ender_pearls
             .contains(&uid)
+    );
+}
+
+#[test]
+fn a_pearl_in_transit_no_longer_renews_the_source_ticket() {
+    use crate::dimension_change::{DimensionTransition, TransitTarget};
+    let mut server = Harness::new_islands(2, 2);
+    let client = server.join_and_settle("Kitten");
+    let chunk = ChunkPos::new(0, 0);
+    for dim in [DimId::Overworld, DimId::Nether] {
+        load_in(&mut server, dim, chunk);
+    }
+    let uid = hovering_pearl(
+        region_of(&mut server, client.id),
+        &client,
+        Vec3::new(6.5, 140.0, 6.5),
+    );
+    server.tick();
+    let source = server.world.islands.island_of_player(client.id).unwrap();
+    let destination = server
+        .world
+        .islands
+        .island_of_chunk_in(DimId::Nether, chunk)
+        .unwrap();
+    server.world.stall_island(destination, 1, 50);
+    server.tick();
+    let region = region_of(&mut server, client.id);
+    crate::dimension_change::send_entity(
+        region,
+        uid,
+        DimId::Nether,
+        TransitTarget::Exact(DimensionTransition::absolute(
+            Vec3::new(4.5, 130.0, 4.5),
+            0.0,
+            0.0,
+        )),
+    );
+    server.world.process_transits();
+    assert!(
+        server
+            .world
+            .master
+            .dim_transits
+            .departures
+            .iter()
+            .any(|d| d.rows.iter().any(|r| r.public.uid == uid))
+    );
+    server.world.stall_island(source, 1, 45);
+    for _ in 0..42 {
+        server.tick();
+    }
+    assert!(
+        !server
+            .tickets()
+            .tickets_at(chunk)
+            .iter()
+            .any(|t| t.ty == mc_bamboo_world::ticket::TicketType::EnderPearl)
+    );
+}
+
+#[test]
+fn a_remote_pearl_impact_requires_a_live_awake_connected_owner() {
+    use mc_bamboo_blocks::entity::thrown_egg::{PearlEvent, PearlLanding};
+
+    let (mut server, client) = precise_world();
+    let chunk = ChunkPos::new(0, 0);
+    load_in(&mut server, DimId::Overworld, chunk);
+    run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp @s 12.5 70 12.5",
+    );
+    let initial = player_mut(&mut server, client.id).position();
+    for (alive, awake, connected) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let region = region_of(&mut server, client.id);
+        let owner = region.players.get_mut(&client.id).unwrap();
+        owner.dead = !alive;
+        owner.sleep = (!awake).then_some(crate::sleep::Sleeping {
+            pos: BlockPos::new(12, 70, 12),
+            counter: 1,
+        });
+        if !connected {
+            region.links.remove(client.id);
+        }
+        let health = owner.health.health;
+        let cooldown = owner.portal.cooldown;
+        let pearl = region_holding(&mut server, DimId::Overworld, chunk);
+        pearl.entities.pearl_events.push(PearlEvent::Impact {
+            owner: *client.uuid.as_bytes(),
+            landing: PearlLanding {
+                position: Vec3::new(7.5, 65.0, 7.5),
+                portal_cooldown: true,
+                endermite: true,
+            },
+        });
+        server.world.process_transits();
+        assert_eq!(dim_of_player(&server, client.id), DimId::Nether);
+        let owner = player_mut(&mut server, client.id);
+        assert_eq!(
+            (owner.position(), owner.health.health, owner.portal.cooldown),
+            (initial, health, cooldown)
+        );
+        assert!(server.world.islands.parked().all(|i| {
+            i.region
+                .entities
+                .uids_of_type(mc_bamboo_data::registries::entity_type::ENDERMITE)
+                .next()
+                .is_none()
+        }));
+    }
+}
+
+#[test]
+fn a_pearl_impact_follows_the_owners_earlier_dimension_request() {
+    use crate::dimension_change::{DimensionTransition, TransitTarget};
+    use mc_bamboo_blocks::entity::thrown_egg::{PearlEvent, PearlLanding};
+
+    let (mut server, client) = precise_world();
+    let chunk = ChunkPos::new(0, 0);
+    load_in(&mut server, DimId::Nether, chunk);
+    let region = region_of(&mut server, client.id);
+    crate::dimension_change::request(
+        region,
+        client.id,
+        DimId::Nether,
+        TransitTarget::Exact(DimensionTransition::absolute(
+            Vec3::new(5.0, 72.0, 5.0),
+            61.0,
+            12.0,
+        )),
+    );
+    let pos = Vec3::new(7.5, 85.0, 7.5);
+    region.entities.pearl_events.push(PearlEvent::Impact {
+        owner: *client.uuid.as_bytes(),
+        landing: PearlLanding {
+            position: pos,
+            portal_cooldown: false,
+            endermite: false,
+        },
+    });
+    server.world.process_transits();
+    assert_eq!(dim_of_player(&server, client.id), DimId::Overworld);
+    let owner = player_mut(&mut server, client.id);
+    assert_eq!(
+        (owner.position(), owner.yaw, owner.pitch),
+        (pos, 61.0, 12.0)
     );
 }
