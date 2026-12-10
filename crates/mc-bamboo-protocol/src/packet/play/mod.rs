@@ -80,12 +80,9 @@ pub struct Login<'a> {
     pub max_players: i32,
     pub view_distance: i32,
     pub simulation_distance: i32,
-    pub dimension_type: i32,
-    pub dimension: &'a str,
-    pub hashed_seed: i64,
-    pub game_mode: GameMode,
-    pub is_flat: bool,
-    pub sea_level: i32,
+    /// 登录与重生共用的玩家出生信息。
+    /// Spawn information shared by login and respawn.
+    pub info: CommonPlayerSpawnInfo<'a>,
     pub online_mode: bool,
     /// 官方 `ClientboundLoginPacket.enforcesSecureChat`。
     ///
@@ -126,21 +123,7 @@ impl ClientboundPacket for Login<'_> {
         write_bool(out, self.show_death_screen);
         write_bool(out, self.do_limited_crafting);
 
-        write_varint(out, self.dimension_type);
-        write_string(out, self.dimension);
-        out.extend_from_slice(&self.hashed_seed.to_be_bytes());
-        write_varint(out, self.game_mode as i32);
-        // 上一个游戏模式：可选值存成“值加一”，0 表示没有。
-        write_varint(out, 0);
-        // 调试世界。
-        write_bool(out, false);
-        write_bool(out, self.is_flat);
-        // 上次死亡的位置。
-        write_bool(out, false);
-        // 传送门冷却。
-        write_varint(out, 0);
-        write_varint(out, self.sea_level);
-
+        self.info.write(out);
         write_bool(out, self.online_mode);
         // 强制安全聊天。官方 `enforcesSecureChat`，要正版验证、配置打开、而且公钥已经取到。
         //
@@ -267,10 +250,8 @@ pub mod respawn_keep {
     pub const ALL_DATA: u8 = ATTRIBUTE_MODIFIERS | ENTITY_DATA;
 }
 
-/// 官方 `CommonPlayerSpawnInfo`，重生包的公共部分。Bamboo 只有一个维度。
-///
-/// Vanilla `CommonPlayerSpawnInfo`: the shared part of the respawn packet.
-/// Bamboo has only one dimension.
+/// 登录包和重生包共用的出生信息。
+/// Spawn information shared by the login and respawn packets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommonPlayerSpawnInfo<'a> {
     pub dimension_type: i32,
@@ -287,6 +268,32 @@ pub struct CommonPlayerSpawnInfo<'a> {
     pub sea_level: i32,
 }
 
+impl CommonPlayerSpawnInfo<'_> {
+    fn write(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.dimension_type);
+        write_string(out, self.dimension);
+        out.extend_from_slice(&self.hashed_seed.to_be_bytes());
+        write_varint(out, self.game_mode as i32);
+        // `OPTIONAL_STREAM_CODEC` 的「空」是 0，非空时写 id+1。
+        match self.previous_game_mode {
+            Some(mode) => write_varint(out, i32::from(mode as u8) + 1),
+            None => write_varint(out, 0),
+        }
+        write_bool(out, self.is_debug);
+        write_bool(out, self.is_flat);
+        match self.last_death {
+            Some((dimension, pos)) => {
+                write_bool(out, true);
+                write_string(out, dimension);
+                out.extend_from_slice(&pos.pack().to_be_bytes());
+            }
+            None => write_bool(out, false),
+        }
+        write_varint(out, self.portal_cooldown);
+        write_varint(out, self.sea_level);
+    }
+}
+
 /// 重生，官方 `ClientboundRespawnPacket`。`data_to_keep` 见 [`respawn_keep`]。
 ///
 /// Vanilla `ClientboundRespawnPacket`; `data_to_keep` uses [`respawn_keep`].
@@ -300,28 +307,7 @@ impl ClientboundPacket for Respawn<'_> {
     const ID: i32 = clientbound::RESPAWN;
 
     fn write_body(&self, out: &mut Vec<u8>) {
-        let info = &self.info;
-        write_varint(out, info.dimension_type);
-        write_string(out, info.dimension);
-        out.extend_from_slice(&info.hashed_seed.to_be_bytes());
-        out.push(info.game_mode as u8);
-        // `OPTIONAL_STREAM_CODEC` 的「空」是 0，非空时写 id+1。
-        match info.previous_game_mode {
-            Some(mode) => write_varint(out, i32::from(mode as u8) + 1),
-            None => write_varint(out, 0),
-        }
-        write_bool(out, info.is_debug);
-        write_bool(out, info.is_flat);
-        match info.last_death {
-            Some((dimension, pos)) => {
-                write_bool(out, true);
-                write_string(out, dimension);
-                out.extend_from_slice(&pos.pack().to_be_bytes());
-            }
-            None => write_bool(out, false),
-        }
-        write_varint(out, info.portal_cooldown);
-        write_varint(out, info.sea_level);
+        self.info.write(out);
         out.push(self.data_to_keep);
     }
 }

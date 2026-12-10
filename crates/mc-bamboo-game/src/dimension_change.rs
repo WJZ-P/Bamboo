@@ -20,7 +20,7 @@
 //! discarded; Bamboo does not send them.
 
 use mc_bamboo_core::{BlockPos, DimId, Vec3};
-use mc_bamboo_protocol::packet::play::{CommonPlayerSpawnInfo, Respawn, respawn_keep};
+use mc_bamboo_protocol::packet::play::{CommonPlayerSpawnInfo, GameMode, Respawn, respawn_keep};
 
 use mc_bamboo_blocks::entity::{EntityRow, EntityUid};
 
@@ -239,6 +239,19 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// 在线玩家重生或抵达另一维度时的出生信息。
+/// Spawn information when a player respawns or enters another dimension.
+pub(crate) fn spawn_info(region: &Region, id: PlayerId) -> Option<CommonPlayerSpawnInfo<'static>> {
+    let player = region.players.get(&id)?;
+    Some(common_spawn_info(
+        region,
+        player.game_mode,
+        None,
+        player.last_death_location,
+        player.portal.cooldown,
+    ))
+}
+
 /// 官方 `ServerPlayer.createCommonSpawnInfo(level)`：维度类型、维度键、种子、游戏模式、
 /// `isFlat`（世界的超平坦标志，三个维度一样）、上次死亡地点、传送门冷却、这个维度的海平面。
 ///
@@ -246,8 +259,13 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
 /// key, seed, game mode, `isFlat` (the world's flag, the same in every
 /// dimension), last death location, portal cooldown and this dimension's sea
 /// level.
-pub(crate) fn spawn_info(region: &Region, id: PlayerId) -> Option<CommonPlayerSpawnInfo<'static>> {
-    let player = region.players.get(&id)?;
+pub(crate) fn common_spawn_info(
+    region: &Region,
+    game_mode: GameMode,
+    previous_game_mode: Option<GameMode>,
+    last_death: Option<(DimId, BlockPos)>,
+    portal_cooldown: i32,
+) -> CommonPlayerSpawnInfo<'static> {
     let (is_flat, overworld_sea_level) = crate::spawn_landing::search_from(region).level_flags();
     // 下界和末地在超平坦世界里也用噪声生成器（`WorldPresets.FLAT` 只换主世界）：海平面取维度表的。
     // The nether and the end keep their noise generators in a flat world
@@ -258,25 +276,23 @@ pub(crate) fn spawn_info(region: &Region, id: PlayerId) -> Option<CommonPlayerSp
     } else {
         region.facts.sea_level
     };
-    Some(CommonPlayerSpawnInfo {
+    CommonPlayerSpawnInfo {
         dimension_type: region.facts.type_id,
         dimension: region.facts.key,
         hashed_seed: region.global.hashed_seed(),
-        game_mode: player.game_mode,
-        previous_game_mode: None,
+        game_mode,
+        previous_game_mode,
         is_debug: false,
         is_flat,
-        last_death: player
-            .last_death_location
-            .map(|(dim, pos)| (dim.key(), pos)),
+        last_death: last_death.map(|(dim, pos)| (dim.key(), pos)),
         // `getPortalCooldown()`：过传送门时 `handlePortal` 刚设上的 10，`/tp` 换维度时是当时剩下的；
         // 重生前新对象的冷却已经归零（[`crate::player_respawn::reset_after_respawn`]）。
         // `getPortalCooldown()`: the 10 `handlePortal` has just set for a portal trip, whatever
         // is left for a cross-dimension `/tp`; a respawn has already zeroed the fresh object's
         // cooldown ([`crate::player_respawn::reset_after_respawn`]).
-        portal_cooldown: player.portal.cooldown,
+        portal_cooldown,
         sea_level,
-    })
+    }
 }
 
 /// 到达目标维度（已经并进目标岛，`from` 是原来的维度）：照 `ServerPlayer.teleport` 的跨维度

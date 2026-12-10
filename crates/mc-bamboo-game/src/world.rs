@@ -3980,7 +3980,6 @@ impl World {
                 |host| host.island_origin(target, spawn_chunk),
             );
         let region = &mut self.islands.ensure(target, origin).region;
-        let hashed_seed = region.global.hashed_seed();
         // 官方 `Player.readAdditionalSaveData` 把 `XpP` / `XpLevel` / `XpTotal` 直接读进
         // 玩家，再由 `placeNewPlayer` 发第一包 `set_experience`。
         //
@@ -4018,14 +4017,13 @@ impl World {
                 difficulty_frames: &difficulty_frames,
                 spawn: join_spawn,
                 bed_exit,
-                hashed_seed,
+                restored: restored.as_ref(),
                 permission_level,
                 is_op,
                 experience: join_experience,
                 selected_slot: restored
                     .as_ref()
                     .map_or(0, |data| data.selected_item_slot.clamp(0, 8) as u8),
-                new_player: restored.is_none(),
                 recipe_book: crate::recipe_book::RecipeBook::read(
                     restored.as_ref().and_then(|data| data.recipe_book.as_ref()),
                     region.global.data.recipe_source(),
