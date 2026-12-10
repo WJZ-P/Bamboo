@@ -22,8 +22,8 @@ use super::tag::{self, Error, Result, put};
 use crate::{
     BlockState,
     entity::{
-        Entity, EntityKind, EntityRow, EntityUid, ExperienceOrb, FallingBlock, GroundItem,
-        JavaRandom, LeashKnot, PrimedTnt,
+        Entity, EntityKind, EntityPersistentData, EntityRow, EntityUid, ExperienceOrb,
+        FallingBlock, GroundItem, JavaRandom, LeashKnot, PrimedTnt,
     },
 };
 
@@ -611,18 +611,34 @@ pub fn write_entity_tree(
     row: &EntityRow,
     lookup: &dyn Fn(EntityUid) -> Option<EntityRow>,
 ) -> Result<Tag> {
+    write_entity_tree_with_data(row, lookup, &EntityPersistentData::new())
+}
+
+/// 写实体树，每个成员从同一份快照查自己的持久数据。
+/// Write the riding tree with each member's own persistent compound.
+pub fn write_entity_tree_with_data(
+    row: &EntityRow,
+    lookup: &dyn Fn(EntityUid) -> Option<EntityRow>,
+    data: &EntityPersistentData,
+) -> Result<Tag> {
     let mut seen = std::collections::BTreeSet::new();
     seen.insert(row.public.uid);
-    write_tree(row, lookup, &mut seen, 0)
+    write_tree(row, lookup, data, &mut seen, 0)
 }
 
 fn write_tree(
     row: &EntityRow,
     lookup: &dyn Fn(EntityUid) -> Option<EntityRow>,
+    data: &EntityPersistentData,
     seen: &mut std::collections::BTreeSet<EntityUid>,
     depth: usize,
 ) -> Result<Tag> {
     let mut tag = write_entity(row)?;
+    if let Some(values) = data.get(&row.public.uid)
+        && let Tag::Compound(entries) = &mut tag
+    {
+        put(entries, "BukkitValues", Tag::Compound(values.clone()));
+    }
     let passengers = &row.public.passengers[..];
     if passengers.is_empty() {
         return Ok(tag);
@@ -642,7 +658,7 @@ fn write_tree(
         if child.public.vehicle != Some(row.public.uid) {
             continue;
         }
-        let mut child_tag = write_tree(&child, lookup, seen, depth + 1)?;
+        let mut child_tag = write_tree(&child, lookup, data, seen, depth + 1)?;
         set_pos_xz(&mut child_tag, row.public.position.x, row.public.position.z);
         list.push(child_tag);
     }
@@ -682,10 +698,28 @@ fn set_pos_xz(tag: &mut Tag, x: f64, z: f64) {
 /// `Passengers`. Rows come depth-first with the root first; `next_uid` hands out
 /// ids in turn and advances. An unknown root `id` returns [`Ok(None)`).
 pub fn read_entity_tree(tag: &Tag, next_uid: &mut EntityUid) -> Result<Option<Vec<EntityRow>>> {
-    read_tree(tag, next_uid, 0)
+    read_tree(tag, next_uid, 0, None)
 }
 
-fn read_tree(tag: &Tag, next: &mut EntityUid, depth: usize) -> Result<Option<Vec<EntityRow>>> {
+/// 读实体树，为接纳的成员按占位号收集复合标签。坏树的附加数据整体丢弃。
+/// Collect compounds by placeholder ID for accepted members of a successfully decoded tree.
+pub fn read_entity_tree_with_data(
+    tag: &Tag,
+    next: &mut EntityUid,
+    data: &mut EntityPersistentData,
+) -> Result<Option<Vec<EntityRow>>> {
+    let mut tree_data = EntityPersistentData::new();
+    let rows = read_tree(tag, next, 0, Some(&mut tree_data))?;
+    data.extend(tree_data);
+    Ok(rows)
+}
+
+fn read_tree(
+    tag: &Tag,
+    next: &mut EntityUid,
+    depth: usize,
+    mut data: Option<&mut EntityPersistentData>,
+) -> Result<Option<Vec<EntityRow>>> {
     let uid = *next;
     *next = uid
         .checked_add(1)
@@ -693,6 +727,11 @@ fn read_tree(tag: &Tag, next: &mut EntityUid, depth: usize) -> Result<Option<Vec
     let Some(row) = read_entity(tag, uid)? else {
         return Ok(None);
     };
+    if let Some(table) = &mut data
+        && let Some(Tag::Compound(values)) = tag::field(tag, "BukkitValues")
+    {
+        table.insert(uid, values.clone());
+    }
     let mut entity = row.into_entity();
     entity.id = uid;
     let mut out = Vec::new();
@@ -700,10 +739,12 @@ fn read_tree(tag: &Tag, next: &mut EntityUid, depth: usize) -> Result<Option<Vec
         && let Some(Tag::List(children)) = tag::field(tag, "Passengers")
     {
         for child_tag in children {
-            let Some(mut sub) = read_tree(child_tag, next, depth + 1)? else {
+            let accepts = crate::entity::riding::accepts_passengers(entity.kind.entity_type());
+            let child_data = if accepts { data.as_deref_mut() } else { None };
+            let Some(mut sub) = read_tree(child_tag, next, depth + 1, child_data)? else {
                 continue;
             };
-            if !crate::entity::riding::accepts_passengers(entity.kind.entity_type()) {
+            if !accepts {
                 continue;
             }
             let child_id = sub[0].public.uid;

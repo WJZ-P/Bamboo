@@ -59,7 +59,7 @@ pub(crate) fn comparison_tag(player: &Player, data: PlayerData) -> mc_bamboo_nbt
 /// and the like on Bamboo's first save.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CarriedSave {
-    preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
+    pub(crate) preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     nested_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     equipment_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     seen_credits: bool,

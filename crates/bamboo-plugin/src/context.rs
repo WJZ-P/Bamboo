@@ -17,15 +17,18 @@ pub struct Entries {
 /// An owned host table; the calling thread determines access at use time.
 #[derive(Clone, Copy)]
 pub struct Api(pub(crate) abi::HostTable, pub(crate) Entries);
-fn result(s: Status) -> Result<(), Status> {
+pub(crate) fn result(s: Status) -> Result<(), Status> {
     if s == Status::OK { Ok(()) } else { Err(s) }
 }
-fn read<T: Default>(f: impl FnOnce(&mut T) -> Status) -> Result<T, Status> {
+pub(crate) fn read<T: Default>(f: impl FnOnce(&mut T) -> Status) -> Result<T, Status> {
     let mut value = T::default();
     result(f(&mut value))?;
     Ok(value)
 }
 fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
+    String::from_utf8(bytes(f)?).map_err(|_| Status::INVALID)
+}
+pub(crate) fn bytes(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<Vec<u8>, Status> {
     let mut bytes = vec![0; 64];
     loop {
         let mut out = abi::TextBuffer {
@@ -43,7 +46,7 @@ fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
             return Err(Status::INVALID);
         }
         bytes.truncate(out.len);
-        return String::from_utf8(bytes).map_err(|_| Status::INVALID);
+        return Ok(bytes);
     }
 }
 impl Api {

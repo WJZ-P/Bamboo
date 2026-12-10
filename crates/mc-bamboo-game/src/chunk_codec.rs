@@ -139,7 +139,7 @@ pub(crate) fn encode_entities(
     entities: &mc_bamboo_blocks::entity::ChunkEntities,
 ) -> Option<Vec<u8>> {
     let mut problems = Vec::new();
-    chunk_content::encode_entity_file(pos, entities.rows(), entities.preserved(), &mut problems)
+    chunk_content::encode_entity_file(pos, entities, &mut problems)
         .as_ref()
         .map(named_bytes)
 }

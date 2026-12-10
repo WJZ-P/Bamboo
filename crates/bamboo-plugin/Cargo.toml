@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Safe registration and lifecycle callbacks for native Bamboo plugins."
 
 [dependencies]
+mc-bamboo-nbt.workspace = true
 mc-bamboo-plugin-abi.workspace = true
 serde.workspace = true
 serde_json.workspace = true

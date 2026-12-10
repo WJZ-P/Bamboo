@@ -7,6 +7,7 @@
 //! 映射的键在官方全是字符串，这里也直接存字符串。
 
 use mc_bamboo_nbt::Tag;
+use serde_json::Value;
 
 /// 官方 `HashOps` 的标签字节。
 const TAG_EMPTY: u8 = 1;
@@ -51,6 +52,39 @@ pub enum Dyn {
     ByteArray(Vec<i8>),
     IntArray(Vec<i32>),
     LongArray(Vec<i64>),
+}
+
+/// 官方 `NbtOps.convertTo(JsonOps, tag)`：数值、布尔字节、列表和映射都按 JSON 表示。
+///
+/// Vanilla `NbtOps.convertTo(JsonOps, tag)`: numbers, boolean bytes, lists and maps
+/// in their JSON form.
+pub fn dyn_to_json(value: &Dyn) -> Value {
+    match value {
+        Dyn::Byte(value) => Value::from(*value),
+        Dyn::Short(value) => Value::from(*value),
+        Dyn::Int(value) => Value::from(*value),
+        Dyn::Long(value) => Value::from(*value),
+        Dyn::Float(value) => Value::from(*value),
+        Dyn::Double(value) => Value::from(*value),
+        Dyn::Bool(value) => Value::Bool(*value),
+        Dyn::String(value) => Value::String(value.clone()),
+        Dyn::List(values) => Value::Array(values.iter().map(dyn_to_json).collect()),
+        Dyn::Map(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(name, value)| (name.clone(), dyn_to_json(value)))
+                .collect::<serde_json::Map<String, Value>>(),
+        ),
+        Dyn::ByteArray(values) => {
+            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
+        }
+        Dyn::IntArray(values) => {
+            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
+        }
+        Dyn::LongArray(values) => {
+            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
+        }
+    }
 }
 
 impl Clone for Dyn {

@@ -516,6 +516,51 @@ impl Context for Call<'_, '_> {
         );
         Ok(())
     }
+    fn persistent_data(
+        &mut self,
+        target: abi::DataTarget,
+    ) -> Result<Vec<(String, mc_bamboo_nbt::Tag)>, Status> {
+        self.read_owner_data(target)
+    }
+    fn write_persistent_data(
+        &mut self,
+        target: abi::DataTarget,
+        values: Vec<(String, mc_bamboo_nbt::Tag)>,
+    ) -> Result<(), Status> {
+        self.write_owner_data(target, values)
+    }
+    fn copy_slot(
+        &mut self,
+        target: abi::DataTarget,
+        slot: i32,
+    ) -> Result<mc_bamboo_protocol::item::ItemStack, Status> {
+        if target.kind != abi::DATA_PLAYER {
+            return Err(Status::INVALID);
+        }
+        let (r, id) = self.owned_region(target.owner)?;
+        r.players[&id]
+            .inventory
+            .slots
+            .get(inventory_index(slot)?)
+            .cloned()
+            .ok_or(Status::INVALID)
+    }
+    fn write_slot(
+        &mut self,
+        target: abi::DataTarget,
+        slot: i32,
+        item: &mc_bamboo_protocol::item::ItemStack,
+    ) -> Result<(), Status> {
+        if target.kind != abi::DATA_PLAYER {
+            return Err(Status::INVALID);
+        }
+        let (r, id) = self.owned_region(target.owner)?;
+        let slot = inventory_index(slot)?;
+        let p = r.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
+        *p.inventory.slots.get_mut(slot).ok_or(Status::INVALID)? = item.clone();
+        crate::inventory::send_slot(p, &mut r.links, slot);
+        Ok(())
+    }
     fn inventory_slot(&mut self, player: Handle, slot: i32) -> Result<abi::Item, Status> {
         let (region, id) = self.owned_region(player)?;
         let item = region.players[&id]

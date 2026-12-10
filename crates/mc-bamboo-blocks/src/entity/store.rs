@@ -31,6 +31,10 @@ use super::{
 /// 发给客户端的实体 ID，也是实体之间互相引用的键。
 pub type EntityUid = i32;
 
+/// 按运行时编号保存实体附带的持久复合标签。空表无需堆分配。
+/// Persistent compounds keyed by runtime entity ID. An empty table has no allocation.
+pub type EntityPersistentData = BTreeMap<EntityUid, Vec<(String, Tag)>>;
+
 /// 非玩家实体的网络 ID 分配器，所有拿着同一个句柄的实体表共用一个计数器。
 ///
 /// 每个世界一个（`docs/island-implementation-plan.md` 第 6 节第 2 步）：以后一个世界
@@ -1459,6 +1463,7 @@ pub struct ChunkEntities {
     /// 读盘时不认识的实体类型（官方世界里的生物等），整条原样保留、写回。
     /// 它们不进 `EntityStore`，不参与逻辑，也不发给客户端。
     preserved: Vec<Tag>,
+    persistent_data: EntityPersistentData,
     /// 刚从存档解出来：uid 只是占位、随机源还没有种子。放进表时按行的先后重新取号、
     /// 从这个岛的种子源取种子。在岛之间整盒搬运的盒子没有这个标记，原样放回。
     ///
@@ -1474,6 +1479,7 @@ impl Clone for ChunkEntities {
         Self {
             rows: self.rows.clone(),
             preserved: self.preserved.clone(),
+            persistent_data: self.persistent_data.clone(),
             from_disk: self.from_disk,
             generated_start: self.generated_start,
             registration: None,
@@ -1536,6 +1542,17 @@ impl ChunkEntities {
         &self.preserved
     }
 
+    /// 盒中各实体的持久数据。 / Persistent data traveling with the boxed rows.
+    pub fn persistent_data(&self) -> &EntityPersistentData {
+        &self.persistent_data
+    }
+
+    /// 装入按读档占位号索引的数据。 / Attach data indexed by the decoded placeholder IDs.
+    pub fn with_persistent_data(mut self, data: EntityPersistentData) -> Self {
+        self.persistent_data = data;
+        self
+    }
+
     /// 从实体行和保留条目建盒子，存档解码时用：放进表时重新取号、取种子。
     ///
     /// Build a box from decoded rows and preserved entries. Inserting it assigns
@@ -1544,6 +1561,7 @@ impl ChunkEntities {
         Self {
             rows,
             preserved,
+            persistent_data: EntityPersistentData::new(),
             from_disk: true,
             generated_start: None,
             registration: None,
@@ -1935,6 +1953,7 @@ pub struct EntityStore {
     ticking: bool,
     /// 读盘时不认识的实体类型，按区块原样保留。
     preserved: Vec<Tag>,
+    persistent_data: EntityPersistentData,
     /// 睡着的方块实体关注的 16³ 段。空表时实体写入完全不额外做事。
     watched_sections: HashSet<(i32, i32, i32)>,
     /// 精确驱动 tick 期间被拿出去、所在段有人关注的行，记着旧位置和物品堆。
@@ -2018,6 +2037,7 @@ impl Clone for EntityStore {
             seeds: self.seeds,
             ticking: self.ticking,
             preserved: self.preserved.clone(),
+            persistent_data: self.persistent_data.clone(),
             watched_sections: self.watched_sections.clone(),
             taken_snapshots: self.taken_snapshots.clone(),
             wake_events: self.wake_events.clone(),
@@ -2187,6 +2207,7 @@ impl EntityStore {
             seeds: JavaRandom::new(seed),
             ticking: false,
             preserved: Vec::new(),
+            persistent_data: EntityPersistentData::new(),
             watched_sections: HashSet::new(),
             taken_snapshots: BTreeMap::new(),
             wake_events: Vec::new(),
@@ -3401,6 +3422,7 @@ impl EntityStore {
     /// A row leaves the table: `destroyed` for killing or discarding (`LivingEntity.remove`
     /// clears the effects first), unloading otherwise.
     fn leave(&mut self, uid: EntityUid, destroyed: bool) {
+        self.persistent_data.remove(&uid);
         let Some(row) = self.index.remove(&uid) else {
             return;
         };
@@ -3470,6 +3492,7 @@ impl EntityStore {
             watched_box,
         } = departure;
         self.keep_departed_events(entity);
+        self.persistent_data.remove(&uid);
         self.index.remove(&uid);
         if let Some(uids) = self.by_type.get_mut(&type_index) {
             uids.remove(&uid);
@@ -3512,6 +3535,7 @@ impl EntityStore {
     /// (`World::depart_taken_entity`). A row not checked out is only logged.
     pub fn depart_taken(&mut self, entity: &Entity) {
         let uid = entity.id;
+        self.persistent_data.remove(&uid);
         if let Some((bounds, _)) = self.taken_snapshots.remove(&uid) {
             self.note_entity_change(bounds);
         }
@@ -4180,6 +4204,7 @@ impl EntityStore {
         // 这一拍被 `discard` 的实体不会 `put` 回来，旧位置快照在这里统一丢掉。
         self.taken_snapshots.clear();
         for (uid, slot) in std::mem::take(&mut self.taken) {
+            self.persistent_data.remove(&uid);
             self.release_uuid(slot.uuid, uid);
             self.free.push(slot.row);
         }
@@ -4295,14 +4320,40 @@ impl EntityStore {
             rows.push(entry);
         }
         rows.sort_by_key(|entry| entry.public.uid);
+        let persistent_data = self.take_persistent_data(rows.iter().map(|row| row.public.uid));
         self.ids.update_handoffs(&rows, true);
         Ok(ChunkEntities {
             rows,
             preserved: self.take_preserved(chunk),
+            persistent_data,
             from_disk: false,
             generated_start: None,
             registration: Some((self.ids.clone(), self.dimension)),
         })
+    }
+
+    /// 取走这一批实体的持久数据，交给迁移或卸载的所有者。
+    /// Move persistent data alongside a batch of transferred or unloaded rows.
+    pub fn take_persistent_data(
+        &mut self,
+        uids: impl IntoIterator<Item = EntityUid>,
+    ) -> EntityPersistentData {
+        if self.persistent_data.is_empty() {
+            return EntityPersistentData::new();
+        }
+        uids.into_iter()
+            .filter_map(|uid| self.persistent_data.remove(&uid).map(|data| (uid, data)))
+            .collect()
+    }
+
+    /// 本岛实体的存档附加数据。 / Persistent compounds owned by this store.
+    pub fn persistent_data(&self) -> &EntityPersistentData {
+        &self.persistent_data
+    }
+
+    /// 修改本岛持有的复合标签。 / Modify the compounds owned by this store.
+    pub fn persistent_data_mut(&mut self) -> &mut EntityPersistentData {
+        &mut self.persistent_data
     }
 
     /// 只读快照：直接复制这一区块的实体行和保留条目，原表分毫不动（补 11）。
@@ -4326,7 +4377,16 @@ impl EntityStore {
             })
             .cloned()
             .collect();
+        let mut persistent_data = EntityPersistentData::new();
+        if !self.persistent_data.is_empty() {
+            for row in &rows {
+                if let Some(data) = self.persistent_data.get(&row.public.uid) {
+                    persistent_data.insert(row.public.uid, data.clone());
+                }
+            }
+        }
         Some(ChunkEntities {
+            persistent_data,
             rows,
             preserved,
             from_disk: false,
@@ -4464,6 +4524,12 @@ impl EntityStore {
         }
         // 寻路阶段里属于搬走生物的请求、结果和失败计数跟着走。
         let moved_set: BTreeSet<EntityUid> = moved.iter().copied().collect();
+        if !self.persistent_data.is_empty() {
+            out.persistent_data.extend(
+                self.persistent_data
+                    .extract_if(.., |uid, _| moved_set.contains(uid)),
+            );
+        }
         out.pathfinding = self.pathfinding.split_by(&moved_set);
         let (moved, kept): (Vec<Tag>, Vec<Tag>) = std::mem::take(&mut self.preserved)
             .into_iter()
@@ -4541,6 +4607,7 @@ impl EntityStore {
         self.destroyed_holders.append(&mut other.destroyed_holders);
         self.team_conversions.append(&mut other.team_conversions);
         self.preserved.append(&mut other.preserved);
+        self.persistent_data.append(&mut other.persistent_data);
         self.watched_sections.extend(other.watched_sections);
         // 合并：两个岛的刻号已经对齐，按类别取两份里剩余令牌较多的那份。
         self.wake_tokens.absorb(other.wake_tokens);
@@ -4639,7 +4706,16 @@ impl EntityStore {
     /// 恢复玩家的载具树，返回此次成功加入的成员。
     /// Restore a player's saved riding tree and return the members actually admitted.
     pub fn spawn_saved_tree(&mut self, rows: Vec<EntityRow>) -> Vec<EntityUid> {
-        self.load_rows(rows, true, None)
+        self.spawn_saved_tree_with_data(rows, EntityPersistentData::new())
+    }
+
+    /// 恢复玩家载具树及每个乘客的持久复合标签。 / Restore a vehicle tree and its compounds.
+    pub fn spawn_saved_tree_with_data(
+        &mut self,
+        rows: Vec<EntityRow>,
+        data: EntityPersistentData,
+    ) -> Vec<EntityUid> {
+        self.load_rows(rows, true, None, data)
             .into_iter()
             .map(|row| {
                 let uid = row.public.uid;
@@ -4656,7 +4732,12 @@ impl EntityStore {
             self.insert_chunk(ChunkEntities::from_parts(rows, Vec::new()));
             return;
         }
-        for row in self.load_rows(rows, true, Some((0, SpawnReason::Command))) {
+        for row in self.load_rows(
+            rows,
+            true,
+            Some((0, SpawnReason::Command)),
+            EntityPersistentData::new(),
+        ) {
             self.insert_row(row);
         }
     }
@@ -4666,6 +4747,7 @@ impl EntityStore {
         rows: Vec<EntityRow>,
         require_parent: bool,
         reason: Option<(usize, super::hooks::SpawnReason)>,
+        persistent_data: EntityPersistentData,
     ) -> Vec<EntityRow> {
         let mut fresh = BTreeMap::new();
         let mut accepted = Vec::with_capacity(rows.len());
@@ -4696,6 +4778,11 @@ impl EntityStore {
             if self.claim_uuid(row.public.uuid, uid) {
                 fresh.insert(old, uid);
                 accepted.push(row);
+            }
+        }
+        for (old, data) in persistent_data {
+            if let Some(&uid) = fresh.get(&old) {
+                self.persistent_data.insert(uid, data);
             }
         }
         for row in &mut accepted {
@@ -4738,7 +4825,12 @@ impl EntityStore {
             } else {
                 None
             };
-            rows = self.load_rows(rows, false, spawn);
+            rows = self.load_rows(
+                rows,
+                false,
+                spawn,
+                std::mem::take(&mut entities.persistent_data),
+            );
             raiders.extend(rows.iter().filter_map(LoadedRaider::of));
         }
         for row in rows {
@@ -4748,11 +4840,13 @@ impl EntityStore {
                         .release(row.public.uuid, row.public.uid);
                 }
                 if !self.claim_uuid(row.public.uuid, row.public.uid) {
+                    entities.persistent_data.remove(&row.public.uid);
                     continue;
                 }
             }
             self.insert_row(row);
         }
+        self.persistent_data.append(&mut entities.persistent_data);
         self.preserved.append(&mut entities.preserved);
         raiders
     }
@@ -5552,6 +5646,93 @@ mod tests {
 
     fn item_at(x: f64) -> Entity {
         Entity::ground_item(Vec3::new(x, 64.0, 0.5), ItemStack::new(1, 1))
+    }
+
+    #[test]
+    fn persistent_data_follows_chunk_reload_and_uid_reassignment() {
+        use crate::archive::entity::{read_entity_tree_with_data, write_entity_tree_with_data};
+        let chunk = ChunkPos::new(0, 0);
+        let mut source = EntityStore::new();
+        let uid = source.spawn(item_at(0.5));
+        let values = vec![("example:item".into(), Tag::Int(7))];
+        source.persistent_data_mut().insert(uid, values.clone());
+        let snapshot = source.snapshot_chunk(chunk).unwrap();
+        let unloaded = source.take_chunk(chunk).unwrap();
+        assert_eq!(snapshot.persistent_data(), unloaded.persistent_data());
+        assert!(source.persistent_data().is_empty());
+        let saved =
+            write_entity_tree_with_data(&unloaded.rows()[0], &|_| None, unloaded.persistent_data())
+                .unwrap();
+        assert_eq!(
+            crate::archive::field(&saved, "BukkitValues"),
+            Some(&Tag::Compound(values.clone()))
+        );
+        drop(unloaded);
+        let mut recovered = EntityPersistentData::new();
+        let rows = read_entity_tree_with_data(&saved, &mut 0, &mut recovered)
+            .unwrap()
+            .unwrap();
+        source
+            .insert_chunk(ChunkEntities::from_parts(rows, vec![]).with_persistent_data(recovered));
+        let restored = source.ids()[0];
+        assert_ne!(restored, uid);
+        assert_eq!(
+            source.persistent_data(),
+            &BTreeMap::from([(restored, values)])
+        );
+    }
+
+    #[test]
+    fn persistent_data_is_partitioned_and_reunited_with_islands() {
+        let mut store = EntityStore::new();
+        let left = store.spawn(item_at(0.5));
+        let right = store.spawn(item_at(40.5));
+        store.spawn(item_at(41.5));
+        for uid in [left, right] {
+            store
+                .persistent_data_mut()
+                .insert(uid, vec![("example:number".into(), Tag::Int(uid))]);
+        }
+        let before = store.persistent_data().clone();
+        let other = store
+            .split_off(&BTreeSet::from([ChunkPos::new(2, 0)]), 7)
+            .unwrap();
+        assert_eq!(
+            other.persistent_data().keys().copied().collect::<Vec<_>>(),
+            [right]
+        );
+        assert_eq!(
+            store.persistent_data().keys().copied().collect::<Vec<_>>(),
+            [left]
+        );
+        store.absorb(other);
+        assert_eq!(store.persistent_data(), &before);
+    }
+
+    #[test]
+    fn persistent_data_is_freed_when_entities_leave_permanently() {
+        let mut store = EntityStore::new();
+        let values = vec![("example:kills".into(), Tag::Int(4))];
+        for path in 0..4 {
+            let uid = store.spawn(item_at(0.5));
+            store.persistent_data_mut().insert(uid, values.clone());
+            match path {
+                0 => store.remove_with_reason(uid, super::super::hooks::RemoveReason::Death),
+                1 => {
+                    store.with_mut(uid, |entity| entity.discard());
+                }
+                2 => {
+                    let entity = store.take(uid).unwrap();
+                    store.depart_taken(&entity);
+                }
+                _ => {
+                    store.begin_tick();
+                    store.take(uid).unwrap();
+                    store.end_tick();
+                }
+            }
+            assert!(store.persistent_data().is_empty());
+        }
     }
 
     /// 下落方块构造只抽取通用 UUID。 / Falling blocks only draw the base UUID during construction.

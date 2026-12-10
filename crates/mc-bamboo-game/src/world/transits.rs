@@ -24,7 +24,7 @@
 //! puts them in once that chunk is loaded on an island; their network ids
 //! stay (unique across the process), and after waiting too long they go back.
 
-use mc_bamboo_blocks::entity::{EntityRow, EntityUid};
+use mc_bamboo_blocks::entity::{EntityPersistentData, EntityRow, EntityUid};
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
@@ -64,6 +64,7 @@ pub(crate) struct Departure {
     pub(crate) from: RegionId,
     /// 整棵树的行，根在第一行。
     pub(crate) rows: Vec<EntityRow>,
+    pub(crate) persistent_data: EntityPersistentData,
     /// 树里的玩家乘客和他们直接骑着的载具 uid。
     ///
     /// Player passengers in the tree paired with their direct vehicle uid.
@@ -322,6 +323,7 @@ impl World {
                     departures.push(Departure {
                         from: island.id,
                         rows: entry.rows,
+                        persistent_data: entry.persistent_data,
                         players: entry.players,
                         to: entry.to,
                         target: entry.target,
@@ -1060,6 +1062,7 @@ impl World {
                     crate::dimension_change::arrive_entities_through_portal(
                         region,
                         departure.rows,
+                        departure.persistent_data,
                         pos,
                         yaw,
                     );
@@ -1132,6 +1135,7 @@ impl World {
         crate::dimension_change::arrive_entities(
             region,
             departure.rows,
+            departure.persistent_data,
             pos,
             yaw,
             pitch,
@@ -1166,6 +1170,7 @@ impl World {
                     crate::dimension_change::arrive_entities(
                         region,
                         departure.rows,
+                        departure.persistent_data,
                         pos,
                         0.0,
                         0.0,
@@ -1178,9 +1183,14 @@ impl World {
                     });
                 } else {
                     let root = departure.rows.first().map(|row| row.public.uid);
+                    let mut data = departure.persistent_data;
                     for row in departure.rows {
-                        region.entities.admit_row(row);
+                        let uid = row.public.uid;
+                        if !region.entities.admit_row(row) {
+                            data.remove(&uid);
+                        }
                     }
+                    region.entities.persistent_data_mut().append(&mut data);
                     if let Some(root) = root {
                         crate::end_gateway::teleport_riding_tree(region, root, pos);
                     }
@@ -1236,6 +1246,7 @@ impl World {
             to = %departure.to,
             "a departed entity waited too long and goes back"
         );
+        let mut data = departure.persistent_data;
         for mut row in departure.rows {
             let uid = row.public.uid;
             let event = match &mut row.state.kind {
@@ -1250,6 +1261,9 @@ impl World {
                 _ => None,
             };
             let admitted = island.region.entities.admit_row(row);
+            if !admitted {
+                data.remove(&uid);
+            }
             if let Some(event) = event {
                 island.region.entities.pearl_events.push(if admitted {
                     event
@@ -1258,6 +1272,11 @@ impl World {
                 });
             }
         }
+        island
+            .region
+            .entities
+            .persistent_data_mut()
+            .append(&mut data);
         for (id, vehicle) in departure.players {
             crate::riding::reattach_passenger(&mut island.region, id, vehicle);
         }

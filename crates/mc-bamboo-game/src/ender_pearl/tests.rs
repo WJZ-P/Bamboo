@@ -130,6 +130,11 @@ fn flying_pearls_round_trip_through_the_player_save() {
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
         world.spawn_egg_shot(&shot)
     };
+    let values = vec![("rules:pearl".into(), Tag::Byte(1))];
+    region
+        .entities
+        .persistent_data_mut()
+        .insert(uid, values.clone());
     register(&mut region, id, uid);
     refresh_snapshot(&mut region, id, Vec::new());
     let player = &region.players[&id];
@@ -157,13 +162,17 @@ fn flying_pearls_round_trip_through_the_player_save() {
 
     let (mut rejoin, rejoin_id) = region_with_pearl_player();
     for tag in &decoded.ender_pearls {
-        let (dim, row) = read_tag(tag).unwrap();
-        assert_eq!(dim, rejoin.dim);
-        restore(&mut rejoin, row, Some(rejoin_id)).unwrap();
+        let saved = read_tag(tag).unwrap();
+        assert_eq!(saved.dim, rejoin.dim);
+        restore(&mut rejoin, saved, Some(rejoin_id)).unwrap();
     }
     let loaded = &rejoin.players[&rejoin_id];
     assert_eq!(loaded.ender_pearls.len(), 1);
     let restored_uid = *loaded.ender_pearls.iter().next().unwrap();
+    assert_eq!(
+        rejoin.entities.persistent_data().get(&restored_uid),
+        Some(&values)
+    );
     let entity = rejoin.entities.get(restored_uid).expect("pearl restored");
     assert!(matches!(
         &entity.kind,

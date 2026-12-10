@@ -200,6 +200,25 @@ pub(super) fn reserve_replacement(world: &World, entity: &mut Entity) -> bool {
     true
 }
 
+/// 目标成功进表才复制源数据。死亡分裂可能有多个目标。
+/// Copy the source compound only after admission. A death split can have several targets.
+pub(super) fn add_replacement(world: &mut World, source: i32, entity: Entity) -> i32 {
+    let uid = world
+        .add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Conversion);
+    let store = world.level().entities_table();
+    if let Some(values) = store.persistent_data().get(&source)
+        && store.spawn_was_accepted(uid)
+    {
+        let values = values.clone();
+        world
+            .entities_mut()
+            .entities_table_mut()
+            .persistent_data_mut()
+            .insert(uid, values);
+    }
+    uid
+}
+
 /// 落地 [`crate::entity::ctx::Command::ConvertMob`]：`Mob.convertTo(type,
 /// ConversionParams.single(mob, true, true), afterConversion)`。原来那只由发起的 tick
 /// 自己 `discard`；这里造新的一只、搬状态、放进世界，再发转化音效的世界事件。
@@ -343,7 +362,7 @@ pub(crate) fn apply_convert(
         // left-handedness. The game layer uses the starter UUID for the trigger.
     }
     let pos = entity.block_position();
-    world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Conversion);
+    add_replacement(world, me.id, entity);
     if !from.silent && level_event != NO_LEVEL_EVENT {
         world.push_effect(crate::Effect::LevelEvent {
             event: level_event,
@@ -398,7 +417,28 @@ mod tests {
         let mut husk = Entity::by_mob_type(MobType::Husk, Vec3::new(0.5, 64.0, 0.5));
         husk.with_mob(|_, mob| mob.drown_conversion.start(0));
         let id = world.spawn_entity(husk);
+        let values = vec![("example:count".into(), Tag::Long(5))];
+        world
+            .entities_mut()
+            .entities_table_mut()
+            .persistent_data_mut()
+            .insert(id, values.clone());
         world.tick_entities();
+        assert_eq!(
+            world
+                .level()
+                .entities_table()
+                .persistent_data()
+                .get(&(id + 1)),
+            Some(&values)
+        );
+        assert!(
+            !world
+                .level()
+                .entities_table()
+                .persistent_data()
+                .contains_key(&id)
+        );
         assert!(world.entity(id).is_none());
         assert_eq!(
             world.entity(id + 1).unwrap().kind.mob().unwrap().mob_type,

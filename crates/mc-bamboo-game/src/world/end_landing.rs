@@ -39,7 +39,7 @@ use mc_bamboo_blocks::{
     end_platform::{
         END_SPAWN_POINT, create_end_platform, end_landing, end_platform_arrival, end_return_arrival,
     },
-    entity::EntityRow,
+    entity::{EntityPersistentData, EntityRow},
     respawn::RespawnSpot,
 };
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
@@ -260,10 +260,12 @@ pub(crate) fn adjusted_spawn(region: &Region, spawn: RespawnData) -> Option<Vec3
 pub(crate) fn arrive_entities_keeping_motion(
     region: &mut Region,
     rows: Vec<EntityRow>,
+    persistent_data: EntityPersistentData,
     position: Vec3,
     rotate: impl Fn(f32, f32, Vec3) -> (f32, f32, Vec3),
 ) {
-    let uids = crate::dimension_change::admit_travelers(region, rows, position, true);
+    let uids =
+        crate::dimension_change::admit_travelers(region, rows, persistent_data, position, true);
     for (index, uid) in uids {
         region.entities.with_mut(uid, |entity| {
             entity.position = position;
@@ -641,6 +643,7 @@ impl World {
                     arrive_entities_keeping_motion(
                         region,
                         departure.rows,
+                        departure.persistent_data,
                         platform_landing(false),
                         end_platform_arrival,
                     );
@@ -668,9 +671,13 @@ impl World {
         };
         // `Relative.DELTA | ROTATION`：朝向加上世界出生点的朝向。
         // `Relative.DELTA | ROTATION`: the world spawn's angles are added.
-        arrive_entities_keeping_motion(region, departure.rows, position, |yaw, pitch, delta| {
-            end_return_arrival(yaw, pitch, delta, spawn.yaw, spawn.pitch)
-        });
+        arrive_entities_keeping_motion(
+            region,
+            departure.rows,
+            departure.persistent_data,
+            position,
+            |yaw, pitch, delta| end_return_arrival(yaw, pitch, delta, spawn.yaw, spawn.pitch),
+        );
         None
     }
 

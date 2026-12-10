@@ -22,7 +22,7 @@
 use mc_bamboo_core::{BlockPos, DimId, Vec3};
 use mc_bamboo_protocol::packet::play::{CommonPlayerSpawnInfo, GameMode, Respawn, respawn_keep};
 
-use mc_bamboo_blocks::entity::{EntityRow, EntityUid};
+use mc_bamboo_blocks::entity::{EntityPersistentData, EntityRow, EntityUid};
 
 use crate::{inbound::PlayerId, region::Region};
 
@@ -35,6 +35,7 @@ use crate::{inbound::PlayerId, region::Region};
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EntityDeparture {
     pub(crate) rows: Vec<EntityRow>,
+    pub(crate) persistent_data: EntityPersistentData,
     pub(crate) players: Vec<(PlayerId, EntityUid)>,
     pub(crate) to: DimId,
     pub(crate) target: TransitTarget,
@@ -584,7 +585,11 @@ pub(crate) fn send_entity(
     if rows.is_empty() {
         return false;
     }
+    let persistent_data = region
+        .entities
+        .take_persistent_data(rows.iter().map(|row| row.public.uid));
     region.dimension_departures.push(EntityDeparture {
+        persistent_data,
         rows,
         players,
         to,
@@ -598,6 +603,7 @@ pub(crate) fn send_entity(
 pub(crate) fn admit_travelers(
     region: &mut Region,
     rows: Vec<EntityRow>,
+    mut persistent_data: EntityPersistentData,
     position: Vec3,
     cross_dimension: bool,
 ) -> Vec<(usize, EntityUid)> {
@@ -636,6 +642,13 @@ pub(crate) fn admit_travelers(
             region.entities.pearl_events.push(PearlEvent::Remove(uid));
         }
     }
+    if !persistent_data.is_empty() {
+        for &(_, uid) in &admitted {
+            if let Some(data) = persistent_data.remove(&uid) {
+                region.entities.persistent_data_mut().insert(uid, data);
+            }
+        }
+    }
     admitted
 }
 
@@ -651,12 +664,13 @@ pub(crate) fn admit_travelers(
 pub(crate) fn arrive_entities(
     region: &mut Region,
     rows: Vec<EntityRow>,
+    persistent_data: EntityPersistentData,
     position: Vec3,
     yaw: f32,
     pitch: f32,
     cross_dimension: bool,
 ) {
-    let uids = admit_travelers(region, rows, position, cross_dimension);
+    let uids = admit_travelers(region, rows, persistent_data, position, cross_dimension);
     #[cfg(test)]
     if broken(TransitBreak::EntityKeepsPosition) {
         return;
@@ -689,10 +703,11 @@ pub(crate) fn arrive_entities(
 pub(crate) fn arrive_entities_through_portal(
     region: &mut Region,
     rows: Vec<EntityRow>,
+    persistent_data: EntityPersistentData,
     position: Vec3,
     turn_yaw: f32,
 ) {
-    let uids = admit_travelers(region, rows, position, true);
+    let uids = admit_travelers(region, rows, persistent_data, position, true);
     for (index, uid) in uids {
         region.entities.with_mut(uid, |entity| {
             entity.position = position;

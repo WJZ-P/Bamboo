@@ -322,12 +322,8 @@ impl super::chunk_content::EncodeParts for RegionColumn {
         self.books.get(&pos)
     }
 
-    fn entity_rows(&self) -> &[EntityRow] {
-        self.entities.rows()
-    }
-
-    fn preserved_entities(&self) -> &[Tag] {
-        self.entities.preserved()
+    fn entities(&self) -> &ChunkEntities {
+        &self.entities
     }
 
     fn poi(&self) -> Option<&mc_bamboo_world::poi::PoiColumn> {

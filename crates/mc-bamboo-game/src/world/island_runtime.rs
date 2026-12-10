@@ -611,6 +611,11 @@ impl World {
         let mut carrier = source
             .split_off_island_boxed(to, &BTreeSet::new(), &BTreeSet::from([id]), random)
             .unwrap_or_else(|_| panic!("tick 边界上搬不走玩家 {id:?}"));
+        let data = source
+            .region
+            .entities
+            .take_persistent_data(tree.iter().copied());
+        carrier.region.entities.persistent_data_mut().extend(data);
         for uid in tree {
             if let Some(row) = source.region.entities.take_row(uid) {
                 carrier.region.entities.insert_row_preserving(row);

@@ -790,6 +790,7 @@ fn the_transit_table_records_and_voids_requests() {
         false,
     );
     master.accept_departures([Departure {
+        persistent_data: Default::default(),
         from: 0,
         rows: Vec::new(),
         players: Vec::new(),

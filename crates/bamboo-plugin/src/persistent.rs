@@ -1,0 +1,274 @@
+//! 类型化的插件持久数据和回调内的物品副本。 / Typed persistent data and callback-scoped stack copies.
+use crate::{
+    Api, Status, abi,
+    context::{bytes, read, result},
+};
+pub use mc_bamboo_nbt::Tag;
+use mc_bamboo_nbt::{Accounter, DEFAULT_QUOTA, Reader};
+use std::{collections::BTreeMap, marker::PhantomData};
+
+/// 带原始 NBT 类型的复合字段。 / Compound fields retaining their NBT types.
+pub type Compound = Vec<(String, Tag)>;
+
+fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
+    let mut r = Reader::new(bytes, Accounter::new(DEFAULT_QUOTA));
+    let tag = r.tag().map_err(|_| Status::INVALID)?;
+    if r.read() != bytes.len() {
+        return Err(Status::INVALID);
+    }
+    Ok(tag)
+}
+fn pack(tag: &Tag) -> Result<Vec<u8>, Status> {
+    let mut bytes = Vec::new();
+    tag.write_network(&mut bytes);
+    // 存档字符串有长度上限；发现截断时让写入失败。
+    // Detect string truncation before submitting the value.
+    let decoded = unpack(&bytes)?;
+    if !same_value(tag, &decoded) {
+        return Err(Status::INVALID);
+    }
+    Ok(bytes)
+}
+fn same_value(a: &Tag, b: &Tag) -> bool {
+    match (a, b) {
+        (Tag::Double(x), Tag::Double(y)) => x.to_bits() == y.to_bits(),
+        (Tag::Float(x), Tag::Float(y)) => x.to_bits() == y.to_bits(),
+        (Tag::Compound(x), Tag::Compound(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|((k, a), (l, b))| k == l && same_value(a, b))
+        }
+        (Tag::List(x), Tag::List(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_value(a, b))
+        }
+        _ => a == b,
+    }
+}
+
+/// 可存入插件复合的值。 / A value accepted in a plugin compound.
+pub trait PersistentValue: Sized {
+    /// NBT 类型编号。 / NBT type identifier.
+    const KIND: u8;
+    /// 编为 NBT。 / Encode as NBT.
+    fn to_tag(&self) -> Tag;
+    /// 按声明的类型解码。 / Decode the declared type.
+    fn from_tag(value: Tag) -> Result<Self, Status>;
+}
+macro_rules! value {
+    ($typ:ty,$kind:literal,$tag:ident) => {
+        impl PersistentValue for $typ {
+            const KIND: u8 = $kind;
+            fn to_tag(&self) -> Tag {
+                Tag::$tag(self.clone())
+            }
+            fn from_tag(tag: Tag) -> Result<Self, Status> {
+                if let Tag::$tag(value) = tag {
+                    Ok(value)
+                } else {
+                    Err(Status::INVALID)
+                }
+            }
+        }
+    };
+}
+value!(i8, 1, Byte);
+value!(i32, 3, Int);
+value!(i64, 4, Long);
+value!(f64, 6, Double);
+value!(String, 8, String);
+value!(Compound, 10, Compound);
+impl PersistentValue for Vec<u8> {
+    const KIND: u8 = 7;
+    fn to_tag(&self) -> Tag {
+        Tag::ByteArray(self.iter().map(|&b| b as i8).collect())
+    }
+    fn from_tag(tag: Tag) -> Result<Self, Status> {
+        if let Tag::ByteArray(v) = tag {
+            Ok(v.into_iter().map(|b| b as u8).collect())
+        } else {
+            Err(Status::INVALID)
+        }
+    }
+}
+
+/// 类型化键。宿主使用当前插件的名字空间。 / A typed key in the calling plugin's namespace.
+pub struct PersistentKey<'a, T> {
+    name: &'a str,
+    ty: PhantomData<fn() -> T>,
+}
+impl<'a, T: PersistentValue> PersistentKey<'a, T> {
+    /// 声明本插件的键。 / Declare a key for this plugin.
+    pub const fn new(name: &'a str) -> Self {
+        Self {
+            name,
+            ty: PhantomData,
+        }
+    }
+    /// 读一项；存在但类型错误时返回 INVALID。 / Read a value with an exact type match.
+    pub fn get(&self, api: Api, target: abi::DataTarget) -> Result<Option<T>, Status> {
+        let f = api.0.persistent_get.ok_or(Status::TOO_OLD)?;
+        match bytes(|out| unsafe { f(target, abi::Str::borrowed(self.name), T::KIND, out) }) {
+            Ok(v) => Ok(Some(T::from_tag(unpack(&v)?)?)),
+            Err(Status::NOT_FOUND) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    /// 写入一个值。 / Store a typed value.
+    pub fn set(&self, api: Api, target: abi::DataTarget, value: &T) -> Result<(), Status> {
+        let f = api.0.persistent_set.ok_or(Status::TOO_OLD)?;
+        let data = pack(&value.to_tag())?;
+        result(unsafe {
+            f(
+                target,
+                abi::Str::borrowed(self.name),
+                T::KIND,
+                abi::Bytes::borrowed(&data),
+            )
+        })
+    }
+    /// 查询键是否存在。 / Test for presence.
+    pub fn has(&self, api: Api, target: abi::DataTarget) -> Result<bool, Status> {
+        let f = api.0.persistent_has.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(target, abi::Str::borrowed(self.name), out) }).map(|b| b != 0)
+    }
+    /// 移除一项。 / Remove a value.
+    pub fn remove(&self, api: Api, target: abi::DataTarget) -> Result<(), Status> {
+        let f = api.0.persistent_remove.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(target, abi::Str::borrowed(self.name)) })
+    }
+}
+/// 当前回调内宿主持有的完整物品副本。 / A complete stack copy owned by the current callback.
+#[derive(Clone, Copy)]
+pub struct ItemCopy(abi::Handle);
+impl Api {
+    /// 按名字排序列出本插件的全名键。 / List this plugin's qualified keys in name order.
+    pub fn persistent_keys(self, target: abi::DataTarget) -> Result<Vec<String>, Status> {
+        let f = self.0.persistent_keys.ok_or(Status::TOO_OLD)?;
+        serde_json::from_slice(&bytes(|out| unsafe { f(target, out) })?)
+            .map_err(|_| Status::INVALID)
+    }
+    /// 复制目标格；显式写回前格内物品不受副本编辑影响。 / Take a detached copy of a slot.
+    pub fn copy_slot(self, target: abi::DataTarget, slot: i32) -> Result<ItemCopy, Status> {
+        let f = self.0.item_from_slot.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(target, slot, out) }).map(ItemCopy)
+    }
+    /// 覆盖目标格。 / Overwrite the destination slot with a complete copy.
+    pub fn write_slot(
+        self,
+        target: abi::DataTarget,
+        slot: i32,
+        item: ItemCopy,
+    ) -> Result<(), Status> {
+        let f = self.0.item_to_slot.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(target, slot, item.0) })
+    }
+    /// 从种类和数量创建物品。 / Create a stack with default components.
+    pub fn new_item(self, id: i32, count: i32) -> Result<ItemCopy, Status> {
+        let f = self.0.item_new.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(abi::Item { id, count }, out) }).map(ItemCopy)
+    }
+    /// 用物品存档 codec 恢复副本。 / Decode archived bytes into a new stack.
+    pub fn decode_item(self, data: &[u8]) -> Result<ItemCopy, Status> {
+        let f = self.0.item_decode.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(abi::Bytes::borrowed(data), out) }).map(ItemCopy)
+    }
+}
+impl ItemCopy {
+    /// 物品持久数据的目标。 / Target for this stack's persistent data.
+    pub fn target(self) -> abi::DataTarget {
+        abi::DataTarget {
+            kind: abi::DATA_ITEM,
+            owner: self.0,
+            ..Default::default()
+        }
+    }
+    /// 读取物品编号和数量。 / Read item kind and count.
+    pub fn info(self, api: Api) -> Result<abi::Item, Status> {
+        let f = api.0.item_info.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(self.0, out) })
+    }
+    /// 修改数量。 / Change the copy's count.
+    pub fn set_count(self, api: Api, count: i32) -> Result<(), Status> {
+        let f = api.0.item_count.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(self.0, count) })
+    }
+    /// 走官方物品存档格式。 / Encode through the item archive codec.
+    pub fn encode(self, api: Api) -> Result<Vec<u8>, Status> {
+        let f = api.0.item_encode.ok_or(Status::TOO_OLD)?;
+        bytes(|out| unsafe { f(self.0, out) })
+    }
+    fn get(self, api: Api, name: &str) -> Result<Vec<u8>, Status> {
+        let f = api.0.item_component.ok_or(Status::TOO_OLD)?;
+        bytes(|out| unsafe { f(self.0, abi::Str::borrowed(name), out) })
+    }
+    fn set(self, api: Api, name: &str, data: &[u8]) -> Result<(), Status> {
+        let f = api.0.set_item_component.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(self.0, abi::Str::borrowed(name), abi::Bytes::borrowed(data)) })
+    }
+    /// 清除组件，包括默认值。 / Remove a component, including its default.
+    pub fn remove_component(self, api: Api, name: &str) -> Result<(), Status> {
+        self.set(api, name, &[])
+    }
+    /// 按注册名读非文本组件的存档 NBT。 / Read a non-text component as archive NBT.
+    pub fn component(self, api: Api, name: &str) -> Result<Tag, Status> {
+        unpack(&self.get(api, name)?)
+    }
+    /// 按注册名写非文本组件的存档 NBT。 / Write a non-text component using its archive codec.
+    pub fn set_component(self, api: Api, name: &str, value: &Tag) -> Result<(), Status> {
+        self.set(api, name, &pack(value)?)
+    }
+    /// 读取名称的 JSON 文本。 / Read the JSON name.
+    pub fn custom_name(self, api: Api) -> Result<String, Status> {
+        String::from_utf8(self.get(api, "custom_name")?).map_err(|_| Status::INVALID)
+    }
+    /// 设置 JSON 名称。 / Set a JSON name.
+    pub fn set_custom_name(self, api: Api, json: &str) -> Result<(), Status> {
+        if json.is_empty() {
+            return Err(Status::INVALID);
+        }
+        self.set(api, "custom_name", json.as_bytes())
+    }
+    /// 读取描述的 JSON 文本数组。 / Read lore as a JSON component array.
+    pub fn lore(self, api: Api) -> Result<String, Status> {
+        String::from_utf8(self.get(api, "lore")?).map_err(|_| Status::INVALID)
+    }
+    /// 设置描述的 JSON 文本数组。 / Set lore from a JSON component array.
+    pub fn set_lore(self, api: Api, json: &str) -> Result<(), Status> {
+        if json.is_empty() {
+            return Err(Status::INVALID);
+        }
+        self.set(api, "lore", json.as_bytes())
+    }
+    /// 读取自定义数据。 / Read custom data.
+    pub fn custom_data(self, api: Api) -> Result<Compound, Status> {
+        Compound::from_tag(self.component(api, "custom_data")?)
+    }
+    /// 设置自定义数据。 / Set custom data.
+    pub fn set_custom_data(self, api: Api, fields: Compound) -> Result<(), Status> {
+        self.set_component(api, "custom_data", &Tag::Compound(fields))
+    }
+    /// 读取附魔名称和等级。 / Read enchantment names and levels.
+    pub fn enchantments(self, api: Api) -> Result<BTreeMap<String, i32>, Status> {
+        Compound::from_tag(self.component(api, "enchantments")?)?
+            .into_iter()
+            .map(|(k, v)| Ok((k, i32::from_tag(v)?)))
+            .collect()
+    }
+    /// 设置附魔名称和等级。 / Write enchantment names and levels.
+    pub fn set_enchantments(self, api: Api, levels: BTreeMap<String, i32>) -> Result<(), Status> {
+        self.set_component(
+            api,
+            "enchantments",
+            &Tag::Compound(levels.into_iter().map(|(k, v)| (k, Tag::Int(v))).collect()),
+        )
+    }
+    /// 读取耐久损耗。 / Read damage.
+    pub fn damage(self, api: Api) -> Result<i32, Status> {
+        i32::from_tag(self.component(api, "damage")?)
+    }
+    /// 设置耐久损耗。 / Set damage.
+    pub fn set_damage(self, api: Api, damage: i32) -> Result<(), Status> {
+        self.set_component(api, "damage", &Tag::Int(damage))
+    }
+}

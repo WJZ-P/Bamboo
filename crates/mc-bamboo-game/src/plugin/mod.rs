@@ -49,6 +49,7 @@ impl Ownership {
     }
 }
 mod entity_events;
+mod persistent;
 pub(crate) use entity_events::{
     EntityBridge, attack_entity, bind_borrowed_entities, bind_entities,
 };
