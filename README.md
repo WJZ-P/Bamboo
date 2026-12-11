@@ -1999,6 +1999,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   矿石点亮、龙蛋传送和音符盒发声这些方块 `attack` 已经按官方逻辑执行。音符盒的声音在方块事件里算好后发成音效包，
   音符粒子由方块事件交给客户端。头颅的自定义音效按 `createVariableRangeEvent` 内联发送。
 - 命令方块、结构方块、拼图方块和测试方块只有 `canUseGameMasterBlocks`（创造模式的瞬间破坏，并且权限等级至少 2）才能放。调试棒同样要这个权限：左键切换属性，右键改值。权限来自 `ops.json`，`/op` 和 `/deop` 能在运行中改名单。
+- 测试方块和测试实例方块的界面照 `handleSetTestBlock` / `handleTestInstanceBlockAction`：有 `canUseGameMasterBlocks`
+  的玩家能改测试方块的模式和消息（方块状态跟着变）；测试实例方块的 `init` / `query` 回官方的说明文字和已注册测试的结构尺寸，
+  没有测试键时的保存和导出回 `test_instance_block.error.unable_to_save`。放结构、跑测试（GameTest 框架）、导出不做，只存数据。
 - **命令方块（分支 `command-blocks`）**：照 26.3 字节码（`CommandBlock`、`CommandBlockEntity`、`BaseCommandBlock`、`handleSetCommandBlock`）实现编辑和执行。
   - 脉冲型在红石信号的上升沿排 1 刻，到期执行一次；循环型通电或自动时每刻执行；连锁型沿朝向一格格传下去，最多 `max_command_sequence_length` 格（缺省 65536），通电或自动的才跑，同一刻已经跑过的那一格（`LastExecution` 等于这一刻）让整条停下，`UpdateLastExecution` 关掉时绕回来的连锁一直跑到上限。条件型看身后那一格命令方块的 `SuccessCount > 0`，不满足时自己的 `SuccessCount` 清零、不跑。自动（`auto`）由编辑界面和 `/data merge block` 设置（从假变真、没通电、不是连锁型时排第一刻）；连锁型的新方块实体本来就是自动的（`newBlockEntity` 里 `setAutomatic(true)`），`/setblock` 放下的也一样。
   - `SuccessCount` 是命令结果回调里成功的次数，比较器读它；`LastOutput` 是最后一条发给来源的消息，前面加本地时间 `[HH:mm:ss] `；`TrackOutput` 关掉时来源是 `CommandSource.NULL`，不记输出也不广播。游戏规则 `command_block_output` 为真、跟踪输出、`send_command_feedback` 也为真时，成功反馈以灰色斜体 `chat.type.admin` 发给其他 OP。`Searge` 彩蛋照官方（Java `equalsIgnoreCase`，`ſearge` 也算）。输出捕获和成功计数和命令方块矿车共用一份（`base_command_block.rs`）。
@@ -2237,6 +2240,16 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   桌面端是 GUI，不起读 stdin 的线程；
   Windows 后台起的原生进程没有可用 stdin，控制台线程读到 EOF 就退出，`tools/probe.sh`
   因此用客户端 `/stop`，有真实控制台/管道时往 stdin 写 `stop` 一样能关服。
+- 管理服务器（`server.properties` 的 `management-server-*` 和 `status-heartbeat-interval`，官方
+  `net.minecraft.server.jsonrpc`）：WebSocket 上的 JSON-RPC 2.0，认证、错误码、参数规则和通知照官方字节码，
+  官方 OpenRPC 文档（`json-rpc-api-schema.json`）里的方法全部注册，`rpc.discover` 回这份文档原文。
+  名单和世界相关的调用在主控刻边界执行，人数上限、MOTD 等连接层设置就地改并写回 `server.properties`。
+  按 UUID 找玩家只查本次启动见过的档案（没有 Mojang 档案查询）。细节见 `docs/configuration.md`。
+- `/debug start|stop`、`/perf start|stop`、`/jfr start|stop` 的命令树和权限照官方 `commands.json`。
+  `/debug` 照 `MinecraftServer.TimeProfiler` 量墙上时间和刻数；`/perf` 录最多 10 秒，停下后在服务器目录的
+  `debug/profiling` 下写 zip 报告，文件名照官方，内容是 Bamboo 自己的每刻间隔，不是官方采样器的格式。
+  Bamboo 不在 JVM 上，`/jfr` 照官方「记录器没在录」的路径失败；`/debug function` 不追踪函数，
+  回 `commands.debug.function.traceFailed`。
   会改组件的函数只记下「要设置什么」的 JSON，不写真正的组件字节。
   做完的函数：`exploration_map`（由调用方提供定位及建图服务；未提供时保留输入物品）、`set_count`、`set_item`、`set_components`、`apply_bonus`（三种公式）、`copy_state`、`discard`、`explosion_decay`、`filtered`、`limit_count`、`set_damage`、`set_enchantments`、`set_instrument`、`set_ominous_bottle_amplifier`、`set_potion`（只写药水 id）、`set_stew_effect`、`enchant_randomly`、`enchant_with_levels`、`enchanted_count_increase`、`furnace_smelt`、不带实体的 `set_name`。
   本期补齐自定义数据、属性、名称与组件复制、容器内容、容器战利品表、描述、玩家头、旗帜、随机染色和随机药水、烟花、书本、提示框及自定义模型数据的求值。包括 `set_custom_data`、`set_attributes`、`copy_name`、`set_contents`、`modify_contents`、`set_loot_table`、`set_lore`、`fill_player_head`、`copy_custom_data`、`set_banner_pattern`、`set_random_dyes`、`set_random_potion`、`set_fireworks`、`set_firework_explosion`、`set_book_cover`、`set_written_book_pages`、`set_writable_book_pages`、`toggle_tooltips` 和 `set_custom_model_data`。`copy_components` 可读调用方提供的方块实体、实体和工具组件。
