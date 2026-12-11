@@ -103,9 +103,13 @@ pub enum WakeCategory {
 }
 
 impl WakeCategory {
-    /// 飞行怪物目前只有幻翼；末影龙 / 恶魂 / 快乐恶魂还没建模。
+    /// 飞行怪物照 Paper 的分类是恶魂和幻翼。快乐恶魂是动物（可养大），归动物；末影龙和
+    /// 凋灵从不降频（见 [`exempt`]），这里的归类用不上。
+    ///
+    /// Flying monsters follow Paper: ghasts and phantoms. The happy ghast is an ageable
+    /// animal; the ender dragon and the wither are never throttled (see [`exempt`]).
     pub fn of(kind: MobType) -> Self {
-        if matches!(kind, MobType::Phantom) {
+        if matches!(kind, MobType::Phantom | MobType::Ghast) {
             Self::FlyingMonster
         } else if kind.is_enemy() {
             Self::Monster
@@ -386,8 +390,11 @@ pub fn exempt(
     in_water: bool,
     remaining_fire_ticks: i32,
 ) -> bool {
-    // 有攻击目标、刚受伤、着火。
-    mob.target.is_some()
+    // Boss 战：末影龙和凋灵常年离玩家很远地飞，照 Paper 一直全速。
+    // Boss fights: the dragon and the wither fly far from players; Paper keeps them active.
+    matches!(mob.mob_type, MobType::EnderDragon | MobType::Wither)
+        // 有攻击目标、刚受伤、着火。
+        || mob.target.is_some()
         || now.saturating_sub(mob.last_damage_stamp) <= 40
         || mob.hurt_time > 0
         || remaining_fire_ticks > 0

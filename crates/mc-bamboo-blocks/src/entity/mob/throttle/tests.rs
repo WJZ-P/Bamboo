@@ -591,3 +591,30 @@ fn a_piston_push_keeps_the_mob_awake_next_tick() {
         );
     }
 }
+
+/// 唤醒类别：恶魂和幻翼是飞行怪物，快乐恶魂是动物；末影龙和凋灵在豁免清单里，
+/// 站着不动、没有目标也一直全速。
+///
+/// Wake categories: ghasts and phantoms are flying monsters, the happy ghast is an animal;
+/// the ender dragon and the wither are on the exemption list and stay at full rate even idle.
+#[test]
+fn flying_monsters_and_bosses_are_classified() {
+    assert_eq!(
+        WakeCategory::of(MobType::Ghast),
+        WakeCategory::FlyingMonster
+    );
+    assert_eq!(
+        WakeCategory::of(MobType::Phantom),
+        WakeCategory::FlyingMonster
+    );
+    assert_eq!(WakeCategory::of(MobType::HappyGhast), WakeCategory::Animal);
+    assert_eq!(WakeCategory::of(MobType::Zombie), WakeCategory::Monster);
+    for kind in [MobType::EnderDragon, MobType::Wither] {
+        let mut mob = crate::entity::mob::Mob::new(kind);
+        mob.last_damage_stamp = i64::MIN / 2;
+        assert!(exempt(&mob, 1000, true, false, 0), "{kind:?}");
+    }
+    let mut ghast = crate::entity::mob::Mob::new(MobType::Ghast);
+    ghast.last_damage_stamp = i64::MIN / 2;
+    assert!(!exempt(&ghast, 1000, true, false, 0));
+}
