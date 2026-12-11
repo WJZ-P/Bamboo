@@ -2796,6 +2796,99 @@ mod tests {
         assert!(!kill(types::ZOMBIE, Some(&banner)));
     }
 
+    /// 官方每条判据里 `player` 以外的实体谓词（直接写的实体字段，加上伤害来源的
+    /// `direct_entity` / `source_entity`）用到的子谓词都已建模：对一份字段齐全的实体描述
+    /// 求值不会落到「没建模」（`None`）。官方判据新用到别的子谓词（比如别的品种组件）时
+    /// 这里会报出来。
+    ///
+    /// Every entity sub-predicate the official criteria use outside `player` (entity fields
+    /// written directly, plus the damage source's `direct_entity` / `source_entity`) is
+    /// modelled: evaluating them against a description with every field never lands on
+    /// "unmodelled" (`None`). A new sub-predicate in the official criteria (another variant
+    /// component, say) shows up here.
+    #[test]
+    fn official_entity_predicates_are_all_modelled() {
+        const ENTITY_FIELDS: &[&str] = &[
+            "entity",
+            "villager",
+            "zombie",
+            "child",
+            "parent",
+            "partner",
+            "lightning",
+            "bystander",
+            "cause",
+            "projectile",
+            "victims",
+        ];
+        let descriptor = |kind: &str| {
+            serde_json::json!({
+                "type": kind,
+                "dimension": "minecraft:overworld",
+                "flags": {"is_baby": false},
+                "vehicle": null,
+                "equipment": {},
+                "components": {},
+                "distance": entity_distance(
+                    mc_bamboo_core::Vec3::default(),
+                    mc_bamboo_core::Vec3::new(1.0, 2.0, 3.0),
+                ),
+                "lightning": {"blocks_set_on_fire": 0},
+            })
+        };
+        let (zombie, bolt) = (
+            descriptor("minecraft:zombie"),
+            descriptor("minecraft:lightning_bolt"),
+        );
+        let mut checked = 0;
+        let mut unmodelled = Vec::new();
+        let tree = AdvancementTree::global();
+        for node in &tree.nodes {
+            for (name, criterion) in &node.advancement.criteria {
+                let Some(fields) = criterion.conditions.as_object() else {
+                    continue;
+                };
+                let label = format!("{} / {name}", node.id);
+                for (key, value) in fields {
+                    if ENTITY_FIELDS.contains(&key.as_str()) {
+                        let terms = match value {
+                            Value::Array(terms) if key == "victims" => terms.iter().collect(),
+                            _ => vec![value],
+                        };
+                        for term in terms {
+                            checked += 1;
+                            for actual in [&zombie, &bolt] {
+                                if condition_value(term, Some(actual)).is_none() {
+                                    unmodelled.push(format!("{label}: {key}"));
+                                }
+                            }
+                        }
+                    }
+                    if key == "killing_blow" || key == "damage" {
+                        let source = if key == "damage" {
+                            value.get("type")
+                        } else {
+                            Some(value)
+                        };
+                        let entities = [
+                            value.get("source_entity"),
+                            source.and_then(|source| source.get("direct_entity")),
+                            source.and_then(|source| source.get("source_entity")),
+                        ];
+                        for predicate in entities.into_iter().flatten() {
+                            checked += 1;
+                            if entity_predicate_value(predicate, &zombie).is_none() {
+                                unmodelled.push(format!("{label}: {key}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked >= 40, "只查到 {checked} 条实体谓词");
+        assert!(unmodelled.is_empty(), "没建模的实体谓词：{unmodelled:#?}");
+    }
+
     /// 品种组件：驯服的黑猫只算「恋猫狂」的 `black`。
     #[test]
     fn tamed_cat_variants_compare_the_component() {

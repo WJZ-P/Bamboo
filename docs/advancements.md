@@ -203,7 +203,12 @@
   `minecraft:entity_type`（名字、`#标签`、列表）、`distance`、`vehicle`、`location` 的维度、
   `flags`、`equipment`（生物描述带各槽物品堆，能判狼铠的耐久；玩家描述带物品名；击杀事件带死者头盔与击杀时的距离）、`components` 里猫 / 狼 / 青蛙的品种、
   `type_specific/lightning` 的 `blocks_set_on_fire`。没建模的：`lightning_strike` 的
-  `entity_struck`（官方判据不用）。
+  `entity_struck`（官方判据不用）。官方 26.3 全部判据里 `player` 以外用到的实体子谓词
+  （含伤害来源的 `direct_entity` / `source_entity`）就是上面这些，没有卡在「没建模」上的官方进度；
+  `advancement_triggers::tests::official_entity_predicates_are_all_modelled` 逐条检查，官方以后
+  用到新的子谓词（比如别的品种组件）会报出来。`player` 谓词走 `mc-bamboo-loot`，官方用到的是
+  `location`（群系、结构、坐标、维度）、`stepping_on`、`equipment`、`vehicle` / `passenger` 和
+  `type_specific/player` 的 `looking_at`，都能求值。
 - **伤害谓词**：`DamagePredicate` / `DamageSourcePredicate` 按 26.3 字节码建模（`dealt` /
   `taken` 先转 `double` 再比；`source_entity` 和 `type` 里的实体为空不匹配）。生物不举盾，
   `blocked` 恒假。已经死掉 / 被移走的受伤生物只剩类型和维度。
