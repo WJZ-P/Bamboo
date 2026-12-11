@@ -38,6 +38,16 @@ impl ListDirectory {
         Self(path.into())
     }
 
+    /// 档案缓存每次进服都要写；嵌入用法（`ServerConfig::default()`，目录是空路径）没有服务器
+    /// 目录，缓存只留在内存里，不落到进程的当前目录。
+    ///
+    /// The profile cache is written on every join; the embedded setup
+    /// (`ServerConfig::default()`, an empty path) has no server directory, so the cache stays
+    /// in memory instead of landing in the process's working directory.
+    fn keeps_user_cache(&self) -> bool {
+        !self.0.as_os_str().is_empty()
+    }
+
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
@@ -65,6 +75,9 @@ impl ListDirectory {
     /// entries must be objects with `uuid`, `name` and `expiresOn`, and an unparsable date
     /// skips the entry.
     pub(crate) fn load_user_cache(&self) -> Vec<UserCacheEntry> {
+        if !self.keeps_user_cache() {
+            return Vec::new();
+        }
         read_array(&self.file(USER_CACHE_FILE))
             .iter()
             .filter_map(|value| {
@@ -86,6 +99,9 @@ impl ListDirectory {
     /// Vanilla `CachedUserNameToIdResolver.save`: Gson's default compact JSON, each entry
     /// `uuid`, `name`, `expiresOn` in that order, without a trailing newline.
     pub(crate) fn save_user_cache(&self, entries: &[UserCacheEntry]) {
+        if !self.keeps_user_cache() {
+            return;
+        }
         let path = self.file(USER_CACHE_FILE);
         let value = Value::Array(
             entries

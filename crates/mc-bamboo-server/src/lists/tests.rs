@@ -211,3 +211,28 @@ fn user_cache_uses_the_official_compact_format() {
     fs::write(dir.join(USER_CACHE_FILE), "{}").unwrap();
     assert!(lists.load_user_cache().is_empty());
 }
+
+/// 嵌入用法的空目录不读写 `usercache.json`：进服时不会在进程的当前目录里留下文件。
+///
+/// The embedded setup's empty directory neither reads nor writes `usercache.json`: joining
+/// leaves no file in the process's working directory.
+#[test]
+fn an_empty_list_directory_keeps_the_user_cache_in_memory() {
+    let lists = ListDirectory::at(PathBuf::new());
+    let existed = Path::new(USER_CACHE_FILE).exists();
+    lists.save_user_cache(&[UserCacheEntry {
+        player: NameAndId {
+            uuid: Uuid::parse_str(STEVE).unwrap(),
+            name: "Steve".to_owned(),
+        },
+        expires: 1_700_000_000_000,
+    }]);
+    let created = !existed && Path::new(USER_CACHE_FILE).exists();
+    if created {
+        let _ = fs::remove_file(USER_CACHE_FILE);
+    }
+    assert!(!created, "空目录把 usercache.json 写进了当前目录");
+    if !existed {
+        assert!(lists.load_user_cache().is_empty());
+    }
+}
