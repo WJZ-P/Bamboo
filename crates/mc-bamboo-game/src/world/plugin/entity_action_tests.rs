@@ -9,6 +9,17 @@ use std::sync::Mutex;
 
 static EVENTS: Mutex<Vec<(u16, u64, u64)>> = Mutex::new(Vec::new());
 
+#[derive(Debug, PartialEq, Eq)]
+struct RideDecision {
+    rider: u64,
+    vehicle: u64,
+    mounting: bool,
+    reason: u8,
+    can_cancel: u8,
+    status: Status,
+}
+static RIDES: Mutex<Vec<RideDecision>> = Mutex::new(Vec::new());
+
 struct Listener;
 impl Plugin for Listener {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
@@ -36,15 +47,14 @@ impl Plugin for Listener {
                     .lock()
                     .unwrap()
                     .push((abi::ENTITY_RIDE, v.rider, v.vehicle));
-                let status = e.set_cancelled(true);
-                if v.reason == abi::RIDE_VOLUNTARY {
-                    assert_eq!((v.can_cancel, status), (1, Status::OK));
-                } else {
-                    assert_eq!(
-                        (v.can_cancel, status, v.mounting, v.reason),
-                        (0, Status::INVALID, 0, abi::RIDE_VEHICLE_REMOVED)
-                    );
-                }
+                RIDES.lock().unwrap().push(RideDecision {
+                    rider: v.rider,
+                    vehicle: v.vehicle,
+                    mounting: v.mounting != 0,
+                    reason: v.reason,
+                    can_cancel: v.can_cancel,
+                    status: e.set_cancelled(true),
+                });
                 return Ok(());
             }
             EventData::EntityTame(v) => (v.subject.entity, v.player),
@@ -94,6 +104,7 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
         .entities
         .with_mut(wolf, |e| e.random = JavaRandom::new(0));
     EVENTS.lock().unwrap().clear();
+    RIDES.lock().unwrap().clear();
     h.request(
         &c,
         PlayRequest::Interact {
@@ -185,6 +196,27 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
     crate::riding::tick(region);
     h.tick();
     assert_eq!(h.player(&c).riding.vehicle, None);
+    h.region().entities.remove(golem);
+    let other = h.join_and_settle("Passenger");
+    let boat = h.spawn_entity(Entity::boat(
+        mc_bamboo_data::registries::entity_type::OAK_BOAT,
+        pos,
+    ));
+    let region = h.player_region(&c);
+    assert!(crate::riding::reattach_after_transit(
+        region,
+        c.id,
+        boat,
+        Some(mc_bamboo_blocks::entity::hooks::RideReason::Dimension)
+    ));
+    assert!(crate::riding::reattach_passenger(region, other.id, boat));
+    h.leave(&other);
+    h.tick();
+    assert_eq!(h.player(&c).riding.vehicle, Some(boat));
+    assert_eq!(
+        crate::riding::passengers(h.player_region(&c), boat),
+        [c.id.0]
+    );
     let events = std::mem::take(&mut *EVENTS.lock().unwrap());
     let id = |uid| crate::plugin::handle(PlayerId(uid));
     assert!(
@@ -213,6 +245,27 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
         3
     );
     assert!(events.contains(&(abi::ENTITY_RIDE, id(wolf), id(vehicle))));
+    let expected = [
+        (c.id.0, vehicle, true, abi::RIDE_VOLUNTARY),
+        (wolf, vehicle, true, abi::RIDE_VOLUNTARY),
+        (c.id.0, vehicle, false, abi::RIDE_VOLUNTARY),
+        (c.id.0, vehicle, false, abi::RIDE_VEHICLE_REMOVED),
+        (c.id.0, boat, true, abi::RIDE_DIMENSION),
+        (other.id.0, boat, false, abi::RIDE_PASSENGER_REMOVED),
+    ]
+    .map(|(r, v, mounting, reason)| RideDecision {
+        rider: id(r),
+        vehicle: id(v),
+        mounting,
+        reason,
+        can_cancel: u8::from(reason == abi::RIDE_VOLUNTARY),
+        status: if reason == abi::RIDE_VOLUNTARY {
+            Status::OK
+        } else {
+            Status::INVALID
+        },
+    });
+    assert_eq!(*RIDES.lock().unwrap(), expected);
     h.shut_down();
     events
 }

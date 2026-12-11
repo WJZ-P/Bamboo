@@ -729,6 +729,23 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
 /// checks, keeps the player's exit-rotated facing, and leaves `last_vehicle`
 /// empty for minecarts.
 pub(crate) fn reattach_passenger(region: &mut Region, id: PlayerId, vehicle: EntityUid) -> bool {
+    reattach_after_transit(region, id, vehicle, None)
+}
+
+pub(crate) fn transit_reason(from: mc_bamboo_core::DimId, to: mc_bamboo_core::DimId) -> RideReason {
+    if from == to {
+        RideReason::Other
+    } else {
+        RideReason::Dimension
+    }
+}
+
+pub(crate) fn reattach_after_transit(
+    region: &mut Region,
+    id: PlayerId,
+    vehicle: EntityUid,
+    reason: Option<RideReason>,
+) -> bool {
     let Some(public) = region.entities.public_at(vehicle) else {
         return false;
     };
@@ -740,12 +757,19 @@ pub(crate) fn reattach_passenger(region: &mut Region, id: PlayerId, vehicle: Ent
         public.kind,
         KindPublic::Minecart(_) | KindPublic::Cushion(_)
     );
+    if region
+        .players
+        .get(&id)
+        .is_none_or(|p| p.dead || p.riding.is_passenger())
+    {
+        return false;
+    }
+    if let Some(reason) = reason {
+        rejects_ride(region, id.0, vehicle, true, reason);
+    }
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
-    if player.dead || player.riding.is_passenger() {
-        return false;
-    }
     player.riding.vehicle = Some(vehicle);
     player.riding.last_vehicle = if is_minecart { None } else { Some(vehicle) };
     player.riding.first_good = position;

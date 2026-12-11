@@ -4713,6 +4713,12 @@ impl World {
                 for uid in all {
                     region.entities.unload(uid);
                 }
+            } else {
+                crate::riding::remove_vehicle_with_reason(
+                    region,
+                    id,
+                    mc_bamboo_blocks::entity::hooks::RideReason::PassengerRemoved,
+                );
             }
         }
         if let Some(player) = region.remove_player(id) {
