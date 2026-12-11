@@ -77,6 +77,7 @@ impl EntityBridge {
             local: Some(owner),
             access: Access::Entity(subject),
             now: owner.now.load(Ordering::Relaxed),
+            chat: None,
             effects: Vec::new(),
         };
         unsafe {

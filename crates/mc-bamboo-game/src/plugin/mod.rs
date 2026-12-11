@@ -126,10 +126,13 @@ enum Access<'a, 'w> {
         &'a BTreeMap<PlayerId, String>,
     ),
 }
+pub(crate) mod chat_format;
+
 pub(crate) struct Call<'a, 'w> {
     local: Option<&'a EntityBridge>,
     access: Access<'a, 'w>,
     now: i64,
+    chat: Option<&'a mut chat_format::Changes>,
     pub effects: Vec<GlobalEffect>,
 }
 impl Call<'_, '_> {
@@ -138,6 +141,7 @@ impl Call<'_, '_> {
             local: None,
             access: Access::Global,
             now,
+            chat: None,
             effects: Vec::new(),
         }
     }
@@ -198,6 +202,7 @@ pub(crate) fn with_world(
         local: local.as_deref(),
         now: world.global.time.0,
         access: Access::World(world),
+        chat: None,
         effects: Vec::new(),
     };
     work(&mut ctx);
@@ -231,6 +236,13 @@ pub(crate) fn scoped<R>(
     region: &mut Region,
     f: impl FnOnce(&Session, &mut Call<'_, '_>, Option<&Lease>) -> R,
 ) -> Option<R> {
+    scoped_with_chat(region, None, f)
+}
+fn scoped_with_chat<R>(
+    region: &mut Region,
+    chat: Option<&mut chat_format::Changes>,
+    f: impl FnOnce(&Session, &mut Call<'_, '_>, Option<&Lease>) -> R,
+) -> Option<R> {
     let local = region.plugins.as_ref()?;
     let session = local.session.clone();
     let lease = local.lease.clone();
@@ -239,6 +251,7 @@ pub(crate) fn scoped<R>(
         local: Some(&bridge),
         now: region.global.time.0,
         access: Access::Island(region),
+        chat,
         effects: Vec::new(),
     };
     let result = f(&session, &mut call, lease.as_deref());
@@ -280,18 +293,6 @@ pub(crate) fn quit(r: &mut Region, id: PlayerId) {
             player: handle(id),
         },
     );
-}
-#[cold]
-#[inline(never)]
-pub(crate) fn chat_event(r: &mut Region, id: PlayerId, s: &str) -> bool {
-    dispatch(
-        r,
-        abi::PlayerChat {
-            header: header::<abi::PlayerChat>(),
-            player: handle(id),
-            text: abi::Str::borrowed(s),
-        },
-    )
 }
 #[cold]
 #[inline(never)]
@@ -386,6 +387,7 @@ impl BlockUseDispatch<'_> {
             local: Some(self.bridge),
             access: Access::Placing(world, self.dim, &names),
             now: self.now,
+            chat: None,
             effects: Vec::new(),
         };
         unsafe {

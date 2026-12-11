@@ -864,7 +864,7 @@ fn frames_have_key(frames: &[Frame], key: &str) -> bool {
         })
 }
 
-fn service_key() -> (rsa::RsaPrivateKey, Vec<u8>) {
+pub(crate) fn service_key() -> (rsa::RsaPrivateKey, Vec<u8>) {
     use rsa::pkcs8::EncodePublicKey;
 
     let private_key = rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).expect("rsa");
@@ -876,7 +876,7 @@ fn service_key() -> (rsa::RsaPrivateKey, Vec<u8>) {
     (private_key, der)
 }
 
-fn sign_profile(
+pub(crate) fn sign_profile(
     private_key: &rsa::RsaPrivateKey,
     player: Uuid,
     expires: i64,

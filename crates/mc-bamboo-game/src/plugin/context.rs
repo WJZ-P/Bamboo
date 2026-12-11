@@ -1,6 +1,40 @@
 use super::*;
 
+pub(super) fn text_component(text: &str, json: bool) -> Result<Component, Status> {
+    if !json {
+        return Ok(Component::text(text));
+    }
+    let value = serde_json::from_str(text).map_err(|_| Status::INVALID)?;
+    mc_bamboo_protocol::components::text::checked_component(&mc_bamboo_nbt::json::json_to_tag(
+        &value,
+    ))
+    .ok_or(Status::INVALID)
+}
+
 impl Context for Call<'_, '_> {
+    fn chat_replace(&mut self, content: &str, json: bool) -> Status {
+        let Some(changes) = &mut self.chat else {
+            return Status::UNAVAILABLE;
+        };
+        match text_component(content, json) {
+            Ok(content) => changes.replace(content),
+            Err(status) => status,
+        }
+    }
+
+    fn chat_decorate(&mut self, chat_type: &str, sender: &str, target: &str) -> Status {
+        let Some(changes) = &mut self.chat else {
+            return Status::UNAVAILABLE;
+        };
+        changes.decorate(chat_type, sender, target)
+    }
+
+    fn finish_chat_listener(&mut self, accept: bool, flags: &mut u16) {
+        if let Some(changes) = &mut self.chat {
+            changes.finish_listener(accept, flags);
+        }
+    }
+
     fn chunk_ticket(&mut self, change: mc_bamboo_plugin::TicketChange) -> Status {
         if let mc_bamboo_plugin::TicketChange::Acquire { dim, .. } = change
             && dimension(dim).is_err()
@@ -729,18 +763,9 @@ impl Context for Call<'_, '_> {
         .ok_or(Status::NOT_OWNED)
     }
     fn message(&mut self, id: Handle, text: &str, json: bool) -> Status {
-        let content = if json {
-            let Ok(value) = serde_json::from_str(text) else {
-                return Status::INVALID;
-            };
-            let Some(c) = mc_bamboo_protocol::components::text::checked_component(
-                &mc_bamboo_nbt::json::json_to_tag(&value),
-            ) else {
-                return Status::INVALID;
-            };
-            c
-        } else {
-            Component::text(text)
+        let content = match text_component(text, json) {
+            Ok(content) => content,
+            Err(status) => return status,
         };
         let target = if id == 0 {
             None

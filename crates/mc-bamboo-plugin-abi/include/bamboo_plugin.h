@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define BAMBOO_ABI_MAJOR ((uint16_t)1)
-#define BAMBOO_ABI_MINOR ((uint16_t)0)
+#define BAMBOO_ABI_MINOR ((uint16_t)1)
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)
@@ -598,6 +598,8 @@ typedef struct BambooWorldStats {
 typedef BambooStatus (*BambooAcquireChunkTicketFn)(BambooHandle dim, int32_t chunk_x, int32_t chunk_z, BambooHandle * out);
 typedef BambooStatus (*BambooReleaseChunkTicketFn)(BambooHandle ticket);
 typedef BambooStatus (*BambooWorldStatsFn)(BambooWorldStats * out);
+typedef BambooStatus (*BambooChatReplaceFn)(BambooStr content, uint8_t json);
+typedef BambooStatus (*BambooChatDecorateFn)(BambooStr chat_type, BambooStr sender_json, BambooStr target_json);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -678,6 +680,8 @@ typedef struct BambooHostTable {
     BambooAcquireChunkTicketFn acquire_chunk_ticket;
     BambooReleaseChunkTicketFn release_chunk_ticket;
     BambooWorldStatsFn world_stats;
+    BambooChatReplaceFn chat_replace;
+    BambooChatDecorateFn chat_decorate;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

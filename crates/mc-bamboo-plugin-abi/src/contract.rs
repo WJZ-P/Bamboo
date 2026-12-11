@@ -3,7 +3,7 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 1);
         number!(/// 所需的最低宿主小版本 / Minimum host minor version.
-            ABI_MINOR: u16 = 0);
+            ABI_MINOR: u16 = 1);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
@@ -1100,6 +1100,10 @@ macro_rules! records {
             ReleaseChunkTicketFn(ticket: Handle) -> Status);
         callback!(/// 统计当前借到的全服世界 / Count the exclusively borrowed world.
             WorldStatsFn(out: *mut WorldStats) -> Status);
+        callback!(/// 取消聊天并以系统消息重发。 / Cancel chat and resend it as a system message.
+            ChatReplaceFn(content: Str, json: u8) -> Status);
+        callback!(/// 以已同步的聊天类型与显示组件装饰正文。 / Decorate the body with a synced chat type and display components.
+            ChatDecorateFn(chat_type: Str, sender_json: Str, target_json: Str) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1260,6 +1264,10 @@ macro_rules! records {
                 release_chunk_ticket: Option<ReleaseChunkTicketFn>,
                 /// 全服统计 / World counts.
                 world_stats: Option<WorldStatsFn>,
+                /// 以系统消息替换聊天。 / Replace chat with a system message.
+                chat_replace: Option<ChatReplaceFn>,
+                /// 设置聊天装饰。 / Set chat decoration.
+                chat_decorate: Option<ChatDecorateFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

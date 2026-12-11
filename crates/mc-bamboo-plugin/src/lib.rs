@@ -263,6 +263,8 @@ static HOST: abi::HostTable = abi::HostTable {
     world_stats: Some(runtime::world_stats),
     inventory_slot: Some(runtime::inventory_slot),
     set_inventory_slot: Some(runtime::set_inventory_slot),
+    chat_replace: Some(runtime::chat_replace),
+    chat_decorate: Some(runtime::chat_decorate),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。

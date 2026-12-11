@@ -423,3 +423,7 @@ mod phase3_tests;
 #[cfg(test)]
 #[path = "plugin/entity_action_tests.rs"]
 mod entity_action_tests;
+
+#[cfg(test)]
+#[path = "plugin/chat_tests.rs"]
+mod chat_tests;

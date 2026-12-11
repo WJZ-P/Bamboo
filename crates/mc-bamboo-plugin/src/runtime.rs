@@ -97,6 +97,17 @@ impl TicketChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 请求替换当前聊天。 / Request a replacement for the current chat message.
+    fn chat_replace(&mut self, _: &str, _: bool) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 请求当前聊天的装饰。 / Request a decoration for the current chat message.
+    fn chat_decorate(&mut self, _: &str, _: &str, _: &str) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 在当前监听器返回后提交或撤销聊天修改。 / Commit or discard chat edits after a listener returns.
+    fn finish_chat_listener(&mut self, _: bool, _: &mut u16) {}
+
     /// 提交插件票操作。 / Submit a plugin ticket change.
     fn chunk_ticket(&mut self, _: TicketChange) -> Status {
         Status::UNAVAILABLE
@@ -555,6 +566,33 @@ impl HookTable {
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
     ) -> Status {
+        unsafe { self.dispatch_with(event, ctx, lease, |_, _, _| {}) }
+    }
+
+    /// 聊天额外提交由本次监听器提出的替换或装饰。 / Commit replacement or decoration requested by each chat listener.
+    ///
+    /// # Safety
+    /// 正文视图在分发期间有效。 / The body view must remain valid for dispatch.
+    pub unsafe fn dispatch_chat(
+        &self,
+        event: &mut abi::PlayerChat,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+    ) -> Status {
+        unsafe {
+            self.dispatch_with(event, ctx, lease, |ctx, accept, flags| {
+                ctx.finish_chat_listener(accept, flags);
+            })
+        }
+    }
+
+    unsafe fn dispatch_with<E: Event>(
+        &self,
+        event: &mut E,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+        mut finish: impl FnMut(&mut dyn Context, bool, &mut u16),
+    ) -> Status {
         let kind = E::KIND;
         let mut flags = event.header().flags;
         for listener in self.listeners_for(kind) {
@@ -582,9 +620,11 @@ impl HookTable {
                     "ignored cancellation of forced dismount"
                 );
             }
-            if status == Status::OK && event.can_cancel() && listener.priority != abi::MONITOR {
+            let accept = status == Status::OK && listener.priority != abi::MONITOR;
+            if accept && event.can_cancel() {
                 flags = copy.header().flags & abi::CANCELLED;
             }
+            finish(ctx, accept, &mut flags);
         }
         event.header().flags = flags;
         #[cfg(feature = "test-observer")]
@@ -834,6 +874,26 @@ pub(super) unsafe extern "C" fn message(p: Handle, s: abi::Str, json: u8) -> Sta
         Some(s) if json <= 1 => c.message(p, s, json == 1),
         _ => Status::INVALID,
     })
+}
+pub(super) unsafe extern "C" fn chat_replace(content: abi::Str, json: u8) -> Status {
+    context(|ctx, _| match unsafe { content.as_str() } {
+        Some(content) if json <= 1 => ctx.chat_replace(content, json == 1),
+        _ => Status::INVALID,
+    })
+}
+pub(super) unsafe extern "C" fn chat_decorate(
+    chat_type: abi::Str,
+    sender: abi::Str,
+    target: abi::Str,
+) -> Status {
+    context(
+        |ctx, _| match unsafe { (chat_type.as_str(), sender.as_str(), target.as_str()) } {
+            (Some(chat_type), Some(sender), Some(target)) => {
+                ctx.chat_decorate(chat_type, sender, target)
+            }
+            _ => Status::INVALID,
+        },
+    )
 }
 pub(super) unsafe extern "C" fn read_block(d: Handle, p: abi::BlockPos, o: *mut Handle) -> Status {
     context(|c, _| unsafe { output(o, c.read_block(d, p)) })

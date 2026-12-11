@@ -52,6 +52,35 @@ pub(crate) fn bytes(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<Vec<u8
     }
 }
 impl Api {
+    /// 取消当前聊天并向其受众重发一条系统消息。 / Cancel this chat and resend a system message to its audience.
+    pub fn replace_chat(self, content: &str) -> Result<(), Status> {
+        let f = self.0.chat_replace.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(abi::Str::borrowed(content), 0) })
+    }
+
+    /// 用 JSON 文本组件替换当前聊天。 / Replace this chat with a JSON component.
+    pub fn replace_chat_json(self, content: &str) -> Result<(), Status> {
+        let f = self.0.chat_replace.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(abi::Str::borrowed(content), 1) })
+    }
+
+    /// 保留正文和签名，使用已同步的聊天类型与可选显示组件。 / Decorate this chat without changing its body or signature.
+    pub fn decorate_chat(
+        self,
+        chat_type: &str,
+        sender_json: Option<&str>,
+        target_json: Option<&str>,
+    ) -> Result<(), Status> {
+        let f = self.0.chat_decorate.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                abi::Str::borrowed(chat_type),
+                abi::Str::borrowed(sender_json.unwrap_or_default()),
+                abi::Str::borrowed(target_json.unwrap_or_default()),
+            )
+        })
+    }
+
     /// 主控借到整个世界时执行。 / Run on the master with the whole world borrowed.
     pub fn run_exclusive(self, delay: u32, user: u64) -> Result<(), Status> {
         let f = self.0.run_exclusive.ok_or(Status::TOO_OLD)?;
