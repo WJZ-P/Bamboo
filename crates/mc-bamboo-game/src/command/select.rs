@@ -539,12 +539,6 @@ fn for_each_candidate_entity(
     }
 }
 
-/// 官方 `Entity.getPlainTextName()`：自定义名字取组件的纯文本，否则取类型翻译键。
-/// `typeName()` 是按注册表 ID 查的语言键，Bamboo 没有语言表，用实体的英文类名。
-///
-/// Official `Entity.getPlainTextName()`: the custom name's plain text, or the
-/// type translation key. Bamboo has no language file, so the English type name
-/// stands in for the key.
 /// 官方 `EntitySelectorParser.limitToType`：正值的 `type=` 已经把候选缩到一个类型；
 /// 这里用它跳过肯定不匹配的另一类实体（过滤仍会逐项复核）。
 ///
@@ -892,50 +886,78 @@ impl<'a> Facts<'a> {
     }
 }
 
-/// 官方 `Entity.getPlainTextName()`：自定义名字取组件的纯文本，否则取类型翻译键。
-/// `typeName()` 是按注册表 ID 查的语言键，Bamboo 没有语言表，用实体的英文类名。
+/// 官方 `Entity.getPlainTextName()`：`getName().getString()`。有自定义名字时是它，否则是类型名
+/// （`getTypeName()`：掉落物是物品名，下落的方块是「Falling 方块名」，村民按职业）；
+/// 翻译键按专用服务端自带的英语语言表展开。
 ///
-/// Official `Entity.getPlainTextName()`: the custom name's plain text, or the
-/// type translation key. Bamboo has no language file, so the English type name
-/// stands in for the key.
+/// Vanilla `Entity.getPlainTextName()`: `getName().getString()`. The custom name when there
+/// is one, else the type name (`getTypeName()`: an item entity's item name, "Falling <block>"
+/// for a falling block, a villager's profession), with translation keys resolved through
+/// the dedicated server's bundled English language table.
 fn plain_name_of(
     public: &EntityPublic,
     row: Option<&mc_bamboo_blocks::entity::EntityRow>,
 ) -> String {
-    let name = match &public.kind {
-        mc_bamboo_blocks::entity::KindPublic::Decor(data) => data.base.custom_name.as_ref(),
-        _ => row.and_then(|row| match &row.state.kind {
-            mc_bamboo_blocks::entity::KindState::Mob(mob) => mob.custom_name.as_ref(),
+    use mc_bamboo_blocks::entity::{KindPublic, KindState};
+    use mc_bamboo_protocol::text::Component;
+    let custom = match &public.kind {
+        KindPublic::Mob(mob) => mob.custom_name.as_ref(),
+        KindPublic::Decor(data) => data.base.custom_name.as_ref(),
+        KindPublic::Cushion(cushion) => cushion.base.custom_name.as_ref(),
+        _ => None,
+    }
+    .or_else(|| {
+        row.and_then(|row| match &row.state.kind {
+            KindState::Mob(mob) => mob.custom_name.as_ref(),
             _ => None,
-        }),
+        })
+    });
+    let name = match (custom, &public.kind) {
+        (Some(tag), _) => tag.clone(),
+        (None, KindPublic::Item { stack, .. }) => tag_of(crate::item_names::item_name(stack)),
+        (None, KindPublic::FallingBlock { state, .. }) => {
+            let block = state.block().name.replacen(':', ".", 1);
+            tag_of(Component::translate(
+                "entity.minecraft.falling_block_type",
+                [Component::translate(format!("block.{block}"), []).into()],
+            ))
+        }
+        (None, KindPublic::Mob(mob)) if mob.villager.is_some() => {
+            let profession = mob
+                .villager
+                .as_ref()
+                .and_then(|villager| mc_bamboo_data::villager::profession(villager.profession))
+                .map_or("minecraft:none", |profession| profession.name);
+            let (namespace, path) = profession
+                .split_once(':')
+                .unwrap_or(("minecraft", profession));
+            tag_of(Component::translate(
+                format!("entity.{namespace}.villager.{path}"),
+                [],
+            ))
+        }
+        (None, kind) => {
+            let name = entity_type::NAMES
+                .get(kind.entity_type() as usize)
+                .copied()
+                .unwrap_or("minecraft:pig");
+            let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+            tag_of(Component::translate(
+                format!("entity.{namespace}.{path}"),
+                [],
+            ))
+        }
     };
-    if let Some(tag) = name {
-        return match tag {
-            mc_bamboo_nbt::Tag::String(text) => text.clone(),
-            mc_bamboo_nbt::Tag::Compound(entries) => entries
-                .iter()
-                .find(|(key, _)| key == "text")
-                .and_then(|(_, value)| match value {
-                    mc_bamboo_nbt::Tag::String(text) => Some(text.clone()),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            _ => String::new(),
-        };
-    }
-    match public.kind.entity_type() {
-        entity_type::COW => "Cow",
-        entity_type::RABBIT => "Rabbit",
-        entity_type::FOX => "Fox",
-        entity_type::WOLF => "Wolf",
-        entity_type::ITEM => "Item",
-        entity_type::FALLING_BLOCK => "Falling Block",
-        entity_type::TNT => "Block of TNT",
-        entity_type::EXPERIENCE_ORB => "Experience Orb",
-        entity_type::PLAYER => "Player",
-        _ => "Entity",
-    }
-    .to_owned()
+    let mut text = String::new();
+    super::rcon_text::append(&name, &mut text);
+    text
+}
+
+/// 组件的线上标签（翻译参数的标签就是组件本身）。
+///
+/// A component's wire tag (a translation argument's tag is the component itself).
+fn tag_of(component: mc_bamboo_protocol::text::Component) -> mc_bamboo_nbt::Tag {
+    mc_bamboo_protocol::text::TranslateArg::from(component).into_tag()
 }
 
 fn is_same_type(name: &str, id: i32) -> bool {
