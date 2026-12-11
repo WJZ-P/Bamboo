@@ -2499,8 +2499,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 **已知限制**：
 
-- **函数执行还没有和官方进程内对拍**。行为是照 26.3 的源码逐分支翻译的，函数部分只有单元测试；`level.dat` 的
-  `DataPacks` 用的是已有的编解码。`scheduled_events.dat` 已经和官方双向对拍：`mc-bamboo-vanilla saved-data`
+- **函数执行的对拍只覆盖带名字的一组命令**：`mc-bamboo-vanilla pack-commands` 在目录包和归档包里各跑 41 条命令
+  （按名字和内联的谓词、战利品表，函数编译时绑定名字、引用不到的函数加载不上，进度的函数奖励），比较反馈和存下的
+  分数；宏、`return`、`/schedule` 和函数里的分叉只有单元测试。`level.dat` 的 `DataPacks` 用的是已有的编解码。`scheduled_events.dat` 已经和官方双向对拍：`mc-bamboo-vanilla saved-data`
   让官方 `TimerQueue.CODEC` 解码 Bamboo 写出的文件（事件顺序和 `callback.type` 的 `minecraft:function` /
   `minecraft:function_tag` 逐项一致），再让 Bamboo `from_tag` 读回官方写出的文件并原样写回，0 不一致。官方
   `CompoundTag` 的键物理顺序由内部 map 决定，和 Bamboo `to_tag` 不同，但 NBT 复合标签无序、内容一致，对拍按键名比较。
@@ -2519,10 +2520,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `update_recipes` 能被官方 codec 解开、有切石机配方。
   已知差异：官方的属性集、初始配方书条目和配料选择里试物品的先后都是身份哈希顺序（每次启动都不一样），
   Bamboo 分别按物品 ID、显示 ID 和背包记账的先后；背包里有几种都能用的物品（比如橡木板和白桦木板）时摆哪一种
-  可能和官方不同。`/reload` 后的配方包比 `update_tags` 先到（官方是标签先），配方表本身不随重载变（见下一条）。
-- **配方和进度还不能由数据包覆盖**（`recipe/`、`advancement/` 里的文件不生效，仍然只用生成器导出的官方表）：
-  要给 `mc-bamboo-recipes` / `mc-bamboo-advancements` 加可换代的表，并在换代后重发 `update_recipes`、重算配方书、
-  给每名玩家重发进度，这一轮没做。世界生成数据也不读。
+  可能和官方不同。`/reload` 后照 `PlayerList.reloadResources` 依次重算每名玩家的进度、广播 `update_tags`，再发配方同步表和初始配方书。
+- **配方和进度跟着数据包换代**：`recipe/`、`advancement/` 和 `tags/recipe` 按选中的包叠在核心定义上，判据绑定到
+  这一代的配方和标签（`datapack/advancements.rs`），换代后重发 `update_recipes`、重算配方书、按判据键保留玩家已完成的
+  进度并重发。世界生成数据不读（见下一条）。
 - **启动注册表**：打开世界时把选中的包叠在核心定义上读一次并冻结，`/reload` 不重读。画（`painting_variant`）和
   聊天类型（`chat_type`）两张表按包的内容生效：文件键排序得到本世界的数字 ID，配置阶段按客户端的已知包回执发
   键或完整定义，标签成员、实体元数据、物品组件和聊天包里的 ID 都跟着本世界的编号，存档按键保存，所以插入新条目
@@ -2538,7 +2539,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   - 工作站数值求值的上下文只有这种工作站的缺省方块状态和原点，没有世界视图和方块实体，随机数是这一代自己的
     流：包里的提供器用到位置、天气、容器内容或随机数时和官方不同。
   - 堆肥桶的 `compostable_*` 提供器能被引用，堆肥桶本身还读写死的概率。
-  - `minecraft:loot_table` 条目里的 `#标签` 在求值时才查；`/loot ... fish` 仍不可用。
+  - `minecraft:loot_table` 条目里的 `#标签` 在求值时才查。
 - 符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
   `filter` 的正则用 `regex` crate，不支持 java.util.regex 的回溯引用和环视。
 - `/reload` 和 `/datapack enable|disable` 晚生效：同一刻里后面的命令看到的还是旧数据；官方在主线程原地等加载完。
