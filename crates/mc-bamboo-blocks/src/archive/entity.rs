@@ -1342,10 +1342,7 @@ fn read_attached_block_pos(tag: &Tag, position: [f64; 3]) -> BlockPos {
         return fallback;
     }
     let parsed = BlockPos::new(words[0], words[1], words[2]);
-    let dx = f64::from(parsed.x - fallback.x);
-    let dy = f64::from(parsed.y - fallback.y);
-    let dz = f64::from(parsed.z - fallback.z);
-    if dx * dx + dy * dy + dz * dz < 16.0 * 16.0 {
+    if parsed.corner().subtract(fallback.corner()).length_sqr() < 16.0 * 16.0 {
         parsed
     } else {
         fallback
