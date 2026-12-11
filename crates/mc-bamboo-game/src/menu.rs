@@ -1442,7 +1442,8 @@ fn menu_shape(
     kind: ContainerKind,
 ) -> Option<(Target, usize, i32, &'static str)> {
     Some(match kind {
-        ContainerKind::Chest => match container::chest_shape(&region.chunks, pos) {
+        ContainerKind::Chest => match container::chest_shape(&region.chunks, &region.entities, pos)
+        {
             Err(()) => return None,
             Ok(None) => (
                 Target::Single(pos),
