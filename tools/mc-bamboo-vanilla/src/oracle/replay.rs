@@ -1570,6 +1570,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::PushPlayerUp { .. }
             | Effect::GuardianElderEffect { .. }
             | Effect::AxolotlSupportingEffects { .. }
+            | Effect::LocateDolphinTreasure { .. }
             | Effect::TrialSpawnerTransformBadOmen { .. }
             | Effect::RaiderDied { .. }
             | Effect::KillScore { .. }
@@ -1776,6 +1777,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::PushPlayerUp { .. }
             | Effect::GuardianElderEffect { .. }
             | Effect::AxolotlSupportingEffects { .. }
+            | Effect::LocateDolphinTreasure { .. }
             | Effect::TrialSpawnerTransformBadOmen { .. }
             | Effect::Explode { .. }
             | Effect::PlayerShoulder { .. }

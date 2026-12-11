@@ -113,6 +113,10 @@ pub(crate) struct TestLevel {
     ///
     /// The [`Level::entity_team`] table: entity UUID → team index.
     pub(crate) entity_teams: Vec<([u8; 16], u32)>,
+    /// [`Level::locates_structures`] 的答案。
+    ///
+    /// The answer to [`Level::locates_structures`].
+    pub(crate) locates_structures: bool,
 }
 
 impl TestLevel {
@@ -153,6 +157,7 @@ impl TestLevel {
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
             raid: None,
             entity_teams: Vec::new(),
+            locates_structures: false,
         }
     }
 
@@ -697,6 +702,10 @@ impl Level for TestLevel {
 
     fn raid_at(&self, _pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         self.raid
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.locates_structures
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {

@@ -5,8 +5,8 @@
 //! `DolphinSwimToTreasureGoal`、`DolphinSwimWithPlayerGoal`、`DolphinJumpGoal`、
 //! `MoveToItemGoal`、`PlayWithItemsGoal`、`FollowPlayerRiddenEntityGoal`。
 //!
-//! 引路去宝藏要结构定位，目标里还没接：`start` 照官方找不到结构的那一支把 `stuck` 置真。
-//! 其余目标都按官方字节码走真逻辑。
+//! 引路去宝藏的结构定位做成请求：`start` 排一个 `#dolphin_located` 定位请求，游戏层在
+//! 后台线程算完填进海豚自己的结果格，海豚之后的 `canContinueToUse` 收下。其余照官方字节码。
 //!
 //! Dolphin-specific goals: the ones in `Dolphin.registerGoals` with no shared version.
 //! Shared goals (`RandomSwimmingGoal`, `RandomLookAroundGoal`, `LookAtPlayerGoal`,
@@ -16,9 +16,10 @@
 //! `DolphinJumpGoal`, `MoveToItemGoal`, `PlayWithItemsGoal`,
 //! `FollowPlayerRiddenEntityGoal`.
 //!
-//! Leading to treasure needs a structure lookup that is not wired into the goal, so
-//! `start` takes vanilla's no-structure branch and sets `stuck`. Every other goal follows
-//! the vanilla bytecode.
+//! The treasure goal's structure lookup is a request: `start` queues a `#dolphin_located`
+//! lookup, the game layer computes it on a background thread and fills the dolphin's own
+//! result cell, and a later `canContinueToUse` takes it. Everything else follows the
+//! vanilla bytecode.
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::registries::{entity_type, mob_effect};
@@ -26,6 +27,7 @@ use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 
 use super::{
     Mob,
+    dolphin::TreasureSearch,
     goals::{self, Flag, reduced_tick_delay},
     living,
 };
@@ -239,7 +241,32 @@ impl DolphinGoal {
             // `DolphinSwimToTreasureGoal.canContinueToUse`: not at the treasure, not
             // stuck, enough air.
             Self::SwimToTreasure { stuck } => {
-                !*stuck && mob.dolphin.treasure_pos.is_some() && mob.air_supply >= 100
+                match &mob.dolphin.search {
+                    TreasureSearch::Pending(slot) => match slot.0.get().copied() {
+                        // 结果还没回来：官方 `start` 里同步定位，这一刻已经有结果；这里先等。
+                        // Still waiting: vanilla locates synchronously in `start`; wait here.
+                        None => return mob.air_supply >= 100,
+                        Some(Some(pos)) => {
+                            mob.dolphin.search = TreasureSearch::Idle;
+                            mob.dolphin.treasure_pos = Some(pos);
+                            // `level.broadcastEntityEvent(dolphin, 38)`。
+                            mob.events.push(super::MobEvent::EntityEvent { event: 38 });
+                        }
+                        Some(None) => {
+                            mob.dolphin.search = TreasureSearch::Idle;
+                            *stuck = true;
+                        }
+                    },
+                    TreasureSearch::NotFound => {
+                        mob.dolphin.search = TreasureSearch::Idle;
+                        *stuck = true;
+                    }
+                    TreasureSearch::Idle => {}
+                }
+                let Some(treasure) = mob.dolphin.treasure_pos else {
+                    return false;
+                };
+                !treasure_close(me, treasure) && !*stuck && mob.air_supply >= 100
             }
             // `DolphinSwimWithPlayerGoal.canContinueToUse`：玩家还在游泳、距离 < 256。
             // `DolphinSwimWithPlayerGoal.canContinueToUse`: the player still swims and is
@@ -294,14 +321,30 @@ impl DolphinGoal {
             // `TryFindLiquidGoal.start`: find the first water block in the 5×5×3
             // neighbourhood and set it as the wanted position.
             Self::TryFindLiquid => find_liquid_start(me, mob, ctx),
-            // `DolphinSwimToTreasureGoal.start`：清 stuck、停导航、定位结构。
-            // 仓库没有结构定位，按官方找不到结构时把 `stuck` 置真、位置留空。
-            // `DolphinSwimToTreasureGoal.start`: clear stuck, stop, locate the
-            // structure. With no structure lookup, vanilla sets `stuck` true.
+            // `DolphinSwimToTreasureGoal.start`：清 stuck、停导航，再
+            // `findNearestMapStructure(#dolphin_located, blockPosition(), 50, false)`。
+            // 定位不在实体 tick 里同步做：排一个请求，结果交回后在 `can_continue` 里收下
+            // （找到时广播实体事件 38，找不到时置 `stuck`）。
+            // `DolphinSwimToTreasureGoal.start`: clear stuck, stop, then
+            // `findNearestMapStructure(#dolphin_located, blockPosition(), 50, false)`. The
+            // lookup is not done inside the entity tick: queue a request and take the result
+            // in `can_continue` (event 38 when found, `stuck` when not).
             Self::SwimToTreasure { stuck } => {
-                *stuck = true;
+                *stuck = false;
                 mob.navigation.stop();
-                mob.dolphin.treasure_pos = None;
+                // 不生成结构的世界里官方立即返回空：当场按「没找到」，不排请求。
+                // Vanilla returns empty at once without structures: no request.
+                if ctx.blocks().locates_structures() {
+                    mob.dolphin.search = TreasureSearch::Pending(Default::default());
+                    ctx.emit(
+                        Command::LocateDolphinTreasure {
+                            origin: BlockPos::containing(me.position),
+                        },
+                        me,
+                    );
+                } else {
+                    mob.dolphin.search = TreasureSearch::NotFound;
+                }
             }
             // `DolphinSwimWithPlayerGoal.start`：给玩家 100 刻 `DOLPHINS_GRACE`。
             // `DolphinSwimWithPlayerGoal.start`: grant the player 100 ticks of
@@ -353,10 +396,18 @@ impl DolphinGoal {
             // `BreathAirGoal` / `TryFindLiquidGoal` 的 `stop` 为空。
             // `BreathAirGoal` / `TryFindLiquidGoal` have an empty `stop`.
             Self::BreathAir | Self::TryFindLiquid => {}
-            // `DolphinSwimToTreasureGoal.stop`：到点 / 卡住时清掉 `gotFish`。
-            // `DolphinSwimToTreasureGoal.stop`: clear `gotFish` on arrival / stuck.
+            // `DolphinSwimToTreasureGoal.stop`：没有位置、到了 4 格内或卡住时清掉 `gotFish`。
+            // 还在等的定位结果作废。
+            // `DolphinSwimToTreasureGoal.stop`: clear `gotFish` with no position, within 4
+            // blocks or stuck. A lookup still in flight is dropped.
             Self::SwimToTreasure { stuck } => {
-                if *stuck || mob.dolphin.treasure_pos.is_none() {
+                mob.dolphin.search = TreasureSearch::Idle;
+                if mob
+                    .dolphin
+                    .treasure_pos
+                    .is_none_or(|treasure| treasure_close(me, treasure))
+                    || *stuck
+                {
                     mob.dolphin.got_fish = false;
                 }
             }
@@ -445,8 +496,96 @@ impl DolphinGoal {
                 toss_item(me, mob, ctx);
             }
             Self::FollowRidden(follow) => follow_ridden_tick(follow, me, mob, ctx),
-            Self::BreathAir | Self::TryFindLiquid | Self::SwimToTreasure { .. } => {}
+            Self::SwimToTreasure { stuck } => swim_to_treasure_tick(stuck, me, mob, ctx),
+            Self::BreathAir | Self::TryFindLiquid => {}
         }
+    }
+}
+
+/// `Vec3.atCenterOf(pos)`：格子中心。
+///
+/// `Vec3.atCenterOf(pos)`: the centre of the block.
+fn at_center_of(pos: BlockPos) -> Vec3 {
+    Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    )
+}
+
+/// `DolphinSwimToTreasureGoal` 的「到了」：`BlockPos.containing(treasure.x, getY(), treasure.z)`
+/// 的格心离自己不到 4 格。
+///
+/// `DolphinSwimToTreasureGoal`'s arrival: the centre of
+/// `BlockPos.containing(treasure.x, getY(), treasure.z)` is within 4 blocks.
+fn treasure_close(me: &Entity, treasure: BlockPos) -> bool {
+    let cell = BlockPos::containing(Vec3::new(
+        f64::from(treasure.x),
+        me.position.y,
+        f64::from(treasure.z),
+    ));
+    me.position.distance_to_sqr(at_center_of(cell)) < 16.0
+}
+
+/// `Dolphin.closeToNextPos()`：导航的目标格心离自己不到 12 格。
+///
+/// `Dolphin.closeToNextPos()`: the navigation target's centre is within 12 blocks.
+fn close_to_next_pos(me: &Entity, mob: &Mob) -> bool {
+    mob.navigation
+        .target_pos
+        .is_some_and(|target| me.position.distance_to_sqr(at_center_of(target)) < 144.0)
+}
+
+/// `DolphinSwimToTreasureGoal.tick`：快到下一个落点或导航走完时，朝宝藏格心取一个新落点
+/// （先 16×1、π/8 扇形，再 8×4、π/2；落点不是可游的水就再取一次 8×5、π/2），取不到就
+/// 卡住；取到了就看过去、以 1.3 倍速游过去，再按世界随机源 1/40 广播实体事件 38。
+/// 定位结果还没回来时不动。
+///
+/// `DolphinSwimToTreasureGoal.tick`: near the next spot or with the navigation done, pick
+/// a new spot towards the treasure centre (16×1 within π/8, then 8×4 within π/2, and 8×5
+/// within π/2 again if the spot is not swimmable water); none means stuck. Otherwise look
+/// at it, swim there at 1.3 and broadcast event 38 on a 1-in-40 level-random roll. Nothing
+/// happens while the lookup is still pending.
+fn swim_to_treasure_tick(
+    stuck: &mut bool,
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+) {
+    if mob.dolphin.pending_slot().is_some() {
+        return;
+    }
+    let Some(treasure) = mob.dolphin.treasure_pos else {
+        return;
+    };
+    if !close_to_next_pos(me, mob) && !mob.navigation.is_done() {
+        return;
+    }
+    let centre = at_center_of(treasure);
+    let view = ctx.blocks();
+    let mut spot = goals::pos_towards(me, mob, view, 16, 1, centre, 0.39269909262657166);
+    if spot.is_none() {
+        spot = goals::pos_towards(me, mob, view, 8, 4, centre, 1.5707963705062866);
+    }
+    if let Some(pos) = spot {
+        let cell = BlockPos::containing(pos);
+        if !view.fluid_state(cell).is_water() || !view.block_state(cell).is_pathfindable_water() {
+            spot = goals::pos_towards(me, mob, view, 8, 5, centre, 1.5707963705062866);
+        }
+    }
+    let Some(spot) = spot else {
+        *stuck = true;
+        return;
+    };
+    // `getMaxHeadYRot() + 20` 与 `getMaxHeadXRot()`：海豚两个都是 1。
+    // `getMaxHeadYRot() + 20` and `getMaxHeadXRot()`: both are 1 on a dolphin.
+    mob.look.set_look_at(spot.x, spot.y, spot.z, 21.0, 1.0);
+    let nav = living::nav_mob(me, mob, view);
+    mob.navigation.move_to(view, &nav, spot, 1.3);
+    // `random.nextInt(adjustedTickDelay(80))`：不是每刻更新的目标，减半成 40。
+    // `random.nextInt(adjustedTickDelay(80))`: not an every-tick goal, so halved to 40.
+    if view.level_random_int(reduced_tick_delay(80)) == 0 {
+        mob.events.push(super::MobEvent::EntityEvent { event: 38 });
     }
 }
 
@@ -807,6 +946,150 @@ mod tests {
             combat: Default::default(),
             effects: Default::default(),
         }
+    }
+
+    /// 一大池水：x -4..=40、y 52..=70、z -8..=8。
+    ///
+    /// A large pool: x -4..=40, y 52..=70, z -8..=8.
+    fn sea() -> TestLevel {
+        let mut level = TestLevel::new();
+        for x in -4..=40 {
+            for y in 52..=70 {
+                for z in -8..=8 {
+                    level.set(BlockPos::new(x, y, z), BlockState(blocks::WATER));
+                }
+            }
+        }
+        level
+    }
+
+    /// 吃过鱼、氧气满、在 (0.5, 64, 0.5) 的海豚。
+    ///
+    /// A fed dolphin with full air at (0.5, 64, 0.5).
+    fn fed_dolphin() -> Entity {
+        let mut dolphin = Entity::by_mob_type(MobType::Dolphin, Vec3::new(0.5, 64.0, 0.5));
+        dolphin.in_water = true;
+        dolphin.with_mob(|_, mob| {
+            mob.dolphin.got_fish = true;
+            mob.air_supply = 4800;
+        });
+        dolphin
+    }
+
+    /// 不生成结构的世界里 `findNearestMapStructure` 立即返回空：`start` 不排请求，
+    /// `canContinueToUse` 置 `stuck` 返回假，`stop` 清掉 `gotFish`。
+    ///
+    /// Without structures `findNearestMapStructure` returns empty at once: `start` queues
+    /// no request, `canContinueToUse` sets `stuck` and fails, and `stop` clears `gotFish`.
+    #[test]
+    fn treasure_search_without_structures_gets_stuck() {
+        let mut level = sea();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut dolphin = fed_dolphin();
+        let (used, continued, stuck, got_fish) = dolphin
+            .with_mob(|me, mob| {
+                let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+                let mut goal = DolphinGoal::SwimToTreasure { stuck: false };
+                let used = goal.can_use(me, mob, &mut ctx);
+                goal.start(me, mob, &mut ctx);
+                let continued = goal.can_continue(me, mob, &mut ctx);
+                goal.stop(me, mob, &mut ctx);
+                let DolphinGoal::SwimToTreasure { stuck } = goal else {
+                    unreachable!()
+                };
+                (used, continued, stuck, mob.dolphin.got_fish)
+            })
+            .expect("a dolphin is a mob");
+        assert!(used, "a fed dolphin with air starts the goal");
+        assert!(!continued && stuck && !got_fish);
+        assert!(
+            !world
+                .into_effects()
+                .iter()
+                .any(|effect| matches!(effect, crate::Effect::LocateDolphinTreasure { .. })),
+            "no lookup is queued"
+        );
+    }
+
+    /// 生成结构的世界：`start` 排一个以 `blockPosition()` 为原点的定位请求，结果回来前
+    /// 目标继续、`tick` 不动；结果格填上位置后下一次 `canContinueToUse` 广播实体事件 38，
+    /// `tick` 朝宝藏方向寻路。
+    ///
+    /// A level with structures: `start` queues a lookup at `blockPosition()`; until the
+    /// result arrives the goal continues and `tick` does nothing. Once the cell holds a
+    /// position, the next `canContinueToUse` broadcasts entity event 38 and `tick` paths
+    /// towards the treasure.
+    #[test]
+    fn treasure_search_waits_for_the_lookup_then_swims_there() {
+        let mut level = sea();
+        level.locates_structures = true;
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut dolphin = fed_dolphin();
+        let id = dolphin.id;
+        let treasure = BlockPos::new(36, 55, 0);
+        let (pending, found) = dolphin
+            .with_mob(|me, mob| {
+                let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+                let mut goal = DolphinGoal::SwimToTreasure { stuck: false };
+                goal.start(me, mob, &mut ctx);
+                let waiting = goal.can_continue(me, mob, &mut ctx);
+                goal.tick(me, mob, &mut ctx);
+                let pending = (waiting, mob.navigation.is_done(), mob.events.len());
+                let slot = mob.dolphin.pending_slot().expect("waiting").clone();
+                slot.0.set(Some(treasure)).expect("an empty slot");
+                let continued = goal.can_continue(me, mob, &mut ctx);
+                let event = mob
+                    .events
+                    .contains(&crate::entity::mob::MobEvent::EntityEvent { event: 38 });
+                goal.tick(me, mob, &mut ctx);
+                let found = (
+                    continued,
+                    event,
+                    mob.dolphin.treasure_pos,
+                    mob.navigation.is_done(),
+                );
+                goal.stop(me, mob, &mut ctx);
+                assert_eq!(mob.dolphin.search, TreasureSearch::Idle);
+                assert!(mob.dolphin.got_fish, "far from the treasure, gotFish stays");
+                (pending, found)
+            })
+            .expect("a dolphin is a mob");
+        assert_eq!(pending, (true, true, 0), "waiting for the lookup");
+        assert_eq!(found, (true, true, Some(treasure), false));
+        let effects = world.into_effects();
+        assert!(
+            effects.iter().any(|effect| *effect
+                == crate::Effect::LocateDolphinTreasure {
+                    dolphin: id,
+                    origin: BlockPos::new(0, 64, 0),
+                }),
+            "{effects:?}"
+        );
+    }
+
+    /// 到了宝藏 4 格内：`canContinueToUse` 为假，`stop` 清掉 `gotFish`。
+    ///
+    /// Within 4 blocks of the treasure: `canContinueToUse` fails and `stop` clears
+    /// `gotFish`.
+    #[test]
+    fn treasure_search_ends_next_to_the_treasure() {
+        let mut level = sea();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut dolphin = fed_dolphin();
+        let (continued, got_fish) = dolphin
+            .with_mob(|me, mob| {
+                let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+                let mut goal = DolphinGoal::SwimToTreasure { stuck: false };
+                mob.dolphin.treasure_pos = Some(BlockPos::new(2, 40, 1));
+                let continued = goal.can_continue(me, mob, &mut ctx);
+                goal.stop(me, mob, &mut ctx);
+                (continued, mob.dolphin.got_fish)
+            })
+            .expect("a dolphin is a mob");
+        assert!(!continued && !got_fish);
     }
 
     /// `DolphinJumpGoal` 的检查方向是 `getMotionDirection()`，26.3 里就是身体朝向：

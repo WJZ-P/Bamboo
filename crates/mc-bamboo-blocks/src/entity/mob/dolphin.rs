@@ -35,15 +35,53 @@ use crate::{
 /// `Dolphin.TOTAL_MOISTNESS_LEVEL`。
 pub(super) const TOTAL_MOISTNESS: i32 = 2400;
 
+/// 一次结构定位的结果格：游戏层的后台线程填进去，海豚自己读。跟着海豚走，所以海豚换岛、
+/// 合岛都不丢结果；填之前任务被丢掉（线程没了）时由游戏层的守卫填「没找到」。
+///
+/// The result cell of one structure lookup: the game layer's background thread fills it and
+/// the dolphin reads it. It travels with the dolphin, so moving between or merging islands
+/// loses nothing; if the job is dropped unfilled, the game layer's guard fills "not found".
+#[derive(Debug, Clone, Default)]
+pub struct TreasureSlot(pub std::sync::Arc<std::sync::OnceLock<Option<BlockPos>>>);
+
+impl PartialEq for TreasureSlot {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// 引路去宝藏的结构定位请求走到了哪一步。
+///
+/// How far the treasure goal's structure lookup request has got.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum TreasureSearch {
+    /// 没有在等定位结果。
+    ///
+    /// Not waiting for a lookup.
+    #[default]
+    Idle,
+    /// 请求已经排给游戏层，结果会填进这一格。
+    ///
+    /// The request is queued with the game layer; the result lands in this cell.
+    Pending(TreasureSlot),
+    /// 范围内没有 `#dolphin_located` 结构（或这个世界不生成结构）。
+    ///
+    /// No `#dolphin_located` structure in range (or the level generates none).
+    NotFound,
+}
+
 /// 海豚的专属状态：`GOT_FISH`、`MOISTNESS_LEVEL` 和找宝藏目标的进度。
 ///
 /// Dolphin-only state: `GOT_FISH`, `MOISTNESS_LEVEL` and the treasure goal's fields.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DolphinState {
     pub got_fish: bool,
     pub moistness: i32,
+    /// `Dolphin.treasurePos`：不存档，新的定位没找到时保留旧值。
+    ///
+    /// `Dolphin.treasurePos`: not saved; a failed lookup keeps the old value.
     pub treasure_pos: Option<BlockPos>,
-    pub stuck: bool,
+    pub search: TreasureSearch,
 }
 
 impl DolphinState {
@@ -52,7 +90,17 @@ impl DolphinState {
             got_fish: false,
             moistness: TOTAL_MOISTNESS,
             treasure_pos: None,
-            stuck: false,
+            search: TreasureSearch::Idle,
+        }
+    }
+
+    /// 正在等的定位结果格；没在等时是 `None`。
+    ///
+    /// The result cell being waited on; `None` when not waiting.
+    pub fn pending_slot(&self) -> Option<&TreasureSlot> {
+        match &self.search {
+            TreasureSearch::Pending(slot) => Some(slot),
+            _ => None,
         }
     }
 }

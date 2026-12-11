@@ -559,6 +559,13 @@ pub trait BlockView {
         None
     }
 
+    /// 这个世界能不能跑 `findNearestMapStructure`。默认不能。
+    ///
+    /// Whether this level can run `findNearestMapStructure`. No by default.
+    fn locates_structures(&self) -> bool {
+        false
+    }
+
     /// 末地的龙战给龙看的那几个数（`ServerLevel.getDragonFight()`）。缺省没有。
     ///
     /// What the dragon reads from the dragon fight; none by default.
@@ -998,6 +1005,10 @@ impl BlockView for World<'_> {
 
     fn raid_at(&self, pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         self.level().raid_at(pos)
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.level().locates_structures()
     }
 
     fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
@@ -2330,6 +2341,14 @@ pub enum Command {
     /// `applySupportingEffects` for the killer from `Axolotl.onStopAttacking`.
     AxolotlSupportingEffects {
         target: EntityUid,
+    },
+    /// `DolphinSwimToTreasureGoal.start` 的结构定位请求：
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)`。
+    ///
+    /// The structure lookup request from `DolphinSwimToTreasureGoal.start`:
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)`.
+    LocateDolphinTreasure {
+        origin: BlockPos,
     },
     GuardianElderEffect {
         target: EntityUid,
@@ -3876,6 +3895,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::AxolotlSupportingEffects { target } => {
             world.push_effect(crate::Effect::AxolotlSupportingEffects { target });
+        }
+        Command::LocateDolphinTreasure { origin } => {
+            world.push_effect(crate::Effect::LocateDolphinTreasure {
+                dolphin: me.id,
+                origin,
+            });
         }
         Command::GuardianElderEffect { target, silent } => {
             world.push_effect(crate::Effect::GuardianElderEffect { target, silent });

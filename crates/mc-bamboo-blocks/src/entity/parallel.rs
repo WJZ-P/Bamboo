@@ -939,6 +939,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.raid_at(pos)
     }
 
+    fn locates_structures(&self) -> bool {
+        self.inner.locates_structures()
+    }
+
     fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
         self.inner.dragon_fight()
     }

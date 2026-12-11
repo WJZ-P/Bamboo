@@ -8170,6 +8170,7 @@ mod tests {
                 | Effect::PushPlayerUp { .. }
                 | Effect::GuardianElderEffect { .. }
                 | Effect::AxolotlSupportingEffects { .. }
+                | Effect::LocateDolphinTreasure { .. }
                 | Effect::TrialSpawnerTransformBadOmen { .. }
                 | Effect::RaiderDied { .. }
                 | Effect::KillScore { .. }

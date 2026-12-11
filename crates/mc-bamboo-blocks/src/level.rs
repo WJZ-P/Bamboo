@@ -1094,6 +1094,15 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 这个世界能不能跑 `findNearestMapStructure`（游戏层开了结构生成）。为假时海豚找
+    /// 宝藏当场按「没找到」处理。
+    ///
+    /// Whether this level can run `findNearestMapStructure` (the game layer generates
+    /// structures). When false, a dolphin's treasure lookup is answered "not found" at once.
+    fn locates_structures(&self) -> bool {
+        false
+    }
+
     /// 重锤着地点所需的玩家脚下状态。 / Player footing for a mace impact.
     fn player_footing(&self, _uid: i32) -> (bool, Option<BlockPos>) {
         (false, None)
@@ -4160,6 +4169,17 @@ pub enum Effect {
     /// 2399 ticks, give `min(2400, 100 + remaining)` ticks of Regeneration I, then remove
     /// mining fatigue. The game layer applies it against the player's effect map.
     AxolotlSupportingEffects { target: EntityUid },
+    /// 海豚 `DolphinSwimToTreasureGoal` 的定位请求：游戏层在后台线程跑
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)`，结果填进这只海豚的
+    /// [`TreasureSlot`](crate::entity::mob::dolphin::TreasureSlot)。
+    ///
+    /// A dolphin's `DolphinSwimToTreasureGoal` lookup: the game layer runs
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)` on a background thread
+    /// and fills the dolphin's `TreasureSlot`.
+    LocateDolphinTreasure {
+        dolphin: EntityUid,
+        origin: BlockPos,
+    },
     /// `transformBadOmenIntoTrialOmen`：把玩家的不祥之兆换成试炼之兆。游戏层按
     /// `player` 找玩家、移除 `BAD_OMEN`、加上 `TRIAL_OMEN`（时长 `duration`）。
     ///

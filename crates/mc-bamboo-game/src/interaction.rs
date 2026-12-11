@@ -1508,6 +1508,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     amount,
                 );
             }
+            Effect::LocateDolphinTreasure { dolphin, origin } => {
+                crate::dolphin_treasure::request(region, dolphin, origin);
+            }
             Effect::AxolotlSupportingEffects { target } => {
                 use mc_bamboo_data::registries::mob_effect;
                 let id = crate::inbound::PlayerId(target);

@@ -2344,9 +2344,9 @@ index 由生成器从 `SuspiciousEffectHolder` / `MushroomCow` 导出。
 - 已知限制：海豚 `registerGoals` 的十四个目标和 `HurtByTargetGoal` 已建成真目标
   （`dolphin.rs` / `dolphin_goals.rs`，优先级 / 类名 / 标志位 / 次序照官方；
   `canUse` / `canContinueToUse` / `start` / `tick` 按官方翻译），不再是 `Unavailable` 占位。
-  但 `findNearestMapStructure`、船 / 鹦鹉螺、掉落物实体、游泳玩家、`DOLPHINS_GRACE`
-  这些设施还没接，依赖它们的分支按 `fox_goals` 做法保住取数次数与顺序后返回假——引路去宝藏、
-  给玩家 `DOLPHINS_GRACE`；海豚现在会游向水里的物品、捡起并抛出，躲守卫者也已接入。**goalSelector 没有逐刻对拍**：夹具开
+  引路去宝藏的 `findNearestMapStructure` 做成请求式（`dolphin_treasure.rs` 的后台线程，结果填进
+  海豚自己的 `TreasureSlot`），跟随船 / 鹦鹉螺、给游泳玩家 `DOLPHINS_GRACE`、游向水里的物品、
+  捡起并抛出、躲守卫者都已接入。**goalSelector 没有逐刻对拍**：夹具开
   `NoAI`，只核对注册表与 NoAI 分支，真跑目标所需的导航 / 移动控制 / `DefaultRandomPos`
   落点 / 标志位锁定保真没逐刻验证，跃水与呼吸换气也未和官方逐刻比较；美西螈大脑的
   传感器 / 记忆 / 四个活动与捕猎、游泳、装死已按官方接线，但**行为没有逐 tick 对拍**

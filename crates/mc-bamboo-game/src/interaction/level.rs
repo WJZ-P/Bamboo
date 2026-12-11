@@ -353,6 +353,10 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn locates_structures(&self) -> bool {
+        self.world_gen.generate_structures
+    }
+
     fn player_footing(&self, uid: i32) -> (bool, Option<BlockPos>) {
         self.players
             .get(&PlayerId(uid))

@@ -1,0 +1,267 @@
+//! 海豚引路去宝藏的结构定位：`DolphinSwimToTreasureGoal.start` 里官方同步调用的
+//! `findNearestMapStructure(#dolphin_located, blockPosition(), 50, false)`。
+//!
+//! 这次搜索可能要扫几千个区块的结构起点，所以不在岛线程上做：效果阶段拍下这座岛已加载区块
+//! 里存的结构，连同生成器配置交给一条常驻的后台线程，算完填进海豚自己的结果格
+//! （[`TreasureSlot`]）。结果格跟着海豚走，换岛、合岛都不丢。没有海豚在找时这条线程
+//! 不会起来，岛上也不多做任何事。
+//!
+//! The structure lookup for a dolphin leading to treasure: the
+//! `findNearestMapStructure(#dolphin_located, blockPosition(), 50, false)` that vanilla calls
+//! synchronously in `DolphinSwimToTreasureGoal.start`. The search may scan the structure
+//! starts of thousands of chunks, so it stays off the island thread: the effect phase
+//! snapshots the structures stored in the island's loaded chunks and hands them, with the
+//! generator config, to a resident background thread, which fills the dolphin's own result
+//! cell ([`TreasureSlot`]). The cell travels with the dolphin, so moving between or merging
+//! islands loses nothing. With no dolphin searching, the thread never starts and islands do
+//! no extra work.
+
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    sync::{
+        Mutex,
+        mpsc::{self, Sender},
+    },
+};
+
+use mc_bamboo_blocks::entity::{EntityUid, mob::dolphin::TreasureSlot};
+use mc_bamboo_core::{BlockPos, ChunkPos};
+use mc_bamboo_nbt::Tag;
+
+use crate::{region::Region, world_options::WorldGenConfig};
+
+/// `DolphinSwimToTreasureGoal.start` 传给 `findNearestMapStructure` 的搜索半径（区块）。
+///
+/// The search radius (in chunks) `DolphinSwimToTreasureGoal.start` passes to
+/// `findNearestMapStructure`.
+const RADIUS: i32 = 50;
+
+/// 官方的结构标签。
+///
+/// The vanilla structure tag.
+const TAG: &str = "#minecraft:dolphin_located";
+
+/// 结果格的守卫：任务被丢掉（线程没了、发不出去）还没填时填「没找到」，海豚不会一直等。
+///
+/// A guard on the result cell: a job dropped unfilled (thread gone, send failed) fills
+/// "not found", so the dolphin never waits forever.
+struct Fill(TreasureSlot);
+
+impl Fill {
+    fn set(self, found: Option<BlockPos>) {
+        let _ = self.0.0.set(found);
+    }
+}
+
+impl Drop for Fill {
+    fn drop(&mut self) {
+        let _ = self.0.0.set(None);
+    }
+}
+
+/// 一次定位：起点、生成器配置、提交时已加载区块存下的结构（`None` 是加载了但没有结构），
+/// 和要填的结果格。
+///
+/// One lookup: the origin, the generator config, the structures stored in the chunks loaded
+/// at submission (`None` is loaded with no structures), and the cell to fill.
+struct Job {
+    config: WorldGenConfig,
+    origin: BlockPos,
+    loaded: BTreeMap<ChunkPos, Option<Tag>>,
+    fill: Fill,
+}
+
+impl Job {
+    fn run(self) {
+        let found = search(&self.config, self.origin, &self.loaded);
+        self.fill.set(found);
+    }
+}
+
+/// 常驻的后台线程。第一次有海豚找宝藏时才起。
+///
+/// The resident background thread, started by the first dolphin that looks for treasure.
+static WORKER: Mutex<Option<Sender<(mc_bamboo_data::world_data::Carried, Job)>>> = Mutex::new(None);
+
+/// `findNearestMapStructure(#dolphin_located, origin, 50, false)`：已加载的区块读提交时
+/// 存下的结构，其余从生成器取起点；不认领起点。
+///
+/// `findNearestMapStructure(#dolphin_located, origin, 50, false)`: loaded chunks read the
+/// structures stored at submission, other chunks read generator starts; no start is
+/// claimed.
+fn search(
+    config: &WorldGenConfig,
+    origin: BlockPos,
+    loaded: &BTreeMap<ChunkPos, Option<Tag>>,
+) -> Option<BlockPos> {
+    let destination = mc_bamboo_data::expand_structure_map_destination(TAG)?;
+    crate::worldgen_structures::locate_structure_with(config, &destination, origin, RADIUS, |pos| {
+        Ok(loaded.get(&pos).map(|tag| tag.as_ref().map(Cow::Borrowed)))
+    })
+    .map(|(pos, _)| pos)
+}
+
+/// 落地 [`mc_bamboo_blocks::Effect::LocateDolphinTreasure`]：海豚还在等时，拍下搜索范围内
+/// 已加载区块的结构，交给后台线程。
+///
+/// Applies [`mc_bamboo_blocks::Effect::LocateDolphinTreasure`]: while the dolphin still
+/// waits, snapshot the structures of the loaded chunks in range and hand them to the
+/// background thread.
+pub(crate) fn request(region: &mut Region, dolphin: EntityUid, origin: BlockPos) {
+    let Some(slot) = region
+        .entities
+        .with_mut(dolphin, |entity| {
+            entity
+                .kind
+                .mob()
+                .and_then(|mob| mob.dolphin.pending_slot().cloned())
+        })
+        .flatten()
+    else {
+        return;
+    };
+    let fill = Fill(slot);
+    if !region.global.world_gen.generate_structures {
+        fill.set(None);
+        return;
+    }
+    let centre = ChunkPos::new(origin.x >> 4, origin.z >> 4);
+    // 起点格可能离搜索格一格（`RandomSpread` 的偏移），多拍一圈。
+    // A start may sit one chunk off its search cell; take one extra ring.
+    let reach = RADIUS + 1;
+    let chunks = &region.chunks;
+    let loaded = if chunks.is_loaded_mode() {
+        chunks
+            .loaded_unordered()
+            .filter(|pos| (pos.x - centre.x).abs() <= reach && (pos.z - centre.z).abs() <= reach)
+            .map(|pos| (pos, chunks.chunk(pos).archive().structures.clone()))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let job = Job {
+        config: region.global.world_gen.clone(),
+        origin,
+        loaded,
+        fill,
+    };
+    submit(job);
+}
+
+/// 交给后台线程；线程还没起就起一条。起不来或发不出去时任务被丢掉，守卫填「没找到」。
+///
+/// Hand the job to the background thread, starting it if needed. If it cannot start or the
+/// send fails, the job is dropped and the guard fills "not found".
+fn submit(job: Job) {
+    let Ok(mut worker) = WORKER.lock() else {
+        return;
+    };
+    if worker.is_none() {
+        let (send, receive) = mpsc::channel::<(mc_bamboo_data::world_data::Carried, Job)>();
+        match std::thread::Builder::new()
+            .name("dolphin-treasure".into())
+            .spawn(move || {
+                while let Ok((world, job)) = receive.recv() {
+                    // 每份活绑一次提交方的世界，干完就放。
+                    // Bind the submitter's world once per job and let go afterwards.
+                    let _bound = world.bind();
+                    job.run();
+                }
+            }) {
+            Ok(_) => *worker = Some(send),
+            Err(error) => {
+                tracing::warn!(%error, "could not start the dolphin treasure worker");
+                return;
+            }
+        }
+    }
+    if let Some(send) = worker.as_ref()
+        && let Err(mpsc::SendError((_, job))) =
+            send.send((mc_bamboo_data::world_data::carry(), job))
+    {
+        *worker = None;
+        drop(job);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        mob::{MobType, dolphin::TreasureSearch},
+    };
+
+    use super::*;
+    use crate::world_options::LevelType;
+
+    /// 海豚的定位请求在后台算完，结果格里是
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)` 的答案；不在等的海豚
+    /// 不排任务。
+    ///
+    /// A dolphin's lookup finishes in the background with the answer of
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)` in its cell; a dolphin
+    /// that is not waiting queues nothing.
+    #[test]
+    fn a_waiting_dolphin_gets_the_nearest_dolphin_located_structure() {
+        let config = WorldGenConfig {
+            seed: 42,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        let origin = BlockPos::new(0, 50, 0);
+        let destination = mc_bamboo_data::expand_structure_map_destination(TAG).expect("tag");
+        let expected = crate::worldgen_structures::find_nearest_map_structure(
+            &config,
+            &destination,
+            origin,
+            RADIUS,
+            false,
+        )
+        .expect("an ocean ruin or shipwreck within 50 chunks");
+        let mut region = Region::new(10, 20, false);
+        region.global.world_gen = config;
+        // 真服务端的区块表是「已加载」模式：没加载的区块从生成器取起点。
+        // A real server keeps chunks in loaded mode: unloaded chunks read the generator.
+        region.chunks = mc_bamboo_world::store::ChunkStore::loaded();
+        let slot = TreasureSlot::default();
+        let mut spawn = |search| {
+            let mut dolphin =
+                Entity::by_mob_type(MobType::Dolphin, mc_bamboo_core::Vec3::new(0.5, 50.0, 0.5));
+            dolphin.with_mob(|_, mob| mob.dolphin.search = search);
+            region.entities.spawn(dolphin)
+        };
+        let waiting = spawn(TreasureSearch::Pending(slot.clone()));
+        let idle = spawn(TreasureSearch::Idle);
+        request(&mut region, idle, origin);
+        request(&mut region, waiting, origin);
+        let started = Instant::now();
+        while slot.0.get().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(600), "no answer");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(slot.0.get(), Some(&Some(expected)));
+    }
+
+    /// 不生成结构时当场填「没找到」，不起线程；守卫在任务被丢掉时也填「没找到」。
+    ///
+    /// Without structures the cell is filled "not found" at once with no thread; the guard
+    /// also fills "not found" when a job is dropped.
+    #[test]
+    fn no_structures_or_a_dropped_job_answers_not_found() {
+        let mut region = Region::new(10, 20, false);
+        region.global.world_gen.generate_structures = false;
+        let slot = TreasureSlot::default();
+        let mut dolphin =
+            Entity::by_mob_type(MobType::Dolphin, mc_bamboo_core::Vec3::new(0.5, 50.0, 0.5));
+        dolphin.with_mob(|_, mob| mob.dolphin.search = TreasureSearch::Pending(slot.clone()));
+        let uid = region.entities.spawn(dolphin);
+        request(&mut region, uid, BlockPos::new(0, 50, 0));
+        assert_eq!(slot.0.get(), Some(&None));
+        let dropped = TreasureSlot::default();
+        drop(Fill(dropped.clone()));
+        assert_eq!(dropped.0.get(), Some(&None));
+    }
+}
