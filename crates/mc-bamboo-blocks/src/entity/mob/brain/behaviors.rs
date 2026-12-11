@@ -585,6 +585,10 @@ impl Kind {
                 | Self::Villager(
                     super::super::villager_ai::Behavior::LookAndFollowTradingPlayerSink { .. }
                 )
+                | Self::Piglin(super::super::piglin_ai::Behavior::Spear(
+                    super::super::piglin_ai::SpearStage::Approach
+                        | super::super::piglin_ai::SpearStage::Attack
+                ))
         )
     }
 
