@@ -53,14 +53,20 @@
 
 加载结果随数据代保存，`/reload` 沿用上一代的同一份。运行中启用的包里若有启动表文件，要到下次打开世界才生效；这时可选标签成员引用的新键查不到，按可选成员跳过。
 
-目前有两张表按包的内容生效，称为接入表。
+目前有 21 张表按包的内容生效，称为接入表。
 
 | 表 | 服务端读者 |
 |---|---|
 | `painting_variant` | 画的尺寸和面积、放置时的候选、存档里的 `variant` 键、实体元数据和物品组件里的 ID、`#painting_variant/*` 的成员 ID |
 | `chat_type` | 玩家聊天、`/say`、`/me`、`/msg`、`/teammsg` 包里的类型 ID；服务端日志和 RCON 文本所用的装饰 |
+| `cat_variant`、`wolf_variant`、`frog_variant`、`pig_variant`、`cow_variant`、`chicken_variant`、`zombie_nautilus_variant` | 生成时按 `spawn_conditions`（群系、结构件、月相，取最高优先级里的随机一个）选花色，缺省花色（`getDefaultOrAny`），繁殖、刷怪蛋和桶里的花色，存档和组件里的键，实体元数据里的 ID，进度和战利品谓词里的 `*/variant` |
+| `cat_sound_variant`、`wolf_sound_variant`、`pig_sound_variant`、`cow_sound_variant`、`chicken_sound_variant` | 生成时在表里随机抽叫声；叫声、受伤、死亡、脚步等音效按条目的声音集播放。内联音效（`{sound_id, range}`）服务端不能当注册表音效发，退回原版经典叫声的同一槽 |
+| `banner_pattern`、`decorated_pot_pattern`、`trim_pattern`、`trim_material`、`dialog` | 只按键使用：织布机的可选图案（按标签）、不祥旗帜写死的图案、锻造配方的纹饰和配方展示、纹饰材料物品的默认组件、`/dialog show` 和文本点击事件里的对话框；对话框能引用同一批里的新对话框和包里的对话框标签 |
+| `jukebox_song`、`instrument` | 唱片机的比较器输出和 1010 事件里的歌曲 ID、山羊角的吹奏时长、听距、耐久消耗和音效、`set_instrument` 战利品函数 |
 
-接入表的定义按官方直接 codec 的形状校验。画的宽高在 1 到 16 之间，`asset_id` 是合法标识符，`title` 和 `author` 是文本组件。聊天类型的 `chat` 和 `narration` 各有翻译键、参数列表和可选样式。任何一份文件解不开，或包把一张不可为空的表清空，都按官方的写法汇总成 `Failed to load registries due to N error(s)`，世界不打开。服务端代码按键使用的七个聊天类型必须都在；过滤器隐藏其中一个时，在打开世界时报错。
+物品默认组件（唱片的 `jukebox_playable`、纹饰材料的 `provides_trim_material`、山羊角的 `instrument`）是按核心编号生成的。官方在开世界时按键把它们绑到这个世界的注册表；这里在读这三个组件的地方按键把核心 ID 换成本世界的 ID，核心条目被过滤器藏掉时当作没有这个组件。
+
+接入表的定义按官方直接 codec 的形状校验，核心定义经本端编码后和官方的核心帧逐字节相同（`core_definitions_encode_to_the_official_frames`）。画的宽高在 1 到 16 之间，`asset_id` 是合法标识符，`title` 和 `author` 是文本组件。聊天类型的 `chat` 和 `narration` 各有翻译键、参数列表和可选样式。任何一份文件解不开，或包把一张不可为空的表清空，都按官方的写法汇总成 `Failed to load registries due to N error(s)`，世界不打开。服务端代码按键使用的七个聊天类型必须都在；过滤器隐藏其中一个时，在打开世界时报错。
 
 其余启动表有新增、覆盖或被过滤掉的文件时，记一条警告，列出表名和键，继续使用核心定义。这些表的两份配置帧也仍是核心内容。其中三个维度实际用到的世界生成定义被改动时不打开世界，规则见 `docs/datapack-save-validation.md`。
 
