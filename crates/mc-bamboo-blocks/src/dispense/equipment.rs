@@ -65,6 +65,15 @@ pub(super) fn equip(
         if !can_equip(&target, &equippable) {
             continue;
         }
+        // 世界方块事件（Paper 的 `BlockDispenseArmorEvent`）拒绝时照 Paper 当成穿不上：
+        // 不再试别的实体，调用方走官方穿不上的路（多数是把物品扔出去）。
+        //
+        // A vetoed equip counts as a miss, as in Paper: no other target is tried and the
+        // caller takes vanilla's miss path (usually throwing the item).
+        let slot = u8::try_from(equippable.slot).unwrap_or(u8::MAX);
+        if world.vetoes_equip(pos, target.entity_id, stack.item, slot) {
+            return false;
+        }
         let piece = copy_with_count(stack, 1);
         let Some(menu) = world.set_dispenser_equipment(target.entity_id, equippable.slot, piece)
         else {

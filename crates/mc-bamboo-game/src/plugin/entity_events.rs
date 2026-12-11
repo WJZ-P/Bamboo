@@ -238,6 +238,8 @@ pub(crate) fn bind_borrowed_entities(
         (abi::FURNACE_EXTRACT, block_hooks::EXTRACT),
         (abi::BREWING_FUEL, block_hooks::BREW_FUEL),
         (abi::INVENTORY_PICKUP_ITEM, block_hooks::PICKUP),
+        (abi::BLOCK_DISPENSE_ARMOR, block_hooks::EQUIP),
+        (abi::BLOCK_SHEAR_ENTITY, block_hooks::SHEAR),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

@@ -734,6 +734,10 @@ pub enum EventData<'a> {
     BrewingFuel(abi::BrewingFuel),
     /// 漏斗或漏斗矿车吸地上物品前 / InventoryPickupItem.
     InventoryPickupItem(abi::InventoryPickupItem),
+    /// 发射器给实体穿装备前 / BlockDispenseArmor.
+    BlockDispenseArmor(abi::BlockDispenseArmor),
+    /// 发射器剪实体前 / BlockShearEntity.
+    BlockShearEntity(abi::BlockShearEntity),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1100,6 +1104,14 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::INVENTORY_PICKUP_ITEM => (
             0,
             EventData::InventoryPickupItem(record!(abi::InventoryPickupItem)),
+        ),
+        abi::BLOCK_DISPENSE_ARMOR => (
+            0,
+            EventData::BlockDispenseArmor(record!(abi::BlockDispenseArmor)),
+        ),
+        abi::BLOCK_SHEAR_ENTITY => (
+            0,
+            EventData::BlockShearEntity(record!(abi::BlockShearEntity)),
         ),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

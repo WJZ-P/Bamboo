@@ -3079,7 +3079,12 @@ impl<'a> World<'a> {
         )
     }
 
-    pub(crate) fn shear_for_dispenser(&mut self, pos: BlockPos, tool: &ItemStack) -> bool {
+    pub(crate) fn shear_for_dispenser(
+        &mut self,
+        dispenser: BlockPos,
+        pos: BlockPos,
+        tool: &ItemStack,
+    ) -> bool {
         use crate::entity::mob::{self, MobType};
         let area = crate::shape::Aabb::new(0., 0., 0., 1., 1., 1.).at(pos);
         let mut ids = Vec::new();
@@ -3109,7 +3114,10 @@ impl<'a> World<'a> {
                             MobType::SulfurCube => mob::sulfur_cube::has_body_item(mob),
                             _ => false,
                         }
-                });
+                })
+                // 世界方块事件（Paper 的 `BlockShearEntityEvent`）拒绝时当成剪不了，接着看下一只。
+                // A vetoed shear counts as unshearable; the next entity is tried.
+                && !self.vetoes_shear(dispenser, id, tool.item);
             if shear {
                 mob::interact::apply_shear(self, &mut entity, true, tool);
                 crate::entity::leash_knot::shear_game_event(

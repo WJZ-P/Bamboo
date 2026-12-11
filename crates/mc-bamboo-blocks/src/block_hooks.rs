@@ -82,6 +82,10 @@ pub const EXTRACT: u64 = 1 << 32;
 pub const BREW_FUEL: u64 = 1 << 33;
 /// 漏斗和漏斗矿车吸地上的物品。 / Hoppers picking up item entities.
 pub const PICKUP: u64 = 1 << 34;
+/// 发射器给实体穿装备。 / Dispensers equipping entities.
+pub const EQUIP: u64 = 1 << 35;
+/// 发射器剪实体。 / Dispensers shearing entities.
+pub const SHEAR: u64 = 1 << 36;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -606,6 +610,28 @@ pub enum BlockChange<'a> {
         /// 地上这一堆的数量 / Ground stack count.
         count: i32,
     },
+    /// 发射器给实体穿装备之前（Paper 的 `BlockDispenseArmorEvent`）。
+    /// Before a dispenser equips an entity.
+    Equip {
+        /// 发射器 / Dispenser.
+        pos: BlockPos,
+        /// 目标实体 / Target entity.
+        entity: EntityUid,
+        /// 物品编号 / Item id.
+        item: i32,
+        /// 装备栏位 / Equipment slot.
+        slot: u8,
+    },
+    /// 发射器剪实体之前（Paper 的 `BlockShearEntityEvent`）。
+    /// Before a dispenser shears an entity.
+    Shear {
+        /// 发射器 / Dispenser.
+        pos: BlockPos,
+        /// 目标实体 / Target entity.
+        entity: EntityUid,
+        /// 剪刀物品编号 / Shears item id.
+        tool: i32,
+    },
     /// 传送门或末地平台生成之前（Paper 的 `PortalCreateEvent`）。
     /// Before a portal or the end platform is built.
     Portal {
@@ -658,6 +684,8 @@ impl BlockChange<'_> {
             Self::Extract { .. } => EXTRACT,
             Self::BrewFuel { .. } => BREW_FUEL,
             Self::Pickup { .. } => PICKUP,
+            Self::Equip { .. } => EQUIP,
+            Self::Shear { .. } => SHEAR,
             Self::Portal { .. } => PORTAL,
         }
     }
@@ -697,7 +725,9 @@ impl BlockChange<'_> {
             | Self::CookStart { pos, .. }
             | Self::Extract { pos, .. }
             | Self::BrewFuel { pos, .. }
-            | Self::Pickup { pos, .. } => *pos,
+            | Self::Pickup { pos, .. }
+            | Self::Equip { pos, .. }
+            | Self::Shear { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
         }
@@ -838,6 +868,32 @@ impl crate::world::World<'_> {
                 item: stack.item,
                 count: stack.count,
             })
+    }
+
+    /// 发射器给实体穿装备之前问监听方，返回真表示拒绝。
+    /// Ask before a dispenser equips an entity; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_equip(
+        &self,
+        pos: BlockPos,
+        entity: EntityUid,
+        item: i32,
+        slot: u8,
+    ) -> bool {
+        self.watches(EQUIP)
+            && self.vetoes(BlockChange::Equip {
+                pos,
+                entity,
+                item,
+                slot,
+            })
+    }
+
+    /// 发射器剪实体之前问监听方，返回真表示拒绝。
+    /// Ask before a dispenser shears an entity; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_shear(&self, pos: BlockPos, entity: EntityUid, tool: i32) -> bool {
+        self.watches(SHEAR) && self.vetoes(BlockChange::Shear { pos, entity, tool })
     }
 
     /// 掉落物生成之前让监听方改或清空列表。这个事件不能拒绝。游戏层的玩家挖掘也用它。
@@ -2663,6 +2719,82 @@ mod tests {
         };
         assert_eq!(cart(0), (3, vec![]));
         assert_eq!(cart(PICKUP), (0, vec![PICKUP]));
+    }
+
+    /// 发射器给前面的玩家戴头盔：拒绝时当成穿不上，头盔被扔出去；剪羊被拒绝时羊不变、
+    /// 剪刀不掉耐久。
+    ///
+    /// A dispenser putting a helmet on the player in front: refused it counts as a miss and
+    /// the helmet is thrown out. A refused shear leaves the sheep and the shears untouched.
+    #[test]
+    fn refused_dispenser_equips_and_shears_change_nothing() {
+        use mc_bamboo_core::Direction;
+        use mc_bamboo_protocol::item::ItemStack;
+        let target = POS.relative(Direction::East);
+        let state = BlockState(blocks::DISPENSER).with(FACING, Direction::East);
+        let equip = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            let mut equipment = std::array::from_fn(|_| Some(ItemStack::empty()));
+            equipment[4] = Some(ItemStack::empty());
+            level.living.push(crate::level::EquipTarget {
+                entity_id: 7,
+                bounds: crate::shape::Aabb::new(0., 0., 0., 1., 1., 1.).at(target),
+                spectator: false,
+                entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
+                baby: false,
+                equipment,
+            });
+            level.set(POS, state);
+            let mut slots = vec![ItemStack::empty(); 9];
+            slots[0] = ItemStack::new(mc_bamboo_data::items::LEATHER_HELMET, 1);
+            level.set_container(POS, slots);
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                crate::dispense::dispense_from(&mut world, POS, state);
+            }
+            let worn = level.living[0].equipment[4]
+                .as_ref()
+                .is_some_and(|stack| !stack.is_empty());
+            let thrown = level
+                .entities_table()
+                .iter()
+                .any(|entity| entity.ground().is_some());
+            (worn, thrown, seen(&sink))
+        };
+        assert_eq!(equip(0), (true, false, vec![]));
+        assert_eq!(equip(EQUIP), (false, true, vec![EQUIP]));
+
+        let shear = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            level.set(POS, state);
+            let mut slots = vec![ItemStack::empty(); 9];
+            slots[0] = ItemStack::new(mc_bamboo_data::items::SHEARS, 1);
+            level.set_container(POS, slots);
+            let mut ticks = BlockTicks::new();
+            let sheep = {
+                let mut world = World::new(&mut level, &mut ticks);
+                let sheep = world.spawn_entity(Entity::by_mob_type(
+                    MobType::Sheep,
+                    Vec3::new(1.5, f64::from(POS.y), 0.5),
+                ));
+                crate::dispense::dispense_from(&mut world, POS, state);
+                sheep
+            };
+            let sheared = level
+                .entities_table()
+                .get(sheep)
+                .and_then(|entity| entity.kind.mob().map(crate::entity::mob::sheep::is_sheared))
+                .unwrap_or(false);
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut damage = 0;
+            world.with_container(POS, &mut |container| {
+                damage = crate::durability::damage_of(&container.get(0)).unwrap_or(0);
+            });
+            (sheared, damage, seen(&sink))
+        };
+        assert_eq!(shear(0), (true, 1, vec![]));
+        assert_eq!(shear(SHEAR), (false, 0, vec![SHEAR]));
     }
 
     /// 音符盒和钟：没人听时一个排下奏响、一个出声；拒绝时都没有动静，音符盒照样调高一格。

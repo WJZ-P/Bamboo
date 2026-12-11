@@ -1232,6 +1232,23 @@ typedef struct BambooInventoryPickupItem {
     int32_t item;
     int32_t count;
 } BambooInventoryPickupItem;
+#define BAMBOO_BLOCK_DISPENSE_ARMOR ((uint16_t)86)
+typedef struct BambooBlockDispenseArmor {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle entity;
+    int32_t item;
+    uint8_t slot;
+} BambooBlockDispenseArmor;
+#define BAMBOO_BLOCK_SHEAR_ENTITY ((uint16_t)87)
+typedef struct BambooBlockShearEntity {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle entity;
+    int32_t tool;
+} BambooBlockShearEntity;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

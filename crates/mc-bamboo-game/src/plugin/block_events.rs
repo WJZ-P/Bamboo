@@ -731,6 +731,36 @@ impl EntityBridge {
                     count,
                 },
             ),
+            BlockChange::Equip {
+                pos,
+                entity,
+                item,
+                slot,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BlockDispenseArmor {
+                    header: header::<abi::BlockDispenseArmor>(),
+                    dimension: d,
+                    pos: position(pos),
+                    entity: entity_handle(entity),
+                    item,
+                    slot,
+                },
+            ),
+            BlockChange::Shear { pos, entity, tool } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BlockShearEntity {
+                    header: header::<abi::BlockShearEntity>(),
+                    dimension: d,
+                    pos: position(pos),
+                    entity: entity_handle(entity),
+                    tool,
+                },
+            ),
             BlockChange::BrewFuel { pos, fuel, uses } => {
                 let e = abi::BrewingFuel {
                     header: header::<abi::BrewingFuel>(),

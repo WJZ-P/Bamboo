@@ -2324,6 +2324,38 @@ macro_rules! records {
                 /// 地上这一堆的数量 / Stack count on the ground.
                 count: i32,
             });
+        number!(/// 发射器给实体穿装备前 / Dispenser about to equip an entity.
+            BLOCK_DISPENSE_ARMOR: u16 = 86);
+        record!(/// 发射器把盔甲、鞍、地毯、狼铠这类可装备物品穿到前面的实体身上之前（Paper 的 BlockDispenseArmorEvent） / Before a dispenser equips the entity in front with an equippable item.
+            BlockDispenseArmor {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发射器 / Dispenser.
+                pos: BlockPos,
+                /// 要穿上装备的实体 / Entity to equip.
+                entity: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 装备栏位（Equippable 的 slot 编号） / Equipment slot (the Equippable slot id).
+                slot: u8,
+            });
+        number!(/// 发射器剪实体前 / Dispenser about to shear an entity.
+            BLOCK_SHEAR_ENTITY: u16 = 87);
+        record!(/// 发射器里的剪刀剪羊、哞菇、沼骸、雪傀儡或硫磺立方之前（Paper 的 BlockShearEntityEvent）；剪拴绳不经过这里 / Before a dispenser's shears shear a sheep, mooshroom, bogged, snow golem or sulfur cube; leash snipping is not included.
+            BlockShearEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发射器 / Dispenser.
+                pos: BlockPos,
+                /// 要剪的实体 / Entity to shear.
+                entity: Handle,
+                /// 剪刀物品编号 / Shears item id.
+                tool: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

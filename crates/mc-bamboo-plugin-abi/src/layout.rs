@@ -179,3 +179,5 @@ record_layout!(CookStart; header: EventHeader, dimension: Handle, pos: BlockPos,
 record_layout!(FurnaceExtract; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, station: u8, experience: i32);
 record_layout!(BrewingFuel; header: EventHeader, dimension: Handle, pos: BlockPos, fuel: i32, uses: i32);
 record_layout!(InventoryPickupItem; header: EventHeader, dimension: Handle, pos: BlockPos, cart: Handle, item_entity: Handle, item: i32, count: i32);
+record_layout!(BlockDispenseArmor; header: EventHeader, dimension: Handle, pos: BlockPos, entity: Handle, item: i32, slot: u8);
+record_layout!(BlockShearEntity; header: EventHeader, dimension: Handle, pos: BlockPos, entity: Handle, tool: i32);

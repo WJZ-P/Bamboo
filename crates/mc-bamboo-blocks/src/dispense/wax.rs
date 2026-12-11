@@ -101,7 +101,7 @@ fn charge(world: &mut World, pos: BlockPos, state: BlockState) {
 /// `ShearsDispenseItemBehavior`. Durability is spent only when shearing succeeds.
 fn shears(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStack) -> Shot {
     let target = pos.relative(facing);
-    if !shear_hive(world, target) && !world.shear_for_dispenser(target, &stack) {
+    if !shear_hive(world, target) && !world.shear_for_dispenser(pos, target, &stack) {
         return Shot::optional(stack, false);
     }
     Shot::optional(
