@@ -12,7 +12,6 @@ use mc_bamboo_protocol::item::ItemStack;
 use super::Mob;
 use crate::entity::{
     Entity,
-    arrow::enchantment_level,
     ctx::{Command, EntityCtx},
     mob::{DamageSource, MobDeathLoot, equipment::SLOTS, skeleton_drops::drop_slot},
 };
@@ -88,7 +87,7 @@ fn drop_chest(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         return;
     };
     for stack in &state.chest_items {
-        if stack.is_empty() || enchantment_level(stack, "minecraft:vanishing_curse") > 0 {
+        if stack.is_empty() || crate::enchantment::item::prevents_equipment_drop(stack) {
             continue;
         }
         ctx.emit(

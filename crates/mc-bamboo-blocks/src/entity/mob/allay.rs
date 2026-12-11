@@ -609,9 +609,7 @@ pub fn read_nbt(mob: &mut Mob, tag: &Tag) {
 pub(super) fn drop_equipment(mob: &mut Mob) -> (Vec<ItemStack>, Option<ItemStack>) {
     let inventory = mob.allay.remove_all();
     let held = mob.equipment.get(EquipmentSlot::MainHand);
-    if held.is_empty()
-        || crate::entity::arrow::enchantment_level(held, "minecraft:vanishing_curse") > 0
-    {
+    if held.is_empty() || crate::enchantment::item::prevents_equipment_drop(held) {
         return (inventory, None);
     }
     let held = held.clone();

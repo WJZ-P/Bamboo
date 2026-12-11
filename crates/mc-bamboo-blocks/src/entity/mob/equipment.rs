@@ -583,7 +583,7 @@ fn preferred_weapon(mob: &Mob) -> Option<mc_bamboo_data::ItemTag> {
 /// `EnchantmentHelper.has(stack, PREVENT_ARMOR_CHANGE)`：26.3 里只有
 /// `minecraft:binding_curse`（绑定诅咒）带这个效果。
 pub(super) fn has_prevent_armor_change(stack: &ItemStack) -> bool {
-    crate::entity::arrow::enchantment_level(stack, "minecraft:binding_curse") > 0
+    crate::enchantment::item::prevents_armor_change(stack)
 }
 
 /// `ItemStack.getOrDefault(ENCHANTMENTS, EMPTY).entrySet().size()`。

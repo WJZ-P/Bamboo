@@ -11,7 +11,6 @@ use super::{
 };
 use crate::entity::{
     Entity, JavaRandom,
-    arrow::enchantment_level,
     ctx::{Command, EntityCtx},
 };
 
@@ -101,7 +100,7 @@ pub(super) fn drop_slot(
     let preserve = equipment.is_preserved(slot);
     if base == 0.0
         || stack.is_empty()
-        || enchantment_level(stack, "minecraft:vanishing_curse") > 0
+        || crate::enchantment::item::prevents_equipment_drop(stack)
         || (!player_kill && !preserve)
         || random.next_float() >= base + 0.01 * looting as f32
     {

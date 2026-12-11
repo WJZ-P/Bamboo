@@ -1052,22 +1052,10 @@ pub(crate) fn tick_combat(region: &mut Region) {
     }
 }
 
-/// `EnchantmentHelper.has(stack, PREVENT_EQUIPMENT_DROP)`：
-/// 26.3 里只有 `minecraft:vanishing_curse` 带这个效果。
+/// `EnchantmentHelper.has(stack, PREVENT_EQUIPMENT_DROP)`：原版只有消失诅咒带这个效果。
+/// `EnchantmentHelper.has(stack, PREVENT_EQUIPMENT_DROP)`: only Curse of Vanishing in vanilla.
 fn has_vanishing_curse(stack: &ItemStack) -> bool {
-    let Ok(patch) = ComponentPatch::from_opaque(stack) else {
-        return false;
-    };
-    let Some(ComponentValue::Enchantments(levels)) = defaults::resolve(
-        stack.item,
-        &patch,
-        mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
-    ) else {
-        return false;
-    };
-    levels
-        .iter()
-        .any(|(id, level)| *id == VANISHING_CURSE && *level > 0)
+    mc_bamboo_blocks::enchantment::item::prevents_equipment_drop(stack)
 }
 
 /// `DamageSource.getEntity().getDisplayName()`：玩家用套了队伍格式的名字，实体用自定义名或

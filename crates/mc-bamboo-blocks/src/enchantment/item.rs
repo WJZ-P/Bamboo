@@ -89,3 +89,37 @@ pub fn has_effect<T>(id: i32, select: impl Fn(&Effects) -> &[T]) -> bool {
     super::with_enchantment(id, |definition| !select(&definition.effects).is_empty())
         .unwrap_or(false)
 }
+
+/// 官方 `EnchantmentHelper.has(stack, component)`：物品上（含默认组件）有没有哪个附魔带这个
+/// 单元组件。原版只有消失诅咒带 `prevent_equipment_drop`、绑定诅咒带 `prevent_armor_change`。
+///
+/// Official `EnchantmentHelper.has(stack, component)`: whether any enchantment on the stack
+/// (defaults included) carries this unit component. In vanilla only Curse of Vanishing has
+/// `prevent_equipment_drop` and only Curse of Binding `prevent_armor_change`.
+fn has_flag(stack: &ItemStack, flag: impl Fn(&Effects) -> bool) -> bool {
+    if stack.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    super::with_table(|table| {
+        crate::entity::mob::damage::for_each_enchantment(stack, |id, _| {
+            found |= table
+                .get(id)
+                .is_some_and(|definition| flag(&definition.effects));
+        });
+    });
+    found
+}
+
+/// `EnchantmentHelper.has(stack, PREVENT_EQUIPMENT_DROP)`：死亡和掉落时这件不掉。
+/// `EnchantmentHelper.has(stack, PREVENT_EQUIPMENT_DROP)`: the stack vanishes instead of dropping.
+pub fn prevents_equipment_drop(stack: &ItemStack) -> bool {
+    has_flag(stack, |effects| effects.prevent_equipment_drop)
+}
+
+/// `EnchantmentHelper.has(stack, PREVENT_ARMOR_CHANGE)`：穿着的这件脱不下来（创造模式除外）。
+/// `EnchantmentHelper.has(stack, PREVENT_ARMOR_CHANGE)`: the worn stack cannot be taken off
+/// (outside creative).
+pub fn prevents_armor_change(stack: &ItemStack) -> bool {
+    has_flag(stack, |effects| effects.prevent_armor_change)
+}
