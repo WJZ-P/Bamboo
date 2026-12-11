@@ -10,6 +10,21 @@ extern "C" {
 
 #define BAMBOO_ABI_MAJOR ((uint16_t)0)
 #define BAMBOO_ABI_MINOR ((uint16_t)3)
+#define BAMBOO_HELD_SLOT_CHANGE ((uint16_t)38)
+typedef struct BambooHeldSlotChange {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t previous;
+    uint8_t proposed;
+} BambooHeldSlotChange;
+#define BAMBOO_ITEM_CONSUME ((uint16_t)39)
+typedef struct BambooItemConsume {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t hand;
+    int32_t item;
+    int32_t count;
+} BambooItemConsume;
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)

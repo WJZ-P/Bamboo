@@ -4,6 +4,34 @@ macro_rules! records {
             ABI_MAJOR: u16 = 0);
         number!(/// 实验期要求完全相同的小版本 / Exact-match experimental minor version.
             ABI_MINOR: u16 = 3);
+        number!(/// 切换手持格 / HeldSlotChange.
+            HELD_SLOT_CHANGE: u16 = 38);
+        record!(/// 切换手持格 / HeldSlotChange.
+            HeldSlotChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 原快捷格 / Previous hotbar slot.
+                previous: u8,
+                /// 新快捷格 / Requested hotbar slot.
+                proposed: u8,
+            });
+        number!(/// 完成消耗 / ItemConsume.
+            ITEM_CONSUME: u16 = 39);
+        record!(/// 完成消耗 / ItemConsume.
+            ItemConsume {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 使用的手 / Hand.
+                hand: u8,
+                /// 物品编号 / Item ID.
+                item: i32,
+                /// 使用前数量 / Stack count before use.
+                count: i32,
+            });
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);

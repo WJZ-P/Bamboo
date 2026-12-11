@@ -118,3 +118,7 @@ record_layout!(WeatherChange; header: EventHeader, dimension: Handle, previous: 
 record_layout!(TimeJump; header: EventHeader, dimension: Handle, previous: i64, time: i64);
 record_layout!(WorldSave; header: EventHeader, game_tick: i64, reason: u8, flush: u8);
 record_layout!(DatapackReload; header: EventHeader, previous: u64, generation: u64);
+
+record_layout!(HeldSlotChange; header: EventHeader, player: Handle, previous: u8, proposed: u8);
+
+record_layout!(ItemConsume; header: EventHeader, player: Handle, hand: u8, item: i32, count: i32);

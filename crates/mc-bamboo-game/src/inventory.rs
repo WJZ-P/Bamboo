@@ -549,6 +549,11 @@ fn count_is_valid(stack: &ItemStack) -> bool {
 pub(crate) fn on_set_carried_item(region: &mut Region, id: PlayerId, slot: i16) {
     match usize::try_from(slot) {
         Ok(index) if index < HOTBAR_SIZE => {
+            if region.hook_mask & (1 << mc_bamboo_plugin::abi::HELD_SLOT_CHANGE) != 0
+                && refuse_selected(region, id, index as u8)
+            {
+                return;
+            }
             let stop_main_use = region.players.get(&id).is_some_and(|player| {
                 usize::from(player.inventory.selected) != index
                     && (player
@@ -952,11 +957,55 @@ pub(crate) fn on_pick_item_from_block(
         block_items::add_block_data(region, pos, &mut stack);
     }
 
+    pick(region, id, &stack);
+}
+
+#[cold]
+#[inline(never)]
+fn refuse_selected(region: &mut Region, id: PlayerId, proposed: u8) -> bool {
+    let Some(player) = region.players.get(&id) else {
+        return false;
+    };
+    if crate::plugin::held_slot_change(&mut region.plugins, region.global.time.0, player, proposed)
+    {
+        region.links.send(
+            id,
+            &SetHeldSlot {
+                slot: i32::from(player.inventory.selected),
+            },
+        );
+        return true;
+    }
+    false
+}
+
+pub(crate) fn pick(region: &mut Region, id: PlayerId, stack: &ItemStack) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
     let infinite_materials = player.game_mode == GameMode::Creative;
-    let changed = player.inventory.pick(&stack, infinite_materials);
+    let changed = if region.hook_mask & (1 << mc_bamboo_plugin::abi::HELD_SLOT_CHANGE) != 0 {
+        let mut proposed = player.inventory.clone();
+        let changed = proposed.pick(stack, infinite_materials);
+        if crate::plugin::held_slot_change(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            proposed.selected,
+        ) {
+            region.links.send(
+                id,
+                &SetHeldSlot {
+                    slot: i32::from(player.inventory.selected),
+                },
+            );
+            return;
+        }
+        player.inventory = proposed;
+        changed
+    } else {
+        player.inventory.pick(stack, infinite_materials)
+    };
     let slot = i32::from(player.inventory.selected);
     region.links.send(id, &SetHeldSlot { slot });
     for slot in changed {

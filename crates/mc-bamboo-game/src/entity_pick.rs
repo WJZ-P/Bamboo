@@ -12,7 +12,7 @@ use mc_bamboo_data::registries::{attribute, entity_type};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     item::ItemStack,
-    packet::play::{GameMode, SetHeldSlot, TagQuery},
+    packet::play::{GameMode, TagQuery},
 };
 
 use crate::{
@@ -66,18 +66,7 @@ pub(crate) fn on_pick_item_from_entity(
     if stack.is_empty() {
         return;
     }
-    let Some(player) = region.players.get_mut(&id) else {
-        return;
-    };
-    // `hasInfiniteMaterials`：创造模式。
-    // `hasInfiniteMaterials`: creative mode.
-    let infinite_materials = player.game_mode == GameMode::Creative;
-    let changed = player.inventory.pick(&stack, infinite_materials);
-    let slot = i32::from(player.inventory.selected);
-    region.links.send(id, &SetHeldSlot { slot });
-    for slot in changed {
-        inventory::send_slot(player, &mut region.links, slot);
-    }
+    inventory::pick(region, id, &stack);
 }
 
 fn profile_message(

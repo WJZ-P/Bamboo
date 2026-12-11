@@ -72,6 +72,8 @@ fn dispatch_bench() {
         entity_type: 8,
         ..Default::default()
     };
+    measure!(HeldSlotChange, previous: black_box(1), proposed: black_box(1));
+    measure!(ItemConsume, hand: black_box(1), item: black_box(1), count: black_box(1));
     measure!(EntitySpawn, subject: black_box(subject), reason: black_box(abi::SPAWN_NATURAL));
     measure!(EntityRemove, subject: black_box(subject), reason: black_box(abi::REMOVE_DESPAWN));
     measure!(EntityHurt, subject: black_box(subject), damage_type: black_box(1), amount: black_box(2.0), attacker: black_box(8), attacker_uuid: black_box(abi::Uuid::default()));

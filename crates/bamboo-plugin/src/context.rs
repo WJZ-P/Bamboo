@@ -479,6 +479,10 @@ pub enum EventData<'a> {
     FoodChange(abi::FoodChange),
     /// 经验变化 / ExperienceChange.
     ExperienceChange(abi::ExperienceChange),
+    /// 切换手持格 / HeldSlotChange.
+    HeldSlotChange(abi::HeldSlotChange),
+    /// 完成消耗 / ItemConsume.
+    ItemConsume(abi::ItemConsume),
     /// 点击物品栏 / InventoryClick.
     InventoryClick(abi::InventoryClick),
     /// 打开容器 / ContainerOpen.
@@ -655,6 +659,14 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::EXPERIENCE_CHANGE => {
             let e = record!(abi::ExperienceChange);
             (e.player, EventData::ExperienceChange(e))
+        }
+        abi::HELD_SLOT_CHANGE => {
+            let e = record!(abi::HeldSlotChange);
+            (e.player, EventData::HeldSlotChange(e))
+        }
+        abi::ITEM_CONSUME => {
+            let e = record!(abi::ItemConsume);
+            (e.player, EventData::ItemConsume(e))
         }
         abi::INVENTORY_CLICK => {
             let e = record!(abi::InventoryClick);

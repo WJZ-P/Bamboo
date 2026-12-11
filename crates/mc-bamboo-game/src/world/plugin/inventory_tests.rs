@@ -15,6 +15,8 @@ struct Listener(Api);
 impl Plugin for Listener {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         for kind in [
+            abi::HELD_SLOT_CHANGE,
+            abi::ITEM_CONSUME,
             abi::INVENTORY_CLICK,
             abi::CONTAINER_OPEN,
             abi::CONTAINER_CLOSE,
@@ -34,6 +36,8 @@ impl Plugin for Listener {
     }
     fn on_event(&self, e: &mut Event<'_>, kind: u64) -> Result<(), Status> {
         let (a, b, deny) = match e.data {
+            EventData::HeldSlotChange(v) => (i32::from(v.previous), i32::from(v.proposed), true),
+            EventData::ItemConsume(v) => (v.item, v.count, true),
             EventData::ContainerOpen(v) => (v.menu_type, 0, v.menu_type == menu::CRAFTING),
             EventData::ContainerClose(v) => {
                 e.set_cancelled(true);
@@ -79,6 +83,33 @@ fn inventory_events_preserve_the_cursor_slots_and_ground_stack_on_refusal() {
         }
         h.world.install_plugins(loader.freeze().unwrap(), true);
         let c = h.join_and_settle("Guest");
+        h.request(&c, PlayRequest::SetCarriedItem { slot: 1 });
+        h.tick();
+        assert_eq!(h.player(&c).inventory.selected, 0);
+        assert!(
+            c.take_frames()
+                .iter()
+                .any(|f| f.id == clientbound::SET_HELD_SLOT)
+        );
+        {
+            let p = h.player_region(&c).players.get_mut(&c.id).unwrap();
+            p.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+            p.inventory.slots[36] = ItemStack::new(items::MILK_BUCKET, 1);
+        }
+        h.request(
+            &c,
+            PlayRequest::UseItem {
+                hand: Hand::Main,
+                sequence: 1,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        for _ in 0..35 {
+            h.tick();
+        }
+        assert!(h.player(&c).use_item.is_none());
+        assert_eq!(h.player(&c).inventory.slots[36].item, items::MILK_BUCKET);
         let feet = BlockPos::containing(h.player(&c).position());
         h.player_region(&c)
             .players
@@ -160,6 +191,8 @@ fn inventory_events_preserve_the_cursor_slots_and_ground_stack_on_refusal() {
         );
         let log = std::mem::take(&mut *EVENTS.lock().unwrap());
         for e in [
+            (abi::HELD_SLOT_CHANGE, 0, 1),
+            (abi::ITEM_CONSUME, items::MILK_BUCKET, 1),
             (abi::CONTAINER_OPEN, menu::CRAFTING, 0),
             (abi::CONTAINER_OPEN, menu::GENERIC_9X3, 0),
             (abi::CONTAINER_CLOSE, cid, 0),

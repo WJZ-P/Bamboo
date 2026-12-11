@@ -599,6 +599,18 @@ pub(crate) fn complete(
     let Ok(patch) = ComponentPatch::from_opaque(&stack) else {
         return true;
     };
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_CONSUME) != 0
+        && crate::plugin::item_consume(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            hand,
+            &stack,
+        )
+    {
+        crate::inventory::sync_after_consume(region, id);
+        return false;
+    }
     // `FoodData.eat(nutrition, saturation)`。
     if let Some(ComponentValue::Food {
         nutrition,
