@@ -468,6 +468,27 @@ pub fn attribute_modifiers(effect: i32, amplifier: i32) -> Vec<(i32, Modifier)> 
     )]
 }
 
+/// `MobEffectUtil.hasWaterBreathing`：水下呼吸、潮涌能量、鹦鹉螺之息任一项。
+///
+/// `MobEffectUtil.hasWaterBreathing`: water breathing, conduit power or breath of the
+/// nautilus.
+pub fn has_water_breathing(effects: &EffectMap) -> bool {
+    effects.has(mob_effect::WATER_BREATHING)
+        || effects.has(mob_effect::CONDUIT_POWER)
+        || effects.has(mob_effect::BREATH_OF_THE_NAUTILUS)
+}
+
+/// `MobEffectUtil.shouldEffectsRefillAirsupply`：只有鹦鹉螺之息（没有水下呼吸和潮涌能量）
+/// 时在水里只停住氧气、不补。
+///
+/// `MobEffectUtil.shouldEffectsRefillAirsupply`: breath of the nautilus alone (without
+/// water breathing or conduit power) only holds the air under water instead of refilling it.
+pub fn effects_refill_air(effects: &EffectMap) -> bool {
+    !effects.has(mob_effect::BREATH_OF_THE_NAUTILUS)
+        || effects.has(mob_effect::WATER_BREATHING)
+        || effects.has(mob_effect::CONDUIT_POWER)
+}
+
 /// 官方 `MobEffect.isInstantaneous()`：`instant_health` / `instant_damage` /
 /// `saturation`。
 ///

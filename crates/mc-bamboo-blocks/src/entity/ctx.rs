@@ -641,6 +641,11 @@ pub struct TargetEffects {
     ///
     /// The `HERO_OF_THE_VILLAGE` amplifier, `None` without the effect.
     pub hero_of_the_village: Option<i32>,
+    /// 有没有 `BREATH_OF_THE_NAUTILUS`，鹦鹉螺给骑手续效果时读。
+    ///
+    /// Whether `BREATH_OF_THE_NAUTILUS` is active, read when a nautilus refreshes it on
+    /// its rider.
+    pub breath_of_the_nautilus: bool,
 }
 
 impl TargetEffects {
@@ -656,6 +661,7 @@ impl TargetEffects {
             hero_of_the_village: effects
                 .get(mob_effect::HERO_OF_THE_VILLAGE)
                 .map(|instance| instance.amplifier),
+            breath_of_the_nautilus: effects.has(mob_effect::BREATH_OF_THE_NAUTILUS),
         }
     }
 }
@@ -2311,14 +2317,18 @@ pub enum Command {
         amount: f32,
         on_hit: Option<super::mob::effects::EffectInstance>,
     },
-    /// `LivingEntity.addEffect` 对玩家：洞穴蜘蛛打中玩家后的中毒。
+    /// `LivingEntity.addEffect` 对玩家：洞穴蜘蛛打中玩家后的中毒。`ambient` 是
+    /// `MobEffectInstance` 的同名参数（鹦鹉螺给骑手的鹦鹉螺之息是环境效果）。
     ///
     /// `LivingEntity.addEffect` on a player: the cave spider's poison after a hit.
+    /// `ambient` is the `MobEffectInstance` flag (a nautilus gives its rider an ambient
+    /// breath of the nautilus).
     AddPlayerEffect {
         target: EntityUid,
         effect: i32,
         duration: i32,
         amplifier: i32,
+        ambient: bool,
     },
     /// `ElderGuardian.customServerAiStep`：给挂上挖掘疲劳的玩家发
     /// `GUARDIAN_ELDER_EFFECT` 游戏事件包。
@@ -3862,11 +3872,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             effect,
             duration,
             amplifier,
+            ambient,
         } => {
-            world.give_player_effect(
-                target,
-                super::mob::effects::EffectInstance::with_amplifier(effect, duration, amplifier),
-            );
+            let mut instance =
+                super::mob::effects::EffectInstance::with_amplifier(effect, duration, amplifier);
+            instance.ambient = ambient;
+            world.give_player_effect(target, instance);
         }
         Command::GuardianElderEffect { target, silent } => {
             world.push_effect(crate::Effect::GuardianElderEffect { target, silent });

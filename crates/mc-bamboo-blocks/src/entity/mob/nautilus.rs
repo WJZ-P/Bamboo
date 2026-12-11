@@ -257,11 +257,52 @@ pub fn execute_riders_jump(me: &mut Entity, mob: &mut Mob, scale: f32, pitch: f3
     living::play_sound(me, mob, dash_sound(mob.mob_type, me.in_water), 1.0, 1.0);
 }
 
-/// `AbstractNautilus.tick` 里的冲刺冷却与气泡（气泡是客户端粒子，这里只取随机数
-/// 保持实体随机源一致）。
+/// `applyEffects` 给骑手的鹦鹉螺之息：3 秒、0 级、环境效果、显示粒子和图标。
 ///
-/// The dash cooldown and bubbles in `AbstractNautilus.tick`: bubbles are client
-/// particles, so only the entity random draws are reproduced here.
+/// The breath of the nautilus `applyEffects` gives the rider: 3 seconds, amplifier 0,
+/// ambient, with particles and an icon.
+const RIDER_BREATH_TICKS: i32 = 60;
+
+/// `applyEffects` 每隔多少游戏刻给已经有效果的骑手续一次。
+///
+/// How often, in game ticks, `applyEffects` refreshes a rider who already has it.
+const RIDER_BREATH_PERIOD: i64 = 40;
+
+/// `AbstractNautilus.applyEffects`：第一个乘客是玩家时，没有鹦鹉螺之息、或者游戏时间是
+/// 40 的倍数，就给它加 60 刻的鹦鹉螺之息（不看在不在水里）。
+///
+/// `AbstractNautilus.applyEffects`: when the first passenger is a player, give it 60 ticks
+/// of breath of the nautilus if it lacks the effect or the game time is a multiple of 40
+/// (whether or not anyone is in water).
+pub fn apply_effects(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    let Some(&rider) = me.passengers.first() else {
+        return;
+    };
+    let Some(view) = ctx.player(rider) else {
+        return;
+    };
+    if view.effects.breath_of_the_nautilus
+        && ctx.blocks().game_time().rem_euclid(RIDER_BREATH_PERIOD) != 0
+    {
+        return;
+    }
+    ctx.emit(
+        super::super::ctx::Command::AddPlayerEffect {
+            target: rider,
+            effect: mc_bamboo_data::registries::mob_effect::BREATH_OF_THE_NAUTILUS,
+            duration: RIDER_BREATH_TICKS,
+            amplifier: 0,
+            ambient: true,
+        },
+        me,
+    );
+}
+
+/// `AbstractNautilus.tick` 里 `applyEffects` 之后的冲刺冷却与气泡（气泡是客户端粒子，
+/// 这里只取随机数保持实体随机源一致）。
+///
+/// The dash cooldown and bubbles after `applyEffects` in `AbstractNautilus.tick`: bubbles
+/// are client particles, so only the entity random draws are reproduced here.
 pub fn tick(me: &mut Entity, mob: &mut Mob) {
     if mob.nautilus.dashing && mob.nautilus.dash_cooldown < 35 {
         mob.nautilus.dashing = false;
@@ -642,5 +683,107 @@ mod tests {
         crate::entity::mob::tame::set_tame(&mut mob, true, false);
         assert!(can_use_slot(&mob, EquipmentSlot::Saddle));
         assert!(can_use_slot(&mob, EquipmentSlot::Body));
+    }
+}
+
+#[cfg(test)]
+mod rider_tests {
+    use mc_bamboo_data::registries::mob_effect;
+
+    use super::*;
+    use crate::{
+        BlockTicks, Effect,
+        entity::{EntityUid, ctx::PlayerView},
+        testing::TestLevel,
+    };
+
+    const RIDER: EntityUid = 41;
+
+    fn rider(breath: bool) -> PlayerView {
+        PlayerView {
+            uid: RIDER,
+            uuid: None,
+            fall_flying: false,
+            main_arm_right: true,
+            position: Vec3::new(0.5, 65.0, 0.5),
+            delta: Vec3::default(),
+            width: 0.6,
+            height: 1.8,
+            eye_height: 1.62,
+            health: 20.0,
+            look_direction: Vec3::default(),
+            gaze_disguise: false,
+            piglin_safe_armor: false,
+            alive: true,
+            spectator: false,
+            creative: false,
+            flying: false,
+            explosion_knockback_resistance: 0.0,
+            game_mode: 0,
+            mining_fatigue: None,
+            sneaking: false,
+            sprinting: false,
+            swimming: false,
+            invisible: false,
+            armor_cover: 0.0,
+            main_hand: 0,
+            off_hand: 0,
+            team: None,
+            yaw: 0.0,
+            pitch: 0.0,
+            combat: Default::default(),
+            effects: crate::entity::ctx::TargetEffects {
+                breath_of_the_nautilus: breath,
+                ..Default::default()
+            },
+            shoulder_left: None,
+            shoulder_right: None,
+        }
+    }
+
+    /// 在 `time` 这一刻跑一次 `applyEffects`，返回给骑手的效果包。
+    fn breaths(time: i64, breath: bool, passenger: Option<EntityUid>) -> Vec<Effect> {
+        let mut level = TestLevel::new();
+        level.players.push(rider(breath));
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(time);
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut nautilus = Entity::by_mob_type(MobType::Nautilus, Vec3::new(0.5, 64.0, 0.5));
+        nautilus.passengers.extend(passenger);
+        {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, nautilus.id);
+            apply_effects(&mut nautilus, &mut ctx);
+        }
+        world
+            .into_effects()
+            .into_iter()
+            .filter(|effect| matches!(effect, Effect::PlayerEffect { .. }))
+            .collect()
+    }
+
+    /// 骑手没有效果时当刻就给 60 刻、0 级、环境、带粒子和图标的鹦鹉螺之息。
+    #[test]
+    fn a_rider_without_the_effect_gets_breath_at_once() {
+        assert_eq!(
+            breaths(7, false, Some(RIDER)),
+            vec![Effect::PlayerEffect {
+                target: RIDER,
+                effect: mob_effect::BREATH_OF_THE_NAUTILUS,
+                duration: 60,
+                amplifier: 0,
+                ambient: true,
+                visible: true,
+                show_icon: true,
+            }]
+        );
+    }
+
+    /// 已经有效果的骑手只在游戏时间是 40 的倍数时续；没有乘客或乘客不是玩家什么都不做。
+    #[test]
+    fn a_rider_with_the_effect_is_refreshed_every_forty_ticks() {
+        assert!(breaths(7, true, Some(RIDER)).is_empty());
+        assert_eq!(breaths(80, true, Some(RIDER)).len(), 1);
+        assert!(breaths(80, false, None).is_empty());
+        assert!(breaths(80, false, Some(RIDER + 1)).is_empty());
     }
 }

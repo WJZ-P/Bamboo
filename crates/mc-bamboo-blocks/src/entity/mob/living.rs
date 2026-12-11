@@ -279,9 +279,11 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.mob_type.climbs_walls() && !me.removed {
         super::spider::tick(me, mob);
     }
-    // `AbstractNautilus.tick` 在 `super.tick()` 之后：冲刺冷却、气泡取数。
-    // `AbstractNautilus.tick` runs after `super.tick()`: dash cooldown and bubbles.
+    // `AbstractNautilus.tick` 在 `super.tick()` 之后：给骑手续鹦鹉螺之息、冲刺冷却、气泡取数。
+    // `AbstractNautilus.tick` runs after `super.tick()`: the rider's breath of the
+    // nautilus, the dash cooldown and bubbles.
     if super::nautilus::is_nautilus(mob.mob_type) && !me.removed {
+        super::nautilus::apply_effects(me, ctx);
         super::nautilus::tick(me, mob);
     }
     // `tickHeadTurn` → `Mob` 改成 `BodyRotationControl.clientTick`。
@@ -1005,18 +1007,18 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
                 .block_state(eye)
                 .is(mc_bamboo_data::blocks::BUBBLE_COLUMN)
         {
-            // `#undead` 和水生生物都在 `#can_breathe_under_water` 里，水呼吸效果同理不消耗
-            // 空气，反而按官方补气；海豚 / 美西螈的最大氧气和补气方式按类型分派。
-            // `#undead` and aquatic mobs are in `#can_breathe_under_water`, and the
-            // water-breathing effect refills air as vanilla does; dolphins and axolotls
-            // override the max and refill by kind.
+            // `#undead` 和水生生物都在 `#can_breathe_under_water` 里；`hasWaterBreathing`
+            // 的三种效果同样不耗空气。不耗空气时按 `shouldEffectsRefillAirsupply` 补气
+            // （只有鹦鹉螺之息就停住不补）；海豚 / 美西螈的最大氧气和补气方式按类型分派。
+            // `#undead` and aquatic mobs are in `#can_breathe_under_water`; the three
+            // `hasWaterBreathing` effects also spare the air. Without air loss the air refills
+            // per `shouldEffectsRefillAirsupply` (breath of the nautilus alone holds it);
+            // dolphins and axolotls override the max and refill by kind.
             let can_breathe = mob.mob_type.can_breathe_under_water()
-                || mob
-                    .effects
-                    .has(mc_bamboo_data::registries::mob_effect::WATER_BREATHING);
+                || super::effects::has_water_breathing(&mob.effects);
             let max_air = mob.mob_type.max_air_supply();
             if can_breathe {
-                if mob.air_supply < max_air {
+                if mob.air_supply < max_air && super::effects::effects_refill_air(&mob.effects) {
                     mob.air_supply = mob.mob_type.increase_air_supply(mob.air_supply);
                 }
             } else {
@@ -3808,6 +3810,72 @@ mod wither_immunity_tests {
             assert_eq!(add_effect(mob, effect.clone()), taken, "{kind:?}");
             assert_eq!(mob.effects.has(effect.effect), taken, "{kind:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod water_breathing_tests {
+    use mc_bamboo_core::{BlockPos, Vec3};
+    use mc_bamboo_data::{blocks, registries::mob_effect};
+
+    use crate::{
+        BlockState, BlockTicks, World,
+        entity::{
+            Entity,
+            mob::{MobType, effects::EffectInstance},
+        },
+        testing::TestLevel,
+    };
+
+    /// 一头不动的猪泡在水里，挂上 `effects` 从 100 点氧气起跑一刻，返回剩下的氧气。
+    fn air_after_one_tick(effects: &[i32]) -> i32 {
+        let mut level = TestLevel::new();
+        for x in -2..=2 {
+            for y in 63..=67 {
+                for z in -2..=2 {
+                    level.set(BlockPos::new(x, y, z), BlockState(blocks::WATER));
+                }
+            }
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut pig = Entity::by_mob_type(MobType::Pig, Vec3::new(0.5, 64.0, 0.5));
+        pig.with_mob(|_, mob| {
+            mob.no_ai = true;
+            mob.air_supply = 100;
+            for &effect in effects {
+                assert!(super::add_effect(mob, EffectInstance::new(effect, 100)));
+            }
+        });
+        let pig = world.spawn_entity(pig);
+        world.tick_entities();
+        world
+            .entity(pig)
+            .and_then(|entity| Some(entity.kind.mob()?.air_supply))
+            .expect("猪还在")
+    }
+
+    /// `MobEffectUtil.hasWaterBreathing` 的三种效果都不耗氧气；不耗时补不补看
+    /// `shouldEffectsRefillAirsupply`：只有鹦鹉螺之息就停在原处。
+    ///
+    /// All three `hasWaterBreathing` effects spare the air; whether it refills follows
+    /// `shouldEffectsRefillAirsupply`, so breath of the nautilus alone holds it.
+    #[test]
+    fn every_water_breathing_effect_spares_the_air() {
+        assert_eq!(air_after_one_tick(&[]), 99);
+        assert_eq!(air_after_one_tick(&[mob_effect::WATER_BREATHING]), 104);
+        assert_eq!(air_after_one_tick(&[mob_effect::CONDUIT_POWER]), 104);
+        assert_eq!(
+            air_after_one_tick(&[mob_effect::BREATH_OF_THE_NAUTILUS]),
+            100
+        );
+        assert_eq!(
+            air_after_one_tick(&[
+                mob_effect::BREATH_OF_THE_NAUTILUS,
+                mob_effect::CONDUIT_POWER
+            ]),
+            104
+        );
     }
 }
 

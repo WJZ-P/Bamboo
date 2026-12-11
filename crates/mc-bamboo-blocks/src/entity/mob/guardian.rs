@@ -547,6 +547,7 @@ pub fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entit
                     effect: mc_bamboo_data::registries::mob_effect::MINING_FATIGUE,
                     duration: 6000,
                     amplifier: 2,
+                    ambient: false,
                 },
                 me,
             );
