@@ -23,6 +23,15 @@ pub(super) fn targets(region: &Region, entity: Target, relation: &str) -> Vec<Ta
 fn single(region: &Region, entity: Target, relation: &str) -> Option<Target> {
     let uid = match entity {
         Target::Player(id) if relation == "vehicle" => region.players.get(&id)?.riding.vehicle?,
+        // 玩家是 `Attackable`：`getLastAttacker` 是 100 刻内的 `lastHurtByMob`。
+        // A player is `Attackable`: `getLastAttacker` is `lastHurtByMob` within 100 ticks.
+        Target::Player(id) if relation == "attacker" => {
+            let player = region.players.get(&id)?;
+            player
+                .combat_memory
+                .view(player.entity_ticks)
+                .last_hurt_by_mob?
+        }
         Target::Player(_) => return None,
         Target::World(uid) => return world_relation(region, uid, relation),
     };
@@ -179,6 +188,28 @@ mod tests {
     use mc_bamboo_core::Vec3;
 
     use super::*;
+
+    /// 玩家被打以后 `on attacker` 是打它的实体，100 刻后忘掉。
+    ///
+    /// After a player is hurt, `on attacker` is the entity that hit it, forgotten after
+    /// 100 ticks.
+    #[test]
+    fn a_player_remembers_its_attacker_for_a_hundred_ticks() {
+        use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+        let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        let zombie = region.entities.spawn(Entity::zombie(Vec3::default()));
+        let mut source = DamageSource::environment(DamageKind::MobAttack);
+        source.attacker = Some(zombie);
+        let player = region.players.get_mut(&id).unwrap();
+        let now = player.entity_ticks;
+        player.combat_memory.record_hurt(&source, now);
+        assert_eq!(
+            targets(&region, Target::Player(id), "attacker"),
+            [Target::World(zombie)]
+        );
+        region.players.get_mut(&id).unwrap().entity_ticks = now + 101;
+        assert_eq!(targets(&region, Target::Player(id), "attacker"), []);
+    }
 
     #[test]
     fn player_and_boat_resolve_both_sides_of_riding() {
