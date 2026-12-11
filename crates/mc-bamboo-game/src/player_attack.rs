@@ -2306,34 +2306,57 @@ fn collect_sweep_targets(
             + (position.z - player_position.z).powi(2)
             < 9.0
     };
+    // `this.isAlliedTo(candidate)` 的两份事实：攻击者的队伍和 UUID。
+    // The attacker's team and UUID behind `this.isAlliedTo(candidate)`.
+    let attacker_player = region.players.get(&attacker);
+    let attacker_team =
+        attacker_player.and_then(|player| region.global.scoreboard.team_index_of(&player.name));
+    let attacker_uuid = attacker_player.map(|player| *player.uuid.as_bytes());
     let mut out: Vec<SweepTarget> = Vec::new();
     region
         .entities
         .for_each_row_by_home_section(area, None, &mut |row| {
             let public = &row.public;
-            if matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
-                && !public.removed
-                && public.uid != main_target
-                && public.uid != attacker.0
-                && within_reach(public.position)
+            let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
+                return;
+            };
+            if public.removed
+                || public.uid == main_target
+                || public.uid == attacker.0
+                // `!(entity instanceof ArmorStand armorStand && armorStand.isMarker())`。
+                || (mob.mob_type == MobType::ArmorStand && mob.armor_stand.is_marker())
+                || !within_reach(public.position)
             {
-                out.push(SweepTarget {
-                    id: public.uid,
-                    entity_type: public.kind.entity_type(),
-                    is_player: false,
-                });
+                return;
             }
+            // `!this.isAlliedTo(entity)`：同队，或攻击者驯服的宠物（`considersEntityAsAlly`）；
+            // 驯服动物自己没队时用主人的队。
+            // `!this.isAlliedTo(entity)`: the same team, or a pet the attacker tamed
+            // (`considersEntityAsAlly`); a tamed animal without a team uses its owner's.
+            let tame = mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0;
+            let candidate_team = mob_team_index(region, &public.uuid, mob, tame);
+            if (attacker_team.is_some() && candidate_team == attacker_team)
+                || (tame && mob.owner == attacker_uuid)
+            {
+                return;
+            }
+            out.push(SweepTarget {
+                id: public.uid,
+                entity_type: public.kind.entity_type(),
+                is_player: false,
+            });
         });
-    // `getEntitiesOfClass(LivingEntity.class, ...)` 也包含玩家。官方没有队伍，
-    // 所以除了攻击者本人没有别的排除。
+    // `getEntitiesOfClass(LivingEntity.class, ...)` 也包含玩家，同队的照样跳过。
     //
-    // `getEntitiesOfClass(LivingEntity.class, ...)` includes players too. There
-    // are no teams, so nothing but the attacker itself is excluded.
+    // `getEntitiesOfClass(LivingEntity.class, ...)` includes players too; teammates are
+    // skipped the same way.
     for player in region.players.values() {
         let bounds = player.bounding_box();
         let position = player.position();
         if player.id == attacker
             || player.id.0 == main_target
+            || (attacker_team.is_some()
+                && region.global.scoreboard.team_index_of(&player.name) == attacker_team)
             || !area.intersects_coords(
                 bounds.min_x,
                 bounds.min_y,
@@ -4604,6 +4627,86 @@ mod tests {
             .map(|target| target.id)
             .collect();
         assert_eq!(hits, [3, first_mob, 2, middle_mob, 1, last_mob]);
+    }
+
+    /// `Player.doSweepAttack` 的候选排除盟友（同队，或攻击者驯服的宠物）和标记盔甲架，
+    /// 普通盔甲架、别人的狼、不同队的玩家照样挨横扫。
+    ///
+    /// `Player.doSweepAttack` candidates leave out allies (the same team, or a pet the attacker
+    /// tamed) and marker armour stands; a plain stand, someone else's wolf and a player of
+    /// another team are still swept.
+    #[test]
+    fn sweep_targets_skip_allies_and_marker_stands() {
+        use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+
+        let mut region = Region::new(2, 20, false);
+        let attacker_uuid = uuid::Uuid::from_u128(1);
+        let position = Vec3::new(0.5, 64.0, 0.5);
+        let target_position = Vec3::new(0.5, 64.0, 2.0);
+        let near = Vec3::new(1.2, 64.0, 2.0);
+        let main = region
+            .entities
+            .spawn(Entity::by_mob_type(MobType::Cow, target_position));
+        let mut marker = Entity::by_mob_type(MobType::ArmorStand, near);
+        marker.with_mob(|_, mob| mob.armor_stand.set_marker(true));
+        region.entities.spawn(marker);
+        let stand = region
+            .entities
+            .spawn(Entity::by_mob_type(MobType::ArmorStand, near));
+        let pet = |owner: u128| {
+            let mut wolf = Entity::by_mob_type(MobType::Wolf, near);
+            wolf.with_mob(|_, mob| {
+                mc_bamboo_blocks::entity::mob::tame::set_tame(mob, true, false);
+                mob.tame.owner = Some(*uuid::Uuid::from_u128(owner).as_bytes());
+            });
+            wolf
+        };
+        region.entities.spawn(pet(1));
+        let stranger_pet = region.entities.spawn(pet(9));
+        let teammate_cow = region
+            .entities
+            .spawn(Entity::by_mob_type(MobType::Cow, near));
+        let teammate_uuid = region
+            .entities
+            .get(teammate_cow)
+            .map(|cow| uuid::Uuid::from_bytes(cow.uuid).to_string())
+            .expect("牛在");
+        for (id, uuid) in [
+            (1, attacker_uuid),
+            (2, uuid::Uuid::from_u128(2)),
+            (3, uuid::Uuid::from_u128(3)),
+        ] {
+            let player = Player::new(
+                PlayerId(id),
+                uuid,
+                format!("Player{id}"),
+                GameMode::Survival,
+                mc_bamboo_protocol::packet::play::ClientInformation::default(),
+                if id == 1 { position } else { near },
+            );
+            region.insert_player(player);
+        }
+        {
+            let board = std::sync::Arc::make_mut(&mut region.global.scoreboard);
+            board.insert_team("Player1", 0);
+            board.insert_team("Player2", 0);
+            board.insert_team(&teammate_uuid, 0);
+            board.insert_team("Player3", 1);
+        }
+        let target = TargetInfo {
+            position: target_position,
+            entity_type: mc_bamboo_data::registries::entity_type::COW,
+            is_living: true,
+            health: 10.0,
+            dimensions: (0.9, 1.4),
+            enemy: None,
+            vehicle: false,
+        };
+        let hits: Vec<_> = collect_sweep_targets(&region, PlayerId(1), main, &target, position)
+            .into_iter()
+            .map(|target| target.id)
+            .collect();
+        assert_eq!(hits, [stand, stranger_pet, 3]);
     }
 
     #[test]
