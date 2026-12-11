@@ -342,6 +342,10 @@ pub(crate) struct Shared {
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
     pub(crate) config: ServerConfig,
+    /// 开服时读好的行为准则，空的时候配置阶段不发。
+    ///
+    /// The code of conduct read at startup; empty means configuration sends none.
+    pub(crate) code_of_conduct: crate::code_of_conduct::CodeOfConducts,
     /// 运行中可改的连接层设置。 / Connection-layer settings that can change while running.
     pub(crate) live: crate::live::LiveSettings,
     /// 开了管理服务器时它的通知中心。 / The management server's hub when it is enabled.
@@ -760,6 +764,12 @@ pub enum StartError {
     /// The management server cannot be set up; vanilla fails to start then too.
     #[error(transparent)]
     Management(#[from] crate::management::ManagementStartError),
+    /// 打开了行为准则却读不了它的目录，官方此时也起不来。
+    ///
+    /// The code of conduct is enabled but its folder cannot be read; vanilla fails to start
+    /// then too.
+    #[error(transparent)]
+    CodeOfConduct(#[from] crate::code_of_conduct::CodeOfConductError),
 }
 
 impl Server {
@@ -784,6 +794,13 @@ impl Server {
             .clone()
             .map(crate::management::Hub::new)
             .transpose()?;
+        // 官方 `DedicatedServer` 的构造函数读行为准则，在管理服务器之后。
+        // Vanilla's `DedicatedServer` constructor reads the code of conduct, after the
+        // management server.
+        let code_of_conduct = match &config.code_of_conduct_directory {
+            Some(dir) => crate::code_of_conduct::CodeOfConducts::read(dir)?,
+            None => crate::code_of_conduct::CodeOfConducts::default(),
+        };
         let responses = PreEncodedResponses::new(&config)?;
         let profile_keys = Arc::new(ServiceProfileKeys::empty());
         let (keys_ready, _) = watch::channel(false);
@@ -825,6 +842,7 @@ impl Server {
             live: crate::live::LiveSettings::new(&config),
             management,
             admin_messages: messages.clone(),
+            code_of_conduct,
             config,
             responses,
             admin: RwLock::new(Arc::new(snapshot.clone())),

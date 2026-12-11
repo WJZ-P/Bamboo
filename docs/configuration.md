@@ -53,6 +53,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `require-resource-pack` | bool | `false` | 玩家拒绝必需资源包时断开。26.3 服务端收到下载失败回应会结束资源包配置任务 |
 | `bug-report-link` | URI | 空 | 配置阶段发送暂停菜单里的问题报告链接 |
 | `hide-online-players` | bool | `false` | 隐藏服务器列表悬停样本；仍显示在线人数。公开样本最多 12 人，关闭列名的玩家显示为匿名 |
+| `enable-code-of-conduct` | bool | `false` | 进服时在配置阶段给玩家看 `server.properties` 旁边 `codeofconduct/` 目录里的行为准则，玩家同意后才继续。文件名是语言（`en_us.txt`），按玩家语言挑，没有就用 `en_us`，再没有就用第一份；`§` 格式代码会去掉。目录不存在、文件读不了、链到目录外或者两个文件小写后同名时服务端起不来，和官方相同 |
 | `accepts-transfers` | bool | `false` | 接受转移握手时仍经过正常登录验证，进入游戏时跳过 `server_data` |
 | `log-ips` | bool | `true` | 关闭时连接日志把对端地址显示为 `IP hidden` |
 | `max-tick-time` | 长整数 | `60000` | 主控超过下一刻的计划时间达此毫秒数后写崩溃报告并以状态 1 结束进程。非正值关闭；主控仍在推进时，单个岛的卡死由岛检测单独处理 |
@@ -165,7 +166,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘。
   - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
 - **对应的功能 Bamboo 还没有**：
-  `enable-code-of-conduct`（不发行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
+  `text-filtering-config` / `text-filtering-version`（没有文本过滤）、
   `enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
 
 键和值的转义照 Java `Properties.store`（`=`、`:`、

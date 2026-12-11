@@ -173,6 +173,7 @@ const IMPLEMENTED: &[&str] = &[
     "resource-pack-prompt",
     "resource-pack-sha1",
     "hide-online-players",
+    "enable-code-of-conduct",
     "bug-report-link",
     "management-server-enabled",
     "management-server-host",
@@ -223,6 +224,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "resource-pack-prompt",
     "resource-pack-sha1",
     "hide-online-players",
+    "enable-code-of-conduct",
     "bug-report-link",
     "management-server-enabled",
     "management-server-host",
@@ -1352,6 +1354,10 @@ pub struct OfficialConfig {
     ///
     /// `hide-online-players`: the server list gets no online player sample.
     pub hide_online_players: bool,
+    /// `enable-code-of-conduct`：进服时给玩家看 `codeofconduct/` 里的行为准则。
+    ///
+    /// `enable-code-of-conduct`: show the code of conduct in `codeofconduct/` when joining.
+    pub enable_code_of_conduct: bool,
     /// `bug-report-link`：暂停菜单「报告错误」链接，只认 http / https。
     ///
     /// `bug-report-link`: the pause menu "report bug" link; only http / https.
@@ -1446,6 +1452,7 @@ impl Default for OfficialConfig {
             resource_pack_prompt: get("resource-pack-prompt").to_owned(),
             resource_pack_sha1: get("resource-pack-sha1").to_owned(),
             hide_online_players: parse_bool(get("hide-online-players")),
+            enable_code_of_conduct: parse_bool(get("enable-code-of-conduct")),
             bug_report_link: get("bug-report-link").to_owned(),
             management_server_enabled: parse_bool(get("management-server-enabled")),
             management_server_host: get("management-server-host").to_owned(),
@@ -1531,6 +1538,7 @@ impl OfficialConfig {
                 "resource-pack-prompt" => self.resource_pack_prompt.clone(),
                 "resource-pack-sha1" => self.resource_pack_sha1.clone(),
                 "hide-online-players" => self.hide_online_players.to_string(),
+                "enable-code-of-conduct" => self.enable_code_of_conduct.to_string(),
                 "bug-report-link" => self.bug_report_link.clone(),
                 "management-server-enabled" => self.management_server_enabled.to_string(),
                 "management-server-host" => self.management_server_host.clone(),
@@ -1668,6 +1676,7 @@ impl OfficialConfig {
                 "resource-pack-prompt" => config.resource_pack_prompt = value,
                 "resource-pack-sha1" => config.resource_pack_sha1 = value,
                 "hide-online-players" => config.hide_online_players = parse_bool(&value),
+                "enable-code-of-conduct" => config.enable_code_of_conduct = parse_bool(&value),
                 "bug-report-link" => config.bug_report_link = value,
                 "management-server-enabled" => {
                     config.management_server_enabled = parse_bool(&value);
@@ -1761,6 +1770,12 @@ impl OfficialConfig {
         config.resource_pack = self.resource_pack_info();
         config.hide_online_players = self.hide_online_players;
         config.bug_report_link = bug_report_link(&self.bug_report_link);
+        // 官方 `Path.of("codeofconduct")` 相对工作目录，也就是 `server.properties` 所在的目录。
+        // Vanilla `Path.of("codeofconduct")` is relative to the working directory, which
+        // holds `server.properties`.
+        config.code_of_conduct_directory = self
+            .enable_code_of_conduct
+            .then(|| directory.join("codeofconduct"));
         config.management = self.management_settings(directory);
     }
 
@@ -3347,6 +3362,37 @@ mod tests {
             loaded
                 .non_defaults()
                 .contains(&"hide-online-players=true".to_owned())
+        );
+    }
+
+    /// `enable-code-of-conduct`：缺省关；打开后交给运行时的是 `server.properties` 旁边的
+    /// `codeofconduct/` 目录，写回后原样读回。
+    ///
+    /// `enable-code-of-conduct`: off by default; when on, the runtime gets the
+    /// `codeofconduct/` folder next to `server.properties`, and it survives a write back.
+    #[test]
+    fn code_of_conduct_key_points_at_the_folder_next_to_the_properties() {
+        let dir = Temp::new();
+        let off = ConfigFiles::default().to_server_config(dir.path());
+        assert_eq!(off.code_of_conduct_directory, None);
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "enable-code-of-conduct=true\n",
+        )
+        .unwrap();
+        let loaded = read(dir.path()).unwrap();
+        assert!(loaded.official.enable_code_of_conduct);
+        let config = loaded.to_server_config(dir.path());
+        assert_eq!(
+            config.code_of_conduct_directory,
+            Some(dir.path().join("codeofconduct"))
+        );
+        write(dir.path(), &loaded).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), loaded);
+        assert!(
+            loaded
+                .non_defaults()
+                .contains(&"enable-code-of-conduct=true".to_owned())
         );
     }
 

@@ -6,6 +6,7 @@
 //! 这里只有网络：accept、握手、登录、配置、连接任务和出站队列。
 //! 游戏逻辑在世界线程上，见 `mc-bamboo-game`。
 
+mod code_of_conduct;
 mod config;
 pub mod config_files;
 mod connection;
@@ -23,6 +24,7 @@ mod rate;
 mod rcon;
 mod server;
 
+pub use code_of_conduct::CodeOfConductError;
 pub use config::{
     CLIENT_READ_TIMEOUT, DirectorMode, ForwardingMode, MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE,
     ManagementSettings, ResourcePackInfo, ServerConfig,

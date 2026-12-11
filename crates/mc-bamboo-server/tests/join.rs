@@ -775,3 +775,92 @@ async fn shutdown_tells_players_why_they_are_leaving() {
     };
     tokio::join!(shutdown, read);
 }
+
+/// `addOptionalTasks`：标签之后先发行为准则（按玩家语言小写后挑），同意之后才推资源包；
+/// 没打开行为准则时同意包是非法的。
+///
+/// `addOptionalTasks`: after the tags the code of conduct comes first (picked by the player's
+/// language lowercased), and the resource pack is pushed only after accepting; without a code
+/// of conduct the accept packet is illegal.
+#[tokio::test]
+async fn configuration_shows_the_code_of_conduct_before_the_pack() {
+    use configuration::{clientbound as cb, serverbound as sb};
+    let base = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("bamboo-join-conduct-{}", std::process::id()));
+    let dir = base.join("codeofconduct");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("en_us.txt"), "Be kind\n").unwrap();
+    std::fs::write(dir.join("de_de.txt"), "Sei nett\n").unwrap();
+    let pack = mc_bamboo_server::ResourcePackInfo {
+        id: Uuid::from_u128(7),
+        url: "https://example.org/pack".to_owned(),
+        hash: String::new(),
+        required: false,
+        prompt: None,
+    };
+    let server = TestServer::start(ServerConfig {
+        code_of_conduct_directory: Some(dir),
+        resource_pack: Some(pack.clone()),
+        ..small_world()
+    })
+    .await;
+    let mut client = server.connect().await;
+    client.send(&handshake(LOGIN_INTENT)).await;
+    client.send(&hello("Leser")).await;
+    client.read_until(login::clientbound::LOGIN_FINISHED).await;
+    client
+        .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+        .await;
+    // 语言写成大写的 `DE_DE`，官方先小写再查。
+    // The language is upper-case `DE_DE`; vanilla lowercases it before the lookup.
+    let mut information = common::client_information(2);
+    let at = information
+        .windows(5)
+        .position(|window| window == b"en_us")
+        .unwrap();
+    information[at..at + 5].copy_from_slice(b"DE_DE");
+    client.send(&information).await;
+    client.read_until(cb::SELECT_KNOWN_PACKS).await;
+    client.send(&common::official_known_packs()).await;
+    client.read_until(cb::UPDATE_TAGS).await;
+    let conduct = client.read_frame().await;
+    assert_eq!(packet_id(&conduct), cb::CODE_OF_CONDUCT);
+    let mut body = Reader::new(disconnect_body(&conduct));
+    assert_eq!(body.string(32767), Ok("Sei nett"));
+    body.finish().unwrap();
+    client
+        .send(&frame(&[sb::ACCEPT_CODE_OF_CONDUCT as u8]))
+        .await;
+    assert_eq!(
+        packet_id(&client.read_frame().await),
+        cb::RESOURCE_PACK_PUSH
+    );
+    let mut answer = vec![sb::RESOURCE_PACK as u8];
+    answer.extend_from_slice(pack.id.as_bytes());
+    answer.push(0);
+    client.send(&frame(&answer)).await;
+    assert_eq!(
+        packet_id(&client.read_frame().await),
+        cb::FINISH_CONFIGURATION
+    );
+    client.finish_configuration().await;
+    client.read_until(play::clientbound::LOGIN).await;
+    drop(client);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&base);
+
+    let server = TestServer::start(small_world()).await;
+    let mut client = server.connect().await;
+    client.send(&handshake(LOGIN_INTENT)).await;
+    client.send(&hello("Eager")).await;
+    client.read_until(login::clientbound::LOGIN_FINISHED).await;
+    client
+        .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+        .await;
+    client
+        .send(&frame(&[sb::ACCEPT_CODE_OF_CONDUCT as u8]))
+        .await;
+    client.assert_closed_after_reading().await;
+}

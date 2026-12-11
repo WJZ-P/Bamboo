@@ -8,7 +8,7 @@ use mc_bamboo_protocol::{
     frame::append_frame,
     packet::{
         configuration::{
-            ConfigurationDisconnect, ConfigurationKeepAlive, ConfigurationRequest,
+            CodeOfConduct, ConfigurationDisconnect, ConfigurationKeepAlive, ConfigurationRequest,
             ResourcePackAction,
         },
         play::ClientInformation,
@@ -32,6 +32,11 @@ enum Stage {
     ///
     /// `SynchronizeRegistriesTask`: waiting for the client's known packs.
     KnownPacks,
+    /// `ServerCodeOfConductConfigurationTask`：等玩家同意行为准则。
+    ///
+    /// `ServerCodeOfConductConfigurationTask`: waiting for the player to accept the code of
+    /// conduct.
+    CodeOfConduct,
     /// `ServerResourcePackConfigurationTask`：等资源包的最终回应。
     ///
     /// `ServerResourcePackConfigurationTask`: waiting for the final pack answer.
@@ -67,10 +72,10 @@ pub(super) async fn serve(
     let mut ticks = interval_at(Instant::now() + period, period);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        // 只有等资源包时才发心跳：别的步骤都很快，进服总时限兜底。
-        // Keep-alives only while waiting for the pack: the other steps are quick and the
-        // overall limit covers them.
-        let event = if stage == Stage::ResourcePack {
+        // 只有等玩家（行为准则、资源包）时才发心跳：别的步骤都很快，进服总时限兜底。
+        // Keep-alives only while waiting for the player (code of conduct, resource pack):
+        // the other steps are quick and the overall limit covers them.
+        let event = if matches!(stage, Stage::CodeOfConduct | Stage::ResourcePack) {
             tokio::select! {
                 _ = ticks.tick() => Event::Tick,
                 frame = connection.next_frame() => Event::Frame(frame?),
@@ -120,14 +125,28 @@ pub(super) async fn serve(
                 let tags = shared.inbox.configuration_tags();
                 connection.write(tags.configuration()).await?;
                 connection.configuration_tags = Some(tags);
-                connection.write(&shared.responses.after_tags).await?;
-                if shared.config.resource_pack.is_some() {
-                    stage = Stage::ResourcePack;
+                // `addOptionalTasks`：先行为准则，再资源包。
+                // `addOptionalTasks`: the code of conduct first, then the resource pack.
+                if let Some(text) = shared.code_of_conduct.text_for(&client.language) {
+                    let mut frame = Vec::new();
+                    append_frame(&mut frame, &CodeOfConduct { text })?;
+                    connection.write(&frame).await?;
+                    stage = Stage::CodeOfConduct;
                     clock.pause();
                     ticks.reset();
                 } else {
-                    stage = Stage::Finishing;
+                    stage = after_tags(connection, shared, clock, &mut ticks).await?;
                 }
+            }
+            // 官方 `handleAcceptCodeOfConduct` 结束行为准则任务，不在这一步时就是非法的。
+            // Vanilla `handleAcceptCodeOfConduct` finishes the code of conduct task, which is
+            // illegal at any other step.
+            ConfigurationRequest::AcceptCodeOfConduct => {
+                if stage != Stage::CodeOfConduct {
+                    return Err(ConnectionError::UnexpectedPacket);
+                }
+                clock.resume();
+                stage = after_tags(connection, shared, clock, &mut ticks).await?;
             }
             ConfigurationRequest::ClientInformation(information) => client = information,
             // 官方 `ServerCommonPacketListenerImpl.handleResourcePackResponse`：拒绝了必需的
@@ -177,6 +196,26 @@ pub(super) async fn serve(
             ConfigurationRequest::Other(_) => {}
             ConfigurationRequest::CustomClickAction(action) => super::custom_click_action(action),
         }
+    }
+}
+
+/// 标签之后（有行为准则时是同意之后）：推资源包并开始等它，或者直接结束配置。
+///
+/// After the tags (after accepting the code of conduct when there is one): push the
+/// resource pack and wait for it, or finish configuration straight away.
+async fn after_tags(
+    connection: &mut Connection,
+    shared: &Shared,
+    clock: &PrePlayClock,
+    ticks: &mut tokio::time::Interval,
+) -> Result<Stage, ConnectionError> {
+    connection.write(&shared.responses.after_tags).await?;
+    if shared.config.resource_pack.is_some() {
+        clock.pause();
+        ticks.reset();
+        Ok(Stage::ResourcePack)
+    } else {
+        Ok(Stage::Finishing)
     }
 }
 

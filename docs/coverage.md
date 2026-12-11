@@ -14,8 +14,8 @@
 | status | 两个方向 | 2 + 2 | 全部处理；另外认 1.6 以前的旧版状态请求 |
 | login | serverbound | 5 | 4 个处理；`cookie_response` 按未知包断开，官方没请求过时也断开 |
 | login | clientbound | 6 | 5 个会发；`cookie_request` 官方也不发 |
-| configuration | serverbound | 10 | 6 个处理；`cookie_response`、`custom_payload`、`pong`、`accept_code_of_conduct` 丢弃，`custom_payload` 和 `pong` 官方也什么都不做 |
-| configuration | clientbound | 21 | 10 个会发；不发的 11 个里只有 `code_of_conduct` 是官方专用服在配置阶段会发的（3.1） |
+| configuration | serverbound | 10 | 7 个处理；`cookie_response`、`custom_payload`、`pong` 丢弃，`custom_payload` 和 `pong` 官方也什么都不做 |
+| configuration | clientbound | 21 | 11 个会发；不发的 10 个官方专用服在原版玩法里也不发（第 3 节） |
 | play | serverbound | 69 | 65 个处理；丢弃的 4 个见 1.3，其中 `pong` 官方也什么都不做 |
 | play | clientbound | 144 | 123 个会发；不发的 21 个里 19 个见第 3 节，另外 2 个（`resource_pack_push`、`server_links`）官方也只在配置阶段发 |
 
@@ -54,12 +54,12 @@
 | 1 | `cookie_response` | 丢弃 | 同 1.0 |
 | 2 | `custom_payload` | 丢弃 | 没有。官方 `handleCustomPayload` 也什么都不做 |
 | 3 | `finish_configuration` | `connection/configuration.rs` 进 Play | 没有 |
-| 4 | `keep_alive` | `connection/configuration.rs`，只在等资源包时发心跳 | 没有 |
+| 4 | `keep_alive` | `connection/configuration.rs`，只在等玩家（行为准则、资源包）时发心跳 | 没有 |
 | 5 | `pong` | 丢弃 | 没有。官方 `handlePong` 也什么都不做 |
 | 6 | `resource_pack` | `connection/configuration.rs`：拒绝必需的资源包就断开，最终回应结束资源包这一步 | 没有 |
 | 7 | `select_known_packs` | `connection/configuration.rs`：确认官方核心包后发注册表和标签 | 没有 |
 | 8 | `custom_click_action` | `connection/mod.rs` 记一行 debug 日志 | 没有。官方专用服 `handleCustomClickAction` 也只记日志 |
-| 9 | `accept_code_of_conduct` | 丢弃 | 只在服务端发了 `code_of_conduct` 之后才会收到，见 3.1 |
+| 9 | `accept_code_of_conduct` | `connection/configuration.rs`：在等行为准则时结束这一步，接着推资源包或结束配置；别的时候收到就断开（官方 `finishCurrentTask` 抛异常） | 没有 |
 
 ### 1.3 play
 
@@ -159,7 +159,7 @@
 | 1 | `custom_payload` | `server.rs`（品牌 `Bamboo`）、插件通道 |
 | 2 | `disconnect` | `connection/configuration.rs` |
 | 3 | `finish_configuration` | `connection/configuration.rs` |
-| 4 | `keep_alive` | `connection/configuration.rs`（等资源包时） |
+| 4 | `keep_alive` | `connection/configuration.rs`（等行为准则或资源包时） |
 | 5 | `ping` | 不发。官方服务端没有调用点 |
 | 6 | `reset_chat` | 不发。官方服务端没有调用点 |
 | 7 | `registry_data` | `datapack/world_registries.rs` 打开世界时编好，`connection/configuration.rs` 发 |
@@ -175,7 +175,7 @@
 | 17 | `server_links` | `server.rs`（配了服务器链接时） |
 | 18 | `clear_dialog` | 配置阶段不发。官方也只在 Play 里由 `/dialog clear` 发 |
 | 19 | `show_dialog` | 配置阶段不发。官方配置阶段只有开发环境的 `/debugconfig` 会发 |
-| 20 | `code_of_conduct` | 不发，见 3.1 |
+| 20 | `code_of_conduct` | `connection/configuration.rs`：打开 `enable-code-of-conduct` 时，标签之后、资源包之前按玩家语言发一份（`code_of_conduct.rs` 开服时读 `codeofconduct/`） |
 
 ### 2.3 play
 
@@ -341,7 +341,6 @@
 | `projectile_power` | 火球类（`AbstractHurtingProjectile`）的速度变了时，`ServerEntity.sendChanges` 把它和 `set_entity_motion` 打成一个 bundle | 不发 |
 | `set_chunk_cache_radius` | 运行中改视距时（`PlayerList.setViewDistance`，管理协议的 `serversettings/view_distance/set`）广播 | 不发。Bamboo 的视距在开服时定下，管理协议改视距只写回配置，重启后生效 |
 | `low_disk_space_warning` | 存档时发现磁盘空间不足（`DedicatedServer.sendLowDiskSpaceWarning`），只发给 OP | 不发。Bamboo 不查磁盘剩余空间 |
-| `code_of_conduct`（配置阶段） | `enable-code-of-conduct=true` 且 `codeofconduct/` 目录里有对应语言的文本时，配置阶段发给玩家，玩家要点同意（`accept_code_of_conduct`）才能进服 | 不发。`enable-code-of-conduct` 只写进默认配置，没有效果 |
 
 ### 3.2 只影响调试界面或开发环境
 

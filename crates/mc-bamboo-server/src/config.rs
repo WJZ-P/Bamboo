@@ -313,6 +313,13 @@ pub struct ServerConfig {
     /// The validated official `bug-report-link`, sent during configuration as the
     /// "report bug" server link.
     pub bug_report_link: Option<String>,
+    /// 官方 `enable-code-of-conduct` 打开时的 `codeofconduct/` 目录，开服时读；读不了就起不来。
+    /// `None` 不发行为准则。
+    ///
+    /// The `codeofconduct/` folder when the official `enable-code-of-conduct` is on, read at
+    /// startup; the server does not start if it cannot be read. `None` sends no code of
+    /// conduct.
+    pub code_of_conduct_directory: Option<std::path::PathBuf>,
     /// 官方 `management-server-*` 一组键：开了管理服务器（JSON-RPC）时才有。
     ///
     /// The official `management-server-*` keys; present only with the management server
@@ -409,6 +416,7 @@ impl Default for ServerConfig {
             resource_pack: None,
             hide_online_players: false,
             bug_report_link: None,
+            code_of_conduct_directory: None,
             management: None,
             director_mode: DirectorMode::Thread,
         }
