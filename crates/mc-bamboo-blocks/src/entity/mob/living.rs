@@ -4457,6 +4457,24 @@ pub(crate) fn hurt_server(
                 me,
             );
         }
+        // 吞着方块时 `#sulfur_cube_with_block_immune_to` 里的伤害（箭、近战、摔落、爆炸……）
+        // 不掉血，只照 `dealDefaultKnockback` 击退（`#no_knockback` 的不退），并返回真。
+        // While holding a block, damage in `#sulfur_cube_with_block_immune_to` (arrows, melee,
+        // falls, explosions...) deals nothing; it only knocks back through
+        // `dealDefaultKnockback` (not for `#no_knockback`) and returns true.
+        if super::sulfur_cube::has_body_item(mob)
+            && source
+                .kind
+                .in_tag("minecraft:sulfur_cube_with_block_immune_to")
+        {
+            if !source.kind.no_knockback() {
+                let (dx, dz) = source
+                    .knockback_direction(me.position)
+                    .unwrap_or((0.0, 0.0));
+                knockback(me, mob, f64::from(0.4_f32), dx, dz);
+            }
+            return true;
+        }
     }
     // `WitherBoss.hurtServer`：半血护甲弹箭、无敌期、亡灵攻击者一律无效；
     // 放行前把破坏方块倒计时和空闲射击计数推进。
