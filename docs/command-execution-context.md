@@ -255,7 +255,7 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
 - `if predicate` 接受内联条件和世界当前这一代注册的命名谓词。选择器的 `predicate=` 在候选实体所在世界的这一代查名字，查不到时取反也不命中；条件里引用的其他谓词同样按这一代解析。
 - 选择器的 `nbt=` 可检查玩家的 `SelectedItem` 及载具的乘客树。`advancements=` 支持整条进度和逐判据的布尔值。
 - `if block` 的方块或方块标签可带 SNBT 后缀，比对完整方块实体存档，复合标签只要求指定字段匹配。
-- `if blocks` 仍不比较方块实体（官方比类型、组件和 `saveCustomOnly`）。
+- `if blocks` 在源格有方块实体时比类型、组件和 `saveCustomOnly`（`execute.rs::same_block_entity`：完整存档去掉坐标后按 `Tag.equals` 比）。
 - 常见的方块实体类型（箱子、木桶、告示牌、讲台、熔炉类、漏斗、发射器、投掷器等）
   已接游戏层运行时表和 `archive::create_block_entity` 工厂；未建模的存档键仍报
   `command.failed`，不静默丢掉。完整清单见 `docs/data-block-entities.md`。

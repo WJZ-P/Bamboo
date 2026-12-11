@@ -1402,6 +1402,64 @@ fn slots_condition(
     Ok(Verdict::Count(total))
 }
 
+/// 官方 `checkRegions` 比完方块状态再比方块实体：源格有方块实体时，目标格也得有，类型、
+/// 组件和 `saveCustomOnly` 都相同。完整存档去掉坐标以后正好是这三样。源格没有就不比。
+///
+/// Vanilla `checkRegions` compares block entities after the states: when the source cell has
+/// one, the target needs one too, with the same type, components and `saveCustomOnly`. The
+/// full save without its coordinates is exactly those three. Nothing is compared when the
+/// source has none.
+fn same_block_entity(region: &Region, source: BlockPos, target: BlockPos) -> bool {
+    use crate::region::block_entity_cell;
+    let Some(kind) = block_entity_cell::type_name(region, source) else {
+        return true;
+    };
+    if block_entity_cell::type_name(region, target) != Some(kind) {
+        return false;
+    }
+    let (Ok(left), Ok(right)) = (
+        block_entity_cell::read(region, source),
+        block_entity_cell::read(region, target),
+    ) else {
+        return false;
+    };
+    let unplaced = |tag: Tag| match tag {
+        Tag::Compound(entries) => Tag::Compound(
+            entries
+                .into_iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "x" | "y" | "z"))
+                .collect(),
+        ),
+        other => other,
+    };
+    same_tag(&unplaced(left), &unplaced(right))
+}
+
+/// `Tag.equals`：复合标签不看键的先后，其余照值和类型比。
+///
+/// `Tag.equals`: compounds ignore key order, everything else compares value and type.
+fn same_tag(left: &Tag, right: &Tag) -> bool {
+    match (left, right) {
+        (Tag::Compound(left), Tag::Compound(right)) => {
+            left.len() == right.len()
+                && left.iter().all(|(key, value)| {
+                    right
+                        .iter()
+                        .find(|(other, _)| other == key)
+                        .is_some_and(|(_, other)| same_tag(value, other))
+                })
+        }
+        (Tag::List(left), Tag::List(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| same_tag(left, right))
+        }
+        _ => left == right,
+    }
+}
+
 /// 算出一个条件的结果，不管它写在链中间还是链尾。
 ///
 /// Evaluate one condition, whether it sits mid-chain or at the tail.
@@ -1452,7 +1510,9 @@ fn evaluate(
                     if masked && left.is_some_and(|state| state == 0) {
                         continue;
                     }
-                    if left != region.chunks.block(target_pos) {
+                    if left != region.chunks.block(target_pos)
+                        || !same_block_entity(region, source_pos, target_pos)
+                    {
                         count = None;
                         break 'outer;
                     }

@@ -2120,7 +2120,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；`if predicate` 按名字引用时查执行时世界那一代数据包里的
   `predicate` 注册表，找不到报 `argument.resource_or_id.no_such_element`，内联条件解码失败在执行时报
   `argument.resource_or_id.failed_to_parse`（官方在解析期报并带原因）；内联 SNBT 先转成 JSON 再解析，
-  字节 0 / 1 当布尔（`1b` 写在整数字段上会被拒绝）；`if blocks` 不比较方块实体；
+  字节 0 / 1 当布尔（`1b` 写在整数字段上会被拒绝）；`if blocks` 照官方 `checkRegions` 在源格有方块实体时比类型、组件和 `saveCustomOnly`；
   `anchored eyes` / `facing` 用的眼高：生物按自己的 `eyeHeight`，其余实体按生成器从官方
   `EntityType.Builder.eyeHeight` 导出的 `EntityDimensions.eyeHeight`（尺寸被改过时按 `height * 0.85`）。`if/unless data` 和 `store ... block|entity|storage` 已接上；`store` 照官方每个分支跑完各回调一次
   （分叉前的 `store` 最后一个分支赢、失败分支写 0，分叉后的 `store` 按每个分支的 `@s` 解目标），
