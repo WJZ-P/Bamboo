@@ -45,6 +45,7 @@ pub(crate) struct Player {
     /// The feet block cached by Entity.getInBlockState until baseTick or a change of cell.
     pub(crate) in_block_state: std::sync::OnceLock<mc_bamboo_blocks::BlockState>,
     pub(crate) id: PlayerId,
+    pub(crate) plugin_channels: std::collections::BTreeSet<String>,
     /// 玩家和普通实体用独立编号段；进场时记下下一实体编号以合并查询顺序。
     /// Player and entity ids use separate ranges. Remember the next entity id on entry to merge queries.
     pub(crate) push_order: i32,
@@ -427,6 +428,7 @@ impl Player {
         // (see [`restore_experience_seed`]).
         let enchantment_seed = 0;
         let mut player = Self {
+            plugin_channels: Default::default(),
             in_block_state: Default::default(),
             id,
             push_order: 0,

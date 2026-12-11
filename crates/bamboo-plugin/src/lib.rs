@@ -135,6 +135,11 @@ impl Registrar {
     pub fn api(&self) -> Api {
         self.api
     }
+    /// 声明本插件收发的通道，入站监听登记 PLUGIN_MESSAGE。 / Declare a channel for sending and receiving.
+    pub fn channel(&self, name: &str) -> Result<(), Status> {
+        let register = self.api.0.register_channel.ok_or(Status::TOO_OLD)?;
+        context::result(unsafe { register(abi::Str::borrowed(name)) })
+    }
     /// 登记普通监听器 / Register a mutable listener.
     pub fn event(
         &self,

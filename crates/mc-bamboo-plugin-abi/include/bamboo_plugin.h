@@ -598,6 +598,9 @@ typedef struct BambooWorldStats {
 typedef BambooStatus (*BambooAcquireChunkTicketFn)(BambooHandle dim, int32_t chunk_x, int32_t chunk_z, BambooHandle * out);
 typedef BambooStatus (*BambooReleaseChunkTicketFn)(BambooHandle ticket);
 typedef BambooStatus (*BambooWorldStatsFn)(BambooWorldStats * out);
+typedef BambooStatus (*BambooRegisterChannelFn)(BambooStr channel);
+typedef BambooStatus (*BambooSendPayloadFn)(BambooHandle player, BambooStr channel, BambooBytes data);
+typedef BambooStatus (*BambooPlayerChannelFn)(BambooHandle player, BambooStr channel, uint8_t * out);
 typedef BambooStatus (*BambooRunAsyncFn)(BambooTask task);
 typedef struct BambooHostTable {
     uint32_t size;
@@ -680,6 +683,9 @@ typedef struct BambooHostTable {
     BambooReleaseChunkTicketFn release_chunk_ticket;
     BambooWorldStatsFn world_stats;
     BambooRunAsyncFn run_async;
+    BambooRegisterChannelFn register_channel;
+    BambooSendPayloadFn send_payload;
+    BambooPlayerChannelFn player_channel;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;
@@ -798,6 +804,13 @@ typedef struct BambooServerListPing {
     BambooStr listing;
     BambooNetworkReplyFn reply;
 } BambooServerListPing;
+#define BAMBOO_PLUGIN_MESSAGE ((uint16_t)50)
+typedef struct BambooPluginMessage {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooStr channel;
+    BambooBytes data;
+} BambooPluginMessage;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -52,6 +52,22 @@ pub(crate) fn bytes(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<Vec<u8
     }
 }
 impl Api {
+    /// 给本岛的玩家发送插件消息。 / Send a plugin message to a local player.
+    pub fn send_payload(self, player: Handle, channel: &str, data: &[u8]) -> Result<(), Status> {
+        let f = self.0.send_payload.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                player,
+                abi::Str::borrowed(channel),
+                abi::Bytes::borrowed(data),
+            )
+        })
+    }
+    /// 对端是否公告过此通道。 / Whether the peer advertised this channel.
+    pub fn player_channel(self, player: Handle, channel: &str) -> Result<bool, Status> {
+        let f = self.0.player_channel.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, abi::Str::borrowed(channel), out) }).map(|v| v != 0)
+    }
     /// 主控借到整个世界时执行。 / Run on the master with the whole world borrowed.
     pub fn run_exclusive(self, delay: u32, user: u64) -> Result<(), Status> {
         let f = self.0.run_exclusive.ok_or(Status::TOO_OLD)?;
@@ -459,6 +475,8 @@ pub struct ServerList {
 /// 事件的只读载荷。 / Read-only event payload.
 #[derive(Clone, Copy, Debug)]
 pub enum EventData<'a> {
+    /// 通道名和原始字节 / Channel and raw payload.
+    PluginMessage(&'a str, &'a [u8]),
     /// 准入检查的身份和上一个监听器给的原因。 / Login identity and current refusal reason.
     PreLogin {
         uuid: abi::Uuid,
@@ -627,6 +645,16 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
     }
     let mut network_reply = None;
     let (player, data) = match header.kind {
+        abi::PLUGIN_MESSAGE => {
+            let e = record!(abi::PluginMessage);
+            (
+                e.player,
+                EventData::PluginMessage(
+                    unsafe { e.channel.as_str() }.ok_or(Status::INVALID)?,
+                    unsafe { e.data.as_slice() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
         abi::PRE_LOGIN => {
             let e = record!(abi::PreLogin);
             network_reply = e.reply;

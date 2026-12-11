@@ -411,7 +411,12 @@ impl RequestReader<'_> {
         outbound: &Outbound,
     ) -> Result<(), ConnectionError> {
         let _bound = self.shared.inbox.bind_world_data();
-        let request = PlayRequest::decode(payload)?;
+        let request = PlayRequest::decode_with_channels(payload, |ns, path| {
+            self.shared
+                .network_plugins
+                .get()
+                .is_some_and(|n| n.hooks.tracks_channel(ns, path))
+        })?;
         if let Some(rate) = &self.rate {
             rate.received();
         }

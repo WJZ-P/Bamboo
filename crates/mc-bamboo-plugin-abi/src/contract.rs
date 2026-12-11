@@ -1100,6 +1100,12 @@ macro_rules! records {
             ReleaseChunkTicketFn(ticket: Handle) -> Status);
         callback!(/// 统计当前借到的全服世界 / Count the exclusively borrowed world.
             WorldStatsFn(out: *mut WorldStats) -> Status);
+        callback!(/// 登记收发通道 / Register a messaging channel.
+            RegisterChannelFn(channel: Str) -> Status);
+        callback!(/// 发送通道载荷 / Send a channel payload.
+            SendPayloadFn(player: Handle, channel: Str, data: Bytes) -> Status);
+        callback!(/// 查询对端登记 / Query peer registration.
+            PlayerChannelFn(player: Handle, channel: Str, out: *mut u8) -> Status);
         callback!(/// 提交异步工作 / Schedule background work.
             RunAsyncFn(task: Task) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
@@ -1264,6 +1270,12 @@ macro_rules! records {
                 world_stats: Option<WorldStatsFn>,
                 /// 异步执行 / Background execution.
                 run_async: Option<RunAsyncFn>,
+                /// 登记通道 / Register a channel.
+                register_channel: Option<RegisterChannelFn>,
+                /// 发送载荷 / Send a payload.
+                send_payload: Option<SendPayloadFn>,
+                /// 查询通道 / Query peer registration.
+                player_channel: Option<PlayerChannelFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {
@@ -1484,6 +1496,19 @@ macro_rules! records {
                 listing: Str,
                 /// 写回列表字段 / Replace listing fields.
                 reply: Option<NetworkReplyFn>,
+            });
+        number!(/// 玩家通道载荷 / Player channel payload.
+            PLUGIN_MESSAGE: u16 = 50);
+        record!(/// 玩家所在岛收到的载荷 / Payload received on the player's island.
+            PluginMessage {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 通道 / Channel.
+                channel: Str,
+                /// 数据 / Bytes.
+                data: Bytes,
             });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);

@@ -267,3 +267,11 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 - 桶在最终作用格加独立的中性写入前检查，缺省走原有逻辑。
 - 容器事件约定为打开可取消、关闭只读。26.3 的 `handleContainerClose` 无条件执行 `doCloseContainer`，清理菜单并切回玩家背包。
 - 全局写的下一刻上限适用于按时交回的岛。慢岛与判死岛沿用现有的全局效果交回规则。
+
+## Play 插件消息
+
+在 `on_load` 里用 `Registrar::channel("namespace:path")` 声明收发通道，订阅 `PLUGIN_MESSAGE` 接收入站数据。加入世界时服务端通过 `minecraft:register` 公告通道。客户端的 register / unregister 以 NUL 分隔通道名，`player_channel` 查询该玩家最近一次公告的状态。服务端只跟踪已装插件声明的通道。
+
+回调在玩家所在岛分发。通过 `event.player` 和 `send_payload` 发回原始字节。通道必须由调用插件声明，目标玩家必须归当前上下文所有。代理的 Play 消息可以走同一接口，例如 `bungeecord:main`。公告状态供插件自行决定是否发送。品牌和两条登记通道由连接和服务端保留。
+
+26.3 自定义载荷在通道标识符后直接跟数据。入站上限 32767 字节，出站上限 1048576 字节，计入连接的既有收包速率限制。

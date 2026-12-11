@@ -1,4 +1,5 @@
 //! 插件的发现、装载和生命周期。 / Native plugin discovery and lifecycle.
+mod channels;
 mod command;
 mod executor;
 mod logging;
@@ -76,6 +77,7 @@ impl Plugin {
 }
 
 struct Frame {
+    channels: Vec<String>,
     plugin: Arc<Plugin>,
     index: usize,
     callback: &'static str,
@@ -200,6 +202,9 @@ static HOST: abi::HostTable = abi::HostTable {
     find_block: Some(runtime::find_block),
     block_name: Some(runtime::block_name),
     game_tick: Some(runtime::game_tick),
+    register_channel: Some(channels::register),
+    player_channel: Some(runtime::player_channel),
+    send_payload: Some(runtime::send_payload),
     run_async: Some(runtime::run_async),
     run_global: Some(runtime::run_global),
     run_at: Some(runtime::run_at),
@@ -273,6 +278,7 @@ static HOST: abi::HostTable = abi::HostTable {
 /// Load-time builder shared by dynamic discovery and in-process tests.
 #[derive(Default)]
 pub struct Loader {
+    channels: channels::Channels,
     plugins: Vec<Arc<Plugin>>,
     listeners: Vec<Registration>,
     commands: Vec<Command>,
@@ -329,6 +335,7 @@ impl Loader {
             plugin_dir: abi::Str::borrowed(dir),
         };
         let frame = Frame {
+            channels: Vec::new(),
             plugin,
             index: self.plugins.len(),
             callback: "on_load",
@@ -340,6 +347,7 @@ impl Loader {
         if status != abi::Status::OK {
             return Err(format!("on_load returned {}", status.0));
         }
+        self.channels.install(frame.index, frame.channels);
         self.commands.extend(frame.commands);
         self.trees.extend(frame.trees);
         self.plugins.push(frame.plugin);
@@ -372,9 +380,12 @@ impl Loader {
         let hook_mask = self
             .listeners
             .iter()
-            .fold(0, |mask, listener| mask | (1u64 << listener.kind));
+            .fold(self.channels.mask(), |mask, listener| {
+                mask | (1u64 << listener.kind)
+            });
         Some(HookTable {
             frozen: Arc::new(Frozen {
+                channels: self.channels,
                 executor: Default::default(),
                 offsets,
                 hook_mask,
@@ -427,6 +438,7 @@ pub struct HookTable {
 }
 
 struct Frozen {
+    channels: channels::Channels,
     executor: executor::Executor,
     offsets: [usize; abi::EVENT_COUNT + 1],
     hook_mask: u64,

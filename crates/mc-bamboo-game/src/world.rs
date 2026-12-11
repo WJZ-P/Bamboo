@@ -4151,6 +4151,9 @@ impl World {
             // calls `markAllDirty`.
             player.item_use_stats.counter = crate::stats::join_state(request_stats.as_deref());
         }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLUGIN_MESSAGE) != 0 {
+            crate::plugin::advertise_channels(region, id);
+        }
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_JOIN) != 0 {
             crate::plugin::join(region, id);
             self.finish_plugin_borrow(target);

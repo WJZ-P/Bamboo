@@ -97,6 +97,15 @@ impl TicketChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 发送给持有的玩家 / Send to an owned player.
+    fn send_payload(&mut self, _: Handle, _: &str, _: &[u8]) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 查询该玩家公告的通道 / Query the player's advertised channels.
+    fn player_channel(&mut self, _: Handle, _: &str) -> Result<bool, Status> {
+        Err(Status::NOT_OWNED)
+    }
+
     /// 提交网络监听器的本次修改。 / Stage network listener edits.
     fn network_reply(&mut self, _: &str) -> Status {
         Status::NO_CONTEXT
@@ -509,6 +518,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "ConsoleCommand",
     "PreLogin",
     "ServerListPing",
+    "PluginMessage",
     "command",
     "suggestion",
     "task",
@@ -776,7 +786,7 @@ macro_rules! events {
         impl Event for abi::$name { const KIND:u16=abi::$kind; fn header(&mut self)-> &mut abi::EventHeader { &mut self.header } }
     )*}
 }
-events!(ConsoleCommand:CONSOLE_COMMAND,PlayerJoin:PLAYER_JOIN,PlayerQuit:PLAYER_QUIT,PlayerChat:PLAYER_CHAT,PlayerCommand:PLAYER_COMMAND,BlockBreak:BLOCK_BREAK,BlockPlace:BLOCK_PLACE,
+events!(PluginMessage:PLUGIN_MESSAGE,ConsoleCommand:CONSOLE_COMMAND,PlayerJoin:PLAYER_JOIN,PlayerQuit:PLAYER_QUIT,PlayerChat:PLAYER_CHAT,PlayerCommand:PLAYER_COMMAND,BlockBreak:BLOCK_BREAK,BlockPlace:BLOCK_PLACE,
 BucketFill:BUCKET_FILL,
 BucketEmpty:BUCKET_EMPTY,
 UseBlock:USE_BLOCK,
@@ -912,6 +922,49 @@ fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
     })
 }
 
+fn channel_context(
+    channel: abi::Str,
+    work: impl FnOnce(&mut dyn Context, &str) -> Status,
+) -> Status {
+    active(|f| {
+        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+            return Status::NO_CONTEXT;
+        };
+        let Some(channel) = (unsafe { channel.as_str() }) else {
+            return Status::INVALID;
+        };
+        if !f.hooks.channel_owners(channel).contains(&f.index) {
+            return Status::NOT_OWNED;
+        }
+        context(|ctx, _| work(ctx, channel))
+    })
+}
+pub(super) unsafe extern "C" fn send_payload(
+    player: Handle,
+    channel: abi::Str,
+    data: abi::Bytes,
+) -> Status {
+    channel_context(channel, |ctx, channel| {
+        if data.len > mc_bamboo_protocol::packet::play::CLIENTBOUND_PAYLOAD_LIMIT {
+            return Status::INVALID;
+        }
+        let Some(bytes) = (unsafe { data.as_slice() }) else {
+            return Status::INVALID;
+        };
+        ctx.send_payload(player, channel, bytes)
+            .err()
+            .unwrap_or(Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn player_channel(
+    player: Handle,
+    channel: abi::Str,
+    out: *mut u8,
+) -> Status {
+    channel_context(channel, |ctx, channel| unsafe {
+        output(out, ctx.player_channel(player, channel).map(u8::from))
+    })
+}
 pub(super) extern "C" fn run_async(task: abi::Task) -> Status {
     frame(|f| {
         let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {

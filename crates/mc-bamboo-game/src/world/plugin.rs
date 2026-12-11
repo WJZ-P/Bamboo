@@ -424,6 +424,9 @@ impl World {
 }
 
 #[cfg(test)]
+#[path = "plugin/network_tests.rs"]
+mod network_tests;
+#[cfg(test)]
 #[path = "plugin/phase3_tests.rs"]
 mod phase3_tests;
 
