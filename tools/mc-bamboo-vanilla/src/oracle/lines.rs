@@ -54,7 +54,7 @@ pub struct Header {
     pub version: String,
     pub protocol: i32,
     pub seed: i64,
-    pub max_chained_updates: u32,
+    pub max_chained_updates: i32,
     pub game_time: i64,
     pub min_y: i32,
     pub max_y: i32,
