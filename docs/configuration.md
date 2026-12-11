@@ -151,7 +151,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   - `white-list`：白名单本身有（`/whitelist`），但官方 26.3 的默认值是 `true`。接上以后，
     现有服务器目录（文件里已经写着 `white-list=true`）里所有不是 OP、也不在白名单上的玩家都进不来，
     所以先不读，等用户决定。运行时仍由 `/whitelist on|off` 改，重启恢复关闭。
-  - `sync-chunk-writes`：区块在后台写入；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘，平时不逐次同步。
+  - `sync-chunk-writes`：**已知差异，有意不做**。官方默认 `true` 时区域文件带 `DSYNC` 打开
+    （`RegionFile` 的 `StandardOpenOption.DSYNC`），每写一个区块都等落盘。Bamboo 为了性能不这么做：
+    区块在后台成组写入，每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘，平时不逐次同步。
+    这个键读进来原样保留，不起作用；断电时最近一轮自动保存之后的区块可能没落盘。
 - **对应的功能 Bamboo 还没有**：
   `text-filtering-config` / `text-filtering-version`（没有文本过滤）、
   `management-server-*` 八个键和 `status-heartbeat-interval`
