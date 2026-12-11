@@ -2283,7 +2283,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   铁砧按 `AnvilMenu.createResult` 算修复、合并附魔、改名和 `cost`，按 `rename_item` 改名字（过滤非法字符、
   最多 50 个 UTF-16 码元、空名字去掉自定义名）；生存模式取出结果会从玩家随机源取一次、按 12% 概率损坏铁砧（anvil → chipped → damaged → 消失；创造模式照 `hasInfiniteMaterials` 不取数也不损坏）、
   发 1029 或 1030 事件，并保留朝向。经验等级按官方判定：生存模式要 `level >= cost` 才取得出结果、
-  取出后扣 `cost` 级，创造模式不扣等级也不受 40 级上限限制。没有聊天过滤器，改名不走文字过滤；没有统计和进度。
+  取出后扣 `cost` 级，创造模式不扣等级也不受 40 级上限限制。没有聊天过滤器，改名不走文字过滤；官方 `AnvilMenu` 本身不记统计也不触发进度（打开铁砧的 `INTERACT_WITH_ANVIL` 在方块那边记）。
   制图台按 `CartographyTableMenu` 收带 `map_id` 的地图和纸 / 空地图 / 玻璃板，真实世界直接查 `MapStore`（找不到对应地图数据时照官方 `setupResultSlot` 直接返回不碰结果格）：
   复制（`map` → 两份，共享 `map_id`）、放大（`paper` → `MAP_POST_PROCESSING=SCALE`，取出时剥离组件并分配新 `map_id` 与 `scaled()` 数据）
   和锁定（`glass_pane` → `LOCK`，取出时分配新 `map_id` 与 `locked()` 数据），同时保留菜单 oracle 假世界的逐槽对拍。取结果按 `lastSoundTime` 同刻只发一次 `ui.cartography_table.take_result`。
