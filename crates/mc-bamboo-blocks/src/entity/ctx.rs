@@ -3959,6 +3959,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             });
         }
         Command::BreakDoor { pos } => {
+            // 世界方块事件拒绝时门留着，不出破门声。 / A veto keeps the door, silently.
+            let air = world.fluid_state(pos).legacy_block();
+            if world.vetoes_entity_change(me.id, pos, air) {
+                return;
+            }
             let _ = world.remove_block(pos);
             for (event, data) in [(1021, 0), (2001, world.block_state(pos).0 as i32)] {
                 world.push_effect(crate::Effect::LevelEvent {
@@ -4485,7 +4490,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::MeltPowderSnow { pos } => {
             let owner = super::physics::projectile_owner(me);
-            if crate::behaviour::misc::projectile_hit::projectile_may_interact(world, owner, pos) {
+            if crate::behaviour::misc::projectile_hit::projectile_may_interact(world, owner, pos)
+                && !world.vetoes_entity_change(me.id, pos, BlockState::AIR)
+            {
                 let _ = world.destroy_block(pos, false, 512);
             }
         }

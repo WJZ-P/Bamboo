@@ -566,6 +566,16 @@ pub(crate) fn eat_carrots(world: &mut World, pos: BlockPos, rabbit: crate::entit
         return;
     }
     let age = state.get(AGE_7);
+    let eaten = if age == 0 {
+        BlockState::AIR
+    } else {
+        state.with(AGE_7, age - 1)
+    };
+    // 世界方块事件拒绝时胡萝卜不动，也不出声、不发事件。
+    // A vetoed change leaves the carrots, with no sound or game event.
+    if world.vetoes_entity_change(rabbit, pos, eaten) {
+        return;
+    }
     if age == 0 {
         world.set_block(pos, BlockState::AIR, UPDATE_CLIENTS);
     } else {

@@ -515,7 +515,9 @@ impl World<'_> {
                     }
                 }
                 PushFollowUp::MeltPowderSnow { pos } => {
-                    if self.player_may_interact(uid, pos) {
+                    if self.player_may_interact(uid, pos)
+                        && !self.vetoes_entity_change(uid, pos, crate::BlockState::AIR)
+                    {
                         let _ = self.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
                     }
                 }

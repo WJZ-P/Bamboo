@@ -628,7 +628,9 @@ fn run_inside_action(region: &mut Region, id: PlayerId, action: InsideAction) {
             let effects = {
                 let (mut level, ticks) = region.block_level();
                 let mut world = World::new(&mut level, ticks);
-                if world.player_may_interact(id.0, pos) {
+                if world.player_may_interact(id.0, pos)
+                    && !world.vetoes_entity_change(id.0, pos, BlockState::AIR)
+                {
                     world.destroy_block(pos, false, 512);
                 }
                 world.into_effects()

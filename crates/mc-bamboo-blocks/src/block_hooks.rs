@@ -874,6 +874,42 @@ mod tests {
         );
     }
 
+    /// 兔子啃胡萝卜、僵尸破门、着火的生物融化细雪：拒绝时三格都不变，事件带着实体。
+    /// A rabbit's bite, a zombie breaking a door and a burning mob melting powder snow
+    /// all keep their blocks when vetoed.
+    #[test]
+    fn vetoed_bites_door_breaks_and_melts_keep_the_blocks() {
+        let carrots = BlockState(blocks::CARROTS).with(crate::state::AGE_7, 2);
+        let door = BlockState(blocks::OAK_DOOR);
+        let snow = BlockState(blocks::POWDER_SNOW);
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS.below(), BlockState(blocks::FARMLAND));
+            level.set(POS, carrots);
+            level.set(POS.east(), door);
+            level.set(POS.west(), snow);
+            let sink = listen(&mut level, bits, None);
+            {
+                let mut ticks = BlockTicks::new();
+                let mut world = World::new(&mut level, &mut ticks);
+                crate::entity::mob::rabbit::eat_carrots(&mut world, POS, 7);
+            }
+            let open = Command::BreakDoor { pos: POS.east() };
+            apply(&mut level, MobType::Zombie, open);
+            let melt = Command::MeltPowderSnow { pos: POS.west() };
+            apply(&mut level, MobType::Zombie, melt);
+            let cells = [POS, POS.east(), POS.west()].map(|pos| level.get(pos));
+            (cells, seen(&sink), actors(&sink))
+        };
+        let (cells, _, _) = run(0);
+        assert_eq!(cells[0], carrots.with(crate::state::AGE_7, 1));
+        assert_eq!(cells[1..], [BlockState::AIR; 2]);
+        assert_eq!(
+            run(ENTITY_CHANGE),
+            ([carrots, door, snow], vec![ENTITY_CHANGE; 3], vec![7; 3])
+        );
+    }
+
     /// 雪傀儡留雪：拒绝时这一格还是空气，事件是带实体的形成。
     /// A snow golem's trail stays air when vetoed; the form event names the golem.
     #[test]
