@@ -2245,6 +2245,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   官方 OpenRPC 文档（`json-rpc-api-schema.json`）里的方法全部注册，`rpc.discover` 回这份文档原文。
   名单和世界相关的调用在主控刻边界执行，人数上限、MOTD 等连接层设置就地改并写回 `server.properties`。
   按 UUID 找玩家只查本次启动见过的档案（没有 Mojang 档案查询）。细节见 `docs/configuration.md`。
+- `/fetchprofile name|id|entity` 照官方 `FetchProfileCommand`：结果带复制档案、给头颅、召唤人偶、复制文本四个按钮。
+  `entity` 读玩家和人偶自己的档案；`name` / `id` 官方问 Mojang 档案服务，Bamboo 没有这个查询，只在本次启动见过的档案里找，
+  找不到时照官方回 `commands.fetchprofile.name.failure` / `id.failure`。
 - `/debug start|stop`、`/perf start|stop`、`/jfr start|stop` 的命令树和权限照官方 `commands.json`。
   `/debug` 照 `MinecraftServer.TimeProfiler` 量墙上时间和刻数；`/perf` 录最多 10 秒，停下后在服务器目录的
   `debug/profiling` 下写 zip 报告，文件名照官方，内容是 Bamboo 自己的每刻间隔，不是官方采样器的格式。

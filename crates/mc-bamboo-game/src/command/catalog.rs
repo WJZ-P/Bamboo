@@ -167,6 +167,7 @@ pub(crate) fn build() -> Commands {
     builder.run_island(targets, super::dialog::run);
     register_waypoint(&mut builder, root);
     register_profiling(&mut builder, root);
+    register_fetchprofile(&mut builder, root);
     register_posteffect(&mut builder, root);
     register_stopsound(&mut builder, root);
     register_stopwatch(&mut builder, root);
@@ -2290,6 +2291,29 @@ fn register_profiling(builder: &mut Builder, root: usize) {
     let jfr = builder.literal(root, "jfr", permission::OWNERS);
     builder.bind_literal(jfr, "start", profiling::jfr_start);
     builder.bind_literal(jfr, "stop", profiling::jfr_stop);
+}
+
+/// 官方 `FetchProfileCommand.register`。 / Vanilla `FetchProfileCommand.register`.
+fn register_fetchprofile(builder: &mut Builder, root: usize) {
+    use super::fetchprofile;
+    let command = builder.literal(root, "fetchprofile", permission::GAMEMASTERS);
+    let name = builder.literal(command, "name", 0);
+    let name = builder.argument(name, "name", ArgumentType::String(StringKind::Greedy), 0);
+    builder.run(name, fetchprofile::name);
+    let id = builder.literal(command, "id", 0);
+    let id = builder.argument(id, "id", ArgumentType::Uuid, 0);
+    builder.run(id, fetchprofile::id);
+    let entity = builder.literal(command, "entity", 0);
+    let entity = builder.argument(
+        entity,
+        "entity",
+        ArgumentType::Entity {
+            single: true,
+            players_only: false,
+        },
+        0,
+    );
+    builder.run(entity, fetchprofile::entity);
 }
 
 fn register_weather(builder: &mut Builder, root: usize) {

@@ -66,6 +66,7 @@ const ROOTS: &[&str] = &[
     "debug",
     "perf",
     "jfr",
+    "fetchprofile",
 ];
 
 /// 从官方报告里取一个根节点。

@@ -1272,6 +1272,23 @@ impl Global {
             .map(|(id, entry)| (*id, entry.uuid, entry.name.as_str()))
     }
 
+    /// 全服在线玩家的档案：UUID、名字和皮肤等属性，按进服先后。
+    ///
+    /// Every online player's profile: UUID, name and properties such as the skin, in join
+    /// order.
+    pub(crate) fn roster_profiles(&self) -> impl Iterator<Item = (Uuid, &str, &[ProfileProperty])> {
+        self.roster
+            .values()
+            .map(|entry| (entry.uuid, entry.name.as_str(), entry.properties.as_slice()))
+    }
+
+    /// 名单里这名玩家的档案。 / This player's profile in the roster.
+    pub(crate) fn roster_profile(&self, id: PlayerId) -> Option<(Uuid, &str, &[ProfileProperty])> {
+        self.roster
+            .get(&id)
+            .map(|entry| (entry.uuid, entry.name.as_str(), entry.properties.as_slice()))
+    }
+
     /// 名单里这名玩家的名字。
     ///
     /// This player's name in the roster.

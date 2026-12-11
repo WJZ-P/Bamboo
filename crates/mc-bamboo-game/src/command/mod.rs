@@ -49,6 +49,7 @@ mod pack_create_replay;
 pub use pack_create_replay::{CreationObservation, replay_pack_commands, replay_pack_create};
 pub(crate) mod datapack_suggestions;
 mod dialog;
+mod fetchprofile;
 mod posteffect;
 pub(crate) mod profiling;
 mod waypoint;
@@ -1245,6 +1246,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::ItemSlots
         | ArgumentType::SwingAnimation
         | ArgumentType::ColumnPos
+        | ArgumentType::Uuid
         | ArgumentType::TemplateRotation
         | ArgumentType::TemplateMirror
         | ArgumentType::Feature => ArgumentProperties::None,

@@ -73,12 +73,28 @@ fn profile_message(
     target: &crate::player::Player,
     board: &crate::scoreboard::Scoreboard,
 ) -> mc_bamboo_protocol::text::Component {
-    use mc_bamboo_protocol::text::{Color, Component};
     let profile = Tag::Compound(crate::block_items::resolved_profile_fields(
         target.uuid,
         &target.name,
         &target.profile_properties,
     ));
+    let name =
+        crate::player_death::player_display_name(board, &target.name, *target.uuid.as_bytes());
+    profile_report("commands.fetchprofile.entity.success", name.into(), profile)
+}
+
+/// 官方 `FetchProfileCommand.reportResolvedProfile`：档案的 SNBT 和玩家头像文本，加上复制、
+/// 给头颅、召唤人偶、复制文本四个按钮。`profile` 是 `ResolvableProfile.CODEC` 编出来的标签。
+///
+/// Vanilla `FetchProfileCommand.reportResolvedProfile`: the profile SNBT and the player sprite
+/// text, with copy, give-head, summon-mannequin and copy-text buttons. `profile` is the tag
+/// `ResolvableProfile.CODEC` encodes.
+pub(crate) fn profile_report(
+    key: &str,
+    subject: mc_bamboo_protocol::text::TranslateArg,
+    profile: Tag,
+) -> mc_bamboo_protocol::text::Component {
+    use mc_bamboo_protocol::text::{Color, Component};
     let snbt = profile.to_snbt();
     let sprite = Tag::Compound(vec![("player".into(), profile)]);
     let sprite_text = sprite.to_snbt();
@@ -132,14 +148,9 @@ fn profile_message(
         }
         buttons.push(action);
     }
-    let name =
-        crate::player_death::player_display_name(board, &target.name, *target.uuid.as_bytes());
     Component::translate(
-        "commands.fetchprofile.entity.success",
-        [
-            name.into(),
-            Component::text("").with_children(buttons).into(),
-        ],
+        key.to_owned(),
+        [subject, Component::text("").with_children(buttons).into()],
     )
 }
 
