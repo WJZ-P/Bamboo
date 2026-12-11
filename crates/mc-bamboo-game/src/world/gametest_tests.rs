@@ -211,3 +211,73 @@ fn an_unknown_selector_and_a_stop_follow_vanilla() {
     );
     server.shut_down();
 }
+
+/// 环境照 `TestEnvironmentDefinition.activate` 按顺序生效，批次完了按 `List.reversed` 收尾：
+/// 收尾函数先跑（这时难度还是困难），再恢复天气、游戏规则和难度。
+///
+/// Environments apply in order like `TestEnvironmentDefinition.activate` and are torn down
+/// in reverse (`List.reversed`) after the batch: the teardown function runs first (the
+/// difficulty is still hard), then weather, game rules and difficulty are restored.
+#[test]
+fn environments_apply_in_order_and_tear_down_in_reverse() {
+    let dir = WorldDir::new("gametest-environment");
+    pack(&dir);
+    dir.write(
+        "datapacks/probe/data/probe/test_environment/hard.json",
+        r#"{"type": "minecraft:all_of", "definitions": [
+            {"type": "minecraft:difficulty", "difficulty": "hard"},
+            {"type": "minecraft:game_rules", "rules": {"minecraft:pvp": false}},
+            {"type": "minecraft:weather", "weather": "thunder"},
+            {"type": "minecraft:function", "setup": "probe:setup", "teardown": "probe:teardown"}
+        ]}"#,
+    );
+    dir.write(
+        "datapacks/probe/data/probe/function/setup.mcfunction",
+        "scoreboard objectives add x dummy\n\
+         execute store result score #setup_difficulty x run difficulty\n\
+         execute store result score #setup_pvp x run gamerule minecraft:pvp\n",
+    );
+    dir.write(
+        "datapacks/probe/data/probe/function/teardown.mcfunction",
+        "execute store result score #teardown_difficulty x run difficulty\n",
+    );
+    dir.write(
+        "datapacks/probe/data/probe/test_instance/hard.json",
+        r#"{"type": "minecraft:function", "function": "minecraft:always_pass",
+            "environment": "probe:hard", "structure": "minecraft:empty", "max_ticks": 5}"#,
+    );
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    player_mut(&mut server, client.id).permission_level = 4;
+    let difficulty = server.global().state().difficulty;
+    assert_ne!(difficulty, crate::world_state::Difficulty::Hard);
+    client.take_frames();
+
+    command(&mut server, &client, "test run probe:hard");
+    let seen = tick_until(&mut server, &client, "commands.test.summary");
+    assert!(
+        seen.iter().any(|text| text.contains("probe:hard passed!")),
+        "{seen:#?}"
+    );
+    let score =
+        |server: &Harness, holder: &str| server.global().scoreboard().score_value(holder, "x");
+    // 设置函数跑在难度和规则之后。 / The setup function runs after difficulty and rules.
+    assert_eq!(score(&server, "#setup_difficulty"), Some(3));
+    assert_eq!(score(&server, "#setup_pvp"), Some(0));
+    // 收尾函数最先跑：难度还没恢复。 / The teardown function runs first: still hard.
+    assert_eq!(score(&server, "#teardown_difficulty"), Some(3));
+    // 其余都恢复了；天气照 `resetWeatherCycle` + 晴天的 `apply`。
+    // Everything else is restored; the weather by `resetWeatherCycle` + clear's `apply`.
+    assert_eq!(server.global().state().difficulty, difficulty);
+    assert!(
+        server
+            .global()
+            .rules()
+            .bool(mc_bamboo_data::gamerules::find("pvp").expect("pvp 规则"))
+    );
+    let weather = server.global().state().weather;
+    assert!(!weather.raining && !weather.thundering);
+    assert_eq!(weather.clear_time, 100_000);
+    assert_eq!(weather.rain_time, 0);
+    server.shut_down();
+}

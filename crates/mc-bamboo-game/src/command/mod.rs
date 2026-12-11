@@ -121,7 +121,7 @@ pub(crate) mod tick;
 mod tick_replay;
 #[cfg(feature = "oracle-samples")]
 pub use tick_replay::{replay_tick_commands, replay_tick_world};
-mod time;
+pub(crate) mod time;
 mod title;
 mod trigger;
 mod weather;

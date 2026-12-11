@@ -27,7 +27,7 @@ use mc_bamboo_protocol::{
     text::{Color, Component, TranslateArg},
 };
 
-use super::registry::{Environment, EnvironmentRef, Instance, RuleValue, TestKind};
+use super::registry::{Environment, EnvironmentRef, Instance, RuleValue, TestKind, WeatherKind};
 use crate::{
     command::feedback,
     global::Global,
@@ -479,15 +479,33 @@ impl Grid {
     }
 }
 
-/// 环境的收尾动作：官方 `TestEnvironmentDefinition.Activation`。
+/// 环境的收尾动作：官方 `TestEnvironmentDefinition.Activation`，`setup` 记下的旧值。
 ///
-/// An environment's teardown: vanilla `TestEnvironmentDefinition.Activation`.
-#[derive(Debug, Clone, Default)]
-struct Activation {
-    /// 改过的游戏规则和原来的值，按设置顺序。
+/// An environment's teardown: vanilla `TestEnvironmentDefinition.Activation`, the old values
+/// `setup` saved.
+#[derive(Debug, Clone)]
+enum Activation {
+    /// `AllOf`：各部分的收尾，收尾时反序（`List.reversed`）。
     ///
-    /// Changed game rules with their previous values, in setting order.
-    rules: Vec<(usize, String)>,
+    /// `AllOf`: each part's teardown, run in reverse (`List.reversed`).
+    All(Vec<Activation>),
+    /// `SetGameRules`：每条规则原来的值（`GameRuleMap`）。
+    ///
+    /// `SetGameRules`: each rule's previous value (`GameRuleMap`).
+    Rules(Vec<(usize, String)>),
+    /// `ClockTime`：时钟原来的总刻数。 / `ClockTime`: the clock's previous total ticks.
+    Clock(String, i64),
+    /// `SetDifficulty`：原来的难度。 / `SetDifficulty`: the previous difficulty.
+    Difficulty(crate::world_state::Difficulty),
+    /// `Weather`：原来的天气种类。 / `Weather`: the previous weather kind.
+    Weather(WeatherKind),
+    /// `Functions`：收尾函数。 / `Functions`: the teardown function.
+    Function(Option<String>),
+    /// 环境找不到，或 `Timelines`（Bamboo 没有环境属性层，什么也不改）。
+    ///
+    /// A missing environment, or `Timelines` (Bamboo has no environment attribute layers and
+    /// changes nothing).
+    Nothing,
 }
 
 /// 官方 `GameTestRunner` 加上 `TestCommand` 挂上的几个监听。
@@ -1214,53 +1232,190 @@ impl Runner {
         }
     }
 
-    /// `TestEnvironmentDefinition.activate`。目前只有游戏规则真的生效；时间、天气、难度、
-    /// 时间线和函数环境不改世界。
+    /// `TestEnvironmentDefinition.activate`：按定义改世界，记下旧值。
     ///
-    /// `TestEnvironmentDefinition.activate`. Only game rules take effect for now; clock time,
-    /// weather, difficulty, timelines and function environments leave the world unchanged.
+    /// `TestEnvironmentDefinition.activate`: change the world as defined and save the old
+    /// values.
     fn activate(&mut self, cx: &mut Cx<'_>, environment: &EnvironmentRef) -> Activation {
-        let mut activation = Activation::default();
         let registry = cx.global.packs.data.game_tests().clone();
-        let mut stack = vec![registry.environment(environment)];
-        let mut pending = Vec::new();
-        while let Some(Some(environment)) = stack.pop() {
-            match environment.as_ref() {
-                Environment::AllOf(parts) => {
-                    for part in parts.iter().rev() {
-                        stack.push(registry.environment(part));
-                    }
-                }
-                Environment::GameRules(rules) => pending.extend(rules.iter().cloned()),
-                _ => {}
-            }
-        }
-        for (name, value) in pending {
-            let Some(index) = mc_bamboo_data::gamerules::find(&name) else {
-                continue;
-            };
-            let before = cx.global.rules().serialize(index);
-            let text = match value {
-                RuleValue::Bool(flag) => flag.to_string(),
-                RuleValue::Int(number) => number.to_string(),
-            };
-            if set_rule(cx, index, &text) {
-                activation.rules.push((index, before));
-            }
-        }
-        activation
+        activate(cx, &registry, environment)
     }
 
-    /// `endCurrentEnvironment`：反序恢复改过的规则。
+    /// `endCurrentEnvironment`：`Activation.teardown`。
     ///
-    /// `endCurrentEnvironment`: restore the changed rules in reverse.
+    /// `endCurrentEnvironment`: `Activation.teardown`.
     fn end_environment(&mut self, cx: &mut Cx<'_>) {
         if let Some(activation) = self.environment.take() {
-            for (index, before) in activation.rules.into_iter().rev() {
+            teardown(cx, activation);
+        }
+    }
+}
+
+fn activate(
+    cx: &mut Cx<'_>,
+    registry: &super::registry::Registry,
+    environment: &EnvironmentRef,
+) -> Activation {
+    let Some(environment) = registry.environment(environment) else {
+        return Activation::Nothing;
+    };
+    match environment.as_ref() {
+        Environment::AllOf(parts) => Activation::All(
+            parts
+                .iter()
+                .map(|part| activate(cx, registry, part))
+                .collect(),
+        ),
+        Environment::GameRules(rules) => {
+            // `GameRuleMap.of()` 先记下每条规则原来的值，再 `setAll`。
+            // `GameRuleMap.of()` saves every rule's value first, then `setAll`.
+            let mut saved = Vec::with_capacity(rules.len());
+            for (name, _) in rules {
+                if let Some(index) = mc_bamboo_data::gamerules::find(name) {
+                    saved.push((index, cx.global.rules().serialize(index)));
+                }
+            }
+            for (name, value) in rules {
+                let Some(index) = mc_bamboo_data::gamerules::find(name) else {
+                    continue;
+                };
+                let text = match value {
+                    RuleValue::Bool(flag) => flag.to_string(),
+                    RuleValue::Int(number) => number.to_string(),
+                };
+                set_rule(cx, index, &text);
+            }
+            Activation::Rules(saved)
+        }
+        Environment::ClockTime { clock, time } => {
+            let Some(previous) = cx.global.clock_named(clock).map(|clock| clock.total_ticks) else {
+                return Activation::Nothing;
+            };
+            set_clock(cx, clock, i64::from(*time));
+            Activation::Clock(clock.clone(), previous)
+        }
+        Environment::Difficulty(ordinal) => {
+            let previous = cx.global.state().difficulty;
+            let difficulty = crate::world_state::Difficulty::ALL
+                .get(usize::from(*ordinal))
+                .copied()
+                .unwrap_or(crate::world_state::Difficulty::Normal);
+            set_difficulty(cx, difficulty);
+            Activation::Difficulty(previous)
+        }
+        Environment::Weather(kind) => {
+            let weather = cx.global.state().weather;
+            let previous = if weather.thundering {
+                WeatherKind::Thunder
+            } else if weather.raining {
+                WeatherKind::Rain
+            } else {
+                WeatherKind::Clear
+            };
+            apply_weather(cx, *kind);
+            Activation::Weather(previous)
+        }
+        Environment::Functions { setup, teardown } => {
+            if let Some(name) = setup {
+                run_function(cx, name);
+            }
+            Activation::Function(teardown.clone())
+        }
+        Environment::Timelines(_) => Activation::Nothing,
+    }
+}
+
+fn teardown(cx: &mut Cx<'_>, activation: Activation) {
+    match activation {
+        Activation::All(parts) => {
+            for part in parts.into_iter().rev() {
+                teardown(cx, part);
+            }
+        }
+        Activation::Rules(saved) => {
+            for (index, before) in saved {
                 set_rule(cx, index, &before);
             }
         }
+        Activation::Clock(name, ticks) => set_clock(cx, &name, ticks),
+        Activation::Difficulty(difficulty) => set_difficulty(cx, difficulty),
+        Activation::Weather(kind) => {
+            // `ServerLevel.resetWeatherCycle` 再 `Type.apply`。
+            // `ServerLevel.resetWeatherCycle`, then `Type.apply`.
+            let mut weather = cx.global.state().weather;
+            weather.rain_time = 0;
+            weather.raining = false;
+            weather.thunder_time = 0;
+            weather.thundering = false;
+            set_weather(cx, weather);
+            apply_weather(cx, kind);
+        }
+        Activation::Function(Some(name)) => run_function(cx, &name),
+        Activation::Function(None) | Activation::Nothing => {}
     }
+}
+
+/// `ServerClockManager.setTotalTicks`，再把新时间发给客户端。
+///
+/// `ServerClockManager.setTotalTicks`, then send the new time to clients.
+fn set_clock(cx: &mut Cx<'_>, name: &str, ticks: i64) {
+    let Some(clock) = cx.global.clock_named_mut(name) else {
+        return;
+    };
+    clock.set_total_ticks(ticks);
+    crate::command::time::publish(cx.global, cx.region, name);
+}
+
+/// `MinecraftServer.setDifficulty(difficulty, true)`：不看锁定，改完广播难度包。
+///
+/// `MinecraftServer.setDifficulty(difficulty, true)`: ignore the lock and broadcast the
+/// difficulty packet.
+fn set_difficulty(cx: &mut Cx<'_>, difficulty: crate::world_state::Difficulty) {
+    cx.global.set_difficulty(difficulty);
+    let frames = cx.global.difficulty_frames();
+    cx.region.links.broadcast(&frames);
+}
+
+/// `Weather.Type.apply` → `MinecraftServer.setWeatherParameters`：晴天 100000 刻，雨和雷暴
+/// 下 100000 刻。
+///
+/// `Weather.Type.apply` → `MinecraftServer.setWeatherParameters`: clear for 100000 ticks,
+/// rain and thunder for 100000 ticks.
+fn apply_weather(cx: &mut Cx<'_>, kind: WeatherKind) {
+    let (clear, rain, raining, thundering) = match kind {
+        WeatherKind::Clear => (100_000, 0, false, false),
+        WeatherKind::Rain => (0, 100_000, true, false),
+        WeatherKind::Thunder => (0, 100_000, true, true),
+    };
+    let mut weather = cx.global.state().weather;
+    weather.clear_time = clear;
+    weather.rain_time = rain;
+    weather.thunder_time = rain;
+    weather.raining = raining;
+    weather.thundering = thundering;
+    set_weather(cx, weather);
+}
+
+fn set_weather(cx: &mut Cx<'_>, weather: crate::world_state::Weather) {
+    let previous = cx.global.state().weather;
+    cx.global.state_mut().weather = weather;
+    crate::plugin::world_events::weather(cx.global, previous);
+}
+
+/// `Functions.run`：以游戏循环来源（权限 2、静默）跑这个函数；函数不存在时只记日志。
+///
+/// `Functions.run`: run the function as the game loop source (level 2, silent); a missing
+/// function is only logged.
+fn run_function(cx: &mut Cx<'_>, name: &str) {
+    let Some(function) = cx.global.packs.data.functions.function(name).cloned() else {
+        tracing::warn!("Test Batch failed for non-existent function {name}");
+        return;
+    };
+    crate::datapack::run_all(
+        &mut crate::global_port::GlobalPort::Direct(cx.global),
+        cx.region,
+        &[function],
+    );
 }
 
 fn set_rule(cx: &mut Cx<'_>, index: usize, text: &str) -> bool {

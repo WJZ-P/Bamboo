@@ -449,7 +449,7 @@ fn set_paused(
 ///
 /// Official `ServerClockManager.modifyClock`: send only the changed clock,
 /// with a rate derived from the global `advance_time` rule.
-fn publish(global: &Global, region: &mut Region, name: &str) {
+pub(crate) fn publish(global: &Global, region: &mut Region, name: &str) {
     let Some(clock) = global.clock_named(name).copied() else {
         return;
     };
