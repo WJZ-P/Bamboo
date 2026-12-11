@@ -7577,6 +7577,70 @@ mod tests {
         assert_eq!(mob.target, None, "切到创造后锁定目标要被放掉");
     }
 
+    /// 蜜蜂目标表第三条 `ResetUniversalAngerTargetGoal(this, true)`：开了 `universalAnger`、
+    /// 最近一次被玩家打时启动，重抽自己 400–780 刻的愤怒并提醒跟随距离内（竖直 ±10 格）
+    /// 别的蜜蜂；同一次受伤只触发一次。
+    ///
+    /// The bee's third target goal `ResetUniversalAngerTargetGoal(this, true)`: starts once
+    /// per player hit with `universalAnger` on, redraws its own 400–780 tick anger and
+    /// alerts other bees within the follow range (±10 vertically).
+    #[test]
+    fn bee_universal_anger_resets_and_alerts_other_bees() {
+        let mut level = TestLevel::new();
+        level.rules.universal_anger = true;
+        level.players.push(test_player(1, Vec3::new(3.5, 64.0, 0.5)));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let near = world.spawn_entity(Entity::by_mob_type(
+            MobType::Bee,
+            Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let high = world.spawn_entity(Entity::by_mob_type(
+            MobType::Bee,
+            Vec3::new(2.5, 80.0, 0.5),
+        ));
+        let mut selector = super::super::bee_goals::target_goals();
+        assert_eq!(selector.goals[2].priority, 3);
+        let goal = &mut selector.goals[2].goal;
+        assert!(matches!(
+            goal,
+            Goal::ResetUniversalAnger {
+                alert_others: true,
+                ..
+            }
+        ));
+        assert_eq!(goal.name(), "ResetUniversalAngerTargetGoal");
+        let mut me = Entity::by_mob_type(MobType::Bee, Vec3::new(0.5, 64.0, 0.5));
+        me.id = high + 1;
+        let now = world.game_time();
+        let own = me
+            .with_mob(|me, mob| {
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                assert!(!can_use(goal, me, mob, &mut ctx), "never hurt by a player");
+                mob.last_hurt_by_mob = Some(near);
+                mob.last_hurt_by_mob_timestamp = 7;
+                assert!(!can_use(goal, me, mob, &mut ctx), "hurt by a bee");
+                mob.last_hurt_by_mob = Some(1);
+                assert!(can_use(goal, me, mob, &mut ctx));
+                start_goal(goal, me, mob, &mut ctx);
+                assert_eq!(mob.last_hurt_by_mob, None);
+                assert!(!can_use(goal, me, mob, &mut ctx), "the same hit only once");
+                (mob.anger.end_time, mob.bee.anger_end_time)
+            })
+            .expect("a bee is a mob");
+        assert!((now + 400..=now + 780).contains(&own.0), "{own:?}");
+        assert_eq!(own.0, own.1);
+        let anger = |uid| {
+            let entity = world.entity(uid).expect("spawned bee");
+            let mob = entity.kind.mob().expect("a bee is a mob");
+            (mob.anger.end_time, mob.bee.anger_end_time)
+        };
+        let alerted = anger(near);
+        assert!((now + 400..=now + 780).contains(&alerted.0), "{alerted:?}");
+        assert_eq!(alerted.0, alerted.1);
+        assert_eq!(anger(high), (-1, -1), "outside the ±10 vertical range");
+    }
+
     /// 僵尸的四个目标：`mustSee` 只有村民为假，海龟用 BABY_ON_LAND_SELECTOR。
     ///
     /// The four zombie targets: only the villager goal has `mustSee=false`, and the

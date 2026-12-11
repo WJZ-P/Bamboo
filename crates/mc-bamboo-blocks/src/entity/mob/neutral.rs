@@ -424,6 +424,11 @@ pub(in crate::entity) fn refresh(me: &mut Entity, mob: &mut Mob, now: i64) {
     } else {
         stop_being_angry(mob);
         mob.anger.end_time = now + i64::from(400 + me.random.next_int_bounded(381));
+        if mob.mob_type == super::MobType::Bee {
+            // 蜜蜂同步的 `DATA_ANGER_END_TIME` 当场跟上，不等自己下一刻的 `customServerAiStep`。
+            // The bee's synced `DATA_ANGER_END_TIME` follows at once.
+            mob.bee.anger_end_time = mob.anger.end_time;
+        }
     }
 }
 

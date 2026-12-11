@@ -71,8 +71,6 @@ pub enum BeeGoal {
         found: Option<EntityUid>,
         unseen_ticks: i32,
     },
-    /// `ResetUniversalAngerTargetGoal`：占位（全局怒气规则默认关）。
-    ResetUniversalAnger,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -110,8 +108,7 @@ impl BeeGoal {
             | Self::ValidateHive { .. }
             | Self::ValidateFlower { .. }
             | Self::LocateHive
-            | Self::GrowCrops
-            | Self::ResetUniversalAnger => &[],
+            | Self::GrowCrops => &[],
         }
     }
 
@@ -129,7 +126,6 @@ impl BeeGoal {
             Self::Wander => "BeeWanderGoal",
             Self::HurtByOther { .. } => "BeeHurtByOtherGoal",
             Self::BecomeAngryTarget { .. } => "BeeBecomeAngryTargetGoal",
-            Self::ResetUniversalAnger => "ResetUniversalAngerTargetGoal",
         }
     }
 
@@ -144,8 +140,7 @@ impl BeeGoal {
             Self::Attack
             | Self::Wander
             | Self::HurtByOther { .. }
-            | Self::BecomeAngryTarget { .. }
-            | Self::ResetUniversalAnger => true,
+            | Self::BecomeAngryTarget { .. } => true,
             _ => !mob.anger.is_angry(now),
         }
     }
@@ -234,7 +229,15 @@ pub(super) fn target_goals() -> GoalSelector {
                 unseen_ticks: 0,
             }),
         ),
-        wrap(3, Goal::Bee(BeeGoal::ResetUniversalAnger)),
+        // `ResetUniversalAngerTargetGoal(this, true)`：走通用实现，会提醒同类。
+        // `ResetUniversalAngerTargetGoal(this, true)` uses the shared goal and alerts others.
+        wrap(
+            3,
+            Goal::ResetUniversalAnger {
+                last: 0,
+                alert_others: true,
+            },
+        ),
     ])
 }
 
@@ -457,7 +460,6 @@ impl BeeGoal {
                 *found = nearest_angry_player(me, mob, ctx);
                 found.is_some()
             }
-            Self::ResetUniversalAnger => false,
         };
         ok && self.calm(mob, now)
     }
@@ -507,8 +509,7 @@ impl BeeGoal {
             Self::EnterHive
             | Self::ValidateHive { .. }
             | Self::ValidateFlower { .. }
-            | Self::LocateHive
-            | Self::ResetUniversalAnger => false,
+            | Self::LocateHive => false,
         };
         ok && self.calm(mob, now)
     }
@@ -620,7 +621,7 @@ impl BeeGoal {
                 mob.set_attack_target(*found);
                 *unseen_ticks = 0;
             }
-            Self::GrowCrops | Self::ResetUniversalAnger => {}
+            Self::GrowCrops => {}
         }
     }
 
@@ -660,8 +661,7 @@ impl BeeGoal {
             | Self::ValidateFlower { .. }
             | Self::LocateHive
             | Self::GrowCrops
-            | Self::Wander
-            | Self::ResetUniversalAnger => {
+            | Self::Wander => {
                 let _ = me;
             }
         }
@@ -696,8 +696,7 @@ impl BeeGoal {
             Self::EnterHive
             | Self::ValidateHive { .. }
             | Self::ValidateFlower { .. }
-            | Self::LocateHive
-            | Self::ResetUniversalAnger => {}
+            | Self::LocateHive => {}
         }
     }
 }
