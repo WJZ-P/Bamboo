@@ -493,3 +493,7 @@ mod permission_tests;
 #[cfg(test)]
 #[path = "plugin/console_tests.rs"]
 mod console_tests;
+
+#[cfg(test)]
+#[path = "plugin/combined_tests.rs"]
+mod combined_tests;
