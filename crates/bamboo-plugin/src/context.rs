@@ -750,6 +750,8 @@ pub enum EventData<'a> {
     BlockDispenseLoot(abi::BlockDispenseLoot),
     /// 宝库换状态前 / VaultChangeState.
     VaultChangeState(abi::VaultChangeState),
+    /// 监守者或悦灵收下一次振动前 / EntityReceiveGameEvent.
+    EntityReceiveGameEvent(abi::EntityReceiveGameEvent),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1143,6 +1145,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::VaultChangeState);
             (e.player, EventData::VaultChangeState(e))
         }
+        abi::ENTITY_RECEIVE_GAME_EVENT => (
+            0,
+            EventData::EntityReceiveGameEvent(record!(abi::EntityReceiveGameEvent)),
+        ),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

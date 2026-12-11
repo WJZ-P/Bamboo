@@ -1308,6 +1308,15 @@ typedef struct BambooVaultChangeState {
 #define BAMBOO_VAULT_ACTIVE ((uint8_t)1)
 #define BAMBOO_VAULT_UNLOCKING ((uint8_t)2)
 #define BAMBOO_VAULT_EJECTING ((uint8_t)3)
+#define BAMBOO_ENTITY_RECEIVE_GAME_EVENT ((uint16_t)94)
+typedef struct BambooEntityReceiveGameEvent {
+    BambooEventHeader header;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooHandle source_entity;
+    uint8_t event;
+    BambooLocation location;
+} BambooEntityReceiveGameEvent;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -98,6 +98,8 @@ pub const BEACON: u64 = 1 << 40;
 pub const LOOT: u64 = 1 << 41;
 /// 宝库换状态。 / Vault state changes.
 pub const VAULT: u64 = 1 << 42;
+/// 实体监听者收振动。 / Entity listeners accepting vibrations.
+pub const ENTITY_RECEIVE: u64 = 1 << 43;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -664,6 +666,18 @@ pub enum BlockChange<'a> {
         /// 要加的层数 / Layers to add.
         layers: &'a mut i32,
     },
+    /// 监守者、悦灵这类实体监听者记下一次振动候选之前（实体侧的 `BlockReceiveGameEvent`）。
+    /// Before an entity listener records a vibration candidate.
+    EntityGameEvent {
+        /// 收振动的实体 / Listening entity.
+        entity: EntityUid,
+        /// 发出事件的实体 / Source entity.
+        source_entity: Option<EntityUid>,
+        /// 游戏事件 / Game event.
+        event: crate::game_event::GameEvent,
+        /// 事件源坐标 / Event source position.
+        source: Vec3,
+    },
     /// 刷怪笼或试炼刷怪笼刷出一只、放进世界之前（Paper 的 `SpawnerSpawnEvent`、
     /// `TrialSpawnerSpawnEvent`）。
     /// Before a spawner or trial spawner adds a mob it built.
@@ -776,6 +790,7 @@ impl BlockChange<'_> {
             Self::Craft { .. } => CRAFT,
             Self::Compost { .. } => COMPOST,
             Self::SpawnerSpawn { .. } => SPAWNER,
+            Self::EntityGameEvent { .. } => ENTITY_RECEIVE,
             Self::BeaconEffect { .. } => BEACON,
             Self::Loot { .. } => LOOT,
             Self::Vault { .. } => VAULT,
@@ -830,6 +845,7 @@ impl BlockChange<'_> {
             | Self::Shear { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
+            Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
         }
     }
 }
@@ -1034,6 +1050,25 @@ impl crate::world::World<'_> {
                 pos,
                 item,
                 layers,
+            })
+    }
+
+    /// 实体监听者记下振动候选之前问监听方，返回真表示拒绝。
+    /// Ask before an entity listener records a vibration; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_entity_game_event(
+        &self,
+        entity: EntityUid,
+        source_entity: Option<EntityUid>,
+        event: crate::game_event::GameEvent,
+        source: Vec3,
+    ) -> bool {
+        self.watches(ENTITY_RECEIVE)
+            && self.vetoes(BlockChange::EntityGameEvent {
+                entity,
+                source_entity,
+                event,
+                source,
             })
     }
 

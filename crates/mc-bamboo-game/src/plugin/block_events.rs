@@ -600,6 +600,29 @@ impl EntityBridge {
                     game_event: event.id(),
                 },
             ),
+            BlockChange::EntityGameEvent {
+                entity,
+                source_entity,
+                event,
+                source,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::EntityReceiveGameEvent {
+                    header: header::<abi::EntityReceiveGameEvent>(),
+                    entity: entity_handle(entity),
+                    dimension: d,
+                    source_entity: source_entity.map_or(0, entity_handle),
+                    event: event.id(),
+                    location: abi::Location {
+                        dimension: d,
+                        x: source.x,
+                        y: source.y,
+                        z: source.z,
+                    },
+                },
+            ),
             BlockChange::Exp {
                 pos,
                 state: block,

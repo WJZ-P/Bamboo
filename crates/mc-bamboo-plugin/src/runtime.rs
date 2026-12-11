@@ -670,6 +670,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "BeaconEffect",
     "BlockDispenseLoot",
     "VaultChangeState",
+    "EntityReceiveGameEvent",
     "command",
     "suggestion",
     "task",
@@ -1151,7 +1152,8 @@ CompostItem:COMPOST_ITEM,
 SpawnerSpawn:SPAWNER_SPAWN,
 BeaconEffect:BEACON_EFFECT,
 BlockDispenseLoot:BLOCK_DISPENSE_LOOT,
-VaultChangeState:VAULT_CHANGE_STATE);
+VaultChangeState:VAULT_CHANGE_STATE,
+EntityReceiveGameEvent:ENTITY_RECEIVE_GAME_EVENT);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

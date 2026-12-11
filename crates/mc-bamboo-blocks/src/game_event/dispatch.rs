@@ -596,6 +596,18 @@ impl World<'_> {
                 if !valid_event || is_occluded(self, source, listener_pos) {
                     return false;
                 }
+                // 世界方块事件（实体侧的 `BlockReceiveGameEvent`）拒绝时这次不记候选。
+                // A vetoed entity-side receipt records no candidate.
+                if self.watches(crate::block_hooks::ENTITY_RECEIVE)
+                    && self.vetoes_entity_game_event(
+                        uid,
+                        context.source_entity.or(context.source_player),
+                        event,
+                        source,
+                    )
+                {
+                    return false;
+                }
                 let mut record = |entity: &mut crate::entity::Entity| {
                     entity.with_mob(|_, mob| {
                         if let Some(listener) = mob.entity_listener.as_mut()
@@ -695,6 +707,61 @@ mod tests {
                 || listener.vibration.selector.codec_event().is_some(),
             "事件记成振动候选"
         );
+    }
+
+    /// 世界方块事件拒绝实体侧收振动时不记候选；没人听时照常记。
+    /// A vetoed entity-side receipt records no candidate; unheard it records as usual.
+    #[test]
+    fn a_refused_entity_receipt_records_no_candidate() {
+        use crate::{
+            BlockTicks, World,
+            block_hooks::{ENTITY_RECEIVE, tests},
+            entity::{Entity, mob::MobType},
+            testing::TestLevel,
+        };
+        use mc_bamboo_core::{BlockPos, Vec3};
+
+        for bits in [0, ENTITY_RECEIVE] {
+            let mut level = TestLevel::new();
+            let sink = tests::listen(&mut level, bits, None);
+            for x in -4..=4 {
+                for z in -4..=4 {
+                    level.set(
+                        BlockPos::new(x, 63, z),
+                        crate::BlockState(mc_bamboo_data::blocks::STONE),
+                    );
+                }
+            }
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut entity = Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 64.0, 0.5));
+            entity.with_mob(|_, mob| {
+                mob.entity_listener = Some(EntityListener {
+                    radius: 16,
+                    delivery_mode: DeliveryMode::ByDistance,
+                    vibration: VibrationData::default(),
+                });
+            });
+            let uid = world.spawn_entity(entity);
+            world.game_event(
+                GameEvent::Step,
+                Vec3::new(2.5, 64.5, 0.5),
+                EventContext::default(),
+            );
+            let listener = world
+                .entity(uid)
+                .and_then(|state| state.kind.mob().and_then(|mob| mob.entity_listener))
+                .expect("entity listener state");
+            let recorded = listener.vibration.current.is_some()
+                || listener.vibration.selector.codec_event().is_some();
+            assert_eq!(recorded, bits == 0);
+            let expected: Vec<u64> = if bits == 0 {
+                vec![]
+            } else {
+                vec![ENTITY_RECEIVE]
+            };
+            assert_eq!(tests::seen(&sink), expected);
+        }
     }
 
     /// 官方只在第一次见到和脚下的实体区段变了时调 `DynamicGameEventListener.move`。牛脚在

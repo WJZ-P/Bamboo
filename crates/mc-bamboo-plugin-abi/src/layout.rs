@@ -187,3 +187,4 @@ record_layout!(SpawnerSpawn; header: EventHeader, dimension: Handle, pos: BlockP
 record_layout!(BeaconEffect; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, effect: i32, amplifier: i32, duration: i32, primary: u8);
 record_layout!(BlockDispenseLoot; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, trial: u8);
 record_layout!(VaultChangeState; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, from: u8, to: u8);
+record_layout!(EntityReceiveGameEvent; header: EventHeader, entity: Handle, dimension: Handle, source_entity: Handle, event: u8, location: Location);

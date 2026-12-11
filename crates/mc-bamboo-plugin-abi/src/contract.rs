@@ -2468,6 +2468,23 @@ macro_rules! records {
             VAULT_UNLOCKING: u8 = 2);
         number!(/// 弹出 / Ejecting.
             VAULT_EJECTING: u8 = 3);
+        number!(/// 监守者或悦灵收下一次振动前 / Warden or allay about to accept a vibration.
+            ENTITY_RECEIVE_GAME_EVENT: u16 = 94);
+        record!(/// 监守者或悦灵这类实体监听者通过事件过滤和羊毛遮挡、要把一次游戏事件记成振动候选之前；BlockReceiveGameEvent 的实体侧，Paper 没有对应事件 / Before an entity listener such as a warden or allay records a game event as a vibration candidate; the entity side of BlockReceiveGameEvent, with no Paper counterpart.
+            EntityReceiveGameEvent {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 收振动的实体 / Listening entity.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发出事件的实体或玩家，零表示无 / Source entity or player; zero if none.
+                source_entity: Handle,
+                /// 游戏事件注册表编号 / Game event registry id.
+                event: u8,
+                /// 事件源坐标 / Event source position.
+                location: Location,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

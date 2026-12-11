@@ -246,6 +246,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::BEACON_EFFECT, block_hooks::BEACON),
         (abi::BLOCK_DISPENSE_LOOT, block_hooks::LOOT),
         (abi::VAULT_CHANGE_STATE, block_hooks::VAULT),
+        (abi::ENTITY_RECEIVE_GAME_EVENT, block_hooks::ENTITY_RECEIVE),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;
