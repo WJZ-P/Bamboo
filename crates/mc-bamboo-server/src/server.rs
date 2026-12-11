@@ -337,6 +337,7 @@ fn encode_status(
 
 /// 所有连接共享的状态。
 pub(crate) struct Shared {
+    pub(crate) network_plugins: OnceLock<NetworkPlugins>,
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
     pub(crate) config: ServerConfig,
@@ -373,6 +374,11 @@ pub(crate) struct Shared {
     /// 第二次 Ctrl+C / 桌面端再按一次停止时取消：强制退出，不等存盘。
     /// Cancelled by a second Ctrl+C / a second desktop stop press: force quit.
     pub(crate) force_stop: CancellationToken,
+}
+
+pub(crate) struct NetworkPlugins {
+    pub(crate) hooks: mc_bamboo_plugin::HookTable,
+    pub(crate) ready: CancellationToken,
 }
 
 impl Shared {
@@ -621,6 +627,7 @@ impl Server {
             .unzip();
         let plugins = mc_bamboo_plugin::discover(&config.list_directory.join("plugins"));
         let shared = Arc::new(Shared {
+            network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
             rate_registrations,
             config,
@@ -705,13 +712,28 @@ impl Server {
                 .clone()
         });
         let samples = self.rate_samples.take();
-        let plugins = self.plugins.take();
+        let plugins = self
+            .plugins
+            .take()
+            .or_else(mc_bamboo_plugin::parity_from_env);
+        let network = plugins.as_ref().map(|hooks| {
+            let net = self.shared.network_plugins.get_or_init(|| NetworkPlugins {
+                hooks: hooks.clone(),
+                ready: CancellationToken::new(),
+            });
+            (net.hooks.clone(), net.ready.clone())
+        });
         self.run_with_world(
             move |mut inbox| {
                 if let Some(ready) = ready {
                     inbox.on_initial_tags(move || ready.cancel());
                 }
                 let world = World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
+                if let Some((hooks, ready)) = network
+                    && hooks.ready()
+                {
+                    ready.cancel();
+                }
                 if let Some(mut samples) = samples {
                     world.run_with_tick_hook(move || samples.tick());
                 } else {
@@ -1565,4 +1587,5 @@ mod tests {
         assert_eq!(world.view_distance, 2);
         assert_eq!(world.max_players, i32::MAX);
     }
+    mod plugin_tests;
 }

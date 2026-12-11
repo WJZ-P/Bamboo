@@ -1314,26 +1314,9 @@ impl World {
                     .publish_initial_tags(&packs.data.tag_frames),
             );
         }
-        if let Some(hooks) = plugins {
-            world.install_plugins(hooks, true);
-        } else {
-            match std::env::var("BAMBOO_TEST_PLUGIN").as_deref() {
-                Ok("noop") => world.install_plugins(mc_bamboo_plugin::parallel_noop(), false),
-                Ok("noop-precise") => world.install_plugins(mc_bamboo_plugin::noop(), false),
-                Ok("noop-cancel-spawn") => {
-                    world.install_plugins(mc_bamboo_plugin::spawn_veto_noop(), false)
-                }
-                Ok("noop-cancel-attack") => {
-                    world.install_plugins(mc_bamboo_plugin::attack_veto_noop(), false)
-                }
-                Ok("noop-cancel-air") => {
-                    world.install_plugins(mc_bamboo_plugin::air_veto_noop(), false)
-                }
-                Ok("noop-cancel-chat") => {
-                    world.install_plugins(mc_bamboo_plugin::cancelling_noop(), false)
-                }
-                _ => {}
-            }
+        if let Some(hooks) = plugins.or_else(mc_bamboo_plugin::parity_from_env) {
+            let public_commands = !hooks.parity();
+            world.install_plugins(hooks, public_commands);
         }
         world
     }

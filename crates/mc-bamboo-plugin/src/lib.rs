@@ -6,7 +6,8 @@ mod noop;
 mod runtime;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
 pub use noop::{
-    air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, spawn_veto_noop,
+    air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
+    spawn_veto_noop,
 };
 pub use runtime::TicketChange;
 pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
@@ -370,14 +371,18 @@ impl Loader {
             .iter()
             .fold(0, |mask, listener| mask | (1u64 << listener.kind));
         Some(HookTable {
-            offsets,
-            hook_mask,
-            plugins: self.plugins.into_boxed_slice(),
-            listeners: self.listeners.into_boxed_slice(),
-            commands: self.commands.into_boxed_slice(),
-            trees: self.trees.into_boxed_slice(),
-            enabled: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
+            frozen: Arc::new(Frozen {
+                offsets,
+                hook_mask,
+                plugins: self.plugins.into_boxed_slice(),
+                listeners: self.listeners.into_boxed_slice(),
+                commands: self.commands.into_boxed_slice(),
+                trees: self.trees.into_boxed_slice(),
+                enabled: AtomicBool::new(false),
+                stopped: AtomicBool::new(false),
+                ready: AtomicBool::new(false),
+            }),
+            parity: false,
             #[cfg(feature = "test-observer")]
             observer: None,
         })
@@ -409,7 +414,15 @@ pub fn discover(directory: &Path) -> Option<HookTable> {
 }
 
 /// 成功装载的插件与不可变监听登记。 / Loaded plugins and immutable registrations.
+#[derive(Clone)]
 pub struct HookTable {
+    frozen: Arc<Frozen>,
+    parity: bool,
+    #[cfg(feature = "test-observer")]
+    observer: Option<Arc<EventObserver>>,
+}
+
+struct Frozen {
     offsets: [usize; abi::EVENT_COUNT + 1],
     hook_mask: u64,
     plugins: Box<[Arc<Plugin>]>,
@@ -418,41 +431,50 @@ pub struct HookTable {
     trees: Box<[CommandTree]>,
     enabled: AtomicBool,
     stopped: AtomicBool,
-    #[cfg(feature = "test-observer")]
-    observer: Option<Box<EventObserver>>,
+    ready: AtomicBool,
 }
 
 #[cfg(feature = "test-observer")]
 type EventObserver = dyn Fn(u16, bool) + Send + Sync;
 
 impl HookTable {
+    /// 所有启用回调均已返回。 / All enable callbacks have returned.
+    pub fn ready(&self) -> bool {
+        self.frozen.ready.load(Ordering::Acquire)
+    }
+
+    /// 对拍表不发布命令。 / Parity tables do not publish commands.
+    pub fn parity(&self) -> bool {
+        self.parity
+    }
+
     /// 观察测试世界已经分发完的事件。 / Observe events after dispatch in test worlds.
     #[cfg(feature = "test-observer")]
     pub fn observe_events(&mut self, observer: impl Fn(u16, bool) + Send + Sync + 'static) {
-        self.observer = Some(Box::new(observer));
+        self.observer = Some(Arc::new(observer));
     }
 
     /// 成功装载的插件，按装载序排列。 / Plugins in load order.
     pub fn plugins(&self) -> &[Arc<Plugin>] {
-        &self.plugins
+        &self.frozen.plugins
     }
     /// 依次按种类、优先级、装载序、登记序排列。 / Kind, priority, load order, then registration order.
     pub fn listeners(&self) -> &[Registration] {
-        &self.listeners
+        &self.frozen.listeners
     }
 
     /// 至少有一个已登记监听器的事件位，在建岛时复制。
     /// Bits for events with registered listeners, copied when creating a region.
     pub fn hook_mask(&self) -> u64 {
-        self.hook_mask
+        self.frozen.hook_mask
     }
 
     /// 指定事件的有序监听器；未知种类返回空切片。
     /// Ordered listeners of one event, or an empty slice for an unknown kind.
     pub fn listeners_for(&self, kind: u16) -> &[Registration] {
         let index = usize::from(kind);
-        match self.offsets.get(index..index + 2) {
-            Some([start, end]) => &self.listeners[*start..*end],
+        match self.frozen.offsets.get(index..index + 2) {
+            Some([start, end]) => &self.frozen.listeners[*start..*end],
             _ => &[],
         }
     }
@@ -464,12 +486,13 @@ impl HookTable {
 
     /// 使用已打开世界的主控上下文。 / Enable with the opened world's master context.
     pub fn enable_with(&self, ctx: &mut dyn Context) {
-        if self.enabled.swap(true, Ordering::AcqRel) {
+        if self.frozen.enabled.swap(true, Ordering::AcqRel) {
             return;
         }
-        for (i, p) in self.plugins.iter().enumerate() {
+        for (i, p) in self.frozen.plugins.iter().enumerate() {
             self.lifecycle_context(i, true, ctx, p.enable);
         }
+        self.frozen.ready.store(true, Ordering::Release);
     }
     /// 停用已启用的插件。 / Disable enabled plugins.
     pub fn disable(&self) {
@@ -479,10 +502,12 @@ impl HookTable {
     /// 在最终存盘前逆序停用；仍在原生回调中的插件保持常驻。
     /// Disable in reverse before saving, retaining plugins still executing native code.
     pub fn disable_with(&self, ctx: &mut dyn Context) {
-        if !self.enabled.load(Ordering::Acquire) || self.stopped.swap(true, Ordering::SeqCst) {
+        if !self.frozen.enabled.load(Ordering::Acquire)
+            || self.frozen.stopped.swap(true, Ordering::SeqCst)
+        {
             return;
         }
-        for (i, p) in self.plugins.iter().enumerate().rev() {
+        for (i, p) in self.frozen.plugins.iter().enumerate().rev() {
             if let Some(callback) = runtime::busy(p) {
                 tracing::warn!(
                     plugin = p.id(),

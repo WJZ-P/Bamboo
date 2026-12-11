@@ -504,7 +504,7 @@ impl HookTable {
         call: impl FnOnce() -> Status,
     ) -> Status {
         assert_callback_thread();
-        let plugin = &self.plugins[index];
+        let plugin = &self.frozen.plugins[index];
         if plugin.disabled() {
             return Status::NO_CONTEXT;
         }
@@ -527,7 +527,7 @@ impl HookTable {
         }
         let _count = Count(count);
         if lease.is_some_and(Lease::revoked)
-            || self.stopped.load(Ordering::SeqCst) && kind != DISABLE
+            || self.frozen.stopped.load(Ordering::SeqCst) && kind != DISABLE
         {
             return Status::NO_CONTEXT;
         }
@@ -597,7 +597,7 @@ impl HookTable {
 
     /// 已登记的根命令 / Registered command roots.
     pub fn commands(&self) -> &[Command] {
-        &self.commands
+        &self.frozen.commands
     }
 
     /// 执行一条已解析命令 / Execute a registered command.
@@ -608,7 +608,7 @@ impl HookTable {
         args: &str,
         ctx: &mut dyn Context,
     ) -> Status {
-        let Some(cmd) = self.commands.get(index) else {
+        let Some(cmd) = self.frozen.commands.get(index) else {
             return Status::NOT_FOUND;
         };
         self.callback(cmd.plugin, COMMAND, ctx, None, || unsafe {
@@ -617,7 +617,7 @@ impl HookTable {
     }
     /// 冻结的参数命令树。 / Frozen parameter command trees.
     pub fn command_trees(&self) -> &[super::CommandTree] {
-        &self.trees
+        &self.frozen.trees
     }
 
     /// 执行一个参数节点。 / Execute a parameter command node.
@@ -629,7 +629,7 @@ impl HookTable {
         args: &[super::Argument],
         ctx: &mut dyn Context,
     ) -> Status {
-        let Some(tree) = self.trees.get(tree) else {
+        let Some(tree) = self.frozen.trees.get(tree) else {
             return Status::NOT_FOUND;
         };
         let Some(node) = tree.nodes.get(node) else {
@@ -651,15 +651,15 @@ impl HookTable {
         input: &super::SuggestionInput,
         values: &mut Vec<String>,
     ) {
-        let tree = &self.trees[tree];
+        let tree = &self.frozen.trees[tree];
         let node = &tree.nodes[node];
         let Some(call) = node.suggest else {
             return;
         };
-        let plugin = &self.plugins[tree.plugin];
+        let plugin = &self.frozen.plugins[tree.plugin];
         let count = &plugin.active[SUGGESTION];
         count.fetch_add(1, Ordering::SeqCst);
-        if !self.stopped.load(Ordering::SeqCst) && !plugin.disabled() {
+        if !self.frozen.stopped.load(Ordering::SeqCst) && !plugin.disabled() {
             let status = input.call(call, node.suggest_user, values);
             plugin.result(NAMES[SUGGESTION], status);
             if status != Status::OK {
@@ -684,7 +684,7 @@ impl HookTable {
             task.task.call
         };
         if let Some(call) = call
-            && task.plugin < self.plugins.len()
+            && task.plugin < self.frozen.plugins.len()
         {
             self.callback(
                 task.plugin,
