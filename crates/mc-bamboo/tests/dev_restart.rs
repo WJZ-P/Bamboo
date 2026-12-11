@@ -341,6 +341,10 @@ async fn cli_dev_restart_reexecutes_with_new_code_and_transfers_players_back() {
         !dir.join("plugins/.dev-state").exists(),
         "state was handed back"
     );
+    assert!(
+        !dir.join(".plugin-cache/dev-restart").exists(),
+        "a re-executed process loads the installed library itself"
+    );
     server.stop();
     assert!(dir.join("world/level.dat").is_file());
 }
@@ -408,6 +412,14 @@ async fn in_process_dev_restart_loads_fresh_copies_and_kicks_without_transfers()
         ["v1 enable 1", "v1 join 2", "v2 enable 3", "v2 join 4"]
     );
     assert!(!dir.join("plugins/.dev-state").exists());
+    // macOS 按 inode 认库，改名装上的新库同一路径也会重新映射；glibc 按路径名认，只有拷到新
+    // 路径才会装新代码。两边都要求走副本。
+    // macOS identifies images by inode, so a renamed library maps anew even at the same path;
+    // glibc matches by name and only a fresh path loads the new code. Both use the copy.
+    let copies = fs::read_dir(dir.join(".plugin-cache/dev-restart"))
+        .unwrap()
+        .count();
+    assert_eq!(copies, 1, "the new generation loads a fresh copy");
     assert!(handle.dev_restart_available());
     stop.send(()).unwrap();
     assert!(matches!(running.await.unwrap(), Stopped::Normal));

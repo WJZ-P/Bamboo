@@ -35,7 +35,10 @@ impl<const N: usize> Plugin for Counter<N> {
         Status::OK
     }
     fn on_disable(&self) -> Status {
-        DISABLED.lock().unwrap().push(NAMES[N]);
+        DISABLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(NAMES[N]);
         Status::OK
     }
     fn save_dev_state(&self) -> Vec<u8> {
@@ -116,7 +119,10 @@ fn setup(plugins: &Plugins, link: Option<DevRestartLink>) -> (Harness, Client) {
     player.permission_level = 4;
     player.is_op = true;
     client.take_frames();
-    DISABLED.lock().unwrap().clear();
+    DISABLED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
     (h, client)
 }
 
@@ -140,7 +146,12 @@ fn console_dev_restart_saves_state_in_reverse_and_transfers_players() {
     console(&h, "/plugins dev-restart");
     assert!(stops(&mut h));
     assert!(link.requested());
-    assert_eq!(*DISABLED.lock().unwrap(), ["second", "first"]);
+    assert_eq!(
+        *DISABLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ["second", "first"]
+    );
     for id in ["first", "second"] {
         assert_eq!(
             std::fs::read(plugins.state(&format!("{id}.bin"))).unwrap(),
@@ -195,19 +206,27 @@ fn players_rcon_and_unlinked_worlds_cannot_start_a_dev_restart() {
     let link = DevRestartLink::new(Some(("127.0.0.1".into(), 25565)), || {});
     let (mut h, client) = setup(&plugins, Some(link.clone()));
 
+    // 有 4 级权限的玩家也不行。 / Not even a level-4 player.
     h.request(
         &client,
         PlayRequest::unsigned_command("plugins dev-restart"),
     );
+    assert!(!stops(&mut h), "a player command started a dev restart");
+    assert!(!link.requested());
     h.inbox_sender()
         .send(Inbound::RconCommand(
             "plugins dev-restart".to_owned(),
             Box::new(|_| {}),
         ))
         .unwrap();
-    assert!(!stops(&mut h));
+    assert!(!stops(&mut h), "an RCON command started a dev restart");
     assert!(!link.requested());
-    assert!(DISABLED.lock().unwrap().is_empty());
+    assert!(
+        DISABLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    );
     assert!(!client.is_closed());
     assert!(!plugins.state("").exists());
 
