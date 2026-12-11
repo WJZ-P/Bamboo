@@ -900,7 +900,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   合成器被信号触发后隔 4 刻走官方 `CrafterBlock.dispenseFrom`：查 3×3 配方，没有配方或产物为空只发 1050；
   成功时把 `crafting` 亮起六刻（方块实体滴答器到时关掉），产物和剩余物按 `HopperBlockEntity.addItem` 放进
   朝向的容器，放不下的走 `DefaultDispenseItemBehavior.spawnItem` 并发 1049、2010，九格各减一个。
-  朝空气吐出的东西在取完官方要用的 7 个随机数后消失（世界里没有掉落物），成就
+  朝空气吐出的东西照 `spawnItem` 取完 7 个随机数后生成物品实体；
   合成器会检查 `crafter_recipe_crafted` 进度。地图放大或锁定在出货前取全服新编号，漏斗和本岛后续合成器当刻即可使用。多岛同刻制作新图时，岛间取号先后由运行顺序决定；地图数据在各岛交回时写入全服地图表。
   合成器右键打开 `CrafterMenu`：九格加玩家物品栏，结果格只显示不能取出，`ContainerData` 的
   九个禁用位和 `triggered` 同步给客户端；`container_slot_state_changed` 按官方规则只切换空格。
