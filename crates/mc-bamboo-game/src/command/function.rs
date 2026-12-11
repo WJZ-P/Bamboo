@@ -191,7 +191,11 @@ fn arguments(
         )),
         [] => Err(fail_with(
             "arguments.nbtpath.nothing_found",
-            [path_text.to_owned().into()],
+            [path
+                .not_found_prefix(&whole)
+                .unwrap_or(path_text)
+                .to_owned()
+                .into()],
         )),
         _ => Err(fail("commands.data.get.multiple")),
     }

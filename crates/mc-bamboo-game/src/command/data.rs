@@ -151,7 +151,11 @@ fn get(
             } else {
                 fail_with(
                     "arguments.nbtpath.nothing_found",
-                    [path_text.to_owned().into()],
+                    [path
+                        .not_found_prefix(&whole)
+                        .unwrap_or(path_text)
+                        .to_owned()
+                        .into()],
                 )
             });
         };
@@ -732,7 +736,11 @@ fn source_tags(parsed: &ParsedCommand, whole: Tag) -> Result<Vec<Tag>, CommandFa
     if found.is_empty() {
         return Err(fail_with(
             "arguments.nbtpath.nothing_found",
-            [text.to_owned().into()],
+            [path
+                .not_found_prefix(&whole)
+                .unwrap_or(text)
+                .to_owned()
+                .into()],
         ));
     }
     Ok(found)
