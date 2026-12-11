@@ -84,7 +84,7 @@ mod adopt {
         os::fd::{AsRawFd, IntoRawFd},
     };
 
-    use super::super::unix::adopt;
+    use super::super::unix::{adopt, current_path};
 
     fn marker(fd: i32, pid: u32) -> OsString {
         format!("{fd}:{pid}").into()
@@ -132,5 +132,16 @@ mod adopt {
         // A different address: close it and bind normally.
         let fd = listener.into_raw_fd();
         assert!(adopt(&marker(fd, std::process::id()), "127.0.0.2:1").is_none());
+    }
+
+    #[test]
+    fn a_replaced_executable_is_found_at_its_original_name() {
+        let gone = std::path::PathBuf::from("/nonexistent-bamboo-dir/bamboo (deleted)");
+        assert_eq!(
+            current_path(gone),
+            std::path::Path::new("/nonexistent-bamboo-dir/bamboo")
+        );
+        let here = std::env::current_exe().unwrap();
+        assert_eq!(current_path(here.clone()), here);
     }
 }

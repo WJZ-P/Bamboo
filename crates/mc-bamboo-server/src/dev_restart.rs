@@ -12,7 +12,7 @@ use std::{
 };
 
 use tokio::net::TcpListener;
-use tracing::{error, info};
+use tracing::error;
 
 use crate::{ForwardingMode, Server, ServerConfig};
 
@@ -39,7 +39,7 @@ pub async fn inherited_or_bind(address: &str) -> io::Result<TcpListener> {
     if let Some(value) = std::env::var_os(LISTENER_ENV)
         && let Some(listener) = unix::adopt(&value, address)
     {
-        info!("plugin dev restart: reusing the listening socket");
+        tracing::info!("plugin dev restart: reusing the listening socket");
         return TcpListener::from_std(listener);
     }
     TcpListener::bind(address).await
@@ -206,6 +206,20 @@ mod unix {
         }
     }
 
+    /// Linux 上可执行文件被重新编译替换后，`/proc/self/exe` 读出的名字带「 (deleted)」后缀；
+    /// 去掉它就是新编译出来的那一份。
+    /// On Linux a rebuilt executable leaves `/proc/self/exe` with a " (deleted)" suffix;
+    /// without it the path names the freshly built file.
+    pub(super) fn current_path(exe: std::path::PathBuf) -> std::path::PathBuf {
+        match exe
+            .to_str()
+            .and_then(|path| path.strip_suffix(" (deleted)"))
+        {
+            Some(path) if !exe.exists() => std::path::PathBuf::from(path),
+            _ => exe,
+        }
+    }
+
     pub(super) fn reexec(listener: tokio::net::TcpListener) -> std::io::Error {
         let listener = match listener.into_std() {
             Ok(listener) => listener,
@@ -216,7 +230,7 @@ mod unix {
             return std::io::Error::last_os_error();
         }
         let exe = match std::env::current_exe() {
-            Ok(exe) => exe,
+            Ok(exe) => current_path(exe),
             Err(error) => return error,
         };
         let mut command = std::process::Command::new(exe);
