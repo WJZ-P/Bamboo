@@ -1195,6 +1195,33 @@ typedef struct BambooBlockDropItem {
 #define BAMBOO_DROP_EXPLOSION ((uint8_t)1)
 #define BAMBOO_DROP_ENTITY ((uint8_t)2)
 #define BAMBOO_DROP_BLOCK ((uint8_t)3)
+#define BAMBOO_COOK_START ((uint16_t)82)
+typedef struct BambooCookStart {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t station;
+    int32_t item;
+    int32_t total;
+} BambooCookStart;
+#define BAMBOO_COOK_BREWING_STAND ((uint8_t)4)
+#define BAMBOO_FURNACE_EXTRACT ((uint16_t)83)
+typedef struct BambooFurnaceExtract {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t station;
+    int32_t experience;
+} BambooFurnaceExtract;
+#define BAMBOO_BREWING_FUEL ((uint16_t)84)
+typedef struct BambooBrewingFuel {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t fuel;
+    int32_t uses;
+} BambooBrewingFuel;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

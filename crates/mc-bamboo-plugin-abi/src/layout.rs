@@ -175,3 +175,6 @@ record_layout!(BlockReceiveGameEvent; header: EventHeader, entity: Handle, dimen
 record_layout!(BlockExp; header: EventHeader, dimension: Handle, pos: BlockPos, state: Handle, experience: i32);
 record_layout!(PortalCreate; header: EventHeader, entity: Handle, dimension: Handle, min: BlockPos, max: BlockPos, reason: u8);
 record_layout!(BlockDropItem; header: EventHeader, player: Handle, entity: Handle, dimension: Handle, pos: BlockPos, state: Handle, cause: u8);
+record_layout!(CookStart; header: EventHeader, dimension: Handle, pos: BlockPos, station: u8, item: i32, total: i32);
+record_layout!(FurnaceExtract; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, station: u8, experience: i32);
+record_layout!(BrewingFuel; header: EventHeader, dimension: Handle, pos: BlockPos, fuel: i32, uses: i32);

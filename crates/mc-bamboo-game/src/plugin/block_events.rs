@@ -678,6 +678,49 @@ impl EntityBridge {
                     dropper: u8::from(dropper),
                 },
             ),
+            BlockChange::CookStart {
+                pos,
+                station,
+                item,
+                total,
+            } => {
+                let e = abi::CookStart {
+                    header: header::<abi::CookStart>(),
+                    dimension: d,
+                    pos: position(pos),
+                    station: station as u8,
+                    item,
+                    total: *total,
+                };
+                // 容器数据包把进度当短整数发，上限 32767。 / Container data is a short.
+                self.amount(owner, world, dim, (total, 1..=i32::from(i16::MAX)), e)
+            }
+            BlockChange::Extract {
+                player,
+                pos,
+                station,
+                experience,
+            } => {
+                let e = abi::FurnaceExtract {
+                    header: header::<abi::FurnaceExtract>(),
+                    player: entity_handle(player),
+                    dimension: d,
+                    pos: position(pos),
+                    station: station as u8,
+                    experience: *experience,
+                };
+                self.amount(owner, world, dim, (experience, 0..=i32::MAX), e)
+            }
+            BlockChange::BrewFuel { pos, fuel, uses } => {
+                let e = abi::BrewingFuel {
+                    header: header::<abi::BrewingFuel>(),
+                    dimension: d,
+                    pos: position(pos),
+                    fuel,
+                    uses: *uses,
+                };
+                self.amount(owner, world, dim, (uses, 1..=i32::from(i16::MAX)), e)
+            }
             BlockChange::FurnaceBurn {
                 pos,
                 fuel,

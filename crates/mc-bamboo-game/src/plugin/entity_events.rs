@@ -234,6 +234,9 @@ pub(crate) fn bind_borrowed_entities(
         (abi::BLOCK_EXP, block_hooks::EXP),
         (abi::PORTAL_CREATE, block_hooks::PORTAL),
         (abi::BLOCK_DROP_ITEM, block_hooks::DROP),
+        (abi::COOK_START, block_hooks::COOK_START),
+        (abi::FURNACE_EXTRACT, block_hooks::EXTRACT),
+        (abi::BREWING_FUEL, block_hooks::BREW_FUEL),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

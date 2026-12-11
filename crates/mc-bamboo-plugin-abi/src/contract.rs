@@ -2254,6 +2254,57 @@ macro_rules! records {
             DROP_ENTITY: u8 = 2);
         number!(/// 活塞、水流、失去支撑、树叶腐烂等方块逻辑 / Pistons, water, lost support, leaf decay and other block logic.
             DROP_BLOCK: u8 = 3);
+        number!(/// 熔炉、营火或酿造台开始烧一件前 / Furnace, campfire or brewing stand about to start an item.
+            COOK_START: u16 = 82);
+        record!(/// 熔炉类开始烧下一件原料、营火放上食物、酿造台开始一轮酿造时，定下总时长之前；总刻数用 event_amount 读写，不可取消（Paper 的 FurnaceStartSmeltEvent、CampfireStartEvent、BrewingStartEvent） / Before a furnace starts its next input, a campfire takes food or a brewing stand starts a brew; total ticks via event_amount, not cancellable.
+            CookStart {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 方块格 / Block cell.
+                pos: BlockPos,
+                /// COOK_* 种类，酿造台是 COOK_BREWING_STAND / COOK_* station; COOK_BREWING_STAND for brewing stands.
+                station: u8,
+                /// 原料或材料物品编号 / Input or ingredient item id.
+                item: i32,
+                /// 官方算出的总刻数 / Vanilla total ticks.
+                total: i32,
+            });
+        number!(/// 酿造台 / Brewing stand.
+            COOK_BREWING_STAND: u8 = 4);
+        number!(/// 玩家从熔炉取出成品、拿经验前 / Player taking furnace output and experience.
+            FURNACE_EXTRACT: u16 = 83);
+        record!(/// 玩家从熔炉、高炉或烟熏炉取出成品、按配方统计生成经验球之前；经验用 event_amount 读写，不可取消（Paper 的 FurnaceExtractEvent） / Before orbs spawn for a player taking furnace output; experience via event_amount, not cancellable.
+            FurnaceExtract {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 取出的玩家 / Taking player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 炉子格 / Furnace cell.
+                pos: BlockPos,
+                /// COOK_* 炉子种类 / COOK_* station.
+                station: u8,
+                /// 官方算出的经验 / Vanilla experience.
+                experience: i32,
+            });
+        number!(/// 酿造台吃燃料前 / Brewing stand about to consume fuel.
+            BREWING_FUEL: u16 = 84);
+        record!(/// 酿造台燃料用完、从燃料格吃一个烈焰粉之前；补上的次数用 event_amount 读写（Paper 的 BrewingStandFuelEvent） / Before a brewing stand eats a fuel item; the refilled uses via event_amount.
+            BrewingFuel {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 酿造台 / Brewing stand.
+                pos: BlockPos,
+                /// 燃料物品编号 / Fuel item id.
+                fuel: i32,
+                /// 官方补上的次数 / Vanilla refilled uses.
+                uses: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

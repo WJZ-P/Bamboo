@@ -495,7 +495,7 @@ impl Machine {
     fn award(&mut self, world: &mut World) {
         if let Self::Furnace(entity) = self {
             // 官方题目传 `Vec3.ZERO`。
-            entity.award_experience(world, mc_bamboo_core::Vec3::default());
+            entity.award_experience(world, mc_bamboo_core::Vec3::default(), None);
         }
     }
 }

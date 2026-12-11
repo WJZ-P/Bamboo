@@ -726,6 +726,12 @@ pub enum EventData<'a> {
     PortalCreate(abi::PortalCreate),
     /// 方块掉落物生成前；列表用 [`crate::Api::event_items`] 读写 / BlockDropItem.
     BlockDropItem(abi::BlockDropItem),
+    /// 开始烧一件前；总刻数用 [`crate::Api::event_amount`] 读写 / CookStart.
+    CookStart(abi::CookStart),
+    /// 取出熔炉成品、拿经验前；经验用 [`crate::Api::event_amount`] 读写 / FurnaceExtract.
+    FurnaceExtract(abi::FurnaceExtract),
+    /// 酿造台吃燃料前；补上的次数用 [`crate::Api::event_amount`] 读写 / BrewingFuel.
+    BrewingFuel(abi::BrewingFuel),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1083,6 +1089,12 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::BlockDropItem);
             (e.player, EventData::BlockDropItem(e))
         }
+        abi::COOK_START => (0, EventData::CookStart(record!(abi::CookStart))),
+        abi::FURNACE_EXTRACT => {
+            let e = record!(abi::FurnaceExtract);
+            (e.player, EventData::FurnaceExtract(e))
+        }
+        abi::BREWING_FUEL => (0, EventData::BrewingFuel(record!(abi::BrewingFuel))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

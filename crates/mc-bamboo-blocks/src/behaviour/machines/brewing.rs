@@ -309,9 +309,17 @@ impl BrewingStandEntity {
         if self.fuel > 0 {
             return false;
         }
-        let Some((uses, speed)) = brewing_fuel(&self.recipes, &self.items[SLOT_FUEL]) else {
+        let Some((mut uses, speed)) = brewing_fuel(&self.recipes, &self.items[SLOT_FUEL]) else {
             return false;
         };
+        // 世界方块事件（Paper 的 `BrewingStandFuelEvent`）拒绝时燃料不吃，下一刻再问；
+        // 监听方也可以改补上的次数。
+        //
+        // A vetoed refuel keeps the fuel item and asks again next tick; listeners may also
+        // edit the refilled uses.
+        if world.vetoes_brew_fuel(self.pos, self.items[SLOT_FUEL].item, &mut uses) {
+            return false;
+        }
         self.fuel = uses;
         self.total_fuel = uses;
         self.speed_multiplier = speed;
@@ -392,6 +400,14 @@ impl BrewingStandEntity {
             };
             self.fuel -= 1;
             self.brew_time = (BREWING_TIME_TICKS / speed).ceil() as i32;
+            // 世界方块事件（Paper 的 `BrewingStartEvent`）可以改这一轮的总刻数。
+            // Listeners may edit this brew's total ticks.
+            world.adjust_cook_start(
+                self.pos,
+                crate::block_hooks::CookStation::BrewingStand,
+                self.items[SLOT_INGREDIENT].item,
+                &mut self.brew_time,
+            );
             self.total_brew_time = self.brew_time;
             self.ingredient = Some(self.items[SLOT_INGREDIENT].item);
             // 官方开始酿造时 `setChanged`。

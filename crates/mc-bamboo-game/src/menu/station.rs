@@ -3424,7 +3424,7 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
                     }
                     (0..awards)
                         .map(|_| {
-                            let recipes = entity.award_experience(world, position);
+                            let recipes = entity.award_experience(world, position, Some(id.0));
                             (recipes, entity.items().clone())
                         })
                         .collect::<Vec<_>>()

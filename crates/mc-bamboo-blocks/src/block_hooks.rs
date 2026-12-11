@@ -74,6 +74,12 @@ pub const EXP: u64 = 1 << 28;
 pub const PORTAL: u64 = 1 << 29;
 /// 破坏方块的掉落物。 / Drops of broken blocks.
 pub const DROP: u64 = 1 << 30;
+/// 熔炉、营火、酿造台开始烧一件。 / Cooking stations starting an item.
+pub const COOK_START: u64 = 1 << 31;
+/// 玩家从熔炉拿经验。 / Players taking furnace experience.
+pub const EXTRACT: u64 = 1 << 32;
+/// 酿造台吃燃料。 / Brewing stands eating fuel.
+pub const BREW_FUEL: u64 = 1 << 33;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -183,6 +189,8 @@ pub enum CookStation {
     Smoker = 2,
     /// 营火 / Campfire.
     Campfire = 3,
+    /// 酿造台，只用于开始一轮的事件 / Brewing stand, only for the start event.
+    BrewingStand = 4,
 }
 
 /// 容器间搬一件物品的两端（Paper 的 `InventoryMoveItemEvent`）。
@@ -545,6 +553,43 @@ pub enum BlockChange<'a> {
         /// 掉落物，按生成顺序 / Drops in spawn order.
         items: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
     },
+    /// 熔炉、营火、酿造台开始烧一件、定下总时长之前，监听方可以改 `total`，不能拒绝。
+    ///
+    /// Before a cooking station fixes the total ticks of its next item; listeners may edit
+    /// `total` but not veto.
+    CookStart {
+        /// 方块格 / Block cell.
+        pos: BlockPos,
+        /// 种类 / Station.
+        station: CookStation,
+        /// 原料或材料物品编号 / Input or ingredient item id.
+        item: i32,
+        /// 总刻数 / Total ticks.
+        total: &'a mut i32,
+    },
+    /// 玩家从熔炉取出成品、生成经验球之前，监听方可以改 `experience`，不能拒绝。
+    ///
+    /// Before orbs spawn for a player taking furnace output; listeners may edit `experience`.
+    Extract {
+        /// 取出的玩家 / Taking player.
+        player: EntityUid,
+        /// 炉子格 / Furnace cell.
+        pos: BlockPos,
+        /// 炉子种类 / Station.
+        station: CookStation,
+        /// 经验 / Experience.
+        experience: &'a mut i32,
+    },
+    /// 酿造台吃一个燃料之前，监听方可以改 `uses` 或拒绝。
+    /// Before a brewing stand eats a fuel item; listeners may edit `uses` or veto.
+    BrewFuel {
+        /// 酿造台 / Brewing stand.
+        pos: BlockPos,
+        /// 燃料物品编号 / Fuel item id.
+        fuel: i32,
+        /// 补上的次数 / Refilled uses.
+        uses: &'a mut i32,
+    },
     /// 传送门或末地平台生成之前（Paper 的 `PortalCreateEvent`）。
     /// Before a portal or the end platform is built.
     Portal {
@@ -593,6 +638,9 @@ impl BlockChange<'_> {
             Self::GameEvent { .. } => RECEIVE,
             Self::Exp { .. } => EXP,
             Self::Drop { .. } => DROP,
+            Self::CookStart { .. } => COOK_START,
+            Self::Extract { .. } => EXTRACT,
+            Self::BrewFuel { .. } => BREW_FUEL,
             Self::Portal { .. } => PORTAL,
         }
     }
@@ -628,7 +676,10 @@ impl BlockChange<'_> {
             | Self::GameEvent { pos, .. }
             | Self::Exp { pos, .. } => *pos,
             Self::Portal { min, .. } => *min,
-            Self::Drop { pos, .. } => *pos,
+            Self::Drop { pos, .. }
+            | Self::CookStart { pos, .. }
+            | Self::Extract { pos, .. }
+            | Self::BrewFuel { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
         }
@@ -700,6 +751,54 @@ impl crate::world::World<'_> {
                 experience,
             });
         }
+    }
+
+    /// 开始烧一件之前让监听方改总刻数。这个事件不能拒绝；改后的值夹在 1 到 32767。
+    ///
+    /// Let listeners edit the total ticks of the next item; not vetoable, clamped to 1–32767.
+    #[inline]
+    pub(crate) fn adjust_cook_start(
+        &self,
+        pos: BlockPos,
+        station: CookStation,
+        item: i32,
+        total: &mut i32,
+    ) {
+        if self.watches(COOK_START) {
+            let _ = self.vetoes(BlockChange::CookStart {
+                pos,
+                station,
+                item,
+                total,
+            });
+        }
+    }
+
+    /// 玩家取出熔炉成品时让监听方改经验。这个事件不能拒绝。
+    /// Let listeners edit the experience of a furnace take; not vetoable.
+    #[inline]
+    pub(crate) fn adjust_extract(
+        &self,
+        player: EntityUid,
+        pos: BlockPos,
+        station: CookStation,
+        experience: &mut i32,
+    ) {
+        if self.watches(EXTRACT) {
+            let _ = self.vetoes(BlockChange::Extract {
+                player,
+                pos,
+                station,
+                experience,
+            });
+        }
+    }
+
+    /// 酿造台吃燃料之前问监听方，监听方可以改补上的次数。返回真表示拒绝。
+    /// Ask before a brewing stand eats fuel; listeners may edit the uses. True vetoes.
+    #[inline]
+    pub(crate) fn vetoes_brew_fuel(&self, pos: BlockPos, fuel: i32, uses: &mut i32) -> bool {
+        self.watches(BREW_FUEL) && self.vetoes(BlockChange::BrewFuel { pos, fuel, uses })
     }
 
     /// 掉落物生成之前让监听方改或清空列表。这个事件不能拒绝。游戏层的玩家挖掘也用它。
@@ -1156,6 +1255,19 @@ mod tests {
                 }
                 (BlockChange::FurnaceBurn { burn_time, .. }, _) if self.burn.is_some() => {
                     *burn_time = self.burn.unwrap_or(0);
+                    false
+                }
+                (BlockChange::CookStart { total: value, .. }, _)
+                | (
+                    BlockChange::Extract {
+                        experience: value, ..
+                    },
+                    _,
+                )
+                | (BlockChange::BrewFuel { uses: value, .. }, _)
+                    if self.burn.is_some() =>
+                {
+                    *value = self.burn.unwrap_or(0);
                     false
                 }
                 (
@@ -2206,6 +2318,114 @@ mod tests {
         };
         assert_eq!(run(0), (ItemStack::empty().item, vec![]));
         assert_eq!(run(COOK), (mc_bamboo_data::items::POTATO, vec![COOK, COOK]));
+    }
+
+    /// 熔炉开始烧一件时把总刻数改成 20：一块煤 45 刻里烧出两块铁锭（没人听时一块都没有），
+    /// 每件开始时各问一次，睡眠也不会跳过第二件的开头。
+    ///
+    /// Rewriting the start total to 20 smelts two raw iron within 45 ticks (none unheard);
+    /// each item asks once at its start, and sleeping does not skip the second start.
+    #[test]
+    fn a_furnace_start_can_shorten_each_item() {
+        use crate::behaviour::machines::FurnaceEntity;
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits, total| {
+            let (mut level, sink) = machine_level(bits, total);
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.set_block(POS, BlockState(blocks::FURNACE), crate::world::UPDATE_ALL);
+                world.with_block_entity::<FurnaceEntity, _>(POS, |entity, _| {
+                    entity.set_item(0, ItemStack::new(mc_bamboo_data::items::RAW_IRON, 2));
+                    entity.write_item(1, ItemStack::new(mc_bamboo_data::items::COAL, 1));
+                });
+            }
+            run_machines(&mut level, &mut ticks, 45);
+            let mut world = World::new(&mut level, &mut ticks);
+            let made = world
+                .with_block_entity::<FurnaceEntity, _>(POS, |entity, _| entity.item(2).count)
+                .unwrap_or_default();
+            (made, seen(&sink))
+        };
+        assert_eq!(run(0, None), (0, vec![]));
+        assert_eq!(run(COOK_START, Some(20)), (2, vec![COOK_START; 2]));
+    }
+
+    /// 取出熔炉成品时把经验改成 5：经验球加起来正好 5；不带玩家（方块被挖掉）时不问。
+    /// Taking furnace output with experience rewritten to 5 spawns exactly 5; a broken
+    /// furnace (no player) is not asked.
+    #[test]
+    fn furnace_extract_experience_can_be_rewritten() {
+        use crate::behaviour::machines::FurnaceEntity;
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits, player| {
+            let (mut level, sink) = machine_level(bits, Some(5));
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.set_block(POS, BlockState(blocks::FURNACE), crate::world::UPDATE_ALL);
+                world.with_block_entity::<FurnaceEntity, _>(POS, |entity, _| {
+                    entity.set_item(0, ItemStack::new(mc_bamboo_data::items::RAW_IRON, 1));
+                    entity.write_item(1, ItemStack::new(mc_bamboo_data::items::COAL, 1));
+                });
+            }
+            run_machines(&mut level, &mut ticks, 201);
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.with_block_entity::<FurnaceEntity, _>(POS, |entity, world| {
+                    entity.award_experience(world, Vec3::new(0.5, 70.0, 0.5), player)
+                });
+            }
+            let total: i32 = level
+                .entities_table()
+                .iter()
+                .filter_map(|entity| match entity.kind {
+                    crate::entity::EntityKind::ExperienceOrb(orb) => Some(orb.value * orb.count),
+                    _ => None,
+                })
+                .sum();
+            (total, seen(&sink))
+        };
+        assert_eq!(run(EXTRACT, Some(9)), (5, vec![EXTRACT]));
+        let (vanilla, heard) = run(EXTRACT, None);
+        assert!((0..=1).contains(&vanilla), "{vanilla}");
+        assert!(heard.is_empty());
+    }
+
+    /// 酿造台吃烈焰粉：拒绝时烈焰粉留着、燃料仍是零；把次数改成 3 时燃料是 3。
+    /// A vetoed refuel keeps the blaze powder at zero fuel; rewriting the uses to 3 gives 3.
+    #[test]
+    fn brewing_fuel_can_be_refused_or_rewritten() {
+        use crate::behaviour::machines::BrewingStandEntity;
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits, uses| {
+            let (mut level, sink) = machine_level(bits, uses);
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.set_block(
+                    POS,
+                    BlockState(blocks::BREWING_STAND),
+                    crate::world::UPDATE_ALL,
+                );
+                world.with_block_entity::<BrewingStandEntity, _>(POS, |entity, _| {
+                    entity.set_item(4, ItemStack::new(mc_bamboo_data::items::BLAZE_POWDER, 1));
+                });
+            }
+            run_machines(&mut level, &mut ticks, 2);
+            let mut world = World::new(&mut level, &mut ticks);
+            let (powder, fuel) = world
+                .with_block_entity::<BrewingStandEntity, _>(POS, |entity, _| {
+                    (entity.item(4).count, entity.data(1))
+                })
+                .unwrap_or_default();
+            let mut heard = seen(&sink);
+            heard.dedup();
+            (powder, fuel, heard)
+        };
+        assert_eq!(run(0, None), (0, 20, vec![]));
+        assert_eq!(run(BREW_FUEL, None), (1, 0, vec![BREW_FUEL]));
+        assert_eq!(run(BREW_FUEL, Some(3)), (0, 3, vec![BREW_FUEL]));
     }
 
     /// 酿造台倒计时还剩一刻：拒绝时三瓶水和地狱疣都不变。

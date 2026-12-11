@@ -10,8 +10,9 @@ use std::{path::Path, sync::Mutex};
 
 use super::super::tests::Harness;
 
-/// 把每个燃料的燃烧刻数改成 100，拒绝所有漏斗搬运。
-/// Rewrites every fuel's burn ticks to 100 and refuses every hopper move.
+/// 把每个燃料的燃烧刻数改成 100、每件的冶炼时长改成 50，拒绝所有漏斗搬运。
+/// Rewrites every fuel's burn ticks to 100 and every smelt to 50 ticks, and refuses every
+/// hopper move.
 struct Stoker(Api);
 /// (事件, 物品, 官方数值或数量) / (event, item, vanilla amount or count).
 static SEEN: Mutex<Vec<(u16, i32, i32)>> = Mutex::new(Vec::new());
@@ -19,6 +20,7 @@ static SEEN: Mutex<Vec<(u16, i32, i32)>> = Mutex::new(Vec::new());
 impl Plugin for Stoker {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.event(abi::FURNACE_BURN, abi::NORMAL, false, 0)?;
+        reg.event(abi::COOK_START, abi::NORMAL, false, 0)?;
         reg.event(abi::INVENTORY_MOVE_ITEM, abi::NORMAL, false, 0)?;
         Ok(Self(reg.api()))
     }
@@ -40,6 +42,15 @@ impl Plugin for Stoker {
                     .unwrap()
                     .push((abi::FURNACE_BURN, burn.fuel, amount));
             }
+            EventData::CookStart(start) => {
+                // 不可取消。 / Not cancellable.
+                assert_eq!(event.set_cancelled(true), Status::INVALID);
+                assert_eq!(self.0.set_event_amount(0), Err(Status::INVALID));
+                self.0.set_event_amount(50)?;
+                SEEN.lock()
+                    .unwrap()
+                    .push((abi::COOK_START, start.item, start.total));
+            }
             EventData::InventoryMoveItem(moved) => {
                 assert_eq!(self.0.event_amount(), Err(Status::UNAVAILABLE));
                 assert_eq!(event.set_cancelled(true), Status::OK);
@@ -54,10 +65,11 @@ impl Plugin for Stoker {
 }
 bamboo_plugin::export_plugin!(Stoker, static_when = test);
 
-/// 熔炉的燃料事件经 `event_amount` 改成 100 刻；漏斗往下送泥土被拒绝，箱子保持空。
+/// 熔炉的燃料事件经 `event_amount` 改成 100 刻、开始冶炼改成 50 刻；漏斗往下送泥土被拒绝，
+/// 箱子保持空。
 ///
-/// The furnace's fuel event is rewritten to 100 ticks through `event_amount`; a hopper
-/// pushing dirt down is refused and the chest stays empty.
+/// The furnace's fuel event is rewritten to 100 ticks and its smelt start to 50 through
+/// `event_amount`; a hopper pushing dirt down is refused and the chest stays empty.
 #[test]
 fn a_stoker_rewrites_burn_time_and_refuses_hoppers() {
     let mut h = Harness::new_with_island_threads(2, false, 0);
@@ -110,8 +122,8 @@ fn a_stoker_rewrites_burn_time_and_refuses_hoppers() {
     let region = h.region();
     let (mut level, ticks) = region.block_level();
     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-    let total = world
-        .with_block_entity::<FurnaceEntity, _>(furnace, |entity, _| entity.data_values()[1])
+    let [_, total, _, cook_total] = world
+        .with_block_entity::<FurnaceEntity, _>(furnace, |entity, _| entity.data_values())
         .unwrap_or_default();
     drop(world);
     let stored: i32 = region
@@ -126,13 +138,15 @@ fn a_stoker_rewrites_burn_time_and_refuses_hoppers() {
     let seen = std::mem::take(&mut *SEEN.lock().unwrap());
     assert_eq!(total, 100, "{seen:?}");
     assert_eq!(stored, 0);
+    assert_eq!(cook_total, 50, "{seen:?}");
     assert_eq!(seen[0], (abi::FURNACE_BURN, items::COAL, 1600));
+    assert_eq!(seen[1], (abi::COOK_START, items::RAW_IRON, 200));
     assert!(
-        seen[1..]
+        seen[2..]
             .iter()
             .all(|&e| e == (abi::INVENTORY_MOVE_ITEM, items::DIRT, 1)),
         "{seen:?}"
     );
-    assert!(seen.len() > 1, "{seen:?}");
+    assert!(seen.len() > 2, "{seen:?}");
     h.world.plugins.as_ref().unwrap().hooks.disable();
 }

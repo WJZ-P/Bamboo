@@ -188,9 +188,17 @@ impl CampfireEntity {
         let Some(recipe) = self.recipes.find(RecipeType::CampfireCooking, stack, None) else {
             return false;
         };
-        let RecipeKind::Cooking { time, .. } = recipe.get().kind else {
+        let RecipeKind::Cooking { mut time, .. } = recipe.get().kind else {
             return false;
         };
+        // 世界方块事件（Paper 的 `CampfireStartEvent`）可以改这一格的烹饪时长。
+        // Listeners may edit this slot's cooking time.
+        world.adjust_cook_start(
+            self.pos,
+            crate::block_hooks::CookStation::Campfire,
+            stack.item,
+            &mut time,
+        );
         self.cooking_time[slot] = time;
         self.progress[slot] = 0;
         let mut placed = stack.clone();
