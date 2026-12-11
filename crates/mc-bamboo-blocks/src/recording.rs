@@ -2220,6 +2220,9 @@ impl Level for Recording<'_> {
     fn routes_pearl_impacts(&self) -> bool {
         self.level.routes_pearl_impacts()
     }
+    fn locates_structures(&self) -> bool {
+        self.level.locates_structures()
+    }
     #[cfg(any(test, feature = "oracle-samples"))]
     fn records_game_events(&self) -> bool {
         self.level.records_game_events()
