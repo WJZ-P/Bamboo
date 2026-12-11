@@ -434,6 +434,42 @@ fn swapping_hands_sends_both_slots_with_growing_state_ids() {
     );
 }
 
+/// `SWAP_ITEM_WITH_OFFHAND` 最后 `stopUsingItem`：两只手拿着一样的面包，换完主手还是面包，
+/// 照样不再吃，使用标志清掉。
+///
+/// `SWAP_ITEM_WITH_OFFHAND` ends with `stopUsingItem`: with the same bread in both hands the
+/// main hand still holds bread after the swap, yet eating stops and the using flag clears.
+#[test]
+fn swapping_hands_stops_eating() {
+    let (mut server, client) = settled();
+    fill(
+        &mut server,
+        &client,
+        &[
+            (36, ItemStack::new(items::BREAD, 1)),
+            (45, ItemStack::new(items::BREAD, 1)),
+        ],
+    );
+    {
+        let region = server.region();
+        let player = region.players.get_mut(&client.id).expect("玩家在");
+        player.health.food.food_level = 10;
+        assert!(crate::player_consume::start(
+            region,
+            client.id,
+            mc_bamboo_core::Hand::Main
+        ));
+        assert!(region.players[&client.id].use_item.is_some());
+    }
+
+    action(&server, &client, PlayerActionKind::SwapItemWithOffhand);
+    server.tick();
+
+    let player = &server.region().players[&client.id];
+    assert!(player.use_item.is_none());
+    assert_eq!(player.inventory.slots[45], ItemStack::new(items::BREAD, 1));
+}
+
 /// 官方 `handlePlayerAction` 的 `SWAP_ITEM_WITH_OFFHAND` 先查 `!isSpectator()`。
 ///
 /// Official `handlePlayerAction` checks `!isSpectator()` for `SWAP_ITEM_WITH_OFFHAND`.
