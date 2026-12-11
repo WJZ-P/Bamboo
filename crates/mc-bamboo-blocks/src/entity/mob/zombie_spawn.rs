@@ -146,7 +146,13 @@ pub(super) fn finalize_spawn(
     let (position, yaw) = (entity.position, entity.y_rot);
     entity.with_mob(|me, mob| {
         mob_finalize_spawn(mob, &random);
-        mob.can_pick_up_loot = random.next_float() < 0.55 * special;
+        // `CONVERSION`（村民被咬成僵尸村民）不重抽捡物，也不发装备：两样都沿用转化前的。
+        // `CONVERSION` (a villager bitten into a zombie villager) neither rerolls pickup nor
+        // populates equipment; both keep what the conversion carried over.
+        let converted = reason == SpawnReason::Conversion;
+        if !converted {
+            mob.can_pick_up_loot = random.next_float() < 0.55 * special;
+        }
         let data = zombie_group(&random, group);
         if data.is_baby {
             set_baby(me, mob);
@@ -155,21 +161,23 @@ pub(super) fn finalize_spawn(
             }
         }
         set_can_break_doors(mob, random.next_float() < special * 0.1);
-        // 溺尸的 `populateDefaultEquipmentSlots` 不调用 `super`：没有盔甲，只有三叉戟 / 钓鱼竿。
-        // Drowned override `populateDefaultEquipmentSlots` without `super`: no armour, only
-        // the trident or fishing rod.
-        if kind == MobType::Drowned {
-            super::drowned::populate_equipment(mob, &random);
-        } else if kind == MobType::ZombifiedPiglin {
-            // `ZombifiedPiglin.populateDefaultEquipmentSlots` 不调 `super`：只有金剑 / 金矛。
-            // `ZombifiedPiglin.populateDefaultEquipmentSlots` skips `super`: just the golden
-            // sword or spear.
-            super::zombified_piglin::populate_equipment(mob, &random);
-        } else {
-            skeleton::populate_armor(mob, &random, difficulty, special);
-            populate_weapon(mob, &random, difficulty);
+        if !converted {
+            // 溺尸的 `populateDefaultEquipmentSlots` 不调用 `super`：没有盔甲，只有三叉戟 / 钓鱼竿。
+            // Drowned override `populateDefaultEquipmentSlots` without `super`: no armour,
+            // only the trident or fishing rod.
+            if kind == MobType::Drowned {
+                super::drowned::populate_equipment(mob, &random);
+            } else if kind == MobType::ZombifiedPiglin {
+                // `ZombifiedPiglin.populateDefaultEquipmentSlots` 不调 `super`：只有金剑 / 金矛。
+                // `ZombifiedPiglin.populateDefaultEquipmentSlots` skips `super`: just the
+                // golden sword or spear.
+                super::zombified_piglin::populate_equipment(mob, &random);
+            } else {
+                skeleton::populate_armor(mob, &random, difficulty, special);
+                populate_weapon(mob, &random, difficulty);
+            }
+            skeleton::enchant_spawn_equipment(world, mob, &random, special);
         }
-        skeleton::enchant_spawn_equipment(world, mob, &random, special);
         if mob.equipment.get(EquipmentSlot::Head).is_empty() && world.level().is_halloween() {
             skeleton::equip_halloween_head(mob, &random);
         }
@@ -401,8 +409,10 @@ fn husk_finalize_spawn(
     special: f32,
     group: &mut Option<SpawnGroup>,
 ) {
-    let can_pick_up_loot = world.random().next_float() < 0.55 * special;
-    entity.with_mob(|_, mob| mob.can_pick_up_loot = can_pick_up_loot);
+    if reason != SpawnReason::Conversion {
+        let can_pick_up_loot = world.random().next_float() < 0.55 * special;
+        entity.with_mob(|_, mob| mob.can_pick_up_loot = can_pick_up_loot);
+    }
     // 官方对**每个非空**组数据都新建一份 `HuskGroupData`（连已经是
     // `HuskGroupData` 的也再包一层），所以同一组里第二只尸壳会再试一次。
     // `triedToSpawnCamelHusk` 按生成理由重新初始化（非自然生成直接为真）。
@@ -481,5 +491,36 @@ mod tests {
             entity.with_mob(|me, mob| reinforce(me, mob, &mut world, 1, true));
         }
         assert!(world.live_entities().is_empty());
+    }
+
+    /// `Zombie.finalizeSpawn` / `Husk.finalizeSpawn` 在 `CONVERSION` 时跳过捡物重抽和装备：
+    /// 被咬的村民变成的僵尸村民、溺水变的尸壳留着原来的 `canPickUpLoot`，别的理由照常重抽
+    /// （测试世界的特殊倍率是 0，抽完必为假）。
+    ///
+    /// `Zombie.finalizeSpawn` / `Husk.finalizeSpawn` skip the pickup reroll and equipment on
+    /// `CONVERSION`: the converted mob keeps its `canPickUpLoot`, while other reasons reroll
+    /// it (false with the test world's zero special multiplier).
+    #[test]
+    fn conversion_keeps_the_pickup_flag() {
+        for kind in [MobType::ZombieVillager, MobType::Husk] {
+            for (reason, kept) in [
+                (SpawnReason::Conversion, true),
+                (SpawnReason::Command, false),
+            ] {
+                let mut level = crate::testing::TestLevel::new();
+                let mut ticks = crate::ticks::BlockTicks::default();
+                let mut world = World::new(&mut level, &mut ticks);
+                let mut entity =
+                    Entity::by_mob_type(kind, mc_bamboo_core::Vec3::new(0.5, 64.0, 0.5));
+                entity.with_mob(|_, mob| mob.can_pick_up_loot = true);
+                let mut group = None;
+                finalize_spawn(&mut world, kind, &mut entity, reason, &mut group);
+                assert_eq!(
+                    entity.kind.mob().map(|mob| mob.can_pick_up_loot),
+                    Some(kept),
+                    "{kind:?} {reason:?}"
+                );
+            }
+        }
     }
 }
