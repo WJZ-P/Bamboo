@@ -123,11 +123,12 @@ pub(in crate::entity::mob) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn
     mob.events.push(MobEvent::EntityEvent { event: 6 });
 }
 
-/// `AbstractHorse.tameWithName`：记下主人、置驯服、广播事件 7。进度触发器
-/// `TAME_ANIMAL` 在 Bamboo 里没有对应系统。
+/// `AbstractHorse.tameWithName`：记下主人、置驯服、广播事件 7。`TAME_ANIMAL` 进度由
+/// 调用方推的 [`MobEvent::Tamed`] 交给游戏层记。
 ///
 /// `AbstractHorse.tameWithName`: remember the owner, mark it tamed and broadcast
-/// entity event 7. The `TAME_ANIMAL` criterion has no counterpart in Bamboo.
+/// entity event 7. The caller's [`MobEvent::Tamed`] lets the game layer record
+/// `TAME_ANIMAL`.
 fn tame_with_name(mob: &mut Mob, owner: Option<[u8; 16]>) {
     let state = state(mob);
     state.owner = owner;
