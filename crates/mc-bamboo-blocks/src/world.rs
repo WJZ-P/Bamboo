@@ -8169,6 +8169,7 @@ mod tests {
                 | Effect::EnderPearlTeleport { .. }
                 | Effect::PushPlayerUp { .. }
                 | Effect::GuardianElderEffect { .. }
+                | Effect::AxolotlSupportingEffects { .. }
                 | Effect::TrialSpawnerTransformBadOmen { .. }
                 | Effect::RaiderDied { .. }
                 | Effect::KillScore { .. }

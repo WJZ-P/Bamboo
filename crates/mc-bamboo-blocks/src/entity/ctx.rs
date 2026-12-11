@@ -2325,6 +2325,12 @@ pub enum Command {
     ///
     /// `ElderGuardian.customServerAiStep`: send the `GUARDIAN_ELDER_EFFECT` game
     /// event packet to a player who received mining fatigue.
+    /// `Axolotl.onStopAttacking` 给击杀者的 `applySupportingEffects`。
+    ///
+    /// `applySupportingEffects` for the killer from `Axolotl.onStopAttacking`.
+    AxolotlSupportingEffects {
+        target: EntityUid,
+    },
     GuardianElderEffect {
         target: EntityUid,
         silent: bool,
@@ -3867,6 +3873,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 target,
                 super::mob::effects::EffectInstance::with_amplifier(effect, duration, amplifier),
             );
+        }
+        Command::AxolotlSupportingEffects { target } => {
+            world.push_effect(crate::Effect::AxolotlSupportingEffects { target });
         }
         Command::GuardianElderEffect { target, silent } => {
             world.push_effect(crate::Effect::GuardianElderEffect { target, silent });

@@ -1508,6 +1508,28 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     amount,
                 );
             }
+            Effect::AxolotlSupportingEffects { target } => {
+                use mc_bamboo_data::registries::mob_effect;
+                let id = crate::inbound::PlayerId(target);
+                let Some(player) = region.players.get(&id) else {
+                    return;
+                };
+                // `MobEffectInstance.endsWithin(2399)`：不是无限、剩余不超过 2399 刻。
+                // `MobEffectInstance.endsWithin(2399)`: not infinite and at most 2399 ticks left.
+                let regeneration = player
+                    .effects
+                    .get(mob_effect::REGENERATION)
+                    .map(|instance| (instance.duration, instance.is_infinite()));
+                if regeneration.is_none_or(|(duration, infinite)| !infinite && duration <= 2399) {
+                    let remaining = regeneration.map_or(0, |(duration, _)| duration);
+                    let instance = mc_bamboo_blocks::entity::mob::effects::EffectInstance::new(
+                        mob_effect::REGENERATION,
+                        2400.min(100 + remaining),
+                    );
+                    crate::player_effects::give(region, id, instance);
+                }
+                crate::player_effects::clear(region, id, Some(mob_effect::MINING_FATIGUE));
+            }
             Effect::GuardianElderEffect { target, silent } => {
                 use mc_bamboo_protocol::packet::play::GameEvent;
                 let packet = GameEvent {

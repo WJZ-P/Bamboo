@@ -4153,6 +4153,13 @@ pub enum Effect {
     /// `ElderGuardian.customServerAiStep`: send the `GUARDIAN_ELDER_EFFECT` game event
     /// packet only to the player who received mining fatigue.
     GuardianElderEffect { target: EntityUid, silent: bool },
+    /// `Axolotl.applySupportingEffects(player)`：再生没有或 2399 刻内结束时换成
+    /// `min(2400, 100 + 剩余)` 刻的再生 I，再移除挖掘疲劳。游戏层读玩家的效果表落地。
+    ///
+    /// `Axolotl.applySupportingEffects(player)`: when regeneration is absent or ends within
+    /// 2399 ticks, give `min(2400, 100 + remaining)` ticks of Regeneration I, then remove
+    /// mining fatigue. The game layer applies it against the player's effect map.
+    AxolotlSupportingEffects { target: EntityUid },
     /// `transformBadOmenIntoTrialOmen`：把玩家的不祥之兆换成试炼之兆。游戏层按
     /// `player` 找玩家、移除 `BAD_OMEN`、加上 `TRIAL_OMEN`（时长 `duration`）。
     ///

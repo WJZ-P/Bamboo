@@ -1,16 +1,16 @@
 //! 美西螈的大脑：官方 `AxolotlAi`、`PlayDead`、`ValidatePlayDead` 和
 //! `AxolotlAttackablesSensor`。传感器和行为的顺序、优先级、进入条件照官方登记表。
 //!
-//! 改世界的那两部分没有建模：`swingForAttack` 的挥手动画，和 `Axolotl.onStopAttacking`
-//! 给击杀者附近玩家加再生的回调。见 README 的已知限制；其余分支逐条按官方源码翻译。
+//! `swingForAttack` 的挥手动画没有建模，见 README 的已知限制；其余分支（包括
+//! `Axolotl.onStopAttacking` 给击杀目标的玩家补再生）逐条按官方字节码翻译。
 //!
 //! The axolotl's brain: vanilla `AxolotlAi`, `PlayDead`, `ValidatePlayDead` and
 //! `AxolotlAttackablesSensor`. The sensors and behaviours keep vanilla's registration
 //! order, priorities and entry conditions.
 //!
-//! Two branches that write to the world are not modelled: the `swingForAttack` arm-swing
-//! animation and `Axolotl.onStopAttacking`'s regeneration for a nearby player. They are
-//! listed in the README's known limits; every other branch is a line-by-line translation.
+//! The `swingForAttack` arm-swing animation is not modelled (see the README's known
+//! limits); every other branch, including `Axolotl.onStopAttacking`'s regeneration for the
+//! player who killed the target, follows the vanilla bytecode.
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{registries::mob_effect, tags::fluid_tags};
@@ -551,12 +551,50 @@ fn stop_attacking_if_invalid(cx: &mut Cx) -> bool {
         _ => false,
     };
     if !alive || tired {
-        // `Axolotl.onStopAttacking` 的再生回调没有建模，见模块文档。
-        // The regeneration callback of `Axolotl.onStopAttacking` is not modelled; see
-        // the module docs.
+        if let Some(target) = cx.memories.entity(AttackTarget) {
+            on_stop_attacking(cx, target);
+        }
         cx.memories.erase(AttackTarget);
     }
     true
+}
+
+/// `Axolotl.onStopAttacking`：目标已死（`isDeadOrDying`），40 刻内最后一次伤害来自玩家，
+/// 且那名玩家在自己碰撞箱外扩 20 格内、不是旁观者，就给他 `applySupportingEffects`。
+///
+/// `Axolotl.onStopAttacking`: when the target is dead or dying, its damage source of the
+/// last 40 ticks is a player, and that non-spectator player is within the axolotl's box
+/// inflated by 20, run `applySupportingEffects` on him.
+fn on_stop_attacking(cx: &mut Cx, target: EntityUid) {
+    let Some(other) = cx.ctx.other(target) else {
+        return;
+    };
+    let crate::entity::KindPublic::Mob(mob) = &other.kind else {
+        return;
+    };
+    if mob.health > 0.0 {
+        return;
+    }
+    let Some((player, stamp)) = mob.last_damage_player else {
+        return;
+    };
+    if cx.ctx.blocks().game_time() - stamp > 40 {
+        return;
+    }
+    let Some(view) = cx.ctx.blocks().player_by_uid(player) else {
+        return;
+    };
+    if view.spectator {
+        return;
+    }
+    let area = cx.me.bounding_box().inflate(20.0, 20.0, 20.0);
+    if !sensor::player_view(&view).bounding_box.intersects(area) {
+        return;
+    }
+    cx.ctx.emit(
+        crate::entity::ctx::Command::AxolotlSupportingEffects { target: player },
+        cx.me,
+    );
 }
 
 /// `SetWalkTargetFromAttackTargetIfTargetOutOfReach`：目标在视线表里且在近战范围内就清掉
@@ -824,5 +862,79 @@ mod tests {
         assert!(brain.memories.is_registered(PlayDeadTicks));
         assert!(brain.memories.is_registered(MemoryType::HuntingCooldown));
         assert!(brain.memories.is_registered(AttackCoolingDown));
+    }
+
+    /// 攻击目标被玩家打死：第一刻切进战斗，第二刻 `StopAttackingIfTargetInvalid` 清掉目标并跑
+    /// `onStopAttacking`，给 20 格内的那名玩家 `applySupportingEffects`；伤害来自别的生物时不给。
+    ///
+    /// The attack target was killed by a player: the first tick switches to fight and the
+    /// second erases the target through `StopAttackingIfTargetInvalid`, running
+    /// `onStopAttacking` and `applySupportingEffects` for that player within 20 blocks; no
+    /// effects when the damage came from another mob.
+    #[test]
+    fn a_player_kill_of_the_target_supports_the_player() {
+        use crate::{BlockState, BlockTicks, World, entity::mob::throttle::test_player};
+        const PLAYER: EntityUid = 7;
+        for (by_player, expected) in [(true, 1), (false, 0)] {
+            let mut level = crate::testing::TestLevel::new();
+            for x in -4..=4 {
+                for z in -4..=4 {
+                    level.set(
+                        BlockPos::new(x, 64, z),
+                        BlockState(mc_bamboo_data::blocks::WATER),
+                    );
+                }
+            }
+            level
+                .players
+                .push(test_player(PLAYER, Vec3::new(10.5, 64.0, 0.5)));
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut fish = Entity::by_mob_type(MobType::Cod, Vec3::new(1.5, 64.0, 0.5));
+            fish.with_mob(|_, mob| {
+                mob.health = 0.0;
+                let mut source = crate::entity::mob::DamageSource::environment(
+                    crate::entity::mob::DamageKind::PlayerAttack,
+                );
+                source.attacker = Some(if by_player { PLAYER } else { 99 });
+                source.attacker_is_player = by_player;
+                mob.last_damage_source = Some(source);
+                mob.last_damage_stamp = 0;
+            });
+            let fish = world.spawn_entity(fish);
+            let mut me = Entity::by_mob_type(MobType::Axolotl, Vec3::new(0.5, 64.0, 0.5));
+            me.id = 900;
+            me.in_water = true;
+            let erased = me
+                .with_mob(|me, mob| {
+                    mob.brain
+                        .as_mut()
+                        .expect("axolotl brain")
+                        .memories
+                        .set(AttackTarget, MemoryValue::Entity(fish));
+                    for _ in 0..2 {
+                        let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+                        custom_server_ai_step(me, mob, &mut ctx);
+                    }
+                    !mob.brain
+                        .as_ref()
+                        .expect("axolotl brain")
+                        .memories
+                        .has(AttackTarget)
+                })
+                .expect("an axolotl is a mob");
+            assert!(erased, "the dead target is forgotten");
+            let supported = world
+                .into_effects()
+                .iter()
+                .filter(|effect| {
+                    matches!(
+                        effect,
+                        crate::Effect::AxolotlSupportingEffects { target: PLAYER }
+                    )
+                })
+                .count();
+            assert_eq!(supported, expected, "by_player = {by_player}");
+        }
     }
 }

@@ -6014,6 +6014,13 @@ pub struct MobPublic {
     ///
     /// `Mob.getLastHurtByMobTimestamp()`, likewise.
     pub last_hurt_by_mob_timestamp: i32,
+    /// `lastDamageSource.getEntity()` 是玩家时，那名玩家和 `lastDamageStamp`。
+    /// `getLastDamageSource()` 只认 40 刻内的；美西螈的 `onStopAttacking` 读它。
+    ///
+    /// The player behind `lastDamageSource.getEntity()`, with `lastDamageStamp`.
+    /// `getLastDamageSource()` only honours the last 40 ticks; read by the axolotl's
+    /// `onStopAttacking`.
+    pub last_damage_player: Option<(EntityUid, i64)>,
     /// `Hoglin.canBeHunted()`：成年且没有 `CannotBeHunted`。猪灵的
     /// `PiglinSpecificSensor` / `StartHuntingHoglin` 读它；别的生物恒假。
     ///
@@ -6064,6 +6071,15 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
             path.next_node_pos(),
         )
     })
+}
+
+/// [`MobPublic::last_damage_player`] 的取值。 / The value of [`MobPublic::last_damage_player`].
+fn last_damage_player(mob: &Mob) -> Option<(EntityUid, i64)> {
+    let source = mob.last_damage_source.as_ref()?;
+    if !source.attacker_is_player {
+        return None;
+    }
+    Some((source.attacker?, mob.last_damage_stamp))
 }
 
 impl MobPublic {
@@ -6246,6 +6262,7 @@ impl MobPublic {
             shulker: mob.shulker.public(),
             last_hurt_by_mob: mob.last_hurt_by_mob,
             last_hurt_by_mob_timestamp: mob.last_hurt_by_mob_timestamp,
+            last_damage_player: last_damage_player(mob),
             hoglin_can_be_hunted: hoglin::can_be_hunted(mob),
             hoglin_immune_to_zombification: mob.hoglin.immune_to_zombification,
             blaze_flags: mob.blaze.flags(),
@@ -6484,6 +6501,7 @@ impl MobPublic {
         self.shulker = mob.shulker.public();
         self.last_hurt_by_mob = mob.last_hurt_by_mob;
         self.last_hurt_by_mob_timestamp = mob.last_hurt_by_mob_timestamp;
+        self.last_damage_player = last_damage_player(mob);
         self.hoglin_can_be_hunted = hoglin::can_be_hunted(mob);
         self.hoglin_immune_to_zombification = mob.hoglin.immune_to_zombification;
         self.blaze_flags = mob.blaze.flags();

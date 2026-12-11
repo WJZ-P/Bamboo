@@ -550,6 +550,51 @@ mod tests {
         (region, id)
     }
 
+    /// `Axolotl.applySupportingEffects`：再生没有或 2399 刻内结束时换成
+    /// `min(2400, 100 + 剩余)` 刻的再生 I，更长的不动；挖掘疲劳总是移除。
+    ///
+    /// `Axolotl.applySupportingEffects`: regeneration that is absent or ends within 2399
+    /// ticks becomes `min(2400, 100 + remaining)` ticks of Regeneration I, longer ones stay;
+    /// mining fatigue is always removed.
+    #[test]
+    fn axolotl_support_extends_regeneration_and_clears_mining_fatigue() {
+        for (before, after) in [
+            (None, 100),
+            (Some(50), 150),
+            (Some(2399), 2400),
+            (Some(3000), 3000),
+        ] {
+            let (mut region, id) = region_with_player();
+            if let Some(duration) = before {
+                give(
+                    &mut region,
+                    id,
+                    EffectInstance::new(mob_effect::REGENERATION, duration),
+                );
+            }
+            give(
+                &mut region,
+                id,
+                EffectInstance::new(mob_effect::MINING_FATIGUE, 600),
+            );
+            crate::interaction::send_effects(
+                &mut region,
+                None,
+                &[mc_bamboo_blocks::Effect::AxolotlSupportingEffects { target: id.0 }],
+            );
+            let player = &region.players[&id];
+            assert_eq!(
+                player
+                    .effects
+                    .get(mob_effect::REGENERATION)
+                    .map(|instance| (instance.duration, instance.amplifier)),
+                Some((after, 0)),
+                "regeneration before: {before:?}"
+            );
+            assert!(!player.effects.has(mob_effect::MINING_FATIGUE));
+        }
+    }
+
     #[test]
     fn milk_only_clears_harmful_effects_and_instant_effects_apply_at_once() {
         let (mut region, id) = region_with_player();

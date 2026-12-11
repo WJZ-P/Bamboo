@@ -901,6 +901,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::KilledByArrow { .. } => 28,
         Effect::EnderPearlTeleport { .. } => 29,
         Effect::GuardianElderEffect { .. } => 30,
+        Effect::AxolotlSupportingEffects { .. } => 72,
         Effect::VibrationParticle { .. } => 31,
         Effect::TrailParticle { .. } => 69,
         Effect::Explode { .. } => 32,
@@ -1139,6 +1140,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             silent.hash(&mut hasher);
         }
+        Effect::AxolotlSupportingEffects { target } => target.hash(&mut hasher),
         Effect::TrialSpawnerTransformBadOmen { player, duration } => {
             player.hash(&mut hasher);
             duration.hash(&mut hasher);
