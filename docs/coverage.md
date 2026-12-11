@@ -135,7 +135,7 @@ ID 全部来自 `packets.json` 的 `play.serverbound`，共 69 个，`tablecheck
 | 63 | `spectator_action` | 旁观模式 |
 | 64 | `teleport_to_entity` | 旁观模式 |
 | 65 | `test_instance_block_action` | 同 `jigsaw_generate` |
-| 68 | `custom_click_action` | 只来自 `custom` 点击事件和对话框，Bamboo 不发 |
+| 68 | `custom_click_action` | 只来自 `custom` 点击事件和对话框。`/dialog` 能发对话框，收到时照官方只记调试日志 |
 
 有权限（`entity_event` 26 以上，游戏管理员是 26）之后，客户端会发的包：
 
@@ -147,7 +147,7 @@ ID 全部来自 `packets.json` 的 `play.serverbound`，共 69 个，`tablecheck
 | `set_command_block`（55） | 等级至少 2 且创造模式的 `instabuild`（`canUseGameMasterBlocks`）时能改模式、命令和条件。命令不执行 |
 | `block_entity_tag_query`（2）、`entity_tag_query`（25） | 等级至少 2 时回 `tag_query`：方块实体按 `saveWithoutMetadata`（没有方块实体时回空标签），实体（含玩家）按 `saveWithoutId`，实体不在时不回包 |
 | `change_difficulty`（4）、`lock_difficulty`（29） | 按钮会亮。难度仍是固定值，这两个包丢弃 |
-| `jigsaw_generate`（27）、`set_jigsaw_block`（59）、`set_structure_block`（60）、`set_test_block`（61）、`test_instance_block_action`（65） | 管理员在创造模式可以放下这些方块，没有对应的方块实体，编辑包丢弃 |
+| `jigsaw_generate`（27）、`set_jigsaw_block`（59）、`set_structure_block`（60）、`set_test_block`（61）、`test_instance_block_action`（65） | 有 `canUseGameMasterBlocks` 时照官方处理：结构方块存取和加载结构，拼图方块改设置和生成，测试方块改模式和消息，测试实例方块查询、重置、保存和运行测试（见 README「GameTest」） |
 | `set_command_minecart`（56） | 没有命令方块矿车 |
 | `spectator_action`（63） | 旁观点选还没做，包丢弃 |
 | `teleport_to_entity`（64） | 旁观者照 `handleTeleportToEntityPacket` 按 UUID 在每个维度里找实体（含玩家），传到它的坐标和朝向；不同维度走跨维度传送。在主控上借整个世界执行 |
