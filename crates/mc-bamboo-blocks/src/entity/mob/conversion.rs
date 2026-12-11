@@ -655,6 +655,7 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
     let hooks = world.level().entity_hooks().clone();
     let mut detached = false;
     let mut boarded = false;
+    let mut view = None;
     let mut at = Vec3::default();
     world.with_entity_mut(vehicle, &mut |v| {
         if v.removed || !v.passengers.contains(&source.id) {
@@ -700,8 +701,14 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
             boarded = true;
             target.vehicle = Some(vehicle);
             riding::add_passenger(&mut v.passengers, target.id, false);
+            view = riding::horse_mount_view(v);
         }
     });
+    // `AbstractHorse.addPassenger`：转化出来的骑手转成马的视角。
+    // `AbstractHorse.addPassenger`: the converted rider snaps to the horse's view.
+    if let Some((y_rot, x_rot)) = view {
+        riding::abs_snap_rotation_to(target, y_rot, x_rot);
+    }
     if detached {
         source.boarding_cooldown = 60;
         world.game_event_with_entity(GameEvent::EntityDismount, at, Some(source.id), None);

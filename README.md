@@ -2984,7 +2984,7 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 
 - 官方 POI 记录在区块未加载时也存在，`getHeight` 还会强制加载区块；Bamboo 只看已加载的区块。
   同一个 POI 段里多根等距避雷针的并列顺序官方由 `HashMap` 决定，Bamboo 取确定顺序。
-- 猪雷击转化生成的僵尸猪灵不带乘客，猪被移除后，骑在上面的玩家按「生物骑乘」一节的规则下车。
+- 猪雷击转化照 `ConversionType.SINGLE` 把首位乘客（含玩家，`TransferPlayerRide`）挪到僵尸猪灵上；不潜行的玩家留在新坐骑上。
 - 雷声和撞击声由客户端播放。服务端在闪电第一刻以闪电实体为源发出一次 `LIGHTNING_STRIKE` 振动，视觉闪电也会触发；`lightning_strike` 进度在闪电消失时检查，引雷三叉戟命中后的 `channeled_lightning` 会检查被击中的实体。
 - 僵尸马的自然刷怪照官方 `SpawnPlacements` 走 `Monster::checkMonsterSpawnRules`（要够黑），
   类别是 `MobCategory.MONSTER`（算怪物上限）；`mob-oracle --only natural_spawn` 的
@@ -2993,9 +2993,9 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
   骑手自己掷中的鸡骑士照官方留下一只空鸡。上马时照 `AbstractHorse.addPassenger` 把乘客转成
   马的 `getViewYRot(0)` / `getViewXRot(0)`（所有马科都是）。`zombie_horse_night` 场景
   14 只、0 不一致。
-- 骷髅马 / 僵尸马已有逐刻、存档往返和死亡掉落对拍（`undead_horse` 系列），
-  但没有单独的 `natural-spawn` 新场景（官方假世界的群系刷怪表没有这两种）；
-  `natural-spawn java` 的 1727 例仍 0 不一致。方块 oracle 的雷暴夜晚批
+- 骷髅马 / 僵尸马已有逐刻、存档往返和死亡掉落对拍（`undead_horse` 系列），僵尸马的自然刷怪
+  在 `mob-oracle --only natural_spawn` 的 `zombie_horse_day` / `zombie_horse_night` 里；
+  `natural-spawn java` 3173 例 0 不一致。方块 oracle 的雷暴夜晚批
   （`--clock-ticks 18000 --weather thunder`）0 失败，雷击引火 / 铜除锈由
   `mob-oracle --only lightning` 的 `finalBlocks` 逐格比对。
 
