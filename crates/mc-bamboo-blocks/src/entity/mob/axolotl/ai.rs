@@ -1,16 +1,15 @@
 //! 美西螈的大脑：官方 `AxolotlAi`、`PlayDead`、`ValidatePlayDead` 和
 //! `AxolotlAttackablesSensor`。传感器和行为的顺序、优先级、进入条件照官方登记表。
 //!
-//! `swingForAttack` 的挥手动画没有建模，见 README 的已知限制；其余分支（包括
-//! `Axolotl.onStopAttacking` 给击杀目标的玩家补再生）逐条按官方字节码翻译。
+//! 各分支（包括 `MeleeAttack` 的挥手和 `Axolotl.onStopAttacking` 给击杀目标的玩家补再生）
+//! 逐条按官方字节码翻译。
 //!
 //! The axolotl's brain: vanilla `AxolotlAi`, `PlayDead`, `ValidatePlayDead` and
 //! `AxolotlAttackablesSensor`. The sensors and behaviours keep vanilla's registration
 //! order, priorities and entry conditions.
 //!
-//! The `swingForAttack` arm-swing animation is not modelled (see the README's known
-//! limits); every other branch, including `Axolotl.onStopAttacking`'s regeneration for the
-//! player who killed the target, follows the vanilla bytecode.
+//! Every branch, including the `MeleeAttack` swing and `Axolotl.onStopAttacking`'s
+//! regeneration for the player who killed the target, follows the vanilla bytecode.
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{registries::mob_effect, tags::fluid_tags};
@@ -661,9 +660,9 @@ fn melee_attack(cx: &mut Cx, cooldown: i32) -> bool {
             target_eye: false,
         }),
     );
-    // `swingForAttack(InteractionHand.MAIN_HAND)`：挥手动画没有建模，见模块文档。
-    // `swingForAttack(InteractionHand.MAIN_HAND)`: the swing animation is not modelled,
-    // see the module docs.
+    // `MeleeAttack`：`swingForAttack(MAIN_HAND)` 再 `doHurtTarget`。
+    // `MeleeAttack`: `swingForAttack(MAIN_HAND)`, then `doHurtTarget`.
+    super::super::swing::swing_for_attack(cx.mob);
     living::do_hurt_target(cx.me, cx.mob, cx.ctx, target);
     cx.memories
         .set_with_ttl(AttackCoolingDown, MemoryValue::Unit, i64::from(cooldown));

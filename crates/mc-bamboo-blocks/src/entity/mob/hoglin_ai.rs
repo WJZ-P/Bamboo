@@ -590,6 +590,7 @@ fn melee_attack(cx: &mut Cx, cooldown: i64) -> bool {
             target_eye: false,
         }),
     );
+    super::swing::swing_for_attack(cx.mob);
     do_hurt_target(cx, target);
     cx.memories
         .set_with_ttl(AttackCoolingDown, MemoryValue::Bool(true), cooldown);

@@ -550,6 +550,7 @@ impl Behavior {
                         target_eye: false,
                     }),
                 );
+                super::swing::swing_for_attack(cx.mob);
                 melee_damage(cx, target);
                 cx.memories
                     .set_with_ttl(M::AttackCoolingDown, MemoryValue::Bool(true), 18);

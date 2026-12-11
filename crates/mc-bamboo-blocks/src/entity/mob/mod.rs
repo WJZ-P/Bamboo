@@ -121,6 +121,7 @@ pub mod squid;
 pub mod stray;
 pub mod strider;
 pub mod sulfur_cube;
+pub mod swing;
 pub mod tadpole;
 pub mod tame;
 pub mod throttle;
@@ -4342,6 +4343,8 @@ pub struct Mob {
     pub armor_stand: armor_stand::ArmorStand,
     /// 人偶共享的外观快照。 / Shared mannequin appearance snapshot.
     pub mannequin: Option<std::sync::Arc<mannequin::Mannequin>>,
+    /// `LivingEntity.swingState`：正在挥的那一下。 / The swing in progress.
+    pub swing: swing::SwingState,
 }
 
 /// 要发给客户端的一次生物事件。
@@ -4364,6 +4367,11 @@ pub enum MobEvent {
     LeashLink { holder: Option<EntityUid> },
     /// 别的 `broadcastEntityEvent`：装备坏掉（47–52）、主副手互换（55）。
     EntityEvent { event: u8 },
+    /// `LivingEntity.swing(hand, animation, false)`：`sendToTrackingPlayers` 一个
+    /// `swing_animation`。
+    ///
+    /// `LivingEntity.swing(hand, animation, false)`: broadcast one `swing_animation`.
+    Swing(swing::SwingDescription),
     /// `broadcastDamageEvent`：受了一次完整的伤害。
     Damage {
         kind: DamageKind,
@@ -5155,6 +5163,7 @@ impl Mob {
                 .then(|| Box::new(skeleton_horse::SkeletonHorseState::default())),
             armor_stand: armor_stand::ArmorStand::default(),
             mannequin: (mob_type == MobType::Mannequin).then(Default::default),
+            swing: swing::SwingState::default(),
         };
         if mob_type == MobType::Villager {
             // `Villager` 构造函数末尾的 `setCanPickUpLoot(true)`。

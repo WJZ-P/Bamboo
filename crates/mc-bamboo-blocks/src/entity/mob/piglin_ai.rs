@@ -1575,6 +1575,7 @@ fn trigger_melee(cx: &mut Cx) -> bool {
     }
     cx.memories
         .set(LookTarget, MemoryValue::Look(entity_tracker(target, true)));
+    super::swing::swing_for_attack(cx.mob);
     living::do_hurt_target(cx.me, cx.mob, cx.ctx, target);
     cx.memories
         .set_with_ttl(AttackCoolingDown, MemoryValue::Bool(true), 20);
@@ -2806,11 +2807,16 @@ fn throw_items_toward_random_pos(
 /// `PiglinAi.throwItemsTowardPos`：非空才挥手，逐件 `BehaviorUtils.throwItem(pos + (0, 1, 0))`。
 fn throw_items_toward(
     me: &mut Entity,
-    mob: &Mob,
+    mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
     stacks: Vec<ItemStack>,
     target: Vec3,
 ) {
+    // `piglin.swing(OFF_HAND, SwingAnimation.DEFAULT)`：列表非空才挥。
+    // `piglin.swing(OFF_HAND, SwingAnimation.DEFAULT)` when the list is not empty.
+    if !stacks.is_empty() {
+        super::swing::swing_default(mob, true);
+    }
     let aim = target.add(Vec3::new(0.0, 1.0, 0.0));
     for stack in stacks {
         if stack.is_empty() {

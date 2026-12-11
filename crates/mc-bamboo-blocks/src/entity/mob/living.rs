@@ -784,6 +784,9 @@ pub(crate) fn max_up_step(mob: &Mob) -> f32 {
 fn base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     mob.in_block_state = None;
     let pre_tick_air = mob.air_supply;
+    // `LivingEntity.baseTick` 第一句：`swingState.tick()`。
+    // The first statement of `LivingEntity.baseTick`: `swingState.tick()`.
+    mob.swing.tick();
     // 官方 `LivingEntity.baseTick` 开头的 `EnchantmentHelper.tickEffects`（TICK 组件）。
     // `EnchantmentHelper.tickEffects` at the head of vanilla `LivingEntity.baseTick`.
     super::enchantment_wiring::tick(me, mob, ctx);

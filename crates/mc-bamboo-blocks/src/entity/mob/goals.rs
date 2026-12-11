@@ -5091,6 +5091,13 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
                 )
             {
                 *ticks_until_next_attack = adjusted_tick_delay(true, 20);
+                // `MeleeAttackGoal.checkAndPerformAttack`：先 `swingForAttack(MAIN_HAND)`；
+                // 狐狸的覆写不挥手。
+                // `MeleeAttackGoal.checkAndPerformAttack` swings first; the fox override
+                // does not.
+                if mob.mob_type != super::MobType::Fox {
+                    super::swing::swing_for_attack(mob);
+                }
                 if mob.mob_type == super::MobType::IronGolem {
                     super::iron_golem::do_hurt_target(me, mob, ctx, target);
                 } else {
@@ -5388,8 +5395,10 @@ pub(crate) fn break_door_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
     if mob.door_open_dir[0] * to_x + mob.door_open_dir[1] * to_z < 0.0 {
         mob.door_passed = true;
     }
-    // `BreakDoorGoal.tick`：1/20 敲门声（挥手动画不建模，不取随机数），
-    // 每十分之一进度发一次裂纹，到点在有效难度下拆门。
+    // `BreakDoorGoal.tick`：1/20 敲门声，没在挥手时再 `swingForAttack(getUsedItemHand())`
+    // （破门的生物不在用物品，是主手），每十分之一进度发一次裂纹，到点在有效难度下拆门。
+    // `BreakDoorGoal.tick`: a 1/20 knock, then `swingForAttack(getUsedItemHand())` when not
+    // already swinging (door breakers use no item, so the main hand).
     if me.random.next_int_bounded(20) == 0 {
         ctx.emit(
             crate::entity::ctx::Command::MobLevelEvent {
@@ -5399,6 +5408,9 @@ pub(crate) fn break_door_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             },
             me,
         );
+        if !mob.swing.is_swinging() {
+            super::swing::swing_for_attack(mob);
+        }
     }
     mob.door_break_time += 1;
     let progress = (mob.door_break_time as f32 / DOOR_BREAK_TIME as f32 * 10.0) as i32;

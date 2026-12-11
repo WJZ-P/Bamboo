@@ -3841,6 +3841,24 @@ fn event_packet(
             entity_id: id,
             event: *event,
         })),
+        MobEvent::Swing(swing) => {
+            use mc_bamboo_protocol::packet::play::{SwingAnimation, SwingAnimationType};
+            let animation = match swing.kind {
+                0 => SwingAnimationType::None,
+                2 => SwingAnimationType::Stab,
+                _ => SwingAnimationType::Whack,
+            };
+            EventPacket::Tracking(packet_body(&SwingAnimation {
+                entity_id: id,
+                hand: if swing.off_hand {
+                    mc_bamboo_core::Hand::Off
+                } else {
+                    mc_bamboo_core::Hand::Main
+                },
+                animation,
+                duration: swing.duration,
+            }))
+        }
         MobEvent::Equipment(changes) => {
             let slots: Vec<_> = changes.iter().map(|(slot, stack)| (*slot, stack)).collect();
             match mc_bamboo_protocol::packet::play::SetEquipment::new(id, &slots) {
@@ -4978,6 +4996,32 @@ mod armour_stand_tests {
         assert!(data.contains(&EntityData::SharedFlags(
             mc_bamboo_protocol::packet::play::ENTITY_FLAG_INVISIBLE
         )));
+    }
+
+    /// `LivingEntity.swing(hand, animation, false)` 给跟踪者发 `swing_animation`：
+    /// 实体 ID、手（副手 1）、动画类型（刺 2）、时长。
+    ///
+    /// `LivingEntity.swing` broadcasts `swing_animation`: the entity id, the hand (off
+    /// hand 1), the animation type (stab 2) and the duration.
+    #[test]
+    fn a_mob_swing_becomes_a_swing_animation_packet() {
+        let event = mc_bamboo_blocks::entity::mob::MobEvent::Swing(
+            mc_bamboo_blocks::entity::mob::swing::SwingDescription {
+                off_hand: true,
+                kind: 2,
+                duration: 19,
+            },
+        );
+        let EventPacket::Tracking(body) = event_packet(7, &event, &mut || 0) else {
+            panic!("a tracking packet");
+        };
+        let mut expected = Vec::new();
+        mc_bamboo_protocol::codec::write_varint(
+            &mut expected,
+            mc_bamboo_data::packets::play::clientbound::SWING_ANIMATION,
+        );
+        expected.extend([7, 1, 2, 19]);
+        assert_eq!(body, expected);
     }
 
     #[test]

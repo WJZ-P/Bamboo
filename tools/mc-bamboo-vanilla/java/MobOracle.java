@@ -16427,14 +16427,9 @@ public final class MobOracle {
                 }
                 events.add(packet);
             };
-            level.chunkSource.events = packet -> {
-                // 近战挥手动画 Bamboo 不建模（见 `goals.rs`），与僵尸对拍一致跳过挥手包。
-                if (packet instanceof net.minecraft.network.protocol.game.ClientboundAnimatePacket
-                        || packet instanceof net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket) {
-                    return;
-                }
-                events.add(packet);
-            };
+            // 近战的 `swingForAttack` 挥手包（`swing_animation`）照常比。
+            // The melee `swingForAttack` packets (`swing_animation`) are compared as well.
+            level.chunkSource.events = events::add;
             if (name.equals("bee_full_anger_swarm")) {
                 player = new LifePlayer(official.server, level,
                         new GameProfile(new UUID(1L, 2L), "BeeSwarmTarget"),

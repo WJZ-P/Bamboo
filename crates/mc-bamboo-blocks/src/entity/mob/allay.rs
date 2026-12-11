@@ -397,6 +397,9 @@ pub(super) fn interact(
             .map(|event| vec![(event, false)])
             .unwrap_or_default();
         super::living::play_sound(me, mob, "minecraft:entity.allay.item_taken", 2.0, 1.0);
+        // `swing(MAIN_HAND, itemStack.getInteractAnimation())`：按交出去的那件物品挥手。
+        // `swing(MAIN_HAND, itemStack.getInteractAnimation())`, with the item handed back.
+        super::swing::swing_interact(mob, &held);
         let thrown = mob.allay.remove_all();
         if let Some(brain) = mob.brain.as_mut() {
             brain
