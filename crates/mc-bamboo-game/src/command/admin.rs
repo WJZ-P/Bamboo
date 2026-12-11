@@ -447,7 +447,7 @@ pub(crate) fn ban(
             continue;
         }
         let entry = new_ban(region, id, reason.clone());
-        global.admin.player_bans.insert(
+        global.admin.ban_player(
             target.uuid,
             BanListEntry {
                 name: target.name.clone(),
@@ -535,7 +535,7 @@ pub(crate) fn ban_ip(
     }
     let reason = optional_reason(region, id, parsed)?;
     let entry = new_ban(region, id, reason);
-    global.admin.ip_bans.insert(
+    global.admin.ban_ip(
         ip.clone(),
         BanListEntry {
             name: ip.clone(),
@@ -650,8 +650,10 @@ fn show_banlist(
     kind: BanListKind,
 ) -> Result<(), CommandFail> {
     let mut entries: Vec<(Component, String, Component)> = Vec::new();
+    // 官方 `getEntries()` 是 `HashMap.values()`：按官方遍历顺序。
+    // Vanilla `getEntries()` is `HashMap.values()`: follow vanilla's iteration order.
     if kind != BanListKind::Ips {
-        for ban in global.admin.player_bans.values() {
+        for (_, ban) in global.admin.order.player_bans(&global.admin.player_bans) {
             entries.push((
                 Component::text(ban.name.clone()),
                 ban.entry.source.clone(),
@@ -660,7 +662,7 @@ fn show_banlist(
         }
     }
     if kind != BanListKind::Players {
-        for ban in global.admin.ip_bans.values() {
+        for (_, ban) in global.admin.order.ip_bans(&global.admin.ip_bans) {
             entries.push((
                 Component::text(ban.name.clone()),
                 ban.entry.source.clone(),
@@ -713,7 +715,7 @@ pub(crate) fn pardon(
     let targets = game_profiles(global, region, id, parsed, "targets")?;
     let mut changed = 0;
     for target in targets {
-        if global.admin.player_bans.remove(&target.uuid).is_none() {
+        if !global.admin.pardon_player(target.uuid) {
             continue;
         }
         feedback::success(
@@ -747,7 +749,7 @@ pub(crate) fn pardon_ip(
     if !is_inet_address(target) {
         return Err(fail("commands.pardonip.invalid"));
     }
-    if global.admin.ip_bans.remove(target).is_none() {
+    if !global.admin.pardon_ip(target) {
         return Err(fail("commands.pardonip.failed"));
     }
     feedback::success(
@@ -819,7 +821,7 @@ pub(crate) fn whitelist_add(
         if global.admin.whitelist.contains_key(&target.uuid) {
             continue;
         }
-        global.admin.whitelist.insert(target.uuid, target.clone());
+        global.admin.whitelist_player(target.clone());
         feedback::success(
             region,
             id,
@@ -850,7 +852,7 @@ pub(crate) fn whitelist_remove(
     let targets = game_profiles(global, region, id, parsed, "targets")?;
     let mut changed = 0;
     for target in targets {
-        if global.admin.whitelist.remove(&target.uuid).is_none() {
+        if !global.admin.unwhitelist_player(target.uuid) {
             continue;
         }
         feedback::success(
@@ -882,11 +884,14 @@ pub(crate) fn whitelist_list(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let _ = parsed;
+    // 官方 `getUserList()` 按 `HashMap` 的遍历顺序。
+    // Vanilla `getUserList()` follows the `HashMap` iteration order.
     let names: Vec<String> = global
         .admin
-        .whitelist
-        .values()
-        .map(|entry| entry.name.clone())
+        .order
+        .whitelist(&global.admin.whitelist)
+        .into_iter()
+        .map(|(_, entry)| entry.name.clone())
         .collect();
     if names.is_empty() {
         feedback::success(

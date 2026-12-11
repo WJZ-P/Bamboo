@@ -3603,7 +3603,7 @@ impl World {
             changes,
         };
         if sender
-            .send(crate::admin::AdminMessage::Update(update))
+            .send(crate::admin::AdminMessage::Update(Box::new(update)))
             .is_err()
         {
             warn!("admin list update could not reach the connection layer");

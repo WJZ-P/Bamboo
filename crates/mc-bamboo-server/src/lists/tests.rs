@@ -107,10 +107,11 @@ fn writing_ops_uses_the_official_field_order() {
     assert_eq!(
         text,
         format!(
-            "[\n  {{\n    \"uuid\": \"{STEVE}\",\n    \"name\": \"Steve\",\n    \"level\": 4,\n    \"bypassesPlayerLimit\": false\n  }}\n]\n"
+            "[\n  {{\n    \"uuid\": \"{STEVE}\",\n    \"name\": \"Steve\",\n    \"level\": 4,\n    \"bypassesPlayerLimit\": false\n  }}\n]"
         )
     );
-    // 写回去还能读回来。
+    // 写回去还能读回来；读盘按文件顺序记下官方 `HashMap` 的顺序。
+    snapshot.order.ops.insert(STEVE);
     assert_eq!(lists.load(), snapshot);
 }
 
@@ -235,4 +236,47 @@ fn an_empty_list_directory_keeps_the_user_cache_in_memory() {
     if !existed {
         assert!(lists.load_user_cache().is_empty());
     }
+}
+
+/// 没有原因的封禁不写 `reason`（官方 Gson 不写 null，写了 `null` 官方反而读不回来）；字符串照
+/// Gson 的 HTML 安全转义；文件末尾没有换行。
+///
+/// A ban without a reason has no `reason` key (vanilla's Gson skips nulls, and a written `null`
+/// would not load in vanilla); strings use Gson's HTML-safe escaping; no trailing newline.
+#[test]
+fn ip_bans_skip_a_missing_reason_and_escape_like_gson() {
+    let dir = temp_dir();
+    let _cleanup = Cleanup(dir.clone());
+    let mut state = mc_bamboo_game::admin::AdminState::default();
+    for (ip, reason) in [
+        ("10.0.0.1", None),
+        ("10.0.0.2", Some("<a & 'b'>=\u{2028}\u{1}")),
+    ] {
+        state.ban_ip(
+            ip.to_owned(),
+            BanListEntry {
+                name: ip.to_owned(),
+                entry: BanEntry {
+                    created: "2026-09-15 11:20:48 +0000".to_owned(),
+                    source: "Server".to_owned(),
+                    expires: None,
+                    expires_millis: None,
+                    reason: reason.map(str::to_owned),
+                },
+            },
+        );
+    }
+    let lists = ListDirectory::at(&dir);
+    lists.save(
+        &state.snapshot(),
+        AdminChanges {
+            ip_bans: true,
+            ..Default::default()
+        },
+    );
+    let text = fs::read_to_string(dir.join(IP_BANS_FILE)).unwrap();
+    assert!(!text.ends_with('\n'));
+    assert_eq!(text.matches("\"reason\"").count(), 1);
+    assert!(text.contains(r#""reason": "\u003ca \u0026 \u0027b\u0027\u003e\u003d\u2028\u0001""#));
+    assert_eq!(lists.load().ip_bans, state.ip_bans);
 }

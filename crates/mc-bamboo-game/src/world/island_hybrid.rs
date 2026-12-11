@@ -498,7 +498,7 @@ impl World {
                 if !self.islands.all_parked() {
                     return wait(Inbound::WhitelistReload(reload));
                 }
-                self.master.global.admin.whitelist = reload.entries;
+                self.master.global.admin.reload_whitelist(reload.entries);
                 let home = self.islands.template().unwrap_or(HOME_REGION);
                 self.on_master(home, Borrow::All, |global, region| {
                     crate::command::admin::after_reload(global, region);

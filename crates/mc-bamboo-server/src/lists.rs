@@ -11,13 +11,14 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use mc_bamboo_game::admin::{
-    AdminChanges, AdminSnapshot, BanEntry, BanListEntry, NameAndId, OpListEntry, UserCacheEntry,
-    ban_date, parse_ban_date,
+    AdminChanges, AdminSnapshot, BanEntry, BanListEntry, HashOrder, ListOrder, NameAndId,
+    OpListEntry, UserCacheEntry, ban_date, parse_ban_date,
 };
 use serde_json::{Map, Value};
 use tracing::warn;
@@ -52,19 +53,48 @@ impl ListDirectory {
         self.0.join(name)
     }
 
-    /// 启动时读完四份文件。缺文件当成空名单，坏文件警告后当成空名单。
+    /// 启动时读完四份文件。缺文件当成空名单，坏文件警告后当成空名单。官方 `load` 把条目
+    /// 按文件顺序放进新建的 `HashMap`，顺序跟着记下来（[`HashOrder`]）。
+    ///
+    /// Read all four files at start-up. A missing file is an empty list; a broken one warns
+    /// and is empty. Vanilla `load` puts the entries into a fresh `HashMap` in file order, and
+    /// that order is recorded too ([`HashOrder`]).
     pub(crate) fn load(&self) -> AdminSnapshot {
+        let (ops, ops_order) = parse_ops(&read_text(&self.file(OPS_FILE)));
+        let (player_bans, player_bans_order) =
+            parse_player_bans(&read_array(&self.file(PLAYER_BANS_FILE)));
+        let (ip_bans, ip_bans_order) = parse_ip_bans(&read_array(&self.file(IP_BANS_FILE)));
+        let whitelist = parse_whitelist(&read_array(&self.file(WHITELIST_FILE)));
+        let whitelist_order = HashOrder::loaded(
+            whitelist
+                .iter()
+                .map(|entry| entry.uuid.to_string())
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str),
+        );
         AdminSnapshot {
-            ops: parse_ops(&read_text(&self.file(OPS_FILE))),
-            player_bans: parse_player_bans(&read_array(&self.file(PLAYER_BANS_FILE))),
-            ip_bans: parse_ip_bans(&read_array(&self.file(IP_BANS_FILE))),
-            whitelist: parse_whitelist(&read_array(&self.file(WHITELIST_FILE))),
+            ops,
+            player_bans,
+            ip_bans,
+            whitelist: whitelist
+                .into_iter()
+                .map(|entry| (entry.uuid, entry))
+                .collect(),
+            order: ListOrder {
+                ops: ops_order,
+                player_bans: player_bans_order,
+                ip_bans: ip_bans_order,
+                whitelist: whitelist_order,
+            },
             using_whitelist: false,
         }
     }
 
-    /// 只重读白名单，`/whitelist reload` 用。
-    pub(crate) fn load_whitelist(&self) -> BTreeMap<Uuid, NameAndId> {
+    /// 只重读白名单，`/whitelist reload` 用；按文件顺序。
+    ///
+    /// Reread only the whitelist for `/whitelist reload`, in file order.
+    pub(crate) fn load_whitelist(&self) -> Vec<NameAndId> {
         parse_whitelist(&read_array(&self.file(WHITELIST_FILE)))
     }
 
@@ -134,22 +164,16 @@ impl ListDirectory {
     /// 把变了的文件写回。每个文件独立：一次改名失败不影响别的文件。
     pub(crate) fn save(&self, snapshot: &AdminSnapshot, changes: AdminChanges) {
         if changes.ops {
-            write_pretty(&self.file(OPS_FILE), &ops_json(&snapshot.ops));
+            write_pretty(&self.file(OPS_FILE), &ops_json(snapshot));
         }
         if changes.player_bans {
-            write_pretty(
-                &self.file(PLAYER_BANS_FILE),
-                &player_bans_json(&snapshot.player_bans),
-            );
+            write_pretty(&self.file(PLAYER_BANS_FILE), &player_bans_json(snapshot));
         }
         if changes.ip_bans {
-            write_pretty(&self.file(IP_BANS_FILE), &ip_bans_json(&snapshot.ip_bans));
+            write_pretty(&self.file(IP_BANS_FILE), &ip_bans_json(snapshot));
         }
         if changes.whitelist {
-            write_pretty(
-                &self.file(WHITELIST_FILE),
-                &whitelist_json(&snapshot.whitelist),
-            );
+            write_pretty(&self.file(WHITELIST_FILE), &whitelist_json(snapshot));
         }
     }
 }
@@ -182,13 +206,14 @@ fn read_array(path: &Path) -> Vec<Value> {
 /// 官方 `ServerOpListEntry(JsonObject)` 的解析。`ops.rs` 里的 `Ops::parse` 已经
 /// 实现了 Gson 兼容的 `level` 规则和「整个文件作废」的判断，这里复用它，再补上
 /// 写回文件要用的玩家名。
-fn parse_ops(text: &str) -> BTreeMap<Uuid, OpListEntry> {
+fn parse_ops(text: &str) -> (BTreeMap<Uuid, OpListEntry>, HashOrder) {
+    let mut order = HashOrder::default();
     let Some(ops) = crate::ops::Ops::parse(text) else {
-        return BTreeMap::new();
+        return (BTreeMap::new(), order);
     };
     let mut entries = BTreeMap::new();
     let Ok(values) = serde_json::from_str::<Vec<Value>>(text) else {
-        return entries;
+        return (entries, order);
     };
     for value in &values {
         let Some(object) = value.as_object() else {
@@ -198,6 +223,7 @@ fn parse_ops(text: &str) -> BTreeMap<Uuid, OpListEntry> {
             continue;
         };
         if let Some(op) = ops.get(player.uuid) {
+            order.insert(&player.uuid.to_string());
             entries.insert(
                 player.uuid,
                 OpListEntry {
@@ -207,7 +233,7 @@ fn parse_ops(text: &str) -> BTreeMap<Uuid, OpListEntry> {
             );
         }
     }
-    entries
+    (entries, order)
 }
 
 /// Gson 的 `getAsString` 接受任何原始值。
@@ -227,8 +253,9 @@ fn name_and_id(object: &Map<String, Value>) -> Option<NameAndId> {
     Some(NameAndId { uuid, name })
 }
 
-fn parse_player_bans(entries: &[Value]) -> BTreeMap<Uuid, BanListEntry> {
+fn parse_player_bans(entries: &[Value]) -> (BTreeMap<Uuid, BanListEntry>, HashOrder) {
     let mut bans = BTreeMap::new();
+    let mut order = HashOrder::default();
     for entry in entries {
         let Some(object) = entry.as_object() else {
             continue;
@@ -236,6 +263,7 @@ fn parse_player_bans(entries: &[Value]) -> BTreeMap<Uuid, BanListEntry> {
         let Some(player) = name_and_id(object) else {
             continue;
         };
+        order.insert(&player.uuid.to_string());
         bans.insert(
             player.uuid,
             BanListEntry {
@@ -244,11 +272,12 @@ fn parse_player_bans(entries: &[Value]) -> BTreeMap<Uuid, BanListEntry> {
             },
         );
     }
-    bans
+    (bans, order)
 }
 
-fn parse_ip_bans(entries: &[Value]) -> BTreeMap<String, BanListEntry> {
+fn parse_ip_bans(entries: &[Value]) -> (BTreeMap<String, BanListEntry>, HashOrder) {
     let mut bans = BTreeMap::new();
+    let mut order = HashOrder::default();
     for entry in entries {
         let Some(object) = entry.as_object() else {
             continue;
@@ -256,6 +285,7 @@ fn parse_ip_bans(entries: &[Value]) -> BTreeMap<String, BanListEntry> {
         let Some(ip) = object.get("ip").and_then(Value::as_str) else {
             continue;
         };
+        order.insert(ip);
         bans.insert(
             ip.to_owned(),
             BanListEntry {
@@ -264,16 +294,23 @@ fn parse_ip_bans(entries: &[Value]) -> BTreeMap<String, BanListEntry> {
             },
         );
     }
-    bans
+    (bans, order)
 }
 
-fn parse_whitelist(entries: &[Value]) -> BTreeMap<Uuid, NameAndId> {
-    let mut list = BTreeMap::new();
+/// 文件顺序的白名单条目。重复的 UUID 照 `HashMap.put`：值换成后面的，位置留在第一次。
+///
+/// Whitelist entries in file order. A repeated UUID follows `HashMap.put`: the later value
+/// wins and the first position stays.
+fn parse_whitelist(entries: &[Value]) -> Vec<NameAndId> {
+    let mut list: Vec<NameAndId> = Vec::new();
     for entry in entries {
         if let Some(object) = entry.as_object()
             && let Some(player) = name_and_id(object)
         {
-            list.insert(player.uuid, player);
+            match list.iter_mut().find(|known| known.uuid == player.uuid) {
+                Some(known) => *known = player,
+                None => list.push(player),
+            }
         }
     }
     list
@@ -295,10 +332,13 @@ fn ban_entry(object: &Map<String, Value>) -> BanEntry {
     }
 }
 
-/// 官方 `ServerOpListEntry.serialize` 的字段顺序。
-fn ops_json(ops: &BTreeMap<Uuid, OpListEntry>) -> Value {
+/// 官方 `ServerOpListEntry.serialize` 的字段顺序，条目按官方 `HashMap` 的遍历顺序。
+fn ops_json(snapshot: &AdminSnapshot) -> Value {
     Value::Array(
-        ops.iter()
+        snapshot
+            .order
+            .ops(&snapshot.ops)
+            .into_iter()
             .map(|(uuid, op)| {
                 let mut object = Map::new();
                 object.insert("uuid".to_owned(), Value::String(uuid.to_string()));
@@ -331,15 +371,23 @@ fn ban_fields(ban: &BanListEntry, object: &mut Map<String, Value>) {
                 .unwrap_or_else(|| "forever".to_owned()),
         ),
     );
-    object.insert(
-        "reason".to_owned(),
-        ban.entry.reason.clone().map_or(Value::Null, Value::String),
-    );
+    // 官方 `addProperty("reason", null)` 放进 `JsonNull`，而 `StoredUserList.GSON` 不写 null
+    // （`serializeNulls` 关着），没有原因时就没有这个键。写成 `null` 的话官方读回时
+    // `getAsString` 会抛异常。
+    // Vanilla `addProperty("reason", null)` stores a `JsonNull`, and `StoredUserList.GSON` skips
+    // nulls (`serializeNulls` off), so without a reason the key is absent. A written `null`
+    // would make vanilla's `getAsString` throw on load.
+    if let Some(reason) = &ban.entry.reason {
+        object.insert("reason".to_owned(), Value::String(reason.clone()));
+    }
 }
 
-fn player_bans_json(bans: &BTreeMap<Uuid, BanListEntry>) -> Value {
+fn player_bans_json(snapshot: &AdminSnapshot) -> Value {
     Value::Array(
-        bans.iter()
+        snapshot
+            .order
+            .player_bans(&snapshot.player_bans)
+            .into_iter()
             .map(|(uuid, ban)| {
                 let mut object = Map::new();
                 object.insert("uuid".to_owned(), Value::String(uuid.to_string()));
@@ -351,9 +399,12 @@ fn player_bans_json(bans: &BTreeMap<Uuid, BanListEntry>) -> Value {
     )
 }
 
-fn ip_bans_json(bans: &BTreeMap<String, BanListEntry>) -> Value {
+fn ip_bans_json(snapshot: &AdminSnapshot) -> Value {
     Value::Array(
-        bans.iter()
+        snapshot
+            .order
+            .ip_bans(&snapshot.ip_bans)
+            .into_iter()
             .map(|(ip, ban)| {
                 let mut object = Map::new();
                 object.insert("ip".to_owned(), Value::String(ip.clone()));
@@ -364,11 +415,13 @@ fn ip_bans_json(bans: &BTreeMap<String, BanListEntry>) -> Value {
     )
 }
 
-fn whitelist_json(entries: &BTreeMap<Uuid, NameAndId>) -> Value {
+fn whitelist_json(snapshot: &AdminSnapshot) -> Value {
     Value::Array(
-        entries
-            .values()
-            .map(|entry| {
+        snapshot
+            .order
+            .whitelist(&snapshot.whitelist)
+            .into_iter()
+            .map(|(_, entry)| {
                 let mut object = Map::new();
                 object.insert("uuid".to_owned(), Value::String(entry.uuid.to_string()));
                 object.insert("name".to_owned(), Value::String(entry.name.clone()));
@@ -378,7 +431,7 @@ fn whitelist_json(entries: &BTreeMap<Uuid, NameAndId>) -> Value {
     )
 }
 
-/// 官方 `StoredUserList.save` 用 Gson 的 pretty printing：两个空格缩进。
+/// 官方 `StoredUserList.save` 用 Gson 的 pretty printing：两个空格缩进，`toJson` 写完不加换行。
 /// `serde_json::Map` 默认按键排序，这里自己按插入顺序写，字段顺序才和官方一致。
 /// 先写临时文件再 rename，避免断电留下半个文件。
 fn write_pretty(path: &Path, value: &Value) {
@@ -389,7 +442,7 @@ fn write_pretty(path: &Path, value: &Value) {
             return;
         }
     };
-    replace_file(path, &format!("{text}\n"));
+    replace_file(path, &text);
 }
 
 /// 先写临时文件再改名。
@@ -440,7 +493,7 @@ fn pretty_gson(value: &Value, depth: usize) -> Result<String, serde_json::Error>
                 let mut out = String::from("{\n");
                 for (index, (key, entry)) in entries.iter().enumerate() {
                     out.push_str(&child_indent);
-                    out.push_str(&serde_json::to_string(key)?);
+                    gson_string(key, &mut out);
                     out.push_str(": ");
                     out.push_str(&pretty_gson(entry, depth + 1)?);
                     if index + 1 < entries.len() {
@@ -453,6 +506,42 @@ fn pretty_gson(value: &Value, depth: usize) -> Result<String, serde_json::Error>
                 out
             }
         }
+        Value::String(text) => {
+            let mut out = String::with_capacity(text.len() + 2);
+            gson_string(text, &mut out);
+            out
+        }
         other => serde_json::to_string(other)?,
     })
+}
+
+/// Gson `JsonWriter.string` 的转义：`StoredUserList.GSON` 默认 `htmlSafe`，`<`、`>`、`&`、`=`、
+/// `'` 写成 `\u003c` 这类；控制字符写成小写十六进制的 `\u00xx`（`\t` 等五个有短写法）；
+/// `U+2028` / `U+2029` 也转义；别的非 ASCII 字符原样写。
+///
+/// Gson `JsonWriter.string` escaping: `StoredUserList.GSON` is `htmlSafe` by default, so `<`,
+/// `>`, `&`, `=` and `'` become `\u003c` and friends; control characters become lower-case
+/// `\u00xx` (five have short forms like `\t`); `U+2028` / `U+2029` are escaped too; other
+/// non-ASCII characters are written as is.
+fn gson_string(text: &str, out: &mut String) {
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{c}' => out.push_str("\\f"),
+            '<' | '>' | '&' | '=' | '\'' | '\u{2028}' | '\u{2029}' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(character));
+            }
+            control if u32::from(control) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(control));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
 }

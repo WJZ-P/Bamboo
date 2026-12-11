@@ -14,6 +14,10 @@ use std::{
 
 use uuid::Uuid;
 
+mod order;
+
+pub use order::HashOrder;
+
 /// 一名玩家的身份。官方 `NameAndId`：名单按 UUID 查，名字只用来显示。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameAndId {
@@ -63,6 +67,65 @@ pub struct BanListEntry {
     pub entry: BanEntry,
 }
 
+/// 四份名单在官方 `HashMap` 里的遍历顺序（见 [`HashOrder`]）：名单文件、`/banlist` 和
+/// `/whitelist list` 按它排。
+///
+/// The four lists' iteration order in vanilla's `HashMap` (see [`HashOrder`]): the list files,
+/// `/banlist` and `/whitelist list` follow it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListOrder {
+    pub ops: HashOrder,
+    pub player_bans: HashOrder,
+    pub ip_bans: HashOrder,
+    pub whitelist: HashOrder,
+}
+
+impl ListOrder {
+    /// 按官方顺序列出 OP。 / The ops in vanilla's order.
+    pub fn ops<'a>(
+        &self,
+        ops: &'a BTreeMap<Uuid, OpListEntry>,
+    ) -> Vec<(&'a Uuid, &'a OpListEntry)> {
+        sorted_by(&self.ops, ops.iter(), |(uuid, _)| uuid.to_string())
+    }
+
+    /// 按官方顺序列出玩家封禁。 / The player bans in vanilla's order.
+    pub fn player_bans<'a>(
+        &self,
+        bans: &'a BTreeMap<Uuid, BanListEntry>,
+    ) -> Vec<(&'a Uuid, &'a BanListEntry)> {
+        sorted_by(&self.player_bans, bans.iter(), |(uuid, _)| uuid.to_string())
+    }
+
+    /// 按官方顺序列出 IP 封禁。 / The IP bans in vanilla's order.
+    pub fn ip_bans<'a>(
+        &self,
+        bans: &'a BTreeMap<String, BanListEntry>,
+    ) -> Vec<(&'a String, &'a BanListEntry)> {
+        sorted_by(&self.ip_bans, bans.iter(), |(ip, _)| (*ip).clone())
+    }
+
+    /// 按官方顺序列出白名单。 / The whitelist in vanilla's order.
+    pub fn whitelist<'a>(
+        &self,
+        whitelist: &'a BTreeMap<Uuid, NameAndId>,
+    ) -> Vec<(&'a Uuid, &'a NameAndId)> {
+        sorted_by(&self.whitelist, whitelist.iter(), |(uuid, _)| {
+            uuid.to_string()
+        })
+    }
+}
+
+fn sorted_by<T>(
+    order: &HashOrder,
+    items: impl Iterator<Item = T>,
+    key: impl Fn(&T) -> String,
+) -> Vec<T> {
+    let mut items: Vec<T> = items.collect();
+    order.sort(&mut items, key);
+    items
+}
+
 /// 所有管理名单和开关。世界线程持有唯一一份权威副本。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AdminState {
@@ -70,6 +133,8 @@ pub struct AdminState {
     pub player_bans: BTreeMap<Uuid, BanListEntry>,
     pub ip_bans: BTreeMap<String, BanListEntry>,
     pub whitelist: BTreeMap<Uuid, NameAndId>,
+    /// 名单在官方 `HashMap` 里的遍历顺序，改名单时跟着改。
+    pub order: ListOrder,
     /// 官方 `white-list`，由 `/whitelist on|off` 改，重启恢复 false。
     pub using_whitelist: bool,
     /// 官方 `enforce-whitelist`，官方默认关闭。Bamboo 没有这个配置项。
@@ -155,6 +220,7 @@ impl AdminState {
     ///
     /// `level` is the official `server.operatorUserPermissions()`, from `op-permission-level`.
     pub fn op_player(&mut self, player: NameAndId, level: u8) {
+        self.order.ops.insert(&player.uuid.to_string());
         self.ops
             .entry(player.uuid)
             .and_modify(|entry| {
@@ -171,7 +237,57 @@ impl AdminState {
     }
 
     pub fn deop_player(&mut self, uuid: Uuid) -> bool {
+        self.order.ops.remove(&uuid.to_string());
         self.ops.remove(&uuid).is_some()
+    }
+
+    /// 加一项玩家封禁（官方 `UserBanList.add`）。 / Add a player ban (vanilla `UserBanList.add`).
+    pub fn ban_player(&mut self, uuid: Uuid, ban: BanListEntry) {
+        self.order.player_bans.insert(&uuid.to_string());
+        self.player_bans.insert(uuid, ban);
+    }
+
+    /// 解除玩家封禁；原来没有时返回假。 / Lift a player ban; false when there was none.
+    pub fn pardon_player(&mut self, uuid: Uuid) -> bool {
+        self.order.player_bans.remove(&uuid.to_string());
+        self.player_bans.remove(&uuid).is_some()
+    }
+
+    /// 加一项 IP 封禁（官方 `IpBanList.add`）。 / Add an IP ban (vanilla `IpBanList.add`).
+    pub fn ban_ip(&mut self, ip: String, ban: BanListEntry) {
+        self.order.ip_bans.insert(&ip);
+        self.ip_bans.insert(ip, ban);
+    }
+
+    /// 解除 IP 封禁；原来没有时返回假。 / Lift an IP ban; false when there was none.
+    pub fn pardon_ip(&mut self, ip: &str) -> bool {
+        self.order.ip_bans.remove(ip);
+        self.ip_bans.remove(ip).is_some()
+    }
+
+    /// 加进白名单（官方 `UserWhiteList.add`）。 / Add to the whitelist (vanilla `UserWhiteList.add`).
+    pub fn whitelist_player(&mut self, player: NameAndId) {
+        self.order.whitelist.insert(&player.uuid.to_string());
+        self.whitelist.insert(player.uuid, player);
+    }
+
+    /// 移出白名单；原来没有时返回假。 / Remove from the whitelist; false when absent.
+    pub fn unwhitelist_player(&mut self, uuid: Uuid) -> bool {
+        self.order.whitelist.remove(&uuid.to_string());
+        self.whitelist.remove(&uuid).is_some()
+    }
+
+    /// `/whitelist reload`：官方 `UserWhiteList.load` 先 `clear()` 再按文件顺序放回去。
+    ///
+    /// `/whitelist reload`: vanilla `UserWhiteList.load` clears the map and puts the file's
+    /// entries back in order.
+    pub fn reload_whitelist(&mut self, entries: Vec<NameAndId>) {
+        let keys: Vec<String> = entries.iter().map(|entry| entry.uuid.to_string()).collect();
+        self.order.whitelist.reload(keys.iter().map(String::as_str));
+        self.whitelist = entries
+            .into_iter()
+            .map(|entry| (entry.uuid, entry))
+            .collect();
     }
 }
 
@@ -252,6 +368,8 @@ pub struct AdminSnapshot {
     pub player_bans: BTreeMap<Uuid, BanListEntry>,
     pub ip_bans: BTreeMap<String, BanListEntry>,
     pub whitelist: BTreeMap<Uuid, NameAndId>,
+    /// 名单在官方 `HashMap` 里的遍历顺序；读盘时按文件顺序放进一张新表。
+    pub order: ListOrder,
     /// `/whitelist on|off` 改的开关，登录检查也读它。
     pub using_whitelist: bool,
 }
@@ -265,6 +383,7 @@ impl AdminSnapshot {
             player_bans: self.player_bans,
             ip_bans: self.ip_bans,
             whitelist: self.whitelist,
+            order: self.order,
             using_whitelist: self.using_whitelist,
             ..AdminState::default()
         }
@@ -313,6 +432,7 @@ impl AdminState {
             player_bans: self.player_bans.clone(),
             ip_bans: self.ip_bans.clone(),
             whitelist: self.whitelist.clone(),
+            order: self.order.clone(),
             using_whitelist: self.using_whitelist,
         }
     }
@@ -598,7 +718,7 @@ pub struct AdminUpdate {
 /// 世界线程发给连接层写盘任务的消息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminMessage {
-    Update(AdminUpdate),
+    Update(Box<AdminUpdate>),
     /// `/whitelist reload` 让连接层重新读盘，再把结果送回来。
     ReloadWhitelist,
     /// 官方 `CachedUserNameToIdResolver.save`：把最近用过的档案写进 `usercache.json`。
@@ -619,7 +739,11 @@ pub enum AdminMessage {
 /// `/whitelist reload` 读回来的白名单。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhitelistReload {
-    pub entries: BTreeMap<Uuid, NameAndId>,
+    /// 文件里的条目，按文件顺序（重复的 UUID 后面的覆盖前面的值、位置留在第一次）。
+    ///
+    /// The file's entries in file order (a repeated UUID overrides the value and keeps the
+    /// first position).
+    pub entries: Vec<NameAndId>,
 }
 
 /// `World::with_admin` 的启动参数。`/whitelist reload` 的读盘结果走

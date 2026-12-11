@@ -13,6 +13,8 @@ mod console;
 pub mod dev_restart;
 mod event;
 mod lists;
+#[cfg(feature = "oracle-samples")]
+pub mod lists_oracle;
 pub mod logging;
 mod ops;
 mod players;

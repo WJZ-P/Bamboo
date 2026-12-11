@@ -9,6 +9,10 @@ description = "Embeddable runtime of the Bamboo Minecraft server."
 keywords = ["minecraft", "server"]
 categories = ["games", "network-programming"]
 
+[features]
+# 对拍工具用：把名单文件的读写交出去。
+oracle-samples = []
+
 [dependencies]
 base64 = "0.21"
 rand = "0.8"
