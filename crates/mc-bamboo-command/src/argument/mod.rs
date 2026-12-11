@@ -614,10 +614,16 @@ fn parse_game_profile(
         if !allow_selectors {
             return Err(ParseError::new("argument.entity.selector.not_allowed"));
         }
-        let selector = entity::parse_entity(reader, false, true)?;
+        let selector = entity::parse_entity(reader, false, false)?;
         let Value::Entity(selector) = selector else {
             unreachable!("实体参数只会返回 Value::Entity");
         };
+        // 和 `EntityArgument` 不同：`@s` 也算带实体，报错时光标停在选择器后面。
+        // Unlike `EntityArgument`, `@s` counts as including entities too, and the error
+        // keeps the cursor after the selector.
+        if selector.includes_entities {
+            return Err(ParseError::new("argument.player.entities"));
+        }
         return Ok(Value::GameProfile(GameProfileInput::Selector(selector)));
     }
     let cursor = reader.cursor();

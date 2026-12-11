@@ -908,7 +908,9 @@ pub(crate) fn whitelist_list(
                 "commands.whitelist.list",
                 [
                     TranslateArg::from(names.len() as i32),
-                    TranslateArg::from(names.join(",")),
+                    // 官方 `String.join(", ", names)`。
+                    // Vanilla `String.join(", ", names)`.
+                    TranslateArg::from(names.join(", ")),
                 ],
             ),
             false,

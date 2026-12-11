@@ -594,6 +594,45 @@ public final class ExecuteOracle {
         "execute store result score #total result run tellraw @a[gamemode=creative] \"c\"",
         "execute store result score #total result run tellraw @a[name=Observer] {\"translate\":\"chat.type.text\",\"with\":[\"a\",\"b\"]}",
         "execute store result score #total result run tellraw @p \"p\"",
+        "#owner execute store result score #total result run ban Steve",
+        "#owner execute store result score #total result run ban Steve griefing the base",
+        "#owner ban Steve ;; execute store result score #total result run ban Steve",
+        "#owner ban Steve ;; execute store result score #total result run pardon Steve",
+        "#owner execute store result score #total result run pardon Steve",
+        "#owner ban Steve spam ;; ban Alex ;; ban-ip 10.0.0.1 why ;; execute store result score #total result run banlist",
+        "#owner ban Steve spam ;; ban Alex ;; execute store result score #total result run banlist players",
+        "#owner ban-ip 10.0.0.1 why ;; ban-ip 192.168.1.20 ;; execute store result score #total result run banlist ips",
+        "#owner execute store result score #total result run banlist",
+        "#owner execute store result score #total result run ban-ip 10.0.0.1",
+        "#owner execute store result score #total result run ban-ip 10.0.0.1 no reason given",
+        "#owner ban-ip 10.0.0.1 ;; execute store result score #total result run ban-ip 10.0.0.1",
+        "#owner ban-ip 10.0.0.1 ;; execute store result score #total result run pardon-ip 10.0.0.1",
+        "#owner execute store result score #total result run pardon-ip 10.0.0.1",
+        "#owner execute store result score #total result run pardon-ip notanip",
+        "#owner execute store result score #total result run ban-ip Nobody",
+        "#owner execute store result score #total result run op Steve",
+        "#owner op Steve ;; execute store result score #total result run op Steve",
+        "#owner op Steve ;; execute store result score #total result run deop Steve",
+        "#owner execute store result score #total result run deop Steve",
+        "#owner execute store result score #total result run whitelist add Steve",
+        "#owner whitelist add Steve ;; execute store result score #total result run whitelist add Steve",
+        "#owner whitelist add Steve ;; whitelist add Alex ;; execute store result score #total result run whitelist list",
+        "#owner execute store result score #total result run whitelist list",
+        "#owner whitelist add Steve ;; execute store result score #total result run whitelist remove Steve",
+        "#owner execute store result score #total result run whitelist remove Steve",
+        "#owner execute store result score #total result run whitelist on",
+        "#owner whitelist on ;; execute store result score #total result run whitelist on",
+        "#owner execute store result score #total result run whitelist off",
+        "execute store result score #total result run ban Steve",
+        "#owner execute store result score #total result run op @a",
+        "#owner execute store result score #total result run whitelist add @a",
+        "#owner whitelist add @a ;; execute store result score #total result run whitelist list",
+        "#owner execute store result score #total result run ban Observer",
+        "#owner execute store result score #total result run deop Observer",
+        "#owner op Steve ;; op Alex ;; op Kitten ;; execute store result score #total result run deop @a",
+        "#owner ban Steve ;; ban Alex ;; ban Bob ;; ban Carol ;; pardon Alex ;; execute store result score #total result run banlist players",
+        "#owner execute store result score #total result run whitelist add NoSuchPlayerName_",
+        "#owner execute store result score #total result run ban @e[type=cow]",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
@@ -1165,7 +1204,12 @@ public final class ExecuteOracle {
         return observer;
     }
 
-    private static void emit(Writer out, Official official, String line) throws Exception {
+    private static void emit(Writer out, Official official, String scenario) throws Exception {
+        // `#owner ` 开头的题用 4 级权限跑（管理命令要 3 级），Bamboo 那边同样处理；输出仍用原题。
+        // Cases starting with `#owner ` run at permission level 4 (admin commands need 3), as on
+        // Bamboo's side; the output still uses the original case.
+        boolean owner = scenario.startsWith("#owner ");
+        String line = owner ? scenario.substring("#owner ".length()) : scenario;
         // 每题一份新的游戏规则：`/gamerule` 的返回值题会改规则，不能漏到下一题。
         // Fresh game rules per case: the `/gamerule` result cases change rules, which must
         // not leak into the next case.
@@ -1197,12 +1241,20 @@ public final class ExecuteOracle {
         set(net.minecraft.server.players.PlayerList.class, list, "players",
                 new ArrayList<ServerPlayer>(List.of(scene.player, observer(official, scene))));
         set(net.minecraft.server.players.PlayerList.class, list, "server", official.server);
+        // 管理命令读写的四份名单：每题一份新的，放在一个只给这次运行用的临时目录里；
+        // `getPlayer(uuid)` 认场景里的两名玩家。
+        // The four lists the admin commands touch: fresh per case, in a scratch directory used
+        // only by this run; `getPlayer(uuid)` knows the scene's two players.
+        installAdminLists(official, list);
         official.server.setPlayerList(list);
+        official.server.usingWhitelist = false;
         // ` ;; ` 隔开的最后一段是被比较的命令，前面每一段都是准备命令。
         // The last ` ;; `-separated part is the measured command; every earlier part is setup.
         String[] parts = line.split(" ;; ");
         String command = parts[parts.length - 1];
-        CommandSourceStack source = scene.source;
+        CommandSourceStack source = owner
+                ? scene.source.withPermission(LevelBasedPermissionSet.OWNER)
+                : scene.source;
         for (int i = 0; i + 1 < parts.length; i++) {
             try {
                 perform(official, source, parts[i]);
@@ -1222,6 +1274,17 @@ public final class ExecuteOracle {
         }
         var recording = new Recording(feedback);
         recording.fullComponent = command.equals("fetchprofile entity @s");
+        if (owner) {
+            // 管理命令题照玩家来源通知管理员（`ServerPlayer.shouldInformAdmins` 看
+            // `send_command_feedback`，默认开）；`broadcastToAdmins` 跳过来源自己，这里让执行者的
+            // `commandSource()` 就是这个记录器，执行者也就被跳过，和 Bamboo 一样。
+            // Admin-command cases inform admins like a player source does
+            // (`ServerPlayer.shouldInformAdmins` reads `send_command_feedback`, on by default);
+            // `broadcastToAdmins` skips the source itself, so the executor's `commandSource()` is
+            // this recorder and the executor is skipped, as in Bamboo.
+            recording.informAdmins = true;
+            set(ServerPlayer.class, scene.player, "commandSource", recording);
+        }
         CommandSourceStack measured = source.withSource(recording);
         if (DEBUG) {
             // 官方 `Commands.performCommand` 只在这个开关下把异常原因发给来源；只用来查假世界缺什么，
@@ -1243,13 +1306,13 @@ public final class ExecuteOracle {
             SilentListener.chat = null;
         }
         if (DEBUG) {
-            RAW_ERR.println("java feedback: " + line + " => " + feedback);
+            RAW_ERR.println("java feedback: " + scenario + " => " + feedback);
         }
         int ran = feedback.stream().anyMatch(text -> text.contains("commands.setblock.success")) ? 1 : 0;
         var info = scene.board.getPlayerScoreInfo(ScoreHolder.forNameOnly("#total"),
                 scene.board.getObjective("result"));
         int score = info == null ? 0 : info.value();
-        out.write("{\"type\":\"case\",\"input\":" + quote(line)
+        out.write("{\"type\":\"case\",\"input\":" + quote(scenario)
                 + ",\"stone_4_6\":" + stone(scene, TEST_POS)
                 + ",\"stone_cow_a\":" + stone(scene, new BlockPos(2, -60, 2))
                 + ",\"stone_cow_b\":" + stone(scene, new BlockPos(6, -60, 6))
@@ -1689,6 +1752,54 @@ public final class ExecuteOracle {
         }
     }
 
+    private static java.nio.file.Path adminListDir;
+
+    /**
+     * 给名单装上新的官方 `UserBanList` / `IpBanList` / `ServerOpList` / `UserWhiteList`，按名字
+     * 查玩家用 `GameTestServer` 的离线解析器（和 Bamboo 离线模式一样用 `OfflinePlayer:` UUID）。
+     *
+     * Give the list fresh official ban, IP ban, op and whitelist lists; name lookups use
+     * `GameTestServer`'s offline resolver (`OfflinePlayer:` UUIDs, like Bamboo's offline mode).
+     */
+    private static void installAdminLists(Official official,
+            net.minecraft.server.players.PlayerList list) throws Exception {
+        if (adminListDir == null) {
+            adminListDir = java.nio.file.Files.createTempDirectory("execute-oracle-lists");
+            adminListDir.toFile().deleteOnExit();
+        }
+        var notifications = new net.minecraft.server.notifications.EmptyNotificationService();
+        var dir = adminListDir;
+        for (String name : new String[] {"banned-players.json", "banned-ips.json", "ops.json", "whitelist.json"}) {
+            java.nio.file.Files.deleteIfExists(dir.resolve(name));
+            dir.resolve(name).toFile().deleteOnExit();
+        }
+        set(net.minecraft.server.players.PlayerList.class, list, "bans",
+                new net.minecraft.server.players.UserBanList(dir.resolve("banned-players.json").toFile(), notifications));
+        set(net.minecraft.server.players.PlayerList.class, list, "ipBans",
+                new net.minecraft.server.players.IpBanList(dir.resolve("banned-ips.json").toFile(), notifications));
+        set(net.minecraft.server.players.PlayerList.class, list, "ops",
+                new net.minecraft.server.players.ServerOpList(dir.resolve("ops.json").toFile(), notifications));
+        set(net.minecraft.server.players.PlayerList.class, list, "whitelist",
+                new net.minecraft.server.players.UserWhiteList(dir.resolve("whitelist.json").toFile(), notifications));
+        var byUuid = new java.util.HashMap<java.util.UUID, ServerPlayer>();
+        for (ServerPlayer player : list.getPlayers()) {
+            byUuid.put(player.getUUID(), player);
+        }
+        set(net.minecraft.server.players.PlayerList.class, list, "playersByUUID", byUuid);
+        var resolverClass = Class.forName("net.minecraft.gametest.framework.GameTestServer$MockUserNameToIdResolver");
+        var constructor = resolverClass.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        var resolver = (net.minecraft.server.players.UserNameToIdResolver) constructor.newInstance();
+        // 在线玩家进服时官方 `placeNewPlayer` 把档案记进名字缓存：按名字找得到他们的 UUID。
+        // Vanilla `placeNewPlayer` records online players in the name cache, so their names
+        // resolve to their own UUIDs.
+        for (ServerPlayer player : list.getPlayers()) {
+            resolver.add(player.nameAndId());
+        }
+        set(MinecraftServer.class, official.server, "services",
+                new net.minecraft.server.Services(null, null, null, resolver, null));
+    }
+
     private static final class ScenePlayerList extends net.minecraft.server.dedicated.DedicatedPlayerList {
         private ScenePlayerList() { super(null, null, null); }
 
@@ -1717,6 +1828,11 @@ public final class ExecuteOracle {
 
         List<Packet<?>> capture;
 
+        /** 封禁踢人：假连接不排队关闭，什么都不做。 / Ban kicks: the fake connection does nothing. */
+        @Override
+        public void disconnect(net.minecraft.network.DisconnectionDetails details) {
+        }
+
         /**
          * 被比较的那条命令执行期间，发给任何玩家的系统消息按顺序记进反馈，和 Bamboo 的
          * `oracle_feedback`（`send_system_message` 记下发给每名玩家的系统消息）同一口径。
@@ -1742,6 +1858,7 @@ public final class ExecuteOracle {
     static final class Recording implements CommandSource {
         private final List<String> lines;
         boolean fullComponent;
+        boolean informAdmins;
 
         Recording(List<String> lines) {
             this.lines = lines;
@@ -1764,7 +1881,7 @@ public final class ExecuteOracle {
 
         @Override
         public boolean shouldInformAdmins() {
-            return false;
+            return informAdmins;
         }
     }
 
@@ -1919,6 +2036,31 @@ public final class ExecuteOracle {
         @Override
         public net.minecraft.world.level.storage.WorldData getWorldData() {
             return worldData;
+        }
+
+        boolean usingWhitelist;
+
+        /** 白名单开关只记在内存里（官方写回 `server.properties`）。 / The switch stays in memory. */
+        @Override
+        public boolean isUsingWhitelist() {
+            return usingWhitelist;
+        }
+
+        @Override
+        public void setUsingWhitelist(boolean using) {
+            usingWhitelist = using;
+        }
+
+        /** Bamboo 的默认 `enforce-whitelist=false`。 / Bamboo's default `enforce-whitelist=false`. */
+        @Override
+        public boolean isEnforceWhitelist() {
+            return false;
+        }
+
+        /** Bamboo 的默认 `op-permission-level=4`。 / Bamboo's default `op-permission-level=4`. */
+        @Override
+        public LevelBasedPermissionSet operatorUserPermissions() {
+            return LevelBasedPermissionSet.OWNER;
         }
 
         /** `/list` 问名单上限：和 Bamboo 对拍场景的 20 一样。The `/list` cap, 20 like Bamboo's scene. */

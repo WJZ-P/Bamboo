@@ -1230,6 +1230,14 @@ pub fn replay_execute_with_snapshot(
     use std::sync::{Arc, Mutex};
     use uuid::Uuid;
 
+    // `#owner ` 开头的题用 4 级权限跑（管理命令要 3 级），官方那边同样处理。
+    // Cases starting with `#owner ` run at permission level 4 (admin commands need 3); the
+    // official side does the same.
+    let scenario = line;
+    let (line, owner) = match line.strip_prefix("#owner ") {
+        Some(rest) => (rest, true),
+        None => (line, false),
+    };
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);
 
@@ -1256,7 +1264,7 @@ pub fn replay_execute_with_snapshot(
         ClientInformation::default(),
         Vec3::new(8.5, -60.0, 8.5),
     );
-    player.permission_level = 2;
+    player.permission_level = if owner { 4 } else { 2 };
     player.is_op = true;
     let capture = Capture::default();
     region.links.add(id, Box::new(capture.clone()));
@@ -1378,7 +1386,7 @@ pub fn replay_execute_with_snapshot(
     // 设了 `EXECUTE_ORACLE_TRACE` 时打出反馈原文，和 Java 侧的同名开关对着看。
     // With `EXECUTE_ORACLE_TRACE` set, print the raw feedback to compare with the Java side.
     if std::env::var_os("EXECUTE_ORACLE_TRACE").is_some() {
-        eprintln!("rust feedback: {line} => {feedback:?}");
+        eprintln!("rust feedback: {scenario} => {feedback:?}");
     }
     let comparator = if measure_slots && !equipment {
         let (mut level, ticks) = region.block_level();
