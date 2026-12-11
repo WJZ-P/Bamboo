@@ -235,7 +235,10 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("effect", CommandScope::World),
     ("teleport", CommandScope::World),
     ("tp", CommandScope::World),
-    ("give", CommandScope::Players),
+    // `GiveCommand.giveItem` 在玩家所在的世界里扔假物品或掉落物、放捡起音效。
+    // `GiveCommand.giveItem` throws a dummy or a leftover and plays the pickup sound in the
+    // player's own level.
+    ("give", CommandScope::World),
     ("clear", CommandScope::Players),
     ("kick", CommandScope::Players),
     ("title", CommandScope::Players),
@@ -380,6 +383,7 @@ mod tests {
         assert_eq!(scope_of("/fill 1 2 3 4 5 6 stone"), CommandScope::World);
         assert_eq!(scope_of("gamemode creative @a"), CommandScope::World);
         assert_eq!(scope_of("msg someone hi"), CommandScope::Players);
+        assert_eq!(scope_of("give @a minecraft:stone"), CommandScope::World);
         assert_eq!(scope_of("  "), CommandScope::Players);
         assert_eq!(scope_of("nosuchcommand 1"), CommandScope::Players);
     }

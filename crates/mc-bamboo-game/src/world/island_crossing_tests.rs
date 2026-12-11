@@ -223,7 +223,13 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
     };
     let script: Vec<(u64, Act)> = vec![
         (1, Act::Command(0, "gamemode creative @a")),
-        (2, Act::Command(1, "give @a minecraft:stone 3")),
+        // `/give` 要扔假物品、放音效（取声音种子），这里不比；`loot give` 只往背包里放。
+        // `/give` throws a dummy and plays a sound (drawing a sound seed), so it is not
+        // compared here; `loot give` only fills inventories.
+        (
+            2,
+            Act::Command(1, "loot give @a loot minecraft:blocks/smooth_stone"),
+        ),
         (3, Act::Command(2, "tellraw @a {\"text\":\"hi\"}")),
         (4, Act::Chat(2, "hello everyone")),
         (5, Act::Console("say from the console")),
@@ -231,9 +237,12 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
         (7, Act::Command(1, "msg {g2} psst")),
         (8, Act::Command(2, "gamemode survival {g0}")),
         (9, Act::Command(0, "time set 1000")),
-        (10, Act::Console("give {g2} minecraft:dirt 2")),
+        (
+            10,
+            Act::Console("loot give {g2} loot minecraft:blocks/dirt"),
+        ),
         (11, Act::Join("late")),
-        (13, Act::Command(1, "clear @a minecraft:stone")),
+        (13, Act::Command(1, "clear @a minecraft:smooth_stone")),
         (15, Act::Leave(2)),
         (16, Act::Chat(0, "bye")),
         (18, Act::Command(0, "list")),

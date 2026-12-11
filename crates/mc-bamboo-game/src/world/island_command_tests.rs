@@ -474,7 +474,7 @@ fn joining_for_a_command_leaves_every_island_as_it_was() {
         for line in [
             "msg @a hi",
             "list",
-            "give @a minecraft:stone 1",
+            "clear @a minecraft:stone",
             "time set 10",
         ] {
             scene

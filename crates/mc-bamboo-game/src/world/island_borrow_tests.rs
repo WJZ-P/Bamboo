@@ -436,6 +436,11 @@ fn cases(centers: &[ChunkPos], names: &BTreeMap<usize, String>) -> Vec<Vec<Step>
     out.push(vec![Step::Console(
         "execute if score nobody noobjective matches 1 run say hi".to_owned(),
     )]);
+    // `/give` 在目标玩家的岛上扔假物品、放音效；放在最后，不挪动前面用例所在的刻。
+    // `/give` throws its dummy and plays its sound on the target's island; kept last so the
+    // earlier cases stay on their ticks.
+    out.push(vec![Step::Player(0, "give @a minecraft:stone 3".to_owned())]);
+    out.push(vec![Step::Console(format!("give {} minecraft:dirt 70", n(1)))]);
     out
 }
 
@@ -801,6 +806,72 @@ fn narrow_commands_borrow_only_their_targets() {
                 "`{line}` 拼了几次"
             );
         }
+    });
+}
+
+/// `/give` 的假物品、放不下的掉落物和捡起音效都落在目标玩家所在的世界里：给自己只用自己的
+/// 岛，给别的岛上的玩家再借他的岛；生存模式放不下的掉落物出现在他的岛上。
+///
+/// `/give`'s dummy item, leftover drop and pickup sound all land in the target player's own
+/// level: giving to oneself uses only one's own island, giving to a player on another island
+/// borrows that island too, and a survival player's leftovers appear on his island.
+#[test]
+fn giving_borrows_the_target_players_island() {
+    with_stack(|| {
+        let mut side = Side::new(51, false);
+        let sender = first_of(&side.scene, 0);
+        let target = first_of(&side.scene, 1);
+        let other = name_of(&mut side.scene, &target);
+        let home = side
+            .scene
+            .server
+            .world
+            .islands
+            .island_of_chunk(side.scene.centers[1])
+            .expect("组中心已加载");
+        let items_on = |side: &mut Side| -> usize {
+            let region = side
+                .scene
+                .server
+                .world
+                .islands
+                .iter_mut()
+                .find(|island| island.id == home)
+                .map(|island| &island.region)
+                .expect("目标的岛还在");
+            region
+                .entities
+                .iter()
+                .filter(|entity| {
+                    matches!(entity.kind, mc_bamboo_blocks::entity::EntityKind::Item(_))
+                })
+                .count()
+        };
+        side.scene.server.request(
+            &sender,
+            PlayRequest::unsigned_command(format!("gamemode survival {other}")),
+        );
+        side.scene.server.tick();
+        let before = items_on(&mut side);
+        // 6400 块石头（上限是最大堆叠的 100 倍）装不下 36 格背包。
+        // 6400 stone (the cap is 100 times the max stack) overflow a 36-slot inventory.
+        for (line, expected) in [
+            ("give @s minecraft:stone".to_owned(), 1),
+            (format!("give {other} minecraft:stone 6400"), 2),
+        ] {
+            let islands = &mut side.scene.server.world.islands;
+            islands.unified = 0;
+            islands.last_borrowed = 0;
+            islands.last_fallback = false;
+            side.scene
+                .server
+                .request(&sender, PlayRequest::unsigned_command(line.clone()));
+            side.scene.server.tick();
+            let islands = &side.scene.server.world.islands;
+            assert!(!islands.last_fallback, "`{line}` 不该退回全拼");
+            assert_eq!(islands.last_borrowed, expected, "`{line}` 借了几个岛");
+        }
+        assert!(items_on(&mut side) > before, "放不下的石头掉在目标的岛上");
     });
 }
 

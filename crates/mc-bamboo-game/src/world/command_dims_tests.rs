@@ -335,16 +335,19 @@ fn forceload_and_time_follow_the_source_dimension() {
 }
 
 /// 别的维度的玩家：主世界的 OP 给下界的玩家改模式（按目标所在的维度取那一份），
-/// `execute as @a run give @s` 给两名玩家各一颗钻石（只碰玩家的命令合池）。改坏确认：
-/// 不按目标的维度取时下界的玩家模式没变；不合池时下界的玩家没拿到钻石。
+/// `execute as @a run give @s` 给两名玩家各一颗钻石（`/give` 要玩家所在的世界，按目标的
+/// 维度取那一份），`execute as @a run xp add @s 1 levels` 给两名玩家各一级（只碰玩家的命令
+/// 合池）。改坏确认：不按目标的维度取时下界的玩家模式没变；不合池时下界的玩家没长等级。
 ///
 /// A player in another dimension: an op in the overworld changes the nether player's
-/// game mode (the target's own share), and `execute as @a run give @s` gives both
-/// players a diamond (player-only commands run pooled). Break-it: without routing the
-/// nether player's mode stays; without pooling the nether player gets no diamond.
+/// game mode (the target's own share), `execute as @a run give @s` gives both players a
+/// diamond (`/give` needs the player's own level, so it takes the target's share), and
+/// `execute as @a run xp add @s 1 levels` gives both a level (player-only commands run
+/// pooled). Break-it: without routing the nether player's mode stays; without pooling the
+/// nether player gains no level.
 #[test]
 fn players_in_other_dimensions_are_reached() {
-    fn reach(which: Option<DimBreak>) -> (bool, usize) {
+    fn reach(which: Option<DimBreak>) -> (bool, usize, usize) {
         let (mut server, client) = world_with_nether();
         let other = server.join_and_settle("Other");
         run(
@@ -360,6 +363,7 @@ fn players_in_other_dimensions_are_reached() {
                 &client,
                 "execute as @a run give @s minecraft:diamond",
             );
+            run(&mut server, &client, "execute as @a run xp add @s 1 levels");
         });
         let adventure = player_mut(&mut server, other.id).game_mode == GameMode::Adventure;
         let diamonds = [client.id, other.id]
@@ -372,15 +376,19 @@ fn players_in_other_dimensions_are_reached() {
                     .any(|stack| stack.item == mc_bamboo_data::items::DIAMOND)
             })
             .count();
-        (adventure, diamonds)
+        let levelled = [client.id, other.id]
+            .into_iter()
+            .filter(|&id| player_mut(&mut server, id).experience.level > 0)
+            .count();
+        (adventure, diamonds, levelled)
     }
-    assert_eq!(reach(None), (true, 2));
+    assert_eq!(reach(None), (true, 2, 2));
     assert!(
         !reach(Some(DimBreak::NoRoute)).0,
         "不按目标的维度取那一份没有被抓到"
     );
     assert_eq!(
-        reach(Some(DimBreak::NoPool)).1,
+        reach(Some(DimBreak::NoPool)).2,
         1,
         "只碰玩家的命令不合池没有被抓到"
     );
