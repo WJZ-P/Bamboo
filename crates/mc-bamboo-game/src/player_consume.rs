@@ -767,9 +767,60 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
         ConsumeEffect::ClearAllEffects => {
             crate::player_effects::clear(region, id, None);
         }
-        ConsumeEffect::RemoveEffects { .. } | ConsumeEffect::PlaySound { .. } => {
-            // 音效由客户端在吃 / 喝动画里播；移除指定效果要查 HolderSet，
-            // 26.3 的可消耗物品里没有用到它的，留到下一轮。
+        // `RemoveStatusEffectsConsumeEffect`：集合里每个效果各 `removeEffect` 一次（蜂蜜瓶解毒）。
+        // `RemoveStatusEffectsConsumeEffect`: `removeEffect` for each effect in the set (the
+        // honey bottle cures poison).
+        ConsumeEffect::RemoveEffects { effects } => {
+            use mc_bamboo_protocol::components::cursor::HolderSet;
+            match effects {
+                HolderSet::Ids(ids) => {
+                    for &effect in ids {
+                        crate::player_effects::clear(region, id, Some(effect));
+                    }
+                }
+                HolderSet::Tag(name) => {
+                    let total = mc_bamboo_data::registries::mob_effect::TOTAL;
+                    for effect in 0..i32::try_from(total).unwrap_or(0) {
+                        if mc_bamboo_data::in_tag("minecraft:mob_effect", name, effect) {
+                            crate::player_effects::clear(region, id, Some(effect));
+                        }
+                    }
+                }
+            }
+        }
+        // `PlaySoundConsumeEffect`：`level.playSound(null, blockPosition(), sound,
+        // getSoundSource(), 1, 1)`，方块中心、玩家类别、喝的人自己也听得到（不祥之瓶的破瓶声）。
+        // `PlaySoundConsumeEffect`: `level.playSound(null, blockPosition(), sound,
+        // getSoundSource(), 1, 1)` at the block centre in the players category, the drinker
+        // included (the ominous bottle's dispose sound).
+        ConsumeEffect::PlaySound { sound } => {
+            use mc_bamboo_protocol::components::cursor::Holder;
+            let Some(player) = region.players.get(&id) else {
+                return;
+            };
+            let block = mc_bamboo_core::BlockPos::containing(player.position());
+            let (sound, inline, range) = match sound {
+                Holder::Id(sound) => (*sound, None, None),
+                Holder::Inline(event) => (0, Some(event.location.clone()), event.fixed_range),
+            };
+            let packet = mc_bamboo_protocol::packet::play::Sound {
+                sound,
+                inline,
+                source: mc_bamboo_data::sounds::PLAYERS,
+                x: f64::from(block.x) + 0.5,
+                y: f64::from(block.y) + 0.5,
+                z: f64::from(block.z) + 0.5,
+                volume: 1.0,
+                pitch: 1.0,
+                seed: region.sound_seed_generator.source().next_long(),
+            };
+            crate::interaction::send_ranged_sound(
+                &region.players,
+                &mut region.links,
+                None,
+                &packet,
+                range,
+            );
         }
         ConsumeEffect::TeleportRandomly {
             diameter,
@@ -1223,6 +1274,79 @@ mod tests {
         assert!(!instance.ambient);
         assert!(!instance.visible);
         assert!(instance.show_icon);
+    }
+
+    /// 不祥之瓶的 `play_sound` 消耗效果：在玩家所在方块中心放一次 `item.ominous_bottle.dispose`
+    /// （玩家类别、音量音高 1），喝的人自己也收到。
+    ///
+    /// The ominous bottle's `play_sound` consume effect: one `item.ominous_bottle.dispose` at
+    /// the centre of the player's block (players category, volume and pitch 1), heard by the
+    /// drinker too.
+    #[test]
+    fn an_ominous_bottle_plays_its_dispose_sound_at_the_block_centre() {
+        use mc_bamboo_protocol::codec::Reader;
+        let (mut region, id) = region_with_item(items::OMINOUS_BOTTLE, 1);
+        let sink = crate::command::test_support::Sink::default();
+        region.links.add(id, Box::new(sink.clone()));
+        crate::player_move::place_player(&mut region, id, Vec3::new(3.25, 64.0, -1.75));
+        let slot = region.players[&id].inventory.hand_slot(Hand::Main);
+        region.players.get_mut(&id).unwrap().inventory.slots[slot] = ominous_bottle(1);
+        sink.take_frames();
+        complete(&mut region, id, Hand::Main, items::OMINOUS_BOTTLE);
+        region.links.flush();
+        let dispose = i32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:item.ominous_bottle.dispose",
+        ));
+        let sounds: Vec<_> = sink
+            .take_frames()
+            .into_iter()
+            .filter(|(packet, _)| *packet == mc_bamboo_data::packets::play::clientbound::SOUND)
+            .map(|(_, body)| {
+                let mut reader = Reader::new(&body);
+                let sound = reader.varint().unwrap() - 1;
+                let source = reader.varint().unwrap();
+                let xyz = [
+                    reader.i32().unwrap(),
+                    reader.i32().unwrap(),
+                    reader.i32().unwrap(),
+                ];
+                let volume = reader.f32().unwrap();
+                let pitch = reader.f32().unwrap();
+                (sound, source, xyz, volume, pitch)
+            })
+            .collect();
+        // 先是 `OminousBottleAmplifier` 加上不祥之兆时 `MobEffect.onEffectAdded` 在玩家确切位置
+        // 放的音效，再是消耗效果的破瓶声。
+        // First the sound `MobEffect.onEffectAdded` plays at the exact position when
+        // `OminousBottleAmplifier` adds bad omen, then the consume effect's dispose sound.
+        let players = i32::from(mc_bamboo_data::sounds::PLAYERS.id());
+        let bad_omen = i32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:event.mob_effect.bad_omen",
+        ));
+        assert_eq!(
+            sounds,
+            vec![
+                (bad_omen, players, [26, 512, -14], 1.0, 1.0),
+                (dispose, players, [28, 516, -12], 1.0, 1.0),
+            ]
+        );
+    }
+
+    /// 蜂蜜瓶的 `remove_effects`（`minecraft:poison`）只解中毒，别的效果留着。
+    ///
+    /// The honey bottle's `remove_effects` (`minecraft:poison`) cures poison only and keeps
+    /// other effects.
+    #[test]
+    fn a_honey_bottle_cures_poison_and_nothing_else() {
+        use mc_bamboo_blocks::entity::mob::effects::EffectInstance;
+        let (mut region, id) = region_with_item(items::HONEY_BOTTLE, 1);
+        for effect in [mob_effect::POISON, mob_effect::SPEED] {
+            crate::player_effects::give(&mut region, id, EffectInstance::new(effect, 200));
+        }
+        complete(&mut region, id, Hand::Main, items::HONEY_BOTTLE);
+        let effects = &region.players[&id].effects;
+        assert!(!effects.has(mob_effect::POISON));
+        assert!(effects.has(mob_effect::SPEED));
     }
 
     /// 这条线程上到现在为止的 `causeUseVibration` 调用（[`crate::player_fishing`] 的测试记录）。

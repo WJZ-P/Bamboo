@@ -4896,7 +4896,47 @@ pub(super) fn apply_consume_effect(
                 *directional_particles,
             );
         }
-        ConsumeEffect::RemoveEffects { .. } | ConsumeEffect::PlaySound { .. } => {}
+        // `RemoveStatusEffectsConsumeEffect`：集合里每个效果各 `removeEffect` 一次。
+        // `RemoveStatusEffectsConsumeEffect`: `removeEffect` for each effect in the set.
+        ConsumeEffect::RemoveEffects { effects } => {
+            use mc_bamboo_protocol::components::cursor::HolderSet;
+            match effects {
+                HolderSet::Ids(ids) => {
+                    for &effect in ids {
+                        remove_effect(mob, effect);
+                    }
+                }
+                HolderSet::Tag(name) => {
+                    let total = mc_bamboo_data::registries::mob_effect::TOTAL;
+                    for effect in 0..i32::try_from(total).unwrap_or(0) {
+                        if mc_bamboo_data::in_tag("minecraft:mob_effect", name, effect) {
+                            remove_effect(mob, effect);
+                        }
+                    }
+                }
+            }
+        }
+        // `PlaySoundConsumeEffect`：`level.playSound(null, blockPosition(), sound,
+        // getSoundSource(), 1, 1)`，在方块中心。内联音效没有注册名，放不出来。
+        // `PlaySoundConsumeEffect`: `level.playSound(null, blockPosition(), sound,
+        // getSoundSource(), 1, 1)` at the block centre. Inline sounds have no registered name.
+        ConsumeEffect::PlaySound { sound } => {
+            if let Some(sound) = registered_sound_name(sound) {
+                let block = me.block_position();
+                mob.events.push(MobEvent::Sound {
+                    sound,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    position: Vec3::new(
+                        f64::from(block.x) + 0.5,
+                        f64::from(block.y) + 0.5,
+                        f64::from(block.z) + 0.5,
+                    ),
+                    hostile: mob.mob_type.sound_is_hostile(),
+                    seed: None,
+                });
+            }
+        }
     }
 }
 

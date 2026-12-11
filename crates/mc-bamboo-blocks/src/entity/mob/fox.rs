@@ -1073,3 +1073,58 @@ mod tests {
         assert_eq!(priorities, [3, 4, 6, 6]);
     }
 }
+
+#[cfg(test)]
+mod consume_tests {
+    use mc_bamboo_core::{BlockPos, Vec3};
+    use mc_bamboo_data::{blocks, items, registries::mob_effect};
+    use mc_bamboo_protocol::item::ItemStack;
+
+    use super::*;
+    use crate::{
+        BlockState, BlockTicks, World,
+        entity::{Entity, mob::effects::EffectInstance},
+        testing::TestLevel,
+    };
+
+    /// 嘴里叼着蜂蜜瓶、中毒的狐狸吃掉它：`remove_effects` 只解中毒，速度留着，嘴里换成玻璃瓶。
+    ///
+    /// A poisoned fox finishing the honey bottle in its mouth: `remove_effects` cures the
+    /// poison only and keeps speed, leaving the glass bottle in its mouth.
+    #[test]
+    fn a_fox_drinking_honey_is_cured_of_poison() {
+        let mut level = TestLevel::new();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+            }
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut fox = Entity::by_mob_type(MobType::Fox, Vec3::new(0.5, 64.0, 0.5));
+        fox.on_ground = true;
+        fox.with_mob(|_, mob| {
+            mob.fox.ticks_since_eaten = 600;
+            mob.equipment.set(
+                EquipmentSlot::MainHand,
+                ItemStack::new(items::HONEY_BOTTLE, 1),
+            );
+            for effect in [mob_effect::POISON, mob_effect::SPEED] {
+                assert!(living::add_effect(mob, EffectInstance::new(effect, 200)));
+            }
+        });
+        let fox = world.spawn_entity(fox);
+        world.tick_entities();
+        let mob = world
+            .entity(fox)
+            .and_then(|entity| entity.kind.mob().cloned())
+            .expect("狐狸还在");
+        assert_eq!(mob.fox.ticks_since_eaten, 0, "这一刻吃掉了");
+        assert!(!mob.effects.has(mob_effect::POISON));
+        assert!(mob.effects.has(mob_effect::SPEED));
+        assert_eq!(
+            mob.equipment.get(EquipmentSlot::MainHand).item,
+            items::GLASS_BOTTLE
+        );
+    }
+}
