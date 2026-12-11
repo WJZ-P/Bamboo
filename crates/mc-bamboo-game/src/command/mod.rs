@@ -130,7 +130,7 @@ mod world_border;
 mod worldgen_replay;
 #[cfg(feature = "oracle-samples")]
 pub use worldgen_replay::replay_worldgen_command;
-mod world_settings;
+pub(crate) mod world_settings;
 
 #[cfg(test)]
 mod parse_fuzz;

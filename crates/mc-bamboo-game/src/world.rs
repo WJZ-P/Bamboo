@@ -5032,6 +5032,26 @@ impl World {
                 }
             }
             PlayRequest::ChangeGameMode { mode } => self.on_change_game_mode(island, player, mode),
+            PlayRequest::ChangeDifficulty { difficulty } => {
+                let difficulty = crate::world_state::Difficulty::ALL
+                    .get(usize::from(difficulty))
+                    .copied()
+                    .unwrap_or(crate::world_state::Difficulty::Normal);
+                self.on_master(island, Borrow::All, |global, region| {
+                    command::world_settings::on_change_difficulty_packet(
+                        global, region, player, difficulty,
+                    );
+                });
+                self.publish_global();
+            }
+            PlayRequest::LockDifficulty { locked } => {
+                self.on_master(island, Borrow::All, |global, region| {
+                    command::world_settings::on_lock_difficulty_packet(
+                        global, region, player, locked,
+                    );
+                });
+                self.publish_global();
+            }
             PlayRequest::UseItemOn {
                 hand,
                 pos,
@@ -6458,6 +6478,9 @@ mod container_reload;
 #[cfg(test)]
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
+#[cfg(test)]
+#[path = "world/difficulty_tests.rs"]
+mod difficulty_tests;
 #[cfg(test)]
 #[path = "world/dimension_change_tests.rs"]
 mod dimension_change_tests;

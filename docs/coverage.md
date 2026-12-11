@@ -146,7 +146,7 @@ ID 全部来自 `packets.json` 的 `play.serverbound`，共 69 个，`tablecheck
 | `change_game_mode`（5） | 等级至少 2 时走 `GameModeCommand.setGameMode`。不够等级只记日志 |
 | `set_command_block`（55） | 等级至少 2 且创造模式的 `instabuild`（`canUseGameMasterBlocks`）时能改模式、命令和条件。命令不执行 |
 | `block_entity_tag_query`（2）、`entity_tag_query`（25） | 等级至少 2 时回 `tag_query`：方块实体按 `saveWithoutMetadata`（没有方块实体时回空标签），实体（含玩家）按 `saveWithoutId`，实体不在时不回包 |
-| `change_difficulty`（4）、`lock_difficulty`（29） | 按钮会亮。难度仍是固定值，这两个包丢弃 |
+| `change_difficulty`（4）、`lock_difficulty`（29） | 等级至少 2 时照 `handleChangeDifficulty` / `handleLockDifficulty`：改难度（锁定后不生效，极限模式一律困难）或写锁定标志，再给所有人发 `change_difficulty`。没权限改难度只记日志，锁定静默忽略 |
 | `jigsaw_generate`（27）、`set_jigsaw_block`（59）、`set_structure_block`（60）、`set_test_block`（61）、`test_instance_block_action`（65） | 有 `canUseGameMasterBlocks` 时照官方处理：结构方块存取和加载结构，拼图方块改设置和生成，测试方块改模式和消息，测试实例方块查询、重置、保存和运行测试（见 README「GameTest」） |
 | `set_command_minecart`（56） | 没有命令方块矿车 |
 | `spectator_action`（63） | 旁观点选还没做，包丢弃 |

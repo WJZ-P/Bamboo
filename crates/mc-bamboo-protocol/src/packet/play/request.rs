@@ -286,6 +286,21 @@ pub enum PlayRequest {
         /// 有标题就是署名，没有就是只保存页面。
         title: Option<String>,
     },
+    /// 选项界面的难度按钮：官方 `ServerboundChangeDifficultyPacket`。难度是 `Difficulty` 的
+    /// id（VarInt，越界照 `ByIdMap.continuous` 的 `WRAP` 取正模）。
+    ///
+    /// The options screen's difficulty button: vanilla `ServerboundChangeDifficultyPacket`. The
+    /// difficulty is the `Difficulty` id (a VarInt; out-of-range ids wrap with a positive
+    /// modulo like `ByIdMap.continuous` with `WRAP`).
+    ChangeDifficulty {
+        difficulty: u8,
+    },
+    /// 选项界面的锁定难度按钮：官方 `ServerboundLockDifficultyPacket`。
+    ///
+    /// The options screen's lock difficulty button: vanilla `ServerboundLockDifficultyPacket`.
+    LockDifficulty {
+        locked: bool,
+    },
     /// F3+N / F3+F4。模式是 `GameType` 的序号。
     ///
     /// F3+N / F3+F4. The mode is the `GameType` ordinal.
@@ -616,6 +631,14 @@ impl PlayRequest {
             },
             serverbound::SIGN_UPDATE => read_sign_update(&mut reader)?,
             serverbound::EDIT_BOOK => read_edit_book(&mut reader)?,
+            serverbound::CHANGE_DIFFICULTY => Self::ChangeDifficulty {
+                // `rem_euclid(4)` 落在 0..4，转 `u8` 不会截断。
+                // `rem_euclid(4)` lies in 0..4, so the `u8` cast cannot truncate.
+                difficulty: reader.varint()?.rem_euclid(4) as u8,
+            },
+            serverbound::LOCK_DIFFICULTY => Self::LockDifficulty {
+                locked: reader.bool()?,
+            },
             serverbound::CHANGE_GAME_MODE => Self::ChangeGameMode {
                 mode: game_mode(reader.varint()?)?,
             },
@@ -1561,6 +1584,30 @@ mod tests {
         write_varint(&mut payload, id);
         payload.extend(hex(body));
         PlayRequest::decode(&payload)
+    }
+
+    #[test]
+    fn difficulty_buttons_decode_and_wrap_like_by_id_map() {
+        let decode = |body| decode_body(serverbound::CHANGE_DIFFICULTY, body);
+        assert!(matches!(
+            decode("03"),
+            Ok(PlayRequest::ChangeDifficulty { difficulty: 3 })
+        ));
+        // 4 绕回 0，-1（VarInt `ff ff ff ff 0f`）绕到 3。
+        // 4 wraps to 0 and -1 (VarInt `ff ff ff ff 0f`) wraps to 3.
+        assert!(matches!(
+            decode("04"),
+            Ok(PlayRequest::ChangeDifficulty { difficulty: 0 })
+        ));
+        assert!(matches!(
+            decode("ff ff ff ff 0f"),
+            Ok(PlayRequest::ChangeDifficulty { difficulty: 3 })
+        ));
+        assert!(matches!(
+            decode_body(serverbound::LOCK_DIFFICULTY, "01"),
+            Ok(PlayRequest::LockDifficulty { locked: true })
+        ));
+        assert!(decode_body(serverbound::LOCK_DIFFICULTY, "").is_err());
     }
 
     #[test]
