@@ -2,7 +2,9 @@
 //!
 //! Grammar of the first commands. Root order follows the official `Commands` constructor.
 
-use mc_bamboo_command::{ArgumentType, CommandGraph, StringKind, graph::SuggestFn, permission};
+use mc_bamboo_command::{
+    ArgumentType, CommandGraph, StringKind, graph::BuiltinSuggest, permission,
+};
 
 use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 
@@ -195,6 +197,7 @@ pub(crate) fn build() -> Commands {
         graph: builder.graph,
         actions: builder.actions,
         rules: builder.rules,
+        plugin_roots: Default::default(),
     }
 }
 
@@ -204,7 +207,7 @@ pub(crate) fn build() -> Commands {
 /// The official tree attaches a server-side suggestion provider (`.suggests(...)`) to
 /// these arguments; the network command tree writes them all as `minecraft:ask_server`.
 /// Each node carries the port of its official provider.
-fn ask_server(builder: &mut Builder, node: usize, suggest: SuggestFn) {
+fn ask_server(builder: &mut Builder, node: usize, suggest: BuiltinSuggest) {
     builder
         .graph
         .suggest_with(node, function::SUGGESTION, suggest);
@@ -2255,7 +2258,7 @@ fn register_tick(builder: &mut Builder, root: usize) {
         }
         builder.bind_literal(branch, "stop", tick::execute);
         let time = builder.argument(branch, "time", ArgumentType::Time { minimum: 1 }, 0);
-        let provider: SuggestFn = if name == "step" {
+        let provider: BuiltinSuggest = if name == "step" {
             |_, prefix, out| tick::suggest(&["1t", "1s"], prefix, out)
         } else {
             |_, prefix, out| tick::suggest(&["60s", "1d", "3d"], prefix, out)

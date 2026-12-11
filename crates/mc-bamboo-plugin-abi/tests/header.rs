@@ -53,7 +53,7 @@ fn declarations(out: &mut String) {
                 "#define BAMBOO_{} (({}){})",
                 stringify!($name),
                 c_type(stringify!($ty)),
-                $value
+                $value as $ty
             )
             .unwrap()
         };

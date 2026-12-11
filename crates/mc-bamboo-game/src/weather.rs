@@ -29,7 +29,8 @@ pub(crate) fn advance(
     global: &mut Global,
     random: &mc_bamboo_blocks::random::LevelRandom,
 ) -> Vec<u8> {
-    let was_raining = global.state().weather.is_raining();
+    let previous = global.state().weather;
+    let was_raining = previous.is_raining();
     let advance = global.rules().bool(gamerules::ADVANCE_WEATHER);
     if advance {
         let random = random.source();
@@ -73,6 +74,7 @@ pub(crate) fn advance(
         state.o_rain_level = state.rain_level;
         state.rain_level = step(state.rain_level, state.raining);
         global.state_mut().weather = state;
+        crate::plugin::world_events::weather(global, previous);
     }
     let state = global.state().weather;
     let mut events = Vec::new();

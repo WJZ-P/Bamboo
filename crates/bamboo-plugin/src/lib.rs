@@ -6,6 +6,10 @@ mod island_local;
 mod persistent;
 pub use abi::DataTarget;
 pub use abi::Status;
+mod command;
+pub use command::{
+    ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
+};
 pub use context::{Api, Entries, Event, EventData};
 pub use island_local::IslandLocal;
 pub use mc_bamboo_plugin_abi as abi;
@@ -45,6 +49,19 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     }
     /// 根命令及其贪婪参数 / Command root and its greedy argument.
     fn on_command(&self, _: abi::Handle, _: &str, _: u64) -> Result<(), Status> {
+        Ok(())
+    }
+    /// 执行已解析命令。 / Execute a parsed command.
+    fn on_parsed_command(&self, _: abi::Handle, _: Arguments<'_>, _: u64) -> Result<(), Status> {
+        Ok(())
+    }
+    /// 在专用线程上从快照产生补全。 / Produce suggestions from a snapshot on a dedicated worker.
+    fn on_suggestion(
+        &self,
+        _: SuggestionRequest<'_>,
+        _: &mut Suggestions<'_>,
+        _: u64,
+    ) -> Result<(), Status> {
         Ok(())
     }
     /// 到期任务；按玩家调度时传到期时的玩家 / Due task and resolved player handle.
@@ -165,6 +182,22 @@ impl Registrar {
             )
         };
         if s == Status::OK { Ok(()) } else { Err(s) }
+    }
+
+    /// 登记父节点在前的一棵命令树。 / Register one parent-first command tree.
+    pub fn command_tree(
+        &self,
+        scope: CommandScope,
+        nodes: &[CommandNode<'_>],
+    ) -> Result<(), Status> {
+        let call = self.api.0.command_tree.ok_or(Status::TOO_OLD)?;
+        let nodes: Vec<_> = nodes.iter().map(|n| n.to_abi(self.api.1)).collect();
+        let status = unsafe { call(scope as u8, nodes.as_ptr(), nodes.len()) };
+        if status == Status::OK {
+            Ok(())
+        } else {
+            Err(status)
+        }
     }
 
     /// 按种类和优先级登记监听器。 / Register a listener for a kind and priority.
@@ -322,12 +355,22 @@ macro_rules! export_plugin {
                 host: *const abi::HostTable,
                 info: *const abi::LoadInfo,
             ) -> abi::Status {
-                unsafe { INSTANCE.load(host, info,$crate::Entries{event,monitor,command,task,retired}) }
+                unsafe { INSTANCE.load(host, info,$crate::Entries{event,monitor,command,task,retired,parsed_command,suggestion}) }
             }
             unsafe extern "C" fn event(p:*mut abi::EventHeader,user:u64)->abi::Status{unsafe{INSTANCE.event(p,user,false)}}
             unsafe extern "C" fn monitor(p:*mut abi::EventHeader,user:u64)->abi::Status{unsafe{INSTANCE.event(p,user,true)}}
             unsafe extern "C" fn command(p:abi::Handle,s:abi::Str,user:u64)->abi::Status{
                 INSTANCE.callback(|plugin| <$plugin as $crate::Plugin>::on_command(plugin,p,unsafe{s.as_str()}.ok_or(abi::Status::INVALID)?,user))
+            }
+            unsafe extern "C" fn parsed_command(p:abi::Handle,args:abi::CommandArguments,user:u64)->abi::Status{
+                INSTANCE.callback(|plugin| <$plugin as $crate::Plugin>::on_parsed_command(plugin,p,unsafe{$crate::Arguments::from_abi(args)}?,user))
+            }
+            unsafe extern "C" fn suggestion(r:*const abi::SuggestionRequest,add:abi::SuggestionAddFn,output:*mut u8,user:u64)->abi::Status{
+                INSTANCE.callback(|plugin| {
+                    let request=unsafe{$crate::SuggestionRequest::from_abi(r.as_ref().ok_or(abi::Status::INVALID)?)}?;
+                    let mut out=unsafe{$crate::Suggestions::from_abi(add,output)};
+                    <$plugin as $crate::Plugin>::on_suggestion(plugin,request,&mut out,user)
+                })
             }
             extern "C" fn task(p:abi::Handle,user:u64)->abi::Status{INSTANCE.callback(|plugin|<$plugin as $crate::Plugin>::on_task(plugin,p,user))}
             extern "C" fn retired(_:abi::Handle,user:u64)->abi::Status{

@@ -2,7 +2,11 @@ use super::*;
 use mc_bamboo_blocks::entity::{Entity, EntityPublic, hooks::Subject};
 use mc_bamboo_core::Vec3;
 
-pub(super) fn valid_position(r: &Region, location: abi::Location) -> Result<Vec3, Status> {
+pub(super) fn valid_position(
+    r: &Region,
+    location: abi::Location,
+    whole: bool,
+) -> Result<Vec3, Status> {
     let p = Vec3::new(location.x, location.y, location.z);
     if !(-30_000_000.0..30_000_000.0).contains(&p.x)
         || !(-30_000_000.0..30_000_000.0).contains(&p.z)
@@ -12,7 +16,7 @@ pub(super) fn valid_position(r: &Region, location: abi::Location) -> Result<Vec3
     }
     let pos = BlockPos::containing(p);
     if location.dimension != r.dim.index() as u64
-        || !owns(r, pos)
+        || !whole && !owns(r, pos)
         || !r.chunks.is_loaded(pos.chunk())
     {
         return Err(Status::NOT_OWNED);
@@ -35,15 +39,30 @@ impl Call<'_, '_> {
     pub(super) fn region(&mut self) -> Result<&mut Region, Status> {
         match &mut self.access {
             Access::Island(r) => Ok(r),
+            Access::World(world) => Ok(world.here_mut()),
             Access::Global => Err(Status::NOT_OWNED),
             _ => Err(Status::UNAVAILABLE),
         }
     }
     pub(super) fn entity_owner(&mut self, entity: Handle) -> Result<(&mut Region, i32), Status> {
-        let r = self.region()?;
         let id = player_id(entity).ok_or(Status::NOT_OWNED)?.0;
-        owned(r, id)?;
-        Ok((r, id))
+        match &mut self.access {
+            Access::World(world) => {
+                let region = world.holder_mut(crate::command::select::Target::World(id));
+                region
+                    .entities
+                    .public_at(id)
+                    .filter(|p| !p.removed)
+                    .ok_or(Status::NOT_OWNED)?;
+                Ok((region, id))
+            }
+            Access::Island(region) => {
+                owned(region, id)?;
+                Ok((region, id))
+            }
+            Access::Global => Err(Status::NOT_OWNED),
+            _ => Err(Status::UNAVAILABLE),
+        }
     }
     pub(super) fn entity_snapshot(&mut self, entity: Handle) -> Result<Entity, Status> {
         let (r, id) = self.entity_owner(entity)?;
@@ -73,7 +92,7 @@ impl Call<'_, '_> {
         let (r, id) = self.entity_owner(entity)?;
         Ok(entity_events::subject(
             r.dim,
-            Subject::published(owned(r, id)?),
+            Subject::published(r.entities.public_at(id).ok_or(Status::NOT_OWNED)?),
         ))
     }
 }

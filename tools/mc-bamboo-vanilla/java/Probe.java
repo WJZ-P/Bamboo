@@ -57,6 +57,9 @@ import java.util.function.Supplier;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.ParseResults;
 import com.mojang.brigadier.arguments.ArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.tree.ArgumentCommandNode;
+import com.mojang.brigadier.tree.CommandNode;
 import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
@@ -945,7 +948,11 @@ public final class Probe {
             @Override
             public ArgumentBuilder<Object, ?> createArgument(
                     String id, ArgumentType<?> argumentType, Identifier suggestionId) {
-                return RequiredArgumentBuilder.argument(id, argumentType);
+                RequiredArgumentBuilder<Object, ?> builder = RequiredArgumentBuilder.argument(id, argumentType);
+                if (Identifier.withDefaultNamespace("ask_server").equals(suggestionId)) {
+                    builder.suggests((context, suggestions) -> suggestions.buildFuture());
+                }
+                return builder;
             }
 
             @Override
@@ -6088,7 +6095,31 @@ public final class Probe {
             if (!commandTreeChecked) {
                 commandTreeChecked = true;
                 check("commands: the client accepted the command tree", !commands.getRoot().getChildren().isEmpty());
+                if (sessionUrl == null && "1".equals(System.getenv("BAMBOO_PROBE_WARP"))) {
+                    checkWarpTree();
+                }
             }
+        }
+
+        private void checkWarpTree() {
+            CommandNode<Object> root = commands.getRoot().getChild("warp");
+            CommandNode<Object> alias = commands.getRoot().getChild("warp:warp");
+            boolean branches = root != null && alias != null && root.getCommand() == null
+                    && alias.getCommand() == null && root.getChildren().size() == 2
+                    && alias.getChildren().size() == 2;
+            check("commands: warp and its namespaced alias have two non-executable branches",
+                    branches && hasWarpBranch(root, "set", false) && hasWarpBranch(root, "go", true));
+            check("commands: warp alias carries native argument and completion flags",
+                    branches && hasWarpBranch(alias, "set", false) && hasWarpBranch(alias, "go", true));
+        }
+
+        private boolean hasWarpBranch(CommandNode<Object> root, String name, boolean custom) {
+            var branch = root.getChild(name);
+            return branch != null && branch.getCommand() == null && branch.getChildren().size() == 1
+                    && branch.getChild("warp_name") instanceof ArgumentCommandNode<?, ?> argument
+                    && argument.getCommand() != null && argument.getType() instanceof StringArgumentType text
+                    && text.getType() == StringArgumentType.StringType.QUOTABLE_PHRASE
+                    && (argument.getCustomSuggestions() != null) == custom;
         }
 
         /**

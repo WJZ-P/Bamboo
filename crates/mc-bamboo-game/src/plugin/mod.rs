@@ -1,6 +1,10 @@
 //! 插件只借用回调所属的岛，跨岛写经主控交付。 / Callbacks borrow their island; the master routes cross-island effects.
 use crate::{
-    chat, command::Commands, global_port::GlobalEffect, inbound::PlayerId, player::Player,
+    chat,
+    command::{CommandWorld, Commands, command_world::Dims},
+    global_port::GlobalEffect,
+    inbound::PlayerId,
+    player::Player,
     region::Region,
 };
 use mc_bamboo_blocks::{
@@ -60,6 +64,7 @@ pub(crate) struct IslandPlugins {
     pub bridge: Arc<EntityBridge>,
     pub owner: Option<Ownership>,
     pub due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
+    pub chunk_events: Vec<world_events::ChunkNotice>,
 }
 impl IslandPlugins {
     pub fn new(session: Arc<Session>) -> Box<Self> {
@@ -69,6 +74,7 @@ impl IslandPlugins {
             lease: None,
             owner: None,
             due: Vec::new(),
+            chunk_events: Vec::new(),
         })
     }
     pub fn blank(&self) -> Box<Self> {
@@ -112,6 +118,7 @@ enum Access<'a, 'w> {
     Global,
     Entity(abi::EntitySubject),
     Island(&'a mut Region),
+    World(&'a mut CommandWorld<'w>),
     Subject(&'a Player),
     Placing(
         &'a mut BlockWorld<'w>,
@@ -157,6 +164,14 @@ impl Call<'_, '_> {
             {
                 Ok((r, id))
             }
+            Access::World(world) => {
+                let region = world.holder_mut(crate::command::select::Target::Player(id));
+                region
+                    .players
+                    .contains_key(&id)
+                    .then_some((region, id))
+                    .ok_or(Status::NOT_OWNED)
+            }
             Access::Entity(_) => Err(Status::UNAVAILABLE),
             Access::Subject(p) if p.id == id => Err(Status::UNAVAILABLE),
             Access::Placing(world, ..) if world.level().player_view(id.0).is_some() => {
@@ -167,9 +182,34 @@ impl Call<'_, '_> {
     }
 }
 
+fn dimension(value: Handle) -> Result<DimId, Status> {
+    usize::try_from(value)
+        .ok()
+        .and_then(DimId::from_index)
+        .ok_or(Status::NOT_OWNED)
+}
+
+pub(crate) fn with_world(
+    world: &mut CommandWorld<'_>,
+    work: impl FnOnce(&mut Call<'_, '_>),
+) -> Vec<GlobalEffect> {
+    let local = world.plugins.as_ref().map(|plugin| plugin.bridge.clone());
+    let mut ctx = Call {
+        local: local.as_deref(),
+        now: world.global.time.0,
+        access: Access::World(world),
+        effects: Vec::new(),
+    };
+    work(&mut ctx);
+    ctx.effects
+}
+
 mod context;
 mod entity_api;
 mod island_state;
+pub(crate) mod suggestions;
+mod world_api;
+pub(crate) mod world_events;
 
 pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Component) {
     if let Some(id) = target {

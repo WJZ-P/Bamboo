@@ -44,6 +44,7 @@ pub(crate) enum GlobalEffect {
         target: PlayerId,
         reason: mc_bamboo_protocol::text::Component,
     },
+    PluginTicket(mc_bamboo_plugin::TicketChange),
     PluginTask {
         at: i64,
         task: mc_bamboo_plugin::Scheduled,
@@ -101,11 +102,17 @@ pub(crate) enum GlobalEffect {
     /// Tab 名单里的游戏模式（`/gamemode`、F3+F4）。
     ///
     /// The game mode on the tab list (`/gamemode`, F3+F4).
-    GameMode { player: PlayerId, mode: GameMode },
+    GameMode {
+        player: PlayerId,
+        mode: GameMode,
+    },
     /// Tab 名单里的帽子层（客户端设置）。
     ///
     /// The hat layer on the tab list (client settings).
-    Hat { player: PlayerId, show: bool },
+    Hat {
+        player: PlayerId,
+        show: bool,
+    },
     /// Tab 名单里的签名聊天会话。
     ///
     /// The signed-chat session on the tab list.
@@ -146,7 +153,9 @@ pub(crate) enum GlobalEffect {
     /// 玩家离开：广播「离开了游戏」。
     ///
     /// A player left: broadcast "left the game".
-    LeaveMessage { player: PlayerId },
+    LeaveMessage {
+        player: PlayerId,
+    },
     /// 向另一个岛上的在线主人投递宠物死亡消息。
     /// Deliver a pet's death message to its online owner on another island.
     OwnerDeathMessage {
@@ -156,7 +165,9 @@ pub(crate) enum GlobalEffect {
     /// 玩家离开：从 Boss 栏和 Tab 名单里去掉。
     ///
     /// A player left: drop them from boss bars and the tab list.
-    Left { player: PlayerId },
+    Left {
+        player: PlayerId,
+    },
     /// `WanderingTraderSpawner` 改过的存档计时（每 1200 刻一次）。
     ///
     /// The saved timer changed by `WanderingTraderSpawner` (once per 1200 ticks).
@@ -194,6 +205,7 @@ impl GlobalEffect {
         !matches!(
             self,
             Self::PluginTask { .. }
+                | Self::PluginTicket(_)
                 | Self::WanderingTraderData(_)
                 | Self::InsertMaps(_)
                 | Self::MapTick(_)
@@ -470,6 +482,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         }
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
+        GlobalEffect::PluginTicket(change) => global.plugin_ticket_changes.push(change),
         GlobalEffect::RunMinecartCommand(activation) => {
             crate::minecart_command::perform(global, region, activation);
         }

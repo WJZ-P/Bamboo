@@ -803,6 +803,7 @@ pub(crate) fn has_work(global: &Global) -> bool {
 /// the first thing in `tickChildren`): receive a background reload, run
 /// `#minecraft:load` on the first tick after a swap, then `#minecraft:tick` every tick.
 pub(crate) fn tick(global: &mut Global, region: &mut Region) {
+    let previous = global.packs.data.id;
     if let std::ops::ControlFlow::Break(outcome) = global.packs.poll() {
         if let Some(source) = outcome {
             source.enter(|| feedback::reload_failed(region, source.id));
@@ -817,6 +818,7 @@ pub(crate) fn tick(global: &mut Global, region: &mut Region) {
             crate::advancements::reload(region);
             region.links.broadcast(&global.packs.data.tag_frames.play);
             crate::recipe_book::resend_after_reload(region);
+            crate::plugin::world_events::reload(global, previous);
         }
         if let Some((selection, source)) = global.packs.queued.take() {
             global.packs.request_reload(selection, source);

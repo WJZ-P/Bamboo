@@ -43,15 +43,6 @@ macro_rules! record {
 include!("contract.rs");
 records!();
 
-impl Bytes {
-    /// 借用字节串。 / Borrow bytes for one call.
-    pub fn borrowed(bytes: &[u8]) -> Self {
-        Self {
-            ptr: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-}
 impl DataTarget {
     /// 目标玩家。 / A player target.
     pub fn player(owner: Handle) -> Self {
@@ -110,10 +101,33 @@ impl Str {
     }
 }
 
+impl Bytes {
+    /// 借用二进制数据。 / Borrow binary data.
+    pub fn borrowed(bytes: &[u8]) -> Self {
+        Self {
+            ptr: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    /// # Safety
+    /// 非空视图在返回的借用期内必须指向至少 len 个可读且不变的字节。
+    /// A nonempty view must reference len readable, immutable bytes for the returned lifetime.
+    pub unsafe fn as_slice<'a>(self) -> Option<&'a [u8]> {
+        if self.len == 0 {
+            return Some(&[]);
+        }
+        if self.ptr.is_null() || self.len > isize::MAX as usize {
+            return None;
+        }
+        Some(unsafe { core::slice::from_raw_parts(self.ptr, self.len) })
+    }
+}
+
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = PLAYER_ATTACK_ENTITY as usize + 1;
+pub const EVENT_COUNT: usize = DATAPACK_RELOAD as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -127,6 +141,12 @@ pub const fn cancellable(kind: u16) -> bool {
                 | CONTAINER_CLOSE
                 | ENTITY_REMOVE
                 | ENTITY_DEATH
+                | CHUNK_DELIVERED
+                | CHUNK_RECLAIMED
+                | WEATHER_CHANGE
+                | TIME_JUMP
+                | WORLD_SAVE
+                | DATAPACK_RELOAD
         )
 }
 

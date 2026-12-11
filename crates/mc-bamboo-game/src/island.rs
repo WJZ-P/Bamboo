@@ -940,6 +940,45 @@ impl Islands {
         order: &MailOrder,
         report: &mut MailReport,
     ) -> bool {
+        let island = self.get(id).expect("停放着的岛");
+        if island.region.hook_mask & crate::plugin::world_events::CHUNK_EVENTS != 0 {
+            self.take_mail_with_notices(id, posted, order, report)
+        } else {
+            self.take_mail_inner(id, posted, order, report)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn take_mail_with_notices(
+        &mut self,
+        id: RegionId,
+        posted: &mut Vec<Posted>,
+        order: &MailOrder,
+        report: &mut MailReport,
+    ) -> bool {
+        let first_event = report.events.len();
+        let first_move = report.moves.len();
+        let request = self.take_mail_inner(id, posted, order, report);
+        let region = &mut self.get_mut(id).expect("停放着的岛").region;
+        crate::plugin::world_events::receive_chunk_notices(
+            region,
+            id,
+            report,
+            first_event,
+            first_move,
+        );
+        request
+    }
+
+    #[inline]
+    fn take_mail_inner(
+        &mut self,
+        id: RegionId,
+        posted: &mut Vec<Posted>,
+        order: &MailOrder,
+        report: &mut MailReport,
+    ) -> bool {
         let mut text = if self.several() {
             EntityReadDelivery::Borrow
         } else {
@@ -1786,6 +1825,11 @@ impl Island {
             && self.effects.is_empty()
             && self.waypoints.is_empty()
             && self.replies.is_empty()
+            && self
+                .region
+                .plugins
+                .as_ref()
+                .is_none_or(|p| p.chunk_events.is_empty())
             && self.save_plan.encode.is_empty()
             && self.save_plan.remark.is_empty()
             && self.save_report.encoded.is_empty()
@@ -2032,6 +2076,13 @@ impl Island {
             .region
             .split_island::<AFTER_COMMAND>(chunks, players, random, skip)?;
         let mut out = Box::new(Self::new(id, region, self.mailbox.budget));
+        if let (Some(source), Some(target)) = (&mut self.region.plugins, &mut out.region.plugins) {
+            target.chunk_events.extend(
+                source
+                    .chunk_events
+                    .extract_if(.., |event| event.delivered && chunks.contains(&event.pos)),
+            );
+        }
         out.mailbox = self.mailbox.split_off(chunks);
         out.save_plan = self.save_plan.split_off(chunks);
         out.save_report = self.save_report.split_off(chunks);

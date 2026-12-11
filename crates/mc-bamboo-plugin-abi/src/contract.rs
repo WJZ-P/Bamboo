@@ -3,7 +3,7 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 0);
         number!(/// 实验期要求完全相同的小版本 / Exact-match experimental minor version.
-            ABI_MINOR: u16 = 2);
+            ABI_MINOR: u16 = 3);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
@@ -807,9 +807,9 @@ macro_rules! records {
                 /// 对象种类 / Target kind.
                 kind: u8,
             });
-        callback!(/// 复制目标格 / Copy the target slot.
+        callback!(/// 复制玩家背包格或方块容器格 / Copy a player or block container slot.
             ItemFromSlotFn(target: DataTarget, slot: i32, out: *mut Handle) -> Status);
-        callback!(/// 用副本覆盖目标格 / Overwrite the target slot.
+        callback!(/// 用副本覆盖玩家背包格或方块容器格 / Overwrite a player or block container slot.
             ItemToSlotFn(target: DataTarget, slot: i32, item: Handle) -> Status);
         callback!(/// 创建物品副本 / Create a stack.
             ItemNewFn(value: Item, out: *mut Handle) -> Status);
@@ -835,6 +835,271 @@ macro_rules! records {
             PersistentHasFn(target: DataTarget, key: Str, out: *mut u8) -> Status);
         callback!(/// 列出本插件键名的 JSON 数组 / List plugin keys as a JSON array.
             PersistentKeysFn(target: DataTarget, out: *mut TextBuffer) -> Status);
+        number!(/// ChunkDelivered / ChunkDelivered.
+            CHUNK_DELIVERED: u16 = 32);
+        record!(/// ChunkDelivered / ChunkDelivered.
+            ChunkDelivered {
+                /// 事件前缀 / Event header.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 实际收下区块的岛 / Island that took the column.
+                island: u32,
+                /// 区块 X / Chunk X.
+                x: i32,
+                /// 区块 Z / Chunk Z.
+                z: i32,
+                /// 交付代数 / Delivery generation.
+                generation: u64,
+            });
+        number!(/// ChunkReclaimed / ChunkReclaimed.
+            CHUNK_RECLAIMED: u16 = 33);
+        record!(/// ChunkReclaimed / ChunkReclaimed.
+            ChunkReclaimed {
+                /// 事件前缀 / Event header.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 实际交还区块的岛 / Island that returned the column.
+                island: u32,
+                /// 区块 X / Chunk X.
+                x: i32,
+                /// 区块 Z / Chunk Z.
+                z: i32,
+                /// 收回代数 / Reclaim generation.
+                generation: u64,
+            });
+        number!(/// WeatherChange / WeatherChange.
+            WEATHER_CHANGE: u16 = 34);
+        record!(/// WeatherChange / WeatherChange.
+            WeatherChange {
+                /// 事件前缀 / Event header.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 原天气 / Previous weather.
+                previous: u8,
+                /// 当前天气 / Current weather.
+                weather: u8,
+            });
+        number!(/// TimeJump / TimeJump.
+            TIME_JUMP: u16 = 35);
+        record!(/// TimeJump / TimeJump.
+            TimeJump {
+                /// 事件前缀 / Event header.
+                header: EventHeader,
+                /// 时钟所属维度 / Clock dimension.
+                dimension: Handle,
+                /// 跳变之前的总刻数 / Previous total clock ticks.
+                previous: i64,
+                /// 跳变之后的总刻数 / New total clock ticks.
+                time: i64,
+            });
+        number!(/// WorldSave / WorldSave.
+            WORLD_SAVE: u16 = 36);
+        record!(/// WorldSave / WorldSave.
+            WorldSave {
+                /// 事件前缀 / Event header.
+                header: EventHeader,
+                /// 游戏刻 / Game tick.
+                game_tick: i64,
+                /// SAVE_* 原因 / SAVE_* reason.
+                reason: u8,
+                /// 显式刷盘标志 / Explicit flush flag.
+                flush: u8,
+            });
+        number!(/// DatapackReload / DatapackReload.
+            DATAPACK_RELOAD: u16 = 37);
+        record!(/// DatapackReload / DatapackReload.
+            DatapackReload {
+                /// 事件前缀 / Event header.
+                header: EventHeader,
+                /// 原数据包代数 / Previous pack generation.
+                previous: u64,
+                /// 当前数据包代数 / Current pack generation.
+                generation: u64,
+            });
+        number!(/// WEATHER_CLEAR / WEATHER_CLEAR.
+            WEATHER_CLEAR: u8 = 0);
+        number!(/// WEATHER_RAIN / WEATHER_RAIN.
+            WEATHER_RAIN: u8 = 1);
+        number!(/// WEATHER_THUNDER / WEATHER_THUNDER.
+            WEATHER_THUNDER: u8 = 2);
+        number!(/// SAVE_AUTO / SAVE_AUTO.
+            SAVE_AUTO: u8 = 0);
+        number!(/// SAVE_COMMAND / SAVE_COMMAND.
+            SAVE_COMMAND: u8 = 1);
+        number!(/// SAVE_SHUTDOWN / SAVE_SHUTDOWN.
+            SAVE_SHUTDOWN: u8 = 2);
+        record!(/// 调用方持有的二进制输出缓冲区。 / Caller-owned binary output buffer.
+            ByteBuffer {
+                /// 可写地址 / Writable output.
+                ptr: *mut u8,
+                /// 容量 / Capacity.
+                capacity: usize,
+                /// 所需字节数 / Required byte count.
+                len: usize,
+            });
+        number!(/// 非空气方块 / Non-air blocks.
+            HEIGHT_WORLD_SURFACE: u8 = 0);
+        number!(/// 阻挡运动的方块 / Motion-blocking blocks.
+            HEIGHT_OCEAN_FLOOR: u8 = 1);
+        number!(/// 阻挡运动的方块和流体 / Motion-blocking blocks and fluids.
+            HEIGHT_MOTION_BLOCKING: u8 = 2);
+        number!(/// 阻挡运动的方块（除树叶）和流体 / Motion-blocking blocks except leaves, and fluids.
+            HEIGHT_MOTION_BLOCKING_NO_LEAVES: u8 = 3);
+        callback!(/// 读取一个无名 NBT 复合标签（包括类型字节）。 / Read an unnamed NBT compound, including its type byte.
+            ReadBlockEntityFn(dim: Handle, pos: BlockPos, out: *mut ByteBuffer) -> Status);
+        callback!(/// 写入无名 NBT 复合标签。 / Write an unnamed NBT compound.
+            WriteBlockEntityFn(dim: Handle, pos: BlockPos, value: Bytes) -> Status);
+        callback!(/// 读单个方块容器的一个格子。 / Read one slot of a block container.
+            ContainerSlotFn(dim: Handle, pos: BlockPos, slot: i32, out: *mut Item) -> Status);
+        callback!(/// 写单个方块容器的一个格子。 / Write one slot of a block container.
+            SetContainerSlotFn(dim: Handle, pos: BlockPos, slot: i32, value: Item) -> Status);
+        callback!(/// 读群系注册编号。 / Read the biome registry ID.
+            BiomeFn(dim: Handle, pos: BlockPos, out: *mut u32) -> Status);
+        callback!(/// 读指定高度图的首个空闲 Y。 / Read the first free Y of a heightmap.
+            HeightmapFn(dim: Handle, x: i32, z: i32, kind: u8, out: *mut i32) -> Status);
+        number!(/// Command Sender。 / Command Sender.
+            COMMAND_SENDER: u8 = 0);
+        number!(/// Command World。 / Command World.
+            COMMAND_WORLD: u8 = 1);
+        number!(/// Arg Literal。 / Arg Literal.
+            ARG_LITERAL: u8 = 0);
+        number!(/// Arg Bool。 / Arg Bool.
+            ARG_BOOL: u8 = 1);
+        number!(/// Arg Integer。 / Arg Integer.
+            ARG_INTEGER: u8 = 2);
+        number!(/// Arg Long。 / Arg Long.
+            ARG_LONG: u8 = 3);
+        number!(/// Arg Float。 / Arg Float.
+            ARG_FLOAT: u8 = 4);
+        number!(/// Arg Double。 / Arg Double.
+            ARG_DOUBLE: u8 = 5);
+        number!(/// Arg Word。 / Arg Word.
+            ARG_WORD: u8 = 6);
+        number!(/// Arg Quoted。 / Arg Quoted.
+            ARG_QUOTED: u8 = 7);
+        number!(/// Arg Greedy。 / Arg Greedy.
+            ARG_GREEDY: u8 = 8);
+        number!(/// Arg Block Pos。 / Arg Block Pos.
+            ARG_BLOCK_POS: u8 = 9);
+        number!(/// Arg Entity。 / Arg Entity.
+            ARG_ENTITY: u8 = 10);
+        number!(/// Arg Player。 / Arg Player.
+            ARG_PLAYER: u8 = 11);
+        number!(/// Arg Vec3。 / Arg Vec3.
+            ARG_VEC3: u8 = 12);
+        number!(/// Arg Identifier。 / Arg Identifier.
+            ARG_IDENTIFIER: u8 = 13);
+        number!(/// Select Single。 / Select Single.
+            SELECT_SINGLE: u8 = 1);
+        number!(/// Target Player。 / Target Player.
+            TARGET_PLAYER: u8 = 1);
+        number!(/// 根没有父节点 / Root has no parent.
+            COMMAND_ROOT: u32 = 4294967295);
+        record!(/// 选择器解析出的实体。 / Resolved selector target.
+            CommandTarget {
+                /// 本次运行有效的句柄 / Runtime handle.
+                handle: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// TARGET_PLAYER 表示在线玩家 / TARGET_PLAYER identifies a player.
+                flags: u8,
+            });
+        record!(/// 已解析参数。kind 决定可读取的字段。 / Parsed argument with kind selecting the readable fields.
+            CommandArgument {
+                /// 参数名 / Parameter name.
+                name: Str,
+                /// ARG_* 种类 / ARG_* kind.
+                kind: u8,
+                /// 布尔和整数值 / Boolean and integer value.
+                integer: i64,
+                /// 浮点值 / Floating-point value.
+                number: f64,
+                /// 字符串值 / String value.
+                text: Str,
+                /// 解析后的坐标 / Resolved coordinates.
+                location: Location,
+                /// 选择器结果数组 / Resolved selector array.
+                targets: *const CommandTarget,
+                /// 结果数 / Target count.
+                target_count: usize,
+            });
+        record!(/// 调用期参数视图。 / Call-scoped argument view.
+            CommandArguments {
+                /// 参数数组 / Argument array.
+                ptr: *const CommandArgument,
+                /// 参数数 / Argument count.
+                len: usize,
+            });
+        callback!(/// 执行已解析命令 / Execute a parsed command.
+            ParsedCommandFn(sender: Handle, arguments: CommandArguments, user: u64) -> Status);
+        record!(/// 一个补全请求的快照。 / Snapshot of one suggestion request.
+            SuggestionRequest {
+                /// 玩家名字 / Player name.
+                player: Str,
+                /// 玩家 UUID / Player UUID.
+                uuid: Uuid,
+                /// 玩家权限 / Player permission level.
+                level: u8,
+                /// 完整输入 / Full input.
+                input: Str,
+                /// 光标 UTF-16 下标 / Cursor in UTF-16 code units.
+                cursor: u32,
+                /// 即将替换的文本 / Text to replace.
+                remaining: Str,
+                /// 已解析参数 / Arguments parsed so far.
+                arguments: CommandArguments,
+            });
+        callback!(/// 写出一个补全候选；在回调期间调用 / Append one value during the callback.
+            SuggestionAddFn(output: *mut u8, text: Str) -> Status);
+        callback!(/// 从快照产生补全候选 / Compute suggestions from a snapshot.
+            SuggestionFn(request: *const SuggestionRequest, add: SuggestionAddFn, output: *mut u8, user: u64) -> Status);
+        record!(/// 父节点必须在子节点之前，根必须是字面量。 / Parents precede children and the root is a literal.
+            CommandTreeNode {
+                /// 父下标或 COMMAND_ROOT / Parent index or COMMAND_ROOT.
+                parent: u32,
+                /// 字面量或参数名 / Literal or argument name.
+                name: Str,
+                /// ARG_* 种类 / ARG_* kind.
+                kind: u8,
+                /// 最低权限 / Minimum permission.
+                level: u8,
+                /// 选择器可用 SELECT_SINGLE / SELECT_SINGLE for entity selectors.
+                flags: u8,
+                /// 下限，浮点时为 IEEE 位表示 / Lower bound, encoded as bits for floats.
+                min: i64,
+                /// 上限，浮点时为 IEEE 位表示 / Upper bound, encoded as bits for floats.
+                max: i64,
+                /// 节点可执行时的入口 / Entry for an executable node.
+                execute: Option<ParsedCommandFn>,
+                /// 参数自定义补全入口 / Custom suggestion entry for an argument.
+                suggest: Option<SuggestionFn>,
+                /// 执行入口自有值 / Execution cookie.
+                user: u64,
+                /// 补全入口自有值 / Suggestion cookie.
+                suggest_user: u64,
+            });
+        callback!(/// 登记一棵命令树 / Register one command tree.
+            RegisterCommandTreeFn(scope: u8, nodes: *const CommandTreeNode, count: usize) -> Status);
+        callback!(/// 调度独占任务 / Schedule an exclusive task.
+            RunExclusiveFn(delay: u32, task: Task) -> Status);
+        record!(/// 独占任务或世界命令持有的统计。 / Counts available in exclusive world access.
+            WorldStats {
+                /// 在线玩家 / Online players.
+                players: u64,
+                /// 非玩家实体 / Non-player entities.
+                entities: u64,
+                /// 已交付区块 / Delivered chunks.
+                chunks: u64,
+            });
+        callback!(/// 申请归插件所有的加载票 / Acquire a plugin-owned load ticket.
+            AcquireChunkTicketFn(dim: Handle, chunk_x: i32, chunk_z: i32, out: *mut Handle) -> Status);
+        callback!(/// 释放此插件的票 / Release one of this plugin's tickets.
+            ReleaseChunkTicketFn(ticket: Handle) -> Status);
+        callback!(/// 统计当前借到的全服世界 / Count the exclusively borrowed world.
+            WorldStatsFn(out: *mut WorldStats) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -973,6 +1238,28 @@ macro_rules! records {
                 persistent_has: Option<PersistentHasFn>,
                 /// 列出本插件键名的 JSON 数组 / List plugin keys as a JSON array.
                 persistent_keys: Option<PersistentKeysFn>,
+                /// 读取方块实体 NBT / Read block entity NBT.
+                read_block_entity: Option<ReadBlockEntityFn>,
+                /// 写入方块实体 NBT / Write block entity NBT.
+                write_block_entity: Option<WriteBlockEntityFn>,
+                /// 读取容器格 / Read a container slot.
+                container_slot: Option<ContainerSlotFn>,
+                /// 写入容器格 / Write a container slot.
+                set_container_slot: Option<SetContainerSlotFn>,
+                /// 查询群系 / Query biome.
+                biome: Option<BiomeFn>,
+                /// 查询高度图 / Query heightmap.
+                heightmap: Option<HeightmapFn>,
+                /// 登记命令树 / Register a command tree.
+                command_tree: Option<RegisterCommandTreeFn>,
+                /// 调度独占任务 / Schedule an exclusive task.
+                run_exclusive: Option<RunExclusiveFn>,
+                /// 申请区块票 / Acquire a chunk ticket.
+                acquire_chunk_ticket: Option<AcquireChunkTicketFn>,
+                /// 释放区块票 / Release a chunk ticket.
+                release_chunk_ticket: Option<ReleaseChunkTicketFn>,
+                /// 全服统计 / World counts.
+                world_stats: Option<WorldStatsFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

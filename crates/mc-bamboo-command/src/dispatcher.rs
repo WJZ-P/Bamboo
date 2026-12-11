@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use crate::{
     ParseError, Value,
-    graph::{CommandGraph, NodeKind},
+    graph::{CommandGraph, NodeKind, SuggestFn},
     reader::StringReader,
 };
 
@@ -714,6 +714,18 @@ impl CommandGraph {
         permission_level: u8,
         player_names: &[&str],
     ) -> SuggestionList {
+        self.suggestions_with(input, cursor, permission_level, player_names, |_, _, _| {})
+    }
+
+    /// 收集同步候选，并交出每个需要异步补全的节点和快照。 / Collect built-in candidates and report asynchronous providers.
+    pub fn suggestions_with(
+        &self,
+        input: &str,
+        cursor: usize,
+        permission_level: u8,
+        player_names: &[&str],
+        mut plugin: impl FnMut((usize, usize), &[(String, Value)], &str),
+    ) -> SuggestionList {
         let raw = self.parse_raw(input, permission_level);
         let chars: Vec<char> = input.chars().collect();
         let cursor = cursor.min(chars.len());
@@ -735,13 +747,15 @@ impl CommandGraph {
                         values.push(literal.clone());
                     }
                 }
-                NodeKind::Argument { kind, .. } => {
-                    if let Some(suggest) = suggest {
-                        suggest(&suggestion.arguments, &lower, &mut values);
-                    } else {
-                        kind.suggest(&lower, player_names, &mut values);
+                NodeKind::Argument { kind, .. } => match suggest {
+                    Some(SuggestFn::Builtin(suggest)) => {
+                        suggest(&suggestion.arguments, &lower, &mut values)
                     }
-                }
+                    Some(SuggestFn::Plugin(tree, node)) => {
+                        plugin((tree, node), &suggestion.arguments, &remaining)
+                    }
+                    None => kind.suggest(&lower, player_names, &mut values),
+                },
                 NodeKind::Root => {}
             }
         }

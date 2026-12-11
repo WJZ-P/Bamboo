@@ -120,6 +120,15 @@ pub(crate) fn suggest_timelines(arguments: &[(String, Value)], lower: &str, out:
     }
 }
 
+fn notify_jump(global: &mut Global, clock: &str, previous: i64, time: i64) {
+    let dim = if clock == THE_END {
+        DimId::End
+    } else {
+        DimId::Overworld
+    };
+    crate::plugin::world_events::time(global, dim, previous, time);
+}
+
 pub(crate) fn set_time(
     global: &mut Global,
     region: &mut CommandWorld<'_>,
@@ -128,7 +137,7 @@ pub(crate) fn set_time(
 ) -> Result<(), CommandFail> {
     let name = clock_for(&parsed.arguments, region.current())?;
     let ticks = required_time(parsed)?;
-    {
+    let previous = {
         let clock = clock_mut(global, name)?;
         if clock.total_ticks == i64::from(ticks) {
             return Err(fail_with(
@@ -136,8 +145,11 @@ pub(crate) fn set_time(
                 [name.into(), TranslateArg::from(ticks)],
             ));
         }
+        let previous = clock.total_ticks;
         clock.set_total_ticks(i64::from(ticks));
-    }
+        previous
+    };
+    notify_jump(global, name, previous, i64::from(ticks));
     publish(global, region, name);
     feedback::success(
         region,
@@ -162,11 +174,13 @@ pub(crate) fn add_time(
 ) -> Result<(), CommandFail> {
     let name = clock_for(&parsed.arguments, region.current())?;
     let ticks = required_time(parsed)?;
-    let total = {
+    let (previous, total) = {
         let clock = clock_mut(global, name)?;
+        let previous = clock.total_ticks;
         clock.add_ticks(i64::from(ticks));
-        clock.total_ticks
+        (previous, clock.total_ticks)
     };
+    notify_jump(global, name, previous, total);
     publish(global, region, name);
     feedback::success(
         region,
@@ -198,7 +212,7 @@ pub(crate) fn set_marker(
             [marker_name.into(), name.into()],
         ));
     };
-    let total = {
+    let (previous, total) = {
         let clock = clock_mut(global, name)?;
         if occurs_at(clock.total_ticks, marker.ticks) {
             return Err(fail_with(
@@ -206,9 +220,11 @@ pub(crate) fn set_marker(
                 [name.into(), marker_name.into()],
             ));
         }
-        clock.set_total_ticks(resolve_marker(clock.total_ticks, marker.ticks));
-        clock.total_ticks
+        let previous = clock.total_ticks;
+        clock.set_total_ticks(resolve_marker(previous, marker.ticks));
+        (previous, clock.total_ticks)
     };
+    notify_jump(global, name, previous, total);
     publish(global, region, name);
     feedback::success(
         region,

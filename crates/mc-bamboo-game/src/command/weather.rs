@@ -88,7 +88,9 @@ pub(crate) fn weather(
             state.thundering = true;
         }
     }
+    let previous = global.state().weather;
     global.state_mut().weather = state;
+    crate::plugin::world_events::weather(global, previous);
     // 官方命令本身不广播，但方块逻辑这一刻就要看到新的强度吗？不：强度由循环渐变，
     // 这里只需把还没变的快照保持一致。
     global.publish(region);

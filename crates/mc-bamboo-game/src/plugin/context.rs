@@ -1,16 +1,82 @@
 use super::*;
 
 impl Context for Call<'_, '_> {
+    fn chunk_ticket(&mut self, change: mc_bamboo_plugin::TicketChange) -> Status {
+        if let mc_bamboo_plugin::TicketChange::Acquire { dim, .. } = change
+            && dimension(dim).is_err()
+        {
+            return Status::NOT_OWNED;
+        }
+        self.effects.push(GlobalEffect::PluginTicket(change));
+        Status::OK
+    }
+
+    fn world_stats(&mut self) -> Result<abi::WorldStats, Status> {
+        let Access::World(world) = &self.access else {
+            return Err(Status::NOT_OWNED);
+        };
+        let mut stats = abi::WorldStats::default();
+        for region in world.shares() {
+            stats.players += region.players.len() as u64;
+            stats.entities += region.entities.len() as u64;
+            stats.chunks += region.chunks.loaded_count().unwrap_or(0) as u64;
+        }
+        Ok(stats)
+    }
+
+    fn read_block_entity(&mut self, dim: Handle, pos: abi::BlockPos) -> Result<Vec<u8>, Status> {
+        Call::read_block_entity(self, dim, pos)
+    }
+    fn write_block_entity(
+        &mut self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        bytes: &[u8],
+    ) -> Result<(), Status> {
+        Call::write_block_entity(self, dim, pos, bytes)
+    }
+    fn container_slot(
+        &mut self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        slot: i32,
+    ) -> Result<abi::Item, Status> {
+        Call::container_slot(self, dim, pos, slot)
+    }
+    fn set_container_slot(
+        &mut self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        slot: i32,
+        value: abi::Item,
+    ) -> Result<(), Status> {
+        Call::set_container_slot(self, dim, pos, slot, value)
+    }
+    fn biome(&mut self, dim: Handle, pos: abi::BlockPos) -> Result<u32, Status> {
+        Call::biome(self, dim, pos)
+    }
+    fn heightmap(&mut self, dim: Handle, x: i32, z: i32, kind: u8) -> Result<i32, Status> {
+        Call::heightmap(self, dim, x, z, kind)
+    }
+
     fn entity_by_uuid(&mut self, uuid: abi::Uuid) -> Result<Handle, Status> {
         if let Access::Entity(s) = self.access {
             return (s.uuid.high == uuid.high && s.uuid.low == uuid.low)
                 .then_some(s.entity)
                 .ok_or(Status::UNAVAILABLE);
         }
+        let uuid_bytes = *uuid::Uuid::from_u64_pair(uuid.high, uuid.low).as_bytes();
+        if let Access::World(world) = &self.access {
+            let uid = world
+                .shares()
+                .find_map(|r| r.entities.uid_by_uuid(&uuid_bytes))
+                .ok_or(Status::NOT_OWNED)?;
+            return self.entity_by_id(uid);
+        }
         let r = self.region()?;
         let id = r
             .entities
-            .uid_by_uuid(uuid::Uuid::from_u64_pair(uuid.high, uuid.low).as_bytes())
+            .uid_by_uuid(&uuid_bytes)
             .ok_or(Status::NOT_OWNED)?;
         self.entity_by_id(id)
     }
@@ -47,13 +113,15 @@ impl Context for Call<'_, '_> {
         entity: Handle,
         location: abi::Location,
     ) -> Result<(), Status> {
+        let whole = matches!(self.access, Access::World(_));
         let (r, _) = self.entity_owner(entity)?;
-        let pos = entity_api::valid_position(r, location)?;
+        let pos = entity_api::valid_position(r, location, whole)?;
         self.mutate_entity(entity, |e| {
             e.teleport_preserving_motion(pos);
             Ok(())
         })?;
-        self.region()?
+        self.entity_owner(entity)?
+            .0
             .dirty
             .mark_entities(BlockPos::containing(pos).chunk());
         Ok(())
@@ -88,7 +156,7 @@ impl Context for Call<'_, '_> {
             e.set_custom_name(name);
             Ok(())
         })?;
-        let r = self.region()?;
+        let (r, _) = self.entity_owner(entity)?;
         r.entities.cancel_spawn_snapshot(id);
         crate::entity_tracking::remove_tracked(r, id);
         Ok(())
@@ -176,8 +244,9 @@ impl Context for Call<'_, '_> {
         })
     }
     fn spawn_entity(&mut self, kind: i32, location: abi::Location) -> Result<Handle, Status> {
-        let r = self.region()?;
-        let pos = entity_api::valid_position(r, location)?;
+        let whole = matches!(self.access, Access::World(_));
+        let r = self.dimension_region(location.dimension)?;
+        let pos = entity_api::valid_position(r, location, whole)?;
         let name = mc_bamboo_data::registries::entity_type::name_of(kind).ok_or(Status::INVALID)?;
         entity_api::block_world(r, |w| {
             let tree = mc_bamboo_blocks::entity::mob::spawn::prepare_summon(w, name, pos, None)
@@ -534,6 +603,9 @@ impl Context for Call<'_, '_> {
         target: abi::DataTarget,
         slot: i32,
     ) -> Result<mc_bamboo_protocol::item::ItemStack, Status> {
+        if target.kind == abi::DATA_BLOCK_ENTITY {
+            return self.copy_container_slot(target.owner, target.pos, slot);
+        }
         if target.kind != abi::DATA_PLAYER {
             return Err(Status::INVALID);
         }
@@ -551,6 +623,9 @@ impl Context for Call<'_, '_> {
         slot: i32,
         item: &mc_bamboo_protocol::item::ItemStack,
     ) -> Result<(), Status> {
+        if target.kind == abi::DATA_BLOCK_ENTITY {
+            return self.write_container_slot(target.owner, target.pos, slot, item);
+        }
         if target.kind != abi::DATA_PLAYER {
             return Err(Status::INVALID);
         }
@@ -620,6 +695,14 @@ impl Context for Call<'_, '_> {
             }
             Access::Entity(_) => return Err(Status::UNAVAILABLE),
             Access::Global => None,
+            Access::World(world) => player_id(id)
+                .and_then(|id| {
+                    world
+                        .holder(crate::command::select::Target::Player(id))
+                        .players
+                        .get(&id)
+                })
+                .map(|p| (player_info(p, p.dim), p.name.as_str())),
             Access::Island(r) => player_id(id)
                 .filter(|id| {
                     r.plugins
@@ -689,6 +772,15 @@ impl Context for Call<'_, '_> {
             {
                 r.chunks.block(pos).map(u64::from)
             }
+            Access::World(world) => {
+                let dim = dimension(dim)?;
+                world.shares().find(|r| r.dim == dim).and_then(|r| {
+                    r.chunks
+                        .is_loaded(pos.chunk())
+                        .then(|| r.chunks.block(pos).map(u64::from))
+                        .flatten()
+                })
+            }
             Access::Placing(w, d, _)
                 if d.index() as u64 == dim
                     && w.level().chunk_is_loaded(pos.chunk())
@@ -712,6 +804,18 @@ impl Context for Call<'_, '_> {
             return Status::INVALID;
         }
         match &mut self.access {
+            Access::World(world) => {
+                let Some(r) = dimension(dim)
+                    .ok()
+                    .and_then(|dim| world.region_mut(dim))
+                    .filter(|r| {
+                        r.chunks.is_loaded(pos.chunk()) && r.chunks.height().contains(pos.y)
+                    })
+                else {
+                    return Status::NOT_OWNED;
+                };
+                write_region_block(r, pos, id);
+            }
             Access::Island(r)
                 if r.dim.index() as u64 == dim
                     && r.plugins
@@ -721,11 +825,7 @@ impl Context for Call<'_, '_> {
                     && r.chunks.is_loaded(pos.chunk())
                     && r.chunks.height().contains(pos.y) =>
             {
-                let (mut level, ticks) = r.block_level();
-                let mut w = BlockWorld::new(&mut level, ticks);
-                w.set_block(pos, BlockState(id), UPDATE_ALL);
-                let effects = w.into_effects();
-                crate::interaction::send_effects(r, None, &effects);
+                write_region_block(r, pos, id);
             }
             Access::Placing(w, d, _)
                 if d.index() as u64 == dim
@@ -761,4 +861,12 @@ impl Context for Call<'_, '_> {
         });
         Status::OK
     }
+}
+
+fn write_region_block(region: &mut Region, pos: BlockPos, state: u32) {
+    let (mut level, ticks) = region.block_level();
+    let mut world = BlockWorld::new(&mut level, ticks);
+    world.set_block(pos, BlockState(state), UPDATE_ALL);
+    let effects = world.into_effects();
+    crate::interaction::send_effects(region, None, &effects);
 }

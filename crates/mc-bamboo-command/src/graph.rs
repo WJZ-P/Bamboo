@@ -38,7 +38,16 @@ pub struct Node {
 ///
 /// A server-side suggestion function. The arguments are the values parsed so far and the
 /// lowercased text before the cursor.
-pub type SuggestFn = fn(&[(String, Value)], &str, &mut Vec<String>);
+pub type BuiltinSuggest = fn(&[(String, Value)], &str, &mut Vec<String>);
+
+/// 服务端补全入口。 / Server-side suggestion provider.
+#[derive(Debug, Clone, Copy)]
+pub enum SuggestFn {
+    /// 原生命令的同步补全。 / Synchronous built-in provider.
+    Builtin(BuiltinSuggest),
+    /// 交给宿主的插件树和节点下标。 / Plugin tree and node indices for the host.
+    Plugin(usize, usize),
+}
 
 /// 一棵命令树。0 号永远是根节点。
 #[derive(Debug, Clone)]
@@ -73,7 +82,8 @@ impl CommandGraph {
         0
     }
 
-    pub(crate) fn root_literal(&self, name: &str) -> Option<usize> {
+    /// 查顶层字面量。 / Look up a top-level literal.
+    pub fn root_literal(&self, name: &str) -> Option<usize> {
         self.root_literals.get(name).copied()
     }
 
@@ -158,9 +168,15 @@ impl CommandGraph {
     ///
     /// Attaches an official custom suggestion provider. `id` is sent to the client and
     /// `suggest` produces the suggestions on the server.
-    pub fn suggest_with(&mut self, node: usize, id: &'static str, suggest: SuggestFn) {
+    pub fn suggest_with(&mut self, node: usize, id: &'static str, suggest: BuiltinSuggest) {
         self.nodes[node].suggestion = Some(id);
-        self.nodes[node].suggest = Some(suggest);
+        self.nodes[node].suggest = Some(SuggestFn::Builtin(suggest));
+    }
+
+    /// 自定义补全由服务器向插件请求。 / Ask the server for plugin-provided suggestions.
+    pub fn suggest_with_plugin(&mut self, node: usize, tree: usize, entry: usize) {
+        self.nodes[node].suggestion = Some("minecraft:ask_server");
+        self.nodes[node].suggest = Some(SuggestFn::Plugin(tree, entry));
     }
 
     /// 官方 `CommandNode.canUse`。

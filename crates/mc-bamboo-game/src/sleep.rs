@@ -555,22 +555,26 @@ pub(crate) fn skip_night(
     // `ServerLevel.resetWeatherCycle`：`advance_weather` 为真且 `isRaining()`，
     // 和 `advance_time` 无关（字节码里是两个独立的条件）。
     if advance_weather && global.state().weather.is_raining() {
+        let previous = global.state().weather;
         let weather = &mut global.state_mut().weather;
         weather.rain_time = 0;
         weather.raining = false;
         weather.thunder_time = 0;
         weather.thundering = false;
+        crate::plugin::world_events::weather(global, previous);
     }
     // `ServerClockManager.moveToTimeMarker` 只在 `advance_time` 为真时执行；
     // 官方 `ServerLevel.tick` 在同一步之后才 `tickTime`（游戏时间 +1）。
     if !advance_time {
         return false;
     }
-    let next = wake_up_ticks(global.clocks()[0].1.total_ticks);
+    let previous = global.clocks()[0].1.total_ticks;
+    let next = wake_up_ticks(previous);
     global
         .clock_named_mut("minecraft:overworld")
         .expect("overworld clock")
         .set_total_ticks(next);
+    crate::plugin::world_events::time(global, mc_bamboo_core::DimId::Overworld, previous, next);
     true
 }
 

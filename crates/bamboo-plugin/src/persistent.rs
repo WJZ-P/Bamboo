@@ -148,12 +148,12 @@ impl Api {
         serde_json::from_slice(&bytes(|out| unsafe { f(target, out) })?)
             .map_err(|_| Status::INVALID)
     }
-    /// 复制目标格；显式写回前格内物品不受副本编辑影响。 / Take a detached copy of a slot.
+    /// 从玩家背包或方块容器取得独立的物品副本。 / Take a detached copy of a player or block container slot.
     pub fn copy_slot(self, target: abi::DataTarget, slot: i32) -> Result<ItemCopy, Status> {
         let f = self.0.item_from_slot.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(target, slot, out) }).map(ItemCopy)
     }
-    /// 覆盖目标格。 / Overwrite the destination slot with a complete copy.
+    /// 用完整副本覆盖玩家背包格或方块容器格。 / Overwrite a player or block container slot with a complete copy.
     pub fn write_slot(
         self,
         target: abi::DataTarget,
