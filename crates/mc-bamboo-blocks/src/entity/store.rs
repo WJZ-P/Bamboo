@@ -4410,6 +4410,26 @@ impl EntityStore {
     /// sides (a superset only reports extra events that the block-entity table
     /// filters); undelivered wake events split by chunk. Tick boundary only.
     pub fn split_off(&mut self, chunks: &BTreeSet<ChunkPos>, seeds: i64) -> Result<Self, Busy> {
+        self.split_chunks::<false>(chunks, seeds)
+    }
+
+    /// 命令借岛归还时，按根载具的区块拆骑乘组。刚挂上的乘客要等骑乘刻才移到座位。
+    ///
+    /// When returning borrowed islands, split riding groups by the root vehicle's
+    /// chunk. A newly mounted passenger has not ticked into its seat yet.
+    pub fn split_off_following_vehicles(
+        &mut self,
+        chunks: &BTreeSet<ChunkPos>,
+        seeds: i64,
+    ) -> Result<Self, Busy> {
+        self.split_chunks::<true>(chunks, seeds)
+    }
+
+    fn split_chunks<const FOLLOW_VEHICLES: bool>(
+        &mut self,
+        chunks: &BTreeSet<ChunkPos>,
+        seeds: i64,
+    ) -> Result<Self, Busy> {
         if !self.ready_to_move_chunks() {
             return Err(Busy);
         }
@@ -4423,11 +4443,18 @@ impl EntityStore {
             .flatten()
             .copied()
             .collect();
+        if FOLLOW_VEHICLES {
+            moved.retain(|&uid| {
+                self.public_at(uid)
+                    .and_then(|entity| entity.vehicle)
+                    .is_none_or(|vehicle| !self.index.contains_key(&vehicle))
+            });
+        }
         moved.sort_unstable();
-        // 载具和乘客必须去同一个岛：先按区块选出要走的，再沿 `vehicle` /
-        // `Passengers` 两边补全整组。任何一头落在要搬的区块里，整组都搬。
-        // Vehicles and riders must stay on one island: seed from the chunks, then
-        // close the set over both `vehicle` and `Passengers` links.
+        // 载具和乘客必须去同一个岛：从选出的实体沿 `vehicle` 和 `Passengers`
+        // 两边补全整组。
+        // Vehicles and riders must stay on one island: close the set over both
+        // `vehicle` and `Passengers` links.
         if !moved.is_empty() {
             let mut neighbours: BTreeMap<EntityUid, Vec<EntityUid>> = BTreeMap::new();
             let mut link = |a: EntityUid, b: EntityUid| {

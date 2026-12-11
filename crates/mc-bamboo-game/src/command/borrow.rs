@@ -397,13 +397,28 @@ impl Planner<'_> {
     }
 
     fn teleport(&mut self, parsed: &ParsedCommand, source: source::Source) {
-        self.selectors_in(parsed.arguments.iter().map(|(_, value)| value), source);
-        // 目标或目的地含非玩家实体时 `move_entity` 会改实体位置，`divide` 按实体
-        // 当前区块分实体：所有实体岛和它们位置的盒都要借进来（保守超集）。
-        // With non-player targets/destinations `move_entity` changes entity
-        // positions and `divide` splits by the new chunk: join every entity
-        // island and a box around each entity (a conservative superset).
-        if has_entity_target(parsed) {
+        let may_move_entity = has_entity_target(parsed)
+            || (parsed.get("targets").is_none()
+                && matches!(source.entity, Some(select::Target::World(_))));
+        for (name, value) in &parsed.arguments {
+            let Some(selector) = value.as_entity() else {
+                continue;
+            };
+            let candidates = self.note_candidates(source, selector);
+            if may_move_entity && name == "destination" {
+                // 目的地就算只有玩家，落点区块也必须和实体一起借进来。
+                // Borrow the landing chunk even when only players are at the destination.
+                self.set
+                    .extend(candidates.into_iter().filter_map(|candidate| {
+                        let dim = crate::island::dim_of(candidate.island);
+                        let chunk = BlockPos::containing(candidate.position).chunk();
+                        self.islands.island_of_chunk_in(dim, chunk)
+                    }));
+            }
+        }
+        // 实体按传送后的区块归还，连乘客可能经过的区块也要借进来。
+        // Entities are returned by their new chunks, including chunks their passengers may reach.
+        if may_move_entity {
             self.all_entity_islands();
             self.entity_position_boxes();
             if let Some(value) = parsed.get("location")

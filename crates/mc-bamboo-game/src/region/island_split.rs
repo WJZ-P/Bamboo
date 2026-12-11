@@ -367,6 +367,16 @@ impl Region {
         random: IslandRandom,
         skip: Option<IslandPart>,
     ) -> Result<Region, NotReady> {
+        self.split_island::<false>(chunks, players, random, skip)
+    }
+
+    fn split_island<const AFTER_COMMAND: bool>(
+        &mut self,
+        chunks: &BTreeSet<ChunkPos>,
+        players: &BTreeSet<PlayerId>,
+        random: IslandRandom,
+        skip: Option<IslandPart>,
+    ) -> Result<Region, NotReady> {
         assert!(self.chunks.is_loaded_mode(), "只有已加载模式能拆岛");
         if !self.ready_to_split_island() {
             return Err(NotReady);
@@ -495,9 +505,13 @@ impl Region {
         };
         lap("CommandBlocks");
         let mut entities = if moves(IslandPart::Entities) {
-            self.entities
-                .split_off(chunks, random.entity_seeds)
-                .unwrap_or_else(|_| unreachable!("前提已经检查过"))
+            let split = if AFTER_COMMAND {
+                self.entities
+                    .split_off_following_vehicles(chunks, random.entity_seeds)
+            } else {
+                self.entities.split_off(chunks, random.entity_seeds)
+            };
+            split.unwrap_or_else(|_| unreachable!("前提已经检查过"))
         } else {
             let mut empty = Entities::with_ids(self.entities.ids_handle().clone());
             empty.set_dimension(self.dim);
@@ -534,7 +548,16 @@ impl Region {
         // Both sides' players changed: every pair is judged afresh next tick.
         self.player_pairing.reset();
         let entity_tracking = if moves(IslandPart::EntityTracking) {
-            self.entity_tracking.split_off(&moved_entities, players)
+            if AFTER_COMMAND {
+                self.entity_tracking.split_off_after_command(
+                    &moved_entities,
+                    players,
+                    &self.entities,
+                    &mut self.links,
+                )
+            } else {
+                self.entity_tracking.split_off(&moved_entities, players)
+            }
         } else {
             crate::entity_tracking::EntityTracking::default()
         };
@@ -800,7 +823,7 @@ impl Region {
             profiler,
             plugins,
         } = identity;
-        let mut region = self.split_off_island(
+        let mut region = self.split_island::<true>(
             chunks,
             players,
             IslandRandom {
@@ -809,6 +832,7 @@ impl Region {
                 loot_sequences,
                 entity_seeds: 0,
             },
+            None,
         )?;
         region.entities.set_entity_seed_source(entity_seeds);
         region.profiler = profiler;

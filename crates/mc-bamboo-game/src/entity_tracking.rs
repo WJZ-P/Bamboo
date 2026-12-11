@@ -157,6 +157,57 @@ impl EntityTracking {
         entities: &BTreeSet<i32>,
         players: &BTreeSet<PlayerId>,
     ) -> Self {
+        self.split_off_with(entities, players, |_, seen_by, entity_moves| {
+            entity_moves || (!seen_by.is_empty() && seen_by.is_subset(players))
+        })
+    }
+
+    /// 命令可以在观察者重算前把活实体搬过切口。拆链路前解除跨边配对，追踪基准跟实体走。
+    ///
+    /// A command can move a live entity across the cut before pairing runs.
+    /// Remove cross-cut viewers while both sides' links are available, keeping
+    /// the sync baseline with the entity.
+    pub(crate) fn split_off_after_command(
+        &mut self,
+        entities: &BTreeSet<i32>,
+        players: &BTreeSet<PlayerId>,
+        remaining: &mc_bamboo_blocks::entity::EntityStore,
+        links: &mut Links,
+    ) -> Self {
+        let mut frames = std::mem::take(&mut self.frames);
+        let out = self.split_off_with(entities, players, |id, seen_by, moves| {
+            let aligned = if moves {
+                seen_by.is_subset(players)
+            } else {
+                seen_by.is_disjoint(players)
+            };
+            if aligned {
+                return moves;
+            }
+            if !moves && remaining.public_at(id).is_none() {
+                return seen_by.is_subset(players);
+            }
+            frames.clear();
+            append_frames(&mut frames, &RemoveEntities { entity_ids: &[id] });
+            seen_by.retain(|viewer| {
+                let stays_with_entity = players.contains(viewer) == moves;
+                if !stays_with_entity {
+                    links.send_frames(*viewer, &frames);
+                }
+                stays_with_entity
+            });
+            moves
+        });
+        self.frames = frames;
+        out
+    }
+
+    fn split_off_with(
+        &mut self,
+        entities: &BTreeSet<i32>,
+        players: &BTreeSet<PlayerId>,
+        mut assign: impl FnMut(i32, &mut BTreeSet<PlayerId>, bool) -> bool,
+    ) -> Self {
         let mut out = Self::default();
         // 两边的玩家都变了：下一刻每个实体都和每名玩家重新判定一遍。
         // Both sides' players changed: next tick every pair is judged afresh.
@@ -167,10 +218,9 @@ impl EntityTracking {
         // table (pairings exist only near players, independent of island size).
         let going: Vec<i32> = self
             .tracked
-            .iter()
-            .filter(|(id, entry)| {
-                let moves = entities.contains(id)
-                    || (!entry.seen_by.is_empty() && entry.seen_by.is_subset(players));
+            .iter_mut()
+            .filter_map(|(&id, entry)| {
+                let moves = assign(id, &mut entry.seen_by, entities.contains(&id));
                 debug_assert!(
                     if moves {
                         entry.seen_by.is_subset(players)
@@ -179,9 +229,8 @@ impl EntityTracking {
                     },
                     "实体 {id} 的观察者跨了两个岛"
                 );
-                moves
+                moves.then_some(id)
             })
-            .map(|(&id, _)| id)
             .collect();
         for id in going {
             let entry = self.tracked.remove(&id).expect("刚看过");
