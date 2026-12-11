@@ -366,6 +366,15 @@ pub struct FullConfig {
     /// `normal_config` / `ominous_config` 的原始标签（可能是注册表引用）。
     pub normal_raw: Option<Tag>,
     pub ominous_raw: Option<Tag>,
+    /// 还有没解析的注册表引用。官方读档时按世界的 `trial_spawner` 表解析；这里读档的线程
+    /// 不一定绑着这个世界，所以留到方块实体第一次在世界线程上跑时
+    /// （[`FullConfig::resolve_references`]）。
+    ///
+    /// Registry references still unresolved. The official server resolves them against the
+    /// world's `trial_spawner` table while loading; the loading thread here is not always bound to
+    /// the world, so it waits until the block entity first runs on a world thread
+    /// ([`FullConfig::resolve_references`]).
+    pub pending_references: bool,
 }
 
 impl Default for FullConfig {
@@ -377,6 +386,7 @@ impl Default for FullConfig {
             required_player_range: DEFAULT_REQUIRED_PLAYER_RANGE,
             normal_raw: None,
             ominous_raw: None,
+            pending_references: false,
         }
     }
 }
@@ -394,6 +404,9 @@ impl FullConfig {
         if let Some(raw) = &out.ominous_raw {
             out.ominous = Config::read(raw);
         }
+        out.pending_references = [&out.normal_raw, &out.ominous_raw]
+            .into_iter()
+            .any(|raw| matches!(raw, Some(Tag::String(_))));
         out.target_cooldown_length = tag::int_or(tag, "target_cooldown_length", 36_000).max(0);
         out.required_player_range = tag::int_or(tag, "required_player_range", 14).clamp(1, 128);
         out
@@ -431,6 +444,45 @@ impl FullConfig {
             );
         }
         out
+    }
+
+    /// 按当前世界的 `trial_spawner` 表解析 `normal_config` / `ominous_config` 里的注册表引用
+    /// （官方 `RegistryFileCodec`）。存档仍写引用。有一个引用在本世界找不到时，官方整个
+    /// `FullConfig` 解码失败、退回 `FullConfig.DEFAULT`，这里同样。
+    ///
+    /// Resolve the registry references in `normal_config` / `ominous_config` against the bound
+    /// world's `trial_spawner` table (official `RegistryFileCodec`). Saves still write the
+    /// references. When one reference is missing from this world the official `FullConfig` fails to
+    /// decode and falls back to `FullConfig.DEFAULT`, and so does this.
+    pub fn resolve_references(&mut self) {
+        if !self.pending_references {
+            return;
+        }
+        self.pending_references = false;
+        let resolve = |raw: &Option<Tag>| -> Option<Option<Config>> {
+            let Some(Tag::String(key)) = raw else {
+                return Some(None);
+            };
+            let key = if key.contains(':') {
+                std::borrow::Cow::Borrowed(key.as_str())
+            } else {
+                std::borrow::Cow::Owned(format!("minecraft:{key}"))
+            };
+            let text = mc_bamboo_data::keyed::trial_spawner(&key)?;
+            let tag = mc_bamboo_nbt::json::json_text_to_tag(&text)?;
+            Some(Some(Config::read(&tag)))
+        };
+        match (resolve(&self.normal_raw), resolve(&self.ominous_raw)) {
+            (Some(normal), Some(ominous)) => {
+                if let Some(normal) = normal {
+                    self.normal = normal;
+                }
+                if let Some(ominous) = ominous {
+                    self.ominous = ominous;
+                }
+            }
+            _ => *self = Self::default(),
+        }
     }
 
     pub fn active(&self, ominous: bool) -> &Config {
@@ -1112,6 +1164,7 @@ impl TrialSpawnerBlockEntity {
     /// `TrialSpawner.overrideEntityToSpawn(type)` (a spawn egg): reset this round and make both
     /// configs spawn only `entity_id`. The caller writes the `inactive` block state.
     pub fn override_entity_to_spawn(&mut self, entity_id: &str) {
+        self.spawner.config.resolve_references();
         self.spawner.data.reset();
         self.spawner.config.override_entity(entity_id);
     }
@@ -1123,6 +1176,7 @@ impl crate::BlockEntity for TrialSpawnerBlockEntity {
     }
 
     fn tick(&mut self, world: &mut crate::World) {
+        self.spawner.config.resolve_references();
         // 官方 `tickServer` 每刻从方块状态读回 `state`，`ominous` 由调用方传入。
         let block = world.block_state(self.pos);
         self.spawner.state = block.get(TRIAL_SPAWNER_STATE);
@@ -1854,6 +1908,67 @@ mod tests {
         assert!(field(&spawner.update_tag(), "next_mob_spawns_at").is_none());
         // 默认值不写进存档。
         assert!(TrialSpawner::default().additional().is_empty());
+    }
+
+    /// 原版试炼室里的刷怪笼存的是 `trial_spawner` 注册表引用：解析后数值和刷怪表照
+    /// `data/minecraft/trial_spawner/trial_chamber/breeze/*.json`，存档仍写引用；引用找不到时
+    /// 官方整个 `FullConfig` 退回默认，存档里什么都不写。
+    ///
+    /// Spawners in vanilla trial chambers store `trial_spawner` registry references: once resolved
+    /// the numbers and spawn list follow `data/minecraft/trial_spawner/trial_chamber/breeze/*.json`
+    /// and saves still write the references; when a reference is missing the official `FullConfig`
+    /// falls back to the default and nothing is saved.
+    #[test]
+    fn registry_references_resolve_through_the_trial_spawner_table() {
+        let tag = Tag::Compound(vec![
+            (
+                "normal_config".to_owned(),
+                Tag::String("minecraft:trial_chamber/breeze/normal".to_owned()),
+            ),
+            (
+                "ominous_config".to_owned(),
+                Tag::String("trial_chamber/breeze/ominous".to_owned()),
+            ),
+            ("required_player_range".to_owned(), Tag::Int(9)),
+        ]);
+        let mut config = FullConfig::read(&tag);
+        assert!(config.pending_references);
+        assert!(config.normal.spawn_potentials.is_empty());
+        config.resolve_references();
+        assert!(!config.pending_references);
+        assert_eq!(config.normal.total_mobs, 2.0);
+        assert_eq!(config.normal.simultaneous_mobs, 1.0);
+        assert_eq!(config.normal.ticks_between_spawn, 20);
+        assert_eq!(config.normal.spawn_potentials.len(), 1);
+        assert_eq!(
+            config.normal.spawn_potentials[0].data,
+            spawn_data("minecraft:breeze")
+        );
+        assert_eq!(config.ominous.total_mobs, 4.0);
+        assert_eq!(config.ominous.loot_tables_to_eject.len(), 2);
+        assert_eq!(config.required_player_range, 9);
+        let written = Tag::Compound(config.write());
+        assert_eq!(
+            field(&written, "normal_config"),
+            Some(&Tag::String(
+                "minecraft:trial_chamber/breeze/normal".to_owned()
+            ))
+        );
+
+        let mut missing = FullConfig::read(&Tag::Compound(vec![
+            (
+                "normal_config".to_owned(),
+                Tag::String("minecraft:trial_chamber/breeze/normal".to_owned()),
+            ),
+            (
+                "ominous_config".to_owned(),
+                Tag::String("probe:absent".to_owned()),
+            ),
+            ("required_player_range".to_owned(), Tag::Int(9)),
+        ]));
+        missing.resolve_references();
+        assert_eq!(missing, FullConfig::default());
+        assert!(missing.write().is_empty());
     }
 
     #[test]

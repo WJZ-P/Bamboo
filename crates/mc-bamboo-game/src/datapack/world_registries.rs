@@ -717,6 +717,19 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 tables.keyed.push(KeyedTable::new(table.name, keys, data));
                 changed.push((table.name, decoded.entries));
             }
+            mc_bamboo_data::keyed::TRIAL_SPAWNER => {
+                // 只在服务端用：不进配置帧。
+                // Server only: nothing goes into the configuration frames.
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    keyed::trial_spawner(value).map(|()| (value.to_string(), Tag::Byte(0)))
+                });
+                let (keys, texts) = decoded.values.into_iter().unzip();
+                tables.keyed.push(KeyedTable::new(
+                    table.name,
+                    keys,
+                    KeyedData::TrialSpawners(texts),
+                ));
+            }
             "minecraft:villager_trade" => {
                 let layer = trade_layer(table.name, &files, &mut errors, |key, text| {
                     let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -750,7 +763,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
         ));
     }
     let trades = trades.map(Arc::new);
-    if changed.is_empty() {
+    if changed.is_empty() && tables.is_core() {
         return Ok(Loaded {
             world: None,
             unsupported,

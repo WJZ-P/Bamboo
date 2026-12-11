@@ -53,7 +53,7 @@
 
 加载结果随数据代保存，`/reload` 沿用上一代的同一份。运行中启用的包里若有启动表文件，要到下次打开世界才生效；这时可选标签成员引用的新键查不到，按可选成员跳过。
 
-目前有 22 张表按包的内容生效，称为接入表。
+目前有 25 张表按包的内容生效，称为接入表。其中 22 张同步给客户端，`villager_trade`、`trade_set`、`trial_spawner` 只在服务端用，不进配置帧。
 
 | 表 | 服务端读者 |
 |---|---|
@@ -64,6 +64,8 @@
 | `banner_pattern`、`decorated_pot_pattern`、`trim_pattern`、`trim_material`、`dialog` | 只按键使用：织布机的可选图案（按标签）、不祥旗帜写死的图案、锻造配方的纹饰和配方展示、纹饰材料物品的默认组件、`/dialog show` 和文本点击事件里的对话框；对话框能引用同一批里的新对话框和包里的对话框标签 |
 | `damage_type` | 伤害事件和谓词里的 ID；难度缩放（`scaling`）、饥饿消耗、玩家受伤声（`effects`）、死亡消息的 `message_id` 和分支。包新加的类型没有服务端行为，`/damage` 用它时按 `generic` 结算 |
 | `jukebox_song`、`instrument` | 唱片机的比较器输出和 1010 事件里的歌曲 ID、山羊角的吹奏时长、听距、耐久消耗和音效、`set_instrument` 战利品函数 |
+| `villager_trade`、`trade_set`（服务端） | 村民和流浪商人按交易集抽交易；交易集的 `trades` 按这一代的 `tags/villager_trade` 展开，标签随 `/reload` 换，交易和交易集不换 |
+| `trial_spawner`（服务端） | 试炼刷怪笼 `normal_config` / `ominous_config` 里的注册表引用，在方块实体第一次运行时按本世界的表解析；引用找不到时整份配置退回默认（官方 `FullConfig.DEFAULT`） |
 
 物品默认组件（唱片的 `jukebox_playable`、纹饰材料的 `provides_trim_material`、山羊角的 `instrument`）是按核心编号生成的。官方在开世界时按键把它们绑到这个世界的注册表；这里在读这三个组件的地方按键把核心 ID 换成本世界的 ID，核心条目被过滤器藏掉时当作没有这个组件。
 

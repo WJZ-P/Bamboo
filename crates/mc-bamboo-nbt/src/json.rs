@@ -44,6 +44,15 @@ pub fn json_to_tag(value: &Value) -> Tag {
     }
 }
 
+/// 解析一段 JSON 文本再按 [`json_to_tag`] 转成 NBT；不是合法 JSON 时是 `None`。
+///
+/// Parse JSON text and convert it with [`json_to_tag`]; `None` when the text is not valid JSON.
+pub fn json_text_to_tag(text: &str) -> Option<Tag> {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .map(|value| json_to_tag(&value))
+}
+
 fn number_to_tag(number: &Number) -> Tag {
     if let Some(value) = number.as_i64() {
         return integer_tag(value);

@@ -313,3 +313,79 @@ pub(super) fn dialog(value: &Value) -> Result<(Content, Tag), String> {
         .map(|tag| (Content::Keys, tag))
         .map_err(|error| error.to_string())
 }
+
+/// 官方 `TrialSpawnerConfig.DIRECT_CODEC`：九个可选字段（`spawn_range` 在 1 到 128，四个人数
+/// 不小于 0，`ticks_between_spawn` 不小于 0，两张带权列表和一个战利品表键）。服务端存原文，
+/// 刷怪笼用到时再按 NBT 读。
+///
+/// Official `TrialSpawnerConfig.DIRECT_CODEC`: nine optional fields (`spawn_range` from 1 to 128,
+/// the four mob counts at least 0, `ticks_between_spawn` at least 0, two weighted lists and a loot
+/// table key). The server keeps the text and a spawner reads it as NBT when it needs it.
+pub(super) fn trial_spawner(value: &Value) -> Result<(), String> {
+    let fields = object(value, "trial spawner config")?;
+    let ranged = |name: &str, min: i32, max: i32| -> Result<(), String> {
+        if fields.contains_key(name) {
+            let value = int(fields.get(name), name)?;
+            if !(min..=max).contains(&value) {
+                return Err(format!(
+                    "{name}: Value {value} outside of range [{min}:{max}]"
+                ));
+            }
+        }
+        Ok(())
+    };
+    ranged("spawn_range", 1, 128)?;
+    ranged("ticks_between_spawn", 0, i32::MAX)?;
+    for name in [
+        "total_mobs",
+        "simultaneous_mobs",
+        "total_mobs_added_per_player",
+        "simultaneous_mobs_added_per_player",
+    ] {
+        if fields.contains_key(name) {
+            non_negative(fields, name)?;
+        }
+    }
+    // `WeightedList.codec`：每条是 `{data, weight}`，权重是非负整数。
+    // `WeightedList.codec`: each entry is `{data, weight}` with a non-negative integer weight.
+    let weighted =
+        |name: &str, data: &dyn Fn(&Value) -> Result<(), String>| -> Result<(), String> {
+            let Some(list) = fields.get(name) else {
+                return Ok(());
+            };
+            let entries = list
+                .as_array()
+                .ok_or_else(|| format!("{name}: Not a list: {list}"))?;
+            for entry in entries {
+                let entry = object(entry, name)?;
+                data(
+                    entry
+                        .get("data")
+                        .ok_or_else(|| format!("{name}: No key data"))?,
+                )?;
+                let weight = int(entry.get("weight"), "weight")?;
+                if weight < 0 {
+                    return Err(format!("{name}: Value must be non-negative: {weight}"));
+                }
+            }
+            Ok(())
+        };
+    // `SpawnData.CODEC`：`entity` 必须是复合标签，`custom_spawn_rules` 和 `equipment` 可选。
+    // `SpawnData.CODEC`: `entity` must be a compound; `custom_spawn_rules` and `equipment` are
+    // optional.
+    weighted("spawn_potentials", &|data| {
+        let data = object(data, "spawn data")?;
+        let entity = data.get("entity").ok_or("No key entity")?;
+        object(entity, "entity").map(drop)
+    })?;
+    weighted("loot_tables_to_eject", &|data| {
+        identifier(Some(data), "loot table").map(drop)
+    })?;
+    if fields.contains_key("items_to_drop_when_ominous") {
+        identifier(
+            fields.get("items_to_drop_when_ominous"),
+            "items_to_drop_when_ominous",
+        )?;
+    }
+    Ok(())
+}

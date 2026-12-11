@@ -1194,3 +1194,83 @@ fn the_registry_probe_fixture_loads_every_wired_table() {
         );
     }
 }
+
+/// 包覆盖原版试炼刷怪笼配置、再加一份新的：这张表只在服务端用，配置帧和核心相同；绑定这个
+/// 世界后，原版试炼室刷怪笼里的引用按包的定义解析，新的键也能用。不合官方 codec 的定义让
+/// 世界打不开。
+///
+/// A pack overrides a vanilla trial spawner config and adds one: the table is server only, so the
+/// configuration frames equal core; with the world bound the references in vanilla trial chamber
+/// spawners resolve to the pack's definitions and the new key works too. A definition the official
+/// codec rejects keeps the world from opening.
+#[test]
+fn trial_spawner_packs_drive_spawner_references_in_the_bound_world() {
+    use mc_bamboo_blocks::behaviour::trial_spawner::FullConfig;
+
+    let packs = Packs::new("trial-spawner");
+    packs.pack("trial");
+    packs.write(
+        "trial/data/minecraft/trial_spawner/trial_chamber/breeze/normal.json",
+        r#"{"total_mobs":9.0,"spawn_range":7,"spawn_potentials":[{"data":{"entity":{"id":"minecraft:zombie"}},"weight":2}]}"#,
+    );
+    packs.write(
+        "trial/data/probe/trial_spawner/custom.json",
+        r#"{"simultaneous_mobs":5,"ticks_between_spawn":3}"#,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/trial"]))
+        .unwrap()
+        .world
+        .unwrap();
+    // 配置帧逐张和核心帧相同。
+    // Every configuration frame equals the core one.
+    let core: Vec<u8> = SYNCED_REGISTRIES
+        .iter()
+        .flat_map(|registry| core_frame(registry.name, true).iter().copied())
+        .collect();
+    assert_eq!(world.frames.frames(false), core.as_slice());
+    let registries = mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables)
+        .unwrap()
+        .unwrap();
+    let data = mc_bamboo_data::WorldData {
+        tags: std::sync::Arc::clone(mc_bamboo_data::TagSet::built_in()),
+        registries: Some(std::sync::Arc::new(registries)),
+    };
+    let reference = |normal: &str| {
+        Tag::Compound(vec![(
+            "normal_config".to_owned(),
+            Tag::String(normal.to_owned()),
+        )])
+    };
+    {
+        let _bound = data.bind();
+        let mut breeze = FullConfig::read(&reference("minecraft:trial_chamber/breeze/normal"));
+        breeze.resolve_references();
+        assert_eq!(breeze.normal.total_mobs, 9.0);
+        assert_eq!(breeze.normal.spawn_range, 7);
+        assert_eq!(breeze.normal.spawn_potentials.len(), 1);
+        assert_eq!(breeze.normal.spawn_potentials[0].weight, 2);
+        let mut custom = FullConfig::read(&reference("probe:custom"));
+        custom.resolve_references();
+        assert_eq!(custom.normal.simultaneous_mobs, 5.0);
+        assert_eq!(custom.normal.ticks_between_spawn, 3);
+        // 没被覆盖的原版配置照旧。
+        // Vanilla configs left alone are unchanged.
+        let mut stray = FullConfig::read(&reference("minecraft:trial_chamber/ranged/stray/normal"));
+        stray.resolve_references();
+        assert_eq!(stray.normal.spawn_potentials.len(), 1);
+    }
+
+    packs.write(
+        "trial/data/probe/trial_spawner/broken.json",
+        r#"{"spawn_range":0}"#,
+    );
+    let Err(error) = load(&packs.resources(&["vanilla", "file/trial"])) else {
+        panic!("the world must not open");
+    };
+    let error = error.to_string();
+    assert!(
+        error.contains("minecraft:trial_spawner probe:broken")
+            && error.contains("spawn_range: Value 0 outside of range [1:128]"),
+        "{error}"
+    );
+}

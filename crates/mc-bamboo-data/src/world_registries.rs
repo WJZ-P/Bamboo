@@ -68,6 +68,7 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:trim_pattern",
     "minecraft:villager_trade",
     "minecraft:trade_set",
+    "minecraft:trial_spawner",
 ];
 
 /// 聊天装饰里的一个参数（官方 `ChatTypeDecoration.Parameter`）。

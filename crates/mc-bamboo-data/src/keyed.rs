@@ -51,6 +51,12 @@ pub const JUKEBOX_SONG: &str = "minecraft:jukebox_song";
 pub const TRIM_MATERIAL: &str = "minecraft:trim_material";
 /// `minecraft:trim_pattern`。
 pub const TRIM_PATTERN: &str = "minecraft:trim_pattern";
+/// `minecraft:trial_spawner`：试炼刷怪笼配置。只在服务端用，不同步给客户端，所以不在
+/// [`KEYED_TABLES`] 里。
+///
+/// `minecraft:trial_spawner`: trial spawner configs. Server only and never synced, so not in
+/// [`KEYED_TABLES`].
+pub const TRIAL_SPAWNER: &str = "minecraft:trial_spawner";
 
 /// 一张唱片里服务端用的字段（官方 `JukeboxSong`）。
 ///
@@ -138,6 +144,9 @@ pub enum KeyedData {
     Songs(Vec<Song>),
     Instruments(Vec<Instrument>),
     DamageTypes(Vec<DamageType>),
+    /// 试炼刷怪笼配置的 JSON 原文（已按官方 `DIRECT_CODEC` 校验）。
+    /// The JSON text of trial spawner configs (checked with the official `DIRECT_CODEC`).
+    TrialSpawners(Vec<String>),
 }
 
 /// 一张与核心不同的按键表：本世界的键（下标是线上 ID）、核心 ID 到本世界 ID 的映射和内容。
@@ -296,6 +305,30 @@ pub fn with_damage_type<R>(key: &str, read: impl FnOnce(&DamageType) -> R) -> Op
     };
     let index = table.keys.iter().position(|entry| entry == key)?;
     types.get(index).map(read)
+}
+
+/// 当前世界里一份试炼刷怪笼配置的 JSON 原文（官方 `TrialSpawnerConfig.CODEC` 按键解析注册表
+/// 引用）；本世界没有这个键时是 `None`。
+///
+/// The JSON text of one trial spawner config in the bound world (official
+/// `TrialSpawnerConfig.CODEC` resolves registry references by key); `None` when this world lacks
+/// the key.
+pub fn trial_spawner(key: &str) -> Option<Cow<'static, str>> {
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(TRIAL_SPAWNER)
+    {
+        let KeyedData::TrialSpawners(texts) = &table.data else {
+            return None;
+        };
+        let index = table.keys.iter().position(|entry| entry == key)?;
+        return texts.get(index).map(|text| Cow::Owned(text.clone()));
+    }
+    let (namespace, path) = key.split_once(':')?;
+    let file = format!("{namespace}/trial_spawner/{path}.json");
+    crate::world_registries::CORE_FILES
+        .iter()
+        .find(|(name, _)| *name == file)
+        .map(|(_, text)| Cow::Borrowed(*text))
 }
 
 /// 当前世界里这张表是否和核心不同。
