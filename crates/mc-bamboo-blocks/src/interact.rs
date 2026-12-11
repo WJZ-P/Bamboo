@@ -869,6 +869,7 @@ pub fn run_block_entity_tick(level: &mut dyn Level, ticks: &mut BlockTicks) -> O
     // not register a crafter ticker, and its settle uses `run_scheduled_ticks`, so only this
     // phase decrements the countdown.
     crate::crafter::tick_crafting_clocks(&mut world);
+    crate::block_container::tick_jukeboxes(&mut world);
     outcome_from(world, InteractionResult::Pass, false)
 }
 
@@ -896,6 +897,7 @@ pub fn run_block_entity_tick_with_cache(
     }
     let mut world = World::new(level, ticks);
     crate::crafter::tick_crafting_clocks(&mut world);
+    crate::block_container::tick_jukeboxes(&mut world);
     let mut effects = effects;
     effects.extend(world.drain_effects());
     Outcome {

@@ -1632,6 +1632,17 @@ impl LevelSideState for Recording<'_> {
         self.level.set_jukebox_playing(pos, playing);
     }
 
+    fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        let value = self.level.playing_jukeboxes();
+        self.read(None, K_REDSTONE, (12_u8, &value));
+        value
+    }
+
+    fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        self.redstone_write(Some(pos), 13, (13_u8, ticks));
+        self.level.set_jukebox_ticks(pos, ticks);
+    }
+
     fn crafter_disabled(&self, pos: BlockPos) -> u16 {
         let value = self.level.crafter_disabled(pos);
         self.read(Some(pos), K_REDSTONE, (3_u8, value));

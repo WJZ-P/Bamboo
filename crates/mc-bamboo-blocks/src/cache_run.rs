@@ -154,7 +154,7 @@ fn guard_value(
     Some(hash)
 }
 
-/// `K_REDSTONE` 的 12 个子标签各自按录制时的值形状重算。
+/// `K_REDSTONE` 的子标签各自按录制时的值形状重算；12、13（唱片机计时表）不重算。
 fn redstone_guard_value(level: &dyn Level, pos: Option<BlockPos>, sub: u8) -> Option<u64> {
     use crate::recording::stable_hash;
     let pos = pos?;

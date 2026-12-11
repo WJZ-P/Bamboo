@@ -370,11 +370,24 @@ pub(crate) fn encode_block_entity(
         world_pos,
         name,
         &parts.redstone().archive_entries(),
-        redstone_facts(name, world_pos, parts, chunk, raw),
+        redstone_facts(name, world_pos, parts, chunk),
     )
     .map_err(|e| Error::Blocks(e.0))?
     {
         entry.put(&key, value);
+    }
+    // 唱片机不在放（放完了、或者唱片放不出歌）时 `saveAdditional` 不写计时，读盘带来的旧值也去掉。
+    // A jukebox that is not playing (song over, or a disc without a song) writes no timer in
+    // `saveAdditional`; drop the stale disk value too.
+    if name == "minecraft:jukebox"
+        && !parts
+            .redstone()
+            .archive_entries()
+            .jukebox_playing
+            .iter()
+            .any(|(at, _)| *at == world_pos)
+    {
+        drop_key(&mut entry, "ticks_since_song_started");
     }
     Ok(entry)
 }
@@ -1139,7 +1152,6 @@ fn redstone_facts(
     pos: BlockPos,
     parts: &impl BlockEntityParts,
     chunk: ChunkPos,
-    raw: Option<&Tag>,
 ) -> RedstoneFacts {
     let (x, y, z) = local_of(chunk, pos);
     let state = BlockState(parts.chunk().block(x, y, z));
@@ -1147,21 +1159,9 @@ fn redstone_facts(
         .container(pos)
         .and_then(|game| game.slots.first())
         .is_some_and(|stack| !stack.is_empty());
-    // 唱片机没有运行时进度表：读盘的 `ticks_since_song_started` 交给红石键写回，
-    // 免得被新方块实体的 0 盖掉；没有读盘条目时才按新建写 0。
-    // The jukebox has no runtime progress table: keep the disk ticks when present,
-    // defaulting to 0 only for a freshly generated block entity.
-    let song_ticks = raw
-        .and_then(|tag| field(tag, "ticks_since_song_started"))
-        .and_then(|tag| match tag {
-            Tag::Long(value) => Some(*value),
-            Tag::Int(value) => Some(i64::from(*value)),
-            _ => None,
-        });
     RedstoneFacts {
         jukebox_has_record: id == "minecraft:jukebox" && has_record,
         crafter_triggered: id == "minecraft:crafter" && state.try_get(TRIGGERED) == Some(true),
-        song_ticks,
     }
 }
 

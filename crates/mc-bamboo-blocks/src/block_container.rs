@@ -252,12 +252,102 @@ fn apply_jukebox(world: &mut World, pos: BlockPos) {
         }
         on_jukebox_song_changed(world.block_state(pos), world, pos);
     } else if was_playing {
-        world.set_jukebox_playing(pos, false);
-        block_event(world, pos, crate::game_event::GameEvent::JukeboxStopPlay);
-        // `JukeboxSongPlayer.stop`：正在放才报 1011，然后 `onSongChanged`。
-        // `JukeboxSongPlayer.stop`: 1011 only while a song is playing, then `onSongChanged`.
-        world.level_event(1011, pos, 0);
-        on_jukebox_song_changed(world.block_state(pos), world, pos);
+        stop_jukebox(world, pos);
+    }
+}
+
+/// `JukeboxSongPlayer.stop`（调用方已确认在放）：清掉歌和计时，无源发 `JUKEBOX_STOP_PLAY`，
+/// 报 1011，然后 `onSongChanged`。
+///
+/// `JukeboxSongPlayer.stop` (the caller has checked it is playing): clear the song and timer,
+/// emit a sourceless `JUKEBOX_STOP_PLAY`, report 1011, then `onSongChanged`.
+fn stop_jukebox(world: &mut World, pos: BlockPos) {
+    world.set_jukebox_playing(pos, false);
+    block_event(world, pos, crate::game_event::GameEvent::JukeboxStopPlay);
+    world.level_event(1011, pos, 0);
+    on_jukebox_song_changed(world.block_state(pos), world, pos);
+}
+
+/// `JukeboxSong.lengthInTicks`：`Mth.ceil(lengthInSeconds * 20F)`；这件东西不带歌时是 `None`。
+///
+/// `JukeboxSong.lengthInTicks`: `Mth.ceil(lengthInSeconds * 20F)`; `None` for a stack without
+/// a song.
+fn jukebox_song_length(stack: &ItemStack) -> Option<i64> {
+    let patch = stack.patch();
+    let seconds = match defaults::resolve(stack.item, &patch, kinds::JUKEBOX_PLAYABLE) {
+        Some(ComponentValue::JukeboxPlayable(Holder::Id(id))) => {
+            jukebox_songs::get(*id)?.length_in_seconds
+        }
+        Some(ComponentValue::JukeboxPlayable(Holder::Inline(song))) => song.length_in_seconds,
+        _ => return None,
+    };
+    Some(i64::from(mc_bamboo_core::mth::ceil(f64::from(
+        seconds * 20.0,
+    ))))
+}
+
+/// `JukeboxBlockEntity.tick` → `JukeboxSongPlayer.tick`：放够 `lengthInTicks + 20` 刻就
+/// `stop`；否则每逢计时是 20 的倍数在方块中心发 `JUKEBOX_PLAY`（上下文是方块状态），在
+/// 方块底面中心往上 1.2 格发一枚音符粒子（颜色取世界随机源的 `nextInt(4) / 24`），然后
+/// 计时加一。
+///
+/// 只有 `has_record` 的唱片机有 ticker；和合成器一样，区块不能 tick 或在世界边界外时整刻
+/// 不跑。多台同时在放时按位置先后跑，官方按方块实体加进 ticker 表的先后，只影响音符颜色
+/// 取数的先后。
+///
+/// `JukeboxBlockEntity.tick` → `JukeboxSongPlayer.tick`: once `lengthInTicks + 20` ticks have
+/// passed the song `stop`s; otherwise, whenever the timer is a multiple of 20, emit
+/// `JUKEBOX_PLAY` at the block centre (with the block state as context) and send one note
+/// particle 1.2 above the bottom centre (colour from the world random's `nextInt(4) / 24`),
+/// then advance the timer. Only a jukebox with `has_record` has a ticker; like the crafter's
+/// it is skipped while the chunk cannot tick or the block is outside the world border.
+/// Several playing jukeboxes run in position order, while vanilla follows the order their
+/// block entities joined the ticker list; that only changes which note colour each draws.
+pub(crate) fn tick_jukeboxes(world: &mut World) {
+    let playing = world.playing_jukeboxes();
+    if playing.is_empty() {
+        return;
+    }
+    let border = world.world_border().block_box();
+    for (pos, ticks) in playing {
+        if !world.chunk_ticks_blocks(pos.chunk()) || !border.contains(pos) {
+            continue;
+        }
+        let state = world.block_state(pos);
+        if !state.is_a(BlockAncestor::JukeboxBlock)
+            || !state.get(HAS_RECORD)
+            || !world.is_jukebox_playing(pos)
+        {
+            continue;
+        }
+        let stack = world
+            .slots_at(pos)
+            .into_iter()
+            .next()
+            .unwrap_or_else(ItemStack::empty);
+        let Some(length) = jukebox_song_length(&stack) else {
+            continue;
+        };
+        if ticks >= length + 20 {
+            stop_jukebox(world, pos);
+            continue;
+        }
+        if ticks % 20 == 0 {
+            block_event(world, pos, crate::game_event::GameEvent::JukeboxPlay);
+            let note = world.random().next_int(4) as f32 / 24.0;
+            world.push_effect(crate::Effect::Particles {
+                particle: mc_bamboo_data::registries::particle_type::NOTE,
+                position: mc_bamboo_core::Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + f64::from(1.2_f32),
+                    f64::from(pos.z) + 0.5,
+                ),
+                offset: mc_bamboo_core::Vec3::new(f64::from(note), 0.0, 0.0),
+                speed: 1.0,
+                count: 0,
+            });
+        }
+        world.set_jukebox_ticks(pos, ticks + 1);
     }
 }
 
@@ -798,6 +888,103 @@ mod tests {
             jukebox.analog_output_signal(&world, below, Direction::Up),
             2
         );
+    }
+
+    /// `JukeboxSongPlayer.tick`：计时是 20 的倍数时发 `JUKEBOX_PLAY` 和一枚音符粒子，然后计时
+    /// 加一；13 号唱片 178 秒，`lengthInTicks` 3560，到 3580 刻那一下 `stop`：发
+    /// `JUKEBOX_STOP_PLAY` 和 1011，不再在放，红石信号回到 0，比较器仍读唱片的 1。
+    ///
+    /// `JukeboxSongPlayer.tick`: a timer at a multiple of 20 emits `JUKEBOX_PLAY` and one note
+    /// particle, then advances; disc 13 lasts 178 s (`lengthInTicks` 3560), so the tick at 3580
+    /// `stop`s: `JUKEBOX_STOP_PLAY` and 1011, no longer playing, redstone back to 0, while the
+    /// comparator still reads the disc's 1.
+    #[test]
+    fn a_playing_jukebox_ticks_and_stops_when_the_song_ends() {
+        use crate::game_event::GameEvent;
+        let mut level = TestLevel::new();
+        level.set(POS, BlockState(blocks::JUKEBOX).with(HAS_RECORD, true));
+        level.set_container(POS, vec![ItemStack::new(items::MUSIC_DISC_13, 1)]);
+        level.set_jukebox_playing(POS, true);
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::new();
+
+        let mut world = World::new(&mut level, &mut ticks);
+        tick_jukeboxes(&mut world);
+        let effects = world.drain_effects();
+        assert_eq!(world.playing_jukeboxes(), vec![(POS, 1)]);
+        let note = effects.iter().find_map(|effect| match effect {
+            crate::Effect::Particles {
+                particle,
+                position,
+                offset,
+                speed,
+                count,
+            } => Some((*particle, *position, *offset, *speed, *count)),
+            _ => None,
+        });
+        let (particle, position, offset, speed, count) = note.expect("音符粒子");
+        assert_eq!(particle, mc_bamboo_data::registries::particle_type::NOTE);
+        assert_eq!(
+            position,
+            mc_bamboo_core::Vec3::new(
+                f64::from(POS.x) + 0.5,
+                f64::from(POS.y) + f64::from(1.2_f32),
+                f64::from(POS.z) + 0.5
+            )
+        );
+        assert!([0.0, 1.0, 2.0, 3.0].contains(&(offset.x * 24.0).round()));
+        assert_eq!((offset.y, offset.z, speed, count), (0.0, 0.0, 1.0, 0));
+
+        // 计时 1 到 19 之间不发事件也不发粒子。
+        // Timers 1 through 19 emit neither events nor particles.
+        tick_jukeboxes(&mut world);
+        assert!(world.drain_effects().is_empty());
+        assert_eq!(world.playing_jukeboxes(), vec![(POS, 2)]);
+        drop(world);
+        let events: Vec<GameEvent> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, context)| {
+                assert_eq!(
+                    context.affected_state,
+                    Some(BlockState(blocks::JUKEBOX).with(HAS_RECORD, true))
+                );
+                event
+            })
+            .collect();
+        assert_eq!(events, vec![GameEvent::JukeboxPlay]);
+
+        let mut world = World::new(&mut level, &mut ticks);
+        assert_eq!(
+            jukebox_song_length(&ItemStack::new(items::MUSIC_DISC_13, 1)),
+            Some(3560)
+        );
+        world.set_jukebox_ticks(POS, 3579);
+        tick_jukeboxes(&mut world);
+        assert!(world.is_jukebox_playing(POS));
+        assert_eq!(world.playing_jukeboxes(), vec![(POS, 3580)]);
+        world.drain_effects();
+        tick_jukeboxes(&mut world);
+        assert!(!world.is_jukebox_playing(POS));
+        let effects = world.drain_effects();
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            crate::Effect::LevelEvent {
+                event: 1011,
+                pos,
+                ..
+            } if *pos == POS
+        )));
+        let state = world.block_state(POS);
+        assert_eq!(state.own_signal(&world, POS), 0);
+        assert_eq!(state.analog_output_signal(&world, POS, Direction::Up), 1);
+        drop(world);
+        let events: Vec<GameEvent> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, _)| event)
+            .collect();
+        assert_eq!(events, vec![GameEvent::JukeboxStopPlay]);
     }
 
     #[test]

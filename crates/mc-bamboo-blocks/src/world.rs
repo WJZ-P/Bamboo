@@ -4034,6 +4034,21 @@ impl<'a> World<'a> {
         self.level.set_jukebox_playing(pos, playing);
     }
 
+    /// 在放的唱片机和各自的 `ticksSinceSongStarted`，按位置排好。
+    ///
+    /// Playing jukeboxes with their `ticksSinceSongStarted`, sorted by position.
+    pub fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        self.level.playing_jukeboxes()
+    }
+
+    /// 写一台在放的唱片机的 `ticksSinceSongStarted`。
+    ///
+    /// Write a playing jukebox's `ticksSinceSongStarted`.
+    pub fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        self.note_access(pos, true);
+        self.level.set_jukebox_ticks(pos, ticks);
+    }
+
     pub fn crafter_disabled(&self, pos: BlockPos) -> u16 {
         self.note_access(pos, false);
         self.level.crafter_disabled(pos)

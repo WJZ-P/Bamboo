@@ -263,6 +263,14 @@ pub trait LevelSideState {
     fn set_last_bookshelf_slot(&mut self, pos: BlockPos, slot: usize);
     fn is_jukebox_playing(&self, pos: BlockPos) -> bool;
     fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool);
+    /// 在放的唱片机和各自的 `ticksSinceSongStarted`，按位置排好。
+    ///
+    /// Playing jukeboxes with their `ticksSinceSongStarted`, sorted by position.
+    fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)>;
+    /// 写一台在放的唱片机的 `ticksSinceSongStarted`。
+    ///
+    /// Write a playing jukebox's `ticksSinceSongStarted`.
+    fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64);
     fn crafter_disabled(&self, pos: BlockPos) -> u16;
     fn set_crafter_disabled(&mut self, pos: BlockPos, mask: u16);
     fn set_crafter_crafting(&mut self, pos: BlockPos, remaining: i32);
@@ -413,6 +421,15 @@ impl<T: LevelTables + ?Sized> LevelSideState for T {
     fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool) {
         self.mark_chunk_dirty(pos.chunk());
         self.redstone_table_mut().set_jukebox_playing(pos, playing);
+    }
+
+    fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        self.redstone_table().playing_jukeboxes()
+    }
+
+    fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        self.mark_chunk_dirty(pos.chunk());
+        self.redstone_table_mut().set_jukebox_ticks(pos, ticks);
     }
 
     fn crafter_disabled(&self, pos: BlockPos) -> u16 {
@@ -2682,13 +2699,15 @@ pub struct RedstoneMemory {
     comparator_outputs: HashMap<BlockPos, i32>,
     /// `ChiseledBookShelfBlockEntity.lastInteractedSlot`。没有记录的格子是 -1，也就是没动过。
     bookshelf_slots: HashMap<BlockPos, usize>,
-    /// `JukeboxBlockEntity` 的 `songPlayer.isPlaying()`。唱片在容器槽位里。
-    /// 场景里直接摆下的 `has_record=true` 唱机没有经过 `setTheItem`，所以没在放。
+    /// `JukeboxBlockEntity` 的 `songPlayer.isPlaying()`，值是 `ticksSinceSongStarted`。唱片在
+    /// 容器槽位里。场景里直接摆下的 `has_record=true` 唱机没有经过 `setTheItem`，所以没在放。
+    /// 按位置有序，唱片机的 ticker 每刻整表走一遍。
     ///
-    /// `JukeboxSongPlayer.isPlaying`. The disc lives in the container slot.
-    /// A scene jukebox placed with `has_record=true` never went through `setTheItem`, so it is
-    /// not playing.
-    jukebox_playing: HashSet<BlockPos>,
+    /// `JukeboxSongPlayer.isPlaying`, valued with `ticksSinceSongStarted`. The disc lives in the
+    /// container slot. A scene jukebox placed with `has_record=true` never went through
+    /// `setTheItem`, so it is not playing. Ordered by position; the jukebox ticker walks the
+    /// whole map every tick.
+    jukebox_playing: BTreeMap<BlockPos, i64>,
     /// `CrafterBlockEntity` 的禁用槽。位 `n` 为 1 表示第 `n` 格禁用。没有记录时全是 0。
     ///
     /// Disabled slots of a `CrafterBlockEntity`. Bit `n` set means slot `n` is disabled.
@@ -2787,7 +2806,7 @@ impl RedstoneMemory {
         };
         self.comparator_outputs.keys().all(covered)
             && self.bookshelf_slots.keys().all(covered)
-            && self.jukebox_playing.iter().all(covered)
+            && self.jukebox_playing.keys().all(covered)
             && self.crafter_disabled.keys().all(covered)
             && self.crafter_crafting.keys().all(covered)
             && self.lecterns.keys().all(covered)
@@ -2879,17 +2898,37 @@ impl RedstoneMemory {
 
     /// `JukeboxSongPlayer.isPlaying`。
     pub fn is_jukebox_playing(&self, pos: BlockPos) -> bool {
-        self.jukebox_playing.contains(&pos)
+        self.jukebox_playing.contains_key(&pos)
     }
 
-    /// `JukeboxSongPlayer.play`、`stop` 之后记下这一格在不在放。
+    /// `JukeboxSongPlayer.play`、`stop` 之后记下这一格在不在放；`play` 把计时归零。
+    ///
+    /// Record whether this cell plays after `play` / `stop`; `play` resets the timer.
     pub fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool) {
         if playing {
-            if self.jukebox_playing.insert(pos) {
-                self.note_pos(pos);
-            }
+            self.set_jukebox_ticks(pos, 0);
         } else {
             self.jukebox_playing.remove(&pos);
+        }
+    }
+
+    /// 在放的唱片机和各自的 `ticksSinceSongStarted`，按位置排好。
+    ///
+    /// Playing jukeboxes with their `ticksSinceSongStarted`, sorted by position.
+    pub fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        self.jukebox_playing
+            .iter()
+            .map(|(&pos, &ticks)| (pos, ticks))
+            .collect()
+    }
+
+    /// `setSongWithoutPlaying` / 唱片机 ticker 写计时；没在放的格子从此算在放。
+    ///
+    /// The timer write of `setSongWithoutPlaying` and the jukebox ticker; a cell that was not
+    /// playing counts as playing from now on.
+    pub fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        if self.jukebox_playing.insert(pos, ticks).is_none() {
+            self.note_pos(pos);
         }
     }
 
@@ -3071,8 +3110,8 @@ impl RedstoneMemory {
                 if let Some(slot) = self.bookshelf_slots.remove(&pos) {
                     out.bookshelf_slots.insert(pos, slot);
                 }
-                if self.jukebox_playing.remove(&pos) {
-                    out.jukebox_playing.insert(pos);
+                if let Some(ticks) = self.jukebox_playing.remove(&pos) {
+                    out.jukebox_playing.insert(pos, ticks);
                 }
                 if let Some(mask) = self.crafter_disabled.remove(&pos) {
                     out.crafter_disabled.insert(pos, mask);
@@ -3115,7 +3154,7 @@ impl RedstoneMemory {
             .comparator_outputs
             .keys()
             .chain(self.bookshelf_slots.keys())
-            .chain(self.jukebox_playing.iter())
+            .chain(self.jukebox_playing.keys())
             .chain(self.crafter_disabled.keys())
             .chain(self.crafter_crafting.keys())
             .chain(self.lecterns.keys())
@@ -3140,8 +3179,7 @@ impl RedstoneMemory {
             rows.sort_by(|a, b| a.0.cmp(&b.0));
             format!("{rows:?}")
         }
-        let mut jukebox: Vec<&BlockPos> = self.jukebox_playing.iter().collect();
-        jukebox.sort_unstable();
+        let jukebox = &self.jukebox_playing;
         format!(
             "comparators {} bookshelves {} jukebox {jukebox:?} crafter {} crafting {:?} lecterns {} torches {:?} pending {:?}",
             sorted(self.comparator_outputs.iter()),
@@ -3206,8 +3244,8 @@ impl RedstoneMemory {
                 if let Some(slot) = self.bookshelf_slots.remove(&pos) {
                     memory.bookshelf_slots.push((pos, slot));
                 }
-                if self.jukebox_playing.remove(&pos) {
-                    memory.jukebox_playing.push(pos);
+                if let Some(ticks) = self.jukebox_playing.remove(&pos) {
+                    memory.jukebox_playing.push((pos, ticks));
                 }
                 if let Some(mask) = self.crafter_disabled.remove(&pos) {
                     memory.crafter_disabled.push((pos, mask));
@@ -3264,8 +3302,8 @@ impl RedstoneMemory {
                 if let Some(&slot) = self.bookshelf_slots.get(&pos) {
                     memory.bookshelf_slots.push((pos, slot));
                 }
-                if self.jukebox_playing.contains(&pos) {
-                    memory.jukebox_playing.push(pos);
+                if let Some(&ticks) = self.jukebox_playing.get(&pos) {
+                    memory.jukebox_playing.push((pos, ticks));
                 }
                 if let Some(&mask) = self.crafter_disabled.get(&pos) {
                     memory.crafter_disabled.push((pos, mask));
@@ -3299,8 +3337,8 @@ impl RedstoneMemory {
         for (pos, slot) in memory.bookshelf_slots {
             self.set_last_bookshelf_slot(pos, slot);
         }
-        for pos in memory.jukebox_playing {
-            self.set_jukebox_playing(pos, true);
+        for (pos, ticks) in memory.jukebox_playing {
+            self.set_jukebox_ticks(pos, ticks);
         }
         for (pos, mask) in memory.crafter_disabled {
             self.set_crafter_disabled(pos, mask);
@@ -3327,7 +3365,7 @@ impl RedstoneMemory {
 pub struct ChunkRedstone {
     comparator_outputs: Vec<(BlockPos, i32)>,
     bookshelf_slots: Vec<(BlockPos, usize)>,
-    jukebox_playing: Vec<BlockPos>,
+    jukebox_playing: Vec<(BlockPos, i64)>,
     crafter_disabled: Vec<(BlockPos, u16)>,
     crafter_crafting: Vec<(BlockPos, i32)>,
     lecterns: Vec<(BlockPos, LecternFacts)>,
@@ -3356,7 +3394,7 @@ impl ChunkRedstone {
             RedstoneEntry::Bookshelf { pos, slot } => {
                 self.bookshelf_slots.push((pos, slot));
             }
-            RedstoneEntry::Jukebox { pos } => self.jukebox_playing.push(pos),
+            RedstoneEntry::Jukebox { pos, ticks } => self.jukebox_playing.push((pos, ticks)),
             RedstoneEntry::CrafterDisabled { pos, mask } => {
                 self.crafter_disabled.push((pos, mask));
             }
@@ -3383,7 +3421,10 @@ impl ChunkRedstone {
 pub struct ArchiveRedstone<'a> {
     pub comparator_outputs: &'a [(BlockPos, i32)],
     pub bookshelf_slots: &'a [(BlockPos, usize)],
-    pub jukebox_playing: &'a [BlockPos],
+    /// 在放的唱片机和 `ticksSinceSongStarted`。
+    ///
+    /// Playing jukeboxes with `ticksSinceSongStarted`.
+    pub jukebox_playing: &'a [(BlockPos, i64)],
     pub crafter_disabled: &'a [(BlockPos, u16)],
     pub crafter_crafting: &'a [(BlockPos, i32)],
     pub lecterns: &'a [(BlockPos, LecternFacts)],
@@ -3392,12 +3433,33 @@ pub struct ArchiveRedstone<'a> {
 /// 一条能从方块实体 NBT 还原的红石记忆。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedstoneEntry {
-    Comparator { pos: BlockPos, signal: i32 },
-    Bookshelf { pos: BlockPos, slot: usize },
-    Jukebox { pos: BlockPos },
-    CrafterDisabled { pos: BlockPos, mask: u16 },
-    CrafterCrafting { pos: BlockPos, remaining: i32 },
-    Lectern { pos: BlockPos, facts: LecternFacts },
+    Comparator {
+        pos: BlockPos,
+        signal: i32,
+    },
+    Bookshelf {
+        pos: BlockPos,
+        slot: usize,
+    },
+    /// 读盘时在放的唱片机（`setSongWithoutPlaying`）和 `ticks_since_song_started`。
+    ///
+    /// A jukebox playing on load (`setSongWithoutPlaying`) with `ticks_since_song_started`.
+    Jukebox {
+        pos: BlockPos,
+        ticks: i64,
+    },
+    CrafterDisabled {
+        pos: BlockPos,
+        mask: u16,
+    },
+    CrafterCrafting {
+        pos: BlockPos,
+        remaining: i32,
+    },
+    Lectern {
+        pos: BlockPos,
+        facts: LecternFacts,
+    },
 }
 
 const _: fn() = || {
@@ -4396,6 +4458,12 @@ mod tests {
             unimplemented!()
         }
         fn set_jukebox_playing(&mut self, _pos: BlockPos, _playing: bool) {
+            unimplemented!()
+        }
+        fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+            unimplemented!()
+        }
+        fn set_jukebox_ticks(&mut self, _pos: BlockPos, _ticks: i64) {
             unimplemented!()
         }
         fn crafter_disabled(&self, _pos: BlockPos) -> u16 {
