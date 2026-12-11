@@ -25,7 +25,7 @@ use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::{
-    command::{CommandFn, CommandWorld, feedback},
+    command::{CommandFn, CommandWorld, apply_global_action, feedback},
     global::Global,
     inbound::PlayerId,
     region::Region,
@@ -538,7 +538,8 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             }
         }
         GlobalEffect::PluginScoreboard(change) => {
-            global.write_scoreboard(region, |board, region| change.apply(board, region));
+            change.apply(global.scoreboard_mut(), region);
+            global.publish_team_waypoints(region);
             global.refresh_shared(region);
         }
         GlobalEffect::RunMinecartCommand(activation) => {
@@ -550,7 +551,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             parsed,
             action,
         } => {
-            match action(global, region, source, &parsed) {
+            match apply_global_action(action, global, region, source, &parsed) {
                 Ok(()) if parsed.chain.is_empty() => {
                     crate::base_command_block::record_success(source)
                 }
@@ -574,8 +575,11 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             // Run in the dimension the source was queued in (`/execute in … run <global
             // command>`).
             let dim = bound.source.dim.unwrap_or(region.current());
-            let ran = bound
-                .enter(|| region.with_dim(dim, |region| action(global, region, bound.id, parsed)));
+            let ran = bound.enter(|| {
+                region.with_dim(dim, |region| {
+                    apply_global_action(action, global, region, bound.id, parsed)
+                })
+            });
             let success = match ran {
                 Ok(()) => true,
                 Err(failure) => {

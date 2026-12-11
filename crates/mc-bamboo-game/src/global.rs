@@ -584,17 +584,11 @@ impl Global {
     }
 
     /// 写队伍后把重连用的数据同步进定位栏表。 / Publish the transmitters used for team reconnections.
-    pub(crate) fn write_scoreboard<T>(
-        &mut self,
-        region: &mut Region,
-        write: impl FnOnce(&mut Scoreboard, &mut Region) -> T,
-    ) -> T {
-        let output = write(self.scoreboard_mut(), region);
+    pub(crate) fn publish_team_waypoints(&mut self, region: &mut Region) {
         if !region.team_waypoints.is_empty() {
             self.apply_waypoints(std::mem::take(&mut region.team_waypoints));
             region.global.waypoints = self.waypoint_board();
         }
-        output
     }
 
     /// 全服的地图索引与地图数据表。

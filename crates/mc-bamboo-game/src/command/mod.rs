@@ -566,7 +566,7 @@ fn run_compiled_here(
                     return run_queued(queue, region, source, parsed, action);
                 }
             };
-            let outcome = action(global, region, source, parsed);
+            let outcome = apply_global_action(action, global, region, source, parsed);
             // 全局类命令可能改了 `Global`；后面的命令读的是岛上的快照（比如
             // `execute if score`）。只动计分板 / 命令存储的命令把这两份写时复制的数据换成
             // 新的引用就够了，整份快照等函数链跑完发布一次（用户决定 2026-11-28 第 3 条）；
@@ -586,6 +586,20 @@ fn run_compiled_here(
         }
         None => Err(feedback::fail("command.failed")),
     }
+}
+
+/// 在主控执行全局命令后提交队伍变更产生的定位栏报告。
+/// Commit team waypoint reports after applying a global command on the master.
+pub(crate) fn apply_global_action(
+    action: CommandFn,
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    source: PlayerId,
+    parsed: &ParsedCommand,
+) -> Result<(), CommandFail> {
+    let outcome = action(global, region, source, parsed);
+    global.publish_team_waypoints(region);
+    outcome
 }
 
 /// 主控上执行一条在岛上排给它的命令（不论本岛类还是全局类）：动作按解析结果重新查，用直接
