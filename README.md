@@ -981,8 +981,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   掉落物生成状态，以及使用者与旁观者各自收到的音效 / 槽位包字节。该对拍隔离物品使用阶段，
   不覆盖完整服务器刻中的容器广播时点、实体跟踪包或挥手动画。
   **已知限制**：收纳袋的 /tooltip 显示格数（`BundleItem.getTooltipImage`）、`Consumable`
-  之外的物品使用动画、以及 `BundlePredicate` 的物品判据暂未单独接入；长按倒出的掉落物暂不记录原版 `Thrower`，也不记
-  `ITEM_DROPPED` / `DROP`。选中下标挂在物品堆上、
+  之外的物品使用动画、以及 `BundlePredicate` 的物品判据暂未单独接入；长按倒出的掉落物照 `Player.drop(stack, true, PREDICTED)`
+  记 `Thrower`，也记 `ITEM_DROPPED` / `DROP`。选中下标挂在物品堆上、
   复制时两份带同一个下标、不进存档和网络这几条**和官方一致**，不是限制：官方
   `BundleContents.selectedItem` 是组件字段，`CODEC` / `STREAM_CODEC` 只编解码 `items`、
   `equals` / `hashCode` 也只比 `items`，`asMutable` / `Mutable.toImmutable` 把下标带进带出，
