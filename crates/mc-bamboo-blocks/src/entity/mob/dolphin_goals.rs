@@ -316,7 +316,7 @@ impl DolphinGoal {
             // direction and stop navigating.
             Self::Jump { breached } => {
                 *breached = false;
-                let (sx, sz) = motion_step(me.delta);
+                let (sx, sz) = motion_step(me);
                 me.delta = me
                     .delta
                     .add(Vec3::new(f64::from(sx) * 0.6, 0.7, f64::from(sz) * 0.6));
@@ -609,40 +609,36 @@ fn give_dolphins_grace(me: &mut Entity, ctx: &mut dyn EntityCtx, target: EntityU
     );
 }
 
-/// `Entity.getMotionDirection()` 的水平步向：水平位移较大的轴决定正负，
-/// 近零时给 (0, 0)。
+/// `Entity.getMotionDirection()` 的水平步向。26.3 里它就是 `getDirection()`，按身体朝向
+/// `Direction.fromYRot(yRot)` 取，和速度无关。
 ///
-/// `Entity.getMotionDirection()`'s horizontal step: the dominant horizontal axis
-/// decides the sign, near-zero gives (0, 0).
-fn motion_step(delta: Vec3) -> (i32, i32) {
-    if delta.x == 0.0 && delta.z == 0.0 {
-        (0, 0)
-    } else if delta.x.abs() > delta.z.abs() {
-        (if delta.x > 0.0 { 1 } else { -1 }, 0)
-    } else {
-        (0, if delta.z > 0.0 { 1 } else { -1 })
-    }
+/// `Entity.getMotionDirection()`'s horizontal step. In 26.3 it is `getDirection()`, the
+/// facing `Direction.fromYRot(yRot)`, independent of velocity.
+fn motion_step(me: &Entity) -> (i32, i32) {
+    let (x, _, z) = mc_bamboo_core::Direction::from_yaw(f64::from(me.y_rot)).normal();
+    (x, z)
 }
 
-/// `DolphinJumpGoal` 的 `waterIsClear` / `surfaceIsClear`：6 个步长上，
-/// 水平方向那一格必须是水、且上面两格是空气。封闭水柱上方仍是水，故恒假。
-/// `BLOCKS_DOLPHIN_JUMP` 标签里的方块这一期没有，普通水柱里不会命中，故略过
-/// （README 已知差异）。
+/// `DolphinJumpGoal` 的 `waterIsClear` / `surfaceIsClear`：6 个步长上，水平方向那一格
+/// 必须是水、方块不在 `#blocks_dolphin_jump` 里，且上面两格是空气。
 ///
 /// `DolphinJumpGoal`'s `waterIsClear` / `surfaceIsClear`: at six steps the horizontal
-/// block must be water and the two blocks above it air. A closed water column keeps
-/// water above, so this is always false. The `BLOCKS_DOLPHIN_JUMP` tag is not wired;
-/// a plain water column never hits it, so it is skipped (README known difference).
+/// block must hold water and not be in `#blocks_dolphin_jump`, with air in the two blocks
+/// above it.
 fn jump_geometry_clear(me: &Entity, ctx: &dyn EntityCtx) -> bool {
     const STEPS: [i32; 6] = [0, 1, 4, 5, 6, 7];
     let view = ctx.blocks();
-    let (sx, sz) = motion_step(me.delta);
+    let (sx, sz) = motion_step(me);
     let base = me.block_position();
     for step in STEPS {
         let x = base.x + sx * step;
         let z = base.z + sz * step;
         let ahead = BlockPos::new(x, base.y, z);
-        if !view.fluid_state(ahead).is_water() {
+        if !view.fluid_state(ahead).is_water()
+            || view
+                .block_state(ahead)
+                .is_tagged(mc_bamboo_data::tags::block_tags::BLOCKS_DOLPHIN_JUMP)
+        {
             return false;
         }
         if !view.block_state(BlockPos::new(x, base.y + 1, z)).is_air()
@@ -810,6 +806,33 @@ mod tests {
             pitch: 0.0,
             combat: Default::default(),
             effects: Default::default(),
+        }
+    }
+
+    /// `DolphinJumpGoal` 的检查方向是 `getMotionDirection()`，26.3 里就是身体朝向：
+    /// 朝东时沿 x 方向那排水面开阔就能跳，朝南时那排不在前方，跳不了；速度不影响方向。
+    ///
+    /// `DolphinJumpGoal` checks along `getMotionDirection()`, which is the body facing in
+    /// 26.3: facing east the open row along x allows a jump, facing south it does not, and
+    /// the velocity plays no part.
+    #[test]
+    fn jump_checks_along_the_body_facing() {
+        let mut level = TestLevel::new();
+        for x in 0..=7 {
+            level.set(BlockPos::new(x, 64, 0), BlockState(blocks::WATER));
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        for (yaw, expected) in [(-90.0_f32, true), (0.0, false)] {
+            let mut dolphin = Entity::by_mob_type(MobType::Dolphin, Vec3::new(0.5, 64.0, 0.5));
+            dolphin.y_rot = yaw;
+            dolphin.delta = Vec3::new(0.0, 0.0, 0.3);
+            let ctx = crate::entity::ctx::PreciseCtx::new(&mut world, dolphin.id);
+            assert_eq!(jump_geometry_clear(&dolphin, &ctx), expected, "yaw {yaw}");
+            assert_eq!(
+                motion_step(&dolphin),
+                if expected { (1, 0) } else { (0, 1) }
+            );
         }
     }
 
