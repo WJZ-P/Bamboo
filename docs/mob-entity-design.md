@@ -1886,8 +1886,8 @@ ADVENTURE 的 fixup 分支；草方块每列都能站）。因此：
 `entity/mob/pig.rs`。钓竿诱惑和食物诱惑是同一优先级的两个独立目标，
 按官方注册次序争用移动和观察标志。鞍存为 LivingEntity 的装备槽，
 不引入猪专属装备 NBT；玩家装上的鞍使用保证掉落概率。
-载具和乘客的同组 tick 尚未实现（见世界模型设计第 7 段），所以
-上鞍不会启用骑乘或加速，未新增玩家输入或跨岛载具规则。
+当时载具和乘客的同组 tick 尚未实现，上鞍不启用骑乘；后来骑乘树同组 tick、骑猪和胡萝卜钓竿加速
+都已接上（见 README「猪」与「生物骑乘」）。
 
 ## 羊和鸡的实施现状
 
@@ -2104,7 +2104,7 @@ index 由生成器从 `SuspiciousEffectHolder` / `MushroomCow` 导出。
 剪毛走新的公共模块 `entity/mob/conversion.rs`（官方 `Mob.convertTo` + `ConversionType.SINGLE`）：先
 `prepare_entity` 构造牛（拿 ID 和种子，和官方 `EntityType.create` 同一时刻），抄状态，回调里掉蘑菇
 （`World::spawn_fresh_item`：直接 `new ItemEntity`，拾取延迟 0），牛进世界，哞菇丢弃。以后僵尸转化、
-猪被雷劈可以复用；乘客 / 载具 / 拴绳 / 队伍 / `Brain` 记忆没有建模。
+猪被雷劈可以复用；乘客 / 载具 / 拴绳 / 队伍当时没有建模（后来 `transfer_single_links` 已照 `ConversionType.SINGLE` 搬过去）。
 
 `MobInteraction` 多了 `replacement_limit_creative`（`createFilledResult` 的 `limitCreativeStackSize`）。游戏层
 有交回物品时不再另扣手里的物品：`createFilledResult` 自己消耗一个，原来挤奶时手里一叠桶会多扣一个。
@@ -2549,7 +2549,7 @@ main 的结构取并集：`README.md` 的已建模生物清单合到牛/猪/羊/
   - `minecraft:swamp_hut` / `CREATURE` / `PIECE` / 猫 ×1；
   - `minecraft:monument` / `MONSTER` / `STRUCTURE` / 守卫者 ×2–4；
   - `minecraft:monument` / `AXOLOTLS`、`UNDERGROUND_WATER_CREATURE` / `STRUCTURE` / 空表。
-  下界要塞、古城和试炼密室的覆盖也导出了；下界刷怪暂不接。
+  下界要塞、古城和试炼密室的覆盖也导出了；下界刷怪后来已接上（见 README「下界和末地自然刷怪」）。
 - 查询：`game/src/structure_spawn.rs` 照 `ChunkGenerator.getMobsAt`：取位置所在区块的
   `STRUCTURE_REFERENCES`，逐个引用区块读 `STRUCTURE_STARTS`，按盒类型判定位置（`STRUCTURE`
   用整个起点盒，含 `terrainAdaptation` 的 12 格外扩；`PIECE` 要求落在某个结构件里）；命中就返回
@@ -2562,9 +2562,8 @@ main 的结构取并集：`README.md` 的已建模生物清单合到牛/猪/羊/
 
 ### 12.5 已知缺口与偏离
 
-- **前哨站的结构件还没生成**：`jigsaw` 结构件生成仍没做（见 README 的结构一节），所以正式世界里
-  还不会出现前哨站起点，前哨站覆盖表只在前哨站结构真正生成后才生效；女巫小屋的起点已经能生成。
-  覆盖机制本身用合成起点在 `mob-oracle --only structure_spawn` 和单测里验证。
+- **前哨站的结构件**（当时没生成）：`jigsaw` 结构件生成后来已接进游戏的结构路径，正式世界里
+  有前哨站起点，覆盖表照常生效。覆盖机制本身用合成起点在 `mob-oracle --only structure_spawn` 和单测里验证。
 - **村庄检测**：`PatrolSpawner.isCloseToVillage(player.blockPosition(), 2)` 跳过。
 - **结构起点用种子重算而不是读区块标签**：官方 `StructureManager` 读已加载区块的起点（必要时
   生成引用区块）。Bamboo 在自然刷怪时按 `structure_references_stage` + `structure_starts` 重算，
