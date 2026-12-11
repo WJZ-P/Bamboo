@@ -7588,17 +7588,13 @@ mod tests {
     fn bee_universal_anger_resets_and_alerts_other_bees() {
         let mut level = TestLevel::new();
         level.rules.universal_anger = true;
-        level.players.push(test_player(1, Vec3::new(3.5, 64.0, 0.5)));
+        level
+            .players
+            .push(test_player(1, Vec3::new(3.5, 64.0, 0.5)));
         let mut ticks = BlockTicks::default();
         let mut world = World::new(&mut level, &mut ticks);
-        let near = world.spawn_entity(Entity::by_mob_type(
-            MobType::Bee,
-            Vec3::new(2.5, 64.0, 0.5),
-        ));
-        let high = world.spawn_entity(Entity::by_mob_type(
-            MobType::Bee,
-            Vec3::new(2.5, 80.0, 0.5),
-        ));
+        let near = world.spawn_entity(Entity::by_mob_type(MobType::Bee, Vec3::new(2.5, 64.0, 0.5)));
+        let high = world.spawn_entity(Entity::by_mob_type(MobType::Bee, Vec3::new(2.5, 80.0, 0.5)));
         let mut selector = super::super::bee_goals::target_goals();
         assert_eq!(selector.goals[2].priority, 3);
         let goal = &mut selector.goals[2].goal;
