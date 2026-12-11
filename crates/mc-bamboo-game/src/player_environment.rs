@@ -1139,6 +1139,18 @@ fn tick_player(region: &mut Region, id: PlayerId) {
         // `damageSources().drown()` 2 点。
         hurt(region, id, DamageKind::Drown, 2.0);
     }
+    // 同一支里 `isPassenger() && getVehicle().dismountsUnderwater()` 就 `stopRiding`。
+    // In the same branch, `isPassenger() && getVehicle().dismountsUnderwater()` dismounts.
+    if in_water_eye
+        && !bubble
+        && let Some(vehicle) = region.players.get(&id).and_then(|p| p.riding.vehicle)
+        && region.entities.public_at(vehicle).is_some_and(|public| {
+            matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob)
+                if mob.mob_type.dismounts_underwater())
+        })
+    {
+        crate::riding::stop_riding(region, id);
+    }
     // 卡墙 / 仙人掌 / 岩浆块。甜浆果丛的伤害要看位移，在 `player_move` 的
     // `applyEffectsFromBlocks` 里逐格分发。
     if in_wall {

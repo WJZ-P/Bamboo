@@ -796,6 +796,15 @@ impl MobType {
         mc_bamboo_data::in_tag("minecraft:entity_type", name, self.entity_type())
     }
 
+    /// `Entity.dismountsUnderwater`：在 `#dismounts_underwater` 里的载具，乘客眼睛进水
+    /// （不是气泡柱）时乘客自己下来。
+    ///
+    /// `Entity.dismountsUnderwater`: a vehicle in `#dismounts_underwater` loses a passenger
+    /// whose eyes are under water (outside a bubble column).
+    pub fn dismounts_underwater(self) -> bool {
+        self.in_entity_tag("minecraft:dismounts_underwater")
+    }
+
     pub fn by_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }

@@ -1523,3 +1523,46 @@ fn a_boat_picking_up_a_ridden_pig_triggers_started_riding() {
     );
     assert_eq!(started(&region), 2);
 }
+
+/// `LivingEntity.baseTick` 对玩家同样成立：眼睛进水、载具在 `#dismounts_underwater`（马在，
+/// 骷髅马不在）就 `stopRiding`。
+///
+/// `LivingEntity.baseTick` holds for players too: eyes under water on a vehicle in
+/// `#dismounts_underwater` (horses are, skeleton horses are not) means `stopRiding`.
+#[test]
+fn a_player_with_eyes_under_water_leaves_a_horse_but_not_a_skeleton_horse() {
+    use mc_bamboo_blocks::entity::Entity;
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+    use uuid::Uuid;
+
+    use crate::{inbound::PlayerId, player::Player, region::Region};
+
+    for (kind, stays) in [(MobType::Horse, false), (MobType::SkeletonHorse, true)] {
+        let mut region = Region::new(2, 20, false);
+        let id = PlayerId(9);
+        region.insert_player(Player::new(
+            id,
+            Uuid::from_u128(9),
+            "Diver".to_owned(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::new(0.5, 10.0, 0.5),
+        ));
+        region
+            .chunks
+            .set_block(BlockPos::new(0, 11, 0), blocks::WATER);
+        let vehicle = region
+            .entities
+            .spawn(Entity::by_mob_type(kind, Vec3::new(0.5, 9.0, 0.5)));
+        super::mount(&mut region, id, vehicle);
+        assert_eq!(region.players[&id].riding.vehicle, Some(vehicle));
+        crate::player_environment::tick_environment(&mut region);
+        assert_eq!(
+            region.players[&id].riding.vehicle.is_some(),
+            stays,
+            "{kind:?}"
+        );
+    }
+}

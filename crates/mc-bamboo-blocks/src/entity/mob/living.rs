@@ -1044,6 +1044,18 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
                     );
                 }
             }
+            // 同一支里 `isPassenger() && getVehicle().dismountsUnderwater()`：载具在
+            // `#dismounts_underwater`（马科、猪、蜘蛛、鸡等）里就 `stopRiding`。
+            // In the same branch, `isPassenger() && getVehicle().dismountsUnderwater()`: a
+            // vehicle in `#dismounts_underwater` (equines, pigs, spiders, chickens...) is left.
+            if let Some(vehicle) = me.vehicle
+                && ctx.other(vehicle).is_some_and(|public| {
+                    matches!(&public.kind, crate::entity::KindPublic::Mob(ridden)
+                        if ridden.mob_type.dismounts_underwater())
+                })
+            {
+                ctx.emit(crate::entity::ctx::Command::MobStopRiding, me);
+            }
         } else if mob.air_supply < mob.mob_type.max_air_supply() {
             mob.air_supply = mob.mob_type.increase_air_supply(mob.air_supply);
         }
@@ -3876,6 +3888,46 @@ mod water_breathing_tests {
             ]),
             104
         );
+    }
+
+    /// 僵尸骑蜘蛛跑一刻，返回僵尸还骑着没有；`water` 为真时整片泡在水里。
+    fn still_riding_after_one_tick(water: bool) -> bool {
+        let mut level = TestLevel::new();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+                if water {
+                    for y in 64..=68 {
+                        level.set(BlockPos::new(x, y, z), BlockState(blocks::WATER));
+                    }
+                }
+            }
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut spider = Entity::by_mob_type(MobType::Spider, Vec3::new(0.5, 64.0, 0.5));
+        spider.with_mob(|_, mob| mob.no_ai = true);
+        let spider = world.spawn_entity(spider);
+        let mut zombie = Entity::by_mob_type(MobType::Zombie, Vec3::new(0.5, 64.0, 0.5));
+        zombie.with_mob(|_, mob| mob.no_ai = true);
+        let zombie = world.spawn_entity(zombie);
+        assert!(world.start_riding(zombie, spider));
+        world.tick_entities();
+        world.entity(zombie).expect("僵尸还在").vehicle.is_some()
+    }
+
+    /// `LivingEntity.baseTick`：眼睛进水（不是气泡柱）、载具在 `#dismounts_underwater`
+    /// 里（蜘蛛在）就 `stopRiding`；僵尸能在水下呼吸也一样下来。岸上照骑。
+    ///
+    /// `LivingEntity.baseTick`: eyes under water (not a bubble column) on a vehicle in
+    /// `#dismounts_underwater` (spiders are) means `stopRiding`, even for a zombie that
+    /// breathes under water. On land the rider stays.
+    #[test]
+    fn a_rider_leaves_a_dismounts_underwater_vehicle_in_water() {
+        assert!(MobType::Spider.dismounts_underwater());
+        assert!(!MobType::SkeletonHorse.dismounts_underwater());
+        assert!(still_riding_after_one_tick(false));
+        assert!(!still_riding_after_one_tick(true));
     }
 }
 
