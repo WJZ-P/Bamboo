@@ -109,6 +109,7 @@ impl Behaviour for Farmland {
         } else if !world
             .block_state(pos.above())
             .is_tagged(block_tags::MAINTAINS_FARMLAND)
+            && !world.vetoes_fade(pos, default_state(field_block(state.block(), "baseBlock")))
         {
             turn_to_base_block(state, world, pos);
         }

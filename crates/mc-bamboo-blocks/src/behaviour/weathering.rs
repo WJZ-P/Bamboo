@@ -38,6 +38,7 @@ fn next(state: BlockState) -> Option<BlockState> {
 pub fn change_over_time(state: BlockState, world: &mut World, pos: BlockPos) {
     if world.random().next_float() < CHANGE_CHANCE
         && let Some(weathered) = next_state(state, world, pos)
+        && !world.vetoes_form(pos, weathered)
     {
         world.set_block_and_update(pos, weathered);
     }

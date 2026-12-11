@@ -232,15 +232,33 @@ fn ignite_odds_at(world: &World, pos: BlockPos) -> i32 {
 }
 
 /// `checkBurnOut`：旁边的方块按 `burnOdds` 烧掉，有时烧成火。
-fn check_burn_out(world: &mut World, pos: BlockPos, chance: i32, age: i32) {
+///
+/// 世界方块事件在取完这一次的随机数之后、改方块之前；拒绝时这一格不烧，取数顺序和不拒绝时相同。
+/// The world block event comes after this burn's draws and before the write, so a veto
+/// keeps the block without changing the draw order.
+fn check_burn_out(world: &mut World, fire: BlockPos, pos: BlockPos, chance: i32, age: i32) {
     let odds = burn_odds(world.block_state(pos));
     if world.random().next_int(chance) >= odds {
         return;
     }
     let old = world.block_state(pos);
-    if world.random().next_int(age + 10) < 5 && !world.is_raining_at(pos) {
+    let ignited = if world.random().next_int(age + 10) < 5 && !world.is_raining_at(pos) {
         let new_age = (age + world.random().next_int(5) / 4).min(MAX_AGE);
-        let fire = state_with_age(world, pos, new_age);
+        Some(state_with_age(world, pos, new_age))
+    } else {
+        None
+    };
+    if world.watches(crate::block_hooks::BURN)
+        && world.vetoes(crate::block_hooks::BlockChange::Burn {
+            fire,
+            pos,
+            previous: old,
+            proposed: ignited.unwrap_or(BlockState::AIR),
+        })
+    {
+        return;
+    }
+    if let Some(fire) = ignited {
         world.set_block_and_update(pos, fire);
     } else {
         world.remove_block(pos);
@@ -262,13 +280,13 @@ fn spread(world: &mut World, pos: BlockPos, age: i32) {
                     continue;
                 }
                 let rate = if dy > 1 { 100 + (dy - 1) * 100 } else { 100 };
-                spread_to(world, pos.offset(dx, dy, dz), rate, age);
+                spread_to(world, pos, pos.offset(dx, dy, dz), rate, age);
             }
         }
     }
 }
 
-fn spread_to(world: &mut World, target: BlockPos, rate: i32, age: i32) {
+fn spread_to(world: &mut World, fire: BlockPos, target: BlockPos, rate: i32, age: i32) {
     let ignite = ignite_odds_at(world, target);
     if ignite <= 0 {
         return;
@@ -280,8 +298,18 @@ fn spread_to(world: &mut World, target: BlockPos, rate: i32, age: i32) {
         && !(world.is_raining() && world.is_near_rain(target))
     {
         let spread_age = (age + world.random().next_int(5) / 4).min(MAX_AGE);
-        let fire = state_with_age(world, target, spread_age);
-        world.set_block_and_update(target, fire);
+        let state = state_with_age(world, target, spread_age);
+        if world.watches(crate::block_hooks::IGNITE)
+            && world.vetoes(crate::block_hooks::BlockChange::Ignite {
+                fire,
+                pos: target,
+                previous: world.block_state(target),
+                proposed: state,
+            })
+        {
+            return;
+        }
+        world.set_block_and_update(target, state);
     }
 }
 
@@ -355,7 +383,7 @@ impl Behaviour for Fire {
             0
         };
         for (side, chance) in BURN_OUT_CHANCES {
-            check_burn_out(world, pos.relative(side), chance + bonus, age);
+            check_burn_out(world, pos, pos.relative(side), chance + bonus, age);
         }
         spread(world, pos, age);
     }

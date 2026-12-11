@@ -86,6 +86,11 @@ impl Behaviour for Leaves {
     /// Leaves too far from a log that no player placed decay: `dropResources`, then `removeBlock`.
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if !state.get(PERSISTENT) && state.get(DISTANCE) == DECAY_DISTANCE {
+            if world.watches(crate::block_hooks::DECAY)
+                && world.vetoes(crate::block_hooks::BlockChange::Decay { pos, state })
+            {
+                return;
+            }
             world.drop_resources(state, pos);
             world.remove_block(pos);
         }

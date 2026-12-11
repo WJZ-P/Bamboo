@@ -133,7 +133,9 @@ impl Behaviour for CoralPlant {
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if !scan_for_water(state, world, pos) {
             let dead = dead_block_of(state).with(WATERLOGGED, false);
-            world.set_block(pos, dead, UPDATE_CLIENTS);
+            if !world.vetoes_fade(pos, dead) {
+                world.set_block(pos, dead, UPDATE_CLIENTS);
+            }
         }
     }
 }
@@ -215,7 +217,9 @@ impl Behaviour for CoralWallFan {
             let dead = dead_block_of(state)
                 .with(WATERLOGGED, false)
                 .with(HORIZONTAL_FACING, state.get(HORIZONTAL_FACING));
-            world.set_block(pos, dead, UPDATE_CLIENTS);
+            if !world.vetoes_fade(pos, dead) {
+                world.set_block(pos, dead, UPDATE_CLIENTS);
+            }
         }
     }
 }
@@ -247,7 +251,7 @@ impl Behaviour for Coral {
     }
 
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
-        if !has_water_nearby(world, pos) {
+        if !has_water_nearby(world, pos) && !world.vetoes_fade(pos, dead_block_of(state)) {
             world.set_block(pos, dead_block_of(state), UPDATE_CLIENTS);
         }
     }

@@ -132,17 +132,32 @@ pub enum EntityEvent<'a> {
 pub trait BlockHooks: Send + Sync {
     /// 返回 true 表示拒绝可取消的操作。 / True vetoes a cancellable action.
     fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool;
+    /// 世界发起的方块变化，返回 true 表示拒绝；只在串行落地处调用。
+    /// A world-driven block change; true vetoes it. Called only where writes are serial.
+    fn block_change(
+        &self,
+        _world: &crate::world::World<'_>,
+        _change: crate::block_hooks::BlockChange<'_>,
+    ) -> bool {
+        false
+    }
 }
 /// 登记的事件位和所属岛回调。 / Frozen subscriptions and owner.
 #[derive(Clone, Default)]
 pub struct EntityHooks {
     /// 所属岛已登记的实体事件位。 / Entity events subscribed on the owning island.
     pub mask: u16,
+    /// 所属岛已登记的世界方块事件位，见 [`crate::block_hooks`]。
+    /// World block change bits subscribed on the owning island.
+    pub blocks: u16,
     sink: Option<Arc<dyn BlockHooks>>,
 }
 impl std::fmt::Debug for EntityHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("EntityHooks").field(&self.mask).finish()
+        f.debug_tuple("EntityHooks")
+            .field(&self.mask)
+            .field(&self.blocks)
+            .finish()
     }
 }
 /// 生成检查。 / Admission check.
@@ -255,8 +270,26 @@ impl EntityHooks {
     pub fn new(mask: u16, sink: Arc<dyn BlockHooks>) -> Self {
         Self {
             mask,
+            blocks: 0,
             sink: Some(sink),
         }
+    }
+    /// 同时登记世界方块事件位。 / Also subscribe world block change bits.
+    pub fn with_blocks(mut self, blocks: u16) -> Self {
+        self.blocks = blocks;
+        self
+    }
+    /// 交给所属岛裁定一次方块变化。 / Let the owner decide a block change.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn block_change(
+        &self,
+        world: &crate::world::World<'_>,
+        change: crate::block_hooks::BlockChange<'_>,
+    ) -> bool {
+        self.sink
+            .as_ref()
+            .is_some_and(|s| s.block_change(world, change))
     }
     #[cold]
     pub(crate) fn notify(&self, subject: Subject, event: EntityEvent<'_>) -> bool {

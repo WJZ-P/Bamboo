@@ -169,7 +169,10 @@ impl Behaviour for NetherWart {
 
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         let age = state.get(AGE_3);
-        if age < RIPE_WART_AGE && world.random().next_int(WART_GROWTH_CHANCE) == 0 {
+        if age < RIPE_WART_AGE
+            && world.random().next_int(WART_GROWTH_CHANCE) == 0
+            && !world.vetoes_grow(pos, state.with(AGE_3, age + 1))
+        {
             world.set_block(pos, state.with(AGE_3, age + 1), UPDATE_CLIENTS);
         }
     }
@@ -240,6 +243,21 @@ impl Behaviour for NetherFungus {
 ///
 /// `SaplingBlock.advanceTree`: the first step only bumps `stage`; the second grows the tree
 /// on the spot (`TreeGrower.growTree`).
+/// 随机刻里的 [`advance_tree`]，先问监听方。长成树时事件的拟写状态就是树苗自己。
+///
+/// [`advance_tree`] from a random tick, asking listeners first. Growing into a tree
+/// proposes the sapling's own state.
+fn grow_tree_randomly(state: BlockState, world: &mut World, pos: BlockPos) {
+    let proposed = if state.get(STAGE) == 0 {
+        state.cycle(STAGE)
+    } else {
+        state
+    };
+    if !world.vetoes_grow(pos, proposed) {
+        advance_tree(state, world, pos);
+    }
+}
+
 fn advance_tree(state: BlockState, world: &mut World, pos: BlockPos) {
     if state.get(STAGE) == 0 {
         world.set_block(pos, state.cycle(STAGE), SAPLING_STAGE_FLAGS);
@@ -275,7 +293,7 @@ impl Behaviour for Sapling {
         if world.max_local_raw_brightness(pos.above()) >= SAPLING_MIN_BRIGHTNESS
             && world.random().next_int(SAPLING_GROWTH_CHANCE) == 0
         {
-            advance_tree(state, world, pos);
+            grow_tree_randomly(state, world, pos);
         }
     }
 
@@ -425,7 +443,7 @@ impl Behaviour for Mushroom {
             }
             target = Self::random_offset(world, from);
         }
-        if Self::can_spread_to(state, world, target) {
+        if Self::can_spread_to(state, world, target) && !world.vetoes_spread(pos, target, state) {
             world.set_block(target, state, UPDATE_CLIENTS);
         }
     }
@@ -498,9 +516,11 @@ impl Behaviour for MangrovePropagule {
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if !state.get(HANGING) {
             if world.random().next_int(SAPLING_GROWTH_CHANCE) == 0 {
-                advance_tree(state, world, pos);
+                grow_tree_randomly(state, world, pos);
             }
-        } else if state.get(AGE_4) != FULLY_GROWN_PROPAGULE {
+        } else if state.get(AGE_4) != FULLY_GROWN_PROPAGULE
+            && !world.vetoes_grow(pos, state.cycle(AGE_4))
+        {
             world.set_block(pos, state.cycle(AGE_4), UPDATE_CLIENTS);
         }
     }
@@ -667,6 +687,9 @@ impl Behaviour for SweetBerryBush {
             && world.raw_brightness(pos.above()) >= BUSH_MIN_BRIGHTNESS
         {
             let grown = state.with(AGE_3, age + 1);
+            if world.vetoes_grow(pos, grown) {
+                return;
+            }
             world.set_block(pos, grown, UPDATE_CLIENTS);
             // `gameEvent(BLOCK_CHANGE, pos, Context.of(newState))`：随机刻长大没有来源。
             world.game_event_at_block(

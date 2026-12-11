@@ -587,6 +587,10 @@ pub struct World<'a> {
     /// operation. A creeper is removed right after exploding, so this only has to outlive
     /// the explosion.
     dropped_skull_creepers: Vec<EntityUid>,
+    /// 世界方块事件的监听位，`World::new` 从岛的监听表抄一次（[`crate::block_hooks`]）。
+    ///
+    /// World block change bits, copied from the island's listeners once in `World::new`.
+    block_hooks: u16,
 }
 
 /// `CollisionGetter.getBlockCollisions`，方块从 `block_at` 读，移动中活塞的形状从
@@ -875,7 +879,9 @@ impl<'a> World<'a> {
         // 睡着的实体按公式现算数值时要知道现在是哪一刻。
         crate::block_entity::set_block_entity_clock(ticks.now());
         let partition_enabled = level.observe_partition_enabled();
+        let block_hooks = level.entity_hooks().blocks;
         Self {
+            block_hooks,
             level,
             ticks,
             updates: NeighborQueue::default(),
@@ -906,6 +912,23 @@ impl<'a> World<'a> {
             handling_tick: true,
             ..Self::new(level, ticks)
         }
+    }
+
+    /// 岛上有人监听这类世界方块变化（[`crate::block_hooks`] 的位）。
+    ///
+    /// Whether the island listens for this kind of world block change.
+    #[inline]
+    pub(crate) const fn watches(&self, bit: u16) -> bool {
+        self.block_hooks & bit != 0
+    }
+
+    /// 交给岛的监听方裁定，返回真表示拒绝。只在 [`Self::watches`] 之后调用。
+    ///
+    /// Ask the island's listeners; true vetoes. Call only after [`Self::watches`].
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn vetoes(&self, change: crate::block_hooks::BlockChange<'_>) -> bool {
+        self.level.entity_hooks().block_change(self, change)
     }
 
     /// `ServerLevel.isHandlingTick`。活塞收回时用它判断前方的移动方块要不要直接落下。

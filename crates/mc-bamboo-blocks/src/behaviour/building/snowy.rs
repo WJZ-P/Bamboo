@@ -92,7 +92,10 @@ impl SpreadingSnowy {
             let target = pos.offset(dx, dy, dz);
             if world.block_state(target).is_same_block(base) && can_propagate(world, target) {
                 let snowy = is_snowy_setting(world.block_state(target.above()));
-                world.set_block_and_update(target, spread.with(SNOWY, snowy));
+                let grown = spread.with(SNOWY, snowy);
+                if !world.vetoes_spread(pos, target, grown) {
+                    world.set_block_and_update(target, grown);
+                }
             }
         }
     }
@@ -123,7 +126,9 @@ impl Behaviour for SpreadingSnowy {
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         let base = default_state(field_block(state.block(), "baseBlock"));
         if !can_stay_alive(world, pos) {
-            world.set_block_and_update(pos, base);
+            if !world.vetoes_fade(pos, base) {
+                world.set_block_and_update(pos, base);
+            }
         } else if world.max_local_raw_brightness(pos.above()) >= SPREAD_MIN_BRIGHTNESS {
             Self::spread(state, world, pos, base);
         }

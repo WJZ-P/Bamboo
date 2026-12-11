@@ -308,7 +308,9 @@ impl Behaviour for GrowingPlantHead {
         let growth_pos = pos.relative(growth_direction(block));
         if can_grow_into(state, world.block_state(growth_pos)) {
             let grown = grow_into_state(state, world);
-            world.set_block_and_update(growth_pos, grown);
+            if !world.vetoes_grow(growth_pos, grown) {
+                world.set_block_and_update(growth_pos, grown);
+            }
         }
     }
 

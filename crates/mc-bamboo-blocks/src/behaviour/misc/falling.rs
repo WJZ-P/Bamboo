@@ -154,7 +154,7 @@ impl Behaviour for ConcretePowder {
         neighbor_pos: BlockPos,
         neighbor: BlockState,
     ) -> BlockState {
-        if touches_liquid(world, pos) {
+        if touches_liquid(world, pos) && !world.vetoes_form(pos, concrete_of(state)) {
             return concrete_of(state);
         }
         schedule_fall(state, world, pos, DELAY);
@@ -258,6 +258,7 @@ pub(crate) fn on_land(world: &mut World, pos: BlockPos, state: BlockState, repla
     }
     if state.is_a(BlockAncestor::ConcretePowderBlock)
         && (can_solidify(replaced) || touches_liquid(world, pos))
+        && !world.vetoes_form(pos, concrete_of(state))
     {
         world.set_block_and_update(pos, concrete_of(state));
     }

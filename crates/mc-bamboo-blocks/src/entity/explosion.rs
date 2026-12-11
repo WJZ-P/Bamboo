@@ -171,6 +171,7 @@ impl World<'_> {
             .then_some(radius);
         self.interact_with_blocks(
             &mut broken,
+            (center, radius, Some(source.uid)),
             decay,
             Some(source.kind.entity_type()),
             indirect_owner,
@@ -637,6 +638,7 @@ impl World<'_> {
             let decay = decays.then_some(radius);
             self.interact_with_blocks(
                 &mut broken,
+                (center, radius, Some(source.uid)),
                 decay,
                 Some(source.kind.entity_type()),
                 indirect_owner,
@@ -695,7 +697,7 @@ impl World<'_> {
         damage.position = Some(center);
         let hit_players = hurt_entities(self, &EntityBlast::sourceless(center, 5.0, damage, true));
         let decay = rules.block_explosion_drop_decay.then_some(5.0);
-        self.interact_with_blocks(&mut broken, decay, None, None, &damage);
+        self.interact_with_blocks(&mut broken, (center, 5.0, None), decay, None, None, &damage);
         self.create_fire(&broken);
         self.push_effect(Effect::Explode {
             center,
@@ -744,6 +746,7 @@ impl World<'_> {
         let decay = rules.block_explosion_drop_decay.then_some(radius);
         self.interact_with_blocks(
             &mut broken,
+            (center, radius, Some(source.uid)),
             decay,
             Some(source.kind.entity_type()),
             None,
@@ -777,7 +780,14 @@ impl World<'_> {
         let hit_players =
             hurt_entities(self, &EntityBlast::sourceless(center, RADIUS, damage, true));
         let decay = rules.block_explosion_drop_decay.then_some(RADIUS);
-        self.interact_with_blocks(&mut broken, decay, None, None, &damage);
+        self.interact_with_blocks(
+            &mut broken,
+            (center, RADIUS, None),
+            decay,
+            None,
+            None,
+            &damage,
+        );
         self.push_effect(Effect::Explode {
             center,
             radius: RADIUS,
@@ -893,14 +903,31 @@ impl World<'_> {
     /// `Explosion.getIndirectSourceEntity()` and `damage` `ServerExplosion.getDamageSource()`
     /// (a creaking heart removes its protector with it). The shuffle is in place, so
     /// `createFire` later walks the same shuffled order.
+    #[allow(clippy::too_many_arguments)]
     fn interact_with_blocks(
         &mut self,
-        broken: &mut [BlockPos],
+        broken: &mut Vec<BlockPos>,
+        (center, power, source): (Vec3, f32, Option<EntityUid>),
         decay: Option<f32>,
         source_type: Option<i32>,
         indirect_owner: Option<EntityUid>,
         damage: &DamageSource,
     ) {
+        // 世界方块事件：监听方可以删格，拒绝时整次不动方块，后面的 `createFire` 也跟着空列表走。
+        // World block event: listeners may drop cells; a veto leaves every block and the
+        // following `createFire` walks the emptied list.
+        if self.watches(crate::block_hooks::EXPLODE)
+            && self.vetoes(crate::block_hooks::BlockChange::Explode {
+                center,
+                power,
+                source,
+                source_type,
+                blocks: broken,
+            })
+        {
+            broken.clear();
+            return;
+        }
         // `Util.shuffle(toBlow, level.random)`。
         self.random().shuffle(broken);
         // 循环外查一次间接来源玩家，没有特殊方块的爆炸零额外开销。

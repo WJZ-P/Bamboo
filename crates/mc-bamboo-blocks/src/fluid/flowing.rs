@@ -92,6 +92,11 @@ fn spread(world: &mut World, kind: Fluid, pos: BlockPos, state: BlockState, flui
         if can_be_replaced_with(below_fluid, world, below_pos, new_type, Direction::Down)
             && can_hold_specific_fluid(world, below_pos, below, new_type)
         {
+            // 往下流被拒绝时这一格这次不再往旁边流。
+            // A vetoed downward flow also skips this tick's sideways spread.
+            if flow_vetoed(world, pos, below_pos, below, Direction::Down, new_below) {
+                return;
+            }
             spread_to(world, kind, below_pos, below, Direction::Down, new_below);
             if source_neighbor_count(world, kind, pos) >= SOURCES_TO_KEEP_SPREADING {
                 spread_to_sides(world, kind, pos, fluid, state);
@@ -123,8 +128,33 @@ fn spread_to_sides(
     for (direction, new) in spread_targets(world, kind, pos, state) {
         let neighbor_pos = pos.relative(direction);
         let neighbor = world.block_state(neighbor_pos);
+        if flow_vetoed(world, pos, neighbor_pos, neighbor, direction, new) {
+            continue;
+        }
         spread_to(world, kind, neighbor_pos, neighbor, direction, new);
     }
+}
+
+/// 世界方块事件：流进 `to` 之前问监听方，没人听时只测一位。
+///
+/// World block event before flowing into `to`; a single bit test when nobody listens.
+#[inline]
+fn flow_vetoed(
+    world: &World,
+    from: BlockPos,
+    to: BlockPos,
+    previous: BlockState,
+    direction: Direction,
+    target: FluidState,
+) -> bool {
+    world.watches(crate::block_hooks::FLOW)
+        && world.vetoes(crate::block_hooks::BlockChange::Flow {
+            from,
+            to,
+            direction,
+            previous,
+            proposed: target.legacy_block(),
+        })
 }
 
 /// `getNewLiquid`：按四周和上面的同种流体，这一格应该是什么流体。
@@ -195,6 +225,11 @@ fn spread_to(
 ) {
     if kind == Fluid::Lava && direction == Direction::Down && world.fluid_state(pos).is_water() {
         if state.is_a(BlockAncestor::LiquidBlock) {
+            // 形成被拒绝时连嘶声也没有，水原样留着。
+            // A vetoed form leaves the water and skips the fizz.
+            if world.vetoes_form(pos, BlockState(blocks::STONE)) {
+                return;
+            }
             world.set_block_and_update(pos, BlockState(blocks::STONE));
         }
         // `LavaFluid.fizz`。

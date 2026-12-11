@@ -147,7 +147,10 @@ impl Crop {
         let block = state.block();
         let age = age(state);
         if age < max_age(block) && rolls_growth(block, world, pos) {
-            world.set_block(pos, state_for_age(block, age + 1), UPDATE_CLIENTS);
+            let grown = state_for_age(block, age + 1);
+            if !world.vetoes_grow(pos, grown) {
+                world.set_block(pos, grown, UPDATE_CLIENTS);
+            }
         }
     }
 }
@@ -206,6 +209,9 @@ impl Stem {
             && ground.is_tagged(field_tag(block, "fruitSupportBlocks"))
         {
             let fruit = default_state(field_block(block, "fruit"));
+            if world.vetoes_grow(fruit_pos, fruit) {
+                return;
+            }
             world.set_block_and_update(fruit_pos, fruit);
             let attached = default_state(field_block(block, "attachedStem"));
             world.set_block_and_update(pos, attached.with(HORIZONTAL_FACING, direction));
@@ -238,7 +244,10 @@ impl Behaviour for Stem {
         }
         let age = state.get(AGE_7);
         if age < FULLY_GROWN_STEM {
-            world.set_block(pos, state.with(AGE_7, age + 1), UPDATE_CLIENTS);
+            let grown = state.with(AGE_7, age + 1);
+            if !world.vetoes_grow(pos, grown) {
+                world.set_block(pos, grown, UPDATE_CLIENTS);
+            }
         } else {
             Self::bear_fruit(state, world, pos);
         }
