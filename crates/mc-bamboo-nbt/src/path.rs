@@ -66,6 +66,15 @@ impl NbtPath {
         &self.text
     }
 
+    /// 路径从根复合标签读取的首个键（空路径没有键）。
+    /// The first key the path reads from the root compound (none for an empty path).
+    pub fn root_key(&self) -> Option<&str> {
+        match self.nodes.first() {
+            Some(Node::Key(key)) => Some(key),
+            _ => None,
+        }
+    }
+
     /// 官方 `NbtPath.get(tag)`：所有匹配到的标签（按出现顺序）。
     pub fn get<'a>(&self, root: &'a Tag) -> Vec<&'a Tag> {
         let mut current = vec![root];

@@ -3177,6 +3177,7 @@ impl World {
                 }
             }
             self.publish_global();
+            self.handoff_data_position_changes(into);
             if has_credits {
                 self.master.dim_transits.credits.apply_fan_out(&fan_out);
             }

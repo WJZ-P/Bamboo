@@ -10,14 +10,14 @@
 //! tick later (plan 4.3) and is checked through invariants.
 
 use mc_bamboo_blocks::entity::{Entity, mob::MobType};
-use mc_bamboo_core::DimId;
+use mc_bamboo_core::{BlockPos, DimId, Vec3};
 use mc_bamboo_data::packets::play::clientbound;
 use mc_bamboo_protocol::{codec::Reader, packet::play::PlayRequest};
 use mc_bamboo_world::director::RegionId;
 
 use super::{
     island_split_tests::{Scene, Y, at, region_of_player, set_up, with_stack},
-    tests::{Client, Harness},
+    tests::{Client, Frame, Harness},
 };
 
 /// 名单里这名玩家的名字。
@@ -939,6 +939,249 @@ fn spread_and_data_commands_reassign_entity_viewers() {
     });
 }
 
+fn check_data_position_command(
+    threads: usize,
+    borrowed: usize,
+    command: impl FnOnce(uuid::Uuid) -> String,
+) {
+    let (mut h, old, new) = tracking_islands(threads);
+    let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
+    let command = command(uuid);
+    h.request(&old, PlayRequest::unsigned_command(command.clone()));
+    assert_viewer_transfer(&mut h, uid, &old, &new, &command);
+    assert_eq!(h.world.islands.last_borrowed, borrowed, "{command}");
+    assert!(!h.world.islands.last_fallback, "{command}");
+    h.shut_down();
+}
+
+#[test]
+fn data_position_merge_reassigns_entity_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            check_data_position_command(threads, 2, |uuid| {
+                format!("data merge entity {uuid} {{Pos:[408.5d,-60d,8.5d]}}")
+            });
+        }
+    });
+}
+
+#[test]
+fn data_position_modify_value_reassigns_entity_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            check_data_position_command(threads, 2, |uuid| {
+                format!(r#"data modify entity {uuid} "Pos"[-3] set value 408.5d"#)
+            });
+        }
+    });
+}
+
+#[test]
+fn data_position_modify_from_entity_reassigns_entity_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            check_data_position_command(threads, 1, |uuid| {
+                format!("data modify entity {uuid} Pos set from entity AwayKeeper Pos")
+            });
+        }
+    });
+}
+
+#[test]
+fn data_position_remove_reassigns_entity_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, new, old) = tracking_islands(threads);
+            h.player_region(&old)
+                .players
+                .get_mut(&old.id)
+                .unwrap()
+                .permission_level = 4;
+            let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
+            let command = format!("data remove entity {uuid} Pos");
+            h.request(&old, PlayRequest::unsigned_command(command.clone()));
+            assert_viewer_transfer(&mut h, uid, &old, &new, &command);
+            assert_eq!(h.world.islands.last_borrowed, 2);
+            assert!(!h.world.islands.last_fallback);
+            h.shut_down();
+        }
+    });
+}
+
+#[test]
+fn data_position_execute_store_reassigns_entity_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            check_data_position_command(threads, 1, |uuid| {
+                format!(
+                    "execute store result entity {uuid} Pos[0] double 408.5 run \
+                     data get entity {uuid} NoAI"
+                )
+            });
+        }
+    });
+}
+
+#[test]
+fn data_position_ordinary_commands_keep_borrowing_only_the_source_island() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
+            let position = h
+                .player_region(&old)
+                .entities
+                .public_at(uid)
+                .unwrap()
+                .position;
+            for command in [
+                format!("data get entity {uuid} Pos"),
+                format!("data merge entity {uuid} {{Silent:1b}}"),
+            ] {
+                h.request(&old, PlayRequest::unsigned_command(command.clone()));
+                h.tick();
+                assert_eq!(h.world.islands.last_borrowed, 1, "{command}");
+                assert!(!h.world.islands.last_fallback, "{command}");
+                assert!(
+                    h.player_region(&old).entity_data_moves.is_empty(),
+                    "{command}"
+                );
+                assert_eq!(
+                    h.player_region(&old)
+                        .entities
+                        .public_at(uid)
+                        .unwrap()
+                        .position,
+                    position,
+                    "{command}"
+                );
+                assert!(entity_packets(&new, uid).is_empty(), "{command}");
+            }
+            h.shut_down();
+        }
+    });
+}
+
+#[test]
+fn data_position_scheduled_function_reassigns_entity_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
+            let body = format!("data merge entity {uuid} {{Pos:[408.5d,-60d,8.5d]}}");
+            let packs = &mut h.world.master.global.packs;
+            packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
+                id: packs.data.id + 1,
+                functions: crate::datapack::library::FunctionLibrary::from_sources(
+                    &[("test:move_cow", &body)],
+                    &[],
+                ),
+                ..Default::default()
+            });
+            packs.post_reload = false;
+            h.request(
+                &old,
+                PlayRequest::unsigned_command("schedule function test:move_cow 2t".to_owned()),
+            );
+            assert_viewer_transfer(&mut h, uid, &old, &new, &body);
+            h.shut_down();
+        }
+    });
+}
+
+#[test]
+fn data_position_command_block_reassigns_entity_viewers() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
+            let pos = BlockPos::containing(h.player(&old).position()).east();
+            h.request(
+                &old,
+                PlayRequest::unsigned_command("gamemode creative".to_owned()),
+            );
+            h.request(
+                &old,
+                PlayRequest::unsigned_command(format!(
+                    "setblock {} {} {} command_block",
+                    pos.x, pos.y, pos.z
+                )),
+            );
+            h.tick();
+            let command = format!("data merge entity {uuid} {{Pos:[408.5d,-60d,8.5d]}}");
+            h.request(
+                &old,
+                PlayRequest::SetCommandBlock {
+                    pos,
+                    command: command.clone(),
+                    mode: mc_bamboo_protocol::packet::play::CommandBlockMode::Redstone,
+                    track_output: true,
+                    conditional: false,
+                    automatic: true,
+                },
+            );
+            assert_viewer_transfer(&mut h, uid, &old, &new, &command);
+            h.shut_down();
+        }
+    });
+}
+
+#[test]
+fn data_position_in_an_unloaded_chunk_is_hidden_until_the_chunk_loads() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
+            let position = Vec3::new(808.5, -60.0, 8.5);
+            let chunk = BlockPos::containing(position).chunk();
+            assert_eq!(h.world.islands.island_of_chunk(chunk), None);
+            h.request(
+                &old,
+                PlayRequest::unsigned_command(format!(
+                    "data merge entity {uuid} {{Pos:[808.5d,-60d,8.5d],Motion:[0.125d,0d,0d]}}"
+                )),
+            );
+            for _ in 0..8 {
+                h.tick();
+            }
+            assert_eq!(h.world.islands.island_of_chunk(chunk), None);
+            assert_eq!(h.world.master.host.island_of(chunk), None);
+            assert_eq!(entity_packets(&old, uid), [clientbound::REMOVE_ENTITIES]);
+            assert!(entity_packets(&new, uid).is_empty());
+            assert_eq!(
+                h.player_region(&old)
+                    .entities
+                    .public_at(uid)
+                    .unwrap()
+                    .position,
+                position,
+                "unloaded entities do not tick"
+            );
+
+            h.move_to(&new, position.x, position.z);
+            let mut added = 0;
+            for _ in 0..32 {
+                h.tick();
+                let frames = new.take_frames();
+                if frames
+                    .iter()
+                    .any(|frame| frame.id == clientbound::CHUNK_BATCH_FINISHED)
+                {
+                    h.acknowledge_batch(&new, 64.0);
+                }
+                added += entity_packet_ids(frames, uid)
+                    .into_iter()
+                    .filter(|id| *id == clientbound::ADD_ENTITY)
+                    .count();
+            }
+            assert_eq!(added, 1);
+            assert_eq!(h.player_region(&new).entity_tracking.seen_by(uid), [new.id]);
+            assert!(entity_packets(&old, uid).is_empty());
+            h.shut_down();
+        }
+    });
+}
+
 /// 骑上别的岛的马时，生物和载具到载具的岛；传送乘客时按原版先下马。
 ///
 /// A mob mounting across islands goes with its mount; teleporting the passenger dismounts it.
@@ -1065,6 +1308,7 @@ fn cross_dimension_teleport_replaces_a_cows_viewers() {
 
 fn tracking_islands(threads: usize) -> (Harness, Client, Client) {
     let mut h = Harness::new_islands(2, threads);
+    assert_eq!(h.world.hybrid(), threads != 0);
     let old = h.join_and_settle("Keeper");
     let new = h.join_and_settle("AwayKeeper");
     h.move_to(&new, 408.5, 8.5);
@@ -1163,8 +1407,11 @@ fn is_position_sync(id: i32) -> bool {
 }
 
 fn entity_packets(client: &Client, uid: i32) -> Vec<i32> {
-    client
-        .take_frames()
+    entity_packet_ids(client.take_frames(), uid)
+}
+
+fn entity_packet_ids(frames: Vec<Frame>, uid: i32) -> Vec<i32> {
+    frames
         .into_iter()
         .filter_map(|frame| {
             let mut body = Reader::new(&frame.body);

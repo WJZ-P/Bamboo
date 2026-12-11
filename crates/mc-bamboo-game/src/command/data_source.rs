@@ -293,6 +293,7 @@ pub(crate) fn write(
                 crate::ender_pearl::reload_owner(region, &row, &mut rebuilt);
                 let mut rebuilt = rebuilt.into_entity();
                 rebuilt.id = uid;
+                let position = rebuilt.position;
                 region.entities.with_mut(uid, |live| {
                     // 官方 `Entity.load` 不碰骑乘关系：载具、乘客（含坐着的玩家）和上下车
                     // 冷却都原样留着，存档里的 `Passengers` 也不读。
@@ -312,6 +313,15 @@ pub(crate) fn write(
                     live.boarding_cooldown = cooldown;
                     live.passengers = passengers;
                 });
+                if position != row.public.position {
+                    let old_chunk = row.public.chunk_position();
+                    let chunk = BlockPos::containing(position).chunk();
+                    region.dirty.mark_entities(old_chunk);
+                    region.dirty.mark_entities(chunk);
+                    if chunk != old_chunk && !region.chunks.is_loaded(chunk) {
+                        region.entity_data_moves.insert(uid);
+                    }
+                }
                 // 展示实体：官方 `readAdditionalSaveData` 每次都强制把插值开始置脏。
                 // Displays: vanilla `readAdditionalSaveData` always forces the
                 // interpolation start dirty.
@@ -350,6 +360,22 @@ fn keep_identity(tag: &Tag, row: &EntityRow) -> Tag {
         }
     }
     Tag::Compound(entries)
+}
+
+/// 用执行期的实体编解码预测字面量写入的落点区块。
+/// Predict the landing chunk for a literal write using the execution-time entity codec.
+pub(super) fn position_after_edit(
+    region: &Region,
+    uid: i32,
+    edit: &super::data::LiteralEntityEdit<'_>,
+) -> Option<mc_bamboo_core::ChunkPos> {
+    let row = entity_row(region, uid)?;
+    let mut tag = entity_tree(region, &row).ok()?;
+    if !edit.apply(&mut tag) {
+        return None;
+    }
+    let rebuilt = read_entity(&keep_identity(&tag, &row), uid).ok()??;
+    Some(rebuilt.public.chunk_position())
 }
 
 /// 载具和乘客使用同一棵存档树。Save the root and its passengers together.

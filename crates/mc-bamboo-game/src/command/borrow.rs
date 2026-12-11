@@ -634,9 +634,11 @@ impl Planner<'_> {
                 self.point(pos);
             }
         }
-        let edits = !super::data::literal_words(parsed)
-            .iter()
-            .any(|word| word == "get");
+        let words = super::data::literal_words(parsed);
+        let edits = !words.iter().any(|word| word == "get");
+        let literal = edits
+            .then(|| super::data::LiteralEntityEdit::from_command(parsed, &words))
+            .flatten();
         for (key, value) in &parsed.arguments {
             let Some(selector) = value.as_entity() else {
                 continue;
@@ -663,22 +665,31 @@ impl Planner<'_> {
                     );
                 }
             }
-            if edits
-                && key == "target"
-                && candidates.iter().any(|candidate| {
-                    let select::Target::World(uid) = candidate.target else {
-                        return false;
-                    };
-                    self.islands
-                        .get(candidate.island)
-                        .and_then(|island| island.region.entities.public_at(uid))
-                        .is_some_and(|entity| {
-                            entity.kind.entity_type()
-                                == mc_bamboo_data::registries::entity_type::TEXT_DISPLAY
-                        })
-                })
-            {
-                self.fallback = true;
+            if !edits || key != "target" {
+                continue;
+            }
+            for candidate in candidates {
+                let select::Target::World(uid) = candidate.target else {
+                    continue;
+                };
+                let Some(island) = self.islands.get(candidate.island) else {
+                    continue;
+                };
+                let Some(entity) = island.region.entities.public_at(uid) else {
+                    continue;
+                };
+                let entity_type = entity.kind.entity_type();
+                if entity_type == mc_bamboo_data::registries::entity_type::TEXT_DISPLAY {
+                    self.fallback = true;
+                }
+                if let Some(edit) = &literal
+                    && edit.may_move(entity_type)
+                    && let Some(chunk) =
+                        super::data_source::position_after_edit(&island.region, uid, edit)
+                    && let Some(owner) = self.islands.island_of_chunk_in(island.region.dim, chunk)
+                {
+                    self.set.insert(owner);
+                }
             }
         }
     }
