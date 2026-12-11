@@ -514,6 +514,19 @@ fn check_scoreboard(java: &str, dir: &Path) -> Result<(), String> {
     )
 }
 
+/// custom_boss_events.dat 双向对拍，做法同 [`check_scoreboard`]。
+///
+/// Bidirectional custom_boss_events.dat check, the same way as [`check_scoreboard`].
+fn check_boss_events(java: &str, dir: &Path) -> Result<(), String> {
+    check_two_way(
+        java,
+        dir,
+        "custom_boss_events",
+        &mc_bamboo_game::boss_bars_sample(),
+        mc_bamboo_game::boss_bars_round_trip,
+    )
+}
+
 /// weather.dat 双向对拍，做法同 [`check_scoreboard`]。
 ///
 /// Bidirectional weather.dat check, the same way as [`check_scoreboard`].
@@ -992,9 +1005,13 @@ pub fn run(java: &str) -> Result<(), String> {
     // 8. Bidirectional weather.dat comparison.
     check_weather(java, &dir)?;
 
+    // 9. custom_boss_events.dat 双向对拍。
+    // 9. Bidirectional custom_boss_events.dat comparison.
+    check_boss_events(java, &dir)?;
+
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat, scoreboard.dat, weather.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
+        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat, scoreboard.dat, weather.dat, custom_boss_events.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
     );
     Ok(())
 }

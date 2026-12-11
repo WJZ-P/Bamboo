@@ -590,6 +590,11 @@ pub(crate) struct StartupData {
     /// The `data` compound of the global `data/minecraft/scoreboard.dat` (scoreboard and
     /// teams).
     pub(crate) scoreboard: Option<Tag>,
+    /// 全局 `data/minecraft/custom_boss_events.dat` 的 `data` 复合标签（命令建的 Boss 栏）。
+    ///
+    /// The `data` compound of the global `data/minecraft/custom_boss_events.dat` (command-made
+    /// boss bars).
+    pub(crate) boss_bars: Option<Tag>,
     /// 全局 `data/minecraft/scheduled_events.dat` 的 `data` 复合标签（`/schedule` 的队列）。
     ///
     /// The `data` compound of the global `data/minecraft/scheduled_events.dat` (the
@@ -664,6 +669,9 @@ impl StartupData {
         }
         if let Some(tag) = &self.scoreboard {
             *global.scoreboard_mut() = crate::scoreboard::Scoreboard::from_saved_tag(tag);
+        }
+        if let Some(tag) = &self.boss_bars {
+            global.boss_bars_mut().load_saved(tag);
         }
         if let Some(tag) = &self.scheduled_events {
             global.packs.schedule = crate::datapack::schedule::TimerQueue::from_tag(tag);

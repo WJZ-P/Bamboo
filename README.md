@@ -317,7 +317,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `data/minecraft/world_gen_settings.dat` 写官方 `WorldGenSettings.CODEC`
   形状的种子与维度生成器（见上一条），读档时再读回。游戏规则 / 世界边界 /
   世界时钟 / 导出的超平坦默认值常量用官方 codec 对拍（`saved-data` 子命令）。
-  数据包启用列表随 `level.dat` 保存，计划事件写入 `scheduled_events.dat`，末地龙战写在末地目录，天气写进 `data/minecraft/weather.dat`（读回时照 `prepareWeather` 下着雨就从满强度开始）。自定义 Boss 栏仍不存档。
+  数据包启用列表随 `level.dat` 保存，计划事件写入 `scheduled_events.dat`，末地龙战写在末地目录，天气写进 `data/minecraft/weather.dat`（读回时照 `prepareWeather` 下着雨就从满强度开始），命令建的 Boss 栏写进 `data/minecraft/custom_boss_events.dat`（插件建的不存）。
   流浪商人的 `data/minecraft/wandering_trader.dat`、袭击的 `dimensions/minecraft/overworld/data/minecraft/raids.dat`（官方按维度存；旧版误写在全局 `data/` 的文件仍能读回）、
   地图的 `data/minecraft/maps/*.dat` 和 `/data` 的 `command_storage.dat` 都已按官方 codec
   写读（见 `save_data.rs` 与「流浪商人」「袭击」「地图」几节）。
@@ -338,7 +338,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   但世界线程不等待 IO）；`/save-all` 和匀速保存都用 `BorrowedParts` 从 `&Region` 只读拍快照，
   **不取出/放回盒子、不算完待算光照、不动区块包缓存、不改运行态表的顺序和版本号**。
 - 火把抖动表、容器开合状态与计数、方块实体的 `dead` / `recheck_at` 等瞬时状态不存；
-  世界随机源 / 随机序列、Boss 栏也不存档（沿用原有限制）；计分板和队伍写进 `data/minecraft/scoreboard.dat`。
+  世界随机源 / 随机序列也不存档（沿用原有限制）；计分板和队伍写进 `data/minecraft/scoreboard.dat`，Boss 栏写进 `custom_boss_events.dat`。
 
 （2026-11-14 按实现更新：`docs/m3-storage.md` 第 14 节 `外置区块和非 full 的 ProtoChunk`、
 `crates/mc-bamboo-game/src/region/content_snapshot.rs`、`crates/mc-bamboo-game/src/region/column.rs`
@@ -2196,7 +2196,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - `/item replace|fill|override` 可以把指定物品或来源槽的内容写入方块、玩家及生物的槽位，`/item modify` 对已有物品应用修饰器。支持盔甲架装备、玩家的 2×2 合成格和身体与鞍槽、掠夺者的五格背包、物品展示实体与大小火球的内容槽。`/item` 和 `/loot replace block` 写入雕纹书架、唱片机、饰纹陶罐和架子时走方块实体自己的写入逻辑。命令换装备会按穿戴者、槽位和物品组件播放装备声并发游戏事件。
 - `/data modify … string` 支持从实体、方块或命令存储取文本，按 UTF-16 下标切片，负下标从末尾算起。`compute` 来源支持整数和浮点数提供器。
 - 战利品表（`mc-bamboo-loot`）按官方 `LootTable` 算出方块掉落、实体死亡和箱子填充，随机源的取数次数和顺序跟官方对齐。生存和冒险挖方块、TNT 爆炸、`/loot` 和实体死亡（生物 `die` 走 `Command::DropMobLoot` → `Level::mob_loot_drops`）都已经调用。容器上的 `LootTable` / `LootTableSeed`（或物品上的 `container_loot` 组件放下后的方块实体）在官方 `unpackLootTable` 的调用点解包：玩家打开菜单、漏斗和投掷器读写、发射器取槽、饰纹陶罐读写、比较器读信号、破坏掉内容之前。填完就清表，旁观者打开不解包。随机源按 `LootContext.Builder.create` 选：种子非 0 用 `LegacyRandomSource(seed)`，种子为 0 且表有 `random_sequence` 用世界共用的序列缓存，都没有才用 `level.random`；结构模板放置带表容器时用结构随机源生成 `LootTableSeed`。未解包的表会原样写回中键物品的 `container_loot`。`/give @s chest[container_loot={loot_table:"minecraft:chests/simple_dungeon"}]` 可以给玩家带战利品表的箱子，放下时会带入方块实体。`/clone` 会复制已有箱子的 `LootTable` / `LootTableSeed`。也可以用 `/setblock ~ ~ ~ chest{LootTable:"minecraft:chests/simple_dungeon"}` 直接放置。首次读取容器时，战利品表及其引用的表从当前世界的数据包快照解析。再次对同一方块指定后缀会从整条数据重新加载方块实体。当前后缀继承区块存档保留未知字段的行为。例如把同格的 `chest{}` 改为 `chest{bamboo_unknown:1b}`，Bamboo 报方块已修改，后续方块谓词也能匹配这个键；官方丢弃该键，二次放置和匹配都失败。`/fill … replace`、`/clone … filtered` 和 `/execute if block` 可用 NBT 部分匹配筛选。玩家开箱会带入 `THIS_ENTITY` 和幸运属性；漏斗等非玩家读取以空开箱者和幸运值 0 解包。`loot-oracle` 的箱子题逐项比较 `fill`，另加了一道带 `BLOCK_ENTITY` 的潜影盒掉落题逐项比组件；`menu` oracle 加了一道「打开带战利品表的箱子」。序列缓存在世界里，种子是平坦世界的 0，不存档。
-- 计分板、队伍和 Boss 栏按官方 26.3 的命令树和权限等级 2 实现，全服一份，放在世界线程的全局状态里。计分板和队伍照官方 `ScoreboardSaveData` 每次存盘写进 `data/minecraft/scoreboard.dat`、开服读回（`saved-data` 对拍双向比对官方 codec）；Boss 栏还不存档，重启后回到空。
+- 计分板、队伍和 Boss 栏按官方 26.3 的命令树和权限等级 2 实现，全服一份，放在世界线程的全局状态里。计分板和队伍照官方 `ScoreboardSaveData` 每次存盘写进 `data/minecraft/scoreboard.dat`、开服读回（`saved-data` 对拍双向比对官方 codec）；命令建的 Boss 栏照 `CustomBossEvents.CODEC` 写进 `data/minecraft/custom_boss_events.dat`、开服读回（每根栏换新的 UUID，选中的玩家 UUID 留着、进服时补发，同样双向对拍）；插件建的 Boss 栏不存档。
   `/scoreboard objectives` 支持 `list|add|remove|setdisplay|modify`（`displayname`、`rendertype`、`displayautoupdate`、`numberformat` 的 `blank`/`styled`/`fixed`）；
   `players` 支持 `list|get|set|add|remove|reset|enable|operation|display`（`name` 和 `numberformat`）。
   准则：`dummy`、`trigger`；六个只读准则 `health`（生命加伤害吸收，向上取整）、`food`、`air`、`armor`（盔甲属性向下取整）、`xp`、`level` 照官方 `ServerPlayer.doTick` 跟着玩家的真实状态走，值变了才写（进服第一刻各写一次）；`deathCount`、`playerKillCount`、`totalKillCount`、`teamkill.<颜色>`、`killedByTeam.<颜色>` 在玩家死亡和击杀时照 `ServerPlayer.die` / `awardKillScore` 加分。

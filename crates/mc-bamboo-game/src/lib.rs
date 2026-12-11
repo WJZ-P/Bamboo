@@ -4828,3 +4828,26 @@ pub fn weather_sample() -> mc_bamboo_nbt::Tag {
 pub fn weather_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
     save_data::weather_tag(&save_data::parse_weather(tag))
 }
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：几根 Boss 栏编成的 `custom_boss_events.dat` `data`
+/// 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `custom_boss_events.dat` `data`
+/// compound of a few boss bars. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn boss_bars_sample() -> mc_bamboo_nbt::Tag {
+    scoreboard::boss::sample().to_saved_tag()
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：用 Bamboo 读一份官方写的 `custom_boss_events.dat`
+/// `data` 复合标签，再写回。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: read an official
+/// `custom_boss_events.dat` `data` compound with Bamboo and write it back. Gated behind
+/// `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn boss_bars_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    let mut bars = scoreboard::BossBars::default();
+    bars.load_saved(tag);
+    bars.to_saved_tag()
+}

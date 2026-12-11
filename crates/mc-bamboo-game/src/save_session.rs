@@ -276,6 +276,7 @@ impl SaveSession {
             command_storage: read_command_storage(&dir),
             stopwatches: read_saved_data(&dir, "minecraft:stopwatches"),
             scoreboard: read_saved_data(&dir, "minecraft:scoreboard"),
+            boss_bars: read_saved_data(&dir, "minecraft:custom_boss_events"),
             weather: read_saved_data(&dir, "minecraft:weather"),
             scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
             chunk_tickets: read_saved_data_at(&dir.chunk_tickets(mc_bamboo_core::DimId::Overworld)),
@@ -532,6 +533,15 @@ impl SaveSession {
             path: self.dir.saved_data("minecraft:scoreboard"),
             backup: None,
             bytes: encode_saved_data(&global.scoreboard().to_saved_tag())?,
+        });
+        // `CustomBossEvents.TYPE`：全局一份 `data/minecraft/custom_boss_events.dat`，同样在开服时
+        // `computeIfAbsent`，每次存盘都写。
+        // `CustomBossEvents.TYPE`: one global `data/minecraft/custom_boss_events.dat`, also
+        // `computeIfAbsent` at start-up, written on every save.
+        files.push(EncodedFile {
+            path: self.dir.saved_data("minecraft:custom_boss_events"),
+            backup: None,
+            bytes: encode_saved_data(&global.boss_bars().to_saved_tag())?,
         });
         // `Stopwatches.TYPE`：全局一份 `data/minecraft/stopwatches.dat`，读数按此刻算。
         // `Stopwatches.TYPE`: one global `data/minecraft/stopwatches.dat`, read now.
@@ -1267,6 +1277,38 @@ mod tests {
         assert_eq!(
             restored.scoreboard().to_saved_tag(),
             global.scoreboard().to_saved_tag()
+        );
+    }
+
+    /// 命令建的 Boss 栏跨重启存活：写 `data/minecraft/custom_boss_events.dat`，开服读回，
+    /// 选中的玩家 UUID 也留着，进服时照旧补发。
+    ///
+    /// Command-made boss bars survive a restart: `data/minecraft/custom_boss_events.dat` is
+    /// written and read back at start-up, keeping the chosen player UUIDs for the join resend.
+    #[test]
+    fn boss_bars_round_trip_through_save_session() {
+        let tmp = TempDir::new("boss_bars");
+        let mut global = Global::default();
+        *global.boss_bars_mut() = crate::scoreboard::boss::sample();
+        {
+            let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+            session.save_all(&global, 1).unwrap();
+            assert!(
+                session
+                    .dir()
+                    .saved_data("minecraft:custom_boss_events")
+                    .exists()
+            );
+            session.close();
+        }
+        let (session, _) = SaveSession::open(&tmp.0).unwrap();
+        let mut restored = Global::default();
+        let mut region = crate::region::Region::new(2, 20, false);
+        session.startup().apply(&mut restored, &mut region, 0);
+        assert_eq!(restored.boss_bars().ids(), ["minecraft:plain", "pack:raid"]);
+        assert_eq!(
+            restored.boss_bars().to_saved_tag(),
+            global.boss_bars().to_saved_tag()
         );
     }
 

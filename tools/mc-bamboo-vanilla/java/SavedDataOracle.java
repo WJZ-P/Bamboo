@@ -53,6 +53,9 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.bossevents.CustomBossEvent;
+import net.minecraft.server.bossevents.CustomBossEvents;
+import net.minecraft.world.BossEvent;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.RegistryLayer;
 import net.minecraft.world.level.timers.FunctionCallback;
@@ -105,6 +108,8 @@ public final class SavedDataOracle {
         try {
             if (args.length > 0 && args[0].equals("scheduled")) {
                 runScheduled(args, log);
+            } else if (args.length > 0 && args[0].equals("custom_boss_events")) {
+                runBossEvents(args, log);
             } else if (args.length > 0 && args[0].equals("weather")) {
                 runWeather(args, log);
             } else if (args.length > 0 && args[0].equals("scoreboard")) {
@@ -119,6 +124,50 @@ public final class SavedDataOracle {
             System.exit(1);
         }
         System.exit(0);
+    }
+
+    /**
+     * 用官方 `CustomBossEvents.TYPE.codec()` 双向对拍 `custom_boss_events.dat`：解码 Bamboo 写出的
+     * 文件再编码写到第二个路径，再用官方 `CustomBossEvent.Packed` 拼两根栏（一根全缺省）经同一个
+     * codec 编码写到第三个路径。
+     *
+     * Round-trip `custom_boss_events.dat` through the official `CustomBossEvents.TYPE.codec()`:
+     * decode Bamboo's file and write the re-encoded data to the second path, then build two bars
+     * from official `CustomBossEvent.Packed` records (one all defaults) and write them through
+     * the same codec to the third path.
+     */
+    private static void runBossEvents(String[] args, PrintStream log) throws Exception {
+        if (args.length < 4) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle custom_boss_events <bamboo file> <re-encoded out> <official out>");
+        }
+        System.setOut(log);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        com.mojang.serialization.Codec<CustomBossEvents> codec = CustomBossEvents.TYPE.codec();
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("custom_boss_events.dat has no data tag");
+        }
+        CustomBossEvents parsed = codec.parse(NbtOps.INSTANCE, data).getOrThrow();
+        CompoundTag again = new CompoundTag();
+        again.put("data", codec.encodeStart(NbtOps.INSTANCE, parsed).getOrThrow());
+        NbtIo.writeCompressed(again, Path.of(args[2]));
+        Map<Identifier, CustomBossEvent.Packed> packed = new java.util.LinkedHashMap<>();
+        packed.put(Identifier.parse("minecraft:plain"), new CustomBossEvent.Packed(
+                Component.literal("Plain"), false, 0, 100, BossEvent.BossBarColor.WHITE,
+                BossEvent.BossBarOverlay.PROGRESS, false, false, false, java.util.Set.of()));
+        packed.put(Identifier.parse("pack:siege"), new CustomBossEvent.Packed(
+                Component.literal("Siege").withStyle(ChatFormatting.RED), true, 7, 20,
+                BossEvent.BossBarColor.GREEN, BossEvent.BossBarOverlay.NOTCHED_20, true, true, true,
+                java.util.Set.of(java.util.UUID.fromString("01234567-89ab-cdef-fedc-ba9876543210"))));
+        Tag map = com.mojang.serialization.Codec.unboundedMap(Identifier.CODEC, CustomBossEvent.Packed.CODEC)
+                .encodeStart(NbtOps.INSTANCE, packed).getOrThrow();
+        CustomBossEvents official = codec.parse(NbtOps.INSTANCE, map).getOrThrow();
+        CompoundTag out = new CompoundTag();
+        out.put("data", codec.encodeStart(NbtOps.INSTANCE, official).getOrThrow());
+        NbtIo.writeCompressed(out, Path.of(args[3]));
     }
 
     /**

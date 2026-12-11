@@ -406,7 +406,7 @@ fn read_number_format(tag: &Tag) -> Option<NumberFormat> {
 ///
 /// The three forms of vanilla `ComponentSerialization.CODEC`: a string, a compound, or a list
 /// (the first element is the base and the rest are appended as siblings).
-fn component(tag: &Tag) -> Option<Component> {
+pub(super) fn component(tag: &Tag) -> Option<Component> {
     match tag {
         Tag::String(_) | Tag::Compound(_) => Some(Component::trusted(tag.clone())),
         Tag::List(entries) => {
@@ -438,21 +438,21 @@ fn is_empty_component(component: &Component) -> bool {
     }
 }
 
-fn get<'a>(tag: &'a Tag, key: &str) -> Option<&'a Tag> {
+pub(super) fn get<'a>(tag: &'a Tag, key: &str) -> Option<&'a Tag> {
     match tag {
         Tag::Compound(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
         _ => None,
     }
 }
 
-fn string<'a>(tag: &'a Tag, key: &str) -> Option<&'a str> {
+pub(super) fn string<'a>(tag: &'a Tag, key: &str) -> Option<&'a str> {
     match get(tag, key)? {
         Tag::String(value) => Some(value),
         _ => None,
     }
 }
 
-fn list<'a>(tag: &'a Tag, key: &str) -> &'a [Tag] {
+pub(super) fn list<'a>(tag: &'a Tag, key: &str) -> &'a [Tag] {
     match get(tag, key) {
         Some(Tag::List(entries)) => entries,
         _ => &[],
@@ -462,7 +462,7 @@ fn list<'a>(tag: &'a Tag, key: &str) -> &'a [Tag] {
 /// `Codec.INT` 读任何数值标签再取 `intValue()`。
 ///
 /// `Codec.INT` reads any numeric tag and takes `intValue()`.
-fn int(tag: &Tag) -> Option<i32> {
+pub(super) fn int(tag: &Tag) -> Option<i32> {
     Some(match tag {
         Tag::Byte(v) => i32::from(*v),
         Tag::Short(v) => i32::from(*v),
@@ -477,7 +477,7 @@ fn int(tag: &Tag) -> Option<i32> {
 /// `Codec.BOOL` 从 NBT 读：`byteValue() != 0`。
 ///
 /// `Codec.BOOL` from NBT: `byteValue() != 0`.
-fn boolean(tag: &Tag) -> bool {
+pub(super) fn boolean(tag: &Tag) -> bool {
     int(tag).is_some_and(|value| value as i8 != 0)
 }
 
