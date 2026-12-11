@@ -2197,6 +2197,11 @@ impl Level for Recording<'_> {
         self.level.sting_player_now(target);
     }
 
+    fn stick_arrow_in_player_now(&mut self, target: EntityUid) {
+        self.note_entities(54);
+        self.level.stick_arrow_in_player_now(target);
+    }
+
     fn warden_attack_now(
         &mut self,
         uid: i32,
@@ -2362,6 +2367,11 @@ impl Level for Recording<'_> {
     fn player_visibility_equipment(&self, uid: EntityUid) -> [Option<&ItemStack>; 8] {
         self.note_entities(5);
         self.level.player_visibility_equipment(uid)
+    }
+
+    fn player_hotbar(&self, uid: EntityUid) -> Option<[ItemStack; 9]> {
+        self.note_entities(5);
+        self.level.player_hotbar(uid)
     }
 
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {
