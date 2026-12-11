@@ -1,0 +1,131 @@
+use super::*;
+use bamboo_plugin::{Api, Event, EventData, Plugin, Registrar, Status, abi, export_plugin};
+
+const REMOTE: abi::BlockPos = abi::BlockPos {
+    x: 408,
+    y: -61,
+    z: 8,
+};
+
+struct Inspection(Api);
+
+impl Plugin for Inspection {
+    fn on_load(registrar: &Registrar) -> Result<Self, Status> {
+        registrar.event(abi::PLAYER_CHAT, abi::NORMAL, false, 0)?;
+        registrar.event(abi::PLAYER_CHAT, abi::HIGH, false, 1)?;
+        registrar.event(abi::USE_BLOCK, abi::NORMAL, false, 0)?;
+        registrar.command("reward", 0, 0)?;
+        Ok(Self(registrar.api()))
+    }
+
+    fn on_enable(&self) -> Status {
+        Status::OK
+    }
+
+    fn on_disable(&self) -> Status {
+        Status::OK
+    }
+
+    fn on_event(&self, event: &mut Event<'_>, user: u64) -> Result<(), Status> {
+        match event.data {
+            EventData::Chat(message) if user == 1 => {
+                assert!(event.cancelled());
+                event.set_cancelled(message != "let through");
+            }
+            EventData::Chat(_) => {
+                let ownership = match self.0.read_block(0, REMOTE) {
+                    Ok(_) => "owned",
+                    Err(Status::NOT_OWNED) => "not owned",
+                    Err(status) => return Err(status),
+                };
+                self.0.message(event.player, ownership)?;
+                event.set_cancelled(true);
+            }
+            EventData::UseBlock(_) => event.set_cancelled(true),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn on_command(&self, player: abi::Handle, _: &str, _: u64) -> Result<(), Status> {
+        self.0.title(player, "Reward", "For testing")?;
+        self.0.set_inventory_slot(
+            player,
+            0,
+            abi::Item {
+                id: mc_bamboo_data::items::DIAMOND,
+                count: 3,
+            },
+        )
+    }
+}
+
+export_plugin!(Inspection, static_when = test);
+
+#[test]
+fn drives_inputs_and_observes_the_owners_output() {
+    for (mode, ownership) in [(Mode::Lockstep, "owned"), (Mode::MultiIsland, "not owned")] {
+        let mut builder = World::builder().mode(mode);
+        unsafe { builder.register("inspect", env!("CARGO_MANIFEST_DIR"), bamboo_plugin_v1) };
+        let mut world = builder.build().unwrap();
+        let first = world.join("First").unwrap();
+        let second = world.join("Second").unwrap();
+        assert_eq!(
+            world.island(first) != world.island(second),
+            mode == Mode::MultiIsland
+        );
+        assert!(world.set_block([REMOTE.x, REMOTE.y, REMOTE.z], "minecraft:stone"));
+        assert_eq!(
+            world.block([REMOTE.x, REMOTE.y, REMOTE.z]).unwrap().name,
+            "minecraft:stone"
+        );
+        world.take_output(first);
+        world.take_events();
+
+        let [x, y, z] = world.position(first).unwrap();
+        assert!(world.move_player(first, [x + 1.0, y, z], true));
+        assert!(world.click_block(first, [10, -61, 8], Face::Up, Click::Right));
+        assert!(world.chat(first, "silence"));
+        assert!(world.chat(first, "let through"));
+        assert!(world.command(first, "/reward"));
+        world.tick(2);
+
+        assert_eq!(world.position(first), Some([x + 1.0, y, z]));
+        assert_eq!(
+            world.take_events(),
+            [
+                EventOutcome {
+                    kind: abi::USE_BLOCK,
+                    cancelled: true
+                },
+                EventOutcome {
+                    kind: abi::PLAYER_CHAT,
+                    cancelled: true
+                },
+                EventOutcome {
+                    kind: abi::PLAYER_CHAT,
+                    cancelled: false
+                },
+            ],
+        );
+        let output = world.take_output(first);
+        assert_eq!(output.len(), 4, "{output:?}");
+        for message in &output[..2] {
+            assert!(
+                matches!(message, Output::SystemMessage { text, overlay: false } if text.literal() == Some(ownership))
+            );
+        }
+        assert!(output.iter().any(
+            |message| matches!(message, Output::Title(text) if text.literal() == Some("Reward"))
+        ));
+        assert!(output.iter().any(|message| matches!(message, Output::Subtitle(text) if text.literal() == Some("For testing"))));
+        assert_eq!(
+            world.inventory_slot(first, 0),
+            Some(Item {
+                name: "minecraft:diamond",
+                count: 3
+            })
+        );
+        assert_eq!(world.inventory_slot(second, 0), None);
+    }
+}

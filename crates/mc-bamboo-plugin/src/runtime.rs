@@ -569,6 +569,10 @@ impl HookTable {
             }
         }
         event.header().flags = flags;
+        #[cfg(feature = "test-observer")]
+        if let Some(observer) = &self.observer {
+            observer(kind, flags & abi::CANCELLED != 0);
+        }
         Status::OK
     }
 

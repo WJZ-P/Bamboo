@@ -1,0 +1,17 @@
+[package]
+name = "bamboo-plugin-template"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "hello_plugin"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bamboo-plugin = { path = "../../crates/bamboo-plugin" }
+
+[dev-dependencies]
+bamboo-plugin-test = { path = "../../crates/bamboo-plugin-test" }
+toml = "1.2.1"

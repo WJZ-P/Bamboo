@@ -4776,3 +4776,7 @@ pub fn replay_entity_portal_travel(kind: PortalEntityKind, ticks: usize) -> Vec<
     }
     out
 }
+
+#[cfg(feature = "plugin-test")]
+#[doc(hidden)]
+pub use world::plugin_test;

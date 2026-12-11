@@ -1,6 +1,7 @@
 # 原生插件 API
 
 把插件放在服务器目录的 `plugins/<id>/`，重启后生效。目录名和清单 `plugin.toml` 的 `id` 相同。动态库放在 `lib/<目标三元组>/`，例如 macOS 的 `lib/aarch64-apple-darwin/libguard.dylib`。必需依赖先装载，同一层按标识符字节序装载。目录为空时使用原有命令树。
+从模板开始编写、测试、打包和安装插件，请参见[插件作者入门教程](plugin-guide.md)。
 
 ## 契约与生命周期
 

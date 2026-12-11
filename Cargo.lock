@@ -119,6 +119,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "bamboo-plugin-template"
+version = "0.1.0"
+dependencies = [
+ "bamboo-plugin",
+ "bamboo-plugin-test",
+ "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
+name = "bamboo-plugin-test"
+version = "0.0.0"
+dependencies = [
+ "bamboo-plugin",
+ "mc-bamboo-core",
+ "mc-bamboo-data",
+ "mc-bamboo-game",
+ "mc-bamboo-nbt",
+ "mc-bamboo-plugin",
+ "mc-bamboo-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2006,6 +2029,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]
@@ -2221,6 +2245,7 @@ dependencies = [
 name = "mc-bamboo-plugin"
 version = "0.0.0"
 dependencies = [
+ "crc32fast",
  "libloading",
  "mc-bamboo-data",
  "mc-bamboo-nbt",
@@ -2230,10 +2255,12 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]
