@@ -1347,6 +1347,13 @@ mod shear_tests {
         );
     }
 
+    /// 构造函数里的 `setPersistenceRequired()`：新铜傀儡天生持久。
+    #[test]
+    fn a_new_copper_golem_is_persistent() {
+        assert!(Mob::new(MobType::CopperGolem).persistence_required);
+        assert!(!Mob::new(MobType::IronGolem).persistence_required);
+    }
+
     /// 发射器剪：天线槽里是 `#shearable_from_copper_golem` 才算可剪；剪刀声用 BLOCKS 放在
     /// 铜傀儡身上，天线从头上 1.5 格掉出，槽清空。
     #[test]

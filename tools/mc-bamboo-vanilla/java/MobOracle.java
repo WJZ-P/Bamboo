@@ -531,7 +531,10 @@ public final class MobOracle {
                 cases++;
             }
             for (String name : List.of("dispenser_mob_sheep", "dispenser_mob_sheep_baby", "dispenser_mob_sheep_shorn",
-                    "dispenser_mob_mooshroom", "dispenser_mob_horse", "dispenser_mob_horse_foal", "dispenser_mob_horse_wild")) {
+                    "dispenser_mob_mooshroom", "dispenser_mob_horse", "dispenser_mob_horse_foal", "dispenser_mob_horse_wild",
+                    "dispenser_mob_wolf", "dispenser_mob_wolf_loot", "dispenser_mob_wolf_ticked_loot",
+                    "dispenser_mob_zombie", "dispenser_mob_zombie_loot", "dispenser_mob_zombie_ticked_loot",
+                    "dispenser_mob_donkey", "dispenser_mob_donkey_wild", "dispenser_mob_copper_golem")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playDispenserMob(official, out, name);
                 cases++;
@@ -13306,22 +13309,39 @@ public final class MobOracle {
         official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
         official.server.sequences = new RandomSequences();
         boolean horse = name.contains("horse");
-        var type = horse ? EntityTypes.HORSE : name.contains("mooshroom") ? EntityTypes.MOOSHROOM : EntityTypes.SHEEP;
+        // 狼穿狼铠（`BODY`）、僵尸戴铁头盔（`HEAD`）只在 `canPickUpLoot` 时可装；驴拿箱子，
+        // 铜傀儡剪天线。
+        // A wolf takes wolf armour (`BODY`) and a zombie an iron helmet (`HEAD`) only with
+        // `canPickUpLoot`; a donkey takes a chest; a copper golem loses its antenna.
+        boolean wolf = name.contains("wolf");
+        boolean zombie = name.contains("zombie");
+        boolean donkey = name.contains("donkey");
+        boolean golem = name.contains("copper_golem");
+        var type = horse ? EntityTypes.HORSE : wolf ? EntityTypes.WOLF : zombie ? EntityTypes.ZOMBIE
+                : donkey ? EntityTypes.DONKEY : golem ? EntityTypes.COPPER_GOLEM
+                : name.contains("mooshroom") ? EntityTypes.MOOSHROOM : EntityTypes.SHEEP;
         var mob = type.create(level, EntitySpawnReason.COMMAND);
         mob.snapTo(1.5, 64, 0.5, 0, 0);
         if (mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse mount) mount.setTamed(!name.endsWith("wild"));
-        if (name.endsWith("baby") || name.endsWith("foal")) mob.setAge(-200);
+        if (mob instanceof net.minecraft.world.entity.TamableAnimal pet) pet.setTame(true, false);
+        if (name.endsWith("loot")) mob.setCanPickUpLoot(true);
+        if (golem) mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.POPPY));
+        if (name.endsWith("baby") || name.endsWith("foal")) ((net.minecraft.world.entity.AgeableMob) mob).setAge(-200);
         if (name.endsWith("shorn")) ((Sheep)mob).setSheared(true);
-        if (name.equals("dispenser_mob_horse")) putBoolean(Entity.class, mob, "firstTick", false);
+        if (name.equals("dispenser_mob_horse") || name.contains("ticked")) {
+            putBoolean(Entity.class, mob, "firstTick", false);
+        }
         level.tracked.add(mob);
-        var stack = new ItemStack(horse ? Items.SADDLE : Items.SHEARS);
+        var stack = new ItemStack(horse ? Items.SADDLE : wolf ? Items.WOLF_ARMOR : zombie ? Items.IRON_HELMET
+                : donkey ? Items.CHEST : Items.SHEARS);
         var state = Blocks.DISPENSER.defaultBlockState().setValue(net.minecraft.world.level.block.DispenserBlock.FACING, Direction.EAST);
         var source = new net.minecraft.core.dispenser.BlockSource(level, new BlockPos(0,64,0), state, null);
         var method = net.minecraft.world.level.block.DispenserBlock.class.getDeclaredMethod("getDispenseMethod", Level.class, ItemStack.class);
         method.setAccessible(true);
         var behavior = (net.minecraft.core.dispenser.DispenseItemBehavior)method.invoke(Blocks.DISPENSER, level, stack);
         var left = behavior.dispense(source, stack);
-        var slot = net.minecraft.world.entity.EquipmentSlot.SADDLE;
+        var slot = wolf ? net.minecraft.world.entity.EquipmentSlot.BODY
+                : zombie ? net.minecraft.world.entity.EquipmentSlot.HEAD : net.minecraft.world.entity.EquipmentSlot.SADDLE;
         var result = new ArrayList<Integer>(List.of(left.getCount(), left.getDamageValue(), mob.isRemoved() ? 1 : 0,
                 mob instanceof Sheep sheep && sheep.isSheared() ? 1 : 0, mob.getItemBySlot(slot).getCount(),
                 mob.isPersistenceRequired() ? 1 : 0, mob.getDropChances().byEquipment(slot) > 1 ? 1 : 0));
@@ -13331,6 +13351,8 @@ public final class MobOracle {
         result.add(drops.size());
         for (var drop : drops) {result.add(BuiltInRegistries.ITEM.getId(drop.getItem())); result.add(drop.getCount());}
         for (var sound : level.soundLog) {result.add((int)sound[0]); result.add((int)sound[1]);}
+        result.add(mob instanceof net.minecraft.world.entity.animal.equine.AbstractChestedHorse chested
+                && chested.hasChest() ? 1 : 0);
         out.write("{\"type\":\"dispenserMob\",\"name\":" + jsonString(name) + ",\"result\":" + result + "}\n");
     }
 

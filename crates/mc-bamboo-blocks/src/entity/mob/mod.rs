@@ -5162,9 +5162,9 @@ impl Mob {
             // The trailing `setCanPickUpLoot(true)` in the `Villager` constructor.
             mob.can_pick_up_loot = true;
         }
-        if mob_type == MobType::ElderGuardian {
-            // `ElderGuardian` 构造函数：`setPersistenceRequired()`。
-            // The `ElderGuardian` constructor: `setPersistenceRequired()`.
+        if matches!(mob_type, MobType::ElderGuardian | MobType::CopperGolem) {
+            // `ElderGuardian` 和 `CopperGolem` 的构造函数：`setPersistenceRequired()`。
+            // The `ElderGuardian` and `CopperGolem` constructors: `setPersistenceRequired()`.
             mob.persistence_required = true;
         }
         if mob_type == MobType::Salmon {
@@ -5943,6 +5943,12 @@ pub struct MobPublic {
     ///
     /// `Mob.isPersistenceRequired()`: persistent mobs are left out of the spawn counts.
     pub persistence_required: bool,
+    /// `Mob.canPickUpLoot()`：发射器能不能把装备塞进普通生物的槽位
+    /// （`Mob.canDispenserEquipIntoSlot`）。
+    ///
+    /// `Mob.canPickUpLoot()`: whether a dispenser may put equipment into an ordinary mob's
+    /// slots (`Mob.canDispenserEquipIntoSlot`).
+    pub can_pick_up_loot: bool,
     /// 非空的装备槽，按 ordinal；配对时的 `set_equipment` 用它。
     pub equipment: Vec<(
         mc_bamboo_protocol::packet::play::EquipmentSlot,
@@ -6184,6 +6190,7 @@ impl MobPublic {
             axolotl_from_bucket: mob.axolotl.from_bucket,
             on_fire: mob.visible_fire,
             persistence_required: mob.persistence_required,
+            can_pick_up_loot: mob.can_pick_up_loot,
             ticks_frozen: mob.ticks_frozen,
             air_supply: mob.air_supply,
             custom_name: mob.custom_name.clone(),
@@ -6402,6 +6409,7 @@ impl MobPublic {
         self.axolotl_from_bucket = mob.axolotl.from_bucket;
         self.on_fire = mob.visible_fire;
         self.persistence_required = mob.persistence_required;
+        self.can_pick_up_loot = mob.can_pick_up_loot;
         self.ticks_frozen = mob.ticks_frozen;
         self.air_supply = mob.air_supply;
         match (&mut self.custom_name, &mob.custom_name) {

@@ -2745,8 +2745,10 @@ fn feedback_hash(bytes: &[u8]) -> i32 {
     hash as i32
 }
 
-/// 发射器剪毛与上鞍后的实体、掉落、声音和物品耐久。
-/// Mob state, drops, sounds and durability after one dispenser activation.
+/// 发射器剪毛、上鞍、给狼穿铠、给僵尸戴头盔、给驴装箱子和剪铜傀儡后的实体、掉落、声音
+/// 和物品耐久。
+/// Mob state, drops, sounds and durability after one dispenser activation: shearing,
+/// saddling, wolf armour, a zombie helmet, a donkey chest or a copper golem antenna.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     use mc_bamboo_blocks::{
@@ -2762,6 +2764,14 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     let mut region = region::Region::new(2, 20, false);
     let kind = if name.contains("horse") {
         MobType::Horse
+    } else if name.contains("wolf") {
+        MobType::Wolf
+    } else if name.contains("zombie") {
+        MobType::Zombie
+    } else if name.contains("donkey") {
+        MobType::Donkey
+    } else if name.contains("copper_golem") {
+        MobType::CopperGolem
     } else if name.contains("mooshroom") {
         MobType::Mooshroom
     } else {
@@ -2770,26 +2780,43 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     let (id, left, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
+        // 官方场景只跑构造函数、不读存档，铜傀儡的构造函数 `setPersistenceRequired()`；
+        // 这里读存档会覆盖它，所以照抄进来。
+        // The vanilla scene only runs the constructor, and the copper golem constructor calls
+        // `setPersistenceRequired()`; loading the tag here would clear it, so it is mirrored.
         let nbt = mc_bamboo_nbt::parse_snbt(&format!(
-            "{{Tame:{}b,Age:{},Sheared:{}b}}",
+            "{{Tame:{}b,Age:{},Sheared:{}b,CanPickUpLoot:{}b,PersistenceRequired:{}b}}",
             i32::from(!name.ends_with("wild")),
             if name.ends_with("baby") || name.ends_with("foal") {
                 -200
             } else {
                 0
             },
-            i32::from(name.ends_with("shorn"))
+            i32::from(name.ends_with("shorn")),
+            i32::from(name.ends_with("loot")),
+            i32::from(kind == MobType::CopperGolem)
         ))
         .unwrap();
         let id = summon_mob(&mut world, kind, Vec3::new(1.5, 64., 0.5), Some(&nbt)).unwrap();
-        if name == "dispenser_mob_horse" {
+        if name == "dispenser_mob_horse" || name.contains("ticked") {
             world.with_entity_mut(id, &mut |e| e.first_tick = false);
         }
+        world.with_entity_mut(id, &mut |entity| {
+            entity.with_mob(|_, mob| match kind {
+                MobType::Wolf => mc_bamboo_blocks::entity::mob::tame::set_tame(mob, true, false),
+                MobType::CopperGolem => mob
+                    .equipment
+                    .set(EquipmentSlot::Saddle, ItemStack::new(items::POPPY, 1)),
+                _ => {}
+            });
+        });
         let stack = ItemStack::new(
-            if kind == MobType::Horse {
-                items::SADDLE
-            } else {
-                items::SHEARS
+            match kind {
+                MobType::Horse => items::SADDLE,
+                MobType::Wolf => items::WOLF_ARMOR,
+                MobType::Zombie => items::IRON_HELMET,
+                MobType::Donkey => items::CHEST,
+                _ => items::SHEARS,
             },
             1,
         );
@@ -2803,15 +2830,24 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     };
     let entity = region.entities.get(id);
     let mob = entity.as_ref().and_then(|e| e.kind.mob());
+    let slot = match kind {
+        MobType::Wolf => EquipmentSlot::Body,
+        MobType::Zombie => EquipmentSlot::Head,
+        _ => EquipmentSlot::Saddle,
+    };
     let mut out = vec![
         left.count,
         mc_bamboo_blocks::durability::damage_of(&left).unwrap_or(0),
         i32::from(entity.as_ref().is_none_or(|e| e.removed)),
         i32::from(mob.is_some_and(|m| m.mob_type == MobType::Sheep && sheep::is_sheared(m))),
-        mob.map_or(0, |m| m.equipment.get(EquipmentSlot::Saddle).count),
+        mob.map_or(0, |m| m.equipment.get(slot).count),
         i32::from(mob.is_some_and(|m| m.persistence_required)),
-        i32::from(mob.is_some_and(|m| m.equipment.drop_chance(EquipmentSlot::Saddle) > 1.0)),
+        i32::from(mob.is_some_and(|m| m.equipment.drop_chance(slot) > 1.0)),
     ];
+    let chested = i32::from(
+        mob.and_then(|m| m.equine.as_ref())
+            .is_some_and(|state| state.chested),
+    );
     out.push(
         region
             .entities
@@ -2839,6 +2875,7 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
             out.extend([sound, i32::from(source.id())]);
         }
     }
+    out.push(chested);
     out
 }
 

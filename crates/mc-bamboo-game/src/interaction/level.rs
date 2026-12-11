@@ -2568,8 +2568,18 @@ impl Level for RegionLevel<'_> {
     }
 }
 
-/// 发射器可写的生物装备槽。
-/// Equipment slots a dispenser can fill on this mob.
+/// 发射器可写的生物装备槽：官方 `LivingEntity.canEquipWithDispenser` 里和生物有关的两项，
+/// `canUseSlot(slot) && canDispenserEquipIntoSlot(slot)`，外加 `isAlive()`。普通生物
+/// （`Mob.canDispenserEquipIntoSlot`）只在 `canPickUpLoot` 时每个槽都能装，狼也一样；
+/// 猪 / 炽足兽的鞍、马科驯服后的鞍和身体、快乐恶魂 / 硫磺方块怪的身体、驯服鹦鹉螺的鞍和身体
+/// 另有覆写。人偶不是 `Mob`，八个槽都能装。
+///
+/// Equipment slots a dispenser can fill on this mob: the mob half of vanilla
+/// `LivingEntity.canEquipWithDispenser`, `canUseSlot(slot) && canDispenserEquipIntoSlot(slot)`,
+/// plus `isAlive()`. An ordinary mob (`Mob.canDispenserEquipIntoSlot`), the wolf included,
+/// takes every slot only with `canPickUpLoot`; pig / strider saddles, tamed equine saddles and
+/// bodies, happy ghast / sulfur cube bodies and tamed nautilus saddles and bodies have their
+/// own overrides. A mannequin is not a `Mob` and takes all eight slots.
 fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<EquipTarget> {
     use mc_bamboo_blocks::entity::mob::MobType;
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
@@ -2579,29 +2589,69 @@ fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<E
     if mob.mob_type == MobType::ArmorStand {
         return Some(armour_stand_equip_target(public, mob));
     }
-    use EquipmentSlot::{Body, Saddle};
-    let grown = mob.health > 0.0 && !mob.baby;
-    let (body, saddle) = match mob.mob_type {
-        MobType::Pig | MobType::Strider => (false, grown),
-        MobType::Wolf => (true, false),
-        MobType::HappyGhast => (grown, false),
-        MobType::Nautilus | MobType::ZombieNautilus => {
-            let available =
-                grown && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0;
-            (available, available)
+    if mob.health <= 0.0 {
+        return None;
+    }
+    // `equippable.slot` 的注册表顺序：主手、脚、腿、胸、头、副手、身体、鞍。
+    // `equippable.slot` registry order: main hand, feet, legs, chest, head, off hand, body,
+    // saddle.
+    const MAIN_HAND: usize = 0;
+    const BODY: usize = 6;
+    const SADDLE: usize = 7;
+    const SLOTS: [EquipmentSlot; 8] = [
+        EquipmentSlot::MainHand,
+        EquipmentSlot::Feet,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Head,
+        EquipmentSlot::OffHand,
+        EquipmentSlot::Body,
+        EquipmentSlot::Saddle,
+    ];
+    let loot = mob.can_pick_up_loot;
+    let grown = !mob.baby;
+    let usable = |index: usize| -> bool {
+        match mob.mob_type {
+            MobType::Mannequin => true,
+            MobType::Allay => false,
+            MobType::Fox | MobType::Dolphin | MobType::Panda => index == MAIN_HAND && loot,
+            MobType::HappyGhast | MobType::SulfurCube => index == BODY && grown,
+            MobType::Pig | MobType::Strider => {
+                if index == SADDLE {
+                    grown
+                } else {
+                    loot
+                }
+            }
+            MobType::Nautilus | MobType::ZombieNautilus => {
+                if index == BODY || index == SADDLE {
+                    grown && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0
+                } else {
+                    loot
+                }
+            }
+            kind if kind.is_equine() => {
+                // `Camel.isTamed` 恒真。`AbstractHorse.canUseSlot(SADDLE)` 要成年且驯服，
+                // 马、骷髅马、僵尸马和羊驼把 `canUseSlot` 覆写成恒真。
+                // `Camel.isTamed` is always true. `AbstractHorse.canUseSlot(SADDLE)` needs a
+                // tamed adult; horses, skeleton / zombie horses and llamas override it to true.
+                let tamed = kind.is_camel() || mob.equine.is_some_and(|e| e.is_tamed());
+                let can_use = index != SADDLE
+                    || !matches!(
+                        kind,
+                        MobType::Donkey | MobType::Mule | MobType::Camel | MobType::CamelHusk
+                    )
+                    || (grown && tamed);
+                can_use && (((index == BODY || index == SADDLE) && tamed) || loot)
+            }
+            _ => loot,
         }
-        kind if kind.is_equine() && mob.equine.is_some_and(|e| e.is_tamed()) => {
-            let needs_adult = matches!(
-                kind,
-                MobType::Donkey | MobType::Mule | MobType::Camel | MobType::CamelHusk
-            );
-            (true, !needs_adult || grown)
-        }
-        _ => return None,
     };
-    let mut equipment = std::array::from_fn(|_| None);
-    for (index, slot, available) in [(6, Body, body), (7, Saddle, saddle)] {
-        if available {
+    let mut equipment: [Option<ItemStack>; 8] = std::array::from_fn(|_| None);
+    let mut any = false;
+    for (index, slot) in SLOTS.into_iter().enumerate() {
+        if usable(index) {
+            any = true;
             equipment[index] = Some(
                 mob.equipment
                     .iter()
@@ -2610,6 +2660,9 @@ fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<E
                     .unwrap_or_else(ItemStack::empty),
             );
         }
+    }
+    if !any {
+        return None;
     }
     Some(EquipTarget {
         entity_id: public.uid,
@@ -3013,6 +3066,67 @@ mod tests {
                 *uuid::Uuid::from_u128(5).as_bytes(),
             ]
         );
+    }
+
+    /// 发射器目标的可用槽照 `canUseSlot && canDispenserEquipIntoSlot`：狼和僵尸只在
+    /// `canPickUpLoot` 时每格都能装；狐狸只有主手；悦灵哪格都不行；骆驼没有驯服标志也能上鞍
+    /// （`Camel.isTamed` 恒真）；驯服的驴身体和鞍都行，没驯服的不行。
+    ///
+    /// Dispenser target slots follow `canUseSlot && canDispenserEquipIntoSlot`: wolves and
+    /// zombies take every slot only with `canPickUpLoot`; a fox only its main hand; an allay
+    /// nothing; a camel takes a saddle without the tame flag (`Camel.isTamed` is always true);
+    /// a tamed donkey takes body and saddle, a wild one neither.
+    #[test]
+    fn dispenser_targets_follow_can_use_slot_and_can_dispenser_equip() {
+        use mc_bamboo_blocks::{Aabb, Level};
+
+        let cases: [(MobType, bool, bool, [bool; 8]); 9] = [
+            (MobType::Wolf, false, false, [false; 8]),
+            (MobType::Wolf, true, false, [true; 8]),
+            (MobType::Zombie, false, false, [false; 8]),
+            (MobType::Zombie, true, false, [true; 8]),
+            (
+                MobType::Fox,
+                true,
+                false,
+                [true, false, false, false, false, false, false, false],
+            ),
+            (MobType::Allay, true, false, [false; 8]),
+            (
+                MobType::Camel,
+                false,
+                false,
+                [false, false, false, false, false, false, true, true],
+            ),
+            (
+                MobType::Donkey,
+                false,
+                true,
+                [false, false, false, false, false, false, true, true],
+            ),
+            (MobType::Donkey, false, false, [false; 8]),
+        ];
+        for (kind, loot, tame, expected) in cases {
+            let mut region = Region::new(2, 20, false);
+            let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            entity.with_mob(|_, mob| {
+                mob.can_pick_up_loot = loot;
+                if let Some(state) = mob.equine.as_mut() {
+                    state.tame = tame;
+                }
+            });
+            {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.spawn_entity(entity);
+            }
+            let (level, _) = region.block_level();
+            let targets = level.dispenser_targets_in(Aabb::new(0.0, 64.0, 0.0, 1.0, 65.0, 1.0));
+            let usable = targets.first().map_or([false; 8], |target| {
+                target.equipment.each_ref().map(Option::is_some)
+            });
+            assert_eq!(usable, expected, "{kind:?} loot={loot} tame={tame}");
+        }
     }
 }
 
