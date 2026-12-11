@@ -100,6 +100,12 @@ pub struct ServerProperties {
     /// border absolute maximum at startup (`setAbsoluteMaxSize` in vanilla
     /// `MinecraftServer.createLevels`).
     pub max_world_size: i32,
+    /// `max-chained-neighbor-updates`：一串邻居更新最多排多少条（官方
+    /// `CollectingNeighborUpdater`），负数不限。
+    ///
+    /// `max-chained-neighbor-updates`: how many updates one neighbor-update chain may queue
+    /// (vanilla `CollectingNeighborUpdater`); negative means no limit.
+    pub max_chained_neighbor_updates: i32,
 }
 
 impl Default for ServerProperties {
@@ -123,6 +129,7 @@ impl Default for ServerProperties {
             chat_spam_threshold_seconds: 10,
             command_spam_threshold_seconds: 10,
             max_world_size: mc_bamboo_blocks::world_border::ABSOLUTE_MAX_SIZE,
+            max_chained_neighbor_updates: mc_bamboo_blocks::world::MAX_CHAINED_NEIGHBOR_UPDATES,
         }
     }
 }

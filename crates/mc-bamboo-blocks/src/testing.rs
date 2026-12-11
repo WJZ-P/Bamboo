@@ -105,6 +105,8 @@ pub(crate) struct TestLevel {
     pub(crate) spawn_protected: HashSet<BlockPos>,
     /// [`Level::dimension`]，默认主世界。
     pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
+    /// [`Level::max_chained_neighbor_updates`]，默认官方的 1000000。
+    pub(crate) max_chained_neighbor_updates: i32,
 }
 
 impl TestLevel {
@@ -143,6 +145,7 @@ impl TestLevel {
             pvp: true,
             spawn_protected: HashSet::new(),
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
+            max_chained_neighbor_updates: crate::world::MAX_CHAINED_NEIGHBOR_UPDATES,
         }
     }
 
@@ -307,6 +310,10 @@ impl EntityTables for TestLevel {
 }
 
 impl Level for TestLevel {
+    fn max_chained_neighbor_updates(&self) -> i32 {
+        self.max_chained_neighbor_updates
+    }
+
     fn block_change_stamp(&self) -> u64 {
         self.block_change_stamp
             .get()

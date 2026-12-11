@@ -2566,6 +2566,10 @@ impl Level for RegionLevel<'_> {
         self.partition_profiler
             .is_some_and(crate::profiler::Profiler::partition_enabled)
     }
+
+    fn max_chained_neighbor_updates(&self) -> i32 {
+        self.loot_global.properties.max_chained_neighbor_updates
+    }
 }
 
 /// 发射器可写的生物装备槽。

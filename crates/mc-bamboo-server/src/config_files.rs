@@ -123,6 +123,12 @@ const OFFICIAL_DEFAULTS: &[(&str, &str)] = &[
 /// `DedicatedServerProperties`.
 const MAX_WORLD_SIZE: i32 = 29_999_984;
 
+/// `max-chained-neighbor-updates` 的默认值，官方 `DedicatedServerProperties` 里的 1000000。
+///
+/// The default of `max-chained-neighbor-updates`, 1000000 in vanilla
+/// `DedicatedServerProperties`.
+const MAX_CHAINED_NEIGHBOR_UPDATES: i32 = 1_000_000;
+
 /// `server.properties` 里 Bamboo 已经实现的键。
 const IMPLEMENTED: &[&str] = &[
     "online-mode",
@@ -167,6 +173,7 @@ const IMPLEMENTED: &[&str] = &[
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
+    "max-chained-neighbor-updates",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -208,6 +215,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
+    "max-chained-neighbor-updates",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -1309,6 +1317,11 @@ pub struct OfficialConfig {
     /// `max-world-size`: the world border's absolute maximum, clamped to 1..=29999984 on
     /// read (`Mth.clamp` in vanilla `DedicatedServerProperties`) and written back clamped.
     pub max_world_size: i32,
+    /// `max-chained-neighbor-updates`：一串邻居更新最多排多少条，负数不限。
+    ///
+    /// `max-chained-neighbor-updates`: how many updates one neighbor-update chain may
+    /// queue; negative means no limit.
+    pub max_chained_neighbor_updates: i32,
     /// `require-resource-pack`：拒绝服务器资源包的玩家被断开。
     ///
     /// `require-resource-pack`: players that decline the server resource pack are
@@ -1399,6 +1412,9 @@ impl Default for OfficialConfig {
                 .parse()
                 .unwrap_or(10),
             max_world_size: get("max-world-size").parse().unwrap_or(MAX_WORLD_SIZE),
+            max_chained_neighbor_updates: get("max-chained-neighbor-updates")
+                .parse()
+                .unwrap_or(MAX_CHAINED_NEIGHBOR_UPDATES),
             require_resource_pack: parse_bool(get("require-resource-pack")),
             resource_pack: get("resource-pack").to_owned(),
             resource_pack_id: get("resource-pack-id").to_owned(),
@@ -1472,6 +1488,7 @@ impl OfficialConfig {
                 "chat-spam-threshold-seconds" => self.chat_spam_threshold_seconds.to_string(),
                 "command-spam-threshold-seconds" => self.command_spam_threshold_seconds.to_string(),
                 "max-world-size" => self.max_world_size.to_string(),
+                "max-chained-neighbor-updates" => self.max_chained_neighbor_updates.to_string(),
                 "require-resource-pack" => self.require_resource_pack.to_string(),
                 "resource-pack" => self.resource_pack.clone(),
                 "resource-pack-id" => self.resource_pack_id.clone(),
@@ -1596,6 +1613,14 @@ impl OfficialConfig {
                         parse_i32(&value, "max-world-size", file, MAX_WORLD_SIZE)
                             .clamp(1, MAX_WORLD_SIZE);
                 }
+                "max-chained-neighbor-updates" => {
+                    config.max_chained_neighbor_updates = parse_i32(
+                        &value,
+                        "max-chained-neighbor-updates",
+                        file,
+                        MAX_CHAINED_NEIGHBOR_UPDATES,
+                    );
+                }
                 "require-resource-pack" => config.require_resource_pack = parse_bool(&value),
                 "resource-pack" => config.resource_pack = value,
                 "resource-pack-id" => config.resource_pack_id = value,
@@ -1641,6 +1666,7 @@ impl OfficialConfig {
             chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
             command_spam_threshold_seconds: self.command_spam_threshold_seconds,
             max_world_size: self.max_world_size,
+            max_chained_neighbor_updates: self.max_chained_neighbor_updates,
         }
     }
 
@@ -2367,7 +2393,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 20);
+        assert_eq!(defaults.official.passthrough.len(), 19);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2616,7 +2642,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 20);
+        assert_eq!(loaded.unsupported_keys().len(), 19);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -3046,6 +3072,53 @@ mod tests {
         assert!(!config.properties.broadcast_rcon_to_ops);
         write(dir.path(), &files).unwrap();
         assert_eq!(read(dir.path()).unwrap(), files);
+    }
+
+    /// `max-chained-neighbor-updates`：默认 1000000；负数原样保留（官方表示不限），坏值用
+    /// 默认值并写回；改过的值进启动日志的非默认项。
+    ///
+    /// `max-chained-neighbor-updates`: 1000000 by default; a negative value is kept as is
+    /// (vanilla's "no limit"), a bad one takes the default and is written back; a changed
+    /// value shows among the non-defaults.
+    #[test]
+    fn max_chained_neighbor_updates_reaches_the_world() {
+        let dir = Temp::new();
+        let defaults = read(dir.path()).unwrap();
+        assert_eq!(
+            defaults
+                .to_server_config(dir.path())
+                .properties
+                .max_chained_neighbor_updates,
+            1_000_000
+        );
+        for (text, expected) in [("-1", -1), ("50", 50), ("lots", 1_000_000)] {
+            fs::write(
+                dir.path().join(PROPERTIES_FILE),
+                format!("max-chained-neighbor-updates={text}\n"),
+            )
+            .unwrap();
+            let files = read(dir.path()).unwrap();
+            assert!(
+                files
+                    .unsupported_keys()
+                    .iter()
+                    .all(|key| key != "max-chained-neighbor-updates")
+            );
+            let config = files.to_server_config(dir.path());
+            assert_eq!(
+                config.properties.max_chained_neighbor_updates, expected,
+                "{text}"
+            );
+            write(dir.path(), &files).unwrap();
+            let written = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
+            assert!(written.contains(&format!("max-chained-neighbor-updates={expected}\n")));
+            assert_eq!(
+                files
+                    .non_defaults()
+                    .contains(&format!("max-chained-neighbor-updates={expected}")),
+                expected != 1_000_000
+            );
+        }
     }
 
     #[test]

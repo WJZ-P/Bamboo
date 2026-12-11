@@ -110,7 +110,7 @@ const NEIGHBOR_UPDATE_ORDER: [Direction; 6] = [
 ];
 
 /// `server.properties` 的 `max-chained-neighbor-updates` 默认值。
-pub const MAX_CHAINED_NEIGHBOR_UPDATES: u32 = 1_000_000;
+pub const MAX_CHAINED_NEIGHBOR_UPDATES: i32 = 1_000_000;
 /// `Level.isInWorldBoundsHorizontal` 的边界。
 const WORLD_BOUND: i32 = 30_000_000;
 /// `ChunkPos.isValid` 的边界，单位是区块。
@@ -422,6 +422,12 @@ struct NeighborQueue {
     stack: Vec<NeighborUpdate>,
     added_this_layer: Vec<NeighborUpdate>,
     count: u32,
+    /// 这一串更新的链长上限（[`Level::max_chained_neighbor_updates`]），一串开头读一次；
+    /// 负数不限。
+    ///
+    /// This run's chain limit ([`Level::max_chained_neighbor_updates`]), read once when a
+    /// run starts; negative means unlimited.
+    limit: i32,
 }
 
 /// 方块实体不在表里时不能读它。这些检查先排着，放回去之后按请求顺序再跑。
@@ -4874,15 +4880,21 @@ impl<'a> World<'a> {
     /// `CollectingNeighborUpdater.addAndRun`。
     fn add_and_run(&mut self, pos: BlockPos, update: NeighborUpdate) {
         let running_already = self.updates.count > 0;
-        let too_many = self.updates.count >= MAX_CHAINED_NEIGHBOR_UPDATES;
-        self.updates.count += 1;
+        if !running_already {
+            self.updates.limit = self.level.max_chained_neighbor_updates();
+        }
+        // 官方 `maxChainedNeighborUpdates >= 0 && count >= maxChainedNeighborUpdates`。
+        // Vanilla `maxChainedNeighborUpdates >= 0 && count >= maxChainedNeighborUpdates`.
+        let limit = u32::try_from(self.updates.limit).ok();
+        let too_many = limit.is_some_and(|limit| self.updates.count >= limit);
+        self.updates.count = self.updates.count.saturating_add(1);
         if !too_many {
             if running_already {
                 self.updates.added_this_layer.push(update);
             } else {
                 self.updates.stack.push(update);
             }
-        } else if self.updates.count - 1 == MAX_CHAINED_NEIGHBOR_UPDATES {
+        } else if limit == Some(self.updates.count - 1) {
             error!(
                 "Too many chained neighbor updates. Skipping the rest. First skipped position: {} {} {}",
                 pos.x, pos.y, pos.z
@@ -7840,6 +7852,36 @@ mod tests {
             events,
             [GameEvent::ItemInteractFinish, GameEvent::EntityDamage]
         );
+    }
+
+    /// `CollectingNeighborUpdater.addAndRun` 的链长上限：放红石块点亮旁边的红石灯要一次邻居
+    /// 更新。上限 0 时第一条就被跳过，灯不亮；负数不限，和默认一样亮。
+    ///
+    /// The chain limit of `CollectingNeighborUpdater.addAndRun`: placing a redstone block
+    /// lights the lamp beside it through one neighbor update. A limit of 0 skips the very
+    /// first one and the lamp stays off; a negative limit is unlimited and lights it like the
+    /// default.
+    #[test]
+    fn the_neighbor_update_limit_comes_from_the_level() {
+        for (limit, lit) in [(MAX_CHAINED_NEIGHBOR_UPDATES, true), (0, false), (-1, true)] {
+            let mut level = TestLevel::new();
+            level.max_chained_neighbor_updates = limit;
+            let lamp = BlockPos::new(1, 64, 0);
+            level.set(lamp, BlockState(blocks::REDSTONE_LAMP));
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.set_block_and_update(
+                    BlockPos::new(0, 64, 0),
+                    BlockState(blocks::REDSTONE_BLOCK),
+                );
+            }
+            assert_eq!(
+                level.block_state(lamp).get(crate::state::LIT),
+                lit,
+                "limit {limit}"
+            );
+        }
     }
 
     /// 数自己被 tick 了几次的测试方块实体，用来验证冻结时留在表里、顺序不变。

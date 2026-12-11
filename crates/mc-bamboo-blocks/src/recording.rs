@@ -2241,6 +2241,10 @@ impl Level for Recording<'_> {
         self.partition_enabled
     }
 
+    fn max_chained_neighbor_updates(&self) -> i32 {
+        self.level.max_chained_neighbor_updates()
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState {
         let value = self.level.block_state(pos);
         self.read(Some(pos), K_BLOCK, value.0);

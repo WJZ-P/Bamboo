@@ -1,9 +1,10 @@
-//! 规则在世界里的效果：`global_sound_events`（`ServerLevel.globalLevelEvent` 的两条分支）和
-//! `tnt_explosion_drop_decay`（`ServerLevel.explode` 的 `TNT` 分支）。
+//! 规则在世界里的效果：`global_sound_events`（`ServerLevel.globalLevelEvent` 的两条分支）、
+//! `tnt_explosion_drop_decay`（`ServerLevel.explode` 的 `TNT` 分支）和配置项
+//! `max-chained-neighbor-updates`。
 //!
 //! Rules acting on the world: `global_sound_events` (both branches of
-//! `ServerLevel.globalLevelEvent`) and `tnt_explosion_drop_decay` (the `TNT` branch of
-//! `ServerLevel.explode`).
+//! `ServerLevel.globalLevelEvent`), `tnt_explosion_drop_decay` (the `TNT` branch of
+//! `ServerLevel.explode`) and the `max-chained-neighbor-updates` setting.
 
 use std::sync::{Arc, Mutex};
 
@@ -225,5 +226,37 @@ fn particle_range_uses_the_center_of_the_players_block() {
                 "viewer x={x}, particle x={particle_x}"
             );
         }
+    }
+}
+
+/// `max-chained-neighbor-updates` 经 `GlobalView` 的配置到岛上的方块世界：上限 0 时放红石块的
+/// 那一次邻居更新就被跳过，旁边的红石灯不亮；默认上限点亮它。
+///
+/// `max-chained-neighbor-updates` reaches the island's block world through the
+/// `GlobalView` properties: with a limit of 0 the one neighbor update of placing a redstone
+/// block is skipped and the lamp beside it stays off; the default limit lights it.
+#[test]
+fn the_configured_neighbor_update_limit_reaches_block_logic() {
+    use mc_bamboo_blocks::BlockState;
+    use mc_bamboo_data::blocks;
+    for (limit, lit) in [(None, true), (Some(0), false)] {
+        let mut region = Region::new(2, 20, false);
+        region.use_infinite_flat_chunks();
+        if let Some(limit) = limit {
+            region.global.properties.max_chained_neighbor_updates = limit;
+        }
+        let lamp = BlockPos::new(1, 64, 0);
+        region.chunks.set_block(lamp, blocks::REDSTONE_LAMP);
+        {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_and_update(BlockPos::new(0, 64, 0), BlockState(blocks::REDSTONE_BLOCK));
+        }
+        let state = BlockState(region.chunks.block(lamp).expect("灯在"));
+        assert_eq!(
+            state.get(mc_bamboo_blocks::state::LIT),
+            lit,
+            "limit {limit:?}"
+        );
     }
 }

@@ -2655,6 +2655,16 @@ pub trait Level: LevelSideState + LevelEntities {
     fn observe_partition_enabled(&self) -> bool {
         false
     }
+
+    /// `server.properties` 的 `max-chained-neighbor-updates`：`CollectingNeighborUpdater`
+    /// 一串邻居更新最多排多少条，负数不限。`World` 在每串更新开头问一次。
+    ///
+    /// `max-chained-neighbor-updates` from `server.properties`: how many updates one
+    /// `CollectingNeighborUpdater` chain may queue, negative for no limit. `World` asks once
+    /// when a chain starts.
+    fn max_chained_neighbor_updates(&self) -> i32 {
+        crate::world::MAX_CHAINED_NEIGHBOR_UPDATES
+    }
 }
 
 /// 红石用到的、方块状态装不下的世界数据，活得比一次操作长。
