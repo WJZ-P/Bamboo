@@ -483,13 +483,17 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
             }
             source.disable_blocking_seconds = crate::shield::weapon_disable_seconds(held);
             source.post_attack = super::PostAttack::OnHurt;
-            let breach = crate::entity::arrow::enchantment_level(held, "minecraft:breach");
-            source = source.with_armor_effectiveness(-0.15 * breach as f32);
-            let amount = mob
-                .attributes
-                .value(mc_bamboo_data::registries::attribute::ATTACK_KNOCKBACK)
-                as f32
-                + crate::entity::arrow::enchantment_level(held, "minecraft:knockback") as f32;
+            source = source.with_armor_effectiveness(
+                crate::enchantment::attack::armor_effectiveness_offset(held, None, source.kind),
+            );
+            let amount = crate::enchantment::attack::knockback(
+                held,
+                None,
+                source.kind,
+                mob.attributes
+                    .value(mc_bamboo_data::registries::attribute::ATTACK_KNOCKBACK)
+                    as f32,
+            );
             let attacker = hits.iter().any(|hit| hit.player && hit.damage).then(|| {
                 let mut whole = me.clone();
                 whole.kind = crate::entity::EntityKind::Mob(Box::new(mob.clone()));

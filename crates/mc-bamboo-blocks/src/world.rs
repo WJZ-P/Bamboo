@@ -1216,6 +1216,13 @@ impl<'a> World<'a> {
         false
     }
 
+    /// 当场从玩家自己的随机源取一次 `nextFloat()`；这一层做不到时 `None`。
+    ///
+    /// Draw one `nextFloat()` from the player's own random at once; `None` when this level cannot.
+    pub fn player_random_float_now(&mut self, target: crate::entity::EntityUid) -> Option<f32> {
+        self.level.player_random_float_now(target)
+    }
+
     /// 生物给玩家点火（`Entity.igniteForTicks`）：能当场就当场，否则记成延后的效果。
     pub fn ignite_player_from_mob(&mut self, target: crate::entity::EntityUid, ticks: i32) {
         if !self.level.ignite_player_now(target, ticks) {

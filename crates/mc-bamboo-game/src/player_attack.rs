@@ -311,14 +311,36 @@ fn enchantment_level(held: &ItemStack, name: &str) -> i32 {
     mc_bamboo_blocks::entity::arrow::enchantment_level(held, name)
 }
 
+/// 武器附魔的 `armor_effectiveness` 偏移（`EnchantmentHelper.modifyArmorEffectiveness`）。
+///
+/// The `armor_effectiveness` offset of the weapon's enchantments
+/// (`EnchantmentHelper.modifyArmorEffectiveness`).
+fn armor_effectiveness(
+    held: &ItemStack,
+    entity_type: i32,
+    kind: mc_bamboo_blocks::entity::mob::DamageKind,
+) -> f32 {
+    mc_bamboo_blocks::enchantment::attack::armor_effectiveness_offset(
+        held,
+        Some(&mc_bamboo_blocks::enchantment::attack::Struck::of_type(
+            entity_type,
+        )),
+        kind,
+    )
+}
+
 /// `EntityTypePredicate.of(entityTypes, tag)`：目标实体类型是否在标签里。
 ///
 /// `EnchantmentHelper.modifyKnockback` 的加成 + `(float) getAttributeValue(ATTACK_KNOCKBACK)`，再 `/ 2`。
 ///
 /// `EnchantmentHelper.modifyKnockback` bonus plus `(float) getAttributeValue(ATTACK_KNOCKBACK)`, then `/ 2`.
 fn attack_knockback_amount(player: &Player, held: &ItemStack) -> f32 {
-    let knockback = enchantment_level(held, "minecraft:knockback") as f32;
-    (player.attributes.value(attribute::ATTACK_KNOCKBACK) as f32 + knockback) / 2.0
+    mc_bamboo_blocks::enchantment::attack::knockback(
+        held,
+        None,
+        mc_bamboo_blocks::entity::mob::DamageKind::PlayerAttack,
+        player.attributes.value(attribute::ATTACK_KNOCKBACK) as f32,
+    ) / 2.0
 }
 
 /// `(float) getAttributeValue(SWEEPING_DAMAGE_RATIO)`（`sweeping_edge` 附魔的
@@ -1755,10 +1777,10 @@ fn plan_attack(
     if smash {
         source.kind = mc_bamboo_blocks::entity::mob::DamageKind::Mace;
     }
-    // 破甲附魔：`armor_effectiveness` 每级 -0.15，受击路径把它加进护甲减伤比例。
-    let breach = enchantment_level(held, "minecraft:breach").max(0) as f32;
-    if breach > 0.0 {
-        source = source.with_armor_effectiveness(-0.15 * breach);
+    // 附魔的 `armor_effectiveness`（原版破甲每级 -0.15），受击路径把它加进护甲减伤比例。
+    let offset = armor_effectiveness(held, target.entity_type, source.kind);
+    if offset != 0.0 {
+        source = source.with_armor_effectiveness(offset);
     }
     Some(AttackPlan {
         held: held.clone(),
@@ -3086,9 +3108,9 @@ fn stab_hit(
     if let Ok(weapon) = u16::try_from(setup.held.item) {
         source = source.with_weapon(weapon);
     }
-    let breach = enchantment_level(&setup.held, "minecraft:breach").max(0) as f32;
-    if breach > 0.0 {
-        source = source.with_armor_effectiveness(-0.15 * breach);
+    let offset = armor_effectiveness(&setup.held, target.entity_type, source.kind);
+    if offset != 0.0 {
+        source = source.with_armor_effectiveness(offset);
     }
     let hit = if target.is_player {
         hurt_player_target(world, target.id, source, total)
@@ -3895,9 +3917,9 @@ fn kinetic_stab_hit(
     if let Ok(weapon) = u16::try_from(setup.held.item) {
         source = source.with_weapon(weapon);
     }
-    let breach = enchantment_level(&setup.held, "minecraft:breach").max(0) as f32;
-    if breach > 0.0 {
-        source = source.with_armor_effectiveness(-0.15 * breach);
+    let offset = armor_effectiveness(&setup.held, target.entity_type, source.kind);
+    if offset != 0.0 {
+        source = source.with_armor_effectiveness(offset);
     }
     let hurt = if target.is_player {
         world.hurt_player_from_mob(target.id, source, total, None)

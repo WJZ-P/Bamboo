@@ -201,6 +201,30 @@ impl HolderSet {
         }
     }
 
+    /// 官方 `HolderSet.getRandomElement`（`Util.getRandomSafe`）：空集合不取数，否则用
+    /// `next_int(size)` 取一个。标签按 `registry` 这一组的当前标签。
+    ///
+    /// Official `HolderSet.getRandomElement` (`Util.getRandomSafe`): an empty set draws nothing,
+    /// otherwise one element at `next_int(size)`. A tag reads the current tags of `registry`.
+    pub fn random_element(&self, registry: &str, next_int: impl FnOnce(i32) -> i32) -> Option<i32> {
+        let pick = |ids: &[i32], next_int: &mut dyn FnMut(i32) -> i32| {
+            let size = i32::try_from(ids.len()).ok().filter(|size| *size > 0)?;
+            usize::try_from(next_int(size))
+                .ok()
+                .and_then(|index| ids.get(index))
+                .copied()
+        };
+        let mut next_int = Some(next_int);
+        let mut draw = |bound: i32| next_int.take().map_or(0, |next_int| next_int(bound));
+        match self {
+            Self::Ids(ids) => pick(ids, &mut draw),
+            Self::Tag(tag) => {
+                let tags = crate::active_tags();
+                pick(tags.ids(registry, tag), &mut draw)
+            }
+        }
+    }
+
     /// 空的 `HolderSet`（直接列出的零个元素）。
     /// The empty `HolderSet` (zero listed elements).
     pub fn empty() -> Self {

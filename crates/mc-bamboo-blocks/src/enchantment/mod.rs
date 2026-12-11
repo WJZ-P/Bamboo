@@ -14,6 +14,7 @@ use std::sync::LazyLock;
 use mc_bamboo_data::enchantment::{Enchantment, EnchantmentTable};
 use mc_bamboo_nbt::Tag;
 
+pub mod attack;
 pub mod eval;
 pub mod item;
 pub mod parse;

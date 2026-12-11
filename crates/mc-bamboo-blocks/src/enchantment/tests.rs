@@ -156,3 +156,60 @@ fn thorns_matches_the_official_file() {
         ])
     );
 }
+
+fn enchanted(item: i32, levels: &[(&str, i32)]) -> mc_bamboo_protocol::item::ItemStack {
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+    let mut stack = mc_bamboo_protocol::item::ItemStack::new(item, 1);
+    let mut patch = ComponentPatch::default();
+    patch.put(
+        mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+        PatchEntry::Set(ComponentValue::Enchantments(
+            levels
+                .iter()
+                .map(|&(name, level)| (core().id(name).expect("vanilla enchantment"), level))
+                .collect(),
+        )),
+    );
+    let (added, removed) = patch.to_opaque();
+    stack.added = added;
+    stack.removed = removed;
+    stack
+}
+
+/// 攻击一侧按定义求值：击退 `linear(1, 1)`、破甲 `linear(-0.15, -0.15)`、致密 `linear(0.5, 0.5)`，
+/// 亡灵杀手只对 `#sensitive_to_smite` 的目标加 `linear(2.5, 2.5)`（官方数据包）。
+///
+/// The attack side evaluates definitions: knockback `linear(1, 1)`, breach
+/// `linear(-0.15, -0.15)`, density `linear(0.5, 0.5)`, and smite adds `linear(2.5, 2.5)` only
+/// against `#sensitive_to_smite` (official data pack).
+#[test]
+fn attack_effects_follow_the_definitions() {
+    use super::attack::{
+        Struck, armor_effectiveness_offset, damage_bonus, knockback, smash_damage_per_fallen_block,
+    };
+    use crate::entity::mob::DamageKind;
+    use mc_bamboo_data::{items, registries::entity_type};
+
+    let kind = DamageKind::PlayerAttack;
+    let sword = enchanted(
+        items::IRON_SWORD,
+        &[("minecraft:knockback", 2), ("minecraft:smite", 3)],
+    );
+    assert_eq!(knockback(&sword, None, kind, 0.5), 2.5);
+    let zombie = Struck::of_type(entity_type::ZOMBIE);
+    let cow = Struck::of_type(entity_type::COW);
+    assert_eq!(damage_bonus(&sword, &zombie, kind), 7.5);
+    assert_eq!(damage_bonus(&sword, &cow, kind), 0.0);
+    let mace = enchanted(
+        items::MACE,
+        &[("minecraft:breach", 3), ("minecraft:density", 2)],
+    );
+    assert!((armor_effectiveness_offset(&mace, None, kind) + 0.45).abs() < 1e-6);
+    assert_eq!(
+        smash_damage_per_fallen_block(&mace, None, DamageKind::Mace),
+        1.0
+    );
+    let plain = mc_bamboo_protocol::item::ItemStack::new(items::IRON_SWORD, 1);
+    assert_eq!(knockback(&plain, None, kind, 0.5), 0.5);
+    assert_eq!(damage_bonus(&plain, &zombie, kind), 0.0);
+}

@@ -35,7 +35,11 @@ pub fn damage_bonus(held: &ItemStack, fall: f64) -> f32 {
     if held.item != items::MACE || fall <= 1.5 {
         return 0.0;
     }
-    let density = 0.5 * enchantment_level(held, "minecraft:density").max(0) as f32;
+    let density = crate::enchantment::attack::smash_damage_per_fallen_block(
+        held,
+        None,
+        super::DamageKind::Mace,
+    );
     (smash_damage(fall) + f64::from(density) * fall) as f32
 }
 
