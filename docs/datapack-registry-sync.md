@@ -53,7 +53,7 @@
 
 加载结果随数据代保存，`/reload` 沿用上一代的同一份。运行中启用的包里若有启动表文件，要到下次打开世界才生效；这时可选标签成员引用的新键查不到，按可选成员跳过。
 
-目前有 25 张表按包的内容生效，称为接入表。其中 22 张同步给客户端，`villager_trade`、`trade_set`、`trial_spawner` 只在服务端用，不进配置帧。
+目前有 26 张表按包的内容生效，称为接入表。其中 23 张同步给客户端，`villager_trade`、`trade_set`、`trial_spawner` 只在服务端用，不进配置帧。
 
 | 表 | 服务端读者 |
 |---|---|
@@ -62,6 +62,7 @@
 | `cat_variant`、`wolf_variant`、`frog_variant`、`pig_variant`、`cow_variant`、`chicken_variant`、`zombie_nautilus_variant` | 生成时按 `spawn_conditions`（群系、结构件、月相，取最高优先级里的随机一个）选花色，缺省花色（`getDefaultOrAny`），繁殖、刷怪蛋和桶里的花色，存档和组件里的键，实体元数据里的 ID，进度和战利品谓词里的 `*/variant` |
 | `cat_sound_variant`、`wolf_sound_variant`、`pig_sound_variant`、`cow_sound_variant`、`chicken_sound_variant` | 生成时在表里随机抽叫声；叫声、受伤、死亡、脚步等音效按条目的声音集播放。内联音效（`{sound_id, range}`）服务端不能当注册表音效发，退回原版经典叫声的同一槽 |
 | `banner_pattern`、`decorated_pot_pattern`、`trim_pattern`、`trim_material`、`dialog` | 只按键使用：织布机的可选图案（按标签）、不祥旗帜写死的图案、锻造配方的纹饰和配方展示、纹饰材料物品的默认组件、`/dialog show` 和文本点击事件里的对话框；对话框能引用同一批里的新对话框和包里的对话框标签 |
+| `enchantment` | 物品组件、存档、标签里的 ID；附魔台、铁砧、砂轮、`/enchant` 和战利品附魔函数读的定义字段；保护、免疫、耐久（`item_damage`）、经验修补（`repair_with_xp`）、方块经验、属性和被打一方 `post_attack` 按效果组件执行。其余效果组件还按原版写死 |
 | `damage_type` | 伤害事件和谓词里的 ID；难度缩放（`scaling`）、饥饿消耗、玩家受伤声（`effects`）、死亡消息的 `message_id` 和分支。包新加的类型没有服务端行为，`/damage` 用它时按 `generic` 结算 |
 | `jukebox_song`、`instrument` | 唱片机的比较器输出和 1010 事件里的歌曲 ID、山羊角的吹奏时长、听距、耐久消耗和音效、`set_instrument` 战利品函数 |
 | `villager_trade`、`trade_set`（服务端） | 村民和流浪商人按交易集抽交易；交易集的 `trades` 按这一代的 `tags/villager_trade` 展开，标签随 `/reload` 换，交易和交易集不换 |
@@ -145,6 +146,6 @@ REGISTRY_CAPTURE_WORLD=<世界目录> REGISTRY_CAPTURE_OUT=<帧目录> \
 
 ### 变种、按键表和伤害类型的验收
 
-`tools/mc-bamboo-vanilla/fixtures/registry-probe` 是一个覆盖其余 20 张接入表的包：十七张表各加一条 `probe:aaa`（对话框另加 `probe:bbb` 引用包里的 `#probe:mine`、`probe:ccc` 带一个内联对话框），覆盖 `minecraft:pale` 狼和 `minecraft:drown` 伤害，并往 `#minecraft:quick_actions`、`#minecraft:goat_horns`、`#minecraft:no_item_required` 里加新条目。花色带结构、月相和群系三种生成条件，猫的叫声里有带和不带 `range` 的内联音效，唱片的音效是内联的，纹饰材料带 `override_armor_assets`，伤害类型带非缺省的 `effects` 和 `death_message_type`。
+`tools/mc-bamboo-vanilla/fixtures/registry-probe` 是一个覆盖其余 21 张接入表的包：十八张表各加一条 `probe:aaa`（对话框另加 `probe:bbb` 引用包里的 `#probe:mine`、`probe:ccc` 带一个内联对话框），覆盖 `minecraft:pale` 狼、`minecraft:drown` 伤害和 `minecraft:sharpness` 附魔（最高 7 级），并往 `#minecraft:quick_actions`、`#minecraft:goat_horns`、`#minecraft:no_item_required`、`#minecraft:in_enchanting_table`、`#minecraft:tradeable`、`#minecraft:non_treasure` 里加新条目。新附魔带 `primary_items`、`exclusive_set`、命中给缓慢的 `post_attack`（`random_chance` + `enchantment_level` 几率）和按实体类型标签加伤的 `damage`（`clamped` 套 `levels_squared`）。花色带结构、月相和群系三种生成条件，猫的叫声里有带和不带 `range` 的内联音效，唱片的音效是内联的，纹饰材料带 `override_armor_assets`，伤害类型带非缺省的 `effects` 和 `death_message_type`。
 
-把这个目录拷成世界的 `datapacks/probe`，按上面的步骤抓帧，再以 `check <datapacks> <帧目录> vanilla file/probe` 运行官方程序。2026-12-11 的一轮结果：两种回执都是 33 帧、32 张表、451 条（比核心多 19 条），确认回执里 21 条带 NBT。精确回执只有 `update_tags` 有原始字节差异，空回执只有 `worldgen/biome`、`dimension_type`、`timeline`、`update_tags`，和无包时相同；规范化后 0 差异。改坏一次：把内联音效的 `range` 多写 1，在 `cat_sound_variant` 帧的第 84 字节检出，退出码 1。单元测试 `the_registry_probe_fixture_loads_every_wired_table` 守着这个包能加载、条目按官方键序排列。
+把这个目录拷成世界的 `datapacks/probe`，按上面的步骤抓帧，再以 `check <datapacks> <帧目录> vanilla file/probe` 运行官方程序。2026-12-11 的一轮结果：两种回执都是 33 帧、32 张表、451 条（比核心多 19 条），确认回执里 21 条带 NBT。2026-12-12 加上附魔后：452 条，确认回执里 23 条带 NBT，原始差异和规范化结果不变。精确回执只有 `update_tags` 有原始字节差异，空回执只有 `worldgen/biome`、`dimension_type`、`timeline`、`update_tags`，和无包时相同；规范化后 0 差异。改坏一次：把内联音效的 `range` 多写 1，在 `cat_sound_variant` 帧的第 84 字节检出，退出码 1。单元测试 `the_registry_probe_fixture_loads_every_wired_table` 守着这个包能加载、条目按官方键序排列。

@@ -62,6 +62,7 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:damage_type",
     "minecraft:decorated_pot_pattern",
     "minecraft:dialog",
+    "minecraft:enchantment",
     "minecraft:instrument",
     "minecraft:jukebox_song",
     "minecraft:trim_material",

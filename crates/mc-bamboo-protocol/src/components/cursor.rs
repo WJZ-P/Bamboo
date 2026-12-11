@@ -102,7 +102,7 @@ impl Registry {
         "minecraft:decorated_pot_pattern",
         sizes::DECORATED_POT_PATTERN,
     );
-    pub const ENCHANTMENT: Self = Self::new("minecraft:enchantment", sizes::ENCHANTMENT);
+    pub const ENCHANTMENT: Self = Self::world("minecraft:enchantment", sizes::ENCHANTMENT);
     pub const ENTITY_TYPE: Self = Self::new("minecraft:entity_type", sizes::ENTITY_TYPE);
     pub const FROG_VARIANT: Self = Self::world("minecraft:frog_variant", sizes::FROG_VARIANT);
     pub const INSTRUMENT: Self = Self::world("minecraft:instrument", sizes::INSTRUMENT);

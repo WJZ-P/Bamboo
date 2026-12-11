@@ -909,6 +909,10 @@ fn keyed_packs_renumber_their_tables_and_the_server_follows() {
         ),
         ("tags/dialog/mine.json", r#"{"values":["probe:aaa"]}"#),
         (
+            "enchantment/aaa.json",
+            r##"{"description":"Probe","supported_items":"#minecraft:enchantable/weapon","weight":1,"max_level":3,"min_cost":{"base":1,"per_level_above_first":10},"max_cost":{"base":21,"per_level_above_first":10},"anvil_cost":2,"slots":["mainhand"],"effects":{"minecraft:damage":[{"effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":1,"per_level_above_first":1}}}]}}"##,
+        ),
+        (
             "damage_type/aaa.json",
             r#"{"message_id":"probe","scaling":"never","exhaustion":0.5,"effects":"freezing"}"#,
         ),
@@ -1185,6 +1189,7 @@ fn the_registry_probe_fixture_loads_every_wired_table() {
         "minecraft:instrument",
         "minecraft:dialog",
         "minecraft:damage_type",
+        "minecraft:enchantment",
     ];
     for registry in added {
         let keys = world.tables.keys(registry).unwrap();
@@ -1196,19 +1201,45 @@ fn the_registry_probe_fixture_loads_every_wired_table() {
         expected.sort_by(|a, b| identifier_order(a, b));
         assert_eq!(keys, expected, "{registry}");
     }
-    // 只覆盖、不新增的两张表：键不变。
-    // The two tables only overridden: keys unchanged.
-    for registry in ["minecraft:wolf_variant", "minecraft:damage_type"] {
+    // 只覆盖的条目：键还在。
+    // Overridden entries: their keys are still there.
+    for (registry, key) in [
+        ("minecraft:wolf_variant", "minecraft:pale"),
+        ("minecraft:damage_type", "minecraft:drown"),
+        ("minecraft:enchantment", "minecraft:sharpness"),
+    ] {
         assert!(
-            world
-                .tables
-                .keys(registry)
-                .unwrap()
-                .iter()
-                .any(|key| *key == "minecraft:pale" || *key == "minecraft:drown"),
+            world.tables.keys(registry).unwrap().contains(&key),
             "{registry}"
         );
     }
+    // 包的附魔表：覆盖的锋利照包，新加的附魔带着它的效果。
+    // The pack's enchantment table: sharpness follows the pack and the new enchantment carries its
+    // effects.
+    let table = world
+        .tables
+        .keyed
+        .iter()
+        .find(|table| table.registry == "minecraft:enchantment")
+        .unwrap();
+    let mc_bamboo_data::keyed::KeyedData::Enchantments(enchantments) = &table.data else {
+        panic!("the enchantment table carries definitions");
+    };
+    let sharpness = enchantments
+        .get(enchantments.id("minecraft:sharpness").unwrap())
+        .unwrap();
+    assert_eq!((sharpness.max_level, sharpness.anvil_cost), (7, 3));
+    let frostbite = enchantments
+        .get(enchantments.id("probe:aaa").unwrap())
+        .unwrap();
+    assert_eq!(frostbite.max_level, 3);
+    assert_eq!(frostbite.effects.post_attack.len(), 1);
+    assert_eq!(frostbite.effects.damage.len(), 1);
+    assert!(
+        enchantments.unsupported().is_empty(),
+        "{:?}",
+        enchantments.unsupported()
+    );
 }
 
 /// 包覆盖原版试炼刷怪笼配置、再加一份新的：这张表只在服务端用，配置帧和核心相同；绑定这个
