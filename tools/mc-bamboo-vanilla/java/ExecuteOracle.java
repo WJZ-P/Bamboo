@@ -525,6 +525,18 @@ public final class ExecuteOracle {
         "execute store success score #total result run bossbar get nope value",
         // time
         "execute store result score #total result run time query gametime",
+        // other root commands
+        "execute store result score #total result run setworldspawn 1 -60 1 90",
+        "execute store result score #total result run kill @e[type=cow]",
+        "execute store success score #total result run kill @e[type=minecraft:pig]",
+        "execute store result score #total result run teleport @e[type=cow] 2 -60 2",
+        "execute store result score #total result run xp query @s points",
+        "execute store result score #total result run xp add @s 2 levels",
+        "execute store result score #total result run msg @s hi",
+        "execute store result score #total result run tell @s hi",
+        "execute store result score #total result run w @s hi",
+        "execute store result score #total result run help tp",
+        "execute store success score #total result run help nope",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
