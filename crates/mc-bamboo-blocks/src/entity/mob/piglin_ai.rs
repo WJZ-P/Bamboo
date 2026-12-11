@@ -2140,6 +2140,33 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// 受伤路径上的 `Sensor.isEntityAttackableIgnoringLineOfSight(level, me, attacker)`：
+/// 打得到就返回攻击者的 UUID。攻击者正在自己的 tick 里、不在实体表里时按伤害来源补出它。
+///
+/// `Sensor.isEntityAttackableIgnoringLineOfSight(level, me, attacker)` on the hurt path:
+/// the attacker's UUID when it is attackable. An attacker ticking out of the entity table is
+/// rebuilt from the damage source.
+pub(super) fn attacker_uuid_if_attackable(
+    me: &Entity,
+    mob: &mut Mob,
+    memories: &Memories,
+    ctx: &dyn EntityCtx,
+    attacker: EntityUid,
+    source: &super::DamageSource,
+) -> Option<[u8; 16]> {
+    let _guard = if target_info(ctx, attacker).is_none() {
+        let info = attacker_from_source(source, attacker, me)?;
+        TICKING_ATTACKER.with(|cell| cell.set(Some(info)));
+        Some(TickingAttackerGuard)
+    } else {
+        None
+    };
+    if !is_entity_attackable(me, mob, memories, ctx, attacker, false) {
+        return None;
+    }
+    target_info(ctx, attacker)?.uuid
+}
+
 fn ticking_attacker(uid: EntityUid) -> Option<TargetInfo> {
     TICKING_ATTACKER
         .with(std::cell::Cell::get)
@@ -2248,7 +2275,7 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
 }
 
 /// 按维度 UUID 解析岛内可见活物。 / Resolve a locally visible living entity by its dimension UUID.
-fn living_by_uuid(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<EntityUid> {
+pub(super) fn living_by_uuid(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<EntityUid> {
     let uid = crate::entity::arrow::resolve_owner(ctx, uuid)?;
     (ctx.player(uid).is_some() || matches!(ctx.other(uid)?.kind, KindPublic::Mob(_))).then_some(uid)
 }
@@ -2267,7 +2294,7 @@ fn mob_can_attack(ctx: &dyn EntityCtx, target: EntityUid) -> bool {
 
 /// `Sensor.isEntityAttackable(IgnoringLineOfSight)`：`TargetingConditions.forCombat()`，
 /// 距离是自己的跟随距离；当前攻击目标不测隐身。
-fn is_entity_attackable(
+pub(super) fn is_entity_attackable(
     me: &Entity,
     mob: &mut Mob,
     memories: &Memories,

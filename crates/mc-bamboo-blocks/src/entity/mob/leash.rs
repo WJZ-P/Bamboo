@@ -336,12 +336,12 @@ pub fn can_be_leashed(mob: &Mob, riders: &[EntityUid], now: i64) -> bool {
 }
 
 /// `AbstractNautilus.isAggravated()`：`ANGRY_AT` 或 `ATTACK_TARGET` 记忆里有值。
-/// Bamboo 没建模 `ANGRY_AT`，这里只认 `ATTACK_TARGET`。
+///
+/// `AbstractNautilus.isAggravated()`: an `ANGRY_AT` or `ATTACK_TARGET` memory is present.
 fn nautilus_is_aggravated(mob: &Mob) -> bool {
+    use super::brain::memory::MemoryType;
     mob.brain.as_ref().is_some_and(|brain| {
-        brain
-            .memories
-            .has(super::brain::memory::MemoryType::AttackTarget)
+        brain.memories.has(MemoryType::AngryAt) || brain.memories.has(MemoryType::AttackTarget)
     })
 }
 

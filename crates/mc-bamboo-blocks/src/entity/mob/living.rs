@@ -4395,6 +4395,19 @@ pub(crate) fn hurt_server(
         }
         return hurt;
     }
+    // `AbstractNautilus.hurtServer`：受了伤、来源实体是活物时 `NautilusAi.setAngerTarget`。
+    // `AbstractNautilus.hurtServer`: `NautilusAi.setAngerTarget` when the hit lands and the
+    // source entity is living.
+    if matches!(
+        mob.mob_type,
+        super::MobType::Nautilus | super::MobType::ZombieNautilus
+    ) {
+        let hurt = living_hurt_server(me, mob, ctx, source, amount);
+        if hurt && let Some(attacker) = source.living_attacker() {
+            super::nautilus_ai::set_anger_target(me, mob, ctx, attacker, &source);
+        }
+        return hurt;
+    }
     let hurt = living_hurt_server(me, mob, ctx, source, amount);
     if hurt
         && mob.mob_type.is_zombie()
