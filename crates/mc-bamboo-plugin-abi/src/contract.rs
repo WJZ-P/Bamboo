@@ -1994,6 +1994,21 @@ macro_rules! records {
                 /// 骨粉催出来的为 1 / One when grown by bone meal.
                 bonemeal: u8,
             });
+        number!(/// 流动的流体原地变高变低或干涸前 / Flowing fluid about to change level or dry up.
+            FLUID_LEVEL_CHANGE: u16 = 70);
+        record!(/// FlowingFluid.tick 里非源头的流体按邻格重算出新的高度、和原来不同时，写入之前（Paper 的 FluidLevelChangeEvent） / Before a non-source fluid rewrites its own cell with a recomputed level or air.
+            FluidLevelChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 流体格 / Fluid cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 新的流体方块，干涸时是空气 / New fluid block, or air when drying up.
+                proposed: Handle,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

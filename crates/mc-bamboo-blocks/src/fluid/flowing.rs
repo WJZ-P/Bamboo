@@ -20,6 +20,13 @@ const SOURCES_TO_KEEP_SPREADING: usize = 3;
 const FALLING_SPREAD_AMOUNT: i32 = 7;
 
 /// `FlowingFluid.tick`。
+///
+/// 非源头的流体原地改高度或干涸之前问世界方块事件（Paper 的 `FluidLevelChangeEvent`），
+/// 拒绝时这一格不变、不排下一刻，这一刻也不再往外流。延迟照常先算，取数不变。
+///
+/// A non-source fluid asks the world block event before rewriting its own cell; a veto
+/// keeps the cell, schedules nothing and skips this tick's spread. The delay is still
+/// computed first, so the draws do not change.
 pub(super) fn tick(
     world: &mut World,
     kind: Fluid,
@@ -31,6 +38,20 @@ pub(super) fn tick(
         let current = world.block_state(pos);
         let new = new_liquid(world, kind, pos, current);
         let delay = spread_delay(world, kind, pos, fluid, new);
+        if (new.is_empty() || new != fluid)
+            && world.watches(crate::block_hooks::LEVEL)
+            && world.vetoes(crate::block_hooks::BlockChange::Level {
+                pos,
+                previous: current,
+                proposed: if new.is_empty() {
+                    BlockState::AIR
+                } else {
+                    new.legacy_block()
+                },
+            })
+        {
+            return;
+        }
         if new.is_empty() {
             fluid = new;
             state = BlockState::AIR;

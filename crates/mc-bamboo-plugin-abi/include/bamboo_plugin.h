@@ -1062,6 +1062,14 @@ typedef struct BambooStructureGrow {
     BambooHandle previous;
     uint8_t bonemeal;
 } BambooStructureGrow;
+#define BAMBOO_FLUID_LEVEL_CHANGE ((uint16_t)70)
+typedef struct BambooFluidLevelChange {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooFluidLevelChange;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

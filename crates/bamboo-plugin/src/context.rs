@@ -702,6 +702,8 @@ pub enum EventData<'a> {
     TntPrime(abi::TntPrime),
     /// 树或大型蘑菇长成后；格列表用 [`crate::Api::event_blocks`] 读写 / StructureGrow.
     StructureGrow(abi::StructureGrow),
+    /// 流体原地变高变低或干涸前 / FluidLevelChange.
+    FluidLevelChange(abi::FluidLevelChange),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1026,6 +1028,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::StructureGrow);
             (e.player, EventData::StructureGrow(e))
         }
+        abi::FLUID_LEVEL_CHANGE => (
+            0,
+            EventData::FluidLevelChange(record!(abi::FluidLevelChange)),
+        ),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

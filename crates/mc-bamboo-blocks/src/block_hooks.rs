@@ -50,6 +50,8 @@ pub const IGNITE_SOURCE: u32 = 1 << 16;
 pub const PRIME: u32 = 1 << 17;
 /// 树和大型蘑菇长成。 / Trees and huge mushrooms growing.
 pub const STRUCTURE: u32 = 1 << 18;
+/// 流体原地变高变低或干涸。 / Fluid changing level in place or drying up.
+pub const LEVEL: u32 = 1 << 19;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -159,6 +161,17 @@ pub enum BlockChange<'a> {
         /// 目标原状态 / Previous target state.
         previous: BlockState,
         /// 流入后的流体方块 / Proposed fluid block.
+        proposed: BlockState,
+    },
+    /// `FlowingFluid.tick` 里非源头的流体原地改高度或干涸（Paper 的 `FluidLevelChangeEvent`）。
+    ///
+    /// A non-source fluid rewriting its own cell in `FlowingFluid.tick`.
+    Level {
+        /// 流体格 / Fluid cell.
+        pos: BlockPos,
+        /// 原状态 / Previous state.
+        previous: BlockState,
+        /// 新的流体方块或空气 / New fluid block or air.
         proposed: BlockState,
     },
     /// `FireBlock.checkBurnOut` 烧掉一格。 / Fire burning a neighbour.
@@ -339,6 +352,7 @@ impl BlockChange<'_> {
             Self::Explode { .. } => EXPLODE,
             Self::Piston { .. } => PISTON,
             Self::Flow { .. } => FLOW,
+            Self::Level { .. } => LEVEL,
             Self::Burn { .. } => BURN,
             Self::Ignite { .. } => IGNITE,
             Self::Grow { .. } => GROW,
@@ -374,6 +388,7 @@ impl BlockChange<'_> {
             | Self::EntityChange { pos, .. }
             | Self::Fertilize { pos, .. }
             | Self::Structure { pos, .. }
+            | Self::Level { pos, .. }
             | Self::Moisture { pos, .. }
             | Self::Sponge { pos, .. }
             | Self::Cauldron { pos, .. }
@@ -801,6 +816,32 @@ mod tests {
         let (wet, seen) = flow(FLOW);
         assert!(!wet);
         assert_eq!(seen, vec![FLOW; 4]);
+    }
+
+    /// 石头上一格孤立的流动水：没人听时干涸成空气；拒绝时水留着、也不往外流。
+    ///
+    /// A lone flowing water cell on stone dries up unheard; refused, it stays and does not spread.
+    #[test]
+    fn a_refused_level_change_keeps_the_fluid() {
+        let dry = |bits| {
+            let mut level = TestLevel::new();
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    level.set(POS.offset(x, -1, z), BlockState(blocks::STONE));
+                }
+            }
+            let flowing = BlockState::WATER.with(crate::state::LEVEL, 2);
+            level.set(POS, flowing);
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            crate::fluid::tick(&mut world, POS, flowing.fluid().fluid());
+            drop(world);
+            (level.get(POS) == flowing, level.get(POS), seen(&sink))
+        };
+        assert_eq!(dry(0), (false, BlockState::AIR, vec![]));
+        let flowing = BlockState::WATER.with(crate::state::LEVEL, 2);
+        assert_eq!(dry(LEVEL), (true, flowing, vec![LEVEL]));
     }
 
     /// 火挨着木板烧两百刻：没人听时木板烧掉，拒绝烧毁和蔓延时木板和四周的空气都不变。

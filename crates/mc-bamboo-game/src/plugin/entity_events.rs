@@ -222,6 +222,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::BLOCK_IGNITE, block_hooks::IGNITE_SOURCE),
         (abi::TNT_PRIME, block_hooks::PRIME),
         (abi::STRUCTURE_GROW, block_hooks::STRUCTURE),
+        (abi::FLUID_LEVEL_CHANGE, block_hooks::LEVEL),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

@@ -338,6 +338,22 @@ impl EntityBridge {
                 };
                 self.listed(owner, world, dim, cells, e)
             }
+            BlockChange::Level {
+                pos,
+                previous,
+                proposed,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::FluidLevelChange {
+                    header: header::<abi::FluidLevelChange>(),
+                    dimension: d,
+                    pos: position(pos),
+                    previous: state(previous),
+                    proposed: state(proposed),
+                },
+            ),
             BlockChange::Moisture {
                 pos,
                 previous,
