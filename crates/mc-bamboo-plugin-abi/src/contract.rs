@@ -1154,6 +1154,26 @@ macro_rules! records {
             TabHeaderFooterFn(player: Handle, header: Str, footer: Str) -> Status);
         callback!(/// 设置或清除玩家的列表显示名。 / Set or clear a player's tab display name.
             TabDisplayNameFn(player: Handle, name: Str) -> Status);
+        number!(/// 创建 / Create.
+            BOSS_CREATE: u8 = 0);
+        number!(/// 删除 / Remove.
+            BOSS_REMOVE: u8 = 1);
+        number!(/// 标题 / Title.
+            BOSS_TITLE: u8 = 2);
+        number!(/// 进度 / Progress.
+            BOSS_PROGRESS: u8 = 3);
+        number!(/// 颜色 / Color.
+            BOSS_COLOR: u8 = 4);
+        number!(/// 样式 / Overlay.
+            BOSS_STYLE: u8 = 5);
+        number!(/// 添加观看者 / Add a viewer.
+            BOSS_ADD_VIEWER: u8 = 6);
+        number!(/// 移除观看者 / Remove a viewer.
+            BOSS_REMOVE_VIEWER: u8 = 7);
+        callback!(/// 读取自有 Boss 栏快照。 / Read an owned boss bar snapshot.
+            BossBarReadFn(id: Str, out: *mut TextBuffer) -> Status);
+        callback!(/// 排队修改自有 Boss 栏。 / Queue a change to an owned boss bar.
+            BossBarWriteFn(operation: u8, id: Str, value: u32, player: Handle, title: Str) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1326,6 +1346,10 @@ macro_rules! records {
                 tab_header_footer: Option<TabHeaderFooterFn>,
                 /// 设置列表显示名。 / Set tab display name.
                 tab_display_name: Option<TabDisplayNameFn>,
+                /// 读取自有 Boss 栏。 / Read an owned boss bar.
+                boss_bar_read: Option<BossBarReadFn>,
+                /// 写入自有 Boss 栏。 / Change an owned boss bar.
+                boss_bar_write: Option<BossBarWriteFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

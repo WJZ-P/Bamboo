@@ -10,7 +10,7 @@
 
 #[cfg(test)]
 mod award_tests;
-mod boss;
+pub(crate) mod boss;
 mod death_message;
 mod format;
 mod holders;

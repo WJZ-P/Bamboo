@@ -788,6 +788,7 @@ impl Global {
             hardcore: self.state.hardcore,
             has_ops: !self.admin.ops.is_empty(),
             scoreboard: Arc::clone(&self.scoreboard),
+            plugin_boss_bars: self.boss_bars.plugin_snapshot(),
             maps: Arc::clone(&self.maps),
             lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
@@ -1219,6 +1220,11 @@ impl Global {
             .clone()
     }
 
+    /// 根据连接句柄读取在线玩家 UUID。 / Resolve an online connection to its UUID.
+    pub(crate) fn roster_uuid(&self, id: PlayerId) -> Option<Uuid> {
+        self.roster.get(&id).map(|entry| entry.uuid)
+    }
+
     /// 名单里这名玩家的名字。
     ///
     /// This player's name in the roster.
@@ -1386,6 +1392,7 @@ pub(crate) struct GlobalView {
     /// protection reads it.
     pub(crate) has_ops: bool,
     pub(crate) scoreboard: Arc<Scoreboard>,
+    pub(crate) plugin_boss_bars: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     /// 全服地图索引与数据的只读快照；权威副本在 `Global`。
     pub(crate) maps: Arc<crate::map::MapStore>,
     pub(crate) lodestones: Arc<crate::lodestone::Facts>,

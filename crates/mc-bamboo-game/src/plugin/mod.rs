@@ -115,7 +115,7 @@ fn checked_pos(pos: abi::BlockPos) -> Result<BlockPos, Status> {
 }
 
 enum Access<'a, 'w> {
-    Global(Arc<crate::scoreboard::Scoreboard>),
+    Global(GlobalSnapshot),
     Entity(abi::EntitySubject),
     Island(&'a mut Region),
     World(&'a mut CommandWorld<'w>),
@@ -128,6 +128,28 @@ enum Access<'a, 'w> {
 }
 pub(crate) mod chat_format;
 
+#[derive(Default)]
+pub(crate) struct GlobalSnapshot {
+    scoreboard: Arc<crate::scoreboard::Scoreboard>,
+    bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
+}
+
+impl GlobalSnapshot {
+    pub(crate) fn from_global(global: &crate::global::Global) -> Self {
+        Self {
+            scoreboard: global.scoreboard_arc().clone(),
+            bosses: global.boss_bars().plugin_snapshot(),
+        }
+    }
+
+    pub(crate) fn from_view(view: &crate::global::GlobalView) -> Self {
+        Self {
+            scoreboard: view.scoreboard.clone(),
+            bosses: view.plugin_boss_bars.clone(),
+        }
+    }
+}
+
 pub(crate) struct Call<'a, 'w> {
     local: Option<&'a EntityBridge>,
     access: Access<'a, 'w>,
@@ -136,10 +158,10 @@ pub(crate) struct Call<'a, 'w> {
     pub effects: Vec<GlobalEffect>,
 }
 impl Call<'_, '_> {
-    pub fn global(now: i64, scoreboard: Arc<crate::scoreboard::Scoreboard>) -> Self {
+    pub fn global(now: i64, snapshot: GlobalSnapshot) -> Self {
         Self {
             local: None,
-            access: Access::Global(scoreboard),
+            access: Access::Global(snapshot),
             now,
             chat: None,
             effects: Vec::new(),

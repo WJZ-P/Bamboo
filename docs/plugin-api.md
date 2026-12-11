@@ -279,3 +279,9 @@ C 入口 `scoreboard_read` 输出 JSON。查询目标和队伍时，字段与 SD
 ### Tab 列表
 
 `Api::set_tab_header_footer` 给指定玩家发送页眉和页脚，`None` 清除对应位置。`Api::set_tab_display_name` 修改名单中的显示名，在线及随后加入的客户端都能看到，`None` 恢复通常的显示。组件接受 JSON，写入由主控按提交顺序应用。
+
+### Boss 栏
+
+`Api::boss_bar` 读取本插件的栏快照。`Api::edit_boss_bar` 接受 `BossBarEdit`，可创建、删除、设置标题、进度、颜色、样式和观看者。标题用 JSON 组件，进度为 0–1。颜色编号按粉、蓝、红、绿、黄、紫、白排列，样式按连续、6、10、12、20 格排列。观看者使用在线玩家句柄，宿主记住 UUID，重连仍能看见对应的栏。插件停用时宿主移除它拥有的所有栏。
+
+C 入口 `boss_bar_write` 的进度 `value` 是浮点位模式，颜色和样式用整数编号，观看者用 `player`。读取输出与 SDK 的 `BossBar` 字段对应，选中的玩家是 UUID 高低位数组。

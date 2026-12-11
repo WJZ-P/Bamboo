@@ -66,7 +66,10 @@ pub(crate) fn run_chunk_events(region: &mut Region) {
         return;
     }
     let dimension = region.dim.index() as u64;
-    let mut context = Call::global(region.tick.game_time(), region.global.scoreboard.clone());
+    let mut context = Call::global(
+        region.tick.game_time(),
+        super::GlobalSnapshot::from_view(&region.global),
+    );
     for ChunkNotice {
         pos,
         island,
@@ -118,7 +121,7 @@ fn global_event<E: Event>(global: &mut Global, make: impl FnOnce() -> E) {
     if session.hooks.hook_mask() & (1 << E::KIND) == 0 {
         return;
     }
-    let mut context = Call::global(global.time().0, global.scoreboard_arc().clone());
+    let mut context = Call::global(global.time().0, super::GlobalSnapshot::from_global(global));
     let mut event = make();
     unsafe { session.hooks.dispatch(&mut event, &mut context, None) };
     global.plugin_world_effects.extend(context.effects);

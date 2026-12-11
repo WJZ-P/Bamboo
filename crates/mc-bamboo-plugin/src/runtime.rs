@@ -97,6 +97,23 @@ impl TicketChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 读自有 Boss 栏。 / Read an owned boss bar.
+    fn boss_bar_read(&self, _: usize, _: &str) -> Result<String, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 提交自有 Boss 栏改动。 / Submit a change to an owned boss bar.
+    fn boss_bar_write(
+        &mut self,
+        _: usize,
+        _: u8,
+        _: &str,
+        _: u32,
+        _: Handle,
+        _: &str,
+    ) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+
     /// 设置列表页眉页脚。 / Set tab header and footer.
     fn tab_header_footer(&mut self, _: Handle, _: &str, _: &str) -> Result<(), Status> {
         Err(Status::UNAVAILABLE)
@@ -1407,4 +1424,32 @@ pub(super) unsafe extern "C" fn tab_display_name(player: Handle, name: abi::Str)
             .unwrap_or(Status::OK),
         None => Status::INVALID,
     })
+}
+
+pub(super) unsafe extern "C" fn boss_bar_read(id: abi::Str, out: *mut abi::TextBuffer) -> Status {
+    context(|ctx, owner| match unsafe { id.as_str() } {
+        Some(id) => {
+            let value = ctx.boss_bar_read(owner, id);
+            unsafe { text(out, value.as_deref().map_err(|status| *status)) }
+        }
+        None => Status::INVALID,
+    })
+}
+
+pub(super) unsafe extern "C" fn boss_bar_write(
+    operation: u8,
+    id: abi::Str,
+    value: u32,
+    player: Handle,
+    title: abi::Str,
+) -> Status {
+    context(
+        |ctx, owner| match unsafe { (id.as_str(), title.as_str()) } {
+            (Some(id), Some(title)) => ctx
+                .boss_bar_write(owner, operation, id, value, player, title)
+                .err()
+                .unwrap_or(Status::OK),
+            _ => Status::INVALID,
+        },
+    )
 }

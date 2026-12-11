@@ -12,6 +12,50 @@ pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status
 }
 
 impl Context for Call<'_, '_> {
+    fn boss_bar_read(&self, owner: usize, id: &str) -> Result<String, Status> {
+        use crate::scoreboard::boss::PluginBars;
+        let read = |bars: Option<&PluginBars>| {
+            bars.and_then(|bars| bars.read(owner, id))
+                .ok_or(Status::NOT_FOUND)
+        };
+        match &self.access {
+            Access::Global(snapshot) => read(snapshot.bosses.as_deref()),
+            Access::World(world) => read(world.global.plugin_boss_bars.as_deref()),
+            Access::Island(region) => read(region.global.plugin_boss_bars.as_deref()),
+            _ => self
+                .local
+                .ok_or(Status::UNAVAILABLE)?
+                .with_global(|snapshot| read(snapshot.bosses.as_deref())),
+        }
+    }
+
+    fn boss_bar_write(
+        &mut self,
+        owner: usize,
+        operation: u8,
+        id: &str,
+        value: u32,
+        player: Handle,
+        title: &str,
+    ) -> Result<(), Status> {
+        if id.is_empty() || id.len() > 32_767 {
+            return Err(Status::INVALID);
+        }
+        let change = crate::scoreboard::boss::Change::parse(operation, value, title)?;
+        let player = if matches!(change, crate::scoreboard::boss::Change::Viewer(_)) {
+            Some(player_id(player).ok_or(Status::INVALID)?)
+        } else {
+            None
+        };
+        self.effects.push(GlobalEffect::PluginBoss {
+            owner,
+            id: id.to_owned(),
+            change,
+            player,
+        });
+        Ok(())
+    }
+
     fn tab_header_footer(
         &mut self,
         player: Handle,
@@ -48,13 +92,13 @@ impl Context for Call<'_, '_> {
     ) -> Result<String, Status> {
         use crate::scoreboard::plugin_api::read;
         match &self.access {
-            Access::Global(board) => read(board, query, id, argument, slot),
+            Access::Global(snapshot) => read(&snapshot.scoreboard, query, id, argument, slot),
             Access::World(world) => read(&world.global.scoreboard, query, id, argument, slot),
             Access::Island(region) => read(&region.global.scoreboard, query, id, argument, slot),
-            _ => {
-                let board = self.local.ok_or(Status::UNAVAILABLE)?.scoreboard();
-                read(&board, query, id, argument, slot)
-            }
+            _ => self
+                .local
+                .ok_or(Status::UNAVAILABLE)?
+                .with_global(|snapshot| read(&snapshot.scoreboard, query, id, argument, slot)),
         }
     }
 

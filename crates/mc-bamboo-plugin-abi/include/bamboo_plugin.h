@@ -625,6 +625,16 @@ typedef BambooStatus (*BambooScoreboardReadFn)(uint8_t query, BambooStr id, Bamb
 typedef BambooStatus (*BambooScoreboardWriteFn)(uint8_t operation, BambooStr id, BambooStr argument, int32_t number, BambooStr component);
 typedef BambooStatus (*BambooTabHeaderFooterFn)(BambooHandle player, BambooStr header, BambooStr footer);
 typedef BambooStatus (*BambooTabDisplayNameFn)(BambooHandle player, BambooStr name);
+#define BAMBOO_BOSS_CREATE ((uint8_t)0)
+#define BAMBOO_BOSS_REMOVE ((uint8_t)1)
+#define BAMBOO_BOSS_TITLE ((uint8_t)2)
+#define BAMBOO_BOSS_PROGRESS ((uint8_t)3)
+#define BAMBOO_BOSS_COLOR ((uint8_t)4)
+#define BAMBOO_BOSS_STYLE ((uint8_t)5)
+#define BAMBOO_BOSS_ADD_VIEWER ((uint8_t)6)
+#define BAMBOO_BOSS_REMOVE_VIEWER ((uint8_t)7)
+typedef BambooStatus (*BambooBossBarReadFn)(BambooStr id, BambooTextBuffer * out);
+typedef BambooStatus (*BambooBossBarWriteFn)(uint8_t operation, BambooStr id, uint32_t value, BambooHandle player, BambooStr title);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -711,6 +721,8 @@ typedef struct BambooHostTable {
     BambooScoreboardWriteFn scoreboard_write;
     BambooTabHeaderFooterFn tab_header_footer;
     BambooTabDisplayNameFn tab_display_name;
+    BambooBossBarReadFn boss_bar_read;
+    BambooBossBarWriteFn boss_bar_write;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

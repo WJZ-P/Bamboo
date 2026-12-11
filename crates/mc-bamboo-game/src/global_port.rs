@@ -46,6 +46,12 @@ pub(crate) enum GlobalEffect {
     },
     PluginTicket(mc_bamboo_plugin::TicketChange),
     PluginScoreboard(crate::scoreboard::plugin_api::Change),
+    PluginBoss {
+        owner: usize,
+        id: String,
+        change: crate::scoreboard::boss::Change,
+        player: Option<PlayerId>,
+    },
     PluginTabHeader {
         player: PlayerId,
         header: mc_bamboo_protocol::text::Component,
@@ -509,6 +515,26 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::PluginTabName { player, name } => {
             if let Some(frames) = global.set_tab_name(player, name) {
                 region.links.broadcast(&frames);
+            }
+        }
+        GlobalEffect::PluginBoss {
+            owner,
+            id,
+            change,
+            player,
+        } => {
+            if global.plugin_session.as_ref().is_none_or(|session| {
+                session
+                    .hooks
+                    .plugins()
+                    .get(owner)
+                    .is_some_and(|plugin| !plugin.disabled())
+            }) {
+                let viewer = player.and_then(|id| global.roster_uuid(id).map(|uuid| (id, uuid)));
+                global
+                    .boss_bars_mut()
+                    .edit(owner, id, change, viewer, region);
+                region.global.plugin_boss_bars = global.boss_bars().plugin_snapshot();
             }
         }
         GlobalEffect::PluginScoreboard(change) => {
