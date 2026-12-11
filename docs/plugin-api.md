@@ -37,6 +37,10 @@
 | `ContainerClose` | 玩家岛关闭菜单时只读通知，包括关闭自己的物品栏。官方 `handleContainerClose` 无条件关闭，关闭继续归还光标和输入格。 |
 | `ItemDrop` | 玩家岛收到手持丢弃、创造拖出、菜单丢出或收纳袋倒出的实际物品和数量。取消保留物品；同一次点击产生多堆时，任何一次拒绝都阻止整次点击。 |
 | `ItemPickup` | 玩家岛拾取地面物品或可回收的箭之前通知，提供实体编号、物品和尝试拾取的数量。取消保留地上实体和背包。 |
+| 38 · `HeldSlotChange` | 直接切槽或选取方块、实体物品时报告旧、新快捷格（0–8）。取消后回传原手持格，保留背包和正在进行的使用动作。 |
+| 39 · `ItemConsume` | 吃喝即将结算时报告手、物品 ID 和使用前数量。零时长物品在入站期间触发，定时使用在玩家岛刻结束倒计时后触发。取消后同步背包，保留食物值、效果和原物品。 |
+| 40 · `InventoryDrag` | 合法 quickcraft 结束时分发一次，提供菜单、分配方式、光标物品和数量。SDK 第二个参数按选格顺序存放去重的槽号，每两字节为一个小端 u16。取消会结束拖拽并重新同步菜单。 |
+| 41 · `CraftResult` | 在玩家 2×2、工作台、切石机、锻造台、织布机、砂轮、铁砧和制图台取出产物时报告菜单编号、菜单类型、槽号、物品和数量。一次 shift 点击可取多份，拒绝任一份都保留点击前的材料、光标、产物和经验，并回传纠正包。 |
 
 上述回调都跟随玩家所属的岛。常规混合入站由岛线程处理，制图或合成需要权威地图数据时由主控借岛处理，强制关闭跟随负责迁移、重生或离线的线程。拾取由玩家岛的刻线程处理。铁砧和附魔的经验被拒时，整个操作保留原物品、等级和菜单状态。
 
@@ -59,10 +63,17 @@
 | 29 | `EntityHurt` | 持岛线程在伤害结算前调用，包括实体自己一刻内的伤害 | 返回原伤害拒绝结果，后续按未命中处理 |
 | 30 | `EntityDeath` | 持岛线程确认活体死亡时调用 | 只读 |
 | 31 | `PlayerAttackEntity` | 玩家的岛在接收入站攻击或处理武器刻时调用 | 中止对该目标的攻击 |
+| 42 | `EntityTame` | 玩家岛的喂食互动、实体岛的马科 AI 刻。驯服抽签成功、写入主人前分发 | 沿用抽签失败的行为 |
+| 43 | `EntityBreed` | 幼体即将入表时在所属岛分发，给出幼体和双亲句柄。龟蛋、蛙卵、嗅探兽蛋及投掷鸡蛋孵化时双亲为零 | 拒绝幼体加入，保留已经结算的亲本冷却和蛋的孵化状态 |
+| 44 | `ProjectileHit` | 弹射物所在岛在确定碰撞目标后、处理命中前分发。实体命中时给出目标句柄、面为 -1，方块命中时给出格和面 | 跳过本次伤害、方块反应、附着、偏转和命中引发的爆炸或消失。箭继续检查同批剩余候选，独立的移动碰撞和寿命逻辑照常执行 |
+| 45 | `TargetChange` | 拥有生物的岛在普通目标选择器、脑的攻击目标记忆和末影龙扫射目标写入前分发。给出主体、原目标、拟定目标，零表示无目标 | 保留原目标 |
+| 46 | `EntityRide` | 玩家请求在玩家岛，生物 AI、载具接客和离场在实体岛。给出乘客、载具、上车标志、`RIDE_*` 原因及 `can_cancel` | 主动上、下车可拒绝，两端关系保留。乘客或载具移除（含死亡）、维度移交及其它强制操作只读 |
+
+共享载具上一名玩家离服时只摘下这一名乘客。随车跨维度的玩家在源岛解绑、到达后重新挂接，两步都用 `RIDE_DIMENSION`。恢复存档及同维度整树迁岛保留原有关系。`set_cancelled` 对只读事件返回 `INVALID`。原生监听器改写强制事件的取消位时，宿主忽略它并记 debug 日志。
 
 齐步模式由主控持岛，混合模式由本岛执行线程持岛。受伤、死亡、移除、生成、驯服、繁殖、目标变化、弹射物命中或骑乘的监听使本岛整个实体阶段等价于内部实体线程数 0。岛内依精确驱动的实体 UID 遍历顺序结算，一次攻击的连带事件在发生时同步分发。即使监听器什么都不做，世界随机源、后续方块随机刻和存档也随精确配置。岛间仍可并行。只需观察玩家攻击时登记 31 即可保留配置的实体并行度。
 
-所有载荷中 `subject` 提供带维度的位置、类型注册号、句柄和 UUID。伤害和死亡还提供伤害类型、攻击者句柄、攻击者 UUID。来源是玩家时 `player` 为该玩家的句柄，插件可以用 `attacker_uuid` 排入 `run_on_player`。生成原因由 `SPAWN_*` 常量表示，区分自然、刷怪笼、繁殖、刷怪蛋、转换、召唤、命令、掉落或经验、投射物和其它。移除原因由 `REMOVE_*` 常量表示，区分死亡、自然消失、收进桶、合并、转换、命令和其它。读档、卸载、临时借出行、岛和维度间的移交属于既有实体的转移。
+带有 `subject` 的载荷提供带维度的位置、类型注册号、句柄和 UUID。伤害和死亡还提供伤害类型、攻击者句柄、攻击者 UUID。来源是玩家时 `player` 为该玩家的句柄，插件可以用 `attacker_uuid` 排入 `run_on_player`。生成原因由 `SPAWN_*` 常量表示，区分自然、刷怪笼、繁殖、刷怪蛋、转换、召唤、命令、掉落或经验、投射物和其它。移除原因由 `REMOVE_*` 常量表示，区分死亡、自然消失、收进桶、合并、转换、命令和其它。读档、卸载、临时借出行、岛和维度间的移交属于既有实体的转移。
 
 ### 玩家状态事件
 
@@ -91,7 +102,8 @@
 | `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。
@@ -226,6 +238,8 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 
 示例 `warp` 演示 `/warp set <名字>`、`/warp go <名字>` 和插件自定义名字补全。它为主世界区块 (32, 0) 挂加载票，记录存盘通知，并在独占任务里统计一次全服。可用 `cargo build --release -p mc-bamboo-plugin-example --example warp` 编译，再按本页开头的布局安装。
 
+`activity` 示例在 MONITOR 优先级观察 38–46 号事件，记录物品、实体句柄、骑乘原因和最终取消状态。用 `cargo build --release -p mc-bamboo-plugin-example --example activity` 编译，清单在 `examples/activity/plugin.toml`。
+
 ## 行为对照
 
 `BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器，按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
@@ -238,24 +252,3 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 - 桶在最终作用格加独立的中性写入前检查，缺省走原有逻辑。
 - 容器事件约定为打开可取消、关闭只读。26.3 的 `handleContainerClose` 无条件执行 `doCloseContainer`，清理菜单并切回玩家背包。
 - 全局写的下一刻上限适用于按时交回的岛。慢岛与判死岛沿用现有的全局效果交回规则。
-
-### 手持格与物品消耗
-
-`HeldSlotChange` 在玩家岛处理切槽、选取方块或实体物品时分发，提供旧、新快捷栏下标（0–8）。取消后回传原手持格，同时保留当前物品使用状态与背包。`ItemConsume` 在吃喝的物品即将结算时分发，包含使用的手、物品编号与使用前数量。零时长物品在入站期间触发，其他物品在玩家岛刻倒计时结束时触发。取消后同步背包，保留食物值、效果、原物品与剩余物状态。两种回调都只借用主体玩家资料。
-
-`InventoryDrag` 在合法 quickcraft 结束时分发一次。提供菜单编号、分配方式、原光标物品和数量，以及去重后的选格列表。SDK 的第二个参数按选格顺序每两字节编码一个小端 u16。取消会结束拖拽并重新同步菜单。`CraftResult` 在 2×2 背包、工作台、切石机、锻造台、织布机、砂轮、铁砧和制图台实际取出结果时分发。载荷含菜单编号、菜单类型、槽号、产物和数量。一次 shift 点击可以取多份；其中一次取消即保留整个点击前的原料、光标、产物和经验。两种回调跟随持有玩家岛的入站线程，使用主体玩家资料上下文。
-
-`EntityTame` 在驯服抽签成功、写入主人之前触发。喂食互动跟随玩家岛，马科的驯服跟随生物 AI 刻。拒绝后沿用抽签失败的行为。`EntityBreed` 在准备好的幼体入表之前触发，提供幼体身份和双亲句柄。龟蛋、蛙卵、嗅探兽蛋和投掷鸡蛋孵化时双亲为零。取消阻止幼体入表，亲本已发生的繁殖冷却和已孵化的蛋照常结算。两个事件均在拥有主体的岛执行，监听任一项都会使实体阶段回退到精确顺序。
-
-`ProjectileHit` 在弹射物所属岛确定碰撞目标后同步分发。载荷给出弹射物、命中实体或方块格与面。实体命中时面为 -1。拒绝沿用本段飞行没有命中的分支，跳过伤害、方块反应、附着、偏转和命中引发的爆炸或消失。箭的同批剩余候选继续按原顺序检查。烟花的常规移动碰撞及寿命、羊驼口水的水中消失等独立于命中的逻辑照常执行。监听此事件使本岛实体阶段回退到精确驱动。
-
-`TargetChange` 在拥有生物的岛上、写入攻击目标之前触发，提供主体和原目标、拟定目标的句柄，零表示无目标。普通目标选择器、脑的攻击目标记忆及末影龙的扫射目标共用这个拒绝点。取消保留原目标。监听此事件使实体阶段回退到精确驱动。
-
-`EntityRide` 提供乘客、载具、上车标志、原因和 `can_cancel`。主动上、下车分别在写入和摘除关系之前检查，拒绝时保留原来的关系。乘客或载具移除（包括死亡）、换维度，以及其它强制解绑都只读。SDK 的 `set_cancelled` 对只读事件返回 `INVALID`。原生监听器改写强制事件的取消位时，宿主忽略它并记 debug 日志。同车有多人时，离服只摘下离开的乘客。跨维度的乘客在源岛解绑、到达后重新挂接，这两步均以换维度原因为只读通知。恢复存档和同维度跨岛整体搬迁保留原有关系。玩家请求跟随玩家岛，生物 AI、载具接客和离场跟随实体岛，监听骑乘使实体阶段使用精确驱动。
-
-| 回退分组 | 本期事件 | 分发线程 |
-| --- | --- | --- |
-| 保留实体并行 | InventoryDrag、HeldSlotChange、ItemConsume、CraftResult | 玩家所属岛，借岛操作由持岛的主控执行 |
-| 精确实体阶段 | EntityTame、EntityBreed、TargetChange、ProjectileHit、EntityRide | 实体或动作所在岛的持有者，含借岛的主控 |
-
-`activity` 示例用 MONITOR 登记这九类事件，记录物品、实体句柄、骑乘原因和最终取消状态。可用 `cargo build --release -p mc-bamboo-plugin-example --example activity` 编译，按本文开头的目录结构放入示例清单及动态库。
