@@ -110,16 +110,19 @@ pub(crate) fn modify(
     match &target {
         Accessor::Block(pos) => {
             let pos = *pos;
-            let existing = block_collection(region, pos, slots, BlockRole::Target)?;
+            let existing = block_slots(region, pos, slots)?;
             let mut updated = 0;
-            for (slot, stack) in existing {
-                // `SlotSelector.NON_EMPTY_SLOTS`：空格不选，也不算选中。
-                // `SlotSelector.NON_EMPTY_SLOTS`: empty slots are neither selected nor counted.
-                if stack.is_empty() {
+            for (index, slot) in existing {
+                // `SlotSelector.NON_EMPTY_SLOTS` 套在计数器里：空格不选，也不算选中；
+                // `filtered` / `limit_slots` 照目标一侧的选法。
+                // `SlotSelector.NON_EMPTY_SLOTS` inside the counter: empty slots are neither
+                // selected nor counted; `filtered` / `limit_slots` select as on the target side.
+                let now = current(region, pos, slot);
+                if now.is_empty() || !slots.selects(index, &now, selected) {
                     continue;
                 }
                 selected += 1;
-                let modified = apply_modifier(region, id, &modifier, &current(region, pos, slot))?;
+                let modified = apply_modifier(region, id, &modifier, &now)?;
                 slots::set_block_slot(region, pos, slot, modified, false);
                 updated += 1;
             }
@@ -127,17 +130,17 @@ pub(crate) fn modify(
         }
         Accessor::Entities(targets) => {
             for &target in targets {
-                let existing = entity_collection(region, target, slots);
+                let existing = entity_slots(region, target, slots);
                 let mut updated = 0;
-                for (slot, stack) in existing {
-                    if stack.is_empty() {
-                        continue;
-                    }
-                    selected += 1;
+                for (index, slot, stack) in existing {
                     // `CountingModifier.accept`：每格当场读、改、写，后面的格看得到前面的改动。
                     // `CountingModifier.accept`: each slot is read, modified and written in
                     // turn, so later slots see earlier changes.
                     let now = entity_item(region, target, slot).unwrap_or(stack);
+                    if now.is_empty() || !slots.selects(index, &now, selected) {
+                        continue;
+                    }
+                    selected += 1;
                     let modified = apply_modifier(region, id, &modifier, &now)?;
                     if slots::set_entity_slot(region.region_of(target), target, slot, modified) {
                         updated += 1;
@@ -356,6 +359,44 @@ fn entity_collection(
         .collect()
 }
 
+/// 目标一侧：槽位来源里这个方块容器有的槽，带上在 `ids` 里的序号，顺序和重复照旧。选不选
+/// 由 [`SlotSourceInput::selects`] 逐格当场判（官方 `SlotSelector`）。
+///
+/// The target side: the slots of the source this block container has, with their index in
+/// `ids`, in order with duplicates. [`SlotSourceInput::selects`] decides each slot as it comes
+/// (vanilla `SlotSelector`).
+fn block_slots(
+    region: &mut Region,
+    pos: BlockPos,
+    slots: &SlotSourceInput,
+) -> Result<Vec<(usize, i32)>, CommandFail> {
+    let items = slots::block_items(region, pos, &slots.ids, true, BlockRole::Target)?;
+    Ok(slots
+        .ids
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| items.contains_key(id))
+        .map(|(index, id)| (index, *id))
+        .collect())
+}
+
+/// 同 [`block_slots`]，一个实体，带上读的时候的物品。
+///
+/// Like [`block_slots`], for one entity, with the items as read.
+fn entity_slots(
+    region: &mut CommandWorld<'_>,
+    target: Target,
+    slots: &SlotSourceInput,
+) -> Vec<(usize, i32, ItemStack)> {
+    let items = slots::entity_items(region.region_of(target), target);
+    slots
+        .ids
+        .iter()
+        .enumerate()
+        .filter_map(|(index, id)| items.get(id).map(|stack| (index, *id, stack.clone())))
+        .collect()
+}
+
 fn entity_item(region: &mut CommandWorld<'_>, target: Target, slot: i32) -> Option<ItemStack> {
     slots::entity_items(region.region_of(target), target).remove(&slot)
 }
@@ -466,12 +507,15 @@ fn set_items(
     match target {
         Accessor::Block(pos) => {
             let pos = *pos;
-            let existing = block_collection(region, pos, slots, BlockRole::Target)?;
+            let existing = block_slots(region, pos, slots)?;
             provider.restart();
             let mut written = 0;
-            for (slot, _) in existing {
+            for (index, slot) in existing {
                 if !provider.has_next() {
                     break;
+                }
+                if !slots.selects(index, &current(region, pos, slot), selected) {
+                    continue;
                 }
                 selected += 1;
                 slots::set_block_slot(region, pos, slot, provider.next(), false);
@@ -481,12 +525,23 @@ fn set_items(
         }
         Accessor::Entities(targets) => {
             for &target in targets {
-                let existing = entity_collection(region, target, slots);
+                let existing = entity_slots(region, target, slots);
                 provider.restart();
                 let mut written = 0;
-                for (slot, _) in existing {
+                for (index, slot, stack) in existing {
                     if !provider.has_next() {
                         break;
+                    }
+                    // `filtered` 看这一格现在的物品（前面重复的格可能刚写过）。
+                    // `filtered` looks at the slot's current item (a duplicate earlier on may
+                    // have just been written).
+                    let now = if slots.is_filtered() {
+                        entity_item(region, target, slot).unwrap_or(stack)
+                    } else {
+                        stack
+                    };
+                    if !slots.selects(index, &now, selected) {
+                        continue;
                     }
                     selected += 1;
                     let stack = provider.next();
@@ -835,6 +890,117 @@ mod tests {
         ));
         assert_eq!(result, Some(1));
         assert_eq!(slot(&scene, 0), ItemStack::new(items::DIAMOND, 1));
+    }
+
+    /// `limit_slots` 在两侧的意思不一样（官方 `SlotCollection.Limited`）：来源一侧是里面那串
+    /// 物品的前几件（空格也算），`filtered` 套在里外顺序不同结果不同；目标一侧是
+    /// `SlotSelector.limit`，和这条命令已经选中的格数比，`modify` 的空格不选也不算。
+    ///
+    /// `limit_slots` means different things on the two sides (vanilla
+    /// `SlotCollection.Limited`): on the source side it keeps the first items of the inner
+    /// stream (empty slots count), so nesting it inside or outside `filtered` matters; on the
+    /// target side it is `SlotSelector.limit`, compared with the slots the command has selected
+    /// so far, and `modify` neither selects nor counts empty slots.
+    #[test]
+    fn limit_slots_limits_sources_and_targets_like_vanilla() {
+        let mut scene = scene();
+        let y = surface() + 1;
+        let pos = BlockPos::new(3, y, 3);
+        scene.run(&format!("setblock 3 {y} 3 chest"));
+        let container_all = r#"{type:"slot_range",slots:"container.*"}"#;
+        let limited = |limit: i32, inner: &str| {
+            format!(r#"{{type:"limit_slots",limit:{limit},slot_source:{inner}}}"#)
+        };
+        let dirt_only = |inner: &str| {
+            format!(r#"{{type:"filtered",item_filter:{{items:"dirt"}},slot_source:{inner}}}"#)
+        };
+
+        // 目标：只放前两格。
+        // Target: only the first two slots are written.
+        let (_, result) = scene.run(&format!(
+            "item fill block 3 {y} 3 {} with stone",
+            limited(2, container_all)
+        ));
+        assert_eq!(result, Some(2));
+        assert_eq!(container(&scene, pos, 1), ItemStack::new(items::STONE, 1));
+        assert!(container(&scene, pos, 2).is_empty());
+
+        scene.run(&format!("item replace block 3 {y} 3 container.1 with dirt"));
+        scene.run(&format!(
+            "item replace block 3 {y} 3 container.2 with dirt 2"
+        ));
+        // 来源：先筛泥土再取两件 → 两格泥土。
+        // Source: filter to dirt, then take two → both dirt slots.
+        let (_, result) = scene.run(&format!(
+            "item replace entity @s hotbar.* from block 3 {y} 3 {}",
+            limited(2, &dirt_only(container_all))
+        ));
+        assert_eq!(result, Some(2));
+        assert_eq!(slot(&scene, 0), ItemStack::new(items::DIRT, 1));
+        assert_eq!(slot(&scene, 1), ItemStack::new(items::DIRT, 2));
+        // 先取前两格（石头、泥土）再筛 → 只剩一格泥土。
+        // Take the first two (stone, dirt), then filter → one dirt slot.
+        scene.run("item replace entity @s hotbar.0 with air");
+        scene.run("item replace entity @s hotbar.1 with air");
+        let (_, result) = scene.run(&format!(
+            "item replace entity @s hotbar.* from block 3 {y} 3 {}",
+            dirt_only(&limited(2, container_all))
+        ));
+        assert_eq!(result, Some(1));
+        assert_eq!(slot(&scene, 0), ItemStack::new(items::DIRT, 1));
+        assert!(slot(&scene, 1).is_empty());
+
+        // `modify`：第 0 格清空后，上限 1 选中的是第一个非空格。
+        // `modify`: with slot 0 cleared, a limit of 1 selects the first non-empty slot.
+        scene.run(&format!("item replace block 3 {y} 3 container.0 with air"));
+        let (messages, result) = scene.run(&format!(
+            "item modify block 3 {y} 3 {} {{type:\"set_count\",count:5}}",
+            limited(1, container_all)
+        ));
+        assert_eq!(result, Some(1), "{messages:?}");
+        assert!(container(&scene, pos, 0).is_empty());
+        assert_eq!(container(&scene, pos, 1), ItemStack::new(items::DIRT, 5));
+        assert_eq!(container(&scene, pos, 2), ItemStack::new(items::DIRT, 2));
+
+        // `limit` 得是正整数。
+        // `limit` must be a positive int.
+        let (messages, _) = scene.run(&format!(
+            "item fill block 3 {y} 3 {} with stone",
+            limited(0, container_all)
+        ));
+        assert!(
+            messages[0].starts_with("argument.resource_or_id.failed_to_parse"),
+            "{messages:?}"
+        );
+    }
+
+    /// 目标一侧的计数器整条命令只有一个（官方 `setItems` 只建一个 `SlotSelector.tracking`），
+    /// 所以 `limit_slots` 对多个实体是合起来算的：第一名玩家选满了，第二名一格都不选。
+    ///
+    /// The target-side counter is one per command (vanilla `setItems` builds a single
+    /// `SlotSelector.tracking`), so `limit_slots` counts across entities: once the first
+    /// player fills the limit, the second gets nothing.
+    #[test]
+    fn the_target_limit_is_shared_by_every_entity() {
+        let mut scene = Scene::new(&[("Kitten", 2), ("Puppy", 0)]);
+        let (messages, result) = scene.run(
+            r#"item replace entity @a {type:"limit_slots",limit:1,slot_source:{type:"slot_range",slots:"weapon.mainhand"}} with diamond"#,
+        );
+        assert_eq!(result, Some(1));
+        assert_eq!(
+            messages,
+            [
+                "commands.item.entity.replace.success.single.known_item(1, Kitten, \
+                 chat.square_brackets(item.minecraft.diamond))"
+            ]
+        );
+        let held = |scene: &Scene, index: usize| {
+            slots::entity_items(&scene.region, Target::Player(scene.id(index)))
+                .remove(&98)
+                .unwrap_or_else(ItemStack::empty)
+        };
+        assert_eq!(held(&scene, 0).item, items::DIAMOND);
+        assert!(held(&scene, 1).is_empty());
     }
 
     #[test]

@@ -416,71 +416,152 @@ impl ItemInput {
 /// 官方 `SlotSourceArgument.Result`：展开后的槽位编号（按顺序、保留重复）和名字。字面量
 /// 范围的名字是范围名，内联来源没有名字；`/item` 的「没有这个槽」报错用它。
 ///
+/// `filtered` 和 `limit_slots` 记成套在一段编号上的变换（`transforms`），按里层在前的
+/// 顺序排：里层的变换先登记，外层的后登记，两段要么嵌套要么不相交。
+///
 /// Official `SlotSourceArgument.Result`: the expanded slot ids (in order, duplicates kept)
 /// and the name. A literal range is named after the range, an inline source has no
-/// name; `/item`'s "no such slot" errors use it.
+/// name; `/item`'s "no such slot" errors use it. `filtered` and `limit_slots` are kept as
+/// transforms over a span of ids, inner ones first; two spans are nested or disjoint.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotSourceInput {
     pub ids: Vec<i32>,
     pub name: Option<String>,
-    pub(crate) filters: Vec<SlotFilter>,
+    pub(crate) transforms: Vec<SlotTransform>,
+}
+
+/// 套在 `ids[range]` 上的一层 `TransformedSlotSource`。
+///
+/// One `TransformedSlotSource` over `ids[range]`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SlotTransform {
+    pub range: std::ops::Range<usize>,
+    pub kind: SlotTransformKind,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SlotFilter {
-    pub range: std::ops::Range<usize>,
-    pub tag: Tag,
-    pub predicate: std::sync::Arc<mc_bamboo_loot::ItemPredicate>,
+pub(crate) enum SlotTransformKind {
+    /// `FilteredSlotSource`：只留物品满足 `item_filter` 的格。
+    Filter {
+        tag: Tag,
+        predicate: std::sync::Arc<mc_bamboo_loot::ItemPredicate>,
+    },
+    /// `LimitSlotSource`：最多这么多格（正数）。
+    Limit(i32),
 }
 
-impl PartialEq for SlotFilter {
+impl PartialEq for SlotTransformKind {
     fn eq(&self, other: &Self) -> bool {
-        self.range == other.range && self.tag == other.tag
+        match (self, other) {
+            (Self::Filter { tag: a, .. }, Self::Filter { tag: b, .. }) => a == b,
+            (Self::Limit(a), Self::Limit(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl SlotTransformKind {
+    fn passes(&self, stack: &mc_bamboo_protocol::item::ItemStack) -> bool {
+        let Self::Filter { predicate, .. } = self else {
+            return true;
+        };
+        let patch = stack.patch();
+        let source = mc_bamboo_loot::PatchSource {
+            item: stack.item,
+            patch: &patch,
+        };
+        predicate
+            .matches_source(stack.item, stack.count, &source)
+            .unwrap_or(false)
     }
 }
 
 impl SlotSourceInput {
-    /// 过滤后的编号仍保留原始顺序与重复项。
+    /// 来源一侧（`SlotCollection.itemCopies`）：`stacks` 里有的编号，依次套上各层变换
+    /// （`filtered` 过滤、`limit_slots` 截前几格），保留原始顺序与重复项。没有变换时原样
+    /// 返回全部编号，调用方自己跳过不存在的格。
     ///
-    /// Keep the original order and duplicates after applying runtime filters.
+    /// The source side (`SlotCollection.itemCopies`): the ids present in `stacks`, run
+    /// through each transform in turn (`filtered` filters, `limit_slots` keeps the first
+    /// ones), in the original order with duplicates. Without transforms every id comes back
+    /// as is and the caller skips missing slots.
     pub fn matching_ids(
         &self,
         stacks: &std::collections::BTreeMap<i32, mc_bamboo_protocol::item::ItemStack>,
     ) -> std::borrow::Cow<'_, [i32]> {
-        if self.filters.is_empty() {
+        if self.transforms.is_empty() {
             return std::borrow::Cow::Borrowed(&self.ids);
+        }
+        let mut keep: Vec<bool> = self.ids.iter().map(|id| stacks.contains_key(id)).collect();
+        for transform in &self.transforms {
+            let Some(span) = keep.get_mut(transform.range.clone()) else {
+                continue;
+            };
+            match &transform.kind {
+                SlotTransformKind::Limit(limit) => {
+                    let mut left = usize::try_from(*limit).unwrap_or(0);
+                    for kept in span.iter_mut().filter(|kept| **kept) {
+                        if left == 0 {
+                            *kept = false;
+                        } else {
+                            left -= 1;
+                        }
+                    }
+                }
+                filter => {
+                    for (offset, kept) in span.iter_mut().enumerate() {
+                        let index = transform.range.start + offset;
+                        if *kept {
+                            *kept = stacks
+                                .get(&self.ids[index])
+                                .is_some_and(|stack| filter.passes(stack));
+                        }
+                    }
+                }
+            }
         }
         std::borrow::Cow::Owned(
             self.ids
                 .iter()
-                .enumerate()
-                .filter_map(|(index, &id)| {
-                    let stack = stacks.get(&id)?;
-                    let patch = stack.patch();
-                    let source = mc_bamboo_loot::PatchSource {
-                        item: stack.item,
-                        patch: &patch,
-                    };
-                    self.filters
-                        .iter()
-                        .filter(|filter| filter.range.contains(&index))
-                        .all(|filter| {
-                            filter
-                                .predicate
-                                .matches_source(stack.item, stack.count, &source)
-                                .unwrap_or(false)
-                        })
-                        .then_some(id)
-                })
+                .zip(keep)
+                .filter_map(|(&id, kept)| kept.then_some(id))
                 .collect(),
         )
     }
 
-    /// 槽位计数时是否也要读取物品。
+    /// 目标一侧（`SlotSelector.trySelectSlot`）：第 `index` 个编号上现在是 `stack`，这条
+    /// 命令已经选中了 `selected` 格（官方 `TrackingSelector` 的计数器，所有目标共用一个），
+    /// 这一格能不能选。套着它的 `filtered` 都要满足；套着它的 `limit_slots` 取最小的上限，
+    /// 计数到了就不选。
     ///
-    /// Whether counting slots requires reading their items.
+    /// The target side (`SlotSelector.trySelectSlot`): whether id number `index`, now
+    /// holding `stack`, is selected when the command has already selected `selected` slots
+    /// (vanilla `TrackingSelector`'s counter, one for all targets). Every enclosing
+    /// `filtered` must pass, and the counter must stay below the smallest enclosing
+    /// `limit_slots`.
+    pub fn selects(
+        &self,
+        index: usize,
+        stack: &mc_bamboo_protocol::item::ItemStack,
+        selected: i32,
+    ) -> bool {
+        self.transforms
+            .iter()
+            .filter(|transform| transform.range.contains(&index))
+            .all(|transform| match transform.kind {
+                SlotTransformKind::Limit(limit) => selected < limit,
+                ref filter => filter.passes(stack),
+            })
+    }
+
+    /// 槽位计数时是否也要读取物品（有 `filtered`）。`limit_slots` 只看槽在不在。
+    ///
+    /// Whether counting slots requires reading their items (a `filtered` is present).
+    /// `limit_slots` only looks at whether a slot exists.
     pub fn is_filtered(&self) -> bool {
-        !self.filters.is_empty()
+        self.transforms
+            .iter()
+            .any(|transform| matches!(transform.kind, SlotTransformKind::Filter { .. }))
     }
 }
 
