@@ -223,6 +223,12 @@ pub struct ServerConfig {
     /// Embedded use defaults to superflat / seed 0; a world created from
     /// `server.properties` is switched to the official default `normal`.
     pub world_gen: WorldGenConfig,
+    /// 官方 `initial-enabled-packs` / `initial-disabled-packs`：新世界（没有 `level.dat`）
+    /// 选哪些数据包。默认只选 `vanilla`。
+    ///
+    /// Official `initial-enabled-packs` / `initial-disabled-packs`: which data packs a new
+    /// world (no `level.dat`) selects. Defaults to `vanilla`.
+    pub initial_data_packs: mc_bamboo_game::server_properties::InitialDataPacks,
     /// 启动时给官方 `respawn_radius` 定值；`None` 用官方缺省 10。嵌入式测试
     /// 需要固定出生点时可以显式给 0，等价于官方规则为 0 的结果。
     /// Optional initial value for the official `respawn_radius`; `None` keeps
@@ -362,6 +368,7 @@ impl Default for ServerConfig {
             islands: mc_bamboo_game::default_islands(),
             island_dead_timeout: mc_bamboo_game::default_island_dead_timeout(),
             world_gen: WorldGenConfig::flat_template(),
+            initial_data_packs: mc_bamboo_game::server_properties::InitialDataPacks::default(),
             spawn_radius: None,
             broadcast_console_to_ops: true,
             console_enabled: false,

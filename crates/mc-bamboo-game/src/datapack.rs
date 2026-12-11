@@ -416,35 +416,53 @@ fn refresh_plugin_folders(
 impl PackState {
     /// 在创建维度目录前验证旧档选中的包，同时保留实际读取的关卡文件名。
     /// Validate the saved selection before creating dimension directories and report the level file used.
+    ///
+    /// 没有 `level.dat` 的新世界照官方 `Main.loadOrCreateConfig` 用 `initial` 选包；这时找不到的
+    /// 包只记 `Missing data pack`（`configurePackRepository`），不拒开：新世界还没有引用包内容
+    /// 的存档。
+    ///
+    /// A new world without `level.dat` picks its packs from `initial`, as vanilla
+    /// `Main.loadOrCreateConfig` does; a pack that is not found is then only logged as
+    /// `Missing data pack` (`configurePackRepository`) instead of refusing to open, since no
+    /// saved data refers to pack content yet.
     pub(crate) fn open_world(
         dir: &mc_bamboo_storage::world_dir::WorldDir,
         loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
         permission: u8,
         new_world: &crate::world_options::WorldGenConfig,
+        initial: &crate::server_properties::InitialDataPacks,
         plugins: Option<&mc_bamboo_plugin::HookTable>,
     ) -> std::io::Result<Self> {
         use mc_bamboo_storage::world_dir::LevelSource;
-        let config = loaded
-            .data
-            .data_packs
-            .as_ref()
-            .filter(|_| matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback))
-            .map(|packs| PackConfig {
-                enabled: packs.enabled.clone(),
-                disabled: packs.disabled.clone(),
-            })
-            .unwrap_or_default();
+        let saved = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback);
+        let config = if saved {
+            loaded
+                .data
+                .data_packs
+                .as_ref()
+                .map(|packs| PackConfig {
+                    enabled: packs.enabled.clone(),
+                    disabled: packs.disabled.clone(),
+                })
+                .unwrap_or_default()
+        } else {
+            PackConfig {
+                enabled: initial.enabled.clone(),
+                disabled: initial.disabled.clone(),
+            }
+        };
         let folder = dir.root().join("datapacks");
         let result = (|| {
-            if config
-                .enabled
-                .iter()
-                .any(|id| id != mc_bamboo_datapack::VANILLA)
+            if saved
+                && config
+                    .enabled
+                    .iter()
+                    .any(|id| id != mc_bamboo_datapack::VANILLA)
                 && !folder.try_exists()?
             {
                 check_enabled_packs(&Repository::new(None), &config)?;
             }
-            Self::open_with_plugins(Some(folder), &config, permission, plugins)
+            Self::open_checked(Some(folder), &config, permission, plugins, saved)
         })();
         let state = result.map_err(|error| {
             let file = if loaded.source == LevelSource::Fallback {
@@ -535,6 +553,20 @@ impl PackState {
         permission: u8,
         plugins: Option<&mc_bamboo_plugin::HookTable>,
     ) -> std::io::Result<Self> {
+        Self::open_checked(folder, config, permission, plugins, true)
+    }
+
+    /// `require_enabled` 为真时选中表里找不到的包让开服失败（已有存档），否则只记日志。
+    ///
+    /// With `require_enabled`, an enabled pack that is not found fails the start (a saved
+    /// world); otherwise it is only logged.
+    fn open_checked(
+        folder: Option<PathBuf>,
+        config: &PackConfig,
+        permission: u8,
+        plugins: Option<&mc_bamboo_plugin::HookTable>,
+        require_enabled: bool,
+    ) -> std::io::Result<Self> {
         let generated = folder
             .as_deref()
             .and_then(std::path::Path::parent)
@@ -545,7 +577,9 @@ impl PackState {
         sources.validate(|id| {
             config.enabled.iter().any(|s| s == id) || !config.disabled.iter().any(|s| s == id)
         })?;
-        check_enabled_packs(&repository, config)?;
+        if require_enabled {
+            check_enabled_packs(&repository, config)?;
+        }
         let (data, templates) = load(
             &repository,
             &configured.enabled,

@@ -174,6 +174,8 @@ const IMPLEMENTED: &[&str] = &[
     "command-spam-threshold-seconds",
     "max-world-size",
     "max-chained-neighbor-updates",
+    "initial-enabled-packs",
+    "initial-disabled-packs",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -216,6 +218,8 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "command-spam-threshold-seconds",
     "max-world-size",
     "max-chained-neighbor-updates",
+    "initial-enabled-packs",
+    "initial-disabled-packs",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -1322,6 +1326,16 @@ pub struct OfficialConfig {
     /// `max-chained-neighbor-updates`: how many updates one neighbor-update chain may
     /// queue; negative means no limit.
     pub max_chained_neighbor_updates: i32,
+    /// `initial-enabled-packs`：新世界先选的数据包，逗号分隔，原文保留。
+    ///
+    /// `initial-enabled-packs`: the packs a new world selects first, comma separated, kept
+    /// as written.
+    pub initial_enabled_packs: String,
+    /// `initial-disabled-packs`：新世界不自动加的数据包，逗号分隔，原文保留。
+    ///
+    /// `initial-disabled-packs`: the packs a new world does not add automatically, comma
+    /// separated, kept as written.
+    pub initial_disabled_packs: String,
     /// `require-resource-pack`：拒绝服务器资源包的玩家被断开。
     ///
     /// `require-resource-pack`: players that decline the server resource pack are
@@ -1415,6 +1429,8 @@ impl Default for OfficialConfig {
             max_chained_neighbor_updates: get("max-chained-neighbor-updates")
                 .parse()
                 .unwrap_or(MAX_CHAINED_NEIGHBOR_UPDATES),
+            initial_enabled_packs: get("initial-enabled-packs").to_owned(),
+            initial_disabled_packs: get("initial-disabled-packs").to_owned(),
             require_resource_pack: parse_bool(get("require-resource-pack")),
             resource_pack: get("resource-pack").to_owned(),
             resource_pack_id: get("resource-pack-id").to_owned(),
@@ -1489,6 +1505,8 @@ impl OfficialConfig {
                 "command-spam-threshold-seconds" => self.command_spam_threshold_seconds.to_string(),
                 "max-world-size" => self.max_world_size.to_string(),
                 "max-chained-neighbor-updates" => self.max_chained_neighbor_updates.to_string(),
+                "initial-enabled-packs" => self.initial_enabled_packs.clone(),
+                "initial-disabled-packs" => self.initial_disabled_packs.clone(),
                 "require-resource-pack" => self.require_resource_pack.to_string(),
                 "resource-pack" => self.resource_pack.clone(),
                 "resource-pack-id" => self.resource_pack_id.clone(),
@@ -1621,6 +1639,8 @@ impl OfficialConfig {
                         MAX_CHAINED_NEIGHBOR_UPDATES,
                     );
                 }
+                "initial-enabled-packs" => config.initial_enabled_packs = value,
+                "initial-disabled-packs" => config.initial_disabled_packs = value,
                 "require-resource-pack" => config.require_resource_pack = parse_bool(&value),
                 "resource-pack" => config.resource_pack = value,
                 "resource-pack-id" => config.resource_pack_id = value,
@@ -1680,6 +1700,10 @@ impl OfficialConfig {
     /// change a persisted entry write it back there.
     pub fn apply_to(&self, config: &mut ServerConfig, directory: &Path) {
         config.properties = self.game_properties();
+        config.initial_data_packs = mc_bamboo_game::server_properties::InitialDataPacks::parse(
+            &self.initial_enabled_packs,
+            &self.initial_disabled_packs,
+        );
         config.enable_status = self.enable_status;
         config.rate_limit = self.rate_limit;
         config.rcon_password = self.rcon_password.clone();
@@ -2393,7 +2417,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 19);
+        assert_eq!(defaults.official.passthrough.len(), 17);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2642,7 +2666,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 19);
+        assert_eq!(loaded.unsupported_keys().len(), 17);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -3072,6 +3096,47 @@ mod tests {
         assert!(!config.properties.broadcast_rcon_to_ops);
         write(dir.path(), &files).unwrap();
         assert_eq!(read(dir.path()).unwrap(), files);
+    }
+
+    /// `initial-enabled-packs` / `initial-disabled-packs`：原文写回，按逗号切开交给新世界；
+    /// 默认只选 `vanilla`。
+    ///
+    /// `initial-enabled-packs` / `initial-disabled-packs`: written back as is and split by
+    /// commas for a new world; the default selects just `vanilla`.
+    #[test]
+    fn initial_data_packs_reach_the_world_and_round_trip() {
+        let dir = Temp::new();
+        let defaults = read(dir.path()).unwrap();
+        // 默认文件里 `initial-disabled-packs=` 是空串，`Splitter` 切出一个空名字，和官方一样。
+        // The default file has an empty `initial-disabled-packs=`; the splitter yields one
+        // empty name, as in vanilla.
+        let packs = defaults.to_server_config(dir.path()).initial_data_packs;
+        assert_eq!(packs.enabled, ["vanilla"]);
+        assert_eq!(packs.disabled, [""]);
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "initial-enabled-packs=vanilla, file/b\ninitial-disabled-packs=file/a\n",
+        )
+        .unwrap();
+        let files = read(dir.path()).unwrap();
+        let packs = files.to_server_config(dir.path()).initial_data_packs;
+        assert_eq!(packs.enabled, ["vanilla", "file/b"]);
+        assert_eq!(packs.disabled, ["file/a"]);
+        write(dir.path(), &files).unwrap();
+        let written = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
+        assert!(written.contains("initial-enabled-packs=vanilla, file/b\n"));
+        assert!(written.contains("initial-disabled-packs=file/a\n"));
+        assert!(
+            files
+                .unsupported_keys()
+                .iter()
+                .all(|key| !key.starts_with("initial-"))
+        );
+        assert!(
+            files
+                .non_defaults()
+                .contains(&"initial-disabled-packs=file/a".to_owned())
+        );
     }
 
     /// `max-chained-neighbor-updates`：默认 1000000；负数原样保留（官方表示不限），坏值用

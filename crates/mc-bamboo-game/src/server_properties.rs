@@ -134,6 +134,53 @@ impl Default for ServerProperties {
     }
 }
 
+/// `initial-enabled-packs` / `initial-disabled-packs`：新世界（没有 `level.dat`）的数据包
+/// 选择，官方 `DedicatedServerProperties.initialDataPackConfiguration`。已有世界用
+/// `level.dat` 里的 `DataPacks`，不看这一项。
+///
+/// `initial-enabled-packs` / `initial-disabled-packs`: the data pack selection of a new world
+/// (no `level.dat`), vanilla `DedicatedServerProperties.initialDataPackConfiguration`. An
+/// existing world uses the `DataPacks` of its `level.dat` instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitialDataPacks {
+    /// 先选中的包，按写的顺序。
+    ///
+    /// Packs selected first, in the written order.
+    pub enabled: Vec<String>,
+    /// 不自动加进来的包。
+    ///
+    /// Packs not added automatically.
+    pub disabled: Vec<String>,
+}
+
+impl Default for InitialDataPacks {
+    /// 官方 `WorldDataConfiguration.DEFAULT` 的包：只选 `vanilla`。
+    ///
+    /// The packs of vanilla `WorldDataConfiguration.DEFAULT`: just `vanilla`.
+    fn default() -> Self {
+        Self {
+            enabled: vec!["vanilla".to_owned()],
+            disabled: Vec::new(),
+        }
+    }
+}
+
+impl InitialDataPacks {
+    /// 官方 `getDatapackConfig`：两项各按 `Splitter.on(',').trimResults()` 切开。空串也切出
+    /// 一个空名字（`Splitter` 不丢空段），和官方一样当成一个找不到的包。
+    ///
+    /// Vanilla `getDatapackConfig`: each entry is split by `Splitter.on(',').trimResults()`.
+    /// An empty string still yields one empty name (the splitter keeps empty pieces), a
+    /// pack that is not found, as in vanilla.
+    pub fn parse(enabled: &str, disabled: &str) -> Self {
+        let split = |text: &str| text.split(',').map(|id| id.trim().to_owned()).collect();
+        Self {
+            enabled: split(enabled),
+            disabled: split(disabled),
+        }
+    }
+}
+
 impl ServerProperties {
     pub(crate) fn scaled_tracking_range(&self, blocks: i32) -> i32 {
         blocks * self.entity_broadcast_range_percentage.clamp(10, 1000) / 100
@@ -340,6 +387,24 @@ mod tests {
         assert_eq!(border.absolute_max_size(), 1000);
         assert_eq!(border.max_x(), 1000.0);
         assert_eq!(border.min_z(), -1000.0);
+    }
+
+    /// `Splitter.on(',').trimResults()`：段两边的空白去掉，空段保留。
+    ///
+    /// `Splitter.on(',').trimResults()`: whitespace around each piece goes, empty pieces stay.
+    #[test]
+    fn initial_data_packs_split_like_the_guava_splitter() {
+        let packs = InitialDataPacks::parse(" vanilla , file/a,,file/b ", "");
+        assert_eq!(packs.enabled, ["vanilla", "file/a", "", "file/b"]);
+        assert_eq!(packs.disabled, [""]);
+        assert_eq!(
+            InitialDataPacks::parse("vanilla", "file/x"),
+            InitialDataPacks {
+                enabled: vec!["vanilla".to_owned()],
+                disabled: vec!["file/x".to_owned()],
+            }
+        );
+        assert_eq!(InitialDataPacks::parse("vanilla", "").enabled, ["vanilla"]);
     }
 
     #[test]

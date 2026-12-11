@@ -306,6 +306,12 @@ pub struct WorldConfig {
     /// World generation parameters (seed, level type, flat preset, structures).
     /// Defaults to superflat / seed 0 to keep embedded-test behaviour.
     pub world_gen: crate::world_options::WorldGenConfig,
+    /// 新世界的数据包选择（`initial-enabled-packs` / `initial-disabled-packs`）。已有
+    /// `level.dat` 时不用。默认只选 `vanilla`。
+    ///
+    /// The data pack selection of a new world (`initial-enabled-packs` /
+    /// `initial-disabled-packs`), unused when a `level.dat` exists. Defaults to `vanilla`.
+    pub initial_data_packs: crate::server_properties::InitialDataPacks,
     /// 开服时在后台线程上把世界生成的一次性状态（要塞环位置等）先建好，见
     /// [`crate::worldgen_structures::warm_up_in_background`]。只对生成结构的噪声世界做。
     /// 正式服务端打开；缺省 `false`，嵌入式测试不为用不到的状态烧 CPU。
@@ -417,6 +423,7 @@ impl Default for WorldConfig {
             island_dead_timeout: crate::island::default_island_dead_timeout(),
             world_dir: None,
             world_gen: crate::world_options::WorldGenConfig::flat_template(),
+            initial_data_packs: crate::server_properties::InitialDataPacks::default(),
             warm_up_worldgen: false,
             spawn_radius: None,
             broadcast_console_to_ops: true,
@@ -863,6 +870,7 @@ impl World {
                     loaded,
                     config.properties.function_permission_level,
                     &config.world_gen,
+                    &config.initial_data_packs,
                     plugins.as_ref(),
                 )
             }) {

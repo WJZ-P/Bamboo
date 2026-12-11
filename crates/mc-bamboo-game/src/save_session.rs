@@ -1388,7 +1388,14 @@ mod missing_enabled_pack {
                 dir.level_dat()
             };
             let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
-                crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None)
+                crate::datapack::PackState::open_world(
+                    dir,
+                    level,
+                    2,
+                    &Default::default(),
+                    &Default::default(),
+                    None,
+                )
             });
             let error = outcome.err().unwrap().to_string();
             assert!(error.contains(file.to_str().unwrap()), "{error}");
@@ -1459,7 +1466,14 @@ mod missing_enabled_pack {
         let level_before = fs::read(dir.level_dat()).unwrap();
 
         let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
-            crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None)
+            crate::datapack::PackState::open_world(
+                dir,
+                level,
+                2,
+                &Default::default(),
+                &Default::default(),
+                None,
+            )
         });
         let error = outcome.err().unwrap().to_string();
         assert!(error.contains(file.to_str().unwrap()), "{error}");
@@ -1491,7 +1505,14 @@ mod missing_enabled_pack {
 
         write_saved_data(&dir, "minecraft:world_gen_settings", &healthy).unwrap();
         let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
-            crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None)
+            crate::datapack::PackState::open_world(
+                dir,
+                level,
+                2,
+                &Default::default(),
+                &Default::default(),
+                None,
+            )
         });
         assert!(opened.is_ok(), "{:?}", opened.err().map(|e| e.to_string()));
     }
@@ -1544,6 +1565,54 @@ mod missing_enabled_pack {
         }
     }
 
+    /// `initial-enabled-packs` / `initial-disabled-packs` 只管没有 `level.dat` 的新世界（官方
+    /// `Main.loadOrCreateConfig`）：先选写着的包，找不到的只记日志；禁用表里的不自动加。
+    /// 有 `level.dat` 时照存档选，新出现的包照常自动加进来。
+    ///
+    /// `initial-enabled-packs` / `initial-disabled-packs` only shape a new world without
+    /// `level.dat` (vanilla `Main.loadOrCreateConfig`): the listed packs come first, a missing
+    /// one is only logged, and disabled ones are not added automatically. With a `level.dat`
+    /// the save decides and new packs are added automatically as usual.
+    #[test]
+    fn initial_data_packs_choose_the_packs_of_a_new_world_only() {
+        let initial = crate::server_properties::InitialDataPacks::parse(
+            "vanilla, file/b, file/missing",
+            "file/a",
+        );
+        let open = |dir: &WorldDir| {
+            super::SaveSession::open_with(dir.root(), |dir, level| {
+                crate::datapack::PackState::open_world(
+                    dir,
+                    level,
+                    2,
+                    &Default::default(),
+                    &initial,
+                    None,
+                )
+            })
+            .map(|(_, packs)| packs.config())
+            .map_err(|error| error.to_string())
+        };
+
+        let tmp = D6TempDir::new("initial-data-packs-fresh");
+        let dir = WorldDir::new(&tmp.0);
+        write_pack(&dir, "a", &[]);
+        write_pack(&dir, "b", &[]);
+        let fresh = open(&dir).unwrap();
+        assert_eq!(fresh.enabled, ["vanilla", "file/b"]);
+        assert_eq!(fresh.disabled, ["file/a"]);
+
+        let tmp = D6TempDir::new("initial-data-packs-saved");
+        let dir = WorldDir::new(&tmp.0);
+        fs::create_dir_all(dir.root()).unwrap();
+        save_level_data(&dir, &LevelData::default()).unwrap();
+        write_pack(&dir, "a", &[]);
+        write_pack(&dir, "b", &[]);
+        let saved = open(&dir).unwrap();
+        assert_eq!(saved.enabled, ["vanilla", "file/a", "file/b"]);
+        assert!(saved.disabled.is_empty());
+    }
+
     /// 启用的包把主世界噪声设置的海平面从 63 改成 91：官方会照 91 生成，这里的生成器还读不到，
     /// 所以拒开，报出包、注册表、键和维度，世界目录里每个文件的字节都不变。同一个包只改没有
     /// 维度用到的生成定义和别的未接入表时，只告警、照常打开。没有存档的新世界同样在建任何
@@ -1572,7 +1641,14 @@ mod missing_enabled_pack {
         };
         let open = |dir: &WorldDir| {
             super::SaveSession::open_with(dir.root(), |dir, level| {
-                crate::datapack::PackState::open_world(dir, level, 2, &normal, None)
+                crate::datapack::PackState::open_world(
+                    dir,
+                    level,
+                    2,
+                    &normal,
+                    &Default::default(),
+                    None,
+                )
             })
         };
         let run = |root: &std::path::Path| {
