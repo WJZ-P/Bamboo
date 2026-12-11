@@ -389,7 +389,7 @@ pub(crate) struct NetworkPlugins {
 
 impl NetworkPlugins {
     pub(crate) fn listens(&self, kind: u16) -> bool {
-        self.hooks.hook_mask() & (1u64 << kind) != 0
+        self.hooks.hook_mask() & (1 << kind) != 0
     }
     pub(crate) async fn response<T: Send + 'static>(
         &self,

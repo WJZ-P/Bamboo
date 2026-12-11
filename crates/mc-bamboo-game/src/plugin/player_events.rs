@@ -165,7 +165,7 @@ pub(crate) fn crossing(
     now: i64,
     p: &Player,
     to: Vec3,
-    mask: u64,
+    mask: mc_bamboo_plugin::HookMask,
 ) -> bool {
     let from = location(p.dim, p.position());
     let to = location(p.dim, to);
@@ -236,7 +236,7 @@ pub(crate) fn change_mode(
 }
 
 pub(crate) fn set_food(
-    mask: u64,
+    mask: mc_bamboo_plugin::HookMask,
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,
     player: &mut Player,

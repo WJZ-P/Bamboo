@@ -431,7 +431,7 @@ fn add_food_in(
     player: &mut crate::player::Player,
     nutrition: i32,
     saturation: f32,
-    mask: u64,
+    mask: mc_bamboo_plugin::HookMask,
     plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
     now: i64,
 ) {
@@ -458,7 +458,7 @@ pub(crate) fn eat_in(
     player: &mut crate::player::Player,
     nutrition: i32,
     saturation: f32,
-    mask: u64,
+    mask: mc_bamboo_plugin::HookMask,
     plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
     now: i64,
 ) {

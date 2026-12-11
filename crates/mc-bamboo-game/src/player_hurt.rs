@@ -203,7 +203,7 @@ fn tick_food(
     difficulty: i32,
     natural_regen: bool,
     max_health: f32,
-    mask: &u64,
+    mask: &mc_bamboo_plugin::HookMask,
     plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
     now: &i64,
 ) -> bool {
@@ -274,7 +274,7 @@ fn hurt_from_starvation(region: &mut Region, id: PlayerId) {
 /// The slice of region state the hurt path needs, so a mob's hit can run it from
 /// inside the entity loop where the region is already split up.
 pub(crate) struct HurtParts<'a> {
-    pub hook_mask: &'a u64,
+    pub hook_mask: &'a mc_bamboo_plugin::HookMask,
     pub plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
     pub now: &'a i64,
     /// 玩家所在的维度（死亡地点 `LastDeathLocation` 带它）。

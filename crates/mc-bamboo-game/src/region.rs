@@ -244,7 +244,7 @@ impl ClockParts {
 
 /// 世界的一块区域。`players` 和 `links` 是两个字段，遍历玩家时可以写链路。
 pub(crate) struct Region {
-    pub(crate) hook_mask: u64,
+    pub(crate) hook_mask: mc_bamboo_plugin::HookMask,
     pub(crate) plugins: Option<Box<crate::plugin::IslandPlugins>>,
     /// 这块区域在哪个维度。一个岛只属于一个维度，不同维度的岛永不合并。
     ///

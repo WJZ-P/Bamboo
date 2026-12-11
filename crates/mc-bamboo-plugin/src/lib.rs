@@ -72,6 +72,11 @@ pub struct Plugin {
     slow: slow::SlowLog,
 }
 
+/// 宿主内部的事件监听位，第 n 位是 ABI 事件编号 n。只在宿主里用，不进 ABI。
+/// Host-internal event bits; bit n is ABI event kind n. Never crosses the ABI.
+pub type HookMask = u128;
+const _: () = assert!(abi::EVENT_COUNT <= HookMask::BITS as usize);
+
 /// 回调耗时每多少次抽一次。 / One timed callback in this many.
 pub const TIMING_SAMPLE: u64 = 32;
 
@@ -609,7 +614,7 @@ impl Loader {
             .listeners
             .iter()
             .fold(self.channels.mask(), |mask, listener| {
-                mask | (1u64 << listener.kind)
+                mask | (1 << listener.kind)
             });
         Some(HookTable {
             frozen: Arc::new(Frozen {
@@ -793,7 +798,7 @@ struct Frozen {
     channels: channels::Channels,
     executor: executor::Executor,
     offsets: [usize; abi::EVENT_COUNT + 1],
-    hook_mask: u64,
+    hook_mask: HookMask,
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
@@ -838,7 +843,7 @@ impl HookTable {
 
     /// 至少有一个已登记监听器的事件位，在建岛时复制。
     /// Bits for events with registered listeners, copied when creating a region.
-    pub fn hook_mask(&self) -> u64 {
+    pub fn hook_mask(&self) -> HookMask {
         self.frozen.hook_mask
     }
 

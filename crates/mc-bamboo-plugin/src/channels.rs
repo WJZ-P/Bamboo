@@ -18,8 +18,8 @@ impl Channels {
                 .push(plugin);
         }
     }
-    pub(super) fn mask(&self) -> u64 {
-        u64::from(!self.0.is_empty()) << abi::PLUGIN_MESSAGE
+    pub(super) fn mask(&self) -> super::HookMask {
+        super::HookMask::from(!self.0.is_empty()) << abi::PLUGIN_MESSAGE
     }
 }
 

@@ -1603,7 +1603,7 @@ fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
             .world
             .install_plugins(mc_bamboo_plugin::noop(), false);
         let mask = island(&mut scene).region.hook_mask;
-        assert_eq!(mask, (1_u64 << mc_bamboo_plugin::abi::EVENT_COUNT) - 1);
+        assert_eq!(mask, (1_u128 << mc_bamboo_plugin::abi::EVENT_COUNT) - 1);
         use mc_bamboo_plugin::{Context, abi::Status};
         let read = |r: &mut Region| {
             crate::plugin::scoped(r, |_, call, _| call.island_value(0, 29)).unwrap()

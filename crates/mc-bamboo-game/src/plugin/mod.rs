@@ -392,7 +392,7 @@ pub(crate) fn breaking(r: &mut Region, id: PlayerId, p: BlockPos, state: BlockSt
     )
 }
 
-pub(crate) const USE_CHECKS: u64 =
+pub(crate) const USE_CHECKS: mc_bamboo_plugin::HookMask =
     (1 << abi::BLOCK_PLACE) | (1 << abi::BUCKET_EMPTY) | (1 << abi::BUCKET_FILL);
 
 struct BlockUseDispatch<'a> {
@@ -411,7 +411,7 @@ impl BlockUseDispatch<'_> {
         id: PlayerId,
         hand: mc_bamboo_core::Hand,
         item: i32,
-        mask: u64,
+        mask: mc_bamboo_plugin::HookMask,
     ) -> bool {
         let fill = item == mc_bamboo_data::items::BUCKET;
         let pos = position(change.pos);
