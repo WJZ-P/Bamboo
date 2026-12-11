@@ -43,6 +43,8 @@ pub const DAMAGE_TYPE: &str = "minecraft:damage_type";
 pub const DECORATED_POT_PATTERN: &str = "minecraft:decorated_pot_pattern";
 /// `minecraft:dialog`。
 pub const DIALOG: &str = "minecraft:dialog";
+/// `minecraft:enchantment`。
+pub const ENCHANTMENT: &str = "minecraft:enchantment";
 /// `minecraft:instrument`。
 pub const INSTRUMENT: &str = "minecraft:instrument";
 /// `minecraft:jukebox_song`。
@@ -147,6 +149,9 @@ pub enum KeyedData {
     /// 试炼刷怪笼配置的 JSON 原文（已按官方 `DIRECT_CODEC` 校验）。
     /// The JSON text of trial spawner configs (checked with the official `DIRECT_CODEC`).
     TrialSpawners(Vec<String>),
+    /// 附魔定义的 JSON 原文（已按官方 `DIRECT_CODEC` 校验）。
+    /// The JSON text of enchantment definitions (checked with the official `DIRECT_CODEC`).
+    Enchantments(Vec<String>),
 }
 
 /// 一张与核心不同的按键表：本世界的键（下标是线上 ID）、核心 ID 到本世界 ID 的映射和内容。
@@ -160,6 +165,9 @@ pub struct KeyedTable {
     /// 核心 ID → 本世界 ID；核心条目被过滤器藏掉时是 -1。
     /// Core id → this world's id; -1 when a filter hid the core entry.
     pub from_core: Vec<i32>,
+    /// 本世界 ID → 核心 ID；包新加的条目是 -1。
+    /// This world's id → core id; -1 for an entry a pack added.
+    pub to_core: Vec<i32>,
     pub data: KeyedData,
 }
 
@@ -176,10 +184,20 @@ impl KeyedTable {
                     .map_or(-1, |id| id as i32)
             })
             .collect();
+        let core = core_keys(registry);
+        let to_core = keys
+            .iter()
+            .map(|key| {
+                core.iter()
+                    .position(|entry| *entry == key)
+                    .map_or(-1, |id| id as i32)
+            })
+            .collect();
         Self {
             registry,
             keys,
             from_core,
+            to_core,
             data,
         }
     }
@@ -272,6 +290,46 @@ pub fn from_core(registry: &str, core_id: i32) -> Option<i32> {
     usize::try_from(core_id)
         .is_ok_and(|index| index < core_keys(registry).len())
         .then_some(core_id)
+}
+
+/// 把当前世界的 ID 换回核心 ID（写死在服务端的按核心 ID 的表用）；包新加的条目是 `None`。
+///
+/// Turn a bound world's id back into the core id (for tables in the server keyed by core id);
+/// `None` for an entry a pack added.
+#[inline]
+pub fn to_core(registry: &str, id: i32) -> Option<i32> {
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(registry)
+    {
+        let index = usize::try_from(id).ok()?;
+        return table.to_core.get(index).copied().filter(|id| *id >= 0);
+    }
+    usize::try_from(id)
+        .is_ok_and(|index| index < core_keys(registry).len())
+        .then_some(id)
+}
+
+/// 当前世界里一个附魔定义的 JSON 原文；本世界沿用核心表时读核心文件。
+///
+/// The JSON text of one enchantment definition in the bound world; the core file when the world
+/// uses the core table.
+pub fn enchantment_definition(id: i32) -> Option<Cow<'static, str>> {
+    let index = usize::try_from(id).ok()?;
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(ENCHANTMENT)
+    {
+        let KeyedData::Enchantments(texts) = &table.data else {
+            return None;
+        };
+        return texts.get(index).map(|text| Cow::Owned(text.clone()));
+    }
+    let key = core_keys(ENCHANTMENT).get(index)?;
+    let (namespace, path) = key.split_once(':')?;
+    let file = format!("{namespace}/enchantment/{path}.json");
+    crate::world_registries::CORE_FILES
+        .iter()
+        .find(|(name, _)| *name == file)
+        .map(|(_, text)| Cow::Borrowed(*text))
 }
 
 /// 包改过这张表时，当前世界里这个键的 ID（键不在表里是 `Some(None)`）；表沿用核心时是

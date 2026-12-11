@@ -1641,7 +1641,10 @@ mod missing_enabled_pack {
                     &core_definition("minecraft/worldgen/noise_settings/caves.json")
                         .replace("\"sea_level\":32", "\"sea_level\":40"),
                 ),
-                ("data/probe/enchantment/blue.json", r#"{"description":"x"}"#),
+                (
+                    "data/probe/test_environment/blue.json",
+                    r#"{"type":"minecraft:all_of","definitions":[]}"#,
+                ),
             ],
         );
         let opened = open(&dir);

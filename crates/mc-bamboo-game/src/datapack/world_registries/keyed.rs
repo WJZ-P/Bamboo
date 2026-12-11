@@ -25,6 +25,9 @@ pub(super) enum Content {
     Song(Song),
     Instrument(Instrument),
     DamageType(DamageType),
+    /// 附魔定义的 JSON 原文。
+    /// The JSON text of an enchantment definition.
+    Enchantment(String),
 }
 
 fn float(fields: &Map<String, Value>, name: &str) -> Result<f32, String> {
@@ -278,6 +281,10 @@ fn damage_type(fields: &Map<String, Value>) -> Result<(DamageType, Vec<(String, 
 /// The direct codec of one keyed table: what the server needs and the network NBT. Dialogs decode
 /// in [`dialog`].
 pub(super) fn decode(registry: &str, value: &Value) -> Result<(Content, Tag), String> {
+    if registry == keyed::ENCHANTMENT {
+        let tag = super::enchantment::decode(value)?;
+        return Ok((Content::Enchantment(value.to_string()), tag));
+    }
     let fields = object(value, "")?;
     let (content, out) = match registry {
         keyed::BANNER_PATTERN => (Content::Keys, banner_pattern(fields)?),

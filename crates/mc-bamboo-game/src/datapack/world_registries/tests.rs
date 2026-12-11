@@ -149,8 +149,8 @@ fn core_definitions_encode_to_the_official_frames() {
             let core = variant::core_table(registry).unwrap();
             assert_eq!(core.defs, VariantDefs::Sounds(sounds), "{registry}");
         }
-        // 七张按键表：网络 NBT 和官方核心帧逐字节相同；唱片和乐器的内容和生成的核心表相同。
-        // The seven keyed tables: network NBT equal to the official core frames byte for byte;
+        // 按键表：网络 NBT 和官方核心帧逐字节相同；唱片和乐器的内容和生成的核心表相同。
+        // The keyed tables: network NBT equal to the official core frames byte for byte;
         // song and instrument content equal to the generated core tables.
         for &registry in mc_bamboo_data::keyed::KEYED_TABLES {
             let (frame, contents) = if registry == mc_bamboo_data::keyed::DIALOG {
@@ -183,6 +183,14 @@ fn core_definitions_encode_to_the_official_frames() {
                             assert_eq!(decoded, kind.core_definition(), "{key}");
                             checked_damage += 1;
                         }
+                    }
+                    keyed::Content::Enchantment(text) => {
+                        // 核心世界读到的是同一份定义。
+                        // A core world reads the same definition.
+                        let core =
+                            mc_bamboo_data::keyed::enchantment_definition(id as i32).unwrap();
+                        let core: Value = serde_json::from_str(&core).unwrap();
+                        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), core);
                     }
                 }
             }
@@ -477,8 +485,8 @@ fn unsupported_tables_keep_core_definitions() {
     let packs = Packs::new("unsupported");
     packs.pack("mixed");
     packs.write(
-        "mixed/data/probe/enchantment/blue.json",
-        r#"{"description":"x"}"#,
+        "mixed/data/probe/test_environment/blue.json",
+        r#"{"type":"minecraft:all_of","definitions":[]}"#,
     );
     packs.write("mixed/data/probe/dimension/moon.json", "{}");
     let loaded = load(&packs.resources(&["vanilla", "file/mixed"])).unwrap();
@@ -492,7 +500,7 @@ fn unsupported_tables_keep_core_definitions() {
     assert_eq!(
         loaded.unsupported,
         [
-            change("minecraft:enchantment", "probe:blue"),
+            change("minecraft:test_environment", "probe:blue"),
             change("minecraft:dimension", "probe:moon"),
         ]
     );
@@ -1272,4 +1280,75 @@ fn trial_spawner_packs_drive_spawner_references_in_the_bound_world() {
             && error.contains("spawn_range: Value 0 outside of range [1:128]"),
         "{error}"
     );
+}
+
+/// 从帧里切出每一条的（键，NBT 字节）。
+/// Cut (key, NBT bytes) for every entry out of a frame.
+fn frame_entries(frame: &[u8]) -> Vec<(String, Vec<u8>)> {
+    fn varint(bytes: &[u8], at: &mut usize) -> usize {
+        let mut value = 0usize;
+        let mut shift = 0;
+        loop {
+            let byte = bytes[*at];
+            *at += 1;
+            value |= usize::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+    }
+    fn string(bytes: &[u8], at: &mut usize) -> String {
+        let len = varint(bytes, at);
+        let text = String::from_utf8(bytes[*at..*at + len].to_vec()).unwrap();
+        *at += len;
+        text
+    }
+    let mut at = 0;
+    let _length = varint(frame, &mut at);
+    let _id = varint(frame, &mut at);
+    let _name = string(frame, &mut at);
+    let count = varint(frame, &mut at);
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let key = string(frame, &mut at);
+        let present = frame[at] != 0;
+        at += 1;
+        let start = at;
+        if present {
+            let mut reader = mc_bamboo_nbt::Reader::new(
+                &frame[at..],
+                mc_bamboo_nbt::Accounter::with_depth(u64::MAX, 512),
+            );
+            let tag = reader.any_tag().unwrap().unwrap();
+            let mut bytes = Vec::new();
+            tag.write_network(&mut bytes);
+            at += bytes.len();
+        }
+        out.push((key, frame[start..at].to_vec()));
+    }
+    out
+}
+
+/// 原版 42 个附魔经本端 `Enchantment.DIRECT_CODEC` 写出的 NBT，和官方核心帧里的逐字节相同。
+///
+/// The NBT the local `Enchantment.DIRECT_CODEC` writes for the 42 vanilla enchantments equals the
+/// official core frame entry by entry, byte for byte.
+#[test]
+fn core_enchantments_encode_to_the_official_frame() {
+    let official = frame_entries(core_frame("minecraft:enchantment", true));
+    let values = core_values("minecraft:enchantment");
+    assert_eq!(values.len(), official.len());
+    let mut wrong = Vec::new();
+    for ((key, value), (official_key, official_nbt)) in values.iter().zip(&official) {
+        assert_eq!(key, official_key);
+        let tag =
+            super::enchantment::decode(value).unwrap_or_else(|error| panic!("{key}: {error}"));
+        let mut nbt = Vec::new();
+        tag.write_network(&mut nbt);
+        if &nbt != official_nbt {
+            wrong.push(key.clone());
+        }
+    }
+    assert!(wrong.is_empty(), "{} differ: {wrong:?}", wrong.len());
 }
