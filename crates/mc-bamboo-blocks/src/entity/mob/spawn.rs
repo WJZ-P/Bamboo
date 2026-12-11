@@ -499,7 +499,7 @@ pub fn prepare_summon(
 
 /// `SpawnEggItem.useOn` 走到 `EntityType.spawn(level, stack, player, pos, SPAWN_ITEM_USE,
 /// true, offset_more)`：在 `pos` 方块的中心放一头牛，朝向随机，然后叫一声。
-/// `custom_name` 是刷怪蛋上的 `custom_name` 组件（NBT 形式）。返回生成的 ID。
+/// `stack` 是刷怪蛋物品的组件（名字、`custom_data`、品种组件）。返回生成的 ID。
 ///
 /// A spawn egg used on a block: a cow centred on `pos`, random facing, then the
 /// ambient sound. Returns the new id.
@@ -507,9 +507,9 @@ pub fn spawn_cow_from_egg(
     world: &mut World,
     pos: BlockPos,
     offset_more: bool,
-    custom_name: Option<Tag>,
+    stack: Option<StackComponents<'_>>,
 ) -> EntityUid {
-    spawn_egg(world, MobType::Cow, pos, true, offset_more, custom_name)
+    spawn_egg(world, MobType::Cow, pos, true, offset_more, stack)
 }
 
 /// `SpawnEggItem.useOn`：按刷怪蛋对应的实体类型生成。`should_offset_y` 和 `offset_more`
@@ -525,7 +525,7 @@ pub fn spawn_egg(
     pos: BlockPos,
     should_offset_y: bool,
     offset_more: bool,
-    custom_name: Option<Tag>,
+    stack: Option<StackComponents<'_>>,
 ) -> EntityUid {
     spawn_egg_with(
         world,
@@ -533,7 +533,7 @@ pub fn spawn_egg(
         pos,
         should_offset_y,
         offset_more,
-        custom_name,
+        stack,
         SpawnReason::SpawnItemUse,
         None,
     )
@@ -550,7 +550,7 @@ pub fn spawn_item_use_egg(
     pos: BlockPos,
     should_offset_y: bool,
     offset_more: bool,
-    custom_name: Option<Tag>,
+    stack: Option<StackComponents<'_>>,
     entity_data: Option<&[(String, Tag)]>,
 ) -> EntityUid {
     spawn_egg_with(
@@ -559,10 +559,22 @@ pub fn spawn_item_use_egg(
         pos,
         should_offset_y,
         offset_more,
-        custom_name,
+        stack,
         SpawnReason::SpawnItemUse,
         entity_data,
     )
+}
+
+/// 刷怪蛋物品的组件：物品 ID 和它的补丁，按 `defaults::resolve` 读（补丁优先，再看物品
+/// 默认组件）。`appendComponentsConfig` 用它套名字、`custom_data` 和品种组件。
+///
+/// The spawn egg's components: the item id and its patch, read through `defaults::resolve`
+/// (patch first, then the item defaults). `appendComponentsConfig` takes the name,
+/// `custom_data` and variant components from it.
+#[derive(Clone, Copy)]
+pub struct StackComponents<'a> {
+    pub item: i32,
+    pub patch: &'a mc_bamboo_protocol::components::ComponentPatch,
 }
 
 /// `SpawnEggItemBehavior` 的发射器入口：和 [`spawn_egg`] 共用 `EntityType.spawn` 的
@@ -579,7 +591,7 @@ pub fn spawn_dispenser_egg(
     kind: MobType,
     pos: BlockPos,
     should_offset_y: bool,
-    custom_name: Option<Tag>,
+    stack: StackComponents<'_>,
     entity_data: &[(String, Tag)],
 ) -> EntityUid {
     spawn_egg_with(
@@ -588,7 +600,7 @@ pub fn spawn_dispenser_egg(
         pos,
         should_offset_y,
         false,
-        custom_name,
+        Some(stack),
         SpawnReason::Dispenser,
         Some(entity_data),
     )
@@ -619,7 +631,7 @@ fn spawn_egg_with(
     pos: BlockPos,
     should_offset_y: bool,
     offset_more: bool,
-    custom_name: Option<Tag>,
+    stack: Option<StackComponents<'_>>,
     reason: SpawnReason,
     entity_data: Option<&[(String, Tag)]>,
 ) -> EntityUid {
@@ -658,9 +670,16 @@ fn spawn_egg_with(
         });
         finalize_spawn(world, kind, &mut entity, reason);
     }
-    // `appendComponentsConfig`：刷怪蛋的 `custom_name` 套到实体上。
-    if let Some(name) = custom_name {
-        entity.with_mob(|_, mob| mob.custom_name = Some(name));
+    // `appendComponentsConfig` → `applyComponentsFromItemStack`：刷怪蛋的名字、
+    // `custom_data` 和这一类认的品种 / 颜色 / 大小组件，在 `finalizeSpawn` 之后套上。
+    // `appendComponentsConfig` → `applyComponentsFromItemStack`: the egg's name,
+    // `custom_data` and this kind's variant / colour / size components, after
+    // `finalizeSpawn`.
+    if let Some(stack) = stack {
+        let resolve = |component| {
+            mc_bamboo_protocol::components::defaults::resolve(stack.item, stack.patch, component)
+        };
+        entity.with_mob(|_, mob| offspring::apply_components(mob, &resolve));
     }
     // `TypedEntityData.loadInto`：`saveWithoutId` → `merge(ENTITY_DATA)` → `load`，
     // `setHealth` 把血量夹到 `finalizeSpawn` 之后的最大血量（马科的最大血量是随机的）。

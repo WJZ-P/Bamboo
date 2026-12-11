@@ -29,10 +29,11 @@ use crate::{
 };
 
 /// 一枚刷怪蛋要生成的东西：`SpawnEggItem.getType` 的实体类型、`entity_data` 去掉 `id`
-/// 以后的条目，以及物品的 `custom_name`。
+/// 以后的条目，以及物品自己的组件（名字、`custom_data`、品种组件）。
 ///
 /// What one spawn egg spawns: the entity type of `SpawnEggItem.getType`, the
-/// `entity_data` entries without `id`, and the item's `custom_name`.
+/// `entity_data` entries without `id`, and the item's own components (name, `custom_data`,
+/// variant components).
 pub(crate) struct Egg {
     /// 实体类型的注册表 ID。
     /// The entity type registry ID.
@@ -40,9 +41,11 @@ pub(crate) struct Egg {
     /// `TypedEntityData` 的条目（不含 `id`）。缺省的刷怪蛋是空的。
     /// The `TypedEntityData` entries (without `id`); empty for a default egg.
     pub data: Vec<(String, Tag)>,
-    /// `custom_name` 组件。
-    /// The `custom_name` component.
-    pub custom_name: Option<Tag>,
+    /// 刷怪蛋的物品 ID。 / The spawn egg's item id.
+    pub item: i32,
+    /// 物品的组件补丁，`applyComponentsFromItemStack` 从这里读。
+    /// The item's component patch, read by `applyComponentsFromItemStack`.
+    pub patch: mc_bamboo_protocol::components::ComponentPatch,
 }
 
 impl Egg {
@@ -77,7 +80,10 @@ impl Egg {
             pos,
             should_offset_y,
             offset_more,
-            self.custom_name.clone(),
+            Some(spawn::StackComponents {
+                item: self.item,
+                patch: &self.patch,
+            }),
             (!self.data.is_empty()).then_some(self.data.as_slice()),
         );
     }
@@ -98,14 +104,11 @@ pub(crate) fn egg_of(item: i32, stack: Option<&ItemStack>) -> Option<Option<Egg>
     else {
         return Some(None);
     };
-    let custom_name = match defaults::resolve(item, &patch, kinds::CUSTOM_NAME) {
-        Some(ComponentValue::CustomName(name)) => Some(name.tag().clone()),
-        _ => None,
-    };
     Some(Some(Egg {
         entity_type: data.kind,
         data: data.tag.clone(),
-        custom_name,
+        item,
+        patch,
     }))
 }
 
@@ -570,6 +573,65 @@ mod tests {
                 crate::game_event::GameEvent::EntityPlace,
                 Vec3::new(0.5, 64.5, 0.5)
             ))
+        );
+    }
+
+    /// `EntityType.spawn` 在 `finalizeSpawn` 之后跑 `appendComponentsConfig` →
+    /// `applyComponentsFromItemStack`：羊蛋上的 `sheep/color` 盖过 `finalizeSpawn` 抽的颜色，
+    /// 青蛙蛋上的 `frog/variant` 盖过群系给的品种，`custom_data` 进实体的 `data`。
+    ///
+    /// `EntityType.spawn` runs `appendComponentsConfig` → `applyComponentsFromItemStack` after
+    /// `finalizeSpawn`: a sheep egg's `sheep/color` overrides the rolled colour, a frog egg's
+    /// `frog/variant` overrides the biome's, and `custom_data` lands in the entity's `data`.
+    #[test]
+    fn an_egg_applies_its_variant_components() {
+        use mc_bamboo_protocol::components::{ComponentPatch, PatchEntry};
+        let with = |item: i32, extra: &[(i32, ComponentValue)]| {
+            let mut stack = egg_stack(item, None, None);
+            let mut patch = ComponentPatch::new();
+            for (kind, value) in extra {
+                patch.put(*kind, PatchEntry::Set(value.clone()));
+            }
+            let (added, removed) = patch.to_opaque();
+            stack.added = added;
+            stack.removed = removed;
+            stack
+        };
+        let red = 14;
+        let sheep = with(
+            items::SHEEP_SPAWN_EGG,
+            &[(kinds::SHEEP_COLOR, ComponentValue::SheepColor(red))],
+        );
+        let (result, entities, _, _) = use_stack_on_stone(&sheep);
+        assert_eq!(result, InteractionResult::Success);
+        let mob = entities[0].kind.mob().expect("羊");
+        assert_eq!(mob.mob_type, MobType::Sheep);
+        assert_eq!(
+            crate::entity::mob::sheep::color(mob),
+            mc_bamboo_core::sign::DyeColor::from_id(red)
+        );
+        let cold = mc_bamboo_data::component_registries::registry_names::FROG_VARIANT
+            .iter()
+            .position(|name| *name == "minecraft:cold")
+            .expect("cold") as i32;
+        let data = vec![(
+            "marker".to_owned(),
+            mc_bamboo_nbt::Tag::String("from the egg".to_owned()),
+        )];
+        let frog = with(
+            items::FROG_SPAWN_EGG,
+            &[
+                (kinds::FROG_VARIANT, ComponentValue::FrogVariant(cold)),
+                (kinds::CUSTOM_DATA, ComponentValue::CustomData(data)),
+            ],
+        );
+        let (result, entities, _, _) = use_stack_on_stone(&frog);
+        assert_eq!(result, InteractionResult::Success);
+        let mob = entities[0].kind.mob().expect("青蛙");
+        assert_eq!(mob.frog.variant, crate::entity::mob::frog::Variant::Cold);
+        assert!(
+            mob.passthrough.iter().any(|(key, _)| key == "data"),
+            "custom_data 进实体的 data"
         );
     }
 
