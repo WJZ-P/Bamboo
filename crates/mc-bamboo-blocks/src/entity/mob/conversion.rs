@@ -713,7 +713,7 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
             .and_then(super::leash::leash_holder)
             .is_some()
     {
-        world.mob_stop_riding(target);
+        world.stop_riding_with_reason(target, crate::entity::hooks::RideReason::Other);
         world.game_event_with_entity(GameEvent::EntityDismount, at, Some(target.id), None);
     }
 }

@@ -136,7 +136,7 @@ pub trait BlockHooks: Send + Sync {
 /// 登记的事件位和所属岛回调。 / Frozen subscriptions and owner.
 #[derive(Clone, Default)]
 pub struct EntityHooks {
-    /// 生成、离场、伤害和死亡的监听位。 / Admission, departure, hurt and death bits.
+    /// 所属岛已登记的实体事件位。 / Entity events subscribed on the owning island.
     pub mask: u16,
     sink: Option<Arc<dyn BlockHooks>>,
 }
