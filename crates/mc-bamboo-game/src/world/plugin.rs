@@ -336,6 +336,10 @@ mod entity_tests;
 mod block_event_tests;
 
 #[cfg(test)]
+#[path = "plugin/slow_callback_tests.rs"]
+mod slow_callback_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

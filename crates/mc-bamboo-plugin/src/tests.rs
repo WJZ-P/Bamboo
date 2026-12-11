@@ -687,3 +687,49 @@ fn explosion_edits_commit_per_accepted_listener() {
         )
     });
 }
+
+/// 只有抽中的回调把未放大的自身耗时记给上下文，下标是插件的装载序。
+/// Only sampled callbacks charge their unscaled exclusive time, by load index.
+#[test]
+fn sampled_callbacks_charge_the_island_context() {
+    struct Charges(Vec<(usize, u64)>);
+    impl Context for Charges {
+        fn charge(&mut self, plugin: usize, nanos: u64) {
+            self.0.push((plugin, nanos));
+        }
+    }
+    extern "C" fn sleepy(_: *mut abi::EventHeader, _: u64) -> Status {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        Status::OK
+    }
+    unsafe extern "C" fn load(h: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*h).listen.unwrap()(abi::PLAYER_JOIN, abi::NORMAL, 0, Some(sleepy), 0) }
+    }
+    unsafe extern "C" fn idle(_: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    for (id, load) in [("idle", idle as abi::LoadFn), ("sleepy", load)] {
+        let descriptor = abi::PluginDescriptor {
+            on_load: Some(load),
+            ..DESCRIPTOR
+        };
+        unsafe { loader.register(id, Path::new("."), &descriptor) }.unwrap();
+    }
+    let hooks = loader.freeze().unwrap();
+    let mut charges = Charges(Vec::new());
+    for _ in 0..=TIMING_SAMPLE {
+        unsafe { hooks.dispatch(&mut abi::PlayerJoin::default(), &mut charges, None) };
+    }
+    assert_eq!(charges.0.len(), 2, "calls 0 and 32 are sampled");
+    for &(plugin, nanos) in &charges.0 {
+        assert_eq!(plugin, 1);
+        assert!((2_000_000..2_000_000 * TIMING_SAMPLE).contains(&nanos));
+    }
+    let (estimate, calls) = hooks.plugins()[1].timing();
+    assert_eq!(calls, TIMING_SAMPLE + 1);
+    assert_eq!(
+        estimate,
+        charges.0.iter().map(|&(_, n)| n).sum::<u64>() * TIMING_SAMPLE
+    );
+}

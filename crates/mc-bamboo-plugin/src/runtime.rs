@@ -442,6 +442,9 @@ pub trait Context {
     fn schedule(&mut self, _: Scheduled) -> Status {
         Status::NO_CONTEXT
     }
+    /// 抽中计时的一次回调的自身耗时（纳秒，未放大），记给回调所在的岛。只在抽中时调用。
+    /// Exclusive nanoseconds of one sampled callback, unscaled, charged to its island.
+    fn charge(&mut self, _plugin: usize, _nanos: u64) {}
 }
 impl Context for () {}
 
@@ -741,7 +744,9 @@ impl HookTable {
         if let Some(start) = start {
             let spent = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
             if sampled {
-                slot.sample(spent.saturating_sub(frame.nested.get()));
+                let own = spent.saturating_sub(frame.nested.get());
+                slot.sample(own);
+                frame.context.borrow_mut().charge(index, own);
             }
             if outer_timing {
                 active(|outer| {

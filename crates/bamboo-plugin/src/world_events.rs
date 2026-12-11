@@ -27,7 +27,7 @@ impl<'a> Positions<'a> {
     }
     /// 按宿主给出的顺序逐格读出。 / Cells in host order.
     pub fn iter(&self) -> impl Iterator<Item = abi::BlockPos> + 'a {
-        self.0.chunks_exact(POS_SIZE).map(|cell| {
+        self.0.as_chunks::<POS_SIZE>().0.iter().map(|cell| {
             let int = |at: usize| {
                 i32::from_ne_bytes([cell[at], cell[at + 1], cell[at + 2], cell[at + 3]])
             };

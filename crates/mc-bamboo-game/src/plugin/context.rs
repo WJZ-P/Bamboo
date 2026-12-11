@@ -222,6 +222,12 @@ impl Context for Call<'_, '_> {
         }
     }
 
+    fn charge(&mut self, plugin: usize, nanos: u64) {
+        if let Some(local) = self.local {
+            local.charge(plugin, nanos);
+        }
+    }
+
     fn finish_block_listener(&mut self, accept: bool) {
         if let Access::Blocks(b) = &mut self.access {
             b.finish_listener(accept);

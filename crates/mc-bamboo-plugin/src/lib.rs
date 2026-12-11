@@ -8,12 +8,14 @@ mod network;
 mod noop;
 mod report;
 mod runtime;
+mod slow;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
     spawn_veto_noop,
 };
 pub use report::{PluginInfo, PluginSource, PluginState, Report, SkipReason};
+pub use slow::{SLOW_DEBUG_NANOS, SLOW_WARN_NANOS, SLOW_WINDOW};
 mod dev;
 mod permissions;
 pub use dev::{DEV_STATE_DIR, DEV_STATE_MARKER};
@@ -67,6 +69,7 @@ pub struct Plugin {
     logs: &'static logging::LogSites,
     enable: abi::LifecycleFn,
     disable: abi::LifecycleFn,
+    slow: slow::SlowLog,
 }
 
 /// 回调耗时每多少次抽一次。 / One timed callback in this many.
@@ -512,6 +515,7 @@ impl Loader {
             abi_minor: minor,
             enable,
             disable,
+            slow: slow::SlowLog::default(),
         });
         let info = abi::LoadInfo {
             size: size_of::<abi::LoadInfo>() as u32,

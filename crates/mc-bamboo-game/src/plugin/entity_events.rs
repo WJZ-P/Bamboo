@@ -5,7 +5,7 @@ use mc_bamboo_blocks::{
 };
 use std::sync::{
     Mutex,
-    atomic::{AtomicI64, Ordering},
+    atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering},
 };
 
 pub(crate) struct EntityBridge {
@@ -15,10 +15,20 @@ pub(crate) struct EntityBridge {
     lease: Mutex<Option<Arc<Lease>>>,
     effects: Mutex<Vec<GlobalEffect>>,
     pub(super) state: Mutex<super::island_state::IslandState>,
+    /// 本窗里各插件抽中回调的自身耗时之和，按装载序。 / Sampled time per plugin this window.
+    charges: Box<[AtomicU64]>,
+    island: AtomicU32,
 }
 impl EntityBridge {
     pub(super) fn new(session: Arc<Session>) -> Self {
         Self {
+            charges: session
+                .hooks
+                .plugins()
+                .iter()
+                .map(|_| AtomicU64::new(0))
+                .collect(),
+            island: AtomicU32::new(0),
             session,
             now: AtomicI64::new(0),
             global: Mutex::default(),
@@ -29,6 +39,22 @@ impl EntityBridge {
     }
     pub(super) fn session(&self) -> &Session {
         &self.session
+    }
+    pub(super) fn charge(&self, plugin: usize, nanos: u64) {
+        if let Some(sum) = self.charges.get(plugin) {
+            sum.fetch_add(nanos, Ordering::Relaxed);
+        }
+    }
+    /// 结一窗：各插件的和记进剖析器，交给慢回调判定，然后清零。
+    /// Close a window: record each plugin's sum, judge it, then clear it.
+    fn close_window(&self, profiler: &mut crate::profiler::Profiler) {
+        let island = self.island.load(Ordering::Relaxed);
+        let hooks = &self.session.hooks;
+        for (index, (sum, plugin)) in self.charges.iter().zip(hooks.plugins()).enumerate() {
+            let sampled = sum.swap(0, Ordering::Relaxed);
+            profiler.record_plugin_window(index, plugin.id(), sampled);
+            hooks.note_window(index, island, sampled);
+        }
     }
     pub(super) fn lease(&self) -> Option<Arc<Lease>> {
         self.lease.lock().unwrap().clone()
@@ -57,6 +83,7 @@ impl EntityBridge {
         std::mem::take(&mut *self.effects.lock().unwrap())
     }
     pub(crate) fn set_identity(&self, seed: i64, id: u32) {
+        self.island.store(id, Ordering::Relaxed);
         self.state.lock().unwrap().set_identity(seed, id);
     }
     pub(super) fn random(&self, plugin: usize) -> Result<u64, Status> {
@@ -376,4 +403,16 @@ pub(crate) fn attack_entity(r: &mut Region, id: PlayerId, target: i32) -> bool {
         subject: subject(r.dim, Subject::published(target)),
     };
     dispatch(r, e)
+}
+
+impl super::IslandPlugins {
+    /// 岛每开一刻数一次，满 [`mc_bamboo_plugin::SLOW_WINDOW`] 刻结一窗。
+    /// Count one island tick; close a window every [`mc_bamboo_plugin::SLOW_WINDOW`] ticks.
+    pub(crate) fn count_tick(&mut self, profiler: &mut crate::profiler::Profiler) {
+        self.window += 1;
+        if self.window >= mc_bamboo_plugin::SLOW_WINDOW {
+            self.window = 0;
+            self.bridge.close_window(profiler);
+        }
+    }
 }

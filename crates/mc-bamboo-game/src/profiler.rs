@@ -913,6 +913,12 @@ pub(crate) struct Profiler {
     /// Slow tick details: this tick's start lateness, island wait, and the
     /// islands seated this tick with their busy time and phase times.
     slow_tick: Box<SlowTick>,
+    /// 按插件装载序，每个慢回调统计窗记一条：窗里抽中回调的自身耗时之和，即每刻耗时的估算
+    /// 平均（见 `mc_bamboo_plugin` 的 `slow` 模块）。没装插件时为空。
+    ///
+    /// Per plugin in load order, one sample per slow callback window: the window's sampled
+    /// exclusive callback time, the estimated mean per tick. Empty without plugins.
+    plugin_windows: Vec<(Box<str>, Histogram)>,
 }
 
 /// 慢刻明细里一刻的记录。
@@ -975,6 +981,7 @@ impl Profiler {
             appendix: String::new(),
             slow: None,
             slow_tick: Box::default(),
+            plugin_windows: Vec::new(),
         }
     }
 }
@@ -1533,6 +1540,29 @@ impl Profiler {
     /// 给下一份报告末尾接一段文字。
     ///
     /// Append text to the end of the next report.
+    /// 记插件 `index` 一个统计窗的估算（纳秒/刻）。第一次见到这个插件时建它的直方图。
+    ///
+    /// Record one window's estimate (nanoseconds per tick) for plugin `index`, creating its
+    /// histogram the first time.
+    pub(crate) fn record_plugin_window(&mut self, index: usize, id: &str, nanos: u64) {
+        if self.plugin_windows.len() <= index {
+            self.plugin_windows
+                .resize_with(index + 1, || (Box::from(""), Histogram::default()));
+        }
+        let (name, histogram) = &mut self.plugin_windows[index];
+        if name.is_empty() {
+            *name = Box::from(id);
+        }
+        histogram.record(nanos);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plugin_window(&self, index: usize) -> Option<&Histogram> {
+        self.plugin_windows
+            .get(index)
+            .map(|(_, histogram)| histogram)
+    }
+
     pub(crate) fn append_to_report(&mut self, text: &str) {
         self.appendix.push_str(text);
     }
@@ -1720,6 +1750,19 @@ impl Profiler {
         if let Some(stats) = &self.islands {
             out.push_str(&stats.borrow().report());
         }
+        if !self.plugin_windows.is_empty() {
+            let _ = writeln!(
+                out,
+                "plugin callbacks (estimated ms per tick; one sample per {}-tick window, 1 in {} calls timed):",
+                mc_bamboo_plugin::SLOW_WINDOW,
+                mc_bamboo_plugin::TIMING_SAMPLE,
+            );
+            for (name, histogram) in &self.plugin_windows {
+                if !name.is_empty() {
+                    Self::phase_line(&mut out, name, histogram);
+                }
+            }
+        }
         out.push_str(&self.appendix);
         if self.chunk_timing_on {
             let timing = self.chunk_timing.borrow();
@@ -1771,6 +1814,20 @@ impl Profiler {
                 *slot = slot.saturating_add(*value);
             }
         }
+        for (index, (name, histogram)) in other.plugin_windows.iter().enumerate() {
+            if name.is_empty() {
+                continue;
+            }
+            if self.plugin_windows.len() <= index {
+                self.plugin_windows
+                    .resize_with(index + 1, || (Box::from(""), Histogram::default()));
+            }
+            let (mine, sum) = &mut self.plugin_windows[index];
+            if mine.is_empty() {
+                *mine = name.clone();
+            }
+            sum.merge(histogram);
+        }
         self.skipped_catch_ups = self
             .skipped_catch_ups
             .saturating_add(other.skipped_catch_ups);
@@ -1798,6 +1855,9 @@ impl Profiler {
         }
         if let Some(stats) = &self.islands {
             stats.borrow_mut().reset();
+        }
+        for (_, histogram) in &mut self.plugin_windows {
+            histogram.reset();
         }
         self.skipped_catch_ups = 0;
         self.ticks_over_50ms = 0;
@@ -2154,6 +2214,34 @@ mod tests {
             8
         );
         assert!(left.report().contains("2 ticks"));
+    }
+
+    #[test]
+    fn plugin_windows_are_reported_merged_and_reset_by_load_index() {
+        let mut island = Profiler::default();
+        island.record_plugin_window(1, "guard", 3_000_000);
+        island.record_plugin_window(1, "guard", 1_000_000);
+        let mut master = Profiler::default();
+        master.record_plugin_window(0, "warp", 0);
+        master.merge(&island);
+        let guard = master.plugin_window(1).unwrap();
+        assert_eq!((guard.count(), guard.sum()), (2, 4_000_000));
+        assert_eq!(master.plugin_window(0).unwrap().count(), 1);
+        let report = master.report();
+        assert!(
+            report
+                .contains("plugin callbacks (estimated ms per tick; one sample per 32-tick window")
+        );
+        assert!(report.contains("  guard  "), "{report}");
+        assert!(report.contains("  warp  "), "{report}");
+        master.reset_samples();
+        assert_eq!(master.plugin_window(1).unwrap().count(), 0);
+        assert!(
+            Profiler::default()
+                .report()
+                .find("plugin callbacks")
+                .is_none()
+        );
     }
 
     #[test]
