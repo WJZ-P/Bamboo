@@ -5353,3 +5353,48 @@ fn real_explosion_block_experience_requires_player_indirect_source_and_chains_th
         "an ownerless blast leaves the chained TNT without an igniter"
     );
 }
+
+/// `BoneMealItem.useOn` 经整条右键路径：生存模式对小麦用一次只少一个（`growCrop` 里的
+/// `shrink(1)`，游戏层不再另扣），创造模式不少；点在石头上不算用掉。
+///
+/// Bone meal through the whole click path: survival spends exactly one on wheat (the
+/// `shrink(1)` inside `growCrop`, with no second shrink in the game layer), creative spends
+/// none, and stone takes none.
+#[test]
+fn bone_meal_spends_one_on_a_crop_in_survival_only() {
+    let wheat = |server: &mut Harness| {
+        block_at(server, ABOVE)
+            .map(|id| mc_bamboo_blocks::BlockState(id).get(mc_bamboo_blocks::state::AGE_7))
+    };
+    for (mode, left) in [(GameMode::Survival, 2), (GameMode::Creative, 3)] {
+        let (mut server, client) = settled();
+        set_block(&mut server, GROUND, blocks::FARMLAND);
+        set_block(&mut server, ABOVE, blocks::WHEAT);
+        {
+            let player = player_mut(&mut server, &client);
+            player.game_mode = mode;
+            let main = player.inventory.hand_slot(Hand::Main);
+            player.inventory.slots[main] = ItemStack::new(items::BONE_MEAL, 3);
+        }
+        server.request(&client, use_item_on(Hand::Main, ABOVE, Direction::Up, 1));
+        server.tick();
+        assert!(
+            wheat(&mut server).is_some_and(|age| age > 0),
+            "{mode:?} grew the wheat"
+        );
+        let held = server.player(&client).inventory.held(Hand::Main).clone();
+        assert_eq!(
+            (held.item, held.count),
+            (items::BONE_MEAL, left),
+            "{mode:?}"
+        );
+
+        set_block(&mut server, ABOVE, blocks::STONE);
+        server.request(&client, use_item_on(Hand::Main, ABOVE, Direction::Up, 2));
+        server.tick();
+        assert_eq!(
+            server.player(&client).inventory.held(Hand::Main).count,
+            left
+        );
+    }
+}

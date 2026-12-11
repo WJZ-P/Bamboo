@@ -50,6 +50,17 @@ pub(super) struct EnderEyeSaveCase {
     pub(super) reloaded: String,
 }
 
+/// 和 `MobOracle.FIRST_ID` 一致。 / Matches `MobOracle.FIRST_ID`.
+const BONE_MEAL_FIRST_ID: i32 = 1 << 24;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BoneMealCase {
+    pub(super) name: String,
+    /// 每次使用：`[consumes, handCount, wheatAge, event1505, levelSeed]`。
+    pub(super) frames: Vec<[i64; 5]>,
+}
+
 fn make_level(first_id: i32, min_xz: i32, max_xz: i32) -> MobLevel {
     let mut blocks_map = HashMap::new();
     for x in min_xz..=max_xz {
@@ -430,5 +441,102 @@ impl Report {
             self.steps += 1;
         }
         println!("ender_eye_save: {} keys", SAVE_KEYS.len());
+    }
+}
+
+impl Report {
+    /// 骨粉手持数量：生存玩家（`infinite_materials` 为假）的手放进
+    /// [`mc_bamboo_blocks::durability::with_player_hands`]，和游戏层一样从那里读回剩几个。
+    ///
+    /// Bone meal held count: the survival hand goes through `with_player_hands`, read back
+    /// the way the game layer does.
+    pub(super) fn replay_bone_meal(&mut self, case: &BoneMealCase) {
+        self.cases += 1;
+        let mut level = make_level(BONE_MEAL_FIRST_ID, -2, 5);
+        let wheat = BlockPos::new(2, 64, 2);
+        level
+            .blocks
+            .insert(wheat.below(), BlockState(blocks::FARMLAND));
+        level.blocks.insert(wheat, BlockState(blocks::WHEAT));
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+        let actor = Actor {
+            uid: BONE_MEAL_FIRST_ID + 100,
+            uuid: ((1_u128 << 64) | 9).to_be_bytes(),
+            position: Vec3::new(2.5, 64.0, 4.5),
+            yaw: 180.0,
+            head_yaw: 180.0,
+            pitch: 0.0,
+            secondary_use: false,
+            main_hand: items::BONE_MEAL,
+            off_hand: 0,
+            eye_height: 1.62,
+            block_interaction_range: 4.5,
+            may_build: true,
+            prevents_block_drops: false,
+            can_use_game_master_blocks: false,
+            respawn: None,
+        };
+        let mut hand = ItemStack::new(items::BONE_MEAL, 3);
+        for (use_index, expected) in case.frames.iter().enumerate() {
+            let target = if use_index < 3 {
+                wheat
+            } else {
+                BlockPos::new(0, 63, 0)
+            };
+            let hit = BlockHit {
+                pos: target,
+                face: Direction::Up,
+                location: Vec3::new(
+                    f64::from(target.x) + 0.5,
+                    f64::from(target.y) + 1.0,
+                    f64::from(target.z) + 0.5,
+                ),
+                inside: false,
+            };
+            let hands = mc_bamboo_blocks::durability::ActiveHands {
+                main: hand.clone(),
+                off: ItemStack::empty(),
+                infinite_materials: false,
+                broken: Vec::new(),
+            };
+            let (outcome, hands) = mc_bamboo_blocks::durability::with_player_hands(hands, || {
+                use_item_on_with_stack(&mut level, &mut ticks, &actor, Hand::Main, &hit, &hand)
+            });
+            hand = hands.main;
+            // 游戏层把 `BoneMealUsed` 发成 1505 号世界事件（数据 15）。
+            // The game layer sends `BoneMealUsed` as level event 1505 with data 15.
+            let events = outcome
+                .effects
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Effect::BoneMealUsed { .. } | Effect::LevelEvent { event: 1505, .. }
+                    )
+                })
+                .count() as i64;
+            let age = level
+                .blocks
+                .get(&wheat)
+                .copied()
+                .unwrap_or(BlockState(blocks::AIR))
+                .get(mc_bamboo_blocks::state::AGE_7);
+            let ours = [
+                i64::from(outcome.result.consumes_action()),
+                i64::from(hand.count),
+                i64::from(age),
+                events,
+                level.random.source().seed(),
+            ];
+            if &ours != expected {
+                self.mismatch(format!(
+                    "{} use {use_index}: official {expected:?}, bamboo {ours:?}",
+                    case.name
+                ));
+            }
+            self.steps += 1;
+        }
+        println!("{}: {} uses", case.name, case.frames.len());
     }
 }

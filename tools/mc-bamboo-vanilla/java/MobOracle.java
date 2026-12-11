@@ -925,6 +925,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("ender_eye")) {
                 cases += playEnderEye(official, out, only);
             }
+            if (only == null || only.startsWith("bone_meal")) {
+                cases += playBoneMeal(official, out, only);
+            }
             if ("skeleton_spawn".equals(only)
                     || (only == null && !net.minecraft.util.SpecialDates.isHalloween())) {
                 cases += playSkeletonSpawns(official, out, false);
@@ -19582,6 +19585,70 @@ public final class MobOracle {
             cases++;
         }
         return cases;
+    }
+
+    /**
+     * 骨粉手持数量对拍：生存玩家拿 3 个骨粉对耕地上的小麦连用 `BoneMealItem.useOn` 三次，
+     * 第四次点在石头上。逐次比结果、手里剩几个、小麦 `age`、1505 事件数和世界随机源。
+     *
+     * Bone meal count parity: a survival player uses three bone meal on wheat, then clicks
+     * stone; each use compares the result, the held count, the wheat age, 1505 events and
+     * the level random.
+     */
+    private static int playBoneMeal(Official official, Writer out, String only) throws Exception {
+        if (only != null && !"bone_meal_wheat".startsWith(only)) return 0;
+        FakeLevel level = FakeLevel.create(official);
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        level.nextId = FIRST_ID;
+        level.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+        level.spawned = new ArrayList<>();
+        level.tracked = new ArrayList<>();
+        level.levelEvents = new ArrayList<>();
+        level.getRandom().setSeed(1L);
+        level.gameTime = START_TIME;
+        for (int x = -2; x <= 5; x++) {
+            for (int z = -2; z <= 5; z++) {
+                level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        BlockPos wheat = new BlockPos(2, 64, 2);
+        level.blocks.put(wheat.below().asLong(), Blocks.FARMLAND.defaultBlockState());
+        level.blocks.put(wheat.asLong(), Blocks.WHEAT.defaultBlockState());
+        ServerPlayer player = new ServerPlayer(
+                official.server,
+                level,
+                new GameProfile(new UUID(1L, 9L), "BoneMealOracle"),
+                ClientInformation.createDefault());
+        player.setId(FIRST_ID + 100);
+        player.setPos(2.5, 64.0, 4.5);
+        player.getAbilities().instabuild = false;
+        player.getAbilities().mayBuild = true;
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BONE_MEAL, 3));
+        StringBuilder frames = new StringBuilder("[");
+        for (int use = 0; use < 4; use++) {
+            level.levelEvents.clear();
+            BlockPos target = use < 3 ? wheat : new BlockPos(0, 63, 0);
+            var hit = new net.minecraft.world.phys.BlockHitResult(
+                    Vec3.atCenterOf(target).add(0.0, 0.5, 0.0), Direction.UP, target, false);
+            var ctx = new net.minecraft.world.item.context.UseOnContext(
+                    player, InteractionHand.MAIN_HAND, hit);
+            var result = Items.BONE_MEAL.useOn(ctx);
+            int events = 0;
+            for (int[] ev : level.levelEvents) {
+                if (ev[0] == 1505) events++;
+            }
+            if (use > 0) frames.append(',');
+            frames.append('[')
+                    .append(result.consumesAction() ? 1 : 0).append(',')
+                    .append(player.getMainHandItem().getCount()).append(',')
+                    .append(level.getBlockState(wheat).getValue(net.minecraft.world.level.block.CropBlock.AGE)).append(',')
+                    .append(events).append(',')
+                    .append(levelSeed(level))
+                    .append(']');
+        }
+        frames.append(']');
+        out.write("{\"type\":\"boneMeal\",\"name\":\"bone_meal_wheat\",\"frames\":" + frames + "}\n");
+        return 1;
     }
 
     /**
