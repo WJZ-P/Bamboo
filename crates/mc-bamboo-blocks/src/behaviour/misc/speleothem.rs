@@ -367,6 +367,10 @@ fn transfer_fluid(state: BlockState, world: &mut World, pos: BlockPos, value: f3
         return;
     };
     if source.is(blocks::MUD) && fluid == Fluid::Water {
+        // 世界方块事件拒绝时泥巴留着，也不滴。 / A vetoed form keeps the mud, without the drip.
+        if world.vetoes_form(source_pos, BlockState(blocks::CLAY)) {
+            return;
+        }
         world.set_block_and_update(source_pos, BlockState(blocks::CLAY));
         // 泥巴变成黏土之后，在尖端那里放滴落的粒子。
         world.level_event(1504, tip, 0);

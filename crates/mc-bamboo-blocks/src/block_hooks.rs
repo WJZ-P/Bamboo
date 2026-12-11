@@ -824,6 +824,31 @@ mod tests {
         assert_eq!(grow(SPREAD), (false, vec![SPREAD]));
     }
 
+    /// 滴水石锥上方的泥巴滴干成黏土是形成：拒绝时泥巴留着。
+    /// Mud above a dripstone drying into clay is a form; a veto keeps the mud.
+    #[test]
+    fn vetoed_form_keeps_dripping_mud() {
+        use crate::state::{SPELEOTHEM_THICKNESS, SpeleothemThickness, VERTICAL_DIRECTION};
+        let dry = |bits| {
+            let mut level = TestLevel::new();
+            let tip = BlockState(blocks::POINTED_DRIPSTONE)
+                .with(VERTICAL_DIRECTION, Direction::Down)
+                .with(SPELEOTHEM_THICKNESS, SpeleothemThickness::Tip);
+            level.set(POS, tip);
+            level.set(POS.above(), BlockState(blocks::DRIPSTONE_BLOCK));
+            level.set(POS.above().above(), BlockState(blocks::MUD));
+            let sink = listen(&mut level, bits, None);
+            for _ in 0..200 {
+                random_tick(&mut level, POS);
+            }
+            let mut seen = seen(&sink);
+            seen.dedup();
+            (level.get(POS.above().above()), seen)
+        };
+        assert_eq!(dry(0), (BlockState(blocks::CLAY), vec![]));
+        assert_eq!(dry(FORM), (BlockState(blocks::MUD), vec![FORM]));
+    }
+
     fn actors(sink: &Veto) -> Vec<EntityUid> {
         sink.actors.lock().unwrap().clone()
     }
