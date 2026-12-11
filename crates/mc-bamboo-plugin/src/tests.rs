@@ -475,3 +475,89 @@ fn forced_dismount_ignores_native_edits_to_the_reason_and_cancel_flag() {
         assert_eq!((event.reason, event.can_cancel), (reason, can_cancel));
     }
 }
+
+#[test]
+fn callback_time_is_sampled_and_a_sampled_outer_excludes_unsampled_inner_calls() {
+    use std::{
+        sync::{OnceLock, atomic::AtomicBool},
+        time::Duration,
+    };
+    static HOOKS: OnceLock<HookTable> = OnceLock::new();
+    static SLOW: AtomicBool = AtomicBool::new(false);
+    const INNER: Duration = Duration::from_millis(60);
+    extern "C" fn outer(_: *mut abi::EventHeader, _: u64) -> Status {
+        let hooks = HOOKS.get().unwrap();
+        unsafe { hooks.dispatch(&mut abi::PlayerQuit::default(), &mut (), None) }
+    }
+    extern "C" fn inner(_: *mut abi::EventHeader, _: u64) -> Status {
+        if SLOW.load(Ordering::Relaxed) {
+            std::thread::sleep(INNER);
+        }
+        Status::OK
+    }
+    unsafe extern "C" fn load_outer(h: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*h).listen.unwrap()(abi::PLAYER_JOIN, abi::NORMAL, 0, Some(outer), 0) }
+    }
+    unsafe extern "C" fn load_inner(h: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*h).listen.unwrap()(abi::PLAYER_QUIT, abi::NORMAL, 0, Some(inner), 0) }
+    }
+    let mut loader = Loader::default();
+    for (id, load) in [
+        ("outer", load_outer as abi::LoadFn),
+        ("inner", load_inner as abi::LoadFn),
+    ] {
+        let descriptor = abi::PluginDescriptor {
+            on_load: Some(load),
+            ..DESCRIPTOR
+        };
+        unsafe { loader.register(id, Path::new("."), &descriptor) }.unwrap();
+    }
+    let hooks = HOOKS.get_or_init(|| loader.freeze().unwrap());
+    let timing = |index: usize| hooks.plugins()[index].timing();
+    let join = || unsafe { hooks.dispatch(&mut abi::PlayerJoin::default(), &mut (), None) };
+    let quit = || unsafe { hooks.dispatch(&mut abi::PlayerQuit::default(), &mut (), None) };
+
+    // 内层先单独来一次（它的第 0 次抽中），外层的第 0 次抽中时内层是第 1 次、没抽中。
+    // The inner plugin runs once alone (its sample 0); the outer's sample 0 then nests the
+    // inner's unsampled call 1.
+    assert_eq!(quit(), Status::OK);
+    let (inner_before, _) = timing(1);
+    SLOW.store(true, Ordering::Relaxed);
+    assert_eq!(join(), Status::OK);
+    SLOW.store(false, Ordering::Relaxed);
+    let (outer_nanos, outer_calls) = timing(0);
+    let (inner_nanos, inner_calls) = timing(1);
+    assert_eq!((outer_calls, inner_calls), (1, 2), "counts stay exact");
+    let inner_time = u64::try_from(INNER.as_nanos()).unwrap();
+    assert!(
+        outer_nanos < inner_time * TIMING_SAMPLE,
+        "the sampled outer call excludes the slow inner call: {outer_nanos}"
+    );
+    assert_eq!(
+        inner_nanos, inner_before,
+        "an inner call timed only for the outer is not recorded as a sample"
+    );
+
+    // 之后每种回调每 32 次才再计一次时：中间的次数照记，估算不动。
+    // Afterwards each kind is timed once in 32: counts move, the estimates do not.
+    let calls = TIMING_SAMPLE - 1;
+    for _ in 1..calls {
+        assert_eq!(join(), Status::OK);
+    }
+    assert_eq!(timing(0), (outer_nanos, calls));
+    assert_eq!(timing(1), (inner_nanos, calls + 1));
+
+    // 内层的第 32 次抽中：它自己慢，记进它自己的估算，乘以抽样间隔。
+    // The inner's call 32 is sampled: its own slow call is scaled into its estimate.
+    SLOW.store(true, Ordering::Relaxed);
+    assert_eq!(quit(), Status::OK);
+    SLOW.store(false, Ordering::Relaxed);
+    let (inner_after, inner_calls) = timing(1);
+    assert_eq!(inner_calls, TIMING_SAMPLE + 1);
+    assert!(inner_after - inner_nanos >= inner_time * TIMING_SAMPLE);
+    assert_eq!(
+        timing(0),
+        (outer_nanos, calls),
+        "the outer plugin is untouched"
+    );
+}

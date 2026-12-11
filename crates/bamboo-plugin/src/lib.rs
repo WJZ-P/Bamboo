@@ -3,6 +3,8 @@
 //! Spawn, remove, hurt and death subscriptions select precise island-thread entity ticks, including their world random stream. Islands can still run concurrently. PlayerAttackEntity preserves entity parallelism.
 mod boss_bar;
 mod context;
+mod dev_state;
+pub use dev_state::{DEV_STATE_DIR, DEV_STATE_MARKER};
 mod island_local;
 mod persistent;
 pub use abi::DataTarget;
@@ -58,6 +60,18 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     fn on_enable(&self) -> Status;
     /// 正常关服的最后一次存盘之前。 / Before the final save on normal shutdown.
     fn on_disable(&self) -> Status;
+    /// 开发重启时在 `on_disable` 之后调用，返回要带到重启后的字节；返回空表示不带。
+    /// 普通关服不调用。只限开发用，格式由插件自己定。
+    /// Called after `on_disable` during a dev restart only; the bytes are handed back after
+    /// the restart. Empty means nothing to carry. For development only; the format is yours.
+    fn save_dev_state(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    /// 开发重启后，`on_load` 成功之后交回上一次 `save_dev_state` 的字节。代码改过，旧格式
+    /// 可能对不上，读不懂时忽略即可。
+    /// After a dev restart, hands back the last `save_dev_state` bytes once `on_load`
+    /// succeeded. The code may have changed, so ignore bytes you cannot read.
+    fn restore_dev_state(&mut self, _state: &[u8]) {}
     /// 普通事件回调 / Mutable listener.
     fn on_event(&self, _: &mut Event<'_>, _: u64) -> Result<(), Status> {
         Ok(())
@@ -298,14 +312,15 @@ fn guarded(log: Option<Logger>, f: impl FnOnce() -> Status) -> Status {
     }
 }
 
-/// 导出宏的状态，每个入口独立。 / Per-entry state for the export macro.
+/// 导出宏的状态，每个入口独立。第二项是插件目录，开发重启存取状态用。
+/// Per-entry state for the export macro; the second field is the plugin directory for dev state.
 #[doc(hidden)]
-pub struct Instance<P>(Mutex<Option<(Arc<P>, Logger)>>);
+pub struct Instance<P>(Mutex<Option<(Arc<P>, Logger)>>, Mutex<Option<PathBuf>>);
 
 impl<P: Plugin> Instance<P> {
     #[doc(hidden)]
     pub const fn empty() -> Self {
-        Self(Mutex::new(None))
+        Self(Mutex::new(None), Mutex::new(None))
     }
 
     /// # Safety
@@ -322,12 +337,16 @@ impl<P: Plugin> Instance<P> {
             Err(status) => return status,
         };
         guarded(Some(reg.log), || match P::on_load(&reg) {
-            Ok(plugin) => {
+            Ok(mut plugin) => {
                 let mut active = self.0.lock().unwrap();
                 if active.is_some() {
                     return Status::INVALID;
                 }
+                if let Some(state) = dev_state::read(&reg.dir, reg.log) {
+                    plugin.restore_dev_state(&state);
+                }
                 *active = Some((Arc::new(plugin), reg.log));
+                *self.1.lock().unwrap() = Some(reg.dir.clone());
                 Status::OK
             }
             Err(status) if status != Status::OK => status,
@@ -380,15 +399,21 @@ impl<P: Plugin> Instance<P> {
             return Status::NO_CONTEXT;
         };
         let status = guarded(Some(log), || plugin.on_disable());
+        let dir = self.1.lock().unwrap().take();
+        let saved = guarded(Some(log), || {
+            if let Some(dir) = &dir {
+                dev_state::save(dir, &*plugin, log);
+            }
+            Status::OK
+        });
         let dropped = guarded(Some(log), || {
             drop(plugin);
             Status::OK
         });
-        if status != Status::OK {
-            status
-        } else {
-            dropped
-        }
+        [status, saved, dropped]
+            .into_iter()
+            .find(|status| *status != Status::OK)
+            .unwrap_or(Status::OK)
     }
 }
 

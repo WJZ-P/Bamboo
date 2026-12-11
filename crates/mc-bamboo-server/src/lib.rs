@@ -10,6 +10,7 @@ mod config;
 pub mod config_files;
 mod connection;
 mod console;
+pub mod dev_restart;
 mod event;
 mod lists;
 pub mod logging;
@@ -25,5 +26,13 @@ pub use config::{
     ResourcePackInfo, ServerConfig,
 };
 pub use event::{PlayerInfo, ServerEvent};
+pub use mc_bamboo_plugin::{PluginInfo, PluginSource, PluginState, SkipReason};
 pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};
 pub use server::{Server, ServerHandle};
+
+/// 只读扫描 `plugins/` 目录，不装载、不解压、不写文件；服务器没在运行时给界面看。
+/// Read-only scan of a `plugins/` directory without loading, extracting or writing; for
+/// a UI while the server is stopped.
+pub fn scan_plugins(directory: &std::path::Path) -> Vec<PluginInfo> {
+    mc_bamboo_plugin::scan(directory)
+}

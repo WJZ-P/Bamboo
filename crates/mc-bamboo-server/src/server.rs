@@ -374,6 +374,12 @@ pub(crate) struct Shared {
     /// 第二次 Ctrl+C / 桌面端再按一次停止时取消：强制退出，不等存盘。
     /// Cancelled by a second Ctrl+C / a second desktop stop press: force quit.
     pub(crate) force_stop: CancellationToken,
+    /// 启动时发现的插件；`plugins/` 里没有包时为 `None`。
+    /// Plugins found at startup; `None` when `plugins/` holds no package.
+    plugins: Option<mc_bamboo_plugin::Report>,
+    /// 这次运行接受开发重启命令（装了插件，嵌入方能重启）。
+    /// This run accepts the dev restart command (plugins loaded, the embedder can restart).
+    dev_restart: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) struct NetworkPlugins {
@@ -614,6 +620,34 @@ impl ServerHandle {
         crate::console::handle_line(&self.shared.inbox, line)
     }
 
+    /// 启动时发现的插件和它们现在的状态（禁用位、回调耗时在调用时读）。没装插件时返回空
+    /// 列表，不分配。
+    ///
+    /// The plugins found at startup with their current state (disabled flags and callback
+    /// times are read now). Empty, without allocating, when no plugins were found.
+    pub fn plugins(&self) -> Vec<mc_bamboo_plugin::PluginInfo> {
+        self.shared
+            .plugins
+            .as_ref()
+            .map_or_else(Vec::new, mc_bamboo_plugin::Report::snapshot)
+    }
+
+    /// 这次运行能不能做插件开发重启。 / Whether this run can do a plugin dev restart.
+    pub fn dev_restart_available(&self) -> bool {
+        self.shared
+            .dev_restart
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 发起插件开发重启，和在服务器控制台输入 [`crate::dev_restart::COMMAND`] 是同一条路。
+    /// 不能开发重启或者世界线程已经结束时返回 `false`。
+    ///
+    /// Start a plugin dev restart, the same path as typing [`crate::dev_restart::COMMAND`]
+    /// on the server console. `false` when unavailable or the world thread has ended.
+    pub fn request_dev_restart(&self) -> bool {
+        self.dev_restart_available() && self.console_command(crate::dev_restart::COMMAND)
+    }
+
     /// 把这个服务端的世界现在这一代的标签和启动表（画、聊天类型的编号）绑到当前线程，直到
     /// 守卫析构。嵌入方在自己的线程上编解码这个世界的物品、实体数据之前先绑；不绑读到的
     /// 是内置表。守卫不能留过 `.await`。世界还没开完档时绑到的是内置表。
@@ -648,6 +682,14 @@ pub struct Server {
 impl Server {
     /// 超出合法范围的配置项在这里修正，见 [`ServerConfig`] 各字段的说明。
     pub fn new(listener: TcpListener, config: ServerConfig) -> Result<Self, FrameError> {
+        Self::build(listener, config, false)
+    }
+
+    pub(crate) fn build(
+        listener: TcpListener,
+        config: ServerConfig,
+        fresh_libraries: bool,
+    ) -> Result<Self, FrameError> {
         let config = config.normalized();
         let responses = PreEncodedResponses::new(&config)?;
         let profile_keys = Arc::new(ServiceProfileKeys::empty());
@@ -667,7 +709,15 @@ impl Server {
         let (rate_registrations, rate_samples) = (config.rate_limit > 0)
             .then(|| crate::rate::Samples::new(config.rate_limit))
             .unzip();
-        let plugins = mc_bamboo_plugin::discover(&config.list_directory.join("plugins"));
+        let plugins_dir = config.list_directory.join("plugins");
+        let mc_bamboo_plugin::Discovery {
+            hooks: plugins,
+            report,
+        } = if fresh_libraries {
+            mc_bamboo_plugin::discover_fresh(&plugins_dir)
+        } else {
+            mc_bamboo_plugin::discover_all(&plugins_dir)
+        };
         let shared = Arc::new(Shared {
             network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
@@ -690,6 +740,8 @@ impl Server {
             players: Mutex::new(HashMap::new()),
             events,
             force_stop: CancellationToken::new(),
+            plugins: report,
+            dev_restart: std::sync::atomic::AtomicBool::new(false),
         });
         Ok(Self {
             plugins,
@@ -729,12 +781,68 @@ impl Server {
     }
 
     /// 持续接受连接，直到 `shutdown` 完成，然后关闭所有连接再返回。
-    pub async fn run(mut self, shutdown: impl Future<Output = ()>) {
+    ///
+    /// 装了插件、监听套接字来自 [`crate::dev_restart::inherited_or_bind`]（命令行版）时，
+    /// 控制台的开发重启命令关服后重新执行本进程，监听套接字交给新的映像。
+    ///
+    /// With plugins loaded and the listener from
+    /// [`crate::dev_restart::inherited_or_bind`] (the CLI), the console dev restart command
+    /// shuts down and re-executes this process, handing the listener to the new image.
+    pub async fn run(self, shutdown: impl Future<Output = ()>) {
+        let restartable = crate::dev_restart::can_reexec();
+        if let crate::dev_restart::Stopped::DevRestart(restart) =
+            self.serve(shutdown, restartable).await
+        {
+            restart.reexec();
+        }
+    }
+
+    /// 同 [`run`](Self::run)，但开发重启时不重新执行本进程，而是把还开着的监听套接字交回
+    /// 调用方（桌面版用它在进程内重起，见 [`crate::dev_restart::DevRestart::into_server`]）。
+    ///
+    /// Like [`run`](Self::run), but a dev restart hands the still-open listener back to
+    /// the caller instead of re-executing (the desktop restarts in process with it, see
+    /// [`crate::dev_restart::DevRestart::into_server`]).
+    pub async fn run_until_stopped(
+        self,
+        shutdown: impl Future<Output = ()>,
+    ) -> crate::dev_restart::Stopped {
+        self.serve(shutdown, true).await
+    }
+
+    async fn serve(
+        mut self,
+        shutdown: impl Future<Output = ()>,
+        restartable: bool,
+    ) -> crate::dev_restart::Stopped {
         // 进度树和世界线程一起开始准备，第一个进服的玩家不在世界线程上等它解析。
         // The advancement tree is prepared alongside the world thread so the
         // first player to join does not wait for it to parse on the world thread.
         mc_bamboo_game::advancements::warm_up_in_background();
-        let config = world_config(&self.shared.config, self.shared.server_icon.clone());
+        let mut config = world_config(&self.shared.config, self.shared.server_icon.clone());
+        // 只有装上了插件才接开发重启；没装插件时这里什么都不建。
+        // Only loaded plugins enable the dev restart; nothing is built without them.
+        let dev = self
+            .plugins
+            .is_some()
+            .then(|| {
+                if !restartable {
+                    return None;
+                }
+                let local = self.listener.local_addr().ok()?;
+                let signal = CancellationToken::new();
+                let notify = signal.clone();
+                config.dev_restart = Some(mc_bamboo_game::dev_restart::DevRestartLink::new(
+                    crate::dev_restart::transfer_target(&self.shared.config, local),
+                    move || notify.cancel(),
+                ));
+                self.shared
+                    .dev_restart
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                Some(signal)
+            })
+            .flatten();
+        let link = config.dev_restart.clone();
         let keys = Arc::clone(&self.shared.profile_keys);
         let admin = self.admin.split();
         // 命令行版（从 server.properties 建的配置）才起读 stdin 的控制台线程；
@@ -754,6 +862,10 @@ impl Server {
                 .clone()
         });
         let samples = self.rate_samples.take();
+        // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
+        // 按真插件定好，不随它打开。
+        // The parity table (`BAMBOO_TEST_PLUGIN`) only stands in without real plugins; the
+        // dev restart was decided above from real plugins and is not enabled by it.
         let plugins = self
             .plugins
             .take()
@@ -765,34 +877,58 @@ impl Server {
             });
             (net.hooks.clone(), net.ready.clone())
         });
-        self.run_with_world(
-            move |mut inbox| {
-                if let Some(ready) = ready {
-                    inbox.on_initial_tags(move || ready.cancel());
-                }
-                let world = World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
-                if let Some((hooks, ready)) = network
-                    && hooks.ready()
-                {
-                    ready.cancel();
-                }
-                if let Some(mut samples) = samples {
-                    world.run_with_tick_hook(move || samples.tick());
-                } else {
-                    world.run();
-                }
-            },
-            shutdown,
-        )
-        .await;
+        let kept = self
+            .serve_world(
+                move |mut inbox| {
+                    if let Some(ready) = ready {
+                        inbox.on_initial_tags(move || ready.cancel());
+                    }
+                    let world = World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
+                    if let Some((hooks, ready)) = network
+                        && hooks.ready()
+                    {
+                        ready.cancel();
+                    }
+                    if let Some(mut samples) = samples {
+                        world.run_with_tick_hook(move || samples.tick());
+                    } else {
+                        world.run();
+                    }
+                },
+                shutdown,
+                dev,
+            )
+            .await;
+        match (kept, link) {
+            (Some(listener), Some(link)) if link.requested() => {
+                crate::dev_restart::Stopped::DevRestart(crate::dev_restart::DevRestart { listener })
+            }
+            _ => crate::dev_restart::Stopped::Normal,
+        }
     }
 
     /// [`run`](Self::run) 的本体。测试用它换掉世界线程的内容。
+    #[cfg(test)]
     async fn run_with_world(
         self,
         world: impl FnOnce(InboundReceiver) + Send + 'static,
         shutdown: impl Future<Output = ()>,
     ) {
+        self.serve_world(world, shutdown, None).await;
+    }
+
+    /// 接受连接直到停止。`dev_restart` 被取消（世界线程开始开发重启）时马上停止接受，
+    /// 并把监听套接字留着返回；其余情况和原来一样先放开端口。
+    ///
+    /// Accept until stopped. When `dev_restart` is cancelled (the world thread began a dev
+    /// restart) stop accepting at once and return the listener still open; otherwise
+    /// release the port first as before.
+    async fn serve_world(
+        self,
+        world: impl FnOnce(InboundReceiver) + Send + 'static,
+        shutdown: impl Future<Output = ()>,
+        dev_restart: Option<CancellationToken>,
+    ) -> Option<TcpListener> {
         let Self {
             listener,
             shared,
@@ -834,10 +970,22 @@ impl Server {
             });
         }
 
+        let restarting = async {
+            match &dev_restart {
+                Some(signal) => signal.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(restarting);
+        let mut keep_listener = false;
         loop {
             let (stream, peer) = tokio::select! {
                 () = &mut shutdown => break,
                 () = world_stopped.cancelled() => break,
+                () = &mut restarting => {
+                    keep_listener = true;
+                    break;
+                }
                 accepted = listener.accept() => match accepted {
                     Ok(accepted) => accepted,
                     Err(error) => {
@@ -861,8 +1009,16 @@ impl Server {
             });
         }
 
-        // 先放开端口，桌面端可以马上重新启动。
-        drop(listener);
+        // 先放开端口，桌面端可以马上重新启动。开发重启留着它：转服回来的客户端在监听队列里
+        // 等新的服务端。
+        // Release the port first so the desktop can restart at once. A dev restart keeps
+        // it: reconnecting clients wait in the backlog for the new server.
+        let kept = if keep_listener {
+            Some(listener)
+        } else {
+            drop(listener);
+            None
+        };
         // 世界线程已经结束时发送会失败，下面的等待也会马上结束。
         let _ = shared.inbox.send(Inbound::Shutdown);
         // 照官方 `stopServer`：正常构建一直等世界线程把存档写完，不能被一个
@@ -888,6 +1044,7 @@ impl Server {
         cancel.cancel();
         tasks.close();
         tasks.wait().await;
+        kept
     }
 }
 
@@ -1058,6 +1215,7 @@ fn world_config(config: &ServerConfig, server_icon: Option<Arc<[u8]>>) -> WorldC
             motd: config.motd.clone(),
             icon: server_icon,
         }),
+        dev_restart: None,
     }
 }
 

@@ -2,11 +2,13 @@
 
 use std::{
     net::SocketAddr,
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use mc_bamboo_server::{
     GAME_VERSION, PROTOCOL_VERSION, PlayerInfo, Server, ServerEvent, ServerHandle,
+    dev_restart::Stopped,
 };
 use serde::Serialize;
 use tauri::{
@@ -15,11 +17,11 @@ use tauri::{
 };
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, broadcast::error::RecvError, oneshot},
+    sync::{Mutex, broadcast::error::RecvError, oneshot, watch},
 };
 use tracing::{info, warn};
 
-use crate::settings::ServerSettings;
+use crate::{plugins::PluginsView, settings::ServerSettings};
 
 /// 服务端状态变化时发给界面的事件名。
 const STATE_EVENT: &str = "bamboo://state";
@@ -30,7 +32,9 @@ struct RunningServer {
     address: SocketAddr,
     started_at_ms: u64,
     max_players: u32,
-    handle: ServerHandle,
+    /// 现在这一代服务端的句柄；插件开发重启在进程内换一代时更新。
+    /// The current server generation's handle, replaced by an in-process dev restart.
+    handle: watch::Receiver<ServerHandle>,
     stop: oneshot::Sender<()>,
     server_task: JoinHandle<()>,
     watcher_task: JoinHandle<()>,
@@ -122,16 +126,16 @@ impl ServerController {
         let config = settings.to_server_config(&files, &directory);
         let server =
             Server::new(listener, config).map_err(|error| format!("服务器配置无效：{error}"))?;
-        let handle = server.handle();
+        let (handles, handle) = watch::channel(server.handle());
 
         let (stop, stopped) = oneshot::channel::<()>();
         let exit_app = app.clone();
+        let rebuild = Rebuild {
+            settings: settings.clone(),
+            directory,
+        };
         let server_task = async_runtime::spawn(async move {
-            server
-                .run(async {
-                    let _ = stopped.await;
-                })
-                .await;
+            serve(server, stopped, handles, rebuild).await;
             // 服务端自己结束时没有人调用 `stop`，界面只能从这里知道。
             emit_state(&exit_app, &snapshot_of(None));
         });
@@ -161,7 +165,8 @@ impl ServerController {
         let running = self.running.lock().await.take();
         if let Some(server) = running {
             // 优雅停止期间留着句柄，供第二次按停止强制退出。
-            *self.force_handle.lock().await = Some(server.handle.clone());
+            let handle = server.handle.borrow().clone();
+            *self.force_handle.lock().await = Some(handle);
             server.watcher_task.abort();
             // 接收端已经结束时发送会失败，那也正是我们要的结果。
             let _ = server.stop.send(());
@@ -201,10 +206,110 @@ impl ServerController {
             return Err("服务器没有在运行，命令发不出去".to_owned());
         };
         info!("> {command}");
-        if server.handle.console_command(command) {
+        if server.handle.borrow().console_command(command) {
             Ok(())
         } else {
             Err("服务器正在停止，命令没有送到".to_owned())
+        }
+    }
+
+    /// 插件页的内容：运行时是服务端发现和装载的结果，没运行时只读扫描 `plugins/`。
+    ///
+    /// The plugin page: the server's discovery and load result while running, otherwise a
+    /// read-only scan of `plugins/`.
+    pub async fn plugins(&self, app: &AppHandle) -> Result<PluginsView, String> {
+        let directory = crate::settings::server_directory(app)?.join("plugins");
+        let running = self.running.lock().await;
+        Ok(match alive(&running) {
+            Some(server) => {
+                let handle = server.handle.borrow().clone();
+                PluginsView::new(
+                    true,
+                    handle.dev_restart_available(),
+                    &directory,
+                    handle.plugins(),
+                )
+            }
+            None => {
+                drop(running);
+                let scanned = async_runtime::spawn_blocking({
+                    let directory = directory.clone();
+                    move || mc_bamboo_server::scan_plugins(&directory)
+                })
+                .await
+                .map_err(|error| format!("扫描插件目录失败：{error}"))?;
+                PluginsView::new(false, false, &directory, scanned)
+            }
+        })
+    }
+
+    /// 插件开发重启：和在控制台输入 `plugins dev-restart` 同一条路。
+    /// A plugin dev restart: the same path as typing `plugins dev-restart` on the console.
+    pub async fn dev_restart(&self) -> Result<(), String> {
+        let running = self.running.lock().await;
+        let Some(server) = alive(&running) else {
+            return Err("服务器没有在运行".to_owned());
+        };
+        let handle = server.handle.borrow().clone();
+        if !handle.dev_restart_available() {
+            return Err("没有装上的插件，不需要开发重启".to_owned());
+        }
+        info!("> {}", mc_bamboo_server::dev_restart::COMMAND);
+        if handle.request_dev_restart() {
+            Ok(())
+        } else {
+            Err("服务器正在停止，开发重启没有送到".to_owned())
+        }
+    }
+}
+
+/// 进程内重起时重新组装配置要用的东西。 / What an in-process restart rebuilds the config from.
+struct Rebuild {
+    settings: ServerSettings,
+    directory: PathBuf,
+}
+
+/// 跑服务端；插件开发重启时在本进程里换一代：重读配置文件，监听套接字照用，库拷到新路径
+/// 再装（旧映像留在内存里，只限开发用）。
+///
+/// Run the server; on a plugin dev restart start a new generation in this process: reread
+/// the config files, keep the listener, and load fresh library copies (old images stay
+/// mapped; development only).
+async fn serve(
+    mut server: Server,
+    mut stopped: oneshot::Receiver<()>,
+    handles: watch::Sender<ServerHandle>,
+    rebuild: Rebuild,
+) {
+    loop {
+        let outcome = server
+            .run_until_stopped(async {
+                let _ = (&mut stopped).await;
+            })
+            .await;
+        let Stopped::DevRestart(restart) = outcome else {
+            return;
+        };
+        let files = match mc_bamboo_server::config_files::read(&rebuild.directory) {
+            Ok(files) => files,
+            Err(error) => {
+                warn!(%error, "plugin dev restart: cannot read the config files, stopping");
+                return;
+            }
+        };
+        let config = rebuild
+            .settings
+            .to_server_config(&files, &rebuild.directory);
+        match restart.into_server(config) {
+            Ok(next) => {
+                info!("plugin dev restart: the server restarted in this process");
+                handles.send_replace(next.handle());
+                server = next;
+            }
+            Err(error) => {
+                warn!(%error, "plugin dev restart: the new configuration is invalid, stopping");
+                return;
+            }
         }
     }
 }
@@ -217,7 +322,7 @@ fn snapshot_of(running: Option<&RunningServer>) -> ServerSnapshot {
         max_players: running.map(|server| server.max_players),
         players: running
             .map(|server| {
-                let mut players = server.handle.online_players();
+                let mut players = server.handle.borrow().online_players();
                 players.sort_by(|left, right| left.name.cmp(&right.name));
                 players.into_iter().map(PlayerView::from).collect()
             })
@@ -227,23 +332,49 @@ fn snapshot_of(running: Option<&RunningServer>) -> ServerSnapshot {
     }
 }
 
-/// 玩家进出时通知界面。界面自己持有快照，这里只推送变化后的玩家列表。
-async fn watch_events(app: AppHandle, handle: ServerHandle) {
-    let mut events = handle.subscribe();
+/// 玩家进出时通知界面。界面自己持有快照，这里只推送变化后的玩家列表。插件开发重启换了一代
+/// 服务端时改订新的那一代。
+///
+/// Tell the UI when players come and go; the UI keeps its own snapshot, so only the new
+/// player list is pushed. A dev restart's new server generation is subscribed to in turn.
+async fn watch_events(app: AppHandle, mut handles: watch::Receiver<ServerHandle>) {
     loop {
-        match events.recv().await {
-            Ok(ServerEvent::PlayerJoined(_) | ServerEvent::PlayerLeft(_)) => {}
-            // 落后时直接重新读取完整列表，不需要补齐漏掉的事件。
-            Err(RecvError::Lagged(_)) => {}
-            Err(RecvError::Closed) => return,
+        let mut events = handles.borrow_and_update().subscribe();
+        loop {
+            tokio::select! {
+                changed = handles.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    emit_players(&app, &handles.borrow());
+                    break;
+                }
+                event = events.recv() => match event {
+                    Ok(ServerEvent::PlayerJoined(_) | ServerEvent::PlayerLeft(_)) => {}
+                    // 落后时直接重新读取完整列表，不需要补齐漏掉的事件。
+                    Err(RecvError::Lagged(_)) => {}
+                    // 这一代结束了：等下一代，或者服务端任务结束。
+                    // This generation ended: wait for the next one or for the server task.
+                    Err(RecvError::Closed) => {
+                        if handles.changed().await.is_err() {
+                            return;
+                        }
+                        emit_players(&app, &handles.borrow());
+                        break;
+                    }
+                },
+            }
+            emit_players(&app, &handles.borrow());
         }
+    }
+}
 
-        let mut players = handle.online_players();
-        players.sort_by(|left, right| left.name.cmp(&right.name));
-        let players: Vec<PlayerView> = players.into_iter().map(PlayerView::from).collect();
-        if let Err(error) = app.emit(PLAYERS_EVENT, players) {
-            warn!(%error, "failed to send the player list to the window");
-        }
+fn emit_players(app: &AppHandle, handle: &ServerHandle) {
+    let mut players = handle.online_players();
+    players.sort_by(|left, right| left.name.cmp(&right.name));
+    let players: Vec<PlayerView> = players.into_iter().map(PlayerView::from).collect();
+    if let Err(error) = app.emit(PLAYERS_EVENT, players) {
+        warn!(%error, "failed to send the player list to the window");
     }
 }
 
@@ -275,7 +406,7 @@ mod tests {
             address,
             started_at_ms: 0,
             max_players: 20,
-            handle: server.handle(),
+            handle: watch::channel(server.handle()).1,
             stop: oneshot::channel().0,
             server_task,
             watcher_task: async_runtime::spawn(async {}),

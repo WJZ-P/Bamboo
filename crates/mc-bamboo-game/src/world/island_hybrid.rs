@@ -509,6 +509,16 @@ impl World {
             // 控制台没有岛，在主控上执行，别的岛上的玩家借到家岛上（计划 4.4）。
             // A console line read by the connection layer runs here with the
             // server-console source, on the master with every player borrowed (plan 4.4).
+            // 开发重启只认服务器控制台：RCON、玩家和命令方块都不走这里。
+            // Dev restart is for the server console only: not RCON, players or command blocks.
+            Inbound::ConsoleCommand(line)
+                if self.plugins.is_some()
+                    && self.master.dev_restart.is_some()
+                    && crate::dev_restart::is_command(&line) =>
+            {
+                self.request_dev_restart();
+                Ok(())
+            }
             command @ (Inbound::ConsoleCommand(_) | Inbound::RconCommand(..)) => {
                 if !self.islands.all_parked() {
                     return wait(command);

@@ -1,0 +1,242 @@
+//! 插件页的数据：运行时读服务端的快照，没运行时只读扫描 `plugins/` 目录。
+//!
+//! The plugin page's data: the server's snapshot while running, otherwise a read-only
+//! scan of the `plugins/` directory.
+
+use std::path::Path;
+
+use mc_bamboo_server::{PluginInfo, PluginSource, PluginState, SkipReason};
+use serde::Serialize;
+
+/// 插件从哪里来。 / Where a plugin came from.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceView {
+    /// `directory` 或 `archive`。 / `directory` or `archive`.
+    kind: &'static str,
+    path: String,
+    /// zip 选中的目标三元组。 / The target triple chosen from a zip.
+    target: Option<&'static str>,
+}
+
+/// 界面显示用的一个插件。 / One plugin as shown by the UI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginView {
+    id: String,
+    name: String,
+    version: String,
+    description: String,
+    authors: Vec<String>,
+    abi: String,
+    source: SourceView,
+    /// `enabled`、`disabled`、`skipped` 或 `ready`（没运行时扫描到、启动时会装）。
+    /// `enabled`, `disabled`, `skipped` or `ready` (scanned while stopped).
+    state: &'static str,
+    /// 跳过的原因分类，见 [`SkipReason`]。 / The skip category, see [`SkipReason`].
+    reason: Option<&'static str>,
+    /// 被跳过或被禁用的具体说明。 / Details of a skip or a disable.
+    detail: Option<String>,
+    commands: Vec<String>,
+    permissions: Vec<String>,
+    /// 登记的插件消息通道。 / Registered plugin message channels.
+    channels: Vec<String>,
+    /// 随插件的数据包 id。 / The bundled data pack id.
+    datapack: Option<String>,
+    /// 回调累计耗时的估算（纳秒），见 [`PluginInfo::callback_nanos`]。
+    /// Estimated cumulative callback time, see [`PluginInfo::callback_nanos`].
+    callback_nanos: u64,
+    /// 回调次数，精确值。 / Number of callbacks, exact.
+    callback_calls: u64,
+    /// `run_async` 任务的耗时估算。 / Estimated `run_async` task time.
+    async_nanos: u64,
+    /// `run_async` 任务的次数。 / Number of `run_async` tasks.
+    async_calls: u64,
+}
+
+/// 插件页一次拿到的全部内容。 / Everything the plugin page reads at once.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginsView {
+    /// 服务器在运行：列表是装载的结果；否则是只读扫描。
+    /// The server is running: the list is the load result; otherwise a read-only scan.
+    running: bool,
+    /// 这次运行能做开发重启。 / This run can do a dev restart.
+    dev_restart: bool,
+    directory: String,
+    plugins: Vec<PluginView>,
+}
+
+impl PluginsView {
+    pub fn new(
+        running: bool,
+        dev_restart: bool,
+        directory: &Path,
+        plugins: Vec<PluginInfo>,
+    ) -> Self {
+        Self {
+            running,
+            dev_restart,
+            directory: directory.display().to_string(),
+            plugins: plugins.into_iter().map(PluginView::from).collect(),
+        }
+    }
+}
+
+fn reason_code(reason: SkipReason) -> &'static str {
+    match reason {
+        SkipReason::Manifest => "manifest",
+        SkipReason::DuplicateId => "duplicateId",
+        SkipReason::Abi => "abi",
+        SkipReason::MissingLibrary => "missingLibrary",
+        SkipReason::Dependency => "dependency",
+        SkipReason::Cycle => "cycle",
+        SkipReason::LoadFailed => "loadFailed",
+    }
+}
+
+impl From<PluginInfo> for PluginView {
+    fn from(info: PluginInfo) -> Self {
+        let source = match &info.source {
+            PluginSource::Directory { path } => SourceView {
+                kind: "directory",
+                path: path.display().to_string(),
+                target: None,
+            },
+            PluginSource::Archive { path, target } => SourceView {
+                kind: "archive",
+                path: path.display().to_string(),
+                target: Some(target),
+            },
+        };
+        let (state, reason, detail) = match info.state {
+            PluginState::Enabled => ("enabled", None, None),
+            PluginState::Ready => ("ready", None, None),
+            PluginState::Disabled { reason } => ("disabled", None, Some(reason)),
+            PluginState::Skipped { reason, detail } => {
+                ("skipped", Some(reason_code(reason)), Some(detail))
+            }
+        };
+        Self {
+            id: info.id,
+            name: info.name,
+            version: info.version,
+            description: info.description,
+            authors: info.authors,
+            abi: info.abi,
+            source,
+            state,
+            reason,
+            detail,
+            commands: info.commands,
+            permissions: info.permissions,
+            channels: info.channels,
+            datapack: info.datapack,
+            callback_nanos: info.callback_nanos,
+            callback_calls: info.callback_calls,
+            async_nanos: info.async_nanos,
+            async_calls: info.async_calls,
+        }
+    }
+}
+
+/// 用系统的文件管理器打开目录，不存在就先建好。
+/// Open a directory in the system file manager, creating it first.
+pub fn open_directory(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|error| format!("创建插件目录失败：{error}"))?;
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut child = std::process::Command::new(program)
+        .arg(path)
+        .spawn()
+        .map_err(|error| format!("打不开插件目录：{error}"))?;
+    // 文件管理器自己会退出，收一下它的退出状态，不留僵尸进程。
+    // The file manager exits on its own; reap it so no zombie is left.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn info(state: PluginState, source: PluginSource) -> PluginInfo {
+        PluginInfo {
+            id: "demo".into(),
+            name: "Demo".into(),
+            version: "1.2.0".into(),
+            description: String::new(),
+            authors: vec!["A".into()],
+            abi: "1.1".into(),
+            source,
+            state,
+            commands: vec!["demo".into()],
+            permissions: vec!["demo.use".into()],
+            channels: vec!["demo:sync".into()],
+            datapack: Some("plugin/demo".into()),
+            callback_nanos: 1_500,
+            callback_calls: 3,
+            async_nanos: 64_000,
+            async_calls: 2,
+        }
+    }
+
+    #[test]
+    fn views_spell_states_and_reasons_for_the_page() {
+        let dir = PathBuf::from("/srv/plugins/demo");
+        let view = serde_json::to_value(PluginView::from(info(
+            PluginState::Skipped {
+                reason: SkipReason::MissingLibrary,
+                detail: "missing library".into(),
+            },
+            PluginSource::Archive {
+                path: dir.with_extension("zip"),
+                target: "x86_64-unknown-linux-gnu",
+            },
+        )))
+        .unwrap();
+        assert_eq!(view["state"], "skipped");
+        assert_eq!(view["reason"], "missingLibrary");
+        assert_eq!(view["detail"], "missing library");
+        assert_eq!(view["source"]["kind"], "archive");
+        assert_eq!(view["source"]["target"], "x86_64-unknown-linux-gnu");
+        assert_eq!(view["callbackNanos"], 1_500);
+        assert_eq!(view["channels"][0], "demo:sync");
+        assert_eq!(view["datapack"], "plugin/demo");
+        assert_eq!(view["asyncNanos"], 64_000);
+        assert_eq!(view["asyncCalls"], 2);
+
+        let view = serde_json::to_value(PluginView::from(info(
+            PluginState::Disabled {
+                reason: "on_enable returned 1".into(),
+            },
+            PluginSource::Directory { path: dir },
+        )))
+        .unwrap();
+        assert_eq!(view["state"], "disabled");
+        assert!(view["reason"].is_null());
+        assert_eq!(view["detail"], "on_enable returned 1");
+        assert_eq!(view["source"]["kind"], "directory");
+        assert!(view["source"]["target"].is_null());
+
+        let all = serde_json::to_value(PluginsView::new(
+            false,
+            false,
+            Path::new("/srv/plugins"),
+            Vec::new(),
+        ))
+        .unwrap();
+        assert_eq!(all["running"], false);
+        assert_eq!(all["devRestart"], false);
+        assert_eq!(all["plugins"], serde_json::json!([]));
+    }
+}

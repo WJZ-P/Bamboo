@@ -73,7 +73,7 @@ async fn run(directory: &Path, address_override: Option<String>) -> Result<(), B
             format!("{host}:{}", files.official.server_port)
         }
     };
-    let listener = TcpListener::bind(&address).await?;
+    let listener: TcpListener = mc_bamboo_server::dev_restart::inherited_or_bind(&address).await?;
     let config = files.to_server_config(directory);
     info!(
         "Bamboo is listening on {} for Minecraft {GAME_VERSION}; world directory {}",

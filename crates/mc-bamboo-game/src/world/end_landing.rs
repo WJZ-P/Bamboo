@@ -207,6 +207,13 @@ impl EndCredits {
         }
     }
 
+    /// 开发重启时把看片尾的人也转走。 / Transfer players in the credits on a dev restart.
+    pub(crate) fn transfer_all(&mut self, host: &str, port: u16) {
+        for entry in self.players.values_mut() {
+            entry.carrier.region.links.transfer_all(host, port);
+        }
+    }
+
     /// 这名玩家在看片尾。
     ///
     /// Whether this player is watching the credits.

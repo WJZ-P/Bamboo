@@ -339,6 +339,10 @@ pub struct WorldConfig {
     /// What the `server_data` packet carries on join; `None` (the embedded default)
     /// sends no such packet.
     pub server_data: Option<JoinServerData>,
+    /// 插件开发重启的连线；`None`（缺省）时没有开发重启命令。
+    ///
+    /// The plugin dev restart link; `None` (the default) leaves no dev restart command.
+    pub dev_restart: Option<crate::dev_restart::DevRestartLink>,
 }
 
 /// 官方 `ServerPlayer.sendServerStatus`：`placeNewPlayer` 在传送之后、玩家名单之前发
@@ -419,6 +423,7 @@ impl Default for WorldConfig {
             properties: crate::server_properties::ServerProperties::default(),
             bench: None,
             server_data: None,
+            dev_restart: None,
         }
     }
 }
@@ -750,6 +755,10 @@ pub(crate) struct Master {
     /// (break-it checks, see `world/dimension_tests.rs`).
     #[cfg(test)]
     pub(crate) dim_break: Option<dimensions::DimBreak>,
+    /// 服务端给的开发重启连线；只在发现了插件时有。 / The server's dev restart link, with plugins only.
+    pub(crate) dev_restart: Option<crate::dev_restart::DevRestartLink>,
+    /// 这次关服是开发重启。 / This shutdown is a dev restart.
+    pub(crate) dev_restarting: bool,
 }
 
 /// 一次 `/save-all` 还在等的 IO 栅栏：每个接了磁盘的维度各一道，全部回执才发消息。
@@ -1122,6 +1131,8 @@ impl World {
                 sleep_break_late: false,
                 #[cfg(test)]
                 dim_break: None,
+                dev_restart: config.dev_restart.clone(),
+                dev_restarting: false,
             },
             islands: {
                 let budget = MailBudget {
@@ -5459,8 +5470,14 @@ impl World {
         if self.hybrid() {
             self.flush_held_writes(true);
         }
+        let dev_restart = self.master.dev_restarting;
         if let Some(session) = self.plugins.clone() {
             self.plugin_suggestions = None;
+            // 开发重启：放好标记，下面逆序的 on_disable 里插件顺带存状态。
+            // Dev restart: drop the marker so the reverse on_disable calls below save state.
+            if dev_restart && let Err(error) = session.hooks.prepare_dev_restart() {
+                warn!(%error, "cannot prepare plugin dev state; plugins restart without it");
+            }
             crate::plugin::world_events::save(
                 &mut self.master.global,
                 mc_bamboo_plugin::abi::SAVE_SHUTDOWN,
@@ -5520,12 +5537,55 @@ impl World {
                 .sum::<u64>(),
             "chunk codec time and IO failures on this run"
         );
+        if dev_restart {
+            self.leave_for_dev_restart();
+            return ControlFlow::Break(());
+        }
         let reason = Component::translate(SERVER_SHUTDOWN, []);
         for island in self.islands.parked_mut() {
             island.region.links.kick_all(&reason);
         }
         self.master.dim_transits.credits.kick_all(&reason);
         ControlFlow::Break(())
+    }
+
+    /// 控制台要求开发重启：照常走关服流程，只是插件存状态、玩家转服或附提示踢出。
+    ///
+    /// The console asked for a dev restart: shut down as usual, except that plugins save
+    /// their state and players are transferred or kicked with a hint.
+    pub(crate) fn request_dev_restart(&mut self) {
+        let Some(link) = &self.master.dev_restart else {
+            return;
+        };
+        if !self.master.dev_restarting {
+            info!("plugin dev restart: saving plugin state and restarting the server");
+            link.request();
+            self.master.dev_restarting = true;
+            self.master.global.admin.stop_requested = true;
+        }
+    }
+
+    /// 开发重启的最后一步：能转服就让客户端连回同一地址，不能就踢出附提示。
+    ///
+    /// The last step of a dev restart: send clients back to the same address when a
+    /// transfer is possible, otherwise kick them with a hint.
+    fn leave_for_dev_restart(&mut self) {
+        let link = self.master.dev_restart.clone();
+        match link.as_ref().and_then(|link| link.transfer()) {
+            Some((host, port)) => {
+                for island in self.islands.parked_mut() {
+                    island.region.links.transfer_all(host, port);
+                }
+                self.master.dim_transits.credits.transfer_all(host, port);
+            }
+            None => {
+                let reason = Component::text(crate::dev_restart::KICK_HINT);
+                for island in self.islands.parked_mut() {
+                    island.region.links.kick_all(&reason);
+                }
+                self.master.dim_transits.credits.kick_all(&reason);
+            }
+        }
     }
 
     /// 关服时岛卡在 tick 线程上回不来：不再等它（岛的实施计划第 6 节第 7 步）。

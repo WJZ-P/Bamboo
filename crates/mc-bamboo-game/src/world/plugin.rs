@@ -491,6 +491,10 @@ mod boss_tests;
 mod permission_tests;
 
 #[cfg(test)]
+#[path = "plugin/dev_restart_tests.rs"]
+mod dev_restart_tests;
+
+#[cfg(test)]
 #[path = "plugin/console_tests.rs"]
 mod console_tests;
 

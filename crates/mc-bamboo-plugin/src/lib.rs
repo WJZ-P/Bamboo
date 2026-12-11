@@ -6,13 +6,17 @@ mod logging;
 mod manifest;
 mod network;
 mod noop;
+mod report;
 mod runtime;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
     spawn_veto_noop,
 };
+pub use report::{PluginInfo, PluginSource, PluginState, Report, SkipReason};
+mod dev;
 mod permissions;
+pub use dev::{DEV_STATE_DIR, DEV_STATE_MARKER};
 pub use permissions::valid_permission_key;
 pub use runtime::TicketChange;
 pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
@@ -21,10 +25,10 @@ pub use mc_bamboo_plugin_abi as abi;
 use std::{
     cell::RefCell,
     mem::ManuallyDrop,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 use tracing::error;
@@ -55,11 +59,64 @@ pub struct Plugin {
     extracted_pack: Option<Arc<tempfile::TempDir>>,
     id: String,
     disabled: AtomicBool,
+    /// 第一次出错的回调和状态码，只在出错时分配。 / First failure, allocated only on error.
+    failure: OnceLock<String>,
     next_ticket: std::sync::atomic::AtomicU64,
-    active: [AtomicUsize; runtime::CALLBACK_COUNT],
+    slots: [Slot; runtime::CALLBACK_COUNT],
+    abi_minor: u16,
     logs: &'static logging::LogSites,
     enable: abi::LifecycleFn,
     disable: abi::LifecycleFn,
+}
+
+/// 回调耗时每多少次抽一次。 / One timed callback in this many.
+pub const TIMING_SAMPLE: u64 = 32;
+
+/// 一种回调的在途数、次数和抽中的耗时。进回调时本来就要写在途数，次数和它在同一个对齐的
+/// 32 字节块里，不多碰别的缓存行；块不跨行，和 `disabled` 这类每次都读的字段也不在一行。
+/// 次数那一次 `fetch_add` 的返回值就是抽样序号，不另设计数器。
+///
+/// One callback kind's in-flight count, call count and sampled time. Entering a callback
+/// already writes the in-flight count; the call count sits in the same aligned 32-byte
+/// block, so no other cache line is touched, the block never straddles a line, and it
+/// never shares one with read-every-time fields such as `disabled`. The value returned by
+/// the count's `fetch_add` is the sample sequence; there is no separate counter.
+#[derive(Default)]
+#[repr(align(32))]
+struct Slot {
+    active: AtomicUsize,
+    calls: AtomicU64,
+    /// 抽中的回调自身耗时之和（纳秒）。 / Sum of sampled exclusive nanoseconds.
+    sampled: AtomicU64,
+}
+
+impl Slot {
+    /// 记一次回调，返回这一次要不要计时。 / Count one callback; whether to time it.
+    fn count(&self) -> bool {
+        self.calls
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(TIMING_SAMPLE)
+    }
+
+    fn sample(&self, nanos: u64) {
+        self.sampled.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    fn timing(&self) -> (u64, u64) {
+        (
+            self.sampled
+                .load(Ordering::Relaxed)
+                .saturating_mul(TIMING_SAMPLE),
+            self.calls.load(Ordering::Relaxed),
+        )
+    }
+}
+
+fn add((nanos, calls): (u64, u64), (more_nanos, more_calls): (u64, u64)) -> (u64, u64) {
+    (
+        nanos.saturating_add(more_nanos),
+        calls.saturating_add(more_calls),
+    )
 }
 
 impl Plugin {
@@ -72,6 +129,37 @@ impl Plugin {
         self.disabled.load(Ordering::Acquire)
     }
 
+    /// 描述符声明的 ABI 小版本。 / The descriptor's ABI minor version.
+    pub fn abi_minor(&self) -> u16 {
+        self.abi_minor
+    }
+
+    /// 禁用它的那次回调失败。 / The callback failure that disabled the plugin.
+    pub fn failure(&self) -> Option<String> {
+        self.failure.get().cloned()
+    }
+
+    /// 回调累计耗时的估算（纳秒，不含嵌套进别的插件的部分）和精确的次数，不含
+    /// `run_async` 任务（见 [`Self::async_timing`]）。每种回调每 [`TIMING_SAMPLE`] 次计一次
+    /// 时，耗时按抽到的乘 [`TIMING_SAMPLE`] 估算。
+    ///
+    /// Estimated cumulative exclusive callback nanoseconds and the exact call count,
+    /// excluding `run_async` tasks (see [`Self::async_timing`]). One callback of each kind
+    /// in [`TIMING_SAMPLE`] is timed; the time is the sampled sum times [`TIMING_SAMPLE`].
+    pub fn timing(&self) -> (u64, u64) {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter(|&(kind, _)| kind != runtime::ASYNC)
+            .fold((0, 0), |total, (_, slot)| add(total, slot.timing()))
+    }
+
+    /// `run_async` 任务的耗时估算和精确次数，抽样同 [`Self::timing`]。
+    /// Estimated time and exact count of `run_async` tasks, sampled as in [`Self::timing`].
+    pub fn async_timing(&self) -> (u64, u64) {
+        self.slots[runtime::ASYNC].timing()
+    }
+
     /// 当前插件随附的数据包目录。 / Directory containing this plugin's bundled data pack.
     pub fn datapack(&self) -> &Path {
         self.extracted_pack
@@ -82,7 +170,15 @@ impl Plugin {
     fn result(&self, callback: &str, status: abi::Status) {
         if status != abi::Status::OK {
             self.disabled.store(true, Ordering::Release);
-            error!(plugin = %self.id, callback, status = status.0, panicked = (status == abi::Status::PANICKED), "plugin callback failed");
+            let panicked = status == abi::Status::PANICKED;
+            self.failure.get_or_init(|| {
+                if panicked {
+                    format!("{callback} panicked")
+                } else {
+                    format!("{callback} returned status {}", status.0)
+                }
+            });
+            error!(plugin = %self.id, callback, status = status.0, panicked, "plugin callback failed");
         }
     }
 }
@@ -312,9 +408,46 @@ pub struct Loader {
     trees: Vec<CommandTree>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
+    directory: Option<PathBuf>,
+}
+
+/// 装载被拒的原因。 / Why loading was refused.
+struct Refusal {
+    abi: bool,
+    message: String,
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self {
+            abi: false,
+            message,
+        }
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+/// 一个插件登记的命令、权限和通道名，给状态快照。 / Names one plugin registered, for snapshots.
+struct Registered {
+    commands: Vec<String>,
+    permissions: Vec<String>,
+    channels: Vec<String>,
 }
 
 impl Loader {
+    /// 指定插件所在的 `plugins/` 目录，开发重启的状态目录建在它下面。动态发现自动设置；
+    /// 静态登记的测试要试开发重启时手动设。
+    /// Set the `plugins/` directory holding the dev restart state. Discovery sets it;
+    /// statically registered tests set it to exercise a dev restart.
+    pub fn set_directory(&mut self, plugins: &Path) {
+        self.directory = Some(plugins.to_owned());
+    }
+
     /// 使用同一个登记过程装载一个静态或动态描述符。
     /// Load one static or dynamic descriptor through the same registration path.
     ///
@@ -329,6 +462,8 @@ impl Loader {
         ptr: *const abi::PluginDescriptor,
     ) -> Result<(), String> {
         unsafe { self.register_package(id, dir, ptr, None) }
+            .map(drop)
+            .map_err(|refusal| refusal.message)
     }
 
     unsafe fn register_package(
@@ -337,9 +472,9 @@ impl Loader {
         dir: &Path,
         ptr: *const abi::PluginDescriptor,
         extracted_pack: Option<Arc<tempfile::TempDir>>,
-    ) -> Result<(), String> {
+    ) -> Result<Registered, Refusal> {
         if !manifest::valid_id(id) || self.plugins.iter().any(|p| p.id == id) {
-            return Err(format!("invalid or duplicate plugin id: {id}"));
+            return Err(format!("invalid or duplicate plugin id: {id}").into());
         }
         let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
         let dir = dir.to_str().ok_or("plugin directory is not valid UTF-8")?;
@@ -351,11 +486,14 @@ impl Loader {
         }
         let (major, minor) = unsafe { ((*ptr).abi_major, (*ptr).abi_minor) };
         if major != abi::ABI_MAJOR || !abi::supports_minor(abi::ABI_MINOR, minor) {
-            return Err(format!(
-                "plugin ABI {major}.{minor} does not match host {}.{}",
-                abi::ABI_MAJOR,
-                abi::ABI_MINOR
-            ));
+            return Err(Refusal {
+                abi: true,
+                message: format!(
+                    "plugin ABI {major}.{minor} does not match host {}.{}",
+                    abi::ABI_MAJOR,
+                    abi::ABI_MINOR
+                ),
+            });
         }
         let load = unsafe { (*ptr).on_load }.ok_or("missing on_load")?;
         let enable = unsafe { (*ptr).on_enable }.ok_or("missing on_enable")?;
@@ -366,8 +504,10 @@ impl Loader {
             extracted_pack,
             logs: logging::LogSites::for_id(id),
             disabled: AtomicBool::new(false),
+            failure: OnceLock::new(),
             next_ticket: std::sync::atomic::AtomicU64::new(0),
-            active: std::array::from_fn(|_| AtomicUsize::new(0)),
+            slots: std::array::from_fn(|_| Slot::default()),
+            abi_minor: minor,
             enable,
             disable,
         });
@@ -389,8 +529,18 @@ impl Loader {
         };
         let (status, frame) = invoke(frame, || unsafe { load(&HOST, &info) });
         if status != abi::Status::OK {
-            return Err(format!("on_load returned {}", status.0));
+            return Err(format!("on_load returned {}", status.0).into());
         }
+        let registered = Registered {
+            commands: frame
+                .commands
+                .iter()
+                .map(|c| c.name.clone())
+                .chain(frame.trees.iter().map(|t| t.nodes[0].name.clone()))
+                .collect(),
+            permissions: frame.permissions.keys().cloned().collect(),
+            channels: frame.channels.clone(),
+        };
         self.channels.install(frame.index, frame.channels);
         for (node, level) in frame.permissions {
             match self.permissions.entry(node) {
@@ -413,14 +563,18 @@ impl Loader {
         self.trees.extend(frame.trees);
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
-        Ok(())
+        Ok(registered)
     }
 
-    fn open(&mut self, candidate: &manifest::Candidate) -> Result<(), String> {
+    fn open(
+        &mut self,
+        candidate: &manifest::Candidate,
+        library: &Path,
+    ) -> Result<Registered, Refusal> {
         // 即使入口被拒绝，库的初始化器也可能已登记线程局部析构。
         // Even a rejected entry's library initializer may have registered thread-local destructors.
         let lib = ManuallyDrop::new(
-            unsafe { libloading::Library::new(&candidate.library) }.map_err(|e| e.to_string())?,
+            unsafe { libloading::Library::new(library) }.map_err(|e| e.to_string())?,
         );
         let entry =
             unsafe { lib.get::<abi::EntryFn>(b"bamboo_plugin_v1\0") }.map_err(|e| e.to_string())?;
@@ -466,6 +620,7 @@ impl Loader {
                 enabled: AtomicBool::new(false),
                 stopped: AtomicBool::new(false),
                 ready: AtomicBool::new(false),
+                directory: self.directory,
             }),
             parity: false,
             #[cfg(feature = "test-observer")]
@@ -477,25 +632,146 @@ impl Loader {
 /// 扫描指定的 plugins 目录，在调用线程装载、登记后冻结。
 /// Discover, load and freeze plugins on the calling thread.
 pub fn discover(directory: &Path) -> Option<HookTable> {
-    let candidates = manifest::discover(directory);
-    if candidates.is_empty() {
-        return None;
+    discover_all(directory).hooks
+}
+
+/// 一次发现的结果。 / The result of one discovery.
+pub struct Discovery {
+    /// 至少装上一个插件时的冻结表。 / The frozen table when any plugin loaded.
+    pub hooks: Option<HookTable>,
+    /// `plugins/` 里有包（装上或跳过）时的报告。 / The report when `plugins/` held any package.
+    pub report: Option<Report>,
+}
+
+/// 同 [`discover`]，另外给出每个包的报告。`plugins/` 不存在、为空或没有任何清单时两项都是
+/// `None`，不分配。
+/// Like [`discover`], also reporting every package; both are `None` without packages.
+pub fn discover_all(directory: &Path) -> Discovery {
+    discover_with(directory, false)
+}
+
+/// 开发重启在同一进程里重新装载：每个库先拷到新路径再打开，改过的代码才会生效；旧映像留在
+/// 内存里（泄漏），只限开发用。
+/// Reload within one process for a dev restart: every library is copied to a fresh path so
+/// changed code takes effect. The old images stay mapped (a leak); for development only.
+pub fn discover_fresh(directory: &Path) -> Discovery {
+    discover_with(directory, true)
+}
+
+fn discover_with(directory: &Path, fresh: bool) -> Discovery {
+    let manifest::Found {
+        candidates,
+        skipped,
+    } = manifest::find(directory, false);
+    if candidates.is_empty() && skipped.is_empty() {
+        return Discovery {
+            hooks: None,
+            report: None,
+        };
     }
+    let copies = fresh.then(|| dev::Copies::new(directory));
+    let carried = dev::State::open(directory);
     let mut loader = Loader::default();
+    loader.set_directory(directory);
+    let mut entries = Vec::with_capacity(candidates.len() + skipped.len());
     for candidate in candidates {
         let id = &candidate.manifest.id;
-        if let Some(dep) = candidate
+        let mut info = report::PluginInfo::from_manifest(
+            Some(&candidate.manifest),
+            id,
+            candidate.source.clone(),
+            PluginState::Enabled,
+        )
+        .with_pack(candidate.has_pack);
+        let loaded = if let Some(dep) = candidate
             .manifest
             .dependencies
             .keys()
             .find(|dep| !loader.plugins.iter().any(|p| &p.id == *dep))
         {
             error!(plugin = %id, dependency = %dep, "required plugin did not load");
-        } else if let Err(reason) = loader.open(&candidate) {
-            error!(plugin = %id, %reason, "cannot load plugin");
-        }
+            Err((
+                SkipReason::Dependency,
+                format!("required plugin {dep} did not load"),
+            ))
+        } else {
+            let library = match &copies {
+                Some(copies) => copies.copy(&candidate),
+                None => Ok(candidate.library.clone()),
+            };
+            library
+                .map_err(Refusal::from)
+                .and_then(|library| loader.open(&candidate, &library))
+                .map_err(|refusal| {
+                    error!(plugin = %id, reason = %refusal.message, "cannot load plugin");
+                    let kind = if refusal.abi {
+                        SkipReason::Abi
+                    } else {
+                        SkipReason::LoadFailed
+                    };
+                    (kind, refusal.message)
+                })
+        };
+        let live = match loaded {
+            Ok(registered) => {
+                let plugin = loader.plugins.last().expect("刚装上的插件");
+                info.abi = format!("{}.{}", abi::ABI_MAJOR, plugin.abi_minor);
+                info.commands = registered.commands;
+                info.permissions = registered.permissions;
+                info.channels = registered.channels;
+                carried.consumed(id);
+                Some(Arc::clone(plugin))
+            }
+            Err((reason, detail)) => {
+                // 没装上的插件不提供数据包。 / A plugin that did not load provides no pack.
+                info.datapack = None;
+                info.state = PluginState::Skipped { reason, detail };
+                None
+            }
+        };
+        entries.push(report::Entry { info, live });
     }
-    loader.freeze()
+    carried.finish();
+    let mut skipped: Vec<_> = skipped.iter().map(manifest::Skipped::info).collect();
+    skipped.sort_by(|a, b| a.id.cmp(&b.id));
+    entries.extend(
+        skipped
+            .into_iter()
+            .map(|info| report::Entry { info, live: None }),
+    );
+    Discovery {
+        hooks: loader.freeze(),
+        report: Some(Report {
+            entries: entries.into_boxed_slice(),
+        }),
+    }
+}
+
+/// 只读扫描 `plugins/`：解析清单、检查依赖和当前平台的库，不装载、不解压、不写文件。
+/// 服务器没在运行时给桌面端看。
+/// Read-only scan of `plugins/`: parse manifests, check dependencies and libraries without
+/// loading, extracting or writing anything. For the desktop while the server is stopped.
+pub fn scan(directory: &Path) -> Vec<PluginInfo> {
+    let manifest::Found {
+        candidates,
+        skipped,
+    } = manifest::find(directory, true);
+    let mut infos: Vec<_> = candidates
+        .into_iter()
+        .map(|c| {
+            PluginInfo::from_manifest(
+                Some(&c.manifest),
+                &c.manifest.id,
+                c.source,
+                PluginState::Ready,
+            )
+            .with_pack(c.has_pack)
+        })
+        .collect();
+    let mut rest: Vec<_> = skipped.iter().map(manifest::Skipped::info).collect();
+    rest.sort_by(|a, b| a.id.cmp(&b.id));
+    infos.extend(rest);
+    infos
 }
 
 /// 成功装载的插件与不可变监听登记。 / Loaded plugins and immutable registrations.
@@ -521,6 +797,8 @@ struct Frozen {
     enabled: AtomicBool,
     stopped: AtomicBool,
     ready: AtomicBool,
+    /// 动态发现时的 `plugins/` 目录；静态登记没有。 / `plugins/` of a dynamic discovery.
+    directory: Option<PathBuf>,
 }
 
 #[cfg(feature = "test-observer")]

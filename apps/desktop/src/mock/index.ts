@@ -10,7 +10,8 @@
  * - `flood=200`：每秒额外灌这么多行日志，用来压虚拟滚动；
  * - `loglevel=trace`：开场的日志级别，带上 DEBUG / TRACE 行；
  * - `fail=1`：点启动会失败，用来看错误提示；
- * - `quiet=1`：不自动进出玩家、不刷日志，截图时画面稳定。
+ * - `quiet=1`：不自动进出玩家、不刷日志，截图时画面稳定；
+ * - `plugins=0`：`plugins/` 目录是空的。
  *
  * A fake backend for previewing in a plain browser. `main.tsx` loads it only in
  * development and only outside Tauri, so it never reaches the production bundle.
@@ -27,6 +28,7 @@ import type {
   ServerSettings,
   ServerSnapshot,
 } from "../api/bamboo";
+import { pluginsView, tickPlugins } from "./plugins";
 
 const GAME_VERSION = "26.3";
 const PROTOCOL_VERSION = 777;
@@ -134,6 +136,8 @@ let pendingLogs: LogLine[] = [];
 const recentMetrics: MetricsSample[] = [];
 let cpu = 0.4;
 let memory = 96 * MIB;
+/** 开发重启的次数，演示数据里 greeter 的版本号跟着变，看得出「新代码生效」。 */
+let generation = 0;
 
 const snapshot = (): ServerSnapshot => ({
   running,
@@ -290,6 +294,35 @@ function sample(timestampMs: number): MetricsSample {
   };
 }
 
+/** 插件开发重启：照真实后端的日志走一遍，在线玩家被踢出附提示（演示里没开转服）。 */
+function devRestart(echo = true) {
+  if (!running) {
+    throw "服务器没有在运行";
+  }
+  if (echo) {
+    log("INFO", "bamboo_desktop::controller", "> plugins dev-restart");
+  }
+  log("INFO", "mc_bamboo_game::world", "plugin dev restart: saving plugin state and restarting the server");
+  for (const id of ["economy", "greeter"]) {
+    log("INFO", `plugin::${id}`, `${id} disabled`);
+  }
+  log("INFO", "mc_bamboo_world::save", "Saving the world: 3 dimensions, 96 dirty chunks");
+  for (const player of [...players]) {
+    log("INFO", "mc_bamboo_server::players", `${player.name} lost connection: The server is restarting to reload its plugins.`);
+  }
+  players = [];
+  void emit("bamboo://players", players);
+  window.setTimeout(() => {
+    generation += 1;
+    log("INFO", "bamboo_desktop::controller", "plugin dev restart: the server restarted in this process");
+    for (const id of ["greeter", "economy"]) {
+      log("INFO", `plugin::${id}`, `${id} enabled`);
+    }
+    log("ERROR", "mc_bamboo_plugin", "plugin callback failed plugin=shops callback=on_enable panicked=true");
+  }, 1200);
+  return null;
+}
+
 /** 控制台命令：照真实后端先回显一行，再仿几条常用命令的输出。 */
 function runCommand(line: string) {
   if (!running) {
@@ -328,6 +361,13 @@ function runCommand(line: string) {
       case "save-all":
         log("INFO", "mc_bamboo_world::save", "Saving the game (this may take a moment!)");
         log("INFO", "mc_bamboo_world::save", "Saved the game");
+        break;
+      case "plugins":
+        if (rest[0] === "dev-restart") {
+          devRestart(false);
+        } else {
+          log("INFO", "mc_bamboo_command", "Plugins (3): greeter, economy, shops");
+        }
         break;
       case "seed":
         log("INFO", "mc_bamboo_command", "Seed: [-4172144997902289642]");
@@ -371,6 +411,13 @@ function command(name: string, payload: unknown): unknown {
       return [...recentLogs];
     case "recent_metrics":
       return [...recentMetrics];
+    case "list_plugins":
+      return pluginsView(settings.serverDirectory, running, generation, params.get("plugins") === "0");
+    case "dev_restart":
+      return devRestart();
+    case "open_plugins_dir":
+      console.info(`[假后端] 打开 ${settings.serverDirectory}/plugins`);
+      return null;
     default:
       // 窗口最小化、关闭这类命令在浏览器里没有意义，记一笔就算了。
       console.info(`[假后端] 忽略命令 ${name}`, payload);
@@ -416,6 +463,9 @@ export function installMock() {
 
   window.setInterval(() => {
     const next = sample(Date.now());
+    if (running) {
+      tickPlugins();
+    }
     recentMetrics.push(next);
     if (recentMetrics.length > RECENT_METRICS) {
       recentMetrics.shift();
@@ -455,6 +505,6 @@ export function installMock() {
 
   // 在浏览器控制台里手动摆场景用。
   Object.assign(window, {
-    bambooMock: { join, leave, log, chatter, start: () => start(settings), stop },
+    bambooMock: { join, leave, log, chatter, start: () => start(settings), stop, devRestart },
   });
 }

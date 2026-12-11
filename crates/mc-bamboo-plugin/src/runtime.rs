@@ -440,6 +440,13 @@ struct Active<'a> {
     index: usize,
     callback: &'static str,
     depth: u8,
+    /// 这一层在计时：自己抽中了，或者外层在计时（内层的耗时要从外层扣掉）。
+    /// This frame is timed: sampled itself, or the outer frame is timed and needs the
+    /// inner time to subtract.
+    timing: bool,
+    /// 嵌套进来的回调用掉的纳秒，从本层的计时里扣掉。只在本层计时时累计。
+    /// Nanoseconds spent in nested callbacks; accumulated only while this frame is timed.
+    nested: Cell<u64>,
 }
 
 thread_local! { static ACTIVE: Cell<*const Active<'static>> = const { Cell::new(std::ptr::null()) }; }
@@ -522,7 +529,7 @@ const RETIRED: usize = TASK + 1;
 const ENABLE: usize = RETIRED + 1;
 const DISABLE: usize = ENABLE + 1;
 const PERMISSION: usize = DISABLE + 1;
-const ASYNC: usize = PERMISSION + 1;
+pub(super) const ASYNC: usize = PERMISSION + 1;
 pub(super) const CALLBACK_COUNT: usize = ASYNC + 1;
 const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
@@ -586,10 +593,10 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "async task",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
-    p.active
+    p.slots
         .iter()
         .zip(NAMES)
-        .find(|(v, _)| v.load(Ordering::SeqCst) != 0)
+        .find(|(slot, _)| slot.active.load(Ordering::SeqCst) != 0)
         .map(|(_, name)| name)
 }
 impl HookTable {
@@ -654,7 +661,7 @@ impl HookTable {
         if plugin.disabled() {
             return Status::NO_CONTEXT;
         }
-        let depth = active(|s| s.map_or(1, |s| s.depth + 1));
+        let (depth, outer_timing) = active(|s| s.map_or((1, false), |s| (s.depth + 1, s.timing)));
         if depth > 8 {
             tracing::error!(
                 plugin = plugin.id(),
@@ -663,7 +670,8 @@ impl HookTable {
             );
             return Status::INVALID;
         }
-        let count = &plugin.active[kind];
+        let slot = &plugin.slots[kind];
+        let count = &slot.active;
         count.fetch_add(1, Ordering::SeqCst);
         struct Count<'a>(&'a std::sync::atomic::AtomicUsize);
         impl Drop for Count<'_> {
@@ -677,6 +685,13 @@ impl HookTable {
         {
             return Status::NO_CONTEXT;
         }
+        // 抽样计时：抽中的记进本插件；外层在计时时也要计，只为从外层扣掉，不记进本插件。
+        // 这样外层抽中的那次自身耗时总是完整扣掉了内层，各插件的估算互不污染。
+        // Sampled timing: a sampled call is recorded for this plugin; while the outer frame
+        // is timed this one is timed too, only so the outer can subtract it. A sampled
+        // outer call thus always excludes its inner calls, and estimates never mix.
+        let sampled = slot.count();
+        let timing = sampled || outer_timing;
         let frame = Active {
             hooks: self,
             world: kind != ASYNC
@@ -689,9 +704,26 @@ impl HookTable {
             index,
             callback: NAMES[kind],
             depth,
+            timing,
+            nested: Cell::new(0),
         };
-        let _restore = Restore(ACTIVE.replace((&raw const frame).cast()));
+        let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
+        let start = timing.then(std::time::Instant::now);
         let result = call();
+        drop(restore);
+        if let Some(start) = start {
+            let spent = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            if sampled {
+                slot.sample(spent.saturating_sub(frame.nested.get()));
+            }
+            if outer_timing {
+                active(|outer| {
+                    if let Some(outer) = outer {
+                        outer.nested.set(outer.nested.get().saturating_add(spent));
+                    }
+                });
+            }
+        }
         plugin.result(NAMES[kind], result);
         result
     }
@@ -836,10 +868,17 @@ impl HookTable {
             return;
         };
         let plugin = &self.frozen.plugins[tree.plugin];
-        let count = &plugin.active[SUGGESTION];
+        let slot = &plugin.slots[SUGGESTION];
+        let count = &slot.active;
         count.fetch_add(1, Ordering::SeqCst);
         if !self.frozen.stopped.load(Ordering::SeqCst) && !plugin.disabled() {
+            // 补全线程上没有外层回调，只看自己抽没抽中。
+            // No outer callback on the suggestion worker; only this call's sample matters.
+            let start = slot.count().then(std::time::Instant::now);
             let status = input.call(call, node.suggest_user, values);
+            if let Some(start) = start {
+                slot.sample(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
+            }
             plugin.result(NAMES[SUGGESTION], status);
             if status != Status::OK {
                 values.clear();

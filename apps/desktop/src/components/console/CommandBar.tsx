@@ -43,6 +43,8 @@ const COMMANDS: readonly { text: string; hint: string }[] = [
   { text: "whitelist list", hint: "看白名单" },
   { text: "seed", hint: "显示世界种子" },
   { text: "version", hint: "显示服务端版本" },
+  { text: "plugins", hint: "列出装上的插件" },
+  { text: "plugins dev-restart", hint: "插件开发重启：存状态、重启、交回状态" },
 ];
 
 const Bar = styled.form`

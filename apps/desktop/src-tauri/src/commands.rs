@@ -10,6 +10,7 @@ use crate::{
     controller::{ServerController, ServerSnapshot},
     log_bridge::{LogHub, LogLine},
     metrics::{MetricsHub, MetricsSample},
+    plugins::{self, PluginsView},
     settings::{self, ServerSettings},
 };
 
@@ -44,6 +45,27 @@ pub async fn send_command(
     command: String,
 ) -> Result<(), String> {
     controller.send_command(&command).await
+}
+
+/// 插件列表：运行时是装载结果，没运行时只读扫描 `plugins/`。
+#[tauri::command]
+pub async fn list_plugins(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+) -> Result<PluginsView, String> {
+    controller.plugins(&app).await
+}
+
+/// 插件开发重启（存状态 → 重启 → 恢复），和控制台的 `plugins dev-restart` 同一条路。
+#[tauri::command]
+pub async fn dev_restart(controller: State<'_, ServerController>) -> Result<(), String> {
+    controller.dev_restart().await
+}
+
+/// 用系统的文件管理器打开服务器目录下的 `plugins/`。
+#[tauri::command]
+pub fn open_plugins_dir(app: AppHandle) -> Result<(), String> {
+    plugins::open_directory(&settings::server_directory(&app)?.join("plugins"))
 }
 
 #[tauri::command]

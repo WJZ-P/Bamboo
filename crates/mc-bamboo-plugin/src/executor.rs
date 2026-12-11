@@ -227,5 +227,15 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(FINISHED.load(Ordering::Acquire));
+        // 异步任务单独计数，不混进启用、停用这类回调。
+        // Async tasks are counted apart from lifecycle and other callbacks.
+        let plugin = &hooks.plugins()[0];
+        assert_eq!(
+            plugin.timing().1,
+            1,
+            "on_enable only: on_disable is skipped while a task still runs"
+        );
+        assert!(plugin.async_timing().1 >= 4, "{:?}", plugin.async_timing());
+        assert!(plugin.async_timing().0 > 0, "the first task is sampled");
     }
 }

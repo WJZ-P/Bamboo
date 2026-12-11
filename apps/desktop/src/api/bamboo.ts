@@ -102,6 +102,67 @@ export interface MetricsSample {
   cpuCount: number;
 }
 
+/** 插件状态：已启用、因回调出错被禁用、被跳过，或者没运行时扫描到的「启动时会装」。 */
+export type PluginStateName = "enabled" | "disabled" | "skipped" | "ready";
+
+/** 跳过的原因分类，和 Rust 侧 `SkipReason` 一一对应。 */
+export type SkipReasonName =
+  | "manifest"
+  | "duplicateId"
+  | "abi"
+  | "missingLibrary"
+  | "dependency"
+  | "cycle"
+  | "loadFailed";
+
+export interface PluginSourceView {
+  kind: "directory" | "archive";
+  path: string;
+  /** zip 包里选中的目标三元组；散装目录没有。 */
+  target: string | null;
+}
+
+/** 一个插件。字段和 `src-tauri` 的 `PluginView` 一一对应。 */
+export interface PluginView {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  authors: string[];
+  /** 装上的插件是「主.小」，否则是清单写的主版本；读不出来时为空。 */
+  abi: string;
+  source: PluginSourceView;
+  state: PluginStateName;
+  /** 只有被跳过的插件有。 */
+  reason: SkipReasonName | null;
+  /** 被跳过或被禁用的具体说明（英文原文）。 */
+  detail: string | null;
+  commands: string[];
+  permissions: string[];
+  /** 登记的插件消息通道。 */
+  channels: string[];
+  /** 随插件的数据包 id（`plugin/<id>`）；没有时是 null。 */
+  datapack: string | null;
+  /** 回调累计耗时的估算（纳秒，不含嵌套进别的插件的时间，不含 run_async 任务）：每种回调每 32 次抽一次计时，乘 32。 */
+  callbackNanos: number;
+  /** 回调次数（不含 run_async 任务），精确值。 */
+  callbackCalls: number;
+  /** run_async 任务的耗时估算，抽样同上。 */
+  asyncNanos: number;
+  /** run_async 任务的次数，精确值。 */
+  asyncCalls: number;
+}
+
+export interface PluginsView {
+  /** 服务器在运行：列表是装载结果；否则是只读扫描，不装载。 */
+  running: boolean;
+  /** 这次运行能做开发重启（装上了至少一个插件）。 */
+  devRestart: boolean;
+  /** `plugins/` 目录。 */
+  directory: string;
+  plugins: PluginView[];
+}
+
 export const getSnapshot = () => invoke<ServerSnapshot>("get_snapshot");
 export const startServer = (settings: ServerSettings) =>
   invoke<ServerSnapshot>("start_server", { settings });
@@ -114,6 +175,15 @@ export const stopServer = () => invoke<ServerSnapshot>("stop_server");
  * CLI terminal. A leading `/` is optional. Output arrives through the log.
  */
 export const sendCommand = (command: string) => invoke<void>("send_command", { command });
+/** 插件列表：运行时是装载结果，没运行时只读扫描 `plugins/`。 */
+export const listPlugins = () => invoke<PluginsView>("list_plugins");
+/**
+ * 插件开发重启：存世界、插件存状态、关服、重新装插件、交回状态，和控制台的
+ * `plugins dev-restart` 同一条路。只限开发用。
+ */
+export const devRestart = () => invoke<void>("dev_restart");
+/** 用系统的文件管理器打开 `plugins/`，不存在就先建。 */
+export const openPluginsDir = () => invoke<void>("open_plugins_dir");
 export const loadSettings = () => invoke<ServerSettings>("load_settings");
 export const saveSettings = (settings: ServerSettings) =>
   invoke<void>("save_settings", { settings });

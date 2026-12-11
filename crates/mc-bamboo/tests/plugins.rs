@@ -1,3 +1,5 @@
+mod support;
+
 use std::{
     fs,
     io::{self, Write},
@@ -99,15 +101,17 @@ fn dynamic_plugins_survive_an_enable_panic_and_save_the_world() {
     .unwrap();
 
     let stderr = dir.join("stderr.txt");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_bamboo"))
-        .args(["127.0.0.1:0", "--server-dir"])
-        .arg(dir)
-        .env("RUST_LOG", "info")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(fs::File::create(&stderr).unwrap())
-        .spawn()
-        .unwrap();
+    let mut child = support::ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_bamboo"))
+            .args(["127.0.0.1:0", "--server-dir"])
+            .arg(dir)
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap(),
+    );
     child.stdin.take().unwrap().write_all(b"stop\n").unwrap();
     let deadline = Instant::now() + Duration::from_secs(90);
     let status = loop {
