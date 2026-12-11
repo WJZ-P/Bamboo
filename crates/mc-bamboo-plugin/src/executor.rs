@@ -4,7 +4,10 @@ use super::{HookTable, Scheduled, abi::Status};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use std::{
     collections::VecDeque,
-    sync::{Mutex, atomic::Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -45,6 +48,7 @@ impl Pool {
 
 #[derive(Default)]
 pub(super) struct Executor {
+    closed: AtomicBool,
     workers: Mutex<Option<Pool>>,
     returning: Mutex<VecDeque<Scheduled>>,
 }
@@ -54,7 +58,7 @@ impl HookTable {
     /// Start workers on demand and refuse work when saturated or stopping.
     pub fn submit_async(&self, job: impl FnOnce() + Send + 'static) -> Result<(), Status> {
         let mut workers = self.frozen.executor.workers.lock().unwrap();
-        if self.frozen.stopped.load(Ordering::SeqCst) {
+        if self.frozen.executor.closed.load(Ordering::SeqCst) {
             return Err(Status::NO_CONTEXT);
         }
         if workers.is_none() {
@@ -73,7 +77,7 @@ impl HookTable {
 
     pub(super) fn return_to_world(&self, task: Scheduled) -> Status {
         let mut queue = self.frozen.executor.returning.lock().unwrap();
-        if self.frozen.stopped.load(Ordering::SeqCst) {
+        if self.frozen.executor.closed.load(Ordering::SeqCst) {
             return Status::NO_CONTEXT;
         }
         if queue.len() >= CAPACITY {
@@ -94,7 +98,9 @@ impl HookTable {
             .for_each(accept);
     }
 
-    pub(super) fn stop_workers(&self) {
+    /// 关服开始时关闭后台任务入口并限时等候。 / Close admission and bound the wait for running workers.
+    pub fn stop_async(&self) {
+        self.frozen.executor.closed.store(true, Ordering::SeqCst);
         let workers = self.frozen.executor.workers.lock().unwrap().take();
         self.frozen.executor.returning.lock().unwrap().clear();
         if let Some(Pool {

@@ -5421,6 +5421,9 @@ impl World {
     /// and `chunk_tickets.dat`, release the lock, and finally kick everyone.
     /// Every step only logs on error so shutdown can never hang.
     fn shut_down(&mut self) -> ControlFlow<()> {
+        if let Some(session) = &self.plugins {
+            session.hooks.stop_async();
+        }
         self.master.watchdog.take();
         // 先收回并停掉 Director 线程，之后宿主只归世界线程，原样走
         // `DirectorHost::shutdown` 的排空 / 写盘 / flush。
@@ -5535,6 +5538,9 @@ impl World {
     /// changes since the last save; the connection layer tells the players once
     /// the world thread has ended.
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
+        if let Some(session) = &self.plugins {
+            session.hooks.stop_async();
+        }
         self.master.watchdog.take();
         self.stop_director();
         if self.plugins.is_some() {

@@ -87,7 +87,12 @@ fn edit_listing(
     let Some(mut status) = decode() else {
         return Some(frame);
     };
-    let listing=serde_json::json!({"motd":status["description"]["text"], "online":status["players"]["online"], "sample":status["players"].get("sample").cloned().unwrap_or_else(||serde_json::json!([]))}).to_string();
+    let listing = serde_json::json!({
+        "motd": status["description"]["text"],
+        "online": status["players"]["online"],
+        "sample": status["players"].get("sample").cloned().unwrap_or_else(|| serde_json::json!([]))
+    })
+    .to_string();
     let updated = hooks.server_list(listing.clone(), valid_listing, lease)?;
     if updated == listing {
         return Some(frame);

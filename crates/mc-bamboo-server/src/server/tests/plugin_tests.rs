@@ -149,3 +149,97 @@ async fn login_waits_for_enable_and_keeps_its_connection_deadline() {
         task.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn startup_preserves_the_cached_status_and_first_login_frame() {
+    let (server, address) = test_server().await;
+    let status = server.shared.status_frame();
+    let mut login = vec![login::clientbound::LOGIN_FINISHED as u8];
+    write_uuid(
+        &mut login,
+        Uuid::from_u128(0xb50ad385829d3141a2167e7d7539ba7f),
+    );
+    write_string(&mut login, "Notch");
+    write_varint(&mut login, 0);
+    write_uuid(&mut login, server.shared.session_id);
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(server.run(async {
+        let _ = stopped.await;
+    }));
+    for (intent, expected) in [(1, status.to_vec()), (2, frame(&login))] {
+        let mut socket = open(address, intent, "Notch").await;
+        let mut bytes = vec![0; expected.len()];
+        timeout(DEADLINE, socket.read_exact(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes, expected);
+    }
+    stop.send(()).unwrap();
+    task.await.unwrap();
+}
+
+static SLOW_LOGIN: Mutex<Option<Gate>> = Mutex::new(None);
+static SLOW_PING: Mutex<Option<Gate>> = Mutex::new(None);
+unsafe extern "C" fn late_veto(event: *mut abi::EventHeader, _: u64) -> abi::Status {
+    let header = unsafe { &mut *event };
+    let gate = if header.kind == abi::PRE_LOGIN {
+        &SLOW_LOGIN
+    } else {
+        &SLOW_PING
+    };
+    let (entered, wait) = gate.lock().unwrap().take().unwrap();
+    let _ = entered.send(());
+    let _ = wait.recv_timeout(Duration::from_secs(10));
+    header.flags |= abi::CANCELLED;
+    abi::Status::OK
+}
+unsafe extern "C" fn load_late(
+    host: *const abi::HostTable,
+    _: *const abi::LoadInfo,
+) -> abi::Status {
+    for kind in [abi::PRE_LOGIN, abi::SERVER_LIST_PING] {
+        let s = unsafe { (*host).listen.unwrap()(kind, abi::NORMAL, 0, Some(late_veto), 0) };
+        if s != abi::Status::OK {
+            return s;
+        }
+    }
+    abi::Status::OK
+}
+
+#[tokio::test]
+async fn expired_plugin_requests_deliver_the_original_login_and_listing() {
+    let (mut server, address) = test_server().await;
+    let mut loader = Loader::default();
+    let desc = abi::PluginDescriptor {
+        size: size_of::<abi::PluginDescriptor>() as u32,
+        abi_major: abi::ABI_MAJOR,
+        abi_minor: abi::ABI_MINOR,
+        on_load: Some(load_late),
+        on_enable: Some(disable),
+        on_disable: Some(disable),
+    };
+    unsafe { loader.register("late", Path::new("."), &desc).unwrap() };
+    server.plugins = loader.freeze();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(server.run(async {
+        let _ = stopped.await;
+    }));
+    for (intent, id, gate) in [
+        (2, login::clientbound::LOGIN_FINISHED, &SLOW_LOGIN),
+        (1, 0, &SLOW_PING),
+    ] {
+        let (entered, wait) = oneshot::channel();
+        let (release, block) = std::sync::mpsc::channel();
+        *gate.lock().unwrap() = Some((entered, block));
+        let mut socket = open(address, intent, "Late").await;
+        timeout(DEADLINE, wait).await.unwrap().unwrap();
+        let body = timeout(DEADLINE, read_until(&mut socket, &mut Vec::new(), id))
+            .await
+            .unwrap();
+        assert!(!body.is_empty());
+        release.send(()).unwrap();
+    }
+    stop.send(()).unwrap();
+    task.await.unwrap();
+}

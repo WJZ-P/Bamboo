@@ -552,7 +552,7 @@ impl HookTable {
         {
             return;
         }
-        self.stop_workers();
+        self.stop_async();
         for (i, p) in self.frozen.plugins.iter().enumerate().rev() {
             if let Some(callback) = runtime::busy(p) {
                 tracing::warn!(
