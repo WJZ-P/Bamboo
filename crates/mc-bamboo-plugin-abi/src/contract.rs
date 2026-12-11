@@ -2356,6 +2356,38 @@ macro_rules! records {
                 /// 剪刀物品编号 / Shears item id.
                 tool: i32,
             });
+        number!(/// 合成器合成前 / Crafter about to craft.
+            CRAFTER_CRAFT: u16 = 88);
+        record!(/// 合成器收到红石信号、找到配方算出成品之后，吐出成品和消耗材料之前；成品用 event_items 读写（Paper 的 CrafterCraftEvent） / After a crafter assembles its result and before it ejects it and spends the grid; the result via event_items.
+            CrafterCraft {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 合成器 / Crafter.
+                pos: BlockPos,
+                /// 官方成品物品编号 / Vanilla result item id.
+                item: i32,
+                /// 官方成品数量 / Vanilla result count.
+                count: i32,
+            });
+        number!(/// 堆肥桶收下一件物品前 / Composter about to take an item.
+            COMPOST_ITEM: u16 = 89);
+        record!(/// 玩家右键或漏斗往堆肥桶里放一件可堆肥物品、抽完要加几层之后，写入之前；层数用 event_amount 读写（Paper 的 CompostItemEvent、EntityCompostItemEvent） / After a composter rolls the layers for an item from a player or a hopper and before it writes; layers via event_amount.
+            CompostItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 放物品的玩家，漏斗为零 / Composting player; zero for a hopper.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 堆肥桶 / Composter.
+                pos: BlockPos,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 官方抽出的层数，0 表示这次不加层 / Vanilla rolled layers; zero adds none.
+                layers: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

@@ -761,6 +761,35 @@ impl EntityBridge {
                     tool,
                 },
             ),
+            BlockChange::Craft { pos, result } => {
+                let (item, count) = result
+                    .first()
+                    .map_or((0, 0), |stack| (stack.item, stack.count));
+                let e = abi::CrafterCraft {
+                    header: header::<abi::CrafterCraft>(),
+                    dimension: d,
+                    pos: position(pos),
+                    item,
+                    count,
+                };
+                self.items(owner, world, dim, result, e)
+            }
+            BlockChange::Compost {
+                player,
+                pos,
+                item,
+                layers,
+            } => {
+                let e = abi::CompostItem {
+                    header: header::<abi::CompostItem>(),
+                    player: player.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    item,
+                    layers: *layers,
+                };
+                self.amount(owner, world, dim, (layers, 0..=7), e)
+            }
             BlockChange::BrewFuel { pos, fuel, uses } => {
                 let e = abi::BrewingFuel {
                     header: header::<abi::BrewingFuel>(),

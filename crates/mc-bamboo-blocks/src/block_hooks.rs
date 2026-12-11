@@ -86,6 +86,10 @@ pub const PICKUP: u64 = 1 << 34;
 pub const EQUIP: u64 = 1 << 35;
 /// 发射器剪实体。 / Dispensers shearing entities.
 pub const SHEAR: u64 = 1 << 36;
+/// 合成器合成。 / Crafters crafting.
+pub const CRAFT: u64 = 1 << 37;
+/// 堆肥桶收物品。 / Composters taking items.
+pub const COMPOST: u64 = 1 << 38;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -632,6 +636,26 @@ pub enum BlockChange<'a> {
         /// 剪刀物品编号 / Shears item id.
         tool: i32,
     },
+    /// 合成器算出成品之后、吐出之前，监听方可以拒绝或改写成品（Paper 的 `CrafterCraftEvent`）。
+    /// After a crafter assembles and before it ejects; listeners may veto or rewrite the result.
+    Craft {
+        /// 合成器 / Crafter.
+        pos: BlockPos,
+        /// 成品，零或一堆 / The result, zero or one stack.
+        result: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    },
+    /// 堆肥桶抽完层数、写入之前，监听方可以改层数或拒绝（Paper 的 `CompostItemEvent`）。
+    /// After a composter rolls its layers and before it writes; listeners may edit or veto.
+    Compost {
+        /// 放物品的玩家，漏斗为空 / Composting player; `None` for a hopper.
+        player: Option<EntityUid>,
+        /// 堆肥桶 / Composter.
+        pos: BlockPos,
+        /// 物品编号 / Item id.
+        item: i32,
+        /// 要加的层数 / Layers to add.
+        layers: &'a mut i32,
+    },
     /// 传送门或末地平台生成之前（Paper 的 `PortalCreateEvent`）。
     /// Before a portal or the end platform is built.
     Portal {
@@ -685,6 +709,8 @@ impl BlockChange<'_> {
             Self::BrewFuel { .. } => BREW_FUEL,
             Self::Pickup { .. } => PICKUP,
             Self::Equip { .. } => EQUIP,
+            Self::Craft { .. } => CRAFT,
+            Self::Compost { .. } => COMPOST,
             Self::Shear { .. } => SHEAR,
             Self::Portal { .. } => PORTAL,
         }
@@ -727,6 +753,8 @@ impl BlockChange<'_> {
             | Self::BrewFuel { pos, .. }
             | Self::Pickup { pos, .. }
             | Self::Equip { pos, .. }
+            | Self::Craft { pos, .. }
+            | Self::Compost { pos, .. }
             | Self::Shear { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
@@ -894,6 +922,47 @@ impl crate::world::World<'_> {
     #[inline]
     pub(crate) fn vetoes_shear(&self, pos: BlockPos, entity: EntityUid, tool: i32) -> bool {
         self.watches(SHEAR) && self.vetoes(BlockChange::Shear { pos, entity, tool })
+    }
+
+    /// 合成器吐出成品之前问监听方，监听方可以改写或清空 `result`。返回真表示拒绝。
+    ///
+    /// Ask before a crafter ejects its result; listeners may rewrite or clear it. True vetoes.
+    pub(crate) fn vetoes_craft(
+        &self,
+        pos: BlockPos,
+        result: &mut mc_bamboo_protocol::item::ItemStack,
+    ) -> bool {
+        if !self.watches(CRAFT) {
+            return false;
+        }
+        let mut list = vec![std::mem::take(result)];
+        let vetoed = self.vetoes(BlockChange::Craft {
+            pos,
+            result: &mut list,
+        });
+        *result = list
+            .pop()
+            .unwrap_or_else(mc_bamboo_protocol::item::ItemStack::empty);
+        vetoed
+    }
+
+    /// 堆肥桶写入层数之前问监听方，监听方可以改 `layers`。返回真表示拒绝。
+    /// Ask before a composter writes its layers; listeners may edit them. True vetoes.
+    #[inline]
+    pub(crate) fn vetoes_compost(
+        &self,
+        player: Option<EntityUid>,
+        pos: BlockPos,
+        item: i32,
+        layers: &mut i32,
+    ) -> bool {
+        self.watches(COMPOST)
+            && self.vetoes(BlockChange::Compost {
+                player,
+                pos,
+                item,
+                layers,
+            })
     }
 
     /// 掉落物生成之前让监听方改或清空列表。这个事件不能拒绝。游戏层的玩家挖掘也用它。
@@ -1360,6 +1429,7 @@ mod tests {
                     _,
                 )
                 | (BlockChange::BrewFuel { uses: value, .. }, _)
+                | (BlockChange::Compost { layers: value, .. }, _)
                     if self.burn.is_some() =>
                 {
                     *value = self.burn.unwrap_or(0);
@@ -1379,6 +1449,12 @@ mod tests {
                         *items = drops.clone();
                     }
                     true
+                }
+                (BlockChange::Craft { result, .. }, _) if self.drops.is_some() => {
+                    if let Some(drops) = &self.drops {
+                        *result = drops.clone();
+                    }
+                    false
                 }
                 (BlockChange::Exp { experience, .. }, _) => {
                     if let Some(amount) = self.burn {
@@ -2795,6 +2871,80 @@ mod tests {
         };
         assert_eq!(shear(0), (true, 1, vec![]));
         assert_eq!(shear(SHEAR), (false, 0, vec![SHEAR]));
+    }
+
+    /// 合成器里一块橡木原木：没人听时吐出四块木板、原木用掉；拒绝时原木留着、什么都不吐；
+    /// 成品改成一颗钻石时吐出钻石；改成空时原木照样用掉、什么都不吐。
+    ///
+    /// An oak log in a crafter: unheard four planks come out and the log is spent; refused the
+    /// log stays and nothing comes out; rewritten to a diamond the diamond comes out; cleared
+    /// the log is spent and nothing comes out.
+    #[test]
+    fn crafter_results_can_be_refused_or_rewritten() {
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits, result: Option<Vec<ItemStack>>| {
+            let mut level = TestLevel::new();
+            let sink = Arc::new(Veto {
+                drops: result,
+                ..Veto::default()
+            });
+            level.entities_table_mut().hooks = EntityHooks::new(0, sink.clone()).with_blocks(bits);
+            let state = BlockState(blocks::CRAFTER);
+            level.set(POS, state);
+            let mut slots = vec![ItemStack::empty(); 9];
+            slots[0] = ItemStack::new(mc_bamboo_data::items::OAK_LOG, 1);
+            level.set_container(POS, slots);
+            let mut ticks = BlockTicks::new();
+            let grid = {
+                let mut world = World::new(&mut level, &mut ticks);
+                crate::crafter::dispense_from(&mut world, POS, state);
+                let mut grid = 0;
+                world.with_container(POS, &mut |container| {
+                    grid = (0..container.size()).map(|s| container.get(s).count).sum();
+                });
+                grid
+            };
+            let out: Vec<(i32, i32)> = level
+                .entities_table()
+                .iter()
+                .filter_map(|entity| entity.ground().map(|g| (g.stack.item, g.stack.count)))
+                .collect();
+            (grid, out, seen(&sink))
+        };
+        use mc_bamboo_data::items::{DIAMOND, OAK_PLANKS};
+        assert_eq!(run(0, None), (0, vec![(OAK_PLANKS, 4)], vec![]));
+        assert_eq!(run(CRAFT, None), (1, vec![], vec![CRAFT]));
+        assert_eq!(
+            run(CRAFT, Some(vec![ItemStack::new(DIAMOND, 1)])),
+            (0, vec![(DIAMOND, 1)], vec![CRAFT])
+        );
+        assert_eq!(run(CRAFT, Some(vec![])), (0, vec![], vec![CRAFT]));
+    }
+
+    /// 玩家往空堆肥桶里放种子：没人听时加一层；拒绝时不加层、返回失败；层数改成 3 时是 3 层。
+    /// A player composting seeds into an empty composter: unheard one layer; refused none and
+    /// a failed use; rewritten to 3 layers it holds 3.
+    #[test]
+    fn composting_can_be_refused_or_rewritten() {
+        use crate::testing::{actor_holding, top_hit, use_item};
+        let run = |bits, layers| {
+            let (mut level, sink) = machine_level(bits, layers);
+            level.set(POS, BlockState(blocks::COMPOSTER));
+            let outcome = use_item(
+                &mut level,
+                &actor_holding(mc_bamboo_data::items::WHEAT_SEEDS),
+                top_hit(POS),
+            );
+            (
+                level.get(POS).get(crate::state::LEVEL_COMPOSTER),
+                outcome.result,
+                seen(&sink),
+            )
+        };
+        use crate::interact::InteractionResult::{Fail, Success};
+        assert_eq!(run(0, None), (1, Success, vec![]));
+        assert_eq!(run(COMPOST, None), (0, Fail, vec![COMPOST]));
+        assert_eq!(run(COMPOST, Some(3)), (3, Success, vec![COMPOST]));
     }
 
     /// 音符盒和钟：没人听时一个排下奏响、一个出声；拒绝时都没有动静，音符盒照样调高一格。

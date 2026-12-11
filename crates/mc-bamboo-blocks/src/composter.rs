@@ -28,7 +28,7 @@ const NO_SLOTS: &[usize] = &[];
 /// 一次 `setChanged` 要在回调结束之后写进世界的事。
 enum Pending {
     /// `InputContainer.setChanged`：按物品的堆肥规则加层，并发 `levelEvent(1500)`。
-    Fill(CompostLayers),
+    Fill(CompostLayers, i32),
     /// `OutputContainer.setChanged`：`empty`，等级归零。
     Empty,
 }
@@ -60,7 +60,11 @@ pub(crate) fn with_container(
     }
     for action in pending {
         match action {
-            Pending::Fill(layers) => compost_fill(state, world, pos, layers, None),
+            // 漏斗放进来的物品已经被吃掉，拒绝只是不加层。
+            // A hopper's item is already eaten; a veto only skips the layer.
+            Pending::Fill(layers, item) => {
+                let _ = compost_fill(state, world, pos, (layers, item), None);
+            }
             Pending::Empty => compost_empty(state, world, pos),
         }
     }
@@ -113,7 +117,7 @@ impl<'a> Input<'a> {
             return;
         }
         self.changed = true;
-        self.pending.push(Pending::Fill(layers));
+        self.pending.push(Pending::Fill(layers, self.slot.item));
         self.slot = ItemStack::empty();
     }
 }

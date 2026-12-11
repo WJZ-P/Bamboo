@@ -5398,3 +5398,33 @@ fn bone_meal_spends_one_on_a_crop_in_survival_only() {
         );
     }
 }
+
+/// `ComposterBlock.useItemOn`：生存模式往堆肥桶里放一颗种子就少一颗（`itemStack.consume(1,
+/// player)`），创造模式不少。
+///
+/// Survival composting spends one seed (`itemStack.consume(1, player)`); creative spends none.
+#[test]
+fn composting_spends_one_item_in_survival_only() {
+    for (mode, left) in [(GameMode::Survival, 2), (GameMode::Creative, 3)] {
+        let (mut server, client) = settled();
+        set_block(&mut server, ABOVE, blocks::COMPOSTER);
+        {
+            let player = player_mut(&mut server, &client);
+            player.game_mode = mode;
+            let main = player.inventory.hand_slot(Hand::Main);
+            player.inventory.slots[main] = ItemStack::new(items::WHEAT_SEEDS, 3);
+        }
+        server.request(&client, use_item_on(Hand::Main, ABOVE, Direction::Up, 1));
+        server.tick();
+        let level = block_at(&mut server, ABOVE).map(|id| {
+            mc_bamboo_blocks::BlockState(id).get(mc_bamboo_blocks::state::LEVEL_COMPOSTER)
+        });
+        assert_eq!(level, Some(1), "{mode:?}");
+        let held = server.player(&client).inventory.held(Hand::Main).clone();
+        assert_eq!(
+            (held.item, held.count),
+            (items::WHEAT_SEEDS, left),
+            "{mode:?}"
+        );
+    }
+}

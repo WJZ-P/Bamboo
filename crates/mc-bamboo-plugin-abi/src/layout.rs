@@ -181,3 +181,5 @@ record_layout!(BrewingFuel; header: EventHeader, dimension: Handle, pos: BlockPo
 record_layout!(InventoryPickupItem; header: EventHeader, dimension: Handle, pos: BlockPos, cart: Handle, item_entity: Handle, item: i32, count: i32);
 record_layout!(BlockDispenseArmor; header: EventHeader, dimension: Handle, pos: BlockPos, entity: Handle, item: i32, slot: u8);
 record_layout!(BlockShearEntity; header: EventHeader, dimension: Handle, pos: BlockPos, entity: Handle, tool: i32);
+record_layout!(CrafterCraft; header: EventHeader, dimension: Handle, pos: BlockPos, item: i32, count: i32);
+record_layout!(CompostItem; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, item: i32, layers: i32);

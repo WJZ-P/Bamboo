@@ -81,14 +81,13 @@ fn layers_to_add(layers: CompostLayers, state: BlockState, world: &World) -> i32
 ///
 /// `addLayer`: nothing changes on a failed roll. A new layer emits `BLOCK_CHANGE` from `source`
 /// (player or villager; null for a hopper) with the new state.
-pub(crate) fn add_layer_state(
+fn add_layer_state(
     state: BlockState,
     world: &mut World,
     pos: BlockPos,
-    layers: CompostLayers,
+    added: i32,
     source: Option<crate::entity::EntityUid>,
 ) -> BlockState {
-    let added = layers_to_add(layers, state, world);
     if added <= 0 {
         return state;
     }
@@ -105,17 +104,6 @@ pub(crate) fn add_layer_state(
         world.schedule_tick(pos, state.block(), READY_DELAY);
     }
     next
-}
-
-/// `addLayer`：没抽中时什么也不改，返回等级有没有变。
-fn add_layer(
-    state: BlockState,
-    world: &mut World,
-    pos: BlockPos,
-    layers: CompostLayers,
-    source: Option<crate::entity::EntityUid>,
-) -> bool {
-    add_layer_state(state, world, pos, layers, source) != state
 }
 
 /// `ComposterBlock.extractProduce`：产出骨粉、清零层数并播放清空音效，返回更新后的方块状态。
@@ -146,15 +134,27 @@ pub(crate) fn extract_produce(
 }
 
 /// `addLayer` 再加 `levelEvent(1500)`。玩家右键和漏斗塞东西都走这里。
+///
+/// 抽完层数之后问世界方块事件（Paper 的 `CompostItemEvent`），监听方可以改层数；拒绝时
+/// 什么都不写、不发 1500，返回假。
+///
+/// `addLayer` plus `levelEvent(1500)`, for both a player's click and a hopper. After the
+/// roll the world block event may edit the layers; a veto writes nothing, sends no 1500 and
+/// returns false.
 pub(crate) fn compost_fill(
     state: BlockState,
     world: &mut World,
     pos: BlockPos,
-    layers: CompostLayers,
+    (layers, item): (CompostLayers, i32),
     source: Option<crate::entity::EntityUid>,
-) {
-    let success = add_layer(state, world, pos, layers, source);
+) -> bool {
+    let mut added = layers_to_add(layers, state, world);
+    if world.vetoes_compost(source, pos, item, &mut added) {
+        return false;
+    }
+    let success = add_layer_state(state, world, pos, added, source) != state;
     world.push_effect(Effect::ComposterFill { pos, success });
+    true
 }
 
 /// `empty`：等级归零。漏斗取走骨粉走这一支，不生成物品，也不取随机数。
@@ -202,7 +202,21 @@ impl Behaviour for Composter {
             return InteractionResult::TryEmptyHandInteraction;
         };
         if level < MAX_LEVEL {
-            compost_fill(state, world, ctx.clicked_pos(), layers, Some(ctx.actor.uid));
+            // 世界方块事件拒绝时什么都没发生：物品不扣，返回失败，免得手上的东西接着被放下。
+            // A vetoed compost changes nothing: nothing is spent, and failing keeps the held
+            // item from being placed instead.
+            if !compost_fill(
+                state,
+                world,
+                ctx.clicked_pos(),
+                (layers, ctx.item),
+                Some(ctx.actor.uid),
+            ) {
+                return InteractionResult::Fail;
+            }
+            // 官方 `itemStack.consume(1, player)`：创造模式不扣。
+            // Vanilla `itemStack.consume(1, player)`: creative spends nothing.
+            crate::durability::consume_hand(ctx.hand, 1);
         }
         InteractionResult::Success
     }

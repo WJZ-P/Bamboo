@@ -664,6 +664,8 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "InventoryPickupItem",
     "BlockDispenseArmor",
     "BlockShearEntity",
+    "CrafterCraft",
+    "CompostItem",
     "command",
     "suggestion",
     "task",
@@ -1139,7 +1141,9 @@ FurnaceExtract:FURNACE_EXTRACT,
 BrewingFuel:BREWING_FUEL,
 InventoryPickupItem:INVENTORY_PICKUP_ITEM,
 BlockDispenseArmor:BLOCK_DISPENSE_ARMOR,
-BlockShearEntity:BLOCK_SHEAR_ENTITY);
+BlockShearEntity:BLOCK_SHEAR_ENTITY,
+CrafterCraft:CRAFTER_CRAFT,
+CompostItem:COMPOST_ITEM);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

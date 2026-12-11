@@ -240,6 +240,8 @@ pub(crate) fn bind_borrowed_entities(
         (abi::INVENTORY_PICKUP_ITEM, block_hooks::PICKUP),
         (abi::BLOCK_DISPENSE_ARMOR, block_hooks::EQUIP),
         (abi::BLOCK_SHEAR_ENTITY, block_hooks::SHEAR),
+        (abi::CRAFTER_CRAFT, block_hooks::CRAFT),
+        (abi::COMPOST_ITEM, block_hooks::COMPOST),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

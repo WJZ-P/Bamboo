@@ -738,6 +738,10 @@ pub enum EventData<'a> {
     BlockDispenseArmor(abi::BlockDispenseArmor),
     /// 发射器剪实体前 / BlockShearEntity.
     BlockShearEntity(abi::BlockShearEntity),
+    /// 合成器合成前；成品用 [`crate::Api::event_items`] 读写 / CrafterCraft.
+    CrafterCraft(abi::CrafterCraft),
+    /// 堆肥桶收下一件物品前；层数用 [`crate::Api::event_amount`] 读写 / CompostItem.
+    CompostItem(abi::CompostItem),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1113,6 +1117,11 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             0,
             EventData::BlockShearEntity(record!(abi::BlockShearEntity)),
         ),
+        abi::CRAFTER_CRAFT => (0, EventData::CrafterCraft(record!(abi::CrafterCraft))),
+        abi::COMPOST_ITEM => {
+            let e = record!(abi::CompostItem);
+            (e.player, EventData::CompostItem(e))
+        }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

@@ -1249,6 +1249,23 @@ typedef struct BambooBlockShearEntity {
     BambooHandle entity;
     int32_t tool;
 } BambooBlockShearEntity;
+#define BAMBOO_CRAFTER_CRAFT ((uint16_t)88)
+typedef struct BambooCrafterCraft {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t item;
+    int32_t count;
+} BambooCrafterCraft;
+#define BAMBOO_COMPOST_ITEM ((uint16_t)89)
+typedef struct BambooCompostItem {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t item;
+    int32_t layers;
+} BambooCompostItem;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
