@@ -2544,8 +2544,17 @@ impl Level for RegionLevel<'_> {
         self.entities.with_mut(entity_id, |entity| {
             entity.with_mob(|_, mob| {
                 mob.equipment.set(slot, stack.clone());
-                mob.equipment.set_drop_chance(slot, 2.0);
-                mob.persistence_required = true;
+                // 只有 `instanceof Mob` 才设保证掉落和持久化；盔甲架、人偶不是 `Mob`。
+                // Only `instanceof Mob` gets the guaranteed drop and persistence; armour
+                // stands and mannequins are not `Mob`s.
+                if !matches!(
+                    mob.mob_type,
+                    mc_bamboo_blocks::entity::mob::MobType::ArmorStand
+                        | mc_bamboo_blocks::entity::mob::MobType::Mannequin
+                ) {
+                    mob.equipment.set_drop_chance(slot, 2.0);
+                    mob.persistence_required = true;
+                }
             })
         })?;
         Some(0)
@@ -3076,6 +3085,60 @@ mod tests {
     /// zombies take every slot only with `canPickUpLoot`; a fox only its main hand; an allay
     /// nothing; a camel takes a saddle without the tame flag (`Camel.isTamed` is always true);
     /// a tamed donkey takes body and saddle, a wild one neither.
+    /// `EquipmentDispenseItemBehavior.dispenseEquipment`：只有 `instanceof Mob` 才
+    /// `setGuaranteedDrop` 和 `setPersistenceRequired`；人偶和盔甲架只穿上。
+    ///
+    /// `EquipmentDispenseItemBehavior.dispenseEquipment`: only `instanceof Mob` gets
+    /// `setGuaranteedDrop` and `setPersistenceRequired`; mannequins and armour stands are
+    /// only dressed.
+    #[test]
+    fn dispensed_equipment_guarantees_drops_only_on_mobs() {
+        use mc_bamboo_blocks::Level;
+
+        for (kind, is_mob) in [
+            (MobType::Zombie, true),
+            (MobType::Mannequin, false),
+            (MobType::ArmorStand, false),
+        ] {
+            let mut region = Region::new(2, 20, false);
+            let entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            let before = entity
+                .kind
+                .mob()
+                .map(|mob| mob.equipment.drop_chance(EquipmentSlot::Head))
+                .expect("是生物");
+            let uid = {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.spawn_entity(entity)
+            };
+            {
+                let (mut level, _) = region.block_level();
+                assert_eq!(
+                    level.set_dispenser_equipment(uid, 4, ItemStack::new(items::IRON_HELMET, 1)),
+                    Some(0)
+                );
+            }
+            let mob = region
+                .entities
+                .get(uid)
+                .and_then(|entity| entity.kind.mob().cloned())
+                .expect("还在");
+            assert_eq!(
+                mob.equipment.get(EquipmentSlot::Head).item,
+                items::IRON_HELMET
+            );
+            let chance = mob.equipment.drop_chance(EquipmentSlot::Head);
+            if is_mob {
+                assert!(chance > 1.0, "{kind:?}");
+                assert!(mob.persistence_required, "{kind:?}");
+            } else {
+                assert_eq!(chance, before, "{kind:?}");
+                assert!(!mob.persistence_required, "{kind:?}");
+            }
+        }
+    }
+
     #[test]
     fn dispenser_targets_follow_can_use_slot_and_can_dispenser_equip() {
         use mc_bamboo_blocks::{Aabb, Level};
