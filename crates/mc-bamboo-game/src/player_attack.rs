@@ -5644,6 +5644,104 @@ mod tests {
         assert!((30..50).contains(&effect.duration), "{}", effect.duration);
     }
 
+    /// 包新增的附魔按定义生效：一把带包里“霜咬”（命中给目标缓慢 II，时长 `[2, 2 + 等级]` 秒）
+    /// 的剑打牛，牛挂上缓慢；包把锋利改成每级加 5 点，加成按包的数字算。
+    ///
+    /// A pack's new enchantment takes effect from its definition: hitting a cow with a sword
+    /// carrying the pack's "frostbite" (Slowness II on the victim for `[2, 2 + level]` seconds)
+    /// leaves the cow slowed; the pack's sharpness, +5 per level, adds by the pack's numbers.
+    #[test]
+    fn a_pack_enchantment_runs_on_a_melee_hit() {
+        use mc_bamboo_blocks::entity::Entity;
+
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-attack-pack-enchantment-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "frost/pack.mcmeta",
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        );
+        write(
+            "frost/data/probe/enchantment/frostbite.json",
+            r##"{"description":"Frostbite","supported_items":"#minecraft:enchantable/weapon","weight":2,"max_level":3,"min_cost":{"base":5,"per_level_above_first":8},"max_cost":{"base":25,"per_level_above_first":8},"anvil_cost":4,"slots":["mainhand"],"effects":{"minecraft:post_attack":[{"enchanted":"attacker","affected":"victim","effect":{"type":"minecraft:apply_mob_effect","to_apply":"minecraft:slowness","min_duration":2,"max_duration":{"type":"minecraft:linear","base":3,"per_level_above_first":1},"min_amplifier":1,"max_amplifier":1}}]}}"##,
+        );
+        write(
+            "frost/data/minecraft/enchantment/sharpness.json",
+            r##"{"description":"Keen","supported_items":"#minecraft:enchantable/sharp_weapon","weight":3,"max_level":2,"min_cost":{"base":1,"per_level_above_first":11},"max_cost":{"base":21,"per_level_above_first":11},"anvil_cost":2,"slots":["mainhand"],"effects":{"minecraft:damage":[{"effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":5,"per_level_above_first":5}}}]}}"##,
+        );
+        let config = mc_bamboo_datapack::PackConfig {
+            enabled: vec!["vanilla".to_owned(), "file/frost".to_owned()],
+            disabled: Vec::new(),
+        };
+        let packs = crate::datapack::PackState::open(Some(root.clone()), &config, 2).unwrap();
+        let bound = packs.data.bind();
+
+        let frostbite = mc_bamboo_loot::enchantment_id("probe:frostbite").expect("registered");
+        let sharpness = mc_bamboo_loot::enchantment_id("minecraft:sharpness").expect("有锋利");
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            kinds::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![
+                (frostbite, 1),
+                (sharpness, 2),
+            ])),
+        );
+        let (added, removed) = patch.to_opaque();
+        let sword = ItemStack {
+            item: mc_bamboo_data::items::DIAMOND_SWORD,
+            count: 1,
+            bundle_selected: None,
+            added,
+            removed,
+        };
+        assert_eq!(
+            mc_bamboo_blocks::entity::weapon::damage_bonus(
+                &sword,
+                mc_bamboo_data::registries::entity_type::COW
+            ),
+            10.0
+        );
+
+        let mut region = Region::new(2, 20, false);
+        let id = PlayerId(1);
+        let player = Player::new(
+            id,
+            uuid::Uuid::nil(),
+            "Test".to_owned(),
+            GameMode::Survival,
+            mc_bamboo_protocol::packet::play::ClientInformation::default(),
+            Vec3::new(0.5, 64.0, 0.5),
+        );
+        region.insert_player(player);
+        let slot = region.players[&id].inventory.hand_slot(Hand::Main);
+        region.players.get_mut(&id).unwrap().inventory.slots[slot] = sword;
+        crate::player_attributes::rebuild(&mut region);
+        region.players.get_mut(&id).unwrap().attack_strength_ticker = 100;
+        let cow = region
+            .entities
+            .spawn(Entity::cow(Vec3::new(2.5, 64.0, 0.5)));
+
+        on_attack(&mut region, id, cow);
+
+        let entity = region.entities.get(cow).expect("cow");
+        let effect = entity
+            .kind
+            .mob()
+            .and_then(|mob| mob.effects.get(mob_effect::SLOWNESS))
+            .expect("frostbite applies Slowness");
+        assert_eq!(effect.amplifier, 1);
+        assert!((40..=60).contains(&effect.duration), "{}", effect.duration);
+        drop(bound);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 创造模式攻击者横扫时，官方 `doSweepAttack` 复用的 `damageSource` 带着
     /// `isCreativePlayer()`，能绕过被横扫目标的临时无敌帧。横扫来源如果写死成
     /// 非创造，带无敌帧的第二头牛就漏了伤害。

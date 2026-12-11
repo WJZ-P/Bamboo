@@ -262,4 +262,107 @@ mod tests {
         }
         assert!(!can_enchant(sharpness, bush));
     }
+
+    /// 包新增的附魔进了本世界的附魔表和标签：附魔台候选（`#in_enchanting_table`）、能附在哪些
+    /// 物品上、和谁互斥、战利品的附魔定义、交易用的 `#tradeable` 都看得到它；包覆盖的原版附魔
+    /// （锋利）按包里的数字。
+    ///
+    /// A pack's new enchantment is in the world's enchantment table and tags: the enchanting
+    /// table candidates (`#in_enchanting_table`), the items it applies to, what it excludes, the
+    /// loot enchantment definitions and the `#tradeable` tag all see it; the vanilla enchantment
+    /// the pack overrides (sharpness) uses the pack's numbers.
+    #[test]
+    fn a_pack_enchantment_reaches_the_table_loot_and_trades() {
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-menu-pack-enchantment-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "frost/pack.mcmeta",
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        );
+        write(
+            "frost/data/probe/enchantment/frostbite.json",
+            r##"{"description":"Frostbite","supported_items":"#minecraft:enchantable/weapon","primary_items":"#minecraft:enchantable/sharp_weapon","exclusive_set":"#minecraft:exclusive_set/damage","weight":7,"max_level":3,"min_cost":{"base":5,"per_level_above_first":8},"max_cost":{"base":25,"per_level_above_first":8},"anvil_cost":4,"slots":["mainhand"],"effects":{"minecraft:post_attack":[{"enchanted":"attacker","affected":"victim","effect":{"type":"minecraft:apply_mob_effect","to_apply":"minecraft:slowness","min_duration":2,"max_duration":{"type":"minecraft:linear","base":2,"per_level_above_first":1},"min_amplifier":1,"max_amplifier":1}}]}}"##,
+        );
+        write(
+            "frost/data/minecraft/enchantment/sharpness.json",
+            r##"{"description":"Keen","supported_items":"#minecraft:enchantable/sharp_weapon","weight":3,"max_level":2,"min_cost":{"base":1,"per_level_above_first":11},"max_cost":{"base":21,"per_level_above_first":11},"anvil_cost":2,"slots":["mainhand"],"exclusive_set":"#minecraft:exclusive_set/damage"}"##,
+        );
+        for tag in ["in_enchanting_table", "tradeable", "exclusive_set/damage"] {
+            write(
+                &format!("frost/data/minecraft/tags/enchantment/{tag}.json"),
+                r#"{"values":["probe:frostbite"]}"#,
+            );
+        }
+        let config = mc_bamboo_datapack::PackConfig {
+            enabled: vec!["vanilla".to_owned(), "file/frost".to_owned()],
+            disabled: Vec::new(),
+        };
+        let packs = crate::datapack::PackState::open(Some(root.clone()), &config, 2).unwrap();
+        let _bound = packs.data.bind();
+
+        // 官方按 `Identifier` 排序注册（先比路径）：`frostbite` 排在 `frost_walker` 之后、
+        // `impaling` 之前，后面的原版附魔都往后挪一位。
+        // Official registration sorts by `Identifier` (path first): `frostbite` lands after
+        // `frost_walker` and before `impaling`, shifting the later vanilla enchantments by one.
+        let frostbite = mc_bamboo_loot::enchantment_id("probe:frostbite").expect("registered");
+        assert_eq!(frostbite, 15);
+        assert_eq!(
+            mc_bamboo_loot::enchantment_id("minecraft:impaling"),
+            Some(16)
+        );
+        let sharpness = mc_bamboo_loot::enchantment_id("minecraft:sharpness").expect("有锋利");
+        assert_eq!(
+            mc_bamboo_loot::enchantment_name(frostbite).as_deref(),
+            Some("probe:frostbite")
+        );
+
+        // 附魔台和铁砧的定义表。 / The enchanting table and anvil definitions.
+        let definition = get(frostbite);
+        assert_eq!(definition.weight, 7);
+        assert_eq!(definition.max_level, 3);
+        assert_eq!(definition.anvil_cost, 4);
+        assert_eq!(definition.min_at(2), 13);
+        assert_eq!(definition.max_at(3), 41);
+        assert!(with(|table| table.in_table().contains(&frostbite)));
+        assert!(can_enchant(frostbite, items::DIAMOND_AXE));
+        assert!(with(
+            |table| table.is_primary(frostbite, items::DIAMOND_SWORD)
+        ));
+        assert!(!can_enchant(frostbite, items::BOW));
+        assert!(!compatible(frostbite, sharpness));
+        let keen = get(sharpness);
+        assert_eq!((keen.weight, keen.max_level, keen.anvil_cost), (3, 2, 2));
+
+        // 战利品附魔（附魔书、宝箱）的定义。 / Loot enchantment definitions (books, chests).
+        let loot = &packs.data.loot;
+        let def = loot
+            .enchantment_def(frostbite)
+            .expect("loot sees the enchantment");
+        assert_eq!(def.name, "probe:frostbite");
+        assert_eq!((def.weight, def.max_level), (7, 3));
+        assert!(def.is_supported(items::DIAMOND_SWORD));
+        assert_eq!(loot.enchantment_defs().len(), 44);
+
+        // 交易的 `#tradeable` 与随机附魔的服务端效果。 / `#tradeable` for trades and the
+        // server-side effects of the definition.
+        assert!(mc_bamboo_data::in_tag(
+            ENCHANTMENT_REGISTRY,
+            "minecraft:tradeable",
+            frostbite
+        ));
+        mc_bamboo_blocks::enchantment::with_enchantment(frostbite, |enchantment| {
+            assert_eq!(enchantment.effects.post_attack.len(), 1);
+        })
+        .expect("the server parsed the definition");
+        drop(_bound);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
