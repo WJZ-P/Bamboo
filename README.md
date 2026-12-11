@@ -2988,10 +2988,11 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 - 雷声和撞击声由客户端播放。服务端在闪电第一刻以闪电实体为源发出一次 `LIGHTNING_STRIKE` 振动，视觉闪电也会触发；`lightning_strike` 进度在闪电消失时检查，引雷三叉戟命中后的 `channeled_lightning` 会检查被击中的实体。
 - 僵尸马的自然刷怪照官方 `SpawnPlacements` 走 `Monster::checkMonsterSpawnRules`（要够黑），
   类别是 `MobCategory.MONSTER`（算怪物上限）；`mob-oracle --only natural_spawn` 的
-  `zombie_horse_day` 场景确认平原白天不刷。**夜里刷出的僵尸马没有骑手**：官方
-  `ZombieHorse.finalizeSpawn` 在 `NATURAL` 时生成一个 `JOCKEY` 僵尸、跑它的 `finalizeSpawn`、
-  给主手一把铁矛再骑上去，Bamboo 还没有这一步，所以夜里的产率和随机序列和官方不同，
-  夜间场景也就没有放进对拍。
+  `zombie_horse_day` 场景确认平原白天不刷。夜里照 `ZombieHorse.finalizeSpawn(NATURAL)`
+  先造一个 `JOCKEY` 僵尸、`snapTo` 到马、按 `NATURAL` 跑它的 `finalizeSpawn`、主手给铁矛再骑上去；
+  骑手自己掷中的鸡骑士照官方留下一只空鸡。上马时照 `AbstractHorse.addPassenger` 把乘客转成
+  马的 `getViewYRot(0)` / `getViewXRot(0)`（所有马科都是）。`zombie_horse_night` 场景
+  14 只、0 不一致。
 - 骷髅马 / 僵尸马已有逐刻、存档往返和死亡掉落对拍（`undead_horse` 系列），
   但没有单独的 `natural-spawn` 新场景（官方假世界的群系刷怪表没有这两种）；
   `natural-spawn java` 的 1727 例仍 0 不一致。方块 oracle 的雷暴夜晚批

@@ -346,3 +346,33 @@ fn a_minecart_picking_up_a_leashed_mob_drops_the_lead() {
     cart.delta = Vec3::new(0.2, 0.0, 0.0);
     assert_pickup_drops_a_lead(cart);
 }
+
+/// `AbstractHorse.addPassenger`：乘客 `absSnapRotationTo(getViewYRot(0), getViewXRot(0))`，
+/// 也就是马的 `yHeadRotO` 和 `xRotO`（俯仰夹到 ±90）；别的载具（蜘蛛）不改乘客朝向。
+///
+/// `AbstractHorse.addPassenger`: the passenger `absSnapRotationTo(getViewYRot(0),
+/// getViewXRot(0))`, i.e. the horse's `yHeadRotO` and `xRotO` (pitch clamped to ±90); other
+/// vehicles (a spider) leave the passenger's rotation alone.
+#[test]
+fn mounting_a_horse_snaps_the_rider_to_its_previous_head_rotation() {
+    let mut horse = entity(1, MobType::ZombieHorse, 0.5);
+    horse.with_mob(|_, mob| {
+        mob.y_head_rot_o = 400.0;
+        mob.y_head_rot = 10.0;
+        mob.x_rot_o = -120.0;
+        mob.x_rot = 5.0;
+    });
+    let (y_rot, x_rot) = horse_mount_view(&horse).expect("马科");
+    assert_eq!(y_rot.to_bits(), 400.0_f32.to_bits());
+    assert_eq!(x_rot.to_bits(), (-120.0_f32).to_bits());
+    let mut rider = entity(2, MobType::Zombie, 0.5);
+    rider.y_rot = 77.0;
+    abs_snap_rotation_to(&mut rider, y_rot, x_rot);
+    assert_eq!(rider.y_rot.to_bits(), 40.0_f32.to_bits());
+    rider.with_mob(|_, mob| {
+        assert_eq!(mob.x_rot.to_bits(), (-90.0_f32).to_bits());
+        assert_eq!(mob.y_rot_o.to_bits(), 40.0_f32.to_bits());
+        assert_eq!(mob.x_rot_o.to_bits(), (-90.0_f32).to_bits());
+    });
+    assert_eq!(horse_mount_view(&entity(3, MobType::Spider, 0.5)), None);
+}

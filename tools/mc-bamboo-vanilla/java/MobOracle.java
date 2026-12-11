@@ -10010,14 +10010,14 @@ public final class MobOracle {
         scenes.add(new NaturalScene("zombie_villager_day", EntityTypes.ZOMBIE_VILLAGER, "plains",
                 2, 15, 0, 0, false, -32, 0, 289, true, false));
         // 僵尸马在平原的怪物表里，`SpawnPlacements` 登记的是 `Monster::checkMonsterSpawnRules`：
-        // 白天不刷。夜里的场景没放：官方 `ZombieHorse.finalizeSpawn` 会给它配一个拿铁矛的
-        // 僵尸骑手，Bamboo 还没有这个骑手。
+        // 白天不刷。夜里 `ZombieHorse.finalizeSpawn(NATURAL)` 先给它配一个拿铁矛的僵尸骑手。
         // Zombie horses are in the plains monster table and `SpawnPlacements` registers
-        // `Monster::checkMonsterSpawnRules`: no spawns by day. There is no night scene yet:
-        // vanilla `ZombieHorse.finalizeSpawn` adds a zombie rider with an iron spear, which
-        // Bamboo does not have.
+        // `Monster::checkMonsterSpawnRules`: no spawns by day. At night
+        // `ZombieHorse.finalizeSpawn(NATURAL)` first gives it a zombie rider with an iron spear.
         scenes.add(new NaturalScene("zombie_horse_day", EntityTypes.ZOMBIE_HORSE, "plains",
                 2, 15, 0, 0, false, -32, 0, 289, true, false));
+        scenes.add(new NaturalScene("zombie_horse_night", EntityTypes.ZOMBIE_HORSE, "plains",
+                2, 15, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("husk_night", EntityTypes.HUSK, "desert", 2, 15, 0, 11, false, -32, 0, 289, true, false));
         // 焦骸：沙漠表里的 50 权重条目，和尸壳同走 `checkSurfaceMonstersSpawnRules`
         // （暗 + 看得见天）。没有玻璃顶，尸壳骆驼分支不会影响这一组。

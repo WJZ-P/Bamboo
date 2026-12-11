@@ -847,6 +847,43 @@ pub fn finalize_spawn_with_group(
 /// `AgeableMob.getBabyStartAge()`。
 pub(crate) const BABY_START_AGE: i32 = -24000;
 
+/// `ZombieHorse.finalizeSpawn` 在 `NATURAL` 时的骑手，排在马自己的 `AbstractHorse.finalizeSpawn`
+/// 之前：造一只僵尸（`JOCKEY`）、`snapTo(马的位置, yRot, 0)`、按马的原因 `NATURAL` 跑它的
+/// `finalizeSpawn`（组数据为空），主手换成铁矛，再 `startRiding(马)`（落在
+/// [`World::finish_jockeys`]）。僵尸自己掷中的鸡骑士在它换骑马时就下来了，见
+/// [`World::spawn_detached_jockeys`]。
+///
+/// The rider of `ZombieHorse.finalizeSpawn` under `NATURAL`, ahead of the horse's own
+/// `AbstractHorse.finalizeSpawn`: build a zombie (`JOCKEY`), `snapTo(horse position, yRot, 0)`,
+/// run its `finalizeSpawn` with the horse's `NATURAL` reason and no group data, hand it an
+/// iron spear, then `startRiding(horse)` (landed in [`World::finish_jockeys`]). A chicken
+/// jockey the zombie rolls for itself is left behind when it moves to the horse, see
+/// [`World::spawn_detached_jockeys`].
+fn zombie_horse_rider(world: &mut World, horse: &Entity) {
+    let mut rider = world.prepare_entity(Entity::by_mob_type(MobType::Zombie, horse.position));
+    snap_to(&mut rider, horse.position, horse.y_rot, 0.0);
+    rider.with_mob(|me, mob| {
+        mob.y_head_rot = me.y_rot;
+        mob.y_body_rot = me.y_rot;
+    });
+    let mark = world.jockey_mark();
+    finalize_spawn_in_group(
+        world,
+        MobType::Zombie,
+        &mut rider,
+        SpawnReason::Natural,
+        &mut None,
+    );
+    world.spawn_detached_jockeys(mark);
+    rider.with_mob(|_, mob| {
+        mob.equipment.set(
+            mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+            mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::IRON_SPEAR, 1),
+        );
+    });
+    world.queue_ready_rider(rider);
+}
+
 fn finalize_spawn_in_group(
     world: &mut World,
     kind: MobType,
@@ -1043,6 +1080,9 @@ fn finalize_spawn_in_group(
         if kind.is_camel() {
             let time = world.game_time();
             super::camel::finalize_pose(entity, time);
+        }
+        if kind == MobType::ZombieHorse && reason == SpawnReason::Natural {
+            zombie_horse_rider(world, entity);
         }
         super::equine::finalize_spawn(entity, world.random(), group);
         return;

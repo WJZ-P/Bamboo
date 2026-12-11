@@ -288,9 +288,17 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
                 entity.vehicle = Some(vehicle);
                 mc_bamboo_blocks::entity::mob::shulker::on_start_riding(entity);
             });
-            region.entities.with_mut(vehicle, |entity| {
-                mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, false)
+            let view = region.entities.with_mut(vehicle, |entity| {
+                mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, false);
+                mc_bamboo_blocks::entity::riding::horse_mount_view(entity)
             });
+            // `AbstractHorse.addPassenger`：乘客转成马的视角。
+            // `AbstractHorse.addPassenger`: the passenger snaps to the horse's view.
+            if let Some(Some((y_rot, x_rot))) = view {
+                region.entities.with_mut(uid, |entity| {
+                    mc_bamboo_blocks::entity::riding::abs_snap_rotation_to(entity, y_rot, x_rot);
+                });
+            }
             crate::riding::started_riding(region, uid, vehicle);
         }
     }

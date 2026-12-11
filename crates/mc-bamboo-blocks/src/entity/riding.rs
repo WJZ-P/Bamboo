@@ -96,6 +96,42 @@ pub fn accepts_passengers(kind: i32) -> bool {
     )
 }
 
+/// `AbstractHorse.addPassenger` 读的载具视角：`getViewYRot(0)` 是
+/// `rotLerp(0, yHeadRotO, yHeadRot)`，`getViewXRot(0)` 是 `lerp(0, xRotO, xRot)`。只有马科
+/// （马、驴、骡、羊驼、骆驼、骷髅马、僵尸马）覆写了 `addPassenger`，别的载具返回 `None`。
+///
+/// The vehicle view read by `AbstractHorse.addPassenger`: `getViewYRot(0)` is
+/// `rotLerp(0, yHeadRotO, yHeadRot)` and `getViewXRot(0)` is `lerp(0, xRotO, xRot)`. Only the
+/// horse family overrides `addPassenger`; other vehicles give `None`.
+pub fn horse_mount_view(vehicle: &Entity) -> Option<(f32, f32)> {
+    let mob = vehicle.kind.mob()?;
+    if !mob.mob_type.is_equine() {
+        return None;
+    }
+    let y = mob.y_head_rot_o + 0.0 * mth::wrap_degrees(mob.y_head_rot - mob.y_head_rot_o);
+    let x = mob.x_rot_o + 0.0 * (mob.x_rot - mob.x_rot_o);
+    Some((y, x))
+}
+
+/// `Entity.absSnapRotationTo(yRot, xRot)`：`setYRot(yRot % 360)`、
+/// `setXRot(clamp(xRot, -90, 90) % 360)`，旧朝向跟着一起改。
+///
+/// `Entity.absSnapRotationTo(yRot, xRot)`: `setYRot(yRot % 360)` and
+/// `setXRot(clamp(xRot, -90, 90) % 360)`, with the old rotation following.
+pub fn abs_snap_rotation_to(me: &mut Entity, y_rot: f32, x_rot: f32) {
+    let y_rot = y_rot % 360.0;
+    let x_rot = x_rot.clamp(-90.0, 90.0) % 360.0;
+    if !y_rot.is_finite() || !x_rot.is_finite() {
+        return;
+    }
+    me.y_rot = y_rot;
+    if let Some(mob) = me.kind.mob_mut() {
+        mob.x_rot = x_rot;
+        mob.y_rot_o = y_rot;
+        mob.x_rot_o = x_rot;
+    }
+}
+
 /// 官方 `Entity.addPassenger`：调用方负责保证 `passenger.vehicle` 已经先设成
 /// `Some(vehicle)`（官方的前提），这里只把它挂进载具的乘客名单。服务端上「新乘客是
 /// 玩家、第一位乘客不是玩家」时插到 0 号，否则追加；玩家 ID 都小于

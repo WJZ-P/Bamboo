@@ -3031,6 +3031,59 @@ impl<'a> World<'a> {
         self.ready_riders.push(rider);
     }
 
+    /// 骑手跑自己的 `finalizeSpawn` 之前的骑士队列位置，交给 [`Self::spawn_detached_jockeys`]。
+    ///
+    /// The jockey queue position before a rider runs its own `finalizeSpawn`, for
+    /// [`Self::spawn_detached_jockeys`].
+    pub(crate) fn jockey_mark(&self) -> (usize, Option<EntityUid>) {
+        (self.jockeys.len(), self.existing_jockey_vehicle)
+    }
+
+    /// 骑手自己的 `finalizeSpawn` 掷中了鸡骑士、随后又 `startRiding` 别的坐骑：官方
+    /// `Entity.startRiding` 先 `stopRiding()`，新造的鸡（`finalizeSpawn(JOCKEY)`、
+    /// `setChickenJockey(true)`、`addFreshEntity`）空着留在世界里，附近找到的鸡也只是被下了车。
+    /// 这里把 `mark` 之后排进来的鸡照样生成、不骑，找到的旧鸡不再算坐骑。
+    ///
+    /// A rider whose own `finalizeSpawn` rolled a chicken jockey and then `startRiding`s
+    /// another mount: vanilla's `Entity.startRiding` calls `stopRiding()` first, so a fresh
+    /// chicken (`finalizeSpawn(JOCKEY)`, `setChickenJockey(true)`, `addFreshEntity`) stays in
+    /// the world empty and a found one is merely left. Chickens queued after `mark` spawn
+    /// unridden, and a found one no longer counts as the mount.
+    pub(crate) fn spawn_detached_jockeys(&mut self, mark: (usize, Option<EntityUid>)) {
+        let found = std::mem::replace(&mut self.existing_jockey_vehicle, mark.1);
+        // 开着生成钩子时，找到的鸡本来要等 `finish_jockeys` 才标成鸡骑士；这里补上。
+        // With spawn hooks on, a found chicken is normally marked in `finish_jockeys`.
+        if let Some(chicken) = found
+            && found != mark.1
+            && self.level.entity_hooks().mask & crate::entity::hooks::SPAWN != 0
+        {
+            self.mark_chicken_jockey(chicken);
+        }
+        if self.jockeys.len() <= mark.0 {
+            return;
+        }
+        let requests: Vec<_> = self.jockeys.drain(mark.0..).collect();
+        for request in requests {
+            let mut entity = self.prepare_entity(super::entity::Entity::by_mob_type(
+                request.kind,
+                request.position,
+            ));
+            super::entity::mob::spawn::snap_to(&mut entity, request.position, request.yaw, 0.0);
+            entity.with_mob(|me, mob| {
+                mob.y_head_rot = me.y_rot;
+                mob.y_body_rot = me.y_rot;
+            });
+            let reason = request
+                .reason
+                .unwrap_or(super::entity::mob::spawn::SpawnReason::Jockey);
+            super::entity::mob::spawn::finalize_spawn(self, request.kind, &mut entity, reason);
+            if request.kind == super::entity::mob::MobType::Chicken {
+                entity.with_mob(|_, mob| mob.chicken_jockey = true);
+            }
+            self.add_prepared_entity_with_reason(entity, reason.into());
+        }
+    }
+
     /// `Leashable.leashableLeashedTo(entity)`：以 `entity` 碰撞盒中心为中心、拴在它身上的
     /// 可拴实体。`entity` 可能正从表里借出，所以按它自己的碰撞盒定中心；每个实体按家段
     /// 只访问一次，跨段的不会重复。
@@ -3500,9 +3553,18 @@ impl<'a> World<'a> {
             entity.vehicle = Some(vehicle);
             super::entity::mob::shulker::on_start_riding(entity);
         });
+        let mut view = None;
         self.level.with_entity_mut(vehicle, &mut |entity| {
             super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
+            view = super::entity::riding::horse_mount_view(entity);
         });
+        // `AbstractHorse.addPassenger`：乘客转成载具的视角。
+        // `AbstractHorse.addPassenger`: the passenger snaps to the vehicle's view.
+        if let Some((y_rot, x_rot)) = view {
+            self.level.with_entity_mut(passenger, &mut |entity| {
+                super::entity::riding::abs_snap_rotation_to(entity, y_rot, x_rot);
+            });
+        }
     }
 
     /// 船或矿车已挂好乘客关系：发上车事件，再按 `Mob.startRiding` 解开生物的拴绳。
@@ -3585,9 +3647,14 @@ impl<'a> World<'a> {
         }
         me.vehicle = Some(vehicle);
         let passenger = me.id;
+        let mut view = None;
         self.level.with_entity_mut(vehicle, &mut |entity| {
             super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
+            view = super::entity::riding::horse_mount_view(entity);
         });
+        if let Some((y_rot, x_rot)) = view {
+            super::entity::riding::abs_snap_rotation_to(me, y_rot, x_rot);
+        }
         self.game_event(
             crate::game_event::GameEvent::EntityMount,
             public.position,
