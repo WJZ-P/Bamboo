@@ -1,6 +1,6 @@
 [package]
 name = "mc-bamboo-plugin-example"
-version.workspace = true
+version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -32,4 +32,9 @@ crate-type = ["cdylib"]
 [[example]]
 name = "warp"
 path = "examples/warp/plugin.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "activity"
+path = "examples/activity/plugin.rs"
 crate-type = ["cdylib"]

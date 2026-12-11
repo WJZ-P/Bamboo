@@ -150,6 +150,11 @@ pub const fn cancellable(kind: u16) -> bool {
         )
 }
 
+/// 同一主版本中，宿主必须满足插件所需的小版本。 / The host must provide the minor revision required by the plugin.
+pub const fn supports_minor(host: u16, required: u16) -> bool {
+    host >= required
+}
+
 /// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
 pub const PRECISE_ENTITY_EVENTS: u64 = (1 << ENTITY_HURT)
     | (1 << ENTITY_DEATH)

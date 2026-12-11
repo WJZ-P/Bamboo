@@ -4,7 +4,7 @@
 
 ## 契约与生命周期
 
-当前 ABI 为 0.3，实验期要求主、小版本都匹配。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前 ABI 为 1.0。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。冻结契约见 [1.0 快照](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)，更新当前头文件时会单独核对快照前缀。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 | 回调 | 可用操作 |
 | --- | --- |
@@ -257,3 +257,5 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 | --- | --- | --- |
 | 保留实体并行 | InventoryDrag、HeldSlotChange、ItemConsume、CraftResult | 玩家所属岛，借岛操作由持岛的主控执行 |
 | 精确实体阶段 | EntityTame、EntityBreed、TargetChange、ProjectileHit、EntityRide | 实体或动作所在岛的持有者，含借岛的主控 |
+
+`activity` 示例用 MONITOR 登记这九类事件，记录物品、实体句柄、骑乘原因和最终取消状态。可用 `cargo build --release -p mc-bamboo-plugin-example --example activity` 编译，按本文开头的目录结构放入示例清单及动态库。

@@ -91,3 +91,52 @@ fn declarations(out: &mut String) {
     }
     records!();
 }
+
+#[test]
+fn current_contract_extends_the_frozen_1_0_prefix() {
+    use std::collections::BTreeMap;
+
+    // 单行声明逐字保留。只有带尺寸的独立记录能长大，内嵌类型的大小也是契约。
+    // Preserve declarations verbatim. Embedded values also freeze their size.
+    fn records(header: &str) -> BTreeMap<&str, Vec<&str>> {
+        let mut result = BTreeMap::new();
+        let mut lines = header.lines();
+        while let Some(line) = lines.next() {
+            if let Some(name) = line
+                .strip_prefix("typedef struct ")
+                .and_then(|s| s.strip_suffix(" {"))
+            {
+                let fields = lines.by_ref().take_while(|s| !s.starts_with('}')).collect();
+                assert!(result.insert(name, fields).is_none());
+            } else if (line.starts_with("typedef ")
+                || line.starts_with("#define BAMBOO_")
+                || line.starts_with("const BambooPluginDescriptor *"))
+                && !line.starts_with("#define BAMBOO_ABI_MINOR ")
+            {
+                assert!(result.insert(line, Vec::new()).is_none());
+            }
+        }
+        result
+    }
+    let frozen = records(include_str!("snapshots/bamboo_plugin_1_0.h"));
+    let current = records(include_str!("../include/bamboo_plugin.h"));
+    for (name, fields) in frozen {
+        let actual = current
+            .get(name)
+            .unwrap_or_else(|| panic!("missing 1.0 declaration {name}"));
+        let extensible = name != "BambooEventHeader"
+            && fields.first().is_some_and(|field| {
+                matches!(field.trim(), "uint32_t size;" | "BambooEventHeader header;")
+            });
+        if extensible {
+            assert!(
+                actual.starts_with(&fields),
+                "changed 1.0 prefix of {name}: {actual:?}"
+            );
+        } else {
+            assert_eq!(actual, &fields, "changed fixed 1.0 declaration {name}");
+        }
+    }
+    assert!(mc_bamboo_plugin_abi::supports_minor(2, 0));
+    assert!(!mc_bamboo_plugin_abi::supports_minor(0, 2));
+}

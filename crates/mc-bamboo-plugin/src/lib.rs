@@ -300,7 +300,8 @@ impl Loader {
             return Err("missing or truncated plugin descriptor".into());
         }
         let desc = unsafe { &*ptr };
-        if (desc.abi_major, desc.abi_minor) != (abi::ABI_MAJOR, abi::ABI_MINOR) {
+        if desc.abi_major != abi::ABI_MAJOR || !abi::supports_minor(abi::ABI_MINOR, desc.abi_minor)
+        {
             return Err(format!(
                 "plugin ABI {}.{} does not match host {}.{}",
                 desc.abi_major,

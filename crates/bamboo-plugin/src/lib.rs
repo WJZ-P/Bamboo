@@ -105,7 +105,7 @@ impl Registrar {
             return Err(Status::TOO_OLD);
         }
         let host = unsafe { &*host };
-        if host.abi_minor != abi::ABI_MINOR {
+        if !abi::supports_minor(host.abi_minor, abi::ABI_MINOR) {
             return Err(Status::INVALID);
         }
         let path = unsafe { (*info).plugin_dir.as_str() }.ok_or(Status::INVALID)?;

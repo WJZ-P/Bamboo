@@ -117,7 +117,7 @@ fn directory_with_invalid_utf8_cannot_load() {
         .path()
         .join(OsStr::from_bytes(b"bad\xff"))
         .join("guard");
-    let manifest = toml::from_str("id='guard'\nname='Guard'\nversion='1.0.0'\nabi=0").unwrap();
+    let manifest = toml::from_str("id='guard'\nname='Guard'\nversion='1.0.0'\nabi=1").unwrap();
     assert!(
         matches!(candidate(dir, manifest), Err(reason) if reason == "plugin directory is not valid UTF-8")
     );

@@ -1,0 +1,5 @@
+id = "activity"
+name = "Island Activity"
+version = "1.0.0"
+abi = 1
+description = "Log inventory actions and entity transitions on their owning islands"
