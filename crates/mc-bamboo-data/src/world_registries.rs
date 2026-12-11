@@ -66,6 +66,8 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:jukebox_song",
     "minecraft:trim_material",
     "minecraft:trim_pattern",
+    "minecraft:villager_trade",
+    "minecraft:trade_set",
 ];
 
 /// 聊天装饰里的一个参数（官方 `ChatTypeDecoration.Parameter`）。

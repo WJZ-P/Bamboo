@@ -1943,3 +1943,160 @@ fn a_top_level_recipe_command_finishes_its_triggered_reward_before_returning() {
     assert_eq!(world.score("#count"), Some(1));
     assert!(world.region.remote_advancements.is_empty());
 }
+
+/// 只有原版包时，按标签文件现场展开的每个交易集和生成器导出的展开表逐条相同（官方
+/// `TagLoader.build` 的顺序决定村民抽到哪条交易）。
+///
+/// With only the vanilla pack, every trade set expanded from the tag files on the spot equals the
+/// generator's expansion entry by entry (the order of official `TagLoader.build` decides which
+/// trade a villager draws).
+#[test]
+fn trade_tags_expanded_at_load_match_the_generated_trade_sets() {
+    let packs = Packs::new("trade-parity");
+    let mut repository = mc_bamboo_datapack::Repository::new(Some(packs.0.clone()));
+    let sources = repository.reload();
+    repository.set_selected(&["vanilla".to_owned()]);
+    let resources = mc_bamboo_datapack::ResourceManager::new(
+        repository.selected_packs(),
+        &sources,
+        mc_bamboo_data::PACK_FILES,
+    )
+    .unwrap();
+    let frozen = super::world_registries::FrozenTrades::default();
+    let layer = super::table_overrides::trade_layer(&resources, Some(&frozen))
+        .unwrap()
+        .unwrap();
+    let mut layers = mc_bamboo_loot::data::Layers::default();
+    layers.set_trades(layer);
+    let data = mc_bamboo_loot::LootData::new(Arc::default(), layers);
+    for (name, expected) in mc_bamboo_data::villager::TRADE_SET_ENTRIES {
+        let set = data.trade_set(name).unwrap();
+        assert_eq!(set.entries, *expected, "{name}");
+    }
+}
+
+/// 包加的交易、改过的交易标签和新的交易集决定村民的交易。交易和交易集开世界时冻结，`/reload`
+/// 不重读；交易标签随 `/reload` 换。
+///
+/// Trades added by a pack, edited trade tags and a new trade set decide villager offers. Trades and
+/// trade sets are frozen when the world opens and `/reload` does not reread them; trade tags change
+/// with `/reload`.
+#[test]
+fn pack_trades_are_frozen_while_trade_tags_reload() {
+    use mc_bamboo_loot::trade::{TradeParams, TradeSet, add_offers_from_trade_set_in};
+
+    let packs = Packs::new("villager-trades");
+    packs.pack("probe");
+    let trade = |uses: i32| {
+        format!(
+            r#"{{"gives":{{"id":"minecraft:diamond"}},"max_uses":{uses},"wants":{{"id":"minecraft:emerald","count":2}}}}"#
+        )
+    };
+    packs.write("probe/data/probe/villager_trade/diamond.json", &trade(3));
+    packs.write(
+        "probe/data/minecraft/tags/villager_trade/armorer/level_1.json",
+        r#"{"replace":true,"values":["probe:diamond"]}"#,
+    );
+    packs.write(
+        "probe/data/probe/trade_set/custom.json",
+        r#"{"amount":1,"trades":["probe:diamond","minecraft:armorer/1/emerald_iron_boots"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let offers = |data: &DataGeneration, set: &str| {
+        let loot = &data.loot;
+        let set = loot.scope(|| TradeSet::parse(set)).unwrap();
+        let params = TradeParams {
+            world_seed: 0,
+            origin: mc_bamboo_loot::Position {
+                x: 0.0,
+                y: 64.0,
+                z: 0.0,
+            },
+            villager_type: "minecraft:plains",
+        };
+        let random = mc_bamboo_blocks::random::LegacyRandom::new(0);
+        let mut offers = Vec::new();
+        add_offers_from_trade_set_in(loot, &set, &params, None, &random, &mut offers).unwrap();
+        (set.entries.clone(), offers)
+    };
+    let data = Arc::clone(&world.global.packs.data);
+    let (entries, offers_now) = offers(&data, "minecraft:armorer/level_1");
+    assert_eq!(entries, ["probe:diamond"]);
+    assert_eq!(offers_now.len(), 1);
+    assert_eq!(offers_now[0].result.item, mc_bamboo_data::items::DIAMOND);
+    assert_eq!(offers_now[0].cost_a.item, mc_bamboo_data::items::EMERALD);
+    assert_eq!(offers_now[0].cost_a.count, 2);
+    assert_eq!(offers_now[0].max_uses, 3);
+    let (entries, _) = offers(&data, "probe:custom");
+    assert_eq!(
+        entries,
+        ["probe:diamond", "minecraft:armorer/1/emerald_iron_boots"]
+    );
+    // 没动的交易集照旧。
+    // Trade sets left alone are unchanged.
+    let (entries, _) = offers(&data, "minecraft:armorer/level_2");
+    assert_eq!(
+        entries,
+        mc_bamboo_data::villager::trade_set_entries("minecraft:armorer/level_2").unwrap()
+    );
+
+    packs.write("probe/data/probe/villager_trade/diamond.json", &trade(9));
+    packs.write(
+        "probe/data/minecraft/tags/villager_trade/armorer/level_1.json",
+        r#"{"replace":true,"values":["minecraft:armorer/1/emerald_iron_boots","probe:diamond"]}"#,
+    );
+    let sender = super::exec::Bound::current(&world.region, world.id);
+    world
+        .global
+        .packs
+        .request_reload(super::Selection::Discover, sender);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while world.global.packs.pending.is_some() {
+        super::tick(&mut world.global, &mut world.region);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let reloaded = Arc::clone(&world.global.packs.data);
+    assert!(!Arc::ptr_eq(&data, &reloaded));
+    assert!(Arc::ptr_eq(
+        data.trades.as_ref().unwrap(),
+        reloaded.trades.as_ref().unwrap()
+    ));
+    // 标签换了：两条都在，原版的这一级抽两条，都抽到。交易本身还是开世界时那一份（3 次）。
+    // The tag changed: both are in and this vanilla level draws two, so both come out. The trade
+    // itself is still the one from when the world opened (3 uses).
+    let (entries, offers_after) = offers(&reloaded, "minecraft:armorer/level_1");
+    assert_eq!(
+        entries,
+        ["minecraft:armorer/1/emerald_iron_boots", "probe:diamond"]
+    );
+    assert_eq!(offers_after.len(), 2);
+    assert!(
+        offers_after
+            .iter()
+            .any(|offer| offer.result.item == mc_bamboo_data::items::DIAMOND && offer.max_uses == 3)
+    );
+}
+
+/// 包里的交易集直接点名一个不存在的交易时，世界打不开。
+///
+/// A pack trade set naming a trade that does not exist keeps the world from opening.
+#[test]
+fn a_trade_set_naming_a_missing_trade_fails_the_world() {
+    let packs = Packs::new("villager-trades-missing");
+    packs.pack("probe");
+    packs.write(
+        "probe/data/probe/trade_set/broken.json",
+        r#"{"amount":1,"trades":["probe:absent"]}"#,
+    );
+    let error = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2)
+        .err()
+        .expect("the world must not open")
+        .to_string();
+    assert!(
+        error.contains("Failed to get element probe:absent from registry minecraft:villager_trade"),
+        "{error}"
+    );
+}

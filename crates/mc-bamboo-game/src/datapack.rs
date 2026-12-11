@@ -75,6 +75,10 @@ pub(crate) struct DataGeneration {
     /// world opens. Those tables keep core definitions; [`PackState::open_world`] stops the ones
     /// that would alter world generation.
     pub(crate) startup_changes: Arc<[world_registries::Change]>,
+    /// 打开世界时冻结的村民交易和交易集；全部沿用核心时没有。各代共享同一份。
+    /// The villager trades and trade sets frozen when the world opened, absent when all are core.
+    /// Every generation shares the same copy.
+    pub(crate) trades: Option<Arc<world_registries::FrozenTrades>>,
     pub(crate) advancements: advancements::AdvancementSource,
     pub(crate) recipe_source: mc_bamboo_recipes::RecipeSource,
     pub(super) recipes: Option<Arc<recipes::LoadedRecipes>>,
@@ -133,6 +137,7 @@ impl Default for DataGeneration {
             tag_frames: network::NetworkTags::core(),
             world: None,
             startup_changes: Arc::from([]),
+            trades: None,
             advancements: Default::default(),
             recipe_source: Default::default(),
             recipes: None,
@@ -279,11 +284,19 @@ fn load(
     // 官方 `WorldLoader.load` 先冻结世界表再建可重载资源；`/reload` 沿用开世界时的那一份。
     // Official `WorldLoader.load` freezes the world registries before the reloadable resources, and
     // `/reload` keeps the copy from when the world opened.
-    let (world, startup_changes) = match previous {
-        Some(last) => (last.world.clone(), Arc::clone(&last.startup_changes)),
+    let (world, startup_changes, trades) = match previous {
+        Some(last) => (
+            last.world.clone(),
+            Arc::clone(&last.startup_changes),
+            last.trades.clone(),
+        ),
         None => {
             let loaded = world_registries::load(&resources)?;
-            (loaded.world.map(Arc::new), Arc::from(loaded.unsupported))
+            (
+                loaded.world.map(Arc::new),
+                Arc::from(loaded.unsupported),
+                loaded.trades,
+            )
         }
     };
     let tag_snapshot = Arc::new(tag_overrides::build(
@@ -340,6 +353,7 @@ fn load(
         &resources,
         &tag_snapshot,
         &server_tags,
+        trades.as_deref(),
         previous.map(|p| &p.loot),
     )?;
     // 燃料数值跟着战利品族那一代走；战利品族没换时沿用上一代的求值，机器不用重新绑定。
@@ -371,6 +385,7 @@ fn load(
             tag_frames,
             world,
             startup_changes,
+            trades,
             recipe_source,
             advancements,
             recipes,

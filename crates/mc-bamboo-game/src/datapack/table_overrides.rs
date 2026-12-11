@@ -11,7 +11,7 @@ use mc_bamboo_data::tag_snapshot::TagSnapshot;
 use mc_bamboo_datapack::ResourceManager;
 use mc_bamboo_loot::{
     LootData,
-    data::{Kind, Layers},
+    data::{Kind, Layers, TradeLayer},
 };
 
 /// 一张表在数据包这一层的内容：每个名字最上面那个包的文件（官方 `listResources`），
@@ -45,6 +45,38 @@ fn read(resources: &ResourceManager, kind: Kind, layers: &mut Layers) -> std::io
     Ok(())
 }
 
+/// 村民交易这一层：开世界时冻结的交易和交易集，加上这一代的交易标签（`tags/villager_trade`，
+/// 照官方 `TagLoader.build` 展开；缺必需引用的标签丢掉并记错误）。交易、交易集和交易标签都
+/// 没有包动时没有这一层，交易集读生成好的展开表。
+///
+/// The villager trade layer: trades and trade sets frozen when the world opened plus this
+/// generation's trade tags (`tags/villager_trade`, expanded as official `TagLoader.build` does; a tag
+/// missing a required reference is dropped with an error). Without pack changes to trades, trade
+/// sets or trade tags there is no layer and trade sets read the generated expansions.
+pub(super) fn trade_layer(
+    resources: &ResourceManager,
+    frozen: Option<&super::world_registries::FrozenTrades>,
+) -> std::io::Result<Option<TradeLayer>> {
+    const DIRECTORY: &str = "tags/villager_trade";
+    if frozen.is_none() && resources.unchanged(DIRECTORY, ".json", true) {
+        return Ok(None);
+    }
+    let known = |name: &str| match frozen {
+        Some(frozen) => frozen.has_trade(name),
+        None => mc_bamboo_data::villager::trade(name).is_some(),
+    };
+    let tags = mc_bamboo_datapack::tags::build(
+        &mc_bamboo_datapack::tags::load(resources, DIRECTORY)?,
+        |name| known(name).then(|| name.to_owned()),
+        String::eq,
+    );
+    Ok(Some(TradeLayer {
+        trades: frozen.map(|f| f.trades.clone()).unwrap_or_default(),
+        sets: frozen.map(|f| f.sets.clone()).unwrap_or_default(),
+        tags: Some(tags.into_iter().collect()),
+    }))
+}
+
 /// 这一代的战利品族。六张表和标签都没变时沿用上一代的那一份（连同它解析好的缓存）；
 /// 都是内置的就用进程里共用的那一份。数据包的条目照官方校验，不过关时整个候选作废。
 ///
@@ -56,9 +88,13 @@ pub(crate) fn build(
     resources: &ResourceManager,
     tags: &Arc<TagSnapshot>,
     server_tags: &super::reloadable_tags::ReloadableTags,
+    trades: Option<&super::world_registries::FrozenTrades>,
     previous: Option<&Arc<LootData>>,
 ) -> std::io::Result<Arc<LootData>> {
     let mut layers = Layers::default();
+    if let Some(layer) = trade_layer(resources, trades)? {
+        layers.set_trades(layer);
+    }
     for kind in Kind::ALL {
         read(resources, kind, &mut layers)?;
         // 这张表自己的标签（`tags/<表>`）：条目里的 `#标签` 在解析时按它展开。

@@ -65,6 +65,84 @@ pub(crate) struct Loaded {
     /// Definitions differing from core in tables without a consumer. Those tables keep their core
     /// definitions; [`generation::conflicts`] finds the ones that would alter world generation.
     pub(crate) unsupported: Vec<Change>,
+    /// 交易或交易集有包改动时冻结的这一层（只在服务端用，不发给客户端）。
+    /// The layer frozen when packs changed trades or trade sets (server only, never sent to clients).
+    pub(crate) trades: Option<Arc<FrozenTrades>>,
+}
+
+/// 开世界时冻结的村民交易和交易集：包里与核心不同的原文，和被过滤掉的核心条目。
+/// The villager trades and trade sets frozen when the world opens: pack texts differing from core
+/// and the core entries filtered out.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FrozenTrades {
+    pub(crate) trades: mc_bamboo_loot::data::Layer,
+    pub(crate) sets: mc_bamboo_loot::data::Layer,
+}
+
+impl FrozenTrades {
+    /// 这个交易在本世界里有没有定义。
+    /// Whether this trade is defined in this world.
+    pub(crate) fn has_trade(&self, name: &str) -> bool {
+        match self.trades.get(name) {
+            Some(text) => text.is_some(),
+            None => mc_bamboo_data::villager::trade(name).is_some(),
+        }
+    }
+}
+
+/// 官方 `TradeSet.CODEC`：`trades` 里直接写的交易必须在本世界的交易表里（标签在绑定时才展开，
+/// 没有的标签是空集合）。
+///
+/// Official `TradeSet.CODEC`: trades named directly in `trades` must be in this world's trade table
+/// (tags expand when bound, and a missing tag is an empty set).
+fn trade_set(key: &str, text: &str, trades: &[String]) -> Result<(), String> {
+    let mut tagged = false;
+    let set = mc_bamboo_loot::trade::TradeSet::parse_text(key, text, |_| {
+        tagged = true;
+        Vec::new()
+    })
+    .map_err(|error| error.to_string())?;
+    if !tagged && let Some(missing) = set.entries.iter().find(|entry| !trades.contains(entry)) {
+        return Err(format!(
+            "Failed to get element {missing} from registry minecraft:villager_trade"
+        ));
+    }
+    Ok(())
+}
+
+/// 交易或交易集表的一层：包里的文件逐个按官方 codec 校验，原文留给战利品族解析。
+/// One layer of the trade or trade set table: each pack file is checked with the official codec and
+/// its text is kept for the loot family to parse.
+fn trade_layer(
+    registry: &str,
+    files: &[(String, Resource)],
+    errors: &mut Vec<String>,
+    check: impl Fn(&str, &str) -> Result<(), String>,
+) -> mc_bamboo_loot::data::Layer {
+    let mut layer = mc_bamboo_loot::data::Layer::default();
+    for (key, resource) in files {
+        if resource.is_builtin() {
+            continue;
+        }
+        let checked = resource
+            .read()
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
+            .and_then(|text| check(key, &text).map(|()| text));
+        match checked {
+            Ok(text) => layer.insert(key.clone(), text),
+            Err(error) => errors.push(format!(
+                "{registry} {key} (pack {}, data/{}/{}): {error}",
+                resource.pack, resource.namespace, resource.path
+            )),
+        }
+    }
+    for key in core_keys(registry) {
+        if !files.iter().any(|(name, _)| *name == key) {
+            layer.remove(key);
+        }
+    }
+    layer
 }
 
 /// 一个世界的 32 个 `registry_data` 帧，分客户端确认了全部已知包和其余回执两种。
@@ -547,6 +625,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let mut tables = WorldTables::default();
     let mut changed: Vec<(&'static str, Vec<Entry>)> = Vec::new();
     let mut unsupported = Vec::new();
+    let mut trades: Option<FrozenTrades> = None;
     for table in CORE_TABLES {
         let files = effective(&resources, table.name);
         if is_core(table.name, &files) {
@@ -638,6 +717,25 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 tables.keyed.push(KeyedTable::new(table.name, keys, data));
                 changed.push((table.name, decoded.entries));
             }
+            "minecraft:villager_trade" => {
+                let layer = trade_layer(table.name, &files, &mut errors, |key, text| {
+                    let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+                    mc_bamboo_loot::trade::VillagerTrade::parse(&value)
+                        .map(drop)
+                        .map_err(|error| format!("{key}: {error}"))
+                });
+                trades.get_or_insert_with(FrozenTrades::default).trades = layer;
+            }
+            "minecraft:trade_set" => {
+                let trades_known: Vec<String> = effective(&resources, "minecraft:villager_trade")
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect();
+                let layer = trade_layer(table.name, &files, &mut errors, |key, text| {
+                    trade_set(key, text, &trades_known)
+                });
+                trades.get_or_insert_with(FrozenTrades::default).sets = layer;
+            }
             _ => unreachable!("every wired table has a decoder"),
         }
     }
@@ -651,10 +749,12 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             ),
         ));
     }
+    let trades = trades.map(Arc::new);
     if changed.is_empty() {
         return Ok(Loaded {
             world: None,
             unsupported,
+            trades,
         });
     }
     let frames = NetworkRegistries {
@@ -669,6 +769,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             frames: Arc::new(frames),
         }),
         unsupported,
+        trades,
     })
 }
 

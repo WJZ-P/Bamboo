@@ -136,11 +136,49 @@ impl Layer {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// 这一层里这个名字的原文：`Some(None)` 是被过滤掉的内置条目，`None` 是这一层没提它。
+    ///
+    /// The text of this name in the layer: `Some(None)` is a built-in element filtered out,
+    /// `None` means the layer does not mention it.
+    pub fn get(&self, name: &str) -> Option<Option<&str>> {
+        self.entries.get(name).map(Option::as_deref)
+    }
 }
 
-/// 六张表各自的数据包层。全空时就是内置数据。
+/// 村民交易在数据包这一层的内容。交易（`villager_trade`）和交易集（`trade_set`）是开世界时
+/// 冻结的启动表，各代共用；交易标签（`tags/villager_trade`）随 `/reload` 换。
 ///
-/// The data pack layer of each of the six registries. All empty means the built-in data.
+/// The data pack layer of villager trades. Trades (`villager_trade`) and trade sets (`trade_set`)
+/// are startup registries frozen when the world opens and shared by every generation; trade tags
+/// (`tags/villager_trade`) change with `/reload`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TradeLayer {
+    /// 包里与核心不同的交易，以及被过滤掉的核心交易。
+    /// Trades differing from core in packs, and core trades filtered out.
+    pub trades: Layer,
+    /// 包里与核心不同的交易集，以及被过滤掉的核心交易集。
+    /// Trade sets differing from core in packs, and core trade sets filtered out.
+    pub sets: Layer,
+    /// 包动了交易、交易集或交易标签时，这一代全部交易标签的展开（官方 `TagLoader.build` 的
+    /// 顺序）；否则 `None`，交易集读生成好的展开表。
+    ///
+    /// When packs changed trades, trade sets or trade tags, every trade tag of this generation
+    /// expanded in official `TagLoader.build` order; otherwise `None` and trade sets read the
+    /// generated expansions.
+    pub tags: Option<BTreeMap<String, Vec<String>>>,
+}
+
+impl TradeLayer {
+    fn is_empty(&self) -> bool {
+        self.trades.is_empty() && self.sets.is_empty() && self.tags.is_none()
+    }
+}
+
+/// 六张表各自的数据包层，加上村民交易那一层。全空时就是内置数据。
+///
+/// The data pack layer of each of the six registries plus the villager trade layer. All empty
+/// means the built-in data.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Layers {
     layers: [Layer; 6],
@@ -149,6 +187,7 @@ pub struct Layers {
     /// The tags of each registry (`tags/<registry>`): tag name → the expanded element
     /// names in official order.
     tags: [BTreeMap<String, Vec<String>>; 6],
+    trades: TradeLayer,
 }
 
 impl Layers {
@@ -168,7 +207,16 @@ impl Layers {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layers.iter().all(Layer::is_empty) && self.tags.iter().all(BTreeMap::is_empty)
+        self.layers.iter().all(Layer::is_empty)
+            && self.tags.iter().all(BTreeMap::is_empty)
+            && self.trades.is_empty()
+    }
+
+    /// 换上村民交易这一层。
+    ///
+    /// Install the villager trade layer.
+    pub fn set_trades(&mut self, trades: TradeLayer) {
+        self.trades = trades;
     }
 }
 
@@ -656,10 +704,14 @@ impl LootData {
         if let Some(parsed) = self.trades.get(name) {
             return Ok(parsed.value);
         }
-        let raw = mc_bamboo_data::villager::trade(name)
-            .ok_or_else(|| LootError::Invalid(format!("unknown villager trade `{name}`")))?;
+        let raw: Arc<str> = match self.layers.trades.trades.entries.get(name) {
+            Some(Some(text)) => Some(Arc::clone(text)),
+            Some(None) => None,
+            None => mc_bamboo_data::villager::trade(name).map(Arc::from),
+        }
+        .ok_or_else(|| LootError::Invalid(format!("unknown villager trade `{name}`")))?;
         let parsed = self
-            .parse_element(name, raw, VillagerTrade::parse)
+            .parse_element(name, &raw, VillagerTrade::parse)
             .map_err(|error| match error {
                 LootError::Invalid(message) => {
                     LootError::Invalid(format!("villager trade `{message}`"))
@@ -667,6 +719,28 @@ impl LootData {
                 error => error,
             })?;
         Ok(self.trades.insert(name, parsed).value)
+    }
+
+    /// 按名字解析一个交易集：原文和 `trades` 里的标签都按这一代（官方 `TradeSet` 的 `trades`
+    /// 是引用交易的 `HolderSet`，标签在绑定时展开，没有的标签是空集合）。
+    ///
+    /// Parse a trade set by name, with its text and the tags in `trades` from this generation
+    /// (official `TradeSet.trades` is a `HolderSet` of trade references whose tags expand when
+    /// bound; a missing tag is an empty set).
+    pub fn trade_set(&self, name: &str) -> Result<crate::trade::TradeSet> {
+        let layer = &self.layers.trades;
+        let Some(tags) = &layer.tags else {
+            return crate::trade::TradeSet::parse_static(name);
+        };
+        let raw: Arc<str> = match layer.sets.entries.get(name) {
+            Some(Some(text)) => Some(Arc::clone(text)),
+            Some(None) => None,
+            None => mc_bamboo_data::villager::trade_set(name).map(Arc::from),
+        }
+        .ok_or_else(|| LootError::Invalid(format!("unknown trade set `{name}`")))?;
+        crate::trade::TradeSet::parse_text(name, &raw, |tag| {
+            tags.get(tag).cloned().unwrap_or_default()
+        })
     }
 
     /// 附魔定义，`supported_items` / `primary_items` / `exclusive_set` 里的标签按这一代
