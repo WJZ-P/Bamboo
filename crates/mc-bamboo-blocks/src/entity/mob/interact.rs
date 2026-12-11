@@ -962,6 +962,11 @@ pub(crate) fn apply_shear(
         Some(MobType::Mooshroom) => mooshroom::apply_shear(world, entity, dispenser, tool),
         Some(MobType::Bogged) => super::bogged::apply_shear(world, entity, dispenser, tool),
         Some(MobType::SnowGolem) => super::snow_golem::apply_shear(world, entity, dispenser, tool),
+        // 玩家剪的那一支在 `copper_golem::interact` 里做完，这里只有发射器。
+        // The player's branch already ran in `copper_golem::interact`; only dispensers land here.
+        Some(MobType::CopperGolem) if dispenser => {
+            super::copper_golem::dispense_shear(world, entity)
+        }
         // 玩家剪的那一支已经在 `sulfur_cube::interact` 里做完，这里只有发射器。
         // The player's branch already ran in `sulfur_cube::interact`; only dispensers land here.
         Some(MobType::SulfurCube) if dispenser => {

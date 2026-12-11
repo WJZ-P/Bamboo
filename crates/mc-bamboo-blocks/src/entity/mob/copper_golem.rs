@@ -702,32 +702,35 @@ pub(super) fn interact(me: &Entity, mob: &mut Mob, req: &MobInteractRequest) -> 
             };
         }
     }
-    if held == items::SHEARS {
-        let antenna = mob.equipment.get(EquipmentSlot::Saddle).clone();
-        if item_is_tagged(antenna.item, item_tags::SHEARABLE_FROM_COPPER_GOLEM) {
-            mob.equipment.set(EquipmentSlot::Saddle, ItemStack::empty());
-            living::play_sound(me, mob, "minecraft:entity.copper_golem.shear", 1.0, 1.0);
-            return MobInteraction {
-                result: InteractionResult::Success,
-                drop_stack: Some(antenna),
-                damage_held: true,
-                // `shear` 里 `setItemSlot(ANTENNA, EMPTY)` 的 `onEquipItem` 在不是首刻时让自己发
-                // `UNEQUIP`；剪完之后、扣耐久之前 `this.gameEvent(SHEAR, player)`，都在自己的位置。
-                // `setItemSlot(ANTENNA, EMPTY)` inside `shear` runs `onEquipItem`, which emits
-                // `UNEQUIP` from this golem unless it is the first tick; then
-                // `this.gameEvent(SHEAR, player)` after the shear and before the durability
-                // cost, both at this golem.
-                game_events: if me.first_tick {
-                    vec![(crate::game_event::GameEvent::Shear, true)]
-                } else {
-                    vec![
-                        (crate::game_event::GameEvent::Unequip, false),
-                        (crate::game_event::GameEvent::Shear, true),
-                    ]
-                },
-                ..MobInteraction::pass()
-            };
-        }
+    if held == items::SHEARS && ready_for_shearing(mob) {
+        // `shear(level, PLAYERS, item)`：`level.playSound(null, this, ...)` 不看 `isSilent`。
+        // `shear(level, PLAYERS, item)`: `level.playSound(null, this, ...)` ignores `isSilent`.
+        mob.events.push(super::MobEvent::PlayerSound {
+            sound: SHEAR_SOUND,
+            position: me.position,
+        });
+        let antenna = take_antenna(mob);
+        return MobInteraction {
+            result: InteractionResult::Success,
+            drop_stack: Some(antenna),
+            drop_offset: Vec3::new(0.0, SHEAR_DROP_HEIGHT, 0.0),
+            damage_held: true,
+            // `shear` 里 `setItemSlot(ANTENNA, EMPTY)` 的 `onEquipItem` 在不是首刻时让自己发
+            // `UNEQUIP`；剪完之后、扣耐久之前 `this.gameEvent(SHEAR, player)`，都在自己的位置。
+            // `setItemSlot(ANTENNA, EMPTY)` inside `shear` runs `onEquipItem`, which emits
+            // `UNEQUIP` from this golem unless it is the first tick; then
+            // `this.gameEvent(SHEAR, player)` after the shear and before the durability
+            // cost, both at this golem.
+            game_events: if me.first_tick {
+                vec![(crate::game_event::GameEvent::Shear, true)]
+            } else {
+                vec![
+                    (crate::game_event::GameEvent::Unequip, false),
+                    (crate::game_event::GameEvent::Shear, true),
+                ]
+            },
+            ..MobInteraction::pass()
+        };
     }
     if held == items::HONEYCOMB && mob.copper_golem.next_weathering_tick != IGNORE_WEATHERING_TICK {
         mob.copper_golem.next_weathering_tick = IGNORE_WEATHERING_TICK;
@@ -765,6 +768,61 @@ pub(super) fn interact(me: &Entity, mob: &mut Mob, req: &MobInteractRequest) -> 
         };
     }
     MobInteraction::pass()
+}
+
+/// `COPPER_GOLEM_SHEAR`。
+const SHEAR_SOUND: &str = "minecraft:entity.copper_golem.shear";
+
+/// `shear` 里 `spawnAtLocation(level, stack, 1.5F)` 的高度。
+///
+/// The height of `spawnAtLocation(level, stack, 1.5F)` in `shear`.
+const SHEAR_DROP_HEIGHT: f64 = 1.5;
+
+/// `CopperGolem.readyForShearing`：天线槽（`SADDLE`）里的东西在 `#shearable_from_copper_golem`。
+///
+/// `CopperGolem.readyForShearing`: the antenna (`SADDLE`) slot holds a
+/// `#shearable_from_copper_golem` item.
+pub(crate) fn ready_for_shearing(mob: &Mob) -> bool {
+    let antenna = mob.equipment.get(EquipmentSlot::Saddle);
+    !antenna.is_empty() && item_is_tagged(antenna.item, item_tags::SHEARABLE_FROM_COPPER_GOLEM)
+}
+
+/// `setItemSlot(ANTENNA, EMPTY)`，返回原来的天线。
+///
+/// `setItemSlot(ANTENNA, EMPTY)`, returning the old antenna.
+fn take_antenna(mob: &mut Mob) -> ItemStack {
+    let antenna = mob.equipment.get(EquipmentSlot::Saddle).clone();
+    mob.equipment.set(EquipmentSlot::Saddle, ItemStack::empty());
+    antenna
+}
+
+/// 发射器剪铜傀儡：`ShearsDispenseItemBehavior.tryShearEntity` 调 `shear(level, BLOCKS, item)`。
+/// 剪刀声在自己的位置；拿走天线时不是首刻就发 `UNEQUIP`；天线在头上 1.5 格 `spawnAtLocation`。
+/// 之后的 `SHEAR` 游戏事件由发射器在方块中心发。
+///
+/// A dispenser shearing a copper golem: `ShearsDispenseItemBehavior.tryShearEntity` calls
+/// `shear(level, BLOCKS, item)`. The shear sound plays at the golem; taking the antenna emits
+/// `UNEQUIP` unless it is the first tick; the antenna drops 1.5 blocks up. The dispenser
+/// emits the `SHEAR` game event at the block centre afterwards.
+pub(crate) fn dispense_shear(world: &mut crate::world::World, entity: &mut Entity) {
+    let Some((antenna, first_tick)) = entity.with_mob(|me, mob| {
+        super::interact::shear_sound(world, mob, me.position, SHEAR_SOUND, true);
+        (take_antenna(mob), me.first_tick)
+    }) else {
+        return;
+    };
+    if !first_tick {
+        world.game_event_with_entity(
+            crate::game_event::GameEvent::Unequip,
+            entity.position,
+            Some(entity.id),
+            None,
+        );
+    }
+    world.spawn_at_location(
+        entity.position.add(Vec3::new(0.0, SHEAR_DROP_HEIGHT, 0.0)),
+        antenna,
+    );
 }
 
 /// `CopperGolem.thunderHit`：同一道闪电只处理一次，非 `UNAFFECTED` 时退一级氧化。
@@ -1228,5 +1286,98 @@ mod transport_tests {
             &ItemStack::new(items::STONE, 16)
         );
         assert_eq!(level.slots_at(pos)[0], ItemStack::new(items::STONE, 24));
+    }
+}
+
+#[cfg(test)]
+mod shear_tests {
+    use mc_bamboo_core::Hand;
+
+    use super::*;
+    use crate::{
+        Effect, entity::mob::MobEvent, testing::TestLevel, ticks::BlockTicks, world::World,
+    };
+
+    fn with_poppy() -> Entity {
+        let mut entity = Entity::by_mob_type(MobType::CopperGolem, Vec3::new(1.5, 64.0, 0.5));
+        entity.with_mob(|_, mob| {
+            mob.equipment
+                .set(EquipmentSlot::Saddle, ItemStack::new(items::POPPY, 1));
+        });
+        entity
+    }
+
+    /// 玩家剪：`shear(level, PLAYERS, item)` 的剪刀声不管 `isSilent`，天线在头上 1.5 格掉出。
+    #[test]
+    fn a_player_shears_the_antenna_off_one_and_a_half_blocks_up() {
+        let me = with_poppy();
+        let mut mob = me.kind.mob().expect("铜傀儡").clone();
+        mob.silent = true;
+        let request = MobInteractRequest {
+            player_uid: 1,
+            player_uuid: [0; 16],
+            hand: Hand::Main,
+            held: ItemStack::new(items::SHEARS, 1),
+            other_item: items::AIR,
+            creative: false,
+            position: Vec3::default(),
+            player_height: 1.8,
+            sneaking: false,
+            difficulty: 2,
+            hit_pos: None,
+            spectator: false,
+        };
+        let out = interact(&me, &mut mob, &request);
+        assert_eq!(out.result, InteractionResult::Success);
+        assert_eq!(out.drop_stack, Some(ItemStack::new(items::POPPY, 1)));
+        assert_eq!(out.drop_offset, Vec3::new(0.0, 1.5, 0.0));
+        assert!(out.damage_held);
+        assert!(mob.equipment.get(EquipmentSlot::Saddle).is_empty());
+        assert!(matches!(
+            mob.events.as_slice(),
+            [MobEvent::PlayerSound {
+                sound: SHEAR_SOUND,
+                ..
+            }]
+        ));
+        // 天线没了就不能再剪。
+        assert_eq!(
+            interact(&me, &mut mob, &request).result,
+            InteractionResult::Pass
+        );
+    }
+
+    /// 发射器剪：天线槽里是 `#shearable_from_copper_golem` 才算可剪；剪刀声用 BLOCKS 放在
+    /// 铜傀儡身上，天线从头上 1.5 格掉出，槽清空。
+    #[test]
+    fn a_dispenser_shears_the_antenna_off() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let golem = world.spawn_entity(with_poppy());
+        world.drain_effects();
+        let front = BlockPos::new(1, 64, 0);
+        assert!(world.shear_for_dispenser(front, &ItemStack::new(items::SHEARS, 1)));
+        let effects = world.drain_effects();
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Sound { sound, source, .. }
+                if *sound == i32::from(sound_event(SHEAR_SOUND)) && *source == sounds::BLOCKS
+        )));
+        let entity = world.entity(golem).expect("铜傀儡还在");
+        let mob = entity.kind.mob().expect("铜傀儡");
+        assert!(mob.equipment.get(EquipmentSlot::Saddle).is_empty());
+        let drops: Vec<_> = world
+            .entity_ids()
+            .into_iter()
+            .filter_map(|id| world.entity(id))
+            .filter_map(|entity| Some((entity.position, entity.ground()?.stack.clone())))
+            .collect();
+        assert_eq!(
+            drops,
+            vec![(Vec3::new(1.5, 65.5, 0.5), ItemStack::new(items::POPPY, 1))]
+        );
+        // 没有天线了：再剪什么都不做。
+        assert!(!world.shear_for_dispenser(front, &ItemStack::new(items::SHEARS, 1)));
     }
 }

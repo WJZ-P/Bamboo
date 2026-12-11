@@ -3071,6 +3071,7 @@ impl<'a> World<'a> {
                             MobType::Mooshroom => !mob.is_baby(),
                             MobType::Bogged => !mob.bogged_sheared,
                             MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
+                            MobType::CopperGolem => mob::copper_golem::ready_for_shearing(mob),
                             // `SulfurCube.readyForShearing` 只看 BODY 有没有东西。
                             // `SulfurCube.readyForShearing` only checks BODY.
                             MobType::SulfurCube => mob::sulfur_cube::has_body_item(mob),
