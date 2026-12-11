@@ -50,6 +50,7 @@ pub use pack_create_replay::{CreationObservation, replay_pack_commands, replay_p
 pub(crate) mod datapack_suggestions;
 mod dialog;
 mod posteffect;
+pub(crate) mod profiling;
 mod waypoint;
 #[cfg(feature = "oracle-samples")]
 pub use dialog::replay_dialog_command;

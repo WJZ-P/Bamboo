@@ -166,6 +166,7 @@ pub(crate) fn build() -> Commands {
     let targets = builder.argument(clear, "targets", players_argument(), 0);
     builder.run_island(targets, super::dialog::run);
     register_waypoint(&mut builder, root);
+    register_profiling(&mut builder, root);
     register_posteffect(&mut builder, root);
     register_stopsound(&mut builder, root);
     register_stopwatch(&mut builder, root);
@@ -2269,6 +2270,26 @@ fn register_tick(builder: &mut Builder, root: usize) {
     }
     builder.bind_literal(tick, "unfreeze", tick::execute);
     builder.bind_literal(tick, "freeze", tick::execute);
+}
+
+/// 官方 `DebugCommand.register`、`PerfCommand.register` 和 `JfrCommand.register`。
+///
+/// Vanilla `DebugCommand.register`, `PerfCommand.register` and `JfrCommand.register`.
+fn register_profiling(builder: &mut Builder, root: usize) {
+    use super::profiling;
+    let debug = builder.literal(root, "debug", permission::ADMINS);
+    builder.bind_literal(debug, "start", profiling::debug_start);
+    builder.bind_literal(debug, "stop", profiling::debug_stop);
+    let function = builder.literal(debug, "function", permission::ADMINS);
+    let name = builder.argument(function, "name", ArgumentType::Function, 0);
+    ask_server(builder, name, datapack_suggestions::suggest_functions);
+    builder.run(name, profiling::debug_function);
+    let perf = builder.literal(root, "perf", permission::OWNERS);
+    builder.bind_literal(perf, "start", profiling::perf_start);
+    builder.bind_literal(perf, "stop", profiling::perf_stop);
+    let jfr = builder.literal(root, "jfr", permission::OWNERS);
+    builder.bind_literal(jfr, "start", profiling::jfr_start);
+    builder.bind_literal(jfr, "stop", profiling::jfr_stop);
 }
 
 fn register_weather(builder: &mut Builder, root: usize) {

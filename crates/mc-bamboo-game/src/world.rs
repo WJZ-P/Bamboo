@@ -2125,6 +2125,7 @@ impl World {
         // Callers that tick without `run` (tests, tools) bind here; under `run` the binding
         // is already in place and nothing is stacked.
         let _bound = self.bind_data();
+        self.tick_profilers();
         // 官方 `MinecraftServer.tickServer` 在 `tickChildren` 之前 `++tickCount`；
         // 周期时间同步按这个开服以来的刻数计相位，和存档里的 `gameTime` 无关。
         //
@@ -6518,6 +6519,8 @@ mod player_death_tests;
 #[cfg(feature = "plugin-test")]
 #[doc(hidden)]
 pub mod plugin_test;
+#[path = "world/profilers.rs"]
+mod profilers;
 #[cfg(test)]
 #[path = "world/tests/review_probe.rs"]
 mod review_probe;

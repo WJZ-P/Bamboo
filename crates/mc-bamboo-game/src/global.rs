@@ -202,6 +202,8 @@ pub(crate) struct Global {
     /// replaced by `GameTime`, which resumes from `level.dat`'s `Time`.
     server_ticks: i32,
     pub(crate) tick_rate: crate::tick_rate::ServerTickRateManager,
+    /// `/debug` 和 `/perf` 的计时。 / `/debug` and `/perf` timing.
+    pub(crate) profilers: crate::command::profiling::TickProfilers,
     /// 测试专用：故意按 `gameTime` 判断周期同步（旧的错相位），改坏确认。
     #[cfg(test)]
     pub(crate) time_sync_break_by_game_time: bool,
@@ -472,6 +474,7 @@ impl Default for Global {
             permission_players: None,
             server_ticks: 0,
             tick_rate: Default::default(),
+            profilers: Default::default(),
             #[cfg(test)]
             time_sync_break_by_game_time: false,
             ticks_since_latency_broadcast: 0,
