@@ -77,6 +77,21 @@ typedef struct BambooTargetChange {
     BambooHandle previous;
     BambooHandle proposed;
 } BambooTargetChange;
+#define BAMBOO_ENTITY_RIDE ((uint16_t)46)
+typedef struct BambooEntityRide {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle rider;
+    BambooHandle vehicle;
+    uint8_t mounting;
+    uint8_t can_cancel;
+    uint8_t reason;
+} BambooEntityRide;
+#define BAMBOO_RIDE_VOLUNTARY ((uint8_t)0)
+#define BAMBOO_RIDE_VEHICLE_REMOVED ((uint8_t)1)
+#define BAMBOO_RIDE_PASSENGER_REMOVED ((uint8_t)2)
+#define BAMBOO_RIDE_DIMENSION ((uint8_t)3)
+#define BAMBOO_RIDE_OTHER ((uint8_t)4)
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)

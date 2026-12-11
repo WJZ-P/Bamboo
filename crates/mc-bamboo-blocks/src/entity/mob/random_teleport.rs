@@ -186,6 +186,18 @@ pub(crate) fn consume_teleport(
         let wanted = consume_attempt(me.position, diameter, min_y, logical_height, &mut || {
             random.next_double()
         });
+        if crate::entity::hooks::active(crate::entity::hooks::RIDE)
+            && let Some(v) = me.vehicle
+        {
+            crate::entity::hooks::ride_detached(
+                me,
+                mob.mob_type.entity_type(),
+                me.id,
+                v,
+                false,
+                crate::entity::hooks::RideReason::Other,
+            );
+        }
         crate::entity::riding::dismount(me, None);
         let old = me.position;
         let landing = {

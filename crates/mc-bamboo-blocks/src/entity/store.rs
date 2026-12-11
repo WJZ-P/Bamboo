@@ -3389,6 +3389,31 @@ impl EntityStore {
         }
     }
 
+    #[cold]
+    fn departing_rides(
+        &self,
+        subject: super::hooks::Subject,
+        vehicle: Option<EntityUid>,
+        passengers: &super::riding::Passengers,
+    ) {
+        use super::hooks::{EntityEvent, RideReason};
+        let uid = subject.uid;
+        if let Some(v) = vehicle {
+            self.hooks.notify(
+                subject,
+                EntityEvent::Ride(uid, v, false, RideReason::PassengerRemoved),
+            );
+        }
+        for &r in passengers.iter() {
+            if r >= FIRST_ENTITY_ID && self.public_at(r).is_some_and(|p| p.vehicle == Some(uid)) {
+                self.hooks.notify(
+                    subject,
+                    EntityEvent::Ride(r, uid, false, RideReason::VehicleRemoved),
+                );
+            }
+        }
+    }
+
     /// 保留转化当时的一组子代。 / Record the group of offspring from one conversion.
     pub(crate) fn record_team_conversion(&mut self, source: [u8; 16], targets: Vec<[u8; 16]>) {
         if self.track_score_removals {
@@ -3444,6 +3469,15 @@ impl EntityStore {
     /// A row leaves the table: `destroyed` for killing or discarding (`LivingEntity.remove`
     /// clears the effects first), unloading otherwise.
     fn leave(&mut self, uid: EntityUid, destroyed: bool) {
+        if self.hooks.mask & super::hooks::RIDE != 0
+            && let Some(row) = self.public_at(uid)
+        {
+            self.departing_rides(
+                super::hooks::Subject::published(row),
+                row.vehicle,
+                &row.passengers,
+            );
+        }
         self.persistent_data.remove(&uid);
         let Some(row) = self.index.remove(&uid) else {
             return;
@@ -3513,6 +3547,13 @@ impl EntityStore {
             sections,
             watched_box,
         } = departure;
+        if self.hooks.mask & super::hooks::RIDE != 0 {
+            self.departing_rides(
+                super::hooks::Subject::of(entity, entity.kind.entity_type()),
+                entity.vehicle,
+                &entity.passengers,
+            );
+        }
         self.keep_departed_events(entity);
         self.persistent_data.remove(&uid);
         self.index.remove(&uid);

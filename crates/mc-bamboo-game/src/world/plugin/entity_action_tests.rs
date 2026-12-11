@@ -17,6 +17,7 @@ impl Plugin for Listener {
             abi::ENTITY_BREED,
             abi::PROJECTILE_HIT,
             abi::TARGET_CHANGE,
+            abi::ENTITY_RIDE,
         ] {
             reg.event(kind, abi::NORMAL, false, u64::from(kind))?;
         }
@@ -30,6 +31,22 @@ impl Plugin for Listener {
     }
     fn on_event(&self, e: &mut Event<'_>, kind: u64) -> Result<(), Status> {
         let (a, b) = match e.data {
+            EventData::EntityRide(v) => {
+                EVENTS
+                    .lock()
+                    .unwrap()
+                    .push((abi::ENTITY_RIDE, v.rider, v.vehicle));
+                let status = e.set_cancelled(true);
+                if v.reason == abi::RIDE_VOLUNTARY {
+                    assert_eq!((v.can_cancel, status), (1, Status::OK));
+                } else {
+                    assert_eq!(
+                        (v.can_cancel, status, v.mounting, v.reason),
+                        (0, Status::INVALID, 0, abi::RIDE_VEHICLE_REMOVED)
+                    );
+                }
+                return Ok(());
+            }
             EventData::EntityTame(v) => (v.subject.entity, v.player),
             EventData::TargetChange(v) => (v.subject.entity, v.proposed),
             EventData::ProjectileHit(v) => (v.subject.entity, v.target),
@@ -58,6 +75,13 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
     h.world.install_plugins(loader.freeze().unwrap(), true);
     h.set_entity_threads(entity_threads);
     let c = h.join_and_settle("Guest");
+    let remote = h.join_and_settle("Remote");
+    h.move_to(&remote, 408.5, 8.5);
+    h.receive_all_chunks(&remote);
+    assert_ne!(
+        h.world.islands.island_of_player(c.id),
+        h.world.islands.island_of_player(remote.id)
+    );
     let pos = h.player(&c).position();
     let p = h.player_region(&c).players.get_mut(&c.id).unwrap();
     p.inventory.slots[36] = ItemStack::new(items::BONE, 16);
@@ -147,6 +171,20 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
             .target,
         None
     );
+    use crate::command::{ride, select::Target};
+    let vehicle = h.spawn_entity(Entity::by_mob_type(MobType::Horse, pos));
+    let region = h.player_region(&c);
+    assert!(!ride::force_mount(region, Target::Player(c.id), vehicle));
+    assert_eq!(region.players[&c.id].riding.vehicle, None);
+    assert!(!ride::force_mount(region, Target::World(wolf), vehicle));
+    assert_eq!(region.entities.public_at(wolf).unwrap().vehicle, None);
+    assert!(crate::riding::reattach_passenger(region, c.id, vehicle));
+    assert!(!ride::force_dismount(region, Target::Player(c.id), vehicle));
+    assert_eq!(region.players[&c.id].riding.vehicle, Some(vehicle));
+    region.entities.remove(vehicle);
+    crate::riding::tick(region);
+    h.tick();
+    assert_eq!(h.player(&c).riding.vehicle, None);
     let events = std::mem::take(&mut *EVENTS.lock().unwrap());
     let id = |uid| crate::plugin::handle(PlayerId(uid));
     assert!(
@@ -167,6 +205,14 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
         events.contains(&(abi::TARGET_CHANGE, id(golem), id(hostile))),
         "{events:?}"
     );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|&&(k, a, b)| (k, a, b) == (abi::ENTITY_RIDE, id(c.id.0), id(vehicle)))
+            .count(),
+        3
+    );
+    assert!(events.contains(&(abi::ENTITY_RIDE, id(wolf), id(vehicle))));
     h.shut_down();
     events
 }

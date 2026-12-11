@@ -888,6 +888,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                         // A boat uses `AbstractBoat.getDismountLocationForPassenger`
                         // (escape vector + DismountHelper) for mob passengers too,
                         // not the default block-layer dismount location.
+                        crate::riding::rejects_ride(
+                            region,
+                            uid,
+                            entity,
+                            false,
+                            mc_bamboo_blocks::entity::hooks::RideReason::Other,
+                        );
                         let location = if matches!(
                             &vehicle.kind,
                             mc_bamboo_blocks::entity::KindPublic::Boat(_)
@@ -1329,7 +1336,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     .get(&id)
                     .is_some_and(|p| p.riding.vehicle == Some(from))
                 {
-                    crate::riding::dismount(region, id);
+                    crate::riding::dismount_with_reason(
+                        region,
+                        id,
+                        mc_bamboo_blocks::entity::hooks::RideReason::VehicleRemoved,
+                    );
                     crate::riding::reattach_passenger(region, id, to);
                 }
             }

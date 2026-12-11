@@ -25,6 +25,7 @@ use mc_bamboo_data::registries::attribute;
 use mc_bamboo_protocol::packet::play::MoveVehicle;
 
 use crate::{inbound::PlayerId, region::Region};
+use mc_bamboo_blocks::entity::hooks::{self, RideReason, Subject};
 
 pub(crate) mod dismount;
 
@@ -385,6 +386,38 @@ fn wrap_degrees(value: f32) -> f32 {
     mth::wrap_degrees(value)
 }
 
+pub(crate) fn rejects_ride(
+    region: &Region,
+    rider: EntityUid,
+    vehicle: EntityUid,
+    mounting: bool,
+    reason: RideReason,
+) -> bool {
+    if region.entities.hooks.mask & hooks::RIDE == 0 {
+        return false;
+    }
+    let anchor = if let Some(p) = region.players.get(&PlayerId(rider)) {
+        Subject {
+            uid: rider,
+            uuid: *p.uuid.as_bytes(),
+            kind: mc_bamboo_data::registries::entity_type::PLAYER,
+            position: p.position(),
+        }
+    } else if let Some(p) = region
+        .entities
+        .public_at(rider)
+        .or_else(|| region.entities.public_at(vehicle))
+    {
+        Subject::published(p)
+    } else {
+        return false;
+    };
+    region
+        .entities
+        .hooks
+        .rejects_ride(|| anchor, rider, vehicle, mounting, reason)
+}
+
 /// 让这名玩家骑上 `vehicle`：官方 `Player.startRiding`，加上 `AbstractHorse.doPlayerRide` 里
 /// 先设朝向的那一步。已经在骑同一只时什么都不做。
 ///
@@ -452,8 +485,11 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     // 官方 `startRiding`：已经骑着别的载具时先 `stopRiding`。
     //
     // Vanilla `startRiding`: a passenger already on another vehicle dismounts first.
-    if player.riding.is_passenger() {
-        dismount(region, id);
+    if rejects_ride(region, id.0, vehicle, true, RideReason::Voluntary) {
+        return;
+    }
+    if player.riding.is_passenger() && !dismount_with_reason(region, id, RideReason::Voluntary) {
+        return;
     }
     let Some(player) = region.players.get_mut(&id) else {
         return;
@@ -538,8 +574,11 @@ fn mount_minecart(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     if player.sync.shift_key_down || player.riding.boarding_cooldown > 0 {
         return;
     }
-    if player.riding.is_passenger() {
-        dismount(region, id);
+    if rejects_ride(region, id.0, vehicle, true, RideReason::Voluntary) {
+        return;
+    }
+    if player.riding.is_passenger() && !dismount_with_reason(region, id, RideReason::Voluntary) {
+        return;
     }
     let Some(player) = region.players.get_mut(&id) else {
         return;
@@ -590,8 +629,11 @@ fn mount_cushion(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     if player.sync.shift_key_down || player.riding.boarding_cooldown > 0 {
         return;
     }
-    if player.riding.is_passenger() {
-        dismount(region, id);
+    if rejects_ride(region, id.0, vehicle, true, RideReason::Voluntary) {
+        return;
+    }
+    if player.riding.is_passenger() && !dismount_with_reason(region, id, RideReason::Voluntary) {
+        return;
     }
     let Some(player) = region.players.get_mut(&id) else {
         return;
@@ -654,8 +696,11 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     if player.sync.shift_key_down || player.riding.boarding_cooldown > 0 {
         return;
     }
-    if player.riding.is_passenger() {
-        dismount(region, id);
+    if rejects_ride(region, id.0, vehicle, true, RideReason::Voluntary) {
+        return;
+    }
+    if player.riding.is_passenger() && !dismount_with_reason(region, id, RideReason::Voluntary) {
+        return;
     }
     let Some(player) = region.players.get_mut(&id) else {
         return;
@@ -740,7 +785,7 @@ pub(crate) fn entity_stop(region: &mut Region, passenger: EntityUid, vehicle: En
 /// `vehicle` and drop it from the vehicle's list (mob, boat or minecart),
 /// without moving it; the teleport sets the position next. A no-op when
 /// not riding.
-pub(crate) fn entity_remove_vehicle(region: &mut Region, passenger: EntityUid) {
+pub(crate) fn entity_remove_vehicle(region: &mut Region, passenger: EntityUid, reason: RideReason) {
     let Some(vehicle) = region
         .entities
         .public_at(passenger)
@@ -748,6 +793,7 @@ pub(crate) fn entity_remove_vehicle(region: &mut Region, passenger: EntityUid) {
     else {
         return;
     };
+    rejects_ride(region, passenger, vehicle, false, reason);
     entity_stop(region, passenger, vehicle);
     region
         .entities
@@ -765,7 +811,17 @@ pub(crate) fn entity_remove_vehicle(region: &mut Region, passenger: EntityUid) {
 /// layer. Both sides are cleared and `set_passengers` is sent once by the sync
 /// stage when the list changes.
 pub(crate) fn stop_riding(region: &mut Region, id: PlayerId) {
-    dismount(region, id);
+    let reason = if region
+        .players
+        .get(&id)
+        .and_then(|p| p.riding.vehicle)
+        .is_some_and(|v| region.entities.public_at(v).is_none())
+    {
+        RideReason::VehicleRemoved
+    } else {
+        RideReason::Other
+    };
+    dismount_with_reason(region, id, reason);
 }
 
 /// 下车。官方 `Player.rideTick → stopRiding`：按载具的位置算好落点，清掉两边的关系，
@@ -774,12 +830,19 @@ pub(crate) fn stop_riding(region: &mut Region, id: PlayerId) {
 /// Dismounts. Vanilla `Player.rideTick → stopRiding`: compute the landing spot from
 /// the vehicle, clear both sides and block mounting for 60 ticks.
 pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
+    dismount_with_reason(region, id, RideReason::Voluntary);
+}
+
+pub(crate) fn dismount_with_reason(region: &mut Region, id: PlayerId, reason: RideReason) -> bool {
     let Some(player) = region.players.get(&id) else {
-        return;
+        return false;
     };
     let Some(vehicle) = player.riding.vehicle else {
-        return;
+        return false;
     };
+    if rejects_ride(region, id.0, vehicle, false, reason) {
+        return false;
+    }
     // 官方 `stopRiding → dismountVehicle → getDismountLocationForPassenger`：先按载具
     // 现在的姿态找落点，再摘关系。载具已经不在表里时官方也保持原位。
     //
@@ -882,7 +945,9 @@ pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
     // again right away.
     if unlink(region, id, target, 0) {
         teleport_after_dismount(region, id);
+        return true;
     }
+    false
 }
 
 /// `Entity.setRemoved` 里的 `stopRiding`：已经被移除的玩家（死后第 20 刻、提前重生）
@@ -892,6 +957,9 @@ pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
 /// death, or an earlier respawn) gets no landing spot from `dismountVehicle` and stays where it
 /// is, yet `dismountTo` still sends the position sync.
 pub(crate) fn stop_riding_in_place(region: &mut Region, id: PlayerId) {
+    if let Some(v) = region.players.get(&id).and_then(|p| p.riding.vehicle) {
+        rejects_ride(region, id.0, v, false, RideReason::PassengerRemoved);
+    }
     if unlink(region, id, None, 0) {
         teleport_after_dismount(region, id);
     }
@@ -927,6 +995,12 @@ fn teleport_after_dismount(region: &mut Region, id: PlayerId) {
 /// both sides, with no landing spot (the teleport sets the position next);
 /// `Player` overrides it to leave `boardingCooldown = 0`.
 pub(crate) fn remove_vehicle(region: &mut Region, id: PlayerId) {
+    remove_vehicle_with_reason(region, id, RideReason::Other);
+}
+pub(crate) fn remove_vehicle_with_reason(region: &mut Region, id: PlayerId, reason: RideReason) {
+    if let Some(v) = region.players.get(&id).and_then(|p| p.riding.vehicle) {
+        rejects_ride(region, id.0, v, false, reason);
+    }
     let _ = unlink(region, id, None, 0);
 }
 
@@ -1417,7 +1491,7 @@ pub(crate) fn tick(region: &mut Region) {
         //
         // Vanilla `Player.rideTick`: the sneak key dismounts.
         if player.sync.shift_key_down {
-            stop_riding(region, id);
+            dismount(region, id);
             continue;
         }
         let Some(vehicle) = player.riding.vehicle else {

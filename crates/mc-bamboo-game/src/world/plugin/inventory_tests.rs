@@ -90,6 +90,13 @@ fn inventory_events_preserve_the_cursor_slots_and_ground_stack_on_refusal() {
         }
         h.world.install_plugins(loader.freeze().unwrap(), true);
         let c = h.join_and_settle("Guest");
+        let remote = h.join_and_settle("Remote");
+        h.move_to(&remote, 408.5, 8.5);
+        h.receive_all_chunks(&remote);
+        assert_ne!(
+            h.world.islands.island_of_player(c.id),
+            h.world.islands.island_of_player(remote.id)
+        );
         h.request(&c, PlayRequest::SetCarriedItem { slot: 1 });
         h.tick();
         assert_eq!(h.player(&c).inventory.selected, 0);

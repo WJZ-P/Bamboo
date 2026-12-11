@@ -278,8 +278,8 @@ impl Context for Call<'_, '_> {
             {
                 return Err(Status::REFUSED);
             }
-        } else {
-            ride::force_dismount(r, rider, old.ok_or(Status::REFUSED)?);
+        } else if !ride::force_dismount(r, rider, old.ok_or(Status::REFUSED)?) {
+            return Err(Status::REFUSED);
         }
         Ok(())
     }

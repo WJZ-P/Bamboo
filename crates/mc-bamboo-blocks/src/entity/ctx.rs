@@ -4538,7 +4538,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::MinecartPushAndPickup => super::minecart::push_and_pickup(me, world),
         Command::MinecartEject { passengers } => {
-            world.eject_passenger_ids(&passengers);
+            world.eject_passenger_ids(&passengers, super::hooks::RideReason::Other);
             world.dismount_events(&passengers, me.position, false);
         }
         Command::TickMinecartSpawner => super::minecart::tick_spawner(me, world),

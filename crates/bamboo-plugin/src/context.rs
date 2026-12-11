@@ -495,6 +495,8 @@ pub enum EventData<'a> {
     ProjectileHit(abi::ProjectileHit),
     /// 攻击目标变化 / TargetChange.
     TargetChange(abi::TargetChange),
+    /// 骑乘关系变化 / EntityRide.
+    EntityRide(abi::EntityRide),
     /// 点击物品栏 / InventoryClick.
     InventoryClick(abi::InventoryClick),
     /// 打开容器 / ContainerOpen.
@@ -534,6 +536,7 @@ pub struct Event<'a> {
     pub player: Handle,
     /// 只读事件内容 / Event payload.
     pub data: EventData<'a>,
+    can_cancel: bool,
     cancelled: bool,
 }
 impl Event<'_> {
@@ -542,19 +545,12 @@ impl Event<'_> {
         self.cancelled
     }
     /// 设置可取消事件的取消位 / Change a cancellable event's flag.
-    pub fn set_cancelled(&mut self, cancel: bool) {
-        if !matches!(
-            self.data,
-            EventData::Join
-                | EventData::Quit
-                | EventData::PlayerDeath(_)
-                | EventData::PlayerRespawn(_)
-                | EventData::ContainerClose(_)
-                | EventData::EntityDeath(_)
-                | EventData::EntityRemove(_)
-        ) {
-            self.cancelled = cancel;
+    pub fn set_cancelled(&mut self, cancel: bool) -> Status {
+        if !self.can_cancel {
+            return Status::INVALID;
         }
+        self.cancelled = cancel;
+        Status::OK
     }
 }
 pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, Status> {
@@ -707,6 +703,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::TargetChange);
             (e.player, EventData::TargetChange(e))
         }
+        abi::ENTITY_RIDE => {
+            let e = record!(abi::EntityRide);
+            (e.player, EventData::EntityRide(e))
+        }
         abi::INVENTORY_CLICK => {
             let e = record!(abi::InventoryClick);
             (e.player, EventData::InventoryClick(e))
@@ -756,6 +756,8 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         _ => return Err(Status::INVALID),
     };
     Ok(Event {
+        can_cancel: abi::cancellable(header.kind)
+            && !matches!(&data, EventData::EntityRide(v) if v.can_cancel == 0),
         player,
         data,
         cancelled: header.flags & abi::CANCELLED != 0,

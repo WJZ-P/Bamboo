@@ -4,6 +4,7 @@
 
 pub mod block_push;
 
+use crate::entity::hooks::{RideReason, Subject};
 use std::{borrow::BorrowMut, collections::VecDeque};
 
 use mc_bamboo_core::{
@@ -3414,6 +3415,15 @@ impl<'a> World<'a> {
         ) {
             return false;
         }
+        if self.level.entity_hooks().rejects_ride(
+            || Subject::published(&passenger_entity),
+            passenger,
+            vehicle,
+            true,
+            RideReason::Voluntary,
+        ) {
+            return false;
+        }
         self.link_riding(passenger, vehicle);
         true
     }
@@ -3470,6 +3480,15 @@ impl<'a> World<'a> {
             )
         };
         if !allowed {
+            return false;
+        }
+        if self.level.entity_hooks().rejects_ride(
+            || Subject::published(&passenger_entity),
+            passenger,
+            vehicle,
+            true,
+            RideReason::Voluntary,
+        ) {
             return false;
         }
         self.link_riding(passenger, vehicle);
@@ -3548,8 +3567,20 @@ impl<'a> World<'a> {
         if me.boarding_cooldown > 0 || !public.passengers.is_empty() {
             return;
         }
+        if self.level.entity_hooks().rejects_ride(
+            || Subject::of(me, me.kind.entity_type()),
+            me.id,
+            vehicle,
+            true,
+            RideReason::Voluntary,
+        ) {
+            return;
+        }
         if me.vehicle.is_some() {
             self.mob_stop_riding(me);
+            if me.vehicle.is_some() {
+                return;
+            }
         }
         me.vehicle = Some(vehicle);
         let passenger = me.id;
@@ -3624,6 +3655,15 @@ impl<'a> World<'a> {
         let Some(vehicle) = me.vehicle else {
             return;
         };
+        if self.level.entity_hooks().rejects_ride(
+            || Subject::of(me, me.kind.entity_type()),
+            me.id,
+            vehicle,
+            false,
+            RideReason::Voluntary,
+        ) {
+            return;
+        }
         self.remove_passenger_from(vehicle, me.id);
         let Some(public) = self.level.entity_public(vehicle) else {
             super::entity::riding::dismount(me, None);
@@ -5616,7 +5656,7 @@ impl<'a> World<'a> {
             crate::entity::mob::leash::finish_drop_leash(self, drop);
         }
         if let Some(list) = passengers {
-            self.eject_passenger_ids(&list);
+            self.eject_passenger_ids(&list, RideReason::VehicleRemoved);
             self.dismount_events(&list, pos, true);
         }
         if let Some(me) = ticking {
@@ -6400,6 +6440,13 @@ impl<'a> World<'a> {
         if entity.removed
             && let Some(vehicle) = entity.vehicle
         {
+            self.level.entity_hooks().rejects_ride(
+                || Subject::of(entity, entity.kind.entity_type()),
+                entity.id,
+                vehicle,
+                false,
+                RideReason::PassengerRemoved,
+            );
             self.rider_dismount_event(entity.id, vehicle, dampens_vibrations(entity));
         }
     }
@@ -7067,7 +7114,14 @@ impl<'a> World<'a> {
                 },
             );
         }
-        self.eject_passenger_ids(&list);
+        self.eject_passenger_ids(
+            &list,
+            if vehicle.removed {
+                RideReason::VehicleRemoved
+            } else {
+                RideReason::Other
+            },
+        );
         self.dismount_events(&list, vehicle.position, vehicle.removed);
     }
 
@@ -7104,7 +7158,7 @@ impl<'a> World<'a> {
     /// The `stopRiding` half of `Entity.ejectPassengers` / `setRemoved`: each direct
     /// passenger on the list gets off (60-tick cooldown); their own passengers stay on them.
     /// Player passengers are left to the game layer.
-    pub(crate) fn eject_passenger_ids(&mut self, list: &[EntityUid]) {
+    pub(crate) fn eject_passenger_ids(&mut self, list: &[EntityUid], reason: RideReason) {
         for &passenger_id in list {
             if passenger_id < crate::entity::FIRST_ENTITY_ID {
                 // 玩家乘客由游戏层按官方 `getDismountLocationForPassenger` 落位；
@@ -7117,6 +7171,15 @@ impl<'a> World<'a> {
             let Some(mut passenger) = self.level.take_entity(passenger_id) else {
                 continue;
             };
+            if let Some(v) = passenger.vehicle {
+                self.level.entity_hooks().rejects_ride(
+                    || Subject::of(&passenger, passenger.kind.entity_type()),
+                    passenger.id,
+                    v,
+                    false,
+                    reason,
+                );
+            }
             crate::entity::riding::dismount(&mut passenger, None);
             if passenger.removed {
                 self.depart_taken_entity(&passenger);

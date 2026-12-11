@@ -575,6 +575,24 @@ pub(super) fn transfer_first_passenger(
     };
     source.passengers.remove_uid(uid);
     let player = uid < FIRST_ENTITY_ID;
+    let target = target.filter(|to| {
+        !world.level().entity_hooks().rejects_ride(
+            || crate::entity::hooks::Subject::of(to, to.kind.entity_type()),
+            uid,
+            to.id,
+            true,
+            crate::entity::hooks::RideReason::Voluntary,
+        )
+    });
+    if !player {
+        world.level().entity_hooks().rejects_ride(
+            || crate::entity::hooks::Subject::of(source, source.kind.entity_type()),
+            uid,
+            source.id,
+            false,
+            crate::entity::hooks::RideReason::VehicleRemoved,
+        );
+    }
     let mount = if player {
         let Some(view) = world.level().player_view(uid) else {
             return;
@@ -631,6 +649,7 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
     let Some(vehicle) = source.vehicle.take() else {
         return;
     };
+    let hooks = world.level().entity_hooks().clone();
     let mut detached = false;
     let mut boarded = false;
     let mut at = Vec3::default();
@@ -638,6 +657,13 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
         if v.removed || !v.passengers.contains(&source.id) {
             return;
         }
+        hooks.rejects_ride(
+            || crate::entity::hooks::Subject::of(source, source.kind.entity_type()),
+            source.id,
+            vehicle,
+            false,
+            crate::entity::hooks::RideReason::PassengerRemoved,
+        );
         detached = true;
         v.passengers.remove_uid(source.id);
         at = v.position;
@@ -659,7 +685,15 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
             },
             _ => count == 0,
         };
-        if accepts {
+        if accepts
+            && !hooks.rejects_ride(
+                || crate::entity::hooks::Subject::of(target, target.kind.entity_type()),
+                target.id,
+                vehicle,
+                true,
+                crate::entity::hooks::RideReason::Voluntary,
+            )
+        {
             boarded = true;
             target.vehicle = Some(vehicle);
             riding::add_passenger(&mut v.passengers, target.id, false);

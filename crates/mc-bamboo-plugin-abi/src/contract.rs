@@ -130,6 +130,35 @@ macro_rules! records {
                 /// 拟定目标或零 / Proposed target or zero.
                 proposed: Handle,
             });
+        number!(/// 骑乘关系变化 / EntityRide.
+            ENTITY_RIDE: u16 = 46);
+        record!(/// 骑乘关系变化 / EntityRide.
+            EntityRide {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 乘客 / Passenger.
+                rider: Handle,
+                /// 载具 / Vehicle.
+                vehicle: Handle,
+                /// 上车为一 / One for mounting.
+                mounting: u8,
+                /// 可取消为一 / One when cancellable.
+                can_cancel: u8,
+                /// 原因 / Cause.
+                reason: u8,
+            });
+        number!(/// 主动 / Voluntary.
+            RIDE_VOLUNTARY: u8 = 0);
+        number!(/// 载具移除 / Vehicle removed.
+            RIDE_VEHICLE_REMOVED: u8 = 1);
+        number!(/// 乘客移除 / Passenger removed.
+            RIDE_PASSENGER_REMOVED: u8 = 2);
+        number!(/// 换维度 / Dimension change.
+            RIDE_DIMENSION: u8 = 3);
+        number!(/// 其它强制解绑 / Other forced change.
+            RIDE_OTHER: u8 = 4);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);

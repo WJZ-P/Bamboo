@@ -88,6 +88,21 @@ impl Subject {
         }
     }
 }
+/// 骑乘关系变化来源。 / Cause of a riding transition.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RideReason {
+    /// 主动 / Voluntary.
+    Voluntary,
+    /// 载具移除 / Vehicle removed.
+    VehicleRemoved,
+    /// 乘客移除 / Passenger removed.
+    PassengerRemoved,
+    /// 换维度 / Dimension change.
+    Dimension,
+    /// 其它强制解绑 / Other forced change.
+    Other,
+}
+
 /// 串行实体事件。 / Entity event on the owning thread.
 pub enum EntityEvent<'a> {
     /// 加入之前 / Before admission.
@@ -106,6 +121,8 @@ pub enum EntityEvent<'a> {
         mc_bamboo_core::BlockPos,
         Option<mc_bamboo_core::Direction>,
     ),
+    /// 乘客、载具、上下车和来源 / Rider, vehicle, mounting and cause.
+    Ride(EntityUid, EntityUid, bool, RideReason),
     /// 切换攻击目标 / Attack target transition.
     Target(Option<EntityUid>, Option<EntityUid>),
     /// 确认死亡 / Confirmed death.
@@ -174,6 +191,9 @@ pub(super) fn projectile_hit(
 
 /// 攻击目标改变 / Attack target change.
 pub const TARGET: u16 = 128;
+/// 骑乘关系检查 / Riding transition.
+pub const RIDE: u16 = 256;
+
 thread_local! {
     static ACTOR: Cell<Option<Subject>> = const {Cell::new(None)};
     static ACTIVE_MASK:Cell<u16>=const { Cell::new(0) };
@@ -192,6 +212,20 @@ pub(crate) fn bind_actor(e: &Entity, kind: i32) -> ActorGuard {
 }
 
 #[cold]
+pub(crate) fn ride_detached(
+    e: &Entity,
+    kind: i32,
+    rider: EntityUid,
+    vehicle: EntityUid,
+    mounting: bool,
+    reason: RideReason,
+) -> bool {
+    detached(
+        Subject::of(e, kind),
+        EntityEvent::Ride(rider, vehicle, mounting, reason),
+    ) && reason == RideReason::Voluntary
+}
+#[cold]
 pub(crate) fn rejects_target(previous: Option<EntityUid>, proposed: Option<EntityUid>) -> bool {
     previous != proposed
         && ACTOR
@@ -200,6 +234,23 @@ pub(crate) fn rejects_target(previous: Option<EntityUid>, proposed: Option<Entit
 }
 
 impl EntityHooks {
+    /// 关系两端改变之前检查，强制解绑只通知。 / Decide before changing either end of a riding edge.
+    #[inline]
+    pub fn rejects_ride(
+        &self,
+        anchor: impl FnOnce() -> Subject,
+        rider: EntityUid,
+        vehicle: EntityUid,
+        mounting: bool,
+        reason: RideReason,
+    ) -> bool {
+        self.mask & RIDE != 0
+            && self.notify(
+                anchor(),
+                EntityEvent::Ride(rider, vehicle, mounting, reason),
+            )
+            && reason == RideReason::Voluntary
+    }
     /// 在所属岛安装回调。 / Bind the callbacks of the owner.
     pub fn new(mask: u16, sink: Arc<dyn BlockHooks>) -> Self {
         Self {

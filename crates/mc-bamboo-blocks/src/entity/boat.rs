@@ -774,6 +774,18 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let from = me.position;
     for uid in board_targets {
         // `addPassenger`：生物乘客追加到名单末尾，名单随本地状态写回实体。
+        if super::hooks::active(super::hooks::RIDE)
+            && super::hooks::ride_detached(
+                me,
+                me.kind.entity_type(),
+                uid,
+                me.id,
+                true,
+                super::hooks::RideReason::Voluntary,
+            )
+        {
+            continue;
+        }
         super::riding::add_passenger(&mut me.passengers, uid, false);
         ctx.emit(
             Command::BoardBoat {

@@ -156,7 +156,9 @@ fn ride_in(
                 display(region, target),
             ));
         };
-        force_dismount(region, target, vehicle);
+        if !force_dismount(region, target, vehicle) {
+            return Err(fail("commands.ride.dismount.failure.not_riding"));
+        }
         let vehicle_name = region
             .entities
             .public_at(vehicle)
@@ -218,13 +220,33 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
     {
         return false;
     }
+    let rider = match target {
+        Target::Player(player) if region.players.contains_key(&player) => player.0,
+        Target::World(uid) if region.entities.public_at(uid).is_some() => uid,
+        _ => return false,
+    };
+    if crate::riding::rejects_ride(
+        region,
+        rider,
+        vehicle,
+        true,
+        mc_bamboo_blocks::entity::hooks::RideReason::Voluntary,
+    ) {
+        return false;
+    }
     match target {
         Target::Player(id) => {
             let Some(player) = region.players.get_mut(&id) else {
                 return false;
             };
-            if player.riding.is_passenger() {
-                crate::riding::stop_riding(region, id);
+            if player.riding.is_passenger()
+                && !crate::riding::dismount_with_reason(
+                    region,
+                    id,
+                    mc_bamboo_blocks::entity::hooks::RideReason::Voluntary,
+                )
+            {
+                return false;
             }
             let Some(player) = region.players.get_mut(&id) else {
                 return false;
@@ -255,7 +277,9 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
                 .public_at(uid)
                 .and_then(|public| public.vehicle);
             if let Some(old) = already {
-                crate::riding::entity_stop(region, uid, old);
+                if !force_dismount(region, target, old) {
+                    return false;
+                }
             }
             region.entities.with_mut(uid, |entity| {
                 entity.vehicle = Some(vehicle);
@@ -270,16 +294,32 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
 }
 
 /// `Entity.stopRiding`：玩家按官方 `Avatar.removeVehicle` 找落点，生物乘客停原地。
-pub(crate) fn force_dismount(region: &mut Region, target: Target, vehicle: EntityUid) {
+pub(crate) fn force_dismount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool {
     match target {
-        Target::Player(id) => crate::riding::stop_riding(region, id),
+        Target::Player(id) => {
+            return crate::riding::dismount_with_reason(
+                region,
+                id,
+                mc_bamboo_blocks::entity::hooks::RideReason::Voluntary,
+            );
+        }
         Target::World(uid) => {
+            if crate::riding::rejects_ride(
+                region,
+                uid,
+                vehicle,
+                false,
+                mc_bamboo_blocks::entity::hooks::RideReason::Voluntary,
+            ) {
+                return false;
+            }
             crate::riding::entity_stop(region, uid, vehicle);
             region.entities.with_mut(vehicle, |entity| {
                 entity.passengers.remove_uid(uid);
             });
         }
     }
+    true
 }
 
 #[cfg(test)]

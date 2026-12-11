@@ -109,6 +109,7 @@ pub(crate) fn bind_borrowed_entities(
     let Some(local) = &r.plugins else { return };
     let mut mask = 0;
     for (kind, bit) in [
+        (abi::ENTITY_RIDE, hooks::RIDE),
         (abi::TARGET_CHANGE, hooks::TARGET),
         (abi::PROJECTILE_HIT, hooks::HIT),
         (abi::ENTITY_TAME, hooks::TAME),
@@ -196,6 +197,29 @@ impl BlockHooks for Bound {
                     target: target.map_or(0, |id| handle(PlayerId(id))),
                     pos: position(pos),
                     face: face.map_or(-1, |f| f as i32),
+                },
+            ),
+            EntityEvent::Ride(rider, vehicle, mounting, reason) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityRide {
+                    header: header::<abi::EntityRide>(),
+                    player: if rider < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+                        handle(PlayerId(rider))
+                    } else {
+                        0
+                    },
+                    rider: handle(PlayerId(rider)),
+                    vehicle: handle(PlayerId(vehicle)),
+                    mounting: u8::from(mounting),
+                    can_cancel: u8::from(reason == hooks::RideReason::Voluntary),
+                    reason: match reason {
+                        hooks::RideReason::Voluntary => abi::RIDE_VOLUNTARY,
+                        hooks::RideReason::VehicleRemoved => abi::RIDE_VEHICLE_REMOVED,
+                        hooks::RideReason::PassengerRemoved => abi::RIDE_PASSENGER_REMOVED,
+                        hooks::RideReason::Dimension => abi::RIDE_DIMENSION,
+                        hooks::RideReason::Other => abi::RIDE_OTHER,
+                    },
                 },
             ),
             EntityEvent::Target(previous, proposed) => hooks.dispatch(
