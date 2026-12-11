@@ -1150,6 +1150,10 @@ macro_rules! records {
             ScoreboardReadFn(query: u8, id: Str, argument: Str, slot: u8, out: *mut TextBuffer) -> Status);
         callback!(/// 排队一条计分板写入。 / Queue a scoreboard write.
             ScoreboardWriteFn(operation: u8, id: Str, argument: Str, number: i32, component: Str) -> Status);
+        callback!(/// 设置一名玩家的列表页眉、页脚。 / Set one player's tab header and footer.
+            TabHeaderFooterFn(player: Handle, header: Str, footer: Str) -> Status);
+        callback!(/// 设置或清除玩家的列表显示名。 / Set or clear a player's tab display name.
+            TabDisplayNameFn(player: Handle, name: Str) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1318,6 +1322,10 @@ macro_rules! records {
                 scoreboard_read: Option<ScoreboardReadFn>,
                 /// 写入计分板。 / Change scoreboard.
                 scoreboard_write: Option<ScoreboardWriteFn>,
+                /// 设置列表页眉页脚。 / Set tab header and footer.
+                tab_header_footer: Option<TabHeaderFooterFn>,
+                /// 设置列表显示名。 / Set tab display name.
+                tab_display_name: Option<TabDisplayNameFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

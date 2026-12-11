@@ -116,7 +116,9 @@ impl World {
                 GlobalEffect::PluginTicket(change) => {
                     self.master.global.plugin_ticket_changes.push(change)
                 }
-                GlobalEffect::PluginScoreboard(_) => {
+                GlobalEffect::PluginScoreboard(_)
+                | GlobalEffect::PluginTabHeader { .. }
+                | GlobalEffect::PluginTabName { .. } => {
                     self.run_or_hold(Box::new(move |world| {
                         if let Some(home) = world.islands.template() {
                             world.land_effects(home, Borrow::All, vec![effect]);
@@ -441,3 +443,7 @@ mod chat_tests;
 #[cfg(test)]
 #[path = "plugin/scoreboard_tests.rs"]
 mod scoreboard_tests;
+
+#[cfg(test)]
+#[path = "plugin/tab_tests.rs"]
+mod tab_tests;

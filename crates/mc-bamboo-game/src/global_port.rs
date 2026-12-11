@@ -46,6 +46,15 @@ pub(crate) enum GlobalEffect {
     },
     PluginTicket(mc_bamboo_plugin::TicketChange),
     PluginScoreboard(crate::scoreboard::plugin_api::Change),
+    PluginTabHeader {
+        player: PlayerId,
+        header: mc_bamboo_protocol::text::Component,
+        footer: mc_bamboo_protocol::text::Component,
+    },
+    PluginTabName {
+        player: PlayerId,
+        name: Option<mc_bamboo_protocol::text::Component>,
+    },
     PluginTask {
         at: i64,
         task: mc_bamboo_plugin::Scheduled,
@@ -484,6 +493,24 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::PluginTicket(change) => global.plugin_ticket_changes.push(change),
+        GlobalEffect::PluginTabHeader {
+            player,
+            header,
+            footer,
+        } => {
+            region.links.send(
+                player,
+                &mc_bamboo_protocol::packet::play::TabList {
+                    header: &header,
+                    footer: &footer,
+                },
+            );
+        }
+        GlobalEffect::PluginTabName { player, name } => {
+            if let Some(frames) = global.set_tab_name(player, name) {
+                region.links.broadcast(&frames);
+            }
+        }
         GlobalEffect::PluginScoreboard(change) => {
             global.write_scoreboard(region, |board, region| change.apply(board, region));
             global.refresh_shared(region);

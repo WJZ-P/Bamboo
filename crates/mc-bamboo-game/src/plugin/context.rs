@@ -12,6 +12,33 @@ pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status
 }
 
 impl Context for Call<'_, '_> {
+    fn tab_header_footer(
+        &mut self,
+        player: Handle,
+        header: &str,
+        footer: &str,
+    ) -> Result<(), Status> {
+        let player = player_id(player).ok_or(Status::INVALID)?;
+        let header = text_component(header, !header.is_empty())?;
+        let footer = text_component(footer, !footer.is_empty())?;
+        self.effects.push(GlobalEffect::PluginTabHeader {
+            player,
+            header,
+            footer,
+        });
+        Ok(())
+    }
+
+    fn tab_display_name(&mut self, player: Handle, name: &str) -> Result<(), Status> {
+        let player = player_id(player).ok_or(Status::INVALID)?;
+        let name = (!name.is_empty())
+            .then(|| text_component(name, true))
+            .transpose()?;
+        self.effects
+            .push(GlobalEffect::PluginTabName { player, name });
+        Ok(())
+    }
+
     fn scoreboard_read(
         &self,
         query: u8,

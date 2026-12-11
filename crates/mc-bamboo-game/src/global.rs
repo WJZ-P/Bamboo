@@ -188,6 +188,7 @@ pub(crate) struct Global {
     /// The End clock, with the same official defaults.
     end_clock: Clock,
     roster: BTreeMap<PlayerId, RosterEntry>,
+    tab_names: Option<BTreeMap<PlayerId, mc_bamboo_protocol::text::Component>>,
     /// 官方 `MinecraftServer.tickCount`：每次开服从 0 数起，不存档。
     /// `tickServer` 在 `tickChildren` 之前 `++tickCount`，Bamboo 在 `World::tick`
     /// 开头做同样的事。不能拿 `GameTime` 代替：读档时 `level.dat` 的 `Time`
@@ -465,6 +466,7 @@ impl Default for Global {
             clock: Clock::default(),
             end_clock: Clock::default(),
             roster: BTreeMap::new(),
+            tab_names: None,
             server_ticks: 0,
             tick_rate: Default::default(),
             #[cfg(test)]
@@ -1097,9 +1099,48 @@ impl Global {
 
     /// 名单上的所有人，发给刚进入的玩家。名单是空的时候返回 `None`。
     pub(crate) fn tab_list(&self) -> Option<Vec<u8>> {
-        let entries: Vec<PlayerInfoEntry<'_>> =
-            self.roster.values().map(RosterEntry::tab_entry).collect();
+        let entries: Vec<PlayerInfoEntry<'_>> = match &self.tab_names {
+            Some(names) => self
+                .roster
+                .iter()
+                .map(|(id, entry)| PlayerInfoEntry {
+                    display_name: names.get(id),
+                    ..entry.tab_entry()
+                })
+                .collect(),
+            None => self.roster.values().map(RosterEntry::tab_entry).collect(),
+        };
         update_frames(PlayerInfoUpdate::ALL_ACTIONS, &entries)
+    }
+
+    /// 修改在线玩家列表显示名。 / Change an online player's tab display name.
+    pub(crate) fn set_tab_name(
+        &mut self,
+        id: PlayerId,
+        name: Option<mc_bamboo_protocol::text::Component>,
+    ) -> Option<Vec<u8>> {
+        let entry = self.roster.get(&id)?;
+        if self.tab_names.as_ref().and_then(|names| names.get(&id)) == name.as_ref() {
+            return None;
+        }
+        if let Some(name) = name {
+            self.tab_names
+                .get_or_insert_with(BTreeMap::new)
+                .insert(id, name);
+        } else if let Some(names) = &mut self.tab_names {
+            names.remove(&id);
+            if names.is_empty() {
+                self.tab_names = None;
+            }
+        }
+        let view = PlayerInfoEntry {
+            display_name: self.tab_names.as_ref().and_then(|names| names.get(&id)),
+            ..entry.tab_entry()
+        };
+        Some(encode_frames(&PlayerInfoUpdate {
+            actions: PlayerInfoUpdate::UPDATE_DISPLAY_NAME,
+            entries: &[view],
+        }))
     }
 
     /// 全服在线名单是否为空。
@@ -1141,6 +1182,12 @@ impl Global {
     /// 把玩家从名单上删掉，返回发给所有人的 Tab 列表更新。不在名单上时返回 `None`。
     pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Vec<u8>> {
         let entry = self.roster.remove(&id)?;
+        if let Some(names) = &mut self.tab_names {
+            names.remove(&id);
+            if names.is_empty() {
+                self.tab_names = None;
+            }
+        }
         if let Some(names) = &self.plugin_names {
             Arc::make_mut(&mut names.write().unwrap()).remove(&id);
         }

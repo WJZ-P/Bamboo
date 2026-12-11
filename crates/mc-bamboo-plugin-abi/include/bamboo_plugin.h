@@ -623,6 +623,8 @@ typedef BambooStatus (*BambooChatDecorateFn)(BambooStr chat_type, BambooStr send
 #define BAMBOO_TEAM_VISIBILITY ((uint8_t)15)
 typedef BambooStatus (*BambooScoreboardReadFn)(uint8_t query, BambooStr id, BambooStr argument, uint8_t slot, BambooTextBuffer * out);
 typedef BambooStatus (*BambooScoreboardWriteFn)(uint8_t operation, BambooStr id, BambooStr argument, int32_t number, BambooStr component);
+typedef BambooStatus (*BambooTabHeaderFooterFn)(BambooHandle player, BambooStr header, BambooStr footer);
+typedef BambooStatus (*BambooTabDisplayNameFn)(BambooHandle player, BambooStr name);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -707,6 +709,8 @@ typedef struct BambooHostTable {
     BambooChatDecorateFn chat_decorate;
     BambooScoreboardReadFn scoreboard_read;
     BambooScoreboardWriteFn scoreboard_write;
+    BambooTabHeaderFooterFn tab_header_footer;
+    BambooTabDisplayNameFn tab_display_name;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

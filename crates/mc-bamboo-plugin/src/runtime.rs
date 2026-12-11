@@ -97,6 +97,15 @@ impl TicketChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 设置列表页眉页脚。 / Set tab header and footer.
+    fn tab_header_footer(&mut self, _: Handle, _: &str, _: &str) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置列表显示名。 / Set tab display name.
+    fn tab_display_name(&mut self, _: Handle, _: &str) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+
     /// 读计分板快照。 / Read the scoreboard snapshot.
     fn scoreboard_read(&self, _: u8, _: &str, _: &str, _: u8) -> Result<String, Status> {
         Err(Status::UNAVAILABLE)
@@ -1372,4 +1381,30 @@ pub(super) unsafe extern "C" fn scoreboard_write(
             _ => Status::INVALID,
         },
     )
+}
+
+pub(super) unsafe extern "C" fn tab_header_footer(
+    player: Handle,
+    header: abi::Str,
+    footer: abi::Str,
+) -> Status {
+    context(
+        |ctx, _| match unsafe { (header.as_str(), footer.as_str()) } {
+            (Some(header), Some(footer)) => ctx
+                .tab_header_footer(player, header, footer)
+                .err()
+                .unwrap_or(Status::OK),
+            _ => Status::INVALID,
+        },
+    )
+}
+
+pub(super) unsafe extern "C" fn tab_display_name(player: Handle, name: abi::Str) -> Status {
+    context(|ctx, _| match unsafe { name.as_str() } {
+        Some(name) => ctx
+            .tab_display_name(player, name)
+            .err()
+            .unwrap_or(Status::OK),
+        None => Status::INVALID,
+    })
 }

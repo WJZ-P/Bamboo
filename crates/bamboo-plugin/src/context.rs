@@ -52,6 +52,30 @@ pub(crate) fn bytes(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<Vec<u8
     }
 }
 impl Api {
+    /// 给一名玩家设置列表页眉页脚。组件使用 JSON，None 清除对应位置。
+    /// Set one player's tab header and footer as JSON components. None clears a component.
+    pub fn set_tab_header_footer(
+        self,
+        player: Handle,
+        header: Option<&str>,
+        footer: Option<&str>,
+    ) -> Result<(), Status> {
+        let f = self.0.tab_header_footer.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                player,
+                abi::Str::borrowed(header.unwrap_or("")),
+                abi::Str::borrowed(footer.unwrap_or("")),
+            )
+        })
+    }
+
+    /// 向在线玩家更新一名玩家的列表显示名。 / Update a player's tab display name for all viewers.
+    pub fn set_tab_display_name(self, player: Handle, name: Option<&str>) -> Result<(), Status> {
+        let f = self.0.tab_display_name.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, abi::Str::borrowed(name.unwrap_or(""))) })
+    }
+
     /// 取消当前聊天并向其受众重发一条系统消息。 / Cancel this chat and resend a system message to its audience.
     pub fn replace_chat(self, content: &str) -> Result<(), Status> {
         let f = self.0.chat_replace.ok_or(Status::TOO_OLD)?;
