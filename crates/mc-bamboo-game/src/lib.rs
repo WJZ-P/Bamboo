@@ -867,6 +867,23 @@ pub fn replay_criteria_values(total: i32, level: i32) -> [i32; 6] {
 /// saved-data` official-codec comparison. Exposes only public [`Tag`]s with
 /// fixed values so the tool can assert the expected decoded values. Gated
 /// behind the `oracle-samples` feature so production builds omit it.
+/// `mc-bamboo-vanilla saved-data` 用的一份固定 `weather.dat` 示例：在下雨、没打雷，
+/// 三个计时各不相同。值固定，官方 `WeatherData.CODEC` 解出后逐项断言。
+///
+/// A fixed `weather.dat` sample for the official-codec comparison: raining without
+/// thunder, with three distinct timers.
+#[cfg(feature = "oracle-samples")]
+pub fn weather_sample() -> mc_bamboo_nbt::Tag {
+    crate::save_data::weather_tag(&crate::world_state::Weather {
+        raining: true,
+        rain_time: 4_321,
+        thundering: false,
+        thunder_time: 98_765,
+        clear_time: 17,
+        ..crate::world_state::Weather::default()
+    })
+}
+
 /// `mc-bamboo-vanilla saved-data` 用的一份固定 `raids.dat` 示例：两场不同状态
 /// 和等级的袭击、各带一名英雄 UUID。值固定，官方 codec 解出后逐项断言。
 ///

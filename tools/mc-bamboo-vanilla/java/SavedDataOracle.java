@@ -54,6 +54,7 @@ import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRuleMap;
 import net.minecraft.world.level.saveddata.WanderingTraderData;
+import net.minecraft.world.level.saveddata.WeatherData;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.WorldGenSettings;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
@@ -281,7 +282,7 @@ public final class SavedDataOracle {
         // Every extra world_gen_settings.dat must be a minecraft:noise generator that
         // the official WorldGenSettings.CODEC accepts; report its decoded shape.
         JsonArray noiseGens = new JsonArray();
-        for (int i = 6; i < args.length; i++) {
+        for (int i = 7; i < args.length; i++) {
             CompoundTag noiseRoot = NbtIo.readCompressed(Path.of(args[i]), NbtAccounter.unlimitedHeap());
             Tag noiseData = noiseRoot.get("data");
             if (noiseData == null) {
@@ -365,6 +366,21 @@ public final class SavedDataOracle {
         JsonObject traderJson = new JsonObject();
         traderJson.addProperty("spawn_delay", trader.spawnDelay());
         traderJson.addProperty("spawn_chance", trader.spawnChance());
+
+        // weather.dat：官方 `WeatherData.CODEC` 的五个必填字段。
+        // weather.dat: the five required fields of the official `WeatherData.CODEC`.
+        CompoundTag weatherRoot = NbtIo.readCompressed(Path.of(args[6]), NbtAccounter.unlimitedHeap());
+        Tag weatherData = weatherRoot.get("data");
+        if (weatherData == null) {
+            throw new IllegalStateException("weather.dat has no data tag");
+        }
+        WeatherData weather = WeatherData.CODEC.parse(ops, weatherData).getOrThrow();
+        JsonObject weatherJson = new JsonObject();
+        weatherJson.addProperty("clear_weather_time", weather.getClearWeatherTime());
+        weatherJson.addProperty("rain_time", weather.getRainTime());
+        weatherJson.addProperty("thunder_time", weather.getThunderTime());
+        weatherJson.addProperty("raining", weather.isRaining());
+        weatherJson.addProperty("thundering", weather.isThundering());
 
         CompoundTag gameRulesRoot = NbtIo.readCompressed(Path.of(args[0]), NbtAccounter.unlimitedHeap());
         Tag gameRulesData = gameRulesRoot.get("data");
@@ -486,6 +502,7 @@ public final class SavedDataOracle {
         result.add("world_gen_settings", result0);
         result.add("noise_generators", noiseGens);
         result.add("wandering_trader", traderJson);
+        result.add("weather", weatherJson);
 
         try (Writer out = new OutputStreamWriter(stdout, StandardCharsets.UTF_8)) {
             out.write(result.toString());

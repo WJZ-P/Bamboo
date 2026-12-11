@@ -1,13 +1,13 @@
 //! `mc-bamboo-vanilla saved-data <java 路径>`：把 Bamboo 编码器写出的
 //! `game_rules.dat` / `world_border.dat` / `world_clocks.dat` / `raids.dat` /
-//! `world_gen_settings.dat` / `wandering_trader.dat` 交给官方 `GameRuleMap.CODEC` /
+//! `world_gen_settings.dat` / `wandering_trader.dat` / `weather.dat` 交给官方 `GameRuleMap.CODEC` /
 //! `WorldBorder.Settings.CODEC` / `PackedClockStates.CODEC` / `Raids.CODEC` /
 //! `WorldGenSettings.CODEC` / `WanderingTraderData.CODEC` 解码，逐项核对；超平坦和三种噪声世界的
 //! `world_gen_settings.dat` 都复核，再故意写坏一个键、一个噪声生成器类型和
 //! `raids.dat` 的一条状态名，确认官方 codec 会报错。
 //!
 //! Compare Bamboo's `game_rules.dat` / `world_border.dat` / `world_clocks.dat` /
-//! `raids.dat` / `world_gen_settings.dat` / `wandering_trader.dat` against the official
+//! `raids.dat` / `world_gen_settings.dat` / `wandering_trader.dat` / `weather.dat` against the official
 //! codecs: decode them and check the values. Both the flat and the three noise
 //! `world_gen_settings.dat` shapes are validated; then deliberately break one
 //! key, one noise generator type and one raid status to confirm rejection.
@@ -34,6 +34,19 @@ struct Report {
     world_gen_settings: GenReport,
     noise_generators: Vec<NoiseGenReport>,
     wandering_trader: TraderReport,
+    weather: WeatherReport,
+}
+
+/// 官方 `WeatherData.CODEC` 解出的五个字段。
+///
+/// The five fields decoded by the official `WeatherData.CODEC`.
+#[derive(Debug, Deserialize, PartialEq)]
+struct WeatherReport {
+    clear_weather_time: i32,
+    rain_time: i32,
+    thunder_time: i32,
+    raining: bool,
+    thundering: bool,
 }
 
 /// 官方 `TimerQueue.CODEC` 重新编码后报告的事件列表。
@@ -173,6 +186,7 @@ fn decode(
     raids: &Path,
     world_gen_settings: &Path,
     wandering_trader: &Path,
+    weather: &Path,
     noise_files: &[&Path],
 ) -> Result<Report, String> {
     let mut command = crate::official_program(java, SOURCE)?;
@@ -182,7 +196,8 @@ fn decode(
         .arg(world_clocks)
         .arg(raids)
         .arg(world_gen_settings)
-        .arg(wandering_trader);
+        .arg(wandering_trader)
+        .arg(weather);
     for path in noise_files {
         command.arg(path);
     }
@@ -515,6 +530,9 @@ pub fn run(java: &str) -> Result<(), String> {
     let raids_path = world.raids_dat(mc_bamboo_core::DimId::Overworld);
     let world_gen_path = world.saved_data("minecraft:world_gen_settings");
     let wandering_trader_path = world.saved_data("minecraft:wandering_trader");
+    let weather_path = world.saved_data("minecraft:weather");
+    write_saved_data_at(&weather_path, &mc_bamboo_game::weather_sample())
+        .map_err(|error| format!("cannot write weather.dat: {error}"))?;
     write_saved_data_at(&game_rules_path, &game_rules_tag)
         .map_err(|error| format!("cannot write game_rules.dat: {error}"))?;
     write_saved_data_at(&world_border_path, &world_border_tag)
@@ -594,6 +612,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &noise_refs,
     )?;
     check_rule(&report, "minecraft:random_tick_speed", "int", &json!(7))?;
@@ -651,6 +670,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &noise_refs,
     )
     .is_ok()
@@ -659,6 +679,18 @@ pub fn run(java: &str) -> Result<(), String> {
     }
     write_saved_data_at(&raids_path, &raids_tag)
         .map_err(|error| format!("cannot restore raids.dat: {error}"))?;
+    // `WeatherData.CODEC` 解出的五个字段要和 Bamboo 编码器写出的值一致。
+    // The five fields `WeatherData.CODEC` decodes must match Bamboo's encoder.
+    let expected_weather = WeatherReport {
+        clear_weather_time: 17,
+        rain_time: 4_321,
+        thunder_time: 98_765,
+        raining: true,
+        thundering: false,
+    };
+    if report.weather != expected_weather {
+        return Err(format!("weather.dat differs: {:?}", report.weather));
+    }
     // `WanderingTraderData.CODEC` 解出的两个字段要和 Bamboo 编码器写出的值一致。
     if report.wandering_trader.spawn_delay != 12_000 || report.wandering_trader.spawn_chance != 50 {
         return Err(format!(
@@ -775,6 +807,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &[broken_noise_path.as_path()],
     )
     .is_ok()
@@ -806,6 +839,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &[missing_end_path.as_path()],
     )?;
     let missing = report_missing
@@ -842,6 +876,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &[],
     )
     .is_ok()
@@ -890,6 +925,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &[],
     )
     .is_ok()
@@ -907,7 +943,7 @@ pub fn run(java: &str) -> Result<(), String> {
 
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
+        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, weather.dat, scheduled_events.dat, chunk_tickets.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
     );
     Ok(())
 }

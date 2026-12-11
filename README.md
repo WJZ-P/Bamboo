@@ -319,8 +319,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   时间线和 `query` 都挂在正确的时钟上。
   `data/minecraft/world_gen_settings.dat` 写官方 `WorldGenSettings.CODEC`
   形状的种子与维度生成器（见上一条），读档时再读回。游戏规则 / 世界边界 /
-  世界时钟 / 导出的超平坦默认值常量用官方 codec 对拍（`saved-data` 子命令）。
-  数据包启用列表随 `level.dat` 保存，计划事件写入 `scheduled_events.dat`，末地龙战写在末地目录。天气和自定义 Boss 栏仍不存档。
+  世界时钟 / 天气 / 导出的超平坦默认值常量用官方 codec 对拍（`saved-data` 子命令）。
+  数据包启用列表随 `level.dat` 保存，计划事件写入 `scheduled_events.dat`，末地龙战写在末地目录。天气照 `WeatherData.CODEC` 写 `data/minecraft/weather.dat`（五个计时和开关），开服读回后照 `prepareWeather` 把在下的雨、雷强度直接设成 1，重启前在下雨重启后接着下；自定义 Boss 栏仍不存档。
   流浪商人的 `data/minecraft/wandering_trader.dat`、袭击的 `dimensions/minecraft/overworld/data/minecraft/raids.dat`（官方按维度存；旧版误写在全局 `data/` 的文件仍能读回）、
   地图的 `data/minecraft/maps/*.dat` 和 `/data` 的 `command_storage.dat` 都已按官方 codec
   写读（见 `save_data.rs` 与「流浪商人」「袭击」「地图」几节）。

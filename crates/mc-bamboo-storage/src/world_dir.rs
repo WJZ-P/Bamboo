@@ -661,7 +661,7 @@ pub fn read_saved_data_at(path: &Path) -> Option<Tag> {
     field(&Tag::Compound(entries), "data").cloned()
 }
 
-/// 补 10：Bamboo 没建模的 saved data（`weather`、`world_gen_settings` 等）**不写空
+/// 补 10：Bamboo 没建模的 saved data **不写空
 /// `{}` 文件。官方 `SavedDataStorage.computeIfAbsent` 找不到文件就用默认构造，
 /// 「没有就不写」是安全的；写空 `{}` 反而可能被官方 codec 当成坏档。已经存在的
 /// 这类文件（旧世界或官方服务端写的）原样保留，读盘时照常处理。
@@ -671,8 +671,8 @@ pub fn read_saved_data_at(path: &Path) -> Option<Tag> {
 /// an official codec. Existing such files are left untouched.
 ///
 /// Written files are `level.dat`, `game_rules.dat`, `world_border.dat`,
-/// `world_clocks.dat`, `world_gen_settings.dat`, `chunk_tickets.dat` and one
-/// `command_storage.dat` per namespace, all via `SaveSession::encode_saves`.
+/// `world_clocks.dat`, `world_gen_settings.dat`, `weather.dat`, `chunk_tickets.dat` and
+/// one `command_storage.dat` per namespace, all via `SaveSession::encode_saves`.
 /// 连接层进服时读一份官方格式的进度档案（纯文本 JSON）。
 /// 文件不存在、读失败或不是 UTF-8 时返回 `None`，按新玩家处理；不 panic。
 pub fn read_player_advancements(dir: &WorldDir, uuid: &str) -> Option<String> {
@@ -1011,10 +1011,10 @@ mod tests {
         let value = Tag::Compound(vec![("keepTerrain".to_owned(), Tag::Byte(0))]);
         write_saved_data(&dir, "minecraft:game_rules", &value).unwrap();
         assert_eq!(read_saved_data(&dir, "minecraft:game_rules"), Some(value));
-        // 补 10：建目录不会凭空写出未建模的 saved data，官方 computeIfAbsent 会自己造默认值。
+        // 补 10：建目录不会凭空写出 saved data，官方 computeIfAbsent 会自己造默认值。
         assert!(
             read_saved_data(&dir, "minecraft:weather").is_none(),
-            "unmodelled saved data must not be written as empty files"
+            "creating the layout must not write saved data files"
         );
     }
 

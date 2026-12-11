@@ -273,6 +273,7 @@ impl SaveSession {
                 .unwrap_or_default(),
             maps: read_maps(&dir),
             wandering_trader: read_saved_data(&dir, "minecraft:wandering_trader"),
+            weather: read_saved_data(&dir, "minecraft:weather"),
             command_storage: read_command_storage(&dir),
             stopwatches: read_saved_data(&dir, "minecraft:stopwatches"),
             scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
@@ -503,6 +504,16 @@ impl SaveSession {
                 global.wandering_trader_data(),
             ))?,
         });
+        // `WeatherData.TYPE`：全局一份 `data/minecraft/weather.dat`。官方开服时
+        // `computeIfAbsent` 建出来就标脏，之后天气每刻推进都写它，所以每次存盘都写。
+        // `WeatherData.TYPE`: one global `data/minecraft/weather.dat`. Vanilla marks it
+        // dirty when `computeIfAbsent` creates it and every weather tick writes it, so
+        // every save writes it.
+        files.push(EncodedFile {
+            path: self.dir.saved_data("minecraft:weather"),
+            backup: None,
+            bytes: encode_saved_data(&crate::save_data::weather_tag(&global.state().weather))?,
+        });
         // `Stopwatches.TYPE`：全局一份 `data/minecraft/stopwatches.dat`，读数按此刻算。
         // `Stopwatches.TYPE`: one global `data/minecraft/stopwatches.dat`, read now.
         if global.stopwatches.needs_saving() {
@@ -721,10 +732,12 @@ mod tests {
                 .region_dir(mc_bamboo_core::DimId::Overworld)
                 .is_dir()
         );
-        // 补 10：全新世界不写任何 saved data 空文件。
+        // 补 10：全新世界开服时不写任何 saved data 空文件，第一次存盘才写。
         assert!(!session.dir().saved_data("minecraft:game_rules").exists());
         assert!(!session.dir().saved_data("minecraft:weather").exists());
         session.save_all(&Global::default(), 456).unwrap();
+        // `WeatherData` 开服时 `computeIfAbsent` 就标脏，第一次存盘写出来。
+        assert!(session.dir().saved_data("minecraft:weather").exists());
         assert!(session.dir().level_dat().exists());
         assert!(
             session
@@ -919,6 +932,15 @@ mod tests {
         clock.set_rate(3.0);
         clock.set_paused(false);
         let clocks = global.clocks();
+        {
+            let weather = &mut global.state_mut().weather;
+            weather.raining = true;
+            weather.thundering = true;
+            weather.rain_time = 1_200;
+            weather.thunder_time = 600;
+            weather.rain_level = 0.4;
+            weather.thunder_level = 0.3;
+        }
 
         {
             let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
@@ -951,6 +973,18 @@ mod tests {
         assert_eq!(restored.time().0, 4242);
         assert_eq!(restored.clocks(), clocks, "两份世界时钟逐字段恢复");
         assert_eq!(session.level().last_played, 1234);
+        // `weather.dat` 读回计时和开关；`prepareWeather` 把下雨、打雷的强度直接设成 1，
+        // 上一刻的强度留 0。
+        // `weather.dat` restores the timers and flags; `prepareWeather` sets the rain and
+        // thunder levels straight to 1 and leaves the previous-tick levels at 0.
+        let weather = restored.state().weather;
+        assert!(weather.raining && weather.thundering);
+        assert_eq!(
+            (weather.rain_time, weather.thunder_time, weather.clear_time),
+            (1_200, 600, 0)
+        );
+        assert_eq!((weather.rain_level, weather.thunder_level), (1.0, 1.0));
+        assert_eq!((weather.o_rain_level, weather.o_thunder_level), (0.0, 0.0));
     }
 
     /// 存档里 Bamboo 没有运行时状态的字段，存盘时按读进来的值写回，和官方
