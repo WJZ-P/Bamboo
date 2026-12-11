@@ -711,10 +711,9 @@ pub enum AvoidTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetType {
     Player,
-    /// `AbstractVillager`：官方还包含流浪商人，Bamboo 只匹配 `MobType::Villager`。
+    /// `AbstractVillager`：村民和流浪商人。
     ///
-    /// `AbstractVillager`: vanilla also covers wandering traders; Bamboo matches
-    /// `MobType::Villager` only.
+    /// `AbstractVillager`: villagers and wandering traders.
     Villager,
     /// `IronGolem`，僵尸 / 溺尸 / 蜘蛛 / 史莱姆 / 掠夺者的目标。
     ///
@@ -3004,12 +3003,14 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 TargetType::BabyTurtleOnLand => {
                     nearest_mob_target_with(me, mob, ctx, baby_turtle_on_land)
                 }
-                // `AbstractVillager`：官方还含流浪商人，Bamboo 没有建模，只匹配村民。
-                // `AbstractVillager`: vanilla also covers wandering traders, which are not
-                // modelled; match villagers only.
-                TargetType::Villager => {
-                    nearest_mob_target(me, mob, ctx, |kind| kind == super::MobType::Villager)
-                }
+                // `AbstractVillager`：村民和流浪商人。
+                // `AbstractVillager`: villagers and wandering traders.
+                TargetType::Villager => nearest_mob_target(me, mob, ctx, |kind| {
+                    matches!(
+                        kind,
+                        super::MobType::Villager | super::MobType::WanderingTrader
+                    )
+                }),
                 TargetType::IronGolem => {
                     nearest_mob_target(me, mob, ctx, |kind| kind == super::MobType::IronGolem)
                 }
@@ -7833,6 +7834,36 @@ mod tests {
                     (0..64).any(|_| can_use(&mut goal, me, mob, &mut ctx))
                 })
                 .expect("a trader llama is a mob");
+            assert_eq!(found, expected, "{kind:?}");
+        }
+    }
+
+    /// 僵尸和灾厄村民的 `NearestAttackableTargetGoal(AbstractVillager.class)` 也认流浪商人，
+    /// 不认僵尸村民和铁傀儡。
+    ///
+    /// The zombie and illager `AbstractVillager` target also accepts wandering traders, but
+    /// not zombie villagers or iron golems.
+    #[test]
+    fn villager_targets_include_wandering_traders() {
+        for (kind, expected) in [
+            (MobType::Villager, true),
+            (MobType::WanderingTrader, true),
+            (MobType::ZombieVillager, false),
+            (MobType::IronGolem, false),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let other = world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(5.5, 64.0, 0.5)));
+            let mut me = Entity::by_mob_type(MobType::Zombie, Vec3::new(0.5, 64.0, 0.5));
+            me.id = other + 1;
+            let mut goal = Goal::nearest_target_without_sight(TargetType::Villager);
+            let found = me
+                .with_mob(|me, mob| {
+                    let mut ctx = PreciseCtx::new(&mut world, me.id);
+                    (0..64).any(|_| can_use(&mut goal, me, mob, &mut ctx))
+                })
+                .expect("a zombie is a mob");
             assert_eq!(found, expected, "{kind:?}");
         }
     }
