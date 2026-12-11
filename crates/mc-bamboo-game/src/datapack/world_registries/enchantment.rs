@@ -1193,3 +1193,32 @@ fn item_predicate(value: &Value) -> R<Tag> {
     }
     Ok(record.finish())
 }
+
+/// 把一张包改过的附魔表的网络 NBT 解析成服务端模型，下标同 `keys`。
+///
+/// Parse the network NBT of a pack-changed enchantment table into the server model, indexed like
+/// `keys`.
+pub(super) fn table(
+    keys: &[String],
+    tags: &[Tag],
+) -> mc_bamboo_data::enchantment::EnchantmentTable {
+    let particle = |tag: &Tag| {
+        let bytes = mc_bamboo_command::argument::particle::encode_particle_tag(tag)?;
+        let (kind, read) = mc_bamboo_protocol::codec::decode_varint(&bytes).ok()?;
+        Some(mc_bamboo_data::enchantment::Particle {
+            kind,
+            options: bytes[read..].to_vec(),
+        })
+    };
+    let env = mc_bamboo_blocks::enchantment::parse::ParseEnv {
+        enchantment_keys: keys,
+        particle: &particle,
+    };
+    mc_bamboo_data::enchantment::EnchantmentTable {
+        enchantments: keys
+            .iter()
+            .zip(tags)
+            .map(|(key, tag)| mc_bamboo_blocks::enchantment::parse::enchantment(key, tag, &env))
+            .collect(),
+    }
+}

@@ -707,14 +707,16 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                         keyed::Content::Song(song) => songs.push(song),
                         keyed::Content::Instrument(instrument) => instruments.push(instrument),
                         keyed::Content::DamageType(damage_type) => damage_types.push(damage_type),
-                        keyed::Content::Enchantment(text) => enchantments.push(text),
+                        keyed::Content::Enchantment(tag) => enchantments.push(tag),
                     }
                 }
                 let data = match name {
                     mc_bamboo_data::keyed::JUKEBOX_SONG => KeyedData::Songs(songs),
                     mc_bamboo_data::keyed::INSTRUMENT => KeyedData::Instruments(instruments),
                     mc_bamboo_data::keyed::DAMAGE_TYPE => KeyedData::DamageTypes(damage_types),
-                    mc_bamboo_data::keyed::ENCHANTMENT => KeyedData::Enchantments(enchantments),
+                    mc_bamboo_data::keyed::ENCHANTMENT => {
+                        KeyedData::Enchantments(Arc::new(enchantment::table(&keys, &enchantments)))
+                    }
                     _ => KeyedData::Keys,
                 };
                 tables.keyed.push(KeyedTable::new(table.name, keys, data));

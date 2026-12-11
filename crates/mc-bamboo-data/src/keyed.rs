@@ -149,9 +149,9 @@ pub enum KeyedData {
     /// 试炼刷怪笼配置的 JSON 原文（已按官方 `DIRECT_CODEC` 校验）。
     /// The JSON text of trial spawner configs (checked with the official `DIRECT_CODEC`).
     TrialSpawners(Vec<String>),
-    /// 附魔定义的 JSON 原文（已按官方 `DIRECT_CODEC` 校验）。
-    /// The JSON text of enchantment definitions (checked with the official `DIRECT_CODEC`).
-    Enchantments(Vec<String>),
+    /// 解析好的附魔表（已按官方 `DIRECT_CODEC` 校验）。
+    /// The parsed enchantment table (checked with the official `DIRECT_CODEC`).
+    Enchantments(std::sync::Arc<crate::enchantment::EnchantmentTable>),
 }
 
 /// 一张与核心不同的按键表：本世界的键（下标是线上 ID）、核心 ID 到本世界 ID 的映射和内容。
@@ -309,27 +309,22 @@ pub fn to_core(registry: &str, id: i32) -> Option<i32> {
         .then_some(id)
 }
 
-/// 当前世界里一个附魔定义的 JSON 原文；本世界沿用核心表时读核心文件。
+/// 包改过附魔的世界里，用本世界的附魔表读；否则用调用方给的核心表。
 ///
-/// The JSON text of one enchantment definition in the bound world; the core file when the world
-/// uses the core table.
-pub fn enchantment_definition(id: i32) -> Option<Cow<'static, str>> {
-    let index = usize::try_from(id).ok()?;
+/// Read with the bound world's enchantment table when its packs changed enchantments, otherwise
+/// with the core table the caller passes.
+#[inline]
+pub fn with_enchantments<R>(
+    core: &crate::enchantment::EnchantmentTable,
+    read: impl FnOnce(&crate::enchantment::EnchantmentTable) -> R,
+) -> R {
     if let Some(world) = world()
         && let Some(table) = world.keyed(ENCHANTMENT)
+        && let KeyedData::Enchantments(enchantments) = &table.data
     {
-        let KeyedData::Enchantments(texts) = &table.data else {
-            return None;
-        };
-        return texts.get(index).map(|text| Cow::Owned(text.clone()));
+        return read(enchantments);
     }
-    let key = core_keys(ENCHANTMENT).get(index)?;
-    let (namespace, path) = key.split_once(':')?;
-    let file = format!("{namespace}/enchantment/{path}.json");
-    crate::world_registries::CORE_FILES
-        .iter()
-        .find(|(name, _)| *name == file)
-        .map(|(_, text)| Cow::Borrowed(*text))
+    read(core)
 }
 
 /// 包改过这张表时，当前世界里这个键的 ID（键不在表里是 `Some(None)`）；表沿用核心时是

@@ -30,6 +30,11 @@ pub mod world_registries;
 /// Startup tables of animal coat and sound variants, their spawn conditions and per-world lookups.
 pub mod variant;
 
+/// 附魔定义的服务端模型。
+///
+/// The server model of enchantment definitions.
+pub mod enchantment;
+
 /// 对话框、旗帜和陶罐图案、盔甲纹饰、唱片和乐器在当前世界的数字 ID。
 ///
 /// This world's numeric ids of dialogs, banner and pot patterns, armour trims, songs and
@@ -1340,6 +1345,20 @@ pub fn item_by_name(name: &str) -> Option<&'static Item> {
     ITEM_INDEX
         .get(name)
         .and_then(|&position| items::ITEMS.get(position))
+}
+
+/// 按注册名找物品注册表 ID。
+///
+/// The item registry id of a name.
+pub fn item_id_by_name(name: &str) -> Option<i32> {
+    ITEM_INDEX.get(name).map(|&position| position as i32)
+}
+
+/// 按注册名找方块注册表 ID。
+///
+/// The block registry id of a name.
+pub fn block_id_by_name(name: &str) -> Option<i32> {
+    BLOCK_INDEX.get(name).map(|&position| position as i32)
 }
 
 /// 一个方块标签包含的方块注册表 ID，标签不存在时返回 `None`。

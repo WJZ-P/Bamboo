@@ -184,13 +184,22 @@ fn core_definitions_encode_to_the_official_frames() {
                             checked_damage += 1;
                         }
                     }
-                    keyed::Content::Enchantment(text) => {
-                        // 核心世界读到的是同一份定义。
-                        // A core world reads the same definition.
-                        let core =
-                            mc_bamboo_data::keyed::enchantment_definition(id as i32).unwrap();
-                        let core: Value = serde_json::from_str(&core).unwrap();
-                        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), core);
+                    keyed::Content::Enchantment(tag) => {
+                        // 从包的路子解析出的模型和核心表相同。
+                        // The model parsed along the pack path equals the core table.
+                        let key = mc_bamboo_data::keyed::core_keys(registry)[id];
+                        let keys: Vec<String> = mc_bamboo_data::keyed::core_keys(registry)
+                            .iter()
+                            .map(|key| (*key).to_owned())
+                            .collect();
+                        let mut tags = vec![Tag::Compound(Vec::new()); keys.len()];
+                        tags[id] = tag;
+                        let table = super::enchantment::table(&keys, &tags);
+                        assert_eq!(
+                            table.enchantments[id],
+                            mc_bamboo_blocks::enchantment::core().enchantments[id],
+                            "{key}"
+                        );
                     }
                 }
             }

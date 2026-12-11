@@ -25,9 +25,9 @@ pub(super) enum Content {
     Song(Song),
     Instrument(Instrument),
     DamageType(DamageType),
-    /// 附魔定义的 JSON 原文。
-    /// The JSON text of an enchantment definition.
-    Enchantment(String),
+    /// 附魔定义的网络 NBT（服务端从它解析模型）。
+    /// The network NBT of an enchantment definition (the server parses its model from it).
+    Enchantment(Tag),
 }
 
 fn float(fields: &Map<String, Value>, name: &str) -> Result<f32, String> {
@@ -283,7 +283,7 @@ fn damage_type(fields: &Map<String, Value>) -> Result<(DamageType, Vec<(String, 
 pub(super) fn decode(registry: &str, value: &Value) -> Result<(Content, Tag), String> {
     if registry == keyed::ENCHANTMENT {
         let tag = super::enchantment::decode(value)?;
-        return Ok((Content::Enchantment(value.to_string()), tag));
+        return Ok((Content::Enchantment(tag.clone()), tag));
     }
     let fields = object(value, "")?;
     let (content, out) = match registry {

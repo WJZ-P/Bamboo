@@ -26,6 +26,7 @@ pub mod crafter;
 pub mod dispense;
 pub mod dispenser;
 pub mod durability;
+pub mod enchantment;
 pub mod end_platform;
 pub mod entity;
 pub mod features;
