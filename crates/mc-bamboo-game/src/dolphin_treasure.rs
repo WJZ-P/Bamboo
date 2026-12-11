@@ -4,7 +4,8 @@
 //! 这次搜索可能要扫几千个区块的结构起点，所以不在岛线程上做：效果阶段拍下这座岛已加载区块
 //! 里存的结构，连同生成器配置交给一条常驻的后台线程，算完填进海豚自己的结果格
 //! （[`TreasureSlot`]）。结果格跟着海豚走，换岛、合岛都不丢。没有海豚在找时这条线程
-//! 不会起来，岛上也不多做任何事。
+//! 不会起来，岛上也不多做任何事。搜索和 `/locate structure` 是同一套
+//! （`locate_structure_with`）：没加载的区块按放置规则从生成器算结构起点。
 //!
 //! The structure lookup for a dolphin leading to treasure: the
 //! `findNearestMapStructure(#dolphin_located, blockPosition(), 50, false)` that vanilla calls
@@ -14,7 +15,8 @@
 //! generator config, to a resident background thread, which fills the dolphin's own result
 //! cell ([`TreasureSlot`]). The cell travels with the dolphin, so moving between or merging
 //! islands loses nothing. With no dolphin searching, the thread never starts and islands do
-//! no extra work.
+//! no extra work. The search is the `/locate structure` one (`locate_structure_with`):
+//! unloaded chunks get their structure starts from the generator by placement rules.
 
 use std::{
     borrow::Cow,
@@ -243,6 +245,67 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(slot.0.get(), Some(&Some(expected)));
+    }
+
+    /// 搜索和 `/locate structure` 是同一套（`locate_structure_with`）：目标结构的起点区块
+    /// 没加载时从生成器算出来；同一个区块已加载、但存档里没有这个结构时跳过它，换下一个。
+    ///
+    /// The search is the `/locate structure` one (`locate_structure_with`): an unloaded start
+    /// chunk is answered from the generator, while the same chunk loaded without that
+    /// structure in its save is skipped for the next one.
+    #[test]
+    fn unloaded_start_chunks_come_from_the_generator() {
+        let config = WorldGenConfig {
+            seed: 42,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        let origin = BlockPos::new(0, 50, 0);
+        let destination = mc_bamboo_data::expand_structure_map_destination(TAG).expect("tag");
+        let nearest = crate::worldgen_structures::find_nearest_map_structure(
+            &config,
+            &destination,
+            origin,
+            RADIUS,
+            false,
+        )
+        .expect("an ocean ruin or shipwreck within 50 chunks");
+        let start = ChunkPos::new(nearest.x >> 4, nearest.z >> 4);
+        let ask = |loaded: &[ChunkPos]| {
+            let mut region = Region::new(10, 20, false);
+            region.global.world_gen = config.clone();
+            region.chunks = mc_bamboo_world::store::ChunkStore::loaded();
+            for &pos in loaded {
+                region.chunks.mark_loaded(pos);
+            }
+            let slot = TreasureSlot::default();
+            let mut dolphin =
+                Entity::by_mob_type(MobType::Dolphin, mc_bamboo_core::Vec3::new(0.5, 50.0, 0.5));
+            dolphin.with_mob(|_, mob| mob.dolphin.search = TreasureSearch::Pending(slot.clone()));
+            let uid = region.entities.spawn(dolphin);
+            request(&mut region, uid, origin);
+            let started = Instant::now();
+            while slot.0.get().is_none() {
+                assert!(started.elapsed() < Duration::from_secs(600), "no answer");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            *slot.0.get().expect("answered")
+        };
+        // 起点区块没加载（只加载了海豚脚下那块）：照生成器找到最近的那个。
+        // The start chunk is unloaded (only the dolphin's own chunk is): the nearest is found.
+        assert_eq!(ask(&[ChunkPos::new(0, 0)]), Some(nearest));
+        // 起点区块已加载、存档里没有结构：跳过，答案换成去掉它以后最近的那个。
+        // The start chunk is loaded with no saved structure: it is skipped.
+        let without = crate::worldgen_structures::locate_structure_with(
+            &config,
+            &destination,
+            origin,
+            RADIUS,
+            |pos| Ok((pos == start).then_some(None)),
+        )
+        .map(|(pos, _)| pos);
+        assert_ne!(without, Some(nearest));
+        assert_eq!(ask(&[start]), without);
     }
 
     /// 不生成结构时当场填「没找到」，不起线程；守卫在任务被丢掉时也填「没找到」。
