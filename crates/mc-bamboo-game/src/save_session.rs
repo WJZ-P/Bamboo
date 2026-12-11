@@ -1388,7 +1388,7 @@ mod missing_enabled_pack {
                 dir.level_dat()
             };
             let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
-                crate::datapack::PackState::open_world(dir, level, 2, &Default::default())
+                crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None)
             });
             let error = outcome.err().unwrap().to_string();
             assert!(error.contains(file.to_str().unwrap()), "{error}");
@@ -1459,7 +1459,7 @@ mod missing_enabled_pack {
         let level_before = fs::read(dir.level_dat()).unwrap();
 
         let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
-            crate::datapack::PackState::open_world(dir, level, 2, &Default::default())
+            crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None)
         });
         let error = outcome.err().unwrap().to_string();
         assert!(error.contains(file.to_str().unwrap()), "{error}");
@@ -1491,7 +1491,7 @@ mod missing_enabled_pack {
 
         write_saved_data(&dir, "minecraft:world_gen_settings", &healthy).unwrap();
         let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
-            crate::datapack::PackState::open_world(dir, level, 2, &Default::default())
+            crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None)
         });
         assert!(opened.is_ok(), "{:?}", opened.err().map(|e| e.to_string()));
     }
@@ -1572,7 +1572,7 @@ mod missing_enabled_pack {
         };
         let open = |dir: &WorldDir| {
             super::SaveSession::open_with(dir.root(), |dir, level| {
-                crate::datapack::PackState::open_world(dir, level, 2, &normal)
+                crate::datapack::PackState::open_world(dir, level, 2, &normal, None)
             })
         };
         let run = |root: &std::path::Path| {

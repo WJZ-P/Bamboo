@@ -79,10 +79,12 @@ printf 'plugins\nstop\n' | cargo run --locked --offline -p mc-bamboo --bin bambo
 rg -F 'plugin::my_greeter: greeter enabled' target/agent-tmp/guide-server/logs/latest.log
 ```
 
-服务端启动时读取 zip 的根清单，要求 zip 文件名与 `id` 一致。清单大小上限为 1 MiB。服务端只解出当前目标的库，目标缺失时会在日志中写出所需的三元组。库缓存位于服务端目录的 `.plugin-cache/`，以 zip 内容的 SHA-256 和目标三元组区分。重复启动时会核对缓存库的长度与 CRC，校验通过便直接复用。服务端停止后可清理缓存，下一次启动会重新生成。
+服务端启动时读取 zip 的根清单，要求 zip 文件名与 `id` 一致。清单大小上限为 1 MiB。服务端解出当前目标的库和随附的 `datapack/` 目录，目标缺失时会在日志中写出所需的三元组。库缓存位于服务端目录的 `.plugin-cache/`，以 zip 内容的 SHA-256 和目标三元组区分。重复启动时会核对缓存库的长度与 CRC，校验通过便直接复用。服务端停止后可清理缓存，下一次启动会重新生成。
 
 zip 插件的配置和数据放在 `plugins/<id>/`，替换 zip 时继续使用同一目录。该目录可以只放配置和数据。如果 zip 和散装目录里的清单声明同一个 `id`，服务端会报重复并跳过两份插件。修改清单或替换动态库后重启服务端。
 
 ## 网络回调示例
 
 编译 `cargo build --release -p mc-bamboo-plugin-example --example network`，按上面的目录结构安装库和 `examples/network/plugin.toml`。这个插件拒绝名单里的 `Denied`，把 MOTD 改成 `Network example`，在玩家已公告 `network:echo` 时原样返回收到的数据。它将 UUID 和待处理字节交给异步任务，求和后通过 `run_on_player` 回到该玩家所在岛发送结果。玩家已离线时，调度器丢弃该玩家任务。
+
+随示例清单一起安装 `examples/network/datapack/` 后，`/datapack list enabled` 会显示 `plugin/network`，`/function network:hello` 会发出问候。散装插件把包放在 `plugins/<id>/datapack/`；模板打包脚本会把同名目录收入 zip。服务端为每次装载的 zip 单独解出数据包，替换版本后已删除的资源随旧版本一起消失。

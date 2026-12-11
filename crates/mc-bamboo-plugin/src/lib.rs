@@ -49,6 +49,8 @@ pub struct Registration {
 
 /// 成功完成装载的插件。 / A plugin that completed load.
 pub struct Plugin {
+    pack_folder: std::path::PathBuf,
+    extracted_pack: Option<Arc<tempfile::TempDir>>,
     id: String,
     disabled: AtomicBool,
     next_ticket: std::sync::atomic::AtomicU64,
@@ -66,6 +68,13 @@ impl Plugin {
     /// 回调出错后对所有线程可见。 / Visible on every thread after callback failure.
     pub fn disabled(&self) -> bool {
         self.disabled.load(Ordering::Acquire)
+    }
+
+    /// 当前插件随附的数据包目录。 / Directory containing this plugin's bundled data pack.
+    pub fn datapack(&self) -> &Path {
+        self.extracted_pack
+            .as_ref()
+            .map_or(&self.pack_folder, |dir| dir.path())
     }
 
     fn result(&self, callback: &str, status: abi::Status) {
@@ -299,6 +308,16 @@ impl Loader {
         dir: &Path,
         ptr: *const abi::PluginDescriptor,
     ) -> Result<(), String> {
+        unsafe { self.register_package(id, dir, ptr, None) }
+    }
+
+    unsafe fn register_package(
+        &mut self,
+        id: &str,
+        dir: &Path,
+        ptr: *const abi::PluginDescriptor,
+        extracted_pack: Option<Arc<tempfile::TempDir>>,
+    ) -> Result<(), String> {
         if !manifest::valid_id(id) || self.plugins.iter().any(|p| p.id == id) {
             return Err(format!("invalid or duplicate plugin id: {id}"));
         }
@@ -323,6 +342,8 @@ impl Loader {
         let disable = unsafe { (*ptr).on_disable }.ok_or("missing on_disable")?;
         let plugin = Arc::new(Plugin {
             id: id.to_owned(),
+            pack_folder: Path::new(dir).join("datapack"),
+            extracted_pack,
             logs: logging::LogSites::for_id(id),
             disabled: AtomicBool::new(false),
             next_ticket: std::sync::atomic::AtomicU64::new(0),
@@ -363,7 +384,14 @@ impl Loader {
         );
         let entry =
             unsafe { lib.get::<abi::EntryFn>(b"bamboo_plugin_v1\0") }.map_err(|e| e.to_string())?;
-        unsafe { self.register(&candidate.manifest.id, &candidate.dir, entry()) }
+        unsafe {
+            self.register_package(
+                &candidate.manifest.id,
+                &candidate.dir,
+                entry(),
+                candidate.extracted_pack.clone(),
+            )
+        }
     }
 
     /// 结束登记；没有成功装载的插件时不分配表。 / Finish registration, allocating no empty table.

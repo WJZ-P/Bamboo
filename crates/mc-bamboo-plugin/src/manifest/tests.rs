@@ -284,3 +284,51 @@ fn archive_with_a_corrupt_library_never_populates_the_cache() {
         0
     );
 }
+
+#[test]
+fn bundled_data_pack_is_extracted_as_one_generation() {
+    use std::io::Write;
+    let p = Packages::new();
+    let folder = p.0.path().join("plugins");
+    fs::create_dir(&folder).unwrap();
+    let install = |entry: &str, data: &[u8]| {
+        let path = write_archive(
+            &p,
+            "example",
+            &archive_manifest("example"),
+            &[(crate::TARGET, b"lib")],
+        );
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut writer = zip::ZipWriter::new_append(file).unwrap();
+        writer
+            .start_file(entry, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(data).unwrap();
+        writer.finish().unwrap();
+        fs::rename(path, folder.join("example.zip")).unwrap();
+        discover(&folder)
+    };
+    let [one]: [Candidate; 1] =
+        install("datapack/data/example/function/one.mcfunction", b"say one")
+            .try_into()
+            .ok()
+            .unwrap();
+    let first = one.extracted_pack.as_ref().unwrap().path();
+    assert_eq!(
+        fs::read(first.join("data/example/function/one.mcfunction")).unwrap(),
+        b"say one"
+    );
+    let [two]: [Candidate; 1] = install("datapack/pack.mcmeta", b"two")
+        .try_into()
+        .ok()
+        .unwrap();
+    let second = two.extracted_pack.as_ref().unwrap().path();
+    assert_eq!(fs::read(second.join("pack.mcmeta")).unwrap(), b"two");
+    assert!(!second.join("data").exists());
+    assert!(install("datapack/../outside", b"bad").is_empty());
+    assert!(!folder.join("outside").exists());
+}

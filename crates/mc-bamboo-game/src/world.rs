@@ -854,6 +854,7 @@ impl World {
                     loaded,
                     config.properties.function_permission_level,
                     &config.world_gen,
+                    plugins.as_ref(),
                 )
             }) {
                 Ok((session, packs)) => {
@@ -865,6 +866,21 @@ impl World {
                     error!(%message, "refusing to start");
                     (None, Some(message))
                 }
+            },
+            _ if plugins.is_some() => match crate::datapack::PackState::open_with_plugins(
+                None,
+                &Default::default(),
+                config.properties.function_permission_level,
+                plugins.as_ref(),
+            ) {
+                Ok(packs) => {
+                    global.packs = packs;
+                    (None, None)
+                }
+                Err(error) => (
+                    None,
+                    Some(format!("could not load plugin data packs: {error}")),
+                ),
             },
             _ => (None, None),
         };

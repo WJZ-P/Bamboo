@@ -63,6 +63,12 @@ def package(source, targets, output_dir):
         temporary = Path(staging) / archive.name
         with ZipFile(temporary, "w", compression=ZIP_DEFLATED) as zipped:
             zipped.write(source / "plugin.toml", "plugin.toml")
+            datapack = source / "datapack"
+            for item in sorted(datapack.rglob("*")):
+                if item.is_symlink():
+                    raise ValueError(f"symbolic link in data pack: {item}")
+                if item.is_file():
+                    zipped.write(item, item.relative_to(source).as_posix())
             for target, library in libraries.items():
                 zipped.write(library, f"lib/{target}/{library.name}")
         temporary.replace(archive)
