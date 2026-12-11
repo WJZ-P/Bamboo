@@ -491,6 +491,8 @@ pub enum EventData<'a> {
     EntityTame(abi::EntityTame),
     /// 幼体出生前 / EntityBreed.
     EntityBreed(abi::EntityBreed),
+    /// 弹射物命中 / ProjectileHit.
+    ProjectileHit(abi::ProjectileHit),
     /// 点击物品栏 / InventoryClick.
     InventoryClick(abi::InventoryClick),
     /// 打开容器 / ContainerOpen.
@@ -694,6 +696,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::ENTITY_BREED => {
             let e = record!(abi::EntityBreed);
             (e.player, EventData::EntityBreed(e))
+        }
+        abi::PROJECTILE_HIT => {
+            let e = record!(abi::ProjectileHit);
+            (e.player, EventData::ProjectileHit(e))
         }
         abi::INVENTORY_CLICK => {
             let e = record!(abi::InventoryClick);

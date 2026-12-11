@@ -1271,25 +1271,63 @@ pub(super) fn impact(
     if let EntityKind::Arrow(arrow) = &mut me.kind {
         arrow.needs_sync = true;
     }
+    let watch_hits = super::hooks::active(super::hooks::HIT);
+    let full_end = me.position.add(me.delta);
+    let mut skipped = Vec::new();
     while !me.removed {
+        let mut hits_iter = hits.into_iter();
+        let mut first = hits_iter.next();
+        if watch_hits {
+            while let Some(hit) = first {
+                if !skipped.contains(&hit.uid)
+                    && !super::hooks::projectile_hit(me, Some(hit.uid), None, hit.contact)
+                {
+                    break;
+                }
+                skipped.push(hit.uid);
+                first = hits_iter.next();
+            }
+        }
         let from = me.position;
-        me.position = hits.first().map_or(end, |hit| hit.contact);
+        let mut end_of_batch = end;
+        let block = if first.is_none()
+            && watch_hits
+            && block.is_some_and(|b| super::hooks::projectile_hit(me, None, Some(b), b.location))
+        {
+            end_of_batch = full_end;
+            None
+        } else {
+            block
+        };
+        me.position = first.map_or(end_of_batch, |hit| hit.contact);
         me.apply_effects_along(world, from).apply(me, world);
         if me.removed {
             break;
         }
-        if hits.is_empty() {
+        let Some(first) = first else {
             if let Some(hit) = block {
                 hit_block(me, world, hit);
             }
             break;
-        }
+        };
         // 官方 `hitTargetsOrDeflectSelf` 只在箭死掉或目标主动偏转时提前返回；
         // 拒伤的反弹发生在 `onHitEntity` 内部，不会中断这一批。
         // Vanilla `hitTargetsOrDeflectSelf` stops only when the arrow dies or the
         // target deflects it; the rejection bounce happens inside `onHitEntity` and
         // does not abort the batch.
-        if !hits.into_iter().all(|hit| hit_entity(me, world, hit)) {
+        if !hit_entity(me, world, first)
+            || !hits_iter.all(|hit| {
+                if watch_hits
+                    && (skipped.contains(&hit.uid)
+                        || super::hooks::projectile_hit(me, Some(hit.uid), None, hit.contact))
+                {
+                    skipped.push(hit.uid);
+                    true
+                } else {
+                    hit_entity(me, world, hit)
+                }
+            })
+        {
             break;
         }
         // 官方只在还有穿透次数时重查剩余线段；没有穿透的箭这一批处理完就停。

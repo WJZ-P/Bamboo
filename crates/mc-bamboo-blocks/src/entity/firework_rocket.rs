@@ -382,7 +382,9 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // 两种都在 `Projectile.onHit` 末尾发 `PROJECTILE_LAND`，所以命中一律交给落地。
     // Any hit sets `needsSync`; hitting an entity always explodes, hitting a block only explodes
     // with stars, and both end `Projectile.onHit` with `PROJECTILE_LAND`, so every hit lands.
-    if let Some(hit) = hit {
+    if let Some(hit) =
+        hit.filter(|h| !super::hooks::rejects_hit(me, || (h.target, h.block, h.location)))
+    {
         ctx.emit(Command::FireworkRocketExplode { hit: Some(hit) }, me);
         if let EntityKind::FireworkRocket(firework) = &mut me.kind {
             firework.needs_sync = true;

@@ -367,7 +367,7 @@ enum EggTarget {
     /// 点燃的 TNT：`isPickable` 为真，但 `PrimedTnt.hurtServer` 什么都不做。
     ///
     /// Primed TNT: pickable, but `PrimedTnt.hurtServer` does nothing.
-    Other,
+    Other(EntityUid),
 }
 
 /// `ThrowableProjectile.handleFirstTickBubbleColumn`：第一刻对碰撞箱里的每格气泡柱调
@@ -437,7 +437,23 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if let EntityKind::Egg(egg) = &mut me.kind {
         egg.owner = owner;
     }
-    let hit = find_hit(me, ctx, owner, left_owner);
+    let hit = find_hit(me, ctx, owner, left_owner).filter(|h| {
+        !super::hooks::rejects_hit(me, || {
+            (
+                match h.target {
+                    EggTarget::Mob(uid)
+                    | EggTarget::Player(uid)
+                    | EggTarget::Other(uid)
+                    | EggTarget::Vehicle(uid)
+                    | EggTarget::Cushion(uid)
+                    | EggTarget::Hanging(uid) => Some(uid),
+                    EggTarget::Block => None,
+                },
+                h.block,
+                h.location,
+            )
+        })
+    });
     me.position = hit.map_or_else(|| me.position.add(me.delta), |hit| hit.location);
     update_rotation(me);
     let triggers = me.apply_effects_along(blocks, me.old_position);
@@ -561,7 +577,7 @@ fn find_hit(
             // A falling block's `hurtServer` marks hurt (even at 0 damage); `World::hurt_mob`
             // handles it.
             KindPublic::FallingBlock { .. } => consider(bb, EggTarget::Mob(other.uid)),
-            KindPublic::Tnt { .. } => consider(bb, EggTarget::Other),
+            KindPublic::Tnt { .. } => consider(bb, EggTarget::Other(other.uid)),
             _ => {}
         }
     });
@@ -898,7 +914,7 @@ fn hurt_target(me: &Entity, world: &mut World<'_>, target: EggTarget, snowball: 
             let source = damage_source(me, world);
             super::throwable_hit::hurt_vehicle(me, world, uid, &source, 0.0);
         }
-        EggTarget::Block | EggTarget::Other => {}
+        EggTarget::Block | EggTarget::Other(_) => {}
     }
 }
 

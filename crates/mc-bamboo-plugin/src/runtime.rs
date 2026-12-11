@@ -476,6 +476,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "CraftResult",
     "EntityTame",
     "EntityBreed",
+    "ProjectileHit",
     "command",
     "suggestion",
     "task",
@@ -749,6 +750,7 @@ InventoryDrag:INVENTORY_DRAG,
 CraftResult:CRAFT_RESULT,
 EntityTame:ENTITY_TAME,
 EntityBreed:ENTITY_BREED,
+ProjectileHit:PROJECTILE_HIT,
 DatapackReload:DATAPACK_RELOAD);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {

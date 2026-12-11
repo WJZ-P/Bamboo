@@ -244,7 +244,9 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // nothing is sent; only the inertia switches to `getLiquidInertia()`.
     me.delta = apply_acceleration(me.delta, in_water, dangerous, power);
     let movement = me.delta;
-    let hit = find_hit(me, ctx, movement, owner, left_owner);
+    let hit = find_hit(me, ctx, movement, owner, left_owner).filter(|h| {
+        !super::hooks::rejects_hit(me, || (h.target.map(|(uid, _)| uid), h.block, h.location))
+    });
     let position = hit
         .as_ref()
         .map_or_else(|| me.position.add(movement), |hit| hit.location);

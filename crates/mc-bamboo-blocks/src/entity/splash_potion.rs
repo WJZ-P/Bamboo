@@ -240,7 +240,20 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if let EntityKind::SplashPotion(potion) = &mut me.kind {
         potion.owner = owner;
     }
-    let hit = find_hit(me, ctx, owner, left_owner);
+    let hit = find_hit(me, ctx, owner, left_owner).filter(|h| {
+        !super::hooks::rejects_hit(me, || {
+            (
+                match h.target {
+                    SplashTarget::Mob(uid)
+                    | SplashTarget::Player(uid)
+                    | SplashTarget::Other(uid) => Some(uid),
+                    SplashTarget::Block => None,
+                },
+                h.block,
+                h.location,
+            )
+        })
+    });
     me.position = hit.map_or_else(|| me.position.add(me.delta), |hit| hit.location);
     update_rotation(me);
     let triggers = me.apply_effects_along(blocks, me.old_position);

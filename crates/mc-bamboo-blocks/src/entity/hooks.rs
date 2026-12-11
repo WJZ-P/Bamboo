@@ -100,6 +100,12 @@ pub enum EntityEvent<'a> {
     Tame(Option<EntityUid>, [u8; 16]),
     /// 准备好的幼体入表前 / Before admitting offspring.
     Breed(Option<(EntityUid, EntityUid)>),
+    /// 射线命中 / Ray contact.
+    ProjectileHit(
+        Option<EntityUid>,
+        mc_bamboo_core::BlockPos,
+        Option<mc_bamboo_core::Direction>,
+    ),
     /// 确认死亡 / Confirmed death.
     Death(&'a DamageSource),
 }
@@ -132,6 +138,38 @@ pub const DEATH: u16 = 8;
 pub const TAME: u16 = 16;
 /// 出生检查 / Offspring admission.
 pub const BREED: u16 = 32;
+/// 弹射物命中检查 / Projectile contact.
+pub const HIT: u16 = 64;
+
+#[inline]
+pub(super) fn rejects_hit(
+    e: &Entity,
+    hit: impl FnOnce() -> (Option<EntityUid>, Option<crate::BlockHit>, Vec3),
+) -> bool {
+    if !active(HIT) {
+        return false;
+    }
+    let (target, block, location) = hit();
+    projectile_hit(e, target, block, location)
+}
+
+#[cold]
+pub(super) fn projectile_hit(
+    e: &Entity,
+    target: Option<EntityUid>,
+    block: Option<crate::BlockHit>,
+    location: Vec3,
+) -> bool {
+    detached(
+        Subject::of(e, e.kind.entity_type()),
+        EntityEvent::ProjectileHit(
+            target,
+            block.map_or_else(|| mc_bamboo_core::BlockPos::containing(location), |b| b.pos),
+            block.map(|b| b.face),
+        ),
+    )
+}
+
 thread_local! {
     static ACTIVE_MASK:Cell<u16>=const { Cell::new(0) };
     static ACTIVE:RefCell<Option<Arc<dyn BlockHooks>>>=const { RefCell::new(None) };

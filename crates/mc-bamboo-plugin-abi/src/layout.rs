@@ -130,3 +130,5 @@ record_layout!(CraftResult; header: EventHeader, player: Handle, container: i32,
 record_layout!(EntityTame; header: EventHeader, player: Handle, subject: EntitySubject, owner_uuid: Uuid);
 
 record_layout!(EntityBreed; header: EventHeader, player: Handle, subject: EntitySubject, parent: Handle, partner: Handle);
+
+record_layout!(ProjectileHit; header: EventHeader, player: Handle, subject: EntitySubject, target: Handle, pos: BlockPos, face: i32);

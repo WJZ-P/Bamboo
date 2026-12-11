@@ -243,7 +243,9 @@ fn tick_abstract_wind_charge(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             .add(me.delta.normalize().scale(charge.acceleration_power));
     }
     let movement = me.delta;
-    let hit = find_hit(me, ctx, movement, owner, left_owner);
+    let hit = find_hit(me, ctx, movement, owner, left_owner).filter(|h| {
+        !super::hooks::rejects_hit(me, || (h.target.map(|(uid, _)| uid), h.block, h.location))
+    });
     let position = hit
         .as_ref()
         .map_or_else(|| me.position.add(movement), |hit| hit.location);

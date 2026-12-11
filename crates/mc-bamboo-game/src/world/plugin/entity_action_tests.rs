@@ -2,7 +2,7 @@ use super::super::tests::Harness;
 use super::*;
 use bamboo_plugin::{Event, EventData, Plugin, Registrar, Status, abi};
 use mc_bamboo_blocks::entity::{Entity, JavaRandom, mob::MobType};
-use mc_bamboo_core::{Hand, Vec3};
+use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_data::items;
 use mc_bamboo_protocol::item::ItemStack;
 use std::sync::Mutex;
@@ -12,7 +12,7 @@ static EVENTS: Mutex<Vec<(u16, u64, u64)>> = Mutex::new(Vec::new());
 struct Listener;
 impl Plugin for Listener {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
-        for kind in [abi::ENTITY_TAME, abi::ENTITY_BREED] {
+        for kind in [abi::ENTITY_TAME, abi::ENTITY_BREED, abi::PROJECTILE_HIT] {
             reg.event(kind, abi::NORMAL, false, u64::from(kind))?;
         }
         Ok(Self)
@@ -26,6 +26,7 @@ impl Plugin for Listener {
     fn on_event(&self, e: &mut Event<'_>, kind: u64) -> Result<(), Status> {
         let (a, b) = match e.data {
             EventData::EntityTame(v) => (v.subject.entity, v.player),
+            EventData::ProjectileHit(v) => (v.subject.entity, v.target),
             EventData::EntityBreed(v) => (v.parent, v.partner),
             _ => return Err(Status::INVALID),
         };
@@ -93,6 +94,32 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
     for _ in 0..100 {
         h.tick();
     }
+    use mc_bamboo_blocks::entity::thrown_egg::{EggShot, ThrowableKind};
+    let wall = BlockPos::containing(pos).offset(4, 2, 0);
+    h.player_region(&c)
+        .chunks
+        .set_block(wall, mc_bamboo_data::blocks::STONE);
+    let start = Vec3::new(
+        f64::from(wall.x) - 0.5,
+        f64::from(wall.y) + 0.5,
+        f64::from(wall.z) + 0.5,
+    );
+    let shot = EggShot {
+        position: start,
+        direction: Vec3::new(1.0, 0.0, 0.0),
+        power: 2.0,
+        uncertainty: 0.0,
+        projectile: ThrowableKind::Egg,
+        source_movement: None,
+        owner: None,
+        owner_uuid: None,
+        item: ItemStack::new(items::EGG, 1),
+    };
+    let mut egg = Entity::thrown_egg(&shot);
+    egg.delta = Vec3::new(2.0, 0.0, 0.0);
+    let egg = h.spawn_entity(egg);
+    h.tick();
+    assert!(h.region().entities.public_at(egg).unwrap().position.x > f64::from(wall.x + 1));
     let events = std::mem::take(&mut *EVENTS.lock().unwrap());
     let id = |uid| crate::plugin::handle(PlayerId(uid));
     assert!(
@@ -103,6 +130,10 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
         events.iter().any(|&(k, a, b)| k == abi::ENTITY_BREED
             && [a, b].contains(&id(parents[0]))
             && [a, b].contains(&id(parents[1]))),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&(abi::PROJECTILE_HIT, id(egg), 0)),
         "{events:?}"
     );
     h.shut_down();

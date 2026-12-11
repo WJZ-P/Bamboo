@@ -175,7 +175,8 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         .add(me.delta.normalize().scale(acceleration_power))
         .scale(f64::from(inertia));
     let movement = me.delta;
-    let hit = find_hit(me, ctx, movement, owner, left_owner);
+    let hit = find_hit(me, ctx, movement, owner, left_owner)
+        .filter(|h| !super::hooks::rejects_hit(me, || (h.target, h.block, h.location)));
     let position = hit
         .as_ref()
         .map_or_else(|| me.position.add(movement), |hit| hit.location);

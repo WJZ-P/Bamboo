@@ -98,6 +98,23 @@ macro_rules! records {
                 /// 另一亲本或零 / Second parent or zero.
                 partner: Handle,
             });
+        number!(/// 弹射物命中 / ProjectileHit.
+            PROJECTILE_HIT: u16 = 44);
+        record!(/// 弹射物命中 / ProjectileHit.
+            ProjectileHit {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 弹射物 / Projectile.
+                subject: EntitySubject,
+                /// 命中实体，方块命中为零 / Hit entity or zero for blocks.
+                target: Handle,
+                /// 命中的格或实体交点所在格 / Hit block or cell of entity contact.
+                pos: BlockPos,
+                /// 方块面，实体为负一 / Face or minus one for entity hits.
+                face: i32,
+            });
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);

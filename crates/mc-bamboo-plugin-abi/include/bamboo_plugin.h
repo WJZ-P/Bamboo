@@ -60,6 +60,15 @@ typedef struct BambooEntityBreed {
     BambooHandle parent;
     BambooHandle partner;
 } BambooEntityBreed;
+#define BAMBOO_PROJECTILE_HIT ((uint16_t)44)
+typedef struct BambooProjectileHit {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    BambooHandle target;
+    BambooBlockPos pos;
+    int32_t face;
+} BambooProjectileHit;
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)
