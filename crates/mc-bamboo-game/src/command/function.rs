@@ -226,7 +226,7 @@ fn queue(
                 [function.id.to_string().into(), failure.message.into()],
             )
         })?;
-        exec::queue_call(body, function_source, callback, return_parent);
+        exec::queue_call(&function.id, body, function_source, callback, return_parent);
         Ok::<(), CommandFail>(())
     };
     if returning {

@@ -2248,8 +2248,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - `/debug start|stop`、`/perf start|stop`、`/jfr start|stop` 的命令树和权限照官方 `commands.json`。
   `/debug` 照 `MinecraftServer.TimeProfiler` 量墙上时间和刻数；`/perf` 录最多 10 秒，停下后在服务器目录的
   `debug/profiling` 下写 zip 报告，文件名照官方，内容是 Bamboo 自己的每刻间隔，不是官方采样器的格式。
-  Bamboo 不在 JVM 上，`/jfr` 照官方「记录器没在录」的路径失败；`/debug function` 不追踪函数，
-  回 `commands.debug.function.traceFailed`。
+  Bamboo 不在 JVM 上，`/jfr` 照官方「记录器没在录」的路径失败。`/debug function` 照官方
+  `DebugCommand.Tracer` 追踪函数里的命令、调用、返回值、消息和错误，追踪文件在后台线程写进服务器目录的
+  `debug/debug-trace-<时间>.txt`；不存档的世界没有服务器目录，照官方建文件失败的分支回 `traceFailed`。
   会改组件的函数只记下「要设置什么」的 JSON，不写真正的组件字节。
   做完的函数：`exploration_map`（由调用方提供定位及建图服务；未提供时保留输入物品）、`set_count`、`set_item`、`set_components`、`apply_bonus`（三种公式）、`copy_state`、`discard`、`explosion_decay`、`filtered`、`limit_count`、`set_damage`、`set_enchantments`、`set_instrument`、`set_ominous_bottle_amplifier`、`set_potion`（只写药水 id）、`set_stew_effect`、`enchant_randomly`、`enchant_with_levels`、`enchanted_count_increase`、`furnace_smelt`、不带实体的 `set_name`。
   本期补齐自定义数据、属性、名称与组件复制、容器内容、容器战利品表、描述、玩家头、旗帜、随机染色和随机药水、烟花、书本、提示框及自定义模型数据的求值。包括 `set_custom_data`、`set_attributes`、`copy_name`、`set_contents`、`modify_contents`、`set_loot_table`、`set_lore`、`fill_player_head`、`copy_custom_data`、`set_banner_pattern`、`set_random_dyes`、`set_random_potion`、`set_fireworks`、`set_firework_explosion`、`set_book_cover`、`set_written_book_pages`、`set_writable_book_pages`、`toggle_tooltips` 和 `set_custom_model_data`。`copy_components` 可读调用方提供的方块实体、实体和工具组件。

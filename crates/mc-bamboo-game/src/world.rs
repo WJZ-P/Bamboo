@@ -902,6 +902,13 @@ impl World {
         global.packs.adopt_shared(inbox.world_data());
         let _bound = global.packs.data.bound.ensure();
         let authoritative_admin = admin.is_some();
+        // `/debug function` 和 `/perf` 的文件写在服务器目录（世界目录的上一级）。
+        // `/debug function` and `/perf` write under the server directory (the world's parent).
+        global.profilers.server_dir = config
+            .world_dir
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf);
         if let Some(init) = admin {
             global.admin = init.snapshot.into_state();
             global.admin_messages = init.messages;

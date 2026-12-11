@@ -3,8 +3,9 @@
 //! `/debug start|stop` 量两次之间的墙上时间和服务器刻数（官方 `MinecraftServer.TimeProfiler`）。
 //! `/perf start` 下一轮循环开始录，最长十秒；停下时向发起人报告时长和刻数，再在服务器目录的
 //! `debug/profiling` 下写一份 zip 报告。报告的文件名照官方，内容是 Bamboo 自己量的每刻间隔，
-//! 不是官方采样器的格式。没有 JVM 飞行记录器，`/jfr` 按官方记录器没在录时的路径失败；
-//! `/debug function` 不追踪函数，按官方写不了追踪文件的路径失败。
+//! 不是官方采样器的格式。没有 JVM 飞行记录器，`/jfr` 按官方记录器没在录时的路径失败。
+//! `/debug function` 照官方 `DebugCommand.Tracer` 追踪函数，追踪文件在后台线程写进服务器目录的
+//! `debug/` 下。
 //!
 //! `/debug`, `/perf` and `/jfr`: vanilla `DebugCommand`, `PerfCommand` and `JfrCommand`.
 //! `/debug start|stop` measures wall time and server ticks in between (vanilla
@@ -12,8 +13,9 @@
 //! seconds, reports duration and ticks to its source when it stops, then writes a zip report
 //! under the server directory's `debug/profiling`. The file name is vanilla's; the content is
 //! Bamboo's own tick intervals, not vanilla's sampler format. With no JVM flight recorder,
-//! `/jfr` fails like vanilla's recorder when it is not recording, and `/debug function` does not
-//! trace and fails like vanilla when the trace file cannot be written.
+//! `/jfr` fails like vanilla's recorder when it is not recording. `/debug function` traces
+//! functions like vanilla `DebugCommand.Tracer`, and a background thread writes the trace
+//! under the server directory's `debug/`.
 
 use std::{
     io::Write,
@@ -63,6 +65,8 @@ pub(crate) struct TickProfilers {
     perf: Option<PerfRun>,
     saved: Saved,
     saving: usize,
+    /// 服务器目录；不存档的世界没有。 / The server directory; none for an unsaved world.
+    pub(crate) server_dir: Option<PathBuf>,
 }
 
 /// `/perf` 停下时要发的东西。 / What a stopping `/perf` sends.
@@ -450,22 +454,91 @@ fn debug_stopped(elapsed: Duration, ticks: i32) -> (Component, i32) {
     )
 }
 
-/// 官方 `DebugCommand.TraceCustomExecutor.runGuarded`。`return run` 里不能追踪；Bamboo 不写
-/// 追踪文件，按官方写文件失败的分支回 `commands.debug.function.traceFailed`。
+/// 官方 `DebugCommand.TraceCustomExecutor.runGuarded`：`return run` 里和已经在追踪时拒绝；
+/// 给上下文装上追踪器，每个函数换成输出是追踪器、权限至少 2 的来源排一次调用，最后排一条
+/// 给发起人的结果。没有服务器目录（不存档的世界）时走官方建文件失败的分支：报
+/// `traceFailed`，不排函数，结果照发。
 ///
-/// Vanilla `DebugCommand.TraceCustomExecutor.runGuarded`. Tracing is refused under `return
-/// run`; Bamboo writes no trace file and answers like vanilla's failed write,
-/// `commands.debug.function.traceFailed`.
+/// Vanilla `DebugCommand.TraceCustomExecutor.runGuarded`: refused under `return run` and
+/// while already tracing. It installs a tracer on the context, queues one call per function
+/// with the tracer as output and a permission of at least 2, and queues the result for the
+/// sender last. Without a server directory (an unsaved world) it takes vanilla's failed file
+/// branch: `traceFailed` is reported, no function is queued, and the result is still sent.
 pub(super) fn debug_function(
-    _global: &mut Global,
+    global: &mut Global,
     region: &mut CommandWorld<'_>,
     id: PlayerId,
-    _parsed: &ParsedCommand,
+    parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    if crate::datapack::exec::tail_mode().returning {
+    use crate::{
+        datapack::{exec, trace::Tracer},
+        global_port::GlobalPort,
+    };
+    if exec::tail_mode().returning {
         return Err(fail("commands.debug.function.noReturnRun"));
     }
-    feedback::report(region, id, "", &fail("commands.debug.function.traceFailed"));
+    if exec::tracing() {
+        return Err(fail("commands.debug.function.noRecursion"));
+    }
+    let text = parsed
+        .get("name")
+        .and_then(mc_bamboo_command::Value::as_str)
+        .ok_or_else(|| fail("command.failed"))?;
+    let named = super::function::named(region, text)?;
+    let file = format!(
+        "debug-trace-{}.txt",
+        chrono::Local::now().format("%Y-%m-%d_%H.%M.%S")
+    );
+    let directory = global
+        .profilers
+        .server_dir
+        .as_ref()
+        .map(|dir| dir.join("debug"));
+    let sender = exec::Bound::current(region, id);
+    let traced = exec::Bound {
+        traced: true,
+        permission: Some(super::source::level(region, id).max(2)),
+        ..sender
+    };
+    let mut port = GlobalPort::Direct(global);
+    exec::in_context(&mut port, region, |_, region| {
+        let mut functions = 0;
+        let mut total = 0i32;
+        let mut only = None;
+        if let Some(directory) = directory {
+            exec::start_trace(Tracer::new(directory.join(&file)));
+            for function in named.functions.iter() {
+                match function.instantiate(None) {
+                    Ok(body) => {
+                        functions += 1;
+                        total = total.wrapping_add(body.len() as i32);
+                        only = Some(function.id.to_string());
+                        exec::queue_traced_call(&function.id, body, traced);
+                    }
+                    Err(failure) => {
+                        sender.enter(|| feedback::send_failure(region, id, &failure.message));
+                    }
+                }
+            }
+        } else {
+            tracing::warn!("Tracing failed: no server directory");
+            let message = Component::translate("commands.debug.function.traceFailed", []);
+            sender.enter(|| feedback::send_failure(region, id, &message));
+        }
+        // `CommandResponseTracker.dispatch`：正好一个函数用单数，否则复数。
+        // `CommandResponseTracker.dispatch`: exactly one function is singular, else plural.
+        let message = match (functions, only) {
+            (1, Some(function)) => Component::translate(
+                "commands.debug.function.success.single",
+                [total.into(), function.into(), file.into()],
+            ),
+            _ => Component::translate(
+                "commands.debug.function.success.multiple",
+                [total.into(), functions.into(), file.into()],
+            ),
+        };
+        exec::queue_message(sender, message);
+    });
     Ok(())
 }
 

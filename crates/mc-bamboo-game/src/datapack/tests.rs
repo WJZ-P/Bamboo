@@ -1943,3 +1943,98 @@ fn a_top_level_recipe_command_finishes_its_triggered_reward_before_returning() {
     assert_eq!(world.score("#count"), Some(1));
     assert!(world.region.remote_advancements.is_empty());
 }
+
+/// `/debug function`：照 `DebugCommand.Tracer` 的格式把函数里每条命令、调用、返回值、发给来源的
+/// 消息和错误写进 `debug/debug-trace-*.txt`，发起人收到 `success.single`。
+///
+/// `/debug function` writes each command, call, return value, message to the source and
+/// error of the functions into `debug/debug-trace-*.txt` in the `DebugCommand.Tracer` format,
+/// and the sender gets `success.single`.
+#[test]
+fn debug_function_traces_commands_calls_returns_messages_and_errors() {
+    let mut world = harness(
+        &[
+            (
+                "a:f",
+                "scoreboard players set #v x 3\nfunction a:g\nscoreboard players get #nobody x",
+            ),
+            ("a:g", "scoreboard players add #v x 1"),
+        ],
+        &[],
+    );
+    let server = std::env::temp_dir().join(format!("bamboo-debug-trace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&server);
+    world.global.profilers.server_dir = Some(server.clone());
+    world
+        .region
+        .players
+        .get_mut(&world.id)
+        .expect("玩家在")
+        .permission_level = 4;
+    world.run("debug function a:f");
+    assert_eq!(world.score("#v"), Some(4));
+    assert_eq!(world.count("commands.debug.function.success.single"), 1);
+    // 函数里的反馈都进了追踪，没有发给玩家。
+    // The feedback inside the function went into the trace, not to the player.
+    assert_eq!(world.count("commands.scoreboard.players.set.success"), 0);
+    assert_eq!(world.count("commands.function.scheduled.single"), 0);
+    let debug = server.join("debug");
+    let read = || {
+        let entry = std::fs::read_dir(&debug).ok()?.next()?.ok()?;
+        let text = std::fs::read_to_string(entry.path()).ok()?;
+        text.ends_with('\n').then_some((entry.file_name(), text))
+    };
+    let mut found = None;
+    for _ in 0..200 {
+        found = read();
+        if found.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (name, text) = found.expect("追踪文件写出来了");
+    let name = name.to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("debug-trace-") && name.ends_with(".txt"),
+        "{name}"
+    );
+    let line = if cfg!(windows) { "\r\n" } else { "\n" };
+    let expected = [
+        "a:f",
+        "    [F] a:f size=3",
+        "        [C] scoreboard players set #v x 3",
+        "            [M] Set [x] for #v to 3",
+        "        [R = 3] scoreboard players set #v x 3",
+        "        [C] function a:g",
+        "            [M] Running function a:g",
+        "        [F] a:g size=1",
+        "            [C] scoreboard players add #v x 1 -> 4",
+        "        [C] scoreboard players get #nobody x",
+        "            [E] Can't get value of x for #nobody; none is set                [M] Can't get value of x for #nobody; none is set",
+        "",
+    ]
+    .join(line);
+    assert_eq!(text, expected);
+    let _ = std::fs::remove_dir_all(&server);
+}
+
+/// 不存档的世界没有服务器目录：照官方建文件失败的分支报 `traceFailed`，不跑函数，结果照发。
+///
+/// An unsaved world has no server directory: like vanilla's failed file branch it reports
+/// `traceFailed`, runs no function, and still sends the result.
+#[test]
+fn debug_function_without_a_server_directory_reports_the_failed_trace() {
+    let mut world = harness(&[("a:f", "scoreboard players set #v x 3")], &[]);
+    world
+        .region
+        .players
+        .get_mut(&world.id)
+        .expect("玩家在")
+        .permission_level = 4;
+    world.run("debug function a:f");
+    assert_eq!(world.score("#v"), None);
+    assert_eq!(world.count("commands.debug.function.traceFailed"), 1);
+    assert_eq!(world.count("commands.debug.function.success.multiple"), 1);
+    world.run("return run debug function a:f");
+    assert_eq!(world.count("commands.debug.function.noReturnRun"), 1);
+}

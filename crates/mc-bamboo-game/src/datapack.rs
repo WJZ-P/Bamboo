@@ -22,6 +22,7 @@ mod table_overrides;
 mod tag_overrides;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trace;
 pub(crate) mod world_registries;
 
 use std::{
@@ -984,7 +985,7 @@ pub(crate) fn execute(
         port,
         &mut crate::command::CommandWorld::single(region),
         |_, _| {
-            exec::queue_call(body, sender, Callback::EMPTY, false);
+            exec::queue_call(&function.id, body, sender, Callback::EMPTY, false);
         },
     );
 }

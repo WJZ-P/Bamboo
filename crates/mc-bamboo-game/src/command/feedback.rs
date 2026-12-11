@@ -139,44 +139,97 @@ pub(crate) fn reload_failed(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// [`OUTPUT`] 的位：静默。 / The [`OUTPUT`] bit: silent.
+const SILENT: u8 = 1;
+/// [`OUTPUT`] 的位：来源是 `/debug function` 的追踪器。
+///
+/// The [`OUTPUT`] bit: the source is the `/debug function` tracer.
+const TRACED: u8 = 2;
+
 thread_local! {
     /// 官方 `CommandSourceStack.silent`（`withSuppressedOutput`）：函数里的命令不发成功
-    /// 和失败反馈。
+    /// 和失败反馈。另一位是 `withSource(tracer)`：发给来源的消息记进追踪。一个格子放两位，
+    /// 换来源时还是一次读写。
     ///
     /// Official `CommandSourceStack.silent` (`withSuppressedOutput`): commands inside a
-    /// function send neither success nor failure feedback.
-    static SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// function send neither success nor failure feedback. The other bit is
+    /// `withSource(tracer)`: messages to the source go into the trace. Both bits share one
+    /// cell, so switching sources is still one access.
+    static OUTPUT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// 当前来源是不是静默的。
 ///
 /// Whether the current source is silent.
 pub(crate) fn is_silent() -> bool {
-    SILENT.with(std::cell::Cell::get)
+    OUTPUT.with(std::cell::Cell::get) & SILENT != 0
 }
 
-/// 在一次回调期间把来源设成静默或者不静默，结束时恢复。
+/// 当前来源是不是追踪器（`/debug function`）。
 ///
-/// Make the source silent or not for one callback and restore it afterwards.
+/// Whether the current source is the tracer (`/debug function`).
+pub(crate) fn is_traced() -> bool {
+    OUTPUT.with(std::cell::Cell::get) & TRACED != 0
+}
+
+/// 在一次回调期间把来源设成静默或者不静默，结束时恢复。追踪位不变。
+///
+/// Make the source silent or not for one callback and restore it afterwards. The trace
+/// bit is kept.
 pub(crate) fn with_silence<T>(silent: bool, f: impl FnOnce() -> T) -> T {
-    let before = SILENT.with(|cell| cell.replace(silent));
+    let before = OUTPUT.with(std::cell::Cell::get);
+    with_bits(
+        if silent {
+            before | SILENT
+        } else {
+            before & !SILENT
+        },
+        f,
+    )
+}
+
+/// 在一次回调期间同时设好静默位和追踪位（换成一个绑定好的来源）。
+///
+/// Set both the silent and the trace bit for one callback (switching to a bound source).
+pub(crate) fn with_output<T>(silent: bool, traced: bool, f: impl FnOnce() -> T) -> T {
+    with_bits(
+        if silent { SILENT } else { 0 } | if traced { TRACED } else { 0 },
+        f,
+    )
+}
+
+fn with_bits<T>(bits: u8, f: impl FnOnce() -> T) -> T {
+    let before = OUTPUT.with(|cell| cell.replace(bits));
     let result = f();
-    SILENT.with(|cell| cell.set(before));
+    OUTPUT.with(|cell| cell.set(before));
     result
 }
 
 pub(crate) fn report(region: &mut Region, id: PlayerId, input: &str, failure: &CommandFail) {
+    // 官方 `CommandSourceStack.handleError` 先调追踪器的 `onError`，来源静默时也调。
+    // Vanilla `CommandSourceStack.handleError` calls the tracer's `onError` first, even for
+    // a silent source.
+    crate::datapack::exec::trace_error(&failure.message);
     if is_silent() {
         return;
     }
-    let message = redden(&failure.message);
-    send_system(region, id, &message);
+    send_failure(region, id, &failure.message);
     // 官方只要 `getInput() != null` 就发第二行，空命令也画 `here`。
     //
     // The official code sends the second line whenever `getInput() != null`, including an empty command.
     if let Some(cursor) = failure.cursor {
         let context = redden(&context_line(input, cursor));
         send_system(region, id, &context);
+    }
+}
+
+/// 官方 `CommandSourceStack.sendFailure`：来源不静默时发红色的消息，不经过追踪器的 `onError`。
+///
+/// Vanilla `CommandSourceStack.sendFailure`: send the message in red unless the source is
+/// silent, without the tracer's `onError`.
+pub(crate) fn send_failure(region: &mut Region, id: PlayerId, message: &Component) {
+    if !is_silent() {
+        send_system(region, id, &redden(message));
     }
 }
 
@@ -267,6 +320,12 @@ fn plain_text(content: &Component) -> String {
 }
 
 pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component) {
+    // 官方 `Tracer.sendSystemMessage`：来源换成了追踪器时消息记进追踪。
+    // Vanilla `Tracer.sendSystemMessage`: with the tracer as the source the message goes
+    // into the trace.
+    if is_traced() && crate::datapack::exec::trace_message(content) {
+        return;
+    }
     if crate::base_command_block::capture_output(id, content) {
         return;
     }
@@ -314,6 +373,12 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
 /// `chat.type.admin` line.
 pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component, broadcast: bool) {
     if is_silent() {
+        return;
+    }
+    // 追踪器的 `acceptsSuccess` 恒真、`shouldInformAdmins` 恒假：只记进追踪，不通知 OP。
+    // The tracer's `acceptsSuccess` is always true and `shouldInformAdmins` always false:
+    // the message only goes into the trace and operators are not told.
+    if is_traced() && crate::datapack::exec::trace_message(&message) {
         return;
     }
     let console = console::is_console(source);
