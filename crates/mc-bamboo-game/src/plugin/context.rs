@@ -12,6 +12,12 @@ pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status
 }
 
 impl Context for Call<'_, '_> {
+    fn chat_decorate_inline(&mut self, definition: &str, sender: &str, target: &str) -> Status {
+        self.chat.as_mut().map_or(Status::UNAVAILABLE, |changes| {
+            changes.decorate_inline(definition, sender, target)
+        })
+    }
+
     fn boss_bar_read(&self, owner: usize, id: &str) -> Result<String, Status> {
         use crate::scoreboard::boss::PluginBars;
         let read = |bars: Option<&PluginBars>| {

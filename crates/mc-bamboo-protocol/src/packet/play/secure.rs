@@ -122,6 +122,12 @@ impl ClientboundPacket for PlayerChat<'_> {
     const ID: i32 = mc_bamboo_data::packets::play::clientbound::PLAYER_CHAT;
 
     fn write_body(&self, out: &mut Vec<u8>) {
+        self.write_with_type(out, |out| write_varint(out, self.chat_type + 1));
+    }
+}
+
+impl PlayerChat<'_> {
+    fn write_with_type(&self, out: &mut Vec<u8>, chat_type: impl FnOnce(&mut Vec<u8>)) {
         write_varint(out, self.global_index);
         write_uuid(out, self.sender);
         write_varint(out, self.index);
@@ -150,12 +156,71 @@ impl ClientboundPacket for PlayerChat<'_> {
         //
         // `FilterMask.PASS_THROUGH`. There is no text filter.
         write_varint(out, 0);
-        write_varint(out, self.chat_type + 1);
+        chat_type(out);
         self.name.write(out);
         write_bool(out, self.target_name.is_some());
         if let Some(target) = self.target_name {
             target.write(out);
         }
+    }
+}
+
+/// 内联类型的聊天栏或朗读装饰。 / One chat or narration decoration for an inline type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineChatDecoration {
+    /// 翻译键。 / Translation key.
+    pub translation_key: String,
+    /// 装饰参数，按翻译格式的顺序。 / Parameters in translation order.
+    pub parameters: Vec<mc_bamboo_data::world_registries::ChatParameter>,
+    /// 经校验的样式标签。 / Validated style tag.
+    pub style: mc_bamboo_nbt::Tag,
+}
+
+impl InlineChatDecoration {
+    fn write(&self, out: &mut Vec<u8>) {
+        use mc_bamboo_data::world_registries::ChatParameter;
+        write_string(out, &self.translation_key);
+        write_varint(out, self.parameters.len() as i32);
+        for parameter in &self.parameters {
+            write_varint(
+                out,
+                match parameter {
+                    ChatParameter::Sender => 0,
+                    ChatParameter::Target => 1,
+                    ChatParameter::Content => 2,
+                },
+            );
+        }
+        self.style.write_network(out);
+    }
+}
+
+/// 注册表 holder 的内联聊天类型。 / The inline representation of a chat type holder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineChatType {
+    /// 聊天栏装饰。 / Chat decoration.
+    pub chat: InlineChatDecoration,
+    /// 朗读装饰。 / Narration decoration.
+    pub narration: InlineChatDecoration,
+}
+
+/// 使用内联类型装饰的签名聊天。 / Signed player chat using an inline type.
+pub struct InlinePlayerChat<'a> {
+    /// 保持原样的玩家聊天字段。 / Ordinary player chat fields.
+    pub packet: PlayerChat<'a>,
+    /// 代替注册 ID 的内联类型。 / Inline type in place of a registry ID.
+    pub decoration: &'a InlineChatType,
+}
+
+impl ClientboundPacket for InlinePlayerChat<'_> {
+    const ID: i32 = PlayerChat::ID;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        self.packet.write_with_type(out, |out| {
+            write_varint(out, 0);
+            self.decoration.chat.write(out);
+            self.decoration.narration.write(out);
+        });
     }
 }
 

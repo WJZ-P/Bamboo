@@ -1174,6 +1174,8 @@ macro_rules! records {
             BossBarReadFn(id: Str, out: *mut TextBuffer) -> Status);
         callback!(/// 排队修改自有 Boss 栏。 / Queue a change to an owned boss bar.
             BossBarWriteFn(operation: u8, id: Str, value: u32, player: Handle, title: Str) -> Status);
+        callback!(/// 装饰当前聊天，聊天类型以内联 JSON 定义提供。 / Decorate this chat using an inline type definition.
+            ChatDecorateInlineFn(definition: Str, sender: Str, target: Str) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1350,6 +1352,8 @@ macro_rules! records {
                 boss_bar_read: Option<BossBarReadFn>,
                 /// 写入自有 Boss 栏。 / Change an owned boss bar.
                 boss_bar_write: Option<BossBarWriteFn>,
+                /// 内联聊天类型。 / Inline chat type.
+                chat_decorate_inline: Option<ChatDecorateInlineFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

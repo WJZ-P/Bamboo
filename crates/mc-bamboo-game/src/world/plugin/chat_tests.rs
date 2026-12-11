@@ -61,6 +61,16 @@ impl Plugin for Format {
                     Some(r#""Team""#),
                 )
             }
+            (0, "inline") => {
+                assert_eq!(self.0.decorate_chat_inline(
+                    r#"{"chat":{"translation_key":"x","parameters":["sender"]},"narration":{"translation_key":"y","parameters":["content"]}}"#,
+                    None, None,
+                ), Err(Status::INVALID));
+                self.0.decorate_chat_inline(
+                    r#"{"chat":{"translation_key":"chat.type.text","parameters":["sender","content"],"style":{"color":"red"}},"narration":{"translation_key":"chat.type.text.narrate","parameters":["sender","content"]}}"#,
+                    None, None,
+                )
+            }
             (1, "restore") => {
                 assert!(e.cancelled());
                 assert_eq!(e.set_cancelled(false), Status::OK);
@@ -149,6 +159,7 @@ fn chat_format_keeps_signature_chain_and_connection_indices() {
             "original",
             "replace-json",
             "decorate",
+            "inline",
             "restore",
             "replace-plain",
             "discard",
@@ -208,7 +219,7 @@ fn chat_format_keeps_signature_chain_and_connection_indices() {
                 } else {
                     (CHAT, &normal_name, None)
                 };
-                let body = body_of(crate::links::encode_frames(&PlayerChat {
+                let mut body = body_of(crate::links::encode_frames(&PlayerChat {
                     global_index,
                     sender: sender.uuid,
                     index,
@@ -222,6 +233,14 @@ fn chat_format_keeps_signature_chain_and_connection_indices() {
                     name,
                     target_name,
                 }));
+                if text == "inline" {
+                    let mut name_wire = Vec::new();
+                    normal_name.write(&mut name_wire);
+                    let bound = body.len() - name_wire.len() - 2;
+                    assert_eq!(body[bound], 1);
+                    let expected = b"\x00\x0echat.type.text\x02\x00\x02\x0a\x08\x00\x05color\x00\x03red\x00\x16chat.type.text.narrate\x02\x00\x02\x0a\x00";
+                    body.splice(bound..=bound, expected.iter().copied());
+                }
                 global_index += 1;
                 (clientbound::PLAYER_CHAT, body)
             };
@@ -245,7 +264,7 @@ fn chat_format_keeps_signature_chain_and_connection_indices() {
         let sender = crate::plugin::handle(sender.id);
         assert_eq!(
             *OBSERVED.lock().unwrap(),
-            [false, true, false, false, true].map(|cancelled| (sender, cancelled))
+            [false, true, false, false, false, true].map(|cancelled| (sender, cancelled))
         );
     }
 }

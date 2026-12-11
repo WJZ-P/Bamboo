@@ -209,21 +209,33 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
                         let display = decoration
                             .sender
                             .unwrap_or_else(|| region.global.scoreboard.format_player_name(&name));
-                        log_decorated_broadcast(
-                            signed.is_trusted(region.now_millis()),
-                            decoration.chat_type,
-                            &display,
-                            decoration.target.as_ref(),
-                            &message,
-                        );
-                        secure_chat::broadcast_signed(
-                            region,
-                            &signed,
-                            decoration.chat_type,
-                            &display,
-                            decoration.target.as_ref(),
-                            None,
-                        );
+                        let trusted = signed.is_trusted(region.now_millis());
+                        let target = decoration.target.as_ref();
+                        match decoration.binding {
+                            chat_format::Binding::Registry(id) => {
+                                log_decorated_broadcast(trusted, id, &display, target, &message);
+                                secure_chat::broadcast_signed(
+                                    region, &signed, id, &display, target, None,
+                                );
+                            }
+                            chat_format::Binding::Inline(binding) => {
+                                let sender = component_text(&display);
+                                let target_text = target.map(component_text).unwrap_or_default();
+                                log_trust(
+                                    trusted,
+                                    &decorated_line(
+                                        &binding.chat.translation_key,
+                                        &binding.chat.parameters,
+                                        &sender,
+                                        &target_text,
+                                        &message,
+                                    ),
+                                );
+                                secure_chat::broadcast_inline(
+                                    region, &signed, binding, &display, target,
+                                );
+                            }
+                        }
                         return true;
                     }
                 }

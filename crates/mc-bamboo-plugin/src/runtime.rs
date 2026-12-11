@@ -97,6 +97,11 @@ impl TicketChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 装饰当前聊天，使用内联聊天类型。 / Decorate this chat with an inline type.
+    fn chat_decorate_inline(&mut self, _: &str, _: &str, _: &str) -> Status {
+        Status::UNAVAILABLE
+    }
+
     /// 读自有 Boss 栏。 / Read an owned boss bar.
     fn boss_bar_read(&self, _: usize, _: &str) -> Result<String, Status> {
         Err(Status::UNAVAILABLE)
@@ -1449,6 +1454,21 @@ pub(super) unsafe extern "C" fn boss_bar_write(
                 .boss_bar_write(owner, operation, id, value, player, title)
                 .err()
                 .unwrap_or(Status::OK),
+            _ => Status::INVALID,
+        },
+    )
+}
+
+pub(super) unsafe extern "C" fn chat_decorate_inline(
+    definition: abi::Str,
+    sender: abi::Str,
+    target: abi::Str,
+) -> Status {
+    context(
+        |ctx, _| match unsafe { (definition.as_str(), sender.as_str(), target.as_str()) } {
+            (Some(definition), Some(sender), Some(target)) => {
+                ctx.chat_decorate_inline(definition, sender, target)
+            }
             _ => Status::INVALID,
         },
     )

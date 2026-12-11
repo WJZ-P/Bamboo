@@ -52,6 +52,23 @@ pub(crate) fn bytes(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<Vec<u8
     }
 }
 impl Api {
+    /// 以 JSON 定义内联聊天与朗读装饰，保留签名正文。 / Define inline chat and narration decorations while retaining the signed body.
+    pub fn decorate_chat_inline(
+        self,
+        definition_json: &str,
+        sender_json: Option<&str>,
+        target_json: Option<&str>,
+    ) -> Result<(), Status> {
+        let f = self.0.chat_decorate_inline.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                abi::Str::borrowed(definition_json),
+                abi::Str::borrowed(sender_json.unwrap_or("")),
+                abi::Str::borrowed(target_json.unwrap_or("")),
+            )
+        })
+    }
+
     /// 给一名玩家设置列表页眉页脚。组件使用 JSON，None 清除对应位置。
     /// Set one player's tab header and footer as JSON components. None clears a component.
     pub fn set_tab_header_footer(

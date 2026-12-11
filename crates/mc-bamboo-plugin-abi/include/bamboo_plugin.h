@@ -635,6 +635,7 @@ typedef BambooStatus (*BambooTabDisplayNameFn)(BambooHandle player, BambooStr na
 #define BAMBOO_BOSS_REMOVE_VIEWER ((uint8_t)7)
 typedef BambooStatus (*BambooBossBarReadFn)(BambooStr id, BambooTextBuffer * out);
 typedef BambooStatus (*BambooBossBarWriteFn)(uint8_t operation, BambooStr id, uint32_t value, BambooHandle player, BambooStr title);
+typedef BambooStatus (*BambooChatDecorateInlineFn)(BambooStr definition, BambooStr sender, BambooStr target);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -723,6 +724,7 @@ typedef struct BambooHostTable {
     BambooTabDisplayNameFn tab_display_name;
     BambooBossBarReadFn boss_bar_read;
     BambooBossBarWriteFn boss_bar_write;
+    BambooChatDecorateInlineFn chat_decorate_inline;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

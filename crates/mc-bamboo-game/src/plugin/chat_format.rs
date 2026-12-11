@@ -4,10 +4,19 @@ use super::{abi, context::text_component, handle, header, scoped_with_chat};
 use crate::{inbound::PlayerId, region::Region};
 use mc_bamboo_data::world_registries::{self, CORE_CHAT_DECORATIONS, ChatParameter};
 use mc_bamboo_plugin::abi::Status;
-use mc_bamboo_protocol::text::Component;
+use mc_bamboo_protocol::{
+    packet::play::{InlineChatDecoration, InlineChatType},
+    text::Component,
+};
+use std::sync::Arc;
+
+pub(crate) enum Binding {
+    Registry(i32),
+    Inline(Arc<InlineChatType>),
+}
 
 pub(crate) struct Decoration {
-    pub chat_type: i32,
+    pub binding: Binding,
     pub sender: Option<Component>,
     pub target: Option<Component>,
 }
@@ -48,20 +57,36 @@ impl Changes {
         let Some(parameters) = parameters else {
             return Status::NOT_FOUND;
         };
-        if !parameters.contains(&ChatParameter::Content)
-            || parameters.contains(&ChatParameter::Target) && target.is_empty()
-        {
+        if !valid_parameters(parameters, target) {
             return Status::INVALID;
         }
+        let Ok(chat_type) = i32::try_from(id) else {
+            return Status::INVALID;
+        };
+        self.set_decoration(Binding::Registry(chat_type), sender, target)
+    }
+
+    pub(super) fn decorate_inline(&mut self, source: &str, sender: &str, target: &str) -> Status {
+        let Ok(raw) = serde_json::from_str::<serde_json::Value>(source) else {
+            return Status::INVALID;
+        };
+        let Some(chat) = decode_decoration(&raw["chat"], target) else {
+            return Status::INVALID;
+        };
+        let Some(narration) = decode_decoration(&raw["narration"], target) else {
+            return Status::INVALID;
+        };
+        let binding = Binding::Inline(Arc::new(InlineChatType { chat, narration }));
+        self.set_decoration(binding, sender, target)
+    }
+
+    fn set_decoration(&mut self, binding: Binding, sender: &str, target: &str) -> Status {
         let component = |s: &str| (!s.is_empty()).then(|| text_component(s, true)).transpose();
         let (Ok(sender), Ok(target)) = (component(sender), component(target)) else {
             return Status::INVALID;
         };
-        let Ok(chat_type) = i32::try_from(id) else {
-            return Status::INVALID;
-        };
         self.pending = Some(Edit::Decorate(Decoration {
-            chat_type,
+            binding,
             sender,
             target,
         }));
@@ -85,6 +110,39 @@ impl Changes {
             None => {}
         }
     }
+}
+
+fn valid_parameters(parameters: &[ChatParameter], target: &str) -> bool {
+    parameters.contains(&ChatParameter::Content)
+        && (!parameters.contains(&ChatParameter::Target) || !target.is_empty())
+}
+
+fn decode_decoration(raw: &serde_json::Value, target: &str) -> Option<InlineChatDecoration> {
+    let translation_key = raw.get("translation_key")?.as_str()?;
+    let parameters: Vec<_> = raw
+        .get("parameters")?
+        .as_array()?
+        .iter()
+        .map(|p| ChatParameter::parse(p.as_str()?))
+        .collect::<Option<_>>()?;
+    if translation_key.is_empty()
+        || translation_key.encode_utf16().count() > 32_767
+        || !valid_parameters(&parameters, target)
+    {
+        return None;
+    }
+    let style = if let Some(style) = raw.get("style") {
+        mc_bamboo_protocol::components::text::checked_style(&mc_bamboo_nbt::json::json_to_tag(
+            style,
+        ))?
+    } else {
+        mc_bamboo_nbt::Tag::Compound(Vec::new())
+    };
+    Some(InlineChatDecoration {
+        translation_key: translation_key.to_owned(),
+        parameters,
+        style,
+    })
 }
 
 pub(crate) enum Outcome {

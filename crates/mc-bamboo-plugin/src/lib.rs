@@ -271,6 +271,7 @@ static HOST: abi::HostTable = abi::HostTable {
     tab_display_name: Some(runtime::tab_display_name),
     boss_bar_read: Some(runtime::boss_bar_read),
     boss_bar_write: Some(runtime::boss_bar_write),
+    chat_decorate_inline: Some(runtime::chat_decorate_inline),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。
