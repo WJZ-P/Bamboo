@@ -21,7 +21,7 @@
 //! and pairings, drops empty islands, releases the held mail and (in debug
 //! builds) asserts the invariants of plan 6.2 item 3.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_world::director::{HOME_REGION, RegionId};
@@ -89,6 +89,15 @@ impl World {
         // Entities left behind last time because acks were out go first.
         for from in std::mem::take(&mut self.master.stray_sources) {
             self.move_stray_entities(from);
+        }
+        let data_sources: Vec<_> = self
+            .islands
+            .parked()
+            .filter(|island| !island.region.entity_data_moves.is_empty())
+            .map(|island| island.id)
+            .collect();
+        for from in data_sources {
+            self.handoff_data_position_changes(from);
         }
         let mut crossings = 0;
         for _ in 0..SETTLE_ROUNDS {
@@ -561,8 +570,7 @@ impl World {
             return;
         };
         let region = &island.region;
-        let mut strays: std::collections::BTreeMap<RegionId, BTreeSet<ChunkPos>> =
-            std::collections::BTreeMap::new();
+        let mut strays: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         for public in region.entities.iter_public() {
             let chunk = public.chunk_position();
             if region.chunks.is_loaded(chunk) {
@@ -576,21 +584,67 @@ impl World {
             }
         }
         for (to, chunks) in strays {
-            if !self.islands.acks_handed_back(to) {
+            if !self.handoff_stray_chunks(from, to, &chunks) {
                 self.master.stray_sources.insert(from);
-                continue;
             }
-            let source = self.islands.get_mut(from).expect("在表里");
-            let origin = SectionPos::of(*chunks.first().expect("不为空"));
-            let random = source.region.derive_island_random(0, origin);
-            let Ok(carrier) = source.split_off_island_boxed(to, &chunks, &BTreeSet::new(), random)
-            else {
-                continue;
-            };
-            let target = self.islands.get_mut(to).expect("刚找到");
-            let delta = target.region.tick.game_time() - carrier.region.tick.game_time();
-            target.absorb_island_boxed(carrier, delta);
         }
+    }
+
+    /// 只检查数据写入实际移出本岛的实体。没加载的落点保留，等区块在任一岛交付。
+    /// Check only entities moved outside this island by data writes. Keep pending moves
+    /// to unloaded chunks until the chunk is delivered to an island.
+    pub(super) fn handoff_data_position_changes(&mut self, from: RegionId) {
+        let Some(island) = self.islands.get_mut(from) else {
+            return;
+        };
+        if island.region.entity_data_moves.is_empty() || !island.replies.is_empty() {
+            return;
+        }
+        let region = &mut island.region;
+        region.entity_data_moves.retain(|&uid| {
+            region
+                .entities
+                .public_at(uid)
+                .is_some_and(|entity| !region.chunks.is_loaded(entity.chunk_position()))
+        });
+        let region = &self.islands.get(from).expect("源岛在表里").region;
+        let mut strays: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for &uid in &region.entity_data_moves {
+            if let Some(entity) = region.entities.public_at(uid) {
+                let chunk = entity.chunk_position();
+                if let Some(to) = self.islands.island_of_chunk_in(region.dim, chunk) {
+                    strays.entry(to).or_default().insert(chunk);
+                }
+            }
+        }
+        for (to, chunks) in strays {
+            self.handoff_stray_chunks(from, to, &chunks);
+        }
+    }
+
+    fn handoff_stray_chunks(
+        &mut self,
+        from: RegionId,
+        to: RegionId,
+        chunks: &BTreeSet<ChunkPos>,
+    ) -> bool {
+        if !self.islands.acks_handed_back(to) {
+            return false;
+        }
+        let Some(first) = chunks.first() else {
+            return true;
+        };
+        let source = self.islands.get_mut(from).expect("源岛在表里");
+        let random = source
+            .region
+            .derive_island_random(0, SectionPos::of(*first));
+        let Ok(carrier) = source.split_off_stray_entities(to, chunks, random) else {
+            return false;
+        };
+        let target = self.islands.get_mut(to).expect("目标岛在表里");
+        let delta = target.region.tick.game_time() - carrier.region.tick.game_time();
+        target.absorb_island_boxed(carrier, delta);
+        true
     }
 
     /// 把一名玩家（和跟着他走的表）从岛 `from` 搬到岛 `to`（离境再到达）。

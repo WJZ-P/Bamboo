@@ -126,8 +126,10 @@ impl World {
             (out, world.finish_collecting())
         });
         self.publish_global();
-        if !joins {
-            for &rep in &reps {
+        for rep in reps {
+            if joins {
+                self.handoff_data_position_changes(rep);
+            } else {
                 self.move_stray_entities(rep);
             }
         }

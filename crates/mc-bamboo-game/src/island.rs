@@ -28,7 +28,11 @@
 //! arrive one tick later, and since step 7 runs the island's tick on a tick
 //! thread in parallel with the master's Director step.
 
-use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::ControlFlow,
+    sync::Arc,
+};
 
 use mc_bamboo_core::{ChunkPos, DimId, scope_profile::scope};
 use mc_bamboo_world::{
@@ -1998,13 +2002,35 @@ impl Island {
         random: crate::region::IslandRandom,
         skip: Option<crate::region::IslandPart>,
     ) -> Result<Box<Self>, crate::region::NotReady> {
+        self.split_off_island_with::<false>(id, chunks, players, random, skip)
+    }
+
+    /// 把命令移到别岛区块的实体拆进载体，先解除旧岛上的配对。
+    /// Split command-moved entities into a carrier, first unpairing old-island viewers.
+    pub(crate) fn split_off_stray_entities(
+        &mut self,
+        id: RegionId,
+        chunks: &BTreeSet<ChunkPos>,
+        random: crate::region::IslandRandom,
+    ) -> Result<Box<Self>, crate::region::NotReady> {
+        self.split_off_island_with::<true>(id, chunks, &BTreeSet::new(), random, None)
+    }
+
+    fn split_off_island_with<const AFTER_COMMAND: bool>(
+        &mut self,
+        id: RegionId,
+        chunks: &BTreeSet<ChunkPos>,
+        players: &BTreeSet<crate::inbound::PlayerId>,
+        random: crate::region::IslandRandom,
+        skip: Option<crate::region::IslandPart>,
+    ) -> Result<Box<Self>, crate::region::NotReady> {
         assert_eq!(self.state, IslandState::Parked, "只能拆停放着的岛");
         assert!(self.replies.is_empty(), "交回还没处理完就拆岛");
         self.region.chunks.finish_light_updates();
         crate::region::island_split::lap("light");
         let region = self
             .region
-            .split_off_island_parts(chunks, players, random, skip)?;
+            .split_island::<AFTER_COMMAND>(chunks, players, random, skip)?;
         let mut out = Box::new(Self::new(id, region, self.mailbox.budget));
         out.mailbox = self.mailbox.split_off(chunks);
         out.save_plan = self.save_plan.split_off(chunks);

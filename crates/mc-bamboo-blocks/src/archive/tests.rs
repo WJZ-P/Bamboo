@@ -1422,6 +1422,20 @@ fn paintings_and_item_frames_keep_their_invulnerable_flag_across_a_reload() {
     }
 }
 
+#[test]
+fn a_distant_attached_block_position_is_ignored_without_overflow() {
+    let frame = Entity::item_frame(POS, Direction::North, false);
+    let position = frame.position;
+    let mut tag = write_entity(&frame.split()).unwrap();
+    let Tag::Compound(fields) = &mut tag else {
+        panic!("展示框的数据是复合标签");
+    };
+    put(fields, "block_pos", Tag::IntArray(vec![i32::MIN; 3]));
+
+    let decoded = read_entity(&tag, 42).unwrap().unwrap();
+    assert_eq!(decoded.public.position, position);
+}
+
 /// 点燃的 TNT、下落方块、潜影弹和风弹的 `Invulnerable`：`Entity.load` 读进来，
 /// `Entity.saveWithoutId` 照写；不带这个键的读进来不是无敌。改坏确认：这四种实体存档不读
 /// `Invulnerable` 时这条失败。

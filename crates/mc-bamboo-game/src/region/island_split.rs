@@ -370,7 +370,9 @@ impl Region {
         self.split_island::<false>(chunks, players, random, skip)
     }
 
-    fn split_island<const AFTER_COMMAND: bool>(
+    /// 命令造成的跨岛移动在拆分时先解除跨边配对。
+    /// A command-induced split removes cross-cut pairings before moving entities.
+    pub(crate) fn split_island<const AFTER_COMMAND: bool>(
         &mut self,
         chunks: &BTreeSet<ChunkPos>,
         players: &BTreeSet<PlayerId>,
@@ -543,6 +545,10 @@ impl Region {
         lap("Entities");
         let moved_entities: BTreeSet<i32> =
             entities.iter_public().map(|public| public.uid).collect();
+        let entity_data_moves = self
+            .entity_data_moves
+            .extract_if(.., |uid| moved_entities.contains(uid))
+            .collect();
         let mob_waypoints = split_map(&mut self.mob_waypoints, |uid| moved_entities.contains(uid));
         // 两边的玩家都变了：下一刻每一对都重判。
         // Both sides' players changed: every pair is judged afresh next tick.
@@ -676,6 +682,7 @@ impl Region {
             crafted_maps: Vec::new(),
             riding_global_effects: Vec::new(),
             remote_advancements: Vec::new(),
+            entity_data_moves,
             remote_poi_releases: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
@@ -997,6 +1004,7 @@ impl Region {
             crafted_maps,
             riding_global_effects,
             remote_advancements,
+            entity_data_moves,
             remote_poi_releases,
             dimension_requests,
             dimension_departures,
@@ -1040,6 +1048,7 @@ impl Region {
         self.crafted_maps.extend(crafted_maps);
         self.riding_global_effects.extend(riding_global_effects);
         self.remote_advancements.extend(remote_advancements);
+        self.entity_data_moves.extend(entity_data_moves);
         self.remote_poi_releases.extend(remote_poi_releases);
         self.dimension_requests.extend(dimension_requests);
         self.dimension_departures.extend(dimension_departures);

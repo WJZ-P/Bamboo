@@ -393,10 +393,7 @@ fn modify(
     target: &Source,
     words: &[String],
 ) -> Result<(), CommandFail> {
-    let operation = ["set", "merge", "append", "prepend", "insert"]
-        .into_iter()
-        .find(|name| words.iter().any(|word| word == name))
-        .ok_or_else(|| fail("command.failed"))?;
+    let operation = modify_operation(words).ok_or_else(|| fail("command.failed"))?;
     let has = |name: &str| words.iter().any(|word| word == name);
     // 官方先求来源的标签列表（`value` 一个，`from` / `string` 按路径可能多个），再动目标。
     // Vanilla computes the source tag list first (one for `value`, possibly several for
@@ -434,15 +431,7 @@ fn modify(
         .and_then(Value::as_str)
         .ok_or_else(|| fail("command.failed"))?;
     let path = NbtPath::parse(text).map_err(|_| fail("command.failed"))?;
-    let merged = if operation == "merge" {
-        Some(merge_sources(&values)?)
-    } else {
-        None
-    };
-    let mut changed = 0;
-    for leaf in path.get_mut(&mut root) {
-        changed += i32::from(apply(operation, leaf, &values, merged.as_ref()));
-    }
+    let changed = modify_path(&mut root, &path, operation, &values)?;
     if changed == 0 {
         return Err(fail("commands.data.merge.failed"));
     }
@@ -451,6 +440,87 @@ fn modify(
     // Official `manipulateData` returns the number of changed tags.
     feedback::set_result(changed);
     modified(region, id, target)
+}
+
+fn modify_operation(words: &[String]) -> Option<&'static str> {
+    ["set", "merge", "append", "prepend", "insert"]
+        .into_iter()
+        .find(|name| words.iter().any(|word| word == name))
+}
+
+fn modify_path(
+    root: &mut Tag,
+    path: &NbtPath,
+    operation: &str,
+    values: &[Tag],
+) -> Result<i32, CommandFail> {
+    let merged = if operation == "merge" {
+        Some(merge_sources(values)?)
+    } else {
+        None
+    };
+    let mut changed = 0;
+    for leaf in path.get_mut(root) {
+        changed += i32::from(apply(operation, leaf, values, merged.as_ref()));
+    }
+    Ok(changed)
+}
+
+/// 规划时已有全部输入的实体数据写入。
+/// An entity data edit whose inputs are available to the planner.
+pub(super) enum LiteralEntityEdit<'a> {
+    Merge(&'a Tag),
+    Remove(NbtPath),
+    Modify(NbtPath, &'static str, &'a Tag),
+}
+
+impl<'a> LiteralEntityEdit<'a> {
+    /// 从已解析的数据命令取字面量写入。 / Extract a literal edit from a parsed data command.
+    pub(super) fn from_command(parsed: &'a ParsedCommand, words: &[String]) -> Option<Self> {
+        if words.iter().any(|word| word == "modify") {
+            let value = parsed.get("value")?.as_nbt()?;
+            let path = NbtPath::parse(parsed.get("targetPath")?.as_str()?).ok()?;
+            Some(Self::Modify(path, modify_operation(words)?, value))
+        } else if words.iter().any(|word| word == "remove") {
+            let path = NbtPath::parse(parsed.get("path")?.as_str()?).ok()?;
+            Some(Self::Remove(path))
+        } else {
+            Some(Self::Merge(parsed.get("nbt")?.as_nbt()?))
+        }
+    }
+
+    /// 判断写入是否可能改变这个种类的位置。 / Whether this edit may move the entity type.
+    pub(super) fn may_move(&self, entity_type: i32) -> bool {
+        use mc_bamboo_data::registries::entity_type as types;
+        let position_key = |key: &str| match entity_type {
+            types::PAINTING => matches!(key, "Pos" | "block_pos" | "facing" | "variant"),
+            types::ITEM_FRAME | types::GLOW_ITEM_FRAME => {
+                matches!(key, "Pos" | "block_pos" | "Facing")
+            }
+            _ => key == "Pos",
+        };
+        match self {
+            Self::Merge(Tag::Compound(fields)) => fields.iter().any(|(key, _)| position_key(key)),
+            Self::Merge(_) => true,
+            Self::Remove(path) | Self::Modify(path, ..) => path.root_key().is_none_or(position_key),
+        }
+    }
+
+    /// 在规划用的标签副本上应用写入。 / Apply the edit to the planner’s copy of the tag.
+    pub(super) fn apply(&self, root: &mut Tag) -> bool {
+        match self {
+            Self::Merge(patch) => {
+                let old = root.clone();
+                root.merge_from(patch);
+                *root != old
+            }
+            Self::Remove(path) => path.remove(root) > 0,
+            Self::Modify(path, operation, value) => {
+                modify_path(root, path, operation, std::slice::from_ref(*value))
+                    .is_ok_and(|changed| changed > 0)
+            }
+        }
+    }
 }
 
 /// `compute` 的上下文来源：`default`、`block <computePos>` 或 `entity <computeTarget>`。
