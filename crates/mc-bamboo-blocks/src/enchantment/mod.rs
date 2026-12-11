@@ -15,6 +15,7 @@ use mc_bamboo_data::enchantment::{Enchantment, EnchantmentTable};
 use mc_bamboo_nbt::Tag;
 
 pub mod eval;
+pub mod item;
 pub mod parse;
 
 /// 官方核心配置帧里的附魔表，按核心 ID 下标。
@@ -52,6 +53,30 @@ pub fn with_table<R>(read: impl FnOnce(&EnchantmentTable) -> R) -> R {
 #[inline]
 pub fn with_enchantment<R>(id: i32, read: impl FnOnce(&Enchantment) -> R) -> Option<R> {
     with_table(|table| table.get(id).map(read))
+}
+
+/// 当前世界里一个附魔的数字 ID（服务端按键用的附魔，比如掠夺者的穿透）。
+///
+/// The bound world's numeric id of an enchantment (enchantments the server uses by key, such as
+/// a pillager's piercing).
+pub fn id(key: &str) -> Option<i32> {
+    mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::ENCHANTMENT, key)
+}
+
+/// 物品上（含默认组件）某个附魔的等级；没有是 0。
+///
+/// The level of an enchantment on a stack (defaults included); 0 when absent.
+pub fn level_of(stack: &mc_bamboo_protocol::item::ItemStack, key: &str) -> i32 {
+    let Some(wanted) = id(key) else {
+        return 0;
+    };
+    let mut found = 0;
+    crate::entity::mob::damage::for_each_enchantment(stack, |enchantment, level| {
+        if enchantment == wanted {
+            found = level;
+        }
+    });
+    found
 }
 
 /// 从官方核心帧切出附魔表每一条的（键，网络 NBT）。

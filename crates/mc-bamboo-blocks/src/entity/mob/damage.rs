@@ -310,19 +310,23 @@ pub(crate) fn for_each_enchantment(stack: &ItemStack, mut visit: impl FnMut(i32,
         let Ok(patch) = ComponentPatch::from_opaque(stack) else {
             return;
         };
-        match defaults::resolve(stack.item, &patch, kinds::ENCHANTMENTS) {
-            Some(ComponentValue::Enchantments(levels)) => levels.clone(),
-            _ => return,
+        if let Some(ComponentValue::Enchantments(levels)) =
+            defaults::resolve(stack.item, &patch, kinds::ENCHANTMENTS)
+        {
+            for &(enchantment, level) in levels {
+                visit(enchantment, level);
+            }
         }
+        return;
     } else if stack.removed.contains(&kinds::ENCHANTMENTS) {
         return;
     } else {
         match defaults::of_item(stack.item).get(kinds::ENCHANTMENTS) {
-            Some(ComponentValue::Enchantments(levels)) if !levels.is_empty() => levels.clone(),
+            Some(ComponentValue::Enchantments(levels)) => levels,
             _ => return,
         }
     };
-    for (enchantment, level) in levels {
+    for &(enchantment, level) in levels {
         visit(enchantment, level);
     }
 }
@@ -330,7 +334,7 @@ pub(crate) fn for_each_enchantment(stack: &ItemStack, mut visit: impl FnMut(i32,
 /// 官方 `Enchantment.matchingSlot`：`slots` 里任一槽位组覆盖这个装备槽。
 ///
 /// Official `Enchantment.matchingSlot`: any of `slots` covers this equipment slot.
-pub(crate) fn matching_slot(enchantment: &Enchantment, slot: EquipmentSlot) -> bool {
+pub fn matching_slot(enchantment: &Enchantment, slot: EquipmentSlot) -> bool {
     let slot = slot_group_id(slot);
     enchantment
         .slots

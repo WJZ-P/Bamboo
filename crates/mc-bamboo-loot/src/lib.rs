@@ -52,10 +52,10 @@ pub use error::{LootError, Result};
 pub use function::{LootFunction, mob_spawn_enchantments};
 pub use item_parts::{ComponentSource, ItemSubPredicate, PatchSource};
 pub use names::{
-    EnchantmentDef, Registry, biome_id, block_experience_set, block_id, block_name,
-    enchantment_def, enchantment_defs_all, enchantment_id, enchantment_name, entity_type_id,
-    entity_type_name, has_repair_with_xp, holder_set, instrument_name, item_id, item_name,
-    mob_effect_name, potion_name, process_block_experience, repair_with_xp_factor, tag_ids,
+    EnchantmentDef, Registry, biome_id, block_id, block_name, enchantment_def,
+    enchantment_defs_all, enchantment_id, enchantment_name, entity_type_id, entity_type_name,
+    has_repair_with_xp, holder_set, instrument_name, item_id, item_name, mob_effect_name,
+    potion_name, process_block_experience, repair_from_xp, tag_ids,
 };
 pub use nbt_json::{json_to_tag, tag_to_json};
 pub use number::{

@@ -258,13 +258,7 @@ fn add_piercing(stack: &mut ItemStack) {
 }
 
 fn enchantment_id(name: &str) -> Option<i32> {
-    mc_bamboo_data::registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")?
-        .entries
-        .iter()
-        .position(|entry| *entry == name)
-        .map(|index| index as i32)
+    crate::enchantment::id(name)
 }
 
 /// `Pillager.applyRaidBuffs`：抽一次 `nextFloat` 和 `Raid.getEnchantOdds()` 比，

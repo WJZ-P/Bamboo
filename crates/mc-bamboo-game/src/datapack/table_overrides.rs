@@ -89,6 +89,7 @@ pub(crate) fn build(
     tags: &Arc<TagSnapshot>,
     server_tags: &super::reloadable_tags::ReloadableTags,
     trades: Option<&super::world_registries::FrozenTrades>,
+    enchantments: Option<&Arc<mc_bamboo_data::enchantment::EnchantmentTable>>,
     previous: Option<&Arc<LootData>>,
 ) -> std::io::Result<Arc<LootData>> {
     let mut layers = Layers::default();
@@ -104,13 +105,14 @@ pub(crate) fn build(
             layers.set_tags(kind, group.clone());
         }
     }
-    if let Some(previous) = previous.filter(|data| data.same_inputs(tags, &layers)) {
+    if let Some(previous) = previous.filter(|data| data.same_inputs(tags, &layers, enchantments)) {
         return Ok(Arc::clone(previous));
     }
-    if LootData::built_in().same_inputs(tags, &layers) {
+    if LootData::built_in().same_inputs(tags, &layers, enchantments) {
         return Ok(Arc::clone(LootData::built_in()));
     }
-    let data = LootData::new(Arc::clone(tags), layers);
+    let data =
+        LootData::new(Arc::clone(tags), layers).with_enchantment_table(enchantments.cloned());
     data.validate()
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     Ok(Arc::new(data))

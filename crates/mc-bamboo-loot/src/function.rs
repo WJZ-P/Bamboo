@@ -649,7 +649,7 @@ impl LootFunction {
                     let Some(name) = names::enchantment_name(*enchantment) else {
                         continue;
                     };
-                    let current = levels.get(name).copied().unwrap_or(0);
+                    let current = levels.get(&*name).copied().unwrap_or(0);
                     let value = provider.get(context)?;
                     let level = if *add {
                         current.wrapping_add(value).clamp(0, 255)
@@ -657,9 +657,9 @@ impl LootFunction {
                         value.clamp(0, 255)
                     };
                     if level <= 0 {
-                        levels.remove(name);
+                        levels.remove(&*name);
                     } else {
-                        levels.insert(name.to_owned(), level);
+                        levels.insert(name.into_owned(), level);
                     }
                 }
                 stack.set_enchantment_levels(component, levels);

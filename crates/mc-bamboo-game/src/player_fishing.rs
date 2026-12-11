@@ -25,7 +25,7 @@ use mc_bamboo_blocks::{
 use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_data::{
     items,
-    registries::{SYNCED_REGISTRIES, attribute, custom_stat, data_component_type, entity_type},
+    registries::{attribute, custom_stat, data_component_type, entity_type},
     sounds,
 };
 use mc_bamboo_loot::{EntityView, LevelView, LootParams, LootStack, Position};
@@ -488,13 +488,7 @@ fn enchantment_level(stack: &ItemStack, name: &str) -> i32 {
 }
 
 fn enchantment_id(name: &str) -> Option<i32> {
-    SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")?
-        .entries
-        .iter()
-        .position(|entry| *entry == name)
-        .map(|index| index as i32)
+    mc_bamboo_blocks::enchantment::id(name)
 }
 
 fn play_neutral_sound(region: &mut Region, position: Vec3, sound: &str, volume: f32, pitch: f32) {

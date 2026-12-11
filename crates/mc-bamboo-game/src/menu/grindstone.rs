@@ -11,13 +11,8 @@
 //! the vanilla formula. Experience sums `min_cost` of the non-curse enchantments; the game layer
 //! then draws `getExperienceAmount`'s `nextInt` and lets `orb::award` split it into orbs.
 
-use std::sync::OnceLock;
-
 use mc_bamboo_blocks::RandomSource;
-use mc_bamboo_data::{
-    items, loot,
-    registries::{self, data_component_type as kinds},
-};
+use mc_bamboo_data::{items, registries::data_component_type as kinds};
 use mc_bamboo_protocol::{
     components::{ComponentValue, PatchEntry},
     item::ItemStack,
@@ -266,62 +261,15 @@ fn experience_of(stack: &ItemStack) -> i32 {
         .sum()
 }
 
+/// `Enchantment.getMinCost(level)`，按本世界的附魔表。
+/// `Enchantment.getMinCost(level)` from the world's enchantment table.
 fn enchantment_cost(id: i32, level: i32) -> i32 {
-    let (base, per_level) = costs()
-        .get(usize::try_from(id).unwrap_or(usize::MAX))
-        .copied()
-        .unwrap_or((0, 0));
-    base + per_level * (level - 1)
+    mc_bamboo_blocks::enchantment::with_enchantment(id, |definition| definition.min_cost_at(level))
+        .unwrap_or(0)
 }
 
 fn is_curse(id: i32) -> bool {
     mc_bamboo_data::in_tag(ENCHANTMENT_REGISTRY, CURSE_TAG, id)
-}
-
-fn costs() -> &'static [(i32, i32)] {
-    static COSTS: OnceLock<Vec<(i32, i32)>> = OnceLock::new();
-    COSTS.get_or_init(|| {
-        let names = registries::SYNCED_REGISTRIES
-            .iter()
-            .find(|registry| registry.name == ENCHANTMENT_REGISTRY)
-            .map(|registry| registry.entries)
-            .unwrap_or(&[]);
-        let mut costs = vec![(0, 0); names.len()];
-        for (name, json) in loot::ENCHANTMENTS {
-            let Some(id) = names.iter().position(|entry| entry == name) else {
-                continue;
-            };
-            costs[id] = min_cost(json);
-        }
-        costs
-    })
-}
-
-/// 从附魔 JSON 里读 `min_cost`，不读前面的 `max_cost`。
-///
-/// Read `min_cost` from the enchantment JSON, not the earlier `max_cost`.
-fn min_cost(json: &str) -> (i32, i32) {
-    let Some(start) = json.find("\"min_cost\"") else {
-        return (0, 0);
-    };
-    let rest = &json[start..];
-    (
-        field_int(rest, "\"base\""),
-        field_int(rest, "\"per_level_above_first\""),
-    )
-}
-
-fn field_int(text: &str, key: &str) -> i32 {
-    let Some(at) = text.find(key) else {
-        return 0;
-    };
-    let after = &text[at + key.len()..];
-    let number: String = after
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit() && *c != '-')
-        .take_while(|c| c.is_ascii_digit() || *c == '-')
-        .collect();
-    number.parse().unwrap_or(0)
 }
 
 #[cfg(test)]

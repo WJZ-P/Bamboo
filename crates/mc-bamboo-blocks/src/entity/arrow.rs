@@ -2307,31 +2307,7 @@ fn impact_damage(arrow: &Arrow) -> f64 {
 ///
 /// One enchantment's level on a stack; 0 without an `enchantments` component.
 pub fn enchantment_level(stack: &ItemStack, enchantment: &str) -> i32 {
-    use mc_bamboo_data::registries::{SYNCED_REGISTRIES, data_component_type::ENCHANTMENTS};
-    use mc_bamboo_protocol::components::{ComponentValue, defaults};
-
-    let patch = stack.patch();
-    let Some(ComponentValue::Enchantments(levels)) =
-        defaults::resolve(stack.item, &patch, ENCHANTMENTS)
-    else {
-        return 0;
-    };
-    let Some(id) = SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")
-        .and_then(|registry| {
-            registry
-                .entries
-                .iter()
-                .position(|name| *name == enchantment)
-        })
-    else {
-        return 0;
-    };
-    levels
-        .iter()
-        .find_map(|&(key, level)| (key == id as i32).then_some(level))
-        .unwrap_or(0)
+    crate::enchantment::level_of(stack, enchantment)
 }
 
 /// 伤害一个非玩家目标；目标在 `hurt` 里点着了这支箭（坐着的末影龙

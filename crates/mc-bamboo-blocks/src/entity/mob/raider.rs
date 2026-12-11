@@ -244,12 +244,7 @@ pub fn apply_raid_buffs(me: &mut Entity, mob: &mut Mob, enchant_odds: f32, wave:
 pub(crate) fn add_enchantment(stack: &mut ItemStack, name: &str, level: i32) {
     use mc_bamboo_data::registries::data_component_type::ENCHANTMENTS;
     use mc_bamboo_protocol::components::{ComponentValue, defaults};
-    let Some(id) = mc_bamboo_data::registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")
-        .and_then(|registry| registry.entries.iter().position(|entry| *entry == name))
-        .map(|index| index as i32)
-    else {
+    let Some(id) = crate::enchantment::id(name) else {
         return;
     };
     let mut levels = match defaults::resolve(stack.item, &stack.patch(), ENCHANTMENTS) {

@@ -524,12 +524,7 @@ impl ArgumentType {
                 }
             }
             Self::Resource { registry } => {
-                let Some(entries) = registry_entries(registry) else {
-                    return;
-                };
-                for entry in entries {
-                    suggest_identifier(entry, lower, out);
-                }
+                for_each_registry_entry(registry, |entry| suggest_identifier(entry, lower, out));
             }
             Self::ResourceOrTag { registry } => suggest_resource_or_tag(registry, lower, out),
             Self::ResourceOrTagKey {
@@ -745,7 +740,7 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
         if registry == "minecraft:point_of_interest_type" {
             mc_bamboo_data::poi::poi_type_id(&name).is_some()
         } else {
-            registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()))
+            registry_has(registry, &name)
         }
     };
     if !found {
@@ -1023,7 +1018,7 @@ fn parse_function(reader: &mut StringReader) -> Result<Value, ParseError> {
 
 fn parse_resource(reader: &mut StringReader, registry: &str) -> Result<Value, ParseError> {
     let name = Identifier::read(reader)?.to_registry_name();
-    let found = registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()));
+    let found = registry_has(registry, &name);
     if !found {
         return Err(ParseError::with_args(
             "argument.resource.not_found",
@@ -1038,6 +1033,35 @@ fn parse_resource(reader: &mut StringReader, registry: &str) -> Result<Value, Pa
 /// Official `IdentifierArgument.parse`. Any valid identifier is accepted; lookup happens later.
 fn parse_resource_location(reader: &mut StringReader) -> Result<Value, ParseError> {
     Ok(Value::String(Identifier::read(reader)?.to_registry_name()))
+}
+
+/// 这个注册表在当前世界里有没有这个名字；按键表（附魔、乐器、对话框……）查本世界的表，
+/// 包加的条目也算。
+///
+/// Whether the registry has this name in the bound world; keyed tables (enchantments,
+/// instruments, dialogs, ...) read the world's table, entries packs added included.
+fn registry_has(registry: &str, name: &str) -> bool {
+    if mc_bamboo_data::keyed::KEYED_TABLES.contains(&registry) {
+        return mc_bamboo_data::keyed::id(registry, name).is_some();
+    }
+    registry_entries(registry).is_some_and(|entries| entries.contains(&name))
+}
+
+/// 逐个列出这个注册表在当前世界里的名字，按键表同 [`registry_has`]。
+///
+/// Every name of the registry in the bound world; keyed tables as in [`registry_has`].
+fn for_each_registry_entry(registry: &str, mut visit: impl FnMut(&str)) {
+    if mc_bamboo_data::keyed::KEYED_TABLES.contains(&registry) {
+        for id in 0..mc_bamboo_data::keyed::count(registry) {
+            if let Some(entry) = mc_bamboo_data::keyed::key(registry, id as i32) {
+                visit(&entry);
+            }
+        }
+        return;
+    }
+    for entry in registry_entries(registry).unwrap_or_default() {
+        visit(entry);
+    }
 }
 
 fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
@@ -1127,10 +1151,8 @@ fn suggest_resource_or_tag(registry: &str, lower: &str, out: &mut Vec<String>) {
         for poi in mc_bamboo_data::poi::POI_TYPES {
             suggest_identifier(&format!("minecraft:{}", poi.name), lower, out);
         }
-    } else if let Some(entries) = registry_entries(registry) {
-        for entry in entries {
-            suggest_identifier(entry, lower, out);
-        }
+    } else {
+        for_each_registry_entry(registry, |entry| suggest_identifier(entry, lower, out));
     }
     mc_bamboo_data::tag_snapshot::parser_group(registry, |group| {
         group.for_each(|name, _| suggest_tag(name, lower, out))

@@ -288,6 +288,9 @@ pub struct LootData {
     modifiers: Cache<LootFunction>,
     slot_sources: Cache<Value>,
     trades: Cache<VillagerTrade>,
+    /// 本世界的附魔表；`None` 是核心表。
+    /// The world's enchantment table; `None` is the core table.
+    enchantment_table: Option<Arc<mc_bamboo_data::enchantment::EnchantmentTable>>,
     enchantments: OnceLock<Vec<EnchantmentDef>>,
 }
 
@@ -542,15 +545,38 @@ impl LootData {
             modifiers: Cache::default(),
             slot_sources: Cache::default(),
             trades: Cache::default(),
+            enchantment_table: None,
             enchantments: OnceLock::new(),
         }
+    }
+
+    /// 换上本世界的附魔表（包改过附魔的世界）。
+    ///
+    /// Use the world's enchantment table (a world whose packs changed enchantments).
+    pub fn with_enchantment_table(
+        mut self,
+        table: Option<Arc<mc_bamboo_data::enchantment::EnchantmentTable>>,
+    ) -> Self {
+        self.enchantment_table = table;
+        self
     }
 
     /// 输入相同就能沿用这一份（连同已经解析好的缓存）。
     ///
     /// Whether the inputs are the same, so this value and its parse cache can be reused.
-    pub fn same_inputs(&self, tags: &TagSnapshot, layers: &Layers) -> bool {
-        *self.tags == *tags && self.layers == *layers
+    pub fn same_inputs(
+        &self,
+        tags: &TagSnapshot,
+        layers: &Layers,
+        enchantment_table: Option<&Arc<mc_bamboo_data::enchantment::EnchantmentTable>>,
+    ) -> bool {
+        *self.tags == *tags
+            && self.layers == *layers
+            && match (&self.enchantment_table, enchantment_table) {
+                (None, None) => true,
+                (Some(ours), Some(theirs)) => Arc::ptr_eq(ours, theirs),
+                _ => false,
+            }
     }
 
     /// 这一代的标签。
@@ -749,8 +775,13 @@ impl LootData {
     /// The enchantment definitions with the tags in `supported_items` / `primary_items` /
     /// `exclusive_set` expanded in this generation. The order is the registry order.
     pub fn enchantment_defs(&self) -> &[EnchantmentDef] {
-        self.enchantments
-            .get_or_init(|| self.scope(crate::names::parse_enchantments))
+        self.enchantments.get_or_init(|| {
+            let table = self
+                .enchantment_table
+                .as_deref()
+                .unwrap_or_else(|| mc_bamboo_blocks::enchantment::core());
+            self.scope(|| crate::names::parse_enchantments(table))
+        })
     }
 
     /// 按注册表 ID 取附魔定义。

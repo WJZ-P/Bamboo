@@ -7,11 +7,11 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use mc_bamboo_data::{blocks, items, loot, registries};
+use mc_bamboo_data::{blocks, items, registries};
 use serde_json::Value;
 
 use crate::Result;
-use crate::json::{field, holder_name, invalid, object, opt_i32, required, string};
+use crate::json::{holder_name, invalid, string};
 
 /// 战利品表会引用到的注册表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,11 +132,11 @@ pub fn block_name(id: i32) -> Option<&'static str> {
         .map(|block| block.name)
 }
 
-pub fn enchantment_name(id: i32) -> Option<&'static str> {
-    usize::try_from(id)
-        .ok()
-        .and_then(|index| loot::ENCHANTMENTS.get(index))
-        .map(|entry| entry.0)
+/// 当前世界里一个附魔的键。
+///
+/// The key of an enchantment in the bound world.
+pub fn enchantment_name(id: i32) -> Option<std::borrow::Cow<'static, str>> {
+    mc_bamboo_data::keyed::key(mc_bamboo_data::keyed::ENCHANTMENT, id)
 }
 
 pub fn entity_type_name(id: i32) -> Option<&'static str> {
@@ -175,19 +175,11 @@ pub fn entity_type_id(name: &str) -> Option<i32> {
     id_in(registries::entity_type::NAMES, name)
 }
 
+/// 当前世界里一个附魔的 ID。
+///
+/// The id of an enchantment in the bound world.
 pub fn enchantment_id(name: &str) -> Option<i32> {
-    enchantment_map().get(name).copied()
-}
-
-fn enchantment_map() -> &'static HashMap<&'static str, i32> {
-    static MAP: OnceLock<HashMap<&'static str, i32>> = OnceLock::new();
-    MAP.get_or_init(|| {
-        loot::ENCHANTMENTS
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (entry.0, index as i32))
-            .collect()
-    })
+    mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::ENCHANTMENT, name)
 }
 
 /// 一个标签组里某个标签的条目 ID，顺序和官方一样。按正在解析的那一代查（见
@@ -253,16 +245,22 @@ pub fn single_registry_id(value: &Value, registry: Registry, what: &str) -> Resu
         .ok_or_else(|| invalid(format!("unknown {} `{raw}` in {what}", registry.describe())))
 }
 
-/// 附魔定义里用到的部分，从生成器导出的官方 JSON 里读出来。
+/// 附魔定义里附魔台、铁砧、战利品函数和命令要的部分，标签按一代数据展开。
+///
+/// The parts of an enchantment definition the enchanting table, the anvil, loot functions and
+/// commands need, with tags expanded in one data generation.
 #[derive(Debug)]
 pub struct EnchantmentDef {
-    pub name: &'static str,
+    pub name: String,
     pub weight: i32,
+    /// 官方 `Enchantment.getMinLevel()` 恒为 1。
+    /// Official `Enchantment.getMinLevel()` is always 1.
     pub min_level: i32,
     pub max_level: i32,
     /// `min_cost` 的 `base` 和 `per_level_above_first`。
     pub min_cost: (i32, i32),
     pub max_cost: (i32, i32),
+    pub anvil_cost: i32,
     pub supported_items: Vec<i32>,
     pub primary_items: Option<Vec<i32>>,
     pub exclusive_set: Option<Vec<i32>>,
@@ -273,11 +271,15 @@ pub struct EnchantmentDef {
 impl EnchantmentDef {
     /// `Enchantment.Cost.calculate(level)`。
     pub fn min_cost_at(&self, level: i32) -> i32 {
-        self.min_cost.0 + self.min_cost.1 * (level - 1)
+        self.min_cost
+            .0
+            .wrapping_add(self.min_cost.1.wrapping_mul(level.wrapping_sub(1)))
     }
 
     pub fn max_cost_at(&self, level: i32) -> i32 {
-        self.max_cost.0 + self.max_cost.1 * (level - 1)
+        self.max_cost
+            .0
+            .wrapping_add(self.max_cost.1.wrapping_mul(level.wrapping_sub(1)))
     }
 
     /// `Enchantment.isSupportedItem`。
@@ -302,79 +304,61 @@ impl EnchantmentDef {
     }
 }
 
-/// 附魔定义。`supported_items` / `primary_items` / `exclusive_set` 里的标签按正在解析的
-/// 那一代展开；每一代的 [`crate::LootData`] 各算一份。标签里没有的名字当成空集合（数据包
-/// 可以删掉一个内置标签）。
+/// 附魔定义，来自 `table`（本世界的附魔表）。`supported_items` / `primary_items` /
+/// `exclusive_set` 里的标签按正在解析的那一代展开；每一代的 [`crate::LootData`] 各算一份。
+/// 标签里没有的名字当成空集合（数据包可以删掉一个内置标签）。
 ///
-/// The enchantment definitions. Tags in `supported_items` / `primary_items` /
-/// `exclusive_set` expand in the generation being parsed for; every generation's
-/// [`crate::LootData`] computes its own. A tag name that is gone counts as empty (a data
-/// pack may remove a built-in tag).
-pub(crate) fn parse_enchantments() -> Vec<EnchantmentDef> {
-    loot::ENCHANTMENTS
+/// The enchantment definitions of `table` (the world's enchantment table). Tags in
+/// `supported_items` / `primary_items` / `exclusive_set` expand in the generation being parsed
+/// for; every generation's [`crate::LootData`] computes its own. A tag name that is gone counts
+/// as empty (a data pack may remove a built-in tag).
+pub(crate) fn parse_enchantments(
+    table: &mc_bamboo_data::enchantment::EnchantmentTable,
+) -> Vec<EnchantmentDef> {
+    use mc_bamboo_data::enchantment::HolderSet;
+    let expand = |set: &HolderSet, registry: Registry| -> Vec<i32> {
+        match set {
+            HolderSet::Tag(tag) => tag_ids(registry.tag_group(), tag).unwrap_or_default(),
+            HolderSet::Ids(ids) => ids.clone(),
+        }
+    };
+    table
+        .enchantments
         .iter()
-        .map(|(name, raw)| parse_enchantment(name, raw).expect("生成器导出的附魔数据必须能解析"))
+        .map(|definition| EnchantmentDef {
+            name: definition.key.clone(),
+            weight: definition.weight,
+            min_level: 1,
+            max_level: definition.max_level,
+            min_cost: (
+                definition.min_cost.base,
+                definition.min_cost.per_level_above_first,
+            ),
+            max_cost: (
+                definition.max_cost.base,
+                definition.max_cost.per_level_above_first,
+            ),
+            anvil_cost: definition.anvil_cost,
+            supported_items: expand(&definition.supported_items, Registry::Item),
+            primary_items: definition
+                .primary_items
+                .as_ref()
+                .map(|set| expand(set, Registry::Item)),
+            exclusive_set: match &definition.exclusive_set {
+                HolderSet::Ids(ids) if ids.is_empty() => None,
+                set => Some(expand(set, Registry::Enchantment)),
+            },
+            slots: definition
+                .slots
+                .iter()
+                .map(|group| group.name().to_owned())
+                .collect(),
+        })
         .collect()
 }
 
 fn enchantment_defs() -> &'static [EnchantmentDef] {
     crate::LootData::built_in().enchantment_defs()
-}
-
-fn parse_enchantment(name: &'static str, raw: &str) -> Result<EnchantmentDef> {
-    let value: Value =
-        serde_json::from_str(raw).map_err(|error| invalid(format!("{name}: {error}")))?;
-    let map = object(&value, name)?;
-    let cost = |field: &str| -> Result<(i32, i32)> {
-        let value = required(map, field, name)?;
-        let cost = object(value, field)?;
-        Ok((
-            opt_i32(cost, "base", field, 0)?,
-            opt_i32(cost, "per_level_above_first", field, 0)?,
-        ))
-    };
-    Ok(EnchantmentDef {
-        name,
-        weight: opt_i32(map, "weight", name, 1)?,
-        // 官方的 `min_level` 缺省是 1，数据包里一般省略。
-        min_level: opt_i32(map, "min_level", name, 1)?,
-        max_level: opt_i32(map, "max_level", name, 1)?,
-        min_cost: cost("min_cost")?,
-        max_cost: cost("max_cost")?,
-        supported_items: lenient_holder_set(
-            required(map, "supported_items", name)?,
-            Registry::Item,
-        )?,
-        primary_items: field(map, "primary_items")
-            .map(|value| lenient_holder_set(value, Registry::Item))
-            .transpose()?,
-        exclusive_set: field(map, "exclusive_set")
-            .map(|value| lenient_holder_set(value, Registry::Enchantment))
-            .transpose()?,
-        slots: super::json::string_list(required(map, "slots", name)?, "slots")?,
-    })
-}
-
-/// 内置定义里的 `HolderSet`：标签在这一代被删掉时是空集合，别的照 [`holder_set`]。
-///
-/// A `HolderSet` of a built-in definition: a tag this generation removed is the empty
-/// set; everything else is [`holder_set`].
-fn lenient_holder_set(value: &Value, registry: Registry) -> Result<Vec<i32>> {
-    let mut result = Vec::new();
-    for raw in super::json::string_or_list(value, "holder set")? {
-        let (name, is_tag) = holder_name(raw);
-        let name = &crate::entity_parts::namespaced(name);
-        if is_tag {
-            result.extend(tag_ids(registry.tag_group(), name).unwrap_or_default());
-        } else {
-            result.push(
-                registry
-                    .id(name)
-                    .ok_or_else(|| invalid(format!("unknown {} `{raw}`", registry.describe())))?,
-            );
-        }
-    }
-    Ok(result)
 }
 
 /// 按注册表 ID 取**内置标签下**的附魔定义。和标签有关的字段（`supported_items` 等）在
@@ -402,135 +386,23 @@ pub fn enchantment_defs_all() -> &'static [EnchantmentDef] {
 /// Whether an enchantment has the `minecraft:repair_with_xp` effect, the
 /// official `EnchantmentHelper.getRandomItemWith` candidate condition.
 pub fn has_repair_with_xp(enchantment: i32) -> bool {
-    static PRESENT: OnceLock<Vec<bool>> = OnceLock::new();
-    let flags = PRESENT.get_or_init(|| {
-        loot::ENCHANTMENTS
-            .iter()
-            .map(|(_, raw)| {
-                let Ok(value) = serde_json::from_str::<Value>(raw) else {
-                    return false;
-                };
-                value
-                    .get("effects")
-                    .and_then(|effects| effects.get("minecraft:repair_with_xp"))
-                    .and_then(Value::as_array)
-                    .is_some_and(|effects| !effects.is_empty())
-            })
-            .collect()
-    });
-    usize::try_from(enchantment)
-        .ok()
-        .and_then(|index| flags.get(index))
-        .copied()
-        .unwrap_or(false)
+    mc_bamboo_blocks::enchantment::item::has_effect(enchantment, |effects| &effects.repair_with_xp)
 }
 
-/// `Enchantment.modifyDurabilityToRepairFromXp`：把附魔的
-/// `minecraft:repair_with_xp` 效果按等级乘到经验球的值上。数据包里目前只有
-/// `minecraft:mending` 的一条 `minecraft:multiply`，因子 2.0；没有这个效果时返回 1。
+/// `EnchantmentHelper.modifyDurabilityToRepairFromXp`：物品上每个附魔的
+/// `minecraft:repair_with_xp` 效果依次改经验点数，`MutableFloat.intValue()` 截断后不小于 0。
 ///
-/// `Enchantment.modifyDurabilityToRepairFromXp`: the product of the
-/// enchantment's `minecraft:repair_with_xp` `multiply` effects, applied once
-/// per level. Only `minecraft:mending` has one (factor 2.0); other
-/// enchantments return 1.
-pub fn repair_with_xp_factor(enchantment: i32, level: i32) -> f32 {
-    static FACTORS: OnceLock<Vec<f32>> = OnceLock::new();
-    let factors = FACTORS.get_or_init(|| {
-        loot::ENCHANTMENTS
-            .iter()
-            .map(|(_, raw)| {
-                let mut product = 1.0_f32;
-                let Ok(value) = serde_json::from_str::<Value>(raw) else {
-                    return product;
-                };
-                let Some(effects) = value
-                    .get("effects")
-                    .and_then(|v| v.get("minecraft:repair_with_xp"))
-                    .and_then(Value::as_array)
-                else {
-                    return product;
-                };
-                for entry in effects {
-                    if entry
-                        .get("effect")
-                        .and_then(|v| v.get("type"))
-                        .and_then(Value::as_str)
-                        != Some("minecraft:multiply")
-                    {
-                        continue;
-                    }
-                    if let Some(factor) = entry
-                        .get("effect")
-                        .and_then(|v| v.get("factor"))
-                        .and_then(Value::as_f64)
-                    {
-                        product *= factor as f32;
-                    }
-                }
-                product
-            })
-            .collect()
-    });
-    let base = usize::try_from(enchantment)
-        .ok()
-        .and_then(|index| factors.get(index))
-        .copied()
-        .unwrap_or(1.0);
-    // 每个等级各跑一次 `runIterationOnItem`，`multiply` 逐次累乘。
-    // `runIterationOnItem` runs once per level, multiplying each time.
-    let mut result = 1.0_f32;
-    for _ in 0..level.max(0) {
-        result *= base;
-    }
-    result
-}
-
-/// `Enchantment.effects["minecraft:block_experience"]` 里的 `minecraft:set` 值。
-/// 26.3 的数据包里只有精准采集写了 `0.0`（挖矿不掉经验）；时运没有这一项，
-/// `EnchantmentHelper.processBlockExperience` 保持原值。
-///
-/// The `minecraft:set` value in `Enchantment.effects["minecraft:block_experience"]`.
-/// In 26.3 only silk touch sets `0.0`; fortune has none and
-/// `EnchantmentHelper.processBlockExperience` keeps the sampled amount.
-pub fn block_experience_set(enchantment: i32) -> Option<f32> {
-    static VALUES: OnceLock<Vec<Option<f32>>> = OnceLock::new();
-    let values = VALUES.get_or_init(|| {
-        loot::ENCHANTMENTS
-            .iter()
-            .map(|(_, raw)| {
-                let Ok(value) = serde_json::from_str::<Value>(raw) else {
-                    return None;
-                };
-                let effects = value
-                    .get("effects")?
-                    .get("minecraft:block_experience")?
-                    .as_array()?;
-                for entry in effects {
-                    if entry
-                        .get("effect")
-                        .and_then(|effect| effect.get("type"))
-                        .and_then(Value::as_str)
-                        != Some("minecraft:set")
-                    {
-                        continue;
-                    }
-                    if let Some(set) = entry
-                        .get("effect")
-                        .and_then(|effect| effect.get("value"))
-                        .and_then(Value::as_f64)
-                    {
-                        return Some(set as f32);
-                    }
-                }
-                None
-            })
-            .collect()
-    });
-    usize::try_from(enchantment)
-        .ok()
-        .and_then(|index| values.get(index))
-        .copied()
-        .flatten()
+/// `EnchantmentHelper.modifyDurabilityToRepairFromXp`: every enchantment on the stack changes the
+/// experience points with its `minecraft:repair_with_xp` effects in turn, truncated by
+/// `MutableFloat.intValue()` and kept at least 0.
+pub fn repair_from_xp(stack: &mc_bamboo_protocol::item::ItemStack, amount: i32) -> i32 {
+    let value = mc_bamboo_blocks::enchantment::item::modify_item_value(
+        stack,
+        |effects| &effects.repair_with_xp,
+        None,
+        amount as f32,
+    );
+    (value as i32).max(0)
 }
 
 /// `EnchantmentHelper.processBlockExperience(level, tool, amount)`：`MutableFloat` 从 `amount`
@@ -543,27 +415,12 @@ pub fn block_experience_set(enchantment: i32) -> Option<f32> {
 /// `ENCHANTMENTS` order (item defaults included), then truncated by `intValue()`. In 26.3 only
 /// silk touch's `set(0)` exists; an empty hand or other enchantments keep the amount.
 pub fn process_block_experience(tool: &mc_bamboo_protocol::item::ItemStack, amount: i32) -> i32 {
-    use mc_bamboo_protocol::components::{ComponentValue, defaults};
-    if tool.is_empty() {
-        return amount;
-    }
-    let patch = tool.patch();
-    let Some(ComponentValue::Enchantments(levels)) = defaults::resolve(
-        tool.item,
-        &patch,
-        registries::data_component_type::ENCHANTMENTS,
-    ) else {
-        return amount;
-    };
-    let mut value = amount as f32;
-    for &(id, level) in levels.iter() {
-        if level > 0
-            && let Some(set) = block_experience_set(id)
-        {
-            value = set;
-        }
-    }
-    value as i32
+    mc_bamboo_blocks::enchantment::item::modify_item_value(
+        tool,
+        |effects| &effects.block_experience,
+        None,
+        amount as f32,
+    ) as i32
 }
 
 #[cfg(test)]
@@ -574,8 +431,14 @@ mod repair_tests {
     fn silk_touch_zeroes_block_experience_but_fortune_does_not() {
         let silk = enchantment_id("minecraft:silk_touch").unwrap();
         let fortune = enchantment_id("minecraft:fortune").unwrap();
-        assert_eq!(block_experience_set(silk), Some(0.0));
-        assert_eq!(block_experience_set(fortune), None);
+        assert!(mc_bamboo_blocks::enchantment::item::has_effect(
+            silk,
+            |effects| { &effects.block_experience }
+        ));
+        assert!(!mc_bamboo_blocks::enchantment::item::has_effect(
+            fortune,
+            |effects| &effects.block_experience
+        ));
     }
 
     /// 精准采集把抽到的经验清零，时运和空手不改。
@@ -618,10 +481,32 @@ mod repair_tests {
         );
     }
 
+    /// `mending.json`：`repair_with_xp` 是 `multiply 2`，一点经验修两点耐久。
+    ///
+    /// `mending.json`: `repair_with_xp` is `multiply 2`, one experience point repairs two.
     #[test]
-    fn mending_has_repair_with_xp() {
+    fn mending_doubles_the_repair() {
+        use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+        use mc_bamboo_protocol::item::ItemStack;
         let id = enchantment_id("minecraft:mending").unwrap();
         assert!(has_repair_with_xp(id), "{}", enchantment_name(id).unwrap());
-        assert_eq!(repair_with_xp_factor(id, 1), 2.0);
+        assert!(!has_repair_with_xp(
+            enchantment_id("minecraft:sharpness").unwrap()
+        ));
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            registries::data_component_type::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![(id, 1)])),
+        );
+        let (added, removed) = patch.to_opaque();
+        let boots = ItemStack {
+            item: items::IRON_BOOTS,
+            count: 1,
+            bundle_selected: None,
+            added,
+            removed,
+        };
+        assert_eq!(repair_from_xp(&boots, 3), 6);
+        assert_eq!(repair_from_xp(&ItemStack::new(items::IRON_BOOTS, 1), 3), 3);
     }
 }

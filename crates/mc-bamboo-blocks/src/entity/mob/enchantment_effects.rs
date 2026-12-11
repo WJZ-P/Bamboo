@@ -14,7 +14,7 @@
 //! vanilla's registered types are kept as `Unimplemented` placeholders.
 
 use mc_bamboo_core::{BlockPos, Vec3};
-use mc_bamboo_data::registries::{SYNCED_REGISTRIES, attribute, data_component_type as kinds};
+use mc_bamboo_data::registries::{attribute, data_component_type as kinds};
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, defaults},
     item::ItemStack,
@@ -719,18 +719,16 @@ pub fn enchantments_of(stack: &ItemStack) -> Vec<(&'static str, i32)> {
     else {
         return Vec::new();
     };
-    let Some(registry) = SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")
-    else {
-        return Vec::new();
-    };
+    // 本世界的 ID 换回原版的键；包加的附魔不在这个框架里。
+    // The world's ids map back to vanilla keys; enchantments a pack added are not in this framework.
+    let core = mc_bamboo_data::keyed::core_keys(mc_bamboo_data::keyed::ENCHANTMENT);
     levels
         .iter()
         .filter_map(|&(id, level)| {
-            let name = usize::try_from(id)
+            let core_id = mc_bamboo_data::keyed::to_core(mc_bamboo_data::keyed::ENCHANTMENT, id)?;
+            let name = usize::try_from(core_id)
                 .ok()
-                .and_then(|index| registry.entries.get(index))
+                .and_then(|index| core.get(index))
                 .copied()?;
             Some((name, level))
         })

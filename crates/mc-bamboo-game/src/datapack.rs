@@ -299,6 +299,22 @@ fn load(
             )
         }
     };
+    // 包改过附魔的世界：附魔台和铁砧的定义表挂在这一代的标签上，所以这样的世界总有自己的
+    // 一份标签，不和别的世界共用内置的那份。
+    // A world whose packs changed enchantments: the enchanting table and anvil definitions hang
+    // off this generation's tags, so such a world always has its own tag set and never shares the
+    // built-in one with other worlds.
+    let enchantments = world.as_deref().and_then(|world| {
+        let table = world
+            .tables
+            .keyed
+            .iter()
+            .find(|table| table.registry == mc_bamboo_data::keyed::ENCHANTMENT)?;
+        match &table.data {
+            mc_bamboo_data::keyed::KeyedData::Enchantments(table) => Some(Arc::clone(table)),
+            _ => None,
+        }
+    });
     let tag_snapshot = Arc::new(tag_overrides::build(
         &resources,
         previous.map(|p| p.tag_snapshot.as_ref()),
@@ -315,6 +331,10 @@ fn load(
             Some(table) => {
                 Arc::new(mc_bamboo_data::TagSet::from_table(table).map_err(std::io::Error::other)?)
             }
+            None if enchantments.is_some() => Arc::new(
+                mc_bamboo_data::TagSet::from_table(mc_bamboo_data::tag_set::built_in_table())
+                    .map_err(std::io::Error::other)?,
+            ),
             None => Arc::clone(mc_bamboo_data::TagSet::built_in()),
         },
     };
@@ -354,6 +374,7 @@ fn load(
         &tag_snapshot,
         &server_tags,
         trades.as_deref(),
+        enchantments.as_ref(),
         previous.map(|p| &p.loot),
     )?;
     // 燃料数值跟着战利品族那一代走；战利品族没换时沿用上一代的求值，机器不用重新绑定。

@@ -1,9 +1,13 @@
 //! 附魔注册表的数据，给铁砧和附魔台共用。
 //!
-//! 数字全部来自生成的数据包 JSON 和生成的注册表、标签，不在这里写死版本相关的表。
-//! JSON 只挑需要的几个整数字段和标签名，和 `grindstone.rs` 的做法一样。
+//! 数字来自本世界的附魔表（原版世界是核心表，包改过附魔的世界是开世界时解析的那一份），
+//! 标签按这份标签展开。
+//!
+//! Enchantment registry data shared by the anvil and the enchanting table. Numbers come from the
+//! world's enchantment table (the core table in vanilla worlds, the one parsed when the world
+//! opened when packs changed enchantments); tags expand against this tag set.
 
-use mc_bamboo_data::{DerivedSlot, TagSet, loot, registries::SYNCED_REGISTRIES};
+use mc_bamboo_data::{DerivedSlot, TagSet, enchantment::HolderSet};
 
 const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
 const ITEM_REGISTRY: &str = "minecraft:item";
@@ -57,12 +61,14 @@ struct Sets {
     primary: Option<Vec<i32>>,
 }
 
-/// 一份标签下的全部附魔定义：数字来自生成的 JSON，标签按这份标签展开。归这份标签所有
-/// （[`TagSet::derived`]），第一次用到时算一次，标签换代后新的一代重算自己的。
+/// 一份标签下的全部附魔定义：数字来自本世界的附魔表，标签按这份标签展开。归这份标签所有
+/// （[`TagSet::derived`]），第一次用到时算一次，标签换代后新的一代重算自己的。包改过附魔的
+/// 世界有自己的一份标签，所以不会和别的世界共用这张表。
 ///
-/// Every enchantment definition under one tag set: numbers from the generated JSON, tags
-/// expanded against that set. The set owns it ([`TagSet::derived`]); it is built on first
-/// use, and a new tag generation builds its own.
+/// Every enchantment definition under one tag set: numbers from the world's enchantment table,
+/// tags expanded against that set. The set owns it ([`TagSet::derived`]); it is built on first
+/// use, and a new tag generation builds its own. A world whose packs changed enchantments has its
+/// own tag set, so it never shares this table with another world.
 pub(super) struct Table {
     definitions: Vec<Definition>,
     sets: Vec<Sets>,
@@ -112,42 +118,44 @@ impl Table {
     }
 
     fn build(tags: &TagSet) -> Self {
-        let names = SYNCED_REGISTRIES
-            .iter()
-            .find(|registry| registry.name == ENCHANTMENT_REGISTRY)
-            .map(|registry| registry.entries)
-            .unwrap_or(&[]);
-        let tag_of = |registry: &str, json: &str, key: &str| {
-            field_string(json, key)
-                .map(|name| tags.ids(registry, name.trim_start_matches('#')).to_vec())
+        let expand = |set: &HolderSet, registry: &str| match set {
+            HolderSet::Tag(tag) => tags.ids(registry, tag).to_vec(),
+            HolderSet::Ids(ids) => ids.clone(),
         };
-        let mut definitions = vec![Definition::EMPTY; names.len()];
-        let mut sets: Vec<Sets> = names.iter().map(|_| Sets::default()).collect();
-        for (name, json) in loot::ENCHANTMENTS {
-            let Some(id) = names.iter().position(|entry| entry == name) else {
-                continue;
-            };
-            definitions[id] = Definition {
-                anvil_cost: field_int(json, "\"anvil_cost\""),
-                weight: field_int(json, "\"weight\""),
-                max_level: field_int(json, "\"max_level\""),
-                min_cost: cost(json, "\"min_cost\""),
-                max_cost: cost(json, "\"max_cost\""),
-            };
-            sets[id] = Sets {
-                exclusive: tag_of(ENCHANTMENT_REGISTRY, json, "\"exclusive_set\"")
-                    .unwrap_or_default(),
-                supported: tag_of(ITEM_REGISTRY, json, "\"supported_items\"").unwrap_or_default(),
-                primary: tag_of(ITEM_REGISTRY, json, "\"primary_items\""),
-            };
-        }
-        Self {
-            definitions,
-            sets,
-            in_table: tags
-                .ids(ENCHANTMENT_REGISTRY, "minecraft:in_enchanting_table")
-                .to_vec(),
-        }
+        mc_bamboo_blocks::enchantment::with_table(|table| {
+            let mut definitions = Vec::with_capacity(table.enchantments.len());
+            let mut sets = Vec::with_capacity(table.enchantments.len());
+            for enchantment in &table.enchantments {
+                definitions.push(Definition {
+                    anvil_cost: enchantment.anvil_cost,
+                    weight: enchantment.weight,
+                    max_level: enchantment.max_level,
+                    min_cost: (
+                        enchantment.min_cost.base,
+                        enchantment.min_cost.per_level_above_first,
+                    ),
+                    max_cost: (
+                        enchantment.max_cost.base,
+                        enchantment.max_cost.per_level_above_first,
+                    ),
+                });
+                sets.push(Sets {
+                    exclusive: expand(&enchantment.exclusive_set, ENCHANTMENT_REGISTRY),
+                    supported: expand(&enchantment.supported_items, ITEM_REGISTRY),
+                    primary: enchantment
+                        .primary_items
+                        .as_ref()
+                        .map(|set| expand(set, ITEM_REGISTRY)),
+                });
+            }
+            Self {
+                definitions,
+                sets,
+                in_table: tags
+                    .ids(ENCHANTMENT_REGISTRY, "minecraft:in_enchanting_table")
+                    .to_vec(),
+            }
+        })
     }
 }
 
@@ -175,48 +183,6 @@ pub(super) fn compatible(a: i32, b: i32) -> bool {
 /// `Enchantment.canEnchant`：只看 `supported_items`。
 pub(super) fn can_enchant(id: i32, item: i32) -> bool {
     with(|table| table.can_enchant(id, item))
-}
-
-/// 从 JSON 里读一个整数字段；字段不存在时是 0。
-fn field_int(json: &str, key: &str) -> i32 {
-    let Some(at) = json.find(key) else {
-        return 0;
-    };
-    number_after(&json[at + key.len()..])
-}
-
-/// 读 JSON 里的一个字符串字段；字段不存在时是 `None`。
-fn field_string<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let at = json.find(key)?;
-    let rest = &json[at + key.len()..];
-    let start = rest.find(": \"")? + 3;
-    let value = &rest[start..];
-    let end = value.find('"')?;
-    Some(&value[..end])
-}
-
-/// 从 `{"base":..,"per_level_above_first":..}` 里读两个整数。
-fn cost(json: &str, key: &str) -> (i32, i32) {
-    let Some(at) = json.find(key) else {
-        return (0, 0);
-    };
-    let rest = &json[at + key.len()..];
-    let rest = rest.strip_prefix("\\\"").unwrap_or(rest);
-    let close = rest.find('}').unwrap_or(rest.len());
-    let body = &rest[..close];
-    (
-        field_int(body, "\"base\""),
-        field_int(body, "\"per_level_above_first\""),
-    )
-}
-
-fn number_after(text: &str) -> i32 {
-    let number: String = text
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit() && *c != '-')
-        .take_while(|c| c.is_ascii_digit() || *c == '-')
-        .collect();
-    number.parse().unwrap_or(0)
 }
 
 #[allow(dead_code)]

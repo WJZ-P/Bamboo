@@ -364,7 +364,7 @@ impl LootStack {
             ) => levels
                 .iter()
                 .filter_map(|&(enchantment, level)| {
-                    Some((names::enchantment_name(enchantment)?.to_owned(), level))
+                    Some((names::enchantment_name(enchantment)?.into_owned(), level))
                 })
                 .collect(),
             _ => BTreeMap::new(),
@@ -391,12 +391,12 @@ impl LootStack {
         };
         let component = self.enchantment_component();
         let mut levels = self.enchantment_levels(component);
-        let current = levels.get(name).copied().unwrap_or(0);
+        let current = levels.get(&*name).copied().unwrap_or(0);
         let level = current.max(level).min(255);
         if level <= 0 {
-            levels.remove(name);
+            levels.remove(&*name);
         } else {
-            levels.insert(name.to_owned(), level);
+            levels.insert(name.into_owned(), level);
         }
         self.set_enchantment_levels(component, levels);
     }
@@ -452,7 +452,7 @@ impl LootStack {
             return 0;
         };
         self.enchantment_levels(ENCHANTMENTS)
-            .get(name)
+            .get(&*name)
             .copied()
             .unwrap_or(0)
     }

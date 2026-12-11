@@ -10,7 +10,7 @@
 
 use mc_bamboo_blocks::entity::{EntityKind, pick_up as take_orb};
 use mc_bamboo_data::registries::data_component_type as kinds;
-use mc_bamboo_loot::{enchantment_def, has_repair_with_xp, repair_with_xp_factor};
+use mc_bamboo_loot::{has_repair_with_xp, repair_from_xp};
 use mc_bamboo_protocol::{
     components::{ComponentValue, PatchEntry, defaults},
     packet::play::EquipmentSlot,
@@ -71,17 +71,9 @@ pub(crate) fn repair_player_items(
         Some(ComponentValue::MaxDamage(value)) => *value,
         _ => 0,
     };
-    let mut factor = 1.0_f32;
-    if let Some(ComponentValue::Enchantments(levels)) = patch.get(kinds::ENCHANTMENTS) {
-        for (id, level) in levels {
-            if has_repair_with_xp(*id) && matching_slot(*id, chosen) {
-                factor *= repair_with_xp_factor(*id, *level);
-            }
-        }
-    }
-    // `MutableFloat.intValue()` 先截断再 `Math.max(0, ...)`。
-    // `MutableFloat.intValue()` truncates, then `Math.max(0, ...)`.
-    let repair_amount = (amount as f32 * factor).max(0.0) as i32;
+    // `EnchantmentHelper.modifyDurabilityToRepairFromXp`：物品上的每个附魔都跑一遍。
+    // `EnchantmentHelper.modifyDurabilityToRepairFromXp`: every enchantment on the item runs.
+    let repair_amount = repair_from_xp(stack, amount);
     let repair = repair_amount.min(damage);
     if repair > 0 {
         let updated = damage.wrapping_sub(repair).clamp(0, max_damage);
@@ -111,15 +103,13 @@ pub(crate) fn repair_player_items(
     0
 }
 
-/// `Enchantment.matchingSlot`：slots 组里的 `any` 匹配所有槽。
+/// `Enchantment.matchingSlot`：附魔的任一槽位组覆盖这个装备槽。
+/// `Enchantment.matchingSlot`: any of the enchantment's slot groups covers this equipment slot.
 fn matching_slot(enchantment: i32, slot: EquipmentSlot) -> bool {
-    let Some(def) = enchantment_def(enchantment) else {
-        return false;
-    };
-    let name = mc_bamboo_blocks::entity::mob::equipment::slot_name(slot);
-    def.slots
-        .iter()
-        .any(|group| group == "any" || group == name)
+    mc_bamboo_blocks::enchantment::with_enchantment(enchantment, |definition| {
+        mc_bamboo_blocks::entity::mob::damage::matching_slot(definition, slot)
+    })
+    .unwrap_or(false)
 }
 
 /// 玩家碰一颗经验球。调用方已经按官方顺序抽过一次随机源。
