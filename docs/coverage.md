@@ -17,7 +17,7 @@
 | configuration | serverbound | 10 | 6 个处理；`cookie_response`、`custom_payload`、`pong`、`accept_code_of_conduct` 丢弃，`custom_payload` 和 `pong` 官方也什么都不做 |
 | configuration | clientbound | 21 | 10 个会发；不发的 11 个里只有 `code_of_conduct` 是官方专用服在配置阶段会发的（3.1） |
 | play | serverbound | 69 | 65 个处理；丢弃的 4 个见 1.3，其中 `pong` 官方也什么都不做 |
-| play | clientbound | 144 | 122 个会发；不发的 22 个里 20 个见第 3 节，另外 2 个（`resource_pack_push`、`server_links`）官方也只在配置阶段发 |
+| play | clientbound | 144 | 123 个会发；不发的 21 个里 19 个见第 3 节，另外 2 个（`resource_pack_push`、`server_links`）官方也只在配置阶段发 |
 
 ---
 
@@ -296,7 +296,7 @@
 | 110 | `set_player_inventory` | `command/enchant`、`menu` |
 | 111 | `set_player_team` | `scoreboard/mod` |
 | 112 | `set_score` | `scoreboard`（含插件计分板接口） |
-| 113 | `set_simulation_distance` | 不发，见 3.1 |
+| 113 | `set_simulation_distance` | `management`（管理协议改模拟距离时广播，`PlayerList.setSimulationDistance`） |
 | 114 | `set_subtitle_text` | `command/title`、`plugin/context` |
 | 115 | `set_time` | `player_respawn`、`region`、`world` |
 | 116 | `set_title_text` | `command/title`、`plugin/context` |
@@ -339,7 +339,6 @@
 | `add_transient_block` | 下落方块落地放成方块时（`FallingBlockEntity.tick`），先给跟踪这个实体的玩家发 `block_update`，再发这个包，然后实体才消失 | 不发。方块变化在这一刻末尾随区块广播发出（`block_update`），先于实体消失 |
 | `teleport_entity` | 同维度传送非玩家实体时（`/tp`、末地折跃门，`Entity.sendTeleportTransitionToPlayers`），当场发给跟踪者 | 不发。下一刻用普通的实体同步包（`entity_position_sync`） |
 | `projectile_power` | 火球类（`AbstractHurtingProjectile`）的速度变了时，`ServerEntity.sendChanges` 把它和 `set_entity_motion` 打成一个 bundle | 不发 |
-| `set_simulation_distance` | 运行中改模拟距离时（`PlayerList.setSimulationDistance`，管理协议的 `serversettings/simulation_distance/set`）广播 | 不发。服务端的模拟距离跟着变，客户端不知道 |
 | `set_chunk_cache_radius` | 运行中改视距时（`PlayerList.setViewDistance`，管理协议的 `serversettings/view_distance/set`）广播 | 不发。Bamboo 的视距在开服时定下，管理协议改视距只写回配置，重启后生效 |
 | `low_disk_space_warning` | 存档时发现磁盘空间不足（`DedicatedServer.sendLowDiskSpaceWarning`），只发给 OP | 不发。Bamboo 不查磁盘剩余空间 |
 | `code_of_conduct`（配置阶段） | `enable-code-of-conduct=true` 且 `codeofconduct/` 目录里有对应语言的文本时，配置阶段发给玩家，玩家要点同意（`accept_code_of_conduct`）才能进服 | 不发。`enable-code-of-conduct` 只写进默认配置，没有效果 |

@@ -683,6 +683,23 @@ impl ClientboundPacket for GameEvent {
     }
 }
 
+/// 运行中改了模拟距离：官方 `ClientboundSetSimulationDistancePacket`，一个 VarInt。
+///
+/// The simulation distance changed while running: vanilla
+/// `ClientboundSetSimulationDistancePacket`, one VarInt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetSimulationDistance {
+    pub distance: i32,
+}
+
+impl ClientboundPacket for SetSimulationDistance {
+    const ID: i32 = clientbound::SET_SIMULATION_DISTANCE;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.distance);
+    }
+}
+
 /// 告诉客户端以哪个区块为中心加载。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetChunkCacheCenter {
@@ -994,6 +1011,7 @@ mod tests {
             (OpenBook::ID, 59),
             (OpenScreen::ID, 60),
             (OpenSignEditor::ID, 61),
+            (SetSimulationDistance::ID, 113),
             (GameTestHighlightPos::ID, 41),
             (PongResponse::ID, 63),
             (PlayerInfoRemove::ID, 70),

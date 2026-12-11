@@ -1153,6 +1153,11 @@ fn apply_setting(
                     distance,
                 ));
             store(global, "simulation-distance", distance.to_string());
+            // 官方 `PlayerList.setSimulationDistance` 先给所有人广播新的距离。
+            // Vanilla `PlayerList.setSimulationDistance` broadcasts the new distance to all.
+            world.links.broadcast(&crate::links::encode_frames(
+                &mc_bamboo_protocol::packet::play::SetSimulationDistance { distance },
+            ));
         }
         Setting::OperatorUserPermissionLevel => {
             let Some(level) = value_int(value).and_then(|level| u8::try_from(level).ok()) else {
@@ -1591,6 +1596,28 @@ mod tests {
             call(&mut scene, ManagementCall::Setting(Setting::GameMode, None)),
             ManagementReply::Setting(SettingValue::Name("adventure"))
         );
+    }
+
+    /// `PlayerList.setSimulationDistance`：写回配置，再给所有人广播一个 VarInt。
+    ///
+    /// `PlayerList.setSimulationDistance`: write the configuration back, then broadcast one
+    /// VarInt to everyone.
+    #[test]
+    fn simulation_distance_changes_are_broadcast() {
+        let mut scene = scene(&[("Alex", 0), ("Steve", 0)]);
+        assert_eq!(
+            call(
+                &mut scene,
+                ManagementCall::Setting(Setting::SimulationDistance, Some(SettingValue::Int(6)))
+            ),
+            ManagementReply::Setting(SettingValue::Int(6))
+        );
+        for index in 0..2 {
+            let bodies: Vec<&[u8]> = scene
+                .packets(index, clientbound::SET_SIMULATION_DISTANCE)
+                .collect();
+            assert_eq!(bodies, [&[6_u8][..]]);
+        }
     }
 
     #[test]
