@@ -633,6 +633,8 @@ public final class ExecuteOracle {
         "#owner ban Steve ;; ban Alex ;; ban Bob ;; ban Carol ;; pardon Alex ;; execute store result score #total result run banlist players",
         "#owner execute store result score #total result run whitelist add NoSuchPlayerName_",
         "#owner execute store result score #total result run ban @e[type=cow]",
+        "#owner execute store result score #total result run op @s",
+        "#owner execute store result score #total result run whitelist add @p",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */

@@ -1826,14 +1826,20 @@ mod tests {
         assert!(selector.uses_selectors);
         assert_eq!(reader.remaining(), " rest");
 
-        let mut reader = StringReader::new("@e");
-        assert_eq!(
-            ArgumentType::GameProfile
-                .parse(&mut reader)
-                .unwrap_err()
-                .key,
-            "argument.player.entities"
-        );
+        // 官方 `GameProfileArgument.parse`：`includesEntities()` 就报错，`@s` 也是；光标不回退。
+        // Vanilla `GameProfileArgument.parse` fails on `includesEntities()`, `@s` included,
+        // without moving the cursor back.
+        for (input, end) in [("@e", 2), ("@s", 2), ("@e[type=cow] x", 12)] {
+            let mut reader = StringReader::new(input);
+            assert_eq!(
+                ArgumentType::GameProfile
+                    .parse(&mut reader)
+                    .unwrap_err()
+                    .key,
+                "argument.player.entities"
+            );
+            assert_eq!(reader.cursor(), end, "{input}");
+        }
     }
 
     #[test]

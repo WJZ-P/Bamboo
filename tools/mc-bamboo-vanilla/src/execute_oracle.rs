@@ -624,6 +624,8 @@ const SCENARIOS: &[&str] = &[
     "#owner ban Steve ;; ban Alex ;; ban Bob ;; ban Carol ;; pardon Alex ;; execute store result score #total result run banlist players",
     "#owner execute store result score #total result run whitelist add NoSuchPlayerName_",
     "#owner execute store result score #total result run ban @e[type=cow]",
+    "#owner execute store result score #total result run op @s",
+    "#owner execute store result score #total result run whitelist add @p",
 ];
 
 /// 三个维度的题（Java 侧 `DimensionCommandCases.CASES`，两边同一份）：`/execute in`、跨维度和
