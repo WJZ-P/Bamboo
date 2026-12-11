@@ -13,7 +13,9 @@ mod console;
 pub mod dev_restart;
 mod event;
 mod lists;
+mod live;
 pub mod logging;
+mod management;
 mod ops;
 mod players;
 mod query;
@@ -23,7 +25,7 @@ mod server;
 
 pub use config::{
     CLIENT_READ_TIMEOUT, DirectorMode, ForwardingMode, MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE,
-    ResourcePackInfo, ServerConfig,
+    ManagementSettings, ResourcePackInfo, ServerConfig,
 };
 pub use event::{PlayerInfo, ServerEvent};
 pub use mc_bamboo_plugin::{PluginInfo, PluginSource, PluginState, SkipReason};

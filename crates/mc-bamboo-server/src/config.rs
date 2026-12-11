@@ -313,12 +313,40 @@ pub struct ServerConfig {
     /// The validated official `bug-report-link`, sent during configuration as the
     /// "report bug" server link.
     pub bug_report_link: Option<String>,
+    /// 官方 `management-server-*` 一组键：开了管理服务器（JSON-RPC）时才有。
+    ///
+    /// The official `management-server-*` keys; present only with the management server
+    /// (JSON-RPC) enabled.
+    pub management: Option<ManagementSettings>,
     /// Director 的推进方式（`thread` | `tick`，缺省 `thread`；没有计算池时 `thread`
     /// 按 `tick` 跑）：`bamboo.toml` 的 `director_mode`。
     ///
     /// How the Director advances (`thread` | `tick`, default `thread`, which runs
     /// as `tick` without a compute pool): the `director_mode` key of `bamboo.toml`.
     pub director_mode: DirectorMode,
+}
+
+/// 管理服务器（JSON-RPC over WebSocket）的设置，对应官方 `management-server-*` 和
+/// `status-heartbeat-interval`。
+///
+/// Management server (JSON-RPC over WebSocket) settings: the official `management-server-*`
+/// keys and `status-heartbeat-interval`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagementSettings {
+    /// 监听地址。 / The listen host.
+    pub host: String,
+    /// 监听端口；0 由系统挑一个。 / The listen port; 0 lets the system pick one.
+    pub port: u16,
+    /// 客户端要出示的 40 位字母数字密钥。 / The 40-character alphanumeric key clients present.
+    pub secret: String,
+    /// 开了 TLS 时的 PKCS#12 密钥库和密码。 / The PKCS#12 keystore and password with TLS on.
+    pub tls: Option<(std::path::PathBuf, String)>,
+    /// 用 `Sec-WebSocket-Protocol` 认证时允许的 `Origin`。
+    ///
+    /// The `Origin` values allowed when authenticating through `Sec-WebSocket-Protocol`.
+    pub allowed_origins: Vec<String>,
+    /// 状态心跳间隔（秒），0 关闭。 / The status heartbeat interval in seconds; 0 disables it.
+    pub heartbeat_seconds: i32,
 }
 
 impl Default for ServerConfig {
@@ -381,6 +409,7 @@ impl Default for ServerConfig {
             resource_pack: None,
             hide_online_players: false,
             bug_report_link: None,
+            management: None,
             director_mode: DirectorMode::Thread,
         }
     }

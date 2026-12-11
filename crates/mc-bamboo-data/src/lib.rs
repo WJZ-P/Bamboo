@@ -33,6 +33,11 @@ pub mod villager;
 /// 官方触发器注册表（按数字 ID）及进度定义（按名字）。
 pub const ADVANCEMENTS_JSON: &str = include_str!("generated/advancements.json");
 
+/// 管理服务器（JSON-RPC）的 OpenRPC 文档，`rpc.discover` 原样返回。
+///
+/// The management server (JSON-RPC) OpenRPC document, returned as is by `rpc.discover`.
+pub const JSON_RPC_SCHEMA: &str = include_str!("generated/json_rpc_schema.json");
+
 /// 专用服务端反馈使用的英语翻译。
 ///
 /// English translations used by the dedicated server.

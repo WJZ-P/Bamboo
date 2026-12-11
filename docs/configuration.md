@@ -61,6 +61,20 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `enable-rcon` / `rcon.port` / `rcon.password` | bool / 整数 / 字符串 | `false` / `25575` / 空 | 远程控制台使用 TCP；密码为空或端口无效时关闭。命令在主控刻边界以等级 4 执行 |
 | `broadcast-rcon-to-ops` | bool | `true` | 将应广播的远程控制台命令反馈发给在线 OP，另受游戏规则 `send_command_feedback` 控制 |
 | `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
+| `management-server-enabled` / `management-server-host` / `management-server-port` | bool / 字符串 / 整数 | `false` / `localhost` / `0` | 管理服务器（JSON-RPC over WebSocket，官方 `net.minecraft.server.jsonrpc`），见下文 |
+| `management-server-secret` | 字符串 | 首次启动随机生成 | 40 个字母或数字的访问令牌；文件里为空时照官方现生成一个并写回。启动日志里显示为「已设置」 |
+| `management-server-tls-enabled` / `management-server-tls-keystore` / `management-server-tls-keystore-password` | bool / 路径 / 字符串 | `true` / 空 / 空 | TLS 用 PKCS#12 密钥库；开着 TLS 却没给密钥库时管理服务器不启动（官方是整个服务端起不来） |
+| `management-server-allowed-origins` | 逗号分隔 | 空 | 用 `Sec-WebSocket-Protocol: minecraft-v1,<令牌>` 认证时 `Origin` 必须在这张表里；用 `Authorization: Bearer <令牌>` 认证不查来源 |
+| `status-heartbeat-interval` | 整数（秒） | `0` | 大于 0 时按这个间隔给所有管理连接推 `notification/server/status` |
+
+管理服务器照官方：先认证（失败回 401 和 `{"error":"Unauthorized","message":...}`），再在路径 `/`
+升级成 WebSocket，文本帧里是 JSON-RPC 2.0；`rpc.discover` 回官方 `json-rpc-api-schema.json` 原文。
+名单、封禁、OP、在线玩家、踢人、系统消息、存档、关服、世界设置和游戏规则在主控刻边界执行，
+`max_players`、`motd`、`accept_transfers`、`hide_online_players`、`status_replies`、
+`status_heartbeat_interval` 六项是连接层的设置，就地改、写回 `server.properties`。通知包括玩家进出、
+名单增删、存档开始和完成、规则变化、开服（世界打开后）、正版登录活动（至少隔 30 秒）和关服前的
+`server/stopping`。和官方不同的地方：按 UUID 找玩家只查本次启动见过的档案（没有 Mojang 档案查询），
+在线模式下按名字也只查见过的档案。
 
 GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getTime()` 记录签发时间，却用基于 `System.nanoTime()` 的 `Util.getMillis()` 清扫，两个时间基准不同，令牌在常规运行中不会过期。Bamboo 两端都用单调时钟，让旧令牌和对应来源记录能及时释放。
 
@@ -136,10 +150,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 49 个（代码里的
-`IMPLEMENTED`），还没实现的共 **20 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 58 个（代码里的
+`IMPLEMENTED`），还没实现的共 **11 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 20 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 11 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -152,11 +166,9 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
 - **对应的功能 Bamboo 还没有**：
   `enable-code-of-conduct`（不发行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
-  `management-server-*` 八个键和 `status-heartbeat-interval`
-  （管理服务器）、`enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
+  `enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
 
-`management-server-secret` 官方是启动时随机生成的，Bamboo 不实现管理服务器，
-生成的文件里这一项是空的。键和值的转义照 Java `Properties.store`（`=`、`:`、
+键和值的转义照 Java `Properties.store`（`=`、`:`、
 `#`、`!`、反斜杠、开头的空格），读回来时按 `Properties.load` 还原，反复写回不会
 把反斜杠越堆越多。
 

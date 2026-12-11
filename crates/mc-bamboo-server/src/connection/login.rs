@@ -194,6 +194,9 @@ async fn authenticate(
     match has_joined(url, &name, &digest, ip, timeouts).await {
         Ok(profile) => {
             info!("UUID of player {} is {}", profile.name, profile.uuid);
+            if let Some(hub) = &shared.management {
+                hub.report_login_activity();
+            }
             Ok(Some(profile))
         }
         Err(AuthError::Unverified(_)) => {

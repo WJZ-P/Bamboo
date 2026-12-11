@@ -116,6 +116,9 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     let path = output_dir.join("advancements.json");
     fs::write(&path, advancements)
         .map_err(|error| format!("无法写入 {}：{error}", path.display()))?;
+    let path = output_dir.join("json_rpc_schema.json");
+    fs::write(&path, &data.json_rpc_schema)
+        .map_err(|error| format!("无法写入 {}：{error}", path.display()))?;
     write_file(output_dir, "loot.rs", &loot)?;
     write_file(output_dir, "villager.rs", &villager_file(data)?)?;
     write_file(

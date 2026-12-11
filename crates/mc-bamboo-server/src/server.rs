@@ -304,13 +304,14 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 ///
 /// Encode the server list response (vanilla `buildServerStatus`).
 fn encode_status(
-    config: &ServerConfig,
+    max_players: u32,
+    motd: &str,
     online: usize,
     sample: &[(String, Uuid)],
     enforces_secure_chat: bool,
     favicon: Option<&str>,
 ) -> Result<Arc<[u8]>, FrameError> {
-    let mut players = json!({ "max": config.max_players, "online": online });
+    let mut players = json!({ "max": max_players, "online": online });
     // `lenientOptionalFieldOf("sample", List.of())`：空样本不写。
     // `lenientOptionalFieldOf("sample", List.of())`: an empty sample is omitted.
     if !sample.is_empty() {
@@ -322,7 +323,7 @@ fn encode_status(
     let mut status = json!({
         "version": { "name": format!("Bamboo {GAME_VERSION}"), "protocol": PROTOCOL_VERSION },
         "players": players,
-        "description": { "text": config.motd },
+        "description": { "text": motd },
         "enforcesSecureChat": enforces_secure_chat,
     });
     if let Some(favicon) = favicon {
@@ -341,6 +342,15 @@ pub(crate) struct Shared {
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
     pub(crate) config: ServerConfig,
+    /// 运行中可改的连接层设置。 / Connection-layer settings that can change while running.
+    pub(crate) live: crate::live::LiveSettings,
+    /// 开了管理服务器时它的通知中心。 / The management server's hub when it is enabled.
+    pub(crate) management: Option<crate::management::Hub>,
+    /// 写盘线程的信箱，管理服务器改了设置时让它写回 `server.properties`。
+    ///
+    /// The writer thread's mailbox; the management server asks it to write changed
+    /// settings back to `server.properties`.
+    admin_messages: mpsc::Sender<AdminMessage>,
     pub(crate) responses: PreEncodedResponses,
     /// 世界线程发布出来的管理名单快照，登录准入只读这一份。
     pub(crate) admin: RwLock<Arc<AdminSnapshot>>,
@@ -480,9 +490,10 @@ impl Shared {
     /// 服务器列表就会一直显示错的人数，直到下一次有人进出。
     fn refresh_status(&self, players: &HashMap<Uuid, OnlinePlayer>) {
         let enforced = enforces_secure_chat(&self.config, &self.profile_keys);
-        let (online, sample) = status_sample(players, self.config.hide_online_players);
+        let (online, sample) = status_sample(players, self.live.hide_online_players());
         match encode_status(
-            &self.config,
+            self.live.max_players(),
+            &self.live.motd(),
             online,
             &sample,
             enforced,
@@ -525,7 +536,7 @@ impl Shared {
         if let Some(existing) = players.get(&uuid) {
             return Err(AddPlayerError::Duplicate(existing.signals()));
         }
-        if players.len() >= self.config.max_players as usize && !player.bypasses_player_limit {
+        if players.len() >= self.live.max_players() as usize && !player.bypasses_player_limit {
             return Err(AddPlayerError::Full);
         }
         players.insert(uuid, player.clone());
@@ -553,6 +564,65 @@ impl Shared {
             self.status.write().expect("状态缓存的锁不应该中毒").built = None;
         }
         removed
+    }
+
+    /// 订阅玩家进出事件。 / Subscribe to player join and leave events.
+    pub(crate) fn subscribe_events(&self) -> broadcast::Receiver<ServerEvent> {
+        self.events.subscribe()
+    }
+
+    /// 世界打开了没有（见 [`ServerHandle::world_opened`]）。
+    ///
+    /// Whether the world has opened (see [`ServerHandle::world_opened`]).
+    pub(crate) fn world_is_ready(&self) -> bool {
+        self.config.world_dir.is_none()
+            || self
+                .configuration_ready
+                .get()
+                .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    /// 等世界打开。 / Wait until the world has opened.
+    pub(crate) async fn world_ready(&self) {
+        if self.config.world_dir.is_none() {
+            return;
+        }
+        let ready = self
+            .configuration_ready
+            .get_or_init(CancellationToken::new)
+            .clone();
+        ready.cancelled().await;
+    }
+
+    /// 进完服的玩家，按进服先后。 / Joined players in join order.
+    pub(crate) fn joined_profiles(&self) -> Vec<(Uuid, String)> {
+        let players = self.players.lock().expect("玩家表锁不应中毒");
+        let mut joined: Vec<_> = players
+            .iter()
+            .filter_map(|(uuid, player)| Some((player.joined?, *uuid, player.info.name.clone())))
+            .collect();
+        drop(players);
+        joined.sort_unstable_by_key(|entry| entry.0);
+        joined
+            .into_iter()
+            .map(|(_, uuid, name)| (uuid, name))
+            .collect()
+    }
+
+    /// 让写盘线程把一项设置写回 `server.properties`。
+    ///
+    /// Ask the writer thread to write one setting back to `server.properties`.
+    pub(crate) fn store_property(&self, key: &'static str, value: String) {
+        let _ = self
+            .admin_messages
+            .send(AdminMessage::StoreProperty { key, value });
+    }
+
+    /// 服务器列表的设置变了，下次请求时重建。
+    ///
+    /// A server list setting changed; rebuild on the next request.
+    pub(crate) fn invalidate_status(&self) {
+        self.status.write().expect("状态缓存的锁不应该中毒").built = None;
     }
 
     pub(crate) fn publish(&self, event: ServerEvent) {
@@ -698,7 +768,14 @@ impl Server {
         let favicon = server_icon
             .as_deref()
             .map(|icon| format!("data:image/png;base64,{}", STANDARD.encode(icon)));
-        let status = encode_status(&config, 0, &[], false, favicon.as_deref())?;
+        let status = encode_status(
+            config.max_players,
+            &config.motd,
+            0,
+            &[],
+            false,
+            favicon.as_deref(),
+        )?;
         let (events, _) = broadcast::channel(EVENT_BUFFER_LEN);
         let (inbox_sender, inbox) = mc_bamboo_game::inbound_channel();
         let keypair = config.online_mode.then(ServerKeyPair::generate);
@@ -722,6 +799,9 @@ impl Server {
             network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
             rate_registrations,
+            live: crate::live::LiveSettings::new(&config),
+            management: config.management.clone().map(crate::management::Hub::new),
+            admin_messages: messages.clone(),
             config,
             responses,
             admin: RwLock::new(Arc::new(snapshot.clone())),
@@ -743,6 +823,7 @@ impl Server {
             plugins: report,
             dev_restart: std::sync::atomic::AtomicBool::new(false),
         });
+        let management = shared.management.is_some();
         Ok(Self {
             plugins,
             listener,
@@ -752,7 +833,7 @@ impl Server {
             admin: AdminInit {
                 snapshot,
                 messages: Some(messages),
-                management: false,
+                management,
             },
             message_receiver,
             inbox_sender,
@@ -955,6 +1036,9 @@ impl Server {
             && let Ok(address) = listener.local_addr()
         {
             crate::query::start(address, shared.clone(), &tasks, cancel.clone()).await;
+        }
+        if shared.management.is_some() {
+            crate::management::start(shared.clone(), &tasks, cancel.clone()).await;
         }
         let world_stopped = CancellationToken::new();
         tokio::pin!(shutdown);
@@ -1232,9 +1316,14 @@ fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inb
             while let Ok(message) = receiver.recv() {
                 match message {
                     AdminMessage::Update(update) => {
-                        *shared.admin.write().expect("管理名单的锁不应该中毒") =
-                            Arc::new(update.snapshot.clone());
+                        let previous = std::mem::replace(
+                            &mut *shared.admin.write().expect("管理名单的锁不应该中毒"),
+                            Arc::new(update.snapshot.clone()),
+                        );
                         shared.lists.save(&update.snapshot, update.changes);
+                        if let Some(hub) = &shared.management {
+                            hub.lists_changed(&previous, &update.snapshot);
+                        }
                     }
                     AdminMessage::ReloadWhitelist => {
                         let entries = shared.lists.load_whitelist();
@@ -1243,7 +1332,11 @@ fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inb
                     AdminMessage::StoreProperty { key, value } => {
                         store_property(&shared.config, key, &value);
                     }
-                    AdminMessage::Notify(_) => {}
+                    AdminMessage::Notify(event) => {
+                        if let Some(hub) = &shared.management {
+                            hub.event(&event);
+                        }
+                    }
                 }
             }
         })

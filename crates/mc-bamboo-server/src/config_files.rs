@@ -174,6 +174,15 @@ const IMPLEMENTED: &[&str] = &[
     "resource-pack-sha1",
     "hide-online-players",
     "bug-report-link",
+    "management-server-enabled",
+    "management-server-host",
+    "management-server-port",
+    "management-server-secret",
+    "management-server-tls-enabled",
+    "management-server-tls-keystore",
+    "management-server-tls-keystore-password",
+    "management-server-allowed-origins",
+    "status-heartbeat-interval",
 ];
 
 /// 启动日志里按写回原文比较默认值的官方键（见 [`ConfigFiles::non_defaults`]）。
@@ -215,6 +224,15 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "resource-pack-sha1",
     "hide-online-players",
     "bug-report-link",
+    "management-server-enabled",
+    "management-server-host",
+    "management-server-port",
+    "management-server-secret",
+    "management-server-tls-enabled",
+    "management-server-tls-keystore",
+    "management-server-tls-keystore-password",
+    "management-server-allowed-origins",
+    "status-heartbeat-interval",
 ];
 
 /// `bamboo.toml` 里写出来、界面和文档里列出的项：开服的人看得懂、可能要改的那几项。
@@ -1338,6 +1356,29 @@ pub struct OfficialConfig {
     ///
     /// `bug-report-link`: the pause menu "report bug" link; only http / https.
     pub bug_report_link: String,
+    /// `management-server-enabled`：开管理服务器（JSON-RPC）。
+    ///
+    /// `management-server-enabled`: run the management server (JSON-RPC).
+    pub management_server_enabled: bool,
+    /// `management-server-host`。
+    pub management_server_host: String,
+    /// `management-server-port`。
+    pub management_server_port: i32,
+    /// `management-server-secret`：键不在文件里时官方现生成一个再写回。
+    ///
+    /// `management-server-secret`: vanilla generates one and writes it back when the key
+    /// is missing from the file.
+    pub management_server_secret: String,
+    /// `management-server-tls-enabled`。
+    pub management_server_tls_enabled: bool,
+    /// `management-server-tls-keystore`。
+    pub management_server_tls_keystore: String,
+    /// `management-server-tls-keystore-password`。
+    pub management_server_tls_keystore_password: String,
+    /// `management-server-allowed-origins`：逗号分隔。 / Comma separated.
+    pub management_server_allowed_origins: String,
+    /// `status-heartbeat-interval`：秒，0 关闭。 / Seconds; 0 disables it.
+    pub status_heartbeat_interval: i32,
     /// 未实现或未知的键，按读入顺序保存原文，写回时原样输出。
     passthrough: Vec<(String, String)>,
 }
@@ -1406,6 +1447,18 @@ impl Default for OfficialConfig {
             resource_pack_sha1: get("resource-pack-sha1").to_owned(),
             hide_online_players: parse_bool(get("hide-online-players")),
             bug_report_link: get("bug-report-link").to_owned(),
+            management_server_enabled: parse_bool(get("management-server-enabled")),
+            management_server_host: get("management-server-host").to_owned(),
+            management_server_port: get("management-server-port").parse().unwrap_or(0),
+            // 官方的缺省值是现生成的密钥，见 [`generate_management_secret`]。
+            // Vanilla's default is a freshly generated key; see [`generate_management_secret`].
+            management_server_secret: String::new(),
+            management_server_tls_enabled: parse_bool(get("management-server-tls-enabled")),
+            management_server_tls_keystore: get("management-server-tls-keystore").to_owned(),
+            management_server_tls_keystore_password: get("management-server-tls-keystore-password")
+                .to_owned(),
+            management_server_allowed_origins: get("management-server-allowed-origins").to_owned(),
+            status_heartbeat_interval: get("status-heartbeat-interval").parse().unwrap_or(0),
             passthrough,
         }
     }
@@ -1479,6 +1532,19 @@ impl OfficialConfig {
                 "resource-pack-sha1" => self.resource_pack_sha1.clone(),
                 "hide-online-players" => self.hide_online_players.to_string(),
                 "bug-report-link" => self.bug_report_link.clone(),
+                "management-server-enabled" => self.management_server_enabled.to_string(),
+                "management-server-host" => self.management_server_host.clone(),
+                "management-server-port" => self.management_server_port.to_string(),
+                "management-server-secret" => self.management_server_secret.clone(),
+                "management-server-tls-enabled" => self.management_server_tls_enabled.to_string(),
+                "management-server-tls-keystore" => self.management_server_tls_keystore.clone(),
+                "management-server-tls-keystore-password" => {
+                    self.management_server_tls_keystore_password.clone()
+                }
+                "management-server-allowed-origins" => {
+                    self.management_server_allowed_origins.clone()
+                }
+                "status-heartbeat-interval" => self.status_heartbeat_interval.to_string(),
                 _ => continue,
             };
             out.push(((*key).to_owned(), value));
@@ -1603,8 +1669,34 @@ impl OfficialConfig {
                 "resource-pack-sha1" => config.resource_pack_sha1 = value,
                 "hide-online-players" => config.hide_online_players = parse_bool(&value),
                 "bug-report-link" => config.bug_report_link = value,
+                "management-server-enabled" => {
+                    config.management_server_enabled = parse_bool(&value);
+                }
+                "management-server-host" => config.management_server_host = value,
+                "management-server-port" => {
+                    config.management_server_port =
+                        parse_i32(&value, "management-server-port", file, 0);
+                }
+                "management-server-secret" => config.management_server_secret = value,
+                "management-server-tls-enabled" => {
+                    config.management_server_tls_enabled = parse_bool(&value);
+                }
+                "management-server-tls-keystore" => config.management_server_tls_keystore = value,
+                "management-server-tls-keystore-password" => {
+                    config.management_server_tls_keystore_password = value;
+                }
+                "management-server-allowed-origins" => {
+                    config.management_server_allowed_origins = value;
+                }
+                "status-heartbeat-interval" => {
+                    config.status_heartbeat_interval =
+                        parse_i32(&value, "status-heartbeat-interval", file, 0);
+                }
                 _ => unreachable!("IMPLEMENTED 和 match 必须同步"),
             }
+        }
+        if !seen.contains("management-server-secret") {
+            config.management_server_secret = generate_management_secret();
         }
         // 官方第一次启动会把所有缺省键写回文件，缺的键也补上默认值。
         for (key, value) in OFFICIAL_DEFAULTS {
@@ -1669,6 +1761,40 @@ impl OfficialConfig {
         config.resource_pack = self.resource_pack_info();
         config.hide_online_players = self.hide_online_players;
         config.bug_report_link = bug_report_link(&self.bug_report_link);
+        config.management = self.management_settings(directory);
+    }
+
+    /// 官方 `JsonRpc.create` 读的那组键。没开管理服务器时是 `None`；端口超出 `u16` 时按 0。
+    ///
+    /// The keys vanilla `JsonRpc.create` reads; `None` with the management server off. A
+    /// port outside `u16` binds 0.
+    fn management_settings(&self, directory: &Path) -> Option<crate::ManagementSettings> {
+        if !self.management_server_enabled {
+            return None;
+        }
+        let tls = self.management_server_tls_enabled.then(|| {
+            let keystore = &self.management_server_tls_keystore;
+            let path = if keystore.is_empty() {
+                std::path::PathBuf::new()
+            } else {
+                directory.join(keystore)
+            };
+            (path, self.management_server_tls_keystore_password.clone())
+        });
+        Some(crate::ManagementSettings {
+            host: self.management_server_host.clone(),
+            port: u16::try_from(self.management_server_port).unwrap_or(0),
+            secret: self.management_server_secret.clone(),
+            tls,
+            // `Sets.newHashSet(origins.split(","))`：不去空白。
+            // `Sets.newHashSet(origins.split(","))`: no trimming.
+            allowed_origins: self
+                .management_server_allowed_origins
+                .split(',')
+                .map(str::to_owned)
+                .collect(),
+            heartbeat_seconds: self.status_heartbeat_interval,
+        })
     }
 
     /// 官方 `DedicatedServerProperties.getServerPackInfo`：地址为空不推送；`resource-pack-sha1`
@@ -1884,6 +2010,18 @@ fn parse_u8(value: &str, key: &str, file: &Path, default: u8) -> u8 {
         warn!(key, original = value, file = %file.display(), used = default, "invalid server.properties value, using default");
         default
     })
+}
+
+/// 官方 `SecurityConfig.generateSecretKey`：40 个大小写字母和数字。
+///
+/// Vanilla `SecurityConfig.generateSecretKey`: 40 letters and digits.
+fn generate_management_secret() -> String {
+    use rand::Rng;
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng = rand::rngs::OsRng;
+    (0..40)
+        .map(|_| char::from(ALPHABET[rng.gen_range(0..ALPHABET.len())]))
+        .collect()
 }
 
 fn parse_i32(value: &str, key: &str, file: &Path, default: i32) -> i32 {
@@ -2117,7 +2255,12 @@ impl ConfigFiles {
         for (key, value) in self.official.entries() {
             let late = LATE_OFFICIAL_KEYS.contains(&key.as_str());
             if late && !default_entries.contains(&(key.clone(), value.clone())) {
-                let shown = if key == "rcon.password" {
+                let shown = if matches!(
+                    key.as_str(),
+                    "rcon.password"
+                        | "management-server-secret"
+                        | "management-server-tls-keystore-password"
+                ) {
                     "已设置"
                 } else {
                     &value
@@ -2193,7 +2336,10 @@ pub fn read(directory: &Path) -> io::Result<ConfigFiles> {
 fn read_official(path: &Path) -> io::Result<OfficialConfig> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(OfficialConfig::from_properties(&text, path)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(OfficialConfig::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(OfficialConfig {
+            management_server_secret: generate_management_secret(),
+            ..OfficialConfig::default()
+        }),
         Err(error) => {
             warn!(file = %path.display(), %error, "cannot read server.properties, using official defaults");
             Ok(OfficialConfig::default())
@@ -2367,7 +2513,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 20);
+        assert_eq!(defaults.official.passthrough.len(), 11);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2418,10 +2564,23 @@ mod tests {
     fn first_start_writes_both_files_with_all_defaults() {
         let dir = Temp::new();
         let files = load_or_create(dir.path(), true).unwrap();
-        assert_eq!(files, ConfigFiles::default());
+        // 官方第一次启动现生成管理服务器的密钥：40 个字母或数字。
+        // Vanilla generates the management server secret on first start: 40 letters or digits.
+        let secret = &files.official.management_server_secret;
+        assert!(secret.len() == 40 && secret.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let mut expected = ConfigFiles::default();
+        expected
+            .official
+            .management_server_secret
+            .clone_from(secret);
+        assert_eq!(files, expected);
         let properties = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
         assert!(properties.starts_with("#Minecraft server properties\n"));
+        assert!(properties.contains(&format!("management-server-secret={secret}\n")));
         for (key, value) in OFFICIAL_DEFAULTS {
+            if *key == "management-server-secret" {
+                continue;
+            }
             assert!(
                 properties.contains(&format!("{}={}\n", escape_key(key), escape_value(value))),
                 "missing {key} in {properties}"
@@ -2616,7 +2775,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 20);
+        assert_eq!(loaded.unsupported_keys().len(), 11);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -3072,6 +3231,7 @@ mod tests {
         let mut files = ConfigFiles::default();
         files.bamboo.forwarding_secret = "supersecret".to_owned();
         files.official.rcon_password = "supersecret".to_owned();
+        files.official.management_server_secret = "supersecret".to_owned();
         let changed = files.non_defaults();
         assert!(
             changed
@@ -3079,7 +3239,40 @@ mod tests {
                 .any(|line| line == "forwarding_secret=已设置")
         );
         assert!(changed.contains(&"rcon.password=已设置".to_owned()));
+        assert!(changed.contains(&"management-server-secret=已设置".to_owned()));
         assert!(!changed.iter().any(|line| line.contains("supersecret")));
+    }
+
+    #[test]
+    fn management_keys_reach_the_server_config_like_vanilla() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "management-server-enabled=true\nmanagement-server-host=0.0.0.0\nmanagement-server-port=25585\nmanagement-server-tls-enabled=false\nmanagement-server-allowed-origins=http\\://a,http\\://b\nstatus-heartbeat-interval=30\n",
+        )
+        .unwrap();
+        let files = read(dir.path()).unwrap();
+        // 文件里没有密钥：照官方现生成一个。
+        // No secret in the file: generate one as vanilla does.
+        assert_eq!(files.official.management_server_secret.len(), 40);
+        let mut config = ServerConfig::default();
+        files.official.apply_to(&mut config, dir.path());
+        assert_eq!(
+            config.management,
+            Some(crate::ManagementSettings {
+                host: "0.0.0.0".into(),
+                port: 25585,
+                secret: files.official.management_server_secret.clone(),
+                tls: None,
+                allowed_origins: vec!["http://a".into(), "http://b".into()],
+                heartbeat_seconds: 30,
+            })
+        );
+        let mut off = files.official.clone();
+        off.management_server_enabled = false;
+        let mut config = ServerConfig::default();
+        off.apply_to(&mut config, dir.path());
+        assert_eq!(config.management, None);
     }
 
     /// 反复写回不能把未实现键里的转义一层层堆起来。

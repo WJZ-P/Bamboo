@@ -1802,6 +1802,10 @@ pub struct VersionData {
     pub builtin_registries: BTreeMap<String, Vec<String>>,
     /// 连接状态 → 方向 → 包名 → ID。
     pub packets: BTreeMap<String, PacketReport>,
+    /// 管理服务器的 OpenRPC 文档（报告 `json-rpc-api-schema.json` 原文）。
+    ///
+    /// The management server's OpenRPC document (the `json-rpc-api-schema.json` report).
+    pub json_rpc_schema: String,
     /// 进度定义原文，按完整标识符排列。
     /// Raw advancement definitions keyed by namespaced identifier.
     pub advancements: BTreeMap<String, String>,
@@ -1900,6 +1904,9 @@ fn read_version_data(
     extracted.biomes = read_json(&biomes_path)?;
     let reports = work_dir.join(GENERATED_DIR).join("reports");
     let packets = read_packet_report(&reports.join("packets.json"))?;
+    let schema_path = reports.join("json-rpc-api-schema.json");
+    let json_rpc_schema = fs::read_to_string(&schema_path)
+        .map_err(|error| format!("无法读取 {}：{error}", schema_path.display()))?;
     let builtin_registries = read_registry_report(&reports.join("registries.json"))?;
     let biome_names = extracted
         .synced_registries
@@ -1960,6 +1967,7 @@ fn read_version_data(
         attribute_defaults: extracted.attribute_defaults,
         builtin_registries,
         packets,
+        json_rpc_schema,
         timelines: extracted.timelines,
         trade_sets: extracted.trade_sets,
         villager_trades: extracted.villager_trades,
