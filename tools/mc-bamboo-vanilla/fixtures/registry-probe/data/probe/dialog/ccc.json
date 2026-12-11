@@ -1,0 +1,1 @@
+{"type":"minecraft:dialog_list","title":"Inline","dialogs":["probe:aaa",{"type":"minecraft:notice","title":"Inner"}]}

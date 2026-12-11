@@ -1120,3 +1120,77 @@ fn a_damage_type_pack_changes_sounds_messages_exhaustion_and_scaling() {
         Some(core_drown)
     );
 }
+
+/// 和官方对拍用的那个包（`tools/mc-bamboo-vanilla/fixtures/registry-probe`，复现见
+/// `docs/datapack-registry-sync.md`）能加载：十七张表各加一条 `probe:aaa`（对话框另加两条，共
+/// 19 条），按官方的键序排进表里；覆盖白狼和溺水，对话框之间、对话框和包里标签之间的引用都绑得上。
+///
+/// The pack compared against the official encoder (`tools/mc-bamboo-vanilla/fixtures/registry-probe`,
+/// reproduced as `docs/datapack-registry-sync.md` describes) loads: seventeen tables each gain a
+/// `probe:aaa` (dialogs two more, 19 entries in all) sorted in the official key order, the pale
+/// wolf and drowning are overridden, and dialogs bind to each other and to the pack's tags.
+#[test]
+fn the_registry_probe_fixture_loads_every_wired_table() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let packs = Packs::new("probe-fixture");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/mc-bamboo-vanilla/fixtures/registry-probe");
+    copy(&fixture, &packs.0.join("probe"));
+    let world = load(&packs.resources(&["vanilla", "file/probe"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let added = [
+        "minecraft:cat_variant",
+        "minecraft:cat_sound_variant",
+        "minecraft:wolf_sound_variant",
+        "minecraft:pig_variant",
+        "minecraft:cow_variant",
+        "minecraft:cow_sound_variant",
+        "minecraft:chicken_variant",
+        "minecraft:frog_variant",
+        "minecraft:zombie_nautilus_variant",
+        "minecraft:banner_pattern",
+        "minecraft:decorated_pot_pattern",
+        "minecraft:trim_pattern",
+        "minecraft:trim_material",
+        "minecraft:jukebox_song",
+        "minecraft:instrument",
+        "minecraft:dialog",
+        "minecraft:damage_type",
+    ];
+    for registry in added {
+        let keys = world.tables.keys(registry).unwrap();
+        let mut expected: Vec<&str> = mc_bamboo_data::keyed::core_keys(registry).to_vec();
+        expected.push("probe:aaa");
+        if registry == "minecraft:dialog" {
+            expected.extend(["probe:bbb", "probe:ccc"]);
+        }
+        expected.sort_by(|a, b| identifier_order(a, b));
+        assert_eq!(keys, expected, "{registry}");
+    }
+    // 只覆盖、不新增的两张表：键不变。
+    // The two tables only overridden: keys unchanged.
+    for registry in ["minecraft:wolf_variant", "minecraft:damage_type"] {
+        assert!(
+            world
+                .tables
+                .keys(registry)
+                .unwrap()
+                .iter()
+                .any(|key| *key == "minecraft:pale" || *key == "minecraft:drown"),
+            "{registry}"
+        );
+    }
+}

@@ -140,3 +140,9 @@ REGISTRY_CAPTURE_WORLD=<世界目录> REGISTRY_CAPTURE_OUT=<帧目录> \
 ```
 
 随后对同一个帧目录运行 `check`，包选择与世界启用的一致。
+
+### 变种、按键表和伤害类型的验收
+
+`tools/mc-bamboo-vanilla/fixtures/registry-probe` 是一个覆盖其余 20 张接入表的包：十七张表各加一条 `probe:aaa`（对话框另加 `probe:bbb` 引用包里的 `#probe:mine`、`probe:ccc` 带一个内联对话框），覆盖 `minecraft:pale` 狼和 `minecraft:drown` 伤害，并往 `#minecraft:quick_actions`、`#minecraft:goat_horns`、`#minecraft:no_item_required` 里加新条目。花色带结构、月相和群系三种生成条件，猫的叫声里有带和不带 `range` 的内联音效，唱片的音效是内联的，纹饰材料带 `override_armor_assets`，伤害类型带非缺省的 `effects` 和 `death_message_type`。
+
+把这个目录拷成世界的 `datapacks/probe`，按上面的步骤抓帧，再以 `check <datapacks> <帧目录> vanilla file/probe` 运行官方程序。2026-12-11 的一轮结果：两种回执都是 33 帧、32 张表、451 条（比核心多 19 条），确认回执里 21 条带 NBT。精确回执只有 `update_tags` 有原始字节差异，空回执只有 `worldgen/biome`、`dimension_type`、`timeline`、`update_tags`，和无包时相同；规范化后 0 差异。改坏一次：把内联音效的 `range` 多写 1，在 `cat_sound_variant` 帧的第 84 字节检出，退出码 1。单元测试 `the_registry_probe_fixture_loads_every_wired_table` 守着这个包能加载、条目按官方键序排列。

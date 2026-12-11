@@ -1,0 +1,1 @@
+{"description": {"color": "#123456", "translate": "trim_material.probe.aaa"}, "palette_id": "probe:trim/aaa", "override_armor_assets": {"minecraft:iron": "probe:trim/aaa_darker"}}
