@@ -136,12 +136,51 @@ pub(crate) fn spawn_throw(region: &mut Region, id: PlayerId, stack: ItemStack) {
     spawn_thrown(region, id, stack, false);
 }
 
+/// `/give` 的两种掉落（`GiveCommand.giveItem`，都是 `createItemStackToDrop(stack, false, false)`）：
+/// 放不下的那部分 `setNoPickUpDelay` 并只让这名玩家捡（`setTarget`）；全放进去时扔一个
+/// `makeFakeItem` 的假物品（永远捡不起来，`age` 5999，下一刻就消失），只给客户端看个样子。
+///
+/// The two `/give` drops (`GiveCommand.giveItem`, both `createItemStackToDrop(stack, false,
+/// false)`): the part that did not fit gets `setNoPickUpDelay` and only this player may pick it
+/// up (`setTarget`); when everything fit, a `makeFakeItem` dummy (never pickable, `age` 5999,
+/// gone next tick) is thrown just for the client to see.
+pub(crate) fn spawn_give_drop(region: &mut Region, id: PlayerId, stack: ItemStack, fake: bool) {
+    let Some(target) = region
+        .players
+        .get(&id)
+        .map(|player| *player.uuid.as_bytes())
+    else {
+        return;
+    };
+    spawn_thrown_with(region, id, stack, false, &mut |item| {
+        if fake {
+            // `ItemEntity.makeFakeItem`：`setNeverPickUp()`、`age = 5999`。
+            // `ItemEntity.makeFakeItem`: `setNeverPickUp()`, `age = 5999`.
+            item.set_pickup_delay(32767);
+            item.age = 5999;
+        } else {
+            item.set_pickup_delay(0);
+            item.target = Some(target);
+        }
+    });
+}
+
 /// `LivingEntity.createItemStackToDrop(stack, false, thrownFromHand)`：亲手扔出的才
 /// `setThrower(this)`。
 ///
 /// `LivingEntity.createItemStackToDrop(stack, false, thrownFromHand)`: only a hand throw
 /// runs `setThrower(this)`.
 fn spawn_thrown(region: &mut Region, id: PlayerId, stack: ItemStack, from_hand: bool) {
+    spawn_thrown_with(region, id, stack, from_hand, &mut |_| {});
+}
+
+fn spawn_thrown_with(
+    region: &mut Region,
+    id: PlayerId,
+    stack: ItemStack,
+    from_hand: bool,
+    adjust: &mut dyn FnMut(&mut mc_bamboo_blocks::entity::GroundItem),
+) {
     if stack.is_empty() {
         return;
     }
@@ -164,6 +203,11 @@ fn spawn_thrown(region: &mut Region, id: PlayerId, stack: ItemStack, from_hand: 
     let entity_id = world.spawn_entity(thrown);
     world.with_entity_mut(entity_id, &mut |entity| {
         mc_bamboo_blocks::entity::set_throw_velocity(entity, delta);
+        // 调用方在 `createItemStackToDrop` 之后改的（`/give` 的拾取延迟和目标）。
+        // What the caller changes after `createItemStackToDrop` (`/give`'s delay and target).
+        if let mc_bamboo_blocks::entity::EntityKind::Item(ground) = &mut entity.kind {
+            adjust(ground);
+        }
     });
 }
 

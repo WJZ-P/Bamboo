@@ -48,27 +48,30 @@ pub(crate) fn give(
     }
     let mut names = Vec::new();
     for target in &targets {
-        let creative = region.players.get(target).is_some_and(|player| {
-            player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative
-        });
-        let Some(player) = region.players.get_mut(target) else {
+        let region = region.region_of(select::Target::Player(*target));
+        let Some(player) = region.players.get(target) else {
             continue;
         };
+        let creative = player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative;
+        names.push(player.name.clone());
         let mut remaining = count;
         while remaining > 0 {
             let size = remaining.min(stack_limit);
             remaining -= size;
-            // 创造模式装不下就按官方清掉。`Inventory.add` 不生成物品实体，也不碰 `level.random`。
-            //
-            // Creative leftovers are discarded as vanilla does. `Inventory.add` spawns no
-            // item entity and does not touch `level.random`.
             let mut stack = template.clone();
             stack.count = size;
-            let _ = player.inventory.add(stack, creative);
+            let Some(player) = region.players.get_mut(target) else {
+                break;
+            };
+            // 官方 `Inventory.add`：创造模式装不下的清成空堆、算放进去了。
+            // Vanilla `Inventory.add`: in creative a leftover is emptied and counts as added.
+            let (left, added) = player.inventory.receive_with_add_result(stack, creative);
+            if !added || !left.is_empty() {
+                crate::drops::spawn_give_drop(region, *target, left, false);
+                continue;
+            }
+            give_success_effects(region, *target, &template);
         }
-        names.push(player.name.clone());
-    }
-    for target in &targets {
         send_slots(region, *target);
     }
     let message = if names.len() == 1 {
@@ -95,6 +98,28 @@ pub(crate) fn give(
     // Official `giveItem` tracks each player once and returns the player count.
     feedback::set_count(targets.len());
     Ok(())
+}
+
+/// `/give` 全放进去时：扔一个只给客户端看的假物品，再在玩家位置放 `entity.item.pickup`
+/// （音量 0.2，音高用玩家自己的随机源 `((a - b) * 0.7 + 1) * 2`）。
+///
+/// When `/give` fit everything: throw a dummy item just for the client, then play
+/// `entity.item.pickup` at the player (volume 0.2, pitch from the player's own random as
+/// `((a - b) * 0.7 + 1) * 2`).
+fn give_success_effects(region: &mut Region, id: PlayerId, template: &ItemStack) {
+    crate::drops::spawn_give_drop(region, id, template.clone(), true);
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let position = player.position();
+    let pitch = ((player.random.next_float() - player.random.next_float()) * 0.7 + 1.0) * 2.0;
+    crate::player_weapon::play_sound(
+        region,
+        Some(position),
+        "minecraft:entity.item.pickup",
+        0.2,
+        pitch,
+    );
 }
 
 pub(crate) fn clear(
@@ -288,6 +313,8 @@ mod tests {
     use mc_bamboo_data::items;
     use mc_bamboo_protocol::item::ItemStack;
 
+    use mc_bamboo_protocol::packet::ClientboundPacket;
+
     use crate::command::test_support::Scene;
 
     fn carried(scene: &Scene) -> ItemStack {
@@ -296,6 +323,83 @@ mod tests {
             || scene.region.players[&id].inventory_cursor.carried().clone(),
             |menu| menu.carried().clone(),
         )
+    }
+
+    fn ground_items(scene: &Scene) -> Vec<mc_bamboo_blocks::entity::GroundItem> {
+        scene
+            .region
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                mc_bamboo_blocks::entity::EntityKind::Item(ground) => Some(ground.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 官方 `GiveCommand.giveItem`：每一堆放得进去就扔一个假物品（捡不起来、`age` 5999）并在
+    /// 玩家处放 `entity.item.pickup`；生存模式放不下的那部分掉在脚下，立刻能捡、只给这名
+    /// 玩家捡。创造模式放不下的照 `Inventory.add` 清掉，也按「放进去了」处理。
+    ///
+    /// Vanilla `GiveCommand.giveItem`: each stack that fits throws a dummy item (unpickable,
+    /// `age` 5999) and plays `entity.item.pickup` at the player; in survival the part that
+    /// does not fit drops at once, pickable immediately and only by this player. In creative
+    /// `Inventory.add` empties the leftover, which counts as added.
+    #[test]
+    fn give_drops_what_does_not_fit_and_shows_a_dummy_for_the_rest() {
+        let mut scene = Scene::new(&[("Kitten", 2)]);
+        scene.run("gamemode survival");
+        let (messages, result) = scene.run("give @s diamond 3");
+        assert_eq!(result, Some(1), "{messages:?}");
+        let sounds = scene
+            .packets(0, mc_bamboo_protocol::packet::play::Sound::ID)
+            .count();
+        assert_eq!(sounds, 1);
+        let fake = ground_items(&scene);
+        assert_eq!(fake.len(), 1);
+        assert_eq!(
+            (fake[0].stack.item, fake[0].stack.count),
+            (items::DIAMOND, 1)
+        );
+        assert_eq!((fake[0].pickup_delay, fake[0].age), (32767, 5999));
+
+        scene.run("give @s stone 2304");
+        let (messages, result) = scene.run("give @s dirt 70");
+        assert_eq!(result, Some(1), "{messages:?}");
+        assert_eq!(
+            scene
+                .packets(0, mc_bamboo_protocol::packet::play::Sound::ID)
+                .count(),
+            0
+        );
+        let uuid = *scene.region.players[&scene.id(0)].uuid.as_bytes();
+        let dropped: Vec<_> = ground_items(&scene)
+            .into_iter()
+            .filter(|item| item.stack.item == items::DIRT)
+            .collect();
+        assert_eq!(
+            dropped
+                .iter()
+                .map(|item| item.stack.count)
+                .collect::<Vec<_>>(),
+            [64, 6]
+        );
+        assert!(
+            dropped
+                .iter()
+                .all(|item| item.pickup_delay == 0 && item.target == Some(uuid))
+        );
+
+        scene.run("gamemode creative");
+        let before = ground_items(&scene).len();
+        scene.run("give @s dirt 5");
+        let after = ground_items(&scene);
+        assert_eq!(after.len(), before + 1);
+        assert!(
+            after
+                .iter()
+                .any(|item| item.stack.item == items::DIRT && item.age == 5999)
+        );
     }
 
     /// 官方 `Inventory.clearOrCountMatchingItems` 最后数光标上的物品：`maxCount` 为 0 时只数，
