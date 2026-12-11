@@ -86,17 +86,21 @@ pub(crate) fn unpack_vehicle(region: &mut Region, target: Target, ids: &[i32]) {
     let Target::World(uid) = target else {
         return;
     };
-    let size = region.entities.get(uid).map_or(0, |entity| match &entity.kind {
-        EntityKind::Boat(boat) => boat
-            .chest
-            .as_ref()
-            .filter(|chest| chest.loot_table.is_some())
-            .map_or(0, |chest| chest.items.len()),
-        EntityKind::Minecart(cart) if cart.is_container() && cart.loot_table.is_some() => {
-            cart.items.len()
-        }
-        _ => 0,
-    });
+    let size = region
+        .entities
+        .row_of(uid)
+        .and_then(|index| region.entities.row_at(index))
+        .map_or(0, |row| match &row.state.kind {
+            KindState::Boat(boat) => boat
+                .chest
+                .as_ref()
+                .filter(|chest| chest.loot_table.is_some())
+                .map_or(0, |chest| chest.items.len()),
+            KindState::Minecart(cart) if cart.is_container() && cart.loot_table.is_some() => {
+                cart.items.len()
+            }
+            _ => 0,
+        });
     if ids
         .iter()
         .any(|&id| usize::try_from(id).is_ok_and(|id| id < size))
