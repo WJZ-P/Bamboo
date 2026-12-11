@@ -399,12 +399,17 @@ pub fn set_cube_mob_health(mob: &mut Mob, size: i32) {
 /// The sulfur-cube override of `AbstractCubeMob.setSize`: health is `4 * size`
 /// while speed and attack damage keep the parent formulas.
 pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) {
-    // 生成、分裂、读档走这里，实体还没进过水；读档数据改大小时在水里掷中的溅水只取数、不放。
-    // 放溅水的只有长大那条路（[`resize`]）。
-    // Spawning, splitting and loading come here before the entity has touched water; a splash
-    // rolled while loaded data resizes a mob in water is drawn but not played. Only growing up
-    // ([`resize`]) plays one.
-    let _ = resize(me, mob, size, update_health);
+    // 生成、分裂、读档时实体还没进过水，不取数；`/data` 改一只在水里的实体的大小时，掷中的
+    // 溅水照 `doWaterSplashEffect` 放声音（粒子是 `addParticle`，服务端不发）。这条路没有
+    // 实体上下文，`SPLASH` 游戏事件不发，和没有上下文的长大一样。
+    // Spawning, splitting and loading happen before the entity has touched water, so nothing
+    // is drawn; when `/data` resizes a mob in water, a rolled splash plays its sound as
+    // `doWaterSplashEffect` does (the particles are `addParticle`, never sent by a server).
+    // With no entity context here the `SPLASH` game event is not posted, as for growing up
+    // without one.
+    if let Some(splash) = resize(me, mob, size, update_health) {
+        super::motion::play_mob_splash_sound(me, mob, splash);
+    }
 }
 
 /// [`set_size`]，返回在水里掷中的溅水。 / [`set_size`], returning the splash rolled in water.

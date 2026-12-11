@@ -194,12 +194,17 @@ pub(crate) fn constructor_move_y_rot(y_rot: f32) -> f32 {
 /// size really changes: yaw and body yaw snap to the head yaw, and `nextInt(20)` is drawn in
 /// water, see [`resized_in_water`].
 pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) {
-    // 生成、分裂、读档走这里，实体还没进过水；读档数据改大小时在水里掷中的溅水只取数、不放。
-    // 放溅水的只有长大那条路（[`resize`]）。
-    // Spawning, splitting and loading come here before the entity has touched water; a splash
-    // rolled while loaded data resizes a mob in water is drawn but not played. Only growing up
-    // ([`resize`]) plays one.
-    let _ = resize(me, mob, size, update_health);
+    // 生成、分裂、读档时实体还没进过水，不取数；`/data` 改一只在水里的实体的大小时，掷中的
+    // 溅水照 `doWaterSplashEffect` 放声音（粒子是 `addParticle`，服务端不发）。这条路没有
+    // 实体上下文，`SPLASH` 游戏事件不发，和没有上下文的长大一样。
+    // Spawning, splitting and loading happen before the entity has touched water, so nothing
+    // is drawn; when `/data` resizes a mob in water, a rolled splash plays its sound as
+    // `doWaterSplashEffect` does (the particles are `addParticle`, never sent by a server).
+    // With no entity context here the `SPLASH` game event is not posted, as for growing up
+    // without one.
+    if let Some(splash) = resize(me, mob, size, update_health) {
+        super::motion::play_mob_splash_sound(me, mob, splash);
+    }
 }
 
 /// [`set_size`]，返回在水里掷中的溅水。 / [`set_size`], returning the splash rolled in water.
@@ -943,6 +948,51 @@ mod tests {
             assert_eq!((mob.cube.size, mob.health), (1, 1.0));
             assert!(!can_deal_damage(mob));
         });
+    }
+
+    /// `/data` 改水里史莱姆的大小：大小真的变了才在水里取 `nextInt(20)`，掷中 0 时照
+    /// `doWaterSplashEffect` 放溅水声；不在水里时不取数、不放声。
+    ///
+    /// `/data` resizing a slime in water: only a real size change draws `nextInt(20)` in
+    /// water, and a 0 plays the `doWaterSplashEffect` sound; out of water nothing is drawn.
+    #[test]
+    fn resizing_a_slime_in_water_can_splash() {
+        let splashes = |in_water: bool| {
+            let mut entity = Entity::by_mob_type(MobType::Slime, Vec3::default());
+            entity.in_water = in_water;
+            entity.random = JavaRandom::new(5);
+            entity
+                .with_mob(|me, mob| {
+                    let mut played = 0;
+                    for size in 2..=80 {
+                        mob.events.clear();
+                        set_size(me, mob, size, false);
+                        // 大小不变：`onSyncedDataUpdated` 不跑，不取数。
+                        // Same size: no `onSyncedDataUpdated`, no draw.
+                        set_size(me, mob, size, false);
+                        played += mob
+                            .events
+                            .iter()
+                            .filter(|event| {
+                                matches!(
+                                    event,
+                                    crate::entity::mob::MobEvent::Sound { sound, .. }
+                                        if sound.ends_with("splash")
+                                )
+                            })
+                            .count();
+                    }
+                    (played, me.random.next_long())
+                })
+                .unwrap()
+        };
+        let (played, _) = splashes(true);
+        assert!((1..79).contains(&played), "79 次 1/20 掷中了 {played} 次");
+        assert_eq!(
+            splashes(false),
+            (0, JavaRandom::new(5).next_long()),
+            "不在水里时不取数"
+        );
     }
 
     /// 史莱姆区块：种子 0 时 (0, 0) 不是；已知的几个坐标用官方公式手算过
