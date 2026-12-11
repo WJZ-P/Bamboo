@@ -1466,27 +1466,14 @@ fn contents_of(level: &OracleLevel) -> Vec<ContainerStack> {
 ///
 /// Translate this step's mob-row sounds into `Effect::Sound`, in uid and event order.
 fn append_mob_sounds(level: &mut OracleLevel, outcome: &mut Outcome) {
-    use mc_bamboo_blocks::entity::mob::MobEvent;
     use mc_bamboo_data::sounds;
 
     for (_, events) in level.world_entities.take_mob_events() {
         for event in events {
-            if let MobEvent::Sound {
-                sound,
-                volume,
-                pitch,
-                position,
-                hostile,
-                ..
-            } = event
-            {
+            if let Some((sound, source, position, volume, pitch)) = event.heard() {
                 outcome.effects.push(Effect::Sound {
                     sound: i32::from(sounds::sound_event(sound)),
-                    source: if hostile {
-                        sounds::HOSTILE
-                    } else {
-                        sounds::NEUTRAL
-                    },
+                    source,
                     x: position.x,
                     y: position.y,
                     z: position.z,

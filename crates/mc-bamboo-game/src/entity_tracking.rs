@@ -3785,6 +3785,16 @@ enum EventPacket {
     ///
     /// Sent to the players within the sound's range (vanilla `PlayerList.broadcast`).
     Sound(mc_bamboo_protocol::packet::play::Sound),
+    /// `playSeededSound` 的实体版本：同样按 `PlayerList.broadcast` 发给音效范围内的玩家，
+    /// 范围从实体当时的位置算，`except` 那名玩家不发。
+    ///
+    /// The entity overload of `playSeededSound`: sent through `PlayerList.broadcast` to the
+    /// players within the sound's range of the entity's position, leaving out `except`.
+    EntitySound {
+        packet: mc_bamboo_protocol::packet::play::SoundEntity,
+        position: mc_bamboo_core::Vec3,
+        except: Option<i32>,
+    },
     /// `ServerLevel.sendParticles`：发给所在方块中心离粒子不到 32 格的玩家。
     ///
     /// `ServerLevel.sendParticles`: sent to the players whose block centre is within 32
@@ -3802,6 +3812,7 @@ impl EventPacket {
         match self {
             Self::Tracking(body) => Some(body.clone()),
             Self::Sound(sound) => Some(packet_body(sound)),
+            Self::EntitySound { packet, .. } => Some(packet_body(packet)),
             Self::Particles { body, .. } => Some(body.clone()),
             Self::Nothing => None,
         }
@@ -3951,6 +3962,27 @@ fn event_packet(
             pitch: *pitch,
             seed: seed.unwrap_or_else(sound_seed),
         }),
+        MobEvent::EntitySound {
+            sound,
+            source,
+            volume,
+            pitch,
+            position,
+            except,
+            emitter,
+        } => EventPacket::EntitySound {
+            packet: mc_bamboo_protocol::packet::play::SoundEntity {
+                sound: i32::from(mc_bamboo_data::sounds::sound_event(sound)),
+                inline: None,
+                source: *source,
+                entity_id: emitter.unwrap_or(id),
+                volume: *volume,
+                pitch: *pitch,
+                seed: sound_seed(),
+            },
+            position: *position,
+            except: *except,
+        },
     }
 }
 
@@ -4070,6 +4102,16 @@ pub(crate) fn send_mob_events(
                     }
                 }
                 EventPacket::Sound(sound) => crate::interaction::send_sound(region, None, &sound),
+                EventPacket::EntitySound {
+                    packet,
+                    position,
+                    except,
+                } => crate::interaction::send_entity_sound(
+                    region,
+                    except.map(crate::inbound::PlayerId),
+                    position,
+                    &packet,
+                ),
                 EventPacket::Particles { body, position } => {
                     send_particles(region, &body, position)
                 }

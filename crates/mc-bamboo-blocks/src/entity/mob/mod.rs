@@ -4448,6 +4448,77 @@ pub enum MobEvent {
         hostile: bool,
         seed: Option<i64>,
     },
+    /// `Level.playSound(except, entity, ..)`：挂在这个实体身上的音效（官方
+    /// `ClientboundSoundEntityPacket`），客户端听到的声音跟着实体走。收件人按实体当时的位置和
+    /// 音效范围算（`PlayerList.broadcast`）；`except` 是不发的那名玩家的实体 ID。
+    ///
+    /// `Level.playSound(except, entity, ..)`: a sound attached to this entity (vanilla
+    /// `ClientboundSoundEntityPacket`), so the client hears it follow the entity. Recipients
+    /// follow the entity's position at the time and the sound's range
+    /// (`PlayerList.broadcast`); `except` is the entity id of the player left out.
+    EntitySound {
+        sound: &'static str,
+        source: mc_bamboo_data::sounds::SoundSource,
+        volume: f32,
+        pitch: f32,
+        position: Vec3,
+        except: Option<i32>,
+        /// 发声实体的 ID；`None` 是这条事件所属的实体。剪哞菇时事件挂在新牛身上，声音仍挂在
+        /// 当刻丢弃的哞菇上。
+        ///
+        /// The emitting entity's id; `None` means the entity owning this event. Shearing a
+        /// mooshroom carries the event on the new cow while the sound stays on the mooshroom
+        /// discarded that tick.
+        emitter: Option<i32>,
+    },
+}
+
+impl MobEvent {
+    /// 当成「某处的一个音效」看时的内容：位置音效和挂在实体上的音效都算，供只看声音本身的
+    /// 对拍和重放用。
+    ///
+    /// The event seen as "a sound somewhere": both positioned and entity-attached sounds,
+    /// for oracles and replays that only look at the sound itself.
+    pub fn heard(
+        &self,
+    ) -> Option<(
+        &'static str,
+        mc_bamboo_data::sounds::SoundSource,
+        Vec3,
+        f32,
+        f32,
+    )> {
+        use mc_bamboo_data::sounds;
+        match *self {
+            Self::Sound {
+                sound,
+                volume,
+                pitch,
+                position,
+                hostile,
+                ..
+            } => Some((
+                sound,
+                if hostile {
+                    sounds::HOSTILE
+                } else {
+                    sounds::NEUTRAL
+                },
+                position,
+                volume,
+                pitch,
+            )),
+            Self::EntitySound {
+                sound,
+                source,
+                volume,
+                pitch,
+                position,
+                ..
+            } => Some((sound, source, position, volume, pitch)),
+            _ => None,
+        }
+    }
 }
 
 /// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。

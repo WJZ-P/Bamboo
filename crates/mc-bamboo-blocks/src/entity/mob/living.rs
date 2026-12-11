@@ -1553,6 +1553,32 @@ pub(crate) fn play_sound(me: &Entity, mob: &mut Mob, sound: &'static str, volume
     });
 }
 
+/// `Level.playSound(except, this, sound, source, volume, pitch)`：挂在这个实体身上的音效，
+/// 不看 `isSilent`（官方这条路不查）。`except` 是不发的那名玩家的实体 ID。
+///
+/// `Level.playSound(except, this, sound, source, volume, pitch)`: a sound attached to this
+/// entity, regardless of `isSilent` (vanilla does not check it here). `except` is the entity
+/// id of the player left out.
+pub(crate) fn entity_sound(
+    me: &Entity,
+    mob: &mut Mob,
+    sound: &'static str,
+    source: mc_bamboo_data::sounds::SoundSource,
+    volume: f32,
+    pitch: f32,
+    except: Option<i32>,
+) {
+    mob.events.push(MobEvent::EntitySound {
+        sound,
+        source,
+        volume,
+        pitch,
+        position: me.position,
+        except,
+        emitter: None,
+    });
+}
+
 /// `Mob.playAmbientSound`：`makeSound(getAmbientSound())`。
 pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
     // `Armadillo.getAmbientSound` 受惊时是 `null`：`makeSound` 不跑，也不取音高。

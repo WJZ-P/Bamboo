@@ -636,7 +636,15 @@ fn try_lay_spawn(cx: &mut Cx) -> bool {
             let spawn_pos = side.above();
             if view.block_state(spawn_pos).is_air() {
                 cx.ctx.emit(Command::LayFrogspawn { pos: spawn_pos }, cx.me);
-                goat::level_sound(cx, "minecraft:entity.frog.lay_spawn", 1.0, 1.0);
+                // `TryLaySpawnOnFluidNearLand`：`playSound(null, frog, FROG_LAY_SPAWN, BLOCKS, 1, 1)`。
+                // `TryLaySpawnOnFluidNearLand`: `playSound(null, frog, FROG_LAY_SPAWN, BLOCKS, 1, 1)`.
+                goat::level_sound_from(
+                    cx,
+                    "minecraft:entity.frog.lay_spawn",
+                    mc_bamboo_data::sounds::BLOCKS,
+                    1.0,
+                    1.0,
+                );
                 cx.memories.erase(IsPregnant);
                 return true;
             }

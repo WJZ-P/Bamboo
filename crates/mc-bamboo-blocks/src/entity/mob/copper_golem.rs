@@ -706,7 +706,16 @@ pub(super) fn interact(me: &Entity, mob: &mut Mob, req: &MobInteractRequest) -> 
         let antenna = mob.equipment.get(EquipmentSlot::Saddle).clone();
         if item_is_tagged(antenna.item, item_tags::SHEARABLE_FROM_COPPER_GOLEM) {
             mob.equipment.set(EquipmentSlot::Saddle, ItemStack::empty());
-            living::play_sound(me, mob, "minecraft:entity.copper_golem.shear", 1.0, 1.0);
+            // `shear(level, PLAYERS, ..)`：挂在铜傀儡身上。 / Attached to the golem.
+            living::entity_sound(
+                me,
+                mob,
+                "minecraft:entity.copper_golem.shear",
+                mc_bamboo_data::sounds::PLAYERS,
+                1.0,
+                1.0,
+                None,
+            );
             return MobInteraction {
                 result: InteractionResult::Success,
                 drop_stack: Some(antenna),
@@ -743,7 +752,15 @@ pub(super) fn interact(me: &Entity, mob: &mut Mob, req: &MobInteractRequest) -> 
     let is_axe = item_is_tagged(held, item_tags::AXES);
     if is_axe && mob.copper_golem.next_weathering_tick == IGNORE_WEATHERING_TICK {
         mob.copper_golem.next_weathering_tick = UNSET_WEATHERING_TICK;
-        living::play_sound(me, mob, "minecraft:item.axe.scrape", 1.0, 1.0);
+        living::entity_sound(
+            me,
+            mob,
+            "minecraft:item.axe.scrape",
+            mc_bamboo_data::sounds::NEUTRAL,
+            1.0,
+            1.0,
+            None,
+        );
         return MobInteraction {
             result: InteractionResult::SuccessServer,
             damage_held: true,
@@ -755,7 +772,15 @@ pub(super) fn interact(me: &Entity, mob: &mut Mob, req: &MobInteractRequest) -> 
     if is_axe && mob.copper_golem.weather_state != WeatherState::Unaffected {
         mob.copper_golem.next_weathering_tick = UNSET_WEATHERING_TICK;
         mob.copper_golem.weather_state = mob.copper_golem.weather_state.previous();
-        living::play_sound(me, mob, "minecraft:item.axe.scrape", 1.0, 1.0);
+        living::entity_sound(
+            me,
+            mob,
+            "minecraft:item.axe.scrape",
+            mc_bamboo_data::sounds::NEUTRAL,
+            1.0,
+            1.0,
+            None,
+        );
         return MobInteraction {
             result: InteractionResult::SuccessServer,
             damage_held: true,

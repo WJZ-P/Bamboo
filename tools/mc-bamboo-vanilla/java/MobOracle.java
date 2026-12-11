@@ -47650,8 +47650,25 @@ public final class MobOracle {
                 super.playSeededSound(except, sourceEntity, sound, source, volume, pitch, seed);
                 return;
             }
-            playSeededSound(except, sourceEntity.getX(), sourceEntity.getY(), sourceEntity.getZ(),
-                    sound, source, volume, pitch, seed);
+            // 官方这条路发 `ClientboundSoundEntityPacket`；音效日志仍按实体当时的位置记一行。
+            // Vanilla sends `ClientboundSoundEntityPacket` here; the sound log still records a
+            // row at the entity's position.
+            var sink = packets;
+            if (sink != null) {
+                var packet = new net.minecraft.network.protocol.game.ClientboundSoundEntityPacket(
+                        sound, source, sourceEntity, volume, pitch, seed);
+                sink.accept(packet);
+                if (bundlePlayerSoundSink != null && except != bundlePlayer) {
+                    bundlePlayerSoundSink.add(packet);
+                }
+            }
+            packets = null;
+            try {
+                playSeededSound(except, sourceEntity.getX(), sourceEntity.getY(), sourceEntity.getZ(),
+                        sound, source, volume, pitch, seed);
+            } finally {
+                packets = sink;
+            }
         }
 
         @Override

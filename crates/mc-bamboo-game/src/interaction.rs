@@ -1868,6 +1868,51 @@ pub(crate) fn send_sound(region: &mut Region, except: Option<PlayerId>, sound: &
     }
 }
 
+/// `playSeededSound` 的实体版本（`ClientboundSoundEntityPacket`）的广播：范围和 [`send_sound`]
+/// 一样，从发声实体当时的位置 `origin` 算。
+///
+/// The broadcast of the entity overload of `playSeededSound` (`ClientboundSoundEntityPacket`):
+/// the same range as [`send_sound`], measured from the entity's position `origin`.
+pub(crate) fn send_entity_sound(
+    region: &mut Region,
+    except: Option<PlayerId>,
+    origin: Vec3,
+    packet: &mc_bamboo_protocol::packet::play::SoundEntity,
+) {
+    let fixed_range = if packet.inline.is_some() {
+        packet.inline.as_ref().and_then(|(_, range)| *range)
+    } else {
+        SOUND_EVENTS
+            .get(packet.sound as usize)
+            .and_then(|event| event.fixed_range)
+    };
+    let range = f64::from(fixed_range.unwrap_or(16.0 * packet.volume.max(1.0)));
+    let mut frames = None;
+    let Region {
+        players,
+        player_grid,
+        links,
+        ..
+    } = region;
+    let mut send = |player: &Player| {
+        if Some(player.id) != except && player.position().distance_to_sqr(origin) < range * range {
+            links.send_frames(
+                player.id,
+                frames.get_or_insert_with(|| encode_frames(packet)),
+            );
+        }
+    };
+    if range <= LEVEL_EVENT_RADIUS {
+        for id in player_grid.near(origin.x, origin.z, range) {
+            if let Some(player) = players.get(&id) {
+                send(player);
+            }
+        }
+    } else {
+        players.values().for_each(send);
+    }
+}
+
 /// [`send_sound`] 只用玩家表和连接的那一半。
 pub(crate) fn send_sound_to(
     players: &std::collections::BTreeMap<PlayerId, Player>,
