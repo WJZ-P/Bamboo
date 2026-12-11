@@ -393,7 +393,7 @@ pub(super) fn do_push(me: &mut Entity, mob: &mut Mob, public: &super::MobPublic,
         && public.mob_type.is_enemy()
         && me.random.next_int_bounded(20) == 0
     {
-        mob.target = Some(uid);
+        mob.set_attack_target(Some(uid));
     }
 }
 

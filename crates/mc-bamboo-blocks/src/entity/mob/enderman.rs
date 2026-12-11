@@ -139,6 +139,10 @@ pub(super) fn set_target(me: &Entity, mob: &mut Mob, target: Option<EntityUid>) 
     {
         return;
     }
+    install_target(me, mob, target);
+}
+
+pub(super) fn install_target(me: &Entity, mob: &mut Mob, target: Option<EntityUid>) {
     mob.target = target;
     if mob.mob_type != MobType::Enderman {
         return;

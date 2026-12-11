@@ -246,7 +246,9 @@ impl FoxGoal {
             Self::StrollThroughVillage { .. } => mob.fox.clear_states(),
             Self::DefendTrusted { timestamp, found } => {
                 if let Some((target, stamp)) = *found {
-                    mob.target = Some(target);
+                    if !mob.set_attack_target(Some(target)) {
+                        return;
+                    }
                     *timestamp = stamp;
                     living::play_sound(me, mob, "minecraft:entity.fox.aggro", 1.0, 1.0);
                     mob.fox.set(super::fox::FLAG_DEFENDING, true);
@@ -283,7 +285,9 @@ impl FoxGoal {
                 mob.fox.clear_states();
             }
             Self::Perch(_) => mob.fox.set(FLAG_SITTING, false),
-            Self::DefendTrusted { .. } => mob.set_attack_target(None),
+            Self::DefendTrusted { .. } => {
+                mob.set_attack_target(None);
+            }
             Self::Float
             | Self::SeekShelter { .. }
             | Self::StrollThroughVillage { .. }

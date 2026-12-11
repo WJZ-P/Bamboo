@@ -392,8 +392,7 @@ fn scan_for_player(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> bool {
     players.sort_by(|a, b| b.position.y.total_cmp(&a.position.y));
     for player in players {
         if can_attack(me, mob, ctx, &player) {
-            mob.target = Some(player.uid);
-            return true;
+            return mob.set_attack_target(Some(player.uid));
         }
     }
     false

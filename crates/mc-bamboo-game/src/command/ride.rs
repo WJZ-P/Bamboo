@@ -157,7 +157,10 @@ fn ride_in(
             ));
         };
         if !force_dismount(region, target, vehicle) {
-            return Err(fail("commands.ride.dismount.failure.not_riding"));
+            return Err(CommandFail {
+                message: Component::text("Dismount refused"),
+                cursor: None,
+            });
         }
         let vehicle_name = region
             .entities
@@ -276,10 +279,10 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
                 .entities
                 .public_at(uid)
                 .and_then(|public| public.vehicle);
-            if let Some(old) = already {
-                if !force_dismount(region, target, old) {
-                    return false;
-                }
+            if let Some(old) = already
+                && !force_dismount(region, target, old)
+            {
+                return false;
             }
             region.entities.with_mut(uid, |entity| {
                 entity.vehicle = Some(vehicle);

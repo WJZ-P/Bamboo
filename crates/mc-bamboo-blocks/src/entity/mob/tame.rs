@@ -405,7 +405,9 @@ impl TameGoal {
                 mob.malus.set(PathType::Water, *old_water_cost);
             }
             // `TargetGoal.stop`：`setTarget(null)`。
-            Self::OwnerHurtBy { .. } | Self::OwnerHurt { .. } => mob.set_attack_target(None),
+            Self::OwnerHurtBy { .. } | Self::OwnerHurt { .. } => {
+                mob.set_attack_target(None);
+            }
         }
     }
 

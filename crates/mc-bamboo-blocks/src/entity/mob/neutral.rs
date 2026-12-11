@@ -212,7 +212,7 @@ pub(crate) fn finish_read(me: &mut Entity, mob: &mut Mob) {
     };
     let found = read.resolved.map(|target| target.uid);
     super::zombified_piglin::before_set_target(me, mob, mob.target.is_some(), found);
-    super::enderman::set_target(me, mob, found);
+    super::enderman::install_target(me, mob, found);
     mob.target = read
         .resolved
         .filter(|target| target.attackable)

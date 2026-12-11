@@ -245,7 +245,9 @@ impl WolfGoal {
                 mob.wolf.interested = false;
                 *player = None;
             }
-            Self::HurtBy { .. } => mob.set_attack_target(None),
+            Self::HurtBy { .. } => {
+                mob.set_attack_target(None);
+            }
             Self::Nearest { found, .. } => {
                 mob.set_attack_target(None);
                 *found = None;

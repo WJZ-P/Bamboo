@@ -307,7 +307,7 @@ pub(crate) fn apply_alert(world: &mut World, others: &[EntityUid], enemy: Entity
         }
         world.with_entity_mut(other, &mut |entity| {
             if let Some(mob) = entity.kind.mob_mut() {
-                mob.target = Some(enemy);
+                mob.set_attack_target(Some(enemy));
             }
         });
     }

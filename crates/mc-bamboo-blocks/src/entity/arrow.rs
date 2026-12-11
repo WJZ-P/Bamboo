@@ -1264,6 +1264,20 @@ pub struct ArrowEntityHit {
 pub(super) fn impact(
     me: &mut Entity,
     world: &mut World<'_>,
+    hits: Vec<ArrowEntityHit>,
+    block: Option<BlockHit>,
+    end: Vec3,
+) {
+    if super::hooks::active(super::hooks::HIT) {
+        impact_batch::<true>(me, world, hits, block, end);
+    } else {
+        impact_batch::<false>(me, world, hits, block, end);
+    }
+}
+
+fn impact_batch<const WATCH_HITS: bool>(
+    me: &mut Entity,
+    world: &mut World<'_>,
     mut hits: Vec<ArrowEntityHit>,
     block: Option<BlockHit>,
     end: Vec3,
@@ -1271,13 +1285,12 @@ pub(super) fn impact(
     if let EntityKind::Arrow(arrow) = &mut me.kind {
         arrow.needs_sync = true;
     }
-    let watch_hits = super::hooks::active(super::hooks::HIT);
     let full_end = me.position.add(me.delta);
     let mut skipped = Vec::new();
     while !me.removed {
         let mut hits_iter = hits.into_iter();
         let mut first = hits_iter.next();
-        if watch_hits {
+        if WATCH_HITS {
             while let Some(hit) = first {
                 if !skipped.contains(&hit.uid)
                     && !super::hooks::projectile_hit(me, Some(hit.uid), None, hit.contact)
@@ -1291,7 +1304,7 @@ pub(super) fn impact(
         let from = me.position;
         let mut end_of_batch = end;
         let block = if first.is_none()
-            && watch_hits
+            && WATCH_HITS
             && block.is_some_and(|b| super::hooks::projectile_hit(me, None, Some(b), b.location))
         {
             end_of_batch = full_end;
@@ -1317,7 +1330,7 @@ pub(super) fn impact(
         // does not abort the batch.
         if !hit_entity(me, world, first)
             || !hits_iter.all(|hit| {
-                if watch_hits
+                if WATCH_HITS
                     && (skipped.contains(&hit.uid)
                         || super::hooks::projectile_hit(me, Some(hit.uid), None, hit.contact))
                 {

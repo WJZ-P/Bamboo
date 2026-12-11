@@ -647,7 +647,9 @@ impl BeeGoal {
                 mob.navigation.stop();
                 mob.navigation.max_visited_nodes_multiplier = 1.0;
             }
-            Self::HurtByOther { .. } => mob.set_attack_target(None),
+            Self::HurtByOther { .. } => {
+                mob.set_attack_target(None);
+            }
             Self::BecomeAngryTarget { found, .. } => {
                 mob.set_attack_target(None);
                 *found = None;
