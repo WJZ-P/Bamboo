@@ -147,6 +147,26 @@ impl ClientboundPacket for BlockChangedAck {
     }
 }
 
+/// `/test pos` 高亮一格：官方 `ClientboundGameTestHighlightPosPacket`，绝对位置和相对测试
+/// 结构的位置。
+///
+/// `/test pos` highlights a cell: vanilla `ClientboundGameTestHighlightPosPacket`, the absolute
+/// position and the one relative to the test structure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameTestHighlightPos {
+    pub absolute: BlockPos,
+    pub relative: BlockPos,
+}
+
+impl ClientboundPacket for GameTestHighlightPos {
+    const ID: i32 = clientbound::GAME_TEST_HIGHLIGHT_POS;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_block_pos(out, self.absolute);
+        write_block_pos(out, self.relative);
+    }
+}
+
 /// 打开告示牌编辑器。只有被允许编辑的那名玩家会收到。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenSignEditor {

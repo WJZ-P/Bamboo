@@ -175,12 +175,58 @@ fn unable_to_save(data: &TestInstanceData) -> bool {
 ///
 /// `TestInstanceBlockEntity.set`: replace the whole `data`, then `setChanged`. The chunk
 /// NBT's `data` key is rewritten; other keys (`errors`) stay.
-fn set(region: &mut Region, pos: BlockPos, data: &TestInstanceData) -> bool {
+pub(crate) fn set(region: &mut Region, pos: BlockPos, data: &TestInstanceData) -> bool {
     let Ok(Tag::Compound(mut entries)) = block_entity_cell::read(region, pos) else {
         return false;
     };
     set_entry(&mut entries, "data", data_tag(data));
     block_entity_cell::set_data(region, pos, &Tag::Compound(entries)).is_ok()
+}
+
+/// 读测试实例方块的 `data`：测试键、尺寸、旋转、是否忽略实体和状态（错误消息不读）。这一格
+/// 不是测试实例方块或数据读不出时是 `None`。
+///
+/// Read a test instance block's `data`: test key, size, rotation, ignore-entities and status
+/// (the error message is not read). `None` when the cell is no test instance block or the data
+/// does not read.
+pub(crate) fn get(region: &Region, pos: BlockPos) -> Option<TestInstanceData> {
+    if block_entity_cell::type_name(region, pos) != Some("minecraft:test_instance_block") {
+        return None;
+    }
+    let Ok(Tag::Compound(entries)) = block_entity_cell::read(region, pos) else {
+        return None;
+    };
+    let data = entries.iter().find_map(|(name, value)| match value {
+        Tag::Compound(data) if name == "data" => Some(data),
+        _ => None,
+    })?;
+    let field = |key: &str| {
+        data.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    };
+    let text = |key: &str| match field(key) {
+        Some(Tag::String(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    let size = match field("size") {
+        Some(Tag::IntArray(values)) if values.len() == 3 => [values[0], values[1], values[2]],
+        _ => [1, 1, 1],
+    };
+    let rotation = text("rotation")
+        .and_then(|name| ROTATIONS.iter().position(|known| *known == name))
+        .unwrap_or(0) as u8;
+    let status = text("status")
+        .and_then(|name| STATUSES.iter().position(|known| *known == name))
+        .unwrap_or(0) as u8;
+    Some(TestInstanceData {
+        test: text("test").map(str::to_owned),
+        size,
+        rotation,
+        ignore_entities: matches!(field("ignore_entities"), Some(Tag::Byte(1))),
+        status,
+        error_message: None,
+    })
 }
 
 /// `TestInstanceBlockEntity.Data.CODEC`：`test` 可省，`size`、`rotation`、`ignore_entities`、

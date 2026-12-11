@@ -9,3 +9,4 @@
 //! and the `/test` command.
 
 pub(crate) mod registry;
+pub(crate) mod runner;

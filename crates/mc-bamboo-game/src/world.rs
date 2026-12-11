@@ -2590,6 +2590,7 @@ impl World {
             self.advance_world_clock();
             self.profiler().lap(Phase::WeatherAndTime);
             self.run_hybrid_round()?;
+            self.tick_game_tests();
             let finish = scope("tick.finish");
             self.finish_tick()?;
             drop(finish);
@@ -2680,7 +2681,19 @@ impl World {
                 });
             }
         }
+        self.tick_game_tests();
         self.finish_tick()
+    }
+
+    /// 官方 `tickServer` 在 `tickChildren` 之后的 `GameTestTicker.tick`：有测试在跑时借整个
+    /// 世界推进一刻，没有时什么也不做。
+    ///
+    /// Vanilla `GameTestTicker.tick` after `tickChildren` in `tickServer`: with tests running
+    /// it borrows the whole world for one step, otherwise it does nothing.
+    fn tick_game_tests(&mut self) {
+        if self.master.global.game_tests.active() {
+            self.run_functions(crate::gametest::runner::tick);
+        }
     }
 
     /// 第 1 段：收 IO 和计算池的结果、发 `/save-all` 的回执，处理这一刻的入站消息、
@@ -6456,6 +6469,9 @@ mod game_event_bench;
 #[cfg(test)]
 #[path = "world/game_event_listener_tests.rs"]
 mod game_event_listener_tests;
+#[cfg(test)]
+#[path = "world/gametest_tests.rs"]
+mod gametest_tests;
 #[path = "world/held_writes.rs"]
 mod held_writes;
 #[cfg(test)]

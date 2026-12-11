@@ -1,0 +1,213 @@
+//! GameTest 接在真实的世界循环上：数据包里定义的测试经 `/test run` 放好结构、按刻推进，
+//! 结果照官方 `ReportGameListener` 广播给在线玩家，汇总照 `TestSummaryDisplayer` 回给来源。
+//!
+//! GameTest on the real world loop: data-pack tests go through `/test run`, get their
+//! structures placed and tick, and the results are broadcast to online players like vanilla
+//! `ReportGameListener`, with the summary sent to the source like `TestSummaryDisplayer`.
+
+use mc_bamboo_data::packets::play::clientbound;
+use mc_bamboo_protocol::packet::play::PlayRequest;
+
+use super::{
+    datapack_tests::WorldDir,
+    tests::{Client, Frame, Harness, frames_with_id},
+};
+use crate::{inbound::PlayerId, player::Player, region::Region};
+
+/// 数据包：一个照 `always_pass` 跑的函数测试，一个结构里没有开始方块的方块测试（必然失败），
+/// 一个可选的方块测试。
+///
+/// The data pack: a function test running `always_pass`, a block-based test whose structure
+/// has no start block (so it fails), and an optional block-based test.
+fn pack(dir: &WorldDir) {
+    dir.write(
+        "datapacks/probe/pack.mcmeta",
+        r#"{"pack": {"description": "probe", "min_format": 121, "max_format": 121}}"#,
+    );
+    dir.write(
+        "datapacks/probe/data/probe/test_instance/passes.json",
+        r#"{"type": "minecraft:function", "function": "minecraft:always_pass",
+            "environment": "minecraft:default", "structure": "minecraft:empty",
+            "max_ticks": 5, "setup_ticks": 2}"#,
+    );
+    dir.write(
+        "datapacks/probe/data/probe/test_instance/fails.json",
+        r#"{"type": "minecraft:block_based", "environment": "minecraft:default",
+            "structure": "minecraft:empty", "max_ticks": 5}"#,
+    );
+    dir.write(
+        "datapacks/probe/data/probe/test_instance/optional.json",
+        r#"{"type": "minecraft:block_based", "environment": {"type": "minecraft:all_of",
+            "definitions": []}, "structure": "minecraft:empty", "max_ticks": 5,
+            "required": false}"#,
+    );
+}
+
+fn region_of(server: &mut Harness, id: PlayerId) -> &mut Region {
+    let island = server
+        .world
+        .islands
+        .island_of_player(id)
+        .expect("玩家在某个岛上");
+    &mut server.world.islands.get_mut(island).expect("在表里").region
+}
+
+fn player_mut(server: &mut Harness, id: PlayerId) -> &mut Player {
+    region_of(server, id).players.get_mut(&id).expect("玩家在")
+}
+
+/// 系统消息的正文（UTF-8 原样，含 NBT 包装）。
+///
+/// System message bodies (raw UTF-8 including the NBT framing).
+fn messages(frames: &[Frame]) -> Vec<String> {
+    frames_with_id(frames, clientbound::SYSTEM_CHAT)
+        .iter()
+        .map(|frame| String::from_utf8_lossy(&frame.body).into_owned())
+        .collect()
+}
+
+fn command(server: &mut Harness, client: &Client, line: &str) {
+    server.request(client, PlayRequest::unsigned_command(line.to_owned()));
+}
+
+/// 推进到收到一条含 `needle` 的系统消息，返回一路收到的全部消息。
+///
+/// Tick until a system message containing `needle` arrives; returns every message seen.
+fn tick_until(server: &mut Harness, client: &Client, needle: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        server.tick();
+        let batch = messages(&client.take_frames());
+        let found = batch.iter().any(|text| text.contains(needle));
+        seen.extend(batch);
+        if found {
+            return seen;
+        }
+    }
+    panic!("200 刻里没收到 {needle:?}：{seen:#?}");
+}
+
+fn position(seen: &[String], needle: &str) -> usize {
+    seen.iter()
+        .position(|text| text.contains(needle))
+        .unwrap_or_else(|| panic!("没有 {needle:?}：{seen:#?}"))
+}
+
+#[test]
+fn a_data_pack_test_runs_and_reports_pass_and_fail() {
+    let dir = WorldDir::new("gametest");
+    pack(&dir);
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    player_mut(&mut server, client.id).permission_level = 4;
+    client.take_frames();
+
+    command(&mut server, &client, "test run probe:*");
+    let seen = tick_until(&mut server, &client, "commands.test.summary");
+    // 开跑：`commands.test.run.running` 带 3；按环境分批，两批的开头各报一次。
+    // Start: `commands.test.run.running` with 3; one start line per environment batch.
+    let running = position(&seen, "commands.test.run.running");
+    let batch = position(&seen, "commands.test.batch.starting");
+    assert!(running < batch, "{seen:#?}");
+    // `ReportGameListener`：通过的报 `<名> passed!`，必需的失败报 `<名> failed!`，
+    // 可选的失败前面加 `(optional)`。失败原因是异常的 `getMessage`，也就是按服务端语言
+    // 展开的 `test.error.tick`。
+    // `ReportGameListener`: a pass says `<name> passed!`, a required failure
+    // `<name> failed!`, an optional one is prefixed with `(optional)`. The reason is the
+    // exception's `getMessage`, i.e. `test.error.tick` resolved in the server language.
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("probe:passes passed! (")),
+        "{seen:#?}"
+    );
+    assert!(
+        seen.iter().any(|text| text
+            .contains("probe:fails failed! Test structure missing Start block on tick 0")),
+        "{seen:#?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("(optional)probe:optional failed! ")),
+        "{seen:#?}"
+    );
+    // 汇总：一共 3 个，1 个必需的失败（`summary.failed`），1 个可选的失败。
+    // Summary: 3 in all, 1 required failure (`summary.failed`), 1 optional failure.
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("commands.test.summary.failed")),
+        "{seen:#?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("commands.test.summary.optional_failed")),
+        "{seen:#?}"
+    );
+    assert!(!server.global().game_tests.active());
+
+    // `runfailed` 只重跑上一轮失败的：可选的也算，`onlyRequiredTests` 时只剩必需的。
+    // `runfailed` reruns only last run's failures: the optional one counts too, but only the
+    // required one with `onlyRequiredTests`.
+    let failed: Vec<&str> = server
+        .global()
+        .game_tests
+        .failed
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(failed, ["probe:fails", "probe:optional"]);
+    command(&mut server, &client, "test runfailed true");
+    let seen = tick_until(&mut server, &client, "commands.test.summary");
+    assert!(
+        !seen.iter().any(|text| text.contains("probe:passes")),
+        "{seen:#?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("probe:fails failed! ")),
+        "{seen:#?}"
+    );
+    assert!(
+        !seen.iter().any(|text| text.contains("probe:optional")),
+        "{seen:#?}"
+    );
+    server.shut_down();
+}
+
+#[test]
+fn an_unknown_selector_and_a_stop_follow_vanilla() {
+    let dir = WorldDir::new("gametest-selector");
+    pack(&dir);
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    player_mut(&mut server, client.id).permission_level = 4;
+    client.take_frames();
+    // `ResourceSelectorArgument.ERROR_NO_MATCHES`：模式和注册表 ID 两个参数。
+    // `ResourceSelectorArgument.ERROR_NO_MATCHES`: the pattern and the registry id.
+    command(&mut server, &client, "test run nothing:*");
+    server.tick();
+    let seen = messages(&client.take_frames());
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("argument.resource_selector.not_found")
+                && text.contains("nothing:*")
+                && text.contains("minecraft:test_instance")),
+        "{seen:#?}"
+    );
+    // `/test stop` 停下正在跑的测试，不报告。
+    // `/test stop` stops the running tests without a report.
+    command(&mut server, &client, "test run probe:passes");
+    server.tick();
+    assert!(server.global().game_tests.active());
+    command(&mut server, &client, "test stop");
+    server.tick();
+    assert!(!server.global().game_tests.active());
+    for _ in 0..20 {
+        server.tick();
+    }
+    let seen = messages(&client.take_frames());
+    assert!(
+        !seen.iter().any(|text| text.contains("passed!")),
+        "{seen:#?}"
+    );
+    server.shut_down();
+}

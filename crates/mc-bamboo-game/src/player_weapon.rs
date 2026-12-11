@@ -1067,7 +1067,7 @@ fn clear_component(stack: &mut ItemStack, kind: i32) {
 /// `Entity.calculateViewVector`，全部按 `f32` 算。
 ///
 /// `Entity.calculateViewVector`, all in `f32`.
-fn view_vector(x_rot: f32, y_rot: f32) -> Vec3 {
+pub(crate) fn view_vector(x_rot: f32, y_rot: f32) -> Vec3 {
     let x = x_rot * (std::f32::consts::PI / 180.0);
     let y = -y_rot * (std::f32::consts::PI / 180.0);
     let y_cos = mth::cos(f64::from(y));

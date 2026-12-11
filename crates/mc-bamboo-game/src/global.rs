@@ -341,6 +341,10 @@ pub(crate) struct Global {
     /// The official `MinecraftServer.getStopwatches()`: the server-wide `/stopwatch`
     /// table, saved to `data/minecraft/stopwatches.dat`.
     pub(crate) stopwatches: crate::command::stopwatch::Stopwatches,
+    /// 官方 `GameTestTicker.SINGLETON`：在跑的测试和上一轮失败的测试。
+    ///
+    /// Vanilla `GameTestTicker.SINGLETON`: the running tests and last run's failures.
+    pub(crate) game_tests: crate::gametest::runner::Tests,
     /// `/random` 和 `/loot` 的按名随机序列（官方 `ServerLevel.getRandomSequences()`，全世界
     /// 一份）。按世界种子建，不存档。岛的实施计划 3.3「岛的随机源」第 2 条：放在主控上，
     /// 用它的命令归全局类，所以多岛时同名序列也只有一条。
@@ -507,6 +511,7 @@ impl Default for Global {
             save_auto: true,
             command_storage: crate::command::data_source::CommandStorage::default(),
             stopwatches: crate::command::stopwatch::Stopwatches::default(),
+            game_tests: crate::gametest::runner::Tests::default(),
             packs: crate::datapack::PackState::default(),
             functions_on_islands: false,
             due_sequence: 0,

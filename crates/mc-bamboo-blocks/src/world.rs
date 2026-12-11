@@ -3113,6 +3113,21 @@ impl<'a> World<'a> {
         found
     }
 
+    /// `getEntitiesOfClass(Entity.class, box, e -> !(e instanceof Player))`：表里碰到范围、
+    /// 还没移除的实体（按 uid）。玩家不在实体表里。
+    ///
+    /// `getEntitiesOfClass(Entity.class, box, e -> !(e instanceof Player))`: table entities
+    /// touching the box and not yet removed, by uid. Players are not in the table.
+    pub fn entity_ids_in(&self, area: crate::shape::Aabb) -> Vec<EntityUid> {
+        let mut found = Vec::new();
+        self.level.for_each_entity_in(area, &mut |public| {
+            if !public.removed {
+                found.push(public.uid);
+            }
+        });
+        found
+    }
+
     /// `getEntitiesOfClass(LivingEntity.class, box)` 的位置：表里碰到范围的生物（按 uid），
     /// 再是碰到范围的玩家。龙息弹把云挪到第一个够近的活物脚下用。
     ///

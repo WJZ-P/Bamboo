@@ -230,6 +230,34 @@ pub enum ArgumentType {
     /// Official `UuidArgument`: the leading run of `[-A-Fa-f0-9]` read with Java
     /// `UUID.fromString`; the value is the hyphenated lower-case UUID text ([`Value::String`]).
     Uuid,
+    /// 官方 `ResourceSelectorArgument`：读标识符字符加 `*`、`?` 组成的通配模式，没有冒号时补
+    /// `minecraft:`，结果是模式文本（[`Value::String`]）。注册表可以由数据包改，按模式选条目
+    /// 留到执行时。
+    ///
+    /// Official `ResourceSelectorArgument`: reads a wildcard pattern of identifier characters
+    /// plus `*` and `?`, prefixing `minecraft:` when it has no colon; the value is the pattern
+    /// text ([`Value::String`]). The registry may come from data packs, so matching entries
+    /// happens when the command runs.
+    ResourceSelector {
+        registry: &'static str,
+    },
+}
+
+/// `ResourceSelectorArgument.readPattern` + `ensureNamespaced`.
+fn parse_resource_selector(reader: &mut StringReader) -> Result<Value, ParseError> {
+    let start = reader.cursor();
+    while reader.can_read() && {
+        let c = reader.peek();
+        crate::identifier::is_allowed_in_identifier(c) || c == '*' || c == '?'
+    } {
+        reader.skip();
+    }
+    let pattern = reader.slice(start, reader.cursor());
+    Ok(Value::String(if pattern.contains(':') {
+        pattern.to_owned()
+    } else {
+        format!("minecraft:{pattern}")
+    }))
 }
 
 /// 官方 `UuidArgument.parse`：没有匹配或 `UUID.fromString` 抛 `IllegalArgumentException` 时
@@ -344,6 +372,7 @@ impl ArgumentType {
             Self::SwingAnimation => "minecraft:swing_animation",
             Self::ColumnPos => "minecraft:column_pos",
             Self::Uuid => "minecraft:uuid",
+            Self::ResourceSelector { .. } => "minecraft:resource_selector",
         }
     }
 
@@ -411,6 +440,7 @@ impl ArgumentType {
             Self::SwingAnimation => registry::SWING_ANIMATION,
             Self::ColumnPos => registry::COLUMN_POS,
             Self::Uuid => registry::UUID,
+            Self::ResourceSelector { .. } => registry::RESOURCE_SELECTOR,
         }
     }
 
@@ -531,6 +561,7 @@ impl ArgumentType {
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
             Self::ColumnPos => coordinates::parse_column_pos(reader),
             Self::Uuid => parse_uuid(reader),
+            Self::ResourceSelector { .. } => parse_resource_selector(reader),
             Self::SwingAnimation => {
                 // 官方 `SwingAnimationArgument.parse`：读不带引号的词，认不出时
                 // `createWithContext`，游标停在词尾。
@@ -1473,6 +1504,36 @@ mod tests {
         let mut out = Vec::new();
         ArgumentType::SwingAnimation.suggest("", &[], &mut out);
         assert_eq!(out, SWING_ANIMATIONS);
+    }
+
+    #[test]
+    fn resource_selectors_read_a_wildcard_pattern_and_namespace_it() {
+        let selector = ArgumentType::ResourceSelector {
+            registry: "minecraft:test_instance",
+        };
+        assert_eq!(selector.parser_id(), 48);
+        // `readPattern` 读标识符字符和 `*`、`?`，遇到空格停；没有冒号时补 `minecraft:`。
+        // `readPattern` takes identifier characters, `*` and `?`, stopping at a space; without
+        // a colon `minecraft:` is prepended.
+        let mut reader = StringReader::new("probe:*pass? 3");
+        assert_eq!(
+            selector.parse(&mut reader).unwrap(),
+            Value::String("probe:*pass?".to_owned())
+        );
+        assert_eq!(reader.remaining(), " 3");
+        let mut reader = StringReader::new("always_*");
+        assert_eq!(
+            selector.parse(&mut reader).unwrap(),
+            Value::String("minecraft:always_*".to_owned())
+        );
+        // 空模式也照读（官方不拦），执行时没有匹配再报错。
+        // An empty pattern is read too (vanilla does not stop it); execution reports no match.
+        let mut reader = StringReader::new("!x");
+        assert_eq!(
+            selector.parse(&mut reader).unwrap(),
+            Value::String("minecraft:".to_owned())
+        );
+        assert_eq!(reader.cursor(), 0);
     }
 
     #[test]

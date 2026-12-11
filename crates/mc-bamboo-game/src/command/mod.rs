@@ -52,6 +52,7 @@ mod dialog;
 mod fetchprofile;
 mod posteffect;
 pub(crate) mod profiling;
+mod test;
 mod waypoint;
 #[cfg(feature = "oracle-samples")]
 pub use dialog::replay_dialog_command;
@@ -1252,7 +1253,8 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::Feature => ArgumentProperties::None,
         ArgumentType::ResourceOrTag { registry }
         | ArgumentType::ResourceOrTagKey { registry }
-        | ArgumentType::ResourceKey { registry } => ArgumentProperties::Registry(registry),
+        | ArgumentType::ResourceKey { registry }
+        | ArgumentType::ResourceSelector { registry } => ArgumentProperties::Registry(registry),
     }
 }
 
@@ -2259,6 +2261,8 @@ mod official_tree {
         "setidletimeout",
         "transfer",
         "version",
+        "fetchprofile",
+        "test",
     ];
 
     /// `/data` 整棵树（751 个节点）逐节点和官方报告一致。

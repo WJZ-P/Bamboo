@@ -994,6 +994,7 @@ mod tests {
             (OpenBook::ID, 59),
             (OpenScreen::ID, 60),
             (OpenSignEditor::ID, 61),
+            (GameTestHighlightPos::ID, 41),
             (PongResponse::ID, 63),
             (PlayerInfoRemove::ID, 70),
             (PlayerInfoUpdate::ID, 71),
