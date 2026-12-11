@@ -516,3 +516,78 @@ fn token_bucket_advance_rebase_and_split() {
     assert_eq!(tokens.values(), [4, 8, 8, 4], "合并取剩余较多的一份");
     let _ = InlineExecutor;
 }
+
+/// 被活塞推过的生物下一刻必须醒着：休眠档的牛在第 3 刻被活塞推了一下，第 4 刻的计划是
+/// 全速档、决策照跑；过了这一刻（第 6 刻）回到休眠档。潜影盒开盖推不算活塞。
+///
+/// A mob pushed by a piston must be awake next tick: a sleeping cow pushed at tick 3 runs
+/// at full rate with decisions at tick 4, and is back asleep by tick 6. A shulker box lid
+/// is not a piston.
+#[test]
+fn a_piston_push_keeps_the_mob_awake_next_tick() {
+    use crate::world::block_push::{BlockPush, PushSource};
+    use mc_bamboo_core::{Aabb, Direction};
+
+    let config = Config {
+        throttle_distance: 32,
+        sleep_distance: 64,
+        wakeups_scale: 1,
+    };
+    for piston in [true, false] {
+        let (mut level, mut ticks, _) = level_at(0.0, config);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            add_cow(&mut world, 100.0);
+        }
+        prepare(&mut level, &mut ticks, 3);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let pos = BlockPos::new(99, 64, 0);
+            let source = if piston {
+                PushSource::Piston {
+                    pos,
+                    travel: Direction::East,
+                    base: None,
+                }
+            } else {
+                PushSource::ShulkerBox
+            };
+            // 推的形状无关紧要，这里只看来源：固定推 0.1 格。
+            // The push shape does not matter here, only the source: a fixed 0.1 block push.
+            world.push_from_block(
+                pos,
+                Direction::East,
+                Aabb::new(99.0, 64.0, -1.0, 101.0, 66.0, 1.0),
+                source,
+                BlockPush::Lid(0.1),
+            );
+        }
+        let cow = level.entities().get(2).expect("牛");
+        assert!(cow.position.x > 100.0, "piston={piston}: 牛被推动了");
+        // 横向推完 `onGround` 是假（`move` 只在向下撞到时置真），「没落地」本身也是豁免项；
+        // 这里不跑实体 tick，按牛自己那一刻落地处理，只看推动留下的那一项。
+        // A sideways push leaves `onGround` false (`move` sets it only when hitting
+        // downwards), which is itself an exemption; no entity tick runs here, so land the
+        // cow as its own tick would and look only at what the push left behind.
+        World::new(&mut level, &mut ticks).with_entity_mut(2, &mut |entity| {
+            entity.on_ground = true;
+        });
+        ticks.set_time(4);
+        let plans = World::new(&mut level, &mut ticks).throttle_plans();
+        if piston {
+            assert_eq!(plans[0].tier, Tier::Full, "推过的下一刻全速");
+            assert!(plans[0].decisions_run);
+        } else {
+            assert!(
+                matches!(plans[0].tier, Tier::Sleep { .. }),
+                "潜影盒开盖不算活塞"
+            );
+        }
+        ticks.set_time(6);
+        let plans = World::new(&mut level, &mut ticks).throttle_plans();
+        assert!(
+            matches!(plans[0].tier, Tier::Sleep { .. }),
+            "piston={piston}: 过了下一刻回到休眠档"
+        );
+    }
+}

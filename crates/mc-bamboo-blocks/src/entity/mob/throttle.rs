@@ -307,6 +307,14 @@ impl MobThrottle {
         self.villager_lobotomize_checked = self.villager_lobotomize_checked.saturating_add(delta);
     }
 
+    /// 这一刻被活塞推过：下一刻按全速跑（`awake_until` 至少延到下一刻之后）。
+    ///
+    /// Pushed by a piston this tick: run at full rate next tick (`awake_until` reaches past
+    /// the next tick).
+    pub fn keep_awake_after_push(&mut self, now: i64) {
+        self.awake_until = self.awake_until.max(now.saturating_add(2));
+    }
+
     /// 跳过的决策间隔：这次运行距上次运行过了几刻（至少 1）。
     pub fn gap(&self, game_time: i64) -> i64 {
         if self.last_decision == i64::MIN {
@@ -362,13 +370,15 @@ pub fn villager_throttle_exempt(mob: &Mob, now: i64) -> bool {
 /// 4.2 的豁免清单，命中就算全速档。
 ///
 /// 村民在 `PANIC` / `RAID` / `PRE_RAID` / `HIDE`、正在交易或 `HEARD_BELL_TIME` 有效期内
-/// 均豁免降频；活塞推动（实体没有 `PISTON` 移动）还没建模。「在水流里」用「浸水且
-/// 会被水流推」近似：水流矢量不在实体状态里。
+/// 均豁免降频。被活塞推过的生物不在这里判：推的那一刻就把 `awake_until` 延到下一刻之后
+/// （[`MobThrottle::keep_awake_after_push`]）。「在水流里」用「浸水且会被水流推」近似：
+/// 水流矢量不在实体状态里。
 ///
 /// The 4.2 exemption list; a hit means the full tick rate. Villagers in `PANIC` /
 /// `RAID` / `PRE_RAID` / `HIDE`, currently trading, or within the `HEARD_BELL_TIME`
-/// window are always exempt. Piston pushes are not modelled yet, and "in a current"
-/// is approximated by "in water and pushed by fluid".
+/// window are always exempt. Piston-pushed mobs are handled at push time by extending
+/// `awake_until` past the next tick ([`MobThrottle::keep_awake_after_push`]), and "in a
+/// current" is approximated by "in water and pushed by fluid".
 pub fn exempt(
     mob: &Mob,
     now: i64,

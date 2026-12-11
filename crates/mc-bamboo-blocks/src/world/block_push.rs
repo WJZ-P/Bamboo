@@ -626,6 +626,13 @@ fn move_by_block(
     if move_attached(entity, ctx) {
         return;
     }
+    // 降频（Bamboo 自己的机制）：被活塞推的生物下一刻必须醒着，落地、卡位和接下来的推挤
+    // 照全速算。
+    // Throttling (Bamboo's own mechanism): a mob pushed by a piston must be awake next tick
+    // so landing, wedging and further pushes run at full rate.
+    if piston && let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.throttle.keep_awake_after_push(now);
+    }
     let no_physics = match &entity.kind {
         EntityKind::Mob(mob) => mob.no_physics,
         EntityKind::Item(_) => entity.item_no_physics,
