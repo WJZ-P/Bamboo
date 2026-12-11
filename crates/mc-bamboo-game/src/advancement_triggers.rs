@@ -303,6 +303,10 @@ pub(crate) fn record_block_event(
                 "entity": descriptor_of(region, *uid, *kind),
             }),
         ),
+        AdvancementEvent::GenerateLoot { loot_table } => {
+            crate::container_loot::record_generated(region, id, loot_table.clone());
+            return;
+        }
     };
     record(region, id, trigger, payload);
 }

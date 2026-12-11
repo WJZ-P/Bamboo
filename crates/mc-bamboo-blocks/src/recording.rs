@@ -1500,6 +1500,10 @@ fn hash_advancement_event(event: &crate::level::AdvancementEvent, hasher: &mut S
             hash_slots(std::slice::from_ref(stack)).hash(hasher);
             entity.hash(hasher);
         }
+        AdvancementEvent::GenerateLoot { loot_table } => {
+            7_u8.hash(hasher);
+            loot_table.hash(hasher);
+        }
     }
 }
 

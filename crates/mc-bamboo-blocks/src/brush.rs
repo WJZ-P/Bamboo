@@ -219,6 +219,14 @@ impl BrushableBlockEntity {
         }
         self.cooldown_until = now.saturating_add(10);
         if let Some((table, seed)) = self.loot.take() {
+            if player < crate::entity::FIRST_ENTITY_ID {
+                world.push_effect(crate::Effect::Advancement {
+                    player,
+                    event: crate::level::AdvancementEvent::GenerateLoot {
+                        loot_table: table.clone(),
+                    },
+                });
+            }
             self.item = world
                 .level_mut()
                 .brush_loot(self.pos, &table, seed, player, tool);

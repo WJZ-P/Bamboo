@@ -143,7 +143,7 @@
 | `ride_entity_in_lava` | 已接 | `advancement_triggers::track_lava_vehicle`：载具在岩浆里时每刻 |
 | `spear_mobs` | 已接 | `player_attack`：长矛冲刺命中后带还活着的被刺实体数（官方不判数量，0 也报），判 `count` |
 | `brewed_potion` | 已接 | `menu/station.rs`：从酿造台药水格取走带 `POTION_CONTENTS` 的物品（`PotionSlot.onTake`，含 Shift 快速移动） |
-| `player_generates_container_loot` | 部分 | `container_loot::unpack_at_for_player` / `unpack_entity_container_for_player`：玩家打开带战利品表的箱子（双箱两半各一次）、运输船、容器矿车；`interaction::mining::destroy_block`：非创造模式挖掉还带着表的潜影盒（`ShulkerBoxBlock.playerWillDestroy`）。考古刷子（`BrushableBlockEntity`）不在这个分支 |
+| `player_generates_container_loot` | 已接 | `container_loot::unpack_at_for_player` / `unpack_entity_container_for_player`：玩家打开带战利品表的箱子（双箱两半各一次）、运输船、容器矿车；`interaction::mining::destroy_block`：非创造模式挖掉还带着表的潜影盒（`ShulkerBoxBlock.playerWillDestroy`）；`brush.rs`：刷子第一下刷到还带着表的可疑沙子 / 沙砾（`BrushableBlockEntity.unpackLootTable`，`Effect::Advancement`） |
 | `hero_of_the_village` | 已接 | `raid::give_hero_of_the_village`：袭击胜利时给非旁观的英雄 |
 | `levitation` | 已接 | 新加上漂浮时 `player_effects` 记下刻数和位置，去掉时清掉；`advancements::tick` 每刻带起点和持续刻数触发 |
 | `slide_down_block` | 已接 | `player_move::apply_inside_cells` 的蜂蜜块：贴着侧面往下滑、游戏时间是 20 的倍数（见已知差异） |
@@ -198,7 +198,7 @@
 ## 已知差异
 
 - **触发器覆盖**：58 种全部能解析并建监听；56 种在 `CONNECTED_TRIGGERS` 里，其中
-  `thrown_item_picked_up_by_entity`、`player_generates_container_loot` 的入口不全（见表）。条件字段没建模时一律判为不匹配，不白送判据。
+  生物捡东西都经 `pickup::take_ground` 落地，`thrown_item_picked_up_by_entity` 覆盖官方调 `onItemPickup` 的各条捡法（通用、狐狸、熊猫、袭击者、海豚、硫磺方块怪、村民 / 悦灵 / 猪灵）。条件字段没建模时一律判为不匹配，不白送判据。
 - **事件描述里的实体谓词**（`matches` 判 `player` 以外的实体条件）：建模了
   `minecraft:entity_type`（名字、`#标签`、列表）、`distance`、`vehicle`、`location` 的维度、
   `flags`、`equipment`（生物描述带各槽物品堆，能判狼铠的耐久；玩家描述带物品名；击杀事件带死者头盔与击杀时的距离）、`components` 里猫 / 狼 / 青蛙的品种、

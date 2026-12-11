@@ -845,3 +845,66 @@ fn a_trident_hitting_a_zombie_awards_a_throwaway_joke() {
     ));
     assert!(!done(&server, &client, "minecraft:adventure/shoot_arrow"));
 }
+
+/// 这名玩家某个进度的某条判据完成了没有。
+///
+/// Whether one criterion of one advancement is done for this player.
+fn criterion_done(server: &Harness, client: &Client, id: &str, criterion: &str) -> bool {
+    let index = AdvancementTree::global()
+        .index(id)
+        .unwrap_or_else(|| panic!("没有 {id} 这个进度"));
+    server
+        .player(client)
+        .advancements
+        .progress
+        .get(&index)
+        .is_some_and(|progress| progress.is_criterion_done(criterion))
+}
+
+/// 刷子刷还带着沙漠水井战利品表的可疑沙子：第一下刷动走
+/// `BrushableBlockEntity.unpackLootTable`，报 `GENERATE_LOOT` → 「考古学家」的
+/// `desert_well` 判据；刷第二下不再报（表已经解开）。
+///
+/// Brushing suspicious sand that still holds the desert well table: the first stroke runs
+/// `BrushableBlockEntity.unpackLootTable`, reporting `GENERATE_LOOT` → the `desert_well`
+/// criterion of "Respecting the Remnants"; later strokes report nothing (the table is
+/// gone).
+#[test]
+fn brushing_suspicious_sand_with_a_loot_table_counts_for_salvage_sherd() {
+    use mc_bamboo_blocks::{World, brush::BrushableBlockEntity};
+    use mc_bamboo_nbt::Tag;
+
+    let id = "minecraft:adventure/salvage_sherd";
+    let (mut server, client) = settled();
+    super::look(&mut server, &client, -90.0, 29.0);
+    let saved = Tag::Compound(vec![(
+        "LootTable".into(),
+        Tag::String("minecraft:archaeology/desert_well".into()),
+    )]);
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.set_block_and_update(
+            super::ABOVE,
+            mc_bamboo_blocks::BlockState(blocks::SUSPICIOUS_SAND),
+        );
+        world.set_block_entity(Box::new(BrushableBlockEntity::read(super::ABOVE, &saved)));
+    }
+    {
+        let player = super::player_mut(&mut server, &client);
+        player.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        player.inventory.slots[36] = mc_bamboo_protocol::item::ItemStack::new(items::BRUSH, 1);
+    }
+    super::click_top(&server, &client, super::ABOVE, 1);
+    for _ in 0..4 {
+        server.tick();
+    }
+    assert!(
+        !criterion_done(&server, &client, id, "desert_well"),
+        "第一下刷动在第 5 刻"
+    );
+    server.tick();
+    server.tick();
+    assert!(criterion_done(&server, &client, id, "desert_well"));
+    assert!(!criterion_done(&server, &client, id, "desert_pyramid"));
+}

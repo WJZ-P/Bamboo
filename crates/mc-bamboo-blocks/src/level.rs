@@ -4303,6 +4303,12 @@ pub enum AdvancementEvent {
         stack: ItemStack,
         entity: (EntityUid, i32),
     },
+    /// `BrushableBlockEntity.unpackLootTable` 的 `GENERATE_LOOT`：刷子第一次刷到还带着
+    /// 战利品表的可疑方块，表名在生成物品之前报。
+    ///
+    /// `GENERATE_LOOT` from `BrushableBlockEntity.unpackLootTable`: the first stroke on a
+    /// suspicious block that still has its loot table, reported before the item is rolled.
+    GenerateLoot { loot_table: String },
 }
 
 /// 一次受伤交给 `DamagePredicate` 的事实：`hurtServer` 入口的伤害（`dealt`）、盾牌和头盔
