@@ -50,7 +50,7 @@ pub fn write_redstone(
         put(&mut out, "last_interacted_slot", Tag::Int(slot));
     }
     if id == "minecraft:test_block" {
-        let powered = memory.jukebox_playing.contains(&pos);
+        let powered = memory.test_blocks_powered.contains(&pos);
         put(&mut out, "powered", Tag::Byte(i8::from(powered)));
     }
     if id == "minecraft:jukebox" && facts.jukebox_has_record {
@@ -103,11 +103,9 @@ pub fn read_redstone(pos: BlockPos, id: &str, tag: &Tag) -> Vec<RedstoneEntry> {
                 out.push(RedstoneEntry::Jukebox { pos });
             }
         }
-        // `TestBlockEntity.powered` 和唱片机共用同一张表（见 `RedstoneMemory`）。
-        // `TestBlockEntity.powered` shares the jukebox set (see `RedstoneMemory`).
         "minecraft:test_block" => {
             if matches!(tag::field(tag, "powered"), Some(Tag::Byte(value)) if *value != 0) {
-                out.push(RedstoneEntry::Jukebox { pos });
+                out.push(RedstoneEntry::TestBlockPowered { pos });
             }
         }
         "minecraft:crafter" => {

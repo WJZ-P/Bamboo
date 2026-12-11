@@ -2686,6 +2686,11 @@ pub trait Level: LevelSideState + LevelEntities {
 ///
 /// 官方把这些放在方块实体（比较器的输出、雕纹书架最近动过的格子、唱片机在不在放）
 /// 和按世界分组的静态表（火把最近的开关）里。
+/// [`RedstoneMemory`] 测试方块表的 `powered` 位。 / The `powered` bit of the test block table.
+const TEST_BLOCK_POWERED: u8 = 1;
+/// [`RedstoneMemory`] 测试方块表的 `triggered` 位。 / The `triggered` bit of the test block table.
+const TEST_BLOCK_TRIGGERED: u8 = 2;
+
 #[derive(Debug, Default)]
 pub struct RedstoneMemory {
     /// `ComparatorBlockEntity.outputSignal`。没有记录的格子是 0，和空的方块实体一样。
@@ -2698,18 +2703,14 @@ pub struct RedstoneMemory {
     /// `JukeboxSongPlayer.isPlaying`. The disc lives in the container slot.
     /// A scene jukebox placed with `has_record=true` never went through `setTheItem`, so it is
     /// not playing.
-    ///
-    /// 同一张表也记 `TestBlockEntity.powered`：一格只有一种方块，换方块时
-    /// [`Self::forget_block_entity`] 清掉，两种记录不会混在一起；卸载和重载走同一条路。
-    ///
-    /// The same set also holds `TestBlockEntity.powered`: a cell holds one block and
-    /// [`Self::forget_block_entity`] clears it when the block changes, so the two never mix;
-    /// unloading and reloading take the same path.
     jukebox_playing: HashSet<BlockPos>,
-    /// `TestBlockEntity.triggered`：不存盘，区块卸载时丢掉。
+    /// `TestBlockEntity` 的两个标志：[`TEST_BLOCK_POWERED`] 存盘，[`TEST_BLOCK_TRIGGERED`]
+    /// 不存盘（区块卸载时丢掉）。两位都是 0 的格子不在表里。
     ///
-    /// `TestBlockEntity.triggered`: not saved, dropped when the chunk unloads.
-    test_blocks_triggered: HashSet<BlockPos>,
+    /// The two `TestBlockEntity` flags: [`TEST_BLOCK_POWERED`] is saved,
+    /// [`TEST_BLOCK_TRIGGERED`] is not (dropped when the chunk unloads). Cells with both bits
+    /// clear are not in the table.
+    test_blocks: HashMap<BlockPos, u8>,
     /// `CrafterBlockEntity` 的禁用槽。位 `n` 为 1 表示第 `n` 格禁用。没有记录时全是 0。
     ///
     /// Disabled slots of a `CrafterBlockEntity`. Bit `n` set means slot `n` is disabled.
@@ -2809,7 +2810,7 @@ impl RedstoneMemory {
         self.comparator_outputs.keys().all(covered)
             && self.bookshelf_slots.keys().all(covered)
             && self.jukebox_playing.iter().all(covered)
-            && self.test_blocks_triggered.iter().all(covered)
+            && self.test_blocks.keys().all(covered)
             && self.crafter_disabled.keys().all(covered)
             && self.crafter_crafting.keys().all(covered)
             && self.lecterns.keys().all(covered)
@@ -2915,31 +2916,45 @@ impl RedstoneMemory {
         }
     }
 
-    /// `TestBlockEntity.isPowered`（和唱片机共用一张表，见字段说明）。
-    ///
-    /// `TestBlockEntity.isPowered` (sharing the jukebox set; see the field docs).
+    /// `TestBlockEntity.isPowered`。 / `TestBlockEntity.isPowered`.
     pub fn is_test_block_powered(&self, pos: BlockPos) -> bool {
-        self.jukebox_playing.contains(&pos)
+        self.test_block_flag(pos, TEST_BLOCK_POWERED)
     }
 
     /// `TestBlockEntity.setPowered`。 / `TestBlockEntity.setPowered`.
     pub fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
-        self.set_jukebox_playing(pos, powered);
+        self.set_test_block_flag(pos, TEST_BLOCK_POWERED, powered);
     }
 
     /// `TestBlockEntity.hasTriggered`。 / `TestBlockEntity.hasTriggered`.
     pub fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
-        self.test_blocks_triggered.contains(&pos)
+        self.test_block_flag(pos, TEST_BLOCK_TRIGGERED)
     }
 
     /// `trigger` 置位、`reset` 清掉。 / Set by `trigger`, cleared by `reset`.
     pub fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
-        if triggered {
-            if self.test_blocks_triggered.insert(pos) {
+        self.set_test_block_flag(pos, TEST_BLOCK_TRIGGERED, triggered);
+    }
+
+    fn test_block_flag(&self, pos: BlockPos, flag: u8) -> bool {
+        self.test_blocks
+            .get(&pos)
+            .is_some_and(|flags| flags & flag != 0)
+    }
+
+    fn set_test_block_flag(&mut self, pos: BlockPos, flag: u8, on: bool) {
+        if on {
+            let flags = self.test_blocks.entry(pos).or_insert(0);
+            let fresh = *flags == 0;
+            *flags |= flag;
+            if fresh {
                 self.note_pos(pos);
             }
-        } else {
-            self.test_blocks_triggered.remove(&pos);
+        } else if let Some(flags) = self.test_blocks.get_mut(&pos) {
+            *flags &= !flag;
+            if *flags == 0 {
+                self.test_blocks.remove(&pos);
+            }
         }
     }
 
@@ -2996,7 +3011,7 @@ impl RedstoneMemory {
         self.comparator_outputs.remove(&pos);
         self.bookshelf_slots.remove(&pos);
         self.jukebox_playing.remove(&pos);
-        self.test_blocks_triggered.remove(&pos);
+        self.test_blocks.remove(&pos);
         self.crafter_disabled.remove(&pos);
         self.crafter_crafting.remove(&pos);
         self.lecterns.remove(&pos);
@@ -3125,8 +3140,8 @@ impl RedstoneMemory {
                 if self.jukebox_playing.remove(&pos) {
                     out.jukebox_playing.insert(pos);
                 }
-                if self.test_blocks_triggered.remove(&pos) {
-                    out.test_blocks_triggered.insert(pos);
+                if let Some(flags) = self.test_blocks.remove(&pos) {
+                    out.test_blocks.insert(pos, flags);
                 }
                 if let Some(mask) = self.crafter_disabled.remove(&pos) {
                     out.crafter_disabled.insert(pos, mask);
@@ -3170,6 +3185,7 @@ impl RedstoneMemory {
             .keys()
             .chain(self.bookshelf_slots.keys())
             .chain(self.jukebox_playing.iter())
+            .chain(self.test_blocks.keys())
             .chain(self.crafter_disabled.keys())
             .chain(self.crafter_crafting.keys())
             .chain(self.lecterns.keys())
@@ -3215,10 +3231,7 @@ impl RedstoneMemory {
         absorb_positions(&mut self.comparator_outputs, &mut other.comparator_outputs);
         absorb_positions(&mut self.bookshelf_slots, &mut other.bookshelf_slots);
         absorb_positions(&mut self.jukebox_playing, &mut other.jukebox_playing);
-        absorb_positions(
-            &mut self.test_blocks_triggered,
-            &mut other.test_blocks_triggered,
-        );
+        absorb_positions(&mut self.test_blocks, &mut other.test_blocks);
         absorb_positions(&mut self.crafter_disabled, &mut other.crafter_disabled);
         absorb_positions(&mut self.crafter_crafting, &mut other.crafter_crafting);
         absorb_positions(&mut self.lecterns, &mut other.lecterns);
@@ -3267,7 +3280,15 @@ impl RedstoneMemory {
                 if self.jukebox_playing.remove(&pos) {
                     memory.jukebox_playing.push(pos);
                 }
-                self.test_blocks_triggered.remove(&pos);
+                // `triggered` 不存盘，搬走时只留 `powered`。
+                // `triggered` is not saved; only `powered` moves.
+                if self
+                    .test_blocks
+                    .remove(&pos)
+                    .is_some_and(|flags| flags & TEST_BLOCK_POWERED != 0)
+                {
+                    memory.test_blocks_powered.push(pos);
+                }
                 if let Some(mask) = self.crafter_disabled.remove(&pos) {
                     memory.crafter_disabled.push((pos, mask));
                 }
@@ -3326,6 +3347,9 @@ impl RedstoneMemory {
                 if self.jukebox_playing.contains(&pos) {
                     memory.jukebox_playing.push(pos);
                 }
+                if self.test_block_flag(pos, TEST_BLOCK_POWERED) {
+                    memory.test_blocks_powered.push(pos);
+                }
                 if let Some(&mask) = self.crafter_disabled.get(&pos) {
                     memory.crafter_disabled.push((pos, mask));
                 }
@@ -3361,6 +3385,9 @@ impl RedstoneMemory {
         for pos in memory.jukebox_playing {
             self.set_jukebox_playing(pos, true);
         }
+        for pos in memory.test_blocks_powered {
+            self.set_test_block_powered(pos, true);
+        }
         for (pos, mask) in memory.crafter_disabled {
             self.set_crafter_disabled(pos, mask);
         }
@@ -3387,6 +3414,7 @@ pub struct ChunkRedstone {
     comparator_outputs: Vec<(BlockPos, i32)>,
     bookshelf_slots: Vec<(BlockPos, usize)>,
     jukebox_playing: Vec<BlockPos>,
+    test_blocks_powered: Vec<BlockPos>,
     crafter_disabled: Vec<(BlockPos, u16)>,
     crafter_crafting: Vec<(BlockPos, i32)>,
     lecterns: Vec<(BlockPos, LecternFacts)>,
@@ -3400,6 +3428,7 @@ impl ChunkRedstone {
             comparator_outputs: &self.comparator_outputs,
             bookshelf_slots: &self.bookshelf_slots,
             jukebox_playing: &self.jukebox_playing,
+            test_blocks_powered: &self.test_blocks_powered,
             crafter_disabled: &self.crafter_disabled,
             crafter_crafting: &self.crafter_crafting,
             lecterns: &self.lecterns,
@@ -3416,6 +3445,7 @@ impl ChunkRedstone {
                 self.bookshelf_slots.push((pos, slot));
             }
             RedstoneEntry::Jukebox { pos } => self.jukebox_playing.push(pos),
+            RedstoneEntry::TestBlockPowered { pos } => self.test_blocks_powered.push(pos),
             RedstoneEntry::CrafterDisabled { pos, mask } => {
                 self.crafter_disabled.push((pos, mask));
             }
@@ -3431,6 +3461,7 @@ impl ChunkRedstone {
         self.comparator_outputs.is_empty()
             && self.bookshelf_slots.is_empty()
             && self.jukebox_playing.is_empty()
+            && self.test_blocks_powered.is_empty()
             && self.crafter_disabled.is_empty()
             && self.crafter_crafting.is_empty()
             && self.lecterns.is_empty()
@@ -3443,6 +3474,7 @@ pub struct ArchiveRedstone<'a> {
     pub comparator_outputs: &'a [(BlockPos, i32)],
     pub bookshelf_slots: &'a [(BlockPos, usize)],
     pub jukebox_playing: &'a [BlockPos],
+    pub test_blocks_powered: &'a [BlockPos],
     pub crafter_disabled: &'a [(BlockPos, u16)],
     pub crafter_crafting: &'a [(BlockPos, i32)],
     pub lecterns: &'a [(BlockPos, LecternFacts)],
@@ -3451,12 +3483,33 @@ pub struct ArchiveRedstone<'a> {
 /// 一条能从方块实体 NBT 还原的红石记忆。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedstoneEntry {
-    Comparator { pos: BlockPos, signal: i32 },
-    Bookshelf { pos: BlockPos, slot: usize },
-    Jukebox { pos: BlockPos },
-    CrafterDisabled { pos: BlockPos, mask: u16 },
-    CrafterCrafting { pos: BlockPos, remaining: i32 },
-    Lectern { pos: BlockPos, facts: LecternFacts },
+    Comparator {
+        pos: BlockPos,
+        signal: i32,
+    },
+    Bookshelf {
+        pos: BlockPos,
+        slot: usize,
+    },
+    Jukebox {
+        pos: BlockPos,
+    },
+    /// `TestBlockEntity.powered` 为真。 / `TestBlockEntity.powered` is true.
+    TestBlockPowered {
+        pos: BlockPos,
+    },
+    CrafterDisabled {
+        pos: BlockPos,
+        mask: u16,
+    },
+    CrafterCrafting {
+        pos: BlockPos,
+        remaining: i32,
+    },
+    Lectern {
+        pos: BlockPos,
+        facts: LecternFacts,
+    },
 }
 
 const _: fn() = || {
@@ -4699,6 +4752,40 @@ mod tests {
         assert_eq!(memory.lectern(A1), Some(FACTS));
         assert_eq!(memory.torch_toggle_count(A1), 2);
         assert_eq!(memory.crafter_crafting(), [(A1, 4)]);
+    }
+
+    /// 测试方块的 `powered` 随区块搬走放回、拆开并回，和唱片机互不相干；`triggered` 不存盘，
+    /// 搬走就没了。
+    ///
+    /// A test block's `powered` moves with its chunk and survives split and absorb, independent of
+    /// jukeboxes; `triggered` is not saved and is gone after a move.
+    #[test]
+    fn test_block_flags_move_with_the_chunk_apart_from_jukeboxes() {
+        let mut memory = RedstoneMemory::default();
+        memory.set_test_block_powered(A1, true);
+        memory.set_test_block_triggered(A1, true);
+        memory.set_test_block_triggered(B1, true);
+        assert!(!memory.is_jukebox_playing(A1));
+        memory.set_test_block_powered(A1, false);
+        assert!(memory.is_test_block_triggered(A1));
+        memory.set_test_block_powered(A1, true);
+        assert!(memory.index_covers_tables());
+
+        let unit = memory.split_off(&[CHUNK_A].into_iter().collect());
+        assert!(!memory.is_test_block_powered(A1));
+        memory.absorb(unit);
+        assert!(memory.is_test_block_powered(A1) && memory.is_test_block_triggered(A1));
+
+        let boxed = memory.take_chunk(CHUNK_A, 0);
+        assert_eq!(boxed.archive_entries().test_blocks_powered, [A1]);
+        assert!(boxed.archive_entries().jukebox_playing.is_empty());
+        assert!(!memory.is_test_block_powered(A1));
+        memory.insert_chunk(boxed, 0);
+        assert!(memory.is_test_block_powered(A1));
+        assert!(!memory.is_test_block_triggered(A1));
+        assert!(memory.is_test_block_triggered(B1));
+        memory.forget_block_entity(A1);
+        assert!(!memory.is_test_block_powered(A1));
     }
 
     #[test]
