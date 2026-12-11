@@ -184,6 +184,92 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 回调可以用 `read_block` 读本岛已加载的方块，看到的是变化发生之前的世界。写方块、需要完整玩家或岛的函数返回 `UNAVAILABLE`，可以排 `run_at` 任务在下一刻处理。`BlockExplode`、`BlockFertilize`、`SpongeAbsorb` 和 `StructureGrow` 的普通监听器用 `Api::event_blocks` 读当前格列表，用 `Api::set_event_blocks` 或 `Api::retain_event_blocks` 把它收窄成其中一部分：每格必须仍在列表里且不重复，否则返回 `INVALID`，空列表等于一格都不改。修改在该监听器正常返回后才生效，后面的监听器读到的是收窄后的列表；观察监听器和失败返回的修改都被丢弃。别的事件里这两个函数返回 `UNAVAILABLE`。`FurnaceBurn`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`CompostItem` 和 `BlockExp` 的普通监听器用 `Api::event_amount` 读当前燃烧刻数、总刻数、经验或燃料次数，用 `Api::set_event_amount` 改写，规则同上：正常返回才提交，越界返回 `INVALID`，别的事件返回 `UNAVAILABLE`。`BlockDropItem` 和 `CrafterCraft` 的普通监听器用 `Api::event_items` 读当前掉落或成品（物品编号和数量），用 `Api::set_event_items` 换成新的列表：不能比原列表长，编号必须是有效物品、数量 1 到 99，空列表等于清空；第 `i` 项和原来第 `i` 项编号相同时保留原来的组件（附魔、名字等），否则是不带组件的新物品。提交规则同上。爆炸列表里也有空气格，和官方射线的结果一样。
 
+#### 事件编号总表
+
+| 编号 | 事件 |
+| --- | --- |
+| 0–5 | `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`BlockPlace` |
+| 6–11 | `BucketFill`、`BucketEmpty`、`UseBlock`、`UseAir`、`UseEntity`、`SignEdit` |
+| 12–21 | `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`PlayerRespawn`、`ChangeGameMode`、`PlayerDeath`、`PlayerHurt`、`FoodChange`、`ExperienceChange` |
+| 22–26 | `InventoryClick`、`ContainerOpen`、`ContainerClose`、`ItemDrop`、`ItemPickup` |
+| 27–31 | `EntitySpawn`、`EntityRemove`、`EntityHurt`、`EntityDeath`、`PlayerAttackEntity` |
+| 32–37 | `ChunkDelivered`、`ChunkReclaimed`、`WeatherChange`、`TimeJump`、`WorldSave`、`DatapackReload` |
+| 38–46 | `HeldSlotChange`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide` |
+| 47–50 | `ConsoleCommand`、`PreLogin`、`ServerListPing`、`PluginMessage` |
+| 51–60 | `BlockExplode`、`PistonMove`、`FluidFlow`、`BlockBurn`、`FireSpread`、`BlockGrow`、`BlockSpread`、`LeavesDecay`、`BlockForm`、`BlockFade` |
+| 61–70 | `EntityChangeBlock`、`BlockFertilize`、`MoistureChange`、`SpongeAbsorb`、`CauldronLevelChange`、`BlockTeleport`、`BlockIgnite`、`TntPrime`、`StructureGrow`、`FluidLevelChange` |
+| 71–80 | `BlockDispense`、`FurnaceBurn`、`BlockCook`、`Brew`、`InventoryMoveItem`、`NotePlay`、`BellRing`、`BlockReceiveGameEvent`、`BlockExp`、`PortalCreate` |
+| 81–90 | `BlockDropItem`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`InventoryPickupItem`、`BlockDispenseArmor`、`BlockShearEntity`、`CrafterCraft`、`CompostItem`、`SpawnerSpawn` |
+| 91–94 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent` |
+
+不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`；其余方块事件都可取消。
+
+#### Paper 方块类事件覆盖对照
+
+按 Paper 的方块包（`org.bukkit.event.block`、`io.papermc.paper.event.block`、`com.destroystokyo.paper.event.block`）以及其他包里和方块世界相关的事件逐个对照。
+
+| Paper 事件 | 这里 |
+| --- | --- |
+| `BlockExplodeEvent`、`EntityExplodeEvent` | 51 `BlockExplode`（方块爆炸和实体爆炸合在一起，来源字段区分） |
+| `BlockPistonExtendEvent`、`BlockPistonRetractEvent` | 52 `PistonMove`（`extending` 区分） |
+| `BlockFromToEvent` | 53 `FluidFlow`（往别的格流）、70 `FluidLevelChange`（原地变高变低或干涸） |
+| `FluidLevelChangeEvent` | 70 `FluidLevelChange` |
+| `BlockBurnEvent` | 54 `BlockBurn` |
+| `BlockIgniteEvent` | 55 `FireSpread`（火蔓延、岩浆点火）、67 `BlockIgnite`（其余点火原因） |
+| `BlockGrowEvent` | 56 `BlockGrow`（含海龟蛋、嗅探兽蛋裂开） |
+| `BlockSpreadEvent` | 57 `BlockSpread`（含幽匿蔓延） |
+| `LeavesDecayEvent` | 58 `LeavesDecay` |
+| `BlockFormEvent`、`EntityBlockFormEvent` | 59 `BlockForm`（`entity` 字段区分雪傀儡、冰霜行者） |
+| `BlockFadeEvent` | 60 `BlockFade`（含海龟蛋、嗅探兽蛋、蛙卵孵化后消失） |
+| `EntityChangeBlockEvent`、`EntityBreakDoorEvent` | 61 `EntityChangeBlock` |
+| `BlockFertilizeEvent` | 62 `BlockFertilize` |
+| `MoistureChangeEvent` | 63 `MoistureChange` |
+| `SpongeAbsorbEvent` | 64 `SpongeAbsorb` |
+| `CauldronLevelChangeEvent` | 65 `CauldronLevelChange` |
+| `BlockTeleportEvent`（龙蛋） | 66 `BlockTeleport` |
+| `TNTPrimeEvent` | 68 `TntPrime` |
+| `StructureGrowEvent` | 69 `StructureGrow` |
+| `BlockDispenseEvent`、`BlockPreDispenseEvent` | 71 `BlockDispense`（发出之前问一次，两者合一） |
+| `FurnaceBurnEvent` | 72 `FurnaceBurn` |
+| `BlockCookEvent`、`FurnaceSmeltEvent` | 73 `BlockCook`（熔炉三种和营火） |
+| `BrewEvent` | 74 `Brew` |
+| `InventoryMoveItemEvent` | 75 `InventoryMoveItem` |
+| `NotePlayEvent` | 76 `NotePlay` |
+| `BellRingEvent` | 77 `BellRing` |
+| `BlockReceiveGameEvent`、`SculkBloomEvent` | 78 `BlockReceiveGameEvent`（感测体、尖啸体收振动；催发体收死亡、拒绝即不开花）；实体侧另有 94 `EntityReceiveGameEvent` |
+| `BlockExpEvent` | 79 `BlockExp` |
+| `PortalCreateEvent` | 80 `PortalCreate` |
+| `BlockDropItemEvent`、`BlockBreakBlockEvent` | 81 `BlockDropItem`（所有掉落路径，`DROP_BLOCK` 对应方块被别的方块逻辑打掉） |
+| `FurnaceStartSmeltEvent`、`CampfireStartEvent`、`BrewingStartEvent` | 82 `CookStart` |
+| `FurnaceExtractEvent` | 83 `FurnaceExtract` |
+| `BrewingStandFuelEvent` | 84 `BrewingFuel` |
+| `InventoryPickupItemEvent` | 85 `InventoryPickupItem` |
+| `BlockDispenseArmorEvent` | 86 `BlockDispenseArmor` |
+| `BlockShearEntityEvent` | 87 `BlockShearEntity`（掉落不可改） |
+| `CrafterCraftEvent` | 88 `CrafterCraft` |
+| `CompostItemEvent`、`EntityCompostItemEvent` | 89 `CompostItem`（玩家和漏斗放料）；村民把料倒进堆肥桶走 61 `EntityChangeBlock` |
+| `SpawnerSpawnEvent`、`TrialSpawnerSpawnEvent` | 90 `SpawnerSpawn`（`trial` 区分） |
+| `BeaconEffectEvent` | 91 `BeaconEffect` |
+| `BlockDispenseLootEvent` | 92 `BlockDispenseLoot`（宝库、试炼刷怪笼奖励） |
+| `VaultChangeStateEvent` | 93 `VaultChangeState` |
+| `BlockBreakEvent`、`BlockPlaceEvent`、`BlockMultiPlaceEvent`、`SignChangeEvent`、`BlockDamageEvent`、`BlockDamageAbortEvent`、`BlockCanBuildEvent`、`PlayerHarvestBlockEvent` | 玩家发起，属于玩家事件的范围，不在本组世界事件里做。已有的是 4 `BlockBreak`、5 `BlockPlace`（含多格放置）、11 `SignEdit`、6/7 桶事件；挖掘进度（`BlockDamage`、`BlockDamageAbort`）、能否放置（`BlockCanBuild`）和收获（`PlayerHarvestBlock`）还没有对应事件 |
+| `BlockPhysicsEvent` | 不做，理由见下 |
+| `BlockRedstoneEvent` | 不做，理由见下 |
+| `BlockDestroyEvent` | 不做：它是所有非玩家 `destroyBlock` 的总入口，这里已按原因拆成 51、52、53、61 等事件，掉落统一走 81，再加一个总入口会让同一次破坏问两遍 |
+| `BellResonateEvent`、`BellRevealRaiderEvent` | 不做：钟响之后 60 刻的袭击者高亮。钟响本身可以用 77 拒绝，拒绝后不会共振 |
+| `TargetHitEvent` | 不做：标靶方块的红石输出属于红石电流一类 |
+| `BeaconActivatedEvent`、`BeaconDeactivatedEvent`、`PlayerChangeBeaconEffectEvent` | 不做：信标激活只是状态通知，换效果走菜单；给效果可以用 91 拒绝 |
+| `DragonEggFormEvent` | 不做：末影龙第一次死亡时放龙蛋，属于龙战流程，不是方块逻辑 |
+| `VaultDisplayItemEvent` | 不做：宝库里转动的展示物品只是外观，不影响奖励 |
+| `BlockFailedDispenseEvent` | 不做：发射器空了只发失败音效，没有可拦的变化 |
+| `BlockLockCheckEvent`、`HopperInventorySearchEvent`、`AnvilDamagedEvent` | 不做：分别是容器上锁判定、漏斗找容器和铁砧耗损，属于容器和物品栏事件 |
+| `EntityInteractEvent`（踩压力板、绊线、海龟蛋） | 不做：实体碰到方块的触发，不是方块变化；踩碎海龟蛋走 61 |
+| 狐狸摘浆果（Paper 走 `EntityChangeBlockEvent`） | 不做，见 61 那一行 |
+
+#### 邻格更新和红石电流为什么不做
+
+Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（红石电流强度变化）这里不提供。两者都在最热的串行路径上：一次活塞推动或红石线变化会触发成百上千次邻格更新，红石线还有自己的快速路径和红石缓存。即使没人监听时只多一次位测试，有人监听时也要对每次更新构造载荷、进出插件，而且该岛必须关掉红石缓存和红石线的批量传播，玩家建的红石机器会明显变慢。需要这类控制的插件可以在 52 `PistonMove`、61 `EntityChangeBlock`、76 `NotePlay` 等结果事件上拦，或者在 `run_at` 任务里按格检查。
+
 ### 玩家状态事件
 
 移动、伤害、死亡、食物、经验和模式事件都在主体玩家的岛上同步执行。混合驱动中，由玩家刻、普通入站或岛任务触发时在岛线程执行。命令和跨维度落地由主控借岛执行。单线程驱动统一在主控执行。
