@@ -84,6 +84,7 @@ mod entity_view;
 mod experience;
 mod experience_pickup;
 mod gamerules;
+mod gametest;
 pub mod generation_post_process;
 mod global;
 mod global_port;

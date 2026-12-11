@@ -42,7 +42,12 @@ pub const CORE_FULL: &[u8] = include_bytes!("generated/registry_full.bin");
 
 /// 本次开世界时接入游戏逻辑的启动表。其余启动表沿用核心定义。
 /// Startup tables wired to gameplay for one world open. Other startup tables keep their core definitions.
-pub const WIRED_TABLES: &[&str] = &["minecraft:painting_variant", "minecraft:chat_type"];
+pub const WIRED_TABLES: &[&str] = &[
+    "minecraft:painting_variant",
+    "minecraft:chat_type",
+    "minecraft:test_environment",
+    "minecraft:test_instance",
+];
 
 /// 聊天装饰里的一个参数（官方 `ChatTypeDecoration.Parameter`）。
 /// One parameter of a chat decoration (official `ChatTypeDecoration.Parameter`).

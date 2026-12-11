@@ -453,3 +453,82 @@ fn unsupported_tables_keep_core_definitions() {
         [ChatParameter::Content, ChatParameter::Sender]
     );
 }
+
+/// `test_instance` / `test_environment` 的核心定义经本端解码器写出的帧，和官方导出的核心帧逐字节
+/// 相同；包加的测试和环境进入本世界的两张表，引用不存在的环境整批失败。
+///
+/// The core `test_instance` / `test_environment` definitions written by the local decoders equal the
+/// official core frames byte for byte; tests and environments added by packs enter this world's
+/// tables, and a reference to a missing environment fails the batch.
+#[test]
+fn game_test_tables_encode_like_vanilla_and_bind_their_environments() {
+    use crate::gametest::registry::{decode_environment, decode_instance};
+    for full in [false, true] {
+        for (registry, decode) in [
+            (
+                "minecraft:test_environment",
+                (|value: &Value| decode_environment(value).map(|(_, tag)| tag))
+                    as fn(&Value) -> Result<Tag, String>,
+            ),
+            ("minecraft:test_instance", |value: &Value| {
+                decode_instance(value).map(|(_, tag)| tag)
+            }),
+        ] {
+            let entries: Vec<Entry> = core_values(registry)
+                .into_iter()
+                .map(|(key, value)| {
+                    let mut nbt = Vec::new();
+                    decode(&value).unwrap().write_network(&mut nbt);
+                    Entry {
+                        key,
+                        core: true,
+                        nbt,
+                    }
+                })
+                .collect();
+            let mut out = Vec::new();
+            append_frame(
+                &mut out,
+                &RegistryFrame {
+                    name: registry,
+                    entries: &entries,
+                    full,
+                },
+            )
+            .unwrap();
+            assert_eq!(out, core_frame(registry, full), "{registry} full={full}");
+        }
+    }
+
+    let packs = Packs::new("game_tests");
+    packs.pack("tests");
+    packs.write(
+        "tests/data/probe/test_environment/rainy.json",
+        r#"{"type":"minecraft:weather","weather":"rain"}"#,
+    );
+    packs.write(
+        "tests/data/probe/test_instance/lever.json",
+        r#"{"type":"minecraft:block_based","environment":"probe:rainy","structure":"probe:lever","max_ticks":20}"#,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/tests"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let tests = world.game_tests.as_ref().unwrap();
+    assert_eq!(
+        tests
+            .instances
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<_>>(),
+        ["minecraft:always_pass", "probe:lever"]
+    );
+    assert_eq!(tests.environments.len(), 2);
+
+    packs.write(
+        "tests/data/probe/test_instance/lever.json",
+        r#"{"type":"minecraft:block_based","environment":"probe:missing","structure":"probe:lever","max_ticks":20}"#,
+    );
+    let error = load(&packs.resources(&["vanilla", "file/tests"])).unwrap_err();
+    assert!(error.to_string().contains("Unbound values"), "{error}");
+}

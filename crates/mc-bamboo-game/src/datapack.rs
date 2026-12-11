@@ -124,6 +124,19 @@ impl DataGeneration {
     }
 }
 
+impl DataGeneration {
+    /// 本世界的 `test_instance` / `test_environment` 两张表（开世界时冻结，换代沿用）。
+    ///
+    /// This world's `test_instance` / `test_environment` tables (frozen when the world opened,
+    /// kept across reloads).
+    pub(crate) fn game_tests(&self) -> &Arc<crate::gametest::registry::Registry> {
+        self.world
+            .as_ref()
+            .and_then(|world| world.game_tests.as_ref())
+            .unwrap_or_else(|| crate::gametest::registry::Registry::core())
+    }
+}
+
 impl Default for DataGeneration {
     fn default() -> Self {
         Self {

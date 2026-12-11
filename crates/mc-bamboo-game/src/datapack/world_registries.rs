@@ -48,6 +48,11 @@ use tracing::warn;
 pub(crate) struct WorldData {
     pub(crate) tables: WorldTables,
     pub(crate) frames: Arc<NetworkRegistries>,
+    /// `test_instance` / `test_environment` 有改动时的两张表；没改动时用核心表。
+    ///
+    /// The `test_instance` / `test_environment` tables when either changed; the core tables
+    /// otherwise.
+    pub(crate) game_tests: Option<Arc<crate::gametest::registry::Registry>>,
 }
 
 /// 一次加载的结果。
@@ -545,6 +550,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let mut tables = WorldTables::default();
     let mut changed: Vec<(&'static str, Vec<Entry>)> = Vec::new();
     let mut unsupported = Vec::new();
+    let mut game_tests: Option<crate::gametest::registry::Registry> = None;
     for table in CORE_TABLES {
         let files = effective(&resources, table.name);
         if is_core(table.name, &files) {
@@ -576,8 +582,43 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 tables.chat_types = Some(decoded.values);
                 changed.push((table.name, decoded.entries));
             }
+            "minecraft:test_environment" => {
+                let decoded = decode_table(
+                    table.name,
+                    &files,
+                    &mut errors,
+                    crate::gametest::registry::decode_environment,
+                );
+                game_tests
+                    .get_or_insert_with(|| (**crate::gametest::registry::Registry::core()).clone())
+                    .environments = decoded
+                    .values
+                    .into_iter()
+                    .map(|(key, value)| (key, Arc::new(value)))
+                    .collect();
+                changed.push((table.name, decoded.entries));
+            }
+            "minecraft:test_instance" => {
+                let decoded = decode_table(
+                    table.name,
+                    &files,
+                    &mut errors,
+                    crate::gametest::registry::decode_instance,
+                );
+                game_tests
+                    .get_or_insert_with(|| (**crate::gametest::registry::Registry::core()).clone())
+                    .instances = decoded
+                    .values
+                    .into_iter()
+                    .map(|(key, value)| (key, Arc::new(value)))
+                    .collect();
+                changed.push((table.name, decoded.entries));
+            }
             _ => unreachable!("every wired table has a decoder"),
         }
+    }
+    if let Some(registry) = &game_tests {
+        errors.extend(registry.unbound());
     }
     if !errors.is_empty() {
         return Err(io::Error::new(
@@ -605,6 +646,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
         world: Some(WorldData {
             tables,
             frames: Arc::new(frames),
+            game_tests: game_tests.map(Arc::new),
         }),
         unsupported,
     })
