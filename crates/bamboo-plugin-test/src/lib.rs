@@ -1,0 +1,436 @@
+//! 用内存中的超平坦世界测试插件，使用生产装载器登记静态链接的描述符。
+//! Test plugins in an in-memory superflat world using the production loader for static registration.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
+use mc_bamboo_data::packets::play::serverbound;
+use mc_bamboo_game::plugin_test::{PluginHarness, TestClient};
+use mc_bamboo_plugin::{Loader, abi};
+use mc_bamboo_protocol::packet::play::{PlayRequest, PlayerActionKind};
+
+mod output;
+pub use output::{Output, Text};
+
+/// 测试世界的组织方式。 / Arrangement of the test world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// 单岛齐步推进。 / Advance a single island in lockstep.
+    #[default]
+    Lockstep,
+    /// 每名玩家相隔 400 格出生，各有一个独立的岛，仍按刻齐步推进。
+    /// Spawn each player 400 blocks apart on separate islands and advance in lockstep.
+    MultiIsland,
+}
+
+/// 一名假玩家的句柄，只能在创建它的世界使用。 / A fake player handle scoped to its world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Player {
+    world: u64,
+    index: usize,
+}
+
+/// 一次完成分发的事件。 / An event after its listeners have run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EventOutcome {
+    /// 对应 SDK 的事件常量。 / The corresponding SDK event constant.
+    pub kind: u16,
+    /// 宿主最终采用的取消位。 / The final cancellation flag accepted by the host.
+    pub cancelled: bool,
+}
+
+/// 读取到的方块状态。 / A block state read from the world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockState {
+    /// 方块注册名。 / Block registry name.
+    pub name: &'static str,
+    /// 当前游戏版本的状态编号。 / State ID in the current game version.
+    pub id: u32,
+}
+
+/// 非空物品栏格子的内容。 / Contents of a nonempty inventory slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// 物品注册名。 / Item registry name.
+    pub name: &'static str,
+    /// 物品数量。 / Stack size.
+    pub count: i32,
+}
+
+/// 点中的方块面。 / Face of a clicked block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    /// 下表面。 / Bottom.
+    Down,
+    /// 上表面。 / Top.
+    Up,
+    /// 北面。 / North.
+    North,
+    /// 南面。 / South.
+    South,
+    /// 西面。 / West.
+    West,
+    /// 东面。 / East.
+    East,
+}
+
+impl Face {
+    fn hit(self) -> (Direction, (f32, f32, f32)) {
+        match self {
+            Self::Down => (Direction::Down, (0.5, 0.0, 0.5)),
+            Self::Up => (Direction::Up, (0.5, 1.0, 0.5)),
+            Self::North => (Direction::North, (0.5, 0.5, 0.0)),
+            Self::South => (Direction::South, (0.5, 0.5, 1.0)),
+            Self::West => (Direction::West, (0.0, 0.5, 0.5)),
+            Self::East => (Direction::East, (1.0, 0.5, 0.5)),
+        }
+    }
+}
+
+/// 对方块执行的按键操作。 / Block click action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// 开始挖掘。 / Start digging.
+    Left,
+    /// 用主手交互。 / Interact with the main hand.
+    Right,
+}
+
+/// 在世界启动前登记插件。 / Register plugins before starting the world.
+#[derive(Default)]
+pub struct WorldBuilder {
+    mode: Mode,
+    plugins: Vec<StaticPlugin>,
+}
+
+struct StaticPlugin {
+    id: String,
+    directory: PathBuf,
+    descriptor: Box<dyn FnOnce() -> *const abi::PluginDescriptor + Send>,
+}
+
+impl WorldBuilder {
+    /// 选择单岛或多岛。 / Select single-island or multi-island execution.
+    pub fn mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// 以 SDK 导出的入口登记插件。目录提供给插件读取自己的配置。
+    /// Register the SDK's exported entry point with a directory for plugin configuration.
+    ///
+    /// # Safety
+    ///
+    /// 入口必须返回进程生命周期内有效的描述符，回调必须遵守 SDK 契约。
+    /// 同一个静态描述符同一时间只能登记到一个世界。
+    /// The entry must return a descriptor valid for the process lifetime, with callbacks
+    /// obeying the SDK contract. A static descriptor can belong to one live world at a time.
+    pub unsafe fn register<T: 'static>(
+        &mut self,
+        id: &str,
+        directory: impl AsRef<Path>,
+        entry: extern "C" fn() -> *const T,
+    ) {
+        self.plugins.push(StaticPlugin {
+            id: id.to_owned(),
+            directory: directory.as_ref().to_owned(),
+            descriptor: Box::new(move || entry().cast()),
+        });
+    }
+
+    /// 打开超平坦测试世界并启用插件。 / Open the superflat world and enable the plugins.
+    pub fn build(self) -> Result<World, String> {
+        let multi_island = self.mode == Mode::MultiIsland;
+        let mut loader = Loader::default();
+        for StaticPlugin {
+            id,
+            directory,
+            descriptor,
+        } in self.plugins
+        {
+            if let Err(reason) = unsafe { loader.register(&id, &directory, descriptor()) } {
+                if let Some(hooks) = loader.freeze() {
+                    drop(PluginHarness::new(Some(hooks), multi_island));
+                }
+                return Err(format!("{id}: {reason}"));
+            }
+        }
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut hooks = loader.freeze();
+        if let Some(hooks) = &mut hooks {
+            let events = events.clone();
+            hooks.observe_events(move |kind, cancelled| {
+                events
+                    .lock()
+                    .unwrap()
+                    .push(EventOutcome { kind, cancelled });
+            });
+        }
+        static NEXT_WORLD: AtomicU64 = AtomicU64::new(0);
+        Ok(World {
+            id: NEXT_WORLD.fetch_add(1, Ordering::Relaxed),
+            harness: PluginHarness::new(hooks, multi_island),
+            mode: self.mode,
+            players: Vec::new(),
+            events,
+        })
+    }
+}
+
+struct Connected {
+    client: TestClient,
+    output: Vec<Output>,
+    sequence: i32,
+}
+
+/// 内存测试世界。退出作用域时关闭世界并禁用插件。
+/// In-memory test world. Leaving scope shuts it down and disables plugins.
+pub struct World {
+    id: u64,
+    harness: PluginHarness,
+    mode: Mode,
+    players: Vec<Connected>,
+    events: Arc<Mutex<Vec<EventOutcome>>>,
+}
+
+impl World {
+    /// 创建用于静态登记和配置的构建器。 / Create a builder for registration and configuration.
+    pub fn builder() -> WorldBuilder {
+        WorldBuilder::default()
+    }
+
+    /// 加入玩家并推进到传送确认之后，保留这段期间收到的输出。
+    /// Join a player and tick through teleport confirmation, keeping output received during setup.
+    pub fn join(&mut self, name: &str) -> Result<Player, String> {
+        if name.is_empty() || name.len() > 16 || !name.bytes().all(|b| (33..127).contains(&b)) {
+            return Err("a player name must be 1–16 visible ASCII characters".into());
+        }
+        let index = self.players.len();
+        let offset = match self.mode {
+            Mode::Lockstep => 0,
+            Mode::MultiIsland => {
+                let x = index.saturating_mul(400);
+                if x >= 29_999_984 {
+                    return Err("no more spawn positions within the world border".into());
+                }
+                x as i32
+            }
+        };
+        let client = self.harness.join(name, offset);
+        self.players.push(Connected {
+            client,
+            output: Vec::new(),
+            sequence: 0,
+        });
+        let player = Player {
+            world: self.id,
+            index,
+        };
+        for _ in 0..128 {
+            self.tick(1);
+            if let Some(island) = self.island(player) {
+                if self.mode == Mode::MultiIsland
+                    && self.players[..index]
+                        .iter()
+                        .any(|other| self.harness.island(&other.client) == Some(island))
+                {
+                    self.discard_join();
+                    return Err(format!("{name} did not join a separate island"));
+                }
+                self.tick(1);
+                return Ok(player);
+            }
+        }
+        self.discard_join();
+        Err(format!("{name} did not join after 128 ticks"))
+    }
+
+    fn discard_join(&mut self) {
+        if let Some(player) = self.players.pop() {
+            self.harness.leave(&player.client);
+            self.tick(1);
+        }
+    }
+
+    fn connected(&self, player: Player) -> Option<&Connected> {
+        (player.world == self.id)
+            .then(|| self.players.get(player.index))
+            .flatten()
+    }
+
+    fn request(&self, player: Player, request: PlayRequest) -> bool {
+        self.connected(player)
+            .is_some_and(|connected| self.harness.request(&connected.client, request))
+    }
+
+    /// 排队发送聊天，返回队列是否接受。 / Queue chat and report whether the queue accepted it.
+    pub fn chat(&self, player: Player, message: &str) -> bool {
+        self.request(player, PlayRequest::unsigned_chat(message))
+    }
+
+    /// 排队发送命令，允许开头带斜杠。 / Queue a command with an optional leading slash.
+    pub fn command(&self, player: Player, command: &str) -> bool {
+        self.request(
+            player,
+            PlayRequest::unsigned_command(command.strip_prefix('/').unwrap_or(command)),
+        )
+    }
+
+    /// 排队发送绝对坐标移动包，按游戏规则验证。 / Queue an absolute move subject to gameplay checks.
+    pub fn move_player(&self, player: Player, [x, y, z]: [f64; 3], on_ground: bool) -> bool {
+        self.request(
+            player,
+            PlayRequest::MovePlayer {
+                position: Some(Vec3::new(x, y, z)),
+                rotation: None,
+                on_ground,
+                horizontal_collision: false,
+            },
+        )
+    }
+
+    /// 排队在指定方块面的中心点击。 / Queue a click at the centre of the specified face.
+    pub fn click_block(
+        &mut self,
+        player: Player,
+        [x, y, z]: [i32; 3],
+        face: Face,
+        click: Click,
+    ) -> bool {
+        if player.world != self.id {
+            return false;
+        }
+        let Some(connected) = self.players.get_mut(player.index) else {
+            return false;
+        };
+        if !(-33_554_432..33_554_432).contains(&x)
+            || !(-2048..2048).contains(&y)
+            || !(-33_554_432..33_554_432).contains(&z)
+        {
+            return false;
+        }
+        let pos = BlockPos::new(x, y, z);
+        let (face, cursor) = face.hit();
+        let sequence = connected.sequence.saturating_add(1);
+        let request = match click {
+            Click::Left => PlayRequest::PlayerAction {
+                action: PlayerActionKind::StartDestroyBlock,
+                pos,
+                face,
+                sequence,
+            },
+            Click::Right => PlayRequest::UseItemOn {
+                hand: Hand::Main,
+                pos,
+                face,
+                cursor,
+                inside: false,
+                world_border_hit: false,
+                sequence,
+            },
+        };
+        if !self.harness.request(&connected.client, request) {
+            return false;
+        }
+        connected.sequence = sequence;
+        true
+    }
+
+    /// 同步推进指定刻数，收集玩家输出，确认区块批次和传送。
+    /// Advance the given number of ticks synchronously, collecting output and acknowledging batches and teleports.
+    pub fn tick(&mut self, ticks: usize) {
+        for _ in 0..ticks {
+            for player in &self.players {
+                self.harness.request(
+                    &player.client,
+                    PlayRequest::Other(serverbound::CLIENT_TICK_END),
+                );
+            }
+            self.harness.tick();
+            self.collect_output();
+        }
+    }
+
+    fn collect_output(&mut self) {
+        for player in &mut self.players {
+            player.output.extend(
+                self.harness
+                    .drain(&player.client)
+                    .filter_map(|(id, body)| output::decode(id, &body)),
+            );
+        }
+    }
+
+    /// 读取玩家的当前坐标。 / Read the player's current coordinates.
+    pub fn position(&self, player: Player) -> Option<[f64; 3]> {
+        let position = self.harness.position(&self.connected(player)?.client)?;
+        Some([position.x, position.y, position.z])
+    }
+
+    /// 比较玩家是否在同一岛时可用，编号只在当前世界有效。
+    /// Compare island ownership using IDs scoped to this world.
+    pub fn island(&self, player: Player) -> Option<u32> {
+        self.harness.island(&self.connected(player)?.client)
+    }
+
+    /// 读取已加载的主世界方块状态。 / Read a loaded overworld block state.
+    pub fn block(&self, [x, y, z]: [i32; 3]) -> Option<BlockState> {
+        let id = self.harness.block(BlockPos::new(x, y, z))?;
+        let name = mc_bamboo_data::block_of_state(id)?.name;
+        Some(BlockState { name, id })
+    }
+
+    /// 用指定方块的默认状态布置主世界，必要时推进刻以加载区块。
+    /// Set up the overworld with a default block state, advancing ticks to load the chunk if needed.
+    pub fn set_block(&mut self, [x, y, z]: [i32; 3], name: &str) -> bool {
+        let Some(block) = mc_bamboo_data::block_by_name(name) else {
+            return false;
+        };
+        if !(-29_999_984..29_999_984).contains(&x)
+            || !(-64..320).contains(&y)
+            || !(-29_999_984..29_999_984).contains(&z)
+        {
+            return false;
+        }
+        self.harness
+            .set_block(BlockPos::new(x, y, z), block.default_state);
+        self.collect_output();
+        true
+    }
+
+    /// 读取非空格子。格子编号和 SDK 一致，0–8 是快捷栏，40 是副手。
+    /// Read a nonempty slot using SDK numbering. Slots 0–8 are the hotbar and 40 is the offhand.
+    pub fn inventory_slot(&self, player: Player, slot: i32) -> Option<Item> {
+        let (id, count) = self
+            .harness
+            .inventory_slot(&self.connected(player)?.client, slot)?;
+        let name = mc_bamboo_data::items::ITEMS.get(id as usize)?.name;
+        Some(Item { name, count })
+    }
+
+    /// 取走收到的系统消息、标题和副标题。 / Drain received system messages, titles and subtitles.
+    pub fn take_output(&mut self, player: Player) -> Vec<Output> {
+        if player.world != self.id {
+            return Vec::new();
+        }
+        self.players
+            .get_mut(player.index)
+            .map(|connected| std::mem::take(&mut connected.output))
+            .unwrap_or_default()
+    }
+
+    /// 取走已分发事件的结果，按分发完成顺序排列。
+    /// Drain outcomes of dispatched events in completion order.
+    pub fn take_events(&mut self) -> Vec<EventOutcome> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests;

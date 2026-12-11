@@ -142,7 +142,7 @@ impl Call<'_, '_> {
         }
     }
 }
-fn inventory_index(slot: i32) -> Result<usize, Status> {
+pub(crate) fn inventory_index(slot: i32) -> Result<usize, Status> {
     match slot {
         0..=35 => Ok(crate::inventory::menu_slot(slot as usize)),
         36..=39 => Ok((44 - slot) as usize),

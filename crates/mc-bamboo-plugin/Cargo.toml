@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Discovery, registration and lifecycle of native Bamboo plugins."
 
+[features]
+test-observer = []
+
 [dependencies]
 crc32fast = "1"
 mc-bamboo-data.workspace = true

@@ -379,6 +379,8 @@ impl Loader {
             trees: self.trees.into_boxed_slice(),
             enabled: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            #[cfg(feature = "test-observer")]
+            observer: None,
         })
     }
 }
@@ -417,9 +419,20 @@ pub struct HookTable {
     trees: Box<[CommandTree]>,
     enabled: AtomicBool,
     stopped: AtomicBool,
+    #[cfg(feature = "test-observer")]
+    observer: Option<Box<EventObserver>>,
 }
 
+#[cfg(feature = "test-observer")]
+type EventObserver = dyn Fn(u16, bool) + Send + Sync;
+
 impl HookTable {
+    /// 观察测试世界已经分发完的事件。 / Observe events after dispatch in test worlds.
+    #[cfg(feature = "test-observer")]
+    pub fn observe_events(&mut self, observer: impl Fn(u16, bool) + Send + Sync + 'static) {
+        self.observer = Some(Box::new(observer));
+    }
+
     /// 成功装载的插件，按装载序排列。 / Plugins in load order.
     pub fn plugins(&self) -> &[Arc<Plugin>] {
         &self.plugins

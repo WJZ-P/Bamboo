@@ -6413,6 +6413,8 @@ mod registry_save_tests;
 mod reward_tests;
 #[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
+#[cfg(any(test, feature = "plugin-test"))]
+mod harness;
 #[cfg(test)]
 mod join_inventory_tests;
 #[cfg(test)]
@@ -6428,6 +6430,9 @@ mod pearls;
 #[cfg(test)]
 #[path = "world/player_death_tests.rs"]
 mod player_death_tests;
+#[cfg(feature = "plugin-test")]
+#[doc(hidden)]
+pub mod plugin_test;
 #[cfg(test)]
 #[path = "world/tests/review_probe.rs"]
 mod review_probe;

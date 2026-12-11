@@ -119,6 +119,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bamboo-plugin-test"
+version = "0.0.0"
+dependencies = [
+ "bamboo-plugin",
+ "mc-bamboo-core",
+ "mc-bamboo-data",
+ "mc-bamboo-game",
+ "mc-bamboo-nbt",
+ "mc-bamboo-plugin",
+ "mc-bamboo-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
