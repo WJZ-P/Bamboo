@@ -91,7 +91,7 @@ impl Registry {
     pub const COW_SOUND_VARIANT: Self =
         Self::world("minecraft:cow_sound_variant", sizes::COW_SOUND_VARIANT);
     pub const COW_VARIANT: Self = Self::world("minecraft:cow_variant", sizes::COW_VARIANT);
-    pub const DAMAGE_TYPE: Self = Self::new("minecraft:damage_type", sizes::DAMAGE_TYPE);
+    pub const DAMAGE_TYPE: Self = Self::world("minecraft:damage_type", sizes::DAMAGE_TYPE);
     pub const DATA_COMPONENT_PREDICATE_TYPE: Self = Self::new(
         "minecraft:data_component_predicate_type",
         sizes::DATA_COMPONENT_PREDICATE_TYPE,

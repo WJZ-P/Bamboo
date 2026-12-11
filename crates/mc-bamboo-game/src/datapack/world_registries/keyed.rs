@@ -6,7 +6,9 @@
 //! jukebox songs, instruments and dialogs. Validate a pack definition, take what the server uses and
 //! write the NBT of the network codec (the same as the direct codec for these tables).
 
-use mc_bamboo_data::keyed::{self, Instrument, Song};
+use mc_bamboo_data::keyed::{
+    self, DamageEffects, DamageScaling, DamageType, DeathMessage, Instrument, Song,
+};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::packet::dialog::inline_definition;
 use serde_json::{Map, Value};
@@ -22,6 +24,7 @@ pub(super) enum Content {
     Keys,
     Song(Song),
     Instrument(Instrument),
+    DamageType(DamageType),
 }
 
 fn float(fields: &Map<String, Value>, name: &str) -> Result<f32, String> {
@@ -177,6 +180,100 @@ fn instrument(fields: &Map<String, Value>) -> Result<(Instrument, Vec<(String, T
     ))
 }
 
+/// 官方 `StringRepresentable.fromEnum` 的枚举名。
+/// An enum name of official `StringRepresentable.fromEnum`.
+fn enum_name<'a, T: Copy>(
+    fields: &'a Map<String, Value>,
+    name: &str,
+    values: &[(&str, T)],
+) -> Result<Option<(&'a str, T)>, String> {
+    let Some(value) = fields.get(name) else {
+        return Ok(None);
+    };
+    let text = value
+        .as_str()
+        .ok_or_else(|| format!("{name}: Not a string: {value}"))?;
+    values
+        .iter()
+        .find(|(candidate, _)| *candidate == text)
+        .map(|(_, value)| Some((text, *value)))
+        .ok_or_else(|| format!("{name}: Unknown element name: {text}"))
+}
+
+/// 官方 `DamageType.DIRECT_CODEC`：`effects` 缺省 `hurt`、`death_message_type` 缺省 `default`，
+/// 等于缺省时不写。
+/// Official `DamageType.DIRECT_CODEC`: `effects` defaults to `hurt` and `death_message_type` to
+/// `default`; neither is written when equal to its default.
+fn damage_type(fields: &Map<String, Value>) -> Result<(DamageType, Vec<(String, Tag)>), String> {
+    let message_id = string(fields.get("message_id"), "message_id")?;
+    let (scaling_name, scaling) = enum_name(
+        fields,
+        "scaling",
+        &[
+            ("never", DamageScaling::Never),
+            (
+                "when_caused_by_living_non_player",
+                DamageScaling::WhenCausedByLivingNonPlayer,
+            ),
+            ("always", DamageScaling::Always),
+        ],
+    )?
+    .ok_or_else(|| "No key scaling".to_owned())?;
+    let exhaustion = float(fields, "exhaustion")?;
+    let effects = enum_name(
+        fields,
+        "effects",
+        &[
+            ("hurt", DamageEffects::Hurt),
+            ("thorns", DamageEffects::Thorns),
+            ("drowning", DamageEffects::Drowning),
+            ("burning", DamageEffects::Burning),
+            ("poking", DamageEffects::Poking),
+            ("freezing", DamageEffects::Freezing),
+        ],
+    )?;
+    let death_message = enum_name(
+        fields,
+        "death_message_type",
+        &[
+            ("default", DeathMessage::Default),
+            ("fall_variants", DeathMessage::FallVariants),
+            (
+                "intentional_game_design",
+                DeathMessage::IntentionalGameDesign,
+            ),
+        ],
+    )?;
+    let mut out = vec![
+        ("message_id".to_owned(), Tag::String(message_id.to_owned())),
+        ("scaling".to_owned(), Tag::String(scaling_name.to_owned())),
+        ("exhaustion".to_owned(), Tag::Float(exhaustion)),
+    ];
+    if let Some((name, effects)) = effects
+        && effects != DamageEffects::Hurt
+    {
+        out.push(("effects".to_owned(), Tag::String(name.to_owned())));
+    }
+    if let Some((name, death_message)) = death_message
+        && death_message != DeathMessage::Default
+    {
+        out.push((
+            "death_message_type".to_owned(),
+            Tag::String(name.to_owned()),
+        ));
+    }
+    Ok((
+        DamageType {
+            message_id: message_id.to_owned(),
+            scaling,
+            exhaustion,
+            effects: effects.map_or(DamageEffects::Hurt, |(_, effects)| effects),
+            death_message: death_message.map_or(DeathMessage::Default, |(_, kind)| kind),
+        },
+        out,
+    ))
+}
+
 /// 一张按键表的直接编解码器：返回服务端要的内容和网络 NBT。对话框在 [`dialog`] 里解。
 /// The direct codec of one keyed table: what the server needs and the network NBT. Dialogs decode
 /// in [`dialog`].
@@ -194,6 +291,10 @@ pub(super) fn decode(registry: &str, value: &Value) -> Result<(Content, Tag), St
         keyed::INSTRUMENT => {
             let (instrument, out) = instrument(fields)?;
             (Content::Instrument(instrument), out)
+        }
+        keyed::DAMAGE_TYPE => {
+            let (damage_type, out) = damage_type(fields)?;
+            (Content::DamageType(damage_type), out)
         }
         _ => return Err(format!("{registry} is not a keyed table")),
     };

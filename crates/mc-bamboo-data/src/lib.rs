@@ -1074,6 +1074,11 @@ static DAMAGE_TYPE_IDS: LazyLock<HashMap<&'static str, i32>> = LazyLock::new(|| 
 ///
 /// The `minecraft:damage_type` registry id, in the order sent to the client.
 pub fn damage_type_id(name: &str) -> Option<i32> {
+    // 包给伤害类型重新编号的世界按自己的表查。
+    // A world whose packs renumber damage types looks the name up in its own table.
+    if let Some(id) = keyed::world_id(keyed::DAMAGE_TYPE, name) {
+        return id;
+    }
     DAMAGE_TYPE_IDS.get(name).copied()
 }
 

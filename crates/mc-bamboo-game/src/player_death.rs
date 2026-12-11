@@ -147,8 +147,9 @@ pub(crate) fn death_message(
     let Some(last) = entries.last() else {
         return translation("death.attack.generic", vec![name().into()]);
     };
-    let msg = last.kind.message_id();
-    match last.kind.death_message_type() {
+    let msg = last.kind.world_message_id();
+    let msg = &*msg;
+    match last.kind.world_death_message_type() {
         DeathMessageType::FallVariants => {
             if let Some(fall) = most_significant_fall(entries) {
                 return fall_message(fall, last, &name());

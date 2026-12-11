@@ -118,6 +118,7 @@ fn core_definitions_encode_to_the_official_frames() {
         .unwrap();
         (out, values)
     }
+    let mut checked_damage = 0;
     for full in [false, true] {
         let (frame, sizes) = frame_of("minecraft:painting_variant", painting, full);
         assert_eq!(frame, core_frame("minecraft:painting_variant", full));
@@ -170,10 +171,27 @@ fn core_definitions_encode_to_the_official_frames() {
                             mc_bamboo_data::keyed::instrument(id as i32)
                         );
                     }
+                    keyed::Content::DamageType(decoded) => {
+                        // 和 `DamageKind` 里写死的核心定义相同（服务端没有建模的伤害类型除外）。
+                        // Equal to the core definition written in `DamageKind` (except for damage
+                        // types the server does not model).
+                        let key = mc_bamboo_data::keyed::core_keys(registry)[id];
+                        let short = key.strip_prefix("minecraft:").unwrap_or(key);
+                        if let Some(kind) =
+                            mc_bamboo_blocks::entity::mob::DamageKind::by_name(short)
+                        {
+                            assert_eq!(decoded, kind.core_definition(), "{key}");
+                            checked_damage += 1;
+                        }
+                    }
                 }
             }
         }
     }
+    // 两轮各核对 `DamageKind::by_name` 认得的 48 种伤害（风弹不在那张名单里）。
+    // Each of the two rounds checks the 48 kinds `DamageKind::by_name` knows (wind charges are not
+    // on that list).
+    assert_eq!(checked_damage, 2 * 48);
 }
 
 /// 以环境属性为键的映射（生物群系和维度类型的 `attributes`、时间线的 `tracks`）在官方网络编码里先经
@@ -874,6 +892,10 @@ fn keyed_packs_renumber_their_tables_and_the_server_follows() {
             r##"{"type":"minecraft:dialog_list","title":"probe","dialogs":"#probe:mine"}"##,
         ),
         ("tags/dialog/mine.json", r#"{"values":["probe:aaa"]}"#),
+        (
+            "damage_type/aaa.json",
+            r#"{"message_id":"probe","scaling":"never","exhaustion":0.5,"effects":"freezing"}"#,
+        ),
     ];
     for (path, text) in files {
         packs.write(&format!("bits/data/probe/{path}"), text);
@@ -1030,4 +1052,71 @@ fn keyed_packs_renumber_their_tables_and_the_server_follows() {
 
 fn kinds_jukebox() -> i32 {
     mc_bamboo_data::registries::data_component_type::JUKEBOX_PLAYABLE
+}
+
+/// 包覆盖的原版伤害类型按包的定义走：玩家受伤的声音、死亡消息的键和分支、饥饿消耗、难度缩放；
+/// 新加的类型排进表里，伤害事件和标签里的 ID 换成本世界的编号。
+///
+/// A vanilla damage type overridden by a pack follows the pack: the hurt sound of a player, the key
+/// and branch of the death message, the exhaustion and the difficulty scaling; a new type sorts into
+/// the table and ids in damage events and tags become this world's.
+#[test]
+fn a_damage_type_pack_changes_sounds_messages_exhaustion_and_scaling() {
+    use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource, DeathMessageType};
+    use mc_bamboo_data::keyed::DamageEffects;
+
+    let packs = Packs::new("damage");
+    packs.pack("hurt");
+    packs.write(
+        "hurt/data/minecraft/damage_type/drown.json",
+        r#"{"message_id":"probeDrown","scaling":"always","exhaustion":0.25,"effects":"burning","death_message_type":"intentional_game_design"}"#,
+    );
+    packs.write(
+        "hurt/data/probe/damage_type/aaa.json",
+        r#"{"message_id":"probe","scaling":"never","exhaustion":0}"#,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/hurt"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let registries = mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables)
+        .unwrap()
+        .unwrap();
+    let data = mc_bamboo_data::WorldData {
+        tags: std::sync::Arc::clone(mc_bamboo_data::TagSet::built_in()),
+        registries: Some(std::sync::Arc::new(registries)),
+    };
+    let core_drown = mc_bamboo_data::damage_type_id("minecraft:drown").unwrap();
+    let drown = DamageSource::environment(DamageKind::Drown);
+    assert!(!drown.scales_with_difficulty());
+    {
+        let _bound = data.bind();
+        assert_eq!(DamageKind::Drown.effects(), DamageEffects::Burning);
+        assert_eq!(
+            DamageKind::Drown.effects().sound(),
+            "minecraft:entity.player.hurt_on_fire"
+        );
+        assert_eq!(DamageKind::Drown.world_message_id(), "probeDrown");
+        assert_eq!(
+            DamageKind::Drown.world_death_message_type(),
+            DeathMessageType::IntentionalGameDesign
+        );
+        assert_eq!(DamageKind::Drown.world_exhaustion(), 0.25);
+        assert!(drown.scales_with_difficulty());
+        // 没覆盖的原版类型仍是原版定义；新类型排在最前，原版的 ID 后移一位。
+        // Vanilla types not overridden keep their definitions; the new type sorts first and
+        // vanilla ids move up by one.
+        assert_eq!(DamageKind::Freeze.effects(), DamageEffects::Freezing);
+        assert_eq!(
+            mc_bamboo_data::damage_type_id("minecraft:drown"),
+            Some(core_drown + 1)
+        );
+        assert_eq!(mc_bamboo_data::damage_type_id("probe:aaa"), Some(0));
+    }
+    assert_eq!(DamageKind::Drown.effects(), DamageEffects::Drowning);
+    assert_eq!(DamageKind::Drown.world_message_id(), "drown");
+    assert_eq!(
+        mc_bamboo_data::damage_type_id("minecraft:drown"),
+        Some(core_drown)
+    );
 }

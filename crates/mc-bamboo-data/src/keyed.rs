@@ -26,6 +26,7 @@ use crate::{registries::SYNCED_REGISTRIES, variant::SoundRef};
 /// The wired keyed tables.
 pub const KEYED_TABLES: &[&str] = &[
     BANNER_PATTERN,
+    DAMAGE_TYPE,
     DECORATED_POT_PATTERN,
     DIALOG,
     INSTRUMENT,
@@ -36,6 +37,8 @@ pub const KEYED_TABLES: &[&str] = &[
 
 /// `minecraft:banner_pattern`。
 pub const BANNER_PATTERN: &str = "minecraft:banner_pattern";
+/// `minecraft:damage_type`。
+pub const DAMAGE_TYPE: &str = "minecraft:damage_type";
 /// `minecraft:decorated_pot_pattern`。
 pub const DECORATED_POT_PATTERN: &str = "minecraft:decorated_pot_pattern";
 /// `minecraft:dialog`。
@@ -69,6 +72,61 @@ pub struct Instrument {
     pub durability_damage: i32,
 }
 
+/// 官方 `DamageScaling`。
+/// Official `DamageScaling`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DamageScaling {
+    Never,
+    WhenCausedByLivingNonPlayer,
+    Always,
+}
+
+/// 官方 `DamageEffects`：玩家受伤时播的声音。
+/// Official `DamageEffects`: the sound a hurt player makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DamageEffects {
+    Hurt,
+    Thorns,
+    Drowning,
+    Burning,
+    Poking,
+    Freezing,
+}
+
+impl DamageEffects {
+    /// 官方 `DamageEffects.sound()`（26.3 里荆棘也是普通受伤声）。
+    /// Official `DamageEffects.sound()` (thorns uses the plain hurt sound in 26.3).
+    pub const fn sound(self) -> &'static str {
+        match self {
+            Self::Hurt | Self::Thorns => "minecraft:entity.player.hurt",
+            Self::Drowning => "minecraft:entity.player.hurt_drown",
+            Self::Burning => "minecraft:entity.player.hurt_on_fire",
+            Self::Poking => "minecraft:entity.player.hurt_sweet_berry_bush",
+            Self::Freezing => "minecraft:entity.player.hurt_freeze",
+        }
+    }
+}
+
+/// 官方 `DeathMessageType`。
+/// Official `DeathMessageType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeathMessage {
+    Default,
+    FallVariants,
+    IntentionalGameDesign,
+}
+
+/// 一种伤害类型（官方 `DamageType`）。
+/// One damage type (official `DamageType`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DamageType {
+    pub message_id: String,
+    pub scaling: DamageScaling,
+    pub exhaustion: f32,
+    pub effects: DamageEffects,
+    pub death_message: DeathMessage,
+}
+
 /// 一张按键表在服务端要的内容，下标同键。
 ///
 /// What the server needs from one keyed table, indexed like the keys.
@@ -79,6 +137,7 @@ pub enum KeyedData {
     Keys,
     Songs(Vec<Song>),
     Instruments(Vec<Instrument>),
+    DamageTypes(Vec<DamageType>),
 }
 
 /// 一张与核心不同的按键表：本世界的键（下标是线上 ID）、核心 ID 到本世界 ID 的映射和内容。
@@ -204,6 +263,39 @@ pub fn from_core(registry: &str, core_id: i32) -> Option<i32> {
     usize::try_from(core_id)
         .is_ok_and(|index| index < core_keys(registry).len())
         .then_some(core_id)
+}
+
+/// 包改过这张表时，当前世界里这个键的 ID（键不在表里是 `Some(None)`）；表沿用核心时是
+/// `None`，调用方用自己的核心查法。
+///
+/// When packs changed this table, the id of this key in the bound world (`Some(None)` for a key
+/// not in it); `None` when the table is core and the caller uses its own core lookup.
+pub fn world_id(registry: &str, key: &str) -> Option<Option<i32>> {
+    let world = world()?;
+    let table = world.keyed(registry)?;
+    Some(
+        table
+            .keys
+            .iter()
+            .position(|entry| entry == key)
+            .map(|id| id as i32),
+    )
+}
+
+/// 包改过伤害类型表时，读当前世界里这种伤害类型的定义；表沿用核心或者没有这个键时是 `None`，
+/// 调用方用写死的核心定义。
+///
+/// When packs changed the damage type table, read this damage type's definition in the bound
+/// world; `None` when the table is core or lacks the key, and the caller uses the core definition
+/// written in code.
+pub fn with_damage_type<R>(key: &str, read: impl FnOnce(&DamageType) -> R) -> Option<R> {
+    let world = world()?;
+    let table = world.keyed(DAMAGE_TYPE)?;
+    let KeyedData::DamageTypes(types) = &table.data else {
+        return None;
+    };
+    let index = table.keys.iter().position(|entry| entry == key)?;
+    types.get(index).map(read)
 }
 
 /// 当前世界里这张表是否和核心不同。

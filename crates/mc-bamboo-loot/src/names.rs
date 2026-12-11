@@ -52,7 +52,7 @@ impl Registry {
             Registry::Block => block_id(name),
             Registry::EntityType => id_in(registries::entity_type::NAMES, name),
             Registry::Enchantment => enchantment_id(name),
-            Registry::DamageType => synced_id("minecraft:damage_type", name),
+            Registry::DamageType => mc_bamboo_data::damage_type_id(name),
             Registry::Biome => id_in(registries::biome::NAMES, name),
             Registry::MobEffect => id_in(registries::mob_effect::NAMES, name),
             Registry::Potion => id_in(registries::potion::NAMES, name),
@@ -84,13 +84,6 @@ fn id_in(names: &[&str], name: &str) -> Option<i32> {
         .iter()
         .position(|entry| *entry == name)
         .map(|index| index as i32)
-}
-
-fn synced_id(registry: &str, name: &str) -> Option<i32> {
-    let synced = registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|entry| entry.name == registry)?;
-    id_in(synced.entries, name)
 }
 
 fn item_map() -> &'static HashMap<&'static str, i32> {

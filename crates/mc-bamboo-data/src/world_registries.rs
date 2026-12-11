@@ -59,6 +59,7 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:wolf_sound_variant",
     "minecraft:zombie_nautilus_variant",
     "minecraft:banner_pattern",
+    "minecraft:damage_type",
     "minecraft:decorated_pot_pattern",
     "minecraft:dialog",
     "minecraft:instrument",

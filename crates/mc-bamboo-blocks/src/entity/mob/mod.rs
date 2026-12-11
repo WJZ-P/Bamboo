@@ -2937,6 +2937,94 @@ impl DamageKind {
         }
     }
 
+    /// 官方数据包里这种伤害的 `effects`（玩家受伤时的声音）。
+    ///
+    /// The `effects` of this damage in the official data pack (the sound of a hurt player).
+    pub const fn core_effects(self) -> mc_bamboo_data::keyed::DamageEffects {
+        use mc_bamboo_data::keyed::DamageEffects;
+        match self {
+            Self::Drown => DamageEffects::Drowning,
+            Self::Freeze => DamageEffects::Freezing,
+            Self::OnFire
+            | Self::InFire
+            | Self::Lava
+            | Self::HotFloor
+            | Self::Fireball
+            | Self::UnattributedFireball
+            | Self::SulfurCubeHot => DamageEffects::Burning,
+            Self::SweetBerryBush => DamageEffects::Poking,
+            Self::Thorns => DamageEffects::Thorns,
+            _ => DamageEffects::Hurt,
+        }
+    }
+
+    /// 写死在代码里的核心定义，和官方数据包的 `damage_type/*.json` 相同。
+    ///
+    /// The core definition written in code, equal to `damage_type/*.json` of the official pack.
+    pub fn core_definition(self) -> mc_bamboo_data::keyed::DamageType {
+        use mc_bamboo_data::keyed::{DamageScaling, DamageType, DeathMessage};
+        DamageType {
+            message_id: self.message_id().to_owned(),
+            scaling: if self.scales_with_difficulty() {
+                DamageScaling::Always
+            } else {
+                DamageScaling::WhenCausedByLivingNonPlayer
+            },
+            exhaustion: self.exhaustion(),
+            effects: self.core_effects(),
+            death_message: match self.death_message_type() {
+                DeathMessageType::Default => DeathMessage::Default,
+                DeathMessageType::FallVariants => DeathMessage::FallVariants,
+                DeathMessageType::IntentionalGameDesign => DeathMessage::IntentionalGameDesign,
+            },
+        }
+    }
+
+    /// 当前世界里这种伤害的 `effects`：包改过伤害类型表时读包的定义。
+    ///
+    /// This damage's `effects` in the bound world: the pack definition when packs changed the
+    /// damage type table.
+    pub fn effects(self) -> mc_bamboo_data::keyed::DamageEffects {
+        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| def.effects)
+            .unwrap_or(self.core_effects())
+    }
+
+    /// 当前世界里的 `message_id`。
+    ///
+    /// The `message_id` in the bound world.
+    pub fn world_message_id(self) -> std::borrow::Cow<'static, str> {
+        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| def.message_id.clone())
+            .map_or(std::borrow::Cow::Borrowed(self.message_id()), Into::into)
+    }
+
+    /// 当前世界里的 `death_message_type`。
+    ///
+    /// The `death_message_type` in the bound world.
+    pub fn world_death_message_type(self) -> DeathMessageType {
+        use mc_bamboo_data::keyed::DeathMessage;
+        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| match def.death_message {
+            DeathMessage::Default => DeathMessageType::Default,
+            DeathMessage::FallVariants => DeathMessageType::FallVariants,
+            DeathMessage::IntentionalGameDesign => DeathMessageType::IntentionalGameDesign,
+        })
+        .unwrap_or(self.death_message_type())
+    }
+
+    /// 当前世界里的 `exhaustion`。
+    ///
+    /// The `exhaustion` in the bound world.
+    pub fn world_exhaustion(self) -> f32 {
+        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| def.exhaustion)
+            .unwrap_or(self.exhaustion())
+    }
+
+    /// 当前世界里的 `scaling`；没改时按写死的核心定义。
+    ///
+    /// The `scaling` in the bound world; the core definition written in code when unchanged.
+    pub fn world_scaling(self) -> Option<mc_bamboo_data::keyed::DamageScaling> {
+        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| def.scaling)
+    }
+
     /// `DamageTypeTags.IS_FALL`：摔落伤害（`minecraft:fall` 和 `minecraft:ender_pearl`）。
     pub fn is_fall(self) -> bool {
         self.in_tag("minecraft:is_fall")
@@ -3559,9 +3647,20 @@ impl DamageSource {
     }
 
     /// `DamageSource.scalesWithDifficulty()`：`always` 恒缩放，
-    /// `when_caused_by_living_non_player` 只在造成者是非玩家生物时缩放。
-    pub const fn scales_with_difficulty(self) -> bool {
-        self.kind.scales_with_difficulty() || self.scale_when_non_player
+    /// `when_caused_by_living_non_player` 只在造成者是非玩家生物时缩放，`never` 不缩放。
+    /// 包改过伤害类型表时按本世界的 `scaling`。
+    ///
+    /// `DamageSource.scalesWithDifficulty()`: `always` always scales,
+    /// `when_caused_by_living_non_player` only with a living non-player cause, `never` never. A
+    /// world whose packs changed the damage type table uses its own `scaling`.
+    pub fn scales_with_difficulty(self) -> bool {
+        use mc_bamboo_data::keyed::DamageScaling;
+        match self.kind.world_scaling() {
+            Some(DamageScaling::Always) => true,
+            Some(DamageScaling::Never) => false,
+            Some(DamageScaling::WhenCausedByLivingNonPlayer) => self.scale_when_non_player,
+            None => self.kind.scales_with_difficulty() || self.scale_when_non_player,
+        }
     }
 }
 

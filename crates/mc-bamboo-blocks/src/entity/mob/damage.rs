@@ -698,7 +698,7 @@ pub fn hurt_blocked(
     let reduced = reduced.max(0.0);
     let (damage, new_absorption) = absorb(reduced, absorption);
     let new_exhaustion = if damage > 0.0 {
-        (exhaustion + kind.exhaustion()).min(MAX_EXHAUSTION)
+        (exhaustion + kind.world_exhaustion()).min(MAX_EXHAUSTION)
     } else {
         exhaustion
     };

@@ -619,17 +619,20 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 let mut keys = Vec::with_capacity(decoded.values.len());
                 let mut songs = Vec::new();
                 let mut instruments = Vec::new();
+                let mut damage_types = Vec::new();
                 for (key, content) in decoded.values {
                     keys.push(key);
                     match content {
                         keyed::Content::Keys => {}
                         keyed::Content::Song(song) => songs.push(song),
                         keyed::Content::Instrument(instrument) => instruments.push(instrument),
+                        keyed::Content::DamageType(damage_type) => damage_types.push(damage_type),
                     }
                 }
                 let data = match name {
                     mc_bamboo_data::keyed::JUKEBOX_SONG => KeyedData::Songs(songs),
                     mc_bamboo_data::keyed::INSTRUMENT => KeyedData::Instruments(instruments),
+                    mc_bamboo_data::keyed::DAMAGE_TYPE => KeyedData::DamageTypes(damage_types),
                     _ => KeyedData::Keys,
                 };
                 tables.keyed.push(KeyedTable::new(table.name, keys, data));
