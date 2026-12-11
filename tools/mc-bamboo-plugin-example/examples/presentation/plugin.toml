@@ -1,0 +1,5 @@
+id = "presentation"
+name = "Presentation"
+version = "1.0.0"
+abi = 1
+description = "Show sidebar kills, a countdown boss bar, and the online player count"

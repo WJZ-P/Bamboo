@@ -1,0 +1,5 @@
+id = "permissions"
+name = "Permissions"
+version = "1.0.0"
+abi = 1
+description = "Grant permission nodes from a player list"
