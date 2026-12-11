@@ -27,5 +27,6 @@ tracing.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+bamboo-plugin = { path = "../bamboo-plugin" }
 tracing-subscriber.workspace = true
 mc-bamboo-plugin-example = { path = "../../tools/mc-bamboo-plugin-example", features = ["static-registration"] }

@@ -116,6 +116,7 @@ dependencies = [
  "mc-bamboo-plugin-abi",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2245,6 +2246,7 @@ dependencies = [
 name = "mc-bamboo-plugin"
 version = "0.0.0"
 dependencies = [
+ "bamboo-plugin",
  "crc32fast",
  "libloading",
  "mc-bamboo-data",

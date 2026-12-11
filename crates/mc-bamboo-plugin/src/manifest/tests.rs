@@ -284,3 +284,213 @@ fn archive_with_a_corrupt_library_never_populates_the_cache() {
         0
     );
 }
+
+fn states(infos: &[PluginInfo]) -> Vec<(&str, PluginState)> {
+    infos
+        .iter()
+        .map(|info| (info.id.as_str(), info.state.clone()))
+        .collect()
+}
+
+fn skipped(reason: SkipReason, detail: &str) -> PluginState {
+    PluginState::Skipped {
+        reason,
+        detail: detail.to_owned(),
+    }
+}
+
+#[test]
+fn every_skipped_package_is_reported_with_its_reason() {
+    let p = Packages::new();
+    p.add("a", "[dependencies]\nb='*'");
+    p.add("b", "[dependencies]\na='*'");
+    p.add("needs", "[dependencies]\ngone='>=2'");
+    p.put("future", "future", ABI_MAJOR + 1, "", true);
+    p.put("nolib", "nolib", ABI_MAJOR, "", false);
+    p.put("alias", "named", ABI_MAJOR, "", true);
+    p.put("twin", "dup", ABI_MAJOR, "", true);
+    p.put("dup", "dup", ABI_MAJOR, "", true);
+    fs::create_dir_all(p.0.path().join("broken")).unwrap();
+    fs::write(p.0.path().join("broken/plugin.toml"), "id = [").unwrap();
+    // 空的库文件打不开：走到 on_load 之前就失败。 / An empty library cannot be opened.
+    p.add("empty", "");
+
+    let discovery = crate::discover_all(p.0.path());
+    assert!(discovery.hooks.is_none());
+    let report = discovery.report.unwrap();
+    assert!(!report.any_loaded());
+    let infos = report.snapshot();
+    let states = states(&infos);
+    let target = crate::TARGET;
+    let nolib =
+        p.0.path()
+            .join("nolib/lib")
+            .join(target)
+            .join(libloading::library_filename("nolib"));
+    assert_eq!(states[0].0, "empty");
+    assert!(
+        matches!(
+            &states[0].1,
+            PluginState::Skipped {
+                reason: SkipReason::LoadFailed,
+                ..
+            }
+        ),
+        "{states:?}"
+    );
+    assert_eq!(
+        states[1..],
+        [
+            ("a", skipped(SkipReason::Cycle, "cyclic plugin dependency")),
+            ("b", skipped(SkipReason::Cycle, "cyclic plugin dependency")),
+            ("broken", states[3].1.clone()),
+            (
+                "dup",
+                skipped(
+                    SkipReason::DuplicateId,
+                    "another package also declares the id dup"
+                )
+            ),
+            (
+                "dup",
+                skipped(
+                    SkipReason::DuplicateId,
+                    "another package also declares the id dup"
+                )
+            ),
+            (
+                "future",
+                skipped(
+                    SkipReason::Abi,
+                    &format!(
+                        "requires ABI major {}, host provides {ABI_MAJOR}",
+                        ABI_MAJOR + 1
+                    )
+                )
+            ),
+            (
+                "named",
+                skipped(
+                    SkipReason::Manifest,
+                    "directory name or zip stem must match a valid plugin id: named"
+                )
+            ),
+            (
+                "needs",
+                skipped(SkipReason::Dependency, "requires gone >=2")
+            ),
+            (
+                "nolib",
+                skipped(
+                    SkipReason::MissingLibrary,
+                    &format!("missing library for {target}: {}", nolib.display())
+                )
+            ),
+        ]
+    );
+    assert!(matches!(
+        &states[3].1,
+        PluginState::Skipped {
+            reason: SkipReason::Manifest,
+            ..
+        }
+    ));
+    let future = &infos[6];
+    assert_eq!(
+        (
+            future.name.as_str(),
+            future.version.as_str(),
+            future.abi.clone()
+        ),
+        ("future", "1.0.0", (ABI_MAJOR + 1).to_string())
+    );
+    assert_eq!(
+        future.source,
+        PluginSource::Directory {
+            path: p.0.path().join("future")
+        }
+    );
+}
+
+#[test]
+fn scanning_reads_manifests_without_extracting_or_creating_anything() {
+    let p = Packages::new();
+    let plugins = p.0.path().join("plugins");
+    fs::create_dir(&plugins).unwrap();
+    for (id, target) in [("packed", crate::TARGET), ("foreign", "other-target")] {
+        let archive = write_archive(&p, id, &archive_manifest(id), &[(target, b"library")]);
+        fs::rename(archive, plugins.join(format!("{id}.zip"))).unwrap();
+    }
+    let loose = plugins.join("loose");
+    fs::create_dir(&loose).unwrap();
+    fs::write(loose.join("plugin.toml"), archive_manifest("loose")).unwrap();
+    let platform = loose.join("lib").join(crate::TARGET);
+    fs::create_dir_all(&platform).unwrap();
+    fs::write(platform.join(libloading::library_filename("loose")), []).unwrap();
+
+    let infos = crate::scan(&plugins);
+    assert_eq!(
+        states(&infos),
+        [
+            ("loose", PluginState::Ready),
+            ("packed", PluginState::Ready),
+            (
+                "foreign",
+                skipped(
+                    SkipReason::MissingLibrary,
+                    &format!("missing library for {}", crate::TARGET)
+                )
+            ),
+        ]
+    );
+    assert_eq!(
+        infos[1].source,
+        PluginSource::Archive {
+            path: plugins.join("packed.zip"),
+            target: crate::TARGET,
+        }
+    );
+    assert!(!p.0.path().join(package::CACHE_DIR).exists());
+    assert!(!plugins.join("packed").exists());
+}
+
+#[test]
+fn no_packages_means_no_report() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("plugins");
+    let empty = crate::discover_all(&dir);
+    assert!(empty.hooks.is_none() && empty.report.is_none());
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("readme.txt"), []).unwrap();
+    let empty = crate::discover_all(&dir);
+    assert!(empty.hooks.is_none() && empty.report.is_none());
+    assert!(crate::scan(&dir).is_empty());
+}
+
+#[test]
+fn dev_state_of_loaded_plugins_is_removed_and_failed_ones_keep_theirs() {
+    let p = Packages::new();
+    let state = p.0.path().join(crate::DEV_STATE_DIR);
+    fs::create_dir(&state).unwrap();
+    fs::write(state.join(crate::DEV_STATE_MARKER), []).unwrap();
+    fs::write(state.join("done.bin"), b"1").unwrap();
+    fs::write(state.join("failed.bin"), b"2").unwrap();
+    let carried = crate::dev::State::open(p.0.path());
+    carried.consumed("done");
+    carried.finish();
+    let left: Vec<_> = fs::read_dir(&state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["failed.bin"]);
+
+    fs::remove_file(state.join("failed.bin")).unwrap();
+    crate::dev::State::open(p.0.path()).finish();
+    assert!(!state.exists(), "an empty state directory is removed");
+}
+
+#[test]
+fn host_and_sdk_agree_on_dev_state_names() {
+    assert_eq!(crate::DEV_STATE_DIR, bamboo_plugin::DEV_STATE_DIR);
+    assert_eq!(crate::DEV_STATE_MARKER, bamboo_plugin::DEV_STATE_MARKER);
+}

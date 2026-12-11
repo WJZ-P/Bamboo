@@ -1,7 +1,9 @@
+use crate::report::{PluginInfo, PluginSource, PluginState, SkipReason};
 use mc_bamboo_plugin_abi::ABI_MAJOR;
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 mod package;
+pub(crate) use package::CACHE_DIR;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,14 +16,13 @@ use tracing::error;
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Manifest {
     pub id: String,
-    #[serde(rename = "name")]
-    _name: String,
+    pub name: String,
     pub version: Version,
-    abi: u16,
-    #[serde(default, rename = "authors")]
-    _authors: Vec<String>,
-    #[serde(default, rename = "description")]
-    _description: String,
+    pub abi: u16,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default)]
+    pub description: String,
     #[serde(default)]
     pub dependencies: BTreeMap<String, VersionReq>,
     #[serde(default)]
@@ -32,6 +33,49 @@ pub(crate) struct Candidate {
     pub manifest: Manifest,
     pub dir: PathBuf,
     pub library: PathBuf,
+    pub source: PluginSource,
+}
+
+/// 发现阶段跳过的包。 / A package skipped during discovery.
+pub(crate) struct Skipped {
+    pub key: String,
+    pub source: PluginSource,
+    pub manifest: Option<Manifest>,
+    pub reason: SkipReason,
+    pub detail: String,
+}
+
+impl Skipped {
+    pub fn info(&self) -> PluginInfo {
+        PluginInfo::from_manifest(
+            self.manifest.as_ref(),
+            &self.key,
+            self.source.clone(),
+            PluginState::Skipped {
+                reason: self.reason,
+                detail: self.detail.clone(),
+            },
+        )
+    }
+}
+
+impl Candidate {
+    fn skip(self, reason: SkipReason, detail: String) -> Skipped {
+        Skipped {
+            key: self.manifest.id.clone(),
+            source: self.source,
+            manifest: Some(self.manifest),
+            reason,
+            detail,
+        }
+    }
+}
+
+/// 发现的结果：装载序的候选和跳过的包。 / Ordered candidates and skipped packages.
+#[derive(Default)]
+pub(crate) struct Found {
+    pub candidates: Vec<Candidate>,
+    pub skipped: Vec<Skipped>,
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -67,73 +111,145 @@ impl Source {
             Self::Directory(path) | Self::Archive(path, _) => path,
         }
     }
+
+    fn report(&self) -> PluginSource {
+        let path = std::path::absolute(self.path()).unwrap_or_else(|_| self.path().to_owned());
+        match self {
+            Self::Directory(_) => PluginSource::Directory { path },
+            Self::Archive(..) => PluginSource::Archive {
+                path,
+                target: crate::TARGET,
+            },
+        }
+    }
 }
 
+#[cfg(test)]
 fn candidate(source: Source, manifest: Manifest) -> Result<Candidate, String> {
+    candidate_in(source, manifest, false).map_err(|refused| refused.1)
+}
+
+type Refused = Box<(SkipReason, String, Manifest)>;
+
+// 只读扫描不解压、不建目录，只看包里有没有当前平台的库。
+// A read-only scan neither extracts nor creates directories.
+fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candidate, Refused> {
+    let refuse = |reason, detail: String, manifest| Box::new((reason, detail, manifest));
     if !valid_id(&manifest.id) || source.name() != Some(&manifest.id) {
-        return Err(format!(
+        let detail = format!(
             "directory name or zip stem must match a valid plugin id: {}",
             manifest.id
-        ));
+        );
+        return Err(refuse(SkipReason::Manifest, detail, manifest));
     }
     if manifest.abi != ABI_MAJOR {
-        return Err(format!(
+        let detail = format!(
             "requires ABI major {}, host provides {ABI_MAJOR}",
             manifest.abi
-        ));
+        );
+        return Err(refuse(SkipReason::Abi, detail, manifest));
     }
+    let report = source.report();
     let is_archive = matches!(source, Source::Archive(..));
-    let path = std::path::absolute(source.path()).map_err(|e| e.to_string())?;
+    let path = match std::path::absolute(source.path()) {
+        Ok(path) => path,
+        Err(e) => return Err(refuse(SkipReason::Manifest, e.to_string(), manifest)),
+    };
     let dir = if is_archive {
         path.with_file_name(&manifest.id)
     } else {
         path.clone()
     };
     if dir.to_str().is_none() {
-        return Err("plugin directory is not valid UTF-8".into());
+        let detail = "plugin directory is not valid UTF-8".to_owned();
+        return Err(refuse(SkipReason::Manifest, detail, manifest));
     }
     let name = libloading::library_filename(&manifest.id);
     let library = match source {
         Source::Directory(_) => dir.join("lib").join(crate::TARGET).join(name),
+        Source::Archive(_, archive) if scan => {
+            if !archive.has_library(&name) {
+                let detail = format!("missing library for {}", crate::TARGET);
+                return Err(refuse(SkipReason::MissingLibrary, detail, manifest));
+            }
+            return Ok(Candidate {
+                manifest,
+                dir,
+                library: path,
+                source: report,
+            });
+        }
         Source::Archive(_, archive) => {
-            let library = archive.install(&path, &name)?;
-            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let library = match archive.install(&path, &name) {
+                Ok(library) => library,
+                Err(e) => return Err(refuse(archive_reason(&e), e, manifest)),
+            };
+            if let Err(e) = fs::create_dir_all(&dir) {
+                return Err(refuse(SkipReason::LoadFailed, e.to_string(), manifest));
+            }
             library
         }
     };
     if !library.is_file() {
-        return Err(format!(
+        let detail = format!(
             "missing library for {}: {}",
             crate::TARGET,
             library.display()
-        ));
+        );
+        return Err(refuse(SkipReason::MissingLibrary, detail, manifest));
     }
     Ok(Candidate {
         manifest,
         dir,
         library,
+        source: report,
     })
 }
 
+fn archive_reason(error: &str) -> SkipReason {
+    if error.starts_with("missing library for ") {
+        SkipReason::MissingLibrary
+    } else {
+        SkipReason::LoadFailed
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn discover(plugins: &Path) -> Vec<Candidate> {
+    find(plugins, false).candidates
+}
+
+/// 扫描 `plugins/` 并排序；`scan` 为真时只读，不解压 zip。
+/// Scan `plugins/` and order the result; with `scan` nothing is extracted.
+pub(crate) fn find(plugins: &Path, scan: bool) -> Found {
     let entries = match fs::read_dir(plugins) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Found::default(),
         Err(e) => {
             error!(path = %plugins.display(), %e, "cannot discover plugins");
-            return Vec::new();
+            return Found::default();
         }
     };
     let mut found = BTreeMap::<String, Vec<_>>::new();
+    let mut skipped = Vec::new();
     for entry in entries {
+        let mut seen = None;
         let parsed = entry.and_then(|e| {
             let path = e.path();
             if path.is_dir() {
+                seen = Some((Source::Directory(path.clone()).report(), path.clone()));
                 return read(&path)
                     .map(|manifest| manifest.map(|m| (Source::Directory(path.clone()), m)))
                     .map_err(|e| io::Error::other(format!("{}: {e}", path.display())));
             }
             if path.extension().is_some_and(|ext| ext == "zip") && path.is_file() {
+                seen = Some((
+                    PluginSource::Archive {
+                        path: std::path::absolute(&path).unwrap_or_else(|_| path.clone()),
+                        target: crate::TARGET,
+                    },
+                    path.clone(),
+                ));
                 return package::Archive::open(&path)
                     .map(|(archive, manifest)| {
                         Some((Source::Archive(path.clone(), Box::new(archive)), manifest))
@@ -148,29 +264,68 @@ pub(crate) fn discover(plugins: &Path) -> Vec<Candidate> {
                 .or_default()
                 .push((source, manifest)),
             Ok(None) => {}
-            Err(e) => error!(%e, "cannot read plugin manifest"),
+            Err(e) => {
+                error!(%e, "cannot read plugin manifest");
+                if let Some((source, path)) = seen {
+                    let key = match &source {
+                        PluginSource::Directory { .. } => path.file_name(),
+                        PluginSource::Archive { .. } => path.file_stem(),
+                    };
+                    skipped.push(Skipped {
+                        key: key.map_or_else(String::new, |k| k.to_string_lossy().into_owned()),
+                        source,
+                        manifest: None,
+                        reason: SkipReason::Manifest,
+                        detail: e.to_string(),
+                    });
+                }
+            }
         }
     }
     let mut candidates = BTreeMap::new();
     for (id, mut entries) in found {
         if entries.len() != 1 {
             error!(plugin = %id, "duplicate plugin id");
+            for (source, manifest) in entries {
+                skipped.push(Skipped {
+                    key: id.clone(),
+                    source: source.report(),
+                    manifest: Some(manifest),
+                    reason: SkipReason::DuplicateId,
+                    detail: format!("another package also declares the id {id}"),
+                });
+            }
             continue;
         }
         let (source, manifest) = entries.pop().unwrap();
-        match candidate(source, manifest) {
+        let report = source.report();
+        match candidate_in(source, manifest, scan) {
             Ok(c) => {
                 candidates.insert(id, c);
             }
-            Err(reason) => error!(plugin = %id, %reason, "skipping plugin"),
+            Err(refused) => {
+                let (reason, detail, manifest) = *refused;
+                error!(plugin = %id, reason = %detail, "skipping plugin");
+                skipped.push(Skipped {
+                    key: id,
+                    source: report,
+                    manifest: Some(manifest),
+                    reason,
+                    detail,
+                });
+            }
         }
     }
-    order(candidates)
+    let candidates = order(candidates, &mut skipped);
+    Found {
+        candidates,
+        skipped,
+    }
 }
 
 type Candidates = BTreeMap<String, Candidate>;
 
-fn remove_missing(all: &mut Candidates) {
+fn remove_missing(all: &mut Candidates, skipped: &mut Vec<Skipped>) {
     loop {
         let mut skip = Vec::new();
         for (id, plugin) in all.iter() {
@@ -180,7 +335,7 @@ fn remove_missing(all: &mut Candidates) {
                     .is_some_and(|c| version.matches(&c.manifest.version))
                 {
                     error!(plugin = %id, dependency = %required, %version, "missing or incompatible required plugin");
-                    skip.push(id.clone());
+                    skip.push((id.clone(), format!("requires {required} {version}")));
                     break;
                 }
             }
@@ -188,8 +343,10 @@ fn remove_missing(all: &mut Candidates) {
         if skip.is_empty() {
             return;
         }
-        for id in skip {
-            all.remove(&id);
+        for (id, detail) in skip {
+            if let Some(c) = all.remove(&id) {
+                skipped.push(c.skip(SkipReason::Dependency, detail));
+            }
         }
     }
 }
@@ -247,8 +404,8 @@ fn layers(all: &Candidates) -> Vec<String> {
     }
 }
 
-fn order(mut all: Candidates) -> Vec<Candidate> {
-    remove_missing(&mut all);
+fn order(mut all: Candidates, skipped: &mut Vec<Skipped>) -> Vec<Candidate> {
+    remove_missing(&mut all, skipped);
     let mut ids = layers(&all);
     if ids.len() != all.len() {
         let cycles: Vec<_> = all
@@ -258,9 +415,11 @@ fn order(mut all: Candidates) -> Vec<Candidate> {
             .collect();
         for id in cycles {
             error!(plugin = %id, "cyclic plugin dependency");
-            all.remove(&id);
+            if let Some(c) = all.remove(&id) {
+                skipped.push(c.skip(SkipReason::Cycle, "cyclic plugin dependency".into()));
+            }
         }
-        remove_missing(&mut all);
+        remove_missing(&mut all, skipped);
         ids = layers(&all);
     }
     ids.into_iter().map(|id| all.remove(&id).unwrap()).collect()

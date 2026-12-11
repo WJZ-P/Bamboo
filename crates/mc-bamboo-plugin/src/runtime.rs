@@ -424,6 +424,8 @@ struct Active<'a> {
     index: usize,
     callback: &'static str,
     depth: u8,
+    /// 嵌套进来的回调用掉的纳秒，从本层的计时里扣掉。 / Nanoseconds spent in nested callbacks.
+    nested: Cell<u64>,
 }
 
 thread_local! { static ACTIVE: Cell<*const Active<'static>> = const { Cell::new(std::ptr::null()) }; }
@@ -643,9 +645,19 @@ impl HookTable {
             index,
             callback: NAMES[kind],
             depth,
+            nested: Cell::new(0),
         };
-        let _restore = Restore(ACTIVE.replace((&raw const frame).cast()));
+        let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
+        let start = std::time::Instant::now();
         let result = call();
+        let spent = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        drop(restore);
+        plugin.record(spent.saturating_sub(frame.nested.get()));
+        active(|outer| {
+            if let Some(outer) = outer {
+                outer.nested.set(outer.nested.get().saturating_add(spent));
+            }
+        });
         plugin.result(NAMES[kind], result);
         result
     }
@@ -793,7 +805,9 @@ impl HookTable {
         let count = &plugin.active[SUGGESTION];
         count.fetch_add(1, Ordering::SeqCst);
         if !self.stopped.load(Ordering::SeqCst) && !plugin.disabled() {
+            let start = std::time::Instant::now();
             let status = input.call(call, node.suggest_user, values);
+            plugin.record(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
             plugin.result(NAMES[SUGGESTION], status);
             if status != Status::OK {
                 values.clear();

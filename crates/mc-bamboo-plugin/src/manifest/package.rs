@@ -12,7 +12,7 @@ use zip::{ZipArchive, read::ZipFile, result::ZipError};
 use super::Manifest;
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-pub(super) const CACHE_DIR: &str = ".plugin-cache";
+pub(crate) const CACHE_DIR: &str = ".plugin-cache";
 
 pub(super) struct Archive(ZipArchive<BufReader<File>>);
 
@@ -31,6 +31,13 @@ impl Archive {
             toml::from_str(text).map_err(io::Error::other)?
         };
         Ok((Self(archive), manifest))
+    }
+
+    /// 只读检查包里有没有当前平台的库。 / Read-only check for this target's library.
+    pub(super) fn has_library(mut self, library: &OsStr) -> bool {
+        library.to_str().is_some_and(|library| {
+            open_file(&mut self.0, &format!("lib/{}/{library}", crate::TARGET)).is_ok()
+        })
     }
 
     pub(super) fn install(self, path: &Path, library: &OsStr) -> Result<PathBuf, String> {

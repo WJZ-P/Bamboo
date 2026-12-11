@@ -1,0 +1,162 @@
+//! 已发现插件的状态快照，供控制台和桌面端查询。 / Status snapshots of discovered plugins.
+use std::{path::PathBuf, sync::Arc};
+
+use crate::{Plugin, manifest::Manifest};
+
+/// 插件从哪里来。 / Where a plugin was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginSource {
+    /// `plugins/<id>/` 散装目录。 / A loose `plugins/<id>/` directory.
+    Directory {
+        /// 目录的绝对路径。 / Absolute directory path.
+        path: PathBuf,
+    },
+    /// `plugins/<id>.zip`，库按编译目标从包里选。 / A zip whose library is chosen by target.
+    Archive {
+        /// 压缩包的绝对路径。 / Absolute archive path.
+        path: PathBuf,
+        /// 选中的目标三元组。 / The selected target triple.
+        target: &'static str,
+    },
+}
+
+impl PluginSource {
+    /// 目录或压缩包的路径。 / The directory or archive path.
+    pub fn path(&self) -> &std::path::Path {
+        match self {
+            Self::Directory { path } | Self::Archive { path, .. } => path,
+        }
+    }
+}
+
+/// 没有装上的原因分类。 / Why a plugin was not loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipReason {
+    /// `plugin.toml` 读不了、格式错，或目录名 / 包名和 id 不符。 / Unreadable or invalid manifest.
+    Manifest,
+    /// 两个目录或包声明了同一个 id。 / Two packages declare the same id.
+    DuplicateId,
+    /// 清单或描述符的 ABI 版本和宿主不符。 / Manifest or descriptor ABI mismatch.
+    Abi,
+    /// 没有当前平台的库。 / No library for the host target.
+    MissingLibrary,
+    /// 缺必需依赖、版本不符，或必需依赖本身没装上。 / Missing, incompatible or failed dependency.
+    Dependency,
+    /// 依赖成环。 / Part of a dependency cycle.
+    Cycle,
+    /// 库打不开、入口缺失或 `on_load` 失败。 / The library or `on_load` failed.
+    LoadFailed,
+}
+
+/// 插件现在的状态。 / Current plugin state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginState {
+    /// 已装载，没有被禁用。 / Loaded and not disabled.
+    Enabled,
+    /// 回调出错（多为 panic）后被禁用。 / Disabled after a failed callback.
+    Disabled {
+        /// 哪个回调、返回了什么。 / The failing callback and its status.
+        reason: String,
+    },
+    /// 被跳过，没有装载。 / Skipped without loading.
+    Skipped {
+        /// 原因分类。 / Reason category.
+        reason: SkipReason,
+        /// 具体说明。 / Details.
+        detail: String,
+    },
+    /// 只读扫描的结果：清单可用，启动时会尝试装载。 / Scan only: will be tried on start.
+    Ready,
+}
+
+/// 一个插件的快照。 / One plugin's snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginInfo {
+    /// 清单里的 id；清单读不了时是目录名或包名。 / Manifest id, or the file name.
+    pub id: String,
+    /// 显示名。 / Display name.
+    pub name: String,
+    /// 版本。 / Version.
+    pub version: String,
+    /// 描述。 / Description.
+    pub description: String,
+    /// 作者。 / Authors.
+    pub authors: Vec<String>,
+    /// 装上的插件是描述符的「主.小」，否则是清单的主版本；未知时为空。
+    /// `major.minor` from the descriptor when loaded, else the manifest major, or empty.
+    pub abi: String,
+    /// 来源。 / Source.
+    pub source: PluginSource,
+    /// 状态。 / State.
+    pub state: PluginState,
+    /// 登记的根命令。 / Registered root commands.
+    pub commands: Vec<String>,
+    /// 登记的权限节点。 / Registered permission nodes.
+    pub permissions: Vec<String>,
+    /// 回调累计耗时（纳秒，不含嵌套进别的插件的时间）。 / Cumulative callback time, exclusive.
+    pub callback_nanos: u64,
+    /// 回调次数。 / Number of callbacks.
+    pub callback_calls: u64,
+}
+
+impl PluginInfo {
+    pub(crate) fn from_manifest(
+        manifest: Option<&Manifest>,
+        key: &str,
+        source: PluginSource,
+        state: PluginState,
+    ) -> Self {
+        Self {
+            id: manifest.map_or_else(|| key.to_owned(), |m| m.id.clone()),
+            name: manifest.map_or_else(String::new, |m| m.name.clone()),
+            version: manifest.map_or_else(String::new, |m| m.version.to_string()),
+            description: manifest.map_or_else(String::new, |m| m.description.clone()),
+            authors: manifest.map_or_else(Vec::new, |m| m.authors.clone()),
+            abi: manifest.map_or_else(String::new, |m| m.abi.to_string()),
+            source,
+            state,
+            commands: Vec::new(),
+            permissions: Vec::new(),
+            callback_nanos: 0,
+            callback_calls: 0,
+        }
+    }
+}
+
+pub(crate) struct Entry {
+    pub info: PluginInfo,
+    pub live: Option<Arc<Plugin>>,
+}
+
+/// 一次发现的全部插件；装上的插件在查询时读取禁用位和计时。
+/// Every plugin of one discovery; loaded ones read their flags and timings per query.
+pub struct Report {
+    pub(crate) entries: Box<[Entry]>,
+}
+
+impl Report {
+    /// 现在的快照：装上的按装载序在前，跳过的按 id 在后。
+    /// The current snapshot: loaded plugins in load order, then skipped ones by id.
+    pub fn snapshot(&self) -> Vec<PluginInfo> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                let mut info = entry.info.clone();
+                if let Some(plugin) = &entry.live {
+                    if plugin.disabled() {
+                        info.state = PluginState::Disabled {
+                            reason: plugin.failure().unwrap_or_default(),
+                        };
+                    }
+                    (info.callback_nanos, info.callback_calls) = plugin.timing();
+                }
+                info
+            })
+            .collect()
+    }
+
+    /// 至少有一个插件装上了。 / Whether any plugin loaded.
+    pub fn any_loaded(&self) -> bool {
+        self.entries.iter().any(|entry| entry.live.is_some())
+    }
+}
