@@ -590,7 +590,7 @@ pub struct World<'a> {
     /// 世界方块事件的监听位，`World::new` 从岛的监听表抄一次（[`crate::block_hooks`]）。
     ///
     /// World block change bits, copied from the island's listeners once in `World::new`.
-    block_hooks: u32,
+    block_hooks: u64,
     /// 骨粉事件期间记下每格第一次写之前的状态（[`crate::block_hooks`]），平时为空。
     ///
     /// First pre-write state of each cell while a bone meal event is captured; `None` otherwise.
@@ -928,7 +928,7 @@ impl<'a> World<'a> {
     ///
     /// Whether the island listens for this kind of world block change.
     #[inline]
-    pub(crate) const fn watches(&self, bit: u32) -> bool {
+    pub(crate) const fn watches(&self, bit: u64) -> bool {
         self.block_hooks & bit != 0
     }
 

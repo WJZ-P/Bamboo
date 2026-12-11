@@ -10,6 +10,15 @@ pub(super) struct BlockAccess<'a, 'w> {
     pub(super) world: &'a BlockWorld<'w>,
     pub(super) dim: DimId,
     pub(super) list: Option<Listed<'a>>,
+    pub(super) amount: Option<Amount<'a>>,
+}
+
+/// 事件的可改数值（方块经验、燃烧时间）、允许的范围和本监听器尚未提交的修改。
+/// The event's editable amount, its allowed range and this listener's pending edit.
+pub(super) struct Amount<'a> {
+    value: &'a mut i32,
+    range: std::ops::RangeInclusive<i32>,
+    pending: Option<i32>,
 }
 
 /// 事件的格列表和本监听器尚未提交的修改。
@@ -68,12 +77,34 @@ impl BlockAccess<'_, '_> {
         list.pending = Some(next);
         Status::OK
     }
+    pub(super) fn event_amount(&self) -> Result<i32, Status> {
+        self.amount
+            .as_ref()
+            .map(|a| a.pending.unwrap_or(*a.value))
+            .ok_or(Status::UNAVAILABLE)
+    }
+    pub(super) fn set_event_amount(&mut self, value: i32) -> Status {
+        match &mut self.amount {
+            None => Status::UNAVAILABLE,
+            Some(a) if !a.range.contains(&value) => Status::INVALID,
+            Some(a) => {
+                a.pending = Some(value);
+                Status::OK
+            }
+        }
+    }
     pub(super) fn finish_listener(&mut self, accept: bool) {
         if let Some(list) = &mut self.list
             && let Some(kept) = list.pending.take()
             && accept
         {
             *list.cells = kept;
+        }
+        if let Some(amount) = &mut self.amount
+            && let Some(value) = amount.pending.take()
+            && accept
+        {
+            *amount.value = value;
         }
     }
     pub(super) fn read_block(&self, dim: Handle, pos: BlockPos) -> Option<Handle> {
@@ -446,6 +477,98 @@ impl EntityBridge {
                     state: state(block),
                 },
             ),
+            BlockChange::Dispense {
+                pos,
+                slot,
+                item,
+                count,
+                direction,
+                dropper,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BlockDispense {
+                    header: header::<abi::BlockDispense>(),
+                    dimension: d,
+                    pos: position(pos),
+                    item,
+                    count,
+                    slot,
+                    direction: direction.id() as u8,
+                    dropper: u8::from(dropper),
+                },
+            ),
+            BlockChange::FurnaceBurn {
+                pos,
+                fuel,
+                burn_time,
+                station,
+            } => {
+                let e = abi::FurnaceBurn {
+                    header: header::<abi::FurnaceBurn>(),
+                    dimension: d,
+                    pos: position(pos),
+                    fuel,
+                    burn_time: *burn_time,
+                    station: station as u8,
+                };
+                self.amount(owner, world, dim, (burn_time, 0..=i32::MAX), e)
+            }
+            BlockChange::Cook {
+                pos,
+                source,
+                result,
+                count,
+                station,
+                slot,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BlockCook {
+                    header: header::<abi::BlockCook>(),
+                    dimension: d,
+                    pos: position(pos),
+                    source,
+                    result,
+                    count,
+                    station: station as u8,
+                    slot,
+                },
+            ),
+            BlockChange::Brew {
+                pos,
+                ingredient,
+                fuel,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::Brew {
+                    header: header::<abi::Brew>(),
+                    dimension: d,
+                    pos: position(pos),
+                    ingredient,
+                    fuel,
+                },
+            ),
+            BlockChange::Move(moved) => self.event(
+                owner,
+                world,
+                dim,
+                abi::InventoryMoveItem {
+                    header: header::<abi::InventoryMoveItem>(),
+                    dimension: d,
+                    from: position(moved.from),
+                    to: position(moved.to),
+                    from_entity: moved.from_entity.map_or(0, entity_handle),
+                    to_entity: moved.to_entity.map_or(0, entity_handle),
+                    item: moved.item,
+                    count: moved.count,
+                    source_initiated: u8::from(moved.source_initiated),
+                },
+            ),
         }
     }
 
@@ -459,10 +582,45 @@ impl EntityBridge {
         mut e: E,
     ) -> bool {
         let list = Listed::new(cells);
-        self.run(owner, world, dim, Some(list), |hooks, ctx, lease| unsafe {
-            hooks.dispatch_listed(&mut e, ctx, lease);
-            e.header().flags
-        })
+        self.run(
+            owner,
+            world,
+            dim,
+            Some(list),
+            None,
+            |hooks, ctx, lease| unsafe {
+                hooks.dispatch_listed(&mut e, ctx, lease);
+                e.header().flags
+            },
+        )
+    }
+
+    /// 带可改数值的事件：监听器可以在 `range` 里改 `value`。
+    /// An event whose listeners may replace `value` within `range`.
+    fn amount<E: Event>(
+        &self,
+        owner: &EntityBridge,
+        world: &BlockWorld<'_>,
+        dim: DimId,
+        (value, range): (&mut i32, std::ops::RangeInclusive<i32>),
+        mut e: E,
+    ) -> bool {
+        let amount = Amount {
+            value,
+            range,
+            pending: None,
+        };
+        self.run(
+            owner,
+            world,
+            dim,
+            None,
+            Some(amount),
+            |hooks, ctx, lease| unsafe {
+                hooks.dispatch_listed(&mut e, ctx, lease);
+                e.header().flags
+            },
+        )
     }
 
     fn event<E: Event>(
@@ -472,7 +630,7 @@ impl EntityBridge {
         dim: DimId,
         mut e: E,
     ) -> bool {
-        self.run(owner, world, dim, None, |hooks, ctx, lease| unsafe {
+        self.run(owner, world, dim, None, None, |hooks, ctx, lease| unsafe {
             hooks.dispatch(&mut e, ctx, lease);
             e.header().flags
         })
@@ -484,12 +642,18 @@ impl EntityBridge {
         world: &BlockWorld<'_>,
         dim: DimId,
         list: Option<Listed<'_>>,
+        amount: Option<Amount<'_>>,
         dispatch: impl FnOnce(&HookTable, &mut Call<'_, '_>, Option<&Lease>) -> u16,
     ) -> bool {
         let lease = owner.lease();
         let mut ctx = Call {
             local: Some(owner),
-            access: Access::Blocks(BlockAccess { world, dim, list }),
+            access: Access::Blocks(BlockAccess {
+                world,
+                dim,
+                list,
+                amount,
+            }),
             now: owner.now(),
             chat: None,
             effects: Vec::new(),

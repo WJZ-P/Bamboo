@@ -223,6 +223,11 @@ pub(crate) fn bind_borrowed_entities(
         (abi::TNT_PRIME, block_hooks::PRIME),
         (abi::STRUCTURE_GROW, block_hooks::STRUCTURE),
         (abi::FLUID_LEVEL_CHANGE, block_hooks::LEVEL),
+        (abi::BLOCK_DISPENSE, block_hooks::DISPENSE),
+        (abi::FURNACE_BURN, block_hooks::FUEL),
+        (abi::BLOCK_COOK, block_hooks::COOK),
+        (abi::BREW, block_hooks::BREW),
+        (abi::INVENTORY_MOVE_ITEM, block_hooks::MOVE),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

@@ -317,6 +317,17 @@ impl FurnaceEntity {
         }
     }
 
+    /// 世界方块事件里的炉子种类。 / The station reported to world block events.
+    fn cook_station(&self) -> crate::block_hooks::CookStation {
+        use crate::block_hooks::CookStation;
+        match self.kind {
+            CookingKind::Smelting => CookStation::Furnace,
+            CookingKind::Blasting => CookStation::BlastFurnace,
+            CookingKind::Smoking => CookStation::Smoker,
+            CookingKind::Campfire => CookStation::Campfire,
+        }
+    }
+
     /// 官方 `getTotalCookTime(recipe, entity)`。
     fn cook_time_of(&self, recipe: &Recipe) -> i32 {
         let time = match recipe.kind {
@@ -468,7 +479,20 @@ impl FurnaceEntity {
                         && self.can_burn(&burn_result)
                     {
                         if !is_lit {
-                            let new_lit_time = self.burn_duration(&fuel);
+                            let mut new_lit_time = self.burn_duration(&fuel);
+                            // 世界方块事件（Paper 的 `FurnaceBurnEvent`）：监听方可以改燃烧刻数，
+                            // 拒绝或改成零时不烧这个燃料。
+                            // Listeners may edit the burn ticks; a veto or zero keeps the fuel.
+                            if new_lit_time > 0
+                                && world.vetoes_fuel(
+                                    self.pos,
+                                    fuel.item,
+                                    self.cook_station(),
+                                    &mut new_lit_time,
+                                )
+                            {
+                                new_lit_time = 0;
+                            }
                             let new_speed = self.speed_of(&fuel);
                             self.lit_time_remaining = new_lit_time;
                             self.lit_total_time = new_lit_time;
@@ -494,8 +518,17 @@ impl FurnaceEntity {
                             if self.cooking_timer >= self.cooking_total_time {
                                 self.cooking_timer = 0;
                                 self.cooking_total_time = self.cook_time_of(recipe.get());
-                                self.burn(&burn_result);
-                                self.set_recipe_used(&recipe);
+                                // 世界方块事件拒绝时这一件不出炉，进度照官方归零（Paper 同样）。
+                                // A vetoed smelt keeps the ingredient; progress resets as in Paper.
+                                if !world.vetoes_cook(
+                                    self.pos,
+                                    (self.cook_station(), 0),
+                                    ingredient.item,
+                                    &burn_result,
+                                ) {
+                                    self.burn(&burn_result);
+                                    self.set_recipe_used(&recipe);
+                                }
                                 changed = true;
                             }
                         } else {

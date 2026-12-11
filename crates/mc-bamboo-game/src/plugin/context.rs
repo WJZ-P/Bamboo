@@ -228,6 +228,20 @@ impl Context for Call<'_, '_> {
         }
     }
 
+    fn event_amount(&self) -> Result<i32, Status> {
+        match &self.access {
+            Access::Blocks(b) => b.event_amount(),
+            _ => Err(Status::UNAVAILABLE),
+        }
+    }
+
+    fn set_event_amount(&mut self, value: i32) -> Status {
+        match &mut self.access {
+            Access::Blocks(b) => b.set_event_amount(value),
+            _ => Status::UNAVAILABLE,
+        }
+    }
+
     fn finish_block_listener(&mut self, accept: bool) {
         if let Access::Blocks(b) = &mut self.access {
             b.finish_listener(accept);

@@ -41,6 +41,28 @@ impl<'a> Positions<'a> {
 }
 
 impl Api {
+    /// 读取当前事件的可改数值，含本监听器尚未提交的修改：`BlockExp` 的经验、`FurnaceBurn`
+    /// 的燃烧刻数。别的事件返回 `UNAVAILABLE`。
+    ///
+    /// Read the current event's editable amount, including this listener's pending edit:
+    /// experience for `BlockExp`, burn ticks for `FurnaceBurn`.
+    pub fn event_amount(self) -> Result<i32, Status> {
+        let read = self.0.event_amount.ok_or(Status::TOO_OLD)?;
+        let mut out = 0;
+        result(unsafe { read(&mut out) })?;
+        Ok(out)
+    }
+
+    /// 改当前事件的可改数值；监听器成功返回后生效，观察监听器和失败返回不提交。
+    /// 超出事件允许的范围（都不能为负）返回 `INVALID`。
+    ///
+    /// Replace the editable amount; it commits when a non-monitor listener returns OK.
+    /// Values outside the event's range (never negative) are `INVALID`.
+    pub fn set_event_amount(self, value: i32) -> Result<(), Status> {
+        let set = self.0.set_event_amount.ok_or(Status::TOO_OLD)?;
+        result(unsafe { set(value) })
+    }
+
     /// 读取当前事件的格列表，含本监听器尚未提交的修改。只在 `BlockExplode`（要破坏的格）、
     /// `BlockFertilize`（骨粉改动的格）、`SpongeAbsorb`（要吸干的格）和 `StructureGrow`
     /// （树或大型蘑菇写过的格）回调里可用。

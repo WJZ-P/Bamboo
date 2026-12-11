@@ -405,6 +405,8 @@ static HOST: abi::HostTable = abi::HostTable {
     permission_tree: Some(command::register_permission_tree),
     event_blocks: Some(runtime::event_blocks),
     set_event_blocks: Some(runtime::set_event_blocks),
+    event_amount: Some(runtime::event_amount),
+    set_event_amount: Some(runtime::set_event_amount),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。

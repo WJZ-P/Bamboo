@@ -750,6 +750,8 @@ typedef struct BambooHostTable {
     BambooPlayerChannelFn player_channel;
     BambooEventBlocksFn event_blocks;
     BambooSetEventBlocksFn set_event_blocks;
+    BambooEventAmountFn event_amount;
+    BambooSetEventAmountFn set_event_amount;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;
@@ -877,6 +879,8 @@ typedef struct BambooPluginMessage {
 } BambooPluginMessage;
 typedef BambooStatus (*BambooEventBlocksFn)(BambooBlockPos * out, uint32_t capacity, uint32_t * count);
 typedef BambooStatus (*BambooSetEventBlocksFn)(const BambooBlockPos * blocks, uint32_t count);
+typedef BambooStatus (*BambooEventAmountFn)(int32_t * out);
+typedef BambooStatus (*BambooSetEventAmountFn)(int32_t value);
 #define BAMBOO_BLOCK_EXPLODE ((uint16_t)51)
 typedef struct BambooBlockExplode {
     BambooEventHeader header;
@@ -1070,6 +1074,61 @@ typedef struct BambooFluidLevelChange {
     BambooHandle previous;
     BambooHandle proposed;
 } BambooFluidLevelChange;
+#define BAMBOO_BLOCK_DISPENSE ((uint16_t)71)
+typedef struct BambooBlockDispense {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t item;
+    int32_t count;
+    uint8_t slot;
+    uint8_t direction;
+    uint8_t dropper;
+} BambooBlockDispense;
+#define BAMBOO_FURNACE_BURN ((uint16_t)72)
+typedef struct BambooFurnaceBurn {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t fuel;
+    int32_t burn_time;
+    uint8_t station;
+} BambooFurnaceBurn;
+#define BAMBOO_BLOCK_COOK ((uint16_t)73)
+typedef struct BambooBlockCook {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t source;
+    int32_t result;
+    int32_t count;
+    uint8_t station;
+    uint8_t slot;
+} BambooBlockCook;
+#define BAMBOO_COOK_FURNACE ((uint8_t)0)
+#define BAMBOO_COOK_BLAST_FURNACE ((uint8_t)1)
+#define BAMBOO_COOK_SMOKER ((uint8_t)2)
+#define BAMBOO_COOK_CAMPFIRE ((uint8_t)3)
+#define BAMBOO_BREW ((uint16_t)74)
+typedef struct BambooBrew {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t ingredient;
+    int32_t fuel;
+} BambooBrew;
+#define BAMBOO_INVENTORY_MOVE_ITEM ((uint16_t)75)
+typedef struct BambooInventoryMoveItem {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos from;
+    BambooBlockPos to;
+    BambooHandle from_entity;
+    BambooHandle to_entity;
+    int32_t item;
+    int32_t count;
+    uint8_t source_initiated;
+} BambooInventoryMoveItem;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

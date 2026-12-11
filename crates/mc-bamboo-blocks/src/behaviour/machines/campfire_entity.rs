@@ -235,6 +235,16 @@ impl CampfireEntity {
                 continue;
             }
             let result = self.cooked_result(slot);
+            // 世界方块事件（Paper 的 `BlockCookEvent`）拒绝时这一格留着，下一刻再问。
+            // A vetoed cook keeps the item; the next tick asks again.
+            if world.vetoes_cook(
+                self.pos,
+                (crate::block_hooks::CookStation::Campfire, slot as u8),
+                self.items[slot].item,
+                &result,
+            ) {
+                continue;
+            }
             // 功能开关没做。官方结果被关掉时会一直加进度、不弹出。
             // Item feature flags are not implemented. Vanilla keeps incrementing and does not pop
             // a result that `isItemEnabled` rejects.

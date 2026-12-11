@@ -15,8 +15,11 @@ use mc_bamboo_data::BlockAncestor;
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
+    block_hooks::{ItemMove, MOVE},
     container::{copy_with_count, stack_limit},
-    hopper::{add_item, add_item_to_entity_container, apply_hopper_cooldown, query, set_changed},
+    hopper::{
+        Added, add_item, add_item_to_entity_container, apply_hopper_cooldown, query, set_changed,
+    },
     state::{BlockState, FACING},
     world::World,
 };
@@ -148,20 +151,41 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     let destination = pos.relative(direction);
     // 官方的 `getContainerAt` 先看方块里的容器，再看这个世界里有没有实体是容器。
     let mut inserted = None;
-    world.with_container(destination, &mut |container| {
-        inserted = Some(add_item(
-            container,
-            copy_with_count(&item, 1),
-            Some(direction.opposite()),
-        ));
-    });
+    // 世界方块事件：往方块容器里塞之前问一次（Paper 的 `InventoryMoveItemEvent`），
+    // 拒绝时当成一件都塞不进去，物品留在投掷器里，不出声。
+    // A vetoed insert counts as nothing fitting: the item stays, silently.
+    let vetoed = world.watches(MOVE)
+        && world.peek_container(destination, |_| ()).is_some()
+        && world.vetoes_move(|| ItemMove {
+            from: pos,
+            to: destination,
+            from_entity: None,
+            to_entity: None,
+            item: item.item,
+            count: 1,
+            source_initiated: true,
+        });
+    if vetoed {
+        inserted = Some(Added {
+            remaining: copy_with_count(&item, 1),
+            was_empty: false,
+        });
+    } else {
+        world.with_container(destination, &mut |container| {
+            inserted = Some(add_item(
+                container,
+                copy_with_count(&item, 1),
+                Some(direction.opposite()),
+            ));
+        });
+    }
     // 没有方块容器时找那一格里的容器实体（运输矿车、漏斗矿车、运输船）。
     // No block container: look for a container entity (chest or hopper minecart, chest boat).
     let into_block = inserted.is_some();
     let inserted = inserted.or_else(|| {
         add_item_to_entity_container(
             world,
-            destination,
+            (pos, destination),
             copy_with_count(&item, 1),
             direction.opposite(),
         )
@@ -185,6 +209,10 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
             // 一个都放不进去，物品原样留在投掷器里。
             item.clone()
         }
+    } else if world.vetoes_dispense(pos, slot, &item, direction, true) {
+        // 世界方块事件拒绝扔出：物品留着，不出声、不冒烟。
+        // A vetoed throw keeps the item, without sound or smoke.
+        item.clone()
     } else {
         // `DispenserBlock.getDispensePosition`：方块中心沿朝向出去 0.7 格。
         // `DefaultDispenseItemBehavior.dispense`：先 `execute`（随机数），再 1000，再 2000。

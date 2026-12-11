@@ -704,6 +704,16 @@ pub enum EventData<'a> {
     StructureGrow(abi::StructureGrow),
     /// 流体原地变高变低或干涸前 / FluidLevelChange.
     FluidLevelChange(abi::FluidLevelChange),
+    /// 发射器或投掷器发出物品前 / BlockDispense.
+    BlockDispense(abi::BlockDispense),
+    /// 熔炉烧掉一个燃料前；燃烧刻数用 [`crate::Api::event_amount`] 读写 / FurnaceBurn.
+    FurnaceBurn(abi::FurnaceBurn),
+    /// 熔炉或营火烧好一件前 / BlockCook.
+    BlockCook(abi::BlockCook),
+    /// 酿造台酿好前 / Brew.
+    Brew(abi::Brew),
+    /// 漏斗或投掷器在容器间搬一件物品前 / InventoryMoveItem.
+    InventoryMoveItem(abi::InventoryMoveItem),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1031,6 +1041,14 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::FLUID_LEVEL_CHANGE => (
             0,
             EventData::FluidLevelChange(record!(abi::FluidLevelChange)),
+        ),
+        abi::BLOCK_DISPENSE => (0, EventData::BlockDispense(record!(abi::BlockDispense))),
+        abi::FURNACE_BURN => (0, EventData::FurnaceBurn(record!(abi::FurnaceBurn))),
+        abi::BLOCK_COOK => (0, EventData::BlockCook(record!(abi::BlockCook))),
+        abi::BREW => (0, EventData::Brew(record!(abi::Brew))),
+        abi::INVENTORY_MOVE_ITEM => (
+            0,
+            EventData::InventoryMoveItem(record!(abi::InventoryMoveItem)),
         ),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

@@ -149,7 +149,7 @@ pub struct EntityHooks {
     pub mask: u16,
     /// 所属岛已登记的世界方块事件位，见 [`crate::block_hooks`]。
     /// World block change bits subscribed on the owning island.
-    pub blocks: u32,
+    pub blocks: u64,
     sink: Option<Arc<dyn BlockHooks>>,
 }
 impl std::fmt::Debug for EntityHooks {
@@ -275,7 +275,7 @@ impl EntityHooks {
         }
     }
     /// 同时登记世界方块事件位。 / Also subscribe world block change bits.
-    pub fn with_blocks(mut self, blocks: u32) -> Self {
+    pub fn with_blocks(mut self, blocks: u64) -> Self {
         self.blocks = blocks;
         self
     }

@@ -370,18 +370,20 @@ impl BrewingStandEntity {
         if is_brewing {
             self.brew_time -= 1;
             let done = self.brew_time == 0;
+            let mut brewed = false;
             if done && brewable {
-                self.do_brew(world);
+                // 世界方块事件（Paper 的 `BrewEvent`）拒绝时三格和材料都不变。
+                // A vetoed brew leaves the bottles and the ingredient untouched.
+                if !world.vetoes_brew(self.pos, self.items[SLOT_INGREDIENT].item, self.fuel) {
+                    self.do_brew(world);
+                    brewed = true;
+                }
             } else if !brewable || self.ingredient != Some(self.items[SLOT_INGREDIENT].item) {
                 self.brew_time = 0;
             }
             // 官方酿造倒计时的每一刻都 `setChanged`；只有 `doBrew` 那一才改物品。
             // Vanilla calls `setChanged` on every brewing tick; only `doBrew` changes items.
-            crate::machine_container::quiet_mark_container_changed(
-                world,
-                self.pos,
-                !done || !brewable,
-            );
+            crate::machine_container::quiet_mark_container_changed(world, self.pos, !brewed);
         } else if brewable && self.fuel > 0 {
             let speed = if self.speed_multiplier > 0.0 {
                 self.speed_multiplier

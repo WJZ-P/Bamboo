@@ -117,6 +117,11 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
         return;
     }
     let facing = state.get(FACING);
+    // 世界方块事件拒绝时什么都不发生：物品留着，不出声、不冒烟、不发游戏事件。
+    // A veto leaves everything as it was: no sound, smoke or game event.
+    if world.vetoes_dispense(pos, slot, &item, facing, false) {
+        return;
+    }
     let shot = dispatch(world, pos, facing, item);
     let result = finish(world, pos, facing, shot);
     world.with_container(pos, &mut |container| {

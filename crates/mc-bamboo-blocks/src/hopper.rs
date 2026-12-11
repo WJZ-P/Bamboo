@@ -16,6 +16,7 @@ use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
     block_entity::{BlockEntity, Watch, block_entity_clock},
+    block_hooks::ItemMove,
     container::{
         CONTAINER_STACK_LIMIT, Container, Slots, item_max, remove_item, same_item_same_components,
     },
@@ -355,7 +356,15 @@ pub fn push_items_tick(world: &mut World, pos: BlockPos, entity: &mut HopperEnti
         let facing = state.get(FACING_HOPPER);
         // 只有「没事可做、也没有部分吸入 / 送出」的漏斗才睡到外部叫醒。
         // 冷却期、失败的搬运、被红石锁住都按官方的逐刻推进留在醒着的集合。
-        let idle = !changed && world.content_writes() == writes && !world.hopper_has_items(pos);
+        // 世界方块事件拒绝搬运时设了冷却，要按冷却醒来再问，不能睡到外部叫醒；
+        // 官方没搬成时冷却总是零，这一条不改官方路径。
+        //
+        // A vetoed move sets a cooldown and must wake to ask again; vanilla's cooldown is
+        // always zero after a failed move, so this leaves the vanilla path unchanged.
+        let idle = !changed
+            && !entity.is_on_cooldown()
+            && world.content_writes() == writes
+            && !world.hopper_has_items(pos);
         entity.note_idle(idle, pos, facing);
     }
 }
@@ -435,6 +444,20 @@ fn eject_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> b
         };
         if item.is_empty() {
             continue;
+        }
+        // 世界方块事件（Paper 的 `InventoryMoveItemEvent`）：拒绝时这次不送，冷却 8 刻再试。
+        // A vetoed push gives up this tick and cools down for eight ticks, as Paper does.
+        if world.vetoes_move(|| ItemMove {
+            from: pos,
+            to: destination,
+            from_entity: None,
+            to_entity: destination_entity,
+            item: item.item,
+            count: 1,
+            source_initiated: true,
+        }) {
+            entity.set_cooldown(MOVE_ITEM_SPEED);
+            return false;
         }
         // 官方先 `removeItem(1)` 再 `addItem`，失败时靠同一个对象把整堆放回去。
         // 这里两侧都是静默写：内容真变了才叫醒关注这两格的睡眠漏斗。
@@ -651,6 +674,20 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
         if !can_take {
             continue;
         }
+        // 世界方块事件：拒绝时这次不吸，冷却 8 刻再试。
+        // A vetoed pull gives up this tick and cools down for eight ticks.
+        if world.vetoes_move(|| ItemMove {
+            from: above,
+            to: pos,
+            from_entity: None,
+            to_entity: None,
+            item: item.item,
+            count: 1,
+            source_initiated: false,
+        }) {
+            entity.set_cooldown(MOVE_ITEM_SPEED);
+            return false;
+        }
 
         let mut taken = ItemStack::empty();
         let taken_ok = world.silent_container(above, &mut |container| {
@@ -741,11 +778,26 @@ pub(crate) fn with_entity_container(
 /// no container entity, so the caller throws the item as before.
 pub(crate) fn add_item_to_entity_container(
     world: &mut World,
-    pos: BlockPos,
+    (source, pos): (BlockPos, BlockPos),
     stack: ItemStack,
     direction: Direction,
 ) -> Option<Added> {
     let uid = entity_container_at(world, pos)?;
+    // 世界方块事件拒绝时当成一件都塞不进去。 / A veto counts as nothing fitting.
+    if world.vetoes_move(|| ItemMove {
+        from: source,
+        to: pos,
+        from_entity: None,
+        to_entity: Some(uid),
+        item: stack.item,
+        count: stack.count,
+        source_initiated: true,
+    }) {
+        return Some(Added {
+            remaining: stack,
+            was_empty: false,
+        });
+    }
     let mut stack = Some(stack);
     let mut added = None;
     with_entity_container(world, uid, &mut |container| {
@@ -847,6 +899,18 @@ fn suck_from_entity_container(
             into_max,
         ) {
             continue;
+        }
+        if world.vetoes_move(|| ItemMove {
+            from: pos.above(),
+            to: pos,
+            from_entity: Some(container_entity),
+            to_entity: None,
+            item: item.item,
+            count: 1,
+            source_initiated: false,
+        }) {
+            entity.set_cooldown(MOVE_ITEM_SPEED);
+            return Some(false);
         }
         let taken = remove_item(&mut Slots::new(&mut items), slot, 1);
         let mut inserted = None;
@@ -951,6 +1015,18 @@ fn suck_minecart_from_above(
             if !can_take {
                 continue;
             }
+            // 世界方块事件拒绝时这一刻不吸。 / A veto skips this tick's pull.
+            if world.vetoes_move(|| ItemMove {
+                from: above,
+                to: BlockPos::containing(pos),
+                from_entity: None,
+                to_entity: Some(me_uid),
+                item: item.item,
+                count: 1,
+                source_initiated: false,
+            }) {
+                return false;
+            }
             let mut taken = ItemStack::empty();
             if world
                 .silent_container(above, &mut |container| {
@@ -1004,6 +1080,17 @@ fn suck_minecart_from_above(
                 CONTAINER_STACK_LIMIT,
             ) {
                 continue;
+            }
+            if world.vetoes_move(|| ItemMove {
+                from: above,
+                to: BlockPos::containing(pos),
+                from_entity: Some(container_entity),
+                to_entity: Some(me_uid),
+                item: item.item,
+                count: 1,
+                source_initiated: false,
+            }) {
+                return false;
             }
             let taken = remove_item(&mut Slots::new(&mut items), slot, 1);
             let inserted = add_item(&mut Slots::new(cart_items), taken, None);

@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用），新增方块事件 51–70，见[世界发起的方块事件](#世界发起的方块事件)。
+1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料和方块经验事件用），新增方块事件 51–75，见[世界发起的方块事件](#世界发起的方块事件)。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -153,12 +153,17 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 68 | `TntPrime` | TNT 方块变成点燃的 TNT 之前（Paper 的 `TNTPrimeEvent`），只在 `tnt_explodes` 规则打开时分发。`cause` 是 `PRIME_*`：火烧到、红石信号、玩家用打火石或火焰弹、爆炸、着火的弹射物、发射器 | TNT 方块留着，不生成实体；玩家这一下返回失败、不扣物品；发射器走失败的路。例外是爆炸：TNT 已经被炸掉，拒绝时只是不生成点燃的 TNT。火烧到 TNT 时先问 `BlockBurn` 再问本事件 |
 | 69 | `StructureGrow` | 树苗长成树、蘑菇长成大型蘑菇、菌长成大型菌之后（Paper 的 `StructureGrowEvent`）：随机刻和骨粉（玩家、发射器、村民）都经过这里。宿主记下地物这次写过的格（含被换成空气的树苗），按第一次写入的顺序放进格列表；`previous` 是长之前的树苗、蘑菇或菌，`bonemeal` 为 1 表示骨粉催的，`player` 是用骨粉的玩家。地物放不下、什么都没长成时不分发 | 列表里所有格写回原状态，树苗、蘑菇或菌回到原处。监听器可以用 `set_event_blocks` 只保留一部分，删掉的格写回原状态。写回不再触发邻格更新。骨粉催的树被拒绝时，骨粉照常扣（这一下骨粉成功了，只是树没长）；`BlockFertilize` 也在监听时，它看到的是树事件之后剩下的格 |
 | 70 | `FluidLevelChange` | `FlowingFluid.tick` 里非源头的流体按邻格重算高度、结果和现在不同时，写入之前（Paper 的 `FluidLevelChangeEvent`）：变高、变低、变成下落的流体，或者干涸成空气。往别的格流仍是 `FluidFlow` | 这一格不变，不排下一次流体刻，这一刻也不再往外流（和 Paper 一样）；之后要等邻格变化重新排刻。`proposed` 只读，不能改成别的高度 |
+| 71 | `BlockDispense` | 发射器按物品行为发出、投掷器往前面扔出一件物品之前（Paper 的 `BlockDispenseEvent`）。给出发射器的格、选中的格子、物品和数量、朝向；投掷器往容器里塞走 `InventoryMoveItem` | 什么都不发生：物品留在格子里，不出声、不冒烟、不发游戏事件，随机格子照样已经抽过 |
+| 72 | `FurnaceBurn` | 熔炉、高炉、烟熏炉点火要消耗一个燃料之前（Paper 的 `FurnaceBurnEvent`）。`burn_time` 是官方算出的燃烧刻数，普通监听器可以用 `Api::set_event_amount` 改成 0 到 `i32::MAX` 之间的值 | 这个燃料不烧，炉子这一刻不亮。改成 0 和取消一样 |
+| 73 | `BlockCook` | 熔炉类方块把原料烧成产物、营火烤好一件之前（Paper 的 `FurnaceSmeltEvent`、`BlockCookEvent`）。`station` 是 `COOK_*`，营火给出格子 | 熔炉：原料留着，进度照官方归零，燃料已经烧了（和 Paper 一样）。营火：这一格留着，下一刻再问 |
+| 74 | `Brew` | 酿造台倒计时到零、把三格换成产物之前（Paper 的 `BrewEvent`） | 三格和材料都不变；倒计时已到零，下一刻照官方重新开始酿造并再消耗一次燃料 |
+| 75 | `InventoryMoveItem` | 漏斗往前面的容器送一件、从上面的容器吸一件，漏斗矿车从上面吸一件，投掷器往前面的容器塞一件之前（Paper 的 `InventoryMoveItemEvent`）。实体容器给出实体句柄，`source_initiated` 区分送出和吸取。吸地上的物品实体不经过这里 | 这次不搬。漏斗冷却 8 刻后再试（Paper 同样），这期间不进入闲置睡眠；漏斗矿车下一刻再试；投掷器什么都不发生 |
 
 这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家放置和破坏方块走玩家事件，不再触发这里的事件。
 
 没有监听时每个事件点只测一次本岛的监听位，不构造载荷，也不改变随机数的取法和次数。拒绝发生在本次随机数取完之后，被拒绝的变化不写方块、不发声音和粒子，其余逻辑照常。岛上有人登记任一方块事件时，该岛的计划刻、方块事件和方块实体阶段不用红石缓存：缓存命中会直接重放写入，绕过事件点。
 
-回调可以用 `read_block` 读本岛已加载的方块，看到的是变化发生之前的世界。写方块、需要完整玩家或岛的函数返回 `UNAVAILABLE`，可以排 `run_at` 任务在下一刻处理。`BlockExplode`、`BlockFertilize`、`SpongeAbsorb` 和 `StructureGrow` 的普通监听器用 `Api::event_blocks` 读当前格列表，用 `Api::set_event_blocks` 或 `Api::retain_event_blocks` 把它收窄成其中一部分：每格必须仍在列表里且不重复，否则返回 `INVALID`，空列表等于一格都不改。修改在该监听器正常返回后才生效，后面的监听器读到的是收窄后的列表；观察监听器和失败返回的修改都被丢弃。别的事件里这两个函数返回 `UNAVAILABLE`。爆炸列表里也有空气格，和官方射线的结果一样。
+回调可以用 `read_block` 读本岛已加载的方块，看到的是变化发生之前的世界。写方块、需要完整玩家或岛的函数返回 `UNAVAILABLE`，可以排 `run_at` 任务在下一刻处理。`BlockExplode`、`BlockFertilize`、`SpongeAbsorb` 和 `StructureGrow` 的普通监听器用 `Api::event_blocks` 读当前格列表，用 `Api::set_event_blocks` 或 `Api::retain_event_blocks` 把它收窄成其中一部分：每格必须仍在列表里且不重复，否则返回 `INVALID`，空列表等于一格都不改。修改在该监听器正常返回后才生效，后面的监听器读到的是收窄后的列表；观察监听器和失败返回的修改都被丢弃。别的事件里这两个函数返回 `UNAVAILABLE`。`FurnaceBurn` 的普通监听器用 `Api::event_amount` 读当前燃烧刻数、用 `Api::set_event_amount` 改写，规则同上：正常返回才提交，越界返回 `INVALID`，别的事件返回 `UNAVAILABLE`。爆炸列表里也有空气格，和官方射线的结果一样。
 
 ### 玩家状态事件
 
@@ -204,7 +209,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
-| 世界方块事件 51–70 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 世界方块事件 51–75 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。
@@ -399,7 +404,7 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 
 ## 行为对照
 
-`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含方块事件 51–70），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
+`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含方块事件 51–75），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
 
 ## 与初稿的偏离
 

@@ -13,45 +13,55 @@ use mc_bamboo_core::{BlockPos, Direction, Vec3};
 use crate::{entity::EntityUid, state::BlockState};
 
 /// 爆炸毁方块。 / Explosion destroying blocks.
-pub const EXPLODE: u32 = 1;
+pub const EXPLODE: u64 = 1;
 /// 活塞推拉。 / Piston moving blocks.
-pub const PISTON: u32 = 2;
+pub const PISTON: u64 = 2;
 /// 流体流动。 / Fluid flowing into a cell.
-pub const FLOW: u32 = 4;
+pub const FLOW: u64 = 4;
 /// 火烧毁方块。 / Fire burning a block.
-pub const BURN: u32 = 8;
+pub const BURN: u64 = 8;
 /// 火蔓延。 / Fire spreading.
-pub const IGNITE: u32 = 16;
+pub const IGNITE: u64 = 16;
 /// 原地生长。 / Growth in place or onto the plant's own column.
-pub const GROW: u32 = 32;
+pub const GROW: u64 = 32;
 /// 蔓延到别的格。 / Spread to another cell.
-pub const SPREAD: u32 = 64;
+pub const SPREAD: u64 = 64;
 /// 树叶消失。 / Leaves decaying.
-pub const DECAY: u32 = 128;
+pub const DECAY: u64 = 128;
 /// 形成。 / A block forming.
-pub const FORM: u32 = 256;
+pub const FORM: u64 = 256;
 /// 消退。 / A block fading.
-pub const FADE: u32 = 512;
+pub const FADE: u64 = 512;
 /// 生物或玩家改方块。 / A mob or player changing a block.
-pub const ENTITY_CHANGE: u32 = 1 << 10;
+pub const ENTITY_CHANGE: u64 = 1 << 10;
 /// 骨粉催熟。 / Bone meal growth.
-pub const FERTILIZE: u32 = 1 << 11;
+pub const FERTILIZE: u64 = 1 << 11;
 /// 耕地湿度。 / Farmland moisture.
-pub const MOISTURE: u32 = 1 << 12;
+pub const MOISTURE: u64 = 1 << 12;
 /// 海绵吸水。 / Sponge absorbing water.
-pub const SPONGE: u32 = 1 << 13;
+pub const SPONGE: u64 = 1 << 13;
 /// 炼药锅变化。 / Cauldron changes.
-pub const CAULDRON: u32 = 1 << 14;
+pub const CAULDRON: u64 = 1 << 14;
 /// 方块传送（龙蛋）。 / A block teleporting (dragon egg).
-pub const TELEPORT: u32 = 1 << 15;
+pub const TELEPORT: u64 = 1 << 15;
 /// 蔓延以外的点火。 / Ignition from sources other than spreading fire.
-pub const IGNITE_SOURCE: u32 = 1 << 16;
+pub const IGNITE_SOURCE: u64 = 1 << 16;
 /// TNT 被点燃。 / TNT priming.
-pub const PRIME: u32 = 1 << 17;
+pub const PRIME: u64 = 1 << 17;
 /// 树和大型蘑菇长成。 / Trees and huge mushrooms growing.
-pub const STRUCTURE: u32 = 1 << 18;
+pub const STRUCTURE: u64 = 1 << 18;
 /// 流体原地变高变低或干涸。 / Fluid changing level in place or drying up.
-pub const LEVEL: u32 = 1 << 19;
+pub const LEVEL: u64 = 1 << 19;
+/// 发射器和投掷器发出物品。 / Dispensers and droppers dispensing.
+pub const DISPENSE: u64 = 1 << 20;
+/// 熔炉消耗燃料。 / Furnaces consuming fuel.
+pub const FUEL: u64 = 1 << 21;
+/// 熔炉和营火烧好一件。 / Furnaces and campfires finishing a cook.
+pub const COOK: u64 = 1 << 22;
+/// 酿造台酿好。 / Brewing stands finishing.
+pub const BREW: u64 = 1 << 23;
+/// 漏斗和投掷器在容器间搬物品。 / Hoppers and droppers moving items between containers.
+pub const MOVE: u64 = 1 << 24;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -118,6 +128,41 @@ pub enum PrimeCause {
     Projectile = 4,
     /// 发射器里的打火石 / Flint and steel in a dispenser.
     Dispenser = 5,
+}
+
+/// 烧东西的方块种类，编号和 ABI 的 `COOK_*` 一致。
+/// Which cooking block; values match the ABI's `COOK_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CookStation {
+    /// 熔炉 / Furnace.
+    Furnace = 0,
+    /// 高炉 / Blast furnace.
+    BlastFurnace = 1,
+    /// 烟熏炉 / Smoker.
+    Smoker = 2,
+    /// 营火 / Campfire.
+    Campfire = 3,
+}
+
+/// 容器间搬一件物品的两端（Paper 的 `InventoryMoveItemEvent`）。
+/// Both ends of moving one item between containers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemMove {
+    /// 来源容器所在格 / Source container cell.
+    pub from: BlockPos,
+    /// 目标容器所在格 / Destination container cell.
+    pub to: BlockPos,
+    /// 来源是实体容器时的实体 / Source entity container.
+    pub from_entity: Option<EntityUid>,
+    /// 目标是实体容器时的实体 / Destination entity container.
+    pub to_entity: Option<EntityUid>,
+    /// 物品编号 / Item id.
+    pub item: i32,
+    /// 数量 / Count.
+    pub count: i32,
+    /// 来源发起（送出）为真，目标吸取为假 / True when the source pushes.
+    pub source_initiated: bool,
 }
 
 /// 一次待定的方块变化。返回拒绝时调用方不写方块。 / A pending block change.
@@ -334,6 +379,61 @@ pub enum BlockChange<'a> {
         /// 原因 / Cause.
         cause: PrimeCause,
     },
+    /// 发射器或投掷器发出物品之前（Paper 的 `BlockDispenseEvent`）。
+    /// Before a dispenser or dropper dispenses (`BlockDispenseEvent`).
+    Dispense {
+        /// 发射器格 / Dispenser cell.
+        pos: BlockPos,
+        /// 选中的格子 / Chosen slot.
+        slot: u8,
+        /// 物品编号 / Item id.
+        item: i32,
+        /// 格子里的数量 / Count in the slot.
+        count: i32,
+        /// 朝向 / Facing.
+        direction: mc_bamboo_core::Direction,
+        /// 投掷器 / A dropper.
+        dropper: bool,
+    },
+    /// 熔炉点火消耗燃料之前，燃烧刻数可改（Paper 的 `FurnaceBurnEvent`）。
+    /// Before a furnace consumes fuel; the burn ticks are editable.
+    FurnaceBurn {
+        /// 熔炉格 / Furnace cell.
+        pos: BlockPos,
+        /// 燃料物品编号 / Fuel item id.
+        fuel: i32,
+        /// 燃烧刻数 / Burn ticks.
+        burn_time: &'a mut i32,
+        /// 炉子种类 / Station.
+        station: CookStation,
+    },
+    /// 熔炉或营火烧好一件之前（Paper 的 `FurnaceSmeltEvent`、`BlockCookEvent`）。
+    /// Before a furnace or campfire finishes a cook.
+    Cook {
+        /// 炉子或营火格 / Station cell.
+        pos: BlockPos,
+        /// 原料物品编号 / Ingredient item id.
+        source: i32,
+        /// 产物物品编号 / Result item id.
+        result: i32,
+        /// 产物数量 / Result count.
+        count: i32,
+        /// 炉子种类 / Station.
+        station: CookStation,
+        /// 营火的格子 / Campfire slot.
+        slot: u8,
+    },
+    /// 酿造台酿好之前（Paper 的 `BrewEvent`）。 / Before a brewing stand finishes.
+    Brew {
+        /// 酿造台格 / Brewing stand cell.
+        pos: BlockPos,
+        /// 材料物品编号 / Ingredient item id.
+        ingredient: i32,
+        /// 剩余燃料次数 / Remaining fuel uses.
+        fuel: i32,
+    },
+    /// 漏斗或投掷器在容器间搬一件物品之前。 / Before an item moves between containers.
+    Move(ItemMove),
     /// 龙蛋传送之前。 / Before a dragon egg teleports.
     Teleport {
         /// 原位置 / Origin.
@@ -347,7 +447,7 @@ pub enum BlockChange<'a> {
 
 impl BlockChange<'_> {
     /// 这次变化对应的监听位。 / The subscription bit for this change.
-    pub const fn bit(&self) -> u32 {
+    pub const fn bit(&self) -> u64 {
         match self {
             Self::Explode { .. } => EXPLODE,
             Self::Piston { .. } => PISTON,
@@ -369,6 +469,11 @@ impl BlockChange<'_> {
             Self::Teleport { .. } => TELEPORT,
             Self::IgniteBy { .. } => IGNITE_SOURCE,
             Self::Prime { .. } => PRIME,
+            Self::Dispense { .. } => DISPENSE,
+            Self::FurnaceBurn { .. } => FUEL,
+            Self::Cook { .. } => COOK,
+            Self::Brew { .. } => BREW,
+            Self::Move(_) => MOVE,
         }
     }
 
@@ -393,8 +498,13 @@ impl BlockChange<'_> {
             | Self::Sponge { pos, .. }
             | Self::Cauldron { pos, .. }
             | Self::IgniteBy { pos, .. }
-            | Self::Prime { pos, .. } => *pos,
+            | Self::Prime { pos, .. }
+            | Self::Dispense { pos, .. }
+            | Self::FurnaceBurn { pos, .. }
+            | Self::Cook { pos, .. }
+            | Self::Brew { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
+            Self::Move(moved) => moved.from,
         }
     }
 }
@@ -428,6 +538,90 @@ impl crate::world::World<'_> {
         cause: PrimeCause,
     ) -> bool {
         self.watches(PRIME) && self.vetoes(BlockChange::Prime { entity, pos, cause })
+    }
+
+    /// 容器间搬一件物品之前问监听方，返回真表示拒绝。漏斗每次搬运都经过这里，
+    /// 没人听时只测一位。
+    ///
+    /// Ask before moving an item between containers; true vetoes. Every hopper move passes
+    /// here, so with no listener it is one bit test.
+    #[inline]
+    pub(crate) fn vetoes_move(&self, moved: impl FnOnce() -> ItemMove) -> bool {
+        self.watches(MOVE) && self.vetoes(BlockChange::Move(moved()))
+    }
+
+    /// 发射器或投掷器发出物品之前问监听方，返回真表示拒绝。
+    /// Ask before a dispenser or dropper dispenses; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_dispense(
+        &self,
+        pos: BlockPos,
+        slot: usize,
+        item: &mc_bamboo_protocol::item::ItemStack,
+        direction: mc_bamboo_core::Direction,
+        dropper: bool,
+    ) -> bool {
+        self.watches(DISPENSE)
+            && self.vetoes(BlockChange::Dispense {
+                pos,
+                slot: u8::try_from(slot).unwrap_or(u8::MAX),
+                item: item.item,
+                count: item.count,
+                direction,
+                dropper,
+            })
+    }
+
+    /// 熔炉或营火烧好一件之前问监听方，返回真表示拒绝。
+    /// Ask before a furnace or campfire finishes a cook; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_cook(
+        &self,
+        pos: BlockPos,
+        (station, slot): (CookStation, u8),
+        source: i32,
+        result: &mc_bamboo_protocol::item::ItemStack,
+    ) -> bool {
+        self.watches(COOK)
+            && self.vetoes(BlockChange::Cook {
+                pos,
+                source,
+                result: result.item,
+                count: result.count,
+                station,
+                slot,
+            })
+    }
+
+    /// 酿造台酿好之前问监听方，返回真表示拒绝。 / Ask before a brew finishes; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_brew(&self, pos: BlockPos, ingredient: i32, fuel: i32) -> bool {
+        self.watches(BREW)
+            && self.vetoes(BlockChange::Brew {
+                pos,
+                ingredient,
+                fuel,
+            })
+    }
+
+    /// 熔炉消耗燃料之前问监听方，监听方可以改 `burn_time`。返回真表示拒绝。
+    ///
+    /// Ask before a furnace consumes fuel; listeners may edit `burn_time`. True vetoes.
+    #[inline]
+    pub(crate) fn vetoes_fuel(
+        &self,
+        pos: BlockPos,
+        fuel: i32,
+        station: CookStation,
+        burn_time: &mut i32,
+    ) -> bool {
+        self.watches(FUEL)
+            && self.vetoes(BlockChange::FurnaceBurn {
+                pos,
+                fuel,
+                burn_time,
+                station,
+            })
     }
 
     /// 生长之前问监听方，返回真表示拒绝。 / Ask before growth; true vetoes.
@@ -677,9 +871,11 @@ mod tests {
     /// List events (explosion, bone meal, sponge) are trimmed alike; `actors` records entities.
     #[derive(Default)]
     struct Veto {
-        seen: Mutex<Vec<u32>>,
+        seen: Mutex<Vec<u64>>,
         actors: Mutex<Vec<EntityUid>>,
         keep: Option<usize>,
+        /// 有值时熔炉燃料事件不拒绝，只把燃烧刻数改成它。 / Rewrites burn ticks instead of vetoing.
+        burn: Option<i32>,
     }
     impl BlockHooks for Veto {
         fn entity_event(&self, _: Subject, _: EntityEvent<'_>) -> bool {
@@ -714,6 +910,10 @@ mod tests {
                     cells.truncate(keep);
                     false
                 }
+                (BlockChange::FurnaceBurn { burn_time, .. }, _) if self.burn.is_some() => {
+                    *burn_time = self.burn.unwrap_or(0);
+                    false
+                }
                 _ => true,
             }
         }
@@ -721,9 +921,9 @@ mod tests {
 
     const POS: BlockPos = BlockPos::new(0, 64, 0);
     /// 湿度事件位；`MOISTURE` 在这里是方块属性。 / The moisture bit; `MOISTURE` is the property here.
-    const MOISTURE_BIT: u32 = super::MOISTURE;
+    const MOISTURE_BIT: u64 = super::MOISTURE;
 
-    fn listen(level: &mut TestLevel, bits: u32, keep: Option<usize>) -> Arc<Veto> {
+    fn listen(level: &mut TestLevel, bits: u64, keep: Option<usize>) -> Arc<Veto> {
         let sink = Arc::new(Veto {
             keep,
             ..Veto::default()
@@ -732,7 +932,7 @@ mod tests {
         sink
     }
 
-    fn seen(sink: &Veto) -> Vec<u32> {
+    fn seen(sink: &Veto) -> Vec<u64> {
         sink.seen.lock().unwrap().clone()
     }
 
@@ -745,7 +945,7 @@ mod tests {
     ///
     /// A dirt cube blown up in the middle: a veto keeps every block, trimming to one
     /// position breaks exactly one.
-    fn blast(listener: Option<(u32, Option<usize>)>) -> (usize, Vec<u32>) {
+    fn blast(listener: Option<(u64, Option<usize>)>) -> (usize, Vec<u64>) {
         let mut level = TestLevel::new();
         for x in -2..=2 {
             for y in -2..=2 {
@@ -1184,7 +1384,7 @@ mod tests {
     }
 
     /// 骨粉的三条路径共用的场景：耕地上的小麦。 / Wheat on farmland for the bone meal paths.
-    fn wheat_level(bits: u32, keep: Option<usize>) -> (TestLevel, Arc<Veto>) {
+    fn wheat_level(bits: u64, keep: Option<usize>) -> (TestLevel, Arc<Veto>) {
         let mut level = TestLevel::new();
         level.set(POS.below(), BlockState(blocks::FARMLAND));
         level.set(POS, BlockState(blocks::WHEAT));
@@ -1648,5 +1848,219 @@ mod tests {
         assert_eq!(level.get(POS), log);
         assert_eq!(level.get(POS.above()), log);
         assert_eq!(level.get(POS.offset(0, 2, 0)), air);
+    }
+
+    /// 机器测试的世界：监听 `bits`，`burn` 有值时改燃烧刻数。时钟从 1 开始。
+    /// A world for machine tests listening for `bits`; `burn` rewrites burn ticks.
+    fn machine_level(bits: u64, burn: Option<i32>) -> (TestLevel, Arc<Veto>) {
+        let mut level = TestLevel::new();
+        let sink = Arc::new(Veto {
+            burn,
+            ..Veto::default()
+        });
+        level.entities_table_mut().hooks = EntityHooks::new(0, sink.clone()).with_blocks(bits);
+        crate::block_entity::set_block_entity_clock(1);
+        (level, sink)
+    }
+
+    /// 方块实体跑 `ticks` 刻。 / Run block entity tickers for `ticks` ticks.
+    fn run_machines(level: &mut TestLevel, ticks: &mut BlockTicks, count: i64) {
+        for now in 1..=count {
+            ticks.set_time(now);
+            crate::block_entity::set_block_entity_clock(now);
+            World::new(level, ticks).tick_block_entities();
+        }
+    }
+
+    /// 熔炉里一块粗铁和一块煤：没人听时 201 刻烧出铁锭；拒绝燃料事件时煤不动、炉子不亮；
+    /// 拒绝冶炼事件时煤烧掉、粗铁留着；把燃烧刻数改成 50 时还没烧好就灭了。
+    ///
+    /// Raw iron and coal: unheard it smelts in 201 ticks; a vetoed burn keeps the coal; a
+    /// vetoed smelt burns the coal but keeps the iron; 50 burn ticks go out before it smelts.
+    #[test]
+    fn furnace_fuel_and_smelt_events_can_refuse_or_shorten() {
+        use crate::behaviour::machines::FurnaceEntity;
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits, burn| {
+            let (mut level, sink) = machine_level(bits, burn);
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.set_block(POS, BlockState(blocks::FURNACE), crate::world::UPDATE_ALL);
+                world.with_block_entity::<FurnaceEntity, _>(POS, |entity, _| {
+                    entity.set_item(0, ItemStack::new(mc_bamboo_data::items::RAW_IRON, 1));
+                    entity.write_item(1, ItemStack::new(mc_bamboo_data::items::COAL, 1));
+                });
+            }
+            run_machines(&mut level, &mut ticks, 201);
+            let mut world = World::new(&mut level, &mut ticks);
+            let slots = world
+                .with_block_entity::<FurnaceEntity, _>(POS, |entity, _| {
+                    [0, 1, 2].map(|slot| entity.item(slot).count)
+                })
+                .unwrap_or_default();
+            let mut heard = seen(&sink);
+            heard.dedup();
+            (slots, heard)
+        };
+        assert_eq!(run(0, None), ([0, 0, 1], vec![]));
+        assert_eq!(run(FUEL, None), ([1, 1, 0], vec![FUEL]));
+        assert_eq!(run(COOK, None), ([1, 0, 0], vec![COOK]));
+        assert_eq!(run(FUEL, Some(50)), ([1, 0, 0], vec![FUEL]));
+    }
+
+    /// 营火上一个快烤好的土豆：拒绝时土豆留在格子里，每刻再问一次。
+    /// A nearly cooked potato on a campfire stays when refused, asking again each tick.
+    #[test]
+    fn a_refused_campfire_cook_keeps_the_food() {
+        use crate::behaviour::machines::CampfireEntity;
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.set_block(
+                    POS.below(),
+                    BlockState(blocks::STONE),
+                    crate::world::UPDATE_ALL,
+                );
+                world.set_block(POS, BlockState(blocks::CAMPFIRE), crate::world::UPDATE_ALL);
+                world.with_block_entity::<CampfireEntity, _>(POS, |entity, _| {
+                    entity.set_item(0, ItemStack::new(mc_bamboo_data::items::POTATO, 1));
+                    entity.set_data(4, 600);
+                    entity.set_data(0, 598);
+                });
+            }
+            run_machines(&mut level, &mut ticks, 3);
+            let mut world = World::new(&mut level, &mut ticks);
+            let kept = world
+                .with_block_entity::<CampfireEntity, _>(POS, |entity, _| entity.items()[0].item)
+                .unwrap_or_default();
+            (kept, seen(&sink))
+        };
+        assert_eq!(run(0), (ItemStack::empty().item, vec![]));
+        assert_eq!(run(COOK), (mc_bamboo_data::items::POTATO, vec![COOK, COOK]));
+    }
+
+    /// 酿造台倒计时还剩一刻：拒绝时三瓶水和地狱疣都不变。
+    /// A brew one tick from done: a veto keeps the water bottles and the nether wart.
+    #[test]
+    fn a_refused_brew_keeps_bottles_and_ingredient() {
+        use crate::behaviour::machines::BrewingStandEntity;
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            let mut ticks = BlockTicks::new();
+            let water = crate::block_entity_sleep::water_bottle();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.set_block(
+                    POS,
+                    BlockState(blocks::BREWING_STAND),
+                    crate::world::UPDATE_ALL,
+                );
+                world.with_block_entity::<BrewingStandEntity, _>(POS, |entity, _| {
+                    for slot in 0..3 {
+                        entity.set_item(slot, water.clone());
+                    }
+                    entity.set_item(3, ItemStack::new(mc_bamboo_data::items::NETHER_WART, 2));
+                    entity.set_item(4, ItemStack::new(mc_bamboo_data::items::BLAZE_POWDER, 1));
+                    entity.set_data(1, 5);
+                });
+            }
+            run_machines(&mut level, &mut ticks, 401);
+            let mut world = World::new(&mut level, &mut ticks);
+            let (wart, bottle) = world
+                .with_block_entity::<BrewingStandEntity, _>(POS, |entity, _| {
+                    (entity.item(3).count, entity.item(0) == &water)
+                })
+                .unwrap_or_default();
+            (wart, bottle, seen(&sink))
+        };
+        assert_eq!(run(0), (1, false, vec![]));
+        assert_eq!(run(BREW), (2, true, vec![BREW]));
+    }
+
+    /// 发射器扔泥土、投掷器往箱子里塞泥土、漏斗往下送泥土：拒绝时物品都留在原处，
+    /// 漏斗冷却 8 刻。
+    ///
+    /// A dispenser throwing dirt, a dropper filling a chest and a hopper pushing down all
+    /// keep the item when refused; the hopper cools down for eight ticks.
+    #[test]
+    fn refused_dispenses_and_moves_keep_the_item() {
+        use crate::{HopperEntity, state::FACING_HOPPER};
+        use mc_bamboo_core::Direction;
+        use mc_bamboo_protocol::item::ItemStack;
+        let dirt = || ItemStack::new(mc_bamboo_data::items::DIRT, 1);
+        let count = |world: &mut World<'_>, pos| {
+            let mut found = 0;
+            world.with_container(pos, &mut |container| {
+                found = (0..container.size()).map(|s| container.get(s).count).sum();
+            });
+            found
+        };
+        let dispenser = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            let state = BlockState(blocks::DISPENSER).with(FACING, Direction::East);
+            level.set(POS, state);
+            let mut slots = vec![ItemStack::empty(); 9];
+            slots[0] = dirt();
+            level.set_container(POS, slots);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            crate::dispense::dispense_from(&mut world, POS, state);
+            (count(&mut world, POS), seen(&sink))
+        };
+        assert_eq!(dispenser(0), (0, vec![]));
+        assert_eq!(dispenser(DISPENSE), (1, vec![DISPENSE]));
+
+        let dropper = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            let state = BlockState(blocks::DROPPER).with(FACING, Direction::East);
+            level.set(POS, state);
+            level.set(POS.east(), BlockState(blocks::CHEST));
+            let mut slots = vec![ItemStack::empty(); 9];
+            slots[0] = dirt();
+            level.set_container(POS, slots);
+            level.set_container(POS.east(), vec![ItemStack::empty(); 27]);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            crate::dispenser::dispense_from(&mut world, POS, state);
+            (
+                count(&mut world, POS),
+                count(&mut world, POS.east()),
+                seen(&sink),
+            )
+        };
+        assert_eq!(dropper(0), (0, 1, vec![]));
+        assert_eq!(dropper(MOVE), (1, 0, vec![MOVE]));
+
+        let hopper = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            level.set_container(POS, vec![ItemStack::empty(); 5]);
+            level.set_container(POS.below(), vec![ItemStack::empty(); 27]);
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                let down = BlockState(blocks::HOPPER).with(FACING_HOPPER, Direction::Down);
+                world.set_block(POS, down, crate::world::UPDATE_ALL);
+                world.set_block(
+                    POS.below(),
+                    BlockState(blocks::CHEST),
+                    crate::world::UPDATE_ALL,
+                );
+                world.set_block_entity(Box::new(HopperEntity::new(POS)));
+                world.with_container(POS, &mut |container| container.set(0, dirt()));
+            }
+            run_machines(&mut level, &mut ticks, 1);
+            let mut world = World::new(&mut level, &mut ticks);
+            let cooldown = world
+                .with_block_entity::<HopperEntity, _>(POS, |entity, _| entity.cooldown_time())
+                .unwrap_or_default();
+            (count(&mut world, POS.below()), cooldown, seen(&sink))
+        };
+        assert_eq!(hopper(0), (1, 8, vec![]));
+        assert_eq!(hopper(MOVE), (0, 8, vec![MOVE]));
     }
 }

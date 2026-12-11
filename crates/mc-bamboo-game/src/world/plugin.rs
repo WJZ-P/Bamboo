@@ -348,6 +348,10 @@ mod claims_tests;
 mod structure_tests;
 
 #[cfg(test)]
+#[path = "plugin/machine_tests.rs"]
+mod machine_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

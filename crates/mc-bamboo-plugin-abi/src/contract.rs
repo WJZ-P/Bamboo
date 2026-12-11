@@ -1403,6 +1403,10 @@ macro_rules! records {
                 event_blocks: Option<EventBlocksFn>,
                 /// 把当前事件的格列表换成其中一部分 / Narrow the current event's cell list.
                 set_event_blocks: Option<SetEventBlocksFn>,
+                /// 读取当前事件的可改数值（方块经验、燃烧时间） / Read the current event's editable amount.
+                event_amount: Option<EventAmountFn>,
+                /// 改当前事件的可改数值 / Replace the current event's editable amount.
+                set_event_amount: Option<SetEventAmountFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {
@@ -1643,6 +1647,12 @@ macro_rules! records {
         callback!(/// 只保留给出的格，每格必须仍在列表里且不重复。
             /// Keep only the given cells, each still listed and unique.
             SetEventBlocksFn(blocks: *const BlockPos, count: u32) -> Status);
+        callback!(/// 读当前事件的可改数值，含本监听器尚未提交的修改。
+            /// Read the current event's editable amount, including this listener's pending edit.
+            EventAmountFn(out: *mut i32) -> Status);
+        callback!(/// 改当前事件的可改数值，超出事件允许的范围返回 INVALID。
+            /// Replace the current event's editable amount; out of range is INVALID.
+            SetEventAmountFn(value: i32) -> Status);
         number!(/// 爆炸毁方块前 / Explosion about to destroy blocks.
             BLOCK_EXPLODE: u16 = 51);
         record!(/// 爆炸毁方块前；格列表经宿主表读写 / Before an explosion destroys blocks; cells via the host table.
@@ -2008,6 +2018,111 @@ macro_rules! records {
                 previous: Handle,
                 /// 新的流体方块，干涸时是空气 / New fluid block, or air when drying up.
                 proposed: Handle,
+            });
+        number!(/// 发射器或投掷器发出物品前 / Dispenser or dropper about to dispense.
+            BLOCK_DISPENSE: u16 = 71);
+        record!(/// 发射器按物品行为发出、投掷器往前面扔出一件物品之前（Paper 的 BlockDispenseEvent） / Before a dispenser runs an item behaviour or a dropper throws an item.
+            BlockDispense {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发射器或投掷器 / Dispenser or dropper cell.
+                pos: BlockPos,
+                /// 选中格子里的物品编号 / Item id in the chosen slot.
+                item: i32,
+                /// 选中格子里的数量 / Count in the chosen slot.
+                count: i32,
+                /// 选中的格子 / Chosen slot.
+                slot: u8,
+                /// 朝向 / Facing.
+                direction: u8,
+                /// 投掷器为 1 / One for a dropper.
+                dropper: u8,
+            });
+        number!(/// 熔炉烧掉一个燃料前 / Furnace about to consume fuel.
+            FURNACE_BURN: u16 = 72);
+        record!(/// 熔炉、高炉或烟熏炉点火消耗一个燃料前；燃烧刻数用 event_amount 读写（Paper 的 FurnaceBurnEvent） / Before a furnace lights up on a fuel item; burn ticks via event_amount.
+            FurnaceBurn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 熔炉格 / Furnace cell.
+                pos: BlockPos,
+                /// 燃料物品编号 / Fuel item id.
+                fuel: i32,
+                /// 官方算出的燃烧刻数 / Vanilla burn ticks.
+                burn_time: i32,
+                /// COOK_* 炉子种类 / COOK_* station.
+                station: u8,
+            });
+        number!(/// 熔炉或营火烧好一件前 / Furnace or campfire about to finish a cook.
+            BLOCK_COOK: u16 = 73);
+        record!(/// 熔炉、高炉、烟熏炉把原料烧成产物，或营火烤好一件之前（Paper 的 FurnaceSmeltEvent、BlockCookEvent） / Before a furnace or campfire turns an ingredient into its result.
+            BlockCook {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 炉子或营火格 / Furnace or campfire cell.
+                pos: BlockPos,
+                /// 原料物品编号 / Ingredient item id.
+                source: i32,
+                /// 产物物品编号 / Result item id.
+                result: i32,
+                /// 产物数量 / Result count.
+                count: i32,
+                /// COOK_* 炉子种类 / COOK_* station.
+                station: u8,
+                /// 营火的格子，熔炉为零 / Campfire slot, zero for furnaces.
+                slot: u8,
+            });
+        number!(/// 炉子种类：熔炉 / Station: Furnace.
+            COOK_FURNACE: u8 = 0);
+        number!(/// 炉子种类：高炉 / Station: Blast furnace.
+            COOK_BLAST_FURNACE: u8 = 1);
+        number!(/// 炉子种类：烟熏炉 / Station: Smoker.
+            COOK_SMOKER: u8 = 2);
+        number!(/// 炉子种类：营火 / Station: Campfire.
+            COOK_CAMPFIRE: u8 = 3);
+        number!(/// 酿造台酿好前 / Brewing stand about to finish.
+            BREW: u16 = 74);
+        record!(/// 酿造台倒计时到零、把三格药水换成产物之前（Paper 的 BrewEvent） / Before a brewing stand turns its bottles into the results.
+            Brew {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 酿造台格 / Brewing stand cell.
+                pos: BlockPos,
+                /// 材料物品编号 / Ingredient item id.
+                ingredient: i32,
+                /// 剩余燃料次数 / Remaining fuel uses.
+                fuel: i32,
+            });
+        number!(/// 漏斗或投掷器在容器间搬一件物品前 / Hopper or dropper about to move an item.
+            INVENTORY_MOVE_ITEM: u16 = 75);
+        record!(/// 漏斗往外送、往里吸，漏斗矿车往里吸，投掷器往前面的容器塞一件物品之前（Paper 的 InventoryMoveItemEvent） / Before a hopper pushes or pulls, a hopper minecart pulls, or a dropper inserts an item between containers.
+            InventoryMoveItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 来源容器所在格 / Source container cell.
+                from: BlockPos,
+                /// 目标容器所在格 / Destination container cell.
+                to: BlockPos,
+                /// 来源是实体容器时的实体，否则为零 / Source entity container, or zero.
+                from_entity: Handle,
+                /// 目标是实体容器时的实体，否则为零 / Destination entity container, or zero.
+                to_entity: Handle,
+                /// 搬的物品编号 / Moved item id.
+                item: i32,
+                /// 搬的数量 / Moved count.
+                count: i32,
+                /// 来源发起（漏斗送出、投掷器）为 1，目标吸取为 0 / One when the source pushes, zero when the destination pulls.
+                source_initiated: u8,
             });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);

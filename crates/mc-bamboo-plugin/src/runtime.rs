@@ -167,7 +167,17 @@ pub trait Context {
     fn set_event_blocks(&mut self, _: &[abi::BlockPos]) -> Status {
         Status::UNAVAILABLE
     }
-    /// 在当前监听器返回后提交或撤销格列表修改。 / Commit or discard a cell list edit.
+    /// 当前事件的可改数值，含本监听器尚未提交的修改。
+    /// The current event's editable amount, including this listener's pending edit.
+    fn event_amount(&self) -> Result<i32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 改当前事件的可改数值，监听器返回后才生效。
+    /// Replace the editable amount; takes effect when the listener returns.
+    fn set_event_amount(&mut self, _: i32) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 在当前监听器返回后提交或撤销格列表和数值修改。 / Commit or discard list and amount edits.
     fn finish_block_listener(&mut self, _: bool) {}
 
     /// 发送给持有的玩家 / Send to an owned player.
@@ -623,6 +633,11 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "TntPrime",
     "StructureGrow",
     "FluidLevelChange",
+    "BlockDispense",
+    "FurnaceBurn",
+    "BlockCook",
+    "Brew",
+    "InventoryMoveItem",
     "command",
     "suggestion",
     "task",
@@ -1081,7 +1096,12 @@ BlockTeleport:BLOCK_TELEPORT,
 BlockIgnite:BLOCK_IGNITE,
 TntPrime:TNT_PRIME,
 StructureGrow:STRUCTURE_GROW,
-FluidLevelChange:FLUID_LEVEL_CHANGE);
+FluidLevelChange:FLUID_LEVEL_CHANGE,
+BlockDispense:BLOCK_DISPENSE,
+FurnaceBurn:FURNACE_BURN,
+BlockCook:BLOCK_COOK,
+Brew:BREW,
+InventoryMoveItem:INVENTORY_MOVE_ITEM);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
@@ -1291,6 +1311,12 @@ pub(super) unsafe extern "C" fn set_event_blocks(
         };
         ctx.set_event_blocks(kept)
     })
+}
+pub(super) unsafe extern "C" fn event_amount(out: *mut i32) -> Status {
+    context(|ctx, _| unsafe { output(out, ctx.event_amount()) })
+}
+pub(super) extern "C" fn set_event_amount(value: i32) -> Status {
+    context(|ctx, _| ctx.set_event_amount(value))
 }
 pub(super) extern "C" fn run_async(task: abi::Task) -> Status {
     frame(|f| {
