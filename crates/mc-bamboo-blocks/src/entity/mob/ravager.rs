@@ -2,14 +2,15 @@
 //! 1.5 攻击击退、32 跟随距离、1 格台阶高度；三个同步计时字段 `AttackTick` /
 //! `StunTick` / `RoarTick` 存档。
 //!
-//! 咆哮、撞击、踩坏树叶 / 作物和骑手生成属于袭击波次交互，先按官方注册顺序
-//! 占位；属性、计时字段和存档按 26.3 字节码。
+//! `aiStep` 照字节码：追目标时移速趋向 0.35、撞墙时踩坏树叶、被盾挡下眩晕 40 刻后
+//! 咆哮（4 格内击退并伤害非劫掠兽），`stunEffect` 的取数保留。
 //!
 //! Ravager: vanilla `Raider` → `Ravager`. 100 health, 0.3 speed, 0.75 knockback
 //! resistance, 12 attack damage, 1.5 attack knockback, 32 follow range and a
 //! 1-block step height; the three synced timers `AttackTick` / `StunTick` /
-//! `RoarTick` are saved. Roaring, charging, breaking leaves / crops and riders
-//! are raid-wave interactions and keep their registration slots for now.
+//! `RoarTick` are saved. `aiStep` follows the bytecode: speed eases to 0.35 while
+//! chasing, leaves break on horizontal collision, and a shield block stuns for 40
+//! ticks before the roar knocks back and hurts non-ravagers within 4 blocks.
 
 use mc_bamboo_core::{BlockPos, Vec3, mth};
 use mc_bamboo_data::{BlockAncestor, registries::attribute};

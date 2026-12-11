@@ -143,14 +143,14 @@ pub struct WanderingTrader {
 
 /// `WanderingTrader.registerGoals`：按官方 `addGoal` 顺序注册整张表。两条
 /// `UseItemGoal`（隐身药水 / 牛奶）是真实目标，走 `GoalSelector` 的隔刻相位；
-/// 七条 `AvoidEntityGoal` 按官方类名和距离注册，其中灾厄村民 / 亡灵未建模的
-/// 恒匹配不到。`TradeWithPlayerGoal` / `LookAtTradingPlayerGoal` /
+/// 七条 `AvoidEntityGoal` 按官方类名和距离注册（僵尸、唤魔者、卫道士、恼鬼、掠夺者、
+/// 幻术师、僵尸疣猪兽）。`TradeWithPlayerGoal` / `LookAtTradingPlayerGoal` /
 /// `WanderToPositionGoal` / `InteractGoal` 见各自实现。
 ///
 /// `WanderingTrader.registerGoals`, in vanilla `addGoal` order. The two
 /// `UseItemGoal`s (potion / milk) are real goals that follow the selector's
-/// every-other-tick phase; the seven `AvoidEntityGoal`s keep the vanilla class
-/// names and distances, the unmodelled illager / undead ones never matching.
+/// every-other-tick phase; the seven `AvoidEntityGoal`s keep the vanilla classes and
+/// distances (zombies, evokers, vindicators, vexes, pillagers, illusioners, zoglins).
 pub(in crate::entity::mob) fn goals(navigation: &mut Navigation) -> GoalSelector {
     use super::goals::UseItemKind;
     // `FloatGoal` 构造函数打开导航浮水。

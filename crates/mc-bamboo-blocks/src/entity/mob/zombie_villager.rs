@@ -2,7 +2,7 @@
 //! 每刻的转化进度和完成后的数据搬运。
 //!
 //! `VillagerData` / `Offers` / `Gossips` / `Xp` 复用 [`super::villager::Villager`]
-//! 的字段；八卦和交易都还没求值，存档原文照搬。
+//! 的字段；僵尸村民自己不用八卦和交易，只原样保存，治好以后交回给村民。
 //!
 //! Zombie villagers (vanilla `ZombieVillager`): construction, `finalizeSpawn`, the
 //! golden-apple cure, per-tick conversion progress and the state carried over at
@@ -51,10 +51,11 @@ pub const ZOMBIE_INFECTED_EVENT: i32 = 1026;
 pub const ZOMBIE_VILLAGER_CURED_EVENT: i32 = 1027;
 
 /// 僵尸村民的治疗状态。`converting` 是 `DATA_CONVERTING_ID`，存档写 `ConversionTime`；
-/// `ConversionPlayer` 留给八卦系统，现在只原样往返。
+/// `ConversionPlayer` 是治疗者，治好时给他记 `ZOMBIE_VILLAGER_CURED` 声望并发进度。
 ///
 /// The zombie villager cure state. `converting` is `DATA_CONVERTING_ID`, saved as
-/// `ConversionTime`; `ConversionPlayer` is kept for the future gossip system.
+/// `ConversionTime`; `ConversionPlayer` is the curer, credited with the
+/// `ZOMBIE_VILLAGER_CURED` reputation and the advancement on completion.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ZombieVillagerState {
     pub converting: bool,
@@ -328,12 +329,12 @@ pub fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     );
 }
 
-/// 完成转化后给新村民挂 200 刻反胃并重建大脑（`Villager.refreshBrain`）。
-/// 八卦系统还没做：声望只通过 `ConversionPlayer` 留接口。
+/// 完成转化后给新村民挂 200 刻反胃并重建大脑（`Villager.refreshBrain`）。治疗者的
+/// `ZOMBIE_VILLAGER_CURED` 声望在 [`super::conversion`] 里记进新村民的八卦。
 ///
 /// After the conversion the new villager gets 200 ticks of nausea and a fresh
-/// brain (`Villager.refreshBrain`). Gossip is not modelled, so reputation only
-/// keeps the `ConversionPlayer` hook.
+/// brain (`Villager.refreshBrain`). The curer's `ZOMBIE_VILLAGER_CURED` reputation is
+/// recorded into the new villager's gossip in [`super::conversion`].
 pub fn after_cure(me: &mut Entity, mob: &mut Mob) {
     let _ = living::add_effect(mob, EffectInstance::new(mob_effect::NAUSEA, 200));
     super::villager_ai::refresh_brain_offline(me, mob);

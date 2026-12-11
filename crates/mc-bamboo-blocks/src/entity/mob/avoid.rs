@@ -83,8 +83,7 @@ impl AvoidClass {
             Self::Wolf => kind == MobType::Wolf,
             Self::Llama => kind.is_llama(),
             Self::Monster => kind.is_monster_class(),
-            // 北极熊还没实现。Polar bears are not modelled yet.
-            Self::PolarBear => false,
+            Self::PolarBear => kind == MobType::PolarBear,
             Self::Armadillo => kind == MobType::Armadillo,
             Self::Guardian => super::guardian::is_guardian(kind),
             Self::Creaking => kind == MobType::Creaking,
@@ -511,6 +510,17 @@ mod tests {
         assert!(AvoidClass::Armadillo.matches(MobType::Armadillo));
         for kind in [MobType::Cow, MobType::Wolf, MobType::Spider] {
             assert!(!AvoidClass::Armadillo.matches(kind));
+        }
+    }
+
+    /// 狐狸的 `AvoidEntityGoal(PolarBear.class, 8, 1.6, 1.4, !isDefending)` 只认北极熊。
+    ///
+    /// The fox's `AvoidEntityGoal(PolarBear.class, ...)` matches polar bears only.
+    #[test]
+    fn polar_bear_avoid_class_matches_polar_bears() {
+        assert!(AvoidClass::PolarBear.matches(MobType::PolarBear));
+        for kind in [MobType::Cow, MobType::Wolf, MobType::Fox] {
+            assert!(!AvoidClass::PolarBear.matches(kind));
         }
     }
 

@@ -42,6 +42,13 @@ const POTION_USE_DURATION: i32 = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WitchState {
     pub using_time: i32,
+    /// `NearestAttackableWitchTargetGoal.canAttack` 取反：治疗袭击者的冷却还没过完时为真，
+    /// 这期间不找玩家当目标。每刻在 `aiStep` 开头按冷却重算，不存档。
+    ///
+    /// The negation of `NearestAttackableWitchTargetGoal.canAttack`: true while the heal
+    /// cooldown runs, when players are not targeted. Recomputed at the start of every
+    /// `aiStep` and never saved.
+    pub players_blocked: bool,
 }
 
 /// `Witch.createAttributes()`：`Monster` 的缺省加 26 血、0.25 移速。
@@ -71,14 +78,14 @@ pub(super) fn finalize_spawn(entity: &mut Entity, random: &dyn crate::random::Ra
     entity.with_mob(|_, mob| super::spawn::finalize_mob(random, mob));
 }
 
-/// `Witch.registerGoals`：父类链先注册 `PatrollingMonster` 的巡逻目标，`Raider` 的四个目标
-/// 按注册顺序占位，然后是漂浮、远程、闲逛、看玩家、随便看看。女巫自己不会开始巡逻，
+/// `Witch.registerGoals`：父类链先注册 `PatrollingMonster` 的巡逻目标和 `Raider` 的四个
+/// 袭击目标，然后是漂浮、远程、闲逛、看玩家、随便看看。女巫自己不会开始巡逻，
 /// 但巡逻队长会给 16 格内的 `PatrollingMonster` 设巡逻目标。
 ///
 /// `Witch.registerGoals`: the superclass chain first registers the `PatrollingMonster`
-/// patrol goal, the four `Raider` goals keep their slots, then float, ranged, stroll,
-/// look at player and random look. A witch never starts a patrol itself, but a patrol
-/// leader hands its target to every `PatrollingMonster` within 16 blocks.
+/// patrol goal and the four `Raider` raid goals, then float, ranged, stroll, look at
+/// player and random look. A witch never starts a patrol itself, but a patrol leader
+/// hands its target to every `PatrollingMonster` within 16 blocks.
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     let mut goals = vec![(4, Goal::Raider(super::raider::RaiderGoal::patrol()))];
     goals.extend(super::raider::raider_goals(
@@ -126,10 +133,12 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     GoalSelector::from_ordered_pairs(goals)
 }
 
-/// `Witch.registerGoals` 的 `targetSelector`：受伤反击、治疗袭击者（占位）、打玩家。
+/// `Witch.registerGoals` 的 `targetSelector`：受伤反击、治疗袭击者
+/// （`NearestHealableRaiderTargetGoal`）、打玩家（`NearestAttackableWitchTargetGoal`）。
 ///
-/// The `targetSelector` of `Witch.registerGoals`: hurt by, heal raiders (a slot), attack
-/// players.
+/// The `targetSelector` of `Witch.registerGoals`: hurt by, heal raiders
+/// (`NearestHealableRaiderTargetGoal`) and attack players
+/// (`NearestAttackableWitchTargetGoal`).
 pub(super) fn targets() -> GoalSelector {
     GoalSelector::from_ordered_pairs(vec![
         (
@@ -139,7 +148,14 @@ pub(super) fn targets() -> GoalSelector {
                 unseen_ticks: 0,
             },
         ),
-        (2, Goal::WitchHealRaiders { cooldown: 0 }),
+        (
+            2,
+            Goal::WitchHealRaiders {
+                cooldown: 0,
+                found: None,
+                unseen_ticks: 0,
+            },
+        ),
         (
             3,
             Goal::NearestAttackableTarget {
@@ -162,9 +178,12 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if !living::is_alive(me, mob) {
         return;
     }
-    // `healRaidersGoal.decrementCooldown()`，冷却到 0 之后允许攻击玩家。没有袭击时
-    // 这个冷却从 0 开始一直减，攻击玩家始终可用。
-    if let Some(Goal::WitchHealRaiders { cooldown }) = mob
+    // `healRaidersGoal.decrementCooldown()`，然后 `attackPlayersGoal.setCanAttack(
+    // getCooldown() <= 0)`：治疗过袭击者以后的 100 刻里不找玩家。没有袭击时冷却从 0
+    // 开始一直减，攻击玩家始终可用。
+    // `healRaidersGoal.decrementCooldown()`, then `attackPlayersGoal.setCanAttack(
+    // getCooldown() <= 0)`: no player targets for 100 ticks after healing a raider.
+    if let Some(Goal::WitchHealRaiders { cooldown, .. }) = mob
         .target_goals
         .goals
         .iter_mut()
@@ -172,6 +191,7 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         .map(|wrapped| &mut wrapped.goal)
     {
         *cooldown -= 1;
+        mob.witch.players_blocked = *cooldown > 0;
     }
     if mob.witch_drinking {
         drink_tick(me, mob, ctx);
@@ -431,6 +451,34 @@ mod tests {
         assert_eq!(table.base(attribute::MOVEMENT_SPEED), 0.25);
         assert_eq!(table.base(attribute::FOLLOW_RANGE), 16.0);
         assert_eq!(table.value(attribute::ATTACK_DAMAGE), 2.0);
+    }
+
+    /// `aiStep` 先减治疗冷却，再按 `getCooldown() <= 0` 设找玩家目标的 `canAttack`。
+    ///
+    /// `aiStep` decrements the heal cooldown, then sets the player goal's `canAttack` to
+    /// `getCooldown() <= 0`.
+    #[test]
+    fn ai_step_blocks_players_while_the_heal_cooldown_runs() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut me = Entity::by_mob_type(MobType::Witch, Vec3::new(0.5, 64.0, 0.5));
+        me.with_mob(|me, mob| {
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            match &mut mob.target_goals.goals[1].goal {
+                Goal::WitchHealRaiders { cooldown, .. } => *cooldown = 2,
+                other => panic!("unexpected {other:?}"),
+            }
+            ai_step(me, mob, &mut ctx);
+            assert!(mob.witch.players_blocked, "cooldown 1 still blocks");
+            ai_step(me, mob, &mut ctx);
+            assert!(
+                !mob.witch.players_blocked,
+                "cooldown 0 lets players through"
+            );
+        })
+        .expect("a witch is a mob");
     }
 
     /// 目标和目标列表按官方顺序注册。

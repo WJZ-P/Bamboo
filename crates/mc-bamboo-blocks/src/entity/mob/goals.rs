@@ -553,13 +553,18 @@ pub enum Goal {
         wanted: Vec3,
         force_trigger: bool,
     },
-    /// `NearestHealableRaiderTargetGoal`：Bamboo 没有袭击，但官方每刻照样抽一个
-    /// `nextBoolean`，这里保住这次取数。
+    /// `NearestHealableRaiderTargetGoal(this, Raider.class, true, selector)`：袭击进行中，
+    /// 冷却过了、`nextBoolean` 抽中时，把跟随距离内看得见的最近一个别的袭击者（不是女巫）
+    /// 设成目标，远程攻击扔治疗 / 再生药水；启动时冷却 `reducedTickDelay(200)`。
     ///
-    /// `NearestHealableRaiderTargetGoal`: there are no raids, but vanilla still draws one
-    /// `nextBoolean` each check, so the draw is kept.
+    /// `NearestHealableRaiderTargetGoal(this, Raider.class, true, selector)`: during an
+    /// active raid, once the cooldown is over and `nextBoolean` hits, target the nearest
+    /// other visible non-witch raider within the follow range so the ranged attack throws
+    /// healing or regeneration; starting sets the cooldown to `reducedTickDelay(200)`.
     WitchHealRaiders {
         cooldown: i32,
+        found: Option<EntityUid>,
+        unseen_ticks: i32,
     },
     /// `RangedAttackGoal`：女巫每 60 刻投一瓶喷溅药水，射程 10 格。
     ///
@@ -2923,6 +2928,14 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             {
                 return false;
             }
+            // `NearestAttackableWitchTargetGoal.canUse`：`canAttack` 为假时短路，不取数。
+            // `NearestAttackableWitchTargetGoal.canUse` short-circuits on `canAttack`.
+            if mob.mob_type == super::MobType::Witch
+                && *kind == TargetType::Player
+                && mob.witch.players_blocked
+            {
+                return false;
+            }
             // 官方先按 `randomInterval` 取数，再按类型找目标。缺实体的目标
             // 虽跳过搜索，取数次数必须和官方一致，否则随机源会错开。
             if *interval > 0 && me.random.next_int_bounded(*interval) != 0 {
@@ -2942,10 +2955,18 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 TargetType::Zombie => nearest_mob_target(me, mob, ctx, |kind| {
                     kind.is_zombie() && kind != super::MobType::ZombifiedPiglin
                 }),
-                // 行商羊驼的灾厄村民目标；Bamboo 只建模卫道士和掠夺者。
-                // The trader llama's illager target; Bamboo models vindicators and pillagers.
+                // 行商羊驼的 `AbstractIllager` 目标：掠夺者、卫道士、唤魔者、幻术师
+                // （劫掠兽和女巫是 `Raider` 但不是 `AbstractIllager`）。
+                // The trader llama's `AbstractIllager` target: pillagers, vindicators,
+                // evokers and illusioners (ravagers and witches are raiders, not illagers).
                 TargetType::Illager => nearest_mob_target(me, mob, ctx, |kind| {
-                    matches!(kind, super::MobType::Vindicator | super::MobType::Pillager)
+                    matches!(
+                        kind,
+                        super::MobType::Vindicator
+                            | super::MobType::Pillager
+                            | super::MobType::Evoker
+                            | super::MobType::Illusioner
+                    )
                 }),
                 // `NearestAttackableTargetGoal<Fox>`：北极熊找狐狸，幼崽不打。
                 // 不要把这个分支并回下面的玩家搜索：08:40 的回归就是 Fox 走了玩家分支，
@@ -3159,14 +3180,25 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             *force_trigger = false;
             true
         }
-        // `NearestHealableRaiderTargetGoal.canUse`：冷却后先抽一个 `nextBoolean`，
-        // 再问 `hasActiveRaid()`。Bamboo 没有袭击，所以恒假，但取数保留。
-        Goal::WitchHealRaiders { cooldown } => {
-            if *cooldown > 0 {
+        // `NearestHealableRaiderTargetGoal.canUse`：冷却没过直接返回；再抽一个
+        // `nextBoolean`，抽中且 `hasActiveRaid()` 才 `findTarget`。选择器是
+        // `hasActiveRaid() && !target.is(WITCH)`，条件是 `forCombat` + 跟随距离 + 视线。
+        // `NearestHealableRaiderTargetGoal.canUse`: return while cooling down, then draw
+        // `nextBoolean`; only a hit with `hasActiveRaid()` runs `findTarget`, whose
+        // selector is `hasActiveRaid() && !target.is(WITCH)` under combat conditions.
+        Goal::WitchHealRaiders {
+            cooldown, found, ..
+        } => {
+            if *cooldown > 0 || !me.random.next_boolean() {
                 return false;
             }
-            let _rolled = me.random.next_boolean();
-            false
+            if !mob.raider.has_active_raid(ctx.blocks(), me.position) {
+                return false;
+            }
+            *found = nearest_mob_target(me, mob, ctx, |kind| {
+                kind.is_raider() && kind != super::MobType::Witch
+            });
+            found.is_some()
         }
         Goal::WitchRangedAttack { target, .. } | Goal::SnowGolemRangedAttack { target, .. } => {
             let alive = mob.target.filter(|&uid| alive_target(ctx, uid).is_some());
@@ -3347,8 +3379,13 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
                 && *try_ticks <= 1200
                 && block_pos.is_some_and(|pos| beach_target_valid(ctx.blocks(), pos))
         }
-        Goal::WitchHealRaiders { .. } => combat_target(me, mob, ctx)
-            .is_some_and(|target| target_in_follow_range(me, mob, target)),
+        // `TargetGoal.canContinueToUse`（`mustSee`，`unseenMemoryTicks` 60）。远程攻击把
+        // 治疗药水扔出去时 `setTarget(null)`，这里就结束。
+        // `TargetGoal.canContinueToUse` with `mustSee` and 60 unseen memory ticks; it ends
+        // once the ranged attack throws and clears the target.
+        Goal::WitchHealRaiders { unseen_ticks, .. } => {
+            target_still_seen(me, mob, ctx, unseen_ticks, 1.0, 60)
+        }
         // `RangedAttackGoal.canContinueToUse`：`canUse` 或目标还活着且导航没完。
         //
         // `RangedAttackGoal.canContinueToUse`: `canUse` or the stored target is alive while navigating.
@@ -3862,7 +3899,15 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             let inner = me.random.next_int_bounded(1200);
             *max_stay_ticks = me.random.next_int_bounded(inner + 1200) + 1200;
         }
-        Goal::WitchHealRaiders { cooldown } => *cooldown = reduced_tick_delay(200),
+        Goal::WitchHealRaiders {
+            cooldown,
+            found,
+            unseen_ticks,
+        } => {
+            *cooldown = reduced_tick_delay(200);
+            super::enderman::set_target(me, mob, *found);
+            *unseen_ticks = 0;
+        }
         Goal::Swim { speed, wanted, .. } => {
             let nav = living::nav_mob(me, mob, ctx.blocks());
             mob.navigation.move_to(ctx.blocks(), &nav, *wanted, *speed);
@@ -4260,8 +4305,12 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         | Goal::DrownedGoToWater { .. }
         | Goal::RandomStroll { .. }
         | Goal::RandomStand { .. }
-        | Goal::WitchHealRaiders { .. }
         | Goal::RunAroundLikeCrazy { .. } => {}
+        // `TargetGoal.stop`：`setTarget(null)`。 / `TargetGoal.stop`: `setTarget(null)`.
+        Goal::WitchHealRaiders { found, .. } => {
+            super::enderman::set_target(me, mob, None);
+            *found = None;
+        }
         Goal::SulfurCubeTempt { player } => {
             *player = None;
             super::sulfur_cube::stop_tempt(mob);
@@ -5399,17 +5448,30 @@ pub(crate) fn door_is_open(mob: &mut Mob, view: &dyn BlockView) -> bool {
 /// `DoorInteractGoal.canUse`：撞墙了、路径没走完时，在当前和下一个节点里找离自己
 /// 1.5 格内的木门（按节点上方一格、水平距离用节点整数坐标）；都没有就看头顶这一格。
 pub(crate) fn door_interact_can_use(me: &Entity, mob: &mut Mob, view: &dyn BlockView) -> bool {
-    if !me.horizontal_collision {
-        return false;
-    }
-    let Some(path) = &mob.navigation.path else {
+    let Some((door, wooden)) = scan_door(me, mob, view) else {
         return false;
     };
+    mob.door_pos = door;
+    mob.has_door = wooden;
+    wooden
+}
+
+/// `DoorInteractGoal.canUse` 最后写进 `doorPos` / `hasDoor` 的值；提前返回（没撞墙、
+/// 没有路径或路径走完）时是 `None`，两个字段都不动。节点循环里每看一个够近的节点都会
+/// 覆盖一次，所以只有最后一次写入有意义。
+///
+/// The `doorPos` / `hasDoor` that `DoorInteractGoal.canUse` ends up writing; `None` for
+/// the early returns that leave both fields alone. Only the last write in the node loop
+/// survives, so only that one is returned.
+pub(crate) fn scan_door(me: &Entity, mob: &Mob, view: &dyn BlockView) -> Option<(BlockPos, bool)> {
+    if !me.horizontal_collision {
+        return None;
+    }
+    let path = mob.navigation.path.as_ref()?;
     if path.is_done() {
-        return false;
+        return None;
     }
     let end = (path.next_node_index + 2).min(path.node_count());
-    let mut found = None;
     for node in &path.nodes[..end] {
         let door = BlockPos::new(node.x, node.y + 1, node.z);
         let dx = f64::from(door.x) - me.position.x;
@@ -5418,21 +5480,14 @@ pub(crate) fn door_interact_can_use(me: &Entity, mob: &mut Mob, view: &dyn Block
         if dx * dx + dz * dz > 2.25 {
             continue;
         }
-        let wooden = is_wooden_door(view, door);
-        mob.door_pos = door;
-        mob.has_door = wooden;
-        if wooden {
-            found = Some(door);
-            break;
+        // 够近但不是木门的节点照样写字段，只是接着找；循环结束后头顶那一格会再覆盖。
+        // A close non-door node also writes the fields; the head cell overwrites them after.
+        if is_wooden_door(view, door) {
+            return Some((door, true));
         }
     }
-    if found.is_some() {
-        return true;
-    }
     let door = me.block_position().above();
-    mob.door_pos = door;
-    mob.has_door = is_wooden_door(view, door);
-    mob.has_door
+    Some((door, is_wooden_door(view, door)))
 }
 
 /// `Vec3i.distToCenterSqr`：到方块中心的距离平方。
@@ -7635,6 +7690,151 @@ mod tests {
         assert!((now + 400..=now + 780).contains(&alerted.0), "{alerted:?}");
         assert_eq!(alerted.0, alerted.1);
         assert_eq!(anger(high), (-1, -1), "outside the ±10 vertical range");
+    }
+
+    /// 一场对每一格都生效的进行中袭击。 / An active raid answered for every cell.
+    fn active_raid(id: i32) -> crate::entity::raid::RaidView {
+        crate::entity::raid::RaidView {
+            id,
+            center: BlockPos::new(0, 64, 0),
+            has_first_wave_spawned: true,
+            is_between_waves: false,
+            is_victory: false,
+            active: true,
+            is_over: false,
+            is_loss: false,
+            is_stopped: false,
+            enchant_odds: 0.0,
+            leaders: [0; 8],
+            leader_count: 0,
+        }
+    }
+
+    /// 女巫的 `NearestHealableRaiderTargetGoal`：冷却过了每次检查先抽 `nextBoolean`，
+    /// 抽中且自己在进行中的袭击里才找最近的非女巫袭击者（隔壁的女巫被选择器排除）；
+    /// 启动时冷却 `reducedTickDelay(200)` 并把袭击者设成目标；冷却期间不再取数。
+    ///
+    /// The witch's `NearestHealableRaiderTargetGoal`: past the cooldown every check draws
+    /// `nextBoolean`, and only a hit inside an active raid searches for the nearest
+    /// non-witch raider (the neighbouring witch is filtered out); starting sets the
+    /// `reducedTickDelay(200)` cooldown and the target, and no draw happens while it runs.
+    #[test]
+    fn witch_heals_the_nearest_raider_during_a_raid() {
+        let mut level = TestLevel::new();
+        level.raid = Some(active_raid(3));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let other_witch = world.spawn_entity(Entity::by_mob_type(
+            MobType::Witch,
+            Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let pillager = world.spawn_entity(Entity::by_mob_type(
+            MobType::Pillager,
+            Vec3::new(5.5, 64.0, 0.5),
+        ));
+        let mut me = Entity::by_mob_type(MobType::Witch, Vec3::new(0.5, 64.0, 0.5));
+        me.id = pillager + 1;
+        let selector = super::super::witch::targets();
+        let mut goal = selector.goals[1].goal.clone();
+        assert_eq!(selector.goals[1].priority, 2);
+        assert_eq!(goal.name(), "NearestHealableRaiderTargetGoal");
+        me.with_mob(|me, mob| {
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            // 不在袭击里：抽中也找不到。 / Outside the raid nothing is found.
+            for _ in 0..16 {
+                assert!(!can_use(&mut goal, me, mob, &mut ctx));
+            }
+            mob.raider.raid_id = Some(3);
+            let mut misses = 0;
+            while !can_use(&mut goal, me, mob, &mut ctx) {
+                misses += 1;
+                assert!(misses < 64, "nextBoolean never hit");
+            }
+            assert!(matches!(
+                goal,
+                Goal::WitchHealRaiders { found: Some(uid), .. } if uid == pillager
+            ));
+            start_goal(&mut goal, me, mob, &mut ctx);
+            assert_eq!(mob.target, Some(pillager));
+            assert!(matches!(
+                goal,
+                Goal::WitchHealRaiders { cooldown, .. } if cooldown == reduced_tick_delay(200)
+            ));
+            let before = me.random;
+            assert!(!can_use(&mut goal, me, mob, &mut ctx));
+            assert_eq!(me.random, before, "no draw while cooling down");
+            assert!(can_continue(&mut goal, me, mob, &mut ctx));
+            // 远程攻击扔出药水时清目标，目标随即结束。
+            // The ranged attack clears the target when it throws, which ends the goal.
+            mob.target = None;
+            assert!(!can_continue(&mut goal, me, mob, &mut ctx));
+        })
+        .expect("a witch is a mob");
+        let _ = other_witch;
+    }
+
+    /// `NearestAttackableWitchTargetGoal.canUse`：治疗冷却没过时短路，不找玩家也不取数。
+    ///
+    /// `NearestAttackableWitchTargetGoal.canUse` short-circuits during the heal cooldown,
+    /// without searching for players or drawing.
+    #[test]
+    fn witch_player_target_waits_for_the_heal_cooldown() {
+        let mut level = TestLevel::new();
+        level
+            .players
+            .push(test_player(1, Vec3::new(3.5, 64.0, 0.5)));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let selector = super::super::witch::targets();
+        let mut goal = selector.goals[2].goal.clone();
+        let mut me = Entity::by_mob_type(MobType::Witch, Vec3::new(0.5, 64.0, 0.5));
+        me.id = crate::entity::FIRST_ENTITY_ID;
+        me.with_mob(|me, mob| {
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            mob.witch.players_blocked = true;
+            let before = me.random;
+            assert!(!can_use(&mut goal, me, mob, &mut ctx));
+            assert_eq!(me.random, before);
+            mob.witch.players_blocked = false;
+            let mut misses = 0;
+            while !can_use(&mut goal, me, mob, &mut ctx) {
+                misses += 1;
+                assert!(misses < 256, "the player is never found");
+            }
+        })
+        .expect("a witch is a mob");
+    }
+
+    /// 行商羊驼的 `NearestAttackableTargetGoal(AbstractIllager.class)` 认唤魔者和幻术师，
+    /// 不认同是袭击者的女巫和劫掠兽。
+    ///
+    /// The trader llama's `AbstractIllager` target accepts evokers and illusioners but not
+    /// the witch or ravager, which are raiders without being illagers.
+    #[test]
+    fn trader_llama_targets_every_abstract_illager() {
+        for (kind, expected) in [
+            (MobType::Evoker, true),
+            (MobType::Illusioner, true),
+            (MobType::Vindicator, true),
+            (MobType::Pillager, true),
+            (MobType::Witch, false),
+            (MobType::Ravager, false),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let other = world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(5.5, 64.0, 0.5)));
+            let mut me = Entity::by_mob_type(MobType::TraderLlama, Vec3::new(0.5, 64.0, 0.5));
+            me.id = other + 1;
+            let mut goal = Goal::nearest_target(TargetType::Illager);
+            let found = me
+                .with_mob(|me, mob| {
+                    let mut ctx = PreciseCtx::new(&mut world, me.id);
+                    (0..64).any(|_| can_use(&mut goal, me, mob, &mut ctx))
+                })
+                .expect("a trader llama is a mob");
+            assert_eq!(found, expected, "{kind:?}");
+        }
     }
 
     /// 僵尸的四个目标：`mustSee` 只有村民为假，海龟用 BABY_ON_LAND_SELECTOR。

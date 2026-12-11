@@ -4,17 +4,16 @@
 //! （`LongDistancePatrolGoal`）、巡逻途中先原地对峙再进攻（`HoldGroundAttackGoal`）。
 //! 生成时主手一把弩，三百分之一带穿透 I；队长头上戴必掉的灾厄旗帜。
 //!
-//! 袭击不在范围内：`Raider` 注册的四个袭击目标只占着注册顺序（`canUse` 恒假、不取
-//! 随机数），`Wave` / `CanJoinRaid` / `RaidId` 只当存档数据；五格背包也供命令访问。
+//! `Raider` 注册的四个袭击目标（夺旗、去袭击、穿村、庆祝）见 [`super::raider`]，
+//! `Wave` / `CanJoinRaid` / `RaidId` 存档；五格背包也供命令访问。
 //!
 //! Pillager: vanilla `PatrollingMonster` → `Raider` → `AbstractIllager` → `Pillager`. Its
 //! own behaviour: the crossbow (`RangedCrossbowAttackGoal`: 25 ticks to load, 20–39 more
 //! before firing), patrols (`LongDistancePatrolGoal`) and the stand-off before a patrol
 //! attacks (`HoldGroundAttackGoal`). It spawns with a crossbow, Piercing I one time in
-//! 300, and a leader wears an always-dropped ominous banner. Raids are out of scope: the
-//! four `Raider` raid goals only keep their registration slots (`canUse` is false and
-//! draws nothing). `Wave` / `CanJoinRaid` / `RaidId` are stored data only. Commands
-//! can also access the five-slot inventory.
+//! 300, and a leader wears an always-dropped ominous banner. The four `Raider` raid
+//! goals live in [`super::raider`]; `Wave` / `CanJoinRaid` / `RaidId` are saved.
+//! Commands can also access the five-slot inventory.
 
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{items, registries::attribute};

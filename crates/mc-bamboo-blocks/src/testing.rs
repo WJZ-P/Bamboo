@@ -105,6 +105,10 @@ pub(crate) struct TestLevel {
     pub(crate) spawn_protected: HashSet<BlockPos>,
     /// [`Level::dimension`]，默认主世界。
     pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
+    /// [`Level::raid_at`] 对每一格都回答的袭击；默认没有。
+    ///
+    /// The raid [`Level::raid_at`] answers for every cell; none by default.
+    pub(crate) raid: Option<crate::entity::raid::RaidView>,
 }
 
 impl TestLevel {
@@ -143,6 +147,7 @@ impl TestLevel {
             pvp: true,
             spawn_protected: HashSet::new(),
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
+            raid: None,
         }
     }
 
@@ -683,6 +688,10 @@ impl Level for TestLevel {
 
     fn block_game_rules(&self) -> crate::gamerules::BlockGameRules {
         self.rules
+    }
+
+    fn raid_at(&self, _pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
+        self.raid
     }
 
     fn block_loot_drops(

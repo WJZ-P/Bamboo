@@ -1,14 +1,15 @@
 //! 卫道士：官方 `PatrollingMonster` → `Raider` → `AbstractIllager` → `Vindicator`。
 //!
-//! 属性、`Johnny` 彩蛋、主手铁斧和存档键照 26.3 字节码。袭击里的四个通用目标和
-//! `VindicatorBreakDoorGoal` 沿用现有的占位注册顺序（`canUse` 恒假、不取随机数），
-//! 破门行为留待袭击目标全面接入时补。
+//! 属性、`Johnny` 彩蛋、主手铁斧和存档键照 26.3 字节码。`Raider` 的四个袭击目标、
+//! 袭击中的 `VindicatorBreakDoorGoal`（普通难度也破门）和 `RaiderOpenDoorGoal`
+//! （开门后下一次检查就关上）的实现在 [`super::raider`]。
 //!
 //! Vindicator: vanilla `PatrollingMonster` → `Raider` → `AbstractIllager` →
 //! `Vindicator`. Attributes, the `Johnny` easter egg, the iron axe and the save
-//! keys follow the 26.3 bytecode. The four raid goals and
-//! `VindicatorBreakDoorGoal` keep their registration slots for now (`canUse` is
-//! false and draws nothing); door breaking arrives with the full raid goals.
+//! keys follow the 26.3 bytecode. The four `Raider` raid goals, the raid-only
+//! `VindicatorBreakDoorGoal` (breaking doors on normal too) and
+//! `RaiderOpenDoorGoal` (closing the door again at the next check) live in
+//! [`super::raider`].
 
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{items, registries::attribute};
@@ -62,7 +63,7 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
         ),
         // `VindicatorBreakDoorGoal(2)`：只在有活跃袭击时能启动。
         (2, Goal::Raider(RaiderGoal::BreakDoor)),
-        (3, Goal::Raider(RaiderGoal::OpenDoor)),
+        (3, Goal::Raider(RaiderGoal::OpenDoor(Default::default()))),
         (
             4,
             Goal::Raider(RaiderGoal::HoldGround {
