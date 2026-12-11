@@ -4986,6 +4986,24 @@ impl World {
                     });
                 }
             }
+            PlayRequest::TestInstanceBlockAction(action) => {
+                if region
+                    .players
+                    .get(&player)
+                    .is_some_and(crate::command_block::player_can_use)
+                {
+                    self.on_master(
+                        island,
+                        Borrow::World(BorrowClass::Other),
+                        |global, region| {
+                            crate::test_block_editor::on_test_instance_edit(
+                                global, region, player, *action,
+                            );
+                        },
+                    );
+                    self.publish_global();
+                }
+            }
             PlayRequest::JigsawGenerate {
                 pos,
                 levels,

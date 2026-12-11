@@ -66,6 +66,12 @@ use crate::{
 /// only the player's island.
 pub(crate) fn needs_master(region: &Region, player: PlayerId, request: &PlayRequest) -> bool {
     match request {
+        // 测试实例方块的重置、保存、运行要放结构、碰全服的测试状态；查询留在岛上。
+        // Resetting, saving and running a test instance block place structures and touch the
+        // server-wide test state; queries stay on the island.
+        PlayRequest::TestInstanceBlockAction(action) => {
+            !crate::test_block_editor::is_query(action.action)
+        }
         PlayRequest::SetStructureBlock(_)
         | PlayRequest::JigsawGenerate { .. }
         | PlayRequest::ChatCommand { .. }

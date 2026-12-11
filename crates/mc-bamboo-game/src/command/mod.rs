@@ -52,7 +52,7 @@ mod dialog;
 mod fetchprofile;
 mod posteffect;
 pub(crate) mod profiling;
-mod test;
+pub(crate) mod test;
 mod waypoint;
 #[cfg(feature = "oracle-samples")]
 pub use dialog::replay_dialog_command;

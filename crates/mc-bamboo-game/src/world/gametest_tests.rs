@@ -281,3 +281,61 @@ fn environments_apply_in_order_and_tear_down_in_reverse() {
     assert_eq!(weather.rain_time, 0);
     server.shut_down();
 }
+
+/// 测试实例方块界面上的「运行」照官方 `runTest`：告诉玩家开始了，就地跑这一个测试，
+/// 结果照 `ReportGameListener` 广播；没有登记的测试时报 `error.no_test`。
+///
+/// The test instance block screen's "run" follows vanilla `runTest`: tell the player it
+/// started, run this one test in place and broadcast the result like `ReportGameListener`;
+/// without a registered test it reports `error.no_test`.
+#[test]
+fn the_block_screen_runs_its_test_in_place() {
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_protocol::packet::play::{
+        TestInstanceAction, TestInstanceBlockAction, TestInstanceData,
+    };
+
+    let dir = WorldDir::new("gametest_block");
+    pack(&dir);
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    player_mut(&mut server, client.id).permission_level = 4;
+    command(
+        &mut server,
+        &client,
+        "setblock 0 -60 0 minecraft:test_instance_block",
+    );
+    server.tick();
+    client.take_frames();
+    let pos = BlockPos::new(0, -60, 0);
+    let action = |test: Option<&str>| {
+        PlayRequest::TestInstanceBlockAction(Box::new(TestInstanceBlockAction {
+            pos,
+            action: TestInstanceAction::Run,
+            data: TestInstanceData {
+                test: test.map(str::to_owned),
+                size: [1, 1, 1],
+                rotation: 0,
+                ignore_entities: false,
+                status: 0,
+                error_message: None,
+            },
+        }))
+    };
+
+    server.request(&client, action(Some("probe:missing")));
+    let seen = tick_until(&mut server, &client, "test_instance_block.error.no_test");
+    assert!(
+        !seen
+            .iter()
+            .any(|text| text.contains("test_instance_block.starting")),
+        "{seen:#?}"
+    );
+
+    server.request(&client, action(Some("probe:passes")));
+    let seen = tick_until(&mut server, &client, "probe:passes passed! (");
+    let starting = position(&seen, "test_instance_block.starting");
+    let passed = position(&seen, "probe:passes passed! (");
+    assert!(starting < passed, "{seen:#?}");
+    server.shut_down();
+}

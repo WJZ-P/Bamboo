@@ -591,6 +591,10 @@ impl World {
                 | PlayRequest::SetGameRule { .. }
                 | PlayRequest::SetStructureBlock(_)
                 | PlayRequest::JigsawGenerate { .. }
+        ) || matches!(
+            request,
+            PlayRequest::TestInstanceBlockAction(action)
+                if !crate::test_block_editor::is_query(action.action)
         )
     }
 

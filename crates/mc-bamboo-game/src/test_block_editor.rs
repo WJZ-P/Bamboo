@@ -4,23 +4,21 @@
 //! The test block and test instance block screens: vanilla
 //! `ServerGamePacketListenerImpl.handleSetTestBlock` and `handleTestInstanceBlockAction`.
 
+use crate::{
+    gametest::registry::{Registry, TestKind},
+    global::Global,
+    inbound::PlayerId,
+    region::{Region, block_entity_cell},
+};
 use mc_bamboo_blocks::BlockState;
 use mc_bamboo_core::BlockPos;
-use mc_bamboo_data::world_registries::CORE_FILES;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
-    components::cursor::parse_identifier,
     packet::play::{
         TestBlockMode, TestInstanceAction, TestInstanceBlockAction, TestInstanceBlockStatus,
         TestInstanceData,
     },
     text::{Color, Component},
-};
-use serde_json::Value;
-
-use crate::{
-    inbound::PlayerId,
-    region::{Region, block_entity_cell},
 };
 
 /// `Rotation.getSerializedName`，按序号。
@@ -103,71 +101,140 @@ fn sync_mode(region: &mut Region, pos: BlockPos, mode: &str) {
     }
 }
 
-/// `handleTestInstanceBlockAction`：要能用管理员方块，这一格要是测试实例方块实体。
-/// `init` / `query` 只回界面状态；其余先 `set(data)`，按动作做事，最后 `sendBlockUpdated`。
+/// `handleTestInstanceBlockAction` 里只回界面状态的两种动作：`init` / `query`。
 ///
-/// `handleTestInstanceBlockAction`: game master blocks only, and the cell must hold a test
-/// instance block entity. `init` / `query` only answer with the screen status; the rest
-/// `set(data)`, act, then `sendBlockUpdated`.
+/// The two `handleTestInstanceBlockAction` actions that only answer with the screen status:
+/// `init` / `query`.
+pub(crate) fn is_query(action: TestInstanceAction) -> bool {
+    matches!(action, TestInstanceAction::Init | TestInstanceAction::Query)
+}
+
+/// `handleTestInstanceBlockAction` 的 `init` / `query`：要能用管理员方块，这一格要是测试实例
+/// 方块实体；回界面状态，`query` 还带登记结构的尺寸。别的动作要放结构、跑测试，交给主控的
+/// [`on_test_instance_edit`]。
+///
+/// `init` / `query` of `handleTestInstanceBlockAction`: game master blocks only, and the cell
+/// must hold a test instance block entity; answer with the screen status, `query` adding the
+/// registered structure's size. The other actions place structures and run tests and go to the
+/// master's [`on_test_instance_edit`].
 pub(crate) fn on_test_instance_action(
     region: &mut Region,
     player: PlayerId,
     request: TestInstanceBlockAction,
 ) {
-    let pos = request.pos;
-    if !allowed(region, player)
-        || block_entity_cell::type_name(region, pos) != Some("minecraft:test_instance_block")
-    {
+    if !is_query(request.action) || !editable(region, player, request.pos) {
         return;
     }
-    let data = request.data;
+    let registry = region.global.data.game_tests().clone();
+    let instance = request
+        .data
+        .test
+        .as_deref()
+        .and_then(|key| TestInstance::lookup(&registry, key));
+    let status = instance.as_ref().map_or_else(
+        || Component::translate("test_instance.description.no_test", []).color(Color::Red),
+        TestInstance::describe,
+    );
+    let size = if request.action == TestInstanceAction::Query {
+        instance.and_then(|test| structure_size(region, &test.structure))
+    } else {
+        None
+    };
+    region.links.send(
+        player,
+        &TestInstanceBlockStatus {
+            status: &status,
+            size,
+        },
+    );
+}
+
+/// `handleTestInstanceBlockAction` 的其余动作：先 `set(data)`，再按动作 `resetTest`、
+/// `saveTest`、`exportTest`、`runTest`。主控借整个世界执行（结构可能跨岛，运行要全服的测试状态）。
+///
+/// The remaining `handleTestInstanceBlockAction` actions: `set(data)`, then `resetTest`,
+/// `saveTest`, `exportTest` or `runTest`. The master runs them with the whole world borrowed
+/// (structures may cross islands, and a run needs the server-wide test state).
+pub(crate) fn on_test_instance_edit(
+    global: &mut Global,
+    region: &mut Region,
+    player: PlayerId,
+    request: TestInstanceBlockAction,
+) {
+    let pos = request.pos;
+    if is_query(request.action) || !editable(region, player, pos) {
+        return;
+    }
+    set(region, pos, &request.data);
+    let registry = global.packs.data.game_tests().clone();
     match request.action {
-        TestInstanceAction::Init | TestInstanceAction::Query => {
-            let instance = data.test.as_deref().and_then(TestInstance::lookup);
-            let status = instance.as_ref().map_or_else(
-                || Component::translate("test_instance.description.no_test", []).color(Color::Red),
-                TestInstance::describe,
-            );
-            let size = if request.action == TestInstanceAction::Query {
-                instance.and_then(|test| structure_size(region, &test.structure))
-            } else {
-                None
-            };
-            region.links.send(
-                player,
-                &TestInstanceBlockStatus {
-                    status: &status,
-                    size,
-                },
-            );
+        TestInstanceAction::Reset => {
+            crate::command::test::reset_test(region, &registry, player, pos);
         }
-        action => {
-            let saved = set(region, pos, &data);
-            if matches!(
-                action,
-                TestInstanceAction::Save | TestInstanceAction::Export
-            ) && saved
-                && unable_to_save(&data)
-            {
-                // `saveTest`：既没有登记的测试，也没有测试键时，没法定结构名。
-                // `saveTest`: neither a registered test nor a test key names the structure.
-                let content = Component::translate(
-                    "test_instance_block.error.unable_to_save",
-                    [pos.x.into(), pos.y.into(), pos.z.into()],
-                )
-                .color(Color::Red);
+        TestInstanceAction::Save => {
+            save_test(region, &registry, player, pos);
+        }
+        TestInstanceAction::Export => {
+            // `exportTest`：先 `saveTest`；专用服上 `testTemplates` 是空的（只有开发环境设
+            // `StructureUtils.testStructuresTargetDir`），所以接着报导出已关。
+            // `exportTest`: `saveTest` first; `testTemplates` is null on a dedicated server
+            // (only development sets `StructureUtils.testStructuresTargetDir`), so exporting
+            // then reports that it is disabled.
+            if save_test(region, &registry, player, pos) {
+                let content =
+                    Component::text("Test structure exporting is disabled").color(Color::Red);
                 crate::chat::send_system_message(region, player, &content, false);
             }
         }
+        TestInstanceAction::Run => {
+            crate::command::test::run_test_block(global, region, &registry, player, pos);
+        }
+        _ => {}
     }
 }
 
-/// `saveTest` 的第一步失败：数据里没有测试键（登记的测试优先，但它也来自这个键）。
+fn editable(region: &Region, player: PlayerId, pos: BlockPos) -> bool {
+    allowed(region, player)
+        && block_entity_cell::type_name(region, pos) == Some("minecraft:test_instance_block")
+}
+
+/// `TestInstanceBlockEntity.saveTest`：结构名取登记测试的 `structure`，没有登记的测试时取
+/// 测试键本身；都没有时报 `unable_to_save`。按方块数据的尺寸和忽略实体存下结构区（跳过空气
+/// 和结构空位），写盘不回话。返回有没有定下结构名。
 ///
-/// The first step of `saveTest` fails: the data carries no test key (a registered test
-/// wins, but it also comes from that key).
-fn unable_to_save(data: &TestInstanceData) -> bool {
-    data.test.is_none()
+/// `TestInstanceBlockEntity.saveTest`: the structure name is the registered test's
+/// `structure`, or the test key itself without a registered test; with neither it reports
+/// `unable_to_save`. The structure box is saved with the block data's size and ignore-entities
+/// (skipping air and structure voids) and written without a reply. Returns whether a structure
+/// name was found.
+fn save_test(region: &mut Region, registry: &Registry, player: PlayerId, pos: BlockPos) -> bool {
+    let Some(data) = get(region, pos) else {
+        return false;
+    };
+    let name = data.test.as_deref().map(|key| {
+        registry
+            .instance(key)
+            .map_or_else(|| key.to_owned(), |test| test.structure.clone())
+    });
+    let Some(name) = name else {
+        let content = Component::translate(
+            "test_instance_block.error.unable_to_save",
+            [pos.x.into(), pos.y.into(), pos.z.into()],
+        )
+        .color(Color::Red);
+        crate::chat::send_system_message(region, player, &content, false);
+        return false;
+    };
+    let origin = pos.offset(0, 1, 1);
+    if let Some(template) = crate::structure_template::fill_from_world_skipping_air(
+        region,
+        origin,
+        data.size,
+        !data.ignore_entities,
+    ) {
+        region.global.templates.save_quietly(&name, template);
+    }
+    true
 }
 
 /// `TestInstanceBlockEntity.set`：整份 `data` 换掉，再 `setChanged`。区块里那份 NBT 的
@@ -267,11 +334,9 @@ fn structure_size(region: &Region, structure: &str) -> Option<[i32; 3]> {
     Some([x, y, z])
 }
 
-/// `GameTestInstance` 里界面要显示的几项。`test_instance` 不是数据包能覆盖的接入表，所以只查
-/// 核心定义。
+/// `GameTestInstance` 里界面要显示的几项。
 ///
-/// The parts of a `GameTestInstance` the screen shows. `test_instance` is not a wired table
-/// that packs can override, so only the core definitions are consulted.
+/// The parts of a `GameTestInstance` the screen shows.
 #[derive(Debug, Clone, PartialEq)]
 struct TestInstance {
     /// `function` 类型的测试函数；`block_based` 时是 `None`。
@@ -288,33 +353,19 @@ struct TestInstance {
 }
 
 impl TestInstance {
-    fn lookup(key: &str) -> Option<Self> {
-        let (namespace, path) = key.split_once(':')?;
-        let file = format!("{namespace}/test_instance/{path}.json");
-        let (_, text) = CORE_FILES.iter().find(|(name, _)| *name == file)?;
-        Self::parse(&serde_json::from_str(text).ok()?)
-    }
-
-    fn parse(json: &Value) -> Option<Self> {
-        let identifier = |key: &str| {
-            json.get(key)
-                .and_then(Value::as_str)
-                .and_then(|raw| parse_identifier(raw).ok())
-        };
-        let function = match json.get("type").and_then(Value::as_str)? {
-            "minecraft:function" | "function" => Some(identifier("function")?),
-            "minecraft:block_based" | "block_based" => None,
-            _ => return None,
-        };
-        let environment = match json.get("environment")? {
-            Value::String(raw) => parse_identifier(raw).ok()?,
-            _ => "[unregistered]".to_owned(),
-        };
+    /// 在这一代的 `test_instance` 表里找（`registry.get(key)`）。
+    ///
+    /// Look the key up in this generation's `test_instance` table (`registry.get(key)`).
+    fn lookup(registry: &Registry, key: &str) -> Option<Self> {
+        let instance = registry.instance(key)?;
         Some(Self {
-            function,
-            structure: identifier("structure")?,
-            environment,
-            dimension: identifier("dimension").unwrap_or_else(|| "minecraft:overworld".to_owned()),
+            function: match &instance.kind {
+                TestKind::Function(name) => Some(name.clone()),
+                TestKind::BlockBased => None,
+            },
+            structure: instance.structure.clone(),
+            environment: instance.environment.registered_name().to_owned(),
+            dimension: instance.dimension.clone(),
         })
     }
 
@@ -471,7 +522,8 @@ mod tests {
 
     #[test]
     fn query_describes_the_registered_test_and_its_structure_size() {
-        let test = TestInstance::lookup("minecraft:always_pass").unwrap();
+        let core = crate::gametest::registry::Registry::core();
+        let test = TestInstance::lookup(core, "minecraft:always_pass").unwrap();
         assert_eq!(
             test,
             TestInstance {
@@ -508,7 +560,7 @@ mod tests {
             )),
         );
         assert_eq!(test.describe(), expected);
-        assert_eq!(TestInstance::lookup("minecraft:missing"), None);
+        assert_eq!(TestInstance::lookup(core, "minecraft:missing"), None);
 
         let mut scene = Scene::new(&[("Builder", 2)]);
         let op = scene.id(0);
@@ -564,7 +616,8 @@ mod tests {
         let op = scene.id(0);
         let pos = BlockPos::new(0, -60, 0);
         scene.run("setblock 0 -60 0 test_instance_block");
-        on_test_instance_action(
+        on_test_instance_edit(
+            &mut scene.global,
             &mut scene.region,
             op,
             TestInstanceBlockAction {
@@ -589,7 +642,8 @@ mod tests {
             sorted(Some(&data_tag(&data(Some("minecraft:always_pass")))))
         );
         scene.players[0].1.take_frames();
-        on_test_instance_action(
+        on_test_instance_edit(
+            &mut scene.global,
             &mut scene.region,
             op,
             TestInstanceBlockAction {

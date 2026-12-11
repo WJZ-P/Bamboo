@@ -765,6 +765,66 @@ pub(crate) fn reset_test(region: &mut Region, registry: &Registry, id: PlayerId,
     crate::test_block_editor::set(region, pos, &data);
 }
 
+/// `TestInstanceBlockEntity.runTest`：界面上的「运行」。没有登记的测试、或者结构放不下时告诉
+/// 玩家；否则清错误标记、停下当前的运行、忘掉上一轮的失败，告诉玩家开始了，再按方块数据的
+/// 旋转就地跑这一个测试，来源是控制台（`createCommandSourceStack`），不重试。
+///
+/// `TestInstanceBlockEntity.runTest`: the screen's "run". Without a registered test, or when the
+/// structure cannot be placed, tell the player; otherwise clear the error markers, stop the
+/// current run, forget last run's failures, tell the player it started, then run this one test
+/// in place with the block data's rotation, sourced from the console (`createCommandSourceStack`)
+/// without retries.
+pub(crate) fn run_test_block(
+    global: &mut Global,
+    region: &mut Region,
+    registry: &Registry,
+    player: PlayerId,
+    pos: BlockPos,
+) {
+    let Some(data) = crate::test_block_editor::get(region, pos) else {
+        return;
+    };
+    let tell = |region: &mut Region, key: &str| {
+        let content =
+            Component::translate(key, [pos.x.into(), pos.y.into(), pos.z.into()]).color(Color::Red);
+        crate::chat::send_system_message(region, player, &content, false);
+    };
+    let found = data.test.as_deref().and_then(|name| {
+        registry
+            .instance(name)
+            .map(|instance| (name.to_owned(), instance.clone()))
+    });
+    let Some((name, instance)) = found else {
+        tell(region, "test_instance_block.error.no_test");
+        return;
+    };
+    let layout = runner::layout_of(pos, &data, Some(&instance));
+    if !runner::place_template(region, &layout, &instance.structure) {
+        tell(region, "test_instance_block.error.no_test_structure");
+        return;
+    }
+    clear_error_markers(region, pos);
+    runner::stop(global, region);
+    global.game_tests.failed.clear();
+    let content = Component::translate("test_instance_block.starting", [name.as_str().into()]);
+    crate::chat::send_system_message(region, player, &content, false);
+    runner::start(
+        global,
+        region,
+        Run {
+            source: super::console::SOURCE,
+            tests: vec![Request {
+                name,
+                instance,
+                pos: Some(pos),
+                rotation: data.rotation,
+            }],
+            retry: Retry::NONE,
+            grid: None,
+        },
+    );
+}
+
 /// `clearErrorMarkers`：方块实体里的 `errors` 清空。 / Empty the block entity's `errors`.
 fn clear_error_markers(region: &mut Region, pos: BlockPos) {
     let Ok(Tag::Compound(mut entries)) = block_entity_cell::read(region, pos) else {
