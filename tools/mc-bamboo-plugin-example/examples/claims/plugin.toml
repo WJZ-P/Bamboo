@@ -1,0 +1,5 @@
+id = "claims"
+name = "Land Claims"
+version = "1.0.0"
+abi = 1
+description = "Keep explosions, fire and outside pistons out of claimed land"

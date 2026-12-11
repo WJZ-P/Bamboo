@@ -340,6 +340,10 @@ mod block_event_tests;
 mod slow_callback_tests;
 
 #[cfg(test)]
+#[path = "plugin/claims_tests.rs"]
+mod claims_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

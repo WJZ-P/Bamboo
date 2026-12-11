@@ -134,7 +134,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | ABI 编号 | SDK 载荷 | 时点 | 取消效果 |
 | --- | --- | --- | --- |
 | 51 | `BlockExplode` | `ServerExplosion` 算完射线、伤完实体之后，`interactWithBlocks` 打乱列表之前。TNT、TNT 矿车、苦力怕、凋灵和凋灵之首、恶魂火球、硫磺方块怪、末影水晶、重生锚、床和龙重生柱的毁方块爆炸都经过这里；风弹不毁方块，不触发。载荷给出带维度的中心、强度和直接来源，没有来源时句柄为零、类型为 -1 | 不破坏任何方块，带火的爆炸也不放火。实体伤害和爆炸包已经发生 |
-| 52 | `PistonMove` | `PistonStructureResolver` 解析成功之后、任何方块移动之前。给出活塞座、朝向、伸出标志，以及被推动和被打掉的格（`Positions`） | 和推不动一样：伸出的活塞不动，粘性活塞回拉时不带方块 |
+| 52 | `PistonMove` | `PistonStructureResolver` 解析成功之后、任何方块移动之前。给出活塞座、朝向（官方 `Direction` 的编号：0 下、1 上、2 北、3 南、4 西、5 东）、伸出标志，以及被推动和被打掉的格（`Positions`，都是移动前的位置；伸出时顺着朝向走一格，回拉时逆着走一格） | 和推不动一样：伸出的活塞不动，粘性活塞回拉时不带方块 |
 | 53 | `FluidFlow` | `FlowingFluid.spreadTo` 写入目标格之前，向下和水平分别分发。给出来源格、目标格、方向、目标原状态和流入后的流体方块 | 这一格这次不流；向下被拒绝时这一刻也不再往旁边流 |
 | 54 | `BlockBurn` | `FireBlock.checkBurnOut` 取完本次随机数、改方块之前。拟写状态是火或空气 | 方块留着 |
 | 55 | `FireSpread` | `FireBlock.tick` 往周围空格点火之前 | 不点火 |
@@ -382,6 +382,8 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 示例 `warp` 演示 `/warp set <名字>`、`/warp go <名字>` 和插件自定义名字补全。它为主世界区块 (32, 0) 挂加载票，记录存盘通知，并在独占任务里统计一次全服。可用 `cargo build --release -p mc-bamboo-plugin-example --example warp` 编译，再按本页开头的布局安装。
 
 `activity` 示例在 MONITOR 优先级观察 38–46 号事件，记录物品、实体句柄、骑乘原因和最终取消状态。用 `cargo build --release -p mc-bamboo-plugin-example --example activity` 编译，清单在 `examples/activity/plugin.toml`。
+
+`claims` 示例是领地保护：用 `BlockExplode` 把领地里的格从爆炸列表里去掉，用 `FireSpread`、`BlockBurn` 挡住往领地里烧的火，用 `PistonMove` 挡住领地外的活塞把方块推进、拉出领地或打掉领地里的方块，领地里的活塞照常工作。领地从插件目录的 `config.toml` 读，每个 `[[claim]]` 给维度和闭区间的 `min`、`max`；没有配置文件时保护主世界 X/Z 0 到 15 的整列。用 `cargo build --release -p mc-bamboo-plugin-example --example claims` 编译，清单和示例配置在 `examples/claims/`。
 
 `presentation` 示例显示侧栏击杀数、Tab 页眉和 Boss 栏倒计时，`permissions` 示例是从配置读取节点的权限提供者，`network` 示例演示通道收发、登录名单、MOTD、异步任务和随插件数据包。三者的构建与安装见[插件作者入门教程](plugin-guide.md)。
 

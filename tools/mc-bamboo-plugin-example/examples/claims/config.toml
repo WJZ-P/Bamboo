@@ -1,0 +1,9 @@
+[[claim]]
+dimension = "minecraft:overworld"
+min = [0, -64, 0]
+max = [15, 319, 15]
+
+[[claim]]
+dimension = "minecraft:the_nether"
+min = [-32, 0, -32]
+max = [32, 127, 32]
