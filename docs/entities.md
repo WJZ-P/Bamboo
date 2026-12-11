@@ -548,7 +548,7 @@ tick_count += 1
 
 ### teleport_entity
 
-`minecraft:teleport_entity`，ID 128，clientbound。来源 `ClientboundTeleportEntityPacket`、`PositionMoveRotation.STREAM_CODEC`、`Relative`。**M2 不发。**
+`minecraft:teleport_entity`，ID 128，clientbound。来源 `ClientboundTeleportEntityPacket`、`PositionMoveRotation.STREAM_CODEC`、`Relative`。Bamboo 在 `/tp` 非玩家实体时照 `Entity.sendTeleportTransitionToPlayers` 发（`command/teleport.rs`）。
 
 | # | 字段 | 编码 |
 |---|---|---|

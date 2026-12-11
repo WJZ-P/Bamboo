@@ -412,10 +412,131 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
                 uid,
                 mc_bamboo_blocks::entity::hooks::RideReason::Other,
             );
-            if let Some(turn) = Turn::of_root(region, uid, &plan) {
+            let before = region
+                .entities
+                .public_at(uid)
+                .map(|public| (public.position, public.on_ground));
+            let turn = Turn::of_root(region, uid, &plan);
+            if let Some(turn) = turn {
                 move_passengers(region, uid, absolute, turn, 0);
             }
             move_entity(region, uid, absolute, plan);
+            if let (Some((from, on_ground)), Some(turn)) = (before, turn) {
+                send_teleport_transition(region, uid, from, on_ground, turn);
+            }
+        }
+    }
+}
+
+/// 官方 `Entity.sendTeleportTransitionToPlayers`：根实体放好以后，每个（含间接）玩家乘客收到
+/// 一份这个实体的 `teleport_entity`：控制它的那位收到传送本身（位置按相对位是增量、速度为零、
+/// 转向和相对位照命令），其余收到它现在的绝对状态。实体类型没有同步间隔、或者服务端和客户端
+/// 都模拟它的移动（掉落物、经验球、TNT、下落方块、投射物）时，其余看得见它的玩家也收到绝对状态。
+///
+/// Vanilla `Entity.sendTeleportTransitionToPlayers`: once the root entity is placed, every
+/// (direct or indirect) player passenger gets a `teleport_entity` for it: the controlling one
+/// gets the transition itself (positions are deltas on relative bits, zero velocity, the
+/// command's rotation and bits), the others its current absolute state. When the type has no
+/// update interval, or both sides simulate its movement (items, orbs, TNT, falling blocks,
+/// projectiles), the other players seeing it get the absolute state too.
+fn send_teleport_transition(
+    region: &mut Region,
+    uid: i32,
+    from: Vec3,
+    on_ground: bool,
+    turn: Turn,
+) {
+    use mc_bamboo_blocks::entity::KindPublic;
+    use mc_bamboo_protocol::packet::play::TeleportEntity;
+    let Some(public) = region.entities.public_at(uid) else {
+        return;
+    };
+    let (y_rot, x_rot) = entity_rotation(public);
+    let current = TeleportEntity {
+        entity_id: uid,
+        position: public.position,
+        delta: public.delta,
+        y_rot,
+        x_rot,
+        relatives: 0,
+        on_ground,
+    };
+    let to = public.position;
+    let offset = |bit: i32, to: f64, from: f64| {
+        if turn.position_bits & bit != 0 {
+            to - from
+        } else {
+            to
+        }
+    };
+    let transition = TeleportEntity {
+        position: Vec3::new(
+            offset(relative::X, to.x, from.x),
+            offset(relative::Y, to.y, from.y),
+            offset(relative::Z, to.z, from.z),
+        ),
+        delta: Vec3::default(),
+        y_rot: turn.y_rot,
+        x_rot: turn.x_rot,
+        relatives: turn.bits(),
+        ..current
+    };
+    let interval = mc_bamboo_data::entity_types::FACTS
+        .get(usize::try_from(public.kind.entity_type()).unwrap_or(usize::MAX))
+        .map_or(0, |facts| facts.update_interval);
+    let both_sides = matches!(
+        public.kind,
+        KindPublic::FallingBlock { .. }
+            | KindPublic::Tnt { .. }
+            | KindPublic::Item { .. }
+            | KindPublic::ExperienceOrb { .. }
+            | KindPublic::WindCharge(_)
+            | KindPublic::WitherSkull(_)
+            | KindPublic::DragonFireball(_)
+            | KindPublic::ShulkerBullet(_)
+            | KindPublic::FireworkRocket(_)
+            | KindPublic::FishingHook(_)
+            | KindPublic::Arrow(_)
+            | KindPublic::LlamaSpit(_)
+            | KindPublic::Egg(_)
+            | KindPublic::SplashPotion(_)
+            | KindPublic::SmallFireball(_)
+            | KindPublic::LargeFireball(_)
+    );
+    let mut riders = Vec::new();
+    indirect_player_passengers(region, uid, 0, &mut riders);
+    for &rider in &riders {
+        let packet = if crate::riding::controls_vehicle(region, rider, uid) {
+            transition
+        } else {
+            current
+        };
+        region.links.send(rider, &packet);
+    }
+    // `hasUpdateInterval()` 为假就是间隔是 `Integer.MAX_VALUE`（生成表里记成 -1）。
+    // `hasUpdateInterval()` is false for `Integer.MAX_VALUE` (recorded as -1 in the table).
+    if interval == -1 || both_sides {
+        for viewer in region.entity_tracking.seen_by(uid) {
+            if !riders.contains(&viewer) {
+                region.links.send(viewer, &current);
+            }
+        }
+    }
+}
+
+/// 官方 `getIndirectPassengersStream` 里的玩家：每个乘客，接着是它自己的间接乘客。
+///
+/// The players of vanilla `getIndirectPassengersStream`: each passenger, then its own
+/// indirect passengers.
+fn indirect_player_passengers(region: &Region, vehicle: i32, depth: u32, out: &mut Vec<PlayerId>) {
+    if depth >= 64 {
+        return;
+    }
+    for passenger in crate::riding::passengers(region, vehicle) {
+        if passenger < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            out.push(PlayerId(passenger));
+        } else {
+            indirect_player_passengers(region, passenger, depth + 1, out);
         }
     }
 }
@@ -1213,6 +1334,42 @@ mod tests {
             "玩家乘客收到了传送包"
         );
         assert!(crate::riding::check_consistency(&region).is_empty());
+    }
+
+    /// 官方 `sendTeleportTransitionToPlayers`：载具放好以后，玩家乘客马上收到这匹马的
+    /// `teleport_entity`；没上鞍的马不归他控制，所以是马现在的绝对状态、没有相对位。
+    ///
+    /// Vanilla `sendTeleportTransitionToPlayers`: once the vehicle is placed, the player
+    /// passenger gets the horse's `teleport_entity` at once; an unsaddled horse is not under
+    /// their control, so it is the horse's absolute state with no relative bits.
+    #[test]
+    fn a_player_passenger_learns_where_the_vehicle_went() {
+        use mc_bamboo_data::packets::play::clientbound;
+        let (mut global, mut region, id, horse, _) = riding();
+        let sink = crate::command::test_support::Sink::default();
+        region.links.add(id, Box::new(sink.clone()));
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "tp @e[type=horse,limit=1] 40 -60 40",
+            None,
+        );
+        region.links.flush();
+        let frames = sink.take_frames();
+        let bodies: Vec<&Vec<u8>> = frames
+            .iter()
+            .filter(|(packet, _)| *packet == clientbound::TELEPORT_ENTITY)
+            .map(|(_, body)| body)
+            .collect();
+        assert_eq!(bodies.len(), 1, "只发一次");
+        let mut reader = mc_bamboo_protocol::codec::Reader::new(bodies[0]);
+        assert_eq!(reader.varint(), Ok(horse));
+        assert_eq!(reader.f64(), Ok(40.5));
+        assert_eq!(reader.f64(), Ok(-60.0));
+        assert_eq!(reader.f64(), Ok(40.5));
+        let _delta_and_rotation = reader.bytes(32).unwrap();
+        assert_eq!(reader.i32(), Ok(0), "不是控制者：没有相对位");
     }
 
     /// 生物乘客也跟着走；被传送的实体自己骑着东西时先下车（`Entity.teleport → stopRiding`）。
