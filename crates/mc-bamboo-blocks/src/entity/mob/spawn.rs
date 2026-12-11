@@ -1381,6 +1381,46 @@ pub(super) fn biome_tag_contains(name: &str, biome: i32) -> bool {
 }
 
 #[cfg(test)]
+mod summon_coverage_tests {
+    use mc_bamboo_core::Vec3;
+
+    use super::*;
+    use crate::{BlockTicks, testing::TestLevel};
+
+    /// 官方 `EntityTypes` 里只有玩家和浮漂带 `noSummon()`；别的类型 `/summon` 不带 NBT
+    /// 都要能构造出来，且根实体的类型就是命令写的那一个。
+    ///
+    /// Only the player and the fishing bobber call `noSummon()` in vanilla `EntityTypes`;
+    /// every other type must build through `/summon` without NBT, with the requested type
+    /// at the root.
+    #[test]
+    fn every_summonable_entity_type_builds() {
+        const NO_SUMMON: [&str; 2] = ["minecraft:player", "minecraft:fishing_bobber"];
+        let mut missing = Vec::new();
+        for &name in mc_bamboo_data::registries::entity_type::NAMES {
+            if NO_SUMMON.contains(&name) {
+                continue;
+            }
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            match prepare_summon(&mut world, name, Vec3::new(0.5, 64.0, 0.5), None) {
+                Ok(tree) => {
+                    let root = tree.members[0].0.kind.entity_type();
+                    assert_eq!(
+                        mc_bamboo_data::registries::entity_type::NAMES.get(root as usize),
+                        Some(&name),
+                        "the root of a summoned {name}"
+                    );
+                }
+                Err(error) => missing.push(format!("{name}: {error:?}")),
+            }
+        }
+        assert!(missing.is_empty(), "not summonable: {missing:#?}");
+    }
+}
+
+#[cfg(test)]
 mod jockey_tests {
     use mc_bamboo_core::Vec3;
 
