@@ -550,6 +550,31 @@ public final class ExecuteOracle {
         "execute store result score #total result run worldborder warning time 9",
         "worldborder set 100 ;; execute store result score #total result run worldborder add -10",
         "execute store success score #total result run worldborder set 0",
+        "execute store result score #total result run difficulty",
+        "execute store result score #total result run difficulty hard",
+        "execute store result score #total result run difficulty easy",
+        "difficulty hard ;; execute store result score #total result run difficulty",
+        "difficulty peaceful ;; execute store success score #total result run difficulty peaceful",
+        "execute store result score #total result run defaultgamemode adventure",
+        "execute store result score #total result run defaultgamemode creative",
+        "execute store result score #total result run seed",
+        "execute store result score #total result run setworldspawn 1 -60 1",
+        "execute store result score #total result run setworldspawn 1 -60 1 90 10",
+        "execute store result score #total result run setworldspawn",
+        "execute store result score #total result run tp @s 3 -60 3",
+        "execute store result score #total result run tp 3 -60 3",
+        "execute store result score #total result run teleport @s ~1 ~ ~",
+        "execute store result score #total result run say hi",
+        "execute store result score #total result run me waves",
+        "execute store result score #total result run list",
+        "execute store result score #total result run list uuids",
+        "execute store result score #total result run tellraw @s \"x\"",
+        "execute store result score #total result run tellraw @a {\"text\":\"y\",\"color\":\"red\"}",
+        "execute store result score #total result run tellraw @a[gamemode=survival] \"z\"",
+        "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:desert",
+        "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:plains",
+        "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:desert replace minecraft:plains",
+        "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:desert replace #minecraft:is_ocean",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
@@ -1081,6 +1106,46 @@ public final class ExecuteOracle {
                 length, center.x, center.y, String.format(java.util.Locale.ROOT, "%.2f", distance)), true);
     }
 
+    /**
+     * 传送执行者自己的题：`ServerPlayer.teleportTo` 读实体数据（姿势、骑乘），要一名用构造函数
+     * 建的完整玩家。
+     *
+     * Cases that teleport the executor: `ServerPlayer.teleportTo` reads entity data (pose,
+     * riding), so they need a fully constructed player.
+     */
+    private static boolean teleportsSelf(String line) {
+        return line.contains("run tp ") || line.contains("run teleport ");
+    }
+
+    /** 只在玩家名单里的旁观者：名字、UUID、位置、生存模式和一条静默连接。 */
+    private static ServerPlayer observer(Official official, Scene scene) {
+        ServerPlayer observer = allocate(ServerPlayer.class);
+        var profile = new com.mojang.authlib.GameProfile(
+                java.util.UUID.fromString("00000000-0000-0000-0000-000000000002"), "Observer");
+        set(ServerPlayer.class, observer, "server", official.server);
+        set(net.minecraft.world.entity.player.Player.class, observer, "gameProfile", profile);
+        set(Entity.class, observer, "type", EntityTypes.PLAYER);
+        set(Entity.class, observer, "id", (1 << 24) + 100);
+        set(Entity.class, observer, "level", scene.level);
+        set(Entity.class, observer, "position", new Vec3(0.5, 64.0, 0.5));
+        set(Entity.class, observer, "blockPosition", new BlockPos(0, 64, 0));
+        set(Entity.class, observer, "tags", new java.util.HashSet<String>());
+        set(Entity.class, observer, "passengers", com.google.common.collect.ImmutableList.of());
+        set(LivingEntity.class, observer, "activeEffects", new java.util.HashMap<>());
+        observer.setUUID(profile.id());
+        var gameMode = allocate(net.minecraft.server.level.ServerPlayerGameMode.class);
+        set(net.minecraft.server.level.ServerPlayerGameMode.class, gameMode,
+                "gameModeForPlayer", net.minecraft.world.level.GameType.SURVIVAL);
+        set(ServerPlayer.class, observer, "gameMode", gameMode);
+        var connection = allocate(SilentListener.class);
+        set(ServerGamePacketListenerImpl.class, connection, "player", observer);
+        set(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+        set(ServerCommonPacketListenerImpl.class, connection, "connection",
+                new Connection(PacketFlow.CLIENTBOUND));
+        set(ServerPlayer.class, observer, "connection", connection);
+        return observer;
+    }
+
     private static void emit(Writer out, Official official, String line) throws Exception {
         // 每题一份新的游戏规则：`/gamerule` 的返回值题会改规则，不能漏到下一题。
         // Fresh game rules per case: the `/gamerule` result cases change rules, which must
@@ -1094,7 +1159,7 @@ public final class ExecuteOracle {
                 || line.contains(" mine ") || line.contains(" fish ")
                 || line.contains("loot ") && line.contains(" kill @");
         Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
-                inventory || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
+                inventory || teleportsSelf(line) || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
         if (line.contains("advancements=")) installAdvancements(official,scene);
         if (inventory || line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
@@ -1105,9 +1170,14 @@ public final class ExecuteOracle {
         // `/teammsg` 从玩家名单里找收件人，队伍命令会 `broadcastAll`：名单里只有这名玩家。
         // `/teammsg` finds recipients in the player list and team commands `broadcastAll`:
         // the list holds just this player.
+        // Bamboo 的场景里还有一名生存模式的旁观者（`replay_execute` 的 `Observer`，在
+        // (0.5, 64, 0.5)）：`@a`、`/list` 和全服广播都算上它。
+        // Bamboo's scene also holds a survival observer (`replay_execute`'s `Observer` at
+        // (0.5, 64, 0.5)): `@a`, `/list` and server-wide broadcasts count it.
         var list = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
         set(net.minecraft.server.players.PlayerList.class, list, "players",
-                new ArrayList<ServerPlayer>(List.of(scene.player)));
+                new ArrayList<ServerPlayer>(List.of(scene.player, observer(official, scene))));
+        set(net.minecraft.server.players.PlayerList.class, list, "server", official.server);
         official.server.setPlayerList(list);
         // ` ;; ` 隔开的最后一段是被比较的命令，前面每一段都是准备命令。
         // The last ` ;; `-separated part is the measured command; every earlier part is setup.
@@ -1142,6 +1212,7 @@ public final class ExecuteOracle {
             // feedback line makes the comparison meaningless while it is on.
             setStatic(SharedConstants.class, "IS_RUNNING_IN_IDE", true);
         }
+        SilentListener.chat = feedback;
         try {
             perform(official, measured, command);
         } catch (Throwable error) {
@@ -1149,6 +1220,8 @@ public final class ExecuteOracle {
             if (DEBUG) {
                 error.printStackTrace(RAW_ERR);
             }
+        } finally {
+            SilentListener.chat = null;
         }
         if (DEBUG) {
             RAW_ERR.println("java feedback: " + line + " => " + feedback);
@@ -1412,6 +1485,27 @@ public final class ExecuteOracle {
             // `/weather` writes the server's `WeatherData` and `/worldborder` takes the border
             // from the level's saved data: a fresh one per case.
             official.server.weather = new net.minecraft.world.level.saveddata.WeatherData();
+            // `/difficulty`、`/defaultgamemode`、`/setworldspawn` 读写服务器的 `WorldData`，
+            // `/seed` 读世界生成设置：每题一份新的，难度、默认模式和种子取 Bamboo 对拍场景的
+            // 值（专用服务器默认 EASY、创造模式、种子 0）。世界生成题之后会换成自己的设置。
+            // `/difficulty`, `/defaultgamemode` and `/setworldspawn` read and write the server's
+            // `WorldData`, and `/seed` reads the world generation settings: a fresh one per
+            // case, with the difficulty, default mode and seed of Bamboo's scene (dedicated
+            // default EASY, creative, seed 0). Worldgen cases replace the settings afterwards.
+            var worldData = new net.minecraft.world.level.storage.PrimaryLevelData(
+                    new net.minecraft.world.level.LevelSettings("world",
+                            net.minecraft.world.level.GameType.CREATIVE,
+                            new net.minecraft.world.level.LevelSettings.DifficultySettings(
+                                    Difficulty.EASY, false, false),
+                            true, net.minecraft.world.level.WorldDataConfiguration.DEFAULT),
+                    net.minecraft.world.level.storage.PrimaryLevelData.SpecialWorldProperty.NONE,
+                    com.mojang.serialization.Lifecycle.stable());
+            official.server.worldData = worldData;
+            set(MinecraftServer.class, official.server, "worldData", worldData);
+            official.server.commandWorldgen = sceneWorldgen(official);
+            if (level.getLevelData() instanceof FixedLevelData fixed) {
+                fixed.world = worldData;
+            }
             ((FakeLevel) level).dataStorage =
                     (net.minecraft.world.level.storage.SavedDataStorage) saved;
             // `getWorldBorder` 直接读 `Level.levelData` 的游戏时间：填上假世界那份固定的。
@@ -1440,6 +1534,11 @@ public final class ExecuteOracle {
                     new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
             set(net.minecraft.server.level.ChunkMap.class, chunkMap, "visibleChunkMap",
                     new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<>());
+            // `/fillbiome` 改完群系 `resendBiomesForChunks` 遍历追踪区块的玩家：给一张空表。
+            // After changing biomes `/fillbiome` walks the players tracking the chunks in
+            // `resendBiomesForChunks`: give it an empty map.
+            set(net.minecraft.server.level.ChunkMap.class, chunkMap, "playerMap",
+                    new net.minecraft.server.level.PlayerMap());
             chunkCache.owner = fake;
             fake.chunkSource = chunkCache;
             set(net.minecraft.server.level.ServerChunkCache.class, fake.chunkSource, "chunkMap", chunkMap);
@@ -1594,12 +1693,31 @@ public final class ExecuteOracle {
         @Override
         public void send(Packet<?> packet) {
             if (capture != null) capture.add(packet);
+            recordChat(packet);
         }
 
         List<Packet<?>> capture;
 
+        /**
+         * 被比较的那条命令执行期间，发给任何玩家的系统消息按顺序记进反馈，和 Bamboo 的
+         * `oracle_feedback`（`send_system_message` 记下发给每名玩家的系统消息）同一口径。
+         *
+         * While the measured command runs, system messages sent to any player go into the
+         * feedback in order, the same scope as Bamboo's `oracle_feedback`.
+         */
+        static List<String> chat;
+
+        private static void recordChat(Packet<?> packet) {
+            if (chat != null
+                    && packet instanceof net.minecraft.network.protocol.game.ClientboundSystemChatPacket message) {
+                chat.add(decompose(message.content()));
+            }
+        }
+
         @Override
-        public void send(Packet<?> packet, io.netty.channel.ChannelFutureListener listener) {}
+        public void send(Packet<?> packet, io.netty.channel.ChannelFutureListener listener) {
+            recordChat(packet);
+        }
     }
 
     static final class Recording implements CommandSource {
@@ -1781,7 +1899,13 @@ public final class ExecuteOracle {
 
         @Override
         public net.minecraft.world.level.storage.WorldData getWorldData() {
-            return null;
+            return worldData;
+        }
+
+        /** `/list` 问名单上限：和 Bamboo 对拍场景的 20 一样。The `/list` cap, 20 like Bamboo's scene. */
+        @Override
+        public int getMaxPlayers() {
+            return 20;
         }
 
         /**
@@ -2197,8 +2321,31 @@ public final class ExecuteOracle {
         }
     }
 
+    private static net.minecraft.world.level.levelgen.WorldGenSettings sceneWorldgen;
+
+    /** 种子 0 的世界生成设置，只建一次。World generation settings with seed 0, built once. */
+    static net.minecraft.world.level.levelgen.WorldGenSettings sceneWorldgen(Official official) {
+        if (sceneWorldgen == null) {
+            sceneWorldgen = new net.minecraft.world.level.levelgen.WorldGenSettings(
+                    new net.minecraft.world.level.levelgen.WorldOptions(0L, true, false),
+                    net.minecraft.world.level.levelgen.presets.WorldPresets
+                            .createNormalWorldDimensions(official.registries));
+        }
+        return sceneWorldgen;
+    }
+
     private static final class FixedLevelData
             implements net.minecraft.world.level.storage.WritableLevelData {
+        /**
+         * 题目场景里服务器的世界数据：难度跟着它（官方 `ServerLevel` 的 `levelData` 就是
+         * `worldData.overworldData()`，`/difficulty` 改的是同一份）。没有时按普通难度。
+         *
+         * The scene server's world data: the difficulty follows it (vanilla `ServerLevel`'s
+         * `levelData` is `worldData.overworldData()`, the same object `/difficulty` changes).
+         * Normal difficulty without one.
+         */
+        net.minecraft.world.level.storage.WorldData world;
+
         @Override
         public void setSpawn(LevelData.RespawnData respawn) {}
 
@@ -2214,17 +2361,17 @@ public final class ExecuteOracle {
 
         @Override
         public boolean isHardcore() {
-            return false;
+            return world != null && world.isHardcore();
         }
 
         @Override
         public Difficulty getDifficulty() {
-            return Difficulty.NORMAL;
+            return world != null ? world.getDifficulty() : Difficulty.NORMAL;
         }
 
         @Override
         public boolean isDifficultyLocked() {
-            return false;
+            return world != null && world.isDifficultyLocked();
         }
     }
 
