@@ -1224,6 +1224,10 @@ impl Region {
             ),
             online_mode: self.online_mode,
             enforces_secure_chat: crate::secure_chat::enforces(self),
+            reduced_debug_info: self
+                .global
+                .rules
+                .bool(mc_bamboo_data::gamerules::REDUCED_DEBUG_INFO),
             // 官方 `PlayerList.placeNewPlayer`：规则开着就不显示死亡界面。
             // Vanilla `PlayerList.placeNewPlayer`: with the rule on, the
             // client does not show the death screen.

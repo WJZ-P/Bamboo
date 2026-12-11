@@ -29,18 +29,32 @@ use crate::{inbound::PlayerId, links, region::Region};
 /// 官方 `MinecraftServer.onGameRuleChanged`：规则真的变了之后，命令和客户端的规则设置包
 /// 两条路径都走这里。`IMMEDIATE_RESPAWN` 和 `LIMITED_CRAFTING` 给全部玩家发一个
 /// `game_event`，参数是新规则的 1 / 0；`ADVANCE_TIME` 发整表时钟同步
-/// （`packNetworkState` 的流速跟着规则变成 0 或恢复）。`REDUCED_DEBUG_INFO` 走
-/// 22 / 23 两个实体事件，Bamboo 这一期没建模。规则刚发布到岛上的快照之后调用，
-/// 读的就是新值。
+/// （`packNetworkState` 的流速跟着规则变成 0 或恢复）；`REDUCED_DEBUG_INFO` 给每名玩家发
+/// 关于他自己的实体事件 22（开）/ 23（关）。规则刚发布到岛上的快照之后调用，读的就是新值。
 ///
 /// Vanilla `MinecraftServer.onGameRuleChanged`, reached from both the command
 /// and the client's set-game-rule packet once a rule really changed.
 /// `IMMEDIATE_RESPAWN` and `LIMITED_CRAFTING` broadcast a `game_event` with
 /// the new rule's 1 / 0 as parameter; `ADVANCE_TIME` broadcasts a full clock
-/// sync (`packNetworkState` zeroes or restores the rate with the rule).
-/// `REDUCED_DEBUG_INFO` uses entity events 22 / 23, not modelled yet. Call
-/// after publishing the new snapshot; the value read here is the new one.
+/// sync (`packNetworkState` zeroes or restores the rate with the rule);
+/// `REDUCED_DEBUG_INFO` sends every player entity event 22 (on) / 23 (off) about
+/// themselves. Call after publishing the new snapshot; the value read here is the
+/// new one.
 pub(crate) fn on_rule_changed(global: &crate::global::Global, region: &mut Region, index: usize) {
+    if index == gamerules::REDUCED_DEBUG_INFO {
+        let event = if region.global.rules.bool(index) {
+            REDUCED_DEBUG_INFO_EVENT
+        } else {
+            FULL_DEBUG_INFO_EVENT
+        };
+        send_debug_info_event(region, event);
+        // 不在主控手里的岛落地时给自己的玩家发。
+        // Islands away from the master send it to their own players when they land.
+        region.links.fan_out(|| {
+            std::sync::Arc::new(move |region: &mut Region| send_debug_info_event(region, event))
+        });
+        return;
+    }
     if index == gamerules::ADVANCE_TIME {
         let clocks = global.clocks();
         let advance = global.rules().bool(gamerules::ADVANCE_TIME);
@@ -61,6 +75,27 @@ pub(crate) fn on_rule_changed(global: &crate::global::Global, region: &mut Regio
         },
     });
     region.links.broadcast(&frames);
+}
+
+/// 官方 `EntityEvent.REDUCED_DEBUG_INFO`。
+const REDUCED_DEBUG_INFO_EVENT: u8 = 22;
+/// 官方 `EntityEvent.FULL_DEBUG_INFO`。
+const FULL_DEBUG_INFO_EVENT: u8 = 23;
+
+/// 给这个岛上每名玩家发一个关于他自己的实体事件。
+///
+/// Send each player on this island an entity event about themselves.
+fn send_debug_info_event(region: &mut Region, event: u8) {
+    let ids: Vec<PlayerId> = region.players.keys().copied().collect();
+    for id in ids {
+        region.links.send(
+            id,
+            &mc_bamboo_protocol::packet::play::EntityEvent {
+                entity_id: id.0,
+                event,
+            },
+        );
+    }
 }
 
 /// 一次赋值的结果。

@@ -90,6 +90,10 @@ pub struct Login<'a> {
     ///
     /// Official `ClientboundLoginPacket.enforcesSecureChat`.
     pub enforces_secure_chat: bool,
+    /// 官方 `reducedDebugInfo`：`PlayerList.placeNewPlayer` 读 `REDUCED_DEBUG_INFO`。
+    ///
+    /// Official `reducedDebugInfo`: `PlayerList.placeNewPlayer` reads `REDUCED_DEBUG_INFO`.
+    pub reduced_debug_info: bool,
     /// 官方 `showDeathScreen`：`PlayerList.placeNewPlayer` 读
     /// `IMMEDIATE_RESPAWN`，规则开着就不显示死亡界面（客户端收到
     /// `player_combat_kill` 后直接发 `PERFORM_RESPAWN`）。
@@ -121,7 +125,7 @@ impl ClientboundPacket for Login<'_> {
         write_varint(out, self.simulation_distance);
         // 依次是：隐藏调试信息、显示死亡画面、限制合成。
         // Reduced debug info, show death screen, do limited crafting.
-        write_bool(out, false);
+        write_bool(out, self.reduced_debug_info);
         write_bool(out, self.show_death_screen);
         write_bool(out, self.do_limited_crafting);
 
