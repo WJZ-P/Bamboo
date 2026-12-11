@@ -528,6 +528,19 @@ const SCENARIOS: &[&str] = &[
     "execute store result score #total result run w @s hi",
     "execute store result score #total result run help tp",
     "execute store success score #total result run help nope",
+    "execute store result score #total result run weather rain 100",
+    "execute store result score #total result run weather clear 30s",
+    "execute store result score #total result run weather thunder 2d",
+    "execute store result score #total result run worldborder get",
+    "execute store result score #total result run worldborder set 100",
+    "worldborder set 100 ;; execute store success score #total result run worldborder set 100",
+    "execute store result score #total result run worldborder center 3 4",
+    "execute store result score #total result run worldborder damage amount 0.5",
+    "execute store result score #total result run worldborder damage buffer 2",
+    "execute store result score #total result run worldborder warning distance 7",
+    "execute store result score #total result run worldborder warning time 9",
+    "worldborder set 100 ;; execute store result score #total result run worldborder add -10",
+    "execute store success score #total result run worldborder set 0",
 ];
 
 /// 三个维度的题（Java 侧 `DimensionCommandCases.CASES`，两边同一份）：`/execute in`、跨维度和

@@ -537,6 +537,19 @@ public final class ExecuteOracle {
         "execute store result score #total result run w @s hi",
         "execute store result score #total result run help tp",
         "execute store success score #total result run help nope",
+        "execute store result score #total result run weather rain 100",
+        "execute store result score #total result run weather clear 30s",
+        "execute store result score #total result run weather thunder 2d",
+        "execute store result score #total result run worldborder get",
+        "execute store result score #total result run worldborder set 100",
+        "worldborder set 100 ;; execute store success score #total result run worldborder set 100",
+        "execute store result score #total result run worldborder center 3 4",
+        "execute store result score #total result run worldborder damage amount 0.5",
+        "execute store result score #total result run worldborder damage buffer 2",
+        "execute store result score #total result run worldborder warning distance 7",
+        "execute store result score #total result run worldborder warning time 9",
+        "worldborder set 100 ;; execute store result score #total result run worldborder add -10",
+        "execute store success score #total result run worldborder set 0",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
@@ -1394,6 +1407,19 @@ public final class ExecuteOracle {
                     new java.util.HashMap<>());
             official.server.stopwatches = FakeServer.emptyStopwatches();
             official.server.bossEvents = new net.minecraft.server.bossevents.CustomBossEvents();
+            // `/weather` 写服务器的 `WeatherData`，`/worldborder` 从世界的 saved data 取边界：
+            // 每题一份新的。
+            // `/weather` writes the server's `WeatherData` and `/worldborder` takes the border
+            // from the level's saved data: a fresh one per case.
+            official.server.weather = new net.minecraft.world.level.saveddata.WeatherData();
+            ((FakeLevel) level).dataStorage =
+                    (net.minecraft.world.level.storage.SavedDataStorage) saved;
+            // `getWorldBorder` 直接读 `Level.levelData` 的游戏时间：填上假世界那份固定的。
+            // `getWorldBorder` reads the game time straight from `Level.levelData`: fill in
+            // the fake level's fixed one.
+            if (level.getLevelData() instanceof net.minecraft.world.level.storage.WritableLevelData writable) {
+                set(net.minecraft.world.level.Level.class, level, "levelData", writable);
+            }
             // 队伍、显示位和 Boss 栏命令会 `getPlayerList().broadcastAll`：给一个没有玩家的名单。
             // Team, display-slot and boss-bar commands call `getPlayerList().broadcastAll`:
             // give them an empty list.
@@ -1678,6 +1704,12 @@ public final class ExecuteOracle {
         net.minecraft.world.level.storage.CommandStorage commandStorage;
         net.minecraft.world.Stopwatches stopwatches;
         net.minecraft.world.level.storage.WorldData worldData;
+        net.minecraft.world.level.saveddata.WeatherData weather;
+
+        @Override
+        public net.minecraft.world.level.saveddata.WeatherData getWeatherData() {
+            return weather != null ? weather : super.getWeatherData();
+        }
         /** 每题一张新的 Boss 栏表（`/bossbar` 的返回值题用）。One fresh table per case. */
         net.minecraft.server.bossevents.CustomBossEvents bossEvents;
         net.minecraft.world.level.levelgen.WorldGenSettings commandWorldgen;
@@ -1843,6 +1875,12 @@ public final class ExecuteOracle {
         // Unsafe 分配的实例不跑字段初始化器，第一次用到时再建。
         // Unsafe-allocated instances skip field initializers; build on first use.
         LevelData fixedLevelData;
+        net.minecraft.world.level.storage.SavedDataStorage dataStorage;
+
+        @Override
+        public net.minecraft.world.level.storage.SavedDataStorage getDataStorage() {
+            return dataStorage != null ? dataStorage : super.getDataStorage();
+        }
 
         void initEntities(List<Entity> entities) {
             tracked = entities;
@@ -2159,7 +2197,11 @@ public final class ExecuteOracle {
         }
     }
 
-    private static final class FixedLevelData implements LevelData {
+    private static final class FixedLevelData
+            implements net.minecraft.world.level.storage.WritableLevelData {
+        @Override
+        public void setSpawn(LevelData.RespawnData respawn) {}
+
         @Override
         public LevelData.RespawnData getRespawnData() {
             return LevelData.RespawnData.of(Level.OVERWORLD, new BlockPos(8, 0, 8), 0.0F, 0.0F);
