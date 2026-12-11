@@ -2023,13 +2023,18 @@ checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
 name = "mc-bamboo"
 version = "0.0.0"
 dependencies = [
+ "mc-bamboo-auth",
+ "mc-bamboo-data",
  "mc-bamboo-plugin",
+ "mc-bamboo-protocol",
  "mc-bamboo-server",
+ "md-5",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "zip",
 ]
 
