@@ -194,11 +194,12 @@ pub(super) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 }
 
 /// `Creeper.explodeCreeper`：带电时威力翻倍，置 `dead`，爆炸，身上有效果就留一朵
-/// 区域效果云（`spawnLingeringCloud`），然后自己消失。死亡时触发的效果没有建模。
+/// 区域效果云（`spawnLingeringCloud`），再跑死亡时的效果回调
+/// （`triggerOnDeathMobEffects(KILLED)`：编织、盘旋、渗浆），然后自己消失。
 ///
 /// `Creeper.explodeCreeper`: doubled power when powered, set `dead`, explode, leave an area
-/// effect cloud when it has effects (`spawnLingeringCloud`), discard. On-death effect
-/// triggers are not modelled.
+/// effect cloud when it has effects (`spawnLingeringCloud`), run the on-death effect
+/// callbacks (`triggerOnDeathMobEffects(KILLED)`: weaving, wind charged, oozing), discard.
 fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let multiplier = if mob.creeper.powered { 2.0_f32 } else { 1.0 };
     mob.dead = true;
@@ -226,6 +227,7 @@ fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             me,
         );
     }
+    super::trial_effects::on_mob_removed(me, mob, ctx);
     me.discard();
 }
 
@@ -379,6 +381,43 @@ mod tests {
         assert_eq!(targets, ["NearestAttackableTargetGoal", "HurtByTargetGoal"]);
         assert!(mob.navigation.can_float());
         assert_eq!(mob.creeper, CreeperState::default());
+    }
+
+    /// `explodeCreeper` 在留下效果云之后调 `triggerOnDeathMobEffects(KILLED)`：带渗浆的
+    /// 苦力怕炸完原地出两只史莱姆，再自己消失。
+    ///
+    /// `explodeCreeper` calls `triggerOnDeathMobEffects(KILLED)` after the lingering cloud:
+    /// an oozing creeper leaves two slimes behind before it is discarded.
+    #[test]
+    fn an_oozing_creeper_leaves_slimes_when_it_explodes() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut me = Entity::by_mob_type(MobType::Creeper, Vec3::new(0.5, 64.0, 0.5));
+        me.id = crate::entity::FIRST_ENTITY_ID;
+        me.with_mob(|me, mob| {
+            mob.effects.add(super::super::effects::EffectInstance::new(
+                mc_bamboo_data::registries::mob_effect::OOZING,
+                200,
+            ));
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            explode(me, mob, &mut ctx);
+            assert!(mob.dead);
+        })
+        .expect("a creeper is a mob");
+        assert!(me.removed, "the creeper is discarded");
+        let slimes = world
+            .live_entities()
+            .iter()
+            .filter(|entity| {
+                entity
+                    .kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::Slime)
+            })
+            .count();
+        assert_eq!(slimes, 2);
     }
 
     /// 摔落让膨胀提前，但到不了自己炸的那一步。

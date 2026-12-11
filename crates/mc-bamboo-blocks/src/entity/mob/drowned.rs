@@ -57,12 +57,10 @@ pub(super) fn attributes() -> Attributes {
     table
 }
 
-/// `Zombie.registerGoals` + `Drowned.addBehaviourGoals`，按注册顺序。
-/// 没建模的目标占着位置（`Unavailable`），保证标志位锁的顺序和官方一致。
+/// `Zombie.registerGoals` + `Drowned.addBehaviourGoals`，按注册顺序，标志位锁的顺序和官方一致。
 ///
-/// `Zombie.registerGoals` plus `Drowned.addBehaviourGoals`, in registration order.
-/// Goals that are not modelled keep their slot as `Unavailable` so the flag locking order
-/// matches vanilla.
+/// `Zombie.registerGoals` plus `Drowned.addBehaviourGoals`, in registration order, so the
+/// flag locking order matches vanilla.
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     let goals = vec![
         (4, Goal::TurtleEgg { speed: 1.0 }),
