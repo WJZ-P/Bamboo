@@ -635,16 +635,45 @@ fn eat(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mouth: ItemStack
             .map_or("minecraft:entity.generic.eat", |def| def.name),
         mc_bamboo_protocol::components::cursor::Holder::Inline(_) => "minecraft:entity.generic.eat",
     };
+    // 自定义物品的 `sound` 可以是内联音效：按标识符和固定范围原样放。
+    // A custom item's `sound` may be inline: play it by identifier and fixed range.
+    let play = |me: &Entity, mob: &mut Mob, volume: f32, pitch: f32| match &sound {
+        mc_bamboo_protocol::components::cursor::Holder::Inline(event) => {
+            living::play_inline_sound(me, mob, event, volume, pitch);
+        }
+        mc_bamboo_protocol::components::cursor::Holder::Id(_) => {
+            living::play_sound(me, mob, sound_name, volume, pitch);
+        }
+    };
     let (volume, pitch) = if drink {
         (0.5, drink_pitch)
     } else {
         (eat_volume, eat_pitch)
     };
-    living::play_sound(me, mob, sound_name, volume, pitch);
-    // `FoodProperties.onConsume`：`level.playSound(null, ...)`，音高 `triangle(1, 0.4)`。
-    // `FoodProperties.onConsume`: a level sound pitched by `triangle(1, 0.4)`.
+    play(me, mob, volume, pitch);
+    // `FoodProperties.onConsume`：`level.playSound(null, x, y, z, sound, NEUTRAL, 1,
+    // triangle(1, 0.4))`，不看 `isSilent`、固定中立类别。
+    // `FoodProperties.onConsume`: `level.playSound(null, x, y, z, sound, NEUTRAL, 1,
+    // triangle(1, 0.4))`, regardless of `isSilent` and always in the neutral category.
     let food_pitch = triangle(me, 1.0, 0.4);
-    living::play_sound(me, mob, sound_name, 1.0, food_pitch);
+    mob.events.push(match &sound {
+        mc_bamboo_protocol::components::cursor::Holder::Inline(event) => MobEvent::InlineSound {
+            location: event.location.clone(),
+            fixed_range: event.fixed_range,
+            volume: 1.0,
+            pitch: food_pitch,
+            position: me.position,
+            hostile: false,
+        },
+        mc_bamboo_protocol::components::cursor::Holder::Id(_) => MobEvent::Sound {
+            sound: sound_name,
+            volume: 1.0,
+            pitch: food_pitch,
+            position: me.position,
+            hostile: false,
+            seed: None,
+        },
+    });
     for effect in &on_consume_effects {
         living::apply_consume_effect(me, mob, ctx, effect);
     }
@@ -1126,5 +1155,110 @@ mod consume_tests {
             mob.equipment.get(EquipmentSlot::MainHand).item,
             items::GLASS_BOTTLE
         );
+    }
+
+    /// 自定义面包：`consumable` 的 `sound` 和 `play_sound` 都是内联音效。
+    ///
+    /// A custom bread whose `consumable` `sound` and `play_sound` are both inline.
+    fn bread_with_inline_sounds() -> ItemStack {
+        use mc_bamboo_data::registries::data_component_type as kinds;
+        use mc_bamboo_protocol::components::{
+            ComponentPatch, ComponentValue, PatchEntry, cursor::Holder, value::ConsumeEffect,
+            value::SoundEvent,
+        };
+        let inline = |location: &str, fixed_range| {
+            Holder::Inline(SoundEvent {
+                location: location.to_owned(),
+                fixed_range,
+            })
+        };
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            kinds::CONSUMABLE,
+            PatchEntry::Set(ComponentValue::Consumable {
+                consume_seconds: 1.6,
+                animation: 1,
+                sound: inline("custom:crunch", None),
+                has_consume_particles: false,
+                on_consume_effects: vec![ConsumeEffect::PlaySound {
+                    sound: inline("custom:chime", Some(8.0)),
+                }],
+            }),
+        );
+        let mut stack = ItemStack::new(items::BREAD, 1);
+        (stack.added, stack.removed) = patch.to_opaque();
+        stack
+    }
+
+    /// 吃内联音效的东西：`emitParticlesAndSounds` 的吃声（实体音源，静音就不放）、
+    /// `FoodProperties.onConsume` 的吃声（中立类别，不看静音）和 `play_sound`（方块中心、
+    /// 固定 8 格）都按标识符原样放。
+    ///
+    /// Eating something with inline sounds: the `emitParticlesAndSounds` crunch (entity
+    /// source, skipped when silent), the `FoodProperties.onConsume` crunch (neutral, silence
+    /// ignored) and the `play_sound` (block centre, fixed 8 blocks) all go out by identifier.
+    #[test]
+    fn a_fox_eating_plays_inline_consume_sounds() {
+        for silent in [false, true] {
+            let mut level = TestLevel::new();
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+                }
+            }
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut fox = Entity::by_mob_type(MobType::Fox, Vec3::new(0.3, 64.0, 0.7));
+            fox.on_ground = true;
+            fox.with_mob(|_, mob| {
+                mob.silent = silent;
+                mob.fox.ticks_since_eaten = 600;
+                mob.equipment
+                    .set(EquipmentSlot::MainHand, bread_with_inline_sounds());
+            });
+            let fox = world.spawn_entity(fox);
+            world.tick_entities();
+            let mob = world
+                .entity(fox)
+                .and_then(|entity| entity.kind.mob().cloned())
+                .expect("狐狸还在");
+            assert_eq!(mob.fox.ticks_since_eaten, 0, "这一刻吃掉了");
+            let sounds: Vec<_> = mob
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    MobEvent::InlineSound {
+                        location,
+                        fixed_range,
+                        volume,
+                        position,
+                        hostile,
+                        ..
+                    } => Some((
+                        location.as_str(),
+                        *fixed_range,
+                        *volume,
+                        (position.x, position.z),
+                        *hostile,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let mut expected = Vec::new();
+            if !silent {
+                let crunch = sounds.first().expect("吃声").2;
+                assert!(crunch == 0.5 || crunch == 1.0);
+                expected.push(("custom:crunch", None, crunch, (0.3, 0.7), false));
+            }
+            expected.push(("custom:crunch", None, 1.0, (0.3, 0.7), false));
+            expected.push(("custom:chime", Some(8.0), 1.0, (0.5, 0.5), false));
+            assert_eq!(sounds, expected, "silent = {silent}");
+            assert!(
+                !mob.events
+                    .iter()
+                    .any(|event| matches!(event, MobEvent::Sound { .. })),
+                "没有退回成注册表里的吃声"
+            );
+        }
     }
 }

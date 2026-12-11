@@ -3785,6 +3785,8 @@ enum EventPacket {
     ///
     /// Sent to the players within the sound's range (vanilla `PlayerList.broadcast`).
     Sound(mc_bamboo_protocol::packet::play::Sound),
+    /// 同上，内联音效带着自己的固定范围。 / As above; an inline sound with its fixed range.
+    InlineSound(mc_bamboo_protocol::packet::play::Sound, Option<f32>),
     /// `ServerLevel.sendParticles`：发给所在方块中心离粒子不到 32 格的玩家。
     ///
     /// `ServerLevel.sendParticles`: sent to the players whose block centre is within 32
@@ -3801,7 +3803,7 @@ impl EventPacket {
     fn body(&self) -> Option<Vec<u8>> {
         match self {
             Self::Tracking(body) => Some(body.clone()),
-            Self::Sound(sound) => Some(packet_body(sound)),
+            Self::Sound(sound) | Self::InlineSound(sound, _) => Some(packet_body(sound)),
             Self::Particles { body, .. } => Some(body.clone()),
             Self::Nothing => None,
         }
@@ -3951,6 +3953,31 @@ fn event_packet(
             pitch: *pitch,
             seed: seed.unwrap_or_else(sound_seed),
         }),
+        MobEvent::InlineSound {
+            location,
+            fixed_range,
+            volume,
+            pitch,
+            position,
+            hostile,
+        } => EventPacket::InlineSound(
+            Sound {
+                sound: 0,
+                inline: Some(location.clone()),
+                source: if *hostile {
+                    mc_bamboo_data::sounds::HOSTILE
+                } else {
+                    mc_bamboo_data::sounds::NEUTRAL
+                },
+                x: position.x,
+                y: position.y,
+                z: position.z,
+                volume: *volume,
+                pitch: *pitch,
+                seed: sound_seed(),
+            },
+            *fixed_range,
+        ),
     }
 }
 
@@ -4070,6 +4097,13 @@ pub(crate) fn send_mob_events(
                     }
                 }
                 EventPacket::Sound(sound) => crate::interaction::send_sound(region, None, &sound),
+                EventPacket::InlineSound(sound, range) => crate::interaction::send_ranged_sound(
+                    &region.players,
+                    &mut region.links,
+                    None,
+                    &sound,
+                    range,
+                ),
                 EventPacket::Particles { body, position } => {
                     send_particles(region, &body, position)
                 }
@@ -4978,6 +5012,31 @@ mod armour_stand_tests {
         assert!(data.contains(&EntityData::SharedFlags(
             mc_bamboo_protocol::packet::play::ENTITY_FLAG_INVISIBLE
         )));
+    }
+
+    /// 内联音效的生物事件变成带标识符的 `sound` 包，固定范围随包带着，类别看生物。
+    ///
+    /// An inline-sound mob event becomes a `sound` packet carrying the identifier, with its
+    /// fixed range alongside and the category from the mob.
+    #[test]
+    fn inline_mob_sounds_keep_their_identifier_and_range() {
+        let event = mc_bamboo_blocks::entity::mob::MobEvent::InlineSound {
+            location: "custom:chime".to_owned(),
+            fixed_range: Some(8.0),
+            volume: 0.5,
+            pitch: 1.25,
+            position: Vec3::new(1.5, 64.5, -2.5),
+            hostile: true,
+        };
+        let mut seed = || 42_i64;
+        let EventPacket::InlineSound(sound, range) = event_packet(7, &event, &mut seed) else {
+            panic!("an inline sound");
+        };
+        assert_eq!(range, Some(8.0));
+        assert_eq!(sound.inline.as_deref(), Some("custom:chime"));
+        assert_eq!(sound.source, mc_bamboo_data::sounds::HOSTILE);
+        assert_eq!((sound.x, sound.y, sound.z), (1.5, 64.5, -2.5));
+        assert_eq!((sound.volume, sound.pitch, sound.seed), (0.5, 1.25, 42));
     }
 
     #[test]

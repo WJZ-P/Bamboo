@@ -4457,6 +4457,20 @@ pub enum MobEvent {
         hostile: bool,
         seed: Option<i64>,
     },
+    /// 不在注册表里的内联音效（`SoundEvent.createVariableRangeEvent` /
+    /// `createFixedRangeEvent`），比如自定义可消耗物品的吃喝声和 `play_sound`。
+    ///
+    /// An inline sound event outside the registry (`SoundEvent.createVariableRangeEvent` /
+    /// `createFixedRangeEvent`), such as a custom consumable's eating sound and `play_sound`.
+    InlineSound {
+        location: String,
+        /// `fixed_range`：有值时只有这个距离内听得见。 / Audible only within it when set.
+        fixed_range: Option<f32>,
+        volume: f32,
+        pitch: f32,
+        position: Vec3,
+        hostile: bool,
+    },
 }
 
 /// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。

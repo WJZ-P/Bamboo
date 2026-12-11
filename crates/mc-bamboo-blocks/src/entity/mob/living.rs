@@ -1567,6 +1567,30 @@ pub(crate) fn play_sound(me: &Entity, mob: &mut Mob, sound: &'static str, volume
     });
 }
 
+/// [`play_sound`] 放一个内联音效（自定义可消耗物品的 `sound` 不在注册表里时）。
+///
+/// [`play_sound`] for an inline sound event (a custom consumable `sound` outside the
+/// registry).
+pub(crate) fn play_inline_sound(
+    me: &Entity,
+    mob: &mut Mob,
+    event: &mc_bamboo_protocol::components::value::SoundEvent,
+    volume: f32,
+    pitch: f32,
+) {
+    if mob.silent {
+        return;
+    }
+    mob.events.push(MobEvent::InlineSound {
+        location: event.location.clone(),
+        fixed_range: event.fixed_range,
+        volume,
+        pitch,
+        position: me.position,
+        hostile: mob.mob_type.sound_is_hostile() || super::rabbit::is_evil(mob),
+    });
+}
+
 /// `Mob.playAmbientSound`：`makeSound(getAmbientSound())`。
 pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
     // `Armadillo.getAmbientSound` 受惊时是 `null`：`makeSound` 不跑，也不取音高。
@@ -4917,22 +4941,35 @@ pub(super) fn apply_consume_effect(
             }
         }
         // `PlaySoundConsumeEffect`：`level.playSound(null, blockPosition(), sound,
-        // getSoundSource(), 1, 1)`，在方块中心。内联音效没有注册名，放不出来。
+        // getSoundSource(), 1, 1)`，在方块中心；内联音效按标识符和固定范围原样发。
         // `PlaySoundConsumeEffect`: `level.playSound(null, blockPosition(), sound,
-        // getSoundSource(), 1, 1)` at the block centre. Inline sounds have no registered name.
+        // getSoundSource(), 1, 1)` at the block centre; inline sounds go out by identifier and
+        // fixed range.
         ConsumeEffect::PlaySound { sound } => {
-            if let Some(sound) = registered_sound_name(sound) {
-                let block = me.block_position();
+            use mc_bamboo_protocol::components::cursor::Holder;
+            let block = me.block_position();
+            let position = Vec3::new(
+                f64::from(block.x) + 0.5,
+                f64::from(block.y) + 0.5,
+                f64::from(block.z) + 0.5,
+            );
+            let hostile = mob.mob_type.sound_is_hostile();
+            if let Holder::Inline(event) = sound {
+                mob.events.push(MobEvent::InlineSound {
+                    location: event.location.clone(),
+                    fixed_range: event.fixed_range,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    position,
+                    hostile,
+                });
+            } else if let Some(sound) = registered_sound_name(sound) {
                 mob.events.push(MobEvent::Sound {
                     sound,
                     volume: 1.0,
                     pitch: 1.0,
-                    position: Vec3::new(
-                        f64::from(block.x) + 0.5,
-                        f64::from(block.y) + 0.5,
-                        f64::from(block.z) + 0.5,
-                    ),
-                    hostile: mob.mob_type.sound_is_hostile(),
+                    position,
+                    hostile,
                     seed: None,
                 });
             }
