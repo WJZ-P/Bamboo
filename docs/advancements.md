@@ -110,7 +110,7 @@
 | `default_block_use` | 已接 | `interaction::use_held_item`：`used_without_item` 且主手、结果 consumesAction |
 | `consume_item` | 已接 | `player_consume::complete` |
 | `slept_in_bed` | 已接 | `sleep::on_sleep_in_bed` |
-| `effects_changed` | 已接 | `player_effects::give`（加上或更新）、`player_effects::clear`（真清掉了东西：`/effect clear`、牛奶、蜂蜜瓶、不祥之兆转换）、`player_totem`（图腾的清空和移除） |
+| `effects_changed` | 已接 | `player_effects::give`（加上或更新）、`player_effects::tick`（到期、600 刻补发，每次一条）、`player_effects::clear`（真清掉了东西：`/effect clear`、牛奶、蜂蜜瓶、不祥之兆转换）、`player_totem`（图腾的清空和移除） |
 | `player_hurt_entity` | 已接 | 受伤那一方的 `hurtServer` 末尾（官方 `LivingEntity.hurtServer`）：生物在方块层 `living::hurt_living`（`Effect::Advancement` 回传），玩家在 `player_hurt::hurt_player_damage`；近战、箭、三叉戟和其他由玩家造成的弹射物伤害都走这里。`damage` 是 `DamagePredicate`（`dealt` / `taken` / `blocked` / `source_entity` / `type` 的标签、直接实体、造成者、`is_direct`），直接实体和造成者按 uid 查完整描述（含装备），落地中的箭 / 三叉戟带自己的类型 |
 | `player_killed_entity` | 已接 | `Effect::KillScore` → `player_death::award_mob_kill`（官方 `awardKillScore`），只在真打死时报；死者描述带头盔槽的整堆物品（「自愿流放」判灾厄旗帜的组件），别的装备槽算没建模 |
 | `player_interacted_with_entity` | 已接 | `interaction::on_interact_entity` 交互成功 |

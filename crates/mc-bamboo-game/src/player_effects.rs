@@ -365,6 +365,18 @@ pub(crate) fn tick(region: &mut Region) {
         };
         let events = player.effects.tick(player.entity_ticks, state);
         send_changes(region, id, &events.changes);
+        // `tickEffects` 里每次 `onEffectsRemoved`（到期）/ `onEffectUpdated`（600 刻补发、
+        // 隐藏效果接上）都让 `ServerPlayer` 触发一次 `EFFECTS_CHANGED`。
+        // Each `onEffectsRemoved` (expiry) / `onEffectUpdated` (the 600-tick resend, a hidden
+        // effect taking over) in `tickEffects` makes `ServerPlayer` fire `EFFECTS_CHANGED`.
+        for _ in &events.changes {
+            crate::advancement_triggers::record(
+                region,
+                id,
+                "minecraft:effects_changed",
+                serde_json::json!({"effects": {}}),
+            );
+        }
         for tick in &events.actions {
             apply_action(region, id, tick.effect, tick.action);
         }
@@ -582,6 +594,47 @@ mod tests {
         player.motion.mark_loaded();
         region.insert_player(player);
         (region, id)
+    }
+
+    fn effects_changed(region: &mut Region) -> usize {
+        let count = region
+            .pending_triggers
+            .iter()
+            .filter(|event| event.trigger == "minecraft:effects_changed")
+            .count();
+        region.pending_triggers.clear();
+        count
+    }
+
+    /// `ServerPlayer` 在 `onEffectAdded` / `onEffectUpdated` / `onEffectsRemoved` 里各触发一次
+    /// `EFFECTS_CHANGED`：加上一次、到期一次、`/effect clear` 清掉东西一次、什么都没清不触发。
+    ///
+    /// `ServerPlayer` fires `EFFECTS_CHANGED` once in each of `onEffectAdded`,
+    /// `onEffectUpdated` and `onEffectsRemoved`: once on adding, once on expiry, once when a
+    /// clear removes something, and not when nothing was removed.
+    #[test]
+    fn adding_expiring_and_clearing_effects_fire_effects_changed() {
+        let (mut region, id) = region_with_player();
+        region.pending_triggers.clear();
+        give(
+            &mut region,
+            id,
+            EffectInstance::with_amplifier(mob_effect::SPEED, 1, 0),
+        );
+        assert_eq!(effects_changed(&mut region), 1);
+        tick(&mut region);
+        assert!(!region.players[&id].effects.has(mob_effect::SPEED));
+        assert_eq!(effects_changed(&mut region), 1);
+        assert!(!clear(&mut region, id, None));
+        assert_eq!(effects_changed(&mut region), 0);
+        give(
+            &mut region,
+            id,
+            EffectInstance::with_amplifier(mob_effect::HASTE, 100, 0),
+        );
+        effects_changed(&mut region);
+        assert!(clear(&mut region, id, None));
+        assert_eq!(effects_changed(&mut region), 1);
     }
 
     #[test]
