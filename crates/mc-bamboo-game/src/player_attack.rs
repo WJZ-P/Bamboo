@@ -891,6 +891,16 @@ struct AttackRequest {
     /// An auto-spin attack overrides the attribute damage with
     /// `autoSpinAttackDmg`; `None` for an ordinary attack.
     base_damage_override: Option<f32>,
+    /// `held`（`getWeaponItem`）在哪只手里，耐久扣在那里；`None` 表示已经不在手上。
+    ///
+    /// The hand holding `held` (`getWeaponItem`), where the wear goes; `None` when it is
+    /// no longer in a hand.
+    weapon_hand: Option<Hand>,
+    /// 自旋撞上（`doAutoAttackOnTouch`），不是攻击包：不查主手的长矛和蓄力门槛。
+    ///
+    /// An auto-spin touch (`doAutoAttackOnTouch`), not an attack packet: the main-hand spear
+    /// and charge gates of the packet handler do not apply.
+    touch: bool,
 }
 
 /// 一次攻击算好的所有量，交给落地和发包两个阶段用。
@@ -898,6 +908,10 @@ struct AttackRequest {
 /// Everything computed for one attack, shared by the landing and delivery phases.
 struct AttackPlan {
     held: ItemStack,
+    /// 见 [`AttackRequest`] 的同名字段。
+    ///
+    /// See the field of the same name on [`AttackRequest`].
+    weapon_hand: Option<Hand>,
     position: Vec3,
     yaw: f32,
     s: f32,
@@ -975,6 +989,18 @@ fn attack_inner(
     let game_mode = player.game_mode;
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) as f32;
     let eye = Vec3::new(position.x, position.y + eye_height, position.z);
+    // `Player.attack`：自旋中（`isAutoSpinAttack`）不管这一下是撞上的还是左键打的，基础伤害
+    // 都是 `autoSpinAttackDmg`，武器都是 `getWeaponItem` 给的松手那把三叉戟，哪怕它在副手、
+    // 主手拿着别的东西。
+    // `Player.attack`: while spinning (`isAutoSpinAttack`), touched or clicked, the base damage
+    // is `autoSpinAttackDmg` and the weapon is the released trident from `getWeaponItem`, even
+    // in the off hand with something else in the main hand.
+    let touch = base_damage_override.is_some();
+    let (weapon, weapon_hand, base_damage_override) = match crate::player_auto_spin::weapon(player)
+    {
+        Some((weapon, hand)) => (weapon, hand, Some(player.auto_spin_attack.damage)),
+        None => (held.clone(), Some(Hand::Main), base_damage_override),
+    };
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ATTACK_ENTITY) != 0 {
         let target = region
             .entities
@@ -990,16 +1016,17 @@ fn attack_inner(
                 ))
             });
         if let Some((subject, position, bounds)) = target
-            && region
-                .global
-                .world_border
-                .is_within_bounds_pos(BlockPos::containing(position))
-            && attack_range(&held, entity_reach).is_in_range(
-                eye,
-                bounds,
-                ATTACK_RANGE_BUFFER,
-                game_mode == GameMode::Creative,
-            )
+            && (touch
+                || region
+                    .global
+                    .world_border
+                    .is_within_bounds_pos(BlockPos::containing(position))
+                    && attack_range(&held, entity_reach).is_in_range(
+                        eye,
+                        bounds,
+                        ATTACK_RANGE_BUFFER,
+                        game_mode == GameMode::Creative,
+                    ))
             && crate::plugin::attack_entity(region, id, subject)
         {
             return;
@@ -1044,8 +1071,14 @@ fn attack_inner(
     ) {
         return;
     }
-    let Some(target) = resolve_target(region, id, entity_id, eye, game_mode, entity_reach, &held)
-    else {
+    let Some(target) = resolve_target(
+        region,
+        id,
+        entity_id,
+        eye,
+        game_mode,
+        (!touch).then_some((entity_reach, &held)),
+    ) else {
         return;
     };
     // `Player.cannotAttack` → `ArmorStand.skipAttackInteraction`：盔甲架所在那一格受出生点
@@ -1063,11 +1096,13 @@ fn attack_inner(
     let request = AttackRequest {
         id,
         entity_id,
-        held,
+        held: weapon,
         ticker,
         position,
         yaw,
         base_damage_override,
+        weapon_hand,
+        touch,
     };
     let Some(plan) = plan_attack(region, &target, &request) else {
         return;
@@ -1428,37 +1463,43 @@ fn try_deflect_projectile(
 
 /// `handleAttack` 的目标解析：世界边界、够距、可攻击和自己不能打自己。
 /// 非法目标（掉落物 / 经验球 / 不可攻击的箭）官方断开连接，这里只忽略。
+/// `reach` 是交互距离和主手物品；自旋撞上时是 `None`，`Player.attack` 本身不看世界边界和够距。
 ///
 /// `handleAttack` target resolution: world border, reach, attackable and no
-/// self-hits. Vanilla disconnects on invalid targets; we ignore them.
+/// self-hits. Vanilla disconnects on invalid targets; we ignore them. `reach` is the
+/// interaction range and main-hand item; `None` for an auto-spin touch, since
+/// `Player.attack` itself checks neither the border nor the reach.
 fn resolve_target(
     region: &Region,
     attacker: PlayerId,
     entity_id: i32,
     eye: Vec3,
     game_mode: GameMode,
-    entity_reach: f32,
-    held: &ItemStack,
+    reach: Option<(f32, &ItemStack)>,
 ) -> Option<TargetInfo> {
-    let range = attack_range(held, entity_reach);
     let creative = game_mode == GameMode::Creative;
+    let in_reach = |position: Vec3, bounds: Aabb| {
+        reach.is_none_or(|(entity_reach, held)| {
+            region
+                .global
+                .world_border
+                .is_within_bounds_pos(BlockPos::containing(position))
+                && attack_range(held, entity_reach).is_in_range(
+                    eye,
+                    bounds,
+                    ATTACK_RANGE_BUFFER,
+                    creative,
+                )
+        })
+    };
     if let Some(public) = region.entities.public_at(entity_id) {
         if public.removed || !is_attackable(&public.kind) {
             return None;
         }
-        // `level.getWorldBorder().isWithinBounds(target.blockPosition())`。
+        // `level.getWorldBorder().isWithinBounds(target.blockPosition())` 和够距。
         //
-        // `level.getWorldBorder().isWithinBounds(target.blockPosition())`.
-        if !region
-            .global
-            .world_border
-            .is_within_bounds_pos(BlockPos::containing(public.position))
-        {
-            return None;
-        }
-        let bounds = public.bounding_box();
-        return range
-            .is_in_range(eye, bounds, ATTACK_RANGE_BUFFER, creative)
+        // `level.getWorldBorder().isWithinBounds(target.blockPosition())` and the reach.
+        return in_reach(public.position, public.bounding_box())
             .then(|| mob_target(public, supporting_block(region, entity_id)));
     }
     // 末影龙的分体：客户端打的是 `龙的编号 + 1 + 下标`（`level.getEntityOrPart`），够不够得着
@@ -1466,13 +1507,6 @@ fn resolve_target(
     // A dragon part: the client attacks `dragon id + 1 + index`; the reach uses
     // the part's own box and the damage goes to the dragon per part.
     if let Some(target) = dragon_part_target(region, entity_id) {
-        if !region
-            .global
-            .world_border
-            .is_within_bounds_pos(BlockPos::containing(target.position))
-        {
-            return None;
-        }
         let bounds = Aabb::new(
             target.position.x - f64::from(target.dimensions.0 / 2.0),
             target.position.y,
@@ -1481,9 +1515,7 @@ fn resolve_target(
             target.position.y + f64::from(target.dimensions.1),
             target.position.z + f64::from(target.dimensions.0 / 2.0),
         );
-        return range
-            .is_in_range(eye, bounds, ATTACK_RANGE_BUFFER, creative)
-            .then_some(target);
+        return in_reach(target.position, bounds).then_some(target);
     }
     let other = region.players.get(&PlayerId(entity_id))?;
     // 官方 `handleAttack` 不在选目标时判 `ServerPlayer.canHarmPlayer`（PVP 规则加
@@ -1497,13 +1529,6 @@ fn resolve_target(
     if entity_id == attacker.0 {
         return None;
     }
-    if !region
-        .global
-        .world_border
-        .is_within_bounds_pos(BlockPos::containing(other.position()))
-    {
-        return None;
-    }
     let bounds = other.bounding_box();
     // 蹲下时玩家只有 1.5 高，横扫盒和伤害指示粒子都读这个尺寸，
     // 所以从真正的包围盒取，不能写死站立尺寸。
@@ -1515,24 +1540,22 @@ fn resolve_target(
         (bounds.max_x - bounds.min_x) as f32,
         (bounds.max_y - bounds.min_y) as f32,
     );
-    range
-        .is_in_range(eye, bounds, ATTACK_RANGE_BUFFER, creative)
-        .then(|| TargetInfo {
+    in_reach(other.position(), bounds).then(|| TargetInfo {
+        position: other.position(),
+        entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
+        is_living: true,
+        health: other.health.health,
+        dimensions,
+        enemy: Some(Enemy {
+            id: entity_id,
             position: other.position(),
-            entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
-            is_living: true,
-            health: other.health.health,
             dimensions,
-            enemy: Some(Enemy {
-                id: entity_id,
-                position: other.position(),
-                dimensions,
-                on_ground: other.on_ground,
-                uuid: *other.uuid.as_bytes(),
-                on_pos: on_pos(other.position(), other.motion.supporting_block),
-            }),
-            vehicle: false,
-        })
+            on_ground: other.on_ground,
+            uuid: *other.uuid.as_bytes(),
+            on_pos: on_pos(other.position(), other.motion.supporting_block),
+        }),
+        vehicle: false,
+    })
 }
 
 /// 官方 `AttackRange` 里玩家攻击者读得到的几项。`mob_factor` 只对非玩家
@@ -1651,7 +1674,13 @@ fn plan_attack(
         req.base_damage_override,
     );
     let delay = strength_delay(&region.players[&id]);
-    if has_piercing_weapon(held) || cannot_attack_with_item(ticker, held, delay) {
+    // 长矛和蓄力门槛是 `handleAttack` 看主手做的，自旋撞上不经过它。
+    // The spear and charge gates belong to `handleAttack` and read the main hand; an
+    // auto-spin touch does not pass through it.
+    let main_hand = region.players[&id].inventory.held(Hand::Main);
+    if !req.touch
+        && (has_piercing_weapon(main_hand) || cannot_attack_with_item(ticker, main_hand, delay))
+    {
         return None;
     }
     let s = strength_scale(ticker, delay);
@@ -1714,7 +1743,15 @@ fn plan_attack(
         base_damage *= CRIT_MULTIPLIER;
     }
     let total_damage = base_damage + magic_boost;
-    let sweep = is_sweep_attack(player, held, full, critical, knockback_attack);
+    // `isSweepAttack` 看的是主手（`getItemInHand(MAIN_HAND)`），不是 `getWeaponItem`。
+    // `isSweepAttack` reads the main hand (`getItemInHand(MAIN_HAND)`), not `getWeaponItem`.
+    let sweep = is_sweep_attack(
+        player,
+        player.inventory.held(Hand::Main),
+        full,
+        critical,
+        knockback_attack,
+    );
     let sweep_ratio = sweeping_ratio(player);
     // 横扫的候选来自实体表，要在借用 `block_level()` 之前取好。
     //
@@ -1741,15 +1778,20 @@ fn plan_attack(
     {
         source = source.with_weapon(weapon);
     }
-    // `getSecondsToDisableBlocking`：主手武器就是 `getActiveItem()`（没在用物品，或者
-    // 用的就是主手）时，它的 `weapon` 组件能打掉对方举起的盾。
-    // `getSecondsToDisableBlocking`: when the main-hand weapon is `getActiveItem()`
-    // (nothing in use, or the main hand itself), its `weapon` component can knock a
-    // raised shield down.
-    source.disable_blocking_seconds = if active_is_off_hand(&region.players[&id]) {
-        0.0
+    // `getSecondsToDisableBlocking`：武器（`getWeaponItem`）就是 `getActiveItem()`（没在用
+    // 物品时是主手，否则是在用的那只手）时，它的 `weapon` 组件能打掉对方举起的盾。
+    // `getSecondsToDisableBlocking`: when the weapon (`getWeaponItem`) is `getActiveItem()`
+    // (the main hand when nothing is in use, else the hand in use), its `weapon` component
+    // can knock a raised shield down.
+    let active_hand = if active_is_off_hand(&region.players[&id]) {
+        Hand::Off
     } else {
+        Hand::Main
+    };
+    source.disable_blocking_seconds = if req.weapon_hand == Some(active_hand) {
         mc_bamboo_blocks::shield::weapon_disable_seconds(held)
+    } else {
+        0.0
     };
     // `MaceItem.getItemDamageSource`：下砸时伤害类型换成 `minecraft:mace_smash`。
     if smash {
@@ -1762,6 +1804,7 @@ fn plan_attack(
     }
     Some(AttackPlan {
         held: held.clone(),
+        weapon_hand: req.weapon_hand,
         position,
         yaw,
         s,
@@ -2055,11 +2098,15 @@ fn finish_hit(
     //
     // `itemAttackInteraction`: `hurtEnemy` spends one durability point (on the dragon itself
     // for a dragon part, so it still costs).
-    if target.enemy.is_some() {
-        durability::run(region, id, Hand::Main, |region| {
+    // 自旋时是松手那把三叉戟所在的手（见 [`crate::player_auto_spin::weapon`]）。
+    // While spinning it is the hand holding the released trident.
+    if target.enemy.is_some()
+        && let Some(hand) = plan.weapon_hand
+    {
+        durability::run(region, id, hand, |region| {
             let (mut level, ticks) = region.block_level();
             let world = World::new(&mut level, ticks);
-            mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
+            mc_bamboo_blocks::durability::hurt_hand(&world, hand, 1);
         });
     }
     // 打中之后记 `lastHurtMob`，加 0.1 饥饿消耗（pending，tick 末尾 flush），挥手。
@@ -4335,6 +4382,57 @@ mod tests {
         p
     }
 
+    /// 副手激流、主手拿着别的东西时撞上一头牛：`Player.getWeaponItem` 给的是松手的那把
+    /// 三叉戟，伤害是 `autoSpinAttackDmg` 8（满充能、不暴击），主手锋利 V 的钻石剑不加伤也不
+    /// 掉耐久，耐久扣在副手三叉戟上；主手拿长矛也照样撞得上（`Player.attack` 不查长矛和够距）。
+    ///
+    /// An off-hand riptide with something else in the main hand touching a cow:
+    /// `Player.getWeaponItem` is the released trident, the damage is `autoSpinAttackDmg` 8 (full
+    /// charge, no crit), the main-hand Sharpness V sword adds nothing and keeps its durability,
+    /// and the wear lands on the off-hand trident; a main-hand spear still lands the touch
+    /// (`Player.attack` checks neither the spear nor the reach).
+    #[test]
+    fn an_off_hand_riptide_hits_with_the_released_trident() {
+        use mc_bamboo_blocks::entity::{Entity, KindPublic, mob::MobType};
+
+        for main in [
+            enchanted(
+                mc_bamboo_data::items::DIAMOND_SWORD,
+                "minecraft:sharpness",
+                5,
+            ),
+            stack(mc_bamboo_data::items::IRON_SPEAR),
+        ] {
+            let mut region = Region::new(2, 20, false);
+            let mut player = player_holding(GameMode::Survival, main.clone());
+            player.attack_strength_ticker = 100;
+            let trident = enchanted(mc_bamboo_data::items::TRIDENT, "minecraft:riptide", 1);
+            let off = player.inventory.hand_slot(Hand::Off);
+            player.inventory.slots[off] = trident.clone();
+            region.insert_player(player);
+            let id = PlayerId(1);
+            let mut cow = Entity::by_mob_type(MobType::Cow, Vec3::new(0.9, 64.0, 0.5));
+            cow.with_mob(|_, mob| mob.no_ai = true);
+            let cow = region.entities.spawn(cow);
+            crate::player_auto_spin::start(&mut region, id, 20, 8.0, trident, Hand::Off);
+
+            crate::player_auto_spin::tick(&mut region);
+
+            let health = match region.entities.public_at(cow).map(|p| &p.kind) {
+                Some(KindPublic::Mob(mob)) => mob.health,
+                _ => panic!("牛还在"),
+            };
+            assert_eq!(health, 2.0, "{main:?}");
+            let player = &region.players[&id];
+            assert_eq!(player.inventory.held(Hand::Main), &main);
+            assert_eq!(
+                mc_bamboo_blocks::durability::damage_of(player.inventory.held(Hand::Off)),
+                Some(1)
+            );
+            assert!(!player.auto_spin_attack.is_active());
+        }
+    }
+
     #[test]
     fn cooldown_scale_matches_vanilla() {
         // 空手 ATTACK_SPEED=4 → delay=5；ticker=0 时 s=0.1，ticker=5 时 s=1。
@@ -4848,8 +4946,15 @@ mod tests {
             cow.main_supporting_block = supporting;
             let cow = region.entities.spawn(cow);
             let eye = Vec3::new(0.5, 64.0 + f64::from(1.62_f32), 0.5);
-            let target = resolve_target(&region, id, cow, eye, GameMode::Survival, 3.0, &held)
-                .expect("够得着");
+            let target = resolve_target(
+                &region,
+                id,
+                cow,
+                eye,
+                GameMode::Survival,
+                Some((3.0, &held)),
+            )
+            .expect("够得着");
             let request = AttackRequest {
                 id,
                 entity_id: cow,
@@ -4858,6 +4963,8 @@ mod tests {
                 position: Vec3::new(0.5, 64.0, 0.5),
                 yaw: 0.0,
                 base_damage_override: None,
+                weapon_hand: Some(Hand::Main),
+                touch: false,
             };
             let plan = plan_attack(&mut region, &target, &request).expect("下砸");
             assert!(plan.smash);
@@ -5911,8 +6018,7 @@ mod tests {
             victim.0,
             eye,
             GameMode::Survival,
-            3.0,
-            &held,
+            Some((3.0, &held)),
         )
         .expect("the standing victim is a valid target");
         assert_eq!(standing.dimensions, (0.6, 1.8));
@@ -5930,8 +6036,7 @@ mod tests {
             victim.0,
             eye,
             GameMode::Survival,
-            3.0,
-            &held,
+            Some((3.0, &held)),
         )
         .expect("the crouching victim is a valid target");
         assert_eq!(crouching.dimensions, (0.6, 1.5));

@@ -10,7 +10,7 @@
 //! contact, and clears the flag at the end. Player motion is client-authoritative;
 //! the server only performs these server-side effects.
 
-use mc_bamboo_core::{Aabb, Vec3};
+use mc_bamboo_core::{Aabb, Hand, Vec3};
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{inbound::PlayerId, player::Player, region::Region};
@@ -30,6 +30,11 @@ pub(crate) struct AutoSpinAttack {
     pub(crate) ticks: i32,
     pub(crate) damage: f32,
     pub(crate) item: Option<ItemStack>,
+    /// 松手的那只手。官方存的是物品堆本身，耐久扣在它身上；这里从这只手找回它。
+    ///
+    /// The hand it was released from. Vanilla keeps the stack itself and wears it down;
+    /// this finds it again in that hand.
+    pub(crate) hand: Hand,
     pub(crate) last_position: Vec3,
 }
 
@@ -39,6 +44,7 @@ impl Default for AutoSpinAttack {
             ticks: 0,
             damage: 0.0,
             item: None,
+            hand: Hand::Main,
             last_position: Vec3::default(),
         }
     }
@@ -57,7 +63,14 @@ impl AutoSpinAttack {
 ///
 /// `Player.startAutoSpinAttack(ticks, damage, stack)`: store the state and set
 /// the server-side flag (the client-predicted motion is not simulated here).
-pub(crate) fn start(region: &mut Region, id: PlayerId, ticks: i32, damage: f32, item: ItemStack) {
+pub(crate) fn start(
+    region: &mut Region,
+    id: PlayerId,
+    ticks: i32,
+    damage: f32,
+    item: ItemStack,
+    hand: Hand,
+) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -65,10 +78,33 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, ticks: i32, damage: f32, 
         ticks,
         damage,
         item: Some(item),
+        hand,
         last_position: player.position(),
     };
     // 生物标志位（index 8）里的 SPIN_ATTACK 位变了，下一周期发出去。
     player.sync.metadata_dirty = true;
+}
+
+/// `Player.getWeaponItem` 的自旋一支：自旋中返回松手的那把三叉戟和它所在的手。
+/// 松手那只手里还是同一种物品就用手里那一堆（耐久扣在它身上）；已经换走了就用松手时的
+/// 副本，手是 `None`，不扣耐久。不在自旋时返回 `None`，武器是主手。
+///
+/// The spin branch of `Player.getWeaponItem`: while spinning, the released trident and the
+/// hand holding it. If that hand still holds the same item, its stack is used (and worn
+/// down); if it was swapped away, the copy from the release is used with no hand and no
+/// wear. `None` when not spinning: the weapon is the main hand.
+pub(crate) fn weapon(player: &Player) -> Option<(ItemStack, Option<Hand>)> {
+    let spin = &player.auto_spin_attack;
+    if !spin.is_active() {
+        return None;
+    }
+    let item = spin.item.as_ref()?;
+    let current = player.inventory.held(spin.hand);
+    Some(if !current.is_empty() && current.item == item.item {
+        (current.clone(), Some(spin.hand))
+    } else {
+        (item.clone(), None)
+    })
 }
 
 /// 该玩家在 `EntityData::LivingFlags` 里的自旋攻击位。
@@ -196,7 +232,7 @@ mod tests {
     fn start_stores_state_and_sets_the_spin_flag() {
         let (mut region, id) = region_with_player();
         let item = ItemStack::new(mc_bamboo_data::items::TRIDENT, 1);
-        start(&mut region, id, 20, 8.0, item.clone());
+        start(&mut region, id, 20, 8.0, item.clone(), Hand::Main);
         let player = &region.players[&id];
         assert!(player.auto_spin_attack.is_active());
         assert_eq!(player.auto_spin_attack.ticks, 20);
@@ -215,6 +251,7 @@ mod tests {
             3,
             8.0,
             ItemStack::new(mc_bamboo_data::items::TRIDENT, 1),
+            Hand::Main,
         );
         for _ in 0..3 {
             tick(&mut region);

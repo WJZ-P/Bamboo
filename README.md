@@ -670,8 +670,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   点），玩家也算候选（额外击退 / 火焰附加同样对玩家生效），照 `doSweepAttack` 跳过盟友（同队，或攻击者驯服的宠物）和标记盔甲架；
   `ATTACK_SPEED` / `ATTACK_KNOCKBACK` 和横扫阈值的 `getSpeed()` 都读完整的属性值（三种运算的
   修饰符、速度药水都算，`getSpeed()` 先转 f32 再乘 2.5、求平方照官方用 double）；受害者装备附魔
-  （荆棘）已接（见「命中后附魔效果」）；激流自旋撞人时官方 `getWeaponItem` 取松手的那把三叉戟，
-  Bamboo 仍取主手（只有副手激流、主手拿着别的东西时附魔和耐久落在不同物品上）。
+  （荆棘）已接（见「命中后附魔效果」）；自旋中（撞上或左键）照 `getWeaponItem` 用松手的那把三叉戟当武器
+  （附魔、`ITEM_USED`、盾牌打掉判定、耐久都落在它身上，副手激流时也是），基础伤害照 `autoSpinAttackDmg`，
+  横扫照 `isSweepAttack` 仍看主手；撞上不经过攻击包的长矛、蓄力和够距门槛。
 - **命中后附魔效果**（`EnchantmentHelper.doPostAttackEffects`）：伤害成立后官方先按
   `EquipmentSlot.VALUES` 的顺序遍历**被打者**每件装备的附魔跑 `doPostAttack(VICTIM)`，再对
   攻击者武器跑 `doPostAttack(ATTACKER)`。被打者一侧按生成表

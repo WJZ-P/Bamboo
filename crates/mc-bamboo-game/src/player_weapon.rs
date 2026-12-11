@@ -442,7 +442,7 @@ fn release_trident(region: &mut Region, id: PlayerId, hand: Hand, time_held: i32
     if spin == 0.0 {
         throw_trident(region, id, hand, &weapon, creative, sound);
     } else {
-        riptide(region, id, &weapon, sound);
+        riptide(region, id, hand, &weapon, sound);
     }
 }
 
@@ -524,13 +524,14 @@ fn throw_trident(
 /// Riptide: the server only does its own side — the spin-attack timer, the
 /// living flag, contact damage, sound and stat. The push / hop motion is
 /// client-predicted and not simulated here.
-fn riptide(region: &mut Region, id: PlayerId, weapon: &ItemStack, sound: &str) {
+fn riptide(region: &mut Region, id: PlayerId, hand: Hand, weapon: &ItemStack, sound: &str) {
     crate::player_auto_spin::start(
         region,
         id,
         AUTO_SPIN_ATTACK_TICKS,
         AUTO_SPIN_ATTACK_DAMAGE,
         weapon.clone(),
+        hand,
     );
     play_sound(region, player_position(region, id), sound, 1.0, 1.0);
 }
