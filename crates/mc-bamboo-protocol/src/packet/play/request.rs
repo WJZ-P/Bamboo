@@ -327,6 +327,18 @@ pub enum PlayRequest {
         levels: i32,
         keep_jigsaws: bool,
     },
+    /// `ServerboundSetTestBlockPacket`：测试方块界面的保存。
+    ///
+    /// `ServerboundSetTestBlockPacket`: a save from the test block screen.
+    SetTestBlock {
+        pos: BlockPos,
+        mode: TestBlockMode,
+        message: String,
+    },
+    /// `ServerboundTestInstanceBlockActionPacket`：测试实例方块界面的按钮。
+    ///
+    /// `ServerboundTestInstanceBlockActionPacket`: a button of the test instance block screen.
+    TestInstanceBlockAction(Box<TestInstanceBlockAction>),
     /// 命令方块矿车界面的保存。 / A save from the command minecart screen.
     SetCommandMinecart {
         entity_id: i32,
@@ -618,6 +630,14 @@ impl PlayRequest {
                 levels: reader.varint()?,
                 keep_jigsaws: reader.bool()?,
             },
+            serverbound::SET_TEST_BLOCK => Self::SetTestBlock {
+                pos: reader.block_pos()?,
+                mode: TestBlockMode::by_id(reader.varint()?),
+                message: reader.string(MAX_UTF)?.to_owned(),
+            },
+            serverbound::TEST_INSTANCE_BLOCK_ACTION => {
+                Self::TestInstanceBlockAction(Box::new(read_test_instance_action(&mut reader)?))
+            }
             serverbound::SET_COMMAND_MINECART => Self::SetCommandMinecart {
                 entity_id: reader.varint()?,
                 command: reader.string(MAX_UTF)?.to_owned(),
@@ -1077,6 +1097,151 @@ pub struct JigsawBlockUpdate {
     pub placement_priority: i32,
 }
 
+/// `TestBlockMode`：测试方块的四种模式。线上是 `ByIdMap` 的 `ZERO`：越界当成第 0 个。
+///
+/// `TestBlockMode`: the test block's four modes. On the wire it is a `ByIdMap` with `ZERO`:
+/// an out-of-range id becomes the first one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestBlockMode {
+    Start = 0,
+    Log = 1,
+    Fail = 2,
+    Accept = 3,
+}
+
+impl TestBlockMode {
+    /// `ByIdMap.continuous(.., ZERO)`。
+    pub const fn by_id(id: i32) -> Self {
+        match id {
+            1 => Self::Log,
+            2 => Self::Fail,
+            3 => Self::Accept,
+            _ => Self::Start,
+        }
+    }
+
+    /// `TestBlockMode.getSerializedName`，方块状态 `mode` 和存档 `mode` 的值。
+    ///
+    /// `TestBlockMode.getSerializedName`, the value of the `mode` state and saved key.
+    pub const fn serialized_name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Log => "log",
+            Self::Fail => "fail",
+            Self::Accept => "accept",
+        }
+    }
+}
+
+/// `ServerboundTestInstanceBlockActionPacket.Action`。线上是 `ByIdMap` 的 `ZERO`。
+///
+/// `ServerboundTestInstanceBlockActionPacket.Action`. On the wire a `ByIdMap` with `ZERO`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestInstanceAction {
+    Init = 0,
+    Query = 1,
+    Set = 2,
+    Reset = 3,
+    Save = 4,
+    Export = 5,
+    Run = 6,
+}
+
+impl TestInstanceAction {
+    /// `ByIdMap.continuous(.., ZERO)`。
+    pub const fn by_id(id: i32) -> Self {
+        match id {
+            1 => Self::Query,
+            2 => Self::Set,
+            3 => Self::Reset,
+            4 => Self::Save,
+            5 => Self::Export,
+            6 => Self::Run,
+            _ => Self::Init,
+        }
+    }
+}
+
+/// `TestInstanceBlockEntity.Data` 的网络形态。
+///
+/// The network form of `TestInstanceBlockEntity.Data`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestInstanceData {
+    /// `test_instance` 注册表里的键，已经规范成 `命名空间:路径`。
+    ///
+    /// The `test_instance` registry key in canonical `namespace:path` form.
+    pub test: Option<String>,
+    pub size: [i32; 3],
+    /// `Rotation` 的序号（`WRAP`，已经取模）。
+    ///
+    /// The `Rotation` ordinal (`WRAP`, already wrapped).
+    pub rotation: u8,
+    pub ignore_entities: bool,
+    /// `Status` 的序号：0 cleared、1 running、2 finished（`ZERO`）。
+    ///
+    /// The `Status` ordinal: 0 cleared, 1 running, 2 finished (`ZERO`).
+    pub status: u8,
+    /// 按官方文本编解码规范过的组件。
+    ///
+    /// The component, canonicalised by the official text codec.
+    pub error_message: Option<crate::text::Component>,
+}
+
+/// `ServerboundTestInstanceBlockActionPacket` 解码后的字段。
+///
+/// The decoded fields of `ServerboundTestInstanceBlockActionPacket`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestInstanceBlockAction {
+    pub pos: BlockPos,
+    pub action: TestInstanceAction,
+    pub data: TestInstanceData,
+}
+
+fn read_test_instance_action(
+    reader: &mut Reader<'_>,
+) -> Result<TestInstanceBlockAction, DecodeError> {
+    use crate::components::cursor::parse_identifier;
+    let pos = reader.block_pos()?;
+    let action = TestInstanceAction::by_id(reader.varint()?);
+    let test = if reader.bool()? {
+        Some(parse_identifier(reader.string(MAX_UTF)?)?)
+    } else {
+        None
+    };
+    let size = [reader.varint()?, reader.varint()?, reader.varint()?];
+    let rotation = reader.varint()?.rem_euclid(4) as u8;
+    let ignore_entities = reader.bool()?;
+    let status = match reader.varint()? {
+        id @ 1..=2 => id as u8,
+        _ => 0,
+    };
+    let error_message = if reader.bool()? {
+        let mut nbt = mc_bamboo_nbt::Reader::new(
+            reader.remaining(),
+            mc_bamboo_nbt::Accounter::default_quota(),
+        );
+        let tag = nbt.tag()?;
+        reader.bytes(nbt.read())?;
+        let checked = crate::components::text::checked_component(&tag);
+        tag.release();
+        Some(checked.ok_or(DecodeError::InvalidTextComponent("test instance error"))?)
+    } else {
+        None
+    };
+    Ok(TestInstanceBlockAction {
+        pos,
+        action,
+        data: TestInstanceData {
+            test,
+            size,
+            rotation,
+            ignore_entities,
+            status,
+            error_message,
+        },
+    })
+}
+
 /// 结构方块包的 flags 字节。 / The structure block packet's flags byte.
 const STRUCTURE_IGNORE_ENTITIES: u8 = 1;
 const STRUCTURE_SHOW_AIR: u8 = 2;
@@ -1448,6 +1613,76 @@ mod tests {
                 levels: 7,
                 keep_jigsaws: true
             })
+        );
+    }
+
+    #[test]
+    fn test_block_editors_decode_like_the_stream_codecs() {
+        // 方块坐标 0 0 0，模式 3（accept），消息 "hi"。
+        // Block pos 0 0 0, mode 3 (accept), message "hi".
+        assert_eq!(
+            decode_body(
+                serverbound::SET_TEST_BLOCK,
+                "00 00 00 00 00 00 00 00 03 02 68 69"
+            ),
+            Ok(PlayRequest::SetTestBlock {
+                pos: BlockPos::new(0, 0, 0),
+                mode: TestBlockMode::Accept,
+                message: "hi".into()
+            })
+        );
+        // `ByIdMap` 的 `ZERO`：越界的模式当成 start。
+        // `ByIdMap` `ZERO`: an out-of-range mode is start.
+        let Ok(PlayRequest::SetTestBlock { mode, .. }) =
+            decode_body(serverbound::SET_TEST_BLOCK, "00 00 00 00 00 00 00 00 09 00")
+        else {
+            panic!("测试方块包解码失败")
+        };
+        assert_eq!(mode, TestBlockMode::Start);
+
+        // 动作 1（query），有测试 `always_pass`，尺寸 1 2 3，旋转 5（取模成 1），
+        // 忽略实体，状态 7（越界成 cleared），错误信息是字符串 "x"。
+        // Action 1 (query), test `always_pass`, size 1 2 3, rotation 5 (wraps to 1),
+        // ignore entities, status 7 (out of range, cleared), error message string "x".
+        let Ok(PlayRequest::TestInstanceBlockAction(action)) = decode_body(
+            serverbound::TEST_INSTANCE_BLOCK_ACTION,
+            "00 00 00 00 00 00 00 00 01 01 0b 61 6c 77 61 79 73 5f 70 61 73 73 \
+             01 02 03 05 01 07 01 08 00 01 78",
+        ) else {
+            panic!("测试实例方块包解码失败")
+        };
+        assert_eq!(action.action, TestInstanceAction::Query);
+        assert_eq!(action.data.test.as_deref(), Some("minecraft:always_pass"));
+        assert_eq!(action.data.size, [1, 2, 3]);
+        assert_eq!(action.data.rotation, 1);
+        assert!(action.data.ignore_entities);
+        assert_eq!(action.data.status, 0);
+        assert_eq!(
+            action.data.error_message,
+            Some(crate::text::Component::text("x"))
+        );
+        // 动作越界当成 init；错误信息不是组件时整包解码失败。
+        // An out-of-range action is init; a non-component error message fails the packet.
+        let Ok(PlayRequest::TestInstanceBlockAction(action)) = decode_body(
+            serverbound::TEST_INSTANCE_BLOCK_ACTION,
+            "00 00 00 00 00 00 00 00 63 00 00 00 00 00 00 00 00",
+        ) else {
+            panic!("测试实例方块包解码失败")
+        };
+        assert_eq!(action.action, TestInstanceAction::Init);
+        assert!(
+            decode_body(
+                serverbound::TEST_INSTANCE_BLOCK_ACTION,
+                "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 03 00 00 00 01",
+            )
+            .is_err()
+        );
+        assert!(
+            decode_body(
+                serverbound::TEST_INSTANCE_BLOCK_ACTION,
+                "00 00 00 00 00 00 00 00 00 01 02 41 21",
+            )
+            .is_err()
         );
     }
 

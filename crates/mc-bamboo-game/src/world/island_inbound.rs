@@ -287,6 +287,12 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
             levels,
             keep_jigsaws,
         } => crate::structure_editor::generate(region, player, pos, levels, keep_jigsaws),
+        PlayRequest::SetTestBlock { pos, mode, message } => {
+            crate::test_block_editor::on_set_test_block(region, player, pos, mode, message);
+        }
+        PlayRequest::TestInstanceBlockAction(action) => {
+            crate::test_block_editor::on_test_instance_action(region, player, *action);
+        }
         PlayRequest::SetCommandBlock {
             pos,
             command,

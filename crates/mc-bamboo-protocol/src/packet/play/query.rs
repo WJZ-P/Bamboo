@@ -57,6 +57,28 @@ impl ClientboundPacket for TagQuery<'_> {
     }
 }
 
+/// `ClientboundTestInstanceBlockStatus`：测试实例方块界面上的说明文字和可选的结构尺寸。
+///
+/// `ClientboundTestInstanceBlockStatus`: the description shown on the test instance block
+/// screen and an optional structure size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TestInstanceBlockStatus<'a> {
+    pub status: &'a Component,
+    pub size: Option<[i32; 3]>,
+}
+
+impl ClientboundPacket for TestInstanceBlockStatus<'_> {
+    const ID: i32 = clientbound::TEST_INSTANCE_BLOCK_STATUS;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        self.status.write(out);
+        write_bool(out, self.size.is_some());
+        for value in self.size.into_iter().flatten() {
+            write_varint(out, value);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mc_bamboo_nbt::Tag;
@@ -81,6 +103,30 @@ mod tests {
         }
         .write_body(&mut out);
         assert_eq!(out, [8, 0, 1, b'm', 0]);
+    }
+
+    #[test]
+    fn test_instance_status_is_a_component_and_an_optional_vec3i() {
+        let status = Component::text("s");
+        let mut out = Vec::new();
+        super::TestInstanceBlockStatus {
+            status: &status,
+            size: Some([1, 300, -1]),
+        }
+        .write_body(&mut out);
+        assert_eq!(
+            out,
+            [
+                8, 0, 1, b's', 1, 1, 0xac, 0x02, 0xff, 0xff, 0xff, 0xff, 0x0f
+            ]
+        );
+        let mut out = Vec::new();
+        super::TestInstanceBlockStatus {
+            status: &status,
+            size: None,
+        }
+        .write_body(&mut out);
+        assert_eq!(out, [8, 0, 1, b's', 0]);
     }
 
     #[test]

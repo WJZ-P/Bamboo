@@ -216,6 +216,7 @@ pub mod structure_spawn;
 mod structure_template;
 #[cfg(feature = "oracle-samples")]
 pub use structure_template::save_structure_sample;
+mod test_block_editor;
 mod tick_levels;
 mod village_spawn;
 mod wandering_trader_spawn;
