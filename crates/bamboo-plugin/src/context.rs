@@ -395,6 +395,12 @@ impl Api {
         let f = self.0.game_tick.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(out) })
     }
+    /// 在线程池执行任务。 / Execute a task on a background worker.
+    pub fn run_async(self, user: u64) -> Result<(), Status> {
+        let run = self.0.run_async.ok_or(Status::TOO_OLD)?;
+        result(unsafe { run(self.task(user)) })
+    }
+
     fn task(self, user: u64) -> abi::Task {
         abi::Task {
             call: Some(self.1.task),

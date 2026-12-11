@@ -361,6 +361,8 @@ impl Context for () {}
 pub(super) mod items;
 
 struct Active<'a> {
+    hooks: &'a HookTable,
+    world: bool,
     context: RefCell<&'a mut dyn Context>,
     items: RefCell<items::ItemCopies>,
     lease: Option<&'a Lease>,
@@ -386,8 +388,11 @@ pub(super) fn assert_callback_thread() {
 
 // 指针只在同步调用内安装，恢复守卫覆盖提前返回和展开；外部无法拿到该指针。
 // Installed only for the synchronous call; the guard restores it even on unwind.
-fn active<R>(f: impl FnOnce(Option<&Active<'_>>) -> R) -> R {
+fn frame<R>(f: impl FnOnce(Option<&Active<'_>>) -> R) -> R {
     ACTIVE.with(|slot| f(unsafe { slot.get().as_ref() }))
+}
+fn active<R>(f: impl FnOnce(Option<&Active<'_>>) -> R) -> R {
+    frame(|s| f(s.filter(|s| s.world)))
 }
 struct Restore(*const Active<'static>);
 impl Drop for Restore {
@@ -397,11 +402,11 @@ impl Drop for Restore {
 }
 
 pub(super) fn current() -> Option<(String, &'static str)> {
-    active(|s| s.map(|s| (s.plugin.id.clone(), s.callback)))
+    frame(|s| s.map(|s| (s.plugin.id.clone(), s.callback)))
 }
 
 pub(super) fn with_logger(write: impl FnOnce(&Plugin) -> Status) -> Option<Status> {
-    active(|s| {
+    frame(|s| {
         s.map(|s| {
             if s.lease.is_some_and(Lease::revoked) {
                 return Status::NO_CONTEXT;
@@ -430,7 +435,8 @@ const TASK: usize = SUGGESTION + 1;
 const RETIRED: usize = TASK + 1;
 const ENABLE: usize = RETIRED + 1;
 const DISABLE: usize = ENABLE + 1;
-pub(super) const CALLBACK_COUNT: usize = DISABLE + 1;
+const ASYNC: usize = DISABLE + 1;
+pub(super) const CALLBACK_COUNT: usize = ASYNC + 1;
 const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
@@ -486,6 +492,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "retired",
     "on_enable",
     "on_disable",
+    "async task",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
     p.active
@@ -532,6 +539,8 @@ impl HookTable {
             return Status::NO_CONTEXT;
         }
         let frame = Active {
+            hooks: self,
+            world: kind != ASYNC,
             context: RefCell::new(ctx),
             items: RefCell::default(),
             lease,
@@ -855,19 +864,50 @@ pub(super) unsafe extern "C" fn game_tick(o: *mut i64) -> Status {
     context(|c, _| unsafe { output(o, Ok(c.tick())) })
 }
 fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
-    context(|c, plugin| {
+    frame(|f| {
+        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+            return Status::NO_CONTEXT;
+        };
         if task.call.is_none() {
-            Status::INVALID
+            return Status::INVALID;
+        }
+        let pending = Scheduled {
+            plugin: f.index,
+            target,
+            delay: delay.max(1),
+            task,
+        };
+        if f.world {
+            context(|ctx, _| ctx.schedule(pending))
+        } else if matches!(target, Target::Global | Target::At(..) | Target::Player(_)) {
+            f.hooks.return_to_world(pending)
         } else {
-            c.schedule(Scheduled {
-                plugin,
-                target,
-                delay: delay.max(1),
-                task,
-            })
+            Status::NO_CONTEXT
         }
     })
 }
+
+pub(super) extern "C" fn run_async(task: abi::Task) -> Status {
+    frame(|f| {
+        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+            return Status::NO_CONTEXT;
+        };
+        let Some(call) = task.call else {
+            return Status::INVALID;
+        };
+        let hooks = f.hooks.clone();
+        let index = f.index;
+        f.hooks
+            .submit_async(move || {
+                hooks.callback(index, ASYNC, &mut (), None, || unsafe {
+                    call(0, task.user)
+                });
+            })
+            .err()
+            .unwrap_or(Status::OK)
+    })
+}
+
 pub(super) extern "C" fn request_teleport(
     player: Handle,
     location: abi::Location,

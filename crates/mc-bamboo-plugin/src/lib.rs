@@ -1,5 +1,6 @@
 //! 插件的发现、装载和生命周期。 / Native plugin discovery and lifecycle.
 mod command;
+mod executor;
 mod logging;
 mod manifest;
 mod noop;
@@ -198,6 +199,7 @@ static HOST: abi::HostTable = abi::HostTable {
     find_block: Some(runtime::find_block),
     block_name: Some(runtime::block_name),
     game_tick: Some(runtime::game_tick),
+    run_async: Some(runtime::run_async),
     run_global: Some(runtime::run_global),
     run_at: Some(runtime::run_at),
     run_on_player: Some(runtime::run_on_player),
@@ -372,6 +374,7 @@ impl Loader {
             .fold(0, |mask, listener| mask | (1u64 << listener.kind));
         Some(HookTable {
             frozen: Arc::new(Frozen {
+                executor: Default::default(),
                 offsets,
                 hook_mask,
                 plugins: self.plugins.into_boxed_slice(),
@@ -423,6 +426,7 @@ pub struct HookTable {
 }
 
 struct Frozen {
+    executor: executor::Executor,
     offsets: [usize; abi::EVENT_COUNT + 1],
     hook_mask: u64,
     plugins: Box<[Arc<Plugin>]>,
@@ -507,6 +511,7 @@ impl HookTable {
         {
             return;
         }
+        self.stop_workers();
         for (i, p) in self.frozen.plugins.iter().enumerate().rev() {
             if let Some(callback) = runtime::busy(p) {
                 tracing::warn!(

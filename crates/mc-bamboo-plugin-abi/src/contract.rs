@@ -1100,6 +1100,8 @@ macro_rules! records {
             ReleaseChunkTicketFn(ticket: Handle) -> Status);
         callback!(/// 统计当前借到的全服世界 / Count the exclusively borrowed world.
             WorldStatsFn(out: *mut WorldStats) -> Status);
+        callback!(/// 提交异步工作 / Schedule background work.
+            RunAsyncFn(task: Task) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1260,6 +1262,8 @@ macro_rules! records {
                 release_chunk_ticket: Option<ReleaseChunkTicketFn>,
                 /// 全服统计 / World counts.
                 world_stats: Option<WorldStatsFn>,
+                /// 异步执行 / Background execution.
+                run_async: Option<RunAsyncFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

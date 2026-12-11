@@ -2246,6 +2246,7 @@ name = "mc-bamboo-plugin"
 version = "0.0.0"
 dependencies = [
  "crc32fast",
+ "crossbeam-channel",
  "libloading",
  "mc-bamboo-data",
  "mc-bamboo-nbt",

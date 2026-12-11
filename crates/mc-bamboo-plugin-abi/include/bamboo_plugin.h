@@ -598,6 +598,7 @@ typedef struct BambooWorldStats {
 typedef BambooStatus (*BambooAcquireChunkTicketFn)(BambooHandle dim, int32_t chunk_x, int32_t chunk_z, BambooHandle * out);
 typedef BambooStatus (*BambooReleaseChunkTicketFn)(BambooHandle ticket);
 typedef BambooStatus (*BambooWorldStatsFn)(BambooWorldStats * out);
+typedef BambooStatus (*BambooRunAsyncFn)(BambooTask task);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -678,6 +679,7 @@ typedef struct BambooHostTable {
     BambooAcquireChunkTicketFn acquire_chunk_ticket;
     BambooReleaseChunkTicketFn release_chunk_ticket;
     BambooWorldStatsFn world_stats;
+    BambooRunAsyncFn run_async;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;
