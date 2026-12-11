@@ -1259,6 +1259,56 @@ fn home_dist_sqr(a: BlockPos, b: BlockPos) -> f64 {
 mod tests {
     use super::*;
 
+    /// `Leashable.tickLeash` 每刻 `whenLeashedTo(holder)` → `HappyGhast.notifyLeashHolder`：
+    /// 被拴的是船（`supportQuadLeash`）时 `leashHolderTime = 5`，快乐恶魂 `tick` 末尾递减并把
+    /// `IS_LEASH_HOLDER` 设成「还大于 0」；拴的是牛（不支持四点）时不设。
+    ///
+    /// `Leashable.tickLeash` calls `whenLeashedTo(holder)` → `HappyGhast.notifyLeashHolder`
+    /// every tick: a leashed boat (`supportQuadLeash`) sets `leashHolderTime = 5`, and the
+    /// happy ghast's `tick` tail counts down and sets `IS_LEASH_HOLDER` while it stays above
+    /// 0; a leashed cow (no quad support) sets nothing.
+    #[test]
+    fn a_leashed_boat_marks_the_happy_ghast_as_leash_holder() {
+        use crate::{
+            BlockTicks, World,
+            entity::{Entity, mob::leash},
+            testing::TestLevel,
+        };
+        let holder_flag = |boat: bool| {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut ghast = Entity::by_mob_type(MobType::HappyGhast, Vec3::new(0.5, 70.0, 0.5));
+            ghast.with_mob(|_, mob| mob.no_ai = true);
+            let ghast = world.spawn_entity(ghast);
+            let ghast_uuid = world.entity(ghast).expect("快乐恶魂").uuid;
+            let mut leashed = if boat {
+                Entity::boat(
+                    mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                    Vec3::new(2.5, 70.0, 0.5),
+                )
+            } else {
+                Entity::by_mob_type(MobType::Cow, Vec3::new(2.5, 70.0, 0.5))
+            };
+            leashed.with_leashable(|_, target| {
+                leash::set_leashed_to(target, ghast, leash::LeashDelayed::Entity(ghast_uuid))
+            });
+            world.spawn_entity(leashed);
+            let mut flags = Vec::new();
+            for _ in 0..3 {
+                world.tick_entities();
+                let ghast = world.entity(ghast).expect("快乐恶魂");
+                flags.push(ghast.kind.mob().expect("生物").happy_ghast.is_leash_holder);
+            }
+            flags
+        };
+        assert!(
+            holder_flag(true).iter().skip(1).all(|&flag| flag),
+            "拴船时标志一直亮着"
+        );
+        assert!(holder_flag(false).iter().all(|&flag| !flag), "拴牛时不亮");
+    }
+
     #[test]
     fn baby_dimensions_are_the_adult_scaled() {
         assert_eq!(dimensions(false), (4.0, 4.0, 2.6));
