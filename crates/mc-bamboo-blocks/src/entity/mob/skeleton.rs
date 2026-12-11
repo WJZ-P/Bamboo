@@ -82,16 +82,44 @@ impl BowGoal {
         }
     }
 
-    pub(crate) fn stop(&mut self, mob: &mut Mob) {
+    pub(crate) fn stop(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         mob.aggressive = false;
         self.see_time = 0;
         self.attack_time = -1;
-        self.stop_using(mob);
+        self.stop_using(me, mob, ctx);
     }
 
-    fn stop_using(&mut self, mob: &mut Mob) {
+    /// `stopUsingItem()`：之前在拉弓就对那把弓（`useItem`）`causeUseVibration(ITEM_INTERACT_FINISH)`。
+    /// 手里已经空了时那把弓在别处，按缺省组件算。
+    ///
+    /// `stopUsingItem()`: if a bow was being drawn, `causeUseVibration(ITEM_INTERACT_FINISH)`
+    /// on it (`useItem`). When the hand is already empty that bow is elsewhere and its
+    /// default components are used.
+    fn stop_using(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         self.draw_start = None;
+        let was_using = mob.using_item_flags & 1 != 0;
+        let hand = if mob.using_item_flags & 2 != 0 {
+            EquipmentSlot::OffHand
+        } else {
+            EquipmentSlot::MainHand
+        };
         mob.using_item_flags = 0;
+        if was_using {
+            let held = mob.equipment.get(hand);
+            let bow;
+            let used = if held.is_empty() {
+                bow = ItemStack::new(items::BOW, 1);
+                &bow
+            } else {
+                held
+            };
+            living::cause_use_vibration(
+                me,
+                ctx,
+                used,
+                crate::game_event::GameEvent::ItemInteractFinish,
+            );
+        }
     }
 
     /// RangedBowAttackGoal.tick：先更新视线与移动，再推进拉弓。
@@ -115,9 +143,9 @@ impl BowGoal {
 
         if let Some(start) = self.draw_start {
             if !visible && self.see_time < -60 {
-                self.stop_using(mob);
+                self.stop_using(me, mob, ctx);
             } else if visible && me.tick_count - start >= 20 {
-                self.stop_using(mob);
+                self.stop_using(me, mob, ctx);
                 shoot(me, mob, ctx, target, slot);
                 self.attack_time = self.interval;
             }
@@ -136,6 +164,12 @@ impl BowGoal {
                     mob.equipment.get(slot).clone(),
                 )]));
                 mob.using_item_flags = if slot == EquipmentSlot::OffHand { 3 } else { 1 };
+                living::cause_use_vibration(
+                    me,
+                    ctx,
+                    mob.equipment.get(slot),
+                    crate::game_event::GameEvent::ItemInteractStart,
+                );
             }
         }
     }
@@ -715,6 +749,99 @@ mod tests {
             }
             assert_eq!(shots, vec![21, 81]);
         });
+    }
+
+    /// `RangedBowAttackGoal`：拉弓的 `startUsingItem` 发 `ITEM_INTERACT_START`，射出前的
+    /// `stopUsingItem` 发 `ITEM_INTERACT_FINISH`，目标 `stop` 时没在拉弓就不发。普通难度下在
+    /// 第 1、61 刻开始拉弓，第 21、81 刻松手射箭。
+    ///
+    /// `RangedBowAttackGoal`: drawing (`startUsingItem`) emits `ITEM_INTERACT_START` and the
+    /// `stopUsingItem` before each shot emits `ITEM_INTERACT_FINISH`; stopping the goal while
+    /// not drawing emits nothing. On normal difficulty draws start on ticks 1 and 61 and the
+    /// shots leave on ticks 21 and 81.
+    #[test]
+    fn drawing_a_bow_emits_item_interact_start_and_finish() {
+        use crate::game_event::GameEvent;
+        let mut level = crate::testing::TestLevel::new();
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::default();
+        let mut shooter =
+            Entity::by_mob_type(super::super::MobType::Skeleton, Vec3::new(0.5, 64.0, 0.5));
+        let player = PlayerView {
+            main_arm_right: true,
+            fall_flying: false,
+            shoulder_left: None,
+            shoulder_right: None,
+            uid: 123,
+            yaw: 0.0,
+            pitch: 0.0,
+            uuid: None,
+            position: Vec3::new(10.5, 64.0, 0.5),
+            delta: Vec3::default(),
+            width: 0.6,
+            height: 1.8,
+            eye_height: 1.62,
+            health: 20.0,
+            look_direction: Vec3::default(),
+            gaze_disguise: false,
+            piglin_safe_armor: false,
+            alive: true,
+            spectator: false,
+            game_mode: 0,
+            mining_fatigue: None,
+            creative: false,
+            flying: false,
+            explosion_knockback_resistance: 0.0,
+            sneaking: false,
+            sprinting: false,
+            swimming: false,
+            invisible: false,
+            armor_cover: 0.0,
+            main_hand: 0,
+            off_hand: 0,
+            team: None,
+            combat: Default::default(),
+            effects: Default::default(),
+        };
+        let mut heard = Vec::new();
+        shooter.with_mob(|shooter, mob| {
+            mob.equipment
+                .set(EquipmentSlot::MainHand, ItemStack::new(items::BOW, 1));
+            let mut goal = BowGoal::new(2);
+            for tick in 1..=100 {
+                shooter.tick_count = tick;
+                mob.seen.clear();
+                {
+                    let mut world = World::new(&mut level, &mut ticks);
+                    let mut ctx = PreciseCtx::new(&mut world, shooter.id);
+                    goal.tick(shooter, mob, &mut ctx, CombatTarget::player(player, true));
+                    if tick == 100 {
+                        goal.stop(shooter, mob, &mut ctx);
+                    }
+                }
+                heard.extend(
+                    level
+                        .take_game_event_log()
+                        .into_iter()
+                        .filter(|(event, _, _)| {
+                            matches!(
+                                event,
+                                GameEvent::ItemInteractStart | GameEvent::ItemInteractFinish
+                            )
+                        })
+                        .map(|(event, _, _)| (tick, event)),
+                );
+            }
+        });
+        assert_eq!(
+            heard,
+            vec![
+                (1, GameEvent::ItemInteractStart),
+                (21, GameEvent::ItemInteractFinish),
+                (61, GameEvent::ItemInteractStart),
+                (81, GameEvent::ItemInteractFinish),
+            ]
+        );
     }
 
     #[test]

@@ -3959,6 +3959,64 @@ mod water_breathing_tests {
 }
 
 #[cfg(test)]
+mod death_use_tests {
+    use super::die;
+    use crate::{
+        entity::{
+            Entity,
+            ctx::PreciseCtx,
+            mob::{DamageKind, DamageSource, Mob, MobType},
+        },
+        game_event::GameEvent,
+    };
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+    /// `LivingEntity.die` 的 `stopUsingItem()`：拉着弓死去的骷髅先发 `ITEM_INTERACT_FINISH`
+    /// 再发 `ENTITY_DIE`，使用位清掉；没在用的骷髅只发 `ENTITY_DIE`。
+    ///
+    /// `stopUsingItem()` in `LivingEntity.die`: a skeleton dying mid-draw emits
+    /// `ITEM_INTERACT_FINISH` ahead of `ENTITY_DIE` and clears the using bit; an idle one
+    /// only emits `ENTITY_DIE`.
+    #[test]
+    fn dying_while_drawing_a_bow_stops_using_it() {
+        for drawing in [true, false] {
+            let mut level = crate::testing::TestLevel::new();
+            level.enable_game_event_log();
+            let mut ticks = crate::BlockTicks::default();
+            let mut me = Entity::by_mob_type(MobType::Skeleton, Vec3::new(0.5, 64.0, 0.5));
+            let mut mob = Mob::new(MobType::Skeleton);
+            mob.equipment
+                .set(EquipmentSlot::MainHand, ItemStack::new(items::BOW, 1));
+            mob.using_item_flags = u8::from(drawing);
+            {
+                let mut world = crate::World::new(&mut level, &mut ticks);
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                die(
+                    &mut me,
+                    &mut mob,
+                    &mut ctx,
+                    DamageSource::environment(DamageKind::Generic),
+                );
+            }
+            let events: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .map(|(event, _, _)| event)
+                .collect();
+            let expected = if drawing {
+                vec![GameEvent::ItemInteractFinish, GameEvent::EntityDie]
+            } else {
+                vec![GameEvent::EntityDie]
+            };
+            assert_eq!(events, expected, "drawing {drawing}");
+            assert_eq!(mob.using_item_flags & 1, 0);
+        }
+    }
+}
+
+#[cfg(test)]
 mod collision_rule_tests {
     use super::collision_allows;
 
@@ -5104,6 +5162,23 @@ fn actually_hurt(
     own_game_event(me, ctx, crate::game_event::GameEvent::EntityDamage);
 }
 
+/// `ItemStack.causeUseVibration(this, event)`：栈带 `use_effects` 且 `interact_vibrations`
+/// 为真（空栈读不到组件）时，以生物自己为源发 `ITEM_INTERACT_START` / `FINISH`。
+///
+/// `ItemStack.causeUseVibration(this, event)`: with `use_effects` and `interact_vibrations`
+/// set (an empty stack has no components), emit `ITEM_INTERACT_START` / `FINISH` from the
+/// mob itself.
+pub(crate) fn cause_use_vibration(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    stack: &mc_bamboo_protocol::item::ItemStack,
+    event: crate::game_event::GameEvent,
+) {
+    if crate::world::use_vibrations(stack) {
+        own_game_event(me, ctx, event);
+    }
+}
+
 /// `Entity.gameEvent(event)`：来源是自己、在自己当前的位置。
 ///
 /// `Entity.gameEvent(event)`: from this entity at its current position.
@@ -5699,6 +5774,7 @@ pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, sourc
         source.attacker_type == Some(mc_bamboo_data::registries::entity_type::WITHER);
     let rose_pos = me.block_position();
     award_kill_score(me, mob, ctx, &source);
+    stop_using_on_death(me, mob, ctx);
     die_impl(me, mob, ctx, source);
     // `LivingEntity.createWitherRose(getKillCredit())`：击杀者是凋灵 Boss 时，
     // 在掉落之后于脚下生成凋灵玫瑰。
@@ -5707,6 +5783,36 @@ pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, sourc
     // wither boss, grow a wither rose at the feet after the drops.
     if killed_by_wither {
         ctx.emit(Command::CreateWitherRose { pos: rose_pos }, me);
+    }
+}
+
+/// `LivingEntity.die` 在记分之后、`dead = true` 之前的 `stopUsingItem()`：正在用的东西停下，
+/// 对它 `causeUseVibration(ITEM_INTERACT_FINISH)`；弩的装填、商人喝药和举矛一并清掉，死了的
+/// 生物不再接着用。
+///
+/// The `stopUsingItem()` in `LivingEntity.die`, after the kill score and before
+/// `dead = true`: the item in use stops with `causeUseVibration(ITEM_INTERACT_FINISH)`, and
+/// crossbow loading, a trader's drink and a raised spear are cleared so a dead mob does not
+/// keep using them.
+fn stop_using_on_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    if mob.using_item_flags & 1 == 0 {
+        return;
+    }
+    if mob.spear_charge.is_some() {
+        super::spear::stop_using(me, mob, ctx);
+        return;
+    }
+    let hand = if mob.using_item_flags & 2 != 0 {
+        mc_bamboo_protocol::packet::play::EquipmentSlot::OffHand
+    } else {
+        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand
+    };
+    mob.using_item_flags &= !1;
+    mob.crossbow.remaining = 0;
+    mob.wandering_trader.drink = super::wandering_trader::Drink::None;
+    let held = mob.equipment.get(hand);
+    if crate::world::use_vibrations(held) {
+        own_game_event(me, ctx, crate::game_event::GameEvent::ItemInteractFinish);
     }
 }
 

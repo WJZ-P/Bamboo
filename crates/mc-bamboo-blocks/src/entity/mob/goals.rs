@@ -3793,7 +3793,25 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         // the main-hand item.
         Goal::DrownedTridentAttack { .. } => {
             mob.aggressive = true;
-            mob.using_item_flags |= 1;
+            // `startUsingItem(MAIN_HAND)`：主手空着或已经在用就什么也不改，否则发
+            // `ITEM_INTERACT_START`。
+            // `startUsingItem(MAIN_HAND)` does nothing with an empty main hand or an item
+            // already in use; otherwise it emits `ITEM_INTERACT_START`.
+            if mob.using_item_flags & 1 == 0
+                && !mob
+                    .equipment
+                    .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
+                    .is_empty()
+            {
+                mob.using_item_flags |= 1;
+                living::cause_use_vibration(
+                    me,
+                    ctx,
+                    mob.equipment
+                        .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand),
+                    crate::game_event::GameEvent::ItemInteractStart,
+                );
+            }
         }
         Goal::Panic { speed, target, .. } => {
             let nav = living::nav_mob(me, mob, ctx.blocks());
@@ -4171,7 +4189,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::SilverfishMergeWithStone { .. } => mob.navigation.stop(),
         Goal::EndermanGaze(goal) => goal.stop(me, mob),
         Goal::EndermanFreeze | Goal::EndermanBlock { .. } => {}
-        Goal::Bow(bow) => bow.stop(mob),
+        Goal::Bow(bow) => bow.stop(me, mob, ctx),
         Goal::Breed {
             partner, love_time, ..
         } => {
@@ -4342,7 +4360,30 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             *see_time = 0;
             *attack_time = -1;
             mob.aggressive = false;
+            let was_using = mob.using_item_flags & 1 != 0;
             mob.using_item_flags &= !1;
+            if was_using {
+                // `useItem` 是开始时那把三叉戟；手里已经空了就按缺省组件算。
+                // `useItem` is the trident from the start; with an empty hand use its
+                // default components.
+                let held = mob
+                    .equipment
+                    .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
+                let trident;
+                let used = if held.is_empty() {
+                    trident =
+                        mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::TRIDENT, 1);
+                    &trident
+                } else {
+                    held
+                };
+                living::cause_use_vibration(
+                    me,
+                    ctx,
+                    used,
+                    crate::game_event::GameEvent::ItemInteractFinish,
+                );
+            }
         }
         Goal::NearestAttackableTarget { found, .. } => {
             super::enderman::set_target(me, mob, None);
@@ -7515,6 +7556,61 @@ mod tests {
         },
         testing::TestLevel,
     };
+
+    /// `DrownedTridentAttackGoal`：`start` 的 `startUsingItem(MAIN_HAND)` 对三叉戟发
+    /// `ITEM_INTERACT_START`（空手什么也不发、也不进使用状态），`stop` 的 `stopUsingItem` 发
+    /// `ITEM_INTERACT_FINISH`。
+    ///
+    /// `DrownedTridentAttackGoal`: `start`'s `startUsingItem(MAIN_HAND)` emits
+    /// `ITEM_INTERACT_START` for the trident (an empty hand emits nothing and does not start
+    /// using), and `stop`'s `stopUsingItem` emits `ITEM_INTERACT_FINISH`.
+    #[test]
+    fn the_drowned_trident_goal_emits_item_interact_start_and_finish() {
+        use crate::game_event::GameEvent;
+        use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+        for held in [mc_bamboo_data::items::TRIDENT, mc_bamboo_data::items::AIR] {
+            let mut level = TestLevel::new();
+            level.enable_game_event_log();
+            let mut ticks = BlockTicks::default();
+            let mut me = Entity::by_mob_type(MobType::Drowned, Vec3::new(0.5, 64.0, 0.5));
+            let mut mob = Mob::new(MobType::Drowned);
+            mob.equipment
+                .set(EquipmentSlot::MainHand, ItemStack::new(held, 1));
+            let mut goal = Goal::DrownedTridentAttack {
+                target: None,
+                attack_time: -1,
+                see_time: 0,
+            };
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                start_goal(&mut goal, &mut me, &mut mob, &mut ctx);
+            }
+            let started: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .map(|(event, _, _)| event)
+                .collect();
+            assert_eq!(mob.using_item_flags & 1, u8::from(held != 0), "{held}");
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                stop_goal(&mut goal, &mut me, &mut mob, &mut ctx);
+            }
+            let stopped: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .map(|(event, _, _)| event)
+                .collect();
+            if held == mc_bamboo_data::items::TRIDENT {
+                assert_eq!(started, vec![GameEvent::ItemInteractStart]);
+                assert_eq!(stopped, vec![GameEvent::ItemInteractFinish]);
+            } else {
+                assert!(started.is_empty(), "{started:?}");
+                assert!(stopped.is_empty(), "{stopped:?}");
+            }
+        }
+    }
 
     /// 官方 `TargetingConditions.forCombat()` 经 `canBeSeenAsEnemy()` 排除创造玩家；
     /// `forNonCombat()`（LookAtPlayer / Tempt）不排除。

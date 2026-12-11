@@ -689,7 +689,7 @@ impl RaiderGoal {
                     mob.aggressive = true;
                 }
             }
-            Self::Crossbow(goal) => goal.stop(mob),
+            Self::Crossbow(goal) => goal.stop(me, mob, ctx),
             Self::LookAtMob { look_at, .. } => *look_at = None,
             Self::ObtainBanner { path, .. } => {
                 *path = None;

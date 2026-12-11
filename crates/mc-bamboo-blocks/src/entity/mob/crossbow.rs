@@ -102,27 +102,59 @@ const fn used_hand(mob: &Mob) -> EquipmentSlot {
     }
 }
 
-/// `LivingEntity.startUsingItem(hand)`。
-pub(super) fn start_using(mob: &mut Mob, hand: EquipmentSlot) {
+/// `LivingEntity.startUsingItem(hand)`：最后 `causeUseVibration(ITEM_INTERACT_START)`。
+///
+/// `LivingEntity.startUsingItem(hand)`, ending with `causeUseVibration(ITEM_INTERACT_START)`.
+pub(super) fn start_using(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    hand: EquipmentSlot,
+) {
     if mob.equipment.get(hand).is_empty() || is_using(mob) {
         return;
     }
     mob.crossbow.remaining = USE_DURATION;
+    let stack = mob.equipment.get(hand).clone();
     // `updatePlayersWithNewEquipment`：开始用的时候把这只手的物品再发一遍。
     // `updatePlayersWithNewEquipment`: the hand's item is sent again when use starts.
-    mob.events.push(MobEvent::Equipment(vec![(
-        hand,
-        mob.equipment.get(hand).clone(),
-    )]));
+    mob.events
+        .push(MobEvent::Equipment(vec![(hand, stack.clone())]));
     mob.using_item_flags = if hand == EquipmentSlot::OffHand { 3 } else { 1 };
+    living::cause_use_vibration(
+        me,
+        ctx,
+        &stack,
+        crate::game_event::GameEvent::ItemInteractStart,
+    );
 }
 
-/// `LivingEntity.stopUsingItem()`：只清「正在用」那一位，副手位留着。
+/// `LivingEntity.stopUsingItem()`：只清「正在用」那一位，副手位留着；之前在用就对用着的那把
+/// 弩 `causeUseVibration(ITEM_INTERACT_FINISH)`。手里已经换掉时那把弩在别处，按缺省组件算。
 ///
-/// `LivingEntity.stopUsingItem()`: clears the using bit only; the off-hand bit stays.
-pub(crate) fn stop_using(mob: &mut Mob) {
+/// `LivingEntity.stopUsingItem()`: clears the using bit only, the off-hand bit stays; if it
+/// was in use, `causeUseVibration(ITEM_INTERACT_FINISH)` on the crossbow in use. When the
+/// hand already changed that crossbow is elsewhere and its default components are used.
+pub(crate) fn stop_using(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    let was_using = is_using(mob);
+    let used = was_using.then(|| {
+        let held = mob.equipment.get(used_hand(mob));
+        if held.item == items::CROSSBOW {
+            held.clone()
+        } else {
+            ItemStack::new(items::CROSSBOW, 1)
+        }
+    });
     mob.using_item_flags &= !1;
     mob.crossbow.remaining = 0;
+    if let Some(used) = used {
+        living::cause_use_vibration(
+            me,
+            ctx,
+            &used,
+            crate::game_event::GameEvent::ItemInteractFinish,
+        );
+    }
 }
 
 /// `LivingEntity.getUseItem()`：在用时是那只手里的东西，否则空。
@@ -177,14 +209,14 @@ fn charged_projectiles(stack: &ItemStack) -> Vec<ItemStackTemplate> {
 ///
 /// `LivingEntity.updatingUsingItem`, each tick ahead of `aiStep`. Stops when the hand no
 /// longer holds the crossbow.
-pub(super) fn use_tick(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if !is_using(mob) {
         return;
     }
     if mob.equipment.get(used_hand(mob)).item == items::CROSSBOW {
         update_using(me, mob, ctx);
     } else {
-        stop_using(mob);
+        stop_using(me, mob, ctx);
     }
 }
 
@@ -313,11 +345,11 @@ fn load_projectiles(mob: &mut Mob, hand: EquipmentSlot) -> bool {
 ///
 /// `LivingEntity.releaseUsingItem()`: a crossbow is `useOnRelease`, so releasing runs
 /// `updatingUsingItem` once more (exactly 100%, which loads it) before `stopUsingItem`.
-pub(super) fn release_using(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+pub(super) fn release_using(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if is_using(mob) && mob.equipment.get(used_hand(mob)).item == items::CROSSBOW {
         use_tick(me, mob, ctx);
     }
-    stop_using(mob);
+    stop_using(me, mob, ctx);
 }
 
 impl CrossbowAttack {
@@ -348,12 +380,12 @@ impl CrossbowAttack {
     /// The state machine and attack delay stay. Vanilla's final
     /// `getUseItem().set(CHARGED_PROJECTILES, EMPTY)` runs after `stopUsingItem`, when
     /// `getUseItem()` is already the empty stack, so it changes nothing.
-    pub(super) fn stop(&mut self, mob: &mut Mob) {
+    pub(super) fn stop(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         mob.aggressive = false;
         mob.set_attack_target(None);
         self.see_time = 0;
         if is_using(mob) {
-            stop_using(mob);
+            stop_using(me, mob, ctx);
             mob.crossbow.charging = false;
         }
     }
@@ -401,7 +433,8 @@ impl CrossbowAttack {
         match self.state {
             CrossbowState::Uncharged => {
                 if !needs_to_move {
-                    start_using(mob, weapon_hand(mob));
+                    let hand = weapon_hand(mob);
+                    start_using(me, mob, ctx, hand);
                     self.state = CrossbowState::Charging;
                     mob.crossbow.charging = true;
                 }
@@ -791,18 +824,54 @@ mod tests {
         assert_eq!((charged[0].item, charged[0].count), (items::ARROW, 1));
     }
 
-    /// 开始和停止使用只动「正在用」那一位和剩余刻数。
+    /// 在测试世界里跑 `f`，交回这段时间里记下的游戏事件名。
     ///
-    /// Starting and stopping only touch the using bit and the remaining ticks.
+    /// Run `f` inside a test world and return the game events it recorded.
+    fn with_ctx(
+        me: &mut Entity,
+        mob: &mut Mob,
+        f: impl FnOnce(&mut Entity, &mut Mob, &mut dyn EntityCtx),
+    ) -> Vec<crate::game_event::GameEvent> {
+        let mut level = crate::testing::TestLevel::new();
+        level.enable_game_event_log();
+        let mut ticks = crate::BlockTicks::new();
+        {
+            let mut world = crate::World::new(&mut level, &mut ticks);
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+            f(me, mob, &mut ctx);
+        }
+        level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, _)| event)
+            .collect()
+    }
+
+    /// 开始和停止使用只动「正在用」那一位和剩余刻数，各发一次 `causeUseVibration`：
+    /// `ITEM_INTERACT_START`、`ITEM_INTERACT_FINISH`；已经在用时再开始、没在用时再停都不发。
+    ///
+    /// Starting and stopping only touch the using bit and the remaining ticks and call
+    /// `causeUseVibration` once each (`ITEM_INTERACT_START`, `ITEM_INTERACT_FINISH`);
+    /// starting again while in use and stopping while idle emit nothing.
     #[test]
     fn use_state_tracks_the_flags() {
+        use crate::game_event::GameEvent;
         let mut mob = pillager_with_crossbow();
-        start_using(&mut mob, EquipmentSlot::MainHand);
+        let mut me = Entity::by_mob_type(MobType::Pillager, Default::default());
+        let started = with_ctx(&mut me, &mut mob, |me, mob, ctx| {
+            start_using(me, mob, ctx, EquipmentSlot::MainHand);
+            start_using(me, mob, ctx, EquipmentSlot::MainHand);
+        });
+        assert_eq!(started, vec![GameEvent::ItemInteractStart]);
         assert!(is_using(&mob));
         assert_eq!(ticks_using(&mob), 0);
         mob.crossbow.remaining -= 7;
         assert_eq!(ticks_using(&mob), 7);
-        stop_using(&mut mob);
+        let stopped = with_ctx(&mut me, &mut mob, |me, mob, ctx| {
+            stop_using(me, mob, ctx);
+            stop_using(me, mob, ctx);
+        });
+        assert_eq!(stopped, vec![GameEvent::ItemInteractFinish]);
         assert!(!is_using(&mob));
         assert_eq!(ticks_using(&mob), 0);
     }

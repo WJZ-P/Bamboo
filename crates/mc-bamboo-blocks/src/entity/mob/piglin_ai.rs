@@ -787,7 +787,7 @@ impl Behavior {
             // crossbow. Vanilla's final `getUseItem().set(CHARGED_PROJECTILES, EMPTY)`
             // runs after `stopUsingItem`, on the empty use item, and changes nothing.
             if crossbow::is_using(cx.mob) {
-                crossbow::stop_using(cx.mob);
+                crossbow::stop_using(cx.me, cx.mob, cx.ctx);
             }
             if crossbow::is_holding(cx.mob) {
                 cx.mob.crossbow.charging = false;
@@ -1622,7 +1622,8 @@ fn crossbow_tick(state: &mut CrossbowState, cx: &mut Cx) {
         .set(LookTarget, MemoryValue::Look(entity_tracker(target, true)));
     match state.stage {
         CrossbowStage::Uncharged => {
-            crossbow::start_using(cx.mob, crossbow::weapon_hand(cx.mob));
+            let hand = crossbow::weapon_hand(cx.mob);
+            crossbow::start_using(cx.me, cx.mob, cx.ctx, hand);
             state.stage = CrossbowStage::Charging;
             cx.mob.crossbow.charging = true;
         }
@@ -1632,7 +1633,7 @@ fn crossbow_tick(state: &mut CrossbowState, cx: &mut Cx) {
             }
             let weapon = crossbow::use_item(cx.mob);
             if crossbow::ticks_using(cx.mob) >= crossbow::charge_duration(&weapon) {
-                crossbow::release_using(cx.me, cx.mob, &*cx.ctx);
+                crossbow::release_using(cx.me, cx.mob, cx.ctx);
                 state.stage = CrossbowStage::Charged;
                 state.attack_delay = 20 + cx.me.random.next_int_bounded(20);
                 cx.mob.crossbow.charging = false;
