@@ -1,0 +1,5 @@
+id = "hello_plugin"
+name = "Hello Plugin"
+version = "0.1.0"
+abi = 0
+description = "A plugin with a chat listener and a greeting command"
