@@ -1611,6 +1611,19 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         me.removed = true;
     } else if accepted {
         play_hit_sound(me, world);
+        // `AbstractArrow.onHitEntity`：活体目标、箭不穿透时 `setArrowCount(getArrowCount() + 1)`，
+        // 在 `doKnockback` 之前。末影龙的分体不是活体。
+        // `AbstractArrow.onHitEntity`: a living target hit by a non-piercing arrow gets
+        // `setArrowCount(getArrowCount() + 1)` before `doKnockback`. Dragon parts are not living.
+        if !arrow_pierces(me) {
+            if hit.player {
+                world.level_mut().stick_arrow_in_player_now(hit.uid);
+            } else if !world.is_dragon_part(hit.uid) {
+                world.with_entity_mut(hit.uid, &mut |entity| {
+                    entity.with_mob(|_, victim| victim.arrows.add());
+                });
+            }
+        }
         // 官方 `LivingEntity` 目标上的 `doKnockback` 和 `doPostHurtEffects` 都在
         // 受伤成功之后；玩家目标只做药水效果（玩家击退不走实体推力）。
         //
@@ -2946,6 +2959,50 @@ mod tests {
             "冲击附魔把目标沿箭的方向推出去，got {:?}",
             entity.delta
         );
+    }
+
+    /// `AbstractArrow.onHitEntity`：不穿透的箭射中活体后 `setArrowCount(+1)`，穿透箭不加；
+    /// `LivingEntity.tick` 按 `20 * (30 - 数量)` 刻掉一个（一支箭 580 刻）。
+    ///
+    /// `AbstractArrow.onHitEntity`: a non-piercing arrow adds one to the target's arrow count, a
+    /// piercing one does not; `LivingEntity.tick` drops one every `20 * (30 - count)` ticks
+    /// (580 for a single arrow).
+    #[test]
+    fn a_non_piercing_arrow_sticks_in_its_living_target() {
+        use crate::entity::mob::MobType;
+        for pierce in [0_i8, 1] {
+            let mut level = crate::testing::TestLevel::new();
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut target = Entity::by_mob_type(MobType::Cow, Vec3::new(3.0, 64.0, 0.5));
+            target.with_mob(|_, mob| mob.no_ai = true);
+            let target = world.spawn_entity(target);
+            let mut arrow = Entity::arrow(Vec3::new(0.5, 65.0, 0.5));
+            if let EntityKind::Arrow(data) = &mut arrow.kind {
+                data.pierce = pierce;
+                data.base_damage = 0.5;
+            }
+            arrow.shoot_arrow(Vec3::new(1.0, 0.0, 0.0), 6.0, 0.0);
+            world.spawn_entity(arrow);
+            world.tick_entities();
+            let cow = world.entity(target).unwrap();
+            let mob = cow.kind.mob().unwrap();
+            assert!(mob.health < 10.0, "pierce={pierce}: 射中了");
+            assert_eq!(
+                mob.arrows.count,
+                i32::from(pierce == 0),
+                "pierce={pierce}: 只有不穿透的箭插在身上"
+            );
+            if pierce == 0 {
+                let mut arrows = mob.arrows;
+                for _ in 0..579 {
+                    arrows.tick();
+                }
+                assert_eq!(arrows.count, 1, "第 579 刻还在");
+                arrows.tick();
+                assert_eq!(arrows.count, 0, "第 580 刻掉了");
+            }
+        }
     }
 
     fn enchantment_id(name: &str) -> i32 {

@@ -1756,6 +1756,9 @@ impl<'a> KindData<'a> {
                 } else {
                     mob_non_default_data(mob)
                 };
+                if mob.arrow_count > 0 {
+                    data.push(EntityData::ArrowCount(mob.arrow_count));
+                }
                 if mob.stinger_count > 0 {
                     data.push(EntityData::StingerCount(mob.stinger_count));
                 }
@@ -2511,6 +2514,7 @@ fn default_data_for_type(
             9 => EntityData::Health(1.0),
             10 => EntityData::EffectParticles(Vec::new()),
             11 => EntityData::EffectAmbience(false),
+            12 => EntityData::ArrowCount(0),
             13 => EntityData::StingerCount(0),
             14 => EntityData::SleepingPos(None),
             15 => EntityData::MobFlags(0),

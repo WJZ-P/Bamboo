@@ -2202,6 +2202,11 @@ impl Level for Recording<'_> {
         self.level.sting_player_now(target);
     }
 
+    fn stick_arrow_in_player_now(&mut self, target: EntityUid) {
+        self.note_entities(54);
+        self.level.stick_arrow_in_player_now(target);
+    }
+
     fn warden_attack_now(
         &mut self,
         uid: i32,

@@ -1931,6 +1931,37 @@ fn changed_client_information_reaches_the_viewers_and_the_player_itself() {
     assert!(!server.player(&bob).sync.metadata_dirty);
 }
 
+/// 箭插在玩家身上：`DATA_ARROW_COUNT_ID`（index 12，INT）随下一轮元数据发给观看者和本人。
+///
+/// An arrow stuck in a player: `DATA_ARROW_COUNT_ID` (index 12, INT) goes to the viewers and
+/// the player in the next metadata round.
+#[test]
+fn a_stuck_arrow_reaches_the_viewers_and_the_player_itself() {
+    let (mut server, alice, bob) = two_players();
+    for receiver in [&alice, &bob] {
+        receiver.take_frames();
+    }
+
+    server
+        .world
+        .islands
+        .region
+        .players
+        .get_mut(&bob.id)
+        .expect("鲍勃在主岛上")
+        .arrows
+        .add();
+    server.tick();
+
+    let id = bob.id.0 as u8;
+    for receiver in [&alice, &bob] {
+        let frames = receiver.take_frames();
+        let data = frames_with_id(&frames, clientbound::SET_ENTITY_DATA);
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].body, [id, 0x0c, 0x01, 0x01, 0xff]);
+    }
+}
+
 #[test]
 fn new_viewer_gets_the_metadata_set_before_it_arrived() {
     let mut server = Harness::new(8);

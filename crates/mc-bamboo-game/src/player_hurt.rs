@@ -91,6 +91,7 @@ fn tick_inner(region: &mut Region, defer_food: fn(&Player) -> bool) -> Vec<Playe
     let mut starve = Vec::new();
     let mut deferred = Vec::new();
     for (id, player) in &mut region.players {
+        player.arrows.tick();
         player.stingers.tick();
         player.entity_ticks = player.entity_ticks.wrapping_add(1);
         // 官方 `ServerPlayer.tick` 在死亡后仍递减 damageCooldownTime，
