@@ -171,11 +171,56 @@ fn apply_effect(parts: &mut HurtParts<'_>, id: PlayerId, effect: &ConsumeEffect)
                 }
             }
         }
-        // 自定义 `death_protection` 里的放音效和随机传送：受伤链路拿不到声音种子源和区块，
-        // 原版图腾也不用，这里不做。
-        // Sounds and random teleports in a custom `death_protection`: the hurt path has no
-        // sound seed source or chunks, and the vanilla totem uses neither, so they are skipped.
-        ConsumeEffect::PlaySound { .. } | ConsumeEffect::TeleportRandomly { .. } => {}
+        ConsumeEffect::PlaySound { sound } => {
+            crate::player_consume::play_consume_sound(
+                parts.players,
+                parts.links,
+                parts.sound_seeds,
+                id,
+                sound,
+            );
+        }
+        // 受伤借用拿不到区块：排进区域队列，借用交回后再找落点（[`land_teleports`]）。
+        // The hurt borrow has no chunks: queue on the region and find the landing once the
+        // borrow is back ([`land_teleports`]).
+        ConsumeEffect::TeleportRandomly {
+            diameter,
+            directional_particles,
+        } => {
+            if let Some(queue) = parts.totem_teleports.as_deref_mut() {
+                queue.push((id, *diameter, *directional_particles));
+            }
+        }
+    }
+}
+
+/// 落地排队的图腾随机传送（[`crate::region::Region::pending_totem_teleports`]）。
+/// `random` 是受伤链路给这名玩家用的随机源副本时，先把它放回玩家身上再传送、传送后写回副本，
+/// 调用方事后照常把副本写回玩家。
+///
+/// Land the queued totem random teleports
+/// ([`crate::region::Region::pending_totem_teleports`]). When `random` is the hurt path's
+/// copy of this player's random, put it on the player before teleporting and write it back
+/// to the copy afterwards; the caller writes the copy back to the player as usual.
+pub(crate) fn land_teleports(
+    region: &mut crate::region::Region,
+    mut random: Option<(PlayerId, &mut Option<mc_bamboo_blocks::entity::JavaRandom>)>,
+) {
+    if region.pending_totem_teleports.is_empty() {
+        return;
+    }
+    for (id, diameter, directional) in std::mem::take(&mut region.pending_totem_teleports) {
+        let copy = random
+            .as_mut()
+            .filter(|(owner, _)| *owner == id)
+            .and_then(|(_, copy)| copy.as_mut());
+        if let (Some(state), Some(player)) = (copy.as_deref(), region.players.get_mut(&id)) {
+            player.random = *state;
+        }
+        crate::player_consume::teleport_randomly(region, id, diameter, directional);
+        if let (Some(state), Some(player)) = (copy, region.players.get(&id)) {
+            *state = player.random;
+        }
     }
 }
 
@@ -306,6 +351,170 @@ mod tests {
                 .iter()
                 .any(|event| event.trigger == "minecraft:effects_changed")
         );
+    }
+
+    /// 带 `death_protection` 消耗效果列表的木棍。
+    ///
+    /// A stick carrying a `death_protection` consume effect list.
+    fn charm(effects: Vec<mc_bamboo_protocol::components::value::ConsumeEffect>) -> ItemStack {
+        use mc_bamboo_data::registries::data_component_type as kinds;
+        use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            kinds::DEATH_PROTECTION,
+            PatchEntry::Set(ComponentValue::DeathProtection(effects)),
+        );
+        let (added, removed) = patch.to_opaque();
+        ItemStack {
+            added,
+            removed,
+            ..ItemStack::new(items::STICK, 1)
+        }
+    }
+
+    /// 平地上的一名玩家，脚下一片石头，玩家随机源固定成 42。
+    ///
+    /// A player on flat ground with stone underfoot and the player random seeded with 42.
+    fn on_floor(held: ItemStack) -> (Region, PlayerId) {
+        let (mut region, id) = region_with(2.0, crate::inventory::OFF_HAND, held);
+        region.use_infinite_flat_chunks();
+        for x in -10..=10 {
+            for z in -10..=10 {
+                region.chunks.set_block(
+                    mc_bamboo_core::BlockPos::new(x, 63, z),
+                    mc_bamboo_data::blocks::STONE,
+                );
+            }
+        }
+        crate::player_move::place_player(&mut region, id, Vec3::new(0.5, 64.0, 0.5));
+        region.players.get_mut(&id).unwrap().random = mc_bamboo_blocks::entity::JavaRandom::new(42);
+        (region, id)
+    }
+
+    /// 自定义 `death_protection` 的 `play_sound`：在玩家方块中心放内联音效，种子从
+    /// `soundSeedGenerator` 取，本人也收到。
+    ///
+    /// A custom `death_protection` `play_sound`: the inline sound at the centre of the
+    /// player's block, seeded from `soundSeedGenerator`, heard by the player too.
+    #[test]
+    fn a_custom_death_protection_plays_its_sound() {
+        use mc_bamboo_protocol::{
+            codec::Reader,
+            components::{cursor::Holder, value::ConsumeEffect, value::SoundEvent},
+        };
+        let (mut region, id) = on_floor(charm(vec![ConsumeEffect::PlaySound {
+            sound: Holder::Inline(SoundEvent {
+                location: "custom:saved".to_owned(),
+                fixed_range: Some(8.0),
+            }),
+        }]));
+        crate::player_move::place_player(&mut region, id, Vec3::new(3.25, 64.0, -1.75));
+        let sink = crate::command::test_support::Sink::default();
+        region.links.add(id, Box::new(sink.clone()));
+        sink.take_frames();
+        assert!(hit(&mut region, id, zombie_hit(), 5.0));
+        assert!(!region.players[&id].dead);
+        region.links.flush();
+        let sounds: Vec<_> = sink
+            .take_frames()
+            .into_iter()
+            .filter(|(packet, _)| *packet == mc_bamboo_data::packets::play::clientbound::SOUND)
+            .filter_map(|(_, body)| {
+                let mut reader = Reader::new(&body);
+                // 内联音效：先写 0，再写标识符和可选的固定范围。
+                // An inline sound: 0, then the identifier and the optional fixed range.
+                (reader.varint().ok()? == 0).then_some(())?;
+                let location = reader.string(32767).ok()?.to_owned();
+                let range = reader.bool().ok()?.then(|| reader.f32().ok()).flatten();
+                let source = reader.varint().ok()?;
+                let xyz = [reader.i32().ok()?, reader.i32().ok()?, reader.i32().ok()?];
+                Some((location, range, source, xyz))
+            })
+            .collect();
+        assert_eq!(
+            sounds,
+            vec![(
+                "custom:saved".to_owned(),
+                Some(8.0),
+                i32::from(mc_bamboo_data::sounds::PLAYERS.id()),
+                [28, 516, -12]
+            )]
+        );
+    }
+
+    /// 自定义 `death_protection` 的 `teleport_randomly`：生物在实体刻里打死玩家时排进区域队列，
+    /// 借用交回后（`send_effects`）落地；第一次就落在石头上，玩家随机源正好走了三步。
+    ///
+    /// A custom `death_protection` `teleport_randomly`: a mob killing the player in the entity
+    /// tick queues it on the region, landing once the borrow is back (`send_effects`); the
+    /// first try lands on the stone, and the player random moved exactly three steps.
+    #[test]
+    fn a_custom_death_protection_teleports_after_a_mob_hit() {
+        use mc_bamboo_protocol::components::value::ConsumeEffect;
+        let (mut region, id) = on_floor(charm(vec![ConsumeEffect::TeleportRandomly {
+            diameter: 16.0,
+            directional_particles: false,
+        }]));
+        assert!(hit(&mut region, id, zombie_hit(), 5.0));
+        assert_eq!(region.pending_totem_teleports, vec![(id, 16.0, false)]);
+        crate::interaction::send_effects(&mut region, None, &[]);
+        assert!(region.pending_totem_teleports.is_empty());
+        let player = &region.players[&id];
+        assert!(!player.dead);
+        let facts = mc_bamboo_data::dimension::DimensionFacts::of(region.dim);
+        let mut expected = mc_bamboo_blocks::entity::JavaRandom::new(42);
+        let wanted = mc_bamboo_blocks::entity::mob::random_teleport::consume_attempt(
+            Vec3::new(0.5, 64.0, 0.5),
+            16.0,
+            facts.min_y,
+            facts.logical_height,
+            &mut || expected.next_double(),
+        );
+        let landed = player.position();
+        assert_eq!((landed.x, landed.z), (wanted.x, wanted.z));
+        assert!((64.0..65.0).contains(&landed.y), "{landed:?}");
+        assert_eq!(player.random.state(), expected.state());
+    }
+
+    /// 命令打死（`/damage`、`/kill` 那条带随机源副本的路）：传送当场在受伤链路收尾时落地，
+    /// 用的是副本，副本跟着走三步，调用方写回之后玩家随机源和传送取数一致。
+    ///
+    /// A command kill (the `/damage` and `/kill` path with a random copy): the teleport lands
+    /// as the hurt path finishes, drawing from the copy, which moves three steps, so the
+    /// player random matches the teleport draws once the caller writes it back.
+    #[test]
+    fn a_custom_death_protection_teleports_with_the_hurt_random_copy() {
+        use mc_bamboo_protocol::components::value::ConsumeEffect;
+        let (mut region, id) = on_floor(charm(vec![ConsumeEffect::TeleportRandomly {
+            diameter: 16.0,
+            directional_particles: true,
+        }]));
+        let mut random = Some(region.players[&id].random);
+        // 受伤链路自己在副本上取过数（这里假装取了一次），落点要接着副本往下取。
+        // The hurt path already drew from the copy (pretend once here); the landing continues
+        // from the copy.
+        random.as_mut().unwrap().next_float();
+        assert!(crate::player_hurt::hurt_player(
+            &mut region,
+            id,
+            DamageSource::environment(DamageKind::Generic),
+            5.0,
+            &mut random,
+        ));
+        assert!(region.pending_totem_teleports.is_empty());
+        let mut expected = mc_bamboo_blocks::entity::JavaRandom::new(42);
+        expected.next_float();
+        let facts = mc_bamboo_data::dimension::DimensionFacts::of(region.dim);
+        let wanted = mc_bamboo_blocks::entity::mob::random_teleport::consume_attempt(
+            Vec3::new(0.5, 64.0, 0.5),
+            16.0,
+            facts.min_y,
+            facts.logical_height,
+            &mut || expected.next_double(),
+        );
+        let landed = region.players[&id].position();
+        assert_eq!((landed.x, landed.z), (wanted.x, wanted.z));
+        assert_eq!(random.map(|random| random.state()), Some(expected.state()));
     }
 
     #[test]

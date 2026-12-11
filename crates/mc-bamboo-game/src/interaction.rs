@@ -794,6 +794,10 @@ pub(crate) fn on_player_action(
 
 /// 把方块逻辑留下的结果发出去。`initiator` 是发起动作的玩家，计划刻和容器开合没有发起者。
 pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, effects: &[Effect]) {
+    // 实体刻、方块刻里生物或方块打死玩家时图腾排下的随机传送，借用交回后在这里落地。
+    // Totem random teleports queued when a mob or block killed a player inside an entity or
+    // block tick land here, once the borrow is back.
+    crate::player_totem::land_teleports(region, None);
     for effect in effects {
         match *effect {
             Effect::RunMinecartCommand(_)

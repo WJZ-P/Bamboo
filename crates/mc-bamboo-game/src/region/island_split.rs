@@ -676,6 +676,7 @@ impl Region {
             chunk_observers,
             links,
             pending_triggers: Vec::new(),
+            pending_totem_teleports: Vec::new(),
             team_kill_victims: Vec::new(),
             neutral_deaths: Vec::new(),
             pending_global_sounds: Vec::new(),
@@ -1000,6 +1001,7 @@ impl Region {
             cat_spawner: _,
             village_siege: _,
             pending_triggers,
+            pending_totem_teleports,
             team_kill_victims,
             neutral_deaths,
             pending_global_sounds,
@@ -1045,6 +1047,7 @@ impl Region {
         self.block_change_stamp
             .set(self.block_change_stamp.get().wrapping_add(1));
         self.pending_triggers.extend(pending_triggers);
+        self.pending_totem_teleports.extend(pending_totem_teleports);
         self.team_kill_victims.extend(team_kill_victims);
         self.neutral_deaths.extend(neutral_deaths);
         self.pending_global_sounds.extend(pending_global_sounds);

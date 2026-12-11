@@ -322,6 +322,13 @@ pub(crate) struct HurtParts<'a> {
     /// taken and landed by the caller after the death drops
     /// ([`crate::player_trial_effects::spawn_silverfish`]).
     pub infested: Vec<mc_bamboo_blocks::entity::mob::trial_effects::SilverfishSpawn>,
+    /// 自定义 `death_protection` 的随机传送排到这里（区域的 `pending_totem_teleports`）；
+    /// 没有区域队列的借用（推挤、击退）是 `None`，那里不会救命。
+    ///
+    /// Random teleports of a custom `death_protection` queue here (the region's
+    /// `pending_totem_teleports`); borrows without the region queue (pushes, knockback) are
+    /// `None`, and nothing is saved from death there.
+    pub totem_teleports: Option<&'a mut Vec<(PlayerId, f32, bool)>>,
     /// 本岛是否有监听者或观测器；为假时不分配也不填 [`Self::game_events`]。
     ///
     /// Whether any game-event listener or observer is active; avoids allocations and
@@ -401,6 +408,7 @@ impl Region {
             pending_triggers: Some(&mut self.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut self.pending_totem_teleports),
             has_game_event_observers,
             game_events: Vec::new(),
         }
@@ -431,10 +439,17 @@ pub(crate) fn hurt_player_with_health_sync(
     random: &mut Option<JavaRandom>,
     defer_health: bool,
 ) -> bool {
-    hurt_in_region(region, id, source, amount, |parts, accepted| {
-        parts.defer_health |= defer_health;
-        settle_hit(parts, id, source, amount, accepted, random)
-    })
+    hurt_in_region(
+        region,
+        id,
+        source,
+        amount,
+        random,
+        |parts, accepted, random| {
+            parts.defer_health |= defer_health;
+            settle_hit(parts, id, source, amount, accepted, random)
+        },
+    )
 }
 
 /// 并行驱动在效果落地时结算生物的攻击。
@@ -445,9 +460,14 @@ pub(crate) fn land_mob_hit(
     source: DamageSource,
     amount: f32,
 ) -> bool {
-    hurt_in_region(region, id, source, amount, |parts, accepted| {
-        settle_mob_hit(parts, id, source, amount, accepted)
-    })
+    hurt_in_region(
+        region,
+        id,
+        source,
+        amount,
+        &mut None,
+        |parts, accepted, _| settle_mob_hit(parts, id, source, amount, accepted),
+    )
 }
 
 fn hurt_in_region(
@@ -455,10 +475,14 @@ fn hurt_in_region(
     id: PlayerId,
     source: DamageSource,
     amount: f32,
-    mut settle: impl FnMut(&mut HurtParts<'_>, AcceptedHit) -> PlayerHurtNow,
+    random: &mut Option<JavaRandom>,
+    mut settle: impl FnMut(&mut HurtParts<'_>, AcceptedHit, &mut Option<JavaRandom>) -> PlayerHurtNow,
 ) -> bool {
     let mut parts = region.hurt_parts();
-    let outcome = match start_hit(&mut parts, id, source, amount, &mut settle) {
+    let hit = start_hit(&mut parts, id, source, amount, |parts, accepted| {
+        settle(parts, accepted, random)
+    });
+    let outcome = match hit {
         PlayerHit::Resolved(outcome) => outcome,
         PlayerHit::Wake {
             bed,
@@ -477,10 +501,14 @@ fn hurt_in_region(
             parts = region.hurt_parts();
             parts.game_events = game_events;
             parts.infested = infested;
-            settle(&mut parts, accepted).after_bed_exit()
+            settle(&mut parts, accepted, random).after_bed_exit()
         }
     };
     let infested = std::mem::take(&mut parts.infested);
+    // 图腾的随机传送用受伤链路这份玩家随机源（调用方事后写回玩家）。
+    // The totem's random teleport uses the hurt path's copy of the player random (the
+    // caller writes it back to the player afterwards).
+    crate::player_totem::land_teleports(region, Some((id, random)));
     finish_damage(region, id, outcome.game_events, outcome.death_drops);
     crate::player_trial_effects::spawn_silverfish(region, &infested);
     outcome.hurt

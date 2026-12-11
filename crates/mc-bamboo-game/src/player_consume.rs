@@ -781,32 +781,12 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
         // getSoundSource(), 1, 1)` at the block centre in the players category, the drinker
         // included (the ominous bottle's dispose sound).
         ConsumeEffect::PlaySound { sound } => {
-            use mc_bamboo_protocol::components::cursor::Holder;
-            let Some(player) = region.players.get(&id) else {
-                return;
-            };
-            let block = mc_bamboo_core::BlockPos::containing(player.position());
-            let (sound, inline, range) = match sound {
-                Holder::Id(sound) => (*sound, None, None),
-                Holder::Inline(event) => (0, Some(event.location.clone()), event.fixed_range),
-            };
-            let packet = mc_bamboo_protocol::packet::play::Sound {
-                sound,
-                inline,
-                source: mc_bamboo_data::sounds::PLAYERS,
-                x: f64::from(block.x) + 0.5,
-                y: f64::from(block.y) + 0.5,
-                z: f64::from(block.z) + 0.5,
-                volume: 1.0,
-                pitch: 1.0,
-                seed: region.sound_seed_generator.source().next_long(),
-            };
-            crate::interaction::send_ranged_sound(
+            play_consume_sound(
                 &region.players,
                 &mut region.links,
-                None,
-                &packet,
-                range,
+                &region.sound_seed_generator,
+                id,
+                sound,
             );
         }
         ConsumeEffect::TeleportRandomly {
@@ -816,6 +796,46 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
             teleport_randomly(region, id, *diameter, *directional_particles);
         }
     }
+}
+
+/// `PlaySoundConsumeEffect.apply` 落到玩家身上：`level.playSound(null, blockPosition(), sound,
+/// PLAYERS, 1, 1)`，玩家所在方块中心，种子取 `soundSeedGenerator`，本人也收；内联音效带着
+/// 自己的固定范围。吃喝和不死图腾共用。
+///
+/// `PlaySoundConsumeEffect.apply` on a player: `level.playSound(null, blockPosition(), sound,
+/// PLAYERS, 1, 1)` at the centre of the player's block, seeded from `soundSeedGenerator`,
+/// heard by the player too; inline sounds carry their fixed range. Shared by eating and the
+/// totem.
+pub(crate) fn play_consume_sound(
+    players: &std::collections::BTreeMap<PlayerId, Player>,
+    links: &mut crate::links::Links,
+    sound_seeds: &mc_bamboo_blocks::LevelRandom,
+    id: PlayerId,
+    sound: &mc_bamboo_protocol::components::cursor::Holder<
+        mc_bamboo_protocol::components::value::SoundEvent,
+    >,
+) {
+    use mc_bamboo_protocol::components::cursor::Holder;
+    let Some(player) = players.get(&id) else {
+        return;
+    };
+    let block = mc_bamboo_core::BlockPos::containing(player.position());
+    let (sound, inline, range) = match sound {
+        Holder::Id(sound) => (*sound, None, None),
+        Holder::Inline(event) => (0, Some(event.location.clone()), event.fixed_range),
+    };
+    let packet = mc_bamboo_protocol::packet::play::Sound {
+        sound,
+        inline,
+        source: mc_bamboo_data::sounds::PLAYERS,
+        x: f64::from(block.x) + 0.5,
+        y: f64::from(block.y) + 0.5,
+        z: f64::from(block.z) + 0.5,
+        volume: 1.0,
+        pitch: 1.0,
+        seed: sound_seeds.source().next_long(),
+    };
+    crate::interaction::send_ranged_sound(players, links, None, &packet, range);
 }
 
 /// `TeleportRandomlyConsumeEffect.apply` 落到玩家身上（吃紫颂果）：最多 16 次，每次从玩家随机源
@@ -833,7 +853,12 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
 /// 46 (self and trackers), the `TELEPORT` game event at the old position,
 /// `item.chorus_fruit.teleport` at the new one (PLAYERS, the eater included), level event 2017
 /// when asked, then the fall distance reset.
-fn teleport_randomly(region: &mut Region, id: PlayerId, diameter: f32, directional: bool) {
+pub(crate) fn teleport_randomly(
+    region: &mut Region,
+    id: PlayerId,
+    diameter: f32,
+    directional: bool,
+) {
     use mc_bamboo_blocks::{
         Effect, World,
         entity::mob::random_teleport,

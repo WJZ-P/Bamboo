@@ -177,6 +177,11 @@ pub(crate) struct PlayerSide<'a> {
     /// 精确驱动的实体循环把受伤产生的进度事件也攒回区域队列。
     pub(crate) neutral_deaths: &'a mut Vec<mc_bamboo_blocks::entity::mob::neutral::PlayerDeath>,
     pub(crate) pending_triggers: &'a mut Vec<crate::advancement_triggers::PendingEvent>,
+    /// 图腾的随机传送排进区域队列（[`crate::region::Region::pending_totem_teleports`]）。
+    ///
+    /// Totem random teleports queue on the region
+    /// ([`crate::region::Region::pending_totem_teleports`]).
+    pub(crate) totem_teleports: &'a mut Vec<(PlayerId, f32, bool)>,
     /// 活塞正在推的那名玩家的 `applyEffectsFromBlocks`，推完由 `finish_contacts` 收尾。
     ///
     /// The `applyEffectsFromBlocks` of the player a piston is pushing, closed by
@@ -278,6 +283,7 @@ impl RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers,
             game_events: Vec::new(),
         };
@@ -1598,6 +1604,7 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers,
             game_events: Vec::new(),
         };
@@ -1643,6 +1650,7 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers: false,
             game_events: Vec::new(),
         };
@@ -1686,6 +1694,7 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers: false,
             game_events: Vec::new(),
         };

@@ -270,6 +270,13 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 受伤链路里自定义 `death_protection` 要做的随机传送 `(玩家, 直径, 是否发 2017)`：
+    /// 受伤借用拿不到区块，借用交回后由 [`crate::player_totem::land_teleports`] 落地。
+    ///
+    /// Random teleports a custom `death_protection` asks for on the hurt path
+    /// `(player, diameter, level event 2017)`: the hurt borrow has no chunks, so
+    /// [`crate::player_totem::land_teleports`] lands them once the borrow is back.
+    pub(crate) pending_totem_teleports: Vec<(PlayerId, f32, bool)>,
     /// 等待提交的生物队色击杀分。 / Mob kills awaiting team-colour scores.
     pub(crate) team_kill_victims: Vec<([u8; 16], String)>,
     /// 等主控转给附近岛的玩家死亡通知。 / Player deaths to forward to nearby islands.
@@ -708,6 +715,7 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            pending_totem_teleports: Vec::new(),
             team_kill_victims: Vec::new(),
             neutral_deaths: Vec::new(),
             pending_global_sounds: Vec::new(),
@@ -1092,6 +1100,7 @@ impl Region {
             rules: &self.global.rules,
             neutral_deaths: &mut self.neutral_deaths,
             pending_triggers: &mut self.pending_triggers,
+            totem_teleports: &mut self.pending_totem_teleports,
             push_effects: None,
         });
         let level = RegionLevel {
