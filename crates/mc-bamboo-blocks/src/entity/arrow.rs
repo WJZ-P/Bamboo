@@ -1670,6 +1670,24 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         // `doPostHurtEffects`: the victim's Thorns hits the shooter (the arrow itself without
         // an owner); bows and crossbows carry no attacker-side post-attack enchantment.
         super::post_attack::after_world_hit(world, Some(me), arrow_victim(hit), &source);
+        // 然后是弓弩上攻击者一侧的 `post_attack`（原版没有，包里的附魔可能有）。
+        // Then the attacker side of the bow's or crossbow's `post_attack` (none in vanilla; pack
+        // enchantments may add some).
+        if let EntityKind::Arrow(arrow) = &me.kind
+            && let Some(weapon) = arrow.weapon.clone()
+        {
+            let victim = victim_position(world, hit);
+            let post_hit = enchantment_hit(me.position, arrow, world, hit);
+            super::weapon::projectile_post_attack(
+                world,
+                &weapon,
+                &post_hit,
+                hit.uid,
+                hit.player,
+                victim,
+                owner_player.map(|player| player.uid),
+            );
+        }
         apply_post_hurt_effects(me, world, hit.uid, hit.player);
         // `AbstractArrow.onHitEntity`：穿透箭攒下的击杀列表，或者普通箭
         // 打死这一个目标时，给射手触发 KILLED_BY_ARROW。
@@ -1749,12 +1767,12 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
 /// plays the hit sound, deflects with `REVERSE` and stays in the world to be
 /// picked up.
 fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bool {
-    let damage = {
+    let (damage, enchant_hit) = {
         let EntityKind::Arrow(arrow) = &me.kind else {
             return false;
         };
         let enchant_hit = enchantment_hit(me.position, arrow, world, hit);
-        trident_damage(arrow, &enchant_hit, world)
+        (trident_damage(arrow, &enchant_hit, world), enchant_hit)
     };
     let owner = me_owner(me, world);
     let owner_player = me_owner_player(me, world);
@@ -1866,29 +1884,32 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
         // `doPostAttackEffectsWithItemSourceOnBreak` comes before `doKnockback`: first the
         // victim's Thorns (hitting the thrower, or the trident itself without an owner).
         super::post_attack::after_world_hit(world, Some(me), arrow_victim(hit), &source);
-        if !hit.player {
-            apply_punch_knockback(world, hit.uid, &source);
-        }
-        // `channeling` 的 `post_attack`：伤害成功之后才召唤闪电。
-        // `channeling`'s `post_attack`: summon only after a successful hurt.
-        let (stack, owner_uid) = {
-            let EntityKind::Arrow(arrow) = &me.kind else {
-                unreachable!()
-            };
-            (arrow.pickup_item.clone(), arrow.owner)
+        // 再是三叉戟上攻击者一侧的 `post_attack`（原版引雷：雷暴、受害者露天时召唤闪电）。
+        // Then the attacker side of the trident's `post_attack` (vanilla channeling: a bolt when
+        // thundering and the victim sees the sky).
+        let stack = match &me.kind {
+            EntityKind::Arrow(arrow) => arrow.pickup_item.clone(),
+            _ => ItemStack::empty(),
         };
         let victim = hanging_position
             .or(vehicle_position)
             .unwrap_or_else(|| victim_position(world, hit));
-        channeling_strike(
+        let mut post_hit = enchant_hit;
+        if let Some(struck) = &mut post_hit.struck {
+            struck.position = [victim.x, victim.y, victim.z];
+        }
+        super::weapon::projectile_post_attack(
             world,
             &stack,
+            &post_hit,
+            hit.uid,
+            hit.player,
             victim,
-            BlockPos::containing(victim),
-            owner_uid,
-            false,
-            BlockState(0),
+            owner_player.map(|player| player.uid),
         );
+        if !hit.player {
+            apply_punch_knockback(world, hit.uid, &source);
+        }
     }
     if let EntityKind::Arrow(arrow) = &mut me.kind {
         arrow.dealt_damage = true;
@@ -1966,50 +1987,6 @@ fn victim_position(world: &World<'_>, hit: ArrowEntityHit) -> Vec3 {
         }
     }
     hit.contact
-}
-
-/// `channeling` 的 `post_attack` / `hit_block` 效果：雷暴、露天（命中方块还要
-/// 是 `#minecraft:lightning_rods`）时召唤一道闪电并播 `item.trident.thunder`。
-/// 闪电的 `cause` 是投掷者。
-///
-/// The `channeling` `post_attack` / `hit_block` effect: during a thunderstorm,
-/// with open sky (and a `#minecraft:lightning_rods` block for the block hit),
-/// summon a lightning bolt and play `item.trident.thunder`. The bolt's `cause`
-/// is the thrower.
-fn channeling_strike(
-    world: &mut World<'_>,
-    stack: &ItemStack,
-    position: Vec3,
-    sky_pos: BlockPos,
-    cause: Option<i32>,
-    require_rod: bool,
-    state: BlockState,
-) {
-    if enchantment_level(stack, "minecraft:channeling") <= 0 {
-        return;
-    }
-    if !world.is_thundering() {
-        return;
-    }
-    if require_rod && !state.is_tagged(mc_bamboo_data::tags::block_tags::LIGHTNING_RODS) {
-        return;
-    }
-    if !world.level().can_see_sky(sky_pos) {
-        return;
-    }
-    let mut bolt = crate::entity::lightning::entity(position, false);
-    if let EntityKind::LightningBolt(data) = &mut bolt.kind {
-        data.cause = cause;
-    }
-    world.spawn_entity(bolt);
-    world.play_sound(
-        position,
-        sounds::sound_event("minecraft:item.trident.thunder"),
-        sounds::NEUTRAL,
-        5.0,
-        1.0,
-        false,
-    );
 }
 
 fn me_owner(me: &Entity, world: &World<'_>) -> Option<crate::entity::EntityPublic> {
@@ -2513,13 +2490,25 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
     // open sky summons a bolt. Vanilla `AbstractArrow.onHitBlock` runs
     // `hitBlockEnchantmentEffects` before the ground sound, so this must come
     // ahead of `play_hit_sound` for the sound order to match.
-    if let EntityKind::Arrow(arrow) = &me.kind
-        && arrow.variant.is_trident()
-    {
-        let stack = arrow.pickup_item.clone();
-        let owner_uid = arrow.owner;
-        let state = world.block_state(hit.pos);
-        channeling_strike(world, &stack, hit.location, hit.pos, owner_uid, true, state);
+    // `getWeaponItem`：三叉戟是它自己的物品，箭是射出它的弓弩。
+    // `getWeaponItem`: a trident is its own item, an arrow the bow or crossbow that fired it.
+    let weapon = match &me.kind {
+        EntityKind::Arrow(arrow) if arrow.variant.is_trident() => Some(arrow.pickup_item.clone()),
+        EntityKind::Arrow(arrow) => arrow.weapon.clone(),
+        _ => None,
+    };
+    if let Some(weapon) = weapon {
+        let cause = me_owner_player(me, world).map(|player| player.uid);
+        let projectile_type = me.kind.entity_type();
+        super::weapon::projectile_hit_block(
+            world,
+            &weapon,
+            projectile_type,
+            &mut me.random,
+            hit.pos,
+            hit.location,
+            cause,
+        );
     }
     play_hit_sound(me, world);
     // `Projectile.onHit` 的 BLOCK 分支：`gameEvent(PROJECTILE_LAND, 命中格心,
@@ -3540,6 +3529,11 @@ mod tests {
     /// 命中一头牛，返回（闪电实体数、有没有播雷声、闪电的 cause）。
     fn channeling_hit(thundering: bool, with_channeling: bool) -> (usize, bool, Option<i32>) {
         let mut level = crate::testing::TestLevel::new();
+        // 扔出三叉戟的是玩家：只有 `ServerPlayer` 主人才记成闪电的 `cause`。
+        // A player threw the trident: only a `ServerPlayer` owner becomes the bolt's `cause`.
+        level
+            .players
+            .push(return_player(1 << 24, Vec3::new(-3.0, 64.0, 0.5), true));
         if thundering {
             level.weather = crate::weather::BlockWeather {
                 rain_level: 1.0,

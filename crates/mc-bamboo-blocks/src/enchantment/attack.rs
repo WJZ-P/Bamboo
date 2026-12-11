@@ -16,11 +16,12 @@
 //! conditions about its other state or about the attacker fail.
 
 use mc_bamboo_data::enchantment::{
-    Conditional, Effects, EntityEffect, EntityTarget, Target, ValueEffect,
+    Conditional, Effects, EntityEffect, EntityTarget, FloatProvider, HolderSet, Target, ValueEffect,
 };
+use mc_bamboo_data::variant::SoundRef;
 use mc_bamboo_protocol::item::ItemStack;
 
-use super::eval::{self, DamageFacts, EntityFacts, Facts};
+use super::eval::{self, DamageFacts, EntityFacts, Facts, WorldFacts};
 use crate::entity::mob::DamageKind;
 use crate::random::LegacyRandom;
 
@@ -97,34 +98,71 @@ struct DamageContext<'a> {
     random: &'a mut dyn FnMut() -> f32,
 }
 
-impl Facts for DamageContext<'_> {
+impl Hit {
+    /// 伤害上下文里 `EntityTarget` 对应的实体。
+    /// The entity an `EntityTarget` names in damage context.
     fn entity(&self, target: EntityTarget) -> Option<&dyn EntityFacts> {
         let entity = match target {
-            EntityTarget::This => self.hit.struck.as_ref(),
-            EntityTarget::DirectAttacker => self.hit.direct.as_ref().or(self.hit.attacker.as_ref()),
-            EntityTarget::Attacker => self.hit.attacker.as_ref(),
+            EntityTarget::This => self.struck.as_ref(),
+            EntityTarget::DirectAttacker => self.direct.as_ref().or(self.attacker.as_ref()),
+            EntityTarget::Attacker => self.attacker.as_ref(),
             _ => None,
         };
         entity.map(|entity| entity as &dyn EntityFacts)
     }
-    fn damage(&self) -> Option<DamageFacts<'_>> {
-        let direct = self.hit.direct.as_ref().or(self.hit.attacker.as_ref());
-        Some(DamageFacts {
-            kind: self.hit.kind,
-            is_direct: self.hit.direct.is_none(),
+
+    /// 伤害来源的事实。 / The facts of the damage source.
+    fn damage(&self) -> DamageFacts<'_> {
+        let direct = self.direct.as_ref().or(self.attacker.as_ref());
+        DamageFacts {
+            kind: self.kind,
+            is_direct: self.direct.is_none(),
             direct: direct.map(|entity| entity as &dyn EntityFacts),
             source: self
-                .hit
                 .attacker
                 .as_ref()
                 .map(|entity| entity as &dyn EntityFacts),
-        })
+        }
+    }
+}
+
+impl Facts for DamageContext<'_> {
+    fn entity(&self, target: EntityTarget) -> Option<&dyn EntityFacts> {
+        self.hit.entity(target)
+    }
+    fn damage(&self) -> Option<DamageFacts<'_>> {
+        Some(self.hit.damage())
     }
     fn origin(&self) -> Option<[f64; 3]> {
         self.hit.struck.map(|struck| struck.position)
     }
     fn random_float(&mut self) -> f32 {
         (self.random)()
+    }
+}
+
+/// 落地点给的伤害上下文：世界事实和 `level.random` 都从落地点取。
+/// Damage context from a landing site: world facts and `level.random` come from the site.
+struct SiteContext<'a> {
+    hit: &'a Hit,
+    site: &'a mut dyn PostAttackSite,
+}
+
+impl Facts for SiteContext<'_> {
+    fn entity(&self, target: EntityTarget) -> Option<&dyn EntityFacts> {
+        self.hit.entity(target)
+    }
+    fn damage(&self) -> Option<DamageFacts<'_>> {
+        Some(self.hit.damage())
+    }
+    fn origin(&self) -> Option<[f64; 3]> {
+        self.hit.struck.map(|struck| struck.position)
+    }
+    fn world(&self) -> Option<&dyn WorldFacts> {
+        self.site.world_facts()
+    }
+    fn random_float(&mut self) -> f32 {
+        self.site.level_random_float()
     }
 }
 
@@ -260,6 +298,32 @@ pub trait PostAttackSite {
     fn ignite(&mut self, affected: Target, ticks: i32);
     /// `LivingEntity.addEffect(new MobEffectInstance(effect, duration, amplifier))`。
     fn add_effect(&mut self, affected: Target, effect: i32, duration: i32, amplifier: i32);
+    /// 条件要的世界事实（天气、露天、方块）；给不出时问到它们的条件不成立。
+    /// World facts for conditions (weather, open sky, blocks); conditions asking for them fail
+    /// when there are none.
+    fn world_facts(&self) -> Option<&dyn WorldFacts> {
+        None
+    }
+    /// 受影响实体自己的随机源取一次 `nextGaussian`（`clamped_normal` 音量 / 音高）。
+    /// One `nextGaussian` from the affected entity's own random (a `clamped_normal` volume or
+    /// pitch).
+    fn affected_next_gaussian(&mut self, _affected: Target) -> Option<f64> {
+        None
+    }
+    /// 受影响实体静音时 `PlaySoundEffect` 什么也不做。
+    /// `PlaySoundEffect` does nothing for a silent affected entity.
+    fn affected_silent(&self, _affected: Target) -> bool {
+        false
+    }
+    /// `SummonEntityEffect.apply`：在受影响实体的位置生成 `entities` 里随机的一种（`level.random`
+    /// 挑），`join_team` 时加进它的队伍。落地点只生成它支持的类型。
+    /// `SummonEntityEffect.apply`: spawn a random one of `entities` (picked with `level.random`) at
+    /// the affected entity, joining its team when `join_team`. A site spawns only the types it
+    /// supports.
+    fn summon(&mut self, _affected: Target, _entities: &HolderSet, _join_team: bool) {}
+    /// `PlaySoundEffect.apply` 的发声：在受影响实体的位置、用它的声音类别播放。
+    /// The sound of `PlaySoundEffect.apply`: at the affected entity, in its sound source.
+    fn play_sound(&mut self, _affected: Target, _sound: &SoundRef, _volume: f32, _pitch: f32) {}
 }
 
 /// 官方 `Enchantment.doPostAttack(level, enchLevel, item, ATTACKER, victim, source)` 跑攻击者武器
@@ -270,12 +334,7 @@ pub trait PostAttackSite {
 /// enchantment on the attacker's weapon (`runIterationOnItem(weapon, MAINHAND, attacker)`). Only
 /// ignition and mob effects land; other entity effects a pack puts on the attacker side do not run
 /// yet.
-pub fn attacker_post_attack(
-    held: &ItemStack,
-    struck: &Struck,
-    kind: DamageKind,
-    site: &mut dyn PostAttackSite,
-) {
+pub fn attacker_post_attack(held: &ItemStack, hit: &Hit, site: &mut dyn PostAttackSite) {
     super::with_table(|table| {
         crate::entity::mob::damage::for_each_enchantment(held, |id, level| {
             let Some(definition) = table.get(id) else {
@@ -286,11 +345,9 @@ pub fn attacker_post_attack(
                     continue;
                 }
                 if let Some(condition) = &effect.requirements {
-                    let mut random = || site.level_random_float();
-                    let hit = Hit::melee(Some(*struck), kind);
-                    let mut facts = DamageContext {
-                        hit: &hit,
-                        random: &mut random,
+                    let mut facts = SiteContext {
+                        hit,
+                        site: &mut *site,
                     };
                     if !eval::test(condition, level, &mut facts) {
                         continue;
@@ -360,6 +417,153 @@ fn apply(effect: &EntityEffect, level: i32, affected: Target, site: &mut dyn Pos
                 amplifier.round().max(0.0) as i32,
             );
         }
+        EntityEffect::SummonEntity {
+            entities,
+            join_team,
+        } => site.summon(affected, entities, *join_team),
+        EntityEffect::PlaySound {
+            sounds,
+            volume,
+            pitch,
+        } => {
+            // `PlaySoundEffect.apply`：静音就不播；按等级取第 `clamp(level - 1, 0, size - 1)` 个，
+            // 音量、音高依次用受影响实体自己的随机源取样。
+            // `PlaySoundEffect.apply`: nothing when silent; the sound at `clamp(level - 1, 0,
+            // size - 1)`, volume then pitch sampled from the affected entity's own random.
+            if sounds.is_empty() || site.affected_silent(affected) {
+                return;
+            }
+            let index = (level - 1).clamp(0, sounds.len() as i32 - 1) as usize;
+            let Some(volume) = sample_float(volume, affected, site) else {
+                return;
+            };
+            let Some(pitch) = sample_float(pitch, affected, site) else {
+                return;
+            };
+            site.play_sound(affected, &sounds[index], volume, pitch);
+        }
         _ => {}
+    }
+}
+
+/// 方块命中上下文（`Enchantment.blockHitContext`）：`THIS_ENTITY` 是投射物，`ORIGIN` 是命中点。
+/// Block hit context (`Enchantment.blockHitContext`): `THIS_ENTITY` is the projectile, `ORIGIN`
+/// the hit point.
+struct BlockHitContext<'a> {
+    projectile: &'a Struck,
+    origin: [f64; 3],
+    site: &'a mut dyn PostAttackSite,
+}
+
+impl Facts for BlockHitContext<'_> {
+    fn entity(&self, target: EntityTarget) -> Option<&dyn EntityFacts> {
+        (target == EntityTarget::This).then_some(self.projectile as &dyn EntityFacts)
+    }
+    fn origin(&self) -> Option<[f64; 3]> {
+        Some(self.origin)
+    }
+    fn world(&self) -> Option<&dyn WorldFacts> {
+        self.site.world_facts()
+    }
+    fn random_float(&mut self) -> f32 {
+        self.site.level_random_float()
+    }
+}
+
+/// 官方 `EnchantmentHelper.onHitBlock`：武器上每个附魔的 `hit_block` 效果在方块命中上下文里求值，
+/// 落在 `origin`（命中点夹进方块格以内）。效果作用的实体是投射物，在 `site` 里记作
+/// [`Target::Victim`]。
+///
+/// Official `EnchantmentHelper.onHitBlock`: the `hit_block` effects of every enchantment on the
+/// weapon, evaluated in block hit context and landing at `origin` (the hit point clamped inside
+/// the block cell). The entity the effects act on is the projectile, passed to `site` as
+/// [`Target::Victim`].
+pub fn hit_block_effects(
+    weapon: &ItemStack,
+    projectile: &Struck,
+    origin: [f64; 3],
+    site: &mut dyn PostAttackSite,
+) {
+    super::with_table(|table| {
+        crate::entity::mob::damage::for_each_enchantment(weapon, |id, level| {
+            let Some(definition) = table.get(id) else {
+                return;
+            };
+            for effect in &definition.effects.hit_block {
+                if let Some(condition) = &effect.requirements {
+                    let mut facts = BlockHitContext {
+                        projectile,
+                        origin,
+                        site: &mut *site,
+                    };
+                    if !eval::test(condition, level, &mut facts) {
+                        continue;
+                    }
+                }
+                apply(&effect.effect, level, Target::Victim, site);
+            }
+        });
+    });
+}
+
+/// 官方 `FloatProvider.sample`，随机数取自受影响实体；取不到时 `None`。
+/// Official `FloatProvider.sample` from the affected entity's random; `None` when it cannot draw.
+fn sample_float(
+    provider: &FloatProvider,
+    affected: Target,
+    site: &mut dyn PostAttackSite,
+) -> Option<f32> {
+    Some(match *provider {
+        FloatProvider::Constant(value) => value,
+        // `Mth.randomBetween`。
+        FloatProvider::Uniform {
+            min_inclusive,
+            max_exclusive,
+        } => site.affected_next_float(affected)? * (max_exclusive - min_inclusive) + min_inclusive,
+        // `Mth.clamp(Mth.normal(random, mean, deviation), min, max)`。
+        FloatProvider::ClampedNormal {
+            mean,
+            deviation,
+            min,
+            max,
+        } => {
+            let normal = mean + site.affected_next_gaussian(affected)? as f32 * deviation;
+            mc_bamboo_core::mth::clamp_f32(normal, min, max)
+        }
+        // `TrapezoidFloat.sample`：`min + nextFloat × (range − half) + nextFloat × half`，
+        // `half = (range − plateau) / 2`。
+        FloatProvider::Trapezoid { min, max, plateau } => {
+            let range = max - min;
+            let half = (range - plateau) / 2.0;
+            let start = range - half;
+            let first = site.affected_next_float(affected)?;
+            let second = site.affected_next_float(affected)?;
+            min + first * start + second * half
+        }
+    })
+}
+
+/// `SummonEntityEffect.apply` 前半：`Level.isInSpawnableBounds` 之后用 `level.random` 从
+/// `entities` 挑一种；集合为空时不取数。
+///
+/// The first half of `SummonEntityEffect.apply`: after `Level.isInSpawnableBounds`, pick one of
+/// `entities` with `level.random`; an empty set draws nothing.
+pub fn pick_summoned(entities: &HolderSet, level_next_int: impl FnMut(i32) -> i32) -> Option<i32> {
+    entities.random_element("minecraft:entity_type", level_next_int)
+}
+
+impl WorldFacts for crate::World<'_> {
+    fn block(&self, pos: [i32; 3]) -> crate::state::BlockState {
+        self.block_state(mc_bamboo_core::BlockPos::new(pos[0], pos[1], pos[2]))
+    }
+    fn can_see_sky(&self, pos: [i32; 3]) -> bool {
+        self.level()
+            .can_see_sky(mc_bamboo_core::BlockPos::new(pos[0], pos[1], pos[2]))
+    }
+    fn raining(&self) -> bool {
+        self.is_raining()
+    }
+    fn thundering(&self) -> bool {
+        self.is_thundering()
     }
 }

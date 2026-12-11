@@ -1,8 +1,13 @@
 //! 武器附魔的命中加成和命中后效果。 / Weapon enchantment damage and post-hit effects.
-use super::{JavaRandom, mob::effects::EffectInstance};
+use super::{EntityKind, JavaRandom, KindPublic, mob::effects::EffectInstance};
 use crate::World;
-use crate::enchantment::attack::{PostAttackSite, Struck};
-use mc_bamboo_data::enchantment::Target;
+use crate::enchantment::attack::{Hit, PostAttackSite, Struck};
+use crate::enchantment::eval::WorldFacts;
+use mc_bamboo_core::{BlockPos, Vec3, mth};
+use mc_bamboo_data::enchantment::{HolderSet, Target};
+use mc_bamboo_data::registries::entity_type;
+use mc_bamboo_data::sounds;
+use mc_bamboo_data::variant::SoundRef;
 use mc_bamboo_protocol::item::ItemStack;
 
 /// `EnchantmentHelper.modifyDamage`：附魔给近战加的伤害，按武器上附魔定义里的 `damage` 效果
@@ -40,12 +45,190 @@ pub fn post_attack_effects(
         world,
         victim: entity_id,
         victim_is_player: is_player,
+        victim_position: None,
+        cause: None,
     };
     crate::enchantment::attack::attacker_post_attack(
         held,
-        &Struck::of_type(entity_type),
-        crate::entity::mob::DamageKind::PlayerAttack,
+        &Hit::melee(
+            Some(Struck::of_type(entity_type)),
+            crate::entity::mob::DamageKind::PlayerAttack,
+        ),
         &mut site,
+    );
+}
+
+/// 投射物命中后，攻击者武器（三叉戟、弓、弩）上的 `post_attack`：`hit` 里直接实体是投射物、
+/// 源头实体是射手。`cause` 是射手为玩家时的实体 ID，召唤的闪电记它（`LightningBolt.setCause`）。
+///
+/// The `post_attack` effects of the attacker's weapon (a trident, bow or crossbow) after a
+/// projectile hit: in `hit` the direct entity is the projectile and the source entity the shooter.
+/// `cause` is the shooter's entity id when it is a player; a summoned bolt records it
+/// (`LightningBolt.setCause`).
+pub fn projectile_post_attack(
+    world: &mut World<'_>,
+    weapon: &ItemStack,
+    hit: &Hit,
+    victim: i32,
+    victim_is_player: bool,
+    victim_position: Vec3,
+    cause: Option<i32>,
+) {
+    let mut site = WorldSite {
+        world,
+        victim,
+        victim_is_player,
+        victim_position: Some(victim_position),
+        cause,
+    };
+    crate::enchantment::attack::attacker_post_attack(weapon, hit, &mut site);
+}
+
+/// 投射物打中方块后，武器（三叉戟、弓、弩）上的 `hit_block` 效果（原版引雷：雷暴里打中露天的
+/// 避雷针时召唤闪电）。`location` 是命中点，按 `BlockPos.clampLocationWithin` 夹进 `pos` 那一格；
+/// 声音的随机数取自投射物自己的随机源。
+///
+/// The `hit_block` effects of the weapon (a trident, bow or crossbow) after its projectile hits a
+/// block (vanilla channeling: a bolt on an open-sky lightning rod in a thunderstorm). `location` is
+/// the hit point, clamped into the `pos` cell as `BlockPos.clampLocationWithin` does; sound draws
+/// come from the projectile's own random.
+pub fn projectile_hit_block(
+    world: &mut World<'_>,
+    weapon: &ItemStack,
+    projectile_type: i32,
+    random: &mut JavaRandom,
+    pos: BlockPos,
+    location: Vec3,
+    cause: Option<i32>,
+) {
+    let clamp = |value: f64, cell: i32| {
+        mth::clamp(
+            value,
+            f64::from(cell as f32 + 1.0e-5_f32),
+            f64::from(cell) + 1.0 - 9.999_999_747_378_752e-6,
+        )
+    };
+    let origin = Vec3::new(
+        clamp(location.x, pos.x),
+        clamp(location.y, pos.y),
+        clamp(location.z, pos.z),
+    );
+    let mut site = ProjectileSite {
+        world,
+        random,
+        origin,
+        cause,
+    };
+    crate::enchantment::attack::hit_block_effects(
+        weapon,
+        &Struck::at(projectile_type, origin),
+        [origin.x, origin.y, origin.z],
+        &mut site,
+    );
+}
+
+/// 方块命中效果的落地点：效果作用在投射物上、落在命中点。
+/// The landing site of block hit effects: they act on the projectile at the hit point.
+struct ProjectileSite<'w, 'a, 'r> {
+    world: &'w mut World<'a>,
+    random: &'r mut JavaRandom,
+    origin: Vec3,
+    cause: Option<i32>,
+}
+
+impl PostAttackSite for ProjectileSite<'_, '_, '_> {
+    fn level_random_float(&mut self) -> f32 {
+        self.world.random().next_float()
+    }
+    fn affected_next_int(&mut self, _affected: Target, bound: i32) -> Option<i32> {
+        (bound > 0).then(|| self.random.next_int_bounded(bound))
+    }
+    fn affected_next_float(&mut self, _affected: Target) -> Option<f32> {
+        Some(self.random.next_float())
+    }
+    fn affected_next_gaussian(&mut self, _affected: Target) -> Option<f64> {
+        Some(self.random.next_gaussian())
+    }
+    // 点燃和药水效果作用在投射物上，投射物不受这两种效果，什么也不做。
+    // Ignition and mob effects on the projectile itself change nothing here.
+    fn ignite(&mut self, _affected: Target, _ticks: i32) {}
+    fn add_effect(&mut self, _affected: Target, _effect: i32, _duration: i32, _amplifier: i32) {}
+    fn world_facts(&self) -> Option<&dyn WorldFacts> {
+        Some(&*self.world)
+    }
+    fn summon(&mut self, _affected: Target, entities: &HolderSet, _join_team: bool) {
+        summon_at(self.world, self.origin, entities, self.cause);
+    }
+    fn play_sound(&mut self, _affected: Target, sound: &SoundRef, volume: f32, pitch: f32) {
+        play_effect_sound(
+            self.world,
+            self.origin,
+            sound,
+            sounds::NEUTRAL,
+            volume,
+            pitch,
+        );
+    }
+}
+
+/// `SummonEntityEffect.apply` 落在 `position`：出界不生成；`level.random` 挑类型，再按
+/// `EntityType.create` 用 `level.random` 定朝向（`Mth.wrapDegrees(nextFloat × 360)`）。现在只生成
+/// 闪电，挑到别的类型时到此为止。
+///
+/// `SummonEntityEffect.apply` landing at `position`: nothing outside the spawnable bounds; the type
+/// is picked with `level.random`, then `EntityType.create` sets the yaw with `level.random`
+/// (`Mth.wrapDegrees(nextFloat × 360)`). Only lightning bolts are spawned for now; other picks stop
+/// there.
+pub fn summon_at(world: &mut World<'_>, position: Vec3, entities: &HolderSet, cause: Option<i32>) {
+    if !in_spawnable_bounds(BlockPos::containing(position)) {
+        return;
+    }
+    let random = world.random();
+    let Some(picked) =
+        crate::enchantment::attack::pick_summoned(entities, |bound| random.next_int(bound))
+    else {
+        return;
+    };
+    if picked != entity_type::LIGHTNING_BOLT {
+        return;
+    }
+    let yaw = mth::wrap_degrees(world.random().next_float() * 360.0);
+    let mut bolt = super::lightning::entity(position, false);
+    bolt.y_rot = yaw;
+    if let EntityKind::LightningBolt(data) = &mut bolt.kind {
+        data.cause = cause;
+    }
+    world.spawn_entity(bolt);
+}
+
+/// `Level.isInSpawnableBounds`：高度在 ±2000 万格内、水平在 ±3000 万格内。
+/// `Level.isInSpawnableBounds`: within ±20 million blocks vertically and ±30 million horizontally.
+fn in_spawnable_bounds(pos: BlockPos) -> bool {
+    (-20_000_000..20_000_000).contains(&pos.y)
+        && (-30_000_000..30_000_000).contains(&pos.x)
+        && (-30_000_000..30_000_000).contains(&pos.z)
+}
+
+/// `PlaySoundEffect` 的发声：只支持注册过的音效。 / The sound of `PlaySoundEffect`; registered
+/// sounds only.
+pub fn play_effect_sound(
+    world: &mut World<'_>,
+    position: Vec3,
+    sound: &SoundRef,
+    source: sounds::SoundSource,
+    volume: f32,
+    pitch: f32,
+) {
+    let SoundRef::Registered(name) = sound else {
+        return;
+    };
+    world.play_sound(
+        position,
+        sounds::sound_event(name),
+        source,
+        volume,
+        pitch,
+        false,
     );
 }
 
@@ -58,6 +241,49 @@ struct WorldSite<'w, 'a> {
     world: &'w mut World<'a>,
     victim: i32,
     victim_is_player: bool,
+    /// 调用方已知的被打者位置（依附实体挨打后已经不在实体表里）。
+    /// The victim position the caller knows (a hit block-attached entity has left the table).
+    victim_position: Option<Vec3>,
+    cause: Option<i32>,
+}
+
+impl WorldSite<'_, '_> {
+    /// 被打者现在的位置、声音类别和是否静音。
+    /// The victim's current position, sound source and silence.
+    fn victim_facts(&self) -> Option<(Vec3, sounds::SoundSource, bool)> {
+        if self.victim_is_player {
+            let mut found = self.victim_position;
+            if found.is_none() {
+                self.world.level().for_each_player(&mut |player| {
+                    if player.uid == self.victim {
+                        found = Some(player.position);
+                    }
+                });
+            }
+            return found.map(|position| (position, sounds::PLAYERS, false));
+        }
+        let Some(entity) = self.world.level().entity_public(self.victim) else {
+            return self
+                .victim_position
+                .map(|position| (position, sounds::NEUTRAL, false));
+        };
+        let (source, silent) = match &entity.kind {
+            KindPublic::Mob(mob) => (
+                if mob.mob_type.sound_is_hostile() {
+                    sounds::HOSTILE
+                } else {
+                    sounds::NEUTRAL
+                },
+                mob.silent,
+            ),
+            _ => (sounds::NEUTRAL, false),
+        };
+        Some((
+            self.victim_position.unwrap_or(entity.position),
+            source,
+            silent,
+        ))
+    }
 }
 
 impl PostAttackSite for WorldSite<'_, '_> {
@@ -113,6 +339,34 @@ impl PostAttackSite for WorldSite<'_, '_> {
         } else {
             self.world.add_mob_effect(self.victim, instance);
         }
+    }
+
+    fn world_facts(&self) -> Option<&dyn WorldFacts> {
+        Some(&*self.world)
+    }
+
+    fn affected_silent(&self, affected: Target) -> bool {
+        affected == Target::Victim && self.victim_facts().is_some_and(|(_, _, silent)| silent)
+    }
+
+    fn summon(&mut self, affected: Target, entities: &HolderSet, _join_team: bool) {
+        if affected != Target::Victim {
+            return;
+        }
+        let Some((position, _, _)) = self.victim_facts() else {
+            return;
+        };
+        summon_at(self.world, position, entities, self.cause);
+    }
+
+    fn play_sound(&mut self, affected: Target, sound: &SoundRef, volume: f32, pitch: f32) {
+        if affected != Target::Victim {
+            return;
+        }
+        let Some((position, source, _)) = self.victim_facts() else {
+            return;
+        };
+        play_effect_sound(self.world, position, sound, source, volume, pitch);
     }
 }
 
