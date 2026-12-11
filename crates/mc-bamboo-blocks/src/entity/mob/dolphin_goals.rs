@@ -5,9 +5,8 @@
 //! `DolphinSwimToTreasureGoal`、`DolphinSwimWithPlayerGoal`、`DolphinJumpGoal`、
 //! `MoveToItemGoal`、`PlayWithItemsGoal`、`FollowPlayerRiddenEntityGoal`。
 //!
-//! 有几个目标要结构定位、船 / 鹦鹉螺、掉落物实体、玩家药水效果等仓库还没接的设施。
-//! 照 `fox_goals.rs` 里 `DefendTrusted` 的既有做法：把 `canUse` 的取数（次数和顺序）
-//! 一一保住，设施缺的部分让这一支走不到底、返回假；README 已知限制里逐条记下。
+//! 引路去宝藏要结构定位，目标里还没接：`start` 照官方找不到结构的那一支把 `stuck` 置真。
+//! 其余目标都按官方字节码走真逻辑。
 //!
 //! Dolphin-specific goals: the ones in `Dolphin.registerGoals` with no shared version.
 //! Shared goals (`RandomSwimmingGoal`, `RandomLookAroundGoal`, `LookAtPlayerGoal`,
@@ -17,10 +16,9 @@
 //! `DolphinJumpGoal`, `MoveToItemGoal`, `PlayWithItemsGoal`,
 //! `FollowPlayerRiddenEntityGoal`.
 //!
-//! Several need structures, boats / nautiluses, item entities or player effects that
-//! are not wired here. Following the existing `DefendTrusted` precedent in
-//! `fox_goals.rs`: keep every `canUse` random draw (count and order) faithful, and let
-//! the infra-dependent branch return false. Each is listed in the README limitations.
+//! Leading to treasure needs a structure lookup that is not wired into the goal, so
+//! `start` takes vanilla's no-structure branch and sets `stuck`. Every other goal follows
+//! the vanilla bytecode.
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::registries::{entity_type, mob_effect};
@@ -76,7 +74,43 @@ pub enum DolphinGoal {
     ///
     /// `FollowPlayerRiddenEntityGoal` (boat / nautilus): follow a player-ridden entity.
     /// No flags.
-    FollowRidden,
+    FollowRidden(FollowRidden),
+}
+
+/// `FollowPlayerRiddenEntityGoal` 跟的载具种类（构造参数 `entityTypeToFollow`）。
+///
+/// The vehicle class a `FollowPlayerRiddenEntityGoal` follows (`entityTypeToFollow`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiddenKind {
+    /// `AbstractBoat`：船和竹筏，带不带箱子都算。
+    Boat,
+    /// `AbstractNautilus`：鹦鹉螺和僵尸鹦鹉螺。
+    Nautilus,
+}
+
+/// `FollowPlayerRiddenEntityGoal` 的字段：跟的类、`following`、`timeToRecalcPath`，
+/// 以及 `currentGoal` 是否是 `GO_IN_ENTITY_DIRECTION`。
+///
+/// `FollowPlayerRiddenEntityGoal`'s fields: the class, `following`, `timeToRecalcPath`
+/// and whether `currentGoal` is `GO_IN_ENTITY_DIRECTION`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FollowRidden {
+    kind: RiddenKind,
+    following: Option<EntityUid>,
+    recalc: i32,
+    in_direction: bool,
+}
+
+impl FollowRidden {
+    /// `new FollowPlayerRiddenEntityGoal(mob, kind)`。
+    pub(crate) const fn new(kind: RiddenKind) -> Self {
+        Self {
+            kind,
+            following: None,
+            recalc: 0,
+            in_direction: false,
+        }
+    }
 }
 
 impl DolphinGoal {
@@ -94,7 +128,7 @@ impl DolphinGoal {
             // `JumpGoal` 构造函数：`setFlags(MOVE, JUMP)`。
             // `JumpGoal` constructor: `setFlags(MOVE, JUMP)`.
             Self::Jump { .. } => &[Flag::Move, Flag::Jump],
-            Self::TryFindLiquid | Self::PlayWithItems | Self::FollowRidden => &[],
+            Self::TryFindLiquid | Self::PlayWithItems | Self::FollowRidden(_) => &[],
         }
     }
 
@@ -107,7 +141,7 @@ impl DolphinGoal {
             Self::Jump { .. } => "DolphinJumpGoal",
             Self::MoveToItem { .. } => "MoveToItemGoal",
             Self::PlayWithItems => "PlayWithItemsGoal",
-            Self::FollowRidden => "FollowPlayerRiddenEntityGoal",
+            Self::FollowRidden(_) => "FollowPlayerRiddenEntityGoal",
         }
     }
 
@@ -131,11 +165,16 @@ impl DolphinGoal {
             // `BreathAirGoal.canUse`：`getAirSupply() < 140`；不取随机数。
             // `BreathAirGoal.canUse`: `getAirSupply() < 140`; no random draw.
             Self::BreathAir => mob.air_supply < 140,
-            // `TryFindLiquidGoal.canUse`：着地且脚下方块不是水；不取随机数。
-            // 夹具里用 `!in_water` 近似脚下方块的流体判定（见 README 已知差异）。
-            // `TryFindLiquidGoal.canUse`: grounded with non-water at the feet; no draw.
-            // The fixture approximates the feet-fluid test with `!in_water` (README).
-            Self::TryFindLiquid => me.on_ground && !me.in_water,
+            // `TryFindLiquidGoal.canUse`：着地且 `blockPosition()` 那格的流体不是水；不取随机数。
+            // `TryFindLiquidGoal.canUse`: grounded with no water in the `blockPosition()`
+            // cell; no draw.
+            Self::TryFindLiquid => {
+                me.on_ground
+                    && !ctx
+                        .blocks()
+                        .fluid_state(BlockPos::containing(me.position))
+                        .is_water()
+            }
             // `DolphinSwimToTreasureGoal.canUse`：`gotFish && air >= 100`；不取随机数。
             // `DolphinSwimToTreasureGoal.canUse`: `gotFish && air >= 100`; no draw.
             Self::SwimToTreasure { .. } => mob.dolphin.got_fish && mob.air_supply >= 100,
@@ -163,11 +202,26 @@ impl DolphinGoal {
                 *cooldown <= me.tick_count && nearby_item(me, ctx).is_some()
             }
             Self::PlayWithItems => !mob.equipment.get(EquipmentSlot::MainHand).is_empty(),
-            // `FollowPlayerRiddenEntityGoal.canUse`：5 格内被玩家骑的船 / 鹦鹉螺。
-            // 夹具里没有这类实体，官方的 `getEntitiesOfClass` 也不取随机数。
-            // `FollowPlayerRiddenEntityGoal.canUse`: a player-ridden boat / nautilus
-            // within five blocks. The fixture has none, and vanilla draws nothing.
-            Self::FollowRidden => false,
+            // `FollowPlayerRiddenEntityGoal.canUse`：上次跟的玩家最近还在水平移动就继续；
+            // 否则看 5 格内这一类载具，控制者是最近在水平移动的玩家就启动。不取随机数。
+            // `FollowPlayerRiddenEntityGoal.canUse`: keep the last followed player while he
+            // still moves horizontally; otherwise start for a vehicle of the class within
+            // five blocks whose controlling player moved horizontally. No draw.
+            Self::FollowRidden(follow) => {
+                if follow
+                    .following
+                    .is_some_and(|uid| moved_horizontally_recently(ctx, uid))
+                {
+                    return true;
+                }
+                let mut found = false;
+                for_each_ridden(me, ctx, follow.kind, &mut |player| {
+                    if !found && moved_horizontally_recently(ctx, player) {
+                        found = true;
+                    }
+                });
+                found
+            }
         }
     }
 
@@ -213,10 +267,18 @@ impl DolphinGoal {
             }
             // 其余目标官方没有覆写 `canContinueToUse`，交给 `canUse` 的语义。
             // The rest do not override `canContinueToUse`; fall back to `canUse`.
-            Self::TryFindLiquid
-            | Self::MoveToItem { .. }
-            | Self::PlayWithItems
-            | Self::FollowRidden => self.can_use(me, mob, ctx),
+            // `FollowPlayerRiddenEntityGoal.canContinueToUse`：跟的玩家还骑着东西、
+            // 最近还在水平移动。
+            // `FollowPlayerRiddenEntityGoal.canContinueToUse`: the followed player still
+            // rides something and moved horizontally recently.
+            Self::FollowRidden(follow) => follow.following.is_some_and(|uid| {
+                ctx.player(uid)
+                    .is_some_and(|player| player.combat.vehicle.is_some())
+                    && moved_horizontally_recently(ctx, uid)
+            }),
+            Self::TryFindLiquid | Self::MoveToItem { .. } | Self::PlayWithItems => {
+                self.can_use(me, mob, ctx)
+            }
         }
     }
 
@@ -266,7 +328,23 @@ impl DolphinGoal {
                 }
                 *cooldown = 0;
             }
-            Self::PlayWithItems | Self::FollowRidden => {}
+            // `FollowPlayerRiddenEntityGoal.start`：5 格内第一辆由玩家控制的这类载具，
+            // 记下那名玩家（这里不再看他动没动），重算倒计时归零，先 `GO_TO_ENTITY`。
+            // `FollowPlayerRiddenEntityGoal.start`: remember the controlling player of the
+            // first vehicle of the class within five blocks (no movement check here),
+            // reset the recalculation timer and begin with `GO_TO_ENTITY`.
+            Self::FollowRidden(follow) => {
+                let mut first = None;
+                for_each_ridden(me, ctx, follow.kind, &mut |player| {
+                    first.get_or_insert(player);
+                });
+                if first.is_some() {
+                    follow.following = first;
+                }
+                follow.recalc = 0;
+                follow.in_direction = false;
+            }
+            Self::PlayWithItems => {}
         }
     }
 
@@ -299,7 +377,8 @@ impl DolphinGoal {
             Self::PlayWithItems => {
                 toss_item(me, mob, ctx);
             }
-            Self::FollowRidden => {}
+            // `FollowPlayerRiddenEntityGoal.stop`：`following = null`。
+            Self::FollowRidden(follow) => follow.following = None,
         }
     }
 
@@ -365,12 +444,130 @@ impl DolphinGoal {
             Self::PlayWithItems => {
                 toss_item(me, mob, ctx);
             }
-            Self::BreathAir
-            | Self::TryFindLiquid
-            | Self::SwimToTreasure { .. }
-            | Self::FollowRidden => {}
+            Self::FollowRidden(follow) => follow_ridden_tick(follow, me, mob, ctx),
+            Self::BreathAir | Self::TryFindLiquid | Self::SwimToTreasure { .. } => {}
         }
     }
+}
+
+/// `Player.hasMovedHorizontallyRecently()`：`lastKnownSpeed` 的水平长度超过 `1.0E-5F`。
+///
+/// `Player.hasMovedHorizontallyRecently()`: the horizontal length of `lastKnownSpeed`
+/// exceeds `1.0E-5F`.
+fn moved_horizontally_recently(ctx: &dyn EntityCtx, uid: EntityUid) -> bool {
+    ctx.player(uid).is_some_and(|player| {
+        let speed = player.combat.known_movement;
+        (speed.x * speed.x + speed.z * speed.z).sqrt() > f64::from(1.0e-5_f32)
+    })
+}
+
+/// `level.getEntitiesOfClass(kind, getBoundingBox().inflate(5))` 里控制者是玩家的载具，
+/// 按遍历顺序把那名玩家交给 `visit`。船看第一位乘客；鹦鹉螺还要上了鞍。
+///
+/// The vehicles of the class in `getBoundingBox().inflate(5)` whose controlling passenger
+/// is a player, handing that player to `visit` in iteration order. Boats use the first
+/// passenger; nautiluses must also be saddled.
+fn for_each_ridden(
+    me: &Entity,
+    ctx: &dyn EntityCtx,
+    kind: RiddenKind,
+    visit: &mut dyn FnMut(EntityUid),
+) {
+    let area = me.bounding_box().inflate(5.0, 5.0, 5.0);
+    ctx.for_each_other_in(area, &mut |other| {
+        let controls = match (&other.kind, kind) {
+            (crate::entity::KindPublic::Boat(_), RiddenKind::Boat) => true,
+            (crate::entity::KindPublic::Mob(mob), RiddenKind::Nautilus) => {
+                matches!(
+                    mob.mob_type,
+                    super::MobType::Nautilus | super::MobType::ZombieNautilus
+                ) && mob.first_passenger_controls
+            }
+            _ => false,
+        };
+        if !controls {
+            return;
+        }
+        if let Some(&first) = other.passengers.first()
+            && first < crate::entity::FIRST_ENTITY_ID
+        {
+            visit(first);
+        }
+    });
+}
+
+/// `FollowPlayerRiddenEntityGoal.tick`：先按当前子目标的速度（`GO_IN_ENTITY_DIRECTION`
+/// 0.01、否则 0.015）沿自身输入 `moveRelative` 再 `move(SELF)`；`timeToRecalcPath` 减到 0
+/// 时重设成 `adjustedTickDelay(10)`，`GO_TO_ENTITY` 走到玩家身后一格的下方、近于 4 格
+/// 换成 `GO_IN_ENTITY_DIRECTION`；后者走到玩家朝向前方 10 格的下方、远于 12 格换回来。
+///
+/// `FollowPlayerRiddenEntityGoal.tick`: `moveRelative` along the mob's own input at the
+/// current speed (0.01 for `GO_IN_ENTITY_DIRECTION`, else 0.015) and `move(SELF)`. When
+/// `timeToRecalcPath` runs out it is reset to `adjustedTickDelay(10)`: `GO_TO_ENTITY` heads
+/// below the block behind the player and switches within 4 blocks; `GO_IN_ENTITY_DIRECTION`
+/// heads below the block 10 ahead along the player's facing and switches back beyond 12.
+fn follow_ridden_tick(
+    follow: &mut FollowRidden,
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+) {
+    let speed = if follow.in_direction { 0.01 } else { 0.015 };
+    living::move_relative(
+        me,
+        speed,
+        Vec3::new(f64::from(mob.xxa), f64::from(mob.yya), f64::from(mob.zza)),
+    );
+    let delta = me.delta;
+    super::motion::move_living(me, mob, ctx, delta);
+    follow.recalc -= 1;
+    if follow.recalc > 0 {
+        return;
+    }
+    // `adjustedTickDelay(10)`：这个目标不要求每刻更新，所以是 `reducedTickDelay(10)`。
+    // `adjustedTickDelay(10)`: the goal does not update every tick, so `reducedTickDelay(10)`.
+    follow.recalc = reduced_tick_delay(10);
+    let Some(player) = follow.following.and_then(|uid| ctx.player(uid)) else {
+        return;
+    };
+    let feet = BlockPos::containing(player.position);
+    let facing = mc_bamboo_core::Direction::from_yaw(f64::from(player.yaw));
+    let target = if follow.in_direction {
+        let ahead = feet.relative_by(facing, 10);
+        Vec3::new(
+            f64::from(ahead.x),
+            f64::from(ahead.y - 1),
+            f64::from(ahead.z),
+        )
+    } else {
+        let behind = feet.relative(facing.opposite()).offset(0, -1, 0);
+        Vec3::new(
+            f64::from(behind.x),
+            f64::from(behind.y),
+            f64::from(behind.z),
+        )
+    };
+    let view = ctx.blocks();
+    let nav = living::nav_mob(me, mob, view);
+    mob.navigation.move_to(view, &nav, target, 1.0);
+    let distance = distance_to(me.position, player.position);
+    if !follow.in_direction && distance < 4.0 {
+        follow.recalc = 0;
+        follow.in_direction = true;
+    } else if follow.in_direction && distance > 12.0 {
+        follow.recalc = 0;
+        follow.in_direction = false;
+    }
+}
+
+/// `Entity.distanceTo`：各轴差先转 float，再 `Mth.sqrt`。
+///
+/// `Entity.distanceTo`: each axis difference is cast to float before `Mth.sqrt`.
+fn distance_to(a: Vec3, b: Vec3) -> f32 {
+    let dx = (a.x - b.x) as f32;
+    let dy = (a.y - b.y) as f32;
+    let dz = (a.z - b.z) as f32;
+    (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
 /// `Dolphin.SWIM_WITH_PLAYER_TARGETING`：`forNonCombat().range(10.0).ignoreLineOfSight()`。
@@ -613,6 +810,72 @@ mod tests {
             pitch: 0.0,
             combat: Default::default(),
             effects: Default::default(),
+        }
+    }
+
+    /// 一个坐船的玩家：船在 (x, 64, z)、玩家是它的第一位乘客，`moving` 时最近有水平移动。
+    ///
+    /// A player in a boat at (x, 64, z) as its first passenger, moving horizontally when
+    /// `moving`.
+    fn boat_with_player(world: &mut World, player: EntityUid, x: f64, z: f64) -> EntityUid {
+        let mut boat = Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::new(x, 64.0, z),
+        );
+        boat.passengers = vec![player].into();
+        world.spawn_entity(boat)
+    }
+
+    /// `FollowPlayerRiddenEntityGoal(AbstractBoat)`：5 格内有玩家在开的船、玩家最近在水平
+    /// 移动才启动；启动后先 `GO_TO_ENTITY`，玩家不再骑乘时不再继续。鹦鹉螺那一条不认船。
+    ///
+    /// `FollowPlayerRiddenEntityGoal(AbstractBoat)` starts only for a boat within five
+    /// blocks driven by a player who moved horizontally; it begins with `GO_TO_ENTITY` and
+    /// stops once the player no longer rides. The nautilus goal ignores boats.
+    #[test]
+    fn a_dolphin_follows_a_moving_player_driven_boat() {
+        const PLAYER: EntityUid = 7;
+        for (moving, distance, expected) in
+            [(true, 3.0, true), (false, 3.0, false), (true, 9.0, false)]
+        {
+            let mut level = TestLevel::new();
+            let mut player = swimmer(PLAYER, Vec3::new(0.5 + distance, 64.5, 0.5));
+            player.swimming = false;
+            if moving {
+                player.combat.known_movement = Vec3::new(0.2, 0.0, 0.0);
+            }
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let boat = boat_with_player(&mut world, PLAYER, 0.5 + distance, 0.5);
+            player.combat.vehicle = Some(boat);
+            drop(world);
+            level.players.push(player);
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut dolphin = Entity::by_mob_type(MobType::Dolphin, Vec3::new(0.5, 64.0, 0.5));
+            dolphin.id = 900;
+            let (used, nautilus_used, follow) = dolphin
+                .with_mob(|me, mob| {
+                    let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+                    let mut goal = DolphinGoal::FollowRidden(FollowRidden::new(RiddenKind::Boat));
+                    let used = goal.can_use(me, mob, &mut ctx);
+                    if used {
+                        goal.start(me, mob, &mut ctx);
+                    }
+                    let mut other =
+                        DolphinGoal::FollowRidden(FollowRidden::new(RiddenKind::Nautilus));
+                    let nautilus_used = other.can_use(me, mob, &mut ctx);
+                    let DolphinGoal::FollowRidden(follow) = goal else {
+                        unreachable!("built above")
+                    };
+                    (used, nautilus_used, follow)
+                })
+                .expect("a dolphin is a mob");
+            assert_eq!(used, expected, "moving {moving}, distance {distance}");
+            assert!(!nautilus_used);
+            if expected {
+                assert_eq!(follow.following, Some(PLAYER));
+                assert!(!follow.in_direction);
+            }
         }
     }
 

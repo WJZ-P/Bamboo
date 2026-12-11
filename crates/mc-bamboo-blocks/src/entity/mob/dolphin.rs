@@ -102,16 +102,12 @@ pub(super) fn malus() -> Malus {
 
 /// `Dolphin.registerGoals` 的十四个目标：优先级、标志位和注册次序照官方。
 /// 通用目标直接复用 `goals.rs` 的变体，海豚专属的放进 `dolphin_goals` 模块。
-/// 结构定位、船 / 鹦鹉螺、掉落物、玩家效果这些仓库没接的设施，`canUse` 照官方
-/// 保住取数次数与顺序、缺少设施时走到返回的那一支（见 `dolphin_goals` 的说明
-/// 和 README 已知差异）。
+/// 引路去宝藏还没接结构定位（见 `dolphin_goals` 的说明和 README 已知差异）。
 ///
 /// `Dolphin.registerGoals`'s fourteen goals: priorities, flags and registration order
 /// follow vanilla. Shared goals reuse the variants in `goals.rs`; the dolphin-specific
-/// ones live in the `dolphin_goals` module. For structures, boats / nautiluses, item
-/// entities and player effects that are not wired here, `canUse` keeps vanilla's random
-/// draw count and order and takes the return-false branch (see `dolphin_goals` and the
-/// README known differences).
+/// ones live in the `dolphin_goals` module. Leading to treasure has no structure lookup
+/// yet (see `dolphin_goals` and the README known differences).
 pub(super) fn goals() -> GoalSelector {
     use super::dolphin_goals::DolphinGoal as D;
     let registered = vec![
@@ -148,8 +144,18 @@ pub(super) fn goals() -> GoalSelector {
         (6, super::goals::melee_attack(1.2, true, "MeleeAttackGoal")),
         (7, Goal::Dolphin(D::MoveToItem { cooldown: 0 })),
         (8, Goal::Dolphin(D::PlayWithItems)),
-        (8, Goal::Dolphin(D::FollowRidden)),
-        (8, Goal::Dolphin(D::FollowRidden)),
+        (
+            8,
+            Goal::Dolphin(D::FollowRidden(super::dolphin_goals::FollowRidden::new(
+                super::dolphin_goals::RiddenKind::Boat,
+            ))),
+        ),
+        (
+            8,
+            Goal::Dolphin(D::FollowRidden(super::dolphin_goals::FollowRidden::new(
+                super::dolphin_goals::RiddenKind::Nautilus,
+            ))),
+        ),
         // `AvoidEntityGoal(Guardian.class, 8.0F, 1.0D, 1.0D)`：守卫者已在模型里，
         // 这一条走通用的 `AvoidEntity` 真行为，不再是保住取数的占位。
         // `AvoidEntityGoal(Guardian.class, 8.0F, 1.0D, 1.0D)`: guardians are
