@@ -2322,9 +2322,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   发给客户端的 `getUpdateTag` 只有 `Items`，食物靠它画在营火上。进度不在这个标签里，也不存档。
   同一刻烧完多格时只发一次最终的标签，官方是每格一包。不查 `isItemEnabled`。
   物品上的 `container` 组件不会在放下时灌进营火。漏斗不能存取营火。
-  铲子扑灭先发 `levelEvent(1009)`，再灭掉，再按 `hurtAndBreak(1)` 扣耐久（创造模式不取耐久附魔的随机数）。
-  被水浇灭时先放 `entity.generic.extinguish_fire`。没有粒子、统计和 `gameEvent`。客户端的 `particleTick` 不在服务端跑。
-  不记统计、不发配方音效、不触发进度。
+  铲子扑灭先发 `levelEvent(1009)`，再照 `douse` 以玩家为源发 `BLOCK_CHANGE`，再灭掉，再按 `hurtAndBreak(1)` 扣耐久（创造模式不取耐久附魔的随机数）。
+  被水浇灭时先放 `entity.generic.extinguish_fire`，再无源发 `BLOCK_CHANGE`。放上食物以放的人为源、每烤好一格无源，
+  各发一次带营火状态的 `BLOCK_CHANGE`；放上食物记 `INTERACT_WITH_CAMPFIRE`。烟雾粒子在客户端（`particleTick`），服务端不发。
+  `oracle --only campfire` 10000 例只剩 1 例猪灵刷怪蛋的环境音随机（改动前 99 例，98 例是这几个 `BLOCK_CHANGE`）。
 - 幽匿与监守者（本轮接入）：游戏事件注册表、按岛登记的监听者表和振动系统（选择器、飞行延迟、
   频率表、羊毛遮挡）已接进世界；幽匿感测体和校频幽匿感测体是真的振动监听者，能激活、给红石强度和比较器
   频率、冷却、共鸣，逐刻对拍覆盖激活 / 羊毛遮挡 / 冷却 / 校频过滤，加了两只感测体到发声点距离不同的

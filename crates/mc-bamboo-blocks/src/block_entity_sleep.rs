@@ -1019,7 +1019,7 @@ impl SleepScene {
                 });
                 if matches!(machine, SleepMachine::Campfire) {
                     world.with_block_entity::<CampfireEntity, _>(pos, |entity, world| {
-                        let _ = entity.place_food(world, &stack);
+                        let _ = entity.place_food(world, &stack, None);
                     });
                 }
             }
@@ -1228,7 +1228,7 @@ fn seed_sleep_machine(world: &mut World<'_>, pos: BlockPos, machine: SleepMachin
         SleepMachine::Campfire => {
             world.with_block_entity::<CampfireEntity, _>(pos, |entity, world| {
                 for _ in 0..2 {
-                    let _ = entity.place_food(world, &ItemStack::new(items::POTATO, 1));
+                    let _ = entity.place_food(world, &ItemStack::new(items::POTATO, 1), None);
                 }
             });
         }
@@ -1625,7 +1625,11 @@ fn machine_phase_bench() {
                         world.set_block(pos, BlockState(blocks::CAMPFIRE), UPDATE_ALL);
                         world.with_block_entity::<CampfireEntity, _>(pos, |entity, world| {
                             for _ in 0..4 {
-                                let _ = entity.place_food(world, &ItemStack::new(items::POTATO, 1));
+                                let _ = entity.place_food(
+                                    world,
+                                    &ItemStack::new(items::POTATO, 1),
+                                    None,
+                                );
                             }
                         });
                     }
