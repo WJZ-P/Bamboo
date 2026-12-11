@@ -93,21 +93,23 @@ impl Archive {
     }
 
     fn extract_datapack(&mut self, cache: &Path) -> io::Result<Option<TempDir>> {
-        if !self
-            .0
-            .file_names()
-            .any(|name| name.starts_with("datapack/"))
-        {
+        const PREFIX: &str = "datapack/";
+        let entries: Vec<_> = (0..self.0.len())
+            .filter(|&i| {
+                self.0
+                    .name_for_index(i)
+                    .is_some_and(|name| name.starts_with(PREFIX))
+            })
+            .collect();
+        if entries.is_empty() {
             return Ok(None);
         }
         let pack = tempfile::Builder::new()
             .prefix("datapack-")
             .tempdir_in(cache)?;
-        for i in 0..self.0.len() {
-            let mut entry = self.0.by_index(i)?;
-            let Some(name) = entry.name().strip_prefix("datapack/") else {
-                continue;
-            };
+        for index in entries {
+            let mut entry = self.0.by_index(index)?;
+            let name = &entry.name()[PREFIX.len()..];
             let directory = entry.is_dir();
             let relative = if directory {
                 name.trim_end_matches('/')

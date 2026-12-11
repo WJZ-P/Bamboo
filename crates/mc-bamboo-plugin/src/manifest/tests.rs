@@ -303,7 +303,15 @@ fn bundled_data_pack_is_extracted_as_one_generation() {
             .write(true)
             .open(&path)
             .unwrap();
+        use zip::unstable::write::FileOptionsExt;
         let mut writer = zip::ZipWriter::new_append(file).unwrap();
+        writer
+            .start_file(
+                "extra/private",
+                zip::write::SimpleFileOptions::default().with_deprecated_encryption(b"unused"),
+            )
+            .unwrap();
+        writer.write_all(b"opaque to the loader").unwrap();
         writer
             .start_file(entry, zip::write::SimpleFileOptions::default())
             .unwrap();
