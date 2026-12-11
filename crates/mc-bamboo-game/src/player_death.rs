@@ -26,7 +26,8 @@ use mc_bamboo_blocks::{PlayerDeathDrops, entity::Entities};
 
 use crate::{inbound::PlayerId, links, player::Player, player_hurt::HurtParts, region::Region};
 
-/// `minecraft:vanishing_curse` 在附魔注册表里的 ID。
+/// `minecraft:vanishing_curse` 在核心附魔表里的 ID（测试造物品用）。
+#[cfg(test)]
 const VANISHING_CURSE: i32 = 41;
 /// 官方 `setLastHurtByPlayer(..., 100)` 与 `lastHurtByMobTimestamp` 的 100 刻过期。
 pub(crate) const KILL_CREDIT_TICKS: i32 = 100;
