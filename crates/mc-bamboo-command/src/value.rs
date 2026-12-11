@@ -428,11 +428,14 @@ pub struct SlotSourceInput {
     pub ids: Vec<i32>,
     pub name: Option<String>,
     pub(crate) transforms: Vec<SlotTransform>,
-    /// 用到 `contents` 时整棵来源树（物品里的容器没法平铺成编号）；其余时候是 `None`，
-    /// 平铺的 `ids` / `transforms` 就够了。
+    /// 用到 `contents`、或者有 `slot_range` 不读目标自己的槽（`source` 不是 `container`）时
+    /// 整棵来源树；其余时候是 `None`，平铺的 `ids` / `transforms` 就够了。有树时 `ids` 只含
+    /// 读目标自己的那些范围。
     ///
-    /// The whole source tree when `contents` is used (item containers cannot be flattened
-    /// into ids); `None` otherwise, where the flat `ids` / `transforms` suffice.
+    /// The whole source tree when `contents` is used or a `slot_range` reads someone other
+    /// than the target (`source` other than `container`); `None` otherwise, where the flat
+    /// `ids` / `transforms` suffice. With a tree, `ids` only holds the ranges read from the
+    /// target itself.
     pub(crate) tree: Option<std::sync::Arc<SlotNode>>,
 }
 
@@ -570,24 +573,33 @@ impl SlotSourceInput {
             .any(|transform| matches!(transform.kind, SlotTransformKind::Filter { .. }))
     }
 
-    /// 用到了 `contents`：读写要走 [`Self::item_copies`] / [`Self::replace_slots`] /
+    /// 有来源树：读写要走 [`Self::item_copies`] / [`Self::replace_slots`] /
     /// [`Self::modify_slots`]。
     ///
-    /// `contents` is used: reads and writes go through [`Self::item_copies`] /
+    /// There is a source tree: reads and writes go through [`Self::item_copies`] /
     /// [`Self::replace_slots`] / [`Self::modify_slots`].
-    pub fn has_contents(&self) -> bool {
+    pub fn uses_tree(&self) -> bool {
         self.tree.is_some()
     }
 
-    /// 来源一侧（官方 `SlotCollection.itemCopies`）：`stacks` 是顶层各格现在的物品。
-    /// 没有来源树时按平铺的编号取。`size()` 就是结果的长度。
+    /// 有 `source:"this"` 的范围：执行者的槽也要交进来。
     ///
-    /// The source side (vanilla `SlotCollection.itemCopies`); `stacks` holds the top-level
-    /// slots' current items. Without a tree the flat ids are used. `size()` is the length of
-    /// the result.
+    /// Some range has `source:"this"`: the executor's slots are needed too.
+    pub fn reads_executor(&self) -> bool {
+        self.tree.as_ref().is_some_and(|tree| tree.reads_executor())
+    }
+
+    /// 来源一侧（官方 `SlotCollection.itemCopies`）：`stacks` 是目标自己各格现在的物品，
+    /// `executor` 是执行者各格的物品（没有执行者时是 `None`）。没有来源树时按平铺的编号取。
+    /// `size()` 就是结果的长度。
+    ///
+    /// The source side (vanilla `SlotCollection.itemCopies`); `stacks` holds the target's own
+    /// slots, `executor` the executor's (`None` without one). Without a tree the flat ids are
+    /// used. `size()` is the length of the result.
     pub fn item_copies(
         &self,
         stacks: &std::collections::BTreeMap<i32, ItemStack>,
+        executor: Option<&std::collections::BTreeMap<i32, ItemStack>>,
     ) -> Vec<ItemStack> {
         let Some(tree) = &self.tree else {
             return self
@@ -597,7 +609,7 @@ impl SlotSourceInput {
                 .collect();
         };
         let mut out = Vec::new();
-        tree.copies(stacks, &mut out);
+        tree.copies(stacks, executor, &mut out);
         out
     }
 
@@ -660,18 +672,61 @@ impl SlotSourceInput {
 
 type ItemStack = mc_bamboo_protocol::item::ItemStack;
 
-/// 命令目标那一侧的一组顶层槽位：一个方块容器，或者一个实体。
+/// `slot_range` 读谁的槽：官方 `RangeSlotSource.source`。命令里的上下文是
+/// `COMMAND_SLOT_SOURCE`：`CONTAINER` 是命令的目标，`THIS_ENTITY` 是执行者（可以没有），
+/// 别的参数都不在。
 ///
-/// One set of top-level target slots: a block container or one entity.
-pub trait SlotBackend {
-    /// 这一格现在的物品；没有这一格时是 `None`。
+/// Whose slots a `slot_range` reads: vanilla `RangeSlotSource.source`. Commands use the
+/// `COMMAND_SLOT_SOURCE` context: `CONTAINER` is the command's target, `THIS_ENTITY` the
+/// executor (possibly absent), and no other parameter is present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotHolder {
+    /// `container`：命令的目标。 / `container`: the command's target.
+    Container,
+    /// `this`：执行者。 / `this`: the executor.
+    This,
+    /// 命令上下文里没有的参数（`attacker`、`block_entity` 等）：`getOptional` 是 `null`，
+    /// 得到 `SlotCollection.EMPTY`。
     ///
-    /// The slot's current item; `None` when there is no such slot.
-    fn get(&mut self, slot: i32) -> Option<ItemStack>;
+    /// A parameter the command context lacks (`attacker`, `block_entity`, ...): `getOptional`
+    /// is `null`, giving `SlotCollection.EMPTY`.
+    Absent,
+}
+
+impl SlotHolder {
+    /// 官方 `RangeSlotSource.SOURCE_CODEC` 认的名字：`EntityTarget` 的六个、
+    /// `BlockEntityTarget` 的 `block_entity` 和 `container`，区分大小写、不带命名空间
+    /// （`LateBoundIdMapper.codec(Codec.STRING)`）。
+    ///
+    /// The names vanilla `RangeSlotSource.SOURCE_CODEC` accepts: the six `EntityTarget`
+    /// names, `BlockEntityTarget`'s `block_entity` and `container`, case-sensitive and without
+    /// a namespace (`LateBoundIdMapper.codec(Codec.STRING)`).
+    pub fn by_name(name: &str) -> Option<Self> {
+        match name {
+            "container" => Some(Self::Container),
+            "this" => Some(Self::This),
+            "attacker" | "direct_attacker" | "attacking_player" | "target_entity"
+            | "interacting_entity" | "block_entity" => Some(Self::Absent),
+            _ => None,
+        }
+    }
+}
+
+/// 命令那一侧的顶层槽位：目标（一个方块容器或者一个实体）和执行者。
+///
+/// The command's top-level slots: the target (a block container or one entity) and the
+/// executor.
+pub trait SlotBackend {
+    /// `holder` 这一格现在的物品；没有这一格（或者没有执行者）时是 `None`。`holder` 不会是
+    /// [`SlotHolder::Absent`]。
+    ///
+    /// The current item of `holder`'s slot; `None` when there is no such slot (or no
+    /// executor). `holder` is never [`SlotHolder::Absent`].
+    fn get(&mut self, holder: SlotHolder, slot: i32) -> Option<ItemStack>;
     /// 官方 `SlotAccess.set`：放得进去时返回 `true`。
     ///
     /// Vanilla `SlotAccess.set`: `true` when the stack was accepted.
-    fn set(&mut self, slot: i32, stack: ItemStack) -> bool;
+    fn set(&mut self, holder: SlotHolder, slot: i32, stack: ItemStack) -> bool;
 }
 
 /// 官方 `ItemProvider`。 / Vanilla `ItemProvider`.
@@ -690,8 +745,8 @@ pub trait ItemSupply {
 /// The slot source tree, after the vanilla `SlotSource` implementations.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SlotNode {
-    /// `slot_range`：顶层的这几格（`SlotCollection.of(...)`）。
-    Slots(Vec<i32>),
+    /// `slot_range`：`holder` 的这几格（`SlotProvider.getSlotsFromRange`）。
+    Slots(Vec<i32>, SlotHolder),
     /// `group` / 列表 / `empty`（空的分组）：依次拼起来。
     Group(Vec<SlotNode>),
     /// `filtered` / `limit_slots`。
@@ -719,20 +774,23 @@ trait Access {
 
 struct TopAccess<'b> {
     backend: &'b mut dyn SlotBackend,
+    holder: SlotHolder,
     slot: i32,
 }
 
 impl Access for TopAccess<'_> {
     fn get(&mut self) -> ItemStack {
-        self.backend.get(self.slot).unwrap_or_else(ItemStack::empty)
+        self.backend
+            .get(self.holder, self.slot)
+            .unwrap_or_else(ItemStack::empty)
     }
 
     fn set(&mut self, stack: ItemStack) -> bool {
-        self.backend.set(self.slot, stack)
+        self.backend.set(self.holder, self.slot, stack)
     }
 
     fn set_in_place(&mut self, stack: ItemStack) {
-        let _ = self.backend.set(self.slot, stack);
+        let _ = self.backend.set(self.holder, self.slot, stack);
     }
 }
 
@@ -824,31 +882,52 @@ impl<'a> Selector<'a> {
 }
 
 impl SlotNode {
-    /// 树里有没有 `contents`。 / Whether the tree contains `contents`.
-    pub(crate) fn has_contents(&self) -> bool {
+    /// 平铺的编号表达不了这棵树：有 `contents`，或者有范围不读目标自己的槽。
+    ///
+    /// Flat ids cannot express this tree: it has `contents`, or a range not read from the
+    /// target itself.
+    pub(crate) fn needs_tree(&self) -> bool {
         match self {
-            Self::Slots(_) => false,
-            Self::Group(children) => children.iter().any(Self::has_contents),
-            Self::Transform(inner, _) => inner.has_contents(),
+            Self::Slots(_, holder) => *holder != SlotHolder::Container,
+            Self::Group(children) => children.iter().any(Self::needs_tree),
+            Self::Transform(inner, _) => inner.needs_tree(),
             Self::Contents(..) => true,
+        }
+    }
+
+    fn reads_executor(&self) -> bool {
+        match self {
+            Self::Slots(_, holder) => *holder == SlotHolder::This,
+            Self::Group(children) => children.iter().any(Self::reads_executor),
+            Self::Transform(inner, _) | Self::Contents(inner, _) => inner.reads_executor(),
         }
     }
 
     fn copies(
         &self,
         stacks: &std::collections::BTreeMap<i32, ItemStack>,
+        executor: Option<&std::collections::BTreeMap<i32, ItemStack>>,
         out: &mut Vec<ItemStack>,
     ) {
         match self {
-            Self::Slots(ids) => out.extend(ids.iter().filter_map(|id| stacks.get(id).cloned())),
+            Self::Slots(ids, holder) => {
+                let from = match holder {
+                    SlotHolder::Container => Some(stacks),
+                    SlotHolder::This => executor,
+                    SlotHolder::Absent => None,
+                };
+                if let Some(from) = from {
+                    out.extend(ids.iter().filter_map(|id| from.get(id).cloned()));
+                }
+            }
             Self::Group(children) => {
                 for child in children {
-                    child.copies(stacks, out);
+                    child.copies(stacks, executor, out);
                 }
             }
             Self::Transform(inner, kind) => {
                 let start = out.len();
-                inner.copies(stacks, out);
+                inner.copies(stacks, executor, out);
                 match kind {
                     SlotTransformKind::Limit(limit) => {
                         let keep = start.saturating_add(usize::try_from(*limit).unwrap_or(0));
@@ -868,7 +947,7 @@ impl SlotNode {
             }
             Self::Contents(inner, kind) => {
                 let mut outer = Vec::new();
-                inner.copies(stacks, &mut outer);
+                inner.copies(stacks, executor, &mut outer);
                 for stack in &outer {
                     out.extend(mc_bamboo_protocol::components::contents::item_copies(
                         stack, *kind,
@@ -886,16 +965,17 @@ impl SlotNode {
         selector: &Selector<'_>,
     ) -> i32 {
         match self {
-            Self::Slots(ids) => {
+            Self::Slots(_, SlotHolder::Absent) => 0,
+            Self::Slots(ids, holder) => {
                 let mut written = 0i32;
                 for &slot in ids {
                     if !supply.has_next() {
                         break;
                     }
-                    let Some(now) = backend.get(slot) else {
+                    let Some(now) = backend.get(*holder, slot) else {
                         continue;
                     };
-                    if selector.try_select(&now) && backend.set(slot, supply.next()) {
+                    if selector.try_select(&now) && backend.set(*holder, slot, supply.next()) {
                         written = written.wrapping_add(1);
                     }
                 }
@@ -928,14 +1008,16 @@ impl SlotNode {
         consumer: &mut dyn FnMut(&mut dyn Access),
     ) {
         match self {
-            Self::Slots(ids) => {
+            Self::Slots(_, SlotHolder::Absent) => {}
+            Self::Slots(ids, holder) => {
                 for &slot in ids {
-                    let Some(now) = backend.get(slot) else {
+                    let Some(now) = backend.get(*holder, slot) else {
                         continue;
                     };
                     if selector.try_select(&now) {
                         consumer(&mut TopAccess {
                             backend: &mut *backend,
+                            holder: *holder,
                             slot,
                         });
                     }

@@ -243,7 +243,7 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
   交回时落地（晚 ≤ 1 刻）；没有岛的维度在主控上是一份空的 `Region`（区块都没加载）。
 - 游戏没有玩家最近攻击者、掉落物抛出者、船拴绳等关系数据；`on` 不会加载命令上下文以外的实体。
   非生物实体的眼高读生成器导出的 `EntityDimensions.eyeHeight`（官方 `EntityType.Builder.eyeHeight`）。未建模实体不能召唤，部分非生物仍从存档模型构造。
-- `/execute if items` 可按组件值或子谓词筛选物品。槽位来源的 `filtered` 对范围或分组里的槽逐个应用存档 `item_filter`，`limit_slots` 按里层在前的顺序截前几格（`SlotCollection.Limited.itemCopies`），保留重复槽和顺序；具名槽位来源按命令所属那一代展开。`contents` 解成来源树（`SlotNode`，`mc-bamboo-command/src/value.rs`），物品里的容器组件经 `mc_bamboo_protocol::components::contents` 读写，`/item` 的 `modify` 在顶层槽位的快照上改完再写回；只有用到 `contents` 的来源走树，其余照旧平铺。`slot_range` 的其他上下文来源（`this`）仍未接。
+- `/execute if items` 可按组件值或子谓词筛选物品。槽位来源的 `filtered` 对范围或分组里的槽逐个应用存档 `item_filter`，`limit_slots` 按里层在前的顺序截前几格（`SlotCollection.Limited.itemCopies`），保留重复槽和顺序；具名槽位来源按命令所属那一代展开。`contents` 解成来源树（`SlotNode`，`mc-bamboo-command/src/value.rs`），物品里的容器组件经 `mc_bamboo_protocol::components::contents` 读写，`/item` 的 `modify` 在顶层槽位的快照上改完再写回；`slot_range` 的 `source:"this"` 读写执行者（`COMMAND_SLOT_SOURCE` 的 `THIS_ENTITY`，`SlotHolder::This`），别的上下文名字一格都没有（`SlotHolder::Absent`）。只有用到 `contents` 或非 `container` 范围的来源走树，其余照旧平铺。
   容器访问仍缺熔炉/酿造台等独立菜单状态，及部分实体专有槽位；容器载具槽位读取暂不触发战利品解包。
 - 结构标签（`#minecraft:...`）没从官方导出，`location_check.structures` 遇到标签报不支持；
   `command/predicate_view.rs::CommandLevel` 的天空可见 / 亮度 / 世界时钟 / 积分板 /

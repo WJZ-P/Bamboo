@@ -24,7 +24,9 @@
 
 use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::Arc};
 
-use mc_bamboo_command::{ItemSupply, ParsedCommand, SlotBackend, SlotSourceInput, Value};
+use mc_bamboo_command::{
+    ItemSupply, ParsedCommand, SlotBackend, SlotHolder, SlotSourceInput, Value,
+};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_loot::{LootContext, LootFunction, LootParams, Position};
 use mc_bamboo_protocol::{
@@ -109,7 +111,7 @@ pub(crate) fn modify(
         modifier(&region.global.data.loot, parsed)?.ok_or_else(|| fail("command.failed"))?;
     let mut selected = 0;
     let mut tracker = Tracker::new();
-    if slots.has_contents() {
+    if slots.uses_tree() {
         selected = modify_tree(region, id, &target, slots, &modifier, &mut tracker)?;
     } else {
         modify_flat(
@@ -207,13 +209,14 @@ fn modify_flat(
     Ok(())
 }
 
-/// `modify` 的来源树（用到 `contents`）：每组顶层槽位先做快照，按官方 `modifySlots` 在快照上
-/// 改完（修饰器要读世界，不能同时改世界），再把改过的格写回。返回整条命令选中了几格。
+/// `modify` 的来源树（用到 `contents` 或 `source:"this"`）：每组顶层槽位（连同执行者的）先做
+/// 快照，按官方 `modifySlots` 在快照上改完（修饰器要读世界，不能同时改世界），再把改过的格
+/// 写回。返回整条命令选中了几格。
 ///
-/// `modify` over a source tree (with `contents`): each set of top-level slots is snapshotted,
-/// modified there like vanilla `modifySlots` (the modifier reads the world, which cannot be
-/// written at the same time), then the changed slots are written back. Returns how many slots
-/// the whole command selected.
+/// `modify` over a source tree (with `contents` or `source:"this"`): each set of top-level
+/// slots (with the executor's) is snapshotted, modified there like vanilla `modifySlots` (the
+/// modifier reads the world, which cannot be written at the same time), then the changed
+/// slots are written back. Returns how many slots the whole command selected.
 fn modify_tree(
     region: &mut CommandWorld<'_>,
     id: PlayerId,
@@ -223,33 +226,39 @@ fn modify_tree(
     tracker: &mut Tracker<Owner>,
 ) -> Result<i32, CommandFail> {
     let selected = Rc::new(Cell::new(0));
+    let executor = executor_of(region, id, slots);
     match target {
         Accessor::Block(pos) => {
             let pos = *pos;
             let items = slots::block_items(region, pos, &slots.ids, true, BlockRole::Target)?;
-            let mut snapshot = Snapshot::new(items);
+            let mut snapshot = Snapshot::new(items, executor_snapshot(region, executor, None));
             let result = slots.modify_slots(
                 &mut snapshot,
                 &mut |stack| apply_modifier(region, id, modifier, &stack),
                 &selected,
             );
-            for (slot, stack) in snapshot.changed() {
+            let (own, executor_changes) = snapshot.changed();
+            for (slot, stack) in own {
                 slots::set_block_slot(region, pos, slot, stack, false);
             }
+            write_executor(region, executor, executor_changes);
             tracker.track(Owner::Block(pos), result?);
         }
         Accessor::Entities(targets) => {
             for &target in targets {
                 let items = slots::entity_items(region.region_of(target), target);
-                let mut snapshot = Snapshot::new(items);
+                let mut snapshot =
+                    Snapshot::new(items, executor_snapshot(region, executor, Some(target)));
                 let result = slots.modify_slots(
                     &mut snapshot,
                     &mut |stack| apply_modifier(region, id, modifier, &stack),
                     &selected,
                 );
-                for (slot, stack) in snapshot.changed() {
+                let (own, executor_changes) = snapshot.changed();
+                for (slot, stack) in own {
                     slots::set_entity_slot(region.region_of(target), target, slot, stack);
                 }
+                write_executor(region, executor, executor_changes);
                 tracker.track(Owner::Entity(target), result?);
             }
         }
@@ -257,83 +266,222 @@ fn modify_tree(
     Ok(selected.get())
 }
 
-/// 一组顶层槽位的快照：读写都在本地，记下改过哪些格。
+/// 来源里有 `source:"this"` 时的执行者（`COMMAND_SLOT_SOURCE` 的 `THIS_ENTITY`，
+/// `CommandSourceStack.getEntity()`）；用不到或者没有执行者时是 `None`。
 ///
-/// A snapshot of one set of top-level slots: reads and writes stay local, noting which slots
-/// changed.
+/// The executor when the source has `source:"this"` (`THIS_ENTITY` of
+/// `COMMAND_SLOT_SOURCE`, `CommandSourceStack.getEntity()`); `None` when unused or absent.
+fn executor_of(region: &CommandWorld<'_>, id: PlayerId, slots: &SlotSourceInput) -> Option<Target> {
+    if slots.reads_executor() {
+        source::of(region, id).entity
+    } else {
+        None
+    }
+}
+
+/// 执行者各格的物品。 / The executor's slots.
+fn executor_items(
+    region: &mut CommandWorld<'_>,
+    executor: Option<Target>,
+) -> Option<BTreeMap<i32, ItemStack>> {
+    executor.map(|executor| slots::entity_items(region.region_of(executor), executor))
+}
+
+/// 快照里执行者那一份：执行者就是这个目标时和目标共用一份（`Shared`）。
+///
+/// The executor's part of a snapshot: when the executor is this very target it shares the
+/// target's slots (`Shared`).
+fn executor_snapshot(
+    region: &mut CommandWorld<'_>,
+    executor: Option<Target>,
+    target: Option<Target>,
+) -> ExecutorSlots {
+    match executor {
+        None => ExecutorSlots::None,
+        Some(executor) if Some(executor) == target => ExecutorSlots::Shared,
+        Some(executor) => ExecutorSlots::Own(
+            slots::entity_items(region.region_of(executor), executor),
+            std::collections::BTreeSet::new(),
+        ),
+    }
+}
+
+fn write_executor(region: &mut CommandWorld<'_>, executor: Option<Target>, changes: SlotWrites) {
+    let Some(executor) = executor else {
+        return;
+    };
+    for (slot, stack) in changes {
+        slots::set_entity_slot(region.region_of(executor), executor, slot, stack);
+    }
+}
+
+/// 要写回的格。 / Slots to write back.
+type SlotWrites = Vec<(i32, ItemStack)>;
+
+/// 快照里执行者的槽。 / The executor's slots in a snapshot.
+enum ExecutorSlots {
+    None,
+    Shared,
+    Own(BTreeMap<i32, ItemStack>, std::collections::BTreeSet<i32>),
+}
+
+/// 一组顶层槽位（和执行者的槽）的快照：读写都在本地，记下改过哪些格。
+///
+/// A snapshot of one set of top-level slots (and the executor's): reads and writes stay
+/// local, noting which slots changed.
 struct Snapshot {
     items: BTreeMap<i32, ItemStack>,
     changed: std::collections::BTreeSet<i32>,
+    executor: ExecutorSlots,
 }
 
 impl Snapshot {
-    fn new(items: BTreeMap<i32, ItemStack>) -> Self {
+    fn new(items: BTreeMap<i32, ItemStack>, executor: ExecutorSlots) -> Self {
         Self {
             items,
             changed: std::collections::BTreeSet::new(),
+            executor,
         }
     }
 
-    fn changed(mut self) -> Vec<(i32, ItemStack)> {
-        self.changed
+    /// 改过的格：目标自己的，和执行者另有一份时执行者的。
+    ///
+    /// The changed slots: the target's own, and the executor's when it has its own copy.
+    fn changed(mut self) -> (SlotWrites, SlotWrites) {
+        let own = self
+            .changed
             .iter()
             .filter_map(|slot| Some((*slot, self.items.remove(slot)?)))
-            .collect()
+            .collect();
+        let executor = match &mut self.executor {
+            ExecutorSlots::Own(items, changed) => changed
+                .iter()
+                .filter_map(|slot| Some((*slot, items.remove(slot)?)))
+                .collect(),
+            ExecutorSlots::None | ExecutorSlots::Shared => Vec::new(),
+        };
+        (own, executor)
+    }
+
+    fn side(
+        &mut self,
+        holder: SlotHolder,
+    ) -> Option<(
+        &mut BTreeMap<i32, ItemStack>,
+        &mut std::collections::BTreeSet<i32>,
+    )> {
+        match (holder, &mut self.executor) {
+            (SlotHolder::Container, _) | (SlotHolder::This, ExecutorSlots::Shared) => {
+                Some((&mut self.items, &mut self.changed))
+            }
+            (SlotHolder::This, ExecutorSlots::Own(items, changed)) => Some((items, changed)),
+            (SlotHolder::This, ExecutorSlots::None) | (SlotHolder::Absent, _) => None,
+        }
     }
 }
 
 impl SlotBackend for Snapshot {
-    fn get(&mut self, slot: i32) -> Option<ItemStack> {
-        self.items.get(&slot).cloned()
+    fn get(&mut self, holder: SlotHolder, slot: i32) -> Option<ItemStack> {
+        self.side(holder)?.0.get(&slot).cloned()
     }
 
-    fn set(&mut self, slot: i32, stack: ItemStack) -> bool {
-        let Some(entry) = self.items.get_mut(&slot) else {
+    fn set(&mut self, holder: SlotHolder, slot: i32, stack: ItemStack) -> bool {
+        let Some((items, changed)) = self.side(holder) else {
+            return false;
+        };
+        let Some(entry) = items.get_mut(&slot) else {
             return false;
         };
         *entry = stack;
-        self.changed.insert(slot);
+        changed.insert(slot);
         true
     }
 }
 
-/// 方块容器的顶层槽位，直接读写容器。
+/// 执行者的槽，直接读写执行者（`THIS_ENTITY`）。
 ///
-/// A block container's top-level slots, read and written in place.
-struct BlockSlots<'a> {
-    region: &'a mut Region,
+/// The executor's slots, read and written in place (`THIS_ENTITY`).
+fn executor_get(
+    world: &mut CommandWorld<'_>,
+    executor: Option<Target>,
+    slot: i32,
+) -> Option<ItemStack> {
+    entity_item(world, executor?, slot)
+}
+
+fn executor_set(
+    world: &mut CommandWorld<'_>,
+    executor: Option<Target>,
+    slot: i32,
+    stack: ItemStack,
+) -> bool {
+    executor.is_some_and(|executor| {
+        slots::set_entity_slot(world.region_of(executor), executor, slot, stack)
+    })
+}
+
+/// 方块容器的顶层槽位，直接读写容器；`source:"this"` 的格读写执行者。
+///
+/// A block container's top-level slots, read and written in place; `source:"this"` slots go
+/// to the executor.
+struct BlockSlots<'a, 'w> {
+    world: &'a mut CommandWorld<'w>,
     pos: BlockPos,
     present: BTreeMap<i32, ItemStack>,
+    executor: Option<Target>,
 }
 
-impl SlotBackend for BlockSlots<'_> {
-    fn get(&mut self, slot: i32) -> Option<ItemStack> {
-        self.present
-            .contains_key(&slot)
-            .then(|| current(self.region, self.pos, slot))
+impl SlotBackend for BlockSlots<'_, '_> {
+    fn get(&mut self, holder: SlotHolder, slot: i32) -> Option<ItemStack> {
+        match holder {
+            SlotHolder::Container => self
+                .present
+                .contains_key(&slot)
+                .then(|| current(self.world, self.pos, slot)),
+            SlotHolder::This => executor_get(self.world, self.executor, slot),
+            SlotHolder::Absent => None,
+        }
     }
 
-    fn set(&mut self, slot: i32, stack: ItemStack) -> bool {
-        slots::set_block_slot(self.region, self.pos, slot, stack, false);
-        true
+    fn set(&mut self, holder: SlotHolder, slot: i32, stack: ItemStack) -> bool {
+        match holder {
+            SlotHolder::Container => {
+                slots::set_block_slot(self.world, self.pos, slot, stack, false);
+                true
+            }
+            SlotHolder::This => executor_set(self.world, self.executor, slot, stack),
+            SlotHolder::Absent => false,
+        }
     }
 }
 
-/// 一个实体的顶层槽位，直接读写实体。
+/// 一个实体的顶层槽位，直接读写实体；`source:"this"` 的格读写执行者。
 ///
-/// One entity's top-level slots, read and written in place.
+/// One entity's top-level slots, read and written in place; `source:"this"` slots go to the
+/// executor.
 struct EntitySlots<'a, 'w> {
     world: &'a mut CommandWorld<'w>,
     target: Target,
+    executor: Option<Target>,
 }
 
 impl SlotBackend for EntitySlots<'_, '_> {
-    fn get(&mut self, slot: i32) -> Option<ItemStack> {
-        entity_item(self.world, self.target, slot)
+    fn get(&mut self, holder: SlotHolder, slot: i32) -> Option<ItemStack> {
+        match holder {
+            SlotHolder::Container => entity_item(self.world, self.target, slot),
+            SlotHolder::This => executor_get(self.world, self.executor, slot),
+            SlotHolder::Absent => None,
+        }
     }
 
-    fn set(&mut self, slot: i32, stack: ItemStack) -> bool {
-        slots::set_entity_slot(self.world.region_of(self.target), self.target, slot, stack)
+    fn set(&mut self, holder: SlotHolder, slot: i32, stack: ItemStack) -> bool {
+        match holder {
+            SlotHolder::Container => {
+                slots::set_entity_slot(self.world.region_of(self.target), self.target, slot, stack)
+            }
+            SlotHolder::This => executor_set(self.world, self.executor, slot, stack),
+            SlotHolder::Absent => false,
+        }
     }
 }
 
@@ -548,20 +696,25 @@ fn get_items(
     slots: &SlotSourceInput,
     modifier: Option<&LootFunction>,
 ) -> Result<Vec<ItemStack>, CommandFail> {
+    let executor = executor_of(region, id, slots);
     let copies: Vec<ItemStack> = match source {
-        Accessor::Block(pos) => slots.item_copies(&slots::block_items(
-            region,
-            *pos,
-            &slots.ids,
-            true,
-            BlockRole::Source,
-        )?),
-        Accessor::Entities(targets) => targets
-            .iter()
-            .flat_map(|&target| {
-                slots.item_copies(&slots::entity_items(region.region_of(target), target))
-            })
-            .collect(),
+        Accessor::Block(pos) => {
+            let own = slots::block_items(region, *pos, &slots.ids, true, BlockRole::Source)?;
+            let executor = executor_items(region, executor);
+            slots.item_copies(&own, executor.as_ref())
+        }
+        Accessor::Entities(targets) => {
+            let executor = executor_items(region, executor);
+            targets
+                .iter()
+                .flat_map(|&target| {
+                    slots.item_copies(
+                        &slots::entity_items(region.region_of(target), target),
+                        executor.as_ref(),
+                    )
+                })
+                .collect()
+        }
     };
     let items = match modifier {
         Some(modifier) => copies
@@ -672,8 +825,9 @@ fn set_items(
     };
     let mut selected = 0;
     let mut tracker = Tracker::new();
-    if slots.has_contents() {
-        selected = set_tree(region, target, slots, &mut provider, &mut tracker)?;
+    if slots.uses_tree() {
+        let executor = executor_of(region, id, slots);
+        selected = set_tree(region, target, slots, executor, &mut provider, &mut tracker)?;
     } else {
         set_flat(
             region,
@@ -744,14 +898,16 @@ fn set_items(
     Ok(())
 }
 
-/// `replaceSlotItems` 的来源树（用到 `contents`）：直接读写真实的槽。返回整条命令选中了几格。
+/// `replaceSlotItems` 的来源树（用到 `contents` 或 `source:"this"`）：直接读写真实的槽。返回
+/// 整条命令选中了几格。
 ///
-/// `replaceSlotItems` over a source tree (with `contents`): reads and writes the real slots.
-/// Returns how many slots the whole command selected.
+/// `replaceSlotItems` over a source tree (with `contents` or `source:"this"`): reads and
+/// writes the real slots. Returns how many slots the whole command selected.
 fn set_tree(
     region: &mut CommandWorld<'_>,
     target: &Accessor,
     slots: &SlotSourceInput,
+    executor: Option<Target>,
     provider: &mut Provider<'_>,
     tracker: &mut Tracker<Owner>,
 ) -> Result<i32, CommandFail> {
@@ -762,9 +918,10 @@ fn set_tree(
             let present = slots::block_items(region, pos, &slots.ids, true, BlockRole::Target)?;
             provider.restart();
             let mut backend = BlockSlots {
-                region,
+                world: region,
                 pos,
                 present,
+                executor,
             };
             let written = slots.replace_slots(&mut backend, provider, &selected);
             tracker.track(Owner::Block(pos), written);
@@ -775,6 +932,7 @@ fn set_tree(
                 let mut backend = EntitySlots {
                     world: &mut *region,
                     target,
+                    executor,
                 };
                 let written = slots.replace_slots(&mut backend, provider, &selected);
                 tracker.track(Owner::Entity(target), written);
@@ -1058,6 +1216,66 @@ mod tests {
         assert_eq!(result, None, "{messages:?}");
         let held = item_copies(&slot(&scene, 2), ContentsKind::BundleContents);
         assert_eq!(held, [ItemStack::new(items::STONE, 1)]);
+    }
+
+    /// `slot_range` 的 `source:"this"`（官方 `COMMAND_SLOT_SOURCE` 的 `THIS_ENTITY`）：不管目标
+    /// 是方块还是实体，这一段范围都读写执行者自己的槽；`attacker` 一类在命令里没有，一格都
+    /// 没有。
+    ///
+    /// `slot_range`'s `source:"this"` (`THIS_ENTITY` of vanilla `COMMAND_SLOT_SOURCE`): whether
+    /// the target is a block or an entity, the range reads and writes the executor's own slots;
+    /// names like `attacker` are absent in commands and give no slots.
+    #[test]
+    fn this_slot_ranges_reach_the_executor() {
+        let mut scene = scene();
+        let y = surface() + 1;
+        let pos = BlockPos::new(3, y, 3);
+        scene.run(&format!("setblock 3 {y} 3 chest"));
+        let this = |slots: &str| format!("{{type:slot_range,source:this,slots:'{slots}'}}");
+        scene.run("item replace entity @s hotbar.0 with diamond 3");
+
+        let (messages, result) = scene.run(&format!(
+            "item replace block 3 {y} 3 container.0 from block 3 {y} 3 {}",
+            this("hotbar.0")
+        ));
+        assert_eq!(result, Some(1), "{messages:?}");
+        assert_eq!(container(&scene, pos, 0), ItemStack::new(items::DIAMOND, 3));
+
+        let (messages, result) = scene.run(&format!(
+            "item replace block 3 {y} 3 {} with stone 2",
+            this("hotbar.1")
+        ));
+        assert_eq!(result, Some(1), "{messages:?}");
+        assert_eq!(slot(&scene, 1), ItemStack::new(items::STONE, 2));
+        assert!(container(&scene, pos, 1).is_empty());
+
+        let (messages, result) = scene.run(&format!(
+            "item modify block 3 {y} 3 {} {{type:\"set_count\",count:5}}",
+            this("hotbar.1")
+        ));
+        assert_eq!(result, Some(1), "{messages:?}");
+        assert_eq!(slot(&scene, 1), ItemStack::new(items::STONE, 5));
+
+        // 执行者就是目标时，`this` 和目标自己的槽是同一份。
+        // When the executor is the target, `this` and the target's own slots are the same.
+        let (messages, result) = scene.run(&format!(
+            "item modify entity @s [{},{{type:slot_range,slots:'hotbar.1'}}] {{type:\"set_count\",count:7}}",
+            this("hotbar.1")
+        ));
+        assert_eq!(result, Some(2), "{messages:?}");
+        assert_eq!(slot(&scene, 1), ItemStack::new(items::STONE, 7));
+
+        let (messages, _) = scene.run(&format!(
+            "execute if items block 3 {y} 3 {} stone",
+            this("hotbar.*")
+        ));
+        assert_eq!(messages, ["commands.execute.conditional.pass_count(7)"]);
+
+        let (_, result) = scene.run(&format!(
+            "item replace block 3 {y} 3 {{type:slot_range,source:attacker,slots:'container.*'}} with stone"
+        ));
+        assert_eq!(result, None);
+        assert!(container(&scene, pos, 1).is_empty());
     }
 
     #[test]

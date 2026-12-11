@@ -1350,10 +1350,19 @@ fn slots_condition(
         Some(predicate) if predicate.test(stack) => stack.count,
         _ => 0,
     };
+    // `COMMAND_SLOT_SOURCE` 的 `THIS_ENTITY`：`source:"this"` 的范围读执行者。
+    // `THIS_ENTITY` of `COMMAND_SLOT_SOURCE`: `source:"this"` ranges read the executor.
+    let executor = if slots.reads_executor() {
+        base_source(region, context)
+            .entity
+            .map(|executor| crate::command::slots::entity_items(region.holder(executor), executor))
+    } else {
+        None
+    };
     let count = |view: &std::collections::BTreeMap<i32, mc_bamboo_protocol::item::ItemStack>| {
-        if slots.has_contents() {
+        if slots.uses_tree() {
             slots
-                .item_copies(view)
+                .item_copies(view, executor.as_ref())
                 .iter()
                 .map(tally)
                 .fold(0i32, i32::wrapping_add)
@@ -1384,7 +1393,7 @@ fn slots_condition(
             region,
             pos,
             ids,
-            predicate.is_some() || slots.is_filtered() || slots.has_contents(),
+            predicate.is_some() || slots.is_filtered() || slots.uses_tree(),
             super::slots::BlockRole::Source,
         )?);
     } else {

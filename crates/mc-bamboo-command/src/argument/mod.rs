@@ -1017,17 +1017,24 @@ fn collect_slot_ranges(
                     }
                     _ => None,
                 },
-                "slot_range"
-                    if field("source").is_none_or(
-                        |source| matches!(source, Tag::String(name) if name == "container"),
-                    ) =>
-                {
+                // `RangeSlotSource`：`source` 缺省是 `container`（命令的目标）；平铺的 `ids` 只收
+                // 目标自己的范围。
+                // `RangeSlotSource`: `source` defaults to `container` (the command's target); the
+                // flat `ids` only take the target's own ranges.
+                "slot_range" => {
+                    let holder = match field("source") {
+                        None => crate::value::SlotHolder::Container,
+                        Some(Tag::String(name)) => crate::value::SlotHolder::by_name(name)?,
+                        Some(_) => return None,
+                    };
                     let Some(Tag::String(range)) = field("slots") else {
                         return None;
                     };
                     let range = mc_bamboo_data::slot_ranges::slots_of(range)?;
-                    ids.extend_from_slice(range);
-                    Some(SlotNode::Slots(range.to_vec()))
+                    if holder == crate::value::SlotHolder::Container {
+                        ids.extend_from_slice(range);
+                    }
+                    Some(SlotNode::Slots(range.to_vec(), holder))
                 }
                 _ => None,
             }
@@ -1047,7 +1054,7 @@ fn slot_source_from_tag(tag: &mc_bamboo_nbt::Tag, name: Option<String>) -> Optio
         ids,
         name,
         transforms,
-        tree: tree.has_contents().then(|| std::sync::Arc::new(tree)),
+        tree: tree.needs_tree().then(|| std::sync::Arc::new(tree)),
     })
 }
 
@@ -1312,6 +1319,60 @@ mod tests {
     /// `contents` parses into a tree: reading expands the item's container (empty slots
     /// included), writing fills it and appends slots when needed; an enclosing
     /// `limit_slots` counts the inner slots. Only the three container components are valid.
+    /// `slot_range` 的 `source` 照 `RangeSlotSource.SOURCE_CODEC`：`container` 和缺省一样走平铺
+    /// 的编号；`this` 读执行者，别的上下文名字一格都没有；名字不认识、带命名空间或者不是字符串
+    /// 都解不出。
+    ///
+    /// A `slot_range`'s `source` follows `RangeSlotSource.SOURCE_CODEC`: `container` behaves
+    /// like the default and stays flat; `this` reads the executor, other context names give no
+    /// slots; unknown or namespaced names and non-strings fail to parse.
+    #[test]
+    fn slot_range_sources_pick_the_target_or_the_executor() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+        let parse =
+            |input: &str| match ArgumentType::SlotSource.parse(&mut StringReader::new(input)) {
+                Ok(Value::SlotSource(slots)) => Some(slots),
+                _ => None,
+            };
+        let flat = parse("{type:slot_range,source:container,slots:'weapon.mainhand'}").unwrap();
+        assert!(!flat.uses_tree());
+        assert_eq!(flat.ids, [98]);
+
+        let this = parse("[{type:slot_range,source:this,slots:'weapon.*'},{type:slot_range,slots:'hotbar.0'},{type:slot_range,source:attacker,slots:'hotbar.1'}]").unwrap();
+        assert!(this.uses_tree() && this.reads_executor());
+        assert_eq!(this.ids, [0]);
+        let target = std::collections::BTreeMap::from([
+            (0, ItemStack::new(items::STONE, 1)),
+            (1, ItemStack::new(items::DIRT, 1)),
+            (98, ItemStack::new(items::STICK, 1)),
+        ]);
+        let executor = std::collections::BTreeMap::from([
+            (98, ItemStack::new(items::DIAMOND, 2)),
+            (99, ItemStack::empty()),
+        ]);
+        let items = |copies: Vec<ItemStack>| {
+            copies
+                .iter()
+                .map(|stack| (stack.item, stack.count))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            items(this.item_copies(&target, Some(&executor))),
+            [(items::DIAMOND, 2), (items::AIR, 0), (items::STONE, 1)]
+        );
+        assert_eq!(items(this.item_copies(&target, None)), [(items::STONE, 1)]);
+
+        for bad in [
+            "{type:slot_range,source:'minecraft:this',slots:'hotbar.0'}",
+            "{type:slot_range,source:This,slots:'hotbar.0'}",
+            "{type:slot_range,source:killer,slots:'hotbar.0'}",
+            "{type:slot_range,source:1,slots:'hotbar.0'}",
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+    }
+
     #[test]
     fn contents_slot_sources_read_and_fill_item_containers() {
         use mc_bamboo_data::items;
@@ -1320,14 +1381,16 @@ mod tests {
             item::ItemStack,
         };
 
-        use crate::value::{ItemSupply, SlotBackend};
+        use crate::value::{ItemSupply, SlotBackend, SlotHolder};
 
         struct Slots(std::collections::BTreeMap<i32, ItemStack>);
         impl SlotBackend for Slots {
-            fn get(&mut self, slot: i32) -> Option<ItemStack> {
+            fn get(&mut self, holder: SlotHolder, slot: i32) -> Option<ItemStack> {
+                assert_eq!(holder, SlotHolder::Container);
                 self.0.get(&slot).cloned()
             }
-            fn set(&mut self, slot: i32, stack: ItemStack) -> bool {
+            fn set(&mut self, holder: SlotHolder, slot: i32, stack: ItemStack) -> bool {
+                assert_eq!(holder, SlotHolder::Container);
                 self.0.insert(slot, stack);
                 true
             }
@@ -1363,7 +1426,7 @@ mod tests {
             "{type:contents,component:container,slot_source:{type:slot_range,slots:'weapon.mainhand'}}",
         )
         .unwrap();
-        assert!(source.has_contents());
+        assert!(source.uses_tree());
         assert_eq!(source.ids, [98]);
         for bad in [
             "{type:contents,component:food,slot_source:{type:slot_range,slots:'weapon.mainhand'}}",
@@ -1379,7 +1442,7 @@ mod tests {
         contents.push(ItemStack::new(items::STONE, 3));
         contents.write_back(&mut shulker);
         let held = std::collections::BTreeMap::from([(98, shulker)]);
-        let copies = source.item_copies(&held);
+        let copies = source.item_copies(&held, None);
         assert_eq!(copies.len(), 3);
         assert_eq!((copies[0].item, copies[0].count), (items::DIAMOND, 1));
         assert!(copies[1].is_empty());
