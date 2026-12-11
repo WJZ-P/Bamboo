@@ -6,10 +6,13 @@
 //! and baby turtles on land, and lie-on-block / sit-on-block goals.
 
 use mc_bamboo_core::{BlockPos, Vec3, mth};
+use std::borrow::Cow;
+
 use mc_bamboo_data::{
     blocks, entity_types,
-    registries::{SYNCED_REGISTRIES, attribute, entity_type},
+    registries::{attribute, entity_type},
     tags::{block_tags, item_tags},
+    variant,
 };
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
@@ -39,63 +42,42 @@ use crate::{
 /// `Cat.DEFAULT_COLLAR_COLOR`：红色。
 pub const DEFAULT_COLLAR: i32 = 14;
 
-/// `cat_variant` 注册表里的条目名，下标即同步用的注册表 ID。
+/// `cat_variant` 注册表。
 ///
-/// Entries of `minecraft:cat_variant`; the index is the synced registry id.
-pub fn variant_names() -> &'static [&'static str] {
-    synced_entries("minecraft:cat_variant")
-}
+/// The `cat_variant` registry.
+pub const VARIANT_REGISTRY: &str = "minecraft:cat_variant";
 
-/// `cat_sound_variant` 注册表里的条目名。
+/// `cat_sound_variant` 注册表。
 ///
-/// Entries of `minecraft:cat_sound_variant`.
-pub fn sound_variant_names() -> &'static [&'static str] {
-    synced_entries("minecraft:cat_sound_variant")
-}
+/// The `cat_sound_variant` registry.
+pub const SOUND_REGISTRY: &str = "minecraft:cat_sound_variant";
 
-fn synced_entries(name: &str) -> &'static [&'static str] {
-    SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == name)
-        .map_or(&[], |registry| registry.entries)
-}
-
-fn id_of(names: &[&str], name: &str) -> i32 {
-    names
-        .iter()
-        .position(|entry| *entry == name)
-        .and_then(|id| i32::try_from(id).ok())
-        .unwrap_or(0)
-}
-
-/// 品种名对应的注册表 ID；未知名字返回 `None`。
+/// 品种名对应的当前世界注册表 ID；未知名字返回 `None`。
 ///
-/// Registry id for a cat variant name, or `None` when unknown.
+/// The bound world's registry id for a cat variant name, or `None` when unknown.
 pub fn variant_id(name: &str) -> Option<i32> {
-    let names = variant_names();
-    names.contains(&name).then(|| id_of(names, name))
+    variant::id_of(VARIANT_REGISTRY, name)
 }
 
-/// 叫声变体名对应的注册表 ID；未知名字返回 `None`。
+/// 叫声变体名对应的当前世界注册表 ID；未知名字返回 `None`。
 ///
-/// Registry id for a cat sound variant name, or `None` when unknown.
+/// The bound world's registry id for a cat sound variant name, or `None` when unknown.
 pub fn sound_variant_id(name: &str) -> Option<i32> {
-    let names = sound_variant_names();
-    names.contains(&name).then(|| id_of(names, name))
+    variant::id_of(SOUND_REGISTRY, name)
 }
 
-/// `Cat.DEFAULT_VARIANT`（`minecraft:black`）的注册表 ID。
+/// `Cat.DEFAULT_VARIANT`（`minecraft:black`）在当前世界的注册表 ID（`getDefaultOrAny`）。
 ///
-/// Registry id of `Cat.DEFAULT_VARIANT` (`minecraft:black`).
+/// The bound world's registry id of `Cat.DEFAULT_VARIANT` (`minecraft:black`, `getDefaultOrAny`).
 pub fn default_variant() -> i32 {
-    id_of(variant_names(), "minecraft:black")
+    variant::default_or_any(VARIANT_REGISTRY, "minecraft:black")
 }
 
-/// `CatSoundVariants.CLASSIC` 的注册表 ID。
+/// `CatSoundVariants.CLASSIC` 在当前世界的注册表 ID。
 ///
-/// Registry id of `CatSoundVariants.CLASSIC`.
+/// The bound world's registry id of `CatSoundVariants.CLASSIC`.
 pub fn default_sound_variant() -> i32 {
-    id_of(sound_variant_names(), "minecraft:classic")
+    variant::default_or_any(SOUND_REGISTRY, "minecraft:classic")
 }
 
 /// 猫自己的状态。
@@ -146,28 +128,17 @@ impl Cat {
     /// 品种注册名。
     ///
     /// Registered name of this cat's variant.
-    pub fn variant_name(&self) -> &'static str {
-        name_at(variant_names(), self.variant, "minecraft:black")
+    pub fn variant_name(&self) -> Cow<'static, str> {
+        variant::key(VARIANT_REGISTRY, self.variant).unwrap_or(Cow::Borrowed("minecraft:black"))
     }
 
     /// 叫声变体注册名。
     ///
     /// Registered name of this cat's sound variant.
-    pub fn sound_variant_name(&self) -> &'static str {
-        name_at(
-            sound_variant_names(),
-            self.sound_variant,
-            "minecraft:classic",
-        )
+    pub fn sound_variant_name(&self) -> Cow<'static, str> {
+        variant::key(SOUND_REGISTRY, self.sound_variant)
+            .unwrap_or(Cow::Borrowed("minecraft:classic"))
     }
-}
-
-fn name_at(names: &'static [&'static str], id: i32, fallback: &'static str) -> &'static str {
-    usize::try_from(id)
-        .ok()
-        .and_then(|id| names.get(id))
-        .copied()
-        .unwrap_or(fallback)
 }
 
 /// 成年取 `EntityTypes.CAT`（0.6×0.7，眼高 0.35），幼年取 `Cat.BABY_DIMENSIONS`。
@@ -211,44 +182,20 @@ pub enum Sound {
     Purreow,
 }
 
-/// 按幼年与叫声变体取对应音效名。幼猫不分 `classic` / `royal`，一律走 `entity.baby_cat.*`。
+/// 按幼年与叫声变体取当前世界叫声表里的音效名（`CatSoundVariant.CatSoundSet` 的槽按
+/// [`Sound`] 的顺序）。内联音效退回 `classic` 的同一槽。
 ///
-/// Look up the sound event name for age and sound variant. Kittens always use `entity.baby_cat.*`.
+/// The sound event name for age and sound variant from the bound world's sound table (the slots of
+/// `CatSoundVariant.CatSoundSet` in [`Sound`] order). An inline sound falls back to the same slot of
+/// `classic`.
 pub fn sound(mob: &Mob, kind: Sound) -> &'static str {
-    if mob.is_baby() {
-        return match kind {
-            Sound::Ambient => "minecraft:entity.baby_cat.ambient",
-            Sound::StrayAmbient => "minecraft:entity.baby_cat.stray_ambient",
-            Sound::Hiss => "minecraft:entity.baby_cat.hiss",
-            Sound::Hurt => "minecraft:entity.baby_cat.hurt",
-            Sound::Death => "minecraft:entity.baby_cat.death",
-            Sound::Eat => "minecraft:entity.baby_cat.eat",
-            Sound::BegForFood => "minecraft:entity.baby_cat.beg_for_food",
-            Sound::Purr => "minecraft:entity.baby_cat.purr",
-            Sound::Purreow => "minecraft:entity.baby_cat.purreow",
-        };
-    }
-    let royal = mob.cat.sound_variant_name() == "minecraft:royal";
-    match (royal, kind) {
-        (false, Sound::Ambient) => "minecraft:entity.cat.ambient",
-        (false, Sound::StrayAmbient) => "minecraft:entity.cat.stray_ambient",
-        (false, Sound::Hiss) => "minecraft:entity.cat.hiss",
-        (false, Sound::Hurt) => "minecraft:entity.cat.hurt",
-        (false, Sound::Death) => "minecraft:entity.cat.death",
-        (false, Sound::Eat) => "minecraft:entity.cat.eat",
-        (false, Sound::BegForFood) => "minecraft:entity.cat.beg_for_food",
-        (false, Sound::Purr) => "minecraft:entity.cat.purr",
-        (false, Sound::Purreow) => "minecraft:entity.cat.purreow",
-        (true, Sound::Ambient) => "minecraft:entity.cat_royal.ambient",
-        (true, Sound::StrayAmbient) => "minecraft:entity.cat_royal.stray_ambient",
-        (true, Sound::Hiss) => "minecraft:entity.cat_royal.hiss",
-        (true, Sound::Hurt) => "minecraft:entity.cat_royal.hurt",
-        (true, Sound::Death) => "minecraft:entity.cat_royal.death",
-        (true, Sound::Eat) => "minecraft:entity.cat_royal.eat",
-        (true, Sound::BegForFood) => "minecraft:entity.cat_royal.beg_for_food",
-        (true, Sound::Purr) => "minecraft:entity.cat_royal.purr",
-        (true, Sound::Purreow) => "minecraft:entity.cat_royal.purreow",
-    }
+    variant::sound_or(
+        SOUND_REGISTRY,
+        mob.cat.sound_variant,
+        kind as usize,
+        mob.is_baby(),
+        "minecraft:classic",
+    )
 }
 
 /// `Cat.getAmbientSound` 加 `makeSound`：驯服且未发情时抽 `nextInt(4) == 0` 选呼噜喵。
@@ -1236,44 +1183,31 @@ pub(super) const fn removes_when_far_away(mob: &Mob, tick_count: i32) -> bool {
 
 // ---- 生成、繁殖与交互 ----
 
-/// `Cat.finalizeSpawn`：先跑 `AgeableMob.finalizeSpawn`（缺省 5% 幼崽），再按结构和月相
-/// （`VariantUtils.selectVariantToSpawn`：女巫小屋结构件内优先级 1 必选 `all_black`，否则
-/// 按月相选花色）并随机挑一个叫声变体。
+/// `Cat.finalizeSpawn`：先跑 `AgeableMob.finalizeSpawn`（缺省 5% 幼崽），再按当前世界
+/// `cat_variant` 表的生成条件选花色（`VariantUtils.selectVariantToSpawn`：原版是女巫小屋
+/// 结构件内优先级 1 的 `all_black`，否则按月相），没有候选时保持缺省；最后从叫声表里随机挑一个
+/// （`Registry.getRandom`）。
 ///
-/// `Cat.finalizeSpawn`: run `AgeableMob.finalizeSpawn` (default 5% baby chance), pick the
-/// variant using structure and moon brightness (`all_black` at priority 1 inside a swamp hut
-/// piece, otherwise the priority-0 pool), and pick a random sound variant.
+/// `Cat.finalizeSpawn`: run `AgeableMob.finalizeSpawn` (default 5% baby chance), pick the coat
+/// from the spawn conditions of the bound world's `cat_variant` table
+/// (`VariantUtils.selectVariantToSpawn`: in vanilla `all_black` at priority 1 inside a swamp hut
+/// piece, otherwise by moon brightness), keeping the default without candidates; then a random
+/// sound variant (`Registry.getRandom`).
 pub(super) fn finalize_spawn(
     entity: &mut Entity,
     random: &dyn RandomSource,
-    moon_brightness: f32,
-    in_swamp_hut: bool,
+    spawn: &dyn variant::SpawnContext,
     group: &mut Option<super::spawn::SpawnGroup>,
 ) {
     super::spawn::finalize_ageable(entity, random, group, 0.05);
-    let names = variant_names();
-    let all_black = id_of(names, "minecraft:all_black");
-    let variant = if in_swamp_hut {
-        // `PriorityProvider.pick` → `Util.getRandomSafe` 对单元素列表仍调 `nextInt(1)`。
-        // `PriorityProvider.pick` → `Util.getRandomSafe` still calls `nextInt(1)` on a singleton.
-        let _ = random.next_int(1);
-        all_black
-    } else {
-        let full_moon = moon_brightness >= 0.9;
-        let candidates: Vec<i32> = (0..names.len() as i32)
-            .filter(|&id| full_moon || id != all_black)
-            .collect();
-        if candidates.is_empty() {
-            default_variant()
-        } else {
-            let pick = random.next_int(candidates.len() as i32) as usize;
-            candidates[pick]
-        }
-    };
-    let sound_count = i32::try_from(sound_variant_names().len()).unwrap_or(1);
-    let sound_variant = random.next_int(sound_count);
+    let selected =
+        variant::select_to_spawn(VARIANT_REGISTRY, spawn, |bound| random.next_int(bound));
+    let sound_count = i32::try_from(variant::count(SOUND_REGISTRY)).unwrap_or(1);
+    let sound_variant = random.next_int(sound_count.max(1));
     entity.with_mob(|_, mob| {
-        mob.cat.variant = variant;
+        if let Some(variant) = selected {
+            mob.cat.variant = variant;
+        }
         mob.cat.sound_variant = sound_variant;
     });
 }
@@ -1408,11 +1342,11 @@ fn outcome(result: InteractionResult, shrink_held: bool) -> MobInteraction {
 pub(super) fn write_nbt(mob: &Mob, out: &mut Vec<(String, Tag)>) {
     out.push((
         "variant".to_owned(),
-        Tag::String(mob.cat.variant_name().to_owned()),
+        Tag::String(mob.cat.variant_name().into_owned()),
     ));
     out.push((
         "sound_variant".to_owned(),
-        Tag::String(mob.cat.sound_variant_name().to_owned()),
+        Tag::String(mob.cat.sound_variant_name().into_owned()),
     ));
     out.push(("CollarColor".to_owned(), Tag::Byte(mob.cat.collar as i8)));
 }
@@ -1527,7 +1461,11 @@ mod tests {
         for _ in 0..32 {
             let mut entity = Entity::by_mob_type(MobType::Cat, Vec3::default());
             let mut group = None;
-            finalize_spawn(&mut entity, &random, 0.0, true, &mut group);
+            let hut = super::super::spawn::FixedSpawnContext {
+                in_structure: true,
+                ..super::super::spawn::FixedSpawnContext::biome(0)
+            };
+            finalize_spawn(&mut entity, &random, &hut, &mut group);
             entity.with_mob(|_, mob| {
                 assert_eq!(mob.cat.variant_name(), "minecraft:all_black");
             });
@@ -1538,7 +1476,8 @@ mod tests {
         for _ in 0..64 {
             let mut entity = Entity::by_mob_type(MobType::Cat, Vec3::default());
             let mut group = None;
-            finalize_spawn(&mut entity, &random, 0.0, false, &mut group);
+            let outside = super::super::spawn::FixedSpawnContext::biome(0);
+            finalize_spawn(&mut entity, &random, &outside, &mut group);
             entity.with_mob(|_, mob| {
                 assert_ne!(mob.cat.variant_name(), "minecraft:all_black");
             });

@@ -25,6 +25,11 @@ pub mod dimension;
 pub mod painting;
 pub mod world_registries;
 
+/// 动物花色和叫声变种的启动表、生成条件和按世界的查询。
+///
+/// Startup tables of animal coat and sound variants, their spawn conditions and per-world lookups.
+pub mod variant;
+
 /// 村民的静态数据和按名字 / ID 的查询。
 ///
 /// Villager static data and name / id lookups.

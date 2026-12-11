@@ -10,6 +10,8 @@
 //! The caller supplies the random: `Level.random` at run time and
 //! `WorldGenRegion.random` during generation.
 
+use mc_bamboo_data::variant::SpawnContext;
+
 use super::{MobType, fox, living, rabbit, spawn, spawn::SpawnGroup, wolf};
 use crate::{entity::Entity, random::RandomSource};
 
@@ -42,14 +44,14 @@ pub struct WildGroup {
 pub(super) fn finalize(
     kind: MobType,
     entity: &mut Entity,
-    biome: i32,
+    spawn: &dyn SpawnContext,
     random: &dyn RandomSource,
     group: &mut Option<SpawnGroup>,
 ) {
     match kind {
-        MobType::Rabbit => finalize_rabbit(entity, biome, random, group),
-        MobType::Fox => finalize_fox(entity, biome, random, group),
-        MobType::Wolf => finalize_wolf(entity, biome, random, group),
+        MobType::Rabbit => finalize_rabbit(entity, spawn.biome(), random, group),
+        MobType::Fox => finalize_fox(entity, spawn.biome(), random, group),
+        MobType::Wolf => finalize_wolf(entity, spawn, random, group),
         _ => unreachable!("只有兔子、狐狸、狼走这里"),
     }
     entity.with_mob(|_, mob| spawn::finalize_mob(random, mob));
@@ -146,7 +148,7 @@ fn finalize_fox(
 /// its own sound. `WolfPackData` never spawns babies, so `AgeableMob` draws nothing.
 fn finalize_wolf(
     entity: &mut Entity,
-    biome: i32,
+    spawn: &dyn SpawnContext,
     random: &dyn RandomSource,
     group: &mut Option<SpawnGroup>,
 ) {
@@ -157,14 +159,24 @@ fn finalize_wolf(
         })) => Some(*variant),
         _ => None,
     };
-    let variant = entity
-        .with_mob(|_, mob| wolf::finalize_spawn(mob, shared, biome, random))
-        .unwrap_or_default();
-    enter(
-        group,
-        |pack| matches!(pack, Pack::Wolf(_)),
-        || Pack::Wolf(variant),
-    );
+    let selected = entity
+        .with_mob(|_, mob| wolf::finalize_spawn(mob, shared, spawn, random))
+        .flatten();
+    match selected {
+        Some(variant) => {
+            enter(
+                group,
+                |pack| matches!(pack, Pack::Wolf(_)),
+                || Pack::Wolf(variant),
+            );
+        }
+        // 包里的品种都不满足条件时官方不建 `WolfPackData`，`AgeableMob` 那层照常：
+        // 没有组数据就新建 `AgeableMobGroupData(true)`，可能生幼崽。
+        // When no pack variant qualifies vanilla creates no `WolfPackData` and the `AgeableMob`
+        // layer runs as usual: without group data it starts `AgeableMobGroupData(true)` and may
+        // spawn a baby.
+        None => spawn::ageable_layer(entity, random, group, 0.05),
+    }
 }
 
 #[cfg(test)]

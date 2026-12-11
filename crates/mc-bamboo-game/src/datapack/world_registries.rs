@@ -26,6 +26,7 @@ use std::{
 use mc_bamboo_data::{
     packets,
     registries::SYNCED_REGISTRIES,
+    variant::{self, VariantDefs, VariantTable},
     world_registries::{
         self, CORE_FILES, CORE_TABLES, ChatDecoration, ChatParameter, OwnedChatDecoration,
         Validator, WIRED_TABLES, WorldTables,
@@ -576,6 +577,30 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 tables.chat_types = Some(decoded.values);
                 changed.push((table.name, decoded.entries));
             }
+            name if variant::SPAWN_TABLES.contains(&name) => {
+                let decoded = decode_table(name, &files, &mut errors, |value| {
+                    variants::coat(name, value)
+                });
+                let (keys, defs) = decoded.values.into_iter().unzip();
+                tables.variants.push(VariantTable {
+                    registry: table.name,
+                    keys,
+                    defs: VariantDefs::Spawn(defs),
+                });
+                changed.push((table.name, decoded.entries));
+            }
+            name if variant::SOUND_TABLES.contains(&name) => {
+                let decoded = decode_table(name, &files, &mut errors, |value| {
+                    variants::sounds(name, value)
+                });
+                let (keys, defs) = decoded.values.into_iter().unzip();
+                tables.variants.push(VariantTable {
+                    registry: table.name,
+                    keys,
+                    defs: VariantDefs::Sounds(defs),
+                });
+                changed.push((table.name, decoded.entries));
+            }
             _ => unreachable!("every wired table has a decoder"),
         }
     }
@@ -613,3 +638,4 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
 pub(crate) mod generation;
 #[cfg(test)]
 mod tests;
+mod variants;

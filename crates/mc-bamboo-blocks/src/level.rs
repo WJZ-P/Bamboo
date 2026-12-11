@@ -1580,6 +1580,18 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// 官方 `StructureManager.getStructureWithPieceAt` 对单个结构的判定：位置所在区块引用的
+    /// `structure` 起点里，有没有结构件的盒子含这一格。变种的 `minecraft:structure` 生成条件
+    /// 用它；没有运行时结构数据的实现默认返回 `false`。
+    ///
+    /// Official `StructureManager.getStructureWithPieceAt` for one structure: whether a start of
+    /// `structure` referenced by the chunk of the position has a piece box containing it. The
+    /// `minecraft:structure` spawn condition of variants uses it; levels without runtime structure
+    /// data default to `false`.
+    fn structure_piece_at(&self, _pos: BlockPos, _structure: &str) -> bool {
+        false
+    }
+
     /// `EnvironmentAttributes.CAN_PILLAGER_PATROL_SPAWN`：群系属性（只有蘑菇岛关掉）
     /// 叠加「早期世界」时间线（主世界时钟 120000 刻之前不刷巡逻队）的结果。
     /// 默认真，供没有时间线的测试世界使用。

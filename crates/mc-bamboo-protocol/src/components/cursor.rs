@@ -78,19 +78,19 @@ impl Registry {
     pub const BLOCK_TRANSFORMER: Self =
         Self::new("minecraft:block_transformer", sizes::BLOCK_TRANSFORMER);
     pub const CAT_SOUND_VARIANT: Self =
-        Self::new("minecraft:cat_sound_variant", sizes::CAT_SOUND_VARIANT);
-    pub const CAT_VARIANT: Self = Self::new("minecraft:cat_variant", sizes::CAT_VARIANT);
-    pub const CHICKEN_SOUND_VARIANT: Self = Self::new(
+        Self::world("minecraft:cat_sound_variant", sizes::CAT_SOUND_VARIANT);
+    pub const CAT_VARIANT: Self = Self::world("minecraft:cat_variant", sizes::CAT_VARIANT);
+    pub const CHICKEN_SOUND_VARIANT: Self = Self::world(
         "minecraft:chicken_sound_variant",
         sizes::CHICKEN_SOUND_VARIANT,
     );
     pub const CHICKEN_VARIANT: Self =
-        Self::new("minecraft:chicken_variant", sizes::CHICKEN_VARIANT);
+        Self::world("minecraft:chicken_variant", sizes::CHICKEN_VARIANT);
     pub const CONSUME_EFFECT_TYPE: Self =
         Self::new("minecraft:consume_effect_type", sizes::CONSUME_EFFECT_TYPE);
     pub const COW_SOUND_VARIANT: Self =
-        Self::new("minecraft:cow_sound_variant", sizes::COW_SOUND_VARIANT);
-    pub const COW_VARIANT: Self = Self::new("minecraft:cow_variant", sizes::COW_VARIANT);
+        Self::world("minecraft:cow_sound_variant", sizes::COW_SOUND_VARIANT);
+    pub const COW_VARIANT: Self = Self::world("minecraft:cow_variant", sizes::COW_VARIANT);
     pub const DAMAGE_TYPE: Self = Self::new("minecraft:damage_type", sizes::DAMAGE_TYPE);
     pub const DATA_COMPONENT_PREDICATE_TYPE: Self = Self::new(
         "minecraft:data_component_predicate_type",
@@ -104,7 +104,7 @@ impl Registry {
     );
     pub const ENCHANTMENT: Self = Self::new("minecraft:enchantment", sizes::ENCHANTMENT);
     pub const ENTITY_TYPE: Self = Self::new("minecraft:entity_type", sizes::ENTITY_TYPE);
-    pub const FROG_VARIANT: Self = Self::new("minecraft:frog_variant", sizes::FROG_VARIANT);
+    pub const FROG_VARIANT: Self = Self::world("minecraft:frog_variant", sizes::FROG_VARIANT);
     pub const INSTRUMENT: Self = Self::new("minecraft:instrument", sizes::INSTRUMENT);
     pub const ITEM: Self = Self::new("minecraft:item", sizes::ITEM);
     pub const JUKEBOX_SONG: Self = Self::new("minecraft:jukebox_song", sizes::JUKEBOX_SONG);
@@ -112,17 +112,17 @@ impl Registry {
     pub const PAINTING_VARIANT: Self =
         Self::world("minecraft:painting_variant", sizes::PAINTING_VARIANT);
     pub const PIG_SOUND_VARIANT: Self =
-        Self::new("minecraft:pig_sound_variant", sizes::PIG_SOUND_VARIANT);
-    pub const PIG_VARIANT: Self = Self::new("minecraft:pig_variant", sizes::PIG_VARIANT);
+        Self::world("minecraft:pig_sound_variant", sizes::PIG_SOUND_VARIANT);
+    pub const PIG_VARIANT: Self = Self::world("minecraft:pig_variant", sizes::PIG_VARIANT);
     pub const POTION: Self = Self::new("minecraft:potion", sizes::POTION);
     pub const SOUND_EVENT: Self = Self::new("minecraft:sound_event", sizes::SOUND_EVENT);
     pub const TRIM_MATERIAL: Self = Self::new("minecraft:trim_material", sizes::TRIM_MATERIAL);
     pub const TRIM_PATTERN: Self = Self::new("minecraft:trim_pattern", sizes::TRIM_PATTERN);
     pub const VILLAGER_TYPE: Self = Self::new("minecraft:villager_type", sizes::VILLAGER_TYPE);
     pub const WOLF_SOUND_VARIANT: Self =
-        Self::new("minecraft:wolf_sound_variant", sizes::WOLF_SOUND_VARIANT);
-    pub const WOLF_VARIANT: Self = Self::new("minecraft:wolf_variant", sizes::WOLF_VARIANT);
-    pub const ZOMBIE_NAUTILUS_VARIANT: Self = Self::new(
+        Self::world("minecraft:wolf_sound_variant", sizes::WOLF_SOUND_VARIANT);
+    pub const WOLF_VARIANT: Self = Self::world("minecraft:wolf_variant", sizes::WOLF_VARIANT);
+    pub const ZOMBIE_NAUTILUS_VARIANT: Self = Self::world(
         "minecraft:zombie_nautilus_variant",
         sizes::ZOMBIE_NAUTILUS_VARIANT,
     );

@@ -2,6 +2,7 @@
 //! Configuration frames shared by worlds using the core registry definitions.
 
 pub use crate::generated::world_registry_files::{CORE_FILES, CORE_TABLES};
+use crate::variant::VariantTable;
 
 /// 注册表所有条目绑定之后的校验规则。
 /// Validation applied after all registry holders have been bound.
@@ -42,7 +43,22 @@ pub const CORE_FULL: &[u8] = include_bytes!("generated/registry_full.bin");
 
 /// 本次开世界时接入游戏逻辑的启动表。其余启动表沿用核心定义。
 /// Startup tables wired to gameplay for one world open. Other startup tables keep their core definitions.
-pub const WIRED_TABLES: &[&str] = &["minecraft:painting_variant", "minecraft:chat_type"];
+pub const WIRED_TABLES: &[&str] = &[
+    "minecraft:painting_variant",
+    "minecraft:chat_type",
+    "minecraft:cat_variant",
+    "minecraft:cat_sound_variant",
+    "minecraft:chicken_variant",
+    "minecraft:chicken_sound_variant",
+    "minecraft:cow_variant",
+    "minecraft:cow_sound_variant",
+    "minecraft:frog_variant",
+    "minecraft:pig_variant",
+    "minecraft:pig_sound_variant",
+    "minecraft:wolf_variant",
+    "minecraft:wolf_sound_variant",
+    "minecraft:zombie_nautilus_variant",
+];
 
 /// 聊天装饰里的一个参数（官方 `ChatTypeDecoration.Parameter`）。
 /// One parameter of a chat decoration (official `ChatTypeDecoration.Parameter`).
@@ -140,7 +156,7 @@ pub type OwnedChatDecoration = ChatDecoration<String, Vec<ChatParameter>>;
 
 /// 加载器交来的、由一个世界拥有的启动表内容。只包含与核心不同的表。
 /// Startup tables owned by one world as handed over by the loader. Only tables differing from core.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorldTables {
     /// 画：按本世界 ID 排列的键和（宽，高）。
     /// Paintings: keys and (width, height) in this world's id order.
@@ -148,13 +164,24 @@ pub struct WorldTables {
     /// 聊天类型：按本世界 ID 排列的键和聊天栏装饰。
     /// Chat types: keys and chat decorations in this world's id order.
     pub chat_types: Option<Vec<(String, OwnedChatDecoration)>>,
+    /// 与核心不同的动物变种表（[`crate::variant`]）。
+    /// Animal variant tables differing from core ([`crate::variant`]).
+    pub variants: Vec<VariantTable>,
 }
 
 impl WorldTables {
     /// 是否全部沿用核心表。
     /// Whether every table is the core table.
     pub fn is_core(&self) -> bool {
-        self.paintings.is_none() && self.chat_types.is_none()
+        self.paintings.is_none() && self.chat_types.is_none() && self.variants.is_empty()
+    }
+
+    /// 与核心不同的一张变种表。
+    /// One variant table differing from core.
+    pub fn variant(&self, registry: &str) -> Option<&VariantTable> {
+        self.variants
+            .iter()
+            .find(|table| table.registry == registry)
     }
 
     /// 某张表与核心不同时，按本世界 ID 顺序给出它的键。
@@ -169,7 +196,11 @@ impl WorldTables {
                 .chat_types
                 .as_ref()
                 .map(|table| table.iter().map(|(key, _)| key.as_str()).collect()),
-            _ => None,
+            _ => self
+                .variants
+                .iter()
+                .find(|table| table.registry == registry)
+                .map(|table| table.keys.iter().map(String::as_str).collect()),
         }
     }
 }
@@ -199,10 +230,13 @@ pub struct ChatTable {
 /// The startup tables of one world, owned by that world's data
 /// ([`crate::world_data::WorldData`]) and freed with it. A world whose packs change no wired
 /// table has none, and readers use the core statics directly.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct WorldRegistries {
     pub paintings: Option<PaintingTable>,
     pub chat_types: Option<ChatTable>,
+    /// 与核心不同的动物变种表。
+    /// Animal variant tables differing from core.
+    pub variants: Vec<VariantTable>,
 }
 
 impl WorldRegistries {
@@ -243,7 +277,16 @@ impl WorldRegistries {
         Ok(Some(Self {
             paintings,
             chat_types,
+            variants: tables.variants.clone(),
         }))
+    }
+
+    /// 与核心不同的一张变种表。
+    /// One variant table differing from core.
+    pub fn variant(&self, registry: &str) -> Option<&VariantTable> {
+        self.variants
+            .iter()
+            .find(|table| table.registry == registry)
     }
 
     /// 某张表在本世界与核心不同时的键，下标就是线上 ID。
@@ -252,7 +295,7 @@ impl WorldRegistries {
         match registry {
             "minecraft:painting_variant" => self.paintings.as_ref().map(|table| &table.keys[..]),
             "minecraft:chat_type" => self.chat_types.as_ref().map(|table| &table.keys[..]),
-            _ => None,
+            _ => self.variant(registry).map(|table| &table.keys[..]),
         }
     }
 }

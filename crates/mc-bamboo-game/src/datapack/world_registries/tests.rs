@@ -129,6 +129,25 @@ fn core_definitions_encode_to_the_official_frames() {
             assert_eq!(decoded.translation_key, core.translation_key);
             assert_eq!(decoded.parameters, core.parameters);
         }
+        // 十二张变种表：网络 NBT 和官方核心帧逐字节相同，服务端用的生成条件和音效与
+        // `mc_bamboo_data::variant` 里手写的核心定义相同。
+        // The twelve variant tables: network NBT equal to the official core frames byte for byte,
+        // and the spawn conditions and sounds the server uses equal to the core definitions
+        // written out in `mc_bamboo_data::variant`.
+        for &registry in variant::SPAWN_TABLES {
+            let (frame, selectors) =
+                frame_of(registry, |value| variants::coat(registry, value), full);
+            assert_eq!(frame, core_frame(registry, full), "{registry}");
+            let core = variant::core_table(registry).unwrap();
+            assert_eq!(core.defs, VariantDefs::Spawn(selectors), "{registry}");
+        }
+        for &registry in variant::SOUND_TABLES {
+            let (frame, sounds) =
+                frame_of(registry, |value| variants::sounds(registry, value), full);
+            assert_eq!(frame, core_frame(registry, full), "{registry}");
+            let core = variant::core_table(registry).unwrap();
+            assert_eq!(core.defs, VariantDefs::Sounds(sounds), "{registry}");
+        }
     }
 }
 
@@ -416,8 +435,8 @@ fn unsupported_tables_keep_core_definitions() {
     let packs = Packs::new("unsupported");
     packs.pack("mixed");
     packs.write(
-        "mixed/data/probe/wolf_variant/blue.json",
-        r#"{"assets":{"angry":"a","tame":"b","wild":"c"},"spawn_conditions":[]}"#,
+        "mixed/data/probe/enchantment/blue.json",
+        r#"{"description":"x"}"#,
     );
     packs.write("mixed/data/probe/dimension/moon.json", "{}");
     let loaded = load(&packs.resources(&["vanilla", "file/mixed"])).unwrap();
@@ -431,7 +450,7 @@ fn unsupported_tables_keep_core_definitions() {
     assert_eq!(
         loaded.unsupported,
         [
-            change("minecraft:wolf_variant", "probe:blue"),
+            change("minecraft:enchantment", "probe:blue"),
             change("minecraft:dimension", "probe:moon"),
         ]
     );
@@ -451,5 +470,249 @@ fn unsupported_tables_keep_core_definitions() {
     assert_eq!(
         chat[7].1.parameters,
         [ChatParameter::Content, ChatParameter::Sender]
+    );
+}
+
+/// 读出一份配置帧里的全部表：表名和每条的键、内容。
+/// Read every table of a configuration frame batch: the names and each entry's key and content.
+fn read_frames(mut rest: &[u8]) -> Vec<(String, Vec<(String, Option<Tag>)>)> {
+    let mut tables = Vec::new();
+    while !rest.is_empty() {
+        let mut reader = mc_bamboo_protocol::codec::Reader::new(rest);
+        let length = reader.varint().unwrap() as usize;
+        let header = rest.len() - reader.rest().len();
+        let mut body =
+            mc_bamboo_protocol::components::cursor::Cursor::new(&rest[header..header + length]);
+        assert_eq!(
+            body.varint(),
+            Ok(packets::configuration::clientbound::REGISTRY_DATA)
+        );
+        let name = body.identifier().unwrap();
+        let mut entries = Vec::new();
+        for _ in 0..body.varint().unwrap() {
+            let key = body.identifier().unwrap();
+            let content = body.bool().unwrap().then(|| body.nbt_tag().unwrap());
+            entries.push((key, content));
+        }
+        body.finish().unwrap();
+        tables.push((name, entries));
+        rest = &rest[header + length..];
+    }
+    tables
+}
+
+/// 只给群系的生成上下文。
+/// A spawn context with only a biome.
+struct InBiome(i32);
+
+impl variant::SpawnContext for InBiome {
+    fn biome(&self) -> i32 {
+        self.0
+    }
+    fn moon_brightness(&self) -> f32 {
+        0.0
+    }
+    fn structure_piece_at(&self, _: &variant::HolderSet) -> bool {
+        false
+    }
+}
+
+/// 包加的狼品种按键排进表里、带着自己的生成条件；新叫声的内联音效照官方写进帧，服务端
+/// 退回经典叫声的同一槽。覆盖原版条目只换定义。
+///
+/// A wolf variant added by a pack sorts into the table by key with its own spawn conditions; the
+/// inline sound of a new sound variant is written to the frame as official does, and the server
+/// falls back to the same slot of the classic sound. Overriding a vanilla entry only replaces its
+/// definition.
+#[test]
+fn variant_packs_add_entries_with_their_own_conditions_and_sounds() {
+    let packs = Packs::new("variants");
+    packs.pack("wolves");
+    packs.write(
+        "wolves/data/probe/wolf_variant/husky.json",
+        r#"{"assets":{"wild":"probe:entity/husky","tame":"probe:entity/husky_tame","angry":"probe:entity/husky_angry"},"baby_assets":{"wild":"probe:entity/pup","tame":"probe:entity/pup_tame","angry":"probe:entity/pup_angry"},"spawn_conditions":[{"priority":2,"condition":{"type":"minecraft:biome","biomes":["minecraft:plains"]}}]}"#,
+    );
+    // 原版的林地狼改成满月才出现，没有别的条件。
+    // The vanilla woods wolf now needs a full moon and nothing else.
+    packs.write(
+        "wolves/data/minecraft/wolf_variant/woods.json",
+        r#"{"assets":{"wild":"minecraft:entity/wolf/wolf_woods","tame":"minecraft:entity/wolf/wolf_woods_tame","angry":"minecraft:entity/wolf/wolf_woods_angry"},"baby_assets":{"wild":"minecraft:entity/wolf/wolf_woods_baby","tame":"minecraft:entity/wolf/wolf_woods_tame_baby","angry":"minecraft:entity/wolf/wolf_woods_angry_baby"},"spawn_conditions":[{"priority":0,"condition":{"type":"minecraft:moon_brightness","range":1.0}}]}"#,
+    );
+    let slots = |prefix: &str| {
+        let names = [
+            "ambient_sound",
+            "death_sound",
+            "growl_sound",
+            "hurt_sound",
+            "pant_sound",
+            "whine_sound",
+            "step_sound",
+        ];
+        names
+            .iter()
+            .map(|slot| {
+                format!(
+                    r#""{slot}":"minecraft:entity.{prefix}.{}""#,
+                    &slot[..slot.len() - 6]
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    packs.write(
+        "wolves/data/probe/wolf_sound_variant/howl.json",
+        &format!(
+            r#"{{"adult_sounds":{{{}}},"baby_sounds":{{{}}}}}"#,
+            slots("wolf_big")
+                .replace("wolf_big.step", "wolf.step")
+                .replacen(
+                    r#""ambient_sound":"minecraft:entity.wolf_big.ambient""#,
+                    r#""ambient_sound":{"sound_id":"probe:howl","range":32}"#,
+                    1
+                ),
+            slots("baby_wolf")
+        ),
+    );
+    let world = load(&packs.resources(&["vanilla", "file/wolves"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let wolves = world.tables.variant("minecraft:wolf_variant").unwrap();
+    let keys: Vec<&str> = wolves.keys.iter().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "minecraft:ashen",
+            "minecraft:black",
+            "minecraft:chestnut",
+            "probe:husky",
+            "minecraft:pale",
+            "minecraft:rusty",
+            "minecraft:snowy",
+            "minecraft:spotted",
+            "minecraft:striped",
+            "minecraft:woods",
+        ]
+    );
+    let pick = |biome: i32| {
+        let mut bound = 0;
+        let id = wolves.select(&InBiome(biome), |n| {
+            bound = n;
+            0
+        });
+        (id.and_then(|id| wolves.key(id)), bound)
+    };
+    use mc_bamboo_data::registries::biome;
+    assert_eq!(pick(biome::PLAINS), (Some("probe:husky"), 1));
+    // 林地没有了群系条件：森林里只剩苍白狼。
+    // The woods wolf lost its biome condition: only the pale wolf remains in a forest.
+    assert_eq!(pick(biome::FOREST), (Some("minecraft:pale"), 1));
+    assert_eq!(pick(biome::SAVANNA), (Some("minecraft:spotted"), 1));
+
+    let sounds = world
+        .tables
+        .variant("minecraft:wolf_sound_variant")
+        .unwrap();
+    let howl = sounds.id_of("probe:howl").unwrap();
+    assert_eq!(sounds.keys.len(), 8);
+    assert_eq!(
+        sounds.sound(howl, 0),
+        Some(&variant::SoundRef::Inline {
+            id: "probe:howl".to_owned(),
+            range: Some(32.0)
+        })
+    );
+    assert_eq!(
+        sounds.sound(howl, 2),
+        Some(&variant::SoundRef::Registered(
+            "minecraft:entity.wolf_big.growl"
+        ))
+    );
+
+    let full = read_frames(world.frames.frames(false));
+    let confirmed = read_frames(world.frames.frames(true));
+    let table = |tables: &[(String, Vec<(String, Option<Tag>)>)], name: &str| {
+        tables
+            .iter()
+            .find(|(table, _)| table == name)
+            .unwrap()
+            .1
+            .clone()
+    };
+    let wolf_frame = table(&confirmed, "minecraft:wolf_variant");
+    let frame_keys: Vec<&str> = wolf_frame.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(frame_keys, keys);
+    // 已知包回执里只有改过的条目带内容。
+    // With the known-pack reply only the changed entries carry content.
+    let carried: Vec<&str> = wolf_frame
+        .iter()
+        .filter(|(_, content)| content.is_some())
+        .map(|(key, _)| key.as_str())
+        .collect();
+    assert_eq!(carried, ["probe:husky", "minecraft:woods"]);
+    let Some(Tag::Compound(fields)) = &wolf_frame[3].1 else {
+        panic!("probe:husky carries content");
+    };
+    let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+    // 网络编解码器只写贴图，不写生成条件。
+    // The network codec writes the textures only, not the spawn conditions.
+    assert_eq!(names, ["assets", "baby_assets"]);
+    let sound_frame = table(&full, "minecraft:wolf_sound_variant");
+    let (_, Some(Tag::Compound(howl_fields))) = &sound_frame[howl as usize] else {
+        panic!("probe:howl carries content");
+    };
+    let Some((_, Tag::Compound(adult))) =
+        howl_fields.iter().find(|(name, _)| name == "adult_sounds")
+    else {
+        panic!("adult_sounds");
+    };
+    let ambient = adult
+        .iter()
+        .find(|(name, _)| name == "ambient_sound")
+        .unwrap();
+    assert_eq!(
+        ambient.1,
+        Tag::Compound(vec![
+            ("sound_id".to_owned(), Tag::String("probe:howl".to_owned())),
+            ("range".to_owned(), Tag::Float(32.0)),
+        ])
+    );
+}
+
+/// 变种定义里的坏引用和坏字段逐条报告。
+/// Bad references and fields in variant definitions are reported one by one.
+#[test]
+fn bad_variant_definitions_are_reported() {
+    let packs = Packs::new("bad-variants");
+    packs.pack("bad");
+    packs.write(
+        "bad/data/probe/frog_variant/nowhere.json",
+        r#"{"asset_id":"probe:frog","spawn_conditions":[{"priority":1,"condition":{"type":"minecraft:biome","biomes":"probe:nowhere"}}]}"#,
+    );
+    packs.write(
+        "bad/data/probe/pig_variant/square.json",
+        r#"{"model":"square","asset_id":"probe:pig","baby_asset_id":"probe:piglet","spawn_conditions":[]}"#,
+    );
+    packs.write(
+        "bad/data/probe/cow_sound_variant/silent.json",
+        r#"{"ambient_sound":"probe:missing","hurt_sound":"minecraft:entity.cow.hurt","death_sound":"minecraft:entity.cow.death","step_sound":"minecraft:entity.cow.step"}"#,
+    );
+    let error = load(&packs.resources(&["vanilla", "file/bad"]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("due to 3 error(s)"), "{error}");
+    assert!(
+        error.contains("minecraft:frog_variant probe:nowhere")
+            && error.contains("ResourceKey[minecraft:worldgen/biome / probe:nowhere]"),
+        "{error}"
+    );
+    assert!(
+        error.contains("minecraft:pig_variant probe:square") && error.contains("square"),
+        "{error}"
+    );
+    assert!(
+        error.contains("minecraft:cow_sound_variant probe:silent")
+            && error.contains("ResourceKey[minecraft:sound_event / probe:missing]"),
+        "{error}"
     );
 }

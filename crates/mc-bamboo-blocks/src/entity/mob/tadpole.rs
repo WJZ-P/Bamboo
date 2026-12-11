@@ -224,8 +224,14 @@ pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) -> b
         return false;
     }
     super::conversion::transfer_single_links(world, me, &mut frog);
-    let biome = world.biome_id(frog.block_position());
-    spawn::finalize_cow(MobType::Frog, &mut frog, biome, world.random(), &mut None);
+    let context = spawn::VariantSpawnContext::at(world, frog.block_position());
+    spawn::finalize_cow(
+        MobType::Frog,
+        &mut frog,
+        &context,
+        world.random(),
+        &mut None,
+    );
     frog.with_mob(|_, mob| mob.persistence_required = true);
     if let Some(position) = crate::entity::resize::fudge_position(world, &frog, me.dimensions) {
         frog.position = position;

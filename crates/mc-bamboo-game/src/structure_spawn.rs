@@ -485,6 +485,46 @@ pub(crate) fn cats_spawn_as_black_at_loaded<'a>(
     })
 }
 
+/// 官方 `StructureManager.getStructureWithPieceAt` 对单个结构的判定：位置所在区块的
+/// `structures.References` 里这个结构的每个起点，看有没有结构件的盒子含这一格。区块没加载时
+/// 是 `false`（运行时不为这次查询去读盘）。
+///
+/// Official `StructureManager.getStructureWithPieceAt` for one structure: for each start of the
+/// structure in the `structures.References` of the position's chunk, whether a piece box contains
+/// the position. An unloaded chunk answers `false` (no disk read for this query at run time).
+pub(crate) fn structure_piece_at_loaded<'a>(
+    config: &WorldGenConfig,
+    index: &RefCell<StructureSpawnIndex>,
+    pos: BlockPos,
+    structure: &str,
+    structures_of: impl Fn(ChunkPos) -> ChunkStructures<'a>,
+) -> bool {
+    let Ok(mut index) = index.try_borrow_mut() else {
+        return false;
+    };
+    let ChunkStructures::Loaded(Some(Tag::Compound(entries))) = structures_of(pos.chunk()) else {
+        return false;
+    };
+    let Some((_, Tag::Compound(references))) = entries.iter().find(|(key, _)| key == "References")
+    else {
+        return false;
+    };
+    let Some((_, Tag::LongArray(keys))) = references.iter().find(|(name, _)| name == structure)
+    else {
+        return false;
+    };
+    index.ensure_config(config);
+    keys.iter().any(|&packed| {
+        let (x, z) = crate::worldgen_structures::unpack_chunk_pos(packed);
+        match index.referenced_start(config, structure, ChunkPos::new(x, z), &structures_of) {
+            ReferencedStart::Valid(boxes) => {
+                boxes.pieces.iter().any(|piece| box_contains(piece, pos))
+            }
+            ReferencedStart::Absent | ReferencedStart::NotReady => false,
+        }
+    })
+}
+
 /// 一个结构起点的盒子：结构件的并集（还没做 `terrainAdaptation` 的外扩）和各结构件的盒。
 ///
 /// One structure start's boxes: the union of its pieces (before the

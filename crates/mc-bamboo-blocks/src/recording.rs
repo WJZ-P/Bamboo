@@ -3209,6 +3209,12 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn structure_piece_at(&self, pos: BlockPos, structure: &str) -> bool {
+        let value = self.level.structure_piece_at(pos, structure);
+        self.fact(Some(pos), 47, (structure, value));
+        value
+    }
+
     fn can_pillager_patrol_spawn(&self, pos: BlockPos) -> bool {
         let value = self.level.can_pillager_patrol_spawn(pos);
         self.fact(Some(pos), 10, value);

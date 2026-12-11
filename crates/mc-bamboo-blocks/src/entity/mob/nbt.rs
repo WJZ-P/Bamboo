@@ -1629,7 +1629,11 @@ fn write_tame(out: &mut Vec<(String, Tag)>, mob: &super::Mob) {
 fn write_wolf(out: &mut Vec<(String, Tag)>, mob: &super::Mob) {
     let wolf = &mob.wolf;
     put(out, "CollarColor", Tag::Byte(wolf.collar as i8));
-    put(out, "variant", Tag::String(wolf.variant_name().to_owned()));
+    put(
+        out,
+        "variant",
+        Tag::String(wolf.variant_name().into_owned()),
+    );
     put(out, "anger_end_time", Tag::Long(wolf.anger_end_time));
     if let Some(target) = &wolf.angry_at {
         put(out, "angry_at", uuid_tag(target));
@@ -1637,7 +1641,7 @@ fn write_wolf(out: &mut Vec<(String, Tag)>, mob: &super::Mob) {
     put(
         out,
         "sound_variant",
-        Tag::String(wolf.sound_variant_name().to_owned()),
+        Tag::String(wolf.sound_variant_name().into_owned()),
     );
 }
 

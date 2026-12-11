@@ -1386,6 +1386,24 @@ impl Level for RegionLevel<'_> {
         )
     }
 
+    fn structure_piece_at(&self, pos: BlockPos, structure: &str) -> bool {
+        use crate::structure_spawn::ChunkStructures;
+        let chunks = &*self.chunks;
+        crate::structure_spawn::structure_piece_at_loaded(
+            self.world_gen,
+            self.structure_spawn_index,
+            pos,
+            structure,
+            |chunk| {
+                if chunks.is_loaded(chunk) {
+                    ChunkStructures::Loaded(chunks.chunk(chunk).archive().structures.as_ref())
+                } else {
+                    ChunkStructures::NotLoaded
+                }
+            },
+        )
+    }
+
     /// `EnvironmentAttributes.CAN_PILLAGER_PATROL_SPAWN`：群系属性（蘑菇岛关掉）叠加
     /// `EARLY_GAME` 时间线（主世界时钟 120000 刻之前不刷巡逻队）。
     ///

@@ -393,9 +393,10 @@ fn finalize_structure_mob(
             // the structure condition `#cats_spawn_as_black` at priority 1, above
             // every other variant, so vanilla's hut cat is always black; the cat's
             // `finalize_spawn` does not look at structures, so set it here.
-            let names = mc_bamboo_blocks::entity::mob::cat::variant_names();
-            if let Some(black) = names.iter().position(|name| *name == "minecraft:all_black") {
-                entity.with_mob(|_, mob| mob.cat.variant = black as i32);
+            if let Some(black) =
+                mc_bamboo_blocks::entity::mob::cat::variant_id("minecraft:all_black")
+            {
+                entity.with_mob(|_, mob| mob.cat.variant = black);
             }
         }
         let uid = world.add_prepared_entity(entity);
