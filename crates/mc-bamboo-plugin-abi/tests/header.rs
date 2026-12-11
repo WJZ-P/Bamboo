@@ -92,8 +92,9 @@ fn declarations(out: &mut String) {
     records!();
 }
 
-#[test]
-fn current_contract_extends_the_frozen_1_0_prefix() {
+/// 当前契约必须原样包含一份已冻结的小版本快照。
+/// The current contract must keep a frozen minor-version snapshot intact.
+fn assert_extends_frozen(version: &str, frozen_header: &str) {
     use std::collections::BTreeMap;
 
     // 单行声明逐字保留。只有带尺寸的独立记录能长大，内嵌类型的大小也是契约。
@@ -118,12 +119,12 @@ fn current_contract_extends_the_frozen_1_0_prefix() {
         }
         result
     }
-    let frozen = records(include_str!("snapshots/bamboo_plugin_1_0.h"));
+    let frozen = records(frozen_header);
     let current = records(include_str!("../include/bamboo_plugin.h"));
     for (name, fields) in frozen {
         let actual = current
             .get(name)
-            .unwrap_or_else(|| panic!("missing 1.0 declaration {name}"));
+            .unwrap_or_else(|| panic!("missing {version} declaration {name}"));
         let extensible = name != "BambooEventHeader"
             && fields.first().is_some_and(|field| {
                 matches!(field.trim(), "uint32_t size;" | "BambooEventHeader header;")
@@ -131,12 +132,27 @@ fn current_contract_extends_the_frozen_1_0_prefix() {
         if extensible {
             assert!(
                 actual.starts_with(&fields),
-                "changed 1.0 prefix of {name}: {actual:?}"
+                "changed {version} prefix of {name}: {actual:?}"
             );
         } else {
-            assert_eq!(actual, &fields, "changed fixed 1.0 declaration {name}");
+            assert_eq!(
+                actual, &fields,
+                "changed fixed {version} declaration {name}"
+            );
         }
     }
+}
+
+#[test]
+fn current_contract_extends_the_frozen_1_0_prefix() {
+    assert_extends_frozen("1.0", include_str!("snapshots/bamboo_plugin_1_0.h"));
     assert!(mc_bamboo_plugin_abi::supports_minor(2, 0));
     assert!(!mc_bamboo_plugin_abi::supports_minor(0, 2));
+}
+
+#[test]
+fn current_contract_extends_the_frozen_1_1_prefix() {
+    assert_extends_frozen("1.1", include_str!("snapshots/bamboo_plugin_1_1.h"));
+    assert!(mc_bamboo_plugin_abi::supports_minor(2, 1));
+    assert!(!mc_bamboo_plugin_abi::supports_minor(1, 2));
 }
