@@ -56,14 +56,45 @@ pub struct Plugin {
     /// 第一次出错的回调和状态码，只在出错时分配。 / First failure, allocated only on error.
     failure: OnceLock<String>,
     next_ticket: std::sync::atomic::AtomicU64,
-    active: [AtomicUsize; runtime::CALLBACK_COUNT],
-    /// 回调自身耗时（纳秒）和次数。 / Exclusive callback nanoseconds and count.
-    nanos: AtomicU64,
-    calls: AtomicU64,
+    slots: [Slot; runtime::CALLBACK_COUNT],
     abi_minor: u16,
     logs: &'static logging::LogSites,
     enable: abi::LifecycleFn,
     disable: abi::LifecycleFn,
+}
+
+/// 回调耗时每多少次抽一次。 / One timed callback in this many.
+pub const TIMING_SAMPLE: u64 = 32;
+
+/// 一种回调的在途数、次数和抽中的耗时。进回调时本来就要写在途数，次数和它在同一个对齐的
+/// 32 字节块里，不多碰别的缓存行；块不跨行，和 `disabled` 这类每次都读的字段也不在一行。
+/// 次数那一次 `fetch_add` 的返回值就是抽样序号，不另设计数器。
+///
+/// One callback kind's in-flight count, call count and sampled time. Entering a callback
+/// already writes the in-flight count; the call count sits in the same aligned 32-byte
+/// block, so no other cache line is touched, the block never straddles a line, and it
+/// never shares one with read-every-time fields such as `disabled`. The value returned by
+/// the count's `fetch_add` is the sample sequence; there is no separate counter.
+#[derive(Default)]
+#[repr(align(32))]
+struct Slot {
+    active: AtomicUsize,
+    calls: AtomicU64,
+    /// 抽中的回调自身耗时之和（纳秒）。 / Sum of sampled exclusive nanoseconds.
+    sampled: AtomicU64,
+}
+
+impl Slot {
+    /// 记一次回调，返回这一次要不要计时。 / Count one callback; whether to time it.
+    fn count(&self) -> bool {
+        self.calls
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(TIMING_SAMPLE)
+    }
+
+    fn sample(&self, nanos: u64) {
+        self.sampled.fetch_add(nanos, Ordering::Relaxed);
+    }
 }
 
 impl Plugin {
@@ -86,18 +117,23 @@ impl Plugin {
         self.failure.get().cloned()
     }
 
-    /// 回调累计耗时（纳秒，不含嵌套进别的插件的部分）和次数。
-    /// Cumulative exclusive callback nanoseconds and call count.
+    /// 回调累计耗时的估算（纳秒，不含嵌套进别的插件的部分）和精确的次数。每种回调每
+    /// [`TIMING_SAMPLE`] 次计一次时，耗时按抽到的乘 [`TIMING_SAMPLE`] 估算。
+    ///
+    /// Estimated cumulative exclusive callback nanoseconds and the exact call count. One
+    /// callback of each kind in [`TIMING_SAMPLE`] is timed; the time is the sampled sum
+    /// times [`TIMING_SAMPLE`].
     pub fn timing(&self) -> (u64, u64) {
-        (
-            self.nanos.load(Ordering::Relaxed),
-            self.calls.load(Ordering::Relaxed),
-        )
-    }
-
-    fn record(&self, nanos: u64) {
-        self.nanos.fetch_add(nanos, Ordering::Relaxed);
-        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.slots.iter().fold((0, 0), |(nanos, calls), slot| {
+            (
+                nanos.saturating_add(
+                    slot.sampled
+                        .load(Ordering::Relaxed)
+                        .saturating_mul(TIMING_SAMPLE),
+                ),
+                calls.saturating_add(slot.calls.load(Ordering::Relaxed)),
+            )
+        })
     }
 
     fn result(&self, callback: &str, status: abi::Status) {
@@ -429,9 +465,7 @@ impl Loader {
             disabled: AtomicBool::new(false),
             failure: OnceLock::new(),
             next_ticket: std::sync::atomic::AtomicU64::new(0),
-            active: std::array::from_fn(|_| AtomicUsize::new(0)),
-            nanos: AtomicU64::new(0),
-            calls: AtomicU64::new(0),
+            slots: std::array::from_fn(|_| Slot::default()),
             abi_minor: minor,
             enable,
             disable,

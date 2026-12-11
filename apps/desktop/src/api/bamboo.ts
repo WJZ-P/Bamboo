@@ -139,8 +139,9 @@ export interface PluginView {
   detail: string | null;
   commands: string[];
   permissions: string[];
-  /** 回调累计耗时（纳秒，不含嵌套进别的插件的时间）。 */
+  /** 回调累计耗时的估算（纳秒，不含嵌套进别的插件的时间）：每种回调每 32 次抽一次计时，乘 32。 */
   callbackNanos: number;
+  /** 回调次数，精确值。 */
   callbackCalls: number;
 }
 

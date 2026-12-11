@@ -39,7 +39,10 @@ pub struct PluginView {
     detail: Option<String>,
     commands: Vec<String>,
     permissions: Vec<String>,
+    /// 回调累计耗时的估算（纳秒），见 [`PluginInfo::callback_nanos`]。
+    /// Estimated cumulative callback time, see [`PluginInfo::callback_nanos`].
     callback_nanos: u64,
+    /// 回调次数，精确值。 / Number of callbacks, exact.
     callback_calls: u64,
 }
 

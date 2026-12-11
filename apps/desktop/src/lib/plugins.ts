@@ -43,6 +43,6 @@ export function formatNanos(nanos: number) {
   return `${(nanos / 1_000_000_000).toFixed(2)} s`;
 }
 
-/** 平均每次回调的耗时；还没被调过时是「-」。 */
+/** 平均每次回调的耗时（总耗时是抽样估算的）；还没被调过时是「-」。 */
 export const averageCallback = (plugin: PluginView) =>
   plugin.callbackCalls === 0 ? "-" : formatNanos(plugin.callbackNanos / plugin.callbackCalls);

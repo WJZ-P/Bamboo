@@ -274,8 +274,9 @@ function PluginDetail({ plugin, running }: { plugin: PluginView; running: boolea
               <Taglist items={plugin.permissions} empty="没有登记权限节点" />
             </dd>
             <dt>回调耗时</dt>
-            <dd>
-              共 {formatNanos(plugin.callbackNanos)}，{plugin.callbackCalls} 次，平均 {averageCallback(plugin)}
+            <dd title="每种回调每 32 次计一次时，按抽到的乘 32 估算；次数是精确的">
+              约 {formatNanos(plugin.callbackNanos)}（抽样估算），{plugin.callbackCalls} 次，平均约{" "}
+              {averageCallback(plugin)}
             </dd>
           </>
         )}

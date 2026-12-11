@@ -93,9 +93,12 @@ pub struct PluginInfo {
     pub commands: Vec<String>,
     /// 登记的权限节点。 / Registered permission nodes.
     pub permissions: Vec<String>,
-    /// 回调累计耗时（纳秒，不含嵌套进别的插件的时间）。 / Cumulative callback time, exclusive.
+    /// 回调累计耗时的估算（纳秒，不含嵌套进别的插件的时间）：每种回调每
+    /// [`crate::TIMING_SAMPLE`] 次抽一次计时，按抽到的乘这个数估算。
+    /// Estimated cumulative exclusive callback time: one callback of each kind in
+    /// [`crate::TIMING_SAMPLE`] is timed and scaled up.
     pub callback_nanos: u64,
-    /// 回调次数。 / Number of callbacks.
+    /// 回调次数，精确值。 / Number of callbacks, exact.
     pub callback_calls: u64,
 }
 
