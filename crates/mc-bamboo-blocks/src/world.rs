@@ -590,7 +590,11 @@ pub struct World<'a> {
     /// 世界方块事件的监听位，`World::new` 从岛的监听表抄一次（[`crate::block_hooks`]）。
     ///
     /// World block change bits, copied from the island's listeners once in `World::new`.
-    block_hooks: u16,
+    block_hooks: u32,
+    /// 骨粉事件期间记下每格第一次写之前的状态（[`crate::block_hooks`]），平时为空。
+    ///
+    /// First pre-write state of each cell while a bone meal event is captured; `None` otherwise.
+    pub(crate) capture: Option<Vec<(BlockPos, BlockState)>>,
 }
 
 /// `CollisionGetter.getBlockCollisions`，方块从 `block_at` 读，移动中活塞的形状从
@@ -882,6 +886,7 @@ impl<'a> World<'a> {
         let block_hooks = level.entity_hooks().blocks;
         Self {
             block_hooks,
+            capture: None,
             level,
             ticks,
             updates: NeighborQueue::default(),
@@ -918,7 +923,7 @@ impl<'a> World<'a> {
     ///
     /// Whether the island listens for this kind of world block change.
     #[inline]
-    pub(crate) const fn watches(&self, bit: u16) -> bool {
+    pub(crate) const fn watches(&self, bit: u32) -> bool {
         self.block_hooks & bit != 0
     }
 
@@ -4474,6 +4479,11 @@ impl<'a> World<'a> {
         let old = self.block_state(pos);
         if old == state {
             return None;
+        }
+        if let Some(capture) = &mut self.capture
+            && !capture.iter().any(|&(at, _)| at == pos)
+        {
+            capture.push((pos, old));
         }
         let block_changed = !old.is_same_block(state);
         let drops_own_contents = block_changed

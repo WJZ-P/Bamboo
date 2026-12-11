@@ -50,8 +50,74 @@ fn absorb(world: &mut World, pos: BlockPos) -> bool {
     removable
 }
 
+/// [`absorb`] 会不会吸走这一格，只读。舀水用的是空的 `user`，屏障里的水舀不走；
+/// 舀不走的流动水会落进 `LiquidBlock` 那一支。
+///
+/// Whether [`absorb`] would drain this cell, without writing. The bucket pickup has no
+/// user, so a barrier keeps its water; flowing water falls through to the `LiquidBlock` arm.
+fn absorbs(state: BlockState) -> bool {
+    state.fluid().is_water()
+        && (state.is_a(BlockAncestor::BucketPickup) && !state.is(blocks::BARRIER)
+            || state.is_a(BlockAncestor::LiquidBlock)
+            || state.is(blocks::KELP)
+            || state.is(blocks::KELP_PLANT)
+            || state.is(blocks::SEAGRASS)
+            || state.is(blocks::TALL_SEAGRASS))
+}
+
+/// 和 [`remove_water`] 一样的搜索，但只读：返回会被吸干的格，按吸的顺序。
+///
+/// The same search as [`remove_water`], read-only: the cells it would drain, in order.
+fn cells_to_drain(world: &World, start: BlockPos) -> Vec<BlockPos> {
+    let mut nodes = VecDeque::from([(start, 0)]);
+    let mut visited = HashSet::new();
+    let mut cells = Vec::new();
+    let mut count = 0;
+    while let Some((pos, depth)) = nodes.pop_front() {
+        if !visited.insert(pos) || pos != start && !absorbs(world.block_state(pos)) {
+            continue;
+        }
+        if pos != start {
+            cells.push(pos);
+        }
+        count += 1;
+        if count >= MAX_VISITED {
+            break;
+        }
+        if depth < MAX_DEPTH {
+            nodes.extend(Direction::ALL.map(|side| (pos.relative(side), depth + 1)));
+        }
+    }
+    cells
+}
+
+/// 有人监听海绵事件时（Paper 的 `SpongeAbsorbEvent`）：先只读地算出要吸干的格交给监听方，
+/// 再按顺序吸留下的格；拒绝时一格不吸、海绵不湿。
+///
+/// With sponge listeners (`SpongeAbsorbEvent`): compute the cells read-only, let listeners
+/// narrow or veto them, then drain the kept cells in order.
+fn remove_water_watched(world: &mut World, start: BlockPos) -> bool {
+    let mut cells = cells_to_drain(world, start);
+    if cells.is_empty()
+        || world.vetoes(crate::block_hooks::BlockChange::Sponge {
+            pos: start,
+            cells: &mut cells,
+        })
+    {
+        return false;
+    }
+    let mut drained = false;
+    for pos in cells {
+        drained |= absorb(world, pos);
+    }
+    drained
+}
+
 /// `removeWaterBreadthFirstSearch`：`BlockPos.breadthFirstTraversal`，吸到水时返回真。
 fn remove_water(world: &mut World, start: BlockPos) -> bool {
+    if world.watches(crate::block_hooks::SPONGE) {
+        return remove_water_watched(world, start);
+    }
     let mut nodes = VecDeque::from([(start, 0)]);
     let mut visited = HashSet::new();
     let mut count = 0;

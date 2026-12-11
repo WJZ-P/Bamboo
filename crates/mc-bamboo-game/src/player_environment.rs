@@ -612,7 +612,7 @@ fn run_inside_action(region: &mut Region, id: PlayerId, action: InsideAction) {
                 let mut world = World::new(&mut level, ticks);
                 if world.player_may_interact(id.0, pos) {
                     mc_bamboo_blocks::behaviour::misc::handle_entity_on_fire_inside(
-                        &mut world, pos, state,
+                        &mut world, id.0, pos, state,
                     );
                 }
                 world.into_effects()
@@ -775,11 +775,12 @@ pub(crate) fn on_land(region: &mut Region, id: PlayerId, impact: Landing) {
                 if f64::from(roll) < distance - 0.5
                     && !protected
                     && landing::can_trample_farmland(width, height)
+                    && !world.vetoes_entity_change(id.0, pos, BlockState(blocks::DIRT))
                 {
                     landing::turn_farmland_to_dirt(&mut world, pos, context, None);
                 }
             } else if !protected {
-                landing::trample_turtle_egg(&mut world, pos, 3);
+                landing::trample_turtle_egg(&mut world, id.0, pos, 3);
             }
             let effects = world.into_effects();
             crate::interaction::send_effects(region, Some(id), &effects);

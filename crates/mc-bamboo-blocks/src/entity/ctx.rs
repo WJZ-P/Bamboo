@@ -3302,6 +3302,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::PlaceSnowTrail { cells } => {
             let snow = crate::BlockState(mc_bamboo_data::blocks::SNOW);
             for pos in cells {
+                // 世界方块事件拒绝时这一格不放雪，也不发游戏事件。
+                // A vetoed form places no snow and emits no game event here.
+                if world.vetoes_entity_form(me.id, pos, snow) {
+                    continue;
+                }
                 world.set_block_and_update(pos, snow);
                 // `SnowGolem.aiStep`：每放一格雪就发 `BLOCK_PLACE`（`Context.of(this, snow)`），
                 // 不看 `setBlockAndUpdate` 的返回值。
@@ -3324,7 +3329,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::FreezeWater { cells } => {
             let ice = BlockState(mc_bamboo_data::blocks::FROSTED_ICE);
             for pos in cells {
-                if world.set_block_and_update(pos, ice) {
+                if !world.vetoes_entity_form(me.id, pos, ice)
+                    && world.set_block_and_update(pos, ice)
+                {
                     // `ReplaceDisk.apply`：`triggerGameEvent` 为 `BLOCK_PLACE`，来源为穿靴子的实体。
                     // `ReplaceDisk.apply`: `triggerGameEvent` (`BLOCK_PLACE`) sourced by the wearer.
                     world.game_event_at_block(
@@ -3399,11 +3406,27 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.spawn_dragon_fireball_shot(&shot);
         }
         Command::DragonFireballImpact(hit) => super::dragon_fireball::impact(me, world, hit),
-        Command::DragonBreakBlocks { blocks, event } => {
-            for pos in blocks {
-                world.remove_block(pos);
+        Command::DragonBreakBlocks { mut blocks, event } => {
+            // 世界方块事件：Paper 把末影龙撞碎方块当作实体爆炸，监听方可以删格，删空就不碎。
+            // Paper treats the dragon breaking blocks as an entity explosion; listeners may
+            // drop cells, and an empty list breaks nothing.
+            if world.watches(crate::block_hooks::EXPLODE)
+                && world.vetoes(crate::block_hooks::BlockChange::Explode {
+                    center: me.position,
+                    power: 0.0,
+                    source: Some(me.id),
+                    source_type: Some(me.kind.entity_type()),
+                    blocks: &mut blocks,
+                })
+            {
+                blocks.clear();
             }
-            world.level_event(2008, event, 0);
+            if !blocks.is_empty() {
+                for pos in blocks {
+                    world.remove_block(pos);
+                }
+                world.level_event(2008, event, 0);
+            }
         }
         Command::DragonFlame {
             dragon,
@@ -3947,19 +3970,29 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::RemoveMobBlock { pos } => {
-            let _ = world.remove_block(pos);
+            if !world.vetoes_entity_change(me.id, pos, world.fluid_state(pos).legacy_block()) {
+                let _ = world.remove_block(pos);
+            }
         }
         Command::SilverfishBreak { pos } => {
             // `level.destroyBlock(pos, true, silverfish)`：`BLOCK_DESTROY` 的来源是蠹虫。
             // `level.destroyBlock(pos, true, silverfish)`: the silverfish sources `BLOCK_DESTROY`.
-            let _ = world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me));
+            if !world.vetoes_entity_change(me.id, pos, world.fluid_state(pos).legacy_block()) {
+                let _ = world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me));
+            }
         }
         Command::SilverfishReveal { pos, host } => {
-            let _ = world.set_block_and_update(pos, host);
+            if !world.vetoes_entity_change(me.id, pos, host) {
+                let _ = world.set_block_and_update(pos, host);
+            }
         }
         Command::SilverfishMerge { pos } => {
             let state = world.block_state(pos);
-            if let Some(infested) = super::mob::infested::infested_state_by_host(state) {
+            // 钻进方块被拒绝时蠹虫留在外面，不消失。
+            // A vetoed merge leaves the silverfish outside.
+            if let Some(infested) = super::mob::infested::infested_state_by_host(state)
+                && !world.vetoes_entity_change(me.id, pos, infested)
+            {
                 let _ = world.set_block_and_update(pos, infested);
                 // `PathfinderMob.spawnAnim` 发实体事件 20，然后 `discard()`。
                 if let Some(mob) = me.kind.mob_mut() {
@@ -4124,7 +4157,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::EatBlock { pos, grass_below } => {
-            super::mob::living::apply_eat_block(world, pos, grass_below);
+            super::mob::living::apply_eat_block(world, me.id, pos, grass_below);
         }
         Command::ConvertMob {
             from,
@@ -4149,14 +4182,18 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => super::mob::slime::apply_split(me, &from, half_size, &children, leash_drop, world),
         Command::TrialEffect(command) => super::mob::trial_effects::apply(me, world, command),
         Command::TrampleTurtleEgg { pos, chance } => {
-            super::landing::trample_turtle_egg(world, pos, chance);
+            super::landing::trample_turtle_egg(world, me.id, pos, chance);
         }
         Command::TrampleFarmland { pos } => {
             let context = crate::game_event::dispatch::EventContext {
                 source_entity: Some(me.id),
                 ..Default::default()
             };
-            super::landing::turn_farmland_to_dirt(world, pos, context, Some(me));
+            if world.block_state(pos).is(mc_bamboo_data::blocks::FARMLAND)
+                && !world.vetoes_entity_change(me.id, pos, BlockState(mc_bamboo_data::blocks::DIRT))
+            {
+                super::landing::turn_farmland_to_dirt(world, pos, context, Some(me));
+            }
         }
         Command::HoneySlideEffects { source } => {
             if world.random().next_int(5) == 0
@@ -4309,8 +4346,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             saved_flower,
         } => super::mob::bee_goals::apply_enter_hive(me, world, hive, *occupant, saved_flower),
         Command::BeeGrowCrop { pos, state } => {
-            world.level_event(2011, pos, 15);
-            let _ = world.set_block_and_update(pos, state);
+            if !world.vetoes_entity_change(me.id, pos, state) {
+                world.level_event(2011, pos, 15);
+                let _ = world.set_block_and_update(pos, state);
+            }
         }
         Command::BeeNectarParticles { count } => {
             for _ in 0..count {
@@ -4437,10 +4476,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             // `BLOCK_DESTROY` 的来源是发命令的生物。
             // Villager harvesting, ravagers breaking leaves and the wither breaking blocks all
             // call `destroyBlock(pos, drop, this)`: the emitting mob sources `BLOCK_DESTROY`.
-            let _ = world.destroy_block_by(pos, drop, 512, Some(me));
+            if !world.vetoes_entity_change(me.id, pos, world.fluid_state(pos).legacy_block()) {
+                let _ = world.destroy_block_by(pos, drop, 512, Some(me));
+            }
         }
         Command::CauldronOnFire { pos, state } => {
-            crate::behaviour::misc::handle_entity_on_fire_inside(world, pos, state);
+            crate::behaviour::misc::handle_entity_on_fire_inside(world, me.id, pos, state);
         }
         Command::MeltPowderSnow { pos } => {
             let owner = super::physics::projectile_owner(me);
@@ -4449,9 +4490,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::EntityCauldronOnFire { pos, state, owner } => {
-            super::physics::cauldron_on_fire(world, pos, state, owner);
+            super::physics::cauldron_on_fire(world, me.id, pos, state, owner);
         }
         Command::PlantCrop { pos, state } => {
+            // 世界方块事件拒绝时不种、不发事件、不出声。
+            // A vetoed change plants nothing, with no game event or sound.
+            if world.vetoes_entity_change(me.id, pos, state) {
+                return;
+            }
             let _ = world.set_block_and_update(pos, state);
             // `HarvestFarmland.tick`：种下后、播放音效前发 `BLOCK_PLACE`，
             // `Context.of(body, place)`。
@@ -4473,7 +4519,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             );
         }
         Command::GrowCrop { pos } => {
-            if crate::item_use::grow_crop(world, pos) {
+            if world.fertilize(None, pos, |world| crate::item_use::grow_crop(world, pos)) {
                 world.push_effect(crate::level::Effect::BoneMealUsed { pos });
             }
         }

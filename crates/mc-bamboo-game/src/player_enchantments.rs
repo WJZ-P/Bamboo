@@ -292,7 +292,7 @@ fn freeze(region: &mut Region, id: PlayerId, req: &fx::FreezeRequest) {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
         for pos in cells {
-            if world.set_block(pos, ice, UPDATE_ALL) {
+            if !world.vetoes_entity_form(id.0, pos, ice) && world.set_block(pos, ice, UPDATE_ALL) {
                 // `ReplaceDisk.apply`：`triggerGameEvent` 为 `BLOCK_PLACE`，来源为穿冰霜行者靴子的玩家。
                 // `ReplaceDisk.apply`: `triggerGameEvent` (`BLOCK_PLACE`) sourced by the player.
                 world.game_event_at_block(

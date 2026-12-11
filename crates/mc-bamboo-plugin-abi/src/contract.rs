@@ -1399,10 +1399,10 @@ macro_rules! records {
                 send_payload: Option<SendPayloadFn>,
                 /// 查询通道 / Query peer registration.
                 player_channel: Option<PlayerChannelFn>,
-                /// 读取本次爆炸要破坏的格 / Read the cells this explosion will destroy.
-                exploded_blocks: Option<ExplodedBlocksFn>,
-                /// 把本次爆炸的格换成其中一部分 / Narrow this explosion to a subset of its cells.
-                set_exploded_blocks: Option<SetExplodedBlocksFn>,
+                /// 读取当前事件的格列表（爆炸、骨粉、海绵） / Read the current event's cell list.
+                event_blocks: Option<EventBlocksFn>,
+                /// 把当前事件的格列表换成其中一部分 / Narrow the current event's cell list.
+                set_event_blocks: Option<SetEventBlocksFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {
@@ -1637,12 +1637,12 @@ macro_rules! records {
                 /// 数据 / Bytes.
                 data: Bytes,
             });
-        callback!(/// 复制当前爆炸的格，容量不足时返回 TOO_OLD 并写回所需个数。
-            /// Copy the current explosion's cells; TOO_OLD writes back the needed count.
-            ExplodedBlocksFn(out: *mut BlockPos, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 复制当前事件的格列表，容量不足时返回 TOO_OLD 并写回所需个数。
+            /// Copy the current event's cell list; TOO_OLD writes back the needed count.
+            EventBlocksFn(out: *mut BlockPos, capacity: u32, count: *mut u32) -> Status);
         callback!(/// 只保留给出的格，每格必须仍在列表里且不重复。
             /// Keep only the given cells, each still listed and unique.
-            SetExplodedBlocksFn(blocks: *const BlockPos, count: u32) -> Status);
+            SetEventBlocksFn(blocks: *const BlockPos, count: u32) -> Status);
         number!(/// 爆炸毁方块前 / Explosion about to destroy blocks.
             BLOCK_EXPLODE: u16 = 51);
         record!(/// 爆炸毁方块前；格列表经宿主表读写 / Before an explosion destroys blocks; cells via the host table.
@@ -1777,7 +1777,7 @@ macro_rules! records {
             });
         number!(/// 方块形成前 / Block about to form.
             BLOCK_FORM: u16 = 59);
-        record!(/// 天气、流体或环境让方块形成前 / Before weather, fluids or surroundings form a block.
+        record!(/// 天气、流体、环境或实体让方块形成前 / Before weather, fluids, surroundings or an entity form a block.
             BlockForm {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,
@@ -1789,6 +1789,8 @@ macro_rules! records {
                 previous: Handle,
                 /// 拟写状态 / Proposed state.
                 proposed: Handle,
+                /// 造成形成的实体或玩家，零表示世界自己 / Forming entity or player, zero for the world.
+                entity: Handle,
             });
         number!(/// 方块消退前 / Block about to fade.
             BLOCK_FADE: u16 = 60);
@@ -1804,6 +1806,114 @@ macro_rules! records {
                 previous: Handle,
                 /// 拟写状态 / Proposed state.
                 proposed: Handle,
+            });
+        number!(/// 实体改方块前 / Entity about to change a block.
+            ENTITY_CHANGE_BLOCK: u16 = 61);
+        record!(/// 生物或玩家改动一格方块前 / Before a mob or player changes one block.
+            EntityChangeBlock {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体或玩家 / Entity or player.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 变化的格 / Cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 骨粉催熟后 / Bone meal growth.
+            BLOCK_FERTILIZE: u16 = 62);
+        record!(/// 骨粉催熟改动了方块；格列表经宿主表读写 / Bone meal changed blocks; cells via the host table.
+            BlockFertilize {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 用骨粉的玩家，零表示发射器 / Player, zero for a dispenser.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 施骨粉的格 / Fertilized cell.
+                pos: BlockPos,
+            });
+        number!(/// 耕地湿度变化前 / Farmland moisture change.
+            MOISTURE_CHANGE: u16 = 63);
+        record!(/// 耕地变湿或变干前 / Before farmland gets wetter or drier.
+            MoistureChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 耕地格 / Farmland cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 海绵吸水前 / Sponge about to absorb.
+            SPONGE_ABSORB: u16 = 64);
+        record!(/// 海绵吸水前；要吸掉的格经宿主表读写 / Before a sponge absorbs; cells via the host table.
+            SpongeAbsorb {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 海绵格 / Sponge cell.
+                pos: BlockPos,
+            });
+        number!(/// 炼药锅水位变化前 / Cauldron level change.
+            CAULDRON_LEVEL_CHANGE: u16 = 65);
+        record!(/// 炼药锅里的东西或层数变化前 / Before a cauldron's contents or level change.
+            CauldronLevelChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 相关实体或玩家，零表示无 / Entity or player, zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 炼药锅格 / Cauldron cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+                /// 原因编号 / Reason.
+                reason: u8,
+            });
+        number!(/// 炼药锅变化原因：用桶舀走 / Cauldron change: Scooped with a bucket.
+            CAULDRON_BUCKET_FILL: u8 = 0);
+        number!(/// 炼药锅变化原因：倒桶 / Cauldron change: Emptied a bucket into it.
+            CAULDRON_BUCKET_EMPTY: u8 = 1);
+        number!(/// 炼药锅变化原因：装水瓶 / Cauldron change: Filled a bottle.
+            CAULDRON_BOTTLE_FILL: u8 = 2);
+        number!(/// 炼药锅变化原因：倒水瓶 / Cauldron change: Poured a water bottle.
+            CAULDRON_BOTTLE_EMPTY: u8 = 3);
+        number!(/// 炼药锅变化原因：洗旗帜 / Cauldron change: Washed a banner.
+            CAULDRON_BANNER_WASH: u8 = 4);
+        number!(/// 炼药锅变化原因：洗染色物品 / Cauldron change: Washed a dyed item.
+            CAULDRON_ARMOR_WASH: u8 = 5);
+        number!(/// 炼药锅变化原因：洗潜影盒 / Cauldron change: Washed a shulker box.
+            CAULDRON_SHULKER_WASH: u8 = 6);
+        number!(/// 炼药锅变化原因：着火的实体灭火 / Cauldron change: A burning entity was extinguished.
+            CAULDRON_EXTINGUISH: u8 = 7);
+        number!(/// 炼药锅变化原因：雨、雪或滴水石锥 / Cauldron change: Rain, snow or dripstone.
+            CAULDRON_NATURAL_FILL: u8 = 8);
+        number!(/// 方块传送前 / Block about to teleport.
+            BLOCK_TELEPORT: u16 = 66);
+        record!(/// 龙蛋传送前 / Before a dragon egg teleports.
+            BlockTeleport {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 原位置 / Origin.
+                from: BlockPos,
+                /// 目标位置 / Destination.
+                to: BlockPos,
+                /// 方块状态 / Block state.
+                state: Handle,
             });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);

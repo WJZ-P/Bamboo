@@ -646,7 +646,9 @@ pub(crate) fn apply_block_goal(
         });
         if !occupied {
             let carried = world.update_from_neighbour_shapes(carried, pos);
-            if carried.can_survive(world, pos) {
+            // 世界方块事件拒绝时手里的方块留着，什么都不放。
+            // A vetoed change keeps the block in hand.
+            if carried.can_survive(world, pos) && !world.vetoes_entity_change(uid, pos, carried) {
                 // `EndermanLeaveBlockGoal.tick`：放下（不看返回值）、`BLOCK_PLACE`
                 // （`Context.of(enderman, carried)`）、手里清空。
                 // `EndermanLeaveBlockGoal.tick`: place (result ignored), `BLOCK_PLACE` with
@@ -675,7 +677,8 @@ pub(crate) fn apply_block_goal(
         let reachable = world
             .clip(from, to, crate::world::ClipFluid::None, 0)
             .is_none_or(|hit| hit.pos == pos);
-        if reachable {
+        if reachable && !world.vetoes_entity_change(uid, pos, world.fluid_state(pos).legacy_block())
+        {
             // `EndermanTakeBlockGoal.tick`：搬走（不看返回值）、`BLOCK_DESTROY`
             // （`Context.of(enderman, blockState)`）、拿上方块的默认状态。
             // `EndermanTakeBlockGoal.tick`: remove (result ignored), `BLOCK_DESTROY` with

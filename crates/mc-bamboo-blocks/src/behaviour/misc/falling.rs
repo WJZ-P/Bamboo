@@ -194,6 +194,17 @@ impl DragonEgg {
                 && world.is_within_world_border(target)
                 && world.is_inside_build_height(target.y)
             {
+                // 世界方块事件拒绝时这次不传送，也不再找别的位置（Paper 的 `BlockFromToEvent`）。
+                // A veto cancels this teleport without trying further spots.
+                if world.watches(crate::block_hooks::TELEPORT)
+                    && world.vetoes(crate::block_hooks::BlockChange::Teleport {
+                        from: pos,
+                        to: target,
+                        state,
+                    })
+                {
+                    return;
+                }
                 world.level_event(2015, pos, packed_difference(pos, target));
                 world.set_block(target, state, UPDATE_CLIENTS);
                 world.remove_block(pos);

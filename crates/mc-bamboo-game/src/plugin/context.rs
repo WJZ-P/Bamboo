@@ -201,23 +201,23 @@ impl Context for Call<'_, '_> {
         }
     }
 
-    fn exploded_count(&self) -> Result<usize, Status> {
+    fn event_block_count(&self) -> Result<usize, Status> {
         match &self.access {
-            Access::Blocks(b) => b.exploded_count(),
+            Access::Blocks(b) => b.event_block_count(),
             _ => Err(Status::UNAVAILABLE),
         }
     }
 
-    fn exploded_block(&self, index: usize) -> Option<abi::BlockPos> {
+    fn event_block(&self, index: usize) -> Option<abi::BlockPos> {
         match &self.access {
-            Access::Blocks(b) => b.exploded_block(index),
+            Access::Blocks(b) => b.event_block(index),
             _ => None,
         }
     }
 
-    fn set_exploded_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
+    fn set_event_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
         match &mut self.access {
-            Access::Blocks(b) => b.set_exploded_blocks(kept),
+            Access::Blocks(b) => b.set_event_blocks(kept),
             _ => Status::UNAVAILABLE,
         }
     }

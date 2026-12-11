@@ -23,15 +23,21 @@ const SEAGRASS_GROWTH_CHANCE: i32 = 10;
 const FULL_FLUID: i32 = 8;
 
 /// `BoneMealItem.useOn`。
+///
+/// 有人监听骨粉事件时，催熟改动的格交给监听方裁定（[`World::fertilize`]）。
+/// With bone meal listeners, the changed cells go to them first ([`World::fertilize`]).
 pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     let pos = ctx.clicked_pos();
-    if grow_crop(world, pos) {
+    let player = Some(ctx.actor.uid);
+    if world.fertilize(player, pos, |world| grow_crop(world, pos)) {
         world.push_effect(Effect::BoneMealUsed { pos });
         return InteractionResult::SuccessServer;
     }
     let face = ctx.clicked_face();
     let water = pos.relative(face);
-    if world.is_face_sturdy(pos, face, SupportType::Full) && grow_water_plant(world, water) {
+    if world.is_face_sturdy(pos, face, SupportType::Full)
+        && world.fertilize(player, water, |world| grow_water_plant(world, water))
+    {
         world.push_effect(Effect::BoneMealUsed { pos: water });
         return InteractionResult::Success;
     }

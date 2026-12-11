@@ -183,6 +183,12 @@ pub(crate) fn bind_borrowed_entities(
         (abi::LEAVES_DECAY, block_hooks::DECAY),
         (abi::BLOCK_FORM, block_hooks::FORM),
         (abi::BLOCK_FADE, block_hooks::FADE),
+        (abi::ENTITY_CHANGE_BLOCK, block_hooks::ENTITY_CHANGE),
+        (abi::BLOCK_FERTILIZE, block_hooks::FERTILIZE),
+        (abi::MOISTURE_CHANGE, block_hooks::MOISTURE),
+        (abi::SPONGE_ABSORB, block_hooks::SPONGE),
+        (abi::CAULDRON_LEVEL_CHANGE, block_hooks::CAULDRON),
+        (abi::BLOCK_TELEPORT, block_hooks::TELEPORT),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

@@ -570,7 +570,7 @@ fn callback_time_is_sampled_and_a_sampled_outer_excludes_unsampled_inner_calls()
 #[test]
 fn explosion_edits_commit_per_accepted_listener() {
     thread_local! { static SEEN: RefCell<Vec<(u64, Vec<i32>)>> = const { RefCell::new(Vec::new()) }; }
-    static HOST: std::sync::OnceLock<(abi::ExplodedBlocksFn, abi::SetExplodedBlocksFn)> =
+    static HOST: std::sync::OnceLock<(abi::EventBlocksFn, abi::SetEventBlocksFn)> =
         std::sync::OnceLock::new();
     fn pos(x: i32) -> abi::BlockPos {
         abi::BlockPos { x, y: 64, z: 0 }
@@ -601,12 +601,7 @@ fn explosion_edits_commit_per_accepted_listener() {
     }
     unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
         let host = unsafe { &*host };
-        HOST.get_or_init(|| {
-            (
-                host.exploded_blocks.unwrap(),
-                host.set_exploded_blocks.unwrap(),
-            )
-        });
+        HOST.get_or_init(|| (host.event_blocks.unwrap(), host.set_event_blocks.unwrap()));
         // 失败的监听器会停用自己的插件，所以每个插件只登记一个。
         // A failing listener disables its plugin, so each plugin registers one.
         let (priority, cookie) = match current_callback().unwrap().0.as_str() {
@@ -622,17 +617,17 @@ fn explosion_edits_commit_per_accepted_listener() {
         pending: Option<Vec<abi::BlockPos>>,
     }
     impl Context for Blast {
-        fn exploded_count(&self) -> Result<usize, Status> {
+        fn event_block_count(&self) -> Result<usize, Status> {
             Ok(self.pending.as_ref().unwrap_or(&self.cells).len())
         }
-        fn exploded_block(&self, index: usize) -> Option<abi::BlockPos> {
+        fn event_block(&self, index: usize) -> Option<abi::BlockPos> {
             self.pending
                 .as_ref()
                 .unwrap_or(&self.cells)
                 .get(index)
                 .copied()
         }
-        fn set_exploded_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
+        fn set_event_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
             let current = self.pending.as_ref().unwrap_or(&self.cells);
             let same = |a: &abi::BlockPos, b: &abi::BlockPos| (a.x, a.y, a.z) == (b.x, b.y, b.z);
             for (i, p) in kept.iter().enumerate() {
@@ -671,7 +666,7 @@ fn explosion_edits_commit_per_accepted_listener() {
     let mut event = abi::BlockExplode::default();
     event.header.kind = abi::BLOCK_EXPLODE;
     assert_eq!(
-        unsafe { table.dispatch_explode(&mut event, &mut ctx, None) },
+        unsafe { table.dispatch_listed(&mut event, &mut ctx, None) },
         Status::OK
     );
     assert_eq!(ctx.cells.iter().map(|p| p.x).collect::<Vec<_>>(), [2, 3, 4]);

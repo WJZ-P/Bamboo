@@ -41,10 +41,14 @@ impl<'a> Positions<'a> {
 }
 
 impl Api {
-    /// 读取当前爆炸要破坏的格，含本监听器尚未提交的修改；只在 BlockExplode 回调里可用。
-    /// Read the current explosion's cells, including this listener's pending edit.
-    pub fn exploded_blocks(self) -> Result<Vec<abi::BlockPos>, Status> {
-        let read = self.0.exploded_blocks.ok_or(Status::TOO_OLD)?;
+    /// 读取当前事件的格列表，含本监听器尚未提交的修改。只在 `BlockExplode`（要破坏的格）、
+    /// `BlockFertilize`（骨粉改动的格）和 `SpongeAbsorb`（要吸干的格）回调里可用。
+    ///
+    /// Read the current event's cell list, including this listener's pending edit. Available
+    /// in `BlockExplode` (cells to destroy), `BlockFertilize` (cells bone meal changed) and
+    /// `SpongeAbsorb` (cells to drain).
+    pub fn event_blocks(self) -> Result<Vec<abi::BlockPos>, Status> {
+        let read = self.0.event_blocks.ok_or(Status::TOO_OLD)?;
         let mut count = 0;
         match unsafe { read(std::ptr::null_mut(), 0, &mut count) } {
             Status::OK => return Ok(Vec::new()),
@@ -57,30 +61,30 @@ impl Api {
         Ok(cells)
     }
 
-    /// 只破坏给出的格，每格必须仍在当前列表里且不重复；空列表等于一格都不破坏。
+    /// 只保留给出的格，每格必须仍在当前列表里且不重复；空列表等于一格都不改。
     /// 修改在本监听器正常返回后生效，观察监听器的修改被丢弃。
     ///
-    /// Keep only the given cells, each still listed and unique; an empty list destroys
+    /// Keep only the given cells, each still listed and unique; an empty list changes
     /// nothing. The edit takes effect when this listener returns OK; monitors are ignored.
-    pub fn set_exploded_blocks(self, keep: &[abi::BlockPos]) -> Result<(), Status> {
-        let write = self.0.set_exploded_blocks.ok_or(Status::TOO_OLD)?;
+    pub fn set_event_blocks(self, keep: &[abi::BlockPos]) -> Result<(), Status> {
+        let write = self.0.set_event_blocks.ok_or(Status::TOO_OLD)?;
         let count = u32::try_from(keep.len()).map_err(|_| Status::INVALID)?;
         result(unsafe { write(keep.as_ptr(), count) })
     }
 
-    /// 只保留当前爆炸列表里满足条件的格，没有变化时不提交。
+    /// 只保留当前事件格列表里满足条件的格，没有变化时不提交。
     /// Keep the cells matching `keep`; nothing is submitted when none are dropped.
-    pub fn retain_exploded_blocks(
+    pub fn retain_event_blocks(
         self,
         mut keep: impl FnMut(&abi::BlockPos) -> bool,
     ) -> Result<(), Status> {
-        let mut cells = self.exploded_blocks()?;
+        let mut cells = self.event_blocks()?;
         let before = cells.len();
         cells.retain(|cell| keep(cell));
         if cells.len() == before {
             return Ok(());
         }
-        self.set_exploded_blocks(&cells)
+        self.set_event_blocks(&cells)
     }
 }
 

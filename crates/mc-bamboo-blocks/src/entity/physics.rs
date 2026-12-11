@@ -1479,12 +1479,13 @@ fn fire_immune(me: &Entity) -> bool {
 /// entities have no owner and always pass.
 pub(crate) fn cauldron_on_fire(
     world: &mut world::World,
+    entity: super::EntityUid,
     pos: BlockPos,
     state: BlockState,
     owner: Option<super::EntityUid>,
 ) {
     if crate::behaviour::misc::projectile_hit::projectile_may_interact(world, owner, pos) {
-        crate::behaviour::misc::handle_entity_on_fire_inside(world, pos, state);
+        crate::behaviour::misc::handle_entity_on_fire_inside(world, entity, pos, state);
     }
 }
 

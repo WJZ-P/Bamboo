@@ -393,8 +393,8 @@ mod tests {
         level.set(pos, crate::BlockState(mc_bamboo_data::blocks::GRASS_BLOCK));
         let mut ticks = crate::BlockTicks::default();
         let mut world = crate::world::World::new(&mut level, &mut ticks);
-        super::super::living::apply_eat_block(&mut world, pos, true);
-        super::super::living::apply_eat_block(&mut world, pos, true);
+        super::super::living::apply_eat_block(&mut world, 0, pos, true);
+        super::super::living::apply_eat_block(&mut world, 0, pos, true);
         assert_eq!(
             world.block_state(pos),
             crate::BlockState(mc_bamboo_data::blocks::DIRT)

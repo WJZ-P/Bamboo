@@ -3,46 +3,56 @@
 use super::*;
 use mc_bamboo_blocks::block_hooks::BlockChange;
 
-/// 方块事件回调能看到的世界：只读方块，爆炸时带着可收窄的格列表。
-/// The world a block event callback sees: read-only blocks, plus the explosion list.
+/// 方块事件回调能看到的世界：只读方块；爆炸、骨粉和海绵事件带着可收窄的格列表。
+/// The world a block event callback sees: read-only blocks, plus the event's cell list for
+/// explosions, bone meal and sponges.
 pub(super) struct BlockAccess<'a, 'w> {
     pub(super) world: &'a BlockWorld<'w>,
     pub(super) dim: DimId,
-    pub(super) blast: Option<Blast<'a>>,
+    pub(super) list: Option<Listed<'a>>,
 }
 
-/// 爆炸要破坏的格和本监听器尚未提交的修改。
-/// The explosion's cells and this listener's pending edit.
-pub(super) struct Blast<'a> {
+/// 事件的格列表和本监听器尚未提交的修改。
+/// The event's cells and this listener's pending edit.
+pub(super) struct Listed<'a> {
     cells: &'a mut Vec<BlockPos>,
     pending: Option<Vec<BlockPos>>,
 }
 
-impl Blast<'_> {
+impl<'a> Listed<'a> {
+    fn new(cells: &'a mut Vec<BlockPos>) -> Self {
+        Self {
+            cells,
+            pending: None,
+        }
+    }
+}
+
+impl Listed<'_> {
     fn current(&self) -> &[BlockPos] {
         self.pending.as_deref().unwrap_or(self.cells)
     }
 }
 
 impl BlockAccess<'_, '_> {
-    pub(super) fn exploded_count(&self) -> Result<usize, Status> {
-        self.blast
+    pub(super) fn event_block_count(&self) -> Result<usize, Status> {
+        self.list
             .as_ref()
             .map(|b| b.current().len())
             .ok_or(Status::UNAVAILABLE)
     }
-    pub(super) fn exploded_block(&self, index: usize) -> Option<abi::BlockPos> {
-        self.blast
+    pub(super) fn event_block(&self, index: usize) -> Option<abi::BlockPos> {
+        self.list
             .as_ref()
             .and_then(|b| b.current().get(index))
             .map(|&p| position(p))
     }
     /// 只允许收窄：每格都在当前列表里且不重复。 / Only narrowing: listed and unique cells.
-    pub(super) fn set_exploded_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
-        let Some(blast) = &mut self.blast else {
+    pub(super) fn set_event_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
+        let Some(list) = &mut self.list else {
             return Status::UNAVAILABLE;
         };
-        let current = blast.current();
+        let current = list.current();
         let mut taken = vec![false; current.len()];
         let mut next = Vec::with_capacity(kept.len());
         for cell in kept {
@@ -55,15 +65,15 @@ impl BlockAccess<'_, '_> {
             }
             next.push(pos);
         }
-        blast.pending = Some(next);
+        list.pending = Some(next);
         Status::OK
     }
     pub(super) fn finish_listener(&mut self, accept: bool) {
-        if let Some(blast) = &mut self.blast
-            && let Some(kept) = blast.pending.take()
+        if let Some(list) = &mut self.list
+            && let Some(kept) = list.pending.take()
             && accept
         {
-            *blast.cells = kept;
+            *list.cells = kept;
         }
     }
     pub(super) fn read_block(&self, dim: Handle, pos: BlockPos) -> Option<Handle> {
@@ -76,6 +86,11 @@ impl BlockAccess<'_, '_> {
 
 fn state(state: BlockState) -> Handle {
     u64::from(state.0)
+}
+
+/// 实体和玩家共用一套运行时编号。 / Entities and players share runtime ids.
+fn entity_handle(uid: i32) -> Handle {
+    handle(PlayerId(uid))
 }
 
 fn cells(cells: &[BlockPos]) -> Vec<abi::BlockPos> {
@@ -108,7 +123,7 @@ impl EntityBridge {
                 source_type,
                 blocks,
             } => {
-                let mut e = abi::BlockExplode {
+                let e = abi::BlockExplode {
                     header: header::<abi::BlockExplode>(),
                     location: abi::Location {
                         dimension: d,
@@ -118,16 +133,9 @@ impl EntityBridge {
                     },
                     power,
                     source_type: source_type.unwrap_or(-1),
-                    source: source.map_or(0, |uid| handle(PlayerId(uid))),
+                    source: source.map_or(0, entity_handle),
                 };
-                let blast = Blast {
-                    cells: blocks,
-                    pending: None,
-                };
-                self.run(owner, world, dim, Some(blast), |hooks, ctx, lease| unsafe {
-                    hooks.dispatch_explode(&mut e, ctx, lease);
-                    e.header.flags
-                })
+                self.listed(owner, world, dim, blocks, e)
             }
             BlockChange::Piston {
                 pos,
@@ -257,6 +265,7 @@ impl EntityBridge {
                 pos,
                 previous,
                 proposed,
+                entity,
             } => self.event(
                 owner,
                 world,
@@ -267,6 +276,7 @@ impl EntityBridge {
                     pos: position(pos),
                     previous: state(previous),
                     proposed: state(proposed),
+                    entity: entity.map_or(0, entity_handle),
                 },
             ),
             BlockChange::Fade {
@@ -285,7 +295,110 @@ impl EntityBridge {
                     proposed: state(proposed),
                 },
             ),
+            BlockChange::EntityChange {
+                entity,
+                pos,
+                previous,
+                proposed,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::EntityChangeBlock {
+                    header: header::<abi::EntityChangeBlock>(),
+                    entity: entity_handle(entity),
+                    dimension: d,
+                    pos: position(pos),
+                    previous: state(previous),
+                    proposed: state(proposed),
+                },
+            ),
+            BlockChange::Fertilize { player, pos, cells } => {
+                let e = abi::BlockFertilize {
+                    header: header::<abi::BlockFertilize>(),
+                    player: player.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                };
+                self.listed(owner, world, dim, cells, e)
+            }
+            BlockChange::Moisture {
+                pos,
+                previous,
+                proposed,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::MoistureChange {
+                    header: header::<abi::MoistureChange>(),
+                    dimension: d,
+                    pos: position(pos),
+                    previous: state(previous),
+                    proposed: state(proposed),
+                },
+            ),
+            BlockChange::Sponge { pos, cells } => {
+                let e = abi::SpongeAbsorb {
+                    header: header::<abi::SpongeAbsorb>(),
+                    dimension: d,
+                    pos: position(pos),
+                };
+                self.listed(owner, world, dim, cells, e)
+            }
+            BlockChange::Cauldron {
+                entity,
+                pos,
+                previous,
+                proposed,
+                reason,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::CauldronLevelChange {
+                    header: header::<abi::CauldronLevelChange>(),
+                    entity: entity.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    previous: state(previous),
+                    proposed: state(proposed),
+                    reason: reason as u8,
+                },
+            ),
+            BlockChange::Teleport {
+                from,
+                to,
+                state: block,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BlockTeleport {
+                    header: header::<abi::BlockTeleport>(),
+                    dimension: d,
+                    from: position(from),
+                    to: position(to),
+                    state: state(block),
+                },
+            ),
         }
+    }
+
+    /// 带格列表的事件：监听器可以收窄 `cells`。 / An event whose listeners may narrow `cells`.
+    fn listed<E: Event>(
+        &self,
+        owner: &EntityBridge,
+        world: &BlockWorld<'_>,
+        dim: DimId,
+        cells: &mut Vec<BlockPos>,
+        mut e: E,
+    ) -> bool {
+        let list = Listed::new(cells);
+        self.run(owner, world, dim, Some(list), |hooks, ctx, lease| unsafe {
+            hooks.dispatch_listed(&mut e, ctx, lease);
+            e.header().flags
+        })
     }
 
     fn event<E: Event>(
@@ -306,13 +419,13 @@ impl EntityBridge {
         owner: &EntityBridge,
         world: &BlockWorld<'_>,
         dim: DimId,
-        blast: Option<Blast<'_>>,
+        list: Option<Listed<'_>>,
         dispatch: impl FnOnce(&HookTable, &mut Call<'_, '_>, Option<&Lease>) -> u16,
     ) -> bool {
         let lease = owner.lease();
         let mut ctx = Call {
             local: Some(owner),
-            access: Access::Blocks(BlockAccess { world, dim, blast }),
+            access: Access::Blocks(BlockAccess { world, dim, list }),
             now: owner.now(),
             chat: None,
             effects: Vec::new(),

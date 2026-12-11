@@ -748,8 +748,8 @@ typedef struct BambooHostTable {
     BambooRegisterChannelFn register_channel;
     BambooSendPayloadFn send_payload;
     BambooPlayerChannelFn player_channel;
-    BambooExplodedBlocksFn exploded_blocks;
-    BambooSetExplodedBlocksFn set_exploded_blocks;
+    BambooEventBlocksFn event_blocks;
+    BambooSetEventBlocksFn set_event_blocks;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;
@@ -875,8 +875,8 @@ typedef struct BambooPluginMessage {
     BambooStr channel;
     BambooBytes data;
 } BambooPluginMessage;
-typedef BambooStatus (*BambooExplodedBlocksFn)(BambooBlockPos * out, uint32_t capacity, uint32_t * count);
-typedef BambooStatus (*BambooSetExplodedBlocksFn)(const BambooBlockPos * blocks, uint32_t count);
+typedef BambooStatus (*BambooEventBlocksFn)(BambooBlockPos * out, uint32_t capacity, uint32_t * count);
+typedef BambooStatus (*BambooSetEventBlocksFn)(const BambooBlockPos * blocks, uint32_t count);
 #define BAMBOO_BLOCK_EXPLODE ((uint16_t)51)
 typedef struct BambooBlockExplode {
     BambooEventHeader header;
@@ -954,6 +954,7 @@ typedef struct BambooBlockForm {
     BambooBlockPos pos;
     BambooHandle previous;
     BambooHandle proposed;
+    BambooHandle entity;
 } BambooBlockForm;
 #define BAMBOO_BLOCK_FADE ((uint16_t)60)
 typedef struct BambooBlockFade {
@@ -963,6 +964,63 @@ typedef struct BambooBlockFade {
     BambooHandle previous;
     BambooHandle proposed;
 } BambooBlockFade;
+#define BAMBOO_ENTITY_CHANGE_BLOCK ((uint16_t)61)
+typedef struct BambooEntityChangeBlock {
+    BambooEventHeader header;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooEntityChangeBlock;
+#define BAMBOO_BLOCK_FERTILIZE ((uint16_t)62)
+typedef struct BambooBlockFertilize {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+} BambooBlockFertilize;
+#define BAMBOO_MOISTURE_CHANGE ((uint16_t)63)
+typedef struct BambooMoistureChange {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooMoistureChange;
+#define BAMBOO_SPONGE_ABSORB ((uint16_t)64)
+typedef struct BambooSpongeAbsorb {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+} BambooSpongeAbsorb;
+#define BAMBOO_CAULDRON_LEVEL_CHANGE ((uint16_t)65)
+typedef struct BambooCauldronLevelChange {
+    BambooEventHeader header;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+    uint8_t reason;
+} BambooCauldronLevelChange;
+#define BAMBOO_CAULDRON_BUCKET_FILL ((uint8_t)0)
+#define BAMBOO_CAULDRON_BUCKET_EMPTY ((uint8_t)1)
+#define BAMBOO_CAULDRON_BOTTLE_FILL ((uint8_t)2)
+#define BAMBOO_CAULDRON_BOTTLE_EMPTY ((uint8_t)3)
+#define BAMBOO_CAULDRON_BANNER_WASH ((uint8_t)4)
+#define BAMBOO_CAULDRON_ARMOR_WASH ((uint8_t)5)
+#define BAMBOO_CAULDRON_SHULKER_WASH ((uint8_t)6)
+#define BAMBOO_CAULDRON_EXTINGUISH ((uint8_t)7)
+#define BAMBOO_CAULDRON_NATURAL_FILL ((uint8_t)8)
+#define BAMBOO_BLOCK_TELEPORT ((uint16_t)66)
+typedef struct BambooBlockTeleport {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos from;
+    BambooBlockPos to;
+    BambooHandle state;
+} BambooBlockTeleport;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

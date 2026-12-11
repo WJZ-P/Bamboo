@@ -511,7 +511,7 @@ impl World<'_> {
             match follow_up {
                 PushFollowUp::CauldronOnFire { pos, state } => {
                     if self.player_may_interact(uid, pos) {
-                        crate::behaviour::misc::handle_entity_on_fire_inside(self, pos, state);
+                        crate::behaviour::misc::handle_entity_on_fire_inside(self, uid, pos, state);
                     }
                 }
                 PushFollowUp::MeltPowderSnow { pos } => {

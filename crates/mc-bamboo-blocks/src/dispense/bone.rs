@@ -35,11 +35,9 @@ pub(super) fn execute(
     // `!growCrop && !growWaterPlant`：前一个为真时第二个不调用。
     //
     // `!growCrop && !growWaterPlant`: the second call is skipped when the first returns true.
-    let grew = if grow_crop(world, target) {
-        true
-    } else {
-        grow_water_plant(world, target)
-    };
+    let grew = world.fertilize(None, target, |world| {
+        grow_crop(world, target) || grow_water_plant(world, target)
+    });
     if !grew {
         return Shot::optional(stack, false);
     }

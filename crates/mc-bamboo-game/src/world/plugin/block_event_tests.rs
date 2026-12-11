@@ -13,7 +13,12 @@ static SEEN: Mutex<Vec<(u16, bool)>> = Mutex::new(Vec::new());
 
 impl Plugin for Guard {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
-        for kind in [abi::BLOCK_EXPLODE, abi::LEAVES_DECAY] {
+        for kind in [
+            abi::BLOCK_EXPLODE,
+            abi::LEAVES_DECAY,
+            abi::ENTITY_CHANGE_BLOCK,
+            abi::BLOCK_FORM,
+        ] {
             reg.event(kind, abi::NORMAL, false, 0)?;
             reg.monitor(kind, false, 0)?;
         }
@@ -30,7 +35,7 @@ impl Plugin for Guard {
             EventData::BlockExplode(blast) => {
                 assert_eq!(blast.source, 0);
                 assert_eq!(blast.source_type, -1);
-                let cells = self.0.exploded_blocks()?;
+                let cells = self.0.event_blocks()?;
                 assert!(!cells.is_empty());
                 // 列表里也有空气格（官方射线不挑方块），读中心那格泥土。
                 // The list also holds air cells; read the dirt at the centre.
@@ -39,11 +44,25 @@ impl Plugin for Guard {
                 let dim = blast.location.dimension;
                 assert_eq!(self.0.read_block(dim, at)?, dirt);
                 assert_eq!(self.0.write_block(dim, at, 0), Err(Status::UNAVAILABLE));
-                self.0.retain_exploded_blocks(|cell| cell.x >= 0)?;
-                assert!(self.0.exploded_blocks()?.iter().all(|cell| cell.x >= 0));
+                self.0.retain_event_blocks(|cell| cell.x >= 0)?;
+                assert!(self.0.event_blocks()?.iter().all(|cell| cell.x >= 0));
             }
             EventData::LeavesDecay(leaves) if leaves.pos.x < 0 => {
                 event.set_cancelled(true);
+            }
+            // 生物改方块和实体造方块：载荷带实体和前后状态，保护一侧拒绝。
+            // Entity changes and forms carry the entity and both states; refused on the left.
+            EventData::EntityChangeBlock(change) => {
+                // 实体句柄是运行时编号加一，零表示没有。 / Handles are the runtime id plus one.
+                assert_eq!(change.entity, 78);
+                assert_eq!(change.previous, self.0.find_block("minecraft:grass_block")?);
+                assert_eq!(change.proposed, self.0.find_block("minecraft:dirt")?);
+                event.set_cancelled(change.pos.x < 0);
+            }
+            EventData::BlockForm(form) if form.entity != 0 => {
+                assert_eq!(form.entity, 78);
+                assert_eq!(form.proposed, self.0.find_block("minecraft:snow")?);
+                event.set_cancelled(form.pos.x < 0);
             }
             _ => {}
         }
@@ -54,12 +73,14 @@ impl Plugin for Guard {
             EventData::BlockExplode(_) => {
                 // 观察监听器读到的是收窄后的列表，改不了。
                 // Monitors read the narrowed list and cannot change it.
-                let cells = self.0.exploded_blocks()?;
+                let cells = self.0.event_blocks()?;
                 assert!(cells.iter().all(|cell| cell.x >= 0));
-                self.0.set_exploded_blocks(&[])?;
+                self.0.set_event_blocks(&[])?;
                 abi::BLOCK_EXPLODE
             }
             EventData::LeavesDecay(_) => abi::LEAVES_DECAY,
+            EventData::EntityChangeBlock(_) => abi::ENTITY_CHANGE_BLOCK,
+            EventData::BlockForm(form) if form.entity != 0 => abi::BLOCK_FORM,
             _ => return Ok(()),
         };
         SEEN.lock().unwrap().push((kind, event.cancelled()));
@@ -69,7 +90,7 @@ impl Plugin for Guard {
 bamboo_plugin::export_plugin!(Guard, static_when = test);
 
 #[test]
-fn a_guard_trims_explosions_and_keeps_leaves_on_its_side() {
+fn a_guard_trims_explosions_and_refuses_changes_on_its_side() {
     let mut h = Harness::new_with_island_threads(2, false, 0);
     if let Some(session) = h.world.plugins.take() {
         session.hooks.disable();
@@ -100,6 +121,7 @@ fn a_guard_trims_explosions_and_keeps_leaves_on_its_side() {
         }
     }
     let leaves = |x| BlockPos::new(x, 100, 5);
+    let grass = |x| BlockPos::new(x, 90, 9);
     let decaying = BlockState(blocks::OAK_LEAVES).with(mc_bamboo_blocks::state::DISTANCE, 7);
     for x in [-3, 3] {
         region.chunks.set_block(leaves(x), decaying.0);
@@ -111,6 +133,28 @@ fn a_guard_trims_explosions_and_keeps_leaves_on_its_side() {
         for x in [-3, 3] {
             decaying.random_tick(&mut world, leaves(x));
         }
+        // 编号 77 的羊在两侧各吃一格草，雪傀儡在两侧各留一格雪。
+        // Sheep 77 eats grass on both sides; a snow golem leaves snow on both sides.
+        use mc_bamboo_blocks::entity::{Entity, ctx, mob::MobType};
+        let mut sheep = Entity::by_mob_type(MobType::Sheep, Vec3::new(0.5, 90.0, 0.5));
+        sheep.id = 77;
+        for x in [-3, 3] {
+            let pos = grass(x);
+            world.set_block_and_update(pos, BlockState(blocks::GRASS_BLOCK));
+            let eat = ctx::Command::EatBlock {
+                pos,
+                grass_below: true,
+            };
+            ctx::apply(eat, &mut sheep, &mut world);
+        }
+        let mut golem = Entity::by_mob_type(MobType::SnowGolem, Vec3::new(0.5, 90.0, 0.5));
+        golem.id = 77;
+        let cells = vec![grass(-3).above(), grass(3).above()];
+        ctx::apply(
+            ctx::Command::PlaceSnowTrail { cells },
+            &mut golem,
+            &mut world,
+        );
     }
     let block = |region: &mut crate::region::Region, pos| region.chunks.block(pos);
     let mut broken_right = 0;
@@ -129,12 +173,20 @@ fn a_guard_trims_explosions_and_keeps_leaves_on_its_side() {
     assert!(broken_right > 0);
     assert_eq!(block(region, leaves(-3)), Some(decaying.0));
     assert_eq!(block(region, leaves(3)), Some(0));
+    assert_eq!(block(region, grass(-3)), Some(blocks::GRASS_BLOCK));
+    assert_eq!(block(region, grass(3)), Some(blocks::DIRT));
+    assert_eq!(block(region, grass(-3).above()), Some(0));
+    assert_eq!(block(region, grass(3).above()), Some(blocks::SNOW));
     assert_eq!(
         std::mem::take(&mut *SEEN.lock().unwrap()),
         [
             (abi::BLOCK_EXPLODE, false),
             (abi::LEAVES_DECAY, true),
             (abi::LEAVES_DECAY, false),
+            (abi::ENTITY_CHANGE_BLOCK, true),
+            (abi::ENTITY_CHANGE_BLOCK, false),
+            (abi::BLOCK_FORM, true),
+            (abi::BLOCK_FORM, false),
         ]
     );
     h.world.plugins.as_ref().unwrap().hooks.disable();

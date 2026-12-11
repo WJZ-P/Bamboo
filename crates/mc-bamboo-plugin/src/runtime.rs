@@ -153,21 +153,21 @@ pub trait Context {
     /// 在当前监听器返回后提交或撤销聊天修改。 / Commit or discard chat edits after a listener returns.
     fn finish_chat_listener(&mut self, _: bool, _: &mut u16) {}
 
-    /// 当前爆炸列表的格数。 / Number of cells in the current explosion list.
-    fn exploded_count(&self) -> Result<usize, Status> {
+    /// 当前事件格列表的格数（爆炸、骨粉、海绵）。 / Number of cells in the current event's list.
+    fn event_block_count(&self) -> Result<usize, Status> {
         Err(Status::UNAVAILABLE)
     }
-    /// 当前爆炸列表的第 `index` 格，含本监听器尚未提交的修改。
-    /// Cell `index` of the current explosion list, including this listener's pending edit.
-    fn exploded_block(&self, _: usize) -> Option<abi::BlockPos> {
+    /// 当前事件格列表的第 `index` 格，含本监听器尚未提交的修改。
+    /// Cell `index` of the current event's list, including this listener's pending edit.
+    fn event_block(&self, _: usize) -> Option<abi::BlockPos> {
         None
     }
-    /// 把爆炸列表收窄成给出的格，监听器返回后才生效。
-    /// Narrow the explosion list; takes effect when the listener returns.
-    fn set_exploded_blocks(&mut self, _: &[abi::BlockPos]) -> Status {
+    /// 把事件格列表收窄成给出的格，监听器返回后才生效。
+    /// Narrow the event's cell list; takes effect when the listener returns.
+    fn set_event_blocks(&mut self, _: &[abi::BlockPos]) -> Status {
         Status::UNAVAILABLE
     }
-    /// 在当前监听器返回后提交或撤销爆炸列表修改。 / Commit or discard an explosion edit.
+    /// 在当前监听器返回后提交或撤销格列表修改。 / Commit or discard a cell list edit.
     fn finish_block_listener(&mut self, _: bool) {}
 
     /// 发送给持有的玩家 / Send to an owned player.
@@ -613,6 +613,12 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "LeavesDecay",
     "BlockForm",
     "BlockFade",
+    "EntityChangeBlock",
+    "BlockFertilize",
+    "MoistureChange",
+    "SpongeAbsorb",
+    "CauldronLevelChange",
+    "BlockTeleport",
     "command",
     "suggestion",
     "task",
@@ -790,13 +796,14 @@ impl HookTable {
         }
     }
 
-    /// 爆炸列表只采纳可写监听器成功返回时的修改。 / Commit explosion edits from accepted listeners only.
+    /// 带格列表的事件（爆炸、骨粉、海绵）只采纳可写监听器成功返回时的列表修改。
+    /// Events with a cell list commit list edits from accepted listeners only.
     ///
     /// # Safety
     /// 事件中的视图在分发期间有效。 / Views in the event must remain valid for dispatch.
-    pub unsafe fn dispatch_explode(
+    pub unsafe fn dispatch_listed<E: Event>(
         &self,
-        event: &mut abi::BlockExplode,
+        event: &mut E,
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
     ) -> Status {
@@ -1060,7 +1067,13 @@ BlockGrow:BLOCK_GROW,
 BlockSpread:BLOCK_SPREAD,
 LeavesDecay:LEAVES_DECAY,
 BlockForm:BLOCK_FORM,
-BlockFade:BLOCK_FADE);
+BlockFade:BLOCK_FADE,
+EntityChangeBlock:ENTITY_CHANGE_BLOCK,
+BlockFertilize:BLOCK_FERTILIZE,
+MoistureChange:MOISTURE_CHANGE,
+SpongeAbsorb:SPONGE_ABSORB,
+CauldronLevelChange:CAULDRON_LEVEL_CHANGE,
+BlockTeleport:BLOCK_TELEPORT);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
@@ -1218,7 +1231,7 @@ pub(super) unsafe extern "C" fn player_channel(
         output(out, ctx.player_channel(player, channel).map(u8::from))
     })
 }
-pub(super) unsafe extern "C" fn exploded_blocks(
+pub(super) unsafe extern "C" fn event_blocks(
     out: *mut abi::BlockPos,
     capacity: u32,
     count: *mut u32,
@@ -1227,7 +1240,7 @@ pub(super) unsafe extern "C" fn exploded_blocks(
         return Status::INVALID;
     }
     context(|ctx, _| {
-        let len = match ctx.exploded_count() {
+        let len = match ctx.event_block_count() {
             Ok(len) => len,
             Err(status) => return status,
         };
@@ -1242,7 +1255,7 @@ pub(super) unsafe extern "C" fn exploded_blocks(
             return Status::INVALID;
         }
         for index in 0..len {
-            let Some(pos) = ctx.exploded_block(index) else {
+            let Some(pos) = ctx.event_block(index) else {
                 return Status::INVALID;
             };
             unsafe { out.add(index).write(pos) };
@@ -1250,12 +1263,12 @@ pub(super) unsafe extern "C" fn exploded_blocks(
         Status::OK
     })
 }
-pub(super) unsafe extern "C" fn set_exploded_blocks(
+pub(super) unsafe extern "C" fn set_event_blocks(
     blocks: *const abi::BlockPos,
     count: u32,
 ) -> Status {
     context(|ctx, _| {
-        let len = match ctx.exploded_count() {
+        let len = match ctx.event_block_count() {
             Ok(len) => len,
             Err(status) => return status,
         };
@@ -1268,7 +1281,7 @@ pub(super) unsafe extern "C" fn set_exploded_blocks(
         } else {
             unsafe { std::slice::from_raw_parts(blocks, count) }
         };
-        ctx.set_exploded_blocks(kept)
+        ctx.set_event_blocks(kept)
     })
 }
 pub(super) extern "C" fn run_async(task: abi::Task) -> Status {

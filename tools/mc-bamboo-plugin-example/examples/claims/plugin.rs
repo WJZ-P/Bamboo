@@ -172,7 +172,7 @@ impl Plugin for Claims {
                 let dimension = blast.location.dimension;
                 return self
                     .api
-                    .retain_exploded_blocks(|cell| !self.claimed(dimension, *cell));
+                    .retain_event_blocks(|cell| !self.claimed(dimension, *cell));
             }
             EventData::FireSpread(fire) => self.claimed(fire.dimension, fire.pos),
             EventData::BlockBurn(burn) => self.claimed(burn.dimension, burn.pos),

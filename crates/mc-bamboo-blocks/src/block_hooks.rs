@@ -13,25 +13,62 @@ use mc_bamboo_core::{BlockPos, Direction, Vec3};
 use crate::{entity::EntityUid, state::BlockState};
 
 /// 爆炸毁方块。 / Explosion destroying blocks.
-pub const EXPLODE: u16 = 1;
+pub const EXPLODE: u32 = 1;
 /// 活塞推拉。 / Piston moving blocks.
-pub const PISTON: u16 = 2;
+pub const PISTON: u32 = 2;
 /// 流体流动。 / Fluid flowing into a cell.
-pub const FLOW: u16 = 4;
+pub const FLOW: u32 = 4;
 /// 火烧毁方块。 / Fire burning a block.
-pub const BURN: u16 = 8;
+pub const BURN: u32 = 8;
 /// 火蔓延。 / Fire spreading.
-pub const IGNITE: u16 = 16;
+pub const IGNITE: u32 = 16;
 /// 原地生长。 / Growth in place or onto the plant's own column.
-pub const GROW: u16 = 32;
+pub const GROW: u32 = 32;
 /// 蔓延到别的格。 / Spread to another cell.
-pub const SPREAD: u16 = 64;
+pub const SPREAD: u32 = 64;
 /// 树叶消失。 / Leaves decaying.
-pub const DECAY: u16 = 128;
+pub const DECAY: u32 = 128;
 /// 形成。 / A block forming.
-pub const FORM: u16 = 256;
+pub const FORM: u32 = 256;
 /// 消退。 / A block fading.
-pub const FADE: u16 = 512;
+pub const FADE: u32 = 512;
+/// 生物或玩家改方块。 / A mob or player changing a block.
+pub const ENTITY_CHANGE: u32 = 1 << 10;
+/// 骨粉催熟。 / Bone meal growth.
+pub const FERTILIZE: u32 = 1 << 11;
+/// 耕地湿度。 / Farmland moisture.
+pub const MOISTURE: u32 = 1 << 12;
+/// 海绵吸水。 / Sponge absorbing water.
+pub const SPONGE: u32 = 1 << 13;
+/// 炼药锅变化。 / Cauldron changes.
+pub const CAULDRON: u32 = 1 << 14;
+/// 方块传送（龙蛋）。 / A block teleporting (dragon egg).
+pub const TELEPORT: u32 = 1 << 15;
+
+/// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
+/// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CauldronReason {
+    /// 用桶舀走 / Scooped with a bucket.
+    BucketFill = 0,
+    /// 倒桶 / Emptied a bucket into it.
+    BucketEmpty = 1,
+    /// 装水瓶 / Filled a bottle.
+    BottleFill = 2,
+    /// 倒水瓶 / Poured a water bottle.
+    BottleEmpty = 3,
+    /// 洗旗帜 / Washed a banner.
+    BannerWash = 4,
+    /// 洗染色物品 / Washed a dyed item.
+    ArmorWash = 5,
+    /// 洗潜影盒 / Washed a shulker box.
+    ShulkerWash = 6,
+    /// 着火的实体灭火 / A burning entity was extinguished.
+    Extinguish = 7,
+    /// 雨、雪或滴水石锥 / Rain, snow or dripstone.
+    NaturalFill = 8,
+}
 
 /// 一次待定的方块变化。返回拒绝时调用方不写方块。 / A pending block change.
 pub enum BlockChange<'a> {
@@ -126,7 +163,8 @@ pub enum BlockChange<'a> {
         /// 树叶状态 / Leaves state.
         state: BlockState,
     },
-    /// 天气、流体或环境让方块形成。 / A block forming from weather, fluids or surroundings.
+    /// 天气、流体、环境或实体让方块形成（雪傀儡、冰霜行者是 Paper 的 `EntityBlockFormEvent`）。
+    /// A block forming from weather, fluids, surroundings or an entity.
     Form {
         /// 变化的格 / Cell.
         pos: BlockPos,
@@ -134,6 +172,8 @@ pub enum BlockChange<'a> {
         previous: BlockState,
         /// 拟写状态 / Proposed state.
         proposed: BlockState,
+        /// 造成形成的实体 / Forming entity.
+        entity: Option<EntityUid>,
     },
     /// 方块融化、干涸或消退。 / A block melting, drying or fading.
     Fade {
@@ -144,11 +184,72 @@ pub enum BlockChange<'a> {
         /// 拟写状态 / Proposed state.
         proposed: BlockState,
     },
+    /// 生物或玩家改动一格（Paper 的 `EntityChangeBlockEvent`）。
+    /// A mob or player changing one cell (`EntityChangeBlockEvent`).
+    EntityChange {
+        /// 实体 / Entity.
+        entity: EntityUid,
+        /// 变化的格 / Cell.
+        pos: BlockPos,
+        /// 原状态 / Previous state.
+        previous: BlockState,
+        /// 拟写状态 / Proposed state.
+        proposed: BlockState,
+    },
+    /// 骨粉催熟改动了这些格之后。世界里已经是新状态，被拒绝或删掉的格由调用方写回。
+    /// After bone meal changed these cells; the caller restores vetoed or dropped cells.
+    Fertilize {
+        /// 用骨粉的玩家，发射器为空 / Player, `None` for a dispenser.
+        player: Option<EntityUid>,
+        /// 施骨粉的格 / Fertilized cell.
+        pos: BlockPos,
+        /// 改动的格，按第一次写入的顺序 / Changed cells in first-write order.
+        cells: &'a mut Vec<BlockPos>,
+    },
+    /// `FarmBlock.randomTick` 改湿度之前。 / Before farmland moisture changes.
+    Moisture {
+        /// 耕地格 / Farmland cell.
+        pos: BlockPos,
+        /// 原状态 / Previous state.
+        previous: BlockState,
+        /// 拟写状态 / Proposed state.
+        proposed: BlockState,
+    },
+    /// 海绵吸水之前，列表是要吸干的格，按搜索顺序。
+    /// Before a sponge drains the listed cells, in search order.
+    Sponge {
+        /// 海绵格 / Sponge cell.
+        pos: BlockPos,
+        /// 要吸干的格 / Cells to drain.
+        cells: &'a mut Vec<BlockPos>,
+    },
+    /// 炼药锅变化之前。 / Before a cauldron changes.
+    Cauldron {
+        /// 相关实体或玩家 / Entity or player involved.
+        entity: Option<EntityUid>,
+        /// 炼药锅格 / Cauldron cell.
+        pos: BlockPos,
+        /// 原状态 / Previous state.
+        previous: BlockState,
+        /// 拟写状态 / Proposed state.
+        proposed: BlockState,
+        /// 原因 / Reason.
+        reason: CauldronReason,
+    },
+    /// 龙蛋传送之前。 / Before a dragon egg teleports.
+    Teleport {
+        /// 原位置 / Origin.
+        from: BlockPos,
+        /// 目标位置 / Destination.
+        to: BlockPos,
+        /// 方块状态 / Block state.
+        state: BlockState,
+    },
 }
 
 impl BlockChange<'_> {
     /// 这次变化对应的监听位。 / The subscription bit for this change.
-    pub const fn bit(&self) -> u16 {
+    pub const fn bit(&self) -> u32 {
         match self {
             Self::Explode { .. } => EXPLODE,
             Self::Piston { .. } => PISTON,
@@ -160,6 +261,12 @@ impl BlockChange<'_> {
             Self::Decay { .. } => DECAY,
             Self::Form { .. } => FORM,
             Self::Fade { .. } => FADE,
+            Self::EntityChange { .. } => ENTITY_CHANGE,
+            Self::Fertilize { .. } => FERTILIZE,
+            Self::Moisture { .. } => MOISTURE,
+            Self::Sponge { .. } => SPONGE,
+            Self::Cauldron { .. } => CAULDRON,
+            Self::Teleport { .. } => TELEPORT,
         }
     }
 
@@ -175,7 +282,13 @@ impl BlockChange<'_> {
             | Self::Spread { pos, .. }
             | Self::Decay { pos, .. }
             | Self::Form { pos, .. }
-            | Self::Fade { pos, .. } => *pos,
+            | Self::Fade { pos, .. }
+            | Self::EntityChange { pos, .. }
+            | Self::Fertilize { pos, .. }
+            | Self::Moisture { pos, .. }
+            | Self::Sponge { pos, .. }
+            | Self::Cauldron { pos, .. } => *pos,
+            Self::Teleport { from, .. } => *from,
         }
     }
 }
@@ -217,6 +330,67 @@ impl crate::world::World<'_> {
                 pos,
                 previous: self.block_state(pos),
                 proposed,
+                entity: None,
+            })
+    }
+
+    /// 实体让方块形成之前问监听方（雪傀儡、冰霜行者），返回真表示拒绝。
+    ///
+    /// Ask before an entity forms a block (snow golem, frost walker); true vetoes.
+    #[inline]
+    pub fn vetoes_entity_form(
+        &self,
+        entity: EntityUid,
+        pos: BlockPos,
+        proposed: BlockState,
+    ) -> bool {
+        self.watches(FORM)
+            && self.vetoes(BlockChange::Form {
+                pos,
+                previous: self.block_state(pos),
+                proposed,
+                entity: Some(entity),
+            })
+    }
+
+    /// 生物或玩家改一格之前问监听方，返回真表示拒绝。
+    ///
+    /// Ask before a mob or player changes one cell; true vetoes.
+    #[inline]
+    pub fn vetoes_entity_change(
+        &self,
+        entity: EntityUid,
+        pos: BlockPos,
+        proposed: BlockState,
+    ) -> bool {
+        self.watches(ENTITY_CHANGE)
+            && self.vetoes(BlockChange::EntityChange {
+                entity,
+                pos,
+                previous: self.block_state(pos),
+                proposed,
+            })
+    }
+
+    /// 炼药锅变化之前问监听方，返回真表示拒绝。
+    ///
+    /// Ask before a cauldron changes; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_cauldron(
+        &self,
+        entity: Option<EntityUid>,
+        pos: BlockPos,
+        previous: BlockState,
+        proposed: BlockState,
+        reason: CauldronReason,
+    ) -> bool {
+        self.watches(CAULDRON)
+            && self.vetoes(BlockChange::Cauldron {
+                entity,
+                pos,
+                previous,
+                proposed,
+                reason,
             })
     }
 
@@ -232,9 +406,55 @@ impl crate::world::World<'_> {
     }
 }
 
+impl crate::world::World<'_> {
+    /// 骨粉催熟（Paper 的 `BlockFertilizeEvent`）：有人监听时记下 `grow` 改动的格，跑完后交给
+    /// 监听方；被拒绝或从列表里删掉的格按原状态写回，写回不再触发连锁。没人监听时直接跑。
+    ///
+    /// Bone meal growth (`BlockFertilizeEvent`). With listeners, record the cells `grow`
+    /// changes and hand them over afterwards; vetoed or dropped cells are written back
+    /// without further side effects. Without listeners `grow` just runs.
+    pub(crate) fn fertilize<R>(
+        &mut self,
+        player: Option<EntityUid>,
+        pos: BlockPos,
+        grow: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if !self.watches(FERTILIZE) {
+            return grow(self);
+        }
+        let outer = self.capture.replace(Vec::new());
+        let result = grow(self);
+        let captured = std::mem::replace(&mut self.capture, outer).unwrap_or_default();
+        let changed: Vec<_> = captured
+            .into_iter()
+            .filter(|&(at, old)| self.block_state(at) != old)
+            .collect();
+        if changed.is_empty() {
+            return result;
+        }
+        let mut cells: Vec<BlockPos> = changed.iter().map(|&(at, _)| at).collect();
+        let vetoed = self.vetoes(BlockChange::Fertilize {
+            player,
+            pos,
+            cells: &mut cells,
+        });
+        for &(at, old) in changed.iter().rev() {
+            if vetoed || !cells.contains(&at) {
+                self.set_block(
+                    at,
+                    old,
+                    crate::world::UPDATE_CLIENTS | crate::world::UPDATE_SKIP_ALL_SIDEEFFECTS,
+                );
+            }
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::{Entity, ctx::Command, mob::MobType};
     use crate::{
         BlockTicks,
         entity::hooks::{BlockHooks, EntityEvent, EntityHooks, Subject},
@@ -248,9 +468,12 @@ mod tests {
 
     /// 记下每次变化的位；`keep` 有值时爆炸只留前几格、不拒绝，其余一律拒绝。
     /// Records each change; with `keep` an explosion is trimmed instead of vetoed.
+    /// 带格列表的事件（爆炸、骨粉、海绵）同样只收窄。`actors` 记下事件里的实体。
+    /// List events (explosion, bone meal, sponge) are trimmed alike; `actors` records entities.
     #[derive(Default)]
     struct Veto {
-        seen: Mutex<Vec<u16>>,
+        seen: Mutex<Vec<u32>>,
+        actors: Mutex<Vec<EntityUid>>,
         keep: Option<usize>,
     }
     impl BlockHooks for Veto {
@@ -259,9 +482,30 @@ mod tests {
         }
         fn block_change(&self, _: &World<'_>, change: BlockChange<'_>) -> bool {
             self.seen.lock().unwrap().push(change.bit());
+            if let BlockChange::EntityChange { entity, .. }
+            | BlockChange::Form {
+                entity: Some(entity),
+                ..
+            }
+            | BlockChange::Cauldron {
+                entity: Some(entity),
+                ..
+            }
+            | BlockChange::Fertilize {
+                player: Some(entity),
+                ..
+            } = change
+            {
+                self.actors.lock().unwrap().push(entity);
+            }
             match (change, self.keep) {
-                (BlockChange::Explode { blocks, .. }, Some(keep)) => {
-                    blocks.truncate(keep);
+                (
+                    BlockChange::Explode { blocks: cells, .. }
+                    | BlockChange::Fertilize { cells, .. }
+                    | BlockChange::Sponge { cells, .. },
+                    Some(keep),
+                ) => {
+                    cells.truncate(keep);
                     false
                 }
                 _ => true,
@@ -270,8 +514,10 @@ mod tests {
     }
 
     const POS: BlockPos = BlockPos::new(0, 64, 0);
+    /// 湿度事件位；`MOISTURE` 在这里是方块属性。 / The moisture bit; `MOISTURE` is the property here.
+    const MOISTURE_BIT: u32 = super::MOISTURE;
 
-    fn listen(level: &mut TestLevel, bits: u16, keep: Option<usize>) -> Arc<Veto> {
+    fn listen(level: &mut TestLevel, bits: u32, keep: Option<usize>) -> Arc<Veto> {
         let sink = Arc::new(Veto {
             keep,
             ..Veto::default()
@@ -280,7 +526,7 @@ mod tests {
         sink
     }
 
-    fn seen(sink: &Veto) -> Vec<u16> {
+    fn seen(sink: &Veto) -> Vec<u32> {
         sink.seen.lock().unwrap().clone()
     }
 
@@ -293,7 +539,7 @@ mod tests {
     ///
     /// A dirt cube blown up in the middle: a veto keeps every block, trimming to one
     /// position breaks exactly one.
-    fn blast(listener: Option<(u16, Option<usize>)>) -> (usize, Vec<u16>) {
+    fn blast(listener: Option<(u32, Option<usize>)>) -> (usize, Vec<u32>) {
         let mut level = TestLevel::new();
         for x in -2..=2 {
             for y in -2..=2 {
@@ -576,5 +822,239 @@ mod tests {
         };
         assert_eq!(grow(0), (true, vec![]));
         assert_eq!(grow(SPREAD), (false, vec![SPREAD]));
+    }
+
+    fn actors(sink: &Veto) -> Vec<EntityUid> {
+        sink.actors.lock().unwrap().clone()
+    }
+
+    /// 编号 7 的 `kind` 在串行落地处执行一条命令。 / Apply one command for entity 7.
+    fn apply(level: &mut TestLevel, kind: MobType, command: Command) {
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let mut me = Entity::by_mob_type(kind, Vec3::new(0.5, 70.0, 0.5));
+        me.id = 7;
+        crate::entity::ctx::apply(command, &mut me, &mut world);
+    }
+
+    /// 羊吃草、蠹虫钻进石头：拒绝时草方块和石头都不变，事件带着实体。
+    /// A sheep eating grass and a silverfish entering stone keep both blocks when vetoed.
+    #[test]
+    fn vetoed_entity_changes_keep_the_blocks() {
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::GRASS_BLOCK));
+            level.set(POS.east(), BlockState(blocks::STONE));
+            let sink = listen(&mut level, bits, None);
+            let eat = Command::EatBlock {
+                pos: POS,
+                grass_below: true,
+            };
+            apply(&mut level, MobType::Sheep, eat);
+            let merge = Command::SilverfishMerge { pos: POS.east() };
+            apply(&mut level, MobType::Silverfish, merge);
+            (
+                level.get(POS),
+                level.get(POS.east()),
+                seen(&sink),
+                actors(&sink),
+            )
+        };
+        let (grass, stone, _, _) = run(0);
+        assert_eq!(grass, BlockState(blocks::DIRT));
+        assert_eq!(stone, BlockState(blocks::INFESTED_STONE));
+        assert_eq!(
+            run(ENTITY_CHANGE),
+            (
+                BlockState(blocks::GRASS_BLOCK),
+                BlockState(blocks::STONE),
+                vec![ENTITY_CHANGE; 2],
+                vec![7, 7]
+            )
+        );
+    }
+
+    /// 雪傀儡留雪：拒绝时这一格还是空气，事件是带实体的形成。
+    /// A snow golem's trail stays air when vetoed; the form event names the golem.
+    #[test]
+    fn vetoed_entity_form_leaves_no_snow() {
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS.below(), BlockState(blocks::STONE));
+            let sink = listen(&mut level, bits, None);
+            let trail = Command::PlaceSnowTrail { cells: vec![POS] };
+            apply(&mut level, MobType::SnowGolem, trail);
+            (level.get(POS), seen(&sink), actors(&sink))
+        };
+        assert_eq!(run(0).0, BlockState(blocks::SNOW));
+        assert_eq!(run(FORM), (BlockState::AIR, vec![FORM], vec![7]));
+    }
+
+    /// 骨粉催熟小麦：拒绝或把列表删空时写回原来的小麦，收窄成全部时照常长。
+    /// Bone meal on wheat: a veto or an emptied list restores it; keeping the cell grows it.
+    #[test]
+    fn vetoed_or_emptied_fertilize_restores_the_crop() {
+        let run = |bits, keep| {
+            let mut level = TestLevel::new();
+            level.set(POS.below(), BlockState(blocks::FARMLAND));
+            level.set(POS, BlockState(blocks::WHEAT));
+            let sink = listen(&mut level, bits, keep);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let used =
+                world.fertilize(Some(7), POS, |world| crate::item_use::grow_crop(world, POS));
+            drop(world);
+            (used, level.get(POS), seen(&sink), actors(&sink))
+        };
+        let (used, grown, _, _) = run(0, None);
+        assert!(used);
+        assert_ne!(grown, BlockState(blocks::WHEAT));
+        let wheat = BlockState(blocks::WHEAT);
+        let heard = (vec![FERTILIZE], vec![7]);
+        assert_eq!(
+            run(FERTILIZE, None),
+            (true, wheat, heard.0.clone(), heard.1.clone())
+        );
+        assert_eq!(
+            run(FERTILIZE, Some(0)),
+            (true, wheat, heard.0.clone(), heard.1.clone())
+        );
+        assert_eq!(run(FERTILIZE, Some(1)), (true, grown, heard.0, heard.1));
+    }
+
+    /// 水边干耕地随机刻变湿：拒绝时湿度不变。
+    /// Dry farmland by water keeps its moisture when the change is vetoed.
+    #[test]
+    fn vetoed_moisture_keeps_the_farmland_dry() {
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::FARMLAND));
+            level.set(POS.east(), BlockState(blocks::WATER));
+            let sink = listen(&mut level, bits, None);
+            random_tick(&mut level, POS);
+            (level.get(POS).get(MOISTURE), seen(&sink))
+        };
+        assert_eq!(run(0).0, 7);
+        assert_eq!(run(MOISTURE_BIT), (0, vec![MOISTURE_BIT]));
+    }
+
+    /// 海绵放进三格水旁：拒绝时一格不吸、海绵不湿；每次只留一格时海绵变湿。
+    /// A sponge beside three water cells: a veto drains none; keeping one wets the sponge.
+    #[test]
+    fn a_sponge_absorb_can_be_vetoed_or_trimmed() {
+        let run = |bits, keep| {
+            let mut level = TestLevel::new();
+            for side in [Direction::East, Direction::West, Direction::North] {
+                level.set(POS.relative(side), BlockState(blocks::WATER));
+            }
+            let sink = listen(&mut level, bits, keep);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            world.set_block_and_update(POS, BlockState(blocks::SPONGE));
+            drop(world);
+            let water = [Direction::East, Direction::West, Direction::North]
+                .into_iter()
+                .filter(|side| level.get(POS.relative(*side)).is(blocks::WATER))
+                .count();
+            (level.get(POS), water, seen(&sink))
+        };
+        assert_eq!(run(0, None), (BlockState(blocks::WET_SPONGE), 0, vec![]));
+        let dry = BlockState(blocks::SPONGE);
+        assert_eq!(run(SPONGE, None), (dry, 3, vec![SPONGE]));
+        // 只留一格时：吸掉的那格通知还干着的海绵，`neighborChanged` 再搜一次、再问一次。
+        // Keeping one: the drained cell notifies the still-dry sponge, which searches again.
+        let wet = BlockState(blocks::WET_SPONGE);
+        assert_eq!(run(SPONGE, Some(1)), (wet, 1, vec![SPONGE, SPONGE]));
+    }
+
+    /// 着火的实体进满水的炼药锅：拒绝时水位不降，事件带着实体。
+    /// A burning entity in a full cauldron keeps the level when vetoed.
+    #[test]
+    fn vetoed_cauldron_change_keeps_the_level() {
+        use crate::state::LEVEL_CAULDRON;
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            let full = BlockState(blocks::WATER_CAULDRON).with(LEVEL_CAULDRON, 3);
+            level.set(POS, full);
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            crate::behaviour::misc::handle_entity_on_fire_inside(&mut world, 7, POS, full);
+            drop(world);
+            (
+                level.get(POS).get(LEVEL_CAULDRON),
+                seen(&sink),
+                actors(&sink),
+            )
+        };
+        assert_eq!(run(0).0, 2);
+        assert_eq!(run(CAULDRON), (3, vec![CAULDRON], vec![7]));
+    }
+
+    /// 龙蛋被点：没人听时传送走，拒绝时留在原地。
+    /// A clicked dragon egg teleports away unless vetoed.
+    #[test]
+    fn a_vetoed_dragon_egg_stays_put() {
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            for x in -16..=16 {
+                for z in -16..=16 {
+                    level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+                }
+            }
+            level.set(POS, BlockState(blocks::DRAGON_EGG));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let actor = crate::Actor {
+                uid: 7,
+                uuid: [0; 16],
+                position: Vec3::new(2.5, 64.0, 0.5),
+                yaw: 0.0,
+                head_yaw: 0.0,
+                pitch: 0.0,
+                secondary_use: false,
+                main_hand: mc_bamboo_data::items::AIR,
+                off_hand: mc_bamboo_data::items::AIR,
+                eye_height: 1.62,
+                block_interaction_range: 5.0,
+                may_build: true,
+                prevents_block_drops: false,
+                can_use_game_master_blocks: false,
+                respawn: None,
+            };
+            BlockState(blocks::DRAGON_EGG).attack(&mut world, POS, &actor);
+            drop(world);
+            (level.get(POS).is(blocks::DRAGON_EGG), seen(&sink))
+        };
+        assert_eq!(run(0), (false, vec![]));
+        assert_eq!(run(TELEPORT), (true, vec![TELEPORT]));
+    }
+
+    /// 末影龙撞碎方块走爆炸事件：拒绝时一格不碎，只留一格时碎一格。
+    /// The dragon breaking blocks is an explosion event: vetoed keeps all, trimmed breaks one.
+    #[test]
+    fn dragon_breaks_go_through_the_explosion_event() {
+        let run = |bits, keep| {
+            let mut level = TestLevel::new();
+            let cells = vec![POS, POS.east(), POS.west()];
+            for &cell in &cells {
+                level.set(cell, BlockState(blocks::STONE));
+            }
+            let sink = listen(&mut level, bits, keep);
+            let smash = Command::DragonBreakBlocks {
+                blocks: cells.clone(),
+                event: POS,
+            };
+            apply(&mut level, MobType::EnderDragon, smash);
+            let left = cells
+                .iter()
+                .filter(|&&c| level.get(c).is(blocks::STONE))
+                .count();
+            (left, seen(&sink))
+        };
+        assert_eq!(run(0, None), (0, vec![]));
+        assert_eq!(run(EXPLODE, None), (3, vec![EXPLODE]));
+        assert_eq!(run(EXPLODE, Some(1)), (2, vec![EXPLODE]));
     }
 }

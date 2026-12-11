@@ -5373,11 +5373,19 @@ pub(crate) fn apply_hurt_player(
 /// Applies [`Command::EatBlock`]: re-checks the target block before running
 /// `destroyBlock(pos, false)` for a plant, or a 2001 event and a flag-2 swap to
 /// dirt for the grass block below.
-pub(crate) fn apply_eat_block(world: &mut crate::world::World, pos: BlockPos, grass_below: bool) {
+pub(crate) fn apply_eat_block(
+    world: &mut crate::world::World,
+    eater: super::super::EntityUid,
+    pos: BlockPos,
+    grass_below: bool,
+) {
+    // 世界方块事件拒绝时方块留着；吃草的动作和长毛照常，和 Paper 一样。
+    // A vetoed change keeps the block; the eating itself still happens, as in Paper.
     if !grass_below {
         if world
             .block_state(pos)
             .is_tagged(block_tags::EDIBLE_FOR_SHEEP)
+            && !world.vetoes_entity_change(eater, pos, world.fluid_state(pos).legacy_block())
         {
             world.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
         }
@@ -5386,6 +5394,11 @@ pub(crate) fn apply_eat_block(world: &mut crate::world::World, pos: BlockPos, gr
     if !world
         .block_state(pos)
         .is(mc_bamboo_data::blocks::GRASS_BLOCK)
+        || world.vetoes_entity_change(
+            eater,
+            pos,
+            crate::state::BlockState(mc_bamboo_data::blocks::DIRT),
+        )
     {
         return;
     }

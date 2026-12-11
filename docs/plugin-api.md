@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 在 1.1 函数表 `player_channel` 之后追加爆炸列表的 2 个入口（`exploded_blocks`、`set_exploded_blocks`），新增世界发起的方块事件 51–60，见[世界发起的方块事件](#世界发起的方块事件)。
+1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉和海绵事件用），新增方块事件 51–66，见[世界发起的方块事件](#世界发起的方块事件)。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -133,7 +133,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 | ABI 编号 | SDK 载荷 | 时点 | 取消效果 |
 | --- | --- | --- | --- |
-| 51 | `BlockExplode` | `ServerExplosion` 算完射线、伤完实体之后，`interactWithBlocks` 打乱列表之前。TNT、TNT 矿车、苦力怕、凋灵和凋灵之首、恶魂火球、硫磺方块怪、末影水晶、重生锚、床和龙重生柱的毁方块爆炸都经过这里；风弹不毁方块，不触发。载荷给出带维度的中心、强度和直接来源，没有来源时句柄为零、类型为 -1 | 不破坏任何方块，带火的爆炸也不放火。实体伤害和爆炸包已经发生 |
+| 51 | `BlockExplode` | `ServerExplosion` 算完射线、伤完实体之后，`interactWithBlocks` 打乱列表之前。TNT、TNT 矿车、苦力怕、凋灵和凋灵之首、恶魂火球、硫磺方块怪、末影水晶、重生锚、床和龙重生柱的毁方块爆炸都经过这里；风弹不毁方块，不触发。末影龙撞碎方块也走这个事件（和 Paper 一样），这时强度为 0、来源是龙，列表是这一刻要撞碎的格。载荷给出带维度的中心、强度和直接来源，没有来源时句柄为零、类型为 -1 | 不破坏任何方块，带火的爆炸也不放火。实体伤害和爆炸包已经发生；末影龙这一刻不碎方块、不发撞碎的世界事件 |
 | 52 | `PistonMove` | `PistonStructureResolver` 解析成功之后、任何方块移动之前。给出活塞座、朝向（官方 `Direction` 的编号：0 下、1 上、2 北、3 南、4 西、5 东）、伸出标志，以及被推动和被打掉的格（`Positions`，都是移动前的位置；伸出时顺着朝向走一格，回拉时逆着走一格） | 和推不动一样：伸出的活塞不动，粘性活塞回拉时不带方块 |
 | 53 | `FluidFlow` | `FlowingFluid.spreadTo` 写入目标格之前，向下和水平分别分发。给出来源格、目标格、方向、目标原状态和流入后的流体方块 | 这一格这次不流；向下被拒绝时这一刻也不再往旁边流 |
 | 54 | `BlockBurn` | `FireBlock.checkBurnOut` 取完本次随机数、改方块之前。拟写状态是火或空气 | 方块留着 |
@@ -141,14 +141,20 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 56 | `BlockGrow` | 随机刻生长：作物、茎和结瓜、甘蔗、仙人掌和仙人掌花、竹笋和竹子、可可、地狱疣、甜浆果、树苗和红树胎生苗、紫颂花向上、海带和各种藤蔓的顶端、藤蔓在本格长面 | 不长。甘蔗、仙人掌的年龄停在 15，下次随机刻再问。树苗长成树时拟写状态就是树苗自己 |
 | 57 | `BlockSpread` | 蔓延到别的格：草方块和菌丝、蘑菇、藤蔓长到邻格、紫颂花分叉、紫水晶母岩长芽、滴水石锥往下长或在下面长石笋（`source` 是长出这一节的尖端） | 目标格不变 |
 | 58 | `LeavesDecay` | `LeavesBlock.randomTick` 掉落和移除之前 | 树叶留着，不掉落 |
-| 59 | `BlockForm` | 降雨降雪结冰和积雪、混凝土粉末遇水（落地和邻格变化）、岩浆遇水变石头或黑曜石、遇蓝冰变玄武岩、铜的氧化 | 原方块留着；岩浆这一次也不流 |
+| 59 | `BlockForm` | 降雨降雪结冰和积雪、混凝土粉末遇水（落地和邻格变化）、岩浆遇水变石头或黑曜石、遇蓝冰变玄武岩、铜的氧化；雪傀儡留下雪层、冰霜行者结霜冰（Paper 的 `EntityBlockFormEvent`，`entity` 是雪傀儡或穿靴子的实体，其余情况为零） | 原方块留着；岩浆这一次也不流；雪傀儡、冰霜行者这一格不放 |
 | 60 | `BlockFade` | 雪层和冰在亮处融化、霜冰逐级融化、干透的耕地变回泥土、离水的珊瑚死亡、被盖住的草方块和菌丝变回泥土、被盖住的菌岩变回下界岩、火在火刻里自己熄灭（站不住、被雨浇灭、烧尽） | 原方块留着；霜冰照常排下一次融化，火这一刻的其余流程和熄灭了一样 |
+| 61 | `EntityChangeBlock` | 生物或玩家改一格（Paper 的 `EntityChangeBlockEvent`）：末影人拿起和放下方块、玩家和生物踩坏耕地、踩碎海龟蛋、蠹虫钻进方块和从方块里钻出、唤醒同伴时拆掉被虫蚀的方块、羊吃草、劫掠兽踩坏庄稼和撞开树叶、凋灵挨打后破坏周围方块、村民收割（这几种是官方的 `destroyBlock(pos, drop, 生物)`）、蜜蜂催熟作物、村民种地。凋灵骷髅头和别的实体爆炸走 `BlockExplode`。给出实体、格、原状态和拟写状态 | 方块不变。末影人手里的方块留着；羊照常做吃草动作；蠹虫留在外面 |
+| 62 | `BlockFertilize` | 骨粉催熟改完方块之后（玩家用骨粉、发射器、村民农夫）：宿主记下这次改动的所有格，按第一次写入的顺序放进格列表。`player` 是用骨粉的玩家，发射器和村民为零 | 列表里所有格写回原状态。监听器可以用 `set_event_blocks` 只保留一部分，删掉的格写回原状态。写回不再触发邻格更新；骨粉照常算用掉、照常发粒子 |
+| 63 | `MoistureChange` | `FarmBlock.randomTick` 改湿度之前（变湿和逐级变干；干透变泥土是 `BlockFade`） | 湿度不变 |
+| 64 | `SpongeAbsorb` | 海绵吸水之前。宿主按官方的搜索先只读地算出要吸干的格放进格列表，监听器可以收窄 | 一格都不吸，海绵不变湿。收窄后只吸留下的格；吸掉一格会通知还干着的海绵，它会再搜一次、再发一次事件 |
+| 65 | `CauldronLevelChange` | 炼药锅变化之前（Paper 的 `CauldronLevelChangeEvent`）：桶舀和倒、水瓶装和倒、洗染色物品、旗帜和潜影盒、着火的实体进锅、雨雪和滴水石锥灌锅。`reason` 是 `CAULDRON_*` 之一，`entity` 是玩家或着火的实体，自然灌锅为零 | 炼药锅不变；玩家的交互算成功但物品不变 |
+| 66 | `BlockTeleport` | 龙蛋被点或被打、找到落点之后传送之前 | 这次不传送，也不再找别的落点 |
 
-这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、落地等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家用骨粉、放置和破坏引起的变化走玩家事件，不再触发这里的事件。
+这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家放置和破坏方块走玩家事件，不再触发这里的事件。
 
 没有监听时每个事件点只测一次本岛的监听位，不构造载荷，也不改变随机数的取法和次数。拒绝发生在本次随机数取完之后，被拒绝的变化不写方块、不发声音和粒子，其余逻辑照常。岛上有人登记任一方块事件时，该岛的计划刻、方块事件和方块实体阶段不用红石缓存：缓存命中会直接重放写入，绕过事件点。
 
-回调可以用 `read_block` 读本岛已加载的方块，看到的是变化发生之前的世界。写方块、需要完整玩家或岛的函数返回 `UNAVAILABLE`，可以排 `run_at` 任务在下一刻处理。`BlockExplode` 的普通监听器用 `Api::exploded_blocks` 读当前列表，用 `Api::set_exploded_blocks` 或 `Api::retain_exploded_blocks` 把它收窄成其中一部分：每格必须仍在列表里且不重复，否则返回 `INVALID`，空列表等于一格都不炸。修改在该监听器正常返回后才生效，后面的监听器读到的是收窄后的列表；观察监听器和失败返回的修改都被丢弃。列表里也有空气格，和官方射线的结果一样。
+回调可以用 `read_block` 读本岛已加载的方块，看到的是变化发生之前的世界。写方块、需要完整玩家或岛的函数返回 `UNAVAILABLE`，可以排 `run_at` 任务在下一刻处理。`BlockExplode`、`BlockFertilize` 和 `SpongeAbsorb` 的普通监听器用 `Api::event_blocks` 读当前格列表，用 `Api::set_event_blocks` 或 `Api::retain_event_blocks` 把它收窄成其中一部分：每格必须仍在列表里且不重复，否则返回 `INVALID`，空列表等于一格都不改。修改在该监听器正常返回后才生效，后面的监听器读到的是收窄后的列表；观察监听器和失败返回的修改都被丢弃。别的事件里这两个函数返回 `UNAVAILABLE`。爆炸列表里也有空气格，和官方射线的结果一样。
 
 ### 玩家状态事件
 
@@ -194,7 +200,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
-| 世界方块事件 51–60 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 世界方块事件 51–66 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。
@@ -389,7 +395,7 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 
 ## 行为对照
 
-`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含世界方块事件 51–60），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
+`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含方块事件 51–66），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
 
 ## 与初稿的偏离
 

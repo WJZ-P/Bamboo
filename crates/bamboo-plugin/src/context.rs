@@ -660,7 +660,7 @@ pub enum EventData<'a> {
     WorldSave(abi::WorldSave),
     /// DatapackReload / DatapackReload.
     DatapackReload(abi::DatapackReload),
-    /// 爆炸毁方块前，格列表用 [`Api::exploded_blocks`] 读写 / Explosion; cells via [`Api::exploded_blocks`].
+    /// 爆炸毁方块前，格列表用 [`Api::event_blocks`] 读写 / Explosion; cells via [`Api::event_blocks`].
     BlockExplode(abi::BlockExplode),
     /// 活塞推拉前：事件、被推动的格、被打掉的格 / Piston move with its moved and destroyed cells.
     PistonMove(
@@ -684,6 +684,18 @@ pub enum EventData<'a> {
     BlockForm(abi::BlockForm),
     /// 方块消退前 / BlockFade.
     BlockFade(abi::BlockFade),
+    /// 实体改方块前 / EntityChangeBlock.
+    EntityChangeBlock(abi::EntityChangeBlock),
+    /// 骨粉催熟后；格列表用 [`crate::Api::event_blocks`] 读写 / BlockFertilize.
+    BlockFertilize(abi::BlockFertilize),
+    /// 耕地湿度变化前 / MoistureChange.
+    MoistureChange(abi::MoistureChange),
+    /// 海绵吸水前；格列表用 [`crate::Api::event_blocks`] 读写 / SpongeAbsorb.
+    SpongeAbsorb(abi::SpongeAbsorb),
+    /// 炼药锅变化前 / CauldronLevelChange.
+    CauldronLevelChange(abi::CauldronLevelChange),
+    /// 龙蛋传送前 / BlockTeleport.
+    BlockTeleport(abi::BlockTeleport),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -987,6 +999,21 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::LEAVES_DECAY => (0, EventData::LeavesDecay(record!(abi::LeavesDecay))),
         abi::BLOCK_FORM => (0, EventData::BlockForm(record!(abi::BlockForm))),
         abi::BLOCK_FADE => (0, EventData::BlockFade(record!(abi::BlockFade))),
+        abi::ENTITY_CHANGE_BLOCK => (
+            0,
+            EventData::EntityChangeBlock(record!(abi::EntityChangeBlock)),
+        ),
+        abi::BLOCK_FERTILIZE => {
+            let e = record!(abi::BlockFertilize);
+            (e.player, EventData::BlockFertilize(e))
+        }
+        abi::MOISTURE_CHANGE => (0, EventData::MoistureChange(record!(abi::MoistureChange))),
+        abi::SPONGE_ABSORB => (0, EventData::SpongeAbsorb(record!(abi::SpongeAbsorb))),
+        abi::CAULDRON_LEVEL_CHANGE => (
+            0,
+            EventData::CauldronLevelChange(record!(abi::CauldronLevelChange)),
+        ),
+        abi::BLOCK_TELEPORT => (0, EventData::BlockTeleport(record!(abi::BlockTeleport))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))
