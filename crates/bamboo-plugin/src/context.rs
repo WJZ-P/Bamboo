@@ -732,6 +732,8 @@ pub enum EventData<'a> {
     FurnaceExtract(abi::FurnaceExtract),
     /// 酿造台吃燃料前；补上的次数用 [`crate::Api::event_amount`] 读写 / BrewingFuel.
     BrewingFuel(abi::BrewingFuel),
+    /// 漏斗或漏斗矿车吸地上物品前 / InventoryPickupItem.
+    InventoryPickupItem(abi::InventoryPickupItem),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1095,6 +1097,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             (e.player, EventData::FurnaceExtract(e))
         }
         abi::BREWING_FUEL => (0, EventData::BrewingFuel(record!(abi::BrewingFuel))),
+        abi::INVENTORY_PICKUP_ITEM => (
+            0,
+            EventData::InventoryPickupItem(record!(abi::InventoryPickupItem)),
+        ),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

@@ -661,6 +661,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "CookStart",
     "FurnaceExtract",
     "BrewingFuel",
+    "InventoryPickupItem",
     "command",
     "suggestion",
     "task",
@@ -1133,7 +1134,8 @@ PortalCreate:PORTAL_CREATE,
 BlockDropItem:BLOCK_DROP_ITEM,
 CookStart:COOK_START,
 FurnaceExtract:FURNACE_EXTRACT,
-BrewingFuel:BREWING_FUEL);
+BrewingFuel:BREWING_FUEL,
+InventoryPickupItem:INVENTORY_PICKUP_ITEM);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

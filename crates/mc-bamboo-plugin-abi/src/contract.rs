@@ -2305,6 +2305,25 @@ macro_rules! records {
                 /// 官方补上的次数 / Vanilla refilled uses.
                 uses: i32,
             });
+        number!(/// 漏斗或漏斗矿车吸地上物品前 / Hopper or hopper minecart about to pick up an item entity.
+            INVENTORY_PICKUP_ITEM: u16 = 85);
+        record!(/// 漏斗方块或漏斗矿车把一个物品实体（整堆或一部分）吸进自己之前（Paper 的 InventoryPickupItemEvent） / Before a hopper block or hopper minecart absorbs an item entity.
+            InventoryPickupItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 漏斗格，漏斗矿车是它所在的格 / Hopper cell, or the cell a hopper minecart is in.
+                pos: BlockPos,
+                /// 漏斗矿车，方块漏斗为零 / Hopper minecart; zero for a hopper block.
+                cart: Handle,
+                /// 地上的物品实体 / The item entity.
+                item_entity: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 地上这一堆的数量 / Stack count on the ground.
+                count: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

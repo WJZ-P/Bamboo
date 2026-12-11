@@ -968,7 +968,12 @@ pub(crate) fn suck_minecart(world: &mut World, me: &mut Entity) {
         return;
     }
     if suck_minecart_from_above(world, me_uid, pos, &mut cart.items)
-        || suck_items_in_area_into_cart(world, inflate_area, &mut cart.items)
+        || suck_items_in_area_into_cart(
+            world,
+            inflate_area,
+            (me_uid, BlockPos::containing(pos)),
+            &mut cart.items,
+        )
     {
         cart.consumed_item_this_frame = true;
     }
@@ -1127,7 +1132,12 @@ fn suck_minecart_from_above(
         pos.y + 2.0,
         pos.z + 0.5,
     );
-    suck_items_in_area_into_cart(world, above_area, cart_items)
+    suck_items_in_area_into_cart(
+        world,
+        above_area,
+        (me_uid, BlockPos::containing(pos)),
+        cart_items,
+    )
 }
 
 /// 在 `area` 里按 `HopperBlockEntity.addItem(Container, ItemEntity)` 依次吸活着的物品实体。
@@ -1138,6 +1148,7 @@ fn suck_minecart_from_above(
 fn suck_items_in_area_into_cart(
     world: &mut World,
     area: Aabb,
+    (cart, cell): (i32, BlockPos),
     cart_items: &mut [ItemStack],
 ) -> bool {
     let mut ids = Vec::new();
@@ -1158,6 +1169,9 @@ fn suck_items_in_area_into_cart(
         }) else {
             continue;
         };
+        if world.vetoes_pickup(cell, Some(cart), id, &stack) {
+            continue;
+        }
         let added = add_item(&mut Slots::new(cart_items), stack, None);
         if added.remaining.is_empty() {
             world.with_listed_entity_mut(id, &mut |entity| {
@@ -1296,6 +1310,11 @@ fn absorb_stack(
     id: i32,
     stack: ItemStack,
 ) -> bool {
+    // 世界方块事件（Paper 的 `InventoryPickupItemEvent`）拒绝时这一件不吸，接着看下一件。
+    // A vetoed pickup skips this item entity and moves on to the next.
+    if world.vetoes_pickup(pos, None, id, &stack) {
+        return false;
+    }
     let added = insert_into_hopper(world, pos, hopper, stack);
     let Some(added) = added else {
         return false;
@@ -1322,6 +1341,9 @@ fn absorb_held(
     item: &mut Entity,
     stack: ItemStack,
 ) -> bool {
+    if world.vetoes_pickup(pos, None, item.id, &stack) {
+        return false;
+    }
     let added = insert_into_hopper(world, pos, hopper, stack);
     let Some(added) = added else {
         return false;

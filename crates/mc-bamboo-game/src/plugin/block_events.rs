@@ -711,6 +711,26 @@ impl EntityBridge {
                 };
                 self.amount(owner, world, dim, (experience, 0..=i32::MAX), e)
             }
+            BlockChange::Pickup {
+                pos,
+                cart,
+                item_entity,
+                item,
+                count,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::InventoryPickupItem {
+                    header: header::<abi::InventoryPickupItem>(),
+                    dimension: d,
+                    pos: position(pos),
+                    cart: cart.map_or(0, entity_handle),
+                    item_entity: entity_handle(item_entity),
+                    item,
+                    count,
+                },
+            ),
             BlockChange::BrewFuel { pos, fuel, uses } => {
                 let e = abi::BrewingFuel {
                     header: header::<abi::BrewingFuel>(),

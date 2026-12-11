@@ -80,6 +80,8 @@ pub const COOK_START: u64 = 1 << 31;
 pub const EXTRACT: u64 = 1 << 32;
 /// 酿造台吃燃料。 / Brewing stands eating fuel.
 pub const BREW_FUEL: u64 = 1 << 33;
+/// 漏斗和漏斗矿车吸地上的物品。 / Hoppers picking up item entities.
+pub const PICKUP: u64 = 1 << 34;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -590,6 +592,20 @@ pub enum BlockChange<'a> {
         /// 补上的次数 / Refilled uses.
         uses: &'a mut i32,
     },
+    /// 漏斗或漏斗矿车吸地上的物品实体之前（Paper 的 `InventoryPickupItemEvent`）。
+    /// Before a hopper or hopper minecart absorbs an item entity.
+    Pickup {
+        /// 漏斗格，漏斗矿车是它所在的格 / Hopper cell, or the minecart's cell.
+        pos: BlockPos,
+        /// 漏斗矿车，方块漏斗为空 / Hopper minecart; `None` for a hopper block.
+        cart: Option<EntityUid>,
+        /// 地上的物品实体 / The item entity.
+        item_entity: EntityUid,
+        /// 物品编号 / Item id.
+        item: i32,
+        /// 地上这一堆的数量 / Ground stack count.
+        count: i32,
+    },
     /// 传送门或末地平台生成之前（Paper 的 `PortalCreateEvent`）。
     /// Before a portal or the end platform is built.
     Portal {
@@ -641,6 +657,7 @@ impl BlockChange<'_> {
             Self::CookStart { .. } => COOK_START,
             Self::Extract { .. } => EXTRACT,
             Self::BrewFuel { .. } => BREW_FUEL,
+            Self::Pickup { .. } => PICKUP,
             Self::Portal { .. } => PORTAL,
         }
     }
@@ -679,7 +696,8 @@ impl BlockChange<'_> {
             Self::Drop { pos, .. }
             | Self::CookStart { pos, .. }
             | Self::Extract { pos, .. }
-            | Self::BrewFuel { pos, .. } => *pos,
+            | Self::BrewFuel { pos, .. }
+            | Self::Pickup { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
         }
@@ -799,6 +817,27 @@ impl crate::world::World<'_> {
     #[inline]
     pub(crate) fn vetoes_brew_fuel(&self, pos: BlockPos, fuel: i32, uses: &mut i32) -> bool {
         self.watches(BREW_FUEL) && self.vetoes(BlockChange::BrewFuel { pos, fuel, uses })
+    }
+
+    /// 漏斗或漏斗矿车吸地上的物品实体之前问监听方，返回真表示拒绝。热路径：没人听时只测一位。
+    ///
+    /// Ask before a hopper absorbs an item entity; true vetoes. Hot path: one bit test unheard.
+    #[inline]
+    pub(crate) fn vetoes_pickup(
+        &self,
+        pos: BlockPos,
+        cart: Option<EntityUid>,
+        item_entity: EntityUid,
+        stack: &mc_bamboo_protocol::item::ItemStack,
+    ) -> bool {
+        self.watches(PICKUP)
+            && self.vetoes(BlockChange::Pickup {
+                pos,
+                cart,
+                item_entity,
+                item: stack.item,
+                count: stack.count,
+            })
     }
 
     /// 掉落物生成之前让监听方改或清空列表。这个事件不能拒绝。游戏层的玩家挖掘也用它。
@@ -2547,6 +2586,83 @@ mod tests {
         };
         assert_eq!(hopper(0), (1, 8, vec![]));
         assert_eq!(hopper(MOVE), (0, 8, vec![MOVE]));
+    }
+
+    /// 漏斗上面一堆三个泥土：没人听时整堆吸进去；拒绝时泥土留在地上、漏斗是空的，
+    /// 每次真跑都再问。
+    ///
+    /// Three dirt above a hopper: unheard the whole stack is absorbed; refused it stays on
+    /// the ground with the hopper empty, asking again on every real tick.
+    #[test]
+    fn a_refused_pickup_leaves_the_item_on_the_ground() {
+        use crate::{HopperEntity, state::FACING_HOPPER};
+        use mc_bamboo_core::Direction;
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            level.set_container(POS, vec![ItemStack::empty(); 5]);
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                let down = BlockState(blocks::HOPPER).with(FACING_HOPPER, Direction::Down);
+                world.set_block(POS, down, crate::world::UPDATE_ALL);
+                world.set_block_entity(Box::new(HopperEntity::new(POS)));
+                world.spawn_entity(Entity::ground_item_with_delta(
+                    Vec3::new(0.5, f64::from(POS.y) + 1.0, 0.5),
+                    ItemStack::new(mc_bamboo_data::items::DIRT, 3),
+                    Vec3::default(),
+                ));
+            }
+            run_machines(&mut level, &mut ticks, 2);
+            let ground: i32 = level
+                .entities_table()
+                .iter()
+                .filter(|entity| !entity.removed)
+                .filter_map(|entity| entity.ground().map(|ground| ground.stack.count))
+                .sum();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut held = 0;
+            world.with_container(POS, &mut |container| {
+                held = (0..container.size()).map(|s| container.get(s).count).sum();
+            });
+            (ground, held, seen(&sink))
+        };
+        assert_eq!(run(0), (0, 3, vec![]));
+        assert_eq!(run(PICKUP), (3, 0, vec![PICKUP, PICKUP]));
+
+        // 漏斗矿车：拒绝时物品留在地上，矿车是空的。
+        // A hopper minecart: refused, the item stays and the cart is empty.
+        let cart = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            level.set(POS.below(), BlockState(blocks::STONE));
+            level.set(POS, BlockState(blocks::RAIL));
+            let mut ticks = BlockTicks::new();
+            let id = {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.spawn_entity(Entity::ground_item_with_delta(
+                    Vec3::new(0.5, f64::from(POS.y) + 0.5, 0.5),
+                    ItemStack::new(mc_bamboo_data::items::DIRT, 3),
+                    Vec3::default(),
+                ));
+                world.spawn_entity(Entity::minecart(
+                    crate::entity::minecart::MinecartKind::Hopper,
+                    Vec3::new(0.5, f64::from(POS.y) + 0.0625, 0.5),
+                ))
+            };
+            let mut world = World::new(&mut level, &mut ticks);
+            world.tick_entities();
+            let held: i32 = match world.entity(id).map(|found| found.kind) {
+                Some(crate::entity::EntityKind::Minecart(cart)) => {
+                    cart.items.iter().map(|stack| stack.count).sum()
+                }
+                _ => -1,
+            };
+            let mut heard = seen(&sink);
+            heard.dedup();
+            (held, heard)
+        };
+        assert_eq!(cart(0), (3, vec![]));
+        assert_eq!(cart(PICKUP), (0, vec![PICKUP]));
     }
 
     /// 音符盒和钟：没人听时一个排下奏响、一个出声；拒绝时都没有动静，音符盒照样调高一格。

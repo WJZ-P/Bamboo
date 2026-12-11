@@ -1222,6 +1222,16 @@ typedef struct BambooBrewingFuel {
     int32_t fuel;
     int32_t uses;
 } BambooBrewingFuel;
+#define BAMBOO_INVENTORY_PICKUP_ITEM ((uint16_t)85)
+typedef struct BambooInventoryPickupItem {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle cart;
+    BambooHandle item_entity;
+    int32_t item;
+    int32_t count;
+} BambooInventoryPickupItem;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
