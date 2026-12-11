@@ -499,7 +499,10 @@ pub(crate) fn impact(me: &mut Entity, world: &mut World<'_>, hit: FireballHit) {
                 let pos = block.pos.relative(block.face);
                 if world.is_empty_block(pos) {
                     let fire = crate::behaviour::misc::fire::state_at(world, pos);
-                    world.set_block_and_update(pos, fire);
+                    let cause = crate::block_hooks::IgniteCause::Fireball;
+                    if !world.vetoes_ignition(Some(me.id), pos, fire, cause) {
+                        world.set_block_and_update(pos, fire);
+                    }
                 }
             }
             super::throwable_hit::land_on_block(me, world, block, owner);

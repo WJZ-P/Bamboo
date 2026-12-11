@@ -269,12 +269,20 @@ fn check_burn_out(world: &mut World, fire: BlockPos, pos: BlockPos, chance: i32,
     {
         return;
     }
+    // 拒绝点燃时这格 TNT 不烧，留着。 / A refused prime keeps the TNT unburnt.
+    let tnt = old.is_a(BlockAncestor::TntBlock);
+    if tnt
+        && world.block_game_rules().tnt_explodes
+        && world.vetoes_prime(None, pos, crate::block_hooks::PrimeCause::Fire)
+    {
+        return;
+    }
     if let Some(fire) = ignited {
         world.set_block_and_update(pos, fire);
     } else {
         world.remove_block(pos);
     }
-    if old.is_a(BlockAncestor::TntBlock) {
+    if tnt {
         // `TntBlock.prime`：方块已经 `removeBlock` 了，这里只生成实体并放点燃声。
         // `TntBlock.prime`: the block is already `removeBlock`ed. This only spawns the entity
         // and plays the primed sound.

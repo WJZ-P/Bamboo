@@ -1,12 +1,18 @@
 use super::*;
 use bamboo_plugin::{Event, EventData, Plugin, Registrar, Status, abi, export_plugin};
 
-/// 拒绝耕地湿度变化、爆炸和活塞推动。 / Refuses moisture changes, explosions and pistons.
+/// 拒绝耕地湿度变化、爆炸、活塞推动和 TNT 点燃。
+/// Refuses moisture changes, explosions, pistons and TNT priming.
 struct Freeze;
 
 impl Plugin for Freeze {
     fn on_load(registrar: &Registrar) -> Result<Self, Status> {
-        for kind in [abi::MOISTURE_CHANGE, abi::BLOCK_EXPLODE, abi::PISTON_MOVE] {
+        for kind in [
+            abi::MOISTURE_CHANGE,
+            abi::BLOCK_EXPLODE,
+            abi::PISTON_MOVE,
+            abi::TNT_PRIME,
+        ] {
             registrar.event(kind, abi::NORMAL, false, 0)?;
         }
         Ok(Self)
@@ -23,7 +29,14 @@ impl Plugin for Freeze {
     fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
         if matches!(
             event.data,
-            EventData::MoistureChange(_) | EventData::BlockExplode(_) | EventData::PistonMove(..)
+            EventData::MoistureChange(_)
+                | EventData::BlockExplode(_)
+                | EventData::PistonMove(..)
+                | EventData::TntPrime(abi::TntPrime {
+                    cause: abi::PRIME_REDSTONE,
+                    entity: 0,
+                    ..
+                })
         ) {
             assert_eq!(event.set_cancelled(true), Status::OK);
         }
@@ -77,6 +90,12 @@ fn drives_random_ticks_explosions_and_pistons() {
         let pushed = world.block([40, above, 19]).unwrap().name == "minecraft:stone";
         assert_eq!(pushed, !refuse);
 
+        // TNT 旁边接上红石块。 / A redstone block beside TNT.
+        assert!(world.set_block([50, above, 20], "minecraft:tnt"));
+        assert!(world.power([51, above, 20], true));
+        let tnt = world.block([50, above, 20]).unwrap().name == "minecraft:tnt";
+        assert_eq!(tnt, refuse);
+
         let events = world.take_events();
         if refuse {
             let kinds: Vec<_> = events.iter().map(|e| (e.kind, e.cancelled)).collect();
@@ -86,6 +105,7 @@ fn drives_random_ticks_explosions_and_pistons() {
                     (abi::MOISTURE_CHANGE, true),
                     (abi::BLOCK_EXPLODE, true),
                     (abi::PISTON_MOVE, true),
+                    (abi::TNT_PRIME, true),
                 ]
             );
         } else {

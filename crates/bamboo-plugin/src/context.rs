@@ -696,6 +696,10 @@ pub enum EventData<'a> {
     CauldronLevelChange(abi::CauldronLevelChange),
     /// 龙蛋传送前 / BlockTeleport.
     BlockTeleport(abi::BlockTeleport),
+    /// 方块被点着前 / BlockIgnite.
+    BlockIgnite(abi::BlockIgnite),
+    /// TNT 被点燃前 / TntPrime.
+    TntPrime(abi::TntPrime),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1014,6 +1018,8 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             EventData::CauldronLevelChange(record!(abi::CauldronLevelChange)),
         ),
         abi::BLOCK_TELEPORT => (0, EventData::BlockTeleport(record!(abi::BlockTeleport))),
+        abi::BLOCK_IGNITE => (0, EventData::BlockIgnite(record!(abi::BlockIgnite))),
+        abi::TNT_PRIME => (0, EventData::TntPrime(record!(abi::TntPrime))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

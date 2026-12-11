@@ -366,6 +366,38 @@ impl EntityBridge {
                     reason: reason as u8,
                 },
             ),
+            BlockChange::IgniteBy {
+                entity,
+                pos,
+                previous,
+                proposed,
+                cause,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BlockIgnite {
+                    header: header::<abi::BlockIgnite>(),
+                    entity: entity.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    previous: state(previous),
+                    proposed: state(proposed),
+                    cause: cause as u8,
+                },
+            ),
+            BlockChange::Prime { entity, pos, cause } => self.event(
+                owner,
+                world,
+                dim,
+                abi::TntPrime {
+                    header: header::<abi::TntPrime>(),
+                    entity: entity.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    cause: cause as u8,
+                },
+            ),
             BlockChange::Teleport {
                 from,
                 to,

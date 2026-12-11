@@ -160,3 +160,5 @@ record_layout!(MoistureChange; header: EventHeader, dimension: Handle, pos: Bloc
 record_layout!(SpongeAbsorb; header: EventHeader, dimension: Handle, pos: BlockPos);
 record_layout!(CauldronLevelChange; header: EventHeader, entity: Handle, dimension: Handle, pos: BlockPos, previous: Handle, proposed: Handle, reason: u8);
 record_layout!(BlockTeleport; header: EventHeader, dimension: Handle, from: BlockPos, to: BlockPos, state: Handle);
+record_layout!(BlockIgnite; header: EventHeader, entity: Handle, dimension: Handle, pos: BlockPos, previous: Handle, proposed: Handle, cause: u8);
+record_layout!(TntPrime; header: EventHeader, entity: Handle, dimension: Handle, pos: BlockPos, cause: u8);

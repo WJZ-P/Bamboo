@@ -3398,7 +3398,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::EyeOfEnderFinish(facts) => {
             super::eye_of_ender::apply_finish(me, world, facts);
         }
-        Command::EndCrystalFire { pos } => super::end_crystal::apply_fire(world, pos),
+        Command::EndCrystalFire { pos } => super::end_crystal::apply_fire(world, me.id, pos),
         Command::WindChargeImpact(hit) => super::wind_charge::impact(me, world, hit),
         Command::WindChargeBurst => super::wind_charge::explode(me, world, me.position),
         Command::ShootWitherSkull(shot) => {

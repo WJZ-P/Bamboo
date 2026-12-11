@@ -86,6 +86,9 @@ pub(super) fn fire_charge(world: &mut World, ctx: &UseContext) -> InteractionRes
 }
 
 /// 点着点中的方块，或者在点中的面前生火。火也放不下时是 `FAIL`。
+///
+/// 世界方块事件拒绝点火时和点不着一样：不出声、不扣物品，返回 `FAIL`。
+/// A refused ignition acts as a failed one: no sound, nothing spent, `FAIL`.
 fn ignite(
     world: &mut World,
     ctx: &UseContext,
@@ -95,7 +98,14 @@ fn ignite(
 ) -> InteractionResult {
     let pos = ctx.clicked_pos();
     let state = world.block_state(pos);
+    let cause = match sound {
+        IgniteSound::FlintAndSteel => crate::block_hooks::IgniteCause::FlintAndSteel,
+        IgniteSound::FireCharge => crate::block_hooks::IgniteCause::FireCharge,
+    };
     if can_light(state) {
+        if world.vetoes_ignition(Some(ctx.actor.uid), pos, state.with(LIT, true), cause) {
+            return InteractionResult::Fail;
+        }
         sound.play(world, pos);
         world.set_block(pos, state.with(LIT, true), flags);
         // `level.gameEvent(player, BLOCK_CHANGE, pos)`：没有受影响状态。
@@ -107,8 +117,11 @@ fn ignite(
     if !fire::can_be_placed_at(world, fire_pos, ctx.horizontal_direction()) {
         return InteractionResult::Fail;
     }
-    sound.play(world, fire_pos);
     let fire_state = fire::state_at(world, fire_pos);
+    if world.vetoes_ignition(Some(ctx.actor.uid), fire_pos, fire_state, cause) {
+        return InteractionResult::Fail;
+    }
+    sound.play(world, fire_pos);
     world.set_block(fire_pos, fire_state, flags);
     // 打火石的 `BLOCK_PLACE` 落在点中的方块上（官方传的是没偏移的 `pos`），火焰弹把 `pos` 改成了
     // 火的位置。

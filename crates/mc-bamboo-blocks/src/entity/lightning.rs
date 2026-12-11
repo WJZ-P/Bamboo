@@ -254,7 +254,15 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
         if world.can_spread_fire_around(centre) {
             for pos in &facts.fire_rolls {
                 let state = fire::state_at(world, *pos);
-                if world.block_state(*pos).is_air() && state.can_survive(world, *pos) {
+                if world.block_state(*pos).is_air()
+                    && state.can_survive(world, *pos)
+                    && !world.vetoes_ignition(
+                        Some(me.id),
+                        *pos,
+                        state,
+                        crate::block_hooks::IgniteCause::Lightning,
+                    )
+                {
                     world.set_block_and_update(*pos, state);
                     if let EntityKind::LightningBolt(bolt) = &mut me.kind {
                         bolt.blocks_set_on_fire += 1;

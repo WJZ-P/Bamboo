@@ -172,12 +172,15 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 /// 并行驱动下落地时再看一眼那一格还是不是空气。
 ///
 /// Landing of [`Command::EndCrystalFire`]; the parallel drive rechecks the air.
-pub(crate) fn apply_fire(world: &mut World<'_>, pos: BlockPos) {
+pub(crate) fn apply_fire(world: &mut World<'_>, crystal: EntityUid, pos: BlockPos) {
     if !world.block_state(pos).is_air() {
         return;
     }
     let state = crate::behaviour::misc::fire::state_at(world, pos);
-    world.set_block_and_update(pos, state);
+    let cause = crate::block_hooks::IgniteCause::EnderCrystal;
+    if !world.vetoes_ignition(Some(crystal), pos, state, cause) {
+        world.set_block_and_update(pos, state);
+    }
 }
 
 /// `Entity.isInvulnerableToBase(source)` 里对水晶有意义的部分：无敌且伤害不穿透无敌、也不是

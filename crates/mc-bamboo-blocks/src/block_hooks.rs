@@ -44,6 +44,10 @@ pub const SPONGE: u32 = 1 << 13;
 pub const CAULDRON: u32 = 1 << 14;
 /// 方块传送（龙蛋）。 / A block teleporting (dragon egg).
 pub const TELEPORT: u32 = 1 << 15;
+/// 蔓延以外的点火。 / Ignition from sources other than spreading fire.
+pub const IGNITE_SOURCE: u32 = 1 << 16;
+/// TNT 被点燃。 / TNT priming.
+pub const PRIME: u32 = 1 << 17;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -68,6 +72,48 @@ pub enum CauldronReason {
     Extinguish = 7,
     /// 雨、雪或滴水石锥 / Rain, snow or dripstone.
     NaturalFill = 8,
+}
+
+/// 蔓延以外的点火原因，编号和 ABI 的 `IGNITE_*` 一致。
+/// Why a block is ignited other than by spreading fire; values match the ABI's `IGNITE_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum IgniteCause {
+    /// 闪电 / Lightning.
+    Lightning = 0,
+    /// 爆炸放火 / An explosion's fire.
+    Explosion = 1,
+    /// 小火球 / A small fireball.
+    Fireball = 2,
+    /// 末影水晶 / An end crystal.
+    EnderCrystal = 3,
+    /// 玩家用打火石 / A player's flint and steel.
+    FlintAndSteel = 4,
+    /// 玩家用火焰弹 / A player's fire charge.
+    FireCharge = 5,
+    /// 发射器里的打火石 / Flint and steel in a dispenser.
+    Dispenser = 6,
+    /// 着火的弹射物 / A burning projectile.
+    Arrow = 7,
+}
+
+/// TNT 被点燃的原因，编号和 ABI 的 `PRIME_*` 一致。
+/// Why TNT is primed; values match the ABI's `PRIME_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PrimeCause {
+    /// 火烧到 / Fire.
+    Fire = 0,
+    /// 红石信号 / Redstone.
+    Redstone = 1,
+    /// 玩家用打火石或火焰弹 / A player's flint and steel or fire charge.
+    Player = 2,
+    /// 爆炸 / An explosion.
+    Explosion = 3,
+    /// 着火的弹射物 / A burning projectile.
+    Projectile = 4,
+    /// 发射器里的打火石 / Flint and steel in a dispenser.
+    Dispenser = 5,
 }
 
 /// 一次待定的方块变化。返回拒绝时调用方不写方块。 / A pending block change.
@@ -236,6 +282,29 @@ pub enum BlockChange<'a> {
         /// 原因 / Reason.
         reason: CauldronReason,
     },
+    /// 蔓延以外的点火之前（Paper 的 `BlockIgniteEvent`）。
+    /// Before an ignition other than spreading fire (`BlockIgniteEvent`).
+    IgniteBy {
+        /// 点火的实体、玩家或弹射物的主人 / Igniting entity, player or projectile owner.
+        entity: Option<EntityUid>,
+        /// 被点着的格 / Ignited cell.
+        pos: BlockPos,
+        /// 原状态 / Previous state.
+        previous: BlockState,
+        /// 火，或点着的营火、蜡烛 / Fire, or the lit campfire or candle.
+        proposed: BlockState,
+        /// 原因 / Cause.
+        cause: IgniteCause,
+    },
+    /// TNT 被点燃之前（Paper 的 `TNTPrimeEvent`）。 / Before TNT is primed (`TNTPrimeEvent`).
+    Prime {
+        /// 点燃的实体、玩家或弹射物的主人 / Priming entity, player or projectile owner.
+        entity: Option<EntityUid>,
+        /// TNT 格 / TNT cell.
+        pos: BlockPos,
+        /// 原因 / Cause.
+        cause: PrimeCause,
+    },
     /// 龙蛋传送之前。 / Before a dragon egg teleports.
     Teleport {
         /// 原位置 / Origin.
@@ -267,6 +336,8 @@ impl BlockChange<'_> {
             Self::Sponge { .. } => SPONGE,
             Self::Cauldron { .. } => CAULDRON,
             Self::Teleport { .. } => TELEPORT,
+            Self::IgniteBy { .. } => IGNITE_SOURCE,
+            Self::Prime { .. } => PRIME,
         }
     }
 
@@ -287,13 +358,45 @@ impl BlockChange<'_> {
             | Self::Fertilize { pos, .. }
             | Self::Moisture { pos, .. }
             | Self::Sponge { pos, .. }
-            | Self::Cauldron { pos, .. } => *pos,
+            | Self::Cauldron { pos, .. }
+            | Self::IgniteBy { pos, .. }
+            | Self::Prime { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
         }
     }
 }
 
 impl crate::world::World<'_> {
+    /// 蔓延以外的点火之前问监听方，返回真表示拒绝。 / Ask before an ignition; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_ignition(
+        &self,
+        entity: Option<EntityUid>,
+        pos: BlockPos,
+        proposed: BlockState,
+        cause: IgniteCause,
+    ) -> bool {
+        self.watches(IGNITE_SOURCE)
+            && self.vetoes(BlockChange::IgniteBy {
+                entity,
+                pos,
+                previous: self.block_state(pos),
+                proposed,
+                cause,
+            })
+    }
+
+    /// TNT 被点燃之前问监听方，返回真表示拒绝。 / Ask before priming TNT; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_prime(
+        &self,
+        entity: Option<EntityUid>,
+        pos: BlockPos,
+        cause: PrimeCause,
+    ) -> bool {
+        self.watches(PRIME) && self.vetoes(BlockChange::Prime { entity, pos, cause })
+    }
+
     /// 生长之前问监听方，返回真表示拒绝。 / Ask before growth; true vetoes.
     #[inline]
     pub(crate) fn vetoes_grow(&self, pos: BlockPos, proposed: BlockState) -> bool {
@@ -1254,5 +1357,116 @@ mod tests {
         assert_eq!(run(0, None), (0, vec![]));
         assert_eq!(run(EXPLODE, None), (3, vec![EXPLODE]));
         assert_eq!(run(EXPLODE, Some(1)), (2, vec![EXPLODE]));
+    }
+
+    /// 打火石点火、红石点 TNT、发射器的打火石：拒绝时什么都不变，物品也不扣。
+    /// Flint and steel, a redstone-primed TNT and a dispenser's flint and steel all leave
+    /// the world unchanged and spend nothing when refused.
+    #[test]
+    fn refused_ignitions_and_primes_change_nothing() {
+        use crate::testing::{actor_holding, top_hit, use_item};
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+        // 玩家的打火石点在石头顶上。 / A player's flint and steel on top of stone.
+        let flint = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::STONE));
+            let sink = listen(&mut level, bits, None);
+            let actor = actor_holding(items::FLINT_AND_STEEL);
+            let result = use_item(&mut level, &actor, top_hit(POS)).result;
+            (result, level.get(POS.above()), seen(&sink), actors(&sink))
+        };
+        assert_eq!(flint(0).1, BlockState(blocks::FIRE));
+        let (result, above, heard, _) = flint(IGNITE_SOURCE);
+        assert_eq!(
+            (result, above, heard),
+            (
+                crate::interact::InteractionResult::Fail,
+                BlockState::AIR,
+                vec![IGNITE_SOURCE]
+            )
+        );
+        // 红石块放到 TNT 旁边。 / A redstone block placed beside TNT.
+        let redstone = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::TNT));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            world.set_block_and_update(POS.east(), BlockState(blocks::REDSTONE_BLOCK));
+            drop(world);
+            (level.get(POS), seen(&sink))
+        };
+        assert_eq!(redstone(0).0, BlockState::AIR);
+        assert_eq!(redstone(PRIME), (BlockState(blocks::TNT), vec![PRIME]));
+        // 发射器朝东对着空气，下面是石头。 / A dispenser facing open air over stone.
+        let dispense = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS.east().below(), BlockState(blocks::STONE));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let stack = ItemStack::new(items::FLINT_AND_STEEL, 1);
+            let left = crate::dispense::dispense_at(&mut world, POS, Direction::East, stack);
+            let failed = world
+                .drain_effects()
+                .iter()
+                .any(|e| matches!(e, crate::Effect::LevelEvent { event: 1001, .. }));
+            drop(world);
+            let damage = crate::durability::damage_of(&left).unwrap_or(0);
+            (damage, failed, level.get(POS.east()), seen(&sink))
+        };
+        let (damage, failed, fire, _) = dispense(0);
+        assert_eq!((damage, failed, fire), (1, false, BlockState(blocks::FIRE)));
+        assert_eq!(
+            dispense(IGNITE_SOURCE),
+            (0, true, BlockState::AIR, vec![IGNITE_SOURCE])
+        );
+    }
+
+    /// 带火的方块爆炸：拒绝点火时一格火都不放；爆炸里的 TNT 拒绝点燃时只被炸掉。
+    /// A fiery block explosion places no fire when ignitions are refused, and blasted TNT
+    /// whose prime is refused is just removed.
+    #[test]
+    fn refused_explosion_fire_and_chained_tnt() {
+        let blast = |bits| {
+            let mut level = TestLevel::new();
+            for dx in -3..=3 {
+                for dz in -3..=3 {
+                    level.set(BlockPos::new(dx, 62, dz), BlockState(blocks::OBSIDIAN));
+                }
+            }
+            level.set(POS.east().below(), BlockState(blocks::TNT));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            world.explode_block(Vec3::new(0.5, 63.5, 0.5), 4.0, true);
+            drop(world);
+            let mut fire = 0;
+            for dx in -3..=3 {
+                for dz in -3..=3 {
+                    for dy in 62..=66 {
+                        fire += i32::from(level.get(BlockPos::new(dx, dy, dz)).is(blocks::FIRE));
+                    }
+                }
+            }
+            let tnt = level
+                .entities_table()
+                .iter()
+                .filter(|e| matches!(e.kind, crate::entity::EntityKind::Tnt(_)))
+                .count();
+            let mut heard = seen(&sink);
+            heard.sort_unstable();
+            heard.dedup();
+            let tnt_left = level.get(POS.east().below()).is(blocks::TNT);
+            (fire, tnt, tnt_left, heard)
+        };
+        let (fire, tnt, tnt_left, _) = blast(0);
+        assert!(fire > 0, "an unheard fiery blast lights something");
+        assert_eq!((tnt, tnt_left), (1, false));
+        assert_eq!(
+            blast(IGNITE_SOURCE | PRIME),
+            (0, 0, false, vec![IGNITE_SOURCE, PRIME])
+        );
     }
 }

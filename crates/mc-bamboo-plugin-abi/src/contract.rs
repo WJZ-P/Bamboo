@@ -1915,6 +1915,68 @@ macro_rules! records {
                 /// 方块状态 / Block state.
                 state: Handle,
             });
+        number!(/// 方块被点着前 / Block about to be ignited.
+            BLOCK_IGNITE: u16 = 67);
+        record!(/// 闪电、爆炸、火球、末影水晶、打火石、火焰弹、发射器或着火的弹射物点火前 / Before lightning, explosions, fireballs, crystals, flint and steel, fire charges, dispensers or burning projectiles ignite a block.
+            BlockIgnite {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 点火的实体、玩家或弹射物的主人，零表示无 / Igniting entity, player or projectile owner; zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被点着的格 / Ignited cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 火，或点着的营火、蜡烛 / Fire, or the lit campfire or candle.
+                proposed: Handle,
+                /// 原因编号 / Cause.
+                cause: u8,
+            });
+        number!(/// 点火原因：闪电 / Ignite cause: Lightning.
+            IGNITE_LIGHTNING: u8 = 0);
+        number!(/// 点火原因：爆炸放火 / Ignite cause: An explosion's fire.
+            IGNITE_EXPLOSION: u8 = 1);
+        number!(/// 点火原因：小火球 / Ignite cause: A small fireball.
+            IGNITE_FIREBALL: u8 = 2);
+        number!(/// 点火原因：末影水晶 / Ignite cause: An end crystal.
+            IGNITE_ENDER_CRYSTAL: u8 = 3);
+        number!(/// 点火原因：玩家用打火石 / Ignite cause: A player's flint and steel.
+            IGNITE_FLINT_AND_STEEL: u8 = 4);
+        number!(/// 点火原因：玩家用火焰弹 / Ignite cause: A player's fire charge.
+            IGNITE_FIRE_CHARGE: u8 = 5);
+        number!(/// 点火原因：发射器里的打火石 / Ignite cause: Flint and steel in a dispenser.
+            IGNITE_DISPENSER: u8 = 6);
+        number!(/// 点火原因：着火的弹射物 / Ignite cause: A burning projectile.
+            IGNITE_ARROW: u8 = 7);
+        number!(/// TNT 被点燃前 / TNT about to be primed.
+            TNT_PRIME: u16 = 68);
+        record!(/// TNT 方块变成点燃的 TNT 实体前 / Before a TNT block becomes primed TNT.
+            TntPrime {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 点燃的实体、玩家或弹射物的主人，零表示无 / Priming entity, player or projectile owner; zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// TNT 格 / TNT cell.
+                pos: BlockPos,
+                /// 原因编号 / Cause.
+                cause: u8,
+            });
+        number!(/// 点燃原因：火烧到 / Prime cause: Fire.
+            PRIME_FIRE: u8 = 0);
+        number!(/// 点燃原因：红石信号 / Prime cause: Redstone.
+            PRIME_REDSTONE: u8 = 1);
+        number!(/// 点燃原因：玩家用打火石或火焰弹 / Prime cause: A player's flint and steel or fire charge.
+            PRIME_PLAYER: u8 = 2);
+        number!(/// 点燃原因：爆炸 / Prime cause: An explosion.
+            PRIME_EXPLOSION: u8 = 3);
+        number!(/// 点燃原因：着火的弹射物 / Prime cause: A burning projectile.
+            PRIME_PROJECTILE: u8 = 4);
+        number!(/// 点燃原因：发射器里的打火石 / Prime cause: Flint and steel in a dispenser.
+            PRIME_DISPENSER: u8 = 5);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

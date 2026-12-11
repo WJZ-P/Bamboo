@@ -110,7 +110,7 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
         // `AbstractCandleBlock.onProjectileHit`: a burning projectile lights a candle that
         // `canBeLit`, flags 11; a candle must also be dry.
         let dry = !state.is_a(BlockAncestor::CandleBlock) || !state.get(WATERLOGGED);
-        if hit.on_fire && dry && !state.get(LIT) {
+        if hit.on_fire && dry && !state.get(LIT) && !arrow_ignition_vetoed(world, hit, pos, state) {
             world.set_block(pos, state.with(LIT, true), UPDATE_ALL_IMMEDIATE);
         }
     } else if state.is_a(BlockAncestor::AmethystBlock) {
@@ -155,6 +155,7 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
             && may_interact(world, hit, pos)
             && !state.get(LIT)
             && !state.get(WATERLOGGED)
+            && !arrow_ignition_vetoed(world, hit, pos, state)
         {
             world.set_block(pos, state.with(LIT, true), UPDATE_ALL_IMMEDIATE);
         }
@@ -191,7 +192,10 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
             return;
         }
         let igniter = hit.owner.filter(|_| hit.owner_living);
-        if world.spawn_tnt(pos, igniter) >= 0 {
+        let cause = crate::block_hooks::PrimeCause::Projectile;
+        let refused =
+            world.block_game_rules().tnt_explodes && world.vetoes_prime(hit.owner, pos, cause);
+        if !refused && world.spawn_tnt(pos, igniter) >= 0 {
             world.remove_block(pos);
         }
     }
@@ -253,6 +257,19 @@ pub fn target_strength(face: Direction, location: Vec3) -> i32 {
 /// The owner's uid when it is a player.
 fn owner_player(world: &World, hit: &ProjectileHit) -> Option<EntityUid> {
     owner_mode(world, hit).and(hit.owner)
+}
+
+/// 着火的弹射物点蜡烛或营火之前问监听方（`BlockIgniteEvent` 的 `ARROW`）。
+///
+/// Ask listeners before a burning projectile lights a candle or campfire.
+fn arrow_ignition_vetoed(
+    world: &World,
+    hit: &ProjectileHit,
+    pos: BlockPos,
+    state: crate::BlockState,
+) -> bool {
+    let cause = crate::block_hooks::IgniteCause::Arrow;
+    world.vetoes_ignition(hit.owner, pos, state.with(LIT, true), cause)
 }
 
 /// 主人是玩家时它的游戏模式 ID。

@@ -646,7 +646,7 @@ impl World<'_> {
             );
         }
         if fire {
-            self.create_fire(&broken);
+            self.create_fire(&broken, Some(source.uid));
         }
         let silent = matches!(&source.kind, KindPublic::Mob(mob) if mob.silent);
         self.push_effect(Effect::Explode {
@@ -733,7 +733,7 @@ impl World<'_> {
             &damage,
         );
         if fire {
-            self.create_fire(&broken);
+            self.create_fire(&broken, None);
         }
         self.push_effect(Effect::Explode {
             center,
@@ -910,8 +910,10 @@ impl World<'_> {
     }
 
     /// `ServerExplosion.createFire`：每个被炸的格 1/3 概率，格子是空气且下方是完整渲染
-    /// 方块时就放火。
-    fn create_fire(&mut self, broken: &[BlockPos]) {
+    /// 方块时就放火。点火被拒绝的格跳过，随机数照取。
+    ///
+    /// `ServerExplosion.createFire`; a refused ignition skips that cell with the same draws.
+    fn create_fire(&mut self, broken: &[BlockPos], source: Option<EntityUid>) {
         for pos in broken {
             if self.random().next_int(3) != 0 {
                 continue;
@@ -922,7 +924,16 @@ impl World<'_> {
             if !self.block_state(pos.below()).is_solid_render() {
                 continue;
             }
-            self.set_block_and_update(*pos, BlockState(blocks::FIRE));
+            let fire = BlockState(blocks::FIRE);
+            if self.vetoes_ignition(
+                source,
+                *pos,
+                fire,
+                crate::block_hooks::IgniteCause::Explosion,
+            ) {
+                continue;
+            }
+            self.set_block_and_update(*pos, fire);
         }
     }
 
@@ -1050,7 +1061,16 @@ impl World<'_> {
             // `setBlockAndUpdate` 在 `wasExploded` 之前。容器的 `dropContents` 就在这一步取数。
             // `setBlockAndUpdate` runs before `wasExploded`. Container `dropContents` draws here.
             self.set_block_and_update(pos, BlockState::AIR);
-            if was_tnt {
+            // 点燃被拒绝时这格 TNT 已经炸没了，不生成点燃的 TNT。
+            // A refused prime leaves the blasted TNT gone without a primed entity.
+            if was_tnt
+                && !(self.block_game_rules().tnt_explodes
+                    && self.vetoes_prime(
+                        source.or(indirect_owner),
+                        pos,
+                        crate::block_hooks::PrimeCause::Explosion,
+                    ))
+            {
                 self.spawn_short_fuse_tnt_with_owner(pos, indirect.player);
             }
             // `BeehiveBlock.onExplosionHit`：`super.onExplosionHit` 之后激怒附近蜜蜂。刚放出的蜂

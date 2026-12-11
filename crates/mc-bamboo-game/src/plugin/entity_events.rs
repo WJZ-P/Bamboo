@@ -219,6 +219,8 @@ pub(crate) fn bind_borrowed_entities(
         (abi::SPONGE_ABSORB, block_hooks::SPONGE),
         (abi::CAULDRON_LEVEL_CHANGE, block_hooks::CAULDRON),
         (abi::BLOCK_TELEPORT, block_hooks::TELEPORT),
+        (abi::BLOCK_IGNITE, block_hooks::IGNITE_SOURCE),
+        (abi::TNT_PRIME, block_hooks::PRIME),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

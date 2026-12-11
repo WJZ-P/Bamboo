@@ -1021,6 +1021,38 @@ typedef struct BambooBlockTeleport {
     BambooBlockPos to;
     BambooHandle state;
 } BambooBlockTeleport;
+#define BAMBOO_BLOCK_IGNITE ((uint16_t)67)
+typedef struct BambooBlockIgnite {
+    BambooEventHeader header;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+    uint8_t cause;
+} BambooBlockIgnite;
+#define BAMBOO_IGNITE_LIGHTNING ((uint8_t)0)
+#define BAMBOO_IGNITE_EXPLOSION ((uint8_t)1)
+#define BAMBOO_IGNITE_FIREBALL ((uint8_t)2)
+#define BAMBOO_IGNITE_ENDER_CRYSTAL ((uint8_t)3)
+#define BAMBOO_IGNITE_FLINT_AND_STEEL ((uint8_t)4)
+#define BAMBOO_IGNITE_FIRE_CHARGE ((uint8_t)5)
+#define BAMBOO_IGNITE_DISPENSER ((uint8_t)6)
+#define BAMBOO_IGNITE_ARROW ((uint8_t)7)
+#define BAMBOO_TNT_PRIME ((uint16_t)68)
+typedef struct BambooTntPrime {
+    BambooEventHeader header;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t cause;
+} BambooTntPrime;
+#define BAMBOO_PRIME_FIRE ((uint8_t)0)
+#define BAMBOO_PRIME_REDSTONE ((uint8_t)1)
+#define BAMBOO_PRIME_PLAYER ((uint8_t)2)
+#define BAMBOO_PRIME_EXPLOSION ((uint8_t)3)
+#define BAMBOO_PRIME_PROJECTILE ((uint8_t)4)
+#define BAMBOO_PRIME_DISPENSER ((uint8_t)5)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

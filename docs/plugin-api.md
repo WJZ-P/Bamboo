@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉和海绵事件用），新增方块事件 51–66，见[世界发起的方块事件](#世界发起的方块事件)。
+1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉和海绵事件用），新增方块事件 51–68，见[世界发起的方块事件](#世界发起的方块事件)。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -149,6 +149,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 64 | `SpongeAbsorb` | 海绵吸水之前。宿主按官方的搜索先只读地算出要吸干的格放进格列表，监听器可以收窄 | 一格都不吸，海绵不变湿。收窄后只吸留下的格；吸掉一格会通知还干着的海绵，它会再搜一次、再发一次事件 |
 | 65 | `CauldronLevelChange` | 炼药锅变化之前（Paper 的 `CauldronLevelChangeEvent`）：桶舀和倒、水瓶装和倒、洗染色物品、旗帜和潜影盒、着火的实体进锅、雨雪和滴水石锥灌锅。`reason` 是 `CAULDRON_*` 之一，`entity` 是玩家或着火的实体，自然灌锅为零 | 炼药锅不变；玩家的交互算成功但物品不变 |
 | 66 | `BlockTeleport` | 龙蛋被点或被打、找到落点之后传送之前 | 这次不传送，也不再找别的落点 |
+| 67 | `BlockIgnite` | 蔓延以外的点火（Paper 的 `BlockIgniteEvent`）：闪电放火、爆炸放火 `createFire`、小火球落地、末影水晶脚下的火、玩家用打火石或火焰弹生火或点着营火和蜡烛、发射器里的打火石生火或点着营火蜡烛、着火的弹射物点着营火和蜡烛。`cause` 是 `IGNITE_*`，`entity` 是闪电、爆炸的直接来源、火球、末影水晶、玩家或弹射物的主人，发射器和无来源的方块爆炸为零 | 这一格不点。玩家的打火石、火焰弹返回失败，不出声、不扣物品；发射器走官方失败的路，不扣耐久，发失败音效；随机数照取 |
+| 68 | `TntPrime` | TNT 方块变成点燃的 TNT 之前（Paper 的 `TNTPrimeEvent`），只在 `tnt_explodes` 规则打开时分发。`cause` 是 `PRIME_*`：火烧到、红石信号、玩家用打火石或火焰弹、爆炸、着火的弹射物、发射器 | TNT 方块留着，不生成实体；玩家这一下返回失败、不扣物品；发射器走失败的路。例外是爆炸：TNT 已经被炸掉，拒绝时只是不生成点燃的 TNT。火烧到 TNT 时先问 `BlockBurn` 再问本事件 |
 
 这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家放置和破坏方块走玩家事件，不再触发这里的事件。
 
@@ -200,7 +202,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
-| 世界方块事件 51–66 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 世界方块事件 51–68 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。
@@ -395,7 +397,7 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 
 ## 行为对照
 
-`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含方块事件 51–66），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
+`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含方块事件 51–68），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
 
 ## 与初稿的偏离
 
