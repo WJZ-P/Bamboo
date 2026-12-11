@@ -13,6 +13,7 @@ pub struct Entries {
     pub parsed_command: abi::ParsedCommandFn,
     pub suggestion: abi::SuggestionFn,
     pub retired: abi::TaskFn,
+    pub permission: abi::PermissionProviderFn,
 }
 
 /// 可保存的宿主函数表副本，访问权限由调用时的线程决定。
@@ -52,6 +53,83 @@ pub(crate) fn bytes(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<Vec<u8
     }
 }
 impl Api {
+    /// 查询在线玩家的命名权限。 / Check an online player's named permission.
+    pub fn has_permission(self, player: Handle, node: &str) -> Result<bool, Status> {
+        let f = self.0.has_permission.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, abi::Str::borrowed(node), out) })
+            .map(|allowed: u8| allowed == 1)
+    }
+
+    /// 以 JSON 定义内联聊天与朗读装饰，保留签名正文。 / Define inline chat and narration decorations while retaining the signed body.
+    pub fn decorate_chat_inline(
+        self,
+        definition_json: &str,
+        sender_json: Option<&str>,
+        target_json: Option<&str>,
+    ) -> Result<(), Status> {
+        let f = self.0.chat_decorate_inline.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                abi::Str::borrowed(definition_json),
+                abi::Str::borrowed(sender_json.unwrap_or("")),
+                abi::Str::borrowed(target_json.unwrap_or("")),
+            )
+        })
+    }
+
+    /// 给一名玩家设置列表页眉页脚。组件使用 JSON，None 清除对应位置。
+    /// Set one player's tab header and footer as JSON components. None clears a component.
+    pub fn set_tab_header_footer(
+        self,
+        player: Handle,
+        header: Option<&str>,
+        footer: Option<&str>,
+    ) -> Result<(), Status> {
+        let f = self.0.tab_header_footer.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                player,
+                abi::Str::borrowed(header.unwrap_or("")),
+                abi::Str::borrowed(footer.unwrap_or("")),
+            )
+        })
+    }
+
+    /// 向在线玩家更新一名玩家的列表显示名。 / Update a player's tab display name for all viewers.
+    pub fn set_tab_display_name(self, player: Handle, name: Option<&str>) -> Result<(), Status> {
+        let f = self.0.tab_display_name.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, abi::Str::borrowed(name.unwrap_or(""))) })
+    }
+
+    /// 取消当前聊天并向其受众重发一条系统消息。 / Cancel this chat and resend a system message to its audience.
+    pub fn replace_chat(self, content: &str) -> Result<(), Status> {
+        let f = self.0.chat_replace.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(abi::Str::borrowed(content), 0) })
+    }
+
+    /// 用 JSON 文本组件替换当前聊天。 / Replace this chat with a JSON component.
+    pub fn replace_chat_json(self, content: &str) -> Result<(), Status> {
+        let f = self.0.chat_replace.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(abi::Str::borrowed(content), 1) })
+    }
+
+    /// 保留正文和签名，使用已同步的聊天类型与可选显示组件。 / Decorate this chat without changing its body or signature.
+    pub fn decorate_chat(
+        self,
+        chat_type: &str,
+        sender_json: Option<&str>,
+        target_json: Option<&str>,
+    ) -> Result<(), Status> {
+        let f = self.0.chat_decorate.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                abi::Str::borrowed(chat_type),
+                abi::Str::borrowed(sender_json.unwrap_or_default()),
+                abi::Str::borrowed(target_json.unwrap_or_default()),
+            )
+        })
+    }
+
     /// 主控借到整个世界时执行。 / Run on the master with the whole world borrowed.
     pub fn run_exclusive(self, delay: u32, user: u64) -> Result<(), Status> {
         let f = self.0.run_exclusive.ok_or(Status::TOO_OLD)?;

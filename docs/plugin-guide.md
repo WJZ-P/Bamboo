@@ -82,3 +82,9 @@ rg -F 'plugin::my_greeter: greeter enabled' target/agent-tmp/guide-server/logs/l
 服务端启动时读取 zip 的根清单，要求 zip 文件名与 `id` 一致。清单大小上限为 1 MiB。服务端只解出当前目标的库，目标缺失时会在日志中写出所需的三元组。库缓存位于服务端目录的 `.plugin-cache/`，以 zip 内容的 SHA-256 和目标三元组区分。重复启动时会核对缓存库的长度与 CRC，校验通过便直接复用。服务端停止后可清理缓存，下一次启动会重新生成。
 
 zip 插件的配置和数据放在 `plugins/<id>/`，替换 zip 时继续使用同一目录。该目录可以只放配置和数据。如果 zip 和散装目录里的清单声明同一个 `id`，服务端会报重复并跳过两份插件。修改清单或替换动态库后重启服务端。
+
+## 全局接口示例
+
+`presentation` 用 `totalKillCount` 显示侧栏击杀数，根据在线人数更新 Tab 页眉，并给执行 `/countdown` 的玩家显示五秒 Boss 栏。构建 `presentation` 示例并把清单和动态库放入同名插件目录。[示例目录](../tools/mc-bamboo-plugin-example/examples/presentation)
+
+`permissions` 从插件目录的 `config.toml` 读取玩家到节点的映射。在 `[players]` 下为每位玩家列出允许的节点。运行时所有在线玩家的命名权限查询由该提供者回答。[示例配置](../tools/mc-bamboo-plugin-example/examples/permissions/config.toml)

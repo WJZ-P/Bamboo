@@ -92,6 +92,7 @@ pub(super) fn subject_event<E: Event>(
         local: Some(&local.bridge),
         access: Access::Subject(player),
         now,
+        chat: None,
         effects: Vec::new(),
     };
     unsafe {

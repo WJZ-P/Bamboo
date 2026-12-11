@@ -40,7 +40,7 @@ impl Call<'_, '_> {
         match &mut self.access {
             Access::Island(r) => Ok(r),
             Access::World(world) => Ok(world.here_mut()),
-            Access::Global => Err(Status::NOT_OWNED),
+            Access::Global(_) => Err(Status::NOT_OWNED),
             _ => Err(Status::UNAVAILABLE),
         }
     }
@@ -60,7 +60,7 @@ impl Call<'_, '_> {
                 owned(region, id)?;
                 Ok((region, id))
             }
-            Access::Global => Err(Status::NOT_OWNED),
+            Access::Global(_) => Err(Status::NOT_OWNED),
             _ => Err(Status::UNAVAILABLE),
         }
     }

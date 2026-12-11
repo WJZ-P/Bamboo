@@ -97,6 +97,62 @@ impl TicketChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 查询在线玩家的权限。 / Check a player's permission.
+    fn has_permission(&self, _: Handle, _: &str) -> Result<bool, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+
+    /// 装饰当前聊天，使用内联聊天类型。 / Decorate this chat with an inline type.
+    fn chat_decorate_inline(&mut self, _: &str, _: &str, _: &str) -> Status {
+        Status::UNAVAILABLE
+    }
+
+    /// 读自有 Boss 栏。 / Read an owned boss bar.
+    fn boss_bar_read(&self, _: usize, _: &str) -> Result<String, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 提交自有 Boss 栏改动。 / Submit a change to an owned boss bar.
+    fn boss_bar_write(
+        &mut self,
+        _: usize,
+        _: u8,
+        _: &str,
+        _: u32,
+        _: Handle,
+        _: &str,
+    ) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+
+    /// 设置列表页眉页脚。 / Set tab header and footer.
+    fn tab_header_footer(&mut self, _: Handle, _: &str, _: &str) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置列表显示名。 / Set tab display name.
+    fn tab_display_name(&mut self, _: Handle, _: &str) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+
+    /// 读计分板快照。 / Read the scoreboard snapshot.
+    fn scoreboard_read(&self, _: u8, _: &str, _: &str, _: u8) -> Result<String, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 将计分板写入交给主控。 / Submit a scoreboard write to the master.
+    fn scoreboard_write(&mut self, _: u8, _: &str, _: &str, _: i32, _: &str) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+
+    /// 请求替换当前聊天。 / Request a replacement for the current chat message.
+    fn chat_replace(&mut self, _: &str, _: bool) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 请求当前聊天的装饰。 / Request a decoration for the current chat message.
+    fn chat_decorate(&mut self, _: &str, _: &str, _: &str) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 在当前监听器返回后提交或撤销聊天修改。 / Commit or discard chat edits after a listener returns.
+    fn finish_chat_listener(&mut self, _: bool, _: &mut u16) {}
+
     /// 提交插件票操作。 / Submit a plugin ticket change.
     fn chunk_ticket(&mut self, _: TicketChange) -> Status {
         Status::UNAVAILABLE
@@ -430,7 +486,8 @@ const TASK: usize = SUGGESTION + 1;
 const RETIRED: usize = TASK + 1;
 const ENABLE: usize = RETIRED + 1;
 const DISABLE: usize = ENABLE + 1;
-pub(super) const CALLBACK_COUNT: usize = DISABLE + 1;
+const PERMISSION: usize = DISABLE + 1;
+pub(super) const CALLBACK_COUNT: usize = PERMISSION + 1;
 const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
@@ -485,6 +542,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "retired",
     "on_enable",
     "on_disable",
+    "permission",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
     p.active
@@ -494,6 +552,53 @@ pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
         .map(|(_, name)| name)
 }
 impl HookTable {
+    /// 权限提供者注册后，所有在线玩家查询由它回答。 / The registered provider answers all player queries.
+    pub fn allows(
+        &self,
+        player: Handle,
+        uuid: abi::Uuid,
+        name: &str,
+        level: u8,
+        key: &str,
+    ) -> bool {
+        let subject = abi::PermissionSubject {
+            player,
+            uuid,
+            name: abi::Str::borrowed(name),
+            level,
+        };
+        let Some(provider) = &self.provider else {
+            return self
+                .permission_level(key)
+                .is_some_and(|level| subject.level >= level);
+        };
+        let mut answer = 0;
+        let status = self.callback(provider.owner, PERMISSION, &mut (), None, || unsafe {
+            (provider.call)(
+                &subject,
+                abi::Str::borrowed(key),
+                provider.user,
+                &mut answer,
+            )
+        });
+        status == Status::OK && answer == 1
+    }
+
+    /// 缺省的最低 OP 等级。 / The registered default OP level.
+    pub fn permission_level(&self, key: &str) -> Option<u8> {
+        self.permissions.get(key).copied()
+    }
+
+    /// 是否需要为插件发布权限名单。 / Whether plugins need an online permission roster.
+    pub fn has_permissions(&self) -> bool {
+        !self.permissions.is_empty()
+            || self.provider.is_some()
+            || self
+                .trees
+                .iter()
+                .any(|tree| tree.nodes.iter().any(|node| node.permission.is_some()))
+    }
+
     fn callback(
         &self,
         index: usize,
@@ -555,6 +660,33 @@ impl HookTable {
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
     ) -> Status {
+        unsafe { self.dispatch_with(event, ctx, lease, |_, _, _| {}) }
+    }
+
+    /// 聊天额外提交由本次监听器提出的替换或装饰。 / Commit replacement or decoration requested by each chat listener.
+    ///
+    /// # Safety
+    /// 正文视图在分发期间有效。 / The body view must remain valid for dispatch.
+    pub unsafe fn dispatch_chat(
+        &self,
+        event: &mut abi::PlayerChat,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+    ) -> Status {
+        unsafe {
+            self.dispatch_with(event, ctx, lease, |ctx, accept, flags| {
+                ctx.finish_chat_listener(accept, flags);
+            })
+        }
+    }
+
+    unsafe fn dispatch_with<E: Event>(
+        &self,
+        event: &mut E,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+        mut finish: impl FnMut(&mut dyn Context, bool, &mut u16),
+    ) -> Status {
         let kind = E::KIND;
         let mut flags = event.header().flags;
         for listener in self.listeners_for(kind) {
@@ -582,9 +714,11 @@ impl HookTable {
                     "ignored cancellation of forced dismount"
                 );
             }
-            if status == Status::OK && event.can_cancel() && listener.priority != abi::MONITOR {
+            let accept = status == Status::OK && listener.priority != abi::MONITOR;
+            if accept && event.can_cancel() {
                 flags = copy.header().flags & abi::CANCELLED;
             }
+            finish(ctx, accept, &mut flags);
         }
         event.header().flags = flags;
         #[cfg(feature = "test-observer")]
@@ -834,6 +968,26 @@ pub(super) unsafe extern "C" fn message(p: Handle, s: abi::Str, json: u8) -> Sta
         Some(s) if json <= 1 => c.message(p, s, json == 1),
         _ => Status::INVALID,
     })
+}
+pub(super) unsafe extern "C" fn chat_replace(content: abi::Str, json: u8) -> Status {
+    context(|ctx, _| match unsafe { content.as_str() } {
+        Some(content) if json <= 1 => ctx.chat_replace(content, json == 1),
+        _ => Status::INVALID,
+    })
+}
+pub(super) unsafe extern "C" fn chat_decorate(
+    chat_type: abi::Str,
+    sender: abi::Str,
+    target: abi::Str,
+) -> Status {
+    context(
+        |ctx, _| match unsafe { (chat_type.as_str(), sender.as_str(), target.as_str()) } {
+            (Some(chat_type), Some(sender), Some(target)) => {
+                ctx.chat_decorate(chat_type, sender, target)
+            }
+            _ => Status::INVALID,
+        },
+    )
 }
 pub(super) unsafe extern "C" fn read_block(d: Handle, p: abi::BlockPos, o: *mut Handle) -> Status {
     context(|c, _| unsafe { output(o, c.read_block(d, p)) })
@@ -1269,4 +1423,123 @@ pub(super) extern "C" fn release_chunk_ticket(ticket: Handle) -> Status {
 
 pub(super) unsafe extern "C" fn world_stats(out: *mut abi::WorldStats) -> Status {
     context(|ctx, _| unsafe { output(out, ctx.world_stats()) })
+}
+
+pub(super) unsafe extern "C" fn scoreboard_read(
+    query: u8,
+    id: abi::Str,
+    argument: abi::Str,
+    slot: u8,
+    out: *mut abi::TextBuffer,
+) -> Status {
+    context(|ctx, _| match unsafe { (id.as_str(), argument.as_str()) } {
+        (Some(id), Some(argument)) => {
+            let value = ctx.scoreboard_read(query, id, argument, slot);
+            unsafe { text(out, value.as_deref().map_err(|status| *status)) }
+        }
+        _ => Status::INVALID,
+    })
+}
+
+pub(super) unsafe extern "C" fn scoreboard_write(
+    operation: u8,
+    id: abi::Str,
+    argument: abi::Str,
+    number: i32,
+    component: abi::Str,
+) -> Status {
+    context(
+        |ctx, _| match unsafe { (id.as_str(), argument.as_str(), component.as_str()) } {
+            (Some(id), Some(argument), Some(component)) => ctx
+                .scoreboard_write(operation, id, argument, number, component)
+                .err()
+                .unwrap_or(Status::OK),
+            _ => Status::INVALID,
+        },
+    )
+}
+
+pub(super) unsafe extern "C" fn tab_header_footer(
+    player: Handle,
+    header: abi::Str,
+    footer: abi::Str,
+) -> Status {
+    context(
+        |ctx, _| match unsafe { (header.as_str(), footer.as_str()) } {
+            (Some(header), Some(footer)) => ctx
+                .tab_header_footer(player, header, footer)
+                .err()
+                .unwrap_or(Status::OK),
+            _ => Status::INVALID,
+        },
+    )
+}
+
+pub(super) unsafe extern "C" fn tab_display_name(player: Handle, name: abi::Str) -> Status {
+    context(|ctx, _| match unsafe { name.as_str() } {
+        Some(name) => ctx
+            .tab_display_name(player, name)
+            .err()
+            .unwrap_or(Status::OK),
+        None => Status::INVALID,
+    })
+}
+
+pub(super) unsafe extern "C" fn boss_bar_read(id: abi::Str, out: *mut abi::TextBuffer) -> Status {
+    context(|ctx, owner| match unsafe { id.as_str() } {
+        Some(id) => {
+            let value = ctx.boss_bar_read(owner, id);
+            unsafe { text(out, value.as_deref().map_err(|status| *status)) }
+        }
+        None => Status::INVALID,
+    })
+}
+
+pub(super) unsafe extern "C" fn boss_bar_write(
+    operation: u8,
+    id: abi::Str,
+    value: u32,
+    player: Handle,
+    title: abi::Str,
+) -> Status {
+    context(
+        |ctx, owner| match unsafe { (id.as_str(), title.as_str()) } {
+            (Some(id), Some(title)) => ctx
+                .boss_bar_write(owner, operation, id, value, player, title)
+                .err()
+                .unwrap_or(Status::OK),
+            _ => Status::INVALID,
+        },
+    )
+}
+
+pub(super) unsafe extern "C" fn chat_decorate_inline(
+    definition: abi::Str,
+    sender: abi::Str,
+    target: abi::Str,
+) -> Status {
+    context(
+        |ctx, _| match unsafe { (definition.as_str(), sender.as_str(), target.as_str()) } {
+            (Some(definition), Some(sender), Some(target)) => {
+                ctx.chat_decorate_inline(definition, sender, target)
+            }
+            _ => Status::INVALID,
+        },
+    )
+}
+
+pub(super) unsafe extern "C" fn has_permission(
+    player: Handle,
+    node: abi::Str,
+    out: *mut u8,
+) -> Status {
+    context(|ctx, _| {
+        let Some(node) = (unsafe { node.as_str() }) else {
+            return Status::INVALID;
+        };
+        if !super::valid_permission_key(node) {
+            return Status::INVALID;
+        }
+        unsafe { output(out, ctx.has_permission(player, node).map(u8::from)) }
+    })
 }

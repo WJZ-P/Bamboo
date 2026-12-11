@@ -16,7 +16,7 @@ impl Call<'_, '_> {
         match &mut self.access {
             Access::World(world) => world.region_mut(dim).ok_or(Status::NOT_OWNED),
             Access::Island(region) if region.dim == dim => Ok(region),
-            Access::Island(_) | Access::Global => Err(Status::NOT_OWNED),
+            Access::Island(_) | Access::Global(_) => Err(Status::NOT_OWNED),
             _ => Err(Status::UNAVAILABLE),
         }
     }

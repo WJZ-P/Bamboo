@@ -25,7 +25,7 @@ use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::{
-    command::{CommandFn, CommandWorld, feedback},
+    command::{CommandFn, CommandWorld, apply_global_action, feedback},
     global::Global,
     inbound::PlayerId,
     region::Region,
@@ -45,6 +45,22 @@ pub(crate) enum GlobalEffect {
         reason: mc_bamboo_protocol::text::Component,
     },
     PluginTicket(mc_bamboo_plugin::TicketChange),
+    PluginScoreboard(crate::scoreboard::plugin_api::Change),
+    PluginBoss {
+        owner: usize,
+        id: String,
+        change: crate::scoreboard::boss::Change,
+        player: Option<PlayerId>,
+    },
+    PluginTabHeader {
+        player: PlayerId,
+        header: mc_bamboo_protocol::text::Component,
+        footer: mc_bamboo_protocol::text::Component,
+    },
+    PluginTabName {
+        player: PlayerId,
+        name: Option<mc_bamboo_protocol::text::Component>,
+    },
     PluginTask {
         at: i64,
         task: mc_bamboo_plugin::Scheduled,
@@ -483,6 +499,49 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::PluginTicket(change) => global.plugin_ticket_changes.push(change),
+        GlobalEffect::PluginTabHeader {
+            player,
+            header,
+            footer,
+        } => {
+            region.links.send(
+                player,
+                &mc_bamboo_protocol::packet::play::TabList {
+                    header: &header,
+                    footer: &footer,
+                },
+            );
+        }
+        GlobalEffect::PluginTabName { player, name } => {
+            if let Some(frames) = global.set_tab_name(player, name) {
+                region.links.broadcast(&frames);
+            }
+        }
+        GlobalEffect::PluginBoss {
+            owner,
+            id,
+            change,
+            player,
+        } => {
+            if global.plugin_session.as_ref().is_none_or(|session| {
+                session
+                    .hooks
+                    .plugins()
+                    .get(owner)
+                    .is_some_and(|plugin| !plugin.disabled())
+            }) {
+                let viewer = player.and_then(|id| global.roster_uuid(id).map(|uuid| (id, uuid)));
+                global
+                    .boss_bars_mut()
+                    .edit(owner, id, change, viewer, region);
+                region.global.plugin_boss_bars = global.boss_bars().plugin_snapshot();
+            }
+        }
+        GlobalEffect::PluginScoreboard(change) => {
+            change.apply(global.scoreboard_mut(), region);
+            global.publish_team_waypoints(region);
+            global.refresh_shared(region);
+        }
         GlobalEffect::RunMinecartCommand(activation) => {
             crate::minecart_command::perform(global, region, activation);
         }
@@ -492,7 +551,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             parsed,
             action,
         } => {
-            match action(global, region, source, &parsed) {
+            match apply_global_action(action, global, region, source, &parsed) {
                 Ok(()) if parsed.chain.is_empty() => {
                     crate::base_command_block::record_success(source)
                 }
@@ -516,8 +575,11 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             // Run in the dimension the source was queued in (`/execute in … run <global
             // command>`).
             let dim = bound.source.dim.unwrap_or(region.current());
-            let ran = bound
-                .enter(|| region.with_dim(dim, |region| action(global, region, bound.id, parsed)));
+            let ran = bound.enter(|| {
+                region.with_dim(dim, |region| {
+                    apply_global_action(action, global, region, bound.id, parsed)
+                })
+            });
             let success = match ran {
                 Ok(()) => true,
                 Err(failure) => {

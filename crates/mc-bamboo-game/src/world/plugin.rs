@@ -1,5 +1,5 @@
 use super::*;
-use crate::plugin::{Call, IslandPlugins, Session};
+use crate::plugin::{Call, GlobalSnapshot, IslandPlugins, Session};
 use mc_bamboo_plugin::{Scheduled, Target};
 use std::collections::BTreeMap;
 type Due = Vec<((i64, u64), Scheduled)>;
@@ -39,6 +39,10 @@ impl World {
         if let Some(r) = self.islands.blueprint_region_mut() {
             install(r);
         }
+        self.master.global.plugin_session = Some(session.clone());
+        if session.hooks.has_permissions() {
+            self.master.global.install_permission_view();
+        }
         self.with_global_plugin(|ctx| session.hooks.enable_with(ctx));
         self.plugin_suggestions = (public_commands
             && session
@@ -47,7 +51,6 @@ impl World {
                 .iter()
                 .any(|tree| tree.nodes.iter().any(|node| node.suggest.is_some())))
         .then(Default::default);
-        self.master.global.plugin_session = Some(session.clone());
         self.plugins = Some(session);
     }
 
@@ -97,7 +100,10 @@ impl World {
     }
 
     pub(super) fn with_global_plugin(&mut self, work: impl FnOnce(&mut Call<'_, '_>)) {
-        let mut ctx = Call::global(self.master.global.time().0);
+        let mut ctx = Call::global(
+            self.master.global.time().0,
+            GlobalSnapshot::from_global(&self.master.global),
+        );
         work(&mut ctx);
         self.apply_plugin_effects(ctx.effects);
     }
@@ -112,6 +118,16 @@ impl World {
             match effect {
                 GlobalEffect::PluginTicket(change) => {
                     self.master.global.plugin_ticket_changes.push(change)
+                }
+                GlobalEffect::PluginScoreboard(_)
+                | GlobalEffect::PluginBoss { .. }
+                | GlobalEffect::PluginTabHeader { .. }
+                | GlobalEffect::PluginTabName { .. } => {
+                    self.run_or_hold(Box::new(move |world| {
+                        if let Some(home) = world.islands.template() {
+                            world.land_effects(home, Borrow::All, vec![effect]);
+                        }
+                    }));
                 }
                 GlobalEffect::PluginTask { at, task } => {
                     self.master.global.plugin_timers.insert(at, task)
@@ -170,7 +186,7 @@ impl World {
                 self.run_or_hold(Box::new(move |world| world.run_exclusive_plugin_task(task)));
                 false
             } else if matches!(task.target, Target::Global | Target::Retired) {
-                let mut ctx = Call::global(now);
+                let mut ctx = Call::global(now, GlobalSnapshot::from_global(&self.master.global));
                 session.hooks.task(
                     *task,
                     0,
@@ -350,6 +366,26 @@ pub(super) struct Tickets {
 }
 
 impl World {
+    /// 停用时移除插件拥有的所有 Boss 栏。 / Remove all boss bars owned by disabled plugins.
+    pub(super) fn purge_plugin_boss_bars(&mut self, shutdown: bool) {
+        let Some(session) = &self.plugins else { return };
+        let frames = self.master.global.boss_bars_mut().purge(|owner| {
+            shutdown
+                || session
+                    .hooks
+                    .plugins()
+                    .get(owner)
+                    .is_none_or(|plugin| plugin.disabled())
+        });
+        for (viewers, frame) in frames {
+            self.route_plugin_delivery(Arc::new(move |region| {
+                for &viewer in &viewers {
+                    region.links.send_frames(viewer, &frame);
+                }
+            }));
+        }
+    }
+
     pub(super) fn consume_plugin_tickets(&mut self, shutdown: bool) {
         use mc_bamboo_plugin::TicketChange;
         let changes = std::mem::take(&mut self.master.global.plugin_ticket_changes);
@@ -423,3 +459,23 @@ mod phase3_tests;
 #[cfg(test)]
 #[path = "plugin/entity_action_tests.rs"]
 mod entity_action_tests;
+
+#[cfg(test)]
+#[path = "plugin/chat_tests.rs"]
+mod chat_tests;
+
+#[cfg(test)]
+#[path = "plugin/scoreboard_tests.rs"]
+mod scoreboard_tests;
+
+#[cfg(test)]
+#[path = "plugin/tab_tests.rs"]
+mod tab_tests;
+
+#[cfg(test)]
+#[path = "plugin/boss_tests.rs"]
+mod boss_tests;
+
+#[cfg(test)]
+#[path = "plugin/permission_tests.rs"]
+mod permission_tests;

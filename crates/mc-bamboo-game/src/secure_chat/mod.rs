@@ -22,7 +22,9 @@ use sha2::Sha256;
 
 pub(crate) use chain::SignedMessage;
 pub(crate) use chain::now_millis;
-pub(crate) use deliver::{broadcast_signed, send_signed_to};
+#[cfg(test)]
+pub(crate) use chain::sign_chat_for_test;
+pub(crate) use deliver::{broadcast_inline, broadcast_signed, send_signed_to};
 pub(crate) use session::{
     PlayerChat, SessionUpdate, accept_chat, apply_last_seen, collect_arguments, collect_command,
     on_ack, on_session, take_argument,

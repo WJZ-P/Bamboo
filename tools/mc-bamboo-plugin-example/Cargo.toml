@@ -38,3 +38,13 @@ crate-type = ["cdylib"]
 name = "activity"
 path = "examples/activity/plugin.rs"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "presentation"
+path = "examples/presentation/plugin.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "permissions"
+path = "examples/permissions/plugin.rs"
+crate-type = ["cdylib"]

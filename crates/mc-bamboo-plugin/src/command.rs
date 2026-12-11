@@ -23,6 +23,8 @@ pub struct CommandNode {
     pub kind: u8,
     /// 最低权限等级。 / Minimum permission level.
     pub level: u8,
+    /// 权限节点，与 OP 等级二选一。 / Named permission in place of an OP level.
+    pub permission: Option<String>,
     /// 选择器标志。 / Selector flags.
     pub flags: u8,
     /// 下限。 / Lower bound.
@@ -161,6 +163,27 @@ pub(super) unsafe extern "C" fn register_tree(
     nodes: *const abi::CommandTreeNode,
     count: usize,
 ) -> Status {
+    unsafe { register_tree_impl(scope, nodes, std::ptr::null(), count) }
+}
+
+pub(super) unsafe extern "C" fn register_permission_tree(
+    scope: u8,
+    nodes: *const abi::CommandTreeNode,
+    permissions: *const abi::Str,
+    count: usize,
+) -> Status {
+    if permissions.is_null() {
+        return Status::INVALID;
+    }
+    unsafe { register_tree_impl(scope, nodes, permissions, count) }
+}
+
+unsafe fn register_tree_impl(
+    scope: u8,
+    nodes: *const abi::CommandTreeNode,
+    permissions: *const abi::Str,
+    count: usize,
+) -> Status {
     CURRENT.with_borrow_mut(|frame| {
         let Some(frame) = frame else {
             return Status::NO_CONTEXT;
@@ -169,9 +192,25 @@ pub(super) unsafe extern "C" fn register_tree(
             return Status::INVALID;
         }
         let nodes = unsafe { std::slice::from_raw_parts(nodes, count) };
-        let Some(nodes) = validate(nodes) else {
+        let Some(mut nodes) = validate(nodes) else {
             return Status::INVALID;
         };
+        if !permissions.is_null() {
+            for (entry, key) in nodes
+                .iter_mut()
+                .zip(unsafe { std::slice::from_raw_parts(permissions, count) })
+            {
+                let Some(key) = (unsafe { key.as_str() }) else {
+                    return Status::INVALID;
+                };
+                if !key.is_empty() {
+                    if entry.level != 0 || !super::valid_permission_key(key) {
+                        return Status::INVALID;
+                    }
+                    entry.permission = Some(key.to_owned());
+                }
+            }
+        }
         let name = &nodes[0].name;
         if frame.commands.iter().any(|command| &command.name == name)
             || frame.trees.iter().any(|tree| &tree.nodes[0].name == name)
@@ -221,6 +260,7 @@ fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
             name: name.to_owned(),
             kind: node.kind,
             level: node.level,
+            permission: None,
             flags: node.flags,
             min: node.min,
             max: node.max,

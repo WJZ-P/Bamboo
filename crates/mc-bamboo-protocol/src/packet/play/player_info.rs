@@ -103,6 +103,24 @@ impl ClientboundPacket for PlayerInfoUpdate<'_> {
     }
 }
 
+/// 某名客户端上的 Tab 页眉和页脚。 / Tab header and footer on one client.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabList<'a> {
+    /// 页眉，空组件清除。 / Header, cleared by an empty component.
+    pub header: &'a Component,
+    /// 页脚，空组件清除。 / Footer, cleared by an empty component.
+    pub footer: &'a Component,
+}
+
+impl ClientboundPacket for TabList<'_> {
+    const ID: i32 = clientbound::TAB_LIST;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        self.header.write(out);
+        self.footer.write(out);
+    }
+}
+
 /// 把玩家从 Tab 列表移除。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerInfoRemove<'a> {

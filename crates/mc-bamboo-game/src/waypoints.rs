@@ -970,6 +970,62 @@ fn beacon_of(player: &Player, scoreboard: &Scoreboard, teams: bool, transmit_ran
     }
 }
 
+/// 队伍变更后重建在线成员的定位栏连接，包括图标未变的连接。
+/// Remake online members' locator connections on team changes, even with the same icon.
+pub(crate) fn remake_team_member(region: &mut Region, scoreboard: &Scoreboard, name: &str) {
+    if region.links.muted() || !region.global.rules.bool(gamerules::LOCATOR_BAR) {
+        return;
+    }
+    let Some(player) = region
+        .players
+        .values_mut()
+        .find(|player| player.name.eq_ignore_ascii_case(name))
+    else {
+        return;
+    };
+    let id = player.id;
+    let beacon = beacon_of(
+        player,
+        scoreboard,
+        scoreboard.team_count() != 0,
+        player_ranges(player).0.value,
+    );
+    player.waypoints.reported = Some(beacon.clone());
+    region.team_waypoints.push(Report {
+        id: id.0,
+        beacon: Some(beacon.clone()),
+        loud: true,
+        registration: None,
+        label: None,
+    });
+    remake_member_connections(region, id, &beacon);
+    region
+        .links
+        .fan_out_ordered(|| Arc::new(move |r| remake_member_connections(r, id, &beacon)));
+}
+
+fn remake_member_connections(region: &mut Region, id: PlayerId, beacon: &Beacon) {
+    let mut out = Out::new(&mut region.links);
+    for player in region
+        .players
+        .values_mut()
+        .filter(|p| p.id != id && p.dim == beacon.dim)
+    {
+        let receiver = Receiver::of(player);
+        let connection = (beacon.ready && receiver.receiving())
+            .then(|| make(beacon, &receiver))
+            .flatten();
+        let step = connection.map_or(Step::Untrack, Step::Track);
+        apply(
+            &mut player.waypoints.connections,
+            &mut out,
+            player.id,
+            id.0,
+            step,
+        );
+    }
+}
+
 fn mob_icon(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Icon {
     mob.passthrough
         .iter()

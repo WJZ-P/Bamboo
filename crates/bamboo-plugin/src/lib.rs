@@ -1,12 +1,14 @@
 //! 原生插件的登记与生命周期。/ Native plugin registration and lifecycle.
 //! 监听实体生成、移除、受伤或死亡时，持岛线程按实体线程数 0 执行整个实体阶段，各岛仍可并行。即使监听器只读，世界随机序列、随后方块随机刻和实体存档值也跟随精确驱动。只关心玩家打实体时，登记 PlayerAttackEntity 可保留配置的实体并行度。
 //! Spawn, remove, hurt and death subscriptions select precise island-thread entity ticks, including their world random stream. Islands can still run concurrently. PlayerAttackEntity preserves entity parallelism.
+mod boss_bar;
 mod context;
 mod island_local;
 mod persistent;
 pub use abi::DataTarget;
 pub use abi::Status;
 mod command;
+pub use boss_bar::{BossBar, BossBarEdit};
 pub use command::{
     ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
 };
@@ -31,8 +33,25 @@ impl Logger {
     }
 }
 
+/// 本次权限查询的玩家资料。 / Player facts for a permission query.
+pub struct PermissionPlayer<'a> {
+    /// 在线连接句柄。 / Online player handle.
+    pub player: abi::Handle,
+    /// 持久 UUID。 / Persistent UUID.
+    pub uuid: abi::Uuid,
+    /// 玩家名。 / Player name.
+    pub name: &'a str,
+    /// OP 等级。 / OP level.
+    pub level: u8,
+}
+
 /// 插件自己的状态必须能由多个岛同时访问。 / State must support concurrent island callbacks.
 pub trait Plugin: Send + Sync + Sized + 'static {
+    /// 权限提供者回答一次玩家节点检查。 / Answer one named permission query as the provider.
+    fn on_permission(&self, _: PermissionPlayer<'_>, _: &str, _: u64) -> Result<bool, Status> {
+        Ok(false)
+    }
+
     /// 读取配置并登记监听器。 / Read configuration and register listeners.
     fn on_load(registrar: &Registrar) -> Result<Self, Status>;
     /// 世界就绪，第一刻尚未开始。 / The world is ready, before the first tick.
@@ -182,6 +201,44 @@ impl Registrar {
             )
         };
         if s == Status::OK { Ok(()) } else { Err(s) }
+    }
+
+    /// 登记命名节点的缺省最低 OP 等级。 / Register a named node's default minimum OP level.
+    pub fn permission_node(&self, node: &str, level: u8) -> Result<(), Status> {
+        let f = self.api.0.permission_node.ok_or(Status::TOO_OLD)?;
+        context::result(unsafe { f(abi::Str::borrowed(node), level) })
+    }
+
+    /// 申请接管权限查询。较早的提供者已登记时返回 REFUSED。 / Become the provider, or get REFUSED if one was already registered.
+    pub fn permission_provider(&self, user: u64) -> Result<(), Status> {
+        let f = self.api.0.permission_provider.ok_or(Status::TOO_OLD)?;
+        context::result(unsafe { f(Some(self.api.1.permission), user) })
+    }
+
+    /// 按节点下标指定权限名，None 沿用该节点的 OP 等级。 / Assign named permissions by node index, with None using the OP level.
+    pub fn command_tree_with_permissions(
+        &self,
+        scope: CommandScope,
+        nodes: &[CommandNode<'_>],
+        permissions: &[Option<&str>],
+    ) -> Result<(), Status> {
+        if nodes.len() != permissions.len() {
+            return Err(Status::INVALID);
+        }
+        let f = self.api.0.permission_tree.ok_or(Status::TOO_OLD)?;
+        let nodes: Vec<_> = nodes.iter().map(|n| n.to_abi(self.api.1)).collect();
+        let permissions: Vec<_> = permissions
+            .iter()
+            .map(|key| abi::Str::borrowed(key.unwrap_or("")))
+            .collect();
+        context::result(unsafe {
+            f(
+                scope as u8,
+                nodes.as_ptr(),
+                permissions.as_ptr(),
+                nodes.len(),
+            )
+        })
     }
 
     /// 登记父节点在前的一棵命令树。 / Register one parent-first command tree.
@@ -355,7 +412,7 @@ macro_rules! export_plugin {
                 host: *const abi::HostTable,
                 info: *const abi::LoadInfo,
             ) -> abi::Status {
-                unsafe { INSTANCE.load(host, info,$crate::Entries{event,monitor,command,task,retired,parsed_command,suggestion}) }
+                unsafe { INSTANCE.load(host, info,$crate::Entries{event,monitor,command,task,retired,parsed_command,suggestion,permission}) }
             }
             unsafe extern "C" fn event(p:*mut abi::EventHeader,user:u64)->abi::Status{unsafe{INSTANCE.event(p,user,false)}}
             unsafe extern "C" fn monitor(p:*mut abi::EventHeader,user:u64)->abi::Status{unsafe{INSTANCE.event(p,user,true)}}
@@ -370,6 +427,20 @@ macro_rules! export_plugin {
                     let request=unsafe{$crate::SuggestionRequest::from_abi(r.as_ref().ok_or(abi::Status::INVALID)?)}?;
                     let mut out=unsafe{$crate::Suggestions::from_abi(add,output)};
                     <$plugin as $crate::Plugin>::on_suggestion(plugin,request,&mut out,user)
+                })
+            }
+            unsafe extern "C" fn permission(subject: *const abi::PermissionSubject, key: abi::Str, user: u64, out: *mut u8) -> abi::Status {
+                INSTANCE.callback(|plugin| {
+                    let subject = unsafe { subject.as_ref() }.ok_or(abi::Status::INVALID)?;
+                    let key = unsafe { key.as_str() }.ok_or(abi::Status::INVALID)?;
+                    let name = unsafe { subject.name.as_str() }.ok_or(abi::Status::INVALID)?;
+                    if out.is_null() { return Err(abi::Status::INVALID); }
+                    let player = $crate::PermissionPlayer {
+                        player: subject.player, uuid: subject.uuid, name, level: subject.level,
+                    };
+                    let answer = <$plugin as $crate::Plugin>::on_permission(plugin, player, key, user)?;
+                    unsafe { out.write(u8::from(answer)) };
+                    Ok(())
                 })
             }
             extern "C" fn task(p:abi::Handle,user:u64)->abi::Status{INSTANCE.callback(|plugin|<$plugin as $crate::Plugin>::on_task(plugin,p,user))}
@@ -462,3 +533,6 @@ mod tests {
         }
     }
 }
+
+mod scoreboard;
+pub use scoreboard::{Objective, ScoreboardEdit, Team};

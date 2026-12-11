@@ -8,6 +8,7 @@ use std::sync::{
 pub(crate) struct EntityBridge {
     session: Arc<Session>,
     now: AtomicI64,
+    global: Mutex<GlobalSnapshot>,
     lease: Mutex<Option<Arc<Lease>>>,
     effects: Mutex<Vec<GlobalEffect>>,
     pub(super) state: Mutex<super::island_state::IslandState>,
@@ -17,13 +18,23 @@ impl EntityBridge {
         Self {
             session,
             now: AtomicI64::new(0),
+            global: Mutex::default(),
             lease: Mutex::default(),
             effects: Mutex::default(),
             state: Mutex::default(),
         }
     }
-    pub(crate) fn set_tick(&self, now: i64) {
-        self.now.store(now, Ordering::Relaxed);
+    pub(super) fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub(crate) fn set_tick(&self, view: &crate::global::GlobalView) {
+        self.now.store(view.time.0, Ordering::Relaxed);
+        *self.global.lock().unwrap() = GlobalSnapshot::from_view(view);
+    }
+
+    pub(super) fn with_global<T>(&self, read: impl FnOnce(&GlobalSnapshot) -> T) -> T {
+        read(&self.global.lock().unwrap())
     }
     pub(crate) fn set_lease(&self, lease: Arc<Lease>) {
         *self.lease.lock().unwrap() = Some(lease);
@@ -77,6 +88,7 @@ impl EntityBridge {
             local: Some(owner),
             access: Access::Entity(subject),
             now: owner.now.load(Ordering::Relaxed),
+            chat: None,
             effects: Vec::new(),
         };
         unsafe {
@@ -123,7 +135,7 @@ pub(crate) fn bind_borrowed_entities(
             mask |= bit;
         }
     }
-    local.bridge.set_tick(r.global.time.0);
+    local.bridge.set_tick(&r.global);
     r.entities.hooks = if mask == 0 {
         EntityHooks::default()
     } else {

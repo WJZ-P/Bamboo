@@ -374,6 +374,7 @@ pub(crate) fn op(
         let level = global.properties.op_permission_level;
         global.admin.op_player(target.clone(), level);
         let level = global.admin.op(target.uuid).map_or(OP_LEVEL, |op| op.level);
+        global.set_roster_permission(target.uuid, level);
         apply_online_permission(region, target.uuid, level, true);
         feedback::success(
             region,
@@ -405,6 +406,7 @@ pub(crate) fn deop(
         if !global.admin.deop_player(target.uuid) {
             continue;
         }
+        global.set_roster_permission(target.uuid, 0);
         apply_online_permission(region, target.uuid, 0, false);
         feedback::success(
             region,

@@ -157,6 +157,18 @@ impl World {
         borrow: Borrow,
         effects: Vec<GlobalEffect>,
     ) {
+        if self.plugins.is_some()
+            && self.hybrid()
+            && !self.islands.all_parked()
+            && effects.iter().any(|effect| matches!(effect, GlobalEffect::PluginScoreboard(edit) if edit.needs_live_members()))
+        {
+            self.run_or_hold(Box::new(move |world| {
+                let Some(home) = world.islands.template() else { return };
+                let id = if world.islands.is_parked(id) { id } else { home };
+                world.land_effects(id, borrow, effects);
+            }));
+            return;
+        }
         let dim = dim_of(id);
         let across = effects.iter().any(|effect| {
             matches!(effect, GlobalEffect::Deferred { bound, .. }
