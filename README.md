@@ -2328,7 +2328,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   频率、冷却、共鸣，逐刻对拍覆盖激活 / 羊毛遮挡 / 冷却 / 校频过滤，加了两只感测体到发声点距离不同的
   投递顺序场景。幽匿尖啸体听感测体激活发出的 `sculk_sensor_tendrils_clicking`（源是玩家才响应），能警告
   玩家、置 `shrieking` 状态并给附近玩家黑暗；`WardenSpawnTracker` 的警告等级累积、200 刻冷却和 12000 刻
-  衰减已实现。玩家文件的 `warden_spawn_tracker` 能双向编解码，存档层目前保留读入的值，没有把尖啸体运行中的新警告等级写回玩家档。警告到 4 级时按 `SpawnUtil.trySpawnMob` 的 20 次取点（±5 水平、+6 抬升、
+  衰减已实现。玩家文件的 `warden_spawn_tracker` 双向编解码，存档时写回运行中的警告等级、冷却和距上次警告的刻数。警告到 4 级时按 `SpawnUtil.trySpawnMob` 的 20 次取点（±5 水平、+6 抬升、
   `ON_TOP_OF_COLLIDER` 找脚下完整顶面）召唤监守者；`checkSpawnRules` / `checkSpawnObstruction`
   （含 `noCollision` 生成盒）和生成后的环境音也照官方；没召唤成才播按等级的回复音。
   幽匿催发体是活的方块实体：`ENTITY_DIE` 游戏事件把死者的基础经验转成电荷，`bloom`
