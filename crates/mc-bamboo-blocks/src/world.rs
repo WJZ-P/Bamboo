@@ -117,20 +117,24 @@ const WORLD_BOUND: i32 = 30_000_000;
 const VALID_CHUNK_BOUND: i32 = 2_097_061;
 
 /// `ItemStack.causeUseVibration` 的组件判定：`use_effects` 存在且 `interact_vibrations` 为真。
+/// 空栈的 `getComponents` 是空表（空气的原型里也有 `use_effects`，但读不到），所以不发。
 ///
-/// The component check in `ItemStack.causeUseVibration`.
+/// The component check in `ItemStack.causeUseVibration`. An empty stack's `getComponents`
+/// is the empty map (air's prototype has `use_effects`, but it is never read), so nothing
+/// is emitted.
 pub fn use_vibrations(stack: &mc_bamboo_protocol::item::ItemStack) -> bool {
-    matches!(
-        mc_bamboo_protocol::components::defaults::resolve(
-            stack.item,
-            &stack.patch(),
-            mc_bamboo_data::registries::data_component_type::USE_EFFECTS,
-        ),
-        Some(mc_bamboo_protocol::components::ComponentValue::UseEffects {
-            interact_vibrations: true,
-            ..
-        })
-    )
+    !stack.is_empty()
+        && matches!(
+            mc_bamboo_protocol::components::defaults::resolve(
+                stack.item,
+                &stack.patch(),
+                mc_bamboo_data::registries::data_component_type::USE_EFFECTS,
+            ),
+            Some(mc_bamboo_protocol::components::ComponentValue::UseEffects {
+                interact_vibrations: true,
+                ..
+            })
+        )
 }
 
 /// 官方 `Level.playSound(null, pos, ...)` 用的坐标：方块的中心。

@@ -35765,6 +35765,12 @@ public final class MobOracle {
                 return this;
             }
 
+            /** `player_action` 的 `DROP_ITEM` / `DROP_ALL_ITEMS`。 / `DROP_ITEM` / `DROP_ALL_ITEMS`. */
+            Sc drop(int tick, int player, boolean all) {
+                act(tick, "drop", player).addProperty("all", all);
+                return this;
+            }
+
             Sc interact(int tick, int player, int entity, int hand, boolean sneaking) {
                 JsonObject a = act(tick, "interact", player);
                 a.addProperty("entity", entity);
@@ -37108,6 +37114,19 @@ public final class MobOracle {
             eatRelease.useItem(1, 0, MAIN).release(10, 0);
             all.add(eatRelease);
 
+            // 吃到一半把整堆丢掉：`drop` 里 `useItem` 扣空，`stopUsingItem` 不发结束事件；只丢一个
+            // 接着吃完。
+            // Dropping the whole stack midway: `drop` empties `useItem`, so `stopUsingItem`
+            // emits no finish; dropping one keeps eating to the end.
+            for (boolean whole : new boolean[] {true, false}) {
+                Sc eatDrop = new Sc(whole ? "eat_drop_stack" : "eat_drop_one", 40);
+                eater = eatDrop.player();
+                eater.addProperty("food", 10);
+                give(eater, "main", Items.BREAD, 3);
+                eatDrop.useItem(1, 0, MAIN).drop(5, 0, whole);
+                all.add(eatDrop);
+            }
+
             Sc eatSwap = new Sc("eat_swap_slot", 16);
             eater = eatSwap.player();
             eater.addProperty("food", 10);
@@ -38124,6 +38143,12 @@ public final class MobOracle {
                         case "carried" -> connection.handleSetCarriedItem(
                                 new net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket(
                                         action.get("slot").getAsInt()));
+                        case "drop" -> connection.handlePlayerAction(
+                                new net.minecraft.network.protocol.game.ServerboundPlayerActionPacket(
+                                        action.get("all").getAsBoolean()
+                                                ? net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS
+                                                : net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.DROP_ITEM,
+                                        BlockPos.ZERO, Direction.DOWN));
                         case "interact" -> {
                             Entity target = entities.get(action.get("entity").getAsInt());
                             connection.handleInteract(new net.minecraft.network.protocol.game.ServerboundInteractPacket(

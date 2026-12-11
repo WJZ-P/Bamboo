@@ -1020,6 +1020,19 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         slot: int(action, "slot")? as i16,
                     },
                 )?,
+                "drop" => send(
+                    player,
+                    PlayRequest::PlayerAction {
+                        action: if action.get("all").and_then(Value::as_bool) == Some(true) {
+                            PlayerActionKind::DropAllItems
+                        } else {
+                            PlayerActionKind::DropItem
+                        },
+                        pos: BlockPos::new(0, 0, 0),
+                        face: Direction::Down,
+                        sequence: 0,
+                    },
+                )?,
                 "interact" => {
                     let target = usize::try_from(int(action, "entity")?)
                         .ok()

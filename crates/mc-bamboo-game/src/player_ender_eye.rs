@@ -22,7 +22,7 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_data::{blocks, items, sounds};
-use mc_bamboo_protocol::packet::play::GameMode;
+use mc_bamboo_protocol::{item::ItemStack, packet::play::GameMode};
 
 use crate::{
     inbound::PlayerId,
@@ -63,6 +63,10 @@ pub(crate) fn use_eye(
     if aimed_at_frame {
         return Some(InteractionResult::Pass);
     }
+    // `player.startUsingItem(hand)`：在找要塞之前，找不到也照样进使用状态。
+    // `player.startUsingItem(hand)` comes before the stronghold search and runs even
+    // without one.
+    start_using(region, id, hand, &stack);
     // 2. 定位最近的 `#eye_of_ender_located` 结构（26.3 中为 `minecraft:stronghold`）。
     let origin = BlockPos::containing(pos);
     let Some(target) = crate::worldgen_structures::find_nearest_eye_of_ender_structure(
@@ -126,7 +130,45 @@ pub(crate) fn use_eye(
     Some(InteractionResult::SuccessServer)
 }
 
+/// `LivingEntity.startUsingItem(hand)`：已经在用别的东西就什么也不改；否则进使用状态，
+/// 发 `ITEM_INTERACT_START`。末影之眼的 `getUseDuration` 是 0，`updateUsingItem` 的
+/// `--useItemRemaining` 从此到不了 0，不会结算，只在松手（`releaseUsingItem`）或换掉手里的
+/// 东西时停，停的时候 `stopUsingItem` 发 `ITEM_INTERACT_FINISH`。
+///
+/// `LivingEntity.startUsingItem(hand)`: leaves an item already in use alone; otherwise enters
+/// the using state and emits `ITEM_INTERACT_START`. An eye of ender's `getUseDuration` is 0,
+/// so `updateUsingItem`'s `--useItemRemaining` never reaches 0 again and nothing completes;
+/// use ends on release (`releaseUsingItem`) or when the hand changes, and `stopUsingItem`
+/// then emits `ITEM_INTERACT_FINISH`.
+fn start_using(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if player.use_item.is_some() || player.weapon_use.is_some() {
+        return;
+    }
+    player.use_item = Some(crate::player_consume::UsingItem {
+        hand,
+        item: items::ENDER_EYE,
+        remaining: 0,
+        total: 0,
+        bundle: false,
+    });
+    player.sync.metadata_dirty = true;
+    crate::player_consume::use_vibration(region, id, stack, GameEvent::ItemInteractStart);
+}
+
 /// `ItemStack.consume(1, player)`：创造模式不扣。
+///
+/// 官方的 `useItem` 就是手里这一堆：扣空之后 `isSameItem(空, 空)` 仍成立，玩家接着「用」
+/// 一个空栈，停下时空栈读不到 `use_effects`，不发 `ITEM_INTERACT_FINISH`。所以扣空时把
+/// 使用状态里的物品换成空气。
+///
+/// `ItemStack.consume(1, player)`: nothing is taken in creative.
+///
+/// Vanilla's `useItem` is this very stack: once emptied, `isSameItem(empty, empty)` still
+/// holds, the player keeps "using" an empty stack, and stopping reads no `use_effects` from
+/// it, so no `ITEM_INTERACT_FINISH`. The using state's item therefore becomes air.
 fn consume_one(region: &mut Region, id: PlayerId, hand: Hand) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
@@ -138,7 +180,13 @@ fn consume_one(region: &mut Region, id: PlayerId, hand: Hand) {
     let stack = &mut player.inventory.slots[slot];
     stack.count -= 1;
     if stack.count <= 0 {
-        *stack = mc_bamboo_protocol::item::ItemStack::empty();
+        *stack = ItemStack::empty();
+        if let Some(using) = player.use_item.as_mut()
+            && using.hand == hand
+            && using.item == items::ENDER_EYE
+        {
+            using.item = items::AIR;
+        }
     }
     sync_slots(region, id, [slot]);
 }

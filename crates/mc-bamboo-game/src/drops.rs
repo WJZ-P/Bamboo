@@ -72,9 +72,38 @@ pub(crate) fn drop_held(region: &mut Region, id: PlayerId, all: bool) {
         stack.count -= amount;
         if stack.count <= 0 {
             *stack = ItemStack::empty();
+            stop_emptied_use(player);
         }
     }
     throw_from_hand(region, id, removed);
+}
+
+/// `ServerPlayer.drop(boolean)` 的 `if (useItem.isEmpty()) stopUsingItem()`：正在用的是主手
+/// 这一堆、又被整堆丢光时，官方的 `useItem` 就是这个被扣空的栈，停用不发
+/// `ITEM_INTERACT_FINISH`（空栈没有 `use_effects`）。用副手的东西不受影响。
+///
+/// `if (useItem.isEmpty()) stopUsingItem()` in `ServerPlayer.drop(boolean)`: when the stack
+/// in use is the main-hand one and the drop emptied it, vanilla's `useItem` is that emptied
+/// stack, so use stops without `ITEM_INTERACT_FINISH` (an empty stack has no `use_effects`).
+/// An off-hand use is untouched.
+fn stop_emptied_use(player: &mut crate::player::Player) {
+    let main = mc_bamboo_core::Hand::Main;
+    if player
+        .use_item
+        .as_ref()
+        .is_some_and(|using| using.hand == main)
+    {
+        player.use_item = None;
+        player.sync.metadata_dirty = true;
+    }
+    if player
+        .weapon_use
+        .as_ref()
+        .is_some_and(|using| using.hand == main)
+    {
+        player.weapon_use = None;
+        player.sync.metadata_dirty = true;
+    }
 }
 
 /// 创造模式把物品拖出界面。限流没过才生成实体。

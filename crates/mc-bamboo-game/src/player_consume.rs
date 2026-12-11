@@ -507,6 +507,13 @@ pub(crate) fn tick(region: &mut Region) {
             );
             continue;
         }
+        if using.total <= 0 {
+            // `getUseDuration` 是 0（末影之眼）：`--useItemRemaining` 到不了 0，不结算，
+            // 等松手或换手。
+            // A zero `getUseDuration` (eye of ender): `--useItemRemaining` never reaches 0,
+            // so nothing completes until release or a hand change.
+            continue;
+        }
         if using.remaining > 0 {
             using.remaining -= 1;
         }
@@ -1059,7 +1066,7 @@ mod tests {
         items,
         registries::{data_component_type as kinds, mob_effect},
     };
-    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode, PlayerActionKind};
     use uuid::Uuid;
 
     fn region_with_item(item: i32, count: i32) -> (Region, PlayerId) {
@@ -1378,6 +1385,119 @@ mod tests {
             .into_iter()
             .map(|(event, _)| event)
             .collect()
+    }
+
+    /// 走右键包和松手包的处理函数，每刻跑消耗和武器两段使用推进。
+    ///
+    /// Drives the use-item and release packet handlers and runs both per-tick use updates.
+    fn use_item_request(region: &mut Region, id: PlayerId) {
+        crate::interaction::on_use_item(region, id, Hand::Main, 1, (0.0, 0.0));
+    }
+
+    fn player_action(region: &mut Region, id: PlayerId, kind: PlayerActionKind) {
+        crate::interaction::on_player_action(
+            region,
+            id,
+            kind,
+            mc_bamboo_core::BlockPos::new(0, 0, 0),
+            mc_bamboo_core::Direction::Down,
+            0,
+        );
+    }
+
+    fn use_ticks(region: &mut Region, ticks: usize) {
+        for _ in 0..ticks {
+            tick(region);
+            crate::player_weapon::tick(region);
+        }
+    }
+
+    /// 真正发出去的 `causeUseVibration`（栈带 `use_effects`）：空栈读不到组件，官方不发。
+    ///
+    /// The `causeUseVibration` calls that really emit: an empty stack has no components and
+    /// vanilla emits nothing for it.
+    fn emitted_use_vibrations() -> Vec<mc_bamboo_blocks::game_event::GameEvent> {
+        crate::player_fishing::tests::take_use_vibrations()
+            .into_iter()
+            .filter(|(_, stack)| mc_bamboo_blocks::world::use_vibrations(stack))
+            .map(|(event, _)| event)
+            .collect()
+    }
+
+    /// 举盾（`Item.use` 的 `BLOCKS_ATTACKS` 一支 → `startUsingItem`）发 `ITEM_INTERACT_START`，
+    /// 松手（`releaseUsingItem` → `stopUsingItem`）发 `ITEM_INTERACT_FINISH`。末影之眼在扔之前
+    /// 也 `startUsingItem`，时长 0、不会自己结束，松手时才停：手里还剩眼就发
+    /// `ITEM_INTERACT_FINISH`；扔掉的是最后一个时官方的 `useItem` 已经扣空，不发。
+    ///
+    /// Raising a shield (the `BLOCKS_ATTACKS` branch of `Item.use` → `startUsingItem`) emits
+    /// `ITEM_INTERACT_START`, and letting go (`releaseUsingItem` → `stopUsingItem`) emits
+    /// `ITEM_INTERACT_FINISH`. An eye of ender also calls `startUsingItem` before the throw,
+    /// with a zero duration that never ends on its own, so use stops on release: with eyes
+    /// left in hand that emits `ITEM_INTERACT_FINISH`; after throwing the last one vanilla's
+    /// `useItem` is already empty and nothing is emitted.
+    #[test]
+    fn raising_and_lowering_items_emits_interact_start_and_finish() {
+        use mc_bamboo_blocks::game_event::GameEvent;
+        for (item, count, left) in [
+            (items::SHIELD, 1, 1),
+            (items::ENDER_EYE, 2, 1),
+            (items::ENDER_EYE, 1, 0),
+        ] {
+            let (mut region, id) = region_with_item(item, count);
+            let _ = emitted_use_vibrations();
+            use_item_request(&mut region, id);
+            assert_eq!(
+                emitted_use_vibrations(),
+                vec![GameEvent::ItemInteractStart],
+                "{item} starts"
+            );
+            use_ticks(&mut region, 40);
+            let player = &region.players[&id];
+            assert!(
+                player.use_item.is_some() || player.weapon_use.is_some(),
+                "{item} is still in use"
+            );
+            assert_eq!(player.inventory.held(Hand::Main).count, left, "{item}");
+            assert!(emitted_use_vibrations().is_empty(), "{item} in use");
+            player_action(&mut region, id, PlayerActionKind::ReleaseUseItem);
+            let finish = if left > 0 {
+                vec![GameEvent::ItemInteractFinish]
+            } else {
+                vec![]
+            };
+            assert_eq!(emitted_use_vibrations(), finish, "{item} x{count} finishes");
+            let player = &region.players[&id];
+            assert!(player.use_item.is_none() && player.weapon_use.is_none());
+        }
+    }
+
+    /// `ServerPlayer.drop(boolean)`：整堆丢掉正在吃的面包，官方的 `useItem` 被扣空，
+    /// `stopUsingItem` 当场停用但空栈不发 `ITEM_INTERACT_FINISH`；只丢一个时接着吃。
+    ///
+    /// `ServerPlayer.drop(boolean)`: dropping the whole stack of bread being eaten empties
+    /// vanilla's `useItem`, so `stopUsingItem` stops at once without `ITEM_INTERACT_FINISH`;
+    /// dropping one of them keeps eating.
+    #[test]
+    fn dropping_the_stack_in_use_stops_without_a_finish_event() {
+        use mc_bamboo_blocks::game_event::GameEvent;
+        for (kind, still_using) in [
+            (PlayerActionKind::DropAllItems, false),
+            (PlayerActionKind::DropItem, true),
+        ] {
+            let (mut region, id) = region_with_item(items::BREAD, 3);
+            region.players.get_mut(&id).unwrap().health.food.food_level = 10;
+            let _ = emitted_use_vibrations();
+            use_item_request(&mut region, id);
+            assert_eq!(emitted_use_vibrations(), vec![GameEvent::ItemInteractStart]);
+            player_action(&mut region, id, kind);
+            use_ticks(&mut region, 2);
+            assert_eq!(
+                region.players[&id].use_item.is_some(),
+                still_using,
+                "{kind:?}"
+            );
+            assert!(emitted_use_vibrations().is_empty(), "{kind:?}");
+        }
     }
 
     /// `LivingEntity.stopUsingItem` 对着吃之前的那个栈对象发 `ITEM_INTERACT_FINISH`：
