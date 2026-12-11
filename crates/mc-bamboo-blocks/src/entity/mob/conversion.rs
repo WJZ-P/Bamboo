@@ -795,14 +795,16 @@ pub(super) fn convert_common(
 ///
 /// 官方在 `Monster.killedEntity` 之后判断：难度为 NORMAL 或 HARD、死者是 `Villager`
 /// 且攻击者是僵尸时，NORMAL 先用僵尸自己的随机源 `nextBoolean()` 掷一次（为真就不转化），
-/// HARD 必定，然后 `convertVillagerToZombieVillager` 生成僵尸村民；转化成功会把击杀统计
-/// 置为假（Bamboo 的击杀统计没建模，这里只跳过死亡掉落）。简单难度不转化、也不抽数。
+/// HARD 必定，然后 `convertVillagerToZombieVillager` 生成僵尸村民；转化成功时
+/// `killedEntity` 返回假，`LivingEntity.die` 跳过 `ENTITY_DIE`、掉落和凋灵玫瑰（调用方
+/// `die_impl` 按返回值处理）。简单难度不转化、也不抽数。
 /// 抽签已经在攻击者那一侧的 `doHurtTarget` 里完成，随 [`super::DamageSource`] 带过来。
 ///
 /// The villager conversion branch of `Zombie.killedEntity`. Vanilla converts a villager
 /// killed by a zombie on NORMAL (after the zombie's own `nextBoolean()` roll) or HARD;
-/// EASY neither converts nor draws. The roll is made on the attacker side in
-/// `doHurtTarget` and carried in [`super::DamageSource`].
+/// EASY neither converts nor draws. A conversion makes `killedEntity` return false, so
+/// `LivingEntity.die` skips `ENTITY_DIE`, the drops and the wither rose. The roll is made
+/// on the attacker side in `doHurtTarget` and carried in [`super::DamageSource`].
 pub(crate) fn zombie_killed_villager(
     me: &mut Entity,
     mob: &mut super::Mob,

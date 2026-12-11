@@ -2824,6 +2824,55 @@ mod tests {
         }
     }
 
+    /// `LivingEntity.die` 里 `killer.killedEntity` 为假时跳过 `ENTITY_DIE`：被僵尸转化的村民
+    /// 不发这个游戏事件（幽匿催发体不充能），普通死亡照发。
+    ///
+    /// `LivingEntity.die` skips `ENTITY_DIE` when `killer.killedEntity` is false: a villager
+    /// converted by a zombie posts no such game event (no catalyst charge), a plain death does.
+    #[test]
+    fn a_converted_villager_posts_no_entity_die() {
+        use crate::entity::mob::{DamageKind, DamageSource, living};
+        use crate::game_event::GameEvent;
+        use crate::level::LevelEntities;
+
+        for convert in [false, true] {
+            let mut level = TestLevel::new();
+            level.enable_game_event_log();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let uid = spawn::summon_mob(
+                &mut world,
+                MobType::Villager,
+                Vec3::new(0.5, 64.0, 0.5),
+                None,
+            )
+            .unwrap();
+            let source = if convert {
+                DamageSource::environment(DamageKind::MobAttack)
+                    .with_zombie_attacker()
+                    .with_villager_conversion_roll(false)
+            } else {
+                DamageSource::environment(DamageKind::GenericKill)
+            };
+            drop(world);
+            let _ = level.take_game_event_log();
+            let mut me = level.take_entity(uid).unwrap();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, uid);
+            me.with_mob(|me, mob| {
+                living::hurt_server(me, mob, &mut ctx, source, 100.0);
+            });
+            drop(world);
+            let died = level
+                .take_game_event_log()
+                .into_iter()
+                .filter(|(event, _, _)| *event == GameEvent::EntityDie)
+                .count();
+            assert_eq!(died, usize::from(!convert), "convert={convert}");
+            assert_eq!(me.removed, convert, "convert={convert}");
+        }
+    }
+
     /// `VillagerPublic` 挂在 `KindPublic::Mob` 下，只给村民装箱，非村民为 `None`，
     /// 同步大脑中的工作站、上次睡觉刻和睡眠标志。
     #[test]

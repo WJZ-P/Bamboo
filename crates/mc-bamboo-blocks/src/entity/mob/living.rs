@@ -5497,13 +5497,13 @@ pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, sourc
         source.attacker_type == Some(mc_bamboo_data::registries::entity_type::WITHER);
     let rose_pos = me.block_position();
     award_kill_score(me, mob, ctx, &source);
-    die_impl(me, mob, ctx, source);
-    // `LivingEntity.createWitherRose(getKillCredit())`：击杀者是凋灵 Boss 时，
-    // 在掉落之后于脚下生成凋灵玫瑰。
+    let killed = die_impl(me, mob, ctx, source);
+    // `LivingEntity.createWitherRose(getKillCredit())`：`killedEntity` 为真、击杀者是凋灵
+    // Boss 时，在掉落之后于脚下生成凋灵玫瑰。
     //
-    // `LivingEntity.createWitherRose(getKillCredit())`: when the kill credit is the
-    // wither boss, grow a wither rose at the feet after the drops.
-    if killed_by_wither {
+    // `LivingEntity.createWitherRose(getKillCredit())`: when `killedEntity` held and the
+    // kill credit is the wither boss, grow a wither rose at the feet after the drops.
+    if killed && killed_by_wither {
         ctx.emit(Command::CreateWitherRose { pos: rose_pos }, me);
     }
 }
@@ -5569,7 +5569,7 @@ pub fn killing_blow(source: &DamageSource) -> crate::KillingBlow {
     }
 }
 
-fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
+fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) -> bool {
     // `EnderDragon.handleKillingBlow` 取代 `dead = true`：在飞的龙回到 1 血进 `DYING`。
     // `EnderDragon.handleKillingBlow` replaces `dead = true`.
     if mob.mob_type == super::MobType::EnderDragon {
@@ -5598,6 +5598,31 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
             },
             me,
         );
+    }
+    if mob.mob_type == super::MobType::Villager {
+        if mob.villager.sleeping {
+            super::villager::stop_sleeping(me, mob, None, ctx);
+        }
+        // `Villager.die`：先 `tellWitnessesThatIWasMurdered(source.getEntity())`，再在
+        // `super.die` 之前归还全部 POI 票（覆盖普通死亡与僵尸转化）。
+        // `Villager.die`: `tellWitnessesThatIWasMurdered(source.getEntity())` first, then
+        // release all POI tickets before `super.die` (covers both regular death and zombie
+        // conversion).
+        if let Some(killer) = source.attacker_uuid {
+            super::villager::tell_witnesses_murdered(me, mob, ctx, killer);
+        }
+        super::villager::release_all_pois(me, mob, ctx);
+        // `killer.killedEntity(level, this, source)`：僵尸杀死村民时走 `Zombie.killedEntity`
+        // 的转化分支，转化成功就返回假，`die` 跳过 `ENTITY_DIE`、掉落和凋灵玫瑰；
+        // `AbstractVillager.die` 之后照样 `stopTrading`。
+        // `killer.killedEntity(level, this, source)`: a villager killed by a zombie goes
+        // through `Zombie.killedEntity`'s conversion branch; a successful conversion returns
+        // false and `die` skips `ENTITY_DIE`, the drops and the wither rose, while
+        // `AbstractVillager.die` still runs `stopTrading` afterwards.
+        if super::conversion::zombie_killed_villager(me, mob, ctx, &source) {
+            mob.villager.stop_trading();
+            return false;
+        }
     }
     // `LivingEntity.die` 在掉落之前发 `ENTITY_DIE`：上下文的 `sourceEntity` 是死者，
     // 附近的幽匿催发体用它换经验充能。命令在伤害命令之后落地，但仍在同刻。
@@ -5664,17 +5689,17 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     if mob.mob_type.is_skeleton() {
         mob.events.push(MobEvent::Death);
         super::skeleton_drops::drop_on_death(me, mob, ctx, source, by_player);
-        return;
+        return true;
     }
     if mob.mob_type.is_equine() {
         mob.events.push(MobEvent::Death);
         super::equine::drop_on_death(me, mob, ctx, source, by_player);
-        return;
+        return true;
     }
     let adult = !mob.is_baby();
     let drops = ctx.blocks().block_game_rules().mob_drops;
@@ -5686,7 +5711,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     // 村民不是 `Animal`：只有战利品表（官方的 `entities/villager` 是空表），
     // `xpReward` 是 0，没有 `Animal.getBaseExperienceReward` 那次抽数。
@@ -5694,24 +5719,6 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     // Villagers are not `Animal`s: only the loot table (vanilla's
     // `entities/villager` is empty), and `xpReward` is 0 with no animal experience draw.
     if mob.mob_type == super::MobType::Villager {
-        if mob.villager.sleeping {
-            super::villager::stop_sleeping(me, mob, None, ctx);
-        }
-        // `Villager.die`：先 `tellWitnessesThatIWasMurdered(source.getEntity())`，再在
-        // `super.die` 之前归还全部 POI 票（覆盖普通死亡与僵尸转化）。
-        // `Villager.die`: `tellWitnessesThatIWasMurdered(source.getEntity())` first, then
-        // release all POI tickets before `super.die` (covers both regular death and zombie
-        // conversion).
-        if let Some(killer) = source.attacker_uuid {
-            super::villager::tell_witnesses_murdered(me, mob, ctx, killer);
-        }
-        super::villager::release_all_pois(me, mob, ctx);
-        // 僵尸杀死村民时官方走 `Zombie.killedEntity` 的转化分支。
-        // Vanilla routes a villager killed by a zombie through
-        // `Zombie.killedEntity`'s conversion branch.
-        if super::conversion::zombie_killed_villager(me, mob, ctx, &source) {
-            return;
-        }
         mob.events.push(MobEvent::Death);
         if drops {
             ctx.emit(
@@ -5719,7 +5726,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     if mob.mob_type == super::MobType::SulfurCube {
         // `SulfurCube.getBaseExperienceReward`：幼年 0，成年 `1 + nextInt(2)`。
@@ -5742,7 +5749,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     if mob.mob_type.is_slime_like() {
         // `Slime.setSize` / `MagmaCube.setSize` 把 `xpReward` 设成大小；没有装备加成。
@@ -5766,7 +5773,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     // `Hoglin`：`LivingEntity.shouldDropLoot` 只让成年掉战利品，`shouldDropExperience`
     // 恒真、经验是 `xpReward`（成年 5、幼年 3，不取随机数）。`Zoglin` 是 `Monster`：
@@ -5793,7 +5800,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     // 幻翼、恶魂和潜影贝不是 `Monster`，但经验是构造函数里固定的 5，走下面怪物那一支。
     // Phantoms, ghasts and shulkers are not `Monster`s, yet their fixed 5 experience
@@ -5821,7 +5828,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 super::MobType::Tadpole | super::MobType::Bat | super::MobType::Creaking
             );
         animal_death_drops(me, mob, ctx, source, experience, adult && drops);
-        return;
+        return true;
     }
     // `Monster.xpReward=5`，幼年 `Zombie.getBaseExperienceReward` 乘 2.5。
     // `Piglin.getBaseExperienceReward` 直接返回 `xpReward`：幼年不加倍，装备也不加。
@@ -5875,6 +5882,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
             me,
         );
     }
+    true
 }
 
 /// `LivingEntity.shouldDropExperience`：怪物和疣猪兽恒真，蝌蚪恒假，其余成年才掉。
