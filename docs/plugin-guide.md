@@ -83,6 +83,45 @@ rg -F 'plugin::my_greeter: greeter enabled' target/agent-tmp/guide-server/logs/l
 
 zip 插件的配置和数据放在 `plugins/<id>/`，替换 zip 时继续使用同一目录。该目录可以只放配置和数据。如果 zip 和散装目录里的清单声明同一个 `id`，服务端会报重复并跳过两份插件。修改清单或替换动态库后重启服务端。
 
+## 开发时少重启
+
+插件不卸载、不热重载：动态库一旦装上就留到进程退出，改了插件要重启服务器。开发时可以用**开发重启**把「存世界 → 停插件 → 关服 → 重新装插件」一步做完，插件内存里的状态还能带过去。它只限开发用，没有配置项，不触发时没有任何开销；普通的启动、重启和关服流程不变。
+
+触发有两种，走同一条路：
+
+- 服务器控制台输入 `plugins dev-restart`。只认服务器控制台：玩家、命令方块和 RCON 都不能触发。没装上任何插件时这一行只是一条普通命令。
+- 桌面 APP 插件页的「开发重启」按钮（点两下确认）。
+
+开发重启照普通关服走：插件逆装载序收到 `on_disable`，实现了 `save_dev_state` 的插件把状态写进 `plugins/.dev-state/<id>.bin`，世界照常存盘；然后重新发现、装载插件，`on_load` 成功后 `restore_dev_state` 拿回状态，状态文件随即删掉。接口见[原生插件 API](plugin-api.md#开发重启的状态搬运可选)。
+
+开发时用散装目录装插件，改完代码重新构建，把新库装进去，然后触发开发重启。下面接着上一节的服务端目录，先拿掉 zip，免得和散装目录的 `id` 重复：
+
+```bash
+cargo build --offline -p my-greeter
+plugin=target/agent-tmp/guide-server/plugins/my_greeter
+rm -f "$plugin.zip"
+mkdir -p "$plugin/lib/aarch64-apple-darwin"
+cp tools/my-greeter/plugin.toml "$plugin/"
+cp target/debug/libmy_greeter.dylib "$plugin/lib/aarch64-apple-darwin/.incoming"
+mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwin/libmy_greeter.dylib"
+```
+
+装库时先拷到临时文件再改名，不要原地覆盖：旧库还映射在服务端进程里，原地改写会让正在运行的服务端崩溃。用 zip 时直接换掉 zip 即可，缓存按内容区分。
+
+两种运行方式的区别：
+
+- **命令行版**在 Linux 和 macOS 上重新执行自身（进程号不变），新的映像从头读配置、装插件，新编译的 `bamboo` 可执行文件也随之生效。监听套接字交给新映像继续用，端口在重启期间一直开着。Windows 上没有套接字继承，改为起一个同样参数的新进程接着跑，端口在重启期间关闭，在线玩家只能被踢出。
+- **桌面 APP** 在进程内重起：监听套接字照用，每个库先拷到 `.plugin-cache/dev-restart/` 下的新路径再装，改过的代码才会生效。旧的库映像留在内存里，每开发重启一次就泄漏一份库的内存；退出 APP 才回收。
+
+在线玩家的去向：`server.properties` 里 `accepts-transfers=true` 且没开代理转发时，服务端给每名玩家发 26.3 的转服包，目标是本服的监听地址（监听在 `0.0.0.0` / `::` 时是 `127.0.0.1` / `::1`），客户端马上自动连回，连接在监听队列里等新的服务端接手。新的服务端按官方规则只在 `accepts-transfers=true` 时接受转服来的登录，所以这一项关着（官方默认）时改为踢出，附一句「服务器正在重启重新装插件，稍后重连」的提示。客户端在别的机器上、而服务端监听在通配地址时，转服目标是回环地址，客户端会连不上，这时把 `server-ip` 设成具体地址。
+
+限制：
+
+- 不卸载、不在进程内换库，`dlclose` 一次也不调用。
+- 桌面 APP 的旧库映像泄漏，只限开发用，不要拿开发重启代替正式的重启。
+- 静态变量、插件自己起的线程不会随开发重启复位：命令行版是新进程，没有这个问题；桌面 APP 里旧库的线程还在跑，插件要在 `on_disable` 里自己停掉。
+- 状态格式由插件自己定。代码改了以后读不懂旧状态就忽略它。
+
 ## 全局接口示例
 
 `presentation` 用 `totalKillCount` 显示侧栏击杀数，根据在线人数更新 Tab 页眉，并给执行 `/countdown` 的玩家显示五秒 Boss 栏。构建 `presentation` 示例并把清单和动态库放入同名插件目录。[示例目录](../tools/mc-bamboo-plugin-example/examples/presentation)

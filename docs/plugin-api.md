@@ -13,7 +13,37 @@
 | `on_enable()` | 世界已打开，主控尚未开始第一刻。可以解析方块名、排任务、发消息。 |
 | `on_disable()` | 正常关服时，各岛已交回，最终保存玩家之前逆装载序执行。返回 `Status`，关闭失败会记录插件名，其余插件继续停用。 |
 
-每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，更新插件后重启。C 回调需要自行处理其语言的异常。
+每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
+
+### 开发重启的状态搬运（可选）
+
+开发重启（服务器控制台的 `plugins dev-restart`，或桌面 APP 插件页的按钮）照普通关服的流程走，再重新发现、装载插件。插件可以把内存里的状态带过去，SDK 的 `Plugin` 有两个带默认实现的可选方法：
+
+```rust
+fn save_dev_state(&self) -> Vec<u8> {
+    self.count.load(Ordering::Relaxed).to_le_bytes().to_vec()
+}
+fn restore_dev_state(&mut self, state: &[u8]) {
+    if let Ok(bytes) = state.try_into() {
+        self.count = AtomicU64::new(u64::from_le_bytes(bytes));
+    }
+}
+```
+
+| 方法 | 什么时候调用 |
+| --- | --- |
+| `save_dev_state(&self) -> Vec<u8>` | 只在开发重启时调用：逆装载序的 `on_disable` 之后、最终存盘之前。返回空表示不带。默认返回空。普通关服不调用。 |
+| `restore_dev_state(&mut self, &[u8])` | 重启后 `on_load` 返回 `Ok` 之后、`on_enable` 之前，交回上一次保存的字节。默认忽略。 |
+
+字节的格式由插件自己定，宿主不解析。重启时代码已经换了，读不懂旧格式就忽略，照常从头开始。需要长期保存的数据仍然写持久数据或插件自己的文件，开发重启只搬运内存里的状态。
+
+这一组接口没有改 ABI，通道是 `plugins/` 下的文件：
+
+- 宿主在开发重启的 `on_disable` 之前建 `plugins/.dev-state/restarting` 标记文件；普通关服没有这个文件。
+- 标记存在时，SDK 在 `on_disable` 之后把 `save_dev_state` 的结果写到 `plugins/.dev-state/<id>.bin`（先写临时文件再改名）。
+- 下次装载时 SDK 在 `on_load` 成功后读这个文件交给 `restore_dev_state`。宿主在插件装上之后删掉它的文件，全部装完删标记，目录空了就删目录；没装上的插件的文件留到下次。
+
+C 等其它语言的插件可以照这个文件约定自己实现：`on_disable` 里看到标记就写 `<id>.bin`，`on_load` 里读它。
 
 ## 事件与命令
 
