@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define BAMBOO_ABI_MAJOR ((uint16_t)1)
-#define BAMBOO_ABI_MINOR ((uint16_t)0)
+#define BAMBOO_ABI_MINOR ((uint16_t)1)
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)
@@ -775,6 +775,11 @@ typedef struct BambooEntityRide {
 #define BAMBOO_RIDE_PASSENGER_REMOVED ((uint8_t)2)
 #define BAMBOO_RIDE_DIMENSION ((uint8_t)3)
 #define BAMBOO_RIDE_OTHER ((uint8_t)4)
+#define BAMBOO_CONSOLE_COMMAND ((uint16_t)47)
+typedef struct BambooConsoleCommand {
+    BambooEventHeader header;
+    BambooStr text;
+} BambooConsoleCommand;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

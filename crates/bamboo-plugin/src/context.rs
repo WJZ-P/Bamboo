@@ -443,6 +443,8 @@ pub enum EventData<'a> {
     Chat(&'a str),
     /// 命令原文 / Command input.
     Command(&'a str),
+    /// 本地控制台的命令原文 / Local console command input.
+    ConsoleCommand(&'a str),
     /// 修改前状态 / State before breaking.
     Break(Handle, abi::BlockPos, Handle),
     /// 维度、实际位置、原状态、拟放状态 / Dimension, target, previous and proposed states.
@@ -571,6 +573,13 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             (
                 e.player,
                 EventData::Chat(unsafe { e.text.as_str() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::CONSOLE_COMMAND => {
+            let e = record!(abi::ConsoleCommand);
+            (
+                0,
+                EventData::ConsoleCommand(unsafe { e.text.as_str() }.ok_or(Status::INVALID)?),
             )
         }
         abi::PLAYER_COMMAND => {

@@ -479,6 +479,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "ProjectileHit",
     "TargetChange",
     "EntityRide",
+    "ConsoleCommand",
     "command",
     "suggestion",
     "task",
@@ -741,7 +742,7 @@ macro_rules! events {
         impl Event for abi::$name { const KIND:u16=abi::$kind; fn header(&mut self)-> &mut abi::EventHeader { &mut self.header } }
     )*}
 }
-events!(PlayerJoin:PLAYER_JOIN,PlayerQuit:PLAYER_QUIT,PlayerChat:PLAYER_CHAT,PlayerCommand:PLAYER_COMMAND,BlockBreak:BLOCK_BREAK,BlockPlace:BLOCK_PLACE,
+events!(ConsoleCommand:CONSOLE_COMMAND,PlayerJoin:PLAYER_JOIN,PlayerQuit:PLAYER_QUIT,PlayerChat:PLAYER_CHAT,PlayerCommand:PLAYER_COMMAND,BlockBreak:BLOCK_BREAK,BlockPlace:BLOCK_PLACE,
 BucketFill:BUCKET_FILL,
 BucketEmpty:BUCKET_EMPTY,
 UseBlock:USE_BLOCK,

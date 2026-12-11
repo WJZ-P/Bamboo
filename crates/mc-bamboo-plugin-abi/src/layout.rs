@@ -136,3 +136,5 @@ record_layout!(ProjectileHit; header: EventHeader, player: Handle, subject: Enti
 record_layout!(TargetChange; header: EventHeader, player: Handle, subject: EntitySubject, previous: Handle, proposed: Handle);
 
 record_layout!(EntityRide; header: EventHeader, player: Handle, rider: Handle, vehicle: Handle, mounting: u8, can_cancel: u8, reason: u8);
+
+record_layout!(ConsoleCommand; header: EventHeader, text: Str);

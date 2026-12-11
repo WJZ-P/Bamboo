@@ -111,17 +111,25 @@ pub(crate) fn run_chunk_events(region: &mut Region) {
     }
 }
 
-fn global_event<E: Event>(global: &mut Global, make: impl FnOnce() -> E) {
+fn global_event<E: Event>(global: &mut Global, make: impl FnOnce() -> E) -> bool {
     let Some(session) = &global.plugin_session else {
-        return;
+        return false;
     };
     if session.hooks.hook_mask() & (1 << E::KIND) == 0 {
-        return;
+        return false;
     }
     let mut context = Call::global(global.time().0);
     let mut event = make();
     unsafe { session.hooks.dispatch(&mut event, &mut context, None) };
     global.plugin_world_effects.extend(context.effects);
+    event.header().flags & abi::CANCELLED != 0
+}
+
+pub(crate) fn console_command(global: &mut Global, line: &str) -> bool {
+    global_event(global, || abi::ConsoleCommand {
+        header: header::<abi::ConsoleCommand>(),
+        text: abi::Str::borrowed(line.strip_prefix('/').unwrap_or(line)),
+    })
 }
 
 fn weather_kind(weather: Weather) -> u8 {

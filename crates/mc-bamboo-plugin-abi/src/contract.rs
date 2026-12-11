@@ -3,7 +3,7 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 1);
         number!(/// 所需的最低宿主小版本 / Minimum host minor version.
-            ABI_MINOR: u16 = 0);
+            ABI_MINOR: u16 = 1);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
@@ -1442,6 +1442,15 @@ macro_rules! records {
             RIDE_DIMENSION: u8 = 3);
         number!(/// 其它强制解绑 / Other forced change.
             RIDE_OTHER: u8 = 4);
+        number!(/// 本地控制台命令 / Local console command.
+            CONSOLE_COMMAND: u16 = 47);
+        record!(/// 解析前的本地控制台输入 / Local console input before parsing.
+            ConsoleCommand {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 去掉一个前导斜杠后的输入 / Input with one optional leading slash removed.
+                text: Str,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };
