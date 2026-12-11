@@ -1,12 +1,13 @@
 //! 服务器计分板和队伍。全世界共用一份，放在 [`Global`](crate::global::Global) 上。
 //!
-//! 不写存档。目标只有被显示出来才跟踪，包的顺序按 `ServerScoreboard`。
+//! 存进 `data/minecraft/scoreboard.dat`（[`save`]）。目标只有被显示出来才跟踪，包的顺序按
+//! `ServerScoreboard`。
 //!
 //! The server scoreboard and teams. One copy is shared by the whole server and lives on
 //! [`Global`](crate::global::Global).
 //!
-//! Nothing is saved. An objective is tracked only while it is displayed, and packet order
-//! follows `ServerScoreboard`.
+//! Saved to `data/minecraft/scoreboard.dat` ([`save`]). An objective is tracked only while it
+//! is displayed, and packet order follows `ServerScoreboard`.
 
 #[cfg(test)]
 mod award_tests;
@@ -17,6 +18,10 @@ mod holders;
 pub(crate) mod plugin_api;
 #[cfg(feature = "oracle-samples")]
 pub(crate) mod replay;
+mod save;
+
+#[cfg(feature = "oracle-samples")]
+pub(crate) use save::sample as save_sample;
 #[cfg(test)]
 mod team_rule_tests;
 
@@ -257,9 +262,9 @@ pub(crate) const UNRECORDED_CRITERIA: [i32; 6] = [
     i32::MIN,
 ];
 
-/// 官方 `ServerScoreboard`。重启后是空的。
+/// 官方 `ServerScoreboard`。存档见 [`save`]。
 ///
-/// Official `ServerScoreboard`. A restart leaves it empty.
+/// Official `ServerScoreboard`. See [`save`] for persistence.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Scoreboard {
     objectives: Vec<Objective>,

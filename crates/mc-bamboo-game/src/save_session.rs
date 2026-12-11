@@ -275,6 +275,7 @@ impl SaveSession {
             wandering_trader: read_saved_data(&dir, "minecraft:wandering_trader"),
             command_storage: read_command_storage(&dir),
             stopwatches: read_saved_data(&dir, "minecraft:stopwatches"),
+            scoreboard: read_saved_data(&dir, "minecraft:scoreboard"),
             scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
             chunk_tickets: read_saved_data_at(&dir.chunk_tickets(mc_bamboo_core::DimId::Overworld)),
             elsewhere: [DimId::Nether, DimId::End].map(|dim| crate::save_data::DimensionStartup {
@@ -512,6 +513,15 @@ impl SaveSession {
             bytes: encode_saved_data(&crate::save_data::wandering_trader_tag(
                 global.wandering_trader_data(),
             ))?,
+        });
+        // `ScoreboardSaveData.TYPE`：全局一份 `data/minecraft/scoreboard.dat`。官方开服时
+        // `computeIfAbsent` 出来就标脏，所以每次存盘都写。
+        // `ScoreboardSaveData.TYPE`: one global `data/minecraft/scoreboard.dat`. Vanilla's
+        // `computeIfAbsent` marks it dirty at start-up, so every save writes it.
+        files.push(EncodedFile {
+            path: self.dir.saved_data("minecraft:scoreboard"),
+            backup: None,
+            bytes: encode_saved_data(&global.scoreboard().to_saved_tag())?,
         });
         // `Stopwatches.TYPE`：全局一份 `data/minecraft/stopwatches.dat`，读数按此刻算。
         // `Stopwatches.TYPE`: one global `data/minecraft/stopwatches.dat`, read now.
@@ -1213,6 +1223,40 @@ mod tests {
         assert_eq!(
             restored.command_storage.get("bamboo:other"),
             global.command_storage.get("bamboo:other")
+        );
+    }
+
+    /// 计分板和队伍跨重启存活：每次存盘都写 `data/minecraft/scoreboard.dat`，开服读回。
+    ///
+    /// The scoreboard and teams survive a restart: every save writes
+    /// `data/minecraft/scoreboard.dat` and start-up reads it back.
+    #[test]
+    fn scoreboard_round_trips_through_save_session() {
+        let tmp = TempDir::new("scoreboard");
+        let mut global = Global::default();
+        let board = global.scoreboard_mut();
+        assert!(board.add_objective(
+            "kills",
+            "dummy",
+            false,
+            false,
+            mc_bamboo_protocol::text::Component::text("Kills")
+        ));
+        {
+            let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+            session.save_all(&Global::default(), 1).unwrap();
+            assert!(session.dir().saved_data("minecraft:scoreboard").exists());
+            session.save_all(&global, 2).unwrap();
+            session.close();
+        }
+        let (session, _) = SaveSession::open(&tmp.0).unwrap();
+        let mut restored = Global::default();
+        let mut region = crate::region::Region::new(2, 20, false);
+        session.startup().apply(&mut restored, &mut region, 0);
+        assert!(restored.scoreboard().objective_exists("kills"));
+        assert_eq!(
+            restored.scoreboard().to_saved_tag(),
+            global.scoreboard().to_saved_tag()
         );
     }
 

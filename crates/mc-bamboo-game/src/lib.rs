@@ -4781,3 +4781,23 @@ pub fn replay_entity_portal_travel(kind: PortalEntityKind, ticks: usize) -> Vec<
 #[cfg(feature = "plugin-test")]
 #[doc(hidden)]
 pub use world::plugin_test;
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：一份各种字段都不是缺省值的计分板编成的
+/// `scoreboard.dat` `data` 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `scoreboard.dat` `data` compound
+/// of a board with non-default values in every kind of field. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn scoreboard_sample() -> mc_bamboo_nbt::Tag {
+    scoreboard::save_sample().to_saved_tag()
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：用 Bamboo 读一份官方写的 `scoreboard.dat`
+/// `data` 复合标签，再写回。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: read an official `scoreboard.dat`
+/// `data` compound with Bamboo and write it back. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn scoreboard_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    scoreboard::Scoreboard::from_saved_tag(tag).to_saved_tag()
+}

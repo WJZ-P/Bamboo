@@ -518,6 +518,11 @@ pub(crate) struct StartupData {
     ///
     /// The `data` compound of the global `data/minecraft/stopwatches.dat`.
     pub(crate) stopwatches: Option<Tag>,
+    /// 全局 `data/minecraft/scoreboard.dat` 的 `data` 复合标签（计分板和队伍）。
+    ///
+    /// The `data` compound of the global `data/minecraft/scoreboard.dat` (scoreboard and
+    /// teams).
+    pub(crate) scoreboard: Option<Tag>,
     /// 全局 `data/minecraft/scheduled_events.dat` 的 `data` 复合标签（`/schedule` 的队列）。
     ///
     /// The `data` compound of the global `data/minecraft/scheduled_events.dat` (the
@@ -586,6 +591,9 @@ impl StartupData {
                 tag,
                 crate::command::stopwatch::current_time(),
             );
+        }
+        if let Some(tag) = &self.scoreboard {
+            *global.scoreboard_mut() = crate::scoreboard::Scoreboard::from_saved_tag(tag);
         }
         if let Some(tag) = &self.scheduled_events {
             global.packs.schedule = crate::datapack::schedule::TimerQueue::from_tag(tag);

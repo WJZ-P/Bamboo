@@ -242,10 +242,11 @@ pub(crate) struct Global {
     /// Each dimension's `ServerLevel.emptyTime` (see `World::tick_empty_time`),
     /// published by the island's dimension.
     pub(crate) empty_time: PerDim<u32>,
-    /// 全服一份的计分板和队伍。不写存档。和 [`GlobalView`] 共享，改的时候才复制一份。
+    /// 全服一份的计分板和队伍，存进 `data/minecraft/scoreboard.dat`。和 [`GlobalView`] 共享，
+    /// 改的时候才复制一份。
     ///
-    /// The one scoreboard and team set for the whole server. Never saved. Shared
-    /// with [`GlobalView`]; copied only when written.
+    /// The one scoreboard and team set for the whole server, saved to
+    /// `data/minecraft/scoreboard.dat`. Shared with [`GlobalView`]; copied only when written.
     scoreboard: Arc<Scoreboard>,
     /// 全服一份的地图索引与地图数据（`data/minecraft/maps/last_id.dat` 与 `<id>.dat`）。
     /// 和 [`GlobalView`] 共享；每张地图按 `Arc` 独立写时复制，避免改一张图复制整张表。

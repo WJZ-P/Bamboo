@@ -19,6 +19,24 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
+import net.minecraft.network.chat.numbers.BlankFormat;
+import net.minecraft.network.chat.numbers.FixedFormat;
+import net.minecraft.network.chat.numbers.StyledFormat;
+import net.minecraft.world.scores.DisplaySlot;
+import net.minecraft.world.scores.Objective;
+import net.minecraft.world.scores.PlayerTeam;
+import net.minecraft.world.scores.Score;
+import net.minecraft.world.scores.Scoreboard;
+import net.minecraft.world.scores.ScoreboardSaveData;
+import net.minecraft.world.scores.Team;
+import net.minecraft.world.scores.TeamColor;
+import net.minecraft.world.scores.criteria.ObjectiveCriteria;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.LayeredRegistryAccess;
@@ -86,6 +104,8 @@ public final class SavedDataOracle {
         try {
             if (args.length > 0 && args[0].equals("scheduled")) {
                 runScheduled(args, log);
+            } else if (args.length > 0 && args[0].equals("scoreboard")) {
+                runScoreboard(args, log);
             } else if (args.length > 0 && args[0].equals("tickets")) {
                 runTickets(args, log);
             } else {
@@ -96,6 +116,61 @@ public final class SavedDataOracle {
             System.exit(1);
         }
         System.exit(0);
+    }
+
+    /**
+     * 用官方 `ScoreboardSaveData.Packed.CODEC` 双向对拍 `scoreboard.dat`：解码 Bamboo 写出的文件再
+     * 重新编码写到第二个路径（Bamboo 比较它和原文件），再用官方记录类型拼一份非缺省值的计分板
+     * 编码写到第三个路径，交给 Bamboo 读回。
+     *
+     * Round-trip `scoreboard.dat` through the official `ScoreboardSaveData.Packed.CODEC`:
+     * decode Bamboo's file and write the re-encoded data to the second path (Bamboo compares
+     * it with its own), then build a board full of non-default values from the official
+     * records and write it to the third path for Bamboo to read back.
+     */
+    private static void runScoreboard(String[] args, PrintStream log) throws Exception {
+        if (args.length < 4) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle scoreboard <bamboo scoreboard.dat> <re-encoded out> <official out>");
+        }
+        System.setOut(log);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("scoreboard.dat has no data tag");
+        }
+        ScoreboardSaveData.Packed parsed =
+                ScoreboardSaveData.Packed.CODEC.parse(NbtOps.INSTANCE, data).getOrThrow();
+        CompoundTag again = new CompoundTag();
+        again.put("data", ScoreboardSaveData.Packed.CODEC.encodeStart(NbtOps.INSTANCE, parsed).getOrThrow());
+        NbtIo.writeCompressed(again, Path.of(args[2]));
+
+        ScoreboardSaveData.Packed official = new ScoreboardSaveData.Packed(
+                List.of(
+                        new Objective.Packed("kills", ObjectiveCriteria.DUMMY, Component.literal("Kills"),
+                                ObjectiveCriteria.RenderType.INTEGER, false, Optional.empty()),
+                        new Objective.Packed("hp", ObjectiveCriteria.HEALTH,
+                                Component.literal("HP").withStyle(ChatFormatting.RED),
+                                ObjectiveCriteria.RenderType.HEARTS, true,
+                                Optional.of(new StyledFormat(Style.EMPTY.withColor(ChatFormatting.YELLOW).withBold(true))))),
+                List.of(
+                        new Scoreboard.PackedScore("Kitten", "kills",
+                                new Score.Packed(5, true, Optional.of(Component.literal("K")),
+                                        Optional.of(BlankFormat.INSTANCE))),
+                        new Scoreboard.PackedScore("Mochi", "hp",
+                                new Score.Packed(0, false, Optional.empty(),
+                                        Optional.of(new FixedFormat(Component.literal("x")))))),
+                Map.of(DisplaySlot.SIDEBAR, "kills", DisplaySlot.TEAM_RED, "hp"),
+                List.of(new PlayerTeam.Packed("red", Optional.of(Component.literal("Red Team")),
+                        Optional.of(TeamColor.RED), false, true, Component.literal("[R] "), CommonComponents.EMPTY,
+                        Team.Visibility.NEVER, Team.Visibility.HIDE_FOR_OWN_TEAM, Team.CollisionRule.PUSH_OTHER_TEAMS,
+                        List.of("Kitten", "Mochi"))));
+        CompoundTag out = new CompoundTag();
+        out.put("data", ScoreboardSaveData.Packed.CODEC.encodeStart(NbtOps.INSTANCE, official).getOrThrow());
+        NbtIo.writeCompressed(out, Path.of(args[3]));
     }
 
     /**

@@ -1039,7 +1039,7 @@ Bamboo 真的有对应状态；「读入值」指官方开服后不再改、照�
 - 方块实体里不存档的运行态（容器开合人数、告示牌编辑中的玩家等）改了不标脏；
   `chunk_nbt` 目前不存的字段（结构、生物群系等）不进判脏。**以后接结构、生物群系
   存档时必须补上对应的标脏入口**，否则会静默丢数据。
-- 世界随机源 / 随机序列、计分板 / 队伍 / Boss 栏、火把抖动表等仍不存档。
+- 世界随机源 / 随机序列、Boss 栏、火把抖动表等仍不存档（计分板和队伍写 `data/minecraft/scoreboard.dat`）。
 
 - `saved_data_samples` 不再是无条件编译的生产代码：`mc-bamboo-game` 加了
   `oracle-samples` feature（默认关），`mc-bamboo-vanilla` 的 `oracle` feature

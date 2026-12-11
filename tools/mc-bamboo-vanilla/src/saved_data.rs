@@ -497,6 +497,52 @@ fn check_scheduled_events(java: &str, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// scoreboard.dat 双向对拍：官方解码 Bamboo 写出的文件再编码，必须和原文件一样（字段名、
+/// 缺省值省略都对上）；Bamboo 读回官方拼的非缺省计分板再写回，也必须一样。
+///
+/// Bidirectional scoreboard.dat check: the official codec decodes Bamboo's file and
+/// re-encodes it, which must equal the original (field names and default omission agree);
+/// Bamboo reads back an official board full of non-default values and writes it again,
+/// which must also be equal.
+fn check_scoreboard(java: &str, dir: &Path) -> Result<(), String> {
+    let bamboo_path = dir.join("scoreboard.dat");
+    let again_path = dir.join("scoreboard_again.dat");
+    let official_path = dir.join("official_scoreboard.dat");
+    let sample = mc_bamboo_game::scoreboard_sample();
+    write_saved_data_at(&bamboo_path, &sample)
+        .map_err(|error| format!("cannot write scoreboard.dat: {error}"))?;
+    let output = crate::official_program(java, SOURCE)?
+        .arg("scoreboard")
+        .arg(&bamboo_path)
+        .arg(&again_path)
+        .arg(&official_path)
+        .output()
+        .map_err(|error| format!("cannot run java: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "official ScoreboardSaveData codec rejected scoreboard.dat: {}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let again =
+        read_saved_data_at(&again_path).ok_or("official re-encoded scoreboard.dat missing")?;
+    if !nbt_semantic_eq(&again, &sample) {
+        return Err(format!(
+            "official re-encoding of Bamboo's scoreboard.dat differs: {sample:?} vs {again:?}"
+        ));
+    }
+    let official = read_saved_data_at(&official_path)
+        .ok_or("official scoreboard.dat missing or unreadable")?;
+    let round_trip = mc_bamboo_game::scoreboard_round_trip(&official);
+    if !nbt_semantic_eq(&round_trip, &official) {
+        return Err(format!(
+            "official -> Bamboo scoreboard.dat round-trip differs: {official:?} vs {round_trip:?}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn run(java: &str) -> Result<(), String> {
     let (game_rules_tag, world_border_tag, world_clocks_tag) = mc_bamboo_game::saved_data_samples();
     use mc_bamboo_blocks::entity::mob::wandering_trader_spawner as wt_spawner;
@@ -905,9 +951,13 @@ pub fn run(java: &str) -> Result<(), String> {
     // 6. Bidirectional chunk_tickets.dat (`/forceload`) comparison.
     check_chunk_tickets(java, &dir)?;
 
+    // 7. scoreboard.dat 双向对拍。
+    // 7. Bidirectional scoreboard.dat comparison.
+    check_scoreboard(java, &dir)?;
+
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
+        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat, scoreboard.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
     );
     Ok(())
 }
