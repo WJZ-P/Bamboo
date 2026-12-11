@@ -103,7 +103,7 @@ impl HookTable {
     ///
     /// An island closed a window: `sampled` is the plugin's sampled exclusive callback
     /// time in it, the estimated mean per tick. Logs within quota above the thresholds.
-    pub fn note_window(&self, plugin: usize, island: u32, sampled: u64) {
+    pub fn note_window(&self, plugin: usize, island: &dyn std::fmt::Display, sampled: u64) {
         if sampled <= SLOW_DEBUG_NANOS {
             return;
         }
@@ -124,7 +124,7 @@ impl HookTable {
         if line.warn {
             tracing::warn!(
                 plugin = p.id(),
-                island,
+                %island,
                 suppressed = line.suppressed,
                 "plugin callbacks took an estimated {:.2} ms per tick over {SLOW_WINDOW} ticks (worst window {:.2} ms)",
                 ms(sampled),
@@ -133,7 +133,7 @@ impl HookTable {
         } else {
             tracing::debug!(
                 plugin = p.id(),
-                island,
+                %island,
                 suppressed = line.suppressed,
                 "plugin callbacks took an estimated {:.2} ms per tick over {SLOW_WINDOW} ticks (worst window {:.2} ms)",
                 ms(sampled),

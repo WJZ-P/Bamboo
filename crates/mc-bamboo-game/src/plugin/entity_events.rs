@@ -8,6 +8,36 @@ use std::sync::{
     atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering},
 };
 
+/// 还没 [`EntityBridge::set_identity`] 的岛（蓝本岛、测试里直接建的家岛）：日志按所在维度的家岛记。
+/// An island without an identity yet; logs name its dimension's home island.
+const NO_IDENTITY: u32 = u32::MAX;
+
+/// 日志里的岛名：维度路径加维度里的编号，编号 0 写成 `home`，例如 `overworld/home`、`the_nether/3`。
+///
+/// An island's name in logs: dimension path and local id, 0 as `home`, such as
+/// `overworld/home` or `the_nether/3`.
+pub(crate) struct IslandLabel(pub(crate) u32);
+
+impl IslandLabel {
+    /// 记下的岛编号；没有时用 `dim` 的家岛。 / The stored id, or `dim`'s home island.
+    fn of(stored: u32, dim: DimId) -> Self {
+        Self(match stored {
+            NO_IDENTITY => crate::island::home_of(dim),
+            id => id,
+        })
+    }
+}
+
+impl std::fmt::Display for IslandLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let dim = crate::island::dim_of(self.0).path();
+        match self.0 & ((1 << crate::island::DIM_SHIFT) - 1) {
+            0 => write!(f, "{dim}/home"),
+            local => write!(f, "{dim}/{local}"),
+        }
+    }
+}
+
 pub(crate) struct EntityBridge {
     session: Arc<Session>,
     now: AtomicI64,
@@ -28,7 +58,7 @@ impl EntityBridge {
                 .iter()
                 .map(|_| AtomicU64::new(0))
                 .collect(),
-            island: AtomicU32::new(0),
+            island: AtomicU32::new(NO_IDENTITY),
             session,
             now: AtomicI64::new(0),
             global: Mutex::default(),
@@ -47,13 +77,13 @@ impl EntityBridge {
     }
     /// 结一窗：各插件的和记进剖析器，交给慢回调判定，然后清零。
     /// Close a window: record each plugin's sum, judge it, then clear it.
-    fn close_window(&self, profiler: &mut crate::profiler::Profiler) {
-        let island = self.island.load(Ordering::Relaxed);
+    fn close_window(&self, profiler: &mut crate::profiler::Profiler, dim: DimId) {
+        let island = IslandLabel::of(self.island.load(Ordering::Relaxed), dim);
         let hooks = &self.session.hooks;
         for (index, (sum, plugin)) in self.charges.iter().zip(hooks.plugins()).enumerate() {
             let sampled = sum.swap(0, Ordering::Relaxed);
             profiler.record_plugin_window(index, plugin.id(), sampled);
-            hooks.note_window(index, island, sampled);
+            hooks.note_window(index, &island, sampled);
         }
     }
     pub(super) fn lease(&self) -> Option<Arc<Lease>> {
@@ -414,11 +444,25 @@ pub(crate) fn attack_entity(r: &mut Region, id: PlayerId, target: i32) -> bool {
 impl super::IslandPlugins {
     /// 岛每开一刻数一次，满 [`mc_bamboo_plugin::SLOW_WINDOW`] 刻结一窗。
     /// Count one island tick; close a window every [`mc_bamboo_plugin::SLOW_WINDOW`] ticks.
-    pub(crate) fn count_tick(&mut self, profiler: &mut crate::profiler::Profiler) {
+    pub(crate) fn count_tick(&mut self, profiler: &mut crate::profiler::Profiler, dim: DimId) {
         self.window += 1;
         if self.window >= mc_bamboo_plugin::SLOW_WINDOW {
             self.window = 0;
-            self.bridge.close_window(profiler);
+            self.bridge.close_window(profiler, dim);
         }
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn islands_are_named_by_dimension_and_local_id() {
+        let name = |stored, dim| IslandLabel::of(stored, dim).to_string();
+        assert_eq!(name(0, DimId::Overworld), "overworld/home");
+        assert_eq!(name(NO_IDENTITY, DimId::Nether), "the_nether/home");
+        let third = crate::island::home_of(DimId::End) | 3;
+        assert_eq!(name(third, DimId::Overworld), "the_end/3");
     }
 }
