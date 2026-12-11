@@ -916,6 +916,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::BoatBubbleEvent { .. } => 39,
         Effect::ConstructBeacon { .. } => 40,
         Effect::ConduitChanged { .. } => 41,
+        Effect::ShelfChanged { .. } => 72,
         Effect::RunMinecartCommand(_) => 42,
         Effect::EntityEvent { .. } => 43,
         Effect::TakeItemEntity { .. } => 60,
@@ -976,6 +977,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         | Effect::PageTurned { pos }
         | Effect::CampfireChanged { pos }
         | Effect::ConduitChanged { pos }
+        | Effect::ShelfChanged { pos }
         | Effect::OpenCommandBlock { pos }
         | Effect::StructureBlockPlaced { pos } => pos.hash(&mut hasher),
         Effect::StructureBlockSignal { pos, powered } => {

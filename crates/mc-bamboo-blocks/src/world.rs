@@ -2981,6 +2981,11 @@ impl<'a> World<'a> {
         self.level.player_views()
     }
 
+    /// 玩家快捷栏九格，见 [`crate::level::Level::player_hotbar`]。
+    pub(crate) fn player_hotbar(&self, uid: crate::entity::EntityUid) -> Option<[ItemStack; 9]> {
+        self.level.player_hotbar(uid)
+    }
+
     /// `Entity.isInWaterOrRain()`，见 [`crate::level::Level::player_in_water_or_rain`]。
     pub fn player_in_water_or_rain(&self, player: &crate::entity::ctx::PlayerView) -> bool {
         self.level.player_in_water_or_rain(player)
@@ -8141,6 +8146,7 @@ mod tests {
                 | Effect::DispenserEquipped { .. }
                 | Effect::CampfireChanged { .. }
                 | Effect::ConduitChanged { .. }
+                | Effect::ShelfChanged { .. }
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
                 | Effect::RidingEvents(_)

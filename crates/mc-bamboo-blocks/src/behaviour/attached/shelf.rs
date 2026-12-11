@@ -1,11 +1,11 @@
 //! `ShelfBlock`，连同只有它实现的接口 `SideChainPartBlock`：通了红石的架子左右连成一排。
 //!
-//! 三格物品在关卡的容器表里，漏斗和投掷器当普通 `Container` 用。玩家右键按官方对换，
-//! 快捷栏只认手上那一格，其余按空的算。
+//! 三格物品在关卡的容器表里，漏斗和投掷器当普通 `Container` 用。玩家右键按官方对换：
+//! 换下来的东西以 [`ItemExchange`] 交给游戏层写回玩家的手或快捷栏。
 //!
 //! The three item slots live in the level's container table. Hoppers and droppers treat the
-//! shelf as a plain `Container`. A player's click follows vanilla's swap, with only the held
-//! slot modelled and the rest of the hotbar treated as empty.
+//! shelf as a plain `Container`. A player's click follows vanilla's swap; whatever comes off
+//! the shelf goes back to the player's hand or hotbar through an [`ItemExchange`].
 
 use mc_bamboo_core::{BlockPos, Direction, Hand};
 use mc_bamboo_data::{Block, sounds::sound_event, tags::block_tags};
@@ -23,6 +23,7 @@ use crate::{
     container::stack_limit,
     context::{PlaceContext, UseContext},
     interact::InteractionResult,
+    item_exchange::ItemExchange,
     state::{BlockState, HORIZONTAL_FACING, POWERED, SIDE_CHAIN_PART, SideChainPart, WATERLOGGED},
     world::World,
 };
@@ -277,23 +278,22 @@ fn limit_held(stack: ItemStack) -> ItemStack {
     stack
 }
 
-/// 快捷栏近似：第 0 格是手上的物品，其余是空的。换下来的物品不写回玩家。
+/// 点架子的玩家的快捷栏。找不到玩家时（测试、对拍的假世界）退回「手上那件在第 0 格、
+/// 其余是空的」。
 ///
-/// Hotbar approximation: slot 0 is the held stack and the rest are empty. Removed items are
-/// not written back onto the player.
-fn hotbar_stack(held: &ItemStack, inventory_slot: i32) -> Option<ItemStack> {
-    if !(0..HOTBAR_SLOTS as i32).contains(&inventory_slot) {
-        return None;
-    }
-    Some(if inventory_slot == 0 {
-        held.clone()
-    } else {
-        ItemStack::empty()
+/// The clicking player's hotbar. Without such a player (tests, oracle fake worlds) it falls
+/// back to the held stack in slot 0 and the rest empty.
+fn hotbar(world: &World, ctx: &UseContext) -> [ItemStack; HOTBAR_SLOTS] {
+    world.player_hotbar(ctx.actor.uid).unwrap_or_else(|| {
+        let mut hotbar: [ItemStack; HOTBAR_SLOTS] = std::array::from_fn(|_| ItemStack::empty());
+        hotbar[0] = held_stack(ctx);
+        hotbar
     })
 }
 
 fn notify_shelf(world: &mut World, pos: BlockPos) {
     crate::machine_container::mark_container_changed(world, pos);
+    world.push_effect(crate::level::Effect::ShelfChanged { pos });
 }
 
 /// `ShelfBlockEntity.setChanged(event)`：内容改了之后在架子中心发 `event`，上下文是架子
@@ -357,6 +357,7 @@ fn swap_single_item(world: &mut World, ctx: &UseContext, slot: usize) -> Interac
     } else {
         &removed
     };
+    world.set_item_exchange(ItemExchange::Replace(in_hand.clone()));
     if interact_vibrations(in_hand) {
         shelf_changed_event(
             world,
@@ -383,32 +384,37 @@ fn swap_single_item(world: &mut World, ctx: &UseContext, slot: usize) -> Interac
 
 /// `swapHotbar`：这一排架子和快捷栏对换。没换到东西是 `CONSUME`，换到了是 `SUCCESS_SERVER`。
 ///
-/// 每个架子写完就 `setChanged`。快捷栏只建模第 0 格。
+/// 每个架子写完就 `setChanged`。快捷栏第 `i` 格换成架子上换下来的那一堆（两边都空时不动）。
 ///
 /// `swapHotbar`: swap this row of shelves with the hotbar. Nothing moved is `CONSUME`;
 /// something moved is `SUCCESS_SERVER`.
 ///
-/// Each shelf calls `setChanged` as soon as it is written. Only hotbar slot 0 is modelled.
+/// Each shelf calls `setChanged` as soon as it is written. Hotbar slot `i` takes what came off
+/// the shelf (untouched when both sides are empty).
 fn swap_hotbar(world: &mut World, ctx: &UseContext) -> InteractionResult {
     let chain = all_blocks_connected_to(world, ctx.clicked_pos());
     if chain.is_empty() {
         return InteractionResult::Consume;
     }
-    let held = held_stack(ctx);
+    let hotbar = hotbar(world, ctx);
     let len = chain.len() as i32;
     let mut any_swapped = false;
+    let mut writes = Vec::new();
     for (index, part) in chain.iter().copied().enumerate() {
         let wrote = world.with_slots(part, COLUMNS, &mut |slots| {
             for (slot, stored) in slots.iter_mut().enumerate() {
                 let inventory_slot =
                     HOTBAR_SLOTS as i32 - (len - index as i32) * COLUMNS as i32 + slot as i32;
-                let Some(placed) = hotbar_stack(&held, inventory_slot) else {
+                let Some(placed) = usize::try_from(inventory_slot)
+                    .ok()
+                    .and_then(|inventory_slot| hotbar.get(inventory_slot))
+                else {
                     continue;
                 };
-                let removed = stored.clone();
-                *stored = limit_held(placed.clone());
+                let removed = std::mem::replace(stored, limit_held(placed.clone()));
                 if !placed.is_empty() || !removed.is_empty() {
                     any_swapped = true;
+                    writes.push((inventory_slot as usize, removed));
                 }
             }
         });
@@ -416,6 +422,9 @@ fn swap_hotbar(world: &mut World, ctx: &UseContext) -> InteractionResult {
             notify_shelf(world, part);
             shelf_changed_event(world, part, crate::game_event::GameEvent::EntityInteract);
         }
+    }
+    if !writes.is_empty() {
+        world.set_item_exchange(ItemExchange::Hotbar(writes));
     }
     if any_swapped {
         world.play_block_sound(

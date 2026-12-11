@@ -1877,6 +1877,16 @@ pub trait Level: LevelSideState + LevelEntities {
         [None; 8]
     }
 
+    /// 玩家快捷栏九格（官方 `Inventory` 的 0–8 格）。找不到这名玩家（测试、对拍的假世界）时
+    /// 是 `None`，通了红石的架子就按「手上那件在第 0 格、其余是空的」算。
+    ///
+    /// The player's nine hotbar slots (`Inventory` slots 0–8 in vanilla). `None` without such
+    /// a player (tests, oracle fake worlds); a powered shelf then assumes the held stack sits
+    /// in slot 0 and the rest are empty.
+    fn player_hotbar(&self, _uid: EntityUid) -> Option<[ItemStack; 9]> {
+        None
+    }
+
     /// 和 [`Self::for_each_player`] 同一份名单，按值返回；给降频算档用。
     /// 默认实现仍然走一遍 `for_each_player`，两种驱动看到同一份玩家。
     fn player_views(&self) -> Vec<crate::entity::ctx::PlayerView> {
@@ -4078,6 +4088,13 @@ pub enum Effect {
     /// `sendBlockUpdated(..., 2)` after the conduit's target reference changed:
     /// resend `getUpdateTag` (`Target`) to clients tracking this chunk.
     ConduitChanged { pos: mc_bamboo_core::BlockPos },
+    /// 架子 `ShelfBlockEntity.setChanged(event)` 里的 `sendBlockUpdated(pos, state, state, 3)`：
+    /// 三格变了，要把 `getUpdateTag`（`Items`）重新发给追踪这个区块的客户端，架子上才画得出来。
+    ///
+    /// `sendBlockUpdated(pos, state, state, 3)` in `ShelfBlockEntity.setChanged(event)`: the
+    /// three slots changed, so clients tracking the chunk get `getUpdateTag` (`Items`) again
+    /// and draw the new contents.
+    ShelfChanged { pos: mc_bamboo_core::BlockPos },
     /// 精确驱动已在受伤时叫醒玩家，重新统计睡眠人数。
     /// Recount sleepers after a player wakes during an immediate hit.
     UpdateSleepingPlayerList,

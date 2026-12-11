@@ -1292,7 +1292,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 }
             }
             Effect::CampfireChanged { pos } => crate::campfire::write_update_tag(region, pos),
-            Effect::ConduitChanged { pos } => {
+            Effect::ConduitChanged { pos } | Effect::ShelfChanged { pos } => {
                 crate::block_items::refresh_update_tag(region, pos);
                 // `sendBlockUpdated`：方块状态没变也要重发这一格和它的方块实体数据。
                 region.block_changes.changed.push(pos);

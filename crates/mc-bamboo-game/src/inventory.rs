@@ -287,6 +287,21 @@ impl Inventory {
                 }
                 ItemStack::empty()
             }
+            ItemExchange::Replace(stack) => {
+                let slot = self.hand_slot(hand);
+                self.slots[slot] = stack.clone();
+                ItemStack::empty()
+            }
+            ItemExchange::Hotbar(writes) => {
+                for (slot, stack) in writes {
+                    if let Some(stored) = self.slots.get_mut(HOTBAR_START + slot)
+                        && *slot < HOTBAR_SIZE
+                    {
+                        *stored = stack.clone();
+                    }
+                }
+                ItemStack::empty()
+            }
         };
         let changed = self
             .slots

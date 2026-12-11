@@ -5408,3 +5408,90 @@ fn real_explosion_block_experience_requires_player_indirect_source_and_chains_th
         "an ownerless blast leaves the chained TNT without an igniter"
     );
 }
+
+/// `ShelfBlock.useItemOn`：没通红石时手里那一堆和点中的一格对换（生存模式空手拿到架子上的
+/// 东西，创造模式往空格放东西手里留一份）；通了红石时单个架子的三格和快捷栏第 6–8 格对换。
+/// 每次都重发架子的方块实体数据。
+///
+/// `ShelfBlock.useItemOn`: unpowered, the held stack swaps with the clicked slot (survival
+/// gets the shelf's item, creative placing into an empty slot keeps a copy); powered, a lone
+/// shelf's three slots swap with hotbar slots 6–8. Each swap resends the block entity data.
+#[test]
+fn shelf_swaps_write_back_into_the_hand_and_hotbar() {
+    use mc_bamboo_blocks::state::{HORIZONTAL_FACING, POWERED};
+
+    let (mut server, client) = settled();
+    let shelf = BlockState(blocks::OAK_SHELF).with(HORIZONTAL_FACING, Direction::South);
+    set_block(&mut server, ABOVE, shelf.0);
+    let slots = |server: &mut Harness| {
+        crate::container::entry_at(
+            server.region(),
+            ABOVE,
+            crate::container::ContainerKind::Shelf,
+        )
+        .slots
+        .clone()
+    };
+    crate::container::entry_at(
+        server.region(),
+        ABOVE,
+        crate::container::ContainerKind::Shelf,
+    )
+    .slots[0] = ItemStack::new(items::DIRT, 1);
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    hold_stack(&mut server, &client, ItemStack::new(items::DIAMOND, 2));
+    let left_third = (0.1, 0.5, 1.0);
+    client.take_frames();
+    server.request(&client, use_item_at(ABOVE, Direction::South, left_third));
+    server.tick();
+    let ids: Vec<i32> = client.take_frames().iter().map(|frame| frame.id).collect();
+    // `setChanged` 的 `sendBlockUpdated`：架子上的东西随方块实体数据发出去。
+    // `sendBlockUpdated` in `setChanged`: the shelf contents go out as block entity data.
+    assert!(
+        ids.contains(&clientbound::BLOCK_ENTITY_DATA),
+        "a shelf swap frames: {ids:?}"
+    );
+    assert_eq!(slots(&mut server)[0], ItemStack::new(items::DIAMOND, 2));
+    assert_eq!(
+        player_mut(&mut server, &client).inventory.slots[36],
+        ItemStack::new(items::DIRT, 1)
+    );
+
+    // 创造模式往空格放：架子拿到一份，手里还是原来那堆。
+    // Creative into an empty slot: the shelf gets a copy and the hand keeps its stack.
+    player_mut(&mut server, &client).game_mode = GameMode::Creative;
+    hold_stack(&mut server, &client, ItemStack::new(items::EMERALD, 3));
+    let right_third = (0.9, 0.5, 1.0);
+    server.request(&client, use_item_at(ABOVE, Direction::South, right_third));
+    server.tick();
+    assert_eq!(slots(&mut server)[2], ItemStack::new(items::EMERALD, 3));
+    assert_eq!(
+        player_mut(&mut server, &client).inventory.slots[36],
+        ItemStack::new(items::EMERALD, 3)
+    );
+
+    // 通了红石：架子三格换到快捷栏 6–8（菜单 42–44），快捷栏原来的东西上架。
+    // Powered: the three slots go to hotbar 6–8 (menu 42–44) and those slots go on the shelf.
+    set_block(&mut server, ABOVE, shelf.with(POWERED, true).0);
+    player_mut(&mut server, &client).inventory.slots[43] = ItemStack::new(items::GOLD_INGOT, 4);
+    server.request(&client, use_item_at(ABOVE, Direction::South, left_third));
+    server.tick();
+    assert_eq!(
+        slots(&mut server),
+        vec![
+            ItemStack::empty(),
+            ItemStack::new(items::GOLD_INGOT, 4),
+            ItemStack::empty(),
+        ]
+    );
+    let player = player_mut(&mut server, &client);
+    assert_eq!(
+        player.inventory.slots[42],
+        ItemStack::new(items::DIAMOND, 2)
+    );
+    assert_eq!(player.inventory.slots[43], ItemStack::empty());
+    assert_eq!(
+        player.inventory.slots[44],
+        ItemStack::new(items::EMERALD, 3)
+    );
+}

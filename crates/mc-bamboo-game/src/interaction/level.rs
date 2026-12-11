@@ -623,6 +623,16 @@ impl Level for RegionLevel<'_> {
             .map_or([None; 8], |player| player.inventory.visibility_equipment())
     }
 
+    /// 物品栏菜单的 36–44 格就是官方 `Inventory` 的 0–8 格。
+    ///
+    /// Inventory menu slots 36–44 are vanilla `Inventory` slots 0–8.
+    fn player_hotbar(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> Option<[ItemStack; 9]> {
+        let player = self.players.get(&PlayerId(uid))?;
+        Some(std::array::from_fn(|slot| {
+            player.inventory.slots[crate::inventory::HOTBAR_START + slot].clone()
+        }))
+    }
+
     /// `LivingEntity.isSleeping()`：玩家 `sleep` 非空就是在床上。
     fn player_sleeping(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
         self.players
