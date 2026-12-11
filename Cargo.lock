@@ -2313,6 +2313,7 @@ dependencies = [
  "chrono",
  "flate2",
  "hmac",
+ "libc",
  "mc-bamboo-auth",
  "mc-bamboo-core",
  "mc-bamboo-data",

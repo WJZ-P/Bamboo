@@ -134,7 +134,7 @@ fn console(h: &Harness, line: &str) {
 fn console_dev_restart_saves_state_in_reverse_and_transfers_players() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugins = Plugins::new("transfer");
-    let link = DevRestartLink::new(Some(("127.0.0.1".into(), 25565)));
+    let link = DevRestartLink::new(Some(("127.0.0.1".into(), 25565)), || {});
     let (mut h, client) = setup(&plugins, Some(link.clone()));
 
     console(&h, "/plugins dev-restart");
@@ -171,7 +171,7 @@ fn console_dev_restart_saves_state_in_reverse_and_transfers_players() {
 fn without_a_transfer_target_players_are_kicked_with_a_hint() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugins = Plugins::new("kick");
-    let link = DevRestartLink::new(None);
+    let link = DevRestartLink::new(None, || {});
     let (mut h, client) = setup(&plugins, Some(link.clone()));
 
     console(&h, "plugins dev-restart");
@@ -192,7 +192,7 @@ fn without_a_transfer_target_players_are_kicked_with_a_hint() {
 fn players_rcon_and_unlinked_worlds_cannot_start_a_dev_restart() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugins = Plugins::new("refused");
-    let link = DevRestartLink::new(Some(("127.0.0.1".into(), 25565)));
+    let link = DevRestartLink::new(Some(("127.0.0.1".into(), 25565)), || {});
     let (mut h, client) = setup(&plugins, Some(link.clone()));
 
     h.request(

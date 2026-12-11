@@ -18,21 +18,37 @@ pub const COMMAND: &str = "plugins dev-restart";
 pub(crate) const KICK_HINT: &str = "The server is restarting to reload its plugins. Reconnect in a moment. \
      (With accepts-transfers=true in server.properties you would reconnect automatically.)";
 
-/// 服务端交给世界线程的连线：世界线程开始开发重启时置位，服务端关服后据此重启。
-/// The link the server hands to the world thread: set when a dev restart begins, read by
-/// the server after shutdown to restart.
-#[derive(Clone, Debug)]
+/// 服务端交给世界线程的连线：世界线程开始开发重启时置位并通知服务端（让它马上停止接受
+/// 新连接，转服回来的客户端留在监听队列里等新的服务端），服务端关服后据此重启。
+///
+/// The link the server hands to the world thread: when a dev restart begins it is set
+/// and the server is notified (so it stops accepting at once and reconnecting clients
+/// wait in the backlog for the new server); after shutdown the server restarts.
+#[derive(Clone)]
 pub struct DevRestartLink {
     requested: Arc<AtomicBool>,
+    notify: Arc<dyn Fn() + Send + Sync>,
     transfer: Option<(String, u16)>,
 }
 
+impl std::fmt::Debug for DevRestartLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DevRestartLink")
+            .field("requested", &self.requested())
+            .field("transfer", &self.transfer)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DevRestartLink {
-    /// `transfer` 是转服目标；`None` 时在线玩家被踢出并附提示。
-    /// `transfer` is where players are sent; `None` kicks them with a hint.
-    pub fn new(transfer: Option<(String, u16)>) -> Self {
+    /// `transfer` 是转服目标，`None` 时在线玩家被踢出并附提示；`notify` 在世界线程开始
+    /// 开发重启时调用一次。
+    /// `transfer` is where players are sent (`None` kicks them with a hint); `notify` runs
+    /// once when the world thread starts a dev restart.
+    pub fn new(transfer: Option<(String, u16)>, notify: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             requested: Arc::default(),
+            notify: Arc::new(notify),
             transfer,
         }
     }
@@ -43,7 +59,9 @@ impl DevRestartLink {
     }
 
     pub(crate) fn request(&self) {
-        self.requested.store(true, Ordering::Release);
+        if !self.requested.swap(true, Ordering::AcqRel) {
+            (self.notify)();
+        }
     }
 
     pub(crate) fn transfer(&self) -> Option<(&str, u16)> {
@@ -82,11 +100,20 @@ mod tests {
 
     #[test]
     fn links_compare_by_identity() {
-        let link = DevRestartLink::new(Some(("127.0.0.1".into(), 25565)));
+        let notified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&notified);
+        let link = DevRestartLink::new(Some(("127.0.0.1".into(), 25565)), move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
         assert_eq!(link, link.clone());
-        assert_ne!(link, DevRestartLink::new(Some(("127.0.0.1".into(), 25565))));
+        assert_ne!(
+            link,
+            DevRestartLink::new(Some(("127.0.0.1".into(), 25565)), || {})
+        );
         assert!(!link.requested());
         link.clone().request();
+        link.request();
         assert!(link.requested());
+        assert_eq!(notified.load(Ordering::Relaxed), 1, "notified once");
     }
 }
