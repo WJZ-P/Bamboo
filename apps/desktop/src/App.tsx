@@ -7,6 +7,7 @@ import { Toasts } from "./components/ui";
 import { ConsolePage } from "./pages/ConsolePage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PlayersPage } from "./pages/PlayersPage";
+import { PluginsPage } from "./pages/PluginsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { NavContext, PAGES, type PageId } from "./state/nav";
 import { usePref } from "./state/prefs";
@@ -87,6 +88,7 @@ const PAGE_VIEWS = {
   overview: OverviewPage,
   console: ConsolePage,
   players: PlayersPage,
+  plugins: PluginsPage,
   settings: SettingsPage,
 };
 
@@ -121,7 +123,7 @@ function Workspace() {
     return () => window.clearTimeout(timer.current);
   }, [page, shown]);
 
-  // 数字键 1–4 切页；正在输入框里打字时不响应。
+  // 数字键 1–5 切页；正在输入框里打字时不响应。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -133,7 +135,7 @@ function Workspace() {
       ) {
         return;
       }
-      const index = ["1", "2", "3", "4"].indexOf(event.key);
+      const index = ["1", "2", "3", "4", "5"].indexOf(event.key);
       if (index >= 0) {
         go(PAGES[index].id);
       }

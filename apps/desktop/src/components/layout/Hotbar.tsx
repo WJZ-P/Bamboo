@@ -7,7 +7,7 @@ import { useSettingsDraft } from "../../state/SettingsDraft";
 import { textShadow } from "../../theme/mixins";
 
 const SLOT = 60;
-const STEP = 92;
+const STEP = 88;
 
 const Nav = styled.nav`
   position: relative;
@@ -150,12 +150,13 @@ const ICONS: Record<PageId, ItemName | "head" | "grass"> = {
   overview: "grass",
   console: "terminal",
   players: "head",
+  plugins: "plugin",
   settings: "gear",
 };
 
 /**
- * 侧栏做成一条竖着的快捷栏：四个物品格直接浮在世界上，选中框在格子之间滑动，
- * 数字键 1–4 也能切页。「玩家」那一格右下角像物品堆叠数一样写着在线人数。
+ * 侧栏做成一条竖着的快捷栏：五个物品格直接浮在世界上，选中框在格子之间滑动，
+ * 数字键 1–5 也能切页。「玩家」那一格右下角像物品堆叠数一样写着在线人数。
  */
 export function Hotbar() {
   const { page, go } = useNav();

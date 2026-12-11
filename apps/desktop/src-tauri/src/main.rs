@@ -10,6 +10,7 @@ mod commands;
 mod controller;
 mod log_bridge;
 mod metrics;
+mod plugins;
 mod settings;
 
 use std::sync::Arc;
@@ -49,6 +50,9 @@ fn main() {
             commands::start_server,
             commands::stop_server,
             commands::send_command,
+            commands::list_plugins,
+            commands::dev_restart,
+            commands::open_plugins_dir,
             commands::load_settings,
             commands::save_settings,
             commands::default_settings,
