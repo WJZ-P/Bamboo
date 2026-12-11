@@ -621,6 +621,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "BlockTeleport",
     "BlockIgnite",
     "TntPrime",
+    "StructureGrow",
     "command",
     "suggestion",
     "task",
@@ -1076,7 +1077,7 @@ MoistureChange:MOISTURE_CHANGE,
 SpongeAbsorb:SPONGE_ABSORB,
 CauldronLevelChange:CAULDRON_LEVEL_CHANGE,
 BlockTeleport:BLOCK_TELEPORT,BlockIgnite:BLOCK_IGNITE,
-TntPrime:TNT_PRIME);
+TntPrime:TNT_PRIME,StructureGrow:STRUCTURE_GROW);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

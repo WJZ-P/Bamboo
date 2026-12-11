@@ -344,6 +344,10 @@ mod slow_callback_tests;
 mod claims_tests;
 
 #[cfg(test)]
+#[path = "plugin/structure_tests.rs"]
+mod structure_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

@@ -234,7 +234,9 @@ impl Behaviour for NetherFungus {
     /// (flags 260), unlike mushrooms, which are removed first.
     fn perform_bonemeal(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if let Some(feature) = Self::feature(state).filter(|&name| features::has_feature(name)) {
-            features::place_feature(world, feature, pos);
+            world.grow_structure(pos, state, |world| {
+                features::place_feature(world, feature, pos)
+            });
         }
     }
 }
@@ -387,12 +389,14 @@ impl Mushroom {
         let Some(feature) = Self::feature(state).filter(|&name| features::has_feature(name)) else {
             return false;
         };
-        world.remove_block(pos);
-        if features::place_feature(world, feature, pos) {
-            return true;
-        }
-        world.set_block_and_update(pos, state);
-        false
+        world.grow_structure(pos, state, |world| {
+            world.remove_block(pos);
+            if features::place_feature(world, feature, pos) {
+                return true;
+            }
+            world.set_block_and_update(pos, state);
+            false
+        })
     }
 
     /// `pos.offset(nextInt(3) - 1, nextInt(2) - nextInt(2), nextInt(3) - 1)`。

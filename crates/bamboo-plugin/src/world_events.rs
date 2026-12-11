@@ -42,11 +42,12 @@ impl<'a> Positions<'a> {
 
 impl Api {
     /// 读取当前事件的格列表，含本监听器尚未提交的修改。只在 `BlockExplode`（要破坏的格）、
-    /// `BlockFertilize`（骨粉改动的格）和 `SpongeAbsorb`（要吸干的格）回调里可用。
+    /// `BlockFertilize`（骨粉改动的格）、`SpongeAbsorb`（要吸干的格）和 `StructureGrow`
+    /// （树或大型蘑菇写过的格）回调里可用。
     ///
     /// Read the current event's cell list, including this listener's pending edit. Available
-    /// in `BlockExplode` (cells to destroy), `BlockFertilize` (cells bone meal changed) and
-    /// `SpongeAbsorb` (cells to drain).
+    /// in `BlockExplode` (cells to destroy), `BlockFertilize` (cells bone meal changed),
+    /// `SpongeAbsorb` (cells to drain) and `StructureGrow` (cells the structure wrote).
     pub fn event_blocks(self) -> Result<Vec<abi::BlockPos>, Status> {
         let read = self.0.event_blocks.ok_or(Status::TOO_OLD)?;
         let mut count = 0;

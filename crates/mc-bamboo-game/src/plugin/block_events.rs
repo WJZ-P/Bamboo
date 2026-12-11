@@ -322,6 +322,22 @@ impl EntityBridge {
                 };
                 self.listed(owner, world, dim, cells, e)
             }
+            BlockChange::Structure {
+                bone_meal,
+                pos,
+                previous,
+                cells,
+            } => {
+                let e = abi::StructureGrow {
+                    header: header::<abi::StructureGrow>(),
+                    player: bone_meal.flatten().map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    previous: state(previous),
+                    bonemeal: u8::from(bone_meal.is_some()),
+                };
+                self.listed(owner, world, dim, cells, e)
+            }
             BlockChange::Moisture {
                 pos,
                 previous,

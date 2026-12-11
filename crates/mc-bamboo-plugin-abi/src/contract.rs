@@ -1399,7 +1399,7 @@ macro_rules! records {
                 send_payload: Option<SendPayloadFn>,
                 /// 查询通道 / Query peer registration.
                 player_channel: Option<PlayerChannelFn>,
-                /// 读取当前事件的格列表（爆炸、骨粉、海绵） / Read the current event's cell list.
+                /// 读取当前事件的格列表（爆炸、骨粉、海绵、树） / Read the current event's cell list.
                 event_blocks: Option<EventBlocksFn>,
                 /// 把当前事件的格列表换成其中一部分 / Narrow the current event's cell list.
                 set_event_blocks: Option<SetEventBlocksFn>,
@@ -1977,6 +1977,23 @@ macro_rules! records {
             PRIME_PROJECTILE: u8 = 4);
         number!(/// 点燃原因：发射器里的打火石 / Prime cause: Flint and steel in a dispenser.
             PRIME_DISPENSER: u8 = 5);
+        number!(/// 树或大型蘑菇长成后 / Tree or huge mushroom grown.
+            STRUCTURE_GROW: u16 = 69);
+        record!(/// 树苗长成树、蘑菇和菌长成大型蘑菇和大型菌之后；格列表用 event_blocks 读写 / After a sapling, mushroom or fungus grows into its structure; cells via event_blocks.
+            StructureGrow {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 用骨粉的玩家，随机刻、发射器和村民为零 / Bone meal player; zero for random ticks, dispensers and villagers.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 树苗、蘑菇或菌所在格 / Sapling, mushroom or fungus cell.
+                pos: BlockPos,
+                /// 长之前的树苗、蘑菇或菌 / The sapling, mushroom or fungus before growing.
+                previous: Handle,
+                /// 骨粉催出来的为 1 / One when grown by bone meal.
+                bonemeal: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

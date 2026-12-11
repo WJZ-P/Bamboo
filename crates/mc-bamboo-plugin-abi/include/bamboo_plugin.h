@@ -1053,6 +1053,15 @@ typedef struct BambooTntPrime {
 #define BAMBOO_PRIME_EXPLOSION ((uint8_t)3)
 #define BAMBOO_PRIME_PROJECTILE ((uint8_t)4)
 #define BAMBOO_PRIME_DISPENSER ((uint8_t)5)
+#define BAMBOO_STRUCTURE_GROW ((uint16_t)69)
+typedef struct BambooStructureGrow {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    uint8_t bonemeal;
+} BambooStructureGrow;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -162,3 +162,4 @@ record_layout!(CauldronLevelChange; header: EventHeader, entity: Handle, dimensi
 record_layout!(BlockTeleport; header: EventHeader, dimension: Handle, from: BlockPos, to: BlockPos, state: Handle);
 record_layout!(BlockIgnite; header: EventHeader, entity: Handle, dimension: Handle, pos: BlockPos, previous: Handle, proposed: Handle, cause: u8);
 record_layout!(TntPrime; header: EventHeader, entity: Handle, dimension: Handle, pos: BlockPos, cause: u8);
+record_layout!(StructureGrow; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, previous: Handle, bonemeal: u8);

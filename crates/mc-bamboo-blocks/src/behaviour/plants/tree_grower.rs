@@ -215,7 +215,14 @@ impl TreeGrower {
     ///
     /// `TreeGrower.growTree(level, generator, pos, state, random)` with `random` being
     /// `level.random`.
+    ///
+    /// 长成的树交给世界方块事件（[`World::grow_structure`]），拒绝时树苗回到原处。
+    /// The grown tree goes to the world block event; a veto puts the saplings back.
     pub(super) fn grow_tree(&self, world: &mut World, pos: BlockPos, state: BlockState) -> bool {
+        world.grow_structure(pos, state, |world| self.place_tree(world, pos, state))
+    }
+
+    fn place_tree(&self, world: &mut World, pos: BlockPos, state: BlockState) -> bool {
         if let Some(mega) = self.mega_feature(world.random())
             && features::has_feature(mega)
             && let Some(square) = find_two_by_two(world, state, pos)

@@ -595,6 +595,10 @@ pub struct World<'a> {
     ///
     /// First pre-write state of each cell while a bone meal event is captured; `None` otherwise.
     pub(crate) capture: Option<Vec<(BlockPos, BlockState)>>,
+    /// 正在施骨粉时是 `Some`，里面是用骨粉的玩家（[`crate::block_hooks`] 的树事件读它）。
+    ///
+    /// `Some` while bone meal is applied, holding its player; read by the tree event.
+    pub(crate) bone_meal: Option<Option<EntityUid>>,
 }
 
 /// `CollisionGetter.getBlockCollisions`，方块从 `block_at` 读，移动中活塞的形状从
@@ -887,6 +891,7 @@ impl<'a> World<'a> {
         Self {
             block_hooks,
             capture: None,
+            bone_meal: None,
             level,
             ticks,
             updates: NeighborQueue::default(),

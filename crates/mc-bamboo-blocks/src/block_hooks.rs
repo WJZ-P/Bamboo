@@ -48,6 +48,8 @@ pub const TELEPORT: u32 = 1 << 15;
 pub const IGNITE_SOURCE: u32 = 1 << 16;
 /// TNT 被点燃。 / TNT priming.
 pub const PRIME: u32 = 1 << 17;
+/// 树和大型蘑菇长成。 / Trees and huge mushrooms growing.
+pub const STRUCTURE: u32 = 1 << 18;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -252,6 +254,20 @@ pub enum BlockChange<'a> {
         /// 改动的格，按第一次写入的顺序 / Changed cells in first-write order.
         cells: &'a mut Vec<BlockPos>,
     },
+    /// 树或大型蘑菇长成之后（Paper 的 `StructureGrowEvent`），格是这次写过的，按第一次写入的顺序。
+    ///
+    /// After a tree or huge mushroom grew (`StructureGrowEvent`): the cells written, in
+    /// first-write order.
+    Structure {
+        /// 骨粉催的为 `Some`，里面是用骨粉的玩家 / `Some` for bone meal, holding the player.
+        bone_meal: Option<Option<EntityUid>>,
+        /// 树苗、蘑菇或菌所在格 / Sapling, mushroom or fungus cell.
+        pos: BlockPos,
+        /// 长之前的树苗、蘑菇或菌 / The sapling, mushroom or fungus before growing.
+        previous: BlockState,
+        /// 写过的格 / Written cells.
+        cells: &'a mut Vec<BlockPos>,
+    },
     /// `FarmBlock.randomTick` 改湿度之前。 / Before farmland moisture changes.
     Moisture {
         /// 耕地格 / Farmland cell.
@@ -332,6 +348,7 @@ impl BlockChange<'_> {
             Self::Fade { .. } => FADE,
             Self::EntityChange { .. } => ENTITY_CHANGE,
             Self::Fertilize { .. } => FERTILIZE,
+            Self::Structure { .. } => STRUCTURE,
             Self::Moisture { .. } => MOISTURE,
             Self::Sponge { .. } => SPONGE,
             Self::Cauldron { .. } => CAULDRON,
@@ -356,6 +373,7 @@ impl BlockChange<'_> {
             | Self::Fade { pos, .. }
             | Self::EntityChange { pos, .. }
             | Self::Fertilize { pos, .. }
+            | Self::Structure { pos, .. }
             | Self::Moisture { pos, .. }
             | Self::Sponge { pos, .. }
             | Self::Cauldron { pos, .. }
@@ -529,27 +547,90 @@ impl crate::world::World<'_> {
         pos: BlockPos,
         grow: impl FnOnce(&mut Self) -> R,
     ) -> Option<R> {
-        if !self.watches(FERTILIZE) {
-            return Some(grow(self));
+        // 骨粉长树时树的事件要知道是谁用的骨粉。 / Trees grown here need the bone meal user.
+        let outer_by = self.bone_meal.replace(player);
+        let result = if self.watches(FERTILIZE) {
+            let (result, changed) = self.captured(grow);
+            if changed.is_empty() {
+                Some(result)
+            } else {
+                let mut cells: Vec<BlockPos> = changed.iter().map(|&(at, _)| at).collect();
+                let vetoed = self.vetoes(BlockChange::Fertilize {
+                    player,
+                    pos,
+                    cells: &mut cells,
+                });
+                self.restore(&changed, vetoed, &cells);
+                (!vetoed && !cells.is_empty()).then_some(result)
+            }
+        } else {
+            Some(grow(self))
+        };
+        self.bone_meal = outer_by;
+        result
+    }
+
+    /// 树或大型蘑菇长成（Paper 的 `StructureGrowEvent`）：有人监听时记下 `grow` 写过的格，
+    /// 长完交给监听方。整次拒绝时全部写回原状态，树苗、蘑菇或菌回到原处；删掉的格写回原状态。
+    /// 长不成（地物放不下）时没有事件。
+    ///
+    /// A tree or huge mushroom growing (`StructureGrowEvent`). With listeners, record what
+    /// `grow` writes and hand it over afterwards; a veto writes everything back, restoring the
+    /// sapling, mushroom or fungus, and dropped cells are written back. No event when nothing
+    /// grew.
+    pub(crate) fn grow_structure<R>(
+        &mut self,
+        pos: BlockPos,
+        previous: BlockState,
+        grow: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if !self.watches(STRUCTURE) {
+            return grow(self);
         }
+        let (result, changed) = self.captured(grow);
+        if !changed.is_empty() {
+            let mut cells: Vec<BlockPos> = changed.iter().map(|&(at, _)| at).collect();
+            let vetoed = self.vetoes(BlockChange::Structure {
+                bone_meal: self.bone_meal,
+                pos,
+                previous,
+                cells: &mut cells,
+            });
+            self.restore(&changed, vetoed, &cells);
+        }
+        result
+    }
+
+    /// 跑 `work` 并记下每格第一次写之前的状态，只留下最后和原来不同的格。外层也在记时，
+    /// 把这一段的记录并进外层，外层的事件仍看得到这些格。
+    ///
+    /// Run `work` recording each cell's first pre-write state, keeping cells that end up
+    /// changed. An outer capture also receives these records.
+    fn captured<R>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> R,
+    ) -> (R, Vec<(BlockPos, BlockState)>) {
         let outer = self.capture.replace(Vec::new());
-        let result = grow(self);
-        let captured = std::mem::replace(&mut self.capture, outer).unwrap_or_default();
-        let changed: Vec<_> = captured
+        let result = work(self);
+        let inner = std::mem::replace(&mut self.capture, outer).unwrap_or_default();
+        if let Some(outer) = &mut self.capture {
+            for &(at, old) in &inner {
+                if !outer.iter().any(|&(p, _)| p == at) {
+                    outer.push((at, old));
+                }
+            }
+        }
+        let changed = inner
             .into_iter()
             .filter(|&(at, old)| self.block_state(at) != old)
             .collect();
-        if changed.is_empty() {
-            return Some(result);
-        }
-        let mut cells: Vec<BlockPos> = changed.iter().map(|&(at, _)| at).collect();
-        let vetoed = self.vetoes(BlockChange::Fertilize {
-            player,
-            pos,
-            cells: &mut cells,
-        });
+        (result, changed)
+    }
+
+    /// 倒着写回被拒绝或删掉的格，不再触发连锁。 / Write back refused or dropped cells.
+    fn restore(&mut self, changed: &[(BlockPos, BlockState)], all: bool, kept: &[BlockPos]) {
         for &(at, old) in changed.iter().rev() {
-            if vetoed || !cells.contains(&at) {
+            if all || !kept.contains(&at) {
                 self.set_block(
                     at,
                     old,
@@ -557,7 +638,6 @@ impl crate::world::World<'_> {
                 );
             }
         }
-        (!vetoed && !cells.is_empty()).then_some(result)
     }
 }
 
@@ -612,7 +692,8 @@ mod tests {
                 (
                     BlockChange::Explode { blocks: cells, .. }
                     | BlockChange::Fertilize { cells, .. }
-                    | BlockChange::Sponge { cells, .. },
+                    | BlockChange::Sponge { cells, .. }
+                    | BlockChange::Structure { cells, .. },
                     Some(keep),
                 ) => {
                     cells.truncate(keep);
@@ -1468,5 +1549,63 @@ mod tests {
             blast(IGNITE_SOURCE | PRIME),
             (0, 0, false, vec![IGNITE_SOURCE, PRIME])
         );
+    }
+
+    /// 树的事件：拒绝时写过的格全部写回、树苗回来；只留一格时只有第一次写的那格留下。
+    /// 外面还在记骨粉的改动时，树写过的格也进骨粉的记录。
+    ///
+    /// The structure event: a veto writes everything back and the sapling returns; keeping one
+    /// leaves only the first written cell. An enclosing bone meal capture also sees the cells.
+    #[test]
+    fn a_refused_or_trimmed_structure_is_written_back() {
+        let sapling = BlockState(blocks::OAK_SAPLING);
+        let grow = |bits, keep| {
+            let mut level = TestLevel::new();
+            level.set(POS, sapling);
+            let sink = listen(&mut level, bits, keep);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let grown = world.grow_structure(POS, sapling, |world| {
+                world.remove_block(POS);
+                for dy in 0..3 {
+                    world.set_block_and_update(POS.offset(0, dy, 0), BlockState(blocks::OAK_LOG));
+                }
+                true
+            });
+            drop(world);
+            let column: Vec<_> = (0..4).map(|dy| level.get(POS.offset(0, dy, 0))).collect();
+            (grown, column, seen(&sink))
+        };
+        let log = BlockState(blocks::OAK_LOG);
+        let air = BlockState::AIR;
+        assert_eq!(grow(0, None), (true, vec![log, log, log, air], vec![]));
+        assert_eq!(
+            grow(STRUCTURE, None),
+            (true, vec![sapling, air, air, air], vec![STRUCTURE])
+        );
+        assert_eq!(
+            grow(STRUCTURE, Some(1)),
+            (true, vec![log, air, air, air], vec![STRUCTURE])
+        );
+        // 骨粉里长的树：树的事件先，骨粉的事件看到树剩下的格。
+        // A tree grown by bone meal: the structure event first, then bone meal sees what is left.
+        let mut level = TestLevel::new();
+        level.set(POS, sapling);
+        let sink = listen(&mut level, STRUCTURE | FERTILIZE, Some(2));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let used = world.fertilize(Some(9), POS, |world| {
+            world.grow_structure(POS, sapling, |world| {
+                for dy in 0..3 {
+                    world.set_block_and_update(POS.offset(0, dy, 0), BlockState(blocks::OAK_LOG));
+                }
+            })
+        });
+        drop(world);
+        assert!(used.is_some());
+        assert_eq!(seen(&sink), vec![STRUCTURE, FERTILIZE]);
+        assert_eq!(level.get(POS), log);
+        assert_eq!(level.get(POS.above()), log);
+        assert_eq!(level.get(POS.offset(0, 2, 0)), air);
     }
 }

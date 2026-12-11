@@ -700,6 +700,8 @@ pub enum EventData<'a> {
     BlockIgnite(abi::BlockIgnite),
     /// TNT 被点燃前 / TntPrime.
     TntPrime(abi::TntPrime),
+    /// 树或大型蘑菇长成后；格列表用 [`crate::Api::event_blocks`] 读写 / StructureGrow.
+    StructureGrow(abi::StructureGrow),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1020,6 +1022,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::BLOCK_TELEPORT => (0, EventData::BlockTeleport(record!(abi::BlockTeleport))),
         abi::BLOCK_IGNITE => (0, EventData::BlockIgnite(record!(abi::BlockIgnite))),
         abi::TNT_PRIME => (0, EventData::TntPrime(record!(abi::TntPrime))),
+        abi::STRUCTURE_GROW => {
+            let e = record!(abi::StructureGrow);
+            (e.player, EventData::StructureGrow(e))
+        }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))
