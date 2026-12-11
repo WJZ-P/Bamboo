@@ -2947,6 +2947,114 @@ mod tests {
         assert_eq!(run(COMPOST, Some(3)), (3, Success, vec![COMPOST]));
     }
 
+    /// 船压过睡莲：没人听时睡莲碎掉并掉一个睡莲；拒绝时睡莲留着。
+    /// A boat over a lily pad: unheard it breaks and drops one; refused it stays.
+    #[test]
+    fn a_boat_crushes_a_lily_pad_unless_refused() {
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            let sink = listen(&mut level, bits, None);
+            for x in -2..=3 {
+                for z in -2..=2 {
+                    level.set(BlockPos::new(x, 62, z), BlockState(blocks::STONE));
+                    level.set(BlockPos::new(x, 63, z), BlockState::WATER);
+                }
+            }
+            let lily = BlockPos::new(1, 64, 0);
+            level.set(lily, BlockState(blocks::LILY_PAD));
+            // 测试世界的掉落表只给这一项。 / The test level's loot is just this.
+            level.loot = vec![mc_bamboo_protocol::item::ItemStack::new(
+                mc_bamboo_data::items::LILY_PAD,
+                1,
+            )];
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let boat = world.spawn_entity(Entity::boat(
+                mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                Vec3::new(1.5, 63.9, 0.5),
+            ));
+            let _ = world.tick_one_entity_kept(boat);
+            drop(world);
+            let drops: Vec<i32> = level
+                .entities_table()
+                .iter()
+                .filter_map(|entity| entity.ground().map(|g| g.stack.item))
+                .collect();
+            (level.get(lily).is(blocks::LILY_PAD), drops, seen(&sink))
+        };
+        assert_eq!(
+            run(0),
+            (false, vec![mc_bamboo_data::items::LILY_PAD], vec![])
+        );
+        // 船一刻跑两次 `applyEffectsFromBlocks`，被拒绝的睡莲两次都问。
+        // A boat applies block effects twice a tick, so a refused lily pad is asked twice.
+        assert_eq!(
+            run(ENTITY_CHANGE),
+            (true, vec![], vec![ENTITY_CHANGE, ENTITY_CHANGE])
+        );
+    }
+
+    /// 沙子下面空着：没人听时变成下落的沙子；拒绝时沙子留在原处，不生成实体。
+    /// Sand over air: unheard it becomes a falling block; refused it stays with no entity.
+    #[test]
+    fn a_refused_fall_keeps_the_sand() {
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            let sink = listen(&mut level, bits, None);
+            level.set(POS, BlockState(blocks::SAND));
+            let mut ticks = BlockTicks::new();
+            let id = {
+                let mut world = World::new(&mut level, &mut ticks);
+                crate::behaviour::misc::falling::fall_if_free(
+                    BlockState(blocks::SAND),
+                    &mut world,
+                    POS,
+                )
+            };
+            let falling = level.entities_table().iter().count();
+            (
+                level.get(POS).is(blocks::SAND),
+                falling,
+                id.is_some_and(|id| id >= 0),
+                seen(&sink),
+            )
+        };
+        assert_eq!(run(0), (false, 1, true, vec![]));
+        assert_eq!(run(ENTITY_CHANGE), (true, 0, false, vec![ENTITY_CHANGE]));
+    }
+
+    /// 箭打中紫颂花：没人听时打碎；拒绝时花留着。
+    /// An arrow hitting a chorus flower: unheard it shatters; refused it stays.
+    #[test]
+    fn a_refused_projectile_keeps_the_chorus_flower() {
+        use crate::behaviour::misc::projectile_hit::{ProjectileHit, on_projectile_hit};
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            let sink = listen(&mut level, bits, None);
+            level.set(POS, BlockState(blocks::CHORUS_FLOWER));
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let hit = ProjectileHit {
+                entity: 8,
+                entity_type: mc_bamboo_data::registries::entity_type::ARROW,
+                on_fire: false,
+                owner: None,
+                owner_living: false,
+                delta: Vec3::new(0.0, -1.0, 0.0),
+                trident: false,
+                arrow: true,
+                face: mc_bamboo_core::Direction::Up,
+                location: Vec3::new(0.5, 65.0, 0.5),
+                position: Vec3::new(0.5, 65.0, 0.5),
+            };
+            on_projectile_hit(&mut world, POS, &hit);
+            drop(world);
+            (level.get(POS).is(blocks::CHORUS_FLOWER), seen(&sink))
+        };
+        assert_eq!(run(0), (false, vec![]));
+        assert_eq!(run(ENTITY_CHANGE), (true, vec![ENTITY_CHANGE]));
+    }
+
     /// 音符盒和钟：没人听时一个排下奏响、一个出声；拒绝时都没有动静，音符盒照样调高一格。
     /// A note block and a bell: unheard they play and ring; refused both stay silent, while the
     /// note block still steps its note.

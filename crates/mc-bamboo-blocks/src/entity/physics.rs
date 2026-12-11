@@ -972,6 +972,7 @@ impl Entity {
                 }
                 if entity_inside::writes_world(state)
                     || (state.is(blocks::FROGSPAWN) && self.kind.is_falling_block())
+                    || (state.is(blocks::LILY_PAD) && boat)
                 {
                     triggers.cells.push((pos, state));
                 }

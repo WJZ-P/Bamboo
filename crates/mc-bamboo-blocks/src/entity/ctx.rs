@@ -4328,6 +4328,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::LayFrogspawn { pos } => {
             let state = crate::state::BlockState(mc_bamboo_data::blocks::FROGSPAWN);
+            // 世界方块事件拒绝时不产卵，青蛙照样当作产过（和 Paper 一样）。
+            // A vetoed change lays nothing; the frog still counts as having laid, as in Paper.
+            if world.vetoes_entity_change(me.id, pos, state) {
+                return;
+            }
             world.set_block(pos, state, 3);
             // `TryLaySpawnOnFluidNearLand`：`setBlockAndUpdate` 后发 `BLOCK_PLACE`，
             // `Context.of(body, newState)`。
@@ -4400,6 +4405,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             // `blocks::TURTLE_EGG` is already the default state id, not a block registry index.
             let state = crate::state::BlockState(mc_bamboo_data::blocks::TURTLE_EGG)
                 .with(crate::state::EGGS, eggs);
+            // 世界方块事件拒绝时不放蛋，声音照放，海龟照样当作下过蛋（Paper 同样只挡放蛋）。
+            // A vetoed change places no egg; the sound still plays and the turtle counts as
+            // having laid, as Paper only blocks the placement.
+            if world.vetoes_entity_change(me.id, pos, state) {
+                return;
+            }
             world.set_block(pos, state, 3);
             // `TurtleLayEggGoal.tick`：放蛋后发 `BLOCK_PLACE`，`Context.of(turtle, eggState)`。
             // `TurtleLayEggGoal.tick`: `BLOCK_PLACE` with `Context.of(turtle, eggState)`.
@@ -4588,6 +4599,20 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::EntityInsideBlocks { cells, entity } => {
             for (pos, state) in cells {
+                // `LilyPadBlock.entityInside`：船 `destroyBlock(pos, true, boat)`，船是破坏者。
+                // `LilyPadBlock.entityInside`: a boat calls `destroyBlock(pos, true, boat)`.
+                if entity.boat && state.is(mc_bamboo_data::blocks::LILY_PAD) {
+                    if world.block_state(pos).is(mc_bamboo_data::blocks::LILY_PAD)
+                        && !world.vetoes_entity_change(
+                            me.id,
+                            pos,
+                            world.fluid_state(pos).legacy_block(),
+                        )
+                    {
+                        world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me));
+                    }
+                    continue;
+                }
                 crate::behaviour::entity_inside::entity_inside(world, pos, state, &entity);
             }
         }

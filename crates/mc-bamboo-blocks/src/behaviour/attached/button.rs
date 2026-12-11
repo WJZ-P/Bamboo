@@ -301,6 +301,7 @@ mod tests {
             ignores_triggers: false,
             arrow,
             falling_block: false,
+            boat: false,
             context: EventContext::default(),
         }
     }

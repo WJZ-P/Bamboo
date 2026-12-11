@@ -563,11 +563,24 @@ fn douse_fire(me: &Entity, world: &mut World<'_>, pos: BlockPos, owner: Option<E
     use mc_bamboo_data::tags::block_tags;
 
     let state = world.block_state(pos);
+    // 世界方块事件（Paper 的 `EntityChangeBlockEvent`，实体是药水）拒绝时这一格不灭。
+    // A vetoed change (Paper's `EntityChangeBlockEvent`, the potion as entity) keeps this cell.
+    let doused = |world: &World<'_>, proposed: crate::BlockState| {
+        !world.vetoes_entity_change(me.id, pos, proposed)
+    };
     if state.is_tagged(block_tags::FIRE) {
-        world.destroy_block_by(pos, false, 512, Some(me));
+        if doused(world, world.fluid_state(pos).legacy_block()) {
+            world.destroy_block_by(pos, false, 512, Some(me));
+        }
     } else if crate::behaviour::misc::candle::is_lit(state) {
-        crate::behaviour::misc::candle::extinguish(state, world, pos, None);
-    } else if state.has(LIT) && state.is_tagged(block_tags::CAMPFIRES) && state.get(LIT) {
+        if doused(world, state.with(LIT, false)) {
+            crate::behaviour::misc::candle::extinguish(state, world, pos, None);
+        }
+    } else if state.has(LIT)
+        && state.is_tagged(block_tags::CAMPFIRES)
+        && state.get(LIT)
+        && doused(world, state.with(LIT, false))
+    {
         world.level_event(1009, pos, 0);
         let is_player =
             owner.is_some_and(|uid| world.player_views().iter().any(|player| player.uid == uid));

@@ -58,6 +58,10 @@ const TARGET_TICKS_OTHER: i32 = 8;
 /// The projectile that hit the block: what `onProjectileHit` looks at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProjectileHit {
+    /// 弹射物自己的实体编号，世界方块事件把它当改方块的实体。
+    ///
+    /// The projectile's own uid; world block events report it as the changing entity.
+    pub entity: EntityUid,
     /// 弹射物的实体类型 ID（`#impact_projectiles` 按它查）。
     ///
     /// The projectile's entity type id (checked against `#impact_projectiles`).
@@ -160,7 +164,10 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
             world.set_block(pos, state.with(LIT, true), UPDATE_ALL_IMMEDIATE);
         }
     } else if state.is_a(BlockAncestor::ChorusFlowerBlock) {
-        if may_interact(world, hit, pos) && may_break(world, hit, pos) {
+        if may_interact(world, hit, pos)
+            && may_break(world, hit, pos)
+            && !shatter_vetoed(world, hit, pos)
+        {
             world.destroy_block(pos, true, UPDATE_LIMIT);
         }
     } else if state.is_a(BlockAncestor::DecoratedPotBlock) {
@@ -168,7 +175,10 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
         // 掉落表按裂开的样子掉陶片。
         // `DecoratedPotBlock.onProjectileHit`: `setBlock(cracked, 260)` first, then
         // `destroyBlock`, so the loot table drops sherds for a cracked pot.
-        if may_interact(world, hit, pos) && may_break(world, hit, pos) {
+        if may_interact(world, hit, pos)
+            && may_break(world, hit, pos)
+            && !shatter_vetoed(world, hit, pos)
+        {
             world.set_block(pos, state.with(CRACKED, true), UPDATE_NONE);
             world.destroy_block(pos, true, UPDATE_LIMIT);
         }
@@ -177,6 +187,7 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
             && may_break(world, hit, pos)
             && hit.trident
             && hit.delta.length() > 0.6
+            && !shatter_vetoed(world, hit, pos)
         {
             world.destroy_block(pos, true, UPDATE_LIMIT);
         }
@@ -262,6 +273,16 @@ fn owner_player(world: &World, hit: &ProjectileHit) -> Option<EntityUid> {
 /// 着火的弹射物点蜡烛或营火之前问监听方（`BlockIgniteEvent` 的 `ARROW`）。
 ///
 /// Ask listeners before a burning projectile lights a candle or campfire.
+/// 弹射物打碎紫颂花、饰纹陶罐或滴水石锥之前问世界方块事件（Paper 的
+/// `EntityChangeBlockEvent`，拟写状态是流体留下的方块）；拒绝时方块留着。
+///
+/// Ask the world block event before a projectile shatters a chorus flower, decorated pot or
+/// dripstone (Paper's `EntityChangeBlockEvent`, proposing what the fluid leaves); a veto keeps
+/// the block.
+fn shatter_vetoed(world: &World, hit: &ProjectileHit, pos: BlockPos) -> bool {
+    world.vetoes_entity_change(hit.entity, pos, world.fluid_state(pos).legacy_block())
+}
+
 fn arrow_ignition_vetoed(
     world: &World,
     hit: &ProjectileHit,
@@ -356,6 +377,7 @@ mod tests {
     /// A projectile shot by the player `SHOOTER`.
     fn shot(entity_type: i32, on_fire: bool) -> ProjectileHit {
         ProjectileHit {
+            entity: 8,
             entity_type,
             on_fire,
             owner: Some(SHOOTER),

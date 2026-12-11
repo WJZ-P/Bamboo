@@ -5351,6 +5351,20 @@ impl<'a> World<'a> {
             state
         };
         let entity = Entity::falling_block(pos, falling);
+        // 世界方块事件（Paper 在 `FallingBlockEntity.fall` 里问 `EntityChangeBlockEvent`）：
+        // 有人听时先构造好实体（分到编号）再问，拒绝时方块不动、实体不进世界，返回 -1。
+        //
+        // With a listener the entity is constructed first (taking its id) and Paper's
+        // `EntityChangeBlockEvent` asked; a veto leaves the block and returns -1.
+        if self.watches(crate::block_hooks::ENTITY_CHANGE) {
+            let entity = self.prepare_entity(entity);
+            let fluid = state.fluid().legacy_block();
+            if self.vetoes_entity_change(entity.id, pos, fluid) {
+                return -1;
+            }
+            self.set_block_and_update(pos, fluid);
+            return self.add_prepared_entity(entity);
+        }
         self.set_block_and_update(pos, state.fluid().legacy_block());
         self.spawn_entity(entity)
     }

@@ -2403,6 +2403,7 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
                 .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_)))
     });
     let projectile = crate::behaviour::misc::projectile_hit::ProjectileHit {
+        entity: me.id,
         entity_type: arrow.variant.entity_type(),
         on_fire: me.remaining_fire_ticks > 0,
         owner,
