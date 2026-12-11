@@ -153,18 +153,18 @@ pub(crate) fn default_gamemode(
     Ok(())
 }
 
-/// 官方 `BlockPosArgument.getSpawnablePos`：超出世界边界时报 `argument.pos.outofbounds`。
-fn spawnable_pos(
-    pos: BlockPos,
-    height: mc_bamboo_world::LevelHeight,
-) -> Result<BlockPos, CommandFail> {
-    // `Level.isInSpawnableBounds`：水平坐标在 [-30000000, 30000000)，y 在世界高度内。
+/// 官方 `BlockPosArgument.getSpawnablePos`：超出可生成范围时报 `argument.pos.outofbounds`。
+fn spawnable_pos(pos: BlockPos) -> Result<BlockPos, CommandFail> {
+    // `Level.isInSpawnableBounds`：水平坐标在 [-30000000, 30000000)，y 在
+    // [-20000000, 20000000)（`isOutsideSpawnableHeight`），不看世界高度。
     const HORIZONTAL: i32 = 30_000_000;
+    const VERTICAL: i32 = 20_000_000;
     if pos.x < -HORIZONTAL
         || pos.x >= HORIZONTAL
         || pos.z < -HORIZONTAL
         || pos.z >= HORIZONTAL
-        || !height.contains(pos.y)
+        || pos.y < -VERTICAL
+        || pos.y >= VERTICAL
     {
         return Err(fail("argument.pos.outofbounds"));
     }
@@ -184,7 +184,7 @@ fn target_spawn(
     } else {
         BlockPos::containing(command_source.position)
     };
-    let pos = spawnable_pos(pos, region.chunks.height())?;
+    let pos = spawnable_pos(pos)?;
     let (yaw, pitch) = source::rotation(parsed, "rotation", command_source).unwrap_or((0.0, 0.0));
     Ok(RespawnData::of(region.dim, pos, yaw, pitch))
 }

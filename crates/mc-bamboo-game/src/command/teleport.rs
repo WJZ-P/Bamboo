@@ -91,30 +91,27 @@ fn teleport_to_entity(
     targets: &[Target],
     destination: Target,
 ) -> Result<(), CommandFail> {
-    let (position, yaw, pitch, name) = match destination {
+    // 官方 `teleportToEntity` 的反馈两个名字都是 `getDisplayName()`。
+    // Both names in vanilla `teleportToEntity`'s feedback are `getDisplayName()`.
+    let name = source::display_name(region, destination).unwrap_or_else(|| Component::text(""));
+    let (position, yaw, pitch) = match destination {
         Target::Player(id) => {
             let player = region
                 .players
                 .get(&id)
                 .ok_or_else(|| fail("argument.entity.notfound.entity"))?;
-            (
-                player.position(),
-                player.yaw,
-                player.pitch,
-                player.name.clone(),
-            )
+            (player.position(), player.yaw, player.pitch)
         }
         Target::World(uid) => {
             let public = region
                 .entities
                 .public_at(uid)
                 .ok_or_else(|| fail("argument.entity.notfound.entity"))?;
-            let name = source::entity_name(region, destination).unwrap_or_default();
             let (yaw, pitch) = match &public.kind {
                 mc_bamboo_blocks::entity::KindPublic::Mob(mob) => (public.yaw, mob.x_rot),
                 _ => (public.yaw, 0.0),
             };
-            (public.position, yaw, pitch, name)
+            (public.position, yaw, pitch)
         }
     };
     ensure_spawnable(position)?;
@@ -129,18 +126,12 @@ fn teleport_to_entity(
     let message = if targets.len() == 1 {
         Component::translate(
             "commands.teleport.success.entity.single",
-            [
-                Component::text(target_name(region, targets[0])).into(),
-                Component::text(name).into(),
-            ],
+            [target_name(region, targets[0]).into(), name.into()],
         )
     } else {
         Component::translate(
             "commands.teleport.success.entity.multiple",
-            [
-                TranslateArg::from(targets.len() as i32),
-                Component::text(name).into(),
-            ],
+            [TranslateArg::from(targets.len() as i32), name.into()],
         )
     };
     feedback::success(region, source, message, true);
@@ -205,7 +196,7 @@ fn teleport_to_location(
         Component::translate(
             "commands.teleport.success.location.single",
             [
-                Component::text(target_name(region, targets[0])).into(),
+                target_name(region, targets[0]).into(),
                 position[0].clone().into(),
                 position[1].clone().into(),
                 position[2].clone().into(),
@@ -1098,8 +1089,11 @@ fn level_of(region: &impl Dims, id: PlayerId) -> u8 {
         .unwrap_or(0)
 }
 
-fn target_name(region: &impl Dims, target: Target) -> String {
-    source::entity_name(region.holder(target), target).unwrap_or_default()
+/// 官方反馈里的目标名：`Entity.getDisplayName()`。
+///
+/// The target name in vanilla feedback: `Entity.getDisplayName()`.
+fn target_name(region: &impl Dims, target: Target) -> Component {
+    source::display_name(region, target).unwrap_or_else(|| Component::text(""))
 }
 
 #[cfg(test)]
