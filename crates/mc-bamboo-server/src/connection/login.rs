@@ -91,6 +91,29 @@ pub(super) async fn admit(
     // 前三项用世界线程发布的只读快照；满员要带锁读玩家表，顺带查能不能绕过上限。
     if let Some(plugins) = shared.network_plugins.get() {
         plugins.ready.cancelled().await;
+        if plugins.listens(mc_bamboo_plugin::abi::PRE_LOGIN) {
+            let name = profile.name.clone();
+            let (high, low) = profile.uuid.as_u64_pair();
+            let address = connection.peer_ip.clone();
+            if let Some(Some(reason)) = plugins
+                .response(
+                    "PreLogin",
+                    std::time::Duration::from_secs(2),
+                    move |hooks, lease| {
+                        hooks.pre_login(
+                            mc_bamboo_plugin::abi::Uuid { high, low },
+                            &name,
+                            &address,
+                            lease,
+                        )
+                    },
+                )
+                .await
+            {
+                connection.refuse_login(&reason).await?;
+                return Ok(None);
+            }
+        }
     }
     let ip = connection.peer_ip.clone();
     if let Some(refusal) = shared.login_refusal(profile.uuid, &ip) {

@@ -138,3 +138,6 @@ record_layout!(TargetChange; header: EventHeader, player: Handle, subject: Entit
 record_layout!(EntityRide; header: EventHeader, player: Handle, rider: Handle, vehicle: Handle, mounting: u8, can_cancel: u8, reason: u8);
 
 record_layout!(ConsoleCommand; header: EventHeader, text: Str);
+
+record_layout!(PreLogin; header: EventHeader, uuid: Uuid, name: Str, address: Str, reason: Str, reply: Option<NetworkReplyFn>);
+record_layout!(ServerListPing; header: EventHeader, listing: Str, reply: Option<NetworkReplyFn>);

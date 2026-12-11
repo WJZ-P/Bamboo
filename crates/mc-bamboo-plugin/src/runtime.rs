@@ -97,6 +97,11 @@ impl TicketChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 提交网络监听器的本次修改。 / Stage network listener edits.
+    fn network_reply(&mut self, _: &str) -> Status {
+        Status::NO_CONTEXT
+    }
+
     /// 提交插件票操作。 / Submit a plugin ticket change.
     fn chunk_ticket(&mut self, _: TicketChange) -> Status {
         Status::UNAVAILABLE
@@ -429,6 +434,22 @@ fn context(f: impl FnOnce(&mut dyn Context, usize) -> Status) -> Status {
         f(*ctx, s.index)
     })
 }
+pub(super) unsafe extern "C" fn network_reply(input: abi::Str) -> Status {
+    frame(|f| {
+        let Some(f) = f.filter(|f| !f.world && !f.lease.is_some_and(Lease::revoked)) else {
+            return Status::NO_CONTEXT;
+        };
+        if input.len > 98301 {
+            return Status::INVALID;
+        }
+        let Some(text) = (unsafe { input.as_str() }) else {
+            return Status::INVALID;
+        };
+        f.context
+            .try_borrow_mut()
+            .map_or(Status::NO_CONTEXT, |mut c| c.network_reply(text))
+    })
+}
 const COMMAND: usize = abi::EVENT_COUNT;
 const SUGGESTION: usize = COMMAND + 1;
 const TASK: usize = SUGGESTION + 1;
@@ -486,6 +507,8 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "TargetChange",
     "EntityRide",
     "ConsoleCommand",
+    "PreLogin",
+    "ServerListPing",
     "command",
     "suggestion",
     "task",
@@ -502,7 +525,7 @@ pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
         .map(|(_, name)| name)
 }
 impl HookTable {
-    fn callback(
+    pub(super) fn callback(
         &self,
         index: usize,
         kind: usize,
@@ -540,7 +563,9 @@ impl HookTable {
         }
         let frame = Active {
             hooks: self,
-            world: kind != ASYNC,
+            world: kind != ASYNC
+                && kind != usize::from(abi::PRE_LOGIN)
+                && kind != usize::from(abi::SERVER_LIST_PING),
             context: RefCell::new(ctx),
             items: RefCell::default(),
             lease,

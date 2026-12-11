@@ -381,6 +381,48 @@ pub(crate) struct NetworkPlugins {
     pub(crate) ready: CancellationToken,
 }
 
+impl NetworkPlugins {
+    pub(crate) fn listens(&self, kind: u16) -> bool {
+        self.hooks.hook_mask() & (1u64 << kind) != 0
+    }
+    pub(crate) async fn response<T: Send + 'static>(
+        &self,
+        event: &'static str,
+        limit: Duration,
+        work: impl FnOnce(&mc_bamboo_plugin::HookTable, &mc_bamboo_plugin::Lease) -> T + Send + 'static,
+    ) -> Option<T> {
+        struct Ticket(Arc<mc_bamboo_plugin::Lease>);
+        impl Drop for Ticket {
+            fn drop(&mut self) {
+                self.0.revoke();
+            }
+        }
+        let deadline = tokio::time::Instant::now() + limit;
+        let ticket = Ticket(Arc::default());
+        let lease = ticket.0.clone();
+        let hooks = self.hooks.clone();
+        let (send, recv) = tokio::sync::oneshot::channel();
+        if self
+            .hooks
+            .submit_async(move || {
+                if !send.is_closed() {
+                    let _ = send.send(work(&hooks, &lease));
+                }
+            })
+            .is_err()
+        {
+            warn!(event, "plugin request could not be scheduled");
+            return None;
+        }
+        match tokio::time::timeout_at(deadline, recv).await {
+            Ok(Ok(reply)) => Some(reply),
+            _ => {
+                warn!(event, "plugin request deadline expired or worker stopped");
+                None
+            }
+        }
+    }
+}
 impl Shared {
     /// 当前的服务器列表响应。用了 5 秒的重建一次，玩家样本跟着换（官方每 5 秒重建）。
     ///

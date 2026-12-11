@@ -1455,6 +1455,36 @@ macro_rules! records {
                 /// 去掉一个前导斜杠后的输入 / Input with one optional leading slash removed.
                 text: Str,
             });
+        callback!(/// 复制本次监听器的响应文本 / Copy the current listener's response.
+            NetworkReplyFn(value: Str) -> Status);
+        number!(/// 认证后登录前 / Authenticated pre-login.
+            PRE_LOGIN: u16 = 48);
+        record!(/// 登录准入快照 / Login admission snapshot.
+            PreLogin {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 认证身份 / Authenticated identity.
+                uuid: Uuid,
+                /// 认证名字 / Authenticated name.
+                name: Str,
+                /// 玩家地址 / Player address.
+                address: Str,
+                /// 当前断开原因 / Current refusal reason.
+                reason: Str,
+                /// 设置断开原因 / Set refusal reason.
+                reply: Option<NetworkReplyFn>,
+            });
+        number!(/// 服务器列表查询 / Server list request.
+            SERVER_LIST_PING: u16 = 49);
+        record!(/// 可编辑的服务器列表字段 / Editable server listing.
+            ServerListPing {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 含 motd、online、sample 的 JSON / JSON with motd, online and sample.
+                listing: Str,
+                /// 写回列表字段 / Replace listing fields.
+                reply: Option<NetworkReplyFn>,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

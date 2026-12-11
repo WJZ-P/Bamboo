@@ -782,6 +782,22 @@ typedef struct BambooConsoleCommand {
     BambooEventHeader header;
     BambooStr text;
 } BambooConsoleCommand;
+typedef BambooStatus (*BambooNetworkReplyFn)(BambooStr value);
+#define BAMBOO_PRE_LOGIN ((uint16_t)48)
+typedef struct BambooPreLogin {
+    BambooEventHeader header;
+    BambooUuid uuid;
+    BambooStr name;
+    BambooStr address;
+    BambooStr reason;
+    BambooNetworkReplyFn reply;
+} BambooPreLogin;
+#define BAMBOO_SERVER_LIST_PING ((uint16_t)49)
+typedef struct BambooServerListPing {
+    BambooEventHeader header;
+    BambooStr listing;
+    BambooNetworkReplyFn reply;
+} BambooServerListPing;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

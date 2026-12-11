@@ -3,6 +3,7 @@ mod command;
 mod executor;
 mod logging;
 mod manifest;
+mod network;
 mod noop;
 mod runtime;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
