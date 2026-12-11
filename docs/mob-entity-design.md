@@ -3272,8 +3272,9 @@ impulse、造成 5 点 `minecraft:ender_pearl` 伤害，最后 `discard()`。命
   Bamboo 没有建模投射物的 `hurtMarked`，不发这个包。
 
 鹦鹉螺 `ChargeAttack` 的冲撞伤害后来也照同样的方式接上了这一步（`OnHurt`，`after_held_hit`）。
-Bamboo 本来就没实现的命中路径不在本节：史莱姆推铁傀儡（`AbstractCubeMob.push(IronGolem)`），
-实现时照同样的方式接上这一步。
+史莱姆推铁傀儡（`AbstractCubeMob.push(IronGolem)` → `dealDamage`）后来也接上了伤害和攻击音效，
+但被打的铁傀儡这时正在 tick、不在实体表里，`doPostAttackEffects` 找不到受害者，这一步没跑
+（只影响穿着带荆棘护甲的铁傀儡）。
 
 **验证**：四个新场景都只剩所有场景共有的 12 处三角表末位差，零新增；全量
 `mob-oracle java --show 2000` 仍是 237 处，和改前基线一样，没有荆棘相关条目。`cargo fmt --all --check`

@@ -6401,9 +6401,37 @@ pub(crate) fn apply_push(
         });
         return;
     }
-    let Some((dx, dz)) = push_amount(target.position, me.position) else {
-        return;
-    };
+    if let Some((dx, dz)) = push_amount(target.position, me.position) {
+        push_pair(me, other, &target, (dx, dz), self_pushable, world);
+    }
+    // `AbstractCubeMob.push(entity)`：推开以后，被铁傀儡推到的史莱姆 / 岩浆怪对它 `dealDamage`。
+    // `AbstractCubeMob.push(entity)`: after the push, a slime or magma cube reached by an iron
+    // golem runs `dealDamage` on it.
+    if me
+        .kind
+        .mob()
+        .is_some_and(|mob| mob.mob_type == super::MobType::IronGolem)
+        && target
+            .kind
+            .mob()
+            .is_some_and(|mob| mob.mob_type.is_slime_like())
+    {
+        super::slime::pushed_by_golem(world, other, &target, me);
+    }
+}
+
+/// `Entity.push(Entity)` 推算出来以后的两半：对方能推就推开，自己能推就推回来。
+///
+/// The two halves of `Entity.push(Entity)` once the amount is known: push the other away
+/// when it is pushable and this one back when it is.
+fn push_pair(
+    me: &mut Entity,
+    other: crate::entity::EntityUid,
+    target: &Entity,
+    (dx, dz): (f64, f64),
+    self_pushable: bool,
+    world: &mut crate::world::World,
+) {
     // `Entity.push(Entity)` 推对方那一半要 `!isVehicle() && isPushable()`：有乘客的生物和船
     // 都不动。`Creaking.push` 不能动时直接返回，已经包在 `isPushable` 里。
     // The other's half of `Entity.push(Entity)` needs `!isVehicle() && isPushable()`: mobs and
