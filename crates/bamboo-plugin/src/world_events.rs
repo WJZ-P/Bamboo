@@ -63,6 +63,39 @@ impl Api {
         result(unsafe { set(value) })
     }
 
+    /// 读取当前事件的物品列表（编号和数量），含本监听器尚未提交的修改。只在
+    /// `BlockDropItem`（方块的掉落物）回调里可用。
+    ///
+    /// Read the current event's items (id and count), including this listener's pending
+    /// edit. Available in `BlockDropItem` (a broken block's drops).
+    pub fn event_items(self) -> Result<Vec<abi::Item>, Status> {
+        let read = self.0.event_items.ok_or(Status::TOO_OLD)?;
+        let mut count = 0;
+        match unsafe { read(std::ptr::null_mut(), 0, &mut count) } {
+            Status::OK => return Ok(Vec::new()),
+            Status::TOO_OLD => {}
+            status => return Err(status),
+        }
+        let mut items = vec![abi::Item::default(); count as usize];
+        result(unsafe { read(items.as_mut_ptr(), count, &mut count) })?;
+        items.truncate(count as usize);
+        Ok(items)
+    }
+
+    /// 替换当前事件的物品列表：不能比原列表长，编号必须是有效物品，数量 1–99；空列表清空。
+    /// 第 `i` 项和原来第 `i` 项编号相同时保留原来的组件，否则是不带组件的新物品。
+    /// 修改在本监听器正常返回后生效，观察监听器的修改被丢弃。
+    ///
+    /// Replace the item list: no longer than the original, valid ids, counts 1–99; empty
+    /// clears it. Entry `i` keeps the original components when its id matches the original
+    /// entry `i`, otherwise it is a plain new stack. Commits when a non-monitor listener
+    /// returns OK.
+    pub fn set_event_items(self, items: &[abi::Item]) -> Result<(), Status> {
+        let set = self.0.set_event_items.ok_or(Status::TOO_OLD)?;
+        let count = u32::try_from(items.len()).map_err(|_| Status::INVALID)?;
+        result(unsafe { set(items.as_ptr(), count) })
+    }
+
     /// 读取当前事件的格列表，含本监听器尚未提交的修改。只在 `BlockExplode`（要破坏的格）、
     /// `BlockFertilize`（骨粉改动的格）、`SpongeAbsorb`（要吸干的格）和 `StructureGrow`
     /// （树或大型蘑菇写过的格）回调里可用。

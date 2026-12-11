@@ -1407,6 +1407,10 @@ macro_rules! records {
                 event_amount: Option<EventAmountFn>,
                 /// 改当前事件的可改数值 / Replace the current event's editable amount.
                 set_event_amount: Option<SetEventAmountFn>,
+                /// 读取当前事件的物品列表（方块掉落物） / Read the current event's item list.
+                event_items: Option<EventItemsFn>,
+                /// 替换当前事件的物品列表 / Replace the current event's item list.
+                set_event_items: Option<SetEventItemsFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {
@@ -1653,6 +1657,14 @@ macro_rules! records {
         callback!(/// 改当前事件的可改数值，超出事件允许的范围返回 INVALID。
             /// Replace the current event's editable amount; out of range is INVALID.
             SetEventAmountFn(value: i32) -> Status);
+        callback!(/// 读当前事件的物品列表，含本监听器尚未提交的修改；容量不够时写入总数并返回 TOO_OLD。
+            /// Read the current event's items, including this listener's pending edit; too small a
+            /// buffer gets the total and TOO_OLD.
+            EventItemsFn(out: *mut Item, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 替换当前事件的物品列表：不能比原列表长，物品编号必须有效、数量 1–99。
+            /// Replace the current event's items: no longer than the original list, valid item
+            /// ids and counts from 1 to 99.
+            SetEventItemsFn(items: *const Item, count: u32) -> Status);
         number!(/// 爆炸毁方块前 / Explosion about to destroy blocks.
             BLOCK_EXPLODE: u16 = 51);
         record!(/// 爆炸毁方块前；格列表经宿主表读写 / Before an explosion destroys blocks; cells via the host table.
@@ -2215,6 +2227,33 @@ macro_rules! records {
             PORTAL_NETHER_PAIR: u8 = 1);
         number!(/// 传送门生成原因：末地平台 / Portal reason: end platform.
             PORTAL_END_PLATFORM: u8 = 2);
+        number!(/// 方块被破坏、掉落物生成前 / Broken block about to drop items.
+            BLOCK_DROP_ITEM: u16 = 81);
+        record!(/// 方块被玩家挖掉、被爆炸炸掉、被实体破坏或因活塞、水流、失去支撑等被打掉，算出掉落物之后、生成掉落物实体之前；掉落列表用 event_items 读写（Paper 的 BlockDropItemEvent，这里覆盖所有掉落路径） / After a broken block computes its drops and before the item entities spawn; the list via event_items.
+            BlockDropItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 挖掉方块的玩家，或间接来源是玩家的爆炸里的那个玩家；其余为零 / Mining player, or the player behind a blast; zero otherwise.
+                player: Handle,
+                /// 破坏方块的实体或爆炸的直接来源，零表示无 / Breaking entity or blast source; zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被破坏的格 / Broken cell.
+                pos: BlockPos,
+                /// 被破坏的方块状态 / Broken block state.
+                state: Handle,
+                /// 原因编号 DROP_* / Cause, one of DROP_*.
+                cause: u8,
+            });
+        number!(/// 玩家挖掉 / Mined by a player.
+            DROP_PLAYER: u8 = 0);
+        number!(/// 爆炸 / An explosion.
+            DROP_EXPLOSION: u8 = 1);
+        number!(/// 实体破坏（destroyBlock 带实体） / Destroyed by an entity.
+            DROP_ENTITY: u8 = 2);
+        number!(/// 活塞、水流、失去支撑、树叶腐烂等方块逻辑 / Pistons, water, lost support, leaf decay and other block logic.
+            DROP_BLOCK: u8 = 3);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

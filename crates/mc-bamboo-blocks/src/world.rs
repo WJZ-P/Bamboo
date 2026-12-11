@@ -928,7 +928,7 @@ impl<'a> World<'a> {
     ///
     /// Whether the island listens for this kind of world block change.
     #[inline]
-    pub(crate) const fn watches(&self, bit: u64) -> bool {
+    pub const fn watches(&self, bit: u64) -> bool {
         self.block_hooks & bit != 0
     }
 
@@ -4664,7 +4664,11 @@ impl<'a> World<'a> {
         }
         state.spawn_destroy_particles(self, pos);
         if drop {
-            self.drop_resources_by(state, pos, breaker.map(|entity| entity.kind.entity_type()));
+            self.drop_resources_from(
+                state,
+                pos,
+                breaker.map(|entity| (entity.id, entity.kind.entity_type())),
+            );
         }
         let fluid = self.fluid_state(pos);
         let removed = self.set_block_limited(pos, fluid.legacy_block(), UPDATE_ALL, limit);
@@ -4729,8 +4733,34 @@ impl<'a> World<'a> {
         pos: BlockPos,
         breaker_type: Option<i32>,
     ) {
+        self.drop_resources_from(state, pos, breaker_type.map(|kind| (0, kind)));
+    }
+
+    /// [`Self::drop_resources_by`] 带上破坏者的编号：掉落物先交给世界方块事件
+    /// （[`crate::block_hooks::BlockChange::Drop`]），有破坏者时原因是实体，否则是方块逻辑。
+    /// 编号为零表示只知道类型。
+    ///
+    /// [`Self::drop_resources_by`] with the breaker's id: drops go to the world block event
+    /// first, as an entity cause with a breaker and a block cause otherwise. Id zero means
+    /// only the type is known.
+    fn drop_resources_from(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        breaker: Option<(crate::entity::EntityUid, i32)>,
+    ) {
         if let Some(drop_state) = self.effective_drop_state(state, pos) {
-            for stack in self.block_loot_drops(drop_state, pos, breaker_type) {
+            let mut stacks = self.block_loot_drops(drop_state, pos, breaker.map(|(_, kind)| kind));
+            if self.watches(crate::block_hooks::DROP) {
+                let entity = breaker.map(|(uid, _)| uid).filter(|&uid| uid != 0);
+                let cause = if breaker.is_some() {
+                    crate::block_hooks::DropCause::Entity
+                } else {
+                    crate::block_hooks::DropCause::Block
+                };
+                self.adjust_drops(None, entity, pos, state, cause, &mut stacks);
+            }
+            for stack in stacks {
                 self.pop_resource(pos, stack);
             }
         }

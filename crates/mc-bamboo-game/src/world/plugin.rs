@@ -356,6 +356,10 @@ mod machine_tests;
 mod chime_tests;
 
 #[cfg(test)]
+#[path = "plugin/drop_tests.rs"]
+mod drop_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

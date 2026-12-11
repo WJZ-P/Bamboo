@@ -11,6 +11,21 @@ pub(super) struct BlockAccess<'a, 'w> {
     pub(super) dim: DimId,
     pub(super) list: Option<Listed<'a>>,
     pub(super) amount: Option<Amount<'a>>,
+    pub(super) items: Option<Items<'a>>,
+}
+
+/// 事件的物品列表（方块掉落物）、原长度和本监听器尚未提交的修改。
+/// The event's item list (block drops), its original length and this listener's pending edit.
+pub(super) struct Items<'a> {
+    stacks: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    limit: usize,
+    pending: Option<Vec<mc_bamboo_protocol::item::ItemStack>>,
+}
+
+impl Items<'_> {
+    fn current(&self) -> &[mc_bamboo_protocol::item::ItemStack] {
+        self.pending.as_deref().unwrap_or(self.stacks)
+    }
 }
 
 /// 事件的可改数值（方块经验、燃烧时间）、允许的范围和本监听器尚未提交的修改。
@@ -19,6 +34,15 @@ pub(super) struct Amount<'a> {
     value: &'a mut i32,
     range: std::ops::RangeInclusive<i32>,
     pending: Option<i32>,
+}
+
+/// 方块事件可改的附带数据：格列表、数值或物品列表，至多一种。
+/// The editable extras of a block event: a cell list, an amount or an item list.
+#[derive(Default)]
+struct Extras<'a> {
+    list: Option<Listed<'a>>,
+    amount: Option<Amount<'a>>,
+    items: Option<Items<'a>>,
 }
 
 /// 事件的格列表和本监听器尚未提交的修改。
@@ -77,6 +101,50 @@ impl BlockAccess<'_, '_> {
         list.pending = Some(next);
         Status::OK
     }
+    pub(super) fn event_item_count(&self) -> Result<usize, Status> {
+        self.items
+            .as_ref()
+            .map(|i| i.current().len())
+            .ok_or(Status::UNAVAILABLE)
+    }
+    pub(super) fn event_item(&self, index: usize) -> Option<abi::Item> {
+        self.items
+            .as_ref()
+            .and_then(|i| i.current().get(index))
+            .map(|stack| abi::Item {
+                id: stack.item,
+                count: stack.count,
+            })
+    }
+    /// 不超过原长度；编号有效、数量 1–99。和已提交列表同位同编号的项保留组件。
+    /// No longer than the original; valid ids and counts 1–99. Entries matching the committed
+    /// entry's id at the same index keep its components.
+    pub(super) fn set_event_items(&mut self, next: &[abi::Item]) -> Status {
+        let Some(items) = &mut self.items else {
+            return Status::UNAVAILABLE;
+        };
+        if next.len() > items.limit {
+            return Status::INVALID;
+        }
+        let mut built = Vec::with_capacity(next.len());
+        for (index, item) in next.iter().enumerate() {
+            let known = (0..mc_bamboo_data::items::ITEMS.len() as i32).contains(&item.id);
+            if !known || item.id == mc_bamboo_data::items::AIR || !(1..=99).contains(&item.count) {
+                return Status::INVALID;
+            }
+            let stack = match items.stacks.get(index) {
+                Some(old) if old.item == item.id => {
+                    let mut kept = old.clone();
+                    kept.count = item.count;
+                    kept
+                }
+                _ => mc_bamboo_protocol::item::ItemStack::new(item.id, item.count),
+            };
+            built.push(stack);
+        }
+        items.pending = Some(built);
+        Status::OK
+    }
     pub(super) fn event_amount(&self) -> Result<i32, Status> {
         self.amount
             .as_ref()
@@ -105,6 +173,12 @@ impl BlockAccess<'_, '_> {
             && accept
         {
             *amount.value = value;
+        }
+        if let Some(items) = &mut self.items
+            && let Some(next) = items.pending.take()
+            && accept
+        {
+            *items.stacks = next;
         }
     }
     pub(super) fn read_block(&self, dim: Handle, pos: BlockPos) -> Option<Handle> {
@@ -529,6 +603,25 @@ impl EntityBridge {
                 };
                 self.amount(owner, world, dim, (experience, 0..=i32::MAX), e)
             }
+            BlockChange::Drop {
+                player,
+                entity,
+                pos,
+                state: block,
+                cause,
+                items,
+            } => {
+                let e = abi::BlockDropItem {
+                    header: header::<abi::BlockDropItem>(),
+                    player: player.map_or(0, entity_handle),
+                    entity: entity.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    state: state(block),
+                    cause: cause as u8,
+                };
+                self.items(owner, world, dim, items, e)
+            }
             BlockChange::Portal {
                 entity,
                 min,
@@ -667,18 +760,14 @@ impl EntityBridge {
         cells: &mut Vec<BlockPos>,
         mut e: E,
     ) -> bool {
-        let list = Listed::new(cells);
-        self.run(
-            owner,
-            world,
-            dim,
-            Some(list),
-            None,
-            |hooks, ctx, lease| unsafe {
-                hooks.dispatch_listed(&mut e, ctx, lease);
-                e.header().flags
-            },
-        )
+        let extras = Extras {
+            list: Some(Listed::new(cells)),
+            ..Extras::default()
+        };
+        self.run(owner, world, dim, extras, |hooks, ctx, lease| unsafe {
+            hooks.dispatch_listed(&mut e, ctx, lease);
+            e.header().flags
+        })
     }
 
     /// 带可改数值的事件：监听器可以在 `range` 里改 `value`。
@@ -691,22 +780,18 @@ impl EntityBridge {
         (value, range): (&mut i32, std::ops::RangeInclusive<i32>),
         mut e: E,
     ) -> bool {
-        let amount = Amount {
-            value,
-            range,
-            pending: None,
+        let extras = Extras {
+            amount: Some(Amount {
+                value,
+                range,
+                pending: None,
+            }),
+            ..Extras::default()
         };
-        self.run(
-            owner,
-            world,
-            dim,
-            None,
-            Some(amount),
-            |hooks, ctx, lease| unsafe {
-                hooks.dispatch_listed(&mut e, ctx, lease);
-                e.header().flags
-            },
-        )
+        self.run(owner, world, dim, extras, |hooks, ctx, lease| unsafe {
+            hooks.dispatch_listed(&mut e, ctx, lease);
+            e.header().flags
+        })
     }
 
     fn event<E: Event>(
@@ -716,8 +801,40 @@ impl EntityBridge {
         dim: DimId,
         mut e: E,
     ) -> bool {
-        self.run(owner, world, dim, None, None, |hooks, ctx, lease| unsafe {
-            hooks.dispatch(&mut e, ctx, lease);
+        self.run(
+            owner,
+            world,
+            dim,
+            Extras::default(),
+            |hooks, ctx, lease| unsafe {
+                hooks.dispatch(&mut e, ctx, lease);
+                e.header().flags
+            },
+        )
+    }
+
+    /// 带物品列表的事件：监听器可以改写或清空 `stacks`。
+    /// An event whose listeners may rewrite or clear `stacks`.
+    fn items<E: Event>(
+        &self,
+        owner: &EntityBridge,
+        world: &BlockWorld<'_>,
+        dim: DimId,
+        stacks: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
+        mut e: E,
+    ) -> bool {
+        let limit = stacks.len();
+        let items = Items {
+            stacks,
+            limit,
+            pending: None,
+        };
+        let extras = Extras {
+            items: Some(items),
+            ..Extras::default()
+        };
+        self.run(owner, world, dim, extras, |hooks, ctx, lease| unsafe {
+            hooks.dispatch_listed(&mut e, ctx, lease);
             e.header().flags
         })
     }
@@ -727,8 +844,7 @@ impl EntityBridge {
         owner: &EntityBridge,
         world: &BlockWorld<'_>,
         dim: DimId,
-        list: Option<Listed<'_>>,
-        amount: Option<Amount<'_>>,
+        extras: Extras<'_>,
         dispatch: impl FnOnce(&HookTable, &mut Call<'_, '_>, Option<&Lease>) -> u16,
     ) -> bool {
         let lease = owner.lease();
@@ -737,8 +853,9 @@ impl EntityBridge {
             access: Access::Blocks(BlockAccess {
                 world,
                 dim,
-                list,
-                amount,
+                list: extras.list,
+                amount: extras.amount,
+                items: extras.items,
             }),
             now: owner.now(),
             chat: None,

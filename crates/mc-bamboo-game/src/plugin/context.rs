@@ -235,6 +235,24 @@ impl Context for Call<'_, '_> {
         }
     }
 
+    fn event_item_count(&self) -> Result<usize, Status> {
+        match &self.access {
+            Access::Blocks(b) => b.event_item_count(),
+            _ => Err(Status::UNAVAILABLE),
+        }
+    }
+    fn event_item(&self, index: usize) -> Option<abi::Item> {
+        match &self.access {
+            Access::Blocks(b) => b.event_item(index),
+            _ => None,
+        }
+    }
+    fn set_event_items(&mut self, items: &[abi::Item]) -> Status {
+        match &mut self.access {
+            Access::Blocks(b) => b.set_event_items(items),
+            _ => Status::UNAVAILABLE,
+        }
+    }
     fn set_event_amount(&mut self, value: i32) -> Status {
         match &mut self.access {
             Access::Blocks(b) => b.set_event_amount(value),

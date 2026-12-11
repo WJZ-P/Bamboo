@@ -72,6 +72,8 @@ pub const RECEIVE: u64 = 1 << 27;
 pub const EXP: u64 = 1 << 28;
 /// 传送门和末地平台生成。 / Portals and end platforms being built.
 pub const PORTAL: u64 = 1 << 29;
+/// 破坏方块的掉落物。 / Drops of broken blocks.
+pub const DROP: u64 = 1 << 30;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -138,6 +140,21 @@ pub enum PrimeCause {
     Projectile = 4,
     /// 发射器里的打火石 / Flint and steel in a dispenser.
     Dispenser = 5,
+}
+
+/// 方块掉落的原因，编号和 ABI 的 `DROP_*` 一致。
+/// Why a block drops items; values match the ABI's `DROP_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DropCause {
+    /// 玩家挖掉 / Mined by a player.
+    Player = 0,
+    /// 爆炸 / An explosion.
+    Explosion = 1,
+    /// 实体破坏 / Destroyed by an entity.
+    Entity = 2,
+    /// 方块逻辑 / Block logic.
+    Block = 3,
 }
 
 /// 传送门生成的原因，编号和 ABI 的 `PORTAL_*` 一致。
@@ -509,6 +526,25 @@ pub enum BlockChange<'a> {
         /// 经验值 / Experience.
         experience: &'a mut i32,
     },
+    /// 被破坏的方块算出掉落物之后、生成物品实体之前（Paper 的 `BlockDropItemEvent`），
+    /// 监听方可以改或清空 `items`，不能拒绝。
+    ///
+    /// After a broken block computes its drops and before they spawn; listeners may edit or
+    /// clear `items` but not veto.
+    Drop {
+        /// 挖掉方块的玩家，或爆炸背后的玩家 / Mining player, or the player behind a blast.
+        player: Option<EntityUid>,
+        /// 破坏方块的实体或爆炸的直接来源 / Breaking entity or blast source.
+        entity: Option<EntityUid>,
+        /// 被破坏的格 / Broken cell.
+        pos: BlockPos,
+        /// 被破坏的方块 / Broken block.
+        state: BlockState,
+        /// 原因 / Cause.
+        cause: DropCause,
+        /// 掉落物，按生成顺序 / Drops in spawn order.
+        items: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    },
     /// 传送门或末地平台生成之前（Paper 的 `PortalCreateEvent`）。
     /// Before a portal or the end platform is built.
     Portal {
@@ -556,6 +592,7 @@ impl BlockChange<'_> {
             Self::BellRing { .. } => BELL,
             Self::GameEvent { .. } => RECEIVE,
             Self::Exp { .. } => EXP,
+            Self::Drop { .. } => DROP,
             Self::Portal { .. } => PORTAL,
         }
     }
@@ -591,6 +628,7 @@ impl BlockChange<'_> {
             | Self::GameEvent { pos, .. }
             | Self::Exp { pos, .. } => *pos,
             Self::Portal { min, .. } => *min,
+            Self::Drop { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
         }
@@ -660,6 +698,32 @@ impl crate::world::World<'_> {
                 pos,
                 state,
                 experience,
+            });
+        }
+    }
+
+    /// 掉落物生成之前让监听方改或清空列表。这个事件不能拒绝。游戏层的玩家挖掘也用它。
+    ///
+    /// Let listeners edit or clear a broken block's drops; this event cannot be vetoed. The
+    /// game layer's player mining uses it too.
+    #[inline]
+    pub fn adjust_drops(
+        &self,
+        player: Option<EntityUid>,
+        entity: Option<EntityUid>,
+        pos: BlockPos,
+        state: BlockState,
+        cause: DropCause,
+        items: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    ) {
+        if self.watches(DROP) {
+            let _ = self.vetoes(BlockChange::Drop {
+                player,
+                entity,
+                pos,
+                state,
+                cause,
+                items,
             });
         }
     }
@@ -1052,6 +1116,10 @@ mod tests {
         /// 有值时熔炉燃料事件不拒绝，只把燃烧刻数改成它；方块经验事件也改成它。
         /// Rewrites burn ticks instead of vetoing, and block experience alike.
         burn: Option<i32>,
+        /// 有值时把方块掉落物换成它。 / Replaces block drops with these.
+        drops: Option<Vec<mc_bamboo_protocol::item::ItemStack>>,
+        /// 掉落事件的 (原因, 实体)。 / (cause, entity) of drop events.
+        drop_causes: Mutex<Vec<(DropCause, Option<EntityUid>)>>,
     }
     impl BlockHooks for Veto {
         fn entity_event(&self, _: Subject, _: EntityEvent<'_>) -> bool {
@@ -1089,6 +1157,21 @@ mod tests {
                 (BlockChange::FurnaceBurn { burn_time, .. }, _) if self.burn.is_some() => {
                     *burn_time = self.burn.unwrap_or(0);
                     false
+                }
+                (
+                    BlockChange::Drop {
+                        items,
+                        cause,
+                        entity,
+                        ..
+                    },
+                    _,
+                ) => {
+                    self.drop_causes.lock().unwrap().push((cause, entity));
+                    if let Some(drops) = &self.drops {
+                        *items = drops.clone();
+                    }
+                    true
                 }
                 (BlockChange::Exp { experience, .. }, _) => {
                     if let Some(amount) = self.burn {
@@ -2354,6 +2437,70 @@ mod tests {
         assert!(heard.is_empty());
         assert_eq!(drop(EXP, Some(7)), (7, vec![EXP]));
         assert_eq!(drop(EXP, Some(0)), (0, vec![EXP]));
+    }
+
+    /// `destroyBlock` 的掉落交给监听方：没人听时掉表里的两堆；改成一堆钻石时只掉钻石；
+    /// 清空时什么都不掉，但三个位置 double 照样按改后的堆数取。实体破坏时原因是实体。
+    ///
+    /// `destroyBlock` drops go to the listener: unheard both loot stacks drop; rewritten to
+    /// one diamond only that drops; cleared nothing drops. An entity breaker is an entity cause.
+    #[test]
+    fn block_drops_can_be_rewritten_or_cleared() {
+        use mc_bamboo_protocol::item::ItemStack;
+        let destroy = |bits, drops: Option<Vec<ItemStack>>, breaker: bool| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::DIRT));
+            level.loot = vec![
+                ItemStack::new(mc_bamboo_data::items::DIRT, 1),
+                ItemStack::new(mc_bamboo_data::items::STONE, 2),
+            ];
+            let sink = Arc::new(Veto {
+                drops,
+                ..Veto::default()
+            });
+            level.entities_table_mut().hooks = EntityHooks::new(0, sink.clone()).with_blocks(bits);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut zombie = crate::entity::Entity::by_mob_type(
+                crate::entity::mob::MobType::Zombie,
+                Vec3::new(0.5, 70.0, 0.5),
+            );
+            zombie.id = 42;
+            let zombie = breaker.then_some(&zombie);
+            assert!(world.destroy_block_by(POS, true, 512, zombie));
+            drop(world);
+            let mut dropped: Vec<(i32, i32)> = level
+                .entities_table()
+                .iter()
+                .filter_map(|entity| match &entity.kind {
+                    crate::entity::EntityKind::Item(item) => {
+                        Some((item.stack.item, item.stack.count))
+                    }
+                    _ => None,
+                })
+                .collect();
+            dropped.sort_unstable();
+            let causes = sink.drop_causes.lock().unwrap().clone();
+            (dropped, causes)
+        };
+        let (dirt, stone) = (mc_bamboo_data::items::DIRT, mc_bamboo_data::items::STONE);
+        let diamond = mc_bamboo_data::items::DIAMOND;
+        let mut both = vec![(dirt, 1), (stone, 2)];
+        both.sort_unstable();
+        assert_eq!(destroy(0, None, false), (both.clone(), vec![]));
+        assert_eq!(
+            destroy(DROP, None, false),
+            (both, vec![(DropCause::Block, None)])
+        );
+        assert_eq!(
+            destroy(DROP, Some(vec![ItemStack::new(diamond, 1)]), false),
+            (vec![(diamond, 1)], vec![(DropCause::Block, None)])
+        );
+        let (cleared, causes) = destroy(DROP, Some(Vec::new()), true);
+        assert!(cleared.is_empty());
+        assert_eq!(causes.len(), 1);
+        assert_eq!(causes[0].0, DropCause::Entity);
+        assert_eq!(causes[0].1, Some(42));
     }
 
     /// 黑曜石框架里放火：没人听时生成传送门；拒绝时只剩一团火。

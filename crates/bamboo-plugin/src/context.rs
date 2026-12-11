@@ -724,6 +724,8 @@ pub enum EventData<'a> {
     BlockExp(abi::BlockExp),
     /// 传送门或末地平台生成前 / PortalCreate.
     PortalCreate(abi::PortalCreate),
+    /// 方块掉落物生成前；列表用 [`crate::Api::event_items`] 读写 / BlockDropItem.
+    BlockDropItem(abi::BlockDropItem),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1076,6 +1078,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PORTAL_CREATE => {
             let e = record!(abi::PortalCreate);
             (e.entity, EventData::PortalCreate(e))
+        }
+        abi::BLOCK_DROP_ITEM => {
+            let e = record!(abi::BlockDropItem);
+            (e.player, EventData::BlockDropItem(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

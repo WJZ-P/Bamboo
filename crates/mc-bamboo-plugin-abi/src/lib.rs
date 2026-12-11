@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = PORTAL_CREATE as usize + 1;
+pub const EVENT_COUNT: usize = BLOCK_DROP_ITEM as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -149,6 +149,7 @@ pub const fn cancellable(kind: u16) -> bool {
                 | WORLD_SAVE
                 | DATAPACK_RELOAD
                 | BLOCK_EXP
+                | BLOCK_DROP_ITEM
         )
 }
 

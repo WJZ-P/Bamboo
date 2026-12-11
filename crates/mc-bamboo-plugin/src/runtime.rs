@@ -177,6 +177,20 @@ pub trait Context {
     fn set_event_amount(&mut self, _: i32) -> Status {
         Status::UNAVAILABLE
     }
+    /// 当前事件的物品列表长度，含本监听器尚未提交的修改。
+    /// Length of the current event's item list, including this listener's pending edit.
+    fn event_item_count(&self) -> Result<usize, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 当前事件物品列表的第 `index` 项。 / Item `index` of the current event's list.
+    fn event_item(&self, _: usize) -> Option<abi::Item> {
+        None
+    }
+    /// 替换当前事件的物品列表，监听器返回后才生效。
+    /// Replace the item list; takes effect when the listener returns.
+    fn set_event_items(&mut self, _: &[abi::Item]) -> Status {
+        Status::UNAVAILABLE
+    }
     /// 在当前监听器返回后提交或撤销格列表和数值修改。 / Commit or discard list and amount edits.
     fn finish_block_listener(&mut self, _: bool) {}
 
@@ -643,6 +657,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "BlockReceiveGameEvent",
     "BlockExp",
     "PortalCreate",
+    "BlockDropItem",
     "command",
     "suggestion",
     "task",
@@ -1111,7 +1126,8 @@ NotePlay:NOTE_PLAY,
 BellRing:BELL_RING,
 BlockReceiveGameEvent:BLOCK_RECEIVE_GAME_EVENT,
 BlockExp:BLOCK_EXP,
-PortalCreate:PORTAL_CREATE);
+PortalCreate:PORTAL_CREATE,
+BlockDropItem:BLOCK_DROP_ITEM);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
@@ -1327,6 +1343,56 @@ pub(super) unsafe extern "C" fn event_amount(out: *mut i32) -> Status {
 }
 pub(super) extern "C" fn set_event_amount(value: i32) -> Status {
     context(|ctx, _| ctx.set_event_amount(value))
+}
+pub(super) unsafe extern "C" fn event_items(
+    out: *mut abi::Item,
+    capacity: u32,
+    count: *mut u32,
+) -> Status {
+    if count.is_null() {
+        return Status::INVALID;
+    }
+    context(|ctx, _| {
+        let len = match ctx.event_item_count() {
+            Ok(len) => len,
+            Err(status) => return status,
+        };
+        let Ok(total) = u32::try_from(len) else {
+            return Status::INVALID;
+        };
+        unsafe { count.write(total) };
+        if capacity < total {
+            return Status::TOO_OLD;
+        }
+        if len > 0 && out.is_null() {
+            return Status::INVALID;
+        }
+        for index in 0..len {
+            let Some(item) = ctx.event_item(index) else {
+                return Status::INVALID;
+            };
+            unsafe { out.add(index).write(item) };
+        }
+        Status::OK
+    })
+}
+pub(super) unsafe extern "C" fn set_event_items(items: *const abi::Item, count: u32) -> Status {
+    context(|ctx, _| {
+        let len = match ctx.event_item_count() {
+            Ok(len) => len,
+            Err(status) => return status,
+        };
+        let count = count as usize;
+        if count > len || (count > 0 && items.is_null()) {
+            return Status::INVALID;
+        }
+        let next = if count == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(items, count) }
+        };
+        ctx.set_event_items(next)
+    })
 }
 pub(super) extern "C" fn run_async(task: abi::Task) -> Status {
     frame(|f| {

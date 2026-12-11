@@ -233,6 +233,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::BLOCK_RECEIVE_GAME_EVENT, block_hooks::RECEIVE),
         (abi::BLOCK_EXP, block_hooks::EXP),
         (abi::PORTAL_CREATE, block_hooks::PORTAL),
+        (abi::BLOCK_DROP_ITEM, block_hooks::DROP),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

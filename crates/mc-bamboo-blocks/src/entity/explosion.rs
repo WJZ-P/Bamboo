@@ -1047,12 +1047,24 @@ impl World<'_> {
                     });
                 }
                 if let Some(drop_state) = self.effective_drop_state(state, pos) {
-                    let stacks = match decay {
+                    let mut stacks = match decay {
                         Some(radius) => {
                             self.explosion_block_drops_decayed(drop_state, pos, radius, source_type)
                         }
                         None => self.explosion_block_drops(drop_state, pos, source_type),
                     };
+                    // 世界方块事件按格改掉落，在合并进爆炸的总掉落之前。
+                    // The world block event edits each cell's drops before they merge.
+                    if self.watches(crate::block_hooks::DROP) {
+                        self.adjust_drops(
+                            indirect.player.map(|(uid, _)| uid),
+                            source,
+                            pos,
+                            state,
+                            crate::block_hooks::DropCause::Explosion,
+                            &mut stacks,
+                        );
+                    }
                     for stack in stacks {
                         collect_drop(&mut drops, pos, stack);
                     }

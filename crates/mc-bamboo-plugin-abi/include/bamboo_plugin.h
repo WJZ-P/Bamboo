@@ -752,6 +752,8 @@ typedef struct BambooHostTable {
     BambooSetEventBlocksFn set_event_blocks;
     BambooEventAmountFn event_amount;
     BambooSetEventAmountFn set_event_amount;
+    BambooEventItemsFn event_items;
+    BambooSetEventItemsFn set_event_items;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;
@@ -881,6 +883,8 @@ typedef BambooStatus (*BambooEventBlocksFn)(BambooBlockPos * out, uint32_t capac
 typedef BambooStatus (*BambooSetEventBlocksFn)(const BambooBlockPos * blocks, uint32_t count);
 typedef BambooStatus (*BambooEventAmountFn)(int32_t * out);
 typedef BambooStatus (*BambooSetEventAmountFn)(int32_t value);
+typedef BambooStatus (*BambooEventItemsFn)(BambooItem * out, uint32_t capacity, uint32_t * count);
+typedef BambooStatus (*BambooSetEventItemsFn)(const BambooItem * items, uint32_t count);
 #define BAMBOO_BLOCK_EXPLODE ((uint16_t)51)
 typedef struct BambooBlockExplode {
     BambooEventHeader header;
@@ -1177,6 +1181,20 @@ typedef struct BambooPortalCreate {
 #define BAMBOO_PORTAL_FIRE ((uint8_t)0)
 #define BAMBOO_PORTAL_NETHER_PAIR ((uint8_t)1)
 #define BAMBOO_PORTAL_END_PLATFORM ((uint8_t)2)
+#define BAMBOO_BLOCK_DROP_ITEM ((uint16_t)81)
+typedef struct BambooBlockDropItem {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle state;
+    uint8_t cause;
+} BambooBlockDropItem;
+#define BAMBOO_DROP_PLAYER ((uint8_t)0)
+#define BAMBOO_DROP_EXPLOSION ((uint8_t)1)
+#define BAMBOO_DROP_ENTITY ((uint8_t)2)
+#define BAMBOO_DROP_BLOCK ((uint8_t)3)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

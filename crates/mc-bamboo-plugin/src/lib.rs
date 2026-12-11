@@ -407,6 +407,8 @@ static HOST: abi::HostTable = abi::HostTable {
     set_event_blocks: Some(runtime::set_event_blocks),
     event_amount: Some(runtime::event_amount),
     set_event_amount: Some(runtime::set_event_amount),
+    event_items: Some(runtime::event_items),
+    set_event_items: Some(runtime::set_event_items),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。
