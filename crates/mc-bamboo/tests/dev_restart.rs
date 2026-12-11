@@ -9,13 +9,14 @@
 //! uses `run_until_stopped` + `into_server`.
 #[path = "../../mc-bamboo-server/tests/common/mod.rs"]
 mod common;
+mod support;
 
 use std::{
     fs,
     io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::OnceLock,
     time::{Duration, Instant},
 };
@@ -24,6 +25,7 @@ use common::{Client, handshake, hello, packet_id};
 use mc_bamboo_data::packets::play::clientbound;
 use mc_bamboo_protocol::{codec::Reader, text::Component};
 use mc_bamboo_server::{PluginState, Server, ServerConfig, dev_restart::Stopped};
+use support::ServerProcess;
 use tokio::net::{TcpListener, TcpStream};
 
 const TRANSFER_INTENT: i32 = 3;
@@ -224,7 +226,7 @@ fn transfer_target(payload: &[u8]) -> SocketAddr {
 }
 
 struct Bamboo {
-    child: Child,
+    child: ServerProcess,
     stdout: PathBuf,
 }
 
@@ -240,7 +242,10 @@ impl Bamboo {
             .stderr(fs::File::create(dir.join("stderr.txt")).unwrap())
             .spawn()
             .unwrap();
-        Self { child, stdout }
+        Self {
+            child: ServerProcess(child),
+            stdout,
+        }
     }
 
     fn console(&mut self, line: &str) {
@@ -282,16 +287,6 @@ impl Bamboo {
                 panic!("server shutdown timed out:\n{}", self.output());
             }
             std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-}
-
-// 断言失败时也不留下服务端进程。 / Never leave a server process behind, even on failure.
-impl Drop for Bamboo {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
         }
     }
 }
