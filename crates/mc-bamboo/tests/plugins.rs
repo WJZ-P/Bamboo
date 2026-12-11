@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -53,9 +53,29 @@ fn install(root: &Path, id: &str, library: &Path) {
     let platform = dir.join("lib").join(mc_bamboo_plugin::TARGET);
     fs::create_dir_all(&platform).unwrap();
     fs::copy(library, platform.join(library_name(id))).unwrap();
-    let manifest = include_str!("../../../tools/mc-bamboo-plugin-example/plugin.toml")
-        .replace("id = \"guard\"", &format!("id = \"{id}\""));
-    fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    fs::write(dir.join("plugin.toml"), manifest(id)).unwrap();
+}
+
+fn manifest(id: &str) -> String {
+    include_str!("../../../tools/mc-bamboo-plugin-example/plugin.toml")
+        .replace("id = \"guard\"", &format!("id = \"{id}\""))
+}
+
+fn install_archive(root: &Path, id: &str, library: &Path) {
+    let path = root.join("plugins").join(format!("{id}.zip"));
+    let mut archive = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    archive.start_file("plugin.toml", options).unwrap();
+    archive.write_all(manifest(id).as_bytes()).unwrap();
+    archive
+        .start_file(
+            format!("lib/{}/{}", mc_bamboo_plugin::TARGET, library_name(id)),
+            options,
+        )
+        .unwrap();
+    io::copy(&mut fs::File::open(library).unwrap(), &mut archive).unwrap();
+    archive.finish().unwrap();
 }
 
 #[test]
@@ -66,6 +86,7 @@ fn dynamic_plugins_survive_an_enable_panic_and_save_the_world() {
     for id in ["last", "guard", "broken"] {
         install(dir, id, &lib);
     }
+    install_archive(dir, "packed", &lib);
     fs::write(
         dir.join("plugins/broken/config.toml"),
         "panic_on_enable = true\n",
@@ -112,9 +133,12 @@ fn dynamic_plugins_survive_an_enable_panic_and_save_the_world() {
             "plugin::broken: guard loaded",
             "plugin::guard: guard loaded",
             "plugin::last: guard loaded",
+            "plugin::packed: guard loaded",
             "plugin::broken: guard panic_on_enable",
             "plugin::guard: guard enabled",
             "plugin::last: guard enabled",
+            "plugin::packed: guard enabled",
+            "plugin::packed: guard disabled",
             "plugin::last: guard disabled",
             "plugin::guard: guard disabled",
         ],
@@ -123,5 +147,7 @@ fn dynamic_plugins_survive_an_enable_panic_and_save_the_world() {
     assert!(logs.lines().any(|l| l.contains("plugin callback failed")
         && l.contains("broken")
         && l.contains("on_enable")));
+    assert!(dir.join("plugins/packed").is_dir());
+    assert_eq!(fs::read_dir(dir.join(".plugin-cache")).unwrap().count(), 1);
     assert!(dir.join("world/level.dat").is_file());
 }
