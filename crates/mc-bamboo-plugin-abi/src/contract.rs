@@ -32,6 +32,44 @@ macro_rules! records {
                 /// 使用前数量 / Stack count before use.
                 count: i32,
             });
+        number!(/// 拖拽物品 / InventoryDrag.
+            INVENTORY_DRAG: u16 = 40);
+        record!(/// 拖拽物品 / InventoryDrag.
+            InventoryDrag {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 菜单编号 / Container ID.
+                container: i32,
+                /// 拖拽分配方式 / Distribution mode.
+                mode: i32,
+                /// 光标物品 / Cursor item.
+                item: i32,
+                /// 光标数量 / Cursor count.
+                count: i32,
+                /// 登记顺序的菜单格号，每格两个小端字节 / Little-endian u16 slots in selection order.
+                slots: Bytes,
+            });
+        number!(/// 取合成结果 / CraftResult.
+            CRAFT_RESULT: u16 = 41);
+        record!(/// 取合成结果 / CraftResult.
+            CraftResult {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 菜单编号 / Container ID.
+                container: i32,
+                /// 菜单注册号 / Menu type.
+                menu_type: i32,
+                /// 结果格号 / Result slot.
+                slot: i32,
+                /// 产物编号 / Result item.
+                item: i32,
+                /// 产物数量 / Result count.
+                count: i32,
+            });
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);

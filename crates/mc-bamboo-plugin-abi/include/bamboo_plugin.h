@@ -25,6 +25,26 @@ typedef struct BambooItemConsume {
     int32_t item;
     int32_t count;
 } BambooItemConsume;
+#define BAMBOO_INVENTORY_DRAG ((uint16_t)40)
+typedef struct BambooInventoryDrag {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t container;
+    int32_t mode;
+    int32_t item;
+    int32_t count;
+    BambooBytes slots;
+} BambooInventoryDrag;
+#define BAMBOO_CRAFT_RESULT ((uint16_t)41)
+typedef struct BambooCraftResult {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t container;
+    int32_t menu_type;
+    int32_t slot;
+    int32_t item;
+    int32_t count;
+} BambooCraftResult;
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)

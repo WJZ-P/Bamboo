@@ -483,6 +483,10 @@ pub enum EventData<'a> {
     HeldSlotChange(abi::HeldSlotChange),
     /// 完成消耗 / ItemConsume.
     ItemConsume(abi::ItemConsume),
+    /// 拖拽物品 / InventoryDrag.
+    InventoryDrag(abi::InventoryDrag, &'a [u8]),
+    /// 取合成结果 / CraftResult.
+    CraftResult(abi::CraftResult),
     /// 点击物品栏 / InventoryClick.
     InventoryClick(abi::InventoryClick),
     /// 打开容器 / ContainerOpen.
@@ -667,6 +671,17 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::ITEM_CONSUME => {
             let e = record!(abi::ItemConsume);
             (e.player, EventData::ItemConsume(e))
+        }
+        abi::INVENTORY_DRAG => {
+            let e = record!(abi::InventoryDrag);
+            (
+                e.player,
+                EventData::InventoryDrag(e, unsafe { e.slots.as_slice() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::CRAFT_RESULT => {
+            let e = record!(abi::CraftResult);
+            (e.player, EventData::CraftResult(e))
         }
         abi::INVENTORY_CLICK => {
             let e = record!(abi::InventoryClick);

@@ -472,6 +472,8 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "DatapackReload",
     "HeldSlotChange",
     "ItemConsume",
+    "InventoryDrag",
+    "CraftResult",
     "command",
     "suggestion",
     "task",
@@ -741,6 +743,8 @@ TimeJump:TIME_JUMP,
 WorldSave:WORLD_SAVE,
 HeldSlotChange:HELD_SLOT_CHANGE,
 ItemConsume:ITEM_CONSUME,
+InventoryDrag:INVENTORY_DRAG,
+CraftResult:CRAFT_RESULT,
 DatapackReload:DATAPACK_RELOAD);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {

@@ -122,3 +122,7 @@ record_layout!(DatapackReload; header: EventHeader, previous: u64, generation: u
 record_layout!(HeldSlotChange; header: EventHeader, player: Handle, previous: u8, proposed: u8);
 
 record_layout!(ItemConsume; header: EventHeader, player: Handle, hand: u8, item: i32, count: i32);
+
+record_layout!(InventoryDrag; header: EventHeader, player: Handle, container: i32, mode: i32, item: i32, count: i32, slots: Bytes);
+
+record_layout!(CraftResult; header: EventHeader, player: Handle, container: i32, menu_type: i32, slot: i32, item: i32, count: i32);
