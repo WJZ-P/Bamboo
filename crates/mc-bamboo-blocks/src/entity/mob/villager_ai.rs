@@ -4,15 +4,15 @@
 //! 农民的 `WORK` 包里 `WorkAtComposter`、`HarvestFarmland`（权重 2）和 `UseBonemeal`
 //! （权重 4）与其余职业（`WorkAtPoi`、权重 5 和 7）不同，所以拆出单独模板。
 //!
-//! 期 3 完整挂载全部 11 个包的结构表（优先级、活动、类名、入口条件、退出清理记忆）和
-//! 9 个传感器，并真实现核心移动、恐慌、冷静、日程切换、袭击随机数抽取与环顾；其余
-//! POI / 职业 / 睡觉 / 繁殖 / 交易行为先以 [`Stub`] 占位，第 4 期起逐项接通。
+//! 挂载全部 11 个包的结构表（优先级、活动、类名、入口条件、退出清理记忆）和 9 个传感器；
+//! 核心移动、恐慌、冷静、日程切换、袭击、POI、职业、睡觉、繁殖、交易、开门、展示交易物、
+//! 送礼、小孩玩耍和分食物都按官方行为类实现。
 //!
 //! Villager brain: vanilla `Villager.BRAIN_PROVIDER` and the 11 packages of
 //! `VillagerGoalPackages`. Three cached `BrainTemplate`s cover baby, default adult and
-//! farmer adult villagers. Phase 3 mounts the complete structure table and 9 sensors,
-//! implements the core movement, panic, calm-down, schedule, raid RNG and look
-//! behaviours, and stubs Phase 4+ behaviours via [`Stub`].
+//! farmer adult villagers. The complete structure table and 9 sensors are mounted, and
+//! movement, panic, calm-down, schedule, raid, POI, profession, sleep, breeding, trading,
+//! doors, showing trades, gifts, child play and food sharing follow the vanilla classes.
 
 use std::collections::BTreeMap;
 
@@ -609,9 +609,9 @@ impl Default for GiftState {
     }
 }
 
-/// 村民专属行为与未接通占位。
+/// 村民专属行为。
 ///
-/// Villager-specific behaviours and remaining placeholders.
+/// Villager-specific behaviours.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Behavior {
     /// `VillagerPanicTrigger`：`Behavior(60, 60)`，受伤或身边有敌对时切到 `PANIC`。

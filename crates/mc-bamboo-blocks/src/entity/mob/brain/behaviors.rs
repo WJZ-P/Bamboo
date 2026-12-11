@@ -256,9 +256,9 @@ pub enum Kind {
     ///
     /// Nautilus-specific behaviours.
     Nautilus(super::super::nautilus_ai::Behavior),
-    /// 村民专属行为与未接通占位。
+    /// 村民专属行为。
     ///
-    /// Villager-specific behaviours and Phase 4+ placeholders.
+    /// Villager-specific behaviours.
     Villager(super::super::villager_ai::Behavior),
     /// 铜傀儡专属行为（`TransportItemsBetweenContainers`）。
     ///
