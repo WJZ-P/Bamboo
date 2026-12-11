@@ -240,6 +240,7 @@ impl TrialSpawnerCase {
             required_player_range: self.player_range,
             normal_raw: None,
             ominous_raw: None,
+            pending_references: false,
         };
         TrialSpawner {
             state: TrialSpawnerState::WaitingForPlayers,
