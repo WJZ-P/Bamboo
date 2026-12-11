@@ -186,7 +186,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - **panic 时 stderr 上没有 Rust 缺省的那段 `thread '...' panicked at ...`**：为了不被卡住的
   控制台卡住，装了文件日志时钩子不调缺省钩子；同样的线程名、位置和消息在控制台和
   `latest.log` 的那条 ERROR 里，backtrace 在崩溃报告里。
-- 崩溃报告写在本地。`bug-report-link` 配置的是客户端可见的问题反馈链接，Bamboo 尚未发送该链接。
+- 崩溃报告写在本地，不上传。`bug-report-link` 是客户端暂停菜单里的问题反馈链接，照官方在配置阶段用 `server_links` 发出去，和崩溃报告无关。
 - **崩溃报告里的提交号是编译时刻的 HEAD**：`build.rs` 在编译 `mc-bamboo-server` 时用
   `git rev-parse --short HEAD` 取，源码包或没装 git 时是 `unknown`；若某次提交只改了别的
   crate、这份 crate 没重编，提交号会停在上次编译它的那一版。
