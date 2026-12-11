@@ -933,6 +933,13 @@ impl Memories {
             let index = bits.trailing_zeros() as usize;
             bits &= bits - 1;
             let b = 1_u128 << index;
+            if index == MemoryType::AttackTarget.index()
+                && self.slots[index].ttl < step
+                && crate::entity::hooks::active(crate::entity::hooks::TARGET)
+                && crate::entity::hooks::rejects_target(self.entity(MemoryType::AttackTarget), None)
+            {
+                continue;
+            }
             let slot = &mut self.slots[index];
             let cleared = if slot.ttl < step {
                 slot.value = None;
@@ -1044,6 +1051,17 @@ impl Memories {
         if self.registered & b == 0 {
             return;
         }
+        if kind == MemoryType::AttackTarget
+            && crate::entity::hooks::active(crate::entity::hooks::TARGET)
+        {
+            let proposed = match value {
+                MemoryValue::Entity(id) => Some(id),
+                _ => None,
+            };
+            if crate::entity::hooks::rejects_target(self.entity(kind), proposed) {
+                return;
+            }
+        }
         let empty = value.is_empty_collection();
         {
             let slot = &mut self.slots[kind.index()];
@@ -1074,6 +1092,12 @@ impl Memories {
     pub fn erase(&mut self, kind: MemoryType) {
         let b = bit(kind);
         if self.registered & b == 0 {
+            return;
+        }
+        if kind == MemoryType::AttackTarget
+            && crate::entity::hooks::active(crate::entity::hooks::TARGET)
+            && crate::entity::hooks::rejects_target(self.entity(kind), None)
+        {
             return;
         }
         let slot = &mut self.slots[kind.index()];

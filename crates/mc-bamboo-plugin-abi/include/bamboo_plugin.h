@@ -69,6 +69,14 @@ typedef struct BambooProjectileHit {
     BambooBlockPos pos;
     int32_t face;
 } BambooProjectileHit;
+#define BAMBOO_TARGET_CHANGE ((uint16_t)45)
+typedef struct BambooTargetChange {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooTargetChange;
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)

@@ -12,7 +12,12 @@ static EVENTS: Mutex<Vec<(u16, u64, u64)>> = Mutex::new(Vec::new());
 struct Listener;
 impl Plugin for Listener {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
-        for kind in [abi::ENTITY_TAME, abi::ENTITY_BREED, abi::PROJECTILE_HIT] {
+        for kind in [
+            abi::ENTITY_TAME,
+            abi::ENTITY_BREED,
+            abi::PROJECTILE_HIT,
+            abi::TARGET_CHANGE,
+        ] {
             reg.event(kind, abi::NORMAL, false, u64::from(kind))?;
         }
         Ok(Self)
@@ -26,6 +31,7 @@ impl Plugin for Listener {
     fn on_event(&self, e: &mut Event<'_>, kind: u64) -> Result<(), Status> {
         let (a, b) = match e.data {
             EventData::EntityTame(v) => (v.subject.entity, v.player),
+            EventData::TargetChange(v) => (v.subject.entity, v.proposed),
             EventData::ProjectileHit(v) => (v.subject.entity, v.target),
             EventData::EntityBreed(v) => (v.parent, v.partner),
             _ => return Err(Status::INVALID),
@@ -120,6 +126,27 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
     let egg = h.spawn_entity(egg);
     h.tick();
     assert!(h.region().entities.public_at(egg).unwrap().position.x > f64::from(wall.x + 1));
+    let golem = h.spawn_entity(Entity::by_mob_type(
+        MobType::IronGolem,
+        pos.add(Vec3::new(2.0, 0.0, 0.0)),
+    ));
+    let mut hostile = Entity::by_mob_type(MobType::Zombie, pos.add(Vec3::new(3.0, 0.0, 0.0)));
+    hostile.with_mob(|_, m| m.no_ai = true);
+    let hostile = h.spawn_entity(hostile);
+    for _ in 0..40 {
+        h.tick();
+    }
+    assert_eq!(
+        h.region()
+            .entities
+            .get(golem)
+            .unwrap()
+            .kind
+            .mob()
+            .unwrap()
+            .target,
+        None
+    );
     let events = std::mem::take(&mut *EVENTS.lock().unwrap());
     let id = |uid| crate::plugin::handle(PlayerId(uid));
     assert!(
@@ -134,6 +161,10 @@ fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
     );
     assert!(
         events.contains(&(abi::PROJECTILE_HIT, id(egg), 0)),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&(abi::TARGET_CHANGE, id(golem), id(hostile))),
         "{events:?}"
     );
     h.shut_down();

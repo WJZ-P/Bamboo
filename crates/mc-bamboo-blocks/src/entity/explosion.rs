@@ -1314,7 +1314,7 @@ pub(crate) fn blast_entities_for_test(
 fn hurt_entities(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, Vec3)> {
     use super::hooks::{DEATH, HURT};
     let hooks = world.level().entity_hooks();
-    if hooks.mask & (HURT | DEATH) != 0 {
+    if hooks.mask & (HURT | DEATH | crate::entity::hooks::TARGET) != 0 {
         return hooks.clone().scope(|| hurt_entities_inner(world, blast));
     }
     hurt_entities_inner(world, blast)

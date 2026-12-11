@@ -377,13 +377,13 @@ impl TameGoal {
                 attacker,
                 timestamp,
             } => {
-                mob.target = *attacker;
+                mob.set_attack_target(*attacker);
                 if let Some(owner) = owner(mob, view) {
                     *timestamp = owner.combat.last_hurt_by_mob_timestamp;
                 }
             }
             Self::OwnerHurt { victim, timestamp } => {
-                mob.target = *victim;
+                mob.set_attack_target(*victim);
                 if let Some(owner) = owner(mob, view) {
                     *timestamp = owner.combat.last_hurt_mob_timestamp;
                 }
@@ -405,7 +405,7 @@ impl TameGoal {
                 mob.malus.set(PathType::Water, *old_water_cost);
             }
             // `TargetGoal.stop`：`setTarget(null)`。
-            Self::OwnerHurtBy { .. } | Self::OwnerHurt { .. } => mob.target = None,
+            Self::OwnerHurtBy { .. } | Self::OwnerHurt { .. } => mob.set_attack_target(None),
         }
     }
 

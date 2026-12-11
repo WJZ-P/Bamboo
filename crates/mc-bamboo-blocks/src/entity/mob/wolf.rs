@@ -816,7 +816,7 @@ pub(super) fn interact(
             mob.tame.ordered_to_sit = !mob.tame.ordered_to_sit;
             mob.jumping = false;
             mob.navigation.stop();
-            mob.target = None;
+            mob.set_attack_target(None);
             return outcome(InteractionResult::Success, false);
         }
         return animal;
@@ -850,7 +850,7 @@ fn try_to_tame(me: &mut Entity, mob: &mut Mob, uid: i32, player: [u8; 16]) -> bo
     {
         tame::tame(mob, player);
         mob.navigation.stop();
-        mob.target = None;
+        mob.set_attack_target(None);
         mob.tame.ordered_to_sit = true;
         mob.events.push(MobEvent::EntityEvent { event: 7 });
         true
@@ -918,7 +918,7 @@ pub(super) fn stop_being_angry(me: &Entity, mob: &mut Mob) {
     mob.last_hurt_by_mob_timestamp = me.tick_count;
     mob.wolf.angry_at = None;
     mob.wolf.angry_at_uid = None;
-    mob.target = None;
+    mob.set_attack_target(None);
     mob.wolf.anger_end_time = -1;
 }
 

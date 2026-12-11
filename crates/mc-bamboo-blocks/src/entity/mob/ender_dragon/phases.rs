@@ -252,6 +252,15 @@ pub fn set_phase(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, phase:
     if mob.dragon.phase == phase {
         return;
     }
+    if mob.dragon.phase == STRAFE_PLAYER
+        && crate::entity::hooks::active(crate::entity::hooks::TARGET)
+        && crate::entity::hooks::rejects_target(
+            mob.dragon.phases.strafe.attack_target.map(|t| t.uid),
+            None,
+        )
+    {
+        return;
+    }
     if mob.dragon.phase == SITTING_FLAMING && mob.dragon.phases.flaming.flame {
         mob.dragon.phases.flaming.flame = false;
         ctx.emit(Command::DiscardDragonFlame { dragon: me.id }, me);
@@ -534,6 +543,14 @@ fn strafe_set_target(
     target: StrafeTarget,
 ) {
     let state = &mut mob.dragon;
+    if crate::entity::hooks::active(crate::entity::hooks::TARGET)
+        && crate::entity::hooks::rejects_target(
+            state.phases.strafe.attack_target.map(|t| t.uid),
+            Some(target.uid),
+        )
+    {
+        return;
+    }
     state.phases.strafe.attack_target = Some(target);
     let start = path::find_closest_node_to_self(state, ctx.blocks(), me.position);
     let end = path::find_closest_node(

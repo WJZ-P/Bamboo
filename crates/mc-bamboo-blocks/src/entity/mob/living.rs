@@ -79,6 +79,9 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx, plan: ThrottlePlan)
             });
             timing::begin_mob!(mob.mob_type.entity_type(), nearest);
         }
+        use crate::entity::hooks;
+        let _actor =
+            hooks::active(hooks::TARGET).then(|| hooks::bind_actor(me, mob.mob_type.entity_type()));
         tick_mob(me, mob, ctx, plan);
         timing::end_mob!();
     }
@@ -101,6 +104,9 @@ pub(crate) fn with_mob<R>(
     let result = match &mut kind {
         EntityKind::Mob(mob) => {
             me.experience_consumed |= mob.skip_drop_experience;
+            use crate::entity::hooks;
+            let _actor = hooks::active(hooks::TARGET)
+                .then(|| hooks::bind_actor(me, mob.mob_type.entity_type()));
             let value = f(me, mob);
             if me.experience_consumed {
                 mob.skip_drop_experience = true;

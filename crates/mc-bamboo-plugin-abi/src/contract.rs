@@ -115,6 +115,21 @@ macro_rules! records {
                 /// 方块面，实体为负一 / Face or minus one for entity hits.
                 face: i32,
             });
+        number!(/// 攻击目标变化 / TargetChange.
+            TARGET_CHANGE: u16 = 45);
+        record!(/// 攻击目标变化 / TargetChange.
+            TargetChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 选定目标的生物 / Attacking mob.
+                subject: EntitySubject,
+                /// 原目标或零 / Previous target or zero.
+                previous: Handle,
+                /// 拟定目标或零 / Proposed target or zero.
+                proposed: Handle,
+            });
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);

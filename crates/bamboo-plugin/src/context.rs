@@ -493,6 +493,8 @@ pub enum EventData<'a> {
     EntityBreed(abi::EntityBreed),
     /// 弹射物命中 / ProjectileHit.
     ProjectileHit(abi::ProjectileHit),
+    /// 攻击目标变化 / TargetChange.
+    TargetChange(abi::TargetChange),
     /// 点击物品栏 / InventoryClick.
     InventoryClick(abi::InventoryClick),
     /// 打开容器 / ContainerOpen.
@@ -700,6 +702,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PROJECTILE_HIT => {
             let e = record!(abi::ProjectileHit);
             (e.player, EventData::ProjectileHit(e))
+        }
+        abi::TARGET_CHANGE => {
+            let e = record!(abi::TargetChange);
+            (e.player, EventData::TargetChange(e))
         }
         abi::INVENTORY_CLICK => {
             let e = record!(abi::InventoryClick);

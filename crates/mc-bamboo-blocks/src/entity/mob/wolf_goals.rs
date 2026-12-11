@@ -211,7 +211,7 @@ impl WolfGoal {
     pub(super) fn start(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         match self {
             Self::AvoidLlama(avoid) => {
-                mob.target = None;
+                mob.set_attack_target(None);
                 avoid.start(me, mob, ctx);
             }
             Self::Beg { look_time, .. } => {
@@ -222,7 +222,7 @@ impl WolfGoal {
                 timestamp,
                 unseen_ticks,
             } => {
-                mob.target = mob.last_hurt_by_mob;
+                mob.set_attack_target(mob.last_hurt_by_mob);
                 *timestamp = mob.last_hurt_by_mob_timestamp;
                 *unseen_ticks = 0;
                 alert_others(me, mob, ctx);
@@ -232,7 +232,7 @@ impl WolfGoal {
                 unseen_ticks,
                 ..
             } => {
-                mob.target = *found;
+                mob.set_attack_target(*found);
                 *unseen_ticks = 0;
             }
         }
@@ -245,9 +245,9 @@ impl WolfGoal {
                 mob.wolf.interested = false;
                 *player = None;
             }
-            Self::HurtBy { .. } => mob.target = None,
+            Self::HurtBy { .. } => mob.set_attack_target(None),
             Self::Nearest { found, .. } => {
-                mob.target = None;
+                mob.set_attack_target(None);
                 *found = None;
             }
         }
@@ -256,7 +256,7 @@ impl WolfGoal {
     pub(super) fn tick(&mut self, me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
         match self {
             Self::AvoidLlama(avoid) => {
-                mob.target = None;
+                mob.set_attack_target(None);
                 avoid.tick(me, mob, ctx);
             }
             Self::Beg { player, look_time } => {

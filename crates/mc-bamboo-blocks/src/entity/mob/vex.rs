@@ -167,7 +167,7 @@ impl VexGoal {
             Self::RandomMove => {}
             Self::CopyOwnerTarget => {
                 let target = copy_owner_target(mob, ctx);
-                mob.target = target;
+                mob.set_attack_target(target);
             }
         }
     }
@@ -181,7 +181,7 @@ impl VexGoal {
             Self::CopyOwnerTarget => {
                 // `TargetGoal.stop`：停掉时把生物的攻击目标清空。
                 // `TargetGoal.stop`: clear the mob's target on stop.
-                mob.target = None;
+                mob.set_attack_target(None);
             }
         }
     }

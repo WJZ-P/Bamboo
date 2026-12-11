@@ -378,7 +378,7 @@ fn choose_throw_potion(
     dist: f64,
 ) -> i32 {
     if target.is_raider {
-        mob.target = None;
+        mob.set_attack_target(None);
         if target.health <= 4.0 {
             return potion::HEALING;
         }

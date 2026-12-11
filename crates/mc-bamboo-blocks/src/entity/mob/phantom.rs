@@ -299,7 +299,7 @@ impl PhantomGoal {
                 }
             }
             Self::SweepAttack { .. } => {
-                mob.target = None;
+                mob.set_attack_target(None);
                 mob.phantom.swooping = false;
             }
             Self::AttackPlayerTarget { .. } | Self::CircleAroundAnchor { .. } => {}

@@ -134,6 +134,11 @@ pub(super) fn target_goals() -> GoalSelector {
 }
 
 pub(super) fn set_target(me: &Entity, mob: &mut Mob, target: Option<EntityUid>) {
+    if crate::entity::hooks::active(crate::entity::hooks::TARGET)
+        && crate::entity::hooks::rejects_target(mob.target, target)
+    {
+        return;
+    }
     mob.target = target;
     if mob.mob_type != MobType::Enderman {
         return;

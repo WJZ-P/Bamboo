@@ -132,3 +132,5 @@ record_layout!(EntityTame; header: EventHeader, player: Handle, subject: EntityS
 record_layout!(EntityBreed; header: EventHeader, player: Handle, subject: EntitySubject, parent: Handle, partner: Handle);
 
 record_layout!(ProjectileHit; header: EventHeader, player: Handle, subject: EntitySubject, target: Handle, pos: BlockPos, face: i32);
+
+record_layout!(TargetChange; header: EventHeader, player: Handle, subject: EntitySubject, previous: Handle, proposed: Handle);

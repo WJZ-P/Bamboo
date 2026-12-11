@@ -608,7 +608,7 @@ impl BeeGoal {
                 timestamp,
                 unseen_ticks,
             } => {
-                mob.target = mob.last_hurt_by_mob;
+                mob.set_attack_target(mob.last_hurt_by_mob);
                 *timestamp = mob.last_hurt_by_mob_timestamp;
                 *unseen_ticks = 0;
                 alert_other_bees(me, mob, ctx);
@@ -617,7 +617,7 @@ impl BeeGoal {
                 found,
                 unseen_ticks,
             } => {
-                mob.target = *found;
+                mob.set_attack_target(*found);
                 *unseen_ticks = 0;
             }
             Self::GrowCrops | Self::ResetUniversalAnger => {}
@@ -647,9 +647,9 @@ impl BeeGoal {
                 mob.navigation.stop();
                 mob.navigation.max_visited_nodes_multiplier = 1.0;
             }
-            Self::HurtByOther { .. } => mob.target = None,
+            Self::HurtByOther { .. } => mob.set_attack_target(None),
             Self::BecomeAngryTarget { found, .. } => {
-                mob.target = None;
+                mob.set_attack_target(None);
                 *found = None;
             }
             Self::Attack

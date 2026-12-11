@@ -2337,7 +2337,14 @@ impl EntityStore {
             (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public));
         let old_uuid = entry.public.uuid;
         let (mut entity, mob_public) = entry.into_entity_reusing();
-        let result = f(&mut entity);
+        let result = if self.hooks.mask & super::hooks::TARGET != 0 {
+            self.hooks.scope(|| {
+                let _actor = super::hooks::bind_actor(&entity, entity.kind.entity_type());
+                f(&mut entity)
+            })
+        } else {
+            f(&mut entity)
+        };
         if entity.removed {
             self.depart_in_place(
                 row,

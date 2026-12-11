@@ -4452,6 +4452,14 @@ pub enum MobEvent {
 
 /// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。
 impl Mob {
+    pub(crate) fn set_attack_target(&mut self, proposed: Option<EntityUid>) {
+        if !crate::entity::hooks::active(crate::entity::hooks::TARGET)
+            || !crate::entity::hooks::rejects_target(self.target, proposed)
+        {
+            self.target = proposed;
+        }
+    }
+
     /// `EntityType.create`：构造函数链。随机数（UUID 两个 `nextLong`、`yRot` 一个
     /// `nextFloat`）由调用方在实体拿到 ID 之后取，见 [`super::Entity::cow`]。
     pub fn cow() -> Self {

@@ -106,6 +106,8 @@ pub enum EntityEvent<'a> {
         mc_bamboo_core::BlockPos,
         Option<mc_bamboo_core::Direction>,
     ),
+    /// 切换攻击目标 / Attack target transition.
+    Target(Option<EntityUid>, Option<EntityUid>),
     /// 确认死亡 / Confirmed death.
     Death(&'a DamageSource),
 }
@@ -170,10 +172,33 @@ pub(super) fn projectile_hit(
     )
 }
 
+/// 攻击目标改变 / Attack target change.
+pub const TARGET: u16 = 128;
 thread_local! {
+    static ACTOR: Cell<Option<Subject>> = const {Cell::new(None)};
     static ACTIVE_MASK:Cell<u16>=const { Cell::new(0) };
     static ACTIVE:RefCell<Option<Arc<dyn BlockHooks>>>=const { RefCell::new(None) };
 }
+pub(crate) struct ActorGuard(Option<Subject>);
+impl Drop for ActorGuard {
+    fn drop(&mut self) {
+        ACTOR.set(self.0);
+    }
+}
+
+#[cold]
+pub(crate) fn bind_actor(e: &Entity, kind: i32) -> ActorGuard {
+    ActorGuard(ACTOR.replace(Some(Subject::of(e, kind))))
+}
+
+#[cold]
+pub(crate) fn rejects_target(previous: Option<EntityUid>, proposed: Option<EntityUid>) -> bool {
+    previous != proposed
+        && ACTOR
+            .get()
+            .is_some_and(|actor| detached(actor, EntityEvent::Target(previous, proposed)))
+}
+
 impl EntityHooks {
     /// 在所属岛安装回调。 / Bind the callbacks of the owner.
     pub fn new(mask: u16, sink: Arc<dyn BlockHooks>) -> Self {

@@ -221,7 +221,7 @@ impl Behavior {
             }
             Self::StopAttackingIfTargetInvalid => {
                 cx.memories.erase(AttackTarget);
-                cx.mob.target = None;
+                cx.mob.set_attack_target(None);
             }
             Self::Shoot => {
                 cx.mob.breeze.pose = Pose::Shooting;
@@ -439,7 +439,7 @@ impl Behavior {
                     return false;
                 }
                 cx.memories.erase(AttackTarget);
-                cx.mob.target = None;
+                cx.mob.set_attack_target(None);
                 true
             }
             Self::ShootWhenStuck => {

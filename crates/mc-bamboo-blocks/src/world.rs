@@ -5347,7 +5347,7 @@ impl<'a> World<'a> {
         amount: f32,
     ) -> bool {
         use crate::entity::hooks::{DEATH, HURT};
-        if self.level.entity_hooks().mask & (HURT | DEATH) != 0 {
+        if self.level.entity_hooks().mask & (HURT | DEATH | crate::entity::hooks::TARGET) != 0 {
             return self
                 .level
                 .entity_hooks()
@@ -5826,7 +5826,10 @@ impl<'a> World<'a> {
         id: i32,
         request: &crate::entity::mob::interact::MobInteractRequest,
     ) -> crate::entity::mob::interact::MobInteraction {
-        if self.level.entity_hooks().mask & crate::entity::hooks::TAME != 0 {
+        if self.level.entity_hooks().mask
+            & (crate::entity::hooks::TAME | crate::entity::hooks::TARGET)
+            != 0
+        {
             return self
                 .level
                 .entity_hooks()

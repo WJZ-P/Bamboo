@@ -299,7 +299,7 @@ pub(super) fn stop_being_angry(mob: &mut Mob) {
     mob.last_hurt_by_mob = None;
     mob.last_hurt_by_mob_ref = None;
     mob.anger.target = None;
-    mob.target = None;
+    mob.set_attack_target(None);
     mob.anger.end_time = NO_ANGER_END_TIME;
 }
 

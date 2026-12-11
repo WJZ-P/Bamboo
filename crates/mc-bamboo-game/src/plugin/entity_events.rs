@@ -109,6 +109,7 @@ pub(crate) fn bind_borrowed_entities(
     let Some(local) = &r.plugins else { return };
     let mut mask = 0;
     for (kind, bit) in [
+        (abi::TARGET_CHANGE, hooks::TARGET),
         (abi::PROJECTILE_HIT, hooks::HIT),
         (abi::ENTITY_TAME, hooks::TAME),
         (abi::ENTITY_BREED, hooks::BREED),
@@ -195,6 +196,17 @@ impl BlockHooks for Bound {
                     target: target.map_or(0, |id| handle(PlayerId(id))),
                     pos: position(pos),
                     face: face.map_or(-1, |f| f as i32),
+                },
+            ),
+            EntityEvent::Target(previous, proposed) => hooks.dispatch(
+                owner,
+                subject,
+                abi::TargetChange {
+                    header: header::<abi::TargetChange>(),
+                    player: 0,
+                    subject,
+                    previous: previous.map_or(0, |uid| handle(PlayerId(uid))),
+                    proposed: proposed.map_or(0, |uid| handle(PlayerId(uid))),
                 },
             ),
             EntityEvent::Spawn(reason) => hooks.dispatch(

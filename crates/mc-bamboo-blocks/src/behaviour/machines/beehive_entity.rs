@@ -356,7 +356,7 @@ impl BeehiveEntity {
                                 entity_types::BEEHIVE_REENTER_TICKS,
                             );
                         } else {
-                            mob.target = target;
+                            mob.set_attack_target(target);
                         }
                     }
                 });
@@ -591,7 +591,7 @@ pub fn anger_nearby_bees(world: &mut World, hive: BlockPos) {
         // `Mob.setTarget` stores `asValidTarget(player)`.
         let target = player_is_valid_target(world, player).then_some(player.uid);
         world.with_entity_mut(uid, &mut |entity| {
-            entity.with_mob(|_, mob| mob.target = target);
+            entity.with_mob(|_, mob| mob.set_attack_target(target));
         });
     }
 }

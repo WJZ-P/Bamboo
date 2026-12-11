@@ -626,7 +626,7 @@ impl CatGoal {
                 mob.tame.set_in_sitting_pose(false);
             }
             Self::NonTameTarget { found, .. } => {
-                mob.target = *found;
+                mob.set_attack_target(*found);
             }
             Self::RelaxOnOwner { goal_pos, .. } => {
                 if let Some(pos) = *goal_pos {
@@ -653,7 +653,7 @@ impl CatGoal {
                 mob.tame.set_in_sitting_pose(false);
             }
             Self::NonTameTarget { .. } => {
-                mob.target = None;
+                mob.set_attack_target(None);
             }
             Self::RelaxOnOwner {
                 owner,

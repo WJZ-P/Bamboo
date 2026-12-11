@@ -283,7 +283,7 @@ impl FoxGoal {
                 mob.fox.clear_states();
             }
             Self::Perch(_) => mob.fox.set(FLAG_SITTING, false),
-            Self::DefendTrusted { .. } => mob.target = None,
+            Self::DefendTrusted { .. } => mob.set_attack_target(None),
             Self::Float
             | Self::SeekShelter { .. }
             | Self::StrollThroughVillage { .. }
@@ -529,7 +529,7 @@ fn pounce_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             .is(blocks::SNOW)
     {
         mob.x_rot = 60.0;
-        mob.target = None;
+        mob.set_attack_target(None);
         super::fox::after_target_change(mob);
         mob.fox.set(FLAG_FACEPLANTED, true);
     }

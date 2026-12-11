@@ -74,7 +74,7 @@ pub(crate) fn reinforce(
         }
         callee.with_mob(|e, m| {
             super::zombified_piglin::before_set_target(e, m, false, Some(target));
-            m.target = valid.then_some(target);
+            m.set_attack_target(valid.then_some(target));
         });
         super::spawn::finalize_spawn(world, kind, &mut callee, SpawnReason::Reinforcement);
         let uid = world
