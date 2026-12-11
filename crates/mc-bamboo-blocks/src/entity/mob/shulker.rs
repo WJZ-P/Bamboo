@@ -809,12 +809,12 @@ pub(crate) fn entity_can_stand_on_face(
     shape::is_face_full(&boxes, face)
 }
 
-/// `CollisionGetter.noCollision(this, box)`：没有方块碰撞，也没有别的硬碰撞实体
-/// （潜影贝、船）。世界边界那一项没建模：瞬移点已经先判过 `isWithinBounds`。
+/// `CollisionGetter.noCollision(this, box)`：没有方块碰撞、没有别的硬碰撞实体（潜影贝、船），
+/// 也不碰世界边界（`noBorderCollision`：潜影贝自己离边界够近时，边界形状不能和盒子重叠）。
 ///
-/// `CollisionGetter.noCollision(this, box)`: no block collision and no other hard
-/// collider (shulkers, boats). The world-border part is not modelled; teleport
-/// spots are checked with `isWithinBounds` first.
+/// `CollisionGetter.noCollision(this, box)`: no block collision, no other hard collider
+/// (shulkers, boats) and no world-border collision (`noBorderCollision`: when the shulker
+/// itself is close to the border, the border shape must not overlap the box).
 fn no_collision(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, shape: Aabb) -> bool {
     if !ctx
         .blocks()
@@ -829,6 +829,10 @@ fn no_collision(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, shape: Aabb) -> boo
         blocked |= bounds.intersects(area);
     });
     !blocked
+        && ctx
+            .blocks()
+            .world_border()
+            .no_border_collision(me.position.x, me.position.z, shape)
 }
 
 /// `CollisionGetter.noCollision(source, box)` 的实体部分：范围里别的硬碰撞实体
@@ -1667,6 +1671,37 @@ mod tests {
             seen(None),
             vec![boat_entity.bounding_box(), shulker_entity.bounding_box()]
         );
+    }
+
+    /// `noCollision(shulker, box)` 的 `noBorderCollision`：边界 10 格宽（x、z 在 ±5 之间），
+    /// 潜影贝站在 x = 3.5 离边界够近，边界外那格的盒子算碰撞，边界里的不算；潜影贝离得远时
+    /// （边界放大到 200 格）不看边界。
+    ///
+    /// `noBorderCollision` in `noCollision(shulker, box)`: with a 10 block border (x and z
+    /// within ±5) and the shulker at x = 3.5, close to it, a box past the border collides while
+    /// one inside does not; far from the border (a 200 block border) it is ignored.
+    #[test]
+    fn teleport_spots_respect_the_world_border() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+
+        let check = |size: f64, cell_x: f64| {
+            let mut level = TestLevel::new();
+            let _ = level.border.set_size(size);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut shulker = Entity::by_mob_type(MobType::Shulker, Vec3::new(3.5, 65.0, 0.5));
+            shulker
+                .with_mob(|me, mob| {
+                    let ctx = PreciseCtx::new(&mut world, me.id);
+                    let cell =
+                        Aabb::new(cell_x, 65.0, 0.0, cell_x + 1.0, 66.0, 1.0).deflated(1.0e-6);
+                    no_collision(me, mob, &ctx, cell)
+                })
+                .expect("a shulker is a mob")
+        };
+        assert!(check(10.0, 3.0), "inside the border");
+        assert!(!check(10.0, 5.0), "past the border");
+        assert!(check(200.0, 5.0), "far from a large border");
     }
 
     /// `HappyGhast.canBeCollidedWith`：成年快乐恶魂在静止计时里挡谁都挡；背着东西时只挡别的
