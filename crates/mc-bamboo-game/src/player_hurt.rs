@@ -686,11 +686,11 @@ pub(crate) fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &Dama
         }
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
-        if damage::immune_to_damage(
+        if damage::immune_to_damage_from(
             crate::entity_sync::EQUIPMENT_SLOTS
                 .into_iter()
                 .zip(equipment),
-            kind,
+            source,
         ) {
             return true;
         }
@@ -877,11 +877,11 @@ fn hurt_player_damage(
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
         let mut armor = mc_bamboo_blocks::entity::mob::damage::ArmorValues {
-            protection: mc_bamboo_blocks::entity::mob::damage::damage_protection(
+            protection: mc_bamboo_blocks::entity::mob::damage::damage_protection_from(
                 crate::entity_sync::EQUIPMENT_SLOTS
                     .into_iter()
                     .zip(equipment),
-                source.kind,
+                &source,
             ),
             ..Default::default()
         };

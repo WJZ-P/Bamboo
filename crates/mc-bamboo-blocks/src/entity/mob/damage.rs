@@ -5,18 +5,17 @@
 //! 并行驱动和对拍假世界用的是同一份算式。
 //!
 //! 护甲值 / 韧性取自六个装备槽的 `attribute_modifiers` 组件；附魔减伤（`damage_protection`）
-//! 和附魔免疫（`damage_immunity`）照生成的附魔效果表按伤害来源逐件逐附魔求值，玩家和生物
+//! 和附魔免疫（`damage_immunity`）按当前世界的附魔定义、按伤害来源逐件逐附魔求值，玩家和生物
 //! 走同一组函数。
 //!
 //! Pure damage-reduction maths for player hurt. World state lives in the game
 //! layer; exact, parallel and oracle drives all use these functions. Enchantment
-//! damage protection and immunity are evaluated from the generated effect table, per
-//! damage source, item and enchantment, for players and mobs alike.
+//! damage protection and immunity are evaluated from the bound world's enchantment
+//! definitions, per damage source, item and enchantment, for players and mobs alike.
 
 use mc_bamboo_core::mth;
 use mc_bamboo_data::{
-    DamageCondition,
-    damage_enchantments::DAMAGE_ENCHANTMENTS,
+    enchantment::{Enchantment, EntityTarget},
     registries::{attribute, data_component_type as kinds},
 };
 use mc_bamboo_protocol::{
@@ -25,7 +24,11 @@ use mc_bamboo_protocol::{
     packet::play::EquipmentSlot,
 };
 
-use super::DamageKind;
+use super::{DamageKind, DamageSource};
+use crate::{
+    enchantment::eval::{self, DamageFacts, EntityFacts, Facts},
+    random::LegacyRandom,
+};
 
 /// 官方 `Difficulty.getId()`，也是网络包里的字节。
 ///
@@ -324,83 +327,107 @@ pub(crate) fn for_each_enchantment(stack: &ItemStack, mut visit: impl FnMut(i32,
     }
 }
 
-/// 生成表里这个附魔的伤害效果；没有就是 `None`。
-///
-/// This enchantment's damage effects from the generated table, if any.
-fn damage_enchantment(enchantment: i32) -> Option<&'static mc_bamboo_data::DamageEnchantment> {
-    DAMAGE_ENCHANTMENTS
-        .iter()
-        .find(|entry| entry.enchantment == enchantment)
-}
-
 /// 官方 `Enchantment.matchingSlot`：`slots` 里任一槽位组覆盖这个装备槽。
 ///
 /// Official `Enchantment.matchingSlot`: any of `slots` covers this equipment slot.
-fn matching_slot(entry: &mc_bamboo_data::DamageEnchantment, slot: EquipmentSlot) -> bool {
+pub(crate) fn matching_slot(enchantment: &Enchantment, slot: EquipmentSlot) -> bool {
     let slot = slot_group_id(slot);
-    entry.slots.iter().any(|&group| group_applies(group, slot))
+    enchantment
+        .slots
+        .iter()
+        .any(|&group| group_applies(group as i32, slot))
 }
 
-/// `damage_source_properties` 一类条件对这种伤害成立与否（只看伤害类型标签）。
+/// 官方 `EnchantmentHelper.runIterationOnEquipment`：槽位按传进来的顺序（调用方给官方
+/// `EquipmentSlot.VALUES` 的顺序），每件物品按附魔组件的顺序，只留 `matchingSlot` 成立的附魔。
+/// 定义取自当前世界的附魔表。
 ///
-/// Whether a `damage_source_properties`-style condition holds for this damage kind (tags
-/// only).
-fn condition_matches(condition: &DamageCondition, kind: DamageKind) -> bool {
-    match condition {
-        DamageCondition::AllOf(terms) => terms.iter().all(|term| condition_matches(term, kind)),
-        DamageCondition::AnyOf(terms) => terms.iter().any(|term| condition_matches(term, kind)),
-        DamageCondition::Inverted(term) => !condition_matches(term, kind),
-        DamageCondition::Tags(tags) => tags
-            .iter()
-            .all(|&(tag, expected)| kind.in_tag(tag) == expected),
-    }
-}
-
-/// 官方 `EnchantmentHelper.runIterationOnEquipment` 走到的每一个（附魔表项，等级）：
-/// 槽位按传进来的顺序（调用方给官方 `EquipmentSlot.VALUES` 的顺序），每件物品按附魔组件
-/// 的顺序，只留 `matchingSlot` 成立、而且生成表里有伤害效果的附魔。
-///
-/// Each (table entry, level) official `EnchantmentHelper.runIterationOnEquipment` visits:
-/// slots in the given order (callers pass official `EquipmentSlot.VALUES` order), each
-/// item's enchantments in component order, keeping only those with `matchingSlot` and a
-/// damage effect in the generated table.
-fn for_each_damage_enchantment<'a>(
+/// Official `EnchantmentHelper.runIterationOnEquipment`: slots in the given order (callers pass
+/// official `EquipmentSlot.VALUES` order), each item's enchantments in component order, keeping
+/// those whose `matchingSlot` holds. Definitions come from the bound world's table.
+pub(crate) fn for_each_equipped_enchantment<'a>(
     equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
-    mut visit: impl FnMut(&'static mc_bamboo_data::DamageEnchantment, i32),
+    mut visit: impl FnMut(EquipmentSlot, i32, &Enchantment, i32),
 ) {
-    for (slot, stack) in equipment {
-        for_each_enchantment(stack, |enchantment, level| {
-            if let Some(entry) = damage_enchantment(enchantment)
-                && matching_slot(entry, slot)
-            {
-                visit(entry, level);
-            }
-        });
+    crate::enchantment::with_table(|table| {
+        for (slot, stack) in equipment {
+            for_each_enchantment(stack, |id, level| {
+                if let Some(enchantment) = table.get(id)
+                    && matching_slot(enchantment, slot)
+                {
+                    visit(slot, id, enchantment, level);
+                }
+            });
+        }
+    });
+}
+
+/// 只知道伤害来源的求值上下文（`Enchantment.damageContext` 里减伤和免疫用到的部分）。
+/// 实体事实没有给出时，问到它们的条件不成立；随机数取自给出的随机源，没有时恒不中。
+///
+/// An evaluation context that only knows the damage source (the part of
+/// `Enchantment.damageContext` protection and immunity use). Conditions asking for entity facts
+/// fail when they are not given; random draws come from the given source and never pass without
+/// one.
+struct SourceFacts<'a> {
+    source: &'a DamageSource,
+    random: Option<&'a LegacyRandom>,
+}
+
+impl Facts for SourceFacts<'_> {
+    fn entity(&self, _target: EntityTarget) -> Option<&dyn EntityFacts> {
+        None
+    }
+
+    fn damage(&self) -> Option<DamageFacts<'_>> {
+        Some(DamageFacts {
+            kind: self.source.kind,
+            is_direct: self.source.attacker == self.source.direct,
+            direct: None,
+            source: None,
+        })
+    }
+
+    fn random_float(&mut self) -> f32 {
+        self.random.map_or(1.0, LegacyRandom::next_float)
     }
 }
 
 /// 官方 `EnchantmentHelper.getDamageProtection`：从 0 开始，逐件装备、逐个附魔，把条件对这种
 /// 伤害成立的每条 `minecraft:damage_protection` 效果套上去（`Enchantment.modifyDamageProtection`）。
-/// 生成器保证这些效果不取随机数。`equipment` 要按官方 `EquipmentSlot.VALUES` 的顺序给。
+/// `equipment` 要按官方 `EquipmentSlot.VALUES` 的顺序给。
 ///
 /// Official `EnchantmentHelper.getDamageProtection`: starting from zero, for every equipped
 /// item and enchantment, apply each `minecraft:damage_protection` effect whose condition holds
-/// for this damage (`Enchantment.modifyDamageProtection`). The generator guarantees these
-/// effects draw no random numbers. Pass `equipment` in official `EquipmentSlot.VALUES` order.
+/// for this damage (`Enchantment.modifyDamageProtection`). Pass `equipment` in official
+/// `EquipmentSlot.VALUES` order.
 pub fn damage_protection<'a>(
     equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
     kind: DamageKind,
 ) -> f32 {
+    damage_protection_from(equipment, &DamageSource::environment(kind))
+}
+
+/// 同 [`damage_protection`]，按完整的伤害来源求条件。
+///
+/// Like [`damage_protection`], with conditions evaluated against the whole damage source.
+pub fn damage_protection_from<'a>(
+    equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
+    source: &DamageSource,
+) -> f32 {
     let mut protection = 0.0;
-    for_each_damage_enchantment(equipment, |entry, level| {
-        for effect in entry.protection {
+    let mut facts = SourceFacts {
+        source,
+        random: None,
+    };
+    for_each_equipped_enchantment(equipment, |_, _, enchantment, level| {
+        for effect in &enchantment.effects.damage_protection {
             if effect
-                .requirement
+                .requirements
                 .as_ref()
-                .is_none_or(|condition| condition_matches(condition, kind))
+                .is_none_or(|condition| eval::test(condition, level, &mut facts))
             {
-                protection =
-                    crate::durability::apply_value_effect(effect.effect, level, protection);
+                protection = eval::apply_value(&effect.effect, level, None, protection);
             }
         }
     });
@@ -416,13 +443,28 @@ pub fn immune_to_damage<'a>(
     equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
     kind: DamageKind,
 ) -> bool {
+    immune_to_damage_from(equipment, &DamageSource::environment(kind))
+}
+
+/// 同 [`immune_to_damage`]，按完整的伤害来源求条件。
+///
+/// Like [`immune_to_damage`], with conditions evaluated against the whole damage source.
+pub fn immune_to_damage_from<'a>(
+    equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
+    source: &DamageSource,
+) -> bool {
     let mut immune = false;
-    for_each_damage_enchantment(equipment, |entry, _| {
+    let mut facts = SourceFacts {
+        source,
+        random: None,
+    };
+    for_each_equipped_enchantment(equipment, |_, _, enchantment, level| {
         immune = immune
-            || entry.immunity.iter().any(|condition| {
-                condition
+            || enchantment.effects.damage_immunity.iter().any(|effect| {
+                effect
+                    .requirements
                     .as_ref()
-                    .is_none_or(|condition| condition_matches(condition, kind))
+                    .is_none_or(|condition| eval::test(condition, level, &mut facts))
             });
     });
     immune

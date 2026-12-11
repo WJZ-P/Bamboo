@@ -4459,7 +4459,7 @@ pub(super) fn is_invulnerable_to(me: &Entity, mob: &Mob, source: &DamageSource) 
             && !source.creative_player)
         // `LivingEntity.isInvulnerableTo` 的 `EnchantmentHelper.isImmuneToDamage`。
         // `EnchantmentHelper.isImmuneToDamage` in `LivingEntity.isInvulnerableTo`.
-        || super::damage::immune_to_damage(equipment_in_order(mob), source.kind)
+        || super::damage::immune_to_damage_from(equipment_in_order(mob), source)
 }
 
 /// 生物的装备，按官方 `EquipmentSlot.VALUES` 的顺序（附魔效果的遍历顺序）。
@@ -4849,7 +4849,7 @@ fn actually_hurt(
         amount,
         source.kind,
         mob.effects.amplifier(mob_effect::RESISTANCE),
-        || super::damage::damage_protection(equipment_in_order(mob), source.kind),
+        || super::damage::damage_protection_from(equipment_in_order(mob), &source),
     );
     amount = reduced;
     // 女巫覆写了它：先走父类，再把魔法 / 荆棘乘 0.15、自己打自己的伤害清零。

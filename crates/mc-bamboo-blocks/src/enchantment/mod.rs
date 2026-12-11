@@ -14,6 +14,7 @@ use std::sync::LazyLock;
 use mc_bamboo_data::enchantment::{Enchantment, EnchantmentTable};
 use mc_bamboo_nbt::Tag;
 
+pub mod eval;
 pub mod parse;
 
 /// 官方核心配置帧里的附魔表，按核心 ID 下标。

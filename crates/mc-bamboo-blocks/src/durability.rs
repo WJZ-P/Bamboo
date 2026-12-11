@@ -15,11 +15,9 @@
 use std::cell::RefCell;
 
 use mc_bamboo_core::Hand;
+use mc_bamboo_data::ItemKind;
 use mc_bamboo_data::registries::data_component_type as kinds;
 use mc_bamboo_data::tags::block_tags;
-use mc_bamboo_data::{
-    ItemDamageEffect, ItemKind, LevelBasedValue, ToolMatch, ValueEffect, item_damage,
-};
 use mc_bamboo_protocol::components::validate::max_stack_size;
 use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry, defaults};
 use mc_bamboo_protocol::item::ItemStack;
@@ -27,7 +25,7 @@ use mc_bamboo_protocol::item::ItemStack;
 use crate::behaviour::common::item_of;
 use crate::context::UseContext;
 use crate::random::LegacyRandom;
-use crate::state::{BlockState, item_is_tagged};
+use crate::state::BlockState;
 use crate::world::World;
 
 std::thread_local! {
@@ -253,9 +251,11 @@ fn durability_change(
     value as i32
 }
 
-/// `Enchantment.modifyDurabilityChange`：按物品上的顺序套用这个附魔的效果。
+/// `Enchantment.modifyDurabilityChange`：按物品上的顺序套用这个附魔的 `item_damage` 效果，
+/// 条件按 `itemContext`（`TOOL` 是这件物品，`level.random`）求值。
 ///
-/// `Enchantment.modifyDurabilityChange`: apply this enchantment's effects in item order.
+/// `Enchantment.modifyDurabilityChange`: apply this enchantment's `item_damage` effects in item
+/// order, conditions evaluated with `itemContext` (`TOOL` being this item, `level.random`).
 fn apply_item_damage(
     enchantment: i32,
     level: i32,
@@ -263,135 +263,50 @@ fn apply_item_damage(
     random: &LegacyRandom,
     value: f32,
 ) -> f32 {
-    let Some(effects) = item_damage::ITEM_DAMAGE
-        .iter()
-        .find(|entry| entry.enchantment == enchantment)
-        .map(|entry| entry.effects)
-    else {
-        return value;
-    };
-    effects.iter().fold(value, |value, effect| {
-        if effect_matches(effect, item) {
-            apply_effect(effect.effect, level, random, value)
-        } else {
-            value
+    struct ToolFacts<'a> {
+        tool: ItemStack,
+        random: &'a LegacyRandom,
+    }
+    impl crate::enchantment::eval::Facts for ToolFacts<'_> {
+        fn entity(
+            &self,
+            _target: mc_bamboo_data::enchantment::EntityTarget,
+        ) -> Option<&dyn crate::enchantment::eval::EntityFacts> {
+            None
         }
+        fn tool(&self) -> Option<&ItemStack> {
+            Some(&self.tool)
+        }
+        fn random_float(&mut self) -> f32 {
+            self.random.next_float()
+        }
+    }
+    crate::enchantment::with_enchantment(enchantment, |definition| {
+        let effects = &definition.effects.item_damage;
+        if effects.is_empty() {
+            return value;
+        }
+        let mut facts = ToolFacts {
+            tool: ItemStack::new(item, 1),
+            random,
+        };
+        effects.iter().fold(value, |value, effect| {
+            if effect.requirements.as_ref().is_none_or(|condition| {
+                crate::enchantment::eval::test(condition, level, &mut facts)
+            }) {
+                crate::enchantment::eval::apply_value(&effect.effect, level, Some(random), value)
+            } else {
+                value
+            }
+        })
     })
-}
-
-fn effect_matches(effect: &ItemDamageEffect, item: i32) -> bool {
-    effect
-        .requirement
-        .is_none_or(|requirement| tool_matches(requirement, item))
-}
-
-fn tool_matches(matcher: ToolMatch, item: i32) -> bool {
-    match matcher {
-        ToolMatch::Any => true,
-        ToolMatch::Tag(tag) => item_is_tagged(item, tag),
-        ToolMatch::Items(ids) => ids.contains(&item),
-        ToolMatch::Inverted(inner) => !tool_matches(*inner, item),
-        ToolMatch::AllOf(terms) => terms.iter().all(|term| tool_matches(*term, item)),
-        ToolMatch::AnyOf(terms) => terms.iter().any(|term| tool_matches(*term, item)),
-    }
-}
-
-fn apply_effect(effect: ValueEffect, level: i32, random: &LegacyRandom, input: f32) -> f32 {
-    apply_effect_with(effect, level, Some(random), input)
-}
-
-/// `EnchantmentValueEffect.process`，不带随机源：附魔减伤这类效果的生成表保证不含
-/// `remove_binomial`，万一出现就原样返回。
-///
-/// `EnchantmentValueEffect.process` without a random source. The generated tables of effects
-/// such as damage protection contain no `remove_binomial`; one would leave the value as is.
-pub(crate) fn apply_value_effect(effect: ValueEffect, level: i32, input: f32) -> f32 {
-    apply_effect_with(effect, level, None, input)
-}
-
-fn apply_effect_with(
-    effect: ValueEffect,
-    level: i32,
-    random: Option<&LegacyRandom>,
-    input: f32,
-) -> f32 {
-    match effect {
-        ValueEffect::Add(value) => input + calculate(value, level),
-        ValueEffect::Multiply(factor) => input * calculate(factor, level),
-        ValueEffect::Set(value) => calculate(value, level),
-        ValueEffect::RemoveBinomial { chance } => match random {
-            Some(random) => remove_binomial(calculate(chance, level), random, input),
-            None => input,
-        },
-        ValueEffect::Exponential { base, exponent } => {
-            (f64::from(input)
-                * f64::from(calculate(base, level)).powf(f64::from(calculate(exponent, level))))
-                as f32
-        }
-        ValueEffect::AllOf(effects) => effects.iter().fold(input, |input, effect| {
-            apply_effect_with(*effect, level, random, input)
-        }),
-    }
-}
-
-/// `LevelBasedValue.calculate`，给附魔效果的解释器用。
-///
-/// `LevelBasedValue.calculate`, for the enchantment effect interpreters.
-pub(crate) fn level_value(value: LevelBasedValue, level: i32) -> f32 {
-    calculate(value, level)
-}
-
-/// `LevelBasedValue.calculate`。
-fn calculate(value: LevelBasedValue, level: i32) -> f32 {
-    match value {
-        LevelBasedValue::Constant(number) => number,
-        LevelBasedValue::Linear {
-            base,
-            per_level_above_first,
-        } => base + per_level_above_first * level.wrapping_sub(1) as f32,
-        LevelBasedValue::Fraction {
-            numerator,
-            denominator,
-        } => {
-            let denominator = calculate(*denominator, level);
-            if denominator == 0.0 {
-                0.0
-            } else {
-                calculate(*numerator, level) / denominator
-            }
-        }
-        LevelBasedValue::Clamped { value, min, max } => {
-            mth_clamp(calculate(*value, level), min, max)
-        }
-        LevelBasedValue::LevelsSquared { added } => level.wrapping_mul(level) as f32 + added,
-        LevelBasedValue::Exponent { base, power } => {
-            f64::from(calculate(*base, level)).powf(f64::from(calculate(*power, level))) as f32
-        }
-        LevelBasedValue::Lookup { values, fallback } => {
-            if level >= 1 && (level as usize) <= values.len() {
-                values[level as usize - 1]
-            } else {
-                calculate(*fallback, level)
-            }
-        }
-    }
-}
-
-/// `Mth.clamp`。`max < min` 时结果是 `max`，和 `Math.min(Math.max(...))` 一样。
-///
-/// `Mth.clamp`. When `max < min` the result is `max`, matching `Math.min(Math.max(...))`.
-fn mth_clamp(value: f32, min: f32, max: f32) -> f32 {
-    if value.is_nan() || min.is_nan() || max.is_nan() {
-        f32::NAN
-    } else {
-        value.max(min).min(max)
-    }
+    .unwrap_or(value)
 }
 
 /// `RemoveBinomial.process`。`n` 不大时对每个点取一次 `nextFloat`，比较用的是浮点 `n`。
 ///
 /// `RemoveBinomial.process`. Small `n` draws one `nextFloat` per point, compared against float `n`.
-fn remove_binomial(chance: f32, random: &LegacyRandom, n: f32) -> f32 {
+pub(crate) fn remove_binomial(chance: f32, random: &LegacyRandom, n: f32) -> f32 {
     let mut dropped = 0;
     if n <= 128.0 || n * chance < 20.0 || n * (1.0 - chance) < 20.0 {
         let mut point = 0i32;
@@ -803,10 +718,9 @@ mod tests {
     }
 
     fn unbreaking() -> i32 {
-        let &[entry] = item_damage::ITEM_DAMAGE else {
-            panic!("vanilla 26.3 has one item_damage enchantment");
-        };
-        entry.enchantment
+        crate::enchantment::core()
+            .id("minecraft:unbreaking")
+            .expect("unbreaking is a vanilla enchantment")
     }
 
     fn enchanted(item: i32, level: i32) -> ItemStack {
@@ -983,11 +897,11 @@ mod tests {
         let spent = i32::from(!tool_saved);
         assert_eq!(damage_of(&hands.main), Some(spent));
         assert_eq!(level.random.source().seed(), expected.seed());
-        assert!(item_is_tagged(
+        assert!(crate::state::item_is_tagged(
             items::DIAMOND_CHESTPLATE,
             item_tags::ENCHANTABLE_ARMOR
         ));
-        assert!(!item_is_tagged(
+        assert!(!crate::state::item_is_tagged(
             items::DIAMOND_PICKAXE,
             item_tags::ENCHANTABLE_ARMOR
         ));

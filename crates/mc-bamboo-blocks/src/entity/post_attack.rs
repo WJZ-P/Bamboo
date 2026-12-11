@@ -31,10 +31,7 @@
 //! ([`WorldSite`]). When a hit on a player is deferred to the game layer's effect phase, the
 //! damage source carries [`DamageSource::post_attack`] and whoever lands it runs this step.
 
-use mc_bamboo_data::{
-    EnchantmentTarget, EntityEffect, PostAttackCondition, PostAttackEffect,
-    post_attack::POST_ATTACK,
-};
+use mc_bamboo_data::enchantment::{EntityEffect, EntityTarget, Target};
 use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 
 use super::{
@@ -42,7 +39,7 @@ use super::{
     ctx::EntityCtx,
     mob::{DamageKind, DamageSource, Mob, damage, equipment},
 };
-use crate::{World, durability};
+use crate::World;
 
 thread_local! {
     /// 对拍的改坏确认开关：0 正常，1 几率系数、2 伤害区间、3 耐久点数、4 荆棘音高。正式构建里
@@ -72,15 +69,18 @@ pub(crate) fn oracle_break() -> u8 {
     ORACLE_BREAK.with(|cell| cell.get())
 }
 
-/// 被打者装备上要跑的一条 `post_attack` 效果：所在的装备槽、附魔等级、效果表项。
+/// 被打者装备上要跑的一条 `post_attack` 效果：所在的装备槽、附魔等级，以及它在当前世界附魔表
+/// 里的位置（附魔 ID、`post_attack` 列表下标）。
 ///
-/// One `post_attack` effect to run from the victim's equipment: its slot, the enchantment
-/// level and the table entry.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One `post_attack` effect to run from the victim's equipment: its slot, the enchantment level,
+/// and where it sits in the bound world's enchantment table (enchantment id, index into
+/// `post_attack`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VictimEffect {
     pub slot: EquipmentSlot,
     pub level: i32,
-    pub effect: &'static PostAttackEffect,
+    pub enchantment: i32,
+    pub index: usize,
 }
 
 /// 被打者：实体表里的生物，或者玩家。
@@ -147,33 +147,18 @@ pub fn victim_effects<'a>(
     equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
 ) -> Vec<VictimEffect> {
     let mut effects = Vec::new();
-    for (slot, stack) in equipment {
-        damage::for_each_enchantment(stack, |enchantment, level| {
-            let Some(entry) = POST_ATTACK
-                .iter()
-                .find(|entry| entry.enchantment == enchantment)
-            else {
-                return;
-            };
-            let slot_id = damage::slot_group_id(slot);
-            if !entry
-                .slots
-                .iter()
-                .any(|&group| damage::group_applies(group, slot_id))
-            {
-                return;
+    damage::for_each_equipped_enchantment(equipment, |slot, id, enchantment, level| {
+        for (index, effect) in enchantment.effects.post_attack.iter().enumerate() {
+            if effect.enchanted == Target::Victim {
+                effects.push(VictimEffect {
+                    slot,
+                    level,
+                    enchantment: id,
+                    index,
+                });
             }
-            for effect in entry.effects {
-                if effect.enchanted == EnchantmentTarget::Victim {
-                    effects.push(VictimEffect {
-                        slot,
-                        level,
-                        effect,
-                    });
-                }
-            }
-        });
-    }
+        }
+    });
     effects
 }
 
@@ -218,32 +203,53 @@ pub trait Site {
 /// `source.getEntity() != null`: when false the conditions are still evaluated (the chance is
 /// still drawn) and no effect lands.
 pub fn run(effects: &[VictimEffect], has_attacker: bool, site: &mut dyn Site) {
-    for entry in effects {
-        match entry.effect.requirement {
-            None => {}
-            Some(PostAttackCondition::RandomChance(chance)) => {
-                let mut chance = durability::level_value(chance, entry.level);
-                if oracle_break() == 1 {
-                    chance *= 0.5;
-                }
-                if site.level_random_float() >= chance {
+    /// 被打者一侧条件的上下文：只有 `level.random`；问到实体的条件不成立。
+    /// The context of victim-side conditions: only `level.random`; entity conditions fail.
+    struct SiteFacts<'a> {
+        site: &'a mut dyn Site,
+    }
+    impl crate::enchantment::eval::Facts for SiteFacts<'_> {
+        fn entity(
+            &self,
+            _target: EntityTarget,
+        ) -> Option<&dyn crate::enchantment::eval::EntityFacts> {
+            None
+        }
+        fn random_float(&mut self) -> f32 {
+            let draw = self.site.level_random_float();
+            // 改坏确认：几率减半，等于把取数翻倍再比。
+            // Break check: halving the chance equals comparing twice the draw.
+            if oracle_break() == 1 {
+                draw * 2.0
+            } else {
+                draw
+            }
+        }
+    }
+    crate::enchantment::with_table(|table| {
+        for entry in effects {
+            let Some(effect) = table
+                .get(entry.enchantment)
+                .and_then(|enchantment| enchantment.effects.post_attack.get(entry.index))
+            else {
+                continue;
+            };
+            if let Some(condition) = &effect.requirements {
+                let mut facts = SiteFacts { site: &mut *site };
+                if !crate::enchantment::eval::test(condition, entry.level, &mut facts) {
                     continue;
                 }
             }
-            // 生成器不让被打者一侧带这种条件。 / The generator keeps these off the victim side.
-            Some(PostAttackCondition::Dedicated) => continue,
+            if effect.affected != Target::Attacker || !has_attacker {
+                continue;
+            }
+            apply(&effect.effect, entry, site);
         }
-        // 生成器保证被打者一侧的 `affected` 是攻击者。
-        // The generator guarantees the victim side's `affected` is the attacker.
-        if entry.effect.affected != EnchantmentTarget::Attacker || !has_attacker {
-            continue;
-        }
-        apply(&entry.effect.effect, entry, site);
-    }
+    });
 }
 
 fn apply(effect: &EntityEffect, entry: &VictimEffect, site: &mut dyn Site) {
-    match *effect {
+    match effect {
         EntityEffect::AllOf(parts) => {
             for part in parts {
                 apply(part, entry, site);
@@ -261,23 +267,23 @@ fn apply(effect: &EntityEffect, entry: &VictimEffect, site: &mut dyn Site) {
             ) else {
                 return;
             };
-            let mut min = durability::level_value(min_damage, entry.level);
-            let mut max = durability::level_value(max_damage, entry.level);
+            let mut min = min_damage.calculate(entry.level);
+            let mut max = max_damage.calculate(entry.level);
             if oracle_break() == 2 {
                 min += 1.0;
                 max += 1.0;
             }
             site.damage_attacker(kind, min, max);
         }
-        EntityEffect::ChangeItemDamage { amount } => {
+        EntityEffect::ChangeItemDamage(amount) => {
             // `(int) amount.calculate(level)`。 / `(int) amount.calculate(level)`.
-            let mut amount = durability::level_value(amount, entry.level) as i32;
+            let mut amount = amount.calculate(entry.level) as i32;
             if oracle_break() == 3 {
                 amount += 1;
             }
             site.damage_victim_item(entry.slot, amount);
         }
-        EntityEffect::Dedicated(_) => {}
+        _ => {}
     }
 }
 
@@ -682,46 +688,44 @@ impl World<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mc_bamboo_data::{LevelBasedValue, post_attack::POST_ATTACK};
+    use mc_bamboo_data::enchantment::{Chance, Condition, LevelValue};
 
     fn enchantment_id(name: &str) -> i32 {
-        mc_bamboo_data::registries::SYNCED_REGISTRIES
+        crate::enchantment::core()
+            .id(name)
+            .expect("enchantment exists")
+    }
+
+    /// 核心表里带某一侧 `post_attack` 效果的附魔，按 ID 排。
+    /// The core enchantments with `post_attack` effects on one side, by id.
+    fn post_attack_side(victim: bool) -> Vec<i32> {
+        crate::enchantment::core()
+            .enchantments
             .iter()
-            .find(|registry| registry.name == "minecraft:enchantment")
-            .and_then(|registry| registry.entries.iter().position(|entry| *entry == name))
-            .expect("enchantment exists") as i32
+            .enumerate()
+            .filter(|(_, enchantment)| {
+                enchantment
+                    .effects
+                    .post_attack
+                    .iter()
+                    .any(|effect| (effect.enchanted == Target::Victim) == victim)
+            })
+            .map(|(id, _)| id as i32)
+            .collect()
     }
 
     #[test]
     fn the_victim_side_is_exactly_thorns() {
-        let victim_side: Vec<i32> = POST_ATTACK
-            .iter()
-            .filter(|entry| {
-                entry
-                    .effects
-                    .iter()
-                    .any(|effect| effect.enchanted == EnchantmentTarget::Victim)
-            })
-            .map(|entry| entry.enchantment)
-            .collect();
-        assert_eq!(victim_side, vec![enchantment_id("minecraft:thorns")]);
+        assert_eq!(
+            post_attack_side(true),
+            vec![enchantment_id("minecraft:thorns")]
+        );
     }
 
     /// 攻击者一侧都是专门实现：这里列的附魔以外再出现新的，就要补实现。
     /// The attacker side has dedicated implementations; a new name here needs one.
     #[test]
     fn attacker_side_enchantments_have_dedicated_implementations() {
-        let mut attacker_side: Vec<i32> = POST_ATTACK
-            .iter()
-            .filter(|entry| {
-                entry
-                    .effects
-                    .iter()
-                    .any(|effect| effect.enchanted != EnchantmentTarget::Victim)
-            })
-            .map(|entry| entry.enchantment)
-            .collect();
-        attacker_side.sort_unstable();
         let mut expected = [
             "minecraft:bane_of_arthropods",
             "minecraft:channeling",
@@ -731,7 +735,7 @@ mod tests {
         .map(enchantment_id)
         .to_vec();
         expected.sort_unstable();
-        assert_eq!(attacker_side, expected);
+        assert_eq!(post_attack_side(false), expected);
     }
 
     /// `Wearer::damage_source` 按 `when_caused_by_living_non_player` 缩放；表里用到的伤害类型
@@ -740,16 +744,16 @@ mod tests {
     /// table uses must scale that way and be known to Bamboo.
     #[test]
     fn damage_entity_types_are_known_and_scale_with_living_non_players() {
-        fn visit(effect: &EntityEffect, out: &mut Vec<&'static str>) {
-            match *effect {
+        fn visit(effect: &EntityEffect, out: &mut Vec<String>) {
+            match effect {
                 EntityEffect::AllOf(parts) => parts.iter().for_each(|part| visit(part, out)),
-                EntityEffect::DamageEntity { damage_type, .. } => out.push(damage_type),
+                EntityEffect::DamageEntity { damage_type, .. } => out.push(damage_type.clone()),
                 _ => {}
             }
         }
         let mut types = Vec::new();
-        for entry in POST_ATTACK {
-            for effect in entry.effects {
+        for enchantment in &crate::enchantment::core().enchantments {
+            for effect in &enchantment.effects.post_attack {
                 visit(&effect.effect, &mut types);
             }
         }
@@ -820,14 +824,11 @@ mod tests {
     }
 
     fn thorns(level: i32, slot: EquipmentSlot) -> VictimEffect {
-        let entry = POST_ATTACK
-            .iter()
-            .find(|entry| entry.enchantment == enchantment_id("minecraft:thorns"))
-            .unwrap();
         VictimEffect {
             slot,
             level,
-            effect: &entry.effects[0],
+            enchantment: enchantment_id("minecraft:thorns"),
+            index: 0,
         }
     }
 
@@ -870,18 +871,22 @@ mod tests {
 
     #[test]
     fn thorns_chance_is_fifteen_percent_per_level() {
-        let effect = thorns(2, EquipmentSlot::Chest).effect;
-        let Some(PostAttackCondition::RandomChance(chance)) = effect.requirement else {
+        let thorns = crate::enchantment::core()
+            .get(enchantment_id("minecraft:thorns"))
+            .unwrap();
+        let Some(Condition::RandomChance(Chance::EnchantmentLevel(chance))) =
+            &thorns.effects.post_attack[0].requirements
+        else {
             panic!("random chance");
         };
         assert_eq!(
-            chance,
-            LevelBasedValue::Linear {
+            *chance,
+            LevelValue::Linear {
                 base: 0.15,
                 per_level_above_first: 0.15
             }
         );
-        assert!((durability::level_value(chance, 2) - 0.3).abs() < 1e-6);
+        assert!((chance.calculate(2) - 0.3).abs() < 1e-6);
     }
 
     #[test]
