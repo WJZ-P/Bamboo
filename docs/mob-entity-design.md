@@ -810,8 +810,8 @@ Bamboo 的会飞出去，之后山羊看不看得见它就不一样了。繁殖�
 - 状态：`mob-oracle --only panda` 6 个场景 3278 刻 + 512 题基因遗传 0 不一致；
   生成期刷怪把熊猫接进 `natural_gen` 的放置表，运行时接进 `check_spawn_rules` 和
   `finalizeSpawn`（组数据 `AgeableMobGroupData(0.2)`）。
-- 已知差异：`ITEM` / `SNEEZE` 粒子不发（取数照官方）；喷嚏让同伴跳的水中判定没有建模；
-  幼崽金蒲公英的 `Animal.mobInteract` 兜底未接。青蛙、骆驼仍等 `Brain`（犰狳、山羊见 5.9）。
+- 已知差异：`ITEM` / `SNEEZE` 粒子不发（服务端 `addParticle`，取数照官方）；喷嚏让同伴跳的水中判定后来已接上；
+  幼崽金蒲公英的 `AgeableMob.mobInteract` 兜底后来已接上（`interact::golden_dandelion`）。青蛙、骆驼仍等 `Brain`（犰狳、山羊见 5.9）。
 
 ### 5.11 08:40 合并回归的根因与端到端复现（op-misc，2026-11-21）
 
