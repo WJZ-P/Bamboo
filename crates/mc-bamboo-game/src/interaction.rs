@@ -1913,6 +1913,34 @@ pub(crate) fn send_entity_sound(
     }
 }
 
+/// `Level.playSound(null, player, sound, source, volume, pitch)`：挂在玩家身上的音效
+/// （`sound_entity`，实体 ID 是玩家的），玩家自己也收。
+///
+/// `Level.playSound(null, player, sound, source, volume, pitch)`: a sound attached to the
+/// player (`sound_entity` with the player's entity id), heard by the player too.
+pub(crate) fn play_player_entity_sound(
+    region: &mut Region,
+    id: PlayerId,
+    sound: &str,
+    source: mc_bamboo_data::sounds::SoundSource,
+    volume: f32,
+    pitch: f32,
+) {
+    let Some(origin) = region.players.get(&id).map(Player::position) else {
+        return;
+    };
+    let packet = mc_bamboo_protocol::packet::play::SoundEntity {
+        sound: i32::from(mc_bamboo_data::sounds::sound_event(sound)),
+        inline: None,
+        source,
+        entity_id: id.0,
+        volume,
+        pitch,
+        seed: region.sound_seed_generator.source().next_long(),
+    };
+    send_entity_sound(region, None, origin, &packet);
+}
+
 /// [`send_sound`] 只用玩家表和连接的那一半。
 pub(crate) fn send_sound_to(
     players: &std::collections::BTreeMap<PlayerId, Player>,
@@ -2720,6 +2748,7 @@ pub(crate) fn on_use_item_with_maps(
         if !fall_flying {
             return;
         }
+        let mut lead_broke = false;
         let effects = {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
@@ -2732,18 +2761,15 @@ pub(crate) fn on_use_item_with_maps(
             //
             // 字节码里 `dropAllLeashConnections(null)` 仍发 SHEAR（`Context(null, null)`），
             // 和任务书「传 null 就不发」不同；按字节码，这里发一条空源的 SHEAR。
+            // `LEAD_BREAK` 挂在玩家身上（`playSound(null, player, ..)` → `sound_entity`），
+            // 世界借出结束后再发。
+            // `LEAD_BREAK` is attached to the player (`playSound(null, player, ..)` →
+            // `sound_entity`) and goes out once the world borrow ends.
             if mc_bamboo_blocks::entity::leash_knot::drop_all_leashed_to(&mut world, id.0) {
                 mc_bamboo_blocks::entity::leash_knot::shear_game_event(
                     &mut world, position, None, false,
                 );
-                world.play_sound(
-                    position,
-                    mc_bamboo_data::sound_event("minecraft:item.lead.break"),
-                    mc_bamboo_data::sounds::NEUTRAL,
-                    1.0,
-                    1.0,
-                    false,
-                );
+                lead_broke = true;
             }
             world.spawn_firework(&mc_bamboo_blocks::entity::firework_rocket::FireworkShot {
                 position,
@@ -2756,6 +2782,16 @@ pub(crate) fn on_use_item_with_maps(
             });
             world.drain_effects()
         };
+        if lead_broke {
+            play_player_entity_sound(
+                region,
+                id,
+                "minecraft:item.lead.break",
+                mc_bamboo_data::sounds::NEUTRAL,
+                1.0,
+                1.0,
+            );
+        }
         send_effects(region, Some(id), &effects);
         crate::item_use_stats::award(region, id, held.item);
         crate::inventory::shrink_held(region, id, hand);

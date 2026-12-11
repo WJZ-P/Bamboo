@@ -514,7 +514,12 @@ fn throw_trident(
         let mut world = World::new(&mut level, ticks);
         world.spawn_trident_shot(shot);
     }
-    // `level.playSound(null, player, tridentSound, PLAYERS, 1, 1)`。
+    // 官方 `level.playSound(null, thrownTrident, tridentSound, PLAYERS, 1, 1)` 挂在刚扔出的三叉戟
+    // 上。Bamboo 的新实体到这一刻同步时才配对，`sound_entity` 先到客户端会被丢掉，所以在
+    // 玩家位置放（三叉戟就从这里出发）。
+    // Vanilla attaches the sound to the trident just thrown. Bamboo pairs new entities at
+    // this tick's sync, so a `sound_entity` would reach the client first and be dropped; it
+    // plays at the player instead, where the trident starts.
     play_sound(region, player_position(region, id), sound, 1.0, 1.0);
 }
 
@@ -532,7 +537,9 @@ fn riptide(region: &mut Region, id: PlayerId, weapon: &ItemStack, sound: &str) {
         AUTO_SPIN_ATTACK_DAMAGE,
         weapon.clone(),
     );
-    play_sound(region, player_position(region, id), sound, 1.0, 1.0);
+    // `level.playSound(null, player, riptideSound, PLAYERS, 1, 1)`：挂在玩家身上。
+    // Attached to the player.
+    crate::interaction::play_player_entity_sound(region, id, sound, sounds::PLAYERS, 1.0, 1.0);
 }
 
 /// `BowItem.releaseUsing` 里的射击部分。

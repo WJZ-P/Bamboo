@@ -17,7 +17,7 @@ use std::{
 };
 
 use mc_bamboo_blocks::{
-    BlockState, InteractionResult, SupportType, World as BlockWorld,
+    BlockState, InteractionResult, SupportType,
     entity::{KindPublic, hanging::ItemFramePublic},
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand};
@@ -1511,20 +1511,15 @@ pub(crate) fn use_empty_map(
     crate::item_use_stats::award(region, id, items::MAP);
 
     // 3. `serverLevel.playSound(null, player, UI_CARTOGRAPHY_TABLE_TAKE_RESULT, player.getSoundSource(), 1.0F, 1.0F)`
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = BlockWorld::new(&mut level, ticks);
-        world.play_sound(
-            pos,
-            sounds::sound_event("minecraft:ui.cartography_table.take_result"),
-            sounds::PLAYERS,
-            1.0,
-            1.0,
-            false,
-        );
-        world.drain_effects()
-    };
-    crate::interaction::send_effects(region, None, &effects);
+    // 声音挂在玩家身上（`sound_entity`）。 / The sound is attached to the player (`sound_entity`).
+    crate::interaction::play_player_entity_sound(
+        region,
+        id,
+        "minecraft:ui.cartography_table.take_result",
+        sounds::PLAYERS,
+        1.0,
+        1.0,
+    );
 
     // 4. `MapItem.create(serverLevel, player.getBlockX(), player.getBlockZ(), 0, true, false)`
     let block_x = pos.x.floor() as i32;
@@ -2692,7 +2687,22 @@ mod tests {
         while let Some(bounds) = find_frame(rest, MAX_FRAME_LEN).unwrap() {
             let end = bounds.header_len + bounds.payload_len;
             let mut r = Reader::new(&rest[bounds.header_len..end]);
-            if r.varint().unwrap() == clientbound::SOUND {
+            // `playSound(null, player, ..)`：挂在玩家身上的 `sound_entity`，音源 PLAYERS。
+            // Attached to the player: `sound_entity` with the PLAYERS source.
+            if r.varint().unwrap() == clientbound::SOUND_ENTITY {
+                let sound = r.varint().unwrap() - 1;
+                let source = r.varint().unwrap();
+                let entity = r.varint().unwrap();
+                assert_eq!(
+                    (sound, source, entity),
+                    (
+                        i32::from(sounds::sound_event(
+                            "minecraft:ui.cartography_table.take_result"
+                        )),
+                        i32::from(sounds::PLAYERS.id()),
+                        p_id.0,
+                    )
+                );
                 saw_sound = true;
             }
             rest = &rest[end..];

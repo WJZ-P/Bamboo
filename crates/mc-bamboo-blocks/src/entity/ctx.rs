@@ -1861,9 +1861,9 @@ pub enum Command {
     /// A shulker bullet hit this tick: the damage / levitation of `onHitEntity` or
     /// the particles and sound of `onHitBlock`.
     ShulkerBulletHit(super::shulker_bullet::BulletHit),
-    /// 命中旋风人时在其位置播反弹音效。
-    /// Play the deflection sound at the breeze.
-    BreezeDeflectSound(Vec3),
+    /// 命中旋风人时在它身上播反弹音效。
+    /// Play the deflection sound on the breeze.
+    BreezeDeflectSound(EntityUid),
     /// 浮漂挂住可转向投射物前命中它。
     /// A fishing hook strikes a redirectable projectile before attaching.
     RedirectProjectile(EntityUid),
