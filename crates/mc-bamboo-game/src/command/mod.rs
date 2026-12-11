@@ -194,6 +194,7 @@ pub(crate) struct Commands {
     /// Parallel to `actions`. `/gamerule` nodes store the rule index; other commands are `None`.
     pub(crate) rules: Vec<Option<u16>>,
     plugin_roots: std::collections::BTreeMap<String, bool>,
+    node_permissions: std::collections::BTreeMap<usize, String>,
 }
 
 fn reject_unsigned_signable(region: &mut Region, id: PlayerId, command: &str) {
@@ -236,6 +237,43 @@ pub(crate) fn region_commands(region: &Region) -> &Commands {
         .unwrap_or_else(|| commands())
 }
 
+fn player_graph(region: &Region, id: PlayerId, level: u8) -> std::borrow::Cow<'_, CommandGraph> {
+    let identity = region
+        .players
+        .get(&id)
+        .map(|player| (player.uuid, player.name.as_str()));
+    permission_graph(region, id, level, identity)
+}
+
+fn permission_graph<'a>(
+    region: &'a Region,
+    id: PlayerId,
+    level: u8,
+    identity: Option<(uuid::Uuid, &str)>,
+) -> std::borrow::Cow<'a, CommandGraph> {
+    use std::borrow::Cow;
+    let commands = region_commands(region);
+    if commands.node_permissions.is_empty() {
+        return Cow::Borrowed(&commands.graph);
+    }
+    let Some(((uuid, name), local)) = identity.zip(region.plugins.as_ref()) else {
+        return Cow::Borrowed(&commands.graph);
+    };
+    let hooks = &local.session.hooks;
+    let mut checked = std::collections::BTreeMap::new();
+    let decisions = commands
+        .node_permissions
+        .iter()
+        .map(|(&node, key)| {
+            let answer = checked.entry(key.as_str()).or_insert_with(|| {
+                crate::plugin::permissions::allows(hooks, id, uuid, name, level, key)
+            });
+            (node, *answer)
+        })
+        .collect();
+    Cow::Owned(commands.graph.with_permissions(decisions))
+}
+
 /// 集成测试用：另建一棵树，不经过 `OnceLock`，方便对比官方的命令树报告。
 ///
 /// Returns the graph and the executable action of every node.
@@ -257,6 +295,38 @@ pub fn test_commands() -> (CommandGraph, Vec<bool>) {
 ///
 /// Official `PlayerList.sendPlayerPermissionLevel` sits right after `player_abilities` and before the teleport.
 pub(crate) fn send_session(region: &mut Region, id: PlayerId, level: u8, entity_id: i32) {
+    let identity = region
+        .players
+        .get(&id)
+        .filter(|_| !region_commands(region).node_permissions.is_empty())
+        .map(|player| (player.uuid, player.name.clone()));
+    send_session_tree(
+        region,
+        id,
+        level,
+        entity_id,
+        identity.as_ref().map(|(uuid, name)| (*uuid, name.as_str())),
+    );
+}
+
+/// 进服时玩家行尚未插入，用登录资料决定命令权限。 / Use login facts before the player row exists.
+pub(crate) fn send_join_session(
+    region: &mut Region,
+    id: PlayerId,
+    level: u8,
+    uuid: uuid::Uuid,
+    name: &str,
+) {
+    send_session_tree(region, id, level, id.0, Some((uuid, name)));
+}
+
+fn send_session_tree(
+    region: &mut Region,
+    id: PlayerId,
+    level: u8,
+    entity_id: i32,
+    identity: Option<(uuid::Uuid, &str)>,
+) {
     let level = level.min(permission::OWNERS);
     region.links.send(
         id,
@@ -265,7 +335,7 @@ pub(crate) fn send_session(region: &mut Region, id: PlayerId, level: u8, entity_
             event: PERMISSION_LEVEL_ALL + level,
         },
     );
-    let owned = filter_tree(&region_commands(region).graph, level);
+    let owned = filter_tree(&permission_graph(region, id, level, identity), level);
     let nodes: Vec<CommandNode<'_>> = owned.iter().map(view_node).collect();
     region.links.send(
         id,
@@ -304,9 +374,8 @@ pub(crate) fn on_player_command(
         && crate::plugin::preprocess(region, id, command)
     {
         if let Some(signed) = signed {
-            let expected = region_commands(region)
-                .graph
-                .signable_messages(command, level_of(region, id));
+            let level = level_of(region, id);
+            let expected = player_graph(region, id, level).signable_messages(command, level);
             secure_chat::collect_arguments(region, id, &expected, signed);
         }
         chat::detect_command_rate_spam(region, id);
@@ -316,7 +385,7 @@ pub(crate) fn on_player_command(
     match region
         .global
         .data
-        .with_parser(|| region_commands(region).graph.parse(command, level))
+        .with_parser(|| player_graph(region, id, level).parse(command, level))
     {
         Ok(parsed) => {
             if signed.is_none()
@@ -341,9 +410,7 @@ pub(crate) fn on_player_command(
             // Official `performSignedChatCommand` calls `collectSignedArguments` on the
             // parse result before it decides whether to run the command. A failed parse
             // still goes through that step.
-            let expected = region_commands(region)
-                .graph
-                .signable_messages(command, level);
+            let expected = player_graph(region, id, level).signable_messages(command, level);
             if let Some(signed) = signed {
                 if secure_chat::collect_arguments(region, id, &expected, signed) {
                     feedback::report(
@@ -652,9 +719,8 @@ pub(crate) fn run_prefixed(
 ) {
     let command = line.strip_prefix('/').unwrap_or(line);
     match region.global.data.with_parser(|| {
-        region_commands(region)
-            .graph
-            .parse(command, source::level(region, id))
+        let level = source::level(region, id);
+        player_graph(region, id, level).parse(command, level)
     }) {
         Ok(parsed) => run(port, region, id, command, parsed),
         Err(failure) => feedback::report(
@@ -924,7 +990,7 @@ pub(crate) fn prepare_suggestions(
                 tag::while_suggesting(region, id, body, || {
                     attribute::while_suggesting(region, id, body, || {
                         region.global.data.with_parser(|| {
-                            region_commands(region).graph.suggestions_with(
+                            player_graph(region, id, level).suggestions_with(
                                 body,
                                 cursor,
                                 level,
@@ -1067,7 +1133,7 @@ fn walk(
         kind: owned_kind(node),
         executable: node.executable,
         redirect: node.redirect.map(|target| target as i32),
-        restricted: node.requires > 0,
+        restricted: graph.restricted(id),
         children: Vec::new(),
     });
     let children: Vec<usize> = node.children.clone();

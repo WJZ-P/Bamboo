@@ -8,6 +8,8 @@ pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionI
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, spawn_veto_noop,
 };
+mod permissions;
+pub use permissions::valid_permission_key;
 pub use runtime::TicketChange;
 pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
 
@@ -79,6 +81,9 @@ struct Frame {
     registrations: Option<Vec<Registration>>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
+    permissions: std::collections::BTreeMap<String, u8>,
+    providing: Option<permissions::Provider>,
+    provider_taken: bool,
 }
 
 thread_local! { static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) }; }
@@ -272,6 +277,10 @@ static HOST: abi::HostTable = abi::HostTable {
     boss_bar_read: Some(runtime::boss_bar_read),
     boss_bar_write: Some(runtime::boss_bar_write),
     chat_decorate_inline: Some(runtime::chat_decorate_inline),
+    permission_node: Some(permissions::register_node),
+    permission_provider: Some(permissions::register_provider),
+    has_permission: Some(runtime::has_permission),
+    permission_tree: Some(command::register_permission_tree),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。
@@ -282,6 +291,8 @@ pub struct Loader {
     listeners: Vec<Registration>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
+    permissions: std::collections::BTreeMap<String, u8>,
+    provider: Option<permissions::Provider>,
 }
 
 impl Loader {
@@ -340,10 +351,30 @@ impl Loader {
             registrations: Some(Vec::new()),
             commands: Vec::new(),
             trees: Vec::new(),
+            permissions: Default::default(),
+            providing: None,
+            provider_taken: self.provider.is_some(),
         };
         let (status, frame) = invoke(frame, || unsafe { load(&HOST, &info) });
         if status != abi::Status::OK {
             return Err(format!("on_load returned {}", status.0));
+        }
+        for (node, level) in frame.permissions {
+            match self.permissions.entry(node) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(level);
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    tracing::warn!(
+                        plugin = id,
+                        node = entry.key(),
+                        "permission node already registered"
+                    );
+                }
+            }
+        }
+        if let Some(provider) = frame.providing {
+            self.provider = Some(provider);
         }
         self.commands.extend(frame.commands);
         self.trees.extend(frame.trees);
@@ -385,6 +416,8 @@ impl Loader {
             listeners: self.listeners.into_boxed_slice(),
             commands: self.commands.into_boxed_slice(),
             trees: self.trees.into_boxed_slice(),
+            permissions: self.permissions,
+            provider: self.provider,
             enabled: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             #[cfg(feature = "test-observer")]
@@ -425,6 +458,8 @@ pub struct HookTable {
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
     trees: Box<[CommandTree]>,
+    permissions: std::collections::BTreeMap<String, u8>,
+    provider: Option<permissions::Provider>,
     enabled: AtomicBool,
     stopped: AtomicBool,
     #[cfg(feature = "test-observer")]

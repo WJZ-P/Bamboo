@@ -86,7 +86,7 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     let source = source::of(&home.region, id);
     let level = source::level(&home.region, id);
     if home.region.plugins.is_some()
-        && let Some(world) = super::plugin_tree::scope(&home.region, command, level)
+        && let Some(world) = super::plugin_tree::scope(&home.region, command, id, level)
     {
         return if world {
             Borrow::World(BorrowClass::Other)
@@ -96,7 +96,7 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     }
     if home.region.plugins.is_some()
         && root == "execute"
-        && super::plugin_tree::world_tail(&home.region, command, level)
+        && super::plugin_tree::world_tail(&home.region, command, id, level)
     {
         return Borrow::World(BorrowClass::Execute);
     }

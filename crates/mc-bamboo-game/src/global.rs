@@ -139,6 +139,7 @@ pub(crate) struct RosterEntry {
     pub(crate) game_mode: GameMode,
     /// 毫秒。
     pub(crate) latency: i32,
+    pub(crate) permission_level: u8,
     pub(crate) show_hat: bool,
     /// 验过的聊天会话。进服时还没有，等 `chat_session_update` 之后再单独广播。
     ///
@@ -189,6 +190,7 @@ pub(crate) struct Global {
     end_clock: Clock,
     roster: BTreeMap<PlayerId, RosterEntry>,
     tab_names: Option<BTreeMap<PlayerId, mc_bamboo_protocol::text::Component>>,
+    permission_players: Option<Arc<crate::plugin::permissions::Players>>,
     /// 官方 `MinecraftServer.tickCount`：每次开服从 0 数起，不存档。
     /// `tickServer` 在 `tickChildren` 之前 `++tickCount`，Bamboo 在 `World::tick`
     /// 开头做同样的事。不能拿 `GameTime` 代替：读档时 `level.dat` 的 `Time`
@@ -467,6 +469,7 @@ impl Default for Global {
             end_clock: Clock::default(),
             roster: BTreeMap::new(),
             tab_names: None,
+            permission_players: None,
             server_ticks: 0,
             tick_rate: Default::default(),
             #[cfg(test)]
@@ -789,6 +792,7 @@ impl Global {
             has_ops: !self.admin.ops.is_empty(),
             scoreboard: Arc::clone(&self.scoreboard),
             plugin_boss_bars: self.boss_bars.plugin_snapshot(),
+            plugin_permissions: self.permission_view(),
             maps: Arc::clone(&self.maps),
             lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
@@ -1159,6 +1163,9 @@ impl Global {
         if let Some(names) = &self.plugin_names {
             Arc::make_mut(&mut names.write().unwrap()).insert(id, entry.name.clone());
         }
+        if let Some(players) = &mut self.permission_players {
+            Arc::make_mut(players).insert(id, crate::plugin::permissions::Profile::from(&entry));
+        }
         self.roster.insert(id, entry);
         frames
     }
@@ -1183,6 +1190,9 @@ impl Global {
     /// 把玩家从名单上删掉，返回发给所有人的 Tab 列表更新。不在名单上时返回 `None`。
     pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Vec<u8>> {
         let entry = self.roster.remove(&id)?;
+        if let Some(players) = &mut self.permission_players {
+            Arc::make_mut(players).remove(&id);
+        }
         if let Some(names) = &mut self.tab_names {
             names.remove(&id);
             if names.is_empty() {
@@ -1218,6 +1228,32 @@ impl Global {
                 Arc::new(std::sync::RwLock::new(Arc::new(names)))
             })
             .clone()
+    }
+
+    pub(crate) fn install_permission_view(&mut self) {
+        self.permission_players = Some(Arc::new(
+            self.roster
+                .iter()
+                .map(|(&id, entry)| (id, crate::plugin::permissions::Profile::from(entry)))
+                .collect(),
+        ));
+    }
+
+    pub(crate) fn permission_view(&self) -> Option<crate::plugin::permissions::View> {
+        Some(crate::plugin::permissions::View {
+            session: self.plugin_session.as_ref()?.clone(),
+            players: self.permission_players.as_ref()?.clone(),
+        })
+    }
+
+    pub(crate) fn set_roster_permission(&mut self, uuid: Uuid, level: u8) {
+        if let Some((&id, entry)) = self.roster.iter_mut().find(|(_, entry)| entry.uuid == uuid) {
+            entry.permission_level = level;
+            if let Some(players) = &mut self.permission_players {
+                Arc::make_mut(players)
+                    .insert(id, crate::plugin::permissions::Profile::from(&*entry));
+            }
+        }
     }
 
     /// 根据连接句柄读取在线玩家 UUID。 / Resolve an online connection to its UUID.
@@ -1393,6 +1429,7 @@ pub(crate) struct GlobalView {
     pub(crate) has_ops: bool,
     pub(crate) scoreboard: Arc<Scoreboard>,
     pub(crate) plugin_boss_bars: Option<Arc<crate::scoreboard::boss::PluginBars>>,
+    pub(crate) plugin_permissions: Option<crate::plugin::permissions::View>,
     /// 全服地图索引与数据的只读快照；权威副本在 `Global`。
     pub(crate) maps: Arc<crate::map::MapStore>,
     pub(crate) lodestones: Arc<crate::lodestone::Facts>,
@@ -1542,6 +1579,7 @@ mod tests {
             game_mode: GameMode::Creative,
             latency: 42,
             show_hat: true,
+            permission_level: 0,
             chat_session: None,
         }
     }

@@ -97,6 +97,11 @@ impl TicketChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 查询在线玩家的权限。 / Check a player's permission.
+    fn has_permission(&self, _: Handle, _: &str) -> Result<bool, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+
     /// 装饰当前聊天，使用内联聊天类型。 / Decorate this chat with an inline type.
     fn chat_decorate_inline(&mut self, _: &str, _: &str, _: &str) -> Status {
         Status::UNAVAILABLE
@@ -481,7 +486,8 @@ const TASK: usize = SUGGESTION + 1;
 const RETIRED: usize = TASK + 1;
 const ENABLE: usize = RETIRED + 1;
 const DISABLE: usize = ENABLE + 1;
-pub(super) const CALLBACK_COUNT: usize = DISABLE + 1;
+const PERMISSION: usize = DISABLE + 1;
+pub(super) const CALLBACK_COUNT: usize = PERMISSION + 1;
 const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
@@ -536,6 +542,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "retired",
     "on_enable",
     "on_disable",
+    "permission",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
     p.active
@@ -545,6 +552,53 @@ pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
         .map(|(_, name)| name)
 }
 impl HookTable {
+    /// 权限提供者注册后，所有在线玩家查询由它回答。 / The registered provider answers all player queries.
+    pub fn allows(
+        &self,
+        player: Handle,
+        uuid: abi::Uuid,
+        name: &str,
+        level: u8,
+        key: &str,
+    ) -> bool {
+        let subject = abi::PermissionSubject {
+            player,
+            uuid,
+            name: abi::Str::borrowed(name),
+            level,
+        };
+        let Some(provider) = &self.provider else {
+            return self
+                .permission_level(key)
+                .is_some_and(|level| subject.level >= level);
+        };
+        let mut answer = 0;
+        let status = self.callback(provider.owner, PERMISSION, &mut (), None, || unsafe {
+            (provider.call)(
+                &subject,
+                abi::Str::borrowed(key),
+                provider.user,
+                &mut answer,
+            )
+        });
+        status == Status::OK && answer == 1
+    }
+
+    /// 缺省的最低 OP 等级。 / The registered default OP level.
+    pub fn permission_level(&self, key: &str) -> Option<u8> {
+        self.permissions.get(key).copied()
+    }
+
+    /// 是否需要为插件发布权限名单。 / Whether plugins need an online permission roster.
+    pub fn has_permissions(&self) -> bool {
+        !self.permissions.is_empty()
+            || self.provider.is_some()
+            || self
+                .trees
+                .iter()
+                .any(|tree| tree.nodes.iter().any(|node| node.permission.is_some()))
+    }
+
     fn callback(
         &self,
         index: usize,
@@ -1472,4 +1526,20 @@ pub(super) unsafe extern "C" fn chat_decorate_inline(
             _ => Status::INVALID,
         },
     )
+}
+
+pub(super) unsafe extern "C" fn has_permission(
+    player: Handle,
+    node: abi::Str,
+    out: *mut u8,
+) -> Status {
+    context(|ctx, _| {
+        let Some(node) = (unsafe { node.as_str() }) else {
+            return Status::INVALID;
+        };
+        if !super::valid_permission_key(node) {
+            return Status::INVALID;
+        }
+        unsafe { output(out, ctx.has_permission(player, node).map(u8::from)) }
+    })
 }

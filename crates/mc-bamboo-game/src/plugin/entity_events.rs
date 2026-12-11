@@ -24,6 +24,10 @@ impl EntityBridge {
             state: Mutex::default(),
         }
     }
+    pub(super) fn session(&self) -> &Session {
+        &self.session
+    }
+
     pub(crate) fn set_tick(&self, view: &crate::global::GlobalView) {
         self.now.store(view.time.0, Ordering::Relaxed);
         *self.global.lock().unwrap() = GlobalSnapshot::from_view(view);

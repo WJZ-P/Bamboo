@@ -12,6 +12,62 @@ pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status
 }
 
 impl Context for Call<'_, '_> {
+    fn has_permission(&self, player: Handle, key: &str) -> Result<bool, Status> {
+        use super::permissions::{View, allows};
+        let id = player_id(player).ok_or(Status::INVALID)?;
+        let query = |view: Option<&View>| -> Result<bool, Status> {
+            let Some(view) = view else { return Ok(false) };
+            view.allows(id, key).ok_or(Status::NOT_FOUND)
+        };
+        match &self.access {
+            Access::Global(snapshot) => query(snapshot.permissions.as_ref()),
+            Access::Island(region) => {
+                if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id))
+                {
+                    return Ok(allows(
+                        &local.session.hooks,
+                        id,
+                        player.uuid,
+                        &player.name,
+                        player.permission_level,
+                        key,
+                    ));
+                }
+                query(region.global.plugin_permissions.as_ref())
+            }
+            Access::World(world) => {
+                let region = world.holder(crate::command::select::Target::Player(id));
+                if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id))
+                {
+                    return Ok(allows(
+                        &local.session.hooks,
+                        id,
+                        player.uuid,
+                        &player.name,
+                        player.permission_level,
+                        key,
+                    ));
+                }
+                query(region.global.plugin_permissions.as_ref())
+            }
+            Access::Subject(player) if player.id == id => {
+                let local = self.local.ok_or(Status::UNAVAILABLE)?;
+                Ok(allows(
+                    &local.session().hooks,
+                    id,
+                    player.uuid,
+                    &player.name,
+                    player.permission_level,
+                    key,
+                ))
+            }
+            _ => self
+                .local
+                .ok_or(Status::UNAVAILABLE)?
+                .with_global(|snapshot| query(snapshot.permissions.as_ref())),
+        }
+    }
+
     fn chat_decorate_inline(&mut self, definition: &str, sender: &str, target: &str) -> Status {
         self.chat.as_mut().map_or(Status::UNAVAILABLE, |changes| {
             changes.decorate_inline(definition, sender, target)

@@ -1176,6 +1176,27 @@ macro_rules! records {
             BossBarWriteFn(operation: u8, id: Str, value: u32, player: Handle, title: Str) -> Status);
         callback!(/// 装饰当前聊天，聊天类型以内联 JSON 定义提供。 / Decorate this chat using an inline type definition.
             ChatDecorateInlineFn(definition: Str, sender: Str, target: Str) -> Status);
+        record!(/// 权限检查对应的在线玩家。 / Online player in a permission check.
+            PermissionSubject {
+                /// 玩家句柄。 / Player handle.
+                player: Handle,
+                /// 玩家 UUID。 / Player UUID.
+                uuid: Uuid,
+                /// 玩家名。 / Player name.
+                name: Str,
+                /// OP 权限等级。 / OP permission level.
+                level: u8,
+            });
+        callback!(/// 检查节点并输出 0 或 1。 / Check a node and return 0 or 1.
+            PermissionProviderFn(subject: *const PermissionSubject, node: Str, user: u64, out: *mut u8) -> Status);
+        callback!(/// 登记节点的缺省最低权限。 / Register a node's default minimum level.
+            PermissionNodeFn(node: Str, level: u8) -> Status);
+        callback!(/// 登记唯一权限提供者。 / Register the sole provider.
+            RegisterPermissionProviderFn(provider: Option<PermissionProviderFn>, user: u64) -> Status);
+        callback!(/// 查询一名在线玩家的权限。 / Query an online player's permission.
+            HasPermissionFn(player: Handle, node: Str, out: *mut u8) -> Status);
+        callback!(/// 用节点名称或 OP 等级登记命令树。 / Register a command tree with named or OP permissions.
+            RegisterPermissionTreeFn(scope: u8, nodes: *const CommandTreeNode, names: *const Str, count: usize) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1354,6 +1375,14 @@ macro_rules! records {
                 boss_bar_write: Option<BossBarWriteFn>,
                 /// 内联聊天类型。 / Inline chat type.
                 chat_decorate_inline: Option<ChatDecorateInlineFn>,
+                /// 登记权限节点。 / Register a permission node.
+                permission_node: Option<PermissionNodeFn>,
+                /// 登记权限提供者。 / Register the permission provider.
+                permission_provider: Option<RegisterPermissionProviderFn>,
+                /// 查询权限。 / Check permission.
+                has_permission: Option<HasPermissionFn>,
+                /// 登记条件命令树。 / Register a tree with permissions.
+                permission_tree: Option<RegisterPermissionTreeFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

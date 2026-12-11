@@ -39,6 +39,10 @@ impl World {
         if let Some(r) = self.islands.blueprint_region_mut() {
             install(r);
         }
+        self.master.global.plugin_session = Some(session.clone());
+        if session.hooks.has_permissions() {
+            self.master.global.install_permission_view();
+        }
         self.with_global_plugin(|ctx| session.hooks.enable_with(ctx));
         self.plugin_suggestions = (public_commands
             && session
@@ -47,7 +51,6 @@ impl World {
                 .iter()
                 .any(|tree| tree.nodes.iter().any(|node| node.suggest.is_some())))
         .then(Default::default);
-        self.master.global.plugin_session = Some(session.clone());
         self.plugins = Some(session);
     }
 
@@ -472,3 +475,7 @@ mod tab_tests;
 #[cfg(test)]
 #[path = "plugin/boss_tests.rs"]
 mod boss_tests;
+
+#[cfg(test)]
+#[path = "plugin/permission_tests.rs"]
+mod permission_tests;

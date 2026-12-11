@@ -1259,7 +1259,7 @@ impl Region {
         // 官方在能力包之后、传送之前发权限事件和命令树。
         //
         // Official sends the permission event and the command tree after abilities and before the teleport.
-        crate::command::send_session(self, id, permission_level, id.0);
+        crate::command::send_join_session(self, id, permission_level, uuid, &name);
         // 官方 `ServerRecipeBook.sendInitialRecipeBook`，紧跟在命令树后面。
         // Official `ServerRecipeBook.sendInitialRecipeBook`, right after the command tree.
         crate::recipe_book::send_initial(&mut self.links, id, &recipe_book);

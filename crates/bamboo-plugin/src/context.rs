@@ -13,6 +13,7 @@ pub struct Entries {
     pub parsed_command: abi::ParsedCommandFn,
     pub suggestion: abi::SuggestionFn,
     pub retired: abi::TaskFn,
+    pub permission: abi::PermissionProviderFn,
 }
 
 /// 可保存的宿主函数表副本，访问权限由调用时的线程决定。
@@ -52,6 +53,13 @@ pub(crate) fn bytes(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<Vec<u8
     }
 }
 impl Api {
+    /// 查询在线玩家的命名权限。 / Check an online player's named permission.
+    pub fn has_permission(self, player: Handle, node: &str) -> Result<bool, Status> {
+        let f = self.0.has_permission.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, abi::Str::borrowed(node), out) })
+            .map(|allowed: u8| allowed == 1)
+    }
+
     /// 以 JSON 定义内联聊天与朗读装饰，保留签名正文。 / Define inline chat and narration decorations while retaining the signed body.
     pub fn decorate_chat_inline(
         self,

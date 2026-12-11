@@ -636,6 +636,17 @@ typedef BambooStatus (*BambooTabDisplayNameFn)(BambooHandle player, BambooStr na
 typedef BambooStatus (*BambooBossBarReadFn)(BambooStr id, BambooTextBuffer * out);
 typedef BambooStatus (*BambooBossBarWriteFn)(uint8_t operation, BambooStr id, uint32_t value, BambooHandle player, BambooStr title);
 typedef BambooStatus (*BambooChatDecorateInlineFn)(BambooStr definition, BambooStr sender, BambooStr target);
+typedef struct BambooPermissionSubject {
+    BambooHandle player;
+    BambooUuid uuid;
+    BambooStr name;
+    uint8_t level;
+} BambooPermissionSubject;
+typedef BambooStatus (*BambooPermissionProviderFn)(const BambooPermissionSubject * subject, BambooStr node, uint64_t user, uint8_t * out);
+typedef BambooStatus (*BambooPermissionNodeFn)(BambooStr node, uint8_t level);
+typedef BambooStatus (*BambooRegisterPermissionProviderFn)(BambooPermissionProviderFn provider, uint64_t user);
+typedef BambooStatus (*BambooHasPermissionFn)(BambooHandle player, BambooStr node, uint8_t * out);
+typedef BambooStatus (*BambooRegisterPermissionTreeFn)(uint8_t scope, const BambooCommandTreeNode * nodes, const BambooStr * names, size_t count);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -725,6 +736,10 @@ typedef struct BambooHostTable {
     BambooBossBarReadFn boss_bar_read;
     BambooBossBarWriteFn boss_bar_write;
     BambooChatDecorateInlineFn chat_decorate_inline;
+    BambooPermissionNodeFn permission_node;
+    BambooRegisterPermissionProviderFn permission_provider;
+    BambooHasPermissionFn has_permission;
+    BambooRegisterPermissionTreeFn permission_tree;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

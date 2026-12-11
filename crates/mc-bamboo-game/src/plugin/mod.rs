@@ -127,11 +127,13 @@ enum Access<'a, 'w> {
     ),
 }
 pub(crate) mod chat_format;
+pub(crate) mod permissions;
 
 #[derive(Default)]
 pub(crate) struct GlobalSnapshot {
     scoreboard: Arc<crate::scoreboard::Scoreboard>,
     bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
+    permissions: Option<permissions::View>,
 }
 
 impl GlobalSnapshot {
@@ -139,6 +141,7 @@ impl GlobalSnapshot {
         Self {
             scoreboard: global.scoreboard_arc().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
+            permissions: global.permission_view(),
         }
     }
 
@@ -146,6 +149,7 @@ impl GlobalSnapshot {
         Self {
             scoreboard: view.scoreboard.clone(),
             bosses: view.plugin_boss_bars.clone(),
+            permissions: view.plugin_permissions.clone(),
         }
     }
 }

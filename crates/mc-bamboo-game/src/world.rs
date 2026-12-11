@@ -3987,6 +3987,7 @@ impl World {
             properties: request.properties.clone(),
             game_mode,
             latency: 0,
+            permission_level,
             show_hat: shows_hat(&request.client),
             chat_session: None,
         };

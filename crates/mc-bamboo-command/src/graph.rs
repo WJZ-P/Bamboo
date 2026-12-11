@@ -1,6 +1,9 @@
 //! 命令树的节点。建树只负责结构，解析和执行在 [`crate::dispatcher`]。
 
-use std::collections::HashMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use crate::{Value, argument::ArgumentType};
 
@@ -52,8 +55,9 @@ pub enum SuggestFn {
 /// 一棵命令树。0 号永远是根节点。
 #[derive(Debug, Clone)]
 pub struct CommandGraph {
-    nodes: Vec<Node>,
-    root_literals: HashMap<String, usize>,
+    nodes: Arc<Vec<Node>>,
+    root_literals: Arc<HashMap<String, usize>>,
+    permissions: Option<Arc<BTreeMap<usize, bool>>>,
 }
 
 impl Default for CommandGraph {
@@ -65,8 +69,9 @@ impl Default for CommandGraph {
 impl CommandGraph {
     pub fn new() -> Self {
         Self {
-            root_literals: HashMap::new(),
-            nodes: vec![Node {
+            root_literals: Arc::default(),
+            permissions: None,
+            nodes: Arc::new(vec![Node {
                 kind: NodeKind::Root,
                 requires: 0,
                 executable: false,
@@ -74,7 +79,7 @@ impl CommandGraph {
                 suggestion: None,
                 suggest: None,
                 children: Vec::new(),
-            }],
+            }]),
         }
     }
 
@@ -100,7 +105,8 @@ impl CommandGraph {
         if let Some(&existing) = self.nodes[parent].children.iter().find(
             |&&child| matches!(&self.nodes[child].kind, NodeKind::Literal(text) if text == name),
         ) {
-            self.nodes[existing].requires = self.nodes[existing].requires.max(requires);
+            Arc::make_mut(&mut self.nodes)[existing].requires =
+                self.nodes[existing].requires.max(requires);
             return existing;
         }
         self.add(parent, NodeKind::Literal(name.to_owned()), requires)
@@ -120,7 +126,8 @@ impl CommandGraph {
                     if child_name == name && child_kind == &kind
             )
         }) {
-            self.nodes[existing].requires = self.nodes[existing].requires.max(requires);
+            Arc::make_mut(&mut self.nodes)[existing].requires =
+                self.nodes[existing].requires.max(requires);
             return existing;
         }
         self.add(
@@ -138,9 +145,10 @@ impl CommandGraph {
         if parent == self.root()
             && let NodeKind::Literal(name) = &kind
         {
-            self.root_literals.insert(name.clone(), id);
+            Arc::make_mut(&mut self.root_literals).insert(name.clone(), id);
         }
-        self.nodes.push(Node {
+        let nodes = Arc::make_mut(&mut self.nodes);
+        nodes.push(Node {
             kind,
             requires,
             executable: false,
@@ -149,19 +157,19 @@ impl CommandGraph {
             suggest: None,
             children: Vec::new(),
         });
-        self.nodes[parent].children.push(id);
+        nodes[parent].children.push(id);
         id
     }
 
     /// 把节点标记成可执行。
     pub fn executable(&mut self, node: usize) -> usize {
-        self.nodes[node].executable = true;
+        Arc::make_mut(&mut self.nodes)[node].executable = true;
         node
     }
 
     /// 让一个节点重定向到另一个节点。官方用它做命令别名。
     pub fn redirect(&mut self, node: usize, target: usize) {
-        self.nodes[node].redirect = Some(target);
+        Arc::make_mut(&mut self.nodes)[node].redirect = Some(target);
     }
 
     /// 给参数节点挂上官方的自定义补全。`id` 发给客户端，`suggest` 在服务端产生建议。
@@ -169,19 +177,40 @@ impl CommandGraph {
     /// Attaches an official custom suggestion provider. `id` is sent to the client and
     /// `suggest` produces the suggestions on the server.
     pub fn suggest_with(&mut self, node: usize, id: &'static str, suggest: BuiltinSuggest) {
-        self.nodes[node].suggestion = Some(id);
-        self.nodes[node].suggest = Some(SuggestFn::Builtin(suggest));
+        Arc::make_mut(&mut self.nodes)[node].suggestion = Some(id);
+        Arc::make_mut(&mut self.nodes)[node].suggest = Some(SuggestFn::Builtin(suggest));
     }
 
     /// 自定义补全由服务器向插件请求。 / Ask the server for plugin-provided suggestions.
     pub fn suggest_with_plugin(&mut self, node: usize, tree: usize, entry: usize) {
-        self.nodes[node].suggestion = Some("minecraft:ask_server");
-        self.nodes[node].suggest = Some(SuggestFn::Plugin(tree, entry));
+        Arc::make_mut(&mut self.nodes)[node].suggestion = Some("minecraft:ask_server");
+        Arc::make_mut(&mut self.nodes)[node].suggest = Some(SuggestFn::Plugin(tree, entry));
     }
 
     /// 官方 `CommandNode.canUse`。
     pub fn can_use(&self, node: usize, permission_level: u8) -> bool {
-        permission_level >= self.nodes[node].requires
+        self.permissions
+            .as_ref()
+            .and_then(|permissions| permissions.get(&node))
+            .copied()
+            .unwrap_or_else(|| permission_level >= self.nodes[node].requires)
+    }
+
+    /// 带本次权限决定的树，共用节点和原有下标。 / Apply per-node decisions while sharing nodes and their indices.
+    pub fn with_permissions(&self, permissions: BTreeMap<usize, bool>) -> Self {
+        Self {
+            permissions: Some(Arc::new(permissions)),
+            ..self.clone()
+        }
+    }
+
+    /// 客户端命令树中的权限限制位。 / Whether a client command node is restricted.
+    pub fn restricted(&self, node: usize) -> bool {
+        self.nodes[node].requires != 0
+            || self
+                .permissions
+                .as_ref()
+                .is_some_and(|permissions| permissions.contains_key(&node))
     }
 }
 
