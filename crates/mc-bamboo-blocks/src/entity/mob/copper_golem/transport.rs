@@ -106,11 +106,14 @@ pub struct Transport {
 }
 
 impl Transport {
-    /// `checkExtraStartConditions` / `canStillUse`：拴绳未建模，恒为不拴。
+    /// `canStillUse`：没有搬运冷却、没在惊慌、没被拴住。
+    ///
+    /// `canStillUse`: no transport cooldown, not panicking and not leashed.
     pub fn can_use(&self, cx: &Cx) -> bool {
         !cx.memories.has(MemoryType::TransportItemsCooldownTicks)
             && !cx.memories.has(MemoryType::IsPanicking)
             && cx.mob.mob_type == MobType::CopperGolem
+            && !crate::entity::mob::leash::is_leashed(&*cx.mob)
     }
 
     /// `TransportItemsBetweenContainers.tick`。

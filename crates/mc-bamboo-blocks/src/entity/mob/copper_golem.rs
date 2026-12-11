@@ -405,9 +405,9 @@ impl Behavior {
         false
     }
 
-    /// `checkExtraStartConditions`：`!isLeashed`（拴绳未建模）。
+    /// `checkExtraStartConditions`：`!isLeashed`。
     pub(super) fn extra_start(&mut self, cx: &mut Cx) -> bool {
-        cx.mob.mob_type == MobType::CopperGolem
+        cx.mob.mob_type == MobType::CopperGolem && !super::leash::is_leashed(&*cx.mob)
     }
 
     /// `start`：`GroundPathNavigation.setCanPathToTargetsBelowSurface(true)`。
@@ -1095,6 +1095,48 @@ mod transport_tests {
         let mut entity = Entity::by_mob_type(MobType::CopperGolem, Vec3::new(0.5, 64.0, 0.5));
         entity.id = id;
         entity
+    }
+
+    /// `TransportItemsBetweenContainers.checkExtraStartConditions` 要求 `!isLeashed()`：
+    /// 拴着的铜傀儡不开始搬运。没拴时它开始搬运、附近找不到箱子，于是进 140 刻冷却；
+    /// 拴着时一直不开始，冷却也就一直没有。
+    ///
+    /// `checkExtraStartConditions` requires `!isLeashed()`. A free golem starts, finds no
+    /// container and enters the 140-tick cooldown; a leashed one never starts, so the
+    /// cooldown never appears.
+    #[test]
+    fn a_leashed_golem_does_not_start_transporting() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        // 第一刻 `customServerAiStep` 才把活动切到 `IDLE`，所以每次跑两刻。
+        // The first `customServerAiStep` switches to `IDLE`, so run two ticks each time.
+        let cooled_down = |leashed: bool, world: &mut World| {
+            let mut entity = golem(crate::entity::FIRST_ENTITY_ID);
+            entity
+                .with_mob(|me, mob| {
+                    if leashed {
+                        mob.leash = Some(super::super::leash::LeashData::new(
+                            5,
+                            super::super::leash::LeashDelayed::Entity([7; 16]),
+                        ));
+                    }
+                    let mut ctx = ctx::PreciseCtx::new(world, me.id);
+                    custom_server_ai_step(me, mob, &mut ctx);
+                    custom_server_ai_step(me, mob, &mut ctx);
+                    let brain = mob.brain.as_ref().expect("copper golems have a brain");
+                    brain.memories.has(MemoryType::TransportItemsCooldownTicks)
+                })
+                .expect("a copper golem is a mob")
+        };
+        assert!(
+            cooled_down(false, &mut world),
+            "a free golem starts and cools down"
+        );
+        assert!(
+            !cooled_down(true, &mut world),
+            "a leashed golem never starts"
+        );
     }
 
     /// 两条取物命令冲突时按 uid 顺序落地：先到的拿走，后到的读到空箱子，什么都不做。
