@@ -1341,17 +1341,30 @@ fn slots_condition(
         None
     };
     let source = value("source").ok_or_else(|| fail("command.failed"))?;
+    // `countItems` 数 `itemCopies` 里满足条件的件数之和，`countSlots` 数 `size()`；用到
+    // `contents` 时两者都是物品里那些容器的格。
+    // `countItems` sums the counts of `itemCopies` passing the test, `countSlots` takes
+    // `size()`; with `contents` both are the slots of the containers inside the items.
+    let tally = |stack: &mc_bamboo_protocol::item::ItemStack| match predicate {
+        None => 1,
+        Some(predicate) if predicate.test(stack) => stack.count,
+        _ => 0,
+    };
     let count = |view: &std::collections::BTreeMap<i32, mc_bamboo_protocol::item::ItemStack>| {
-        slots
-            .matching_ids(view)
-            .iter()
-            .filter_map(|id| view.get(id))
-            .map(|stack| match predicate {
-                None => 1,
-                Some(predicate) if predicate.test(stack) => stack.count,
-                _ => 0,
-            })
-            .fold(0i32, i32::wrapping_add)
+        if slots.has_contents() {
+            slots
+                .item_copies(view)
+                .iter()
+                .map(tally)
+                .fold(0i32, i32::wrapping_add)
+        } else {
+            slots
+                .matching_ids(view)
+                .iter()
+                .filter_map(|id| view.get(id))
+                .map(tally)
+                .fold(0i32, i32::wrapping_add)
+        }
     };
     let mut total: i32 = 0;
     if let Some(selector) = Value::as_entity(source) {
@@ -1371,7 +1384,7 @@ fn slots_condition(
             region,
             pos,
             ids,
-            predicate.is_some() || slots.is_filtered(),
+            predicate.is_some() || slots.is_filtered() || slots.has_contents(),
             super::slots::BlockRole::Source,
         )?);
     } else {

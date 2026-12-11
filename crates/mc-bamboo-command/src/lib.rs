@@ -23,9 +23,9 @@ pub use identifier::Identifier;
 pub use reader::StringReader;
 pub use value::{
     AdvancementTest, BlockPredicateInput, BlockStateInput, Coordinates, DisplaySlot, EntityAnchor,
-    EntitySelector, GameMode, GameProfileInput, ItemInput, ItemPredicateInput, Message,
+    EntitySelector, GameMode, GameProfileInput, ItemInput, ItemPredicateInput, ItemSupply, Message,
     MessagePart, NumberBounds, ObjectiveCriteria, ParticleInput, Rotation, ScoreHolderSpec,
-    ScoreOperation, SelectorFilter, SlotSourceInput, SortOrder, TeamColorId, Value,
+    ScoreOperation, SelectorFilter, SlotBackend, SlotSourceInput, SortOrder, TeamColorId, Value,
     WorldCoordinate, short_name, wrap_degrees,
 };
 

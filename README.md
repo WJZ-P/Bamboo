@@ -2151,7 +2151,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `hurt_player` 的 `genericKill` 伤害 → `player_death` 的完整死亡流程（死亡界面包、掉落物、经验球、
   死亡消息、`last_death_location`），再等客户端 `PERFORM_RESPAWN` 由 `player_respawn` 重生。
   `/clear` 和 `/execute if items` 可按物品、标签、组件值或组件子谓词匹配，逗号表示同时满足，竖线表示任一满足，感叹号取反。
-  `/item`、`/execute if items|slots` 的槽位来源支持容器范围、`empty`、分组、`filtered`、`limit_slots` 和注册表里的具名来源（按这一代的定义展开，里层也能按名字引用），保留原顺序和重复项。`limit_slots` 照官方两侧不同：来源一侧取里面那串物品的前几件（空格也算）；目标一侧和整条命令已经选中的格数比（多个实体共用一个计数，`modify` 的空格不算）。已知限制：`contents`（物品里的容器 / 收纳袋 / 弩上的弹药当槽位）和 `slot_range` 的 `source:"this"` 还未实现，解析时报 `argument.resource_or_id.failed_to_parse`。
+  `/item`、`/execute if items|slots` 的槽位来源支持容器范围、`empty`、分组、`filtered`、`limit_slots` 和注册表里的具名来源（按这一代的定义展开，里层也能按名字引用），保留原顺序和重复项。`limit_slots` 照官方两侧不同：来源一侧取里面那串物品的前几件（空格也算）；目标一侧和整条命令已经选中的格数比（多个实体共用一个计数，`modify` 的空格不算）。`contents` 把物品里的 `container` / `bundle_contents` / `charged_projectiles` 当槽位（官方 `ContentsSlotSource`）：读时展开里面的格（潜影盒的空格也算），写时先换已有的格、不够再往后加格（收纳袋按重量收，装不下或不能进袋的不放；弹药和收纳袋跳过空物品），`modify` 改里面的非空格，`execute if items|slots` 数里面的件数和格数；外面套的 `filtered` / `limit_slots` 管的是里面的格。已知差异：往空格的 `contents` 里写时官方会把组件写到共享的空物品上，Bamboo 只照样计数、不写；`slot_range` 的 `source:"this"` 还未实现，解析时报 `argument.resource_or_id.failed_to_parse`（槽位来源解不出时官方的参数是 DFU 的整串错误，Bamboo 是固定文本）。
   复杂组件和 SNBT 的失败诊断还有两类差异。以下光标从命令首字母按 0 起计，不含斜线。
 
   - `give @s stick[food={nutrition:"bad",saturation:"bad"}]` 两端均在 19 报 `arguments.item.component.malformed`，首个参数均为 `minecraft:food`。官方的详情为 `Not a number; Not a number`，Bamboo 为 `Not a number`，存档解码在第一个坏字段返回。

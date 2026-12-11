@@ -428,6 +428,12 @@ pub struct SlotSourceInput {
     pub ids: Vec<i32>,
     pub name: Option<String>,
     pub(crate) transforms: Vec<SlotTransform>,
+    /// 用到 `contents` 时整棵来源树（物品里的容器没法平铺成编号）；其余时候是 `None`，
+    /// 平铺的 `ids` / `transforms` 就够了。
+    ///
+    /// The whole source tree when `contents` is used (item containers cannot be flattened
+    /// into ids); `None` otherwise, where the flat `ids` / `transforms` suffice.
+    pub(crate) tree: Option<std::sync::Arc<SlotNode>>,
 }
 
 /// 套在 `ids[range]` 上的一层 `TransformedSlotSource`。
@@ -563,6 +569,475 @@ impl SlotSourceInput {
             .iter()
             .any(|transform| matches!(transform.kind, SlotTransformKind::Filter { .. }))
     }
+
+    /// 用到了 `contents`：读写要走 [`Self::item_copies`] / [`Self::replace_slots`] /
+    /// [`Self::modify_slots`]。
+    ///
+    /// `contents` is used: reads and writes go through [`Self::item_copies`] /
+    /// [`Self::replace_slots`] / [`Self::modify_slots`].
+    pub fn has_contents(&self) -> bool {
+        self.tree.is_some()
+    }
+
+    /// 来源一侧（官方 `SlotCollection.itemCopies`）：`stacks` 是顶层各格现在的物品。
+    /// 没有来源树时按平铺的编号取。`size()` 就是结果的长度。
+    ///
+    /// The source side (vanilla `SlotCollection.itemCopies`); `stacks` holds the top-level
+    /// slots' current items. Without a tree the flat ids are used. `size()` is the length of
+    /// the result.
+    pub fn item_copies(
+        &self,
+        stacks: &std::collections::BTreeMap<i32, ItemStack>,
+    ) -> Vec<ItemStack> {
+        let Some(tree) = &self.tree else {
+            return self
+                .matching_ids(stacks)
+                .iter()
+                .filter_map(|id| stacks.get(id).cloned())
+                .collect();
+        };
+        let mut out = Vec::new();
+        tree.copies(stacks, &mut out);
+        out
+    }
+
+    /// 目标一侧的 `replaceSlotItems`（只给有来源树的用）：`selected` 是整条命令共用的
+    /// 计数器（官方 `SlotSelector.tracking(MutableInt)`），返回这一组顶层槽位写成功了几格。
+    ///
+    /// The target side's `replaceSlotItems` (only for a source with a tree): `selected` is the
+    /// command-wide counter (vanilla `SlotSelector.tracking(MutableInt)`); returns how many
+    /// slots were written for this set of top-level slots.
+    pub fn replace_slots(
+        &self,
+        backend: &mut dyn SlotBackend,
+        supply: &mut dyn ItemSupply,
+        selected: &std::rc::Rc<std::cell::Cell<i32>>,
+    ) -> i32 {
+        let Some(tree) = &self.tree else {
+            return 0;
+        };
+        let selector = Selector::tracking(false, selected.clone());
+        tree.replace(backend, supply, &selector)
+    }
+
+    /// 目标一侧的 `modifySlots`，配官方 `CountingModifier`（只给有来源树的用）：选中的非空格
+    /// 交给 `modify`，写成功的算一格。`modify` 出错时停下，已经改过的格留着。
+    ///
+    /// The target side's `modifySlots` with vanilla `CountingModifier` (only for a source with
+    /// a tree): selected non-empty slots go through `modify`, each successful write counts.
+    /// An error from `modify` stops it; slots already changed stay changed.
+    pub fn modify_slots<E>(
+        &self,
+        backend: &mut dyn SlotBackend,
+        modify: &mut dyn FnMut(ItemStack) -> Result<ItemStack, E>,
+        selected: &std::rc::Rc<std::cell::Cell<i32>>,
+    ) -> Result<i32, E> {
+        let Some(tree) = &self.tree else {
+            return Ok(0);
+        };
+        let selector = Selector::tracking(true, selected.clone());
+        let mut updated = 0;
+        let mut failed = None;
+        tree.modify(backend, &selector, &mut |access| {
+            if failed.is_some() {
+                return;
+            }
+            match modify(access.get()) {
+                Ok(stack) => {
+                    if access.set(stack) {
+                        updated += 1;
+                    }
+                }
+                Err(error) => failed = Some(error),
+            }
+        });
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(updated),
+        }
+    }
+}
+
+type ItemStack = mc_bamboo_protocol::item::ItemStack;
+
+/// 命令目标那一侧的一组顶层槽位：一个方块容器，或者一个实体。
+///
+/// One set of top-level target slots: a block container or one entity.
+pub trait SlotBackend {
+    /// 这一格现在的物品；没有这一格时是 `None`。
+    ///
+    /// The slot's current item; `None` when there is no such slot.
+    fn get(&mut self, slot: i32) -> Option<ItemStack>;
+    /// 官方 `SlotAccess.set`：放得进去时返回 `true`。
+    ///
+    /// Vanilla `SlotAccess.set`: `true` when the stack was accepted.
+    fn set(&mut self, slot: i32, stack: ItemStack) -> bool;
+}
+
+/// 官方 `ItemProvider`。 / Vanilla `ItemProvider`.
+pub trait ItemSupply {
+    fn has_next(&self) -> bool;
+    fn next(&mut self) -> ItemStack;
+    fn peek(&mut self) -> ItemStack;
+    /// 官方 `findNextNonEmpty`：往后找到第一件非空的，停在它前面。
+    ///
+    /// Vanilla `findNextNonEmpty`: move up to the next non-empty item.
+    fn find_next_non_empty(&mut self) -> bool;
+}
+
+/// 槽位来源树，照官方 `SlotSource` 各实现。
+///
+/// The slot source tree, after the vanilla `SlotSource` implementations.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SlotNode {
+    /// `slot_range`：顶层的这几格（`SlotCollection.of(...)`）。
+    Slots(Vec<i32>),
+    /// `group` / 列表 / `empty`（空的分组）：依次拼起来。
+    Group(Vec<SlotNode>),
+    /// `filtered` / `limit_slots`。
+    Transform(Box<SlotNode>, SlotTransformKind),
+    /// `contents`：里面那串物品各自的容器组件（`SlotCollection.flatMap`）。
+    Contents(
+        Box<SlotNode>,
+        mc_bamboo_protocol::components::contents::ContentsKind,
+    ),
+}
+
+/// 官方 `SlotAccess`：一格的读写。顶层格是方块 / 实体的槽，嵌套格是物品容器组件里的一格。
+///
+/// Vanilla `SlotAccess`: reads and writes of one slot. A top-level slot belongs to a block or
+/// an entity, a nested one to an item container component.
+trait Access {
+    fn get(&mut self) -> ItemStack;
+    fn set(&mut self, stack: ItemStack) -> bool;
+    /// 官方直接改这一格物品对象本身（`ItemStack.set`），不经 `SlotAccess.set`。
+    ///
+    /// Vanilla mutating the slot's item object itself (`ItemStack.set`), not through
+    /// `SlotAccess.set`.
+    fn set_in_place(&mut self, stack: ItemStack);
+}
+
+struct TopAccess<'b> {
+    backend: &'b mut dyn SlotBackend,
+    slot: i32,
+}
+
+impl Access for TopAccess<'_> {
+    fn get(&mut self) -> ItemStack {
+        self.backend.get(self.slot).unwrap_or_else(ItemStack::empty)
+    }
+
+    fn set(&mut self, stack: ItemStack) -> bool {
+        self.backend.set(self.slot, stack)
+    }
+
+    fn set_in_place(&mut self, stack: ItemStack) {
+        let _ = self.backend.set(self.slot, stack);
+    }
+}
+
+struct NestedAccess<'b> {
+    contents: &'b mut mc_bamboo_protocol::components::contents::Contents,
+    index: usize,
+}
+
+impl Access for NestedAccess<'_> {
+    fn get(&mut self) -> ItemStack {
+        self.contents.get(self.index)
+    }
+
+    fn set(&mut self, stack: ItemStack) -> bool {
+        self.contents.set_item(self.index, stack)
+    }
+
+    fn set_in_place(&mut self, stack: ItemStack) {
+        self.contents.set_in_place(self.index, stack);
+    }
+}
+
+/// 官方 `SlotSelector`：`FilteringSelector` 的条件，外面最多套一层 `TrackingSelector`
+/// （上限和计数器）。
+///
+/// Vanilla `SlotSelector`: a `FilteringSelector`'s conditions, wrapped in at most one
+/// `TrackingSelector` (limit and counter).
+#[derive(Clone)]
+struct Selector<'a> {
+    non_empty: bool,
+    filters: Vec<&'a SlotTransformKind>,
+    tracking: Option<(i32, std::rc::Rc<std::cell::Cell<i32>>)>,
+}
+
+impl<'a> Selector<'a> {
+    /// `SlotSelector.ANY_SLOT`。
+    fn any() -> Self {
+        Self {
+            non_empty: false,
+            filters: Vec::new(),
+            tracking: None,
+        }
+    }
+
+    /// `SlotSelector.tracking(ANY_SLOT 或 NON_EMPTY_SLOTS, counter)`：上限 `Integer.MAX_VALUE`。
+    fn tracking(non_empty: bool, counter: std::rc::Rc<std::cell::Cell<i32>>) -> Self {
+        Self {
+            non_empty,
+            filters: Vec::new(),
+            tracking: Some((i32::MAX, counter)),
+        }
+    }
+
+    /// `trySelectSlot`：先看计数到没到上限，再看条件，选中才加一。
+    fn try_select(&self, stack: &ItemStack) -> bool {
+        if let Some((limit, counter)) = &self.tracking
+            && counter.get() >= *limit
+        {
+            return false;
+        }
+        if self.non_empty && stack.is_empty() {
+            return false;
+        }
+        if !self.filters.iter().all(|filter| filter.passes(stack)) {
+            return false;
+        }
+        if let Some((_, counter)) = &self.tracking {
+            counter.set(counter.get().saturating_add(1));
+        }
+        true
+    }
+
+    /// `filter` / `limit`：`TrackingSelector.limit` 只收紧上限、共用计数器；
+    /// `FilteringSelector.limit` 新开一个计数器。
+    fn with(&self, kind: &'a SlotTransformKind) -> Self {
+        let mut next = self.clone();
+        match kind {
+            SlotTransformKind::Limit(limit) => {
+                next.tracking = match &self.tracking {
+                    Some((current, counter)) if limit < current => Some((*limit, counter.clone())),
+                    Some(_) => self.tracking.clone(),
+                    None => Some((*limit, std::rc::Rc::new(std::cell::Cell::new(0)))),
+                };
+            }
+            filter => next.filters.push(filter),
+        }
+        next
+    }
+}
+
+impl SlotNode {
+    /// 树里有没有 `contents`。 / Whether the tree contains `contents`.
+    pub(crate) fn has_contents(&self) -> bool {
+        match self {
+            Self::Slots(_) => false,
+            Self::Group(children) => children.iter().any(Self::has_contents),
+            Self::Transform(inner, _) => inner.has_contents(),
+            Self::Contents(..) => true,
+        }
+    }
+
+    fn copies(
+        &self,
+        stacks: &std::collections::BTreeMap<i32, ItemStack>,
+        out: &mut Vec<ItemStack>,
+    ) {
+        match self {
+            Self::Slots(ids) => out.extend(ids.iter().filter_map(|id| stacks.get(id).cloned())),
+            Self::Group(children) => {
+                for child in children {
+                    child.copies(stacks, out);
+                }
+            }
+            Self::Transform(inner, kind) => {
+                let start = out.len();
+                inner.copies(stacks, out);
+                match kind {
+                    SlotTransformKind::Limit(limit) => {
+                        let keep = start.saturating_add(usize::try_from(*limit).unwrap_or(0));
+                        out.truncate(keep.max(start));
+                    }
+                    filter => {
+                        let mut index = start;
+                        while index < out.len() {
+                            if filter.passes(&out[index]) {
+                                index += 1;
+                            } else {
+                                out.remove(index);
+                            }
+                        }
+                    }
+                }
+            }
+            Self::Contents(inner, kind) => {
+                let mut outer = Vec::new();
+                inner.copies(stacks, &mut outer);
+                for stack in &outer {
+                    out.extend(mc_bamboo_protocol::components::contents::item_copies(
+                        stack, *kind,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// `replaceSlotItems`。
+    fn replace(
+        &self,
+        backend: &mut dyn SlotBackend,
+        supply: &mut dyn ItemSupply,
+        selector: &Selector<'_>,
+    ) -> i32 {
+        match self {
+            Self::Slots(ids) => {
+                let mut written = 0i32;
+                for &slot in ids {
+                    if !supply.has_next() {
+                        break;
+                    }
+                    let Some(now) = backend.get(slot) else {
+                        continue;
+                    };
+                    if selector.try_select(&now) && backend.set(slot, supply.next()) {
+                        written = written.wrapping_add(1);
+                    }
+                }
+                written
+            }
+            Self::Group(children) => children.iter().fold(0i32, |total, child| {
+                total.wrapping_add(child.replace(backend, supply, selector))
+            }),
+            Self::Transform(inner, kind) => inner.replace(backend, supply, &selector.with(kind)),
+            Self::Contents(inner, kind) => {
+                // `FlatMapped.replaceSlotItems`：外层用 `ANY_SLOT` 逐格走一遍，每格物品的
+                // 容器组件按原来的选择器放。
+                // `FlatMapped.replaceSlotItems`: the outer slots are walked with `ANY_SLOT`, and
+                // each item's container component is filled with the original selector.
+                let mut written = 0i32;
+                inner.modify(backend, &Selector::any(), &mut |outer| {
+                    written =
+                        written.wrapping_add(replace_component(outer, *kind, supply, selector));
+                });
+                written
+            }
+        }
+    }
+
+    /// `modifySlots`。
+    fn modify(
+        &self,
+        backend: &mut dyn SlotBackend,
+        selector: &Selector<'_>,
+        consumer: &mut dyn FnMut(&mut dyn Access),
+    ) {
+        match self {
+            Self::Slots(ids) => {
+                for &slot in ids {
+                    let Some(now) = backend.get(slot) else {
+                        continue;
+                    };
+                    if selector.try_select(&now) {
+                        consumer(&mut TopAccess {
+                            backend: &mut *backend,
+                            slot,
+                        });
+                    }
+                }
+            }
+            Self::Group(children) => {
+                for child in children {
+                    child.modify(backend, selector, consumer);
+                }
+            }
+            Self::Transform(inner, kind) => inner.modify(backend, &selector.with(kind), consumer),
+            Self::Contents(inner, kind) => {
+                inner.modify(backend, &Selector::any(), &mut |outer| {
+                    with_component(outer, *kind, |contents| {
+                        let mut index = 0;
+                        while index < contents.len() {
+                            if selector.try_select(&contents.get(index)) {
+                                consumer(&mut NestedAccess {
+                                    contents: &mut *contents,
+                                    index,
+                                });
+                            }
+                            index += 1;
+                        }
+                    });
+                });
+            }
+        }
+    }
+}
+
+/// 官方 `ComponentSlotCollection`：取 `getOrDefault(组件, 空).asMutable()`，改完写回这件物品。
+/// 空物品在官方是全局的 `ItemStack.EMPTY`，往它上面写组件不会让这一格变得不空；这里照样
+/// 算数，但不往空格里写。
+///
+/// Vanilla `ComponentSlotCollection`: `getOrDefault(component, empty).asMutable()`, written
+/// back into the item afterwards. An empty item is vanilla's shared `ItemStack.EMPTY`, and
+/// writing a component onto it never makes the slot non-empty; counts still happen here, but
+/// nothing is written into an empty slot.
+fn with_component<R>(
+    outer: &mut dyn Access,
+    kind: mc_bamboo_protocol::components::contents::ContentsKind,
+    body: impl FnOnce(&mut mc_bamboo_protocol::components::contents::Contents) -> R,
+) -> R {
+    let mut stack = outer.get();
+    let mut contents = mc_bamboo_protocol::components::contents::Contents::of(&stack, kind);
+    let result = body(&mut contents);
+    if !stack.is_empty() {
+        contents.write_back(&mut stack);
+        outer.set_in_place(stack);
+    }
+    result
+}
+
+/// `ComponentSlotCollection.replaceSlotItems`：已有的格按 `SimpleMutableContainer` 逐格放，
+/// 剩下的按 `GrowableMutableContainer` 往后加格。
+///
+/// `ComponentSlotCollection.replaceSlotItems`: existing slots are filled like
+/// `SimpleMutableContainer`, then new slots are appended like `GrowableMutableContainer`.
+fn replace_component(
+    outer: &mut dyn Access,
+    kind: mc_bamboo_protocol::components::contents::ContentsKind,
+    supply: &mut dyn ItemSupply,
+    selector: &Selector<'_>,
+) -> i32 {
+    with_component(outer, kind, |contents| {
+        let mut written = 0i32;
+        let mut index = 0;
+        while index < contents.len() && supply.has_next() {
+            if selector.try_select(&contents.get(index)) && contents.set_item(index, supply.next())
+            {
+                written = written.wrapping_add(1);
+            }
+            index += 1;
+        }
+        while supply.has_next()
+            && contents.can_insert_new_slots()
+            && selector.try_select(&ItemStack::empty())
+            && add_slot_with_item(contents, supply)
+        {
+            written = written.wrapping_add(1);
+        }
+        written
+    })
+}
+
+/// 官方 `addSlotWithItem`：收纳袋和弹药先 `findNextNonEmpty`，收纳袋还要装得下。
+///
+/// Vanilla `addSlotWithItem`: bundles and ammunition first `findNextNonEmpty`, and a bundle
+/// must have room.
+fn add_slot_with_item(
+    contents: &mut mc_bamboo_protocol::components::contents::Contents,
+    supply: &mut dyn ItemSupply,
+) -> bool {
+    if contents.adds_only_non_empty() && !supply.find_next_non_empty() {
+        return false;
+    }
+    if !contents.accepts(&supply.peek()) {
+        return false;
+    }
+    contents.push(supply.next());
+    true
 }
 
 /// 物品种类、标签或通配符，以及可选的组件条件。

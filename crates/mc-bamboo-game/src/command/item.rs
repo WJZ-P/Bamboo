@@ -7,6 +7,8 @@
 //! - `replace` / `fill` / `override` 按 `ItemProvider` 把物品一格一格放进去：`replace` 放完
 //!   就停，`fill` 循环放满，`override` 放完以后剩下的格放空。每个目标从头开始。
 //! - `modify` 只改非空的格，逐格 `get → 复制 → 修饰器 → set`。
+//! - 用到 `contents` 的来源（物品里的容器当槽位）走来源树：`replace` 一类直接写真实的槽，
+//!   `modify` 先在这一组槽位的快照上改完再写回（修饰器要读世界）。
 //! - 一个槽都没选中（槽不存在，或者 `modify` 选中的格全空）报「没有这个槽」；选中了但一格
 //!   都没放进去报「目标没变」。成功消息和返回值照 `CommandResponseTracker`：返回值是成功
 //!   放进去的格数之和。
@@ -20,9 +22,9 @@
 //! slot fails with "no such slot", no successful write with "target failed"; the result is the
 //! number of slots written.
 
-use std::sync::Arc;
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::Arc};
 
-use mc_bamboo_command::{ParsedCommand, SlotSourceInput, Value};
+use mc_bamboo_command::{ItemSupply, ParsedCommand, SlotBackend, SlotSourceInput, Value};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_loot::{LootContext, LootFunction, LootParams, Position};
 use mc_bamboo_protocol::{
@@ -107,48 +109,18 @@ pub(crate) fn modify(
         modifier(&region.global.data.loot, parsed)?.ok_or_else(|| fail("command.failed"))?;
     let mut selected = 0;
     let mut tracker = Tracker::new();
-    match &target {
-        Accessor::Block(pos) => {
-            let pos = *pos;
-            let existing = block_slots(region, pos, slots)?;
-            let mut updated = 0;
-            for (index, slot) in existing {
-                // `SlotSelector.NON_EMPTY_SLOTS` 套在计数器里：空格不选，也不算选中；
-                // `filtered` / `limit_slots` 照目标一侧的选法。
-                // `SlotSelector.NON_EMPTY_SLOTS` inside the counter: empty slots are neither
-                // selected nor counted; `filtered` / `limit_slots` select as on the target side.
-                let now = current(region, pos, slot);
-                if now.is_empty() || !slots.selects(index, &now, selected) {
-                    continue;
-                }
-                selected += 1;
-                let modified = apply_modifier(region, id, &modifier, &now)?;
-                slots::set_block_slot(region, pos, slot, modified, false);
-                updated += 1;
-            }
-            tracker.track(Owner::Block(pos), updated);
-        }
-        Accessor::Entities(targets) => {
-            for &target in targets {
-                let existing = entity_slots(region, target, slots);
-                let mut updated = 0;
-                for (index, slot, stack) in existing {
-                    // `CountingModifier.accept`：每格当场读、改、写，后面的格看得到前面的改动。
-                    // `CountingModifier.accept`: each slot is read, modified and written in
-                    // turn, so later slots see earlier changes.
-                    let now = entity_item(region, target, slot).unwrap_or(stack);
-                    if now.is_empty() || !slots.selects(index, &now, selected) {
-                        continue;
-                    }
-                    selected += 1;
-                    let modified = apply_modifier(region, id, &modifier, &now)?;
-                    if slots::set_entity_slot(region.region_of(target), target, slot, modified) {
-                        updated += 1;
-                    }
-                }
-                tracker.track(Owner::Entity(target), updated);
-            }
-        }
+    if slots.has_contents() {
+        selected = modify_tree(region, id, &target, slots, &modifier, &mut tracker)?;
+    } else {
+        modify_flat(
+            region,
+            id,
+            &target,
+            slots,
+            &modifier,
+            &mut tracker,
+            &mut selected,
+        )?;
     }
     if selected == 0 {
         return Err(no_such_slot(slots, Side::Target));
@@ -175,6 +147,194 @@ pub(crate) fn modify(
     feedback::success(region, id, message, true);
     feedback::set_result(total);
     Ok(())
+}
+
+/// `modify` 的平铺来源：逐格当场读、改、写。
+///
+/// `modify` over a flat source: each slot is read, modified and written in turn.
+fn modify_flat(
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    target: &Accessor,
+    slots: &SlotSourceInput,
+    modifier: &LootFunction,
+    tracker: &mut Tracker<Owner>,
+    selected: &mut i32,
+) -> Result<(), CommandFail> {
+    match target {
+        Accessor::Block(pos) => {
+            let pos = *pos;
+            let existing = block_slots(region, pos, slots)?;
+            let mut updated = 0;
+            for (index, slot) in existing {
+                // `SlotSelector.NON_EMPTY_SLOTS` 套在计数器里：空格不选，也不算选中；
+                // `filtered` / `limit_slots` 照目标一侧的选法。
+                // `SlotSelector.NON_EMPTY_SLOTS` inside the counter: empty slots are neither
+                // selected nor counted; `filtered` / `limit_slots` select as on the target side.
+                let now = current(region, pos, slot);
+                if now.is_empty() || !slots.selects(index, &now, *selected) {
+                    continue;
+                }
+                *selected += 1;
+                let modified = apply_modifier(region, id, modifier, &now)?;
+                slots::set_block_slot(region, pos, slot, modified, false);
+                updated += 1;
+            }
+            tracker.track(Owner::Block(pos), updated);
+        }
+        Accessor::Entities(targets) => {
+            for &target in targets {
+                let existing = entity_slots(region, target, slots);
+                let mut updated = 0;
+                for (index, slot, stack) in existing {
+                    // `CountingModifier.accept`：每格当场读、改、写，后面的格看得到前面的改动。
+                    // `CountingModifier.accept`: each slot is read, modified and written in
+                    // turn, so later slots see earlier changes.
+                    let now = entity_item(region, target, slot).unwrap_or(stack);
+                    if now.is_empty() || !slots.selects(index, &now, *selected) {
+                        continue;
+                    }
+                    *selected += 1;
+                    let modified = apply_modifier(region, id, modifier, &now)?;
+                    if slots::set_entity_slot(region.region_of(target), target, slot, modified) {
+                        updated += 1;
+                    }
+                }
+                tracker.track(Owner::Entity(target), updated);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `modify` 的来源树（用到 `contents`）：每组顶层槽位先做快照，按官方 `modifySlots` 在快照上
+/// 改完（修饰器要读世界，不能同时改世界），再把改过的格写回。返回整条命令选中了几格。
+///
+/// `modify` over a source tree (with `contents`): each set of top-level slots is snapshotted,
+/// modified there like vanilla `modifySlots` (the modifier reads the world, which cannot be
+/// written at the same time), then the changed slots are written back. Returns how many slots
+/// the whole command selected.
+fn modify_tree(
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    target: &Accessor,
+    slots: &SlotSourceInput,
+    modifier: &LootFunction,
+    tracker: &mut Tracker<Owner>,
+) -> Result<i32, CommandFail> {
+    let selected = Rc::new(Cell::new(0));
+    match target {
+        Accessor::Block(pos) => {
+            let pos = *pos;
+            let items = slots::block_items(region, pos, &slots.ids, true, BlockRole::Target)?;
+            let mut snapshot = Snapshot::new(items);
+            let result = slots.modify_slots(
+                &mut snapshot,
+                &mut |stack| apply_modifier(region, id, modifier, &stack),
+                &selected,
+            );
+            for (slot, stack) in snapshot.changed() {
+                slots::set_block_slot(region, pos, slot, stack, false);
+            }
+            tracker.track(Owner::Block(pos), result?);
+        }
+        Accessor::Entities(targets) => {
+            for &target in targets {
+                let items = slots::entity_items(region.region_of(target), target);
+                let mut snapshot = Snapshot::new(items);
+                let result = slots.modify_slots(
+                    &mut snapshot,
+                    &mut |stack| apply_modifier(region, id, modifier, &stack),
+                    &selected,
+                );
+                for (slot, stack) in snapshot.changed() {
+                    slots::set_entity_slot(region.region_of(target), target, slot, stack);
+                }
+                tracker.track(Owner::Entity(target), result?);
+            }
+        }
+    }
+    Ok(selected.get())
+}
+
+/// 一组顶层槽位的快照：读写都在本地，记下改过哪些格。
+///
+/// A snapshot of one set of top-level slots: reads and writes stay local, noting which slots
+/// changed.
+struct Snapshot {
+    items: BTreeMap<i32, ItemStack>,
+    changed: std::collections::BTreeSet<i32>,
+}
+
+impl Snapshot {
+    fn new(items: BTreeMap<i32, ItemStack>) -> Self {
+        Self {
+            items,
+            changed: std::collections::BTreeSet::new(),
+        }
+    }
+
+    fn changed(mut self) -> Vec<(i32, ItemStack)> {
+        self.changed
+            .iter()
+            .filter_map(|slot| Some((*slot, self.items.remove(slot)?)))
+            .collect()
+    }
+}
+
+impl SlotBackend for Snapshot {
+    fn get(&mut self, slot: i32) -> Option<ItemStack> {
+        self.items.get(&slot).cloned()
+    }
+
+    fn set(&mut self, slot: i32, stack: ItemStack) -> bool {
+        let Some(entry) = self.items.get_mut(&slot) else {
+            return false;
+        };
+        *entry = stack;
+        self.changed.insert(slot);
+        true
+    }
+}
+
+/// 方块容器的顶层槽位，直接读写容器。
+///
+/// A block container's top-level slots, read and written in place.
+struct BlockSlots<'a> {
+    region: &'a mut Region,
+    pos: BlockPos,
+    present: BTreeMap<i32, ItemStack>,
+}
+
+impl SlotBackend for BlockSlots<'_> {
+    fn get(&mut self, slot: i32) -> Option<ItemStack> {
+        self.present
+            .contains_key(&slot)
+            .then(|| current(self.region, self.pos, slot))
+    }
+
+    fn set(&mut self, slot: i32, stack: ItemStack) -> bool {
+        slots::set_block_slot(self.region, self.pos, slot, stack, false);
+        true
+    }
+}
+
+/// 一个实体的顶层槽位，直接读写实体。
+///
+/// One entity's top-level slots, read and written in place.
+struct EntitySlots<'a, 'w> {
+    world: &'a mut CommandWorld<'w>,
+    target: Target,
+}
+
+impl SlotBackend for EntitySlots<'_, '_> {
+    fn get(&mut self, slot: i32) -> Option<ItemStack> {
+        entity_item(self.world, self.target, slot)
+    }
+
+    fn set(&mut self, slot: i32, stack: ItemStack) -> bool {
+        slots::set_entity_slot(self.world.region_of(self.target), self.target, slot, stack)
+    }
 }
 
 /// `replace` / `fill` / `override` 的执行节点：`with <物品> [数量]` 或 `from <来源> <槽位> [修饰器]`。
@@ -324,41 +484,6 @@ fn modifier(
     }
 }
 
-/// `SlotProvider.getSlotsFromRange`：槽位来源里这个方块容器有的槽，顺序和重复照旧，带上
-/// 现在的物品（读物品会先解包战利品表）。
-///
-/// `SlotProvider.getSlotsFromRange`: the slots of the source this block container has, in
-/// order with duplicates, with their current items (reading unpacks the loot table first).
-fn block_collection(
-    region: &mut Region,
-    pos: BlockPos,
-    slots: &SlotSourceInput,
-    role: BlockRole,
-) -> Result<Vec<(i32, ItemStack)>, CommandFail> {
-    let items = slots::block_items(region, pos, &slots.ids, true, role)?;
-    Ok(slots
-        .matching_ids(&items)
-        .iter()
-        .filter_map(|id| items.get(id).map(|stack| (*id, stack.clone())))
-        .collect())
-}
-
-/// 同 [`block_collection`]，一个实体（在它自己所在的那一份里找）。
-///
-/// Like [`block_collection`], for one entity (looked up in the share holding it).
-fn entity_collection(
-    region: &mut CommandWorld<'_>,
-    target: Target,
-    slots: &SlotSourceInput,
-) -> Vec<(i32, ItemStack)> {
-    let items = slots::entity_items(region.region_of(target), target);
-    slots
-        .matching_ids(&items)
-        .iter()
-        .filter_map(|id| items.get(id).map(|stack| (*id, stack.clone())))
-        .collect()
-}
-
 /// 目标一侧：槽位来源里这个方块容器有的槽，带上在 `ids` 里的序号，顺序和重复照旧。选不选
 /// 由 [`SlotSourceInput::selects`] 逐格当场判（官方 `SlotSelector`）。
 ///
@@ -424,14 +549,18 @@ fn get_items(
     modifier: Option<&LootFunction>,
 ) -> Result<Vec<ItemStack>, CommandFail> {
     let copies: Vec<ItemStack> = match source {
-        Accessor::Block(pos) => block_collection(region, *pos, slots, BlockRole::Source)?
-            .into_iter()
-            .map(|(_, stack)| stack)
-            .collect(),
+        Accessor::Block(pos) => slots.item_copies(&slots::block_items(
+            region,
+            *pos,
+            &slots.ids,
+            true,
+            BlockRole::Source,
+        )?),
         Accessor::Entities(targets) => targets
             .iter()
-            .flat_map(|&target| entity_collection(region, target, slots))
-            .map(|(_, stack)| stack)
+            .flat_map(|&target| {
+                slots.item_copies(&slots::entity_items(region.region_of(target), target))
+            })
             .collect(),
     };
     let items = match modifier {
@@ -462,6 +591,22 @@ impl Provider<'_> {
         self.position = 0;
     }
 
+    /// 第 `at` 件：`Cycled` 绕回开头，另两种过了末尾是空物品（`Fallback` 的空，`Array`
+    /// 不会走到这里）。
+    ///
+    /// Item `at`: `Cycled` wraps around, the other two give empty past the end (`Fallback`'s
+    /// empty; `Array` never gets there).
+    fn at(&self, at: usize) -> ItemStack {
+        match self.distributor {
+            Distributor::Fill if !self.items.is_empty() => {
+                self.items[at % self.items.len()].clone()
+            }
+            _ => self.items.get(at).cloned().unwrap_or_else(ItemStack::empty),
+        }
+    }
+}
+
+impl ItemSupply for Provider<'_> {
     fn has_next(&self) -> bool {
         match self.distributor {
             Distributor::Replace => self.position < self.items.len(),
@@ -471,13 +616,36 @@ impl Provider<'_> {
     }
 
     fn next(&mut self) -> ItemStack {
-        let at = self.position;
-        self.position += 1;
-        match self.distributor {
-            Distributor::Fill => self.items[at % self.items.len()].clone(),
+        let stack = self.at(self.position);
+        self.position = self.position.saturating_add(1);
+        stack
+    }
+
+    fn peek(&mut self) -> ItemStack {
+        self.at(self.position)
+    }
+
+    /// `ArrayItemProvider.findNext` 从当前位置往后找；`Cycled` 绕一圈；`Fallback` 找不到时看
+    /// 空物品，非空条件下也找不到。
+    ///
+    /// `ArrayItemProvider.findNext` searches onwards; `Cycled` goes round once; `Fallback`
+    /// then tests its empty item, which never passes a non-empty test.
+    fn find_next_non_empty(&mut self) -> bool {
+        let len = self.items.len();
+        let found = match self.distributor {
+            Distributor::Fill => (0..len)
+                .find(|offset| !self.items[(self.position + offset) % len].is_empty())
+                .map(|offset| self.position + offset),
             Distributor::Replace | Distributor::Override => {
-                self.items.get(at).cloned().unwrap_or_else(ItemStack::empty)
+                (self.position..len).find(|&index| !self.items[index].is_empty())
             }
+        };
+        match found {
+            Some(position) => {
+                self.position = position;
+                true
+            }
+            None => false,
         }
     }
 }
@@ -504,54 +672,17 @@ fn set_items(
     };
     let mut selected = 0;
     let mut tracker = Tracker::new();
-    match target {
-        Accessor::Block(pos) => {
-            let pos = *pos;
-            let existing = block_slots(region, pos, slots)?;
-            provider.restart();
-            let mut written = 0;
-            for (index, slot) in existing {
-                if !provider.has_next() {
-                    break;
-                }
-                if !slots.selects(index, &current(region, pos, slot), selected) {
-                    continue;
-                }
-                selected += 1;
-                slots::set_block_slot(region, pos, slot, provider.next(), false);
-                written += 1;
-            }
-            tracker.track(Owner::Block(pos), written);
-        }
-        Accessor::Entities(targets) => {
-            for &target in targets {
-                let existing = entity_slots(region, target, slots);
-                provider.restart();
-                let mut written = 0;
-                for (index, slot, stack) in existing {
-                    if !provider.has_next() {
-                        break;
-                    }
-                    // `filtered` 看这一格现在的物品（前面重复的格可能刚写过）。
-                    // `filtered` looks at the slot's current item (a duplicate earlier on may
-                    // have just been written).
-                    let now = if slots.is_filtered() {
-                        entity_item(region, target, slot).unwrap_or(stack)
-                    } else {
-                        stack
-                    };
-                    if !slots.selects(index, &now, selected) {
-                        continue;
-                    }
-                    selected += 1;
-                    let stack = provider.next();
-                    if slots::set_entity_slot(region.region_of(target), target, slot, stack) {
-                        written += 1;
-                    }
-                }
-                tracker.track(Owner::Entity(target), written);
-            }
-        }
+    if slots.has_contents() {
+        selected = set_tree(region, target, slots, &mut provider, &mut tracker)?;
+    } else {
+        set_flat(
+            region,
+            target,
+            slots,
+            &mut provider,
+            &mut tracker,
+            &mut selected,
+        )?;
     }
     if selected == 0 {
         return Err(no_such_slot(slots, Side::Target));
@@ -610,6 +741,109 @@ fn set_items(
     };
     feedback::success(region, id, message, true);
     feedback::set_result(total);
+    Ok(())
+}
+
+/// `replaceSlotItems` 的来源树（用到 `contents`）：直接读写真实的槽。返回整条命令选中了几格。
+///
+/// `replaceSlotItems` over a source tree (with `contents`): reads and writes the real slots.
+/// Returns how many slots the whole command selected.
+fn set_tree(
+    region: &mut CommandWorld<'_>,
+    target: &Accessor,
+    slots: &SlotSourceInput,
+    provider: &mut Provider<'_>,
+    tracker: &mut Tracker<Owner>,
+) -> Result<i32, CommandFail> {
+    let selected = Rc::new(Cell::new(0));
+    match target {
+        Accessor::Block(pos) => {
+            let pos = *pos;
+            let present = slots::block_items(region, pos, &slots.ids, true, BlockRole::Target)?;
+            provider.restart();
+            let mut backend = BlockSlots {
+                region,
+                pos,
+                present,
+            };
+            let written = slots.replace_slots(&mut backend, provider, &selected);
+            tracker.track(Owner::Block(pos), written);
+        }
+        Accessor::Entities(targets) => {
+            for &target in targets {
+                provider.restart();
+                let mut backend = EntitySlots {
+                    world: &mut *region,
+                    target,
+                };
+                let written = slots.replace_slots(&mut backend, provider, &selected);
+                tracker.track(Owner::Entity(target), written);
+            }
+        }
+    }
+    Ok(selected.get())
+}
+
+/// `replaceSlotItems` 的平铺来源。
+///
+/// `replaceSlotItems` over a flat source.
+fn set_flat(
+    region: &mut CommandWorld<'_>,
+    target: &Accessor,
+    slots: &SlotSourceInput,
+    provider: &mut Provider<'_>,
+    tracker: &mut Tracker<Owner>,
+    selected: &mut i32,
+) -> Result<(), CommandFail> {
+    match target {
+        Accessor::Block(pos) => {
+            let pos = *pos;
+            let existing = block_slots(region, pos, slots)?;
+            provider.restart();
+            let mut written = 0;
+            for (index, slot) in existing {
+                if !provider.has_next() {
+                    break;
+                }
+                if !slots.selects(index, &current(region, pos, slot), *selected) {
+                    continue;
+                }
+                *selected += 1;
+                slots::set_block_slot(region, pos, slot, provider.next(), false);
+                written += 1;
+            }
+            tracker.track(Owner::Block(pos), written);
+        }
+        Accessor::Entities(targets) => {
+            for &target in targets {
+                let existing = entity_slots(region, target, slots);
+                provider.restart();
+                let mut written = 0;
+                for (index, slot, stack) in existing {
+                    if !provider.has_next() {
+                        break;
+                    }
+                    // `filtered` 看这一格现在的物品（前面重复的格可能刚写过）。
+                    // `filtered` looks at the slot's current item (a duplicate earlier on may
+                    // have just been written).
+                    let now = if slots.is_filtered() {
+                        entity_item(region, target, slot).unwrap_or(stack)
+                    } else {
+                        stack
+                    };
+                    if !slots.selects(index, &now, *selected) {
+                        continue;
+                    }
+                    *selected += 1;
+                    let stack = provider.next();
+                    if slots::set_entity_slot(region.region_of(target), target, slot, stack) {
+                        written += 1;
+                    }
+                }
+                tracker.track(Owner::Entity(target), written);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -758,6 +992,72 @@ mod tests {
 
     fn surface() -> i32 {
         mc_bamboo_world::flat::surface_y()
+    }
+
+    /// `contents` 槽位来源（官方 `ContentsSlotSource`）：往潜影盒的 `container` 里放东西会加格，
+    /// 读的时候展开里面的格，`modify` 改里面的非空格，`execute if items` 数里面的件数；
+    /// 收纳袋按重量收，装不下的不放。
+    ///
+    /// The `contents` slot source (vanilla `ContentsSlotSource`): putting items into a shulker
+    /// box's `container` appends slots, reading expands the inner slots, `modify` edits the
+    /// non-empty inner slots and `execute if items` counts inside; a bundle goes by weight
+    /// and refuses what does not fit.
+    #[test]
+    fn contents_slot_sources_reach_into_item_containers() {
+        use mc_bamboo_protocol::components::contents::{ContentsKind, item_copies};
+        let mut scene = scene();
+        let inside = |component: &str, slots: &str| {
+            format!(
+                "{{type:contents,component:{component},slot_source:{{type:slot_range,slots:'{slots}'}}}}"
+            )
+        };
+        scene.run("item replace entity @s hotbar.0 with shulker_box");
+        let (messages, result) = scene.run(&format!(
+            "item replace entity @s {} with diamond 3",
+            inside("container", "hotbar.0")
+        ));
+        assert_eq!(result, Some(1), "{messages:?}");
+        let held = item_copies(&slot(&scene, 0), ContentsKind::Container);
+        assert_eq!(held, [ItemStack::new(items::DIAMOND, 3)]);
+
+        let (messages, _) = scene.run(&format!(
+            "execute if items entity @s {} diamond",
+            inside("container", "hotbar.0")
+        ));
+        assert_eq!(messages, ["commands.execute.conditional.pass_count(3)"]);
+
+        let (messages, result) = scene.run(&format!(
+            "item modify entity @s {} {{type:\"set_count\",count:5}}",
+            inside("container", "hotbar.0")
+        ));
+        assert_eq!(result, Some(1), "{messages:?}");
+        let held = item_copies(&slot(&scene, 0), ContentsKind::Container);
+        assert_eq!(held, [ItemStack::new(items::DIAMOND, 5)]);
+
+        let (messages, result) = scene.run(&format!(
+            "item replace entity @s hotbar.1 from entity @s {}",
+            inside("container", "hotbar.0")
+        ));
+        assert_eq!(result, Some(1), "{messages:?}");
+        assert_eq!(slot(&scene, 1), ItemStack::new(items::DIAMOND, 5));
+
+        // 收纳袋：`replace` 先换已有的格（`SimpleMutableContainer.setItem` 先减掉旧的份额），
+        // 换不进去的（潜影盒不能进袋）这一件就用掉了，不再加新格。
+        // A bundle: `replace` swaps existing slots first (`SimpleMutableContainer.setItem` takes
+        // the old share off); an item that cannot go in (a shulker box) is used up and no new
+        // slot is added.
+        scene.run("item replace entity @s hotbar.2 with bundle");
+        let bundle = inside("bundle_contents", "hotbar.2");
+        let (messages, result) =
+            scene.run(&format!("item replace entity @s {bundle} with dirt 64"));
+        assert_eq!(result, Some(1), "{messages:?}");
+        let (_, result) = scene.run(&format!("item replace entity @s {bundle} with stone"));
+        assert_eq!(result, Some(1));
+        let (messages, result) =
+            scene.run(&format!("item replace entity @s {bundle} with shulker_box"));
+        assert_eq!(result, None, "{messages:?}");
+        let held = item_copies(&slot(&scene, 2), ContentsKind::BundleContents);
+        assert_eq!(held, [ItemStack::new(items::STONE, 1)]);
     }
 
     #[test]

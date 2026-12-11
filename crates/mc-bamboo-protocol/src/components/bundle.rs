@@ -218,7 +218,7 @@ fn set_contents(stack: &mut ItemStack, items: Vec<ItemStackTemplate>) {
 
 /// 官方 `BundleContents.asMutable`：`weight()` 算不出来时给一个空的可变容器，
 /// 选中下标也一起丢掉。
-struct Mutable {
+pub(super) struct Mutable {
     items: Vec<ItemStack>,
     weight: Fraction,
     selected: Option<u32>,
@@ -227,7 +227,18 @@ struct Mutable {
 
 impl Mutable {
     fn of(stack: &ItemStack) -> Option<Self> {
-        let templates = contents(stack)?;
+        Some(Self::of_templates(stack, contents(stack)?))
+    }
+
+    /// 官方 `getOrDefault(BUNDLE_CONTENTS, EMPTY).asMutable()`：没有这个组件时是空袋。
+    ///
+    /// Vanilla `getOrDefault(BUNDLE_CONTENTS, EMPTY).asMutable()`: an empty bundle when the
+    /// component is absent.
+    pub(super) fn of_or_empty(stack: &ItemStack) -> Self {
+        Self::of_templates(stack, contents(stack).unwrap_or_default())
+    }
+
+    fn of_templates(stack: &ItemStack, templates: Vec<ItemStackTemplate>) -> Self {
         let weight = content_weight(&templates);
         let mut mutable = Self {
             items: Vec::with_capacity(templates.len()),
@@ -244,7 +255,88 @@ impl Mutable {
                 mutable.items.push(template_stack(&template));
             }
         }
-        Some(mutable)
+        mutable
+    }
+
+    /// 袋里的各堆（`set_item` 放进去的空格写回时才去掉）。
+    ///
+    /// The stacks in the bundle (empty slots left by `set_item` go on write-back).
+    pub(super) fn items(&self) -> &[ItemStack] {
+        &self.items
+    }
+
+    /// 官方 `getWeightWithAddedItems`：`weight` 加上 `stack` 整堆以后的重量；不能进袋、份额算不出
+    /// 或超过一整袋时是 `None`。
+    fn weight_plus(weight: Fraction, stack: &ItemStack) -> Option<Fraction> {
+        if !can_fit_inside(stack) {
+            return None;
+        }
+        let total = weight.plus(stacked_weight(stack)?)?;
+        (total.compare(Fraction::ONE)? != std::cmp::Ordering::Greater).then_some(total)
+    }
+
+    /// 现在的重量加上 `stack` 能不能装下，能的话是装下以后的重量。
+    ///
+    /// Whether `stack` fits on top of the current weight, and the weight afterwards if so.
+    pub(super) fn weight_with_added(&self, stack: &ItemStack) -> Option<Fraction> {
+        Self::weight_plus(self.weight, stack)
+    }
+
+    /// 官方 `Mutable.setItem`：先减掉这一格原来的份额，再加上新的；装不下时不改。
+    ///
+    /// Vanilla `Mutable.setItem`: take the slot's old share off, add the new one; leave it
+    /// when it does not fit.
+    pub(super) fn set_item(&mut self, index: usize, stack: ItemStack) -> bool {
+        let Some(old) = self.items.get(index) else {
+            return false;
+        };
+        let base = if old.is_empty() {
+            Some(self.weight)
+        } else {
+            stacked_weight(old).and_then(|share| self.weight.subtract(share))
+        };
+        let Some(base) = base else {
+            return false;
+        };
+        let weight = if stack.is_empty() {
+            Some(base)
+        } else {
+            Self::weight_plus(base, &stack)
+        };
+        let Some(weight) = weight else {
+            return false;
+        };
+        self.items[index] = stack;
+        self.weight = weight;
+        self.needs_flattening = true;
+        true
+    }
+
+    /// 原地换掉一格，不动重量：官方嵌套时直接改这一格的物品对象。
+    ///
+    /// Replace a slot in place without touching the weight: vanilla mutates the nested item
+    /// object directly.
+    pub(super) fn set_in_place(&mut self, index: usize, stack: ItemStack) {
+        if let Some(slot) = self.items.get_mut(index) {
+            *slot = stack;
+        }
+    }
+
+    /// 官方 `canInsertNewSlots`：还没装满一整袋。
+    pub(super) fn can_insert_new_slots(&self) -> bool {
+        self.weight.compare(Fraction::ONE) == Some(std::cmp::Ordering::Less)
+    }
+
+    /// 官方 `addSlotWithItem` 的后半：调用方已经用 [`Self::weight_with_added`] 确认装得下。
+    ///
+    /// The second half of vanilla `addSlotWithItem`; the caller has checked the fit with
+    /// [`Self::weight_with_added`].
+    pub(super) fn push(&mut self, stack: ItemStack) {
+        if let Some(weight) = self.weight_with_added(&stack) {
+            self.weight = weight;
+            self.items.push(stack);
+            self.needs_flattening = true;
+        }
     }
 
     /// 官方 `getMaxAmountToAdd`：`floor((1 - weight) / unit)`，负数夹到 0。
@@ -340,7 +432,7 @@ impl Mutable {
     }
 
     /// 官方 `toImmutable`：合并同种物品、去掉空格，写回补丁。
-    fn write_back(&mut self, stack: &mut ItemStack) {
+    pub(super) fn write_back(&mut self, stack: &mut ItemStack) {
         self.merge_identical_stacks();
         let items = self
             .items

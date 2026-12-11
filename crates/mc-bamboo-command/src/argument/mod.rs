@@ -17,7 +17,7 @@ use crate::{
     ErrorArg, ParseError, Value,
     identifier::Identifier,
     reader::StringReader,
-    value::{EntityAnchor, GameMode, GameProfileInput, SlotSourceInput},
+    value::{EntityAnchor, GameMode, GameProfileInput, SlotNode, SlotSourceInput},
 };
 
 pub use primitives::StringKind;
@@ -868,6 +868,7 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
             transforms: Vec::new(),
             ids: ids.to_vec(),
             name: Some(name.to_string()),
+            tree: None,
         }));
     }
     reader.set_cursor(start);
@@ -878,27 +879,15 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
         // registered name and the slots expand from the definition in the generation this
         // command belongs to.
         let name = id.to_registry_name();
-        let mut ids = Vec::new();
-        let mut transforms = Vec::new();
         return match mc_bamboo_loot::data::current_slot_source(&name) {
-            Some(source)
-                if collect_slot_ranges(
-                    &mc_bamboo_loot::json_to_tag(&source),
-                    &mut ids,
-                    &mut transforms,
-                    0,
-                ) =>
-            {
-                Ok(Value::SlotSource(SlotSourceInput {
-                    ids,
-                    name: Some(name),
-                    transforms,
-                }))
-            }
-            Some(_) => Err(ParseError::text(
-                "argument.resource_or_id.failed_to_parse",
-                "unsupported slot source",
-            )),
+            Some(source) => slot_source_from_tag(&mc_bamboo_loot::json_to_tag(&source), Some(name))
+                .map(Value::SlotSource)
+                .ok_or_else(|| {
+                    ParseError::text(
+                        "argument.resource_or_id.failed_to_parse",
+                        "unsupported slot source",
+                    )
+                }),
             None => Err(ParseError::with_args(
                 "argument.resource_or_id.no_such_element",
                 [
@@ -912,22 +901,16 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
     let Value::Nbt(tag) = parse_nbt_tag(reader)? else {
         return Err(ParseError::new("command.failed"));
     };
-    let mut ids = Vec::new();
-    let mut transforms = Vec::new();
-    if collect_slot_ranges(&tag, &mut ids, &mut transforms, 0) {
-        // 内联来源没有注册名（`Holder.getRegisteredNameIfPresent` 为空）。
-        // An inline source has no registered name.
-        Ok(Value::SlotSource(SlotSourceInput {
-            ids,
-            name: None,
-            transforms,
-        }))
-    } else {
-        Err(ParseError::text(
-            "argument.resource_or_id.failed_to_parse",
-            "unsupported slot source",
-        ))
-    }
+    // 内联来源没有注册名（`Holder.getRegisteredNameIfPresent` 为空）。
+    // An inline source has no registered name.
+    slot_source_from_tag(&tag, None)
+        .map(Value::SlotSource)
+        .ok_or_else(|| {
+            ParseError::text(
+                "argument.resource_or_id.failed_to_parse",
+                "unsupported slot source",
+            )
+        })
 }
 
 /// 名字引用的来源（`SlotSources.CODEC` 是持有者编解码，里层的 `slot_source` 也能写名字）
@@ -938,41 +921,41 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
 /// stop here and fail to decode.
 const MAX_SLOT_SOURCE_DEPTH: u32 = 64;
 
-/// 容器范围、空来源、分组、`filtered` 和 `limit_slots` 可以展开成有序编号；重复项按
-/// `SlotCollection.concat` 保留。`filtered` / `limit_slots` 先展开里面的来源，再登记套在
-/// 这一段编号上的变换。
+/// 容器范围、空来源、分组、`filtered`、`limit_slots` 和 `contents` 解成来源树，同时把
+/// 顶层槽位按顺序平铺进 `ids`（重复项按 `SlotCollection.concat` 保留）。`filtered` /
+/// `limit_slots` 先展开里面的来源，再登记套在这一段编号上的变换；`contents` 不登记平铺的
+/// 变换，用到它的来源走树。
 ///
-/// Container ranges, empty sources, groups, `filtered` and `limit_slots` flatten to ordered
-/// ids; duplicates are kept like `SlotCollection.concat`. `filtered` / `limit_slots` expand
-/// their inner source first, then record the transform over that span of ids.
+/// Container ranges, empty sources, groups, `filtered`, `limit_slots` and `contents` parse
+/// into a source tree while the top-level slots are flattened into `ids` in order
+/// (duplicates kept like `SlotCollection.concat`). `filtered` / `limit_slots` expand their
+/// inner source first, then record the transform over that span of ids; `contents` records
+/// no flat transform, and a source using it goes through the tree.
 fn collect_slot_ranges(
     tag: &mc_bamboo_nbt::Tag,
     ids: &mut Vec<i32>,
     transforms: &mut Vec<crate::value::SlotTransform>,
     depth: u32,
-) -> bool {
+) -> Option<SlotNode> {
     use crate::value::{SlotTransform, SlotTransformKind};
     use mc_bamboo_nbt::Tag;
     if depth > MAX_SLOT_SOURCE_DEPTH {
-        return false;
+        return None;
     }
     match tag {
         Tag::List(terms) => terms
             .iter()
-            .all(|term| collect_slot_ranges(term, ids, transforms, depth + 1)),
+            .map(|term| collect_slot_ranges(term, ids, transforms, depth + 1))
+            .collect::<Option<Vec<_>>>()
+            .map(SlotNode::Group),
         Tag::String(name) => {
-            let Some(id) = Identifier::parse(name) else {
-                return false;
-            };
-            mc_bamboo_loot::data::current_slot_source(&id.to_registry_name()).is_some_and(
-                |source| {
-                    collect_slot_ranges(
-                        &mc_bamboo_loot::json_to_tag(&source),
-                        ids,
-                        transforms,
-                        depth + 1,
-                    )
-                },
+            let id = Identifier::parse(name)?;
+            let source = mc_bamboo_loot::data::current_slot_source(&id.to_registry_name())?;
+            collect_slot_ranges(
+                &mc_bamboo_loot::json_to_tag(&source),
+                ids,
+                transforms,
+                depth + 1,
             )
         }
         Tag::Compound(entries) => {
@@ -983,64 +966,89 @@ fn collect_slot_ranges(
                     .map(|(_, tag)| tag)
             };
             let mut wrap = |kind: SlotTransformKind| {
-                let Some(source) = field("slot_source") else {
-                    return false;
-                };
+                let source = field("slot_source")?;
                 let start = ids.len();
-                if !collect_slot_ranges(source, ids, transforms, depth + 1) {
-                    return false;
-                }
+                let inner = collect_slot_ranges(source, ids, transforms, depth + 1)?;
                 transforms.push(SlotTransform {
                     range: start..ids.len(),
-                    kind,
+                    kind: kind.clone(),
                 });
-                true
+                Some(SlotNode::Transform(Box::new(inner), kind))
             };
-            match field("type") {
-                Some(Tag::String(kind)) => match kind.strip_prefix("minecraft:").unwrap_or(kind) {
-                    "empty" => true,
-                    "filtered" => {
-                        let Some(tag) = field("item_filter") else {
-                            return false;
-                        };
-                        let Ok(predicate) = mc_bamboo_loot::ItemPredicate::parse_tag(tag) else {
-                            return false;
-                        };
-                        wrap(SlotTransformKind::Filter {
-                            tag: tag.clone(),
-                            predicate: std::sync::Arc::new(predicate),
-                        })
-                    }
-                    // `LimitSlotSource`：`limit` 是 `ExtraCodecs.POSITIVE_INT`。
-                    // `LimitSlotSource`: `limit` is `ExtraCodecs.POSITIVE_INT`.
-                    "limit_slots" => match field("limit").and_then(codec_int) {
-                        Some(limit) if limit >= 1 => wrap(SlotTransformKind::Limit(limit)),
-                        _ => false,
-                    },
-                    "group" => {
-                        matches!(field("terms"), Some(terms @ Tag::List(_)) if collect_slot_ranges(terms, ids, transforms, depth + 1))
-                    }
-                    "slot_range"
-                        if field("source").is_none_or(
-                            |source| matches!(source, Tag::String(name) if name == "container"),
-                        ) =>
-                    {
-                        let Some(Tag::String(range)) = field("slots") else {
-                            return false;
-                        };
-                        let Some(range) = mc_bamboo_data::slot_ranges::slots_of(range) else {
-                            return false;
-                        };
-                        ids.extend_from_slice(range);
-                        true
-                    }
-                    _ => false,
+            let Some(Tag::String(kind)) = field("type") else {
+                return None;
+            };
+            match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+                "empty" => Some(SlotNode::Group(Vec::new())),
+                "filtered" => {
+                    let tag = field("item_filter")?;
+                    let predicate = mc_bamboo_loot::ItemPredicate::parse_tag(tag).ok()?;
+                    wrap(SlotTransformKind::Filter {
+                        tag: tag.clone(),
+                        predicate: std::sync::Arc::new(predicate),
+                    })
+                }
+                // `LimitSlotSource`：`limit` 是 `ExtraCodecs.POSITIVE_INT`。
+                // `LimitSlotSource`: `limit` is `ExtraCodecs.POSITIVE_INT`.
+                "limit_slots" => match field("limit").and_then(codec_int) {
+                    Some(limit) if limit >= 1 => wrap(SlotTransformKind::Limit(limit)),
+                    _ => None,
                 },
-                _ => false,
+                // `ContentsSlotSource`：`component` 照 `ContainerComponentManipulators.CODEC`
+                // 只认三种容器组件。
+                // `ContentsSlotSource`: `component` follows `ContainerComponentManipulators.CODEC`,
+                // only the three container components.
+                "contents" => {
+                    let Some(Tag::String(component)) = field("component") else {
+                        return None;
+                    };
+                    let component = Identifier::parse(component)?.to_registry_name();
+                    let kind =
+                        mc_bamboo_protocol::components::contents::ContentsKind::by_registry_name(
+                            &component,
+                        )?;
+                    let inner =
+                        collect_slot_ranges(field("slot_source")?, ids, transforms, depth + 1)?;
+                    Some(SlotNode::Contents(Box::new(inner), kind))
+                }
+                "group" => match field("terms") {
+                    Some(terms @ Tag::List(_)) => {
+                        collect_slot_ranges(terms, ids, transforms, depth + 1)
+                    }
+                    _ => None,
+                },
+                "slot_range"
+                    if field("source").is_none_or(
+                        |source| matches!(source, Tag::String(name) if name == "container"),
+                    ) =>
+                {
+                    let Some(Tag::String(range)) = field("slots") else {
+                        return None;
+                    };
+                    let range = mc_bamboo_data::slot_ranges::slots_of(range)?;
+                    ids.extend_from_slice(range);
+                    Some(SlotNode::Slots(range.to_vec()))
+                }
+                _ => None,
             }
         }
-        _ => false,
+        _ => None,
     }
+}
+
+/// 解一个槽位来源标签；用到 `contents` 时留下来源树。
+///
+/// Parse one slot source tag, keeping the tree when `contents` is used.
+fn slot_source_from_tag(tag: &mc_bamboo_nbt::Tag, name: Option<String>) -> Option<SlotSourceInput> {
+    let mut ids = Vec::new();
+    let mut transforms = Vec::new();
+    let tree = collect_slot_ranges(tag, &mut ids, &mut transforms, 0)?;
+    Some(SlotSourceInput {
+        ids,
+        name,
+        transforms,
+        tree: tree.has_contents().then(|| std::sync::Arc::new(tree)),
+    })
 }
 
 /// `Codec.INT` 读 NBT 数值：任何数值标签都按 `Number.intValue` 取整数（长整数截低 32 位，
@@ -1298,6 +1306,152 @@ mod tests {
     /// `limit_slots` expands its inner source, then records the limit; `limit` reads any
     /// numeric tag like `Codec.INT`, then rejects 0 and negatives like
     /// `ExtraCodecs.POSITIVE_INT`; a missing `slot_source` fails too.
+    /// `contents` 解成来源树：读的时候展开物品里的容器（空格也算），写的时候往容器里放、
+    /// 不够就往后加格；外面套的 `limit_slots` 管的是里面的格数。组件名只认三种容器组件。
+    ///
+    /// `contents` parses into a tree: reading expands the item's container (empty slots
+    /// included), writing fills it and appends slots when needed; an enclosing
+    /// `limit_slots` counts the inner slots. Only the three container components are valid.
+    #[test]
+    fn contents_slot_sources_read_and_fill_item_containers() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::{
+            components::contents::{Contents, ContentsKind, item_copies},
+            item::ItemStack,
+        };
+
+        use crate::value::{ItemSupply, SlotBackend};
+
+        struct Slots(std::collections::BTreeMap<i32, ItemStack>);
+        impl SlotBackend for Slots {
+            fn get(&mut self, slot: i32) -> Option<ItemStack> {
+                self.0.get(&slot).cloned()
+            }
+            fn set(&mut self, slot: i32, stack: ItemStack) -> bool {
+                self.0.insert(slot, stack);
+                true
+            }
+        }
+        struct Array(Vec<ItemStack>, usize);
+        impl ItemSupply for Array {
+            fn has_next(&self) -> bool {
+                self.1 < self.0.len()
+            }
+            fn next(&mut self) -> ItemStack {
+                self.1 += 1;
+                self.0[self.1 - 1].clone()
+            }
+            fn peek(&mut self) -> ItemStack {
+                self.0[self.1].clone()
+            }
+            fn find_next_non_empty(&mut self) -> bool {
+                match self.0[self.1..].iter().position(|stack| !stack.is_empty()) {
+                    Some(offset) => {
+                        self.1 += offset;
+                        true
+                    }
+                    None => false,
+                }
+            }
+        }
+        let parse =
+            |input: &str| match ArgumentType::SlotSource.parse(&mut StringReader::new(input)) {
+                Ok(Value::SlotSource(slots)) => Some(slots),
+                _ => None,
+            };
+        let source = parse(
+            "{type:contents,component:container,slot_source:{type:slot_range,slots:'weapon.mainhand'}}",
+        )
+        .unwrap();
+        assert!(source.has_contents());
+        assert_eq!(source.ids, [98]);
+        for bad in [
+            "{type:contents,component:food,slot_source:{type:slot_range,slots:'weapon.mainhand'}}",
+            "{type:contents,component:container}",
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+
+        let mut shulker = ItemStack::new(items::SHULKER_BOX, 1);
+        let mut contents = Contents::of(&shulker, ContentsKind::Container);
+        contents.push(ItemStack::new(items::DIAMOND, 1));
+        contents.push(ItemStack::empty());
+        contents.push(ItemStack::new(items::STONE, 3));
+        contents.write_back(&mut shulker);
+        let held = std::collections::BTreeMap::from([(98, shulker)]);
+        let copies = source.item_copies(&held);
+        assert_eq!(copies.len(), 3);
+        assert_eq!((copies[0].item, copies[0].count), (items::DIAMOND, 1));
+        assert!(copies[1].is_empty());
+        assert_eq!((copies[2].item, copies[2].count), (items::STONE, 3));
+
+        // 往没有容器组件的木棍里放两件：两件都加成新格。
+        // Two items into a stick without the component: both become new slots.
+        let mut target = Slots(std::collections::BTreeMap::from([(
+            98,
+            ItemStack::new(items::STICK, 1),
+        )]));
+        let selected = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut supply = Array(
+            vec![
+                ItemStack::new(items::DIRT, 2),
+                ItemStack::new(items::DIRT, 5),
+            ],
+            0,
+        );
+        assert_eq!(source.replace_slots(&mut target, &mut supply, &selected), 2);
+        assert_eq!(selected.get(), 2);
+        let inside = item_copies(&target.0[&98], ContentsKind::Container);
+        assert_eq!(
+            inside.iter().map(|stack| stack.count).collect::<Vec<_>>(),
+            [2, 5]
+        );
+
+        // 外面套 `limit_slots`：只放一格，第二件留在供应里。
+        // An enclosing `limit_slots`: only one slot, the second item stays in the supply.
+        let limited = parse(
+            "{type:limit_slots,limit:1,slot_source:{type:contents,component:container,slot_source:{type:slot_range,slots:'weapon.mainhand'}}}",
+        )
+        .unwrap();
+        let mut target = Slots(std::collections::BTreeMap::from([(
+            98,
+            ItemStack::new(items::STICK, 1),
+        )]));
+        let selected = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut supply = Array(
+            vec![
+                ItemStack::new(items::DIRT, 2),
+                ItemStack::new(items::DIRT, 5),
+            ],
+            0,
+        );
+        assert_eq!(
+            limited.replace_slots(&mut target, &mut supply, &selected),
+            1
+        );
+        assert_eq!(supply.1, 1);
+
+        // `modify` 只碰非空格：三格里两格有东西。
+        // `modify` only touches non-empty slots: two of the three hold something.
+        let mut target = Slots(held);
+        let selected = std::rc::Rc::new(std::cell::Cell::new(0));
+        let updated = source
+            .modify_slots::<()>(
+                &mut target,
+                &mut |mut stack| {
+                    stack.count = 7;
+                    Ok(stack)
+                },
+                &selected,
+            )
+            .unwrap();
+        assert_eq!(updated, 2);
+        let inside = item_copies(&target.0[&98], ContentsKind::Container);
+        assert_eq!(inside.len(), 3);
+        assert_eq!((inside[0].count, inside[2].count), (7, 7));
+        assert!(inside[1].is_empty());
+    }
+
     #[test]
     fn slot_source_reads_limit_slots() {
         use crate::value::{SlotTransform, SlotTransformKind};
@@ -1312,6 +1466,7 @@ mod tests {
                     range: 1..3,
                     kind: SlotTransformKind::Limit(2),
                 }],
+                tree: None,
             })
         );
         for bad in [
@@ -1372,7 +1527,8 @@ mod tests {
             Value::SlotSource(SlotSourceInput {
                 transforms: Vec::new(),
                 ids: [&[99], &[98, 99][..], &[99]].concat(),
-                name: None
+                name: None,
+                tree: None,
             })
         );
         let mut reader = StringReader::new("weapon.* run");
@@ -1381,7 +1537,8 @@ mod tests {
             Value::SlotSource(SlotSourceInput {
                 transforms: Vec::new(),
                 ids: vec![98, 99],
-                name: Some("weapon.*".to_owned())
+                name: Some("weapon.*".to_owned()),
+                tree: None,
             })
         );
         assert_eq!(reader.remaining(), " run");

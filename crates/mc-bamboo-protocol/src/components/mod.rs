@@ -21,6 +21,7 @@
 pub mod archive;
 pub mod book;
 pub mod bundle;
+pub mod contents;
 pub mod cursor;
 pub mod defaults;
 pub(crate) mod dialog;
