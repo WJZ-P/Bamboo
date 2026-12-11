@@ -642,8 +642,8 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 - 第 4 步：**换了做法**（10.2）。多岛时 `#tick` 和计划事件在各岛线程上跑，主控不再为它们借世界；只有
   一个岛时仍在主控上跑。`BorrowClass` 的编译期计算不再需要。
 - 第 5 步：**部分**。标签（10.3）和战利品表 / 谓词 / 物品修饰器（`mc_bamboo_loot::overlay`，原文覆盖层，
-  `LootTable::from_name`、按名字引用的条件 / 函数先查它）已做；配方、进度没做，`execute if predicate <名字>` 和
-  `/item modify <名字>` 的名字解析没接。
+  `LootTable::from_name`、按名字引用的条件 / 函数先查它）已做；配方、进度没做。`execute if predicate <名字>` 和
+  `/item modify <名字>` 按执行时世界那一代解析名字。
 - 第 6 步：分配计数测试见 README；`/execute` 可挂起和名字的代数缓存没做。
 - 对拍：第 8 节的函数进程内对拍（官方 `ServerFunctionLibrary` 跑同一组函数）没做；`level.dat` 的 `DataPacks`
   和各份 saved data 有 `saved-data` 官方 codec 对拍（含 `scheduled_events.dat` 双向，见第 3 步），函数部分仍只有单元测试。

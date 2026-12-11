@@ -83,9 +83,10 @@ Context {
   `areEntitiesLoaded`）。
 - `if/unless predicate`：内联 SNBT 条件由 `command/predicate_view.rs` 转成 JSON 交给
   `mc-bamboo-loot::LootCondition`，上下文是官方的 `COMMAND` 参数集（`ORIGIN` = 来源位置，
-  `THIS_ENTITY` = 来源实体），随机源是岛的世界随机源。按名字引用在解析期报
-  `argument.resource_or_id.no_such_element`（没有数据包谓词）。
-- `if/unless function`：Bamboo 没有函数，照官方「不存在」的错误报。
+  `THIS_ENTITY` = 来源实体），随机源是岛的世界随机源。按名字引用查执行时世界那一代的
+  `predicate` 注册表（`predicate_view::test_named`），找不到报 `argument.resource_or_id.no_such_element`。
+- `if/unless function`：对每个来源把数据包函数就地跑完，按返回值留下或丢掉这个来源；函数不存在或标签为空时
+  这条链到此为止（见 README「数据包和函数」）。
 - `if/unless stopwatch`：按官方 `ExecuteCommand.checkStopwatch` 读岛上全局快照里的秒表
   （`command/stopwatch.rs`），不存在报 `commands.stopwatch.does_not_exist`，否则按真实时间算秒数，
   过 `MinMaxBounds.Doubles.matches`。
@@ -249,8 +250,8 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
   `structures`（名字）从已交付区块的结构引用和起点查逐件包围盒，未交付起点不会同步读取；
   营火烟雾、会话内已记录的全部统计（清单见 README 计分板一节）和配方解锁已接，未接统计见该节。
   群系取样跨到未交付邻列时暂不回退到生成器。
-- `/data` 的 `modify ... string|compute` 和 int/float provider 变体：命令树完整注册，
-  执行时明确报 `command.exception`（官方没有「暂不支持」的统一翻译键）。
+- `/data` 的 `modify ... string|compute` 和 int/float provider 变体都可执行：`string` 照官方截取，`compute`
+  在 `default` / `block` / `entity` 上下文里对提供器求一次值（`command/data.rs`）。
 - `if predicate` 接受内联条件和世界当前这一代注册的命名谓词。选择器的 `predicate=` 在候选实体所在世界的这一代查名字，查不到时取反也不命中；条件里引用的其他谓词同样按这一代解析。
 - 选择器的 `nbt=` 可检查玩家的 `SelectedItem` 及载具的乘客树。`advancements=` 支持整条进度和逐判据的布尔值。
 - `if block` 的方块或方块标签可带 SNBT 后缀，比对完整方块实体存档，复合标签只要求指定字段匹配。
