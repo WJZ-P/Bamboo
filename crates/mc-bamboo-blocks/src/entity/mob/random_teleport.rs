@@ -186,17 +186,20 @@ pub(crate) fn consume_teleport(
         let wanted = consume_attempt(me.position, diameter, min_y, logical_height, &mut || {
             random.next_double()
         });
-        if crate::entity::hooks::active(crate::entity::hooks::RIDE)
-            && let Some(v) = me.vehicle
-        {
-            crate::entity::hooks::ride_detached(
-                me,
-                mob.mob_type.entity_type(),
-                me.id,
-                v,
-                false,
-                crate::entity::hooks::RideReason::Other,
-            );
+        if let Some(v) = me.vehicle {
+            if crate::entity::hooks::active(crate::entity::hooks::RIDE) {
+                crate::entity::hooks::ride_detached(
+                    me,
+                    mob.mob_type.entity_type(),
+                    me.id,
+                    v,
+                    false,
+                    crate::entity::hooks::RideReason::Other,
+                );
+            }
+            // 载具那一侧的名单和 `ENTITY_DISMOUNT` 落地时补上。
+            // The vehicle side and `ENTITY_DISMOUNT` follow when the command lands.
+            ctx.emit(Command::LeaveVehicle { vehicle: v }, me);
         }
         crate::entity::riding::dismount(me, None);
         let old = me.position;

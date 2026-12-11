@@ -2662,3 +2662,81 @@ fn a_vehicle_dying_under_a_rider_posts_the_riders_dismount_in_both_drivers() {
         assert_eq!(dismounts(&mut level), expected, "threads {threads}");
     }
 }
+
+/// 船上的狐狸吃下紫颂果，在自己的 tick 里 `stopRiding` 后随机传送：`rideTick` 末尾的
+/// `isPassenger()` 为假，不再按船定位；船的名单落地时摘掉它。两个驱动结果一样。
+///
+/// A fox in a boat eats a chorus fruit, stops riding in its own tick and teleports: the
+/// trailing `isPassenger()` of `rideTick` is false, so it is not positioned at the boat, and
+/// the boat's list drops it when the command lands. Both drivers agree.
+#[test]
+fn a_rider_teleporting_off_in_its_tick_is_not_pulled_back() {
+    use crate::entity::mob::MobType;
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+
+    fn setup(level: &mut TestLevel) -> (i32, i32) {
+        for x in -12..=12 {
+            for z in -12..=12 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let at = Vec3::new(0.5, 65.0, 0.5);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            at,
+        ));
+        let fox = world.spawn_entity(Entity::by_mob_type(MobType::Fox, at));
+        world.with_entity_mut(fox, &mut |entity| {
+            entity.on_ground = true;
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.fox.ticks_since_eaten = 600;
+                mob.equipment.set(
+                    EquipmentSlot::MainHand,
+                    ItemStack::new(mc_bamboo_data::items::CHORUS_FRUIT, 1),
+                );
+            }
+        });
+        assert!(world.start_riding(fox, boat));
+        (boat, fox)
+    }
+    fn outcome(level: &mut TestLevel, boat: i32, fox: i32) -> (Vec<i32>, Option<i32>, Vec3) {
+        let mut ticks = BlockTicks::new();
+        let world = World::new(level, &mut ticks);
+        let passengers = world.entity(boat).expect("船").passengers.to_vec();
+        let fox = world.entity(fox).expect("狐狸");
+        (passengers, fox.vehicle, fox.position)
+    }
+
+    let mut ticks = BlockTicks::new();
+    let mut precise = TestLevel::new();
+    let (boat, fox) = setup(&mut precise);
+    World::new(&mut precise, &mut ticks).tick_entities();
+    let expected = outcome(&mut precise, boat, fox);
+    assert!(expected.0.is_empty(), "{expected:?}");
+    assert_eq!(expected.1, None);
+    let boat_at = World::new(&mut precise, &mut ticks)
+        .entity(boat)
+        .expect("船")
+        .position;
+    assert_ne!(expected.2, boat_at, "传送走了");
+
+    for threads in [1, 2] {
+        let executor = WorkerPool::new("chorus", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&flat_blocks(), &mut world, &executor);
+        }
+        assert_eq!(
+            outcome(&mut level, boat, fox),
+            expected,
+            "threads {threads}"
+        );
+    }
+}

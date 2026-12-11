@@ -286,6 +286,7 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
             }
             region.entities.with_mut(uid, |entity| {
                 entity.vehicle = Some(vehicle);
+                mc_bamboo_blocks::entity::mob::shulker::on_start_riding(entity);
             });
             region.entities.with_mut(vehicle, |entity| {
                 mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, false)

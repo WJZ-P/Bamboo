@@ -1579,6 +1579,15 @@ pub enum Command {
     /// The mob (me) gets off: `LivingEntity.stopRiding()`, landing at the vehicle's
     /// `getDismountLocationForPassenger`.
     MobStopRiding,
+    /// 生物（me）在自己的 tick 里已经断开了自己这一侧（`unRide` 后马上换位置的瞬移）：
+    /// 落地时只从载具的乘客名单里摘掉，并在载具位置发 `ENTITY_DISMOUNT`，不再挪位置。
+    ///
+    /// The mob (me) already let go of its own side in its tick (a teleport right after
+    /// `unRide`): drop it from the vehicle's passenger list and post `ENTITY_DISMOUNT` at the
+    /// vehicle, without moving the mob.
+    LeaveVehicle {
+        vehicle: EntityUid,
+    },
     /// `ShoulderRidingEntity.setEntityOnShoulder`：这只鹦鹉（me）落到玩家肩上。
     /// 落地时把整只鹦鹉序列化成 NBT 交给游戏层，随后把鹦鹉从世界移除。
     ///
@@ -3228,9 +3237,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::MobStopRiding => world.mob_stop_riding(me),
+        Command::LeaveVehicle { vehicle } => world.leave_vehicle(me, vehicle),
         Command::BoardBoat { passenger, vehicle } => {
             world.with_entity_mut(passenger, &mut |rider| {
                 rider.vehicle = Some(vehicle);
+                super::mob::shulker::on_start_riding(rider);
             });
             world.finish_vehicle_pickup(me.position, passenger, vehicle);
         }

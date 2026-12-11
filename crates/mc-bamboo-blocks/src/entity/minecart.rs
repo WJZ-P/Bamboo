@@ -1345,6 +1345,7 @@ fn collide_with_entity(
                     return false;
                 }
                 other.vehicle = Some(me.id);
+                super::mob::shulker::on_start_riding(other);
                 super::riding::add_passenger(&mut me.passengers, other.id, false);
                 return true;
             }

@@ -617,6 +617,19 @@ fn set_attach_face(me: &mut Entity, mob: &mut Mob, face: Direction) {
     sync_box(me, mob);
 }
 
+/// `Shulker.startRiding`：上船 / 矿车前先 `setAttachFace(DOWN)`，船上的潜影贝贴着下面。
+/// 别的实体什么都不做。
+///
+/// `Shulker.startRiding`: `setAttachFace(DOWN)` before boarding, so a shulker in a boat or
+/// minecart sits on its bottom face. Other entities are left alone.
+pub fn on_start_riding(entity: &mut Entity) {
+    entity.with_mob(|me, mob| {
+        if mob.mob_type == MobType::Shulker {
+            set_attach_face(me, mob, Direction::Down);
+        }
+    });
+}
+
 /// `Shulker.updatePeekAmount`：朝原始值的 1% 每刻走 0.05，变了返回真。
 ///
 /// `Shulker.updatePeekAmount`: step 0.05 per tick towards 1% of the raw value;
@@ -1085,19 +1098,23 @@ pub(crate) fn teleport_somewhere(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             }
             face
         };
-        // `unRide()`：骑着东西的潜影贝很少见，这里只断开自己这一侧。
-        // `unRide()`: a riding shulker is rare; only its own side is cleared here.
-        if crate::entity::hooks::active(crate::entity::hooks::RIDE)
-            && let Some(v) = me.vehicle
-        {
-            crate::entity::hooks::ride_detached(
-                me,
-                mob.mob_type.entity_type(),
-                me.id,
-                v,
-                false,
-                crate::entity::hooks::RideReason::Other,
-            );
+        // `unRide()` → `stopRiding()`：自己这一侧当场断开（之后的 `setPos` 照不骑时钉回
+        // 方块中心），载具那一侧的名单和 `ENTITY_DISMOUNT` 交给 [`Command::LeaveVehicle`]。
+        // `unRide()` → `stopRiding()`: this side lets go at once (the `setPos` below then snaps
+        // to the block centre as for a non-rider); [`Command::LeaveVehicle`] drops it from the
+        // vehicle's list and posts `ENTITY_DISMOUNT`.
+        if let Some(v) = me.vehicle {
+            if crate::entity::hooks::active(crate::entity::hooks::RIDE) {
+                crate::entity::hooks::ride_detached(
+                    me,
+                    mob.mob_type.entity_type(),
+                    me.id,
+                    v,
+                    false,
+                    crate::entity::hooks::RideReason::Other,
+                );
+            }
+            ctx.emit(Command::LeaveVehicle { vehicle: v }, me);
         }
         crate::entity::riding::dismount(me, None);
         set_attach_face(me, mob, face);
@@ -1799,6 +1816,65 @@ mod tests {
         let ctx = PreciseCtx::new(&mut world, boat);
         let met = boat_movement_colliders(&boat_entity, &ctx, Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(met, vec![beside_box]);
+    }
+
+    /// `Shulker.startRiding` 先 `setAttachFace(DOWN)`：贴在墙上的潜影贝上船后贴面换成下面。
+    /// 骑着船瞬移时 `unRide()` 两边一起断开：船的乘客名单里没有它了，载具位置发
+    /// `ENTITY_DISMOUNT`，位置照不骑时钉在方块中心，不会被船拉回去。
+    ///
+    /// `Shulker.startRiding` calls `setAttachFace(DOWN)` first: a wall-attached shulker boarding
+    /// a boat ends up on its bottom face. A teleport while riding runs `unRide()` on both sides:
+    /// the boat's list loses it, `ENTITY_DISMOUNT` is posted at the vehicle and the position is
+    /// snapped to a block centre as for a non-rider, not pulled back by the boat.
+    #[test]
+    fn a_shulker_boards_on_its_bottom_face_and_teleports_off_the_boat() {
+        use crate::{BlockState, BlockTicks, World, level::LevelEntities, testing::TestLevel};
+
+        let mut level = TestLevel::new();
+        for x in -12..=12 {
+            for z in -12..=12 {
+                level.set(
+                    BlockPos::new(x, 63, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        let mut shulker_entity = Entity::by_mob_type(MobType::Shulker, Vec3::new(0.5, 64.0, 0.5));
+        shulker_entity.with_mob(|me, mob| set_attach_face(me, mob, Direction::North));
+        let shulker = world.spawn_entity(shulker_entity);
+        assert!(world.start_riding(shulker, boat));
+        let face = world
+            .entity(shulker)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.shulker.attach_face));
+        assert_eq!(face, Some(Direction::Down));
+        drop(world);
+        let _ = level.take_game_event_log();
+        let mut me = level.take_entity(shulker).expect("shulker");
+        let mut world = World::new(&mut level, &mut ticks);
+        let moved = {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, shulker);
+            me.with_mob(|me, mob| teleport_somewhere(me, mob, &mut ctx))
+        };
+        assert_eq!(moved, Some(true));
+        assert_eq!(me.vehicle, None);
+        assert_eq!(snap(me.position), me.position);
+        let passengers = world.entity(boat).expect("boat").passengers.to_vec();
+        assert!(!passengers.contains(&shulker), "{passengers:?}");
+        drop(world);
+        let events: Vec<_> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, _)| event)
+            .filter(|event| matches!(event, GameEvent::EntityDismount | GameEvent::Teleport))
+            .collect();
+        assert_eq!(events, [GameEvent::EntityDismount, GameEvent::Teleport]);
     }
 
     /// `setPos` 把任意坐标钉到方块中心，竖直方向四舍五入。

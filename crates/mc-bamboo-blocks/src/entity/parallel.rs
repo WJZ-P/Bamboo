@@ -1366,8 +1366,23 @@ fn run_single_entity(
         .row_at(shared.rows[index])
         .expect("indexed row is live")
         .public;
-    let mut me = Entity::from_public_ref_and_state(public, state);
-    let uid = shared.uids[index];
+    let me = Entity::from_public_ref_and_state(public, state);
+    tick_root(me, shared.uids[index], plan, shared, blocks, result);
+}
+
+/// 根实体的一刻（[`run_single_entity`] 的主体）：也给在载具那棵树里自己下车、`forEach`
+/// 还没走到的乘客补第二刻用。
+///
+/// One tick of a root entity (the body of [`run_single_entity`]); also the second tick of a
+/// passenger that got off within its vehicle's tree before `forEach` reached it.
+fn tick_root(
+    mut me: Entity,
+    uid: EntityUid,
+    plan: ThrottlePlan,
+    shared: &Shared<'_>,
+    blocks: &dyn BlockView,
+    result: &mut RowResult,
+) {
     let chunk = ChunkPos::containing(me.position.x, me.position.z);
     // 名单在刻初拍下，已经离场却还没离表的行也在里面。官方 `ServerLevel.tick` 交给
     // `entityTickList.forEach` 的回调第一句就是 `if (entity.isRemoved()) return;`：
@@ -1795,6 +1810,14 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             }
             if !is_root {
                 me.fall_distance = 0.0;
+                // 乘客自己的 tick 里已经下来了（瞬移前的 `unRide`）：`rideTick` 末尾的
+                // `isPassenger()` 为假，不再定位；和精确驱动一样也不补消失检查。
+                // The passenger got off in its own tick (an `unRide` before a teleport):
+                // `rideTick`'s trailing `isPassenger()` is false, so it is not positioned;
+                // like the precise driver, no despawn check follows either.
+                if me.vehicle.is_none() {
+                    return true;
+                }
                 if let Some(vehicle_slot) = vehicle_slot {
                     let Some(vehicle_entity) = tree[vehicle_slot].result.entity.as_ref() else {
                         return false;
@@ -1829,6 +1852,7 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             continue;
         }
         if !is_root
+            && me.vehicle.is_some()
             && let Some(slot) = vehicle_slot
             && let Some(vehicle) = tree[slot].result.entity.as_ref()
         {
@@ -1836,6 +1860,31 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
         }
         tree[within].result.removed = me.removed;
         tree[within].result.entity = Some(me);
+    }
+    // 官方 `entityTickList.forEach` 按名单顺序走：uid 排在根后面的乘客这时还没轮到，如果
+    // 它在这棵树里已经下来了（瞬移前的 `unRide`），轮到它时不再是乘客，`tickNonPassenger`
+    // 让它再作为根跑一刻。很少见，常用路径只多一次比较。
+    // Vanilla's `entityTickList.forEach` goes in list order: a passenger listed after the
+    // root has not been visited yet, and if it got off within this tree (an `unRide` before
+    // a teleport), it is no passenger when visited, so `tickNonPassenger` ticks it again as a
+    // root. Rare; the common path only gains a comparison.
+    let Some(root_uid) = tree.first().map(|row| shared.uids[row.index]) else {
+        return;
+    };
+    for row in tree.iter_mut().skip(1) {
+        let uid = shared.uids[row.index];
+        let detached = row
+            .result
+            .entity
+            .as_ref()
+            .is_some_and(|me| !me.removed && me.vehicle.is_none());
+        if root_frozen || !detached || uid < root_uid {
+            continue;
+        }
+        let Some(me) = row.result.entity.take() else {
+            continue;
+        };
+        tick_root(me, uid, row.plan, shared, blocks, &mut row.result);
     }
 }
 

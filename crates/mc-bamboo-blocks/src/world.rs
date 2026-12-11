@@ -3498,6 +3498,7 @@ impl<'a> World<'a> {
     fn link_riding(&mut self, passenger: EntityUid, vehicle: EntityUid) {
         self.level.with_entity_mut(passenger, &mut |entity| {
             entity.vehicle = Some(vehicle);
+            super::entity::mob::shulker::on_start_riding(entity);
         });
         self.level.with_entity_mut(vehicle, &mut |entity| {
             super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
@@ -3653,6 +3654,23 @@ impl<'a> World<'a> {
     /// the default box top otherwise).
     pub(crate) fn mob_stop_riding(&mut self, me: &mut crate::entity::Entity) {
         self.stop_riding_with_reason(me, RideReason::Voluntary);
+    }
+
+    /// [`crate::entity::ctx::Command::LeaveVehicle`]：乘客自己这一侧已经断开，载具名单里还有它
+    /// 时摘掉，并照 `Entity.removeVehicle` 在载具位置发 `ENTITY_DISMOUNT`。
+    ///
+    /// [`crate::entity::ctx::Command::LeaveVehicle`]: the rider already let go; drop it from
+    /// the vehicle's list if still there and post `ENTITY_DISMOUNT` at the vehicle as
+    /// `Entity.removeVehicle` does.
+    pub(crate) fn leave_vehicle(&mut self, me: &crate::entity::Entity, vehicle: EntityUid) {
+        let mut listed = false;
+        self.level.with_entity_mut(vehicle, &mut |entity| {
+            listed = entity.passengers.contains(&me.id);
+            entity.passengers.remove_uid(me.id);
+        });
+        if listed {
+            self.rider_dismount_event(me.id, vehicle, dampens_vibrations(me));
+        }
     }
 
     /// 按实际解绑原因执行下车。 / Dismount with the cause of the relationship change.
