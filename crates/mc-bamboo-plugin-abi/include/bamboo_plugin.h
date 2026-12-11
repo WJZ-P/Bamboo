@@ -1129,6 +1129,54 @@ typedef struct BambooInventoryMoveItem {
     int32_t count;
     uint8_t source_initiated;
 } BambooInventoryMoveItem;
+#define BAMBOO_NOTE_PLAY ((uint16_t)76)
+typedef struct BambooNotePlay {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t instrument;
+    uint8_t note;
+} BambooNotePlay;
+#define BAMBOO_BELL_RING ((uint16_t)77)
+typedef struct BambooBellRing {
+    BambooEventHeader header;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t direction;
+} BambooBellRing;
+#define BAMBOO_BLOCK_RECEIVE_GAME_EVENT ((uint16_t)78)
+typedef struct BambooBlockReceiveGameEvent {
+    BambooEventHeader header;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    double x;
+    double y;
+    double z;
+    uint8_t game_event;
+} BambooBlockReceiveGameEvent;
+#define BAMBOO_BLOCK_EXP ((uint16_t)79)
+typedef struct BambooBlockExp {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle state;
+    int32_t experience;
+} BambooBlockExp;
+#define BAMBOO_PORTAL_CREATE ((uint16_t)80)
+typedef struct BambooPortalCreate {
+    BambooEventHeader header;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooBlockPos min;
+    BambooBlockPos max;
+    uint8_t reason;
+} BambooPortalCreate;
+#define BAMBOO_PORTAL_FIRE ((uint8_t)0)
+#define BAMBOO_PORTAL_NETHER_PAIR ((uint8_t)1)
+#define BAMBOO_PORTAL_END_PLATFORM ((uint8_t)2)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

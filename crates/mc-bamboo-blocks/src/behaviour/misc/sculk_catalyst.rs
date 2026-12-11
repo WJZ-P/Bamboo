@@ -427,6 +427,11 @@ impl BlockEntity for SculkCatalystEntity {
         let Some(uid) = delivery.source_entity else {
             return false;
         };
+        // 世界方块事件拒绝时这次死亡不算：经验不吸走，也不开花。
+        // A vetoed receipt ignores this death: no experience is taken and nothing blooms.
+        if world.vetoes_game_event(Some(uid), self.pos, GameEvent::EntityDie, delivery.source) {
+            return false;
+        }
         // 0) 调用方直接把从实体表取出的活体传进来（`Command::GameEvent` 的死亡路径）：
         // 直接按官方 `CatalystListener.handleGameEvent` 顺序读经验、置 `skipDropExperience`、开花。
         //

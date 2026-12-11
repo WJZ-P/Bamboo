@@ -2124,6 +2124,97 @@ macro_rules! records {
                 /// 来源发起（漏斗送出、投掷器）为 1，目标吸取为 0 / One when the source pushes, zero when the destination pulls.
                 source_initiated: u8,
             });
+        number!(/// 音符盒奏响前 / Note block about to play.
+            NOTE_PLAY: u16 = 76);
+        record!(/// 音符盒被敲、被右键或收到红石信号、排下奏响的方块事件之前（Paper 的 NotePlayEvent） / Before a note block queues its play event from a hit, a use or redstone.
+            NotePlay {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 敲或右键的玩家，红石为零 / Player who hit or used it; zero for redstone.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 音符盒 / Note block cell.
+                pos: BlockPos,
+                /// 乐器，按官方 NoteBlockInstrument 的顺序从零编号 / Instrument, numbered in vanilla NoteBlockInstrument order.
+                instrument: u8,
+                /// 音高 0–24 / Note 0–24.
+                note: u8,
+            });
+        number!(/// 钟被敲响前 / Bell about to ring.
+            BELL_RING: u16 = 77);
+        record!(/// 钟被玩家、弹射物、村民、红石或爆炸敲响之前（Paper 的 BellRingEvent） / Before a bell rings from a player, a projectile, a villager, redstone or an explosion.
+            BellRing {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 敲钟的实体、玩家或弹射物，红石和爆炸为零 / Ringing entity, player or projectile; zero for redstone and explosions.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 钟 / Bell cell.
+                pos: BlockPos,
+                /// 敲击方向（Direction 编号），没给方向时是钟的朝向 / Hit direction id, the bell's facing when none is given.
+                direction: u8,
+            });
+        number!(/// 方块收到游戏事件前 / Block about to accept a game event.
+            BLOCK_RECEIVE_GAME_EVENT: u16 = 78);
+        record!(/// 幽匿感测体、校频幽匿感测体、幽匿尖啸体收下一次振动，或幽匿催发体收下一次死亡之前（Paper 的 BlockReceiveGameEvent 的子集） / Before a sculk sensor, calibrated sensor or shrieker accepts a vibration, or a catalyst accepts a death.
+            BlockReceiveGameEvent {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 振动或死亡的来源实体或玩家，没有时为零 / Source entity or player of the event; zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 收事件的方块 / Receiving block cell.
+                pos: BlockPos,
+                /// 事件源 X / Event source X.
+                x: f64,
+                /// 事件源 Y / Event source Y.
+                y: f64,
+                /// 事件源 Z / Event source Z.
+                z: f64,
+                /// 游戏事件注册表编号 / Game event registry id.
+                game_event: u8,
+            });
+        number!(/// 方块掉经验前 / Block about to drop experience.
+            BLOCK_EXP: u16 = 79);
+        record!(/// 矿石、幽匿方块或刷怪笼被破坏、算出要掉的经验之后、生成经验球之前；经验值用 event_amount 读写，不可取消（Paper 的 BlockExpEvent） / After a broken ore, sculk block or spawner computes its experience and before orbs spawn; amount via event_amount, not cancellable.
+            BlockExp {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被破坏的格 / Broken cell.
+                pos: BlockPos,
+                /// 被破坏的方块 / Broken block state.
+                state: Handle,
+                /// 官方算出的经验 / Vanilla experience.
+                experience: i32,
+            });
+        number!(/// 传送门或末地平台生成前 / Portal or end platform about to be built.
+            PORTAL_CREATE: u16 = 80);
+        record!(/// 火点着黑曜石框架生成下界传送门、实体穿过下界传送门时在对面建门，或玩家进末地时补黑曜石平台之前（Paper 的 PortalCreateEvent） / Before fire lights a nether portal, a paired portal is built for a traveller, or the end platform is placed.
+            PortalCreate {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 造成生成的实体或玩家，不知道时为零 / Entity or player causing it; zero when unknown.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 要写的格的最小角 / Minimum corner of the cells to write.
+                min: BlockPos,
+                /// 要写的格的最大角（含） / Maximum corner, inclusive.
+                max: BlockPos,
+                /// PORTAL_* 原因 / PORTAL_* reason.
+                reason: u8,
+            });
+        number!(/// 传送门生成原因：火点着框架 / Portal reason: fire lit a frame.
+            PORTAL_FIRE: u8 = 0);
+        number!(/// 传送门生成原因：对面建门 / Portal reason: paired portal for a traveller.
+            PORTAL_NETHER_PAIR: u8 = 1);
+        number!(/// 传送门生成原因：末地平台 / Portal reason: end platform.
+            PORTAL_END_PLATFORM: u8 = 2);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

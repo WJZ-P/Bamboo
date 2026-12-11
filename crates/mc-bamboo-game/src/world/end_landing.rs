@@ -388,14 +388,26 @@ impl World {
         let effects = {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            // 世界方块事件拒绝时不补平台，玩家照样传过去（Paper 同样）。
+            // A vetoed platform is skipped; the player still travels, as in Paper.
+            let refused = world.vetoes_portal(
+                None,
+                origin.offset(-2, -1, -2),
+                origin.offset(2, 2, 2),
+                mc_bamboo_blocks::block_hooks::PortalReason::EndPlatform,
+            );
             #[cfg(test)]
-            if !crate::dimension_change::broken(
-                crate::dimension_change::TransitBreak::EndSkipsPlatform,
-            ) {
+            if !refused
+                && !crate::dimension_change::broken(
+                    crate::dimension_change::TransitBreak::EndSkipsPlatform,
+                )
+            {
                 create_end_platform(&mut world, origin, true);
             }
             #[cfg(not(test))]
-            create_end_platform(&mut world, origin, true);
+            if !refused {
+                create_end_platform(&mut world, origin, true);
+            }
             world.into_effects()
         };
         crate::interaction::send_effects(region, None, &effects);

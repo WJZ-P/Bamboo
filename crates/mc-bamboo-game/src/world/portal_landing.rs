@@ -627,9 +627,15 @@ impl World {
                         }
                     }
                 }
-                let Some(rect) = self.build_portal(home, trip.target, trip.entry_axis) else {
-                    error!("Unable to create a portal, likely target out of worldborder");
-                    return PortalExit::Fail;
+                let rect = match self.build_portal(home, trip.target, trip.entry_axis) {
+                    Ok(rect) => rect,
+                    // 世界方块事件拒绝建门：这次不传送，和 Paper 一样。
+                    // A vetoed portal cancels this trip, as in Paper.
+                    Err(true) => return PortalExit::Fail,
+                    Err(false) => {
+                        error!("Unable to create a portal, likely target out of worldborder");
+                        return PortalExit::Fail;
+                    }
                 };
                 let exit_axis = state_in(self, home, rect.min_corner)
                     .try_get(HORIZONTAL_AXIS)
@@ -672,20 +678,41 @@ impl World {
         PortalExit::Ready { island, pos, yaw }
     }
 
-    /// `PortalForcer.createPortal`，在岛 `island` 上照顺序写方块。
+    /// `PortalForcer.createPortal`，在岛 `island` 上照顺序写方块。建不了时 `Err(false)`，
+    /// 世界方块事件拒绝时 `Err(true)`。
     ///
-    /// `PortalForcer.createPortal`, writing the cells in order on `island`.
+    /// `PortalForcer.createPortal`, writing the cells in order on `island`. `Err(false)` when
+    /// no portal fits, `Err(true)` when a world block listener refuses it.
     fn build_portal(
         &mut self,
         island: RegionId,
         target: BlockPos,
         axis: Axis,
-    ) -> Option<FoundRectangle> {
-        let region = &mut self.islands.get_mut(island)?.region;
+    ) -> Result<FoundRectangle, bool> {
+        let region = &mut self.islands.get_mut(island).ok_or(false)?.region;
         let (rect, effects) = {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-            let (writes, rect) = portal_travel::create_portal(&world, target, axis)?;
+            let (writes, rect) = portal_travel::create_portal(&world, target, axis).ok_or(false)?;
+            if let Some(first) = writes.first() {
+                let (mut min, mut max) = (first.pos, first.pos);
+                for write in &writes {
+                    min = BlockPos::new(
+                        min.x.min(write.pos.x),
+                        min.y.min(write.pos.y),
+                        min.z.min(write.pos.z),
+                    );
+                    max = BlockPos::new(
+                        max.x.max(write.pos.x),
+                        max.y.max(write.pos.y),
+                        max.z.max(write.pos.z),
+                    );
+                }
+                let reason = mc_bamboo_blocks::block_hooks::PortalReason::NetherPair;
+                if world.vetoes_portal(None, min, max, reason) {
+                    return Err(true);
+                }
+            }
             for write in writes {
                 if write.update {
                     world.set_block_and_update(write.pos, write.state);
@@ -696,6 +723,6 @@ impl World {
             (rect, world.into_effects())
         };
         crate::interaction::send_effects(region, None, &effects);
-        Some(rect)
+        Ok(rect)
     }
 }

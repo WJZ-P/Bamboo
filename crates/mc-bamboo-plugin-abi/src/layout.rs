@@ -169,3 +169,8 @@ record_layout!(FurnaceBurn; header: EventHeader, dimension: Handle, pos: BlockPo
 record_layout!(BlockCook; header: EventHeader, dimension: Handle, pos: BlockPos, source: i32, result: i32, count: i32, station: u8, slot: u8);
 record_layout!(Brew; header: EventHeader, dimension: Handle, pos: BlockPos, ingredient: i32, fuel: i32);
 record_layout!(InventoryMoveItem; header: EventHeader, dimension: Handle, from: BlockPos, to: BlockPos, from_entity: Handle, to_entity: Handle, item: i32, count: i32, source_initiated: u8);
+record_layout!(NotePlay; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, instrument: u8, note: u8);
+record_layout!(BellRing; header: EventHeader, entity: Handle, dimension: Handle, pos: BlockPos, direction: u8);
+record_layout!(BlockReceiveGameEvent; header: EventHeader, entity: Handle, dimension: Handle, pos: BlockPos, x: f64, y: f64, z: f64, game_event: u8);
+record_layout!(BlockExp; header: EventHeader, dimension: Handle, pos: BlockPos, state: Handle, experience: i32);
+record_layout!(PortalCreate; header: EventHeader, entity: Handle, dimension: Handle, min: BlockPos, max: BlockPos, reason: u8);

@@ -3834,11 +3834,16 @@ impl<'a> World<'a> {
         {
             self.note_access(pos, true);
             let sampled = spec.sample(self.random());
-            let amount = if spec.uses_tool_enchantments() {
+            let mut amount = if spec.uses_tool_enchantments() {
                 self.level.process_block_experience(tool, sampled)
             } else {
                 sampled
             };
+            // 世界方块事件（Paper 的 `BlockExpEvent`）可以改经验值，不能拒绝；改成零就不掉。
+            // Listeners may edit the amount (zero drops none); the event cannot be vetoed.
+            if amount > 0 {
+                self.adjust_experience(pos, state, &mut amount);
+            }
             // `tryDropExperience` 只在值大于 0 时调 `popExperience`；刷怪笼的值至少 15。
             // `popExperience` 再看 `BLOCK_DROPS`。
             //

@@ -66,6 +66,26 @@ impl Behaviour for SnifferEgg {
         // 官方 crack / hatch 音都是音量 0.7、音高 `0.9 + random.nextFloat() * 0.2`。
         // Vanilla crack / hatch sounds are volume 0.7, pitch `0.9 + random.nextFloat() * 0.2`.
         let pitch = 0.9 + world.random().next_float() * 0.2;
+        // 世界方块事件：裂一道是生长，孵出来是消退。拒绝时蛋不变，按放下时的算法重新排计划刻，
+        // 免得蛋永远停在这一阶段。
+        //
+        // A crack is growth and hatching a fade. A veto keeps the egg and reschedules the tick
+        // as placing it does, so the egg does not stall at this stage.
+        let refused = if hatch < MAX_HATCH_LEVEL {
+            world.vetoes_grow(pos, state.with(HATCH, hatch + 1))
+        } else {
+            world.vetoes_fade(pos, BlockState::AIR)
+        };
+        if refused {
+            let hatch_time = if hatch_boost(world, pos) {
+                BOOSTED_HATCH_TIME
+            } else {
+                HATCH_TIME
+            };
+            let delay = hatch_time / HATCH_STAGES + world.random().next_int(RANDOM_EXTRA_DELAY);
+            world.schedule_tick(pos, state.block(), delay);
+            return;
+        }
         if hatch < MAX_HATCH_LEVEL {
             world.play_block_sound(
                 pos,

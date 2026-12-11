@@ -352,6 +352,11 @@ impl BlockEntity for SculkSensorEntity {
         {
             return false;
         }
+        // 世界方块事件拒绝时这次振动不记候选。 / A veto records no candidate.
+        let entity = context.source_entity.or(context.source_player);
+        if world.vetoes_game_event(entity, self.pos, event, source) {
+            return false;
+        }
         self.handle_game_event(event, source, listener_pos, context.source_player, now);
         true
     }

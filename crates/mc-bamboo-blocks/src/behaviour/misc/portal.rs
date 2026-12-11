@@ -166,6 +166,25 @@ impl PortalShape {
         self.is_valid() && self.portal_blocks == self.width * self.height
     }
 
+    /// 要写传送门的格的最小角和最大角（含）。 / Inclusive corners of the portal cells.
+    pub(super) fn bounds(&self) -> (BlockPos, BlockPos) {
+        let far = self
+            .bottom_left
+            .relative_by(Direction::Up, self.height - 1)
+            .relative_by(self.right, self.width - 1);
+        let min = BlockPos::new(
+            self.bottom_left.x.min(far.x),
+            self.bottom_left.y.min(far.y),
+            self.bottom_left.z.min(far.z),
+        );
+        let max = BlockPos::new(
+            self.bottom_left.x.max(far.x),
+            self.bottom_left.y.max(far.y),
+            self.bottom_left.z.max(far.z),
+        );
+        (min, max)
+    }
+
     /// `createPortalBlocks`。
     pub(super) fn create_portal_blocks(&self, world: &mut World) {
         let portal = BlockState(blocks::NETHER_PORTAL).with(HORIZONTAL_AXIS, self.axis);

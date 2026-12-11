@@ -352,6 +352,10 @@ mod structure_tests;
 mod machine_tests;
 
 #[cfg(test)]
+#[path = "plugin/chime_tests.rs"]
+mod chime_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

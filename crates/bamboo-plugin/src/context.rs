@@ -714,6 +714,16 @@ pub enum EventData<'a> {
     Brew(abi::Brew),
     /// 漏斗或投掷器在容器间搬一件物品前 / InventoryMoveItem.
     InventoryMoveItem(abi::InventoryMoveItem),
+    /// 音符盒奏响前 / NotePlay.
+    NotePlay(abi::NotePlay),
+    /// 钟被敲响前 / BellRing.
+    BellRing(abi::BellRing),
+    /// 方块收到游戏事件前 / BlockReceiveGameEvent.
+    BlockReceiveGameEvent(abi::BlockReceiveGameEvent),
+    /// 方块掉经验前；经验值用 [`crate::Api::event_amount`] 读写 / BlockExp.
+    BlockExp(abi::BlockExp),
+    /// 传送门或末地平台生成前 / PortalCreate.
+    PortalCreate(abi::PortalCreate),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1050,6 +1060,23 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             0,
             EventData::InventoryMoveItem(record!(abi::InventoryMoveItem)),
         ),
+        abi::NOTE_PLAY => {
+            let e = record!(abi::NotePlay);
+            (e.player, EventData::NotePlay(e))
+        }
+        abi::BELL_RING => {
+            let e = record!(abi::BellRing);
+            (e.entity, EventData::BellRing(e))
+        }
+        abi::BLOCK_RECEIVE_GAME_EVENT => {
+            let e = record!(abi::BlockReceiveGameEvent);
+            (e.entity, EventData::BlockReceiveGameEvent(e))
+        }
+        abi::BLOCK_EXP => (0, EventData::BlockExp(record!(abi::BlockExp))),
+        abi::PORTAL_CREATE => {
+            let e = record!(abi::PortalCreate);
+            (e.entity, EventData::PortalCreate(e))
+        }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

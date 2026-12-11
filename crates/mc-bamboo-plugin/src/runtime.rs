@@ -638,6 +638,11 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "BlockCook",
     "Brew",
     "InventoryMoveItem",
+    "NotePlay",
+    "BellRing",
+    "BlockReceiveGameEvent",
+    "BlockExp",
+    "PortalCreate",
     "command",
     "suggestion",
     "task",
@@ -1101,7 +1106,12 @@ BlockDispense:BLOCK_DISPENSE,
 FurnaceBurn:FURNACE_BURN,
 BlockCook:BLOCK_COOK,
 Brew:BREW,
-InventoryMoveItem:INVENTORY_MOVE_ITEM);
+InventoryMoveItem:INVENTORY_MOVE_ITEM,
+NotePlay:NOTE_PLAY,
+BellRing:BELL_RING,
+BlockReceiveGameEvent:BLOCK_RECEIVE_GAME_EVENT,
+BlockExp:BLOCK_EXP,
+PortalCreate:PORTAL_CREATE);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

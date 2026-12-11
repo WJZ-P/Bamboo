@@ -62,6 +62,16 @@ pub const COOK: u64 = 1 << 22;
 pub const BREW: u64 = 1 << 23;
 /// 漏斗和投掷器在容器间搬物品。 / Hoppers and droppers moving items between containers.
 pub const MOVE: u64 = 1 << 24;
+/// 音符盒奏响。 / Note blocks playing.
+pub const NOTE: u64 = 1 << 25;
+/// 钟被敲响。 / Bells ringing.
+pub const BELL: u64 = 1 << 26;
+/// 幽匿方块收到游戏事件。 / Sculk blocks accepting game events.
+pub const RECEIVE: u64 = 1 << 27;
+/// 方块掉经验。 / Blocks dropping experience.
+pub const EXP: u64 = 1 << 28;
+/// 传送门和末地平台生成。 / Portals and end platforms being built.
+pub const PORTAL: u64 = 1 << 29;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -128,6 +138,19 @@ pub enum PrimeCause {
     Projectile = 4,
     /// 发射器里的打火石 / Flint and steel in a dispenser.
     Dispenser = 5,
+}
+
+/// 传送门生成的原因，编号和 ABI 的 `PORTAL_*` 一致。
+/// Why a portal is built; values match the ABI's `PORTAL_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PortalReason {
+    /// 火点着框架 / Fire lit a frame.
+    Fire = 0,
+    /// 对面建门 / Paired portal for a traveller.
+    NetherPair = 1,
+    /// 末地平台 / End platform.
+    EndPlatform = 2,
 }
 
 /// 烧东西的方块种类，编号和 ABI 的 `COOK_*` 一致。
@@ -443,6 +466,61 @@ pub enum BlockChange<'a> {
         /// 方块状态 / Block state.
         state: BlockState,
     },
+    /// 音符盒排下奏响的方块事件之前（Paper 的 `NotePlayEvent`）。
+    /// Before a note block queues its play event.
+    NotePlay {
+        /// 敲或右键的玩家，红石为空 / Player, `None` for redstone.
+        player: Option<EntityUid>,
+        /// 音符盒格 / Note block cell.
+        pos: BlockPos,
+        /// 乐器序号 / Instrument ordinal.
+        instrument: u8,
+        /// 音高 / Note.
+        note: u8,
+    },
+    /// 钟被敲响之前（Paper 的 `BellRingEvent`）。 / Before a bell rings.
+    BellRing {
+        /// 敲钟的实体 / Ringing entity.
+        entity: Option<EntityUid>,
+        /// 钟格 / Bell cell.
+        pos: BlockPos,
+        /// 敲击方向 / Hit direction.
+        direction: Direction,
+    },
+    /// 幽匿方块收下一个游戏事件之前（Paper 的 `BlockReceiveGameEvent` 的子集）。
+    /// Before a sculk block accepts a game event.
+    GameEvent {
+        /// 事件来源实体或玩家 / Source entity or player.
+        entity: Option<EntityUid>,
+        /// 收事件的方块 / Receiving block.
+        pos: BlockPos,
+        /// 游戏事件 / Game event.
+        event: crate::game_event::GameEvent,
+        /// 事件源坐标 / Event source position.
+        source: mc_bamboo_core::Vec3,
+    },
+    /// 方块掉经验之前，可以改经验值（Paper 的 `BlockExpEvent`），不能拒绝。
+    /// Before a block drops experience; the amount may be edited, never vetoed.
+    Exp {
+        /// 被破坏的格 / Broken cell.
+        pos: BlockPos,
+        /// 被破坏的方块 / Broken block.
+        state: BlockState,
+        /// 经验值 / Experience.
+        experience: &'a mut i32,
+    },
+    /// 传送门或末地平台生成之前（Paper 的 `PortalCreateEvent`）。
+    /// Before a portal or the end platform is built.
+    Portal {
+        /// 造成生成的实体 / Causing entity.
+        entity: Option<EntityUid>,
+        /// 最小角 / Minimum corner.
+        min: BlockPos,
+        /// 最大角（含） / Maximum corner, inclusive.
+        max: BlockPos,
+        /// 原因 / Reason.
+        reason: PortalReason,
+    },
 }
 
 impl BlockChange<'_> {
@@ -474,6 +552,11 @@ impl BlockChange<'_> {
             Self::Cook { .. } => COOK,
             Self::Brew { .. } => BREW,
             Self::Move(_) => MOVE,
+            Self::NotePlay { .. } => NOTE,
+            Self::BellRing { .. } => BELL,
+            Self::GameEvent { .. } => RECEIVE,
+            Self::Exp { .. } => EXP,
+            Self::Portal { .. } => PORTAL,
         }
     }
 
@@ -502,7 +585,12 @@ impl BlockChange<'_> {
             | Self::Dispense { pos, .. }
             | Self::FurnaceBurn { pos, .. }
             | Self::Cook { pos, .. }
-            | Self::Brew { pos, .. } => *pos,
+            | Self::Brew { pos, .. }
+            | Self::NotePlay { pos, .. }
+            | Self::BellRing { pos, .. }
+            | Self::GameEvent { pos, .. }
+            | Self::Exp { pos, .. } => *pos,
+            Self::Portal { min, .. } => *min,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
         }
@@ -510,6 +598,93 @@ impl BlockChange<'_> {
 }
 
 impl crate::world::World<'_> {
+    /// 音符盒奏响之前问监听方，返回真表示拒绝。 / Ask before a note plays; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_note(
+        &self,
+        player: Option<EntityUid>,
+        pos: BlockPos,
+        instrument: u8,
+        note: u8,
+    ) -> bool {
+        self.watches(NOTE)
+            && self.vetoes(BlockChange::NotePlay {
+                player,
+                pos,
+                instrument,
+                note,
+            })
+    }
+
+    /// 钟被敲响之前问监听方，返回真表示拒绝。 / Ask before a bell rings; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_bell(
+        &self,
+        entity: Option<EntityUid>,
+        pos: BlockPos,
+        direction: Direction,
+    ) -> bool {
+        self.watches(BELL)
+            && self.vetoes(BlockChange::BellRing {
+                entity,
+                pos,
+                direction,
+            })
+    }
+
+    /// 幽匿方块收下游戏事件之前问监听方，返回真表示拒绝。
+    /// Ask before a sculk block accepts a game event; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_game_event(
+        &self,
+        entity: Option<EntityUid>,
+        pos: BlockPos,
+        event: crate::game_event::GameEvent,
+        source: mc_bamboo_core::Vec3,
+    ) -> bool {
+        self.watches(RECEIVE)
+            && self.vetoes(BlockChange::GameEvent {
+                entity,
+                pos,
+                event,
+                source,
+            })
+    }
+
+    /// 方块掉经验之前让监听方改经验值。这个事件不能拒绝。
+    /// Let listeners edit a block's experience drop; this event cannot be vetoed.
+    #[inline]
+    pub(crate) fn adjust_experience(&self, pos: BlockPos, state: BlockState, experience: &mut i32) {
+        if self.watches(EXP) {
+            let _ = self.vetoes(BlockChange::Exp {
+                pos,
+                state,
+                experience,
+            });
+        }
+    }
+
+    /// 传送门或末地平台生成之前问监听方，返回真表示拒绝。游戏层建对面的门和末地平台时也用。
+    ///
+    /// Ask before a portal or the end platform is built; true vetoes. The game layer uses it
+    /// for paired portals and the end platform.
+    #[inline]
+    pub fn vetoes_portal(
+        &self,
+        entity: Option<EntityUid>,
+        min: BlockPos,
+        max: BlockPos,
+        reason: PortalReason,
+    ) -> bool {
+        self.watches(PORTAL)
+            && self.vetoes(BlockChange::Portal {
+                entity,
+                min,
+                max,
+                reason,
+            })
+    }
+
     /// 蔓延以外的点火之前问监听方，返回真表示拒绝。 / Ask before an ignition; true vetoes.
     #[inline]
     pub(crate) fn vetoes_ignition(
@@ -874,7 +1049,8 @@ mod tests {
         seen: Mutex<Vec<u64>>,
         actors: Mutex<Vec<EntityUid>>,
         keep: Option<usize>,
-        /// 有值时熔炉燃料事件不拒绝，只把燃烧刻数改成它。 / Rewrites burn ticks instead of vetoing.
+        /// 有值时熔炉燃料事件不拒绝，只把燃烧刻数改成它；方块经验事件也改成它。
+        /// Rewrites burn ticks instead of vetoing, and block experience alike.
         burn: Option<i32>,
     }
     impl BlockHooks for Veto {
@@ -913,6 +1089,12 @@ mod tests {
                 (BlockChange::FurnaceBurn { burn_time, .. }, _) if self.burn.is_some() => {
                     *burn_time = self.burn.unwrap_or(0);
                     false
+                }
+                (BlockChange::Exp { experience, .. }, _) => {
+                    if let Some(amount) = self.burn {
+                        *experience = amount;
+                    }
+                    true
                 }
                 _ => true,
             }
@@ -2062,5 +2244,236 @@ mod tests {
         };
         assert_eq!(hopper(0), (1, 8, vec![]));
         assert_eq!(hopper(MOVE), (0, 8, vec![MOVE]));
+    }
+
+    /// 音符盒和钟：没人听时一个排下奏响、一个出声；拒绝时都没有动静，音符盒照样调高一格。
+    /// A note block and a bell: unheard they play and ring; refused both stay silent, while the
+    /// note block still steps its note.
+    #[test]
+    fn refused_notes_and_bells_stay_silent() {
+        use crate::testing::{actor_holding, top_hit, use_item};
+        let note = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::NOTE_BLOCK));
+            let sink = listen(&mut level, bits, None);
+            let _ = use_item(
+                &mut level,
+                &actor_holding(mc_bamboo_data::items::AIR),
+                top_hit(POS),
+            );
+            let stepped = level.get(POS).get(crate::state::NOTE);
+            let outcome = crate::run_scheduled_ticks(&mut level, &mut BlockTicks::new(), 1);
+            let played = outcome
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, crate::Effect::NoteBlockPlayed { .. }));
+            (stepped, played, seen(&sink))
+        };
+        assert_eq!(note(0), (1, true, vec![]));
+        assert_eq!(note(NOTE), (1, false, vec![NOTE]));
+
+        let bell = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::BELL));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            crate::behaviour::attached::bell::ring(
+                &mut world,
+                POS,
+                None,
+                crate::behaviour::attached::bell::Ringer::default(),
+            );
+            (world.into_effects().is_empty(), seen(&sink))
+        };
+        assert_eq!(bell(0), (false, vec![]));
+        assert_eq!(bell(BELL), (true, vec![BELL]));
+    }
+
+    /// 幽匿感测体收振动：没人听时记下候选；拒绝时不记。
+    /// A sculk sensor records a vibration unheard and nothing when refused.
+    #[test]
+    fn a_refused_vibration_is_not_recorded() {
+        use crate::behaviour::misc::sculk_entity::SculkSensorEntity;
+        use crate::block_entity::BlockEntity as _;
+        let receive = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::SCULK_SENSOR));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut sensor = SculkSensorEntity::new(POS, false);
+            let source = mc_bamboo_core::Vec3::new(3.5, 64.5, 0.5);
+            let center = mc_bamboo_core::Vec3::new(0.5, 64.5, 0.5);
+            let accepted = sensor.receive_vibration(
+                &mut world,
+                crate::game_event::GameEvent::BlockPlace,
+                source,
+                center,
+                crate::game_event::dispatch::EventContext::default(),
+                0,
+            );
+            (accepted, sensor.candidate().is_some(), seen(&sink))
+        };
+        assert_eq!(receive(0), (true, true, vec![]));
+        assert_eq!(receive(RECEIVE), (false, false, vec![RECEIVE]));
+    }
+
+    /// 刷怪笼被破坏掉 15 点以上经验：监听方改成 7 时正好掉 7 点，改成 0 时一点不掉。
+    /// A broken spawner drops 15+ experience; rewritten to 7 it drops exactly 7, to 0 none.
+    #[test]
+    fn block_experience_can_be_rewritten() {
+        let drop = |bits, amount| {
+            let mut level = TestLevel::new();
+            let sink = Arc::new(Veto {
+                burn: amount,
+                ..Veto::default()
+            });
+            level.entities_table_mut().hooks = EntityHooks::new(0, sink.clone()).with_blocks(bits);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            world.spawn_after_break(
+                BlockState(blocks::SPAWNER),
+                POS,
+                &mc_bamboo_protocol::item::ItemStack::empty(),
+                true,
+            );
+            drop(world);
+            let total: i32 = level
+                .entities_table()
+                .iter()
+                .filter_map(|entity| match entity.kind {
+                    crate::entity::EntityKind::ExperienceOrb(orb) => Some(orb.value * orb.count),
+                    _ => None,
+                })
+                .sum();
+            (total, seen(&sink))
+        };
+        let (vanilla, heard) = drop(0, None);
+        assert!(vanilla >= 15, "{vanilla}");
+        assert!(heard.is_empty());
+        assert_eq!(drop(EXP, Some(7)), (7, vec![EXP]));
+        assert_eq!(drop(EXP, Some(0)), (0, vec![EXP]));
+    }
+
+    /// 黑曜石框架里放火：没人听时生成传送门；拒绝时只剩一团火。
+    /// Fire inside an obsidian frame: unheard it lights a portal; refused it stays plain fire.
+    #[test]
+    fn a_refused_portal_leaves_plain_fire() {
+        let light = |bits| {
+            let mut level = TestLevel::new();
+            let obsidian = BlockState(blocks::OBSIDIAN);
+            for y in 65..=67 {
+                level.set(BlockPos::new(-1, y, 0), obsidian);
+                level.set(BlockPos::new(2, y, 0), obsidian);
+            }
+            for x in 0..=1 {
+                level.set(BlockPos::new(x, 64, 0), obsidian);
+                level.set(BlockPos::new(x, 68, 0), obsidian);
+            }
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let fire = BlockPos::new(0, 65, 0);
+            world.set_block_and_update(fire, BlockState(blocks::FIRE));
+            drop(world);
+            (level.get(fire).block_id(), seen(&sink))
+        };
+        let portal = BlockState(blocks::NETHER_PORTAL).block_id();
+        assert_eq!(light(0), (portal, vec![]));
+        let fire = BlockState(blocks::FIRE).block_id();
+        assert_eq!(light(PORTAL), (fire, vec![PORTAL]));
+    }
+
+    /// 海龟蛋夜里裂开、蛙卵和嗅探兽蛋孵化：拒绝时蛋都留着，蛙卵和嗅探兽蛋重新排了计划刻。
+    /// A turtle egg cracking at night and frogspawn and a sniffer egg hatching all keep their
+    /// eggs when refused; frogspawn and the sniffer egg get a new scheduled tick.
+    #[test]
+    fn refused_hatching_keeps_the_eggs() {
+        use crate::state::HATCH;
+        let turtle = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS.below(), BlockState(blocks::SAND));
+            level.set(POS, BlockState(blocks::TURTLE_EGG));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            ticks.set_time(21_100);
+            crate::random_tick::random_tick(&mut level, &mut ticks, POS);
+            (level.get(POS).get(HATCH), seen(&sink))
+        };
+        assert_eq!(turtle(0), (1, vec![]));
+        assert_eq!(turtle(GROW), (0, vec![GROW]));
+
+        let frogspawn = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS.below(), BlockState(blocks::WATER));
+            level.set(POS, BlockState(blocks::FROGSPAWN));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            BlockState(blocks::FROGSPAWN).tick(&mut world, POS);
+            drop(world);
+            let pending = ticks.has_scheduled_tick(POS, BlockState(blocks::FROGSPAWN).block_id());
+            (level.get(POS).is(blocks::FROGSPAWN), pending, seen(&sink))
+        };
+        assert_eq!(frogspawn(0), (false, false, vec![]));
+        assert_eq!(frogspawn(FADE), (true, true, vec![FADE]));
+
+        let sniffer = |bits| {
+            let mut level = TestLevel::new();
+            let egg = BlockState(blocks::SNIFFER_EGG).with(HATCH, 2);
+            level.set(POS, egg);
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            egg.tick(&mut world, POS);
+            drop(world);
+            let pending = ticks.has_scheduled_tick(POS, egg.block_id());
+            (level.get(POS).is(blocks::SNIFFER_EGG), pending, seen(&sink))
+        };
+        assert_eq!(sniffer(0), (false, false, vec![]));
+        assert_eq!(sniffer(FADE), (true, true, vec![FADE]));
+    }
+
+    /// 落下的沙子落地：没人听时放回沙子；拒绝时照 Paper 实体消失、不放方块也不掉物品。
+    /// Falling sand lands unheard; refused it vanishes as in Paper, with no block and no drop.
+    #[test]
+    fn a_refused_landing_leaves_nothing() {
+        let land = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS.below(), BlockState(blocks::STONE));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut me = Entity::falling_block(POS, BlockState(blocks::SAND));
+            let crate::entity::EntityKind::FallingBlock(data) = me.kind.clone() else {
+                unreachable!("a falling block");
+            };
+            let command = Command::LandFallingBlock {
+                data,
+                entity_drops: true,
+                land: crate::entity::ctx::LandFacts {
+                    pos: POS,
+                    current_state: BlockState::AIR,
+                    is_concrete: false,
+                    stuck_in_water: false,
+                },
+            };
+            crate::entity::ctx::apply(command, &mut me, &mut world);
+            drop(world);
+            let items = level
+                .entities_table()
+                .iter()
+                .filter(|entity| matches!(entity.kind, crate::entity::EntityKind::Item(_)))
+                .count();
+            (
+                level.get(POS).is(blocks::SAND),
+                me.removed,
+                items,
+                seen(&sink),
+            )
+        };
+        assert_eq!(land(0), (true, true, 0, vec![]));
+        assert_eq!(land(ENTITY_CHANGE), (false, true, 0, vec![ENTITY_CHANGE]));
     }
 }

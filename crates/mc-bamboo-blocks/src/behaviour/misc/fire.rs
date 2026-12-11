@@ -196,6 +196,12 @@ fn on_place(state: BlockState, world: &mut World, pos: BlockPos, old: BlockState
     let portal = in_portal_dimension(world)
         .then(|| PortalShape::find_empty(world, pos, Axis::X))
         .flatten();
+    // 世界方块事件拒绝生成传送门时，这团火当普通的火处理：放得住就留着。
+    // A vetoed portal leaves this as ordinary fire, kept where it can survive.
+    let portal = portal.filter(|shape| {
+        let (min, max) = shape.bounds();
+        !world.vetoes_portal(None, min, max, crate::block_hooks::PortalReason::Fire)
+    });
     if let Some(shape) = portal {
         shape.create_portal_blocks(world);
     } else if !state.can_survive(world, pos) {

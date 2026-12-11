@@ -461,6 +461,92 @@ impl EntityBridge {
                     cause: cause as u8,
                 },
             ),
+            BlockChange::NotePlay {
+                player,
+                pos,
+                instrument,
+                note,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::NotePlay {
+                    header: header::<abi::NotePlay>(),
+                    player: player.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    instrument,
+                    note,
+                },
+            ),
+            BlockChange::BellRing {
+                entity,
+                pos,
+                direction,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BellRing {
+                    header: header::<abi::BellRing>(),
+                    entity: entity.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    direction: direction.id() as u8,
+                },
+            ),
+            BlockChange::GameEvent {
+                entity,
+                pos,
+                event,
+                source,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BlockReceiveGameEvent {
+                    header: header::<abi::BlockReceiveGameEvent>(),
+                    entity: entity.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    x: source.x,
+                    y: source.y,
+                    z: source.z,
+                    game_event: event.id(),
+                },
+            ),
+            BlockChange::Exp {
+                pos,
+                state: block,
+                experience,
+            } => {
+                let e = abi::BlockExp {
+                    header: header::<abi::BlockExp>(),
+                    dimension: d,
+                    pos: position(pos),
+                    state: state(block),
+                    experience: *experience,
+                };
+                self.amount(owner, world, dim, (experience, 0..=i32::MAX), e)
+            }
+            BlockChange::Portal {
+                entity,
+                min,
+                max,
+                reason,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::PortalCreate {
+                    header: header::<abi::PortalCreate>(),
+                    entity: entity.map_or(0, entity_handle),
+                    dimension: d,
+                    min: position(min),
+                    max: position(max),
+                    reason: reason as u8,
+                },
+            ),
             BlockChange::Teleport {
                 from,
                 to,

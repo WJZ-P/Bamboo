@@ -146,6 +146,17 @@ pub(crate) fn land_falling_block(
                 placed = placed.with(WATERLOGGED, true);
             }
         }
+        // 世界方块事件（Paper 的 `EntityChangeBlockEvent`）拒绝落地时照 Paper：实体消失，
+        // 走 `callOnBrokenAfterFall`（铁砧落地声这类），不放方块也不掉物品。
+        //
+        // A vetoed landing follows Paper: the entity vanishes and `callOnBrokenAfterFall`
+        // runs, with neither the block nor a drop.
+        if world.vetoes_entity_change(me.id, pos, placed) {
+            let center = bounding_box_center(me);
+            me.discard();
+            crate::behaviour::misc::falling::on_broken_after_fall(world, pos, data.state, center);
+            return;
+        }
         if world.set_block_and_update(pos, placed) {
             data.state = placed;
             let block_data = data.block_data.clone();
