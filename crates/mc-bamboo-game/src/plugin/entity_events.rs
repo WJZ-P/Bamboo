@@ -1,5 +1,8 @@
 use super::*;
-use mc_bamboo_blocks::entity::hooks::{self, BlockHooks, EntityEvent, EntityHooks, Subject};
+use mc_bamboo_blocks::{
+    block_hooks::{self, BlockChange},
+    entity::hooks::{self, BlockHooks, EntityEvent, EntityHooks, Subject},
+};
 use std::sync::{
     Mutex,
     atomic::{AtomicI64, Ordering},
@@ -26,6 +29,12 @@ impl EntityBridge {
     }
     pub(super) fn session(&self) -> &Session {
         &self.session
+    }
+    pub(super) fn lease(&self) -> Option<Arc<Lease>> {
+        self.lease.lock().unwrap().clone()
+    }
+    pub(super) fn now(&self) -> i64 {
+        self.now.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_tick(&self, view: &crate::global::GlobalView) {
@@ -135,8 +144,25 @@ pub(crate) fn bind_borrowed_entities(
             mask |= bit;
         }
     }
+    let mut blocks = 0;
+    for (kind, bit) in [
+        (abi::BLOCK_EXPLODE, block_hooks::EXPLODE),
+        (abi::PISTON_MOVE, block_hooks::PISTON),
+        (abi::FLUID_FLOW, block_hooks::FLOW),
+        (abi::BLOCK_BURN, block_hooks::BURN),
+        (abi::FIRE_SPREAD, block_hooks::IGNITE),
+        (abi::BLOCK_GROW, block_hooks::GROW),
+        (abi::BLOCK_SPREAD, block_hooks::SPREAD),
+        (abi::LEAVES_DECAY, block_hooks::DECAY),
+        (abi::BLOCK_FORM, block_hooks::FORM),
+        (abi::BLOCK_FADE, block_hooks::FADE),
+    ] {
+        if r.hook_mask & (1 << kind) != 0 {
+            blocks |= bit;
+        }
+    }
     local.bridge.set_tick(&r.global);
-    r.entities.hooks = if mask == 0 {
+    r.entities.hooks = if mask == 0 && blocks == 0 {
         EntityHooks::default()
     } else {
         EntityHooks::new(
@@ -147,6 +173,7 @@ pub(crate) fn bind_borrowed_entities(
                 bridge: local.bridge.clone(),
             }),
         )
+        .with_blocks(blocks)
     };
 }
 pub(super) fn subject(dim: DimId, event: Subject) -> abi::EntitySubject {
@@ -169,6 +196,15 @@ fn attacker_uuid(id: Option<[u8; 16]>) -> abi::Uuid {
     abi::Uuid { high, low }
 }
 impl BlockHooks for Bound {
+    fn block_change(&self, world: &BlockWorld<'_>, change: BlockChange<'_>) -> bool {
+        let chunk = change.anchor().chunk();
+        let owner = self
+            .others
+            .iter()
+            .find(|(chunks, _)| chunks.contains(&chunk))
+            .map_or(&self.bridge, |(_, bridge)| bridge);
+        self.bridge.block_change(owner, world, self.dim, change)
+    }
     fn entity_event(&self, e: Subject, event: EntityEvent<'_>) -> bool {
         let subject = subject(self.dim, e);
         let hooks = &self.bridge;

@@ -201,6 +201,33 @@ impl Context for Call<'_, '_> {
         }
     }
 
+    fn exploded_count(&self) -> Result<usize, Status> {
+        match &self.access {
+            Access::Blocks(b) => b.exploded_count(),
+            _ => Err(Status::UNAVAILABLE),
+        }
+    }
+
+    fn exploded_block(&self, index: usize) -> Option<abi::BlockPos> {
+        match &self.access {
+            Access::Blocks(b) => b.exploded_block(index),
+            _ => None,
+        }
+    }
+
+    fn set_exploded_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
+        match &mut self.access {
+            Access::Blocks(b) => b.set_exploded_blocks(kept),
+            _ => Status::UNAVAILABLE,
+        }
+    }
+
+    fn finish_block_listener(&mut self, accept: bool) {
+        if let Access::Blocks(b) = &mut self.access {
+            b.finish_listener(accept);
+        }
+    }
+
     fn send_payload(&mut self, player: Handle, channel: &str, data: &[u8]) -> Result<(), Status> {
         let (r, id) = self.owned_region(player)?;
         let packet = mc_bamboo_protocol::packet::play::CustomPayload::new(channel, data)
@@ -906,7 +933,7 @@ impl Context for Call<'_, '_> {
             Access::Subject(p) => {
                 (handle(p.id) == id).then(|| (player_info(p, p.dim), p.name.as_str()))
             }
-            Access::Entity(_) => return Err(Status::UNAVAILABLE),
+            Access::Entity(_) | Access::Blocks(_) => return Err(Status::UNAVAILABLE),
             Access::Global(_) => None,
             Access::World(world) => player_id(id)
                 .and_then(|id| {
@@ -992,6 +1019,7 @@ impl Context for Call<'_, '_> {
             {
                 Some(u64::from(w.block_state(pos).0))
             }
+            Access::Blocks(b) => b.read_block(dim, pos),
             Access::Entity(_) | Access::Subject(..) => return Err(Status::UNAVAILABLE),
             _ => None,
         }
@@ -1038,7 +1066,9 @@ impl Context for Call<'_, '_> {
             {
                 w.set_block(pos, BlockState(id), UPDATE_ALL);
             }
-            Access::Entity(_) | Access::Subject(..) => return Status::UNAVAILABLE,
+            Access::Entity(_) | Access::Subject(..) | Access::Blocks(_) => {
+                return Status::UNAVAILABLE;
+            }
             _ => return Status::NOT_OWNED,
         }
         Status::OK

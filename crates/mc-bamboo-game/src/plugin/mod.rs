@@ -52,6 +52,7 @@ impl Ownership {
             .is_none_or(|set| set.contains(&pos.chunk()))
     }
 }
+mod block_events;
 mod entity_events;
 mod persistent;
 pub(crate) use entity_events::{
@@ -116,6 +117,7 @@ fn checked_pos(pos: abi::BlockPos) -> Result<BlockPos, Status> {
 
 enum Access<'a, 'w> {
     Global(GlobalSnapshot),
+    Blocks(block_events::BlockAccess<'a, 'w>),
     Entity(abi::EntitySubject),
     Island(&'a mut Region),
     World(&'a mut CommandWorld<'w>),
@@ -203,6 +205,9 @@ impl Call<'_, '_> {
                     .ok_or(Status::NOT_OWNED)
             }
             Access::Entity(_) => Err(Status::UNAVAILABLE),
+            Access::Blocks(b) if b.world.level().player_view(id.0).is_some() => {
+                Err(Status::UNAVAILABLE)
+            }
             Access::Subject(p) if p.id == id => Err(Status::UNAVAILABLE),
             Access::Placing(world, ..) if world.level().player_view(id.0).is_some() => {
                 Err(Status::UNAVAILABLE)

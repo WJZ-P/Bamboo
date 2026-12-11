@@ -153,6 +153,23 @@ pub trait Context {
     /// 在当前监听器返回后提交或撤销聊天修改。 / Commit or discard chat edits after a listener returns.
     fn finish_chat_listener(&mut self, _: bool, _: &mut u16) {}
 
+    /// 当前爆炸列表的格数。 / Number of cells in the current explosion list.
+    fn exploded_count(&self) -> Result<usize, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 当前爆炸列表的第 `index` 格，含本监听器尚未提交的修改。
+    /// Cell `index` of the current explosion list, including this listener's pending edit.
+    fn exploded_block(&self, _: usize) -> Option<abi::BlockPos> {
+        None
+    }
+    /// 把爆炸列表收窄成给出的格，监听器返回后才生效。
+    /// Narrow the explosion list; takes effect when the listener returns.
+    fn set_exploded_blocks(&mut self, _: &[abi::BlockPos]) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 在当前监听器返回后提交或撤销爆炸列表修改。 / Commit or discard an explosion edit.
+    fn finish_block_listener(&mut self, _: bool) {}
+
     /// 发送给持有的玩家 / Send to an owned player.
     fn send_payload(&mut self, _: Handle, _: &str, _: &[u8]) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
@@ -583,6 +600,16 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "PreLogin",
     "ServerListPing",
     "PluginMessage",
+    "BlockExplode",
+    "PistonMove",
+    "FluidFlow",
+    "BlockBurn",
+    "FireSpread",
+    "BlockGrow",
+    "BlockSpread",
+    "LeavesDecay",
+    "BlockForm",
+    "BlockFade",
     "command",
     "suggestion",
     "task",
@@ -754,6 +781,23 @@ impl HookTable {
         unsafe {
             self.dispatch_with(event, ctx, lease, |ctx, accept, flags| {
                 ctx.finish_chat_listener(accept, flags);
+            })
+        }
+    }
+
+    /// 爆炸列表只采纳可写监听器成功返回时的修改。 / Commit explosion edits from accepted listeners only.
+    ///
+    /// # Safety
+    /// 事件中的视图在分发期间有效。 / Views in the event must remain valid for dispatch.
+    pub unsafe fn dispatch_explode(
+        &self,
+        event: &mut abi::BlockExplode,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+    ) -> Status {
+        unsafe {
+            self.dispatch_with(event, ctx, lease, |ctx, accept, _| {
+                ctx.finish_block_listener(accept);
             })
         }
     }
@@ -1001,7 +1045,17 @@ EntityBreed:ENTITY_BREED,
 ProjectileHit:PROJECTILE_HIT,
 TargetChange:TARGET_CHANGE,
 
-DatapackReload:DATAPACK_RELOAD);
+DatapackReload:DATAPACK_RELOAD,
+BlockExplode:BLOCK_EXPLODE,
+PistonMove:PISTON_MOVE,
+FluidFlow:FLUID_FLOW,
+BlockBurn:BLOCK_BURN,
+FireSpread:FIRE_SPREAD,
+BlockGrow:BLOCK_GROW,
+BlockSpread:BLOCK_SPREAD,
+LeavesDecay:LEAVES_DECAY,
+BlockForm:BLOCK_FORM,
+BlockFade:BLOCK_FADE);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
@@ -1157,6 +1211,59 @@ pub(super) unsafe extern "C" fn player_channel(
 ) -> Status {
     channel_context(channel, |ctx, channel| unsafe {
         output(out, ctx.player_channel(player, channel).map(u8::from))
+    })
+}
+pub(super) unsafe extern "C" fn exploded_blocks(
+    out: *mut abi::BlockPos,
+    capacity: u32,
+    count: *mut u32,
+) -> Status {
+    if count.is_null() {
+        return Status::INVALID;
+    }
+    context(|ctx, _| {
+        let len = match ctx.exploded_count() {
+            Ok(len) => len,
+            Err(status) => return status,
+        };
+        let Ok(total) = u32::try_from(len) else {
+            return Status::INVALID;
+        };
+        unsafe { count.write(total) };
+        if capacity < total {
+            return Status::TOO_OLD;
+        }
+        if len > 0 && out.is_null() {
+            return Status::INVALID;
+        }
+        for index in 0..len {
+            let Some(pos) = ctx.exploded_block(index) else {
+                return Status::INVALID;
+            };
+            unsafe { out.add(index).write(pos) };
+        }
+        Status::OK
+    })
+}
+pub(super) unsafe extern "C" fn set_exploded_blocks(
+    blocks: *const abi::BlockPos,
+    count: u32,
+) -> Status {
+    context(|ctx, _| {
+        let len = match ctx.exploded_count() {
+            Ok(len) => len,
+            Err(status) => return status,
+        };
+        let count = count as usize;
+        if count > len || (count > 0 && blocks.is_null()) {
+            return Status::INVALID;
+        }
+        let kept = if count == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(blocks, count) }
+        };
+        ctx.set_exploded_blocks(kept)
     })
 }
 pub(super) extern "C" fn run_async(task: abi::Task) -> Status {

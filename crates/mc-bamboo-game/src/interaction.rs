@@ -119,7 +119,7 @@ pub(crate) struct UseItemOn {
 /// command block due the block layer runs everything in one pass, as before.
 pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     let now = region.tick.game_time();
-    let cached = region.redstone_cache.config().enabled;
+    let cached = cache_usable(region);
     let mut first = true;
     loop {
         let prior = region.crafted_maps.len();
@@ -144,11 +144,19 @@ pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, reg
     }
 }
 
+/// 红石缓存开着，而且岛上没人监听世界方块事件：命中的触发直接重放结果，不会经过事件点。
+///
+/// The redstone cache is on and nobody on the island listens for world block events;
+/// a cache hit replays its writes without reaching the event points.
+fn cache_usable(region: &Region) -> bool {
+    region.redstone_cache.config().enabled && region.entities.hooks.blocks == 0
+}
+
 /// `ServerLevel.runBlockEvents`：随机刻之后、实体之前。
 ///
 /// `ServerLevel.runBlockEvents`: after random ticks, before entities.
 pub(crate) fn run_block_events(region: &mut Region) {
-    if region.redstone_cache.config().enabled {
+    if cache_usable(region) {
         let now = region.tick.game_time();
         let (mut level, ticks, cache) = region.block_level_with_cache();
         let outcome =
@@ -176,8 +184,9 @@ pub(crate) fn run_block_entity_ticks(region: &mut Region) {
         }
     }
     let now = region.tick.game_time();
+    let cached = cache_usable(region);
     let (mut level, ticks, cache) = region.split_level(true);
-    let cache = cache.config().enabled.then_some(cache);
+    let cache = cached.then_some(cache);
     let outcome = mc_bamboo_blocks::run_block_entity_tick_with_cache(&mut level, ticks, now, cache);
     send_effects(region, None, &outcome.effects);
 }

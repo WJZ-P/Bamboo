@@ -660,6 +660,30 @@ pub enum EventData<'a> {
     WorldSave(abi::WorldSave),
     /// DatapackReload / DatapackReload.
     DatapackReload(abi::DatapackReload),
+    /// 爆炸毁方块前，格列表用 [`Api::exploded_blocks`] 读写 / Explosion; cells via [`Api::exploded_blocks`].
+    BlockExplode(abi::BlockExplode),
+    /// 活塞推拉前：事件、被推动的格、被打掉的格 / Piston move with its moved and destroyed cells.
+    PistonMove(
+        abi::PistonMove,
+        crate::world_events::Positions<'a>,
+        crate::world_events::Positions<'a>,
+    ),
+    /// 流体流入前 / FluidFlow.
+    FluidFlow(abi::FluidFlow),
+    /// 火烧毁方块前 / BlockBurn.
+    BlockBurn(abi::BlockBurn),
+    /// 火蔓延前 / FireSpread.
+    FireSpread(abi::FireSpread),
+    /// 随机刻生长前 / BlockGrow.
+    BlockGrow(abi::BlockGrow),
+    /// 蔓延到别的格前 / BlockSpread.
+    BlockSpread(abi::BlockSpread),
+    /// 树叶消失前 / LeavesDecay.
+    LeavesDecay(abi::LeavesDecay),
+    /// 方块形成前 / BlockForm.
+    BlockForm(abi::BlockForm),
+    /// 方块消退前 / BlockFade.
+    BlockFade(abi::BlockFade),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -942,6 +966,27 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::TIME_JUMP => (0, EventData::TimeJump(record!(abi::TimeJump))),
         abi::WORLD_SAVE => (0, EventData::WorldSave(record!(abi::WorldSave))),
         abi::DATAPACK_RELOAD => (0, EventData::DatapackReload(record!(abi::DatapackReload))),
+        abi::BLOCK_EXPLODE => (0, EventData::BlockExplode(record!(abi::BlockExplode))),
+        abi::PISTON_MOVE => {
+            let e = record!(abi::PistonMove);
+            let cells = |bytes: abi::Bytes| {
+                unsafe { bytes.as_slice() }
+                    .ok_or(Status::INVALID)
+                    .and_then(crate::world_events::Positions::new)
+            };
+            (
+                0,
+                EventData::PistonMove(e, cells(e.moved)?, cells(e.destroyed)?),
+            )
+        }
+        abi::FLUID_FLOW => (0, EventData::FluidFlow(record!(abi::FluidFlow))),
+        abi::BLOCK_BURN => (0, EventData::BlockBurn(record!(abi::BlockBurn))),
+        abi::FIRE_SPREAD => (0, EventData::FireSpread(record!(abi::FireSpread))),
+        abi::BLOCK_GROW => (0, EventData::BlockGrow(record!(abi::BlockGrow))),
+        abi::BLOCK_SPREAD => (0, EventData::BlockSpread(record!(abi::BlockSpread))),
+        abi::LEAVES_DECAY => (0, EventData::LeavesDecay(record!(abi::LeavesDecay))),
+        abi::BLOCK_FORM => (0, EventData::BlockForm(record!(abi::BlockForm))),
+        abi::BLOCK_FADE => (0, EventData::BlockFade(record!(abi::BlockFade))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

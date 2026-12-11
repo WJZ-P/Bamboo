@@ -332,6 +332,10 @@ impl World {
 mod entity_tests;
 
 #[cfg(test)]
+#[path = "plugin/block_event_tests.rs"]
+mod block_event_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

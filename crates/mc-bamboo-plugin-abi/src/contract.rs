@@ -3,7 +3,7 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 1);
         number!(/// 所需的最低宿主小版本 / Minimum host minor version.
-            ABI_MINOR: u16 = 1);
+            ABI_MINOR: u16 = 2);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
@@ -1399,6 +1399,10 @@ macro_rules! records {
                 send_payload: Option<SendPayloadFn>,
                 /// 查询通道 / Query peer registration.
                 player_channel: Option<PlayerChannelFn>,
+                /// 读取本次爆炸要破坏的格 / Read the cells this explosion will destroy.
+                exploded_blocks: Option<ExplodedBlocksFn>,
+                /// 把本次爆炸的格换成其中一部分 / Narrow this explosion to a subset of its cells.
+                set_exploded_blocks: Option<SetExplodedBlocksFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {
@@ -1632,6 +1636,174 @@ macro_rules! records {
                 channel: Str,
                 /// 数据 / Bytes.
                 data: Bytes,
+            });
+        callback!(/// 复制当前爆炸的格，容量不足时返回 TOO_OLD 并写回所需个数。
+            /// Copy the current explosion's cells; TOO_OLD writes back the needed count.
+            ExplodedBlocksFn(out: *mut BlockPos, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 只保留给出的格，每格必须仍在列表里且不重复。
+            /// Keep only the given cells, each still listed and unique.
+            SetExplodedBlocksFn(blocks: *const BlockPos, count: u32) -> Status);
+        number!(/// 爆炸毁方块前 / Explosion about to destroy blocks.
+            BLOCK_EXPLODE: u16 = 51);
+        record!(/// 爆炸毁方块前；格列表经宿主表读写 / Before an explosion destroys blocks; cells via the host table.
+            BlockExplode {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 爆炸中心 / Centre.
+                location: Location,
+                /// 爆炸强度 / Power.
+                power: f32,
+                /// 直接来源实体的注册号，没有时为负一 / Direct source entity type or minus one.
+                source_type: i32,
+                /// 直接来源实体，没有时为零 / Direct source entity or zero.
+                source: Handle,
+            });
+        number!(/// 活塞推拉前 / Piston about to move blocks.
+            PISTON_MOVE: u16 = 52);
+        record!(/// 活塞推拉前 / Piston about to move blocks.
+            PistonMove {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 活塞座 / Piston base.
+                pos: BlockPos,
+                /// 活塞朝向 / Piston facing.
+                direction: u8,
+                /// 伸出为一，粘性活塞回拉为零 / One when extending, zero for a sticky pull.
+                extending: u8,
+                /// 被推动的格，BlockPos 数组 / Moved cells as a BlockPos array.
+                moved: Bytes,
+                /// 被打掉的格，BlockPos 数组 / Destroyed cells as a BlockPos array.
+                destroyed: Bytes,
+            });
+        number!(/// 流体流入前 / Fluid about to flow.
+            FLUID_FLOW: u16 = 53);
+        record!(/// 流体流入前 / Fluid about to flow.
+            FluidFlow {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 流出的格 / Source cell.
+                from: BlockPos,
+                /// 流入的格 / Target cell.
+                to: BlockPos,
+                /// 流向 / Direction.
+                direction: u8,
+                /// 目标原状态 / Previous target state.
+                previous: Handle,
+                /// 流入后的流体方块 / Proposed fluid block.
+                proposed: Handle,
+            });
+        number!(/// 火烧毁方块前 / Fire about to burn a block.
+            BLOCK_BURN: u16 = 54);
+        record!(/// 火烧毁方块前 / Fire about to burn a block.
+            BlockBurn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 火所在格 / Fire cell.
+                fire: BlockPos,
+                /// 被烧的格 / Burning cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 换成的火或空气 / Fire or air.
+                proposed: Handle,
+            });
+        number!(/// 火蔓延前 / Fire about to spread.
+            FIRE_SPREAD: u16 = 55);
+        record!(/// 火蔓延前 / Fire about to spread.
+            FireSpread {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 火所在格 / Fire cell.
+                fire: BlockPos,
+                /// 新火的格 / Target cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 新火 / Fire state.
+                proposed: Handle,
+            });
+        number!(/// 随机刻生长前 / Random tick growth.
+            BLOCK_GROW: u16 = 56);
+        record!(/// 随机刻生长前 / Random tick growth.
+            BlockGrow {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 变化的格 / Cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 蔓延到别的格前 / Spread to another cell.
+            BLOCK_SPREAD: u16 = 57);
+        record!(/// 蔓延到别的格前 / Spread to another cell.
+            BlockSpread {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 来源格 / Source cell.
+                source: BlockPos,
+                /// 目标格 / Target cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 树叶消失前 / Leaves about to decay.
+            LEAVES_DECAY: u16 = 58);
+        record!(/// 树叶消失前 / Leaves about to decay.
+            LeavesDecay {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 树叶格 / Leaves cell.
+                pos: BlockPos,
+                /// 树叶状态 / Leaves state.
+                state: Handle,
+            });
+        number!(/// 方块形成前 / Block about to form.
+            BLOCK_FORM: u16 = 59);
+        record!(/// 天气、流体或环境让方块形成前 / Before weather, fluids or surroundings form a block.
+            BlockForm {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 变化的格 / Cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 方块消退前 / Block about to fade.
+            BLOCK_FADE: u16 = 60);
+        record!(/// 方块融化、干涸或消退前 / Before a block melts, dries or fades.
+            BlockFade {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 变化的格 / Cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
             });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);

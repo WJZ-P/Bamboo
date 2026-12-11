@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = PLUGIN_MESSAGE as usize + 1;
+pub const EVENT_COUNT: usize = BLOCK_FADE as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -155,6 +155,18 @@ pub const fn cancellable(kind: u16) -> bool {
 pub const fn supports_minor(host: u16, required: u16) -> bool {
     host >= required
 }
+
+/// 世界发起的方块事件的监听位。 / Events for world-driven block changes.
+pub const WORLD_BLOCK_EVENTS: u64 = (1 << BLOCK_EXPLODE)
+    | (1 << PISTON_MOVE)
+    | (1 << FLUID_FLOW)
+    | (1 << BLOCK_BURN)
+    | (1 << FIRE_SPREAD)
+    | (1 << BLOCK_GROW)
+    | (1 << BLOCK_SPREAD)
+    | (1 << LEAVES_DECAY)
+    | (1 << BLOCK_FORM)
+    | (1 << BLOCK_FADE);
 
 /// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
 pub const PRECISE_ENTITY_EVENTS: u64 = (1 << ENTITY_HURT)

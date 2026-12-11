@@ -561,3 +561,129 @@ fn callback_time_is_sampled_and_a_sampled_outer_excludes_unsampled_inner_calls()
         "the outer plugin is untouched"
     );
 }
+
+/// 爆炸列表：前一个监听器收窄后，后一个读到收窄后的列表；观察监听器和失败返回的修改不提交；
+/// 不在列表里或重复的格被拒绝。
+///
+/// Explosion edits: a later listener reads the narrowed list; monitor and failed edits are
+/// discarded; cells outside the list or repeated are refused.
+#[test]
+fn explosion_edits_commit_per_accepted_listener() {
+    thread_local! { static SEEN: RefCell<Vec<(u64, Vec<i32>)>> = const { RefCell::new(Vec::new()) }; }
+    static HOST: std::sync::OnceLock<(abi::ExplodedBlocksFn, abi::SetExplodedBlocksFn)> =
+        std::sync::OnceLock::new();
+    fn pos(x: i32) -> abi::BlockPos {
+        abi::BlockPos { x, y: 64, z: 0 }
+    }
+    unsafe extern "C" fn listener(_: *mut abi::EventHeader, user: u64) -> Status {
+        let (read, write) = *HOST.get().unwrap();
+        let mut count = 0;
+        assert_eq!(
+            unsafe { read(std::ptr::null_mut(), 0, &mut count) },
+            Status::TOO_OLD
+        );
+        let mut cells = vec![abi::BlockPos::default(); count as usize];
+        assert_eq!(
+            unsafe { read(cells.as_mut_ptr(), count, &mut count) },
+            Status::OK
+        );
+        SEEN.with_borrow_mut(|seen| seen.push((user, cells.iter().map(|p| p.x).collect())));
+        let outside = [pos(99)];
+        assert_eq!(unsafe { write(outside.as_ptr(), 1) }, Status::INVALID);
+        let twice = [cells[0], cells[0]];
+        assert_eq!(unsafe { write(twice.as_ptr(), 2) }, Status::INVALID);
+        // 每个监听器都去掉第一格；失败返回的那一个不算数。
+        let status = unsafe { write(cells[1..].as_ptr(), count - 1) };
+        if user == 2 {
+            return Status::PANICKED;
+        }
+        status
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let host = unsafe { &*host };
+        HOST.get_or_init(|| {
+            (
+                host.exploded_blocks.unwrap(),
+                host.set_exploded_blocks.unwrap(),
+            )
+        });
+        // 失败的监听器会停用自己的插件，所以每个插件只登记一个。
+        // A failing listener disables its plugin, so each plugin registers one.
+        let (priority, cookie) = match current_callback().unwrap().0.as_str() {
+            "a" => (abi::LOW, 1),
+            "b" => (abi::NORMAL, 2),
+            "c" => (abi::HIGH, 3),
+            _ => (abi::MONITOR, 4),
+        };
+        unsafe { host.listen.unwrap()(abi::BLOCK_EXPLODE, priority, 0, Some(listener), cookie) }
+    }
+    struct Blast {
+        cells: Vec<abi::BlockPos>,
+        pending: Option<Vec<abi::BlockPos>>,
+    }
+    impl Context for Blast {
+        fn exploded_count(&self) -> Result<usize, Status> {
+            Ok(self.pending.as_ref().unwrap_or(&self.cells).len())
+        }
+        fn exploded_block(&self, index: usize) -> Option<abi::BlockPos> {
+            self.pending
+                .as_ref()
+                .unwrap_or(&self.cells)
+                .get(index)
+                .copied()
+        }
+        fn set_exploded_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
+            let current = self.pending.as_ref().unwrap_or(&self.cells);
+            let same = |a: &abi::BlockPos, b: &abi::BlockPos| (a.x, a.y, a.z) == (b.x, b.y, b.z);
+            for (i, p) in kept.iter().enumerate() {
+                if !current.iter().any(|c| same(c, p)) || kept[..i].iter().any(|c| same(c, p)) {
+                    return Status::INVALID;
+                }
+            }
+            self.pending = Some(kept.to_vec());
+            Status::OK
+        }
+        fn finish_block_listener(&mut self, accept: bool) {
+            if let Some(kept) = self.pending.take().filter(|_| accept) {
+                self.cells = kept;
+            }
+        }
+    }
+    let mut loader = Loader::default();
+    for id in ["a", "b", "c", "d"] {
+        unsafe {
+            loader.register(
+                id,
+                Path::new("."),
+                &abi::PluginDescriptor {
+                    on_load: Some(load),
+                    ..DESCRIPTOR
+                },
+            )
+        }
+        .unwrap();
+    }
+    let table = loader.freeze().unwrap();
+    let mut ctx = Blast {
+        cells: (0..5).map(pos).collect(),
+        pending: None,
+    };
+    let mut event = abi::BlockExplode::default();
+    event.header.kind = abi::BLOCK_EXPLODE;
+    assert_eq!(
+        unsafe { table.dispatch_explode(&mut event, &mut ctx, None) },
+        Status::OK
+    );
+    assert_eq!(ctx.cells.iter().map(|p| p.x).collect::<Vec<_>>(), [2, 3, 4]);
+    SEEN.with_borrow(|seen| {
+        assert_eq!(
+            *seen,
+            [
+                (1, vec![0, 1, 2, 3, 4]),
+                (2, vec![1, 2, 3, 4]),
+                (3, vec![1, 2, 3, 4]),
+                (4, vec![2, 3, 4]),
+            ]
+        )
+    });
+}

@@ -1,0 +1,110 @@
+//! 世界发起的方块事件：位置列表视图和爆炸列表的读写。
+//! World-driven block events: position list views and explosion list edits.
+use crate::{Api, Status, abi, context::result};
+
+/// 宿主借出的 `BlockPos` 数组，只在回调期间有效。 / A borrowed `BlockPos` array.
+#[derive(Clone, Copy, Debug)]
+pub struct Positions<'a>(&'a [u8]);
+
+const POS_SIZE: usize = size_of::<abi::BlockPos>();
+
+impl<'a> Positions<'a> {
+    /// 校验字节数后借用。 / Borrow after checking the byte length.
+    pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, Status> {
+        if bytes.len().is_multiple_of(POS_SIZE) {
+            Ok(Self(bytes))
+        } else {
+            Err(Status::INVALID)
+        }
+    }
+    /// 格数。 / Number of cells.
+    pub fn len(&self) -> usize {
+        self.0.len() / POS_SIZE
+    }
+    /// 是否为空。 / Whether there are no cells.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// 按宿主给出的顺序逐格读出。 / Cells in host order.
+    pub fn iter(&self) -> impl Iterator<Item = abi::BlockPos> + 'a {
+        self.0.chunks_exact(POS_SIZE).map(|cell| {
+            let int = |at: usize| {
+                i32::from_ne_bytes([cell[at], cell[at + 1], cell[at + 2], cell[at + 3]])
+            };
+            abi::BlockPos {
+                x: int(0),
+                y: int(4),
+                z: int(8),
+            }
+        })
+    }
+}
+
+impl Api {
+    /// 读取当前爆炸要破坏的格，含本监听器尚未提交的修改；只在 BlockExplode 回调里可用。
+    /// Read the current explosion's cells, including this listener's pending edit.
+    pub fn exploded_blocks(self) -> Result<Vec<abi::BlockPos>, Status> {
+        let read = self.0.exploded_blocks.ok_or(Status::TOO_OLD)?;
+        let mut count = 0;
+        match unsafe { read(std::ptr::null_mut(), 0, &mut count) } {
+            Status::OK => return Ok(Vec::new()),
+            Status::TOO_OLD => {}
+            status => return Err(status),
+        }
+        let mut cells = vec![abi::BlockPos::default(); count as usize];
+        result(unsafe { read(cells.as_mut_ptr(), count, &mut count) })?;
+        cells.truncate(count as usize);
+        Ok(cells)
+    }
+
+    /// 只破坏给出的格，每格必须仍在当前列表里且不重复；空列表等于一格都不破坏。
+    /// 修改在本监听器正常返回后生效，观察监听器的修改被丢弃。
+    ///
+    /// Keep only the given cells, each still listed and unique; an empty list destroys
+    /// nothing. The edit takes effect when this listener returns OK; monitors are ignored.
+    pub fn set_exploded_blocks(self, keep: &[abi::BlockPos]) -> Result<(), Status> {
+        let write = self.0.set_exploded_blocks.ok_or(Status::TOO_OLD)?;
+        let count = u32::try_from(keep.len()).map_err(|_| Status::INVALID)?;
+        result(unsafe { write(keep.as_ptr(), count) })
+    }
+
+    /// 只保留当前爆炸列表里满足条件的格，没有变化时不提交。
+    /// Keep the cells matching `keep`; nothing is submitted when none are dropped.
+    pub fn retain_exploded_blocks(
+        self,
+        mut keep: impl FnMut(&abi::BlockPos) -> bool,
+    ) -> Result<(), Status> {
+        let mut cells = self.exploded_blocks()?;
+        let before = cells.len();
+        cells.retain(|cell| keep(cell));
+        if cells.len() == before {
+            return Ok(());
+        }
+        self.set_exploded_blocks(&cells)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_decode_native_cells_and_reject_partial_ones() {
+        let cells = [
+            abi::BlockPos { x: 1, y: -2, z: 3 },
+            abi::BlockPos {
+                x: -30_000_000,
+                y: 319,
+                z: 7,
+            },
+        ];
+        let bytes =
+            unsafe { std::slice::from_raw_parts(cells.as_ptr().cast::<u8>(), size_of_val(&cells)) };
+        let view = Positions::new(bytes).unwrap();
+        assert_eq!(view.len(), 2);
+        let read: Vec<_> = view.iter().map(|p| (p.x, p.y, p.z)).collect();
+        assert_eq!(read, [(1, -2, 3), (-30_000_000, 319, 7)]);
+        assert!(Positions::new(&bytes[..13]).is_err());
+        assert!(Positions::new(&[]).unwrap().is_empty());
+    }
+}

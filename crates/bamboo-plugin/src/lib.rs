@@ -7,8 +7,10 @@ mod dev_state;
 pub use dev_state::{DEV_STATE_DIR, DEV_STATE_MARKER};
 mod island_local;
 mod persistent;
+mod world_events;
 pub use abi::DataTarget;
 pub use abi::Status;
+pub use world_events::Positions;
 mod command;
 pub use boss_bar::{BossBar, BossBarEdit};
 pub use command::{

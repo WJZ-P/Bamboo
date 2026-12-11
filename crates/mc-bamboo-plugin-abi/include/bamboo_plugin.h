@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define BAMBOO_ABI_MAJOR ((uint16_t)1)
-#define BAMBOO_ABI_MINOR ((uint16_t)1)
+#define BAMBOO_ABI_MINOR ((uint16_t)2)
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)
@@ -748,6 +748,8 @@ typedef struct BambooHostTable {
     BambooRegisterChannelFn register_channel;
     BambooSendPayloadFn send_payload;
     BambooPlayerChannelFn player_channel;
+    BambooExplodedBlocksFn exploded_blocks;
+    BambooSetExplodedBlocksFn set_exploded_blocks;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;
@@ -873,6 +875,94 @@ typedef struct BambooPluginMessage {
     BambooStr channel;
     BambooBytes data;
 } BambooPluginMessage;
+typedef BambooStatus (*BambooExplodedBlocksFn)(BambooBlockPos * out, uint32_t capacity, uint32_t * count);
+typedef BambooStatus (*BambooSetExplodedBlocksFn)(const BambooBlockPos * blocks, uint32_t count);
+#define BAMBOO_BLOCK_EXPLODE ((uint16_t)51)
+typedef struct BambooBlockExplode {
+    BambooEventHeader header;
+    BambooLocation location;
+    float power;
+    int32_t source_type;
+    BambooHandle source;
+} BambooBlockExplode;
+#define BAMBOO_PISTON_MOVE ((uint16_t)52)
+typedef struct BambooPistonMove {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t direction;
+    uint8_t extending;
+    BambooBytes moved;
+    BambooBytes destroyed;
+} BambooPistonMove;
+#define BAMBOO_FLUID_FLOW ((uint16_t)53)
+typedef struct BambooFluidFlow {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos from;
+    BambooBlockPos to;
+    uint8_t direction;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooFluidFlow;
+#define BAMBOO_BLOCK_BURN ((uint16_t)54)
+typedef struct BambooBlockBurn {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos fire;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooBlockBurn;
+#define BAMBOO_FIRE_SPREAD ((uint16_t)55)
+typedef struct BambooFireSpread {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos fire;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooFireSpread;
+#define BAMBOO_BLOCK_GROW ((uint16_t)56)
+typedef struct BambooBlockGrow {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooBlockGrow;
+#define BAMBOO_BLOCK_SPREAD ((uint16_t)57)
+typedef struct BambooBlockSpread {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos source;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooBlockSpread;
+#define BAMBOO_LEAVES_DECAY ((uint16_t)58)
+typedef struct BambooLeavesDecay {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle state;
+} BambooLeavesDecay;
+#define BAMBOO_BLOCK_FORM ((uint16_t)59)
+typedef struct BambooBlockForm {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooBlockForm;
+#define BAMBOO_BLOCK_FADE ((uint16_t)60)
+typedef struct BambooBlockFade {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooBlockFade;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
