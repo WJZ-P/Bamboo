@@ -1476,27 +1476,34 @@ pub(crate) fn apply_patrol_target(world: &mut World, others: &[EntityUid], targe
 
 /// `LookAtPlayerGoal.canUse` 的非玩家分支：`getEntitiesOfClass(Mob.class,
 /// bb.inflate(d, 3, d))` 里过了 `lookAtContext`（非战斗、`d` 格、看得见）的最近一只，
-/// 距离从它的脚量到自己的眼睛。目标身上的隐身效果没有建模。
+/// 距离从它的脚量到自己的眼睛。`d` 格按目标的 `getVisibilityPercent(this)` 缩放
+/// （隐身、潜行、头上戴的同类头颅），下限 2 格。
 ///
 /// The non-player branch of `LookAtPlayerGoal.canUse`: the nearest of
 /// `getEntitiesOfClass(Mob.class, bb.inflate(d, 3, d))` passing `lookAtContext`
-/// (non-combat, `d` blocks, in sight), measured from its feet to this mob's eyes. A
-/// target's invisibility effect is not modelled.
+/// (non-combat, `d` blocks, in sight), measured from its feet to this mob's eyes. The `d`
+/// blocks scale by the target's `getVisibilityPercent(this)` (invisibility, sneaking, a
+/// matching head), with a floor of 2.
 fn nearest_mob(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx, range: f64) -> Option<EntityUid> {
     let eye = Vec3::new(me.position.x, living::eye_y(me, mob), me.position.z);
-    let mut candidates: Vec<(EntityUid, Vec3)> = Vec::new();
+    let observer = Some(mob.mob_type.entity_type());
+    let mut candidates: Vec<(EntityUid, Vec3, f64)> = Vec::new();
     ctx.for_each_other_in(me.bounding_box().inflate(range, 3.0, range), &mut |other| {
         if let KindPublic::Mob(public) = &other.kind
             && !other.removed
             && public.is_alive()
         {
-            candidates.push((other.uid, other.position));
+            candidates.push((
+                other.uid,
+                other.position,
+                public.visibility_percent(observer),
+            ));
         }
     });
-    let limit = mth::java_max(range, 2.0);
     let mut best = -1.0_f64;
     let mut found = None;
-    for (uid, position) in candidates {
+    for (uid, position, visibility) in candidates {
+        let limit = mth::java_max(range * visibility, 2.0);
         if me.position.distance_to_sqr(position) > limit * limit {
             continue;
         }
@@ -1551,6 +1558,45 @@ pub(super) fn alert_same_kind(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LookAtPlayerGoal(Mob.class, d)` 的 `lookAtContext` 是 `forNonCombat().range(d)`：
+    /// 范围乘目标的 `getVisibilityPercent`（下限 2 格）。6 格外的僵尸在 8 格内看得到，
+    /// 隐身后范围缩成 `8 × 0.7 × 0.1 = 0.56`、取下限 2 格，就看不到了。
+    ///
+    /// `lookAtContext` is `forNonCombat().range(d)`: the range scales by the target's
+    /// `getVisibilityPercent` with a 2 block floor. A zombie 6 blocks away is seen within 8
+    /// blocks, but once invisible the range shrinks to `max(8 × 0.7 × 0.1, 2) = 2`.
+    #[test]
+    fn look_at_mob_scales_the_range_by_visibility() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        use mc_bamboo_data::registries::mob_effect;
+        for (invisible, expected) in [(false, true), (true, false)] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut zombie =
+                Entity::by_mob_type(super::super::MobType::Zombie, Vec3::new(6.5, 64.0, 0.5));
+            if invisible {
+                zombie.with_mob(|_, mob| {
+                    mob.effects.add(super::super::effects::EffectInstance::new(
+                        mob_effect::INVISIBILITY,
+                        200,
+                    ));
+                });
+            }
+            let zombie = world.spawn_entity(zombie);
+            let mut me =
+                Entity::by_mob_type(super::super::MobType::Pillager, Vec3::new(0.5, 64.0, 0.5));
+            me.id = 9000;
+            let found = me
+                .with_mob(|me, mob| {
+                    let ctx = PreciseCtx::new(&mut world, me.id);
+                    nearest_mob(me, mob, &ctx, 8.0)
+                })
+                .expect("a pillager is a mob");
+            assert_eq!(found == Some(zombie), expected, "invisible {invisible}");
+        }
+    }
 
     /// 卫道士的 `RaiderOpenDoorGoal`（`OpenDoorGoal(mob, false)`）：撞墙、路径没走完、
     /// 头顶是木门、在进行中的袭击里才启动；启动开门，`closeDoor` 为假所以马上不再继续，
