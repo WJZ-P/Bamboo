@@ -2796,6 +2796,37 @@ mod tests {
         assert!(!kill(types::ZOMBIE, Some(&banner)));
     }
 
+    /// 官方每条判据的 `player` 谓词都能解析成 `mc-bamboo-loot` 的条件：解析不了的在游戏里
+    /// 恒判不匹配（[`player_condition_holds`]），这条进度就拿不到。
+    ///
+    /// Every official criterion's `player` predicate parses into an `mc-bamboo-loot`
+    /// condition: one that does not is never matched in game ([`player_condition_holds`]) and
+    /// the advancement could not be earned.
+    #[test]
+    fn official_player_predicates_all_parse() {
+        let tree = AdvancementTree::global();
+        let conditions = PlayerConditions::compile(tree);
+        let mut checked = 0;
+        let mut broken = Vec::new();
+        for (index, node) in tree.nodes.iter().enumerate() {
+            for (name, criterion) in &node.advancement.criteria {
+                if criterion.conditions.get("player").is_none() {
+                    continue;
+                }
+                checked += 1;
+                if conditions
+                    .get(index, name)
+                    .and_then(|cached| cached.condition.as_ref())
+                    .is_none()
+                {
+                    broken.push(format!("{} / {name}", node.id));
+                }
+            }
+        }
+        assert!(checked > 50, "只查到 {checked} 条");
+        assert!(broken.is_empty(), "{broken:#?}");
+    }
+
     /// 官方每条判据里 `player` 以外的实体谓词（直接写的实体字段，加上伤害来源的
     /// `direct_entity` / `source_entity`）用到的子谓词都已建模：对一份字段齐全的实体描述
     /// 求值不会落到「没建模」（`None`）。官方判据新用到别的子谓词（比如别的品种组件）时
