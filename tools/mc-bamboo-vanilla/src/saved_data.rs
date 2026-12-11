@@ -505,14 +505,47 @@ fn check_scheduled_events(java: &str, dir: &Path) -> Result<(), String> {
 /// Bamboo reads back an official board full of non-default values and writes it again,
 /// which must also be equal.
 fn check_scoreboard(java: &str, dir: &Path) -> Result<(), String> {
-    let bamboo_path = dir.join("scoreboard.dat");
-    let again_path = dir.join("scoreboard_again.dat");
-    let official_path = dir.join("official_scoreboard.dat");
-    let sample = mc_bamboo_game::scoreboard_sample();
-    write_saved_data_at(&bamboo_path, &sample)
-        .map_err(|error| format!("cannot write scoreboard.dat: {error}"))?;
+    check_two_way(
+        java,
+        dir,
+        "scoreboard",
+        &mc_bamboo_game::scoreboard_sample(),
+        mc_bamboo_game::scoreboard_round_trip,
+    )
+}
+
+/// weather.dat 双向对拍，做法同 [`check_scoreboard`]。
+///
+/// Bidirectional weather.dat check, the same way as [`check_scoreboard`].
+fn check_weather(java: &str, dir: &Path) -> Result<(), String> {
+    check_two_way(
+        java,
+        dir,
+        "weather",
+        &mc_bamboo_game::weather_sample(),
+        mc_bamboo_game::weather_round_trip,
+    )
+}
+
+/// 官方解码 Bamboo 写的 `<name>.dat` 再编码，必须和原文件一样；Bamboo 读回官方写的那份再写回，
+/// 也必须一样。
+///
+/// The official codec decodes Bamboo's `<name>.dat` and re-encodes it, which must equal the
+/// original; Bamboo reads back the official file and writes it again, which must also equal.
+fn check_two_way(
+    java: &str,
+    dir: &Path,
+    name: &str,
+    sample: &mc_bamboo_nbt::Tag,
+    round_trip: fn(&mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag,
+) -> Result<(), String> {
+    let bamboo_path = dir.join(format!("{name}.dat"));
+    let again_path = dir.join(format!("{name}_again.dat"));
+    let official_path = dir.join(format!("official_{name}.dat"));
+    write_saved_data_at(&bamboo_path, sample)
+        .map_err(|error| format!("cannot write {name}.dat: {error}"))?;
     let output = crate::official_program(java, SOURCE)?
-        .arg("scoreboard")
+        .arg(name)
         .arg(&bamboo_path)
         .arg(&again_path)
         .arg(&official_path)
@@ -520,24 +553,24 @@ fn check_scoreboard(java: &str, dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot run java: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "official ScoreboardSaveData codec rejected scoreboard.dat: {}\n{}",
+            "official codec rejected {name}.dat: {}\n{}",
             output.status,
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let again =
-        read_saved_data_at(&again_path).ok_or("official re-encoded scoreboard.dat missing")?;
-    if !nbt_semantic_eq(&again, &sample) {
+    let again = read_saved_data_at(&again_path)
+        .ok_or_else(|| format!("official re-encoded {name}.dat missing"))?;
+    if !nbt_semantic_eq(&again, sample) {
         return Err(format!(
-            "official re-encoding of Bamboo's scoreboard.dat differs: {sample:?} vs {again:?}"
+            "official re-encoding of Bamboo's {name}.dat differs: {sample:?} vs {again:?}"
         ));
     }
     let official = read_saved_data_at(&official_path)
-        .ok_or("official scoreboard.dat missing or unreadable")?;
-    let round_trip = mc_bamboo_game::scoreboard_round_trip(&official);
-    if !nbt_semantic_eq(&round_trip, &official) {
+        .ok_or_else(|| format!("official {name}.dat missing or unreadable"))?;
+    let back = round_trip(&official);
+    if !nbt_semantic_eq(&back, &official) {
         return Err(format!(
-            "official -> Bamboo scoreboard.dat round-trip differs: {official:?} vs {round_trip:?}"
+            "official -> Bamboo {name}.dat round-trip differs: {official:?} vs {back:?}"
         ));
     }
     Ok(())
@@ -955,9 +988,13 @@ pub fn run(java: &str) -> Result<(), String> {
     // 7. Bidirectional scoreboard.dat comparison.
     check_scoreboard(java, &dir)?;
 
+    // 8. weather.dat 双向对拍。
+    // 8. Bidirectional weather.dat comparison.
+    check_weather(java, &dir)?;
+
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat, scoreboard.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
+        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat, scoreboard.dat, weather.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
     );
     Ok(())
 }

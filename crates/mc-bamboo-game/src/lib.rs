@@ -4801,3 +4801,30 @@ pub fn scoreboard_sample() -> mc_bamboo_nbt::Tag {
 pub fn scoreboard_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
     scoreboard::Scoreboard::from_saved_tag(tag).to_saved_tag()
 }
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：下着雷雨、各计时都不是 0 的 `weather.dat`
+/// `data` 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `weather.dat` `data` compound of a
+/// thunderstorm with non-zero timers. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn weather_sample() -> mc_bamboo_nbt::Tag {
+    save_data::weather_tag(&world_state::Weather {
+        raining: true,
+        rain_time: 1234,
+        thundering: true,
+        thunder_time: 567,
+        clear_time: 0,
+        ..Default::default()
+    })
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：用 Bamboo 读一份官方写的 `weather.dat`
+/// `data` 复合标签，再写回。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: read an official `weather.dat` `data`
+/// compound with Bamboo and write it back. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn weather_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    save_data::weather_tag(&save_data::parse_weather(tag))
+}

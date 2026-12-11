@@ -280,6 +280,69 @@ pub fn parse_wandering_trader(
     spawner::WanderingTraderData::from_tag(delay, chance)
 }
 
+/// `WeatherData.CODEC`：五个必填字段。
+///
+/// `WeatherData.CODEC`: five required fields.
+pub(crate) fn weather_tag(weather: &crate::world_state::Weather) -> Tag {
+    Tag::Compound(vec![
+        (
+            "clear_weather_time".to_owned(),
+            Tag::Int(weather.clear_time),
+        ),
+        ("rain_time".to_owned(), Tag::Int(weather.rain_time)),
+        ("thunder_time".to_owned(), Tag::Int(weather.thunder_time)),
+        ("raining".to_owned(), Tag::Byte(i8::from(weather.raining))),
+        (
+            "thundering".to_owned(),
+            Tag::Byte(i8::from(weather.thundering)),
+        ),
+    ])
+}
+
+/// 解 `weather.dat`，再照 `ServerLevel.prepareWeather` 定起始强度：下着雨时雨强 1，
+/// 同时打雷时雷强 1。缺字段或类型不对时整份作废（官方 `computeIfAbsent` 换成全 0 的默认值）。
+///
+/// Decode `weather.dat`, then set the starting levels like `ServerLevel.prepareWeather`:
+/// rain level 1 while raining, thunder level 1 when also thundering. A missing or mistyped
+/// field voids the whole file (vanilla's `computeIfAbsent` falls back to all zeros).
+pub(crate) fn parse_weather(tag: &Tag) -> crate::world_state::Weather {
+    let read = || -> Option<crate::world_state::Weather> {
+        let raining = number(get(tag, "raining")?)? as i8 != 0;
+        let thundering = number(get(tag, "thundering")?)? as i8 != 0;
+        let mut weather = crate::world_state::Weather {
+            raining,
+            rain_time: number(get(tag, "rain_time")?)? as i32,
+            thundering,
+            thunder_time: number(get(tag, "thunder_time")?)? as i32,
+            clear_time: number(get(tag, "clear_weather_time")?)? as i32,
+            ..Default::default()
+        };
+        if raining {
+            weather.rain_level = 1.0;
+            if thundering {
+                weather.thunder_level = 1.0;
+            }
+        }
+        Some(weather)
+    };
+    read().unwrap_or_default()
+}
+
+/// `NbtOps.getNumberValue`：任何数值标签，取整数部分。
+///
+/// `NbtOps.getNumberValue`: any numeric tag, integral part.
+fn number(tag: &Tag) -> Option<i64> {
+    Some(match tag {
+        Tag::Byte(v) => i64::from(*v),
+        Tag::Short(v) => i64::from(*v),
+        Tag::Int(v) => i64::from(*v),
+        Tag::Long(v) => *v,
+        Tag::Float(v) => *v as i64,
+        Tag::Double(v) => *v as i64,
+        _ => return None,
+    })
+}
+
 /// 把世界边界设置编成 `world_border.dat` 的 `data` 复合标签（九个必填字段）。
 /// Encode border settings into the `data` compound (nine required fields).
 pub(crate) fn world_border_tag(s: &BorderSettings) -> Tag {
@@ -518,6 +581,10 @@ pub(crate) struct StartupData {
     ///
     /// The `data` compound of the global `data/minecraft/stopwatches.dat`.
     pub(crate) stopwatches: Option<Tag>,
+    /// 全局 `data/minecraft/weather.dat` 的 `data` 复合标签。
+    ///
+    /// The `data` compound of the global `data/minecraft/weather.dat`.
+    pub(crate) weather: Option<Tag>,
     /// 全局 `data/minecraft/scoreboard.dat` 的 `data` 复合标签（计分板和队伍）。
     ///
     /// The `data` compound of the global `data/minecraft/scoreboard.dat` (scoreboard and
@@ -591,6 +658,9 @@ impl StartupData {
                 tag,
                 crate::command::stopwatch::current_time(),
             );
+        }
+        if let Some(tag) = &self.weather {
+            global.state_mut().weather = parse_weather(tag);
         }
         if let Some(tag) = &self.scoreboard {
             *global.scoreboard_mut() = crate::scoreboard::Scoreboard::from_saved_tag(tag);

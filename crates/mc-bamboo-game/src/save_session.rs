@@ -276,6 +276,7 @@ impl SaveSession {
             command_storage: read_command_storage(&dir),
             stopwatches: read_saved_data(&dir, "minecraft:stopwatches"),
             scoreboard: read_saved_data(&dir, "minecraft:scoreboard"),
+            weather: read_saved_data(&dir, "minecraft:weather"),
             scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
             chunk_tickets: read_saved_data_at(&dir.chunk_tickets(mc_bamboo_core::DimId::Overworld)),
             elsewhere: [DimId::Nether, DimId::End].map(|dim| crate::save_data::DimensionStartup {
@@ -513,6 +514,15 @@ impl SaveSession {
             bytes: encode_saved_data(&crate::save_data::wandering_trader_tag(
                 global.wandering_trader_data(),
             ))?,
+        });
+        // `WeatherData.TYPE`：全局一份 `data/minecraft/weather.dat`。`advanceWeatherCycle` 每刻
+        // 都调 setter 标脏，所以每次存盘都写。
+        // `WeatherData.TYPE`: one global `data/minecraft/weather.dat`. `advanceWeatherCycle`
+        // calls the dirtying setters every tick, so every save writes it.
+        files.push(EncodedFile {
+            path: self.dir.saved_data("minecraft:weather"),
+            backup: None,
+            bytes: encode_saved_data(&crate::save_data::weather_tag(&global.state().weather))?,
         });
         // `ScoreboardSaveData.TYPE`：全局一份 `data/minecraft/scoreboard.dat`。官方开服时
         // `computeIfAbsent` 出来就标脏，所以每次存盘都写。
@@ -1257,6 +1267,50 @@ mod tests {
         assert_eq!(
             restored.scoreboard().to_saved_tag(),
             global.scoreboard().to_saved_tag()
+        );
+    }
+
+    /// 天气跨重启存活：`weather.dat` 存五个字段，读回时照 `prepareWeather` 下着雨就从满强度开始；
+    /// 缺字段的文件整份作废，回到全 0 的晴天。
+    ///
+    /// Weather survives a restart: `weather.dat` keeps the five fields, and loading starts a
+    /// rain at full strength like `prepareWeather`; a file missing a field is voided back to an
+    /// all-zero clear sky.
+    #[test]
+    fn weather_round_trips_through_save_session() {
+        let tmp = TempDir::new("weather");
+        let mut global = Global::default();
+        {
+            let weather = &mut global.state_mut().weather;
+            weather.raining = true;
+            weather.rain_time = 1234;
+            weather.thundering = true;
+            weather.thunder_time = 56;
+            weather.rain_level = 0.4;
+        }
+        {
+            let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+            session.save_all(&global, 1).unwrap();
+            session.close();
+        }
+        let (session, _) = SaveSession::open(&tmp.0).unwrap();
+        let mut restored = Global::default();
+        let mut region = crate::region::Region::new(2, 20, false);
+        session.startup().apply(&mut restored, &mut region, 0);
+        let weather = restored.state().weather;
+        assert!(weather.raining && weather.thundering);
+        assert_eq!(
+            (weather.rain_time, weather.thunder_time, weather.clear_time),
+            (1234, 56, 0)
+        );
+        assert_eq!((weather.rain_level, weather.thunder_level), (1.0, 1.0));
+        assert_eq!((weather.o_rain_level, weather.o_thunder_level), (0.0, 0.0));
+
+        let broken =
+            mc_bamboo_nbt::Tag::Compound(vec![("raining".to_owned(), mc_bamboo_nbt::Tag::Byte(1))]);
+        assert_eq!(
+            crate::save_data::parse_weather(&broken),
+            crate::world_state::Weather::default()
         );
     }
 

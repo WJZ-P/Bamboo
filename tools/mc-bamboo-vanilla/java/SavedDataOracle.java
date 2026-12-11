@@ -72,6 +72,7 @@ import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRuleMap;
 import net.minecraft.world.level.saveddata.WanderingTraderData;
+import net.minecraft.world.level.saveddata.WeatherData;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.WorldGenSettings;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
@@ -104,6 +105,8 @@ public final class SavedDataOracle {
         try {
             if (args.length > 0 && args[0].equals("scheduled")) {
                 runScheduled(args, log);
+            } else if (args.length > 0 && args[0].equals("weather")) {
+                runWeather(args, log);
             } else if (args.length > 0 && args[0].equals("scoreboard")) {
                 runScoreboard(args, log);
             } else if (args.length > 0 && args[0].equals("tickets")) {
@@ -116,6 +119,37 @@ public final class SavedDataOracle {
             System.exit(1);
         }
         System.exit(0);
+    }
+
+    /**
+     * 用官方 `WeatherData.CODEC` 双向对拍 `weather.dat`：解码 Bamboo 写出的文件再编码写到第二个路径，
+     * 再编码一份官方构造的天气写到第三个路径。
+     *
+     * Round-trip `weather.dat` through the official `WeatherData.CODEC`: decode Bamboo's file
+     * and write the re-encoded data to the second path, then write an officially built one to
+     * the third path.
+     */
+    private static void runWeather(String[] args, PrintStream log) throws Exception {
+        if (args.length < 4) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle weather <bamboo weather.dat> <re-encoded out> <official out>");
+        }
+        System.setOut(log);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("weather.dat has no data tag");
+        }
+        WeatherData parsed = WeatherData.CODEC.parse(NbtOps.INSTANCE, data).getOrThrow();
+        CompoundTag again = new CompoundTag();
+        again.put("data", WeatherData.CODEC.encodeStart(NbtOps.INSTANCE, parsed).getOrThrow());
+        NbtIo.writeCompressed(again, Path.of(args[2]));
+        WeatherData official = new WeatherData(0, 4321, 99, true, true);
+        CompoundTag out = new CompoundTag();
+        out.put("data", WeatherData.CODEC.encodeStart(NbtOps.INSTANCE, official).getOrThrow());
+        NbtIo.writeCompressed(out, Path.of(args[3]));
     }
 
     /**

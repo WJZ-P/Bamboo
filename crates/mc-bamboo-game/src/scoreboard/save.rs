@@ -474,11 +474,11 @@ fn int(tag: &Tag) -> Option<i32> {
     })
 }
 
-/// `Codec.BOOL` 从 NBT 读：数值不为 0 就是真。
+/// `Codec.BOOL` 从 NBT 读：`byteValue() != 0`。
 ///
-/// `Codec.BOOL` from NBT: any non-zero number is true.
+/// `Codec.BOOL` from NBT: `byteValue() != 0`.
 fn boolean(tag: &Tag) -> bool {
-    int(tag).is_some_and(|value| value != 0)
+    int(tag).is_some_and(|value| value as i8 != 0)
 }
 
 /// 一份各种字段都不是缺省值的计分板：单元测试和 `mc-bamboo-vanilla saved-data` 对拍共用。
