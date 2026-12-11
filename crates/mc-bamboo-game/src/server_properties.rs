@@ -14,6 +14,10 @@
 //! that `Main` builds for a new world.
 
 use mc_bamboo_protocol::packet::play::GameMode;
+/// 区域文件的压缩种类（`region-file-compression` 的取值换成它）。
+///
+/// The region file compression (what a `region-file-compression` value becomes).
+pub use mc_bamboo_storage::anvil::RegionCompression;
 
 use crate::{global::Global, world_state::Difficulty};
 
@@ -106,6 +110,11 @@ pub struct ServerProperties {
     /// `max-chained-neighbor-updates`: how many updates one neighbor-update chain may queue
     /// (vanilla `CollectingNeighborUpdater`); negative means no limit.
     pub max_chained_neighbor_updates: i32,
+    /// `region-file-compression`：区域文件新写的区块用哪种压缩，见 [`region_compression`]。
+    ///
+    /// `region-file-compression`: the compression newly written chunks use; see
+    /// [`region_compression`].
+    pub region_compression: RegionCompression,
 }
 
 impl Default for ServerProperties {
@@ -130,8 +139,51 @@ impl Default for ServerProperties {
             command_spam_threshold_seconds: 10,
             max_world_size: mc_bamboo_blocks::world_border::ABSOLUTE_MAX_SIZE,
             max_chained_neighbor_updates: mc_bamboo_blocks::world::MAX_CHAINED_NEIGHBOR_UPDATES,
+            region_compression: RegionCompression::Zlib,
         }
     }
+}
+
+/// `region-file-compression` 的取值换成的压缩（官方 `RegionFileVersion.configure`）。
+///
+/// 官方认 `deflate`、`none`、`lz4` 三个名字（区分大小写），别的名字记一条错误、保持默认的
+/// `deflate`。Bamboo 写不了 LZ4（不引入 lz4 依赖，见 `mc-bamboo-storage` 的 `anvil`），`lz4`
+/// 也退回 `deflate` 并记一条警告。返回值的第二项是要记的日志，`None` 表示认得。
+///
+/// The compression a `region-file-compression` value selects (vanilla
+/// `RegionFileVersion.configure`). Vanilla knows `deflate`, `none` and `lz4` (case sensitive);
+/// any other name logs an error and keeps the default `deflate`. Bamboo cannot write LZ4 (no
+/// lz4 dependency, see `anvil` in `mc-bamboo-storage`), so `lz4` also falls back to `deflate`
+/// with a warning. The second item is the message to log, `None` when the name is known.
+pub fn region_compression(name: &str) -> (RegionCompression, Option<RegionCompressionIssue>) {
+    match name {
+        "deflate" => (RegionCompression::Zlib, None),
+        "none" => (RegionCompression::None, None),
+        "lz4" => (
+            RegionCompression::Zlib,
+            Some(RegionCompressionIssue::Lz4Unsupported),
+        ),
+        _ => (
+            RegionCompression::Zlib,
+            Some(RegionCompressionIssue::Unknown),
+        ),
+    }
+}
+
+/// [`region_compression`] 认不了的取值。
+///
+/// A value [`region_compression`] does not accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionCompressionIssue {
+    /// 官方的 `lz4`，Bamboo 写不了，用 `deflate`。
+    ///
+    /// Vanilla's `lz4`, which Bamboo cannot write; `deflate` is used.
+    Lz4Unsupported,
+    /// 官方也不认的名字（`Invalid region-file-compression value`），用 `deflate`。
+    ///
+    /// A name vanilla rejects too (`Invalid region-file-compression value`); `deflate` is
+    /// used.
+    Unknown,
 }
 
 /// `initial-enabled-packs` / `initial-disabled-packs`：新世界（没有 `level.dat`）的数据包
@@ -387,6 +439,36 @@ mod tests {
         assert_eq!(border.absolute_max_size(), 1000);
         assert_eq!(border.max_x(), 1000.0);
         assert_eq!(border.min_z(), -1000.0);
+    }
+
+    /// `RegionFileVersion.configure`：三个名字区分大小写；`lz4` 在 Bamboo 退回 `deflate`。
+    ///
+    /// `RegionFileVersion.configure`: the three names are case sensitive; `lz4` falls back
+    /// to `deflate` in Bamboo.
+    #[test]
+    fn region_compression_names_follow_region_file_version() {
+        assert_eq!(
+            region_compression("deflate"),
+            (RegionCompression::Zlib, None)
+        );
+        assert_eq!(region_compression("none"), (RegionCompression::None, None));
+        assert_eq!(
+            region_compression("lz4"),
+            (
+                RegionCompression::Zlib,
+                Some(RegionCompressionIssue::Lz4Unsupported)
+            )
+        );
+        for name in ["Deflate", "gzip", "", "zlib"] {
+            assert_eq!(
+                region_compression(name),
+                (
+                    RegionCompression::Zlib,
+                    Some(RegionCompressionIssue::Unknown)
+                ),
+                "{name}"
+            );
+        }
     }
 
     /// `Splitter.on(',').trimResults()`：段两边的空白去掉，空段保留。

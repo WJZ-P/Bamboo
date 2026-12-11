@@ -109,11 +109,33 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 #[derive(Debug, Clone)]
 pub struct WorldDir {
     root: PathBuf,
+    /// 区域文件新写的区块用哪种压缩（`region-file-compression`），默认 zlib。
+    ///
+    /// The compression newly written chunks use (`region-file-compression`), zlib by
+    /// default.
+    compression: crate::anvil::RegionCompression,
 }
 
 impl WorldDir {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            compression: crate::anvil::RegionCompression::Zlib,
+        }
+    }
+
+    /// 改成用 `compression` 写区域文件（官方 `RegionFileVersion.configure`）。
+    ///
+    /// Write region files with `compression` (vanilla `RegionFileVersion.configure`).
+    pub fn set_region_compression(&mut self, compression: crate::anvil::RegionCompression) {
+        self.compression = compression;
+    }
+
+    /// 区域文件新写的区块用的压缩。
+    ///
+    /// The compression newly written chunks use.
+    pub fn region_compression(&self) -> crate::anvil::RegionCompression {
+        self.compression
     }
 
     pub fn root(&self) -> &Path {

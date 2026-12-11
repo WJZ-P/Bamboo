@@ -2590,6 +2590,54 @@ fn entity_persistent_data_survives_world_shutdown_and_restart() {
     reopened.shut_down();
 }
 
+/// `region-file-compression=none` 经 `WorldConfig` 交给存档的 IO 线程：存下去的区块那一格的
+/// 压缩 ID 是 3（官方 `RegionFileVersion.VERSION_NONE`）。
+///
+/// `region-file-compression=none` reaches the save's IO thread through `WorldConfig`: the
+/// saved chunk's cell carries compression id 3 (vanilla `RegionFileVersion.VERSION_NONE`).
+#[test]
+fn the_configured_region_compression_reaches_the_chunk_io() {
+    use mc_bamboo_storage::{
+        anvil::{RegionCompression, RegionPos},
+        world_dir::WorldDir,
+    };
+
+    let tmp = D6TempDir::new("region-compression");
+    let mut server = Harness::from_config(
+        WorldConfig {
+            view_distance: 2,
+            world_dir: Some(tmp.0.clone()),
+            properties: crate::server_properties::ServerProperties {
+                region_compression: RegionCompression::None,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(server.world.master.startup_error.is_none());
+    let pos = ChunkPos::new(0, 0);
+    server.ensure_loaded(&[pos]);
+    server.world.islands.region.chunks.finish_light_updates();
+    server.set_block(BlockPos::new(3, -60, 3), blocks::STONE);
+    server.world.islands.region.touch(BlockPos::new(3, -60, 3));
+    server.world.islands.region.chunks.finish_light_updates();
+    server
+        .world
+        .master
+        .host
+        .snapshot_all_dirty(&mut server.world.islands.all_mut(), 1);
+    server.world.master.host.flush_io();
+    let file = WorldDir::new(&tmp.0)
+        .region_dir(mc_bamboo_core::DimId::Overworld)
+        .join(RegionPos::of(pos).file_name());
+    let bytes = std::fs::read(&file).unwrap();
+    let sector = (u32::from_be_bytes(bytes[0..4].try_into().unwrap()) >> 8) as usize;
+    assert!(sector >= 2, "区块在盘上");
+    assert_eq!(bytes[sector * 4096 + 4], RegionCompression::None.id());
+    server.shut_down();
+}
+
 /// 官方实体不在区块里：实体动了不让区块变脏（方块那一份不重写），实体那一份只在
 /// 6000 刻自动保存开的那一轮里单独写出；`/save-all` 连实体一起存。
 ///

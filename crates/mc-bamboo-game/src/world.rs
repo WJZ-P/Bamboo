@@ -874,8 +874,9 @@ impl World {
                     plugins.as_ref(),
                 )
             }) {
-                Ok((session, packs)) => {
+                Ok((mut session, packs)) => {
                     global.packs = packs;
+                    session.set_region_compression(config.properties.region_compression);
                     (Some(session), None)
                 }
                 Err(error) => {

@@ -89,6 +89,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 | `function-permission-level` | 整数 | `2` | 启动和重载时用该权限编译函数。整数夹到 0–4，解析失败用 2 |
 | `simulation-distance` | 整数 | `10` | 各维度中玩家周围的模拟半径，影响实体活动、随机刻和自然刷怪；进服包独立发送这个值 |
 | `initial-enabled-packs` / `initial-disabled-packs` | 逗号分隔的包名 | `vanilla` / 空 | **只对全新世界生效**（没有 `level.dat`，官方 `Main.loadOrCreateConfig`）：先选启用表里的包，找不到的只记 `Missing data pack`；再自动加上其余新包，禁用表里的除外。之后以 `level.dat` 的 `DataPacks` 为准。按 `Splitter.on(',').trimResults()` 切开。官方新世界允许包打开实验特性，Bamboo 不支持实验特性，要求实验特性的包照旧不加载 |
+| `region-file-compression` | 名字 | `deflate` | 区块、实体、POI 区域文件新写的区块用哪种压缩：`deflate`（zlib）或 `none`（不压缩），区分大小写；已有的区块按各自的压缩 ID 读。官方还认 `lz4`，Bamboo 写不了 LZ4，记一条警告后用 `deflate`；别的名字照官方记一条错误、用 `deflate`。原文照写回 |
 | `max-chained-neighbor-updates` | 整数 | `1000000` | 一串邻居更新（官方 `CollectingNeighborUpdater`）最多排多少条，超过的跳过并记一条错误日志；负数不限，坏值用默认 |
 | `max-world-size` | 整数 | `29999984` | 世界边界的绝对最大值（`absoluteMaxSize`），读进来夹到 1..=29999984、写回夹过的值，坏值用默认。开服时在读回 `world_border.dat` 之后设上（官方 `MinecraftServer.createLevels` 的 `setAbsoluteMaxSize`），会跟着 `initialize_border` 发给客户端 |
 
@@ -138,10 +139,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 52 个（代码里的
-`IMPLEMENTED`），还没实现的共 **17 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 53 个（代码里的
+`IMPLEMENTED`），还没实现的共 **16 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 17 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 16 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -149,7 +150,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   - `white-list`：白名单本身有（`/whitelist`），但官方 26.3 的默认值是 `true`。接上以后，
     现有服务器目录（文件里已经写着 `white-list=true`）里所有不是 OP、也不在白名单上的玩家都进不来，
     所以先不读，等用户决定。运行时仍由 `/whitelist on|off` 改，重启恢复关闭。
-  - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘。
+  - `sync-chunk-writes`：区块在后台写入；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘，平时不逐次同步。
 - **对应的功能 Bamboo 还没有**：
   `enable-code-of-conduct`（不发行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
   `management-server-*` 八个键和 `status-heartbeat-interval`

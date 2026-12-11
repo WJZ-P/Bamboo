@@ -28,7 +28,7 @@ use mc_bamboo_game::{
 };
 use mc_bamboo_protocol::packet::play::GameMode;
 use toml::{Table, Value};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::{DirectorMode, ForwardingMode, ServerConfig};
 
@@ -176,6 +176,7 @@ const IMPLEMENTED: &[&str] = &[
     "max-chained-neighbor-updates",
     "initial-enabled-packs",
     "initial-disabled-packs",
+    "region-file-compression",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -220,6 +221,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "max-chained-neighbor-updates",
     "initial-enabled-packs",
     "initial-disabled-packs",
+    "region-file-compression",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -1336,6 +1338,11 @@ pub struct OfficialConfig {
     /// `initial-disabled-packs`: the packs a new world does not add automatically, comma
     /// separated, kept as written.
     pub initial_disabled_packs: String,
+    /// `region-file-compression`：`deflate` / `none`（`lz4` 写不了，退回 `deflate`），原文保留。
+    ///
+    /// `region-file-compression`: `deflate` / `none` (`lz4` cannot be written and falls back
+    /// to `deflate`), kept as written.
+    pub region_file_compression: String,
     /// `require-resource-pack`：拒绝服务器资源包的玩家被断开。
     ///
     /// `require-resource-pack`: players that decline the server resource pack are
@@ -1431,6 +1438,7 @@ impl Default for OfficialConfig {
                 .unwrap_or(MAX_CHAINED_NEIGHBOR_UPDATES),
             initial_enabled_packs: get("initial-enabled-packs").to_owned(),
             initial_disabled_packs: get("initial-disabled-packs").to_owned(),
+            region_file_compression: get("region-file-compression").to_owned(),
             require_resource_pack: parse_bool(get("require-resource-pack")),
             resource_pack: get("resource-pack").to_owned(),
             resource_pack_id: get("resource-pack-id").to_owned(),
@@ -1507,6 +1515,7 @@ impl OfficialConfig {
                 "max-chained-neighbor-updates" => self.max_chained_neighbor_updates.to_string(),
                 "initial-enabled-packs" => self.initial_enabled_packs.clone(),
                 "initial-disabled-packs" => self.initial_disabled_packs.clone(),
+                "region-file-compression" => self.region_file_compression.clone(),
                 "require-resource-pack" => self.require_resource_pack.to_string(),
                 "resource-pack" => self.resource_pack.clone(),
                 "resource-pack-id" => self.resource_pack_id.clone(),
@@ -1641,6 +1650,7 @@ impl OfficialConfig {
                 }
                 "initial-enabled-packs" => config.initial_enabled_packs = value,
                 "initial-disabled-packs" => config.initial_disabled_packs = value,
+                "region-file-compression" => config.region_file_compression = value,
                 "require-resource-pack" => config.require_resource_pack = parse_bool(&value),
                 "resource-pack" => config.resource_pack = value,
                 "resource-pack-id" => config.resource_pack_id = value,
@@ -1687,6 +1697,10 @@ impl OfficialConfig {
             command_spam_threshold_seconds: self.command_spam_threshold_seconds,
             max_world_size: self.max_world_size,
             max_chained_neighbor_updates: self.max_chained_neighbor_updates,
+            region_compression: server_properties::region_compression(
+                &self.region_file_compression,
+            )
+            .0,
         }
     }
 
@@ -1700,6 +1714,16 @@ impl OfficialConfig {
     /// change a persisted entry write it back there.
     pub fn apply_to(&self, config: &mut ServerConfig, directory: &Path) {
         config.properties = self.game_properties();
+        match server_properties::region_compression(&self.region_file_compression).1 {
+            Some(server_properties::RegionCompressionIssue::Lz4Unsupported) => warn!(
+                "region-file-compression=lz4 is not supported, writing region files with deflate"
+            ),
+            Some(server_properties::RegionCompressionIssue::Unknown) => error!(
+                "Invalid `region-file-compression` value `{}` in server.properties. Please use one of: deflate, none, lz4",
+                self.region_file_compression
+            ),
+            None => {}
+        }
         config.initial_data_packs = mc_bamboo_game::server_properties::InitialDataPacks::parse(
             &self.initial_enabled_packs,
             &self.initial_disabled_packs,
@@ -2417,7 +2441,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 17);
+        assert_eq!(defaults.official.passthrough.len(), 16);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2666,7 +2690,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 17);
+        assert_eq!(loaded.unsupported_keys().len(), 16);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -3137,6 +3161,48 @@ mod tests {
                 .non_defaults()
                 .contains(&"initial-disabled-packs=file/a".to_owned())
         );
+    }
+
+    /// `region-file-compression`：默认 `deflate` 写 zlib，`none` 不压缩；认不了的和写不了的
+    /// `lz4` 都退回 zlib，原文照写回。
+    ///
+    /// `region-file-compression`: the default `deflate` writes zlib and `none` writes
+    /// uncompressed; unknown names and the unwritable `lz4` fall back to zlib and are written
+    /// back as they were.
+    #[test]
+    fn region_file_compression_reaches_the_world() {
+        use mc_bamboo_game::server_properties::RegionCompression;
+        let dir = Temp::new();
+        let defaults = read(dir.path()).unwrap();
+        assert_eq!(
+            defaults
+                .to_server_config(dir.path())
+                .properties
+                .region_compression,
+            RegionCompression::Zlib
+        );
+        for (text, expected) in [
+            ("none", RegionCompression::None),
+            ("lz4", RegionCompression::Zlib),
+            ("NONE", RegionCompression::Zlib),
+        ] {
+            fs::write(
+                dir.path().join(PROPERTIES_FILE),
+                format!("region-file-compression={text}\n"),
+            )
+            .unwrap();
+            let files = read(dir.path()).unwrap();
+            let config = files.to_server_config(dir.path());
+            assert_eq!(config.properties.region_compression, expected, "{text}");
+            write(dir.path(), &files).unwrap();
+            let written = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
+            assert!(written.contains(&format!("region-file-compression={text}\n")));
+            assert!(
+                files
+                    .non_defaults()
+                    .contains(&format!("region-file-compression={text}"))
+            );
+        }
     }
 
     /// `max-chained-neighbor-updates`：默认 1000000；负数原样保留（官方表示不限），坏值用

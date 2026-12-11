@@ -994,7 +994,7 @@ impl Cache {
                 let _ = sync_batch(&mut dirty);
             }
             let directory = kind_dir(dir, self.dim, kind);
-            let region = open_region(&directory, key.1, WRITE_COMPRESSION)
+            let region = open_region(&directory, key.1, dir.region_compression())
                 .map_err(|e| io::Error::other(e.to_string()))?;
             self.files.insert(key, region);
         }
@@ -1148,10 +1148,6 @@ const ZIP_THREADS: usize = 4;
 /// Writes per group: new reads are looked at between groups, so a read waits
 /// for at most one group.
 const WRITE_GROUP: usize = 16;
-/// 写盘的压缩方式：缓存里的区域文件都按它打开。
-/// The write compression; every cached region file is opened with it.
-const WRITE_COMPRESSION: RegionCompression = RegionCompression::Zlib;
-
 /// 一份文件压好之后要做的事。
 /// What to do with one file once compressed.
 enum Prepared {
@@ -1367,7 +1363,7 @@ impl Worker {
             prepared.push(cells_out);
             heads.push((pos, seq, timestamp));
         }
-        for (slot, kind, result) in compress_all(jobs) {
+        for (slot, kind, result) in compress_all(jobs, self.dir.region_compression()) {
             prepared[slot][kind] = match result {
                 Ok(bytes) => Prepared::Data(bytes),
                 Err(error) => Prepared::Failed(error),
@@ -1594,16 +1590,19 @@ impl Worker {
 }
 
 /// 把一组文件并行压缩：活少时就地做，多时分给最多 [`ZIP_THREADS`] 条临时线程。
+/// `compression` 和缓存里区域文件打开时用的是同一种（[`WorldDir::region_compression`]）。
 /// 返回 `(写在组里的第几条, 第几份文件, 结果)`。
 ///
 /// Compress a group's files in parallel: inline when there is little work,
-/// otherwise across up to [`ZIP_THREADS`] scoped threads. Returns
+/// otherwise across up to [`ZIP_THREADS`] scoped threads. `compression` is the one the
+/// cached region files are opened with ([`WorldDir::region_compression`]). Returns
 /// `(slot in the group, file kind, result)`.
 fn compress_all(
     jobs: Vec<(usize, usize, Vec<u8>)>,
+    compression: RegionCompression,
 ) -> Vec<(usize, usize, Result<Vec<u8>, String>)> {
     let compress = |(slot, kind, bytes): (usize, usize, Vec<u8>)| {
-        let result = WRITE_COMPRESSION
+        let result = compression
             .compress(&bytes)
             .map_err(|error| error.to_string());
         (slot, kind, result)
@@ -2065,6 +2064,65 @@ mod tests {
             [Reply::Read { chunk: None, .. }]
         ));
         io.close();
+    }
+
+    /// 这一格在区域文件里的压缩 ID（数据头第 5 个字节）。
+    /// The compression id of one cell in a region file (the fifth byte of its header).
+    fn cell_compression(file: &Path, pos: ChunkPos) -> u8 {
+        let bytes = fs::read(file).unwrap();
+        let index = (pos.x.rem_euclid(32) + pos.z.rem_euclid(32) * 32) as usize;
+        let offset = u32::from_be_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
+        let sector = (offset >> 8) as usize;
+        assert!(sector >= 2, "the cell exists");
+        bytes[sector * 4096 + 4]
+    }
+
+    /// `region-file-compression`：区块、实体两份都按目录上设的压缩写（`none` 是 3，默认
+    /// `deflate` 是 2），读回来不受影响。
+    ///
+    /// `region-file-compression`: both the chunk and the entity file are written with the
+    /// compression set on the directory (`none` is 3, the default `deflate` is 2) and read
+    /// back unchanged.
+    #[test]
+    fn writes_use_the_configured_region_compression() {
+        for (compression, id) in [(RegionCompression::None, 3), (RegionCompression::Zlib, 2)] {
+            let tmp = TempDir::new("compression");
+            let mut dir = WorldDir::new(&tmp.0);
+            dir.set_region_compression(compression);
+            dir.create_layout().unwrap();
+            let mut io = ChunkIo::open(&dir).unwrap();
+            // 两条以上的写走并行压缩那一支。
+            // More than one write takes the parallel compression branch.
+            let positions = [ChunkPos::new(1, 2), ChunkPos::new(-3, 4)];
+            for pos in positions {
+                io.submit_write(
+                    pos,
+                    1,
+                    Some(b"chunk-nbt".to_vec()),
+                    Some(b"entity".to_vec()),
+                );
+            }
+            io.flush().unwrap();
+            collect(&io);
+            for pos in positions {
+                let name = RegionPos::of(pos).file_name();
+                let chunk = dir.region_dir(DimId::Overworld).join(&name);
+                let entities = dir.entities_dir(DimId::Overworld).join(&name);
+                assert_eq!(cell_compression(&chunk, pos), id);
+                assert_eq!(cell_compression(&entities, pos), id);
+                io.submit_read(pos, 1, 1);
+            }
+            io.flush().unwrap();
+            let chunks: Vec<_> = collect(&io)
+                .into_iter()
+                .filter_map(|reply| match reply {
+                    Reply::Read { chunk, .. } => chunk,
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(chunks, [b"chunk-nbt".to_vec(), b"chunk-nbt".to_vec()]);
+            io.close();
+        }
     }
 
     /// 每个维度一条 IO 线程，各读写自己的 `dimensions/minecraft/<维度>/` 目录：下界的写

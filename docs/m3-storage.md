@@ -92,7 +92,7 @@ Linear、转换工具、POI、结构、DataFixerUpper、多维度仍按上表不
 | S2 | 先做哪个 | Anvil 先做并且作为默认。Linear 是可选项 | 只有 Anvil 能和官方代码对照验证，Linear 没有权威规范 |
 | S3 | 快照在哪一层 | **不用 `ChunkSnapshot`**：`ChunkColumn`（区块束）本身就是搬运单位，存盘时复制它，读盘时从 NBT 组装它 | 见 `world-model-design.md` 4.2；这一节原来写的 `ChunkStore::snapshot` 已废弃 |
 | S4 | 后台线程数 | **实现改成一条 IO 线程**（区域文件的压缩 / 解压 + 读写，都是 `std::thread` + `std::sync::mpsc`）加一个可选的计算池 | 对应官方 `IOWorker` 的单 IO 线程；NBT 解析 / 序列化不碰文件句柄，默认由世界线程的 `InlineCodec` 内联做，`chunk_worker_threads ≥ 1` 时交给常驻计算池（`world-model-design.md` 5.3.1）。原决定里的两条独立线程没有采用 |
-| S5 | 压缩方式 | Anvil 默认 zlib（压缩 ID 2），对应官方 `region-file-compression=deflate`。读的时候认 gzip、zlib、none | 和原版默认一致，用已有的 `flate2`，不加依赖 |
+| S5 | 压缩方式 | Anvil 默认 zlib（压缩 ID 2），对应官方 `region-file-compression=deflate`；配成 `none` 时写不压缩（ID 3），`lz4` 写不了、退回 zlib。读的时候认 gzip、zlib、none | 和原版默认一致，用已有的 `flate2`，不加依赖 |
 | S6 | lz4 区块 | **不支持**，读到压缩 ID 4 就报错 | 原版默认不写 lz4，要加新依赖，见第 13 节 Q2 |
 | S7 | 调色板上盘形式 | 磁盘上永远是“调色板 + 下标”，位数按调色板大小重算，和网络格式分开写 | 官方 `PalettedContainer.pack` 就是这样，见第 5.2 节 |
 | S8 | 坏区块 | 当成“这个区块不存在”，日志 `warn`，继续跑。不 panic，不删文件 | 对应 `ChunkMap` 读失败后重新生成的行为 |

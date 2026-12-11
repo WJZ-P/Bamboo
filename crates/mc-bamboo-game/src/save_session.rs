@@ -387,6 +387,16 @@ impl SaveSession {
         &self.dir
     }
 
+    /// `region-file-compression`：之后起的 IO 线程按它写区域文件。
+    ///
+    /// `region-file-compression`: IO threads started afterwards write region files with it.
+    pub fn set_region_compression(
+        &mut self,
+        compression: mc_bamboo_storage::anvil::RegionCompression,
+    ) {
+        self.dir.set_region_compression(compression);
+    }
+
     pub fn level(&self) -> &LevelData {
         &self.level
     }
