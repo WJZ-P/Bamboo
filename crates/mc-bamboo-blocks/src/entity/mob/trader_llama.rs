@@ -81,15 +81,43 @@ pub(in crate::entity::mob) fn targets() -> GoalSelector {
     selector
 }
 
-/// `TraderLlama.canDespawn()`：锁龄、要求持久或有玩家骑乘时不消失。
-/// 官方还会挡住「被拴到商人之外的东西」和已驯服两种情形；Bamboo 里行商羊驼
-/// 只由刷新器拴在商人身上，玩家重拴与驯服未建模，故不在此判定。
+/// `TraderLlama.canDespawn()`：驯服了、拴在流浪商人之外的东西上、正好有一名玩家乘客
+/// （`hasExactlyOnePlayerPassenger`，连间接乘客一起数）、锁龄、要求持久，任一成立都不消失。
 ///
-/// `TraderLlama.canDespawn()`: no despawn while age-locked, persistence-required
-/// or ridden. Vanilla also blocks being leashed to something other than the trader
-/// and being tamed; neither path is modelled here (only the spawner leashes them).
-fn can_despawn(mob: &Mob, empty: bool) -> bool {
-    !mob.persistence_required && !mob.age_locked && empty
+/// `TraderLlama.canDespawn()`: no despawn when tamed, leashed to something other than a
+/// wandering trader, carrying exactly one player among all indirect passengers
+/// (`hasExactlyOnePlayerPassenger`), age-locked or persistence-required.
+fn can_despawn(mob: &Mob, leashed_elsewhere: bool, player_passengers: usize) -> bool {
+    let tamed = mob.equine.as_ref().is_some_and(|state| state.tame);
+    !tamed
+        && !leashed_elsewhere
+        && player_passengers != 1
+        && !mob.age_locked
+        && !mob.persistence_required
+}
+
+/// `Entity.countPlayerPassengers()`：沿 `getIndirectPassengersStream` 数玩家。
+///
+/// `Entity.countPlayerPassengers()`: count players along `getIndirectPassengersStream`.
+fn count_player_passengers(passengers: &[crate::entity::EntityUid], ctx: &dyn EntityCtx) -> usize {
+    let mut count = 0;
+    for &uid in passengers {
+        if uid < crate::entity::FIRST_ENTITY_ID {
+            count += 1;
+        } else if let Some(other) = ctx.other(uid) {
+            count += count_player_passengers(&other.passengers, ctx);
+        }
+    }
+    count
+}
+
+/// 牵引者是不是流浪商人（`getLeashHolder() instanceof WanderingTrader`）。
+///
+/// Whether the leash holder is a wandering trader.
+fn holder_is_trader(holder: crate::entity::EntityUid, ctx: &dyn EntityCtx) -> bool {
+    ctx.other(holder).is_some_and(|public| {
+        matches!(&public.kind, crate::entity::KindPublic::Mob(mob) if mob.mob_type == MobType::WanderingTrader)
+    })
 }
 
 /// `TraderLlama.maybeDespawn()`：`aiStep()` 末尾每刻跑一次。
@@ -100,7 +128,14 @@ fn can_despawn(mob: &Mob, empty: bool) -> bool {
 /// While leashed to a wandering trader it follows the holder's
 /// `getDespawnDelay() - 1`; otherwise it ticks down its own counter.
 pub fn maybe_despawn(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
-    if !can_despawn(mob, me.passengers.is_empty()) {
+    let leashed_elsewhere =
+        leash::leash_holder(mob).is_some_and(|holder| !holder_is_trader(holder, ctx));
+    let players = if me.passengers.is_empty() {
+        0
+    } else {
+        count_player_passengers(&me.passengers, ctx)
+    };
+    if !can_despawn(mob, leashed_elsewhere, players) {
         return;
     }
     let holder_delay = leash::leash_holder(mob).and_then(|uid| {
@@ -172,6 +207,46 @@ mod tests {
     fn persistence_required_blocks_despawn() {
         let mut mob = llama();
         mob.persistence_required = true;
-        assert!(!can_despawn(&mob, true));
+        assert!(!can_despawn(&mob, false, 0));
+    }
+
+    /// `canDespawn` 的另外三条：驯服、拴在商人之外、正好一名玩家乘客都挡住消失；
+    /// 两名玩家或只有生物乘客不挡。
+    ///
+    /// The other three `canDespawn` checks: tamed, leashed elsewhere and exactly one
+    /// player passenger block despawning; two players or only mob passengers do not.
+    #[test]
+    fn tame_foreign_leash_and_one_rider_block_despawn() {
+        let mob = llama();
+        assert!(can_despawn(&mob, false, 0));
+        assert!(!can_despawn(&mob, true, 0));
+        assert!(!can_despawn(&mob, false, 1));
+        assert!(can_despawn(&mob, false, 2));
+        let mut tamed = llama();
+        tamed.equine.as_mut().expect("llamas are equines").tame = true;
+        assert!(!can_despawn(&tamed, false, 0));
+    }
+
+    /// `countPlayerPassengers` 数间接乘客里的玩家：骑在生物乘客身上的玩家也算。
+    ///
+    /// `countPlayerPassengers` counts players among indirect passengers, including a player
+    /// riding a mob passenger.
+    #[test]
+    fn indirect_player_passengers_count() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut rider = Entity::by_mob_type(MobType::Zombie, mc_bamboo_core::Vec3::default());
+        rider.passengers = vec![3].into();
+        let rider = world.spawn_entity(rider);
+        let bare = world.spawn_entity(Entity::by_mob_type(
+            MobType::Zombie,
+            mc_bamboo_core::Vec3::default(),
+        ));
+        let ctx = PreciseCtx::new(&mut world, 900);
+        assert_eq!(count_player_passengers(&[rider], &ctx), 1);
+        assert_eq!(count_player_passengers(&[bare], &ctx), 0);
+        assert_eq!(count_player_passengers(&[2, rider], &ctx), 2);
     }
 }
