@@ -443,15 +443,43 @@ fn can_tip_grow(own: BlockState, tip_state: BlockState, world: &World, tip: Bloc
     ahead.is_air() || is_unmerged_tip_toward(own, ahead, direction.opposite())
 }
 
-/// `grow`：往 `direction` 长一节，碰到对面的尖端就合并。
+/// `grow`：往 `direction` 长一节，碰到对面的尖端就合并。世界方块事件拒绝时这一节不长。
+///
+/// `grow`; a vetoed world block spread leaves the target as it is.
 fn grow(own: BlockState, world: &mut World, from: BlockPos, direction: Direction) {
     let target = from.relative(direction);
     let existing = world.block_state(target);
     if is_unmerged_tip_toward(own, existing, direction.opposite()) {
-        create_merged_tips(own, world, existing, target);
+        let merged = speleothem(
+            own,
+            world,
+            target,
+            existing.get(VERTICAL_DIRECTION),
+            SpeleothemThickness::TipMerge,
+        );
+        if !world.vetoes_spread(from, target, merged) {
+            create_merged_tips(own, world, existing, target);
+        }
     } else if existing.is_air() || existing.is(blocks::WATER) {
-        create_speleothem(own, world, target, direction, SpeleothemThickness::Tip);
+        let tip = speleothem(own, world, target, direction, SpeleothemThickness::Tip);
+        if !world.vetoes_spread(from, target, tip) {
+            world.set_block_and_update(target, tip);
+        }
     }
+}
+
+/// `createSpeleothem` 要写的状态。 / The state `createSpeleothem` writes.
+fn speleothem(
+    own: BlockState,
+    world: &World,
+    pos: BlockPos,
+    direction: Direction,
+    thickness: SpeleothemThickness,
+) -> BlockState {
+    own.default_state()
+        .with(VERTICAL_DIRECTION, direction)
+        .with(SPELEOTHEM_THICKNESS, thickness)
+        .with(WATERLOGGED, world.fluid_state(pos).is(fluid::WATER))
 }
 
 /// `createSpeleothem`。
@@ -462,11 +490,7 @@ fn create_speleothem(
     direction: Direction,
     thickness: SpeleothemThickness,
 ) {
-    let state = own
-        .default_state()
-        .with(VERTICAL_DIRECTION, direction)
-        .with(SPELEOTHEM_THICKNESS, thickness)
-        .with(WATERLOGGED, world.fluid_state(pos).is(fluid::WATER));
+    let state = speleothem(own, world, pos, direction, thickness);
     world.set_block_and_update(pos, state);
 }
 

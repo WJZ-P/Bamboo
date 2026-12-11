@@ -231,6 +231,17 @@ fn ignite_odds_at(world: &World, pos: BlockPos) -> i32 {
         .fold(0, i32::max)
 }
 
+/// 火在 `FireBlock.tick` 里自己熄灭（站不住、雨浇、烧尽）。世界方块事件拒绝时火留着，
+/// 这一刻其余的流程和熄灭了一样照走，随机数的取法不变。
+///
+/// Fire going out inside `FireBlock.tick`. A vetoed fade keeps the fire; the rest of the
+/// tick runs as if it went out, drawing the same random numbers.
+fn go_out(world: &mut World, pos: BlockPos) {
+    if !world.vetoes_fade(pos, BlockState::AIR) {
+        world.remove_block(pos);
+    }
+}
+
 /// `checkBurnOut`：旁边的方块按 `burnOdds` 烧掉，有时烧成火。
 ///
 /// 世界方块事件在取完这一次的随机数之后、改方块之前；拒绝时这一格不烧，取数顺序和不拒绝时相同。
@@ -327,7 +338,7 @@ impl Fire {
         }
         if !is_valid_location(world, pos) {
             if !world.is_face_sturdy(pos.below(), Direction::Up, SupportType::Full) || age > 3 {
-                world.remove_block(pos);
+                go_out(world, pos);
             }
             return false;
         }
@@ -335,7 +346,7 @@ impl Fire {
             && world.random().next_int(4) == 0
             && !can_burn(world.block_state(pos.below()));
         if burnt_out {
-            world.remove_block(pos);
+            go_out(world, pos);
         }
         !burnt_out
     }
@@ -358,7 +369,7 @@ impl Behaviour for Fire {
             return;
         }
         if !state.can_survive(world, pos) {
-            world.remove_block(pos);
+            go_out(world, pos);
         }
         let infiniburn = world
             .block_state(pos.below())
@@ -370,7 +381,7 @@ impl Behaviour for Fire {
             && world.is_near_rain(pos)
             && world.random().next_float() < 0.2 + age as f32 * 0.03
         {
-            world.remove_block(pos);
+            go_out(world, pos);
             return;
         }
         if !Self::burn(state, world, pos, infiniburn) {

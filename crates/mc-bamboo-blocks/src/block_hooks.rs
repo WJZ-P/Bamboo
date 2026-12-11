@@ -486,4 +486,58 @@ mod tests {
         assert_eq!(fade(0), (false, vec![]));
         assert_eq!(fade(FADE), (true, vec![FADE]));
     }
+
+    /// 石头上一团老火，旁边没有能烧的：火刻里自己熄灭；拒绝消退时火留着。
+    ///
+    /// Old fire on stone with nothing to burn goes out unless the fade is vetoed.
+    #[test]
+    fn vetoed_fade_keeps_a_dying_fire() {
+        let tick = |bits| {
+            let mut level = TestLevel::new();
+            let fire = BlockState(blocks::FIRE).with(AGE_15, 5);
+            level.set(POS.below(), BlockState(blocks::STONE));
+            level.set(POS, fire);
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            fire.tick(&mut world, POS);
+            drop(world);
+            (level.get(POS).is(blocks::FIRE), seen(&sink))
+        };
+        assert_eq!(tick(0), (false, vec![]));
+        assert_eq!(tick(FADE), (true, vec![FADE]));
+    }
+
+    /// 滴水石块下挂一根钟乳石、上面两格是水：随机刻久了会往下长或在地上长石笋；
+    /// 拒绝蔓延时一节都不长。
+    ///
+    /// A dripstone stalactite under water grows down or raises a stalagmite over many
+    /// random ticks; with spread vetoed nothing grows.
+    #[test]
+    fn vetoed_spread_grows_no_dripstone() {
+        use crate::state::{SPELEOTHEM_THICKNESS, SpeleothemThickness, VERTICAL_DIRECTION};
+        let grow = |bits| {
+            let mut level = TestLevel::new();
+            let tip = BlockState(blocks::POINTED_DRIPSTONE)
+                .with(VERTICAL_DIRECTION, Direction::Down)
+                .with(SPELEOTHEM_THICKNESS, SpeleothemThickness::Tip);
+            level.set(POS.above(), BlockState(blocks::DRIPSTONE_BLOCK));
+            level.set(POS.above().above(), BlockState::WATER);
+            level.set(POS, tip);
+            level.set(
+                POS.relative_by(Direction::Down, 4),
+                BlockState(blocks::STONE),
+            );
+            let sink = listen(&mut level, bits, None);
+            for _ in 0..3000 {
+                random_tick(&mut level, POS);
+            }
+            let grown = (1..=3).any(|dy| !level.get(POS.relative_by(Direction::Down, dy)).is_air());
+            let mut seen = seen(&sink);
+            seen.dedup();
+            (grown, seen)
+        };
+        assert_eq!(grow(0), (true, vec![]));
+        assert_eq!(grow(SPREAD), (false, vec![SPREAD]));
+    }
 }
