@@ -232,3 +232,86 @@ fn a_smithing_trim_completes_the_trim_advancement() {
     assert!(advancement_done(&fixture, advancement));
     assert!(fixture.player().recipe_book.contains(recipe));
 }
+
+/// 这一下收到的 `level_event` 编号和 `sound` 的音效 ID（线上是 ID 加一）。
+///
+/// The `level_event` ids and `sound` event ids (one more on the wire) received since the
+/// last read.
+fn world_feedback(fixture: &mut Fixture) -> (Vec<i32>, Vec<i32>) {
+    let mut events = Vec::new();
+    let mut sounds = Vec::new();
+    for frame in fixture.take_frames() {
+        let mut reader = Reader::new(&frame.body);
+        if frame.id == clientbound::LEVEL_EVENT {
+            events.push(reader.i32().unwrap());
+        } else if frame.id == clientbound::SOUND {
+            sounds.push(reader.varint().unwrap() - 1);
+        }
+    }
+    (events, sounds)
+}
+
+/// 真实世界里取出锻造、切石、织布的结果：锻造台 `levelEvent(1044)`，切石机和织布机放各自
+/// 的取结果音（`BLOCKS`，方块中心）。
+///
+/// Taking smithing, stonecutter and loom results in a real world: the smithing table sends
+/// `levelEvent(1044)`, the stonecutter and loom play their take sounds.
+#[test]
+fn taking_station_results_is_heard() {
+    let mut fixture = open_station(blocks::SMITHING_TABLE);
+    put(
+        &mut fixture,
+        31,
+        0,
+        ItemStack::new(items::NETHERITE_UPGRADE_SMITHING_TEMPLATE, 1),
+        0,
+    );
+    put(
+        &mut fixture,
+        31,
+        1,
+        ItemStack::new(items::DIAMOND_SWORD, 1),
+        1,
+    );
+    put(
+        &mut fixture,
+        31,
+        2,
+        ItemStack::new(items::NETHERITE_INGOT, 1),
+        2,
+    );
+    assert_eq!(station_slot(&fixture, 3).item, items::NETHERITE_SWORD);
+    fixture.take_frames();
+    fixture.click(3, 0, ContainerInput::Pickup);
+    assert_eq!(world_feedback(&mut fixture), (vec![1044], vec![]));
+
+    let mut fixture = open_station(blocks::STONECUTTER);
+    put(&mut fixture, 29, 0, ItemStack::new(items::STONE, 2), 0);
+    let container_id = fixture.menu().container_id;
+    crate::menu::on_button(&mut fixture.region, fixture.id, container_id, 0);
+    fixture.take_frames();
+    fixture.click(1, 0, ContainerInput::Pickup);
+    let stonecutter = i32::from(mc_bamboo_data::sounds::sound_event(
+        "minecraft:ui.stonecutter.take_result",
+    ));
+    assert_eq!(world_feedback(&mut fixture), (vec![], vec![stonecutter]));
+
+    let mut fixture = open_station(blocks::LOOM);
+    put(
+        &mut fixture,
+        31,
+        0,
+        ItemStack::new(items::WHITE_BANNER, 1),
+        0,
+    );
+    put(&mut fixture, 31, 1, ItemStack::new(items::RED_DYE, 1), 1);
+    let container_id = fixture.menu().container_id;
+    crate::menu::on_button(&mut fixture.region, fixture.id, container_id, 0);
+    assert!(!station_slot(&fixture, 3).is_empty());
+    fixture.take_frames();
+    fixture.click(3, 0, ContainerInput::Pickup);
+    let loom = i32::from(mc_bamboo_data::sounds::sound_event(
+        "minecraft:ui.loom.take_result",
+    ));
+    assert_eq!(world_feedback(&mut fixture), (vec![], vec![loom]));
+}

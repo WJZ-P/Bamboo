@@ -611,10 +611,12 @@ pub(crate) struct Station {
     /// Temporarily swapped-in `Region.maps` during a live cartography click.
     world_maps: Option<crate::map::MapStore>,
     crafter_maps: Option<std::sync::Arc<crate::map::MapStore>>,
-    /// 官方 `CartographyTableMenu.lastSoundTime`：同一刻内多次取结果只播一次音效。
+    /// 官方制图台、切石机、织布机各自的 `lastSoundTime`：同一刻内多次取结果只播一次音效。
+    /// 一个菜单只有一种，共用这一格。
     ///
-    /// Official `CartographyTableMenu.lastSoundTime`: play the take sound at most once per tick.
-    last_cartography_sound_time: Option<i64>,
+    /// The `lastSoundTime` of the cartography table, stonecutter and loom menus: the take
+    /// sound plays at most once per tick. A menu is only one of them, so they share it.
+    last_take_sound_time: Option<i64>,
     /// 真实世界里取出铁砧/制图台/附魔台结果时要结算的世界效果。
     ///
     /// World effects to settle when an anvil, cartography, or enchantment result is taken in a real world.
@@ -640,7 +642,7 @@ pub(crate) struct Station {
 }
 
 /// 一次取出结果后世界线程要做的动作，顺序和官方 `onTake` 一致。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorldEffect {
     /// 铁砧：12% 损坏判定，以及 1029/1030 事件。
     Anvil,
@@ -648,6 +650,12 @@ enum WorldEffect {
     Cartography,
     /// 附魔台：附魔音效（音调从 `level.random` 取）。
     Enchant,
+    /// 锻造台：`levelEvent(1044)`。
+    Smithing,
+    /// 切石机：`ui.stonecutter.take_result`，同刻只放一次。
+    Stonecutter,
+    /// 织布机：`ui.loom.take_result`，同刻只放一次。
+    Loom,
 }
 
 impl Station {
@@ -707,7 +715,7 @@ impl Station {
             map_locked: false,
             world_maps: None,
             crafter_maps: None,
-            last_cartography_sound_time: None,
+            last_take_sound_time: None,
             effects: Vec::new(),
             packets: Vec::new(),
             mount: None,
@@ -2207,6 +2215,9 @@ impl Station {
             let index = self.data.first().copied().unwrap_or(-1);
             self.setup_stone_result(index);
         }
+        if self.in_world {
+            self.effects.push(WorldEffect::Stonecutter);
+        }
     }
 
     /// 按钮选结果。切石机和当前编号相同就拒绝，编号越界也返回真。
@@ -2281,6 +2292,9 @@ impl Station {
     fn take_smith_result(&mut self) {
         for index in 0..3 {
             self.shrink_input(index);
+        }
+        if self.in_world {
+            self.effects.push(WorldEffect::Smithing);
         }
     }
 
@@ -2421,6 +2435,9 @@ impl Station {
         self.shrink_input(1);
         if self.slots[0].is_empty() || self.slots[1].is_empty() {
             self.set_loom_index(-1);
+        }
+        if self.in_world {
+            self.effects.push(WorldEffect::Loom);
         }
     }
 
@@ -3523,7 +3540,8 @@ fn award_enchant_item(region: &mut Region, id: PlayerId, station: &Station) {
     }
 }
 
-/// 取出铁砧、制图台、附魔台结果时的世界效果，顺序和官方 `onTake` 一致。
+/// 取出铁砧、制图台、附魔台、锻造台、切石机、织布机结果时的世界效果，顺序和官方 `onTake`
+/// 一致。
 fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) {
     if station.effects.is_empty() {
         return;
@@ -3531,11 +3549,20 @@ fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) 
     award_enchant_item(region, id, station);
     let pos = station.pos;
     let game_time = region.tick.game_time();
-    let draw = region
-        .players
-        .get_mut(&id)
-        .map(|player| player.random.next_float() < 0.12)
-        .unwrap_or(false);
+    // `AnvilMenu.onTake`：创造模式（`hasInfiniteMaterials`）或方块已经不是铁砧时不取数也不损坏；
+    // 否则从玩家随机源取一次 `nextFloat`，小于 0.12 才损坏。
+    // `AnvilMenu.onTake`: creative (`hasInfiniteMaterials`) or a block that is no longer an
+    // anvil draws nothing and does no damage; otherwise one `nextFloat` from the player's
+    // random, below 0.12 damaging it.
+    let draw = station.effects.contains(&WorldEffect::Anvil)
+        && region.chunks.block(pos).is_some_and(|state| {
+            BlockState(state).is_tagged(mc_bamboo_data::tags::block_tags::ANVIL)
+        })
+        && region
+            .players
+            .get_mut(&id)
+            .filter(|player| player.game_mode != GameMode::Creative)
+            .is_some_and(|player| player.random.next_float() < 0.12);
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -3564,16 +3591,23 @@ fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) 
                         world.level_event(1030, pos, 0);
                     }
                 }
-                WorldEffect::Cartography => {
-                    if station.last_cartography_sound_time != Some(game_time) {
-                        station.last_cartography_sound_time = Some(game_time);
+                WorldEffect::Cartography | WorldEffect::Stonecutter | WorldEffect::Loom => {
+                    if station.last_take_sound_time != Some(game_time) {
+                        station.last_take_sound_time = Some(game_time);
+                        let sound = match effect {
+                            WorldEffect::Cartography => {
+                                "minecraft:ui.cartography_table.take_result"
+                            }
+                            WorldEffect::Stonecutter => "minecraft:ui.stonecutter.take_result",
+                            _ => "minecraft:ui.loom.take_result",
+                        };
                         world.play_sound(
                             Vec3::new(
                                 f64::from(pos.x) + 0.5,
                                 f64::from(pos.y) + 0.5,
                                 f64::from(pos.z) + 0.5,
                             ),
-                            sounds::sound_event("minecraft:ui.cartography_table.take_result"),
+                            sounds::sound_event(sound),
                             sounds::BLOCKS,
                             1.0,
                             1.0,
@@ -3581,6 +3615,7 @@ fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) 
                         );
                     }
                 }
+                WorldEffect::Smithing => world.level_event(1044, pos, 0),
                 WorldEffect::Enchant => {
                     let pitch = 0.9 + world.random().next_float() * 0.1;
                     world.play_sound(
@@ -4553,6 +4588,129 @@ mod tests {
         station.click(0, 0, ContainerInput::QuickMove);
         assert!(station.slots[0].is_empty());
         assert_eq!(station.slots[36].item, items::EMERALD);
+    }
+
+    /// 玩家脚下那一格，世界效果都在这里落地，声音和事件一定听得到。
+    fn station_at_player(
+        server: &mut crate::world::tests::Harness,
+        client: &crate::world::tests::Client,
+        kind: Kind,
+        effects: &[WorldEffect],
+    ) -> Station {
+        let pos = BlockPos::containing(server.region().players[&client.id].position());
+        let mut station = Station::create(kind, 1, pos);
+        station.effects.extend_from_slice(effects);
+        station
+    }
+
+    /// 收到的 `level_event` 编号和 `sound` 的音效 ID（线上是 ID 加一）。
+    fn world_feedback(
+        server: &mut crate::world::tests::Harness,
+        client: &crate::world::tests::Client,
+    ) -> (Vec<i32>, Vec<i32>) {
+        use mc_bamboo_data::packets::play::clientbound;
+        use mc_bamboo_protocol::codec::Reader;
+        server.tick();
+        let frames = client.take_frames();
+        let events = crate::world::tests::frames_with_id(&frames, clientbound::LEVEL_EVENT)
+            .into_iter()
+            .filter_map(|frame| Reader::new(&frame.body).i32().ok())
+            .collect();
+        let sounds = crate::world::tests::frames_with_id(&frames, clientbound::SOUND)
+            .into_iter()
+            .filter_map(|frame| Reader::new(&frame.body).varint().ok())
+            .map(|holder| holder - 1)
+            .collect();
+        (events, sounds)
+    }
+
+    /// `SmithingMenu.onTake` 发 `levelEvent(1044)`；切石机、织布机的 `onTake` 放各自的取结果音，
+    /// 同一刻按 `lastSoundTime` 只放一次。
+    ///
+    /// `SmithingMenu.onTake` sends `levelEvent(1044)`; the stonecutter and loom `onTake` play
+    /// their take sounds, once per tick by `lastSoundTime`.
+    #[test]
+    fn smithing_stonecutter_and_loom_takes_reach_the_world() {
+        let mut server = crate::world::tests::Harness::new(2);
+        let client = server.join_and_settle("Kitten");
+        client.discard_frames();
+
+        let mut smithing = station_at_player(
+            &mut server,
+            &client,
+            Kind::Smithing,
+            &[WorldEffect::Smithing],
+        );
+        roll_world_effects(server.region(), client.id, &mut smithing);
+        assert_eq!(world_feedback(&mut server, &client), (vec![1044], vec![]));
+
+        let stonecutter_sound =
+            i32::from(sounds::sound_event("minecraft:ui.stonecutter.take_result"));
+        let mut stonecutter = station_at_player(
+            &mut server,
+            &client,
+            Kind::Stonecutter,
+            &[WorldEffect::Stonecutter, WorldEffect::Stonecutter],
+        );
+        roll_world_effects(server.region(), client.id, &mut stonecutter);
+        assert_eq!(
+            world_feedback(&mut server, &client),
+            (vec![], vec![stonecutter_sound])
+        );
+
+        let loom_sound = i32::from(sounds::sound_event("minecraft:ui.loom.take_result"));
+        let mut loom = station_at_player(&mut server, &client, Kind::Loom, &[WorldEffect::Loom]);
+        roll_world_effects(server.region(), client.id, &mut loom);
+        assert_eq!(
+            world_feedback(&mut server, &client),
+            (vec![], vec![loom_sound])
+        );
+    }
+
+    /// `AnvilMenu.onTake`：创造模式不从玩家随机源取数，铁砧也就不会坏，只发 1030；生存模式取
+    /// 一次 `nextFloat`。
+    ///
+    /// `AnvilMenu.onTake`: creative draws nothing from the player's random, so the anvil never
+    /// breaks and only 1030 goes out; survival draws one `nextFloat`.
+    #[test]
+    fn creative_anvil_takes_never_draw_or_damage() {
+        let mut server = crate::world::tests::Harness::new(2);
+        let client = server.join_and_settle("Kitten");
+        let pos = BlockPos::containing(server.region().players[&client.id].position());
+        server.region().chunks.set_block(pos, blocks::ANVIL);
+        server
+            .region()
+            .players
+            .get_mut(&client.id)
+            .expect("玩家在")
+            .game_mode = GameMode::Creative;
+        client.discard_frames();
+        let before = server.region().players[&client.id].random;
+        for _ in 0..50 {
+            let mut anvil = Station::create(Kind::Anvil, 1, pos);
+            anvil.effects.push(WorldEffect::Anvil);
+            roll_world_effects(server.region(), client.id, &mut anvil);
+        }
+        assert_eq!(server.region().players[&client.id].random, before);
+        assert_eq!(server.region().chunks.block(pos), Some(blocks::ANVIL));
+        assert_eq!(world_feedback(&mut server, &client).0, vec![1030; 50]);
+
+        server
+            .region()
+            .players
+            .get_mut(&client.id)
+            .expect("玩家在")
+            .game_mode = GameMode::Survival;
+        let mut expected = server.region().players[&client.id].random;
+        let breaks = expected.next_float() < 0.12;
+        let mut anvil = Station::create(Kind::Anvil, 1, pos);
+        anvil.effects.push(WorldEffect::Anvil);
+        roll_world_effects(server.region(), client.id, &mut anvil);
+        assert_eq!(server.region().players[&client.id].random, expected);
+        assert_eq!(
+            server.region().chunks.block(pos) == Some(blocks::ANVIL),
+            !breaks
+        );
     }
 
     /// 每个附魔效果对应一次 `Stats.ENCHANT_ITEM`。

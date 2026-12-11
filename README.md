@@ -2281,7 +2281,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   合成、烧炼、切石、锻造、酿造、织布和砂轮会查配方或组件。纹饰、染色、药水、烟花、书复制、修复、盾牌装饰、
   旗帜复制、地图放大和装饰罐会写上组件。配方书点配方（`place_recipe`）见「配方书」一段。
   铁砧按 `AnvilMenu.createResult` 算修复、合并附魔、改名和 `cost`，按 `rename_item` 改名字（过滤非法字符、
-  最多 50 个 UTF-16 码元、空名字去掉自定义名）；取出结果会按 12% 概率损坏铁砧（anvil → chipped → damaged → 消失）、
+  最多 50 个 UTF-16 码元、空名字去掉自定义名）；生存模式取出结果会从玩家随机源取一次、按 12% 概率损坏铁砧（anvil → chipped → damaged → 消失；创造模式照 `hasInfiniteMaterials` 不取数也不损坏）、
   发 1029 或 1030 事件，并保留朝向。经验等级按官方判定：生存模式要 `level >= cost` 才取得出结果、
   取出后扣 `cost` 级，创造模式不扣等级也不受 40 级上限限制。没有聊天过滤器，改名不走文字过滤；没有统计和进度。
   制图台按 `CartographyTableMenu` 收带 `map_id` 的地图和纸 / 空地图 / 玻璃板，真实世界直接查 `MapStore`（找不到对应地图数据时照官方 `setupResultSlot` 直接返回不碰结果格）：
@@ -2295,7 +2295,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   织布机按 `LoomMenu` 列图案：空的图案槽用 `minecraft:no_item_required`，图案物品用 `provides_banner_patterns`。
   结果在 `banner_patterns` 上加一层。`slotsChanged` 把层数卡在 6；按钮包本身不检查这个上限，
   已经有 6 层时再发一次按钮可以写出第 7 层，下一回格子变化才会把结果清掉。取出结果只消耗旗帜和染料，不消耗图案物品。
-  没有织布音效。
+  取出结果时照 `LoomMenu$6.onTake` 在方块中心放 `ui.loom.take_result`（同一刻只放一次）；切石机同样放 `ui.stonecutter.take_result`，锻造台发 `levelEvent(1044)`。
   砂轮去掉非诅咒附魔，两件同种物品按官方公式合并耐久，并写上 `repair_cost`。
   附魔组件按网络和输入顺序保存，不是官方 `Object2IntOpenHashMap` 的哈希顺序。
   在世界上取出结果时，经验先从 `level.random` 取 `nextInt`，再按 `ExperienceOrb.award` 每次拆分取一次 `nextInt(40)`，
