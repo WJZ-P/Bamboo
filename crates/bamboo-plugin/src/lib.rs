@@ -445,7 +445,14 @@ mod tests {
             plugin_dir: abi::Str::borrowed(dir),
         };
         let entries = [first::bamboo_plugin_v1(), second::bamboo_plugin_v1()];
-        for ptr in entries {
+        for (ptr, minor) in entries
+            .into_iter()
+            .zip([abi::ABI_MINOR, abi::ABI_MINOR + 1])
+        {
+            let host = abi::HostTable {
+                abi_minor: minor,
+                ..host
+            };
             let desc = unsafe { &*ptr };
             assert_eq!(unsafe { (desc.on_load.unwrap())(&host, &info) }, Status::OK);
             assert_eq!(unsafe { (desc.on_enable.unwrap())() }, Status::OK);
