@@ -3271,8 +3271,9 @@ impulse、造成 5 点 `minecraft:ender_pearl` 伤害，最后 `discard()`。命
 - 无主的大火球被荆棘打：官方 `Projectile.hurtServer` 只 `markHurt`，下一刻多发一个速度同步包；
   Bamboo 没有建模投射物的 `hurtMarked`，不发这个包。
 
-Bamboo 本来就没实现的两条命中路径不在本节：史莱姆推铁傀儡（`AbstractCubeMob.push(IronGolem)`）
-和鹦鹉螺 `ChargeAttack` 的冲撞伤害，实现时照同样的方式接上这一步。
+鹦鹉螺 `ChargeAttack` 的冲撞伤害后来也照同样的方式接上了这一步（`OnHurt`，`after_held_hit`）。
+Bamboo 本来就没实现的命中路径不在本节：史莱姆推铁傀儡（`AbstractCubeMob.push(IronGolem)`），
+实现时照同样的方式接上这一步。
 
 **验证**：四个新场景都只剩所有场景共有的 12 处三角表末位差，零新增；全量
 `mob-oracle java --show 2000` 仍是 237 处，和改前基线一样，没有荆棘相关条目。`cargo fmt --all --check`
