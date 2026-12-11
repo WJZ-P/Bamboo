@@ -258,16 +258,16 @@ fn loading_sound(me: &Entity, mob: &mut Mob, sound: &'static str) {
 }
 
 /// `CrossbowItem.tryLoadProjectiles` → `ProjectileWeaponItem.draw` → `useAmmo`，射手是怪物：
-/// `Monster.getProjectile` 先看副手、主手有没有箭，没有就凭空给一支普通箭。第一支是真箭，
-/// 多重射击多出来的带 `intangible_projectile`。副手拿烟花火箭的情形没有建模。
+/// `Monster.getProjectile` 用弩的 `ARROW_OR_FIREWORK` 先看副手、主手有没有箭或烟花火箭，
+/// 没有就凭空给一支普通箭。第一支是真的，多重射击多出来的带 `intangible_projectile`。
 ///
 /// `CrossbowItem.tryLoadProjectiles` → `ProjectileWeaponItem.draw` → `useAmmo` for a
-/// monster: `Monster.getProjectile` checks the off and main hand for arrows and otherwise
-/// conjures a plain arrow. The first one is real; Multishot extras carry
-/// `intangible_projectile`. An off-hand firework rocket is not modelled.
+/// monster: `Monster.getProjectile` checks the off and main hand with the crossbow's
+/// `ARROW_OR_FIREWORK` and otherwise conjures a plain arrow. The first one is real;
+/// Multishot extras carry `intangible_projectile`.
 fn load_projectiles(mob: &mut Mob, hand: EquipmentSlot) -> bool {
     let weapon = mob.equipment.get(hand).clone();
-    let held = mob.equipment.held_arrow_slot();
+    let held = mob.equipment.held_projectile_slot(true);
     let projectile = held.map_or_else(
         || ItemStack::new(items::ARROW, 1),
         |slot| mob.equipment.get(slot).clone(),
@@ -461,11 +461,13 @@ pub(super) fn perform_crossbow_attack(
 }
 
 /// `CrossbowItem.performShooting` → `ProjectileWeaponItem.shoot`：清掉装着的弹药，逐支射出；
-/// 每支射完扣 1 点耐久，弩坏了就停。箭由 [`Command::ShootCrossbow`] 落地生成。
+/// 每支射完按 `getDurabilityUse` 扣耐久（烟花火箭 3、箭 1），弩坏了就停。箭和烟花火箭由
+/// [`Command::ShootCrossbow`] 按射出顺序落地生成。
 ///
 /// `CrossbowItem.performShooting` → `ProjectileWeaponItem.shoot`: clear the charged
-/// projectiles and fire them one by one; each costs 1 durability and a broken crossbow
-/// ends the volley. [`Command::ShootCrossbow`] spawns the arrows.
+/// projectiles and fire them one by one; each costs `getDurabilityUse` (3 for a firework
+/// rocket, 1 for an arrow) and a broken crossbow ends the volley.
+/// [`Command::ShootCrossbow`] spawns the arrows and rockets in firing order.
 fn perform_shooting(
     me: &mut Entity,
     mob: &mut Mob,
@@ -499,6 +501,13 @@ fn perform_shooting(
         living::eye_y(me, mob) - f64::from(0.1_f32),
         me.position.z,
     );
+    // `createProjectile` 的烟花火箭从 `getEyeY() - 0.15F` 出发。
+    // `createProjectile` starts a firework rocket at `getEyeY() - 0.15F`.
+    let firework_position = Vec3::new(
+        me.position.x,
+        living::eye_y(me, mob) - f64::from(0.15_f32),
+        me.position.z,
+    );
     let mut direction = 1.0_f32;
     let mut shots = Vec::new();
     for (index, template) in charged.iter().enumerate() {
@@ -515,34 +524,53 @@ fn perform_shooting(
         if ammo.is_empty() {
             continue;
         }
-        // `AbstractArrow` 的构造函数：带 `intangible_projectile` 的摘掉组件，只有创造能捡；
-        // 生物射的其余的箭捡不了。
-        // The `AbstractArrow` constructor strips `intangible_projectile` and makes such an
-        // arrow creative-only; a mob's other arrows cannot be picked up.
-        let intangible = matches!(
-            defaults::resolve(ammo.item, &ammo.patch(), kinds::INTANGIBLE_PROJECTILE),
-            Some(ComponentValue::IntangibleProjectile)
-        );
-        if intangible {
-            crate::item_exchange::remove_component(&mut ammo, kinds::INTANGIBLE_PROJECTILE);
+        let firework = ammo.item == items::FIREWORK_ROCKET;
+        if firework {
+            shots.push(CrossbowShot::Firework(
+                crate::entity::firework_rocket::FireworkShot {
+                    position: firework_position,
+                    owner: Some(me.id),
+                    owner_uuid: Some(me.uuid),
+                    item: ammo,
+                    shot_at_angle: true,
+                    attached_to_target: None,
+                    shoot: Some(crate::entity::firework_rocket::FireworkShoot {
+                        direction: shot_vector(me, mob, target, firework_position.y, angle),
+                        power,
+                        uncertainty,
+                    }),
+                },
+            ));
+        } else {
+            // `AbstractArrow` 的构造函数：带 `intangible_projectile` 的摘掉组件，只有创造能捡；
+            // 生物射的其余的箭捡不了。
+            // The `AbstractArrow` constructor strips `intangible_projectile` and makes such
+            // an arrow creative-only; a mob's other arrows cannot be picked up.
+            let intangible = matches!(
+                defaults::resolve(ammo.item, &ammo.patch(), kinds::INTANGIBLE_PROJECTILE),
+                Some(ComponentValue::IntangibleProjectile)
+            );
+            if intangible {
+                crate::item_exchange::remove_component(&mut ammo, kinds::INTANGIBLE_PROJECTILE);
+            }
+            shots.push(CrossbowShot::Arrow(ArrowShot {
+                position,
+                direction: shot_vector(me, mob, target, position.y, angle),
+                power,
+                uncertainty,
+                source_movement: None,
+                owner: Some(me.id),
+                owner_uuid: Some(me.uuid),
+                ammo,
+                weapon: Some(mob.equipment.get(hand).clone()),
+                critical: false,
+                pickup: if intangible {
+                    Pickup::CreativeOnly
+                } else {
+                    Pickup::Disallowed
+                },
+            }));
         }
-        shots.push(ArrowShot {
-            position,
-            direction: shot_vector(me, mob, target, position.y, angle),
-            power,
-            uncertainty,
-            source_movement: None,
-            owner: Some(me.id),
-            owner_uuid: Some(me.uuid),
-            ammo,
-            weapon: Some(mob.equipment.get(hand).clone()),
-            critical: false,
-            pickup: if intangible {
-                Pickup::CreativeOnly
-            } else {
-                Pickup::Disallowed
-            },
-        });
         // `CrossbowItem.getShotPitch`：第一支 1.0，其余按奇偶取一次射手的随机数。
         // `CrossbowItem.getShotPitch`: 1.0 for the first, otherwise one shooter draw.
         let pitch = if index == 0 {
@@ -559,7 +587,9 @@ fn perform_shooting(
             hostile: mob.mob_type.sound_is_hostile(),
             seed: None,
         });
-        if hurt_weapon(mob, ctx, hand) {
+        // `getDurabilityUse`：烟花火箭 3，箭 1。
+        // `getDurabilityUse`: 3 for a firework rocket, 1 for an arrow.
+        if hurt_weapon(mob, ctx, hand, if firework { 3 } else { 1 }) {
             break;
         }
     }
@@ -568,15 +598,24 @@ fn perform_shooting(
     }
 }
 
-/// `weapon.hurtAndBreak(1, shooter, slot)`；坏了返回真（手里空了）。
+/// 生物弩射出的一发：箭或烟花火箭。
 ///
-/// `weapon.hurtAndBreak(1, shooter, slot)`; true when it broke and the hand is empty.
-fn hurt_weapon(mob: &mut Mob, ctx: &dyn EntityCtx, hand: EquipmentSlot) -> bool {
+/// One shot from a mob's crossbow: an arrow or a firework rocket.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CrossbowShot {
+    Arrow(ArrowShot),
+    Firework(crate::entity::firework_rocket::FireworkShot),
+}
+
+/// `weapon.hurtAndBreak(amount, shooter, slot)`；坏了返回真（手里空了）。
+///
+/// `weapon.hurtAndBreak(amount, shooter, slot)`; true when it broke and the hand is empty.
+fn hurt_weapon(mob: &mut Mob, ctx: &dyn EntityCtx, hand: EquipmentSlot, amount: i32) -> bool {
     let before = mob.equipment.get(hand).clone();
     let mut broke = false;
     let blocks = ctx.blocks();
     mob.equipment.edit(hand, |stack| {
-        broke = blocks.hurt_mob_equipment(stack, 1);
+        broke = blocks.hurt_mob_equipment(stack, amount);
     });
     if broke {
         mob.events.push(MobEvent::EntityEvent {
@@ -789,6 +828,72 @@ mod tests {
         let charged = charged_projectiles(mob.equipment.get(EquipmentSlot::MainHand));
         assert_eq!(charged.len(), 1);
         assert_eq!((charged[0].item, charged[0].count), (items::ARROW, 1));
+    }
+
+    /// 副手拿烟花火箭的掠夺者：`Monster.getProjectile` 用弩的 `ARROW_OR_FIREWORK` 取到副手的
+    /// 烟花火箭，装填扣掉一个；射出时生成烟花火箭实体（起点 `getEyeY() - 0.15F`、主人是掠夺者、
+    /// `shotAtAngle`），弩按 `getDurabilityUse` 扣 3 点耐久。
+    ///
+    /// A pillager with an off-hand firework rocket: `Monster.getProjectile` takes it through
+    /// the crossbow's `ARROW_OR_FIREWORK` and loading uses one; firing spawns a firework
+    /// rocket entity (from `getEyeY() - 0.15F`, owned by the pillager, `shotAtAngle`) and the
+    /// crossbow loses 3 durability per `getDurabilityUse`.
+    #[test]
+    fn an_off_hand_firework_rocket_is_loaded_and_fired() {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let mut me = Entity::by_mob_type(MobType::Pillager, Vec3::new(0.5, 64.0, 0.5));
+        let player = crate::entity::mob::throttle::test_player(1, Vec3::new(8.5, 64.0, 0.5));
+        let (offhand, damage, eye) = me
+            .with_mob(|me, mob| {
+                mob.equipment
+                    .set(EquipmentSlot::MainHand, ItemStack::new(items::CROSSBOW, 1));
+                mob.equipment.set(
+                    EquipmentSlot::OffHand,
+                    ItemStack::new(items::FIREWORK_ROCKET, 2),
+                );
+                assert!(load_projectiles(mob, EquipmentSlot::MainHand));
+                let charged = charged_projectiles(mob.equipment.get(EquipmentSlot::MainHand));
+                assert_eq!(
+                    charged
+                        .iter()
+                        .map(|t| (t.item, t.count))
+                        .collect::<Vec<_>>(),
+                    vec![(items::FIREWORK_ROCKET, 1)]
+                );
+                let offhand = mob.equipment.get(EquipmentSlot::OffHand).count;
+                let target = goals::CombatTarget::player(player, false);
+                let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+                perform_crossbow_attack(me, mob, &mut ctx, target, 1.6);
+                let damage =
+                    crate::durability::damage_of(mob.equipment.get(EquipmentSlot::MainHand));
+                (offhand, damage, living::eye_y(me, mob))
+            })
+            .expect("a pillager is a mob");
+        assert_eq!(offhand, 1, "loading used one rocket");
+        assert_eq!(damage, Some(3), "a rocket costs 3 durability");
+        let rockets: Vec<_> = world
+            .live_entities()
+            .into_iter()
+            .filter_map(|entity| match &entity.kind {
+                crate::entity::EntityKind::FireworkRocket(rocket) => {
+                    Some((entity.position, rocket.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rockets.len(), 1, "one rocket, no arrow");
+        let (position, rocket) = &rockets[0];
+        assert_eq!(position.y, eye - f64::from(0.15_f32));
+        assert!(rocket.shot_at_angle);
+        assert_eq!(rocket.owner_uuid, Some(me.uuid));
+        assert!(
+            !world
+                .live_entities()
+                .iter()
+                .any(|entity| matches!(entity.kind, crate::entity::EntityKind::Arrow(_))),
+        );
     }
 
     /// 开始和停止使用只动「正在用」那一位和剩余刻数。

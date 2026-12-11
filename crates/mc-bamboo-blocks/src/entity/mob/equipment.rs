@@ -467,17 +467,29 @@ impl Default for MobEquipment {
 }
 
 impl MobEquipment {
-    /// 弓和弩的手持箭弹药，优先取副手。 Held arrow ammunition, off hand first.
+    /// 弓的手持箭弹药（`ARROW_ONLY`），优先取副手。
+    ///
+    /// Held bow ammunition (`ARROW_ONLY`), off hand first.
     pub(super) fn held_arrow_slot(&self) -> Option<EquipmentSlot> {
+        self.held_projectile_slot(false)
+    }
+
+    /// `ProjectileWeaponItem.getHeldProjectile`：副手、主手里第一个合用的弹药。弓只认
+    /// `#arrows`（`ARROW_ONLY`），弩还认烟花火箭（`ARROW_OR_FIREWORK`）。
+    ///
+    /// `ProjectileWeaponItem.getHeldProjectile`: the first usable ammunition in the off then
+    /// main hand. Bows take `#arrows` only (`ARROW_ONLY`); crossbows also take firework
+    /// rockets (`ARROW_OR_FIREWORK`).
+    pub(super) fn held_projectile_slot(&self, firework: bool) -> Option<EquipmentSlot> {
         [EquipmentSlot::OffHand, EquipmentSlot::MainHand]
             .into_iter()
             .find(|&slot| {
                 let stack = self.get(slot);
                 !stack.is_empty()
-                    && crate::state::item_is_tagged(
+                    && (crate::state::item_is_tagged(
                         stack.item,
                         mc_bamboo_data::tags::item_tags::ARROWS,
-                    )
+                    ) || (firework && stack.item == mc_bamboo_data::items::FIREWORK_ROCKET))
             })
     }
 

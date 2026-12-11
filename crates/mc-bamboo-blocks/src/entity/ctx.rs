@@ -1953,11 +1953,12 @@ pub enum Command {
     ThrowSplashPotion {
         shot: Box<super::splash_potion::SplashShot>,
     },
-    /// 生物的弩 `CrossbowItem.performShooting`：装着的箭逐支生成、射出。
+    /// 生物的弩 `CrossbowItem.performShooting`：装着的箭和烟花火箭逐支生成、射出。
     ///
-    /// A mob's crossbow `CrossbowItem.performShooting`: spawn and shoot each loaded arrow.
+    /// A mob's crossbow `CrossbowItem.performShooting`: spawn and shoot each loaded arrow or
+    /// firework rocket.
     ShootCrossbow {
-        shots: Vec<super::arrow::ArrowShot>,
+        shots: Vec<super::mob::crossbow::CrossbowShot>,
     },
     /// `Raider.HoldGroundAttackGoal` 的喊话：同伴 `setTarget(target)`，`stop` 那次还
     /// `setAggressive(true)`。
@@ -3505,7 +3506,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::ShootCrossbow { shots } => {
             for shot in shots {
-                world.spawn_arrow_shot(shot);
+                match shot {
+                    super::mob::crossbow::CrossbowShot::Arrow(shot) => {
+                        world.spawn_arrow_shot(shot);
+                    }
+                    super::mob::crossbow::CrossbowShot::Firework(shot) => {
+                        world.spawn_firework(&shot);
+                    }
+                }
             }
         }
         Command::SpawnFangs {
