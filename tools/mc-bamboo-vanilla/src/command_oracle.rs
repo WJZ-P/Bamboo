@@ -630,6 +630,7 @@ pub fn run(
                 let (result, snapshot) = std::thread::Builder::new()
                     .stack_size(64 << 20)
                     .spawn(move || {
+                        let _bound = mc_bamboo_data::world_data::bind_built_in();
                         let mut out = Vec::new();
                         let result = mc_bamboo_game::replay_execute_with_snapshot(
                             &command,
