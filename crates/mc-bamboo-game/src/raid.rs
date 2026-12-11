@@ -440,13 +440,18 @@ pub(crate) fn tick(region: &mut Region) {
         let mut world = World::new(&mut level, ticks);
         let mut spawned = Vec::new();
         for plan in &plans {
-            let members = spawn_group(&mut world, plan);
-            spawned.push((plan.raid_id, plan.wave, members));
+            let (members, leader) = spawn_group(&mut world, plan);
+            spawned.push((plan.raid_id, plan.wave, members, leader));
         }
         let fx = world.into_effects();
-        for (raid_id, wave, members) in spawned {
+        for (raid_id, wave, members, leader) in spawned {
             let health: f32 = members.iter().map(|(_, hp)| *hp).sum();
             if let Some(raid) = raids.raids.get_mut(&raid_id) {
+                // `setLeader(wave, raider)` 在 `joinRaid` 之前：队长先进 `groupToLeaderMap`。
+                // `setLeader(wave, raider)` runs before `joinRaid`.
+                if let Some(leader) = leader {
+                    raid.leaders.insert(wave, leader);
+                }
                 for (uid, hp) in members {
                     raid.add_wave_mob(wave, uid, hp, true);
                 }
@@ -700,10 +705,21 @@ fn spawn_group_plan(
     (members, riders)
 }
 
-/// 阶段 B：在世界里生成一波的实体，返回 (uid, 血量) 供回填名册。
+/// 阶段 B：在世界里生成一波的实体，返回 (uid, 血量) 供回填名册，以及这一波的队长。
 /// 第 5 波的劫掠兽在生成后紧接着生成一只掠夺者骑手并 `startRiding`。
-fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
+///
+/// 官方 `spawnGroup` 用 `EntitySpawnReason.EVENT` 生成（`finalizeSpawn` 不抽 6% 的队长）；
+/// 这一波第一只 `canBeLeader` 的袭击者（劫掠兽和女巫不行）先 `setPatrolLeader(true)`，再
+/// `setLeader(wave, raider)` 戴上灾厄旗帜（掉率 2.0）。骑手不参与选队长。
+///
+/// Phase B: spawn one wave and return (uid, health) for the roster plus the wave leader.
+/// Vanilla `spawnGroup` spawns with `EntitySpawnReason.EVENT` (no 6% leader roll in
+/// `finalizeSpawn`); the wave's first raider that `canBeLeader` (not ravagers or witches)
+/// gets `setPatrolLeader(true)` and then `setLeader(wave, raider)`, which puts on the ominous
+/// banner with drop chance 2.0. Riders never lead.
+fn spawn_group(world: &mut World, plan: &SpawnPlan) -> (Vec<(i32, f32)>, Option<i32>) {
     let mut out = Vec::new();
+    let mut leader = None;
     for (index, &mob) in plan.members.iter().enumerate() {
         let at = Vec3::new(
             f64::from(plan.pos.x) + 0.5,
@@ -711,7 +727,19 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
             f64::from(plan.pos.z) + 0.5,
         );
         let mut entity = world.prepare_entity(Entity::by_mob_type(mob, at));
-        finalize_spawn(world, mob, &mut entity, SpawnReason::Natural);
+        let leads = leader.is_none() && !matches!(mob, MobType::Ravager | MobType::Witch);
+        if leads {
+            entity.with_mob(|_, mob| {
+                mob.raider.patrol_leader = true;
+                mob.equipment.set(
+                    mc_bamboo_protocol::packet::play::EquipmentSlot::Head,
+                    mc_bamboo_blocks::entity::mob::raider::ominous_banner(),
+                );
+                mob.equipment
+                    .set_drop_chance(mc_bamboo_protocol::packet::play::EquipmentSlot::Head, 2.0);
+            });
+        }
+        finalize_spawn(world, mob, &mut entity, SpawnReason::Event);
         let health = entity.kind.mob().map_or(0.0, |m| m.health);
         let uid = world.add_prepared_entity_with_reason(
             entity,
@@ -719,6 +747,9 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
         );
         if uid < 0 {
             continue;
+        }
+        if leads {
+            leader = Some(uid);
         }
         join_mob(world, uid, plan.raid_id, plan.wave, plan.enchant_odds);
         out.push((uid, health));
@@ -735,7 +766,7 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
                 f64::from(plan.pos.z) + 0.5,
             );
             let mut rider_entity = world.prepare_entity(Entity::by_mob_type(rider, rider_pos));
-            finalize_spawn(world, rider, &mut rider_entity, SpawnReason::Natural);
+            finalize_spawn(world, rider, &mut rider_entity, SpawnReason::Event);
             let rider_health = rider_entity.kind.mob().map_or(0.0, |m| m.health);
             let rider_uid = world.add_prepared_entity_with_reason(
                 rider_entity,
@@ -759,7 +790,7 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
             out.push((rider_uid, rider_health));
         }
     }
-    out
+    (out, leader)
 }
 
 /// `Raid.joinRaid` 里写回实体的那部分：登记 `RaidId`、波次、能加入袭击、清零离队
@@ -1184,6 +1215,46 @@ mod tests {
                 mc_bamboo_blocks::entity::KindPublic::Mob(_)
             ));
         }
+    }
+
+    /// 官方 `spawnGroup`：这一波第一只能当队长的袭击者 `setPatrolLeader(true)` 再
+    /// `setLeader(wave, raider)`，戴灾厄旗帜（掉率 2.0）、进 `groupToLeaderMap`；其余的
+    /// 用 `EVENT` 原因生成，不抽 6% 的队长，所以每波正好一个队长。
+    ///
+    /// Vanilla `spawnGroup`: the wave's first raider able to lead gets
+    /// `setPatrolLeader(true)` and `setLeader(wave, raider)` (ominous banner, drop chance 2.0,
+    /// `groupToLeaderMap`); the rest spawn with `EVENT` and roll no 6% leader, so each wave has
+    /// exactly one leader.
+    #[test]
+    fn each_wave_crowns_its_first_raider_with_the_ominous_banner() {
+        use mc_bamboo_protocol::packet::play::EquipmentSlot;
+        let (mut region, _id, _) = region_with_player();
+        make_village(&mut region);
+        let raid_id = region.raids.unique_id();
+        let mut raid = Raid::new(BlockPos::new(0, 64, 0), 2);
+        raid.wave_spawn_pos = Some(BlockPos::new(0, 64, 0));
+        region.raids.raids.insert(raid_id, raid);
+        for _ in 0..(DEFAULT_PRE_RAID_TICKS + 2) {
+            tick(&mut region);
+        }
+        let raid = &region.raids.raids[&raid_id];
+        assert_eq!(raid.groups_spawned, 1);
+        let leader = *raid.leaders.get(&1).expect("第一波有队长");
+        let first = *raid.raiders[&1].iter().min().expect("第一波有人");
+        assert_eq!(leader, first, "队长是这一波第一只");
+        let mut leaders = 0;
+        for &uid in &raid.raiders[&1] {
+            let entity = region.entities.get(uid).expect("袭击者");
+            let mob = entity.kind.mob().expect("生物");
+            if mob.raider.patrol_leader {
+                leaders += 1;
+                assert!(mc_bamboo_blocks::entity::mob::raider::is_captain(mob));
+                assert_eq!(mob.equipment.drop_chance(EquipmentSlot::Head), 2.0);
+            } else {
+                assert!(mob.equipment.get(EquipmentSlot::Head).is_empty());
+            }
+        }
+        assert_eq!(leaders, 1, "每波正好一个队长");
     }
 
     /// 一个就要刷第一波的袭击，旁边一层紫水晶母岩，随机刻速度调高。返回刷波之前还要
