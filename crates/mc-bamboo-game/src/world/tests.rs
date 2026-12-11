@@ -932,9 +932,9 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     );
     server.set_spawn(world_spawn);
 
-    // 老玩家存档：位置、朝向都和世界出生点不同。
+    // 老玩家存档：位置、朝向都和世界出生点不同，坐标带小数（站在方块边上）。
     let saved = PlayerData {
-        position: [101.0, -60.0, 202.0],
+        position: [101.3, -59.75, 202.8],
         rotation: [45.0, 20.0],
         ..PlayerData::default()
     };
@@ -954,19 +954,19 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     // 和存档位置确实不同，证明这里发的不是玩家自己的坐标。
     assert_ne!(world_spawn.pos.pack(), BlockPos::new(101, -60, 202).pack());
 
-    // 2) player_position（teleport）= 存档位置（方块中心 +0.5）和存档朝向。
+    // 2) player_position（teleport）= 存档的精确位置（`PrepareSpawnTask` 把 `Pos` 原样交给
+    //    `snapTo`，不取整到方块中心）和存档朝向。
     let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
     assert_eq!(positions.len(), 1);
     let mut r = Reader::new(&positions[0].body);
     let _teleport_id = r.varint().unwrap();
     let x = r.f64().unwrap();
-    let _y = r.f64().unwrap();
+    let y = r.f64().unwrap();
     let z = r.f64().unwrap();
     let _velocity = r.bytes(24).unwrap();
     let yaw = r.f32().unwrap();
     let pitch = r.f32().unwrap();
-    assert_eq!(x, 101.5);
-    assert_eq!(z, 202.5);
+    assert_eq!((x, y, z), (101.3, -59.75, 202.8));
     assert_eq!(yaw, 45.0);
     assert_eq!(pitch, 20.0);
 
@@ -975,8 +975,44 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     assert_eq!(centers.len(), 1);
     let mut r = Reader::new(&centers[0].body);
     let center = ChunkPos::new(r.varint().unwrap(), r.varint().unwrap());
-    assert_eq!(center, ChunkPos::containing(101.5, 202.5));
+    assert_eq!(center, ChunkPos::containing(101.3, 202.8));
     assert_ne!(center, ChunkPos::containing(1000.0, -1000.0));
+}
+
+/// 创造模式飞着下线：`Player.readAdditionalSaveData` 的 `abilities.loadSaveData` 读回
+/// `flying`，之后 `GameType.updatePlayerAbilities`（创造模式不碰 `flying`）照游戏模式重设
+/// 其余几项，所以重进时能力包是 0x0f（无敌、在飞、能飞、瞬间建造），服务端也在飞；生存模式
+/// 的存档就算写着在飞也被清掉。再存盘时 `flying` 照实写回。
+///
+/// Logging out while flying in creative: `abilities.loadSaveData` in
+/// `Player.readAdditionalSaveData` reads `flying` back and `GameType.updatePlayerAbilities`
+/// (which leaves `flying` alone in creative) resets the rest by game mode, so the join
+/// abilities packet is 0x0f (invulnerable, flying, may fly, instabuild) and the server
+/// agrees; a survival save that claims flying is grounded. Saving again writes `flying`.
+#[test]
+fn a_creative_player_who_left_flying_rejoins_flying() {
+    use mc_bamboo_storage::player_data::PlayerData;
+
+    for (game_type, flags, flying) in [(1, 0x0f_u8, true), (0, 0x00_u8, false)] {
+        let mut server = Harness::new(8);
+        let mut saved = PlayerData {
+            position: [8.5, -60.0, 8.5],
+            game_type,
+            ..PlayerData::default()
+        };
+        saved.abilities.flying = true;
+        let bytes = saved.to_gzip().unwrap();
+        let client = server.join_uuid_with_data("Flyer", Uuid::from_u128(0xf1e5), Some(bytes));
+        server.tick();
+        let frames = client.take_frames();
+        let abilities = frames_with_id(&frames, clientbound::PLAYER_ABILITIES);
+        assert_eq!(abilities.len(), 1);
+        assert_eq!(abilities[0].body[0], flags, "game type {game_type}");
+        let player = &server.region().players[&client.id];
+        assert_eq!(player.sync.flying, flying, "game type {game_type}");
+        let resaved = crate::player_save::runtime_player_data(player);
+        assert_eq!(resaved.abilities.flying, flying, "game type {game_type}");
+    }
 }
 
 #[test]

@@ -291,12 +291,15 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   种子和维度生成器：flat 写 `minecraft:flat` + 地层（层和超平坦模板一致），噪声世界写
   `minecraft:noise` + `biome_source` / `settings` 注册名；读档时以它为准，空 `level-seed`
   的随机种子重启后固定。`saved-data` 用官方 codec 检查超平坦和三种噪声设置，以及三个维度的生成器条目。
-- 玩家数据按官方 `PlayerData` 的键恢复：位置取整到方块（小数部分丢掉、不补发位置包）、
+- 玩家数据按官方 `PlayerData` 的键恢复：位置照 `PrepareSpawnTask` 把存档 `Pos` 原样交给
+  `snapTo`（精确坐标，不取整；坐标不是有限数时退回所在方块中心）、
   朝向、游戏模式、物品栏、末影箱、选中槽，以及血量、受伤 / 死亡计时、经验三项、
   饥饿与食物、属性、状态效果、能力、肩上鹦鹉、`RootVehicle` 和末影珍珠。
-  能力仍按官方默认值恢复（`restore_inventory` 不读 `abilities`），其余字段由
-  `runtime_player_data` / `restore_inventory` 写读往返，`player-data` 子命令与官方 codec 对拍。
-  位置按所在方块向下取整（负坐标不再挪到相邻方块）。盔甲和副手照官方写在 `equipment`
+  能力照 `abilities.loadSaveData` 读回 `flying`，再按 `GameType.updatePlayerAbilities` 用游戏模式
+  重设其余几项（创造模式飞着下线、重进还在飞）；`flySpeed` / `walkSpeed` 不读、按默认值（官方没有
+  命令能改它们）。其余字段由 `runtime_player_data` / `restore_inventory` 写读往返，
+  `player-data` 子命令与官方 codec 对拍。进服的区块票按位置所在方块向下取整（负坐标不会挪到相邻方块）。
+  盔甲和副手照官方写在 `equipment`
   复合标签里（`Inventory` 只有 0..35；旧版 Bamboo 写在 `Inventory` 36..40 的装备读档时接回）。
   `respawn`、`recipeBook` 和 `seenCredits` 分别用于重生、配方书和末地片尾；未建模的字段随档保留。
 - `level.dat` 写回运行时的出生点、默认游戏模式、难度（和 `time` / `last_played`），

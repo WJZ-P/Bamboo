@@ -1288,16 +1288,25 @@ impl Region {
                 Err(finder) => (temporary_position(self), Some(finder)),
             }
         } else {
-            // `SavedPosition.position()`：方块中心 +0.5，y 用存档里的精确值。
-            // `SavedPosition.position()`: block centre +0.5 with the saved y.
-            (
-                Vec3::new(
+            // `PrepareSpawnTask.start` 把 `SavedPosition.position()`（存档的 `Pos`）原样交给
+            // `Ready.spawn` 的 `snapTo`：不取整、不挪到方块中心。坐标不是有限数时退回所在方块
+            // 的中心，免得把 NaN 带进玩家位置。
+            // `PrepareSpawnTask.start` hands `SavedPosition.position()` (the saved `Pos`)
+            // unchanged to `snapTo` in `Ready.spawn`: no flooring, no block centre. A
+            // non-finite coordinate falls back to the block centre to keep NaN out of the
+            // player position.
+            let saved = restored
+                .map(|data| data.position)
+                .filter(|position| position.iter().all(|value| value.is_finite()));
+            let position = match saved {
+                Some([x, y, z]) => Vec3::new(x, y, z),
+                None => Vec3::new(
                     f64::from(spawn.pos.x) + 0.5,
                     f64::from(spawn.pos.y),
                     f64::from(spawn.pos.z) + 0.5,
                 ),
-                None,
-            )
+            };
+            (position, None)
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
         player.sync.flying = abilities.flying;
