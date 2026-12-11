@@ -2865,9 +2865,76 @@ pub enum DamageKind {
     /// (`DamageSources.outOfBorder`). exhaustion 0, message_id `outsideBorder`,
     /// bypasses armour and has no knockback.
     OutsideBorder,
+    /// 点燃的营火，`minecraft:campfire`（`CampfireBlock.entityInside`）。
+    ///
+    /// A lit campfire, `minecraft:campfire` (`CampfireBlock.entityInside`).
+    Campfire,
+    /// 龙息，`minecraft:dragon_breath`。26.3 的服务端没有调用方，只有 `/damage` 和数据包用得到。
+    ///
+    /// Dragon breath, `minecraft:dragon_breath`. Nothing in the 26.3 server deals it; only `/damage`
+    /// and data packs refer to it.
+    DragonBreath,
 }
 
 impl DamageKind {
+    /// `damage_type` 注册表里的全部 51 种，按注册名排序（下标就是核心 ID）。
+    ///
+    /// All 51 kinds of the `damage_type` registry, sorted by registry name (the index is the core
+    /// id).
+    pub const ALL: [Self; 51] = [
+        Self::Arrow,
+        Self::BadRespawnPoint,
+        Self::Cactus,
+        Self::Campfire,
+        Self::Cramming,
+        Self::DragonBreath,
+        Self::Drown,
+        Self::DryOut,
+        Self::EnderPearl,
+        Self::Explosion,
+        Self::Fall,
+        Self::FallingAnvil,
+        Self::FallingBlock,
+        Self::FallingStalactite,
+        Self::Fireball,
+        Self::Fireworks,
+        Self::FlyIntoWall,
+        Self::Freeze,
+        Self::Generic,
+        Self::GenericKill,
+        Self::HotFloor,
+        Self::InFire,
+        Self::InWall,
+        Self::IndirectMagic,
+        Self::Lava,
+        Self::LightningBolt,
+        Self::Mace,
+        Self::Magic,
+        Self::MobAttack,
+        Self::MobAttackNoAggro,
+        Self::MobProjectile,
+        Self::OnFire,
+        Self::OutOfWorld,
+        Self::OutsideBorder,
+        Self::PlayerAttack,
+        Self::PlayerExplosion,
+        Self::SonicBoom,
+        Self::Spear,
+        Self::Spit,
+        Self::Stalagmite,
+        Self::Starve,
+        Self::Sting,
+        Self::SulfurCubeHot,
+        Self::SweetBerryBush,
+        Self::Thorns,
+        Self::Thrown,
+        Self::Trident,
+        Self::UnattributedFireball,
+        Self::WindCharge,
+        Self::Wither,
+        Self::WitherSkull,
+    ];
+
     /// 注册名。
     pub const fn name(self) -> &'static str {
         match self {
@@ -2920,6 +2987,8 @@ impl DamageKind {
             Self::FallingBlock => "minecraft:falling_block",
             Self::FallingStalactite => "minecraft:falling_stalactite",
             Self::OutsideBorder => "minecraft:outside_border",
+            Self::Campfire => "minecraft:campfire",
+            Self::DragonBreath => "minecraft:dragon_breath",
         }
     }
 
@@ -2947,6 +3016,7 @@ impl DamageKind {
             Self::Freeze => DamageEffects::Freezing,
             Self::OnFire
             | Self::InFire
+            | Self::Campfire
             | Self::Lava
             | Self::HotFloor
             | Self::Fireball
@@ -3075,7 +3145,7 @@ impl DamageKind {
             Self::LightningBolt => "lightningBolt",
             Self::SulfurCubeHot => "sulfurCubeHot",
             Self::BadRespawnPoint => "badRespawnPoint",
-            Self::WindCharge => "windCharge",
+            Self::WindCharge => "mob",
             Self::SonicBoom => "sonic_boom",
             Self::Mace => "mace_smash",
             Self::Spear => "spear",
@@ -3084,6 +3154,8 @@ impl DamageKind {
             Self::FallingBlock => "fallingBlock",
             Self::FallingStalactite => "fallingStalactite",
             Self::OutsideBorder => "outsideBorder",
+            Self::Campfire => "inFire",
+            Self::DragonBreath => "dragonBreath",
         }
     }
 
@@ -3091,57 +3163,8 @@ impl DamageKind {
     ///
     /// Finds a kind by its short official name. Unknown names return `None`.
     pub fn by_name(name: &str) -> Option<Self> {
-        let all = [
-            Self::Generic,
-            Self::GenericKill,
-            Self::InWall,
-            Self::Cramming,
-            Self::Drown,
-            Self::OnFire,
-            Self::InFire,
-            Self::Lava,
-            Self::HotFloor,
-            Self::Cactus,
-            Self::SweetBerryBush,
-            Self::Fall,
-            Self::Stalagmite,
-            Self::FlyIntoWall,
-            Self::Freeze,
-            Self::OutOfWorld,
-            Self::PlayerAttack,
-            Self::MobAttack,
-            Self::MobAttackNoAggro,
-            Self::Arrow,
-            Self::Trident,
-            Self::Spit,
-            Self::Sting,
-            Self::Thrown,
-            Self::Starve,
-            Self::Thorns,
-            Self::Magic,
-            Self::IndirectMagic,
-            Self::Wither,
-            Self::WitherSkull,
-            Self::MobProjectile,
-            Self::Fireball,
-            Self::UnattributedFireball,
-            Self::Explosion,
-            Self::DryOut,
-            Self::PlayerExplosion,
-            Self::EnderPearl,
-            Self::LightningBolt,
-            Self::SulfurCubeHot,
-            Self::BadRespawnPoint,
-            Self::SonicBoom,
-            Self::Mace,
-            Self::Spear,
-            Self::Fireworks,
-            Self::FallingAnvil,
-            Self::FallingBlock,
-            Self::FallingStalactite,
-            Self::OutsideBorder,
-        ];
-        all.into_iter()
+        Self::ALL
+            .into_iter()
             .find(|kind| kind.name().strip_prefix("minecraft:") == Some(name))
     }
 
@@ -3258,6 +3281,7 @@ impl DamageKind {
             | Self::PlayerExplosion
             | Self::Cactus
             | Self::InFire
+            | Self::Campfire
             | Self::Lava
             | Self::HotFloor
             | Self::SweetBerryBush

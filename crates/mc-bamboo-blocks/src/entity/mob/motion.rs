@@ -26,7 +26,7 @@ use crate::{
         with_axis,
     },
     shape,
-    state::{AGE_3, BlockState, FluidState, SupportType},
+    state::{AGE_3, BlockState, FluidState, LIT, SupportType},
     world,
 };
 
@@ -765,6 +765,17 @@ pub(crate) fn is_free(me: &Entity, mob: &Mob, view: &dyn BlockView, bounds: Aabb
 
 // ---- 方块效果 ----
 
+/// `CampfireBlock.fireDamage`：`Blocks` 里营火给 1，灵魂营火给 2。
+///
+/// `CampfireBlock.fireDamage`: `Blocks` gives the campfire 1 and the soul campfire 2.
+pub fn campfire_damage(state: BlockState) -> f32 {
+    if state.is(blocks::SOUL_CAMPFIRE) {
+        2.0
+    } else {
+        1.0
+    }
+}
+
 /// 收集器里排着的一个动作。
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Action {
@@ -1238,6 +1249,20 @@ fn entity_inside(
             DamageSource::environment(DamageKind::Cactus),
             1.0,
         );
+    } else if state.is_a(BlockAncestor::CampfireBlock) {
+        // `CampfireBlock.entityInside`：点着时当场 `hurt(campfire, fireDamage)`，营火 1、
+        // 灵魂营火 2。
+        // `CampfireBlock.entityInside`: when lit, `hurt(campfire, fireDamage)` right away, 1 for a
+        // campfire and 2 for a soul campfire.
+        if state.try_get(LIT).unwrap_or(false) {
+            living::hurt_server(
+                me,
+                mob,
+                ctx,
+                DamageSource::environment(DamageKind::Campfire),
+                campfire_damage(state),
+            );
+        }
     } else if state.is(blocks::HONEY_BLOCK) {
         honey_slide(me, mob, ctx, pos);
     } else if state.is(blocks::SWEET_BERRY_BUSH)
@@ -1781,6 +1806,39 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// `CampfireBlock.entityInside`：点着的营火让活体受 1 点 `campfire` 伤害，灵魂营火 2 点；
+    /// 熄灭的什么都不做。火焰免疫的生物不受伤（`campfire` 在 `#is_fire` 里）。
+    ///
+    /// `CampfireBlock.entityInside`: a lit campfire deals 1 `campfire` damage to the living, a soul
+    /// campfire 2; an unlit one does nothing. Fire-immune mobs take none (`campfire` is in
+    /// `#is_fire`).
+    #[test]
+    fn lit_campfires_hurt_living_mobs_by_their_fire_damage() {
+        use crate::entity::mob::MobType;
+
+        let pos = BlockPos::new(0, 64, 0);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let cases = [
+            (blocks::CAMPFIRE, true, MobType::Cow, 1.0),
+            (blocks::SOUL_CAMPFIRE, true, MobType::Cow, 2.0),
+            (blocks::CAMPFIRE, false, MobType::Cow, 0.0),
+            (blocks::SOUL_CAMPFIRE, true, MobType::Blaze, 0.0),
+        ];
+        for (block, lit, kind, expected) in cases {
+            let state = BlockState(block).with(LIT, lit);
+            let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            let mut ctx = PreciseCtx::new(&mut world, entity.id);
+            entity.with_mob(|me, mob| {
+                let health = mob.health;
+                entity_inside(me, mob, &mut ctx, state, pos, &mut Collector::default());
+                assert_eq!(health - mob.health, expected, "{block} {lit} {kind:?}");
+            });
+        }
+        assert!(DamageKind::Campfire.is_fire());
     }
 
     const EGG_POS: BlockPos = BlockPos::new(0, 63, 0);

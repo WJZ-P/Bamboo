@@ -770,6 +770,35 @@ mod tests {
         }
     }
 
+    /// `DamageKind::ALL` 就是 `damage_type` 注册表，顺序相同；每个短名都能 `by_name` 找回
+    /// （以前漏了 `wind_charge`，也没有 `campfire`、`dragon_breath`）。核心定义和官方数据包的
+    /// 逐条比对在 `mc-bamboo-game` 的启动表测试里。
+    ///
+    /// `DamageKind::ALL` is the `damage_type` registry in the same order; every short name is found
+    /// by `by_name` (`wind_charge` used to be missing, and `campfire` and `dragon_breath` did not
+    /// exist). The core definitions are compared with the official pack in the startup table tests
+    /// of `mc-bamboo-game`.
+    #[test]
+    fn every_registered_damage_type_has_a_kind() {
+        let registry = mc_bamboo_data::registries::SYNCED_REGISTRIES
+            .iter()
+            .find(|registry| registry.name == "minecraft:damage_type")
+            .expect("damage_type registry");
+        let names: Vec<&str> = DamageKind::ALL.iter().map(|kind| kind.name()).collect();
+        assert_eq!(names, registry.entries);
+        for (id, kind) in DamageKind::ALL.into_iter().enumerate() {
+            let short = kind.name().strip_prefix("minecraft:").unwrap();
+            assert_eq!(DamageKind::by_name(short), Some(kind), "{short}");
+            assert_eq!(mc_bamboo_data::damage_type_id(kind.name()), Some(id as i32));
+        }
+        assert_eq!(
+            DamageKind::by_name("wind_charge"),
+            Some(DamageKind::WindCharge)
+        );
+        assert_eq!(DamageKind::by_name("minecraft:wind_charge"), None);
+        assert_eq!(DamageKind::by_name("nope"), None);
+    }
+
     struct Recorder {
         draws: Vec<f32>,
         log: Vec<String>,

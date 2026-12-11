@@ -168,12 +168,14 @@ impl PushPlayers for RegionLevel<'_> {
         ) {
             Cell::Block(entity) => PlayerContact::Block(entity),
             Cell::Gateway => PlayerContact::Gateway,
-            Cell::Hurt(kind) => {
+            Cell::Hurt(kind, amount) => {
                 let id = PlayerId(uid);
                 let source = DamageSource::environment(kind);
                 self.with_hurt_parts(None, false, |parts| {
-                    crate::player_hurt::start_hit(parts, id, source, 1.0, |parts, accepted| {
-                        crate::player_hurt::settle_hit(parts, id, source, 1.0, accepted, &mut None)
+                    crate::player_hurt::start_hit(parts, id, source, amount, |parts, accepted| {
+                        crate::player_hurt::settle_hit(
+                            parts, id, source, amount, accepted, &mut None,
+                        )
                     })
                 })
                 .map_or(PlayerContact::Done, |hit| PlayerContact::Hurt(kind, hit))

@@ -188,10 +188,9 @@ fn core_definitions_encode_to_the_official_frames() {
             }
         }
     }
-    // 两轮各核对 `DamageKind::by_name` 认得的 48 种伤害（风弹不在那张名单里）。
-    // Each of the two rounds checks the 48 kinds `DamageKind::by_name` knows (wind charges are not
-    // on that list).
-    assert_eq!(checked_damage, 2 * 48);
+    // 两轮各核对全部 51 种伤害。
+    // Each of the two rounds checks all 51 damage kinds.
+    assert_eq!(checked_damage, 2 * 51);
 }
 
 /// 以环境属性为键的映射（生物群系和维度类型的 `attributes`、时间线的 `tracks`）在官方网络编码里先经

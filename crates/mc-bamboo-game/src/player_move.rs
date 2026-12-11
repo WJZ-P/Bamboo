@@ -882,12 +882,12 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
             );
             match contact {
                 Cell::Stop => break,
-                Cell::Hurt(kind) => {
+                Cell::Hurt(kind, amount) => {
                     crate::player_hurt::hurt_player(
                         region,
                         id,
                         DamageSource::environment(kind),
-                        1.0,
+                        amount,
                         &mut None,
                     );
                 }
@@ -1047,7 +1047,8 @@ pub(super) fn wither_rose(parts: &mut crate::player_hurt::HurtParts<'_>, id: Pla
 enum Cell {
     Done,
     Stop,
-    Hurt(DamageKind),
+    /// 方块当场造成的伤害和伤害量。 / Damage a block deals right away, and its amount.
+    Hurt(DamageKind, f32),
     /// 碰到凋灵玫瑰。 / Inside a wither rose.
     Wither,
     /// 在细雪里：卡住要看脚下那一格，效果已经排进收集器之外的部分由调用方做。
@@ -1101,10 +1102,19 @@ fn player_cell<const PISTON: bool>(
             Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32)),
         );
         if berry_bush_pricks(state, player.motion.known_movement) {
-            return Cell::Hurt(DamageKind::SweetBerryBush);
+            return Cell::Hurt(DamageKind::SweetBerryBush, 1.0);
         }
     } else if PISTON && state.is(blocks::CACTUS) {
-        return Cell::Hurt(DamageKind::Cactus);
+        return Cell::Hurt(DamageKind::Cactus, 1.0);
+    } else if state.is_a(mc_bamboo_data::BlockAncestor::CampfireBlock) {
+        // `CampfireBlock.entityInside`：点着时当场受伤，玩家也是活体。
+        // `CampfireBlock.entityInside`: when lit it hurts right away; players are living too.
+        if state.try_get(mc_bamboo_blocks::state::LIT).unwrap_or(false) {
+            return Cell::Hurt(
+                DamageKind::Campfire,
+                mc_bamboo_blocks::entity::mob::motion::campfire_damage(state),
+            );
+        }
     } else if state.is(blocks::BUBBLE_COLUMN) {
         // `Player.onAbove/InsideBubbleColumn`：飞着时什么都不做。`isPrecise` 由扫描判过。
         // `Player.onAbove/InsideBubbleColumn`: nothing while flying; the scan checked `isPrecise`.
@@ -3050,6 +3060,38 @@ mod inside_tests {
             walk_on_and_off(),
         ));
         assert!(plate_column(&report).iter().all(|&on| !on));
+    }
+
+    /// `CampfireBlock.entityInside`：站上点着的营火受 1 点 `campfire` 伤害，灵魂营火 2 点，熄灭的
+    /// 不伤人；之后的无敌时间挡住紧跟着的几刻。
+    ///
+    /// `CampfireBlock.entityInside`: standing on a lit campfire deals 1 `campfire` damage, a soul
+    /// campfire 2, an unlit one nothing; the invulnerability that follows blocks the next ticks.
+    #[test]
+    fn a_player_on_a_lit_campfire_takes_its_fire_damage() {
+        use mc_bamboo_blocks::state::LIT;
+        let top = 79.0 + 7.0 / 16.0;
+        let on_top = |z: f64| MoveReplayPacket::Move {
+            position: Some(Vec3::new(0.5, top, z)),
+            rotation: None,
+            on_ground: true,
+            horizontal_collision: false,
+        };
+        let health = |block: u32, lit: bool| {
+            let state = mc_bamboo_blocks::BlockState(block).with(LIT, lit);
+            let mut replay = sample(GameMode::Survival, state.0, Vec::new());
+            replay.start = Vec3::new(0.5, top, 0.4);
+            replay.packets = vec![
+                on_top(0.5),
+                MoveReplayPacket::TickEnd,
+                MoveReplayPacket::ServerTick,
+            ];
+            replay.packets.extend(idle(3));
+            replay_inside(&replay).health
+        };
+        assert_eq!(health(blocks::CAMPFIRE, true), 19.0);
+        assert_eq!(health(blocks::SOUL_CAMPFIRE, true), 18.0);
+        assert_eq!(health(blocks::CAMPFIRE, false), 20.0);
     }
 
     #[test]
