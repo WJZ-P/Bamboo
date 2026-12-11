@@ -739,6 +739,7 @@ impl Server {
         // 官方也是在世界线程启动之前读一次这些名单。
         let lists = ListDirectory::at(config.list_directory.clone());
         let snapshot = lists.load();
+        let user_cache = lists.load_user_cache();
         let (messages, message_receiver) = mpsc::channel();
         let (rate_registrations, rate_samples) = (config.rate_limit > 0)
             .then(|| crate::rate::Samples::new(config.rate_limit))
@@ -785,6 +786,7 @@ impl Server {
             rate_samples,
             admin: AdminInit {
                 snapshot,
+                user_cache,
                 messages: Some(messages),
             },
             message_receiver,
@@ -1269,6 +1271,9 @@ fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inb
                         *shared.admin.write().expect("管理名单的锁不应该中毒") =
                             Arc::new(update.snapshot.clone());
                         shared.lists.save(&update.snapshot, update.changes);
+                    }
+                    AdminMessage::SaveUserCache(entries) => {
+                        shared.lists.save_user_cache(&entries);
                     }
                     AdminMessage::ReloadWhitelist => {
                         let entries = shared.lists.load_whitelist();

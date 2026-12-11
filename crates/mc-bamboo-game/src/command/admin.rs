@@ -142,7 +142,7 @@ pub(crate) fn tick_idle(region: &mut Region) {
 /// 在线模式没有 Mojang 查询，不在线的名字按官方「查不到」报
 /// `argument.player.unknown`；离线模式用 `UUIDUtil.createOfflinePlayerUUID`。
 fn game_profiles(
-    global: &Global,
+    global: &mut Global,
     region: &Region,
     source: PlayerId,
     parsed: &ParsedCommand,
@@ -178,13 +178,12 @@ fn game_profiles(
                     name: player.name.clone(),
                 }]);
             }
-            // 官方 `CachedUserNameToIdResolver.get` 先查本次启动见过的档案缓存，
+            // 官方 `CachedUserNameToIdResolver.get` 先查 `usercache.json` 的档案缓存，
             // 再问 Mojang。Bamboo 没有 Mojang 查询，查不到就走官方的错误分支。
             if region.online_mode {
                 return global
                     .admin
                     .known_player(name)
-                    .cloned()
                     .map(|entry| vec![entry])
                     .ok_or_else(|| fail("argument.player.unknown"));
             }

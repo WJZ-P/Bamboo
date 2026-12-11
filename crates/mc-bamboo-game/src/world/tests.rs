@@ -4177,11 +4177,30 @@ fn schedule_skips_ahead_when_it_is_too_far_behind() {
     assert!(!schedule.skipped_catch_up());
 }
 
+/// 进服照官方 `PlayerList.placeNewPlayer` → `CachedUserNameToIdResolver.add` 记下档案，
+/// 并在这一刻末尾把 `usercache.json` 的内容交给连接层写盘。
+///
+/// Joining records the profile like vanilla `PlayerList.placeNewPlayer` →
+/// `CachedUserNameToIdResolver.add` and hands the `usercache.json` contents to the
+/// connection layer at the end of the tick.
 #[test]
 fn join_remembers_the_profile_for_admin_name_lookups() {
     let mut server = Harness::new(2);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    server.world.master.global.admin_messages = Some(sender);
     let client = server.join("Kitten");
     server.tick();
+    let saved: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|message| match message {
+            crate::admin::AdminMessage::SaveUserCache(entries) => Some(entries),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved.len(), 1, "一刻只写一次");
+    assert_eq!(saved[0].len(), 1);
+    assert_eq!(saved[0][0].player.uuid, client.uuid);
+    assert_eq!(saved[0][0].player.name, "Kitten");
     assert_eq!(
         server
             .world

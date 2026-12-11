@@ -913,6 +913,7 @@ impl World {
         let authoritative_admin = admin.is_some();
         if let Some(init) = admin {
             global.admin = init.snapshot.into_state();
+            global.admin.user_cache = crate::admin::UserCache::load(init.user_cache);
             global.admin_messages = init.messages;
         }
         let mut region = Region::with_keys(
@@ -3583,6 +3584,7 @@ impl World {
         if changes.any() {
             self.publish_admin(changes);
         }
+        self.publish_user_cache();
         // 这一刻的拆合、跨岛的玩家在全部岛停放、交回处理完之后做（分离驱动的唯一时点）。
         // This tick's structural changes and island crossings, once every
         // island is parked and handed back (the only point under the detached drive).
@@ -3605,6 +3607,27 @@ impl World {
             .is_err()
         {
             warn!("admin list update could not reach the connection layer");
+        }
+    }
+
+    /// 档案缓存改过（有人进服、查到过期项）就把最近用过的那些交给连接层写 `usercache.json`。
+    ///
+    /// When the profile cache changed (a join, an expired lookup), hand the most recently
+    /// used entries to the connection layer for `usercache.json`.
+    fn publish_user_cache(&mut self) {
+        let global = &mut self.master.global;
+        if !global.admin.user_cache.take_dirty() {
+            return;
+        }
+        let Some(sender) = &global.admin_messages else {
+            return;
+        };
+        let entries = global.admin.user_cache.saved_entries();
+        if sender
+            .send(crate::admin::AdminMessage::SaveUserCache(entries))
+            .is_err()
+        {
+            warn!("user cache could not reach the connection layer");
         }
     }
 

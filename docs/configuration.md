@@ -415,7 +415,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 - `session_server_url`（Mojang 的 `hasJoined` 地址）只给测试用，留在 `ServerConfig`
   里由代码指定，不开放给用户改。
 - 四份管理名单（`ops.json`、`banned-players.json`、`banned-ips.json`、
-  `whitelist.json`）固定在服务器目录里，不单独配置。
+  `whitelist.json`）和档案缓存 `usercache.json` 固定在服务器目录里，不单独配置。
 - `BAMBOO_PROFILE=<秒>`（剖析器）和 `BAMBOO_TEST_LOADED=1`（测试走已加载模式）
   是调试用的环境变量，保持环境变量，不进配置文件。`log_level` / `log_file_level` /
   `log_filter` 是 `bamboo.toml` 里的项（见上面表格和「日志和崩溃报告」）；`RUST_LOG`

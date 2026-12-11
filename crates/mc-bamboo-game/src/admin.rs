@@ -7,7 +7,10 @@
 //! their only writer. The connection layer reads published snapshots for login admission
 //! and writes files on its own task, so the world thread never does IO.
 
-use std::{collections::BTreeMap, sync::mpsc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::mpsc,
+};
 
 use uuid::Uuid;
 
@@ -75,24 +78,23 @@ pub struct AdminState {
     pub idle_timeout_minutes: i32,
     /// `/stop` 发的成功消息已经进了出站缓冲，这一 tick 末尾走现有关服流程。
     pub stop_requested: bool,
-    /// 本次启动以来进过服的玩家档案，键是小写名字。官方
-    /// `CachedUserNameToIdResolver` 会把它持久化到 `usercache.json`，Bamboo 不写盘。
-    pub known_players: BTreeMap<String, NameAndId>,
+    /// 进过服的玩家档案，官方 `CachedUserNameToIdResolver`，存在 `usercache.json`。
+    pub user_cache: UserCache,
 }
 
 impl AdminState {
     /// 官方 `operatorUserPermissions` 默认 OWNER（4）。
     pub const OP_LEVEL: u8 = 4;
 
-    /// 官方 `CachedUserNameToIdResolver.add`：进服时按小写名字记住档案。
+    /// 官方 `CachedUserNameToIdResolver.add`：进服时记住档案，一个月后过期。
     pub fn remember_player(&mut self, player: &NameAndId) {
-        self.known_players
-            .insert(player.name.to_lowercase(), player.clone());
+        self.user_cache.add(player.clone(), now_millis());
     }
 
-    /// 本次启动见过的玩家，按小写名字查。
-    pub fn known_player(&self, name: &str) -> Option<&NameAndId> {
-        self.known_players.get(&name.to_lowercase())
+    /// 官方 `CachedUserNameToIdResolver.get(String)` 的缓存部分：按小写名字查，过期的删掉
+    /// 当作查不到（官方接着问 Mojang，Bamboo 没有这一步）。
+    pub fn known_player(&mut self, name: &str) -> Option<NameAndId> {
+        self.user_cache.get(name, now_millis())
     }
 
     pub fn op(&self, uuid: Uuid) -> Option<OpEntry> {
@@ -407,6 +409,160 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// `usercache.json` 的一条：官方 `CachedUserNameToIdResolver.GameProfileInfo` 落盘的部分。
+///
+/// One `usercache.json` entry: the saved part of vanilla
+/// `CachedUserNameToIdResolver.GameProfileInfo`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserCacheEntry {
+    pub player: NameAndId,
+    /// `expirationDate`，毫秒时间戳。
+    ///
+    /// `expirationDate` as a millisecond timestamp.
+    pub expires: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedProfile {
+    entry: UserCacheEntry,
+    /// `lastAccess`：越大越近用过，存盘时按它从大到小排。
+    ///
+    /// `lastAccess`: larger is more recent; saving sorts by it, largest first.
+    last_access: u64,
+}
+
+/// 官方 `CachedUserNameToIdResolver` 的名字→档案缓存：按 UUID 和小写名字各存一份，
+/// 存盘写最近用过的 1000 条。
+///
+/// Vanilla `CachedUserNameToIdResolver`'s name-to-profile cache: kept by UUID and by
+/// lowercase name, saving the 1000 most recently used entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserCache {
+    by_uuid: HashMap<Uuid, CachedProfile>,
+    by_name: HashMap<String, Uuid>,
+    /// `operationCount`。
+    operations: u64,
+    /// 有改动还没交给连接层写盘（官方 `add` 和删掉过期项后立刻 `save`）。
+    ///
+    /// Changed and not yet handed to the connection layer (vanilla `add` and expiry
+    /// removal `save` right away).
+    dirty: bool,
+}
+
+impl UserCache {
+    /// `save` 最多写这么多条（`getTopMRUProfiles(1000)`）。
+    ///
+    /// The most entries `save` writes (`getTopMRUProfiles(1000)`).
+    pub const SAVED: usize = 1000;
+
+    /// 官方构造器：文件里的顺序是最近用过的在前，倒过来逐条 `safeAdd`，过期的也留着。
+    ///
+    /// The vanilla constructor: the file lists the most recent first, so entries are
+    /// `safeAdd`ed in reverse, expired ones included.
+    pub fn load(entries: Vec<UserCacheEntry>) -> Self {
+        let mut cache = Self::default();
+        for entry in entries.into_iter().rev() {
+            cache.safe_add(entry);
+        }
+        cache
+    }
+
+    fn next_operation(&mut self) -> u64 {
+        self.operations += 1;
+        self.operations
+    }
+
+    fn safe_add(&mut self, entry: UserCacheEntry) {
+        let last_access = self.next_operation();
+        let uuid = entry.player.uuid;
+        self.by_name.insert(entry.player.name.to_lowercase(), uuid);
+        self.by_uuid
+            .insert(uuid, CachedProfile { entry, last_access });
+    }
+
+    /// `addInternal`：过期时间是现在加一个月（`Calendar.add(MONTH, 1)`，按 UTC）。
+    ///
+    /// `addInternal`: expires one month from now (`Calendar.add(MONTH, 1)`, in UTC).
+    pub fn add(&mut self, player: NameAndId, now: i64) {
+        self.safe_add(UserCacheEntry {
+            player,
+            expires: add_one_month(now),
+        });
+        self.dirty = true;
+    }
+
+    /// `get(String)` 的缓存部分：命中就记一次访问；`now >= expires` 的删掉并标脏。
+    ///
+    /// The cache part of `get(String)`: a hit records an access; an entry with
+    /// `now >= expires` is removed and marks the cache dirty.
+    pub fn get(&mut self, name: &str, now: i64) -> Option<NameAndId> {
+        let key = name.to_lowercase();
+        let uuid = *self.by_name.get(&key)?;
+        let Some(profile) = self.by_uuid.get(&uuid) else {
+            self.by_name.remove(&key);
+            return None;
+        };
+        if now >= profile.entry.expires {
+            let stored = profile.entry.player.name.to_lowercase();
+            self.by_uuid.remove(&uuid);
+            self.by_name.remove(&stored);
+            self.by_name.remove(&key);
+            self.dirty = true;
+            return None;
+        }
+        let access = self.next_operation();
+        let profile = self.by_uuid.get_mut(&uuid)?;
+        profile.last_access = access;
+        Some(profile.entry.player.clone())
+    }
+
+    /// `getTopMRUProfiles(1000)`：最近用过的在前。
+    ///
+    /// `getTopMRUProfiles(1000)`: most recently used first.
+    pub fn saved_entries(&self) -> Vec<UserCacheEntry> {
+        let mut profiles: Vec<&CachedProfile> = self.by_uuid.values().collect();
+        profiles.sort_by_key(|profile| std::cmp::Reverse(profile.last_access));
+        profiles
+            .into_iter()
+            .take(Self::SAVED)
+            .map(|profile| profile.entry.clone())
+            .collect()
+    }
+
+    /// 取走「有改动要写盘」的标记。
+    ///
+    /// Take the "needs writing" flag.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+}
+
+/// `Calendar.add(MONTH, 1)`：月份加一，日子超过下个月的天数时落在月末，时分秒不变。
+///
+/// `Calendar.add(MONTH, 1)`: one month later, clamped to the end of a shorter month,
+/// keeping the time of day.
+fn add_one_month(millis: i64) -> i64 {
+    let days = millis.div_euclid(86_400_000);
+    let within = millis.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    let (year, month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    let next_month_first = days_from_civil(year, month, 1);
+    let following_first = if month == 12 {
+        days_from_civil(year + 1, 1, 1)
+    } else {
+        days_from_civil(year, month + 1, 1)
+    };
+    let length = following_first - next_month_first;
+    let day = day.min(length);
+    days_from_civil(year, month, day)
+        .saturating_mul(86_400_000)
+        .saturating_add(within)
+}
+
 /// 世界线程交给连接层的名单变更。每个文件只在真的变了时写。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AdminChanges {
@@ -445,6 +601,11 @@ pub enum AdminMessage {
     Update(AdminUpdate),
     /// `/whitelist reload` 让连接层重新读盘，再把结果送回来。
     ReloadWhitelist,
+    /// 官方 `CachedUserNameToIdResolver.save`：把最近用过的档案写进 `usercache.json`。
+    ///
+    /// Vanilla `CachedUserNameToIdResolver.save`: write the most recently used profiles
+    /// to `usercache.json`.
+    SaveUserCache(Vec<UserCacheEntry>),
     /// 官方 `Settings.update`：命令改了会持久化的 `server.properties` 项，让连接层写回文件。
     ///
     /// Official `Settings.update`: a command changed a persisted `server.properties`
@@ -466,6 +627,10 @@ pub struct WhitelistReload {
 #[derive(Debug)]
 pub struct AdminInit {
     pub snapshot: AdminSnapshot,
+    /// 启动时读到的 `usercache.json`，文件里的顺序。
+    ///
+    /// `usercache.json` as read at start-up, in file order.
+    pub user_cache: Vec<UserCacheEntry>,
     pub messages: Option<mpsc::Sender<AdminMessage>>,
 }
 
@@ -474,6 +639,7 @@ impl AdminInit {
     pub fn split(&mut self) -> Self {
         Self {
             snapshot: std::mem::take(&mut self.snapshot),
+            user_cache: std::mem::take(&mut self.user_cache),
             messages: self.messages.take(),
         }
     }
@@ -599,6 +765,79 @@ pub mod tests {
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    fn player(n: u128, name: &str) -> NameAndId {
+        NameAndId {
+            uuid: Uuid::from_u128(n),
+            name: name.to_owned(),
+        }
+    }
+
+    /// `Calendar.add(MONTH, 1)`：日子落在下个月里，超出时取月末（闰年二月 29 日），时刻不变。
+    ///
+    /// `Calendar.add(MONTH, 1)`: the day lands in the next month, clamped to its end (29
+    /// February in a leap year), keeping the time of day.
+    #[test]
+    fn expiry_is_one_calendar_month_later() {
+        let at = |text: &str| parse_ban_date(text).unwrap();
+        assert_eq!(
+            add_one_month(at("2026-01-31 23:59:58 +0000")),
+            at("2026-02-28 23:59:58 +0000")
+        );
+        assert_eq!(
+            add_one_month(at("2028-01-30 01:02:03 +0000")),
+            at("2028-02-29 01:02:03 +0000")
+        );
+        assert_eq!(
+            add_one_month(at("2026-12-15 12:00:00 +0000")),
+            at("2027-01-15 12:00:00 +0000")
+        );
+    }
+
+    /// 文件里最近用过的在前，读进来再存回去顺序不变；查一次就排到最前；过期的查不到并删掉；
+    /// 存盘只写最近的 1000 条。
+    ///
+    /// The file lists the most recent first and survives a load and save unchanged; a lookup
+    /// moves an entry to the front; an expired entry is not found and is removed; saving
+    /// keeps the 1000 most recent.
+    #[test]
+    fn user_cache_keeps_the_official_recency_order() {
+        let entry = |n, name: &str, expires| UserCacheEntry {
+            player: player(n, name),
+            expires,
+        };
+        let file = vec![
+            entry(1, "Newest", 2_000),
+            entry(2, "Middle", 2_000),
+            entry(3, "Stale", 500),
+        ];
+        let mut cache = UserCache::load(file.clone());
+        assert_eq!(cache.saved_entries(), file);
+        assert!(!cache.take_dirty());
+
+        assert_eq!(cache.get("MIDDLE", 1_000), Some(player(2, "Middle")));
+        assert_eq!(
+            cache.saved_entries(),
+            vec![file[1].clone(), file[0].clone(), file[2].clone()]
+        );
+        assert!(!cache.take_dirty());
+
+        assert_eq!(cache.get("stale", 1_000), None);
+        assert!(cache.take_dirty());
+        assert_eq!(cache.saved_entries().len(), 2);
+
+        cache.add(player(4, "Joined"), 0);
+        assert!(cache.take_dirty());
+        assert_eq!(cache.saved_entries()[0].player, player(4, "Joined"));
+        assert_eq!(cache.saved_entries()[0].expires, add_one_month(0));
+
+        for n in 0..UserCache::SAVED as u128 {
+            cache.add(player(100 + n, &format!("p{n}")), 0);
+        }
+        let saved = cache.saved_entries();
+        assert_eq!(saved.len(), UserCache::SAVED);
+        assert!(saved.iter().all(|entry| entry.player.uuid.as_u128() >= 100));
+    }
 
     fn ban(expires: Option<&str>) -> BanEntry {
         BanEntry {

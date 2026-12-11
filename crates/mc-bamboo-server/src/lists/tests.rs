@@ -158,3 +158,56 @@ fn ban_dates_parse_and_format_like_the_official_pattern() {
         Some(millis + 5 * 3_600_000)
     );
 }
+
+/// `usercache.json` 照官方 `CachedUserNameToIdResolver.save`：紧凑 JSON、`uuid` / `name` /
+/// `expiresOn` 的顺序、没有换行；读回时不是对象、缺字段或日期坏的条目跳过。
+///
+/// `usercache.json` follows vanilla `CachedUserNameToIdResolver.save`: compact JSON, `uuid` /
+/// `name` / `expiresOn` order, no newline; reading skips non-objects, missing fields and bad
+/// dates.
+#[test]
+fn user_cache_uses_the_official_compact_format() {
+    let dir = temp_dir();
+    let _cleanup = Cleanup(dir.clone());
+    let lists = ListDirectory::at(&dir);
+    assert!(lists.load_user_cache().is_empty());
+    let steve = UserCacheEntry {
+        player: NameAndId {
+            uuid: Uuid::parse_str(STEVE).unwrap(),
+            name: "Steve".to_owned(),
+        },
+        expires: 1_700_000_000_000,
+    };
+    let alex = UserCacheEntry {
+        player: NameAndId {
+            uuid: Uuid::parse_str(ALEX).unwrap(),
+            name: "Alex".to_owned(),
+        },
+        expires: 1_600_000_000_000,
+    };
+    lists.save_user_cache(&[steve.clone(), alex.clone()]);
+    let text = fs::read_to_string(dir.join(USER_CACHE_FILE)).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "[{{\"uuid\":\"{STEVE}\",\"name\":\"Steve\",\"expiresOn\":\"{}\"}},\
+             {{\"uuid\":\"{ALEX}\",\"name\":\"Alex\",\"expiresOn\":\"{}\"}}]",
+            ban_date(steve.expires),
+            ban_date(alex.expires)
+        )
+    );
+    assert_eq!(lists.load_user_cache(), vec![steve.clone(), alex]);
+
+    fs::write(
+        dir.join(USER_CACHE_FILE),
+        format!(
+            "[1, {{\"uuid\":\"{STEVE}\",\"name\":\"Steve\",\"expiresOn\":\"2023-11-14 22:13:20 +0000\"}},\
+             {{\"uuid\":\"{ALEX}\",\"name\":\"Alex\"}},\
+             {{\"uuid\":\"{ALEX}\",\"name\":\"Alex\",\"expiresOn\":\"soon\"}}]"
+        ),
+    )
+    .unwrap();
+    assert_eq!(lists.load_user_cache(), vec![steve]);
+    fs::write(dir.join(USER_CACHE_FILE), "{}").unwrap();
+    assert!(lists.load_user_cache().is_empty());
+}

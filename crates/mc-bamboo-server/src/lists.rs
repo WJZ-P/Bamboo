@@ -1,5 +1,5 @@
 //! 工作目录里的四份管理名单：`ops.json`、`banned-players.json`、
-//! `banned-ips.json`、`whitelist.json`。
+//! `banned-ips.json`、`whitelist.json`，以及档案缓存 `usercache.json`。
 //!
 //! 启动时同步读一次（和官方 `StoredUserList.load` 一样），之后世界线程把变更
 //! 发布回来，由连接层这侧的任务写盘，世界线程不做 IO。
@@ -16,7 +16,8 @@ use std::{
 };
 
 use mc_bamboo_game::admin::{
-    AdminChanges, AdminSnapshot, BanEntry, BanListEntry, NameAndId, OpListEntry, parse_ban_date,
+    AdminChanges, AdminSnapshot, BanEntry, BanListEntry, NameAndId, OpListEntry, UserCacheEntry,
+    ban_date, parse_ban_date,
 };
 use serde_json::{Map, Value};
 use tracing::warn;
@@ -26,6 +27,7 @@ pub(crate) use crate::ops::OPS_FILE;
 pub(crate) const PLAYER_BANS_FILE: &str = "banned-players.json";
 pub(crate) const IP_BANS_FILE: &str = "banned-ips.json";
 pub(crate) const WHITELIST_FILE: &str = "whitelist.json";
+pub(crate) const USER_CACHE_FILE: &str = "usercache.json";
 
 /// 四份文件所在的目录。`Server` 启动时从这里读，写盘也写回这里。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +56,63 @@ impl ListDirectory {
     /// 只重读白名单，`/whitelist reload` 用。
     pub(crate) fn load_whitelist(&self) -> BTreeMap<Uuid, NameAndId> {
         parse_whitelist(&read_array(&self.file(WHITELIST_FILE)))
+    }
+
+    /// 官方 `CachedUserNameToIdResolver.load`：不是 JSON 数组就整份当空；条目要是带
+    /// `uuid`、`name`、`expiresOn` 的对象，日期解析不了的跳过。
+    ///
+    /// Vanilla `CachedUserNameToIdResolver.load`: anything but a JSON array counts as empty;
+    /// entries must be objects with `uuid`, `name` and `expiresOn`, and an unparsable date
+    /// skips the entry.
+    pub(crate) fn load_user_cache(&self) -> Vec<UserCacheEntry> {
+        read_array(&self.file(USER_CACHE_FILE))
+            .iter()
+            .filter_map(|value| {
+                let object = value.as_object()?;
+                let player = name_and_id(object)?;
+                let date = primitive_string(object.get("expiresOn")?)?;
+                let Some(expires) = parse_ban_date(&date) else {
+                    warn!(date, "Failed to parse date in usercache.json");
+                    return None;
+                };
+                Some(UserCacheEntry { player, expires })
+            })
+            .collect()
+    }
+
+    /// 官方 `CachedUserNameToIdResolver.save`：Gson 默认的紧凑 JSON，每条按 `uuid`、`name`、
+    /// `expiresOn` 的顺序，不带换行。
+    ///
+    /// Vanilla `CachedUserNameToIdResolver.save`: Gson's default compact JSON, each entry
+    /// `uuid`, `name`, `expiresOn` in that order, without a trailing newline.
+    pub(crate) fn save_user_cache(&self, entries: &[UserCacheEntry]) {
+        let path = self.file(USER_CACHE_FILE);
+        let value = Value::Array(
+            entries
+                .iter()
+                .map(|entry| {
+                    let mut object = Map::new();
+                    object.insert(
+                        "uuid".to_owned(),
+                        Value::String(entry.player.uuid.to_string()),
+                    );
+                    object.insert("name".to_owned(), Value::String(entry.player.name.clone()));
+                    object.insert(
+                        "expiresOn".to_owned(),
+                        Value::String(ban_date(entry.expires)),
+                    );
+                    Value::Object(object)
+                })
+                .collect(),
+        );
+        let text = match serde_json::to_string(&value) {
+            Ok(text) => text,
+            Err(error) => {
+                warn!(%error, "could not serialize usercache.json");
+                return;
+            }
+        };
+        replace_file(&path, &text);
     }
 
     /// 把变了的文件写回。每个文件独立：一次改名失败不影响别的文件。
@@ -314,8 +373,15 @@ fn write_pretty(path: &Path, value: &Value) {
             return;
         }
     };
+    replace_file(path, &format!("{text}\n"));
+}
+
+/// 先写临时文件再改名。
+///
+/// Write a temporary file, then rename it over the target.
+fn replace_file(path: &Path, text: &str) {
     let temp = path.with_extension("json.tmp");
-    if let Err(error) = fs::write(&temp, format!("{text}\n")) {
+    if let Err(error) = fs::write(&temp, text) {
         warn!(%error, path = %path.display(), "could not write an admin list");
         return;
     }
