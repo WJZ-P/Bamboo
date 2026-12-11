@@ -286,6 +286,16 @@ impl Bamboo {
     }
 }
 
+// 断言失败时也不留下服务端进程。 / Never leave a server process behind, even on failure.
+impl Drop for Bamboo {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cli_dev_restart_reexecutes_with_new_code_and_transfers_players_back() {
     let [v1, v2] = libraries();
