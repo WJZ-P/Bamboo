@@ -186,7 +186,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - **panic 时 stderr 上没有 Rust 缺省的那段 `thread '...' panicked at ...`**：为了不被卡住的
   控制台卡住，装了文件日志时钩子不调缺省钩子；同样的线程名、位置和消息在控制台和
   `latest.log` 的那条 ERROR 里，backtrace 在崩溃报告里。
-- 崩溃报告写在本地。`bug-report-link` 配置的是客户端可见的问题反馈链接，Bamboo 尚未发送该链接。
+- 崩溃报告写在本地。`bug-report-link` 配置的是客户端可见的问题反馈链接，配置阶段作为「报告错误」服务器链接发给客户端，和崩溃报告无关。
 - **崩溃报告里的提交号是编译时刻的 HEAD**：`build.rs` 在编译 `mc-bamboo-server` 时用
   `git rev-parse --short HEAD` 取，源码包或没装 git 时是 `unknown`；若某次提交只改了别的
   crate、这份 crate 没重编，提交号会停在上次编译它的那一版。
@@ -2117,8 +2117,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `MinMaxBounds.Doubles` 比此刻秒数，范围参数照官方 `RangeArgument.floatRange()` 解析。
   `if|unless function` 对每个来源把函数就地跑完，按返回值留下或丢掉这个来源（见下面「数据包和函数」）；
   函数不存在或标签为空时这条链到此为止（官方对不存在的函数抛 `arguments.function.unknown`，分叉节点上的错误不报给来源）。
-  `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；`if predicate` 按名字引用恒报
-  `argument.resource_or_id.no_such_element`（这个命令入口尚未接世界的命名谓词），内联条件解码失败在执行时报
+  `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；`if predicate` 按名字引用时查执行时世界那一代数据包里的
+  `predicate` 注册表，找不到报 `argument.resource_or_id.no_such_element`，内联条件解码失败在执行时报
   `argument.resource_or_id.failed_to_parse`（官方在解析期报并带原因）；内联 SNBT 先转成 JSON 再解析，
   字节 0 / 1 当布尔（`1b` 写在整数字段上会被拒绝）；`if blocks` 不比较方块实体；
   `anchored eyes` / `facing` 用的眼高：生物按自己的 `eyeHeight`，其余实体按生成器从官方
@@ -2143,8 +2143,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `modify set|merge|append|prepend|insert` 配 `value` / `from` 可执行，三种数据源是
   `block`（游戏层方块实体表）、`entity`（`archive::write_entity` / `read_entity`）和 `storage`
   （`Global` 里全服一份的 `CommandStorage`）。`/data merge entity` 对玩家按官方报
-  `commands.data.entity.invalid`。`modify ... string|compute` 和 int/float provider 变体解析照常，
-  执行时明确报 `command.exception`；`/execute store ... block|entity|storage`、
+  `commands.data.entity.invalid`。`modify ... string` 按官方截取字符串（起止下标可为负），
+  `modify ... compute` 在 `default` / `block` / `entity` 上下文里对 int / float 提供器（内联值或数据包里的名字）求一次值；`/execute store ... block|entity|storage`、
   `if/unless data` 和 `if score` 都有整条命令对拍（共 42 条）。见 `docs/command-execution-context.md`。
   `/kill` 按官方 `KillCommand`：权限 2、无参杀 `@s`、带选择器杀选中的玩家和非玩家实体；牛走已有的
   `LivingEntity.kill` → 掉落、经验球、死亡动画，其它非玩家实体直接 `remove(KILLED)`。玩家目标走
@@ -2542,7 +2542,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `filter` 的正则用 `regex` crate，不支持 java.util.regex 的回溯引用和环视。
 - `/reload` 和 `/datapack enable|disable` 晚生效：同一刻里后面的命令看到的还是旧数据；官方在主线程原地等加载完。
   `/datapack list` 列的是上一次发现的结果，不重新读盘（官方每次都重读）；新放进去的包要 `/reload` 才看得到。
-  `/datapack create` 没接，照官方写盘失败的错误报。
+  `/datapack create <名字> <描述>` 照官方在世界的 `datapacks/` 下建一个只有 `pack.mcmeta` 的目录包，名字非法、
+  不可移植或已存在时报官方的错误；建好的包列一次 `/datapack list` 之后才能 `enable`，`/reload` 会把它当新包自动启用。
 - `execute if|unless function` 和 `execute store ... run function` 是就地嵌套跑完的（嵌套上限 64 层）；官方把它们
   排进队列。只有一个来源时顺序相同；多个来源的 `store ... run function` 时官方先对所有来源发反馈、读参数，再依次
   跑函数体。
