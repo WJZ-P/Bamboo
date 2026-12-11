@@ -307,6 +307,7 @@ fn has_piercing_weapon(held: &ItemStack) -> bool {
 /// 武器上某个附魔的等级（沿用箭矢那边的 `EnchantmentHelper` 读法）。
 ///
 /// One enchantment's level on the weapon, via the arrow module's reader.
+#[cfg(test)]
 fn enchantment_level(held: &ItemStack, name: &str) -> i32 {
     mc_bamboo_blocks::entity::arrow::enchantment_level(held, name)
 }
@@ -424,28 +425,11 @@ fn can_smash_attack(player: &Player) -> bool {
     player.motion.fall_distance > SMASH_FALL_THRESHOLD && !player.sync.is_fall_flying()
 }
 
-/// 风爆 `wind_burst` 的击退倍率：`knockback_multiplier` lookup `[1.2, 1.75, 2.2]`，
-/// 超出等级走 linear `base 1.5 / +0.35`。没有风爆时返回 `None`。
+/// 一次风爆：半径、`ServerExplosion` 打到的方块数和被推开的玩家 `(uid, 击退)`。
 ///
-/// The wind burst knockback multiplier: the `[1.2, 1.75, 2.2]` lookup with a
-/// `base 1.5 / +0.35` linear fallback; `None` without the enchantment.
-fn wind_burst_multiplier(held: &ItemStack) -> Option<f32> {
-    match enchantment_level(held, "minecraft:wind_burst").max(0) {
-        0 => None,
-        1 => Some(1.2),
-        2 => Some(1.75),
-        3 => Some(2.2),
-        level => Some(1.5 + 0.35 * (level - 1) as f32),
-    }
-}
-
-/// 风爆附魔 `minecraft:explode` 的 `radius`。 / The `radius` of the wind burst `explode`.
-const WIND_BURST_RADIUS: f32 = 3.5;
-
-/// 一次风爆：`ServerExplosion` 打到的方块数和被推开的玩家 `(uid, 击退)`。
-///
-/// One wind burst: the block count and the pushed players `(uid, knockback)`.
+/// One wind burst: the radius, the block count and the pushed players `(uid, knockback)`.
 struct WindBurst {
+    radius: f32,
     block_count: i32,
     hit_players: Vec<(i32, Vec3)>,
 }
@@ -464,10 +448,10 @@ fn send_wind_burst_explode(region: &mut Region, center: Vec3, burst: &WindBurst)
     interaction::send_explode(
         region,
         center,
-        WIND_BURST_RADIUS,
+        burst.radius,
         burst.block_count,
         &burst.hit_players,
-        WIND_BURST_RADIUS < 2.0,
+        burst.radius < 2.0,
         true,
         ExplosionStyle::WindCharge,
     );
@@ -942,6 +926,9 @@ struct AttackPlan {
     /// 重锤下砸：`canSmashAttack` 为真。
     smash: bool,
     smash_fall_distance: f64,
+    /// `EntityFlagsPredicate.isFlying`：攻击时在滑翔或能力里在飞。
+    /// `EntityFlagsPredicate.isFlying`: gliding or flying by abilities when attacking.
+    attacker_flying: bool,
     /// `hurtEnemy` 对象（见 [`Enemy`]）这一刻是否着地（`MaceItem.hurtEnemy` 选落地音效读它）。
     ///
     /// Whether the `hurtEnemy` subject (see [`Enemy`]) is on the ground (the landing sound).
@@ -1800,6 +1787,8 @@ fn plan_attack(
         sweep_targets,
         smash,
         smash_fall_distance,
+        attacker_flying: player.sync.is_fall_flying()
+            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
         enemy_on_ground: target.enemy.as_ref().is_some_and(|enemy| enemy.on_ground),
         enemy_position: target
             .enemy
@@ -1944,12 +1933,26 @@ fn land_attack(
             // `doPostAttackEffectsWithItemSource` 对非生物目标也跑，打船照样炸。
             // `doPostAttackEffectsWithItemSource` runs for non-living targets too, so a smash
             // on a boat bursts as well.
-            if plan.smash
-                && let Some(multiplier) = wind_burst_multiplier(&plan.held)
-            {
+            let attacker = mc_bamboo_blocks::enchantment::attack::Attacker {
+                entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
+                position: [plan.position.x, plan.position.y, plan.position.z],
+                on_ground: false,
+                flying: plan.attacker_flying,
+                fall_distance: plan.smash_fall_distance,
+            };
+            let struck = mc_bamboo_blocks::enchantment::attack::Struck::of_type(target.entity_type);
+            let explosion = mc_bamboo_blocks::enchantment::attack::attacker_explosion(
+                &plan.held,
+                Some(&struck),
+                plan.source.kind,
+                &attacker,
+                &mut mc_bamboo_blocks::enchantment::attack::fallback_random(),
+            );
+            if let Some((radius, multiplier)) = explosion {
                 let (block_count, hit_players) =
-                    world.explode_wind_burst(plan.position, WIND_BURST_RADIUS, multiplier);
+                    world.explode_wind_burst(plan.position, radius, multiplier);
                 wind_burst = Some(WindBurst {
+                    radius,
                     block_count,
                     hit_players,
                 });
@@ -2621,6 +2624,7 @@ struct StabSetup {
     margin: f32,
     creative: bool,
     yaw: f32,
+    pitch: f32,
     base_damage: f32,
     /// `attack_knockback_amount(player, held)`，第二个 `causeExtraKnockback` 的力道。
     knockback: f32,
@@ -2819,6 +2823,7 @@ fn stab_setup(region: &Region, id: PlayerId) -> Option<StabSetup> {
         margin: range.hitbox_margin,
         creative,
         yaw: player.yaw,
+        pitch: player.pitch,
         base_damage: player.attributes.value(attribute::ATTACK_DAMAGE) as f32,
         knockback,
         s: strength_scale(player.attack_strength_ticker, delay),
@@ -3409,79 +3414,262 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
     // `runIterationOnItem` 遇到空物品堆什么都不做；用坏的矛数量是 0，组件还在。
     // `runIterationOnItem` does nothing for an empty stack; a broken spear has count 0 but
     // keeps its components.
-    let lunge = region.players.get(&id).map_or(0, |player| {
-        let held = player.inventory.held(Hand::Main);
-        if held.is_empty() {
-            0
-        } else {
-            enchantment_level(held, "minecraft:lunge").max(0)
-        }
-    });
-    if lunge == 0 {
+    let Some(held) = region
+        .players
+        .get(&id)
+        .map(|player| player.inventory.held(Hand::Main))
+        .filter(|held| !held.is_empty())
+        .cloned()
+    else {
         return;
-    }
-    {
-        let Some(player) = region.players.get(&id) else {
-            return;
-        };
-        // 突进要求没有骑乘、滑翔或浸水，且生存模式下饥饿至少为 7。
-        // Lunge requires no mount, gliding or water, and at least 7 food in survival.
-        let blocks = crate::player_move::PlayerBlocks::new(&region.chunks, &region.block_entities);
-        if player.riding.vehicle.is_some()
-            || player.sync.is_fall_flying()
-            || crate::player_move::touches_fluid(
-                player,
-                &blocks,
-                mc_bamboo_data::tags::fluid_tags::WATER,
-            )
-        {
-            return;
-        }
-        if player.game_mode != GameMode::Creative && player.health.food.food_level < 7 {
-            return;
-        }
-    }
-    // `apply_impulse`：方向 `[0,0,1]` 经视线四元数旋转后 y 归零（`coordinate_scale`），
-    // 量级 `linear base 0.458 / +0.458` 是 `LevelBasedValue` 的 `float`，再放宽成 `double`。
-    // `apply_impulse`: `[0,0,1]` turned by the look quaternion with y zeroed
-    // (`coordinate_scale`); the `linear base 0.458 / +0.458` magnitude is the `float` of
-    // `LevelBasedValue`, widened to `double`.
-    let magnitude = f64::from(0.458_f32 + 0.458_f32 * (lunge - 1) as f32);
-    let impulse = Vec3::new(setup.look.x * magnitude, 0.0, setup.look.z * magnitude);
-    let movement = {
-        let player = region.players.get_mut(&id).expect("玩家");
-        player.motion.delta = player.motion.delta.add(impulse);
-        player.motion.delta
     };
-    // `ServerPlayer` 补发 `set_entity_motion`（`ApplyEntityImpulse` 同款）。
-    let packet = encode_frames(&SetEntityMotion {
-        entity_id: id.0,
-        movement,
+    mc_bamboo_blocks::enchantment::with_table(|table| {
+        mc_bamboo_blocks::entity::mob::damage::for_each_enchantment(&held, |enchantment, level| {
+            let Some(definition) = table.get(enchantment) else {
+                return;
+            };
+            for effect in &definition.effects.post_piercing_attack {
+                let holds = effect.requirements.as_ref().is_none_or(|condition| {
+                    let Some(facts) = stabber_facts(region, id) else {
+                        return false;
+                    };
+                    let mut context = StabberContext {
+                        me: &facts,
+                        random: mc_bamboo_blocks::enchantment::attack::fallback_random(),
+                    };
+                    mc_bamboo_blocks::enchantment::eval::test(condition, level, &mut context)
+                });
+                if holds {
+                    apply_self_effect(region, id, setup, &effect.effect, level);
+                }
+            }
+        });
     });
-    region.links.send_frames(id, &packet);
-    // `change_item_damage`（1 点）和 `apply_exhaustion`（linear 4.0 / +4.0）。
-    durability::run(region, id, Hand::Main, |region| {
-        let (mut level, ticks) = region.block_level();
-        let world = World::new(&mut level, ticks);
-        mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
-    });
-    player_exhaustion::add_in(region, id, 4.0 * lunge as f32);
-    // `PlaySoundEffect`：按附魔等级取 `clamp(level - 1, 0, size - 1)`，突进 I/II/III 各是
-    // lunge_1/2/3，不取随机数（音量音高是常数）。
-    // `PlaySoundEffect` picks `clamp(level - 1, 0, size - 1)` by enchantment level, so Lunge
-    // I/II/III play lunge_1/2/3 without a random draw (volume and pitch are constants).
-    let name = [
-        "minecraft:item.spear.lunge_1",
-        "minecraft:item.spear.lunge_2",
-        "minecraft:item.spear.lunge_3",
-    ][(lunge - 1).clamp(0, 2) as usize];
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        push_sound(&mut world, setup.position, name);
-        world.drain_effects()
-    };
-    interaction::send_effects(region, Some(id), &effects);
+}
+
+/// 刺击者自己的事实，给 `post_piercing_attack` 的条件（实体上下文，`THIS_ENTITY` 是刺击者）。
+/// The stabber's own facts for `post_piercing_attack` conditions (entity context, `THIS_ENTITY`
+/// is the stabber).
+struct StabberFacts {
+    position: [f64; 3],
+    on_ground: bool,
+    in_water: bool,
+    fall_flying: bool,
+    flying: bool,
+    has_vehicle: bool,
+    game_mode: &'static str,
+    food_level: i32,
+    saturation: f32,
+}
+
+fn stabber_facts(region: &Region, id: PlayerId) -> Option<StabberFacts> {
+    let player = region.players.get(&id)?;
+    let blocks = crate::player_move::PlayerBlocks::new(&region.chunks, &region.block_entities);
+    let position = player.position();
+    Some(StabberFacts {
+        position: [position.x, position.y, position.z],
+        on_ground: player.on_ground,
+        in_water: crate::player_move::touches_fluid(
+            player,
+            &blocks,
+            mc_bamboo_data::tags::fluid_tags::WATER,
+        ),
+        fall_flying: player.sync.is_fall_flying(),
+        flying: player.sync.is_fall_flying()
+            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
+        has_vehicle: player.riding.vehicle.is_some(),
+        game_mode: match player.game_mode {
+            GameMode::Survival => "survival",
+            GameMode::Creative => "creative",
+            GameMode::Adventure => "adventure",
+            GameMode::Spectator => "spectator",
+        },
+        food_level: player.health.food.food_level,
+        saturation: player.health.food.saturation,
+    })
+}
+
+impl mc_bamboo_blocks::enchantment::eval::EntityFacts for StabberFacts {
+    fn entity_type(&self) -> i32 {
+        mc_bamboo_data::registries::entity_type::PLAYER
+    }
+    fn position(&self) -> [f64; 3] {
+        self.position
+    }
+    fn on_ground(&self) -> bool {
+        self.on_ground
+    }
+    fn in_water(&self) -> bool {
+        self.in_water
+    }
+    fn fall_flying(&self) -> bool {
+        self.fall_flying
+    }
+    fn flying(&self) -> bool {
+        self.flying
+    }
+    fn has_vehicle(&self) -> bool {
+        self.has_vehicle
+    }
+    fn player(&self) -> Option<(&'static str, i32, f32)> {
+        Some((self.game_mode, self.food_level, self.saturation))
+    }
+}
+
+struct StabberContext<'a, R: FnMut() -> f32> {
+    me: &'a StabberFacts,
+    random: R,
+}
+
+impl<R: FnMut() -> f32> mc_bamboo_blocks::enchantment::eval::Facts for StabberContext<'_, R> {
+    fn entity(
+        &self,
+        target: mc_bamboo_data::enchantment::EntityTarget,
+    ) -> Option<&dyn mc_bamboo_blocks::enchantment::eval::EntityFacts> {
+        (target == mc_bamboo_data::enchantment::EntityTarget::This)
+            .then_some(self.me as &dyn mc_bamboo_blocks::enchantment::eval::EntityFacts)
+    }
+    fn origin(&self) -> Option<[f64; 3]> {
+        Some(self.me.position)
+    }
+    fn random_float(&mut self) -> f32 {
+        (self.random)()
+    }
+}
+
+/// 作用在刺击者自己身上的实体效果（原版突进：前冲、扣耐久、饥饿和音效）。别的效果类型在
+/// 这里没有落地点，什么也不做。
+///
+/// Entity effects acting on the stabber itself (vanilla lunge: the impulse, durability,
+/// exhaustion and sound). Other effect types have no landing here and do nothing.
+fn apply_self_effect(
+    region: &mut Region,
+    id: PlayerId,
+    setup: &StabSetup,
+    effect: &mc_bamboo_data::enchantment::EntityEffect,
+    level: i32,
+) {
+    use mc_bamboo_data::enchantment::{EntityEffect, FloatProvider};
+    match effect {
+        EntityEffect::AllOf(effects) => {
+            for effect in effects {
+                apply_self_effect(region, id, setup, effect, level);
+            }
+        }
+        EntityEffect::ApplyImpulse {
+            direction,
+            coordinate_scale,
+            magnitude,
+        } => {
+            // `ApplyEntityImpulse`：方向经视线四元数旋转，按 `coordinate_scale` 逐分量缩放，再乘
+            // `magnitude`（`LevelBasedValue` 的 `float` 放宽成 `double`）。原版的 `[0,0,1]` 旋转后
+            // 就是视线向量。
+            // `ApplyEntityImpulse`: the direction turned by the look quaternion, scaled per
+            // component by `coordinate_scale`, times `magnitude` (the `float` of
+            // `LevelBasedValue` widened to `double`). Vanilla's `[0,0,1]` turns into the look
+            // vector.
+            let turned = look_rotate(setup, *direction);
+            let magnitude = f64::from(magnitude.calculate(level));
+            let impulse = Vec3::new(
+                turned.x * coordinate_scale[0] * magnitude,
+                turned.y * coordinate_scale[1] * magnitude,
+                turned.z * coordinate_scale[2] * magnitude,
+            );
+            let Some(player) = region.players.get_mut(&id) else {
+                return;
+            };
+            player.motion.delta = player.motion.delta.add(impulse);
+            let movement = player.motion.delta;
+            // `ServerPlayer` 补发 `set_entity_motion`。 / `ServerPlayer` resends the motion.
+            let packet = encode_frames(&SetEntityMotion {
+                entity_id: id.0,
+                movement,
+            });
+            region.links.send_frames(id, &packet);
+        }
+        EntityEffect::ChangeItemDamage(amount) => {
+            let amount = amount.calculate(level) as i32;
+            durability::run(region, id, Hand::Main, |region| {
+                let (mut level, ticks) = region.block_level();
+                let world = World::new(&mut level, ticks);
+                mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, amount);
+            });
+        }
+        EntityEffect::ApplyExhaustion(amount) => {
+            player_exhaustion::add_in(region, id, amount.calculate(level));
+        }
+        EntityEffect::PlaySound {
+            sounds: choices,
+            volume,
+            pitch,
+        } => {
+            // `PlaySoundEffect`：按等级取 `clamp(level - 1, 0, size - 1)`；原版突进的音量音高是
+            // 常数，不取随机数。区间写法用世界随机源近似（玩家没有单独的随机源可取）。
+            // `PlaySoundEffect` picks `clamp(level - 1, 0, size - 1)`; vanilla lunge has
+            // constant volume and pitch and draws nothing. Ranged providers fall back to the
+            // level random (the player's own random is not reachable here).
+            if choices.is_empty() {
+                return;
+            }
+            let index = (level - 1).clamp(0, choices.len() as i32 - 1) as usize;
+            let mc_bamboo_data::variant::SoundRef::Registered(name) = &choices[index] else {
+                return;
+            };
+            let sample = |provider: &FloatProvider, region: &mut Region| match *provider {
+                FloatProvider::Constant(value) => value,
+                FloatProvider::Uniform {
+                    min_inclusive,
+                    max_exclusive,
+                } => {
+                    crate::player_weapon::level_random_float(region)
+                        * (max_exclusive - min_inclusive)
+                        + min_inclusive
+                }
+                FloatProvider::ClampedNormal { mean, min, max, .. } => mean.clamp(min, max),
+                FloatProvider::Trapezoid { min, max, .. } => (min + max) / 2.0,
+            };
+            let volume = sample(volume, region);
+            let pitch = sample(pitch, region);
+            let effects = {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.play_sound(
+                    setup.position,
+                    sounds::sound_event(name),
+                    sounds::PLAYERS,
+                    volume,
+                    pitch,
+                    false,
+                );
+                world.drain_effects()
+            };
+            interaction::send_effects(region, Some(id), &effects);
+        }
+        _ => {}
+    }
+}
+
+/// `Entity.getLookQuaternion().transform(direction)`：`[0,0,1]` 正好是视线向量；其余方向按
+/// 先绕 X 轴转俯仰、再绕 Y 轴转偏航算。
+///
+/// `Entity.getLookQuaternion().transform(direction)`: `[0,0,1]` is exactly the look vector; other
+/// directions turn by the pitch about X, then by the yaw about Y.
+fn look_rotate(setup: &StabSetup, direction: [f64; 3]) -> Vec3 {
+    if direction == [0.0, 0.0, 1.0] {
+        return setup.look;
+    }
+    let [x, y, z] = direction;
+    let pitch = f64::from(setup.pitch).to_radians();
+    let yaw = -f64::from(setup.yaw).to_radians();
+    let (y1, z1) = (
+        y * pitch.cos() - z * pitch.sin(),
+        y * pitch.sin() + z * pitch.cos(),
+    );
+    let (x2, z2) = (
+        x * yaw.cos() + z1 * yaw.sin(),
+        -x * yaw.sin() + z1 * yaw.cos(),
+    );
+    Vec3::new(x2, y1, z2)
 }
 
 // ===== 长矛蓄力冲刺（KineticWeapon） =====
@@ -3606,6 +3794,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         margin: range.hitbox_margin,
         creative,
         yaw: player.yaw,
+        pitch: player.pitch,
         base_damage: base as f32,
         knockback,
         s: 1.0,

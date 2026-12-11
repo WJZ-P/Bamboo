@@ -298,7 +298,7 @@ pub fn armor_values(equipment: &[&ItemStack; 6], kind: DamageKind) -> ArmorValue
 /// (official `ItemEnchantments.entrySet`). Without the component in the patch only the
 /// defaults are read, so the whole patch is not decoded; an undecodable component counts
 /// as no enchantments.
-pub(crate) fn for_each_enchantment(stack: &ItemStack, mut visit: impl FnMut(i32, i32)) {
+pub fn for_each_enchantment(stack: &ItemStack, mut visit: impl FnMut(i32, i32)) {
     if stack.is_empty() {
         return;
     }

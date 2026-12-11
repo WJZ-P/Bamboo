@@ -282,6 +282,127 @@ pub fn smash_damage_per_fallen_block(
     )
 }
 
+/// 近战的直接攻击者：条件会问它在不在飞、摔了多远（原版风爆）。
+/// The direct attacker of a melee hit: conditions ask whether it flies and how far it fell
+/// (vanilla wind burst).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Attacker {
+    pub entity_type: i32,
+    pub position: [f64; 3],
+    pub on_ground: bool,
+    /// `EntityFlagsPredicate.isFlying`：鞘翅滑翔或玩家能力里的飞行。
+    /// `EntityFlagsPredicate.isFlying`: gliding, or flying in the player's abilities.
+    pub flying: bool,
+    pub fall_distance: f64,
+}
+
+impl EntityFacts for Attacker {
+    fn entity_type(&self) -> i32 {
+        self.entity_type
+    }
+    fn position(&self) -> [f64; 3] {
+        self.position
+    }
+    fn on_ground(&self) -> bool {
+        self.on_ground
+    }
+    fn flying(&self) -> bool {
+        self.flying
+    }
+    fn fall_distance(&self) -> f64 {
+        self.fall_distance
+    }
+}
+
+/// 攻击者就是直接攻击者的近战伤害上下文。
+/// Melee damage context whose attacker is the direct attacker.
+struct MeleeContext<'a> {
+    struck: Option<&'a Struck>,
+    kind: DamageKind,
+    attacker: &'a Attacker,
+    random: &'a mut dyn FnMut() -> f32,
+}
+
+impl Facts for MeleeContext<'_> {
+    fn entity(&self, target: EntityTarget) -> Option<&dyn EntityFacts> {
+        match target {
+            EntityTarget::This => self.struck.map(|struck| struck as &dyn EntityFacts),
+            EntityTarget::DirectAttacker | EntityTarget::Attacker => {
+                Some(self.attacker as &dyn EntityFacts)
+            }
+            _ => None,
+        }
+    }
+    fn damage(&self) -> Option<DamageFacts<'_>> {
+        Some(DamageFacts {
+            kind: self.kind,
+            is_direct: true,
+            direct: Some(self.attacker as &dyn EntityFacts),
+            source: Some(self.attacker as &dyn EntityFacts),
+        })
+    }
+    fn origin(&self) -> Option<[f64; 3]> {
+        self.struck.map(|struck| struck.position)
+    }
+    fn random_float(&mut self) -> f32 {
+        (self.random)()
+    }
+}
+
+/// 攻击者武器上 `enchanted: attacker`、`affected: attacker` 的 `explode`（原版风爆）在近战伤害
+/// 上下文里成立的第一个：返回（半径，击退倍率）。击退倍率没写时是 1（默认的
+/// `ExplosionDamageCalculator`）。
+///
+/// The first `explode` with `enchanted: attacker` and `affected: attacker` on the attacker's
+/// weapon (vanilla wind burst) that holds in melee damage context: returns (radius, knockback
+/// multiplier). Without a knockback multiplier it is 1 (the default
+/// `ExplosionDamageCalculator`).
+pub fn attacker_explosion(
+    held: &ItemStack,
+    struck: Option<&Struck>,
+    kind: DamageKind,
+    attacker: &Attacker,
+    random: &mut dyn FnMut() -> f32,
+) -> Option<(f32, f32)> {
+    let mut found = None;
+    super::with_table(|table| {
+        crate::entity::mob::damage::for_each_enchantment(held, |id, level| {
+            if found.is_some() {
+                return;
+            }
+            let Some(definition) = table.get(id) else {
+                return;
+            };
+            for effect in &definition.effects.post_attack {
+                if effect.enchanted != Target::Attacker || effect.affected != Target::Attacker {
+                    continue;
+                }
+                let EntityEffect::Explode(explode) = &effect.effect else {
+                    continue;
+                };
+                if let Some(condition) = &effect.requirements {
+                    let mut facts = MeleeContext {
+                        struck,
+                        kind,
+                        attacker,
+                        random: &mut *random,
+                    };
+                    if !eval::test(condition, level, &mut facts) {
+                        continue;
+                    }
+                }
+                let multiplier = explode
+                    .knockback_multiplier
+                    .as_ref()
+                    .map_or(1.0, |value| value.calculate(level));
+                found = Some((explode.radius.calculate(level), multiplier));
+                return;
+            }
+        });
+    });
+    found
+}
+
 /// 攻击者武器上 `post_attack` 效果落地的地方。
 ///
 /// Where `post_attack` effects on the attacker's weapon land.
