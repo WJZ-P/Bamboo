@@ -47,12 +47,6 @@ pub struct Extracted {
     pub light_tables: LightTables,
     pub block_maps: BlockMaps,
     pub block_transformers: Vec<BlockTransformer>,
-    /// 带 `minecraft:item_damage` 效果的附魔，按名字排序。
-    pub item_damage_enchantments: Vec<ItemDamageEnchantment>,
-    /// 带 `minecraft:damage_protection` / `damage_immunity` 效果的附魔，按名字排序。
-    pub damage_enchantments: Vec<DamageEnchantment>,
-    /// 带 `minecraft:post_attack` 效果的附魔，按名字排序。
-    pub post_attack_enchantments: Vec<PostAttackEnchantment>,
     pub recipes: RecipesFile,
     pub heightmaps: Vec<HeightmapType>,
     /// `SlotRanges.SLOTS`：每个槽位范围名对应的槽位编号，顺序官方一致。
@@ -968,213 +962,6 @@ pub struct BlockTransform {
     pub copper_chest: bool,
 }
 
-/// 一个附魔上的 `minecraft:item_damage` 效果。
-#[derive(Debug, Deserialize)]
-pub struct ItemDamageEnchantment {
-    pub name: String,
-    pub effects: Vec<ConditionalValueEffect>,
-}
-
-/// `ConditionalEffect`：效果，以及可选的战利品条件。
-#[derive(Debug, Deserialize)]
-pub struct ConditionalValueEffect {
-    pub effect: ValueEffectJson,
-    #[serde(default)]
-    pub requirements: Option<LootConditionJson>,
-}
-
-/// `EnchantmentValueEffect` 的 codec。不认识的 `type` 让反序列化失败，生成器因此停下来。
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
-pub enum ValueEffectJson {
-    #[serde(rename = "minecraft:add")]
-    Add { value: LevelValueJson },
-    #[serde(rename = "minecraft:all_of")]
-    AllOf { effects: Vec<ValueEffectJson> },
-    #[serde(rename = "minecraft:multiply")]
-    Multiply { factor: LevelValueJson },
-    #[serde(rename = "minecraft:remove_binomial")]
-    RemoveBinomial { chance: LevelValueJson },
-    #[serde(rename = "minecraft:exponential")]
-    Exponential {
-        base: LevelValueJson,
-        exponent: LevelValueJson,
-    },
-    #[serde(rename = "minecraft:set")]
-    Set { value: LevelValueJson },
-}
-
-/// `LevelBasedValue`。裸数字是 `Constant`，其余按 `type` 分派。
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum LevelValueJson {
-    Constant(f32),
-    Typed(TypedLevelJson),
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
-pub enum TypedLevelJson {
-    #[serde(rename = "minecraft:clamped")]
-    Clamped {
-        value: Box<LevelValueJson>,
-        min: f32,
-        max: f32,
-    },
-    #[serde(rename = "minecraft:constant")]
-    Constant { value: f32 },
-    #[serde(rename = "minecraft:exponent")]
-    Exponent {
-        base: Box<LevelValueJson>,
-        power: Box<LevelValueJson>,
-    },
-    #[serde(rename = "minecraft:fraction")]
-    Fraction {
-        numerator: Box<LevelValueJson>,
-        denominator: Box<LevelValueJson>,
-    },
-    #[serde(rename = "minecraft:levels_squared")]
-    LevelsSquared { added: f32 },
-    #[serde(rename = "minecraft:linear")]
-    Linear {
-        base: f32,
-        per_level_above_first: f32,
-    },
-    #[serde(rename = "minecraft:lookup")]
-    Lookup {
-        values: Vec<f32>,
-        fallback: Box<LevelValueJson>,
-    },
-}
-
-/// 一个附魔上的 `minecraft:damage_protection` / `minecraft:damage_immunity` 效果和 `slots`。
-///
-/// One enchantment's `minecraft:damage_protection` / `minecraft:damage_immunity` effects and
-/// its `slots`.
-#[derive(Debug, Deserialize)]
-pub struct DamageEnchantment {
-    pub name: String,
-    /// `EquipmentSlotGroup.getSerializedName()`。
-    pub slots: Vec<String>,
-    pub protection: Vec<DamageValueEffect>,
-    pub immunity: Vec<DamageImmunityEffect>,
-}
-
-/// 一个附魔上的 `minecraft:post_attack` 效果和 `slots`。效果先按原样留着，生成器再按
-/// `enchanted` 分开：被打者一侧的要能解释，攻击者一侧的只记类型名。
-///
-/// One enchantment's `minecraft:post_attack` effects and `slots`. The effects stay raw here;
-/// the generator splits them by `enchanted`: victim-side ones must be interpretable, attacker-side
-/// ones only keep their type names.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PostAttackEnchantment {
-    pub name: String,
-    /// `EquipmentSlotGroup.getSerializedName()`。
-    pub slots: Vec<String>,
-    pub effects: Vec<PostAttackEffectJson>,
-}
-
-/// `TargetedConditionalEffect<EnchantmentEntityEffect>`。
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PostAttackEffectJson {
-    /// `EnchantmentTarget` 的序列化名：`attacker` / `damaging_entity` / `victim`。
-    pub enchanted: String,
-    pub affected: String,
-    pub effect: serde_json::Value,
-    #[serde(default)]
-    pub requirements: Option<serde_json::Value>,
-}
-
-/// `ConditionalEffect<EnchantmentValueEffect>`，条件是伤害来源谓词。
-#[derive(Debug, Deserialize)]
-pub struct DamageValueEffect {
-    pub effect: ValueEffectJson,
-    #[serde(default)]
-    pub requirements: Option<DamageConditionJson>,
-}
-
-/// `ConditionalEffect<DamageImmunity>`：效果本身是空的单例，只校验它是空对象。
-///
-/// `ConditionalEffect<DamageImmunity>`: the effect is an empty singleton; it is only checked to
-/// be an empty object.
-#[derive(Debug, Deserialize)]
-pub struct DamageImmunityEffect {
-    #[serde(rename = "effect")]
-    _effect: EmptyJson,
-    #[serde(default)]
-    pub requirements: Option<DamageConditionJson>,
-}
-
-/// 空对象；多出任何字段都让反序列化失败。
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmptyJson {}
-
-/// 伤害效果用到的战利品条件。别的条件类型会让反序列化失败，生成器因此停下来。
-///
-/// The loot conditions damage effects use. Any other type fails deserialisation, which stops
-/// the generator.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
-pub enum DamageConditionJson {
-    #[serde(rename = "minecraft:all_of")]
-    AllOf { terms: Vec<DamageConditionJson> },
-    #[serde(rename = "minecraft:any_of")]
-    AnyOf { terms: Vec<DamageConditionJson> },
-    #[serde(rename = "minecraft:inverted")]
-    Inverted { term: Box<DamageConditionJson> },
-    #[serde(rename = "minecraft:damage_source_properties")]
-    DamageSourceProperties {
-        predicate: DamageSourcePredicateJson,
-    },
-}
-
-/// `DamageSourcePredicate`。只认 `tags`：实体子谓词出现时拒绝，避免把没实现的比较当成通过。
-///
-/// `DamageSourcePredicate`. Only `tags` is understood; entity sub-predicates are rejected so
-/// an unimplemented check never passes silently.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DamageSourcePredicateJson {
-    #[serde(default)]
-    pub tags: Vec<DamageTagPredicateJson>,
-}
-
-/// `TagPredicate<DamageType>`。
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DamageTagPredicateJson {
-    pub id: String,
-    pub expected: bool,
-}
-
-/// `item_damage` 用到的战利品条件。别的条件类型会让反序列化失败。
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
-pub enum LootConditionJson {
-    #[serde(rename = "minecraft:all_of")]
-    AllOf { terms: Vec<LootConditionJson> },
-    #[serde(rename = "minecraft:any_of")]
-    AnyOf { terms: Vec<LootConditionJson> },
-    #[serde(rename = "minecraft:inverted")]
-    Inverted { term: Box<LootConditionJson> },
-    #[serde(rename = "minecraft:match_tool")]
-    MatchTool {
-        #[serde(default)]
-        predicate: Option<ItemPredicateJson>,
-    },
-}
-
-/// `MatchTool` 的物品谓词。出现 `count` 或 `components` 时拒绝，避免把没实现的比较当成通过。
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ItemPredicateJson {
-    #[serde(default)]
-    pub items: Option<serde_json::Value>,
-}
-
 /// `Extractor.java` 只导出这几种状态提供器，别的在那边就报错。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1767,12 +1554,6 @@ pub struct VersionData {
     pub block_maps: BlockMaps,
     /// 按名字排序。
     pub block_transformers: Vec<BlockTransformer>,
-    /// 带 `minecraft:item_damage` 效果的附魔，按名字排序。
-    pub item_damage_enchantments: Vec<ItemDamageEnchantment>,
-    /// 带 `minecraft:damage_protection` / `damage_immunity` 效果的附魔，按名字排序。
-    pub damage_enchantments: Vec<DamageEnchantment>,
-    /// 带 `minecraft:post_attack` 效果的附魔，按名字排序。
-    pub post_attack_enchantments: Vec<PostAttackEnchantment>,
     pub recipes: RecipesFile,
     /// 按官方 `Heightmap.Types.values()` 的顺序。
     pub heightmaps: Vec<HeightmapType>,
@@ -1946,9 +1727,6 @@ fn read_version_data(
         light_tables: extracted.light_tables,
         block_maps: extracted.block_maps,
         block_transformers: extracted.block_transformers,
-        item_damage_enchantments: extracted.item_damage_enchantments,
-        damage_enchantments: extracted.damage_enchantments,
-        post_attack_enchantments: extracted.post_attack_enchantments,
         recipes: RecipesFile {
             damageable,
             dyed,
