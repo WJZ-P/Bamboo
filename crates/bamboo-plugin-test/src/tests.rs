@@ -41,7 +41,9 @@ impl Plugin for Inspection {
                 self.0.message(event.player, ownership)?;
                 event.set_cancelled(true);
             }
-            EventData::UseBlock(_) => event.set_cancelled(true),
+            EventData::UseBlock(_) => {
+                event.set_cancelled(true);
+            }
             _ => {}
         }
         Ok(())
