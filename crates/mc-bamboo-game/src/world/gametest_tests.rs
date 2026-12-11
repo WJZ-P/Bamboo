@@ -339,3 +339,83 @@ fn the_block_screen_runs_its_test_in_place() {
     assert!(starting < passed, "{seen:#?}");
     server.shut_down();
 }
+
+/// `/test create` 照官方 `createNewEmptyTest`：在来源附近放测试实例方块，结构框最底下一层铺
+/// 基岩；`/test locate` 找到它，`/test clearall` 把框和方块清回空气。
+///
+/// `/test create` follows vanilla `createNewEmptyTest`: a test instance block near the source
+/// with bedrock on the structure box's bottom layer; `/test locate` finds it and
+/// `/test clearall` clears the box and the block back to air.
+#[test]
+fn create_locate_and_clear_follow_vanilla() {
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+
+    let dir = WorldDir::new("gametest_create");
+    pack(&dir);
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    player_mut(&mut server, client.id).permission_level = 4;
+    client.take_frames();
+
+    command(&mut server, &client, "test create probe:passes 3 2 4");
+    let seen = tick_until(&mut server, &client, "commands.test.create.success");
+    assert!(
+        seen.iter().any(|text| text.contains("probe:passes")),
+        "{seen:#?}"
+    );
+    let region = region_of(&mut server, client.id);
+    let block = (-40..40)
+        .flat_map(|x| (-40..40).flat_map(move |z| (-64..0).map(move |y| BlockPos::new(x, y, z))))
+        .find(|&pos| region.chunks.block(pos) == Some(blocks::TEST_INSTANCE_BLOCK))
+        .expect("放了测试实例方块");
+    let base = block.offset(0, 1, 1);
+    for x in 0..3 {
+        for z in 0..4 {
+            let floor = region.chunks.block(base.offset(x, 0, z));
+            assert_eq!(floor, Some(blocks::BEDROCK), "{x} {z}");
+            let above = region.chunks.block(base.offset(x, 1, z));
+            assert_eq!(above, Some(blocks::AIR), "{x} {z}");
+        }
+    }
+    assert_eq!(
+        region
+            .chunks
+            .block(base.offset(3, 0, 0))
+            .map(|s| s == blocks::BEDROCK),
+        Some(false)
+    );
+
+    // 没登记的名字：选择器自己报 `not_found`（官方 `ResourceSelectorArgument`）。
+    // An unregistered name: the selector itself reports `not_found` (vanilla
+    // `ResourceSelectorArgument`).
+    command(&mut server, &client, "test locate probe:made");
+    let seen = tick_until(&mut server, &client, "argument.resource_selector.not_found");
+    assert!(
+        !seen
+            .iter()
+            .any(|text| text.contains("commands.test.locate.started")),
+        "{seen:#?}"
+    );
+
+    command(&mut server, &client, "test locate probe:passes");
+    let seen = tick_until(&mut server, &client, "commands.test.locate.done");
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("commands.test.locate.started")),
+        "{seen:#?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("commands.test.locate.found")),
+        "{seen:#?}"
+    );
+
+    command(&mut server, &client, "test clearall");
+    let seen = tick_until(&mut server, &client, "commands.test.clear.success");
+    assert!(!seen.is_empty());
+    let region = region_of(&mut server, client.id);
+    assert_eq!(region.chunks.block(block), Some(blocks::AIR));
+    assert_eq!(region.chunks.block(base), Some(blocks::AIR));
+    server.shut_down();
+}

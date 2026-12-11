@@ -968,10 +968,12 @@ pub(super) fn clear_all(
     clear(global, world, id, Positions::Radius(radius))
 }
 
-/// `/test create <id> [width [height depth]]`：放一个空测试、清出结构框，结构框下面铺基岩。
+/// `/test create <id> [width [height depth]]`：放一个空测试、清出结构框，结构框最底下一层铺
+/// 基岩（`betweenClosed(structurePos, structurePos + (w - 1, 0, d - 1))`）。
 ///
 /// `/test create <id> [width [height depth]]`: place an empty test, clear the structure box and
-/// floor it with bedrock.
+/// lay bedrock on its bottom layer (`betweenClosed(structurePos, structurePos + (w - 1, 0,
+/// d - 1))`).
 pub(super) fn create(
     _global: &mut Global,
     world: &mut CommandWorld<'_>,
@@ -1012,7 +1014,7 @@ pub(super) fn create(
         for z in base.z..base.z + depth {
             set_block(
                 region,
-                BlockPos::new(x, base.y - 1, z),
+                BlockPos::new(x, base.y, z),
                 BlockState(blocks::BEDROCK),
             );
         }
