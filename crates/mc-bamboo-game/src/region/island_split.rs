@@ -510,6 +510,15 @@ impl Region {
         if !moves(IslandPart::DepartedMobEvents) {
             self.entities.reclaim_departed_events(&mut entities);
         }
+        if moves(IslandPart::Entities) {
+            let moved = carried
+                .iter()
+                .filter(|(_, to_new)| *to_new)
+                .map(|(row, _)| row.public.uid);
+            entities
+                .persistent_data_mut()
+                .extend(self.entities.take_persistent_data(moved));
+        }
         for (row, to_new) in carried {
             if to_new && moves(IslandPart::Entities) {
                 entities.insert_row_preserving(row);

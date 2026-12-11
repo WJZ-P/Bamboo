@@ -1,19 +1,39 @@
-use super::super::tests::Harness;
+use super::super::tests::{Client, Harness};
 use super::*;
-use bamboo_plugin::{Api, Plugin, Registrar, Status, abi};
-use mc_bamboo_data::{blocks, items};
+use bamboo_plugin::{Api, DataTarget, Plugin, Registrar, Status, abi};
+use mc_bamboo_core::{BlockPos, Direction, Hand};
+use mc_bamboo_data::{
+    blocks, items, packets::play::clientbound, registries::data_component_type as kinds,
+};
 use mc_bamboo_nbt::{Accounter, Reader, Tag};
+use mc_bamboo_protocol::{codec::Reader as PacketReader, item::ItemStack};
+use std::sync::Mutex;
+
+use crate::inventory::HOTBAR_START;
 
 const CHEST: abi::BlockPos = abi::BlockPos { x: 8, y: -56, z: 8 };
 const FURNACE: abi::BlockPos = abi::BlockPos { x: 9, ..CHEST };
 const BREWING: abi::BlockPos = abi::BlockPos { x: 10, ..CHEST };
 const REMOTE: abi::BlockPos = abi::BlockPos { x: 408, ..CHEST };
+const ITEM_CHEST: BlockPos = BlockPos::new(9, -60, 8);
+const ITEM_TARGET: DataTarget = DataTarget {
+    owner: 0,
+    pos: abi::BlockPos {
+        x: ITEM_CHEST.x,
+        y: ITEM_CHEST.y,
+        z: ITEM_CHEST.z,
+    },
+    kind: abi::DATA_BLOCK_ENTITY,
+};
+static SCENES: Mutex<()> = Mutex::new(());
 
 struct WorldApi(Api);
 
 impl Plugin for WorldApi {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.command("worldapi", 0, 0)?;
+        reg.command("copycontainer", 0, 1)?;
+        reg.command("writecontainer", 0, 2)?;
         Ok(Self(reg.api()))
     }
 
@@ -25,7 +45,13 @@ impl Plugin for WorldApi {
         Status::OK
     }
 
-    fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
+    fn on_command(&self, player: u64, _: &str, action: u64) -> Result<(), Status> {
+        if action == 1 {
+            return self.copy_item(player);
+        }
+        if action == 2 {
+            return self.write_item(player);
+        }
         let uuid = self.0.player(player)?.uuid;
         self.check_foreign();
         self.0.run_on_player(uuid, 1, 0)
@@ -161,6 +187,41 @@ impl Plugin for WorldApi {
 }
 
 impl WorldApi {
+    fn copy_item(&self, player: u64) -> Result<(), Status> {
+        let api = self.0;
+        assert_eq!(
+            api.copy_slot(DataTarget::block_entity(0, REMOTE), 0).err(),
+            Some(Status::NOT_OWNED)
+        );
+        assert_eq!(api.copy_slot(ITEM_TARGET, 27).err(), Some(Status::INVALID));
+        let copy = api.copy_slot(ITEM_TARGET, 0)?;
+        assert_eq!(copy.info(api)?.id, items::DIAMOND);
+        assert_eq!(copy.info(api)?.count, 3);
+        assert_eq!(copy.custom_data(api)?, item_fields());
+        copy.set_count(api, 2)?;
+        let original = api.copy_slot(ITEM_TARGET, 0)?;
+        assert_eq!(original.info(api)?.count, 3);
+        assert_eq!(original.custom_data(api)?, item_fields());
+        api.message(player, "container item copied")
+    }
+
+    fn write_item(&self, player: u64) -> Result<(), Status> {
+        let api = self.0;
+        let source = api.copy_slot(DataTarget::player(player), 0)?;
+        assert_eq!(source.custom_data(api)?, item_fields());
+        assert_eq!(
+            api.write_slot(DataTarget::block_entity(0, REMOTE), 0, source),
+            Err(Status::NOT_OWNED)
+        );
+        assert_eq!(
+            api.write_slot(ITEM_TARGET, 27, source),
+            Err(Status::INVALID)
+        );
+        api.write_slot(ITEM_TARGET, 0, source)?;
+        source.set_count(api, 2)?;
+        api.message(player, "container item written")
+    }
+
     fn check_foreign(&self) {
         let api = self.0;
         assert_eq!(api.read_block_entity(0, REMOTE), Err(Status::NOT_OWNED));
@@ -187,32 +248,11 @@ bamboo_plugin::export_plugin!(WorldApi, static_when = test);
 
 #[test]
 fn world_cell_services_respect_island_ownership() {
+    let _scene = SCENES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for threads in [0, 2] {
-        let mut h = Harness::new_islands(2, threads);
-        if let Some(session) = h.world.plugins.take() {
-            session.hooks.disable();
-            h.world.master.global.plugin_timers = Default::default();
-        }
-        let mut loader = mc_bamboo_plugin::Loader::default();
-        unsafe {
-            loader
-                .register("worldapi", std::path::Path::new("."), bamboo_plugin_v1())
-                .unwrap();
-        }
-        h.world.install_plugins(loader.freeze().unwrap(), true);
-        let guest = h.join_and_settle("Guest");
-        let remote = h.join_and_settle("Remote");
-        h.move_to(&remote, 408.5, 8.5);
-        h.receive_all_chunks(&remote);
-        let home = h.world.islands.island_of_player(guest.id).unwrap();
-        let other = h.world.islands.island_of_player(remote.id).unwrap();
-        assert_ne!(home, other);
-        assert_eq!(
-            h.world
-                .islands
-                .island_of_chunk(ChunkPos::new(REMOTE.x >> 4, REMOTE.z >> 4)),
-            Some(other)
-        );
+        let (mut h, guest, _remote) = test_scene(threads);
         h.request(&guest, PlayRequest::unsigned_command("worldapi"));
         for _ in 0..5 {
             h.tick();
@@ -222,6 +262,132 @@ fn world_cell_services_respect_island_ownership() {
             super::tests::has_message(&frames, "world services verified"),
             "{threads} island threads"
         );
+        h.shut_down();
+    }
+}
+
+fn test_scene(threads: usize) -> (Harness, Client, Client) {
+    let mut h = Harness::new_islands(2, threads);
+    if let Some(session) = h.world.plugins.take() {
+        session.hooks.disable();
+        h.world.master.global.plugin_timers = Default::default();
+    }
+    let mut loader = mc_bamboo_plugin::Loader::default();
+    unsafe {
+        loader
+            .register("worldapi", std::path::Path::new("."), bamboo_plugin_v1())
+            .unwrap();
+    }
+    h.world.install_plugins(loader.freeze().unwrap(), true);
+    let guest = h.join_and_settle("Guest");
+    let remote = h.join_and_settle("Remote");
+    h.move_to(&remote, 408.5, 8.5);
+    h.receive_all_chunks(&remote);
+    let home = h.world.islands.island_of_player(guest.id).unwrap();
+    let other = h.world.islands.island_of_player(remote.id).unwrap();
+    assert_ne!(home, other);
+    assert_eq!(
+        h.world
+            .islands
+            .island_of_chunk(ChunkPos::new(REMOTE.x >> 4, REMOTE.z >> 4)),
+        Some(other)
+    );
+    (h, guest, remote)
+}
+
+fn item_fields() -> Vec<(String, Tag)> {
+    vec![("from".into(), Tag::String("世界".into()))]
+}
+
+fn test_item() -> ItemStack {
+    let mut data = Vec::new();
+    Tag::Compound(item_fields()).write_network(&mut data);
+    ItemStack {
+        added: vec![(kinds::CUSTOM_DATA, data)],
+        ..ItemStack::new(items::DIAMOND, 3)
+    }
+}
+
+#[test]
+fn container_item_copy_keeps_components_and_leaves_the_slot_unchanged() {
+    let _scene = SCENES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for threads in [0, 2] {
+        let (mut h, guest, _remote) = test_scene(threads);
+        let region = h.player_region(&guest);
+        region.chunks.set_block(ITEM_CHEST, blocks::CHEST);
+        crate::container::entry_at(region, ITEM_CHEST, crate::container::ContainerKind::Chest)
+            .slots[0] = test_item();
+        h.request(&guest, PlayRequest::unsigned_command("copycontainer"));
+        h.tick();
+        assert!(super::tests::has_message(
+            &guest.take_frames(),
+            "container item copied"
+        ));
+        assert_eq!(
+            h.player_region(&guest).containers[&ITEM_CHEST].slots[0],
+            test_item()
+        );
+        h.shut_down();
+    }
+}
+
+#[test]
+fn container_item_write_overwrites_the_stack_and_syncs_once() {
+    let _scene = SCENES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for threads in [0, 2] {
+        let (mut h, guest, _remote) = test_scene(threads);
+        let region = h.player_region(&guest);
+        region.chunks.set_block(ITEM_CHEST, blocks::CHEST);
+        region.players.get_mut(&guest.id).unwrap().inventory.slots[HOTBAR_START] = test_item();
+        crate::container::entry_at(region, ITEM_CHEST, crate::container::ContainerKind::Chest)
+            .slots[0] = ItemStack::new(items::STICK, 1);
+        h.request(
+            &guest,
+            PlayRequest::UseItemOn {
+                hand: Hand::Main,
+                pos: ITEM_CHEST,
+                face: Direction::Up,
+                cursor: (0.5, 1.0, 0.5),
+                inside: false,
+                world_border_hit: false,
+                sequence: 1,
+            },
+        );
+        h.tick();
+        let menu = h.player_region(&guest).menus[&guest.id].container_id;
+        guest.take_frames();
+        h.request(&guest, PlayRequest::unsigned_command("writecontainer"));
+        for _ in 0..3 {
+            h.tick();
+        }
+        let frames = guest.take_frames();
+        assert!(super::tests::has_message(&frames, "container item written"));
+        let mut stack = Vec::new();
+        test_item().write(&mut stack);
+        let changes: Vec<_> = frames
+            .iter()
+            .filter_map(|frame| {
+                if frame.id != clientbound::CONTAINER_SET_SLOT {
+                    return None;
+                }
+                let mut packet = PacketReader::new(&frame.body);
+                if packet.varint().unwrap() != menu {
+                    return None;
+                }
+                let _ = packet.varint().unwrap();
+                Some((packet.i16().unwrap(), packet.rest()))
+            })
+            .collect();
+        assert_eq!(changes, [(0, stack.as_slice())]);
+        assert_eq!(
+            h.player_region(&guest).containers[&ITEM_CHEST].slots[0],
+            test_item()
+        );
+        assert_eq!(h.player(&guest).inventory.slots[HOTBAR_START], test_item());
         h.shut_down();
     }
 }

@@ -86,16 +86,42 @@
 
 ### 回调中的同步能力
 
-| 回调 | 玩家资料 | 方块读写 | 需要完整玩家的同步函数 |
-| --- | --- | --- | --- |
-| `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 |
-| `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` |
-| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` |
-| 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
+| 回调 | 玩家资料 | 方块读写 | 需要完整玩家的同步函数 | 容器格完整物品复制和写回 |
+| --- | --- | --- | --- | --- |
+| `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
+| 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
+| `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。
 
 `inventory_slot(player, slot)` 和 `set_inventory_slot(player, slot, Item { id, count })` 使用玩家背包下标。0–8 是快捷栏，9–35 是主背包，36–39 从靴子到头盔，40 是副手。读取空格返回空气和数量 0。写入同种物品保留其组件并按实际堆叠上限检查数量。更换物品使用新物品的默认组件，合法写入同步到客户端。受限回调中可先读 `player(handle)?.uuid`，再用 `run_on_player` 排到完整玩家岛上下文。
+
+### 完整物品和组件
+
+`api.copy_slot(target, slot)` 返回由宿主持有的完整 `ItemCopy`，包含组件补丁、移除标记和收纳袋当前选中格。目标可用 `DataTarget::player(player)` 指向背包，或用 `DataTarget::block_entity(dimension, pos)` 指向方块容器。容器使用该方块实体的零起算格号。也可用 `new_item(id, count)` 新建副本。组件编辑和数量修改只作用于副本。`write_slot(target, slot, item)` 在写入时重新校验岛归属、格号、物品、组件组合和堆叠数上限，校验通过才整格覆盖。容器格由现有菜单同步把变化发送给观看者，每个变化的格子发一次。即使原格在取出之后已被替换，写回仍覆盖此刻的格子。背包和容器可以互为来源和目标。
+
+句柄有效期为创建它的那一次监听器、命令或任务回调。嵌套回调、下一位监听器、其它线程、已经撤销的岛、回调返回后使用旧句柄，均返回 `NO_CONTEXT`。宿主在回调结束时释放副本。跨回调可用 `item.encode(api)` 和 `api.decode_item(bytes)`，字节为官方 `ItemStack.CODEC` 对应的无名根 NBT，可存入字节数组持久键。空堆没有该 codec 的编码。`creative_slot_lock`、`additional_trade_cost`、`map_post_processing` 只有网络 codec，存档编码会丢弃这些临时组件；收纳袋选中格也是运行时状态。
+
+`custom_name` 使用单个 JSON 文本组件，`lore` 使用 JSON 文本组件数组。SDK 提供读写名称、描述、自定义数据复合、按注册名索引的附魔等级和整数损耗的方法。其它组件用 `component` / `set_component` 按注册名读写原始存档 NBT。读取使用合并默认组件后的值，缺少组件返回 `NOT_FOUND`。写入按该组件的 codec 校验，非法值返回 `INVALID`。`remove_component` 可移除默认组件。跨组件约束在整格写回时统一校验，失败时原格保持原值。
+
+### 持久数据
+
+`PersistentKey::<i32>::new("kills")` 由宿主限定到当前插件，写盘键为 `<插件 id>:<键名>`。可传键名或带本插件前缀的全名；键名允许小写 ASCII 字母、数字、点、下划线、连字符和斜杠。用其它插件前缀返回 `INVALID`。SDK 支持 `i8`、`i32`、`i64`、`f64`、`String`、`Vec<u8>` 和 `Compound`；复合可以嵌套，子值同样检查类型。读现有键要求 NBT 类型完全一致，类型错误返回 `INVALID`，缺键返回 `Ok(None)`。`has` 单独查存在性，`remove` 对缺键也成功，`api.persistent_keys(target)` 按名字排序列出本插件的全名键。
+
+| 目标 | 存档位置 |
+| --- | --- |
+| 物品副本 `item.target()` | `components."minecraft:custom_data".PublicBukkitValues` |
+| 非玩家实体 `DataTarget::entity(handle)` | 实体根 `BukkitValues` |
+| 玩家 `DataTarget::player(handle)` | 玩家存档根 `BukkitValues` |
+| 区块 `DataTarget::chunk(dimension, x, z)` | 区块根 `ChunkBukkitValues`，坐标单位为区块 |
+| 方块实体 `DataTarget::block_entity(dimension, pos)` | 方块实体根 `PublicBukkitValues`，坐标单位为方块 |
+
+位置和实体读写要求当前回调持有对应的已加载岛，越界或越岛返回 `NOT_OWNED`，受限回调按第二期规则返回 `UNAVAILABLE`。物品 PDC 随副本写回，玩家数据由玩家存档持有，其他三类世界内改动标记所属实体文件或区块待存。以上键采用 Paper 存档布局。官方服务端忽略额外的存档根键；物品上的数据则作为其原生 `custom_data` 不透明内容随堆保存。官方重存实体或区块时可以省略它忽略的键。
+
+C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以类型字节起始，根节点无名。名称和描述的组件入口直接传 UTF-8 JSON。输出缓冲区用 `TextBuffer` 的字节长度，不含终止符。容量不足返回 `TOO_OLD` 并带回所需长度。
+
 
 从 `Registrar::api()` 取得可保存的函数表。每次调用都使用当前线程正在执行的插件回调。可以读取本岛玩家的名字、UUID、坐标、维度和游戏模式，用 `read_block` 读方块，用 `write_block` 走标准方块更新路径。全局回调没有同步借到任何岛。`find_block` 以注册名解析默认状态，`block_name` 反查注册名，`game_tick` 读取主控刻或本岛收到的快照。
 
@@ -146,7 +172,7 @@
 
 `IslandLocal<T>::new(slot)` 用插件内稳定的槽号标识数据，`get`、`set` 在当前岛保存支持序列化的值。新岛从 `T::default()` 开始，永久合并保留接收岛的值。命令临时借岛时，实体回调按实体位置使用原岛的槽和随机游标。拆回后各岛继续处理自己的到期任务，永久合并则由接收岛接手到期任务。插件卸载或关服结束这批内存状态。
 
-`island_random()` 每次返回一个 64 位值。派生输入是世界种子、含维度的岛编号，以及插件清单 ID 的 UTF-8 字节。ID 使用 64 位 FNV-1a，世界种子和岛号分别经 SplitMix64 的终结函数混合，与 ID 散列异或后再混合作为初态；每次按 SplitMix64 步进。各插件和各岛各有游标，调用不会推进世界或实体的随机源。示例 `entity_rules` 禁止幻翼生成、按岛累计玩家击杀数，并在击杀者所在岛给一颗绿宝石。
+`island_random()` 每次返回一个 64 位值。派生输入是世界种子、含维度的岛编号，以及插件清单 ID 的 UTF-8 字节。ID 使用 64 位 FNV-1a，世界种子和岛号分别经 SplitMix64 的终结函数混合，与 ID 散列异或后再混合作为初态；每次按 SplitMix64 步进。各插件和各岛各有游标，调用不会推进世界或实体的随机源。示例 `entity_rules` 禁止幻翼生成、按岛累计玩家击杀数，并在击杀者所在岛给一颗带描述及自定义数据的绿宝石。玩家的 `entity_rules:kills` 随存档保留，`/islandkills` 同时显示玩家和岛内计数。
 
 ## 方块与世界 API
 

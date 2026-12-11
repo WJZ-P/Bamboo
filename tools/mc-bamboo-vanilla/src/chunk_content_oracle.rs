@@ -331,6 +331,32 @@ fn run_cases(
         }
     }
 
+    let chest = load_cases
+        .iter()
+        .position(|case| case.0 == "chest-full")
+        .ok_or("missing chest")?;
+    let (name, state, Tag::Compound(mut marked)) = load_cases[chest].clone() else {
+        return Err("expected a chest compound".into());
+    };
+    let persistent = Tag::Compound(vec![("entity_rules:count".into(), Tag::Int(9))]);
+    marked.push(("PublicBukkitValues".into(), persistent.clone()));
+    let loaded = ask(
+        stdin,
+        lines,
+        json!({"command": "block-entities-load", "entities": [
+            {"name": name, "state": state, "tag": canonical_tag(&Tag::Compound(marked))}
+        ]}),
+    )?;
+    let [marked] = loaded.cases.as_slice() else {
+        return Err("missing marked chest".into());
+    };
+    report.check(
+        marked.error.is_none()
+            && marked.written.is_some()
+            && marked.written == answer.cases[chest].written,
+        "persistent data changed the official chest contents",
+    );
+
     // 2d. `VibrationInfo.game_event` 是注册表 holder codec：语法合法但没注册的
     //     名字解不开，官方把整个 event 丢掉（`selector.tick` 也折回 -1L）。
     //     Bamboo 用同一个 `PassiveBlockEntity` 逐值对照官方结果。
@@ -694,6 +720,26 @@ fn run_cases(
         "cow and experience orb are not modeled",
     );
 
+    let Some(Tag::Compound(mut marked)) = entities.first().cloned() else {
+        return Err("missing ground item".into());
+    };
+    marked.push(("BukkitValues".into(), persistent.clone()));
+    let marked = Tag::Compound(marked);
+    let loaded = ask(
+        stdin,
+        lines,
+        json!({"command": "entities", "entities": [canonical_tag(&marked)]}),
+    )?;
+    let [loaded] = loaded.cases.as_slice() else {
+        return Err("missing marked entity".into());
+    };
+    report.check(
+        loaded.error.is_none()
+            && loaded.original == Some(canonical_tag(&marked))
+            && loaded.written == Some(canonical_tag(&entities[0])),
+        "persistent data changed the official ground item",
+    );
+
     // 5b. 牛的重存（照方块实体那套）：同一份条目，官方 `loadEntityRecursive -> save`
     //     和 Bamboo `read_entity -> write_entity` 逐键逐值比较；属性列表官方按身份哈希序
     //     遍历，每次开服都可能不同，按 `id` 排好再比。另加「刚生成的」：官方新造一头牛
@@ -848,6 +894,22 @@ fn run_cases(
     report.check(
         answer.original.is_some() && answer.original == answer.written,
         "official chunk parse -> write changed the NBT",
+    );
+    let (_, mut marked) = read_named(&chunk, Accounter::unlimited()).map_err(|e| e.to_string())?;
+    marked.push(("ChunkBukkitValues".into(), persistent));
+    let mut bytes = Vec::new();
+    let marked = Tag::Compound(marked);
+    marked.write_named("", &mut bytes);
+    let loaded = ask(
+        stdin,
+        lines,
+        json!({"command": "chunk-read", "nbt": encode_b64(&bytes)}),
+    )?;
+    report.check(
+        loaded.original == Some(canonical_tag(&marked))
+            && loaded.written.is_some()
+            && loaded.written == answer.written,
+        "persistent data changed the official chunk",
     );
     for keys in &answer.block_entities {
         report.check(

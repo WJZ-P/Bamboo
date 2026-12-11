@@ -435,6 +435,30 @@ typedef BambooStatus (*BambooRideEntityFn)(BambooHandle entity, BambooHandle veh
 typedef BambooStatus (*BambooIslandRandomFn)(uint64_t * out);
 typedef BambooStatus (*BambooIslandValueFn)(uint64_t slot, BambooTextBuffer * out);
 typedef BambooStatus (*BambooSetIslandValueFn)(uint64_t slot, BambooStr value);
+#define BAMBOO_DATA_PLAYER ((uint8_t)1)
+#define BAMBOO_DATA_ENTITY ((uint8_t)2)
+#define BAMBOO_DATA_CHUNK ((uint8_t)3)
+#define BAMBOO_DATA_BLOCK_ENTITY ((uint8_t)4)
+#define BAMBOO_DATA_ITEM ((uint8_t)5)
+typedef struct BambooDataTarget {
+    BambooHandle owner;
+    BambooBlockPos pos;
+    uint8_t kind;
+} BambooDataTarget;
+typedef BambooStatus (*BambooItemFromSlotFn)(BambooDataTarget target, int32_t slot, BambooHandle * out);
+typedef BambooStatus (*BambooItemToSlotFn)(BambooDataTarget target, int32_t slot, BambooHandle item);
+typedef BambooStatus (*BambooItemNewFn)(BambooItem value, BambooHandle * out);
+typedef BambooStatus (*BambooItemInfoFn)(BambooHandle item, BambooItem * out);
+typedef BambooStatus (*BambooItemCountFn)(BambooHandle item, int32_t count);
+typedef BambooStatus (*BambooItemEncodeFn)(BambooHandle item, BambooTextBuffer * out);
+typedef BambooStatus (*BambooItemDecodeFn)(BambooBytes bytes, BambooHandle * out);
+typedef BambooStatus (*BambooItemComponentFn)(BambooHandle item, BambooStr name, BambooTextBuffer * out);
+typedef BambooStatus (*BambooSetItemComponentFn)(BambooHandle item, BambooStr name, BambooBytes bytes);
+typedef BambooStatus (*BambooPersistentGetFn)(BambooDataTarget target, BambooStr key, uint8_t kind, BambooTextBuffer * out);
+typedef BambooStatus (*BambooPersistentSetFn)(BambooDataTarget target, BambooStr key, uint8_t kind, BambooBytes bytes);
+typedef BambooStatus (*BambooPersistentRemoveFn)(BambooDataTarget target, BambooStr key);
+typedef BambooStatus (*BambooPersistentHasFn)(BambooDataTarget target, BambooStr key, uint8_t * out);
+typedef BambooStatus (*BambooPersistentKeysFn)(BambooDataTarget target, BambooTextBuffer * out);
 #define BAMBOO_CHUNK_DELIVERED ((uint16_t)32)
 typedef struct BambooChunkDelivered {
     BambooEventHeader header;
@@ -629,6 +653,20 @@ typedef struct BambooHostTable {
     BambooIslandRandomFn island_random;
     BambooIslandValueFn island_value;
     BambooSetIslandValueFn set_island_value;
+    BambooItemFromSlotFn item_from_slot;
+    BambooItemToSlotFn item_to_slot;
+    BambooItemNewFn item_new;
+    BambooItemInfoFn item_info;
+    BambooItemCountFn item_count;
+    BambooItemEncodeFn item_encode;
+    BambooItemDecodeFn item_decode;
+    BambooItemComponentFn item_component;
+    BambooSetItemComponentFn set_item_component;
+    BambooPersistentGetFn persistent_get;
+    BambooPersistentSetFn persistent_set;
+    BambooPersistentRemoveFn persistent_remove;
+    BambooPersistentHasFn persistent_has;
+    BambooPersistentKeysFn persistent_keys;
     BambooReadBlockEntityFn read_block_entity;
     BambooWriteBlockEntityFn write_block_entity;
     BambooContainerSlotFn container_slot;

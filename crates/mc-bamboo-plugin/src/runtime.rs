@@ -283,6 +283,38 @@ pub trait Context {
     fn particles(&mut self, _: abi::Handle, _: &str, _: i32) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
     }
+    /// 复制当前岛的完整格内容。 / Copy an owned inventory slot.
+    fn copy_slot(
+        &mut self,
+        _: abi::DataTarget,
+        _: i32,
+    ) -> Result<mc_bamboo_protocol::item::ItemStack, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 覆盖当前岛的格。 / Replace an owned inventory slot.
+    fn write_slot(
+        &mut self,
+        _: abi::DataTarget,
+        _: i32,
+        _: &mc_bamboo_protocol::item::ItemStack,
+    ) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 读取对象存档中的插件复合。 / Read the object's persistent compound.
+    fn persistent_data(
+        &mut self,
+        _: abi::DataTarget,
+    ) -> Result<Vec<(String, mc_bamboo_nbt::Tag)>, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 更新对象的插件复合并标记存档。 / Replace the compound and mark its owner dirty.
+    fn write_persistent_data(
+        &mut self,
+        _: abi::DataTarget,
+        _: Vec<(String, mc_bamboo_nbt::Tag)>,
+    ) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
     /// 读取玩家物品栏格 / Read a player inventory slot.
     fn inventory_slot(&mut self, _: abi::Handle, _: i32) -> Result<abi::Item, Status> {
         Err(Status::NOT_OWNED)
@@ -326,8 +358,11 @@ pub trait Context {
 }
 impl Context for () {}
 
+pub(super) mod items;
+
 struct Active<'a> {
     context: RefCell<&'a mut dyn Context>,
+    items: RefCell<items::ItemCopies>,
     lease: Option<&'a Lease>,
     plugin: &'a Plugin,
     index: usize,
@@ -488,6 +523,7 @@ impl HookTable {
         }
         let frame = Active {
             context: RefCell::new(ctx),
+            items: RefCell::default(),
             lease,
             plugin,
             index,
@@ -716,6 +752,9 @@ unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     }
 }
 unsafe fn text(out: *mut abi::TextBuffer, value: Result<&str, Status>) -> Status {
+    unsafe { bytes_out(out, value.map(str::as_bytes)) }
+}
+unsafe fn bytes_out(out: *mut abi::TextBuffer, value: Result<&[u8], Status>) -> Status {
     let Some(out) = (unsafe { out.as_mut() }) else {
         return Status::INVALID;
     };
@@ -723,7 +762,7 @@ unsafe fn text(out: *mut abi::TextBuffer, value: Result<&str, Status>) -> Status
         Ok(v) => v,
         Err(e) => return e,
     };
-    unsafe { copy_to_buffer(value.as_bytes(), out.ptr, out.capacity, &mut out.len) }
+    unsafe { copy_to_buffer(value, out.ptr, out.capacity, &mut out.len) }
 }
 
 unsafe fn copy_to_buffer(value: &[u8], ptr: *mut u8, capacity: usize, len: &mut usize) -> Status {

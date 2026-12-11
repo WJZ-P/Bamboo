@@ -380,6 +380,22 @@ impl ChunkStore {
         self.edited.get(&pos).unwrap_or(&self.template)
     }
 
+    /// 修改已加载区块的未知根字段并登记存盘。 / Edit preserved fields on a loaded chunk and mark it for saving.
+    pub fn preserved_fields_mut(
+        &mut self,
+        pos: ChunkPos,
+    ) -> Option<&mut Vec<(String, mc_bamboo_nbt::Tag)>> {
+        if !self.is_loaded(pos) {
+            return None;
+        }
+        self.mark_changed(pos);
+        Some(
+            self.edited
+                .chunk_mut(pos, &self.template)
+                .preserved_fields_mut(),
+        )
+    }
+
     /// 消费完工表后把已加载区块标脏，即使处理没有改变方块也要保存空表。
     /// Persist a consumed generation table even when no block changed.
     pub fn clear_post_processing(&mut self, pos: ChunkPos) {

@@ -43,6 +43,40 @@ macro_rules! record {
 include!("contract.rs");
 records!();
 
+impl DataTarget {
+    /// 目标玩家。 / A player target.
+    pub fn player(owner: Handle) -> Self {
+        Self {
+            kind: DATA_PLAYER,
+            owner,
+            ..Self::default()
+        }
+    }
+    /// 目标实体。 / A non-player entity target.
+    pub fn entity(owner: Handle) -> Self {
+        Self {
+            kind: DATA_ENTITY,
+            owner,
+            ..Self::default()
+        }
+    }
+    /// 目标区块，使用区块坐标。 / A chunk target in chunk coordinates.
+    pub fn chunk(dimension: Handle, x: i32, z: i32) -> Self {
+        Self {
+            kind: DATA_CHUNK,
+            owner: dimension,
+            pos: BlockPos { x, y: 0, z },
+        }
+    }
+    /// 目标方块实体。 / A block entity in block coordinates.
+    pub fn block_entity(dimension: Handle, pos: BlockPos) -> Self {
+        Self {
+            kind: DATA_BLOCK_ENTITY,
+            owner: dimension,
+            pos,
+        }
+    }
+}
 impl Str {
     /// 借用 UTF-8 文本；调用者必须在原字符串失效前用完。
     /// Borrow UTF-8 text for use within the source string's lifetime.

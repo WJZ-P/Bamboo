@@ -1260,6 +1260,11 @@ fn root_vehicle_save_and_load_round_trips_the_whole_passenger_tree() {
     });
     assert_eq!(super::player_passenger_count(&region, horse), 1);
 
+    let values = vec![("example:passenger".into(), Tag::Int(12))];
+    region
+        .entities
+        .persistent_data_mut()
+        .insert(mob_rider, values.clone());
     let tag = super::root_vehicle_save(&region, id).expect("riding player saves RootVehicle");
     let Tag::Compound(entries) = &tag else {
         panic!("RootVehicle is a compound");
@@ -1289,6 +1294,11 @@ fn root_vehicle_save_and_load_round_trips_the_whole_passenger_tree() {
         .copied()
         .find(|&p| p >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID)
         .expect("the mob rider came back");
+    assert_eq!(
+        region.entities.persistent_data().get(&nested),
+        Some(&values)
+    );
+    assert!(!region.entities.persistent_data().contains_key(&vehicle));
     assert_eq!(
         region.entities.public_at(nested).unwrap().vehicle,
         Some(vehicle)

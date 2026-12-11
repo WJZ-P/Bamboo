@@ -13,7 +13,7 @@ use mc_bamboo_blocks::{
     archive::{
         block_entity::{create_block_entity, items_tag},
         default_additional,
-        entity::{read_entity_tree, write_entity_tree},
+        entity::{read_entity_tree_with_data, write_entity_tree_with_data},
         redstone::{RedstoneFacts, read_redstone, write_redstone},
         ticks::{decode_chunk_ticks, encode_chunk_ticks},
     },
@@ -106,8 +106,7 @@ pub(crate) trait EncodeParts {
     fn block_item(&self, pos: BlockPos) -> Option<&ComponentPatch>;
     fn command_block(&self, pos: BlockPos) -> Option<&CommandBlockData>;
     fn book(&self, pos: BlockPos) -> Option<&Book>;
-    fn entity_rows(&self) -> &[EntityRow];
-    fn preserved_entities(&self) -> &[Tag];
+    fn entities(&self) -> &ChunkEntities;
     /// 这一列的 POI 段；`None` 表示没有 POI 数据（不写 `poi/` 那一格）。
     fn poi(&self) -> Option<&mc_bamboo_world::poi::PoiColumn>;
 }
@@ -227,12 +226,7 @@ pub(crate) fn encode_parts(parts: &impl EncodeParts, pos: ChunkPos) -> Result<En
     let chunk = chunk_nbt::encode(column, &extra)?;
 
     // 3. 实体文件。
-    let entities = encode_entity_file(
-        pos,
-        parts.entity_rows(),
-        parts.preserved_entities(),
-        &mut problems,
-    );
+    let entities = encode_entity_file(pos, parts.entities(), &mut problems);
     Ok(EncodedChunk { chunk, entities })
 }
 
@@ -245,11 +239,11 @@ pub(crate) fn encode_parts(parts: &impl EncodeParts, pos: ChunkPos) -> Result<En
 /// `STORE_EMPTY`).
 pub(crate) fn encode_entity_file(
     pos: ChunkPos,
-    rows: &[EntityRow],
-    preserved: &[Tag],
+    entities: &ChunkEntities,
     problems: &mut Vec<Problem>,
 ) -> Option<Tag> {
     //    乘客嵌在载具的 `Passengers` 里（官方 `Entity.save`），不单独成行。
+    let rows = entities.rows();
     let mut file = EntityFile::empty(pos);
     let by_uid: BTreeMap<EntityUid, EntityRow> = rows
         .iter()
@@ -287,7 +281,11 @@ pub(crate) fn encode_entity_file(
         {
             continue;
         }
-        let tag = write_entity_tree(row, &|uid| by_uid.get(&uid).cloned());
+        let tag = write_entity_tree_with_data(
+            row,
+            &|uid| by_uid.get(&uid).cloned(),
+            entities.persistent_data(),
+        );
         match tag {
             Ok(tag) => file.entities.push(tag),
             Err(error) => problems.push(Problem {
@@ -296,7 +294,8 @@ pub(crate) fn encode_entity_file(
             }),
         }
     }
-    file.preserved_entities.extend(preserved.iter().cloned());
+    file.preserved_entities
+        .extend(entities.preserved().iter().cloned());
     file.encode()
 }
 
@@ -480,6 +479,7 @@ pub fn decode_in(
     // 3. 实体文件：认识的三种交给 blocks 解码，不认识的原样保留。
     let mut rows: Vec<EntityRow> = Vec::new();
     let mut preserved_entities = Vec::new();
+    let mut persistent_data = BTreeMap::new();
     // 官方 `EntityStorage.loadEntities`：实体文件读不出来只报告、按空区块处理，
     // 不影响区块本体。这里同样只记一条问题，方块、方块实体和计划刻照常交回。
     // Official `EntityStorage.loadEntities`: an unreadable entity file is
@@ -517,7 +517,7 @@ pub fn decode_in(
         // `EntityFile` already split the entries by that list; both halves are tried.
         let entries = file.entities.into_iter().chain(file.preserved_entities);
         for (index, tag) in entries.enumerate() {
-            match read_entity_tree(&tag, &mut next_uid) {
+            match read_entity_tree_with_data(&tag, &mut next_uid, &mut persistent_data) {
                 Ok(Some(tree)) => {
                     for row in tree {
                         if crate::command::text::display::needs_resolution(&row) {
@@ -549,7 +549,8 @@ pub fn decode_in(
         rows.windows(2)
             .all(|pair| pair[0].public.uid < pair[1].public.uid)
     );
-    parts.entities = ChunkEntities::from_parts(rows, preserved_entities);
+    parts.entities =
+        ChunkEntities::from_parts(rows, preserved_entities).with_persistent_data(persistent_data);
 
     let mut column = RegionColumn::from_parts(parts);
     column.mark_entity_reads(pending_text, pending_anger, lookup_anger);

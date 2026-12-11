@@ -9,7 +9,7 @@
 
 use mc_bamboo_protocol::components::{
     ComponentPatch, ComponentValue, PatchEntry,
-    archive::{Dyn, components, read},
+    archive::{components, read},
     cursor::{Cursor, Registry as WireRegistry},
     defaults,
     stack::ItemStackTemplate,
@@ -119,38 +119,7 @@ pub struct LootStack {
     opaque: Option<Arc<OpaqueComponents>>,
 }
 
-/// 官方 `NbtOps.convertTo(JsonOps, tag)`：数值、布尔字节、列表和映射都按 JSON 表示。
-///
-/// Vanilla `NbtOps.convertTo(JsonOps, tag)`: numbers, boolean bytes, lists and maps
-/// in their JSON form.
-pub fn dyn_to_json(value: &Dyn) -> Value {
-    match value {
-        Dyn::Byte(value) => Value::from(*value),
-        Dyn::Short(value) => Value::from(*value),
-        Dyn::Int(value) => Value::from(*value),
-        Dyn::Long(value) => Value::from(*value),
-        Dyn::Float(value) => Value::from(*value),
-        Dyn::Double(value) => Value::from(*value),
-        Dyn::Bool(value) => Value::Bool(*value),
-        Dyn::String(value) => Value::String(value.clone()),
-        Dyn::List(values) => Value::Array(values.iter().map(dyn_to_json).collect()),
-        Dyn::Map(entries) => Value::Object(
-            entries
-                .iter()
-                .map(|(name, value)| (name.clone(), dyn_to_json(value)))
-                .collect::<serde_json::Map<String, Value>>(),
-        ),
-        Dyn::ByteArray(values) => {
-            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
-        }
-        Dyn::IntArray(values) => {
-            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
-        }
-        Dyn::LongArray(values) => {
-            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
-        }
-    }
-}
+pub use mc_bamboo_protocol::components::archive::dynamic::dyn_to_json;
 
 impl LootStack {
     pub fn new(item: i32, count: i32) -> Self {

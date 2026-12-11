@@ -311,7 +311,7 @@ pub(crate) fn preserved<'a>(chunk: &'a Chunk, pos: BlockPos, name: &str) -> Opti
 /// Rewrite the metadata with this cell's real type and position: vanilla
 /// `loadWithComponents` ignores them and `saveMetadata` always writes the real values.
 /// The save-only `keepPacked` is dropped too.
-fn with_metadata(entries: &[(String, Tag)], name: &str, pos: BlockPos) -> Tag {
+pub(crate) fn with_metadata(entries: &[(String, Tag)], name: &str, pos: BlockPos) -> Tag {
     let mut out: Vec<(String, Tag)> = entries
         .iter()
         .filter(|(key, _)| !METADATA.contains(&key.as_str()) && key != "keepPacked")

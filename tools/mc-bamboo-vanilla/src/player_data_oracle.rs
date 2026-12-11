@@ -343,6 +343,40 @@ fn run_cases(
         }
     }
 
+    // 同一玩家带上持久键之后，官方读取的所有游戏字段都应相同。
+    // The official reader must see the same game fields with a persistent key present.
+    let mut player = PlayerData {
+        xp_level: 17,
+        ..Default::default()
+    };
+    let mut read_player = |player: &PlayerData| {
+        let bytes = player.to_gzip().map_err(|error| error.to_string())?;
+        ask(
+            stdin,
+            lines,
+            json!({"command": "player-read", "gzip": b64(&bytes)}),
+        )
+    };
+    let clean = read_player(&player)?;
+    let values = Tag::Compound(vec![("entity_rules:kills".into(), Tag::Int(9))]);
+    player
+        .preserved
+        .push(("BukkitValues".into(), values.clone()));
+    let marked = read_player(&player)?;
+    report.cases += 1;
+    report.check(
+        marked
+            .original
+            .as_ref()
+            .and_then(|root| root["values"].get("BukkitValues"))
+            == Some(&canonical_tag(&values)),
+        "player file did not carry the persistent compound",
+    );
+    report.check(
+        clean.fields.is_some() && clean.fields == marked.fields,
+        "persistent data changed the official player fields",
+    );
+
     // 官方文件经过在线玩家的尖啸和计时，再比较双方写出的追踪器。
     // Compare both saved trackers after a live warning and two player ticks.
     for (elapsed, cooldown) in [(42, 1), (12_000, 2)] {
@@ -1188,7 +1222,18 @@ fn check_level_fields(report: &mut Report, name: &str, level: &LevelData, fields
 }
 
 fn item_cases() -> Vec<(String, ItemStack, bool)> {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::ComponentValue;
+    let mut reward = ItemStack::new(mc_bamboo_data::items::EMERALD, 1);
+    let mut custom = Vec::new();
+    ComponentValue::CustomData(vec![(
+        "PublicBukkitValues".into(),
+        Tag::Compound(vec![("entity_rules:reward".into(), Tag::Byte(1))]),
+    )])
+    .write(&mut custom);
+    reward.added.push((kinds::CUSTOM_DATA, custom));
     vec![
+        ("item with persistent data".into(), reward, false),
         ("item count 1".into(), ItemStack::new(STONE, 1), false),
         ("item count 99".into(), ItemStack::new(STONE, 99), false),
         ("item with damage component".into(), damaged(7), false),

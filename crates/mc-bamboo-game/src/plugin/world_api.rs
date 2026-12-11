@@ -68,9 +68,7 @@ impl Call<'_, '_> {
         pos: abi::BlockPos,
         index: i32,
     ) -> Result<abi::Item, Status> {
-        let (region, pos) = self.world_cell(dim, pos)?;
-        let (container, slot) = Container::at(region, pos, index)?;
-        let item = container.item(region, pos, slot);
+        let item = self.copy_container_slot(dim, pos, index)?;
         Ok(if item.is_empty() {
             abi::Item::default()
         } else {
@@ -79,6 +77,32 @@ impl Call<'_, '_> {
                 count: item.count,
             }
         })
+    }
+
+    pub(super) fn copy_container_slot(
+        &mut self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        index: i32,
+    ) -> Result<ItemStack, Status> {
+        let (region, pos) = self.world_cell(dim, pos)?;
+        let (container, slot) = Container::at(region, pos, index)?;
+        Ok(container.item(region, pos, slot))
+    }
+
+    pub(super) fn write_container_slot(
+        &mut self,
+        dim: Handle,
+        pos: abi::BlockPos,
+        index: i32,
+        item: &ItemStack,
+    ) -> Result<(), Status> {
+        let (region, pos) = self.world_cell(dim, pos)?;
+        let (container, slot) = Container::at(region, pos, index)?;
+        if item.count > container.stack_limit() {
+            return Err(Status::INVALID);
+        }
+        container.set(region, pos, slot, item.clone())
     }
 
     pub(super) fn set_container_slot(

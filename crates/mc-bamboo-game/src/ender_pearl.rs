@@ -164,20 +164,34 @@ pub(crate) fn teleport(region: &mut Region, target: i32, position: Vec3) {
 ///
 /// `ServerPlayer.saveEnderPearls`: one full entity tag plus
 /// `ender_pearl_dimension` per live pearl. An empty set omits the key.
-pub(crate) fn save_tag(dim: DimId, row: &EntityRow) -> Option<Tag> {
+pub(crate) fn save_tag(
+    dim: DimId,
+    row: &EntityRow,
+    data: Option<&Vec<(String, Tag)>>,
+) -> Option<Tag> {
     if row.public.removed {
         return None;
     }
     let mut tag = archive::write_entity(row).ok()?;
     if let Tag::Compound(entries) = &mut tag {
+        if let Some(values) = data {
+            entries.push(("BukkitValues".into(), Tag::Compound(values.clone())));
+        }
         entries.push((DIMENSION_KEY.to_owned(), Tag::String(dim.key().to_owned())));
     }
     Some(tag)
 }
 
+/// 交付前一枚珍珠的存档状态。 / A saved pearl awaiting delivery to its owning island.
+pub(crate) struct SavedPearl {
+    pub(crate) dim: DimId,
+    pub(crate) row: EntityRow,
+    pub(crate) data: Option<Vec<(String, Tag)>>,
+}
+
 /// 按实体标签里的维度和主人恢复，不改写 Owner。
 /// Restore the saved dimension and owner without rewriting the Owner tag.
-pub(crate) fn read_tag(tag: &Tag) -> Option<(DimId, EntityRow)> {
+pub(crate) fn read_tag(tag: &Tag) -> Option<SavedPearl> {
     let Tag::Compound(entries) = tag else {
         return None;
     };
@@ -185,25 +199,25 @@ pub(crate) fn read_tag(tag: &Tag) -> Option<(DimId, EntityRow)> {
         return None;
     };
     let dim = DimId::from_key(key)?;
-    let saved = Tag::Compound(
-        entries
-            .iter()
-            .filter(|(k, _)| k != DIMENSION_KEY)
-            .cloned()
-            .collect(),
-    );
-    let row = archive::read_entity(&saved, 0).ok()??;
-    matches!(&row.state.kind,KindState::Egg(egg) if egg.kind == ThrowableKind::EnderPearl)
-        .then_some((dim, row))
+    let row = archive::read_entity(tag, 0).ok()??;
+    if !matches!(&row.state.kind,KindState::Egg(egg) if egg.kind == ThrowableKind::EnderPearl) {
+        return None;
+    }
+    let data = match archive::field(tag, "BukkitValues") {
+        Some(Tag::Compound(values)) => Some(values.clone()),
+        _ => None,
+    };
+    Some(SavedPearl { dim, row, data })
 }
 
 /// 在记录的维度生成珍珠，用已解析的主人编号重建运行时引用。
 /// Spawn in the saved dimension and rebuild the runtime reference to the resolved owner.
 pub(crate) fn restore(
     region: &mut Region,
-    mut row: EntityRow,
+    saved: SavedPearl,
     owner: Option<PlayerId>,
 ) -> Option<i32> {
+    let mut row = saved.row;
     if let KindState::Egg(egg) = &mut row.state.kind {
         egg.owner = owner.map(|p| p.0);
     }
@@ -212,6 +226,9 @@ pub(crate) fn restore(
     }
     let uid = region.entities.spawn_row(row);
     region.entities.public_at(uid)?;
+    if let Some(values) = saved.data {
+        region.entities.persistent_data_mut().insert(uid, values);
+    }
     if let Some(owner) = owner {
         register(region, owner, uid);
     }
@@ -274,7 +291,11 @@ pub(crate) fn local_tags<'a>(
 ) -> impl Iterator<Item = Tag> + 'a {
     player.ender_pearls.iter().filter_map(move |&uid| {
         let entity = region.entities.get(uid)?;
-        save_tag(region.dim, &entity.split())
+        save_tag(
+            region.dim,
+            &entity.split(),
+            region.entities.persistent_data().get(&uid),
+        )
     })
 }
 

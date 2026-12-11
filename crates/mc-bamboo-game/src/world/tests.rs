@@ -2845,6 +2845,38 @@ fn empty_pause_writes_dirty_forced_chunks_before_any_subsequent_simulation() {
     server.shut_down();
 }
 
+#[test]
+fn entity_persistent_data_survives_world_shutdown_and_restart() {
+    use mc_bamboo_blocks::entity::Entity;
+    use mc_bamboo_nbt::Tag;
+
+    let tmp = D6TempDir::new("persistent-entity-restart");
+    let chunk = ChunkPos::new(0, 0);
+    let values = vec![("example:count".into(), Tag::Int(8))];
+    let (marked, plain) = {
+        let mut server = Harness::new_loaded_with_save(2, &tmp.0);
+        server.ensure_loaded(&[chunk]);
+        let a = server.spawn_entity(Entity::cow(Vec3::new(4.5, -60.0, 4.5)));
+        let b = server.spawn_entity(Entity::cow(Vec3::new(5.5, -60.0, 5.5)));
+        let entities = &mut server.world.islands.region.entities;
+        let ids = (
+            entities.public_at(a).unwrap().uuid,
+            entities.public_at(b).unwrap().uuid,
+        );
+        entities.persistent_data_mut().insert(a, values.clone());
+        server.shut_down();
+        ids
+    };
+    let mut reopened = Harness::new_loaded_with_save(2, &tmp.0);
+    reopened.ensure_loaded(&[chunk]);
+    let entities = &reopened.world.islands.region.entities;
+    let marked = entities.uid_by_uuid(&marked).unwrap();
+    let plain = entities.uid_by_uuid(&plain).unwrap();
+    assert_eq!(entities.persistent_data().get(&marked), Some(&values));
+    assert!(!entities.persistent_data().contains_key(&plain));
+    reopened.shut_down();
+}
+
 /// 官方实体不在区块里：实体动了不让区块变脏（方块那一份不重写），实体那一份只在
 /// 6000 刻自动保存开的那一轮里单独写出；`/save-all` 连实体一起存。
 ///

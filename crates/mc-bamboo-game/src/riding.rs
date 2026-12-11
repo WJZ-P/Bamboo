@@ -252,7 +252,7 @@ pub(crate) fn player_passenger_count(region: &Region, root: EntityUid) -> usize 
 /// passenger. `Attach` is the UUID of the player's direct vehicle; `Entity` is
 /// the root's whole `Passengers` tree.
 pub(crate) fn root_vehicle_save(region: &Region, id: PlayerId) -> Option<mc_bamboo_nbt::Tag> {
-    use mc_bamboo_blocks::archive::entity::write_entity_tree;
+    use mc_bamboo_blocks::archive::entity::write_entity_tree_with_data;
     use mc_bamboo_nbt::Tag;
 
     let player = region.players.get(&id)?;
@@ -262,7 +262,12 @@ pub(crate) fn root_vehicle_save(region: &Region, id: PlayerId) -> Option<mc_bamb
         return None;
     }
     let root_row = entity_row(region, root)?;
-    let entity = write_entity_tree(&root_row, &|uid| entity_row(region, uid)).ok()?;
+    let entity = write_entity_tree_with_data(
+        &root_row,
+        &|uid| entity_row(region, uid),
+        region.entities.persistent_data(),
+    )
+    .ok()?;
     Some(Tag::Compound(vec![
         ("Attach".to_owned(), attach_of(region, vehicle)?),
         ("Entity".to_owned(), entity),
@@ -308,7 +313,7 @@ pub(crate) fn load_root_vehicle(
     id: PlayerId,
     tag: &mc_bamboo_nbt::Tag,
 ) {
-    use mc_bamboo_blocks::archive::entity::read_entity_tree;
+    use mc_bamboo_blocks::archive::entity::read_entity_tree_with_data;
     use mc_bamboo_nbt::Tag;
 
     let Tag::Compound(entries) = tag else {
@@ -337,7 +342,9 @@ pub(crate) fn load_root_vehicle(
         return;
     };
     let mut next_uid = FIRST_ENTITY_ID;
-    let Ok(Some(mut rows)) = read_entity_tree(entity_tag, &mut next_uid) else {
+    let mut data = Default::default();
+    let Ok(Some(mut rows)) = read_entity_tree_with_data(entity_tag, &mut next_uid, &mut data)
+    else {
         return;
     };
     if rows.is_empty() {
@@ -347,7 +354,7 @@ pub(crate) fn load_root_vehicle(
         crate::region::prepare_loaded_anger(world, row);
     }
     let region = world.here_mut();
-    let spawned = region.entities.spawn_saved_tree(rows);
+    let spawned = region.entities.spawn_saved_tree_with_data(rows, data);
     if let Some(uid) = attach.and_then(|uuid| region.entities.uid_by_uuid(&uuid))
         && spawned.contains(&uid)
         && reattach_passenger(region, id, uid)
