@@ -97,6 +97,15 @@ impl TicketChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 读计分板快照。 / Read the scoreboard snapshot.
+    fn scoreboard_read(&self, _: u8, _: &str, _: &str, _: u8) -> Result<String, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 将计分板写入交给主控。 / Submit a scoreboard write to the master.
+    fn scoreboard_write(&mut self, _: u8, _: &str, _: &str, _: i32, _: &str) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+
     /// 请求替换当前聊天。 / Request a replacement for the current chat message.
     fn chat_replace(&mut self, _: &str, _: bool) -> Status {
         Status::UNAVAILABLE
@@ -1329,4 +1338,38 @@ pub(super) extern "C" fn release_chunk_ticket(ticket: Handle) -> Status {
 
 pub(super) unsafe extern "C" fn world_stats(out: *mut abi::WorldStats) -> Status {
     context(|ctx, _| unsafe { output(out, ctx.world_stats()) })
+}
+
+pub(super) unsafe extern "C" fn scoreboard_read(
+    query: u8,
+    id: abi::Str,
+    argument: abi::Str,
+    slot: u8,
+    out: *mut abi::TextBuffer,
+) -> Status {
+    context(|ctx, _| match unsafe { (id.as_str(), argument.as_str()) } {
+        (Some(id), Some(argument)) => {
+            let value = ctx.scoreboard_read(query, id, argument, slot);
+            unsafe { text(out, value.as_deref().map_err(|status| *status)) }
+        }
+        _ => Status::INVALID,
+    })
+}
+
+pub(super) unsafe extern "C" fn scoreboard_write(
+    operation: u8,
+    id: abi::Str,
+    argument: abi::Str,
+    number: i32,
+    component: abi::Str,
+) -> Status {
+    context(
+        |ctx, _| match unsafe { (id.as_str(), argument.as_str(), component.as_str()) } {
+            (Some(id), Some(argument), Some(component)) => ctx
+                .scoreboard_write(operation, id, argument, number, component)
+                .err()
+                .unwrap_or(Status::OK),
+            _ => Status::INVALID,
+        },
+    )
 }

@@ -282,6 +282,8 @@ pub(crate) struct Region {
     pub(crate) pending_global_sounds: Vec<crate::links::IslandTask>,
     /// 骑乘事件中需在实体同步时交给主控的效果。 / Global effects from riding events, handed off at entity sync.
     pub(crate) riding_global_effects: Vec<crate::global_port::GlobalEffect>,
+    /// 队伍变更已经重建的连接所用的发射方。 / Transmitters refreshed by a team change.
+    pub(crate) team_waypoints: Vec<crate::waypoints::Report>,
     /// 拾取事件交给投掷者，跨岛奖励在全岛可借时交付。
     /// Route pickups to the thrower and reward functions to the first full-world borrow.
     pub(crate) remote_advancements: Vec<crate::advancement_rewards::Remote>,
@@ -711,6 +713,7 @@ impl Region {
             pending_global_sounds: Vec::new(),
             crafted_maps: Vec::new(),
             riding_global_effects: Vec::new(),
+            team_waypoints: Vec::new(),
             remote_advancements: Vec::new(),
             entity_data_moves: Default::default(),
             dimension_requests: Vec::new(),
@@ -872,7 +875,7 @@ impl Region {
     pub(crate) fn advance_tick(&mut self) {
         self.tick.0 += i64::from(self.global.ticking.runs_normally);
         if let Some(local) = &self.plugins {
-            local.bridge.set_tick(self.global.time.0);
+            local.bridge.set_tick(&self.global);
         }
         // 这一刻交付的区块已经进 region：照官方 `PrepareSpawnTask.tick`
         // 完成挂着的落位搜索，位置包排在下一刻的客户端确认之前。

@@ -681,6 +681,7 @@ impl Region {
             pending_global_sounds: Vec::new(),
             crafted_maps: Vec::new(),
             riding_global_effects: Vec::new(),
+            team_waypoints: Vec::new(),
             remote_advancements: Vec::new(),
             entity_data_moves,
             remote_poi_releases: Vec::new(),
@@ -1004,6 +1005,7 @@ impl Region {
             pending_global_sounds,
             crafted_maps,
             riding_global_effects,
+            team_waypoints,
             remote_advancements,
             entity_data_moves,
             remote_poi_releases,
@@ -1048,6 +1050,7 @@ impl Region {
         self.pending_global_sounds.extend(pending_global_sounds);
         self.crafted_maps.extend(crafted_maps);
         self.riding_global_effects.extend(riding_global_effects);
+        self.team_waypoints.extend(team_waypoints);
         self.remote_advancements.extend(remote_advancements);
         self.entity_data_moves.extend(entity_data_moves);
         self.remote_poi_releases.extend(remote_poi_releases);

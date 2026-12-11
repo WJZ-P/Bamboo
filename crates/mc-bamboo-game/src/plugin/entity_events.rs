@@ -8,6 +8,7 @@ use std::sync::{
 pub(crate) struct EntityBridge {
     session: Arc<Session>,
     now: AtomicI64,
+    scoreboard: Mutex<Arc<crate::scoreboard::Scoreboard>>,
     lease: Mutex<Option<Arc<Lease>>>,
     effects: Mutex<Vec<GlobalEffect>>,
     pub(super) state: Mutex<super::island_state::IslandState>,
@@ -17,13 +18,19 @@ impl EntityBridge {
         Self {
             session,
             now: AtomicI64::new(0),
+            scoreboard: Mutex::default(),
             lease: Mutex::default(),
             effects: Mutex::default(),
             state: Mutex::default(),
         }
     }
-    pub(crate) fn set_tick(&self, now: i64) {
-        self.now.store(now, Ordering::Relaxed);
+    pub(crate) fn set_tick(&self, view: &crate::global::GlobalView) {
+        self.now.store(view.time.0, Ordering::Relaxed);
+        *self.scoreboard.lock().unwrap() = view.scoreboard.clone();
+    }
+
+    pub(super) fn scoreboard(&self) -> Arc<crate::scoreboard::Scoreboard> {
+        self.scoreboard.lock().unwrap().clone()
     }
     pub(crate) fn set_lease(&self, lease: Arc<Lease>) {
         *self.lease.lock().unwrap() = Some(lease);
@@ -124,7 +131,7 @@ pub(crate) fn bind_borrowed_entities(
             mask |= bit;
         }
     }
-    local.bridge.set_tick(r.global.time.0);
+    local.bridge.set_tick(&r.global);
     r.entities.hooks = if mask == 0 {
         EntityHooks::default()
     } else {

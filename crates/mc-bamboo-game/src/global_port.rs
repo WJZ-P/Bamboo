@@ -45,6 +45,7 @@ pub(crate) enum GlobalEffect {
         reason: mc_bamboo_protocol::text::Component,
     },
     PluginTicket(mc_bamboo_plugin::TicketChange),
+    PluginScoreboard(crate::scoreboard::plugin_api::Change),
     PluginTask {
         at: i64,
         task: mc_bamboo_plugin::Scheduled,
@@ -483,6 +484,10 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::PluginTicket(change) => global.plugin_ticket_changes.push(change),
+        GlobalEffect::PluginScoreboard(change) => {
+            global.write_scoreboard(region, |board, region| change.apply(board, region));
+            global.refresh_shared(region);
+        }
         GlobalEffect::RunMinecartCommand(activation) => {
             crate::minecart_command::perform(global, region, activation);
         }

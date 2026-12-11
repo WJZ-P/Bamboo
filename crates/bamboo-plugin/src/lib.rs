@@ -462,3 +462,6 @@ mod tests {
         }
     }
 }
+
+mod scoreboard;
+pub use scoreboard::{Objective, ScoreboardEdit, Team};

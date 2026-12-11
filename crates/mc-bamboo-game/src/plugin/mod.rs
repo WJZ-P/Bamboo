@@ -115,7 +115,7 @@ fn checked_pos(pos: abi::BlockPos) -> Result<BlockPos, Status> {
 }
 
 enum Access<'a, 'w> {
-    Global,
+    Global(Arc<crate::scoreboard::Scoreboard>),
     Entity(abi::EntitySubject),
     Island(&'a mut Region),
     World(&'a mut CommandWorld<'w>),
@@ -136,10 +136,10 @@ pub(crate) struct Call<'a, 'w> {
     pub effects: Vec<GlobalEffect>,
 }
 impl Call<'_, '_> {
-    pub fn global(now: i64) -> Self {
+    pub fn global(now: i64, scoreboard: Arc<crate::scoreboard::Scoreboard>) -> Self {
         Self {
             local: None,
-            access: Access::Global,
+            access: Access::Global(scoreboard),
             now,
             chat: None,
             effects: Vec::new(),
@@ -209,7 +209,7 @@ pub(crate) fn with_world(
     ctx.effects
 }
 
-mod context;
+pub(crate) mod context;
 mod entity_api;
 mod island_state;
 pub(crate) mod suggestions;

@@ -1104,6 +1104,52 @@ macro_rules! records {
             ChatReplaceFn(content: Str, json: u8) -> Status);
         callback!(/// 以已同步的聊天类型与显示组件装饰正文。 / Decorate the body with a synced chat type and display components.
             ChatDecorateFn(chat_type: Str, sender_json: Str, target_json: Str) -> Status);
+        number!(/// 目标 / Objective.
+            SCORE_READ_OBJECTIVE: u8 = 0);
+        number!(/// 分数 / Score.
+            SCORE_READ_SCORE: u8 = 1);
+        number!(/// 显示位置 / Display slot.
+            SCORE_READ_DISPLAY: u8 = 2);
+        number!(/// 队伍 / Team.
+            SCORE_READ_TEAM: u8 = 3);
+        number!(/// 所属队伍 / Team membership.
+            SCORE_READ_MEMBERSHIP: u8 = 4);
+        number!(/// 新增目标 / Add an objective.
+            SCORE_OBJECTIVE_ADD: u8 = 0);
+        number!(/// 删除目标 / Remove an objective.
+            SCORE_OBJECTIVE_REMOVE: u8 = 1);
+        number!(/// 设置目标标题 / Set an objective title.
+            SCORE_OBJECTIVE_TITLE: u8 = 2);
+        number!(/// 写分数 / Set a score.
+            SCORE_SET: u8 = 3);
+        number!(/// 清除分数 / Reset a score.
+            SCORE_RESET: u8 = 4);
+        number!(/// 设置显示位置 / Set a display slot.
+            SCORE_DISPLAY: u8 = 5);
+        number!(/// 新增队伍 / Add a team.
+            TEAM_ADD: u8 = 6);
+        number!(/// 删除队伍 / Remove a team.
+            TEAM_REMOVE: u8 = 7);
+        number!(/// 加入队伍 / Join a team.
+            TEAM_JOIN: u8 = 8);
+        number!(/// 退出队伍 / Leave a team.
+            TEAM_LEAVE: u8 = 9);
+        number!(/// 设置队名 / Set a team title.
+            TEAM_TITLE: u8 = 10);
+        number!(/// 设置前缀 / Set a team prefix.
+            TEAM_PREFIX: u8 = 11);
+        number!(/// 设置后缀 / Set a team suffix.
+            TEAM_SUFFIX: u8 = 12);
+        number!(/// 设置颜色 / Set a team color.
+            TEAM_COLOR: u8 = 13);
+        number!(/// 设置友伤 / Set friendly fire.
+            TEAM_FRIENDLY_FIRE: u8 = 14);
+        number!(/// 设置名牌可见性 / Set name tag visibility.
+            TEAM_VISIBILITY: u8 = 15);
+        callback!(/// 读取计分板快照并输出 JSON。 / Read scoreboard snapshot data as JSON.
+            ScoreboardReadFn(query: u8, id: Str, argument: Str, slot: u8, out: *mut TextBuffer) -> Status);
+        callback!(/// 排队一条计分板写入。 / Queue a scoreboard write.
+            ScoreboardWriteFn(operation: u8, id: Str, argument: Str, number: i32, component: Str) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1268,6 +1314,10 @@ macro_rules! records {
                 chat_replace: Option<ChatReplaceFn>,
                 /// 设置聊天装饰。 / Set chat decoration.
                 chat_decorate: Option<ChatDecorateFn>,
+                /// 查询计分板。 / Query scoreboard.
+                scoreboard_read: Option<ScoreboardReadFn>,
+                /// 写入计分板。 / Change scoreboard.
+                scoreboard_write: Option<ScoreboardWriteFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

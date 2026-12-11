@@ -266,3 +266,12 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 - 桶在最终作用格加独立的中性写入前检查，缺省走原有逻辑。
 - 容器事件约定为打开可取消、关闭只读。26.3 的 `handleContainerClose` 无条件执行 `doCloseContainer`，清理菜单并切回玩家背包。
 - 全局写的下一刻上限适用于按时交回的岛。慢岛与判死岛沿用现有的全局效果交回规则。
+
+
+### 计分板和队伍
+
+`Api::objective`、`score`、`score_display`、`team` 和 `team_of` 读取回调所在岛的快照。主控回调读取当时的全局快照。`Api::edit_scoreboard` 接受 `ScoreboardEdit`，提交后最晚下一刻生效，回调内读到的仍是该次回调的快照。写入按提交顺序处理。重复创建、修改已不存在的目标及写入只读准则在落地时跳过。
+
+分数和队伍成员使用计分对象的名称。在线玩家使用玩家名，其它实体使用 UUID 字符串。`Display` 的 0、1、2 分别为列表、侧栏、名牌下，3–18 为按颜色区分的侧栏。目标和队伍标题、前缀以及后缀使用 JSON 文本组件。队伍颜色用 0–15，缺省颜色用 `None`。名牌可见性用 0–3，顺序为始终、从不、对其它队伍隐藏、对本队伍隐藏。
+
+C 入口 `scoreboard_read` 输出 JSON。查询目标和队伍时，字段与 SDK 的 `Objective` 和 `Team` 相同。分数查询返回整数。显示位置和所属队伍查询返回字符串或 `null`。写入入口按操作取用相应的 `id`、`argument`、`number` 和 `component`。三种名称写入和前后缀用 `component`，新增目标另用 `argument` 指定准则，加入队伍及分数操作用 `argument` 指定计分对象。显示位置及队伍数值选项用 `number`。清除显示位置传空 `id`，缺省颜色传 -1。

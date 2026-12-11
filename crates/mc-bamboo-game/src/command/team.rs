@@ -184,7 +184,9 @@ pub(crate) fn add(
         Some(_) => component(global, region, id, parsed, "displayName")?,
         None => Component::text(name),
     };
-    global.scoreboard_mut().create_team(name, display, region);
+    global.write_scoreboard(region, |board, region| {
+        board.create_team(name, display, region)
+    });
     let shown = formatted(global, name)?;
     ok(
         region,
@@ -207,7 +209,7 @@ pub(crate) fn remove(
 ) -> Result<(), CommandFail> {
     let name = team(global, parsed)?;
     let shown = formatted(global, &name)?;
-    global.scoreboard_mut().delete_team(&name, region);
+    global.write_scoreboard(region, |board, region| board.delete_team(&name, region));
     ok(
         region,
         id,
@@ -230,8 +232,7 @@ pub(crate) fn empty(
     let name = team(global, parsed)?;
     let shown = formatted(global, &name)?;
     let removed = global
-        .scoreboard_mut()
-        .empty_team(&name, region)
+        .write_scoreboard(region, |board, region| board.empty_team(&name, region))
         .ok_or_else(|| fail("command.failed"))?;
     if removed.is_empty() {
         return Err(fail("commands.team.empty.unchanged"));
@@ -262,7 +263,7 @@ pub(crate) fn join(
     let mut changed: i32 = 0;
     let mut only = String::new();
     for member in &names {
-        if global.scoreboard_mut().join(member, &name, region) {
+        if global.write_scoreboard(region, |board, region| board.join(member, &name, region)) {
             changed += 1;
             only = member.clone();
         }
@@ -310,7 +311,7 @@ pub(crate) fn leave(
     let mut changed: i32 = 0;
     let mut only = String::new();
     for member in &names {
-        if global.scoreboard_mut().leave(member, region) {
+        if global.write_scoreboard(region, |board, region| board.leave(member, region)) {
             changed += 1;
             only = member.clone();
         }
@@ -356,9 +357,9 @@ pub(crate) fn display_name(
     {
         return Err(fail("commands.team.option.name.unchanged"));
     }
-    global
-        .scoreboard_mut()
-        .set_team_display(&name, display, region);
+    global.write_scoreboard(region, |board, region| {
+        board.set_team_display(&name, display, region)
+    });
     let shown = formatted(global, &name)?;
     ok(
         region,
@@ -381,9 +382,9 @@ pub(crate) fn prefix(
 ) -> Result<(), CommandFail> {
     let name = team(global, parsed)?;
     let text = component(global, region, id, parsed, "prefix")?;
-    global
-        .scoreboard_mut()
-        .set_team_prefix(&name, text.clone(), region);
+    global.write_scoreboard(region, |board, region| {
+        board.set_team_prefix(&name, text.clone(), region)
+    });
     ok(
         region,
         id,
@@ -405,9 +406,9 @@ pub(crate) fn suffix(
 ) -> Result<(), CommandFail> {
     let name = team(global, parsed)?;
     let text = component(global, region, id, parsed, "suffix")?;
-    global
-        .scoreboard_mut()
-        .set_team_suffix(&name, text.clone(), region);
+    global.write_scoreboard(region, |board, region| {
+        board.set_team_suffix(&name, text.clone(), region)
+    });
     ok(
         region,
         id,
@@ -437,7 +438,9 @@ pub(crate) fn color(
     if current == Some(color) {
         return Err(fail("commands.team.option.color.unchanged"));
     }
-    global.scoreboard_mut().set_team_color(&name, color, region);
+    global.write_scoreboard(region, |board, region| {
+        board.set_team_color(&name, color, region)
+    });
     let shown = global.scoreboard().formatted_team(&name).unwrap_or(shown);
     match color {
         Some(color) => ok(
@@ -502,13 +505,13 @@ fn flag(
         return Err(fail(key));
     }
     if friendly_fire {
-        global
-            .scoreboard_mut()
-            .set_team_friendly_fire(&name, allowed, region);
+        global.write_scoreboard(region, |board, region| {
+            board.set_team_friendly_fire(&name, allowed, region)
+        });
     } else {
-        global
-            .scoreboard_mut()
-            .set_team_see_invisibles(&name, allowed, region);
+        global.write_scoreboard(region, |board, region| {
+            board.set_team_see_invisibles(&name, allowed, region)
+        });
     }
     let key = if friendly_fire {
         if allowed {
@@ -593,13 +596,13 @@ fn visibility_change(
         return Err(fail(key));
     }
     if !death {
-        global
-            .scoreboard_mut()
-            .set_team_visibility(&team_name, value, region);
+        global.write_scoreboard(region, |board, region| {
+            board.set_team_visibility(&team_name, value, region)
+        });
     } else {
-        global
-            .scoreboard_mut()
-            .set_team_death(&team_name, value, region);
+        global.write_scoreboard(region, |board, region| {
+            board.set_team_death(&team_name, value, region)
+        });
     }
     let key = if death {
         "commands.team.option.deathMessageVisibility.success"
@@ -709,9 +712,9 @@ fn collision_change(
     {
         return Err(fail("commands.team.option.collisionRule.unchanged"));
     }
-    global
-        .scoreboard_mut()
-        .set_team_collision(&team_name, value, region);
+    global.write_scoreboard(region, |board, region| {
+        board.set_team_collision(&team_name, value, region)
+    });
     ok(
         region,
         id,

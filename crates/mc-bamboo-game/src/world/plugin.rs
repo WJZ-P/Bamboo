@@ -97,7 +97,10 @@ impl World {
     }
 
     pub(super) fn with_global_plugin(&mut self, work: impl FnOnce(&mut Call<'_, '_>)) {
-        let mut ctx = Call::global(self.master.global.time().0);
+        let mut ctx = Call::global(
+            self.master.global.time().0,
+            self.master.global.scoreboard_arc().clone(),
+        );
         work(&mut ctx);
         self.apply_plugin_effects(ctx.effects);
     }
@@ -112,6 +115,13 @@ impl World {
             match effect {
                 GlobalEffect::PluginTicket(change) => {
                     self.master.global.plugin_ticket_changes.push(change)
+                }
+                GlobalEffect::PluginScoreboard(_) => {
+                    self.run_or_hold(Box::new(move |world| {
+                        if let Some(home) = world.islands.template() {
+                            world.land_effects(home, Borrow::All, vec![effect]);
+                        }
+                    }));
                 }
                 GlobalEffect::PluginTask { at, task } => {
                     self.master.global.plugin_timers.insert(at, task)
@@ -170,7 +180,7 @@ impl World {
                 self.run_or_hold(Box::new(move |world| world.run_exclusive_plugin_task(task)));
                 false
             } else if matches!(task.target, Target::Global | Target::Retired) {
-                let mut ctx = Call::global(now);
+                let mut ctx = Call::global(now, self.master.global.scoreboard_arc().clone());
                 session.hooks.task(
                     *task,
                     0,
@@ -427,3 +437,7 @@ mod entity_action_tests;
 #[cfg(test)]
 #[path = "plugin/chat_tests.rs"]
 mod chat_tests;
+
+#[cfg(test)]
+#[path = "plugin/scoreboard_tests.rs"]
+mod scoreboard_tests;

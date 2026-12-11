@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn text_component(text: &str, json: bool) -> Result<Component, Status> {
+pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status> {
     if !json {
         return Ok(Component::text(text));
     }
@@ -12,6 +12,39 @@ pub(super) fn text_component(text: &str, json: bool) -> Result<Component, Status
 }
 
 impl Context for Call<'_, '_> {
+    fn scoreboard_read(
+        &self,
+        query: u8,
+        id: &str,
+        argument: &str,
+        slot: u8,
+    ) -> Result<String, Status> {
+        use crate::scoreboard::plugin_api::read;
+        match &self.access {
+            Access::Global(board) => read(board, query, id, argument, slot),
+            Access::World(world) => read(&world.global.scoreboard, query, id, argument, slot),
+            Access::Island(region) => read(&region.global.scoreboard, query, id, argument, slot),
+            _ => {
+                let board = self.local.ok_or(Status::UNAVAILABLE)?.scoreboard();
+                read(&board, query, id, argument, slot)
+            }
+        }
+    }
+
+    fn scoreboard_write(
+        &mut self,
+        operation: u8,
+        id: &str,
+        argument: &str,
+        number: i32,
+        component: &str,
+    ) -> Result<(), Status> {
+        let change =
+            crate::scoreboard::plugin_api::Change::new(operation, id, argument, number, component)?;
+        self.effects.push(GlobalEffect::PluginScoreboard(change));
+        Ok(())
+    }
+
     fn chat_replace(&mut self, content: &str, json: bool) -> Status {
         let Some(changes) = &mut self.chat else {
             return Status::UNAVAILABLE;
@@ -728,7 +761,7 @@ impl Context for Call<'_, '_> {
                 (handle(p.id) == id).then(|| (player_info(p, p.dim), p.name.as_str()))
             }
             Access::Entity(_) => return Err(Status::UNAVAILABLE),
-            Access::Global => None,
+            Access::Global(_) => None,
             Access::World(world) => player_id(id)
                 .and_then(|id| {
                     world

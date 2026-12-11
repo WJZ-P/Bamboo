@@ -309,7 +309,8 @@ pub fn suggest_holders(lower: &str, player_names: &[&str], out: &mut Vec<String>
     }
 }
 
-fn criteria_by_name(name: &str) -> Option<ObjectiveCriteria> {
+/// 按注册名查计分准则。 / Resolve a scoreboard criterion by its registered name.
+pub fn criteria_by_name(name: &str) -> Option<ObjectiveCriteria> {
     if is_custom(name) {
         return Some(ObjectiveCriteria {
             name: name.to_owned(),
