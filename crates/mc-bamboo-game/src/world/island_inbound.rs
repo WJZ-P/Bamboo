@@ -437,6 +437,9 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
             menu::on_click(region, player, packet);
         }
         PlayRequest::SelectTrade { slot } => menu::on_select_trade(region, player, slot),
+        PlayRequest::SpectatorAction { entity_id } => {
+            crate::camera::on_spectator_action(region, player, entity_id);
+        }
         PlayRequest::SelectBundleItem {
             slot_id,
             selected_item_index,

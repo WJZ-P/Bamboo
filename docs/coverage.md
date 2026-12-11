@@ -16,7 +16,7 @@
 | login | clientbound | 6 | 5 个会发；`cookie_request` 官方也不发 |
 | configuration | serverbound | 10 | 6 个处理；`cookie_response`、`custom_payload`、`pong`、`accept_code_of_conduct` 丢弃，`custom_payload` 和 `pong` 官方也什么都不做 |
 | configuration | clientbound | 21 | 10 个会发；不发的 11 个里只有 `code_of_conduct` 是官方专用服在配置阶段会发的（3.1） |
-| play | serverbound | 69 | 64 个处理；丢弃的 5 个见 1.3，其中 `pong` 官方也什么都不做 |
+| play | serverbound | 69 | 65 个处理；丢弃的 4 个见 1.3，其中 `pong` 官方也什么都不做 |
 | play | clientbound | 144 | 122 个会发；不发的 22 个里 20 个见第 3 节，另外 2 个（`resource_pack_push`、`server_links`）官方也只在配置阶段发 |
 
 ---
@@ -127,7 +127,7 @@
 | 60 | `set_structure_block` | 主控（借整个世界），`structure_editor` | 没有 |
 | 61 | `set_test_block` | 岛上，`test_block_editor.rs` | 没有 |
 | 62 | `sign_update` | 岛上，`sign.rs` | 没有 |
-| 63 | `spectator_action` | 丢弃 | 官方 `handleSpectatorAction` 让旁观者附身快捷栏传送菜单里选中的实体（`setCamera`） |
+| 63 | `spectator_action` | 岛上，`camera.rs`：客户端加载完、自己是旁观者时，目标在世界边界内、离眼睛不超过实体交互距离加 3、`isPickable` 就附身（`setCamera`），并重置闲置计时 | 末影龙的分体不附身，官方会附身到分体上 |
 | 64 | `teleport_to_entity` | 主控，`world.rs`：旁观者在全部维度里按 UUID 找实体，传过去 | 没有 |
 | 65 | `test_instance_block_action` | `init` / `query` 在岛上；其余交主控，`test_block_editor.rs` 接 GameTest | 没有 |
 | 66 | `use_item_on` | 岛上，`interaction.rs`；手里是地图时交主控 | 没有 |

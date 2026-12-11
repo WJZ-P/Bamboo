@@ -86,6 +86,69 @@ pub(crate) fn set_camera(region: &mut Region, id: PlayerId, camera: Option<i32>)
     );
 }
 
+/// 官方 `handleSpectatorAction`：客户端已加载完、自己是旁观者时才处理（并重置闲置计时）。
+/// 有目标实体、它在世界边界内、离眼睛不超过实体交互距离加 3、`isPickable` 时附身
+/// （[`set_camera`]）。目标可以是玩家（旁观者不可选），也可以是表里的实体；末影龙的分体
+/// 不附身（镜头跟不了分体）。
+///
+/// Vanilla `handleSpectatorAction`: only once the client has loaded and the player is a
+/// spectator (which also resets the idle timer). With a target entity inside the world
+/// border, within entity interaction range plus 3 of the eyes, and `isPickable`, possess it
+/// ([`set_camera`]). The target may be a player (spectators are not pickable) or a table
+/// entity; ender dragon parts are not possessed (the camera cannot follow a part).
+pub(crate) fn on_spectator_action(region: &mut Region, id: PlayerId, entity_id: Option<i32>) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.spawn_pending.is_some()
+        || player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
+    {
+        return;
+    }
+    let position = player.position();
+    let eye = Vec3::new(position.x, position.y + player.eye_height(), position.z);
+    let range = player
+        .attributes
+        .value(mc_bamboo_data::registries::attribute::ENTITY_INTERACTION_RANGE)
+        + 3.0;
+    if region.last_action_millis.contains_key(&id) {
+        let now = region.now_millis();
+        region.last_action_millis.insert(id, now);
+    }
+    let Some(entity_id) = entity_id else {
+        return;
+    };
+    let target = if entity_id < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+        // `Player.isPickable`：不是旁观者，且没被移除。
+        // `Player.isPickable`: not a spectator and not removed.
+        region.players.get(&PlayerId(entity_id)).map(|target| {
+            (
+                target.position(),
+                target.bounding_box(),
+                target.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator,
+            )
+        })
+    } else {
+        region
+            .entities
+            .public_at(entity_id)
+            .map(|target| (target.position, target.bounding_box(), target.is_pickable()))
+    };
+    let Some((target_position, bounds, pickable)) = target else {
+        return;
+    };
+    if !region
+        .global
+        .world_border
+        .is_within_bounds_pos(mc_bamboo_core::BlockPos::containing(target_position))
+        || bounds.distance_to_sqr(eye) >= range * range
+        || !pickable
+    {
+        return;
+    }
+    set_camera(region, id, Some(entity_id));
+}
+
 /// `ServerPlayer.tick` 的镜头一段：镜头不是自己时，它还活着就 `absSnapTo` 到它的位置和朝向，
 /// 玩家在潜行（`wantsToStopRiding`）就回到自己；镜头已经没了也回到自己。
 ///
@@ -197,5 +260,60 @@ mod tests {
         scene.region.entities.take(cow);
         super::tick(&mut scene.region);
         assert_eq!(scene.region.players[&id].camera, None);
+    }
+
+    /// `handleSpectatorAction`：只有旁观者能附身，目标要在实体交互距离加 3 以内、`isPickable`
+    /// （旁观中的玩家不行），ID 对不上或者是空的什么都不做。
+    ///
+    /// `handleSpectatorAction`: only spectators possess, the target must be within entity
+    /// interaction range plus 3 and `isPickable` (a spectating player is not), and an unknown
+    /// or empty id does nothing.
+    #[test]
+    fn spectator_action_possesses_a_pickable_entity_in_reach() {
+        let mut scene = Scene::new(&[("Kitten", 2), ("Mochi", 0)]);
+        let id = scene.id(0);
+        let mochi = scene.id(1);
+        let at = scene.region.players[&id].position();
+        let near = scene
+            .region
+            .entities
+            .spawn(Entity::cow(Vec3::new(at.x + 4.0, at.y, at.z)));
+        // 眼睛到碰撞箱超过 3 + 3 格。 / More than 3 + 3 blocks from the eyes to the box.
+        let far = scene
+            .region
+            .entities
+            .spawn(Entity::cow(Vec3::new(at.x + 8.0, at.y, at.z)));
+
+        // 创造模式：官方直接返回。 / Creative: vanilla returns at once.
+        super::on_spectator_action(&mut scene.region, id, Some(near));
+        assert_eq!(scene.region.players[&id].camera, None);
+
+        scene.run("gamemode spectator");
+        super::on_spectator_action(&mut scene.region, id, None);
+        super::on_spectator_action(&mut scene.region, id, Some(far));
+        super::on_spectator_action(&mut scene.region, id, Some(near + 1000));
+        assert_eq!(scene.region.players[&id].camera, None);
+
+        // 旁观中的玩家不可选；不旁观的玩家可以。
+        // A spectating player is not pickable; one who is not spectating is.
+        scene.run("gamemode spectator Mochi");
+        super::on_spectator_action(&mut scene.region, id, Some(mochi.0));
+        assert_eq!(scene.region.players[&id].camera, None);
+        scene.run("gamemode survival Mochi");
+        super::on_spectator_action(&mut scene.region, id, Some(mochi.0));
+        assert_eq!(scene.region.players[&id].camera, Some(mochi.0));
+
+        scene.players[0].1.take_frames();
+        super::on_spectator_action(&mut scene.region, id, Some(near));
+        scene.region.links.flush();
+        assert_eq!(scene.region.players[&id].camera, Some(near));
+        let frames = scene.players[0].1.take_frames();
+        let mut expected = Vec::new();
+        SetCamera { entity_id: near }.write_body(&mut expected);
+        assert!(
+            frames
+                .iter()
+                .any(|(packet, body)| *packet == SetCamera::ID && *body == expected)
+        );
     }
 }

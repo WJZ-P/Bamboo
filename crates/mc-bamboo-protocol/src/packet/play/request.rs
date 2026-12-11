@@ -404,6 +404,14 @@ pub enum PlayRequest {
     RecipeBookSeenRecipe {
         recipe: i32,
     },
+    /// `ServerboundSpectatorActionPacket`：旁观者要附身的实体。官方 `OPTIONAL_VAR_INT`：
+    /// VarInt 0 是没有，其余减一是实体 ID。
+    ///
+    /// `ServerboundSpectatorActionPacket`: the entity a spectator wants to possess. Vanilla
+    /// `OPTIONAL_VAR_INT`: VarInt 0 is none, anything else minus one is the entity id.
+    SpectatorAction {
+        entity_id: Option<i32>,
+    },
     /// `ServerboundTeleportToEntityPacket`：旁观者在菜单里选了一个实体（按 UUID）传送过去。
     ///
     /// `ServerboundTeleportToEntityPacket`: a spectator picked an entity (by UUID) in the
@@ -686,6 +694,14 @@ impl PlayRequest {
                 id: reader.uuid()?,
                 action: crate::packet::configuration::ResourcePackAction::read(&mut reader)?,
             },
+            serverbound::SPECTATOR_ACTION => {
+                let raw = reader.varint()?;
+                // `OptionalInt.of(value - 1)`：Java 的 int 减法回绕。
+                // `OptionalInt.of(value - 1)`: Java int subtraction wraps.
+                Self::SpectatorAction {
+                    entity_id: (raw != 0).then(|| raw.wrapping_sub(1)),
+                }
+            }
             serverbound::TELEPORT_TO_ENTITY => Self::TeleportToEntity {
                 uuid: reader.uuid()?,
             },
@@ -1608,6 +1624,33 @@ mod tests {
             Ok(PlayRequest::LockDifficulty { locked: true })
         ));
         assert!(decode_body(serverbound::LOCK_DIFFICULTY, "").is_err());
+    }
+
+    /// `OPTIONAL_VAR_INT`：0 是没有，其余减一；`i32::MIN` 减一照 Java 回绕。
+    ///
+    /// `OPTIONAL_VAR_INT`: 0 is none, anything else minus one; `i32::MIN` minus one wraps
+    /// like Java.
+    #[test]
+    fn spectator_actions_read_an_optional_var_int() {
+        let decode = |body| decode_body(serverbound::SPECTATOR_ACTION, body);
+        assert!(matches!(
+            decode("00"),
+            Ok(PlayRequest::SpectatorAction { entity_id: None })
+        ));
+        assert!(matches!(
+            decode("2b"),
+            Ok(PlayRequest::SpectatorAction {
+                entity_id: Some(42)
+            })
+        ));
+        assert!(matches!(
+            decode("80 80 80 80 08"),
+            Ok(PlayRequest::SpectatorAction {
+                entity_id: Some(i32::MAX)
+            })
+        ));
+        assert!(decode("").is_err());
+        assert!(decode("00 00").is_err());
     }
 
     #[test]
