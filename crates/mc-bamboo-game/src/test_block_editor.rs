@@ -311,6 +311,37 @@ impl TestInstance {
     }
 }
 
+/// `TestBlockEntity.log`：消息不空白时 `LOGGER.info("Test {} (at {}): {}", mode, pos, message)`。
+///
+/// `TestBlockEntity.log`: `LOGGER.info("Test {} (at {}): {}", mode, pos, message)` when the
+/// message is not blank.
+pub(crate) fn log(region: &Region, pos: BlockPos) {
+    let Ok(tag) = block_entity_cell::read(region, pos) else {
+        return;
+    };
+    let Tag::Compound(entries) = &tag else {
+        return;
+    };
+    let field = |key: &str| {
+        entries
+            .iter()
+            .find_map(|(name, value)| match value {
+                Tag::String(text) if name == key => Some(text.as_str()),
+                _ => None,
+            })
+            .unwrap_or("")
+    };
+    let message = field("message");
+    if !message.trim().is_empty() {
+        tracing::info!(
+            "Test {} (at {}): {}",
+            field("mode"),
+            format_args!("BlockPos{{x={}, y={}, z={}}}", pos.x, pos.y, pos.z),
+            message
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

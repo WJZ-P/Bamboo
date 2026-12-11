@@ -4028,6 +4028,30 @@ impl<'a> World<'a> {
         self.level.set_jukebox_playing(pos, playing);
     }
 
+    /// `TestBlockEntity.isPowered`。 / `TestBlockEntity.isPowered`.
+    pub fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        self.note_access(pos, false);
+        self.level.is_test_block_powered(pos)
+    }
+
+    /// `TestBlockEntity.setPowered`。 / `TestBlockEntity.setPowered`.
+    pub fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.note_access(pos, true);
+        self.level.set_test_block_powered(pos, powered);
+    }
+
+    /// `TestBlockEntity.hasTriggered`。 / `TestBlockEntity.hasTriggered`.
+    pub fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        self.note_access(pos, false);
+        self.level.is_test_block_triggered(pos)
+    }
+
+    /// 设 `TestBlockEntity.triggered`。 / Set `TestBlockEntity.triggered`.
+    pub fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        self.note_access(pos, true);
+        self.level.set_test_block_triggered(pos, triggered);
+    }
+
     pub fn crafter_disabled(&self, pos: BlockPos) -> u16 {
         self.note_access(pos, false);
         self.level.crafter_disabled(pos)
@@ -8148,6 +8172,7 @@ mod tests {
                 | Effect::PassengerFall { .. }
                 | Effect::StructureBlockPlaced { .. }
                 | Effect::StructureBlockSignal { .. }
+                | Effect::TestBlockLog { .. }
                 | Effect::HurtPlayer { .. }
                 | Effect::HurtPlayerBetween { .. }
                 | Effect::UpdateSleepingPlayerList

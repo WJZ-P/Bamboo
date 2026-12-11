@@ -1318,6 +1318,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::StructureBlockSignal { pos, powered } => {
                 crate::structure_editor::signal(region, pos, powered)
             }
+            Effect::TestBlockLog { pos } => crate::test_block_editor::log(region, pos),
             Effect::OpenCommandBlock { pos } => {
                 if let Some(id) = initiator {
                     crate::command_block::open(region, id, pos);

@@ -887,6 +887,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::UpdateSleepingPlayerList => 63,
         Effect::StructureBlockPlaced { .. } => 64,
         Effect::StructureBlockSignal { .. } => 65,
+        Effect::TestBlockLog { .. } => 72,
         Effect::HurtPlayer { .. } => 20,
         Effect::HurtPlayerBetween { .. } => 68,
         Effect::SleepInBed { .. } => 19,
@@ -977,7 +978,8 @@ fn hash_effect(effect: &Effect) -> u64 {
         | Effect::CampfireChanged { pos }
         | Effect::ConduitChanged { pos }
         | Effect::OpenCommandBlock { pos }
-        | Effect::StructureBlockPlaced { pos } => pos.hash(&mut hasher),
+        | Effect::StructureBlockPlaced { pos }
+        | Effect::TestBlockLog { pos } => pos.hash(&mut hasher),
         Effect::StructureBlockSignal { pos, powered } => {
             pos.hash(&mut hasher);
             powered.hash(&mut hasher);
@@ -1628,6 +1630,34 @@ impl LevelSideState for Recording<'_> {
     fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool) {
         self.redstone_write(Some(pos), 2, (2_u8, playing));
         self.level.set_jukebox_playing(pos, playing);
+    }
+
+    fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        let value = self.level.is_test_block_powered(pos);
+        self.read(Some(pos), K_REDSTONE, (2_u8, value));
+        self.guarded_read(ReadMethod::Redstone(Some(pos), 2), Some(pos), (2_u8, value));
+        value
+    }
+
+    fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.redstone_write(Some(pos), 2, (2_u8, powered));
+        self.level.set_test_block_powered(pos, powered);
+    }
+
+    fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        let value = self.level.is_test_block_triggered(pos);
+        self.read(Some(pos), K_REDSTONE, (12_u8, value));
+        self.guarded_read(
+            ReadMethod::Redstone(Some(pos), 12),
+            Some(pos),
+            (12_u8, value),
+        );
+        value
+    }
+
+    fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        self.redstone_write(Some(pos), 12, (12_u8, triggered));
+        self.level.set_test_block_triggered(pos, triggered);
     }
 
     fn crafter_disabled(&self, pos: BlockPos) -> u16 {

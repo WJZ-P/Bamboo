@@ -55,7 +55,7 @@ mod soil;
 mod speleothem;
 mod sponge;
 mod structure_block;
-mod test_block;
+pub mod test_block;
 mod tnt;
 pub(crate) mod turtle_egg;
 pub mod warden;

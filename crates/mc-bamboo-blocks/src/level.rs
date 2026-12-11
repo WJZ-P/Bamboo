@@ -263,6 +263,12 @@ pub trait LevelSideState {
     fn set_last_bookshelf_slot(&mut self, pos: BlockPos, slot: usize);
     fn is_jukebox_playing(&self, pos: BlockPos) -> bool;
     fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool);
+    /// `TestBlockEntity.isPowered`。 / `TestBlockEntity.isPowered`.
+    fn is_test_block_powered(&self, pos: BlockPos) -> bool;
+    fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool);
+    /// `TestBlockEntity.hasTriggered`：不存盘。 / `TestBlockEntity.hasTriggered`, not saved.
+    fn is_test_block_triggered(&self, pos: BlockPos) -> bool;
+    fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool);
     fn crafter_disabled(&self, pos: BlockPos) -> u16;
     fn set_crafter_disabled(&mut self, pos: BlockPos, mask: u16);
     fn set_crafter_crafting(&mut self, pos: BlockPos, remaining: i32);
@@ -413,6 +419,25 @@ impl<T: LevelTables + ?Sized> LevelSideState for T {
     fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool) {
         self.mark_chunk_dirty(pos.chunk());
         self.redstone_table_mut().set_jukebox_playing(pos, playing);
+    }
+
+    fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        self.redstone_table().is_test_block_powered(pos)
+    }
+
+    fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.mark_chunk_dirty(pos.chunk());
+        self.redstone_table_mut()
+            .set_test_block_powered(pos, powered);
+    }
+
+    fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        self.redstone_table().is_test_block_triggered(pos)
+    }
+
+    fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        self.redstone_table_mut()
+            .set_test_block_triggered(pos, triggered);
     }
 
     fn crafter_disabled(&self, pos: BlockPos) -> u16 {
@@ -2673,7 +2698,18 @@ pub struct RedstoneMemory {
     /// `JukeboxSongPlayer.isPlaying`. The disc lives in the container slot.
     /// A scene jukebox placed with `has_record=true` never went through `setTheItem`, so it is
     /// not playing.
+    ///
+    /// 同一张表也记 `TestBlockEntity.powered`：一格只有一种方块，换方块时
+    /// [`Self::forget_block_entity`] 清掉，两种记录不会混在一起；卸载和重载走同一条路。
+    ///
+    /// The same set also holds `TestBlockEntity.powered`: a cell holds one block and
+    /// [`Self::forget_block_entity`] clears it when the block changes, so the two never mix;
+    /// unloading and reloading take the same path.
     jukebox_playing: HashSet<BlockPos>,
+    /// `TestBlockEntity.triggered`：不存盘，区块卸载时丢掉。
+    ///
+    /// `TestBlockEntity.triggered`: not saved, dropped when the chunk unloads.
+    test_blocks_triggered: HashSet<BlockPos>,
     /// `CrafterBlockEntity` 的禁用槽。位 `n` 为 1 表示第 `n` 格禁用。没有记录时全是 0。
     ///
     /// Disabled slots of a `CrafterBlockEntity`. Bit `n` set means slot `n` is disabled.
@@ -2773,6 +2809,7 @@ impl RedstoneMemory {
         self.comparator_outputs.keys().all(covered)
             && self.bookshelf_slots.keys().all(covered)
             && self.jukebox_playing.iter().all(covered)
+            && self.test_blocks_triggered.iter().all(covered)
             && self.crafter_disabled.keys().all(covered)
             && self.crafter_crafting.keys().all(covered)
             && self.lecterns.keys().all(covered)
@@ -2878,6 +2915,34 @@ impl RedstoneMemory {
         }
     }
 
+    /// `TestBlockEntity.isPowered`（和唱片机共用一张表，见字段说明）。
+    ///
+    /// `TestBlockEntity.isPowered` (sharing the jukebox set; see the field docs).
+    pub fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        self.jukebox_playing.contains(&pos)
+    }
+
+    /// `TestBlockEntity.setPowered`。 / `TestBlockEntity.setPowered`.
+    pub fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.set_jukebox_playing(pos, powered);
+    }
+
+    /// `TestBlockEntity.hasTriggered`。 / `TestBlockEntity.hasTriggered`.
+    pub fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        self.test_blocks_triggered.contains(&pos)
+    }
+
+    /// `trigger` 置位、`reset` 清掉。 / Set by `trigger`, cleared by `reset`.
+    pub fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        if triggered {
+            if self.test_blocks_triggered.insert(pos) {
+                self.note_pos(pos);
+            }
+        } else {
+            self.test_blocks_triggered.remove(&pos);
+        }
+    }
+
     /// `CrafterBlockEntity.isSlotDisabled` 的九个位。
     ///
     /// The nine bits behind `CrafterBlockEntity.isSlotDisabled`.
@@ -2931,6 +2996,7 @@ impl RedstoneMemory {
         self.comparator_outputs.remove(&pos);
         self.bookshelf_slots.remove(&pos);
         self.jukebox_playing.remove(&pos);
+        self.test_blocks_triggered.remove(&pos);
         self.crafter_disabled.remove(&pos);
         self.crafter_crafting.remove(&pos);
         self.lecterns.remove(&pos);
@@ -3059,6 +3125,9 @@ impl RedstoneMemory {
                 if self.jukebox_playing.remove(&pos) {
                     out.jukebox_playing.insert(pos);
                 }
+                if self.test_blocks_triggered.remove(&pos) {
+                    out.test_blocks_triggered.insert(pos);
+                }
                 if let Some(mask) = self.crafter_disabled.remove(&pos) {
                     out.crafter_disabled.insert(pos, mask);
                 }
@@ -3146,6 +3215,10 @@ impl RedstoneMemory {
         absorb_positions(&mut self.comparator_outputs, &mut other.comparator_outputs);
         absorb_positions(&mut self.bookshelf_slots, &mut other.bookshelf_slots);
         absorb_positions(&mut self.jukebox_playing, &mut other.jukebox_playing);
+        absorb_positions(
+            &mut self.test_blocks_triggered,
+            &mut other.test_blocks_triggered,
+        );
         absorb_positions(&mut self.crafter_disabled, &mut other.crafter_disabled);
         absorb_positions(&mut self.crafter_crafting, &mut other.crafter_crafting);
         absorb_positions(&mut self.lecterns, &mut other.lecterns);
@@ -3194,6 +3267,7 @@ impl RedstoneMemory {
                 if self.jukebox_playing.remove(&pos) {
                     memory.jukebox_playing.push(pos);
                 }
+                self.test_blocks_triggered.remove(&pos);
                 if let Some(mask) = self.crafter_disabled.remove(&pos) {
                     memory.crafter_disabled.push((pos, mask));
                 }
@@ -4067,6 +4141,11 @@ pub enum Effect {
     /// compares it with the block entity's `powered` and triggers the mode on a rising
     /// edge.
     StructureBlockSignal { pos: BlockPos, powered: bool },
+    /// `TestBlockEntity.log`：消息不空白时记一行日志（消息在游戏层的方块实体里）。
+    ///
+    /// `TestBlockEntity.log`: log a line when the message is not blank (the message lives
+    /// in the game layer's block entity).
+    TestBlockLog { pos: BlockPos },
     /// `ConduitBlockEntity.updateAndAttackTarget` 的 `sendBlockUpdated(pos, state, state, 2)`：
     /// 目标引用变了，要把 `getUpdateTag`（`Target`）重新发给追踪这个区块的客户端。
     ///
@@ -4374,6 +4453,18 @@ mod tests {
             unimplemented!()
         }
         fn set_jukebox_playing(&mut self, _pos: BlockPos, _playing: bool) {
+            unimplemented!()
+        }
+        fn is_test_block_powered(&self, _pos: BlockPos) -> bool {
+            unimplemented!()
+        }
+        fn set_test_block_powered(&mut self, _pos: BlockPos, _powered: bool) {
+            unimplemented!()
+        }
+        fn is_test_block_triggered(&self, _pos: BlockPos) -> bool {
+            unimplemented!()
+        }
+        fn set_test_block_triggered(&mut self, _pos: BlockPos, _triggered: bool) {
             unimplemented!()
         }
         fn crafter_disabled(&self, _pos: BlockPos) -> u16 {
