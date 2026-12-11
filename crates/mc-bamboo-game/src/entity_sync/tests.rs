@@ -780,6 +780,24 @@ fn metadata_dirty_starts_a_cycle_on_an_odd_tick_even_without_movement() {
     assert!(!stage.player().sync.metadata_dirty);
 }
 
+/// 身上多插一支箭：`DATA_ARROW_COUNT_ID`（12 号，INT）照常进下一轮的元数据。
+///
+/// One more stuck arrow: `DATA_ARROW_COUNT_ID` (12, INT) goes out with the next cycle's
+/// metadata.
+#[test]
+fn a_stuck_arrow_is_sent_as_the_arrow_count() {
+    let mut stage = Stage::at(POSITION);
+    stage.skip_first_cycle();
+
+    stage.player().arrows.add();
+    stage.step();
+
+    assert_eq!(
+        stage.take_received(),
+        [frame(clientbound::SET_ENTITY_DATA, "07 0c 01 01 ff")]
+    );
+}
+
 #[test]
 fn metadata_that_went_back_to_the_sent_value_sends_nothing() {
     let mut stage = Stage::at(POSITION);

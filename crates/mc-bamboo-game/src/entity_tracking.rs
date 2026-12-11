@@ -1756,8 +1756,19 @@ impl<'a> KindData<'a> {
                 } else {
                     mob_non_default_data(mob)
                 };
+                // 箭数（12）和蜂针（13）排在各支的数据后面，补进来以后按 ID 重排（`packDirty` /
+                // `getNonDefaultValues` 都按 ID 升序）；两样都没有时不排。
+                // Arrows (12) and stingers (13) come after each branch's data; once added,
+                // re-sort by ID (`packDirty` / `getNonDefaultValues` walk IDs in order); no sort
+                // when neither is present.
+                if mob.arrow_count > 0 {
+                    data.push(EntityData::ArrowCount(mob.arrow_count));
+                }
                 if mob.stinger_count > 0 {
                     data.push(EntityData::StingerCount(mob.stinger_count));
+                }
+                if mob.arrow_count > 0 || mob.stinger_count > 0 {
+                    data.sort_by_key(EntityData::index);
                 }
                 data
             }
@@ -2511,6 +2522,7 @@ fn default_data_for_type(
             9 => EntityData::Health(1.0),
             10 => EntityData::EffectParticles(Vec::new()),
             11 => EntityData::EffectAmbience(false),
+            12 => EntityData::ArrowCount(0),
             13 => EntityData::StingerCount(0),
             14 => EntityData::SleepingPos(None),
             15 => EntityData::MobFlags(0),
@@ -5012,6 +5024,38 @@ mod armour_stand_tests {
         assert!(data.contains(&EntityData::SharedFlags(
             mc_bamboo_protocol::packet::play::ENTITY_FLAG_INVISIBLE
         )));
+    }
+
+    /// 插着箭和蜂针的生物：配对数据里带 12 号箭数和 13 号蜂针数，整张表按 ID 升序；箭掉光后
+    /// 12 号的默认值是 0。
+    ///
+    /// A mob with stuck arrows and stingers: the pairing data carries the arrow count (12) and
+    /// stinger count (13), and the whole list is in ascending ID order; the default for 12 is
+    /// 0 once the arrows are gone.
+    #[test]
+    fn stuck_arrows_pair_in_id_order() {
+        let mut entity = mc_bamboo_blocks::entity::Entity::by_mob_type(
+            MobType::Zombie,
+            Vec3::new(0.0, 64.0, 0.0),
+        );
+        entity.with_mob(|_, mob| {
+            mob.arrows.add();
+            mob.arrows.add();
+            mob.stingers.add();
+            mob.left_handed = true;
+        });
+        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false, &entity.passengers);
+        let data = KindData::Mob(&public).pairing_values();
+        let indices: Vec<u8> = data.iter().map(EntityData::index).collect();
+        let mut sorted = indices.clone();
+        sorted.sort_unstable();
+        assert_eq!(indices, sorted);
+        assert!(data.contains(&EntityData::ArrowCount(2)));
+        assert!(data.contains(&EntityData::StingerCount(1)));
+        assert_eq!(
+            default_data_for_type(12, MobType::Zombie),
+            Some(EntityData::ArrowCount(0))
+        );
     }
 
     /// 内联音效的生物事件变成带标识符的 `sound` 包，固定范围随包带着，类别看生物。

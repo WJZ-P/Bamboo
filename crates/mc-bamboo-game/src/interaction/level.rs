@@ -371,6 +371,12 @@ impl Level for RegionLevel<'_> {
         }
     }
 
+    fn stick_arrow_in_player_now(&mut self, target: i32) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
+            player.arrows.add();
+        }
+    }
+
     fn warden_attack_now(
         &mut self,
         uid: i32,

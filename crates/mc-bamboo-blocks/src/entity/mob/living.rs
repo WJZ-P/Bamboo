@@ -225,6 +225,9 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.spear_charge.is_some() && !me.removed {
         super::spear::use_tick(me, mob, ctx);
     }
+    // `LivingEntity.tick`：先箭后蜂针，各自按 `20 * (30 - 根数)` 刻掉一根。
+    // `LivingEntity.tick`: arrows then stingers, each dropping one per `20 * (30 - count)`.
+    mob.arrows.tick();
     mob.stingers.tick();
     detect_equipment_updates(me, mob, ctx);
     // `LivingEntity.tick`：睡在床上但床没了时立刻起床。

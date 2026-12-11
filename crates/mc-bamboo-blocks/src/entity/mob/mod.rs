@@ -3844,6 +3844,11 @@ pub struct Mob {
     /// `activeEffects`. Relative countdowns only; moved with the entity row.
     pub effects: EffectMap,
     pub attributes: Attributes,
+    /// 活体身上插着的箭及其移除计时（`getArrowCount` / `removeArrowTime`）。
+    ///
+    /// Arrows stuck in the body and their removal timer (`getArrowCount` /
+    /// `removeArrowTime`).
+    pub arrows: bee::Stingers,
     /// 活体蜂针及其移除计时。 / Embedded stingers and their removal timer.
     pub stingers: bee::Stingers,
     pub health: f32,
@@ -4913,6 +4918,7 @@ impl Mob {
             passthrough: Vec::new(),
             effects: EffectMap::new(),
             attributes,
+            arrows: bee::Stingers::default(),
             stingers: bee::Stingers::default(),
             health,
             dead: false,
@@ -5657,6 +5663,8 @@ pub struct MobPublic {
     ///
     /// The attribute table for `update_attributes` (instantiated entries only).
     pub attributes: Attributes,
+    /// 活体身上的箭数元数据。 / Stuck arrow count for metadata.
+    pub arrow_count: i32,
     /// 活体蜂针元数据。 / Embedded stinger count for metadata.
     pub stinger_count: i32,
     pub health: f32,
@@ -6110,6 +6118,7 @@ impl MobPublic {
             bee_anger_end_time: mob.bee.anger_end_time,
             mob_type: mob.mob_type,
             attributes: mob.attributes.clone(),
+            arrow_count: mob.arrows.count,
             stinger_count: mob.stingers.count,
             health: mob.health,
             status_effects: mob.effects.clone(),
@@ -6314,6 +6323,7 @@ impl MobPublic {
                 "attributes mutated without bumping generation"
             );
         }
+        self.arrow_count = mob.arrows.count;
         self.stinger_count = mob.stingers.count;
         self.health = mob.health;
         let effects_gen = mob.effects.generation();

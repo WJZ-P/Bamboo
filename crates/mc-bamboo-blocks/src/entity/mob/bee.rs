@@ -303,8 +303,12 @@ pub fn custom_server_ai_step(
     mob.bee.anger_end_time = mob.anger.end_time;
 }
 
-/// 活体身上的蜂针和距离移除下一根的刻数。只同步根数。
-/// Bee stingers embedded in a living entity. Only the count is synchronized.
+/// 活体身上的蜂针（或箭）和距离移除下一根的刻数。只同步根数。`LivingEntity.tick` 里箭和
+/// 蜂针用同一套脱落规则（`removeArrowTime` / `removeStingerTime`）。
+///
+/// Bee stingers (or arrows) embedded in a living entity. Only the count is synchronized.
+/// `LivingEntity.tick` drops arrows and stingers by the same rule (`removeArrowTime` /
+/// `removeStingerTime`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stingers {
     /// 客户端显示的根数。 / Count shown by the client.

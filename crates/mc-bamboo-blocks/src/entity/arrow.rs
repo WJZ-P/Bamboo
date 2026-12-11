@@ -1611,6 +1611,18 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         me.removed = true;
     } else if accepted {
         play_hit_sound(me, world);
+        // `instanceof LivingEntity` 一支开头：不穿透的箭在目标身上多插一支（末影龙分体不是活体）。
+        // At the start of the `instanceof LivingEntity` branch: a non-piercing arrow sticks
+        // in the target (an ender dragon part is not living).
+        if !arrow_pierces(me) && !world.is_dragon_part(hit.uid) {
+            if hit.player {
+                world.level_mut().stick_arrow_in_player_now(hit.uid);
+            } else {
+                world.with_entity_mut(hit.uid, &mut |entity| {
+                    entity.with_mob(|_, victim| victim.arrows.add());
+                });
+            }
+        }
         // 官方 `LivingEntity` 目标上的 `doKnockback` 和 `doPostHurtEffects` 都在
         // 受伤成功之后；玩家目标只做药水效果（玩家击退不走实体推力）。
         //
@@ -2682,6 +2694,58 @@ mod tests {
         let health = targets.map(|id| world.entity(id).unwrap().kind.mob().unwrap().health);
         assert_eq!(health, [10.0, 9.0, 10.0]);
         assert!(world.entity(projectile).is_none());
+    }
+
+    /// `AbstractArrow.onHitEntity`：受伤成立的活体目标在穿透等级为 0 时多插一支箭；穿透箭、
+    /// 被拒伤的目标都不插。插上的箭按 `LivingEntity.tick` 在 `20 * (30 - 1)` 刻后掉下。
+    ///
+    /// `AbstractArrow.onHitEntity`: an accepted living target gets one more stuck arrow when
+    /// the pierce level is 0; piercing arrows and rejected hits add none. The stuck arrow
+    /// drops after `20 * (30 - 1)` ticks per `LivingEntity.tick`.
+    #[test]
+    fn only_landed_non_piercing_arrows_stick_in_living_targets() {
+        use crate::entity::mob::MobType;
+        let shoot = |pierce: i8, invulnerable: bool| {
+            let mut level = crate::testing::TestLevel::new();
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut target = Entity::by_mob_type(MobType::Cow, Vec3::new(2.0, 64.0, 0.5));
+            target.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.invulnerable = invulnerable;
+            });
+            let cow = world.spawn_entity(target);
+            let mut arrow = Entity::arrow(Vec3::new(0.5, 65.0, 0.5));
+            if let EntityKind::Arrow(data) = &mut arrow.kind {
+                data.pierce = pierce;
+                data.base_damage = 0.5;
+            }
+            arrow.delta = Vec3::new(3.0, 0.0, 0.0);
+            let end = arrow.position.add(arrow.delta);
+            impact(
+                &mut arrow,
+                &mut world,
+                vec![ArrowEntityHit {
+                    uid: cow,
+                    contact: Vec3::new(1.7, 65.0, 0.5),
+                    player: false,
+                }],
+                None,
+                end,
+            );
+            let count = world.entity(cow).unwrap().kind.mob().unwrap().arrows.count;
+            (count, world.entity(cow).unwrap().kind.mob().unwrap().arrows)
+        };
+        assert_eq!(shoot(0, false).0, 1);
+        assert_eq!(shoot(1, false).0, 0);
+        assert_eq!(shoot(0, true).0, 0);
+        let mut arrows = shoot(0, false).1;
+        for _ in 0..(20 * 29 - 1) {
+            arrows.tick();
+        }
+        assert_eq!(arrows.count, 1);
+        arrows.tick();
+        assert_eq!(arrows.count, 0);
     }
 
     #[test]

@@ -1102,6 +1102,11 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 给被蜇的玩家加一根蜂针。 / Embed a stinger in the player.
     fn sting_player_now(&mut self, _target: crate::entity::EntityUid) {}
 
+    /// 给中箭的玩家多插一支箭（`setArrowCount(getArrowCount() + 1)`）。
+    ///
+    /// Stick one more arrow in the player (`setArrowCount(getArrowCount() + 1)`).
+    fn stick_arrow_in_player_now(&mut self, _target: crate::entity::EntityUid) {}
+
     /// 在伤害包之前广播监守者的攻击动画和声音。
     /// Broadcast the warden's animation and impact sound before the damage packet.
     fn warden_attack_now(

@@ -180,6 +180,10 @@ pub(crate) struct Player {
     /// Health, hurt cooldowns and hunger. All relative countdowns, moved with
     /// the whole player row and needing no clock rebasing.
     pub(crate) health: PlayerHealth,
+    /// 身上插着的箭（`getArrowCount` / `removeArrowTime`）。
+    ///
+    /// Arrows stuck in the player (`getArrowCount` / `removeArrowTime`).
+    pub(crate) arrows: mc_bamboo_blocks::entity::mob::bee::Stingers,
     pub(crate) stingers: mc_bamboo_blocks::entity::mob::bee::Stingers,
     /// `LivingEntity.activeEffects`：和生物层共用同一份表，只存相对剩余刻数。
     ///
@@ -473,6 +477,7 @@ impl Player {
             inbox: crate::inbound::PlayerInbox::default(),
             recorded_criteria: crate::scoreboard::UNRECORDED_CRITERIA,
             health: PlayerHealth::default(),
+            arrows: Default::default(),
             stingers: Default::default(),
             effects: EffectMap::new(),
             post_effects: Vec::new(),
