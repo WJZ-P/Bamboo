@@ -337,6 +337,7 @@ fn encode_status(
 
 /// 所有连接共享的状态。
 pub(crate) struct Shared {
+    pub(crate) network_plugins: OnceLock<NetworkPlugins>,
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
     pub(crate) config: ServerConfig,
@@ -381,6 +382,53 @@ pub(crate) struct Shared {
     dev_restart: std::sync::atomic::AtomicBool,
 }
 
+pub(crate) struct NetworkPlugins {
+    pub(crate) hooks: mc_bamboo_plugin::HookTable,
+    pub(crate) ready: CancellationToken,
+}
+
+impl NetworkPlugins {
+    pub(crate) fn listens(&self, kind: u16) -> bool {
+        self.hooks.hook_mask() & (1u64 << kind) != 0
+    }
+    pub(crate) async fn response<T: Send + 'static>(
+        &self,
+        event: &'static str,
+        limit: Duration,
+        work: impl FnOnce(&mc_bamboo_plugin::HookTable, &mc_bamboo_plugin::Lease) -> T + Send + 'static,
+    ) -> Option<T> {
+        struct Ticket(Arc<mc_bamboo_plugin::Lease>);
+        impl Drop for Ticket {
+            fn drop(&mut self) {
+                self.0.revoke();
+            }
+        }
+        let deadline = tokio::time::Instant::now() + limit;
+        let ticket = Ticket(Arc::default());
+        let lease = ticket.0.clone();
+        let hooks = self.hooks.clone();
+        let (send, recv) = tokio::sync::oneshot::channel();
+        if self
+            .hooks
+            .submit_async(move || {
+                if !send.is_closed() {
+                    let _ = send.send(work(&hooks, &lease));
+                }
+            })
+            .is_err()
+        {
+            warn!(event, "plugin request could not be scheduled");
+            return None;
+        }
+        match tokio::time::timeout_at(deadline, recv).await {
+            Ok(Ok(reply)) => Some(reply),
+            _ => {
+                warn!(event, "plugin request deadline expired or worker stopped");
+                None
+            }
+        }
+    }
+}
 impl Shared {
     /// 当前的服务器列表响应。用了 5 秒的重建一次，玩家样本跟着换（官方每 5 秒重建）。
     ///
@@ -671,6 +719,7 @@ impl Server {
             mc_bamboo_plugin::discover_all(&plugins_dir)
         };
         let shared = Arc::new(Shared {
+            network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
             rate_registrations,
             config,
@@ -813,7 +862,21 @@ impl Server {
                 .clone()
         });
         let samples = self.rate_samples.take();
-        let plugins = self.plugins.take();
+        // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
+        // 按真插件定好，不随它打开。
+        // The parity table (`BAMBOO_TEST_PLUGIN`) only stands in without real plugins; the
+        // dev restart was decided above from real plugins and is not enabled by it.
+        let plugins = self
+            .plugins
+            .take()
+            .or_else(mc_bamboo_plugin::parity_from_env);
+        let network = plugins.as_ref().map(|hooks| {
+            let net = self.shared.network_plugins.get_or_init(|| NetworkPlugins {
+                hooks: hooks.clone(),
+                ready: CancellationToken::new(),
+            });
+            (net.hooks.clone(), net.ready.clone())
+        });
         let kept = self
             .serve_world(
                 move |mut inbox| {
@@ -821,6 +884,11 @@ impl Server {
                         inbox.on_initial_tags(move || ready.cancel());
                     }
                     let world = World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
+                    if let Some((hooks, ready)) = network
+                        && hooks.ready()
+                    {
+                        ready.cancel();
+                    }
                     if let Some(mut samples) = samples {
                         world.run_with_tick_hook(move || samples.tick());
                     } else {
@@ -1719,4 +1787,5 @@ mod tests {
         assert_eq!(world.view_distance, 2);
         assert_eq!(world.max_players, i32::MAX);
     }
+    mod plugin_tests;
 }

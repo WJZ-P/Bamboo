@@ -5,13 +5,15 @@
 
 ## 契约与生命周期
 
-当前 ABI 为 1.1。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。冻结契约见 [1.0 快照](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)，更新当前头文件时会单独核对快照前缀。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前 ABI 为 1.1。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)。更新当前头文件时逐份核对快照前缀，以后的小版本只能接在 1.1 的表尾之后。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 | 回调 | 可用操作 |
 | --- | --- |
 | `on_load(host, info)` | 读取配置和登记事件、命令。第二个参数 `LoadInfo` 携带插件根目录的绝对 UTF-8 路径。SDK 的 `Registrar::plugin_dir()` 持有其副本。 |
 | `on_enable()` | 世界已打开，主控尚未开始第一刻。可以解析方块名、排任务、发消息。 |
 | `on_disable()` | 正常关服时，各岛已交回，最终保存玩家之前逆装载序执行。返回 `Status`，关闭失败会记录插件名，其余插件继续停用。 |
+
+1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -45,11 +47,15 @@ fn restore_dev_state(&mut self, state: &[u8]) {
 
 C 等其它语言的插件可以照这个文件约定自己实现：`on_disable` 里看到标记就写 `<id>.bin`，`on_load` 里读它。
 
+装载了插件时，认证后的登录等待所有启用回调返回，再进入插件登录检查。等待启用计入连接原有的总时限，默认 30 秒。启动期间的服务器列表查询直接使用状态缓存。
+
 ## 事件与命令
 
 进服和离开在主控通知。聊天和命令预处理也在主控执行，可取消。签名聊天已通过合法性和签名检查，取消只抑制广播，发件人的链继续推进。命令文本不带开头的斜杠。破坏和放置在拥有方块的岛上执行，齐步模式由主控在该岛上执行。取消后客户端沿用现有的方块纠正和预测确认。
 
 睡莲等水面物品通过对空气使用触发同一个放置事件。监听器看到射线确定后的实际放置位置。取消时保留原方块和物品，使用序号照常确认。
+
+本地控制台输入在主控规划借岛和解析命令之前触发 `ConsoleCommand`。载荷是去掉一个可选前导斜杠的原文，玩家句柄为 0。取消后跳过整条命令。远程控制台沿用独立的 RCON 来源。
 
 下表的玩家交互由持有玩家岛的线程同步分发。齐步由主控执行，混合模式的普通入站包由岛线程执行，需要主控地图数据的入站包可在主控借岛期间执行。
 
@@ -189,6 +195,8 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 - 慢岛在实际交回时落地。
 - 岛被判死后，其未交回的效果丢弃。
 
+`run_async(cookie)` 首次使用时启动两条插件工作线程，队列最多等待 256 项，满时返回 `REFUSED`。异步任务没有世界上下文，计分板、Boss 栏、Tab、聊天和权限入口同样返回 `NO_CONTEXT`。异步任务可继续提交异步工作，或用 `run_global`、`run_at`、`run_on_player` 回到世界，延时自主控接收该任务起算。关服先停止接新工作并丢弃等待项，已开始的工作共享 100 毫秒宽限。到期记录警告，仍在运行的原生回调保留自身资源。
+
 `run_global(delay, cookie)` 在主控执行。`run_at(dim, chunk_x, chunk_z, delay, cookie)` 在到期时拥有区块的岛执行。`run_on_player(uuid, delay, cookie)` 在到期时重新解析玩家的位置，传送和换维度后仍跟随。延时以全局游戏刻计，最短一刻。主控在数据包函数阶段后按到期刻和提交序取出本刻的任务，先运行全局任务。收包后、派出岛之前，主控解析岛任务的目标；每个岛在自己的数据包函数后按序运行任务。慢岛交回后继续派发，跨岛回调的实际先后可能变化。区块未加载或玩家离线时，宿主在主控调用 `on_retired(cookie)`。任务不会主动加载区块。齐步驱动中，相同入站序列和确定性的插件会产生相同的事件及任务序列。混合驱动中，插件自己的跨岛共享状态仍需同步；需要固定顺序的全局改动可以放进全局任务。
 
 | 结果 | 插件的处理 |
@@ -260,45 +268,7 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 
 通知载荷只读，可记日志或排后续任务。若需要访问区块内容，可用 `run_at` 取得届时拥有该区块的岛。两种驱动均从现有交付及收回回执形成通知，不改变收信、安装区块和处理入站的次序。
 
-## 示例
-
-`tools/mc-bamboo-plugin-example` 下的 `guard` 是可装载、也可在测试里静态登记的插件。示例配置保护主世界中的一个闭区间，`/guard mark` 在 20 刻后把指定方块放在发起人当时的脚下。
-
-```toml
-mark_block = "minecraft:gold_block"
-
-[box]
-dimension = "minecraft:overworld"
-min = [0, 60, 0]
-max = [15, 80, 15]
-```
-
-```rust
-fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
-    let uuid = self.api.player(player)?.uuid;
-    self.api.run_on_player(uuid, 20, 0)
-}
-```
-
-`tools/mc-bamboo-plugin-example/examples/spawn_guard` 包含第二个示例和清单。用 `cargo build --release -p mc-bamboo-plugin-example --example spawn_guard` 编译，将示例库和清单按本页开头的目录结构安装。示例保护主世界 X/Z 从 0 到 15、Y 从 -64 到 128 的闭区间。拒绝交互时提示玩家，玩家死亡时广播。`/spawn` 在传送实际到达 (8.5, 64, 8.5) 后提示玩家。
-
-示例 `warp` 演示 `/warp set <名字>`、`/warp go <名字>` 和插件自定义名字补全。它为主世界区块 (32, 0) 挂加载票，记录存盘通知，并在独占任务里统计一次全服。可用 `cargo build --release -p mc-bamboo-plugin-example --example warp` 编译，再按本页开头的布局安装。
-
-`activity` 示例在 MONITOR 优先级观察 38–46 号事件，记录物品、实体句柄、骑乘原因和最终取消状态。用 `cargo build --release -p mc-bamboo-plugin-example --example activity` 编译，清单在 `examples/activity/plugin.toml`。
-
-## 行为对照
-
-`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器，按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
-
-## 与初稿的偏离
-
-- `on_disable` 返回 `Status`。装载时另传带尺寸前缀的 `LoadInfo`，目录无法表示为 UTF-8 时跳过该插件。
-- 单岛关服超时而岛未归还时，跳过插件停用并保留现有存盘时限。混合模式按派工票据撤销新回调和上下文权限，已进入的原生回调自行返回。关服时还有回调未归还的插件保留资源，日志记下插件和回调，其余插件照常逆序停用。
-- 方块放置使用一处通用放置检查，在实际位置和拟放状态确定之后、首次方块写入之前。它覆盖脚手架延伸与双格植物的上格清理，方块层只接收调用方的检查函数。
-- 桶在最终作用格加独立的中性写入前检查，缺省走原有逻辑。
-- 容器事件约定为打开可取消、关闭只读。26.3 的 `handleContainerClose` 无条件执行 `doCloseContainer`，清理菜单并切回玩家背包。
-- 全局写的下一刻上限适用于按时交回的岛。慢岛与判死岛沿用现有的全局效果交回规则。
-
+## 计分板、显示与权限 API
 
 ### 计分板和队伍
 
@@ -325,3 +295,66 @@ C 入口 `boss_bar_write` 的进度 `value` 是浮点位模式，颜色和样式
 `Registrar::permission_provider` 登记唯一提供者。后到的登记返回 `REFUSED` 并记录告警。提供者接收玩家姓名、UUID、句柄与 OP 等级，回答每次玩家节点查询，包括未登记的节点。回调可以并发执行，宿主提供本次查询的资料。提供者返回错误会停用，并关闭已由它接管的查询。
 
 参数树用 `Registrar::command_tree_with_permissions` 随节点提供同样长度的权限名单。`None` 沿用该节点的 OP 等级。指定节点名时填写等级 0。宿主用同一权限策略过滤客户端命令树和补全，并在执行时检查从根到执行节点的权限。控制台及其它无在线玩家的来源按已登记的最低等级检查。
+
+## 网络与数据包 API
+
+### 登录前和服务器列表
+
+登录前事件 `PreLogin` 携带认证后的名字、UUID 和实际玩家地址。可调用 `event.deny_login(reason)` 返回文本原因。启用后从提交到工作池开始计时，2 秒内未完成或队列已满则告警、放行，原有封禁和白名单照常检查。
+
+服务器列表事件 `ServerListPing` 只影响本次请求。在 `event.server_list()?` 返回的副本上修改 `motd`、`online` 和 `sample`，用 `event.set_server_list(&value)?` 写回。连接等待监听器顺序执行，150 毫秒超时返回原缓存，取消会关闭状态连接。两个事件都不持有世界；观察优先级只能读取前面监听器的结果。
+
+### Play 插件消息
+
+在 `on_load` 里用 `Registrar::channel("namespace:path")` 声明收发通道，订阅 `PLUGIN_MESSAGE` 接收入站数据。加入世界时服务端通过 `minecraft:register` 公告通道。客户端的 register / unregister 以 NUL 分隔通道名，`player_channel` 查询该玩家最近一次公告的状态。服务端只跟踪已装插件声明的通道。
+
+回调在玩家所在岛分发。通过 `event.player` 和 `send_payload` 发回原始字节。通道必须由调用插件声明，目标玩家必须归当前上下文所有。代理的 Play 消息可以走同一接口，例如 `bungeecord:main`。公告状态供插件自行决定是否发送。品牌和两条登记通道由连接和服务端保留。
+
+26.3 自定义载荷在通道标识符后直接跟数据。入站上限 32767 字节，出站上限 1048576 字节，计入连接的既有收包速率限制。
+
+### 随插件安装的数据包
+
+每个成功装载的插件可提供一个 `datapack/pack.mcmeta`。仓库以 `plugin/<id>` 发现它，首次自动选择时排在世界包之后，同批插件包按 ID 排序。管理员可以使用现有的列表、禁用、启用和排序命令。启动和重载共用世界包的元数据校验、资源叠放和候选代加载流程。
+
+如果插件运行中停用，当前成功安装的数据代继续提供服务。下次重新发现时仓库移除该包，成功换代后函数等可重载资源随新选择生效。重启时先前启用而已消失的插件包记为缺失并从选中表移除。启动注册表沿用世界已有的冻结规则。
+
+## 示例
+
+`tools/mc-bamboo-plugin-example` 下的 `guard` 是可装载、也可在测试里静态登记的插件。示例配置保护主世界中的一个闭区间，`/guard mark` 在 20 刻后把指定方块放在发起人当时的脚下。
+
+```toml
+mark_block = "minecraft:gold_block"
+
+[box]
+dimension = "minecraft:overworld"
+min = [0, 60, 0]
+max = [15, 80, 15]
+```
+
+```rust
+fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
+    let uuid = self.api.player(player)?.uuid;
+    self.api.run_on_player(uuid, 20, 0)
+}
+```
+
+`tools/mc-bamboo-plugin-example/examples/spawn_guard` 包含第二个示例和清单。用 `cargo build --release -p mc-bamboo-plugin-example --example spawn_guard` 编译，将示例库和清单按本页开头的目录结构安装。示例保护主世界 X/Z 从 0 到 15、Y 从 -64 到 128 的闭区间。拒绝交互时提示玩家，玩家死亡时广播。`/spawn` 在传送实际到达 (8.5, 64, 8.5) 后提示玩家。
+
+示例 `warp` 演示 `/warp set <名字>`、`/warp go <名字>` 和插件自定义名字补全。它为主世界区块 (32, 0) 挂加载票，记录存盘通知，并在独占任务里统计一次全服。可用 `cargo build --release -p mc-bamboo-plugin-example --example warp` 编译，再按本页开头的布局安装。
+
+`activity` 示例在 MONITOR 优先级观察 38–46 号事件，记录物品、实体句柄、骑乘原因和最终取消状态。用 `cargo build --release -p mc-bamboo-plugin-example --example activity` 编译，清单在 `examples/activity/plugin.toml`。
+
+`presentation` 示例显示侧栏击杀数、Tab 页眉和 Boss 栏倒计时，`permissions` 示例是从配置读取节点的权限提供者，`network` 示例演示通道收发、登录名单、MOTD、异步任务和随插件数据包。三者的构建与安装见[插件作者入门教程](plugin-guide.md)。
+
+## 行为对照
+
+`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器，按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
+
+## 与初稿的偏离
+
+- `on_disable` 返回 `Status`。装载时另传带尺寸前缀的 `LoadInfo`，目录无法表示为 UTF-8 时跳过该插件。
+- 单岛关服超时而岛未归还时，跳过插件停用并保留现有存盘时限。混合模式按派工票据撤销新回调和上下文权限，已进入的原生回调自行返回。关服时还有回调未归还的插件保留资源，日志记下插件和回调，其余插件照常逆序停用。
+- 方块放置使用一处通用放置检查，在实际位置和拟放状态确定之后、首次方块写入之前。它覆盖脚手架延伸与双格植物的上格清理，方块层只接收调用方的检查函数。
+- 桶在最终作用格加独立的中性写入前检查，缺省走原有逻辑。
+- 容器事件约定为打开可取消、关闭只读。26.3 的 `handleContainerClose` 无条件执行 `doCloseContainer`，清理菜单并切回玩家背包。
+- 全局写的下一刻上限适用于按时交回的岛。慢岛与判死岛沿用现有的全局效果交回规则。

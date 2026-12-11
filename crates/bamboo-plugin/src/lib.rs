@@ -14,7 +14,7 @@ pub use boss_bar::{BossBar, BossBarEdit};
 pub use command::{
     ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
 };
-pub use context::{Api, Entries, Event, EventData};
+pub use context::{Api, Entries, Event, EventData, ServerList, StatusPlayer};
 pub use island_local::IslandLocal;
 pub use mc_bamboo_plugin_abi as abi;
 pub use persistent::{Compound, ItemCopy, PersistentKey, PersistentValue, Tag};
@@ -167,6 +167,11 @@ impl Registrar {
     /// 可保存到插件状态 / Access functions safe to keep in the plugin.
     pub fn api(&self) -> Api {
         self.api
+    }
+    /// 声明本插件收发的通道，入站监听登记 PLUGIN_MESSAGE。 / Declare a channel for sending and receiving.
+    pub fn channel(&self, name: &str) -> Result<(), Status> {
+        let register = self.api.0.register_channel.ok_or(Status::TOO_OLD)?;
+        context::result(unsafe { register(abi::Str::borrowed(name)) })
     }
     /// 登记普通监听器 / Register a mutable listener.
     pub fn event(

@@ -46,3 +46,7 @@ export function formatNanos(nanos: number) {
 /** 平均每次回调的耗时（总耗时是抽样估算的）；还没被调过时是「-」。 */
 export const averageCallback = (plugin: PluginView) =>
   plugin.callbackCalls === 0 ? "-" : formatNanos(plugin.callbackNanos / plugin.callbackCalls);
+
+/** 平均每个 run_async 任务的耗时；还没跑过时是「-」。 */
+export const averageAsync = (plugin: PluginView) =>
+  plugin.asyncCalls === 0 ? "-" : formatNanos(plugin.asyncNanos / plugin.asyncCalls);

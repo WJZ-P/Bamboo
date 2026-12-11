@@ -153,6 +153,20 @@ pub trait Context {
     /// 在当前监听器返回后提交或撤销聊天修改。 / Commit or discard chat edits after a listener returns.
     fn finish_chat_listener(&mut self, _: bool, _: &mut u16) {}
 
+    /// 发送给持有的玩家 / Send to an owned player.
+    fn send_payload(&mut self, _: Handle, _: &str, _: &[u8]) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 查询该玩家公告的通道 / Query the player's advertised channels.
+    fn player_channel(&mut self, _: Handle, _: &str) -> Result<bool, Status> {
+        Err(Status::NOT_OWNED)
+    }
+
+    /// 提交网络监听器的本次修改。 / Stage network listener edits.
+    fn network_reply(&mut self, _: &str) -> Status {
+        Status::NO_CONTEXT
+    }
+
     /// 提交插件票操作。 / Submit a plugin ticket change.
     fn chunk_ticket(&mut self, _: TicketChange) -> Status {
         Status::UNAVAILABLE
@@ -417,6 +431,8 @@ impl Context for () {}
 pub(super) mod items;
 
 struct Active<'a> {
+    hooks: &'a HookTable,
+    world: bool,
     context: RefCell<&'a mut dyn Context>,
     items: RefCell<items::ItemCopies>,
     lease: Option<&'a Lease>,
@@ -449,8 +465,11 @@ pub(super) fn assert_callback_thread() {
 
 // 指针只在同步调用内安装，恢复守卫覆盖提前返回和展开；外部无法拿到该指针。
 // Installed only for the synchronous call; the guard restores it even on unwind.
-fn active<R>(f: impl FnOnce(Option<&Active<'_>>) -> R) -> R {
+fn frame<R>(f: impl FnOnce(Option<&Active<'_>>) -> R) -> R {
     ACTIVE.with(|slot| f(unsafe { slot.get().as_ref() }))
+}
+fn active<R>(f: impl FnOnce(Option<&Active<'_>>) -> R) -> R {
+    frame(|s| f(s.filter(|s| s.world)))
 }
 struct Restore(*const Active<'static>);
 impl Drop for Restore {
@@ -460,11 +479,11 @@ impl Drop for Restore {
 }
 
 pub(super) fn current() -> Option<(String, &'static str)> {
-    active(|s| s.map(|s| (s.plugin.id.clone(), s.callback)))
+    frame(|s| s.map(|s| (s.plugin.id.clone(), s.callback)))
 }
 
 pub(super) fn with_logger(write: impl FnOnce(&Plugin) -> Status) -> Option<Status> {
-    active(|s| {
+    frame(|s| {
         s.map(|s| {
             if s.lease.is_some_and(Lease::revoked) {
                 return Status::NO_CONTEXT;
@@ -487,6 +506,22 @@ fn context(f: impl FnOnce(&mut dyn Context, usize) -> Status) -> Status {
         f(*ctx, s.index)
     })
 }
+pub(super) unsafe extern "C" fn network_reply(input: abi::Str) -> Status {
+    frame(|f| {
+        let Some(f) = f.filter(|f| !f.world && !f.lease.is_some_and(Lease::revoked)) else {
+            return Status::NO_CONTEXT;
+        };
+        if input.len > 98301 {
+            return Status::INVALID;
+        }
+        let Some(text) = (unsafe { input.as_str() }) else {
+            return Status::INVALID;
+        };
+        f.context
+            .try_borrow_mut()
+            .map_or(Status::NO_CONTEXT, |mut c| c.network_reply(text))
+    })
+}
 const COMMAND: usize = abi::EVENT_COUNT;
 const SUGGESTION: usize = COMMAND + 1;
 const TASK: usize = SUGGESTION + 1;
@@ -494,7 +529,8 @@ const RETIRED: usize = TASK + 1;
 const ENABLE: usize = RETIRED + 1;
 const DISABLE: usize = ENABLE + 1;
 const PERMISSION: usize = DISABLE + 1;
-pub(super) const CALLBACK_COUNT: usize = PERMISSION + 1;
+pub(super) const ASYNC: usize = PERMISSION + 1;
+pub(super) const CALLBACK_COUNT: usize = ASYNC + 1;
 const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
@@ -543,6 +579,10 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "ProjectileHit",
     "TargetChange",
     "EntityRide",
+    "ConsoleCommand",
+    "PreLogin",
+    "ServerListPing",
+    "PluginMessage",
     "command",
     "suggestion",
     "task",
@@ -550,6 +590,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "on_enable",
     "on_disable",
     "permission",
+    "async task",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
     p.slots
@@ -574,7 +615,7 @@ impl HookTable {
             name: abi::Str::borrowed(name),
             level,
         };
-        let Some(provider) = &self.provider else {
+        let Some(provider) = &self.frozen.provider else {
             return self
                 .permission_level(key)
                 .is_some_and(|level| subject.level >= level);
@@ -593,20 +634,21 @@ impl HookTable {
 
     /// 缺省的最低 OP 等级。 / The registered default OP level.
     pub fn permission_level(&self, key: &str) -> Option<u8> {
-        self.permissions.get(key).copied()
+        self.frozen.permissions.get(key).copied()
     }
 
     /// 是否需要为插件发布权限名单。 / Whether plugins need an online permission roster.
     pub fn has_permissions(&self) -> bool {
-        !self.permissions.is_empty()
-            || self.provider.is_some()
+        !self.frozen.permissions.is_empty()
+            || self.frozen.provider.is_some()
             || self
+                .frozen
                 .trees
                 .iter()
                 .any(|tree| tree.nodes.iter().any(|node| node.permission.is_some()))
     }
 
-    fn callback(
+    pub(super) fn callback(
         &self,
         index: usize,
         kind: usize,
@@ -615,7 +657,7 @@ impl HookTable {
         call: impl FnOnce() -> Status,
     ) -> Status {
         assert_callback_thread();
-        let plugin = &self.plugins[index];
+        let plugin = &self.frozen.plugins[index];
         if plugin.disabled() {
             return Status::NO_CONTEXT;
         }
@@ -639,7 +681,7 @@ impl HookTable {
         }
         let _count = Count(count);
         if lease.is_some_and(Lease::revoked)
-            || self.stopped.load(Ordering::SeqCst) && kind != DISABLE
+            || self.frozen.stopped.load(Ordering::SeqCst) && kind != DISABLE
         {
             return Status::NO_CONTEXT;
         }
@@ -651,6 +693,10 @@ impl HookTable {
         let sampled = slot.count();
         let timing = sampled || outer_timing;
         let frame = Active {
+            hooks: self,
+            world: kind != ASYNC
+                && kind != usize::from(abi::PRE_LOGIN)
+                && kind != usize::from(abi::SERVER_LIST_PING),
             context: RefCell::new(ctx),
             items: RefCell::default(),
             lease,
@@ -762,7 +808,7 @@ impl HookTable {
 
     /// 已登记的根命令 / Registered command roots.
     pub fn commands(&self) -> &[Command] {
-        &self.commands
+        &self.frozen.commands
     }
 
     /// 执行一条已解析命令 / Execute a registered command.
@@ -773,7 +819,7 @@ impl HookTable {
         args: &str,
         ctx: &mut dyn Context,
     ) -> Status {
-        let Some(cmd) = self.commands.get(index) else {
+        let Some(cmd) = self.frozen.commands.get(index) else {
             return Status::NOT_FOUND;
         };
         self.callback(cmd.plugin, COMMAND, ctx, None, || unsafe {
@@ -782,7 +828,7 @@ impl HookTable {
     }
     /// 冻结的参数命令树。 / Frozen parameter command trees.
     pub fn command_trees(&self) -> &[super::CommandTree] {
-        &self.trees
+        &self.frozen.trees
     }
 
     /// 执行一个参数节点。 / Execute a parameter command node.
@@ -794,7 +840,7 @@ impl HookTable {
         args: &[super::Argument],
         ctx: &mut dyn Context,
     ) -> Status {
-        let Some(tree) = self.trees.get(tree) else {
+        let Some(tree) = self.frozen.trees.get(tree) else {
             return Status::NOT_FOUND;
         };
         let Some(node) = tree.nodes.get(node) else {
@@ -816,16 +862,16 @@ impl HookTable {
         input: &super::SuggestionInput,
         values: &mut Vec<String>,
     ) {
-        let tree = &self.trees[tree];
+        let tree = &self.frozen.trees[tree];
         let node = &tree.nodes[node];
         let Some(call) = node.suggest else {
             return;
         };
-        let plugin = &self.plugins[tree.plugin];
+        let plugin = &self.frozen.plugins[tree.plugin];
         let slot = &plugin.slots[SUGGESTION];
         let count = &slot.active;
         count.fetch_add(1, Ordering::SeqCst);
-        if !self.stopped.load(Ordering::SeqCst) && !plugin.disabled() {
+        if !self.frozen.stopped.load(Ordering::SeqCst) && !plugin.disabled() {
             // 补全线程上没有外层回调，只看自己抽没抽中。
             // No outer callback on the suggestion worker; only this call's sample matters.
             let start = slot.count().then(std::time::Instant::now);
@@ -856,7 +902,7 @@ impl HookTable {
             task.task.call
         };
         if let Some(call) = call
-            && task.plugin < self.plugins.len()
+            && task.plugin < self.frozen.plugins.len()
         {
             self.callback(
                 task.plugin,
@@ -914,7 +960,7 @@ macro_rules! events {
         impl Event for abi::$name { const KIND:u16=abi::$kind; fn header(&mut self)-> &mut abi::EventHeader { &mut self.header } }
     )*}
 }
-events!(PlayerJoin:PLAYER_JOIN,PlayerQuit:PLAYER_QUIT,PlayerChat:PLAYER_CHAT,PlayerCommand:PLAYER_COMMAND,BlockBreak:BLOCK_BREAK,BlockPlace:BLOCK_PLACE,
+events!(PluginMessage:PLUGIN_MESSAGE,ConsoleCommand:CONSOLE_COMMAND,PlayerJoin:PLAYER_JOIN,PlayerQuit:PLAYER_QUIT,PlayerChat:PLAYER_CHAT,PlayerCommand:PLAYER_COMMAND,BlockBreak:BLOCK_BREAK,BlockPlace:BLOCK_PLACE,
 BucketFill:BUCKET_FILL,
 BucketEmpty:BUCKET_EMPTY,
 UseBlock:USE_BLOCK,
@@ -1047,19 +1093,93 @@ pub(super) unsafe extern "C" fn game_tick(o: *mut i64) -> Status {
     context(|c, _| unsafe { output(o, Ok(c.tick())) })
 }
 fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
-    context(|c, plugin| {
+    frame(|f| {
+        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+            return Status::NO_CONTEXT;
+        };
         if task.call.is_none() {
-            Status::INVALID
+            return Status::INVALID;
+        }
+        let pending = Scheduled {
+            plugin: f.index,
+            target,
+            delay: delay.max(1),
+            task,
+        };
+        if f.world {
+            context(|ctx, _| ctx.schedule(pending))
+        } else if matches!(target, Target::Global | Target::At(..) | Target::Player(_)) {
+            f.hooks.return_to_world(pending)
         } else {
-            c.schedule(Scheduled {
-                plugin,
-                target,
-                delay: delay.max(1),
-                task,
-            })
+            Status::NO_CONTEXT
         }
     })
 }
+
+fn channel_context(
+    channel: abi::Str,
+    work: impl FnOnce(&mut dyn Context, &str) -> Status,
+) -> Status {
+    active(|f| {
+        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+            return Status::NO_CONTEXT;
+        };
+        let Some(channel) = (unsafe { channel.as_str() }) else {
+            return Status::INVALID;
+        };
+        if !f.hooks.channel_owners(channel).contains(&f.index) {
+            return Status::NOT_OWNED;
+        }
+        context(|ctx, _| work(ctx, channel))
+    })
+}
+pub(super) unsafe extern "C" fn send_payload(
+    player: Handle,
+    channel: abi::Str,
+    data: abi::Bytes,
+) -> Status {
+    channel_context(channel, |ctx, channel| {
+        if data.len > mc_bamboo_protocol::packet::play::CLIENTBOUND_PAYLOAD_LIMIT {
+            return Status::INVALID;
+        }
+        let Some(bytes) = (unsafe { data.as_slice() }) else {
+            return Status::INVALID;
+        };
+        ctx.send_payload(player, channel, bytes)
+            .err()
+            .unwrap_or(Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn player_channel(
+    player: Handle,
+    channel: abi::Str,
+    out: *mut u8,
+) -> Status {
+    channel_context(channel, |ctx, channel| unsafe {
+        output(out, ctx.player_channel(player, channel).map(u8::from))
+    })
+}
+pub(super) extern "C" fn run_async(task: abi::Task) -> Status {
+    frame(|f| {
+        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+            return Status::NO_CONTEXT;
+        };
+        let Some(call) = task.call else {
+            return Status::INVALID;
+        };
+        let hooks = f.hooks.clone();
+        let index = f.index;
+        f.hooks
+            .submit_async(move || {
+                hooks.callback(index, ASYNC, &mut (), None, || unsafe {
+                    call(0, task.user)
+                });
+            })
+            .err()
+            .unwrap_or(Status::OK)
+    })
+}
+
 pub(super) extern "C" fn request_teleport(
     player: Handle,
     location: abi::Location,

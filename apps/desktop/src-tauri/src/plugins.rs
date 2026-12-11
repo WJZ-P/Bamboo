@@ -39,11 +39,19 @@ pub struct PluginView {
     detail: Option<String>,
     commands: Vec<String>,
     permissions: Vec<String>,
+    /// 登记的插件消息通道。 / Registered plugin message channels.
+    channels: Vec<String>,
+    /// 随插件的数据包 id。 / The bundled data pack id.
+    datapack: Option<String>,
     /// 回调累计耗时的估算（纳秒），见 [`PluginInfo::callback_nanos`]。
     /// Estimated cumulative callback time, see [`PluginInfo::callback_nanos`].
     callback_nanos: u64,
     /// 回调次数，精确值。 / Number of callbacks, exact.
     callback_calls: u64,
+    /// `run_async` 任务的耗时估算。 / Estimated `run_async` task time.
+    async_nanos: u64,
+    /// `run_async` 任务的次数。 / Number of `run_async` tasks.
+    async_calls: u64,
 }
 
 /// 插件页一次拿到的全部内容。 / Everything the plugin page reads at once.
@@ -122,8 +130,12 @@ impl From<PluginInfo> for PluginView {
             detail,
             commands: info.commands,
             permissions: info.permissions,
+            channels: info.channels,
+            datapack: info.datapack,
             callback_nanos: info.callback_nanos,
             callback_calls: info.callback_calls,
+            async_nanos: info.async_nanos,
+            async_calls: info.async_calls,
         }
     }
 }
@@ -169,8 +181,12 @@ mod tests {
             state,
             commands: vec!["demo".into()],
             permissions: vec!["demo.use".into()],
+            channels: vec!["demo:sync".into()],
+            datapack: Some("plugin/demo".into()),
             callback_nanos: 1_500,
             callback_calls: 3,
+            async_nanos: 64_000,
+            async_calls: 2,
         }
     }
 
@@ -194,6 +210,10 @@ mod tests {
         assert_eq!(view["source"]["kind"], "archive");
         assert_eq!(view["source"]["target"], "x86_64-unknown-linux-gnu");
         assert_eq!(view["callbackNanos"], 1_500);
+        assert_eq!(view["channels"][0], "demo:sync");
+        assert_eq!(view["datapack"], "plugin/demo");
+        assert_eq!(view["asyncNanos"], 64_000);
+        assert_eq!(view["asyncCalls"], 2);
 
         let view = serde_json::to_value(PluginView::from(info(
             PluginState::Disabled {

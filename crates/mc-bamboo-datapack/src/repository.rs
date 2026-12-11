@@ -38,6 +38,8 @@ pub const ENABLED_FEATURES: &[&str] = &["minecraft:vanilla"];
 pub enum PackSource {
     BuiltIn,
     World,
+    /// 服务端插件附带的包。 / A pack supplied by a server plugin.
+    Plugin,
 }
 
 impl PackSource {
@@ -48,6 +50,7 @@ impl PackSource {
         match self {
             Self::BuiltIn => "pack.source.builtin",
             Self::World => "pack.source.world",
+            Self::Plugin => "pack.source.server",
         }
     }
 }
@@ -166,6 +169,7 @@ pub struct Repository {
     ///
     /// The world's `datapacks` directory; `None` means no disk (tests, unsaved worlds).
     folder: Option<PathBuf>,
+    plugin_folders: Vec<(String, PathBuf)>,
     available: BTreeMap<String, Pack>,
     selected: Vec<String>,
     created: Vec<Pack>,
@@ -176,11 +180,17 @@ impl Repository {
     pub fn new(folder: Option<PathBuf>) -> Self {
         Self {
             folder,
+            plugin_folders: Vec::new(),
             available: BTreeMap::from([(VANILLA.to_owned(), Pack::vanilla())]),
             selected: Vec::new(),
             created: Vec::new(),
             listed_creations: 0,
         }
+    }
+
+    /// 替换下一次发现要读取的插件目录。 / Replace plugin directories used by the next scan.
+    pub fn set_plugin_folders(&mut self, folders: Vec<(String, PathBuf)>) {
+        self.plugin_folders = folders;
     }
 
     /// 在本世界写入新包，等待下次发现时加入仓库。
@@ -247,6 +257,21 @@ impl Repository {
         {
             sources.folder_error = Some(format!("{}: {error}", folder.display()));
         }
+        for (name, path) in &self.plugin_folders {
+            let files = match Directory::existing_folder(path) {
+                Ok(dir) => Ok(Some(PackFiles::Directory(Arc::new(dir)))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => Err(e),
+            };
+            discover_pack(
+                format!("plugin/{name}"),
+                name,
+                PackSource::Plugin,
+                files,
+                &mut available,
+                &mut sources,
+            );
+        }
         self.created.clear();
         self.listed_creations = 0;
         self.available = available;
@@ -280,7 +305,7 @@ impl Repository {
             if !chosen {
                 if pack.features_enabled() {
                     info!("Found new data pack {}, loading it automatically", pack.id);
-                    selected.push(pack.id.clone());
+                    self.add_discovered(&mut selected, pack);
                 } else {
                     info!(
                         "Found new data pack {}, but can't load it due to missing features {}",
@@ -314,12 +339,23 @@ impl Repository {
     pub fn discover_new(&mut self, disabled: &[String]) -> (Vec<String>, Sources) {
         let sources = self.reload();
         let mut selected = self.selected.clone();
-        for id in self.available.keys() {
-            if !disabled.contains(id) && !selected.contains(id) {
-                selected.push(id.clone());
+        for pack in self.available.values() {
+            if !disabled.contains(&pack.id) && !selected.contains(&pack.id) {
+                self.add_discovered(&mut selected, pack);
             }
         }
         (selected, sources)
+    }
+
+    fn add_discovered(&self, selected: &mut Vec<String>, pack: &Pack) {
+        if pack.source == PackSource::World
+            && !self.plugin_folders.is_empty()
+            && let Some(i) = selected.iter().position(|id| id.starts_with("plugin/"))
+        {
+            selected.insert(i, pack.id.clone());
+        } else {
+            selected.push(pack.id.clone());
+        }
     }
 
     /// 官方 `PackRepository.setSelected`：只留下可用的。
@@ -383,7 +419,7 @@ impl Repository {
     pub fn default_position(&self, pack: &Pack, selected: &[String]) -> usize {
         match pack.source {
             PackSource::BuiltIn => 0,
-            PackSource::World => selected.len(),
+            PackSource::World | PackSource::Plugin => selected.len(),
         }
     }
 
@@ -422,58 +458,75 @@ fn discover(
         let Some(name) = name.to_str() else { continue };
         let kind = entry.file_type()?;
         let id = format!("file/{name}");
-        let discovered = (|| {
-            let files = if kind.is_dir() {
-                PackFiles::Directory(Arc::new(root.child(name)?))
-            } else if kind.is_file() && name.ends_with(".zip") {
-                PackFiles::Archive(Arc::new(Archive::open(root.file(name)?)?))
-            } else {
-                return Ok(None);
-            };
-            let metadata = match &files {
-                PackFiles::Archive(zip) => {
-                    if zip
-                        .entries()
-                        .binary_search_by(|key| key.as_str().cmp(meta::FILE_NAME))
-                        .is_err()
-                    {
-                        return Ok(None);
-                    }
-                    zip.read(meta::FILE_NAME)
-                }
-                PackFiles::Directory(dir) => match dir.0.symlink_metadata(meta::FILE_NAME) {
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-                    Ok(meta) if !meta.is_file() => return Ok(None),
-                    Err(err) => return Err(err),
-                    Ok(_) => dir.read(meta::FILE_NAME),
-                },
-            }
-            .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", meta::FILE_NAME)))?;
-            let meta = meta::parse(&String::from_utf8_lossy(&metadata), &id)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, meta::FILE_NAME))?;
-            Ok(Some((files, meta)))
-        })();
-        match discovered {
-            Ok(Some((files, meta))) => {
-                sources.files.insert(id.clone(), files);
-                available.insert(
-                    id.clone(),
-                    Pack {
-                        id,
-                        title: name.to_owned(),
-                        source: PackSource::World,
-                        meta,
-                    },
-                );
-            }
-            Ok(None) => info!("Found non-pack entry '{}', ignoring", name),
-            Err(error) => {
-                warn!("Failed to discover pack {id}: {error}");
-                sources.errors.insert(id, error.to_string());
-            }
-        }
+        let files = if kind.is_dir() {
+            root.child(name)
+                .map(|d| Some(PackFiles::Directory(Arc::new(d))))
+        } else if kind.is_file() && name.ends_with(".zip") {
+            root.file(name)
+                .and_then(Archive::open)
+                .map(|a| Some(PackFiles::Archive(Arc::new(a))))
+        } else {
+            Ok(None)
+        };
+        discover_pack(id, name, PackSource::World, files, available, sources);
     }
     Ok(())
+}
+
+fn discover_pack(
+    id: String,
+    name: &str,
+    source: PackSource,
+    files: io::Result<Option<PackFiles>>,
+    available: &mut BTreeMap<String, Pack>,
+    sources: &mut Sources,
+) {
+    let discovered = files.and_then(|files| {
+        let Some(files) = files else {
+            return Ok(None);
+        };
+        let metadata = match &files {
+            PackFiles::Archive(zip) => {
+                if zip
+                    .entries()
+                    .binary_search_by(|key| key.as_str().cmp(meta::FILE_NAME))
+                    .is_err()
+                {
+                    return Ok(None);
+                }
+                zip.read(meta::FILE_NAME)
+            }
+            PackFiles::Directory(dir) => match dir.0.symlink_metadata(meta::FILE_NAME) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Ok(meta) if !meta.is_file() => return Ok(None),
+                Err(err) => return Err(err),
+                Ok(_) => dir.read(meta::FILE_NAME),
+            },
+        }
+        .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", meta::FILE_NAME)))?;
+        let meta = meta::parse(&String::from_utf8_lossy(&metadata), &id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, meta::FILE_NAME))?;
+        Ok(Some((files, meta)))
+    });
+    match discovered {
+        Ok(Some((files, meta))) => {
+            sources.files.insert(id.clone(), files);
+            available.insert(
+                id.clone(),
+                Pack {
+                    id,
+                    title: name.to_owned(),
+                    source,
+                    meta,
+                },
+            );
+        }
+        Ok(None) => info!("Found non-pack entry '{}', ignoring", name),
+        Err(error) => {
+            warn!("Failed to discover pack {id}: {error}");
+            sources.errors.insert(id, error.to_string());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -533,6 +586,31 @@ pub(crate) mod tests {
         let (config, _) = repository.configure(&PackConfig::default());
         assert_eq!(config.enabled, ids(&["vanilla", "file/a", "file/b"]));
         assert!(config.disabled.is_empty());
+    }
+
+    #[test]
+    fn plugin_sources_follow_world_packs_and_respect_disable_and_removal() {
+        let world = Scratch::new("plugin-world");
+        let plugin = Scratch::new("plugin-source");
+        world.pack("a");
+        plugin.pack("datapack");
+        let mut repo = Repository::new(Some(world.0.clone()));
+        repo.set_plugin_folders(vec![("demo".into(), plugin.0.join("datapack"))]);
+        let (config, _) = repo.configure(&PackConfig::default());
+        assert_eq!(config.enabled, ids(&["vanilla", "file/a", "plugin/demo"]));
+        assert_eq!(repo.pack("plugin/demo").unwrap().source, PackSource::Plugin);
+        world.pack("b");
+        assert_eq!(
+            repo.discover_new(&[]).0,
+            ids(&["vanilla", "file/a", "file/b", "plugin/demo"])
+        );
+        repo.set_selected(&ids(&["file/a", "vanilla"]));
+        let (disabled, _) = repo.configure(&repo.config());
+        assert!(disabled.disabled.contains(&"plugin/demo".into()));
+        repo.set_plugin_folders(Vec::new());
+        let (removed, _) = repo.configure(&config);
+        assert!(!removed.enabled.contains(&"plugin/demo".into()));
+        assert!(repo.pack("plugin/demo").is_none());
     }
 
     #[test]

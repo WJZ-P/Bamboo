@@ -34,6 +34,9 @@ pub(crate) struct Candidate {
     pub dir: PathBuf,
     pub library: PathBuf,
     pub source: PluginSource,
+    pub extracted_pack: Option<std::sync::Arc<tempfile::TempDir>>,
+    /// 包里带 `datapack/`。 / The package bundles a `datapack/`.
+    pub has_pack: bool,
 }
 
 /// 发现阶段跳过的包。 / A package skipped during discovery.
@@ -165,9 +168,13 @@ fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candid
         return Err(refuse(SkipReason::Manifest, detail, manifest));
     }
     let name = libloading::library_filename(&manifest.id);
-    let library = match source {
-        Source::Directory(_) => dir.join("lib").join(crate::TARGET).join(name),
-        Source::Archive(_, archive) if scan => {
+    let (library, extracted_pack, has_pack) = match source {
+        Source::Directory(_) => (
+            dir.join("lib").join(crate::TARGET).join(name),
+            None,
+            dir.join("datapack").is_dir(),
+        ),
+        Source::Archive(_, mut archive) if scan => {
             if !archive.has_library(&name) {
                 let detail = format!("missing library for {}", crate::TARGET);
                 return Err(refuse(SkipReason::MissingLibrary, detail, manifest));
@@ -177,17 +184,20 @@ fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candid
                 dir,
                 library: path,
                 source: report,
+                extracted_pack: None,
+                has_pack: archive.has_datapack(),
             });
         }
         Source::Archive(_, archive) => {
-            let library = match archive.install(&path, &name) {
-                Ok(library) => library,
+            let (library, pack) = match archive.install(&path, &name) {
+                Ok(installed) => installed,
                 Err(e) => return Err(refuse(archive_reason(&e), e, manifest)),
             };
             if let Err(e) = fs::create_dir_all(&dir) {
                 return Err(refuse(SkipReason::LoadFailed, e.to_string(), manifest));
             }
-            library
+            let has_pack = pack.is_some();
+            (library, pack.map(std::sync::Arc::new), has_pack)
         }
     };
     if !library.is_file() {
@@ -203,6 +213,8 @@ fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candid
         dir,
         library,
         source: report,
+        extracted_pack,
+        has_pack,
     })
 }
 

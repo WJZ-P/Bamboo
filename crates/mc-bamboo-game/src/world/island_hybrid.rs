@@ -530,6 +530,11 @@ impl World {
                     }
                     _ => unreachable!(),
                 };
+                if source == crate::command::console::SOURCE
+                    && crate::plugin::world_events::console_command(&mut self.master.global, &line)
+                {
+                    return Ok(());
+                }
                 let borrow =
                     crate::command::borrow::plan_borrow(&self.islands, HOME_REGION, source, &line);
                 if self.plugins.is_some() {

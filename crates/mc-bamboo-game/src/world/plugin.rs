@@ -163,6 +163,13 @@ impl World {
         let now = self.master.global.time().0.saturating_add(i64::from(
             self.master.global.tick_rate.snapshot.runs_normally,
         ));
+        if let Some(session) = &self.plugins {
+            let tick = self.master.global.time().0;
+            let timers = &mut self.master.global.plugin_timers;
+            session.hooks.drain_async_tasks(|task| {
+                timers.insert(tick.saturating_add(i64::from(task.delay)), task)
+            });
+        }
         let timers = &mut self.master.global.plugin_timers.queue;
         if timers
             .first_key_value()
@@ -453,6 +460,9 @@ impl World {
 }
 
 #[cfg(test)]
+#[path = "plugin/network_tests.rs"]
+mod network_tests;
+#[cfg(test)]
 #[path = "plugin/phase3_tests.rs"]
 mod phase3_tests;
 
@@ -483,3 +493,11 @@ mod permission_tests;
 #[cfg(test)]
 #[path = "plugin/dev_restart_tests.rs"]
 mod dev_restart_tests;
+
+#[cfg(test)]
+#[path = "plugin/console_tests.rs"]
+mod console_tests;
+
+#[cfg(test)]
+#[path = "plugin/combined_tests.rs"]
+mod combined_tests;

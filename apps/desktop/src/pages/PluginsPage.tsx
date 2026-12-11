@@ -4,7 +4,7 @@ import styled, { css } from "styled-components";
 import { devRestart, listPlugins, openPluginsDir, type PluginView, type PluginsView } from "../api/bamboo";
 import { Item } from "../art/Pix";
 import { Button, Panel, PanelHeader } from "../components/ui";
-import { averageCallback, formatNanos, isTroubled, SKIP_REASONS, STATE_LABELS, stateSummary } from "../lib/plugins";
+import { averageAsync, averageCallback, formatNanos, isTroubled, SKIP_REASONS, STATE_LABELS, stateSummary } from "../lib/plugins";
 import { useServer } from "../state/ServerContext";
 import { errorText, toastStore } from "../state/toastStore";
 import { enter, focusRing, textShadow, wellSurface } from "../theme/mixins";
@@ -263,6 +263,12 @@ function PluginDetail({ plugin, running }: { plugin: PluginView; running: boolea
           <br />
           <Path>{plugin.source.path}</Path>
         </dd>
+        {plugin.state !== "skipped" && (
+          <>
+            <dt>数据包</dt>
+            <dd>{plugin.datapack ? <Path>{plugin.datapack}</Path> : <Faint>没有随附数据包</Faint>}</dd>
+          </>
+        )}
         {plugin.state !== "ready" && plugin.state !== "skipped" && (
           <>
             <dt>命令</dt>
@@ -273,15 +279,32 @@ function PluginDetail({ plugin, running }: { plugin: PluginView; running: boolea
             <dd>
               <Taglist items={plugin.permissions} empty="没有登记权限节点" />
             </dd>
+            <dt>消息通道</dt>
+            <dd>
+              <Taglist items={plugin.channels} empty="没有登记通道" />
+            </dd>
             <dt>回调耗时</dt>
             <dd title="每种回调每 32 次计一次时，按抽到的乘 32 估算；次数是精确的">
               约 {formatNanos(plugin.callbackNanos)}（抽样估算），{plugin.callbackCalls} 次，平均约{" "}
               {averageCallback(plugin)}
             </dd>
+            <dt>异步任务</dt>
+            <dd title="run_async 提交的任务，在插件工作线程上跑，不占世界线程；耗时同样抽样估算">
+              {plugin.asyncCalls === 0 ? (
+                <Faint>没有跑过</Faint>
+              ) : (
+                <>
+                  约 {formatNanos(plugin.asyncNanos)}（抽样估算），{plugin.asyncCalls} 次，平均约{" "}
+                  {averageAsync(plugin)}
+                </>
+              )}
+            </dd>
           </>
         )}
       </Fields>
-      {!running && plugin.state === "ready" && <Faint>服务器启动时会装载它；命令、权限和回调耗时到时候才有。</Faint>}
+      {!running && plugin.state === "ready" && (
+        <Faint>服务器启动时会装载它；命令、权限、通道和耗时到时候才有。</Faint>
+      )}
     </Detail>
   );
 }

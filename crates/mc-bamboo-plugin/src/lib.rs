@@ -1,13 +1,17 @@
 //! 插件的发现、装载和生命周期。 / Native plugin discovery and lifecycle.
+mod channels;
 mod command;
+mod executor;
 mod logging;
 mod manifest;
+mod network;
 mod noop;
 mod report;
 mod runtime;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
 pub use noop::{
-    air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, spawn_veto_noop,
+    air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
+    spawn_veto_noop,
 };
 pub use report::{PluginInfo, PluginSource, PluginState, Report, SkipReason};
 mod dev;
@@ -51,6 +55,8 @@ pub struct Registration {
 
 /// 成功完成装载的插件。 / A plugin that completed load.
 pub struct Plugin {
+    pack_folder: std::path::PathBuf,
+    extracted_pack: Option<Arc<tempfile::TempDir>>,
     id: String,
     disabled: AtomicBool,
     /// 第一次出错的回调和状态码，只在出错时分配。 / First failure, allocated only on error.
@@ -95,6 +101,22 @@ impl Slot {
     fn sample(&self, nanos: u64) {
         self.sampled.fetch_add(nanos, Ordering::Relaxed);
     }
+
+    fn timing(&self) -> (u64, u64) {
+        (
+            self.sampled
+                .load(Ordering::Relaxed)
+                .saturating_mul(TIMING_SAMPLE),
+            self.calls.load(Ordering::Relaxed),
+        )
+    }
+}
+
+fn add((nanos, calls): (u64, u64), (more_nanos, more_calls): (u64, u64)) -> (u64, u64) {
+    (
+        nanos.saturating_add(more_nanos),
+        calls.saturating_add(more_calls),
+    )
 }
 
 impl Plugin {
@@ -117,23 +139,32 @@ impl Plugin {
         self.failure.get().cloned()
     }
 
-    /// 回调累计耗时的估算（纳秒，不含嵌套进别的插件的部分）和精确的次数。每种回调每
-    /// [`TIMING_SAMPLE`] 次计一次时，耗时按抽到的乘 [`TIMING_SAMPLE`] 估算。
+    /// 回调累计耗时的估算（纳秒，不含嵌套进别的插件的部分）和精确的次数，不含
+    /// `run_async` 任务（见 [`Self::async_timing`]）。每种回调每 [`TIMING_SAMPLE`] 次计一次
+    /// 时，耗时按抽到的乘 [`TIMING_SAMPLE`] 估算。
     ///
-    /// Estimated cumulative exclusive callback nanoseconds and the exact call count. One
-    /// callback of each kind in [`TIMING_SAMPLE`] is timed; the time is the sampled sum
-    /// times [`TIMING_SAMPLE`].
+    /// Estimated cumulative exclusive callback nanoseconds and the exact call count,
+    /// excluding `run_async` tasks (see [`Self::async_timing`]). One callback of each kind
+    /// in [`TIMING_SAMPLE`] is timed; the time is the sampled sum times [`TIMING_SAMPLE`].
     pub fn timing(&self) -> (u64, u64) {
-        self.slots.iter().fold((0, 0), |(nanos, calls), slot| {
-            (
-                nanos.saturating_add(
-                    slot.sampled
-                        .load(Ordering::Relaxed)
-                        .saturating_mul(TIMING_SAMPLE),
-                ),
-                calls.saturating_add(slot.calls.load(Ordering::Relaxed)),
-            )
-        })
+        self.slots
+            .iter()
+            .enumerate()
+            .filter(|&(kind, _)| kind != runtime::ASYNC)
+            .fold((0, 0), |total, (_, slot)| add(total, slot.timing()))
+    }
+
+    /// `run_async` 任务的耗时估算和精确次数，抽样同 [`Self::timing`]。
+    /// Estimated time and exact count of `run_async` tasks, sampled as in [`Self::timing`].
+    pub fn async_timing(&self) -> (u64, u64) {
+        self.slots[runtime::ASYNC].timing()
+    }
+
+    /// 当前插件随附的数据包目录。 / Directory containing this plugin's bundled data pack.
+    pub fn datapack(&self) -> &Path {
+        self.extracted_pack
+            .as_ref()
+            .map_or(&self.pack_folder, |dir| dir.path())
     }
 
     fn result(&self, callback: &str, status: abi::Status) {
@@ -153,6 +184,7 @@ impl Plugin {
 }
 
 struct Frame {
+    channels: Vec<String>,
     plugin: Arc<Plugin>,
     index: usize,
     callback: &'static str,
@@ -280,6 +312,10 @@ static HOST: abi::HostTable = abi::HostTable {
     find_block: Some(runtime::find_block),
     block_name: Some(runtime::block_name),
     game_tick: Some(runtime::game_tick),
+    register_channel: Some(channels::register),
+    player_channel: Some(runtime::player_channel),
+    send_payload: Some(runtime::send_payload),
+    run_async: Some(runtime::run_async),
     run_global: Some(runtime::run_global),
     run_at: Some(runtime::run_at),
     run_on_player: Some(runtime::run_on_player),
@@ -365,6 +401,7 @@ static HOST: abi::HostTable = abi::HostTable {
 /// Load-time builder shared by dynamic discovery and in-process tests.
 #[derive(Default)]
 pub struct Loader {
+    channels: channels::Channels,
     plugins: Vec<Arc<Plugin>>,
     listeners: Vec<Registration>,
     commands: Vec<Command>,
@@ -395,10 +432,11 @@ impl From<&str> for Refusal {
     }
 }
 
-/// 一个插件登记的命令和权限名，给状态快照。 / Names one plugin registered, for snapshots.
+/// 一个插件登记的命令、权限和通道名，给状态快照。 / Names one plugin registered, for snapshots.
 struct Registered {
     commands: Vec<String>,
     permissions: Vec<String>,
+    channels: Vec<String>,
 }
 
 impl Loader {
@@ -423,16 +461,17 @@ impl Loader {
         dir: &Path,
         ptr: *const abi::PluginDescriptor,
     ) -> Result<(), String> {
-        unsafe { self.register_inner(id, dir, ptr) }
+        unsafe { self.register_package(id, dir, ptr, None) }
             .map(drop)
             .map_err(|refusal| refusal.message)
     }
 
-    unsafe fn register_inner(
+    unsafe fn register_package(
         &mut self,
         id: &str,
         dir: &Path,
         ptr: *const abi::PluginDescriptor,
+        extracted_pack: Option<Arc<tempfile::TempDir>>,
     ) -> Result<Registered, Refusal> {
         if !manifest::valid_id(id) || self.plugins.iter().any(|p| p.id == id) {
             return Err(format!("invalid or duplicate plugin id: {id}").into());
@@ -461,6 +500,8 @@ impl Loader {
         let disable = unsafe { (*ptr).on_disable }.ok_or("missing on_disable")?;
         let plugin = Arc::new(Plugin {
             id: id.to_owned(),
+            pack_folder: Path::new(dir).join("datapack"),
+            extracted_pack,
             logs: logging::LogSites::for_id(id),
             disabled: AtomicBool::new(false),
             failure: OnceLock::new(),
@@ -475,6 +516,7 @@ impl Loader {
             plugin_dir: abi::Str::borrowed(dir),
         };
         let frame = Frame {
+            channels: Vec::new(),
             plugin,
             index: self.plugins.len(),
             callback: "on_load",
@@ -497,7 +539,9 @@ impl Loader {
                 .chain(frame.trees.iter().map(|t| t.nodes[0].name.clone()))
                 .collect(),
             permissions: frame.permissions.keys().cloned().collect(),
+            channels: frame.channels.clone(),
         };
+        self.channels.install(frame.index, frame.channels);
         for (node, level) in frame.permissions {
             match self.permissions.entry(node) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
@@ -534,7 +578,14 @@ impl Loader {
         );
         let entry =
             unsafe { lib.get::<abi::EntryFn>(b"bamboo_plugin_v1\0") }.map_err(|e| e.to_string())?;
-        unsafe { self.register_inner(&candidate.manifest.id, &candidate.dir, entry()) }
+        unsafe {
+            self.register_package(
+                &candidate.manifest.id,
+                &candidate.dir,
+                entry(),
+                candidate.extracted_pack.clone(),
+            )
+        }
     }
 
     /// 结束登记；没有成功装载的插件时不分配表。 / Finish registration, allocating no empty table.
@@ -551,19 +602,27 @@ impl Loader {
         let hook_mask = self
             .listeners
             .iter()
-            .fold(0, |mask, listener| mask | (1u64 << listener.kind));
+            .fold(self.channels.mask(), |mask, listener| {
+                mask | (1u64 << listener.kind)
+            });
         Some(HookTable {
-            offsets,
-            hook_mask,
-            plugins: self.plugins.into_boxed_slice(),
-            listeners: self.listeners.into_boxed_slice(),
-            commands: self.commands.into_boxed_slice(),
-            trees: self.trees.into_boxed_slice(),
-            permissions: self.permissions,
-            provider: self.provider,
-            enabled: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-            directory: self.directory,
+            frozen: Arc::new(Frozen {
+                channels: self.channels,
+                executor: Default::default(),
+                offsets,
+                hook_mask,
+                plugins: self.plugins.into_boxed_slice(),
+                listeners: self.listeners.into_boxed_slice(),
+                commands: self.commands.into_boxed_slice(),
+                trees: self.trees.into_boxed_slice(),
+                permissions: self.permissions,
+                provider: self.provider,
+                enabled: AtomicBool::new(false),
+                stopped: AtomicBool::new(false),
+                ready: AtomicBool::new(false),
+                directory: self.directory,
+            }),
+            parity: false,
             #[cfg(feature = "test-observer")]
             observer: None,
         })
@@ -622,7 +681,8 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
             id,
             candidate.source.clone(),
             PluginState::Enabled,
-        );
+        )
+        .with_pack(candidate.has_pack);
         let loaded = if let Some(dep) = candidate
             .manifest
             .dependencies
@@ -658,10 +718,13 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
                 info.abi = format!("{}.{}", abi::ABI_MAJOR, plugin.abi_minor);
                 info.commands = registered.commands;
                 info.permissions = registered.permissions;
+                info.channels = registered.channels;
                 carried.consumed(id);
                 Some(Arc::clone(plugin))
             }
             Err((reason, detail)) => {
+                // 没装上的插件不提供数据包。 / A plugin that did not load provides no pack.
+                info.datapack = None;
                 info.state = PluginState::Skipped { reason, detail };
                 None
             }
@@ -702,6 +765,7 @@ pub fn scan(directory: &Path) -> Vec<PluginInfo> {
                 c.source,
                 PluginState::Ready,
             )
+            .with_pack(c.has_pack)
         })
         .collect();
     let mut rest: Vec<_> = skipped.iter().map(manifest::Skipped::info).collect();
@@ -711,7 +775,17 @@ pub fn scan(directory: &Path) -> Vec<PluginInfo> {
 }
 
 /// 成功装载的插件与不可变监听登记。 / Loaded plugins and immutable registrations.
+#[derive(Clone)]
 pub struct HookTable {
+    frozen: Arc<Frozen>,
+    parity: bool,
+    #[cfg(feature = "test-observer")]
+    observer: Option<Arc<EventObserver>>,
+}
+
+struct Frozen {
+    channels: channels::Channels,
+    executor: executor::Executor,
     offsets: [usize; abi::EVENT_COUNT + 1],
     hook_mask: u64,
     plugins: Box<[Arc<Plugin>]>,
@@ -722,43 +796,52 @@ pub struct HookTable {
     provider: Option<permissions::Provider>,
     enabled: AtomicBool,
     stopped: AtomicBool,
+    ready: AtomicBool,
     /// 动态发现时的 `plugins/` 目录；静态登记没有。 / `plugins/` of a dynamic discovery.
     directory: Option<PathBuf>,
-    #[cfg(feature = "test-observer")]
-    observer: Option<Box<EventObserver>>,
 }
 
 #[cfg(feature = "test-observer")]
 type EventObserver = dyn Fn(u16, bool) + Send + Sync;
 
 impl HookTable {
+    /// 所有启用回调均已返回。 / All enable callbacks have returned.
+    pub fn ready(&self) -> bool {
+        self.frozen.ready.load(Ordering::Acquire)
+    }
+
+    /// 对拍表不发布命令。 / Parity tables do not publish commands.
+    pub fn parity(&self) -> bool {
+        self.parity
+    }
+
     /// 观察测试世界已经分发完的事件。 / Observe events after dispatch in test worlds.
     #[cfg(feature = "test-observer")]
     pub fn observe_events(&mut self, observer: impl Fn(u16, bool) + Send + Sync + 'static) {
-        self.observer = Some(Box::new(observer));
+        self.observer = Some(Arc::new(observer));
     }
 
     /// 成功装载的插件，按装载序排列。 / Plugins in load order.
     pub fn plugins(&self) -> &[Arc<Plugin>] {
-        &self.plugins
+        &self.frozen.plugins
     }
     /// 依次按种类、优先级、装载序、登记序排列。 / Kind, priority, load order, then registration order.
     pub fn listeners(&self) -> &[Registration] {
-        &self.listeners
+        &self.frozen.listeners
     }
 
     /// 至少有一个已登记监听器的事件位，在建岛时复制。
     /// Bits for events with registered listeners, copied when creating a region.
     pub fn hook_mask(&self) -> u64 {
-        self.hook_mask
+        self.frozen.hook_mask
     }
 
     /// 指定事件的有序监听器；未知种类返回空切片。
     /// Ordered listeners of one event, or an empty slice for an unknown kind.
     pub fn listeners_for(&self, kind: u16) -> &[Registration] {
         let index = usize::from(kind);
-        match self.offsets.get(index..index + 2) {
-            Some([start, end]) => &self.listeners[*start..*end],
+        match self.frozen.offsets.get(index..index + 2) {
+            Some([start, end]) => &self.frozen.listeners[*start..*end],
             _ => &[],
         }
     }
@@ -770,12 +853,13 @@ impl HookTable {
 
     /// 使用已打开世界的主控上下文。 / Enable with the opened world's master context.
     pub fn enable_with(&self, ctx: &mut dyn Context) {
-        if self.enabled.swap(true, Ordering::AcqRel) {
+        if self.frozen.enabled.swap(true, Ordering::AcqRel) {
             return;
         }
-        for (i, p) in self.plugins.iter().enumerate() {
+        for (i, p) in self.frozen.plugins.iter().enumerate() {
             self.lifecycle_context(i, true, ctx, p.enable);
         }
+        self.frozen.ready.store(true, Ordering::Release);
     }
     /// 停用已启用的插件。 / Disable enabled plugins.
     pub fn disable(&self) {
@@ -785,10 +869,13 @@ impl HookTable {
     /// 在最终存盘前逆序停用；仍在原生回调中的插件保持常驻。
     /// Disable in reverse before saving, retaining plugins still executing native code.
     pub fn disable_with(&self, ctx: &mut dyn Context) {
-        if !self.enabled.load(Ordering::Acquire) || self.stopped.swap(true, Ordering::SeqCst) {
+        if !self.frozen.enabled.load(Ordering::Acquire)
+            || self.frozen.stopped.swap(true, Ordering::SeqCst)
+        {
             return;
         }
-        for (i, p) in self.plugins.iter().enumerate().rev() {
+        self.stop_async();
+        for (i, p) in self.frozen.plugins.iter().enumerate().rev() {
             if let Some(callback) = runtime::busy(p) {
                 tracing::warn!(
                     plugin = p.id(),

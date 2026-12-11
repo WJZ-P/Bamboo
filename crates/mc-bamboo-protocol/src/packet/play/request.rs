@@ -69,6 +69,11 @@ pub const MODEL_PART_HAT: u8 = 0x40;
 /// 不解码的包内容是什么都不算错误，调用方直接丢弃。
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayRequest {
+    /// 转发给岛的自定义通道和原始字节。 / A custom channel and raw bytes forwarded to an island.
+    CustomPayload {
+        channel: String,
+        data: Vec<u8>,
+    },
     /// 对 [`KeepAlive`](super::KeepAlive) 的回应。
     KeepAlive(i64),
     /// 要求用 [`PongResponse`](super::PongResponse) 原样返回这个时间。
@@ -439,8 +444,25 @@ impl PlayRequest {
 
     /// 解码一帧的负载，负载以数据包 ID 开头。
     pub fn decode(payload: &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_with_channels(payload, |_, _| true)
+    }
+
+    /// 只为有订阅的通道保留帧内容。 / Retain frame data only for subscribed channels.
+    pub fn decode_with_channels(
+        payload: &[u8],
+        subscribed: impl FnOnce(&str, &str) -> bool,
+    ) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(payload);
         let request = match reader.varint()? {
+            serverbound::CUSTOM_PAYLOAD => {
+                return match super::IncomingPayload::read(reader)? {
+                    Some(p) if subscribed(p.namespace, p.path) => Ok(Self::CustomPayload {
+                        channel: format!("{}:{}", p.namespace, p.path),
+                        data: p.data.to_vec(),
+                    }),
+                    _ => Ok(Self::Other(serverbound::CUSTOM_PAYLOAD)),
+                };
+            }
             serverbound::KEEP_ALIVE => Self::KeepAlive(reader.i64()?),
             serverbound::PING_REQUEST => Self::PingRequest(reader.i64()?),
             serverbound::ACCEPT_TELEPORTATION => Self::AcceptTeleportation {

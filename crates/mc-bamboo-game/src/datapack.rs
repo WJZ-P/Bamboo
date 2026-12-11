@@ -186,6 +186,7 @@ struct Pending {
 pub(crate) struct PackState {
     pub(crate) templates: Arc<crate::structure_template::Templates>,
     pub repository: Repository,
+    plugins: Option<mc_bamboo_plugin::HookTable>,
     committed_config: PackConfig,
     pub data: Arc<DataGeneration>,
     /// 官方 `ServerFunctionManager.postReload`：换代后第一刻要跑 `#minecraft:load`。
@@ -245,6 +246,7 @@ impl Default for PackState {
         Self {
             templates: Arc::default(),
             committed_config: repository.config(),
+            plugins: None,
             repository,
             data: Arc::new(DataGeneration::default()),
             post_reload: true,
@@ -383,7 +385,7 @@ fn check_enabled_packs(repository: &Repository, config: &PackConfig) -> std::io:
     let absent = config
         .enabled
         .iter()
-        .filter(|id| repository.pack(id).is_none())
+        .filter(|id| !id.starts_with("plugin/") && repository.pack(id).is_none())
         .map(String::as_str)
         .collect::<Vec<_>>();
     if !absent.is_empty() {
@@ -395,6 +397,22 @@ fn check_enabled_packs(repository: &Repository, config: &PackConfig) -> std::io:
     Ok(())
 }
 
+fn refresh_plugin_folders(
+    repository: &mut Repository,
+    plugins: Option<&mc_bamboo_plugin::HookTable>,
+) {
+    if let Some(hooks) = plugins {
+        repository.set_plugin_folders(
+            hooks
+                .plugins()
+                .iter()
+                .filter(|p| !p.disabled())
+                .map(|p| (p.id().to_owned(), p.datapack().to_owned()))
+                .collect(),
+        );
+    }
+}
+
 impl PackState {
     /// 在创建维度目录前验证旧档选中的包，同时保留实际读取的关卡文件名。
     /// Validate the saved selection before creating dimension directories and report the level file used.
@@ -403,6 +421,7 @@ impl PackState {
         loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
         permission: u8,
         new_world: &crate::world_options::WorldGenConfig,
+        plugins: Option<&mc_bamboo_plugin::HookTable>,
     ) -> std::io::Result<Self> {
         use mc_bamboo_storage::world_dir::LevelSource;
         let config = loaded
@@ -425,7 +444,7 @@ impl PackState {
             {
                 check_enabled_packs(&Repository::new(None), &config)?;
             }
-            Self::open(Some(folder), &config, permission)
+            Self::open_with_plugins(Some(folder), &config, permission, plugins)
         })();
         let state = result.map_err(|error| {
             let file = if loaded.source == LevelSource::Fallback {
@@ -507,11 +526,21 @@ impl PackState {
         config: &PackConfig,
         permission: u8,
     ) -> std::io::Result<Self> {
+        Self::open_with_plugins(folder, config, permission, None)
+    }
+
+    pub(crate) fn open_with_plugins(
+        folder: Option<PathBuf>,
+        config: &PackConfig,
+        permission: u8,
+        plugins: Option<&mc_bamboo_plugin::HookTable>,
+    ) -> std::io::Result<Self> {
         let generated = folder
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(|p| p.join("generated"));
         let mut repository = Repository::new(folder);
+        refresh_plugin_folders(&mut repository, plugins);
         let (configured, sources) = repository.configure(config);
         sources.validate(|id| {
             config.enabled.iter().any(|s| s == id) || !config.disabled.iter().any(|s| s == id)
@@ -543,6 +572,7 @@ impl PackState {
         let shared = mc_bamboo_data::world_data::Shared::new(data.bound.clone());
         Ok(Self {
             committed_config: configured,
+            plugins: plugins.cloned(),
             repository,
             templates: Arc::new(crate::structure_template::Templates::new(
                 generated, templates,
@@ -600,6 +630,7 @@ impl PackState {
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut repository = self.repository.clone();
+        let plugins = self.plugins.clone();
         let creation_count = repository.creation_count();
         let disabled = self.committed_config.disabled.clone();
         let permission = self.function_permission;
@@ -608,6 +639,7 @@ impl PackState {
         let scan_sequence = self.templates.sequence();
         let previous = Arc::clone(&self.data);
         let work = move || {
+            refresh_plugin_folders(&mut repository, plugins.as_ref());
             let result = (|| {
                 let (selected, sources) = match selection {
                     Selection::Explicit(selected) => {
@@ -977,7 +1009,7 @@ pub(crate) fn chat_link(pack: &mc_bamboo_datapack::Pack, enabled: bool) -> Compo
     .color(Color::Gray);
     let title = match pack.source {
         PackSource::BuiltIn => Component::translate(pack.title.clone(), []),
-        PackSource::World => Component::text(pack.title.clone()),
+        PackSource::World | PackSource::Plugin => Component::text(pack.title.clone()),
     };
     let hover = Component::text("")
         .extra(title)

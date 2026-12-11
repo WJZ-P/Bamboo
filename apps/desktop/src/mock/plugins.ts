@@ -1,5 +1,6 @@
 /**
- * 假后端的插件数据：每一种状态和每一种跳过原因都有一个，运行时累计回调耗时。
+ * 假后端的插件数据：每一种状态和每一种跳过原因都有一个，运行时累计回调和异步任务耗时，
+ * 也有登记了通道、带随附数据包的插件。
  * 地址栏 `plugins=0` 时 `plugins/` 是空的。
  *
  * Demo plugins for the fake backend: one of every state and skip reason, with callback
@@ -23,8 +24,12 @@ const base = (directory: string, id: string, overrides: Partial<PluginView>): Pl
   detail: null,
   commands: [],
   permissions: [],
+  channels: [],
+  datapack: null,
   callbackNanos: 0,
   callbackCalls: 0,
+  asyncNanos: 0,
+  asyncCalls: 0,
   ...overrides,
 });
 
@@ -56,6 +61,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       authors: ["Bamboo"],
       commands: ["hello"],
       permissions: ["greeter.hello"],
+      datapack: "plugin/greeter",
     }),
     live("economy", {
       name: "Coins",
@@ -65,6 +71,10 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       source: { kind: "archive", path: `${directory}/economy.zip`, target: TARGET },
       commands: ["money", "pay", "baltop"],
       permissions: ["economy.pay", "economy.admin"],
+      channels: ["coins:balance", "coins:sync"],
+      datapack: "plugin/economy",
+      asyncCalls: running ? 1 + Math.floor(calls / 10) : 0,
+      asyncNanos: running ? (1 + Math.floor(calls / 10)) * 1_800_000 : 0,
     }),
     live("shops", {
       name: "Chest Shops",

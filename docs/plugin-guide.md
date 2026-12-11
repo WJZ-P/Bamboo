@@ -79,7 +79,7 @@ printf 'plugins\nstop\n' | cargo run --locked --offline -p mc-bamboo --bin bambo
 rg -F 'plugin::my_greeter: greeter enabled' target/agent-tmp/guide-server/logs/latest.log
 ```
 
-服务端启动时读取 zip 的根清单，要求 zip 文件名与 `id` 一致。清单大小上限为 1 MiB。服务端只解出当前目标的库，目标缺失时会在日志中写出所需的三元组。库缓存位于服务端目录的 `.plugin-cache/`，以 zip 内容的 SHA-256 和目标三元组区分。重复启动时会核对缓存库的长度与 CRC，校验通过便直接复用。服务端停止后可清理缓存，下一次启动会重新生成。
+服务端启动时读取 zip 的根清单，要求 zip 文件名与 `id` 一致。清单大小上限为 1 MiB。服务端解出当前目标的库和随附的 `datapack/` 目录，目标缺失时会在日志中写出所需的三元组。库缓存位于服务端目录的 `.plugin-cache/`，以 zip 内容的 SHA-256 和目标三元组区分。重复启动时会核对缓存库的长度与 CRC，校验通过便直接复用。服务端停止后可清理缓存，下一次启动会重新生成。
 
 zip 插件的配置和数据放在 `plugins/<id>/`，替换 zip 时继续使用同一目录。该目录可以只放配置和数据。如果 zip 和散装目录里的清单声明同一个 `id`，服务端会报重复并跳过两份插件。修改清单或替换动态库后重启服务端。
 
@@ -115,6 +115,12 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 
 在线玩家的去向：`server.properties` 里 `accepts-transfers=true` 且没开代理转发时，服务端给每名玩家发 26.3 的转服包，目标是本服的监听地址（监听在 `0.0.0.0` / `::` 时是 `127.0.0.1` / `::1`），客户端马上自动连回，连接在监听队列里等新的服务端接手。新的服务端按官方规则只在 `accepts-transfers=true` 时接受转服来的登录，所以这一项关着（官方默认）时改为踢出，附一句「服务器正在重启重新装插件，稍后重连」的提示。客户端在别的机器上、而服务端监听在通配地址时，转服目标是回环地址，客户端会连不上，这时把 `server-ip` 设成具体地址。
 
+和网络、异步接口的配合：
+
+- 开发重启和普通关服一样，先关 `run_async` 的入口、最多等正在跑的任务 100 ms，再逆装载序停用插件，顺序不变。
+- 新的服务端在插件全部启用完之前不放行登录（仍受连接的 30 秒时限约束），转服连回来的玩家要等新插件启用完才进服。
+- 随插件的数据包 `plugin/<id>` 按新装上的版本重新读：散装目录直接读新的 `datapack/`，zip 每次装载都解压成新的一份。
+
 限制：
 
 - 不卸载、不在进程内换库，`dlclose` 一次也不调用。
@@ -127,3 +133,9 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 `presentation` 用 `totalKillCount` 显示侧栏击杀数，根据在线人数更新 Tab 页眉，并给执行 `/countdown` 的玩家显示五秒 Boss 栏。构建 `presentation` 示例并把清单和动态库放入同名插件目录。[示例目录](../tools/mc-bamboo-plugin-example/examples/presentation)
 
 `permissions` 从插件目录的 `config.toml` 读取玩家到节点的映射。在 `[players]` 下为每位玩家列出允许的节点。运行时所有在线玩家的命名权限查询由该提供者回答。[示例配置](../tools/mc-bamboo-plugin-example/examples/permissions/config.toml)
+
+## 网络回调示例
+
+编译 `cargo build --release -p mc-bamboo-plugin-example --example network`，按上面的目录结构安装库和 `examples/network/plugin.toml`。这个插件拒绝名单里的 `Denied`，把 MOTD 改成 `Network example`，在玩家已公告 `network:echo` 时原样返回收到的数据。它将 UUID 和待处理字节交给异步任务，求和后通过 `run_on_player` 回到该玩家所在岛发送结果。玩家已离线时，调度器丢弃该玩家任务。
+
+随示例清单一起安装 `examples/network/datapack/` 后，`/datapack list enabled` 会显示 `plugin/network`，`/function network:hello` 会发出问候。散装插件把包放在 `plugins/<id>/datapack/`；模板打包脚本会把同名目录收入 zip。服务端为每次装载的 zip 单独解出数据包，替换版本后已删除的资源随旧版本一起消失。

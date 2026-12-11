@@ -1197,6 +1197,14 @@ macro_rules! records {
             HasPermissionFn(player: Handle, node: Str, out: *mut u8) -> Status);
         callback!(/// 用节点名称或 OP 等级登记命令树。 / Register a command tree with named or OP permissions.
             RegisterPermissionTreeFn(scope: u8, nodes: *const CommandTreeNode, names: *const Str, count: usize) -> Status);
+        callback!(/// 登记收发通道 / Register a messaging channel.
+            RegisterChannelFn(channel: Str) -> Status);
+        callback!(/// 发送通道载荷 / Send a channel payload.
+            SendPayloadFn(player: Handle, channel: Str, data: Bytes) -> Status);
+        callback!(/// 查询对端登记 / Query peer registration.
+            PlayerChannelFn(player: Handle, channel: Str, out: *mut u8) -> Status);
+        callback!(/// 提交异步工作 / Schedule background work.
+            RunAsyncFn(task: Task) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1383,6 +1391,14 @@ macro_rules! records {
                 has_permission: Option<HasPermissionFn>,
                 /// 登记条件命令树。 / Register a tree with permissions.
                 permission_tree: Option<RegisterPermissionTreeFn>,
+                /// 异步执行 / Background execution.
+                run_async: Option<RunAsyncFn>,
+                /// 登记通道 / Register a channel.
+                register_channel: Option<RegisterChannelFn>,
+                /// 发送载荷 / Send a payload.
+                send_payload: Option<SendPayloadFn>,
+                /// 查询通道 / Query peer registration.
+                player_channel: Option<PlayerChannelFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {
@@ -1565,6 +1581,58 @@ macro_rules! records {
             RIDE_DIMENSION: u8 = 3);
         number!(/// 其它强制解绑 / Other forced change.
             RIDE_OTHER: u8 = 4);
+        number!(/// 本地控制台命令 / Local console command.
+            CONSOLE_COMMAND: u16 = 47);
+        record!(/// 解析前的本地控制台输入 / Local console input before parsing.
+            ConsoleCommand {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 去掉一个前导斜杠后的输入 / Input with one optional leading slash removed.
+                text: Str,
+            });
+        callback!(/// 复制本次监听器的响应文本 / Copy the current listener's response.
+            NetworkReplyFn(value: Str) -> Status);
+        number!(/// 认证后登录前 / Authenticated pre-login.
+            PRE_LOGIN: u16 = 48);
+        record!(/// 登录准入快照 / Login admission snapshot.
+            PreLogin {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 认证身份 / Authenticated identity.
+                uuid: Uuid,
+                /// 认证名字 / Authenticated name.
+                name: Str,
+                /// 玩家地址 / Player address.
+                address: Str,
+                /// 当前断开原因 / Current refusal reason.
+                reason: Str,
+                /// 设置断开原因 / Set refusal reason.
+                reply: Option<NetworkReplyFn>,
+            });
+        number!(/// 服务器列表查询 / Server list request.
+            SERVER_LIST_PING: u16 = 49);
+        record!(/// 可编辑的服务器列表字段 / Editable server listing.
+            ServerListPing {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 含 motd、online、sample 的 JSON / JSON with motd, online and sample.
+                listing: Str,
+                /// 写回列表字段 / Replace listing fields.
+                reply: Option<NetworkReplyFn>,
+            });
+        number!(/// 玩家通道载荷 / Player channel payload.
+            PLUGIN_MESSAGE: u16 = 50);
+        record!(/// 玩家所在岛收到的载荷 / Payload received on the player's island.
+            PluginMessage {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 通道 / Channel.
+                channel: Str,
+                /// 数据 / Bytes.
+                data: Bytes,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

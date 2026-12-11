@@ -30,7 +30,7 @@ impl HookTable {
     /// Before a dev restart: create the state directory and marker so the following
     /// `on_disable` calls save state. Statically registered tables have no directory.
     pub fn prepare_dev_restart(&self) -> io::Result<bool> {
-        let Some(directory) = &self.directory else {
+        let Some(directory) = &self.frozen.directory else {
             return Ok(false);
         };
         let dir = directory.join(DEV_STATE_DIR);
@@ -41,7 +41,7 @@ impl HookTable {
 
     /// 动态发现时的 `plugins/` 目录。 / The `plugins/` directory of a dynamic discovery.
     pub fn directory(&self) -> Option<&Path> {
-        self.directory.as_deref()
+        self.frozen.directory.as_deref()
     }
 }
 

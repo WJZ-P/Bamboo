@@ -93,13 +93,22 @@ pub struct PluginInfo {
     pub commands: Vec<String>,
     /// 登记的权限节点。 / Registered permission nodes.
     pub permissions: Vec<String>,
-    /// 回调累计耗时的估算（纳秒，不含嵌套进别的插件的时间）：每种回调每
-    /// [`crate::TIMING_SAMPLE`] 次抽一次计时，按抽到的乘这个数估算。
-    /// Estimated cumulative exclusive callback time: one callback of each kind in
-    /// [`crate::TIMING_SAMPLE`] is timed and scaled up.
+    /// 登记的插件消息通道。 / Registered plugin message channels.
+    pub channels: Vec<String>,
+    /// 随插件的数据包 id（`plugin/<id>`）；包里没有 `datapack/` 时为 `None`。
+    /// The bundled data pack id (`plugin/<id>`), or `None` without a `datapack/`.
+    pub datapack: Option<String>,
+    /// 回调累计耗时的估算（纳秒，不含嵌套进别的插件的时间，不含 `run_async` 任务）：每种
+    /// 回调每 [`crate::TIMING_SAMPLE`] 次抽一次计时，按抽到的乘这个数估算。
+    /// Estimated cumulative exclusive callback time, excluding `run_async` tasks: one
+    /// callback of each kind in [`crate::TIMING_SAMPLE`] is timed and scaled up.
     pub callback_nanos: u64,
-    /// 回调次数，精确值。 / Number of callbacks, exact.
+    /// 回调次数（不含 `run_async` 任务），精确值。 / Callbacks excluding async tasks, exact.
     pub callback_calls: u64,
+    /// `run_async` 任务的耗时估算，抽样同上。 / Estimated `run_async` task time, sampled alike.
+    pub async_nanos: u64,
+    /// `run_async` 任务的次数，精确值。 / Number of `run_async` tasks run, exact.
+    pub async_calls: u64,
 }
 
 impl PluginInfo {
@@ -120,9 +129,19 @@ impl PluginInfo {
             state,
             commands: Vec::new(),
             permissions: Vec::new(),
+            channels: Vec::new(),
+            datapack: None,
             callback_nanos: 0,
             callback_calls: 0,
+            async_nanos: 0,
+            async_calls: 0,
         }
+    }
+
+    /// 记下包里有没有随附的数据包。 / Note whether the package bundles a data pack.
+    pub(crate) fn with_pack(mut self, has_pack: bool) -> Self {
+        self.datapack = has_pack.then(|| format!("plugin/{}", self.id));
+        self
     }
 }
 
@@ -152,6 +171,7 @@ impl Report {
                         };
                     }
                     (info.callback_nanos, info.callback_calls) = plugin.timing();
+                    (info.async_nanos, info.async_calls) = plugin.async_timing();
                 }
                 info
             })

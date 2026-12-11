@@ -130,6 +130,22 @@ impl Api {
         })
     }
 
+    /// 给本岛的玩家发送插件消息。 / Send a plugin message to a local player.
+    pub fn send_payload(self, player: Handle, channel: &str, data: &[u8]) -> Result<(), Status> {
+        let f = self.0.send_payload.ok_or(Status::TOO_OLD)?;
+        result(unsafe {
+            f(
+                player,
+                abi::Str::borrowed(channel),
+                abi::Bytes::borrowed(data),
+            )
+        })
+    }
+    /// 对端是否公告过此通道。 / Whether the peer advertised this channel.
+    pub fn player_channel(self, player: Handle, channel: &str) -> Result<bool, Status> {
+        let f = self.0.player_channel.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, abi::Str::borrowed(channel), out) }).map(|v| v != 0)
+    }
     /// 主控借到整个世界时执行。 / Run on the master with the whole world borrowed.
     pub fn run_exclusive(self, delay: u32, user: u64) -> Result<(), Status> {
         let f = self.0.run_exclusive.ok_or(Status::TOO_OLD)?;
@@ -473,6 +489,12 @@ impl Api {
         let f = self.0.game_tick.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(out) })
     }
+    /// 在线程池执行任务。 / Execute a task on a background worker.
+    pub fn run_async(self, user: u64) -> Result<(), Status> {
+        let run = self.0.run_async.ok_or(Status::TOO_OLD)?;
+        result(unsafe { run(self.task(user)) })
+    }
+
     fn task(self, user: u64) -> abi::Task {
         abi::Task {
             call: Some(self.1.task),
@@ -509,10 +531,39 @@ impl Api {
         result(unsafe { f(p, delay, self.task(user)) })
     }
 }
+/// 列表里展示的玩家。 / A displayed player sample.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StatusPlayer {
+    /// 显示名 / Display name.
+    pub name: String,
+    /// 标准 UUID 字符串 / UUID string.
+    pub id: String,
+}
+/// 插件可修改的列表字段。 / Editable server listing.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ServerList {
+    /// 描述文本 / Description.
+    pub motd: String,
+    /// 显示人数 / Displayed online count.
+    pub online: i32,
+    /// 显示的玩家 / Player sample.
+    pub sample: Vec<StatusPlayer>,
+}
 
 /// 事件的只读载荷。 / Read-only event payload.
 #[derive(Clone, Copy, Debug)]
 pub enum EventData<'a> {
+    /// 通道名和原始字节 / Channel and raw payload.
+    PluginMessage(&'a str, &'a [u8]),
+    /// 准入检查的身份和上一个监听器给的原因。 / Login identity and current refusal reason.
+    PreLogin {
+        uuid: abi::Uuid,
+        name: &'a str,
+        address: &'a str,
+        reason: &'a str,
+    },
+    /// 当前列表响应。 / Current listing.
+    ServerListPing(&'a str),
     /// 进服 / Join.
     Join,
     /// 退出 / Quit.
@@ -521,6 +572,8 @@ pub enum EventData<'a> {
     Chat(&'a str),
     /// 命令原文 / Command input.
     Command(&'a str),
+    /// 本地控制台的命令原文 / Local console command input.
+    ConsoleCommand(&'a str),
     /// 修改前状态 / State before breaking.
     Break(Handle, abi::BlockPos, Handle),
     /// 维度、实际位置、原状态、拟放状态 / Dimension, target, previous and proposed states.
@@ -614,10 +667,37 @@ pub struct Event<'a> {
     pub player: Handle,
     /// 只读事件内容 / Event payload.
     pub data: EventData<'a>,
+    network_reply: Option<abi::NetworkReplyFn>,
     can_cancel: bool,
     cancelled: bool,
 }
 impl Event<'_> {
+    /// 拒绝登录并复制断开原因。 / Refuse login and copy the reason.
+    pub fn deny_login(&mut self, reason: &str) -> Result<(), Status> {
+        if !matches!(self.data, EventData::PreLogin { .. }) {
+            return Err(Status::INVALID);
+        }
+        let write = self.network_reply.ok_or(Status::REFUSED)?;
+        result(unsafe { write(abi::Str::borrowed(reason)) })?;
+        self.cancelled = true;
+        Ok(())
+    }
+    /// 读取列表的展示字段。 / Read the displayed fields.
+    pub fn server_list(&self) -> Result<ServerList, Status> {
+        let EventData::ServerListPing(json) = self.data else {
+            return Err(Status::INVALID);
+        };
+        serde_json::from_str(json).map_err(|_| Status::INVALID)
+    }
+    /// 设置本次查询的展示内容。 / Set the listing for this request.
+    pub fn set_server_list(&mut self, value: &ServerList) -> Result<(), Status> {
+        if !matches!(self.data, EventData::ServerListPing(_)) {
+            return Err(Status::INVALID);
+        }
+        let write = self.network_reply.ok_or(Status::REFUSED)?;
+        let text = serde_json::to_string(value).map_err(|_| Status::INVALID)?;
+        result(unsafe { write(abi::Str::borrowed(&text)) })
+    }
     /// 当前取消位 / Current cancellation flag.
     pub fn cancelled(&self) -> bool {
         self.cancelled
@@ -641,7 +721,39 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             unsafe { ptr.cast::<$ty>().read() }
         }};
     }
+    let mut network_reply = None;
     let (player, data) = match header.kind {
+        abi::PLUGIN_MESSAGE => {
+            let e = record!(abi::PluginMessage);
+            (
+                e.player,
+                EventData::PluginMessage(
+                    unsafe { e.channel.as_str() }.ok_or(Status::INVALID)?,
+                    unsafe { e.data.as_slice() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
+        abi::PRE_LOGIN => {
+            let e = record!(abi::PreLogin);
+            network_reply = e.reply;
+            (
+                0,
+                EventData::PreLogin {
+                    uuid: e.uuid,
+                    name: unsafe { e.name.as_str() }.ok_or(Status::INVALID)?,
+                    address: unsafe { e.address.as_str() }.ok_or(Status::INVALID)?,
+                    reason: unsafe { e.reason.as_str() }.ok_or(Status::INVALID)?,
+                },
+            )
+        }
+        abi::SERVER_LIST_PING => {
+            let e = record!(abi::ServerListPing);
+            network_reply = e.reply;
+            (
+                0,
+                EventData::ServerListPing(unsafe { e.listing.as_str() }.ok_or(Status::INVALID)?),
+            )
+        }
         abi::PLAYER_JOIN => (record!(abi::PlayerJoin).player, EventData::Join),
         abi::PLAYER_QUIT => (record!(abi::PlayerQuit).player, EventData::Quit),
         abi::PLAYER_CHAT => {
@@ -649,6 +761,13 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             (
                 e.player,
                 EventData::Chat(unsafe { e.text.as_str() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::CONSOLE_COMMAND => {
+            let e = record!(abi::ConsoleCommand);
+            (
+                0,
+                EventData::ConsoleCommand(unsafe { e.text.as_str() }.ok_or(Status::INVALID)?),
             )
         }
         abi::PLAYER_COMMAND => {
@@ -834,6 +953,7 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         _ => return Err(Status::INVALID),
     };
     Ok(Event {
+        network_reply,
         can_cancel: abi::cancellable(header.kind)
             && !matches!(&data, EventData::EntityRide(v) if v.can_cancel == 0),
         player,

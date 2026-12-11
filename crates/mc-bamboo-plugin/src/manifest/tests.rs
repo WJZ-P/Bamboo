@@ -421,6 +421,23 @@ fn scanning_reads_manifests_without_extracting_or_creating_anything() {
         let archive = write_archive(&p, id, &archive_manifest(id), &[(target, b"library")]);
         fs::rename(archive, plugins.join(format!("{id}.zip"))).unwrap();
     }
+    {
+        use std::io::Write;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(plugins.join("packed.zip"))
+            .unwrap();
+        let mut writer = zip::ZipWriter::new_append(file).unwrap();
+        writer
+            .start_file(
+                "datapack/pack.mcmeta",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(b"{}").unwrap();
+        writer.finish().unwrap();
+    }
     let loose = plugins.join("loose");
     fs::create_dir(&loose).unwrap();
     fs::write(loose.join("plugin.toml"), archive_manifest("loose")).unwrap();
@@ -450,6 +467,9 @@ fn scanning_reads_manifests_without_extracting_or_creating_anything() {
             target: crate::TARGET,
         }
     );
+    // 随附的数据包只看有没有，不解压。 / Bundled packs are detected without extracting.
+    let packs: Vec<_> = infos.iter().map(|info| info.datapack.as_deref()).collect();
+    assert_eq!(packs, [None, Some("plugin/packed"), None]);
     assert!(!p.0.path().join(package::CACHE_DIR).exists());
     assert!(!plugins.join("packed").exists());
 }
@@ -493,4 +513,60 @@ fn dev_state_of_loaded_plugins_is_removed_and_failed_ones_keep_theirs() {
 fn host_and_sdk_agree_on_dev_state_names() {
     assert_eq!(crate::DEV_STATE_DIR, bamboo_plugin::DEV_STATE_DIR);
     assert_eq!(crate::DEV_STATE_MARKER, bamboo_plugin::DEV_STATE_MARKER);
+}
+
+#[test]
+fn bundled_data_pack_is_extracted_as_one_generation() {
+    use std::io::Write;
+    let p = Packages::new();
+    let folder = p.0.path().join("plugins");
+    fs::create_dir(&folder).unwrap();
+    let install = |entry: &str, data: &[u8]| {
+        let path = write_archive(
+            &p,
+            "example",
+            &archive_manifest("example"),
+            &[(crate::TARGET, b"lib")],
+        );
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        use zip::unstable::write::FileOptionsExt;
+        let mut writer = zip::ZipWriter::new_append(file).unwrap();
+        writer
+            .start_file(
+                "extra/private",
+                zip::write::SimpleFileOptions::default().with_deprecated_encryption(b"unused"),
+            )
+            .unwrap();
+        writer.write_all(b"opaque to the loader").unwrap();
+        writer
+            .start_file(entry, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(data).unwrap();
+        writer.finish().unwrap();
+        fs::rename(path, folder.join("example.zip")).unwrap();
+        discover(&folder)
+    };
+    let [one]: [Candidate; 1] =
+        install("datapack/data/example/function/one.mcfunction", b"say one")
+            .try_into()
+            .ok()
+            .unwrap();
+    let first = one.extracted_pack.as_ref().unwrap().path();
+    assert_eq!(
+        fs::read(first.join("data/example/function/one.mcfunction")).unwrap(),
+        b"say one"
+    );
+    let [two]: [Candidate; 1] = install("datapack/pack.mcmeta", b"two")
+        .try_into()
+        .ok()
+        .unwrap();
+    let second = two.extracted_pack.as_ref().unwrap().path();
+    assert_eq!(fs::read(second.join("pack.mcmeta")).unwrap(), b"two");
+    assert!(!second.join("data").exists());
+    assert!(install("datapack/../outside", b"bad").is_empty());
+    assert!(!folder.join("outside").exists());
 }

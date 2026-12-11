@@ -831,3 +831,77 @@ fn two_worlds_in_one_process_read_their_own_tags() {
         b.shut_down();
     }
 }
+
+#[test]
+fn bundled_function_is_listed_until_the_disabled_plugin_disappears_on_reload() {
+    use super::{World, WorldConfig, secure_chat};
+    use mc_bamboo_plugin::{Loader, abi};
+    unsafe extern "C" fn load(_: *const abi::HostTable, _: *const abi::LoadInfo) -> abi::Status {
+        abi::Status::OK
+    }
+    extern "C" fn fail_enable() -> abi::Status {
+        abi::Status::REFUSED
+    }
+    extern "C" fn disable() -> abi::Status {
+        abi::Status::OK
+    }
+    let dir = WorldDir::new("bundled-function");
+    let descriptor = abi::PluginDescriptor {
+        size: size_of::<abi::PluginDescriptor>() as u32,
+        abi_major: abi::ABI_MAJOR,
+        abi_minor: abi::ABI_MINOR,
+        on_load: Some(load),
+        on_enable: Some(fail_enable),
+        on_disable: Some(disable),
+    };
+    let mut loader = Loader::default();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/mc-bamboo-plugin-example/examples/network");
+    unsafe { loader.register("network", &example, &descriptor).unwrap() };
+    let (inbox, receiver) = crate::inbound::channel();
+    let world = World::build(
+        WorldConfig {
+            view_distance: 2,
+            world_dir: Some(dir.root().to_owned()),
+            ..Default::default()
+        },
+        receiver,
+        secure_chat::empty_keys(),
+        None,
+        false,
+        loader.freeze(),
+    );
+    let mut h = Harness::from_world(world, inbox);
+    let packs = &h.global().packs;
+    assert_eq!(
+        packs.repository.selected(),
+        &["vanilla", "file/counter", "plugin/network"]
+    );
+    assert!(packs.data.functions.function("network:hello").is_some());
+    let (send, receive) = std::sync::mpsc::channel();
+    h.inbox_sender()
+        .send(Inbound::RconCommand(
+            "datapack list enabled".into(),
+            Box::new(move |text| {
+                send.send(text).unwrap();
+            }),
+        ))
+        .unwrap();
+    h.tick();
+    assert!(receive.try_recv().unwrap().contains("plugin/network"));
+    console(&mut h, "reload");
+    tick_until_reloaded(&mut h);
+    assert_eq!(
+        h.global().packs.repository.selected(),
+        &["vanilla", "file/counter"]
+    );
+    assert!(
+        h.global()
+            .packs
+            .data
+            .functions
+            .function("network:hello")
+            .is_none()
+    );
+    h.shut_down();
+}

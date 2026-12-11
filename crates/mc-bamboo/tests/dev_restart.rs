@@ -32,9 +32,10 @@ const TRANSFER_INTENT: i32 = 3;
 const WAIT: Duration = Duration::from_secs(120);
 
 /// 计数器插件：启用和每次有人进服都加一，把「代码版本 事件 计数」追加进插件目录的
-/// `trace.txt`；开发重启时把计数带过去。
+/// `trace.txt`；开发重启时把计数带过去。v2 的启用故意慢两秒，看登录是不是等它。
 /// The counter plugin: +1 on enable and on every join, appending "version event count"
-/// to `trace.txt` in its directory; the count is carried through a dev restart.
+/// to `trace.txt` in its directory; the count is carried through a dev restart. v2 enables
+/// two seconds slowly, to see that logins wait for it.
 const SOURCE: &str = r#"
 use std::{io::Write, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
 use bamboo_plugin::{Event, EventData, Plugin, Registrar, Status, abi, export_plugin};
@@ -58,12 +59,16 @@ impl Counter {
 impl Plugin for Counter {
     fn on_load(registrar: &Registrar) -> Result<Self, Status> {
         registrar.monitor(abi::PLAYER_JOIN, false, 0)?;
+        registrar.channel("counter:sync")?;
         Ok(Self {
             count: AtomicU64::new(0),
             trace: registrar.plugin_dir().join("trace.txt"),
         })
     }
     fn on_enable(&self) -> Status {
+        if VERSION == "v2" {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
         self.bump("enable");
         Status::OK
     }
@@ -154,10 +159,11 @@ fn libraries() -> &'static [PathBuf; 2] {
     })
 }
 
-/// 像开发者那样装库：先写临时文件再改名，不原地覆盖还映射着的旧库。
+/// 像开发者那样装库：先写临时文件再改名，不原地覆盖还映射着的旧库。随插件的数据包里
+/// `counter:hello` 说出版本。
 /// Install like a developer: write a temporary file and rename it, never overwriting a
-/// library that is still mapped.
-fn install(server_dir: &Path, library: &Path) {
+/// library that is still mapped. The bundled pack's `counter:hello` says the version.
+fn install(server_dir: &Path, library: &Path, version: &str) {
     let dir = server_dir.join("plugins/counter");
     let platform = dir.join("lib").join(mc_bamboo_plugin::TARGET);
     fs::create_dir_all(&platform).unwrap();
@@ -169,6 +175,28 @@ fn install(server_dir: &Path, library: &Path) {
     let partial = platform.join("incoming");
     fs::copy(library, &partial).unwrap();
     fs::rename(&partial, platform.join(library_name("counter"))).unwrap();
+    let pack = dir.join("datapack");
+    fs::create_dir_all(pack.join("data/counter/function")).unwrap();
+    fs::write(
+        pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"Counter","min_format":121,"max_format":121}}"#,
+    )
+    .unwrap();
+    fs::write(
+        pack.join("data/counter/function/hello.mcfunction"),
+        format!("say pack {version}\n"),
+    )
+    .unwrap();
+}
+
+/// 等第一帧到：转服回来的登录要等新服务端开好世界、启用完插件，比单帧的读超时长。
+/// Wait for the first frame: a transferred login waits for the new server to open the
+/// world and enable its plugins, longer than the per-frame read deadline.
+async fn first_frame(client: &Client) {
+    tokio::time::timeout(WAIT, client.stream.readable())
+        .await
+        .expect("the new server answered the login")
+        .unwrap();
 }
 
 fn trace(server_dir: &Path) -> Vec<String> {
@@ -296,7 +324,7 @@ async fn cli_dev_restart_reexecutes_with_new_code_and_transfers_players_back() {
     let [v1, v2] = libraries();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
-    install(dir, v1);
+    install(dir, v1, "v1");
     fs::write(
         dir.join("server.properties"),
         "online-mode=false\nlevel-type=minecraft:flat\nlevel-seed=0\naccepts-transfers=true\n",
@@ -310,10 +338,12 @@ async fn cli_dev_restart_reexecutes_with_new_code_and_transfers_players_back() {
     let mut player = finish_join(connect(address, "Dev", common::LOGIN_INTENT).await).await;
     wait_for("the join", || trace(dir).len() == 2).await;
     assert_eq!(trace(dir), ["v1 enable 1", "v1 join 2"]);
+    server.console("function counter:hello");
+    wait_for("the v1 pack", || server.output().contains("pack v1")).await;
 
     // 改代码重新构建：装上 v2，再从控制台开发重启。
     // Changed code rebuilt: install v2, then dev restart from the console.
-    install(dir, v2);
+    install(dir, v2, "v2");
     server.console("plugins dev-restart");
     let payload = leave_packet(&mut player).await;
     assert_eq!(transfer_target(&payload), address, "back to this server");
@@ -322,8 +352,16 @@ async fn cli_dev_restart_reexecutes_with_new_code_and_transfers_players_back() {
     // 客户端照转服包马上连回：连接在监听队列里等到新的映像接手。
     // The client follows the transfer at once: the connection waits in the backlog until
     // the new image takes over.
+    // 登录要等新映像的插件全部启用完：登录的第一帧到时，v2 慢吞吞的启用已经记下了。
+    // Logins wait until the new image enabled every plugin: when the first login frame
+    // arrives, v2's slow enable has already been recorded.
     let back = connect(address, "Dev", TRANSFER_INTENT).await;
-    wait_for("the new code", || trace(dir).len() == 3).await;
+    first_frame(&back).await;
+    assert_eq!(
+        trace(dir),
+        ["v1 enable 1", "v1 join 2", "v2 enable 3"],
+        "the login was held until the new plugins were enabled"
+    );
     let _back = finish_join(back).await;
     wait_for("the rejoin", || trace(dir).len() == 4).await;
     assert_eq!(
@@ -331,6 +369,9 @@ async fn cli_dev_restart_reexecutes_with_new_code_and_transfers_players_back() {
         ["v1 enable 1", "v1 join 2", "v2 enable 3", "v2 join 4"],
         "new code runs and the counter carries on"
     );
+    // 随插件的数据包也换成了新版。 / The bundled pack is the new version too.
+    server.console("function counter:hello");
+    wait_for("the v2 pack", || server.output().contains("pack v2")).await;
     assert!(
         server.running(),
         "the process re-executed instead of exiting"
@@ -359,7 +400,7 @@ async fn in_process_dev_restart_loads_fresh_copies_and_kicks_without_transfers()
     let [v1, v2] = libraries();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().to_owned();
-    install(&dir, v1);
+    install(&dir, v1, "v1");
     let config = || ServerConfig {
         list_directory: dir.clone(),
         spawn_radius: Some(0),
@@ -379,6 +420,8 @@ async fn in_process_dev_restart_loads_fresh_copies_and_kicks_without_transfers()
         ),
         ("counter", &PluginState::Enabled, "1.1")
     );
+    assert_eq!(plugins[0].channels, ["counter:sync"]);
+    assert_eq!(plugins[0].datapack.as_deref(), Some("plugin/counter"));
     let running = tokio::spawn(server.run_until_stopped(std::future::pending()));
 
     wait_for("the plugin", || !trace(&dir).is_empty()).await;
@@ -386,7 +429,7 @@ async fn in_process_dev_restart_loads_fresh_copies_and_kicks_without_transfers()
     wait_for("the join", || trace(&dir).len() == 2).await;
     assert!(handle.plugins()[0].callback_calls >= 2);
 
-    install(&dir, v2);
+    install(&dir, v2, "v2");
     assert!(handle.request_dev_restart());
     let payload = leave_packet(&mut player).await;
     let hint = Component::text(
@@ -409,7 +452,12 @@ async fn in_process_dev_restart_loads_fresh_copies_and_kicks_without_transfers()
         let _ = stopped.await;
     }));
     let back = connect(address, "Dev", common::LOGIN_INTENT).await;
-    wait_for("the new code", || trace(&dir).len() == 3).await;
+    first_frame(&back).await;
+    assert_eq!(
+        trace(&dir),
+        ["v1 enable 1", "v1 join 2", "v2 enable 3"],
+        "the login was held until the new plugins were enabled"
+    );
     let _back = finish_join(back).await;
     wait_for("the rejoin", || trace(&dir).len() == 4).await;
     assert_eq!(

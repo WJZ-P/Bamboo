@@ -139,10 +139,18 @@ export interface PluginView {
   detail: string | null;
   commands: string[];
   permissions: string[];
-  /** 回调累计耗时的估算（纳秒，不含嵌套进别的插件的时间）：每种回调每 32 次抽一次计时，乘 32。 */
+  /** 登记的插件消息通道。 */
+  channels: string[];
+  /** 随插件的数据包 id（`plugin/<id>`）；没有时是 null。 */
+  datapack: string | null;
+  /** 回调累计耗时的估算（纳秒，不含嵌套进别的插件的时间，不含 run_async 任务）：每种回调每 32 次抽一次计时，乘 32。 */
   callbackNanos: number;
-  /** 回调次数，精确值。 */
+  /** 回调次数（不含 run_async 任务），精确值。 */
   callbackCalls: number;
+  /** run_async 任务的耗时估算，抽样同上。 */
+  asyncNanos: number;
+  /** run_async 任务的次数，精确值。 */
+  asyncCalls: number;
 }
 
 export interface PluginsView {
