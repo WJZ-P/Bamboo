@@ -36,7 +36,6 @@ use crate::{
         feedback::{self, CommandFail, fail, fail_with},
         players, predicate_view, select, source,
     },
-    container::kind_of,
     global::Global,
     inbound::PlayerId,
     region::Region,
@@ -828,17 +827,51 @@ fn distribute_container(
         }
         return Ok(());
     }
-    let state = region
-        .chunks
-        .block(pos)
-        .map(BlockState)
-        .and_then(kind_of)
-        .ok_or_else(|| fail("command.failed"))?;
-    crate::container::forget_loot_table(region, pos);
-    let entry = crate::container::entry_in(&mut region.containers, pos, state);
-    for (offset, (slot, stack)) in entry.slots.iter_mut().zip(stacks).enumerate() {
-        *slot = crate::loot_stacks::loot_stack(stack);
-        delivered.track(offset);
+    // `blockDistribute`：每一堆照 `distributeToContainer` 从第 0 格往后找，能放（`canPlaceItem`）
+    // 的空格整堆放下就停；同种物品的格（`canMergeItems`：没超过上限、物品和组件都相同）补到
+    // 物品上限，满格也算放进去了。`getItem` 先解包战利品表。
+    // `blockDistribute`: each stack runs `distributeToContainer` from slot 0: an empty slot that
+    // accepts it (`canPlaceItem`) takes the whole stack and ends the search; a slot holding the
+    // same item (`canMergeItems`: not over its limit, same item and components) is topped up to
+    // the item limit, and even a full one counts as a placement. `getItem` unpacks the loot table.
+    use super::slots::{BlockRole, block_items, container_at, set_block_slot};
+    let size = container_at(region, pos, BlockRole::Target)?.slots() as i32;
+    for (offset, loot) in stacks.iter().enumerate() {
+        let mut stack = crate::loot_stacks::loot_stack(loot);
+        let mut placed = false;
+        for slot in 0..size {
+            if stack.is_empty() {
+                break;
+            }
+            let current = block_items(region, pos, &[slot], true, BlockRole::Target)?
+                .remove(&slot)
+                .unwrap_or_else(ItemStack::empty);
+            if current.is_empty() {
+                if set_block_slot(region, pos, slot, stack.clone(), true) {
+                    placed = true;
+                    break;
+                }
+                continue;
+            }
+            if current.count > current.max_stack_size()
+                || !current.is_same_item_same_components(&stack)
+            {
+                continue;
+            }
+            let moved = stack
+                .count
+                .min(stack.max_stack_size() - current.count)
+                .max(0);
+            let mut grown = current;
+            grown.count += moved;
+            if set_block_slot(region, pos, slot, grown, true) {
+                stack.count -= moved;
+                placed = true;
+            }
+        }
+        if placed {
+            delivered.track(offset);
+        }
     }
     Ok(())
 }

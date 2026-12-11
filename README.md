@@ -2074,7 +2074,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   键带 `!` 前缀表示移除，值按每个组件自己的存档 codec 解）；`vibration` 只支持 `block` 位置来源（官方也拒绝 entity 来源）。
   两个命令不写坐标时取命令来源的位置（玩家脚底、控制台出生点、命令方块中心，`/execute positioned` 等换过的也算）。
   难度默认 `easy`（和官方专用服务器一致），`/difficulty` 改完广播给所有人，进服时同步，运行值写进 `level.dat` 的 `difficulty_settings`；读配置文件启动时，`server.properties` 的 `difficulty` 每次启动都盖过存档里的值（官方 `forceDifficulty`，`/difficulty` 不写回这个文件，所以重启后回到文件里的难度），极限模式下一律是 HARD。默认游戏模式同理：`server.properties` 的 `gamemode`（官方默认生存）每次启动盖过存档，`/defaultgamemode` 只改运行值；不读配置文件的嵌入用法（测试、对拍、压测）默认仍是创造模式。`force-gamemode` 打开时 `/defaultgamemode` 同时切换所有在线玩家，进服的玩家也不看自己存档里的模式。`level-seed` 已实现：按官方 `WorldOptions.parseSeed` 解析，空串取进程内固定的随机种子，写进 `world_gen_settings.dat` 供重启沿用，`/seed` 报的是这一局的世界种子，`login` 里的哈希种子按官方 `BiomeManager.obfuscateSeed` 算。
-  `/clone` 复制方块和方块实体数据，上限读 `max_block_modifications`；`/random` 按官方的种子规则共用 `mc-bamboo-loot` 的随机序列；`/enchant` 给主手物品写附魔组件；`/stopsound` 只给选中的玩家发包。`/loot` 的目标 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine`、`kill`、`fish` 都可用（`command-oracle` 有对应题）；`spawn` 按官方 `dropInWorld` 生成带默认拾取延迟的物品实体。
+  `/clone` 复制方块和方块实体数据，上限读 `max_block_modifications`；`/random` 按官方的种子规则共用 `mc-bamboo-loot` 的随机序列；`/enchant` 给主手物品写附魔组件；`/stopsound` 只给选中的玩家发包。`/loot` 的目标 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine`、`kill`、`fish` 都可用（`command-oracle` 有对应题）；`insert` 照官方 `distributeToContainer` 从第 0 格往后找能放的空格或同种物品的格，补满再往后放；`spawn` 按官方 `dropInWorld` 生成带默认拾取延迟的物品实体。
   `/execute` 按官方 `ExecuteCommand` 注册：`as`、`at`、`positioned`、`rotated`、`facing`、
   `align`、`anchored`、`in`、`on`、`summon`、
   `if/unless block|blocks|entity|score|data|biome|dimension|loaded|predicate|function|stopwatch|items|slots`、
@@ -2106,8 +2106,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   读已交付区块的引用和结构起点，逐个检查结构件包围盒，不重新生成）。
   已知差异：`in` 可切换三个内置维度；关系只读当前命令上下文可见的已建模数据，
   玩家攻击者等关系仍未接。`/summon` 与 `/execute summon` 共用已建模实体的构造和 NBT 回读入口。所有允许载客的实体共用有序乘客表，包括掉落物、经验球、点燃的 TNT 和下落方块。命令按 NBT 次序加载、定位各层乘客，再整树检查已有持久 UUID 冲突。同一份新树内重复 UUID 时，命令仍成功，只登记首次出现的成员；当前乘客表只能引用已登记的实体。区块和玩家存档保留各层关系，重连时以直接载具的 UUID 复位。所有已建模实体都从实体随机源生成 UUID，命令或存档中的 `UUID` 会保留，跨岛移交和重连沿用同一身份。每个维度分别查重。精确模式按加入顺序保留首个实体；并行模式中，两个岛同时加入相同 UUID 时由调度决定谁先登记。玩家登录或跨维度时优先取得自己的 UUID。若已有同 UUID 的非玩家实体，服务端记录警告，解除骑乘、原地留下乘客并丢弃旧实体及其物品。官方 26.3 在此处会因类型转换失败而异常。
-  内联的 `contents`、`limit_slots` 和非容器上下文来源、熔炉/酿造台等
-  不在通用容器表内的方块实体，以及部分实体专有槽位仍未支持。结构标签（`#minecraft:...`）未导出，
+  槽位来源的 `contents`、`limit_slots`、`source:this` 见下面 `/item`；熔炉一类和酿造台也按官方 `Container`
+  读写（`setblock … strict` 没建方块实体时写入时补建）；部分实体专有槽位仍未支持。结构标签（`#minecraft:...`）未导出，
   引用的起点区块未交付时不会同步加载；群系模糊取样落到未交付的邻列时也不做生成器回退。
   营火烟雾、会话内已记录的全部统计（清单见计分板一节）和已知配方已接；未接统计见计分板一节。
   `/stopwatch create|query|restart|remove` 照官方 `StopwatchCommand` 接上（等级 2，`query` 返回

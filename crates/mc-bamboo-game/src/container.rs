@@ -878,19 +878,6 @@ pub(crate) fn on_block_destroyed(region: &mut Region, pos: BlockPos) {
     }
 }
 
-/// 命令和其它直接写容器表的地方：把尚未解包的表清掉，避免把方块实体数据
-/// 带到一个已经换成别的内容的容器上。
-///
-/// For commands and other direct writes to the container table: clear a pending
-/// table so block-entity data does not follow replaced contents.
-pub(crate) fn forget_loot_table(region: &mut Region, pos: BlockPos) {
-    region.touch(pos);
-    if let Some(entry) = region.containers.get_mut(&pos) {
-        entry.loot_table = None;
-        entry.loot_table_seed = 0;
-    }
-}
-
 /// 潜影盒能不能开：盖子要抬进的那半格空间没有碰撞。官方 `ShulkerBoxBlock.canOpen`。
 pub(crate) fn can_open_shulker(region: &mut Region, pos: BlockPos) -> bool {
     let (mut level, ticks) = region.block_level();

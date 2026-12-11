@@ -675,12 +675,9 @@ fn entity_item(region: &mut CommandWorld<'_>, target: Target, slot: i32) -> Opti
 }
 
 fn current(region: &Region, pos: BlockPos, slot: i32) -> ItemStack {
-    region
-        .containers
-        .get(&pos)
-        .and_then(|entry| entry.slots.get(usize::try_from(slot).ok()?))
-        .cloned()
-        .unwrap_or_else(ItemStack::empty)
+    slots::BlockContainer::at(region, pos).map_or_else(ItemStack::empty, |container| {
+        container.item(region, pos, slot)
+    })
 }
 
 /// `ItemCommands.getItems`：来源各格物品的副本（空格也算一件），有修饰器时逐件修饰；一件都没有
@@ -1276,6 +1273,38 @@ mod tests {
         ));
         assert_eq!(result, None);
         assert!(container(&scene, pos, 1).is_empty());
+    }
+
+    /// 熔炉一类和酿造台也是 `Container`（`BlockItemAccessor.getContainer`）：`/item` 和
+    /// `execute if items|slots` 读写它们自己存的物品。
+    ///
+    /// The furnace family and brewing stands are `Container`s too
+    /// (`BlockItemAccessor.getContainer`): `/item` and `execute if items|slots` read and write
+    /// the items they keep.
+    #[test]
+    fn furnaces_and_brewing_stands_are_containers() {
+        let mut scene = scene();
+        let y = surface() + 1;
+        scene.run(&format!("setblock 3 {y} 3 furnace strict"));
+        let (messages, result) = scene.run(&format!(
+            "item replace block 3 {y} 3 container.1 with coal 5"
+        ));
+        assert_eq!(result, Some(1), "{messages:?}");
+        let (messages, _) = scene.run(&format!("execute if items block 3 {y} 3 container.* coal"));
+        assert_eq!(messages, ["commands.execute.conditional.pass_count(5)"]);
+        let (messages, result) = scene.run(&format!(
+            "item replace entity @s hotbar.0 from block 3 {y} 3 container.1"
+        ));
+        assert_eq!(result, Some(1), "{messages:?}");
+        assert_eq!(slot(&scene, 0), ItemStack::new(items::COAL, 5));
+
+        scene.run(&format!("setblock 4 {y} 3 brewing_stand"));
+        let (messages, _) = scene.run(&format!("execute if slots block 4 {y} 3 container.*"));
+        assert_eq!(messages, ["commands.execute.conditional.pass_count(5)"]);
+        let (_, result) = scene.run(&format!(
+            "item replace block 4 {y} 3 container.5 with stone"
+        ));
+        assert_eq!(result, None);
     }
 
     #[test]

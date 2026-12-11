@@ -100,28 +100,98 @@ pub(crate) fn block_items(
     read_items: bool,
     role: BlockRole,
 ) -> Result<BTreeMap<i32, ItemStack>, CommandFail> {
-    let kind = container_at(region, pos, role)?;
+    let container = container_at(region, pos, role)?;
     let slots = ids
         .iter()
         .copied()
-        .filter(|&id| (0..kind.slots() as i32).contains(&id));
+        .filter(|&id| (0..container.slots() as i32).contains(&id));
     if read_items && slots.clone().next().is_some() {
         crate::container_loot::unpack_at(region, pos);
     }
-    let entry = region.containers.get(&pos);
     Ok(slots
         .map(|id| {
             let stack = if read_items {
-                entry
-                    .and_then(|entry| entry.slots.get(id as usize))
-                    .cloned()
-                    .unwrap_or_else(ItemStack::empty)
+                container.item(region, pos, id)
             } else {
                 ItemStack::empty()
             };
             (id, stack)
         })
         .collect())
+}
+
+/// 命令能当 `Container` 读写的方块实体：容器表里的那些，加上自己存物品的熔炉一类和酿造台。
+///
+/// The block entities commands can use as a `Container`: those in the container table plus
+/// the furnace family and brewing stands, which keep their own items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockContainer {
+    Stored(ContainerKind),
+    /// 熔炉、烟熏炉、高炉（`AbstractFurnaceBlockEntity`）。
+    Furnace,
+    /// `BrewingStandBlockEntity`。
+    BrewingStand,
+}
+
+impl BlockContainer {
+    /// 这一格的方块实体是哪种容器；末影箱不是 `Container`。
+    ///
+    /// Which container the block entity here is; an ender chest is not a `Container`.
+    ///
+    /// 熔炉和酿造台的方块实体平时在 `onPlace` 里建，`setblock … strict` 跳过它；这里按方块认，
+    /// 写的时候没有实体就补建一个（官方 `LevelChunk.setBlockState` 不管标志都建）。
+    ///
+    /// Furnace and brewing stand block entities are normally created in `onPlace`, which
+    /// `setblock … strict` skips; they are recognised by block here and a missing entity is
+    /// created on write (vanilla `LevelChunk.setBlockState` creates it whatever the flags).
+    pub(crate) fn at(region: &Region, pos: BlockPos) -> Option<Self> {
+        use mc_bamboo_data::BlockAncestor;
+        let state = mc_bamboo_blocks::BlockState(region.chunks.block(pos)?);
+        if state.is_a(BlockAncestor::AbstractFurnaceBlock) {
+            return Some(Self::Furnace);
+        }
+        if state.is_a(BlockAncestor::BrewingStandBlock) {
+            return Some(Self::BrewingStand);
+        }
+        container::kind_in(&region.chunks, pos)
+            .filter(|&kind| kind != ContainerKind::EnderChest)
+            .map(Self::Stored)
+    }
+
+    /// `getContainerSize()`。
+    pub(crate) fn slots(self) -> usize {
+        match self {
+            Self::Stored(kind) => kind.slots(),
+            Self::Furnace => 3,
+            Self::BrewingStand => 5,
+        }
+    }
+
+    /// `getItem(slot)`；容器表里的要先解包战利品表（调用方负责）。
+    ///
+    /// `getItem(slot)`; the caller unpacks a loot table for table-backed containers first.
+    pub(crate) fn item(self, region: &Region, pos: BlockPos, slot: i32) -> ItemStack {
+        use mc_bamboo_blocks::behaviour::machines::{BrewingStandEntity, FurnaceEntity};
+        let Ok(slot) = usize::try_from(slot) else {
+            return ItemStack::empty();
+        };
+        match self {
+            Self::Stored(_) => region
+                .containers
+                .get(&pos)
+                .and_then(|entry| entry.slots.get(slot)),
+            Self::Furnace => region
+                .block_entities
+                .get::<FurnaceEntity>(pos)
+                .and_then(|entity| entity.items().get(slot)),
+            Self::BrewingStand => region
+                .block_entities
+                .get::<BrewingStandEntity>(pos)
+                .and_then(|entity| entity.items().get(slot)),
+        }
+        .cloned()
+        .unwrap_or_else(ItemStack::empty)
+    }
 }
 
 /// `BlockItemAccessor.getContainer`：这一格的方块实体得是 `Container`（末影箱不是）。
@@ -132,16 +202,14 @@ pub(crate) fn container_at(
     region: &Region,
     pos: BlockPos,
     role: BlockRole,
-) -> Result<ContainerKind, CommandFail> {
-    container::kind_in(&region.chunks, pos)
-        .filter(|&kind| kind != ContainerKind::EnderChest)
-        .ok_or_else(|| {
-            let key = match role {
-                BlockRole::Source => "commands.item.source.not_a_container",
-                BlockRole::Target => "commands.item.target.not_a_container",
-            };
-            fail_with(key, [pos.x.into(), pos.y.into(), pos.z.into()])
-        })
+) -> Result<BlockContainer, CommandFail> {
+    BlockContainer::at(region, pos).ok_or_else(|| {
+        let key = match role {
+            BlockRole::Source => "commands.item.source.not_a_container",
+            BlockRole::Target => "commands.item.target.not_a_container",
+        };
+        fail_with(key, [pos.x.into(), pos.y.into(), pos.z.into()])
+    })
 }
 
 /// `Player.getSlot` 的覆盖：背包、末影箱、合成、光标和装备槽。
@@ -582,15 +650,21 @@ pub(crate) fn set_block_slot(
     stack: ItemStack,
     check_placement: bool,
 ) -> bool {
-    let Some(kind) = container::kind_in(&region.chunks, pos) else {
+    let Some(container) = BlockContainer::at(region, pos) else {
         return false;
     };
     let Ok(slot) = usize::try_from(id) else {
         return false;
     };
-    if slot >= kind.slots() {
+    if slot >= container.slots() {
         return false;
     }
+    let kind = match container {
+        BlockContainer::Stored(kind) => kind,
+        BlockContainer::Furnace | BlockContainer::BrewingStand => {
+            return set_machine_slot(region, pos, container, slot, stack, check_placement);
+        }
+    };
     crate::container_loot::unpack_at(region, pos);
     if matches!(
         kind,
@@ -618,6 +692,73 @@ pub(crate) fn set_block_slot(
     entry.slots[slot] = limited(stack);
     crate::region::block_entity_cell::set_changed(region, pos);
     true
+}
+
+/// 熔炉一类和酿造台的 `setItem`（`AbstractFurnaceBlockEntity.setItem` 换了原料会重算烹饪时间），
+/// `check_placement` 时先问 `canPlaceItem`（`/loot replace block` 的 `setBlockSlots`）。
+///
+/// `setItem` on the furnace family and brewing stands (`AbstractFurnaceBlockEntity.setItem`
+/// recomputes the cook time when the input changes); with `check_placement` it asks
+/// `canPlaceItem` first (`setBlockSlots` of `/loot replace block`).
+fn set_machine_slot(
+    region: &mut Region,
+    pos: BlockPos,
+    container: BlockContainer,
+    slot: usize,
+    stack: ItemStack,
+    check_placement: bool,
+) -> bool {
+    use mc_bamboo_blocks::behaviour::machines::{BrewingStandEntity, FurnaceEntity};
+    let state = mc_bamboo_blocks::BlockState(region.chunks.block(pos).unwrap_or(0));
+    let missing = match container {
+        BlockContainer::Furnace => region.block_entities.get::<FurnaceEntity>(pos).is_none(),
+        BlockContainer::BrewingStand => region
+            .block_entities
+            .get::<BrewingStandEntity>(pos)
+            .is_none(),
+        BlockContainer::Stored(_) => false,
+    };
+    let (mut level, ticks) = region.block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    if missing && !world.has_block_entity(pos) {
+        match container {
+            BlockContainer::Furnace => {
+                if let Some(kind) = FurnaceEntity::kind_of(state.class()) {
+                    world.set_block_entity(Box::new(FurnaceEntity::new(pos, kind)));
+                }
+            }
+            BlockContainer::BrewingStand => {
+                world.set_block_entity(Box::new(BrewingStandEntity::new(pos)));
+            }
+            BlockContainer::Stored(_) => {}
+        }
+    }
+    let written = match container {
+        BlockContainer::Furnace => world.with_block_entity::<FurnaceEntity, _>(pos, |entity, _| {
+            let allowed = !check_placement || entity.can_place_item(slot, &stack);
+            if allowed {
+                entity.set_item(slot, stack);
+            }
+            allowed
+        }),
+        BlockContainer::BrewingStand => {
+            world.with_block_entity::<BrewingStandEntity, _>(pos, |entity, _| {
+                let allowed = !check_placement || entity.can_place_item(slot, &stack);
+                if allowed {
+                    entity.set_item(slot, stack);
+                }
+                allowed
+            })
+        }
+        BlockContainer::Stored(_) => None,
+    };
+    let effects = world.into_effects();
+    crate::interaction::send_effects(region, None, &effects);
+    let written = written.unwrap_or(false);
+    if written {
+        crate::region::block_entity_cell::set_changed(region, pos);
+    }
+    written
 }
 
 /// `LivingEntity.canUseSlot` 和它的覆盖（盔甲架、猪、炽足兽、马类）。
