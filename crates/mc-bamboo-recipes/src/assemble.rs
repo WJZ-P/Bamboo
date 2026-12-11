@@ -456,16 +456,9 @@ fn assemble_trim(base: &ItemStack, addition: &ItemStack, pattern: &str) -> Optio
     Some(stack)
 }
 
-/// `minecraft:trim_pattern` 同步注册表里的下标，网络上的 holder ID 就是它。
+/// `minecraft:trim_pattern` 在当前世界的下标，网络上的 holder ID 就是它。
 fn trim_pattern_id(name: &str) -> Option<i32> {
-    let registry = SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:trim_pattern")?;
-    registry
-        .entries
-        .iter()
-        .position(|entry| *entry == name)
-        .map(|index| index as i32)
+    mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::TRIM_PATTERN, name)
 }
 
 fn assemble_firework_rocket(

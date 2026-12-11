@@ -289,9 +289,18 @@ pub fn ominous_banner() -> ItemStack {
         (banner_pattern::BORDER, BLACK),
     ]
     .into_iter()
-    .map(|(pattern, color)| BannerLayer {
-        pattern: Holder::Id(pattern),
-        color,
+    // 写死的是核心 ID；包给旗帜图案重新编号时换成本世界的 ID，被藏掉的图案跳过（官方
+    // `getOrThrow` 会在这里失败）。
+    // These are core ids; a world whose packs renumber banner patterns uses its own ids, and a
+    // hidden pattern is skipped (official `getOrThrow` fails here).
+    .filter_map(|(pattern, color)| {
+        Some(BannerLayer {
+            pattern: Holder::Id(mc_bamboo_data::keyed::from_core(
+                mc_bamboo_data::keyed::BANNER_PATTERN,
+                pattern,
+            )?),
+            color,
+        })
     })
     .collect();
     let mut patch = ComponentPatch::new();

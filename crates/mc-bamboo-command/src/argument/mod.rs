@@ -514,8 +514,13 @@ impl ArgumentType {
                 }
             }
             Self::Dialog => {
-                for entry in registry_entries("minecraft:dialog").unwrap_or_default() {
-                    suggest_identifier(entry, lower, out);
+                // 当前世界的对话框表，包加的对话框也在里面。
+                // The bound world's dialog table, dialogs added by packs included.
+                use mc_bamboo_data::keyed::{DIALOG, count, key};
+                for id in 0..count(DIALOG) {
+                    if let Some(entry) = key(DIALOG, id as i32) {
+                        suggest_identifier(&entry, lower, out);
+                    }
                 }
             }
             Self::Resource { registry } => {

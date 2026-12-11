@@ -9,14 +9,13 @@ use crate::{
     components::cursor::parse_identifier,
 };
 
-/// 按内置对话框注册表的同步顺序查网络编号。
+pub use crate::components::dialog::{LoadScope, with_load_scope};
+
+/// 按当前世界对话框注册表的同步顺序查网络编号。
 ///
 /// Find a built-in dialog's index in the synchronized registry.
 pub fn builtin_id(name: &str) -> Option<i32> {
-    crate::components::dialog::dialog_names()
-        .iter()
-        .position(|entry| *entry == name)
-        .map(|index| index as i32)
+    crate::components::dialog::dialog_id(name)
 }
 
 /// 按官方直接 codec 校验和整理内联对话框的字段。
@@ -163,5 +162,55 @@ mod tests {
         };
         assert!(decode_both(&nested(16)).is_ok());
         assert!(decode_both(&nested(17)).is_err());
+    }
+
+    /// `ServerLinksDialog.MAP_CODEC` 和对话框列表一样带 `button_width`（缺省 150，1 到 1024）。
+    ///
+    /// `ServerLinksDialog.MAP_CODEC` carries `button_width` like dialog lists (default 150,
+    /// 1 to 1024).
+    #[test]
+    fn server_links_keep_their_button_width() {
+        let dialog = |width: &str| {
+            mc_bamboo_nbt::parse_snbt(&format!(
+                "{{type:\"minecraft:server_links\",title:\"t\"{width}}}"
+            ))
+            .unwrap()
+        };
+        let written = inline_definition(&dialog(",button_width:310")).unwrap();
+        let Tag::Compound(fields) = written else {
+            panic!("a compound");
+        };
+        assert!(fields.contains(&("button_width".to_owned(), Tag::Int(310))));
+        let Tag::Compound(fields) = inline_definition(&dialog(",button_width:150")).unwrap() else {
+            panic!("a compound");
+        };
+        assert!(!fields.iter().any(|(name, _)| name == "button_width"));
+        assert!(inline_definition(&dialog(",button_width:1025")).is_err());
+    }
+
+    /// 加载范围里的引用按范围里的键和标签校验，范围结束后回到当前世界。
+    ///
+    /// Inside a load scope references check against the scope's keys and tags; afterwards the
+    /// bound world applies again.
+    #[test]
+    fn a_load_scope_decides_which_dialogs_exist() {
+        let list = |dialogs: &str| {
+            mc_bamboo_nbt::parse_snbt(&format!(
+                "{{type:\"minecraft:dialog_list\",title:\"t\",dialogs:{dialogs}}}"
+            ))
+            .unwrap()
+        };
+        let by_key = list("[\"probe:a\"]");
+        let by_tag = list("\"#probe:b\"");
+        assert!(inline_definition(&by_key).is_err());
+        assert!(inline_definition(&by_tag).is_err());
+        let scope = || LoadScope {
+            names: vec!["probe:a".to_owned()],
+            tags: vec!["probe:b".to_owned()],
+        };
+        assert!(with_load_scope(scope(), || inline_definition(&by_key)).is_ok());
+        assert!(with_load_scope(scope(), || inline_definition(&by_tag)).is_ok());
+        assert!(inline_definition(&by_key).is_err());
+        assert_eq!(builtin_id("minecraft:server_links"), Some(2));
     }
 }

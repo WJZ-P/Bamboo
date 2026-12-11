@@ -2,7 +2,7 @@
 //! Configuration frames shared by worlds using the core registry definitions.
 
 pub use crate::generated::world_registry_files::{CORE_FILES, CORE_TABLES};
-use crate::variant::VariantTable;
+use crate::{keyed::KeyedTable, variant::VariantTable};
 
 /// 注册表所有条目绑定之后的校验规则。
 /// Validation applied after all registry holders have been bound.
@@ -58,6 +58,13 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:wolf_variant",
     "minecraft:wolf_sound_variant",
     "minecraft:zombie_nautilus_variant",
+    "minecraft:banner_pattern",
+    "minecraft:decorated_pot_pattern",
+    "minecraft:dialog",
+    "minecraft:instrument",
+    "minecraft:jukebox_song",
+    "minecraft:trim_material",
+    "minecraft:trim_pattern",
 ];
 
 /// 聊天装饰里的一个参数（官方 `ChatTypeDecoration.Parameter`）。
@@ -167,13 +174,19 @@ pub struct WorldTables {
     /// 与核心不同的动物变种表（[`crate::variant`]）。
     /// Animal variant tables differing from core ([`crate::variant`]).
     pub variants: Vec<VariantTable>,
+    /// 与核心不同的按键表（[`crate::keyed`]）。
+    /// Keyed tables differing from core ([`crate::keyed`]).
+    pub keyed: Vec<KeyedTable>,
 }
 
 impl WorldTables {
     /// 是否全部沿用核心表。
     /// Whether every table is the core table.
     pub fn is_core(&self) -> bool {
-        self.paintings.is_none() && self.chat_types.is_none() && self.variants.is_empty()
+        self.paintings.is_none()
+            && self.chat_types.is_none()
+            && self.variants.is_empty()
+            && self.keyed.is_empty()
     }
 
     /// 与核心不同的一张变种表。
@@ -200,7 +213,14 @@ impl WorldTables {
                 .variants
                 .iter()
                 .find(|table| table.registry == registry)
-                .map(|table| table.keys.iter().map(String::as_str).collect()),
+                .map(|table| &table.keys)
+                .or_else(|| {
+                    self.keyed
+                        .iter()
+                        .find(|table| table.registry == registry)
+                        .map(|table| &table.keys)
+                })
+                .map(|keys| keys.iter().map(String::as_str).collect()),
         }
     }
 }
@@ -237,6 +257,9 @@ pub struct WorldRegistries {
     /// 与核心不同的动物变种表。
     /// Animal variant tables differing from core.
     pub variants: Vec<VariantTable>,
+    /// 与核心不同的按键表。
+    /// Keyed tables differing from core.
+    pub keyed: Vec<KeyedTable>,
 }
 
 impl WorldRegistries {
@@ -277,10 +300,14 @@ impl WorldRegistries {
         if !tables.variants.is_empty() {
             crate::variant::note_pack_tables();
         }
+        if !tables.keyed.is_empty() {
+            crate::keyed::note_pack_tables();
+        }
         Ok(Some(Self {
             paintings,
             chat_types,
             variants: tables.variants.clone(),
+            keyed: tables.keyed.clone(),
         }))
     }
 
@@ -292,13 +319,22 @@ impl WorldRegistries {
             .find(|table| table.registry == registry)
     }
 
+    /// 与核心不同的一张按键表。
+    /// One keyed table differing from core.
+    pub fn keyed(&self, registry: &str) -> Option<&KeyedTable> {
+        self.keyed.iter().find(|table| table.registry == registry)
+    }
+
     /// 某张表在本世界与核心不同时的键，下标就是线上 ID。
     /// The keys of a table when this world's copy differs from core, indexed by wire id.
     pub fn keys(&self, registry: &str) -> Option<&[String]> {
         match registry {
             "minecraft:painting_variant" => self.paintings.as_ref().map(|table| &table.keys[..]),
             "minecraft:chat_type" => self.chat_types.as_ref().map(|table| &table.keys[..]),
-            _ => self.variant(registry).map(|table| &table.keys[..]),
+            _ => self
+                .variant(registry)
+                .map(|table| &table.keys[..])
+                .or_else(|| self.keyed(registry).map(|table| &table.keys[..])),
         }
     }
 }

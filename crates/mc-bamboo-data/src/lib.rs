@@ -30,6 +30,12 @@ pub mod world_registries;
 /// Startup tables of animal coat and sound variants, their spawn conditions and per-world lookups.
 pub mod variant;
 
+/// 对话框、旗帜和陶罐图案、盔甲纹饰、唱片和乐器在当前世界的数字 ID。
+///
+/// This world's numeric ids of dialogs, banner and pot patterns, armour trims, songs and
+/// instruments.
+pub mod keyed;
+
 /// 村民的静态数据和按名字 / ID 的查询。
 ///
 /// Villager static data and name / id lookups.

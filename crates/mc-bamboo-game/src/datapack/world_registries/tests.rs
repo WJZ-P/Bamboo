@@ -148,6 +148,31 @@ fn core_definitions_encode_to_the_official_frames() {
             let core = variant::core_table(registry).unwrap();
             assert_eq!(core.defs, VariantDefs::Sounds(sounds), "{registry}");
         }
+        // 七张按键表：网络 NBT 和官方核心帧逐字节相同；唱片和乐器的内容和生成的核心表相同。
+        // The seven keyed tables: network NBT equal to the official core frames byte for byte;
+        // song and instrument content equal to the generated core tables.
+        for &registry in mc_bamboo_data::keyed::KEYED_TABLES {
+            let (frame, contents) = if registry == mc_bamboo_data::keyed::DIALOG {
+                frame_of(registry, keyed::dialog, full)
+            } else {
+                frame_of(registry, |value| keyed::decode(registry, value), full)
+            };
+            assert_eq!(frame, core_frame(registry, full), "{registry}");
+            for (id, content) in contents.into_iter().enumerate() {
+                match content {
+                    keyed::Content::Keys => {}
+                    keyed::Content::Song(song) => {
+                        assert_eq!(Some(song), mc_bamboo_data::keyed::song(id as i32));
+                    }
+                    keyed::Content::Instrument(instrument) => {
+                        assert_eq!(
+                            Some(instrument),
+                            mc_bamboo_data::keyed::instrument(id as i32)
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -475,7 +500,11 @@ fn unsupported_tables_keep_core_definitions() {
 
 /// 读出一份配置帧里的全部表：表名和每条的键、内容。
 /// Read every table of a configuration frame batch: the names and each entry's key and content.
-fn read_frames(mut rest: &[u8]) -> Vec<(String, Vec<(String, Option<Tag>)>)> {
+/// 一张表在帧里的样子：表名和每条的键、内容。
+/// One table as a frame carries it: the name and each entry's key and content.
+type FrameTable = (String, Vec<(String, Option<Tag>)>);
+
+fn read_frames(mut rest: &[u8]) -> Vec<FrameTable> {
     let mut tables = Vec::new();
     while !rest.is_empty() {
         let mut reader = mc_bamboo_protocol::codec::Reader::new(rest);
@@ -631,7 +660,7 @@ fn variant_packs_add_entries_with_their_own_conditions_and_sounds() {
 
     let full = read_frames(world.frames.frames(false));
     let confirmed = read_frames(world.frames.frames(true));
-    let table = |tables: &[(String, Vec<(String, Option<Tag>)>)], name: &str| {
+    let table = |tables: &[FrameTable], name: &str| {
         tables
             .iter()
             .find(|(table, _)| table == name)
@@ -793,4 +822,212 @@ fn a_bound_world_drives_farm_animal_variants_by_its_tables() {
     }
     assert_eq!(farm_variant::default_coat(MobType::Cow), 1);
     assert_eq!(Registry::COW_VARIANT.entry_count(), 3);
+}
+
+/// 包加的旗帜图案、陶罐图案、盔甲纹饰、唱片、乐器和对话框按键排进各自的表，帧里带着照官方
+/// 写的内容；对话框能引用同一批里的新对话框和包里的对话框标签。绑上这个世界后，写死的核心 ID、
+/// 默认组件里的核心 ID 和按名字查的 ID 都换成本世界的。
+///
+/// Banner and pot patterns, trims, songs, instruments and dialogs added by a pack sort into their
+/// tables by key, and the frames carry their content as official writes it; a dialog may refer to
+/// new dialogs of the same batch and to dialog tags of the pack. With the world bound, core ids
+/// written in the server, core ids in default components and ids looked up by name all become this
+/// world's.
+#[test]
+fn keyed_packs_renumber_their_tables_and_the_server_follows() {
+    use mc_bamboo_data::keyed::{self, Instrument, Song};
+    use mc_bamboo_protocol::components::{ComponentValue, cursor::Holder, defaults};
+
+    let packs = Packs::new("keyed");
+    packs.pack("bits");
+    let files = [
+        (
+            "banner_pattern/aaa.json",
+            r#"{"asset_id":"probe:aaa","translation_key":"probe.banner.aaa"}"#,
+        ),
+        (
+            "decorated_pot_pattern/aaa.json",
+            r#"{"asset_id":"probe:aaa_pottery_pattern"}"#,
+        ),
+        (
+            "trim_pattern/aaa.json",
+            r#"{"asset_id":"probe:aaa","description":{"translate":"probe.trim"},"decal":true}"#,
+        ),
+        (
+            "trim_material/aaa.json",
+            r##"{"palette_id":"probe:trim/aaa","description":{"translate":"probe.material","color":"#123456"}}"##,
+        ),
+        (
+            "jukebox_song/aaa.json",
+            r#"{"sound_event":{"sound_id":"probe:song","range":32},"description":"probe","length_in_seconds":12.5,"comparator_output":7}"#,
+        ),
+        (
+            "instrument/aaa.json",
+            r#"{"sound_event":"minecraft:item.goat_horn.sound.3","use_duration":2,"range":64,"durability_damage":3,"description":"probe horn"}"#,
+        ),
+        (
+            "dialog/aaa.json",
+            r#"{"type":"minecraft:dialog_list","title":"probe","dialogs":["probe:bbb"]}"#,
+        ),
+        (
+            "dialog/bbb.json",
+            r##"{"type":"minecraft:dialog_list","title":"probe","dialogs":"#probe:mine"}"##,
+        ),
+        ("tags/dialog/mine.json", r#"{"values":["probe:aaa"]}"#),
+    ];
+    for (path, text) in files {
+        packs.write(&format!("bits/data/probe/{path}"), text);
+    }
+    let world = load(&packs.resources(&["vanilla", "file/bits"]))
+        .unwrap()
+        .world
+        .unwrap();
+    // 每张表的新条目都排在原版条目前面（路径 `aaa` 比原版的键小），只有唱片的数字键更小。
+    // Each new entry sorts before the vanilla ones (path `aaa` is smaller), except that the
+    // numeric song keys are smaller still.
+    let expect = |registry: &str| {
+        let mut keys: Vec<String> = keyed::core_keys(registry)
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect();
+        keys.push("probe:aaa".to_owned());
+        if registry == keyed::DIALOG {
+            keys.push("probe:bbb".to_owned());
+        }
+        keys.sort_by(|a, b| identifier_order(a, b));
+        keys
+    };
+    for registry in keyed::KEYED_TABLES {
+        let table = world
+            .tables
+            .keyed
+            .iter()
+            .find(|table| table.registry == *registry)
+            .unwrap_or_else(|| panic!("{registry} is changed"));
+        assert_eq!(table.keys, expect(registry), "{registry}");
+    }
+    let frames = read_frames(world.frames.frames(true));
+    let content = |registry: &str, key: &str| -> Tag {
+        let (_, entries) = frames.iter().find(|(name, _)| name == registry).unwrap();
+        let (_, content) = entries.iter().find(|(entry, _)| entry == key).unwrap();
+        content.clone().unwrap()
+    };
+    let Tag::Compound(trim) = content(keyed::TRIM_PATTERN, "probe:aaa") else {
+        panic!("a compound");
+    };
+    assert!(trim.contains(&("decal".to_owned(), Tag::Byte(1))));
+    let Tag::Compound(horn) = content(keyed::INSTRUMENT, "probe:aaa") else {
+        panic!("a compound");
+    };
+    assert!(horn.contains(&("durability_damage".to_owned(), Tag::Int(3))));
+    assert!(horn.contains(&("use_duration".to_owned(), Tag::Float(2.0))));
+    // 核心条目在确认了原版包的回执里不带内容。
+    // Core entries carry no content for a reply that confirmed the vanilla pack.
+    let (_, banners) = frames
+        .iter()
+        .find(|(name, _)| name == keyed::BANNER_PATTERN)
+        .unwrap();
+    assert!(
+        banners
+            .iter()
+            .all(|(key, content)| content.is_some() == key.starts_with("probe:"))
+    );
+
+    let registries = mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables)
+        .unwrap()
+        .unwrap();
+    let data = mc_bamboo_data::WorldData {
+        tags: std::sync::Arc::clone(mc_bamboo_data::TagSet::built_in()),
+        registries: Some(std::sync::Arc::new(registries)),
+    };
+    let disc_13 = mc_bamboo_data::items::MUSIC_DISC_13;
+    let core_13 = keyed::id(keyed::JUKEBOX_SONG, "minecraft:13").unwrap();
+    let core_comparator = keyed::song(core_13).unwrap().comparator_output;
+    {
+        let _bound = data.bind();
+        let world_13 = keyed::id(keyed::JUKEBOX_SONG, "minecraft:13").unwrap();
+        let resolved = defaults::default_in_world(disc_13, kinds_jukebox());
+        assert_eq!(
+            resolved.as_deref(),
+            Some(&ComponentValue::JukeboxPlayable(Holder::Id(world_13)))
+        );
+        assert_eq!(
+            keyed::song(world_13).unwrap().comparator_output,
+            core_comparator
+        );
+        let probe_song = keyed::id(keyed::JUKEBOX_SONG, "probe:aaa").unwrap();
+        assert_eq!(
+            keyed::song(probe_song),
+            Some(Song {
+                length_in_seconds: 12.5,
+                comparator_output: 7
+            })
+        );
+        let probe_horn = keyed::id(keyed::INSTRUMENT, "probe:aaa").unwrap();
+        assert_eq!(probe_horn, 0);
+        assert_eq!(
+            keyed::instrument(probe_horn),
+            Some(Instrument {
+                sound: variant::SoundRef::Registered("minecraft:item.goat_horn.sound.3"),
+                use_duration: 2.0,
+                range: 64.0,
+                durability_damage: 3
+            })
+        );
+        // 山羊角的默认乐器（`ponder_goat_horn`）在本世界后移了一位。
+        // The goat horn's default instrument (`ponder_goat_horn`) moved up by one in this world.
+        let ponder = keyed::id(keyed::INSTRUMENT, "minecraft:ponder_goat_horn").unwrap();
+        assert_eq!(
+            defaults::default_in_world(
+                mc_bamboo_data::items::GOAT_HORN,
+                mc_bamboo_data::registries::data_component_type::INSTRUMENT
+            )
+            .as_deref(),
+            Some(&ComponentValue::Instrument(Holder::Id(ponder)))
+        );
+        // 不祥旗帜按键找本世界的图案 ID。
+        // The ominous banner finds this world's pattern ids by key.
+        let banner = mc_bamboo_blocks::entity::mob::raider::ominous_banner();
+        let patch = banner.patch();
+        let Some(ComponentValue::BannerPatterns(layers)) = defaults::resolve(
+            banner.item,
+            &patch,
+            mc_bamboo_data::registries::data_component_type::BANNER_PATTERNS,
+        ) else {
+            panic!("the ominous banner has patterns");
+        };
+        assert_eq!(
+            layers[0].pattern,
+            Holder::Id(keyed::id(keyed::BANNER_PATTERN, "minecraft:rhombus").unwrap())
+        );
+        assert_eq!(
+            mc_bamboo_protocol::components::cursor::Registry::BANNER_PATTERN.entry_count() as usize,
+            keyed::core_keys(keyed::BANNER_PATTERN).len() + 1
+        );
+        assert_eq!(
+            mc_bamboo_protocol::packet::dialog::builtin_id("probe:bbb"),
+            Some(1)
+        );
+        assert!(
+            mc_bamboo_protocol::packet::dialog::inline_definition(
+                &mc_bamboo_nbt::parse_snbt(
+                    "{type:\"minecraft:dialog_list\",title:\"t\",dialogs:[\"probe:aaa\"]}"
+                )
+                .unwrap()
+            )
+            .is_ok()
+        );
+    }
+    assert_eq!(
+        mc_bamboo_protocol::packet::dialog::builtin_id("probe:bbb"),
+        None
+    );
+    assert_eq!(
+        keyed::id(keyed::JUKEBOX_SONG, "minecraft:13"),
+        Some(core_13)
+    );
+}
+
+fn kinds_jukebox() -> i32 {
+    mc_bamboo_data::registries::data_component_type::JUKEBOX_PLAYABLE
 }

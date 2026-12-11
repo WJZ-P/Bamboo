@@ -71,7 +71,7 @@ impl Registry {
         "minecraft:attribute",
         mc_bamboo_data::registries::attribute::TOTAL,
     );
-    pub const BANNER_PATTERN: Self = Self::new("minecraft:banner_pattern", sizes::BANNER_PATTERN);
+    pub const BANNER_PATTERN: Self = Self::world("minecraft:banner_pattern", sizes::BANNER_PATTERN);
     pub const BLOCK: Self = Self::new("minecraft:block", sizes::BLOCK);
     pub const BLOCK_ENTITY_TYPE: Self =
         Self::new("minecraft:block_entity_type", sizes::BLOCK_ENTITY_TYPE);
@@ -98,16 +98,16 @@ impl Registry {
     );
     pub const DATA_COMPONENT_TYPE: Self =
         Self::new("minecraft:data_component_type", sizes::DATA_COMPONENT_TYPE);
-    pub const DECORATED_POT_PATTERN: Self = Self::new(
+    pub const DECORATED_POT_PATTERN: Self = Self::world(
         "minecraft:decorated_pot_pattern",
         sizes::DECORATED_POT_PATTERN,
     );
     pub const ENCHANTMENT: Self = Self::new("minecraft:enchantment", sizes::ENCHANTMENT);
     pub const ENTITY_TYPE: Self = Self::new("minecraft:entity_type", sizes::ENTITY_TYPE);
     pub const FROG_VARIANT: Self = Self::world("minecraft:frog_variant", sizes::FROG_VARIANT);
-    pub const INSTRUMENT: Self = Self::new("minecraft:instrument", sizes::INSTRUMENT);
+    pub const INSTRUMENT: Self = Self::world("minecraft:instrument", sizes::INSTRUMENT);
     pub const ITEM: Self = Self::new("minecraft:item", sizes::ITEM);
-    pub const JUKEBOX_SONG: Self = Self::new("minecraft:jukebox_song", sizes::JUKEBOX_SONG);
+    pub const JUKEBOX_SONG: Self = Self::world("minecraft:jukebox_song", sizes::JUKEBOX_SONG);
     pub const MOB_EFFECT: Self = Self::new("minecraft:mob_effect", sizes::MOB_EFFECT);
     pub const PAINTING_VARIANT: Self =
         Self::world("minecraft:painting_variant", sizes::PAINTING_VARIANT);
@@ -116,8 +116,8 @@ impl Registry {
     pub const PIG_VARIANT: Self = Self::world("minecraft:pig_variant", sizes::PIG_VARIANT);
     pub const POTION: Self = Self::new("minecraft:potion", sizes::POTION);
     pub const SOUND_EVENT: Self = Self::new("minecraft:sound_event", sizes::SOUND_EVENT);
-    pub const TRIM_MATERIAL: Self = Self::new("minecraft:trim_material", sizes::TRIM_MATERIAL);
-    pub const TRIM_PATTERN: Self = Self::new("minecraft:trim_pattern", sizes::TRIM_PATTERN);
+    pub const TRIM_MATERIAL: Self = Self::world("minecraft:trim_material", sizes::TRIM_MATERIAL);
+    pub const TRIM_PATTERN: Self = Self::world("minecraft:trim_pattern", sizes::TRIM_PATTERN);
     pub const VILLAGER_TYPE: Self = Self::new("minecraft:villager_type", sizes::VILLAGER_TYPE);
     pub const WOLF_SOUND_VARIANT: Self =
         Self::world("minecraft:wolf_sound_variant", sizes::WOLF_SOUND_VARIANT);

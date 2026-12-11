@@ -56,7 +56,9 @@ impl Registry {
             Registry::Biome => id_in(registries::biome::NAMES, name),
             Registry::MobEffect => id_in(registries::mob_effect::NAMES, name),
             Registry::Potion => id_in(registries::potion::NAMES, name),
-            Registry::Instrument => synced_id("minecraft:instrument", name),
+            Registry::Instrument => {
+                mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::INSTRUMENT, name)
+            }
             Registry::Fluid => id_in(registries::fluid::NAMES, name),
         }
     }
@@ -165,15 +167,11 @@ pub fn mob_effect_name(id: i32) -> Option<&'static str> {
         .copied()
 }
 
-pub fn instrument_name(id: i32) -> Option<&'static str> {
-    registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|entry| entry.name == "minecraft:instrument")
-        .and_then(|entry| {
-            usize::try_from(id)
-                .ok()
-                .and_then(|index| entry.entries.get(index).copied())
-        })
+/// 当前世界里一种乐器的键。
+///
+/// The key of an instrument in the bound world.
+pub fn instrument_name(id: i32) -> Option<std::borrow::Cow<'static, str>> {
+    mc_bamboo_data::keyed::key(mc_bamboo_data::keyed::INSTRUMENT, id)
 }
 
 pub fn biome_id(name: &str) -> Option<i32> {

@@ -1,0 +1,293 @@
+//! 服务端主要按键使用的启动表：对话框、旗帜图案、陶罐图案、盔甲纹饰的图案和材料、唱片、
+//! 乐器。包改了它们的世界会给条目重新编号（官方按 `Identifier` 排序注册），服务端写死的
+//! 核心 ID 和默认组件里的核心 ID 都要换成本世界的 ID 才能发给客户端。
+//!
+//! 唱片和乐器的读者还要条目内容（比较器输出、吹奏时长和音效），其余几张表只要键。
+//! 核心世界不碰线程局部：读者直接用核心表。
+//!
+//! Startup tables the server mostly uses by key: dialogs, banner and pot patterns, armour trim
+//! patterns and materials, jukebox songs and instruments. A world whose packs changed one renumbers
+//! the entries (official registration sorts by `Identifier`), so core ids written in the server and
+//! in default components become this world's ids before they reach a client.
+//!
+//! Readers of songs and instruments also need the entry content (comparator output, use duration
+//! and sound); the other tables only need keys. A core world never touches the thread-local: readers
+//! use the core tables directly.
+
+use std::{
+    borrow::Cow,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use crate::{registries::SYNCED_REGISTRIES, variant::SoundRef};
+
+/// 接入的按键表。
+///
+/// The wired keyed tables.
+pub const KEYED_TABLES: &[&str] = &[
+    BANNER_PATTERN,
+    DECORATED_POT_PATTERN,
+    DIALOG,
+    INSTRUMENT,
+    JUKEBOX_SONG,
+    TRIM_MATERIAL,
+    TRIM_PATTERN,
+];
+
+/// `minecraft:banner_pattern`。
+pub const BANNER_PATTERN: &str = "minecraft:banner_pattern";
+/// `minecraft:decorated_pot_pattern`。
+pub const DECORATED_POT_PATTERN: &str = "minecraft:decorated_pot_pattern";
+/// `minecraft:dialog`。
+pub const DIALOG: &str = "minecraft:dialog";
+/// `minecraft:instrument`。
+pub const INSTRUMENT: &str = "minecraft:instrument";
+/// `minecraft:jukebox_song`。
+pub const JUKEBOX_SONG: &str = "minecraft:jukebox_song";
+/// `minecraft:trim_material`。
+pub const TRIM_MATERIAL: &str = "minecraft:trim_material";
+/// `minecraft:trim_pattern`。
+pub const TRIM_PATTERN: &str = "minecraft:trim_pattern";
+
+/// 一张唱片里服务端用的字段（官方 `JukeboxSong`）。
+///
+/// The fields of one jukebox song the server uses (official `JukeboxSong`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Song {
+    pub length_in_seconds: f32,
+    pub comparator_output: i32,
+}
+
+/// 一种乐器里服务端用的字段（官方 `Instrument`）。
+///
+/// The fields of one instrument the server uses (official `Instrument`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instrument {
+    pub sound: SoundRef,
+    pub use_duration: f32,
+    pub range: f32,
+    pub durability_damage: i32,
+}
+
+/// 一张按键表在服务端要的内容，下标同键。
+///
+/// What the server needs from one keyed table, indexed like the keys.
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeyedData {
+    /// 只要键。
+    /// Keys only.
+    Keys,
+    Songs(Vec<Song>),
+    Instruments(Vec<Instrument>),
+}
+
+/// 一张与核心不同的按键表：本世界的键（下标是线上 ID）、核心 ID 到本世界 ID 的映射和内容。
+///
+/// One keyed table differing from core: this world's keys (indexed by wire id), the map from core
+/// ids to this world's ids, and the content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyedTable {
+    pub registry: &'static str,
+    pub keys: Vec<String>,
+    /// 核心 ID → 本世界 ID；核心条目被过滤器藏掉时是 -1。
+    /// Core id → this world's id; -1 when a filter hid the core entry.
+    pub from_core: Vec<i32>,
+    pub data: KeyedData,
+}
+
+impl KeyedTable {
+    /// 用本世界的键建表，核心 ID 的映射按核心键算出来。
+    ///
+    /// Build a table from this world's keys; the core id map follows from the core keys.
+    pub fn new(registry: &'static str, keys: Vec<String>, data: KeyedData) -> Self {
+        let from_core = core_keys(registry)
+            .iter()
+            .map(|core| {
+                keys.iter()
+                    .position(|key| key == core)
+                    .map_or(-1, |id| id as i32)
+            })
+            .collect();
+        Self {
+            registry,
+            keys,
+            from_core,
+            data,
+        }
+    }
+}
+
+/// 进程里有没有过包改了按键表的世界。没有时读者不碰线程局部。
+/// Whether any world in the process had packs change a keyed table. Without one readers never touch
+/// the thread-local.
+static PACK_TABLES: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn note_pack_tables() {
+    PACK_TABLES.store(true, Ordering::Release);
+}
+
+#[inline]
+fn world() -> Option<crate::world_data::ActiveRegistries> {
+    if PACK_TABLES.load(Ordering::Acquire) {
+        crate::world_registries::active()
+    } else {
+        None
+    }
+}
+
+/// 核心表的键，下标是核心 ID。
+///
+/// The core keys, indexed by core id.
+pub fn core_keys(registry: &str) -> &'static [&'static str] {
+    SYNCED_REGISTRIES
+        .iter()
+        .find(|table| table.name == registry)
+        .map_or(&[], |table| table.entries)
+}
+
+/// 当前世界里这个键的 ID。
+///
+/// The id of this key in the bound world.
+pub fn id(registry: &str, key: &str) -> Option<i32> {
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(registry)
+    {
+        return table
+            .keys
+            .iter()
+            .position(|entry| entry == key)
+            .map(|id| id as i32);
+    }
+    core_keys(registry)
+        .iter()
+        .position(|entry| *entry == key)
+        .map(|id| id as i32)
+}
+
+/// 当前世界里这个 ID 的键。
+///
+/// The key of this id in the bound world.
+pub fn key(registry: &str, id: i32) -> Option<Cow<'static, str>> {
+    let index = usize::try_from(id).ok()?;
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(registry)
+    {
+        return table.keys.get(index).map(|key| key.clone().into());
+    }
+    core_keys(registry).get(index).map(|key| (*key).into())
+}
+
+/// 当前世界的条目数。
+///
+/// The number of entries in the bound world.
+pub fn count(registry: &str) -> usize {
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(registry)
+    {
+        return table.keys.len();
+    }
+    core_keys(registry).len()
+}
+
+/// 把核心 ID（写死在服务端、或者来自默认组件）换成当前世界的 ID；核心条目在本世界被藏掉时
+/// 是 `None`。
+///
+/// Turn a core id (written in the server or taken from a default component) into the bound
+/// world's id; `None` when the core entry is hidden in this world.
+pub fn from_core(registry: &str, core_id: i32) -> Option<i32> {
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(registry)
+    {
+        let index = usize::try_from(core_id).ok()?;
+        return table.from_core.get(index).copied().filter(|id| *id >= 0);
+    }
+    usize::try_from(core_id)
+        .is_ok_and(|index| index < core_keys(registry).len())
+        .then_some(core_id)
+}
+
+/// 当前世界里这张表是否和核心不同。
+///
+/// Whether this table differs from core in the bound world.
+pub fn changed(registry: &str) -> bool {
+    world().is_some_and(|world| world.keyed(registry).is_some())
+}
+
+/// 当前世界里一张唱片。
+///
+/// One jukebox song in the bound world.
+pub fn song(id: i32) -> Option<Song> {
+    let index = usize::try_from(id).ok()?;
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(JUKEBOX_SONG)
+    {
+        return match &table.data {
+            KeyedData::Songs(songs) => songs.get(index).copied(),
+            _ => None,
+        };
+    }
+    crate::jukebox_songs::get(id).map(|song| Song {
+        length_in_seconds: song.length_in_seconds,
+        comparator_output: song.comparator_output,
+    })
+}
+
+/// 当前世界里一种乐器。
+///
+/// One instrument in the bound world.
+pub fn instrument(id: i32) -> Option<Instrument> {
+    let index = usize::try_from(id).ok()?;
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(INSTRUMENT)
+    {
+        return match &table.data {
+            KeyedData::Instruments(instruments) => instruments.get(index).cloned(),
+            _ => None,
+        };
+    }
+    let def = crate::instruments::get(id)?;
+    Some(Instrument {
+        sound: SoundRef::Registered(crate::SOUND_EVENTS.get(usize::from(def.sound))?.name),
+        use_duration: def.use_duration,
+        range: def.range,
+        durability_damage: def.durability_damage,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_tables_map_core_ids_to_themselves() {
+        for registry in KEYED_TABLES {
+            let keys = core_keys(registry);
+            assert!(!keys.is_empty(), "{registry}");
+            assert_eq!(count(registry), keys.len());
+            for (core, key) in keys.iter().enumerate() {
+                assert_eq!(id(registry, key), Some(core as i32));
+                assert_eq!(from_core(registry, core as i32), Some(core as i32));
+            }
+            assert_eq!(from_core(registry, keys.len() as i32), None);
+            assert_eq!(from_core(registry, -1), None);
+        }
+        assert_eq!(song(0).map(|song| song.comparator_output), Some(11));
+        let ponder = id(INSTRUMENT, "minecraft:ponder_goat_horn").unwrap();
+        assert_eq!(
+            instrument(ponder).map(|instrument| instrument.sound),
+            Some(SoundRef::Registered("minecraft:item.goat_horn.sound.0"))
+        );
+    }
+
+    #[test]
+    fn a_table_maps_core_ids_through_its_keys() {
+        let mut keys: Vec<String> = core_keys(DIALOG)
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect();
+        keys.insert(0, "probe:aaa".to_owned());
+        keys.remove(2);
+        let table = KeyedTable::new(DIALOG, keys, KeyedData::Keys);
+        assert_eq!(table.from_core, [1, -1, 2]);
+    }
+}

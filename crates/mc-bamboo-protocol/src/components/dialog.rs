@@ -6,7 +6,6 @@
 //! Inline dialogs dispatch through `DialogTypes`. A dialog that pauses the game
 //! needs an `after_action` that unpauses it.
 
-use mc_bamboo_data::registries::SYNCED_REGISTRIES;
 use mc_bamboo_nbt::Tag;
 
 use super::{
@@ -31,7 +30,7 @@ pub(crate) fn rewrite(tag: &Tag, depth: u32) -> Result<Tag, DecodeError> {
     match tag {
         Tag::String(name) => {
             let name = parse_identifier(name).map_err(|_| bad("dialog name is invalid"))?;
-            if dialog_names().contains(&name.as_str()) {
+            if dialog_known(&name) {
                 Ok(Tag::String(name))
             } else {
                 Err(bad("unknown dialog"))
@@ -59,12 +58,12 @@ fn inline(entries: &[(String, Tag)], depth: u32) -> Result<Tag, DecodeError> {
                 fields.push(("action".to_owned(), button(action, depth)?));
             }
         }
-        "minecraft:server_links" => fields.extend(button_list(entries, depth, false)?),
+        "minecraft:server_links" => fields.extend(button_list(entries, depth)?),
         "minecraft:dialog_list" => {
             let dialogs =
                 field(entries, "dialogs").ok_or_else(|| bad("dialog list needs dialogs"))?;
             fields.push(("dialogs".to_owned(), holder_set(dialogs, depth)?));
-            fields.extend(button_list(entries, depth, true)?);
+            fields.extend(button_list(entries, depth)?);
         }
         "minecraft:multi_action" => {
             let actions = field(entries, "actions").ok_or_else(|| bad("dialog needs actions"))?;
@@ -138,16 +137,15 @@ fn common(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, D
     Ok(fields)
 }
 
-fn button_list(
-    entries: &[(String, Tag)],
-    depth: u32,
-    width: bool,
-) -> Result<Vec<(String, Tag)>, DecodeError> {
+/// `ButtonListDialog` 的共同字段：服务器链接和对话框列表都有 `exit_action`、`columns`（缺省 2）
+/// 和 `button_width`（缺省 150，1 到 1024）。
+///
+/// The fields shared by `ButtonListDialog`: server links and dialog lists both carry
+/// `exit_action`, `columns` (default 2) and `button_width` (default 150, 1 to 1024).
+fn button_list(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, DecodeError> {
     let mut fields = optional_button(entries, "exit_action", depth)?;
     fields.extend(positive(entries, "columns", 2)?);
-    if width {
-        fields.extend(ranged(entries, "button_width", 150, 1, 1024)?);
-    }
+    fields.extend(ranged(entries, "button_width", 150, 1, 1024)?);
     Ok(fields)
 }
 
@@ -499,22 +497,70 @@ fn holder_name(name: &str) -> Result<String, DecodeError> {
         return Err(bad("unknown dialog tag"));
     }
     let name = parse_identifier(name).map_err(|_| bad("dialog name is invalid"))?;
-    if dialog_names().contains(&name.as_str()) {
+    if dialog_known(&name) {
         Ok(name)
     } else {
         Err(bad("unknown dialog"))
     }
 }
 
-pub(crate) fn dialog_names() -> &'static [&'static str] {
-    SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:dialog")
-        .map(|registry| registry.entries)
-        .unwrap_or(&[])
+/// 正在加载的对话框表能引用的键和标签（官方注册表加载时先登记全部键和标签，再解条目）。
+///
+/// The keys and tags a dialog table being loaded can refer to (official registry loading
+/// registers every key and tag before it decodes the entries).
+#[derive(Debug, Default)]
+pub struct LoadScope {
+    pub names: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+thread_local! {
+    static LOAD_SCOPE: std::cell::RefCell<Option<LoadScope>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 在加载范围里解对话框：这期间引用按 `scope` 校验，不看当前世界。
+///
+/// Decode dialogs inside a load scope: references check against `scope` instead of the bound
+/// world.
+pub fn with_load_scope<R>(scope: LoadScope, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<LoadScope>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            LOAD_SCOPE.with(|slot| *slot.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(LOAD_SCOPE.with(|slot| slot.borrow_mut().replace(scope)));
+    run()
+}
+
+/// 当前世界（或加载范围）里有没有这个对话框。
+/// Whether the bound world (or the load scope) has this dialog.
+pub(crate) fn dialog_known(name: &str) -> bool {
+    if let Some(known) = LOAD_SCOPE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|scope| scope.names.iter().any(|entry| entry == name))
+    }) {
+        return known;
+    }
+    dialog_id(name).is_some()
+}
+
+/// 当前世界里对话框的线上 ID。
+/// The wire id of a dialog in the bound world.
+pub(crate) fn dialog_id(name: &str) -> Option<i32> {
+    mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::DIALOG, name)
 }
 
 fn has_dialog_tag(name: &str) -> bool {
+    if let Some(known) = LOAD_SCOPE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|scope| scope.tags.iter().any(|entry| entry == name))
+    }) {
+        return known;
+    }
     mc_bamboo_data::active_tags()
         .find("minecraft:dialog", name)
         .is_some()

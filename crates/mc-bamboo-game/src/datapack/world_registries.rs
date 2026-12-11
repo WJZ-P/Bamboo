@@ -24,6 +24,7 @@ use std::{
 };
 
 use mc_bamboo_data::{
+    keyed::{KeyedData, KeyedTable},
     packets,
     registries::SYNCED_REGISTRIES,
     variant::{self, VariantDefs, VariantTable},
@@ -601,6 +602,39 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 });
                 changed.push((table.name, decoded.entries));
             }
+            name if mc_bamboo_data::keyed::KEYED_TABLES.contains(&name) => {
+                let decoded = if name == mc_bamboo_data::keyed::DIALOG {
+                    let scope = mc_bamboo_protocol::packet::dialog::LoadScope {
+                        names: files.iter().map(|(key, _)| key.clone()).collect(),
+                        tags: dialog_tags(&resources),
+                    };
+                    mc_bamboo_protocol::packet::dialog::with_load_scope(scope, || {
+                        decode_table(name, &files, &mut errors, keyed::dialog)
+                    })
+                } else {
+                    decode_table(name, &files, &mut errors, |value| {
+                        keyed::decode(name, value)
+                    })
+                };
+                let mut keys = Vec::with_capacity(decoded.values.len());
+                let mut songs = Vec::new();
+                let mut instruments = Vec::new();
+                for (key, content) in decoded.values {
+                    keys.push(key);
+                    match content {
+                        keyed::Content::Keys => {}
+                        keyed::Content::Song(song) => songs.push(song),
+                        keyed::Content::Instrument(instrument) => instruments.push(instrument),
+                    }
+                }
+                let data = match name {
+                    mc_bamboo_data::keyed::JUKEBOX_SONG => KeyedData::Songs(songs),
+                    mc_bamboo_data::keyed::INSTRUMENT => KeyedData::Instruments(instruments),
+                    _ => KeyedData::Keys,
+                };
+                tables.keyed.push(KeyedTable::new(table.name, keys, data));
+                changed.push((table.name, decoded.entries));
+            }
             _ => unreachable!("every wired table has a decoder"),
         }
     }
@@ -635,7 +669,25 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     })
 }
 
+/// 加载对话框表时能引用的对话框标签：内置的，加上选中的包里的标签文件。
+/// The dialog tags a dialog table can refer to while loading: the built-in ones plus the tag files
+/// of the selected packs.
+fn dialog_tags(resources: &ResourceManager) -> Vec<String> {
+    let mut tags: Vec<String> = mc_bamboo_data::TagSet::built_in()
+        .group("minecraft:dialog")
+        .map(|group| group.tags.iter().map(|tag| tag.name.clone()).collect())
+        .unwrap_or_default();
+    for resource in resources.list("tags/dialog", ".json") {
+        let name = resource.id("tags/dialog", ".json");
+        if !tags.contains(&name) {
+            tags.push(name);
+        }
+    }
+    tags
+}
+
 pub(crate) mod generation;
+mod keyed;
 #[cfg(test)]
 mod tests;
 mod variants;

@@ -71,7 +71,7 @@ pub struct PatchSource<'a> {
 
 impl ComponentSource for PatchSource<'_> {
     fn component(&self, kind: i32) -> Option<Cow<'_, ComponentValue>> {
-        defaults::resolve(self.item, self.patch, kind).map(Cow::Borrowed)
+        defaults::resolve_in_world(self.item, self.patch, kind)
     }
 }
 

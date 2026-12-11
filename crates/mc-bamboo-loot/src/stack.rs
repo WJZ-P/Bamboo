@@ -256,7 +256,7 @@ impl LootStack {
             Some(value) => crate::item_parts::decode(kind, value).map(Cow::Owned),
             None => match self.opaque_component(kind) {
                 Some(value) => value.map(Cow::Owned),
-                None => defaults::of_item(self.item).get(kind).map(Cow::Borrowed),
+                None => defaults::default_in_world(self.item, kind),
             },
         }
     }

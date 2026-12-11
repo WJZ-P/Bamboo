@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 
 use super::{int, string, top_level_order};
 
-fn object<'a>(value: &'a Value, name: &str) -> Result<&'a Map<String, Value>, String> {
+pub(super) fn object<'a>(value: &'a Value, name: &str) -> Result<&'a Map<String, Value>, String> {
     match value {
         Value::Object(fields) => Ok(fields),
         _ if name.is_empty() => Err(format!("Not a JSON object: {value}")),
@@ -27,7 +27,7 @@ fn object<'a>(value: &'a Value, name: &str) -> Result<&'a Map<String, Value>, St
 
 /// 官方 `Identifier.CODEC`：返回规范的 `namespace:path`。
 /// Official `Identifier.CODEC`: the canonical `namespace:path`.
-fn identifier(value: Option<&Value>, name: &str) -> Result<String, String> {
+pub(super) fn identifier(value: Option<&Value>, name: &str) -> Result<String, String> {
     let text = string(value, name)?;
     ident::parse(text).ok_or_else(|| format!("{name}: Not a valid resource location: {text}"))
 }
@@ -231,7 +231,7 @@ pub(super) fn coat(registry: &str, value: &Value) -> Result<(Vec<Selector>, Tag)
 
 /// 官方 `SoundEvent.CODEC`：注册表里的音效名，或者 `{sound_id, range}` 的内联定义。
 /// Official `SoundEvent.CODEC`: a registered sound name or an inline `{sound_id, range}`.
-fn sound(value: Option<&Value>, name: &str) -> Result<(SoundRef, Tag), String> {
+pub(super) fn sound(value: Option<&Value>, name: &str) -> Result<(SoundRef, Tag), String> {
     let value = value.ok_or_else(|| format!("No key {name}"))?;
     match value {
         Value::String(text) => {

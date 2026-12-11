@@ -43,6 +43,68 @@ pub fn resolve(item: i32, patch: &ComponentPatch, kind: i32) -> Option<&Componen
     }
 }
 
+/// 同 [`resolve`]，但默认组件里指向按键表（唱片、盔甲纹饰材料、乐器）的核心 ID 换成当前
+/// 世界的 ID（官方在开世界时按键把物品默认组件绑到这个世界的注册表上）。核心条目在本世界
+/// 被藏掉时当作没有这个组件。补丁里的 ID 本来就是本世界的，原样返回。
+///
+/// Like [`resolve`], but core ids in default components pointing into keyed tables (songs, trim
+/// materials, instruments) become the bound world's ids (official worlds bind item default
+/// components to their registries by key when they open). A core entry hidden in this world counts
+/// as no component. Ids in the patch already belong to this world and come back unchanged.
+pub fn resolve_in_world<'a>(
+    item: i32,
+    patch: &'a ComponentPatch,
+    kind: i32,
+) -> Option<std::borrow::Cow<'a, ComponentValue>> {
+    use std::borrow::Cow;
+    match patch.entry(kind) {
+        Some(super::PatchEntry::Set(value)) => Some(Cow::Borrowed(value)),
+        Some(super::PatchEntry::Removed) => None,
+        None => default_in_world(item, kind),
+    }
+}
+
+/// 物品的一个默认组件在当前世界的样子，规则同 [`resolve_in_world`]。
+///
+/// One default component of an item as the bound world sees it, by the rules of
+/// [`resolve_in_world`].
+pub fn default_in_world(item: i32, kind: i32) -> Option<std::borrow::Cow<'static, ComponentValue>> {
+    use std::borrow::Cow;
+    let value = of_item(item).get(kind)?;
+    match in_world(value) {
+        None => Some(Cow::Borrowed(value)),
+        Some(moved) => moved.map(Cow::Owned),
+    }
+}
+
+/// 一个默认组件在当前世界的样子：`None` 是不用换，`Some(None)` 是核心条目不在本世界。
+/// A default component as the bound world sees it: `None` needs no change, `Some(None)` means the
+/// core entry is not in this world.
+fn in_world(value: &ComponentValue) -> Option<Option<ComponentValue>> {
+    use mc_bamboo_data::keyed;
+
+    use super::cursor::Holder;
+    let (registry, core) = match value {
+        ComponentValue::JukeboxPlayable(Holder::Id(id)) => (keyed::JUKEBOX_SONG, *id),
+        ComponentValue::ProvidesTrimMaterial(Holder::Id(id)) => (keyed::TRIM_MATERIAL, *id),
+        ComponentValue::Instrument(Holder::Id(id)) => (keyed::INSTRUMENT, *id),
+        _ => return None,
+    };
+    if !keyed::changed(registry) {
+        return None;
+    }
+    let Some(id) = keyed::from_core(registry, core) else {
+        return Some(None);
+    };
+    Some(Some(match value {
+        ComponentValue::JukeboxPlayable(_) => ComponentValue::JukeboxPlayable(Holder::Id(id)),
+        ComponentValue::ProvidesTrimMaterial(_) => {
+            ComponentValue::ProvidesTrimMaterial(Holder::Id(id))
+        }
+        _ => ComponentValue::Instrument(Holder::Id(id)),
+    }))
+}
+
 /// 解开一个物品的默认组件，要求刚好用完它那一段字节。
 fn decode(item: usize) -> Result<ComponentPatch, DecodeError> {
     let (start, end) = RANGES[item];

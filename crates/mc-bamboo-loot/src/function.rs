@@ -669,7 +669,7 @@ impl LootFunction {
                 if !options.is_empty() {
                     let index = context.random().next_int(options.len() as i32) as usize;
                     if let Some(name) = names::instrument_name(options[index]) {
-                        stack.set_component(INSTRUMENT, Value::from(name));
+                        stack.set_component(INSTRUMENT, Value::from(name.into_owned()));
                     }
                 }
                 Ok(stack)

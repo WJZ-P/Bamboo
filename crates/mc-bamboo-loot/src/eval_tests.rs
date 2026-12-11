@@ -983,7 +983,7 @@ fn every_function_kind_evaluates() {
 
     let horn = instrument_name(0).unwrap();
     let instrument = apply(
-        json!({"type":"minecraft:set_instrument","options": horn}),
+        json!({"type":"minecraft:set_instrument","options": &*horn}),
         stone.clone(),
         &stored,
     )
@@ -992,7 +992,7 @@ fn every_function_kind_evaluates() {
         instrument
             .component("minecraft:instrument")
             .and_then(Value::as_str),
-        Some(horn)
+        Some(&*horn)
     );
 
     let custom = apply(
