@@ -294,6 +294,10 @@ pub(crate) struct Global {
     pub(crate) admin: crate::admin::AdminState,
     /// 名单变更后发布给连接层并写盘的通道。没有连接层时（单元测试）是 `None`。
     pub(crate) admin_messages: Option<std::sync::mpsc::Sender<crate::admin::AdminMessage>>,
+    /// 开了管理服务器时为真，世界线程才给它发通知。
+    ///
+    /// True with a management server; only then does the world thread notify it.
+    pub(crate) management_events: bool,
     /// 命令压进来的存档请求，由 `World` 在 tick 里消费（命令动作不碰 IO）。
     pub(crate) save_requests: Vec<crate::save_session::SaveCommand>,
     /// `/forceload` 强制加载的区块，官方 `TicketStorage.chunksWithForcedTickets`（只看主世界）。
@@ -494,6 +498,7 @@ impl Default for Global {
             shared_border: false,
             admin: crate::admin::AdminState::default(),
             admin_messages: None,
+            management_events: false,
             save_requests: Vec::new(),
             forced_chunks: std::collections::BTreeSet::new(),
             forced_elsewhere: Default::default(),
@@ -1256,6 +1261,15 @@ impl Global {
     /// 根据连接句柄读取在线玩家 UUID。 / Resolve an online connection to its UUID.
     pub(crate) fn roster_uuid(&self, id: PlayerId) -> Option<Uuid> {
         self.roster.get(&id).map(|entry| entry.uuid)
+    }
+
+    /// 全服在线玩家：连接句柄、UUID 和名字，按句柄（进服先后）排。
+    ///
+    /// Every online player: handle, UUID and name, in handle (join) order.
+    pub(crate) fn roster_players(&self) -> impl Iterator<Item = (PlayerId, Uuid, &str)> {
+        self.roster
+            .iter()
+            .map(|(id, entry)| (*id, entry.uuid, entry.name.as_str()))
     }
 
     /// 名单里这名玩家的名字。

@@ -752,6 +752,7 @@ impl Server {
             admin: AdminInit {
                 snapshot,
                 messages: Some(messages),
+                management: false,
             },
             message_receiver,
             inbox_sender,
@@ -1242,6 +1243,7 @@ fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inb
                     AdminMessage::StoreProperty { key, value } => {
                         store_property(&shared.config, key, &value);
                     }
+                    AdminMessage::Notify(_) => {}
                 }
             }
         })

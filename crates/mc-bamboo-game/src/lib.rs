@@ -216,6 +216,10 @@ pub mod structure_spawn;
 mod structure_template;
 #[cfg(feature = "oracle-samples")]
 pub use structure_template::save_structure_sample;
+/// 管理服务器（JSON-RPC）在世界线程上的那一半。
+///
+/// The world-thread half of the management server (JSON-RPC).
+pub mod management;
 mod test_block_editor;
 mod tick_levels;
 mod village_spawn;

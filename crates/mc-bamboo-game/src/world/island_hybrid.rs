@@ -343,6 +343,7 @@ impl World {
             Inbound::WhitelistReload(_)
             | Inbound::ConsoleCommand(_)
             | Inbound::RconCommand(..)
+            | Inbound::Management(..)
             | Inbound::Shutdown => Source::Master,
         };
         if self
@@ -554,6 +555,21 @@ impl World {
                 }
                 Ok(())
             }
+            call @ Inbound::Management(..) => {
+                if !self.islands.all_parked() {
+                    return wait(call);
+                }
+                let Inbound::Management(call, reply) = call else {
+                    unreachable!()
+                };
+                let reply_value = self.on_master_world(
+                    HOME_REGION,
+                    crate::island::Borrow::All,
+                    |global, world| crate::management::run(global, world, call),
+                );
+                reply(reply_value);
+                Ok(())
+            }
             Inbound::Shutdown => Ok(()),
         }
     }
@@ -592,6 +608,7 @@ impl World {
                 Held::Message(message) => match &**message {
                     Inbound::ConsoleCommand(_)
                     | Inbound::RconCommand(..)
+                    | Inbound::Management(..)
                     | Inbound::WhitelistReload(_) => true,
                     Inbound::Request {
                         player, request, ..
@@ -1355,6 +1372,10 @@ impl World {
             mc_bamboo_plugin::abi::SAVE_AUTO,
             false,
         );
+        crate::management::notify(
+            &self.master.global,
+            crate::management::ManagementEvent::SaveStarted,
+        );
         // 自动保存照官方 autoSave：只入队，不 join、不排阻塞栅栏（R5 / F3）。
         // Autosave like official autoSave: enqueue only, never join or block.
         self.save_all_players();
@@ -1369,6 +1390,10 @@ impl World {
             Some(Err(error)) => warn!(%error, "could not encode level data for autosave"),
             None => {}
         }
+        crate::management::notify(
+            &self.master.global,
+            crate::management::ManagementEvent::SaveCompleted,
+        );
     }
 
     /// 把一份存盘名单分给各岛。全部岛都停放着时和以前一样按「谁加载着这个位置」分；有岛

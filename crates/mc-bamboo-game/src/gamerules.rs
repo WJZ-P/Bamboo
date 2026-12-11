@@ -41,6 +41,7 @@ use crate::{inbound::PlayerId, links, region::Region};
 /// `REDUCED_DEBUG_INFO` uses entity events 22 / 23, not modelled yet. Call
 /// after publishing the new snapshot; the value read here is the new one.
 pub(crate) fn on_rule_changed(global: &crate::global::Global, region: &mut Region, index: usize) {
+    crate::management::notify_rule(global, index);
     if index == gamerules::ADVANCE_TIME {
         let clocks = global.clocks();
         let advance = global.rules().bool(gamerules::ADVANCE_TIME);

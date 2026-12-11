@@ -905,6 +905,7 @@ impl World {
         if let Some(init) = admin {
             global.admin = init.snapshot.into_state();
             global.admin_messages = init.messages;
+            global.management_events = init.management;
         }
         let mut region = Region::with_keys(
             view_distance,
@@ -4390,6 +4391,10 @@ impl World {
     /// thread only encodes, never blocks on IO. The island is parked here.
     fn save_all(&mut self, flush: bool, source: PlayerId) {
         debug_assert!(self.islands.all_parked());
+        crate::management::notify(
+            &self.master.global,
+            crate::management::ManagementEvent::SaveStarted,
+        );
         crate::plugin::world_events::save(
             &mut self.master.global,
             mc_bamboo_plugin::abi::SAVE_COMMAND,
@@ -4454,6 +4459,10 @@ impl World {
     /// 发 `commands.save.success`（广播给 OP），和命令侧原来的一致。
     /// Send `commands.save.success` (broadcast to ops), as the command did.
     fn send_save_success(&mut self, source: PlayerId) {
+        crate::management::notify(
+            &self.master.global,
+            crate::management::ManagementEvent::SaveCompleted,
+        );
         // 发起人和别的岛上的 OP 都要看得见：等全部岛停放（计划 5.5.2）。
         // The sender and ops on other islands must all be visible: wait for
         // every island (plan 5.5.2).
@@ -4512,6 +4521,10 @@ impl World {
     /// Send `commands.save.failed` (red system message) like official
     /// `SaveAllCommand` when `saveEverything` returns false.
     fn send_save_failure(&mut self, source: PlayerId) {
+        crate::management::notify(
+            &self.master.global,
+            crate::management::ManagementEvent::SaveCompleted,
+        );
         self.run_or_hold(Box::new(move |world: &mut Self| {
             let failure = crate::command::feedback::fail("commands.save.failed");
             let island = world.island_for_feedback(source);

@@ -206,7 +206,7 @@ fn game_profile_players(
 }
 
 /// 官方 `UUIDUtil.createOfflinePlayerUUID`：`OfflinePlayer:<name>` 的 MD5，version 3。
-fn offline_uuid(name: &str) -> Uuid {
+pub(crate) fn offline_uuid(name: &str) -> Uuid {
     use md5::{Digest, Md5};
     let digest = Md5::digest(format!("OfflinePlayer:{name}"));
     Builder::from_md5_bytes(digest.into()).into_uuid()
@@ -223,7 +223,7 @@ fn offline_name(region: &Region, name: &str) -> Result<NameAndId, CommandFail> {
 
 /// 官方 `PlayerList.op/deop` 之后的 `sendPlayerPermissionLevel`：
 /// entity_event 24+等级，再发这名玩家用得了的整棵命令树。
-fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8, op: bool) {
+pub(crate) fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8, op: bool) {
     let targets: Vec<PlayerId> = region
         .players
         .iter()

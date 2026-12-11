@@ -78,7 +78,7 @@ pub(crate) mod looking_at;
 mod loot;
 mod particle;
 pub(crate) mod place;
-mod players;
+pub(crate) mod players;
 mod playsound;
 mod plugin_tree;
 pub(crate) mod predicate_view;
