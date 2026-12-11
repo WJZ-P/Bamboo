@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = CRAFT_RESULT as usize + 1;
+pub const EVENT_COUNT: usize = ENTITY_BREED as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -151,5 +151,9 @@ pub const fn cancellable(kind: u16) -> bool {
 }
 
 /// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
-pub const PRECISE_ENTITY_EVENTS: u64 =
-    (1 << ENTITY_HURT) | (1 << ENTITY_DEATH) | (1 << ENTITY_REMOVE) | (1 << ENTITY_SPAWN);
+pub const PRECISE_ENTITY_EVENTS: u64 = (1 << ENTITY_HURT)
+    | (1 << ENTITY_DEATH)
+    | (1 << ENTITY_REMOVE)
+    | (1 << ENTITY_SPAWN)
+    | (1 << ENTITY_TAME)
+    | (1 << ENTITY_BREED);

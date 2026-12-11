@@ -3093,6 +3093,21 @@ impl EntityStore {
         reason: super::hooks::SpawnReason,
     ) -> EntityUid {
         use super::hooks::{EntityEvent, SPAWN, SpawnReason, Subject};
+        if self.hooks.mask & super::hooks::BREED != 0 && !entity.removed {
+            let parents = match reason {
+                SpawnReason::Breeding | SpawnReason::HatchedEgg => Some(None),
+                SpawnReason::Offspring(parent, partner) => Some(Some((parent, partner))),
+                _ => None,
+            };
+            if let Some(parents) = parents
+                && self.hooks.notify(
+                    Subject::of(&entity, entity.kind.entity_type()),
+                    EntityEvent::Breed(parents),
+                )
+            {
+                return -1;
+            }
+        }
         if self.hooks.mask & SPAWN != 0 && !entity.removed && !entity.uuid_reserved {
             let kind = entity.kind.entity_type();
             let reason = match (&entity.kind, reason) {

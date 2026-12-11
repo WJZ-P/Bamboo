@@ -109,6 +109,8 @@ pub(crate) fn bind_borrowed_entities(
     let Some(local) = &r.plugins else { return };
     let mut mask = 0;
     for (kind, bit) in [
+        (abi::ENTITY_TAME, hooks::TAME),
+        (abi::ENTITY_BREED, hooks::BREED),
         (abi::ENTITY_SPAWN, hooks::SPAWN),
         (abi::ENTITY_REMOVE, hooks::REMOVE),
         (abi::ENTITY_HURT, hooks::HURT),
@@ -161,6 +163,27 @@ impl BlockHooks for Bound {
             .find(|(chunks, _)| chunks.contains(&BlockPos::containing(e.position).chunk()))
             .map_or(hooks, |(_, bridge)| bridge);
         match event {
+            EntityEvent::Tame(player, uuid) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityTame {
+                    header: header::<abi::EntityTame>(),
+                    subject,
+                    player: player.map_or(0, |uid| handle(PlayerId(uid))),
+                    owner_uuid: attacker_uuid(Some(uuid)),
+                },
+            ),
+            EntityEvent::Breed(parents) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityBreed {
+                    header: header::<abi::EntityBreed>(),
+                    subject,
+                    player: 0,
+                    parent: parents.map_or(0, |(uid, _)| handle(PlayerId(uid))),
+                    partner: parents.map_or(0, |(_, uid)| handle(PlayerId(uid))),
+                },
+            ),
             EntityEvent::Spawn(reason) => hooks.dispatch(
                 owner,
                 subject,
@@ -169,10 +192,14 @@ impl BlockHooks for Bound {
                     player: 0,
                     subject,
                     reason: match reason {
-                        hooks::SpawnReason::Other => abi::SPAWN_OTHER,
+                        hooks::SpawnReason::HatchedEgg | hooks::SpawnReason::Other => {
+                            abi::SPAWN_OTHER
+                        }
                         hooks::SpawnReason::Natural => abi::SPAWN_NATURAL,
                         hooks::SpawnReason::Spawner => abi::SPAWN_SPAWNER,
-                        hooks::SpawnReason::Breeding => abi::SPAWN_BREEDING,
+                        hooks::SpawnReason::Offspring(_, _) | hooks::SpawnReason::Breeding => {
+                            abi::SPAWN_BREEDING
+                        }
                         hooks::SpawnReason::SpawnEgg => abi::SPAWN_SPAWN_EGG,
                         hooks::SpawnReason::Conversion => abi::SPAWN_CONVERSION,
                         hooks::SpawnReason::Summon => abi::SPAWN_SUMMON,

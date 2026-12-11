@@ -6312,10 +6312,11 @@ pub(crate) fn apply_breed(
         mob.y_body_rot = 0.0;
         mob.y_body_rot_o = 0.0;
     });
+    let reason = crate::entity::hooks::SpawnReason::Offspring(me.id, partner);
     let calf_id = if panda_prepared {
-        world.add_prepared_entity_with_reason(calf, crate::entity::hooks::SpawnReason::Breeding)
+        world.add_prepared_entity_with_reason(calf, reason)
     } else {
-        world.spawn_entity_with_reason(calf, crate::entity::hooks::SpawnReason::Breeding)
+        world.spawn_entity_with_reason(calf, reason)
     };
     if calf_id < 0 {
         return;

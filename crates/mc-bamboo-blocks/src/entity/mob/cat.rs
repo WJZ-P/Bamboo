@@ -1366,7 +1366,13 @@ pub(super) fn interact(
             return parent;
         }
     } else if is_food(held) {
-        let tamed = me.random.next_int_bounded(3) == 0;
+        let tamed = me.random.next_int_bounded(3) == 0
+            && !crate::entity::hooks::rejects_taming(
+                me,
+                mob,
+                Some(req.player_uid),
+                req.player_uuid,
+            );
         if tamed {
             tame::tame(mob, req.player_uuid);
             mob.tame.ordered_to_sit = true;

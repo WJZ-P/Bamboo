@@ -45,6 +45,21 @@ typedef struct BambooCraftResult {
     int32_t item;
     int32_t count;
 } BambooCraftResult;
+#define BAMBOO_ENTITY_TAME ((uint16_t)42)
+typedef struct BambooEntityTame {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    BambooUuid owner_uuid;
+} BambooEntityTame;
+#define BAMBOO_ENTITY_BREED ((uint16_t)43)
+typedef struct BambooEntityBreed {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    BambooHandle parent;
+    BambooHandle partner;
+} BambooEntityBreed;
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)

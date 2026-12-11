@@ -70,6 +70,34 @@ macro_rules! records {
                 /// 产物数量 / Result count.
                 count: i32,
             });
+        number!(/// 驯服成功前 / EntityTame.
+            ENTITY_TAME: u16 = 42);
+        record!(/// 驯服成功前 / EntityTame.
+            EntityTame {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 待驯服的生物 / Animal.
+                subject: EntitySubject,
+                /// 拟定主人 / Proposed owner.
+                owner_uuid: Uuid,
+            });
+        number!(/// 幼体出生前 / EntityBreed.
+            ENTITY_BREED: u16 = 43);
+        record!(/// 幼体出生前 / EntityBreed.
+            EntityBreed {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 待加入的幼体 / Offspring.
+                subject: EntitySubject,
+                /// 亲本或零 / First parent or zero.
+                parent: Handle,
+                /// 另一亲本或零 / Second parent or zero.
+                partner: Handle,
+            });
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);

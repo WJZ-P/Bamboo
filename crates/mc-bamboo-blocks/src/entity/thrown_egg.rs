@@ -969,7 +969,7 @@ fn hatch(me: &Entity, world: &mut World<'_>) -> bool {
         return false;
     };
     chick.position = position;
-    world.add_prepared_entity(chick) >= 0
+    world.add_prepared_entity_with_reason(chick, super::hooks::SpawnReason::HatchedEgg) >= 0
 }
 
 /// 蛋上的 `minecraft:chicken/variant` 组件（含物品默认值）。

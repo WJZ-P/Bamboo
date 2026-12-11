@@ -5826,6 +5826,21 @@ impl<'a> World<'a> {
         id: i32,
         request: &crate::entity::mob::interact::MobInteractRequest,
     ) -> crate::entity::mob::interact::MobInteraction {
+        if self.level.entity_hooks().mask & crate::entity::hooks::TAME != 0 {
+            return self
+                .level
+                .entity_hooks()
+                .clone()
+                .scope(|| self.interact_mob_inner(id, request));
+        }
+        self.interact_mob_inner(id, request)
+    }
+
+    fn interact_mob_inner(
+        &mut self,
+        id: i32,
+        request: &crate::entity::mob::interact::MobInteractRequest,
+    ) -> crate::entity::mob::interact::MobInteraction {
         let Some(mut entity) = self.level.take_entity(id) else {
             return crate::entity::mob::interact::MobInteraction::pass();
         };

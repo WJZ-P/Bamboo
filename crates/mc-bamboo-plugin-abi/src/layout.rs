@@ -126,3 +126,7 @@ record_layout!(ItemConsume; header: EventHeader, player: Handle, hand: u8, item:
 record_layout!(InventoryDrag; header: EventHeader, player: Handle, container: i32, mode: i32, item: i32, count: i32, slots: Bytes);
 
 record_layout!(CraftResult; header: EventHeader, player: Handle, container: i32, menu_type: i32, slot: i32, item: i32, count: i32);
+
+record_layout!(EntityTame; header: EventHeader, player: Handle, subject: EntitySubject, owner_uuid: Uuid);
+
+record_layout!(EntityBreed; header: EventHeader, player: Handle, subject: EntitySubject, parent: Handle, partner: Handle);

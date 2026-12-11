@@ -487,6 +487,10 @@ pub enum EventData<'a> {
     InventoryDrag(abi::InventoryDrag, &'a [u8]),
     /// 取合成结果 / CraftResult.
     CraftResult(abi::CraftResult),
+    /// 驯服成功前 / EntityTame.
+    EntityTame(abi::EntityTame),
+    /// 幼体出生前 / EntityBreed.
+    EntityBreed(abi::EntityBreed),
     /// 点击物品栏 / InventoryClick.
     InventoryClick(abi::InventoryClick),
     /// 打开容器 / ContainerOpen.
@@ -682,6 +686,14 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::CRAFT_RESULT => {
             let e = record!(abi::CraftResult);
             (e.player, EventData::CraftResult(e))
+        }
+        abi::ENTITY_TAME => {
+            let e = record!(abi::EntityTame);
+            (e.player, EventData::EntityTame(e))
+        }
+        abi::ENTITY_BREED => {
+            let e = record!(abi::EntityBreed);
+            (e.player, EventData::EntityBreed(e))
         }
         abi::INVENTORY_CLICK => {
             let e = record!(abi::InventoryClick);

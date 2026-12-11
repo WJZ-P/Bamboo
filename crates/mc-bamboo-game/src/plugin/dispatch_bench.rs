@@ -76,6 +76,8 @@ fn dispatch_bench() {
     measure!(ItemConsume, hand: black_box(1), item: black_box(1), count: black_box(1));
     measure!(InventoryDrag, container: black_box(1), mode: black_box(1), item: black_box(1), count: black_box(1), slots: black_box(abi::Bytes::borrowed(&[1,0])));
     measure!(CraftResult, container: black_box(1), menu_type: black_box(1), slot: black_box(1), item: black_box(1), count: black_box(1));
+    measure!(EntityTame, subject: black_box(subject), owner_uuid: black_box(abi::Uuid::default()));
+    measure!(EntityBreed, subject: black_box(subject), parent: black_box(8), partner: black_box(8));
     measure!(EntitySpawn, subject: black_box(subject), reason: black_box(abi::SPAWN_NATURAL));
     measure!(EntityRemove, subject: black_box(subject), reason: black_box(abi::REMOVE_DESPAWN));
     measure!(EntityHurt, subject: black_box(subject), damage_type: black_box(1), amount: black_box(2.0), attacker: black_box(8), attacker_uuid: black_box(abi::Uuid::default()));

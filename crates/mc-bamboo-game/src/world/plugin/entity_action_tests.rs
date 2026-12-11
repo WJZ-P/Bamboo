@@ -1,0 +1,117 @@
+use super::super::tests::Harness;
+use super::*;
+use bamboo_plugin::{Event, EventData, Plugin, Registrar, Status, abi};
+use mc_bamboo_blocks::entity::{Entity, JavaRandom, mob::MobType};
+use mc_bamboo_core::{Hand, Vec3};
+use mc_bamboo_data::items;
+use mc_bamboo_protocol::item::ItemStack;
+use std::sync::Mutex;
+
+static EVENTS: Mutex<Vec<(u16, u64, u64)>> = Mutex::new(Vec::new());
+
+struct Listener;
+impl Plugin for Listener {
+    fn on_load(reg: &Registrar) -> Result<Self, Status> {
+        for kind in [abi::ENTITY_TAME, abi::ENTITY_BREED] {
+            reg.event(kind, abi::NORMAL, false, u64::from(kind))?;
+        }
+        Ok(Self)
+    }
+    fn on_enable(&self) -> Status {
+        Status::OK
+    }
+    fn on_disable(&self) -> Status {
+        Status::OK
+    }
+    fn on_event(&self, e: &mut Event<'_>, kind: u64) -> Result<(), Status> {
+        let (a, b) = match e.data {
+            EventData::EntityTame(v) => (v.subject.entity, v.player),
+            EventData::EntityBreed(v) => (v.parent, v.partner),
+            _ => return Err(Status::INVALID),
+        };
+        EVENTS.lock().unwrap().push((kind as u16, a, b));
+        e.set_cancelled(true);
+        Ok(())
+    }
+}
+bamboo_plugin::export_plugin!(Listener, static_when = test);
+
+fn scene(islands: usize, entity_threads: usize) -> Vec<(u16, u64, u64)> {
+    let mut h = Harness::new_islands(2, islands);
+    if let Some(s) = h.world.plugins.take() {
+        s.hooks.disable();
+        h.world.master.global.plugin_timers = Default::default();
+    }
+    let mut loader = mc_bamboo_plugin::Loader::default();
+    unsafe {
+        loader
+            .register("actions", std::path::Path::new("."), bamboo_plugin_v1())
+            .unwrap();
+    }
+    h.world.install_plugins(loader.freeze().unwrap(), true);
+    h.set_entity_threads(entity_threads);
+    let c = h.join_and_settle("Guest");
+    let pos = h.player(&c).position();
+    let p = h.player_region(&c).players.get_mut(&c.id).unwrap();
+    p.inventory.slots[36] = ItemStack::new(items::BONE, 16);
+    h.region().entities.set_entity_seeds(9);
+    h.region().random.source().set_seed(12);
+    let mut wolf = Entity::by_mob_type(MobType::Wolf, pos.add(Vec3::new(1.0, 0.0, 0.0)));
+    wolf.with_mob(|_, m| m.no_ai = true);
+    let wolf = h.spawn_entity(wolf);
+    h.region()
+        .entities
+        .with_mut(wolf, |e| e.random = JavaRandom::new(0));
+    EVENTS.lock().unwrap().clear();
+    h.request(
+        &c,
+        PlayRequest::Interact {
+            entity_id: wolf,
+            hand: Hand::Main,
+            location: Vec3::default(),
+            using_secondary_action: false,
+        },
+    );
+    h.tick();
+    assert!(
+        !h.region()
+            .entities
+            .get(wolf)
+            .unwrap()
+            .kind
+            .mob()
+            .unwrap()
+            .tame
+            .is_tame()
+    );
+    let mut parents = Vec::new();
+    for x in [1.0, 1.5] {
+        let mut cow = Entity::cow(pos.add(Vec3::new(x, 0.0, 2.0)));
+        cow.with_mob(|_, m| m.in_love = 600);
+        parents.push(h.spawn_entity(cow));
+    }
+    for _ in 0..100 {
+        h.tick();
+    }
+    let events = std::mem::take(&mut *EVENTS.lock().unwrap());
+    let id = |uid| crate::plugin::handle(PlayerId(uid));
+    assert!(
+        events.contains(&(abi::ENTITY_TAME, id(wolf), id(c.id.0))),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|&(k, a, b)| k == abi::ENTITY_BREED
+            && [a, b].contains(&id(parents[0]))
+            && [a, b].contains(&id(parents[1]))),
+        "{events:?}"
+    );
+    h.shut_down();
+    events
+}
+
+#[test]
+fn refused_entity_actions_follow_precise_order() {
+    let expected = scene(0, 0);
+    assert_eq!(scene(0, 4), expected);
+    assert_eq!(scene(2, 4), expected);
+}

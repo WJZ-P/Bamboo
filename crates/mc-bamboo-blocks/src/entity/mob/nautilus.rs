@@ -399,7 +399,13 @@ pub const fn saddle_equip_sound(under_water: bool) -> &'static str {
 /// `AbstractNautilus.tryToTame`: one in three, entity event 7 / 6, then the
 /// eating sound.
 pub fn try_to_tame(me: &mut Entity, mob: &mut Mob, player_uuid: [u8; 16]) {
-    if me.random.next_int_bounded(3) == 0 {
+    try_to_tame_for(me, mob, None, player_uuid);
+}
+
+fn try_to_tame_for(me: &mut Entity, mob: &mut Mob, uid: Option<i32>, player_uuid: [u8; 16]) {
+    if me.random.next_int_bounded(3) == 0
+        && !crate::entity::hooks::rejects_taming(me, mob, uid, player_uuid)
+    {
         super::tame::tame(mob, player_uuid);
         mob.navigation.stop();
         mob.events.push(MobEvent::EntityEvent { event: 7 });
@@ -445,7 +451,7 @@ pub fn interact(
     if !req.held.is_empty() {
         if !mob.tame.is_tame() && is_food(mob, req.held.item) {
             let replacement = bucket_replacement(req.held.item).map(|item| ItemStack::new(item, 1));
-            try_to_tame(me, mob, req.player_uuid);
+            try_to_tame_for(me, mob, Some(req.player_uid), req.player_uuid);
             return MobInteraction {
                 result: crate::InteractionResult::SuccessServer,
                 shrink_held: !req.creative && replacement.is_none(),

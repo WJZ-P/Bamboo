@@ -821,7 +821,7 @@ pub(super) fn interact(
         }
         return animal;
     } else if held.item == items::BONE && !mob.wolf.is_angry(now) {
-        let tamed = try_to_tame(me, mob, req.player_uuid);
+        let tamed = try_to_tame(me, mob, req.player_uid, req.player_uuid);
         return MobInteraction {
             tamed,
             ..outcome(InteractionResult::SuccessServer, consume)
@@ -844,8 +844,10 @@ pub(super) fn is_food(stack: &ItemStack) -> bool {
 }
 
 /// `Wolf.tryToTame`：狼自己的随机源 `nextInt(3) == 0` 驯服，事件 7；否则事件 6。
-fn try_to_tame(me: &mut Entity, mob: &mut Mob, player: [u8; 16]) -> bool {
-    if me.random.next_int_bounded(3) == 0 {
+fn try_to_tame(me: &mut Entity, mob: &mut Mob, uid: i32, player: [u8; 16]) -> bool {
+    if me.random.next_int_bounded(3) == 0
+        && !crate::entity::hooks::rejects_taming(me, mob, Some(uid), player)
+    {
         tame::tame(mob, player);
         mob.navigation.stop();
         mob.target = None;

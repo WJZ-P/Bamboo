@@ -18,6 +18,10 @@ pub enum SpawnReason {
     Spawner,
     /// 繁殖 / Breeding.
     Breeding,
+    /// 有双亲的繁殖 / Breeding with known parents.
+    Offspring(EntityUid, EntityUid),
+    /// 投掷鸡蛋孵化 / Hatching a thrown egg.
+    HatchedEgg,
     /// 刷怪蛋 / Spawn egg.
     SpawnEgg,
     /// 转换 / Conversion.
@@ -92,6 +96,10 @@ pub enum EntityEvent<'a> {
     Remove(RemoveReason),
     /// 结算伤害之前 / Before settling damage.
     Hurt(&'a DamageSource, f32),
+    /// 驯服成功前 / Before assigning ownership.
+    Tame(Option<EntityUid>, [u8; 16]),
+    /// 准备好的幼体入表前 / Before admitting offspring.
+    Breed(Option<(EntityUid, EntityUid)>),
     /// 确认死亡 / Confirmed death.
     Death(&'a DamageSource),
 }
@@ -104,7 +112,7 @@ pub trait BlockHooks: Send + Sync {
 #[derive(Clone, Default)]
 pub struct EntityHooks {
     /// 生成、离场、伤害和死亡的监听位。 / Admission, departure, hurt and death bits.
-    pub mask: u8,
+    pub mask: u16,
     sink: Option<Arc<dyn BlockHooks>>,
 }
 impl std::fmt::Debug for EntityHooks {
@@ -113,20 +121,24 @@ impl std::fmt::Debug for EntityHooks {
     }
 }
 /// 生成检查。 / Admission check.
-pub const SPAWN: u8 = 1;
+pub const SPAWN: u16 = 1;
 /// 离场通知。 / Removal notification.
-pub const REMOVE: u8 = 2;
+pub const REMOVE: u16 = 2;
 /// 伤害检查。 / Damage check.
-pub const HURT: u8 = 4;
+pub const HURT: u16 = 4;
 /// 死亡通知。 / Death notification.
-pub const DEATH: u8 = 8;
+pub const DEATH: u16 = 8;
+/// 驯服检查 / Taming decision.
+pub const TAME: u16 = 16;
+/// 出生检查 / Offspring admission.
+pub const BREED: u16 = 32;
 thread_local! {
-    static ACTIVE_MASK:Cell<u8>=const { Cell::new(0) };
+    static ACTIVE_MASK:Cell<u16>=const { Cell::new(0) };
     static ACTIVE:RefCell<Option<Arc<dyn BlockHooks>>>=const { RefCell::new(None) };
 }
 impl EntityHooks {
     /// 在所属岛安装回调。 / Bind the callbacks of the owner.
-    pub fn new(mask: u8, sink: Arc<dyn BlockHooks>) -> Self {
+    pub fn new(mask: u16, sink: Arc<dyn BlockHooks>) -> Self {
         Self {
             mask,
             sink: Some(sink),
@@ -140,7 +152,7 @@ impl EntityHooks {
     }
     /// 持岛线程临时借出实体行，嵌套返回时恢复原岛。 / Bind detached rows to the island for this call.
     pub fn scope<R>(&self, run: impl FnOnce() -> R) -> R {
-        struct Reset(u8, Option<Arc<dyn BlockHooks>>);
+        struct Reset(u16, Option<Arc<dyn BlockHooks>>);
         impl Drop for Reset {
             fn drop(&mut self) {
                 ACTIVE.set(self.1.take());
@@ -155,7 +167,7 @@ impl EntityHooks {
     }
 }
 #[inline]
-pub(crate) fn active(bit: u8) -> bool {
+pub(crate) fn active(bit: u16) -> bool {
     ACTIVE_MASK.get() & bit != 0
 }
 #[cold]
@@ -163,6 +175,20 @@ pub(crate) fn active(bit: u8) -> bool {
 pub(crate) fn detached(subject: Subject, event: EntityEvent<'_>) -> bool {
     let sink = ACTIVE.with_borrow(Clone::clone);
     sink.is_some_and(|s| s.entity_event(subject, event))
+}
+
+#[inline]
+pub(crate) fn rejects_taming(
+    e: &Entity,
+    mob: &super::mob::Mob,
+    owner: Option<EntityUid>,
+    uuid: [u8; 16],
+) -> bool {
+    active(TAME)
+        && detached(
+            Subject::of(e, mob.mob_type.entity_type()),
+            EntityEvent::Tame(owner, uuid),
+        )
 }
 
 #[inline]
