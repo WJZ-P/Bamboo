@@ -36,6 +36,22 @@ fn name(value: &str) -> Result<String, Status> {
 }
 
 impl Change {
+    /// 队伍更新需要在线成员的当前位置重建定位栏。 / Team edits need live members for waypoint reconnection.
+    pub(crate) fn needs_live_members(&self) -> bool {
+        matches!(
+            self,
+            Self::RemoveTeam(_)
+                | Self::Join(..)
+                | Self::Leave(_)
+                | Self::TeamTitle(..)
+                | Self::Prefix(..)
+                | Self::Suffix(..)
+                | Self::Color(..)
+                | Self::FriendlyFire(..)
+                | Self::Visibility(..)
+        )
+    }
+
     pub(crate) fn new(
         operation: u8,
         id: &str,

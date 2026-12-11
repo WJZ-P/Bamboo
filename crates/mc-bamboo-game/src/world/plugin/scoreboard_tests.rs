@@ -206,6 +206,36 @@ fn sequence(
             assert!(h.world.master.global.scoreboard().team_exists("blue"));
         }
     }
+    if threads != 0 && plugin.is_some() {
+        for step in [7, 8] {
+            h.request(&bob, PlayRequest::unsigned_command(format!("edits {step}")));
+            h.tick();
+            h.tick();
+        }
+        alice.take_frames();
+        bob.take_frames();
+        let remote = h.world.islands.island_of_player(bob.id).unwrap();
+        h.world.stall_island(remote, 1, 2);
+        h.request(&alice, PlayRequest::unsigned_command("edits 9"));
+        h.tick();
+        h.tick();
+        assert!(!h.world.islands.is_parked(remote));
+        assert!(alice.take_frames().iter().all(|f| f.id != SET_PLAYER_TEAM));
+        let mut delivered = Vec::new();
+        for _ in 0..3 {
+            h.tick();
+            delivered.extend(
+                alice
+                    .take_frames()
+                    .into_iter()
+                    .filter(|f| matches!(f.id, SET_PLAYER_TEAM | WAYPOINT)),
+            );
+        }
+        assert_eq!(
+            delivered.iter().map(|f| f.id).collect::<Vec<_>>(),
+            [SET_PLAYER_TEAM, WAYPOINT]
+        );
+    }
     sequence
 }
 

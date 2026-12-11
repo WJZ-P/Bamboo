@@ -1260,10 +1260,9 @@ impl Scoreboard {
         };
         change(team);
         send_team_change(region, team);
-        self.remake_team_waypoints(
-            region,
-            &self.team(name).expect("modified team exists").members,
-        );
+        if let Some(team) = self.team(name) {
+            self.remake_team_waypoints(region, &team.members);
+        }
     }
 
     fn remake_team_waypoints(&self, region: &mut Region, members: &[String]) {
