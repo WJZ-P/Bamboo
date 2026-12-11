@@ -1,6 +1,8 @@
 use mc_bamboo_plugin_abi::ABI_MAJOR;
 use semver::{Version, VersionReq};
 use serde::Deserialize;
+mod package;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -47,10 +49,30 @@ fn read(dir: &Path) -> io::Result<Option<Manifest>> {
     }
 }
 
-fn candidate(dir: PathBuf, manifest: Manifest) -> Result<Candidate, String> {
-    if !valid_id(&manifest.id) || dir.file_name().and_then(|s| s.to_str()) != Some(&manifest.id) {
+enum Source {
+    Directory(PathBuf),
+    Archive(PathBuf, Box<package::Archive>),
+}
+
+impl Source {
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Directory(dir) => dir.file_name()?.to_str(),
+            Self::Archive(path, _) => path.file_stem()?.to_str(),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Directory(path) | Self::Archive(path, _) => path,
+        }
+    }
+}
+
+fn candidate(source: Source, manifest: Manifest) -> Result<Candidate, String> {
+    if !valid_id(&manifest.id) || source.name() != Some(&manifest.id) {
         return Err(format!(
-            "directory name must match a valid plugin id: {}",
+            "directory name or zip stem must match a valid plugin id: {}",
             manifest.id
         ));
     }
@@ -60,14 +82,25 @@ fn candidate(dir: PathBuf, manifest: Manifest) -> Result<Candidate, String> {
             manifest.abi
         ));
     }
-    let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    let is_archive = matches!(source, Source::Archive(..));
+    let path = std::path::absolute(source.path()).map_err(|e| e.to_string())?;
+    let dir = if is_archive {
+        path.with_file_name(&manifest.id)
+    } else {
+        path.clone()
+    };
     if dir.to_str().is_none() {
         return Err("plugin directory is not valid UTF-8".into());
     }
-    let library = dir
-        .join("lib")
-        .join(crate::TARGET)
-        .join(libloading::library_filename(&manifest.id));
+    let name = libloading::library_filename(&manifest.id);
+    let library = match source {
+        Source::Directory(_) => dir.join("lib").join(crate::TARGET).join(name),
+        Source::Archive(_, archive) => {
+            let library = archive.install(&path, &name)?;
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            library
+        }
+    };
     if !library.is_file() {
         return Err(format!(
             "missing library for {}: {}",
@@ -94,20 +127,26 @@ pub(crate) fn discover(plugins: &Path) -> Vec<Candidate> {
     let mut found = BTreeMap::<String, Vec<_>>::new();
     for entry in entries {
         let parsed = entry.and_then(|e| {
-            let dir = e.path();
-            if !dir.is_dir() {
-                return Ok(None);
+            let path = e.path();
+            if path.is_dir() {
+                return read(&path)
+                    .map(|manifest| manifest.map(|m| (Source::Directory(path.clone()), m)))
+                    .map_err(|e| io::Error::other(format!("{}: {e}", path.display())));
             }
-            match read(&dir) {
-                Ok(manifest) => Ok(manifest.map(|m| (dir, m))),
-                Err(e) => Err(io::Error::other(format!("{}: {e}", dir.display()))),
+            if path.extension().is_some_and(|ext| ext == "zip") && path.is_file() {
+                return package::Archive::open(&path)
+                    .map(|(archive, manifest)| {
+                        Some((Source::Archive(path.clone(), Box::new(archive)), manifest))
+                    })
+                    .map_err(|e| io::Error::other(format!("{}: {e}", path.display())));
             }
+            Ok(None)
         });
         match parsed {
-            Ok(Some((dir, manifest))) => found
+            Ok(Some((source, manifest))) => found
                 .entry(manifest.id.clone())
                 .or_default()
-                .push((dir, manifest)),
+                .push((source, manifest)),
             Ok(None) => {}
             Err(e) => error!(%e, "cannot read plugin manifest"),
         }
@@ -118,8 +157,8 @@ pub(crate) fn discover(plugins: &Path) -> Vec<Candidate> {
             error!(plugin = %id, "duplicate plugin id");
             continue;
         }
-        let (dir, manifest) = entries.pop().unwrap();
-        match candidate(dir, manifest) {
+        let (source, manifest) = entries.pop().unwrap();
+        match candidate(source, manifest) {
             Ok(c) => {
                 candidates.insert(id, c);
             }

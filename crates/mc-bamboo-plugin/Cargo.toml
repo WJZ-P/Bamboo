@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Discovery, registration and lifecycle of native Bamboo plugins."
 
 [dependencies]
+crc32fast = "1"
 mc-bamboo-data.workspace = true
 mc-bamboo-nbt.workspace = true
 mc-bamboo-protocol.workspace = true
@@ -16,10 +17,12 @@ mc-bamboo-plugin-abi.workspace = true
 libloading = "0.7.4"
 semver = { version = "1", features = ["serde"] }
 serde.workspace = true
+sha2.workspace = true
+tempfile = "3"
 toml.workspace = true
 tracing.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
-tempfile = "3"
 mc-bamboo-plugin-example = { path = "../../tools/mc-bamboo-plugin-example", features = ["static-registration"] }

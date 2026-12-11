@@ -119,7 +119,7 @@ fn directory_with_invalid_utf8_cannot_load() {
         .join("guard");
     let manifest = toml::from_str("id='guard'\nname='Guard'\nversion='1.0.0'\nabi=0").unwrap();
     assert!(
-        matches!(candidate(dir, manifest), Err(reason) if reason == "plugin directory is not valid UTF-8")
+        matches!(candidate(Source::Directory(dir), manifest), Err(reason) if reason == "plugin directory is not valid UTF-8")
     );
 }
 
@@ -139,4 +139,148 @@ fn no_packages_means_no_table_and_no_log_events() {
         fs::create_dir(dir.join("unrelated")).unwrap();
         assert!(crate::discover(&dir).is_none());
     });
+}
+
+fn archive_manifest(id: &str) -> String {
+    format!("id = '{id}'\nname = '{id}'\nversion = '1.0.0'\nabi = {ABI_MAJOR}\n")
+}
+
+fn write_archive(p: &Packages, id: &str, manifest: &str, libraries: &[(&str, &[u8])]) -> PathBuf {
+    use std::io::Write;
+
+    let path = p.0.path().join(format!("{id}.zip"));
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("plugin.toml", options).unwrap();
+    zip.write_all(manifest.as_bytes()).unwrap();
+    for (target, contents) in libraries {
+        let name = libloading::library_filename(id);
+        zip.start_file(format!("lib/{target}/{}", name.to_str().unwrap()), options)
+            .unwrap();
+        zip.write_all(contents).unwrap();
+    }
+    zip.finish().unwrap();
+    path
+}
+
+#[test]
+fn archive_selects_the_exact_target_and_reuses_its_cache() {
+    let p = Packages::new();
+    let archive = write_archive(
+        &p,
+        "guard",
+        &archive_manifest("guard"),
+        &[("other-target", b"wrong"), (crate::TARGET, b"right")],
+    );
+    let plugins = p.0.path().join("plugins");
+    fs::create_dir(&plugins).unwrap();
+    fs::rename(archive, plugins.join("guard.zip")).unwrap();
+
+    let [first]: [Candidate; 1] = discover(&plugins).try_into().ok().unwrap();
+    assert_eq!(first.dir, plugins.join("guard"));
+    assert_eq!(
+        first.library.parent(),
+        Some(p.0.path().join(package::CACHE_DIR).as_path())
+    );
+    assert_eq!(fs::read(&first.library).unwrap(), b"right");
+    let file = fs::File::open(&first.library).unwrap();
+    let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    file.set_modified(timestamp).unwrap();
+
+    let [again]: [Candidate; 1] = discover(&plugins).try_into().ok().unwrap();
+    assert_eq!(again.library, first.library);
+    assert_eq!(
+        again.library.metadata().unwrap().modified().unwrap(),
+        timestamp
+    );
+
+    fs::write(&first.library, b"wrong").unwrap();
+    let [repaired]: [Candidate; 1] = discover(&plugins).try_into().ok().unwrap();
+    assert_eq!(repaired.library, first.library);
+    assert_eq!(fs::read(&repaired.library).unwrap(), b"right");
+
+    fs::write(first.dir.join("config.toml"), "saved = true").unwrap();
+    let replacement = write_archive(
+        &p,
+        "guard",
+        &archive_manifest("guard"),
+        &[(crate::TARGET, b"new library")],
+    );
+    fs::rename(replacement, plugins.join("guard.zip")).unwrap();
+    let [updated]: [Candidate; 1] = discover(&plugins).try_into().ok().unwrap();
+    assert_eq!(updated.dir, first.dir);
+    assert_ne!(updated.library, first.library);
+    assert_eq!(fs::read(&updated.library).unwrap(), b"new library");
+    assert_eq!(
+        fs::read_to_string(updated.dir.join("config.toml")).unwrap(),
+        "saved = true"
+    );
+}
+
+#[test]
+fn archive_missing_the_current_target_is_skipped() {
+    let p = Packages::new();
+    write_archive(
+        &p,
+        "guard",
+        &archive_manifest("guard"),
+        &[("other-target", b"library")],
+    );
+    assert!(p.ids().is_empty());
+}
+
+#[test]
+fn archive_with_bad_manifest_or_mismatched_id_is_skipped() {
+    let p = Packages::new();
+    write_archive(&p, "bad", "id = [", &[(crate::TARGET, b"library")]);
+    write_archive(
+        &p,
+        "alias",
+        &archive_manifest("different"),
+        &[(crate::TARGET, b"library")],
+    );
+    assert!(p.ids().is_empty());
+}
+
+#[test]
+fn archive_conflicting_with_a_loose_plugin_skips_both() {
+    let p = Packages::new();
+    p.add("guard", "");
+    write_archive(
+        &p,
+        "guard",
+        &archive_manifest("guard"),
+        &[(crate::TARGET, b"library")],
+    );
+    assert!(p.ids().is_empty());
+}
+
+#[test]
+fn archive_with_a_corrupt_library_never_populates_the_cache() {
+    let p = Packages::new();
+    let plugins = p.0.path().join("plugins");
+    fs::create_dir(&plugins).unwrap();
+    let payload = b"unique original library bytes";
+    let archive = write_archive(
+        &p,
+        "guard",
+        &archive_manifest("guard"),
+        &[(crate::TARGET, payload)],
+    );
+    let mut bytes = fs::read(&archive).unwrap();
+    let index = bytes
+        .windows(payload.len())
+        .position(|window| window == payload)
+        .unwrap();
+    bytes[index] ^= 1;
+    fs::write(plugins.join("guard.zip"), bytes).unwrap();
+
+    assert!(discover(&plugins).is_empty());
+    assert_eq!(
+        fs::read_dir(p.0.path().join(package::CACHE_DIR))
+            .unwrap()
+            .count(),
+        0
+    );
 }

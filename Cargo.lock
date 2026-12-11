@@ -2221,6 +2221,7 @@ dependencies = [
 name = "mc-bamboo-plugin"
 version = "0.0.0"
 dependencies = [
+ "crc32fast",
  "libloading",
  "mc-bamboo-data",
  "mc-bamboo-nbt",
@@ -2230,10 +2231,12 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]
