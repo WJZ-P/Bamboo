@@ -771,21 +771,8 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
         // `RemoveStatusEffectsConsumeEffect`: `removeEffect` for each effect in the set (the
         // honey bottle cures poison).
         ConsumeEffect::RemoveEffects { effects } => {
-            use mc_bamboo_protocol::components::cursor::HolderSet;
-            match effects {
-                HolderSet::Ids(ids) => {
-                    for &effect in ids {
-                        crate::player_effects::clear(region, id, Some(effect));
-                    }
-                }
-                HolderSet::Tag(name) => {
-                    let total = mc_bamboo_data::registries::mob_effect::TOTAL;
-                    for effect in 0..i32::try_from(total).unwrap_or(0) {
-                        if mc_bamboo_data::in_tag("minecraft:mob_effect", name, effect) {
-                            crate::player_effects::clear(region, id, Some(effect));
-                        }
-                    }
-                }
+            for effect in crate::player_effects::holder_set_effects(effects) {
+                crate::player_effects::clear(region, id, Some(effect));
             }
         }
         // `PlaySoundConsumeEffect`：`level.playSound(null, blockPosition(), sound,
@@ -1343,10 +1330,18 @@ mod tests {
         for effect in [mob_effect::POISON, mob_effect::SPEED] {
             crate::player_effects::give(&mut region, id, EffectInstance::new(effect, 200));
         }
+        region.pending_triggers.clear();
         complete(&mut region, id, Hand::Main, items::HONEY_BOTTLE);
         let effects = &region.players[&id].effects;
         assert!(!effects.has(mob_effect::POISON));
         assert!(effects.has(mob_effect::SPEED));
+        // `removeEffect` → `ServerPlayer.onEffectsRemoved` → `EFFECTS_CHANGED`。
+        assert!(
+            region
+                .pending_triggers
+                .iter()
+                .any(|event| event.trigger == "minecraft:effects_changed")
+        );
     }
 
     /// 这条线程上到现在为止的 `causeUseVibration` 调用（[`crate::player_fishing`] 的测试记录）。

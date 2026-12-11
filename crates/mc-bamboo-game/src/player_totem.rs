@@ -124,7 +124,7 @@ pub(crate) fn check(
 fn apply_effect(parts: &mut HurtParts<'_>, id: PlayerId, effect: &ConsumeEffect) {
     match effect {
         ConsumeEffect::ClearAllEffects => {
-            if crate::player_effects::clear_all_in(parts.players, parts.links, id)
+            if crate::player_effects::clear_in(parts.players, parts.links, id, None)
                 && let Some(events) = parts.pending_triggers.as_deref_mut()
             {
                 events.push(effects_changed(id));
@@ -160,9 +160,22 @@ fn apply_effect(parts: &mut HurtParts<'_>, id: PlayerId, effect: &ConsumeEffect)
                 }
             }
         }
-        ConsumeEffect::RemoveEffects { .. }
-        | ConsumeEffect::PlaySound { .. }
-        | ConsumeEffect::TeleportRandomly { .. } => {}
+        // `RemoveStatusEffectsConsumeEffect`：集合里每个效果各 `removeEffect` 一次。
+        // `RemoveStatusEffectsConsumeEffect`: `removeEffect` for each effect in the set.
+        ConsumeEffect::RemoveEffects { effects } => {
+            for effect in crate::player_effects::holder_set_effects(effects) {
+                if crate::player_effects::clear_in(parts.players, parts.links, id, Some(effect))
+                    && let Some(events) = parts.pending_triggers.as_deref_mut()
+                {
+                    events.push(effects_changed(id));
+                }
+            }
+        }
+        // 自定义 `death_protection` 里的放音效和随机传送：受伤链路拿不到声音种子源和区块，
+        // 原版图腾也不用，这里不做。
+        // Sounds and random teleports in a custom `death_protection`: the hurt path has no
+        // sound seed source or chunks, and the vanilla totem uses neither, so they are skipped.
+        ConsumeEffect::PlaySound { .. } | ConsumeEffect::TeleportRandomly { .. } => {}
     }
 }
 
@@ -247,6 +260,52 @@ mod tests {
         let mut expected = before;
         expected.next_float();
         assert_eq!(player.random, expected);
+    }
+
+    /// 自定义 `death_protection` 里的 `remove_effects`：照 `RemoveStatusEffectsConsumeEffect`
+    /// 只去掉列出的效果，去掉了就记一次 `effects_changed`。
+    ///
+    /// A custom `death_protection` with `remove_effects`: per
+    /// `RemoveStatusEffectsConsumeEffect` only the listed effect goes, and a removal records
+    /// `effects_changed`.
+    #[test]
+    fn a_custom_death_protection_removes_the_listed_effects() {
+        use mc_bamboo_blocks::entity::mob::effects::EffectInstance;
+        use mc_bamboo_data::registries::data_component_type as kinds;
+        use mc_bamboo_protocol::components::{
+            ComponentPatch, ComponentValue, PatchEntry, cursor::HolderSet, value::ConsumeEffect,
+        };
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            kinds::DEATH_PROTECTION,
+            PatchEntry::Set(ComponentValue::DeathProtection(vec![
+                ConsumeEffect::RemoveEffects {
+                    effects: HolderSet::Ids(vec![mob_effect::POISON]),
+                },
+            ])),
+        );
+        let (added, removed) = patch.to_opaque();
+        let charm = ItemStack {
+            added,
+            removed,
+            ..ItemStack::new(items::STICK, 1)
+        };
+        let (mut region, id) = region_with(2.0, crate::inventory::OFF_HAND, charm);
+        for effect in [mob_effect::POISON, mob_effect::SPEED] {
+            crate::player_effects::give(&mut region, id, EffectInstance::new(effect, 200));
+        }
+        region.pending_triggers.clear();
+        assert!(hit(&mut region, id, zombie_hit(), 5.0));
+        let player = &region.players[&id];
+        assert!(!player.dead);
+        assert!(!player.effects.has(mob_effect::POISON));
+        assert!(player.effects.has(mob_effect::SPEED));
+        assert!(
+            region
+                .pending_triggers
+                .iter()
+                .any(|event| event.trigger == "minecraft:effects_changed")
+        );
     }
 
     #[test]

@@ -107,20 +107,43 @@ pub(crate) fn give_in(
     changed
 }
 
-/// `LivingEntity.removeAllEffects`，不借整张 `Region`：受伤链路里不死图腾清效果用。
-/// 返回有没有清掉东西。
+/// `HolderSet<MobEffect>` 里的效果：直接列出的按列出顺序，标签按注册表顺序。
 ///
-/// `LivingEntity.removeAllEffects` on split borrows, used by the totem on the hurt
-/// path. Returns whether anything was removed.
-pub(crate) fn clear_all_in(
+/// The effects in a `HolderSet<MobEffect>`: listed ids in list order, a tag in registry
+/// order.
+pub(crate) fn holder_set_effects(
+    effects: &mc_bamboo_protocol::components::cursor::HolderSet,
+) -> Vec<i32> {
+    use mc_bamboo_protocol::components::cursor::HolderSet;
+    match effects {
+        HolderSet::Ids(ids) => ids.clone(),
+        HolderSet::Tag(name) => {
+            let total = i32::try_from(mc_bamboo_data::registries::mob_effect::TOTAL).unwrap_or(0);
+            (0..total)
+                .filter(|&effect| mc_bamboo_data::in_tag("minecraft:mob_effect", name, effect))
+                .collect()
+        }
+    }
+}
+
+/// `LivingEntity.removeEffect` / `removeAllEffects`（`effect` 为 `None`），不借整张
+/// `Region`：受伤链路里不死图腾清效果用。返回有没有清掉东西。
+///
+/// `LivingEntity.removeEffect` / `removeAllEffects` (`effect` is `None`) on split borrows,
+/// used by the totem on the hurt path. Returns whether anything was removed.
+pub(crate) fn clear_in(
     players: &mut std::collections::BTreeMap<PlayerId, Player>,
     links: &mut crate::links::Links,
     id: PlayerId,
+    effect: Option<i32>,
 ) -> bool {
     let Some(player) = players.get_mut(&id) else {
         return false;
     };
-    let events = player.effects.remove_all();
+    let events = match effect {
+        Some(effect) => player.effects.remove(effect),
+        None => player.effects.remove_all(),
+    };
     let changed = !events.changes.is_empty();
     send_changes_in(players, links, id, &events.changes);
     if let Some(player) = players.get_mut(&id) {
@@ -152,6 +175,17 @@ pub(crate) fn clear(region: &mut Region, id: PlayerId, effect: Option<i32>) -> b
     }
     if events.attributes_changed {
         refresh_limits(region, id);
+    }
+    if changed {
+        // 真清掉了东西才有 `onEffectsRemoved`，`ServerPlayer` 在里面触发 `EFFECTS_CHANGED`。
+        // Only an actual removal reaches `onEffectsRemoved`, where `ServerPlayer` fires
+        // `EFFECTS_CHANGED`.
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:effects_changed",
+            serde_json::json!({"effects": {}}),
+        );
     }
     changed
 }
