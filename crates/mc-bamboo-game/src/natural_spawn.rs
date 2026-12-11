@@ -81,8 +81,8 @@ fn player_positions(region: &Region) -> impl Iterator<Item = (Vec3, bool)> + '_ 
         .map(|player| (player.position(), player.game_mode == GameMode::Spectator))
 }
 
-/// 随机刻之外的自然生成。`spawn_mobs` 关掉时整段不做，一个随机数都不取（官方这时仍会
-/// 打乱刷怪区块列表，这条差异见 README 的已知差异）。
+/// 随机刻之外的自然生成。`spawn_mobs` 关掉时官方 `tickChunks` 只是把类别换成空表，
+/// 刷怪区块照样收集、用世界随机源打乱，这里也一样，只是不再统计生物数量。
 ///
 /// 已加载模式下返回这一刻收集到的刷怪区块（已打乱），随机刻阶段直接拿它累加
 /// `InhabitedTime`，不再收集第二遍：官方 `tickChunks` 偏移 159 只收集一次，同一份列表
@@ -91,9 +91,9 @@ fn player_positions(region: &Region) -> impl Iterator<Item = (Vec3, bool)> + '_ 
 /// 重新收集的集合相同（debug 构建在那边逐刻核对）；累加和顺序无关。无限模式下两处
 /// 口径不同，返回 `None`，由随机刻阶段自己求。
 ///
-/// Natural spawning beside the random ticks. With `spawn_mobs` off nothing runs and no
-/// random number is drawn (vanilla still shuffles the chunk list then; see the known
-/// differences in the README).
+/// Natural spawning beside the random ticks. With `spawn_mobs` off vanilla `tickChunks`
+/// only swaps in an empty category list: the spawning chunks are still collected and
+/// shuffled with the world random, and so they are here, without counting mobs.
 ///
 /// In loaded mode the collected (shuffled) spawning chunks are returned and the random
 /// tick stage increments `InhabitedTime` from them instead of collecting again: vanilla
@@ -104,7 +104,13 @@ fn player_positions(region: &Region) -> impl Iterator<Item = (Vec3, bool)> + '_ 
 /// The infinite mode uses different rules for the two and returns `None`.
 pub(crate) fn tick(region: &mut Region) -> Option<Vec<ChunkPos>> {
     if !region.global.block_rules.spawn_mobs {
-        return None;
+        let mut chunks = spawning_chunks(region);
+        {
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            mc_bamboo_blocks::shuffle(world.random(), &mut chunks);
+        }
+        return region.tick_levels.enabled().then_some(chunks);
     }
     let spawnable_chunk_count = spawn_candidate_count(region) as i32;
     if spawnable_chunk_count == 0 {
@@ -753,8 +759,21 @@ mod tests {
             assert_eq!(sorted, expected_set, "case {case}");
             assert_eq!(sorted, inhabited_time_chunks(&region), "case {case}");
         }
+        // `spawn_mobs` 关掉时官方仍收集并打乱：交回的列表和取数都和开着时一样。
+        // With `spawn_mobs` off vanilla still collects and shuffles: the list and the draws
+        // match the enabled case.
         region.global.block_rules.spawn_mobs = false;
-        assert!(tick(&mut region).is_none(), "spawn_mobs 关掉不收集");
+        let mut expected = reference::spawning_chunks(&region);
+        let replay = region.random.clone();
+        mc_bamboo_blocks::shuffle(replay.source(), &mut expected);
+        let handed = tick(&mut region).expect("spawn_mobs 关掉也交回列表");
+        assert_eq!(handed, expected, "spawn_mobs 关掉照样打乱");
+        let after = region.random.clone();
+        assert_eq!(
+            after.source().next_long(),
+            replay.source().next_long(),
+            "打乱取的随机数一样"
+        );
         region.global.block_rules.spawn_mobs = true;
         let mut rules = (*region.global.rules).clone();
         let _ = rules.assign(SPECTATORS_GENERATE_CHUNKS, "false");

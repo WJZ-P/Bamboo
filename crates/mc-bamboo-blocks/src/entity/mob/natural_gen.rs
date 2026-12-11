@@ -62,13 +62,13 @@ struct Placement {
 }
 
 /// 查已翻译的生成期放置规则：用 `Animal.checkAnimalSpawnRules` 的动物，加上兔子、狼、
-/// 狐狸、犰狳、山羊、哞菇、熊猫、北极熊、海龟各自的规则；鹦鹉只模拟放置、不生成实体。
-/// 具体的脚下方块标签在 [`natural::check_spawn_rules`] 里按 `MobType` 分派。
+/// 狐狸、鹦鹉、犰狳、山羊、哞菇、熊猫、北极熊、海龟各自的规则。具体的脚下方块标签在
+/// [`natural::check_spawn_rules`] 里按 `MobType` 分派。
 ///
 /// Look up translated world-generation placement rules: the animals registered with
-/// `Animal.checkAnimalSpawnRules`, plus the rabbit, wolf, fox, armadillo, goat, mooshroom,
-/// panda, polar bear and turtle rules. Parrots are simulated, not spawned. The block-below tag is
-/// dispatched by `MobType` in [`natural::check_spawn_rules`].
+/// `Animal.checkAnimalSpawnRules`, plus the rabbit, wolf, fox, parrot, armadillo, goat,
+/// mooshroom, panda, polar bear and turtle rules. The block-below tag is dispatched by
+/// `MobType` in [`natural::check_spawn_rules`].
 fn placement(entity: i32) -> Option<Placement> {
     let animal = [
         entity_type::CHICKEN,
