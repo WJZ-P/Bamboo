@@ -2597,6 +2597,12 @@ pub(crate) fn on_use_item_with_maps(
     if crate::player_spyglass::start(region, id, hand) {
         return;
     }
+    // `KnowledgeBookItem.use` 也整个覆盖了 `Item.use`。
+    // `KnowledgeBookItem.use` overrides `Item.use` entirely as well.
+    if let Some(result) = crate::player_knowledge_book::use_book(region, id, hand) {
+        swing(region, id, hand, result);
+        return;
+    }
     if crate::player_consume::start(region, id, hand) {
         return;
     }

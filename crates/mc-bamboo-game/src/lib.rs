@@ -166,6 +166,7 @@ mod player_grid;
 pub mod player_health;
 mod player_horn;
 pub mod player_hurt;
+mod player_knowledge_book;
 mod player_move;
 pub mod player_potion;
 pub mod player_respawn;
