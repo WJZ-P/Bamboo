@@ -2074,7 +2074,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   键带 `!` 前缀表示移除，值按每个组件自己的存档 codec 解）；`vibration` 只支持 `block` 位置来源（官方也拒绝 entity 来源）。
   两个命令不写坐标时取命令来源的位置（玩家脚底、控制台出生点、命令方块中心，`/execute positioned` 等换过的也算）。
   难度默认 `easy`（和官方专用服务器一致），`/difficulty` 改完广播给所有人，进服时同步，运行值写进 `level.dat` 的 `difficulty_settings`；读配置文件启动时，`server.properties` 的 `difficulty` 每次启动都盖过存档里的值（官方 `forceDifficulty`，`/difficulty` 不写回这个文件，所以重启后回到文件里的难度），极限模式下一律是 HARD。默认游戏模式同理：`server.properties` 的 `gamemode`（官方默认生存）每次启动盖过存档，`/defaultgamemode` 只改运行值；不读配置文件的嵌入用法（测试、对拍、压测）默认仍是创造模式。`force-gamemode` 打开时 `/defaultgamemode` 同时切换所有在线玩家，进服的玩家也不看自己存档里的模式。`level-seed` 已实现：按官方 `WorldOptions.parseSeed` 解析，空串取进程内固定的随机种子，写进 `world_gen_settings.dat` 供重启沿用，`/seed` 报的是这一局的世界种子，`login` 里的哈希种子按官方 `BiomeManager.obfuscateSeed` 算。
-  `/clone` 复制方块和方块实体数据，上限读 `max_block_modifications`；`/random` 按官方的种子规则共用 `mc-bamboo-loot` 的随机序列；`/enchant` 给主手物品写附魔组件；`/stopsound` 只给选中的玩家发包。`/loot` 的 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine` 可用；`spawn` 按官方 `dropInWorld` 生成带默认拾取延迟的物品实体，`kill`、`fish` 已在命令树里注册但执行时返回失败（这两个来源要实体掉落表和钓鱼参数，`command/loot.rs::need_entity` 明确拒绝；钓鱼系统本身和实体死亡掉落都已在游戏里接上）。
+  `/clone` 复制方块和方块实体数据，上限读 `max_block_modifications`；`/random` 按官方的种子规则共用 `mc-bamboo-loot` 的随机序列；`/enchant` 给主手物品写附魔组件；`/stopsound` 只给选中的玩家发包。`/loot` 的目标 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine`、`kill`、`fish` 都可用（`command-oracle` 有对应题）；`spawn` 按官方 `dropInWorld` 生成带默认拾取延迟的物品实体。
   `/execute` 按官方 `ExecuteCommand` 注册：`as`、`at`、`positioned`、`rotated`、`facing`、
   `align`、`anchored`、`in`、`on`、`summon`、
   `if/unless block|blocks|entity|score|data|biome|dimension|loaded|predicate|function|stopwatch|items|slots`、
