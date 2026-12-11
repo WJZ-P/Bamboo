@@ -1,8 +1,8 @@
 use super::*;
 use bamboo_plugin::{Event, EventData, Plugin, Registrar, Status, abi, export_plugin};
 
-/// 拒绝耕地湿度变化、爆炸、活塞推动和 TNT 点燃。
-/// Refuses moisture changes, explosions, pistons and TNT priming.
+/// 拒绝耕地湿度变化、爆炸、活塞推动、TNT 点燃和音符盒奏响。
+/// Refuses moisture changes, explosions, pistons, TNT priming and note blocks.
 struct Freeze;
 
 impl Plugin for Freeze {
@@ -12,6 +12,7 @@ impl Plugin for Freeze {
             abi::BLOCK_EXPLODE,
             abi::PISTON_MOVE,
             abi::TNT_PRIME,
+            abi::NOTE_PLAY,
         ] {
             registrar.event(kind, abi::NORMAL, false, 0)?;
         }
@@ -35,6 +36,12 @@ impl Plugin for Freeze {
                 | EventData::TntPrime(abi::TntPrime {
                     cause: abi::PRIME_REDSTONE,
                     entity: 0,
+                    ..
+                })
+                | EventData::NotePlay(abi::NotePlay {
+                    player: 0,
+                    instrument: 0,
+                    note: 0,
                     ..
                 })
         ) {
@@ -96,6 +103,11 @@ fn drives_random_ticks_explosions_and_pistons() {
         let tnt = world.block([50, above, 20]).unwrap().name == "minecraft:tnt";
         assert_eq!(tnt, refuse);
 
+        // 空气上方的音符盒（竖琴、音调 0）旁边接上红石块。
+        // A redstone block beside a note block (harp, note 0) over air.
+        assert!(world.set_block([60, above + 1, 20], "minecraft:note_block"));
+        assert!(world.power([61, above + 1, 20], true));
+
         let events = world.take_events();
         if refuse {
             let kinds: Vec<_> = events.iter().map(|e| (e.kind, e.cancelled)).collect();
@@ -106,6 +118,7 @@ fn drives_random_ticks_explosions_and_pistons() {
                     (abi::BLOCK_EXPLODE, true),
                     (abi::PISTON_MOVE, true),
                     (abi::TNT_PRIME, true),
+                    (abi::NOTE_PLAY, true),
                 ]
             );
         } else {
