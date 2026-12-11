@@ -1196,6 +1196,51 @@ fn hash_map_capacity(keys: usize) -> usize {
 }
 
 #[cfg(test)]
+impl Brain {
+    /// 测试用：借出这份大脑的记忆和活动状态组成一个 [`Cx`]，直接调一个传感器或行为函数。
+    ///
+    /// Test helper: lend this brain's memories and activity state as a [`Cx`] to call one
+    /// sensor or behaviour function directly.
+    pub(crate) fn with_cx<R>(
+        &mut self,
+        me: &mut Entity,
+        mob: &mut Mob,
+        ctx: &mut dyn EntityCtx,
+        run: impl FnOnce(&mut Cx) -> R,
+    ) -> R {
+        let time = ctx.blocks().game_time();
+        let Self {
+            template,
+            memories,
+            active,
+            start_bucket,
+            default_activity,
+            schedule,
+            last_schedule_update,
+            ..
+        } = self;
+        let mut cx = Cx {
+            me,
+            mob,
+            ctx,
+            memories,
+            activity: ActivityState {
+                template,
+                active,
+                start_bucket,
+                default_activity,
+                schedule,
+                last_schedule_update,
+                switched: false,
+            },
+            time,
+            refresh_requested: false,
+        };
+        run(&mut cx)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

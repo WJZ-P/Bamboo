@@ -709,13 +709,12 @@ pub fn warden_entity_sensor(cx: &mut Cx) {
 }
 
 /// `Warden.canTargetEntity`：活着的 LivingEntity、不是自己、不在创造 / 旁观模式、
-/// 不是另一个监守者、还没被移除、不是无敌、碰撞箱在世界边界内。
-/// （盔甲架已建模，但同队 `isAlliedTo` 这一支 Bamboo 还没建模：生物不会加入队伍。）
+/// 不和自己同队（`isAlliedTo`）、不是盔甲架或另一个监守者、不是无敌、碰撞箱在世界边界内。
+/// 这几条对玩家和生物一样适用。
 ///
-/// `Warden.canTargetEntity`: a living entity, not self, not creative / spectator,
-/// not another warden, not removed, not invulnerable and inside the world border.
-/// (Armour stands are modelled now; the `isAlliedTo` branch is not, as mobs
-/// never join teams.)
+/// `Warden.canTargetEntity`: a living entity, not self, not creative / spectator, not on
+/// the warden's team (`isAlliedTo`), not an armour stand or another warden, not
+/// invulnerable and inside the world border. Players and mobs go through the same checks.
 fn can_target_entity(cx: &Cx, uid: crate::entity::EntityUid) -> bool {
     if uid == cx.me.id || cx.me.removed {
         return false;
@@ -723,17 +722,13 @@ fn can_target_entity(cx: &Cx, uid: crate::entity::EntityUid) -> bool {
     let Some(view) = super::brain::sensor::living(cx, uid) else {
         return false;
     };
-    if !view.alive {
+    if !view.alive || view.creative || view.spectator {
         return false;
     }
-    if view.player {
-        // `NO_CREATIVE_OR_SPECTATOR`：生存(0) / 冒险(2) 可以，创造(1) / 旁观(3) 不行。
-        return !matches!(
-            cx.ctx.player(uid).map(|player| player.game_mode),
-            Some(1 | 3)
-        );
+    if warden_allied_to(cx, &view) {
+        return false;
     }
-    if view.mob_type == Some(MobType::Warden) || view.invulnerable {
+    if matches!(view.mob_type, Some(MobType::ArmorStand | MobType::Warden)) || view.invulnerable {
         return false;
     }
     // `level().getWorldBorder().isWithinBounds(livingEntity.getBoundingBox())`。
@@ -741,6 +736,27 @@ fn can_target_entity(cx: &Cx, uid: crate::entity::EntityUid) -> bool {
         .blocks()
         .world_border()
         .is_within_bounds_aabb(view.bounding_box)
+}
+
+/// `Warden.isAlliedTo(entity.getTeam())`：自己在队伍里，而且对方是同一队。
+///
+/// `Warden.isAlliedTo(entity.getTeam())`: the warden has a team and the other entity is
+/// on that same team.
+fn warden_allied_to(cx: &Cx, view: &super::brain::sensor::LivingView) -> bool {
+    let blocks = cx.ctx.blocks();
+    let Some(own) = super::living::mob_team(&cx.me.uuid, cx.mob, blocks) else {
+        return false;
+    };
+    let other = if view.player {
+        blocks
+            .player_by_uid(view.uid)
+            .and_then(|player| player.team)
+    } else {
+        cx.ctx
+            .other(view.uid)
+            .and_then(|other| super::living::public_team(&other, blocks))
+    };
+    other == Some(own)
 }
 
 /// `BehaviorUtils.isWithinAttackRange` 与 `MeleeAttack` 共用的判定：看得见且在
@@ -1353,5 +1369,53 @@ impl VibrationUser for WardenVibrationUser<'_> {
 
     fn send_particles(&mut self, _from: Vec3, _to: Vec3, _travel: i32) -> usize {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BlockTicks, World,
+        entity::{Entity, ctx::PreciseCtx, mob::throttle::test_player},
+        testing::TestLevel,
+    };
+
+    /// `Warden.canTargetEntity` 的 `isAlliedTo`：和监守者同队的玩家不进 `NEAREST_ATTACKABLE`，
+    /// 别队或没队的照常进。
+    ///
+    /// `Warden.canTargetEntity`'s `isAlliedTo`: a player on the warden's team stays out of
+    /// `NEAREST_ATTACKABLE`; one on another team or none gets in.
+    #[test]
+    fn a_warden_ignores_players_on_its_team() {
+        const PLAYER: crate::entity::EntityUid = 7;
+        let warden_uuid = [3; 16];
+        for (player_team, expected) in [
+            (Some(5), None),
+            (Some(6), Some(PLAYER)),
+            (None, Some(PLAYER)),
+        ] {
+            let mut level = TestLevel::new();
+            level.entity_teams.push((warden_uuid, 5));
+            let mut player = test_player(PLAYER, Vec3::new(3.5, 64.0, 0.5));
+            player.team = player_team;
+            level.players.push(player);
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut me = Entity::by_mob_type(MobType::Warden, Vec3::new(0.5, 64.0, 0.5));
+            me.id = 900;
+            me.uuid = warden_uuid;
+            let found = me
+                .with_mob(|me, mob| {
+                    let mut brain = mob.brain.take().expect("warden brain");
+                    let mut ctx = PreciseCtx::new(&mut world, me.id);
+                    brain.with_cx(me, mob, &mut ctx, |cx| {
+                        warden_entity_sensor(cx);
+                        cx.memories.entity(M::NearestAttackable)
+                    })
+                })
+                .expect("a warden is a mob");
+            assert_eq!(found, expected, "player team {player_team:?}");
+        }
     }
 }

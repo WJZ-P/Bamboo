@@ -109,6 +109,10 @@ pub(crate) struct TestLevel {
     ///
     /// The raid [`Level::raid_at`] answers for every cell; none by default.
     pub(crate) raid: Option<crate::entity::raid::RaidView>,
+    /// [`Level::entity_team`] 的表：实体 UUID → 队伍下标。
+    ///
+    /// The [`Level::entity_team`] table: entity UUID → team index.
+    pub(crate) entity_teams: Vec<([u8; 16], u32)>,
 }
 
 impl TestLevel {
@@ -148,6 +152,7 @@ impl TestLevel {
             spawn_protected: HashSet::new(),
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
             raid: None,
+            entity_teams: Vec::new(),
         }
     }
 
@@ -692,6 +697,13 @@ impl Level for TestLevel {
 
     fn raid_at(&self, _pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         self.raid
+    }
+
+    fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
+        self.entity_teams
+            .iter()
+            .find(|(owner, _)| owner == uuid)
+            .map(|(_, team)| *team)
     }
 
     fn block_loot_drops(
