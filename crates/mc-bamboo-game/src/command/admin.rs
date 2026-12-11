@@ -569,10 +569,7 @@ pub(crate) fn ban_ip(
             id,
             Component::translate(
                 "commands.banip.info",
-                [
-                    TranslateArg::from(affected.len() as i32),
-                    Component::text(names).into(),
-                ],
+                [TranslateArg::from(affected.len() as i32), names.into()],
             ),
             true,
         );
@@ -588,11 +585,24 @@ pub(crate) fn ban_ip(
     Ok(())
 }
 
-fn join_names(region: &Region, ids: &[PlayerId]) -> String {
-    ids.iter()
-        .map(|id| player_name(region, *id))
-        .collect::<Vec<_>>()
-        .join(", ")
+/// 官方 `EntitySelector.joinNames`：各人的 `getDisplayName()`（队伍格式、点击、悬停）用灰色
+/// `", "` 连起来（`ComponentUtils.formatList`）。
+///
+/// Vanilla `EntitySelector.joinNames`: each `getDisplayName()` (team format, click, hover)
+/// joined by a gray `", "` (`ComponentUtils.formatList`).
+fn join_names(region: &Region, ids: &[PlayerId]) -> Component {
+    let names: Vec<Component> = ids
+        .iter()
+        .filter_map(|id| region.players.get(id))
+        .map(|player| {
+            crate::player_death::player_display_name(
+                &region.global.scoreboard,
+                &player.name,
+                *player.uuid.as_bytes(),
+            )
+        })
+        .collect();
+    crate::scoreboard::format_list(&names)
 }
 
 pub(crate) fn banlist_all(
@@ -1075,7 +1085,10 @@ fn version_lines() -> Vec<Component> {
     ));
     lines.push(Component::translate(
         "commands.version.build_time",
-        [Component::text(BUILD_TIME).into()],
+        [
+            Component::text(java_date_text(BUILD_TIME).unwrap_or_else(|| BUILD_TIME.to_owned()))
+                .into(),
+        ],
     ));
     lines.push(Component::translate(
         "commands.version.pack.resource",
@@ -1087,6 +1100,38 @@ fn version_lines() -> Vec<Component> {
     ));
     lines.push(Component::translate("commands.version.stable.yes", []));
     lines
+}
+
+/// 官方 `Component.translationArg(Date)` 是 `Date.toString()` 的纯文本：
+/// `EEE MMM dd HH:mm:ss zzz yyyy`。官方按 JVM 默认时区写，这里一律按 UTC 写。
+/// `iso` 是 `version.json` 的 `yyyy-MM-ddTHH:mm:ss+00:00`，读不懂时是 `None`。
+///
+/// Vanilla `Component.translationArg(Date)` is the plain text of `Date.toString()`:
+/// `EEE MMM dd HH:mm:ss zzz yyyy`. Vanilla uses the JVM default time zone; this always
+/// writes UTC. `iso` is `version.json`'s `yyyy-MM-ddTHH:mm:ss+00:00`; `None` if unreadable.
+fn java_date_text(iso: &str) -> Option<String> {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (date, time) = iso.strip_suffix("+00:00")?.split_once('T')?;
+    let mut date = date.splitn(3, '-').map(str::parse::<i64>);
+    let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || time.len() != 8 {
+        return None;
+    }
+    // 公历日期到 1970-01-01 起的天数（Howard Hinnant 的 days_from_civil）。
+    // Civil date to days since 1970-01-01 (Howard Hinnant's days_from_civil).
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(400);
+    let year_of_era = shifted - era * 400;
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let weekday = DAYS[days.rem_euclid(7) as usize];
+    let month = MONTHS[(month - 1) as usize];
+    Some(format!("{weekday} {month} {day:02} {time} UTC {year}"))
 }
 
 #[cfg(test)]

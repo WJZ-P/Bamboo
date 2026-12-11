@@ -219,6 +219,59 @@ fn ban_ip_and_pardon_ip_use_the_peer_address() {
     assert!(!global.admin.ip_bans.contains_key("127.0.0.1"));
 }
 
+/// `commands.banip.info` 的名单是 `EntitySelector.joinNames`：各人的显示名（带点击、悬停、
+/// insertion）用灰色 `", "` 连起来，不是一段纯文本。
+///
+/// The `commands.banip.info` list is `EntitySelector.joinNames`: display names (with click,
+/// hover and insertion) joined by a gray `", "`, not one plain string.
+#[test]
+fn ban_ip_info_joins_display_names() {
+    let (mut global, mut region, sinks) = world_with(&[("Kitten", 4), ("Mochi", 0)]);
+    let (admin, sink) = sinks[0].clone();
+    run(&mut global, &mut region, admin, "ban-ip Mochi reason");
+    let bytes = sink.0.lock().expect("测试输出锁不该中毒").clone();
+    let mut rest = bytes.as_slice();
+    let mut info = None;
+    while let Some(bounds) = find_frame(rest, MAX_FRAME_LEN).expect("测试帧合法") {
+        let end = bounds.header_len + bounds.payload_len;
+        let payload = &rest[bounds.header_len..end];
+        rest = &rest[end..];
+        if translate_key(payload).as_deref() == Some("commands.banip.info") {
+            let mut reader = Reader::new(payload);
+            reader.varint().expect("包号");
+            let mut nbt = mc_bamboo_nbt::Reader::new(
+                reader.remaining(),
+                mc_bamboo_nbt::Accounter::unlimited(),
+            );
+            info = Some(mc_bamboo_nbt::Tag::Compound(nbt.compound().expect("聊天 NBT")).to_snbt());
+        }
+    }
+    let info = info.expect("发了 commands.banip.info");
+    assert!(info.contains(r#"color:"gray""#), "{info}");
+    assert!(info.contains(r#"insertion:"Kitten""#), "{info}");
+    assert!(info.contains(r#"insertion:"Mochi""#), "{info}");
+}
+
+/// `commands.version.build_time` 的参数照 `Date.toString()`（UTC）。
+///
+/// The `commands.version.build_time` argument follows `Date.toString()` (UTC).
+#[test]
+fn build_time_reads_like_java_date() {
+    assert_eq!(
+        super::java_date_text(crate::admin::BUILD_TIME).as_deref(),
+        Some("Tue Sep 15 11:20:48 UTC 2026")
+    );
+    assert_eq!(
+        super::java_date_text("2000-02-29T00:00:01+00:00").as_deref(),
+        Some("Tue Feb 29 00:00:01 UTC 2000")
+    );
+    assert_eq!(
+        super::java_date_text("1970-01-01T00:00:00+00:00").as_deref(),
+        Some("Thu Jan 01 00:00:00 UTC 1970")
+    );
+    assert_eq!(super::java_date_text("2026-13-01T00:00:00+00:00"), None);
+}
+
 #[test]
 fn banlist_lists_both_kinds_and_nothing_when_empty() {
     let (mut global, mut region, sinks) = world_with(&[("Kitten", 4)]);
