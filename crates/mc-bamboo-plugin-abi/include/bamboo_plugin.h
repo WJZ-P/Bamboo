@@ -647,6 +647,10 @@ typedef BambooStatus (*BambooPermissionNodeFn)(BambooStr node, uint8_t level);
 typedef BambooStatus (*BambooRegisterPermissionProviderFn)(BambooPermissionProviderFn provider, uint64_t user);
 typedef BambooStatus (*BambooHasPermissionFn)(BambooHandle player, BambooStr node, uint8_t * out);
 typedef BambooStatus (*BambooRegisterPermissionTreeFn)(uint8_t scope, const BambooCommandTreeNode * nodes, const BambooStr * names, size_t count);
+typedef BambooStatus (*BambooRegisterChannelFn)(BambooStr channel);
+typedef BambooStatus (*BambooSendPayloadFn)(BambooHandle player, BambooStr channel, BambooBytes data);
+typedef BambooStatus (*BambooPlayerChannelFn)(BambooHandle player, BambooStr channel, uint8_t * out);
+typedef BambooStatus (*BambooRunAsyncFn)(BambooTask task);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -740,6 +744,10 @@ typedef struct BambooHostTable {
     BambooRegisterPermissionProviderFn permission_provider;
     BambooHasPermissionFn has_permission;
     BambooRegisterPermissionTreeFn permission_tree;
+    BambooRunAsyncFn run_async;
+    BambooRegisterChannelFn register_channel;
+    BambooSendPayloadFn send_payload;
+    BambooPlayerChannelFn player_channel;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;
@@ -837,6 +845,34 @@ typedef struct BambooEntityRide {
 #define BAMBOO_RIDE_PASSENGER_REMOVED ((uint8_t)2)
 #define BAMBOO_RIDE_DIMENSION ((uint8_t)3)
 #define BAMBOO_RIDE_OTHER ((uint8_t)4)
+#define BAMBOO_CONSOLE_COMMAND ((uint16_t)47)
+typedef struct BambooConsoleCommand {
+    BambooEventHeader header;
+    BambooStr text;
+} BambooConsoleCommand;
+typedef BambooStatus (*BambooNetworkReplyFn)(BambooStr value);
+#define BAMBOO_PRE_LOGIN ((uint16_t)48)
+typedef struct BambooPreLogin {
+    BambooEventHeader header;
+    BambooUuid uuid;
+    BambooStr name;
+    BambooStr address;
+    BambooStr reason;
+    BambooNetworkReplyFn reply;
+} BambooPreLogin;
+#define BAMBOO_SERVER_LIST_PING ((uint16_t)49)
+typedef struct BambooServerListPing {
+    BambooEventHeader header;
+    BambooStr listing;
+    BambooNetworkReplyFn reply;
+} BambooServerListPing;
+#define BAMBOO_PLUGIN_MESSAGE ((uint16_t)50)
+typedef struct BambooPluginMessage {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooStr channel;
+    BambooBytes data;
+} BambooPluginMessage;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -27,6 +27,8 @@ pub enum DecodeError {
     TrailingBytes(usize),
     #[error("invalid element count {0}")]
     InvalidCount(i32),
+    #[error("custom payload exceeds {limit} bytes")]
+    PayloadTooLarge { limit: usize },
     #[error("unknown packet id {0:#04x}")]
     UnknownPacket(i32),
     #[error("unknown handshake intent {0}")]

@@ -32,6 +32,7 @@ pub(crate) struct Candidate {
     pub manifest: Manifest,
     pub dir: PathBuf,
     pub library: PathBuf,
+    pub extracted_pack: Option<std::sync::Arc<tempfile::TempDir>>,
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -93,12 +94,12 @@ fn candidate(source: Source, manifest: Manifest) -> Result<Candidate, String> {
         return Err("plugin directory is not valid UTF-8".into());
     }
     let name = libloading::library_filename(&manifest.id);
-    let library = match source {
-        Source::Directory(_) => dir.join("lib").join(crate::TARGET).join(name),
+    let (library, extracted_pack) = match source {
+        Source::Directory(_) => (dir.join("lib").join(crate::TARGET).join(name), None),
         Source::Archive(_, archive) => {
-            let library = archive.install(&path, &name)?;
+            let (library, pack) = archive.install(&path, &name)?;
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            library
+            (library, pack.map(std::sync::Arc::new))
         }
     };
     if !library.is_file() {
@@ -112,6 +113,7 @@ fn candidate(source: Source, manifest: Manifest) -> Result<Candidate, String> {
         manifest,
         dir,
         library,
+        extracted_pack,
     })
 }
 

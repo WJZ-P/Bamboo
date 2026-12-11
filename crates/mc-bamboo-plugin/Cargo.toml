@@ -11,6 +11,7 @@ description = "Discovery, registration and lifecycle of native Bamboo plugins."
 test-observer = []
 
 [dependencies]
+crossbeam-channel = "0.5"
 crc32fast = "1"
 mc-bamboo-data.workspace = true
 mc-bamboo-nbt.workspace = true

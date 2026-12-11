@@ -6,7 +6,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 use zip::{ZipArchive, read::ZipFile, result::ZipError};
 
 use super::Manifest;
@@ -33,11 +33,19 @@ impl Archive {
         Ok((Self(archive), manifest))
     }
 
-    pub(super) fn install(self, path: &Path, library: &OsStr) -> Result<PathBuf, String> {
+    pub(super) fn install(
+        self,
+        path: &Path,
+        library: &OsStr,
+    ) -> Result<(PathBuf, Option<TempDir>), String> {
         self.cache_library(path, library).map_err(|e| e.to_string())
     }
 
-    fn cache_library(mut self, path: &Path, library: &OsStr) -> io::Result<PathBuf> {
+    fn cache_library(
+        mut self,
+        path: &Path,
+        library: &OsStr,
+    ) -> io::Result<(PathBuf, Option<TempDir>)> {
         let library = library
             .to_str()
             .ok_or_else(|| io::Error::other("invalid library name"))?;
@@ -69,20 +77,66 @@ impl Archive {
             return Err(io::Error::other("plugin cache is not a directory"));
         }
         let cached = root.join(format!("{digest:x}-{}-{library}", crate::TARGET));
-        if cached
+        let valid = cached
             .symlink_metadata()
             .is_ok_and(|m| m.is_file() && m.len() == size)
             && File::open(&cached)
                 .and_then(|mut file| copy_checked(&mut file, &mut io::sink(), size, crc))
-                .is_ok()
-        {
-            return Ok(cached);
+                .is_ok();
+        if !valid {
+            let mut file = NamedTempFile::new_in(&root)?;
+            copy_checked(&mut entry, &mut file, size, crc)?;
+            file.persist(&cached)?;
         }
+        drop(entry);
+        Ok((cached, self.extract_datapack(&root)?))
+    }
 
-        let mut file = NamedTempFile::new_in(&root)?;
-        copy_checked(&mut entry, &mut file, size, crc)?;
-        file.persist(&cached)?;
-        Ok(cached)
+    fn extract_datapack(&mut self, cache: &Path) -> io::Result<Option<TempDir>> {
+        const PREFIX: &str = "datapack/";
+        let entries: Vec<_> = (0..self.0.len())
+            .filter(|&i| {
+                self.0
+                    .name_for_index(i)
+                    .is_some_and(|name| name.starts_with(PREFIX))
+            })
+            .collect();
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let pack = tempfile::Builder::new()
+            .prefix("datapack-")
+            .tempdir_in(cache)?;
+        for index in entries {
+            let mut entry = self.0.by_index(index)?;
+            let name = &entry.name()[PREFIX.len()..];
+            let directory = entry.is_dir();
+            let relative = if directory {
+                name.trim_end_matches('/')
+            } else {
+                name
+            };
+            if relative.is_empty() && directory {
+                continue;
+            }
+            if entry.enclosed_name().is_none()
+                || entry.is_symlink()
+                || relative.contains(['\\', ':'])
+                || relative.split('/').any(|s| matches!(s, "" | "." | ".."))
+            {
+                return Err(io::Error::other("invalid bundled data pack entry"));
+            }
+            let path = pack.path().join(relative);
+            if directory {
+                fs::create_dir_all(&path)?;
+            } else {
+                fs::create_dir_all(path.parent().unwrap())?;
+                let mut file = File::create_new(path)?;
+                let (size, crc) = (entry.size(), entry.crc32());
+                copy_checked(&mut entry, &mut file, size, crc)?;
+            }
+        }
+        Ok(Some(pack))
     }
 }
 

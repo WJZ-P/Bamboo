@@ -48,3 +48,8 @@ crate-type = ["cdylib"]
 name = "permissions"
 path = "examples/permissions/plugin.rs"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "network"
+path = "examples/network/plugin.rs"
+crate-type = ["cdylib"]

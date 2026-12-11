@@ -115,6 +115,18 @@ pub fn attack_veto_noop() -> HookTable {
     build(load_attack_veto)
 }
 
+/// 构造环境指定的对拍插件。 / Build the parity plugin selected for this process.
+pub fn parity_from_env() -> Option<HookTable> {
+    Some(match std::env::var("BAMBOO_TEST_PLUGIN").ok()?.as_str() {
+        "noop" => parallel_noop(),
+        "noop-precise" => noop(),
+        "noop-cancel-spawn" => spawn_veto_noop(),
+        "noop-cancel-attack" => attack_veto_noop(),
+        "noop-cancel-air" => air_veto_noop(),
+        "noop-cancel-chat" => cancelling_noop(),
+        _ => return None,
+    })
+}
 fn build(on_load: abi::LoadFn) -> HookTable {
     let descriptor = abi::PluginDescriptor {
         size: size_of::<abi::PluginDescriptor>() as u32,
@@ -127,5 +139,7 @@ fn build(on_load: abi::LoadFn) -> HookTable {
     let mut loader = Loader::default();
     unsafe { loader.register("noop", Path::new("."), &descriptor) }
         .expect("static noop descriptor");
-    loader.freeze().unwrap()
+    let mut table = loader.freeze().unwrap();
+    table.parity = true;
+    table
 }

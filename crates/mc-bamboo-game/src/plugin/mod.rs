@@ -287,6 +287,43 @@ fn scoped_with_chat<R>(
     }
     Some(result)
 }
+pub(crate) fn advertise_channels(region: &mut Region, player: PlayerId) {
+    if let Some(local) = &region.plugins {
+        local.session.hooks.advertise_channels(|bytes| {
+            if let Ok(packet) =
+                mc_bamboo_protocol::packet::play::CustomPayload::new("minecraft:register", bytes)
+            {
+                region.links.send(player, &packet);
+            }
+        });
+    }
+}
+
+pub(crate) fn payload(region: &mut Region, player: PlayerId, channel: &str, data: &[u8]) {
+    if matches!(channel, "minecraft:register" | "minecraft:unregister") {
+        let (Some(local), Some(p), Ok(names)) = (
+            &region.plugins,
+            region.players.get_mut(&player),
+            str::from_utf8(data),
+        ) else {
+            return;
+        };
+        for name in names.split('\0') {
+            if !local.session.hooks.channel_owners(name).is_empty() {
+                if channel == "minecraft:register" {
+                    p.plugin_channels.insert(name.to_owned());
+                } else {
+                    p.plugin_channels.remove(name);
+                }
+            }
+        }
+    } else {
+        scoped(region, |s, ctx, lease| {
+            s.hooks
+                .plugin_message(handle(player), channel, data, ctx, lease)
+        });
+    }
+}
 fn header<E: Event>() -> abi::EventHeader {
     abi::EventHeader {
         size: size_of::<E>() as u32,

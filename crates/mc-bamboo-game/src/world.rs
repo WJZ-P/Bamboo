@@ -854,6 +854,7 @@ impl World {
                     loaded,
                     config.properties.function_permission_level,
                     &config.world_gen,
+                    plugins.as_ref(),
                 )
             }) {
                 Ok((session, packs)) => {
@@ -865,6 +866,21 @@ impl World {
                     error!(%message, "refusing to start");
                     (None, Some(message))
                 }
+            },
+            _ if plugins.is_some() => match crate::datapack::PackState::open_with_plugins(
+                None,
+                &Default::default(),
+                config.properties.function_permission_level,
+                plugins.as_ref(),
+            ) {
+                Ok(packs) => {
+                    global.packs = packs;
+                    (None, None)
+                }
+                Err(error) => (
+                    None,
+                    Some(format!("could not load plugin data packs: {error}")),
+                ),
             },
             _ => (None, None),
         };
@@ -1314,26 +1330,9 @@ impl World {
                     .publish_initial_tags(&packs.data.tag_frames),
             );
         }
-        if let Some(hooks) = plugins {
-            world.install_plugins(hooks, true);
-        } else {
-            match std::env::var("BAMBOO_TEST_PLUGIN").as_deref() {
-                Ok("noop") => world.install_plugins(mc_bamboo_plugin::parallel_noop(), false),
-                Ok("noop-precise") => world.install_plugins(mc_bamboo_plugin::noop(), false),
-                Ok("noop-cancel-spawn") => {
-                    world.install_plugins(mc_bamboo_plugin::spawn_veto_noop(), false)
-                }
-                Ok("noop-cancel-attack") => {
-                    world.install_plugins(mc_bamboo_plugin::attack_veto_noop(), false)
-                }
-                Ok("noop-cancel-air") => {
-                    world.install_plugins(mc_bamboo_plugin::air_veto_noop(), false)
-                }
-                Ok("noop-cancel-chat") => {
-                    world.install_plugins(mc_bamboo_plugin::cancelling_noop(), false)
-                }
-                _ => {}
-            }
+        if let Some(hooks) = plugins.or_else(mc_bamboo_plugin::parity_from_env) {
+            let public_commands = !hooks.parity();
+            world.install_plugins(hooks, public_commands);
         }
         world
     }
@@ -4170,6 +4169,9 @@ impl World {
             // calls `markAllDirty`.
             player.item_use_stats.counter = crate::stats::join_state(request_stats.as_deref());
         }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLUGIN_MESSAGE) != 0 {
+            crate::plugin::advertise_channels(region, id);
+        }
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_JOIN) != 0 {
             crate::plugin::join(region, id);
             self.finish_plugin_borrow(target);
@@ -5421,6 +5423,9 @@ impl World {
     /// and `chunk_tickets.dat`, release the lock, and finally kick everyone.
     /// Every step only logs on error so shutdown can never hang.
     fn shut_down(&mut self) -> ControlFlow<()> {
+        if let Some(session) = &self.plugins {
+            session.hooks.stop_async();
+        }
         self.master.watchdog.take();
         // 先收回并停掉 Director 线程，之后宿主只归世界线程，原样走
         // `DirectorHost::shutdown` 的排空 / 写盘 / flush。
@@ -5536,6 +5541,9 @@ impl World {
     /// changes since the last save; the connection layer tells the players once
     /// the world thread has ended.
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
+        if let Some(session) = &self.plugins {
+            session.hooks.stop_async();
+        }
         self.master.watchdog.take();
         self.stop_director();
         if self.plugins.is_some() {

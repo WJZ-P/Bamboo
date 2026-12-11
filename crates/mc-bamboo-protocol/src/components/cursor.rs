@@ -393,6 +393,11 @@ impl<'a> Cursor<'a> {
 
 /// 官方 `Identifier.parse`：第一个冒号前是命名空间，没有冒号时补 `minecraft`。
 pub fn parse_identifier(raw: &str) -> Result<String, DecodeError> {
+    let (namespace, path) = identifier_parts(raw)?;
+    Ok(format!("{namespace}:{path}"))
+}
+
+pub(crate) fn identifier_parts(raw: &str) -> Result<(&str, &str), DecodeError> {
     let (namespace, path) = match raw.find(':') {
         Some(0) => ("minecraft", &raw[1..]),
         Some(index) => (&raw[..index], &raw[index + 1..]),
@@ -401,7 +406,7 @@ pub fn parse_identifier(raw: &str) -> Result<String, DecodeError> {
     if !valid_path(path) || !valid_namespace(namespace) {
         return Err(DecodeError::InvalidIdentifier);
     }
-    Ok(format!("{namespace}:{path}"))
+    Ok((namespace, path))
 }
 
 /// 官方 `Identifier.validPathChar`。

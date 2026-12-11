@@ -224,6 +224,9 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         "这条请求要交给主控"
     );
     match request {
+        PlayRequest::CustomPayload { channel, data } => {
+            crate::plugin::payload(region, player, &channel, &data)
+        }
         PlayRequest::AcceptTeleportation {
             id,
             x,

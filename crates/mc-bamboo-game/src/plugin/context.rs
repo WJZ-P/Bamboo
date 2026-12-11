@@ -201,6 +201,19 @@ impl Context for Call<'_, '_> {
         }
     }
 
+    fn send_payload(&mut self, player: Handle, channel: &str, data: &[u8]) -> Result<(), Status> {
+        let (r, id) = self.owned_region(player)?;
+        let packet = mc_bamboo_protocol::packet::play::CustomPayload::new(channel, data)
+            .map_err(|_| Status::INVALID)?;
+        r.links.send(id, &packet);
+        Ok(())
+    }
+
+    fn player_channel(&mut self, player: Handle, channel: &str) -> Result<bool, Status> {
+        let (r, id) = self.owned_region(player)?;
+        Ok(r.players[&id].plugin_channels.contains(channel))
+    }
+
     fn chunk_ticket(&mut self, change: mc_bamboo_plugin::TicketChange) -> Status {
         if let mc_bamboo_plugin::TicketChange::Acquire { dim, .. } = change
             && dimension(dim).is_err()
