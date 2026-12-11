@@ -137,6 +137,14 @@ pub(crate) fn clear(
                 max_count,
             )
         };
+        let removed = removed
+            + clear_carried(
+                region,
+                *target,
+                &|stack| matches_item(predicate.as_ref(), stack),
+                counting,
+                max_count - removed,
+            );
         if !counting {
             send_slots(region, *target);
         }
@@ -157,6 +165,43 @@ pub(crate) fn clear(
     // Official `clearInventory` returns the total items cleared (counted when `maxCount` is 0).
     feedback::set_result(total);
     Ok(())
+}
+
+/// 官方 `Inventory.clearOrCountMatchingItems` 的最后一步：光标上的物品
+/// （`containerMenu.getCarried()`，开着哪个菜单就是哪个菜单的）。清掉了就照
+/// `setCarried` 放回去，之后的 `broadcastChanges` 把新光标发给客户端。
+///
+/// The last step of vanilla `Inventory.clearOrCountMatchingItems`: the cursor item
+/// (`containerMenu.getCarried()`, of whichever menu is open). When something was cleared it
+/// goes back through `setCarried`, and the following `broadcastChanges` sends the new cursor.
+fn clear_carried(
+    region: &mut Region,
+    id: PlayerId,
+    predicate: &dyn Fn(&ItemStack) -> bool,
+    counting: bool,
+    amount_to_remove: i32,
+) -> i32 {
+    let Region {
+        players,
+        links,
+        menus,
+        ..
+    } = region;
+    let Some(player) = players.get_mut(&id) else {
+        return 0;
+    };
+    let mut carried = menus.get(&id).map_or_else(
+        || player.inventory_cursor.carried().clone(),
+        |menu| menu.carried().clone(),
+    );
+    let removed = inventory::clear_slot(&mut carried, predicate, amount_to_remove, counting);
+    if !counting && removed != 0 {
+        match menus.get_mut(&id) {
+            Some(menu) => menu.set_carried(carried),
+            None => crate::menu::station::set_inventory_carried(player, links, carried),
+        }
+    }
+    removed
 }
 
 fn matches_item(predicate: Option<&ItemPredicateInput>, stack: &ItemStack) -> bool {
@@ -235,5 +280,49 @@ fn send_slots(region: &mut Region, id: PlayerId) {
     let Region { players, links, .. } = region;
     if let Some(player) = players.get_mut(&id) {
         inventory::send_all_slots(player, links);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::item::ItemStack;
+
+    use crate::command::test_support::Scene;
+
+    fn carried(scene: &Scene) -> ItemStack {
+        let id = scene.id(0);
+        scene.region.menus.get(&id).map_or_else(
+            || scene.region.players[&id].inventory_cursor.carried().clone(),
+            |menu| menu.carried().clone(),
+        )
+    }
+
+    /// 官方 `Inventory.clearOrCountMatchingItems` 最后数光标上的物品：`maxCount` 为 0 时只数，
+    /// 有上限时先扣物品栏、剩下的额度才轮到光标。
+    ///
+    /// Vanilla `Inventory.clearOrCountMatchingItems` counts the cursor item last: with
+    /// `maxCount` 0 it only counts, and with a limit the inventory goes first and the cursor
+    /// gets what is left.
+    #[test]
+    fn clear_reaches_the_cursor_item() {
+        let mut scene = Scene::new(&[("Kitten", 2)]);
+        scene.run("give @s diamond 2");
+        scene.run("item replace entity @s player.cursor with diamond 5");
+        assert_eq!(carried(&scene), ItemStack::new(items::DIAMOND, 5));
+
+        let (messages, result) = scene.run("clear @s diamond 0");
+        assert_eq!(result, Some(7), "{messages:?}");
+        assert_eq!(carried(&scene), ItemStack::new(items::DIAMOND, 5));
+
+        let (messages, result) = scene.run("clear @s diamond 4");
+        assert_eq!(result, Some(4), "{messages:?}");
+        assert_eq!(carried(&scene), ItemStack::new(items::DIAMOND, 3));
+
+        let (messages, result) = scene.run("clear @s stone");
+        assert_eq!(result, None, "{messages:?}");
+        let (messages, result) = scene.run("clear @s");
+        assert_eq!(result, Some(3), "{messages:?}");
+        assert!(carried(&scene).is_empty());
     }
 }

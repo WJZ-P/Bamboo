@@ -841,16 +841,17 @@ pub(crate) fn clear_or_count(
             counting_only,
         );
     }
-    // 光标上的物品官方也会清掉，Bamboo 不保存它。
+    // 光标上的物品由调用方接着清（官方 `containerMenu.getCarried()`，在菜单上不在物品栏里）。
     //
-    // Official also clears the cursor item. Bamboo does not store it.
+    // The caller clears the cursor next (vanilla `containerMenu.getCarried()`, which lives on
+    // the menu rather than the inventory).
     count
 }
 
 /// 官方 `ContainerHelper.clearOrCountMatchingItems` 处理一个物品堆的部分。
 ///
 /// The per-stack part of official `ContainerHelper.clearOrCountMatchingItems`.
-fn clear_slot(
+pub(crate) fn clear_slot(
     stack: &mut ItemStack,
     predicate: &dyn Fn(&ItemStack) -> bool,
     amount_to_remove: i32,
