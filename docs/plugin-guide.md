@@ -54,6 +54,8 @@ cargo test --offline -p my-greeter
 
 需要读世界状态时，用 `block` 检查已加载的主世界方块，用 `inventory_slot` 检查玩家背包，格子编号与 SDK 一致。可以用 `move_player` 和 `click_block` 将请求排入下一刻。默认是单岛齐步驱动。使用 `World::builder().mode(Mode::MultiIsland)` 时，测试玩家相隔 400 格出生，可断言插件访问另一个岛上已加载的方块时返回 `NOT_OWNED`。
 
+测试世界方块事件时，`random_tick` 对一格强制跑一次随机刻（方块的和流体的），可以触发生长、蔓延、树叶消失、耕地湿度和岩浆点火；`explode` 在指定位置按给定强度引爆一次没有来源实体的方块爆炸，触发 `BlockExplode`；`power` 在一格放上或拿掉红石块，旁边的活塞在下一刻的方块事件阶段移动，触发 `PistonMove`。`set_block` 只写方块、不通知邻格，适合摆场景。示例插件的 `tests/claims.rs` 用这三个方法测试领地保护。同一个静态描述符同一时间只能属于一个世界，并行运行的测试要轮流建世界。
+
 `bamboo-plugin-test` 是开发依赖，只在测试中链接。它复用了 AGPL 游戏实现，采用 AGPL-3.0-only。运行时使用的 `bamboo-plugin` SDK 采用 MIT OR Apache-2.0。
 
 ## 构建和打包

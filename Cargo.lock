@@ -2280,6 +2280,7 @@ name = "mc-bamboo-plugin-example"
 version = "1.0.0"
 dependencies = [
  "bamboo-plugin",
+ "bamboo-plugin-test",
  "mc-bamboo-data",
  "toml 1.2.1+spec-1.1.0",
 ]

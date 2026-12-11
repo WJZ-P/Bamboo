@@ -5,6 +5,7 @@ use super::{
     harness::{Client, Harness, SPAWN_Y},
     *,
 };
+use mc_bamboo_blocks::{BlockTicks, Effect};
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::packets::play::{clientbound, serverbound};
 
@@ -150,6 +151,61 @@ impl PluginHarness {
         {
             island.region.chunks.set_block(pos, state);
         }
+    }
+
+    /// 加载区块，在拥有这一格的岛上跑一段方块逻辑，把产生的效果发给玩家。
+    /// Load the chunk, run block logic on the island owning the cell and send its effects.
+    fn with_blocks(
+        &mut self,
+        pos: BlockPos,
+        work: impl FnOnce(
+            &mut crate::interaction::level::RegionLevel<'_>,
+            &mut BlockTicks,
+        ) -> Vec<Effect>,
+    ) -> bool {
+        let h = &mut self.0;
+        h.ensure_loaded(&[pos.chunk()]);
+        let islands = &mut h.world.islands;
+        let Some(island) = islands
+            .island_of_chunk(pos.chunk())
+            .and_then(|id| islands.get_mut(id))
+        else {
+            return false;
+        };
+        let region = &mut island.region;
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            work(&mut level, ticks)
+        };
+        crate::interaction::send_effects(region, None, &effects);
+        true
+    }
+
+    /// 对一格强制跑一次随机刻：方块的 `randomTick`，再是流体的。
+    /// Force one random tick on a cell: the block's `randomTick`, then its fluid's.
+    pub fn random_tick(&mut self, pos: BlockPos) -> bool {
+        self.with_blocks(pos, |level, ticks| {
+            mc_bamboo_blocks::random_tick(level, ticks, pos).effects
+        })
+    }
+
+    /// 在 `center` 引爆一次没有来源的方块爆炸。 / Detonate a sourceless block explosion.
+    pub fn explode(&mut self, center: Vec3, power: f32, fire: bool) -> bool {
+        self.with_blocks(BlockPos::containing(center), |level, ticks| {
+            let mut world = mc_bamboo_blocks::World::new(level, ticks);
+            world.explode_block(center, power, fire);
+            world.into_effects()
+        })
+    }
+
+    /// 带邻格更新地放方块，红石元件和活塞会因此反应。
+    /// Place a block with neighbour updates, so redstone and pistons react.
+    pub fn place_block(&mut self, pos: BlockPos, state: u32) -> bool {
+        self.with_blocks(pos, |level, ticks| {
+            let mut world = mc_bamboo_blocks::World::new(level, ticks);
+            world.set_block_and_update(pos, mc_bamboo_blocks::BlockState(state));
+            world.into_effects()
+        })
     }
 
     /// 读取玩家物品栏格子。 / Read a player inventory slot.

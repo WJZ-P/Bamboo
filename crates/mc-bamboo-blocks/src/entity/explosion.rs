@@ -689,22 +689,58 @@ impl World<'_> {
         center: Vec3,
         water_resistance: Option<(BlockPos, f32)>,
     ) {
-        let rules = self.block_game_rules();
-        self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
-        let mut broken = self.calculate_exploded_positions(center, 5.0, water_resistance, None);
-        let block_count = broken.len() as i32;
         let mut damage = DamageSource::environment(DamageKind::BadRespawnPoint);
         damage.position = Some(center);
-        let hit_players = hurt_entities(self, &EntityBlast::sourceless(center, 5.0, damage, true));
-        let decay = rules.block_explosion_drop_decay.then_some(5.0);
-        self.interact_with_blocks(&mut broken, (center, 5.0, None), decay, None, None, &damage);
-        self.create_fire(&broken);
+        self.explode_sourceless_block(center, 5.0, true, water_resistance, damage);
+    }
+
+    /// `Level.explode(null, null, null, center, power, fire, BLOCK)`：没有来源实体、伤害类型
+    /// `explosion` 的方块爆炸。官方玩法里没有直接这样调用的地方，插件测试夹具用它在指定
+    /// 位置按给定强度引爆；流程和重生锚的爆炸相同。
+    ///
+    /// A sourceless `BLOCK` explosion with `explosion` damage, used by the plugin test
+    /// fixture to blow up a spot at a chosen power; it follows the respawn anchor's flow.
+    pub fn explode_block(&mut self, center: Vec3, power: f32, fire: bool) {
+        let mut damage = DamageSource::environment(DamageKind::Explosion);
+        damage.position = Some(center);
+        self.explode_sourceless_block(center, power, fire, None, damage);
+    }
+
+    /// 没有来源实体的 `BLOCK` 爆炸。`ServerLevel.explode` 里强度小于 2 时是小爆炸。
+    ///
+    /// A sourceless `BLOCK` explosion; `ServerLevel.explode` marks power below 2 as small.
+    fn explode_sourceless_block(
+        &mut self,
+        center: Vec3,
+        power: f32,
+        fire: bool,
+        water_resistance: Option<(BlockPos, f32)>,
+        damage: DamageSource,
+    ) {
+        let rules = self.block_game_rules();
+        self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
+        let mut broken = self.calculate_exploded_positions(center, power, water_resistance, None);
+        let block_count = broken.len() as i32;
+        let hit_players =
+            hurt_entities(self, &EntityBlast::sourceless(center, power, damage, true));
+        let decay = rules.block_explosion_drop_decay.then_some(power);
+        self.interact_with_blocks(
+            &mut broken,
+            (center, power, None),
+            decay,
+            None,
+            None,
+            &damage,
+        );
+        if fire {
+            self.create_fire(&broken);
+        }
         self.push_effect(Effect::Explode {
             center,
-            radius: 5.0,
+            radius: power,
             block_count,
             hit_players,
-            is_small: false,
+            is_small: power < 2.0,
             play_sound: true,
             source_type: None,
             style: ExplosionStyle::Default,

@@ -19,6 +19,13 @@ bamboo-plugin = { path = "../../crates/bamboo-plugin" }
 toml.workspace = true
 mc-bamboo-data.workspace = true
 
+[dev-dependencies]
+bamboo-plugin-test = { path = "../../crates/bamboo-plugin-test" }
+
+[[test]]
+name = "claims"
+required-features = ["static-registration"]
+
 [[example]]
 name = "spawn_guard"
 path = "examples/spawn_guard/plugin.rs"
