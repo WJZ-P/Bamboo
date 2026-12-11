@@ -931,8 +931,16 @@ struct AttackPlan {
     source: DamageSource,
     knockback_sound: Option<&'static str>,
     sweep_targets: Vec<SweepTarget>,
-    /// 重锤下砸：`canSmashAttack` 为真。
+    /// 重锤下砸：武器是重锤且 `canSmashAttack` 为真。
+    ///
+    /// A mace smash: the weapon is a mace and `canSmashAttack` holds.
     smash: bool,
+    /// 只看下落、不看武器的那一半（摔落超过 1.5 格且没有滑翔），风爆的 `post_attack`
+    /// 条件用它，附魔在什么武器上都一样。
+    ///
+    /// The fall half alone (more than 1.5 blocks, not gliding), regardless of the weapon;
+    /// Wind Burst's `post_attack` requirement reads it on any weapon.
+    smash_fall: bool,
     smash_fall_distance: f64,
     /// `hurtEnemy` 对象（见 [`Enemy`]）这一刻是否着地（`MaceItem.hurtEnemy` 选落地音效读它）。
     ///
@@ -1730,7 +1738,12 @@ fn plan_attack(
         attack_knockback_amount(player, held) + if knockback_attack { 0.5 } else { 0.0 };
     // `weapon.getItem().getAttackDamageBonus(target, baseDamage, damageSource)`：
     // 重锤下砸加伤（含致密），在暴击前加。
-    let smash = can_smash_attack(player);
+    // `MaceItem` 的 `getAttackDamageBonus` / `getItemDamageSource` / `hurtEnemy` 只在武器
+    // 是重锤时才被调到：剑从高处跳下来打不算下砸。
+    // `MaceItem`'s `getAttackDamageBonus` / `getItemDamageSource` / `hurtEnemy` only run when
+    // the weapon is a mace: a sword hit after a drop is not a smash.
+    let smash_fall = can_smash_attack(player);
+    let smash = smash_fall && held.item == mc_bamboo_data::items::MACE;
     let smash_fall_distance = player.motion.fall_distance;
     if smash {
         base_damage += mace_attack_damage_bonus(held, smash_fall_distance);
@@ -1820,6 +1833,7 @@ fn plan_attack(
         knockback_sound,
         sweep_targets,
         smash,
+        smash_fall,
         smash_fall_distance,
         enemy_on_ground: target.enemy.as_ref().is_some_and(|enemy| enemy.on_ground),
         enemy_position: target
@@ -1965,7 +1979,7 @@ fn land_attack(
             // `doPostAttackEffectsWithItemSource` 对非生物目标也跑，打船照样炸。
             // `doPostAttackEffectsWithItemSource` runs for non-living targets too, so a smash
             // on a boat bursts as well.
-            if plan.smash
+            if plan.smash_fall
                 && let Some(multiplier) = wind_burst_multiplier(&plan.held)
             {
                 let (block_count, hit_players) =
@@ -4930,6 +4944,63 @@ mod tests {
     /// The mace smash's `levelEvent(2013, enemy.getOnPos(), 750)`: feet resting on a block top
     /// (y = 64) without a `mainSupportingBlockPos` give the cell below (y = 63), and the
     /// supporting block when there is one; never `containing(position)`.
+    /// 摔落 2 格后用剑打：`MaceItem` 的几个方法都不会被调到，不算下砸，伤害类型还是
+    /// `player_attack`、不收集范围击退的候选；同样的下落换成重锤才是下砸。
+    ///
+    /// A sword hit after a two-block fall: none of `MaceItem`'s methods run, so it is no
+    /// smash, the damage type stays `player_attack` and no knockback candidates are
+    /// collected; the same fall with a mace is a smash.
+    #[test]
+    fn only_a_mace_turns_a_falling_hit_into_a_smash() {
+        use mc_bamboo_blocks::entity::{Entity, mob::DamageKind, mob::MobType};
+        for (item, smash) in [
+            (mc_bamboo_data::items::DIAMOND_SWORD, false),
+            (mc_bamboo_data::items::MACE, true),
+        ] {
+            let mut region = Region::new(2, 20, false);
+            let held = stack(item);
+            let mut player = player_holding(GameMode::Survival, held.clone());
+            player.attack_strength_ticker = 100;
+            player.on_ground = false;
+            player.motion.fall_distance = 2.0;
+            region.insert_player(player);
+            let id = PlayerId(1);
+            let cow = region
+                .entities
+                .spawn(Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 64.0, 2.0)));
+            region
+                .entities
+                .spawn(Entity::by_mob_type(MobType::Pig, Vec3::new(1.5, 64.0, 2.0)));
+            let eye = Vec3::new(0.5, 64.0 + f64::from(1.62_f32), 0.5);
+            let target = resolve_target(
+                &region,
+                id,
+                cow,
+                eye,
+                GameMode::Survival,
+                Some((3.0, &held)),
+            )
+            .expect("够得着");
+            let request = AttackRequest {
+                id,
+                entity_id: cow,
+                held,
+                ticker: 100,
+                position: Vec3::new(0.5, 64.0, 0.5),
+                yaw: 0.0,
+                base_damage_override: None,
+                weapon_hand: Some(Hand::Main),
+                touch: false,
+            };
+            let plan = plan_attack(&mut region, &target, &request).expect("打得出");
+            assert_eq!(plan.smash, smash, "{item}");
+            assert!(plan.smash_fall);
+            assert_eq!(plan.source.kind == DamageKind::Mace, smash, "{item}");
+            assert_eq!(plan.mace_targets.is_empty(), !smash, "{item}");
+            assert!(plan.critical);
+        }
+    }
+
     #[test]
     fn a_mace_smash_event_sits_at_the_enemys_on_pos() {
         use mc_bamboo_blocks::entity::{Entity, mob::MobType};
