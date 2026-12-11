@@ -198,6 +198,7 @@ pub(crate) fn build() -> Commands {
         actions: builder.actions,
         rules: builder.rules,
         plugin_roots: Default::default(),
+        node_permissions: Default::default(),
     }
 }
 

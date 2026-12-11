@@ -2700,6 +2700,7 @@ impl World {
         self.consume_ticket_requests();
         if self.plugins.is_some() {
             self.consume_plugin_tickets(false);
+            self.purge_plugin_boss_bars(false);
         }
         self.sync_player_tickets();
         drop(tickets);
@@ -3985,6 +3986,7 @@ impl World {
             properties: request.properties.clone(),
             game_mode,
             latency: 0,
+            permission_level,
             show_hat: shows_hat(&request.client),
             chat_session: None,
         };
@@ -5467,6 +5469,7 @@ impl World {
             self.drain_plugin_world_events();
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
             self.consume_plugin_tickets(true);
+            self.purge_plugin_boss_bars(true);
         }
         // 官方顺序：玩家 → 区块 → level.dat / data/ → 解锁。
         // level.dat/data 的字节也在关服的阻塞栅栏之前交给 IO 线程，

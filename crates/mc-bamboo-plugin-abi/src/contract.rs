@@ -1100,6 +1100,103 @@ macro_rules! records {
             ReleaseChunkTicketFn(ticket: Handle) -> Status);
         callback!(/// 统计当前借到的全服世界 / Count the exclusively borrowed world.
             WorldStatsFn(out: *mut WorldStats) -> Status);
+        callback!(/// 取消聊天并以系统消息重发。 / Cancel chat and resend it as a system message.
+            ChatReplaceFn(content: Str, json: u8) -> Status);
+        callback!(/// 以已同步的聊天类型与显示组件装饰正文。 / Decorate the body with a synced chat type and display components.
+            ChatDecorateFn(chat_type: Str, sender_json: Str, target_json: Str) -> Status);
+        number!(/// 目标 / Objective.
+            SCORE_READ_OBJECTIVE: u8 = 0);
+        number!(/// 分数 / Score.
+            SCORE_READ_SCORE: u8 = 1);
+        number!(/// 显示位置 / Display slot.
+            SCORE_READ_DISPLAY: u8 = 2);
+        number!(/// 队伍 / Team.
+            SCORE_READ_TEAM: u8 = 3);
+        number!(/// 所属队伍 / Team membership.
+            SCORE_READ_MEMBERSHIP: u8 = 4);
+        number!(/// 新增目标 / Add an objective.
+            SCORE_OBJECTIVE_ADD: u8 = 0);
+        number!(/// 删除目标 / Remove an objective.
+            SCORE_OBJECTIVE_REMOVE: u8 = 1);
+        number!(/// 设置目标标题 / Set an objective title.
+            SCORE_OBJECTIVE_TITLE: u8 = 2);
+        number!(/// 写分数 / Set a score.
+            SCORE_SET: u8 = 3);
+        number!(/// 清除分数 / Reset a score.
+            SCORE_RESET: u8 = 4);
+        number!(/// 设置显示位置 / Set a display slot.
+            SCORE_DISPLAY: u8 = 5);
+        number!(/// 新增队伍 / Add a team.
+            TEAM_ADD: u8 = 6);
+        number!(/// 删除队伍 / Remove a team.
+            TEAM_REMOVE: u8 = 7);
+        number!(/// 加入队伍 / Join a team.
+            TEAM_JOIN: u8 = 8);
+        number!(/// 退出队伍 / Leave a team.
+            TEAM_LEAVE: u8 = 9);
+        number!(/// 设置队名 / Set a team title.
+            TEAM_TITLE: u8 = 10);
+        number!(/// 设置前缀 / Set a team prefix.
+            TEAM_PREFIX: u8 = 11);
+        number!(/// 设置后缀 / Set a team suffix.
+            TEAM_SUFFIX: u8 = 12);
+        number!(/// 设置颜色 / Set a team color.
+            TEAM_COLOR: u8 = 13);
+        number!(/// 设置友伤 / Set friendly fire.
+            TEAM_FRIENDLY_FIRE: u8 = 14);
+        number!(/// 设置名牌可见性 / Set name tag visibility.
+            TEAM_VISIBILITY: u8 = 15);
+        callback!(/// 读取计分板快照并输出 JSON。 / Read scoreboard snapshot data as JSON.
+            ScoreboardReadFn(query: u8, id: Str, argument: Str, slot: u8, out: *mut TextBuffer) -> Status);
+        callback!(/// 排队一条计分板写入。 / Queue a scoreboard write.
+            ScoreboardWriteFn(operation: u8, id: Str, argument: Str, number: i32, component: Str) -> Status);
+        callback!(/// 设置一名玩家的列表页眉、页脚。 / Set one player's tab header and footer.
+            TabHeaderFooterFn(player: Handle, header: Str, footer: Str) -> Status);
+        callback!(/// 设置或清除玩家的列表显示名。 / Set or clear a player's tab display name.
+            TabDisplayNameFn(player: Handle, name: Str) -> Status);
+        number!(/// 创建 / Create.
+            BOSS_CREATE: u8 = 0);
+        number!(/// 删除 / Remove.
+            BOSS_REMOVE: u8 = 1);
+        number!(/// 标题 / Title.
+            BOSS_TITLE: u8 = 2);
+        number!(/// 进度 / Progress.
+            BOSS_PROGRESS: u8 = 3);
+        number!(/// 颜色 / Color.
+            BOSS_COLOR: u8 = 4);
+        number!(/// 样式 / Overlay.
+            BOSS_STYLE: u8 = 5);
+        number!(/// 添加观看者 / Add a viewer.
+            BOSS_ADD_VIEWER: u8 = 6);
+        number!(/// 移除观看者 / Remove a viewer.
+            BOSS_REMOVE_VIEWER: u8 = 7);
+        callback!(/// 读取自有 Boss 栏快照。 / Read an owned boss bar snapshot.
+            BossBarReadFn(id: Str, out: *mut TextBuffer) -> Status);
+        callback!(/// 排队修改自有 Boss 栏。 / Queue a change to an owned boss bar.
+            BossBarWriteFn(operation: u8, id: Str, value: u32, player: Handle, title: Str) -> Status);
+        callback!(/// 装饰当前聊天，聊天类型以内联 JSON 定义提供。 / Decorate this chat using an inline type definition.
+            ChatDecorateInlineFn(definition: Str, sender: Str, target: Str) -> Status);
+        record!(/// 权限检查对应的在线玩家。 / Online player in a permission check.
+            PermissionSubject {
+                /// 玩家句柄。 / Player handle.
+                player: Handle,
+                /// 玩家 UUID。 / Player UUID.
+                uuid: Uuid,
+                /// 玩家名。 / Player name.
+                name: Str,
+                /// OP 权限等级。 / OP permission level.
+                level: u8,
+            });
+        callback!(/// 检查节点并输出 0 或 1。 / Check a node and return 0 or 1.
+            PermissionProviderFn(subject: *const PermissionSubject, node: Str, user: u64, out: *mut u8) -> Status);
+        callback!(/// 登记节点的缺省最低权限。 / Register a node's default minimum level.
+            PermissionNodeFn(node: Str, level: u8) -> Status);
+        callback!(/// 登记唯一权限提供者。 / Register the sole provider.
+            RegisterPermissionProviderFn(provider: Option<PermissionProviderFn>, user: u64) -> Status);
+        callback!(/// 查询一名在线玩家的权限。 / Query an online player's permission.
+            HasPermissionFn(player: Handle, node: Str, out: *mut u8) -> Status);
+        callback!(/// 用节点名称或 OP 等级登记命令树。 / Register a command tree with named or OP permissions.
+            RegisterPermissionTreeFn(scope: u8, nodes: *const CommandTreeNode, names: *const Str, count: usize) -> Status);
         callback!(/// 登记收发通道 / Register a messaging channel.
             RegisterChannelFn(channel: Str) -> Status);
         callback!(/// 发送通道载荷 / Send a channel payload.
@@ -1268,6 +1365,32 @@ macro_rules! records {
                 release_chunk_ticket: Option<ReleaseChunkTicketFn>,
                 /// 全服统计 / World counts.
                 world_stats: Option<WorldStatsFn>,
+                /// 以系统消息替换聊天。 / Replace chat with a system message.
+                chat_replace: Option<ChatReplaceFn>,
+                /// 设置聊天装饰。 / Set chat decoration.
+                chat_decorate: Option<ChatDecorateFn>,
+                /// 查询计分板。 / Query scoreboard.
+                scoreboard_read: Option<ScoreboardReadFn>,
+                /// 写入计分板。 / Change scoreboard.
+                scoreboard_write: Option<ScoreboardWriteFn>,
+                /// 设置列表页眉页脚。 / Set tab header and footer.
+                tab_header_footer: Option<TabHeaderFooterFn>,
+                /// 设置列表显示名。 / Set tab display name.
+                tab_display_name: Option<TabDisplayNameFn>,
+                /// 读取自有 Boss 栏。 / Read an owned boss bar.
+                boss_bar_read: Option<BossBarReadFn>,
+                /// 写入自有 Boss 栏。 / Change an owned boss bar.
+                boss_bar_write: Option<BossBarWriteFn>,
+                /// 内联聊天类型。 / Inline chat type.
+                chat_decorate_inline: Option<ChatDecorateInlineFn>,
+                /// 登记权限节点。 / Register a permission node.
+                permission_node: Option<PermissionNodeFn>,
+                /// 登记权限提供者。 / Register the permission provider.
+                permission_provider: Option<RegisterPermissionProviderFn>,
+                /// 查询权限。 / Check permission.
+                has_permission: Option<HasPermissionFn>,
+                /// 登记条件命令树。 / Register a tree with permissions.
+                permission_tree: Option<RegisterPermissionTreeFn>,
                 /// 异步执行 / Background execution.
                 run_async: Option<RunAsyncFn>,
                 /// 登记通道 / Register a channel.

@@ -18,7 +18,13 @@ use mc_bamboo_protocol::{
 };
 use tracing::info;
 
-use crate::{inbound::PlayerId, links::Links, region::Region, secure_chat};
+use crate::{
+    inbound::PlayerId,
+    links::Links,
+    plugin::chat_format::{self, Outcome},
+    region::Region,
+    secure_chat,
+};
 
 const ILLEGAL_CHARACTERS: &str = "multiplayer.disconnect.illegal_characters";
 const SPAM: &str = "disconnect.spam";
@@ -190,10 +196,49 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
     };
     match secure_chat::accept_chat(region, id, &message, signature, time_millis, salt) {
         Ok(signed) => {
-            if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_CHAT) != 0
-                && crate::plugin::chat_event(region, id, &message)
-            {
-                return false;
+            if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_CHAT) != 0 {
+                match chat_format::event(region, id, &message) {
+                    Outcome::Original => {}
+                    Outcome::Cancelled => return false,
+                    Outcome::Replace(content) => {
+                        info!("{}", component_text(&content));
+                        broadcast_chat_replacement(region, &content);
+                        return true;
+                    }
+                    Outcome::Decorate(decoration) => {
+                        let display = decoration
+                            .sender
+                            .unwrap_or_else(|| region.global.scoreboard.format_player_name(&name));
+                        let trusted = signed.is_trusted(region.now_millis());
+                        let target = decoration.target.as_ref();
+                        match decoration.binding {
+                            chat_format::Binding::Registry(id) => {
+                                log_decorated_broadcast(trusted, id, &display, target, &message);
+                                secure_chat::broadcast_signed(
+                                    region, &signed, id, &display, target, None,
+                                );
+                            }
+                            chat_format::Binding::Inline(binding) => {
+                                let sender = component_text(&display);
+                                let target_text = target.map(component_text).unwrap_or_default();
+                                log_trust(
+                                    trusted,
+                                    &decorated_line(
+                                        &binding.chat.translation_key,
+                                        &binding.chat.parameters,
+                                        &sender,
+                                        &target_text,
+                                        &message,
+                                    ),
+                                );
+                                secure_chat::broadcast_inline(
+                                    region, &signed, binding, &display, target,
+                                );
+                            }
+                        }
+                        return true;
+                    }
+                }
             }
             let trusted = signed.is_trusted(region.now_millis());
             log_player_broadcast(trusted, chat_type_id(ChatKey::Chat), &name, &message);
@@ -224,46 +269,117 @@ pub(crate) fn log_player_broadcast(trusted: bool, chat_type_id: i32, name: &str,
         .and_then(|world| world.chat_types.as_ref())
         .and_then(|table| table.decorations.get(usize::try_from(chat_type_id).ok()?));
     let line = match world {
-        // 数据包改过聊天类型：按本世界的翻译键和参数顺序排，这三处广播都没有目标。
-        // A pack changed the chat types: use this world's translation key and parameter order. None
-        // of these broadcasts has a target.
-        Some(decoration) => {
-            let arguments = decoration
-                .parameters
-                .iter()
-                .map(|parameter| {
-                    mc_bamboo_nbt::Tag::String(
-                        match parameter {
-                            ChatParameter::Sender => name,
-                            ChatParameter::Target => "",
-                            ChatParameter::Content => content,
-                        }
-                        .to_owned(),
-                    )
-                })
-                .collect();
-            let decorated = mc_bamboo_nbt::Tag::Compound(vec![
-                (
-                    "translate".to_owned(),
-                    mc_bamboo_nbt::Tag::String(decoration.translation_key.to_owned()),
-                ),
-                ("with".to_owned(), mc_bamboo_nbt::Tag::List(arguments)),
-            ]);
-            let mut line = String::new();
-            crate::command::rcon_text::append(&decorated, &mut line);
-            line
-        }
+        Some(decoration) => decorated_line(
+            &decoration.translation_key,
+            &decoration.parameters,
+            name,
+            "",
+            content,
+        ),
         None => match chat_type_id {
             chat_type::SAY_COMMAND => format!("[{name}] {content}"),
             chat_type::EMOTE_COMMAND => format!("* {name} {content}"),
             _ => format!("<{name}> {content}"),
         },
     };
+    log_trust(trusted, &line);
+}
+
+fn log_decorated_broadcast(
+    trusted: bool,
+    chat_type_id: i32,
+    sender: &Component,
+    target: Option<&Component>,
+    body: &str,
+) {
+    use mc_bamboo_data::world_registries::CORE_CHAT_DECORATIONS;
+
+    let registries = mc_bamboo_data::world_registries::active();
+    let world = registries
+        .as_deref()
+        .and_then(|world| world.chat_types.as_ref());
+    let decoration = usize::try_from(chat_type_id)
+        .ok()
+        .and_then(|id| match world {
+            Some(table) => table
+                .decorations
+                .get(id)
+                .map(|entry| (entry.translation_key.as_str(), entry.parameters.as_slice())),
+            None => CORE_CHAT_DECORATIONS
+                .get(id)
+                .map(|entry| (entry.translation_key, entry.parameters)),
+        });
+    let Some((key, parameters)) = decoration else {
+        return;
+    };
+    let sender = component_text(sender);
+    let target = target.map(component_text).unwrap_or_default();
+    log_trust(
+        trusted,
+        &decorated_line(key, parameters, &sender, &target, body),
+    );
+}
+
+fn decorated_line(
+    key: &str,
+    parameters: &[ChatParameter],
+    sender: &str,
+    target: &str,
+    content: &str,
+) -> String {
+    use mc_bamboo_nbt::Tag;
+
+    let arguments = parameters
+        .iter()
+        .map(|parameter| {
+            Tag::String(
+                match parameter {
+                    ChatParameter::Sender => sender,
+                    ChatParameter::Target => target,
+                    ChatParameter::Content => content,
+                }
+                .to_owned(),
+            )
+        })
+        .collect();
+    component_text(&Component::trusted(Tag::Compound(vec![
+        ("translate".to_owned(), Tag::String(key.to_owned())),
+        ("with".to_owned(), Tag::List(arguments)),
+    ])))
+}
+
+fn component_text(component: &Component) -> String {
+    let mut text = String::new();
+    crate::command::rcon_text::append(component.tag(), &mut text);
+    text
+}
+
+fn log_trust(trusted: bool, line: &str) {
     if trusted {
         info!("{line}");
     } else {
         info!("[Not Secure] {line}");
     }
+}
+
+fn broadcast_chat_replacement(region: &mut Region, content: &Component) {
+    let frames = crate::links::encode_frames(&SystemChat {
+        content,
+        overlay: false,
+    });
+    send_chat_replacement(region, &frames);
+}
+
+fn send_chat_replacement(region: &mut Region, frames: &[u8]) {
+    for (id, player) in &region.players {
+        if player.client.chat_visibility == ChatVisibility::Full {
+            region.links.send_frames(*id, frames);
+        }
+    }
+    region.links.fan_out(|| {
+        let frames: std::sync::Arc<[u8]> = frames.into();
+        std::sync::Arc::new(move |region| send_chat_replacement(region, &frames))
+    });
 }
 
 /// `client_command`：`RequestStats` 回 `award_stats`；`PerformRespawn` 走官方
@@ -400,3 +516,5 @@ pub(crate) fn broadcast_system_frames(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{service_key, sign_profile};

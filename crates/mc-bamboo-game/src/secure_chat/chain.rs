@@ -445,6 +445,30 @@ pub(crate) fn signature_payload(
     payload
 }
 
+#[cfg(test)]
+pub(crate) fn sign_chat_for_test(
+    key: &rsa::RsaPrivateKey,
+    sender: Uuid,
+    session_id: Uuid,
+    index: i32,
+    text: &str,
+    time_millis: i64,
+    salt: i64,
+) -> Box<MessageSignatureBytes> {
+    use sha2::{Digest, Sha256};
+
+    let link = Link {
+        index,
+        sender,
+        session_id,
+    };
+    let digest = Sha256::digest(signature_payload(&link, text, time_millis, salt, &[]));
+    let signature = key
+        .sign(rsa::Pkcs1v15Sign::new::<Sha256>(), &digest)
+        .unwrap();
+    Box::new(signature.try_into().unwrap())
+}
+
 /// 官方 `ProfilePublicKey.Data.signedPayload`：UUID、过期毫秒、公钥 DER，都是大端。
 ///
 /// Official `ProfilePublicKey.Data.signedPayload`: UUID, expiry millis, then the public key DER, all big-endian.

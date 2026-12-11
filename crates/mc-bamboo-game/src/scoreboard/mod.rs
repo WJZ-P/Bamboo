@@ -10,10 +10,11 @@
 
 #[cfg(test)]
 mod award_tests;
-mod boss;
+pub(crate) mod boss;
 mod death_message;
 mod format;
 mod holders;
+pub(crate) mod plugin_api;
 #[cfg(feature = "oracle-samples")]
 pub(crate) mod replay;
 #[cfg(test)]
@@ -961,14 +962,15 @@ impl Scoreboard {
             .team(name)
             .map(|team| team.members.clone())
             .unwrap_or_default();
-        for member in members {
-            self.membership.remove(&member);
+        for member in &members {
+            self.membership.remove(member);
         }
         self.teams.retain(|team| team.name != name);
         region.links.broadcast(&encode_frames(&SetPlayerTeam {
             name,
             action: TeamAction::Remove,
         }));
+        self.remake_team_waypoints(region, &members);
         Some(formatted)
     }
 
@@ -1001,6 +1003,7 @@ impl Scoreboard {
             name: team_name,
             action: TeamAction::Join { players: &players },
         }));
+        crate::waypoints::remake_team_member(region, self, player);
         true
     }
 
@@ -1016,16 +1019,12 @@ impl Scoreboard {
             name: &team_name,
             action: TeamAction::Leave { players: &players },
         }));
+        crate::waypoints::remake_team_member(region, self, player);
         true
     }
 
     pub(crate) fn set_team_display(&mut self, name: &str, display: Component, region: &mut Region) {
-        let Some(team) = self.teams.iter_mut().find(|team| team.name == name) else {
-            return;
-        };
-        team.display = display;
-        let team = team.clone();
-        send_team_change(region, &team);
+        self.update_team(name, region, |team| team.display = display);
     }
 
     pub(crate) fn set_team_prefix(&mut self, name: &str, prefix: Component, region: &mut Region) {
@@ -1260,8 +1259,16 @@ impl Scoreboard {
             return;
         };
         change(team);
-        let team = team.clone();
-        send_team_change(region, &team);
+        send_team_change(region, team);
+        if let Some(team) = self.team(name) {
+            self.remake_team_waypoints(region, &team.members);
+        }
+    }
+
+    fn remake_team_waypoints(&self, region: &mut Region, members: &[String]) {
+        for player in members {
+            crate::waypoints::remake_team_member(region, self, player);
+        }
     }
 
     fn objective(&self, name: &str) -> Option<&Objective> {

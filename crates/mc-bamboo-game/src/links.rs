@@ -111,6 +111,7 @@ enum FrameMail {
     Shared(PlayerId, Arc<SharedFrames>),
     All(Vec<u8>),
     Kick(PlayerId, Component),
+    FanOut(IslandTask),
 }
 
 /// 在一个岛上执行的一小段投递（系统消息逐个看接收者的聊天可见性、命令反馈逐个看是不是
@@ -181,6 +182,7 @@ pub(crate) struct Links {
     /// `depth` counts nesting; the mail is applied when it returns to 0.
     mail: Vec<FrameMail>,
     depth: usize,
+    muted: usize,
     /// 刻末叫醒连接任务的派送口（一组链路一个，即一个岛一个），从第一个给得出的出口要来。
     /// 没有时刷出的线程当场叫醒。
     ///
@@ -219,6 +221,7 @@ impl Links {
                 FrameMail::Shared(to, frames) => self.send_shared(to, frames),
                 FrameMail::All(frames) => self.broadcast(&frames),
                 FrameMail::Kick(to, reason) => self.kick(to, &reason),
+                FrameMail::FanOut(task) => self.fan_out(|| task),
             }
         }
     }
@@ -261,6 +264,7 @@ impl Links {
     /// goes to `end_muted`.
     pub(crate) fn begin_muted(&mut self) -> usize {
         self.depth += 1;
+        self.muted += 1;
         self.mail.len()
     }
 
@@ -270,7 +274,25 @@ impl Links {
     /// mailbox already held.
     pub(crate) fn end_muted(&mut self, mark: usize) {
         self.mail.truncate(mark);
+        self.muted -= 1;
         self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// 正在预演一条稍后回放的命令。 / Whether this is a command preview before replay.
+    pub(crate) fn muted(&self) -> bool {
+        self.muted != 0
+    }
+
+    /// 在信箱里的同一序列中记下跨岛投递。 / Preserve delivery order with the outbound mailbox.
+    pub(crate) fn fan_out_ordered(&mut self, task: impl FnOnce() -> IslandTask) {
+        if self.absent.is_none() {
+            return;
+        }
+        if self.posting() {
+            self.mail.push(FrameMail::FanOut(task()));
+        } else {
+            self.fan_out(task);
+        }
     }
 
     /// 正在收集时记下一小段要在不在场的岛上执行的投递；没在收集时什么都不做。

@@ -1,6 +1,206 @@
 use super::*;
 
+pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status> {
+    if !json {
+        return Ok(Component::text(text));
+    }
+    let value = serde_json::from_str(text).map_err(|_| Status::INVALID)?;
+    mc_bamboo_protocol::components::text::checked_component(&mc_bamboo_nbt::json::json_to_tag(
+        &value,
+    ))
+    .ok_or(Status::INVALID)
+}
+
 impl Context for Call<'_, '_> {
+    fn has_permission(&self, player: Handle, key: &str) -> Result<bool, Status> {
+        use super::permissions::{View, allows};
+        let id = player_id(player).ok_or(Status::INVALID)?;
+        let query = |view: Option<&View>| -> Result<bool, Status> {
+            let Some(view) = view else { return Ok(false) };
+            view.allows(id, key).ok_or(Status::NOT_FOUND)
+        };
+        match &self.access {
+            Access::Global(snapshot) => query(snapshot.permissions.as_ref()),
+            Access::Island(region) => {
+                if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id))
+                {
+                    return Ok(allows(
+                        &local.session.hooks,
+                        id,
+                        player.uuid,
+                        &player.name,
+                        player.permission_level,
+                        key,
+                    ));
+                }
+                query(region.global.plugin_permissions.as_ref())
+            }
+            Access::World(world) => {
+                let region = world.holder(crate::command::select::Target::Player(id));
+                if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id))
+                {
+                    return Ok(allows(
+                        &local.session.hooks,
+                        id,
+                        player.uuid,
+                        &player.name,
+                        player.permission_level,
+                        key,
+                    ));
+                }
+                query(region.global.plugin_permissions.as_ref())
+            }
+            Access::Subject(player) if player.id == id => {
+                let local = self.local.ok_or(Status::UNAVAILABLE)?;
+                Ok(allows(
+                    &local.session().hooks,
+                    id,
+                    player.uuid,
+                    &player.name,
+                    player.permission_level,
+                    key,
+                ))
+            }
+            _ => self
+                .local
+                .ok_or(Status::UNAVAILABLE)?
+                .with_global(|snapshot| query(snapshot.permissions.as_ref())),
+        }
+    }
+
+    fn chat_decorate_inline(&mut self, definition: &str, sender: &str, target: &str) -> Status {
+        self.chat.as_mut().map_or(Status::UNAVAILABLE, |changes| {
+            changes.decorate_inline(definition, sender, target)
+        })
+    }
+
+    fn boss_bar_read(&self, owner: usize, id: &str) -> Result<String, Status> {
+        use crate::scoreboard::boss::PluginBars;
+        let read = |bars: Option<&PluginBars>| {
+            bars.and_then(|bars| bars.read(owner, id))
+                .ok_or(Status::NOT_FOUND)
+        };
+        match &self.access {
+            Access::Global(snapshot) => read(snapshot.bosses.as_deref()),
+            Access::World(world) => read(world.global.plugin_boss_bars.as_deref()),
+            Access::Island(region) => read(region.global.plugin_boss_bars.as_deref()),
+            _ => self
+                .local
+                .ok_or(Status::UNAVAILABLE)?
+                .with_global(|snapshot| read(snapshot.bosses.as_deref())),
+        }
+    }
+
+    fn boss_bar_write(
+        &mut self,
+        owner: usize,
+        operation: u8,
+        id: &str,
+        value: u32,
+        player: Handle,
+        title: &str,
+    ) -> Result<(), Status> {
+        if id.is_empty() || id.len() > 32_767 {
+            return Err(Status::INVALID);
+        }
+        let change = crate::scoreboard::boss::Change::parse(operation, value, title)?;
+        let player = if matches!(change, crate::scoreboard::boss::Change::Viewer(_)) {
+            Some(player_id(player).ok_or(Status::INVALID)?)
+        } else {
+            None
+        };
+        self.effects.push(GlobalEffect::PluginBoss {
+            owner,
+            id: id.to_owned(),
+            change,
+            player,
+        });
+        Ok(())
+    }
+
+    fn tab_header_footer(
+        &mut self,
+        player: Handle,
+        header: &str,
+        footer: &str,
+    ) -> Result<(), Status> {
+        let player = player_id(player).ok_or(Status::INVALID)?;
+        let header = text_component(header, !header.is_empty())?;
+        let footer = text_component(footer, !footer.is_empty())?;
+        self.effects.push(GlobalEffect::PluginTabHeader {
+            player,
+            header,
+            footer,
+        });
+        Ok(())
+    }
+
+    fn tab_display_name(&mut self, player: Handle, name: &str) -> Result<(), Status> {
+        let player = player_id(player).ok_or(Status::INVALID)?;
+        let name = (!name.is_empty())
+            .then(|| text_component(name, true))
+            .transpose()?;
+        self.effects
+            .push(GlobalEffect::PluginTabName { player, name });
+        Ok(())
+    }
+
+    fn scoreboard_read(
+        &self,
+        query: u8,
+        id: &str,
+        argument: &str,
+        slot: u8,
+    ) -> Result<String, Status> {
+        use crate::scoreboard::plugin_api::read;
+        match &self.access {
+            Access::Global(snapshot) => read(&snapshot.scoreboard, query, id, argument, slot),
+            Access::World(world) => read(&world.global.scoreboard, query, id, argument, slot),
+            Access::Island(region) => read(&region.global.scoreboard, query, id, argument, slot),
+            _ => self
+                .local
+                .ok_or(Status::UNAVAILABLE)?
+                .with_global(|snapshot| read(&snapshot.scoreboard, query, id, argument, slot)),
+        }
+    }
+
+    fn scoreboard_write(
+        &mut self,
+        operation: u8,
+        id: &str,
+        argument: &str,
+        number: i32,
+        component: &str,
+    ) -> Result<(), Status> {
+        let change =
+            crate::scoreboard::plugin_api::Change::new(operation, id, argument, number, component)?;
+        self.effects.push(GlobalEffect::PluginScoreboard(change));
+        Ok(())
+    }
+
+    fn chat_replace(&mut self, content: &str, json: bool) -> Status {
+        let Some(changes) = &mut self.chat else {
+            return Status::UNAVAILABLE;
+        };
+        match text_component(content, json) {
+            Ok(content) => changes.replace(content),
+            Err(status) => status,
+        }
+    }
+
+    fn chat_decorate(&mut self, chat_type: &str, sender: &str, target: &str) -> Status {
+        let Some(changes) = &mut self.chat else {
+            return Status::UNAVAILABLE;
+        };
+        changes.decorate(chat_type, sender, target)
+    }
+
+    fn finish_chat_listener(&mut self, accept: bool, flags: &mut u16) {
+        if let Some(changes) = &mut self.chat {
+            changes.finish_listener(accept, flags);
+        }
+    }
+
     fn send_payload(&mut self, player: Handle, channel: &str, data: &[u8]) -> Result<(), Status> {
         let (r, id) = self.owned_region(player)?;
         let packet = mc_bamboo_protocol::packet::play::CustomPayload::new(channel, data)
@@ -707,7 +907,7 @@ impl Context for Call<'_, '_> {
                 (handle(p.id) == id).then(|| (player_info(p, p.dim), p.name.as_str()))
             }
             Access::Entity(_) => return Err(Status::UNAVAILABLE),
-            Access::Global => None,
+            Access::Global(_) => None,
             Access::World(world) => player_id(id)
                 .and_then(|id| {
                     world
@@ -742,18 +942,9 @@ impl Context for Call<'_, '_> {
         .ok_or(Status::NOT_OWNED)
     }
     fn message(&mut self, id: Handle, text: &str, json: bool) -> Status {
-        let content = if json {
-            let Ok(value) = serde_json::from_str(text) else {
-                return Status::INVALID;
-            };
-            let Some(c) = mc_bamboo_protocol::components::text::checked_component(
-                &mc_bamboo_nbt::json::json_to_tag(&value),
-            ) else {
-                return Status::INVALID;
-            };
-            c
-        } else {
-            Component::text(text)
+        let content = match text_component(text, json) {
+            Ok(content) => content,
+            Err(status) => return status,
         };
         let target = if id == 0 {
             None

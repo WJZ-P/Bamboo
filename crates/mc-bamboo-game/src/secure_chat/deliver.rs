@@ -3,11 +3,12 @@
 //! Pack a verified message into `player_chat`, once per recipient.
 
 use mc_bamboo_protocol::{
-    packet::play::{ChatVisibility, PlayerChat},
+    packet::play::{ChatVisibility, InlineChatType, InlinePlayerChat, PlayerChat},
     text::Component,
 };
 
-use crate::{inbound::PlayerId, region::Region};
+use crate::{inbound::PlayerId, links::Links, region::Region};
+use std::sync::Arc;
 
 use super::chain::{MAX_TRACKED, SignedMessage};
 
@@ -27,6 +28,51 @@ pub(crate) fn broadcast_signed(
     target_name: Option<&Component>,
     unsigned: Option<&Component>,
 ) {
+    broadcast(region, message, chat_type, name, target_name, unsigned);
+}
+
+/// 按接收者使用内联聊天类型发送。 / Send signed chat with an inline bound type.
+pub(crate) fn broadcast_inline(
+    region: &mut Region,
+    message: &SignedMessage,
+    chat_type: Arc<InlineChatType>,
+    name: &Component,
+    target_name: Option<&Component>,
+) {
+    broadcast(region, message, chat_type, name, target_name, None);
+}
+
+trait Binding: Clone + Send + Sync + 'static {
+    fn send(&self, links: &mut Links, to: PlayerId, packet: PlayerChat<'_>);
+}
+
+impl Binding for i32 {
+    fn send(&self, links: &mut Links, to: PlayerId, mut packet: PlayerChat<'_>) {
+        packet.chat_type = *self;
+        links.send(to, &packet);
+    }
+}
+
+impl Binding for Arc<InlineChatType> {
+    fn send(&self, links: &mut Links, to: PlayerId, packet: PlayerChat<'_>) {
+        links.send(
+            to,
+            &InlinePlayerChat {
+                packet,
+                decoration: self,
+            },
+        );
+    }
+}
+
+fn broadcast<T: Binding>(
+    region: &mut Region,
+    message: &SignedMessage,
+    chat_type: T,
+    name: &Component,
+    target_name: Option<&Component>,
+    unsigned: Option<&Component>,
+) {
     let links = &region.links;
     let ids: Vec<PlayerId> = region
         .players
@@ -37,7 +83,7 @@ pub(crate) fn broadcast_signed(
         .map(|(id, _)| *id)
         .collect();
     for id in ids {
-        send_one(region, id, message, chat_type, name, target_name, unsigned);
+        send_one(region, id, message, &chat_type, name, target_name, unsigned);
     }
     // 不在主控手里的岛上的接收者：消息按主控接受它们的先后进那个岛的出站队列，岛落地时
     // 照样逐个接收者打包，每名接收者的索引、签名缓存和待确认名单只由他自己的岛在投递时改
@@ -52,10 +98,10 @@ pub(crate) fn broadcast_signed(
         let target_name = target_name.cloned();
         let unsigned = unsigned.cloned();
         std::sync::Arc::new(move |region: &mut Region| {
-            broadcast_signed(
+            broadcast(
                 region,
                 &message,
-                chat_type,
+                chat_type.clone(),
                 &name,
                 target_name.as_ref(),
                 unsigned.as_ref(),
@@ -82,15 +128,15 @@ pub(crate) fn send_signed_to(
             .get(&to)
             .is_some_and(|player| player.client.chat_visibility == ChatVisibility::Full);
     if visible {
-        send_one(region, to, message, chat_type, name, target_name, unsigned);
+        send_one(region, to, message, &chat_type, name, target_name, unsigned);
     }
 }
 
-fn send_one(
+fn send_one<T: Binding>(
     region: &mut Region,
     to: PlayerId,
     message: &SignedMessage,
-    chat_type: i32,
+    chat_type: &T,
     name: &Component,
     target_name: Option<&Component>,
     unsigned: Option<&Component>,
@@ -104,9 +150,10 @@ fn send_one(
         let packed = player.chat.cache.pack(&message.last_seen);
         (global_index, packed)
     };
-    region.links.send(
+    chat_type.send(
+        &mut region.links,
         to,
-        &PlayerChat {
+        PlayerChat {
             global_index,
             sender: message.sender,
             index: message.index,
@@ -116,7 +163,7 @@ fn send_one(
             salt: message.salt,
             last_seen: &packed,
             unsigned_content: unsigned,
-            chat_type,
+            chat_type: 0,
             name,
             target_name,
         },

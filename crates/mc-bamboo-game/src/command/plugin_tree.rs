@@ -46,27 +46,36 @@ pub(super) fn build(hooks: &HookTable) -> Commands {
             .filter(|(_, t)| t.plugin == plugin)
         {
             let head = &tree.nodes[0];
+            let numeric = |node: &CommandNode| {
+                node.permission.as_deref().map_or(node.level, |key| {
+                    hooks.permission_level(key).unwrap_or(u8::MAX)
+                })
+            };
             for name in [
                 format!("{}:{}", descriptor.id(), head.name),
                 head.name.clone(),
             ] {
-                let Some(root) = root(&mut commands, &name, head.level, tree.world) else {
+                let Some(root) = root(&mut commands, &name, numeric(head), tree.world) else {
                     continue;
                 };
                 let mut ids = Vec::with_capacity(tree.nodes.len());
                 for (index, node) in tree.nodes.iter().enumerate() {
-                    let id = match node.parent {
-                        None => root,
-                        Some(parent) if node.kind == abi::ARG_LITERAL => {
-                            commands.graph.literal(ids[parent], &node.name, node.level)
-                        }
-                        Some(parent) => commands.graph.argument(
-                            ids[parent],
-                            &node.name,
-                            parser(node),
-                            node.level,
-                        ),
-                    };
+                    let id =
+                        match node.parent {
+                            None => root,
+                            Some(parent) if node.kind == abi::ARG_LITERAL => commands
+                                .graph
+                                .literal(ids[parent], &node.name, numeric(node)),
+                            Some(parent) => commands.graph.argument(
+                                ids[parent],
+                                &node.name,
+                                parser(node),
+                                numeric(node),
+                            ),
+                        };
+                    if let Some(name) = &node.permission {
+                        commands.node_permissions.insert(id, name.clone());
+                    }
                     if node.execute.is_some() {
                         action(&mut commands, id, Action::PluginTree(tree_index, index));
                     }
@@ -147,6 +156,32 @@ pub(super) fn execute(
         .session
         .clone();
     let level = source::level(world, id);
+    let source = world.holder(select::Target::Player(id)).players.get(&id);
+    let nodes = &session.hooks.command_trees()[tree].nodes;
+    let mut check = Some(node);
+    while let Some(index) = check {
+        let entry = &nodes[index];
+        if let Some(key) = &entry.permission {
+            let allowed = match source {
+                Some(player) => crate::plugin::permissions::allows(
+                    &session.hooks,
+                    id,
+                    player.uuid,
+                    &player.name,
+                    level,
+                    key,
+                ),
+                None => session
+                    .hooks
+                    .permission_level(key)
+                    .is_some_and(|min| level >= min),
+            };
+            if !allowed {
+                return Err(fail("command.unknown.command"));
+            }
+        }
+        check = entry.parent;
+    }
     let args = arguments(world, id, level, &parsed.arguments, |name| {
         argument_kind(&session.hooks, tree, node, name)
     })?;
@@ -250,7 +285,12 @@ pub(super) fn arguments(
         .collect()
 }
 
-pub(super) fn scope(region: &crate::region::Region, line: &str, level: u8) -> Option<bool> {
+pub(super) fn scope(
+    region: &crate::region::Region,
+    line: &str,
+    player: PlayerId,
+    level: u8,
+) -> Option<bool> {
     let commands = region_commands(region);
     let name = line.split_whitespace().next()?;
     let &whole = commands.plugin_roots.get(name)?;
@@ -259,7 +299,7 @@ pub(super) fn scope(region: &crate::region::Region, line: &str, level: u8) -> Op
             && region
                 .global
                 .data
-                .with_parser(|| commands.graph.parse(line, level))
+                .with_parser(|| super::player_graph(region, player, level).parse(line, level))
                 .is_ok(),
     )
 }
@@ -277,12 +317,17 @@ pub(super) fn argument_kind(hooks: &HookTable, tree: usize, node: usize, name: &
     abi::ARG_ENTITY
 }
 
-pub(super) fn world_tail(region: &crate::region::Region, line: &str, level: u8) -> bool {
+pub(super) fn world_tail(
+    region: &crate::region::Region,
+    line: &str,
+    player: PlayerId,
+    level: u8,
+) -> bool {
     let commands = region_commands(region);
     let Ok(parsed) = region
         .global
         .data
-        .with_parser(|| commands.graph.parse(line, level))
+        .with_parser(|| super::player_graph(region, player, level).parse(line, level))
     else {
         return false;
     };

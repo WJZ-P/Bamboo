@@ -83,6 +83,12 @@ rg -F 'plugin::my_greeter: greeter enabled' target/agent-tmp/guide-server/logs/l
 
 zip 插件的配置和数据放在 `plugins/<id>/`，替换 zip 时继续使用同一目录。该目录可以只放配置和数据。如果 zip 和散装目录里的清单声明同一个 `id`，服务端会报重复并跳过两份插件。修改清单或替换动态库后重启服务端。
 
+## 全局接口示例
+
+`presentation` 用 `totalKillCount` 显示侧栏击杀数，根据在线人数更新 Tab 页眉，并给执行 `/countdown` 的玩家显示五秒 Boss 栏。构建 `presentation` 示例并把清单和动态库放入同名插件目录。[示例目录](../tools/mc-bamboo-plugin-example/examples/presentation)
+
+`permissions` 从插件目录的 `config.toml` 读取玩家到节点的映射。在 `[players]` 下为每位玩家列出允许的节点。运行时所有在线玩家的命名权限查询由该提供者回答。[示例配置](../tools/mc-bamboo-plugin-example/examples/permissions/config.toml)
+
 ## 网络回调示例
 
 编译 `cargo build --release -p mc-bamboo-plugin-example --example network`，按上面的目录结构安装库和 `examples/network/plugin.toml`。这个插件拒绝名单里的 `Denied`，把 MOTD 改成 `Network example`，在玩家已公告 `network:echo` 时原样返回收到的数据。它将 UUID 和待处理字节交给异步任务，求和后通过 `run_on_player` 回到该玩家所在岛发送结果。玩家已离线时，调度器丢弃该玩家任务。

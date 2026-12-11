@@ -598,6 +598,55 @@ typedef struct BambooWorldStats {
 typedef BambooStatus (*BambooAcquireChunkTicketFn)(BambooHandle dim, int32_t chunk_x, int32_t chunk_z, BambooHandle * out);
 typedef BambooStatus (*BambooReleaseChunkTicketFn)(BambooHandle ticket);
 typedef BambooStatus (*BambooWorldStatsFn)(BambooWorldStats * out);
+typedef BambooStatus (*BambooChatReplaceFn)(BambooStr content, uint8_t json);
+typedef BambooStatus (*BambooChatDecorateFn)(BambooStr chat_type, BambooStr sender_json, BambooStr target_json);
+#define BAMBOO_SCORE_READ_OBJECTIVE ((uint8_t)0)
+#define BAMBOO_SCORE_READ_SCORE ((uint8_t)1)
+#define BAMBOO_SCORE_READ_DISPLAY ((uint8_t)2)
+#define BAMBOO_SCORE_READ_TEAM ((uint8_t)3)
+#define BAMBOO_SCORE_READ_MEMBERSHIP ((uint8_t)4)
+#define BAMBOO_SCORE_OBJECTIVE_ADD ((uint8_t)0)
+#define BAMBOO_SCORE_OBJECTIVE_REMOVE ((uint8_t)1)
+#define BAMBOO_SCORE_OBJECTIVE_TITLE ((uint8_t)2)
+#define BAMBOO_SCORE_SET ((uint8_t)3)
+#define BAMBOO_SCORE_RESET ((uint8_t)4)
+#define BAMBOO_SCORE_DISPLAY ((uint8_t)5)
+#define BAMBOO_TEAM_ADD ((uint8_t)6)
+#define BAMBOO_TEAM_REMOVE ((uint8_t)7)
+#define BAMBOO_TEAM_JOIN ((uint8_t)8)
+#define BAMBOO_TEAM_LEAVE ((uint8_t)9)
+#define BAMBOO_TEAM_TITLE ((uint8_t)10)
+#define BAMBOO_TEAM_PREFIX ((uint8_t)11)
+#define BAMBOO_TEAM_SUFFIX ((uint8_t)12)
+#define BAMBOO_TEAM_COLOR ((uint8_t)13)
+#define BAMBOO_TEAM_FRIENDLY_FIRE ((uint8_t)14)
+#define BAMBOO_TEAM_VISIBILITY ((uint8_t)15)
+typedef BambooStatus (*BambooScoreboardReadFn)(uint8_t query, BambooStr id, BambooStr argument, uint8_t slot, BambooTextBuffer * out);
+typedef BambooStatus (*BambooScoreboardWriteFn)(uint8_t operation, BambooStr id, BambooStr argument, int32_t number, BambooStr component);
+typedef BambooStatus (*BambooTabHeaderFooterFn)(BambooHandle player, BambooStr header, BambooStr footer);
+typedef BambooStatus (*BambooTabDisplayNameFn)(BambooHandle player, BambooStr name);
+#define BAMBOO_BOSS_CREATE ((uint8_t)0)
+#define BAMBOO_BOSS_REMOVE ((uint8_t)1)
+#define BAMBOO_BOSS_TITLE ((uint8_t)2)
+#define BAMBOO_BOSS_PROGRESS ((uint8_t)3)
+#define BAMBOO_BOSS_COLOR ((uint8_t)4)
+#define BAMBOO_BOSS_STYLE ((uint8_t)5)
+#define BAMBOO_BOSS_ADD_VIEWER ((uint8_t)6)
+#define BAMBOO_BOSS_REMOVE_VIEWER ((uint8_t)7)
+typedef BambooStatus (*BambooBossBarReadFn)(BambooStr id, BambooTextBuffer * out);
+typedef BambooStatus (*BambooBossBarWriteFn)(uint8_t operation, BambooStr id, uint32_t value, BambooHandle player, BambooStr title);
+typedef BambooStatus (*BambooChatDecorateInlineFn)(BambooStr definition, BambooStr sender, BambooStr target);
+typedef struct BambooPermissionSubject {
+    BambooHandle player;
+    BambooUuid uuid;
+    BambooStr name;
+    uint8_t level;
+} BambooPermissionSubject;
+typedef BambooStatus (*BambooPermissionProviderFn)(const BambooPermissionSubject * subject, BambooStr node, uint64_t user, uint8_t * out);
+typedef BambooStatus (*BambooPermissionNodeFn)(BambooStr node, uint8_t level);
+typedef BambooStatus (*BambooRegisterPermissionProviderFn)(BambooPermissionProviderFn provider, uint64_t user);
+typedef BambooStatus (*BambooHasPermissionFn)(BambooHandle player, BambooStr node, uint8_t * out);
+typedef BambooStatus (*BambooRegisterPermissionTreeFn)(uint8_t scope, const BambooCommandTreeNode * nodes, const BambooStr * names, size_t count);
 typedef BambooStatus (*BambooRegisterChannelFn)(BambooStr channel);
 typedef BambooStatus (*BambooSendPayloadFn)(BambooHandle player, BambooStr channel, BambooBytes data);
 typedef BambooStatus (*BambooPlayerChannelFn)(BambooHandle player, BambooStr channel, uint8_t * out);
@@ -682,6 +731,19 @@ typedef struct BambooHostTable {
     BambooAcquireChunkTicketFn acquire_chunk_ticket;
     BambooReleaseChunkTicketFn release_chunk_ticket;
     BambooWorldStatsFn world_stats;
+    BambooChatReplaceFn chat_replace;
+    BambooChatDecorateFn chat_decorate;
+    BambooScoreboardReadFn scoreboard_read;
+    BambooScoreboardWriteFn scoreboard_write;
+    BambooTabHeaderFooterFn tab_header_footer;
+    BambooTabDisplayNameFn tab_display_name;
+    BambooBossBarReadFn boss_bar_read;
+    BambooBossBarWriteFn boss_bar_write;
+    BambooChatDecorateInlineFn chat_decorate_inline;
+    BambooPermissionNodeFn permission_node;
+    BambooRegisterPermissionProviderFn permission_provider;
+    BambooHasPermissionFn has_permission;
+    BambooRegisterPermissionTreeFn permission_tree;
     BambooRunAsyncFn run_async;
     BambooRegisterChannelFn register_channel;
     BambooSendPayloadFn send_payload;
