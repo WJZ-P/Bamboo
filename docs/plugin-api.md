@@ -137,7 +137,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 52 | `PistonMove` | `PistonStructureResolver` 解析成功之后、任何方块移动之前。给出活塞座、朝向（官方 `Direction` 的编号：0 下、1 上、2 北、3 南、4 西、5 东）、伸出标志，以及被推动和被打掉的格（`Positions`，都是移动前的位置；伸出时顺着朝向走一格，回拉时逆着走一格） | 和推不动一样：伸出的活塞不动，粘性活塞回拉时不带方块 |
 | 53 | `FluidFlow` | `FlowingFluid.spreadTo` 写入目标格之前，向下和水平分别分发。给出来源格、目标格、方向、目标原状态和流入后的流体方块 | 这一格这次不流；向下被拒绝时这一刻也不再往旁边流 |
 | 54 | `BlockBurn` | `FireBlock.checkBurnOut` 取完本次随机数、改方块之前。拟写状态是火或空气 | 方块留着 |
-| 55 | `FireSpread` | `FireBlock.tick` 往周围空格点火之前 | 不点火 |
+| 55 | `FireSpread` | `FireBlock.tick` 往周围空格点火之前，以及 `LavaFluid.randomTick` 点燃上面或旁边的空气之前（`fire` 是岩浆格） | 不点火 |
 | 56 | `BlockGrow` | 随机刻生长：作物、茎和结瓜、甘蔗、仙人掌和仙人掌花、竹笋和竹子、可可、地狱疣、甜浆果、树苗和红树胎生苗、紫颂花向上、海带和各种藤蔓的顶端、藤蔓在本格长面 | 不长。甘蔗、仙人掌的年龄停在 15，下次随机刻再问。树苗长成树时拟写状态就是树苗自己 |
 | 57 | `BlockSpread` | 蔓延到别的格：草方块和菌丝、蘑菇、藤蔓长到邻格、紫颂花分叉、紫水晶母岩长芽、滴水石锥往下长或在下面长石笋（`source` 是长出这一节的尖端） | 目标格不变 |
 | 58 | `LeavesDecay` | `LeavesBlock.randomTick` 掉落和移除之前 | 树叶留着，不掉落 |
@@ -383,7 +383,7 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 
 `activity` 示例在 MONITOR 优先级观察 38–46 号事件，记录物品、实体句柄、骑乘原因和最终取消状态。用 `cargo build --release -p mc-bamboo-plugin-example --example activity` 编译，清单在 `examples/activity/plugin.toml`。
 
-`claims` 示例是领地保护：用 `BlockExplode` 把领地里的格从爆炸列表里去掉，用 `FireSpread`、`BlockBurn` 挡住往领地里烧的火，用 `PistonMove` 挡住领地外的活塞把方块推进、拉出领地或打掉领地里的方块，领地里的活塞照常工作。领地从插件目录的 `config.toml` 读，每个 `[[claim]]` 给维度和闭区间的 `min`、`max`；没有配置文件时保护主世界 X/Z 0 到 15 的整列。用 `cargo build --release -p mc-bamboo-plugin-example --example claims` 编译，清单和示例配置在 `examples/claims/`。
+`claims` 示例是领地保护：用 `BlockExplode` 把领地里的格从爆炸列表里去掉，用 `FireSpread`、`BlockBurn` 挡住往领地里烧的火和岩浆点的火，用 `PistonMove` 挡住领地外的活塞把方块推进、拉出领地或打掉领地里的方块，领地里的活塞照常工作。领地从插件目录的 `config.toml` 读，每个 `[[claim]]` 给维度和闭区间的 `min`、`max`；没有配置文件时保护主世界 X/Z 0 到 15 的整列。用 `cargo build --release -p mc-bamboo-plugin-example --example claims` 编译，清单和示例配置在 `examples/claims/`。
 
 `presentation` 示例显示侧栏击杀数、Tab 页眉和 Boss 栏倒计时，`permissions` 示例是从配置读取节点的权限提供者，`network` 示例演示通道收发、登录名单、MOTD、异步任务和随插件数据包。三者的构建与安装见[插件作者入门教程](plugin-guide.md)。
 

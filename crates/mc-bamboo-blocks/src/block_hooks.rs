@@ -87,9 +87,10 @@ pub enum BlockChange<'a> {
         /// 换成的火或空气 / Fire or air.
         proposed: BlockState,
     },
-    /// `FireBlock.tick` 往外点火。 / Fire spreading to an air cell.
+    /// `FireBlock.tick` 往外点火，或者 `LavaFluid.randomTick` 点火。
+    /// Fire spreading to an air cell, or lava igniting one.
     Ignite {
-        /// 火所在格 / Fire cell.
+        /// 火或岩浆所在格 / Fire or lava cell.
         fire: BlockPos,
         /// 新火的格 / Target cell.
         pos: BlockPos,
@@ -485,6 +486,42 @@ mod tests {
         };
         assert_eq!(fade(0), (false, vec![]));
         assert_eq!(fade(FADE), (true, vec![FADE]));
+    }
+
+    /// 一格岩浆四周围着木板：随机刻久了会点着上面或旁边的空气；拒绝点火时一团火都没有。
+    ///
+    /// Lava ringed by planks ignites nearby air over many random ticks; with ignition
+    /// vetoed no fire appears.
+    #[test]
+    fn vetoed_ignition_keeps_lava_from_lighting_fires() {
+        let ignite = |bits| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::LAVA));
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    if (x, z) != (0, 0) {
+                        level.set(POS.offset(x, 0, z), BlockState(blocks::OAK_PLANKS));
+                    }
+                }
+            }
+            let sink = listen(&mut level, bits, None);
+            let mut lit = false;
+            for _ in 0..500 {
+                let mut ticks = BlockTicks::new();
+                let mut world = World::new(&mut level, &mut ticks);
+                crate::fluid::random_tick(&mut world, POS, BlockState(blocks::LAVA).fluid());
+                drop(world);
+                lit |= (-2..=2).any(|x| {
+                    (-2..=2)
+                        .any(|z| (1..=3).any(|y| level.get(POS.offset(x, y, z)).is(blocks::FIRE)))
+                });
+            }
+            let mut seen = seen(&sink);
+            seen.dedup();
+            (lit, seen)
+        };
+        assert_eq!(ignite(0), (true, vec![]));
+        assert_eq!(ignite(IGNITE), (false, vec![IGNITE]));
     }
 
     /// 石头上一团老火，旁边没有能烧的：火刻里自己熄灭；拒绝消退时火留着。
