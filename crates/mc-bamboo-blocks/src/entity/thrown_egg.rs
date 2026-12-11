@@ -13,7 +13,7 @@ use mc_bamboo_protocol::components::{ComponentValue, defaults};
 use mc_bamboo_protocol::item::ItemStack;
 
 use super::ctx::{BlockView, Command, EntityCtx};
-use super::mob::{CowVariant, DamageKind, DamageSource, MobType};
+use super::mob::{DamageKind, DamageSource, MobType};
 use super::{Entity, EntityKind, EntityUid, KindPublic};
 use crate::World;
 
@@ -991,17 +991,14 @@ fn hatch(me: &Entity, world: &mut World<'_>) -> bool {
 /// 蛋上的 `minecraft:chicken/variant` 组件（含物品默认值）。
 ///
 /// The egg's `minecraft:chicken/variant` component, item defaults included.
-fn item_variant(stack: &ItemStack) -> Option<CowVariant> {
+fn item_variant(stack: &ItemStack) -> Option<i32> {
     let patch = stack.patch();
     let Some(ComponentValue::ChickenVariant(id)) =
         defaults::resolve(stack.item, &patch, kinds::CHICKEN_VARIANT)
     else {
         return None;
     };
-    let names = mc_bamboo_data::component_registries::registry_names::CHICKEN_VARIANT;
-    names
-        .get(usize::try_from(*id).ok()?)
-        .and_then(|name| CowVariant::from_name(name))
+    super::mob::farm_variant::coat_name_exists(MobType::Chicken, *id).then_some(*id)
 }
 
 /// 取走这一刻的碎蛋事件。

@@ -552,7 +552,7 @@ fn after_sneeze(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
                 kind: MobType::Panda,
                 origin: me.position,
                 wool: 0,
-                variant: super::CowVariant::Temperate,
+                variant: 0,
                 tool: None,
             }),
             me,

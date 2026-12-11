@@ -2198,7 +2198,7 @@ pub enum Command {
     ///
     /// Reset the other parent and spawn offspring and XP; the initiating parent is on cooldown.
     BreedAnimals {
-        variant: super::mob::CowVariant,
+        variant: i32,
         /// `AgeableMob.getLoveCause()`：官方把进度判据发给这名玩家。
         ///
         /// `AgeableMob.getLoveCause()`: vanilla credits this player's criterion.

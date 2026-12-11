@@ -1354,11 +1354,15 @@ fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
             .unwrap_or_else(|| match mob.mob_type {
                 super::MobType::Wolf => super::wolf::sound(mob, super::wolf::Sound::Hurt),
                 super::MobType::Cat => super::cat::sound(mob, super::cat::Sound::Hurt),
-                super::MobType::Pig => mob.pig_sound_variant.hurt(mob.is_baby()),
-                super::MobType::Chicken => super::chicken::sounds(mob)[1],
+                super::MobType::Pig => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Hurt)
+                }
+                super::MobType::Chicken => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Hurt)
+                }
                 super::MobType::Slime | super::MobType::MagmaCube => super::slime::hurt_sound(mob),
                 super::MobType::Drowned => super::drowned::hurt_sound(in_water),
-                _ => mob.sound_variant.hurt(),
+                _ => super::farm_variant::sound(mob, super::farm_variant::Slot::Hurt),
             }),
         Voice::Death => mob
             .mob_type
@@ -1366,11 +1370,15 @@ fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
             .unwrap_or_else(|| match mob.mob_type {
                 super::MobType::Wolf => super::wolf::sound(mob, super::wolf::Sound::Death),
                 super::MobType::Cat => super::cat::sound(mob, super::cat::Sound::Death),
-                super::MobType::Pig => mob.pig_sound_variant.death(mob.is_baby()),
-                super::MobType::Chicken => super::chicken::sounds(mob)[2],
+                super::MobType::Pig => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Death)
+                }
+                super::MobType::Chicken => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Death)
+                }
                 super::MobType::Slime | super::MobType::MagmaCube => super::slime::death_sound(mob),
                 super::MobType::Drowned => super::drowned::death_sound(in_water),
-                _ => mob.sound_variant.death(),
+                _ => super::farm_variant::sound(mob, super::farm_variant::Slot::Death),
             }),
         _ => ambient_sound(mob, in_water),
     }
@@ -1682,15 +1690,16 @@ fn ambient_sound(mob: &Mob, in_water: bool) -> &'static str {
         }
         super::MobType::Goat => super::goat::voice(mob, Voice::Ambient),
         super::MobType::Enderman if mob.enderman.creepy => "minecraft:entity.enderman.scream",
-        super::MobType::Pig => mob.pig_sound_variant.ambient(mob.is_baby()),
-        super::MobType::Chicken => super::chicken::sounds(mob)[0],
+        super::MobType::Pig | super::MobType::Chicken => {
+            super::farm_variant::sound(mob, super::farm_variant::Slot::Ambient)
+        }
         super::MobType::Drowned => super::drowned::ambient_sound(in_water),
         super::MobType::PolarBear => super::polar_bear::ambient_sound(mob.is_baby()),
         super::MobType::Panda => super::panda::ambient_sound(&mob.panda),
         _ => mob
             .mob_type
             .ambient_sound()
-            .unwrap_or(mob.sound_variant.ambient()),
+            .unwrap_or_else(|| super::farm_variant::sound(mob, super::farm_variant::Slot::Ambient)),
     }
 }
 
@@ -5956,7 +5965,7 @@ pub(crate) fn base_experience_reward(mob: &Mob, random: &mut crate::entity::Java
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BreedFather {
     pub(crate) kind: super::MobType,
-    pub(crate) variant: super::CowVariant,
+    pub(crate) variant: i32,
     pub(crate) wool: u8,
     pub(crate) rabbit: super::rabbit::Variant,
     pub(crate) fox: super::fox::Variant,

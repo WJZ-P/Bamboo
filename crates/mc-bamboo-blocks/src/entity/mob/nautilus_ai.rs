@@ -351,17 +351,26 @@ pub fn inherit_tame(parent: &Mob, child: &mut Mob) {
     }
 }
 
-/// `ZombieNautilus.finalizeSpawn`：按群系标签选 `warm` / `temperate`。
+/// `ZombieNautilus.finalizeSpawn` 在 `super` 之前：按当前世界 `zombie_nautilus_variant` 表的
+/// 生成条件选变种（原版只有 `#spawns_coral_variant_zombie_nautilus` 里是 `warm`），取世界
+/// 随机源；没有候选时保持缺省。
 ///
-/// `ZombieNautilus.finalizeSpawn`: choose `warm` / `temperate` from the biome tag.
-pub fn finalize_variant(mob: &mut Mob, biome: i32) {
-    let warm = super::spawn::biome_tag_contains(nautilus::CORAL_VARIANT_BIOME_TAG, biome);
-    mob.nautilus.variant = if warm {
-        nautilus::Variant::Warm
-    } else {
-        nautilus::Variant::Temperate
+/// The part of `ZombieNautilus.finalizeSpawn` before `super`: the variant from the spawn
+/// conditions of the bound world's `zombie_nautilus_variant` table (vanilla: `warm` only in
+/// `#spawns_coral_variant_zombie_nautilus`) on the level random, kept at the default without
+/// candidates.
+pub fn finalize_variant(
+    mob: &mut Mob,
+    spawn: &dyn mc_bamboo_data::variant::SpawnContext,
+    random: &dyn crate::random::RandomSource,
+) {
+    if let Some(variant) =
+        mc_bamboo_data::variant::select_to_spawn(nautilus::VARIANT_REGISTRY, spawn, |bound| {
+            random.next_int(bound)
+        })
+    {
+        mob.nautilus.variant = variant;
     }
-    .registry_id();
 }
 
 /// 玩家骑乘时的朝向：`getRiddenRotation` 把俯仰减半、水平朝向直接跟着玩家。
@@ -438,10 +447,20 @@ mod tests {
         assert!(child.tame.is_tame());
         assert_eq!(child.tame.owner, Some([7; 16]));
         let mut zombie = Mob::new(MobType::ZombieNautilus);
-        finalize_variant(&mut zombie, mc_bamboo_data::registries::biome::WARM_OCEAN);
+        assert_eq!(zombie.nautilus.variant, nautilus::default_variant());
+        let random = crate::random::LegacyRandom::new(3);
+        let expected = crate::random::LegacyRandom::new(3);
+        let warm_ocean = super::super::spawn::FixedSpawnContext::biome(
+            mc_bamboo_data::registries::biome::WARM_OCEAN,
+        );
+        finalize_variant(&mut zombie, &warm_ocean, &random);
+        // 唯一的最高优先级候选也取一次 `nextInt(1)`。
+        // A single best candidate still draws `nextInt(1)`.
+        let _ = expected.next_int(1);
+        assert_eq!(random.seed(), expected.seed());
         assert_eq!(
-            zombie.nautilus.variant,
-            nautilus::Variant::Warm.registry_id()
+            nautilus::variant_key(zombie.nautilus.variant),
+            "minecraft:warm"
         );
     }
 }

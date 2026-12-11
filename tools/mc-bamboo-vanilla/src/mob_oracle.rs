@@ -2341,7 +2341,9 @@ impl Level for MobLevel {
             if let Some(variant) = source.attacker_frog_variant {
                 view.components.insert(
                     "minecraft:frog/variant".to_owned(),
-                    serde_json::Value::String(variant.key().to_owned()),
+                    serde_json::Value::String(
+                        mc_bamboo_blocks::entity::mob::frog::variant_key(variant).into_owned(),
+                    ),
                 );
             }
             view
@@ -8274,7 +8276,11 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
                 ""
             }
         ),
-        MobType::Chicken => format!("{}|egg{}", mob.variant.name(), mob.egg_time),
+        MobType::Chicken => format!(
+            "{}|egg{}",
+            mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant),
+            mob.egg_time
+        ),
         MobType::Piglin | MobType::PiglinBrute => piglin::state(mob),
         // 僵尸猪灵：持久愤怒结束时刻、愤怒对象、第一声叫声倒数、叫同伴间隔、是否带生气加速。
         // Zombified piglins: anger end time, anger target, first angry sound countdown, alert
@@ -8366,7 +8372,8 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
                 .value(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
                 .to_bits() as i64,
         ),
-        _ => mob.variant.name().to_owned(),
+        _ => mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant)
+            .into_owned(),
     }
 }
 
@@ -8390,10 +8397,16 @@ fn spawn_variants(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Option<[String; 2
                 )
             })
             .unwrap_or(-1);
-        return Some([mob.frog.variant.key().to_owned(), cooldown.to_string()]);
+        return Some([
+            mc_bamboo_blocks::entity::mob::frog::variant_key(mob.frog.variant).into_owned(),
+            cooldown.to_string(),
+        ]);
     }
     let variant = match mob.mob_type {
-        MobType::Chicken => mob.variant.name().to_owned(),
+        MobType::Chicken => {
+            mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant)
+                .into_owned()
+        }
         MobType::Cow | MobType::Pig | MobType::Sheep => farm_variant(mob),
         _ => return None,
     };
@@ -8406,16 +8419,22 @@ fn spawn_variants(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Option<[String; 2
 fn farm_sound(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
     use mc_bamboo_blocks::entity::mob::MobType;
     match mob.mob_type {
-        MobType::Pig => mob.pig_sound_variant.name().to_owned(),
-        MobType::Chicken => mob.chicken_sound_variant.name().to_owned(),
-        MobType::Cat => mob.cat.sound_variant_name().to_owned(),
+        MobType::Pig | MobType::Chicken => {
+            let id = mc_bamboo_blocks::entity::mob::farm_variant::sound_of(mob);
+            mc_bamboo_blocks::entity::mob::farm_variant::sound_name(mob.mob_type, id).into_owned()
+        }
+        MobType::Cat => mob.cat.sound_variant_name().into_owned(),
         MobType::Parrot | MobType::Strider => String::new(),
         MobType::Sheep
         | MobType::Mooshroom
         | MobType::PolarBear
         | MobType::Panda
         | MobType::Ocelot => String::new(),
-        _ => mob.sound_variant.name().to_owned(),
+        _ => mc_bamboo_blocks::entity::mob::farm_variant::sound_name(
+            mc_bamboo_blocks::entity::mob::MobType::Cow,
+            mob.sound_variant,
+        )
+        .into_owned(),
     }
 }
 
@@ -8426,7 +8445,7 @@ fn describe_farm_animal(
     view: &mut mc_bamboo_loot::EntityView,
     kind: mc_bamboo_blocks::entity::mob::MobType,
     wool: u8,
-    variant: Option<mc_bamboo_blocks::entity::mob::CowVariant>,
+    variant: Option<i32>,
 ) {
     use mc_bamboo_blocks::entity::mob::MobType;
     match (kind, variant) {
@@ -8449,7 +8468,10 @@ fn describe_farm_animal(
         (MobType::Chicken, Some(variant)) => {
             view.components.insert(
                 "minecraft:chicken/variant".to_owned(),
-                serde_json::Value::String(variant.name().to_owned()),
+                serde_json::Value::String(
+                    mc_bamboo_blocks::entity::mob::farm_variant::coat_name(kind, variant)
+                        .into_owned(),
+                ),
             );
         }
         _ => {}

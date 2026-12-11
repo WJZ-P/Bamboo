@@ -2281,7 +2281,10 @@ impl Level for RegionLevel<'_> {
                     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Frog {
                         view.components.insert(
                             "minecraft:frog/variant".to_owned(),
-                            serde_json::Value::String(mob.frog.variant.key().to_owned()),
+                            serde_json::Value::String(
+                                mc_bamboo_blocks::entity::mob::frog::variant_key(mob.frog.variant)
+                                    .into_owned(),
+                            ),
                         );
                     }
                     view.equipment[mc_bamboo_loot::EquipmentSlot::Mainhand.index()] = mob
@@ -2322,7 +2325,10 @@ impl Level for RegionLevel<'_> {
                     if let Some(variant) = source.attacker_frog_variant {
                         view.components.insert(
                             "minecraft:frog/variant".to_owned(),
-                            serde_json::Value::String(variant.key().to_owned()),
+                            serde_json::Value::String(
+                                mc_bamboo_blocks::entity::mob::frog::variant_key(variant)
+                                    .into_owned(),
+                            ),
                         );
                     }
                     view

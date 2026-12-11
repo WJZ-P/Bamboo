@@ -716,3 +716,81 @@ fn bad_variant_definitions_are_reported() {
         "{error}"
     );
 }
+
+/// 绑定了包改过变种表的世界之后，牛的缺省花色、生成时的花色、存档名、叫声和组件里的注册表
+/// 计数都按这个世界的表走；放开绑定后回到核心表。
+///
+/// Once a world whose packs changed the variant tables is bound, a cow's default coat, the coat
+/// chosen at spawn, the save name, the voice and the registry size seen by components follow that
+/// world's tables; after the binding is released the core tables are back.
+#[test]
+fn a_bound_world_drives_farm_animal_variants_by_its_tables() {
+    use mc_bamboo_blocks::entity::mob::{Mob, MobType, farm_variant};
+    use mc_bamboo_protocol::components::cursor::Registry;
+
+    let packs = Packs::new("bound-variants");
+    packs.pack("moo");
+    packs.write(
+        "moo/data/probe/cow_variant/moo.json",
+        r##"{"asset_id":"probe:entity/moo","baby_asset_id":"probe:entity/moo_baby","model":"warm","spawn_conditions":[{"priority":5,"condition":{"type":"minecraft:biome","biomes":"#minecraft:is_forest"}}]}"##,
+    );
+    packs.write(
+        "moo/data/probe/cow_sound_variant/low.json",
+        r#"{"ambient_sound":"minecraft:entity.cow_moody.ambient","hurt_sound":"minecraft:entity.cow.hurt","death_sound":{"sound_id":"probe:moo_death"},"step_sound":"minecraft:entity.cow.step"}"#,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/moo"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let registries = mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables)
+        .unwrap()
+        .unwrap();
+    let data = mc_bamboo_data::WorldData {
+        tags: std::sync::Arc::clone(mc_bamboo_data::TagSet::built_in()),
+        registries: Some(std::sync::Arc::new(registries)),
+    };
+    {
+        let _bound = data.bind();
+        // 键按路径排：cold、moo、temperate、warm。
+        // Keys sort by path: cold, moo, temperate, warm.
+        assert_eq!(farm_variant::coat_id(MobType::Cow, "probe:moo"), Some(1));
+        assert_eq!(farm_variant::default_coat(MobType::Cow), 2);
+        assert_eq!(Registry::COW_VARIANT.entry_count(), 4);
+        assert_eq!(Registry::COW_SOUND_VARIANT.entry_count(), 3);
+        // 猪表没改，仍是核心表。
+        // The pig table is unchanged and stays core.
+        assert_eq!(farm_variant::default_coat(MobType::Pig), 1);
+        let mut cow = Mob::new(MobType::Cow);
+        assert_eq!(cow.variant, 2);
+        assert_eq!(
+            farm_variant::coat_name(MobType::Cow, cow.variant),
+            "minecraft:temperate"
+        );
+        let forest = mc_bamboo_data::registries::biome::FOREST;
+        let mut bound = 0;
+        let picked = variant::select_to_spawn("minecraft:cow_variant", &InBiome(forest), |n| {
+            bound = n;
+            0
+        });
+        assert_eq!((picked, bound), (Some(1), 1));
+        cow.variant = 1;
+        assert_eq!(
+            farm_variant::coat_name(MobType::Cow, cow.variant),
+            "probe:moo"
+        );
+        cow.sound_variant = farm_variant::sound_id(MobType::Cow, "probe:low").unwrap();
+        use farm_variant::Slot;
+        assert_eq!(
+            farm_variant::sound(&cow, Slot::Ambient),
+            "minecraft:entity.cow_moody.ambient"
+        );
+        // 内联音效退回经典叫声的同一槽。
+        // An inline sound falls back to the same slot of the classic voice.
+        assert_eq!(
+            farm_variant::sound(&cow, Slot::Death),
+            "minecraft:entity.cow.death"
+        );
+    }
+    assert_eq!(farm_variant::default_coat(MobType::Cow), 1);
+    assert_eq!(Registry::COW_VARIANT.entry_count(), 3);
+}

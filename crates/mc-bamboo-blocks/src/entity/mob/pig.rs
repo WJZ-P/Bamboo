@@ -2,9 +2,7 @@
 //!
 //! Pig-specific goals, sounds, and saddle interaction.
 
-use mc_bamboo_data::{
-    component_registries::registry_names, entity_types, items, registries::attribute,
-};
+use mc_bamboo_data::{entity_types, items, registries::attribute};
 use mc_bamboo_protocol::packet::play::EquipmentSlot;
 
 use super::{
@@ -151,94 +149,10 @@ pub fn tick_ridden(me: &mut Entity, mob: &mut Mob, yaw: f32, pitch: f32) {
     mob.pig_steering.tick_boost();
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SoundVariant {
-    Big,
-    Classic,
-    Mini,
-}
-
-impl SoundVariant {
-    pub fn from_name(name: &str) -> Option<Self> {
-        let name = name.strip_prefix("minecraft:").unwrap_or(name);
-        match name {
-            "big" => Some(Self::Big),
-            "classic" => Some(Self::Classic),
-            "mini" => Some(Self::Mini),
-            _ => None,
-        }
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Big => "minecraft:big",
-            Self::Classic => "minecraft:classic",
-            Self::Mini => "minecraft:mini",
-        }
-    }
-
-    pub fn registry_id(self) -> i32 {
-        registry_names::PIG_SOUND_VARIANT
-            .iter()
-            .position(|name| *name == self.name())
-            .expect("pig sound variant in the registry") as i32
-    }
-
-    pub(super) fn pick(random: &dyn crate::random::RandomSource) -> Self {
-        let names = registry_names::PIG_SOUND_VARIANT;
-        Self::from_name(names[random.next_int(names.len() as i32) as usize])
-            .expect("known pig sound variant")
-    }
-
-    fn sounds(self, baby: bool) -> [&'static str; 4] {
-        macro_rules! sounds {
-            ($prefix:literal) => {
-                [
-                    concat!($prefix, ".ambient"),
-                    concat!($prefix, ".hurt"),
-                    concat!($prefix, ".death"),
-                    concat!($prefix, ".eat"),
-                ]
-            };
-        }
-        if baby {
-            return sounds!("minecraft:entity.baby_pig");
-        }
-        match self {
-            Self::Big => sounds!("minecraft:entity.pig_big"),
-            Self::Classic => sounds!("minecraft:entity.pig"),
-            Self::Mini => sounds!("minecraft:entity.pig_mini"),
-        }
-    }
-
-    pub(super) fn ambient(self, baby: bool) -> &'static str {
-        self.sounds(baby)[0]
-    }
-    pub(super) fn hurt(self, baby: bool) -> &'static str {
-        self.sounds(baby)[1]
-    }
-    pub(super) fn death(self, baby: bool) -> &'static str {
-        self.sounds(baby)[2]
-    }
-}
-
 pub(super) fn play_eating_sound(me: &mut Entity, mob: &mut Mob) {
     let pitch = living::voice_pitch(me, mob);
-    living::play_sound(
-        me,
-        mob,
-        mob.pig_sound_variant.sounds(mob.is_baby())[3],
-        1.0,
-        pitch,
-    );
-}
-
-pub(super) fn step_sound(baby: bool) -> &'static str {
-    if baby {
-        "minecraft:entity.baby_pig.step"
-    } else {
-        "minecraft:entity.pig.step"
-    }
+    let sound = super::farm_variant::sound(mob, super::farm_variant::Slot::Eat);
+    living::play_sound(me, mob, sound, 1.0, pitch);
 }
 
 /// `Mob.isSaddled`：鞍槽里有鞍，且 `Pig.canUseSlot` 认可（活着、不是幼年）。

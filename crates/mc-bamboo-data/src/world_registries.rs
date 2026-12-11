@@ -274,6 +274,9 @@ impl WorldRegistries {
             }
             None => None,
         };
+        if !tables.variants.is_empty() {
+            crate::variant::note_pack_tables();
+        }
         Ok(Some(Self {
             paintings,
             chat_types,

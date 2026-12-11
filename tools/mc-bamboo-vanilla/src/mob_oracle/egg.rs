@@ -1155,7 +1155,8 @@ fn chick_state(entity: &Entity, id: i32) -> ChickState {
         age: mob.age,
         egg: mob.egg_time,
         head: mob.y_head_rot.to_bits() as i32,
-        variant: mob.variant.name().to_owned(),
+        variant: mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant)
+            .into_owned(),
     }
 }
 

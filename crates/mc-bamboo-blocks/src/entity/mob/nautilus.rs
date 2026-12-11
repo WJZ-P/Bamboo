@@ -142,51 +142,37 @@ pub struct NautilusState {
     pub variant: i32,
 }
 
-/// 僵尸鹦鹉螺的两种变种，`zombie_nautilus_variant` 注册表按名字排序。
+/// `zombie_nautilus_variant` 注册表。
 ///
-/// The two `zombie_nautilus_variant` entries, sorted by registry name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Variant {
-    #[default]
-    Temperate,
-    Warm,
+/// The `zombie_nautilus_variant` registry.
+pub const VARIANT_REGISTRY: &str = "minecraft:zombie_nautilus_variant";
+
+/// `ZombieNautilusVariants.DEFAULT`（温带）在当前世界的 ID（`getDefaultOrAny`）。
+///
+/// The bound world's id of `ZombieNautilusVariants.DEFAULT` (temperate, `getDefaultOrAny`).
+pub fn default_variant() -> i32 {
+    mc_bamboo_data::variant::default_or_any(VARIANT_REGISTRY, "minecraft:temperate")
 }
 
-impl Variant {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Temperate => "minecraft:temperate",
-            Self::Warm => "minecraft:warm",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Temperate, Self::Warm]
-            .into_iter()
-            .find(|variant| variant.name() == name)
-    }
-
-    pub const fn registry_id(self) -> i32 {
-        match self {
-            Self::Temperate => 0,
-            Self::Warm => 1,
-        }
-    }
-
-    pub fn from_id(id: i32) -> Self {
-        match id {
-            1 => Self::Warm,
-            _ => Self::Temperate,
-        }
-    }
+/// 变种名对应的当前世界 ID；名字可以不带命名空间。
+///
+/// The bound world's id of a variant name, which may omit the namespace.
+pub fn variant_id(name: &str) -> Option<i32> {
+    let key = if name.contains(':') {
+        std::borrow::Cow::Borrowed(name)
+    } else {
+        std::borrow::Cow::Owned(format!("minecraft:{name}"))
+    };
+    mc_bamboo_data::variant::id_of(VARIANT_REGISTRY, &key)
 }
 
-/// `finalizeSpawn` 按群系标签选变种：只有 `#spawns_coral_variant_zombie_nautilus`
-/// （暖水海洋）是 warm，其余 temperate。
+/// 变种 ID 的注册名；越界时是温带。
 ///
-/// `finalizeSpawn` selects the variant from the biome: only
-/// `#spawns_coral_variant_zombie_nautilus` (warm ocean) yields warm.
-pub const CORAL_VARIANT_BIOME_TAG: &str = "minecraft:spawns_coral_variant_zombie_nautilus";
+/// The registered name of a variant id; temperate when out of range.
+pub fn variant_key(id: i32) -> std::borrow::Cow<'static, str> {
+    mc_bamboo_data::variant::key(VARIANT_REGISTRY, id)
+        .unwrap_or(std::borrow::Cow::Borrowed("minecraft:temperate"))
+}
 
 /// `AbstractNautilus.isFood`：没驯服或幼年用 `#nautilus_food`，驯服的成年用
 /// `#nautilus_taming_items`。
@@ -603,10 +589,11 @@ mod tests {
     /// Variants sort by name; food tags and dash sounds follow the bytecode.
     #[test]
     fn variants_food_and_sounds() {
-        assert_eq!(Variant::default(), Variant::Temperate);
-        assert_eq!(Variant::Warm.registry_id(), 1);
-        assert_eq!(Variant::from_id(1), Variant::Warm);
-        assert_eq!(Variant::from_name("minecraft:warm"), Some(Variant::Warm));
+        assert_eq!(default_variant(), 0);
+        assert_eq!(variant_id("minecraft:warm"), Some(1));
+        assert_eq!(variant_id("warm"), Some(1));
+        assert_eq!(variant_key(1), "minecraft:warm");
+        assert_eq!(variant_key(5), "minecraft:temperate");
         assert_eq!(
             dash_sound(MobType::Nautilus, true),
             "minecraft:entity.nautilus.dash"

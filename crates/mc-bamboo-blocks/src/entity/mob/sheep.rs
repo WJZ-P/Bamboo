@@ -16,7 +16,7 @@ use mc_bamboo_protocol::{
 };
 
 use super::{
-    CowVariant, Mob, MobEvent, MobType,
+    Mob, MobEvent, MobType,
     attributes::Attributes,
     goals::{Goal, GoalSelector, WrappedGoal},
     interact::{MobInteractRequest, MobInteraction},
@@ -125,20 +125,45 @@ pub fn set_sheared(mob: &mut Mob, sheared: bool) {
     }
 }
 
+/// `SheepColorSpawnRules.getSheepColorConfiguration` 的三种气候，按群系标签分。
+///
+/// The three climates of `SheepColorSpawnRules.getSheepColorConfiguration`, by biome tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Climate {
+    Temperate,
+    Warm,
+    Cold,
+}
+
+impl Climate {
+    /// 先看 `#spawns_warm_variant_farm_animals`，再看 `#spawns_cold_variant_farm_animals`。
+    ///
+    /// `#spawns_warm_variant_farm_animals` first, then `#spawns_cold_variant_farm_animals`.
+    pub fn of_biome(biome: i32) -> Self {
+        if super::spawn::biome_tag_contains("minecraft:spawns_warm_variant_farm_animals", biome) {
+            Self::Warm
+        } else if super::spawn::biome_tag_contains(
+            "minecraft:spawns_cold_variant_farm_animals",
+            biome,
+        ) {
+            Self::Cold
+        } else {
+            Self::Temperate
+        }
+    }
+}
+
 /// `SheepColorSpawnRules.getSheepColor`：按群系选一组权重，先抽外层（总权重 100），
 /// 抽到常见色时再按 499:1 抽一次粉色。
 ///
 /// `SheepColorSpawnRules.getSheepColor`: one draw over the outer weights (100 total) and,
 /// for the common colour, a second 499:1 draw against pink.
-pub(super) fn spawn_color(
-    climate: CowVariant,
-    random: &dyn crate::random::RandomSource,
-) -> DyeColor {
+pub(super) fn spawn_color(climate: Climate, random: &dyn crate::random::RandomSource) -> DyeColor {
     use DyeColor::{Black, Brown, Gray, LightGray, White};
     let (singles, common) = match climate {
-        CowVariant::Temperate => ([(Black, 5), (Gray, 5), (LightGray, 5), (Brown, 3)], White),
-        CowVariant::Warm => ([(Gray, 5), (LightGray, 5), (White, 5), (Black, 3)], Brown),
-        CowVariant::Cold => ([(LightGray, 5), (Gray, 5), (White, 5), (Brown, 3)], Black),
+        Climate::Temperate => ([(Black, 5), (Gray, 5), (LightGray, 5), (Brown, 3)], White),
+        Climate::Warm => ([(Gray, 5), (LightGray, 5), (White, 5), (Black, 3)], Brown),
+        Climate::Cold => ([(LightGray, 5), (Gray, 5), (White, 5), (Brown, 3)], Black),
     };
     let mut selection = random.next_int(100);
     for (color, weight) in singles {

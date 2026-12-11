@@ -693,9 +693,12 @@ fn step_effects(
             let sound = match mob.mob_type {
                 super::MobType::Turtle => super::turtle::step_sound(mob.is_baby()),
                 super::MobType::Wolf => super::wolf::sound(mob, super::wolf::Sound::Step),
-                super::MobType::Pig => super::pig::step_sound(mob.is_baby()),
-                super::MobType::Chicken => super::chicken::sounds(mob)[3],
-                kind => kind.step_sound().unwrap_or(mob.sound_variant.step()),
+                super::MobType::Pig | super::MobType::Chicken => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Step)
+                }
+                kind => kind.step_sound().unwrap_or_else(|| {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Step)
+                }),
             };
             if mob.mob_type.uses_block_step_sound() {
                 // `Entity.playStepSound`：方块 `SoundType` 的脚步声，音量乘 0.15。

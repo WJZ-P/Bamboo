@@ -77,49 +77,36 @@ pub(super) fn attributes() -> Attributes {
     table
 }
 
-/// `FrogVariant`：`temperate` / `warm` / `cold`。数字是 `frog_variant` 注册表的网络 ID
-/// （数据包按名字排序：cold 0、temperate 1、warm 2）。
+/// `frog_variant` 注册表。
 ///
-/// `FrogVariant`: `temperate` / `warm` / `cold`. The numbers are the network ids of the
-/// `frog_variant` registry (datapack entries sort by name: cold 0, temperate 1, warm 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Variant {
-    Cold,
-    #[default]
-    Temperate,
-    Warm,
+/// The `frog_variant` registry.
+pub const VARIANT_REGISTRY: &str = "minecraft:frog_variant";
+
+/// `FrogVariants.DEFAULT`（温带）在当前世界的 ID（`getDefaultOrAny`）。
+///
+/// The bound world's id of `FrogVariants.DEFAULT` (temperate, `getDefaultOrAny`).
+pub fn default_variant() -> i32 {
+    mc_bamboo_data::variant::default_or_any(VARIANT_REGISTRY, "minecraft:temperate")
 }
 
-impl Variant {
-    pub const ALL: [Self; 3] = [Self::Cold, Self::Temperate, Self::Warm];
+/// 品种名对应的当前世界 ID；名字可以不带命名空间。
+///
+/// The bound world's id of a variant name, which may omit the namespace.
+pub fn variant_id(name: &str) -> Option<i32> {
+    let key = if name.contains(':') {
+        std::borrow::Cow::Borrowed(name)
+    } else {
+        std::borrow::Cow::Owned(format!("minecraft:{name}"))
+    };
+    mc_bamboo_data::variant::id_of(VARIANT_REGISTRY, &key)
+}
 
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Temperate => "temperate",
-            Self::Warm => "warm",
-            Self::Cold => "cold",
-        }
-    }
-
-    /// 存档里带命名空间的名字；读的时候两种都认。
-    ///
-    /// The namespaced save name; reading accepts both forms.
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Temperate => "minecraft:temperate",
-            Self::Warm => "minecraft:warm",
-            Self::Cold => "minecraft:cold",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        let name = name.strip_prefix("minecraft:").unwrap_or(name);
-        Self::ALL.into_iter().find(|variant| variant.name() == name)
-    }
-
-    pub const fn network_id(self) -> i32 {
-        self as i32
-    }
+/// 品种 ID 的注册名；越界时是温带。
+///
+/// The registered name of a variant id; temperate when out of range.
+pub fn variant_key(id: i32) -> std::borrow::Cow<'static, str> {
+    mc_bamboo_data::variant::key(VARIANT_REGISTRY, id)
+        .unwrap_or(std::borrow::Cow::Borrowed("minecraft:temperate"))
 }
 
 /// 青蛙会用到的四种 `Pose`。
@@ -151,11 +138,24 @@ impl Pose {
 /// 青蛙自己的字段：品种、姿势、`DATA_TONGUE_TARGET_ID`。
 ///
 /// The frog's own fields: variant, pose and `DATA_TONGUE_TARGET_ID`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frog {
-    pub variant: Variant,
+    /// `frog_variant` 里当前世界的 ID。
+    ///
+    /// The bound world's id in `frog_variant`.
+    pub variant: i32,
     pub pose: Pose,
     pub tongue_target: Option<EntityUid>,
+}
+
+impl Default for Frog {
+    fn default() -> Self {
+        Self {
+            variant: default_variant(),
+            pose: Pose::default(),
+            tongue_target: None,
+        }
+    }
 }
 
 /// `ShootTongue.State`。
@@ -1385,17 +1385,19 @@ pub(super) fn configure(mob: &mut Mob) {
     mob.navigation.flags.frog = true;
 }
 
-/// `Frog.finalizeSpawn` 在 `super` 之前的部分：按群系选品种（调用方给），再
-/// `FrogAi.initMemories`。
+/// `Frog.finalizeSpawn` 在 `super` 之前的部分：调用方按生成条件选出的品种（没有候选时
+/// 保持缺省），再 `FrogAi.initMemories`。
 ///
-/// The part of `Frog.finalizeSpawn` before `super`: the biome variant (picked by the
-/// caller), then `FrogAi.initMemories`.
+/// The part of `Frog.finalizeSpawn` before `super`: the variant the caller selected by the spawn
+/// conditions (kept at the default without candidates), then `FrogAi.initMemories`.
 pub(super) fn finalize_spawn(
     mob: &mut Mob,
-    variant: Variant,
+    variant: Option<i32>,
     random: &dyn crate::random::RandomSource,
 ) {
-    mob.frog.variant = variant;
+    if let Some(variant) = variant {
+        mob.frog.variant = variant;
+    }
     init_memories(mob, &mut |bound| random.next_int(bound));
 }
 
@@ -1487,8 +1489,10 @@ mod tests {
         assert_eq!(table.value(attribute::MOVEMENT_SPEED), 1.0);
         assert_eq!(table.value(attribute::ATTACK_DAMAGE), 10.0);
         assert_eq!(table.value(attribute::STEP_HEIGHT), 1.0);
-        assert_eq!(Variant::from_name("minecraft:warm"), Some(Variant::Warm));
-        assert_eq!(Variant::from_name("cold"), Some(Variant::Cold));
-        assert_eq!(Variant::default(), Variant::Temperate);
+        assert_eq!(variant_id("minecraft:warm"), Some(2));
+        assert_eq!(variant_id("cold"), Some(0));
+        assert_eq!(Frog::default().variant, 1);
+        assert_eq!(variant_key(1), "minecraft:temperate");
+        assert_eq!(variant_key(9), "minecraft:temperate");
     }
 }

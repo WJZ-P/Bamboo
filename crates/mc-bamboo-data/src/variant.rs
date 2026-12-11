@@ -13,7 +13,34 @@
 //! copy from the loader. Readers take the table of the world bound to the current thread, and a
 //! core world reads the statics here.
 
-use std::sync::LazyLock;
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// 进程里有没有过包改了变种表的世界。没有时读者直接用核心表，不碰线程局部。
+/// Whether the process has ever had a world whose packs changed a variant table. Without one
+/// readers use the core tables directly and never touch the thread-local.
+static PACK_TABLES: AtomicBool = AtomicBool::new(false);
+
+/// 记下进程里出现了包改过的变种表（[`crate::world_registries::WorldRegistries::new`] 调）。
+/// Note that a variant table changed by packs exists in the process (called by
+/// [`crate::world_registries::WorldRegistries::new`]).
+pub(crate) fn note_pack_tables() {
+    PACK_TABLES.store(true, Ordering::Release);
+}
+
+/// 当前世界的启动表；没有包改过变种表时不读线程局部，直接是 `None`。
+/// The bound world's startup tables; `None` without a thread-local read while no pack changed a
+/// variant table.
+#[inline]
+fn world() -> Option<crate::world_data::ActiveRegistries> {
+    if PACK_TABLES.load(Ordering::Acquire) {
+        crate::world_registries::active()
+    } else {
+        None
+    }
+}
 
 /// 一组注册表条目（官方 `HolderSet`）：`#标签` 或一串键。
 /// A set of registry entries (official `HolderSet`): a `#tag` or a list of keys.
@@ -653,7 +680,7 @@ pub fn core_table(registry: &str) -> Option<&'static VariantTable> {
 /// Hand one variant table of the world bound to the current thread to `read`. An unknown table
 /// gives `read` an empty one.
 pub fn with_table<R>(registry: &str, read: impl FnOnce(&VariantTable) -> R) -> R {
-    if let Some(world) = crate::world_registries::active()
+    if let Some(world) = world()
         && let Some(table) = world.variant(registry)
     {
         return read(table);
@@ -677,7 +704,7 @@ pub fn id_of(registry: &str, key: &str) -> Option<i32> {
 /// 当前世界里一张变种表的数字 ID 对应的键。
 /// The key of a numeric id in a variant table of the bound world.
 pub fn key(registry: &str, id: i32) -> Option<std::borrow::Cow<'static, str>> {
-    if let Some(world) = crate::world_registries::active()
+    if let Some(world) = world()
         && let Some(table) = world.variant(registry)
     {
         return table.key(id).map(|key| key.to_owned().into());

@@ -79,6 +79,12 @@ pub(crate) fn spawn_original_mobs_with_rules(
     // `WorldGenRegion.getSeaLevel()` is the generator's sea level, the same value
     // run-time natural spawning reads.
     let sea_level = crate::natural_spawn::noise_sea_level(config.level_type);
+    // 生成器在 `with_generator` 里读内置的标签；刷出来的动物只进这个世界的区块，花色和叫声
+    // 照官方 `WorldGenRegion` 读这个世界的启动表和标签，所以把世界的绑定带进去。
+    // The generator reads the built-in tags inside `with_generator`; the animals spawned here
+    // only go into this world's chunk, so their coats and voices read this world's startup
+    // tables and tags as official `WorldGenRegion` does, and the world's binding is carried in.
+    let world = mc_bamboo_data::world_data::carry();
     let rows = with_generator(config, |generator| {
         Ok(spawn_in_column(
             generator,
@@ -86,6 +92,7 @@ pub(crate) fn spawn_original_mobs_with_rules(
             pos,
             column,
             sea_level,
+            &world,
         ))
     });
     match rows {
@@ -163,6 +170,7 @@ fn spawn_in_column(
     pos: ChunkPos,
     column: &RegionColumn,
     sea_level: i32,
+    world_data: &mc_bamboo_data::world_data::Carried,
 ) -> Vec<mc_bamboo_blocks::entity::EntityRow> {
     let min_x = pos.x * 16;
     let min_z = pos.z * 16;
@@ -184,6 +192,7 @@ fn spawn_in_column(
     let mut level = GenSpawnLevel::new(generator, seed, pos, column);
     let mut ticks = BlockTicks::new();
     let mut world = World::new(&mut level, &mut ticks);
+    let _world_data = world_data.bind();
     spawn_mobs_for_chunk_generation(
         &mut world,
         &GenSpawn {
@@ -393,6 +402,7 @@ mod tests {
             ..WorldGenConfig::default()
         };
         let mut cows = 0;
+        let world = mc_bamboo_data::world_data::carry();
         for x in 0..24 {
             for z in 0..24 {
                 // 隔开取样，避开大片海洋。
@@ -400,11 +410,25 @@ mod tests {
                 let pos = ChunkPos::new(x * 9, z * 9);
                 let column = RegionColumn::from_template();
                 let rows = with_generator(&config, |generator| {
-                    Ok(spawn_in_column(generator, config.seed, pos, &column, 63))
+                    Ok(spawn_in_column(
+                        generator,
+                        config.seed,
+                        pos,
+                        &column,
+                        63,
+                        &world,
+                    ))
                 })
                 .unwrap();
                 let again = with_generator(&config, |generator| {
-                    Ok(spawn_in_column(generator, config.seed, pos, &column, 63))
+                    Ok(spawn_in_column(
+                        generator,
+                        config.seed,
+                        pos,
+                        &column,
+                        63,
+                        &world,
+                    ))
                 })
                 .unwrap();
                 assert_eq!(rows.len(), again.len());

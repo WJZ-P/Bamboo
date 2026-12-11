@@ -50,6 +50,7 @@ pub mod endermite;
 pub mod equine;
 pub mod equipment;
 pub mod evoker;
+pub mod farm_variant;
 pub mod fish;
 pub mod fox;
 pub mod fox_goals;
@@ -2675,103 +2676,6 @@ impl MobType {
     }
 }
 
-/// 牛的花纹，`cow_variant` 注册表。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CowVariant {
-    #[default]
-    Temperate,
-    Warm,
-    Cold,
-}
-
-impl CowVariant {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Temperate => "minecraft:temperate",
-            Self::Warm => "minecraft:warm",
-            Self::Cold => "minecraft:cold",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Temperate, Self::Warm, Self::Cold]
-            .into_iter()
-            .find(|variant| variant.name() == name)
-    }
-
-    /// 注册表里的下标（`cow_variant` 按名字排序：cold、temperate、warm），同步元数据用。
-    pub const fn registry_id(self) -> i32 {
-        match self {
-            Self::Cold => 0,
-            Self::Temperate => 1,
-            Self::Warm => 2,
-        }
-    }
-}
-
-/// 牛的叫声，`cow_sound_variant` 注册表。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CowSoundVariant {
-    #[default]
-    Classic,
-    Moody,
-}
-
-impl CowSoundVariant {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:classic",
-            Self::Moody => "minecraft:moody",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Classic, Self::Moody]
-            .into_iter()
-            .find(|variant| variant.name() == name)
-    }
-
-    /// 注册表里的下标（`cow_sound_variant` 按名字排序），同步元数据用。
-    pub const fn registry_id(self) -> i32 {
-        match self {
-            Self::Classic => 0,
-            Self::Moody => 1,
-        }
-    }
-
-    /// `CowSoundVariant.ambientSound`。
-    pub const fn ambient(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:entity.cow.ambient",
-            Self::Moody => "minecraft:entity.cow_moody.ambient",
-        }
-    }
-
-    /// `CowSoundVariant.hurtSound`。
-    pub const fn hurt(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:entity.cow.hurt",
-            Self::Moody => "minecraft:entity.cow_moody.hurt",
-        }
-    }
-
-    /// `CowSoundVariant.deathSound`。
-    pub const fn death(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:entity.cow.death",
-            Self::Moody => "minecraft:entity.cow_moody.death",
-        }
-    }
-
-    /// `CowSoundVariant.stepSound`。
-    pub const fn step(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:entity.cow.step",
-            Self::Moody => "minecraft:entity.cow_moody.step",
-        }
-    }
-}
-
 /// 一种流体的跟踪器，`EntityFluidInteraction.Tracker`。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FluidTracker {
@@ -3372,7 +3276,7 @@ pub struct DamageSource {
     /// The frog variant when the attacker is a frog: like [`Self::attacker_type`], a ticking
     /// frog is absent from the entity table, so the magma-cube loot table's `source_entity`
     /// component condition (`frog/variant` picks the froglight) relies on it.
-    pub attacker_frog_variant: Option<frog::Variant>,
+    pub attacker_frog_variant: Option<i32>,
     /// 来源是闪电苦力怕的爆炸（`DamageSources.explosion(creeper, creeper)` 且
     /// `isPowered()`）：受害者死时先走 `Creeper.killedEntity` 掉头颅。
     ///
@@ -3722,7 +3626,10 @@ pub struct EntityLootRequest {
     pub kind: MobType,
     pub origin: Vec3,
     pub wool: u8,
-    pub variant: CowVariant,
+    /// 花色在这种动物花色表里的 ID（[`farm_variant`]）。
+    ///
+    /// The coat id in this animal's coat table ([`farm_variant`]).
+    pub variant: i32,
     pub tool: Option<mc_bamboo_protocol::item::ItemStack>,
 }
 
@@ -3987,8 +3894,15 @@ pub struct Mob {
     pub age_locked: bool,
     pub in_love: i32,
     pub love_cause: Option<[u8; 16]>,
-    pub variant: CowVariant,
-    pub sound_variant: CowSoundVariant,
+    /// 牛、猪、鸡的花色：各自花色表里当前世界的 ID（[`farm_variant`]）。
+    ///
+    /// The coat of cows, pigs and chickens: the bound world's id in each coat table
+    /// ([`farm_variant`]).
+    pub variant: i32,
+    /// 牛（和哞菇）的叫声：`cow_sound_variant` 里的 ID。
+    ///
+    /// The voice of cows (and mooshrooms): an id in `cow_sound_variant`.
+    pub sound_variant: i32,
     pub rabbit: rabbit::Rabbit,
     pub fox: fox::Fox,
     /// `TamableAnimal` 的驯服状态（只有可驯服的种类用）。
@@ -3997,7 +3911,10 @@ pub struct Mob {
     pub tame: tame::Tamable,
     pub(crate) owned_combat: Option<Box<tame::combat::History>>,
     pub wolf: wolf::Wolf,
-    pub pig_sound_variant: pig::SoundVariant,
+    /// 猪的叫声：`pig_sound_variant` 里的 ID。
+    ///
+    /// The pig's voice: an id in `pig_sound_variant`.
+    pub pig_sound_variant: i32,
     /// 猪和炽足兽的 `ItemBasedSteering`（两者同一个类，同步给客户端的都是 `DATA_BOOST_TIME`）。
     ///
     /// The pig's and strider's `ItemBasedSteering` (the same class; both sync
@@ -4015,7 +3932,7 @@ pub struct Mob {
     /// 鸡的叫声变种和下蛋倒计时 `eggTime`。
     ///
     /// The chicken sound variant and `eggTime` countdown.
-    pub chicken_sound_variant: chicken::SoundVariant,
+    pub chicken_sound_variant: i32,
     pub egg_time: i32,
     /// `Chicken.isChickenJockey`：鸡骑士的坐骑不会自然消失，存档写 `IsChickenJockey`。
     ///
@@ -5050,18 +4967,26 @@ impl Mob {
             age_locked: false,
             in_love: 0,
             love_cause: None,
-            variant: CowVariant::Temperate,
-            sound_variant: CowSoundVariant::Classic,
+            variant: farm_variant::default_coat(mob_type),
+            sound_variant: farm_variant::default_sound(MobType::Cow),
             rabbit: rabbit::Rabbit::default(),
             fox: fox::Fox::default(),
             tame: tame::Tamable::default(),
             owned_combat: None,
             wolf: wolf::Wolf::default(),
-            pig_sound_variant: pig::SoundVariant::Classic,
+            pig_sound_variant: if mob_type == MobType::Pig {
+                farm_variant::default_sound(MobType::Pig)
+            } else {
+                0
+            },
             pig_steering: pig::Steering::default(),
             strider_suffocating: false,
             wool: 0,
-            chicken_sound_variant: chicken::SoundVariant::Classic,
+            chicken_sound_variant: if mob_type == MobType::Chicken {
+                farm_variant::default_sound(MobType::Chicken)
+            } else {
+                0
+            },
             egg_time: 0,
             chicken_jockey: false,
             freeze_conversion: conversion::ConversionTracker::default(),
@@ -5110,7 +5035,14 @@ impl Mob {
             guardian: guardian::GuardianState::default(),
             sulfur_cube: sulfur_cube::SulfurCubeState::default(),
             creaking: creaking::CreakingState::new(),
-            nautilus: nautilus::NautilusState::default(),
+            nautilus: nautilus::NautilusState {
+                variant: if mob_type == MobType::ZombieNautilus {
+                    nautilus::default_variant()
+                } else {
+                    0
+                },
+                ..nautilus::NautilusState::default()
+            },
             sniffer: sniffer::Sniffer::default(),
             breeze: breeze::Breeze::default(),
             happy_ghast: happy_ghast::initial_state(),
@@ -5670,8 +5602,8 @@ pub struct MobPublic {
     ///
     /// `LivingEntity.isInvulnerable()`: the NBT `Invulnerable` flag.
     pub invulnerable: bool,
-    pub variant: CowVariant,
-    pub sound_variant: CowSoundVariant,
+    pub variant: i32,
+    pub sound_variant: i32,
     pub rabbit_variant: i32,
     /// `Fox.DATA_TYPE_ID` / `DATA_FLAGS_ID` / 两个信任格。
     ///
@@ -5706,7 +5638,7 @@ pub struct MobPublic {
     pub wolf_variant: i32,
     pub wolf_sound_variant: i32,
     pub needs_sync: bool,
-    pub pig_sound_variant: pig::SoundVariant,
+    pub pig_sound_variant: i32,
     /// 猪和炽足兽的 `DATA_BOOST_TIME`。
     ///
     /// The pig's and strider's `DATA_BOOST_TIME`.
@@ -5726,7 +5658,7 @@ pub struct MobPublic {
     /// entity is split). `ride_entity_in_lava` reads it for the vehicle a player rides.
     pub in_lava: bool,
     pub wool: u8,
-    pub chicken_sound_variant: chicken::SoundVariant,
+    pub chicken_sound_variant: i32,
     /// `Armadillo.ARMADILLO_STATE` 的网络 ID。
     ///
     /// The network id of `Armadillo.ARMADILLO_STATE`.

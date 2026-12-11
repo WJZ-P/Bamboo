@@ -329,7 +329,10 @@ fn an_egg_hitting_the_floor_breaks_and_hatches_one_baby_on_top() {
     let mob = chick.kind.mob().unwrap();
     assert_eq!(mob.mob_type, MobType::Chicken);
     assert_eq!(mob.age, -24000);
-    assert_eq!(mob.variant, CowVariant::Temperate);
+    assert_eq!(
+        super::super::mob::farm_variant::coat_name(MobType::Chicken, mob.variant),
+        "minecraft:temperate"
+    );
     assert!(
         (chick.position.y - 64.0).abs() < 1.0e-5,
         "{:?}",

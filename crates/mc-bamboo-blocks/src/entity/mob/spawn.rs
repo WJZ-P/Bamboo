@@ -14,7 +14,7 @@ use mc_bamboo_data::registries::attribute;
 use mc_bamboo_nbt::Tag;
 
 use super::{
-    CowSoundVariant, CowVariant, MobType,
+    MobType,
     attributes::{Modifier, Operation},
     living, nbt,
 };
@@ -1004,14 +1004,18 @@ fn finalize_spawn_in_group(
         // `AbstractNautilus.finalizeSpawn`: record the attack cooldown from the
         // level random, then the `AgeableMob` / `Mob` layers; the zombie version
         // also picks the variant from the biome tag.
+        // `ZombieNautilus.finalizeSpawn` 先选变种（取世界随机源），再调 `super`。
+        // `ZombieNautilus.finalizeSpawn` selects the variant (on the level random) before
+        // calling `super`.
+        if kind == MobType::ZombieNautilus {
+            let context = VariantSpawnContext::at(world, entity.block_position());
+            let random = world.random();
+            entity.with_mob(|_, mob| super::nautilus_ai::finalize_variant(mob, &context, random));
+        }
         super::nautilus_ai::init_memories(
             entity.kind.mob_mut().expect("nautilus row"),
             world.random(),
         );
-        let biome = world.biome_id(entity.block_position());
-        if kind == MobType::ZombieNautilus {
-            entity.with_mob(|_, mob| super::nautilus_ai::finalize_variant(mob, biome));
-        }
         finalize_ageable(entity, world.random(), group, 0.05);
         return;
     }
@@ -1160,8 +1164,6 @@ pub(super) fn finalize_cow(
     random: &dyn RandomSource,
     group: &mut Option<SpawnGroup>,
 ) {
-    let biome = spawn.biome();
-    let variant = cow_variant_for_biome(biome);
     // 犰狳没有自己的 `finalizeSpawn`，直接是 `AgeableMob` 那层；山羊单独调
     // `goat::finalize_spawn`（尖叫山羊概率）。两者都不吃 `selectVariantToSpawn` 那次取数。
     // Armadillos have no `finalizeSpawn` of their own and go straight to `AgeableMob`;
@@ -1182,25 +1184,45 @@ pub(super) fn finalize_cow(
         kind,
         MobType::Sheep | MobType::Mooshroom | MobType::PolarBear
     ) && !plain;
-    if has_variant {
-        // `VariantUtils.selectVariantToSpawn`：唯一的最高优先级候选也取一次 `nextInt(1)`。
-        // `selectVariantToSpawn` draws `nextInt(1)` even for a single best candidate.
-        let _ = random.next_int(1);
-    }
+    // `VariantUtils.selectVariantToSpawn`：按当前世界这种动物的花色表求生成条件；唯一的最高
+    // 优先级候选也取一次 `nextInt(1)`，没有候选时不取数、花色保持缺省。
+    // `VariantUtils.selectVariantToSpawn` over this animal's coat table in the bound world: a
+    // single best candidate still draws `nextInt(1)`; without candidates nothing is drawn and the
+    // coat stays the default.
+    let coat_registry = if kind == MobType::Frog {
+        Some(super::frog::VARIANT_REGISTRY)
+    } else {
+        super::farm_variant::coat_registry(kind)
+    };
+    let coat = match (has_variant, coat_registry) {
+        (true, Some(registry)) => {
+            mc_bamboo_data::variant::select_to_spawn(registry, spawn, |bound| {
+                random.next_int(bound)
+            })
+        }
+        (true, None) => {
+            let _ = random.next_int(1);
+            None
+        }
+        (false, _) => None,
+    };
     if kind == MobType::Frog {
         // `Frog.finalizeSpawn`：选完品种再 `FrogAi.initMemories`，然后才是 `super`。
         // `Frog.finalizeSpawn`: the variant, then `FrogAi.initMemories`, then `super`.
-        let variant = frog_variant_for_biome(biome);
-        entity.with_mob(|_, mob| super::frog::finalize_spawn(mob, variant, random));
+        entity.with_mob(|_, mob| super::frog::finalize_spawn(mob, coat, random));
     }
     // 各物种自己那层 `finalizeSpawn` 的取数：羊的毛色、鸡 / 猪 / 牛的叫声，都在
     // `AgeableMob` 那层之前。
     // Each species' own `finalizeSpawn` draws (sheep colour, chicken / pig / cow sound)
     // come before the `AgeableMob` layer.
-    let sheep_color = (kind == MobType::Sheep).then(|| super::sheep::spawn_color(variant, random));
-    let chicken_sound =
-        (kind == MobType::Chicken).then(|| super::chicken::SoundVariant::pick(random));
-    let pig_sound = (kind == MobType::Pig).then(|| super::pig::SoundVariant::pick(random));
+    let sheep_color = (kind == MobType::Sheep)
+        .then(|| super::sheep::spawn_color(super::sheep::Climate::of_biome(spawn.biome()), random));
+    // `ChickenSoundVariants` / `PigSoundVariants.pickRandomSoundVariant`：叫声表 `getRandom`。
+    // `ChickenSoundVariants` / `PigSoundVariants.pickRandomSoundVariant`: `getRandom` over the
+    // sound table.
+    let pick_sound = |kind: MobType| random.next_int(super::farm_variant::sound_count(kind));
+    let chicken_sound = (kind == MobType::Chicken).then(|| pick_sound(MobType::Chicken));
+    let pig_sound = (kind == MobType::Pig).then(|| pick_sound(MobType::Pig));
     // 牛叫声只有牛抽；`plain`（犰狳、山羊）和哞菇、北极熊、羊、鸡、猪都不抽。
     // Only cows draw the cow sound; `plain` (armadillo, goat), mooshrooms, polar bears,
     // sheep, chickens and pigs do not.
@@ -1214,13 +1236,7 @@ pub(super) fn finalize_cow(
                 | MobType::PolarBear
                 | MobType::Frog
         ))
-    .then(|| {
-        if random.next_int(2) == 0 {
-            CowSoundVariant::Classic
-        } else {
-            CowSoundVariant::Moody
-        }
-    });
+    .then(|| pick_sound(MobType::Cow));
     // `AgeableMob.finalizeSpawn`：组里第二只起按概率变小，然后把组计数加一。
     // `AgeableMob.finalizeSpawn`: from the second mob on, roll for a baby, then count
     // the mob into the group.
@@ -1241,8 +1257,10 @@ pub(super) fn finalize_cow(
     };
     let baby = data.roll_baby(random);
     entity.with_mob(|me, mob| {
-        if has_variant && kind != MobType::Frog {
-            mob.variant = variant;
+        if let Some(coat) = coat
+            && kind != MobType::Frog
+        {
+            mob.variant = coat;
         }
         if let Some(color) = sheep_color {
             super::sheep::set_color(mob, color);
@@ -1354,31 +1372,6 @@ pub(crate) fn apply_follow_range_bonus(mob: &mut super::Mob, amount: f64) {
             operation: Operation::AddMultipliedBase,
             permanent: true,
         });
-    }
-}
-
-/// `cow_variant` 的生成条件：暖和冷各按一个群系标签，优先级 1；其余是温带。
-fn cow_variant_for_biome(biome: i32) -> CowVariant {
-    if biome_tag_contains("minecraft:spawns_warm_variant_farm_animals", biome) {
-        CowVariant::Warm
-    } else if biome_tag_contains("minecraft:spawns_cold_variant_farm_animals", biome) {
-        CowVariant::Cold
-    } else {
-        CowVariant::Temperate
-    }
-}
-
-/// `frog_variant` 的生成条件：暖和冷各按一个群系标签，优先级 1；其余是温带。
-///
-/// The `frog_variant` spawn conditions: warm and cold each go by a biome tag at
-/// priority 1; everything else is temperate.
-pub(super) fn frog_variant_for_biome(biome: i32) -> super::frog::Variant {
-    if biome_tag_contains("minecraft:spawns_warm_variant_frogs", biome) {
-        super::frog::Variant::Warm
-    } else if biome_tag_contains("minecraft:spawns_cold_variant_frogs", biome) {
-        super::frog::Variant::Cold
-    } else {
-        super::frog::Variant::Temperate
     }
 }
 

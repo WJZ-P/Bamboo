@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mc_bamboo_blocks::{
-    entity::{EntityPublic, KindPublic, PrimedTnt},
+    entity::{EntityPublic, KindPublic, PrimedTnt, mob::farm_variant},
     state::BlockState,
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Vec3};
@@ -2313,8 +2313,8 @@ fn default_data_for_type(
         use mc_bamboo_data::entity_types as facts;
         match index {
             facts::FROG_VARIANT => {
-                let variant = mc_bamboo_blocks::entity::mob::frog::Variant::default();
-                return Some(EntityData::FrogVariant(variant.network_id()));
+                let variant = mc_bamboo_blocks::entity::mob::frog::default_variant();
+                return Some(EntityData::FrogVariant(variant));
             }
             facts::FROG_TONGUE_TARGET => return Some(EntityData::FrogTongueTarget(None)),
             _ => {}
@@ -2436,12 +2436,12 @@ fn default_data_for_type(
         match index {
             facts::PIG_BOOST_TIME => return Some(EntityData::PigBoostTime(0)),
             facts::PIG_VARIANT => {
-                return Some(EntityData::PigVariant(pig_variant_id(
-                    "minecraft:temperate",
-                )));
+                return Some(EntityData::PigVariant(farm_variant::default_coat(kind)));
             }
             facts::PIG_SOUND_VARIANT => {
-                return Some(EntityData::PigSoundVariant(pig_sound_variant_default()));
+                return Some(EntityData::PigSoundVariant(farm_variant::default_sound(
+                    kind,
+                )));
             }
             _ => {}
         }
@@ -2525,8 +2525,10 @@ fn default_data_for_type(
             entity_types::FOX_TRUSTED_0 | entity_types::FOX_TRUSTED_1 if kind == MobType::Fox => {
                 EntityData::FoxTrusted(index, None)
             }
-            18 if kind == MobType::Cow => EntityData::CowVariant(1),
-            19 if kind == MobType::Cow => EntityData::CowSoundVariant(0),
+            18 if kind == MobType::Cow => EntityData::CowVariant(farm_variant::default_coat(kind)),
+            19 if kind == MobType::Cow => {
+                EntityData::CowSoundVariant(farm_variant::default_sound(kind))
+            }
             _ => return None,
         },
     })
@@ -3171,8 +3173,8 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         // 青蛙多两项：品种（缺省温带）和舌头目标（缺省空）。
         // Frogs add two: the variant (temperate by default) and the tongue target (empty
         // by default).
-        if mob.frog.variant != mc_bamboo_blocks::entity::mob::frog::Variant::default() {
-            out.push(EntityData::FrogVariant(mob.frog.variant.network_id()));
+        if mob.frog.variant != mc_bamboo_blocks::entity::mob::frog::default_variant() {
+            out.push(EntityData::FrogVariant(mob.frog.variant));
         }
         if mob.frog.tongue_target.is_some() {
             out.push(EntityData::FrogTongueTarget(mob.frog.tongue_target));
@@ -3327,23 +3329,23 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         return out;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Pig {
-        let variant = mob.variant.name();
-        if variant != "minecraft:temperate" {
-            out.push(EntityData::PigVariant(pig_variant_id(variant)));
+        let kind = mob.mob_type;
+        if mob.variant != farm_variant::default_coat(kind) {
+            out.push(EntityData::PigVariant(mob.variant));
         }
-        let sound = mob.pig_sound_variant.registry_id();
-        if sound != pig_sound_variant_default() {
-            out.push(EntityData::PigSoundVariant(sound));
+        if mob.pig_sound_variant != farm_variant::default_sound(kind) {
+            out.push(EntityData::PigSoundVariant(mob.pig_sound_variant));
         }
         if mob.pig_boost_time != 0 {
             out.push(EntityData::PigBoostTime(mob.pig_boost_time));
         }
     } else if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Cow {
-        if mob.variant.registry_id() != 1 {
-            out.push(EntityData::CowVariant(mob.variant.registry_id()));
+        let kind = mob.mob_type;
+        if mob.variant != farm_variant::default_coat(kind) {
+            out.push(EntityData::CowVariant(mob.variant));
         }
-        if mob.sound_variant.registry_id() != 0 {
-            out.push(EntityData::CowSoundVariant(mob.sound_variant.registry_id()));
+        if mob.sound_variant != farm_variant::default_sound(kind) {
+            out.push(EntityData::CowSoundVariant(mob.sound_variant));
         }
     }
     out
@@ -3423,10 +3425,10 @@ fn farm_default_data(
         (MobType::Bat, facts::BAT_FLAGS) => Some(EntityData::BatFlags(0)),
         (MobType::Phantom, facts::PHANTOM_SIZE) => Some(EntityData::PhantomSize(0)),
         (MobType::Chicken, facts::CHICKEN_VARIANT) => Some(EntityData::ChickenVariant(
-            registry_index(chicken_variants(), "minecraft:temperate"),
+            farm_variant::default_coat(MobType::Chicken),
         )),
         (MobType::Chicken, facts::CHICKEN_SOUND_VARIANT) => Some(EntityData::ChickenSoundVariant(
-            registry_index(chicken_sound_variants(), "minecraft:classic"),
+            farm_variant::default_sound(MobType::Chicken),
         )),
         _ => None,
     }
@@ -3655,13 +3657,11 @@ fn farm_non_default_data(
             true
         }
         MobType::Chicken => {
-            let variant = registry_index(chicken_variants(), mob.variant.name());
-            if variant != registry_index(chicken_variants(), "minecraft:temperate") {
-                out.push(EntityData::ChickenVariant(variant));
+            if mob.variant != farm_variant::default_coat(MobType::Chicken) {
+                out.push(EntityData::ChickenVariant(mob.variant));
             }
-            let sound = mob.chicken_sound_variant.registry_id();
-            if sound != registry_index(chicken_sound_variants(), "minecraft:classic") {
-                out.push(EntityData::ChickenSoundVariant(sound));
+            if mob.chicken_sound_variant != farm_variant::default_sound(MobType::Chicken) {
+                out.push(EntityData::ChickenSoundVariant(mob.chicken_sound_variant));
             }
             true
         }
@@ -3700,35 +3700,6 @@ fn farm_non_default_data(
         }
         _ => false,
     }
-}
-
-fn chicken_variants() -> &'static [&'static str] {
-    mc_bamboo_data::component_registries::registry_names::CHICKEN_VARIANT
-}
-
-fn chicken_sound_variants() -> &'static [&'static str] {
-    mc_bamboo_data::component_registries::registry_names::CHICKEN_SOUND_VARIANT
-}
-
-fn registry_index(names: &[&str], name: &str) -> i32 {
-    names
-        .iter()
-        .position(|entry| *entry == name)
-        .expect("variant in the registry") as i32
-}
-
-fn pig_variant_id(name: &str) -> i32 {
-    mc_bamboo_data::component_registries::registry_names::PIG_VARIANT
-        .iter()
-        .position(|entry| *entry == name)
-        .expect("pig variant in the registry") as i32
-}
-
-fn pig_sound_variant_default() -> i32 {
-    mc_bamboo_data::component_registries::registry_names::PIG_SOUND_VARIANT
-        .iter()
-        .position(|entry| *entry == "minecraft:classic")
-        .expect("classic pig sound variant in the registry") as i32
 }
 
 /// 这个粒子的参数是不是 `BlockParticleOption`（只跟一个方块状态 ID）。26.3 的

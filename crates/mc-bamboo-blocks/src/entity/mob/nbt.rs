@@ -17,7 +17,7 @@ use mc_bamboo_data::registries::{attribute, mob_effect};
 use mc_bamboo_nbt::Tag;
 
 use super::{
-    CowSoundVariant, CowVariant, MobType,
+    MobType,
     attributes::{Attribute, Attributes, Modifier, Operation},
     effects::{EffectInstance, EffectMap},
     living,
@@ -484,8 +484,8 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
     if mob.mob_type == MobType::ZombieNautilus {
         // `VariantUtils.writeVariant`：僵尸鹦鹉螺的 `variant` 键。
         // `VariantUtils.writeVariant`: the zombie nautilus's `variant` key.
-        let name = super::nautilus::Variant::from_id(mob.nautilus.variant).name();
-        put(&mut out, "variant", Tag::String(name.to_owned()));
+        let name = super::nautilus::variant_key(mob.nautilus.variant);
+        put(&mut out, "variant", Tag::String(name.into_owned()));
     }
     if mob.mob_type == MobType::Wolf {
         write_wolf(&mut out, mob);
@@ -599,7 +599,7 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         put(
             &mut out,
             "variant",
-            Tag::String(mob.frog.variant.key().to_owned()),
+            Tag::String(super::frog::variant_key(mob.frog.variant).into_owned()),
         );
     }
     if mob.mob_type == MobType::SkeletonHorse {
@@ -687,17 +687,11 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         put(&mut out, "EggLayTime", Tag::Int(mob.egg_time));
     }
     if matches!(mob.mob_type, MobType::Cow | MobType::Pig | MobType::Chicken) {
-        put(
-            &mut out,
-            "variant",
-            Tag::String(mob.variant.name().to_owned()),
-        );
-        let sound = match mob.mob_type {
-            MobType::Pig => mob.pig_sound_variant.name(),
-            MobType::Chicken => mob.chicken_sound_variant.name(),
-            _ => mob.sound_variant.name(),
-        };
-        put(&mut out, "sound_variant", Tag::String(sound.to_owned()));
+        let farm = super::farm_variant::coat_name(mob.mob_type, mob.variant);
+        put(&mut out, "variant", Tag::String(farm.into_owned()));
+        let sound =
+            super::farm_variant::sound_name(mob.mob_type, super::farm_variant::sound_of(mob));
+        put(&mut out, "sound_variant", Tag::String(sound.into_owned()));
     }
     super::equine::save(mob, &mut out)?;
     // ---- Zombie ----
@@ -1099,9 +1093,9 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         }
         if mob.mob_type == MobType::ZombieNautilus
             && let Some(variant) =
-                tag::string_or(tag, "variant").and_then(super::nautilus::Variant::from_name)
+                tag::string_or(tag, "variant").and_then(super::nautilus::variant_id)
         {
-            mob.nautilus.variant = variant.registry_id();
+            mob.nautilus.variant = variant;
         }
         if mob.mob_type == MobType::Wolf {
             read_wolf(mob, tag);
@@ -1121,8 +1115,7 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         if mob.mob_type == MobType::Frog {
             // `Frog.readAdditionalSaveData`：读不出品种就保留原来的。
             // `Frog.readAdditionalSaveData`: an unreadable variant keeps the current one.
-            if let Some(variant) =
-                tag::string_or(tag, "variant").and_then(super::frog::Variant::from_name)
+            if let Some(variant) = tag::string_or(tag, "variant").and_then(super::frog::variant_id)
             {
                 mob.frog.variant = variant;
             }
@@ -1251,26 +1244,19 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             mob.egg_time = tag::int_or(tag, "EggLayTime", mob.egg_time);
         }
         if matches!(mob.mob_type, MobType::Cow | MobType::Pig | MobType::Chicken) {
-            if let Some(variant) = tag::string_or(tag, "variant").and_then(|name| {
-                if mob.mob_type != MobType::Cow && !name.contains(':') {
-                    CowVariant::from_name(&format!("minecraft:{name}"))
-                } else {
-                    CowVariant::from_name(name)
-                }
-            }) {
+            // `VariantUtils.readVariant`：按当前世界的表找键，找不到时保留原值。
+            // `VariantUtils.readVariant`: look the key up in the bound world's table and keep
+            // the current value when it is missing.
+            let kind = mob.mob_type;
+            if let Some(variant) = tag::string_or(tag, "variant")
+                .and_then(|name| super::farm_variant::coat_id(kind, name))
+            {
                 mob.variant = variant;
             }
-            let sound = tag::string_or(tag, "sound_variant");
-            if mob.mob_type == MobType::Chicken {
-                if let Some(variant) = sound.and_then(super::chicken::SoundVariant::from_name) {
-                    mob.chicken_sound_variant = variant;
-                }
-            } else if mob.mob_type == MobType::Pig {
-                if let Some(variant) = sound.and_then(super::pig::SoundVariant::from_name) {
-                    mob.pig_sound_variant = variant;
-                }
-            } else if let Some(variant) = sound.and_then(CowSoundVariant::from_name) {
-                mob.sound_variant = variant;
+            if let Some(sound) = tag::string_or(tag, "sound_variant")
+                .and_then(|name| super::farm_variant::sound_id(kind, name))
+            {
+                super::farm_variant::set_sound(mob, sound);
             }
         }
         // ---- AbstractFish / Salmon / TropicalFish / Pufferfish ----

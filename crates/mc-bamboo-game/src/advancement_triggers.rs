@@ -1807,19 +1807,18 @@ pub(crate) fn entity_descriptor_in(
 /// advancements use.
 fn variant_components(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Value {
     use mc_bamboo_blocks::entity::mob::MobType;
-    let synced = |registry: &str, id: i32| {
-        mc_bamboo_data::registries::SYNCED_REGISTRIES
-            .iter()
-            .find(|entry| entry.name == registry)
-            .and_then(|entry| entry.entries.get(usize::try_from(id).ok()?))
-            .copied()
-    };
+    // 变种 ID 按当前世界的表解成键。
+    // Variant ids resolve to keys through the bound world's tables.
+    let synced = mc_bamboo_data::variant::key;
     let variant = match mob.mob_type {
         MobType::Cat => synced("minecraft:cat_variant", mob.cat.variant)
             .map(|name| ("minecraft:cat/variant", name)),
         MobType::Wolf => synced("minecraft:wolf_variant", mob.wolf_variant)
             .map(|name| ("minecraft:wolf/variant", name)),
-        MobType::Frog => Some(("minecraft:frog/variant", mob.frog.variant.key())),
+        MobType::Frog => Some((
+            "minecraft:frog/variant",
+            mc_bamboo_blocks::entity::mob::frog::variant_key(mob.frog.variant),
+        )),
         _ => None,
     };
     let mut components = serde_json::Map::new();
