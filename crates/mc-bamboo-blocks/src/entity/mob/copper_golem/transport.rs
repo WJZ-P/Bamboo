@@ -589,9 +589,6 @@ fn is_wanted_block(blocks: &dyn BlockView, mob: &crate::entity::mob::Mob, pos: B
     }
 }
 
-/// `ChestBlock.isChestBlockedAt`：`isBlockedChestByBlock` 这一段（上方一格是
-/// 红石导体）。`isCatSittingOnChest` 那一段没有猫的坐下位置表，按官方对拍夹具
-/// 的「没有猫」处理，见 README。
 /// `ChestBlock.isChestBlockedAt`：`isBlockedChestByBlock`（上方是红石导体）
 /// 或 `isCatSittingOnChest`（箱子上方一格盒内有坐下姿势的猫）。
 fn is_target_blocked(cx: &Cx, pos: BlockPos) -> bool {

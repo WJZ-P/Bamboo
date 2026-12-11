@@ -2015,7 +2015,7 @@ impl Level for RegionLevel<'_> {
     fn container_signal(&self, pos: BlockPos) -> i32 {
         let kind = crate::container::kind_in(&self.chunks, pos);
         if kind == Some(ContainerKind::Chest) {
-            match crate::container::chest_shape(&self.chunks, pos) {
+            match crate::container::chest_shape(&self.chunks, self.entities, pos) {
                 Err(()) => return 0,
                 Ok(None) => {}
                 Ok(Some(chest)) => {
