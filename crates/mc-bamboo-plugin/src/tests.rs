@@ -429,3 +429,49 @@ fn entity_worker_cannot_enter_a_plugin_callback() {
         .or_else(|| panic.downcast_ref::<&str>().copied());
     assert_eq!(message, Some("plugin callback on an entity worker"));
 }
+
+#[test]
+fn forced_dismount_ignores_native_edits_to_the_reason_and_cancel_flag() {
+    unsafe extern "C" fn try_veto(header: *mut abi::EventHeader, _: u64) -> Status {
+        let event = unsafe { &mut *header.cast::<abi::EntityRide>() };
+        event.can_cancel = 1;
+        event.reason = abi::RIDE_VOLUNTARY;
+        event.header.flags |= abi::CANCELLED;
+        Status::OK
+    }
+    unsafe extern "C" fn listen_to_ride(
+        host: *const abi::HostTable,
+        _: *const abi::LoadInfo,
+    ) -> Status {
+        unsafe { (*host).listen.unwrap()(abi::ENTITY_RIDE, abi::NORMAL, 0, Some(try_veto), 0) }
+    }
+    let mut loader = Loader::default();
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(listen_to_ride),
+        ..DESCRIPTOR
+    };
+    unsafe { loader.register("rider", Path::new("."), &descriptor) }.unwrap();
+    let table = loader.freeze().unwrap();
+    for reason in [abi::RIDE_DIMENSION, abi::RIDE_VOLUNTARY] {
+        let can_cancel = u8::from(reason == abi::RIDE_VOLUNTARY);
+        let mut event = abi::EntityRide {
+            header: abi::EventHeader {
+                size: size_of::<abi::EntityRide>() as u32,
+                kind: abi::ENTITY_RIDE,
+                flags: 0,
+            },
+            player: 0,
+            rider: 7,
+            vehicle: 8,
+            mounting: 0,
+            can_cancel,
+            reason,
+        };
+        assert_eq!(
+            unsafe { table.dispatch(&mut event, &mut (), None) },
+            Status::OK
+        );
+        assert_eq!(event.header.flags & abi::CANCELLED != 0, can_cancel == 1);
+        assert_eq!((event.reason, event.can_cancel), (reason, can_cancel));
+    }
+}

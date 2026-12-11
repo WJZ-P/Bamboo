@@ -3877,7 +3877,11 @@ impl World {
             warn!(entity_type = kind, position = ?entity.position, %uuid, "discarding an entity that owns an arriving player's UUID");
             let chunk = entity.chunk_position();
             let riders = crate::riding::passengers(region, uid);
-            crate::riding::entity_remove_vehicle(region, uid);
+            crate::riding::entity_remove_vehicle(
+                region,
+                uid,
+                mc_bamboo_blocks::entity::hooks::RideReason::PassengerRemoved,
+            );
             for rider in riders
                 .iter()
                 .copied()
@@ -4691,7 +4695,11 @@ impl World {
         if let Some(vehicle) = region.players.get(&id).and_then(|p| p.riding.vehicle) {
             let root = crate::riding::root_vehicle(region, vehicle);
             if crate::riding::player_passenger_count(region, root) == 1 {
-                crate::riding::stop_riding(region, id);
+                crate::riding::dismount_with_reason(
+                    region,
+                    id,
+                    mc_bamboo_blocks::entity::hooks::RideReason::PassengerRemoved,
+                );
                 let mut tree = vec![root];
                 let mut all = Vec::new();
                 while let Some(uid) = tree.pop() {
@@ -4705,6 +4713,12 @@ impl World {
                 for uid in all {
                     region.entities.unload(uid);
                 }
+            } else {
+                crate::riding::remove_vehicle_with_reason(
+                    region,
+                    id,
+                    mc_bamboo_blocks::entity::hooks::RideReason::PassengerRemoved,
+                );
             }
         }
         if let Some(player) = region.remove_player(id) {

@@ -479,6 +479,24 @@ pub enum EventData<'a> {
     FoodChange(abi::FoodChange),
     /// 经验变化 / ExperienceChange.
     ExperienceChange(abi::ExperienceChange),
+    /// 切换手持格 / HeldSlotChange.
+    HeldSlotChange(abi::HeldSlotChange),
+    /// 完成消耗 / ItemConsume.
+    ItemConsume(abi::ItemConsume),
+    /// 拖拽物品 / InventoryDrag.
+    InventoryDrag(abi::InventoryDrag, &'a [u8]),
+    /// 取合成结果 / CraftResult.
+    CraftResult(abi::CraftResult),
+    /// 驯服成功前 / EntityTame.
+    EntityTame(abi::EntityTame),
+    /// 幼体出生前 / EntityBreed.
+    EntityBreed(abi::EntityBreed),
+    /// 弹射物命中 / ProjectileHit.
+    ProjectileHit(abi::ProjectileHit),
+    /// 攻击目标变化 / TargetChange.
+    TargetChange(abi::TargetChange),
+    /// 骑乘关系变化 / EntityRide.
+    EntityRide(abi::EntityRide),
     /// 点击物品栏 / InventoryClick.
     InventoryClick(abi::InventoryClick),
     /// 打开容器 / ContainerOpen.
@@ -518,6 +536,7 @@ pub struct Event<'a> {
     pub player: Handle,
     /// 只读事件内容 / Event payload.
     pub data: EventData<'a>,
+    can_cancel: bool,
     cancelled: bool,
 }
 impl Event<'_> {
@@ -526,19 +545,12 @@ impl Event<'_> {
         self.cancelled
     }
     /// 设置可取消事件的取消位 / Change a cancellable event's flag.
-    pub fn set_cancelled(&mut self, cancel: bool) {
-        if !matches!(
-            self.data,
-            EventData::Join
-                | EventData::Quit
-                | EventData::PlayerDeath(_)
-                | EventData::PlayerRespawn(_)
-                | EventData::ContainerClose(_)
-                | EventData::EntityDeath(_)
-                | EventData::EntityRemove(_)
-        ) {
-            self.cancelled = cancel;
+    pub fn set_cancelled(&mut self, cancel: bool) -> Status {
+        if !self.can_cancel {
+            return Status::INVALID;
         }
+        self.cancelled = cancel;
+        Status::OK
     }
 }
 pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, Status> {
@@ -656,6 +668,45 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::ExperienceChange);
             (e.player, EventData::ExperienceChange(e))
         }
+        abi::HELD_SLOT_CHANGE => {
+            let e = record!(abi::HeldSlotChange);
+            (e.player, EventData::HeldSlotChange(e))
+        }
+        abi::ITEM_CONSUME => {
+            let e = record!(abi::ItemConsume);
+            (e.player, EventData::ItemConsume(e))
+        }
+        abi::INVENTORY_DRAG => {
+            let e = record!(abi::InventoryDrag);
+            (
+                e.player,
+                EventData::InventoryDrag(e, unsafe { e.slots.as_slice() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::CRAFT_RESULT => {
+            let e = record!(abi::CraftResult);
+            (e.player, EventData::CraftResult(e))
+        }
+        abi::ENTITY_TAME => {
+            let e = record!(abi::EntityTame);
+            (e.player, EventData::EntityTame(e))
+        }
+        abi::ENTITY_BREED => {
+            let e = record!(abi::EntityBreed);
+            (e.player, EventData::EntityBreed(e))
+        }
+        abi::PROJECTILE_HIT => {
+            let e = record!(abi::ProjectileHit);
+            (e.player, EventData::ProjectileHit(e))
+        }
+        abi::TARGET_CHANGE => {
+            let e = record!(abi::TargetChange);
+            (e.player, EventData::TargetChange(e))
+        }
+        abi::ENTITY_RIDE => {
+            let e = record!(abi::EntityRide);
+            (e.player, EventData::EntityRide(e))
+        }
         abi::INVENTORY_CLICK => {
             let e = record!(abi::InventoryClick);
             (e.player, EventData::InventoryClick(e))
@@ -705,6 +756,8 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         _ => return Err(Status::INVALID),
     };
     Ok(Event {
+        can_cancel: abi::cancellable(header.kind)
+            && !matches!(&data, EventData::EntityRide(v) if v.can_cancel == 0),
         player,
         data,
         cancelled: header.flags & abi::CANCELLED != 0,

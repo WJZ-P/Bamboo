@@ -176,7 +176,9 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     base_tick(me, ctx);
     let movement = me.delta;
-    if let Some(hit) = find_hit(me, ctx, movement) {
+    if let Some(hit) = find_hit(me, ctx, movement).filter(|h| {
+        !super::hooks::rejects_hit(me, || (h.target.map(|(uid, _)| uid), h.block, h.location))
+    }) {
         if hit.block.is_some() {
             me.removed = true;
         }

@@ -575,27 +575,48 @@ pub(super) fn transfer_first_passenger(
     };
     source.passengers.remove_uid(uid);
     let player = uid < FIRST_ENTITY_ID;
+    use crate::entity::hooks::{RideReason, Subject};
+    let hooks = world.level().entity_hooks().clone();
+    let accepts_mount = |to: &Entity| {
+        !hooks.rejects_ride(
+            || Subject::of(to, to.kind.entity_type()),
+            uid,
+            to.id,
+            true,
+            RideReason::Voluntary,
+        )
+    };
     let mount = if player {
         let Some(view) = world.level().player_view(uid) else {
             return;
         };
-        target.is_some() && !view.sneaking
+        !view.sneaking && target.as_deref().is_some_and(accepts_mount)
     } else {
         let mut linked = false;
+        let mut boarded = false;
         world.with_entity_mut(uid, &mut |rider| {
-            if rider.vehicle == Some(source.id) && !rider.removed {
-                linked = true;
-                riding::dismount(rider, None);
-                if let Some(to) = target.as_deref() {
-                    rider.boarding_cooldown = 0;
-                    rider.vehicle = Some(to.id);
-                }
+            if rider.vehicle != Some(source.id) || rider.removed {
+                return;
+            }
+            linked = true;
+            hooks.rejects_ride(
+                || Subject::of(rider, rider.kind.entity_type()),
+                uid,
+                source.id,
+                false,
+                RideReason::VehicleRemoved,
+            );
+            riding::dismount(rider, None);
+            if let Some(to) = target.as_deref().filter(|to| accepts_mount(to)) {
+                rider.boarding_cooldown = 0;
+                rider.vehicle = Some(to.id);
+                boarded = true;
             }
         });
         if !linked {
             return;
         }
-        target.is_some()
+        boarded
     };
     world.dismount_events(&[uid], source.position, true);
     if let Some(to) = target.filter(|_| mount) {
@@ -631,6 +652,7 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
     let Some(vehicle) = source.vehicle.take() else {
         return;
     };
+    let hooks = world.level().entity_hooks().clone();
     let mut detached = false;
     let mut boarded = false;
     let mut at = Vec3::default();
@@ -638,6 +660,13 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
         if v.removed || !v.passengers.contains(&source.id) {
             return;
         }
+        hooks.rejects_ride(
+            || crate::entity::hooks::Subject::of(source, source.kind.entity_type()),
+            source.id,
+            vehicle,
+            false,
+            crate::entity::hooks::RideReason::PassengerRemoved,
+        );
         detached = true;
         v.passengers.remove_uid(source.id);
         at = v.position;
@@ -659,7 +688,15 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
             },
             _ => count == 0,
         };
-        if accepts {
+        if accepts
+            && !hooks.rejects_ride(
+                || crate::entity::hooks::Subject::of(target, target.kind.entity_type()),
+                target.id,
+                vehicle,
+                true,
+                crate::entity::hooks::RideReason::Voluntary,
+            )
+        {
             boarded = true;
             target.vehicle = Some(vehicle);
             riding::add_passenger(&mut v.passengers, target.id, false);
@@ -676,7 +713,7 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
             .and_then(super::leash::leash_holder)
             .is_some()
     {
-        world.mob_stop_riding(target);
+        world.stop_riding_with_reason(target, crate::entity::hooks::RideReason::Other);
         world.game_event_with_entity(GameEvent::EntityDismount, at, Some(target.id), None);
     }
 }

@@ -350,7 +350,7 @@ impl CrossbowAttack {
     /// `getUseItem()` is already the empty stack, so it changes nothing.
     pub(super) fn stop(&mut self, mob: &mut Mob) {
         mob.aggressive = false;
-        mob.target = None;
+        mob.set_attack_target(None);
         self.see_time = 0;
         if is_using(mob) {
             stop_using(mob);

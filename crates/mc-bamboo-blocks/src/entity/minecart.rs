@@ -1335,6 +1335,15 @@ fn collide_with_entity(
             && other.vehicle.is_none()
         {
             if other.boarding_cooldown <= 0 && other.id != root {
+                if world.level().entity_hooks().rejects_ride(
+                    || super::hooks::Subject::of(other, other.kind.entity_type()),
+                    other.id,
+                    me.id,
+                    true,
+                    super::hooks::RideReason::Voluntary,
+                ) {
+                    return false;
+                }
                 other.vehicle = Some(me.id);
                 super::riding::add_passenger(&mut me.passengers, other.id, false);
                 return true;

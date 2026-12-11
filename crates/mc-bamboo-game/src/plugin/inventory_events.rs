@@ -104,3 +104,88 @@ pub(crate) fn pickup_item(
         },
     )
 }
+
+#[cold]
+#[inline(never)]
+pub(crate) fn held_slot_change(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    proposed: u8,
+) -> bool {
+    p.inventory.selected != proposed
+        && subject_event(
+            local,
+            now,
+            p,
+            abi::HeldSlotChange {
+                header: header::<abi::HeldSlotChange>(),
+                player: handle(p.id),
+                previous: p.inventory.selected,
+                proposed,
+            },
+        )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn item_consume(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    hand: mc_bamboo_core::Hand,
+    stack: &mc_bamboo_protocol::item::ItemStack,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::ItemConsume {
+            header: header::<abi::ItemConsume>(),
+            player: handle(p.id),
+            hand: hand as u8,
+            item: stack.item,
+            count: stack.count,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn inventory_drag(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    container: i32,
+    mode: i32,
+    stack: &mc_bamboo_protocol::item::ItemStack,
+    slots: &[u8],
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::InventoryDrag {
+            header: header::<abi::InventoryDrag>(),
+            player: handle(p.id),
+            container,
+            mode,
+            item: stack.item,
+            count: stack.count,
+            slots: abi::Bytes::borrowed(slots),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn craft_result(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    mut event: abi::CraftResult,
+) -> bool {
+    event.header = header::<abi::CraftResult>();
+    event.player = handle(p.id);
+    subject_event(local, now, p, event)
+}

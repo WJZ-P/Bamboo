@@ -15,6 +15,10 @@ struct Listener(Api);
 impl Plugin for Listener {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         for kind in [
+            abi::INVENTORY_DRAG,
+            abi::CRAFT_RESULT,
+            abi::HELD_SLOT_CHANGE,
+            abi::ITEM_CONSUME,
             abi::INVENTORY_CLICK,
             abi::CONTAINER_OPEN,
             abi::CONTAINER_CLOSE,
@@ -34,6 +38,13 @@ impl Plugin for Listener {
     }
     fn on_event(&self, e: &mut Event<'_>, kind: u64) -> Result<(), Status> {
         let (a, b, deny) = match e.data {
+            EventData::InventoryDrag(v, slots) => {
+                assert_eq!(slots, [1, 0, 2, 0]);
+                (v.mode, v.count, true)
+            }
+            EventData::CraftResult(v) => (v.item, v.count, v.item == items::OAK_PLANKS),
+            EventData::HeldSlotChange(v) => (i32::from(v.previous), i32::from(v.proposed), true),
+            EventData::ItemConsume(v) => (v.item, v.count, true),
             EventData::ContainerOpen(v) => (v.menu_type, 0, v.menu_type == menu::CRAFTING),
             EventData::ContainerClose(v) => {
                 e.set_cancelled(true);
@@ -79,6 +90,40 @@ fn inventory_events_preserve_the_cursor_slots_and_ground_stack_on_refusal() {
         }
         h.world.install_plugins(loader.freeze().unwrap(), true);
         let c = h.join_and_settle("Guest");
+        let remote = h.join_and_settle("Remote");
+        h.move_to(&remote, 408.5, 8.5);
+        h.receive_all_chunks(&remote);
+        assert_ne!(
+            h.world.islands.island_of_player(c.id),
+            h.world.islands.island_of_player(remote.id)
+        );
+        h.request(&c, PlayRequest::SetCarriedItem { slot: 1 });
+        h.tick();
+        assert_eq!(h.player(&c).inventory.selected, 0);
+        assert!(
+            c.take_frames()
+                .iter()
+                .any(|f| f.id == clientbound::SET_HELD_SLOT)
+        );
+        {
+            let p = h.player_region(&c).players.get_mut(&c.id).unwrap();
+            p.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+            p.inventory.slots[36] = ItemStack::new(items::MILK_BUCKET, 1);
+        }
+        h.request(
+            &c,
+            PlayRequest::UseItem {
+                hand: Hand::Main,
+                sequence: 1,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        for _ in 0..35 {
+            h.tick();
+        }
+        assert!(h.player(&c).use_item.is_none());
+        assert_eq!(h.player(&c).inventory.slots[36].item, items::MILK_BUCKET);
         let feet = BlockPos::containing(h.player(&c).position());
         h.player_region(&c)
             .players
@@ -115,13 +160,54 @@ fn inventory_events_preserve_the_cursor_slots_and_ground_stack_on_refusal() {
             changed_slots: Default::default(),
             carried: HashedStack::Empty,
         };
+        h.player_region(&c)
+            .menus
+            .get_mut(&c.id)
+            .unwrap()
+            .set_carried(ItemStack::new(items::STICK, 4));
+        for (slot, button) in [(-999, 0), (1, 1), (2, 1), (-999, 2)] {
+            h.request(
+                &c,
+                PlayRequest::ContainerClick {
+                    container_id: cid,
+                    state_id: 0,
+                    slot,
+                    button,
+                    input: ContainerInput::QuickCraft,
+                    changed_slots: Default::default(),
+                    carried: HashedStack::Empty,
+                },
+            );
+        }
+        h.tick();
+        assert_eq!(h.player_region(&c).menus[&c.id].carried().count, 4);
+        h.player_region(&c)
+            .menus
+            .get_mut(&c.id)
+            .unwrap()
+            .set_carried(ItemStack::empty());
         h.request(&c, click(cid, 54, ContainerInput::Throw));
         h.tick();
         assert_eq!(h.player(&c).inventory.slots[36].count, 3);
         h.request(&c, PlayRequest::ContainerClose { container_id: cid });
         h.tick();
         assert!(!h.player_region(&c).menus.contains_key(&c.id));
+        crate::menu::station::set_crafting_input(
+            h.player_region(&c),
+            c.id,
+            1,
+            ItemStack::new(items::OAK_LOG, 3),
+        );
         c.take_frames();
+        h.request(&c, click(0, 0, ContainerInput::QuickMove));
+        h.tick();
+        assert_eq!(h.player(&c).inventory.slots[1].count, 3);
+        assert_eq!(h.player(&c).inventory.slots[0].item, items::OAK_PLANKS);
+        assert!(
+            c.take_frames()
+                .iter()
+                .any(|f| f.id == clientbound::CONTAINER_SET_CONTENT)
+        );
         h.request(&c, click(0, 36, ContainerInput::Pickup));
         h.tick();
         assert!(
@@ -160,6 +246,10 @@ fn inventory_events_preserve_the_cursor_slots_and_ground_stack_on_refusal() {
         );
         let log = std::mem::take(&mut *EVENTS.lock().unwrap());
         for e in [
+            (abi::INVENTORY_DRAG, 0, 4),
+            (abi::CRAFT_RESULT, items::OAK_PLANKS, 4),
+            (abi::HELD_SLOT_CHANGE, 0, 1),
+            (abi::ITEM_CONSUME, items::MILK_BUCKET, 1),
             (abi::CONTAINER_OPEN, menu::CRAFTING, 0),
             (abi::CONTAINER_OPEN, menu::GENERIC_9X3, 0),
             (abi::CONTAINER_CLOSE, cid, 0),

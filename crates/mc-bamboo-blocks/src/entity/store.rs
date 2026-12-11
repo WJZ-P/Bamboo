@@ -2337,7 +2337,14 @@ impl EntityStore {
             (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public));
         let old_uuid = entry.public.uuid;
         let (mut entity, mob_public) = entry.into_entity_reusing();
-        let result = f(&mut entity);
+        let result = if self.hooks.mask & super::hooks::TARGET != 0 {
+            self.hooks.scope(|| {
+                let _actor = super::hooks::bind_actor(&entity, entity.kind.entity_type());
+                f(&mut entity)
+            })
+        } else {
+            f(&mut entity)
+        };
         if entity.removed {
             self.depart_in_place(
                 row,
@@ -3093,6 +3100,21 @@ impl EntityStore {
         reason: super::hooks::SpawnReason,
     ) -> EntityUid {
         use super::hooks::{EntityEvent, SPAWN, SpawnReason, Subject};
+        if self.hooks.mask & super::hooks::BREED != 0 && !entity.removed {
+            let parents = match reason {
+                SpawnReason::Breeding | SpawnReason::HatchedEgg => Some(None),
+                SpawnReason::Offspring(parent, partner) => Some(Some((parent, partner))),
+                _ => None,
+            };
+            if let Some(parents) = parents
+                && self.hooks.notify(
+                    Subject::of(&entity, entity.kind.entity_type()),
+                    EntityEvent::Breed(parents),
+                )
+            {
+                return -1;
+            }
+        }
         if self.hooks.mask & SPAWN != 0 && !entity.removed && !entity.uuid_reserved {
             let kind = entity.kind.entity_type();
             let reason = match (&entity.kind, reason) {
@@ -3367,6 +3389,31 @@ impl EntityStore {
         }
     }
 
+    #[cold]
+    fn departing_rides(
+        &self,
+        subject: super::hooks::Subject,
+        vehicle: Option<EntityUid>,
+        passengers: &super::riding::Passengers,
+    ) {
+        use super::hooks::{EntityEvent, RideReason};
+        let uid = subject.uid;
+        if let Some(v) = vehicle {
+            self.hooks.notify(
+                subject,
+                EntityEvent::Ride(uid, v, false, RideReason::PassengerRemoved),
+            );
+        }
+        for &r in passengers.iter() {
+            if r >= FIRST_ENTITY_ID && self.public_at(r).is_some_and(|p| p.vehicle == Some(uid)) {
+                self.hooks.notify(
+                    subject,
+                    EntityEvent::Ride(r, uid, false, RideReason::VehicleRemoved),
+                );
+            }
+        }
+    }
+
     /// 保留转化当时的一组子代。 / Record the group of offspring from one conversion.
     pub(crate) fn record_team_conversion(&mut self, source: [u8; 16], targets: Vec<[u8; 16]>) {
         if self.track_score_removals {
@@ -3422,6 +3469,15 @@ impl EntityStore {
     /// A row leaves the table: `destroyed` for killing or discarding (`LivingEntity.remove`
     /// clears the effects first), unloading otherwise.
     fn leave(&mut self, uid: EntityUid, destroyed: bool) {
+        if self.hooks.mask & super::hooks::RIDE != 0
+            && let Some(row) = self.public_at(uid)
+        {
+            self.departing_rides(
+                super::hooks::Subject::published(row),
+                row.vehicle,
+                &row.passengers,
+            );
+        }
         self.persistent_data.remove(&uid);
         let Some(row) = self.index.remove(&uid) else {
             return;
@@ -3491,6 +3547,13 @@ impl EntityStore {
             sections,
             watched_box,
         } = departure;
+        if self.hooks.mask & super::hooks::RIDE != 0 {
+            self.departing_rides(
+                super::hooks::Subject::of(entity, entity.kind.entity_type()),
+                entity.vehicle,
+                &entity.passengers,
+            );
+        }
         self.keep_departed_events(entity);
         self.persistent_data.remove(&uid);
         self.index.remove(&uid);

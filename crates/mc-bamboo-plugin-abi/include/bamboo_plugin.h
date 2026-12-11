@@ -8,8 +8,8 @@
 extern "C" {
 #endif
 
-#define BAMBOO_ABI_MAJOR ((uint16_t)0)
-#define BAMBOO_ABI_MINOR ((uint16_t)3)
+#define BAMBOO_ABI_MAJOR ((uint16_t)1)
+#define BAMBOO_ABI_MINOR ((uint16_t)0)
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)
@@ -693,6 +693,88 @@ typedef struct BambooPluginDescriptor {
     BambooLifecycleFn on_enable;
     BambooLifecycleFn on_disable;
 } BambooPluginDescriptor;
+#define BAMBOO_HELD_SLOT_CHANGE ((uint16_t)38)
+typedef struct BambooHeldSlotChange {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t previous;
+    uint8_t proposed;
+} BambooHeldSlotChange;
+#define BAMBOO_ITEM_CONSUME ((uint16_t)39)
+typedef struct BambooItemConsume {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t hand;
+    int32_t item;
+    int32_t count;
+} BambooItemConsume;
+#define BAMBOO_INVENTORY_DRAG ((uint16_t)40)
+typedef struct BambooInventoryDrag {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t container;
+    int32_t mode;
+    int32_t item;
+    int32_t count;
+    BambooBytes slots;
+} BambooInventoryDrag;
+#define BAMBOO_CRAFT_RESULT ((uint16_t)41)
+typedef struct BambooCraftResult {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t container;
+    int32_t menu_type;
+    int32_t slot;
+    int32_t item;
+    int32_t count;
+} BambooCraftResult;
+#define BAMBOO_ENTITY_TAME ((uint16_t)42)
+typedef struct BambooEntityTame {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    BambooUuid owner_uuid;
+} BambooEntityTame;
+#define BAMBOO_ENTITY_BREED ((uint16_t)43)
+typedef struct BambooEntityBreed {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    BambooHandle parent;
+    BambooHandle partner;
+} BambooEntityBreed;
+#define BAMBOO_PROJECTILE_HIT ((uint16_t)44)
+typedef struct BambooProjectileHit {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    BambooHandle target;
+    BambooBlockPos pos;
+    int32_t face;
+} BambooProjectileHit;
+#define BAMBOO_TARGET_CHANGE ((uint16_t)45)
+typedef struct BambooTargetChange {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooEntitySubject subject;
+    BambooHandle previous;
+    BambooHandle proposed;
+} BambooTargetChange;
+#define BAMBOO_ENTITY_RIDE ((uint16_t)46)
+typedef struct BambooEntityRide {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle rider;
+    BambooHandle vehicle;
+    uint8_t mounting;
+    uint8_t can_cancel;
+    uint8_t reason;
+} BambooEntityRide;
+#define BAMBOO_RIDE_VOLUNTARY ((uint8_t)0)
+#define BAMBOO_RIDE_VEHICLE_REMOVED ((uint8_t)1)
+#define BAMBOO_RIDE_PASSENGER_REMOVED ((uint8_t)2)
+#define BAMBOO_RIDE_DIMENSION ((uint8_t)3)
+#define BAMBOO_RIDE_OTHER ((uint8_t)4)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

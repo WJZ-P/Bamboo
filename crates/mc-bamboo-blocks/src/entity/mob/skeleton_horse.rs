@@ -203,7 +203,15 @@ pub fn spawn_trap(world: &mut World, vehicle: &mut Entity, facts: TrapSpawn) {
     let first_seed = facts.rider_seeds.first().copied();
     let rider = trap_rider(world, facts.position, special, first_seed);
     let first = world.add_prepared_entity(rider);
-    if first >= 0 {
+    if first >= 0
+        && !world.level().entity_hooks().rejects_ride(
+            || crate::entity::hooks::Subject::of(vehicle, vehicle.kind.entity_type()),
+            first,
+            vehicle.id,
+            true,
+            crate::entity::hooks::RideReason::Voluntary,
+        )
+    {
         world.with_entity_mut(first, &mut |entity| entity.vehicle = Some(vehicle.id));
         crate::entity::riding::add_passenger(&mut vehicle.passengers, first, false);
     }

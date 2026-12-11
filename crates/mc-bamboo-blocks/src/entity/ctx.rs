@@ -3785,7 +3785,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             me.with_mob(|me, mob| hit.land(me, mob, world));
         }
         Command::PlayerMeleeTick(plan) => {
-            if world.level().entity_hooks().mask & (super::hooks::HURT | super::hooks::DEATH) != 0 {
+            if world.level().entity_hooks().mask
+                & (super::hooks::HURT | super::hooks::DEATH | super::hooks::TARGET)
+                != 0
+            {
                 world
                     .level()
                     .entity_hooks()
@@ -4367,7 +4370,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::villager::apply_other(world, target, op);
         }
         Command::VillagerBirth(birth) => {
-            super::mob::villager::apply_birth(world, *birth);
+            super::mob::villager::apply_birth(world, me.id, *birth);
         }
         Command::SpawnSummonedGolem(golem) => {
             super::mob::villager::apply_summoned_golem(world, *golem);
@@ -4535,7 +4538,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::MinecartPushAndPickup => super::minecart::push_and_pickup(me, world),
         Command::MinecartEject { passengers } => {
-            world.eject_passenger_ids(&passengers);
+            world.eject_passenger_ids(&passengers, super::hooks::RideReason::Other);
             world.dismount_events(&passengers, me.position, false);
         }
         Command::TickMinecartSpawner => super::minecart::tick_spawner(me, world),

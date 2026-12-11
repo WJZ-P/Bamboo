@@ -287,7 +287,9 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         .delta
         .add(me.delta.normalize().scale(power))
         .scale(f64::from(inertia));
-    let hit = find_hit(me, ctx, owner, left_owner);
+    let hit = find_hit(me, ctx, owner, left_owner).filter(|h| {
+        !super::hooks::rejects_hit(me, || (h.target.map(|(uid, _)| uid), h.block, h.location))
+    });
     rotate_towards_movement(me);
     me.position = hit.map_or_else(|| me.position.add(me.delta), |hit| hit.location);
     let triggers = me.apply_effects_along(blocks, me.old_position);

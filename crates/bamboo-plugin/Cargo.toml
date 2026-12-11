@@ -1,6 +1,6 @@
 [package]
 name = "bamboo-plugin"
-version.workspace = true
+version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"

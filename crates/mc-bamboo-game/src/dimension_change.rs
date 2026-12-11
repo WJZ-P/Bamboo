@@ -285,7 +285,11 @@ pub(crate) fn request_portal(
 /// hook and item in use are cleared without packets to the player.
 pub(crate) fn depart(region: &mut Region, id: PlayerId) {
     crate::sleep::force_wake(region, id);
-    crate::riding::remove_vehicle(region, id);
+    crate::riding::remove_vehicle_with_reason(
+        region,
+        id,
+        mc_bamboo_blocks::entity::hooks::RideReason::Dimension,
+    );
     crate::entity_sync::on_change_dimension(region, id);
     crate::entity_tracking::on_leave(region, id);
     crate::menu::on_leave(region, id);
@@ -557,7 +561,8 @@ pub(crate) fn send_entity(
     if region.entities.public_at(uid).is_none() {
         return false;
     }
-    crate::riding::entity_remove_vehicle(region, uid);
+    let reason = crate::riding::transit_reason(region.dim, to);
+    crate::riding::entity_remove_vehicle(region, uid, reason);
     let mut tree = vec![uid];
     let mut players = Vec::new();
     let mut at = 0;
@@ -573,7 +578,7 @@ pub(crate) fn send_entity(
                 if !players.iter().any(|&(other, _)| other == id) {
                     players.push((id, parent));
                 }
-                crate::riding::remove_vehicle(region, id);
+                crate::riding::remove_vehicle_with_reason(region, id, reason);
             }
         }
         at += 1;

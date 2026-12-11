@@ -707,6 +707,9 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
     });
 
     if let Some((_, target_uid, redirectable, location)) = best_entity {
+        if super::hooks::rejects_hit(me, || (Some(target_uid), None, location)) {
+            return;
+        }
         if redirectable {
             ctx.emit(Command::RedirectProjectile(target_uid), me);
         }
@@ -734,6 +737,9 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
     }
 
     if let Some(hit) = block_hit {
+        if super::hooks::rejects_hit(me, || (None, Some(hit), hit.location)) {
+            return;
+        }
         if is_border_hit {
             // `shouldBounceOnWorldBorder() == true`：`REVERSE` 折射倍率 0.2。
             me.delta = me.delta.scale(-0.2);

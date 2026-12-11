@@ -936,7 +936,9 @@ pub(super) fn interact(
                 pitch_of(first, second),
             );
         }
-        if me.random.next_int_bounded(10) == 0 {
+        if me.random.next_int_bounded(10) == 0
+            && !crate::entity::hooks::rejects_taming(me, mob, Some(req.player_uid), req.player_uuid)
+        {
             tame::tame(mob, req.player_uuid);
             mob.events.push(MobEvent::EntityEvent { event: 7 });
         } else {

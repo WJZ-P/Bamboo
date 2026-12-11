@@ -109,6 +109,11 @@ pub(crate) fn bind_borrowed_entities(
     let Some(local) = &r.plugins else { return };
     let mut mask = 0;
     for (kind, bit) in [
+        (abi::ENTITY_RIDE, hooks::RIDE),
+        (abi::TARGET_CHANGE, hooks::TARGET),
+        (abi::PROJECTILE_HIT, hooks::HIT),
+        (abi::ENTITY_TAME, hooks::TAME),
+        (abi::ENTITY_BREED, hooks::BREED),
         (abi::ENTITY_SPAWN, hooks::SPAWN),
         (abi::ENTITY_REMOVE, hooks::REMOVE),
         (abi::ENTITY_HURT, hooks::HURT),
@@ -161,6 +166,73 @@ impl BlockHooks for Bound {
             .find(|(chunks, _)| chunks.contains(&BlockPos::containing(e.position).chunk()))
             .map_or(hooks, |(_, bridge)| bridge);
         match event {
+            EntityEvent::Tame(player, uuid) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityTame {
+                    header: header::<abi::EntityTame>(),
+                    subject,
+                    player: player.map_or(0, |uid| handle(PlayerId(uid))),
+                    owner_uuid: attacker_uuid(Some(uuid)),
+                },
+            ),
+            EntityEvent::Breed(parents) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityBreed {
+                    header: header::<abi::EntityBreed>(),
+                    subject,
+                    player: 0,
+                    parent: parents.map_or(0, |(uid, _)| handle(PlayerId(uid))),
+                    partner: parents.map_or(0, |(_, uid)| handle(PlayerId(uid))),
+                },
+            ),
+            EntityEvent::ProjectileHit(target, pos, face) => hooks.dispatch(
+                owner,
+                subject,
+                abi::ProjectileHit {
+                    header: header::<abi::ProjectileHit>(),
+                    subject,
+                    player: 0,
+                    target: target.map_or(0, |id| handle(PlayerId(id))),
+                    pos: position(pos),
+                    face: face.map_or(-1, |f| f as i32),
+                },
+            ),
+            EntityEvent::Ride(rider, vehicle, mounting, reason) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityRide {
+                    header: header::<abi::EntityRide>(),
+                    player: if rider < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+                        handle(PlayerId(rider))
+                    } else {
+                        0
+                    },
+                    rider: handle(PlayerId(rider)),
+                    vehicle: handle(PlayerId(vehicle)),
+                    mounting: u8::from(mounting),
+                    can_cancel: u8::from(reason == hooks::RideReason::Voluntary),
+                    reason: match reason {
+                        hooks::RideReason::Voluntary => abi::RIDE_VOLUNTARY,
+                        hooks::RideReason::VehicleRemoved => abi::RIDE_VEHICLE_REMOVED,
+                        hooks::RideReason::PassengerRemoved => abi::RIDE_PASSENGER_REMOVED,
+                        hooks::RideReason::Dimension => abi::RIDE_DIMENSION,
+                        hooks::RideReason::Other => abi::RIDE_OTHER,
+                    },
+                },
+            ),
+            EntityEvent::Target(previous, proposed) => hooks.dispatch(
+                owner,
+                subject,
+                abi::TargetChange {
+                    header: header::<abi::TargetChange>(),
+                    player: 0,
+                    subject,
+                    previous: previous.map_or(0, |uid| handle(PlayerId(uid))),
+                    proposed: proposed.map_or(0, |uid| handle(PlayerId(uid))),
+                },
+            ),
             EntityEvent::Spawn(reason) => hooks.dispatch(
                 owner,
                 subject,
@@ -169,10 +241,14 @@ impl BlockHooks for Bound {
                     player: 0,
                     subject,
                     reason: match reason {
-                        hooks::SpawnReason::Other => abi::SPAWN_OTHER,
+                        hooks::SpawnReason::HatchedEgg | hooks::SpawnReason::Other => {
+                            abi::SPAWN_OTHER
+                        }
                         hooks::SpawnReason::Natural => abi::SPAWN_NATURAL,
                         hooks::SpawnReason::Spawner => abi::SPAWN_SPAWNER,
-                        hooks::SpawnReason::Breeding => abi::SPAWN_BREEDING,
+                        hooks::SpawnReason::Offspring(_, _) | hooks::SpawnReason::Breeding => {
+                            abi::SPAWN_BREEDING
+                        }
                         hooks::SpawnReason::SpawnEgg => abi::SPAWN_SPAWN_EGG,
                         hooks::SpawnReason::Conversion => abi::SPAWN_CONVERSION,
                         hooks::SpawnReason::Summon => abi::SPAWN_SUMMON,

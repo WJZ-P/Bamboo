@@ -1,9 +1,9 @@
 macro_rules! records {
     () => {
         number!(/// ABI 主版本 / ABI major version.
-            ABI_MAJOR: u16 = 0);
-        number!(/// 实验期要求完全相同的小版本 / Exact-match experimental minor version.
-            ABI_MINOR: u16 = 3);
+            ABI_MAJOR: u16 = 1);
+        number!(/// 所需的最低宿主小版本 / Minimum host minor version.
+            ABI_MINOR: u16 = 0);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
@@ -1287,6 +1287,161 @@ macro_rules! records {
                 /// 最后一次存盘前 / Before the final save.
                 on_disable: Option<LifecycleFn>,
             });
+        number!(/// 切换手持格 / HeldSlotChange.
+            HELD_SLOT_CHANGE: u16 = 38);
+        record!(/// 切换手持格 / HeldSlotChange.
+            HeldSlotChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 原快捷格 / Previous hotbar slot.
+                previous: u8,
+                /// 新快捷格 / Requested hotbar slot.
+                proposed: u8,
+            });
+        number!(/// 完成消耗 / ItemConsume.
+            ITEM_CONSUME: u16 = 39);
+        record!(/// 完成消耗 / ItemConsume.
+            ItemConsume {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 使用的手 / Hand.
+                hand: u8,
+                /// 物品编号 / Item ID.
+                item: i32,
+                /// 使用前数量 / Stack count before use.
+                count: i32,
+            });
+        number!(/// 拖拽物品 / InventoryDrag.
+            INVENTORY_DRAG: u16 = 40);
+        record!(/// 拖拽物品 / InventoryDrag.
+            InventoryDrag {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 菜单编号 / Container ID.
+                container: i32,
+                /// 拖拽分配方式 / Distribution mode.
+                mode: i32,
+                /// 光标物品 / Cursor item.
+                item: i32,
+                /// 光标数量 / Cursor count.
+                count: i32,
+                /// 登记顺序的菜单格号，每格两个小端字节 / Little-endian u16 slots in selection order.
+                slots: Bytes,
+            });
+        number!(/// 取合成结果 / CraftResult.
+            CRAFT_RESULT: u16 = 41);
+        record!(/// 取合成结果 / CraftResult.
+            CraftResult {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 菜单编号 / Container ID.
+                container: i32,
+                /// 菜单注册号 / Menu type.
+                menu_type: i32,
+                /// 结果格号 / Result slot.
+                slot: i32,
+                /// 产物编号 / Result item.
+                item: i32,
+                /// 产物数量 / Result count.
+                count: i32,
+            });
+        number!(/// 驯服成功前 / EntityTame.
+            ENTITY_TAME: u16 = 42);
+        record!(/// 驯服成功前 / EntityTame.
+            EntityTame {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 待驯服的生物 / Animal.
+                subject: EntitySubject,
+                /// 拟定主人 / Proposed owner.
+                owner_uuid: Uuid,
+            });
+        number!(/// 幼体出生前 / EntityBreed.
+            ENTITY_BREED: u16 = 43);
+        record!(/// 幼体出生前 / EntityBreed.
+            EntityBreed {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 待加入的幼体 / Offspring.
+                subject: EntitySubject,
+                /// 亲本或零 / First parent or zero.
+                parent: Handle,
+                /// 另一亲本或零 / Second parent or zero.
+                partner: Handle,
+            });
+        number!(/// 弹射物命中 / ProjectileHit.
+            PROJECTILE_HIT: u16 = 44);
+        record!(/// 弹射物命中 / ProjectileHit.
+            ProjectileHit {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 弹射物 / Projectile.
+                subject: EntitySubject,
+                /// 命中实体，方块命中为零 / Hit entity or zero for blocks.
+                target: Handle,
+                /// 命中的格或实体交点所在格 / Hit block or cell of entity contact.
+                pos: BlockPos,
+                /// 方块面，实体为负一 / Face or minus one for entity hits.
+                face: i32,
+            });
+        number!(/// 攻击目标变化 / TargetChange.
+            TARGET_CHANGE: u16 = 45);
+        record!(/// 攻击目标变化 / TargetChange.
+            TargetChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 选定目标的生物 / Attacking mob.
+                subject: EntitySubject,
+                /// 原目标或零 / Previous target or zero.
+                previous: Handle,
+                /// 拟定目标或零 / Proposed target or zero.
+                proposed: Handle,
+            });
+        number!(/// 骑乘关系变化 / EntityRide.
+            ENTITY_RIDE: u16 = 46);
+        record!(/// 骑乘关系变化 / EntityRide.
+            EntityRide {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家句柄，可为零 / Player or zero.
+                player: Handle,
+                /// 乘客 / Passenger.
+                rider: Handle,
+                /// 载具 / Vehicle.
+                vehicle: Handle,
+                /// 上车为一 / One for mounting.
+                mounting: u8,
+                /// 可取消为一 / One when cancellable.
+                can_cancel: u8,
+                /// 原因 / Cause.
+                reason: u8,
+            });
+        number!(/// 主动 / Voluntary.
+            RIDE_VOLUNTARY: u8 = 0);
+        number!(/// 载具移除 / Vehicle removed.
+            RIDE_VEHICLE_REMOVED: u8 = 1);
+        number!(/// 乘客移除 / Passenger removed.
+            RIDE_PASSENGER_REMOVED: u8 = 2);
+        number!(/// 换维度 / Dimension change.
+            RIDE_DIMENSION: u8 = 3);
+        number!(/// 其它强制解绑 / Other forced change.
+            RIDE_OTHER: u8 = 4);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

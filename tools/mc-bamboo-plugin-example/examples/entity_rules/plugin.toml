@@ -1,5 +1,5 @@
 id = "entity_rules"
 name = "Entity Rules"
-version = "0.2.0"
-abi = 0
+version = "1.0.0"
+abi = 1
 description = "Block phantom spawns, count kills per island and reward the killer"

@@ -438,7 +438,16 @@ pub fn prepare_summon(
         let fresh = attached && identities.insert(entity.uuid);
         if let Some(parent) = parent {
             let (vehicle, present) = &mut built[parent];
-            if fresh && *present {
+            if fresh
+                && *present
+                && !world.level().entity_hooks().rejects_ride(
+                    || crate::entity::hooks::Subject::of(&entity, entity.kind.entity_type()),
+                    entity.id,
+                    vehicle.id,
+                    true,
+                    crate::entity::hooks::RideReason::Voluntary,
+                )
+            {
                 vehicle.passengers.push(entity.id);
                 entity.vehicle = Some(vehicle.id);
             }

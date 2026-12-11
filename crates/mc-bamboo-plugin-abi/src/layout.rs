@@ -118,3 +118,21 @@ record_layout!(WeatherChange; header: EventHeader, dimension: Handle, previous: 
 record_layout!(TimeJump; header: EventHeader, dimension: Handle, previous: i64, time: i64);
 record_layout!(WorldSave; header: EventHeader, game_tick: i64, reason: u8, flush: u8);
 record_layout!(DatapackReload; header: EventHeader, previous: u64, generation: u64);
+
+record_layout!(HeldSlotChange; header: EventHeader, player: Handle, previous: u8, proposed: u8);
+
+record_layout!(ItemConsume; header: EventHeader, player: Handle, hand: u8, item: i32, count: i32);
+
+record_layout!(InventoryDrag; header: EventHeader, player: Handle, container: i32, mode: i32, item: i32, count: i32, slots: Bytes);
+
+record_layout!(CraftResult; header: EventHeader, player: Handle, container: i32, menu_type: i32, slot: i32, item: i32, count: i32);
+
+record_layout!(EntityTame; header: EventHeader, player: Handle, subject: EntitySubject, owner_uuid: Uuid);
+
+record_layout!(EntityBreed; header: EventHeader, player: Handle, subject: EntitySubject, parent: Handle, partner: Handle);
+
+record_layout!(ProjectileHit; header: EventHeader, player: Handle, subject: EntitySubject, target: Handle, pos: BlockPos, face: i32);
+
+record_layout!(TargetChange; header: EventHeader, player: Handle, subject: EntitySubject, previous: Handle, proposed: Handle);
+
+record_layout!(EntityRide; header: EventHeader, player: Handle, rider: Handle, vehicle: Handle, mounting: u8, can_cancel: u8, reason: u8);

@@ -518,7 +518,7 @@ pub struct Birth {
 /// `new Villager` with the type, profession none and finalized; `setAge(-24000)` (crossing
 /// the age boundary rebuilds the brain); `snapTo`; added to the world; child entity event
 /// 12; `HOME` set to the claimed bed.
-pub(crate) fn apply_birth(world: &mut World, birth: Birth) {
+pub(crate) fn apply_birth(world: &mut World, parent: EntityUid, birth: Birth) {
     world.with_entity_mut(birth.partner, &mut |entity| {
         entity.with_mob(|me, mob| super::living::set_age(me, mob, 6000));
     });
@@ -558,7 +558,10 @@ pub(crate) fn apply_birth(world: &mut World, birth: Birth) {
             );
         }
     });
-    if world.add_prepared_entity_with_reason(child, crate::entity::hooks::SpawnReason::Breeding) < 0
+    if world.add_prepared_entity_with_reason(
+        child,
+        crate::entity::hooks::SpawnReason::Offspring(parent, birth.partner),
+    ) < 0
     {
         world.poi_release(birth.bed);
     }

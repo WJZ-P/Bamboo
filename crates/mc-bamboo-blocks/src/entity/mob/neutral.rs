@@ -212,7 +212,7 @@ pub(crate) fn finish_read(me: &mut Entity, mob: &mut Mob) {
     };
     let found = read.resolved.map(|target| target.uid);
     super::zombified_piglin::before_set_target(me, mob, mob.target.is_some(), found);
-    super::enderman::set_target(me, mob, found);
+    super::enderman::install_target(me, mob, found);
     mob.target = read
         .resolved
         .filter(|target| target.attackable)
@@ -299,7 +299,7 @@ pub(super) fn stop_being_angry(mob: &mut Mob) {
     mob.last_hurt_by_mob = None;
     mob.last_hurt_by_mob_ref = None;
     mob.anger.target = None;
-    mob.target = None;
+    mob.set_attack_target(None);
     mob.anger.end_time = NO_ANGER_END_TIME;
 }
 

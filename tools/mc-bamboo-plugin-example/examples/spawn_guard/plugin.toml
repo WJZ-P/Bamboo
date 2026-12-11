@@ -1,5 +1,5 @@
 id = "spawn_guard"
 name = "Spawn Guard"
-version = "0.2.0"
-abi = 0
+version = "1.0.0"
+abi = 1
 description = "Protect spawn interactions, announce deaths and return players to spawn"

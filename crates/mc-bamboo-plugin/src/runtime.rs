@@ -470,6 +470,15 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "TimeJump",
     "WorldSave",
     "DatapackReload",
+    "HeldSlotChange",
+    "ItemConsume",
+    "InventoryDrag",
+    "CraftResult",
+    "EntityTame",
+    "EntityBreed",
+    "ProjectileHit",
+    "TargetChange",
+    "EntityRide",
     "command",
     "suggestion",
     "task",
@@ -564,7 +573,16 @@ impl HookTable {
             if status == Status::INVALID && active(|s| s.is_some_and(|s| s.depth >= 8)) {
                 return status;
             }
-            if status == Status::OK && abi::cancellable(kind) && listener.priority != abi::MONITOR {
+            if kind == abi::ENTITY_RIDE
+                && !event.can_cancel()
+                && copy.header().flags & abi::CANCELLED != 0
+            {
+                tracing::debug!(
+                    plugin = listener.plugin,
+                    "ignored cancellation of forced dismount"
+                );
+            }
+            if status == Status::OK && event.can_cancel() && listener.priority != abi::MONITOR {
                 flags = copy.header().flags & abi::CANCELLED;
             }
         }
@@ -696,10 +714,24 @@ impl HookTable {
 mod sealed {
     pub trait Sealed {}
 }
+impl sealed::Sealed for abi::EntityRide {}
+impl Event for abi::EntityRide {
+    const KIND: u16 = abi::ENTITY_RIDE;
+    fn header(&mut self) -> &mut abi::EventHeader {
+        &mut self.header
+    }
+    fn can_cancel(&self) -> bool {
+        self.can_cancel != 0
+    }
+}
 /// 可分发的 ABI 记录。 / Dispatchable ABI records.
 pub trait Event: sealed::Sealed + Copy {
     /// 契约种类 / Contract kind.
     const KIND: u16;
+    /// 此次事件是否接受否决。 / Whether this transition accepts a veto.
+    fn can_cancel(&self) -> bool {
+        abi::cancellable(Self::KIND)
+    }
     /// 共同前缀 / Common header.
     fn header(&mut self) -> &mut abi::EventHeader;
 }
@@ -741,6 +773,15 @@ ChunkReclaimed:CHUNK_RECLAIMED,
 WeatherChange:WEATHER_CHANGE,
 TimeJump:TIME_JUMP,
 WorldSave:WORLD_SAVE,
+HeldSlotChange:HELD_SLOT_CHANGE,
+ItemConsume:ITEM_CONSUME,
+InventoryDrag:INVENTORY_DRAG,
+CraftResult:CRAFT_RESULT,
+EntityTame:ENTITY_TAME,
+EntityBreed:ENTITY_BREED,
+ProjectileHit:PROJECTILE_HIT,
+TargetChange:TARGET_CHANGE,
+
 DatapackReload:DATAPACK_RELOAD);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {

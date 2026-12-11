@@ -1284,7 +1284,11 @@ impl Entity {
         );
         let result = match &mut kind {
             EntityKind::Boat(boat) => Some(f(self, boat.as_mut())),
-            EntityKind::Mob(mob) => Some(f(self, mob.as_mut())),
+            EntityKind::Mob(mob) => {
+                let _actor = hooks::active(hooks::TARGET)
+                    .then(|| hooks::bind_actor(self, mob.mob_type.entity_type()));
+                Some(f(self, mob.as_mut()))
+            }
             _ => None,
         };
         self.kind = kind;

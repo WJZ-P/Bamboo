@@ -5,7 +5,7 @@
 
 ## 契约与生命周期
 
-当前 ABI 为 0.3，实验期要求主、小版本都匹配。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前 ABI 为 1.0。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。冻结契约见 [1.0 快照](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)，更新当前头文件时会单独核对快照前缀。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 | 回调 | 可用操作 |
 | --- | --- |
@@ -38,6 +38,10 @@
 | `ContainerClose` | 玩家岛关闭菜单时只读通知，包括关闭自己的物品栏。官方 `handleContainerClose` 无条件关闭，关闭继续归还光标和输入格。 |
 | `ItemDrop` | 玩家岛收到手持丢弃、创造拖出、菜单丢出或收纳袋倒出的实际物品和数量。取消保留物品；同一次点击产生多堆时，任何一次拒绝都阻止整次点击。 |
 | `ItemPickup` | 玩家岛拾取地面物品或可回收的箭之前通知，提供实体编号、物品和尝试拾取的数量。取消保留地上实体和背包。 |
+| 38 · `HeldSlotChange` | 直接切槽或选取方块、实体物品时报告旧、新快捷格（0–8）。取消后回传原手持格，保留背包和正在进行的使用动作。 |
+| 39 · `ItemConsume` | 吃喝即将结算时报告手、物品 ID 和使用前数量。零时长物品在入站期间触发，定时使用在玩家岛刻结束倒计时后触发。取消后同步背包，保留食物值、效果和原物品。 |
+| 40 · `InventoryDrag` | 合法 quickcraft 结束时分发一次，提供菜单、分配方式、光标物品和数量。SDK 第二个参数按选格顺序存放去重的槽号，每两字节为一个小端 u16。取消会结束拖拽并重新同步菜单。 |
+| 41 · `CraftResult` | 在玩家 2×2、工作台、切石机、锻造台、织布机、砂轮、铁砧和制图台取出产物时报告菜单编号、菜单类型、槽号、物品和数量。一次 shift 点击可取多份，拒绝任一份都保留点击前的材料、光标、产物和经验，并回传纠正包。 |
 
 上述回调都跟随玩家所属的岛。常规混合入站由岛线程处理，制图或合成需要权威地图数据时由主控借岛处理，强制关闭跟随负责迁移、重生或离线的线程。拾取由玩家岛的刻线程处理。铁砧和附魔的经验被拒时，整个操作保留原物品、等级和菜单状态。
 
@@ -60,10 +64,22 @@
 | 29 | `EntityHurt` | 持岛线程在伤害结算前调用，包括实体自己一刻内的伤害 | 返回原伤害拒绝结果，后续按未命中处理 |
 | 30 | `EntityDeath` | 持岛线程确认活体死亡时调用 | 只读 |
 | 31 | `PlayerAttackEntity` | 玩家的岛在接收入站攻击或处理武器刻时调用 | 中止对该目标的攻击 |
+| 42 | `EntityTame` | 玩家岛的喂食互动、实体岛的马科 AI 刻。驯服抽签成功、写入主人前分发 | 沿用抽签失败的行为 |
+| 43 | `EntityBreed` | 幼体即将入表时在所属岛分发，给出幼体和双亲句柄。龟蛋、蛙卵、嗅探兽蛋及投掷鸡蛋孵化时双亲为零 | 拒绝幼体加入，保留已经结算的亲本冷却和蛋的孵化状态 |
+| 44 | `ProjectileHit` | 弹射物所在岛在确定碰撞目标后、处理命中前分发。实体命中时给出目标句柄、面为 -1，方块命中时给出格和面 | 跳过本次伤害、方块反应、附着、偏转和命中引发的爆炸或消失。箭继续检查同批剩余候选，独立的移动碰撞和寿命逻辑照常执行 |
+| 45 | `TargetChange` | 拥有生物的岛在普通目标选择器、脑的攻击目标记忆和末影龙扫射目标写入前分发。给出主体、原目标、拟定目标，零表示无目标 | 保留原目标 |
+| 46 | `EntityRide` | 玩家请求在玩家岛，生物 AI、载具接客和离场在实体岛。给出乘客、载具、上车标志、`RIDE_*` 原因及 `can_cancel` | 主动上、下车可拒绝，两端关系保留。乘客或载具移除（含死亡）、维度移交及其它强制操作只读 |
 
-齐步模式由主控持岛，混合模式由本岛执行线程持岛。受伤、死亡、移除或生成的监听使本岛整个实体阶段等价于内部实体线程数 0。岛内依精确驱动的实体 UID 遍历顺序结算，一次攻击的连带事件在发生时同步分发。即使监听器什么都不做，世界随机源、后续方块随机刻和存档也随精确配置。岛间仍可并行。只需观察玩家攻击时登记 31 即可保留配置的实体并行度。
+共享载具上一名玩家离服时只摘下这一名乘客。随车跨维度的玩家在源岛解绑、到达后重新挂接，两步都用 `RIDE_DIMENSION`。矛击落骑手和拴绳转换引起的强制下车用 `RIDE_OTHER`。恢复存档及同维度整树迁岛保留原有关系。在途实体行记录到达时要恢复的关系，清理未交付的记录不会触发骑乘回调。`set_cancelled` 对只读事件返回 `INVALID`。原生监听器改写强制事件的取消位时，宿主忽略它并记 debug 日志。
 
-所有载荷中 `subject` 提供带维度的位置、类型注册号、句柄和 UUID。伤害和死亡还提供伤害类型、攻击者句柄、攻击者 UUID。来源是玩家时 `player` 为该玩家的句柄，插件可以用 `attacker_uuid` 排入 `run_on_player`。生成原因由 `SPAWN_*` 常量表示，区分自然、刷怪笼、繁殖、刷怪蛋、转换、召唤、命令、掉落或经验、投射物和其它。移除原因由 `REMOVE_*` 常量表示，区分死亡、自然消失、收进桶、合并、转换、命令和其它。读档、卸载、临时借出行、岛和维度间的移交属于既有实体的转移。
+| 已登记的监听 | 本岛的实体阶段 |
+| --- | --- |
+| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
+| 仅登记其余事件，含玩家攻击 31、手持格 38、消耗 39、拖拽 40、合成 41 | 保留配置的实体并行度 |
+
+齐步模式由主控持岛，混合模式由本岛执行线程持岛。回退时依精确驱动的实体 UID 遍历顺序结算，一次攻击的连带事件在发生时同步分发。即使监听器什么都不做，世界随机源、后续方块随机刻和存档也随精确配置。岛间仍可并行。
+
+带有 `subject` 的载荷提供带维度的位置、类型注册号、句柄和 UUID。伤害和死亡还提供伤害类型、攻击者句柄、攻击者 UUID。来源是玩家时 `player` 为该玩家的句柄，插件可以用 `attacker_uuid` 排入 `run_on_player`。生成原因由 `SPAWN_*` 常量表示，区分自然、刷怪笼、繁殖、刷怪蛋、转换、召唤、命令、掉落或经验、投射物和其它。移除原因由 `REMOVE_*` 常量表示，区分死亡、自然消失、收进桶、合并、转换、命令和其它。读档、卸载、临时借出行、岛和维度间的移交属于既有实体的转移。
 
 ### 玩家状态事件
 
@@ -92,7 +108,8 @@
 | `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。
@@ -226,6 +243,8 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 `tools/mc-bamboo-plugin-example/examples/spawn_guard` 包含第二个示例和清单。用 `cargo build --release -p mc-bamboo-plugin-example --example spawn_guard` 编译，将示例库和清单按本页开头的目录结构安装。示例保护主世界 X/Z 从 0 到 15、Y 从 -64 到 128 的闭区间。拒绝交互时提示玩家，玩家死亡时广播。`/spawn` 在传送实际到达 (8.5, 64, 8.5) 后提示玩家。
 
 示例 `warp` 演示 `/warp set <名字>`、`/warp go <名字>` 和插件自定义名字补全。它为主世界区块 (32, 0) 挂加载票，记录存盘通知，并在独占任务里统计一次全服。可用 `cargo build --release -p mc-bamboo-plugin-example --example warp` 编译，再按本页开头的布局安装。
+
+`activity` 示例在 MONITOR 优先级观察 38–46 号事件，记录物品、实体句柄、骑乘原因和最终取消状态。用 `cargo build --release -p mc-bamboo-plugin-example --example activity` 编译，清单在 `examples/activity/plugin.toml`。
 
 ## 行为对照
 

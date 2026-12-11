@@ -2079,7 +2079,10 @@ pub(crate) fn on_click_with_maps(
     id: PlayerId,
     packet: ClickPacket,
 ) {
-    if region.hook_mask & (1 << mc_bamboo_plugin::abi::INVENTORY_CLICK) != 0
+    if region.hook_mask
+        & ((1 << mc_bamboo_plugin::abi::INVENTORY_CLICK)
+            | (1 << mc_bamboo_plugin::abi::INVENTORY_DRAG))
+        != 0
         && refuse_click(region, id, &packet)
     {
         return;
@@ -2117,8 +2120,18 @@ fn refuse_click(region: &mut Region, id: PlayerId, packet: &ClickPacket) -> bool
     {
         return false;
     }
-    if !crate::plugin::inventory_click(region, id, packet) {
+    let refused = region.hook_mask & (1 << mc_bamboo_plugin::abi::INVENTORY_CLICK) != 0
+        && crate::plugin::inventory_click(region, id, packet);
+    let drag_end = packet.input == ContainerInput::QuickCraft && packet.button & 3 == 2;
+    if !refused
+        && !(drag_end
+            && region.hook_mask & (1 << mc_bamboo_plugin::abi::INVENTORY_DRAG) != 0
+            && station::refuse_drag(region, id, packet.container_id))
+    {
         return false;
+    }
+    if drag_end {
+        station::reset_drag(region, id);
     }
     if let Some(mut menu) = region.menus.remove(&id) {
         if let Some(s) = &mut menu.station {

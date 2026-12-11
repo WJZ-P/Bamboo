@@ -3614,7 +3614,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             ..
         } if mob.mob_type == super::MobType::Pillager => {
             if mob.target.is_none() {
-                mob.target = *found;
+                mob.set_attack_target(*found);
             }
             if !*must_see {
                 return combat_target(me, mob, ctx)
@@ -3694,7 +3694,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             // `PandaHurtByTargetGoal.canContinueToUse`: stop after eating bamboo or biting.
             if mob.mob_type == super::MobType::Panda && (mob.panda.got_bamboo || mob.panda.did_bite)
             {
-                mob.target = None;
+                mob.set_attack_target(None);
                 return false;
             }
             // `TargetGoal.canContinueToUse`：`getTarget()` 把打不了的目标（死了、创造、
@@ -4024,7 +4024,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             // `PolarBearHurtByTargetGoal.start`: a cub alerts the adults and stops at once.
             if mob.mob_type == super::MobType::PolarBear && mob.is_baby() {
                 super::polar_bear::alert_adults(me, mob, ctx);
-                mob.target = None;
+                mob.set_attack_target(None);
             }
             // `PandaHurtByTargetGoal` 带 `setAlertOthers()`，只叫好斗的熊猫。
             // `PandaHurtByTargetGoal` sets `setAlertOthers()`, calling aggressive pandas.
@@ -4236,7 +4236,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             // `GuardianAttackGoal.stop`：清元数据、清目标、`randomStrollGoal.trigger()`。
             // `GuardianAttackGoal.stop`: clear metadata and target, trigger the stroll.
             mob.guardian.attack_target = 0;
-            mob.target = None;
+            mob.set_attack_target(None);
             mob.guardian.stroll_triggered = true;
         }
         // `MoveTowardsRestrictionGoal` 不覆写 `stop`。
@@ -4788,7 +4788,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             mob.look.set_look_at(eye.x, eye.y, eye.z, 90.0, 90.0);
             let uid = target.uid;
             if !super::guardian::laser_line_of_sight(me, mob, ctx.blocks(), uid, eye) {
-                mob.target = None;
+                mob.set_attack_target(None);
                 return;
             }
             mob.guardian.attack_time += 1;
@@ -4839,7 +4839,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
                 // 第二次伤害：`Mob.doHurtTarget`，用近战攻击力。
                 // Second hit: `Mob.doHurtTarget`, using the melee attack damage.
                 living::do_hurt_target(me, mob, ctx, uid);
-                mob.target = None;
+                mob.set_attack_target(None);
             }
         }
         Goal::RandomLookAround {

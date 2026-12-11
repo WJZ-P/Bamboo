@@ -419,3 +419,7 @@ impl World {
 #[cfg(test)]
 #[path = "plugin/phase3_tests.rs"]
 mod phase3_tests;
+
+#[cfg(test)]
+#[path = "plugin/entity_action_tests.rs"]
+mod entity_action_tests;

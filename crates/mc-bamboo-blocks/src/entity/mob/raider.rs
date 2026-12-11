@@ -1241,7 +1241,9 @@ pub(crate) fn apply_shout(
     for &other in others {
         world.with_entity_mut(other, &mut |entity| {
             if let Some(mob) = entity.kind.mob_mut() {
-                mob.target = Some(target);
+                if !mob.set_attack_target(Some(target)) {
+                    return;
+                }
                 if aggressive {
                     mob.aggressive = true;
                 }

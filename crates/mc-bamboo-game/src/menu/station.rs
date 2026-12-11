@@ -515,6 +515,7 @@ pub(crate) struct Station {
     /// Stacks this click threw out of the menu, in throw order. A real world spawns
     /// one item entity per stack after the click.
     thrown: Vec<ItemStack>,
+    result_takes: Option<Vec<mc_bamboo_plugin::abi::CraftResult>>,
     /// 切石机上次看到的输入物品。只比物品种类，不比数量。
     ///
     /// Last stonecutter input item. Compared by item id, not count.
@@ -677,6 +678,7 @@ impl Station {
             selected: 0,
             bundle_sounds: Vec::new(),
             thrown: Vec::new(),
+            result_takes: None,
             stone_input: ItemStack::empty(),
             recipes: RecipeSource::default(),
             slot_recipes: RecipeSource::default(),
@@ -1554,7 +1556,8 @@ impl Station {
         } else {
             stack.clone()
         };
-        self.on_take(index, &mut taken);
+        self.record_result(index, &clicked);
+        self.apply_take(index, &mut taken);
         if self.drops_remainder(index) {
             self.discard(stack);
         }
@@ -1958,7 +1961,51 @@ impl Station {
         }
     }
 
+    fn record_result(&mut self, index: usize, stack: &ItemStack) {
+        if self.result_takes.is_none() {
+            return;
+        }
+        if matches!(
+            self.role(index),
+            Role::CraftResult
+                | Role::StoneResult
+                | Role::SmithResult
+                | Role::LoomResult
+                | Role::CartoResult
+                | Role::AnvilResult
+                | Role::GrindResult
+        ) && let Some(takes) = &mut self.result_takes
+        {
+            takes.push(mc_bamboo_plugin::abi::CraftResult {
+                container: self.container_id,
+                menu_type: self.kind.menu_type(),
+                slot: index as i32,
+                item: stack.item,
+                count: stack.count,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn refuse_results(
+        &mut self,
+        local: &mut Option<Box<crate::plugin::IslandPlugins>>,
+        now: i64,
+        player: &Player,
+    ) -> bool {
+        self.result_takes.take().is_some_and(|takes| {
+            takes
+                .into_iter()
+                .any(|e| crate::plugin::craft_result(local, now, player, e))
+        })
+    }
+
     fn on_take(&mut self, index: usize, taken: &mut ItemStack) {
+        self.record_result(index, taken);
+        self.apply_take(index, taken);
+    }
+
+    fn apply_take(&mut self, index: usize, taken: &mut ItemStack) {
         self.take_stats(index, taken);
         match self.role(index) {
             Role::CraftResult => self.take_craft_result(taken),
@@ -3608,7 +3655,8 @@ fn checked_station_click(
     packet: &ClickPacket,
 ) -> bool {
     let watches_drops = region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0;
-    if !watches_drops && station.kind != Kind::Anvil {
+    let watches_results = region.hook_mask & (1 << mc_bamboo_plugin::abi::CRAFT_RESULT) != 0;
+    if !watches_results && !watches_drops && station.kind != Kind::Anvil {
         station.click(
             i32::from(packet.slot),
             i32::from(packet.button),
@@ -3618,6 +3666,7 @@ fn checked_station_click(
     }
     // 槽位、菜单随机源和地图改动一起提交。 / Commit slots, menu randomness and map changes together.
     let mut proposed = station.clone();
+    proposed.result_takes = watches_results.then(Vec::new);
     proposed.click(
         i32::from(packet.slot),
         i32::from(packet.button),
@@ -3626,6 +3675,9 @@ fn checked_station_click(
     let Some(player) = region.players.get(&id) else {
         return true;
     };
+    if proposed.refuse_results(&mut region.plugins, region.global.time.0, player) {
+        return true;
+    }
     if watches_drops
         && proposed.thrown.iter().any(|s| {
             crate::plugin::drop_stack(
@@ -3686,7 +3738,8 @@ fn apply_click(
     }
     let before = station.state_id;
     let checked = region.hook_mask
-        & ((1 << mc_bamboo_plugin::abi::ITEM_DROP)
+        & ((1 << mc_bamboo_plugin::abi::CRAFT_RESULT)
+            | (1 << mc_bamboo_plugin::abi::ITEM_DROP)
             | (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE))
         != 0;
     let refused = if checked {
@@ -3908,6 +3961,68 @@ pub(crate) fn set_crafting_input(
     true
 }
 
+pub(super) fn refuse_drag(region: &mut Region, id: PlayerId, container: i32) -> bool {
+    let Some(p) = region.players.get(&id) else {
+        return false;
+    };
+    let (status, mode, carried, slots) = match region.menus.get(&id) {
+        Some(menu) if menu.container_id == container => match &menu.station {
+            Some(s) => (
+                s.quickcraft_status,
+                s.quickcraft_type,
+                &s.carried,
+                &s.quickcraft_slots,
+            ),
+            None => (
+                menu.quickcraft_status,
+                menu.quickcraft_type,
+                &menu.carried,
+                &menu.quickcraft_slots,
+            ),
+        },
+        None if container == 0 => {
+            let c = &p.inventory_cursor;
+            (
+                c.quickcraft_status,
+                c.quickcraft_type,
+                &c.carried,
+                &c.quickcraft_slots,
+            )
+        }
+        _ => return false,
+    };
+    if status != 1 || carried.is_empty() || slots.is_empty() {
+        return false;
+    }
+    let slots: Vec<_> = slots
+        .iter()
+        .flat_map(|slot| (*slot as u16).to_le_bytes())
+        .collect();
+    crate::plugin::inventory_drag(
+        &mut region.plugins,
+        region.global.time.0,
+        p,
+        container,
+        mode,
+        carried,
+        &slots,
+    )
+}
+
+pub(super) fn reset_drag(region: &mut Region, id: PlayerId) {
+    if let Some(menu) = region.menus.get_mut(&id) {
+        if let Some(station) = &mut menu.station {
+            station.reset_quick_craft()
+        } else {
+            menu.quickcraft_status = 0;
+            menu.quickcraft_slots.clear();
+        }
+    } else if let Some(p) = region.players.get_mut(&id) {
+        p.inventory_cursor.quickcraft_status = 0;
+        p.inventory_cursor.quickcraft_slots.clear();
+    }
+}
+
 pub(super) fn resend(region: &mut Region, id: PlayerId, station: &mut Station) {
     station.send_all();
     let packets = std::mem::take(&mut station.packets);
@@ -3949,11 +4064,17 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
             return;
         }
         let before = station.state_id;
+        station.result_takes =
+            (region.hook_mask & (1 << mc_bamboo_plugin::abi::CRAFT_RESULT) != 0).then(Vec::new);
         station.click(
             i32::from(packet.slot),
             i32::from(packet.button),
             packet.input,
         );
+        if station.refuse_results(&mut region.plugins, region.global.time.0, player) {
+            resend_inventory(region, id);
+            return;
+        }
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0
             && station.thrown.iter().any(|s| {
                 crate::plugin::drop_stack(

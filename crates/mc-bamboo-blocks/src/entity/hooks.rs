@@ -18,6 +18,10 @@ pub enum SpawnReason {
     Spawner,
     /// 繁殖 / Breeding.
     Breeding,
+    /// 有双亲的繁殖 / Breeding with known parents.
+    Offspring(EntityUid, EntityUid),
+    /// 投掷鸡蛋孵化 / Hatching a thrown egg.
+    HatchedEgg,
     /// 刷怪蛋 / Spawn egg.
     SpawnEgg,
     /// 转换 / Conversion.
@@ -84,6 +88,21 @@ impl Subject {
         }
     }
 }
+/// 骑乘关系变化来源。 / Cause of a riding transition.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RideReason {
+    /// 主动 / Voluntary.
+    Voluntary,
+    /// 载具移除 / Vehicle removed.
+    VehicleRemoved,
+    /// 乘客移除 / Passenger removed.
+    PassengerRemoved,
+    /// 换维度 / Dimension change.
+    Dimension,
+    /// 其它强制解绑 / Other forced change.
+    Other,
+}
+
 /// 串行实体事件。 / Entity event on the owning thread.
 pub enum EntityEvent<'a> {
     /// 加入之前 / Before admission.
@@ -92,6 +111,20 @@ pub enum EntityEvent<'a> {
     Remove(RemoveReason),
     /// 结算伤害之前 / Before settling damage.
     Hurt(&'a DamageSource, f32),
+    /// 驯服成功前 / Before assigning ownership.
+    Tame(Option<EntityUid>, [u8; 16]),
+    /// 准备好的幼体入表前 / Before admitting offspring.
+    Breed(Option<(EntityUid, EntityUid)>),
+    /// 射线命中 / Ray contact.
+    ProjectileHit(
+        Option<EntityUid>,
+        mc_bamboo_core::BlockPos,
+        Option<mc_bamboo_core::Direction>,
+    ),
+    /// 乘客、载具、上下车和来源 / Rider, vehicle, mounting and cause.
+    Ride(EntityUid, EntityUid, bool, RideReason),
+    /// 切换攻击目标 / Attack target transition.
+    Target(Option<EntityUid>, Option<EntityUid>),
     /// 确认死亡 / Confirmed death.
     Death(&'a DamageSource),
 }
@@ -103,8 +136,8 @@ pub trait BlockHooks: Send + Sync {
 /// 登记的事件位和所属岛回调。 / Frozen subscriptions and owner.
 #[derive(Clone, Default)]
 pub struct EntityHooks {
-    /// 生成、离场、伤害和死亡的监听位。 / Admission, departure, hurt and death bits.
-    pub mask: u8,
+    /// 所属岛已登记的实体事件位。 / Entity events subscribed on the owning island.
+    pub mask: u16,
     sink: Option<Arc<dyn BlockHooks>>,
 }
 impl std::fmt::Debug for EntityHooks {
@@ -113,20 +146,113 @@ impl std::fmt::Debug for EntityHooks {
     }
 }
 /// 生成检查。 / Admission check.
-pub const SPAWN: u8 = 1;
+pub const SPAWN: u16 = 1;
 /// 离场通知。 / Removal notification.
-pub const REMOVE: u8 = 2;
+pub const REMOVE: u16 = 2;
 /// 伤害检查。 / Damage check.
-pub const HURT: u8 = 4;
+pub const HURT: u16 = 4;
 /// 死亡通知。 / Death notification.
-pub const DEATH: u8 = 8;
+pub const DEATH: u16 = 8;
+/// 驯服检查 / Taming decision.
+pub const TAME: u16 = 16;
+/// 出生检查 / Offspring admission.
+pub const BREED: u16 = 32;
+/// 弹射物命中检查 / Projectile contact.
+pub const HIT: u16 = 64;
+
+#[inline]
+pub(super) fn rejects_hit(
+    e: &Entity,
+    hit: impl FnOnce() -> (Option<EntityUid>, Option<crate::BlockHit>, Vec3),
+) -> bool {
+    if !active(HIT) {
+        return false;
+    }
+    let (target, block, location) = hit();
+    projectile_hit(e, target, block, location)
+}
+
+#[cold]
+pub(super) fn projectile_hit(
+    e: &Entity,
+    target: Option<EntityUid>,
+    block: Option<crate::BlockHit>,
+    location: Vec3,
+) -> bool {
+    detached(
+        Subject::of(e, e.kind.entity_type()),
+        EntityEvent::ProjectileHit(
+            target,
+            block.map_or_else(|| mc_bamboo_core::BlockPos::containing(location), |b| b.pos),
+            block.map(|b| b.face),
+        ),
+    )
+}
+
+/// 攻击目标改变 / Attack target change.
+pub const TARGET: u16 = 128;
+/// 骑乘关系检查 / Riding transition.
+pub const RIDE: u16 = 256;
+
 thread_local! {
-    static ACTIVE_MASK:Cell<u8>=const { Cell::new(0) };
+    static ACTOR: Cell<Option<Subject>> = const {Cell::new(None)};
+    static ACTIVE_MASK:Cell<u16>=const { Cell::new(0) };
     static ACTIVE:RefCell<Option<Arc<dyn BlockHooks>>>=const { RefCell::new(None) };
 }
+pub(crate) struct ActorGuard(Option<Subject>);
+impl Drop for ActorGuard {
+    fn drop(&mut self) {
+        ACTOR.set(self.0);
+    }
+}
+
+#[cold]
+pub(crate) fn bind_actor(e: &Entity, kind: i32) -> ActorGuard {
+    ActorGuard(ACTOR.replace(Some(Subject::of(e, kind))))
+}
+
+#[cold]
+pub(crate) fn ride_detached(
+    e: &Entity,
+    kind: i32,
+    rider: EntityUid,
+    vehicle: EntityUid,
+    mounting: bool,
+    reason: RideReason,
+) -> bool {
+    detached(
+        Subject::of(e, kind),
+        EntityEvent::Ride(rider, vehicle, mounting, reason),
+    ) && reason == RideReason::Voluntary
+}
+#[cold]
+pub(crate) fn rejects_target(previous: Option<EntityUid>, proposed: Option<EntityUid>) -> bool {
+    previous != proposed
+        && ACTOR
+            .get()
+            .is_some_and(|actor| detached(actor, EntityEvent::Target(previous, proposed)))
+}
+
 impl EntityHooks {
+    /// 关系两端改变之前检查，强制解绑只通知。 / Decide before changing either end of a riding edge.
+    #[inline]
+    pub fn rejects_ride(
+        &self,
+        anchor: impl FnOnce() -> Subject,
+        rider: EntityUid,
+        vehicle: EntityUid,
+        mounting: bool,
+        reason: RideReason,
+    ) -> bool {
+        self.mask & RIDE != 0
+            && self.notify(
+                anchor(),
+                EntityEvent::Ride(rider, vehicle, mounting, reason),
+            )
+            && reason == RideReason::Voluntary
+    }
     /// 在所属岛安装回调。 / Bind the callbacks of the owner.
-    pub fn new(mask: u8, sink: Arc<dyn BlockHooks>) -> Self {
+    pub fn new(mask: u16, sink: Arc<dyn BlockHooks>) -> Self {
         Self {
             mask,
             sink: Some(sink),
@@ -140,7 +266,7 @@ impl EntityHooks {
     }
     /// 持岛线程临时借出实体行，嵌套返回时恢复原岛。 / Bind detached rows to the island for this call.
     pub fn scope<R>(&self, run: impl FnOnce() -> R) -> R {
-        struct Reset(u8, Option<Arc<dyn BlockHooks>>);
+        struct Reset(u16, Option<Arc<dyn BlockHooks>>);
         impl Drop for Reset {
             fn drop(&mut self) {
                 ACTIVE.set(self.1.take());
@@ -155,7 +281,7 @@ impl EntityHooks {
     }
 }
 #[inline]
-pub(crate) fn active(bit: u8) -> bool {
+pub(crate) fn active(bit: u16) -> bool {
     ACTIVE_MASK.get() & bit != 0
 }
 #[cold]
@@ -163,6 +289,20 @@ pub(crate) fn active(bit: u8) -> bool {
 pub(crate) fn detached(subject: Subject, event: EntityEvent<'_>) -> bool {
     let sink = ACTIVE.with_borrow(Clone::clone);
     sink.is_some_and(|s| s.entity_event(subject, event))
+}
+
+#[inline]
+pub(crate) fn rejects_taming(
+    e: &Entity,
+    mob: &super::mob::Mob,
+    owner: Option<EntityUid>,
+    uuid: [u8; 16],
+) -> bool {
+    active(TAME)
+        && detached(
+            Subject::of(e, mob.mob_type.entity_type()),
+            EntityEvent::Tame(owner, uuid),
+        )
 }
 
 #[inline]

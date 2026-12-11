@@ -294,24 +294,23 @@ impl Loader {
         }
         let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
         let dir = dir.to_str().ok_or("plugin directory is not valid UTF-8")?;
-        if ptr.is_null()
-            || unsafe { ptr.cast::<u32>().read() } < size_of::<abi::PluginDescriptor>() as u32
-        {
+        // 旧插件只分配 1.0 前缀，表尾追加后仍然只读已验证的字段。 / Older plugins allocate only the 1.0 prefix.
+        const PREFIX: usize = std::mem::offset_of!(abi::PluginDescriptor, on_disable)
+            + size_of::<Option<abi::LifecycleFn>>();
+        if ptr.is_null() || unsafe { ptr.cast::<u32>().read() } < PREFIX as u32 {
             return Err("missing or truncated plugin descriptor".into());
         }
-        let desc = unsafe { &*ptr };
-        if (desc.abi_major, desc.abi_minor) != (abi::ABI_MAJOR, abi::ABI_MINOR) {
+        let (major, minor) = unsafe { ((*ptr).abi_major, (*ptr).abi_minor) };
+        if major != abi::ABI_MAJOR || !abi::supports_minor(abi::ABI_MINOR, minor) {
             return Err(format!(
-                "plugin ABI {}.{} does not match host {}.{}",
-                desc.abi_major,
-                desc.abi_minor,
+                "plugin ABI {major}.{minor} does not match host {}.{}",
                 abi::ABI_MAJOR,
                 abi::ABI_MINOR
             ));
         }
-        let load = desc.on_load.ok_or("missing on_load")?;
-        let enable = desc.on_enable.ok_or("missing on_enable")?;
-        let disable = desc.on_disable.ok_or("missing on_disable")?;
+        let load = unsafe { (*ptr).on_load }.ok_or("missing on_load")?;
+        let enable = unsafe { (*ptr).on_enable }.ok_or("missing on_enable")?;
+        let disable = unsafe { (*ptr).on_disable }.ok_or("missing on_disable")?;
         let plugin = Arc::new(Plugin {
             id: id.to_owned(),
             logs: logging::LogSites::for_id(id),

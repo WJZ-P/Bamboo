@@ -1083,6 +1083,18 @@ pub(crate) fn teleport_somewhere(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         };
         // `unRide()`：骑着东西的潜影贝很少见，这里只断开自己这一侧。
         // `unRide()`: a riding shulker is rare; only its own side is cleared here.
+        if crate::entity::hooks::active(crate::entity::hooks::RIDE)
+            && let Some(v) = me.vehicle
+        {
+            crate::entity::hooks::ride_detached(
+                me,
+                mob.mob_type.entity_type(),
+                me.id,
+                v,
+                false,
+                crate::entity::hooks::RideReason::Other,
+            );
+        }
         crate::entity::riding::dismount(me, None);
         set_attach_face(me, mob, face);
         living::play_sound(me, mob, "minecraft:entity.shulker.teleport", 1.0, 1.0);

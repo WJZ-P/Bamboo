@@ -407,7 +407,11 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
             {
                 return;
             }
-            crate::riding::entity_remove_vehicle(region, uid);
+            crate::riding::entity_remove_vehicle(
+                region,
+                uid,
+                mc_bamboo_blocks::entity::hooks::RideReason::Other,
+            );
             if let Some(turn) = Turn::of_root(region, uid, &plan) {
                 move_passengers(region, uid, absolute, turn, 0);
             }
@@ -439,7 +443,11 @@ fn move_across(
                 return;
             }
             crate::camera::set_camera(region, id, None);
-            crate::riding::remove_vehicle(region, id);
+            crate::riding::remove_vehicle_with_reason(
+                region,
+                id,
+                mc_bamboo_blocks::entity::hooks::RideReason::Dimension,
+            );
             let Some(player) = region.players.get(&id) else {
                 return;
             };

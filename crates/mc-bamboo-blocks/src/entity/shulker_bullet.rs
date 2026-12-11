@@ -413,6 +413,9 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     if let Some(hit) = hit
         && !me.removed
+        && (!super::hooks::rejects_hit(me, || {
+            (hit.target.map(|(uid, _)| uid), hit.block, hit.location)
+        }))
     {
         let deflector = hit.target.and_then(|(uid, player)| {
             if player { return None; }

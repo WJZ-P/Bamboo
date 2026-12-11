@@ -98,7 +98,10 @@ pub(in crate::entity::mob) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn
     {
         let max_temper = super::interact::max_temper(mob.mob_type);
         let temper = state(mob).temper;
-        if max_temper > 0 && me.random.next_int_bounded(max_temper) < temper {
+        if max_temper > 0
+            && me.random.next_int_bounded(max_temper) < temper
+            && !crate::entity::hooks::rejects_taming(me, mob, Some(rider), uuid)
+        {
             tame_with_name(mob, Some(uuid));
             // 马科的驯服发生在 AI tick 里，不在交互结果上；用实体事件把
             // 玩家 UUID 带回游戏层，让进度触发器也能补上这一条。

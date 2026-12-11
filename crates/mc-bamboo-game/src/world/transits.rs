@@ -1067,7 +1067,15 @@ impl World {
                         yaw,
                     );
                     for (id, vehicle) in moved {
-                        crate::riding::reattach_passenger(region, id, vehicle);
+                        crate::riding::reattach_after_transit(
+                            region,
+                            id,
+                            vehicle,
+                            Some(crate::riding::transit_reason(
+                                dim_of(departure.from),
+                                departure.to,
+                            )),
+                        );
                     }
                     None
                 }
@@ -1142,7 +1150,15 @@ impl World {
             dim_of(departure.from) != departure.to,
         );
         for (id, vehicle) in moved {
-            crate::riding::reattach_passenger(region, id, vehicle);
+            crate::riding::reattach_after_transit(
+                region,
+                id,
+                vehicle,
+                Some(crate::riding::transit_reason(
+                    dim_of(departure.from),
+                    departure.to,
+                )),
+            );
         }
         None
     }
@@ -1278,7 +1294,15 @@ impl World {
             .persistent_data_mut()
             .append(&mut data);
         for (id, vehicle) in departure.players {
-            crate::riding::reattach_passenger(&mut island.region, id, vehicle);
+            crate::riding::reattach_after_transit(
+                &mut island.region,
+                id,
+                vehicle,
+                Some(crate::riding::transit_reason(
+                    dim_of(departure.from),
+                    departure.to,
+                )),
+            );
         }
         None
     }
