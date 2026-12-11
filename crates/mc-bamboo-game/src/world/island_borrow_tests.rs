@@ -439,8 +439,14 @@ fn cases(centers: &[ChunkPos], names: &BTreeMap<usize, String>) -> Vec<Vec<Step>
     // `/give` 在目标玩家的岛上扔假物品、放音效；放在最后，不挪动前面用例所在的刻。
     // `/give` throws its dummy and plays its sound on the target's island; kept last so the
     // earlier cases stay on their ticks.
-    out.push(vec![Step::Player(0, "give @a minecraft:stone 3".to_owned())]);
-    out.push(vec![Step::Console(format!("give {} minecraft:dirt 70", n(1)))]);
+    out.push(vec![Step::Player(
+        0,
+        "give @a minecraft:stone 3".to_owned(),
+    )]);
+    out.push(vec![Step::Console(format!(
+        "give {} minecraft:dirt 70",
+        n(1)
+    ))]);
     out
 }
 
