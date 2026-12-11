@@ -8,8 +8,12 @@
 //! archetype table, the swallowed block, the fuse and the controls that stop
 //! jumping/turning once a block is equipped.
 
-use mc_bamboo_core::Vec3;
-use mc_bamboo_data::{entity_types, registries::attribute, tags::item_tags};
+use mc_bamboo_core::{Vec3, mth};
+use mc_bamboo_data::{
+    entity_types,
+    registries::attribute,
+    tags::{fluid_tags, item_tags},
+};
 use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 
 use super::{
@@ -651,6 +655,33 @@ pub fn move_control_tick(me: &mut Entity, mob: &mut Mob) {
 }
 
 /// `SulfurCube.hasBodyItem()`：BODY 槽非空。
+/// `SulfurCube.travelInFluid` 在 `super.travelInFluid` 之后：吞了会浮的方块时按
+/// `0.2 * sin(tickCount * 0.4)` 上下摆，液面高度减 `getFluidJumpThreshold` 再加摆幅为正时
+/// 往上加 `min(1, 差) * 0.04` 的速度（水里看水面，否则看岩浆面）。
+///
+/// After `super.travelInFluid`, `SulfurCube.travelInFluid` bobs a cube holding a floating
+/// block by `0.2 * sin(tickCount * 0.4)`: when the fluid height minus
+/// `getFluidJumpThreshold` plus the bob is positive it adds `min(1, that) * 0.04` upwards
+/// (water when in water, lava otherwise).
+pub(crate) fn float_in_fluid(me: &mut Entity, mob: &Mob) {
+    if !has_body_item(mob) || !mob.sulfur_cube.floats_in_liquids {
+        return;
+    }
+    let bob = 0.2_f32 * mth::sin(f64::from(me.tick_count as f32 * 0.4_f32));
+    let tag = if me.in_water {
+        fluid_tags::WATER
+    } else {
+        fluid_tags::LAVA
+    };
+    let rise = super::living::fluid_height(mob, tag) - super::living::fluid_jump_threshold(mob)
+        + f64::from(bob);
+    if rise > 0.0 {
+        me.delta = me
+            .delta
+            .add(Vec3::new(0.0, rise.min(1.0) * f64::from(0.04_f32), 0.0));
+    }
+}
+
 pub fn has_body_item(mob: &Mob) -> bool {
     !mob.equipment.get(EquipmentSlot::Body).is_empty()
 }
@@ -1334,6 +1365,49 @@ mod tests {
             world.entity(cube).is_some(),
             styles,
         )
+    }
+
+    /// 吞了方块的硫磺方块怪：`maxUpStep` 为 0；`getFluidJumpThreshold` 是 `getBbHeight() * 0.2`；
+    /// `travelInFluid` 按 `0.2 * sin(tickCount * 0.4)` 往上加 `min(1, 差) * 0.04`。
+    /// 不会浮的方块（`floatsInLiquids` 假）不加速度。旋风人的跳液阈值是眼高。
+    ///
+    /// A sulfur cube holding a block: `maxUpStep` is 0, `getFluidJumpThreshold` is
+    /// `getBbHeight() * 0.2`, and `travelInFluid` adds `min(1, rise) * 0.04` upwards with a
+    /// `0.2 * sin(tickCount * 0.4)` bob; a non-floating block adds nothing. A breeze's fluid
+    /// jump threshold is its eye height.
+    #[test]
+    fn a_cube_holding_a_block_steps_nowhere_and_bobs_in_water() {
+        use super::super::{FluidTracker, living};
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            let step = living::max_up_step(mob);
+            assert!(step > 0.0, "空着时按属性");
+            mob.equipment
+                .set(EquipmentSlot::Body, ItemStack::new(items::STONE, 1));
+            assert_eq!(living::max_up_step(mob), 0.0);
+            let height = f64::from(mob.dimensions().1);
+            assert_eq!(living::fluid_jump_threshold(mob), height * 0.2);
+            me.in_water = true;
+            me.tick_count = 0;
+            mob.fluid_trackers.push(FluidTracker {
+                fluid: mc_bamboo_data::registries::fluid::WATER,
+                height: 0.5,
+                eyes_inside: false,
+            });
+            mob.sulfur_cube.floats_in_liquids = false;
+            me.delta = Vec3::default();
+            float_in_fluid(me, mob);
+            assert_eq!(me.delta, Vec3::default(), "不会浮的方块不加速度");
+            mob.sulfur_cube.floats_in_liquids = true;
+            float_in_fluid(me, mob);
+            let rise = (0.5 - height * 0.2).min(1.0) * f64::from(0.04_f32);
+            assert_eq!(me.delta, Vec3::new(0.0, rise, 0.0));
+        });
+        let breeze = Mob::new(MobType::Breeze);
+        assert_eq!(
+            super::super::living::fluid_jump_threshold(&breeze),
+            f64::from(breeze.eye_height)
+        );
     }
 
     /// `tickFuse`：`tntExplodes` 开着才炸（石头没了），关着只消失；两种情况都跑

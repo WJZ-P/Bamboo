@@ -668,8 +668,17 @@ pub(crate) fn eye_in_fluid(mob: &Mob, tag: FluidTag) -> bool {
         .any(|tracker| tracker.eyes_inside && fluid_is_tagged(tracker.fluid, tag))
 }
 
-/// `getFluidJumpThreshold`。
+/// `getFluidJumpThreshold`：旋风人覆写成眼高，硫磺方块怪覆写成 `getBbHeight() * 0.2`，
+/// 别的生物是 `Entity` 的「眼高不到 0.4 时 0，否则 0.4」。
+///
+/// `getFluidJumpThreshold`: the eye height for breezes, `getBbHeight() * 0.2` for sulfur
+/// cubes, and `Entity`'s "0 below an eye height of 0.4, else 0.4" for everyone else.
 pub(crate) fn fluid_jump_threshold(mob: &Mob) -> f64 {
+    match mob.mob_type {
+        super::MobType::Breeze => return f64::from(mob.eye_height),
+        super::MobType::SulfurCube => return f64::from(mob.dimensions().1) * 0.2,
+        _ => {}
+    }
     if f64::from(mob.eye_height) < 0.4 {
         0.0
     } else {
@@ -771,8 +780,13 @@ fn sun_burn_tick(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) -> bool {
     roll && !wet && view.can_see_sky(eye)
 }
 
-/// `LivingEntity.maxUpStep()`。
+/// `LivingEntity.maxUpStep()`；`SulfurCube.maxUpStep` 吞了方块时是 0。
+///
+/// `LivingEntity.maxUpStep()`; `SulfurCube.maxUpStep` is 0 while it holds a block.
 pub(crate) fn max_up_step(mob: &Mob) -> f32 {
+    if mob.mob_type == super::MobType::SulfurCube && super::sulfur_cube::has_body_item(mob) {
+        return 0.0;
+    }
     mob.attributes.value(attribute::STEP_HEIGHT) as f32
 }
 
@@ -3632,6 +3646,9 @@ fn travel_in_fluid(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, inpu
         }
     }
     jump_out_of_fluid(me, mob, ctx.blocks(), old_y);
+    if mob.mob_type == super::MobType::SulfurCube {
+        super::sulfur_cube::float_in_fluid(me, mob);
+    }
 }
 
 /// `getFluidFallingAdjustedMovement`。
