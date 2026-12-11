@@ -47,6 +47,36 @@ pub(super) fn execute(
     }
 }
 
+/// `DispenseItemBehavior` 给 `CHEST` 注册的行为：前方一格里按区段顺序找第一只活着、没箱子、
+/// 驯服了的驴 / 骡 / 羊驼装上箱子并少一个；一只都没有就照默认抛出一个。这个行为的
+/// `success` 只会被设成真，所以成败都放 1000。
+///
+/// The behaviour registered for `CHEST`: the first living, chestless, tamed donkey, mule or
+/// llama in the cell in front (section order) takes a chest and the stack loses one; with
+/// none, one chest is thrown as by default. The behaviour's `success` is only ever set to
+/// true, so both outcomes play 1000.
+pub(super) fn chest(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStack) -> Shot {
+    let cell = block_box(pos.relative(facing));
+    let mut ids = Vec::new();
+    world
+        .level()
+        .for_each_entity_in_section_order(cell, &mut |row| ids.push(row.uid));
+    for id in ids {
+        let mut fitted = false;
+        world.with_entity_mut(id, &mut |entity| {
+            fitted = !entity.removed
+                && entity
+                    .kind
+                    .mob_mut()
+                    .is_some_and(crate::entity::mob::equine::dispense_chest);
+        });
+        if fitted {
+            return Shot::plain(without_one(&stack));
+        }
+    }
+    Shot::plain(throw_one(world, pos, facing, stack))
+}
+
 /// `dispenseEquipment`。成功时 `stack` 已经少了一个。
 ///
 /// `dispenseEquipment`. On success `stack` has already lost one.
