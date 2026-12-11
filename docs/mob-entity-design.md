@@ -459,7 +459,9 @@ Paper 和 Folia 对寻路算法本身都没动。Folia 的刷怪上限每个区�
   `entity.experience_orb.pickup`（字幕键 `subtitles.entity.experience_orb.pickup`）。
 
 
-### 5.7 玩家死亡掉经验：未实现（2026-11-2x，已知差异）
+### 5.7 玩家死亡掉经验（2026-11-2x 时未实现；玩家死亡流程后来已做，见 `player_death.rs`）
+
+以下是当时的记录，保留作字节码要点参考。
 
 - **现状**：Bamboo 的玩家不会死。`Player` 没有血量 / 伤害 / 死亡字段，
   `Player::view` 的 `alive` 恒为 true；`player_move.rs` 只记录 `fallDistance`，不转成伤害；
@@ -3150,7 +3152,7 @@ impulse、造成 5 点 `minecraft:ender_pearl` 伤害，最后 `discard()`。命
 
 **已知限制**：没有 `connection.isAcceptingMessages()` 的对应物，正在断线的玩家在 Bamboo
 里已经查不到，等价于主人缺失；珍珠票在珍珠消失时立刻撤掉（官方等 40 刻超时，飞行期间
-效果相同）；`isOnPortalCooldown` / `setPortalCooldown` 没建模（Bamboo 没有传送门）；
+效果相同）；珍珠带着的传送门冷却在命中时传给玩家（`DelayKind::Player`）；
 服务端不发粒子包；自动存档用每刻刷新的快照，不是存档那一刻的实时实体状态；物品冷却目前
 只被末影珍珠查询。
 
