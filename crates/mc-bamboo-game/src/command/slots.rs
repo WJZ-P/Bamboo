@@ -74,6 +74,37 @@ pub fn entity_slots(region: &Region, target: Target) -> BTreeMap<i32, LootStack>
 ///
 /// The `SlotProvider` view of one command target: present means `getSlot` is non-null;
 /// the value is the slot's item as it is.
+/// 官方 `ContainerEntity.getChestVehicleItem` / `setChestVehicleItem` 先
+/// `unpackChestVehicleLootTable(null)`：运输船和容器矿车只要碰到 `ids` 里它有的格，就先把
+/// 战利品表解开。别的实体、没有表或一格都不碰时什么都不做。
+///
+/// Vanilla `ContainerEntity.getChestVehicleItem` / `setChestVehicleItem` run
+/// `unpackChestVehicleLootTable(null)` first: as soon as a chest boat or container cart has a
+/// slot among `ids` touched, its loot table is rolled. Nothing happens for other entities,
+/// without a table, or when no slot is touched.
+pub(crate) fn unpack_vehicle(region: &mut Region, target: Target, ids: &[i32]) {
+    let Target::World(uid) = target else {
+        return;
+    };
+    let size = region.entities.get(uid).map_or(0, |entity| match &entity.kind {
+        EntityKind::Boat(boat) => boat
+            .chest
+            .as_ref()
+            .filter(|chest| chest.loot_table.is_some())
+            .map_or(0, |chest| chest.items.len()),
+        EntityKind::Minecart(cart) if cart.is_container() && cart.loot_table.is_some() => {
+            cart.items.len()
+        }
+        _ => 0,
+    });
+    if ids
+        .iter()
+        .any(|&id| usize::try_from(id).is_ok_and(|id| id < size))
+    {
+        crate::container_loot::unpack_entity_container(region, uid, None, 0.0);
+    }
+}
+
 pub(crate) fn entity_items(region: &Region, target: Target) -> BTreeMap<i32, ItemStack> {
     match target {
         Target::Player(id) => player_items(region, id),
@@ -390,6 +421,7 @@ pub(crate) fn set_entity_slot(
     id: i32,
     stack: ItemStack,
 ) -> bool {
+    unpack_vehicle(region, target, &[id]);
     if let Some(slot) = equipment_slot_of_id(id) {
         return super::equip::set(region, target, slot, stack);
     }

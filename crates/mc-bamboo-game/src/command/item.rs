@@ -246,6 +246,7 @@ fn modify_tree(
         }
         Accessor::Entities(targets) => {
             for &target in targets {
+                slots::unpack_vehicle(region.region_of(target), target, &slots.ids);
                 let items = slots::entity_items(region.region_of(target), target);
                 let mut snapshot =
                     Snapshot::new(items, executor_snapshot(region, executor, Some(target)));
@@ -661,6 +662,7 @@ fn entity_slots(
     target: Target,
     slots: &SlotSourceInput,
 ) -> Vec<(usize, i32, ItemStack)> {
+    slots::unpack_vehicle(region.region_of(target), target, &slots.ids);
     let items = slots::entity_items(region.region_of(target), target);
     slots
         .ids
@@ -671,6 +673,7 @@ fn entity_slots(
 }
 
 fn entity_item(region: &mut CommandWorld<'_>, target: Target, slot: i32) -> Option<ItemStack> {
+    slots::unpack_vehicle(region.region_of(target), target, &[slot]);
     slots::entity_items(region.region_of(target), target).remove(&slot)
 }
 
@@ -705,6 +708,7 @@ fn get_items(
             targets
                 .iter()
                 .flat_map(|&target| {
+                    slots::unpack_vehicle(region.region_of(target), target, &slots.ids);
                     slots.item_copies(
                         &slots::entity_items(region.region_of(target), target),
                         executor.as_ref(),

@@ -1384,6 +1384,9 @@ fn slots_condition(
             return Err(fail("argument.entity.notfound.entity"));
         }
         for target in targets {
+            if is_items {
+                crate::command::slots::unpack_vehicle(region.region_of(target), target, ids);
+            }
             let view = crate::command::slots::entity_items(region.holder(target), target);
             total = total.wrapping_add(count(&view));
         }
