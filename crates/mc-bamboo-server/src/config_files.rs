@@ -177,6 +177,7 @@ const IMPLEMENTED: &[&str] = &[
     "initial-enabled-packs",
     "initial-disabled-packs",
     "region-file-compression",
+    "enable-code-of-conduct",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -222,6 +223,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "initial-enabled-packs",
     "initial-disabled-packs",
     "region-file-compression",
+    "enable-code-of-conduct",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -1368,6 +1370,17 @@ pub struct OfficialConfig {
     ///
     /// `hide-online-players`: the server list gets no online player sample.
     pub hide_online_players: bool,
+    /// `enable-code-of-conduct`：进服前给玩家看 `codeofconduct/` 里的行为准则。
+    ///
+    /// `enable-code-of-conduct`: show the code of conduct from `codeofconduct/` before
+    /// joining.
+    pub enable_code_of_conduct: bool,
+    /// 开着 `enable-code-of-conduct` 时 [`read`] / [`load_or_create`] 读到的行为准则，按语言
+    /// （小写）排，不写回文件。
+    ///
+    /// The codes of conduct [`read`] / [`load_or_create`] load while `enable-code-of-conduct`
+    /// is on, keyed by lowercase language; never written back.
+    pub code_of_conduct: Vec<(String, String)>,
     /// `bug-report-link`：暂停菜单「报告错误」链接，只认 http / https。
     ///
     /// `bug-report-link`: the pause menu "report bug" link; only http / https.
@@ -1445,6 +1458,8 @@ impl Default for OfficialConfig {
             resource_pack_prompt: get("resource-pack-prompt").to_owned(),
             resource_pack_sha1: get("resource-pack-sha1").to_owned(),
             hide_online_players: parse_bool(get("hide-online-players")),
+            enable_code_of_conduct: parse_bool(get("enable-code-of-conduct")),
+            code_of_conduct: Vec::new(),
             bug_report_link: get("bug-report-link").to_owned(),
             passthrough,
         }
@@ -1522,6 +1537,7 @@ impl OfficialConfig {
                 "resource-pack-prompt" => self.resource_pack_prompt.clone(),
                 "resource-pack-sha1" => self.resource_pack_sha1.clone(),
                 "hide-online-players" => self.hide_online_players.to_string(),
+                "enable-code-of-conduct" => self.enable_code_of_conduct.to_string(),
                 "bug-report-link" => self.bug_report_link.clone(),
                 _ => continue,
             };
@@ -1657,6 +1673,7 @@ impl OfficialConfig {
                 "resource-pack-prompt" => config.resource_pack_prompt = value,
                 "resource-pack-sha1" => config.resource_pack_sha1 = value,
                 "hide-online-players" => config.hide_online_players = parse_bool(&value),
+                "enable-code-of-conduct" => config.enable_code_of_conduct = parse_bool(&value),
                 "bug-report-link" => config.bug_report_link = value,
                 _ => unreachable!("IMPLEMENTED 和 match 必须同步"),
             }
@@ -1742,6 +1759,7 @@ impl OfficialConfig {
         config.properties_directory = Some(directory.to_path_buf());
         config.resource_pack = self.resource_pack_info();
         config.hide_online_players = self.hide_online_players;
+        config.code_of_conduct.clone_from(&self.code_of_conduct);
         config.bug_report_link = bug_report_link(&self.bug_report_link);
     }
 
@@ -2248,6 +2266,7 @@ pub fn load_or_create(directory: &Path, write_back: bool) -> io::Result<ConfigFi
     let mut files = ConfigFiles::default();
     let official_path = directory.join(PROPERTIES_FILE);
     files.official = read_official(&official_path)?;
+    load_code_of_conduct(directory, &mut files.official)?;
     let bamboo_path = directory.join(BAMBOO_FILE);
     files.bamboo = read_bamboo(&bamboo_path)?;
     if write_back {
@@ -2258,10 +2277,152 @@ pub fn load_or_create(directory: &Path, write_back: bool) -> io::Result<ConfigFi
 
 /// 只读两份文件，不创建也不写回；文件不存在时用默认值。
 pub fn read(directory: &Path) -> io::Result<ConfigFiles> {
+    let mut official = read_official(&directory.join(PROPERTIES_FILE))?;
+    load_code_of_conduct(directory, &mut official)?;
     Ok(ConfigFiles {
-        official: read_official(&directory.join(PROPERTIES_FILE))?,
+        official,
         bamboo: read_bamboo(&directory.join(BAMBOO_FILE))?,
     })
+}
+
+/// 行为准则放在服务器目录下的这个文件夹里，一种语言一个 `<语言>.txt`。
+///
+/// The codes of conduct live in this folder under the server directory, one
+/// `<language>.txt` per language.
+pub const CODE_OF_CONDUCT_DIR: &str = "codeofconduct";
+
+/// 开着 `enable-code-of-conduct` 时读行为准则（官方 `DedicatedServer.readCodeOfConducts`），
+/// 读不了就让开服失败，和官方构造服务器时抛异常一样。
+///
+/// Load the codes of conduct while `enable-code-of-conduct` is on (vanilla
+/// `DedicatedServer.readCodeOfConducts`); a failure fails the start, as the exception in
+/// vanilla's server constructor does.
+fn load_code_of_conduct(directory: &Path, official: &mut OfficialConfig) -> io::Result<()> {
+    official.code_of_conduct = if official.enable_code_of_conduct {
+        read_code_of_conduct(&directory.join(CODE_OF_CONDUCT_DIR))
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?
+    } else {
+        Vec::new()
+    };
+    Ok(())
+}
+
+/// 官方 `DedicatedServer.readCodeOfConducts`：文件夹本身得是目录（不跟随符号链接）；
+/// 名字以 `.txt` 结尾的每个文件，去掉后缀转小写当语言，真实路径必须就在这个文件夹里；
+/// 按行读（`\n`、`\r`、`\r\n` 都算换行，末尾的换行不留空行）再用 `\n` 连起来，去掉
+/// `§` 颜色代码。顺序是目录列出来的顺序；两个文件算出同一种语言时和官方
+/// `ImmutableMap.Builder.build` 一样失败。
+///
+/// Vanilla `DedicatedServer.readCodeOfConducts`: the folder itself must be a directory (links
+/// are not followed); every file whose name ends in `.txt` gives a language (the name without
+/// the suffix, lowercased) and must really live in this folder; it is read by lines (`\n`,
+/// `\r` and `\r\n` all end a line, a final terminator adds no empty line), joined with `\n`
+/// and stripped of `§` colour codes. The order is the directory listing order; two files
+/// giving the same language fail like vanilla's `ImmutableMap.Builder.build`.
+fn read_code_of_conduct(folder: &Path) -> Result<Vec<(String, String)>, String> {
+    let is_dir = fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir());
+    if !is_dir {
+        return Err(format!(
+            "Code of Conduct folder does not exist: {}",
+            folder.display()
+        ));
+    }
+    let failed = |_| "Failed to read Code of Conduct folder".to_owned();
+    let real_folder = folder.canonicalize().map_err(failed)?;
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for entry in fs::read_dir(folder).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(language) = name.strip_suffix(".txt") else {
+            continue;
+        };
+        let language = language.to_lowercase();
+        let path = entry.path();
+        let inside = path
+            .canonicalize()
+            .ok()
+            .is_some_and(|real| real.parent() == Some(real_folder.as_path()));
+        if !inside {
+            return Err(format!(
+                "Failed to read Code of Conduct file \"{name}\" because it links to a file outside the allowed directory"
+            ));
+        }
+        let text = fs::read(&path)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .ok_or_else(|| format!("Failed to read Code of Conduct file {name}"))?;
+        let text = strip_color(&java_lines(&text).join("\n"));
+        // 官方读的时候不查长度，发包时 `STRING_UTF8` 编不出来，谁也进不了服；这里开服时就报。
+        // Vanilla does not check the length when reading; `STRING_UTF8` then fails to encode
+        // and nobody can join. Report it at startup instead.
+        let units = text.encode_utf16().count();
+        if units > mc_bamboo_protocol::packet::configuration::CodeOfConduct::MAX_CHARS {
+            return Err(format!(
+                "Code of Conduct file {name} is too long ({units} characters, max {})",
+                mc_bamboo_protocol::packet::configuration::CodeOfConduct::MAX_CHARS
+            ));
+        }
+        if let Some((_, existing)) = texts.iter().find(|(known, _)| *known == language) {
+            return Err(format!(
+                "Multiple entries with same key: {language}={text} and {language}={existing}"
+            ));
+        }
+        texts.push((language, text));
+    }
+    Ok(texts)
+}
+
+/// `BufferedReader.readLine` 的分行：`\n`、`\r`、`\r\n` 都结束一行，最后一行没有换行符
+/// 也算，末尾的换行符不多出一个空行。
+///
+/// The lines of `BufferedReader.readLine`: `\n`, `\r` and `\r\n` each end a line, a last
+/// line without a terminator still counts, and a final terminator adds no empty line.
+fn java_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\n' => {
+                lines.push(&text[start..index]);
+                start = index + 1;
+            }
+            b'\r' => {
+                lines.push(&text[start..index]);
+                if bytes.get(index + 1) == Some(&b'\n') {
+                    index += 1;
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+/// 官方 `StringUtil.stripColor`：去掉 `(?i)§[0-9A-FK-OR]`。
+///
+/// Vanilla `StringUtil.stripColor`: removes `(?i)§[0-9A-FK-OR]`.
+fn strip_color(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '§'
+            && chars.peek().is_some_and(
+                |next| matches!(next.to_ascii_lowercase(), '0'..='9' | 'a'..='f' | 'k'..='o' | 'r'),
+            )
+        {
+            chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn read_official(path: &Path) -> io::Result<OfficialConfig> {
@@ -2441,7 +2602,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 16);
+        assert_eq!(defaults.official.passthrough.len(), 15);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2690,7 +2851,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 16);
+        assert_eq!(loaded.unsupported_keys().len(), 15);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -3161,6 +3322,97 @@ mod tests {
                 .non_defaults()
                 .contains(&"initial-disabled-packs=file/a".to_owned())
         );
+    }
+
+    /// `enable-code-of-conduct`：关着时不看文件夹；开着时文件夹不在就开服失败（官方
+    /// `Code of Conduct folder does not exist`）。只读 `.txt`，名字转小写当语言，按
+    /// `readAllLines` 分行再用 `\n` 连起来，去掉 `§` 颜色代码。
+    ///
+    /// `enable-code-of-conduct`: off, the folder is not looked at; on, a missing folder fails
+    /// the start (vanilla `Code of Conduct folder does not exist`). Only `.txt` files count,
+    /// the lowercased name is the language, lines split like `readAllLines` are joined with
+    /// `\n` and `§` colour codes are stripped.
+    #[test]
+    fn code_of_conduct_files_reach_the_server() {
+        let dir = Temp::new();
+        assert!(
+            read(dir.path())
+                .unwrap()
+                .official
+                .code_of_conduct
+                .is_empty()
+        );
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "enable-code-of-conduct=true\n",
+        )
+        .unwrap();
+        let error = read(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.starts_with("Code of Conduct folder does not exist: "),
+            "{error}"
+        );
+        assert!(load_or_create(dir.path(), false).is_err());
+
+        let folder = dir.path().join(CODE_OF_CONDUCT_DIR);
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join("DE_DE.txt"),
+            "§aSei §Lnett\r\nZeile 2\rZeile 3\n\n",
+        )
+        .unwrap();
+        fs::write(folder.join("notes.md"), "ignored").unwrap();
+        let files = read(dir.path()).unwrap();
+        assert_eq!(
+            files.official.code_of_conduct,
+            [(
+                "de_de".to_owned(),
+                "Sei nett\nZeile 2\nZeile 3\n".to_owned()
+            )]
+        );
+        let config = files.to_server_config(dir.path());
+        assert_eq!(config.code_of_conduct, files.official.code_of_conduct);
+        assert!(
+            files
+                .non_defaults()
+                .contains(&"enable-code-of-conduct=true".to_owned())
+        );
+        assert!(
+            files
+                .unsupported_keys()
+                .iter()
+                .all(|key| key != "enable-code-of-conduct")
+        );
+
+        fs::write(folder.join("long.txt"), "x".repeat(32768)).unwrap();
+        let error = read(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("long.txt is too long"), "{error}");
+        fs::remove_file(folder.join("long.txt")).unwrap();
+
+        #[cfg(unix)]
+        {
+            fs::write(dir.path().join("outside.txt"), "x").unwrap();
+            std::os::unix::fs::symlink(dir.path().join("outside.txt"), folder.join("en_us.txt"))
+                .unwrap();
+            let error = read(dir.path()).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                "Failed to read Code of Conduct file \"en_us.txt\" because it links to a file outside the allowed directory"
+            );
+        }
+    }
+
+    /// `BufferedReader.readLine` 的分行和 `StringUtil.stripColor`。
+    ///
+    /// The line split of `BufferedReader.readLine` and `StringUtil.stripColor`.
+    #[test]
+    fn code_of_conduct_text_follows_read_all_lines_and_strip_color() {
+        assert_eq!(java_lines(""), Vec::<&str>::new());
+        assert_eq!(java_lines("a"), ["a"]);
+        assert_eq!(java_lines("a\n"), ["a"]);
+        assert_eq!(java_lines("a\r\n\rb"), ["a", "", "b"]);
+        assert_eq!(java_lines("\n\n"), ["", ""]);
+        assert_eq!(strip_color("§x§0a§Fb§kc§Rd§"), "§xabcd§");
     }
 
     /// `region-file-compression`：默认 `deflate` 写 zlib，`none` 不压缩；认不了的和写不了的

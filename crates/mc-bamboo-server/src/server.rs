@@ -30,8 +30,8 @@ use mc_bamboo_protocol::{
     frame::{FrameError, append_frame},
     packet::{
         configuration::{
-            Brand, FinishConfiguration, ResourcePackPush, SelectKnownPacks, ServerLink,
-            ServerLinks, UpdateEnabledFeatures,
+            Brand, CodeOfConduct, FinishConfiguration, ResourcePackPush, SelectKnownPacks,
+            ServerLink, ServerLinks, UpdateEnabledFeatures,
         },
         status::StatusResponse,
     },
@@ -78,8 +78,14 @@ pub(crate) struct PreEncodedResponses {
     pub(crate) configuration_start: Vec<u8>,
     compressed_confirmed: OnceLock<Vec<u8>>,
     compressed_full: OnceLock<Vec<u8>>,
-    /// 世界标签之后发送的资源包推送或结束配置通知。
-    /// Resource pack push or finish notice following the world's tags.
+    /// 每种语言的行为准则帧（语言小写），按读到的顺序；空表示没有这一步。
+    ///
+    /// The code of conduct frame per language (lowercase), in reading order; empty means
+    /// there is no such step.
+    code_of_conduct: Vec<(String, Vec<u8>)>,
+    /// 世界标签（和行为准则）之后发送的资源包推送或结束配置通知。
+    /// Resource pack push or finish notice following the world's tags (and the code of
+    /// conduct).
     pub(crate) after_tags: Vec<u8>,
     /// 单独的结束配置通知，资源包回应之后发。
     ///
@@ -143,13 +149,41 @@ impl PreEncodedResponses {
             None => after_tags.extend_from_slice(&finish_configuration),
         }
 
+        let code_of_conduct = config
+            .code_of_conduct
+            .iter()
+            .map(|(language, text)| {
+                let mut frame = Vec::new();
+                append_frame(&mut frame, &CodeOfConduct { text })?;
+                Ok((language.clone(), frame))
+            })
+            .collect::<Result<_, FrameError>>()?;
+
         Ok(Self {
             configuration_start,
             compressed_confirmed: OnceLock::new(),
             compressed_full: OnceLock::new(),
+            code_of_conduct,
             after_tags,
             finish_configuration,
         })
+    }
+
+    /// 官方 `ServerCodeOfConductConfigurationTask` 的文本：先按客户端语言（转小写）找，
+    /// 没有就 `en_us`，再没有就第一份。没开行为准则时是 `None`。
+    ///
+    /// The text of vanilla `ServerCodeOfConductConfigurationTask`: the client's language
+    /// (lowercased) first, then `en_us`, then the first one. `None` without a code of conduct.
+    pub(crate) fn code_of_conduct(&self, language: &str) -> Option<&[u8]> {
+        let find = |wanted: &str| {
+            self.code_of_conduct
+                .iter()
+                .find(|(language, _)| language == wanted)
+        };
+        find(&language.to_lowercase())
+            .or_else(|| find("en_us"))
+            .or_else(|| self.code_of_conduct.first())
+            .map(|(_, frame)| frame.as_slice())
     }
 
     /// 全服连接协商同一个压缩阈值。首次请求才压缩对应的注册表帧。
@@ -1323,6 +1357,38 @@ mod tests {
     use mc_bamboo_game::Outgoing;
 
     const DEADLINE: Duration = Duration::from_secs(5);
+
+    /// 行为准则按客户端语言（不分大小写）找，找不到用 `en_us`，再没有用第一份；没开时没有。
+    ///
+    /// The code of conduct is looked up by the client's language (case-insensitively), then
+    /// `en_us`, then the first one; there is none when it is off.
+    #[test]
+    fn the_code_of_conduct_falls_back_to_en_us_then_the_first_text() {
+        let frame = |text: &str| {
+            let mut frame = Vec::new();
+            append_frame(&mut frame, &CodeOfConduct { text }).unwrap();
+            frame
+        };
+        let with = |texts: &[(&str, &str)]| {
+            PreEncodedResponses::new(&ServerConfig {
+                code_of_conduct: texts
+                    .iter()
+                    .map(|(language, text)| ((*language).to_owned(), (*text).to_owned()))
+                    .collect(),
+                ..ServerConfig::default()
+            })
+            .unwrap()
+        };
+        assert_eq!(with(&[]).code_of_conduct("en_us"), None);
+        let both = with(&[("de_de", "D"), ("en_us", "E")]);
+        assert_eq!(both.code_of_conduct("De_DE"), Some(frame("D").as_slice()));
+        assert_eq!(both.code_of_conduct("ja_jp"), Some(frame("E").as_slice()));
+        let no_english = with(&[("fr_fr", "F"), ("de_de", "D")]);
+        assert_eq!(
+            no_english.code_of_conduct("ja_jp"),
+            Some(frame("F").as_slice())
+        );
+    }
 
     /// 这里的连接只检查进出游戏之外的部分，所以关掉压缩；
     /// 压缩由 `tests/` 里的客户端覆盖。

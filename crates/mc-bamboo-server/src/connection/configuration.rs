@@ -32,6 +32,11 @@ enum Stage {
     ///
     /// `SynchronizeRegistriesTask`: waiting for the client's known packs.
     KnownPacks,
+    /// `ServerCodeOfConductConfigurationTask`：行为准则已经发出，等玩家同意。
+    ///
+    /// `ServerCodeOfConductConfigurationTask`: the code of conduct is out, waiting for the
+    /// player to accept it.
+    CodeOfConduct,
     /// `ServerResourcePackConfigurationTask`：等资源包的最终回应。
     ///
     /// `ServerResourcePackConfigurationTask`: waiting for the final pack answer.
@@ -67,10 +72,10 @@ pub(super) async fn serve(
     let mut ticks = interval_at(Instant::now() + period, period);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        // 只有等资源包时才发心跳：别的步骤都很快，进服总时限兜底。
-        // Keep-alives only while waiting for the pack: the other steps are quick and the
-        // overall limit covers them.
-        let event = if stage == Stage::ResourcePack {
+        // 只有等玩家（行为准则、资源包）时才发心跳：别的步骤都很快，进服总时限兜底。
+        // Keep-alives only while waiting for the player (code of conduct, pack): the other
+        // steps are quick and the overall limit covers them.
+        let event = if matches!(stage, Stage::CodeOfConduct | Stage::ResourcePack) {
             tokio::select! {
                 _ = ticks.tick() => Event::Tick,
                 frame = connection.next_frame() => Event::Frame(frame?),
@@ -120,14 +125,27 @@ pub(super) async fn serve(
                 let tags = shared.inbox.configuration_tags();
                 connection.write(tags.configuration()).await?;
                 connection.configuration_tags = Some(tags);
-                connection.write(&shared.responses.after_tags).await?;
-                if shared.config.resource_pack.is_some() {
-                    stage = Stage::ResourcePack;
+                // 官方 `addOptionalTasks`：行为准则在资源包之前，玩家同意了才往下走。
+                // Vanilla `addOptionalTasks`: the code of conduct comes before the pack and
+                // the rest waits for the player's consent.
+                if let Some(frame) = shared.responses.code_of_conduct(&client.language) {
+                    connection.write(frame).await?;
+                    stage = Stage::CodeOfConduct;
                     clock.pause();
                     ticks.reset();
                 } else {
-                    stage = Stage::Finishing;
+                    stage = after_tags(connection, shared, clock, &mut ticks).await?;
                 }
+            }
+            // 官方 `handleAcceptCodeOfConduct` → `finishCurrentTask`：不在这一步时是非法的。
+            // Vanilla `handleAcceptCodeOfConduct` → `finishCurrentTask`: illegal at any other
+            // step.
+            ConfigurationRequest::AcceptCodeOfConduct => {
+                if stage != Stage::CodeOfConduct {
+                    return Err(ConnectionError::UnexpectedPacket);
+                }
+                clock.resume();
+                stage = after_tags(connection, shared, clock, &mut ticks).await?;
             }
             ConfigurationRequest::ClientInformation(information) => client = information,
             // 官方 `ServerCommonPacketListenerImpl.handleResourcePackResponse`：拒绝了必需的
@@ -178,6 +196,26 @@ pub(super) async fn serve(
             ConfigurationRequest::CustomClickAction(action) => super::custom_click_action(action),
         }
     }
+}
+
+/// 标签和行为准则之后：发资源包推送（等回应）或结束配置，返回下一步。
+///
+/// After the tags and the code of conduct: send the pack push (and wait for the answer) or
+/// the finish notice, and return the next step.
+async fn after_tags(
+    connection: &mut Connection,
+    shared: &Shared,
+    clock: &PrePlayClock,
+    ticks: &mut tokio::time::Interval,
+) -> Result<Stage, ConnectionError> {
+    connection.write(&shared.responses.after_tags).await?;
+    Ok(if shared.config.resource_pack.is_some() {
+        clock.pause();
+        ticks.reset();
+        Stage::ResourcePack
+    } else {
+        Stage::Finishing
+    })
 }
 
 /// 用翻译键在配置阶段断开。

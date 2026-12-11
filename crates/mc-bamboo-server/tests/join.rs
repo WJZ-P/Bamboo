@@ -265,6 +265,81 @@ async fn configuration_waits_for_the_pack_and_only_disconnects_on_required_decli
     }
 }
 
+/// 官方 `ServerCodeOfConductConfigurationTask`：标签之后、资源包之前发行为准则（按客户端语言
+/// 不分大小写找，找不到用 `en_us`），玩家同意以后才推资源包；在别的步骤同意是非法包。
+///
+/// Vanilla `ServerCodeOfConductConfigurationTask`: the code of conduct follows the tags and
+/// precedes the pack (looked up by the client's language case-insensitively, `en_us`
+/// otherwise), and the pack is pushed only after the player accepts; accepting at another
+/// step is an illegal packet.
+#[tokio::test]
+async fn the_code_of_conduct_waits_for_consent_before_the_pack() {
+    use configuration::{clientbound as cb, serverbound as sb};
+    use mc_bamboo_protocol::codec::write_string;
+    let pack = mc_bamboo_server::ResourcePackInfo {
+        id: Uuid::from_u128(9),
+        url: "https://example.org/pack".to_owned(),
+        hash: "a".repeat(40),
+        required: false,
+        prompt: None,
+    };
+    let server = TestServer::start(ServerConfig {
+        resource_pack: Some(pack.clone()),
+        code_of_conduct: vec![
+            ("de_de".to_owned(), "Sei nett".to_owned()),
+            ("en_us".to_owned(), "Be nice".to_owned()),
+        ],
+        ..small_world()
+    })
+    .await;
+    for (name, language, expected) in [("Klaus", "DE_DE", "Sei nett"), ("Jean", "fr_fr", "Be nice")]
+    {
+        let mut information = vec![sb::CLIENT_INFORMATION as u8];
+        write_string(&mut information, language);
+        information.push(2);
+        write_varint(&mut information, 0);
+        information.extend_from_slice(&[1, 0x7f]);
+        write_varint(&mut information, 1);
+        information.extend_from_slice(&[0, 1]);
+        write_varint(&mut information, 0);
+        let mut client = server.connect().await;
+        client.send(&handshake(LOGIN_INTENT)).await;
+        client.send(&hello(name)).await;
+        client.read_until(login::clientbound::LOGIN_FINISHED).await;
+        client
+            .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+            .await;
+        client.send(&frame(&information)).await;
+        client.read_until(cb::SELECT_KNOWN_PACKS).await;
+        client.send(&common::official_known_packs()).await;
+        client.read_until(cb::UPDATE_TAGS).await;
+        let conduct = client.read_frame().await;
+        assert_eq!(packet_id(&conduct), cb::CODE_OF_CONDUCT);
+        let mut body = Reader::new(disconnect_body(&conduct));
+        assert_eq!(body.string(32767), Ok(expected));
+        body.finish().unwrap();
+        client
+            .send(&frame(&[sb::ACCEPT_CODE_OF_CONDUCT as u8]))
+            .await;
+        let push = client.read_frame().await;
+        assert_eq!(packet_id(&push), cb::RESOURCE_PACK_PUSH);
+        let mut answer = vec![sb::RESOURCE_PACK as u8];
+        answer.extend_from_slice(pack.id.as_bytes());
+        answer.push(0);
+        client.send(&frame(&answer)).await;
+        assert_eq!(
+            packet_id(&client.read_frame().await),
+            cb::FINISH_CONFIGURATION
+        );
+        // 已经同意过了，再同意一次就是非法包，连接断开。
+        // Accepting again after consent is an illegal packet and the connection closes.
+        client
+            .send(&frame(&[sb::ACCEPT_CODE_OF_CONDUCT as u8]))
+            .await;
+        client.assert_closed().await;
+    }
+}
+
 #[tokio::test]
 async fn status_samples_respect_listing_preferences_and_hide_online_players() {
     for hide in [false, true] {

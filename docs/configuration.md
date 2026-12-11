@@ -60,6 +60,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `enable-query` / `query.port` | bool / 整数 | `false` / `25565` | 提供 GameSpy4 UDP 查询。完整状态缓存 5 秒，玩家段按进服顺序列出玩家，和官方一样独立于 `hide-online-players` |
 | `enable-rcon` / `rcon.port` / `rcon.password` | bool / 整数 / 字符串 | `false` / `25575` / 空 | 远程控制台使用 TCP；密码为空或端口无效时关闭。命令在主控刻边界以等级 4 执行 |
 | `broadcast-rcon-to-ops` | bool | `true` | 将应广播的远程控制台命令反馈发给在线 OP，另受游戏规则 `send_command_feedback` 控制 |
+| `enable-code-of-conduct` | bool | `false` | 开着时启动读服务器目录下的 `codeofconduct/`（官方 `DedicatedServer.readCodeOfConducts`）：每个 `<语言>.txt` 一份，名字转小写当语言，按行读再用换行连起来、去掉 `§` 颜色代码；文件夹不在、文件链接到文件夹外或读不了时**拒绝启动**。配置阶段在标签之后、资源包之前按客户端语言发准则（找不到用 `en_us`，再没有用第一份），玩家同意后才继续；等待期间照常发心跳、不计进服时限。准则超过 32767 个字符时 Bamboo 启动就报错（官方要到发包时才编码失败）。文件夹里没有 `.txt` 时不发 |
 | `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
 
 GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getTime()` 记录签发时间，却用基于 `System.nanoTime()` 的 `Util.getMillis()` 清扫，两个时间基准不同，令牌在常规运行中不会过期。Bamboo 两端都用单调时钟，让旧令牌和对应来源记录能及时释放。
@@ -139,10 +140,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 53 个（代码里的
-`IMPLEMENTED`），还没实现的共 **16 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 54 个（代码里的
+`IMPLEMENTED`），还没实现的共 **15 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 16 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 15 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -152,7 +153,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
     所以先不读，等用户决定。运行时仍由 `/whitelist on|off` 改，重启恢复关闭。
   - `sync-chunk-writes`：区块在后台写入；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘，平时不逐次同步。
 - **对应的功能 Bamboo 还没有**：
-  `enable-code-of-conduct`（不发行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
+  `text-filtering-config` / `text-filtering-version`（没有文本过滤）、
   `management-server-*` 八个键和 `status-heartbeat-interval`
   （管理服务器）、`enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
 

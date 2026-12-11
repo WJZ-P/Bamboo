@@ -314,6 +314,12 @@ pub struct ServerConfig {
     ///
     /// Official `hide-online-players`: the server list gets no online player sample.
     pub hide_online_players: bool,
+    /// 官方 `enable-code-of-conduct` 读到的行为准则（语言小写 → 文本，按读到的顺序）。
+    /// 空表示不发，配置阶段没有这一步。
+    ///
+    /// The codes of conduct read for official `enable-code-of-conduct` (lowercase language →
+    /// text, in reading order). Empty sends none and skips the configuration step.
+    pub code_of_conduct: Vec<(String, String)>,
     /// 官方 `bug-report-link` 校验过的地址，配置阶段作为「报告错误」服务器链接发出。
     ///
     /// The validated official `bug-report-link`, sent during configuration as the
@@ -387,6 +393,7 @@ impl Default for ServerConfig {
             properties_directory: None,
             resource_pack: None,
             hide_online_players: false,
+            code_of_conduct: Vec::new(),
             bug_report_link: None,
             director_mode: DirectorMode::Thread,
         }
