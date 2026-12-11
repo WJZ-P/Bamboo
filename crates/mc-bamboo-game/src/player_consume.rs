@@ -234,12 +234,17 @@ fn brush_tick(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Hand, rem
         return;
     };
     if mc_bamboo_blocks::brush::is_stroke(remaining) {
-        let effects = crate::durability::run(region, id, hand, |region| {
+        let (effects, unpacked) = crate::durability::run(region, id, hand, |region| {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-            mc_bamboo_blocks::brush::stroke(&mut world, hit, &actor, hand, &tool);
-            world.into_effects()
+            let unpacked = mc_bamboo_blocks::brush::stroke(&mut world, hit, &actor, hand, &tool);
+            (world.into_effects(), unpacked)
         });
+        // `BrushableBlockEntity.unpackLootTable`：解包时给刷的玩家触发 `GENERATE_LOOT`。
+        // `BrushableBlockEntity.unpackLootTable` fires `GENERATE_LOOT` for the brushing player.
+        if let Some(table) = unpacked {
+            crate::container_loot::record_generated(region, id, table);
+        }
         crate::interaction::send_effects(region, Some(id), &effects);
     }
     if let Some(player) = region.players.get_mut(&id)

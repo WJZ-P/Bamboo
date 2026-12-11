@@ -4051,6 +4051,61 @@ fn brushing_completes_both_archaeology_blocks_on_the_tenth_stroke() {
     }
 }
 
+/// 第一下刷动解包考古战利品表：`unpackLootTable` 先给刷的玩家触发 `GENERATE_LOOT`，「考古」
+/// 进度（`adventure/salvage_sherd`）的 `desert_pyramid` 判据达成；表清掉、东西进了方块实体。
+///
+/// The first stroke unpacks the archaeology table: `unpackLootTable` fires `GENERATE_LOOT`
+/// for the brushing player, so the `desert_pyramid` criterion of `adventure/salvage_sherd`
+/// is met; the table is cleared and the item sits in the block entity.
+#[test]
+fn the_first_brush_stroke_records_the_archaeology_loot_table() {
+    use mc_bamboo_advancements::AdvancementTree;
+    use mc_bamboo_blocks::{BlockEntity, World, brush::BrushableBlockEntity};
+    use mc_bamboo_nbt::Tag;
+
+    let (mut server, client) = settled();
+    look(&mut server, &client, -90.0, 29.0);
+    let saved = Tag::Compound(vec![
+        (
+            "LootTable".into(),
+            Tag::String("minecraft:archaeology/desert_pyramid".into()),
+        ),
+        ("LootTableSeed".into(), Tag::Long(42)),
+    ]);
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.set_block_and_update(ABOVE, BlockState(blocks::SUSPICIOUS_SAND));
+        world.set_block_entity(Box::new(BrushableBlockEntity::read(ABOVE, &saved)));
+    }
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    player_mut(&mut server, &client).inventory.slots[36] = ItemStack::new(items::BRUSH, 1);
+    click_top(&server, &client, ABOVE, 1);
+    let index = AdvancementTree::global()
+        .index("minecraft:adventure/salvage_sherd")
+        .expect("内置进度");
+    let criterion_done = |server: &mut Harness| {
+        server
+            .player(&client)
+            .advancements
+            .progress
+            .get(&index)
+            .is_some_and(|progress| progress.is_criterion_done("desert_pyramid"))
+    };
+    for tick in 1..=5 {
+        server.tick();
+        assert_eq!(criterion_done(&mut server), tick == 5, "tick {tick}");
+    }
+    let entity = server
+        .region()
+        .block_entities
+        .get::<BrushableBlockEntity>(ABOVE)
+        .expect("还是可疑的沙子");
+    let saved = entity.write_additional().expect("能存");
+    assert!(saved.iter().all(|(key, _)| key != "LootTable"), "{saved:?}");
+    assert!(saved.iter().any(|(key, _)| key == "item"), "{saved:?}");
+}
+
 /// 刷普通方块刷满 200 刻：`ServerPlayer.completeUsingItem` 只在最后一刻给本人发一次事件 9，
 /// 之后不再用刷子。
 ///

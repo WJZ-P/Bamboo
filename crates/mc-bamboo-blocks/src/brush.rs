@@ -4,7 +4,7 @@
 use std::any::Any;
 
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
-use mc_bamboo_data::{BlockAncestor, blocks, sounds::sound_event};
+use mc_bamboo_data::{BlockAncestor, BlockClass, blocks, sounds::sound_event};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, archive::stack},
@@ -84,13 +84,47 @@ pub fn is_stroke(remaining: i32) -> bool {
     (USE_DURATION - remaining + 1) % 10 == 5
 }
 
-/// 结算一次刷动，刷完时损耗一格刷子耐久。
-/// Apply a brush stroke, spending one point of durability on completion.
-pub fn stroke(world: &mut World, hit: BlockHit, actor: &Actor, hand: Hand, tool: &ItemStack) {
+/// `BlockState.shouldSpawnTerrainParticles() && getRenderShape() != INVISIBLE`：刷子只给这些方块
+/// 取灰尘粒子的随机数。26.3 里 `getRenderShape` 返回 `INVISIBLE` 的只有空气、屏障、气泡柱、
+/// 末地折跃门、末地传送门、光源方块、液体、结构空位和移动中的活塞；`noTerrainParticles` 的
+/// 屏障和结构空位也在里面。
+///
+/// `BlockState.shouldSpawnTerrainParticles() && getRenderShape() != INVISIBLE`: the brush only
+/// draws dust randoms for these. In 26.3 only air, barrier, bubble column, end gateway, end
+/// portal, light, liquids, structure void and moving piston render `INVISIBLE`; the
+/// `noTerrainParticles` barrier and structure void are among them.
+fn spawns_dust(state: BlockState) -> bool {
+    !matches!(
+        state.class(),
+        BlockClass::AirBlock
+            | BlockClass::BarrierBlock
+            | BlockClass::BubbleColumnBlock
+            | BlockClass::EndGatewayBlock
+            | BlockClass::EndPortalBlock
+            | BlockClass::LightBlock
+            | BlockClass::LiquidBlock
+            | BlockClass::StructureVoidBlock
+            | BlockClass::MovingPistonBlock
+    )
+}
+
+/// 结算一次刷动，刷完时损耗一格刷子耐久。返回这一下解包的战利品表（官方
+/// `unpackLootTable` 在这里给玩家触发 `GENERATE_LOOT`，由游戏层记进度）。
+///
+/// Apply a brush stroke, spending one point of durability on completion. Returns the loot
+/// table this stroke unpacked (vanilla `unpackLootTable` fires `GENERATE_LOOT` for the
+/// player here; the game layer records it).
+pub fn stroke(
+    world: &mut World,
+    hit: BlockHit,
+    actor: &Actor,
+    hand: Hand,
+    tool: &ItemStack,
+) -> Option<String> {
     let state = world.block_state(hit.pos);
     // 服务端的 addParticle 不发包，但仍取数。客户端按使用动画自己生成这些粒子。
     // Server addParticle is a no-op, but still consumes draws. Clients generate the dust locally.
-    if !state.is_air() && !state.is(blocks::BARRIER) {
+    if spawns_dust(state) {
         let count = 7 + world.random().next_int(5);
         for _ in 0..count {
             world.random().next_double();
@@ -106,16 +140,17 @@ pub fn stroke(world: &mut World, hit: BlockHit, actor: &Actor, hand: Hand, tool:
     };
     world.play_block_sound_except(hit.pos, sound_event(sound), 1.0, 1.0);
     if !state.is_a(BlockAncestor::BrushableBlock) {
-        return;
+        return None;
     }
-    let complete = world
+    let (complete, unpacked) = world
         .with_block_entity::<BrushableBlockEntity, _>(hit.pos, |entity, world| {
             entity.brush(world, state, hit.face, actor.uid, tool)
         })
-        .unwrap_or(false);
+        .unwrap_or((false, None));
     if complete {
         crate::durability::hurt_hand(world, hand, 1);
     }
+    unpacked
 }
 
 /// 可疑沙子和沙砾的战利品、露出面和刷扫进度。
@@ -210,19 +245,20 @@ impl BrushableBlockEntity {
         direction: Direction,
         player: i32,
         tool: &ItemStack,
-    ) -> bool {
+    ) -> (bool, Option<String>) {
         let now = world.game_time();
         self.direction.get_or_insert(direction);
         self.reset_at = now.saturating_add(40);
         if now < self.cooldown_until {
-            return false;
+            return (false, None);
         }
         self.cooldown_until = now.saturating_add(10);
-        if let Some((table, seed)) = self.loot.take() {
+        let unpacked = self.loot.take().map(|(table, seed)| {
             self.item = world
                 .level_mut()
                 .brush_loot(self.pos, &table, seed, player, tool);
-        }
+            table
+        });
         let before = self.dusted();
         self.count += 1;
         if self.count == 10 {
@@ -241,7 +277,7 @@ impl BrushableBlockEntity {
                 blocks::GRAVEL
             };
             world.set_block_and_update(self.pos, BlockState(replacement));
-            return true;
+            return (true, unpacked);
         }
         world.schedule_tick(self.pos, state.block(), 2);
         if before != self.dusted() {
@@ -250,7 +286,7 @@ impl BrushableBlockEntity {
                 .set_brush_update_tag(self.pos, &self.update_tag());
             world.set_block_and_update(self.pos, state.with(DUSTED, self.dusted()));
         }
-        false
+        (false, unpacked)
     }
 
     /// 计划刻先检查刷数回退，再判断方块是否下落。
@@ -318,5 +354,45 @@ impl BlockEntity for BrushableBlockEntity {
             fields.push(("item".into(), item));
         }
         Ok(fields)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::blocks;
+
+    use super::spawns_dust;
+    use crate::BlockState;
+
+    /// 26.3 里 `getRenderShape` 返回 `INVISIBLE` 的九个类（含 `noTerrainParticles` 的屏障和
+    /// 结构空位）不取灰尘随机数；箱子、告示牌这类 26.3 已经改成 `MODEL` 的照样取。
+    #[test]
+    fn only_invisible_blocks_skip_the_dust_draws() {
+        for block in [
+            blocks::AIR,
+            blocks::CAVE_AIR,
+            blocks::VOID_AIR,
+            blocks::BARRIER,
+            blocks::BUBBLE_COLUMN,
+            blocks::END_GATEWAY,
+            blocks::END_PORTAL,
+            blocks::LIGHT,
+            blocks::WATER,
+            blocks::LAVA,
+            blocks::STRUCTURE_VOID,
+            blocks::MOVING_PISTON,
+        ] {
+            assert!(!spawns_dust(BlockState(block)), "{block}");
+        }
+        for block in [
+            blocks::STONE,
+            blocks::SUSPICIOUS_SAND,
+            blocks::SUSPICIOUS_GRAVEL,
+            blocks::CHEST,
+            blocks::OAK_SIGN,
+            blocks::END_PORTAL_FRAME,
+        ] {
+            assert!(spawns_dust(BlockState(block)), "{block}");
+        }
     }
 }
