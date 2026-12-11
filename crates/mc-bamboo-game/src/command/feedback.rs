@@ -218,51 +218,15 @@ fn context_line(input: &str, cursor: usize) -> Component {
     line.with_children(children)
 }
 
-/// 组件的纯文本。官方 `MinecraftServer.sendSystemMessage` 打日志用
-/// `message.getString()`；Bamboo 没有语言文件，翻译键按原文留下，再把 `with` 参数和
-/// `extra` 子组件依次拼上（相当于 `Component.getString()` 不查语言表的版本）。
+/// 组件的纯文本：官方 `MinecraftServer.sendSystemMessage` 打日志用的 `message.getString()`，
+/// 翻译键按专用服务端自带的英语语言表展开。
 ///
-/// Plain text of a component. Official `MinecraftServer.sendSystemMessage` logs
-/// `message.getString()`; Bamboo has no language file, so translation keys stay as-is
-/// and `with` args / `extra` children are appended in order.
+/// Plain text of a component: the `message.getString()` that vanilla
+/// `MinecraftServer.sendSystemMessage` logs, with translation keys resolved through the
+/// dedicated server's bundled English language table.
 fn plain_text(content: &Component) -> String {
-    fn walk(tag: &Tag, out: &mut String) {
-        match tag {
-            Tag::String(text) => out.push_str(text),
-            Tag::Byte(value) => out.push_str(&value.to_string()),
-            Tag::Short(value) => out.push_str(&value.to_string()),
-            Tag::Int(value) => out.push_str(&value.to_string()),
-            Tag::Long(value) => out.push_str(&value.to_string()),
-            Tag::Float(value) => out.push_str(&value.to_string()),
-            Tag::Double(value) => out.push_str(&value.to_string()),
-            Tag::Compound(entries) => {
-                for (key, value) in entries {
-                    if key == "with"
-                        && let Tag::List(args) = value
-                    {
-                        out.push('(');
-                        for (i, arg) in args.iter().enumerate() {
-                            if i > 0 {
-                                out.push_str(", ");
-                            }
-                            walk(arg, out);
-                        }
-                        out.push(')');
-                    } else if matches!(key.as_str(), "text" | "translate" | "extra") {
-                        walk(value, out);
-                    }
-                }
-            }
-            Tag::List(items) => {
-                for item in items {
-                    walk(item, out);
-                }
-            }
-            _ => {}
-        }
-    }
     let mut out = String::new();
-    walk(content.tag(), &mut out);
+    super::rcon_text::append(content.tag(), &mut out);
     out
 }
 
@@ -279,7 +243,7 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
         // Official console source `MinecraftServer.sendSystemMessage`: log the feedback.
         #[cfg(feature = "oracle-samples")]
         super::tick_replay::record_server_message(content);
-        info!("{}", plain_text(content));
+        info!("System chat: {}", plain_text(content));
     } else {
         // 官方 `CommandSourceStack.sendSuccess` / `sendFailure` 最后都走
         // `ServerPlayer.sendSystemMessage`，隐藏聊天时不发非 overlay 系统消息。
@@ -369,17 +333,17 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     //
     // Official `broadcastToAdmins`: the extra `log_admin_commands` line is skipped when
     // the source is the server itself (the console case); a player's command is logged.
+    let admin = Component::translate("chat.type.admin", [name.into(), message.into()])
+        .color(Color::Gray)
+        .italic();
     if source != console::SOURCE && region.global.log_admin_commands {
-        info!(player = %plain_text(&name), "broadcasting command feedback");
+        info!("System chat: {}", plain_text(&admin));
     }
     // `broadcastToAdmins`：其他 OP 的 `chat.type.admin` 也看 `send_command_feedback`。
     // `broadcastToAdmins`: other ops' `chat.type.admin` also checks `send_command_feedback`.
     if !region.global.send_command_feedback {
         return;
     }
-    let admin = Component::translate("chat.type.admin", [name.into(), message.into()])
-        .color(Color::Gray)
-        .italic();
     // `broadcastToAdmins` 逐个 OP 调 `ServerPlayer.sendSystemMessage`，隐藏聊天的 OP 不发。
     //
     // `broadcastToAdmins` calls `ServerPlayer.sendSystemMessage` for each op; a hidden-chat op is skipped.
@@ -422,8 +386,23 @@ mod tests {
             Component::translate_typed("commands.tick.sprint.report", [44.into(), "22.50".into()]);
         assert_eq!(
             plain_text(&report),
-            "commands.tick.sprint.report(44, 22.50)"
+            "Sprint completed with 44 ticks per second, or 22.50 ms per tick"
         );
+    }
+
+    /// `log_admin_commands` 那一行是 `chat.type.admin` 的纯文本（`[名字: 反馈]`）。
+    ///
+    /// The `log_admin_commands` line is the plain text of `chat.type.admin` (`[name: feedback]`).
+    #[test]
+    fn admin_log_line_reads_like_vanilla() {
+        let feedback = Component::translate("commands.time.set", [1000.into()]);
+        let admin = Component::translate(
+            "chat.type.admin",
+            [Component::text("Kitten").into(), feedback.into()],
+        )
+        .color(Color::Gray)
+        .italic();
+        assert_eq!(plain_text(&admin), "[Kitten: Set the time to 1000]");
     }
 
     fn here() -> Component {

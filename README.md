@@ -2230,8 +2230,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   权限 4、不是世界里的实体；`broadcast-console-to-ops` 按 `server.properties`（默认 true）
   决定反馈要不要广播给在线 OP，反馈打进日志（官方 `MinecraftServer.sendSystemMessage`）。
   `/stop` 走同一条关服流程，所以控制台 `stop` 和客户端 `/stop` 都能正常关服并存盘。
-  已知限制：Bamboo 没有语言文件，日志里保留翻译键（如 `commands.stop.stopping`）加参数，
-  不解析成英文；控制台来源不是世界里的实体，无参 `/kill` 这类要实体的命令按官方报
+  控制台反馈和 `log_admin_commands` 那一行照官方 `MinecraftServer.sendSystemMessage` 记成
+  `System chat: <纯文本>`，翻译键按专用服务端自带的英语语言表展开（如 `System chat: [Kitten: Set the time to 1000]`）。
+  已知限制：控制台来源不是世界里的实体，无参 `/kill` 这类要实体的命令按官方报
   `permissions.requires.entity`，只收玩家的 `@s` 等报 `permissions.requires.player`；坐标类命令以世界出生点方块的左下角为执行位置（官方
   `MinecraftServer.createCommandSourceStack`），绝对坐标照用、`~` / `^` 也从这个位置算；
   桌面端是 GUI，不起读 stdin 的线程；
