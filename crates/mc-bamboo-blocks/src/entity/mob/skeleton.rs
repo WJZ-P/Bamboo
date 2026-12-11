@@ -363,15 +363,24 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
     };
     arrow.owner = Some(owner);
     arrow.owner_uuid = Some(owner_uuid);
-    arrow.pierce = crate::entity::arrow::enchantment_level(&weapon, "minecraft:piercing") as i8;
-    // 火矢附魔（`getMobArrow`）和凋灵骷髅的 `getArrow` 都是 `igniteForSeconds(100)`。
-    // The flame enchantment (`getMobArrow`) and the wither skeleton's `getArrow` both
-    // call `igniteForSeconds(100)`.
-    if ignite || crate::entity::arrow::enchantment_level(&weapon, "minecraft:flame") > 0 {
-        entity.remaining_fire_ticks = 2000;
+    // `AbstractArrow` 构造：穿透看弹药（`getPiercingCount(level, weapon, pickupItemStack)`），
+    // `onProjectileSpawned` 跑武器的 `projectile_spawned`（原版火矢 `igniteForSeconds(100)`）；
+    // 凋灵骷髅的 `getArrow` 再 `igniteForSeconds(100)`。
+    // The `AbstractArrow` constructor: piercing looks at the ammo, `onProjectileSpawned` runs the
+    // weapon's `projectile_spawned` (vanilla flame, `igniteForSeconds(100)`); the wither
+    // skeleton's `getArrow` then calls `igniteForSeconds(100)`.
+    let variant = crate::entity::arrow::ArrowVariant::of_ammo(&ammo);
+    arrow.pierce = crate::entity::arrow::piercing_count(&weapon, &ammo);
+    let mut fire =
+        crate::entity::arrow::projectile_spawned_fire_ticks(&weapon, variant, entity.position);
+    if ignite {
+        fire = fire.max(2000);
+    }
+    if fire > entity.remaining_fire_ticks {
+        entity.remaining_fire_ticks = fire;
     }
     arrow.weapon = Some(weapon);
-    arrow.variant = crate::entity::arrow::ArrowVariant::of_ammo(&ammo);
+    arrow.variant = variant;
     arrow.pickup_item = ammo;
     if arrow.variant == crate::entity::arrow::ArrowVariant::Normal
         && let Some((effect, duration)) = effect

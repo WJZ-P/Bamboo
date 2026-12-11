@@ -149,8 +149,11 @@ pub const fn ticks_using(mob: &Mob) -> i32 {
 ///
 /// `CrossbowItem.getChargeDuration`: 1.25 seconds, minus 0.25 per Quick Charge level.
 pub(crate) fn charge_duration(crossbow: &ItemStack) -> i32 {
-    let quick = enchantment_level(crossbow, "minecraft:quick_charge").max(0) as f32;
-    let seconds = 1.25 + (-0.25 * quick);
+    let seconds = crate::enchantment::entity::modify_unfiltered(
+        crossbow,
+        |effects| effects.crossbow_charge_time.as_ref(),
+        1.25,
+    );
     mth::floor(f64::from(seconds * 20.0))
 }
 
@@ -272,7 +275,14 @@ fn load_projectiles(mob: &mut Mob, hand: EquipmentSlot) -> bool {
         || ItemStack::new(items::ARROW, 1),
         |slot| mob.equipment.get(slot).clone(),
     );
-    let count = 1 + 2 * enchantment_level(&weapon, "minecraft:multishot").max(0);
+    // `ProjectileWeaponItem.draw` 的 `processProjectileCount(level, weapon, shooter, 1)`。
+    let count = (crate::enchantment::entity::modify_entity_value(
+        &weapon,
+        |effects| &effects.projectile_count,
+        &crate::enchantment::attack::Struck::of_type(mob.mob_type.entity_type()),
+        1.0,
+    ) as i32)
+        .max(0);
     let mut drawn = Vec::new();
     for index in 0..count {
         let mut used = crate::container::copy_with_count(&projectile, 1);
@@ -486,8 +496,14 @@ fn perform_shooting(
     if charged.is_empty() {
         return;
     }
-    let max_angle =
-        enchantment_level(mob.equipment.get(hand), "minecraft:multishot").max(0) as f32 * 10.0;
+    // `processProjectileSpread(level, weapon, shooter, 0)`。
+    let max_angle = crate::enchantment::entity::modify_entity_value(
+        mob.equipment.get(hand),
+        |effects| &effects.projectile_spread,
+        &crate::enchantment::attack::Struck::at(mob.mob_type.entity_type(), me.position),
+        0.0,
+    )
+    .max(0.0);
     let step = if charged.len() == 1 {
         0.0
     } else {

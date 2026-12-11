@@ -42,6 +42,14 @@ impl Struck {
             position: [0.0; 3],
         }
     }
+
+    /// 类型和位置。 / A type at a position.
+    pub const fn at(entity_type: i32, position: mc_bamboo_core::Vec3) -> Self {
+        Self {
+            entity_type,
+            position: [position.x, position.y, position.z],
+        }
+    }
 }
 
 impl EntityFacts for Struck {
@@ -56,31 +64,64 @@ impl EntityFacts for Struck {
     }
 }
 
+/// 一次命中的伤害上下文：被打的实体、伤害类型、直接实体（箭、三叉戟）和源头实体（射手）。
+/// 直接实体和源头实体都没给时算直接伤害（近战）。
+///
+/// The damage context of one hit: the entity struck, the damage type, the direct entity (an
+/// arrow, a trident) and the causing entity (the shooter). With neither given the damage counts
+/// as direct (melee).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hit {
+    pub struck: Option<Struck>,
+    pub kind: DamageKind,
+    pub direct: Option<Struck>,
+    pub attacker: Option<Struck>,
+}
+
+impl Hit {
+    /// 近战：只知道被打的实体。 / Melee: only the entity struck is known.
+    pub const fn melee(struck: Option<Struck>, kind: DamageKind) -> Self {
+        Self {
+            struck,
+            kind,
+            direct: None,
+            attacker: None,
+        }
+    }
+}
+
 /// 伤害上下文。
 /// Damage context.
 struct DamageContext<'a> {
-    struck: Option<&'a Struck>,
-    kind: DamageKind,
+    hit: &'a Hit,
     random: &'a mut dyn FnMut() -> f32,
 }
 
 impl Facts for DamageContext<'_> {
     fn entity(&self, target: EntityTarget) -> Option<&dyn EntityFacts> {
-        match target {
-            EntityTarget::This => self.struck.map(|struck| struck as &dyn EntityFacts),
+        let entity = match target {
+            EntityTarget::This => self.hit.struck.as_ref(),
+            EntityTarget::DirectAttacker => self.hit.direct.as_ref().or(self.hit.attacker.as_ref()),
+            EntityTarget::Attacker => self.hit.attacker.as_ref(),
             _ => None,
-        }
+        };
+        entity.map(|entity| entity as &dyn EntityFacts)
     }
     fn damage(&self) -> Option<DamageFacts<'_>> {
+        let direct = self.hit.direct.as_ref().or(self.hit.attacker.as_ref());
         Some(DamageFacts {
-            kind: self.kind,
-            is_direct: true,
-            direct: None,
-            source: None,
+            kind: self.hit.kind,
+            is_direct: self.hit.direct.is_none(),
+            direct: direct.map(|entity| entity as &dyn EntityFacts),
+            source: self
+                .hit
+                .attacker
+                .as_ref()
+                .map(|entity| entity as &dyn EntityFacts),
         })
     }
     fn origin(&self) -> Option<[f64; 3]> {
-        self.struck.map(|struck| struck.position)
+        self.hit.struck.map(|struck| struck.position)
     }
     fn random_float(&mut self) -> f32 {
         (self.random)()
@@ -96,8 +137,7 @@ impl Facts for DamageContext<'_> {
 pub fn modify_value(
     held: &ItemStack,
     select: impl Fn(&Effects) -> &[Conditional<ValueEffect>],
-    struck: Option<&Struck>,
-    kind: DamageKind,
+    hit: &Hit,
     random: &mut dyn FnMut() -> f32,
     value: f32,
 ) -> f32 {
@@ -109,8 +149,7 @@ pub fn modify_value(
             };
             for effect in select(&definition.effects) {
                 let mut facts = DamageContext {
-                    struck,
-                    kind,
+                    hit,
                     random: &mut *random,
                 };
                 if effect
@@ -148,8 +187,7 @@ pub fn damage_bonus(held: &ItemStack, struck: &Struck, kind: DamageKind) -> f32 
     modify_value(
         held,
         |effects| &effects.damage,
-        Some(struck),
-        kind,
+        &Hit::melee(Some(*struck), kind),
         &mut fallback_random(),
         0.0,
     )
@@ -162,8 +200,7 @@ pub fn knockback(held: &ItemStack, struck: Option<&Struck>, kind: DamageKind, ba
     modify_value(
         held,
         |effects| &effects.knockback,
-        struck,
-        kind,
+        &Hit::melee(struck.copied(), kind),
         &mut fallback_random(),
         base,
     )
@@ -182,8 +219,7 @@ pub fn armor_effectiveness_offset(
     modify_value(
         held,
         |effects| &effects.armor_effectiveness,
-        struck,
-        kind,
+        &Hit::melee(struck.copied(), kind),
         &mut fallback_random(),
         0.0,
     )
@@ -202,8 +238,7 @@ pub fn smash_damage_per_fallen_block(
     modify_value(
         held,
         |effects| &effects.smash_damage_per_fallen_block,
-        struck,
-        kind,
+        &Hit::melee(struck.copied(), kind),
         &mut fallback_random(),
         0.0,
     )
@@ -252,9 +287,9 @@ pub fn attacker_post_attack(
                 }
                 if let Some(condition) = &effect.requirements {
                     let mut random = || site.level_random_float();
+                    let hit = Hit::melee(Some(*struck), kind);
                     let mut facts = DamageContext {
-                        struck: Some(struck),
-                        kind,
+                        hit: &hit,
                         random: &mut random,
                     };
                     if !eval::test(condition, level, &mut facts) {

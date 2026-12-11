@@ -239,8 +239,8 @@ fn charge_tick(region: &mut Region, id: PlayerId, hand: Hand, time_held: i32) {
     }
     let position = player_position(region, id);
     let (start_sound, mid_sound) = charging_sounds(&stack);
-    if play_start {
-        play_sound(region, position, start_sound, 0.5, 1.0);
+    if play_start && let Some(name) = start_sound {
+        play_sound(region, position, name, 0.5, 1.0);
     }
     if play_mid && let Some(name) = mid_sound {
         play_sound(region, position, name, 0.5, 1.0);
@@ -379,12 +379,11 @@ const AUTO_SPIN_ATTACK_DAMAGE: f32 = 8.0;
 /// `EnchantmentHelper.getTridentSpinAttackStrength`: riptide's
 /// `trident_spin_attack_strength` is linear 1.5 / +0.75, i.e. 1.5 + 0.75×(L−1).
 fn trident_spin_strength(stack: &ItemStack) -> f32 {
-    let level = enchantment_level(stack, "minecraft:riptide");
-    if level <= 0 {
-        0.0
-    } else {
-        1.5 + 0.75 * (level - 1) as f32
-    }
+    mc_bamboo_blocks::enchantment::entity::modify_unfiltered(
+        stack,
+        |effects| effects.trident_spin_attack_strength.as_ref(),
+        0.0,
+    )
 }
 
 /// `EnchantmentHelper.pickHighestLevel(stack, TRIDENT_SOUND).orElse(TRIDENT_THROW)`：
@@ -393,11 +392,21 @@ fn trident_spin_strength(stack: &ItemStack) -> f32 {
 /// `EnchantmentHelper.pickHighestLevel(stack, TRIDENT_SOUND).orElse(TRIDENT_THROW)`:
 /// one sound per riptide level, else the ordinary throw sound.
 fn trident_sound(stack: &ItemStack) -> &'static str {
-    match enchantment_level(stack, "minecraft:riptide").clamp(0, 3) {
-        1 => "minecraft:item.trident.riptide_1",
-        2 => "minecraft:item.trident.riptide_2",
-        3 => "minecraft:item.trident.riptide_3",
-        _ => "minecraft:item.trident.throw",
+    mc_bamboo_blocks::enchantment::entity::pick_highest_level(
+        stack,
+        |effects| &effects.trident_sound,
+        |sound| registered_sound(sound).unwrap_or("minecraft:item.trident.throw"),
+    )
+}
+
+/// 注册表里的音效名；内联音效（包里才有）还不支持，按没有处理。
+///
+/// The registered sound name; inline sounds (only packs have them) are not supported yet and
+/// count as none.
+fn registered_sound(sound: Option<&mc_bamboo_data::variant::SoundRef>) -> Option<&'static str> {
+    match sound? {
+        mc_bamboo_data::variant::SoundRef::Registered(name) => Some(name),
+        mc_bamboo_data::variant::SoundRef::Inline { .. } => None,
     }
 }
 
@@ -632,7 +641,7 @@ fn shoot_crossbow(region: &mut Region, id: PlayerId, hand: Hand) {
         player.position().y + f64::from(player.eye_height() as f32) - f64::from(0.15_f32),
         player.position().z,
     );
-    let spread = projectile_spread(&weapon);
+    let spread = projectile_spread(&weapon, player);
     let angle_step = if projectiles.len() == 1 {
         0.0
     } else {
@@ -860,7 +869,7 @@ fn draw_ammo(
     weapon: &ItemStack,
     ammo: (usize, ItemStack),
 ) -> (Vec<ItemStack>, Option<usize>) {
-    let count = projectile_count(weapon).max(1);
+    let count = projectile_count(weapon, player);
     let (slot, projectile) = ammo;
     let mut drawn = Vec::new();
     let mut consumed = None;
@@ -893,7 +902,7 @@ fn use_ammo(
 ) -> ItemStack {
     let creative = player.game_mode == GameMode::Creative;
     let ammo_to_use = if !force_infinite && !creative {
-        ammo_use(weapon, &projectile)
+        ammo_use(weapon, &projectile, 1)
     } else {
         0
     };
@@ -923,27 +932,49 @@ fn use_ammo(
 /// `EnchantmentHelper.processAmmoUse`：无限附魔只对普通箭把消耗降到 0。
 ///
 /// `EnchantmentHelper.processAmmoUse`: Infinity only zeroes plain arrows.
-fn ammo_use(weapon: &ItemStack, projectile: &ItemStack) -> i32 {
-    if projectile.item == items::ARROW && enchantment_level(weapon, "minecraft:infinity") > 0 {
-        0
-    } else {
-        1
-    }
+fn ammo_use(weapon: &ItemStack, projectile: &ItemStack, count: i32) -> i32 {
+    // 物品上下文，`TOOL` 是弹药；结果 `(int) value`，不夹。
+    // Item context with the ammo as `TOOL`; the result is `(int) value`, unclamped.
+    mc_bamboo_blocks::enchantment::entity::modify_tool_value(
+        weapon,
+        projectile,
+        |effects| &effects.ammo_use,
+        count as f32,
+    ) as i32
 }
 
 /// `EnchantmentHelper.processProjectileCount`：多重射击每级 +2。
 ///
 /// `processProjectileCount`: Multishot adds 2 per level.
-fn projectile_count(weapon: &ItemStack) -> usize {
-    let multishot = enchantment_level(weapon, "minecraft:multishot").max(0) as usize;
-    (1 + multishot * 2).max(1)
+fn projectile_count(weapon: &ItemStack, player: &Player) -> usize {
+    let value = mc_bamboo_blocks::enchantment::entity::modify_entity_value(
+        weapon,
+        |effects| &effects.projectile_count,
+        &holder(player),
+        1.0,
+    );
+    usize::try_from(value as i32).unwrap_or(0)
+}
+
+/// 附魔条件看到的玩家：类型和位置。 / The player as enchantment conditions see it.
+fn holder(player: &Player) -> mc_bamboo_blocks::enchantment::attack::Struck {
+    mc_bamboo_blocks::enchantment::attack::Struck::at(
+        mc_bamboo_data::registries::entity_type::PLAYER,
+        player.position(),
+    )
 }
 
 /// `EnchantmentHelper.processProjectileSpread`：多重射击每级 +10 度。
 ///
 /// `processProjectileSpread`: Multishot adds 10 degrees per level.
-fn projectile_spread(weapon: &ItemStack) -> f32 {
-    enchantment_level(weapon, "minecraft:multishot").max(0) as f32 * 10.0
+fn projectile_spread(weapon: &ItemStack, player: &Player) -> f32 {
+    mc_bamboo_blocks::enchantment::entity::modify_entity_value(
+        weapon,
+        |effects| &effects.projectile_spread,
+        &holder(player),
+        0.0,
+    )
+    .max(0.0)
 }
 
 /// 按拉弓刻数计算蓄力。
@@ -959,9 +990,15 @@ pub(crate) fn get_power_for_time(time_held: i32) -> f32 {
 ///
 /// `CrossbowItem.getChargeDuration`: 1.25 seconds, minus 0.25 per Quick Charge level.
 fn charge_duration(crossbow: &ItemStack) -> i32 {
-    let quick = enchantment_level(crossbow, "minecraft:quick_charge").max(0) as f32;
-    let seconds = 1.25 + (-0.25 * quick);
-    mth::floor(f64::from(seconds) * 20.0)
+    // `EnchantmentHelper.modifyCrossbowChargingTime(stack, entity, 1.25F)` 夹到不小于 0，再
+    // `Mth.floor(f * 20.0F)`。
+    let seconds = mc_bamboo_blocks::enchantment::entity::modify_unfiltered(
+        crossbow,
+        |effects| effects.crossbow_charge_time.as_ref(),
+        1.25,
+    )
+    .max(0.0);
+    mth::floor(f64::from(seconds * 20.0))
 }
 
 fn is_charged(stack: &ItemStack) -> bool {
@@ -981,17 +1018,21 @@ fn is_intangible(stack: &ItemStack) -> bool {
 /// `CrossbowItem.getChargingSounds`：快速装填换开始音效。
 ///
 /// `getChargingSounds`: Quick Charge swaps the start sound.
-fn charging_sounds(stack: &ItemStack) -> (&'static str, Option<&'static str>) {
-    let quick = enchantment_level(stack, "minecraft:quick_charge");
-    let start = match quick {
-        0 => "minecraft:item.crossbow.loading_start",
-        1 => "minecraft:item.crossbow.quick_charge_1",
-        2 => "minecraft:item.crossbow.quick_charge_2",
-        _ => "minecraft:item.crossbow.quick_charge_3",
-    };
-    (
-        start,
-        (quick == 0).then_some("minecraft:item.crossbow.loading_middle"),
+fn charging_sounds(stack: &ItemStack) -> (Option<&'static str>, Option<&'static str>) {
+    // `EnchantmentHelper.pickHighestLevel(stack, CROSSBOW_CHARGING_SOUNDS).orElse(DEFAULT)`。
+    mc_bamboo_blocks::enchantment::entity::pick_highest_level(
+        stack,
+        |effects| &effects.crossbow_charging_sounds,
+        |sounds| match sounds {
+            Some(sounds) => (
+                registered_sound(sounds.start.as_ref()),
+                registered_sound(sounds.mid.as_ref()),
+            ),
+            None => (
+                Some("minecraft:item.crossbow.loading_start"),
+                Some("minecraft:item.crossbow.loading_middle"),
+            ),
+        },
     )
 }
 
@@ -1008,13 +1049,6 @@ fn shot_pitch(region: &mut Region, id: PlayerId, index: usize) -> f32 {
         return 1.0;
     };
     1.0 / (player.random.next_float() * 0.5 + 1.8) + range
-}
-
-/// `EnchantmentHelper.getPiercingCount` 之外，武器上某个附魔的等级。
-///
-/// One enchantment's level on a weapon.
-fn enchantment_level(stack: &ItemStack, enchantment: &str) -> i32 {
-    mc_bamboo_blocks::entity::arrow::enchantment_level(stack, enchantment)
 }
 
 fn item_stack_template(stack: &ItemStack) -> Option<ItemStackTemplate> {

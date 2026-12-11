@@ -557,7 +557,7 @@ pub(crate) fn settle_mob_hit(
     if let (Some(state), Some(player)) = (random, parts.players.get_mut(&id)) {
         player.random = state;
     }
-    if outcome.hurt && source.arrow_punch > 0 {
+    if outcome.hurt && source.arrow_punch > 0.0 {
         apply_arrow_push(parts, id, &source);
     }
     outcome

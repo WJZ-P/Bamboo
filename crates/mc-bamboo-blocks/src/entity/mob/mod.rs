@@ -3369,7 +3369,7 @@ pub struct DamageSource {
     /// 箭命中后 `AbstractArrow.doKnockback` 用的附魔强度。
     ///
     /// Enchantment strength for the post-hit `AbstractArrow.doKnockback`.
-    pub arrow_punch: i32,
+    pub arrow_punch: f32,
     /// 攻击者是驯服的狼时它主人的 UUID：`resolvePlayerResponsibleForDamage` 记到主人头上。
     ///
     /// The owner of a tamed wolf attacker, credited as the responsible player.
@@ -3531,7 +3531,7 @@ impl DamageSource {
             weapon: None,
             armor_effectiveness: 0.0,
             arrow_ignite_ticks: 0,
-            arrow_punch: 0,
+            arrow_punch: 0.0,
             owner_credit: None,
             looting_level: 0,
             attacker_type: None,
@@ -3592,7 +3592,7 @@ impl DamageSource {
     ///
     /// Adds to the ordinary damage knockback; this is the separate post-hit arrow push.
     pub fn arrow_push(&self, resistance: f64) -> Option<Vec3> {
-        if self.arrow_punch <= 0 {
+        if self.arrow_punch <= 0.0 {
             return None;
         }
         let movement = self
@@ -3676,7 +3676,7 @@ impl DamageSource {
             weapon: None,
             armor_effectiveness: 0.0,
             arrow_ignite_ticks: 0,
-            arrow_punch: 0,
+            arrow_punch: 0.0,
             owner_credit: None,
             looting_level: 0,
             attacker_type: None,

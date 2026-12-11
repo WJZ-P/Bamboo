@@ -261,13 +261,51 @@ pub(crate) fn has_foil(stack: &ItemStack) -> bool {
     )
 }
 
+/// `EnchantmentHelper.getPiercingCount(level, weapon, ammo)`：`max(0, (int) value)`，再按
+/// `setPierceLevel((byte) i)` 截成字节。
+///
+/// `EnchantmentHelper.getPiercingCount(level, weapon, ammo)`: `max(0, (int) value)`, cut to a byte
+/// by `setPierceLevel((byte) i)`.
+pub fn piercing_count(weapon: &ItemStack, ammo: &ItemStack) -> i8 {
+    let value = crate::enchantment::entity::modify_tool_value(
+        weapon,
+        ammo,
+        |effects| &effects.projectile_piercing,
+        0.0,
+    );
+    (value as i32).max(0) as i8
+}
+
+/// `EnchantmentHelper.onProjectileSpawned` 的点燃部分：刚生成的箭要着火的刻数。
+///
+/// The ignition part of `EnchantmentHelper.onProjectileSpawned`: how long the new arrow burns.
+pub fn projectile_spawned_fire_ticks(
+    weapon: &ItemStack,
+    variant: ArrowVariant,
+    position: Vec3,
+) -> i32 {
+    crate::enchantment::entity::projectile_spawned_fire_ticks(
+        weapon,
+        &crate::enchantment::attack::Struck::at(variant.entity_type(), position),
+    )
+}
+
 /// `ThrownTrident.getLoyaltyFromItem`：`Mth.clamp(trident_return_acceleration, 0, 127)`，
 /// 26.3 的 `loyalty` 效果组件值就是附魔等级，所以直接取等级。
 ///
 /// `ThrownTrident.getLoyaltyFromItem`: clamp of `trident_return_acceleration` to
 /// 0..=127; the 26.3 loyalty effect value equals the enchantment level.
 pub fn loyalty_from_item(stack: &ItemStack) -> u8 {
-    enchantment_level(stack, "minecraft:loyalty").clamp(0, 127) as u8
+    // `EnchantmentHelper.getTridentReturnToOwnerAcceleration(level, stack, this)`：持有者是三叉戟。
+    let value = crate::enchantment::entity::modify_entity_value(
+        stack,
+        |effects| &effects.trident_return_acceleration,
+        &crate::enchantment::attack::Struck::of_type(
+            mc_bamboo_data::registries::entity_type::TRIDENT,
+        ),
+        0.0,
+    );
+    (value as i32).clamp(0, 127) as u8
 }
 
 /// `TridentItem.BASE_DAMAGE`，也是 `ThrownTrident.onHitEntity` 的基础伤害。
@@ -362,9 +400,10 @@ impl Entity {
             if weapon.item == mc_bamboo_data::items::CROSSBOW {
                 arrow.sound = mc_bamboo_data::sounds::sound_event("minecraft:item.crossbow.hit");
             }
-            arrow.pierce = enchantment_level(weapon, "minecraft:piercing") as i8;
-            if enchantment_level(weapon, "minecraft:flame") > 0 {
-                entity.remaining_fire_ticks = 2000;
+            arrow.pierce = piercing_count(weapon, &arrow.pickup_item);
+            let fire = projectile_spawned_fire_ticks(weapon, arrow.variant, entity.position);
+            if fire > entity.remaining_fire_ticks {
+                entity.remaining_fire_ticks = fire;
             }
         }
         arrow.critical = shot.critical;
@@ -1469,7 +1508,8 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         arrow.pierced.push(hit.uid);
     }
     let speed = me.delta.length() as f32;
-    let mut damage = (f64::from(speed) * impact_damage(arrow))
+    let enchant_hit = enchantment_hit(me.position, arrow, world, hit);
+    let mut damage = (f64::from(speed) * impact_damage(arrow, &enchant_hit, world))
         .clamp(0.0, f64::from(i32::MAX))
         .ceil() as i32;
     if arrow.critical {
@@ -1497,10 +1537,15 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         position: Some(me.position),
         projectile_motion: Some(me.delta),
         arrow_ignite_ticks: if me.remaining_fire_ticks > 0 { 100 } else { 0 },
-        arrow_punch: arrow
-            .weapon
-            .as_ref()
-            .map_or(0, |weapon| enchantment_level(weapon, "minecraft:punch")),
+        arrow_punch: arrow.weapon.as_ref().map_or(0.0, |weapon| {
+            crate::enchantment::attack::modify_value(
+                weapon,
+                |effects| &effects.knockback,
+                &enchant_hit,
+                &mut || world.random().next_float(),
+                0.0,
+            )
+        }),
         attacker_uuid: arrow.owner_uuid,
         attacker_may_build: true,
         scale_when_non_player: owner
@@ -1708,8 +1753,8 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
         let EntityKind::Arrow(arrow) = &me.kind else {
             return false;
         };
-        let aquatic = !hit.player && victim_is_aquatic(world, hit.uid);
-        trident_damage(arrow, aquatic)
+        let enchant_hit = enchantment_hit(me.position, arrow, world, hit);
+        trident_damage(arrow, &enchant_hit, world)
     };
     let owner = me_owner(me, world);
     let owner_player = me_owner_player(me, world);
@@ -1881,29 +1926,21 @@ fn arrow_victim(hit: ArrowEntityHit) -> super::post_attack::Victim {
     }
 }
 
-/// `ThrownTrident.onHitEntity` 的伤害：固定 8 点，加 `impaling` 对水生目标每级 2.5。
+/// `ThrownTrident.onHitEntity` 的伤害：固定 8 点，再
+/// `EnchantmentHelper.modifyDamage(level, weaponItem, target, source, 8)`（原版穿刺对
+/// `#sensitive_to_impaling` 每级 2.5）。
 ///
-/// The damage of `ThrownTrident.onHitEntity`: a flat 8 plus `impaling`'s 2.5
-/// per level against aquatic targets.
-fn trident_damage(arrow: &Arrow, victim_aquatic: bool) -> f32 {
-    let mut damage = TRIDENT_BASE_DAMAGE;
-    let level = enchantment_level(&arrow.pickup_item, "minecraft:impaling");
-    if level > 0 && victim_aquatic {
-        // 26.3 `impaling` 的 `minecraft:damage`：linear base 2.5 / +2.5，即每级 2.5。
-        // 26.3 `impaling` `minecraft:damage`: linear 2.5 / +2.5, i.e. 2.5 per level.
-        damage += 2.5 * level as f32;
-    }
-    damage
-}
-
-/// 目标是不是 `#minecraft:aquatic`（穿刺加成只对水生生物生效）。
-///
-/// Whether the victim is in `#minecraft:aquatic` (impaling only helps against aquatic mobs).
-fn victim_is_aquatic(world: &World<'_>, uid: EntityUid) -> bool {
-    world
-        .entity(uid)
-        .and_then(|entity| entity.kind.mob().map(|mob| mob.mob_type))
-        .is_some_and(|mob_type| mob_type.in_entity_tag("minecraft:aquatic"))
+/// The damage of `ThrownTrident.onHitEntity`: a flat 8, then
+/// `EnchantmentHelper.modifyDamage(level, weaponItem, target, source, 8)` (vanilla impaling, 2.5
+/// per level against `#sensitive_to_impaling`).
+fn trident_damage(arrow: &Arrow, hit: &crate::enchantment::attack::Hit, world: &World<'_>) -> f32 {
+    crate::enchantment::attack::modify_value(
+        &arrow.pickup_item,
+        |effects| &effects.damage,
+        hit,
+        &mut || world.random().next_float(),
+        TRIDENT_BASE_DAMAGE,
+    )
 }
 
 /// 命中目标的位置（`summon_entity` / `can_see_sky` 用的是目标实体自己的位置，
@@ -2008,7 +2045,7 @@ fn me_owner_uuid(me: &Entity) -> Option<[u8; 16]> {
 /// `AbstractArrow.doKnockback`: the Punch enchantment pushes again after a
 /// successful hurt.
 fn apply_punch_knockback(world: &mut World<'_>, target: EntityUid, source: &DamageSource) {
-    if source.arrow_punch <= 0 {
+    if source.arrow_punch <= 0.0 {
         return;
     }
     world.with_entity_mut(target, &mut |entity| {
@@ -2291,16 +2328,77 @@ fn scaled_duration(duration: i32, scale: f32) -> i32 {
     }
 }
 
-fn impact_damage(arrow: &Arrow) -> f64 {
+/// `AbstractArrow.onHitEntity` 的基础伤害：有发射它的武器时
+/// `EnchantmentHelper.modifyDamage(level, weapon, target, source, (float) baseDamage)`（原版是力量）。
+///
+/// The base damage of `AbstractArrow.onHitEntity`: with the weapon that fired it,
+/// `EnchantmentHelper.modifyDamage(level, weapon, target, source, (float) baseDamage)` (vanilla
+/// power).
+fn impact_damage(arrow: &Arrow, hit: &crate::enchantment::attack::Hit, world: &World<'_>) -> f64 {
     let Some(weapon) = &arrow.weapon else {
         return arrow.base_damage;
     };
-    let mut damage = arrow.base_damage as f32;
-    let level = enchantment_level(weapon, "minecraft:power");
-    if level > 0 {
-        damage += 1.0 + (level - 1) as f32 * 0.5;
+    f64::from(crate::enchantment::attack::modify_value(
+        weapon,
+        |effects| &effects.damage,
+        hit,
+        &mut || world.random().next_float(),
+        arrow.base_damage as f32,
+    ))
+}
+
+/// 附魔条件看到的这次命中：被打的实体、箭自己（直接实体）和射手（源头实体）。
+///
+/// The hit as enchantment conditions see it: the entity struck, the arrow itself (the direct
+/// entity) and the shooter (the causing entity).
+fn enchantment_hit(
+    position: Vec3,
+    arrow: &Arrow,
+    world: &World<'_>,
+    hit: ArrowEntityHit,
+) -> crate::enchantment::attack::Hit {
+    use crate::enchantment::attack::Struck;
+    let player_type = mc_bamboo_data::registries::entity_type::PLAYER;
+    let struck = if hit.player {
+        Struck {
+            entity_type: player_type,
+            position: {
+                let position = victim_position(world, hit);
+                [position.x, position.y, position.z]
+            },
+        }
+    } else {
+        world
+            .entity(hit.uid)
+            .map_or(Struck::at(-1, hit.contact), |entity| {
+                Struck::at(entity.kind.entity_type(), entity.position)
+            })
+    };
+    let attacker = arrow.owner.and_then(|uid| {
+        world
+            .level()
+            .entity_public(uid)
+            .map(|owner| Struck::at(owner.kind.entity_type(), owner.position))
+            .or_else(|| {
+                let mut found = None;
+                world.level().for_each_player(&mut |player| {
+                    if player.uid == uid {
+                        found = Some(Struck::at(player_type, player.position));
+                    }
+                });
+                found
+            })
+    });
+    crate::enchantment::attack::Hit {
+        struck: Some(struck),
+        kind: if arrow.variant.is_trident() {
+            crate::entity::mob::DamageKind::Trident
+        } else {
+            crate::entity::mob::DamageKind::Arrow
+        },
+        direct: Some(Struck::at(arrow.variant.entity_type(), position)),
+        attacker,
     }
-    f64::from(damage)
 }
 
 /// 武器上某个附魔的等级；没有 `enchantments` 组件时是 0。
@@ -3120,29 +3218,37 @@ mod tests {
         assert!(arrow_of(&loyal).weapon.is_none());
     }
 
+    /// `ThrownTrident.onHitEntity`：固定 8 点，穿刺只对 `#sensitive_to_impaling`（鱿鱼在里面，
+    /// 牛不在）每级加 2.5，按命中的实体在世界里查到的类型。
+    ///
+    /// `ThrownTrident.onHitEntity`: a flat 8, impaling adds 2.5 per level only against
+    /// `#sensitive_to_impaling` (squid yes, cow no), by the type of the entity hit in the world.
     #[test]
-    fn trident_damage_is_flat_eight_plus_impaling_on_aquatic_targets() {
-        let plain_entity = trident_shot(ItemStack::new(item::TRIDENT, 1));
-        let plain = arrow_of(&plain_entity);
-        assert_eq!(trident_damage(plain, false), 8.0);
-        assert_eq!(trident_damage(plain, true), 8.0);
-
-        let impaling_entity = trident_shot(enchanted_trident("minecraft:impaling", 3));
-        let impaling = arrow_of(&impaling_entity);
-        assert_eq!(trident_damage(impaling, false), 8.0);
-        assert_eq!(trident_damage(impaling, true), 8.0 + 2.5 * 3.0);
-    }
-
-    #[test]
-    fn only_aquatic_mobs_get_the_impaling_bonus() {
+    fn trident_damage_is_flat_eight_plus_impaling_on_sensitive_targets() {
         use crate::entity::mob::MobType;
         let mut level = crate::testing::TestLevel::new();
         let mut ticks = crate::BlockTicks::default();
         let mut world = World::new(&mut level, &mut ticks);
         let cow = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::default()));
         let squid = world.spawn_entity(Entity::by_mob_type(MobType::Squid, Vec3::default()));
-        assert!(!victim_is_aquatic(&world, cow));
-        assert!(victim_is_aquatic(&world, squid));
+        let hit_on = |uid| ArrowEntityHit {
+            uid,
+            contact: Vec3::default(),
+            player: false,
+        };
+        let plain_entity = trident_shot(ItemStack::new(item::TRIDENT, 1));
+        let plain = arrow_of(&plain_entity);
+        let impaling_entity = trident_shot(enchanted_trident("minecraft:impaling", 3));
+        let impaling = arrow_of(&impaling_entity);
+        for (arrow, uid, expected) in [
+            (plain, cow, 8.0),
+            (plain, squid, 8.0),
+            (impaling, cow, 8.0),
+            (impaling, squid, 8.0 + 2.5 * 3.0),
+        ] {
+            let hit = enchantment_hit(Vec3::default(), arrow, &world, hit_on(uid));
+            assert_eq!(trident_damage(arrow, &hit, &world), expected);
+        }
     }
 
     #[test]

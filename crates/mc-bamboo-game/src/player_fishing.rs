@@ -14,6 +14,7 @@
 //! Player casting and retrieving, matching vanilla 26.3 `FishingRodItem.use` and
 //! `FishingHook.retrieve`.
 
+use mc_bamboo_blocks::enchantment::attack::Struck;
 use mc_bamboo_blocks::{
     BlockState, World,
     entity::{
@@ -25,15 +26,11 @@ use mc_bamboo_blocks::{
 use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_data::{
     items,
-    registries::{attribute, custom_stat, data_component_type, entity_type},
+    registries::{attribute, custom_stat, entity_type},
     sounds,
 };
 use mc_bamboo_loot::{EntityView, LevelView, LootParams, LootStack, Position};
-use mc_bamboo_protocol::{
-    components::{ComponentValue, defaults},
-    item::ItemStack,
-    packet::play::GameMode,
-};
+use mc_bamboo_protocol::{item::ItemStack, packet::play::GameMode};
 use mc_bamboo_world::store::ChunkStore;
 use tracing::debug;
 
@@ -108,8 +105,9 @@ pub(crate) fn use_rod(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
             return false;
         };
         let (owner_yaw, owner_pitch) = player_rotation(region, id);
-        let lure_speed = fishing_lure_ticks(&stack);
-        let luck = fishing_luck_bonus(&stack);
+        let holder = Struck::at(entity_type::PLAYER, owner_pos);
+        let lure_speed = fishing_lure_ticks(&stack, &holder);
+        let luck = fishing_luck_bonus(&stack, &holder);
         let cast = FishingHookCast {
             owner: owner_uid,
             owner_uuid,
@@ -454,41 +452,28 @@ fn item_name(item_id: i32) -> &'static str {
 /// `EnchantmentHelper.getFishingTimeReduction(level, rod, player) * 20.0F` 取整。
 ///
 /// `lure.json`：`fishing_time_reduction` 为线性 `5.0 * level` 秒，换算成刻即 `100 * level`。
-pub(crate) fn fishing_lure_ticks(stack: &ItemStack) -> i32 {
-    let level = enchantment_level(stack, "minecraft:lure");
-    if level <= 0 {
-        return 0;
-    }
-    let seconds = 5.0_f32 * level as f32;
+pub(crate) fn fishing_lure_ticks(stack: &ItemStack, holder: &Struck) -> i32 {
+    let seconds = mc_bamboo_blocks::enchantment::entity::modify_entity_value(
+        stack,
+        |effects| &effects.fishing_time_reduction,
+        holder,
+        0.0,
+    )
+    .max(0.0);
     (seconds * 20.0_f32) as i32
 }
 
 /// `EnchantmentHelper.getFishingLuckBonus(level, rod, player)`。
 ///
 /// `luck_of_the_sea`：`fishing_luck_bonus` 为线性 `1.0 * level`。
-pub(crate) fn fishing_luck_bonus(stack: &ItemStack) -> i32 {
-    enchantment_level(stack, "minecraft:luck_of_the_sea").max(0)
-}
-
-fn enchantment_level(stack: &ItemStack, name: &str) -> i32 {
-    let Some(id) = enchantment_id(name) else {
-        return 0;
-    };
-    let patch = stack.patch();
-    let default = defaults::resolve(stack.item, &patch, data_component_type::ENCHANTMENTS);
-    let Some(ComponentValue::Enchantments(levels)) =
-        patch.get(data_component_type::ENCHANTMENTS).or(default)
-    else {
-        return 0;
-    };
-    levels
-        .iter()
-        .find_map(|&(entry_id, level)| (entry_id == id).then_some(level))
-        .unwrap_or(0)
-}
-
-fn enchantment_id(name: &str) -> Option<i32> {
-    mc_bamboo_blocks::enchantment::id(name)
+pub(crate) fn fishing_luck_bonus(stack: &ItemStack, holder: &Struck) -> i32 {
+    (mc_bamboo_blocks::enchantment::entity::modify_entity_value(
+        stack,
+        |effects| &effects.fishing_luck_bonus,
+        holder,
+        0.0,
+    ) as i32)
+        .max(0)
 }
 
 fn play_neutral_sound(region: &mut Region, position: Vec3, sound: &str, volume: f32, pitch: f32) {
@@ -600,7 +585,7 @@ pub(crate) mod tests {
         registries::{attribute, data_component_type, entity_type, mob_effect},
     };
     use mc_bamboo_protocol::{
-        components::{ComponentPatch, ComponentValue, PatchEntry},
+        components::{ComponentPatch, ComponentValue, PatchEntry, defaults},
         item::ItemStack,
         packet::play::{GameMode, PlayRequest},
     };
@@ -648,7 +633,7 @@ pub(crate) mod tests {
         let mut stack = ItemStack::new(items::FISHING_ROD, 1);
         let entries: Vec<(i32, i32)> = enchants
             .iter()
-            .map(|&(name, level)| (enchantment_id(name).expect(name), level))
+            .map(|&(name, level)| (mc_bamboo_blocks::enchantment::id(name).expect(name), level))
             .collect();
         let mut patch = ComponentPatch::new();
         patch.put(
@@ -664,12 +649,13 @@ pub(crate) mod tests {
     #[test]
     fn lure_and_luck_enchantments_match_vanilla_values() {
         let plain = ItemStack::new(items::FISHING_ROD, 1);
-        assert_eq!(fishing_lure_ticks(&plain), 0);
-        assert_eq!(fishing_luck_bonus(&plain), 0);
+        let holder = Struck::of_type(entity_type::PLAYER);
+        assert_eq!(fishing_lure_ticks(&plain, &holder), 0);
+        assert_eq!(fishing_luck_bonus(&plain, &holder), 0);
 
         let rod = enchanted_rod(&[("minecraft:lure", 3), ("minecraft:luck_of_the_sea", 2)]);
-        assert_eq!(fishing_lure_ticks(&rod), 300);
-        assert_eq!(fishing_luck_bonus(&rod), 2);
+        assert_eq!(fishing_lure_ticks(&rod, &holder), 300);
+        assert_eq!(fishing_luck_bonus(&rod, &holder), 2);
     }
 
     #[test]

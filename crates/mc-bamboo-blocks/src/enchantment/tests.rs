@@ -213,3 +213,106 @@ fn attack_effects_follow_the_definitions() {
     assert_eq!(knockback(&plain, None, kind, 0.5), 0.5);
     assert_eq!(damage_bonus(&plain, &zombie, kind), 0.0);
 }
+
+/// 实体 / 物品上下文的值效果按定义求值，数值来自官方数据包：多重射击 `projectile_count`
+/// `linear(2, 2)` 加在 1 上、`projectile_spread` `linear(10, 10)`；快速装填 `crossbow_charge_time`
+/// `linear(-0.25, -0.25)`；激流 `trident_spin_attack_strength` `linear(1.5, 0.75)` 和按等级挑的
+/// `trident_sound`；忠诚 `linear(1, 1)`；穿透 `linear(1, 1)`；无限只对 `minecraft:arrow` 弹药
+/// `set 0`；饵钓 `linear(5, 5)` 秒；海之眷顾 `linear(1, 1)`；火矢 `ignite 100` 秒。
+///
+/// Value effects in entity and item context follow the definitions, numbers from the official
+/// data pack.
+#[test]
+fn entity_and_item_context_effects_follow_the_definitions() {
+    use super::attack::Struck;
+    use super::entity::{
+        modify_entity_value, modify_tool_value, modify_unfiltered, pick_highest_level,
+        projectile_spawned_fire_ticks,
+    };
+    use mc_bamboo_data::{items, registries::entity_type, variant::SoundRef};
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let player = Struck::of_type(entity_type::PLAYER);
+    let crossbow = enchanted(
+        items::CROSSBOW,
+        &[
+            ("minecraft:multishot", 1),
+            ("minecraft:quick_charge", 2),
+            ("minecraft:piercing", 4),
+        ],
+    );
+    assert_eq!(
+        modify_entity_value(&crossbow, |e| &e.projectile_count, &player, 1.0),
+        3.0
+    );
+    assert_eq!(
+        modify_entity_value(&crossbow, |e| &e.projectile_spread, &player, 0.0),
+        10.0
+    );
+    assert_eq!(
+        modify_unfiltered(&crossbow, |e| e.crossbow_charge_time.as_ref(), 1.25),
+        0.75
+    );
+    let arrow = ItemStack::new(items::ARROW, 1);
+    assert_eq!(
+        modify_tool_value(&crossbow, &arrow, |e| &e.projectile_piercing, 0.0),
+        4.0
+    );
+
+    let trident = enchanted(
+        items::TRIDENT,
+        &[("minecraft:riptide", 2), ("minecraft:loyalty", 3)],
+    );
+    assert_eq!(
+        modify_unfiltered(&trident, |e| e.trident_spin_attack_strength.as_ref(), 0.0),
+        2.25
+    );
+    assert_eq!(
+        modify_entity_value(
+            &trident,
+            |e| &e.trident_return_acceleration,
+            &Struck::of_type(entity_type::TRIDENT),
+            0.0
+        ),
+        3.0
+    );
+    let sound = pick_highest_level(&trident, |e| &e.trident_sound, |sound| sound.cloned());
+    assert_eq!(
+        sound,
+        Some(SoundRef::Registered("minecraft:item.trident.riptide_2"))
+    );
+    let plain = ItemStack::new(items::TRIDENT, 1);
+    assert!(pick_highest_level(
+        &plain,
+        |e| &e.trident_sound,
+        |sound| sound.is_none()
+    ));
+
+    let bow = enchanted(
+        items::BOW,
+        &[("minecraft:infinity", 1), ("minecraft:flame", 1)],
+    );
+    let spectral = ItemStack::new(items::SPECTRAL_ARROW, 1);
+    assert_eq!(modify_tool_value(&bow, &arrow, |e| &e.ammo_use, 1.0), 0.0);
+    assert_eq!(
+        modify_tool_value(&bow, &spectral, |e| &e.ammo_use, 1.0),
+        1.0
+    );
+    assert_eq!(
+        projectile_spawned_fire_ticks(&bow, &Struck::of_type(entity_type::ARROW)),
+        2000
+    );
+
+    let rod = enchanted(
+        items::FISHING_ROD,
+        &[("minecraft:lure", 3), ("minecraft:luck_of_the_sea", 2)],
+    );
+    assert_eq!(
+        modify_entity_value(&rod, |e| &e.fishing_time_reduction, &player, 0.0),
+        15.0
+    );
+    assert_eq!(
+        modify_entity_value(&rod, |e| &e.fishing_luck_bonus, &player, 0.0),
+        2.0
+    );
+}
