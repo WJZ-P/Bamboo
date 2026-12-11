@@ -1266,6 +1266,48 @@ typedef struct BambooCompostItem {
     int32_t item;
     int32_t layers;
 } BambooCompostItem;
+#define BAMBOO_SPAWNER_SPAWN ((uint16_t)90)
+typedef struct BambooSpawnerSpawn {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle entity;
+    int32_t entity_type;
+    BambooLocation location;
+    uint8_t trial;
+} BambooSpawnerSpawn;
+#define BAMBOO_BEACON_EFFECT ((uint16_t)91)
+typedef struct BambooBeaconEffect {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t effect;
+    int32_t amplifier;
+    int32_t duration;
+    uint8_t primary;
+} BambooBeaconEffect;
+#define BAMBOO_BLOCK_DISPENSE_LOOT ((uint16_t)92)
+typedef struct BambooBlockDispenseLoot {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t trial;
+} BambooBlockDispenseLoot;
+#define BAMBOO_VAULT_CHANGE_STATE ((uint16_t)93)
+typedef struct BambooVaultChangeState {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t from;
+    uint8_t to;
+} BambooVaultChangeState;
+#define BAMBOO_VAULT_INACTIVE ((uint8_t)0)
+#define BAMBOO_VAULT_ACTIVE ((uint8_t)1)
+#define BAMBOO_VAULT_UNLOCKING ((uint8_t)2)
+#define BAMBOO_VAULT_EJECTING ((uint8_t)3)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

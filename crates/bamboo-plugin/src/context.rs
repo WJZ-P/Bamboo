@@ -742,6 +742,14 @@ pub enum EventData<'a> {
     CrafterCraft(abi::CrafterCraft),
     /// 堆肥桶收下一件物品前；层数用 [`crate::Api::event_amount`] 读写 / CompostItem.
     CompostItem(abi::CompostItem),
+    /// 刷怪笼或试炼刷怪笼刷出一只前 / SpawnerSpawn.
+    SpawnerSpawn(abi::SpawnerSpawn),
+    /// 信标给一个玩家加效果前 / BeaconEffect.
+    BeaconEffect(abi::BeaconEffect),
+    /// 宝库或试炼刷怪笼弹出奖励前；奖励用 [`crate::Api::event_items`] 读写 / BlockDispenseLoot.
+    BlockDispenseLoot(abi::BlockDispenseLoot),
+    /// 宝库换状态前 / VaultChangeState.
+    VaultChangeState(abi::VaultChangeState),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1121,6 +1129,19 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::COMPOST_ITEM => {
             let e = record!(abi::CompostItem);
             (e.player, EventData::CompostItem(e))
+        }
+        abi::SPAWNER_SPAWN => (0, EventData::SpawnerSpawn(record!(abi::SpawnerSpawn))),
+        abi::BEACON_EFFECT => {
+            let e = record!(abi::BeaconEffect);
+            (e.player, EventData::BeaconEffect(e))
+        }
+        abi::BLOCK_DISPENSE_LOOT => {
+            let e = record!(abi::BlockDispenseLoot);
+            (e.player, EventData::BlockDispenseLoot(e))
+        }
+        abi::VAULT_CHANGE_STATE => {
+            let e = record!(abi::VaultChangeState);
+            (e.player, EventData::VaultChangeState(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

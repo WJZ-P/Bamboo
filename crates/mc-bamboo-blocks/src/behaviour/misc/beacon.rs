@@ -403,7 +403,13 @@ fn apply_effects(
         .filter(|player| !player.spectator && player_bounds(player).intersects(area))
         .map(|player| player.uid)
         .collect();
+    // 世界方块事件（Paper 的 `BeaconEffectEvent`）按玩家、按效果各问一次，拒绝的那个不加。
+    // The world block event (Paper's `BeaconEffectEvent`) is asked per player and effect;
+    // a vetoed one is skipped.
     for &target in &targets {
+        if world.vetoes_beacon_effect(target, pos, (primary, primary_amplifier, duration), true) {
+            continue;
+        }
         world.push_effect(Effect::PlayerEffect {
             target,
             effect: primary,
@@ -419,6 +425,9 @@ fn apply_effects(
         && secondary != primary
     {
         for &target in &targets {
+            if world.vetoes_beacon_effect(target, pos, (secondary, 0, duration), false) {
+                continue;
+            }
             world.push_effect(Effect::PlayerEffect {
                 target,
                 effect: secondary,
@@ -611,7 +620,7 @@ fn load_effect(raw: &Tag, key: &str) -> Option<i32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use mc_bamboo_core::Vec3;
 
     use super::*;
@@ -628,6 +637,11 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 原点上一个活着的生存玩家。 / A live survival player at the origin.
+    pub(crate) fn test_player_view() -> PlayerView {
+        test_player(1, Vec3::new(0.0, 0.0, 0.0), false)
     }
 
     fn test_player(uid: i32, pos: Vec3, spectator: bool) -> PlayerView {
@@ -733,6 +747,45 @@ mod tests {
         world.set_block(BlockPos::new(0, 70, 0), BlockState(blocks::STONE), 0);
         beacon.server_tick(&mut world);
         assert!(beacon.raw_beam_sections().is_empty());
+    }
+
+    /// 世界方块事件拒绝时玩家拿不到信标效果。
+    /// A refused world block event gives the player no beacon effect.
+    #[test]
+    fn a_refused_beacon_effect_is_not_given() {
+        use crate::block_hooks::{BEACON, tests};
+        for bits in [0, BEACON] {
+            let mut level = TestLevel::new();
+            let sink = tests::listen(&mut level, bits, None);
+            level.set(ORIGIN, BlockState(blocks::BEACON));
+            build_pyramid(&mut level, ORIGIN, 4, blocks::IRON_BLOCK);
+            level
+                .players
+                .push(test_player(1, Vec3::new(2.0, 64.0, 0.0), false));
+            let mut ticks = BlockTicks::new();
+            let mut beacon = BeaconBlockEntity::new(ORIGIN);
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                beacon.server_tick(&mut world);
+                beacon.set_data(
+                    DATA_PRIMARY,
+                    encode_effect(Some(mob_effect::SPEED)),
+                    Some(&mut world),
+                );
+            }
+            advance_ticks(&mut level, &mut ticks, 80);
+            let effects = {
+                let mut world = World::new(&mut level, &mut ticks);
+                beacon.server_tick(&mut world);
+                world.drain_effects()
+            };
+            let given = effects
+                .iter()
+                .any(|e| matches!(e, Effect::PlayerEffect { target: 1, .. }));
+            assert_eq!(given, bits == 0);
+            let expected: Vec<u64> = if bits == 0 { vec![] } else { vec![BEACON] };
+            assert_eq!(tests::seen(&sink), expected);
+        }
     }
 
     #[test]

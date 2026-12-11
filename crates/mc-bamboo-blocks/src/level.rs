@@ -1978,6 +1978,19 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// [`Self::trial_spawner_eject_reward`] 的战利品部分：只算出要弹的物品，不生成实体。
+    /// 表不存在时是 `None`。世界方块事件有人听时由 [`World`] 自己生成实体。
+    ///
+    /// The loot half of [`Self::trial_spawner_eject_reward`]: the items only, no entities.
+    /// `None` when the table is missing. With a world block listener [`World`] spawns them.
+    fn trial_spawner_reward_items(
+        &mut self,
+        _pos: BlockPos,
+        _loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        None
+    }
+
     /// `TrialSpawnerStateData.getDispensingItems`：按战利品表和 lowResolutionPosition
     /// 求出一组（数量为 1 的物品堆，权重 = 原数量）。默认空。
     fn trial_spawner_dispensing(

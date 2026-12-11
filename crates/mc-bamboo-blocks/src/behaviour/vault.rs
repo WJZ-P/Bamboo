@@ -438,7 +438,9 @@ impl Vault {
         // 状态更新被 `stateUpdatingResumesAt` 门控。
         if now >= self.server.state_updating_resumes_at {
             let next = self.tick_and_get_next(pos, ctx);
-            if next != self.state {
+            // 世界方块事件拒绝时留在原状态，过了这一轮的暂停再试。
+            // A vetoed change keeps the state and retries after this round's pause.
+            if next != self.state && !ctx.vetoes_state(None, pos, self.state, next) {
                 self.set_vault_state(pos, next, ominous, ctx);
             }
         }
@@ -542,8 +544,18 @@ impl Vault {
             self.play_insert_fail_sound(pos, VaultSound::RejectRewardedPlayer, ctx);
             return false;
         }
-        let items = ctx.resolve_reward(pos, player, key, &self.config.loot_table);
+        let mut items = ctx.resolve_reward(pos, player, key, &self.config.loot_table);
         if items.is_empty() {
+            return false;
+        }
+        // 世界方块事件：奖励被拒绝或清空、或者解锁被拒绝时，和官方奖励为空一样：
+        // 钥匙不扣，也不记成领过奖。
+        // World block events: a vetoed or cleared reward, or a vetoed unlock, behaves like
+        // vanilla's empty reward: the key is kept and the player is not marked rewarded.
+        if ctx.vetoes_loot(player, pos, &mut items)
+            || items.is_empty()
+            || ctx.vetoes_state(Some(player), pos, self.state, VaultState::Unlocking)
+        {
             return false;
         }
         ctx.consume_key(player, self.config.key_item.count);
@@ -690,6 +702,32 @@ pub trait VaultContext {
     fn set_block_state(&mut self, state: VaultState);
     /// 消耗玩家手里的钥匙（`ItemStack.consume`）。
     fn consume_key(&mut self, player: [u8; 16], count: i32);
+    /// 世界方块事件（Paper 的 `BlockDispenseLootEvent`）：监听方可以改、清空或拒绝奖励，
+    /// 返回真表示拒绝。缺省没人听。
+    ///
+    /// The world block event (Paper's `BlockDispenseLootEvent`): listeners may edit, clear
+    /// or veto the reward; true vetoes. Nobody listens by default.
+    fn vetoes_loot(
+        &mut self,
+        _player: [u8; 16],
+        _pos: BlockPos,
+        _items: &mut Vec<ItemStack>,
+    ) -> bool {
+        false
+    }
+    /// 世界方块事件（Paper 的 `VaultChangeStateEvent`），返回真表示拒绝。缺省没人听。
+    ///
+    /// The world block event (Paper's `VaultChangeStateEvent`); true vetoes. Nobody listens
+    /// by default.
+    fn vetoes_state(
+        &mut self,
+        _player: Option<[u8; 16]>,
+        _pos: BlockPos,
+        _from: VaultState,
+        _to: VaultState,
+    ) -> bool {
+        false
+    }
 }
 
 /// [`VaultContext`] 在 [`crate::World`] 上的实现。能直接做的读写（时间、方块状态、
@@ -784,6 +822,36 @@ impl VaultContext for VaultWorld<'_, '_> {
     fn consume_key(&mut self, player: [u8; 16], count: i32) {
         self.world.vault_consume_key(player, count);
     }
+
+    fn vetoes_loot(&mut self, player: [u8; 16], pos: BlockPos, items: &mut Vec<ItemStack>) -> bool {
+        let uid = self.player_uid(player);
+        self.world.vetoes_loot(uid, pos, false, items)
+    }
+
+    fn vetoes_state(
+        &mut self,
+        player: Option<[u8; 16]>,
+        pos: BlockPos,
+        from: VaultState,
+        to: VaultState,
+    ) -> bool {
+        if !self.world.watches(crate::block_hooks::VAULT) {
+            return false;
+        }
+        let uid = player.and_then(|uuid| self.player_uid(uuid));
+        self.world.vetoes_vault(uid, pos, from, to)
+    }
+}
+
+impl VaultWorld<'_, '_> {
+    /// 按 UUID 找本岛的玩家编号。 / The island player's uid for a UUID.
+    fn player_uid(&self, uuid: [u8; 16]) -> Option<crate::entity::EntityUid> {
+        self.world
+            .player_views()
+            .into_iter()
+            .find(|player| player.uuid == Some(uuid))
+            .map(|player| player.uid)
+    }
 }
 
 /// [`VaultSound`] 到 `SoundEvent` 注册表 ID 的映射。
@@ -871,6 +939,14 @@ mod tests {
         ejected: Vec<(ItemStack, f32)>,
         display: ItemStack,
         consumed: Vec<([u8; 16], i32)>,
+        /// 拒绝奖励 / Refuse the loot.
+        refuse_loot: bool,
+        /// 清空奖励 / Clear the loot.
+        clear_loot: bool,
+        /// 拒绝的目标状态 / Refused target state.
+        refuse_state: Option<VaultState>,
+        /// 问过的状态变化 / State changes asked.
+        asked: Vec<(VaultState, VaultState)>,
     }
 
     impl VaultContext for TestCtx {
@@ -907,6 +983,62 @@ mod tests {
         fn consume_key(&mut self, player: [u8; 16], count: i32) {
             self.consumed.push((player, count));
         }
+        fn vetoes_loot(
+            &mut self,
+            _player: [u8; 16],
+            _pos: BlockPos,
+            items: &mut Vec<ItemStack>,
+        ) -> bool {
+            if self.clear_loot {
+                items.clear();
+            }
+            self.refuse_loot
+        }
+        fn vetoes_state(
+            &mut self,
+            _player: Option<[u8; 16]>,
+            _pos: BlockPos,
+            from: VaultState,
+            to: VaultState,
+        ) -> bool {
+            self.asked.push((from, to));
+            self.refuse_state == Some(to)
+        }
+    }
+
+    /// 世界方块事件：奖励被拒绝、清空，或解锁被拒绝时钥匙不扣、不记成领过奖、宝库不解锁；
+    /// 拒绝「活动 → 不活动」时宝库留在活动。
+    ///
+    /// World block events: a refused or cleared reward, or a refused unlock, keeps the key,
+    /// does not mark the player and leaves the vault locked; refusing active → inactive keeps
+    /// it active.
+    #[test]
+    fn refused_loot_or_state_keeps_the_key() {
+        let player = [7_u8; 16];
+        let pos = BlockPos::new(0, 64, 0);
+        let setups: [fn(&mut TestCtx); 3] = [
+            |ctx| ctx.refuse_loot = true,
+            |ctx| ctx.clear_loot = true,
+            |ctx| ctx.refuse_state = Some(VaultState::Unlocking),
+        ];
+        for setup in setups {
+            let (mut vault, mut ctx) = active_vault();
+            setup(&mut ctx);
+            assert!(!vault.try_insert_key(pos, false, player, &key_item(), &mut ctx));
+            assert!(ctx.consumed.is_empty());
+            assert!(!vault.server.has_rewarded_player(player));
+            assert_eq!(vault.state, VaultState::Active);
+        }
+        let (mut vault, mut ctx) = active_vault();
+        ctx.refuse_state = Some(VaultState::Inactive);
+        ctx.players.clear();
+        ctx.time += 40;
+        vault.tick(pos, false, &mut ctx);
+        assert_eq!(vault.state, VaultState::Active);
+        assert!(
+            ctx.asked
+                .contains(&(VaultState::Active, VaultState::Inactive))
+        );
     }
 
     fn active_vault() -> (Vault, TestCtx) {

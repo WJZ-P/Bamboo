@@ -666,6 +666,10 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "BlockShearEntity",
     "CrafterCraft",
     "CompostItem",
+    "SpawnerSpawn",
+    "BeaconEffect",
+    "BlockDispenseLoot",
+    "VaultChangeState",
     "command",
     "suggestion",
     "task",
@@ -1143,7 +1147,11 @@ InventoryPickupItem:INVENTORY_PICKUP_ITEM,
 BlockDispenseArmor:BLOCK_DISPENSE_ARMOR,
 BlockShearEntity:BLOCK_SHEAR_ENTITY,
 CrafterCraft:CRAFTER_CRAFT,
-CompostItem:COMPOST_ITEM);
+CompostItem:COMPOST_ITEM,
+SpawnerSpawn:SPAWNER_SPAWN,
+BeaconEffect:BEACON_EFFECT,
+BlockDispenseLoot:BLOCK_DISPENSE_LOOT,
+VaultChangeState:VAULT_CHANGE_STATE);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

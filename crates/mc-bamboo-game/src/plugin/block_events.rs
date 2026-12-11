@@ -194,6 +194,17 @@ fn state(state: BlockState) -> Handle {
 }
 
 /// 实体和玩家共用一套运行时编号。 / Entities and players share runtime ids.
+/// 宝库状态的 `VAULT_*` 编号。 / The `VAULT_*` number of a vault state.
+fn vault_state(state: mc_bamboo_blocks::state::VaultState) -> u8 {
+    use mc_bamboo_blocks::state::VaultState;
+    match state {
+        VaultState::Inactive => abi::VAULT_INACTIVE,
+        VaultState::Active => abi::VAULT_ACTIVE,
+        VaultState::Unlocking => abi::VAULT_UNLOCKING,
+        VaultState::Ejecting => abi::VAULT_EJECTING,
+    }
+}
+
 fn entity_handle(uid: i32) -> Handle {
     handle(PlayerId(uid))
 }
@@ -774,6 +785,86 @@ impl EntityBridge {
                 };
                 self.items(owner, world, dim, result, e)
             }
+            BlockChange::SpawnerSpawn {
+                pos,
+                entity,
+                entity_type,
+                at,
+                trial,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::SpawnerSpawn {
+                    header: header::<abi::SpawnerSpawn>(),
+                    dimension: d,
+                    pos: position(pos),
+                    entity: entity_handle(entity),
+                    entity_type,
+                    location: abi::Location {
+                        dimension: d,
+                        x: at.x,
+                        y: at.y,
+                        z: at.z,
+                    },
+                    trial: u8::from(trial),
+                },
+            ),
+            BlockChange::BeaconEffect {
+                player,
+                pos,
+                effect,
+                amplifier,
+                duration,
+                primary,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BeaconEffect {
+                    header: header::<abi::BeaconEffect>(),
+                    player: entity_handle(player),
+                    dimension: d,
+                    pos: position(pos),
+                    effect,
+                    amplifier,
+                    duration,
+                    primary: u8::from(primary),
+                },
+            ),
+            BlockChange::Loot {
+                player,
+                pos,
+                trial,
+                items,
+            } => {
+                let e = abi::BlockDispenseLoot {
+                    header: header::<abi::BlockDispenseLoot>(),
+                    player: player.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    trial: u8::from(trial),
+                };
+                self.items(owner, world, dim, items, e)
+            }
+            BlockChange::Vault {
+                player,
+                pos,
+                from,
+                to,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::VaultChangeState {
+                    header: header::<abi::VaultChangeState>(),
+                    player: player.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    from: vault_state(from),
+                    to: vault_state(to),
+                },
+            ),
             BlockChange::Compost {
                 player,
                 pos,

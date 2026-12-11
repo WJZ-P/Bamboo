@@ -3345,6 +3345,15 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn trial_spawner_reward_items(
+        &mut self,
+        pos: BlockPos,
+        loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.trial_spawner_reward_items(pos, loot_table)
+    }
+
     fn trial_spawner_dispensing(
         &mut self,
         pos: BlockPos,

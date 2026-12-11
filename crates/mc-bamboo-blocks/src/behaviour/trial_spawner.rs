@@ -1285,6 +1285,7 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
             0.0,
             SpawnReason::TrialSpawner,
             equipment,
+            pos,
         )?;
         let flame = if ominous {
             flame_particle::OMINOUS
@@ -1500,6 +1501,21 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         }
         self.world.trial_spawner_discard_mobs(mobs);
     }
+}
+
+/// `DefaultDispenseItemBehavior.spawnItem(level, stack, 2, UP, ...)` 的速度：先取
+/// `g = nextDouble * 0.1 + 0.2`（UP 方向用不上，但照取），再取三次三角分布。
+///
+/// The velocity of `spawnItem(level, stack, 2, UP, ...)`: draws `g` (unused for UP) and then
+/// three triangle samples.
+pub fn reward_velocity(random: &crate::random::LegacyRandom) -> Vec3 {
+    let _g = random.next_double() * 0.1 + 0.2;
+    let spread = 0.017_227_5 * 2.0;
+    Vec3::new(
+        random.triangle(0.0, spread),
+        random.triangle(0.2, spread),
+        random.triangle(0.0, spread),
+    )
 }
 
 #[cfg(test)]

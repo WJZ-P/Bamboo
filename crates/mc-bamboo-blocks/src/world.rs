@@ -5206,6 +5206,13 @@ impl<'a> World<'a> {
     /// The one-shot `SpawnData.entityToSpawn` path (used by the trial spawner):
     /// build the entity from `entity_tag`, `snapTo`, then commit via
     /// [`Self::commit_spawn_data_entity`] and return its UUID.
+    ///
+    /// `spawner` 是刷出它的试炼刷怪笼格，世界方块事件（Paper 的
+    /// `TrialSpawnerSpawnEvent`）拒绝时不刷、返回 `None`。
+    ///
+    /// `spawner` is the trial spawner's cell; a vetoed world block event (Paper's
+    /// `TrialSpawnerSpawnEvent`) spawns nothing and returns `None`.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_from_spawn_data(
         &mut self,
         entity_tag: &Tag,
@@ -5214,6 +5221,7 @@ impl<'a> World<'a> {
         pitch: f32,
         reason: crate::entity::mob::spawn::SpawnReason,
         equipment: Option<&Tag>,
+        spawner: BlockPos,
     ) -> Option<[u8; 16]> {
         use crate::entity::mob::{MobType, nbt::load_into, spawn::snap_to};
         let id = crate::archive::tag::field(entity_tag, "id").and_then(|value| match value {
@@ -5227,6 +5235,9 @@ impl<'a> World<'a> {
             return None;
         }
         snap_to(&mut entity, position, yaw, pitch);
+        if self.vetoes_spawner_spawn(spawner, &entity, true) {
+            return None;
+        }
         let (uuid, uid) =
             self.commit_spawn_data_entity(entity, kind, is_id_only, reason, true, equipment);
         (uid >= 0).then_some(uuid)
@@ -5275,8 +5286,34 @@ impl<'a> World<'a> {
     }
 
     /// 见 [`Level::trial_spawner_eject_reward`]。
+    ///
+    /// 世界方块事件（Paper 的 `BlockDispenseLootEvent`）有人听时先只算物品，交给监听方改、
+    /// 清空或拒绝，再由这里照官方的取数生成实体；拒绝或清空时返回假，和官方奖励为空一样。
+    ///
+    /// With a world block listener (Paper's `BlockDispenseLootEvent`) the items are resolved
+    /// first and offered for editing, clearing or vetoing, then spawned here with vanilla's
+    /// draws; a veto or empty list returns false, like vanilla's empty reward.
     pub fn trial_spawner_eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool {
-        self.level.trial_spawner_eject_reward(pos, loot_table)
+        if !self.watches(crate::block_hooks::LOOT) {
+            return self.level.trial_spawner_eject_reward(pos, loot_table);
+        }
+        let Some(mut items) = self.level.trial_spawner_reward_items(pos, loot_table) else {
+            return false;
+        };
+        if items.is_empty() || self.vetoes_loot(None, pos, true, &mut items) || items.is_empty() {
+            return false;
+        }
+        let position = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 1.2 - 0.125,
+            f64::from(pos.z) + 0.5,
+        );
+        for stack in items {
+            let velocity = crate::behaviour::trial_spawner::reward_velocity(self.random());
+            let uid = self.spawn_entity(Entity::ground_item(position, stack));
+            self.with_entity_mut(uid, &mut |entity| entity.delta = velocity);
+        }
+        true
     }
 
     /// 见 [`Level::trial_spawner_dispensing`]。

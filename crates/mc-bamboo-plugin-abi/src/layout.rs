@@ -183,3 +183,7 @@ record_layout!(BlockDispenseArmor; header: EventHeader, dimension: Handle, pos: 
 record_layout!(BlockShearEntity; header: EventHeader, dimension: Handle, pos: BlockPos, entity: Handle, tool: i32);
 record_layout!(CrafterCraft; header: EventHeader, dimension: Handle, pos: BlockPos, item: i32, count: i32);
 record_layout!(CompostItem; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, item: i32, layers: i32);
+record_layout!(SpawnerSpawn; header: EventHeader, dimension: Handle, pos: BlockPos, entity: Handle, entity_type: i32, location: Location, trial: u8);
+record_layout!(BeaconEffect; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, effect: i32, amplifier: i32, duration: i32, primary: u8);
+record_layout!(BlockDispenseLoot; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, trial: u8);
+record_layout!(VaultChangeState; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, from: u8, to: u8);

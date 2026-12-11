@@ -869,46 +869,21 @@ impl Level for RegionLevel<'_> {
     }
 
     fn trial_spawner_eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool {
-        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
-            return false;
-        };
-        let level =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
-        let mut params = mc_bamboo_loot::LootParams::new(0.0);
-        params.level = Some(&level);
-        // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
-        // 走表的 `random_sequence`，不消耗 `level.random`。
-        // `TrialSpawner.ejectReward`: `LootTable.getRandomItems(params)` uses the table's
-        // `random_sequence` instead of consuming `level.random`.
-        let Ok(stacks) = table.get_random_items_with_seed(
-            &params,
-            0,
-            Some(self.loot_sequences),
-            self.random.source(),
-        ) else {
+        let Some(stacks) = self.trial_spawner_reward_items(pos, loot_table) else {
             return false;
         };
         if stacks.is_empty() {
             return false;
         }
         for stack in stacks {
-            let stack = crate::loot_stacks::loot_stack(&stack);
             // `DefaultDispenseItemBehavior.spawnItem(level, stack, 2, UP, atBottomCenterOf(pos).relative(UP, 1.2))`。
             let position = Vec3::new(
                 f64::from(pos.x) + 0.5,
                 f64::from(pos.y) + 1.2 - 0.125,
                 f64::from(pos.z) + 0.5,
             );
-            let random = self.random.source();
-            // `spawnItem` 先取 `g = nextDouble * 0.1 + 0.2`，UP 方向 stepX/stepZ 是 0，
-            // 这个值用不上但取数仍要发生。
-            let _g = random.next_double() * 0.1 + 0.2;
-            let spread = 0.017_227_5 * 2.0;
-            let velocity = Vec3::new(
-                random.triangle(0.0, spread),
-                random.triangle(0.2, spread),
-                random.triangle(0.0, spread),
-            );
+            let velocity =
+                mc_bamboo_blocks::behaviour::trial_spawner::reward_velocity(self.random.source());
             let uid = mc_bamboo_blocks::level::LevelEntities::spawn_entity(
                 self,
                 mc_bamboo_blocks::entity::Entity::ground_item(position, stack),
@@ -918,6 +893,28 @@ impl Level for RegionLevel<'_> {
             });
         }
         true
+    }
+
+    fn trial_spawner_reward_items(
+        &mut self,
+        _pos: BlockPos,
+        loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
+            return None;
+        };
+        let level =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+        let mut params = mc_bamboo_loot::LootParams::new(0.0);
+        params.level = Some(&level);
+        // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
+        // 走表的 `random_sequence`，不消耗 `level.random`。
+        // `TrialSpawner.ejectReward`: `LootTable.getRandomItems(params)` uses the table's
+        // `random_sequence` instead of consuming `level.random`.
+        let stacks = table
+            .get_random_items_with_seed(&params, 0, Some(self.loot_sequences), self.random.source())
+            .ok()?;
+        Some(stacks.iter().map(crate::loot_stacks::loot_stack).collect())
     }
 
     fn vault_players(&self, pos: BlockPos, range: f64) -> Vec<[u8; 16]> {

@@ -90,6 +90,14 @@ pub const SHEAR: u64 = 1 << 36;
 pub const CRAFT: u64 = 1 << 37;
 /// 堆肥桶收物品。 / Composters taking items.
 pub const COMPOST: u64 = 1 << 38;
+/// 刷怪笼刷怪。 / Spawners spawning.
+pub const SPAWNER: u64 = 1 << 39;
+/// 信标加效果。 / Beacon effects.
+pub const BEACON: u64 = 1 << 40;
+/// 宝库和试炼刷怪笼弹奖励。 / Vault and trial spawner loot.
+pub const LOOT: u64 = 1 << 41;
+/// 宝库换状态。 / Vault state changes.
+pub const VAULT: u64 = 1 << 42;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -656,6 +664,62 @@ pub enum BlockChange<'a> {
         /// 要加的层数 / Layers to add.
         layers: &'a mut i32,
     },
+    /// 刷怪笼或试炼刷怪笼刷出一只、放进世界之前（Paper 的 `SpawnerSpawnEvent`、
+    /// `TrialSpawnerSpawnEvent`）。
+    /// Before a spawner or trial spawner adds a mob it built.
+    SpawnerSpawn {
+        /// 刷怪笼格 / Spawner cell.
+        pos: BlockPos,
+        /// 刚构造的生物 / The built mob.
+        entity: EntityUid,
+        /// 实体类型 / Entity type.
+        entity_type: i32,
+        /// 落点 / Spawn location.
+        at: Vec3,
+        /// 试炼刷怪笼 / Trial spawner.
+        trial: bool,
+    },
+    /// 信标给一个玩家加一种效果之前（Paper 的 `BeaconEffectEvent`）。
+    /// Before a beacon gives one player one effect.
+    BeaconEffect {
+        /// 玩家 / Player.
+        player: EntityUid,
+        /// 信标 / Beacon.
+        pos: BlockPos,
+        /// 效果编号 / Effect id.
+        effect: i32,
+        /// 等级减一 / Amplifier.
+        amplifier: i32,
+        /// 持续刻数 / Duration.
+        duration: i32,
+        /// 主效果 / Primary effect.
+        primary: bool,
+    },
+    /// 宝库或试炼刷怪笼弹奖励之前，监听方可以改、清空或拒绝（Paper 的
+    /// `BlockDispenseLootEvent`）。
+    /// Before a vault or trial spawner dispenses loot; listeners may edit, clear or veto.
+    Loot {
+        /// 插钥匙的玩家 / Key player.
+        player: Option<EntityUid>,
+        /// 方块格 / Block cell.
+        pos: BlockPos,
+        /// 试炼刷怪笼 / Trial spawner.
+        trial: bool,
+        /// 奖励 / Loot.
+        items: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    },
+    /// 宝库换状态之前（Paper 的 `VaultChangeStateEvent`）。
+    /// Before a vault changes state.
+    Vault {
+        /// 插钥匙解锁的玩家 / Unlocking player.
+        player: Option<EntityUid>,
+        /// 宝库 / Vault.
+        pos: BlockPos,
+        /// 原状态 / Previous state.
+        from: crate::state::VaultState,
+        /// 新状态 / New state.
+        to: crate::state::VaultState,
+    },
     /// 传送门或末地平台生成之前（Paper 的 `PortalCreateEvent`）。
     /// Before a portal or the end platform is built.
     Portal {
@@ -711,6 +775,10 @@ impl BlockChange<'_> {
             Self::Equip { .. } => EQUIP,
             Self::Craft { .. } => CRAFT,
             Self::Compost { .. } => COMPOST,
+            Self::SpawnerSpawn { .. } => SPAWNER,
+            Self::BeaconEffect { .. } => BEACON,
+            Self::Loot { .. } => LOOT,
+            Self::Vault { .. } => VAULT,
             Self::Shear { .. } => SHEAR,
             Self::Portal { .. } => PORTAL,
         }
@@ -755,6 +823,10 @@ impl BlockChange<'_> {
             | Self::Equip { pos, .. }
             | Self::Craft { pos, .. }
             | Self::Compost { pos, .. }
+            | Self::SpawnerSpawn { pos, .. }
+            | Self::BeaconEffect { pos, .. }
+            | Self::Loot { pos, .. }
+            | Self::Vault { pos, .. }
             | Self::Shear { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
@@ -962,6 +1034,84 @@ impl crate::world::World<'_> {
                 pos,
                 item,
                 layers,
+            })
+    }
+
+    /// 刷怪笼把刚构造的生物放进世界之前问监听方，返回真表示拒绝。
+    /// Ask before a spawner adds the mob it built; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_spawner_spawn(
+        &self,
+        pos: BlockPos,
+        entity: &crate::entity::Entity,
+        trial: bool,
+    ) -> bool {
+        self.watches(SPAWNER)
+            && self.vetoes(BlockChange::SpawnerSpawn {
+                pos,
+                entity: entity.id,
+                entity_type: entity.kind.entity_type(),
+                at: entity.position,
+                trial,
+            })
+    }
+
+    /// 信标给玩家加效果之前问监听方，返回真表示拒绝。
+    /// Ask before a beacon gives a player an effect; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_beacon_effect(
+        &self,
+        player: EntityUid,
+        pos: BlockPos,
+        (effect, amplifier, duration): (i32, i32, i32),
+        primary: bool,
+    ) -> bool {
+        self.watches(BEACON)
+            && self.vetoes(BlockChange::BeaconEffect {
+                player,
+                pos,
+                effect,
+                amplifier,
+                duration,
+                primary,
+            })
+    }
+
+    /// 宝库或试炼刷怪笼弹奖励之前让监听方改、清空或拒绝，返回真表示拒绝。
+    /// Let listeners edit, clear or veto a vault or trial spawner's loot; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_loot(
+        &self,
+        player: Option<EntityUid>,
+        pos: BlockPos,
+        trial: bool,
+        items: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    ) -> bool {
+        self.watches(LOOT)
+            && self.vetoes(BlockChange::Loot {
+                player,
+                pos,
+                trial,
+                items,
+            })
+    }
+
+    /// 宝库换状态之前问监听方，返回真表示拒绝。
+    /// Ask before a vault changes state; true vetoes.
+    #[inline]
+    pub(crate) fn vetoes_vault(
+        &self,
+        player: Option<EntityUid>,
+        pos: BlockPos,
+        from: crate::state::VaultState,
+        to: crate::state::VaultState,
+    ) -> bool {
+        self.watches(VAULT)
+            && self.vetoes(BlockChange::Vault {
+                player,
+                pos,
+                from,
+                to,
             })
     }
 
@@ -1353,7 +1503,7 @@ impl crate::world::World<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::entity::{Entity, ctx::Command, mob::MobType};
     use crate::{
@@ -1372,7 +1522,7 @@ mod tests {
     /// 带格列表的事件（爆炸、骨粉、海绵）同样只收窄。`actors` 记下事件里的实体。
     /// List events (explosion, bone meal, sponge) are trimmed alike; `actors` records entities.
     #[derive(Default)]
-    struct Veto {
+    pub(crate) struct Veto {
         seen: Mutex<Vec<u64>>,
         actors: Mutex<Vec<EntityUid>>,
         keep: Option<usize>,
@@ -1471,7 +1621,7 @@ mod tests {
     /// 湿度事件位；`MOISTURE` 在这里是方块属性。 / The moisture bit; `MOISTURE` is the property here.
     const MOISTURE_BIT: u64 = super::MOISTURE;
 
-    fn listen(level: &mut TestLevel, bits: u64, keep: Option<usize>) -> Arc<Veto> {
+    pub(crate) fn listen(level: &mut TestLevel, bits: u64, keep: Option<usize>) -> Arc<Veto> {
         let sink = Arc::new(Veto {
             keep,
             ..Veto::default()
@@ -1480,7 +1630,7 @@ mod tests {
         sink
     }
 
-    fn seen(sink: &Veto) -> Vec<u64> {
+    pub(crate) fn seen(sink: &Veto) -> Vec<u64> {
         sink.seen.lock().unwrap().clone()
     }
 
@@ -2945,6 +3095,46 @@ mod tests {
         assert_eq!(run(0, None), (1, Success, vec![]));
         assert_eq!(run(COMPOST, None), (0, Fail, vec![COMPOST]));
         assert_eq!(run(COMPOST, Some(3)), (3, Success, vec![COMPOST]));
+    }
+
+    /// 刷怪笼刷猪：没人听时刷出猪；拒绝时一只都不刷，倒计时不重置。
+    /// A spawner of pigs: unheard it spawns; refused nothing spawns and the delay stays.
+    #[test]
+    fn a_refused_spawner_spawns_nothing() {
+        use crate::behaviour::machines::spawner::SpawnerBlockEntity;
+        use crate::entity::mob::MobType;
+        let run = |bits| {
+            let mut level = TestLevel::new();
+            let sink = listen(&mut level, bits, None);
+            for x in -4..=4 {
+                for z in -4..=4 {
+                    level.set(BlockPos::new(x, 63, z), BlockState(blocks::GRASS_BLOCK));
+                }
+            }
+            level.set(POS, BlockState(blocks::SPAWNER));
+            level.players.push(crate::entity::ctx::PlayerView {
+                position: Vec3::new(2.5, 64.0, 2.5),
+                ..crate::behaviour::misc::beacon::tests::test_player_view()
+            });
+            let mut ticks = BlockTicks::new();
+            ticks.set_time(1000);
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut spawner = SpawnerBlockEntity::new(POS);
+            spawner.set_entity_id(MobType::Pig, &world);
+            spawner.set_delay_for_test(0);
+            world.set_block_entity(Box::new(spawner));
+            world.tick_block_entities();
+            let delay = world
+                .with_block_entity::<SpawnerBlockEntity, _>(POS, |spawner, _| {
+                    spawner.delay_for_test()
+                })
+                .unwrap_or(-1);
+            let pigs = world.level().entities_table().iter().count();
+            (pigs > 0, delay == 0, seen(&sink).is_empty())
+        };
+        assert_eq!(run(0), (true, false, true));
+        let (spawned, kept_delay, quiet) = run(SPAWNER);
+        assert_eq!((spawned, kept_delay, quiet), (false, true, false));
     }
 
     /// 船压过睡莲：没人听时睡莲碎掉并掉一个睡莲；拒绝时睡莲留着。

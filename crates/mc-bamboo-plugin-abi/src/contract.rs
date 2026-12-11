@@ -2388,6 +2388,86 @@ macro_rules! records {
                 /// 官方抽出的层数，0 表示这次不加层 / Vanilla rolled layers; zero adds none.
                 layers: i32,
             });
+        number!(/// 刷怪笼或试炼刷怪笼刷出一只前 / Spawner or trial spawner about to spawn a mob.
+            SPAWNER_SPAWN: u16 = 90);
+        record!(/// 刷怪笼（含刷怪笼矿车）或试炼刷怪笼构造好一只生物、通过全部生成检查之后，放进世界之前（Paper 的 SpawnerSpawnEvent、TrialSpawnerSpawnEvent） / After a spawner or trial spawner builds a mob that passed every spawn check and before it enters the world.
+            SpawnerSpawn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 刷怪笼格，刷怪笼矿车是它所在的格 / Spawner cell; a spawner minecart's own cell.
+                pos: BlockPos,
+                /// 刚构造、还没进世界的生物 / The mob, built but not yet in the world.
+                entity: Handle,
+                /// 实体类型 / Entity type.
+                entity_type: i32,
+                /// 落点 / Spawn location.
+                location: Location,
+                /// 试炼刷怪笼为 1 / One for a trial spawner.
+                trial: u8,
+            });
+        number!(/// 信标给一个玩家加效果前 / Beacon about to give a player an effect.
+            BEACON_EFFECT: u16 = 91);
+        record!(/// 信标每 80 刻给范围内每个玩家加主效果或副效果之前，每个玩家每个效果一次（Paper 的 BeaconEffectEvent） / Before a beacon's 80-tick pulse gives one player its primary or secondary effect; once per player and effect.
+            BeaconEffect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 信标 / Beacon.
+                pos: BlockPos,
+                /// 效果注册表编号 / Effect registry id.
+                effect: i32,
+                /// 效果等级减一 / Amplifier.
+                amplifier: i32,
+                /// 持续刻数 / Duration in ticks.
+                duration: i32,
+                /// 主效果为 1 / One for the primary effect.
+                primary: u8,
+            });
+        number!(/// 宝库或试炼刷怪笼弹出奖励前 / Vault or trial spawner about to dispense loot.
+            BLOCK_DISPENSE_LOOT: u16 = 92);
+        record!(/// 宝库收下钥匙、算出奖励之后解锁之前，或试炼刷怪笼算出一轮奖励之后弹出之前；奖励用 event_items 读写（Paper 的 BlockDispenseLootEvent） / After a vault resolves its reward for a key and before it unlocks, or a trial spawner resolves a reward and before ejecting; the loot via event_items.
+            BlockDispenseLoot {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 插钥匙的玩家，试炼刷怪笼为零 / Key player; zero for a trial spawner.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 宝库或试炼刷怪笼 / Vault or trial spawner.
+                pos: BlockPos,
+                /// 试炼刷怪笼为 1 / One for a trial spawner.
+                trial: u8,
+            });
+        number!(/// 宝库换状态前 / Vault about to change state.
+            VAULT_CHANGE_STATE: u16 = 93);
+        record!(/// 宝库在不活动、活动、解锁、弹出四种状态之间切换、写方块之前（Paper 的 VaultChangeStateEvent） / Before a vault switches between inactive, active, unlocking and ejecting and writes its block.
+            VaultChangeState {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 插钥匙解锁的玩家，其余为零 / Key player for unlocking; zero otherwise.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 宝库 / Vault.
+                pos: BlockPos,
+                /// 原状态，VAULT_* / Previous state.
+                from: u8,
+                /// 新状态，VAULT_* / New state.
+                to: u8,
+            });
+        number!(/// 不活动 / Inactive.
+            VAULT_INACTIVE: u8 = 0);
+        number!(/// 活动 / Active.
+            VAULT_ACTIVE: u8 = 1);
+        number!(/// 解锁 / Unlocking.
+            VAULT_UNLOCKING: u8 = 2);
+        number!(/// 弹出 / Ejecting.
+            VAULT_EJECTING: u8 = 3);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

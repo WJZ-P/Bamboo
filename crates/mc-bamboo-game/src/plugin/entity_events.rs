@@ -242,6 +242,10 @@ pub(crate) fn bind_borrowed_entities(
         (abi::BLOCK_SHEAR_ENTITY, block_hooks::SHEAR),
         (abi::CRAFTER_CRAFT, block_hooks::CRAFT),
         (abi::COMPOST_ITEM, block_hooks::COMPOST),
+        (abi::SPAWNER_SPAWN, block_hooks::SPAWNER),
+        (abi::BEACON_EFFECT, block_hooks::BEACON),
+        (abi::BLOCK_DISPENSE_LOOT, block_hooks::LOOT),
+        (abi::VAULT_CHANGE_STATE, block_hooks::VAULT),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;
