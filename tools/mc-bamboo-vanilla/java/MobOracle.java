@@ -8584,6 +8584,9 @@ public final class MobOracle {
         level.dropUuids = scene.drops;
         // 攻击场景也要粒子包：暴击 / 横扫 / 伤害指示都靠 `sendParticles` 发出去。
         level.particlePackets = scene.name.startsWith("player_attack_");
+        // 哞菇喂花：`SMOKE` / `EFFECT` 走带三个速度的 `sendParticles`（`ALTERNATIVE_WITH_SPEED`）。
+        // Mooshroom flower feeding: `SMOKE` / `EFFECT` use the per-axis-speed `sendParticles`.
+        level.alternativeParticlePackets = scene.name.equals("mooshroom_flower");
         level.nextId = FIRST_ID;
         ((TickingLevelData) level.levelData).difficulty = Difficulty.values()[scene.difficulty];
         List<ServerPlayer> players = new ArrayList<>();
@@ -47149,6 +47152,11 @@ public final class MobOracle {
                 boolean overrideLimiter, boolean alwaysShow, double x, double y, double z, int count,
                 double xDist, double yDist, double zDist, double xSpeed, double ySpeed, double zSpeed,
                 net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.RandomizationType type) {
+            if (alternativeParticlePackets && packets != null) {
+                packets.accept(new net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket(particle,
+                        overrideLimiter, alwaysShow, x, y, z, (float) xDist, (float) yDist, (float) zDist,
+                        (float) xSpeed, (float) ySpeed, (float) zSpeed, count, type));
+            }
             if (snowflakeLog != null && particle.getType() == net.minecraft.core.particles.ParticleTypes.SNOWFLAKE) {
                 var packet = new net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket(particle,
                         overrideLimiter, alwaysShow, x, y, z, (float) xDist, (float) yDist, (float) zDist,
@@ -47541,6 +47549,8 @@ public final class MobOracle {
 
         /** 鱿鱼场景：把 `sendParticles` 的粒子包也记进包序列。 */
         boolean particlePackets;
+        /** 哞菇喂花场景：带三个速度的 `sendParticles` 也记进包序列。 */
+        boolean alternativeParticlePackets;
 
         /** 捡东西场景：`zombieStepJson` 多写一列装备。 */
         boolean compareEquipment;

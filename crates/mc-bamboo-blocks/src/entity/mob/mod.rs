@@ -4426,6 +4426,21 @@ pub enum MobEvent {
         speed: f32,
         count: i32,
     },
+    /// 三个轴各带速度、`ALTERNATIVE_WITH_SPEED` 随机化的粒子：
+    /// `sendParticles(particle, x, y, z, count, dx, dy, dz, xSpeed, ySpeed, zSpeed,
+    /// ALTERNATIVE_WITH_SPEED)`。`spell` 是 `SpellParticleOption` 的颜色和强度，简单粒子为
+    /// `None`。
+    ///
+    /// A particle with per-axis speeds and `ALTERNATIVE_WITH_SPEED` randomization. `spell` is
+    /// the colour and power of a `SpellParticleOption`; `None` for simple particles.
+    AlternativeParticles {
+        particle: i32,
+        spell: Option<(i32, f32)>,
+        position: Vec3,
+        offset: Vec3,
+        speed: [f32; 3],
+        count: i32,
+    },
     /// 细雪里的雪花粒子（`PowderSnowBlock.entityInside`），发给所在方块中心离粒子不到 32 格的
     /// 玩家。
     ///

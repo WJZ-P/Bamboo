@@ -3929,6 +3929,41 @@ fn event_packet(
                 position: *position,
             }
         }
+        MobEvent::AlternativeParticles {
+            particle,
+            spell,
+            position,
+            offset,
+            speed,
+            count,
+        } => {
+            // `SpellParticleOption.STREAM_CODEC`：颜色 `INT`、强度 `FLOAT`。
+            // `SpellParticleOption.STREAM_CODEC`: colour `INT`, power `FLOAT`.
+            let mut options = Vec::new();
+            mc_bamboo_protocol::codec::write_varint(&mut options, *particle);
+            if let Some((color, power)) = *spell {
+                options.extend_from_slice(&color.to_be_bytes());
+                options.extend_from_slice(&power.to_be_bytes());
+            }
+            EventPacket::Particles {
+                body: packet_body(&mc_bamboo_protocol::packet::play::LevelParticles {
+                    options: &options,
+                    override_limiter: false,
+                    always_show: false,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    x_dist: offset.x as f32,
+                    y_dist: offset.y as f32,
+                    z_dist: offset.z as f32,
+                    max_speed: *speed,
+                    count: *count,
+                    randomization:
+                        mc_bamboo_protocol::packet::play::Randomization::AlternativeWithSpeed,
+                }),
+                position: *position,
+            }
+        }
         MobEvent::Snowflake(flake) => EventPacket::Particles {
             body: snowflake_body(flake),
             position: flake.position,

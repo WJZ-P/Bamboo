@@ -9,7 +9,7 @@
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{
     blocks, entity_types, items,
-    registries::{data_component_type as kinds, mob_effect},
+    registries::{data_component_type as kinds, mob_effect, particle_type},
     tags::block_tags,
 };
 use mc_bamboo_nbt::Tag;
@@ -184,24 +184,43 @@ fn fill_bowl(me: &Entity, mob: &mut Mob) -> MobInteraction {
     }
 }
 
-/// 吃花分支：已经存着效果时只冒烟、不消耗；否则消耗一朵、记下效果、放吃东西的声音
-/// （音量 2）。两种粒子（`SMOKE` / `EFFECT`）没有发，见 README 已知限制。
+/// 吃花分支：已经存着效果时只冒两个 `SMOKE`、不消耗；否则消耗一朵、冒四个
+/// `EFFECT`（`SpellParticleOption.create(EFFECT, -1, 1.0F)`）、记下效果、放吃东西的声音
+/// （音量 2）。两种粒子都在 `getY(0.5)`，散布 (0.5, 0, 0.5)，速度 (0, 0.2, 0)，
+/// `ALTERNATIVE_WITH_SPEED`。
 ///
-/// The flower branch: with effects already stored nothing is consumed (smoke only);
-/// otherwise one flower is eaten, its effects stored and the eating sound played at
-/// volume 2. The `SMOKE` / `EFFECT` particles are not sent (see the README limits).
+/// The flower branch: with effects already stored nothing is consumed and two `SMOKE`
+/// particles rise; otherwise one flower is eaten, four `EFFECT` particles
+/// (`SpellParticleOption.create(EFFECT, -1, 1.0F)`) rise, its effects are stored and the
+/// eating sound plays at volume 2. Both sit at `getY(0.5)` with spread (0.5, 0, 0.5),
+/// speed (0, 0.2, 0) and `ALTERNATIVE_WITH_SPEED`.
 fn eat_flower(
     me: &Entity,
     mob: &mut Mob,
     effects: Vec<StewEffect>,
     creative: bool,
 ) -> MobInteraction {
+    let particles = |particle, spell, count| super::MobEvent::AlternativeParticles {
+        particle,
+        spell,
+        position: Vec3::new(
+            me.position.x,
+            me.position.y + f64::from(me.dimensions.1) * 0.5,
+            me.position.z,
+        ),
+        offset: Vec3::new(0.5, 0.0, 0.5),
+        speed: [0.0, 0.2, 0.0],
+        count,
+    };
     if mob.mooshroom.stew_effects.is_some() {
+        mob.events.push(particles(particle_type::SMOKE, None, 2));
         return MobInteraction {
             result: InteractionResult::Success,
             ..MobInteraction::pass()
         };
     }
+    mob.events
+        .push(particles(particle_type::EFFECT, Some((-1, 1.0)), 4));
     mob.mooshroom.stew_effects = Some(effects);
     living::play_sound(me, mob, "minecraft:entity.mooshroom.eat", 2.0, 1.0);
     MobInteraction {
