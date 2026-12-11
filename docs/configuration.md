@@ -63,7 +63,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
 | `management-server-enabled` / `management-server-host` / `management-server-port` | bool / 字符串 / 整数 | `false` / `localhost` / `0` | 管理服务器（JSON-RPC over WebSocket，官方 `net.minecraft.server.jsonrpc`），见下文 |
 | `management-server-secret` | 字符串 | 首次启动随机生成 | 40 个字母或数字的访问令牌；文件里为空时照官方现生成一个并写回。启动日志里显示为「已设置」 |
-| `management-server-tls-enabled` / `management-server-tls-keystore` / `management-server-tls-keystore-password` | bool / 路径 / 字符串 | `true` / 空 / 空 | TLS 用 PKCS#12 密钥库；开着 TLS 却没给密钥库时管理服务器不启动（官方是整个服务端起不来） |
+| `management-server-tls-enabled` / `management-server-tls-keystore` / `management-server-tls-keystore-password` | bool / 路径 / 字符串 | `true` / 空 / 空 | TLS 用 PKCS#12 密钥库，密码先看环境变量 `MINECRAFT_MANAGEMENT_TLS_KEYSTORE_PASSWORD`。照官方，密钥不合格、开着 TLS 却配不起密钥库、或地址绑不上时，整个服务端起不来（`Server::new` 返回错误） |
 | `management-server-allowed-origins` | 逗号分隔 | 空 | 用 `Sec-WebSocket-Protocol: minecraft-v1,<令牌>` 认证时 `Origin` 必须在这张表里；用 `Authorization: Bearer <令牌>` 认证不查来源 |
 | `status-heartbeat-interval` | 整数（秒） | `0` | 大于 0 时按这个间隔给所有管理连接推 `notification/server/status` |
 

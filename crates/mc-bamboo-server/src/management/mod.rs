@@ -37,7 +37,7 @@ use tokio::{
     sync::{Notify, broadcast, oneshot},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::{ManagementSettings, ServerEvent, server::Shared};
@@ -52,9 +52,41 @@ const NOTIFICATION_BUFFER: usize = 256;
 /// The minimum interval of vanilla `ServerActivityMonitor` (30 seconds).
 const ACTIVITY_INTERVAL_MILLIS: i64 = 30_000;
 
+/// 管理服务器起不来（官方 `JsonRpc.create` 抛出、服务端随之启动失败的那几种情况）。
+///
+/// The management server cannot start (the cases where vanilla `JsonRpc.create` throws and
+/// the server fails to start with it).
+#[derive(Debug, thiserror::Error)]
+pub enum ManagementStartError {
+    /// 密钥不是 40 个字母或数字。 / The secret is not 40 letters or digits.
+    #[error("Invalid management server secret, must be 40 alphanumeric characters")]
+    InvalidSecret,
+    /// TLS 配不起来，带原因。 / TLS cannot be set up; carries the cause.
+    #[error("Failed to configure TLS for the server management protocol: {0}")]
+    Tls(String),
+    /// 监听地址绑不上。 / The listen address cannot be bound.
+    #[error("Failed to bind the management server on {host}:{port}: {source}")]
+    Bind {
+        host: String,
+        port: u16,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// 在服务端构造时就绑好的监听套接字和 TLS 配置，开服时交给监听任务。
+///
+/// The listener and TLS setup bound while constructing the server, handed to the accept
+/// task at start.
+struct Bound {
+    listener: std::net::TcpListener,
+    tls: Option<Arc<tokio_native_tls::TlsAcceptor>>,
+}
+
 /// 管理服务器的设置和通知广播。 / The management server's settings and notification fan-out.
 pub(crate) struct Hub {
     settings: ManagementSettings,
+    bound: std::sync::Mutex<Option<Bound>>,
     notifications: broadcast::Sender<Arc<str>>,
     heartbeat_changed: Notify,
     /// 上次发 `server/activity` 的毫秒时间。 / When `server/activity` last went out, in millis.
@@ -62,13 +94,46 @@ pub(crate) struct Hub {
 }
 
 impl Hub {
-    pub(crate) fn new(settings: ManagementSettings) -> Self {
-        Self {
+    /// 官方 `JsonRpc.create`：先查密钥，再配 TLS，再同步绑定地址；任何一步失败服务端都起不来。
+    ///
+    /// Vanilla `JsonRpc.create`: check the secret, set up TLS, then bind synchronously; any
+    /// failure stops the server from starting.
+    pub(crate) fn new(settings: ManagementSettings) -> Result<Self, ManagementStartError> {
+        if !valid_secret(&settings.secret) {
+            return Err(ManagementStartError::InvalidSecret);
+        }
+        let tls = match &settings.tls {
+            Some((keystore, password)) => {
+                let password = std::env::var(PASSWORD_ENV).unwrap_or_else(|_| password.clone());
+                match tls_acceptor(keystore, &password) {
+                    Ok(acceptor) => Some(Arc::new(acceptor)),
+                    Err(reason) => {
+                        print_tls_instructions();
+                        return Err(ManagementStartError::Tls(reason));
+                    }
+                }
+            }
+            None => None,
+        };
+        info!(
+            "Starting json RPC server on {}:{}",
+            settings.host, settings.port
+        );
+        let bind = |source| ManagementStartError::Bind {
+            host: settings.host.clone(),
+            port: settings.port,
+            source,
+        };
+        let listener =
+            std::net::TcpListener::bind((settings.host.as_str(), settings.port)).map_err(bind)?;
+        listener.set_nonblocking(true).map_err(bind)?;
+        Ok(Self {
+            bound: std::sync::Mutex::new(Some(Bound { listener, tls })),
             settings,
             notifications: broadcast::channel(NOTIFICATION_BUFFER).0,
             heartbeat_changed: Notify::new(),
             last_activity: AtomicI64::new(0),
-        }
+        })
     }
 
     /// 没人连着时不编码。 / Nothing is encoded while nobody is connected.
@@ -215,6 +280,28 @@ fn valid_secret(secret: &str) -> bool {
     secret.len() == 40 && secret.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// 官方 `getKeystorePassword` 先看的环境变量（系统属性 Bamboo 没有）。
+///
+/// The environment variable vanilla `getKeystorePassword` checks first (Bamboo has no
+/// system properties).
+const PASSWORD_ENV: &str = "MINECRAFT_MANAGEMENT_TLS_KEYSTORE_PASSWORD";
+
+/// 官方 `JsonRpcSslContextProvider.printInstructions`。
+fn print_tls_instructions() {
+    info!("To use TLS for the management server, please follow these steps:");
+    info!("1. Set the server property 'management-server-tls-enabled' to 'true' to enable TLS");
+    info!(
+        "2. Create a keystore file of type PKCS12 containing your server certificate and private key"
+    );
+    info!(
+        "3. Set the server property 'management-server-tls-keystore' to the path of your keystore file"
+    );
+    info!(
+        "4. Set the keystore password via the environment variable 'MINECRAFT_MANAGEMENT_TLS_KEYSTORE_PASSWORD', or system property 'management.tls.keystore.password', or server property 'management-server-tls-keystore-password'"
+    );
+    info!("5. Restart the server to apply the changes.");
+}
+
 /// 官方 `JsonRpcSslContextProvider.createFrom`：PKCS#12 密钥库。
 ///
 /// Vanilla `JsonRpcSslContextProvider.createFrom`: a PKCS#12 keystore.
@@ -225,43 +312,40 @@ fn tls_acceptor(
     if keystore.as_os_str().is_empty() {
         return Err("TLS is enabled but keystore is not configured".into());
     }
-    let bytes = std::fs::read(keystore)
-        .map_err(|error| format!("cannot read {}: {error}", keystore.display()))?;
+    if !keystore.is_file() {
+        return Err(format!(
+            "Supplied keystore is not a file or does not exist: '{}'",
+            keystore.display()
+        ));
+    }
+    let bytes = std::fs::read(keystore).map_err(|error| error.to_string())?;
     let identity =
         native_tls::Identity::from_pkcs12(&bytes, password).map_err(|error| error.to_string())?;
     let acceptor = native_tls::TlsAcceptor::new(identity).map_err(|error| error.to_string())?;
     Ok(acceptor.into())
 }
 
-/// 官方 `JsonRpc.create` 和 `ManagementServer.startWithTls/WithoutTls`。密钥不合格或 TLS
-/// 配不起来时官方开不了服；这里报错后不起管理服务器，游戏照常运行。
+/// 官方 `ManagementServer.start` 绑好之后的部分：接受连接、起通知任务。绑定和校验在
+/// [`Hub::new`] 里已经做完。
 ///
-/// Vanilla `JsonRpc.create` and `ManagementServer.startWithTls/WithoutTls`. A bad secret or
-/// TLS setup stops vanilla from starting; here the error is logged and only the management
-/// server stays off.
+/// The part of vanilla `ManagementServer.start` after binding: accept connections and start
+/// the notifiers. Binding and validation already happened in [`Hub::new`].
 pub(crate) async fn start(shared: Arc<Shared>, tasks: &TaskTracker, stop: CancellationToken) {
     let Some(hub) = &shared.management else {
         return;
     };
-    let settings = &hub.settings;
-    if !valid_secret(&settings.secret) {
-        error!("Invalid management server secret, must be 40 alphanumeric characters");
+    let Some(Bound { listener, tls }) = hub
+        .bound
+        .lock()
+        .expect("管理服务器监听的锁不应该中毒")
+        .take()
+    else {
         return;
-    }
-    let tls = match &settings.tls {
-        Some((keystore, password)) => match tls_acceptor(keystore, password) {
-            Ok(acceptor) => Some(Arc::new(acceptor)),
-            Err(reason) => {
-                error!(%reason, "Failed to configure TLS for the server management protocol");
-                return;
-            }
-        },
-        None => None,
     };
-    let listener = match TcpListener::bind((settings.host.as_str(), settings.port)).await {
+    let listener = match TcpListener::from_std(listener) {
         Ok(listener) => listener,
         Err(error) => {
-            warn!(%error, host = settings.host, port = settings.port, "could not bind the management server");
+            warn!(%error, "could not register the management listener");
             return;
         }
     };
@@ -666,6 +750,52 @@ fn local_setting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settings(secret: &str, tls: Option<(&str, &str)>) -> ManagementSettings {
+        ManagementSettings {
+            host: "127.0.0.1".into(),
+            port: 0,
+            secret: secret.into(),
+            tls: tls.map(|(keystore, password)| (keystore.into(), password.into())),
+            allowed_origins: Vec::new(),
+            heartbeat_seconds: 0,
+        }
+    }
+
+    const SECRET: &str = "abcdefghijABCDEFGHIJ0123456789abcdefghij";
+
+    #[test]
+    fn bad_secrets_and_tls_setups_stop_the_start_with_the_vanilla_messages() {
+        let error = Hub::new(settings("short", None)).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Invalid management server secret, must be 40 alphanumeric characters"
+        );
+        let error = Hub::new(settings(SECRET, Some(("", "")))).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Failed to configure TLS for the server management protocol: TLS is enabled but keystore is not configured"
+        );
+        let missing = std::env::temp_dir().join(format!("bamboo-no-keystore-{}", Uuid::new_v4()));
+        let error = Hub::new(settings(SECRET, Some((missing.to_str().unwrap(), ""))))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to configure TLS for the server management protocol: Supplied keystore is not a file or does not exist: '{}'",
+                missing.display()
+            )
+        );
+        let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut busy = settings(SECRET, None);
+        busy.port = taken.local_addr().unwrap().port();
+        assert!(matches!(
+            Hub::new(busy),
+            Err(ManagementStartError::Bind { .. })
+        ));
+        assert!(Hub::new(settings(SECRET, None)).is_ok());
+    }
 
     #[test]
     fn secrets_must_be_forty_letters_or_digits() {

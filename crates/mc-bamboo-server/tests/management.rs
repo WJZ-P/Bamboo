@@ -149,6 +149,35 @@ async fn call(socket: &mut TcpStream, request: Value) -> Value {
 }
 
 #[tokio::test]
+async fn a_bad_secret_stops_the_server_from_starting() {
+    let lists = Lists::new();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let error = mc_bamboo_server::Server::new(
+        listener,
+        ServerConfig {
+            list_directory: lists.0.clone(),
+            management: Some(ManagementSettings {
+                host: "127.0.0.1".into(),
+                port: 0,
+                secret: "not-forty-alphanumeric".into(),
+                tls: None,
+                allowed_origins: Vec::new(),
+                heartbeat_seconds: 0,
+            }),
+            ..Default::default()
+        },
+    )
+    .err()
+    .expect("服务端不该起来");
+    assert_eq!(
+        error.to_string(),
+        "Invalid management server secret, must be 40 alphanumeric characters"
+    );
+}
+
+#[tokio::test]
 async fn unauthenticated_requests_get_the_vanilla_401() {
     let lists = Lists::new();
     let mut server = start(39101, &lists).await;

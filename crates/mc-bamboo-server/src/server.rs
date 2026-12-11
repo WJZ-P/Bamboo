@@ -749,9 +749,27 @@ pub struct Server {
     world_stop_timeout: Duration,
 }
 
+/// 服务端起不来的原因。 / Why the server cannot start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// 预先编码的回应超出帧长。 / A pre-encoded response exceeds the frame limit.
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+    /// 管理服务器配不起来，官方此时也起不来。
+    ///
+    /// The management server cannot be set up; vanilla fails to start then too.
+    #[error(transparent)]
+    Management(#[from] crate::management::ManagementStartError),
+}
+
 impl Server {
-    /// 超出合法范围的配置项在这里修正，见 [`ServerConfig`] 各字段的说明。
-    pub fn new(listener: TcpListener, config: ServerConfig) -> Result<Self, FrameError> {
+    /// 超出合法范围的配置项在这里修正，见 [`ServerConfig`] 各字段的说明。开了管理服务器时
+    /// 照官方在这里校验密钥、配 TLS 并绑定它的地址，失败就起不来。
+    ///
+    /// Out-of-range settings are corrected here. With the management server enabled, its
+    /// secret, TLS and address are checked and bound here as vanilla does; failure stops
+    /// the start.
+    pub fn new(listener: TcpListener, config: ServerConfig) -> Result<Self, StartError> {
         Self::build(listener, config, false)
     }
 
@@ -759,8 +777,13 @@ impl Server {
         listener: TcpListener,
         config: ServerConfig,
         fresh_libraries: bool,
-    ) -> Result<Self, FrameError> {
+    ) -> Result<Self, StartError> {
         let config = config.normalized();
+        let management = config
+            .management
+            .clone()
+            .map(crate::management::Hub::new)
+            .transpose()?;
         let responses = PreEncodedResponses::new(&config)?;
         let profile_keys = Arc::new(ServiceProfileKeys::empty());
         let (keys_ready, _) = watch::channel(false);
@@ -800,7 +823,7 @@ impl Server {
             configuration_ready: OnceLock::new(),
             rate_registrations,
             live: crate::live::LiveSettings::new(&config),
-            management: config.management.clone().map(crate::management::Hub::new),
+            management,
             admin_messages: messages.clone(),
             config,
             responses,
