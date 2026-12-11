@@ -68,6 +68,22 @@ impl VillagerInventory {
             .unwrap_or_else(ItemStack::empty)
     }
 
+    /// 把一个 `item` 还回第 `index` 格：空格放一个，同种物品加一，别的物品时不动。
+    ///
+    /// Put one `item` back into slot `index`: one into an empty slot, plus one onto the
+    /// same item, nothing otherwise.
+    pub(crate) fn return_one(&mut self, index: usize, item: i32) {
+        let mut stack = self.get(index);
+        if stack.is_empty() {
+            stack = ItemStack::new(item, 1);
+        } else if stack.item == item {
+            stack.count += 1;
+        } else {
+            return;
+        }
+        self.set(index, stack);
+    }
+
     /// 写入第 `index` 格物品。
     pub fn set(&mut self, index: usize, stack: ItemStack) {
         if index >= Self::SIZE {

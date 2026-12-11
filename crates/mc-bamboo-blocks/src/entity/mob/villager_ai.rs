@@ -1987,7 +1987,8 @@ fn bonemeal_tick(state: &mut UseBonemealState, cx: &mut Cx) {
         && bonemeal_valid_pos(cx.ctx.blocks(), pos)
     {
         cx.mob.villager.inventory.shrink_slot(slot_idx, 1);
-        cx.ctx.emit(Command::GrowCrop { pos }, cx.me);
+        let slot = slot_idx;
+        cx.ctx.emit(Command::GrowCrop { pos, slot }, cx.me);
         state.crop_pos = pick_bonemeal_target(cx);
         set_bonemeal_crop_target(state.crop_pos, cx);
         state.next_work_cycle = cx.time + 40;

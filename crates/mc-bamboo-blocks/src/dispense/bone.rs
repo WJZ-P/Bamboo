@@ -35,9 +35,11 @@ pub(super) fn execute(
     // `!growCrop && !growWaterPlant`：前一个为真时第二个不调用。
     //
     // `!growCrop && !growWaterPlant`: the second call is skipped when the first returns true.
+    // 骨粉事件整次被拒绝时和两样都不成一样：不扣、走失败音效。
+    // A refused bone meal event fails like both attempts did: nothing spent, failure sound.
     let grew = world.fertilize(None, target, |world| {
         grow_crop(world, target) || grow_water_plant(world, target)
-    });
+    }) == Some(true);
     if !grew {
         return Shot::optional(stack, false);
     }

@@ -24,20 +24,27 @@ const FULL_FLUID: i32 = 8;
 
 /// `BoneMealItem.useOn`。
 ///
-/// 有人监听骨粉事件时，催熟改动的格交给监听方裁定（[`World::fertilize`]）。
-/// With bone meal listeners, the changed cells go to them first ([`World::fertilize`]).
+/// `growCrop` 和 `growWaterPlant` 成功时 `itemStack.shrink(1)`，在催熟之后、粒子之前。
+/// 有人监听骨粉事件时，催熟改动的格交给监听方裁定（[`World::fertilize`]）；整次被拒绝
+/// 时当成这一步没能施肥。
+///
+/// `growCrop` and `growWaterPlant` call `itemStack.shrink(1)` on success, after growing and
+/// before the particles. With bone meal listeners the changed cells go to them first
+/// ([`World::fertilize`]); a refusal counts as that step failing.
 pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     let pos = ctx.clicked_pos();
     let player = Some(ctx.actor.uid);
-    if world.fertilize(player, pos, |world| grow_crop(world, pos)) {
+    if world.fertilize(player, pos, |world| grow_crop(world, pos)) == Some(true) {
+        crate::durability::shrink_hand(ctx.hand, 1);
         world.push_effect(Effect::BoneMealUsed { pos });
         return InteractionResult::SuccessServer;
     }
     let face = ctx.clicked_face();
     let water = pos.relative(face);
     if world.is_face_sturdy(pos, face, SupportType::Full)
-        && world.fertilize(player, water, |world| grow_water_plant(world, water))
+        && world.fertilize(player, water, |world| grow_water_plant(world, water)) == Some(true)
     {
+        crate::durability::shrink_hand(ctx.hand, 1);
         world.push_effect(Effect::BoneMealUsed { pos: water });
         return InteractionResult::Success;
     }

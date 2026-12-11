@@ -2984,11 +2984,14 @@ pub enum Command {
         pos: BlockPos,
         state: BlockState,
     },
-    /// `UseBonemeal`：`BoneMealItem.growCrop` + `Effect::BoneMealUsed`。
+    /// `UseBonemeal`：`BoneMealItem.growCrop` + `Effect::BoneMealUsed`。`slot` 是计算阶段
+    /// 已经扣掉一个骨粉的那一格，没施成时还回去。
     ///
-    /// `UseBonemeal`: `BoneMealItem.growCrop` + `Effect::BoneMealUsed`.
+    /// `UseBonemeal`: `BoneMealItem.growCrop` + `Effect::BoneMealUsed`. `slot` already gave
+    /// up one bone meal in compute and gets it back when nothing was fertilized.
     GrowCrop {
         pos: BlockPos,
+        slot: usize,
     },
     /// `Entity.spawnAtLocation(level, stack, yOffset)`。
     ///
@@ -4525,9 +4528,18 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 false,
             );
         }
-        Command::GrowCrop { pos } => {
-            if world.fertilize(None, pos, |world| crate::item_use::grow_crop(world, pos)) {
+        Command::GrowCrop { pos, slot } => {
+            let grew = world.fertilize(None, pos, |world| crate::item_use::grow_crop(world, pos));
+            if grew == Some(true) {
                 world.push_effect(crate::level::Effect::BoneMealUsed { pos });
+            } else {
+                // 官方 `growCrop` 只在成功时 `shrink`；计算阶段先扣了，这里补回。
+                // Vanilla `growCrop` shrinks only on success; return the one compute took.
+                me.with_mob(|_, mob| {
+                    mob.villager
+                        .inventory
+                        .return_one(slot, mc_bamboo_data::items::BONE_MEAL)
+                });
             }
         }
         Command::DropAtLocation { pos, stack } => {

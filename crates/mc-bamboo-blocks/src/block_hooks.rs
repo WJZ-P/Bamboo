@@ -410,17 +410,24 @@ impl crate::world::World<'_> {
     /// 骨粉催熟（Paper 的 `BlockFertilizeEvent`）：有人监听时记下 `grow` 改动的格，跑完后交给
     /// 监听方；被拒绝或从列表里删掉的格按原状态写回，写回不再触发连锁。没人监听时直接跑。
     ///
+    /// 整次被拒绝、或者列表被删空时返回 `None`，调用方当成「这里不能施肥」：骨粉不扣、
+    /// 不发粒子，发射器走失败的那条路。只删掉一部分格时照常算用掉了。
+    ///
     /// Bone meal growth (`BlockFertilizeEvent`). With listeners, record the cells `grow`
     /// changes and hand them over afterwards; vetoed or dropped cells are written back
     /// without further side effects. Without listeners `grow` just runs.
+    ///
+    /// Returns `None` when vetoed or emptied, which callers treat as "cannot fertilize here":
+    /// no bone meal spent, no particles, and the dispenser's failure path. A partly
+    /// narrowed list still counts as used.
     pub(crate) fn fertilize<R>(
         &mut self,
         player: Option<EntityUid>,
         pos: BlockPos,
         grow: impl FnOnce(&mut Self) -> R,
-    ) -> R {
+    ) -> Option<R> {
         if !self.watches(FERTILIZE) {
-            return grow(self);
+            return Some(grow(self));
         }
         let outer = self.capture.replace(Vec::new());
         let result = grow(self);
@@ -430,7 +437,7 @@ impl crate::world::World<'_> {
             .filter(|&(at, old)| self.block_state(at) != old)
             .collect();
         if changed.is_empty() {
-            return result;
+            return Some(result);
         }
         let mut cells: Vec<BlockPos> = changed.iter().map(|&(at, _)| at).collect();
         let vetoed = self.vetoes(BlockChange::Fertilize {
@@ -447,7 +454,7 @@ impl crate::world::World<'_> {
                 );
             }
         }
-        result
+        (!vetoed && !cells.is_empty()).then_some(result)
     }
 }
 
@@ -951,36 +958,166 @@ mod tests {
         assert_eq!(run(FORM), (BlockState::AIR, vec![FORM], vec![7]));
     }
 
-    /// 骨粉催熟小麦：拒绝或把列表删空时写回原来的小麦，收窄成全部时照常长。
-    /// Bone meal on wheat: a veto or an emptied list restores it; keeping the cell grows it.
+    /// 骨粉的三条路径共用的场景：耕地上的小麦。 / Wheat on farmland for the bone meal paths.
+    fn wheat_level(bits: u32, keep: Option<usize>) -> (TestLevel, Arc<Veto>) {
+        let mut level = TestLevel::new();
+        level.set(POS.below(), BlockState(blocks::FARMLAND));
+        level.set(POS, BlockState(blocks::WHEAT));
+        let sink = listen(&mut level, bits, keep);
+        (level, sink)
+    }
+
+    fn particles(effects: &[crate::Effect]) -> bool {
+        effects
+            .iter()
+            .any(|e| matches!(e, crate::Effect::BoneMealUsed { .. }))
+    }
+
+    /// 玩家拿两个骨粉点小麦：拒绝或把列表删空时小麦写回、骨粉不扣、不出粒子、不算成功；
+    /// 留下格时照常长、扣一个。
+    /// A player's bone meal: a veto or an emptied list restores the wheat and spends nothing;
+    /// keeping the cell grows it and spends one.
     #[test]
-    fn vetoed_or_emptied_fertilize_restores_the_crop() {
+    fn refused_bone_meal_spends_nothing_for_players() {
+        use crate::{
+            Actor,
+            context::BlockHit,
+            durability::{ActiveHands, with_player_hands},
+            interact::InteractionResult,
+        };
+        use mc_bamboo_core::Hand;
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
         let run = |bits, keep| {
-            let mut level = TestLevel::new();
-            level.set(POS.below(), BlockState(blocks::FARMLAND));
-            level.set(POS, BlockState(blocks::WHEAT));
-            let sink = listen(&mut level, bits, keep);
+            let (mut level, sink) = wheat_level(bits, keep);
+            let actor = Actor {
+                uid: 7,
+                uuid: [0; 16],
+                position: Vec3::new(0.5, 65.0, 2.5),
+                yaw: 0.0,
+                head_yaw: 0.0,
+                pitch: 0.0,
+                secondary_use: false,
+                main_hand: items::BONE_MEAL,
+                off_hand: items::AIR,
+                eye_height: 1.62,
+                block_interaction_range: 5.0,
+                may_build: true,
+                prevents_block_drops: false,
+                can_use_game_master_blocks: false,
+                respawn: None,
+            };
+            let hit = BlockHit {
+                pos: POS,
+                face: Direction::Up,
+                location: Vec3::new(0.5, 64.5, 0.5),
+                inside: false,
+            };
+            let stack = ItemStack::new(items::BONE_MEAL, 2);
+            let hands = ActiveHands {
+                main: stack.clone(),
+                off: ItemStack::empty(),
+                infinite_materials: false,
+                broken: Vec::new(),
+            };
+            let mut ticks = BlockTicks::new();
+            let (outcome, hands) = with_player_hands(hands, || {
+                crate::interact::use_item_on_with_stack(
+                    &mut level,
+                    &mut ticks,
+                    &actor,
+                    Hand::Main,
+                    &hit,
+                    &stack,
+                )
+            });
+            let used = outcome.result == InteractionResult::SuccessServer;
+            let shown = particles(&outcome.effects);
+            (used, shown, hands.main.count, level.get(POS), seen(&sink))
+        };
+        let wheat = BlockState(blocks::WHEAT);
+        let (used, shown, left, grown, _) = run(0, None);
+        assert_eq!((used, shown, left), (true, true, 1));
+        assert_ne!(grown, wheat);
+        let refused = (false, false, 2, wheat, vec![FERTILIZE]);
+        assert_eq!(run(FERTILIZE, None), refused);
+        assert_eq!(run(FERTILIZE, Some(0)), refused);
+        assert_eq!(
+            run(FERTILIZE, Some(1)),
+            (true, true, 1, grown, vec![FERTILIZE])
+        );
+    }
+
+    /// 发射器里的骨粉被拒绝时走官方失败的路：骨粉留在格子里，失败音效 1001，没有 1505。
+    /// A refused dispenser bone meal fails like vanilla: the item stays, 1001, no 1505.
+    #[test]
+    fn refused_bone_meal_fails_the_dispenser() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits| {
+            let (mut level, sink) = wheat_level(bits, None);
             let mut ticks = BlockTicks::new();
             let mut world = World::new(&mut level, &mut ticks);
-            let used =
-                world.fertilize(Some(7), POS, |world| crate::item_use::grow_crop(world, POS));
+            let dispenser = POS.west();
+            let left = crate::dispense::dispense_at(
+                &mut world,
+                dispenser,
+                Direction::East,
+                ItemStack::new(items::BONE_MEAL, 1),
+            );
+            let events: Vec<i32> = world
+                .drain_effects()
+                .iter()
+                .filter_map(|e| match *e {
+                    crate::Effect::LevelEvent { event, .. } => Some(event),
+                    _ => None,
+                })
+                .collect();
             drop(world);
-            (used, level.get(POS), seen(&sink), actors(&sink))
+            (left.count, events, level.get(POS), seen(&sink))
         };
-        let (used, grown, _, _) = run(0, None);
-        assert!(used);
+        let (left, events, _, _) = run(0);
+        assert_eq!(left, 0);
+        assert!(events.contains(&1505) && events.contains(&1000));
+        let (left, events, wheat, heard) = run(FERTILIZE);
+        assert_eq!(
+            (left, wheat, heard),
+            (1, BlockState(blocks::WHEAT), vec![FERTILIZE])
+        );
+        assert!(events.contains(&1001) && !events.contains(&1505));
+    }
+
+    /// 村民撒骨粉被拒绝时把计算阶段扣掉的那个骨粉还回原格，也不出粒子。
+    /// A refused villager bone meal returns the item compute took, without particles.
+    #[test]
+    fn refused_bone_meal_returns_the_villagers_item() {
+        use mc_bamboo_data::items;
+        let run = |bits| {
+            let (mut level, sink) = wheat_level(bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut me = Entity::by_mob_type(MobType::Villager, Vec3::new(0.5, 65.0, 1.5));
+            me.id = 7;
+            let command = Command::GrowCrop { pos: POS, slot: 3 };
+            crate::entity::ctx::apply(command, &mut me, &mut world);
+            let shown = particles(&world.drain_effects());
+            drop(world);
+            let back = me.with_mob(|_, mob| mob.villager.inventory.get(3)).unwrap();
+            (back.item, back.count, shown, level.get(POS), seen(&sink))
+        };
+        let (_, count, shown, grown, _) = run(0);
+        assert_eq!((count, shown), (0, true));
         assert_ne!(grown, BlockState(blocks::WHEAT));
-        let wheat = BlockState(blocks::WHEAT);
-        let heard = (vec![FERTILIZE], vec![7]);
         assert_eq!(
-            run(FERTILIZE, None),
-            (true, wheat, heard.0.clone(), heard.1.clone())
+            run(FERTILIZE),
+            (
+                items::BONE_MEAL,
+                1,
+                false,
+                BlockState(blocks::WHEAT),
+                vec![FERTILIZE]
+            )
         );
-        assert_eq!(
-            run(FERTILIZE, Some(0)),
-            (true, wheat, heard.0.clone(), heard.1.clone())
-        );
-        assert_eq!(run(FERTILIZE, Some(1)), (true, grown, heard.0, heard.1));
     }
 
     /// 水边干耕地随机刻变湿：拒绝时湿度不变。
