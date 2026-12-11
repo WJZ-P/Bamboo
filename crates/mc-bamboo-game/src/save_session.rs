@@ -1642,8 +1642,8 @@ mod missing_enabled_pack {
                         .replace("\"sea_level\":32", "\"sea_level\":40"),
                 ),
                 (
-                    "data/probe/wolf_variant/blue.json",
-                    r#"{"assets":{"angry":"a","tame":"b","wild":"c"},"spawn_conditions":[]}"#,
+                    "data/probe/enchantment/blue.json",
+                    r#"{"description":"x"}"#,
                 ),
             ],
         );
