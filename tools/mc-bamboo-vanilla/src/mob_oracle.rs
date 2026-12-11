@@ -9,8 +9,15 @@
 //!
 //! 鱿鱼和发光鱿鱼有自己的场景（`--only squid_` / `--only glow`，见 `mob_oracle/squid.rs`）。
 //!
+//! 结尾打印实际重放了几行、几个场景；给了 `--only` 时再列出场景名，一个都没匹配到就报错。
+//! 头部 `Mth` 数表的不一致单独计数，不占 `--show` 的名额。
+//!
 //! Squid and glow squid have their own scenes (`--only squid_` / `--only glow`, see
 //! `mob_oracle/squid.rs`).
+//!
+//! The run ends by printing how many lines and scenes were replayed, listing the scene
+//! names under `--only` and failing when nothing matched. Header `Mth` table mismatches
+//! are counted apart and do not use up the `--show` slots.
 
 use std::{
     collections::HashMap,
@@ -2748,10 +2755,40 @@ struct Report {
     structure_spawns: structure_spawn::Coverage,
     gen_spawns: gen_spawn::Coverage,
     mismatches: Vec<String>,
+    /// 头部数表（`Mth` 的正弦 / 反正切表）的不一致，单独记，不占 `--show` 的名额：
+    /// 有的平台上这几条末位差总会出现，挤占名额会把场景里的不一致藏起来。
+    ///
+    /// Header table (`Mth` sine / arctangent) mismatches, kept apart so they do not use up
+    /// the `--show` slots: some platforms always show these last-digit differences.
+    table_mismatches: Vec<String>,
     ended: bool,
     show: usize,
     /// 故意改坏一处，确认对拍真的抓得到。
     break_test: Option<String>,
+    /// `--only` 的前缀；给了而一个场景都没跑到时报错。
+    ///
+    /// The `--only` prefix; an error when it is given but no scene ran.
+    only: Option<String>,
+    /// 实际重放过的场景名（没有名字的行用行类型），按到达顺序、相邻去重。
+    ///
+    /// Names of the replayed scenes (the line type when a line has no name), in arrival
+    /// order with adjacent duplicates removed.
+    ran: Vec<String>,
+    /// 重放过的场景行数。
+    ///
+    /// The number of replayed scene lines.
+    ran_lines: usize,
+}
+
+/// 一行输出里只为记名读的两项：行类型和场景名。
+///
+/// The two fields read from each line just to label it: the line type and scene name.
+#[derive(Deserialize)]
+struct LineLabel {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    name: Option<serde_json::Value>,
 }
 
 /// 启动官方进程，逐个场景重放。
@@ -2781,11 +2818,13 @@ pub fn run(command: Command, options: &[&str]) -> Result<(), String> {
 fn run_with_options(mut command: Command, options: &[&str]) -> Result<(), String> {
     let mut show = 12;
     let mut break_test: Option<String> = None;
+    let mut only: Option<String> = None;
     let mut index = 0;
     while index < options.len() {
         match options[index] {
             "--only" if index + 1 < options.len() => {
                 command.arg("--only").arg(options[index + 1]);
+                only = Some(options[index + 1].to_owned());
                 index += 2;
             }
             "--show" if index + 1 < options.len() => {
@@ -2819,9 +2858,13 @@ fn run_with_options(mut command: Command, options: &[&str]) -> Result<(), String
         structure_spawns: structure_spawn::Coverage::default(),
         gen_spawns: gen_spawn::Coverage::default(),
         mismatches: Vec::new(),
+        table_mismatches: Vec::new(),
         ended: false,
         show,
         break_test,
+        only,
+        ran: Vec::new(),
+        ran_lines: 0,
     };
     let read = report.read(BufReader::new(stdout));
     if read.is_err() {
@@ -2924,6 +2967,15 @@ impl Report {
                     &line[..line.len().min(200)]
                 )
             })?;
+            if !matches!(
+                parsed,
+                Line::Header(_)
+                    | Line::TridentMetadata { .. }
+                    | Line::ZombieVillagerMetadata { .. }
+                    | Line::End(_)
+            ) {
+                self.record_scene(&line);
+            }
             match parsed {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::TridentMetadata { loyalty, foil } => {
@@ -3432,7 +3484,7 @@ impl Report {
         }
         let [sin, atan] = table_hashes();
         if sin != header.tables[0] {
-            self.mismatch(format!(
+            self.table_mismatches.push(format!(
                 "Mth.SIN table hash: official {}, bamboo {sin}",
                 header.tables[0]
             ));
@@ -3450,7 +3502,7 @@ impl Report {
         let (asin, cos) = mc_bamboo_core::mth::atan_tables();
         for (index, (&ours, &official)) in asin.iter().zip(&header.asin).enumerate() {
             if ours.to_bits() as i64 != official {
-                self.mismatch(format!(
+                self.table_mismatches.push(format!(
                     "Mth.ASIN_TAB[{index}]: official {}, bamboo {ours}",
                     f64::from_bits(official as u64)
                 ));
@@ -3458,14 +3510,14 @@ impl Report {
         }
         for (index, (&ours, &official)) in cos.iter().zip(&header.cos).enumerate() {
             if ours.to_bits() as i64 != official {
-                self.mismatch(format!(
+                self.table_mismatches.push(format!(
                     "Mth.COS_TAB[{index}]: official {}, bamboo {ours}",
                     f64::from_bits(official as u64)
                 ));
             }
         }
         if atan != header.tables[1] {
-            self.mismatch(format!(
+            self.table_mismatches.push(format!(
                 "Mth.ASIN_TAB/COS_TAB hash: official {}, bamboo {atan}",
                 header.tables[1]
             ));
@@ -5631,6 +5683,24 @@ impl Report {
         }
     }
 
+    /// 记下这一行重放的场景名。
+    ///
+    /// Record the scene name of one replayed line.
+    fn record_scene(&mut self, line: &str) {
+        self.ran_lines += 1;
+        let label = match serde_json::from_str::<LineLabel>(line) {
+            Ok(LineLabel {
+                name: Some(serde_json::Value::String(name)),
+                ..
+            }) => name,
+            Ok(LineLabel { kind, .. }) => kind,
+            Err(_) => "?".to_owned(),
+        };
+        if self.ran.last() != Some(&label) {
+            self.ran.push(label);
+        }
+    }
+
     fn mismatch(&mut self, message: String) {
         if self.mismatches.len() < self.show.max(1) {
             self.mismatches.push(message);
@@ -6638,11 +6708,35 @@ impl Report {
             );
             return Ok(());
         }
-        if !self.mismatches.is_empty() {
+        let mut names = self.ran.clone();
+        names.sort_unstable();
+        names.dedup();
+        println!(
+            "mob oracle ran {} scene lines, {} distinct scenes",
+            self.ran_lines,
+            names.len()
+        );
+        if self.only.is_some() {
+            println!("scenes: {}", names.join(", "));
+        }
+        if let Some(only) = &self.only
+            && self.ran_lines == 0
+        {
+            return Err(format!("mob oracle: --only {only} matched no scene"));
+        }
+        if !self.mismatches.is_empty() || !self.table_mismatches.is_empty() {
+            let capped = if self.mismatches.len() >= self.show {
+                format!(" (capped at --show {}; more may be hidden)", self.show)
+            } else {
+                String::new()
+            };
+            let mut lines = self.mismatches.clone();
+            lines.extend(self.table_mismatches.iter().cloned());
             return Err(format!(
-                "mob oracle: {} mismatches\n{}",
+                "mob oracle: {} scene mismatches{capped}, {} header table mismatches\n{}",
                 self.mismatches.len(),
-                self.mismatches.join("\n")
+                self.table_mismatches.len(),
+                lines.join("\n")
             ));
         }
         self.natural_spawns.check()?;

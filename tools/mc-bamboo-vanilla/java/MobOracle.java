@@ -599,10 +599,10 @@ public final class MobOracle {
             if (only == null || only.equals("small_mob_death")) {
                 cases += playSmallMobDeath(official, out);
             }
-            if (only == null || only.startsWith("spawner")) {
+            if (only == null || only.startsWith("spawner") || "spawner".startsWith(only)) {
                 cases += playSpawner(official, out, only);
             }
-            if (only == null || only.startsWith("sulfur_cube_")) {
+            if (only == null || only.startsWith("sulfur_cube_") || "sulfur_cube_".startsWith(only)) {
                 cases += playSulfurCube(official, out, only);
                 cases += playSulfurCubeSave(official, out);
             }
@@ -617,7 +617,7 @@ public final class MobOracle {
                 cases += playVillagerSave(official, out);
                 cases += playVillagerDeath(official, out);
             }
-            if (only == null || only.startsWith("zombie_villager")) {
+            if (only == null || only.startsWith("zombie_villager") || "zombie_villager".startsWith(only)) {
                 cases += playZombieVillager(official, out, only);
             }
             if (only == null || "zombie_villager_save".startsWith(only)) {
@@ -649,7 +649,7 @@ public final class MobOracle {
             if (only == null || "golem_save".startsWith(only)) {
                 cases += playGolemSaves(official, out);
             }
-            if (only == null || only.startsWith("copper_golem")) {
+            if (only == null || only.startsWith("copper_golem") || "copper_golem".startsWith(only)) {
                 cases += playCopperGolem(official, out, only);
             }
             for (String name : List.of("golem_pattern_snow", "golem_pattern_snow_incomplete", "golem_pattern_iron", "golem_pattern_iron_obstructed")) {
@@ -705,7 +705,7 @@ public final class MobOracle {
                 playNautilus(official, out, name);
                 cases++;
             }
-            if (only == null || only.startsWith("bee_ai")) {
+            if (only == null || only.startsWith("bee_ai") || "bee_ai".startsWith(only)) {
                 for (String name : List.of("bee_ai_pollinate", "bee_ai_hive",
                         "bee_ai_pollinate_crop", "bee_ai_sting", "bee_ai_follow_flower",
                         "bee_ai_angry", "bee_ai_grow", "bee_ai_tempt")) {
@@ -714,7 +714,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("bee_release")) {
+            if (only == null || only.startsWith("bee_release") || "bee_release".startsWith(only)) {
                 for (String name : List.of("bee_release_one_player",
                         "bee_release_two_players", "bee_release_campfire",
                         "bee_release_destroy")) {
@@ -723,7 +723,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("death_loot")) {
+            if (only == null || only.startsWith("death_loot") || "death_loot".startsWith(only)) {
                 for (String name : List.of(
                         "death_loot_custom_seed",
                         "death_loot_custom_no_seed",
@@ -740,7 +740,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("beehive_blast")) {
+            if (only == null || only.startsWith("beehive_blast") || "beehive_blast".startsWith(only)) {
                 for (String name : List.of(
                         "beehive_blast_tnt",
                         "beehive_blast_tnt_blocked",
@@ -758,7 +758,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("creaking_heart_blast")) {
+            if (only == null || only.startsWith("creaking_heart_blast") || "creaking_heart_blast".startsWith(only)) {
                 for (String name : List.of(
                         "creaking_heart_blast_tnt_player_protector",
                         "creaking_heart_blast_tnt_no_owner_protector",
@@ -775,7 +775,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("moving_piston_")) {
+            if (only == null || only.startsWith("moving_piston_") || "moving_piston_".startsWith(only)) {
                 for (String name : List.of(
                         "moving_piston_blast_stone",
                         "moving_piston_blast_diamond_ore_player_tnt",
@@ -790,7 +790,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("blast_ore_xp_")) {
+            if (only == null || only.startsWith("blast_ore_xp_") || "blast_ore_xp_".startsWith(only)) {
                 for (String name : List.of(
                         "blast_ore_xp_player_tnt",
                         "blast_ore_xp_no_owner_tnt",
@@ -801,7 +801,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("wind_charge_trigger")) {
+            if (only == null || only.startsWith("wind_charge_trigger") || "wind_charge_trigger".startsWith(only)) {
                 for (String name : List.of(
                         "wind_charge_trigger_player_all_blocks",
                         "wind_charge_trigger_player_doors_and_variants",
@@ -823,7 +823,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("bee_locate")) {
+            if (only == null || only.startsWith("bee_locate") || "bee_locate".startsWith(only)) {
                 for (String name : List.of("bee_locate_order", "bee_locate_full",
                         "bee_locate_nest", "bee_locate_breaks")) {
                     if (only != null && !name.startsWith(only)) continue;
@@ -831,7 +831,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("bee_full")) {
+            if (only == null || only.startsWith("bee_full") || "bee_full".startsWith(only)) {
                 for (String name : List.of(
                         "bee_full_hive_cycle",
                         "bee_full_pollinate_crop",
@@ -844,34 +844,34 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("wind_charge")) {
+            if (only == null || only.startsWith("wind_charge") || "wind_charge".startsWith(only)) {
                 cases += playWindCharge(official, out, only);
             }
-            if (only == null || only.startsWith("pressure_plate")) {
+            if (only == null || only.startsWith("pressure_plate") || "pressure_plate".startsWith(only)) {
                 cases += playPressurePlates(official, out, only);
             }
-            if (only == null || only.startsWith("dripleaf")) {
+            if (only == null || only.startsWith("dripleaf") || "dripleaf".startsWith(only)) {
                 cases += playDripleaf(official, out, only);
             }
-            if (only == null || only.startsWith("honey")) {
+            if (only == null || only.startsWith("honey") || "honey".startsWith(only)) {
                 cases += playHoney(official, out, only);
             }
-            if (only == null || only.startsWith("fluid_entity")) {
+            if (only == null || only.startsWith("fluid_entity") || "fluid_entity".startsWith(only)) {
                 cases += playFluidEntity(official, out, only);
             }
-            if (only == null || only.startsWith("item_fire")) {
+            if (only == null || only.startsWith("item_fire") || "item_fire".startsWith(only)) {
                 cases += playItemFire(official, out, only);
             }
-            if (only == null || only.startsWith("item_freeze")) {
+            if (only == null || only.startsWith("item_freeze") || "item_freeze".startsWith(only)) {
                 cases += playItemFreeze(official, out, only);
             }
-            if (only == null || only.startsWith("rider_splash")) {
+            if (only == null || only.startsWith("rider_splash") || "rider_splash".startsWith(only)) {
                 cases += playRiderSplash(official, out, only);
             }
-            if (only == null || only.startsWith("push_override")) {
+            if (only == null || only.startsWith("push_override") || "push_override".startsWith(only)) {
                 cases += playPushOverride(official, out, only);
             }
-            if (only == null || only.startsWith("thrown")) {
+            if (only == null || only.startsWith("thrown") || "thrown".startsWith(only)) {
                 cases += playThrownScenes(official, out, only);
                 for (String name : List.of("thrown_throw_splash", "thrown_throw_splash_moving",
                         "thrown_throw_lingering", "thrown_throw_lingering_creative", "thrown_throw_bottle",
@@ -888,41 +888,41 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("firework")) {
+            if (only == null || only.startsWith("firework") || "firework".startsWith(only)) {
                 cases += playFirework(official, out, only);
                 if (only == null || "firework_save".startsWith(only)) {
                     cases += playFireworkSave(official, out);
                 }
                 cases += playFireworkElytra(official, out, only);
             }
-            if (only == null || only.startsWith("bullet_contact")) {
+            if (only == null || only.startsWith("bullet_contact") || "bullet_contact".startsWith(only)) {
                 cases += playBulletContacts(official, out, only);
             }
-            if (only == null || only.startsWith("projectile_contact")) {
+            if (only == null || only.startsWith("projectile_contact") || "projectile_contact".startsWith(only)) {
                 cases += playProjectileContact(official, out, only);
             }
-            if (only == null || only.startsWith("melee_deflect")) {
+            if (only == null || only.startsWith("melee_deflect") || "melee_deflect".startsWith(only)) {
                 cases += playMeleeDeflects(official, out, only);
             }
-            if (only == null || only.startsWith("arrow_deflect")) {
+            if (only == null || only.startsWith("arrow_deflect") || "arrow_deflect".startsWith(only)) {
                 cases += playArrowDeflect(official, out, only);
             }
-            if (only == null || only.startsWith("ominous_item_spawner")) {
+            if (only == null || only.startsWith("ominous_item_spawner") || "ominous_item_spawner".startsWith(only)) {
                 cases += playOminousItemSpawner(official, out, only);
             }
-            if (only == null || only.startsWith("hanging")) {
+            if (only == null || only.startsWith("hanging") || "hanging".startsWith(only)) {
                 cases += playHanging(official, out, only);
             }
-            if (only == null || only.startsWith("trial_spawner")) {
+            if (only == null || only.startsWith("trial_spawner") || "trial_spawner".startsWith(only)) {
                 cases += playTrialSpawner(official, out, only);
             }
-            if (only == null || only.startsWith("vault")) {
+            if (only == null || only.startsWith("vault") || "vault".startsWith(only)) {
                 cases += playVault(official, out, only);
             }
-            if (only == null || only.startsWith("fishing")) {
+            if (only == null || only.startsWith("fishing") || "fishing".startsWith(only)) {
                 cases += playFishing(official, out, only);
             }
-            if (only == null || only.startsWith("ender_eye")) {
+            if (only == null || only.startsWith("ender_eye") || "ender_eye".startsWith(only)) {
                 cases += playEnderEye(official, out, only);
             }
             if ("skeleton_spawn".equals(only)
@@ -949,7 +949,7 @@ public final class MobOracle {
             if (only == null || only.startsWith("cat_spawner") || only.startsWith("village_siege")) {
                 cases += playVillageSpawners(official, out, only);
             }
-            if (only == null || only.startsWith("raid_")) {
+            if (only == null || only.startsWith("raid_") || "raid_".startsWith(only)) {
                 cases += playRaidScenes(official, out, only);
             }
             if (only == null || "structure_spawn".equals(only)) {
@@ -964,14 +964,14 @@ public final class MobOracle {
                     cases += playLightningCandidates(official, out);
                 }
             }
-            if (only == null || only.startsWith("trap_gear")) {
+            if (only == null || only.startsWith("trap_gear") || "trap_gear".startsWith(only)) {
                 cases += playTrapGear(official, out);
             }
             if (only == null || only.startsWith("thunder_target") || only.startsWith("thunder_hit")
                     || "thunder_entity".startsWith(only) || only.startsWith("thunder_entity")) {
                 cases += playThunder(official, out, only);
             }
-            if (only == null || only.startsWith("undead_horse")) {
+            if (only == null || only.startsWith("undead_horse") || "undead_horse".startsWith(only)) {
                 cases += playUndeadHorse(official, out, only);
             }
             if (only == null || "husk_jockey".startsWith(only)) {
@@ -1024,7 +1024,7 @@ public final class MobOracle {
                 playCreaking(official, out, name);
                 cases++;
             }
-            if (only == null || only.startsWith("sculk_sensor")) {
+            if (only == null || only.startsWith("sculk_sensor") || "sculk_sensor".startsWith(only)) {
                 for (String name : List.of(
                         "sculk_sensor_step",
                         "sculk_sensor_wool",
@@ -1036,11 +1036,11 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("sculk_sensor_order")) {
+            if (only == null || only.startsWith("sculk_sensor_order") || "sculk_sensor_order".startsWith(only)) {
                 playSculkSensorOrder(official, out);
                 cases++;
             }
-            if (only == null || only.startsWith("sculk_shrieker")) {
+            if (only == null || only.startsWith("sculk_shrieker") || "sculk_shrieker".startsWith(only)) {
                 for (String name : List.of("sculk_shrieker_warn", "sculk_shrieker_cooldown",
                         "sculk_shrieker_decay")) {
                     if (only != null && !name.startsWith(only)) continue;
@@ -1048,55 +1048,55 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("sculk_catalyst")) {
+            if (only == null || only.startsWith("sculk_catalyst") || "sculk_catalyst".startsWith(only)) {
                 cases += playSculkCatalyst(official, out);
             }
-            if (only == null || only.startsWith("sculk_catalyst")) {
+            if (only == null || only.startsWith("sculk_catalyst") || "sculk_catalyst".startsWith(only)) {
                 cases += playSculkCatalystSave(official, out);
             }
-            if (only == null || only.startsWith("warden")) {
+            if (only == null || only.startsWith("warden") || "warden".startsWith(only)) {
                 cases += playWarden(official, out, only);
             }
-            if (only == null || only.startsWith("warden")) {
+            if (only == null || only.startsWith("warden") || "warden".startsWith(only)) {
                 cases += playWardenSummon(official, out);
             }
-            if (only == null || only.startsWith("warden")) {
+            if (only == null || only.startsWith("warden") || "warden".startsWith(only)) {
                 cases += playWardenSave(official, out);
             }
-            if (only == null || only.startsWith("wither")) {
+            if (only == null || only.startsWith("wither") || "wither".startsWith(only)) {
                 cases += playWitherSave(official, out);
             }
-            if (only == null || only.startsWith("wither_invul")) {
+            if (only == null || only.startsWith("wither_invul") || "wither_invul".startsWith(only)) {
                 cases += playWitherInvul(official, out, only);
             }
-            if (only == null || only.startsWith("wither_explode")) {
+            if (only == null || only.startsWith("wither_explode") || "wither_explode".startsWith(only)) {
                 cases += playWitherExplode(official, out, only);
             }
-            if (only == null || only.startsWith("wither_skull")) {
+            if (only == null || only.startsWith("wither_skull") || "wither_skull".startsWith(only)) {
                 cases += playWitherSkull(official, out, only);
             }
-            if (only == null || only.startsWith("wither_arrow")) {
+            if (only == null || only.startsWith("wither_arrow") || "wither_arrow".startsWith(only)) {
                 cases += playWitherArrow(official, out, only);
             }
-            if (only == null || only.startsWith("wither_destroy")) {
+            if (only == null || only.startsWith("wither_destroy") || "wither_destroy".startsWith(only)) {
                 cases += playWitherDestroy(official, out, only);
             }
-            if (only == null || only.startsWith("breeze")) {
+            if (only == null || only.startsWith("breeze") || "breeze".startsWith(only)) {
                 cases += playBreeze(official, out, only);
             }
-            if (only == null || only.startsWith("nether_")) {
+            if (only == null || only.startsWith("nether_") || "nether_".startsWith(only)) {
                 cases += playNetherMobs(official, out, only);
             }
-            if (only == null || only.startsWith("shulker_")) {
+            if (only == null || only.startsWith("shulker_") || "shulker_".startsWith(only)) {
                 cases += playShulkerScenes(official, out, only);
             }
-            if (only == null || only.startsWith("allay")) {
+            if (only == null || only.startsWith("allay") || "allay".startsWith(only)) {
                 cases += playAllay(official, out, only);
             }
-            if (only == null || only.startsWith("allay_save")) {
+            if (only == null || only.startsWith("allay_save") || "allay_save".startsWith(only)) {
                 cases += playAllaySave(official, out);
             }
-            if (only == null || only.startsWith("armor_stand")) {
+            if (only == null || only.startsWith("armor_stand") || "armor_stand".startsWith(only)) {
                 cases += playArmorStand(official, out, only);
             }
             if (only == null || only.startsWith("spellcaster_save")
@@ -44927,13 +44927,13 @@ public final class MobOracle {
     /** 雷击落点（多活物的实体分区顺序）与 `thunderHit` 的逐刻对拍。 */
     private static int playThunder(Official official, Writer out, String only) throws Exception {
         int cases = 0;
-        if (only == null || only.startsWith("thunder_target")) {
+        if (only == null || only.startsWith("thunder_target") || "thunder_target".startsWith(only)) {
             for (String name : List.of("thunder_target_sections", "thunder_target_straddling",
                     "thunder_target_dying", "thunder_target_player_edge", "thunder_target_spectator")) {
                 if (only == null || name.startsWith(only)) cases += playThunderTarget(official, out, name);
             }
         }
-        if (only == null || only.startsWith("thunder_hit")) {
+        if (only == null || only.startsWith("thunder_hit") || "thunder_hit".startsWith(only)) {
             cases += playThunderHit(official, out, only);
         }
         if (only == null || "thunder_entity".startsWith(only) || only.startsWith("thunder_entity")) {
