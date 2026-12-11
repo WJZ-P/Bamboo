@@ -2322,7 +2322,7 @@ impl Level for RegionLevel<'_> {
                     // 砸死生物的下落方块不是活体。
                     // A falling block that killed the mob is not living.
                     view.is_living = source.causing_living;
-                    if let Some(variant) = source.attacker_frog_variant {
+                    if let Some(variant) = source.attacker_frog_variant() {
                         view.components.insert(
                             "minecraft:frog/variant".to_owned(),
                             serde_json::Value::String(

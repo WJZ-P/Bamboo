@@ -2338,7 +2338,7 @@ impl Level for MobLevel {
             // 和游戏层一样，青蛙攻击者带上 `frog/variant` 组件（岩浆怪的蛙明灯按它选）。
             // Like the game layer, a frog attacker carries its `frog/variant` component
             // (the magma cube's froglight depends on it).
-            if let Some(variant) = source.attacker_frog_variant {
+            if let Some(variant) = source.attacker_frog_variant() {
                 view.components.insert(
                     "minecraft:frog/variant".to_owned(),
                     serde_json::Value::String(

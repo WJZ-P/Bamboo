@@ -923,7 +923,7 @@ fn eat_entity(cx: &mut Cx) {
     source.attacker_uuid = Some(cx.me.uuid);
     source.position = Some(cx.me.position);
     source.attacker_type = Some(MobType::Frog.entity_type());
-    source.attacker_frog_variant = Some(cx.mob.frog.variant);
+    source.set_attacker_frog_variant(cx.mob.frog.variant);
     // `Mob.doHurtTarget` 打中之后跑 `doPostAttackEffects`（被吃的一方的荆棘反打青蛙）。
     // `Mob.doHurtTarget` runs `doPostAttackEffects` after a landed hit (the prey's Thorns
     // hits the frog back).
@@ -1480,6 +1480,26 @@ mod tests {
             false
         });
         assert_eq!(count, 125);
+    }
+
+    /// 伤害源里的攻击者青蛙品种按 ID 往返，0 号品种也在；装不进两个字节的 ID 当作没有。
+    ///
+    /// The attacking frog variant in a damage source round-trips by id, variant 0 included; an id
+    /// that does not fit two bytes counts as absent.
+    #[test]
+    fn attacker_frog_variants_round_trip_through_the_damage_source() {
+        let mut source = crate::entity::mob::DamageSource::environment(
+            crate::entity::mob::DamageKind::MobAttack,
+        );
+        assert_eq!(source.attacker_frog_variant(), None);
+        for id in [0, 2, 65534] {
+            source.set_attacker_frog_variant(id);
+            assert_eq!(source.attacker_frog_variant(), Some(id));
+        }
+        for id in [-1, 65535, i32::MAX] {
+            source.set_attacker_frog_variant(id);
+            assert_eq!(source.attacker_frog_variant(), None);
+        }
     }
 
     #[test]

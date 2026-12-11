@@ -3364,7 +3364,12 @@ pub struct DamageSource {
     /// The frog variant when the attacker is a frog: like [`Self::attacker_type`], a ticking
     /// frog is absent from the entity table, so the magma-cube loot table's `source_entity`
     /// component condition (`frog/variant` picks the froglight) relies on it.
-    pub attacker_frog_variant: Option<i32>,
+    ///
+    /// 存的是品种 ID 加一，占两个字节，伤害源不变大（大脑记忆内联它）；读写走
+    /// [`Self::attacker_frog_variant`] / [`Self::set_attacker_frog_variant`]。
+    /// Holds the variant id plus one in two bytes so the damage source does not grow (brain
+    /// memories inline it); use [`Self::attacker_frog_variant`] / [`Self::set_attacker_frog_variant`].
+    pub attacker_frog_variant_plus_one: Option<std::num::NonZeroU16>,
     /// 来源是闪电苦力怕的爆炸（`DamageSources.explosion(creeper, creeper)` 且
     /// `isPowered()`）：受害者死时先走 `Creeper.killedEntity` 掉头颅。
     ///
@@ -3467,6 +3472,24 @@ impl PostAttack {
 
 impl DamageSource {
     /// 没有攻击者的环境伤害。
+    /// 攻击者青蛙的品种 ID（`frog_variant` 表）。
+    ///
+    /// The attacking frog's variant id (`frog_variant` table).
+    pub fn attacker_frog_variant(&self) -> Option<i32> {
+        self.attacker_frog_variant_plus_one
+            .map(|id| i32::from(id.get()) - 1)
+    }
+
+    /// 记下攻击者青蛙的品种 ID；装不进两个字节的 ID 当作没有。
+    ///
+    /// Record the attacking frog's variant id; an id that does not fit two bytes counts as absent.
+    pub fn set_attacker_frog_variant(&mut self, id: i32) {
+        self.attacker_frog_variant_plus_one = id
+            .checked_add(1)
+            .and_then(|id| u16::try_from(id).ok())
+            .and_then(std::num::NonZeroU16::new);
+    }
+
     pub const fn environment(kind: DamageKind) -> Self {
         Self {
             kind,
@@ -3488,7 +3511,7 @@ impl DamageSource {
             owner_credit: None,
             looting_level: 0,
             attacker_type: None,
-            attacker_frog_variant: None,
+            attacker_frog_variant_plus_one: None,
             charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
@@ -3633,7 +3656,7 @@ impl DamageSource {
             owner_credit: None,
             looting_level: 0,
             attacker_type: None,
-            attacker_frog_variant: None,
+            attacker_frog_variant_plus_one: None,
             charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
