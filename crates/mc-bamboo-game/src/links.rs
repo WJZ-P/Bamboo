@@ -587,6 +587,28 @@ impl Links {
         }
     }
 
+    /// 开发重启：给每个人发转服包后关闭链路，客户端随即连回这个地址。只在关服时、岛全停放
+    /// 着用，信箱和不在场收集都关着。
+    ///
+    /// Dev restart: send everyone a transfer and close the link; the client reconnects to
+    /// that address. Used only at shutdown with every island parked.
+    pub(crate) fn transfer_all(&mut self, host: &str, port: u16) {
+        debug_assert!(!self.posting() && self.absent.is_none());
+        let packet = mc_bamboo_protocol::packet::play::Transfer {
+            host,
+            port: port.into(),
+        };
+        for (id, link) in self.links.iter_mut().filter(|(_, link)| link.open) {
+            if let Err(error) = append_frame(link.buffer.raw_buffer(), &packet) {
+                warn!(%error, player = id.0, "cannot encode the transfer");
+            }
+            let _ = link.flush();
+            if link.open {
+                link.close();
+            }
+        }
+    }
+
     /// 踢掉所有人。
     pub(crate) fn kick_all(&mut self, reason: &Component) {
         let ids: Vec<PlayerId> = self.links.keys().copied().collect();

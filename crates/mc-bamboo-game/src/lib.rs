@@ -65,6 +65,7 @@ pub(crate) mod decor;
 #[cfg(feature = "oracle-samples")]
 #[doc(hidden)]
 pub mod decor_oracle;
+pub mod dev_restart;
 pub mod diagnostics;
 mod dimension_change;
 mod director_host;

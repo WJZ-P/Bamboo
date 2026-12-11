@@ -335,6 +335,7 @@ pub struct Loader {
     trees: Vec<CommandTree>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
+    directory: Option<PathBuf>,
 }
 
 /// 装载被拒的原因。 / Why loading was refused.
@@ -365,6 +366,14 @@ struct Registered {
 }
 
 impl Loader {
+    /// 指定插件所在的 `plugins/` 目录，开发重启的状态目录建在它下面。动态发现自动设置；
+    /// 静态登记的测试要试开发重启时手动设。
+    /// Set the `plugins/` directory holding the dev restart state. Discovery sets it;
+    /// statically registered tests set it to exercise a dev restart.
+    pub fn set_directory(&mut self, plugins: &Path) {
+        self.directory = Some(plugins.to_owned());
+    }
+
     /// 使用同一个登记过程装载一个静态或动态描述符。
     /// Load one static or dynamic descriptor through the same registration path.
     ///
@@ -520,7 +529,7 @@ impl Loader {
             provider: self.provider,
             enabled: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
-            directory: None,
+            directory: self.directory,
             #[cfg(feature = "test-observer")]
             observer: None,
         })
@@ -570,6 +579,7 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
     let copies = fresh.then(|| dev::Copies::new(directory));
     let carried = dev::State::open(directory);
     let mut loader = Loader::default();
+    loader.set_directory(directory);
     let mut entries = Vec::with_capacity(candidates.len() + skipped.len());
     for candidate in candidates {
         let id = &candidate.manifest.id;
@@ -632,12 +642,8 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
             .into_iter()
             .map(|info| report::Entry { info, live: None }),
     );
-    let mut hooks = loader.freeze();
-    if let Some(hooks) = &mut hooks {
-        hooks.directory = Some(directory.to_owned());
-    }
     Discovery {
-        hooks,
+        hooks: loader.freeze(),
         report: Some(Report {
             entries: entries.into_boxed_slice(),
         }),
