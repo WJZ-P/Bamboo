@@ -3048,7 +3048,7 @@ target_goals 三条分派；`spawn.rs::finalize_spawn_in_group` 复用 `Mob.fina
 位置 / 速度 / 朝向 / 随机源 / 血量 / 寿命 / 唤醒倒计时 / 方块表 / 新生成实体 /
 世界随机源全部逐位比较。
 
-**已知限制**：细雪攀爬目标只占注册位；末影螨的 `PORTAL` 粒子是客户端专用；要塞的蠹虫刷怪笼
+**已知限制**：细雪攀爬目标后来已是真目标；末影螨的 `PORTAL` 粒子是客户端专用；要塞的蠹虫刷怪笼
 已由通用 `SpawnerBlockEntity` / `BaseSpawner` 建模（见 README「刷怪笼」一节）。
 
 ### 5.26 铁傀儡、雪傀儡和雪球（`golem` 分支）
