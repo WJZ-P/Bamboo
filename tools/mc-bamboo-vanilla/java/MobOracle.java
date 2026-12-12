@@ -38118,7 +38118,24 @@ public final class MobOracle {
             }
         }
 
+        // 死亡时战斗记录会清空，保留最后一次 recordDamage 的原始参数。
+        // Death clears the entries. Keep the last argument passed to recordDamage.
+        private static final class HitTracker extends net.minecraft.world.damagesource.CombatTracker {
+            float damage;
+
+            HitTracker(LivingEntity target) {
+                super(target);
+            }
+
+            @Override
+            public void recordDamage(net.minecraft.world.damagesource.DamageSource source, float amount) {
+                super.recordDamage(source, amount);
+                damage = amount;
+            }
+        }
+
         private static float combatDamage(LivingEntity target) throws Exception {
+            if (target.getCombatTracker() instanceof HitTracker hits) return hits.damage;
             var entries = (List<?>) get(net.minecraft.world.damagesource.CombatTracker.class,
                     target.getCombatTracker(), "entries");
             return entries.isEmpty() ? 0.0F
@@ -38146,6 +38163,16 @@ public final class MobOracle {
                     Sc sc = mobTarget("bonus_" + enchantment + "_" + kind, kind, 35);
                     Item weapon = enchantment.equals("impaling") ? Items.TRIDENT : Items.DIAMOND_SWORD;
                     enchant(give(sc.players.getFirst(), "main", weapon, 1), enchantment, 2);
+                    sc.attack(20, 0, 0);
+                    all.add(sc);
+                }
+            }
+            for (String kind : new String[] {"cow", "pig"}) {
+                for (int level : new int[] {0, 3}) {
+                    Sc sc = mobTarget("looting_" + kind + "_" + level, kind, 27);
+                    sc.entities.getFirst().addProperty("health", 4.0F);
+                    JsonObject sword = give(sc.players.getFirst(), "main", Items.DIAMOND_SWORD, 1);
+                    if (level > 0) enchant(sword, "looting", level);
                     sc.attack(20, 0, 0);
                     all.add(sc);
                 }
@@ -39099,6 +39126,9 @@ public final class MobOracle {
                 JsonObject spec = scene.entities.get(i);
                 Entity entity = entity(official, world, spec);
                 entity.setId(FIRST_ID + i);
+                if (scene.mobHits && entity instanceof Mob mob) {
+                    put(LivingEntity.class, mob, "combatTracker", new HitTracker(mob));
+                }
                 setRandom(entity, spec.has("seed") ? spec.get("seed").getAsLong() : ENTITY_RANDOM_SEED + 100 + i);
                 world.tracked.add(entity);
                 entities.add(entity);
@@ -39116,6 +39146,7 @@ public final class MobOracle {
             RandomSource shotSeeds = RandomSource.create(ENTITY_RANDOM_SEED);
             PlayerTrackers trackers = scene.freezeTrace || scene.meleeTrace ? new PlayerTrackers(world, players, connections) : null;
             JsonArray mobHits = new JsonArray();
+            JsonArray mobDrops = new JsonArray();
             JsonArray meleeStates = new JsonArray();
             JsonArray motionPackets = new JsonArray();
             if (scene.meleeTrace) {
@@ -39532,6 +39563,14 @@ public final class MobOracle {
                         throw new IllegalStateException(scene.name + " attack missed");
                     }
                     mobHits.add(hits);
+                    JsonArray drops = new JsonArray();
+                    for (Entity entity : world.tracked) {
+                        if (entity instanceof net.minecraft.world.entity.item.ItemEntity item && !item.isRemoved()) {
+                            ItemStack stack = item.getItem();
+                            drops.add(spawnInts(BuiltInRegistries.ITEM.getId(stack.getItem()), stack.getCount()));
+                        }
+                    }
+                    mobDrops.add(drops);
                 }
                 if (scene.meleeTrace) {
                     JsonArray states = new JsonArray();
@@ -39699,6 +39738,7 @@ public final class MobOracle {
             if (scene.mobHits) {
                 row.addProperty("traceMobHits", true);
                 row.add("mobHits", mobHits);
+                row.add("mobDrops", mobDrops);
             }
             if (scene.meleeTrace) {
                 row.addProperty("meleeTrace", true);
