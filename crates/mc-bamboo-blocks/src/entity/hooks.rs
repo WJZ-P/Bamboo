@@ -133,6 +133,8 @@ pub enum EntityEvent<'a> {
     Pickup(EntityUid, &'a mc_bamboo_protocol::item::ItemStack),
     /// 实体自己传送之前：落点 / Before an entity teleports itself: the landing.
     Teleport(Vec3),
+    /// 牵引关系失效 / Leash invalidated.
+    Unleash(Option<EntityUid>, UnleashReason),
     /// 实体着火之前的原因、来源和刻数 / Cause, source and duration before ignition.
     Combust(CombustCause, Option<EntityUid>, i32),
     /// 浮漂刻里的钓鱼状态 / Fishing transition during the bobber tick.
@@ -271,6 +273,19 @@ pub const ITEM_MERGE: u32 = 1 << 14;
 pub const FISH: u32 = 1 << 15;
 /// 致命伤害后复生 / Resurrection after lethal damage.
 pub const RESURRECT: u32 = 1 << 16;
+/// 断绳 / Natural leash break.
+pub const UNLEASH: u32 = 1 << 17;
+/// 实体刻的断绳原因 / Cause of a leash break during a tick.
+#[derive(Clone, Copy)]
+pub enum UnleashReason {
+    /// 距离超限 / Beyond snap distance.
+    Distance,
+    /// 一端不可交互 / Either end is unavailable.
+    Invalid,
+    /// 牵引者恢复超时 / Holder restoration timed out.
+    Timeout,
+}
+
 pub(crate) const DAMAGE_EVENTS: u32 = HURT | DEATH | TARGET | RESURRECT | COMBUST;
 
 /// 非玩家实体在自己的刻里要着火之前问（Paper 的 `EntityCombustEvent` 一族），返回真表示
@@ -562,6 +577,7 @@ pub(crate) mod testing {
                 EntityEvent::ExplosionPrime(..) => "explosion_prime",
                 EntityEvent::Pickup(..) => "pickup",
                 EntityEvent::Teleport(_) => "teleport",
+                EntityEvent::Unleash(..) => "unleash",
                 EntityEvent::Combust(cause, source, ticks) => {
                     self.ignitions
                         .lock()

@@ -3373,6 +3373,25 @@ macro_rules! records {
                 /// 维度 / Dimension.
                 dimension: Handle,
             });
+        number!(/// 实体刻中牵引关系即将失效，只读 / Read only before a leash breaks during a tick.
+            ENTITY_UNLEASH: u16 = 143);
+        record!(/// 实体刻中牵引关系即将失效，只读 / Read only before a leash breaks during a tick.
+            EntityUnleash {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 被牵引实体 / Leashed entity.
+                subject: EntitySubject,
+                /// 旧牵引者，未解析时为零 / Former holder or zero if unresolved.
+                holder: Handle,
+                /// 断绳原因 / Break reason.
+                reason: u8,
+            });
+        number!(/// 超出拉伸极限 / Beyond snap distance.
+            UNLEASH_DISTANCE: u8 = 0);
+        number!(/// 一端不可交互 / Either end is unavailable.
+            UNLEASH_INVALID: u8 = 1);
+        number!(/// 未能恢复牵引者 / Holder restoration timed out.
+            UNLEASH_TIMEOUT: u8 = 2);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

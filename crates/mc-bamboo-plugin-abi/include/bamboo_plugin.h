@@ -1785,6 +1785,16 @@ typedef struct BambooPlayerUnleashEntity {
     BambooHandle holder;
     BambooHandle dimension;
 } BambooPlayerUnleashEntity;
+#define BAMBOO_ENTITY_UNLEASH ((uint16_t)143)
+typedef struct BambooEntityUnleash {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle holder;
+    uint8_t reason;
+} BambooEntityUnleash;
+#define BAMBOO_UNLEASH_DISTANCE ((uint8_t)0)
+#define BAMBOO_UNLEASH_INVALID ((uint8_t)1)
+#define BAMBOO_UNLEASH_TIMEOUT ((uint8_t)2)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

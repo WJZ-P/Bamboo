@@ -236,3 +236,4 @@ record_layout!(PlayerOpenSign; header: EventHeader, player: Handle, dimension: H
 record_layout!(PlayerItemCooldown; header: EventHeader, player: Handle, item: i32, ticks: i32, group: Str);
 record_layout!(PlayerLeashEntity; header: EventHeader, player: Handle, entity: Handle, holder: Handle, dimension: Handle);
 record_layout!(PlayerUnleashEntity; header: EventHeader, player: Handle, entity: Handle, holder: Handle, dimension: Handle);
+record_layout!(EntityUnleash; header: EventHeader, subject: EntitySubject, holder: Handle, reason: u8);

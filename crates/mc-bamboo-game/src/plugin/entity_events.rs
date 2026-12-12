@@ -199,6 +199,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::EXPLOSION_PRIME, hooks::PRIME),
         (abi::ENTITY_PICKUP_ITEM, hooks::PICKUP),
         (abi::ENTITY_TELEPORT, hooks::TELEPORT),
+        (abi::ENTITY_UNLEASH, hooks::UNLEASH),
         (abi::ENTITY_COMBUST, hooks::COMBUST),
         (abi::ITEM_DESPAWN, hooks::ITEM_DESPAWN),
         (abi::ITEM_MERGE, hooks::ITEM_MERGE),
@@ -476,6 +477,20 @@ impl BlockHooks for Bound {
                     item: handle(PlayerId(item)),
                     item_id: stack.item,
                     count: stack.count,
+                },
+            ),
+            EntityEvent::Unleash(holder, reason) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityUnleash {
+                    header: header::<abi::EntityUnleash>(),
+                    subject,
+                    holder: holder.map_or(0, |uid| handle(PlayerId(uid))),
+                    reason: match reason {
+                        hooks::UnleashReason::Invalid => abi::UNLEASH_INVALID,
+                        hooks::UnleashReason::Distance => abi::UNLEASH_DISTANCE,
+                        hooks::UnleashReason::Timeout => abi::UNLEASH_TIMEOUT,
+                    },
                 },
             ),
             EntityEvent::Teleport(to) => hooks.dispatch(

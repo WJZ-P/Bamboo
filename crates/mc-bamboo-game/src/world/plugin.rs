@@ -445,6 +445,9 @@ mod cooldown_tests;
 #[path = "plugin/grant_tests.rs"]
 mod grant_tests;
 #[cfg(test)]
+#[path = "plugin/leash_tests.rs"]
+mod leash_tests;
+#[cfg(test)]
 #[path = "plugin/motion_tests.rs"]
 mod motion_tests;
 #[cfg(test)]

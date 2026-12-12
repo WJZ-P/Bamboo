@@ -117,7 +117,8 @@
 | 140 | `PLAYER_ITEM_COOLDOWN` | `PlayerItemCooldown` | 40 / 8 | `player@8 Handle` `item@16 i32` `ticks@20 i32` `group@24 Str` | 可取消 |
 | 141 | `PLAYER_LEASH_ENTITY` | `PlayerLeashEntity` | 40 / 8 | `player@8 Handle` `entity@16 Handle` `holder@24 Handle` `dimension@32 Handle` | 可取消 |
 | 142 | `PLAYER_UNLEASH_ENTITY` | `PlayerUnleashEntity` | 40 / 8 | `player@8 Handle` `entity@16 Handle` `holder@24 Handle` `dimension@32 Handle` | 可取消 |
+| 143 | `ENTITY_UNLEASH` | `EntityUnleash` | 88 / 8 | `subject@8 EntitySubject` `holder@72 Handle` `reason@80 u8` | 只读 |
 
 ## 监听位
 
-事件编号仍为 `u16`。宿主低 128 位沿用原字段，高 128 位放在两个内联 64 位字中。登记结束后生成，建岛和拆岛时复制。已知编号的未监听检查只读命中的字，不分配、不加锁。动态编号按范围选字，超过 255 返回假。这些位不进入插件 ABI。精确驱动事件集合目前只用低 128 位，新增高区精确事件时需同步扩展该集合。
+事件编号仍为 `u16`。宿主低 128 位沿用原字段，高 128 位放在两个内联 64 位字中。登记结束后生成，建岛和拆岛时复制。已知编号的未监听检查只读命中的字，不分配、不加锁。动态编号按范围选字，超过 255 返回假。这些位不进入插件 ABI。精确驱动掩码分为低区和从 128 起算的高区，登记和测试空监听器均使用这两个常量。

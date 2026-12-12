@@ -81,6 +81,13 @@ const _: () = assert!(abi::EVENT_COUNT <= 256);
 pub struct ExtendedHooks([u64; 2]);
 
 impl ExtendedHooks {
+    /// 高区的监听是否要求精确驱动。 / Whether an extended listener requires precise ticks.
+    #[inline]
+    pub fn requires_precise(&self) -> bool {
+        let mask = abi::PRECISE_EXTENDED_EVENTS;
+        self.0[0] & mask as u64 != 0 || self.0[1] & (mask >> 64) as u64 != 0
+    }
+
     fn insert(&mut self, kind: u16) {
         let index = usize::from(kind) - 128;
         self.0[index / 64] |= 1 << (index % 64);

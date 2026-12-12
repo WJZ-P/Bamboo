@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–142 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
+1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–143 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
 
 | 读写入口 | 作用 |
 | --- | --- |
@@ -23,7 +23,7 @@
 | `event_amount`、`set_event_amount` | 调整燃料、烧制时间、经验、堆肥层数、瞬间挖掘、能否放置、入睡、耐久扣减或经验修补。 |
 | `event_items`、`set_event_items` | 修改方块掉落物、剪毛、合成器、宝库和试炼刷怪笼奖励、收获或钓鱼的物品列表。 |
 
-事件编号仍为 `u16`。宿主保留 0–127 的原监听位，128–255 用两个内联 64 位字。装载结束后生成位表，建岛和拆岛直接复制。常量编号只读取命中的字并测一位，无监听不分配、不加锁。动态编号按范围选字，越界返回假。位表不跨 ABI，1.0 和 1.1 前缀不变。精确实体驱动的事件目前全部在低 128 位，增加高编号精确事件时也要扩展该集合。
+事件编号仍为 `u16`。宿主保留 0–127 的原监听位，128–255 用两个内联 64 位字。装载结束后生成位表，建岛和拆岛直接复制。常量编号只读取命中的字并测一位，无监听不分配、不加锁。动态编号按范围选字，越界返回假。位表不跨 ABI，1.0 和 1.1 前缀不变。精确驱动用两个 128 位常量标记，第二个从编号 128 起算。高区只读取有精确事件的字。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -163,7 +163,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 | 已登记的监听 | 本岛的实体阶段 |
 | --- | --- |
-| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、钓鱼 100、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113、复生 114，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
+| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、钓鱼 100、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113、复生 114、自然断绳 143，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
 | 仅登记其余事件，含玩家攻击 31、手持格 38、消耗 39、拖拽 40、合成 41 | 保留配置的实体并行度 |
 
 齐步模式由主控持岛，混合模式由本岛执行线程持岛。回退时依精确驱动的实体 UID 遍历顺序结算，一次攻击的连带事件在发生时同步分发。即使监听器什么都不做，世界随机源、后续方块随机刻和存档也随精确配置。岛间仍可并行。
@@ -273,6 +273,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 139 | `PlayerOpenSign` |
 | 140 | `PlayerItemCooldown` |
 | 141–142 | `PlayerLeashEntity`、`PlayerUnleashEntity` |
+| 143 | `EntityUnleash` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -391,7 +392,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PlayerOpenSignEvent` | 139 `PlayerOpenSign` |
 | `PlayerItemFrameChangeEvent`、`PlayerFlowerPotManipulateEvent`、`PlayerNameEntityEvent` | 还没有。改物品展示框和花盆可以先用 8 `UseBlock` / 10 `UseEntity` 拦 |
 | `PlayerLeashEntityEvent`、`PlayerUnleashEntityEvent` | 141 `PlayerLeashEntity`、142 `PlayerUnleashEntity` |
-| `EntityUnleashEvent` | 暂缺自然断绳 |
+| `EntityUnleashEvent` | 143 `EntityUnleash` |
 | `PlayerItemCooldownEvent` | 140 `PlayerItemCooldown` |
 | `PlayerRiptideEvent`、`PlayerElytraBoostEvent`、`PlayerStopUsingItemEvent`、`PlayerReadyArrowEvent`、`PlayerArmorChangeEvent`、`PlayerChangedMainHandEvent`、`PlayerVelocityEvent`、`PlayerSetSpawnEvent` | 还没有。烟花助推是 27 `EntitySpawn`（`SPAWN_PROJECTILE`） |
 | `PlayerStatisticIncrementEvent` | 不接：走路、游泳这类统计每刻都在加，是热路径 |
@@ -463,6 +464,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 140 `PlayerItemCooldown` 覆盖使用组件、吹角、破盾启动或替换的计时，含物品编号、刻数和最终生效的组键。取消只保留旧计时，原本发送冷却包的入口改发剩余时间，没有旧计时则为零。消耗、投掷、停止格挡等照常。每刻倒数和到期不触发。玩家视图只读，无需切换实体驱动。
 
 141 `PlayerLeashEntity` 在玩家用绳、转拴到其他实体、栅栏或取回绳子前触发，`holder` 为新牵引者。替换旧绳只问 141。142 `PlayerUnleashEntity` 在玩家直接解开或剪断前触发，`holder` 为旧牵引者。两者按每根绳子独立决定，取消保留旧关系，不消耗也不掉落该绳。全部拒绝时不反向转移或继续空手解绳。监听使用方块回调，停用红石求值缓存，无需切换实体驱动。
+
+143 `EntityUnleash` 只读，限实体刻中距离过远（`UNLEASH_DISTANCE`）、任一端不可交互（`UNLEASH_INVALID`）、加载后找不到原实体超过 100 刻（`UNLEASH_TIMEOUT`，牵引者为零）。不包括玩家操作、烟花或发射器剪绳。登记后整岛实体阶段使用精确驱动，岛内失去实体并行。
 
 137 `AdvancementCriterion` 在自然触发和命令授予尚未取得的判据前触发。取消只阻止这一条，保留后续触发机会，不计入命令成功数。138 `AdvancementDone` 是完成后、发奖励和公告前的只读通知，撤销后重新完成会再通知。没有判据的自动奖励只经过 138。进度键和判据名仅在回调中借用，玩家视图只读，无需切换实体驱动。
 

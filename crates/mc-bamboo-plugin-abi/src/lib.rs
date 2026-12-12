@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = PLAYER_UNLEASH_ENTITY as usize + 1;
+pub const EVENT_COUNT: usize = ENTITY_UNLEASH as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -162,6 +162,7 @@ pub const fn cancellable(kind: u16) -> bool {
                 | PLAYER_INPUT
                 | PLAYER_KICK
                 | ADVANCEMENT_DONE
+                | ENTITY_UNLEASH
         )
 }
 
@@ -188,3 +189,6 @@ pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_HURT)
     | (1 << ITEM_MERGE)
     | (1 << ENTITY_RESURRECT)
     | (1 << PLAYER_FISH);
+
+/// 高编号事件需要精确驱动的位，从 128 起算。 / Precise entity event bits relative to 128.
+pub const PRECISE_EXTENDED_EVENTS: u128 = 1 << (ENTITY_UNLEASH - 128);

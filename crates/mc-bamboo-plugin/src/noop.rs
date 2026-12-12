@@ -59,7 +59,13 @@ fn register(
 ) -> abi::Status {
     RUN.get_or_init(|| host.run_global.unwrap());
     for kind in abi::PLAYER_JOIN..abi::EVENT_COUNT as u16 {
-        if !precise && kind < 128 && abi::PRECISE_ENTITY_EVENTS & (1 << kind) != 0 {
+        if !precise
+            && if kind < 128 {
+                abi::PRECISE_ENTITY_EVENTS & (1 << kind) != 0
+            } else {
+                abi::PRECISE_EXTENDED_EVENTS & (1 << (kind - 128)) != 0
+            }
+        {
             continue;
         }
         let status = unsafe { host.listen.unwrap()(kind, abi::NORMAL, 0, Some(listener), cookie) };

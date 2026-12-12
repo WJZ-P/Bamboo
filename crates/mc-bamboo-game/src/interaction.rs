@@ -222,6 +222,7 @@ pub(crate) fn run_entity_ticks_with_mode(
     if region.hook_mask
         & mc_bamboo_plugin::HookMask::from(mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS)
         != 0
+        || region.extended_hooks.requires_precise()
     {
         let activations = region
             .entities
