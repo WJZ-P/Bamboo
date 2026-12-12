@@ -519,13 +519,6 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
         };
         std::mem::take(&mut player.motion.pending_inside)
     };
-    if inside && let Some(player) = region.players.get(&id) {
-        let visits = inside_visits(&region.chunks, player, &pending);
-        apply_inside_cells(region, id, visits);
-    }
-    if inside {
-        player_environment::settle_freeze(region, id);
-    }
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -552,6 +545,13 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
         if let Some(step) = step {
             step.send(region, id, end);
         }
+    }
+    if inside && let Some(player) = region.players.get(&id) {
+        let visits = inside_visits(&region.chunks, player, &pending);
+        apply_inside_cells(region, id, visits);
+    }
+    if inside {
+        player_environment::settle_freeze(region, id);
     }
     if check_push && region.players.len() > 1 {
         push_players(region, id, end);
@@ -2230,8 +2230,9 @@ fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>, in_boat: bool
     let splashed = in_water && !prev && player.motion.water_checked;
     if in_water
         && !prev
-        && !in_boat
         && !player.riding.is_passenger()
+        // 气泡柱在移动后单独施加速度。 / Bubble columns apply their own velocity after travel.
+        && !blocks.state(BlockPos::containing(player.position())).is(blocks::BUBBLE_COLUMN)
         && !supported(blocks.chunks, player)
     {
         player.motion.travel_active = true;
