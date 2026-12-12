@@ -64,14 +64,12 @@ pub(crate) const fn skip_shape_check_public() -> bool {
     false
 }
 
-/// 本轮已经逐方块对拍 0 不一致的结构类型；其余起点和引用照官方生成，但放置标
-/// `unsupported` 跳过。`structure::single` 的四个代码生成单件结构和废弃传送门的
-/// `postProcess` 由另一个分支负责，等它合进来再打开。
+/// 放置已经逐方块对拍过的结构类型，26.3 原版的 16 种都在里面；不在表里的类型
+/// 起点和引用照官方生成，放置标 `unsupported` 跳过。
 ///
-/// Structure types whose placement is verified block-for-block this round; other
-/// starts/references are still generated but their placement is skipped as
-/// `unsupported`. The four code-built single-piece structures and ruined portals
-/// belong to another branch and stay off until their `postProcess` lands.
+/// Structure types whose placement is verified block-for-block; all 16 vanilla 26.3
+/// types are listed. Other types still get starts and references, but their placement is
+/// skipped as `unsupported`.
 pub const PLACEABLE_TYPES: &[&str] = &[
     "minecraft:jigsaw",
     "minecraft:mineshaft",
