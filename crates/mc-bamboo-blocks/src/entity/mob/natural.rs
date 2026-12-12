@@ -415,21 +415,30 @@ fn spawn_category_for_position(
             if !is_right_distance_to_player_and_spawn_point(world, chunk, pos, nearest, params) {
                 continue;
             }
-            if current.is_none() {
+            // 首次抽到的候选一定在当前位置的刷怪表里。到位置检查前只抽组大小，
+            // 没有写世界。沿用上一轮候选时则必须在这一步的位置重新查表。
+            // A fresh draw belongs to this position's table. Only the group size
+            // is sampled before validation, with no world changes. Recheck a
+            // carried candidate at the position reached by each subsequent step.
+            let previous = current;
+            let entry = if let Some(entry) = previous {
+                entry
+            } else {
                 let Some(entry) = random_spawn_mob_at(world, category, pos) else {
                     break;
                 };
                 current = Some(entry);
                 max = sample(entry, world.random());
-            }
-            let entry = current.expect("上面刚填过");
+                entry
+            };
             // 保留未实现生物的权重和组大小抽取，但不能为它创建实体。
             // Preserve the weight and group-size draw of unimplemented mobs, but do not create them.
             let Some(kind) = MobType::by_entity_type(entry.entity_type) else {
                 break;
             };
             let facts = (nearest, params.sea_level);
-            if !is_valid_spawn_position_for_type(world, category, entry, kind, pos, facts, state) {
+            if !is_valid_spawn_position_for_type(world, category, previous, kind, pos, facts, state)
+            {
                 continue;
             }
             let Some(mut entity) = create_mob(world, kind) else {
@@ -493,7 +502,7 @@ fn is_right_distance_to_player_and_spawn_point(
 fn is_valid_spawn_position_for_type(
     world: &mut World,
     category: MobCategory,
-    entry: &MobSpawnerDef,
+    previous: Option<&MobSpawnerDef>,
     kind: MobType,
     pos: BlockPos,
     (nearest_player_distance_sqr, sea_level): (f64, i32),
@@ -506,7 +515,9 @@ fn is_valid_spawn_position_for_type(
     if !kind.can_spawn_far_from_player() && nearest_player_distance_sqr > despawn * despawn {
         return false;
     }
-    if !can_spawn_mob_at(world, category, entry, pos) {
+    if let Some(entry) = previous
+        && !can_spawn_mob_at(world, category, entry, pos)
+    {
         return false;
     }
     if !spawn_placement_ok(world, kind, pos) {
@@ -1642,6 +1653,30 @@ mod tests {
 
     fn world_time(_ticks: &mut BlockTicks) -> i64 {
         0
+    }
+
+    #[test]
+    fn a_fresh_draw_needs_one_table_lookup_and_each_later_step_rechecks() {
+        use crate::entity::mob::timing::imp::local_structure_queries;
+        let mut level = TestLevel::new();
+        level.players.push(player(1, Vec3::new(-56.0, 64.0, 8.0)));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut state = SpawnState::create(&world, 289);
+        let before = local_structure_queries();
+        spawn_category_for_position(
+            &mut world,
+            MobCategory::Creature,
+            ChunkPos::new(0, 0),
+            BlockPos::new(8, 64, 8),
+            &mut state,
+            &params(289, false),
+        );
+        // 种子 0 的平原依次抽到 3 头驴、4 头猪、4 头猪，脚下为空，全部尝试都会走完。
+        // Seed 0 on plains draws groups of 3 donkeys, 4 pigs and 4 pigs.
+        // With no supporting ground every group runs to completion.
+        assert_eq!(local_structure_queries() - before, 3 + 4 + 4);
+        assert_eq!(world.random().seed(), 236_126_643_149_694);
     }
 
     #[test]
