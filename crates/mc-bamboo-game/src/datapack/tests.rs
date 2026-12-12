@@ -2165,3 +2165,53 @@ fn pack_timelines_drive_the_environment_attributes() {
         Activity::Work
     );
 }
+
+/// `/time` 的时间标记和时间线跟着包走：改过的 `day` 换了周期、只留包里写的标记，`/time set` 按
+/// `ClockTimeMarker.resolveTimeToMoveTo` 走到下一次出现，`/time query` 按新周期折回。
+///
+/// `/time` markers and timelines follow the packs: the edited `day` changes its period and keeps
+/// only the pack's markers, `/time set` moves forward to the next occurrence after
+/// `ClockTimeMarker.resolveTimeToMoveTo`, and `/time query` wraps with the new period.
+#[test]
+fn time_markers_and_timelines_follow_pack_timelines() {
+    let packs = Packs::new("time-markers");
+    packs.pack("dawn");
+    packs.write(
+        "dawn/data/minecraft/timeline/day.json",
+        r#"{"clock": "minecraft:overworld", "period_ticks": 12000,
+            "time_markers": {"probe:dawn": {"ticks": 500, "show_in_commands": true}}}"#,
+    );
+    packs.write(
+        "dawn/data/probe/timeline/once.json",
+        r#"{"clock":"minecraft:overworld","time_markers":{"probe:start":{"ticks":7}}}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.run("time set probe:dawn");
+    assert_eq!(world.count("commands.time.no_time_marker_found"), 1);
+
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let _binding = world.global.packs.data.bind();
+    world.run("time set 1000");
+    world.run("time set probe:dawn");
+    assert_eq!(world.count("commands.time.set.time_marker"), 1);
+    // 1000 % 12000 = 1000，到 500 要走 12000 - 500 刻。 / 11500 ticks to the next 500.
+    assert_eq!(world.global.clock().total_ticks, 12_500);
+    world.run("time set probe:dawn");
+    assert_eq!(world.count("commands.time.set.already_at_time_marker"), 1);
+    // 包里的 `day` 没写 `noon`，核心标记跟着整条时间线被替换掉。
+    // The pack's `day` has no `noon`; the core markers went with the replaced timeline.
+    world.run("time set minecraft:noon");
+    assert_eq!(world.count("commands.time.no_time_marker_found"), 2);
+    world.run("execute store result score #day x run time query minecraft:day");
+    assert_eq!(world.score("#day"), Some(500));
+    world.run("execute store result score #laps x run time query minecraft:day repetition");
+    assert_eq!(world.score("#laps"), Some(1));
+    // 月相时间线没改，周期还是 192000。 / The moon timeline is unchanged: period 192000.
+    world.run("execute store result score #moon x run time query minecraft:moon");
+    assert_eq!(world.score("#moon"), Some(12_500));
+    world.run("time set probe:start");
+    assert_eq!(world.global.clock().total_ticks, 7);
+    world.run("execute store result score #once x run time query probe:once");
+    assert_eq!(world.score("#once"), Some(7));
+}

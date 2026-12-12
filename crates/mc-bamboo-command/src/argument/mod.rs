@@ -1041,6 +1041,12 @@ fn parse_resource_location(reader: &mut StringReader) -> Result<Value, ParseErro
 /// Whether the registry has this name in the bound world; keyed tables (enchantments,
 /// instruments, dialogs, ...) read the world's table, entries packs added included.
 fn registry_has(registry: &str, name: &str) -> bool {
+    if registry == "minecraft:timeline"
+        && let Some(world) = mc_bamboo_data::timeline::active()
+        && let Some(set) = &world.timelines
+    {
+        return set.get(name).is_some();
+    }
     if mc_bamboo_data::keyed::KEYED_TABLES.contains(&registry) {
         return mc_bamboo_data::keyed::id(registry, name).is_some();
     }
@@ -1051,6 +1057,15 @@ fn registry_has(registry: &str, name: &str) -> bool {
 ///
 /// Every name of the registry in the bound world; keyed tables as in [`registry_has`].
 fn for_each_registry_entry(registry: &str, mut visit: impl FnMut(&str)) {
+    if registry == "minecraft:timeline"
+        && let Some(world) = mc_bamboo_data::timeline::active()
+        && let Some(set) = &world.timelines
+    {
+        for timeline in &set.timelines {
+            visit(&timeline.key);
+        }
+        return;
+    }
     if mc_bamboo_data::keyed::KEYED_TABLES.contains(&registry) {
         for id in 0..mc_bamboo_data::keyed::count(registry) {
             if let Some(entry) = mc_bamboo_data::keyed::key(registry, id as i32) {

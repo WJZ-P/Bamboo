@@ -1,15 +1,15 @@
 //! `/time`。语法和反馈跟官方 `TimeCommand` 一致。
 //!
-//! 时间标记和时间线是 `Timelines.bootstrap` 里写死的那几条，生成器没有导出。
+//! 时间标记和时间线缺省是核心包里的那几条；包改了时间线时按本世界冻结下来的时间线表找。
 //!
 //! `/time`. The grammar and feedback match official `TimeCommand`.
 //!
-//! The time markers and timelines are the ones hardcoded in `Timelines.bootstrap`. The
-//! generator does not export them.
+//! The time markers and timelines default to the core pack's; when packs changed timelines they
+//! come from this world's frozen timeline table.
 
 use mc_bamboo_command::{ParsedCommand, Value, argument::suggest_identifier};
 use mc_bamboo_core::DimId;
-use mc_bamboo_data::{dimension::DimensionFacts, registries::world_clock};
+use mc_bamboo_data::{dimension::DimensionFacts, registries::world_clock, timeline::TimelineSet};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::CommandWorld;
@@ -102,21 +102,94 @@ const TIMELINES: &[Timeline] = &[
 
 pub(crate) const SUGGESTION: &str = ASK_SERVER;
 
+struct MarkerInfo<'a> {
+    name: &'a str,
+    clock: &'a str,
+    ticks: i64,
+    period: Option<i64>,
+    show: bool,
+}
+
+struct TimelineInfo<'a> {
+    name: &'a str,
+    clock: &'a str,
+    period: Option<i64>,
+}
+
+fn markers(set: Option<&TimelineSet>) -> impl Iterator<Item = MarkerInfo<'_>> {
+    let core = if set.is_none() { MARKERS } else { &[] };
+    core.iter()
+        .map(|marker| MarkerInfo {
+            name: marker.name,
+            clock: OVERWORLD,
+            ticks: marker.ticks,
+            period: Some(DAY_PERIOD),
+            show: marker.show,
+        })
+        .chain(
+            set.into_iter()
+                .flat_map(|set| &set.timelines)
+                .flat_map(|timeline| {
+                    timeline.markers.iter().map(|marker| MarkerInfo {
+                        name: &marker.key,
+                        clock: &timeline.clock,
+                        ticks: i64::from(marker.ticks),
+                        period: timeline.period.map(i64::from),
+                        show: marker.show_in_commands,
+                    })
+                }),
+        )
+}
+
+fn timelines(set: Option<&TimelineSet>) -> impl Iterator<Item = TimelineInfo<'_>> {
+    let core = if set.is_none() { TIMELINES } else { &[] };
+    core.iter()
+        .map(|timeline| TimelineInfo {
+            name: timeline.name,
+            clock: OVERWORLD,
+            period: timeline.period,
+        })
+        .chain(
+            set.into_iter()
+                .flat_map(|set| &set.timelines)
+                .map(|timeline| TimelineInfo {
+                    name: &timeline.key,
+                    clock: &timeline.clock,
+                    period: timeline.period.map(i64::from),
+                }),
+        )
+}
+
+/// 命令执行时用本世界这一代数据。 / Commands read this world's current generation.
+fn world_set(global: &Global) -> Option<&TimelineSet> {
+    global
+        .packs
+        .data
+        .bound
+        .registries
+        .as_ref()
+        .and_then(|registries| registries.timelines.as_deref())
+}
+
 pub(crate) fn suggest_markers(arguments: &[(String, Value)], lower: &str, out: &mut Vec<String>) {
-    if clock_name(arguments) != OVERWORLD {
-        return;
-    }
-    for marker in MARKERS.iter().filter(|marker| marker.show) {
-        suggest_identifier(marker.name, lower, out);
+    let clock = clock_name(arguments);
+    let active = mc_bamboo_data::timeline::active();
+    let set = active.as_ref().and_then(|world| world.timelines.as_deref());
+    for marker in markers(set) {
+        if marker.show && marker.clock == clock {
+            suggest_identifier(marker.name, lower, out);
+        }
     }
 }
 
 pub(crate) fn suggest_timelines(arguments: &[(String, Value)], lower: &str, out: &mut Vec<String>) {
-    if clock_name(arguments) != OVERWORLD {
-        return;
-    }
-    for timeline in TIMELINES {
-        suggest_identifier(timeline.name, lower, out);
+    let clock = clock_name(arguments);
+    let active = mc_bamboo_data::timeline::active();
+    let set = active.as_ref().and_then(|world| world.timelines.as_deref());
+    for timeline in timelines(set) {
+        if timeline.clock == clock {
+            suggest_identifier(timeline.name, lower, out);
+        }
     }
 }
 
@@ -205,8 +278,9 @@ pub(crate) fn set_marker(
 ) -> Result<(), CommandFail> {
     let name = clock_for(&parsed.arguments, region.current())?;
     let marker_name = required_text(parsed, "timemarker")?;
-    let marker = MARKERS.iter().find(|marker| marker.name == marker_name);
-    let Some(marker) = marker.filter(|_| name == OVERWORLD) else {
+    let marker = markers(world_set(global))
+        .find(|marker| marker.name == marker_name && marker.clock == name);
+    let Some((ticks, period)) = marker.map(|marker| (marker.ticks, marker.period)) else {
         return Err(fail_with(
             "commands.time.no_time_marker_found",
             [marker_name.into(), name.into()],
@@ -214,14 +288,14 @@ pub(crate) fn set_marker(
     };
     let (previous, total) = {
         let clock = clock_mut(global, name)?;
-        if occurs_at(clock.total_ticks, marker.ticks) {
+        if occurs_at(clock.total_ticks, ticks, period) {
             return Err(fail_with(
                 "commands.time.set.already_at_time_marker",
                 [name.into(), marker_name.into()],
             ));
         }
         let previous = clock.total_ticks;
-        clock.set_total_ticks(resolve_marker(previous, marker.ticks));
+        clock.set_total_ticks(resolve_marker(previous, ticks, period));
         (previous, clock.total_ticks)
     };
     notify_jump(global, name, previous, total);
@@ -342,7 +416,7 @@ pub(crate) fn query_timeline(
 ) -> Result<(), CommandFail> {
     let (timeline, total) = timeline_total(global, parsed, region.current())?;
     let current = match timeline.period {
-        Some(period) => total.rem_euclid(period),
+        Some(period) => total % period,
         None => total,
     };
     feedback::success(
@@ -381,22 +455,21 @@ pub(crate) fn query_repetition(
         ),
         false,
     );
-    feedback::set_result(count);
+    feedback::set_result(wrap_time(i64::from(count)));
     Ok(())
 }
 
-fn timeline_total(
-    global: &Global,
+fn timeline_total<'a>(
+    global: &'a Global,
     parsed: &ParsedCommand,
     dim: DimId,
-) -> Result<(&'static Timeline, i64), CommandFail> {
+) -> Result<(TimelineInfo<'a>, i64), CommandFail> {
     let name = clock_for(&parsed.arguments, dim)?;
     let timeline_name = required_text(parsed, "timeline")?;
-    let timeline = TIMELINES
-        .iter()
+    let timeline = timelines(world_set(global))
         .find(|timeline| timeline.name == timeline_name)
         .ok_or_else(|| fail("command.failed"))?;
-    if name != OVERWORLD {
+    if name != timeline.clock {
         return Err(fail_with(
             "commands.time.wrong_timeline_for_clock",
             [timeline.name.into(), name.into()],
@@ -524,9 +597,6 @@ fn required_text<'a>(parsed: &'a ParsedCommand, name: &str) -> Result<&'a str, C
         .ok_or_else(|| fail("command.failed"))
 }
 
-/// 官方 `ClockTimeMarker.occursAt`，这些标记都有 24000 的周期。
-///
-/// Official `ClockTimeMarker.occursAt`. These markers all have a period of 24000.
 /// 官方 `TimeCommand.wrapTime`：`Math.toIntExact(ticks % Integer.MAX_VALUE)`（余数随被除数的符号）。
 ///
 /// Official `TimeCommand.wrapTime`: `Math.toIntExact(ticks % Integer.MAX_VALUE)` (the
@@ -535,20 +605,32 @@ fn wrap_time(ticks: i64) -> i32 {
     (ticks % i64::from(i32::MAX)) as i32
 }
 
-fn occurs_at(total: i64, ticks: i64) -> bool {
-    ticks == total.rem_euclid(DAY_PERIOD)
+/// 官方 `ClockTimeMarker.occursAt`：没有周期时比总刻数，有周期时比周期内的刻。
+///
+/// Official `ClockTimeMarker.occursAt`: the total ticks without a period, the ticks within the
+/// period otherwise.
+fn occurs_at(total: i64, ticks: i64, period: Option<i64>) -> bool {
+    match period {
+        Some(period) => ticks == total % period,
+        None => ticks == total,
+    }
 }
 
-/// 官方 `ClockTimeMarker.resolveTimeToMoveTo`。
+/// 官方 `ClockTimeMarker.resolveTimeToMoveTo`：没有周期时直接跳到标记的刻；有周期时往前走到
+/// 下一次出现（`durationToNext`）。
 ///
-/// Official `ClockTimeMarker.resolveTimeToMoveTo`.
-fn resolve_marker(total: i64, ticks: i64) -> i64 {
-    let from = total.rem_euclid(DAY_PERIOD);
+/// Official `ClockTimeMarker.resolveTimeToMoveTo`: straight to the marker's ticks without a
+/// period, else forward to its next occurrence (`durationToNext`).
+fn resolve_marker(total: i64, ticks: i64, period: Option<i64>) -> i64 {
+    let Some(period) = period else {
+        return ticks;
+    };
+    let from = total % period;
     let duration = ticks - from;
     let step = if duration > 0 {
         duration
     } else {
-        DAY_PERIOD + duration
+        period + duration
     };
-    total + step
+    total.wrapping_add(step)
 }
