@@ -64,6 +64,12 @@ pub fn checked_component(tag: &Tag) -> Option<crate::text::Component> {
     Some(crate::text::Component::from_tag(rewritten))
 }
 
+/// 校验命令里的组件，失败时附上组件参数要求的错误详情。
+/// Validate a command component and retain the argument diagnostic on failure.
+pub fn command_component(tag: &Tag) -> Result<Tag, String> {
+    super::text_wire::canonical(tag, 0).map_err(|error| super::text_wire::diagnostic(tag, error, 0))
+}
+
 /// 标签过得了官方 `Style.Serializer.CODEC` 时，返回按 `Codec` 重写过的样式；空样式是空复合标签。
 ///
 /// The style rewritten by official `Style.Serializer.CODEC` when the tag is accepted. An empty

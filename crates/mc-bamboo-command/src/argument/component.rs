@@ -9,7 +9,7 @@
 //! validation; all commands share the resulting tag.
 
 use mc_bamboo_nbt::{Tag, parse_snbt_prefix};
-use mc_bamboo_protocol::components::text::checked_component;
+use mc_bamboo_protocol::components::text::command_component;
 
 use crate::{ParseError, Value, reader::StringReader};
 
@@ -32,14 +32,10 @@ pub fn parse_component(reader: &mut StringReader) -> Result<Value, ParseError> {
             ));
         }
     };
-    let Some(checked) = checked_component(&tag) else {
-        return Err(ParseError::text(
-            "argument.component.invalid",
-            "invalid component",
-        ));
-    };
+    let checked = command_component(&tag)
+        .map_err(|detail| ParseError::text("argument.component.invalid", detail))?;
     reader.set_cursor(start + used);
-    Ok(Value::Component(checked.tag().clone()))
+    Ok(Value::Component(checked))
 }
 
 /// 从已经校验过的标签构造组件，供命令执行时用。

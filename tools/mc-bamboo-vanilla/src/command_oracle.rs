@@ -14,6 +14,22 @@ use mc_bamboo_command::{StringReader, Value, argument::entity::parse_entity, per
 use serde_json::Value as Json;
 
 const ARGUMENT_CASES: &[&str] = &[
+    "tellraw @s {}",
+    "tellraw @s 42",
+    "tellraw @s []",
+    "tellraw @s {text:42}",
+    "tellraw @s {text:\"x\",color:\"zzz\"}",
+    "tellraw @s {text:\"x\",extra:[]}",
+    "tellraw @s {type:\"foo\"}",
+    "tellraw @s {text:\"\",extra:[{}]}",
+    "tellraw @s {type:text}",
+    "tellraw @s {type:text,text:1}",
+    "tellraw @s {text:ok,color:1}",
+    "tellraw @s {text:ok,extra:1}",
+    "tellraw @s {text:ok,bold:bad}",
+    "tellraw @s [1]",
+    "tellraw @s {text:ok,color:'#fffffff'}",
+    "tellraw @s {text:ok,color:'#zzzzzz'}",
     "give @s stick[custom_data={a:1 ",
     "give @s stick[custom_data={a:1",
     "give @s stick[custom_data={a:-11",
