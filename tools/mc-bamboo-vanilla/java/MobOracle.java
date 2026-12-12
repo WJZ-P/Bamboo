@@ -6750,6 +6750,17 @@ public final class MobOracle {
                 split.hurts.add(new double[] {5, 0, 100.0, 0});
                 scenes.add(split);
             }
+            // 每刻杀一只，分裂前结束，分开核对各自的战利品。
+            // One kill per tick, ending before any split so each loot roll is separate.
+            Scene loot = new Scene("slime_loot").ticks(18).difficulty(2).drops();
+            ground(loot, 16);
+            int[] sizes = {2, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+            for (int i = 0; i < sizes.length; i++) {
+                loot.mob(50, -11.5 + 2.0 * i, 64.0, 0.5, 0.0F, 721L + i, sizes[i]);
+                loot.hurts.add(new double[] {2 + i, i, 100.0, 0});
+            }
+            loot.player(0.5, 64.0, 8.5, Items.AIR);
+            scenes.add(loot);
             Scene peaceful = new Scene("slime_peaceful_clear").ticks(3).difficulty(0);
             ground(peaceful, 16);
             peaceful.mob(50, 0.5, 64.0, 0.5, 0.0F, 701L, 2);
@@ -39864,13 +39875,14 @@ public final class MobOracle {
         level.nextId = FIRST_ID;
         java.util.List<ServerPlayer> players = new java.util.ArrayList<>();
         java.util.List<Bytes> zombieSinks = new java.util.ArrayList<>();
-        // 下界生物的场景：玩家的构造不占假世界的实体号，之后生成的掉落物 / 经验球和 Bamboo
+        // 经验球合并场景：玩家的构造不占假世界的实体号，之后生成的掉落物 / 经验球和 Bamboo
         // 一样从「最后一只生物 + 1」起编号。经验球合并看 `(id - nextInt(40)) % 40`，号差一就会
         // 合并得不一样。
-        // Nether-mob scenes: constructing the players does not consume the fake world's
+        // Orb merge scenes: constructing the players does not consume the fake world's
         // entity ids, so later drops and orbs are numbered from "last mob + 1" like Bamboo.
         // Orb merging tests `(id - nextInt(40)) % 40`, so an off-by-one id merges differently.
-        boolean netherIds = scene.name.startsWith("magma_cube_")
+        boolean trackOrbs = scene.name.equals("slime_loot")
+                || scene.name.startsWith("magma_cube_")
                 || scene.name.startsWith("wither_skeleton_")
                 || scene.name.startsWith("zombified_piglin_")
                 || scene.name.startsWith("piglin_");
@@ -39956,7 +39968,7 @@ public final class MobOracle {
         // Breeding scenes likewise number the newborn and its orb from "last mob + 1" as
         // Bamboo does, so the newborn id remembered in the parents' brains lines up.
         boolean bornInIdOrder = BORN_IN_ID_ORDER.contains(scene.name);
-        if (netherIds || scene.name.startsWith("fox_egg_") || bornInIdOrder) {
+        if (trackOrbs || scene.name.startsWith("fox_egg_") || bornInIdOrder) {
             level.nextId = idsBeforePlayers;
         }
         level.bornBrainReplay = bornInIdOrder;
@@ -39964,7 +39976,7 @@ public final class MobOracle {
         // Newborns draw their random from the scene's seed source, not a nanoTime-seeded one.
         if (bornInIdOrder) level.dropUuids = true;
         BORN_BRAIN_SEEDS.clear();
-        if (netherIds) level.trackOrbs = true;
+        if (trackOrbs) level.trackOrbs = true;
         level.playersList().addAll(players);
         // 野生动物场景要用 `getEntitiesOfClass(Player.class, ...)` 找到玩家（躲避目标）；
         // `LivingEntity.pushEntities` 也会被玩家推，所以僵尸场景同样放进实体表。
@@ -40613,6 +40625,7 @@ public final class MobOracle {
         boolean foxDefended = false;
         boolean brainExercised = false;
         int slimeBalls = 0;
+        int slimeLootCounts = 0;
         int[] laidSpawn = null;
         // 只记刻循环里发出的游戏事件。
         // Record only the game events emitted by the tick loop.
@@ -41057,6 +41070,7 @@ public final class MobOracle {
                 // Breeding adds the orb before the calf (which has the smaller id); Bamboo's entity
                 // table is ordered by id, so same-tick spawns enter and are sent in id order. Only
                 // the order within the tick differs, so sort by id here.
+                int previousBalls = slimeBalls;
                 if (bornInIdOrder) {
                     level.spawned.sort(java.util.Comparator.comparingInt(Entity::getId));
                 }
@@ -41086,6 +41100,13 @@ public final class MobOracle {
                     } else if (born instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow) {
                         spellArrowsCount++;
                     }
+                }
+                if (scene.name.equals("slime_loot") && tick >= 2 && tick < 2 + mobs.size()) {
+                    int count = slimeBalls - previousBalls;
+                    if (!mobs.get(tick - 2).isDeadOrDying() || count > (tick < 4 ? 0 : 2)) {
+                        throw new IllegalStateException(scene.name + " unexpected roll at " + tick);
+                    }
+                    if (tick >= 4) slimeLootCounts |= 1 << count;
                 }
             }
             if (scene.realPlayers) {
@@ -41315,6 +41336,9 @@ public final class MobOracle {
         if (scene.name.startsWith("frog_breed")) {
             if (laidSpawn == null) throw new IllegalStateException(scene.name + " never laid frogspawn");
             line.append(",\"laidSpawn\":").append(Arrays.toString(laidSpawn));
+        }
+        if (scene.name.equals("slime_loot") && slimeLootCounts != 0b111) {
+            throw new IllegalStateException(scene.name + " expected counts 0, 1 and 2, mask=" + slimeLootCounts);
         }
         if (scene.name.startsWith("frog_tongue_") && spawns != null
                 && mobs.get(1).getType() == EntityTypes.SLIME

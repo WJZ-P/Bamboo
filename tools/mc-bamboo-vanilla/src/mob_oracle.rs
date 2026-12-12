@@ -3589,6 +3589,7 @@ impl Report {
                 ("creeper_avoid_cat", "creeper_avoid_"),
                 ("nautilus_breed_owner", "nautilus_breed"),
                 ("frog_drop", "frog_tongue_"),
+                ("slime_drop", "slime_loot"),
                 ("brain_sensors", ""),
                 ("brain_shuffle", ""),
                 ("sniffer_drop", "sniffer_"),
@@ -5065,11 +5066,8 @@ impl Report {
                 }
             }
             freeze_born_items(&mut level, &mut ticks, &spawn_public);
-            // 官方假世界不 tick 场景里新生成的掉落物和经验球（`trackOrbs` 只在下界编号场景里开，
-            // 那些场景不比游戏事件），它们自己发的游戏事件（落地等）两边都不比。
-            // Vanilla's fake level never ticks items and orbs born during the scene
-            // (`trackOrbs` is on only for nether-id scenes, which compare no game events), so
-            // the events they emit themselves (landing and so on) are compared on neither side.
+            // 新生成的掉落物和经验球在假世界里不 tick，忽略它们自己发的游戏事件。
+            // New drops and orbs do not tick in the fixture, so omit events they emit themselves.
             born_items.extend(
                 spawn_public
                     .iter()
@@ -5109,6 +5107,8 @@ impl Report {
                 // 改坏掉落物数量。 / Corrupt the item count.
                 if (self.break_test.as_deref() == Some("sniffer_drop")
                     && case.name.starts_with("sniffer_"))
+                    || (self.break_test.as_deref() == Some("slime_drop")
+                        && case.name == "slime_loot")
                     || (self.break_test.as_deref() == Some("frog_drop")
                         && case.name.starts_with("frog_tongue_"))
                 {
