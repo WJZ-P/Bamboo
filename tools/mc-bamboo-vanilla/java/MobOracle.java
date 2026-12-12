@@ -25371,12 +25371,56 @@ public final class MobOracle {
         return cases;
     }
 
+    // 从放下最后一个头颅后的方块回调开始。记录九格的前后状态和有序破碎事件。
+    // Start at the placement callback and record the nine cells and ordered break events.
+    private static String witherPattern(FakeLevel world, String name, boolean summons) {
+        boolean alongZ = name.endsWith("_z");
+        boolean peaceful = name.endsWith("_peaceful");
+        ((TickingLevelData) world.levelData).difficulty = peaceful ? Difficulty.PEACEFUL : Difficulty.NORMAL;
+        world.liveBlocks = true;
+        world.levelEvents = new ArrayList<>();
+        BlockPos trigger = new BlockPos(0, 66, 0);
+        List<int[]> cells = new ArrayList<>();
+        for (int column = -1; column <= 1; column++) {
+            for (int row = 0; row < 3; row++) {
+                BlockPos pos = trigger.offset(alongZ ? 0 : column, -row, alongZ ? column : 0);
+                BlockState state = switch (row) {
+                    case 0 -> (column == -1 && name.endsWith("_missing") ? Blocks.AIR
+                            : column == 0 && alongZ ? Blocks.WITHER_SKELETON_WALL_SKULL
+                            : Blocks.WITHER_SKELETON_SKULL).defaultBlockState();
+                    case 1 -> (column == 0 ? Blocks.SOUL_SOIL : Blocks.SOUL_SAND).defaultBlockState();
+                    default -> (column == 0 ? Blocks.SOUL_SAND
+                            : column == 1 && name.endsWith("_blocked") ? Blocks.STONE : Blocks.AIR)
+                            .defaultBlockState();
+                };
+                world.blocks.put(pos.asLong(), state);
+                cells.add(new int[] {pos.getX(), pos.getY(), pos.getZ(), Block.getId(state), 0});
+            }
+        }
+        BlockState skull = world.getBlockState(trigger);
+        skull.getBlock().setPlacedBy(world, trigger, skull, null, new ItemStack(Items.WITHER_SKELETON_SKULL));
+        for (int[] cell : cells) {
+            cell[4] = Block.getId(world.getBlockState(new BlockPos(cell[0], cell[1], cell[2])));
+        }
+        if (world.spawned.size() != (summons ? 1 : 0) || world.levelEvents.size() != (summons ? 9 : 0)) {
+            throw new IllegalStateException(name + " unexpected pattern outcome: " + world.spawned
+                    + " / " + intMatrixJson(world.levelEvents));
+        }
+        return "{\"cells\":" + intMatrixJson(cells) + ",\"difficulty\":" + world.getDifficulty().getId()
+                + ",\"events\":" + intMatrixJson(world.levelEvents) + "}";
+    }
+
     /** 凋灵无敌期逐刻：`Invul` 递减、每 10 刻回血、头朝向和两种随机源。 */
     private static int playWitherInvul(Official official, Writer out, String only) throws Exception {
         record WiScene(String name, int ticks, int invul) {}
         List<WiScene> scenes = List.of(
                 new WiScene("wither_invul_decay", 24, 220),
-                new WiScene("wither_invul_mid", 20, 100));
+                new WiScene("wither_invul_mid", 20, 100),
+                new WiScene("wither_invul_pattern_x", 24, 220),
+                new WiScene("wither_invul_pattern_z", 24, 220),
+                new WiScene("wither_invul_pattern_missing", 0, 0),
+                new WiScene("wither_invul_pattern_blocked", 0, 0),
+                new WiScene("wither_invul_pattern_peaceful", 0, 0));
         int cases = 0;
         for (WiScene s : scenes) {
             if (only != null && !s.name().startsWith(only)) continue;
@@ -25392,22 +25436,31 @@ public final class MobOracle {
             }
             world.gameTime = 1000L;
             world.getRandom().setSeed(1L);
-            var mob = (net.minecraft.world.entity.boss.wither.WitherBoss)
-                    EntityTypes.WITHER.create(world, EntitySpawnReason.TRIGGERED);
-            mob.setId(FIRST_ID);
-            mob.setUUID(new UUID(0L, 1L));
-            mob.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
-            setRandom(mob, 5L);
-            mob.setHealth(100.0F);
-            mob.setInvulnerableTicks(s.invul());
-            world.tracked.add(mob);
+            String pattern = "null";
+            net.minecraft.world.entity.boss.wither.WitherBoss mob;
+            if (s.name().startsWith("wither_invul_pattern")) {
+                pattern = witherPattern(world, s.name(), s.invul() > 0);
+                mob = world.spawned.isEmpty() ? null
+                        : (net.minecraft.world.entity.boss.wither.WitherBoss) world.spawned.getFirst();
+            } else {
+                mob = EntityTypes.WITHER.create(world, EntitySpawnReason.TRIGGERED);
+                mob.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+                mob.setHealth(100.0F);
+                mob.setInvulnerableTicks(s.invul());
+            }
+            if (mob != null) {
+                mob.setId(FIRST_ID);
+                mob.setUUID(new UUID(0L, 1L));
+                setRandom(mob, 5L);
+                world.tracked.add(mob);
+            }
             // `RandomSource.create(5)` 的内部 state 不是 5；记下 `randomSeed(mob)`
             // 的实际值，Bamboo 侧 `JavaRandom::from_state` 用它。
             // `RandomSource.create(5)` has an internal state other than 5; record
             // the actual `randomSeed(mob)` for Bamboo's `JavaRandom::from_state`.
-            long mobSeed0 = randomSeed(mob);
+            long mobSeed0 = mob == null ? 0L : randomSeed(mob);
             StringBuilder frames = new StringBuilder("[");
-            for (int tick = 0; tick <= s.ticks(); tick++) {
+            for (int tick = 0; mob != null && tick <= s.ticks(); tick++) {
                 if (tick > 0) {
                     world.gameTime = 1000L + tick;
                     mob.commonTick();
@@ -25436,6 +25489,7 @@ public final class MobOracle {
             }
             frames.append(']');
             out.write("{\"type\":\"witherInvul\",\"name\":" + jsonString(s.name())
+                    + ",\"pattern\":" + pattern
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"startTime\":1000"
                     + ",\"ticks\":" + s.ticks()

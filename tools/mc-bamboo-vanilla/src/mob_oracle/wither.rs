@@ -96,9 +96,99 @@ pub(super) struct WitherInvulCase {
     name: String,
     first_id: i32,
     invul: i32,
+    pattern: Option<WitherPattern>,
     mob_seed: i64,
     level_seed: i64,
     frames: Vec<[i64; 16]>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WitherPattern {
+    difficulty: i32,
+    /// 九格各自的 [x, y, z, 放置后, 检查后]。
+    /// The nine cells [x, y, z, before and after the pattern check].
+    cells: [[i32; 5]; 9],
+    events: Vec<[i32; 5]>,
+}
+
+impl WitherPattern {
+    fn place(
+        &self,
+        level: &mut MobLevel,
+        ticks: &mut mc_bamboo_blocks::BlockTicks,
+    ) -> Result<Option<i32>, String> {
+        use mc_bamboo_blocks::{Actor, Effect, World};
+        use mc_bamboo_core::Vec3;
+
+        level.facts.difficulty = self.difficulty;
+        for [x, y, z, state, _] in self.cells {
+            level
+                .blocks
+                .insert(BlockPos::new(x, y, z), BlockState(state as u32));
+        }
+        let actor = Actor {
+            uid: 0,
+            uuid: [0; 16],
+            position: Vec3::new(0.5, 64.0, 3.0),
+            yaw: 180.0,
+            head_yaw: 180.0,
+            pitch: 0.0,
+            secondary_use: false,
+            main_hand: mc_bamboo_data::items::WITHER_SKELETON_SKULL,
+            off_hand: mc_bamboo_data::items::AIR,
+            eye_height: 1.62,
+            block_interaction_range: 4.5,
+            may_build: true,
+            prevents_block_drops: false,
+            can_use_game_master_blocks: false,
+            respawn: None,
+        };
+        let mut world = World::new(level, ticks);
+        let pos = BlockPos::new(0, 66, 0);
+        world
+            .block_state(pos)
+            .set_placed_by(&mut world, pos, &actor);
+        let events: Vec<_> = world
+            .drain_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Destroyed { pos, state, .. } => {
+                    Some([2001, pos.x, pos.y, pos.z, state.0 as i32])
+                }
+                Effect::LevelEvent {
+                    event, pos, data, ..
+                } => Some([event, pos.x, pos.y, pos.z, data]),
+                _ => None,
+            })
+            .collect();
+        if events != self.events {
+            return Err(format!(
+                "pattern events: official {:?}, bamboo {events:?}",
+                self.events
+            ));
+        }
+        for [x, y, z, _, after] in self.cells {
+            let state = world.block_state(BlockPos::new(x, y, z));
+            if state.0 != after as u32 {
+                return Err(format!(
+                    "pattern ({x},{y},{z}): official {after}, bamboo {state:?}"
+                ));
+            }
+        }
+        let ids = world.entity_ids();
+        match ids.as_slice() {
+            [] => Ok(None),
+            [id] if world.entity(*id).is_some_and(|e| {
+                e.kind.mob().is_some_and(|mob| {
+                    mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Wither
+                })
+            }) =>
+            {
+                Ok(Some(*id))
+            }
+            _ => Err(format!("unexpected entities after pattern check: {ids:?}")),
+        }
+    }
 }
 
 impl WitherInvulCase {
@@ -163,24 +253,45 @@ impl Report {
         let mut level = case.level();
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
-        let id = {
+        let id = if let Some(pattern) = &case.pattern {
+            match pattern.place(&mut level, &mut ticks) {
+                Ok(Some(id)) if !case.frames.is_empty() => id,
+                Ok(None) if case.frames.is_empty() => {
+                    println!("{}: rejected pattern", case.name);
+                    return;
+                }
+                Ok(found) => {
+                    self.mismatch(format!("{}: unexpected summon result {found:?}", case.name));
+                    return;
+                }
+                Err(message) => {
+                    self.mismatch(format!("{}: {message}", case.name));
+                    return;
+                }
+            }
+        } else {
             let mut world = World::new(&mut level, &mut ticks);
             let entity = Entity::by_mob_type(MobType::Wither, Vec3::new(0.5, 64.0, 0.5));
-            let id = world.spawn_entity(entity);
-            world.with_entity_mut(id, &mut |entity| {
-                entity.y_rot = 0.0;
-                entity.old_position = Vec3::new(0.5, 64.0, 0.5);
-                entity.random = JavaRandom::from_state(case.mob_seed);
-                entity.with_mob(|me, mob| {
-                    me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-                    mob.health = 100.0;
-                    mob.x_rot = 0.0;
-                    mob.wither.invulnerable_ticks = case.invul;
-                });
-            });
-            id
+            world.spawn_entity(entity)
         };
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.with_entity_mut(id, &mut |entity| {
+                entity.random = JavaRandom::from_state(case.mob_seed);
+                entity.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+                if case.pattern.is_none() {
+                    entity.y_rot = 0.0;
+                    entity.old_position = Vec3::new(0.5, 64.0, 0.5);
+                    entity.with_mob(|_, mob| {
+                        mob.health = 100.0;
+                        mob.x_rot = 0.0;
+                        mob.wither.invulnerable_ticks = case.invul;
+                    });
+                }
+            });
+        }
         let _ = level.entities.take_spawn_snapshots();
+        let before = self.mismatches.len();
         let broken = self.break_test.as_deref() == Some("wither_invul");
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick > 0 {
@@ -224,6 +335,7 @@ impl Report {
             }
             self.steps += 1;
         }
+        self.label_break(before, &[("wither_invul", "wither_invul")], &case.name);
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 }

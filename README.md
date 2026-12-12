@@ -2422,7 +2422,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   有自定义名就用它、否则 `entity.minecraft.wither`）、离开的发 remove、进度或名字变化的发 update，
   凋灵消失时给所有观众发 remove；拆岛 / 合岛时血条跟着实体搬。
   **逐刻对拍**：`mob-oracle --only wither` 的存档往返场景把官方 `WitherBoss` 的 NBT
-  （`Invul` 取 0 / 137 / 220）逐键对拍 0 差异；`--only wither_invul` 的无敌期逐刻场景（2 例 46 刻）逐刻比
+  （`Invul` 取 0 / 137 / 220）逐键对拍 0 差异；`--only wither_invul` 还从头颅放置回调验证两个方向的 T 形图案，
+  比较九格状态和 2001 事件顺序，缺头、底角被挡和和平难度均不召唤。两例成功召唤加原有无敌期场景（共 4 例 96 帧）逐刻比
   `Invul` / 血量 / 位置 / 速度 / 朝向 / 两侧头旋转和两种随机源；`--only wither_explode` 的无敌期结束爆炸场景
   逐刻比 16 个状态字段 + 爆炸 / 1023 全服事件（2 例）；`--only wither_skull` 的射凋灵之首命中牛场景（21 刻）
   逐刻比射弹轨迹 / 朝向、牛血量 / 击退、2 级凋零效果、世界随机源；`--only wither_arrow` 的半血弹箭场景（9 刻）
@@ -2430,8 +2431,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   包围盒扫描区 36 格方块状态与两种随机源（第 20 刻 32 格石头全被破坏）。以上场景都 0 差异。
   改坏确认 `wither_save_invul` / `wither_save_health` / `wither_save_pos` / `wither_save_rotation` /
   `wither_invul` / `wither_explode` / `wither_skull` / `wither_arrow` / `wither_destroy` 都报不一致。
-  **已知限制**：召唤图案（T 形方块检测）的官方逐刻对拍场景还没做（召唤逻辑本身已接，只是没有逐刻夹具）；
-  凋灵之首命中已走通用的 `POST_ATTACK` 附魔效果框架（见「命中后附魔效果」），
+  **已知限制**：凋灵之首命中已走通用的 `POST_ATTACK` 附魔效果框架（见「命中后附魔效果」），
   命中无装备的目标时效果表为空；水中分支的气泡粒子官方用的是 `Level.addParticle`，服务端不发包，Bamboo 也不发（水中分支的对拍场景未覆盖）；侧头 `getNearbyEntities` 已按字节码把玩家一并纳入候选，
   但玩家目标的逐刻对拍场景未覆盖。
 - 正版验证的限制：`server.properties` 的 `online-mode` 官方默认 true，命令行版和桌面端都读同一份文件、
