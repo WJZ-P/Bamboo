@@ -3,23 +3,17 @@
 //! 岛里读全局状态都读 [`GlobalView`](crate::global::GlobalView) 快照；要改全局状态时
 //! 不直接拿 `&mut Global`，而是把改动做成一条 [`GlobalEffect`] 交给 [`GlobalPort`]：
 //!
-//! - **直接**：当场在权威的 `Global` 上应用并重发快照。只有一个岛、精确模式用它，
-//!   行为和以前直接改 `Global` 逐位相同。
-//! - **排队**：先攒在岛上，岛这一刻的活做完、交回时由主控按提交顺序应用。多岛时用它；
-//!   现在只在测试里打开（`BAMBOO_TEST_GLOBAL_PORT=queued`），验证只有反馈晚到、内容不变。
+//! - **直接**模式在单岛齐步且可借用全局状态时当场应用改动并重发快照。
+//! - **排队**模式用于多岛、分离执行或暂时不能借用全局状态的情况，主控在岛交回时
+//!   按提交顺序应用队列中的改动。
 //!
-//! Island writes to `Global` (island plan, section 6, step 5b). The island reads
-//! global state from the [`GlobalView`](crate::global::GlobalView) snapshot; to
-//! change it, it hands a [`GlobalEffect`] to a [`GlobalPort`] instead of taking
-//! `&mut Global`:
+//! Islands read a [`GlobalView`](crate::global::GlobalView) snapshot and send
+//! each [`GlobalEffect`] through a [`GlobalPort`].
 //!
-//! - **Direct** applies it at once to the authoritative `Global` and republishes
-//!   the snapshot. Used with one island and in exact mode; bit for bit what the
-//!   direct writes did before.
-//! - **Queued** keeps it on the island; the master applies the queue in order
-//!   when the island hands back after its tick. Multi-island mode will use it;
-//!   for now only tests turn it on (`BAMBOO_TEST_GLOBAL_PORT=queued`) to check
-//!   that only feedback arrives later and nothing else changes.
+//! - **Direct** applies changes and republishes the snapshot immediately when
+//!   one island runs in lockstep and can borrow global state.
+//! - **Queued** collects changes for the master to apply in order at handback.
+//!   Multiple islands, detached execution and unavailable global state use it.
 
 use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_protocol::packet::play::GameMode;
