@@ -22,27 +22,27 @@
 //!
 //! | 东西 | 归谁 | 什么时候能碰 |
 //! |---|---|---|
-//! | `Box<DirectorHost>`（真宿主） | 借出前归世界线程，借出后归 Director 线程，收回后又归世界线程 | 靠交接槽的 `Idle → Offered → Held → Returned → Idle` 转移（还没被取走的 `Offered` 由世界线程收回时直接回 `Idle`）；同一时刻只有一方拿得到 `Box`，没有互斥量包着宿主本身 |
+//! | `Box<DirectorHost>`（真宿主） | 借出前归世界线程，借出后归 Director 线程，收回后又归世界线程 | 靠交接槽的 `Idle → Offered → Held → Returned → Idle` 转移（空闲时 `Held → Offered`，主控可从 `Offered` 直接收回到 `Idle`）；同一时刻只有一方拿得到 `Box`，没有互斥量包着宿主本身 |
 //! | 占位宿主 `Box<DirectorHost>` | 世界线程 | 借出时和 `Master::host` 交换指针，窗口里占着 `Master::host`；每个 `pub(crate)` 入口都断言手里不是它，正式（release）构建也生效 |
 //! | 交接槽 `slot: Mutex<Slot>` | 两条线程 | 世界线程借出 / 取回、Director 线程取走 / 归还的那一下拿锁；宿主在手里时不拿 |
 //! | `returned: Condvar` | 世界线程 | 收回时在上面等 `Slot::Returned`；Director 线程归还后 `notify_all` |
 //! | `recall: AtomicBool` | 世界线程置、Director 线程读 | 世界线程借出时清 `false`、要收回时置 `true`；Director 线程每小批回执看一眼 |
 //! | `stop: AtomicBool` | 世界线程置、Director 线程读 | 关服时置 `true` 并 `unpark`，Director 线程退出 |
 //! | `failed: AtomicBool` | Director 线程置、世界线程读 | Director 线程 `catch_unwind` 接住 panic 后置位；世界线程下一刻开头按 R12 走关服 |
-//! | `director_thread: OnceLock<Thread>` | 进程级（这一局） | 开局由世界线程写入 Director 线程的句柄；池 / IO 工作线程和世界线程借出 / 收回 / 关服时各 `unpark` 一次 |
+//! | `director_thread: OnceLock<Thread>` | 进程级（这一局） | 开局由世界线程写入 Director 线程的句柄；池 / IO 工作线程和世界线程借出 / 关服时各 `unpark` 一次 |
 //!
 //! Cross-thread shared state (following island plan 5.5.6):
 //!
 //! | Thing | Owner | When it may be touched |
 //! |---|---|---|
-//! | `Box<DirectorHost>` (real host) | World thread before lend, Director thread during lend, world thread again after recall | Moved via the handoff slot `Idle → Offered → Held → Returned → Idle` (an `Offered` host not yet taken goes straight back to `Idle` at recall); exactly one side holds the `Box` at a time, no mutex wraps the host |
+//! | `Box<DirectorHost>` (real host) | World thread before lend, Director thread during lend, world thread again after recall | Moved via the handoff slot `Idle → Offered → Held → Returned → Idle` (`Held → Offered` when idle, `Offered → Idle` on direct recall); exactly one side holds the `Box` at a time, no mutex wraps the host |
 //! | Placeholder `Box<DirectorHost>` | World thread | Swapped by pointer with `Master::host` on lend; holds `Master::host` during the window; every `pub(crate)` entry point asserts it is not holding it, in release builds too |
 //! | `slot: Mutex<Slot>` | Both threads | Locked only when the world thread offers/takes back and the Director thread takes/returns; never while the host is held |
 //! | `returned: Condvar` | World thread | Waited on for `Slot::Returned` at recall; Director thread `notify_all`s after returning |
 //! | `recall: AtomicBool` | Set by world thread, read by Director thread | Cleared on lend, set on recall; Director thread checks it every small batch |
 //! | `stop: AtomicBool` | Set by world thread, read by Director thread | Set with `unpark` at shutdown; Director thread exits |
 //! | `failed: AtomicBool` | Set by Director thread, read by world thread | Set when `catch_unwind` catches a panic; world thread shuts down via R12 |
-//! | `director_thread: OnceLock<Thread>` | Per run | World thread stores the Director thread handle at startup; pool/IO workers and lend/recall/shutdown each `unpark` once |
+//! | `director_thread: OnceLock<Thread>` | Per run | World thread stores the Director thread handle at startup; pool/IO workers and lend/shutdown each `unpark` once |
 //!
 //! ## 借出窗口里可达的函数（逐个核对，照 `island-implementation-plan.md` 5.5.6）
 //!
@@ -150,8 +150,8 @@ enum Slot {
     /// 没借出：真宿主在 `Master::host` 里。
     /// Not lent: the real host is in `Master::host`.
     Idle,
-    /// 世界线程借出，真宿主放进槽等 Director 线程取走。
-    /// The world thread lent it; the real host waits in the slot.
+    /// 已借出，等 Director 线程取走或世界线程直接收回。
+    /// Available to the Director thread or for direct recall by the world thread.
     Offered(Box<DirectorHost>),
     /// Director 线程正拿着宿主跑 `async_pump`。
     /// The Director thread holds the host and runs `async_pump`.
@@ -205,14 +205,8 @@ impl Handoff {
     }
 }
 
-/// Director 线程主循环：`park` 等唤醒 → 从槽取宿主 → 一小批一小批 `async_pump`
-/// → 收回 / 背压 / 没回执时留着宿主 `park` → 归还宿主 → 回到 `park`。
-/// 对 `&mut DirectorHost` 的操作包在 `catch_unwind` 里，`Box` 留在闭包外。
-///
-/// Director thread loop: `park` → take the host → `async_pump` in small batches
-/// → `park` (keeping the host) on recall / backpressure / no replies → return
-/// the host → back to `park`. Operations on `&mut DirectorHost` are wrapped in
-/// `catch_unwind` with the `Box` kept outside the closure.
+/// 休眠前先放下宿主，避免收回时等空闲线程重新排上。
+/// Park only after releasing the host so recall never waits for an idle thread to run.
 fn director_loop(handoff: Arc<Handoff>) {
     mc_bamboo_core::scope_profile::set_thread_prefix(Some("D:"));
     // 收回宿主时主控在等它把手里这一小批做完（见 `thread_priority`）。
@@ -223,72 +217,63 @@ fn director_loop(handoff: Arc<Handoff>) {
         if handoff.stop.load(Ordering::SeqCst) {
             break;
         }
-        // 只认 `Offered`：别的态（含上一次归还后还没被取走的 `Returned`）放回，
-        // 继续等下一次唤醒。取到后状态置 `Held`，宿主由本线程独占。
-        // Only accept `Offered`; put any other state back (including a
-        // `Returned` not yet taken) and wait. On take, set `Held`.
-        let mut host = {
-            let mut guard = handoff.lock();
-            match std::mem::replace(&mut *guard, Slot::Held) {
-                Slot::Offered(host) => host,
-                other => {
-                    *guard = other;
-                    continue;
-                }
-            }
-        };
-
-        'hold: loop {
-            if handoff.recall.load(Ordering::SeqCst) || handoff.stop.load(Ordering::SeqCst) {
-                break 'hold;
-            }
-            if host.director_backpressure() {
-                // 背压：停止 `async_pump`，留着宿主 `park`，等世界线程收回并重放。
-                // Backpressure: stop pumping, keep the host, park, wait for
-                // the world thread to recall and replay the ledger.
-                thread::park();
-                continue 'hold;
-            }
-            // `catch_unwind` 只包对 `&mut DirectorHost` 的操作，`Box` 在闭包外，
-            // panic 之后仍能原样归还。
-            // `catch_unwind` wraps only `&mut DirectorHost` work; the `Box`
-            // stays outside so it can be returned after a panic.
-            // 每推进一小批绑一次这个世界现在这一代（组装区块时解码实体、方块实体要读启动表
-            // 和标签），推完就放：留着宿主 `park` 的时候不拿着哪一代。
-            // Bind the world's current generation once per batch (assembling a chunk decodes
-            // entities and block entities, which read startup registries and tags) and let
-            // go afterwards: parking with the host holds no generation.
-            let pumped = {
-                let _bound = host.world_data().bind();
-                catch_unwind(AssertUnwindSafe(|| host.async_pump(MAX_ASYNC_REPLIES)))
-            };
-            match pumped {
-                Ok(0) => {
-                    // 没有回执：留着宿主 `park`，等池 / IO 回执或世界线程唤醒。
-                    // No replies: keep the host, park, wake on a reply/recall.
-                    thread::park();
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    // panic：置失败标志，归还宿主，线程退出；世界线程走关服。
-                    // Panic: set the failed flag, return the host, exit; the
-                    // world thread shuts down.
-                    handoff.failed.store(true, Ordering::SeqCst);
-                    break 'hold;
-                }
-            }
-        }
-
-        // 把宿主放回交接槽并通知世界线程。
-        // Put the host back into the slot and notify the world thread.
-        {
-            let mut guard = handoff.lock();
-            *guard = Slot::Returned(host);
-        }
-        handoff.returned.notify_all();
+        drive_offered(&handoff);
         if handoff.stop.load(Ordering::SeqCst) || handoff.failed.load(Ordering::SeqCst) {
             break;
         }
+    }
+}
+
+/// 没有回执时重新放回 `Offered`。从最后一次查回执到下一次休眠之间到的唤醒，
+/// 由 `unpark` 的令牌保留。背压则要等世界线程重放外发簿，直接归还。
+///
+/// Reoffer an idle host. The unpark token covers replies between the last poll
+/// and the next park. Backpressure needs ledger replay, so return the host outright.
+fn drive_offered(handoff: &Handoff) {
+    let mut host = {
+        let mut guard = handoff.lock();
+        match std::mem::replace(&mut *guard, Slot::Held) {
+            Slot::Offered(host) => host,
+            other => {
+                *guard = other;
+                return;
+            }
+        }
+    };
+
+    let idle = loop {
+        if handoff.recall.load(Ordering::SeqCst)
+            || handoff.stop.load(Ordering::SeqCst)
+            || host.director_backpressure()
+        {
+            break false;
+        }
+        // 每小批绑定一次当前世界。宿主留在闭包外，出错仍能归还。
+        // Bind the current world per batch. Keep the host outside the closure for recovery.
+        let pumped = {
+            let _bound = host.world_data().bind();
+            catch_unwind(AssertUnwindSafe(|| host.async_pump(MAX_ASYNC_REPLIES)))
+        };
+        match pumped {
+            Ok(0) => break true,
+            Ok(_) => {}
+            Err(_) => {
+                handoff.failed.store(true, Ordering::SeqCst);
+                break false;
+            }
+        }
+    };
+
+    // 持锁复查收回标志。主控要么已在等通知，要么拿到锁就能直接取走宿主。
+    // Recheck under the lock. The master either needs a notification or will
+    // find the host in the slot when it locks.
+    let mut guard = handoff.lock();
+    if idle && !handoff.recall.load(Ordering::SeqCst) {
+        *guard = Slot::Offered(host);
+    } else {
+        *guard = Slot::Returned(host);
+        drop(guard);
+        handoff.returned.notify_all();
     }
 }
 
@@ -328,30 +313,20 @@ impl DirectorRuntime {
         })
     }
 
-    /// Director 线程已经失败或退出。此时再借出会让宿主停在 `Offered` 没人取，
-    /// 收回在 `Condvar` 上等不到 `Returned`。
-    /// The Director thread failed or exited. Lending again would leave the host
-    /// in `Offered` with no taker, and recall would never see `Returned`.
+    /// 失败或退出后不再借出。
+    /// Do not lend after a failure or exit.
     fn thread_gone(&self) -> bool {
         self.handoff.failed.load(Ordering::SeqCst)
             || self.join.as_ref().is_some_and(|join| join.is_finished())
     }
 
     /// 借出：和占位宿主交换指针，把真宿主放进交接槽，清收回标志并唤醒 Director 线程。
-    /// 线程已失败 / 退出时不借（`recall` 会卡死），开关关着时整个方法不会被调用。
+    /// 线程已失败 / 退出时不借。
     ///
-    /// Lend: swap pointers with the placeholder, put the real host in the slot,
-    /// clear recall and wake the Director thread. Do not lend when the thread
-    /// already failed / exited (recall would deadlock). Not called with the
-    /// switch off (no controller on `World`).
+    /// Lend: swap pointers with the placeholder, offer the host and wake the
+    /// Director thread unless it already failed or exited.
     pub(crate) fn lend(&mut self, master_host: &mut Box<DirectorHost>) {
         debug_assert!(!self.lent, "the Director host is already lent");
-        // 线程没了还借出：真宿主进 Offered 没有线程来取，下一刻的 recall 会
-        // 永久等 Condvar。这一刻收尾后 World::run 刻间还会借一次（失败检查在
-        // 下一刻开头），panic 落在 W2 窗口时正好走这条路径。
-        // Lending to a dead thread leaves the host in Offered with no taker and
-        // the next recall hangs on the Condvar. After a W2 panic the inter-tick
-        // lend still runs before the next tick checks failed().
         if self.thread_gone() {
             return;
         }
@@ -366,55 +341,26 @@ impl DirectorRuntime {
         self.handoff.unpark_director();
     }
 
-    /// 收回：置收回标志 → `unpark` → 宿主还没被取走就直接取回，否则在 `Condvar` 上等
-    /// 宿主回到交接槽 → 换回真宿主。
-    /// 返回世界线程等的墙钟时间，由 `World` 记进剖析器；没借出时返回 `None`
-    /// （不是一次收回，不该往直方图里添一条 0）。
-    ///
-    /// Recall: set the recall flag → `unpark` → take the host back directly if it
-    /// was not taken yet, otherwise wait on the `Condvar` for it to return → swap
-    /// the real host back. Returns the wall-clock wait for
-    /// `World` to record in the profiler, or `None` when nothing was lent (not
-    /// a recall, so it must not add a zero sample to the histogram).
+    /// 只有宿主在用时才等当前小批结束。未借出时不往等待直方图里添样本。
+    /// Wait only for an active batch. No wait sample when the host was not lent.
     pub(crate) fn recall(&mut self, master_host: &mut Box<DirectorHost>) -> Option<Duration> {
         if !self.lent {
             return None;
         }
         let started = Instant::now();
         self.handoff.recall.store(true, Ordering::SeqCst);
-        self.handoff.unpark_director();
         let host = {
             let mut guard = self.handoff.lock();
-            loop {
-                // 正常归还：Director 线程把宿主放回 `Returned` 后 `notify_all`。
-                // Normal return: the Director thread put it back as `Returned`.
-                if matches!(*guard, Slot::Returned(_)) {
-                    match std::mem::replace(&mut *guard, Slot::Idle) {
-                        Slot::Returned(host) => break host,
-                        _ => unreachable!("just matched Returned"),
-                    }
-                }
-                // 宿主还停在 `Offered`（Director 线程还没醒来取走）：直接取回，不等它
-                // 醒来取走再还——CPU 被占满时光等它排上就要好几毫秒到几十毫秒。它醒来看到
-                // 槽里不是 `Offered`，原样放回接着 `park`。线程已经退出时也走这里（没有线程
-                // 会再归还 / notify）。
-                // The host is still `Offered` (the Director thread has not woken up to
-                // take it): take it back directly instead of waiting for the thread to
-                // take and return it, which alone costs milliseconds to tens of
-                // milliseconds with the CPUs saturated. On waking it finds no `Offered`,
-                // puts the slot back and parks again. A thread that already exited goes
-                // this way too (no thread would return the host or notify).
-                if matches!(*guard, Slot::Offered(_)) {
-                    match std::mem::replace(&mut *guard, Slot::Idle) {
-                        Slot::Offered(host) => break host,
-                        _ => unreachable!("just matched Offered"),
-                    }
-                }
+            while matches!(*guard, Slot::Held) {
                 guard = self
                     .handoff
                     .returned
                     .wait(guard)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            match std::mem::replace(&mut *guard, Slot::Idle) {
+                Slot::Offered(host) | Slot::Returned(host) => host,
+                _ => unreachable!("a lent host must be held or in the slot"),
             }
         };
         let waited = started.elapsed();
@@ -546,6 +492,36 @@ mod tests {
             waited.is_some(),
             "a recall of a lent host is still a recall"
         );
+        assert!(matches!(*handoff.lock(), Slot::Idle));
+    }
+
+    #[test]
+    fn an_idle_host_can_resume_on_a_reply_or_be_recalled_without_a_wake() {
+        let handoff = Arc::new(Handoff::new());
+        let mut runtime = DirectorRuntime {
+            handoff: Arc::clone(&handoff),
+            placeholder: Some(Box::new(DirectorHost::placeholder())),
+            join: None,
+            lent: false,
+        };
+        let mut host = Box::new(DirectorHost::new(DirectorConfig::default()));
+        let original = std::ptr::from_ref(&*host);
+        runtime.lend(&mut host);
+        drive_offered(&handoff);
+        assert!(matches!(*handoff.lock(), Slot::Offered(_)));
+
+        // 同一借出窗口里再醒一次，仍能拿走这份宿主。
+        // A second wake in this lend can still pick up the same host.
+        handoff.recall.store(true, Ordering::SeqCst);
+        drive_offered(&handoff);
+        assert!(matches!(*handoff.lock(), Slot::Returned(_)));
+        runtime.recall(&mut host).unwrap();
+
+        runtime.lend(&mut host);
+        drive_offered(&handoff);
+        assert!(matches!(*handoff.lock(), Slot::Offered(_)));
+        runtime.recall(&mut host).unwrap();
+        assert_eq!(std::ptr::from_ref(&*host), original);
         assert!(matches!(*handoff.lock(), Slot::Idle));
     }
 

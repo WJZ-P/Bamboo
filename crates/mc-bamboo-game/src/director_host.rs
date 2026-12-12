@@ -786,11 +786,10 @@ impl DirectorHost {
     }
 
     /// 外发簿里还没重放的 `Deliver` 条数达到背压上限：Director 线程停止
-    /// `async_pump`、留着宿主 `park`，等世界线程收回并重放。
+    /// `async_pump`，归还宿主等世界线程重放。
     ///
     /// Unreplayed `Deliver` entries reached the backpressure cap: the Director
-    /// thread stops `async_pump`, keeps the host and parks, waiting for the
-    /// world thread to recall and replay.
+    /// thread stops pumping and returns the host for the world thread to replay.
     pub(crate) fn director_backpressure(&self) -> bool {
         self.assert_real_host();
         if self.outbound.is_empty() {
