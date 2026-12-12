@@ -138,6 +138,7 @@ struct Parser<'a> {
     input: &'a [char],
     pos: usize,
     depth: u32,
+    missed_dot: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -146,6 +147,7 @@ impl<'a> Parser<'a> {
             input,
             pos: 0,
             depth: 0,
+            missed_dot: 0,
         }
     }
 
@@ -224,6 +226,12 @@ impl<'a> Parser<'a> {
             if let Some(tag) = self.try_integer() {
                 return Ok(tag);
             }
+            // 浮点分支先试，整数溢出时保留读到的最远位置。
+            // The float branch runs first. Keep its furthest failure on integer overflow.
+            if self.missed_dot > start {
+                self.pos = self.missed_dot;
+                return Err(self.error("expected '.'"));
+            }
             self.pos = start;
             return Err(self.error("could not parse number"));
         }
@@ -253,13 +261,14 @@ impl<'a> Parser<'a> {
         let after_sign = self.pos;
 
         // 整数部分 '.' [小数部分] [指数] [类型字母]
-        if let Some(whole) = self.try_decimal_run()
-            && self.try_char('.')
-        {
-            let fraction = self.try_decimal_run();
-            let exponent = self.try_exponent();
-            let suffix = self.try_float_suffix();
-            return build_float(sign, Some(&whole), fraction.as_deref(), exponent, suffix);
+        if let Some(whole) = self.try_decimal_run() {
+            if self.try_char('.') {
+                let fraction = self.try_decimal_run();
+                let exponent = self.try_exponent();
+                let suffix = self.try_float_suffix();
+                return build_float(sign, Some(&whole), fraction.as_deref(), exponent, suffix);
+            }
+            self.missed_dot = self.pos;
         }
 
         // '.' 小数部分 [指数] [类型字母]
@@ -1640,6 +1649,21 @@ mod tests {
         assert_eq!(tag, Tag::String("hello world".into()));
         assert_eq!(used, "\"hello world\"".chars().count());
         assert!(parse_snbt_argument("{text:\"hi\"").is_err());
+    }
+
+    #[test]
+    fn decimal_overflow_reports_the_float_branch_cursor() {
+        for (input, position) in [
+            ("2147483648]", 10),
+            ("-2147483649", 11),
+            ("2_147_483_648", 13),
+        ] {
+            let error = parse_snbt_argument(input).unwrap_err();
+            assert_eq!(
+                (error.position, error.message.as_str()),
+                (position, "expected '.'")
+            );
+        }
     }
 
     #[test]
