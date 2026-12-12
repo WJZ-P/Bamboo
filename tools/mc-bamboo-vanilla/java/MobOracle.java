@@ -33194,7 +33194,7 @@ public final class MobOracle {
      */
     private static int playBoatBubble(Official official, Writer out, String only) throws Exception {
         String[] names = {"boat_bubble_up", "boat_bubble_down", "boat_bubble_edge",
-                "boat_bubble_drift", "boat_bubble_slide"};
+                "boat_bubble_drift", "boat_bubble_slide", "boat_bubble_lily"};
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
@@ -33204,7 +33204,15 @@ public final class MobOracle {
             // `Entity.move` 发的移动事件。
             // Two cases without columns: drifting on water (`SWIM`) and sliding on ice
             // (`STEP`), for the movement events of a server-run `Entity.move`.
-            boolean drift = name.equals("boat_bubble_drift");
+            // `_lily` 是漂的那一道加一片睡莲：`LilyPadBlock.entityInside` 对船
+            // `destroyBlock(pos, true, boat)`，掉一个睡莲（`popResource` 取世界随机数）、发 2001 和
+            // `BLOCK_DESTROY`。另比睡莲那格每次变化、世界事件和掉落物的物品、数量与位置。
+            // `_lily` is the drift with a lily pad: `LilyPadBlock.entityInside` runs
+            // `destroyBlock(pos, true, boat)` for a boat, dropping one lily pad (`popResource` draws
+            // the level random) with 2001 and `BLOCK_DESTROY`. Also compares each change of that
+            // cell, the level events and the drops' item, count and position.
+            boolean lily = name.equals("boat_bubble_lily");
+            boolean drift = name.equals("boat_bubble_drift") || lily;
             boolean slide = name.equals("boat_bubble_slide");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
@@ -33232,6 +33240,12 @@ public final class MobOracle {
                     }
                 }
             }
+            BlockPos lilyPos = new BlockPos(0, 65, 0);
+            if (lily) {
+                world.blocks.put(lilyPos.asLong(), Blocks.LILY_PAD.defaultBlockState());
+                world.levelEvents = new ArrayList<>();
+                world.spawned = new ArrayList<>();
+            }
             world.nextId = FIRST_ID;
             var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
                     EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
@@ -33247,12 +33261,27 @@ public final class MobOracle {
 
             StringBuilder frames = new StringBuilder("[");
             List<String> events = new ArrayList<>();
+            JsonArray lilyChanges = new JsonArray();
+            JsonArray levelEventsJson = new JsonArray();
+            int lilyState = Block.getId(world.getBlockState(lilyPos));
             int ticks = 240;
             for (int tick = 1; tick <= ticks; tick++) {
                 world.gameTime = 1000L + tick;
                 int before = world.gameEventDetailLog.size();
                 boat.commonTick();
                 boat.tick();
+                if (lily) {
+                    int now = Block.getId(world.getBlockState(lilyPos));
+                    if (now != lilyState) {
+                        lilyChanges.add(tick + ":" + now);
+                        lilyState = now;
+                    }
+                    for (int[] ev : world.levelEvents) {
+                        levelEventsJson.add(tick + ":" + ev[0] + "@" + ev[1] + "," + ev[2] + "," + ev[3]
+                                + ":" + ev[4]);
+                    }
+                    world.levelEvents.clear();
+                }
                 for (int i = before; i < world.gameEventDetailLog.size(); i++) {
                     String ev = world.gameEventDetailLog.get(i);
                     String[] parts = ev.substring(0, ev.indexOf('@')).split("\\|");
@@ -33276,9 +33305,32 @@ public final class MobOracle {
                 eventsJson.append(jsonString(events.get(i)));
             }
             eventsJson.append(']');
+            StringBuilder drops = new StringBuilder("[");
+            if (lily) {
+                if (lilyChanges.isEmpty()) {
+                    throw new IllegalStateException("boat_bubble_lily: the boat never crushed the lily pad");
+                }
+                boolean firstDrop = true;
+                for (Entity e : world.spawned) {
+                    if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                        if (!firstDrop) drops.append(',');
+                        firstDrop = false;
+                        drops.append('[').append(BuiltInRegistries.ITEM.getId(item.getItem().getItem()))
+                                .append(',').append(item.getItem().getCount())
+                                .append(',').append(Double.doubleToRawLongBits(item.getX()))
+                                .append(',').append(Double.doubleToRawLongBits(item.getY()))
+                                .append(',').append(Double.doubleToRawLongBits(item.getZ()))
+                                .append(']');
+                    }
+                }
+            }
+            drops.append(']');
             out.write("{\"type\":\"boatBubble\",\"name\":" + jsonString(name)
                     + ",\"frames\":" + frames
                     + ",\"events\":" + eventsJson
+                    + ",\"lily\":" + lilyChanges
+                    + ",\"levelEvents\":" + levelEventsJson
+                    + ",\"drops\":" + drops
                     + ",\"nextRandom\":" + boat.getRandom().nextInt() + "}\n");
             written++;
         }
