@@ -51,7 +51,7 @@
 | `horse` | `zombie_equine_graze_6_` | `activity_breed_horse` | `zombie_equine_tame_6` | `zombie_equine_buck_6` | — | `zombie_equine_hurt_6` | — | `activity_farm_horse_parent` | — | `zombie_equine_graze_6_` |
 | `donkey` | `zombie_equine_graze_7_` | `activity_breed_donkey` | `zombie_equine_tame_7` | `zombie_equine_buck_7` | — | `activity_farm_donkey_panic` | — | `activity_farm_donkey_parent` | — | `activity_mount_donkey_chest` |
 | `mule` | `zombie_equine_graze_8_` | — | `zombie_equine_tame_8` | `zombie_equine_buck_8` | — | `zombie_equine_hurt_8` | — | `activity_farm_mule_parent` | — | `activity_mount_mule_chest` |
-| `wolf` | `wolf_wander_` | `wolf_breed` | `wolf_tame_` | — | — | `activity_farm_wolf_fire` | — | `wolf_follow_` | `wolf_hunt_sheep` | `wolf_wet` |
+| `wolf` | `wolf_wander_` | `wolf_breed` | `wolf_tame_` | — | — | `activity_farm_wolf_fire` | — | `wolf_follow_`、`wolf_owner_legacy_` | `wolf_hunt_sheep` | `wolf_wet` |
 | `cat` | `cat_idle` | `cat_breed` | `cat_tempt_tame` | — | — | `cat_avoid_player` | `cat_lie_bed` | `activity_farm_cat_owner` | `cat_hunt_rabbit` | `cat_sit_furnace` |
 | `parrot` | `parrot_idle`、`parrot_hover` | — | `parrot_tame` | `parrot_shoulder_jump` | — | `activity_farm_parrot_fire` | — | `zombie_parrot_follow_` | — | `parrot_imitate` |
 | `villager` | `villager_life_meet_walk` | `villager_life_breed` | — | — | `villager_trade_restock` | `villager_brain_panic_hurt` | `villager_p4_sleep_wake` | `villager_trade_follow` | — | `villager_life_gossip` |

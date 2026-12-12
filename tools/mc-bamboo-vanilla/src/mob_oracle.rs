@@ -3654,6 +3654,7 @@ impl Report {
                 ("loaded_columns", "zombie_turtle_ai_unloaded"),
                 ("drowned_night", "drowned_day_"),
                 ("chicken_empty", "chicken_lay_empty"),
+                ("wolf_legacy", "wolf_owner_legacy_"),
                 ("parrot_view", "parrot_hover"),
                 ("tempt_hold", "tempt_last_"),
                 ("enderman_drop", "enderman_carried_death"),
@@ -4070,6 +4071,27 @@ impl Report {
                         | mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin
                 );
                 let mut mob = Entity::by_mob_type(kind, position);
+                if case.name.starts_with("wolf_owner_legacy_") && cow.owner >= 0 {
+                    use mc_bamboo_nbt::Tag;
+                    let owner = uuid::Uuid::from_u64_pair(1, 2);
+                    let raw = if case.name.ends_with("_uuid") {
+                        owner.to_string()
+                    } else if case.name.ends_with("_cache") {
+                        "keeper".to_owned()
+                    } else {
+                        "Notch".to_owned()
+                    };
+                    let tag = Tag::Compound(vec![("Owner".to_owned(), Tag::String(raw))]);
+                    mc_bamboo_blocks::entity::mob::nbt::load_into(&mut mob, &tag).unwrap();
+                    mob.position = position;
+                    if break_test != Some("wolf_legacy") {
+                        mc_bamboo_game::region::chunk_content::resolve_legacy_owner(
+                            mob.kind.mob_mut().unwrap(),
+                            false,
+                            |name| name.eq_ignore_ascii_case("Keeper").then_some(owner),
+                        );
+                    }
+                }
                 mob.set_uuid((index as u128 + 1).to_be_bytes());
                 let id = world.spawn_entity(mob);
                 world.with_entity_mut(id, &mut |entity| {
@@ -4261,7 +4283,8 @@ impl Report {
                             }
                             state.owner = Some(((1_u128 << 64) | (2 + cow.owner as u128)).to_be_bytes());
                         }
-                        if cow.owner >= 0 && mc_bamboo_blocks::entity::mob::tame::is_tamable(kind) {
+                        if cow.owner >= 0 && mc_bamboo_blocks::entity::mob::tame::is_tamable(kind)
+                            && !case.name.starts_with("wolf_owner_legacy_") {
                             // 和官方 `setTame(true, false)` + `setOwner(player)` 一样：只设驯服位
                             // （猫顺带重排目标）和主人 UUID (1, 2 + 下标)。
                             // Like vanilla `setTame(true, false)` + `setOwner(player)`: the flag

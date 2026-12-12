@@ -88,6 +88,42 @@ pub struct DecodedChunk {
     pub persisted_status: ChunkStatus,
 }
 
+/// 旧档 `Owner`。长字符串直接解析 UUID，短名先查档案，只有离线服能按名字算 UUID。
+/// Legacy owners use a UUID string or a cached profile. Only offline worlds derive an ID from a name.
+pub fn resolve_legacy_owner(
+    mob: &mut mc_bamboo_blocks::entity::mob::Mob,
+    online: bool,
+    lookup: impl FnOnce(&str) -> Option<uuid::Uuid>,
+) {
+    use mc_bamboo_blocks::entity::mob::tame;
+    use md5::{Digest, Md5};
+
+    let Some(index) = mob
+        .passthrough
+        .iter()
+        .position(|(key, tag)| key == "Owner" && matches!(tag, Tag::String(_)))
+    else {
+        return;
+    };
+    let (_, Tag::String(name)) = mob.passthrough.remove(index) else {
+        return;
+    };
+    let owner = if name.is_empty() || name.encode_utf16().take(17).count() > 16 {
+        (name.len() == 36)
+            .then(|| uuid::Uuid::parse_str(&name).ok())
+            .flatten()
+    } else {
+        lookup(&name).or_else(|| {
+            (!online).then(|| {
+                let digest = Md5::digest(format!("OfflinePlayer:{name}"));
+                uuid::Builder::from_md5_bytes(digest.into()).into_uuid()
+            })
+        })
+    };
+    mob.tame.owner = owner.map(uuid::Uuid::into_bytes);
+    tame::set_tame(mob, owner.is_some(), owner.is_none());
+}
+
 /// 存档编码需要的只读部件。`RegionColumn`（卸载存盘）和 `BorrowedParts`
 /// （已加载区块的只读快照，不移动盒子，见 `region::content_snapshot`）都实现它，
 /// 共用 [`encode_parts`] 这一条编码路径（补 11）。
@@ -497,6 +533,7 @@ pub fn decode_in(
     });
     let mut pending_text = Vec::new();
     let mut pending_anger = Vec::new();
+    let mut pending_owners = Vec::new();
     let mut lookup_anger = false;
     if let Some(file) = file {
         problems.extend(file.problems.into_iter().map(|message| Problem {
@@ -523,11 +560,14 @@ pub fn decode_in(
                         if crate::command::text::display::needs_resolution(&row) {
                             pending_text.push(rows.len());
                         }
-                        if let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind
-                            && mob.needs_anger_read()
-                        {
-                            pending_anger.push(rows.len());
-                            lookup_anger |= mob.angry_at_to_resolve().is_some();
+                        if let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind {
+                            if mob.needs_anger_read() {
+                                pending_anger.push(rows.len());
+                                lookup_anger |= mob.angry_at_to_resolve().is_some();
+                            }
+                            if mob.passthrough.iter().any(|(key, _)| key == "Owner") {
+                                pending_owners.push(rows.len());
+                            }
                         }
                         rows.push(row);
                     }
@@ -553,7 +593,7 @@ pub fn decode_in(
         ChunkEntities::from_parts(rows, preserved_entities).with_persistent_data(persistent_data);
 
     let mut column = RegionColumn::from_parts(parts);
-    column.mark_entity_reads(pending_text, pending_anger, lookup_anger);
+    column.mark_entity_reads(pending_text, pending_anger, lookup_anger, pending_owners);
     column.set_legacy_block_states(decoded.legacy_block_states);
     Ok(DecodedChunk {
         column,

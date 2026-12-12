@@ -16,6 +16,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicLong;
@@ -5190,8 +5191,9 @@ public final class MobOracle {
                 wear.hurts.add(new double[]{3, 0, 8.0, bypass ? -2 : -1});
                 scenes.add(wear);
             }
-            for (boolean riding : List.of(false, true)) {
-                Scene follow = new Scene(riding ? "wolf_owner_riding" : "wolf_owner_walking").ticks(42);
+            for (String suffix : List.of("riding", "walking", "legacy_cache", "legacy_uuid", "legacy_offline")) {
+                boolean riding = suffix.equals("riding");
+                Scene follow = new Scene("wolf_owner_" + suffix).ticks(42);
                 Scenes.ground(follow, 18);
                 follow.mob(0, 0.5, 64.0, 0.5, 0.0F, 17L, 0);
                 follow.mob(8, 0.5, 64.0, 0.5, 0.0F, 61L, 0);
@@ -41276,6 +41278,37 @@ public final class MobOracle {
         }
     }
 
+    private static void loadWolfOwner(Official official, FakeLevel level,
+            net.minecraft.world.entity.TamableAnimal pet, Player owner, String name) throws Exception {
+        var cache = new net.minecraft.server.players.UserNameToIdResolver() {
+            public Optional<net.minecraft.server.players.NameAndId> get(String key) {
+                return key.equalsIgnoreCase("Keeper")
+                        ? Optional.of(new net.minecraft.server.players.NameAndId(owner.getUUID(), "Keeper"))
+                        : Optional.empty();
+            }
+            public Optional<net.minecraft.server.players.NameAndId> get(UUID id) { return Optional.empty(); }
+            public void add(net.minecraft.server.players.NameAndId entry) {}
+            public void resolveOfflineUsers(boolean enabled) {}
+            public void save() {}
+        };
+        var saved = official.server.services();
+        try {
+            put(MinecraftServer.class, official.server, "services",
+                    new net.minecraft.server.Services(null, null, null, cache, null));
+            var tag = new net.minecraft.nbt.CompoundTag();
+            tag.putString("Owner", name.endsWith("_uuid") ? owner.getUUID().toString()
+                    : name.endsWith("_cache") ? "keeper" : "Notch");
+            var input = net.minecraft.world.level.storage.TagValueInput.create(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries, tag);
+            pet.setOwnerReference(net.minecraft.world.entity.EntityReference.readWithOldOwnerConversion(
+                    input, "Owner", level));
+            if (pet.getOwnerReference() == null) throw new AssertionError(name);
+            pet.setTame(true, false);
+        } finally {
+            put(MinecraftServer.class, official.server, "services", saved);
+        }
+    }
+
     private static void playZombie(Official official, Writer out, Scene scene) throws Exception {
         // 掉落场景逐刻比礼物表掉出来的东西（挖出的种子、繁殖下的蛋）。礼物表按
         // 序列名取世界战利品随机序列，Bamboo 每个 case 新建一份，所以这里也临时
@@ -41871,8 +41904,13 @@ public final class MobOracle {
                 // 只写主人 UUID，和 Bamboo 一侧直接填 `tame` 对齐。
                 // `setTame(true, false)` only sets the flag (cats also reassess their goals)
                 // and `setOwner` only writes the UUID, matching Bamboo's direct `tame` fill.
-                tamable.setTame(true, false);
-                tamable.setOwner(players.get(scene.tamedWolves.get(i)));
+                var owner = players.get(scene.tamedWolves.get(i));
+                if (scene.name.startsWith("wolf_owner_legacy_")) {
+                    loadWolfOwner(official, level, tamable, owner, scene.name);
+                } else {
+                    tamable.setTame(true, false);
+                    tamable.setOwner(owner);
+                }
             }
             // `Mob.finalizeSpawn` 的取数顺序按官方；场景关掉时和 Bamboo 的
             // 显式构造（不跑 finalize）一致。
