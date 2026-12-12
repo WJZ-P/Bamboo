@@ -5224,15 +5224,22 @@ impl<'a> World<'a> {
             Tag::String(text) if !text.is_empty() => Some(text.as_str()),
             _ => None,
         })?;
-        let kind = MobType::by_name(id)?;
-        let is_id_only = matches!(entity_tag, Tag::Compound(entries) if entries.len() == 1);
+        let Some(kind) = MobType::by_name(id) else {
+            let mut entity =
+                crate::archive::entity::prepare_nonmob(self, entity_tag, position).ok()??;
+            snap_to(&mut entity, position, yaw, pitch);
+            let uuid = entity.uuid;
+            let uid =
+                crate::entity::mob::spawn::add_spawner_entity(self, entity, entity_tag, reason);
+            return (uid >= 0).then_some(uuid);
+        };
         let mut entity = self.prepare_entity(Entity::by_mob_type(kind, Vec3::default()));
         if load_into(&mut entity, entity_tag).is_err() {
             return None;
         }
         snap_to(&mut entity, position, yaw, pitch);
         let (uuid, uid) =
-            self.commit_spawn_data_entity(entity, kind, is_id_only, reason, true, equipment);
+            self.commit_spawn_data_entity(entity, kind, entity_tag, reason, true, equipment);
         (uid >= 0).then_some(uuid)
     }
 
@@ -5251,19 +5258,22 @@ impl<'a> World<'a> {
         &mut self,
         mut entity: Entity,
         kind: crate::entity::mob::MobType,
-        is_id_only: bool,
+        entity_tag: &Tag,
         reason: crate::entity::mob::spawn::SpawnReason,
         persistent: bool,
         equipment: Option<&Tag>,
     ) -> ([u8; 16], crate::entity::EntityUid) {
-        use crate::entity::mob::spawn::finalize_spawn;
-        if is_id_only {
-            finalize_spawn(self, kind, &mut entity, reason);
+        use crate::entity::mob::spawn;
+        let mob = kind.is_mob_class();
+        if mob
+            && matches!(entity_tag, Tag::Compound(entries) if entries.len() == 1 && entries[0].0 == "id")
+        {
+            spawn::finalize_spawn(self, kind, &mut entity, reason);
         }
-        if persistent {
+        if mob && persistent {
             entity.with_mob(|_, mob| mob.persistence_required = true);
         }
-        if let Some(equipment) = equipment {
+        if mob && let Some(equipment) = equipment {
             let dropped = self.level.equip_mob(&mut entity, equipment);
             // `equipItemIfPossible` 里被换掉的旧装备按掉落几率掉出来。
             for stack in dropped {
@@ -5271,7 +5281,7 @@ impl<'a> World<'a> {
             }
         }
         let uuid = entity.uuid;
-        let uid = self.add_prepared_entity_with_reason(entity, reason.into());
+        let uid = spawn::add_spawner_entity(self, entity, entity_tag, reason);
         if uid >= 0 {
             self.finish_jockeys(uid);
         }

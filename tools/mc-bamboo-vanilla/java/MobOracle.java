@@ -13138,13 +13138,19 @@ public final class MobOracle {
                 "spawner_cave_spider", "spawner_silverfish", "spawner_near", "spawner_cap",
                 "spawner_lit", "spawner_egg", "spawner_tnt", "spawner_armor_stand",
                 "spawner_boat_cap", "spawner_boat_chest_cap", "spawner_boat_raft",
-                "spawner_boat_chest_raft", "spawner_boat_other_class")) {
+                "spawner_boat_chest_raft", "spawner_boat_other_class",
+                "spawner_passengers_mob", "spawner_passengers_boat")) {
             if (only != null && !name.startsWith(only)) continue;
             playSpawnerCase(official, out, name);
             cases++;
         }
         return cases;
     }
+
+    // 固定乘客的 UUID，第二棵树必须整棵拒绝。
+    // Use a fixed rider UUID so the second tree must be rejected as a unit.
+    private static final String SPAWNER_RIDERS = "{Passengers:[{id:'minecraft:skeleton',"
+            + "UUID:[I;1,2,3,4],Rotation:[35.0f,9.0f],Passengers:[{id:'minecraft:pig'}]}]}";
 
     private static void playSpawnerCase(Official official, Writer out, String name) throws Exception {
         EntityType<?> type = switch (name) {
@@ -13156,7 +13162,8 @@ public final class MobOracle {
             // A non-mob type: no `checkSpawnRules` / `finalizeSpawn` / `spawnAnim`.
             case "spawner_tnt" -> EntityTypes.TNT;
             case "spawner_armor_stand" -> EntityTypes.ARMOR_STAND;
-            case "spawner_boat_cap", "spawner_boat_raft", "spawner_boat_other_class" -> EntityTypes.OAK_BOAT;
+            case "spawner_boat_cap", "spawner_boat_raft", "spawner_boat_other_class",
+                    "spawner_passengers_boat" -> EntityTypes.OAK_BOAT;
             case "spawner_boat_chest_cap", "spawner_boat_chest_raft" -> EntityTypes.OAK_CHEST_BOAT;
             default -> EntityTypes.ZOMBIE;
         };
@@ -13196,7 +13203,13 @@ public final class MobOracle {
         level.blocks.put(spawnerPos.asLong(), spawnerState);
         var be = new net.minecraft.world.level.block.entity.SpawnerBlockEntity(spawnerPos, spawnerState);
         be.setLevel(level);
-        be.setEntityId(type, level.getRandom());
+        boolean riders = name.startsWith("spawner_passengers_");
+        if (riders) {
+            be.setEntityData(net.minecraft.world.item.component.TypedEntityData.of(type,
+                    net.minecraft.nbt.TagParser.parseCompoundFully(SPAWNER_RIDERS)), level.getRandom());
+        } else {
+            be.setEntityId(type, level.getRandom());
+        }
         Field delayField = net.minecraft.world.level.BaseSpawner.class.getDeclaredField("spawnDelay");
         delayField.setAccessible(true);
         delayField.setInt(be.getSpawner(), 1);
@@ -13217,7 +13230,7 @@ public final class MobOracle {
         Field nextField = net.minecraft.world.level.BaseSpawner.class.getDeclaredField("nextSpawnData");
         nextField.setAccessible(true);
         int ticks = near ? 6 : 4;
-        boolean spawnedAny = false;
+        int spawnedCount = 0;
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick > 0) {
@@ -13235,13 +13248,15 @@ public final class MobOracle {
                     : ((net.minecraft.world.level.SpawnData) next).getEntityToSpawn()
                             .getString("id").orElse("");
             JsonArray spawned = new JsonArray();
-            spawnedAny |= !level.spawned.isEmpty();
+            spawnedCount += level.spawned.size();
             for (Entity spawnedEntity : level.spawned) {
                 JsonArray row = new JsonArray();
                 row.add(BuiltInRegistries.ENTITY_TYPE.getId(spawnedEntity.getType()));
-                row.add((int) (spawnedEntity.getX() * 2));
-                row.add((int) spawnedEntity.getY());
-                row.add((int) (spawnedEntity.getZ() * 2));
+                row.add(Double.doubleToRawLongBits(spawnedEntity.getX()));
+                row.add(Double.doubleToRawLongBits(spawnedEntity.getY()));
+                row.add(Double.doubleToRawLongBits(spawnedEntity.getZ()));
+                row.add(Float.floatToRawIntBits(spawnedEntity.getYRot()));
+                row.add(level.spawned.indexOf(spawnedEntity.getVehicle()));
                 spawned.add(row);
             }
             if (tick > 0) frames.append(',');
@@ -13251,8 +13266,11 @@ public final class MobOracle {
                     .append(",\"levelSeed\":").append(levelSeed(level))
                     .append('}');
         }
-        if (name.startsWith("spawner_boat_") && spawnedAny == name.endsWith("_cap")) {
+        if (name.startsWith("spawner_boat_") && (spawnedCount > 0) == name.endsWith("_cap")) {
             throw new AssertionError(name + " did not exercise the expected class limit");
+        }
+        if (riders && spawnedCount != 3) {
+            throw new AssertionError(name + " expected one tree, got " + spawnedCount + " entities");
         }
         out.write("{\"type\":\"spawner\",\"name\":" + jsonString(name)
                 + ",\"pos\":[0,64,0]"
@@ -13260,6 +13278,7 @@ public final class MobOracle {
                 + ",\"player\":" + (near ? "[0.5,64.0,0.5]" : "[0.5,64.0,30.5]")
                 + ",\"difficulty\":2"
                 + ",\"entity\":" + jsonString(BuiltInRegistries.ENTITY_TYPE.getKey(type).toString())
+                + ",\"riders\":" + jsonString(riders ? SPAWNER_RIDERS : "{}")
                 + ",\"delay\":1"
                 + ",\"spawnCount\":4,\"maxNearbyEntities\":6,\"spawnRange\":4"
                 + ",\"requiredPlayerRange\":16,\"minSpawnDelay\":200,\"maxSpawnDelay\":800"
@@ -20278,7 +20297,8 @@ public final class MobOracle {
                 "trial_spawner_full",
                 "trial_spawner_creative_spectator",
                 "trial_spawner_ominous",
-                "trial_spawner_multiplayer")) {
+                "trial_spawner_multiplayer",
+                "trial_spawner_passengers", "trial_spawner_boat_passengers")) {
             if (only != null && !name.startsWith(only)) continue;
             playTrialSpawnerCase(official, out, name);
             cases++;
@@ -20290,7 +20310,9 @@ public final class MobOracle {
         boolean modeTest = name.equals("trial_spawner_creative_spectator");
         boolean ominousTest = name.equals("trial_spawner_ominous");
         boolean multiTest = name.equals("trial_spawner_multiplayer");
-        EntityType<?> type = EntityTypes.ZOMBIE;
+        boolean riders = name.endsWith("_passengers");
+        boolean boat = name.equals("trial_spawner_boat_passengers");
+        EntityType<?> type = boat ? EntityTypes.OAK_BOAT : EntityTypes.ZOMBIE;
         int cooldownLength = 100;
         int playerRange = 14;
         int totalMobs = 1;
@@ -20321,7 +20343,11 @@ public final class MobOracle {
         var be = new net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity(spawnerPos, spawnerState);
         be.setLevel(level);
         // 自定义配置：只刷僵尸、一次一只、短冷却；不祥场景挂两张战利品表和 40 刻不祥物品冷却。
-        net.minecraft.nbt.CompoundTag entityTag = new net.minecraft.nbt.CompoundTag();
+        level.trialRiderScene = riders;
+        var entityTag = net.minecraft.nbt.TagParser.parseCompoundFully(riders ? SPAWNER_RIDERS : "{}");
+        if (boat) {
+            entityTag.put("Pos", net.minecraft.nbt.TagParser.parseCompoundFully("{p:[2.5d,64.0d,1.5d]}").get("p"));
+        }
         entityTag.putString("id", BuiltInRegistries.ENTITY_TYPE.getKey(type).toString());
         var spawnData = new net.minecraft.world.level.SpawnData(entityTag,
                 java.util.Optional.empty(), java.util.Optional.empty());
@@ -20424,10 +20450,11 @@ public final class MobOracle {
                 }
                 if (killTick > 0 && tick == killTick) {
                     for (Entity e : new ArrayList<>(level.tracked)) {
-                        if (e instanceof Mob mob) {
-                            mob.discard();
+                        if (e instanceof Mob || e.getType() == EntityTypes.OAK_BOAT) {
+                            e.discard();
                         }
                     }
+                    if (riders) level.tracked.removeIf(Entity::isRemoved);
                 }
                 boolean ominous = level.getBlockState(spawnerPos)
                         .getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OMINOUS);
@@ -20437,12 +20464,14 @@ public final class MobOracle {
             }
             JsonArray spawned = new JsonArray();
             for (Entity e : level.tracked) {
-                if (e instanceof Mob mob && seen.add(mob.getId())) {
+                if ((e instanceof Mob || e.getType() == EntityTypes.OAK_BOAT) && seen.add(e.getId())) {
                     JsonArray row = new JsonArray();
-                    row.add(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()));
-                    row.add(Double.doubleToRawLongBits(mob.getX()));
-                    row.add(Double.doubleToRawLongBits(mob.getY()));
-                    row.add(Double.doubleToRawLongBits(mob.getZ()));
+                    row.add(BuiltInRegistries.ENTITY_TYPE.getId(e.getType()));
+                    row.add(Double.doubleToRawLongBits(e.getX()));
+                    row.add(Double.doubleToRawLongBits(e.getY()));
+                    row.add(Double.doubleToRawLongBits(e.getZ()));
+                    row.add(Float.floatToRawIntBits(e.getYRot()));
+                    row.add(e.getVehicle() == null ? -1 : BuiltInRegistries.ENTITY_TYPE.getId(e.getVehicle().getType()));
                     spawned.add(row);
                 }
             }
@@ -20534,12 +20563,15 @@ public final class MobOracle {
                     + " totalEjected=" + totalEjected + " detectEvents=" + detectEvents
                     + " spawnEvents=" + spawnEvents);
         }
+        // 第 70 刻清场，冷却后再刷一棵，每棵三个实体。
+        // Clear at tick 70, then spawn a second three-entity tree after cooldown.
+        if (riders && seen.size() != 6) throw new AssertionError(name + " expected two trees, got " + seen.size());
         out.write("{\"type\":\"trialSpawner\",\"name\":" + jsonString(name)
                 + ",\"pos\":[0,64,0]"
                 + ",\"blocks\":" + initialBlocks
                 + ",\"player\":[0.5,64.0,0.5]"
                 + ",\"difficulty\":2"
-                + ",\"entity\":\"minecraft:zombie\""
+                + ",\"entity\":" + jsonString(entityTag.toString())
                 + ",\"totalMobs\":" + totalMobs
                 + ",\"simultaneousMobs\":" + simultaneousMobs
                 + ",\"addedPerPlayer\":" + addedPerPlayer
@@ -46707,6 +46739,7 @@ public final class MobOracle {
         Mob lastReinforcement;
         Mob seededReinforcement;
         boolean spawnerScene;
+        boolean trialRiderScene;
         /**
          * 新生成的经验球也进 `tracked`，`ExperienceOrb.tryMergeToExisting` 才找得到同一刻
          * 先落地的那一颗（真服务端的实体分区里也有它）。
@@ -47806,16 +47839,17 @@ public final class MobOracle {
         /** UUID 和已有实体重复时放不进去，其余放进实体名单。 */
         @Override
         public boolean tryAddFreshEntityWithPassengers(Entity entity) {
-            for (Entity existing : tracked) {
-                if (existing.getUUID().equals(entity.getUUID())) {
-                    return false;
+            List<Entity> tree = spawnerScene || trialRiderScene
+                    ? entity.getSelfAndPassengers().toList() : List.of(entity);
+            for (Entity member : tree) {
+                for (Entity existing : tracked) {
+                    if (existing.getUUID().equals(member.getUUID())) {
+                        return false;
+                    }
                 }
             }
-            tracked.add(entity);
-            // 刷怪笼对拍：这一轮新加的实体同时进 `spawned`，供逐刻帧记录种类和位置。
-            if (spawnerScene) {
-                spawned.add(entity);
-            }
+            tracked.addAll(tree);
+            if (spawnerScene) spawned.addAll(tree);
             return true;
         }
 

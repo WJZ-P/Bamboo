@@ -388,7 +388,6 @@ pub fn prepare_summon(
     pos: Vec3,
     nbt: Option<&Tag>,
 ) -> Result<SummonTree, SummonError> {
-    use crate::archive::{entity::prepare_nonmob, tag};
     if !is_in_spawnable_bounds(BlockPos::containing(pos)) {
         return Err(SummonError::InvalidPosition);
     }
@@ -397,38 +396,89 @@ pub fn prepare_summon(
     {
         return Err(SummonError::Peaceful);
     }
+    prepare_tree(world, name, pos, nbt, None, SpawnReason::Command)
+}
+
+/// 根实体已通过刷怪检查。只有带乘客的标签才构造整棵树、一起检查 UUID。
+///
+/// The root has passed the spawner checks. Only build and validate a tree for passengers.
+pub(crate) fn add_spawner_entity(
+    world: &mut World,
+    entity: Entity,
+    tag: &Tag,
+    reason: SpawnReason,
+) -> EntityUid {
+    use crate::archive::tag::{field, string_or};
+    if matches!(tag, Tag::Compound(entries) if entries.len() == 1)
+        || !matches!(field(tag, "Passengers"), Some(Tag::List(children)) if !children.is_empty())
+    {
+        return world.add_prepared_entity_with_reason(entity, reason.into());
+    }
+    let Some(name) = string_or(tag, "id") else {
+        return -1;
+    };
+    prepare_tree(
+        world,
+        name,
+        entity.position,
+        Some(tag),
+        Some(entity),
+        reason,
+    )
+    .and_then(|tree| tree.add_with_reason(world, reason.into()))
+    .unwrap_or(-1)
+}
+
+fn prepare_tree(
+    world: &mut World,
+    name: &str,
+    pos: Vec3,
+    nbt: Option<&Tag>,
+    mut prepared_root: Option<Entity>,
+    reason: SpawnReason,
+) -> Result<SummonTree, SummonError> {
+    use crate::archive::{entity::prepare_nonmob, tag};
     let empty = Tag::Compound(Vec::new());
     let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty), true)];
     let mut built: Vec<(Entity, bool)> = Vec::new();
     let mut displays = Vec::new();
     let mut identities = std::collections::HashSet::new();
     while let Some((parent, name, input, attached)) = pending.pop() {
-        let name = if name.contains(':') {
-            std::borrow::Cow::Borrowed(name)
+        let mut entity = if let Some(root) = prepared_root.take() {
+            root
         } else {
-            std::borrow::Cow::Owned(format!("minecraft:{name}"))
+            let name = if name.contains(':') {
+                std::borrow::Cow::Borrowed(name)
+            } else {
+                std::borrow::Cow::Owned(format!("minecraft:{name}"))
+            };
+            let Tag::Compound(fields) = input else {
+                continue;
+            };
+            let mut single: Vec<_> = fields
+                .iter()
+                .filter(|(k, _)| k != "Passengers" && k != "id")
+                .cloned()
+                .collect();
+            single.push(("id".into(), Tag::String(name.to_string())));
+            let tag = Tag::Compound(single);
+            let result = if let Some(kind) = MobType::by_name(&name) {
+                prepare_summoned_mob(world, kind, pos, &tag).map(Some)
+            } else {
+                prepare_nonmob(world, &tag, pos).map_err(|e| SummonError::Failed(e.0))
+            };
+            match result {
+                Ok(Some(e)) => e,
+                _ if parent.is_some() => continue,
+                Err(error) => return Err(error),
+                _ => return Err(SummonError::Failed(name.into_owned())),
+            }
         };
-        let Tag::Compound(fields) = input else {
-            continue;
-        };
-        let mut single: Vec<_> = fields
-            .iter()
-            .filter(|(k, _)| k != "Passengers" && k != "id")
-            .cloned()
-            .collect();
-        single.push(("id".into(), Tag::String(name.to_string())));
-        let tag = Tag::Compound(single);
-        let result = if let Some(kind) = MobType::by_name(&name) {
-            prepare_summoned_mob(world, kind, pos, &tag).map(Some)
-        } else {
-            prepare_nonmob(world, &tag, pos).map_err(|e| SummonError::Failed(e.0))
-        };
-        let mut entity = match result {
-            Ok(Some(e)) => e,
-            _ if parent.is_some() => continue,
-            Err(error) => return Err(error),
-            _ => return Err(SummonError::Failed(name.into_owned())),
-        };
+        // 试炼刷怪笼对每个乘客重新抽朝向，普通刷怪笼保留其 Rotation。
+        // Trial spawners roll a yaw for every passenger. Ordinary spawners keep Rotation.
+        if parent.is_some() && reason == SpawnReason::TrialSpawner {
+            snap_to(&mut entity, pos, world.random().next_float() * 360.0, 0.0);
+        }
         if parent.is_none()
             && nbt.is_none()
             && let Some(kind) = entity.kind.mob().map(|m| m.mob_type)
@@ -1485,6 +1535,30 @@ mod summon_coverage_tests {
 
     use super::*;
     use crate::{BlockTicks, testing::TestLevel};
+
+    #[test]
+    fn spawner_passengers_reject_a_duplicate_rider_without_adding_the_mount() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let tag = mc_bamboo_nbt::parse_snbt(
+            "{id:'minecraft:oak_boat',Passengers:[{id:'minecraft:cow',UUID:[I;1,2,3,4]}]}",
+        )
+        .unwrap();
+        let mut attempt =
+            |at| world.spawn_from_spawn_data(&tag, at, 90.0, 0.0, SpawnReason::TrialSpawner, None);
+        let boat = attempt(Vec3::new(1.5, 64.0, 1.5)).unwrap();
+        assert_eq!(attempt(Vec3::new(4.5, 64.0, 1.5)), None);
+        let entities = world.live_entities();
+        assert_eq!(entities.len(), 2);
+        let root = entities.iter().find(|entity| entity.uuid == boat).unwrap();
+        let rider = entities
+            .iter()
+            .find(|entity| entity.vehicle == Some(root.id))
+            .unwrap();
+        assert_eq!(root.passengers.as_slice(), &[rider.id]);
+        assert_eq!(rider.position, root.position);
+    }
 
     /// 官方 `EntityTypes` 里只有玩家和浮漂带 `noSummon()`；别的类型 `/summon` 不带 NBT
     /// 都要能构造出来，且根实体的类型就是命令写的那一个。

@@ -14,6 +14,7 @@ use mc_bamboo_blocks::{
     entity::{Entity, ctx::PlayerView, mob::MobType},
 };
 use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_nbt::Tag;
 
 use super::*;
 
@@ -29,6 +30,8 @@ pub(super) struct SpawnerCase {
     delay: i32,
     pre_place: i32,
     nearby_type: i32,
+    #[serde(deserialize_with = "read_entity_tag")]
+    riders: Tag,
     block_light: i32,
     egg: bool,
     frames: Vec<SpawnerFrame>,
@@ -39,8 +42,13 @@ pub(super) struct SpawnerCase {
 struct SpawnerFrame {
     delay: i32,
     entity: String,
-    spawned: Vec<[i32; 4]>,
+    spawned: Vec<[i64; 6]>,
     level_seed: i64,
+}
+
+pub(super) fn read_entity_tag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Tag, D::Error> {
+    let raw = String::deserialize(input)?;
+    mc_bamboo_nbt::parse_snbt(&raw).map_err(serde::de::Error::custom)
 }
 
 impl SpawnerCase {
@@ -135,6 +143,7 @@ impl Report {
     pub(super) fn replay_spawner(&mut self, case: &SpawnerCase) {
         self.cases += 1;
         let broken = match self.break_test.as_deref() {
+            Some("spawner_passengers") => "spawner_passengers",
             Some("spawner_boat") => "spawner_boat",
             Some("spawner_delay") => "spawner_delay",
             Some("spawner_lit") => "spawner_lit",
@@ -147,7 +156,20 @@ impl Report {
         ticks.set_time(1000);
         {
             let mut world = World::new(&mut level, &mut ticks);
-            let mut spawner = SpawnerBlockEntity::new(pos);
+            let mut spawner = if broken != "spawner_passengers"
+                && matches!(&case.riders, Tag::Compound(fields) if !fields.is_empty())
+            {
+                let raw = Tag::Compound(vec![
+                    (
+                        "SpawnData".into(),
+                        Tag::Compound(vec![("entity".into(), case.riders.clone())]),
+                    ),
+                    ("SpawnPotentials".into(), Tag::List(Vec::new())),
+                ]);
+                SpawnerBlockEntity::read(pos, &raw)
+            } else {
+                SpawnerBlockEntity::new(pos)
+            };
             // `spawner_entity` 改坏确认：故意把实体换成僵尸，让非僵尸场景的 `entity` /
             // `spawned` 类型对不上。
             let name = if broken == "spawner_entity" {
@@ -199,16 +221,20 @@ impl Report {
                 }
                 world.tick_block_entities();
             }
-            let spawned: Vec<[i32; 4]> = level
-                .entities
-                .take_spawn_snapshots()
-                .into_iter()
+            let added = level.entities.take_spawn_snapshots();
+            let spawned = added
+                .iter()
                 .map(|public| {
+                    let vehicle = public
+                        .vehicle
+                        .and_then(|uid| added.iter().position(|other| other.uid == uid));
                     [
-                        public.kind.entity_type(),
-                        (public.position.x * 2.0) as i32,
-                        public.position.y as i32,
-                        (public.position.z * 2.0) as i32,
+                        i64::from(public.kind.entity_type()),
+                        public.position.x.to_bits() as i64,
+                        public.position.y.to_bits() as i64,
+                        public.position.z.to_bits() as i64,
+                        i64::from(public.yaw.to_bits() as i32),
+                        vehicle.map_or(-1, |index| index as i64),
                     ]
                 })
                 .collect();

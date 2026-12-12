@@ -118,18 +118,6 @@ impl SpawnData {
         }
     }
 
-    /// 实体标签是否只有一个 `id` 键（`getEntityToSpawn().size() == 1 && id` 存在）。
-    ///
-    /// Whether the entity tag holds exactly one `id` key.
-    fn is_id_only(&self) -> bool {
-        match &self.entity {
-            Tag::Compound(entries) if entries.len() == 1 => {
-                matches!(entries.first(), Some((key, Tag::String(_))) if key == "id")
-            }
-            _ => false,
-        }
-    }
-
     /// `CustomSpawnRules.isValidPosition`：方块光和有效天空光都落在两个闭区间里。
     ///
     /// `CustomSpawnRules.isValidPosition`: the block light and the effective sky
@@ -524,7 +512,7 @@ impl BaseSpawner {
             let (_, uid) = world.commit_spawn_data_entity(
                 entity,
                 kind,
-                is_mob && data.is_id_only(),
+                &data.entity,
                 spawn::SpawnReason::Spawner,
                 false,
                 None,
@@ -587,23 +575,11 @@ impl BaseSpawner {
         data: &SpawnData,
         entity_type: i32,
     ) -> NonMobSpawn {
-        let Some(facts) = usize::try_from(entity_type)
-            .ok()
-            .and_then(|index| mc_bamboo_data::entity_types::FACTS.get(index))
-        else {
-            return NonMobSpawn::GiveUp;
-        };
         let at =
             read_pos(&data.entity).unwrap_or_else(|| random_position(world, pos, self.spawn_range));
-        let half = f64::from(facts.width / 2.0);
-        let aabb = Aabb::new(
-            at.x - half,
-            at.y,
-            at.z - half,
-            at.x + half,
-            at.y + f64::from(facts.height),
-            at.z + half,
-        );
+        let Some(aabb) = non_mob_spawn_box(entity_type, at) else {
+            return NonMobSpawn::GiveUp;
+        };
         if !natural::no_collision(world, aabb) {
             return NonMobSpawn::Skipped;
         }
@@ -621,7 +597,8 @@ impl BaseSpawner {
             return NonMobSpawn::GiveUp;
         }
         spawn::snap_to(&mut entity, at, world.random().next_float() * 360.0, 0.0);
-        let uid = world.add_prepared_entity_with_reason(entity, spawn::SpawnReason::Spawner.into());
+        let uid =
+            spawn::add_spawner_entity(world, entity, &data.entity, spawn::SpawnReason::Spawner);
         if uid < 0 {
             return NonMobSpawn::GiveUp;
         }
@@ -760,10 +737,24 @@ fn weighted<'a>(
     None
 }
 
+/// 非生物的 `EntityType.getSpawnAABB`。 / Spawn box for a non-mob entity type.
+pub(crate) fn non_mob_spawn_box(entity_type: i32, at: Vec3) -> Option<Aabb> {
+    let facts = mc_bamboo_data::entity_types::FACTS.get(usize::try_from(entity_type).ok()?)?;
+    let half = f64::from(facts.width / 2.0);
+    Some(Aabb::new(
+        at.x - half,
+        at.y,
+        at.z - half,
+        at.x + half,
+        at.y + f64::from(facts.height),
+        at.z + half,
+    ))
+}
+
 /// `BaseSpawner.lambda$serverTick$0`：随机落点。
 ///
 /// The random spawn position of `lambda$serverTick$0`.
-fn random_position(world: &World, pos: BlockPos, spawn_range: i32) -> Vec3 {
+pub(crate) fn random_position(world: &World, pos: BlockPos, spawn_range: i32) -> Vec3 {
     let random = world.random();
     let range = f64::from(spawn_range);
     let x = f64::from(pos.x) + (random.next_double() - random.next_double()) * range + 0.5;
@@ -775,7 +766,7 @@ fn random_position(world: &World, pos: BlockPos, spawn_range: i32) -> Vec3 {
 /// `valueInput.read("Pos", Vec3.CODEC)`：恰好 3 个 double 的列表，否则 `None`。
 ///
 /// `valueInput.read("Pos", Vec3.CODEC)`: a list of exactly three doubles, else `None`.
-fn read_pos(entity: &Tag) -> Option<Vec3> {
+pub(crate) fn read_pos(entity: &Tag) -> Option<Vec3> {
     let Some(Tag::List(values)) = tag::field(entity, "Pos") else {
         return None;
     };
@@ -786,7 +777,9 @@ fn read_pos(entity: &Tag) -> Option<Vec3> {
     for (index, value) in values.iter().enumerate() {
         pos[index] = tag::java_f64(value).ok()?;
     }
-    Some(Vec3::new(pos[0], pos[1], pos[2]))
+    let at = Vec3::new(pos[0], pos[1], pos[2]);
+    (pos.into_iter().all(f64::is_finite) && spawn::is_in_spawnable_bounds(BlockPos::containing(at)))
+        .then_some(at)
 }
 
 /// `EntityTypeTest.forExactClass`：不同木材共用 Boat 或 ChestBoat 类，竹筏各自独立。
