@@ -222,9 +222,11 @@ public final class EntityOracle {
             cases += orbPickup(official, out);
             cases += movingPistonCollision(official, out);
             cases += blockEntityPushes(official, out);
+            cases += pistonTracking(official, out, false);
             cases += pushTargetOrder(official, out);
             if (options.contains("--include-piston-reentry")) {
                 cases += pushTargetReentry(official, out);
+                cases += pistonTracking(official, out, true);
             }
             cases += dynamicShapeCollision(official, out);
             cases += minecartStraight(official, out);
@@ -1929,18 +1931,14 @@ public final class EntityOracle {
         return 1;
     }
 
-    /** 从一次跟踪同步结束到下一次结束。分开收集 tick 内的移除包和下一次常规同步。 */
-    private static int mergeTracking(Official official, Writer out, boolean orb) throws Exception {
-        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
-        level.blocks.put(BlockPos.asLong(2, -61, 0), Blocks.STONE.defaultBlockState());
-        var packets = new DecorPackets(official.registries);
+    private static PersistentEntitySectionManager<Entity> trackingSections(FakeLevel level,
+            DecorPackets packets, java.util.Map<Entity, net.minecraft.server.level.ServerEntity> trackers,
+            net.minecraft.world.level.entity.EntityTickList ticking) {
         var listener = allocate(MergeListener.class);
         listener.packets = packets;
         var viewer = allocate(ServerPlayer.class);
         viewer.connection = listener;
-        var ticking = new net.minecraft.world.level.entity.EntityTickList();
-        var trackers = new java.util.LinkedHashMap<Entity, net.minecraft.server.level.ServerEntity>();
-        var manager = new PersistentEntitySectionManager<>(Entity.class, new LevelCallback<Entity>() {
+        return new PersistentEntitySectionManager<>(Entity.class, new LevelCallback<Entity>() {
             public void onCreated(Entity entity) {}
             public void onDestroyed(Entity entity) {}
             public void onSectionChange(Entity entity) {}
@@ -1958,6 +1956,16 @@ public final class EntityOracle {
                 trackers.remove(entity).removePairing(viewer);
             }
         }, emptyStorage());
+    }
+
+    /** 从一次跟踪同步结束到下一次结束。分开收集 tick 内的移除包和下一次常规同步。 */
+    private static int mergeTracking(Official official, Writer out, boolean orb) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        level.blocks.put(BlockPos.asLong(2, -61, 0), Blocks.STONE.defaultBlockState());
+        var packets = new DecorPackets(official.registries);
+        var ticking = new net.minecraft.world.level.entity.EntityTickList();
+        var trackers = new java.util.LinkedHashMap<Entity, net.minecraft.server.level.ServerEntity>();
+        var manager = trackingSections(level, packets, trackers, ticking);
         manager.updateChunkStatus(new ChunkPos(0, 0), Visibility.TICKING);
         manager.processPendingLoads();
         level.live = true;
@@ -2000,6 +2008,45 @@ public final class EntityOracle {
                     + ",\"sync\":" + jsonStrings(packets.take()) + "}");
         }
         out.write("]}\n");
+        return 1;
+    }
+
+    /** 两个展示框被同一个移动面推掉，低编号那个可选先离段再返回。
+     * Break two frames with one moving face, optionally reentering the first frame's section. */
+    private static int pistonTracking(Official official, Writer out, boolean reentered) throws Exception {
+        var scene = Scene.items(official, new Long2ObjectOpenHashMap<>(), false);
+        var level = scene.level;
+        var packets = new DecorPackets(official.registries);
+        var pos = new BlockPos(2, -59, 0);
+        var state = Blocks.MOVING_PISTON.defaultBlockState().setValue(BlockStateProperties.FACING, Direction.EAST);
+        level.blocks.put(pos.asLong(), state);
+        attachPiston(scene, pos, Blocks.STONE.defaultBlockState(), Direction.EAST, true, false, 0);
+        var manager = trackingSections(level, packets, new java.util.LinkedHashMap<>(),
+                new net.minecraft.world.level.entity.EntityTickList());
+        manager.updateChunkStatus(new ChunkPos(0, 0), Visibility.TICKING);
+        manager.updateChunkStatus(new ChunkPos(2, 0), Visibility.TICKING);
+        manager.processPendingLoads();
+        level.sections = manager.getEntityGetter();
+        var first = new net.minecraft.world.entity.decoration.ItemFrame(level, pos, Direction.EAST);
+        var second = new net.minecraft.world.entity.decoration.ItemFrame(level, pos, Direction.EAST);
+        first.setId(FIRST_ITEM_ID);
+        second.setId(FIRST_ITEM_ID + 1);
+        if (!manager.addNewEntity(first) || !manager.addNewEntity(second)) throw new AssertionError("frames");
+        if (reentered) {
+            var at = first.position();
+            first.setPos(at.add(32, 0, 0));
+            first.setPos(at);
+        }
+        packets.take();
+        var piston = (PistonMovingBlockEntity) level.getBlockEntity(pos);
+        level.gameTime = 1;
+        PistonMovingBlockEntity.tick(level, pos, state, piston);
+        var sent = packets.take();
+        if (!first.isRemoved() || !second.isRemoved() || sent.size() != 2) {
+            throw new AssertionError("piston removal " + first.isRemoved() + " " + second.isRemoved() + " " + sent);
+        }
+        out.write("{\"type\":\"pistonTracking\",\"reentered\":" + reentered
+                + ",\"packets\":" + jsonStrings(sent) + "}\n");
         return 1;
     }
 
@@ -5138,8 +5185,11 @@ public final class EntityOracle {
             return List.of();
         }
 
+        private LevelEntityGetter<Entity> sections;
+
         @Override
         protected LevelEntityGetter<Entity> getEntities() {
+            if (sections != null) return sections;
             return new TrackedEntities(tracked, live);
         }
 

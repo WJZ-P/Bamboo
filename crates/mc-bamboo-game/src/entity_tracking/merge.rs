@@ -138,6 +138,59 @@ pub fn replay_landing(threads: usize) -> Vec<Vec<u8>> {
     packets
 }
 
+/// 同一推动面撞到两个展示框，记录方块实体阶段的移除次序。
+/// Capture the removal order of two frames struck by one moving face during the block entity phase.
+pub fn replay_piston_removals(threads: usize, reentered: bool) -> Vec<Vec<u8>> {
+    use mc_bamboo_blocks::{PistonMoving, World, state::FACING};
+    use mc_bamboo_data::{blocks, packets::play::clientbound};
+
+    let (mut region, capture) = scene();
+    let pos = BlockPos::new(2, -59, 0);
+    let state = BlockState(blocks::MOVING_PISTON).with(FACING, Direction::East);
+    region.chunks.set_block(pos, state.0);
+    let (mut level, ticks) = region.block_level();
+    World::new(&mut level, ticks).set_block_entity(Box::new(PistonMoving::from_facts(
+        pos,
+        BlockState(blocks::STONE),
+        Direction::East.id() as u8,
+        true,
+        false,
+        0,
+        0,
+    )));
+    let ids = [false, false].map(|glowing| {
+        region
+            .entities
+            .spawn_row(Entity::item_frame(pos, Direction::East, glowing).split())
+    });
+    if reentered {
+        for dx in [32.0, -32.0] {
+            region
+                .entities
+                .with_mut(ids[0], |e| e.position.x += dx)
+                .unwrap();
+        }
+    }
+    sync(&mut region);
+    capture.take(&mut region);
+    region.advance_tick();
+    interaction::run_entity_ticks(threads, &mut region, None);
+    assert!(ids.iter().all(|&id| region.entity_tracking.has_viewers(id)));
+    interaction::run_block_entity_ticks(&mut region);
+    assert!(
+        ids.iter()
+            .all(|&id| region.entities.public_at(id).is_none())
+    );
+    let mut packets = capture.take(&mut region);
+    // 破坏声和掉落物的配对不属于原展示框的跟踪流。
+    // Breaking sounds and pairing of new drops are outside the original frames' tracking streams.
+    packets.retain(|p| p[0] == clientbound::REMOVE_ENTITIES as u8);
+    if threads != 0 {
+        interaction::release_local_entity_pool();
+    }
+    packets
+}
+
 /// 穿过末地门并在同一刻落地，记录原处方块、发往末地的沙子数和原观察者收到的包。
 /// Sweep through an end portal onto stone. Return the landing state, outgoing sand count and source packets.
 pub fn replay_falling_portal(threads: usize) -> (u32, usize, Vec<Vec<u8>>) {
@@ -270,6 +323,15 @@ pub fn replay_boundaries(name: &str, threads: usize, ticks: usize) -> Vec<Bounda
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn piston_removes_both_frames_during_the_push() {
+        let removals = [FIRST_ENTITY_ID, FIRST_ENTITY_ID + 1]
+            .map(|id| packet_body(&RemoveEntities { entity_ids: &[id] }));
+        for threads in [0, 2] {
+            assert_eq!(replay_piston_removals(threads, false), removals);
+        }
+    }
 
     #[test]
     fn falling_portal_keeps_source_landing_and_removes_once_with_both_drivers() {

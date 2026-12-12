@@ -59,6 +59,10 @@ enum Line {
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
+    PistonTracking {
+        reentered: bool,
+        packets: Vec<String>,
+    },
     FallingPortal {
         state: u32,
         copies: usize,
@@ -800,6 +804,19 @@ impl Report {
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);
+                }
+                Line::PistonTracking { reentered, packets } => {
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let stream = mc_bamboo_game::entity_tracking::merge::replay_piston_removals(
+                            threads, reentered,
+                        );
+                        self.compare_packets(
+                            &format!("piston_tracking reentered={reentered} threads={threads}"),
+                            &packets,
+                            &stream,
+                        );
+                    }
                 }
                 Line::FallingPortal {
                     state,
