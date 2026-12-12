@@ -36555,6 +36555,7 @@ public final class MobOracle {
             containers(all);
             itemUse(all);
             consume(all);
+            gear(all);
             consumeMore(all);
             riding(all);
             damage(all);
@@ -37484,6 +37485,58 @@ public final class MobOracle {
             furnace.player();
             furnace.useItemOn(1, 0, MAIN, 4, 64, 0, Direction.WEST).closeContainer(3, 0);
             all.add(furnace);
+        }
+
+        private static void gear(List<Sc> all) {
+            for (String kind : new String[] {"dry", "wet", "efficiency", "aqua_affinity", "depth_strider",
+                    "respiration", "swift_sneak", "soul_speed", "haste", "mining_fatigue", "conduit_power",
+                    "breath_of_the_nautilus", "water_breathing"}) {
+                Sc sc = new Sc("gear_" + kind, 16);
+                JsonObject player = sc.player();
+                JsonObject pick = give(player, "main", Items.DIAMOND_PICKAXE, 1);
+                sc.block(5, 64, 0, Blocks.STONE.defaultBlockState());
+                boolean water = switch (kind) {
+                    case "wet", "aqua_affinity", "depth_strider", "respiration", "conduit_power",
+                            "breath_of_the_nautilus", "water_breathing" -> true;
+                    default -> false;
+                };
+                if (water) {
+                    sc.block(2, 64, 0, Blocks.WATER.defaultBlockState());
+                    sc.block(2, 65, 0, Blocks.WATER.defaultBlockState());
+                }
+                sc.move(1, 0, 2.5, 64.0, 0.5, true);
+                switch (kind) {
+                    case "dry", "wet" -> {}
+                    case "efficiency" -> enchant(pick, kind, 4);
+                    case "aqua_affinity", "respiration" ->
+                        enchant(give(player, "head", Items.DIAMOND_HELMET, 1), kind, kind.equals("respiration") ? 3 : 1);
+                    case "depth_strider", "soul_speed" ->
+                        enchant(give(player, "feet", Items.DIAMOND_BOOTS, 1), kind, 3);
+                    case "swift_sneak" -> enchant(give(player, "legs", Items.DIAMOND_LEGGINGS, 1), kind, 3);
+                    default -> {
+                        player.addProperty("effect", kind);
+                        player.addProperty("duration", 8);
+                        player.addProperty("amplifier", 1);
+                    }
+                }
+                if (kind.equals("soul_speed")) {
+                    sc.block(3, 63, 0, Blocks.SOUL_SOIL.defaultBlockState());
+                    sc.move(4, 0, 3.5, 64.0, 0.5, true);
+                    sc.move(11, 0, 4.5, 64.0, 0.5, true);
+                }
+                all.add(sc);
+            }
+        }
+
+        private static JsonArray gearStep(ServerPlayer player) {
+            JsonArray row = spawnInts(Float.floatToRawIntBits(player.getDestroySpeed(Blocks.STONE.defaultBlockState())),
+                    player.getAirSupply());
+            for (var attribute : List.of(Attributes.MINING_EFFICIENCY, Attributes.SUBMERGED_MINING_SPEED,
+                    Attributes.WATER_MOVEMENT_EFFICIENCY, Attributes.SNEAKING_SPEED, Attributes.MOVEMENT_SPEED,
+                    Attributes.MOVEMENT_EFFICIENCY, Attributes.OXYGEN_BONUS)) {
+                row.add(Double.doubleToRawLongBits(player.getAttributeValue(attribute)));
+            }
+            return row;
         }
 
         private static void itemUse(List<Sc> all) {
@@ -39220,7 +39273,9 @@ public final class MobOracle {
                 if (spec.has("effect")) {
                     var effect = BuiltInRegistries.MOB_EFFECT.get(Identifier.withDefaultNamespace(spec.get("effect").getAsString()))
                             .orElseThrow();
-                    player.addEffect(new MobEffectInstance(effect, 200));
+                    player.addEffect(new MobEffectInstance(effect,
+                            spec.has("duration") ? spec.get("duration").getAsInt() : 200,
+                            spec.has("amplifier") ? spec.get("amplifier").getAsInt() : 0));
                     spec.addProperty("effectId", BuiltInRegistries.MOB_EFFECT.getId(effect.value()));
                 }
                 player.initInventoryMenu();
@@ -39281,6 +39336,7 @@ public final class MobOracle {
             JsonArray hitPackets = new JsonArray();
             JsonArray hitEffects = new JsonArray();
             JsonArray hitDamage = new JsonArray();
+            JsonArray gearSteps = new JsonArray();
             List<java.util.ArrayDeque<Integer>> packetKinds = new ArrayList<>();
             if (scene.meleeTrace) {
                 for (RecordingListener connection : connections) {
@@ -39717,6 +39773,7 @@ public final class MobOracle {
                     world.snowflakeLog.clear();
                     snowflakes.add(flakes);
                 }
+                if (scene.name.startsWith("player_event_gear_")) gearSteps.add(gearStep(players.getFirst()));
                 if (scene.mobHits) {
                     JsonArray hits = new JsonArray();
                     for (Entity target : entities) {
@@ -39955,6 +40012,10 @@ public final class MobOracle {
                 row.add("watched", watched);
                 row.add("sounds", sounds);
                 row.add("snowflakes", snowflakes);
+            }
+            if (!gearSteps.isEmpty()) {
+                row.addProperty("traceGear", true);
+                row.add("gear", gearSteps);
             }
             if (scene.mobHits) {
                 row.addProperty("traceMobHits", true);

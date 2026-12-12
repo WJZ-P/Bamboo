@@ -41,6 +41,8 @@ pub(super) struct PlayerEventsCase {
     /// 每刻的事件，`名字@x,y,z|来源标签|状态`；下标 0 是第 1 刻。
     /// Events per tick, `name@x,y,z|source label|state`; index 0 is tick 1.
     events: Vec<Vec<String>>,
+    #[serde(default)]
+    gear: Vec<[i64; 9]>,
     /// 场景有 `watch` 时每刻每名玩家的着火刻数。
     /// Each player's remaining fire ticks per tick, when the scene has `watch`.
     #[serde(default)]
@@ -332,6 +334,16 @@ impl Report {
         }
         for (index, (official, tick)) in case.events.iter().zip(&ticks).enumerate() {
             self.steps += 1;
+            if name.starts_with("player_event_gear_") {
+                let expected = case.gear.get(index);
+                if expected.is_none() || expected != tick.gear.as_ref() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official gear {expected:?}, bamboo {:?}",
+                        index + 1,
+                        tick.gear
+                    ));
+                }
+            }
             if !case.fires.is_empty() || !case.watched.is_empty() {
                 let fires = case.fires.get(index).map_or(&[][..], Vec::as_slice);
                 let frozens = case.frozens.get(index).map_or(&[][..], Vec::as_slice);

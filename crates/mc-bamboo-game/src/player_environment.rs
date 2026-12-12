@@ -58,6 +58,9 @@ pub(crate) struct Environment {
     pub remaining_fire_ticks: i32,
     /// `Entity.airSupply`。
     pub air_supply: i32,
+    /// 这一刻装备修饰符更新前的氧气加成，仅供本次环境刻读取。
+    /// Oxygen bonus before the equipment refresh, consumed by this environment tick.
+    pub oxygen_before_equipment: Option<f64>,
     /// `Entity.ticksFrozen`（细雪）。
     pub ticks_frozen: i32,
     /// 这一刻眼睛是否在细雪里（`inPowderSnow`），下一刻清零。
@@ -76,6 +79,7 @@ impl Default for Environment {
         Self {
             remaining_fire_ticks: 0,
             air_supply: MAX_AIR,
+            oxygen_before_equipment: None,
             ticks_frozen: 0,
             in_powder_snow: false,
             froze_this_tick: false,
@@ -1113,7 +1117,11 @@ fn tick_player(region: &mut Region, id: PlayerId) {
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        let bonus = player.attributes.value(attribute::OXYGEN_BONUS);
+        let bonus = player
+            .environment
+            .oxygen_before_equipment
+            .take()
+            .unwrap_or_else(|| player.attributes.value(attribute::OXYGEN_BONUS));
         let has_wb = player.effects.has(mob_effect::WATER_BREATHING);
         let has_conduit = player.effects.has(mob_effect::CONDUIT_POWER);
         let has_nautilus = player.effects.has(mob_effect::BREATH_OF_THE_NAUTILUS);
@@ -1354,6 +1362,7 @@ mod tests {
         region.players.get_mut(&id).unwrap().environment = Environment {
             remaining_fire_ticks: 200,
             air_supply: 137,
+            oxygen_before_equipment: None,
             ticks_frozen: 77,
             in_powder_snow: true,
             froze_this_tick: true,

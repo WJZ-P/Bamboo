@@ -8,15 +8,15 @@
 
 | 注册名 | 场景 | 观察 |
 | --- | --- | --- |
-| `aqua_affinity` | 单 | 水下速掘的浸水挖掘速度 |
+| `aqua_affinity` | `player_event_gear_aqua_affinity` | 水下速掘的浸水挖掘速度 |
 | `bane_of_arthropods` | `player_event_pve_attack_bonus_bane_of_arthropods_spider` | 节肢杀手对蜘蛛的加伤和缓慢 |
 | `binding_curse` | 单 | 绑定诅咒阻止生存玩家换下装备 |
 | `blast_protection` | `player_event_pve_defend_creeper_protected` | 爆炸保护的伤害和冲量 |
 | `breach` | `player_event_hurt_pvp_mace_breach` | 破甲下砸对钻石护甲的伤害 |
 | `channeling` | `trident_channeling_mob` | 雷雨中引雷 |
 | `density` | `player_event_hurt_pvp_mace_density` | 致密的下落加伤 |
-| `depth_strider` | 单 | 深海探索者的水下移动效率 |
-| `efficiency` | 单 | 效率对正确工具的采掘速度 |
+| `depth_strider` | `player_event_gear_depth_strider` | 深海探索者的水下移动效率 |
+| `efficiency` | `player_event_gear_efficiency` | 效率对正确工具的采掘速度 |
 | `feather_falling` | `combat_zombie_feather_falling` | 摔落保护对摔伤和石笋的减伤 |
 | `fire_aspect` | `player_event_pve_attack_burn_husk` | 火焰附加点燃尸壳 |
 | `fire_protection` | `player_event_hurt_pvp_modifier_fire_protection` | 火焰保护的燃烧和伤害 |
@@ -39,14 +39,14 @@
 | `protection` | `player_event_hurt_pvp_modifier_protection` | 保护的减伤 |
 | `punch` | `arrow_power_punch_hit` | 冲击的额外击退 |
 | `quick_charge` | `shot_crossbow_quick_charge` | 快速装填时间 |
-| `respiration` | 单 | 水下呼吸的耗氧概率 |
+| `respiration` | `player_event_gear_respiration` | 水下呼吸的耗氧概率 |
 | `riptide` | `trident_riptide` | 激流自旋命中 |
 | `sharpness` | `player_attack_enchant_sharpness` | 锋利 III 的近战伤害 |
 | `silk_touch` | 单 | 精准采集影响矿石掉落 |
 | `smite` | `player_event_pve_attack_bonus_smite_husk` | 亡灵杀手对尸壳的加伤 |
-| `soul_speed` | 单 | 灵魂疾行进出灵魂沙时的属性变化 |
+| `soul_speed` | `player_event_gear_soul_speed` | 灵魂疾行进出灵魂土时的速度和移动效率 |
 | `sweeping_edge` | `player_attack_sweeping_edge` | 横扫之刃的副目标伤害 |
-| `swift_sneak` | 单 | 迅捷潜行的潜行速度 |
+| `swift_sneak` | `player_event_gear_swift_sneak` | 迅捷潜行的潜行速度 |
 | `thorns` | `player_event_hurt_pvp_modifier_thorns_return` | 荆棘反伤 |
 | `unbreaking` | `zombie_armor_unbreaking` | 耐久附魔的护甲损耗和破损 |
 | `vanishing_curse` | `player_death_vanishing_only` | 消失诅咒物品死亡不掉落 |
@@ -58,8 +58,8 @@
 | --- | --- | --- |
 | `speed` | `effect_give_stack` | 速度叠加与隐藏效果恢复 |
 | `slowness` | `player_event_pve_defend_arrow_stray` | 流浪者箭命中后的缓慢 |
-| `haste` | 单 | 急迫的挖掘速度 |
-| `mining_fatigue` | 单 | 挖掘疲劳的采掘惩罚 |
+| `haste` | `player_event_gear_haste` | 急迫的挖掘速度 |
+| `mining_fatigue` | `player_event_gear_mining_fatigue` | 挖掘疲劳的采掘惩罚 |
 | `strength` | `player_event_hurt_pvp_modifier_strength` | 力量的近战加伤 |
 | `instant_health` | `effect_instant_health` | 瞬间治疗 |
 | `instant_damage` | `thrown_splash_harming` | 喷溅瞬间伤害 |
@@ -84,7 +84,7 @@
 | `luck` | `effect_catalog_luck` | 幸运的属性和持续时间 |
 | `unluck` | `effect_catalog_unluck` | 霉运的属性和持续时间 |
 | `slow_falling` | `effect_slow_falling_fall` | 移动夹具，缓降清零摔落距离 |
-| `conduit_power` | 单 | 潮涌能量与急迫的挖掘速度选择 |
+| `conduit_power` | `player_event_gear_conduit_power` | 潮涌能量的水下挖掘速度、氧气和到期 |
 | `dolphins_grace` | `dolphin_grace_swimming` | 游泳时海豚的恩惠 |
 | `bad_omen` | `trial_spawner_shared_omen` | 双笼共享玩家的不祥之兆 |
 | `hero_of_the_village` | `effect_catalog_hero_of_the_village` | 村庄英雄的到期与清除包，折扣另测 |
@@ -95,7 +95,7 @@
 | `weaving` | `combat_weaving` | 盘丝死亡生成蜘蛛网 |
 | `oozing` | `combat_oozing` | 渗浆死亡生成史莱姆 |
 | `infested` | `combat_infested` | 寄生在受伤时生成蠹虫 |
-| `breath_of_the_nautilus` | `effect_catalog_breath_of_the_nautilus` | 鹦鹉螺之息的持续时间和同步 |
+| `breath_of_the_nautilus` | `player_event_gear_breath_of_the_nautilus` | 鹦鹉螺之息在水下停止耗氧，到期恢复耗氧 |
 
 ## 物品用法
 

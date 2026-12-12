@@ -91,6 +91,10 @@ pub(crate) fn rebuild(region: &mut Region) {
         players, chunks, ..
     } = region;
     for player in players.values_mut() {
+        // LivingEntity.baseTick 先耗氧，之后才由 detectEquipmentUpdates 换入新装备的修饰符。
+        // LivingEntity.baseTick uses air before detectEquipmentUpdates applies the new equipment.
+        player.environment.oxygen_before_equipment =
+            Some(player.attributes.value(attribute::OXYGEN_BONUS));
         let on_solid = frost_block_solid(player, chunks);
         rebuild_player(player, on_solid);
     }

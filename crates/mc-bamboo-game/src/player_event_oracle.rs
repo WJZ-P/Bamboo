@@ -64,6 +64,9 @@ pub struct PlayerEvent {
 /// sounds.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlayerEventTick {
+    /// 挖掘速度、氧气及七项装备属性的原始位。
+    /// Mining speed, air and the raw bits of seven equipment attributes.
+    pub gear: Option<[i64; 9]>,
     pub events: Vec<PlayerEvent>,
     /// 场景有 `tracePositions` 时每名玩家 `[x, y, z 的原始位, 维度]`，随后每个场景实体
     /// `[x, y, z 的原始位, 0]`（移除了的全 0），否则为空。维度 0 主世界、1 下界、2 末地。
@@ -987,12 +990,13 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 }
             }
             if spec.get("effectId").is_some() {
-                player
-                    .effects
-                    .add(mc_bamboo_blocks::entity::mob::effects::EffectInstance::new(
+                player.effects.add(
+                    mc_bamboo_blocks::entity::mob::effects::EffectInstance::with_amplifier(
                         int(spec, "effectId")?,
-                        200,
-                    ));
+                        spec.get("duration").and_then(Value::as_i64).unwrap_or(200) as i32,
+                        spec.get("amplifier").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    ),
+                );
                 crate::player_attributes::rebuild_player(&mut player, false);
             }
             player.motion.mark_loaded();
@@ -1746,8 +1750,31 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 ])
             }));
         }
+        let gear = if scene.get("traceGear").and_then(Value::as_bool) == Some(true) {
+            use mc_bamboo_data::registries::attribute as attr;
+            let id = senders.first().ok_or("missing miner")?.0;
+            let speed =
+                crate::interaction::mining::speed_for_oracle(region, id, BlockPos::new(5, 64, 0))
+                    .ok_or("missing miner")?;
+            let player = &region.players[&id];
+            let bits = |key| player.attributes.value(key).to_bits() as i64;
+            Some([
+                i64::from(speed.to_bits()),
+                i64::from(player.environment.air_supply),
+                bits(attr::MINING_EFFICIENCY),
+                bits(attr::SUBMERGED_MINING_SPEED),
+                bits(attr::WATER_MOVEMENT_EFFICIENCY),
+                bits(attr::SNEAKING_SPEED),
+                bits(attr::MOVEMENT_SPEED),
+                bits(attr::MOVEMENT_EFFICIENCY),
+                bits(attr::OXYGEN_BONUS),
+            ])
+        } else {
+            None
+        };
         out.push(PlayerEventTick {
             trace,
+            gear,
             awarded,
             events,
             fires,
