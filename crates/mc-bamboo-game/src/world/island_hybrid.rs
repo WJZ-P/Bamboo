@@ -1132,7 +1132,7 @@ impl World {
                 None => ISLAND_WAIT_SLICE,
             };
             let pool = self.master.pool.as_mut().expect("分离驱动一定有线程池");
-            match pool.wait(slice) {
+            match pool.wait_for_tick(slice) {
                 Wait::Back(back) => {
                     ids.extend(self.seat(*back, Some(began)));
                     continue;

@@ -3384,7 +3384,7 @@ impl World {
         let mut stop_requested: Option<Instant> = None;
         loop {
             let pool = self.master.pool.as_mut().expect("分离驱动一定有线程池");
-            match pool.wait(ISLAND_WAIT_SLICE) {
+            match pool.wait_for_tick(ISLAND_WAIT_SLICE) {
                 Wait::Back(back) => return Some(back),
                 Wait::Lost => {
                     panic!("every island tick thread is gone; the island cannot come back")

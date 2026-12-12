@@ -527,14 +527,67 @@ impl IslandPool {
             }
         }
         drop(queues);
-        // 只有指定线程能取自己的队列。进公共队列时全部线程都有活，
-        // 它们回到锁内会先查公共队列再睡。
-        // Only the selected worker can take its private queue. When a job goes
-        // to the shared queue all workers have work and check it before sleeping.
+        // 初次只叫指定线程。直接进公共队列时所有线程都有活，回来会先查队列再睡。
+        // Initially wake just the preferred worker. When all workers are busy,
+        // each checks the shared queue before sleeping.
         if let Some(index) = idle {
             self.dispatch.wake[index].notify_one();
         }
         Ok(())
+    }
+
+    /// 等待这一刻交回。给指定线程一小段时间接手，逾期仍未开跑的岛
+    /// 交给公共队列，原线程和空闲线程都能领，谁先拿到锁谁跑。
+    ///
+    /// Give the preferred worker a head start. If a handoff is still pending,
+    /// let idle workers race the preferred one for the same job.
+    pub(crate) fn wait_for_tick(&mut self, timeout: Duration) -> Wait {
+        const GRACE: Duration = Duration::from_millis(1);
+        if timeout <= GRACE || self.handles.len() == 1 {
+            return self.wait(timeout);
+        }
+        let start = Instant::now();
+        if self
+            .dispatch
+            .queues
+            .try_lock()
+            .is_ok_and(|queues| queues.own.iter().all(VecDeque::is_empty))
+        {
+            return self.wait(timeout.saturating_sub(start.elapsed()));
+        }
+        match self.wait(GRACE) {
+            Wait::Pending => self.share_unclaimed(),
+            reply => return reply,
+        }
+        self.wait(timeout.saturating_sub(start.elapsed()))
+    }
+
+    fn share_unclaimed(&self) {
+        let mut queues = self.dispatch.lock();
+        // 只有主控能派活，等待期间不会有新的私有任务。刚被领走的任务
+        // 已在同一把锁内转入 running，不能重复派发或改它的超时起点。
+        // Only the master dispatches. No private job can arrive during the wait.
+        // A worker moves its claim into running under this same lock.
+        let pending = queues.own.iter().filter(|queue| !queue.is_empty()).count();
+        if pending == 0 {
+            return;
+        }
+        let helpers: Vec<_> = (0..queues.busy.len())
+            .filter(|&i| queues.busy[i] == 0 && !queues.retired[i])
+            .take(pending)
+            .collect();
+        for owner in 0..queues.own.len() {
+            if queues.running[owner].is_none()
+                && let Some(job) = queues.own[owner].pop_front()
+            {
+                queues.busy[owner] -= 1;
+                queues.shared.push_back(job);
+            }
+        }
+        drop(queues);
+        for helper in helpers {
+            self.dispatch.wake[helper].notify_one();
+        }
     }
 
     /// 等一个岛交回，最多等 `timeout`。
@@ -791,6 +844,37 @@ mod tests {
         assert!(!back.queued);
         assert!(back.panic.is_none());
         back.island
+    }
+
+    #[test]
+    fn an_idle_worker_takes_an_unclaimed_island_once() {
+        let mut pool = IslandPool::new(2, stall_body).unwrap();
+        let island = stalled_island(&Arc::new(AtomicBool::new(true)));
+        // 给没有线程的槽位派活，模拟指定线程收到通知后一直没有排上。
+        // A slot without a thread models a notified worker that never gets CPU.
+        let owner = {
+            let mut queues = pool.dispatch.lock();
+            let index = queues.own.len();
+            queues.own.push(VecDeque::new());
+            queues.busy.push(0);
+            queues.running.push(None);
+            queues.retired.push(false);
+            index
+        };
+        assert!(pool.dispatch(owner, island, 41).is_ok());
+        assert!(matches!(pool.wait_for_tick(Duration::ZERO), Wait::Pending));
+        let Wait::Back(back) = pool.wait_for_tick(Duration::from_secs(2)) else {
+            panic!("空闲线程未接手");
+        };
+        assert_eq!(back.ticket, 41);
+        assert_ne!(back.worker, owner);
+        assert!(!back.queued);
+        assert!(back.panic.is_none());
+        assert!(pool.withdraw(41).is_none());
+        let queues = pool.dispatch.lock();
+        assert_eq!(queues.busy, [0; 3]);
+        assert!(queues.shared.is_empty());
+        assert!(queues.own.iter().all(VecDeque::is_empty));
     }
 
     #[test]
