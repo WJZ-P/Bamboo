@@ -535,7 +535,7 @@ pub(crate) fn wake_up_ticks(total: i64) -> i64 {
     } else {
         DAY_PERIOD + duration
     };
-    total + step
+    total.wrapping_add(step)
 }
 
 /// 主控在 `World::advance_world_clock` 里调用：跳到早上、清天气，并打上
@@ -569,7 +569,30 @@ pub(crate) fn skip_night(
         return false;
     }
     let previous = global.clocks()[0].1.total_ticks;
-    let next = wake_up_ticks(previous);
+    // 标记缺失或已经到达时只同步时钟，不清掉小数刻。
+    // Missing or current markers still sync the clock but keep its fraction.
+    let next = if let Some(set) = global
+        .packs
+        .data
+        .bound
+        .registries
+        .as_ref()
+        .and_then(|world| world.timelines.as_deref())
+    {
+        let Some((ticks, period)) =
+            set.marker("minecraft:overworld", "minecraft:wake_up_from_sleep")
+        else {
+            return true;
+        };
+        if mc_bamboo_data::timeline::occurs_at(previous, ticks, period) {
+            return true;
+        }
+        mc_bamboo_data::timeline::resolve_marker(previous, ticks, period)
+    } else if previous % DAY_PERIOD == 0 {
+        return true;
+    } else {
+        wake_up_ticks(previous)
+    };
     global
         .clock_named_mut("minecraft:overworld")
         .expect("overworld clock")

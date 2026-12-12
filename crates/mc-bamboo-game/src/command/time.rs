@@ -9,7 +9,11 @@
 
 use mc_bamboo_command::{ParsedCommand, Value, argument::suggest_identifier};
 use mc_bamboo_core::DimId;
-use mc_bamboo_data::{dimension::DimensionFacts, registries::world_clock, timeline::TimelineSet};
+use mc_bamboo_data::{
+    dimension::DimensionFacts,
+    registries::world_clock,
+    timeline::{TimelineSet, occurs_at, resolve_marker},
+};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::CommandWorld;
@@ -278,9 +282,14 @@ pub(crate) fn set_marker(
 ) -> Result<(), CommandFail> {
     let name = clock_for(&parsed.arguments, region.current())?;
     let marker_name = required_text(parsed, "timemarker")?;
-    let marker = markers(world_set(global))
-        .find(|marker| marker.name == marker_name && marker.clock == name);
-    let Some((ticks, period)) = marker.map(|marker| (marker.ticks, marker.period)) else {
+    let marker = match world_set(global) {
+        Some(set) => set.marker(name, marker_name),
+        None => markers(None)
+            .find(|marker| marker.name == marker_name && marker.clock == name)
+            .map(|marker| (marker.ticks, marker.period)),
+    };
+    let Some((ticks, period)) = marker else {
+        publish(global, region, name);
         return Err(fail_with(
             "commands.time.no_time_marker_found",
             [marker_name.into(), name.into()],
@@ -289,6 +298,7 @@ pub(crate) fn set_marker(
     let (previous, total) = {
         let clock = clock_mut(global, name)?;
         if occurs_at(clock.total_ticks, ticks, period) {
+            publish(global, region, name);
             return Err(fail_with(
                 "commands.time.set.already_at_time_marker",
                 [name.into(), marker_name.into()],
@@ -603,34 +613,4 @@ fn required_text<'a>(parsed: &'a ParsedCommand, name: &str) -> Result<&'a str, C
 /// remainder takes the dividend's sign).
 fn wrap_time(ticks: i64) -> i32 {
     (ticks % i64::from(i32::MAX)) as i32
-}
-
-/// 官方 `ClockTimeMarker.occursAt`：没有周期时比总刻数，有周期时比周期内的刻。
-///
-/// Official `ClockTimeMarker.occursAt`: the total ticks without a period, the ticks within the
-/// period otherwise.
-fn occurs_at(total: i64, ticks: i64, period: Option<i64>) -> bool {
-    match period {
-        Some(period) => ticks == total % period,
-        None => ticks == total,
-    }
-}
-
-/// 官方 `ClockTimeMarker.resolveTimeToMoveTo`：没有周期时直接跳到标记的刻；有周期时往前走到
-/// 下一次出现（`durationToNext`）。
-///
-/// Official `ClockTimeMarker.resolveTimeToMoveTo`: straight to the marker's ticks without a
-/// period, else forward to its next occurrence (`durationToNext`).
-fn resolve_marker(total: i64, ticks: i64, period: Option<i64>) -> i64 {
-    let Some(period) = period else {
-        return ticks;
-    };
-    let from = total % period;
-    let duration = ticks - from;
-    let step = if duration > 0 {
-        duration
-    } else {
-        period + duration
-    };
-    total.wrapping_add(step)
 }

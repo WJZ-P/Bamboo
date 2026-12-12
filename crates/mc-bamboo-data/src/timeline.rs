@@ -265,6 +265,18 @@ pub struct TimelineSet {
 }
 
 impl TimelineSet {
+    /// 按时钟和标记名取标记的刻和周期。隐藏标记也参与游戏逻辑。
+    /// Look up ticks and period by clock and marker, including hidden markers.
+    pub fn marker(&self, clock: &str, name: &str) -> Option<(i64, Option<i64>)> {
+        self.timelines
+            .iter()
+            .filter(|timeline| timeline.clock == clock)
+            .find_map(|timeline| {
+                let marker = timeline.markers.iter().find(|marker| marker.key == name)?;
+                Some((i64::from(marker.ticks), timeline.period.map(i64::from)))
+            })
+    }
+
     /// 某种维度类型叠的时间线，按叠加顺序。 / The timelines a dimension type layers, in order.
     pub fn for_dimension<'a>(&'a self, type_key: &str) -> impl Iterator<Item = &'a Timeline> + 'a {
         self.dimensions
@@ -301,4 +313,34 @@ pub fn active() -> Option<crate::world_data::ActiveRegistries> {
         return None;
     }
     crate::world_registries::active().filter(|world| world.timelines.is_some())
+}
+
+/// 官方 `ClockTimeMarker.occursAt`：没有周期时比总刻数，有周期时比周期内的刻。
+///
+/// Official `ClockTimeMarker.occursAt`: the total ticks without a period, the ticks within the
+/// period otherwise.
+pub fn occurs_at(total: i64, ticks: i64, period: Option<i64>) -> bool {
+    match period {
+        Some(period) => total.checked_rem(period) == Some(ticks),
+        None => ticks == total,
+    }
+}
+
+/// 官方 `ClockTimeMarker.resolveTimeToMoveTo`：没有周期时直接跳到标记的刻；有周期时往前走到
+/// 下一次出现（`durationToNext`）。
+///
+/// Official `ClockTimeMarker.resolveTimeToMoveTo`: straight to the marker's ticks without a
+/// period, else forward to its next occurrence (`durationToNext`).
+pub fn resolve_marker(total: i64, ticks: i64, period: Option<i64>) -> i64 {
+    let Some(period) = period else {
+        return ticks;
+    };
+    let from = total.checked_rem(period).unwrap_or(0);
+    let duration = ticks - from;
+    let step = if duration > 0 {
+        duration
+    } else {
+        period + duration
+    };
+    total.wrapping_add(step)
 }

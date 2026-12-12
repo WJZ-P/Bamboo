@@ -2215,3 +2215,37 @@ fn time_markers_and_timelines_follow_pack_timelines() {
     world.run("execute store result score #once x run time query probe:once");
     assert_eq!(world.score("#once"), Some(7));
 }
+
+#[test]
+fn inserted_timeline_rebinds_dimension_tags_and_moves_the_sleep_marker() {
+    use mc_bamboo_core::DimId;
+    let packs = Packs::new("early-timeline");
+    packs.pack("early");
+    packs.write(
+        "early/data/probe/timeline/aaa.json",
+        r#"{"clock":"minecraft:overworld","period_ticks":200,
+            "time_markers":{"minecraft:wake_up_from_sleep":30},
+            "tracks":{"minecraft:gameplay/sky_light_level":{"keyframes":[{"ticks":0,"value":9.0}]}}}"#,
+    );
+    packs.write(
+        "early/data/minecraft/timeline/day.json",
+        r#"{"clock":"minecraft:overworld"}"#,
+    );
+    packs.write(
+        "early/data/minecraft/tags/timeline/in_nether.json",
+        r#"{"values":["probe:aaa"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let tags = &world.global.packs.data.tag_snapshot;
+    assert_eq!(
+        tags.find("minecraft:timeline", "minecraft:in_nether"),
+        Some(&[4, 0][..])
+    );
+    assert_eq!(world.global.sky_darken_of(DimId::Nether), 6);
+    world.run("time set 31");
+    assert!(crate::sleep::skip_night(&mut world.global, true, false));
+    assert_eq!(world.global.clock().total_ticks, 230);
+    crate::sleep::skip_night(&mut world.global, true, false);
+    assert_eq!(world.global.clock().total_ticks, 230);
+}

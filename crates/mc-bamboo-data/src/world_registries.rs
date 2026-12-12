@@ -213,6 +213,12 @@ impl WorldTables {
     /// The keys of a table in this world's id order when it differs from core.
     pub fn keys(&self, registry: &str) -> Option<Vec<&str>> {
         match registry {
+            "minecraft:timeline" => self.timelines.as_ref().map(|timelines| {
+                timelines
+                    .iter()
+                    .map(|timeline| timeline.key.as_str())
+                    .collect()
+            }),
             "minecraft:painting_variant" => self
                 .paintings
                 .as_ref()
