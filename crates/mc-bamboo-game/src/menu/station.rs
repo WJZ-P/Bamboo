@@ -3135,15 +3135,17 @@ pub(crate) fn prepare_mount_replay(
     inventory: &[ItemStack],
     seeds: &[(usize, ItemStack)],
     creative: bool,
+    mount: &mc_bamboo_blocks::entity::mob::Mob,
+    columns: u8,
 ) -> Station {
-    let mut station = Station::create(Kind::Mount(0), 1, BlockPos::new(0, 0, 0));
+    let mut station = Station::create(Kind::Mount(columns), 1, BlockPos::new(0, 0, 0));
     station.creative = creative;
     station.load_player(inventory, 0);
     station.mount = Some(mount::Mount {
         entity: 1,
-        mob_type: mc_bamboo_blocks::entity::mob::MobType::Nautilus,
-        saddle_usable: true,
-        chested: false,
+        mob_type: mount.mob_type,
+        saddle_usable: mc_bamboo_blocks::entity::mob::equine::inventory::saddle_usable(mount),
+        chested: columns > 0,
         equips: Vec::new(),
     });
     station.suppress = true;

@@ -75,6 +75,9 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.animal.nautilus.AbstractNautilus;
 import net.minecraft.world.entity.animal.nautilus.Nautilus;
 import net.minecraft.world.inventory.NautilusInventoryMenu;
+import net.minecraft.world.inventory.HorseInventoryMenu;
+import net.minecraft.world.entity.animal.equine.AbstractChestedHorse;
+import net.minecraft.world.entity.animal.equine.AbstractHorse;
 import net.minecraft.world.entity.player.PlayerEquipment;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.flag.FeatureFlags;
@@ -619,6 +622,10 @@ public final class MenuOracle {
                     write(nautilusCase(written, index, options.seed()));
                     written++;
                 }
+                for (int index = 0; index < MOUNT_CASES; index++) {
+                    write(horseCase(written, index, options.seed()));
+                    written++;
+                }
                 write(componentCase(written));
                 written++;
                 write(lootChestCase(written));
@@ -758,6 +765,124 @@ public final class MenuOracle {
                 step.addProperty("button", click[1]);
                 step.addProperty("input", click[2]);
                 step.addProperty("menuButton", menuButton);
+                step.add("outcome", outcome(menu));
+                steps.add(step);
+            }
+            line.add("steps", steps);
+            return line;
+        }
+
+        /** 马科坐骑物品栏的题数。 / Number of equine mount inventory cases. */
+        private static final int MOUNT_CASES = 30;
+
+        /**
+         * 马科坐骑物品栏：官方 `HorseInventoryMenu` 的鞍、身体（都是 `ArmorSlot`）、
+         * 箱子格和玩家 36 格。坐骑按题号轮换马、驴、骡、羊驼、骷髅马，带不带箱子、
+         * 驯服与否、幼年与否也跟着题号变；玩家背包里放鞍、马铠、地毯、箱子和杂物，
+         * 逐步点击后逐槽比。
+         *
+         * Equine mount inventory: vanilla `HorseInventoryMenu`'s saddle and body
+         * `ArmorSlot`s, chest slots and the player's 36 slots. The mount rotates through
+         * horse, donkey, mule, llama and skeleton horse, with chest, tamed and baby flags
+         * varying by case; the player's inventory holds saddles, horse armour, carpets,
+         * chests and filler, compared slot by slot after every click.
+         */
+        private JsonObject horseCase(int id, int variant, long baseSeed) {
+            Random random = new Random(baseSeed * 11_000_027L + variant);
+            boolean creative = variant % 4 == 3;
+            FakePlayer player = FakePlayer.create(creative);
+            Inventory inventory = player.getInventory();
+            for (int i = 0, count = 4 + random.nextInt(10); i < count; i++) {
+                inventory.setItem(inventorySlot(random), mountStack(random));
+            }
+            net.minecraft.world.entity.EntityType<? extends AbstractHorse> type = switch (variant % 5) {
+                case 0 -> net.minecraft.world.entity.EntityTypes.HORSE;
+                case 1 -> net.minecraft.world.entity.EntityTypes.DONKEY;
+                case 2 -> net.minecraft.world.entity.EntityTypes.MULE;
+                case 3 -> net.minecraft.world.entity.EntityTypes.LLAMA;
+                default -> net.minecraft.world.entity.EntityTypes.SKELETON_HORSE;
+            };
+            // 官方 `EntityType.create` 在这个假世界里要注册表；直接 `create` 构造器。
+            // `EntityType.create` needs a full fake level here; call the factory directly.
+            AbstractHorse horse = type.create(player.level(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+            horse.setPos(0.5, 64.0, 0.5);
+            boolean tame = variant % 6 != 2;
+            boolean baby = variant % 7 == 4;
+            horse.setTamed(tame);
+            if (baby) {
+                horse.setAge(-24000);
+            }
+            int columns = 0;
+            if (horse instanceof AbstractChestedHorse chested && variant % 3 != 0) {
+                chested.setChest(true);
+                columns = type == net.minecraft.world.entity.EntityTypes.LLAMA ? 1 + variant % 5 : 5;
+            }
+            if (variant % 2 == 0) {
+                horse.setItemSlot(EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+            }
+            if (variant % 4 == 1) {
+                horse.setItemSlot(EquipmentSlot.BODY, new ItemStack(
+                        type == net.minecraft.world.entity.EntityTypes.LLAMA ? Items.CARPET.pick(net.minecraft.world.item.DyeColor.RED) : Items.IRON_HORSE_ARMOR));
+            }
+            SimpleContainer chest = new SimpleContainer(columns * 3);
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                if (random.nextInt(3) == 0) {
+                    chest.setItem(slot, mountStack(random));
+                }
+            }
+            // 快捷栏前两格固定放鞍和这头坐骑能穿的身体装备，点击序列开头先把它们快速移动和
+            // 手放进鞍位、身体位，没驯服的驴骡和幼年驴骡的鞍位就一定会被试到。
+            // The first two hotbar slots always hold a saddle and body gear this mount can
+            // wear, and the clicks open by quick-moving and hand-placing them into the
+            // saddle and body slots, so the saddle slot of untamed or baby donkeys and
+            // mules always gets tried.
+            inventory.setItem(0, new ItemStack(Items.SADDLE));
+            inventory.setItem(1, new ItemStack(type == net.minecraft.world.entity.EntityTypes.LLAMA
+                    ? Items.CARPET.pick(net.minecraft.world.item.DyeColor.WHITE) : Items.GOLDEN_HORSE_ARMOR));
+            AbstractContainerMenu menu = new HorseInventoryMenu(CONTAINER_ID, inventory, chest, horse, columns);
+            menu.setSynchronizer(new Sync());
+            JsonObject line = new JsonObject();
+            line.addProperty("type", "case");
+            line.addProperty("id", id);
+            line.addProperty("shape", "horse_mount");
+            line.addProperty("creative", creative);
+            line.addProperty("mountType", BuiltInRegistries.ENTITY_TYPE.getId(type));
+            line.addProperty("tame", tame);
+            line.addProperty("baby", baby);
+            line.addProperty("columns", columns);
+            JsonArray mountItems = new JsonArray();
+            mountItems.add(idCount(horse.getItemBySlot(EquipmentSlot.SADDLE)));
+            mountItems.add(idCount(horse.getItemBySlot(EquipmentSlot.BODY)));
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                mountItems.add(idCount(chest.getItem(slot)));
+            }
+            line.add("container", mountItems);
+            line.add("inventory", inventoryItems(inventory));
+            line.add("data", new JsonArray());
+            line.add("open", outcome(menu));
+            JsonArray steps = new JsonArray();
+            int hotbar = 2 + columns * 3 + 27;
+            List<int[]> clicks = new ArrayList<>();
+            clicks.add(new int[]{hotbar, 0, 1});
+            clicks.add(new int[]{hotbar + 1, 0, 1});
+            clicks.add(new int[]{0, 0, 0});
+            clicks.add(new int[]{hotbar, 0, 0});
+            clicks.add(new int[]{hotbar + 1, 0, 0});
+            clicks.add(new int[]{1, 0, 0});
+            clicks.add(new int[]{hotbar + 1, 0, 0});
+            clicks.add(new int[]{1, 0, 1});
+            clicks.addAll(clickSequence(random, menu.slots.size()));
+            for (int[] click : clicks) {
+                menu.suppressRemoteUpdates();
+                menu.clicked(click[0], click[1], INPUTS[click[2]], player);
+                menu.setRemoteCarried(HashedStack.EMPTY);
+                menu.resumeRemoteUpdates();
+                menu.broadcastChanges();
+                JsonObject step = new JsonObject();
+                step.addProperty("slot", click[0]);
+                step.addProperty("button", click[1]);
+                step.addProperty("input", click[2]);
+                step.addProperty("menuButton", false);
                 step.add("outcome", outcome(menu));
                 steps.add(step);
             }
@@ -1694,6 +1819,27 @@ public final class MenuOracle {
 
         private Palette() {
         }
+    }
+
+    /** 坐骑题的物品：鞍、马铠、地毯、箱子和几样杂物。 / Mount case items. */
+    private static ItemStack mountStack(Random random) {
+        Item[] items = {
+            Items.SADDLE,
+            Items.IRON_HORSE_ARMOR,
+            Items.DIAMOND_HORSE_ARMOR,
+            Items.LEATHER_HORSE_ARMOR,
+            Items.CARPET.pick(net.minecraft.world.item.DyeColor.WHITE),
+            Items.CARPET.pick(net.minecraft.world.item.DyeColor.RED),
+            Items.CHEST,
+            Items.IRON_NAUTILUS_ARMOR,
+            Items.STONE,
+            Items.APPLE,
+            Items.DIAMOND_SWORD,
+        };
+        Item item = items[random.nextInt(items.length)];
+        int max = new ItemStack(item).getMaxStackSize();
+        int count = random.nextInt(4) == 0 ? max : 1 + random.nextInt(max);
+        return new ItemStack(item, count);
     }
 
     private static ItemStack randomStack(Random random) {
