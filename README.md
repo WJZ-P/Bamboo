@@ -1995,7 +1995,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   工作台、合成器、切石机、锻造台、熔炉、高炉、烟熏炉、酿造台、织布机、砂轮、
   附魔台、铁砧和制图台旁观者也能打开，有书的讲台也能打开，没有书的讲台和架子放过。
   旁观者的菜单按钮全部忽略，包括织布机选图案和附魔台选选项。旁观者不计入箱子的开合人数。探针里管理员用 `/gamemode` 把 `Spectator` 切成旁观模式，再让它右键工作台打开菜单。
-  没有 `container.spectatorCantOpen`。
+  还有战利品表的容器（箱子、木桶、潜影盒、发射器、投掷器、漏斗、运输船和运输矿车）旁观者打不开，
+  照官方 `ServerPlayer.openMenu` 回红字的 `container.spectatorCantOpen`。旁观者右键运输船、运输矿车和漏斗矿车
+  （`Player.interactOn` 的 `MenuProvider` 分支）能打开它们的菜单，不解包、不发 `container_open` 游戏事件。
   矿石点亮、龙蛋传送和音符盒发声这些方块 `attack` 已经按官方逻辑执行。音符盒的声音在方块事件里算好后发成音效包，
   音符粒子由方块事件交给客户端。头颅的自定义音效按 `createVariableRangeEvent` 内联发送。
 - 命令方块、结构方块、拼图方块和测试方块只有 `canUseGameMasterBlocks`（创造模式的瞬间破坏，并且权限等级至少 2）才能放。调试棒同样要这个权限：左键切换属性，右键改值。权限来自 `ops.json`，`/op` 和 `/deop` 能在运行中改名单。

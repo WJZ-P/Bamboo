@@ -1047,7 +1047,12 @@ fn opening_a_loot_chest_fills_its_slots_before_syncing_them() {
     assert_eq!(&shown[..entry.slots.len()], entry.slots.as_slice());
 }
 
-/// 旁观者能打开，但官方 `canOpen` 在有表时不让他解包。
+/// 官方 `RandomizableContainerBlockEntity.canOpen`：有表时旁观者打不开，`ServerPlayer.openMenu`
+/// 回红字的 `container.spectatorCantOpen`（快捷栏上方），表不解包；表没了就能打开。
+///
+/// Vanilla `RandomizableContainerBlockEntity.canOpen`: a spectator cannot open a chest with a
+/// pending table, `ServerPlayer.openMenu` answers with the red `container.spectatorCantOpen`
+/// above the hotbar and the table stays; once it is gone the spectator can open.
 #[test]
 fn a_spectator_does_not_unpack_a_loot_chest() {
     let mut fixture = Fixture::new();
@@ -1068,13 +1073,110 @@ fn a_spectator_does_not_unpack_a_loot_chest() {
             seed: 42,
         }),
     );
-    fixture.open(pos);
+    fixture.take_frames();
+    assert!(open_block(&mut fixture.region, fixture.id, pos));
+    assert!(!fixture.region.menus.contains_key(&fixture.id));
+    let frames = fixture.take_frames();
+    let chat: Vec<&Frame> = frames
+        .iter()
+        .filter(|frame| frame.id == mc_bamboo_data::packets::play::clientbound::SYSTEM_CHAT)
+        .collect();
+    assert_eq!(chat.len(), 1, "{frames:?}");
+    let body = &chat[0].body;
+    let has = |needle: &[u8]| body.windows(needle.len()).any(|window| window == needle);
+    assert!(has(b"container.spectatorCantOpen"));
+    assert!(has(b"red"));
+    assert_eq!(body.last(), Some(&1), "快捷栏上方 / overlay");
     let entry = fixture.entry(pos);
     assert_eq!(
         entry.loot_table.as_deref(),
         Some("minecraft:chests/simple_dungeon")
     );
     assert!(entry.slots.iter().all(ItemStack::is_empty));
+
+    crate::container_loot::set(
+        &mut fixture.region.containers,
+        pos,
+        ContainerKind::Chest,
+        None,
+    );
+    assert!(open_block(&mut fixture.region, fixture.id, pos));
+    assert!(fixture.region.menus.contains_key(&fixture.id));
+}
+
+/// 官方 `Player.interactOn` 的旁观者分支：右键运输船打开菜单，不解包、不发 `CONTAINER_OPEN`；
+/// 还有战利品表时回 `container.spectatorCantOpen`；普通船没反应。
+///
+/// The spectator branch of vanilla `Player.interactOn`: right-clicking a chest boat opens its
+/// menu without unpacking or `CONTAINER_OPEN`; with a pending loot table it answers
+/// `container.spectatorCantOpen`; a plain boat does nothing.
+#[test]
+fn a_spectator_opens_a_chest_boat_without_a_loot_table() {
+    use mc_bamboo_blocks::entity::{Entity, EntityKind};
+    use mc_bamboo_data::registries::entity_type as ids;
+
+    let mut fixture = Fixture::new();
+    fixture
+        .region
+        .players
+        .get_mut(&fixture.id)
+        .unwrap()
+        .game_mode = GameMode::Spectator;
+    let position = Vec3::new(1.5, f64::from(flat::surface_y()), 0.5);
+    let boat = fixture
+        .region
+        .entities
+        .spawn(Entity::boat(ids::OAK_CHEST_BOAT, position));
+    fixture.region.entities.with_mut(boat, |entity| {
+        if let EntityKind::Boat(data) = &mut entity.kind {
+            let chest = data.chest.as_mut().unwrap();
+            chest.loot_table = Some("minecraft:chests/simple_dungeon".to_owned());
+        }
+    });
+    let plain = fixture
+        .region
+        .entities
+        .spawn(Entity::boat(ids::OAK_BOAT, position));
+
+    // 非旁观者的入口不接旁观者。 / The non-spectator entry refuses spectators.
+    assert!(!open_entity_container(
+        &mut fixture.region,
+        fixture.id,
+        boat
+    ));
+    assert!(!super::open_entity_container_as_spectator(
+        &mut fixture.region,
+        fixture.id,
+        plain
+    ));
+
+    fixture.take_frames();
+    assert!(super::open_entity_container_as_spectator(
+        &mut fixture.region,
+        fixture.id,
+        boat
+    ));
+    assert!(!fixture.region.menus.contains_key(&fixture.id));
+    let frames = fixture.take_frames();
+    assert!(frames.iter().any(|frame| {
+        frame.id == mc_bamboo_data::packets::play::clientbound::SYSTEM_CHAT
+            && frame
+                .body
+                .windows(27)
+                .any(|window| window == b"container.spectatorCantOpen")
+    }));
+
+    fixture.region.entities.with_mut(boat, |entity| {
+        if let EntityKind::Boat(data) = &mut entity.kind {
+            data.chest.as_mut().unwrap().loot_table = None;
+        }
+    });
+    assert!(super::open_entity_container_as_spectator(
+        &mut fixture.region,
+        fixture.id,
+        boat
+    ));
+    assert_eq!(fixture.menu().target.entity_container(), Some(boat));
 }
 
 /// 同一个种子在两个空箱子里得到同样的内容；解包之后的表不再求值。

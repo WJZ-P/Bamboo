@@ -2995,9 +2995,7 @@ pub(crate) fn on_interact_entity_at(
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    if player.game_mode == GameMode::Spectator {
-        return;
-    }
+    let spectator = player.game_mode == GameMode::Spectator;
     let position = player.position();
     let eye_height = player.eye_height();
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE);
@@ -3018,6 +3016,14 @@ pub(crate) fn on_interact_entity_at(
     // Large entities extend past their block, so measure from the eye to the nearest point on the box.
     let within_reach = target.bounding_box().distance_to_sqr(eye) < range * range;
     if !within_reach {
+        return;
+    }
+    // 官方 `Player.interactOn` 的旁观者分支：只有 `MenuProvider` 实体（运输船、运输矿车、漏斗矿车）
+    // 有反应，打开它的菜单；其余 `PASS`。
+    // The spectator branch of vanilla `Player.interactOn`: only `MenuProvider` entities (chest
+    // boats, chest and hopper minecarts) react, by opening their menu; anything else is `PASS`.
+    if spectator {
+        crate::menu::open_entity_container_as_spectator(region, id, entity_id);
         return;
     }
     let (player, target) = if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_ENTITY) != 0 {
