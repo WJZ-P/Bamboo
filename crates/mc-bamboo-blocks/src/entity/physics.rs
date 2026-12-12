@@ -1574,11 +1574,10 @@ pub(in crate::entity) fn sweep_movement_with_colliders(
         if !landed {
             step_box = step_box.expanded_towards(0.0, -f64::from(1.0e-5_f32), 0.0);
         }
-        let mut colliders = flatten(&world::collect_block_collisions(
-            step_box,
-            context,
-            &mut blocks,
-        ));
+        let mut colliders = Vec::new();
+        world::visit_block_collisions(step_box, context, &mut blocks, |_, shapes| {
+            colliders.extend_from_slice(shapes);
+        });
         colliders.extend_from_slice(entities);
         colliders.extend(border.collision_colliders(source_x, source_z, step_box));
         let skip = movement_step.y as f32;
@@ -1642,10 +1641,9 @@ pub fn find_supporting_block(
         impl FnMut(BlockPos) -> Option<Aabb>,
     >,
 ) -> Option<BlockPos> {
-    world::nearest_supporting(
-        position,
-        world::collect_block_collisions(bounds, context, blocks),
-    )
+    world::select_support(position, |visit| {
+        world::visit_block_collisions(bounds, context, blocks, |pos, _| visit(pos));
+    })
 }
 
 /// `ServerGamePacketListenerImpl.isEntityCollidingWithAnythingNew` 的方块部分。
@@ -1911,9 +1909,9 @@ fn collide_bounding_box(
     }
     let target = bounds.expanded_towards(movement.x, movement.y, movement.z);
     let mut boxes = entities.to_vec();
-    boxes.extend(flatten(&world::collect_block_collisions(
-        target, context, blocks,
-    )));
+    world::visit_block_collisions(target, context, blocks, |_, shapes| {
+        boxes.extend_from_slice(shapes);
+    });
     boxes.extend(border.collision_colliders(source_x, source_z, target));
     collide_with_shapes(movement, bounds, &boxes)
 }
@@ -1943,14 +1941,6 @@ fn collide_with_shapes(movement: Vec3, bounds: Aabb, boxes: &[Aabb]) -> Vec3 {
         resolved = with_axis(resolved, axis, distance);
     }
     resolved
-}
-
-fn flatten(collisions: &[(BlockPos, Vec<Aabb>)]) -> Vec<Aabb> {
-    let mut boxes = Vec::new();
-    for (_, shapes) in collisions {
-        boxes.extend(shapes.iter().copied());
-    }
-    boxes
 }
 
 fn horizontal_distance_sqr(movement: Vec3) -> f64 {
@@ -2407,6 +2397,40 @@ mod step_tests {
 
     fn no_shulkers(_pos: BlockPos) -> Option<Aabb> {
         None
+    }
+
+    #[test]
+    fn streamed_floor_contacts_stop_motion_and_break_support_ties() {
+        let blocks = || world::CollisionBlocks {
+            block_at: |pos: BlockPos| {
+                BlockState(if pos.y < 0 {
+                    mc_bamboo_data::blocks::STONE
+                } else {
+                    mc_bamboo_data::blocks::AIR
+                })
+            },
+            piston_at: no_pistons,
+            shulker_at: no_shulkers,
+        };
+        let movement = sweep_movement(
+            Vec3::new(0.125, -0.08, 0.0),
+            Aabb::new(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3),
+            0.6,
+            true,
+            CollisionContext::Empty,
+            blocks(),
+            &WorldBorder::default(),
+        );
+        assert_eq!(movement, Vec3::new(0.125, 0.0, 0.0));
+        assert_eq!(
+            find_supporting_block(
+                Vec3::default(),
+                Aabb::new(-0.3, -1.0e-6, -0.3, 0.3, 0.0, 0.3),
+                CollisionContext::Empty,
+                blocks()
+            ),
+            Some(BlockPos::new(0, -1, 0))
+        );
     }
 
     /// 半砖能迈上去，整块和零台阶高度都不能。

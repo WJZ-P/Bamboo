@@ -5,7 +5,10 @@
 pub mod block_push;
 
 use crate::entity::hooks::{RideReason, Subject};
-use std::{borrow::BorrowMut, collections::VecDeque};
+use std::{
+    borrow::{BorrowMut, Cow},
+    collections::VecDeque,
+};
 
 use mc_bamboo_core::{
     BlockPos, ChunkPos, Direction, Hand, LightLayer, Vec3, mth, sign::SignContent,
@@ -661,11 +664,61 @@ where
 fn collect_block_collisions_impl<B, P, S>(
     box_: shape::Aabb,
     context: CollisionContext,
-    mut blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
-    mut has_collision: impl FnMut(i32, i32, i32) -> bool,
+    blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    has_collision: impl FnMut(i32, i32, i32) -> bool,
     kind_of: impl Fn(u32) -> CollisionShapeKind,
 ) -> Vec<(BlockPos, Vec<shape::Aabb>)>
 where
+    B: FnMut(BlockPos) -> BlockState,
+    P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
+    S: FnMut(BlockPos) -> Option<shape::Aabb>,
+{
+    let mut collisions = Vec::new();
+    visit_block_collisions_impl(
+        box_,
+        context,
+        blocks,
+        has_collision,
+        kind_of,
+        &mut |pos, boxes| {
+            collisions.push((pos, boxes.into_owned()));
+        },
+    );
+    collisions
+}
+
+/// 依次交给调用者，整格盒只借用到回调返回。移动只需要盒，支撑判定只需要位置。
+///
+/// Visit in scan order, borrowing full cubes for the callback. Movement needs
+/// just the boxes and support selection needs just the positions.
+pub(crate) fn visit_block_collisions<B, P, S>(
+    box_: shape::Aabb,
+    context: CollisionContext,
+    blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    mut visit: impl FnMut(BlockPos, &[shape::Aabb]),
+) where
+    B: FnMut(BlockPos) -> BlockState,
+    P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
+    S: FnMut(BlockPos) -> Option<shape::Aabb>,
+{
+    visit_block_collisions_impl(
+        box_,
+        context,
+        blocks,
+        |_, _, _| true,
+        mc_bamboo_data::collision_shape_kind,
+        &mut |pos, boxes| visit(pos, &boxes),
+    );
+}
+
+fn visit_block_collisions_impl<B, P, S>(
+    box_: shape::Aabb,
+    context: CollisionContext,
+    mut blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    mut has_collision: impl FnMut(i32, i32, i32) -> bool,
+    kind_of: impl Fn(u32) -> CollisionShapeKind,
+    visit: &mut dyn FnMut(BlockPos, Cow<'_, [shape::Aabb]>),
+) where
     B: FnMut(BlockPos) -> BlockState,
     P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
     S: FnMut(BlockPos) -> Option<shape::Aabb>,
@@ -676,7 +729,6 @@ where
     let y_max = mth::floor(box_.max_y + shape::EPSILON) + 1;
     let z_min = mth::floor(box_.min_z - shape::EPSILON) - 1;
     let z_max = mth::floor(box_.max_z + shape::EPSILON) + 1;
-    let mut collisions = Vec::new();
     let blocks = blocks.borrow_mut();
     // 能站在岩浆上的实体（炽足兽）：岩浆源在空上下文里没有形状，按实体另算；
     // 整段跳过也要关掉，岩浆段在段表里是「没有碰撞」。
@@ -745,7 +797,7 @@ where
                                 f64::from(z),
                             );
                             if shape::join_is_not_empty(&floor, &[box_], shape::BooleanOp::And) {
-                                collisions.push((pos, floor));
+                                visit(pos, Cow::Owned(floor));
                             }
                         }
                         continue;
@@ -772,17 +824,17 @@ where
                             y_origin + 1.0,
                             z_origin + 1.0,
                         ) {
-                            collisions.push((
+                            visit(
                                 pos,
-                                vec![shape::Aabb::new(
+                                Cow::Borrowed(&[shape::Aabb::new(
                                     x_origin,
                                     y_origin,
                                     z_origin,
                                     x_origin + 1.0,
                                     y_origin + 1.0,
                                     z_origin + 1.0,
-                                )],
-                            ));
+                                )]),
+                            );
                         }
                         continue;
                     }
@@ -841,13 +893,15 @@ where
                         }
                     };
                     if matched {
-                        collisions.push((pos, shape::moved(&boxes, x_origin, y_origin, z_origin)));
+                        visit(
+                            pos,
+                            Cow::Owned(shape::moved(&boxes, x_origin, y_origin, z_origin)),
+                        );
                     }
                 }
             }
         }
     }
-    collisions
 }
 
 /// 容器访问要不要叫醒这一格自己的方块实体。
@@ -7415,7 +7469,20 @@ impl<'a> World<'a> {
         box_: shape::Aabb,
         context: CollisionContext,
     ) -> Option<BlockPos> {
-        nearest_supporting(position, self.block_collisions(box_, context))
+        let mut support = None;
+        self.with_block_reader(&mut |block_at| {
+            support = crate::entity::find_supporting_block(
+                position,
+                box_,
+                context,
+                CollisionBlocks {
+                    block_at,
+                    piston_at: |pos| self.moving_piston_shape(pos),
+                    shulker_at: |pos| self.shulker_box_shape(pos),
+                },
+            );
+        });
+        support
     }
 
     /// `ClipContext.Block.FALLDAMAGE_RESETTING` 加 `ClipContext.Fluid.WATER` 的射线。
@@ -7559,9 +7626,23 @@ pub(crate) fn nearest_supporting(
     position: Vec3,
     collisions: Vec<(BlockPos, Vec<shape::Aabb>)>,
 ) -> Option<BlockPos> {
+    select_support(position, |visit| {
+        for (pos, _) in collisions {
+            visit(pos);
+        }
+    })
+}
+
+/// 支撑方块按距离和坐标选取，和碰撞盒是否已收集无关。
+///
+/// Pick by distance and position for both collected and streamed contacts.
+pub(crate) fn select_support(
+    position: Vec3,
+    scan: impl FnOnce(&mut dyn FnMut(BlockPos)),
+) -> Option<BlockPos> {
     let mut main = None;
     let mut main_distance = f64::MAX;
-    for (pos, _) in collisions {
+    scan(&mut |pos| {
         let center = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,
@@ -7573,7 +7654,7 @@ pub(crate) fn nearest_supporting(
             main = Some(pos);
             main_distance = distance;
         }
-    }
+    });
     main
 }
 
