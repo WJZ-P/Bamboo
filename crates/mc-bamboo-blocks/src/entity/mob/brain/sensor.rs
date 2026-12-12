@@ -777,7 +777,7 @@ fn sense_hurt_by(cx: &mut Cx) {
     match living::last_damage_source(cx.mob, cx.time) {
         Some(source) => {
             cx.memories
-                .set(MemoryType::HurtBy, MemoryValue::Damage(source));
+                .set(MemoryType::HurtBy, MemoryValue::Damage(source.remembered()));
             if let Some(attacker) = source.attacker
                 && living(cx, attacker).is_some()
             {

@@ -3324,7 +3324,7 @@ impl DamageKind {
 
 /// 一次伤害的来源，`DamageSource`。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DamageSource {
+pub struct DamageSource<Program = crate::enchantment::killer::ValueProgram> {
     pub kind: DamageKind,
     /// `getEntity()`：造成伤害的实体，也是 `DamageEvent` 的 `source_cause`。
     pub attacker: Option<EntityUid>,
@@ -3375,10 +3375,10 @@ pub struct DamageSource {
     pub owner_credit: Option<[u8; 16]>,
     /// 攻击者装备上的 `equipment_drops` 效果（原版抢夺），命中时求好条件。
     /// The attacker's `equipment_drops` effects (vanilla Looting), conditions fixed at the hit.
-    pub drop_chance: crate::enchantment::killer::ValueProgram,
+    pub drop_chance: Program,
     /// 攻击者装备上的 `mob_experience` 效果，命中时求好条件。
     /// The attacker's `mob_experience` effects, conditions fixed at the hit.
-    pub mob_experience: crate::enchantment::killer::ValueProgram,
+    pub mob_experience: Program,
     /// 攻击者的实体类型（注册表 ID）。打人的生物自己正在 tick、不在实体表里，战利品表的
     /// `source_entity` 条件（青蛙吃史莱姆）查不到它，就靠这个。
     ///
@@ -3499,7 +3499,43 @@ impl PostAttack {
 }
 
 impl DamageSource {
-    /// 没有攻击者的环境伤害。
+    /// 受伤记忆不参与死亡结算，省去攻击者的两段值效果。
+    /// Hurt memories never settle a death, so omit both killer programs.
+    fn remembered(self) -> DamageSource<()> {
+        DamageSource {
+            drop_chance: (),
+            mob_experience: (),
+            kind: self.kind,
+            attacker: self.attacker,
+            direct: self.direct,
+            attacker_is_player: self.attacker_is_player,
+            creative_player: self.creative_player,
+            position: self.position,
+            projectile_motion: self.projectile_motion,
+            raw_position: self.raw_position,
+            sprint_yaw: self.sprint_yaw,
+            attacker_uuid: self.attacker_uuid,
+            attacker_may_build: self.attacker_may_build,
+            scale_when_non_player: self.scale_when_non_player,
+            weapon: self.weapon,
+            armor_effectiveness: self.armor_effectiveness,
+            arrow_ignite_ticks: self.arrow_ignite_ticks,
+            arrow_punch: self.arrow_punch,
+            owner_credit: self.owner_credit,
+            attacker_type: self.attacker_type,
+            attacker_frog_variant_plus_one: self.attacker_frog_variant_plus_one,
+            charged_creeper: self.charged_creeper,
+            villager_conversion_roll: self.villager_conversion_roll,
+            attacker_is_zombie: self.attacker_is_zombie,
+            causing_living: self.causing_living,
+            disable_blocking_seconds: self.disable_blocking_seconds,
+            direct_piercing: self.direct_piercing,
+            thrown_potion: self.thrown_potion,
+            direct_type: self.direct_type,
+            post_attack: self.post_attack,
+        }
+    }
+
     /// 攻击者青蛙的品种 ID（`frog_variant` 表）。
     ///
     /// The attacking frog's variant id (`frog_variant` table).
@@ -3518,6 +3554,7 @@ impl DamageSource {
             .and_then(std::num::NonZeroU16::new);
     }
 
+    /// 没有攻击者的环境伤害。 / Environmental damage with no attacker.
     pub const fn environment(kind: DamageKind) -> Self {
         Self {
             kind,
