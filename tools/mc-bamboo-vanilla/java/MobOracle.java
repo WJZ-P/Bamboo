@@ -24822,14 +24822,19 @@ public final class MobOracle {
 
     private static int playWanderingTrader(Official official, Writer out, String only) throws Exception {
         int cases = 0;
-        if (behaviorGroup(only, "wandering_trader_spawner")) {
+        for (boolean enabled : new boolean[] {true, false}) {
+            String name = enabled ? "wandering_trader_spawner" : "wandering_trader_spawner_off";
+            if (!selected(out, only, name)) continue;
             for (long seed : new long[] {0L, 1L, 123456789L, -987654321L}) {
-                for (boolean enabled : new boolean[] {true, false}) {
-                    if (!selected(out, only, enabled ? "wandering_trader_spawner" : "wandering_trader_spawner_off")) continue;
-                    out.write(wanderingSpawnerCase(official, seed, enabled) + "\n");
-                    cases++;
-                }
+                out.write(wanderingSpawnerCase(official, seed, enabled, name, false) + "\n");
+                cases++;
             }
+        }
+        for (String name : List.of("wandering_trader_spawner_player", "wandering_trader_spawner_bell",
+                "wandering_trader_spawner_two_bells", "wandering_trader_spawner_no_ground")) {
+            if (!selected(out, only, name)) continue;
+            out.write(wanderingSpawnerCase(official, name.endsWith("_player") ? 73L : 22L, true, name, true) + "\n");
+            cases++;
         }
         if (behaviorGroup(only, "wt_")) {
             cases += playWanderingTraderScenes(official, out, only);
@@ -24844,14 +24849,47 @@ public final class MobOracle {
     }
 
     /** 注入 `WanderingTraderSpawner` 的私有随机源 / 存档 / tickDelay，逐刻读回两个字段。 */
-    private static String wanderingSpawnerCase(Official official, long seed, boolean enabled) throws Exception {
+    private static String wanderingSpawnerCase(Official official, long seed, boolean enabled,
+            String name, boolean withPlayer) throws Exception {
         FakeLevel level = FakeLevel.create(official);
+        try {
+            return runTraderSpawner(official, level, seed, enabled, name, withPlayer);
+        } finally {
+            level.closeRealPoi();
+        }
+    }
+
+    private static String runTraderSpawner(Official official, FakeLevel level, long seed, boolean enabled,
+            String name, boolean withPlayer) throws Exception {
+        var bells = new JsonArray();
+        boolean ground = withPlayer && !name.endsWith("_no_ground");
+        if (withPlayer) {
+            if (ground) {
+                for (int x = -80; x <= 80; x++) {
+                    for (int z = -80; z <= 80; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+            }
+            if (name.endsWith("_bell") || name.endsWith("_two_bells")) {
+                for (int x : name.endsWith("_bell") ? new int[]{3} : new int[]{-20, 3}) {
+                    bells.add(x);
+                    level.blocks.put(BlockPos.asLong(x, 64, 0), Blocks.BELL.defaultBlockState());
+                }
+            }
+            level.enableRealPoi();
+            var player = new ServerPlayer(official.server, level, new GameProfile(new UUID(1, 2), "Trader"),
+                    ClientInformation.createDefault());
+            player.setPos(0.5, 64.0, 0.5);
+            level.playersList().add(player);
+            level.tracked.add(player);
+        }
         setRule(official, net.minecraft.world.level.gamerules.GameRules.SPAWN_WANDERING_TRADERS, enabled);
         WanderingTraderSpawner spawner = new WanderingTraderSpawner(null);
         put(WanderingTraderSpawner.class, spawner, "random", RandomSource.create(seed));
         put(WanderingTraderSpawner.class, spawner, "traderData", new WanderingTraderData());
         putInt(WanderingTraderSpawner.class, spawner, "tickDelay", 1200);
-        // 假世界没有玩家；`spawn` 因此恒返回 true，随机源只走 `nextInt(100)`。
+
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick < 24_000; tick++) {
             spawner.tick(level, true);
@@ -24865,7 +24903,32 @@ public final class MobOracle {
         setRule(official, net.minecraft.world.level.gamerules.GameRules.SPAWN_WANDERING_TRADERS, true);
         var row = new JsonObject();
         row.addProperty("type", "wanderingTraderSpawner");
-        row.addProperty("name", enabled ? "wandering_trader_spawner" : "wandering_trader_spawner_off");
+        row.addProperty("name", name);
+        row.addProperty("player", withPlayer);
+        row.addProperty("ground", ground);
+        row.add("bells", bells);
+        var spawned = new JsonArray();
+        WanderingTrader trader = null;
+        for (Entity entity : level.spawned) {
+            var entry = new JsonArray();
+            entry.add(BuiltInRegistries.ENTITY_TYPE.getId(entity.getType()));
+            entry.add(Double.doubleToRawLongBits(entity.getX()));
+            entry.add(Double.doubleToRawLongBits(entity.getY()));
+            entry.add(Double.doubleToRawLongBits(entity.getZ()));
+            if (entity instanceof WanderingTrader merchant) {
+                trader = merchant;
+                entry.add(merchant.getHomePosition().asLong());
+                entry.add(merchant.getHomeRadius());
+                entry.add(((BlockPos) get(WanderingTrader.class, merchant, "wanderTarget")).asLong());
+                entry.add(getInt(WanderingTrader.class, merchant, "despawnDelay"));
+            } else if (entity instanceof TraderLlama llama) {
+                entry.add(trader != null && llama.getLeashHolder() == trader ? 1 : 0);
+                entry.add(llama.getAge());
+            }
+            spawned.add(entry);
+        }
+        if (spawned.size() != (ground ? 3 : 0)) throw new AssertionError(name + spawned);
+        row.add("spawned", spawned);
         row.addProperty("seed", seed);
         row.addProperty("enabled", enabled);
         row.add("frames", com.google.gson.JsonParser.parseString(frames.toString()));

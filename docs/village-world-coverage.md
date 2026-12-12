@@ -19,7 +19,7 @@
 | 刷怪 | 幻翼 | 逐事件 | `phantom_spawn_night`、`phantom_spawn_rested`、`phantom_spawn_day`、`phantom_spawn_off` | 失眠、白天和规则 |
 | 刷怪 | 猫 | 逐事件 | `cat_spawner_village`、`cat_spawner_village_b`、`cat_spawner_few_beds`、`cat_spawner_wild` | 床数和村外对照 |
 | 刷怪 | 流浪商人计时 | 逐事件 | `wandering_trader_spawner`、`wandering_trader_spawner_off` | 无玩家时延迟与概率 |
-| 刷怪 | 有玩家时流浪商人生成 | 缺 | | 商人、行商羊驼与拴绳 |
+| 刷怪 | 有玩家时流浪商人生成 | 逐事件 | `wandering_trader_spawner_player`、`wandering_trader_spawner_bell`、`wandering_trader_spawner_two_bells`、`wandering_trader_spawner_no_ground` | 两口钟的遍历顺序、无地面对照、目标、坐标、年龄和拴绳 |
 | 村民 | 有床繁殖 | 逐刻 | `villager_life_breed` | 食物、床票、幼崽 |
 | 村民 | 无空床繁殖失败 | 缺 | | 食物与幼崽数 |
 | 村民 | 床、工作站、钟的认领与释放 | 逐事件 | `villager_poi_acquire`、`poi-oracle` | 三类票数、床脚、村庄距离与存档 |

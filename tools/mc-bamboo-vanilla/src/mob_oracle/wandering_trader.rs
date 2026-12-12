@@ -33,6 +33,10 @@ pub(super) struct SpawnerCase {
     name: String,
     seed: i64,
     enabled: bool,
+    player: bool,
+    ground: bool,
+    bells: Vec<i32>,
+    spawned: Vec<Vec<i64>>,
     frames: Vec<[i32; 2]>,
 }
 
@@ -96,6 +100,27 @@ impl Report {
             shoulder: Default::default(),
             raid: None,
         };
+        if case.ground {
+            for x in -80..=80 {
+                for z in -80..=80 {
+                    level.blocks.insert(
+                        BlockPos::new(x, 63, z),
+                        BlockState(mc_bamboo_data::blocks::STONE),
+                    );
+                }
+            }
+        }
+        for &x in &case.bells {
+            let pos = BlockPos::new(x, 64, 0);
+            level
+                .blocks
+                .insert(pos, BlockState(mc_bamboo_data::blocks::BELL));
+            level
+                .poi
+                .add(pos, mc_bamboo_data::poi::poi_type_id("meeting").unwrap());
+        }
+        let player = [Vec3::new(0.5, 64.0, 0.5)];
+        let players = if case.player { &player[..] } else { &[] };
         let mut ticks = BlockTicks::new();
         let mut spawner = spawner::WanderingTraderSpawner::with_random_seed(
             spawner::WanderingTraderData::default(),
@@ -106,12 +131,50 @@ impl Report {
         for tick in 0..24_000 {
             {
                 let mut world = World::new(&mut level, &mut ticks);
-                // 假世界没有玩家；Bamboo 侧也传空表，`spawn` 因此恒返回 true。
-                spawner.tick(&mut world, &[], case.enabled);
+                spawner.tick(&mut world, players, case.enabled);
             }
             if tick % spawner::TICK_DELAY == spawner::TICK_DELAY - 1 {
                 ours.push([spawner.data.spawn_delay, spawner.data.spawn_chance]);
             }
+        }
+        let mut trader = None;
+        let mut spawned = Vec::new();
+        for public in level.entities.iter_public() {
+            let Some(entity) = level.entities.get(public.uid) else {
+                continue;
+            };
+            let Some(mob) = entity.kind.mob() else {
+                continue;
+            };
+            let mut entry = vec![
+                i64::from(mob.mob_type.entity_type()),
+                public.position.x.to_bits() as i64,
+                public.position.y.to_bits() as i64,
+                public.position.z.to_bits() as i64,
+            ];
+            if mob.mob_type == MobType::WanderingTrader {
+                trader = Some(public.uid);
+                if let Some((pos, radius)) = mob.home {
+                    entry.extend([pos.pack(), i64::from(radius)]);
+                }
+                if let Some(target) = mob.wandering_trader.wander_target {
+                    entry.push(target.pack());
+                }
+                entry.push(i64::from(mob.wandering_trader.despawn_delay));
+            } else if mob.mob_type == MobType::TraderLlama {
+                let holder = mc_bamboo_blocks::entity::mob::leash::leash_holder(mob);
+                entry.extend([
+                    i64::from(trader.is_some() && holder == trader),
+                    i64::from(mob.age),
+                ]);
+            }
+            spawned.push(entry);
+        }
+        if spawned != case.spawned {
+            self.mismatch(format!(
+                "{} spawned: official {:?}, Bamboo {spawned:?}",
+                case.name, case.spawned
+            ));
         }
         match self.break_test.as_deref() {
             // 三处改坏确认：spawnDelay / spawnChance / 存档键都必须被抓到。

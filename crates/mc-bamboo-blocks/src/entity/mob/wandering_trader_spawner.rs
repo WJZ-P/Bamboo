@@ -182,7 +182,12 @@ impl WanderingTraderSpawner {
         let meeting = mc_bamboo_data::poi::poi_type_id("meeting");
         let target = meeting
             .and_then(|kind| {
-                BlockView::poi_find_closest(world, player_pos, SPAWN_RADIUS, kind, 2, &|_| true)
+                // PoiManager.find 取区块遍历时遇到的第一口钟。
+                // PoiManager.find takes the first bell in chunk traversal order.
+                BlockView::poi_in_range(world, player_pos, SPAWN_RADIUS, 1 << kind, 2)
+                    .into_iter()
+                    .next()
+                    .map(|(_, pos)| pos)
             })
             .unwrap_or(player_pos);
         let Some(pos) = self.find_spawn_position_near(world, target, SPAWN_RADIUS) else {
