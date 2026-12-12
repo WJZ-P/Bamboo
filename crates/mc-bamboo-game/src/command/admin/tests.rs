@@ -205,6 +205,27 @@ fn ban_kicks_the_online_player_and_pardon_removes_the_entry() {
     );
 }
 
+/// `Date.toString()` 的格式；1970-01-01 是星期四。
+///
+/// The `Date.toString()` format; 1970-01-01 was a Thursday.
+#[test]
+fn build_time_reads_like_java_date_to_string() {
+    use crate::command::admin::java_date_text;
+    assert_eq!(
+        java_date_text("2026-09-15T11:20:48+00:00"),
+        "Tue Sep 15 11:20:48 UTC 2026"
+    );
+    assert_eq!(
+        java_date_text("1970-01-01T00:00:00+00:00"),
+        "Thu Jan 01 00:00:00 UTC 1970"
+    );
+    assert_eq!(
+        java_date_text("2000-02-29T23:59:59+00:00"),
+        "Tue Feb 29 23:59:59 UTC 2000"
+    );
+    assert_eq!(java_date_text("garbage"), "garbage");
+}
+
 #[test]
 fn ban_ip_and_pardon_ip_use_the_peer_address() {
     let (mut global, mut region, sinks) = world_with(&[("Kitten", 4), ("Mochi", 0)]);

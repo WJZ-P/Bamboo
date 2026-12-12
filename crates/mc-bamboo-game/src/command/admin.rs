@@ -583,7 +583,13 @@ pub(crate) fn ban_ip(
         .map(|(player_id, _)| *player_id)
         .collect();
     if !affected.is_empty() {
-        let names = join_names(region, &affected);
+        // 官方 `EntitySelector.joinNames`：`ComponentUtils.formatList`，名字之间是灰色的 `", "`。
+        // Vanilla `EntitySelector.joinNames`: `ComponentUtils.formatList`, names separated by a
+        // gray `", "`.
+        let names: Vec<Component> = affected
+            .iter()
+            .map(|player| Component::text(player_name(region, *player)))
+            .collect();
         feedback::success(
             region,
             id,
@@ -591,7 +597,7 @@ pub(crate) fn ban_ip(
                 "commands.banip.info",
                 [
                     TranslateArg::from(affected.len() as i32),
-                    Component::text(names).into(),
+                    crate::scoreboard::format_list(&names).into(),
                 ],
             ),
             true,
@@ -608,11 +614,37 @@ pub(crate) fn ban_ip(
     Ok(())
 }
 
-fn join_names(region: &Region, ids: &[PlayerId]) -> String {
-    ids.iter()
-        .map(|id| player_name(region, *id))
-        .collect::<Vec<_>>()
-        .join(", ")
+/// 官方 `Component.translationArg(Date)` 是 `Date.toString()`：`EEE MMM dd HH:mm:ss zzz yyyy`。
+/// 构建时间是 UTC 的 ISO 文本，按 UTC 写；官方按 JVM 的本地时区写，服务器设成 UTC 时一致。
+///
+/// Vanilla `Component.translationArg(Date)` is `Date.toString()`: `EEE MMM dd HH:mm:ss zzz
+/// yyyy`. The build time is ISO text in UTC and is written in UTC; vanilla uses the JVM's local
+/// time zone, which matches on a server set to UTC.
+pub(crate) fn java_date_text(iso: &str) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let field = |range: std::ops::Range<usize>| iso.get(range).and_then(|s| s.parse::<i64>().ok());
+    let (Some(year), Some(month), Some(day), Some(time)) =
+        (field(0..4), field(5..7), field(8..10), iso.get(11..19))
+    else {
+        return iso.to_owned();
+    };
+    let Some(month_name) = usize::try_from(month - 1).ok().and_then(|m| MONTHS.get(m)) else {
+        return iso.to_owned();
+    };
+    // Howard Hinnant 的 `days_from_civil`：1970-01-01 起的天数。
+    // Howard Hinnant's `days_from_civil`: days since 1970-01-01.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let weekday = DAYS[days.rem_euclid(7) as usize];
+    format!("{weekday} {month_name} {day:02} {time} UTC {year}")
 }
 
 pub(crate) fn banlist_all(
@@ -1095,7 +1127,7 @@ fn version_lines() -> Vec<Component> {
     ));
     lines.push(Component::translate(
         "commands.version.build_time",
-        [Component::text(BUILD_TIME).into()],
+        [Component::text(java_date_text(BUILD_TIME)).into()],
     ));
     lines.push(Component::translate(
         "commands.version.pack.resource",
