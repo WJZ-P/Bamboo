@@ -38611,9 +38611,10 @@ public final class MobOracle {
 
             // 两条射线垂直相交。先落地的珍珠会让投掷者离开另一支箭的轨迹。
             // The two paths cross at right angles. Landing first moves the thrower out of the arrow's path.
-            for (String path : List.of("", "riding_", "portal_")) {
+            for (String path : List.of("", "riding_", "portal_", "remote_")) {
                 for (boolean first : new boolean[] {true, false}) {
-                    Sc sc = new Sc("pearl_order_" + path + (first ? "pearl_first" : "arrow_first"), 25);
+                    boolean remote = path.equals("remote_");
+                    Sc sc = new Sc("pearl_order_" + path + (first ? "pearl_first" : "arrow_first"), remote ? 19 : 25);
                     sc.trace = sc.meleeTrace = true;
                     give(sc.player(2.5, 64.0, 4.5, -90.0F, 0.0F), "main", Items.ENDER_PEARL, 1);
                     JsonObject shooter = sc.player(2.5, 64.0, 0.5, 0.0F, path.equals("riding_") ? 4.0F : 0.0F);
@@ -38625,6 +38626,10 @@ public final class MobOracle {
                     if (first) sc.useItem(18, 0, MAIN);
                     sc.release(18, 1);
                     if (!first) sc.useItem(18, 0, MAIN);
+                    if (remote) {
+                        sc.block(2053, 65, 4, Blocks.STONE.defaultBlockState());
+                        sc.act(19, "remotePearl", 0);
+                    }
                     if (path.equals("riding_")) {
                         sc.entity("oak_boat", 2.5, 64.0, 4.5);
                         sc.block(2, 64, 8, Blocks.STONE.defaultBlockState());
@@ -39647,7 +39652,7 @@ public final class MobOracle {
                 for (JsonObject action : scene.actions) {
                     if (action.get("tick").getAsInt() != tick) continue;
                     String kind = action.get("kind").getAsString();
-                    if (!confirmed && !kind.equals("hurt") && !kind.equals("mobAttack") && !kind.equals("pearlCooldown")
+                    if (!confirmed && !kind.equals("hurt") && !kind.equals("mobAttack") && !kind.equals("pearlCooldown") && !kind.equals("remotePearl")
                             && !kind.equals("teleport") && !kind.equals("setBlock")) {
                         confirmed = true;
                         confirmTeleports(tick, connections, seenTeleport, confirmAt);
@@ -39702,6 +39707,11 @@ public final class MobOracle {
                         case "attack" -> connection.handleAttack(
                                 new net.minecraft.network.protocol.game.ServerboundAttackPacket(
                                         entities.get(action.get("entity").getAsInt()).getId()));
+                        case "remotePearl" -> {
+                            var pearl = world.tracked.stream().filter(e -> e.getType() == EntityTypes.ENDER_PEARL)
+                                    .findFirst().orElseThrow();
+                            pearl.setPos(pearl.position().add(2048, 0, 0));
+                        }
                         case "pearlCooldown" -> world.tracked.stream()
                                 .filter(e -> e.getType() == EntityTypes.ENDER_PEARL)
                                 .findFirst().orElseThrow().setPortalCooldown(8);
@@ -40177,7 +40187,8 @@ public final class MobOracle {
                     if (scene.name.startsWith("player_event_pearl_order_portal_") && tick == 19
                             && !players.getFirst().isOnPortalCooldown()) throw new IllegalStateException(scene.name);
                     if (scene.name.startsWith("player_event_pearl_order_") && tick == 19
-                            && (players.get(0).getX() < 3.9 || players.get(0).getHealth() != 15.0F)) {
+                            && (players.get(0).getX() < (scene.name.contains("_remote_") ? 2051.9 : 3.9)
+                                    || players.get(0).getHealth() != 15.0F)) {
                         throw new IllegalStateException(scene.name);
                     }
                     if (scene.name.equals("player_event_hurt_pvp_modifier_thorns_return") && tick == 20

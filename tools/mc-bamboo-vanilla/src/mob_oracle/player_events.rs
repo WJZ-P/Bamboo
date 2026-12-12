@@ -233,6 +233,52 @@ fn readable_snowflakes(flakes: &[[i64; 14]]) -> Vec<String> {
         .collect()
 }
 
+// 单岛逐项与官方比较。分岛额外核对已知差异，若落地转交时机改变也必须重新审查。
+// The single island compares directly with vanilla. Check the known island boundary
+// differences separately so a change in landing delivery also requires review.
+fn split_pearl_trace(
+    local: &[mc_bamboo_game::player_event_oracle::PlayerEventTick],
+    split: &[mc_bamboo_game::player_event_oracle::PlayerEventTick],
+    pearl_first: bool,
+) -> bool {
+    use mc_bamboo_blocks::game_event::GameEvent;
+    use mc_bamboo_core::Vec3;
+    if local.len() != 19 || split.len() != 19 || local[..18] != split[..18] {
+        return false;
+    }
+    let mut expected = local[18].clone();
+    let actual = &split[18];
+    let Some(thrower) = expected.melee_states.first_mut() else {
+        return false;
+    };
+    // 主控在玩家移动后转交落点，传送将竖直速度归零。
+    // The landing arrives after player movement, so teleport clears vertical motion.
+    if thrower[4] == 0 {
+        return false;
+    }
+    thrower[4] = 0;
+    if pearl_first {
+        use mc_bamboo_game::player_event_oracle::PlayerEvent;
+        let [wall, hurt] = expected.events.as_slice() else {
+            return false;
+        };
+        expected.events = vec![
+            PlayerEvent {
+                at: Vec3::new(2.5, 64.0, 4.5),
+                ..hurt.clone()
+            },
+            PlayerEvent {
+                event: GameEvent::ProjectileLand,
+                source: "?".to_owned(),
+                state: -1,
+                at: Vec3::new(2.4901490016172962, 65.47759520935125, 4.199999988079071),
+            },
+            wall.clone(),
+        ];
+    }
+    *actual == expected
+}
+
 impl Report {
     /// 重放一个玩家事件场景，逐刻比游戏事件。
     ///
@@ -272,6 +318,21 @@ impl Report {
                     ));
                 }
                 Err(error) => self.mismatch(format!("{name}: parallel replay: {error}")),
+            }
+        }
+        if name.starts_with("player_event_pearl_order_remote_") {
+            let mut split = case.scene.clone();
+            split["splitPearl"] = true.into();
+            match mc_bamboo_game::player_event_oracle::replay_player_events(&split) {
+                Ok(other) => {
+                    if !split_pearl_trace(&ticks, &other, name.ends_with("_pearl_first")) {
+                        self.mismatch(format!(
+                            "{name}: unexpected split-island result at or before impact: {:?}",
+                            other.last()
+                        ));
+                    }
+                }
+                Err(error) => self.mismatch(format!("{name}: split replay: {error}")),
             }
         }
         if name.contains("hurt_pvp_move_") {

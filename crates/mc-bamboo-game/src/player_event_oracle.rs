@@ -808,8 +808,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         None => None,
     };
     let end = scene.get("end").and_then(Value::as_bool) == Some(true);
+    let split = scene.get("splitPearl").and_then(Value::as_bool) == Some(true);
     let mut world = match (nether_blocks, end) {
-        (None, false) => crate::World::new_infinite_flat_for_tests(
+        (None, false) if !split => crate::World::new_infinite_flat_for_tests(
             crate::WorldConfig {
                 islands: false,
                 island_threads: 0,
@@ -822,7 +823,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             },
             receiver,
         ),
-        (cells, end) => dimension_world(receiver, cells, end)?,
+        (cells, end) => dimension_world(receiver, cells, end, split)?,
     };
     world
         .master
@@ -960,6 +961,25 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
     let mut captures = Vec::new();
     let mut senders: Vec<(PlayerId, PlayerSender)> = Vec::new();
     let mut uids: Vec<EntityUid> = Vec::new();
+    for cell in list(scene, "blocks")? {
+        let [x, y, z, state] = ints::<4>(cell)?;
+        let state = u32::try_from(state).map_err(|_| format!("bad block state {state}"))?;
+        let pos = BlockPos::new(x, y, z);
+        let region = if split {
+            let island = world
+                .islands
+                .island_of_chunk(pos.chunk())
+                .ok_or("missing scene chunk")?;
+            &mut world
+                .islands
+                .get_mut(island)
+                .ok_or("missing scene island")?
+                .region
+        } else {
+            &mut world.islands.region
+        };
+        region.chunks.set_block(pos, state);
+    }
     {
         let region = &mut world.islands.region;
         // 官方假世界的 `Level.random` 是 `RandomSource.create(1)`，`soundSeedGenerator` 是
@@ -967,11 +987,6 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         // The vanilla fake level seeds `Level.random` with 1 and `soundSeedGenerator` with 12345.
         region.random = mc_bamboo_blocks::LevelRandom::new(1);
         region.sound_seed_generator = mc_bamboo_blocks::LevelRandom::new(12345);
-        for cell in list(scene, "blocks")? {
-            let [x, y, z, state] = ints::<4>(cell)?;
-            let state = u32::try_from(state).map_err(|_| format!("bad block state {state}"))?;
-            region.chunks.set_block(BlockPos::new(x, y, z), state);
-        }
         for (index, spec) in list(scene, "players")?.iter().enumerate() {
             let id = PlayerId(1 + index as i32);
             let mut player = Player::new(
@@ -1173,7 +1188,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             let kind = text(action, "kind")?;
             let direct = matches!(
                 kind,
-                "hurt" | "mobAttack" | "pearlCooldown" | "teleport" | "setBlock"
+                "hurt" | "mobAttack" | "pearlCooldown" | "remotePearl" | "teleport" | "setBlock"
             );
             if direct && sent {
                 return Err(format!(
@@ -1313,6 +1328,36 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 // 直接动作不经过客户端包。脚本里它们排在这一刻的
                 // 包之前（上面检查过）。
                 // Direct actions precede this tick's packets, as checked above.
+                "remotePearl" => {
+                    let home = &mut world.islands.region;
+                    let uid = *home.players[&id]
+                        .ender_pearls
+                        .iter()
+                        .next()
+                        .ok_or("no pearl")?;
+                    home.entities
+                        .with_mut(uid, |entity| {
+                            entity.teleport_preserving_motion(
+                                entity.position.add(Vec3::new(2048.0, 0.0, 0.0)),
+                            );
+                        })
+                        .ok_or("missing pearl")?;
+                    if split {
+                        let wall = BlockPos::new(2053, 65, 4);
+                        let pearl = home.entities.take_row(uid).ok_or("missing pearl row")?;
+                        let target = world
+                            .islands
+                            .island_of_chunk(wall.chunk())
+                            .filter(|&i| i != mc_bamboo_world::director::HOME_REGION)
+                            .ok_or("pearl and thrower must be on separate islands")?;
+                        let remote = &mut world
+                            .islands
+                            .get_mut(target)
+                            .ok_or("missing remote island")?
+                            .region;
+                        remote.entities.insert_row_preserving(pearl);
+                    }
+                }
                 "pearlCooldown" => {
                     let region = &mut world.islands.region;
                     let uid = *region.players[&id]
@@ -1539,6 +1584,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             heard.iter().filter_map(fire_sound).collect()
         };
         let flakes = std::mem::take(&mut region.snowflakes);
+        let region = &world.islands.region;
         let snowflakes = if watch.is_empty() {
             Vec::new()
         } else {
@@ -1613,8 +1659,18 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         if melee_trace {
             use mc_bamboo_data::registries::custom_stat;
             for (index, (id, _)) in senders.iter().enumerate() {
-                let player = &region.players[id];
-                let (delta, _) = crate::player_move::melee_motion(&region.chunks, player);
+                let player_region = if split {
+                    &world
+                        .islands
+                        .parked()
+                        .find(|i| i.region.players.contains_key(id))
+                        .ok_or("missing player")?
+                        .region
+                } else {
+                    region
+                };
+                let player = &player_region.players[id];
+                let (delta, _) = crate::player_move::melee_motion(&player_region.chunks, player);
                 melee_states.push([
                     i64::from(player.health.health.to_bits()),
                     i64::from(player.health.hurt_time),
@@ -1940,6 +1996,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             None
         };
         let gear = if scene.get("traceGear").and_then(Value::as_bool) == Some(true) {
+            let region = &mut world.islands.region;
             use mc_bamboo_data::registries::attribute as attr;
             let id = senders.first().ok_or("missing miner")?.0;
             let speed =
@@ -2018,6 +2075,7 @@ fn dimension_world(
     receiver: crate::inbound::InboundReceiver,
     cells: Option<&[Value]>,
     end: bool,
+    split: bool,
 ) -> Result<crate::World, String> {
     use mc_bamboo_core::{ChunkPos, DimId};
     let mut world = crate::World::new(
@@ -2025,7 +2083,7 @@ fn dimension_world(
             view_distance: 2,
             max_players: 20,
             island_threads: 0,
-            islands: false,
+            islands: split,
             chunk_worker_threads: 0,
             ..Default::default()
         },
@@ -2043,6 +2101,9 @@ fn dimension_world(
         let _ = world.master.global.rules_mut().assign(rule, value);
     }
     let mut centres = vec![(DimId::Overworld, ChunkPos::new(0, 0))];
+    if split {
+        centres.push((DimId::Overworld, ChunkPos::new(128, 0)));
+    }
     if cells.is_some() {
         centres.push((DimId::Nether, ChunkPos::new(0, 0)));
     }
