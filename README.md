@@ -857,7 +857,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   已知限制：① 地物写到没加载的区块时官方会同步加载它，Bamboo 读到 `void_air`、写不进去（随机刻只在
   周围已加载的区块里跑、骨粉在玩家身边，树又最多伸出十几格，实际很难碰到；岛和岛之间隔着没加载的区块，
   也不会写进别的岛）；② 实时世界不记 `markPosForPostProcessing`（官方记进 `LevelChunk`、重新加载才处理），
-  能到这里的地物都不走它；草方块骨粉按 `Level.getBiome` 挑花，逐方块对拍覆盖平原、森林、桦木森林、繁花森林、沼泽、草甸、樱花树林、苍白之园和蘑菇岛。③ 巨型菌（`huge_fungus`）还没移植，菌用骨粉成功时什么都不长。
+  能到这里的地物都不走它。③ 巨型菌（`huge_fungus`）还没移植，菌用骨粉成功时什么都不长。
+  草方块骨粉按 `Level.getBiome` 挑花，逐方块对拍覆盖平原、森林、桦木森林、繁花森林、沼泽、草甸、
+  樱花树林、苍白之园和蘑菇岛。
 - 运行时光照引擎和官方一样：屋顶下面的天空光从四边漏进来，玻璃透光，树叶和水减弱光，半砖、楼梯这些方块按形状挡光，
   火把、萤石、岩浆这些方块发光。区块包带着真实的天空光和方块光，光照变化按官方的规则发给玩家。
   作物、蘑菇和阳光传感器看的是真实亮度，阳光传感器只看天空光。光照引擎和官方逐格对比验证。
@@ -1084,7 +1086,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   概率、三角洲岩浆边概率、荧石邻居计数），对应对拍都报不一致。
   下界和末地均可通过传送门到达。结构和生成期刷怪见下一条，出生平台、返回传送门和龙战由运行时处理。光照按维度
   高度直接算，下界不建天空光引擎，`gen-light` / `light-pipeline --dimension` 仍是 0 不一致。**已知限制**：FEATURES 阶段的亮度按「邻居都还没点光」算（和主世界现有假设一致），官方
-  真实服务器上邻居先点亮时蘑菇存活可能不同，这是官方自身的生成顺序依赖。`gen-world` /
+  的 `WorldGenRegion` 使用世界的光照引擎，邻居先点亮时蘑菇存活可能不同。要对齐，需随地物任务
+  传入当时邻区块已完成的光照快照，并将光照依赖纳入缓存键。`gen-world` /
   `light-pipeline` 的下界 / 末地题现在也调游戏里同一份代码（分支 `dim-d4`）；`feature-merge` 的逐来源写集
   仍直接调 `mc-bamboo-worldgen` 的真实服务端路径（`dimension_gen.rs`）。
 - **下界和末地的结构、生成期实体与刷怪（纯函数，分支 `nether-end-structures`）**：照 26.3 字节码移植
@@ -1115,8 +1118,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   38.2 / 41.1 ms，`structure_references` 平均 18.1 / 20.6 → 17.6 / 19.0 ms（中位数 8.49 / 9.60 →
   8.33 / 9.11 ms），缓存命中都是 0.000 ms，在噪声范围内。炽足兽和模板生物的
   `finalizeSpawn`（骑手 / 幼年 / 装备）已经接上，见下一条「生成期生物的 `finalizeSpawn`」；
-  **已知限制**：`getAllStructuresAt` 是 `HashMap` 遍历，Bamboo 按结构名顺序查覆盖，只有两个带同类覆盖的结构盖住同一格
-  时才看得出差别；要塞岩浆的流体刻、结构件里的计划刻不建模（不在比较范围）。
+  **已知限制**：官方 `getMobsAt` 按 `getAllStructuresAt` 的哈希表遍历顺序选第一个适用的刷怪覆盖。
+  这里按结构名查，差异限于同一格有多个同类覆盖。对齐需要保留引用插入次序并复现结构键的哈希桶顺序。
+  要塞入口的岩浆等结构件排入的计划刻尚未交付。需要把方块和流体计划刻随结构写入一并收集，
+  合并到区块队列时保留到期时间、优先级、先后顺序和去重规则。
 - **生成期生物的 `finalizeSpawn`（分支 `gen-finalize`）**：结构和生成期刷怪放下的生物照官方在生成区域里跑
   `finalizeSpawn`（`crates/mc-bamboo-game/src/worldgen_finalize.rs`）。模板实体照 `StructureTemplate.placeEntities`
   在放下它的那个区块的 FEATURES 里依次跑 `finalizeSpawn(STRUCTURE)`（只有 jigsaw 结构件的 `SinglePoolElement`
@@ -1268,7 +1273,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   不占世界线程（`tick_total` p50 0.12–1.18 ms），但默认 4 线程在 6 个飞行玩家下会积压
   区块（backlog 峰值 436、区块延迟数秒）；计算池默认当时取核数一半夹在 1..=4（2026-11-28 起是 2..=8）（不盲目调高，
   内存吃紧），部署可显式加大，换上真实地物/结构后要重量，见 `docs/worldgen.md`。
-  非空 `BlendingData` 也没做；`Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
+  新旧地形交界还没有混合。官方 `Blender.of` 要检查邻近旧区块并取得或更新 `BlendingData`。
+  对齐需要读写旧区块的混合数据，把邻区块的高度、密度和群系快照交给地形任务。
+  `Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
   `structure_starts` / `structure_references` 由 `terrain` 和 `feature` 阶段按纯函数重算，
   `generate_terrain_stage` 把真实 Beardifier 注进 `finalDensity`（见上面「结构生成」一条）。
   按区块分格插值（官方 `interpolated` 的成批求值）
@@ -1427,7 +1434,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   状态（不和生成共用、不每次清零），和官方主线程的行为一样，但两边之前问过的东西不同时平局结果可能
   不同；对拍两边都从空状态按同样的顺序查。官方 `getChunk(..., BIOMES, false)` 对票等级够、还没生成
   到 BIOMES 的区块会当场生成再读，Bamboo 把所有没加载的区块都当成没有，直接问群系源（新区块的
-  调色板就是群系源的答案，只有 `/fillbiome` 改过又卸载的区块会不同）。
+  调色板通常就是群系源的答案，`/fillbiome` 改过又卸载的区块可能不同）。
+  对齐需要按加载票交付 BIOMES 阶段的群系格，并让同一线程的查询历史与官方一致。
 - **自然刷怪（本轮接入）**：`NaturalSpawner` 已照官方移植并接进岛的一刻，位置在随机刻之前
   （`ServerChunkCache.tickChunks` 先刷怪再跑随机刻）。群系刷怪表、`MobCategory` 上限和
   `spawn_cost` 由生成器从官方 `Biome` 的 `NATURAL_MOB_SPAWNS` 环境属性导出
@@ -1482,6 +1490,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   - 中心区块外的格子按空气、无光照数据读（官方 `spawn` 只要求邻居到 `biomes`）；群系按纯函数
     重算，没有读区块里存的群系，R 树 `lastResult` 的平局可能和官方批量结果不同。对拍夹具用固定
     群系，查询点位置（八角插值、quart y 夹进区块高度）只有单元测试，没有和官方真实世界对拍。
+    要复现 `NaturalSpawner` 的读数，需把 SPAWN 开始时邻区块已完成阶段的方块、光照和保存的群系格交给任务。
   - 生成的实体 UUID 由世界种子和区块坐标派生（官方实体随机源不带种子）。
 - 地物（`ChunkStatus.FEATURES`）阶段：纯函数已按 `docs/worldgen-features-plan.md` 的分类
   逐类移植，游戏的 FEATURES 阶段会执行这些地物。按 5.2 的分类，非植被里已按官方 26.3
@@ -2232,13 +2241,20 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   Windows 后台起的原生进程没有可用 stdin，控制台线程读到 EOF 就退出，`tools/probe.sh`
   因此用客户端 `/stop`，有真实控制台/管道时往 stdin 写 `stop` 一样能关服。
   会改组件的函数只记下「要设置什么」的 JSON，不写真正的组件字节。
-  做完的函数：`exploration_map`（由调用方提供定位及建图服务；未提供时保留输入物品）、`set_count`、`set_item`、`set_components`、`apply_bonus`（三种公式）、`copy_state`、`discard`、`explosion_decay`、`filtered`、`limit_count`、`set_damage`、`set_enchantments`、`set_instrument`、`set_ominous_bottle_amplifier`、`set_potion`（只写药水 id）、`set_stew_effect`、`enchant_randomly`、`enchant_with_levels`、`enchanted_count_increase`、`furnace_smelt`、不带实体的 `set_name`。
+  做完的函数：`exploration_map`（由调用方提供定位及建图服务；未提供时保留输入物品）、`set_count`、`set_item`、`set_components`、`apply_bonus`（三种公式）、`copy_state`、`discard`、`explosion_decay`、`filtered`、`limit_count`、`set_damage`、`set_enchantments`、`set_instrument`、`set_ominous_bottle_amplifier`、`set_potion`（只写药水 id）、`set_stew_effect`、`enchant_randomly`、`enchant_with_levels`、`enchanted_count_increase`、`furnace_smelt`、`set_name`。
   本期补齐自定义数据、属性、名称与组件复制、容器内容、容器战利品表、描述、玩家头、旗帜、随机染色和随机药水、烟花、书本、提示框及自定义模型数据的求值。包括 `set_custom_data`、`set_attributes`、`copy_name`、`set_contents`、`modify_contents`、`set_loot_table`、`set_lore`、`fill_player_head`、`copy_custom_data`、`set_banner_pattern`、`set_random_dyes`、`set_random_potion`、`set_fireworks`、`set_firework_explosion`、`set_book_cover`、`set_written_book_pages`、`set_writable_book_pages`、`toggle_tooltips` 和 `set_custom_model_data`。`copy_components` 可读调用方提供的方块实体、实体和工具组件。
   `score`、`storage`、`environment_attribute` 和 `environment_attribute_check` 接受世界视图的数据；`storage` 按 NBT 路径只取唯一的数值标签。`slots` 支持实体装备槽和分组，其余可由世界视图提供；战利品表标签和命名物品修饰器也由世界视图提供。官方导出的 1447 张表不使用这些数据源，71 处 `copy_components` 都读方块实体。
   世界侧 `LevelView` 从当前数据代取战利品表标签、命名修饰器、槽位来源、计分板和命令存储。
   命令、掉落、钓鱼共用天气、昼夜、月相、群系和村民作息等属性，位置属性缺少坐标时用缺省值。
   槽位来源可按范围、标签、筛选和上限读取已捕获的实体槽位、方块实体内容和嵌套容器。未传入独立容器参数时，省略来源的范围为空。
-  **已知限制**包括床规则、刷怪表等复合环境属性和部分视听属性。`set_name` 和 `set_lore` 在玩家命令上下文使用命令文本解析。分借掉落和离表实体可读 `@s`、分数、来源 NBT 和命令存储，无法遍历其他实体或递归解析 NBT 指向的动态文本。收纳袋的 `set_contents` / `modify_contents` 按插入顺序合并同类物品并截断超出容量的部分。`copy_custom_data` 可写入带下标、通配及复合筛选的列表路径，方块实体来源按需捕获破坏前的类型、坐标和存档数据。分借方块逻辑时没有讲台书表；组件 JSON 不保留全部 SNBT 数值/数组类型。数据包的 `fill_player_head` 按需读取玩家 UUID、名字和皮肤属性；`copy_components` 的工具来源、追加属性和容器等读改写函数已读取输入物品的补丁和原型组件。`copy_name` 从没有名字的可命名对象复制时会清除旧名字，缺少来源时保留。药水标签可用性取决于已导出的注册表标签。
+  `set_name` 和 `set_lore` 在玩家命令上下文中使用命令文本解析。分借掉落和离表实体可读 `@s`、
+  分数、来源 NBT 和命令存储，无法遍历其他实体或递归解析 NBT 指向的动态文本。
+  收纳袋的 `set_contents` / `modify_contents` 按插入顺序合并同类物品并截断超出容量的部分。
+  `copy_custom_data` 可写入带下标、通配及复合筛选的列表路径，方块实体来源按需捕获破坏前的类型、坐标和存档数据。
+  `fill_player_head` 按需读取玩家 UUID、名字和皮肤属性。`copy_components` 的工具来源、追加属性和容器等
+  读改写函数会读取输入物品的补丁和原型组件。`copy_name` 从没有名字的可命名对象复制时会清除旧名字，缺少来源时保留。
+  **已知限制**包括床规则、刷怪表等复合环境属性和部分视听属性。分借方块逻辑时没有讲台书表。
+  组件 JSON 不保留全部 SNBT 数值和数组类型。药水标签可用性取决于已导出的注册表标签。
   条件 `entity_scores` 照官方 `EntityHasScoreCondition`：没有实体、目标不存在或实体在目标下没有分数都判假。
   实体谓词补上了 `effects`（`MobEffectsPredicate`，非生物判假）、`nbt`（`NbtUtils.compareNbt` 的部分匹配）、
   `team`、`type_specific/lightning`（不是闪电判假）和 `type_specific/player`（不是玩家判假；等级、饥饿、
@@ -2616,8 +2632,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - 计分板是写时复制的一整份：函数里每条写计分板的命令（主控和岛上都一样）在快照还共享着它时要复制整张表。
   表很大、每刻写很多条时这是现在函数执行里最大的固定开销，还没改成增量。
 - **标签覆盖的已知限制**：
-  - 世界生成不读数据包的标签（地物、结构、群系判断直接读内置表），同一个种子生成的世界不随数据包变；官方会
-    跟着数据包变。
+  - 开服时按世界加载包里的群系与生成定义。运行时方块和生物能读新标签，但生成任务仍绑定内置标签，
+    部分生成条件在解析时就展开了内置方块标签。只重载标签不会让后续生成跟着改变。
+    对齐需要让预热和已派发任务持有同一代标签，按标签代重建展开结果、区分缓存并拦住旧任务的迟到结果。
   - 按标签算好的缓存归标签集所有（`TagSet::derived`：每份标签集第一次用到时算一次，随它释放）：附魔台 /
     铁砧的附魔定义表（`menu/enchantments.rs`）；按名字缓存的战利品表、交易、物品修饰器在标签换代后整份重新解析（解析时 `#标签` 当场展开）。
     即使配方文件不变，原料的物品或药水标签绑定发生改变也会重建配方，工作台、熔炉、切石机、锻造台随换代更新。
