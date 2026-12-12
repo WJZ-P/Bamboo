@@ -46,7 +46,9 @@ mod datapack;
 #[cfg(feature = "oracle-samples")]
 mod pack_create_replay;
 #[cfg(feature = "oracle-samples")]
-pub use pack_create_replay::{CreationObservation, replay_pack_commands, replay_pack_create};
+pub use pack_create_replay::{
+    CreationObservation, TICK_STEP, replay_pack_commands, replay_pack_create,
+};
 pub(crate) mod datapack_suggestions;
 mod dialog;
 mod posteffect;

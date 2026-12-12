@@ -220,12 +220,19 @@ impl MacroBody {
             match compile(&command, self.permission) {
                 Ok(entry) => entries.push(entry),
                 Err(failure) => {
+                    // 官方第三个参数是 `CommandSyntaxException.getMessage()` 的字符串。
+                    // Vanilla's third argument is the `CommandSyntaxException.getMessage()`
+                    // string.
                     let reason = crate::command::feedback::fail_parse(
                         &command,
                         &failure.error,
                         failure.cursor,
                     );
-                    return Err(parse_error(command, reason.message));
+                    let reason = crate::command::feedback::syntax_message(&command, &reason);
+                    return Err(parse_error(
+                        command,
+                        mc_bamboo_protocol::text::Component::text(reason),
+                    ));
                 }
             }
         }
@@ -575,5 +582,19 @@ mod tests {
             ("v".to_owned(), Tag::String("notanumber".to_owned())),
         ]);
         assert!(key(function.instantiate(Some(&bad))).contains("commands.function.error.parse"));
+        // 第三个参数是 `CommandSyntaxException.getMessage()` 的纯文本：英文消息、位置和
+        // 游标前十个字符。
+        // The third argument is the plain text of `CommandSyntaxException.getMessage()`:
+        // the English message, the position and the ten characters before the cursor.
+        let spaced = Tag::Compound(vec![
+            ("x".to_owned(), Tag::Int(1)),
+            ("v".to_owned(), Tag::String("1 + 2".to_owned())),
+        ]);
+        assert!(
+            key(function.instantiate(Some(&spaced)))
+                .contains("Incorrect argument for command at position 29: ...set a b 1 <--[HERE]"),
+            "{}",
+            key(function.instantiate(Some(&spaced)))
+        );
     }
 }

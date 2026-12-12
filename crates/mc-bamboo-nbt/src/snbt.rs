@@ -920,14 +920,18 @@ fn build_float(
         push_cleaned(&mut text, &digits);
     }
 
+    // 官方 `FloatTag.valueOf` / `DoubleTag.valueOf`：等于 0 的（含 `-0`）都换成共享的
+    // `ZERO`，负零留不下来。
+    // Vanilla `FloatTag.valueOf` / `DoubleTag.valueOf` swap anything equal to 0 (`-0`
+    // included) for the shared `ZERO`, so a negative zero does not survive.
     match suffix {
         Some(TypeSuffix::Float) => {
             let value: f32 = text.parse().ok()?;
-            value.is_finite().then_some(Tag::Float(value))
+            value.is_finite().then_some(Tag::Float(value + 0.0))
         }
         Some(TypeSuffix::Double) | None => {
             let value: f64 = text.parse().ok()?;
-            value.is_finite().then_some(Tag::Double(value))
+            value.is_finite().then_some(Tag::Double(value + 0.0))
         }
         Some(TypeSuffix::Byte | TypeSuffix::Short | TypeSuffix::Int | TypeSuffix::Long) => None,
     }
@@ -1557,6 +1561,24 @@ mod tests {
             Ok(tag) => tag,
             Err(error) => panic!("failed to parse {input:?}: {error}"),
         }
+    }
+
+    /// 官方 `FloatTag.valueOf` / `DoubleTag.valueOf`：`-0.0d`、`-0f` 解析成正零。
+    ///
+    /// Vanilla `FloatTag.valueOf` / `DoubleTag.valueOf`: `-0.0d` and `-0f` parse as a
+    /// positive zero.
+    #[test]
+    fn negative_zero_parses_as_positive_zero() {
+        for input in ["-0.0d", "-0.0", "-0e5d"] {
+            let Tag::Double(value) = parse(input) else {
+                panic!("{input}");
+            };
+            assert!(value == 0.0 && value.is_sign_positive(), "{input}");
+        }
+        let Tag::Float(value) = parse("-0f") else {
+            panic!("-0f");
+        };
+        assert!(value == 0.0 && value.is_sign_positive());
     }
 
     #[test]

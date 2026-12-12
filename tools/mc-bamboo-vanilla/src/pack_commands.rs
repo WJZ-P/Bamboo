@@ -191,27 +191,45 @@ fn commands() -> Vec<String> {
 }
 
 pub(super) fn run(java: &str) -> Result<(), String> {
+    run_pack(java, FILES, &commands())
+}
+
+/// 把 `files` 写成一个目录包和一个归档包，在两种包的世界里各跑一遍 `commands`，比较每条
+/// 命令的反馈和写回的两个分数。命令表里的 `@tick` 让世界过一刻。
+///
+/// Write `files` as a directory pack and an archive pack, run `commands` in a world with
+/// each, and compare every command's feedback and the two scores it stored. An `@tick` in
+/// the list advances the world by one tick.
+pub(super) fn run_pack(
+    java: &str,
+    files: &[(&str, &str)],
+    commands: &[String],
+) -> Result<(), String> {
     let root = super::workspace_root()
         .join("target/vanilla")
         .join(format!("pack-commands-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).map_err(|e| e.to_string())?;
-    let result = compare(java, &root);
+    let result = compare(java, &root, files, commands);
     fs::remove_dir_all(root).map_err(|e| e.to_string())?;
     result
 }
 
-fn compare(java: &str, root: &Path) -> Result<(), String> {
-    let entries: Vec<(&str, &[u8])> = FILES
+fn compare(
+    java: &str,
+    root: &Path,
+    files: &[(&str, &str)],
+    commands: &[String],
+) -> Result<(), String> {
+    let entries: Vec<(&str, &[u8])> = files
         .iter()
         .map(|(path, text)| (*path, text.as_bytes()))
         .collect();
     super::pack_menu::write_pack(root, "named", &entries)?;
     let packs = ["file/named", "file/named.zip"];
-    let commands = commands();
     let output =
         super::official_program(java, "tools/mc-bamboo-vanilla/java/PackCommandsOracle.java")?
             .arg(root)
-            .arg(serde_json::to_string(&commands).map_err(|e| e.to_string())?)
+            .arg(serde_json::to_string(commands).map_err(|e| e.to_string())?)
             .args(packs)
             .output()
             .map_err(|e| format!("cannot run java: {e}"))?;
@@ -239,7 +257,7 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
                 .map(|name| (*name).to_owned())
                 .collect(),
         };
-        let ours = mc_bamboo_game::command::replay_pack_commands(root, &config, &commands)
+        let ours = mc_bamboo_game::command::replay_pack_commands(root, &config, commands)
             .map_err(|e| e.to_string())?;
         if ours.len() != official.len() || ours.len() != commands.len() {
             return Err(format!("{pack}: command counts differ"));

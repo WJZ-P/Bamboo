@@ -218,6 +218,29 @@ fn context_line(input: &str, cursor: usize) -> Component {
     line.with_children(children)
 }
 
+/// 官方 `CommandSyntaxException.getMessage()`：消息的英文纯文本，有游标时接上
+/// ` at position <游标>: <前十个字符>…<--[HERE]`（超过十个字符时前面加 `...`）。
+///
+/// Vanilla `CommandSyntaxException.getMessage()`: the message as English plain text, followed
+/// when there is a cursor by ` at position <cursor>: <ten characters before it><--[HERE]`
+/// (with a leading `...` past ten characters).
+pub(crate) fn syntax_message(input: &str, fail: &CommandFail) -> String {
+    let mut out = plain_text(&fail.message);
+    if let Some(cursor) = fail.cursor {
+        let chars: Vec<char> = input.chars().collect();
+        let end = cursor.min(chars.len());
+        out.push_str(" at position ");
+        out.push_str(&cursor.to_string());
+        out.push_str(": ");
+        if end > 10 {
+            out.push_str("...");
+        }
+        out.extend(&chars[end.saturating_sub(10)..end]);
+        out.push_str("<--[HERE]");
+    }
+    out
+}
+
 /// 组件的纯文本：官方 `MinecraftServer.sendSystemMessage` 打日志用的 `message.getString()`，
 /// 翻译键按专用服务端自带的英语语言表展开。
 ///

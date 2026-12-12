@@ -26,6 +26,12 @@ pub struct CreationObservation {
     pub elapsed: std::time::Duration,
 }
 
+/// 命令表里的这一项不是命令，而是让世界过一刻（函数阶段、游戏时间加一、计划事件）。
+///
+/// This entry of a command list is not a command but one tick of the world (the function
+/// phase, the game time plus one, the scheduled events).
+pub const TICK_STEP: &str = "@tick";
+
 /// 在同一个世界逐条执行建包命令，下一条命令立即读取两种写回。
 /// Execute creation commands in one world and immediately read both stored results.
 pub fn replay_pack_create(
@@ -70,7 +76,20 @@ pub fn replay_pack_create(
             );
         }
         let before = crate::chat::oracle_feedback::len();
-        let elapsed = if command.starts_with("datapack create timed_action_") {
+        let elapsed = if command == TICK_STEP {
+            // 官方 `tickChildren` 先 `functionManager.tick()`（`#load` 只在重载后第一刻、再
+            // `#tick`），然后 `ServerLevel.tickTime` 游戏时间加一、跑到期的计划事件。
+            // Vanilla `tickChildren` first runs `functionManager.tick()` (`#load` only on the
+            // first tick after a reload, then `#tick`), then `ServerLevel.tickTime` adds one
+            // to the game time and runs the scheduled events that are due.
+            let start = Instant::now();
+            crate::datapack::tick(&mut global, &mut region);
+            global.increment_game_time();
+            super::function::tick_schedule(&mut global, &mut region);
+            global.publish(&mut region);
+            region.links.flush();
+            start.elapsed()
+        } else if command.starts_with("datapack create timed_action_") {
             let parsed = super::commands()
                 .graph
                 .parse(command, 4)

@@ -211,6 +211,8 @@ mod feature_merge;
 #[cfg(feature = "oracle")]
 mod flat_world;
 #[cfg(feature = "oracle")]
+mod function_oracle;
+#[cfg(feature = "oracle")]
 mod gen_light;
 #[cfg(feature = "oracle")]
 mod gen_world;
@@ -512,6 +514,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla pack-registry-tags <java 路径>
       mc-bamboo-vanilla pack-registry-elements <java 路径>
       mc-bamboo-vanilla pack-commands <java 路径>
+      mc-bamboo-vanilla function-oracle <java 路径>
       mc-bamboo-vanilla pack-menu <java 路径>
       mc-bamboo-vanilla pack-resources <java 路径> <datapacks 目录> <包 id>...
       mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
@@ -644,6 +647,8 @@ fn run() -> Result<(), String> {
         ["pack-registry-elements", java] => pack_elements::run(java),
         #[cfg(feature = "oracle")]
         ["pack-commands", java] => pack_commands::run(java),
+        #[cfg(feature = "oracle")]
+        ["function-oracle", java] => function_oracle::run(java),
         #[cfg(feature = "oracle")]
         ["pack-loot", java] => pack_loot::run(java),
         #[cfg(feature = "oracle")]

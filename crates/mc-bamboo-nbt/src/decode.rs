@@ -281,11 +281,18 @@ impl<'a> Reader<'a> {
             }
             5 => {
                 self.accounter.account(12)?;
-                Ok(Step::Value(Tag::Float(f32::from_be_bytes(self.array()?))))
+                // 官方 `FloatTag.valueOf` / `DoubleTag.valueOf`：负零读成正零。
+                // Vanilla `FloatTag.valueOf` / `DoubleTag.valueOf`: a negative zero loads as
+                // a positive one.
+                Ok(Step::Value(Tag::Float(
+                    f32::from_be_bytes(self.array()?) + 0.0,
+                )))
             }
             6 => {
                 self.accounter.account(16)?;
-                Ok(Step::Value(Tag::Double(f64::from_be_bytes(self.array()?))))
+                Ok(Step::Value(Tag::Double(
+                    f64::from_be_bytes(self.array()?) + 0.0,
+                )))
             }
             7 => {
                 self.accounter.account(24)?;
@@ -598,6 +605,23 @@ mod tests {
             Tag::Double(-2.5),
         ] {
             round_trip(&tag);
+        }
+    }
+
+    /// 官方 `FloatTag.valueOf` / `DoubleTag.valueOf` 把负零换成共享的正零。
+    ///
+    /// Vanilla `FloatTag.valueOf` / `DoubleTag.valueOf` swap a negative zero for the shared
+    /// positive one.
+    #[test]
+    fn negative_zero_loads_as_positive_zero() {
+        for tag in [Tag::Float(-0.0), Tag::Double(-0.0)] {
+            let mut bytes = Vec::new();
+            tag.write_network(&mut bytes);
+            match decode(&bytes) {
+                Ok(Some(Tag::Float(value))) => assert!(value.is_sign_positive()),
+                Ok(Some(Tag::Double(value))) => assert!(value.is_sign_positive()),
+                other => panic!("{other:?}"),
+            }
         }
     }
 

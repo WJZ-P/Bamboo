@@ -2498,9 +2498,13 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 **已知限制**：
 
-- **函数执行的对拍只覆盖带名字的一组命令**：`mc-bamboo-vanilla pack-commands` 在目录包和归档包里各跑 41 条命令
-  （按名字和内联的谓词、战利品表，函数编译时绑定名字、引用不到的函数加载不上，进度的函数奖励），比较反馈和存下的
-  分数；宏、`return`、`/schedule` 和函数里的分叉只有单元测试。`level.dat` 的 `DataPacks` 用的是已有的编解码。`scheduled_events.dat` 已经和官方双向对拍：`mc-bamboo-vanilla saved-data`
+- **函数执行和官方进程内对拍**：`mc-bamboo-vanilla pack-commands` 在目录包和归档包里各跑 41 条命令
+  （按名字和内联的谓词、战利品表，函数编译时绑定名字、引用不到的函数加载不上，进度的函数奖励）；
+  `mc-bamboo-vanilla function-oracle` 用同一套做法跑 157 步函数题：宏（`$` 行，参数来自内联复合标签、命令存储、
+  实体和方块，各种标签类型的文本化，缺参数和替换后解析失败的报错）、`return`（值、`fail`、`run`）、函数标签、
+  `execute if|unless function`、`execute … run function` 的返回值和 `store`、递归碰到 `max_command_sequence_length`
+  截断、`/schedule`（替换、追加、标签、清除）和 `#minecraft:load` / `#minecraft:tick`（`@tick` 让两边各过一刻：
+  函数阶段、游戏时间加一、到期的计划事件），逐步比较反馈（含发给玩家的系统消息）和写回的分数。`level.dat` 的 `DataPacks` 用的是已有的编解码。`scheduled_events.dat` 已经和官方双向对拍：`mc-bamboo-vanilla saved-data`
   让官方 `TimerQueue.CODEC` 解码 Bamboo 写出的文件（事件顺序和 `callback.type` 的 `minecraft:function` /
   `minecraft:function_tag` 逐项一致），再让 Bamboo `from_tag` 读回官方写出的文件并原样写回，0 不一致。官方
   `CompoundTag` 的键物理顺序由内部 map 决定，和 Bamboo `to_tag` 不同，但 NBT 复合标签无序、内容一致，对拍按键名比较。

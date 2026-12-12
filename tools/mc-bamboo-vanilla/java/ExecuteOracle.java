@@ -2497,6 +2497,18 @@ public final class ExecuteOracle {
         return sceneWorldgen;
     }
 
+    /**
+     * 函数对拍的「过一刻」里 `ServerLevel.tickTime` 那一半：游戏时间加一，返回新的时间。
+     *
+     * The `ServerLevel.tickTime` half of the function oracle's tick: add one to the game
+     * time and return the new time.
+     */
+    static long advanceGameTime(Level level) {
+        var data = (FixedLevelData) level.getLevelData();
+        data.gameTime++;
+        return data.gameTime;
+    }
+
     private static final class FixedLevelData
             implements net.minecraft.world.level.storage.WritableLevelData {
         /**
@@ -2517,9 +2529,12 @@ public final class ExecuteOracle {
             return LevelData.RespawnData.of(Level.OVERWORLD, new BlockPos(8, 0, 8), 0.0F, 0.0F);
         }
 
+        /** 游戏时间：函数对拍的「过一刻」才往前走。 / Game time; only the function oracle's ticks advance it. */
+        long gameTime;
+
         @Override
         public long getGameTime() {
-            return 0L;
+            return gameTime;
         }
 
         @Override
