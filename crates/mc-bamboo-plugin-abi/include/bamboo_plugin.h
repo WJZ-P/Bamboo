@@ -1537,6 +1537,13 @@ typedef struct BambooInventoryCreative {
     int32_t item;
     int32_t count;
 } BambooInventoryCreative;
+#define BAMBOO_PLAYER_ANIMATION ((uint16_t)117)
+typedef struct BambooPlayerAnimation {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t item;
+    uint8_t hand;
+} BambooPlayerAnimation;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

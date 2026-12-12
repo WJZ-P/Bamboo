@@ -796,6 +796,8 @@ pub enum EventData<'a> {
     PlayerItemMend(abi::PlayerItemMend),
     /// 创造模式设槽或拖出 / Creative slot write or drop.
     InventoryCreative(abi::InventoryCreative),
+    /// 玩家挥空 / Player punches the air.
+    PlayerAnimation(abi::PlayerAnimation),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1262,6 +1264,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::INVENTORY_CREATIVE => {
             let e = record!(abi::InventoryCreative);
             (e.player, EventData::InventoryCreative(e))
+        }
+        abi::PLAYER_ANIMATION => {
+            let e = record!(abi::PlayerAnimation);
+            (e.player, EventData::PlayerAnimation(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

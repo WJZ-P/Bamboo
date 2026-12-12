@@ -2903,6 +2903,19 @@ macro_rules! records {
                 /// 新数量 / New count.
                 count: i32,
             });
+        number!(/// 玩家挥手 / Player arm swing.
+            PLAYER_ANIMATION: u16 = 117);
+        record!(/// 入站挥空包，向观察者广播和重置攻击计时前 / An inbound punch before broadcasting the swing and resetting the attack timer.
+            PlayerAnimation {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 手持物品编号 / Held item id.
+                item: i32,
+                /// 挥空包只用主手 0 / Punch uses main hand 0.
+                hand: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

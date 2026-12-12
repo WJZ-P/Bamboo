@@ -775,6 +775,11 @@ pub(crate) fn broadcast_swing_with_self(region: &mut Region, id: PlayerId, hand:
 /// `punch`: broadcast `swing_animation` and reset the attack cooldown as
 /// `ServerGamePacketListenerImpl.handlePunch` does.
 pub(crate) fn on_punch(region: &mut Region, id: PlayerId) {
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ANIMATION) != 0
+        && crate::plugin::player_animation(region, id)
+    {
+        return;
+    }
     broadcast_swing(region, id, Hand::Main);
     crate::player_attack::on_punch(region, id);
 }

@@ -404,6 +404,10 @@ mod mend_tests;
 mod creative_tests;
 
 #[cfg(test)]
+#[path = "plugin/animation_tests.rs"]
+mod animation_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

@@ -24,6 +24,25 @@ pub(crate) fn use_block(
 
 #[cold]
 #[inline(never)]
+pub(crate) fn player_animation(r: &mut Region, id: PlayerId) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::PlayerAnimation {
+            header: header::<abi::PlayerAnimation>(),
+            player: handle(id),
+            item: p.inventory.held(Hand::Main).item,
+            hand: Hand::Main as u8,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn use_air(r: &mut Region, id: PlayerId, hand: Hand) -> bool {
     let p = &r.players[&id];
     dispatch(
