@@ -181,7 +181,7 @@ struct Scan<'a> {
     preliminary_ready: bool,
     router: &'a RouterSamplers,
     biome_manager: &'a BiomeGetter<'a>,
-    biome_tests: Vec<Option<bool>>,
+    next_step: &'a [usize],
     /// 一次扫描里反复问的气候参数；`topMaterial` 单独建一张 1×1×1 的。
     climate: &'a mut ClimateCache,
     block_x: i32,
@@ -347,6 +347,25 @@ impl MaterialRules {
             java_floor_div(settings.height, 4).wrapping_add(4),
             8,
         );
+        // 内置最长的地表序列有 263 步。更长的自定义规则仍按实际长度处理。
+        // The longest built-in sequence has 263 steps. Custom sequences can be longer.
+        let mut local = [0; 320];
+        let mut extra;
+        let next_step: &[usize] = if let Some(possible) = possible_biomes
+            && !self.biome_conditions.is_empty()
+        {
+            let len = self.steps.len() + 1;
+            let targets = if let Some(buf) = local.get_mut(..len) {
+                buf
+            } else {
+                extra = vec![0; len];
+                &mut extra
+            };
+            link_biomes(&self.steps, &self.biome_conditions, possible, targets);
+            targets
+        } else {
+            &[]
+        };
         let mut scan = Scan::new(
             self,
             system,
@@ -357,7 +376,7 @@ impl MaterialRules {
             context,
             router,
             biome_manager,
-            possible_biomes,
+            next_step,
             &mut climate,
             noises,
             positional,
@@ -527,7 +546,7 @@ impl MaterialRules {
             biome_manager,
             // 官方 `topMaterial` 传 `possibleBiomes = null`，永不折叠。
             // Vanilla `topMaterial` passes `possibleBiomes = null`, so nothing folds.
-            None,
+            &[],
             &mut climate,
             noises,
             positional,
@@ -550,7 +569,13 @@ impl MaterialRules {
     /// `RuleEvaluator.tryApply`。
     fn apply(&self, scan: &mut Scan<'_>, context: &mut Context, x: i32, y: i32, z: i32) -> u32 {
         let mut pc = 0;
-        while let Some(step) = self.steps.get(pc) {
+        loop {
+            if let Some(&next) = scan.next_step.get(pc) {
+                pc = next;
+            }
+            let Some(step) = self.steps.get(pc) else {
+                break;
+            };
             pc += 1;
             match step {
                 RuleStep::Block(state) => return *state,
@@ -604,12 +629,7 @@ impl MaterialRules {
     #[inline(always)]
     fn test(&self, condition: &CondNode, scan: &mut Scan<'_>, context: &mut Context) -> bool {
         match condition {
-            CondNode::Biome(index) => scan
-                .biome_tests
-                .get(*index)
-                .copied()
-                .flatten()
-                .unwrap_or_else(|| self.biome_conditions[*index].contains(&scan.get_biome())),
+            CondNode::Biome(index) => self.biome_conditions[*index].contains(&scan.get_biome()),
             CondNode::Hole => scan.surface_depth <= 0,
             CondNode::Steep => scan.surface_gradient_x <= -4 || scan.surface_gradient_z >= 4,
             CondNode::StoneDepth {
@@ -730,7 +750,7 @@ impl<'a> Scan<'a> {
         context: &mut Context,
         router: &'a RouterSamplers,
         biome_manager: &'a BiomeGetter<'a>,
-        possible: Option<&'a [u32]>,
+        next_step: &'a [usize],
         climate: &'a mut ClimateCache,
         _noises: &NoiseRegistry,
         positional: PositionalFactory,
@@ -754,14 +774,6 @@ impl<'a> Scan<'a> {
             vein_buffers.push(VeinBuffers { density, richness });
         }
         let preliminary = Volume::blocks(preliminary_size, preliminary_min);
-        let biome_tests = possible.map_or_else(Vec::new, |possible| {
-            rules
-                .biome_conditions
-                .iter()
-                .map(|ids| fold_biome(ids, possible))
-                .collect()
-        });
-
         Ok(Scan {
             surface_noise: &system.surface,
             surface_secondary_noise: &system.surface_secondary,
@@ -779,7 +791,7 @@ impl<'a> Scan<'a> {
             preliminary_ready: false,
             router,
             biome_manager,
-            biome_tests,
+            next_step,
             climate,
             block_x: min_x,
             block_z: min_z,
@@ -985,6 +997,25 @@ fn fold_biome(ids: &[u32], possible: &[u32]) -> Option<bool> {
         Some(true)
     } else {
         None
+    }
+}
+
+// 所有目标都指向后面的步骤。倒序串起确定的群系分支，保留动态条件的求值顺序。
+// Every branch points forward. Resolve known biome branches backwards without moving dynamic tests.
+fn link_biomes(steps: &[RuleStep], biomes: &[Vec<u32>], possible: &[u32], next: &mut [usize]) {
+    next[steps.len()] = steps.len();
+    for (i, step) in steps.iter().enumerate().rev() {
+        next[i] = if let RuleStep::Condition {
+            node: CondNode::Biome(index),
+            inverted,
+            skip_to,
+        } = step
+            && let Some(result) = fold_biome(&biomes[*index], possible)
+        {
+            next[if result == *inverted { *skip_to } else { i + 1 }]
+        } else {
+            i
+        };
     }
 }
 
@@ -1711,6 +1742,30 @@ mod tests {
             assert!(matches!(node, CondNode::Hole));
             assert_eq!(inverted, expected);
         }
+    }
+
+    #[test]
+    fn biome_links_preserve_partial_and_inverted_branches() {
+        let check = |i, inverted, skip_to| RuleStep::Condition {
+            node: CondNode::Biome(i),
+            inverted,
+            skip_to,
+        };
+        let steps = [
+            check(0, false, 2),
+            RuleStep::Block(1),
+            check(1, true, 4),
+            check(2, false, 5),
+            RuleStep::Block(2),
+        ];
+        let ids = [vec![1], vec![2, 3], vec![2]];
+        let mut next = [0; 6];
+        link_biomes(&steps, &ids, &[2, 3], &mut next);
+        assert_eq!(next, [4, 1, 4, 3, 4, 5]);
+        link_biomes(&steps, &ids, &[1], &mut next);
+        assert_eq!(next, [1, 1, 5, 5, 4, 5]);
+        link_biomes(&steps, &ids, &[1, 2], &mut next);
+        assert_eq!(next, [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
