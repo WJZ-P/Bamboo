@@ -22,6 +22,29 @@ pub const STEP_NAMES: [&str; crate::feature::DECORATION_STEPS] = [
     "top_layer_modification",
 ];
 
+/// `StructureProcessorType.LIST_CODEC` 接受注册表键、带 processors 的对象或裸数组。
+///
+/// Resolve a processor list holder or either form of the direct codec.
+pub(super) fn processor_entries(value: &Value) -> Option<&[Value]> {
+    let list = if let Some(key) = value.as_str() {
+        let entries = crate::Worldgen::shared()
+            .ok()?
+            .raw()
+            .get("processor_list")?;
+        match key.split_once(':') {
+            None => entries.get(format!("minecraft:{key}"))?,
+            Some(("", path)) => entries.get(format!("minecraft:{path}"))?,
+            _ => entries.get(key)?,
+        }
+    } else {
+        value
+    };
+    list.get("processors")
+        .unwrap_or(list)
+        .as_array()
+        .map(Vec::as_slice)
+}
+
 /// 一个 `feature` 注册表条目：类型 ID 加官方 codec 编出的原始配置。
 #[derive(Debug, Clone)]
 pub struct FeatureDef {
