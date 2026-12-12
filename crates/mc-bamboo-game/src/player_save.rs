@@ -64,17 +64,23 @@ pub(crate) struct CarriedSave {
     equipment_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     seen_credits: bool,
     spawn_extra_particles_on_fall: bool,
+    pub(crate) impulse_grace: i32,
 }
 
+const IMPULSE_GRACE: &str = "current_impulse_context_reset_grace_time";
+
 impl CarriedSave {
+    /// 突进给予十刻宽限，较长的宽限保留。
+    /// Lunge grants ten ticks without shortening a longer grace period.
+    pub(crate) fn apply_lunge_grace(&mut self) {
+        self.impulse_grace = self.impulse_grace.max(10);
+    }
+
     /// 清除持久化的冲量落点和宽限期。 / Clear the saved impulse position and grace period.
     pub(crate) fn reset_impulse_context(&mut self) {
-        self.preserved.retain_mut(|(key, value)| {
-            if key == "current_impulse_context_reset_grace_time" {
-                *value = mc_bamboo_nbt::Tag::Int(0);
-            }
-            key != "current_explosion_impact_pos"
-        });
+        self.impulse_grace = 0;
+        self.preserved
+            .retain(|(key, _)| key != "current_explosion_impact_pos");
     }
 
     /// 官方 `ServerPlayer.seenCredits`：看过片尾（存档键 `seenCredits`）。
@@ -93,10 +99,18 @@ impl CarriedSave {
 
     fn of(data: &PlayerData) -> Self {
         Self {
+            impulse_grace: data
+                .preserved
+                .iter()
+                .find_map(|(key, value)| match value {
+                    mc_bamboo_nbt::Tag::Int(ticks) if key == IMPULSE_GRACE => Some((*ticks).max(0)),
+                    _ => None,
+                })
+                .unwrap_or(0),
             preserved: data
                 .preserved
                 .iter()
-                .filter(|(name, _)| name != "locator_bar_icon")
+                .filter(|(name, _)| name != "locator_bar_icon" && name != IMPULSE_GRACE)
                 .cloned()
                 .collect(),
             nested_preserved: data.nested_preserved.clone(),
@@ -108,6 +122,12 @@ impl CarriedSave {
 
     fn write(&self, data: &mut PlayerData) {
         data.preserved.clone_from(&self.preserved);
+        if self.impulse_grace > 0 {
+            data.preserved.push((
+                IMPULSE_GRACE.to_owned(),
+                mc_bamboo_nbt::Tag::Int(self.impulse_grace),
+            ));
+        }
         data.nested_preserved.clone_from(&self.nested_preserved);
         data.equipment
             .preserved
@@ -402,6 +422,23 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movement_checks_saved_grace_keeps_longer_impulses_and_clears_on_creative() {
+        let (_, mut region, id) = crate::command::tests::world_with("Traveller", 2);
+        let player = region.players.get_mut(&id).unwrap();
+        player.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        player.carried_save.impulse_grace = 37;
+        player.carried_save.apply_lunge_grace();
+        let saved = PlayerData::decode(&runtime_player_data(player).encode()).unwrap();
+        assert_eq!(CarriedSave::of(&saved).impulse_grace, 37);
+        assert!(crate::command::set_mode(
+            &mut region,
+            id,
+            mc_bamboo_protocol::packet::play::GameMode::Creative
+        ));
+        assert_eq!(region.players[&id].carried_save.impulse_grace, 0);
+    }
 
     #[test]
     fn saved_locator_icon_follows_live_changes_and_reset() {

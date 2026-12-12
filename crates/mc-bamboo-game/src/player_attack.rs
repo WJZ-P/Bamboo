@@ -3410,6 +3410,7 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
     let movement = {
         let player = region.players.get_mut(&id).expect("玩家");
         player.motion.delta = player.motion.delta.add(impulse);
+        player.carried_save.apply_lunge_grace();
         player.motion.delta
     };
     // `ServerPlayer` 补发 `set_entity_motion`（`ApplyEntityImpulse` 同款）。

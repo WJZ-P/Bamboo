@@ -93,6 +93,9 @@ fn tick_inner(region: &mut Region, defer_food: fn(&Player) -> bool) -> Vec<Playe
     for (id, player) in &mut region.players {
         player.stingers.tick();
         player.entity_ticks = player.entity_ticks.wrapping_add(1);
+        if player.carried_save.impulse_grace > 0 {
+            player.carried_save.impulse_grace -= 1;
+        }
         // 官方 `ServerPlayer.tick` 在死亡后仍递减 damageCooldownTime，
         // `LivingEntity.baseTick` 也递减 hurtTime；只有 `isAlive()` 为真才
         // 跑 `tickRegeneration` / `FoodData.tick`。

@@ -344,8 +344,6 @@ pub(crate) fn on_move_player(
         pitch,
         on_ground,
         horizontal_collision,
-        check_speed: region.global.ticking.runs_normally
-            && should_check_speed(player, &region.global.rules),
         allow_flight: region.global.properties.allow_flight,
     };
     let landing = apply_change(region, id, attempt);
@@ -407,7 +405,6 @@ pub(crate) fn on_accept_teleportation(
         pitch,
         on_ground: false,
         horizontal_collision: false,
-        check_speed: should_check_speed(player, &region.global.rules),
         allow_flight: region.global.properties.allow_flight,
     };
     apply_change(region, id, attempt);
@@ -1261,7 +1258,12 @@ fn inside_entity(
 }
 
 fn flying_tick(player: &mut Player) -> bool {
-    if player.motion.client_is_floating {
+    if player.motion.client_is_floating
+        && player.sleep.is_none()
+        && !player.riding.is_passenger()
+        && !player.dead
+        && player.health.health > 0.0
+    {
         player.motion.above_ground_ticks = player.motion.above_ground_ticks.wrapping_add(1);
         player.motion.above_ground_ticks > maximum_flying_ticks(player)
     } else {
@@ -1293,7 +1295,6 @@ struct Attempt {
     pitch: f32,
     on_ground: bool,
     horizontal_collision: bool,
-    check_speed: bool,
     /// 官方 `server.allowFlight()`，来自 `server.properties` 的 `allow-flight`。
     ///
     /// Official `server.allowFlight()`, from `allow-flight` in `server.properties`.
@@ -1303,7 +1304,27 @@ struct Attempt {
 fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Option<Landing> {
     let player = region.players.get_mut(&id)?;
     change.target = clamp_position(change.target);
-    if reject_speed(player, &change, change.check_speed) {
+    // 睡眠时只核对本刻起点。一格以内连朝向也不更新，不占用本刻移动包计数。
+    // Sleeping checks only the tick origin. Within one block ignore even rotation and do not count a move.
+    if player.sleep.is_some() {
+        if change
+            .target
+            .subtract(player.motion.first_good)
+            .length_sqr()
+            > 1.0
+        {
+            set_rotation(player, change.yaw, change.pitch);
+            movement::teleport(
+                player,
+                &mut region.links,
+                &mut region.player_grid,
+                region.tick,
+                player.position(),
+            );
+        }
+        return None;
+    }
+    if region.global.ticking.runs_normally && reject_speed(player, &change, &region.global.rules) {
         movement::teleport(
             player,
             &mut region.links,
@@ -1363,7 +1384,13 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
     x_error = moved_wrongly;
     let creative = player.game_mode == GameMode::Creative;
     let spectator = player.game_mode == GameMode::Spectator;
-    let fail = x_error > MOVED_WRONGLY && !creative && !spectator;
+    // 冲量宽限仅跳过位移误差，仍检查超速和新碰撞。
+    // Impulse grace exempts only the residual error, leaving speed and new collisions checked.
+    let fail = !player.teleport.changing_dimension
+        && x_error > MOVED_WRONGLY
+        && !creative
+        && !spectator
+        && player.carried_save.impulse_grace <= 0;
     if fail {
         warn!(
             requested = ?change.target,
@@ -1566,11 +1593,16 @@ fn check_fall(
 }
 
 fn should_check_speed(player: &Player, rules: &crate::gamerules::GameRuleSet) -> bool {
-    rules.bool(gamerules::PLAYER_MOVEMENT_CHECK)
+    !player.teleport.changing_dimension
+        && rules.bool(gamerules::PLAYER_MOVEMENT_CHECK)
         && (!player.sync.is_fall_flying() || rules.bool(gamerules::ELYTRA_MOVEMENT_CHECK))
 }
 
-fn reject_speed(player: &mut Player, change: &Attempt, check_speed: bool) -> bool {
+fn reject_speed(
+    player: &mut Player,
+    change: &Attempt,
+    rules: &crate::gamerules::GameRuleSet,
+) -> bool {
     player.motion.received_move_packets = player.motion.received_move_packets.wrapping_add(1);
     let mut packets = player
         .motion
@@ -1583,7 +1615,7 @@ fn reject_speed(player: &mut Player, change: &Attempt, check_speed: bool) -> boo
         );
         packets = 1;
     }
-    if !check_speed {
+    if !should_check_speed(player, rules) {
         return false;
     }
     let offset = change.target.subtract(player.motion.first_good);
@@ -1766,6 +1798,7 @@ fn floating_now(
         // floating check, so the 80-tick flying kick cannot fire.
         && !player.effects.has(mob_effect::LEVITATION)
         && !player.sync.is_fall_flying()
+        && !player.auto_spin_attack.is_active()
         && enclosed_in_air(movement_box(player), &mut |pos| blocks.state(pos))
 }
 
@@ -2233,6 +2266,14 @@ pub enum MoveReplayPacket {
     /// 装备鞘翅，再发送开始滑翔命令。
     /// Equip elytra and send the start-gliding command.
     StartGlide,
+    /// 进入睡眠。 / Mark the player as sleeping.
+    Sleep,
+    /// 正在跨维度。 / Begin changing dimensions.
+    ChangeDimension,
+    /// 施加突进宽限。 / Grant post-lunge grace.
+    Impulse,
+    /// 激流自旋。 / Start a riptide spin.
+    Spin,
     /// 对拍样本预置服务端速度。
     /// Seed the server's velocity in the replay sample.
     Velocity(Vec3),
@@ -2592,6 +2633,29 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
             MoveReplayPacket::Vehicle(to, grounded) => {
                 crate::riding::on_move_vehicle(&mut region, id, *to, 0.0, 0.0, *grounded)
             }
+            MoveReplayPacket::Sleep => {
+                if let Some(p) = region.players.get_mut(&id) {
+                    p.sleep = Some(crate::sleep::Sleeping {
+                        pos: BlockPos::containing(p.position()),
+                        counter: 0,
+                    });
+                }
+            }
+            MoveReplayPacket::ChangeDimension => {
+                if let Some(p) = region.players.get_mut(&id) {
+                    p.teleport.changing_dimension = true;
+                }
+            }
+            MoveReplayPacket::Impulse => {
+                if let Some(p) = region.players.get_mut(&id) {
+                    p.carried_save.apply_lunge_grace();
+                }
+            }
+            MoveReplayPacket::Spin => {
+                if let Some(p) = region.players.get_mut(&id) {
+                    p.auto_spin_attack.ticks = 20;
+                }
+            }
             MoveReplayPacket::StartGlide => {
                 if let Some(player) = region.players.get_mut(&id)
                     && let Some(chest) = player.inventory.equipment_mut(EquipmentSlot::Chest)
@@ -2771,6 +2835,141 @@ impl ReplaySink {
 #[cfg(test)]
 mod client_load_tests {
     use super::*;
+
+    #[test]
+    fn movement_checks_skip_missing_columns_but_reject_new_collisions_even_with_grace() {
+        for loaded in [false, true] {
+            let (_, mut region, id) = crate::command::tests::world_with("Traveller", 2);
+            region.chunks = ChunkStore::loaded();
+            let from = Vec3::new(15.5, f64::from(mc_bamboo_world::flat::surface_y() - 1), 0.5);
+            let dest = from.add(Vec3::new(1.0, 0.0, 0.0));
+            let column = || Box::new(mc_bamboo_world::column::ChunkColumn::from_template());
+            region.chunks.load(ChunkPos::new(0, 0), column());
+            if loaded {
+                region.chunks.load(ChunkPos::new(1, 0), column());
+            }
+            assert!(
+                region
+                    .chunks
+                    .set_block(BlockPos::containing(from), blocks::AIR)
+            );
+            let player = region.players.get_mut(&id).unwrap();
+            player.game_mode = GameMode::Survival;
+            player.motion.mark_loaded();
+            player.set_position(&mut region.player_grid, from);
+            player.carried_save.apply_lunge_grace();
+            on_move_player(&mut region, id, Some(dest), None, true, false);
+            assert_eq!(
+                region.players[&id].position(),
+                if loaded { from } else { dest }
+            );
+            assert_eq!(
+                region.players[&id].teleport.awaiting_position.is_some(),
+                loaded
+            );
+        }
+    }
+
+    #[test]
+    fn movement_checks_only_ignore_residual_error_during_impulse_grace() {
+        for (grace, distance, accepted) in [(0, 3.0, false), (1, 3.0, true), (10, 20.0, false)] {
+            let (_, mut region, id) = crate::command::tests::world_with("Traveller", 2);
+            let from = Vec3::new(0.5, 80.0, 0.5);
+            for y in [80, 81] {
+                assert!(
+                    region
+                        .chunks
+                        .set_block(BlockPos::new(1, y, 0), blocks::STONE)
+                );
+            }
+            let player = region.players.get_mut(&id).unwrap();
+            player.set_position(&mut region.player_grid, from);
+            player.game_mode = GameMode::Survival;
+            player.motion.mark_loaded();
+            player.carried_save.impulse_grace = grace;
+            let to = from.add(Vec3::new(distance, 0.0, 0.0));
+            on_move_player(&mut region, id, Some(to), None, false, false);
+            assert_eq!(
+                region.players[&id].position(),
+                if accepted { to } else { from }
+            );
+        }
+    }
+
+    #[test]
+    fn movement_checks_sleep_and_spin_before_flying_kicks() {
+        let (_, mut region, id) = crate::command::tests::world_with("Traveller", 2);
+        let player = region.players.get_mut(&id).unwrap();
+        player.motion.mark_loaded();
+        let here = player.position();
+        player.sleep = Some(crate::sleep::Sleeping {
+            pos: BlockPos::containing(here),
+            counter: 1,
+        });
+        player.motion.above_ground_ticks = 80;
+        player.motion.client_is_floating = true;
+        assert!(!flying_tick(player));
+        assert_eq!(player.motion.above_ground_ticks, 0);
+        on_move_player(
+            &mut region,
+            id,
+            Some(here.add(Vec3::new(1.0, 0.0, 0.0))),
+            Some((45.0, 10.0)),
+            false,
+            false,
+        );
+        assert_eq!(region.players[&id].position(), here);
+        assert_eq!(region.players[&id].yaw, 0.0);
+        on_client_tick_end(&mut region, id);
+        on_move_player(
+            &mut region,
+            id,
+            Some(here.add(Vec3::new(1.01, 0.0, 0.0))),
+            Some((385.0, 10.0)),
+            false,
+            false,
+        );
+        let player = region.players.get_mut(&id).unwrap();
+        assert_eq!(player.teleport.awaiting_position, Some(here));
+        assert_eq!(player.yaw, 25.0);
+        assert_eq!(player.motion.received_move_packets, 0);
+        player.sleep = None;
+        player.game_mode = GameMode::Survival;
+        player.set_position(&mut region.player_grid, Vec3::new(0.5, 80.0, 0.5));
+        let blocks = PlayerBlocks::new(&region.chunks, &region.block_entities);
+        assert!(floating_now(player, 0.0, false, false, &blocks));
+        player.auto_spin_attack.ticks = 20;
+        assert!(!floating_now(player, 0.0, false, false, &blocks));
+    }
+
+    #[test]
+    fn movement_checks_grace_expires_and_dimension_exemption_ends_before_confirmation() {
+        let (_, mut region, id) = crate::command::tests::world_with("Traveller", 2);
+        let player = region.players.get_mut(&id).unwrap();
+        player.motion.mark_loaded();
+        player.carried_save.apply_lunge_grace();
+        assert_eq!(player.carried_save.impulse_grace, 10);
+        for i in (0..10).rev() {
+            crate::player_hurt::tick(&mut region);
+            assert_eq!(region.players[&id].carried_save.impulse_grace, i);
+        }
+        let player = region.players.get_mut(&id).unwrap();
+        player.teleport.changing_dimension = true;
+        let here = player.position();
+        assert!(!should_check_speed(player, &region.global.rules));
+        player.teleport.awaiting_position = Some(here);
+        let latest = player.teleport.latest_id;
+        on_accept_teleportation(
+            &mut region,
+            id,
+            latest,
+            here.add(Vec3::new(20.0, 0.0, 0.0)),
+            (0.0, 0.0),
+        );
+        let player = &region.players[&id];
+        assert!(!player.teleport.changing_dimension);
+        assert_eq!(player.teleport.awaiting_position, Some(here));
+    }
 
     #[test]
     fn respawns_keep_the_connections_counts_and_allocate_a_new_teleport_id() {

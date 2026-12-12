@@ -464,6 +464,9 @@ pub(crate) fn set_mode(region: &mut Region, target: PlayerId, protocol: GameMode
     if let Some(player) = region.players.get_mut(&target) {
         player.previous_game_mode = Some(player.game_mode);
         player.game_mode = protocol;
+        if protocol == GameMode::Creative {
+            player.carried_save.reset_impulse_context();
+        }
         player.sync.flying = flying;
     }
     let abilities = PlayerAbilities {
