@@ -325,18 +325,14 @@ pub(super) fn offspring_kind(a: MobType, b: MobType) -> Option<MobType> {
     }
 }
 
-/// `AbstractHorse.canParent`：`!isVehicle() && !isPassenger() && isTamed() && !isBaby() &&
-/// 满血 && isInLove()`。Bamboo 的生物不会骑别的生物，`isPassenger()` 恒假。
-///
-/// `AbstractHorse.canParent`: `!isVehicle() && !isPassenger() && isTamed() && !isBaby()
-/// && full health && isInLove()`. Bamboo mobs never ride other mobs, so
-/// `isPassenger()` is always false.
+/// `AbstractHorse.canParent` 的生物条件。乘客身份由持有实体的调用方检查。
+/// Mob conditions for `AbstractHorse.canParent`. Callers check whether the entity is riding.
 pub(super) fn can_parent(mob: &Mob, empty: bool) -> bool {
     empty
-        && mob.equine.as_ref().is_some_and(|state| state.tame)
+        && mob.in_love > 0
+        && (mob.mob_type == MobType::Camel || mob.equine.as_ref().is_some_and(|state| state.tame))
         && !mob.is_baby()
         && mob.health >= mob.attributes.value(attribute::MAX_HEALTH) as f32
-        && mob.in_love > 0
 }
 
 /// 遗传只需要属性基值和品种，不复制马箱或装备。

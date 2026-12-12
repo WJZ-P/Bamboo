@@ -8563,7 +8563,7 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             mob.armadillo.in_state_ticks,
             mob.armadillo.scute_time,
         ),
-        MobType::Camel => format!(
+        MobType::Camel | MobType::CamelHusk => format!(
             "camel:{}|{}",
             mob.camel.pose == mc_bamboo_blocks::entity::mob::camel::Pose::Sitting,
             mob.camel.last_pose_change_tick,

@@ -354,6 +354,9 @@ pub struct LivingView {
     pub riding_player: bool,
     pub baby: bool,
     pub in_love: bool,
+    /// 骆驼配对还要求满血且双方均未乘骑或载人。
+    /// Mating camels also need full health and cannot be riding or carrying riders.
+    pub can_parent_equine: bool,
     pub panicking: bool,
     /// 生物对当前观察者的可见度，玩家这里先记潜行和隐身。
     ///
@@ -411,6 +414,7 @@ pub fn living_in(
                 public.position,
                 public.yaw,
                 public.removed,
+                public.vehicle.is_some(),
                 m,
                 observer,
             ));
@@ -458,6 +462,7 @@ pub(crate) fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView
         riding_player: player.combat.vehicle.is_some(),
         baby: false,
         in_love: false,
+        can_parent_equine: false,
         panicking: false,
         visibility: player.base_visibility_percent(),
         villager_breedable: false,
@@ -469,6 +474,7 @@ fn mob_view(
     position: Vec3,
     yaw: f32,
     removed: bool,
+    passenger: bool,
     mob: &KindPublicMob,
     observer: Option<i32>,
 ) -> LivingView {
@@ -505,6 +511,7 @@ fn mob_view(
         riding_player: false,
         baby: mob.baby,
         in_love: mob.in_love > 0,
+        can_parent_equine: mob.can_parent_equine && !passenger,
         panicking: mob.panicking,
         visibility: mob.visibility_percent(observer),
         villager_breedable: mob.villager.as_deref().is_some_and(|v| v.breedable),

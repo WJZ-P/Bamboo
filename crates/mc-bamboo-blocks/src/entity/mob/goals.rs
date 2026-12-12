@@ -41,10 +41,12 @@ pub(super) fn has_controlling_passenger(me: &Entity, mob: &Mob, ctx: &dyn Entity
     if mob.no_ai {
         return false;
     }
-    ctx.other(first).is_some_and(|public| match &public.kind {
-        KindPublic::Mob(rider) => rider.mob_type.can_control_vehicle(),
-        _ => false,
-    })
+    let mut controls = false;
+    ctx.with_other(first, &mut |public| {
+        controls =
+            matches!(&public.kind, KindPublic::Mob(rider) if rider.mob_type.can_control_vehicle());
+    });
+    controls
 }
 
 /// 一个目标和它自己的状态。
@@ -5911,7 +5913,9 @@ pub(super) fn nearest_tempting_player(
 /// 8 blocks. Equines use `canMate`, where both must `canParent` and horses pair
 /// with donkeys.
 fn free_partner(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<EntityUid> {
-    if mob.mob_type.is_equine() && !super::equine::can_parent(mob, me.passengers.is_empty()) {
+    if mob.mob_type.is_equine()
+        && (me.vehicle.is_some() || !super::equine::can_parent(mob, me.passengers.is_empty()))
+    {
         return None;
     }
     let area = me.bounding_box().inflate(8.0, 8.0, 8.0);
@@ -5925,6 +5929,7 @@ fn free_partner(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<EntityUid
             // 羊驼按自身运行时类搜索，行商羊驼只能主动找到行商羊驼。
             // Llamas search by runtime class, so a trader llama only selects other trader llamas.
             public.can_parent_equine
+                && other.vehicle.is_none()
                 && (mob.mob_type != super::MobType::TraderLlama
                     || public.mob_type == super::MobType::TraderLlama)
                 && super::equine::offspring_kind(mob.mob_type, public.mob_type).is_some()

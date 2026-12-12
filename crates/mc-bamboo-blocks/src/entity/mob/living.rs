@@ -2876,7 +2876,9 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             super::camel::before_move_control(me, mob, ctx, time);
         }
         move_control_tick(me, mob, ctx.blocks());
-        look_control_tick(me, mob);
+        if !mob.mob_type.is_camel() || !super::goals::has_controlling_passenger(me, mob, ctx) {
+            look_control_tick(me, mob);
+        }
     }
     // `JumpControl.tick`。
     mob.jumping = mob.jump.jump;
@@ -6203,7 +6205,9 @@ pub(crate) fn apply_breed(
     // Equine `getBreedOffspring` makes its own draws instead of `nextBoolean`.
     let mut mate_kind = kind;
     let mut child_kind = kind;
-    let foal = if kind.is_equine() {
+    // 骆驼直接创建幼崽，不走马的属性遗传或花色抽选。
+    // Camels create the calf directly without horse attribute inheritance or a coat roll.
+    let foal = if kind.is_equine() && kind != super::MobType::Camel {
         let Some(first) = parent.equine else {
             return;
         };
@@ -6298,6 +6302,7 @@ pub(crate) fn apply_breed(
         // owner and tame flag to the baby.
         | super::MobType::Strider
         | super::MobType::Bee
+        | super::MobType::Camel
         | super::MobType::Nautilus => {}
         // 美西螈先赌 1/1200 的稀有蓝，没中才用 `nextBoolean` 取父母之一。
         // The axolotl rolls 1/1200 for the rare blue first, then one `nextBoolean`

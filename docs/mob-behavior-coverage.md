@@ -42,17 +42,17 @@
 
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `armadillo` | `armadillo_wander_` | 缺 | — | — | — | `armadillo_hurt` | — | `armadillo_tempt` | — | `armadillo_brush` |
-| `camel` | `camel_wander_` | 缺 | — | `ride_camel_two_players` | — | `camel_hurt` | — | `camel_tempt` | — | `camel_sit_stand` |
-| `fox` | `fox_day_` | 缺 | — | — | — | `fox_flee_player` | `fox_sleep_roof` | 缺 | `fox_hunt_chicken` | `fox_berries` |
-| `goat` | `goat_wander_` | `goat_breed` | — | — | — | 缺 | — | `goat_tempt` | `goat_ram_cow` | `goat_long_jump` |
+| `armadillo` | `armadillo_wander_` | `activity_wild_armadillo_breed` | — | — | — | `armadillo_hurt` | — | `armadillo_tempt` | — | `armadillo_brush` |
+| `camel` | `camel_wander_` | `activity_wild_camel_breed` | — | `ride_camel_two_players` | — | `camel_hurt` | — | `camel_tempt` | — | `camel_sit_stand` |
+| `fox` | `fox_day_` | `activity_wild_fox_breed` | — | — | — | `fox_flee_player` | `fox_sleep_roof` | `activity_wild_fox_parent` | `fox_hunt_chicken` | `fox_berries` |
+| `goat` | `goat_wander_` | `goat_breed` | — | — | — | `activity_wild_goat_panic` | — | `goat_tempt` | `goat_ram_cow` | `goat_long_jump` |
 | `llama` | `zombie_equine_graze_9_` | `activity_breed_llama` | `zombie_equine_tame_9` | `zombie_equine_buck_9` | — | `activity_farm_llama_panic` | — | `zombie_caravan_leashed` | `zombie_equine_llama_wolf_near` | `llama_spit` |
 | `mooshroom` | `mooshroom_baby` | `mooshroom_breed_red` | — | — | — | `activity_farm_mooshroom_panic` | — | `activity_farm_mooshroom_parent` | — | `mooshroom_stew` |
 | `ocelot` | `ocelot_idle` | `ocelot_breed` | `ocelot_tempt_trust` | — | — | `ocelot_avoid_player` | — | `activity_farm_ocelot_tempt` | `ocelot_hunt_chicken` | `ocelot_tempt_trust` |
 | `panda` | `panda_idle` | `panda_breed` | — | — | — | 缺 | — | 缺 | 缺 | `panda_sneeze` |
-| `polar_bear` | `polar_bear_warn` | — | — | — | — | `polar_bear_panic_fire` | — | 缺 | `polar_bear_fight_cub` | `polar_bear_fight_fox` |
+| `polar_bear` | `polar_bear_warn` | — | — | — | — | `polar_bear_panic_fire` | — | `activity_wild_polar_bear_parent` | `polar_bear_fight_cub` | `polar_bear_fight_fox` |
 | `rabbit` | `rabbit_hop_` | `activity_breed_rabbit` | — | — | — | `rabbit_flee_player` | — | `activity_farm_rabbit_tempt` | `rabbit_killer_hunts` | `rabbit_raid` |
-| `sniffer` | `sniffer_wander_11` | `sniffer_breed` | — | — | `sniffer_dig_` | `sniffer_interrupted` | — | 缺 | — | `sniffer_leashed` |
+| `sniffer` | `sniffer_wander_11` | `sniffer_breed` | — | — | `sniffer_dig_` | `sniffer_interrupted` | — | `activity_wild_sniffer_tempt` | — | `sniffer_leashed` |
 | `strider` | `strider_lava_stroll_` | `lava_strider_breed` | — | `strider_jockey_` | — | `strider_hurt` | — | `strider_tempt` | — | `strider_shiver_` |
 | `trader_llama` | `zombie_caravan_leashed` | `activity_breed_trader_llama` | `activity_mount_trader_llama_tame` | `activity_mount_trader_llama_tame` | — | `activity_farm_trader_llama_panic` | — | `zombie_caravan_leashed` | `wt_defend` | `wt_releash` |
 | `turtle` | `zombie_turtle_ai_beach_` | `zombie_turtle_egg_lay_` | — | — | — | `activity_farm_turtle_panic` | — | `activity_farm_turtle_tempt` | — | `zombie_turtle_egg_go_home` |
@@ -83,7 +83,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `bogged` | `bogged_bow_normal` | — | — | — | — | `activity_hostile_bogged_wolf` | — | — | `bogged_bow_normal` | `bogged_shear` |
 | `breeze` | `breeze_slide` | — | — | — | — | 缺 | — | — | `breeze_shoot` | `breeze_jump` |
-| `camel_husk` | `camel_husk_ride_static` | — | — | `camel_husk_ride_static` | — | 缺 | — | — | 缺 | 单 `husk_jockey` |
+| `camel_husk` | `activity_wild_hurt_camel_husk_alone` | — | — | `camel_husk_ride_static` | — | `activity_wild_hurt_camel_husk_ridden` | — | `activity_wild_husk_tempt` | — | 单 `husk_jockey` |
 | `cave_spider` | `cave_spider_chase` | — | — | — | — | `activity_hostile_cave_spider_armadillo` | — | — | `cave_spider_chase` | 缺 |
 | `copper_golem` | `copper_golem_transport` | — | — | — | `copper_golem_transport` | 缺 | — | — | — | `copper_golem_oxidize` |
 | `creaking` | `creaking_watched` | — | — | — | — | `creaking_hurt` | — | — | `creaking_chase` | `creaking_heart_removed` |
@@ -146,3 +146,5 @@
 | 蜜蜂 | `bee_full_hive_cycle`、`bee_full_night`、`bee_full_rain` | 真正运行目标、飞行和蜂巢逻辑。旧的 `bee_ai_` 关闭 AI，只看状态变化 |
 | 猪和炽足兽 | `pig_ride`、`strider_ride` | 加速期间逐刻比速度和朝向，空手切换控制的连续动作另有单元测试 |
 | 马科 | `zombie_equine_` | 名字沿用多生物夹具，6、7、8、9 依次是马、驴、骡、羊驼。骡不能繁殖 |
+| 骆驼 | `activity_wild_camel_breed`、`activity_wild_camel_injured`、`activity_wild_camel_ridden` | 比较幼崽和亲本。受伤后未回满血或载有乘客时，进食发情也不能配对 |
+| 尸壳骆驼 | `activity_wild_hurt_camel_`、`activity_wild_husk_tempt` | 两种骆驼各比空背和载客时的惊逃、朝向和坐姿。尸壳骆驼受兔脚引诱，攻击由骑手发动 |

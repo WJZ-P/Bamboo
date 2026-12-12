@@ -11,7 +11,7 @@
 use mc_bamboo_core::{BlockPos, Vec3, mth};
 
 use super::{
-    super::{MobType, goals, living},
+    super::{MobType, equine, goals, living},
     behavior::{Class, Cx, Gate},
     memory::{
         MemoryStatus::{self, Registered, ValueAbsent, ValuePresent},
@@ -599,15 +599,18 @@ impl Kind {
         match self {
             Self::Swim { .. } => goals::float_can_use(cx.me, cx.mob),
             Self::AnimalPanic { environmental, .. } => {
-                // `CamelPanic.checkExtraStartConditions`：还要求 `!isMobControlled()`。
-                // `CamelPanic.checkExtraStartConditions`: also requires `!isMobControlled()`.
-                if cx.mob.mob_type.is_camel()
-                    && cx
-                        .mob
-                        .controlling_passenger(cx.me.passengers.first().copied())
-                        .is_some()
+                // 只有尸壳骆驼覆写 isMobControlled，首位乘客是生物就不惊逃。
+                // Only a camel husk overrides isMobControlled. Any mob in the first seat prevents panic.
+                if cx.mob.mob_type == MobType::CamelHusk
+                    && let Some(&uid) = cx.me.passengers.first()
                 {
-                    return false;
+                    let mut mob_rider = false;
+                    cx.ctx.with_other(uid, &mut |rider| {
+                        mob_rider = matches!(&rider.kind, crate::entity::KindPublic::Mob(_));
+                    });
+                    if mob_rider {
+                        return false;
+                    }
                 }
                 let tag = if *environmental {
                     "minecraft:panic_environmental_causes"
@@ -625,9 +628,7 @@ impl Kind {
                 }
                 move_sink_extra_start(sink, cx)
             }
-            Self::MakeLove { partner, .. } => {
-                cx.mob.in_love > 0 && find_breed_partner(cx, *partner).is_some()
-            }
+            Self::MakeLove { partner, .. } => find_breed_partner(cx, *partner).is_some(),
             Self::Camel(behavior) => behavior.extra_start(cx),
             Self::Armadillo(behavior) => behavior.extra_start(cx),
             Self::Goat(behavior) => behavior.extra_start(cx),
@@ -1466,18 +1467,30 @@ fn try_compute_path(sink: &mut MoveToTargetSink, cx: &mut Cx, walk: WalkTarget) 
 
 // ---- AnimalMakeLove ----
 
+fn can_parent(cx: &Cx) -> bool {
+    if cx.mob.mob_type.is_camel() {
+        cx.mob.mob_type == MobType::Camel
+            && cx.me.vehicle.is_none()
+            && equine::can_parent(cx.mob, cx.me.passengers.is_empty())
+    } else {
+        cx.mob.in_love > 0
+    }
+}
+
 /// `AnimalMakeLove.findValidBreedPartner`：看得见的最近同种、能配对、不在恐慌的。
 ///
 /// `AnimalMakeLove.findValidBreedPartner`: the nearest visible mate of the right type
 /// that can mate and is not panicking.
 fn find_breed_partner(cx: &mut Cx, partner: MobType) -> Option<EntityUid> {
     let me = cx.me.id;
-    let in_love = cx.mob.in_love > 0;
+    if !can_parent(cx) {
+        return None;
+    }
     sensor::find_closest_visible(cx, &mut |view| {
         view.mob_type == Some(partner)
             && view.uid != me
-            && in_love
             && view.in_love
+            && (partner != MobType::Camel || view.can_parent_equine)
             && !view.panicking
     })
 }
@@ -1493,8 +1506,9 @@ fn make_love_can_still_use(cx: &mut Cx, partner_type: MobType, spawn_child_at: i
         return false;
     }
     view.alive
-        && cx.mob.in_love > 0
+        && can_parent(cx)
         && view.in_love
+        && (partner_type != MobType::Camel || view.can_parent_equine)
         && view.uid != cx.me.id
         && sensor::visible_contains(cx, partner)
         && cx.time <= spawn_child_at

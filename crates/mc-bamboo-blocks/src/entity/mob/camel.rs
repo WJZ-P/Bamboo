@@ -464,9 +464,7 @@ impl Behavior {
             && pose_time(mob, cx.time) >= RANDOM_SITTING_MINIMAL_POSE_TICKS
             && !super::leash::is_leashed(mob)
             && cx.me.on_ground
-            && mob
-                .controlling_passenger(cx.me.passengers.first().copied())
-                .is_none()
+            && !super::goals::has_controlling_passenger(cx.me, mob, cx.ctx)
             && can_camel_change_pose(cx.me, mob, cx.ctx)
     }
 

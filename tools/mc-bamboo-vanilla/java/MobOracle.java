@@ -2463,7 +2463,7 @@ public final class MobOracle {
             return "armadillo:" + armadillo.getState().getSerializedName() + "|"
                     + get(armadillo.getClass(), armadillo, "inStateTicks") + "|" + BrainOracle.scuteTime(mob);
         }
-        if (mob.getType() == EntityTypes.CAMEL) {
+        if (mob instanceof net.minecraft.world.entity.animal.camel.Camel) {
             return "camel:" + (mob.getPose() == net.minecraft.world.entity.Pose.SITTING) + "|"
                     + mob.getEntityData().get(net.minecraft.world.entity.animal.camel.Camel.LAST_POSE_CHANGE_TICK);
         }
@@ -8673,6 +8673,66 @@ public final class MobOracle {
                 int item = BuiltInRegistries.ITEM.getId(pair.food);
                 breed.interact(5, 0, 0, item, 0);
                 breed.interact(7, 1, 0, item, 0);
+            }
+            Scene panic = activity(scenes, "wild_goat_panic", 14, 0, 43L, 180,
+                    m -> m.getBrain().hasMemoryValue(MemoryModuleType.IS_PANICKING));
+            panic.player(2.5, 64.0, 0.5, Items.AIR);
+            panic.hurts.add(new double[] {5, 0, 2.0, 0});
+            Scene seeds = activity(scenes, "wild_sniffer_tempt", 24, 0, 67L, 200,
+                    m -> m.getBrain().hasMemoryValue(MemoryModuleType.TEMPTING_PLAYER) && m.getX() > 3.5);
+            seeds.player(7.5, 64.0, 0.5, Items.TORCHFLOWER_SEEDS);
+            Scene foot = activity(scenes, "wild_husk_tempt", 62, 0, 67L, 200,
+                    m -> m.getBrain().hasMemoryValue(MemoryModuleType.TEMPTING_PLAYER) && m.getX() > 3.5);
+            foot.player(7.5, 64.0, 0.5, Items.RABBIT_FOOT);
+            for (Species animal : List.of(new Species("fox", 7), new Species("polar_bear", 16))) {
+                Scene parent = activity(scenes, "wild_" + animal.name + "_parent", animal.kind, -24000, 11L, 140,
+                        m -> running(m, net.minecraft.world.entity.ai.goal.FollowParentGoal.class));
+                parent.mob(animal.kind, 6.5, 64.0, 0.5, 0.0F, 31L, 0);
+                parent.player(24.5, 64.0, 0.5, Items.AIR);
+            }
+            for (Pair pair : List.of(
+                    new Pair("camel", 20, 20, Items.CACTUS, EntityTypes.CAMEL),
+                    new Pair("armadillo", 13, 13, Items.SPIDER_EYE, EntityTypes.ARMADILLO),
+                    new Pair("fox", 7, 7, Items.SWEET_BERRIES, EntityTypes.FOX))) {
+                Scene breed = activity(scenes, "wild_" + pair.name + "_breed", pair.first, 0, 83L, 260,
+                        m -> pair.first == 7 ? running(m, net.minecraft.world.entity.ai.goal.BreedGoal.class)
+                                : m.getBrain().hasMemoryValue(MemoryModuleType.BREED_TARGET)).drops();
+                breed.expectedBaby = pair.child;
+                breed.mob(pair.second, -1.5, 64.0, 1.5, 0.0F, 89L, 0);
+                breed.player(-0.5, 64.0, pair.first == 7 ? 16.5 : 3.5, pair.food);
+                int item = BuiltInRegistries.ITEM.getId(pair.food);
+                breed.interact(20, 0, 0, item, 0);
+                breed.interact(22, 1, 0, item, 0);
+            }
+            for (boolean ridden : new boolean[] {false, true}) {
+                Scene blocked = activity(scenes, ridden ? "wild_camel_ridden" : "wild_camel_injured",
+                        20, 0, 83L, 260, m -> ((Animal) m).isInLove()
+                                && (ridden ? m.isVehicle() : m.getHealth() < m.getMaxHealth())).drops();
+                blocked.mob(20, -1.5, 64.0, 1.5, 0.0F, 89L, 0);
+                blocked.player(-0.5, 64.0, 3.5, Items.CACTUS);
+                if (ridden) {
+                    blocked.mob(5, 0.5, 64.0, 0.5, 0.0F, 11L, 0);
+                    blocked.ride(2, 0);
+                } else {
+                    blocked.hurts.add(new double[] {3, 0, 6.0, -2});
+                }
+                int cactus = BuiltInRegistries.ITEM.getId(Items.CACTUS);
+                blocked.interact(20, 0, 0, cactus, 0);
+                blocked.interact(22, 1, 0, cactus, 0);
+            }
+            for (int kind : new int[] {20, 62}) {
+                for (boolean ridden : new boolean[] {false, true}) {
+                    String name = "wild_hurt_" + (kind == 20 ? "camel" : "camel_husk") + (ridden ? "_ridden" : "_alone");
+                    Scene hurt = activity(scenes, name, kind, 0, 43L, 160,
+                            m -> m.getHealth() < m.getMaxHealth()
+                                    && m.getBrain().hasMemoryValue(MemoryModuleType.IS_PANICKING) == (kind == 20 || !ridden));
+                    hurt.player(2.5, 64.0, 0.5, Items.AIR);
+                    if (ridden) {
+                        hurt.mob(5, 0.5, 64.0, 0.5, 0.0F, 11L, 0);
+                        hurt.ride(1, 0);
+                    }
+                    hurt.hurts.add(new double[] {5, 0, 2.0, 0});
+                }
             }
         }
 
@@ -41406,6 +41466,16 @@ public final class MobOracle {
                             .append(',').append(tntEntity.getFuse()).append(']');
                 }
             }
+            if (scene.name.startsWith("activity_wild_camel_") && scene.expectedBaby == null
+                    && (mobs.size() != scene.cows.size()
+                    || mobs.get(0).getBrain().hasMemoryValue(MemoryModuleType.BREED_TARGET)
+                    || mobs.get(1).getBrain().hasMemoryValue(MemoryModuleType.BREED_TARGET))) {
+                throw new AssertionError(scene.name + " unexpected mating");
+            }
+            if (scene.name.equals("activity_wild_hurt_camel_husk_ridden")
+                    && mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.IS_PANICKING)) {
+                throw new AssertionError(scene.name + " panicked with a mob rider");
+            }
             if (scene.witness != null) {
                 witnessed |= scene.witness.test(mobs.getFirst());
                 if (tick == scene.ticks && !witnessed) {
@@ -48101,6 +48171,9 @@ public final class MobOracle {
                     } catch (Exception e) {
                         throw new IllegalStateException(e);
                     }
+                }
+                if (calf instanceof net.minecraft.world.entity.animal.armadillo.Armadillo armadillo) {
+                    putInt(armadillo.getClass(), armadillo, "scuteTime", random.nextInt(6000) + 6000);
                 }
                 return;
             }
