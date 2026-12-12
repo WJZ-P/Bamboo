@@ -2449,6 +2449,10 @@ public final class MobOracle {
     // This method calls farmVariant, which declares throws Exception, so it must declare it too;
     // without it the whole single-file mob-oracle source fails to compile. Do not revert this in merges.
     static String caseVariant(Mob mob) throws Exception {
+        if (mob instanceof net.minecraft.world.entity.animal.armadillo.Armadillo armadillo) {
+            return "armadillo:" + armadillo.getState().getSerializedName() + "|"
+                    + get(armadillo.getClass(), armadillo, "inStateTicks") + "|" + BrainOracle.scuteTime(mob);
+        }
         if (mob.getType() == EntityTypes.CAMEL) {
             return "camel:" + (mob.getPose() == net.minecraft.world.entity.Pose.SITTING) + "|"
                     + mob.getEntityData().get(net.minecraft.world.entity.animal.camel.Camel.LAST_POSE_CHANGE_TICK);
@@ -2968,6 +2972,9 @@ public final class MobOracle {
                         .anyMatch(mob -> mob.getBrain().hasMemoryValue(MemoryModuleType.IS_PREGNANT));
                 case "camel_seated_open", "camel_seated_roof" ->
                     mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.WALK_TARGET);
+                case "armadillo_rider", "armadillo_scared_sprint" ->
+                    mobs.getFirst() instanceof net.minecraft.world.entity.animal.armadillo.Armadillo armadillo
+                        && armadillo.getState().getSerializedName().equals("scared");
                 case "sniffer_interrupted" -> mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.IS_PANICKING);
                 case "goat_ram_cow" -> mobs.get(1).getHealth() < mobs.get(1).getMaxHealth();
                 default -> true;
@@ -2994,6 +3001,14 @@ public final class MobOracle {
             sprint.player(4.5, 64.0, 0.5, Items.AIR);
             sprint.sprint = new int[] {20, 300};
             scenes.add(sprint);
+            for (boolean mounted : new boolean[] {false, true}) {
+                Scene rider = new Scene(mounted ? "armadillo_rider" : "armadillo_still").ticks(120);
+                Scenes.ground(rider, 12);
+                rider.mob(13, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
+                rider.player(4.5, 64.0, 0.5, Items.AIR);
+                rider.sensorDelay = 1;
+                scenes.add(rider);
+            }
             // 被玩家打：记下危险、缩起来；缩着再挨一下伤害减半。
             // Hit by a player: it remembers danger and rolls up; a second hit while rolled up
             // is reduced.
@@ -40221,6 +40236,13 @@ public final class MobOracle {
             mobs.get(0).setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
                     new ItemStack(scene.name.endsWith("_armed") ? Items.IRON_SPEAR : Items.IRON_SWORD));
         }
+        // 只让感知器看到玩家，坐骑留在追踪表外，和静止玩家形成对照。
+        // Keep the mount out of the tracked list to isolate the player's passenger flag.
+        if (scene.name.equals("armadillo_rider")) {
+            Entity mount = EntityTypes.PIG.create(level, EntitySpawnReason.COMMAND);
+            mount.setPos(players.getFirst().position());
+            if (!players.getFirst().startRiding(mount, true, true)) throw new IllegalStateException(scene.name);
+        }
         if (scene.name.equals("sniffer_leashed")) {
             mobs.get(1).setNoAi(true);
             mobs.get(0).setLeashedTo(mobs.get(1), false);
@@ -40988,6 +41010,10 @@ public final class MobOracle {
                         || !mobs.get(0).isVehicle())) {
                 break;
             }
+        }
+        if (scene.name.equals("armadillo_still")
+                && mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.DANGER_DETECTED_RECENTLY)) {
+            throw new IllegalStateException(scene.name + " feared a stationary player");
         }
         if (scene.name.startsWith("camel_seated_")
                 && (mobs.getFirst().getPose() == net.minecraft.world.entity.Pose.SITTING) != scene.name.endsWith("_roof")) {

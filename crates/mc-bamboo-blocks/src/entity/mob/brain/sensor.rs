@@ -350,6 +350,8 @@ pub struct LivingView {
     /// A creative player, for whom `canBeSeenAsEnemy` is false.
     pub creative: bool,
     pub sprinting: bool,
+    /// 玩家是否正在骑乘。 / Whether the player is a passenger.
+    pub riding_player: bool,
     pub baby: bool,
     pub in_love: bool,
     pub panicking: bool,
@@ -453,6 +455,7 @@ pub(crate) fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView
         invulnerable: false,
         creative: player.creative,
         sprinting: player.sprinting,
+        riding_player: player.combat.vehicle.is_some(),
         baby: false,
         in_love: false,
         panicking: false,
@@ -499,6 +502,7 @@ fn mob_view(
         invulnerable: mob.invulnerable,
         creative: false,
         sprinting: false,
+        riding_player: false,
         baby: mob.baby,
         in_love: mob.in_love > 0,
         panicking: mob.panicking,

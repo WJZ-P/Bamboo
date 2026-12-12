@@ -488,7 +488,7 @@ fn is_scared_by(me: &Entity, mob: &Mob, view: &sensor::LivingView) -> bool {
     if mob.last_hurt_by_mob == Some(view.uid) {
         return true;
     }
-    view.player && !view.spectator && view.sprinting
+    view.player && !view.spectator && (view.sprinting || view.riding_player)
 }
 
 /// `MobSensor` 的 `doTick`：缩得住才扫描，否则清掉危险记忆。

@@ -3773,7 +3773,10 @@ impl Report {
                     main_hand: player.item,
                     off_hand: 0,
                     team: u32::try_from(player.team).ok(),
-                    combat: Default::default(),
+                    combat: mc_bamboo_blocks::entity::ctx::PlayerCombat {
+                        vehicle: (case.name == "armadillo_rider").then_some(case.first_id + 1),
+                        ..Default::default()
+                    },
                     effects: Default::default(),
                 })
                 .collect(),
@@ -8515,6 +8518,12 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             mob.axolotl.variant,
             u8::from(mob.axolotl.playing_dead),
             u8::from(mob.axolotl.from_bucket),
+        ),
+        MobType::Armadillo => format!(
+            "armadillo:{}|{}|{}",
+            mob.armadillo.state.name(),
+            mob.armadillo.in_state_ticks,
+            mob.armadillo.scute_time,
         ),
         MobType::Camel => format!(
             "camel:{}|{}",
