@@ -423,7 +423,9 @@ pub(super) fn network_attributes(value: &Json) -> Result<Option<Tag>, String> {
         result.push((name, tag));
     }
     result.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok((!result.is_empty()).then(|| hash_order(Tag::Compound(result))))
+    // optionalFieldOf 在网络过滤之前和 EMPTY 比较。仅有服务端属性时仍写空复合标签。
+    // optionalFieldOf compares with EMPTY before network filtering. Server-only maps encode as {}.
+    Ok((!attributes.is_empty()).then(|| hash_order(Tag::Compound(result))))
 }
 
 /// `AttributeTrack.createCodec`：服务端视图（服务端不读的属性也照样解出来，调用方丢掉）和网络 NBT。
@@ -745,7 +747,7 @@ fn blend_to_gray(value: &Json) -> Result<Tag, String> {
 ///
 /// `ExtraCodecs.STRING_RGB_VEC3_COLOR` / `STRING_ARGB_VEC4_COLOR` as an integer colour: `#rrggbb`
 /// (`#aarrggbb`), an integer, or a float list (`floor(x * 255)` per channel).
-fn color(value: &Json, alpha: bool) -> Result<u32, String> {
+pub(super) fn color(value: &Json, alpha: bool) -> Result<u32, String> {
     let digits = if alpha { 8 } else { 6 };
     match value {
         Json::String(text) => {

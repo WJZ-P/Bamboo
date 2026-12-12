@@ -76,6 +76,7 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:sulfur_cube_archetype",
     "minecraft:world_clock",
     "minecraft:timeline",
+    "minecraft:worldgen/biome",
     "minecraft:worldgen/noise",
     "minecraft:worldgen/density_function",
     "minecraft:worldgen/noise_settings",

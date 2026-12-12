@@ -241,6 +241,8 @@ fn core_definitions_encode_to_the_official_frames() {
             full,
         );
         assert_eq!(frame, core_frame("minecraft:dimension_type", full));
+        let (frame, _) = frame_of(biomes::REGISTRY, biomes::decode, full);
+        assert_eq!(frame, core_frame(biomes::REGISTRY, full));
         let (frame, timelines) = frame_of(
             "minecraft:timeline",
             |value| {
@@ -2672,4 +2674,57 @@ fn placed_features_bind_new_features_and_named_providers_before_decoration() {
     for key in ["probe:marker", "minecraft:ore_dirt"] {
         assert!(loaded.unsupported.iter().any(|change| change.key == key));
     }
+}
+
+#[test]
+fn biome_effects_reach_configuration_without_generation_fields() {
+    let packs = Packs::new("biome-effects");
+    packs.pack("lagoon");
+    let (key, mut plains) = core_values(biomes::REGISTRY)
+        .into_iter()
+        .find(|(key, _)| key == "minecraft:plains")
+        .unwrap();
+    let file = "lagoon/data/minecraft/worldgen/biome/plains.json";
+    plains["effects"]["water_color"] = "#123ABC".into();
+    plains["effects"]["grass_color_modifier"] = "swamp".into();
+    plains["attributes"]["minecraft:visual/sky_color"] = "#123456".into();
+    let read = || load(&packs.resources(&["vanilla", "file/lagoon"]));
+    packs.write(file, &plains.to_string());
+    let loaded = read().unwrap();
+    assert!(loaded.unsupported.is_empty());
+    let world = loaded.world.unwrap();
+    for confirmed in [true, false] {
+        let (_, entries) = read_frames(world.frames.frames(confirmed))
+            .into_iter()
+            .find(|(name, _)| name == biomes::REGISTRY)
+            .unwrap();
+        let (name, tag) = &entries[mc_bamboo_data::registries::biome::PLAINS as usize];
+        assert_eq!(name, &key);
+        let tag = tag.as_ref().unwrap();
+        use mc_bamboo_storage::chunk_nbt::field;
+        assert!(field(tag, "features").is_none() && field(tag, "carvers").is_none());
+        let effects = field(tag, "effects").unwrap();
+        assert_eq!(
+            field(effects, "water_color"),
+            Some(&Tag::String("#123abc".into()))
+        );
+        assert_eq!(
+            field(effects, "grass_color_modifier"),
+            Some(&Tag::String("swamp".into()))
+        );
+        let attrs = field(tag, "attributes").unwrap();
+        assert_eq!(
+            field(attrs, "minecraft:visual/sky_color"),
+            Some(&Tag::String("#123456".into()))
+        );
+        assert!(field(attrs, "minecraft:gameplay/natural_mob_spawns").is_none());
+    }
+    plains["temperature_modifier"] = "icy".into();
+    packs.write(file, &plains.to_string());
+    assert!(
+        read()
+            .unwrap_err()
+            .to_string()
+            .contains("temperature_modifier")
+    );
 }

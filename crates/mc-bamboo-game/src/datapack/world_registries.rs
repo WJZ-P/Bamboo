@@ -775,6 +775,38 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 tables.keyed.push(KeyedTable::new(table.name, keys, data));
                 changed.push((table.name, decoded.entries));
             }
+            biomes::REGISTRY => {
+                let changes = table_changes(&resources, table.name, &files);
+                if changes
+                    .iter()
+                    .any(|change| change.kind != ChangeKind::Replaced)
+                {
+                    warn_unsupported(table.name, &changes);
+                    unsupported.extend(changes);
+                    continue;
+                }
+                let decoded = decode_table(table.name, &files, &mut errors, biomes::decode);
+                let start = unsupported.len();
+                for change in changes {
+                    let path = format!(
+                        "minecraft/worldgen/biome/{}.json",
+                        change.key.trim_start_matches("minecraft:")
+                    );
+                    let core = CORE_FILES
+                        .iter()
+                        .find(|(key, _)| *key == path)
+                        .and_then(|(_, s)| serde_json::from_str(s).ok());
+                    let replacement = files
+                        .iter()
+                        .find(|(key, _)| *key == change.key)
+                        .and_then(|(_, file)| read(file).ok());
+                    if core.map(biomes::server_fields) != replacement.map(biomes::server_fields) {
+                        unsupported.push(change);
+                    }
+                }
+                warn_unsupported(table.name, &unsupported[start..]);
+                changed.push((table.name, decoded.entries));
+            }
             dimension_type::REGISTRY => {
                 let clocks = effective(&resources, "minecraft:world_clock")
                     .into_iter()
@@ -996,6 +1028,7 @@ fn dialog_tags(resources: &ResourceManager) -> Vec<String> {
     tags
 }
 
+mod biomes;
 mod dimension_type;
 mod enchantment;
 mod flat;
