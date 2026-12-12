@@ -261,12 +261,12 @@ impl ReplayPlayers {
     }
 
     /// 盾牌 / 图腾场景逐刻比的玩家状态：血量位、吸收位、随机源、在用物品、哪只手、
-    /// 剩余刻数、主手（物品、数量、耐久损耗）、副手、盾牌冷却剩余、竖直速度位，
+    /// 剩余刻数、主手（物品、数量、耐久损耗）、副手、盾牌冷却剩余、Y、X、Z 速度位，
     /// 后面接效果（ID、时长、等级）。
     ///
     /// The per-tick player state of the shield / totem scenes: health and absorption
     /// bits, random, item in use, hand, remaining ticks, main and off hand (item, count,
-    /// damage), shield cooldown left, vertical velocity bits, then effects (id, duration,
+    /// damage), shield cooldown left, Y, X, Z velocity bits, then effects (id, duration,
     /// level).
     pub fn shield_state(&self, target: EntityUid) -> Vec<i64> {
         let Some(player) = self.region.players.get(&PlayerId(target)) else {
@@ -301,6 +301,8 @@ impl ReplayPlayers {
                 .remaining(mc_bamboo_data::items::SHIELD, None),
         ));
         out.push(player.motion.delta.y.to_bits() as i64);
+        out.push(player.motion.delta.x.to_bits() as i64);
+        out.push(player.motion.delta.z.to_bits() as i64);
         for effect in player.effects.entries() {
             out.extend([
                 i64::from(effect.effect),

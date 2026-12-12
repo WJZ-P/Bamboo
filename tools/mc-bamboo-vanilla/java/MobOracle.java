@@ -3870,7 +3870,7 @@ public final class MobOracle {
 
         /**
          * 一刻的盾牌 / 图腾状态：`[[玩家], [0 号生物], ...]`。玩家：血量位、吸收位、随机源、
-         * 在用物品、哪只手、剩余刻数、主手（物品、数量、耐久损耗）、副手、盾牌冷却、竖直速度位、
+         * 在用物品、哪只手、剩余刻数、主手（物品、数量、耐久损耗）、副手、盾牌冷却、Y、X、Z 速度位、
          * 效果（ID、时长、等级）；生物：吸收位、主手物品和数量、效果。
          */
         static String state(List<Mob> mobs, ServerPlayer player) throws Exception {
@@ -3884,12 +3884,10 @@ public final class MobOracle {
             appendStack(out, player.getItemInHand(InteractionHand.MAIN_HAND));
             appendStack(out, player.getItemInHand(InteractionHand.OFF_HAND));
             out.append(',').append(cooldown(player));
-            // 只比竖直速度：生物 `pushEntities` 挤玩家的水平速度 Bamboo 没建模（玩家位置由客户端定），
-            // 劫掠兽强击退的 +0.2 在竖直分量上看得出来。
-            // Only the vertical velocity: Bamboo does not model mobs pushing a player's
-            // horizontal server velocity (the client owns movement); the ravager's strong
-            // knockback shows as +0.2 on the vertical component.
-            out.append(',').append(Double.doubleToRawLongBits(player.getDeltaMovement().y));
+            Vec3 velocity = player.getDeltaMovement();
+            out.append(',').append(Double.doubleToRawLongBits(velocity.y));
+            out.append(',').append(Double.doubleToRawLongBits(velocity.x));
+            out.append(',').append(Double.doubleToRawLongBits(velocity.z));
             appendEffects(out, player);
             out.append(']');
             for (Mob mob : mobs) {
@@ -38598,6 +38596,7 @@ public final class MobOracle {
         private static void meleeAttacks(List<Sc> all) {
             verticalBounce(all);
             Sc crit = new Sc("hurt_pvp_critical", 30);
+            hearMelee(crit);
             crit.meleeTrace = true;
             crit.trace = true;
             give(crit.player(), "main", Items.DIAMOND_SWORD, 1);
@@ -38609,6 +38608,7 @@ public final class MobOracle {
 
             for (boolean fire : new boolean[] {false, true}) {
                 Sc sweep = new Sc(fire ? "hurt_pvp_sweep_fire" : "hurt_pvp_sweep", fire ? 65 : 34);
+                hearMelee(sweep);
                 sweep.meleeTrace = true;
                 sweep.trace = true;
                 JsonObject sword = give(sweep.player(), "main", Items.DIAMOND_SWORD, 1);
@@ -38959,6 +38959,13 @@ public final class MobOracle {
             hits.add(row);
         }
 
+        private static void hearMelee(Sc sc) {
+            sc.mobs = true;
+            sc.hear.addAll(List.of("item.shield.block", "item.shield.break", "entity.player.attack.knockback",
+                    "entity.player.attack.crit", "entity.player.attack.sweep", "entity.player.attack.strong",
+                    "entity.player.attack.weak", "entity.player.attack.nodamage"));
+        }
+
         private static Sc incomingHit(String name, String kind, int difficulty, int ticks) {
             Sc sc = new Sc("pve_defend_" + name, ticks);
             sc.incoming = sc.meleeTrace = true;
@@ -39103,6 +39110,7 @@ public final class MobOracle {
             // 举盾挡住正面的一拳；盾还没举够 5 刻挡不住。
             // A raised shield blocks a punch from the front; not before it has been up 5 ticks.
             Sc blocked = new Sc("hurt_pvp_shield", 30);
+            hearMelee(blocked);
             blocked.meleeTrace = true;
             blocked.player();
             give(blocked.player(4.5, 64.0, 0.5, 90.0F, 0.0F), "off", Items.SHIELD, 1);
@@ -39112,6 +39120,7 @@ public final class MobOracle {
             // 斧子打举着的盾：盾被打掉。
             // An axe hit on a raised shield disables it.
             Sc axe = new Sc("hurt_pvp_shield_axe", 130);
+            hearMelee(axe);
             axe.meleeTrace = true;
             give(axe.player(), "main", Items.IRON_AXE, 1);
             give(axe.player(4.5, 64.0, 0.5, 90.0F, 0.0F), "off", Items.SHIELD, 1);
@@ -39130,6 +39139,7 @@ public final class MobOracle {
             all.add(combo);
 
             Sc sprint = new Sc("hurt_pvp_sprint", 24);
+            hearMelee(sprint);
             sprint.meleeTrace = true;
             give(sprint.player(), "main", Items.DIAMOND_SWORD, 1);
             sprint.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
