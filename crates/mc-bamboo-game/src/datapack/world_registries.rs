@@ -706,7 +706,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             }
             name if variant::SPAWN_TABLES.contains(&name) => {
                 let decoded = decode_table(name, &files, &mut errors, |value| {
-                    variants::coat(name, value)
+                    variants::coat(name, value, &biome_keys)
                 });
                 let (keys, defs) = decoded.values.into_iter().unzip();
                 tables.variants.push(VariantTable {

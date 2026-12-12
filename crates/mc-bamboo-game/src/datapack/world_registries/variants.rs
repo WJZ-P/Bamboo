@@ -5,7 +5,6 @@
 //! spawn conditions or sounds the server uses, and write the NBT of the network codec.
 
 use mc_bamboo_data::{
-    registries::biome,
     variant::{
         Bounds, HolderSet, Selector, SoundRef, SpawnCondition, registered_sound, sound_slots,
     },
@@ -51,12 +50,17 @@ fn keys_of(registry: &str) -> &'static [&'static str] {
 /// 官方 `RegistryCodecs.homogeneousList`：`#标签`、一个键或一串键；键要在注册表里。
 /// Official `RegistryCodecs.homogeneousList`: a `#tag`, one key or a list of keys, each of which
 /// must be registered.
-fn holder_set(value: Option<&Value>, name: &str, registry: &str) -> Result<HolderSet, String> {
+fn holder_set(
+    value: Option<&Value>,
+    name: &str,
+    registry: &str,
+    keys: &[&str],
+) -> Result<HolderSet, String> {
     let value = value.ok_or_else(|| format!("No key {name}"))?;
     let known = |text: &str| -> Result<String, String> {
         let key = ident::parse(text)
             .ok_or_else(|| format!("{name}: Not a valid resource location: {text}"))?;
-        if keys_of(registry).contains(&key.as_str()) {
+        if keys.contains(&key.as_str()) {
             Ok(key)
         } else {
             Err(format!(
@@ -121,7 +125,7 @@ fn bounds(value: Option<&Value>, name: &str) -> Result<Bounds, String> {
 
 /// 官方 `SpawnCondition.CODEC`：按 `type` 分派三种条件。
 /// Official `SpawnCondition.CODEC`: dispatch the three conditions by `type`.
-fn condition(value: &Value) -> Result<SpawnCondition, String> {
+fn condition(value: &Value, biomes: &[&str]) -> Result<SpawnCondition, String> {
     let fields = object(value, "condition")?;
     let kind = identifier(fields.get("type"), "type")?;
     match kind.as_str() {
@@ -129,16 +133,19 @@ fn condition(value: &Value) -> Result<SpawnCondition, String> {
             fields.get("structures"),
             "structures",
             "minecraft:worldgen/structure",
+            keys_of("minecraft:worldgen/structure"),
         )?)),
         "minecraft:moon_brightness" => Ok(SpawnCondition::MoonBrightness(bounds(
             fields.get("range"),
             "range",
         )?)),
         "minecraft:biome" => {
-            let set = holder_set(fields.get("biomes"), "biomes", "minecraft:worldgen/biome")?;
-            // 群系表由核心定义固定，世界生成拒绝包改动它们。
-            // The biome table is fixed by the core definitions; generation refuses packs changing it.
-            debug_assert_eq!(keys_of("minecraft:worldgen/biome"), biome::NAMES);
+            let set = holder_set(
+                fields.get("biomes"),
+                "biomes",
+                "minecraft:worldgen/biome",
+                biomes,
+            )?;
             Ok(SpawnCondition::Biome(set))
         }
         other => Err(format!("type: Unknown spawn condition type: {other}")),
@@ -147,7 +154,7 @@ fn condition(value: &Value) -> Result<SpawnCondition, String> {
 
 /// 官方 `SpawnPrioritySelectors.CODEC`：选择器的列表。
 /// Official `SpawnPrioritySelectors.CODEC`: a list of selectors.
-fn selectors(value: Option<&Value>) -> Result<Vec<Selector>, String> {
+fn selectors(value: Option<&Value>, biomes: &[&str]) -> Result<Vec<Selector>, String> {
     let name = "spawn_conditions";
     let value = value.ok_or_else(|| format!("No key {name}"))?;
     let Value::Array(items) = value else {
@@ -157,7 +164,10 @@ fn selectors(value: Option<&Value>) -> Result<Vec<Selector>, String> {
     for item in items {
         let fields = object(item, name)?;
         out.push(Selector {
-            condition: fields.get("condition").map(condition).transpose()?,
+            condition: fields
+                .get("condition")
+                .map(|value| condition(value, biomes))
+                .transpose()?,
             priority: int(fields.get("priority"), "priority")?,
         });
     }
@@ -189,7 +199,11 @@ fn model(
 
 /// 一张花色表的直接编解码器：返回生成条件和网络 NBT。
 /// The direct codec of one coat table: the spawn selectors and the network NBT.
-pub(super) fn coat(registry: &str, value: &Value) -> Result<(Vec<Selector>, Tag), String> {
+pub(super) fn coat(
+    registry: &str,
+    value: &Value,
+    biomes: &[&str],
+) -> Result<(Vec<Selector>, Tag), String> {
     let fields = object(value, "")?;
     let mut out = Vec::new();
     match registry {
@@ -225,7 +239,7 @@ pub(super) fn coat(registry: &str, value: &Value) -> Result<(Vec<Selector>, Tag)
         }
         _ => return Err(format!("{registry} is not a coat table")),
     }
-    let selectors = selectors(fields.get("spawn_conditions"))?;
+    let selectors = selectors(fields.get("spawn_conditions"), biomes)?;
     Ok((selectors, top_level_order(out)))
 }
 

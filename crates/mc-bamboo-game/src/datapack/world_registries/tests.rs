@@ -136,8 +136,11 @@ fn core_definitions_encode_to_the_official_frames() {
         // and the spawn conditions and sounds the server uses equal to the core definitions
         // written out in `mc_bamboo_data::variant`.
         for &registry in variant::SPAWN_TABLES {
-            let (frame, selectors) =
-                frame_of(registry, |value| variants::coat(registry, value), full);
+            let (frame, selectors) = frame_of(
+                registry,
+                |value| variants::coat(registry, value, mc_bamboo_data::registries::biome::NAMES),
+                full,
+            );
             assert_eq!(frame, core_frame(registry, full), "{registry}");
             let core = variant::core_table(registry).unwrap();
             assert_eq!(core.defs, VariantDefs::Spawn(selectors), "{registry}");
@@ -2893,4 +2896,36 @@ fn inserted_biome_ids_match_configuration_terrain_tags_and_spawn_tables() {
     );
     let cost = level.natural_spawn_cost(pos, entity_type::FOX).unwrap();
     assert_eq!((cost.charge, cost.energy_budget), (2.0, 0.125));
+}
+
+#[test]
+fn a_coat_can_select_a_biome_introduced_in_the_same_pack() {
+    let packs = Packs::new("frog-biome");
+    packs.pack("pond");
+    packs.write("pond/data/probe/frog_variant/water.json",r#"{"asset_id":"probe:frog","spawn_conditions":[{"priority":7,"condition":{"type":"minecraft:biome","biomes":"probe:aaa"}}]}"#);
+    let (_, plains) = core_values(biomes::REGISTRY)
+        .into_iter()
+        .find(|(k, _)| k == "minecraft:plains")
+        .unwrap();
+    packs.write(
+        "pond/data/probe/worldgen/biome/aaa.json",
+        &plains.to_string(),
+    );
+    let loaded = load(&packs.resources(&["vanilla", "file/pond"])).unwrap();
+    let world = loaded.world.unwrap();
+    let data = mc_bamboo_data::WorldData {
+        tags: Arc::clone(mc_bamboo_data::TagSet::built_in()),
+        registries: mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables)
+            .unwrap()
+            .map(Arc::new),
+    };
+    let _bound = data.bind();
+    let frogs = world.tables.variant("minecraft:frog_variant").unwrap();
+    let pick = |id| {
+        frogs
+            .select(&InBiome(id), |_| 0)
+            .and_then(|id| frogs.key(id))
+    };
+    assert_eq!(pick(0), Some("probe:water"));
+    assert_ne!(pick(1), Some("probe:water"));
 }
