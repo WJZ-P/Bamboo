@@ -4980,6 +4980,14 @@ fn melee_attack_hits_another_player() {
         target.motion.delta, victim_delta,
         "the server keeps the pre-hit velocity for a player target"
     );
+    let self_motions = |frames: &[Frame]| {
+        first_varints(frames, clientbound::SET_ENTITY_MOTION)
+            .into_iter()
+            .filter(|&entity| entity == victim.id.0)
+            .count()
+    };
+    assert_eq!(self_motions(&victim.take_frames()), 1);
+    assert_eq!(self_motions(&attacker.take_frames()), 0);
     let swept = region.players.get(&bystander.id).expect("bystander");
     assert!(
         swept.health.health < 20.0,

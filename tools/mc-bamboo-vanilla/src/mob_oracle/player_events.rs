@@ -51,6 +51,10 @@ pub(super) struct PlayerEventsCase {
     frozens: Vec<Vec<i32>>,
     #[serde(default)]
     healths: Vec<Vec<f32>>,
+    #[serde(default, rename = "meleeStates")]
+    melee_states: Vec<Vec<[i64; 6]>>,
+    #[serde(default, rename = "motionPackets")]
+    motion_packets: Vec<Vec<Vec<u8>>>,
     #[serde(default, rename = "freezePackets")]
     freeze_packets: Vec<Vec<Vec<[i32; 3]>>>,
     /// 场景有 `watch` 时每刻被盯格子的方块状态。
@@ -231,6 +235,23 @@ impl Report {
             ));
             return;
         }
+        if name.contains("hurt_pvp_reach_") {
+            let hit = case
+                .melee_states
+                .iter()
+                .any(|row| row.get(1).is_some_and(|state| state[1] > 0));
+            let motion = case
+                .motion_packets
+                .iter()
+                .flatten()
+                .any(|packet| packet.first() == Some(&1));
+            let expected = name.ends_with("_edge");
+            if hit != expected || motion != expected {
+                self.mismatch(format!(
+                    "{name}: official hit {hit}, motion {motion}, expected {expected}"
+                ));
+            }
+        }
         // 覆盖检查：大型垂滴叶的场景里，官方盯着的叶子真的一路倒到了 `FULL`。
         // Coverage: in the big dripleaf scenes the official leaf really went all the way to
         // `FULL`.
@@ -302,6 +323,21 @@ impl Report {
                         index + 1,
                         readable_snowflakes(flakes),
                         readable_snowflakes(&tick.snowflakes)
+                    ));
+                }
+            }
+            if case
+                .scene
+                .get("meleeTrace")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                let states = case.melee_states.get(index);
+                let motions = case.motion_packets.get(index);
+                if states != Some(&tick.melee_states) || motions != Some(&tick.motion_packets) {
+                    self.mismatch(format!(
+                        "{name} tick {}: official melee {states:?} motion {motions:?}, bamboo {:?} motion {:?}",
+                        index+1, tick.melee_states,tick.motion_packets
                     ));
                 }
             }

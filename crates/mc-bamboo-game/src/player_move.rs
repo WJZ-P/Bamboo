@@ -563,6 +563,39 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     }
 }
 
+/// 静止玩家站在整块上时，`travelInAir` 每次碰地后从零减去重力，再乘空气阻力。
+/// 只在近战要读受击前的速度时补算；刚入场的第一步还没发生向下碰撞。
+///
+/// For a stationary player on a full block, travel in air applies gravity and drag
+/// from rest after each downward collision. Compute it only for melee. The first
+/// step after joining has not collided downwards yet.
+pub(crate) fn melee_motion(chunks: &ChunkStore, player: &Player) -> (Vec3, bool) {
+    let motion = &player.motion;
+    let raw = (motion.delta, player.on_ground);
+    if motion.tick_count == 0
+        || motion.delta != Vec3::default()
+        || player.riding.is_passenger()
+        || motion.was_touching_water
+        || player.sync.flying
+        || player.sync.is_fall_flying()
+        || motion.no_physics
+        || player.effects.has(mob_effect::LEVITATION)
+        || player.position().y.fract() != 0.0
+    {
+        return raw;
+    }
+    let below = BlockPos::containing(player.position()).below();
+    if !chunks
+        .block(below)
+        .is_some_and(|state| BlockState(state).is_collision_shape_full_block())
+    {
+        return raw;
+    }
+    let grounded =
+        player.on_ground || (motion.received_move_packets == 0 && motion.tick_count >= 2);
+    (riding_travel_delta(player), grounded)
+}
+
 /// 骑着的玩家在 `ServerPlayer.doTick` 之后的服务端速度。`Entity.rideTick` 先把速度清零，
 /// 连接那边的 `doTick → Player.tick → LivingEntity.aiStep` 照样跑 `travel`（`Player.travel`
 /// 对乘客直接交给 `LivingEntity.travel`），从零起步走一次：

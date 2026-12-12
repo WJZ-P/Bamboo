@@ -660,15 +660,17 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   音效就当场从世界随机源取种子，Bamboo 把一拍的效果攒到末尾统一发，取数顺序因此不同，
   客户端只用这个种子给音高加一点扰动；横扫候选里的玩家排在生物之后（官方按实体分区
   顺序），不影响伤害和取数，只影响多目标时的发包顺序；攻击场景的对拍夹具跳过
-  `cow.tick()`，否则官方一侧的重力 / AI 会污染击退速度，逐位比较不可行；PVP 的对拍
-  没有专门场景，只有 `melee_attack_hits_another_player` 单测；玩家目标的额外击退按
-  官方 `ServerPlayer.syncVelocity` 分支在发完速度包后恢复受击前速度，但 Bamboo 没有
-  `syncVelocity` 这个状态位，`ServerEntity` 的逐刻速度同步语义也没有对齐。够距按官方
-  `handleAttack` 的
+  `cow.tick()`，否则官方一侧的重力 / AI 会污染击退速度，逐位比较不可行。玩家互攻的
+  `player_event_hurt_pvp` 系列通过正式攻击包逐刻比较游戏事件、双方血量、受伤和冷却计时、
+  近战读取的服务端速度、受击玩家自己收到的速度包。9 个场景共 228 刻，覆盖空手、无敌帧连击、
+  疾跑、举盾、斧子破盾及生存和创造的够距边界。主目标在当次攻击里结算伤害，默认和额外
+  击退合并发包后恢复旧速度。静止玩家站在完整方块上时按需推算重力和阻力留下的竖直速度，
+  其他情况沿用移动层记录的速度。还没有为所有玩家移动和旁观者同步实现通用的
+  `syncVelocity` 状态位。够距按官方 `handleAttack` 的
   `isWithinAttackRange`：实体交互距离（生存 3.0 / 创造 5.0，武器带 `attack_range`
   组件时读组件）配 3.0 缓冲，量眼睛到目标整个碰撞盒的闭区间距离，并查世界边界
-  （`mainHandItem.isItemEnabled(enabledFeatures())` 的 feature flag 没查）；这一层完全
-  没进 `mob-oracle`（夹具直接调 `Player.attack`），由
+  （`mainHandItem.isItemEnabled(enabledFeatures())` 的 feature flag 没查）。玩家目标的
+  `player_event_hurt_pvp_reach_` 场景检验上界命中和再往外一个浮点值打空，牛的距离由
   `attack_reach_uses_the_entity_interaction_range` 等单测守住；
   横扫候选按主目标的整个碰撞盒 `inflate(1, 0.25, 1)` 与候选碰撞盒相交判定（不是位置
   点），玩家也算候选（额外击退 / 火焰附加同样对玩家生效），照 `doSweepAttack` 跳过盟友（同队，或攻击者驯服的宠物）和标记盔甲架；

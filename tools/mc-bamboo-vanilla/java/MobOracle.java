@@ -35945,6 +35945,8 @@ public final class MobOracle {
             boolean menus;
             /** 逐刻比血量、伤害类型和冻结元数据。 / Compare health, damage types and frozen entity data per tick. */
             boolean freezeTrace;
+            /** 逐刻比近战双方状态和各自的速度包。 / Compare both players and their own velocity packets. */
+            boolean meleeTrace;
             /**
              * 下雨：官方 `Level.isRainingAt` 照方块表算高度图，有顶棚的格子不下雨。
              *
@@ -38149,6 +38151,7 @@ public final class MobOracle {
             // 另一名玩家空手打：刚进来蓄力不满和蓄满各一次。
             // Another player punches: once uncharged, once fully charged.
             Sc punch = new Sc("hurt_pvp", 30);
+            punch.meleeTrace = true;
             punch.player();
             punch.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
             punch.attackPlayer(1, 0, 1).attackPlayer(20, 0, 1);
@@ -38157,6 +38160,7 @@ public final class MobOracle {
             // 举盾挡住正面的一拳；盾还没举够 5 刻挡不住。
             // A raised shield blocks a punch from the front; not before it has been up 5 ticks.
             Sc blocked = new Sc("hurt_pvp_shield", 30);
+            blocked.meleeTrace = true;
             blocked.player();
             give(blocked.player(4.5, 64.0, 0.5, 90.0F, 0.0F), "off", Items.SHIELD, 1);
             blocked.useItem(10, 1, OFF).attackPlayer(12, 0, 1).attackPlayer(26, 0, 1);
@@ -38165,10 +38169,45 @@ public final class MobOracle {
             // 斧子打举着的盾：盾被打掉。
             // An axe hit on a raised shield disables it.
             Sc axe = new Sc("hurt_pvp_shield_axe", 30);
+            axe.meleeTrace = true;
             give(axe.player(), "main", Items.IRON_AXE, 1);
             give(axe.player(4.5, 64.0, 0.5, 90.0F, 0.0F), "off", Items.SHIELD, 1);
             axe.useItem(2, 1, OFF).attackPlayer(20, 0, 1);
             all.add(axe);
+
+            // 同一段无敌帧里，先碰一下再蓄满打，后者只补伤害差额。
+            // A stronger second hit during invulnerability deals only the difference.
+            Sc combo = new Sc("hurt_pvp_combo", 18);
+            combo.meleeTrace = true;
+            combo.player();
+            combo.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            combo.attackPlayer(1, 0, 1).attackPlayer(8, 0, 1);
+            all.add(combo);
+
+            Sc sprint = new Sc("hurt_pvp_sprint", 24);
+            sprint.meleeTrace = true;
+            give(sprint.player(), "main", Items.DIAMOND_SWORD, 1);
+            sprint.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            sprint.act(20, "startSprint", 0);
+            sprint.attackPlayer(20, 0, 1);
+            all.add(sprint);
+
+            // 眼睛到目标碰撞盒的闭区间上界，再往外移一格浮点数。
+            // Test the inclusive eye-to-box limit and the next representable coordinate.
+            for (boolean inCreative : new boolean[] {false, true}) {
+                double edge = 2.5 + (inCreative ? 5.0 : 3.0) + 3.0 + 0.3F;
+                for (boolean outside : new boolean[] {false, true}) {
+                    Sc reach = new Sc("hurt_pvp_reach_" + (inCreative ? "creative" : "survival")
+                            + (outside ? "_outside" : "_edge"), 24);
+                    reach.meleeTrace = true;
+                    JsonObject attacker = reach.player();
+                    attacker.addProperty("mode", inCreative ? 1 : 0);
+                    give(attacker, "main", Items.DIAMOND_SWORD, 1);
+                    reach.player(outside ? Math.nextUp(edge) : edge, 64.0, 0.5, 90.0F, 0.0F);
+                    reach.attackPlayer(20, 0, 1);
+                    all.add(reach);
+                }
+            }
 
             // 致死。
             // Lethal damage.
@@ -38677,6 +38716,16 @@ public final class MobOracle {
             put(ServerLevel.class, world, "entityTickList", tickList);
 
             FreezeTrace freezeTrace = scene.freezeTrace ? new FreezeTrace(world, players, connections) : null;
+            JsonArray meleeStates = new JsonArray();
+            JsonArray motionPackets = new JsonArray();
+            if (scene.meleeTrace) {
+                for (RecordingListener connection : connections) {
+                    connection.bytes.takeRaw();
+                    connection.bytes.filter = packet -> packet instanceof
+                            net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket motion
+                            && motion.id() == connection.player.getId();
+                }
+            }
             JsonArray healths = new JsonArray();
             JsonArray freezePackets = new JsonArray();
             Method tickPlayer = ServerGamePacketListenerImpl.class.getDeclaredMethod("tickPlayer");
@@ -38858,6 +38907,9 @@ public final class MobOracle {
                         }
                         case "loaded" -> connection.handleAcceptPlayerLoad(
                                 new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
+                        case "startSprint" -> connection.handlePlayerCommand(
+                                new net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket(player,
+                                        net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.Action.START_SPRINTING));
                         case "openInventory" -> connection.handlePlayerCommand(
                                 new net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket(player,
                                         net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.Action.OPEN_INVENTORY));
@@ -39051,6 +39103,36 @@ public final class MobOracle {
                     world.snowflakeLog.clear();
                     snowflakes.add(flakes);
                 }
+                if (scene.meleeTrace) {
+                    JsonArray states = new JsonArray();
+                    JsonArray motions = new JsonArray();
+                    for (int i = 0; i < players.size(); i++) {
+                        ServerPlayer player = players.get(i);
+                        JsonArray state = spawnInts(Float.floatToRawIntBits(player.getHealth()),
+                                player.hurtTime, player.damageCooldownTime);
+                        Vec3 delta = player.getDeltaMovement();
+                        state.add(Double.doubleToRawLongBits(delta.x));
+                        state.add(Double.doubleToRawLongBits(delta.y));
+                        state.add(Double.doubleToRawLongBits(delta.z));
+                        states.add(state);
+                        for (byte[] raw : connections.get(i).bytes.takeRaw()) {
+                            // 两侧实体编号不同，按收件人下标比较自己的速度包原始字节。
+                            // Compare each self motion by recipient index and encoded velocity.
+                            var buf = new net.minecraft.network.FriendlyByteBuf(Unpooled.wrappedBuffer(raw));
+                            try {
+                                buf.readVarInt();
+                                buf.readVarInt();
+                                JsonArray bytes = spawnInts(i);
+                                while (buf.isReadable()) bytes.add(buf.readUnsignedByte());
+                                motions.add(bytes);
+                            } finally {
+                                buf.release();
+                            }
+                        }
+                    }
+                    meleeStates.add(states);
+                    motionPackets.add(motions);
+                }
                 if (freezeTrace != null) {
                     JsonArray health = new JsonArray();
                     for (ServerPlayer player : players) health.add(player.getHealth());
@@ -39134,6 +39216,11 @@ public final class MobOracle {
                 row.add("watched", watched);
                 row.add("sounds", sounds);
                 row.add("snowflakes", snowflakes);
+            }
+            if (scene.meleeTrace) {
+                row.addProperty("meleeTrace", true);
+                row.add("meleeStates", meleeStates);
+                row.add("motionPackets", motionPackets);
             }
             if (freezeTrace != null) {
                 row.addProperty("freezeTrace", true);

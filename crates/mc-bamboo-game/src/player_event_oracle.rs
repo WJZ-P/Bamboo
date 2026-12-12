@@ -80,6 +80,12 @@ pub struct PlayerEventTick {
     pub frozens: Vec<i32>,
     /// `freezeTrace` 场景的逐刻血量。 / Health per tick in a `freezeTrace` scene.
     pub healths: Vec<f32>,
+    /// 每名玩家的血量位、受伤时间、伤害冷却、速度三轴原始位。
+    /// Each player's health bits, hurt time, damage cooldown and raw velocity bits.
+    pub melee_states: Vec<[i64; 6]>,
+    /// 玩家自己的速度包，每包为收件人下标和速度编码。
+    /// Each self motion packet as recipient index and encoded velocity.
+    pub motion_packets: Vec<Vec<u8>>,
     /// `freezeTrace` 中每位收件人收到的 [玩家下标, 包类型（0 伤害，1 冻结数据）, 值]。
     /// For each recipient in `freezeTrace`: [player index, packet kind (0 damage, 1 freeze data), value].
     pub freeze_packets: Vec<Vec<[i32; 3]>>,
@@ -167,6 +173,28 @@ impl crate::inbound::PlayerSink for Capture {
     }
 
     fn close(&mut self) {}
+}
+
+fn collect_self_motion(
+    out: &mut Vec<Vec<u8>>,
+    frames: &[u8],
+    id: PlayerId,
+    recipient: usize,
+) -> Result<(), String> {
+    let mut cursor = Cursor::new(frames);
+    while !cursor.remaining().is_empty() {
+        let length = cursor.varint().map_err(|e| e.to_string())?;
+        let body = cursor.bytes(length as usize).map_err(|e| e.to_string())?;
+        let mut packet = Cursor::new(body);
+        if packet.varint().map_err(|e| e.to_string())? == clientbound::SET_ENTITY_MOTION
+            && packet.varint().map_err(|e| e.to_string())? == id.0
+        {
+            let mut bytes = vec![u8::try_from(recipient).map_err(|e| e.to_string())?];
+            bytes.extend_from_slice(packet.remaining());
+            out.push(bytes);
+        }
+    }
+    Ok(())
 }
 
 fn freeze_packets(
@@ -783,6 +811,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         ),
         None => None,
     };
+    let melee_trace = scene.get("meleeTrace").and_then(Value::as_bool) == Some(true);
     let freeze_trace = scene.get("freezeTrace").and_then(Value::as_bool) == Some(true);
     let trace_positions = scene.get("tracePositions").and_then(Value::as_bool) == Some(true);
     let mut captures = Vec::new();
@@ -871,7 +900,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             }
             let (sender, player_inbox) = inbox.player_channel();
             player.inbox = player_inbox;
-            if freeze_trace || index == 0 && hear.is_some() {
+            if melee_trace || freeze_trace || index == 0 && hear.is_some() {
                 let capture = Capture::default();
                 region.links.add(id, Box::new(capture.clone()));
                 captures.push(capture);
@@ -1192,10 +1221,14 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     },
                 )?,
                 "loaded" => send(player, PlayRequest::Other(serverbound::PLAYER_LOADED))?,
-                "openInventory" => send(
+                "openInventory" | "startSprint" => send(
                     player,
                     PlayRequest::PlayerCommand {
-                        action: PlayerCommandKind::OpenInventory,
+                        action: if kind == "startSprint" {
+                            PlayerCommandKind::StartSprinting
+                        } else {
+                            PlayerCommandKind::OpenInventory
+                        },
                         data: 0,
                     },
                 )?,
@@ -1354,6 +1387,23 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             .map(|(id, _)| region.menus.get(id).map_or(0, |menu| menu.container_id))
             .collect();
         let frames: Vec<_> = captures.iter().map(Capture::take).collect();
+        let mut melee_states = Vec::new();
+        let mut motion_packets = Vec::new();
+        if melee_trace {
+            for (index, (id, _)) in senders.iter().enumerate() {
+                let player = &region.players[id];
+                let (delta, _) = crate::player_move::melee_motion(&region.chunks, player);
+                melee_states.push([
+                    i64::from(player.health.health.to_bits()),
+                    i64::from(player.health.hurt_time),
+                    i64::from(player.health.damage_cooldown),
+                    delta.x.to_bits() as i64,
+                    delta.y.to_bits() as i64,
+                    delta.z.to_bits() as i64,
+                ]);
+                collect_self_motion(&mut motion_packets, &frames[index], *id, index)?;
+            }
+        }
         let (healths, freeze_packets) = if freeze_trace {
             let healths = senders
                 .iter()
@@ -1461,6 +1511,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             fires,
             frozens,
             healths,
+            melee_states,
+            motion_packets,
             freeze_packets,
             watched,
             sounds,

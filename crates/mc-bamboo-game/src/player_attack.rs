@@ -1548,7 +1548,13 @@ fn resolve_target(
         (bounds.max_x - bounds.min_x) as f32,
         (bounds.max_y - bounds.min_y) as f32,
     );
-    in_reach(other.position(), bounds).then(|| TargetInfo {
+    // EntityDimensions 在 float 上算半宽，再转 double 构建碰撞盒。
+    // EntityDimensions halves the float width before widening it for the box.
+    in_reach(
+        other.position(),
+        entity_bounds(other.position(), dimensions),
+    )
+    .then(|| TargetInfo {
         position: other.position(),
         entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
         is_living: true,
@@ -1862,11 +1868,6 @@ fn land_attack(
     plan: &AttackPlan,
 ) -> (bool, f32, Option<WindBurst>) {
     let hits_player = player_target(region, entity_id);
-    // `ServerPlayer.hurtServer` 先问 `canHarmPlayer`：玩家伤害可能延后落地，这一道门
-    // 当场判，拒绝时 `wasHurt` 为假，走 `PLAYER_ATTACK_NODAMAGE`。
-    // `ServerPlayer.hurtServer` asks `canHarmPlayer` first. Player damage may land
-    // later, so this gate is decided here; a refusal makes `wasHurt` false and plays
-    // `PLAYER_ATTACK_NODAMAGE`.
     let harmable = !hits_player || can_harm_player(region, id, entity_id);
     // 官方在 `hurtOrSimulate` 之前记下目标的旧速度，最后用
     // `ServerPlayer.syncVelocity` 那一支把服务端速度改回去，只把新速度发给客户端。
@@ -1874,10 +1875,19 @@ fn land_attack(
     // Vanilla captures the target's old velocity before `hurtOrSimulate` and,
     // through the `ServerPlayer.syncVelocity` branch, puts the server-side
     // velocity back afterwards; only the client is told the new one.
-    let old_target_movement = hits_player
-        .then(|| region.players.get(&PlayerId(entity_id)))
-        .flatten()
-        .map(|player| player.motion.delta);
+    let old_target_movement = if hits_player
+        && harmable
+        && let Some(player) = region.players.get_mut(&PlayerId(entity_id))
+        && !plan.source.kind.no_impact()
+        && (player.health.damage_cooldown <= 10 || plan.source.kind.bypasses_cooldown())
+    {
+        let old = (player.motion.delta, player.on_ground);
+        (player.motion.delta, player.on_ground) =
+            crate::player_move::melee_motion(&region.chunks, player);
+        Some(old)
+    } else {
+        None
+    };
     // 风爆打到的方块数和被推开的玩家，先在这个块里算出来。
     // The wind burst's block count and pushed players are computed in this block.
     let mut wind_burst = None;
@@ -1891,7 +1901,9 @@ fn land_attack(
         })
         .flatten();
     let hit = {
-        let (mut level, ticks) = region.block_level();
+        // 格挡和无敌帧要在决定是否触发后续攻击效果之前结算。
+        // Resolve shields and invulnerability before applying hit effects.
+        let (mut level, ticks, _) = region.split_level(hits_player);
         let mut world = World::new(&mut level, ticks);
         if let Some(name) = plan.knockback_sound {
             push_sound(&mut world, plan.position, name);
@@ -1904,7 +1916,7 @@ fn land_attack(
             world.hurt_mob(entity_id, plan.source, plan.total_damage)
         };
         if hit {
-            if target.is_living {
+            if target.is_living && old_target_movement.is_none() {
                 apply_extra_knockback(
                     &mut world,
                     entity_id,
@@ -1912,7 +1924,7 @@ fn land_attack(
                     plan.yaw,
                     hits_player,
                 );
-            } else {
+            } else if !target.is_living {
                 push_non_living(&mut world, entity_id, plan.extra_knockback, plan.yaw);
             }
             if plan.sweep {
@@ -2007,11 +2019,29 @@ fn land_attack(
         interaction::send_effects(region, Some(id), &effects);
         hit
     };
-    if hit
-        && let Some(old) = old_target_movement
+    if let Some((old, grounded)) = old_target_movement
         && let Some(player) = region.players.get_mut(&PlayerId(entity_id))
     {
+        // 即使没有额外击退，markHurt 也要求把默认击退发给受击者。
+        // markHurt sends the victim the default knockback even without an extra impulse.
+        if hit {
+            if plan.extra_knockback > 0.0 {
+                crate::player_hurt::apply_player_knockback(
+                    player,
+                    f64::from(plan.extra_knockback),
+                    knockback_direction(plan.yaw),
+                );
+            }
+            region.links.send(
+                PlayerId(entity_id),
+                &SetEntityMotion {
+                    entity_id,
+                    movement: player.motion.delta,
+                },
+            );
+        }
         player.motion.delta = old;
+        player.on_ground = grounded;
     }
     // 风爆的爆炸包和攻击者自己弹起来的那一下速度，交给 `finish_hit` 在
     // 重锤下砸冲量（`set_entity_motion`）之后发。
@@ -2313,14 +2343,17 @@ fn apply_extra_knockback(
     if amount <= 0.0 {
         return;
     }
-    let radians = f64::from(yaw * (std::f32::consts::PI / 180.0));
-    let dx = mth::sin(radians);
-    let dz = -mth::cos(radians);
+    let (dx, dz) = knockback_direction(yaw);
     if is_player {
-        world.knock_back_player(entity_id, f64::from(amount), (f64::from(dx), f64::from(dz)));
+        world.knock_back_player(entity_id, f64::from(amount), (dx, dz));
     } else {
-        world.knockback_mob(entity_id, f64::from(amount), f64::from(dx), f64::from(dz));
+        world.knockback_mob(entity_id, f64::from(amount), dx, dz);
     }
+}
+
+fn knockback_direction(yaw: f32) -> (f64, f64) {
+    let radians = f64::from(yaw * (std::f32::consts::PI / 180.0));
+    (f64::from(mth::sin(radians)), -f64::from(mth::cos(radians)))
 }
 
 /// `Player.causeExtraKnockback` 的收尾：`setDeltaMovement(×0.6, 1.0, ×0.6)`

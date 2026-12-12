@@ -612,38 +612,46 @@ pub(crate) fn knock_back_player(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     strength: f64,
-    (mut dx, mut dz): (f64, f64),
+    direction: (f64, f64),
 ) -> Option<Vec3> {
-    let movement = {
-        let player = parts.players.get_mut(&id)?;
-        let strength = strength * (1.0 - knockback_resistance(player));
-        if strength <= 0.0 {
-            return None;
-        }
-        while dx * dx + dz * dz < f64::from(1.0e-5_f32) {
-            dx = (player.random.next_double() - player.random.next_double()) * 0.01;
-            dz = (player.random.next_double() - player.random.next_double()) * 0.01;
-        }
-        let length = (dx * dx + dz * dz).sqrt();
-        let delta = player.motion.delta;
-        let dy = if player.on_ground {
-            0.4_f64.min(delta.y / 2.0 + strength)
-        } else {
-            delta.y
-        };
-        player.motion.delta = Vec3::new(
-            delta.x / 2.0 - dx / length * strength,
-            dy,
-            delta.z / 2.0 - dz / length * strength,
-        );
-        player.motion.delta
-    };
+    let movement = apply_player_knockback(parts.players.get_mut(&id)?, strength, direction)?;
     let packet = crate::links::encode_frames(&SetEntityMotion {
         entity_id: id.0,
         movement,
     });
     send_to_tracking_and_self(parts, id, &packet);
     Some(movement)
+}
+
+/// 只计算击退，近战主目标在所有击退叠加之后只给自己发一次速度。
+///
+/// Apply the impulse without sending. The primary melee target receives one combined velocity.
+pub(crate) fn apply_player_knockback(
+    player: &mut Player,
+    strength: f64,
+    (mut dx, mut dz): (f64, f64),
+) -> Option<Vec3> {
+    let strength = strength * (1.0 - knockback_resistance(player));
+    if strength <= 0.0 {
+        return None;
+    }
+    while dx * dx + dz * dz < f64::from(1.0e-5_f32) {
+        dx = (player.random.next_double() - player.random.next_double()) * 0.01;
+        dz = (player.random.next_double() - player.random.next_double()) * 0.01;
+    }
+    let length = (dx * dx + dz * dz).sqrt();
+    let delta = player.motion.delta;
+    let dy = if player.on_ground {
+        0.4_f64.min(delta.y / 2.0 + strength)
+    } else {
+        delta.y
+    };
+    player.motion.delta = Vec3::new(
+        delta.x / 2.0 - dx / length * strength,
+        dy,
+        delta.z / 2.0 - dz / length * strength,
+    );
+    Some(player.motion.delta)
 }
 
 /// `Entity.push(dx, dy, dz)` 给玩家：音波命中这类「直接加冲量」的击退。
