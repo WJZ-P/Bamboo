@@ -36,6 +36,7 @@ pub fn obfuscate_seed(seed: i64) -> i64 {
 pub struct BiomeManager<'a> {
     source: BiomeSource<'a>,
     registry: Option<&'a crate::biome_registry::BiomeRegistry>,
+    leaf_ids: &'a [Option<u32>],
     seed: i64,
 }
 
@@ -113,6 +114,7 @@ impl<'a> BiomeManager<'a> {
         Self {
             source: source.into(),
             registry: None,
+            leaf_ids: &[],
             seed: obfuscate_seed(world_seed),
         }
     }
@@ -123,6 +125,23 @@ impl<'a> BiomeManager<'a> {
     ) -> Self {
         self.registry = registry;
         self
+    }
+
+    // 只借用当前生成器同一张气候树的缓存，外部传入的群系源可能有其他叶子顺序。
+    // Only borrow ids from this generator's tree. External sources can have a different leaf order.
+    pub(crate) fn with_leaf_ids(mut self, ids: &'a [Option<u32>]) -> Self {
+        self.leaf_ids = ids;
+        self
+    }
+
+    #[inline]
+    fn multi_id(&self, source: &crate::biome::MultiNoiseBiomeSource, target: TargetPoint) -> u32 {
+        let parameters = source.parameters();
+        let leaf = parameters.find_leaf(target);
+        match self.leaf_ids.get(leaf) {
+            Some(Some(id)) => *id,
+            _ => self.id(parameters.value_of(leaf)),
+        }
     }
 
     #[inline]
@@ -164,7 +183,7 @@ impl<'a> BiomeManager<'a> {
             Some(cache) => cache.climate(samplers, context, quart.0, quart.1, quart.2),
             None => climate_at(samplers, context, quart.0, quart.1, quart.2),
         };
-        self.id(source.biome(target))
+        self.multi_id(source, target)
     }
 
     /// `getNoiseBiome(quartX, quartY, quartZ)` 的带缓存版本。
@@ -184,7 +203,7 @@ impl<'a> BiomeManager<'a> {
             }
         };
         let target = cache.climate(samplers, context, quart_x, quart_y, quart_z);
-        self.id(source.biome(target))
+        self.multi_id(source, target)
     }
 
     /// `getBiome(x, y, z)`：返回群系注册表 ID。
@@ -220,7 +239,7 @@ impl<'a> BiomeManager<'a> {
         match self.source {
             BiomeSource::MultiNoise(source) => {
                 let target = climate_at(samplers, context, quart_x, quart_y, quart_z);
-                self.id(source.biome(target))
+                self.multi_id(source, target)
             }
             // `TheEndBiomeSource.getNoiseBiome` 只问 `erosion`，而且问的是区块中心附近
             // 的固定点，不是这个 quart 格本身。

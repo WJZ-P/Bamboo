@@ -344,6 +344,7 @@ impl Generator {
     pub fn biome_manager(&self) -> BiomeManager<'_> {
         BiomeManager::new(self.biome_source(), self.seed)
             .with_registry(self.features.biomes.as_deref())
+            .with_leaf_ids(self.biome_leaf_ids.get().map_or(&[], Vec::as_slice))
     }
 
     fn biome_id(&self, name: &str) -> Result<u32, String> {
@@ -1536,6 +1537,28 @@ mod tests {
                 .expect("settings in the document");
             assert_eq!(&fast, fresh, "{id} 的 noise_settings 不一致");
         }
+    }
+
+    #[test]
+    fn single_biome_queries_keep_their_ids_after_the_chunk_cache_is_ready() {
+        let data = Worldgen::shared().unwrap();
+        let generator = Generator::new(data, 1234).unwrap();
+        let sample = || {
+            (-8..8)
+                .map(|x| generator.uncached_noise_biome(x * 127, 16, x * 79))
+                .collect::<Vec<_>>()
+        };
+        let before = sample();
+        assert!(before.windows(2).any(|pair| pair[0] != pair[1]));
+        generator.biomes(0, 0).unwrap();
+        assert!(generator.biome_leaf_ids.get().is_some());
+        assert_eq!(sample(), before);
+        let other = data.preset("minecraft:nether").unwrap().fork();
+        let id = generator.uncached_noise_biome_in(&other, 0, 0, 0);
+        assert!(
+            mc_bamboo_data::registries::biome::name_of(id as i32)
+                .is_some_and(|key| other.parameters().entries().any(|(_, s)| key == s))
+        );
     }
 
     #[test]
