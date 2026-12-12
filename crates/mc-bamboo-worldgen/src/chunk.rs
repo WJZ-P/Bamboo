@@ -114,6 +114,7 @@ pub struct Generator<'a> {
     cache_count: usize,
     material: MaterialRules,
     carvers: Carvers,
+    carver_climate: crate::biome_manager::CarverClimate,
     /// `RandomState.random`，`MaterialSystem` 用同一个 positional factory 造噪声。
     positional: crate::random::PositionalFactory,
     seed: i64,
@@ -307,6 +308,7 @@ impl<'a> Generator<'a> {
             cache_count,
             material,
             carvers,
+            carver_climate: Default::default(),
             positional,
             seed,
             default_block,
@@ -753,7 +755,8 @@ impl<'a> Generator<'a> {
             }
         }
         context.release(density);
-        let biome_manager = BiomeManager::new(self.biomes, self.seed);
+        let biome_manager =
+            BiomeManager::new(self.biomes, self.seed).with_carver_climate(&self.carver_climate);
         let biome_getter = match region {
             Some(region) => BiomeGetter::Region {
                 manager: &biome_manager,

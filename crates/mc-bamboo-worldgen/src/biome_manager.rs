@@ -6,6 +6,8 @@
 //! 对拍里两边都用「全部群系」做 `possibleBiomes`，正式接进游戏时要换成周围
 //! 3×3 区块群系调色板的并集（那是 `BiomeCondition` 的静态优化，不影响逐格判定）。
 
+use std::sync::{Mutex, OnceLock};
+
 use mc_bamboo_data::registries::{biome, fluid};
 use sha2::{Digest, Sha256};
 
@@ -36,12 +38,13 @@ pub fn obfuscate_seed(seed: i64) -> i64 {
 pub struct BiomeManager<'a> {
     source: BiomeSource<'a>,
     seed: i64,
+    carver_climate: Option<&'a CarverClimate>,
 }
 
 /// 一次地表/雕刻扫描里的气候参数缓存。
 ///
 /// `BiomeManager` 每次问群系都要在空的 `SamplerContext` 上重算六条气候密度函数，
-/// 而地表逐列扫描和雕刻器 17×17 邻域会在同一批 quart 格上反复问。气候采样是纯函数
+/// 而地表逐列扫描会在同一批 quart 格上反复问。气候采样是纯函数
 /// （不记忆的上下文、不取随机数），按 quart 坐标记下来即可。
 ///
 /// **只缓存气候参数，不缓存群系**：查群系要过 `ParameterList` 的 R 树，而 R 树带着
@@ -103,6 +106,47 @@ impl ClimateCache {
     }
 }
 
+/// 一个生成器的种子和路由固定。相邻雕刻邻域重叠，按区块坐标复用 y=0 气候值。
+/// A generator fixes the seed and router. Overlapping carver scans reuse y=0 climate values.
+#[derive(Debug, Default)]
+pub(crate) struct CarverClimate {
+    rows: OnceLock<Box<[Mutex<ClimateRow>]>>,
+}
+
+const CARVER_SIDE: usize = 32;
+type ClimateRow = [Option<ClimateEntry>; CARVER_SIDE];
+
+#[derive(Debug, Clone, Copy)]
+struct ClimateEntry {
+    x: i32,
+    z: i32,
+    target: TargetPoint,
+}
+
+impl CarverClimate {
+    fn get(&self, x: i32, z: i32, sample: impl FnOnce() -> TargetPoint) -> TargetPoint {
+        let rows = self.rows.get_or_init(|| {
+            (0..CARVER_SIDE)
+                .map(|_| Mutex::new([None; CARVER_SIDE]))
+                .collect()
+        });
+        // 冲突时直接算，避免让生成线程互等。群系树仍逐次查询以保留平局次序。
+        // Recompute on contention. Always query the biome tree to preserve tie breaking.
+        let Ok(mut row) = rows[z as usize % CARVER_SIDE].try_lock() else {
+            return sample();
+        };
+        let slot = &mut row[x as usize % CARVER_SIDE];
+        if let Some(entry) = slot.as_ref()
+            && (entry.x, entry.z) == (x, z)
+        {
+            return entry.target;
+        }
+        let target = sample();
+        *slot = Some(ClimateEntry { x, z, target });
+        target
+    }
+}
+
 impl<'a> BiomeManager<'a> {
     /// `source` 可以是 `&MultiNoiseBiomeSource`、`&TheEndBiomeSource` 或 [`BiomeSource`]。
     ///
@@ -112,6 +156,27 @@ impl<'a> BiomeManager<'a> {
         Self {
             source: source.into(),
             seed: obfuscate_seed(world_seed),
+            carver_climate: None,
+        }
+    }
+
+    pub(crate) fn with_carver_climate(mut self, cache: &'a CarverClimate) -> Self {
+        self.carver_climate = Some(cache);
+        self
+    }
+
+    pub(crate) fn carver_biome(&self, samplers: &crate::settings::Samplers, x: i32, z: i32) -> u32 {
+        let (qx, qz) = (
+            java_floor_div(x.wrapping_mul(16), 4),
+            java_floor_div(z.wrapping_mul(16), 4),
+        );
+        if let (BiomeSource::MultiNoise(source), Some(cache)) = (self.source, self.carver_climate) {
+            let target = cache.get(x, z, || {
+                climate_at(samplers, &mut Context::uncached(), qx, 0, qz)
+            });
+            biome_id(source.biome(target))
+        } else {
+            self.noise_biome(samplers, &mut Context::uncached(), qx, 0, qz)
         }
     }
 
@@ -533,6 +598,27 @@ type _DensitySampler = DensitySampler;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_carver_scans_reuse_only_matching_cells() {
+        let cache = CarverClimate::default();
+        let mut samples = 0;
+        for center in [0, 1, 32, 0] {
+            for x in center - 8..=center + 8 {
+                for z in -8..=8 {
+                    let expected = TargetPoint::of([x as f32, z as f32, 0.0, 0.0, 0.0, 0.0]);
+                    let result = cache.get(x, z, || {
+                        samples += 1;
+                        expected
+                    });
+                    assert_eq!(result, expected);
+                }
+            }
+            if center == 1 {
+                assert_eq!(samples, 18 * 17);
+            }
+        }
+    }
 
     #[test]
     fn obfuscate_seed_matches_guava() {
