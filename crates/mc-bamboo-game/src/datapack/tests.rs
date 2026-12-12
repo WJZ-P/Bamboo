@@ -2100,3 +2100,68 @@ fn a_trade_set_naming_a_missing_trade_fails_the_world() {
         "{error}"
     );
 }
+
+/// 包改时间线和时间线标签，开世界后服务端读的环境属性跟着走：`#in_nether` 加上 `day` 后下界的
+/// 天光按 `day` 的乘子变、怪物会燃烧；改过的村民日程整天都是工作。不碰时间线的世界走快路径。
+///
+/// A pack changes timelines and the timeline tags, and the environment attributes the server reads
+/// follow once the world opens: with `day` added to `#in_nether` the Nether's sky light follows the
+/// `day` multiplier and monsters burn; the edited villager schedule works all day. Worlds leaving
+/// timelines alone take the fast path.
+#[test]
+fn pack_timelines_drive_the_environment_attributes() {
+    use mc_bamboo_blocks::entity::mob::brain::Activity;
+    use mc_bamboo_data::dimension::{DimId, DimensionFacts};
+
+    let packs = Packs::new("timelines");
+    packs.pack("dusk");
+    packs.write(
+        "dusk/data/minecraft/tags/timeline/in_nether.json",
+        r#"{"values": ["minecraft:day"]}"#,
+    );
+    packs.write(
+        "dusk/data/minecraft/timeline/villager_schedule.json",
+        r#"{"clock": "minecraft:overworld", "period_ticks": 24000, "tracks": {
+            "minecraft:gameplay/villager_activity": {"keyframes": [{"ticks": 0, "value": "minecraft:work"}]}
+        }}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world
+        .global
+        .clock_named_mut("minecraft:overworld")
+        .expect("the overworld clock")
+        .set_total_ticks(18_000);
+    assert!(!world.global.packs.data.bound.registries_have_timelines());
+    assert_eq!(world.global.sky_darken_of(DimId::Nether), 11);
+    assert_eq!(world.global.villager_activity(), Activity::Rest);
+
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    assert!(world.global.packs.data.bound.registries_have_timelines());
+    let factor = mc_bamboo_blocks::sky::day_sky_light_factor(18_000);
+    assert!(factor < 1.0);
+    assert_eq!(
+        world.global.sky_darken_of(DimId::Nether),
+        (15.0 - 4.0 * factor) as i32
+    );
+    assert_eq!(world.global.villager_activity(), Activity::Work);
+    // 包里的文件整条替换时间线，幼年村民的轨道没了，属性停在缺省的 `idle`。
+    // The pack file replaces the whole timeline, so the baby track is gone and the attribute stays
+    // at its `idle` default.
+    assert_eq!(world.global.baby_villager_activity(), Activity::Idle);
+    let _bound = world.global.packs.data.bind();
+    let nether = DimensionFacts::of(DimId::Nether);
+    let end = DimensionFacts::of(DimId::End);
+    assert!(mc_bamboo_blocks::sky::monsters_burn_in(nether, 1_000));
+    assert!(!mc_bamboo_blocks::sky::monsters_burn_in(nether, 18_000));
+    assert!(!mc_bamboo_blocks::sky::monsters_burn_in(end, 1_000));
+    // 月相时间线没加进 `#in_nether`，下界停在缺省满月。
+    // The moon timeline is not in `#in_nether`, so the Nether stays at the full-moon default.
+    assert_eq!(
+        mc_bamboo_blocks::sky::moon_brightness_in(nether, 4 * 24_000),
+        1.0
+    );
+    assert_eq!(
+        mc_bamboo_blocks::sky::villager_activity_in(end, 18_000),
+        Activity::Work
+    );
+}

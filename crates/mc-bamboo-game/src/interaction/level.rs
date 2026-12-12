@@ -1417,6 +1417,14 @@ impl Level for RegionLevel<'_> {
     /// `getNoiseBiomeAtPosition`.
     fn can_pillager_patrol_spawn(&self, pos: BlockPos) -> bool {
         let biome = self.noise_biome_id(pos);
+        let biome_allows = biome != mc_bamboo_data::registries::biome::MUSHROOM_FIELDS;
+        if let Some(allowed) = mc_bamboo_blocks::sky::pack_can_patrol_spawn(
+            self.dimension(),
+            self.clock_ticks,
+            biome_allows,
+        ) {
+            return allowed;
+        }
         mc_bamboo_blocks::entity::mob::patrol::can_patrol_spawn_at(self.clock_ticks, biome)
     }
 

@@ -815,6 +815,23 @@ impl Global {
     /// (`skyDarken = (int)(15 - it)`). Timeline changes to it (`#in_nether` /
     /// `#in_end`) are not modelled; nobody can be there yet.
     pub(crate) fn sky_darken_of(&self, dim: DimId) -> i32 {
+        if self.packs.data.bound.registries_have_timelines() {
+            let _bound = self.packs.data.bind();
+            let weather = &self.state.weather;
+            let (rain, thunder) = mc_bamboo_blocks::sky::weather_levels(
+                weather.o_rain_level,
+                weather.rain_level,
+                weather.o_thunder_level,
+                weather.thunder_level,
+            );
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+            return mc_bamboo_blocks::sky::sky_darken_in(
+                facts,
+                self.clock.total_ticks,
+                rain,
+                thunder,
+            );
+        }
         if dim == DimId::Overworld {
             return self.sky_darken();
         }
@@ -838,6 +855,11 @@ impl Global {
     /// Current adult villager scheduled activity (`villager_schedule.json`), published
     /// to islands along the same path as `sky_darken`.
     pub(crate) fn villager_activity(&self) -> mc_bamboo_blocks::entity::mob::brain::Activity {
+        if self.packs.data.bound.registries_have_timelines() {
+            let _bound = self.packs.data.bind();
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(DimId::Overworld);
+            return mc_bamboo_blocks::sky::villager_activity_in(facts, self.clock.total_ticks);
+        }
         mc_bamboo_blocks::sky::villager_activity(self.clock.total_ticks)
     }
 
@@ -846,6 +868,11 @@ impl Global {
     /// Current baby villager scheduled activity (`villager_schedule.json`), published
     /// to islands along the same path as `sky_darken`.
     pub(crate) fn baby_villager_activity(&self) -> mc_bamboo_blocks::entity::mob::brain::Activity {
+        if self.packs.data.bound.registries_have_timelines() {
+            let _bound = self.packs.data.bind();
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(DimId::Overworld);
+            return mc_bamboo_blocks::sky::baby_villager_activity_in(facts, self.clock.total_ticks);
+        }
         mc_bamboo_blocks::sky::baby_villager_activity(self.clock.total_ticks)
     }
 

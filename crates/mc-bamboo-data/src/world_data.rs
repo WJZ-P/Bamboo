@@ -64,6 +64,15 @@ impl Default for WorldData {
 }
 
 impl WorldData {
+    /// 包改了时间线或时间线标签：环境属性要走通用采样器。
+    ///
+    /// Packs changed timelines or their tags, so environment attributes take the generic sampler.
+    pub fn registries_have_timelines(&self) -> bool {
+        self.registries
+            .as_ref()
+            .is_some_and(|registries| registries.timelines.is_some())
+    }
+
     /// 内置的标签和核心启动表：没有数据包的世界用的那一份。
     ///
     /// The built-in tags and core startup tables: what a world without data packs uses.

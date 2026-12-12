@@ -494,14 +494,14 @@ pub trait BlockView {
     ///
     /// `EnvironmentAttributes.VILLAGER_ACTIVITY`: current scheduled activity for adult villagers.
     fn villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::villager_activity(self.clock_ticks())
+        crate::sky::villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`：幼年村民当前日程活动。
     ///
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`: current scheduled activity for baby villagers.
     fn baby_villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::baby_villager_activity(self.clock_ticks())
+        crate::sky::baby_villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// POI 查询族，和 [`crate::Level`] 上的同名方法给同一份答案

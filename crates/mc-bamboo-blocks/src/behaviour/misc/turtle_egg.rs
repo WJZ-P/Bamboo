@@ -60,11 +60,13 @@ impl Behaviour for TurtleEgg {
         // 环境属性 `TURTLE_EGG_HATCH_CHANCE` 白天是 0.002；`Timelines` 在夜里把它顶到 1.0。
         // The environment attribute is 0.002 by day; `Timelines` raises it to 1.0 at night.
         let day_time = world.game_time().rem_euclid(24_000);
-        let chance = if (21_062..21_905).contains(&day_time) {
-            1.0
-        } else {
-            0.002
-        };
+        // 包改了时间线时按本世界的时间线求。 / With pack timelines, evaluate the world's.
+        let chance = crate::sky::pack_turtle_egg_hatch_chance(world.dimension(), world.game_time())
+            .unwrap_or(if (21_062..21_905).contains(&day_time) {
+                1.0
+            } else {
+                0.002
+            });
         if !(chance > 0.0 && world.random().next_float() < chance) {
             return;
         }

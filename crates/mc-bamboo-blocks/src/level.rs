@@ -2155,6 +2155,9 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `EnvironmentAttributes.CREAKING_ACTIVE`：主世界按 `day` 时间线求值；
     /// 有固定时间的维度没有这条时间线，恒假。
     fn creaking_active(&self) -> bool {
+        if mc_bamboo_data::timeline::active().is_some() {
+            return crate::sky::creaking_active_in(self.dimension(), self.clock_ticks());
+        }
         !self.dimension_has_fixed_time() && crate::sky::creaking_active(self.clock_ticks())
     }
 
@@ -2170,6 +2173,9 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `EnvironmentAttributes.MONSTERS_BURN`：主世界按 `day` 时间线在
     /// [`Level::clock_ticks`] 处求值；有固定时间的维度没有这条时间线，恒假。
     fn monsters_burn(&self) -> bool {
+        if mc_bamboo_data::timeline::active().is_some() {
+            return crate::sky::monsters_burn_in(self.dimension(), self.clock_ticks());
+        }
         !self.dimension_has_fixed_time() && crate::sky::monsters_burn(self.clock_ticks())
     }
 
@@ -2180,14 +2186,14 @@ pub trait Level: LevelSideState + LevelEntities {
     /// overworld clock and `villager_schedule.json` keyframes, on the same path as
     /// `sky_darken`.
     fn villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::villager_activity(self.clock_ticks())
+        crate::sky::villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`：幼年村民的日程活动。
     ///
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`: the baby villager schedule activity.
     fn baby_villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::baby_villager_activity(self.clock_ticks())
+        crate::sky::baby_villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`：这个属性不是全分辨率群系，官方按
