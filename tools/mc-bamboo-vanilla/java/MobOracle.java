@@ -8570,7 +8570,12 @@ public final class MobOracle {
 
         private static Scene activity(List<Scene> scenes, String name, int kind, int age, long seed,
                 int ticks, java.util.function.Predicate<Mob> witness) {
-            Scene s = new Scene("activity_" + name).ticks(ticks).difficulty(2);
+            return observed(scenes, "activity_" + name, kind, age, seed, ticks, witness);
+        }
+
+        private static Scene observed(List<Scene> scenes, String name, int kind, int age, long seed,
+                int ticks, java.util.function.Predicate<Mob> witness) {
+            Scene s = new Scene(name).ticks(ticks).difficulty(2);
             s.monstersBurn = false;
             s.witness = witness;
             ground(s, 16);
@@ -8586,6 +8591,30 @@ public final class MobOracle {
 
         private static void activityScenes(List<Scene> scenes) {
             record Species(String name, int kind) {}
+            for (Species raider : List.of(new Species("pillager", 53), new Species("vindicator", 54),
+                    new Species("evoker", 63), new Species("ravager", 55))) {
+                String prefix = raider.kind == 63 ? "evoker_raid" : "activity_raid_" + raider.name;
+                if (raider.kind != 55) {
+                    Scene ride = observed(scenes, prefix + "_ride", 55, 0, 83L, 100,
+                            m -> m.getFirstPassenger() instanceof Mob rider && rider.getVehicle() == m
+                                    && rider.getY() > m.getY() + 1 && m.getX() > 1.5);
+                    ride.mob(raider.kind, 0.5, 64.0, 0.5, 0.0F, 89L, 0);
+                    if (raider.kind == 63) ride.drops();
+                    ride.ride(1, 0);
+                    ride.player(13.5, 64.0, 0.5, Items.AIR);
+                }
+                Scene hurt = observed(scenes, prefix + "_hurt", raider.kind, 0, 41L, 80,
+                        m -> m.getHealth() < m.getMaxHealth() && m.getTarget() != null
+                                && m.getTarget() == m.getLastHurtByMob());
+                if (raider.kind == 63) hurt.drops();
+                if (raider.kind == 55) hurt.realPlayers = true;
+                hurt.player(9.5, 64.0, 0.5, Items.AIR);
+                hurt.hurts.add(new double[] {2, 0, 2.0, 0});
+            }
+            Scene melee = activity(scenes, "raid_vindicator_attack", 54, 0, 11L, 80,
+                    m -> m.getLastHurtMob() != null && m.getLastHurtMob() == m.getTarget());
+            melee.realPlayers = true;
+            melee.player(5.5, 64.0, 0.5, Items.AIR);
             for (Species species : List.of(new Species("skeleton", 44), new Species("parched", 61),
                     new Species("stray", 45), new Species("bogged", 46), new Species("wither_skeleton", 91),
                     new Species("spider", 41), new Species("cave_spider", 42))) {

@@ -88,14 +88,14 @@
 | `copper_golem` | `copper_golem_transport` | — | — | — | `copper_golem_transport` | 缺 | — | — | — | `copper_golem_oxidize` |
 | `creaking` | `creaking_watched` | — | — | — | — | `creaking_hurt` | — | — | `creaking_chase` | `creaking_heart_removed` |
 | `elder_guardian` | `elder_home_far` | — | — | — | — | 缺 | — | — | `laser_player_elder` | `elder_fatigue_survival` |
-| `evoker` | `evoker_summon` | — | — | 缺 | — | 缺 | — | — | `evoker_fangs_line` | `evoker_wololo` |
+| `evoker` | `evoker_summon` | — | — | `evoker_raid_ride` | — | `evoker_raid_hurt` | — | — | `evoker_fangs_line` | `evoker_wololo` |
 | `giant` | — | — | — | — | — | 缺 | — | — | — | 缺 |
 | `guardian` | `guardian_swim` | — | — | — | — | `guardian_thorns_static` | — | — | `laser_player_normal` | `guardian_flop` |
 | `husk` | `zombie_husk` | — | — | 单 `husk_jockey` | — | `activity_hostile_husk_hurt` | — | — | `zombie_husk_hunger_` | 缺 |
 | `illusioner` | `illusioner_blind_arrow` | — | — | — | — | 缺 | — | — | `illusioner_blind_arrow` | `illusioner_blind_arrow` |
 | `parched` | `parched_bow_normal` | — | — | 缺 | — | `activity_hostile_parched_wolf` | — | — | `parched_bow_normal` | `parched_burn_day` |
-| `pillager` | `pillager_patrol` | — | — | 缺 | — | 缺 | — | `pillager_patrol` | `pillager_crossbow_normal` | `raid_mob_banner` |
-| `ravager` | `raid_mob_ravager_crops` | — | — | 缺 | — | 缺 | — | — | `raid_mob_ravager_roar` | `raid_mob_ravager_crops` |
+| `pillager` | `pillager_patrol` | — | — | `activity_raid_pillager_ride` | — | `activity_raid_pillager_hurt` | — | `pillager_patrol` | `pillager_crossbow_normal` | `raid_mob_banner` |
+| `ravager` | `raid_mob_ravager_crops` | — | — | `activity_raid_vindicator_ride` | — | `activity_raid_ravager_hurt` | — | — | `raid_mob_ravager_roar` | `raid_mob_ravager_crops` |
 | `silverfish` | `silverfish_merge` | — | — | — | — | `silverfish_wake` | — | — | `silverfish_melee` | `silverfish_merge` |
 | `skeleton_horse` | `skeleton_horse_ride_chase` | — | `undead_horse_tick` | `skeleton_horse_ride_chase` | — | 缺 | — | 缺 | — | `undead_horse_tick` |
 | `slime` | `slime_hop_` | — | — | — | — | `slime_split_` | — | — | `slime_chase_` | `slime_water` |
@@ -103,7 +103,7 @@
 | `stray` | `stray_bow_normal` | — | — | — | — | `activity_hostile_stray_wolf` | — | — | `stray_bow_normal` | 缺 |
 | `sulfur_cube` | `sulfur_cube_hop` | — | — | — | — | 缺 | — | `sulfur_cube_tempt` | — | `sulfur_cube_swallow` |
 | `vex` | `vex_charge` | — | — | — | — | 缺 | — | — | `vex_charge` | `vex_life` |
-| `vindicator` | `raid_mob_vindicator_door` | — | — | 缺 | — | 缺 | — | — | 缺 | `raid_mob_vindicator_door` |
+| `vindicator` | `raid_mob_vindicator_door` | — | — | `activity_raid_vindicator_ride` | — | `activity_raid_vindicator_hurt` | — | — | `activity_raid_vindicator_attack` | `raid_mob_vindicator_door` |
 | `wandering_trader` | `wt_wander` | — | — | — | `wt_trade` | `wt_avoid_zombie` | — | 缺 | — | `wt_drink_night` |
 | `warden` | `warden_investigate` | — | — | — | — | `warden_projectile` | — | — | `warden_sonic_boom` | `warden_emerge` |
 | `zombie_horse` | `undead_horse_tick` | — | `undead_horse_tick` | 缺 | — | 缺 | — | 缺 | — | 缺 |
@@ -148,3 +148,4 @@
 | 马科 | `zombie_equine_` | 名字沿用多生物夹具，6、7、8、9 依次是马、驴、骡、羊驼。骡不能繁殖 |
 | 骆驼 | `activity_wild_camel_breed`、`activity_wild_camel_injured`、`activity_wild_camel_ridden` | 比较幼崽和亲本。受伤后未回满血或载有乘客时，进食发情也不能配对 |
 | 尸壳骆驼 | `activity_wild_hurt_camel_`、`activity_wild_husk_tempt` | 两种骆驼各比空背和载客时的惊逃、朝向和坐姿。尸壳骆驼受兔脚引诱，攻击由骑手发动 |
+| 袭击骑手 | `activity_raid_pillager_ride`、`activity_raid_vindicator_ride`、`evoker_raid_ride` | 按袭击波次的三种搭配，让劫掠兽载着骑手追逐玩家。比较座位、双方朝向和施法时的路径 |

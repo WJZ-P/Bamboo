@@ -150,7 +150,12 @@ impl EvokerGoal {
     pub(super) fn start(&mut self, me: &mut Entity, mob: &mut Mob, _ctx: &mut dyn EntityCtx) {
         match self {
             Self::Casting => {
-                mob.navigation.stop();
+                // 施法直接停自己的导航，不能停掉骑乘时借用的坐骑路径。
+                // Casting stops the rider's own navigation field, leaving the borrowed path intact.
+                mob.borrowed_own_navigation
+                    .as_mut()
+                    .unwrap_or(&mut mob.navigation)
+                    .stop();
             }
             Self::AttackSpell { spell } => use_spell_start(
                 me,

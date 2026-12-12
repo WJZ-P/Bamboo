@@ -304,32 +304,24 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // 在第一刻才把血量夹到随机出来的最大血量。
     // `refreshDirtyAttributes`: a summoned equine clamps its health on its first tick.
     clamp_health(mob);
-    // `Mob.tick`：每 5 刻按乘客和载具重设控制标志。官方 `Mob.updateControlFlags`：
-    // 控制乘客是生物、且不在 `#non_controlling_rider` 里时，MOVE / JUMP / LOOK 都关掉
-    // （26.3 标签是史莱姆 / 岩浆怪 / 硫磺方块怪）。玩家骑手不算生物，标志保持打开；
-    // 船不在建模范围，JUMP 和 MOVE 同值。`Ravager` 覆写只看 `#raiders` 标签（掠夺者骑手
-    // 会关掉标志，别的生物骑手不会）。
-    //
-    // Vanilla `Mob.updateControlFlags`: a mob passenger outside
-    // `#non_controlling_rider` (slime, magma cube, sulfur cube) disables MOVE / JUMP /
-    // LOOK. A player rider is not a mob, so the flags stay on; boats are out of scope. `Ravager` overrides it
-    // to look at `#raiders` (a pillager rider disables the flags, other mob riders
-    // do not).
+    // 劫掠兽由袭击成员骑乘时仍自行寻路，其他能控制它的生物骑手会禁用这些目标。
+    // Ravagers keep navigating with raiders aboard. Other controlling mobs disable these goals.
     if me.tick_count % 5 == 0 {
-        let mob_rider = !mob.no_ai
-            && me.passengers.first().copied().is_some_and(|uid| {
-                ctx.other(uid).is_some_and(|public| match &public.kind {
-                    crate::entity::KindPublic::Mob(rider) => {
-                        if mob.mob_type == super::MobType::Ravager {
-                            rider.mob_type.in_entity_tag("minecraft:raiders")
-                        } else {
-                            rider.mob_type.can_control_vehicle()
-                        }
-                    }
-                    _ => false,
-                })
+        let ravager = mob.mob_type == super::MobType::Ravager;
+        let mut free = true;
+        if !mob.no_ai
+            && let Some(&uid) = me.passengers.first()
+        {
+            ctx.with_other(uid, &mut |public| {
+                if let crate::entity::KindPublic::Mob(rider) = &public.kind {
+                    free = !rider.mob_type.can_control_vehicle()
+                        || (ravager && rider.mob_type.in_entity_tag("minecraft:raiders"));
+                }
             });
-        let free = !mob_rider;
+        }
+        if ravager {
+            mob.goals.set_control_flag(Flag::Target, free);
+        }
         mob.goals.set_control_flag(Flag::Move, free);
         mob.goals.set_control_flag(Flag::Jump, free);
         mob.goals.set_control_flag(Flag::Look, free);
