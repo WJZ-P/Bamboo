@@ -28,7 +28,7 @@ use super::{
     alias::PoolAliasLookup,
     center_piece_with_random,
     config::JigsawConfig,
-    element::{JigsawBlock, PoolElement, Projection, can_attach},
+    element::{Connector, PoolElement, Projection},
     pool::TemplatePools,
     rotation::Rotation,
     shapes::{Box4, FreeSpace},
@@ -321,8 +321,8 @@ impl<'a> Placer<'a> {
         context_free: Rc<RefCell<FreeSpace>>,
         depth: i32,
     ) -> Result<(), String> {
-        let source = self.pieces[piece_index].clone();
-        let source_element = source.element.clone();
+        let source = &self.pieces[piece_index];
+        let source_element = &source.element;
         let source_box_position = source.position;
         let source_rotation = source.rotation;
         let source_projection = source_element.projection();
@@ -389,9 +389,16 @@ impl<'a> Placer<'a> {
                 if *target_element == PoolElement::Empty {
                     break;
                 }
-                for target_rotation in Rotation::get_shuffled(self.random) {
-                    let target_jigsaws =
-                        target_element.shuffled_jigsaws((0, 0, 0), target_rotation, self.random)?;
+                let rotations = Rotation::get_shuffled(self.random);
+                let connectors = target_element.jigsaw_source()?;
+                let mut target_jigsaws = Vec::new();
+                for target_rotation in rotations {
+                    connectors.shuffle_into(
+                        (0, 0, 0),
+                        target_rotation,
+                        self.random,
+                        &mut target_jigsaws,
+                    )?;
                     let hack_box = target_element.bounding_box((0, 0, 0), target_rotation)?;
                     let expand_to = if self.config.use_expansion_hack
                         && (hack_box.max_y - hack_box.min_y + 1) <= 16
@@ -402,7 +409,7 @@ impl<'a> Placer<'a> {
                     };
 
                     for target_jigsaw in &target_jigsaws {
-                        if !can_attach(source_jigsaw, target_jigsaw) {
+                        if !target_jigsaw.accepts(source_jigsaw) {
                             continue;
                         }
                         let local = target_jigsaw.pos;
@@ -522,7 +529,7 @@ impl<'a> Placer<'a> {
     /// `doExpansionHack` 里的 `expandTo`：`hackBox` 内的拼图方块对应子 pool 的最大 YSpan。
     fn expansion_size(
         &self,
-        target_jigsaws: &[JigsawBlock],
+        target_jigsaws: &[Connector<'_>],
         hack_box: &BoundingBox,
     ) -> Result<i32, String> {
         let mut max = 0;
@@ -532,7 +539,7 @@ impl<'a> Placer<'a> {
             if !hack_box.contains(neighbour.0, neighbour.1, neighbour.2) {
                 continue;
             }
-            let size = match self.pools.get(self.aliases.lookup(&jigsaw.pool)) {
+            let size = match self.pools.get(self.aliases.lookup(jigsaw.pool())) {
                 Some(pool) => {
                     let own = pool.max_size();
                     let fallback = self
