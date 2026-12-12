@@ -47906,6 +47906,10 @@ public final class MobOracle {
         private Official official;
         Long2ObjectOpenHashMap<BlockState> blocks;
         ChunkPos missingPathChunk;
+
+        void setPathDifficulty(Difficulty difficulty) {
+            ((TickingLevelData) levelData).difficulty = difficulty;
+        }
         private LevelTicks<Block> blockTicks;
         private LevelTicks<net.minecraft.world.level.material.Fluid> fluidTicks;
         private Chunks chunkSource;

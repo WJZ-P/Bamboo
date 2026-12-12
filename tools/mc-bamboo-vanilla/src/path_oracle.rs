@@ -12,7 +12,10 @@ use mc_bamboo_blocks::{
         Entity,
         mob::{
             MobType,
-            path::{PathRequest, find_path_with_nodes, inputs_for_oracle},
+            path::{
+                PathRequest, enable_break_doors_for_oracle, find_path_with_nodes,
+                inputs_for_oracle, walk_samples_for_oracle,
+            },
         },
         view::{BlockSource, SourceView, ViewFacts},
     },
@@ -48,6 +51,8 @@ struct Case {
     range: i32,
     limit: i32,
     multiplier: f32,
+    breaker: bool,
+    samples: Vec<[i32; 5]>,
     result: Option<Answer>,
 }
 
@@ -61,6 +66,7 @@ struct End {
 struct Terrain {
     states: HashMap<BlockPos, BlockState>,
     missing: Option<[i32; 2]>,
+    hard: bool,
 }
 
 impl BlockSource for Terrain {
@@ -76,12 +82,15 @@ impl BlockSource for Terrain {
     }
 
     fn facts(&self) -> ViewFacts {
-        ViewFacts::default()
+        ViewFacts {
+            difficulty: if self.hard { 3 } else { 2 },
+            ..ViewFacts::default()
+        }
     }
 }
 
 impl Case {
-    fn replay(&self) -> Result<Option<Answer>, String> {
+    fn replay(&self, samples: &mut Vec<[i32; 5]>) -> Result<Option<Answer>, String> {
         let mut states = HashMap::new();
         for &[x, y, z, end_x, end_y, end_z, state] in &self.fills {
             for i in x..=end_x {
@@ -95,6 +104,7 @@ impl Case {
         let view = SourceView::new(Terrain {
             states,
             missing: self.missing,
+            hard: self.breaker,
         });
         let kind =
             MobType::by_name(&self.mob).ok_or_else(|| format!("unknown mob {}", self.mob))?;
@@ -104,6 +114,9 @@ impl Case {
             Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5),
         );
         entity.on_ground = self.grounded;
+        if self.breaker {
+            enable_break_doors_for_oracle(entity.kind.mob_mut().ok_or("missing zombie")?);
+        }
         let (mob, flags) = inputs_for_oracle(&view, &mut entity).ok_or("missing navigation")?;
         let [x, y, z] = self.goal;
         let request = PathRequest {
@@ -115,6 +128,13 @@ impl Case {
             max_visited_nodes: self.limit,
             max_visited_nodes_multiplier: self.multiplier,
         };
+        if !self.samples.is_empty() {
+            *samples = walk_samples_for_oracle(
+                &view,
+                &request,
+                (14..=16).flat_map(|x| (59..=61).map(move |y| BlockPos::new(x, y, 2))),
+            );
+        }
         let (path, visited) = find_path_with_nodes(&view, &request);
         let limit = (self.limit as f32 * self.multiplier) as i32;
         let bits = |v: f32| v.to_bits() as i32;
@@ -192,7 +212,8 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         if !case.name.starts_with(prefix) || !names.insert(case.name.clone()) {
             return Err(format!("unexpected case {}", case.name));
         }
-        let mut actual = case.replay()?;
+        let mut samples = Vec::new();
+        let mut actual = case.replay(&mut samples)?;
         if let Some(expected) = &case.result {
             nodes += expected.nodes.len();
             reached += usize::from(expected.reached);
@@ -200,14 +221,26 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         }
         if break_test
             && actual == case.result
+            && samples == case.samples
             && let Some(path) = &mut actual
         {
-            if path.truncated {
+            if let Some(sample) = samples.get_mut(4) {
+                sample[4] ^= 1;
+            } else if path.truncated {
                 path.truncated = false;
             } else if let Some(node) = path.nodes.last_mut() {
                 node[5] ^= 1;
             }
             broken += 1;
+        }
+        if samples != case.samples {
+            if mismatches < show {
+                println!(
+                    "{} cells: official {:?}, Bamboo {:?}",
+                    case.name, case.samples, samples
+                );
+            }
+            mismatches += 1;
         }
         if actual != case.result {
             if mismatches < show {

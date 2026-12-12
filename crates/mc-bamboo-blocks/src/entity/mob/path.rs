@@ -340,6 +340,36 @@ pub fn inputs_for_oracle(
     })
 }
 
+/// 对拍时按实际生物的包围盒取路径类型和惩罚，包括未入堆的格子。
+/// Sample mob-sized path types and penalties even for cells never put on the heap.
+#[cfg(feature = "oracle-samples")]
+pub fn walk_samples_for_oracle(
+    view: &dyn BlockView,
+    request: &PathRequest,
+    positions: impl Iterator<Item = BlockPos>,
+) -> Vec<[i32; 5]> {
+    let search = Search::new(view, request.mob, request.flags);
+    positions
+        .map(|pos| {
+            let kind = search.path_type_of_mob(pos.x, pos.y, pos.z);
+            [
+                pos.x,
+                pos.y,
+                pos.z,
+                kind as i32,
+                search.malus(kind).to_bits() as i32,
+            ]
+        })
+        .collect()
+}
+
+/// 让对拍中的僵尸按实际流程获得破门能力。
+/// Enable the door-breaking goal and its navigation flag together.
+#[cfg(feature = "oracle-samples")]
+pub fn enable_break_doors_for_oracle(mob: &mut super::Mob) {
+    super::zombie_spawn::set_can_break_doors(mob, true);
+}
+
 /// 寻路请求：起点由生物快照决定，终点一个格子。以后独立的寻路阶段按它去重。
 ///
 /// A path request; a later dedicated pathfinding phase can deduplicate on it.

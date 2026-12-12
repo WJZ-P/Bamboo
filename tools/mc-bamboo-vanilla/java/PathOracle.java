@@ -10,11 +10,13 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.PathNavigationRegion;
 import net.minecraft.world.level.block.Block;
@@ -25,6 +27,8 @@ import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.level.pathfinder.PathFinder;
+import net.minecraft.world.level.pathfinder.PathfindingContext;
+import net.minecraft.world.level.pathfinder.WalkNodeEvaluator;
 
 /** 直接比较求值器和寻路器的输出，避开导航随后做的裁剪。
  * Compare evaluator and pathfinder output before navigation trims the path. */
@@ -58,6 +62,7 @@ public final class PathOracle {
                 oracle.water();
                 oracle.walls();
                 oracle.aerial();
+                oracle.doors();
                 var version = SharedConstants.getCurrentVersion();
                 out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
             }
@@ -73,7 +78,7 @@ public final class PathOracle {
             boolean truncated, List<int[]> nodes) {}
     private record Case(String name, String mob, List<int[]> fills, int[] missing,
             int[] start, boolean grounded, int[] goal, float distance, int range,
-            int limit, float multiplier, Result result) {}
+            int limit, float multiplier, boolean breaker, List<int[]> samples, Result result) {}
 
     private static int bits(float value) {
         return Float.floatToRawIntBits(value);
@@ -100,6 +105,8 @@ public final class PathOracle {
     private static final class Terrain {
         final List<int[]> fills = new ArrayList<>();
         int[] missing;
+        boolean breaker;
+        boolean sample;
 
         Terrain() {
             fill(-6, 59, -6, 28, 59, 12, Blocks.STONE.defaultBlockState());
@@ -138,20 +145,38 @@ public final class PathOracle {
         if (!name.startsWith(prefix)) return;
         var level = MobOracle.FakeLevel.create(official);
         terrain.place(level);
+        if (terrain.breaker) level.setPathDifficulty(Difficulty.HARD);
         Mob mob = type.create(level, EntitySpawnReason.LOAD);
+        if (terrain.breaker) ((Zombie) mob).setCanBreakDoors(true);
         mob.snapTo(start[0] + .5, start[1], start[2] + .5, 0, 0);
         mob.setOnGround(grounded);
         var update = Entity.class.getDeclaredMethod("updateFluidInteraction");
         update.setAccessible(true);
         update.invoke(mob);
         var region = new PathNavigationRegion(level, new BlockPos(-16, 38, -32), new BlockPos(47, 84, 31));
-        var finder = new PathFinder(mob.getNavigation().getNodeEvaluator(), limit);
+        var evaluator = mob.getNavigation().getNodeEvaluator();
+        List<int[]> samples = new ArrayList<>();
+        if (terrain.sample) {
+            // 也查最终路径绕开的格子，包括不能进入的障碍物。
+            // Include avoided cells, even when the obstacle itself is impassable.
+            var walk = (WalkNodeEvaluator) evaluator;
+            walk.prepare(region, mob);
+            var context = new PathfindingContext(region, mob);
+            for (int x = 14; x <= 16; x++) {
+                for (int y = 59; y <= 61; y++) {
+                    var cell = walk.getPathTypeOfMob(context, x, y, 2, mob);
+                    samples.add(new int[] {x, y, 2, cell.ordinal(), bits(mob.getPathfindingMalus(cell))});
+                }
+            }
+            walk.done();
+        }
+        var finder = new PathFinder(evaluator, limit);
         finder.setCaptureDebug(() -> true);
         Path path = finder.findPath(region, mob, Set.of(new BlockPos(goal[0], goal[1], goal[2])),
                 distance, range, multiplier);
         out.println(JSON.toJson(new Case(name, BuiltInRegistries.ENTITY_TYPE.getKey(type).toString(),
                 terrain.fills, terrain.missing, start, grounded, goal, distance, range,
-                limit, multiplier, snapshot(path))));
+                limit, multiplier, terrain.breaker, samples, snapshot(path))));
         cases++;
     }
 
@@ -262,6 +287,31 @@ public final class PathOracle {
             Terrain missing = new Terrain().fill(16, 60, 0, 23, 69, 10, Blocks.STONE.defaultBlockState());
             missing.missing = new int[] {1, 0};
             check(name + "_unloaded", type, missing, from, false, to, 20, 0, 192, 1);
+        }
+    }
+
+    private void special(String name, EntityType<? extends Mob> type, Terrain terrain) throws Exception {
+        terrain.sample = true;
+        check(name, type, terrain, START, true, END, 20, 0, 256, 1);
+    }
+
+    private void doors() throws Exception {
+        for (String actor : List.of("villager", "zombie", "breaker")) {
+            var type = actor.equals("villager") ? EntityTypes.VILLAGER : EntityTypes.ZOMBIE;
+            for (Block block : List.of(Blocks.OAK_DOOR, Blocks.IRON_DOOR, Blocks.OAK_TRAPDOOR,
+                    Blocks.IRON_TRAPDOOR, Blocks.OAK_FENCE_GATE)) {
+                for (boolean open : List.of(false, true)) {
+                    var terrain = new Terrain();
+                    if (block == Blocks.OAK_DOOR || block == Blocks.IRON_DOOR) {
+                        terrain.door(block, open);
+                    } else {
+                        terrain.barrier(block.defaultBlockState().setValue(BlockStateProperties.OPEN, open));
+                    }
+                    terrain.breaker = actor.equals("breaker");
+                    String key = BuiltInRegistries.BLOCK.getKey(block).getPath();
+                    special("doors_" + actor + "_" + key + (open ? "_open" : "_closed"), type, terrain);
+                }
+            }
         }
     }
 }
