@@ -1245,6 +1245,7 @@ impl DirectorHost {
     /// 与存档写同一队列，不能在世界线程上查询磁盘。
     /// Queue alongside saves so filesystem queries stay off the world thread.
     pub(crate) fn check_disk_space(&self) {
+        self.assert_real_host();
         if let Some(io) = &self.io {
             io.check_disk_space();
         }
@@ -1252,6 +1253,7 @@ impl DirectorHost {
 
     /// `LevelStorageAccess.checkForLowDiskSpace` 的严格下界。 / Strict threshold for usable space.
     pub(crate) fn record_disk_space(&mut self, available: u64) {
+        self.assert_real_host();
         if available < 64 * 1024 * 1024 {
             self.low_disk_warnings = self.low_disk_warnings.saturating_add(1);
         }
@@ -1259,6 +1261,7 @@ impl DirectorHost {
 
     /// 每次触发都应告警。 / Each low-space check warns separately.
     pub(crate) fn take_low_disk_warnings(&mut self) -> usize {
+        self.assert_real_host();
         std::mem::take(&mut self.low_disk_warnings)
     }
 
