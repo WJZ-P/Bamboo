@@ -499,6 +499,8 @@ pub(crate) struct Station {
     quickcraft_type: i32,
     quickcraft_slots: Vec<usize>,
     suppress: bool,
+    // 预览按一次操作合并，中间结果不会单独分发。 / Coalesce intermediate previews within one action.
+    preview: Preview,
     creative: bool,
     /// 官方 `Player.experienceLevel`：附魔台 / 铁砧的等级判定和扣等级都读它。
     /// 重放题由 `ReplayWorld` 给；真实世界每次点击前从 `Player` 刷新。
@@ -650,6 +652,29 @@ enum WorldEffect {
     Enchant,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Preview {
+    Off,
+    Watching,
+    Pending(u8),
+}
+
+impl Preview {
+    fn for_region(mask: mc_bamboo_plugin::HookMask) -> Self {
+        if mask & (1 << mc_bamboo_plugin::abi::PREPARE_RESULT) != 0 {
+            Self::Watching
+        } else {
+            Self::Off
+        }
+    }
+
+    fn refresh(&mut self, slot: u8) {
+        if !matches!(self, Self::Off) {
+            *self = Self::Pending(slot);
+        }
+    }
+}
+
 impl Station {
     fn create(kind: Kind, container_id: i32, pos: BlockPos) -> Self {
         let len = kind.slot_count();
@@ -673,6 +698,7 @@ impl Station {
             quickcraft_type: 0,
             quickcraft_slots: Vec::new(),
             suppress: false,
+            preview: Preview::Off,
             creative: false,
             experience_level: 0,
             selected: 0,
@@ -729,8 +755,9 @@ impl Station {
         self.in_world && matches!(self.kind, Kind::Cartography | Kind::Crafting)
     }
 
-    fn from_player(player: &Player) -> Self {
+    fn from_player(player: &Player, mask: mc_bamboo_plugin::HookMask) -> Self {
         let mut station = Self::create(Kind::Inventory, 0, BlockPos::new(0, 0, 0));
+        station.preview = Preview::for_region(mask);
         station.recipes = player.recipe_book.source.clone();
         station.creative = player.game_mode == GameMode::Creative;
         station.load_player(&player.inventory.slots, player.inventory.selected);
@@ -1987,6 +2014,60 @@ impl Station {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn finish_preview(
+        &mut self,
+        local: &mut Option<Box<crate::plugin::IslandPlugins>>,
+        now: i64,
+        player: &Player,
+    ) {
+        let Preview::Pending(slot) = self.preview else {
+            return;
+        };
+        self.preview = Preview::Watching;
+        let index = usize::from(slot);
+        let result = &self.slots[index];
+        if result.is_empty() {
+            return;
+        }
+        let carto = self.kind == Kind::Cartography;
+        let event = mc_bamboo_plugin::abi::PrepareResult {
+            container: self.container_id,
+            menu_type: self.kind.menu_type(),
+            slot: i32::from(slot),
+            item: result.item,
+            count: result.count,
+            cost: if self.kind == Kind::Anvil {
+                self.data[0]
+            } else {
+                0
+            },
+            addition: if carto { self.slots[1].item } else { 0 },
+            map_id: if carto {
+                crate::map::stack_map_id(&self.slots[0]).unwrap_or(-1)
+            } else {
+                -1
+            },
+            recipe: mc_bamboo_plugin::abi::Str::borrowed(
+                self.recipe_used
+                    .as_ref()
+                    .map_or("", |recipe| recipe.get().id),
+            ),
+            ..Default::default()
+        };
+        if crate::plugin::prepare_result(local, now, player, event) {
+            self.slots[index] = ItemStack::empty();
+            self.recipe_used = None;
+            if self.kind == Kind::Anvil {
+                self.data[0] = 0;
+            }
+            // 合成和改名可能已排入结果包。 / Crafting and renaming may have queued a result packet.
+            self.packets.clear();
+            self.send_all();
+        }
+    }
+
     fn refuse_results(
         &mut self,
         local: &mut Option<Box<crate::plugin::IslandPlugins>>,
@@ -2098,6 +2179,7 @@ impl Station {
     ///
     /// Official `CraftingMenu.slotChangedCraftingGrid`; `hint` is the recipe just placed.
     fn refresh_craft_hinted(&mut self, hint: Option<&RecipeHandle>) {
+        self.preview.refresh(0);
         let width = self.grid_width();
         let len = width * width;
         let grid = self.slots[1..1 + len].to_vec();
@@ -2293,6 +2375,7 @@ impl Station {
     }
 
     fn refresh_smithing(&mut self) {
+        self.preview.refresh(3);
         self.broadcast();
         let template = self.slots[0].clone();
         let base = self.slots[1].clone();
@@ -2468,6 +2551,7 @@ impl Station {
     ///
     /// Vanilla `GrindstoneMenu.createResult`.
     fn refresh_grindstone(&mut self) {
+        self.preview.refresh(2);
         self.slots[2] = grindstone::compute(&self.slots[0], &self.slots[1]);
         self.broadcast();
     }
@@ -2483,6 +2567,7 @@ impl Station {
 
     /// `AnvilMenu.createResult` 加末尾的 `broadcastChanges`。
     fn refresh_anvil(&mut self) {
+        self.preview.refresh(2);
         let mut result = ItemStack::empty();
         let outcome = anvil::create_result(
             &self.slots[0],
@@ -2571,6 +2656,9 @@ impl Station {
                 self.slots[2] =
                     cartography::result(&map, &additional, &old, self.map_scale, self.map_locked);
             }
+        }
+        if !matches!(self.preview, Preview::Off) && !self.slots[2].matches(&old) {
+            self.preview.refresh(2);
         }
         self.broadcast();
     }
@@ -3814,6 +3902,11 @@ fn apply_click(
         station.receive(*slot, hash.clone());
     }
     station.remote_carried.receive(packet.carried.clone());
+    if matches!(station.preview, Preview::Pending(_))
+        && let Some(player) = region.players.get(&id)
+    {
+        station.finish_preview(&mut region.plugins, region.global.time.0, player);
+    }
     // 官方在点击当中就 `player.drop`，排在取结果的世界效果之前。
     // Vanilla calls `player.drop` during the click, before the take-result world effects.
     for stack in std::mem::take(&mut station.thrown) {
@@ -3885,6 +3978,7 @@ pub(crate) fn try_open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool
         return false;
     };
     let mut station = Station::create(kind, container_id, pos);
+    station.preview = Preview::for_region(region.hook_mask);
     station.open_recipes(region.global.data.recipe_source());
     station.creative = creative;
     station.experience_level = experience_level;
@@ -3988,9 +4082,12 @@ pub(crate) fn set_crafting_input(
         return false;
     };
     player.inventory.slots[slot] = stack;
-    let mut station = Station::from_player(player);
+    let mut station = Station::from_player(player, region.hook_mask);
     station.set_limited(limited.as_ref());
     station.refresh_craft();
+    if matches!(station.preview, Preview::Pending(_)) {
+        station.finish_preview(&mut region.plugins, region.global.time.0, player);
+    }
     player.inventory_cursor.recipe_used = station.recipe_used.take();
     player.inventory.slots[0] = std::mem::take(&mut station.slots[0]);
     crate::inventory::send_slot(player, &mut region.links, 0);
@@ -4074,7 +4171,7 @@ pub(super) fn resend_inventory(region: &mut Region, id: PlayerId) {
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        let mut station = Station::from_player(player);
+        let mut station = Station::from_player(player, region.hook_mask);
         station.send_all();
         player.inventory.set_state_id(station.state_id);
         station.store_cursor(&mut player.inventory_cursor);
@@ -4093,7 +4190,7 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        let mut station = Station::from_player(player);
+        let mut station = Station::from_player(player, region.hook_mask);
         station.set_limited(limited.as_ref());
         if !station.valid_slot(packet.slot) {
             debug!(
@@ -4133,6 +4230,9 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
             station.receive(*slot, hash.clone());
         }
         station.remote_carried.receive(packet.carried.clone());
+        if matches!(station.preview, Preview::Pending(_)) {
+            station.finish_preview(&mut region.plugins, region.global.time.0, player);
+        }
         if packet.state_id != before {
             station.send_all();
         } else {
@@ -4333,6 +4433,11 @@ pub(crate) fn on_rename(region: &mut Region, id: PlayerId, name: &str) {
     if let Some(station) = menu.station.as_mut() {
         if station.kind == Kind::Anvil && station.still_valid(region, id) {
             station.set_item_name(name);
+            if matches!(station.preview, Preview::Pending(_))
+                && let Some(player) = region.players.get(&id)
+            {
+                station.finish_preview(&mut region.plugins, region.global.time.0, player);
+            }
             let packets = std::mem::take(&mut station.packets);
             let container_id = station.container_id;
             send_outgoing(region, id, container_id, packets);

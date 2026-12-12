@@ -808,6 +808,8 @@ pub enum EventData<'a> {
     StonecutterSelect(abi::StonecutterSelect),
     /// 选择织布图案 / Select a loom pattern.
     LoomSelect(abi::LoomSelect),
+    /// 工作站结果预览 / Workstation result preview.
+    PrepareResult(abi::PrepareResult),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1298,6 +1300,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::LOOM_SELECT => {
             let e = record!(abi::LoomSelect);
             (e.player, EventData::LoomSelect(e))
+        }
+        abi::PREPARE_RESULT => {
+            let e = record!(abi::PrepareResult);
+            (e.player, EventData::PrepareResult(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

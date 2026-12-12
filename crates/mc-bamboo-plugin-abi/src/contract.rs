@@ -3029,6 +3029,33 @@ macro_rules! records {
                 /// 染料 / Dye.
                 dye: i32,
             });
+        number!(/// 工作站结果预览 / Workstation result preview.
+            PREPARE_RESULT: u16 = 123);
+        record!(/// 可取消最终预览，保留输入 / Cancelling clears the final preview and preserves inputs.
+            PrepareResult {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 菜单编号 / Container id.
+                container: i32,
+                /// 菜单类型 / Menu type.
+                menu_type: i32,
+                /// 结果格 / Result slot.
+                slot: i32,
+                /// 结果物品 / Result item.
+                item: i32,
+                /// 结果数量 / Result count.
+                count: i32,
+                /// 铁砧等级费用，其余为零 / Anvil level cost or zero.
+                cost: i32,
+                /// 制图材料，其余为零 / Cartography ingredient or zero.
+                addition: i32,
+                /// 制图输入地图编号，其余为负一 / Input map id or minus one.
+                map_id: i32,
+                /// 合成或锻造配方键，其余为空 / Crafting or smithing recipe key, otherwise empty.
+                recipe: Str,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

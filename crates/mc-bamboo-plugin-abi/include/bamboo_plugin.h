@@ -1603,6 +1603,20 @@ typedef struct BambooLoomSelect {
     int32_t banner;
     int32_t dye;
 } BambooLoomSelect;
+#define BAMBOO_PREPARE_RESULT ((uint16_t)123)
+typedef struct BambooPrepareResult {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t container;
+    int32_t menu_type;
+    int32_t slot;
+    int32_t item;
+    int32_t count;
+    int32_t cost;
+    int32_t addition;
+    int32_t map_id;
+    BambooStr recipe;
+} BambooPrepareResult;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

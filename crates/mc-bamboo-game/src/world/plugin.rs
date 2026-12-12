@@ -432,6 +432,9 @@ mod teleport_tests;
 mod inventory_tests;
 
 #[cfg(test)]
+#[path = "plugin/preview_tests.rs"]
+mod preview_tests;
+#[cfg(test)]
 #[path = "plugin/selection_tests.rs"]
 mod selection_tests;
 #[cfg(test)]

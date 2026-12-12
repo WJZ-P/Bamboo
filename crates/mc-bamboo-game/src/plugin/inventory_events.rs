@@ -365,6 +365,19 @@ pub(crate) fn inventory_drag(
 
 #[cold]
 #[inline(never)]
+pub(crate) fn prepare_result(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    mut event: abi::PrepareResult,
+) -> bool {
+    event.header = header::<abi::PrepareResult>();
+    event.player = handle(p.id);
+    subject_event(local, now, p, event)
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn craft_result(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,
