@@ -2136,3 +2136,33 @@ fn loot_slot_sources_filter_and_limit_before_copying_items() {
         [(items::DIRT, 2), (items::APPLE, 1), (items::CARROT, 3)]
     );
 }
+
+#[test]
+fn copy_name_clears_unnamed_sources_and_ignores_missing_ones() {
+    let mut params = params();
+    let mut item = LootStack::new(items::STICK, 1);
+    item.set_component("minecraft:custom_name", json!("old"));
+    let name = |source| json!({"type":"minecraft:copy_name","source":source});
+    assert_eq!(apply(name("this"), item.clone(), &params).unwrap(), item);
+    let mut holder = EntityView::new(0);
+    holder.nbt = Some(mc_bamboo_nbt::parse_snbt("{CustomName:'Alice'}").unwrap());
+    params.this_entity = Some(holder);
+    let copied = apply(name("this"), item.clone(), &params).unwrap();
+    assert_eq!(
+        copied.component("minecraft:custom_name"),
+        Some(&json!("Alice"))
+    );
+    params.block_entity = Some(crate::BlockEntityView::default());
+    params.block_state = Some(BlockState(mc_bamboo_data::blocks::COMMAND_BLOCK));
+    assert_eq!(
+        apply(name("block_entity"), item.clone(), &params).unwrap(),
+        item
+    );
+    params.block_state = Some(BlockState(mc_bamboo_data::blocks::CHEST));
+    assert_eq!(
+        apply(name("block_entity"), item, &params)
+            .unwrap()
+            .component("minecraft:custom_name"),
+        None
+    );
+}

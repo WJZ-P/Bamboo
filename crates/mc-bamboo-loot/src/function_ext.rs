@@ -372,11 +372,13 @@ pub fn run(
             stack.set_component(ATTRIBUTE_MODIFIERS, Value::Array(list));
         }
         Extended::CopyName(source) => {
-            if let Some(name) = resolve_custom_name(source, context) {
-                stack.set_component(CUSTOM_NAME, name);
+            // 缺少来源与来源没有名字是两种结果。
+            // An absent source leaves the old name intact, an unnamed source clears it.
+            match resolve_custom_name(source, context) {
+                Some(Some(name)) => stack.set_component(CUSTOM_NAME, name),
+                Some(None) => stack.clear_component(CUSTOM_NAME),
+                None => {}
             }
-            // 官方 `instanceof Nameable` 不成立时原样退回，不报错。
-            // Vanilla returns unchanged when the source is not a Nameable.
         }
         Extended::SetContents { component, entries } => {
             let mut contents = Vec::new();
@@ -1014,24 +1016,44 @@ fn evaluate_custom_model_value(
 
 // ---- 世界 / 实体数据来源 ----
 
-/// `CopyNameFunction` / `FillPlayerHead` / `CopyCustomDataFunction` 的来源解析。
-/// 只认本实现拿得到的数据：方块实体的 `custom_name`，以及实体视图里存的组件。
-/// 拿不到时返回 `None`，官方对应的 `instanceof` / `getOptional` 也是这样 no-op。
-///
-/// Resolves sources the crate can actually see: a block entity's `custom_name` and
-/// components stored on entity views. `None` means vanilla would no-op too.
-fn resolve_custom_name(source: &str, context: &LootContext<'_, '_, '_>) -> Option<Value> {
-    let target = EntityTarget::from_name(source);
+fn resolve_custom_name(source: &str, context: &LootContext<'_, '_, '_>) -> Option<Option<Value>> {
+    use mc_bamboo_data::registries::block_entity_type as kind;
     if source == "block_entity" {
-        return context
-            .params
-            .block_entity
-            .as_ref()
-            .and_then(|block| block.components.get(CUSTOM_NAME))
-            .cloned();
+        let block = context.params.block_entity.as_ref()?;
+        if let Some(state) = context.params.block_state
+            && !matches!(
+                state.block().block_entity_type?,
+                kind::BANNER
+                    | kind::BEACON
+                    | kind::ENCHANTING_TABLE
+                    | kind::CHEST
+                    | kind::TRAPPED_CHEST
+                    | kind::BARREL
+                    | kind::SHULKER_BOX
+                    | kind::HOPPER
+                    | kind::DISPENSER
+                    | kind::DROPPER
+                    | kind::CRAFTER
+                    | kind::FURNACE
+                    | kind::SMOKER
+                    | kind::BLAST_FURNACE
+                    | kind::BREWING_STAND
+            )
+        {
+            return None;
+        }
+        return Some(block.components.get(CUSTOM_NAME).cloned());
     }
-    let entity = target?.get(context.params)?;
-    entity.components.get(CUSTOM_NAME).cloned()
+    let entity = EntityTarget::from_name(source)?.get(context.params)?;
+    Some(entity.components.get(CUSTOM_NAME).cloned().or_else(|| {
+        let Tag::Compound(fields) = entity.nbt.as_ref()? else {
+            return None;
+        };
+        fields
+            .iter()
+            .find(|(name, _)| name == "CustomName")
+            .map(|(_, tag)| tag_to_json(tag))
+    }))
 }
 
 fn resolve_profile(target: &str, context: &LootContext<'_, '_, '_>) -> Option<Value> {
