@@ -16,17 +16,49 @@ pub const FILE_NAME: &str = "pack.mcmeta";
 
 /// 官方 `ResourceFilterSection`：一组 `{namespace?, path?}` 正则。
 ///
-/// 官方用 `Pattern::asPredicate`，是「找得到」而不是「整串匹配」。正则方言是
-/// java.util.regex，这里用 `regex` crate，常见写法两边一样，回溯引用等写法这里不支持。
+/// 普通表达式按字节查找，只有环视和反向引用需要有界回溯。
 ///
-/// Official `ResourceFilterSection`: a list of `{namespace?, path?}` patterns.
-///
-/// The official code uses `Pattern::asPredicate`, which is "find", not "match the whole
-/// string". The dialect is java.util.regex; this uses the `regex` crate, which agrees on
-/// common patterns but has no backreferences or look-around.
+/// Resource filters use find semantics. Only look-around and backreferences
+/// need bounded backtracking.
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
-    blocks: Vec<(Option<Regex>, Option<Regex>)>,
+    blocks: Vec<(Option<Pattern>, Option<Pattern>)>,
+}
+
+#[derive(Debug, Clone)]
+enum Pattern {
+    Regular(Regex),
+    Extended(Box<fancy_regex::Regex>),
+}
+
+impl Pattern {
+    fn compile(text: &str) -> Result<Self, String> {
+        use ast::ErrorKind;
+        let error = match compile_pattern(text) {
+            Ok(regex) => return Ok(Self::Regular(regex)),
+            Err(error) => error,
+        };
+        let Err(parse) = ast::parse::Parser::new().parse(text) else {
+            return Err(error);
+        };
+        match parse.kind() {
+            ErrorKind::UnsupportedBackreference | ErrorKind::UnsupportedLookAround => {}
+            ErrorKind::EscapeUnrecognized if text.contains(r"\k<") => {}
+            _ => return Err(error),
+        }
+        let regex = fancy_regex::Regex::new(text).map_err(|error| error.to_string())?;
+        Ok(Self::Extended(Box::new(regex)))
+    }
+
+    fn matches(&self, value: &str) -> bool {
+        match self {
+            Self::Regular(regex) => regex.is_match(value.as_bytes()),
+            Self::Extended(regex) => regex.is_match(value).unwrap_or_else(|error| {
+                warn!(%error, "pack filter match failed");
+                false
+            }),
+        }
+    }
 }
 
 /// 拒绝两种方言都能编译、含义却不同的写法。
@@ -109,7 +141,7 @@ impl Filter {
         self.blocks.iter().any(|(pattern, _)| {
             pattern
                 .as_ref()
-                .is_none_or(|regex| regex.is_match(namespace.as_bytes()))
+                .is_none_or(|regex| regex.matches(namespace))
         })
     }
 
@@ -119,11 +151,9 @@ impl Filter {
     /// Official `isPathFiltered`: any entry's path pattern matches. It is checked
     /// independently of the namespace check, not per entry.
     pub fn path_filtered(&self, path: &str) -> bool {
-        self.blocks.iter().any(|(_, pattern)| {
-            pattern
-                .as_ref()
-                .is_none_or(|regex| regex.is_match(path.as_bytes()))
-        })
+        self.blocks
+            .iter()
+            .any(|(_, pattern)| pattern.as_ref().is_none_or(|regex| regex.matches(path)))
     }
 
     fn read(section: &Value) -> Result<Self, String> {
@@ -133,7 +163,7 @@ impl Filter {
             .ok_or("No key block")?;
         let pattern = |entry: &Value, key: &str| match entry.get(key) {
             None => Ok(None),
-            Some(Value::String(text)) => compile_pattern(text)
+            Some(Value::String(text)) => Pattern::compile(text)
                 .map(Some)
                 .map_err(|error| format!("Invalid regex pattern '{text}': {error}")),
             Some(other) => Err(format!("Not a string: {other}")),
@@ -393,6 +423,22 @@ mod tests {
         // 第二条没写路径，所以任何路径都算命中。
         // The second entry has no path, so every path counts as filtered.
         assert!(filter.path_filtered("anything"));
+    }
+
+    #[test]
+    fn extended_filters_find_lookaround_and_backreferences() {
+        for (text, yes, no) in [
+            ("(?=foo)", "somefoo", "somefo"),
+            (r"(foo)\1", "foofoo", "foobar"),
+            (r"(?<key>[a-z]+)/\k<key>$", "a/b/b", "a/b/c"),
+            ("(?<!keep/)foo(?!bar)", "data/foo", "keep/foo"),
+            ("(?<=a/)foo(?=bar)", "a/foobar", "a/foo"),
+        ] {
+            let pattern = Pattern::compile(text).unwrap();
+            assert!(pattern.matches(yes), "{text}");
+            assert!(!pattern.matches(no), "{text}");
+        }
+        assert!(Pattern::compile("(?=broken").is_err());
     }
 
     #[test]
