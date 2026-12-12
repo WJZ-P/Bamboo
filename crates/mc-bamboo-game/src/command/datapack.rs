@@ -41,6 +41,21 @@ fn pack(
     let repository = &global.packs.repository;
     let name = || id.to_owned().into();
     let Some(pack) = repository.pack(id) else {
+        // 默认特性下内置实验包仍可按名查询，不能选中。
+        // Built-in experiments are known by name but unavailable with default flags.
+        if matches!(
+            id,
+            "minecart_improvements" | "redstone_experiments" | "trade_rebalance"
+        ) {
+            return Err(if enabling {
+                fail_with(
+                    "commands.datapack.enable.failed.no_flags",
+                    [name(), format!("minecraft:{id}").into()],
+                )
+            } else {
+                fail_with("commands.datapack.disable.failed", [name()])
+            });
+        }
         return Err(fail_with("commands.datapack.unknown", [name()]));
     };
     let enabled = global.packs.is_selected(id);

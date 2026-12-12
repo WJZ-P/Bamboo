@@ -43,12 +43,16 @@ pub(crate) const SUGGESTION: &str = "minecraft:ask_server";
 ///
 /// Official `ComponentUtils.formatList`: entries are separated by `", "`.
 pub(crate) fn format_list(entries: impl IntoIterator<Item = Component>) -> Component {
-    let mut list = Component::text("");
-    for (index, entry) in entries.into_iter().enumerate() {
-        if index > 0 {
-            list = list.extra(Component::text(", "));
-        }
-        list = list.extra(entry);
+    let mut entries = entries.into_iter().peekable();
+    let Some(first) = entries.next() else {
+        return Component::text("");
+    };
+    if entries.peek().is_none() {
+        return first;
+    }
+    let mut list = Component::text("").extra(first);
+    for entry in entries {
+        list = list.extra(Component::text(", ")).extra(entry);
     }
     list
 }

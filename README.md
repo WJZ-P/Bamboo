@@ -2081,9 +2081,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   逐节点一致（`tests/command_tree.rs`）；链上每层用 `CommandGraph` 的重定向上下文保存参数，执行来源按 `source::with_override`
   临时替换，`as` 分叉出的每个分支当场顺序执行，`store score` 在所有分支结束后写回。
   设计见 `docs/command-execution-context.md`；`execute-oracle` 用补全了实体 getter 的官方假世界
-  跑 563 条整命令（含 `as @e[type=cow]` 分叉，以及 `if items|slots`、`on`、`summon`、
+  跑 595 条整命令（含 `as @e[type=cow]` 分叉，以及 `if items|slots`、`on`、`summon`、
   `positioned over`、`location_check.structures` 和实体子谓词 `slots` 的新场景），逐条比较方块、计分板、是否跑到 `run` 和
-  翻译键/参数递归展开后的反馈；`--break-self-test` 和按类别的 `--break-group` 确认能抓到改坏。
+  翻译键/参数递归展开后的反馈。保存命令还核对刷新标志和成功或失败回执，数据包命令核对新包元数据和重载后的选中顺序。
+  `--break-self-test` 和按类别的 `--break-group` 确认能抓到改坏。
   `if/unless biome|dimension|loaded|predicate` 已接上：`biome` 按 `getLoadedBlockPos` 查位置再比
   单个群系或 `#标签`；`dimension` 比较命令来源与指定维度（认三个内置维度，未知名称报 `argument.dimension.invalid`）；
   `loaded` 要求区块已加载并且在实体 tick 档位；`predicate` 接受内联 SNBT 条件，按

@@ -740,7 +740,7 @@ impl PackState {
     /// 测试用：等后台加载交回结果。
     ///
     /// For tests: wait for the background load to hand its result back.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "oracle-samples"))]
     pub(crate) fn wait_for_reload(&mut self) {
         while self.pending.is_some() && !self.poll().is_break() {
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -1107,4 +1107,70 @@ pub(crate) fn escape_if_required(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// 命令对拍的每道题有独立的包目录。 / Each command case has a private pack directory.
+#[cfg(feature = "oracle-samples")]
+pub(crate) mod command_fixture {
+    use super::PackState;
+    use std::fmt::Write;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    pub(crate) fn install(packs: &mut PackState) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/agent-tmp");
+        fs::create_dir_all(&base).unwrap();
+        let folder = loop {
+            let dir = base.join(format!(
+                "execute-packs-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("{e}"),
+            }
+        };
+        let write_pack = |name: &str| {
+            fs::create_dir(folder.join(name)).unwrap();
+            fs::write(
+                folder.join(name).join("pack.mcmeta"),
+                r#"{"pack":{"description":"x","min_format":121,"max_format":121}}"#,
+            )
+            .unwrap();
+        };
+        packs.repository = mc_bamboo_datapack::Repository::new(Some(folder.clone()));
+        write_pack("active");
+        packs.committed_config = packs.repository.configure(&super::PackConfig::default()).0;
+        write_pack("extra");
+        packs.repository.reload();
+        folder
+    }
+
+    pub(crate) fn record(packs: &mut PackState, folder: PathBuf, out: &mut String) {
+        if packs.pending.is_some() {
+            let previous = packs.data.id;
+            packs.wait_for_reload();
+            assert_eq!(packs.data.id, previous + 1, "重载未安装");
+            write!(out, "reload:{};", packs.repository.selected().join(",")).unwrap();
+        }
+        let file = folder.join("new/pack.mcmeta");
+        if file.is_file() {
+            let meta: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            let mut fields: Vec<_> = meta["pack"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            fields.sort();
+            write!(out, "created:{{{}}};", fields.join(", ")).unwrap();
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
 }

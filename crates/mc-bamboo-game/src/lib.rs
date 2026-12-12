@@ -1257,6 +1257,8 @@ pub fn replay_execute_with_snapshot(
     }
 
     let mut global = global::Global::default();
+    let packs = (line.contains("datapack ") || line.ends_with("run reload"))
+        .then(|| datapack::command_fixture::install(&mut global.packs));
     let mut region = region::Region::new(2, 20, false);
     let id = inbound::PlayerId(1);
     let mut player = player::Player::new(
@@ -1383,6 +1385,9 @@ pub fn replay_execute_with_snapshot(
         command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
     }
     let mut requests = String::new();
+    if let Some(folder) = packs {
+        datapack::command_fixture::record(&mut global.packs, folder, &mut requests);
+    }
     for request in global.save_requests.drain(..) {
         if let save_session::SaveCommand::SaveAll { flush, source } = request {
             let before = chat::oracle_feedback::len();

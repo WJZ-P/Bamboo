@@ -675,6 +675,32 @@ public final class ExecuteOracle {
         "#owner execute store result score #total result run kick Observer",
         "#owner execute store result score #total result run kick @a[name=Observer] Maintenance",
         "#owner kick @a[name=Absent]",
+        "#owner execute store result score #total result run datapack list",
+        "#owner execute store result score #total result run datapack list enabled",
+        "#owner execute store result score #total result run datapack list available",
+        "#owner execute store result score #total result run datapack disable \"file/active\"",
+        "#owner execute store result score #total result run datapack disable \"file/extra\"",
+        "#owner execute store result score #total result run datapack disable missing",
+        "#owner execute store result score #total result run datapack enable minecart_improvements",
+        "#owner execute store result score #total result run datapack enable trade_rebalance",
+        "#owner execute store result score #total result run datapack enable redstone_experiments",
+        "#owner execute store result score #total result run datapack disable trade_rebalance",
+        "#owner execute store result score #total result run datapack enable vanilla",
+        "#owner execute store result score #total result run datapack enable missing",
+        "#owner execute store result score #total result run datapack enable \"file/extra\"",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" first",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" last",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" before vanilla",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" after vanilla",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" before missing",
+        "#owner execute store result score #total result run datapack create new \"Hello\"",
+        "#owner execute store result score #total result run datapack create active \"Already here\"",
+        "#owner execute store result score #total result run datapack create \"a/b\" \"Invalid\"",
+        "#owner execute store result score #total result run datapack create con.txt \"Reserved\"",
+        "#owner execute store result score #total result run reload",
+        "#owner execute store success score #total result run reload",
+        "#owner datapack create new \"Hello\" ;; datapack list available",
+        "#owner datapack create new \"Hello\" ;; reload",
         "#owner save-all",
         "#owner save-all flush",
         "#owner execute store result score #total result run save-all",
@@ -1291,6 +1317,7 @@ public final class ExecuteOracle {
         boolean owner = scenario.startsWith("#owner ");
         String line = owner ? scenario.substring("#owner ".length()) : scenario;
         official.server.requests = new StringBuilder();
+        boolean packs = line.contains("datapack ") || line.endsWith("run reload");
         official.server.failedSave = line.startsWith("#save_failure ");
         if (official.server.failedSave) line = line.substring("#save_failure ".length());
         // 每题一份新的游戏规则：`/gamerule` 的返回值题会改规则，不能漏到下一题。
@@ -1307,6 +1334,7 @@ public final class ExecuteOracle {
         Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
                 inventory || teleportsSelf(line) || line.startsWith("ride @s ") || line.startsWith("damage @s ")
                         || line.contains("[tag=") || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
+        if (packs) official.server.installPacks();
         if (line.contains("advancements=")) installAdvancements(official,scene);
         if (inventory || line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
@@ -1392,6 +1420,7 @@ public final class ExecuteOracle {
         if (DEBUG) {
             RAW_ERR.println("java feedback: " + scenario + " => " + feedback);
         }
+        if (packs) official.server.recordCreatedPack();
         int ran = feedback.stream().anyMatch(text -> text.contains("commands.setblock.success")) ? 1 : 0;
         var info = scene.board.getPlayerScoreInfo(ScoreHolder.forNameOnly("#total"),
                 scene.board.getObjective("result"));
@@ -2027,6 +2056,58 @@ public final class ExecuteOracle {
         // 假服务器只跑命令逻辑，不关闭进程、不写服务器配置。
         // Only run command logic in the fixture. Do not shut down or write properties.
         StringBuilder requests;
+        java.nio.file.Path packFolder;
+        PackRepository packs;
+
+        void installPacks() throws java.io.IOException {
+            packFolder = java.nio.file.Files.createTempDirectory(java.nio.file.Path.of("."), "execute-packs-");
+            packs = ServerPacksSource.createPackRepository(packFolder,
+                    new net.minecraft.world.level.validation.DirectoryValidator(p -> false));
+            // 先按世界启动流程选包，之后再放入新包。
+            // Configure the world first, then introduce one new pack.
+            writePack("active");
+            worldData.setDataConfiguration(MinecraftServer.configurePackRepository(
+                    packs, worldData.getDataConfiguration(), false, false));
+            writePack("extra");
+            packs.reload();
+        }
+
+        void writePack(String name) throws java.io.IOException {
+            var folder = java.nio.file.Files.createDirectory(packFolder.resolve(name));
+            java.nio.file.Files.writeString(folder.resolve("pack.mcmeta"),
+                    "{\"pack\":{\"description\":\"x\",\"min_format\":121,\"max_format\":121}}");
+        }
+
+        @Override
+        public PackRepository getPackRepository() { return packs; }
+
+        @Override
+        public java.nio.file.Path getWorldPath(net.minecraft.world.level.storage.LevelResource resource) {
+            if (resource == net.minecraft.world.level.storage.LevelResource.DATAPACK_DIR) return packFolder;
+            return super.getWorldPath(resource);
+        }
+
+        @Override
+        public java.util.concurrent.CompletableFuture<Void> reloadResources(java.util.Collection<String> ids) {
+            requests.append("reload:").append(String.join(",", ids)).append(';');
+            packs.setSelected(ids);
+            return java.util.concurrent.CompletableFuture.completedFuture(null);
+        }
+
+        void recordCreatedPack() throws java.io.IOException {
+            var file = packFolder.resolve("new/pack.mcmeta");
+            if (java.nio.file.Files.isRegularFile(file)) {
+                var meta = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(file)).getAsJsonObject();
+                var pack = meta.getAsJsonObject("pack");
+                requests.append("created:").append(new java.util.TreeMap<>(pack.asMap())).append(';');
+            }
+            if (DEBUG) RAW_ERR.println("java pack requests: " + requests);
+            try (var paths = java.nio.file.Files.walk(packFolder)) {
+                for (var entry : paths.sorted(java.util.Comparator.reverseOrder()).toList())
+                    java.nio.file.Files.delete(entry);
+            }
+        }
+
         boolean failedSave;
 
         @Override
