@@ -481,6 +481,8 @@ impl Kind {
                 ItemPickupCooldownTicks => ITEM_PICKUP_COOLDOWN,
                 LikedNoteblockCooldownTicks => NOTEBLOCK_COOLDOWN,
                 TransportItemsCooldownTicks => TRANSPORT_COOLDOWN,
+                AttackTargetCooldown => &[(AttackTargetCooldown, ValuePresent)],
+                ChargeCooldownTicks => &[(ChargeCooldownTicks, ValuePresent)],
                 _ => RAM_COOLDOWN,
             },
             Self::LookAtPlayerSometimes { .. }

@@ -417,14 +417,8 @@ fn try_to_tame_for(me: &mut Entity, mob: &mut Mob, uid: Option<i32>, player_uuid
     } else {
         mob.events.push(MobEvent::EntityEvent { event: 6 });
     }
-    mob.events.push(MobEvent::Sound {
-        sound: voice(mob.mob_type, mob.is_baby(), me.in_water, Voice::Eat),
-        volume: 1.0,
-        pitch: 1.0,
-        position: me.position,
-        hostile: false,
-        seed: None,
-    });
+    let sound = voice(mob.mob_type, mob.is_baby(), me.in_water, Voice::Eat);
+    living::make_sound(me, mob, sound);
 }
 
 /// `AbstractNautilus.mobInteract`：幼年交给 `Animal`，潜行开物品栏，拿食物

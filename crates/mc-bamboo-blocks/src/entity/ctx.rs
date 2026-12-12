@@ -4239,17 +4239,25 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::SchoolFollow { leader, follower } => {
-            world.with_entity_mut(follower, &mut |entity| {
-                entity.with_mob(|_, mob| mob.fish.leader = Some(leader));
-            });
-            world.with_entity_mut(leader, &mut |entity| {
-                entity.with_mob(|_, mob| mob.fish.school_size += 1);
-            });
+            // 当前这条鱼不在实体表中，已由群游目标直接更新。
+            // The ticking fish is outside the store and has been updated by the goal.
+            if follower != me.id {
+                world.with_entity_mut(follower, &mut |entity| {
+                    entity.with_mob(|_, mob| mob.fish.leader = Some(leader));
+                });
+            }
+            if leader != me.id {
+                world.with_entity_mut(leader, &mut |entity| {
+                    entity.with_mob(|_, mob| mob.fish.school_size += 1);
+                });
+            }
         }
         Command::SchoolLeave { leader, follower } => {
-            world.with_entity_mut(follower, &mut |entity| {
-                entity.with_mob(|_, mob| mob.fish.leader = None);
-            });
+            if follower != me.id {
+                world.with_entity_mut(follower, &mut |entity| {
+                    entity.with_mob(|_, mob| mob.fish.leader = None);
+                });
+            }
             world.with_entity_mut(leader, &mut |entity| {
                 entity.with_mob(|_, mob| mob.fish.school_size -= 1);
             });

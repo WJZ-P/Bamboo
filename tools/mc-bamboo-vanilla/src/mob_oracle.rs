@@ -3920,6 +3920,12 @@ impl Report {
                     27 => mc_bamboo_blocks::entity::mob::MobType::Squid,
                     // 28 鹦鹉螺：繁殖场景。 / 28 nautilus: the breeding scene.
                     28 => mc_bamboo_blocks::entity::mob::MobType::Nautilus,
+                    140 => mc_bamboo_blocks::entity::mob::MobType::Cod,
+                    141 => mc_bamboo_blocks::entity::mob::MobType::Salmon,
+                    142 => mc_bamboo_blocks::entity::mob::MobType::TropicalFish,
+                    143 => mc_bamboo_blocks::entity::mob::MobType::Pufferfish,
+                    144 => mc_bamboo_blocks::entity::mob::MobType::Dolphin,
+                    145 => mc_bamboo_blocks::entity::mob::MobType::ZombieNautilus,
                     29 => mc_bamboo_blocks::entity::mob::MobType::Bee,
                     25 => mc_bamboo_blocks::entity::mob::MobType::SkeletonHorse,
                     15 => mc_bamboo_blocks::entity::mob::MobType::Panda,
@@ -3978,6 +3984,17 @@ impl Report {
                 let id = world.spawn_entity(mob);
                 world.with_entity_mut(id, &mut |entity| {
                     entity.random = JavaRandom::new(cow.seed);
+                    if cow.kind == 141 || cow.kind == 142 {
+                        entity.with_mob(|me, mob| {
+                            let i = index as i32;
+                            mob.fish.variant = if cow.kind == 141 {
+                                i
+                            } else {
+                                (i << 8) | (i << 16) | ((14 - i) << 24)
+                            };
+                            mc_bamboo_blocks::entity::mob::fish::refresh_dimensions(me, mob);
+                        });
+                    }
                     entity.y_rot = yaw;
                     entity.old_position = position;
                     if case.on_ground {
@@ -8569,7 +8586,14 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             mob.camel.last_pose_change_tick,
         ),
         // 鹦鹉螺：驯服。 / Nautiluses: tamed.
-        MobType::Nautilus => format!(
+        MobType::Cod | MobType::Salmon | MobType::TropicalFish => format!(
+            "school:{}|{}|{}",
+            mob.fish.variant,
+            mob.fish.school_size,
+            mob.fish.leader.unwrap_or(-1)
+        ),
+        MobType::Pufferfish => format!("puff:{}", mob.fish.puff_state),
+        MobType::Nautilus | MobType::ZombieNautilus => format!(
             "nautilus:{}|{}",
             u8::from(mob.tame.is_tame()),
             mob.tame.owner.as_ref().map(uuid_text).unwrap_or_default()
@@ -8642,7 +8666,9 @@ fn farm_sound(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
         MobType::Pig => mob.pig_sound_variant.name().to_owned(),
         MobType::Chicken => mob.chicken_sound_variant.name().to_owned(),
         MobType::Cat => mob.cat.sound_variant_name().to_owned(),
-        MobType::Parrot | MobType::Strider | MobType::Nautilus => String::new(),
+        MobType::Parrot | MobType::Strider | MobType::Nautilus | MobType::ZombieNautilus => {
+            String::new()
+        }
         MobType::Sheep
         | MobType::Mooshroom
         | MobType::PolarBear

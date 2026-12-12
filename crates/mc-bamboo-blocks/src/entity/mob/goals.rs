@@ -1862,6 +1862,7 @@ fn subclass_name(kind: super::MobType, name: &'static str) -> &'static str {
     match (kind, name) {
         // `AbstractFish.FishSwimGoal`。
         (Tadpole, "RandomSwimmingGoal") => "FishSwimGoal",
+        (kind, "RandomSwimmingGoal") if super::fish::is_fish(kind) => "FishSwimGoal",
         (Turtle, "PanicGoal") => "TurtlePanicGoal",
         (Turtle, "BreedGoal") => "TurtleBreedGoal",
         (Turtle, "RandomStrollGoal") => "TurtleRandomStrollGoal",
@@ -2523,6 +2524,9 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::Swim {
             interval, wanted, ..
         } => {
+            if super::fish::is_schooling(mob.mob_type) && super::fish::is_follower(mob, ctx) {
+                return false;
+            }
             if mob.no_action_time >= 100 {
                 return false;
             }

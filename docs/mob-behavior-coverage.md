@@ -62,20 +62,20 @@
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `allay` | `allay_look_cow` | `allay_duplicate` | — | — | `allay_note_block` | 缺 | — | `allay_give_player` | — | `allay_dance` |
-| `axolotl` | `axolotl_ai_swim_` | 单 `axolotl_breed` | — | — | — | `axolotl_ai_play_dead` | — | 缺 | `axolotl_ai_hunt_squid` | `axolotl_ai_land` |
+| `axolotl` | `axolotl_ai_swim_` | `activity_pool_axolotl_breed` | — | — | — | `axolotl_ai_play_dead` | — | `activity_pool_axolotl_tempt` | `axolotl_ai_hunt_squid` | `axolotl_ai_land` |
 | `bat` | `bat_open` | — | — | — | — | `bat_hurt` | `bat_wake` | — | — | `bat_low` |
-| `cod` | `cod_swim` | — | — | — | — | `cod_avoid_player` | — | 缺 | — | `cod_beached` |
-| `dolphin` | `dolphin_grace_swimming` | — | — | — | `dolphin_treasure_swim` | 缺 | — | `dolphin_grace_swimming` | 缺 | `dolphin_land` |
+| `cod` | `cod_swim` | — | — | — | — | `cod_avoid_player` | — | `activity_pool_cod_school` | — | `cod_beached` |
+| `dolphin` | `dolphin_grace_swimming` | — | — | — | `dolphin_treasure_swim` | `activity_pool_dolphin_retaliate` | — | `dolphin_grace_swimming` | `activity_pool_dolphin_retaliate` | `dolphin_land` |
 | `frog` | `frog_wander_` | `frog_breed` | — | — | — | `frog_hurt` | — | 缺 | `frog_tongue_close` | `frog_long_jump` |
 | `glow_squid` | `glow_squid_swim` | — | — | — | — | `glow_squid_hurt` | — | — | — | `glow_squid_hurt` |
 | `happy_ghast` | `happy_ghast_ai_adult` | — | — | `happy_ghast_ai_ride` | — | 缺 | — | `happy_ghast_ai_tempt` | — | `happy_ghast_ai_grow` |
-| `nautilus` | `nautilus_swim` | `nautilus_breed` | `nautilus_tame` | `nautilus_saddle` | — | 缺 | — | 缺 | 缺 | 单 `nautilus_brain` |
-| `pufferfish` | `pufferfish_puff` | — | — | — | — | 缺 | — | — | `pufferfish_puff` | `pufferfish_puff` |
-| `salmon` | `salmon_swim` | — | — | — | — | 缺 | — | 缺 | — | 缺 |
+| `nautilus` | `nautilus_swim` | `nautilus_breed` | `activity_pool_nautilus_tame` | `nautilus_saddle` | — | `activity_pool_nautilus_hurt` | — | `activity_pool_nautilus_tempt` | `activity_pool_nautilus_charge` | `activity_pool_nautilus_charge` |
+| `pufferfish` | `pufferfish_puff` | — | — | — | — | `activity_pool_pufferfish_panic` | — | — | `pufferfish_puff` | `pufferfish_puff` |
+| `salmon` | `salmon_swim` | — | — | — | — | `activity_pool_salmon_panic` | — | `activity_pool_salmon_school` | — | `activity_pool_salmon_school` |
 | `squid` | `squid_swim` | — | — | — | — | `squid_hurt` | — | — | — | `squid_beached` |
 | `tadpole` | `tadpole_swim_` | — | — | — | — | `tadpole_hurt` | — | `tadpole_tempt` | — | `tadpole_grow_up` |
-| `tropical_fish` | `tropical_fish_swim` | — | — | — | — | 缺 | — | 缺 | — | 缺 |
-| `zombie_nautilus` | 缺 | — | 缺 | `nautilus_jockey` | — | 缺 | — | 缺 | 缺 | 缺 |
+| `tropical_fish` | `tropical_fish_swim` | — | — | — | — | `activity_pool_tropical_fish_panic` | — | `activity_pool_tropical_fish_school` | — | `activity_pool_tropical_fish_school` |
+| `zombie_nautilus` | `activity_pool_zombie_nautilus_tempt` | — | `activity_pool_zombie_nautilus_tame` | `nautilus_jockey` | — | `activity_pool_zombie_nautilus_hurt` | — | `activity_pool_zombie_nautilus_tempt` | `activity_pool_zombie_nautilus_charge` | `activity_pool_zombie_nautilus_charge` |
 
 ## 村庄、袭击和其他主世界生物
 
@@ -149,3 +149,5 @@
 | 骆驼 | `activity_wild_camel_breed`、`activity_wild_camel_injured`、`activity_wild_camel_ridden` | 比较幼崽和亲本。受伤后未回满血或载有乘客时，进食发情也不能配对 |
 | 尸壳骆驼 | `activity_wild_hurt_camel_`、`activity_wild_husk_tempt` | 两种骆驼各比空背和载客时的惊逃、朝向和坐姿。尸壳骆驼受兔脚引诱，攻击由骑手发动 |
 | 袭击骑手 | `activity_raid_pillager_ride`、`activity_raid_vindicator_ride`、`evoker_raid_ride` | 按袭击波次的三种搭配，让劫掠兽载着骑手追逐玩家。比较座位、双方朝向和施法时的路径 |
+| 群游鱼 | `activity_pool_cod_school`、`activity_pool_salmon_school`、`activity_pool_tropical_fish_school` | 三条同种鱼自行结群。逐刻核对首领、群体大小、路径、三种鲑鱼尺寸和热带鱼的花纹颜色 |
+| 鹦鹉螺 | `activity_pool_nautilus_`、`activity_pool_zombie_nautilus_` | 用鳕鱼引诱，用河豚驯服，受伤后对水中攻击者冲撞并进入冷却 |

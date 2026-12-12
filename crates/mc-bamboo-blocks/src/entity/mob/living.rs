@@ -326,6 +326,9 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
         mob.goals.set_control_flag(Flag::Jump, free);
         mob.goals.set_control_flag(Flag::Look, free);
     }
+    if super::fish::is_schooling(mob.mob_type) {
+        super::fish::tick_school(me, mob, ctx);
+    }
     // `AbstractCubeMob.tick`：`super.tick()` 之后的落地判断。硫磺方块怪的
     // `getParticleType()` 是固定的 `sulfur_cube_goo`，这里用同一套取数顺序，
     // 声音换成它自己的 squish / bounce。
@@ -1943,7 +1946,7 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // `Monster.aiStep` 先于 `LivingEntity.aiStep`：亮处每刻多涨 2 点 noActionTime。
     // `Entity.getLightLevelDependentMagicValue` 取眼睛所在格，
     // `LevelReader.getMaxLocalRawBrightness(pos)` 带上 `getSkyDarken()`。
-    if mob.mob_type.is_monster() {
+    if mob.mob_type.is_monster_class() {
         let view = ctx.blocks();
         let eye = BlockPos::containing(Vec3::new(me.position.x, eye_y(me, mob), me.position.z));
         let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;

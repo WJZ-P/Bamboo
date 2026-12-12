@@ -2513,7 +2513,20 @@ public final class MobOracle {
             return "axolotl:" + axolotl.getVariant().getId() + "|" + (axolotl.isPlayingDead() ? 1 : 0)
                     + "|" + (axolotl.fromBucket() ? 1 : 0);
         }
-        if (mob instanceof net.minecraft.world.entity.animal.nautilus.Nautilus nautilus) {
+        if (mob instanceof net.minecraft.world.entity.animal.fish.AbstractSchoolingFish school) {
+            Class<?> base = net.minecraft.world.entity.animal.fish.AbstractSchoolingFish.class;
+            Entity leader = (Entity) get(base, school, "leader");
+            int variant = school instanceof net.minecraft.world.entity.animal.fish.Salmon salmon
+                    ? salmon.getVariant().ordinal()
+                    : school instanceof net.minecraft.world.entity.animal.fish.TropicalFish tropical
+                            ? tropicalVariant(tropical) : 0;
+            return "school:" + variant + "|" + getInt(base, school, "schoolSize") + "|"
+                    + (leader == null ? -1 : leader.getId());
+        }
+        if (mob instanceof net.minecraft.world.entity.animal.fish.Pufferfish puffer) {
+            return "puff:" + puffer.getPuffState();
+        }
+        if (mob instanceof net.minecraft.world.entity.animal.nautilus.AbstractNautilus nautilus) {
             var owner = nautilus.getOwnerReference();
             return "nautilus:" + (nautilus.isTame() ? 1 : 0) + "|" + (owner == null ? "" : owner.getUUID());
         }
@@ -2556,7 +2569,7 @@ public final class MobOracle {
         }
         if (mob instanceof net.minecraft.world.entity.animal.parrot.Parrot) return "";
         if (mob instanceof net.minecraft.world.entity.monster.Strider) return "";
-        if (mob instanceof net.minecraft.world.entity.animal.nautilus.Nautilus) return "";
+        if (mob instanceof net.minecraft.world.entity.animal.nautilus.AbstractNautilus) return "";
         return "minecraft:classic";
     }
 
@@ -8584,6 +8597,14 @@ public final class MobOracle {
             return s;
         }
 
+        private static Scene pool(List<Scene> scenes, String name, int kind, int ticks,
+                java.util.function.Predicate<Mob> witness) {
+            Scene s = activity(scenes, "pool_" + name, kind, 0, 53L, ticks, witness);
+            s.sensorDelay = 1;
+            s.fill(-10, 64, -10, 10, 69, 10, WATER);
+            return s;
+        }
+
         private static boolean running(Mob mob, Class<?> goal) {
             return mob.getGoalSelector().getAvailableGoals().stream()
                     .anyMatch(g -> g.isRunning() && goal.isInstance(g.getGoal()));
@@ -8591,6 +8612,58 @@ public final class MobOracle {
 
         private static void activityScenes(List<Scene> scenes) {
             record Species(String name, int kind) {}
+            for (Species fish : List.of(new Species("cod", 140), new Species("salmon", 141),
+                    new Species("tropical_fish", 142), new Species("pufferfish", 143))) {
+                if (fish.kind != 143) {
+                    Scene school = pool(scenes, fish.name + "_school", fish.kind, 540,
+                            m -> ((net.minecraft.world.entity.animal.fish.AbstractSchoolingFish) m).isFollower()
+                                    || ((net.minecraft.world.entity.animal.fish.AbstractSchoolingFish) m).hasFollowers());
+                    school.mob(fish.kind, 3.5, 65.0, 0.5, 0.0F, 59L, 0);
+                    school.mob(fish.kind, -2.5, 65.0, 1.5, 0.0F, 67L, 0);
+                    school.player(22.5, 64.0, 0.5, Items.AIR);
+                }
+                Scene panic = pool(scenes, fish.name + "_panic", fish.kind, 100,
+                        m -> m.getHealth() < m.getMaxHealth()
+                                && running(m, net.minecraft.world.entity.ai.goal.PanicGoal.class));
+                panic.player(10.5, 64.0, 0.5, Items.AIR);
+                panic.hurts.add(new double[] {5, 0, 1.0, 0});
+            }
+            Scene dolphin = pool(scenes, "dolphin_retaliate", 144, 100,
+                    m -> m.getLastHurtByMob() != null && m.getLastHurtMob() == m.getLastHurtByMob());
+            dolphin.realPlayers = true;
+            dolphin.fill(-1, 64, -2, -1, 68, 2, STONE);
+            dolphin.player(1.5, 64.0, 0.5, Items.AIR);
+            dolphin.hurts.add(new double[] {5, 0, 2.0, 0});
+            Scene axolotls = pool(scenes, "axolotl_breed", 26, 300,
+                    m -> m.getBrain().hasMemoryValue(MemoryModuleType.BREED_TARGET)).drops();
+            axolotls.expectedBaby = EntityTypes.AXOLOTL;
+            axolotls.mob(26, -2.5, 65.0, 1.5, 0.0F, 59L, 0);
+            axolotls.player(-0.5, 64.0, 4.5, Items.TROPICAL_FISH_BUCKET);
+            int bucket = BuiltInRegistries.ITEM.getId(Items.TROPICAL_FISH_BUCKET);
+            axolotls.interact(20, 0, 0, bucket, 0);
+            axolotls.interact(22, 1, 0, bucket, 0);
+            for (Species animal : List.of(new Species("axolotl", 26), new Species("nautilus", 28),
+                    new Species("zombie_nautilus", 145))) {
+                Scene follow = pool(scenes, animal.name + "_tempt", animal.kind, 180,
+                        m -> m.getBrain().hasMemoryValue(MemoryModuleType.TEMPTING_PLAYER) && m.getX() > 2.5);
+                follow.player(6.5, 64.0, 0.5, animal.kind == 26 ? Items.TROPICAL_FISH_BUCKET : Items.COD);
+                if (animal.kind == 26) continue;
+                Scene anger = pool(scenes, animal.name + "_hurt", animal.kind, 120,
+                        m -> m.getHealth() < m.getMaxHealth() && m.getBrain().hasMemoryValue(MemoryModuleType.ANGRY_AT));
+                anger.player(5.5, 64.0, 0.5, Items.AIR);
+                anger.hurts.add(new double[] {5, 0, 2.0, 0});
+                Scene charge = pool(scenes, animal.name + "_charge", animal.kind, 220,
+                        m -> m.getBrain().hasMemoryValue(MemoryModuleType.CHARGE_COOLDOWN_TICKS));
+                charge.realPlayers = true;
+                charge.player(5.5, 65.0, 0.5, Items.AIR);
+                charge.hurts.add(new double[] {5, 0, 2.0, 0});
+                Scene tame = pool(scenes, animal.name + "_tame", animal.kind, 120,
+                        m -> ((net.minecraft.world.entity.animal.nautilus.AbstractNautilus) m).isTame());
+                tame.player(1.5, 64.0, 0.5, Items.PUFFERFISH);
+                for (int tick = 3; tick < 40; tick += 4) {
+                    tame.interact(tick, 0, 0, BuiltInRegistries.ITEM.getId(Items.PUFFERFISH), 0);
+                }
+            }
             for (Species raider : List.of(new Species("pillager", 53), new Species("vindicator", 54),
                     new Species("evoker", 63), new Species("ravager", 55))) {
                 String prefix = raider.kind == 63 ? "evoker_raid" : "activity_raid_" + raider.name;
@@ -40379,7 +40452,8 @@ public final class MobOracle {
             // anger at the player.
             player.setId(FIRST_ID + 1024 + i);
             player.setPos(at[0], at[1], at[2]);
-            if (scene.name.startsWith("drowned_water")) {
+            if (scene.name.startsWith("drowned_water") || (scene.name.startsWith("activity_pool_")
+                    && level.getFluidState(player.blockPosition()).is(net.minecraft.tags.FluidTags.WATER))) {
                 // 玩家在这个夹具里不 tick，`wasTouchingWater` 不会被流体检测更新；
                 // 溺尸的 `okTarget` / `wantsToSwim` 读它，所以水中的场景手动置上。
                 // Players do not tick here, so the fluid scan never sets
@@ -40580,6 +40654,12 @@ public final class MobOracle {
                 case 27 -> EntityTypes.SQUID.create(level, EntitySpawnReason.COMMAND);
                 case 29 -> EntityTypes.BEE.create(level, EntitySpawnReason.COMMAND);
                 case 28 -> EntityTypes.NAUTILUS.create(level, EntitySpawnReason.COMMAND);
+                case 140 -> EntityTypes.COD.create(level, EntitySpawnReason.COMMAND);
+                case 141 -> EntityTypes.SALMON.create(level, EntitySpawnReason.COMMAND);
+                case 142 -> EntityTypes.TROPICAL_FISH.create(level, EntitySpawnReason.COMMAND);
+                case 143 -> EntityTypes.PUFFERFISH.create(level, EntitySpawnReason.COMMAND);
+                case 144 -> EntityTypes.DOLPHIN.create(level, EntitySpawnReason.COMMAND);
+                case 145 -> EntityTypes.ZOMBIE_NAUTILUS.create(level, EntitySpawnReason.COMMAND);
                 // 25 骷髅马（陷阱马追击场景的载具）；`isTrap` 默认 false，不召额外骑手。
                 // 25 skeleton horse (the trap-horse chase vehicle); isTrap defaults to
                 // false, so no extra riders are summoned.
@@ -40652,6 +40732,19 @@ public final class MobOracle {
             // 大脑的洗牌随机源官方不带种子，两边按同一个公式从场景种子重设。
             // Vanilla shuffle randoms are unseeded; both sides reseed them from the scene seed.
             BrainOracle.reseedShuffles(mob, randomSeed(mob));
+            if (mob instanceof net.minecraft.world.entity.animal.fish.AbstractSchoolingFish) {
+                pinFlockCountdown(mob, 100);
+                if (mob instanceof net.minecraft.world.entity.animal.fish.Salmon salmon) {
+                    var variants = net.minecraft.world.entity.animal.fish.Salmon.Variant.values();
+                    var set = salmon.getClass().getDeclaredMethod("setVariant", variants[0].getClass());
+                    set.setAccessible(true);
+                    set.invoke(salmon, variants[i]);
+                } else if (mob instanceof net.minecraft.world.entity.animal.fish.TropicalFish tropical) {
+                    var set = tropical.getClass().getDeclaredMethod("setPackedVariant", int.class);
+                    set.setAccessible(true);
+                    set.invoke(tropical, (i << 8) | (i << 16) | ((14 - i) << 24));
+                }
+            }
             if (scene.sensorDelay >= 0 && !mob.getBrain().isBrainDead()) {
                 BrainOracle.fixSensorDelays(mob, scene.sensorDelay);
             }
