@@ -804,6 +804,10 @@ pub enum EventData<'a> {
     TradeSelect(abi::TradeSelect),
     /// 玩家与商人成交 / Player trade.
     PlayerTrade(abi::PlayerTrade),
+    /// 选择切石配方 / Select a stonecutting recipe.
+    StonecutterSelect(abi::StonecutterSelect),
+    /// 选择织布图案 / Select a loom pattern.
+    LoomSelect(abi::LoomSelect),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1286,6 +1290,14 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_TRADE => {
             let e = record!(abi::PlayerTrade);
             (e.player, EventData::PlayerTrade(e))
+        }
+        abi::STONECUTTER_SELECT => {
+            let e = record!(abi::StonecutterSelect);
+            (e.player, EventData::StonecutterSelect(e))
+        }
+        abi::LOOM_SELECT => {
+            let e = record!(abi::LoomSelect);
+            (e.player, EventData::LoomSelect(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

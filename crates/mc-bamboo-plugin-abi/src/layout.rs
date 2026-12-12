@@ -214,3 +214,5 @@ record_layout!(PlayerAnimation; header: EventHeader, player: Handle, item: i32, 
 record_layout!(EnchantItem; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, item: i32, button: i32, required_level: i32, enchantments: i32);
 record_layout!(TradeSelect; header: EventHeader, player: Handle, merchant: Handle, index: i32, item: i32, count: i32);
 record_layout!(PlayerTrade; header: EventHeader, player: Handle, merchant: Handle, index: i32, item: i32, count: i32, cost_a: i32, count_a: i32, cost_b: i32, count_b: i32, uses: i32);
+record_layout!(StonecutterSelect; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, index: i32, item: i32, recipe: Str);
+record_layout!(LoomSelect; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, index: i32, pattern: i32, banner: i32, dye: i32);

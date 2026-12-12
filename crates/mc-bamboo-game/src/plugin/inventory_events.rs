@@ -32,6 +32,66 @@ pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
 }
 #[cold]
 #[inline(never)]
+pub(crate) fn stonecutter_select(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    index: i32,
+    item: i32,
+    recipe: &str,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::StonecutterSelect {
+            header: header::<abi::StonecutterSelect>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            index,
+            item,
+            recipe: abi::Str::borrowed(recipe),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn loom_select(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    index: i32,
+    pattern: i32,
+    banner: i32,
+    dye: i32,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::LoomSelect {
+            header: header::<abi::LoomSelect>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            index,
+            pattern,
+            banner,
+            dye,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn rejects_trades(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,

@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖、能否放置、上床、物品掉耐久和经验修补事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励、收获、剪毛和钓鱼事件用），另有实体事件 109–114，见[实体事件和岛线程](#实体事件和岛线程)。新增方块事件 51–99 和走同一条边界的玩家、实体事件 100–104、107、108，见[世界发起的方块事件](#世界发起的方块事件)；还有玩家切换事件 105、交换主副手 106、经验修补 115、创造模式物品栏 116、挥空 117、附魔 118 和商人交易 119–120，见[玩家状态事件](#玩家状态事件)和[事件与命令](#事件与命令)的物品栏事件表。
+1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖、能否放置、上床、物品掉耐久和经验修补事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励、收获、剪毛和钓鱼事件用），另有实体事件 109–114，见[实体事件和岛线程](#实体事件和岛线程)。新增方块事件 51–99 和走同一条边界的玩家、实体事件 100–104、107、108，见[世界发起的方块事件](#世界发起的方块事件)；还有玩家切换事件 105、交换主副手 106、经验修补 115、创造模式物品栏 116、挥空 117、附魔 118、商人交易 119–120 和工作站选项 121–122，见[玩家状态事件](#玩家状态事件)和[事件与命令](#事件与命令)的物品栏事件表。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -84,6 +84,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 38 · `HeldSlotChange` | 直接切槽或选取方块、实体物品时报告旧、新快捷格（0–8）。取消后回传原手持格，保留背包和正在进行的使用动作。 |
 | 39 · `ItemConsume` | 吃喝即将结算时报告手、物品 ID 和使用前数量。零时长物品在入站期间触发，定时使用在玩家岛刻结束倒计时后触发。取消后同步背包，保留食物值、效果和原物品。 |
 | 40 · `InventoryDrag` | 合法 quickcraft 结束时分发一次，提供菜单、分配方式、光标物品和数量。SDK 第二个参数按选格顺序存放去重的槽号，每两字节为一个小端 u16。取消会结束拖拽并重新同步菜单。 |
+| 121 · `StonecutterSelect` | 玩家岛有效切石选项改变时，更新预览前报告维度、坐标、从零开始的序号、输入物品和配方键（仅回调期有效）。取消后重发原选项和物品栏。 |
+| 122 · `LoomSelect` | 玩家岛有效织布选项（含重复选择）生成预览前报告维度、坐标、从零开始的序号、图案编号、旗帜和染料。取消后重发原选项和物品栏。自动选中的唯一图案不触发。 |
 | 41 · `CraftResult` | 在玩家 2×2、工作台、切石机、锻造台、织布机、砂轮、铁砧和制图台取出产物时报告菜单编号、菜单类型、槽号、物品和数量。一次 shift 点击可取多份，拒绝任一份都保留点击前的材料、光标、产物和经验，并回传纠正包。 |
 
 上述回调都跟随玩家所属的岛。常规混合入站由岛线程处理，制图或合成需要权威地图数据时由主控借岛处理，强制关闭跟随负责迁移、重生或离线的线程。拾取由玩家岛的刻线程处理。铁砧和附魔的经验被拒时，整个操作保留原物品、等级和菜单状态。
@@ -250,7 +252,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 91–104 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity`、`PlayerFish`、`PlayerBedEnter`、`PlayerBedLeave`、`ExplosionPrime`、`EntityPortal` |
 | 105–114 | `PlayerToggle`、`PlayerSwapHands`、`PlayerItemDamage`、`PlayerItemBreak`、`EntityPickupItem`、`EntityTeleport`、`EntityCombust`、`ItemDespawn`、`ItemMerge`、`EntityResurrect` |
 | 115–118 | `PlayerItemMend`、`InventoryCreative`、`PlayerAnimation`、`EnchantItem` |
-| 119–120 | `TradeSelect`、`PlayerTrade` |
+| 119–122 | `TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`；其余方块事件都可取消。
 
@@ -414,7 +416,9 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PrepareItemCraftEvent`、`PrepareAnvilEvent`、`PrepareSmithingEvent`、`PrepareGrindstoneEvent`、`PrepareResultEvent`、`PrepareItemEnchantEvent` | 还没有：预览在每次改格子时重算，要接得在菜单刷新点加位测试，按常用程度往后排 |
 | `TradeSelectEvent` | 119 `TradeSelect` |
 | `PlayerTradeEvent` | 120 `PlayerTrade` |
-| `PlayerStonecutterRecipeSelectEvent`、`PlayerLoomPatternSelectEvent`、`BrewingStartEvent`、`HopperInventorySearchEvent` | 还没有 |
+| `PlayerStonecutterRecipeSelectEvent` | 121 `StonecutterSelect` |
+| `PlayerLoomPatternSelectEvent` | 122 `LoomSelect` |
+| `BrewingStartEvent`、`HopperInventorySearchEvent` | 还没有 |
 
 #### 邻格更新和红石电流为什么不做
 
@@ -468,7 +472,7 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 世界方块事件 51–99 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |

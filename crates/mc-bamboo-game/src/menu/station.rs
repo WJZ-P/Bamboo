@@ -2215,6 +2215,46 @@ impl Station {
     /// Selects a result. The stonecutter rejects the current index and still returns true when the
     /// index is out of range. The loom returns false out of range, and clicking the same index
     /// again still succeeds.
+    #[cold]
+    #[inline(never)]
+    fn rejects_selection(&self, region: &mut Region, id: PlayerId, button: i32) -> bool {
+        use mc_bamboo_plugin::abi;
+        let Ok(index) = usize::try_from(button) else {
+            return false;
+        };
+        match self.kind {
+            Kind::Stonecutter
+                if region.hook_mask & (1 << abi::STONECUTTER_SELECT) != 0
+                    && self.data.first() != Some(&button) =>
+            {
+                self.stone_recipes.get(index).is_some_and(|recipe| {
+                    crate::plugin::stonecutter_select(
+                        region,
+                        id,
+                        self.pos,
+                        button,
+                        self.slots[0].item,
+                        recipe.get().id,
+                    )
+                })
+            }
+            Kind::Loom if region.hook_mask & (1 << abi::LOOM_SELECT) != 0 => {
+                self.patterns.get(index).is_some_and(|&pattern| {
+                    crate::plugin::loom_select(
+                        region,
+                        id,
+                        self.pos,
+                        button,
+                        pattern,
+                        self.slots[0].item,
+                        self.slots[1].item,
+                    )
+                })
+            }
+            _ => false,
+        }
+    }
+
     fn click_button(&mut self, button: i32) -> bool {
         if self.kind == Kind::Loom {
             return self.click_loom(button);
@@ -4265,6 +4305,13 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
                 station.broadcast();
             }
             roll_world_effects(region, id, station);
+        } else if region.hook_mask
+            & ((1 << mc_bamboo_plugin::abi::STONECUTTER_SELECT)
+                | (1 << mc_bamboo_plugin::abi::LOOM_SELECT))
+            != 0
+            && station.rejects_selection(region, id, button)
+        {
+            station.send_all();
         } else if station.click_button(button) {
             station.broadcast();
         }

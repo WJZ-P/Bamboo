@@ -1582,6 +1582,27 @@ typedef struct BambooPlayerTrade {
     int32_t count_b;
     int32_t uses;
 } BambooPlayerTrade;
+#define BAMBOO_STONECUTTER_SELECT ((uint16_t)121)
+typedef struct BambooStonecutterSelect {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t index;
+    int32_t item;
+    BambooStr recipe;
+} BambooStonecutterSelect;
+#define BAMBOO_LOOM_SELECT ((uint16_t)122)
+typedef struct BambooLoomSelect {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t index;
+    int32_t pattern;
+    int32_t banner;
+    int32_t dye;
+} BambooLoomSelect;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

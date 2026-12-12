@@ -2989,6 +2989,46 @@ macro_rules! records {
                 /// 成交前已使用次数 / Uses before this trade.
                 uses: i32,
             });
+        number!(/// 选择切石配方 / Select a stonecutting recipe.
+            STONECUTTER_SELECT: u16 = 121);
+        record!(/// 可取消，配方键只在回调内有效 / Cancellable with a callback-scoped recipe key.
+            StonecutterSelect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 从零开始的选项 / Zero-based option.
+                index: i32,
+                /// 输入物品 / Input item.
+                item: i32,
+                /// 配方键 / Recipe key.
+                recipe: Str,
+            });
+        number!(/// 选择织布图案 / Select a loom pattern.
+            LOOM_SELECT: u16 = 122);
+        record!(/// 可在生成预览前取消 / Cancellable before updating the preview.
+            LoomSelect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 从零开始的选项 / Zero-based option.
+                index: i32,
+                /// 图案注册表编号 / Pattern registry id.
+                pattern: i32,
+                /// 旗帜 / Banner.
+                banner: i32,
+                /// 染料 / Dye.
+                dye: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };
