@@ -80,6 +80,7 @@ impl ContainerLoot {
 ///
 /// The fields block logic passes through `Level::unpack_loot_table`.
 pub(crate) struct Unpack<'a> {
+    pub players: &'a std::collections::BTreeMap<PlayerId, crate::player::Player>,
     pub chunks: &'a ChunkStore,
     pub explorer: Option<&'a crate::exploration_map::ResolveMap<'a>>,
     pub player: Option<EntityView>,
@@ -97,6 +98,7 @@ pub(crate) struct Unpack<'a> {
 /// The fields block logic passes through `Level::unpack_entity_container_loot_table`.
 pub(crate) struct EntityContainerUnpack<'a> {
     pub entities: &'a mut Entities,
+    pub players: &'a std::collections::BTreeMap<PlayerId, crate::player::Player>,
     pub chunks: &'a ChunkStore,
     pub sequences: &'a RandomSequences,
     pub random: &'a LevelRandom,
@@ -139,7 +141,8 @@ pub(crate) fn unpack(state: Unpack<'_>, pos: BlockPos) -> bool {
         return false;
     };
     let seed = std::mem::replace(&mut entry.loot_table_seed, 0);
-    let mut view = ChunkLevel::new(state.chunks, state.global, state.dimension);
+    let mut view =
+        ChunkLevel::new(state.chunks, state.global, state.dimension).with_players(state.players);
     view.explorer = state.explorer;
     let params = ChestParams {
         pos: (pos.x, pos.y, pos.z),
@@ -189,6 +192,7 @@ pub(crate) fn unpack_entity_container(
     unpack_entity_container_with(
         EntityContainerUnpack {
             entities: &mut region.entities,
+            players: &region.players,
             chunks: &region.chunks,
             sequences: &region.loot_sequences,
             random: &region.random,
@@ -238,7 +242,8 @@ pub(crate) fn unpack_entity_container_with(
             _ => None,
         })
         .flatten()?;
-    let view = ChunkLevel::new(state.chunks, state.global, state.dimension);
+    let view =
+        ChunkLevel::new(state.chunks, state.global, state.dimension).with_players(state.players);
     let params = ChestParams {
         pos: (
             mc_bamboo_core::mth::floor(position.x),
@@ -337,6 +342,7 @@ pub(crate) fn unpack_at_for_player(
         player,
         luck,
         explorer,
+        players: &region.players,
         chunks: &region.chunks,
         containers: &mut region.containers,
         sequences: &region.loot_sequences,

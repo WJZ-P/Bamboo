@@ -370,6 +370,11 @@ fn evaluate(
     let mut level =
         crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
     level.cells = Some(&**region);
+    level.players = Some(
+        command_source
+            .entity
+            .map_or(&region.players, |entity| &region.holder(entity).players),
+    );
     // 三个来源都把来源实体放进 `THIS_ENTITY`（`withOptionalParameter`，没有实体就不放）。
     // All three sources put the source entity into `THIS_ENTITY` (optional, left out
     // without an entity).
@@ -1262,5 +1267,27 @@ mod tests {
             ["commands.drop.success.single(1, chat.square_brackets(item.minecraft.stick))"]
         );
         assert_eq!(result, Some(1));
+    }
+
+    #[test]
+    fn loot_player_stat_reads_zero_then_the_current_count() {
+        let mut scene = scene();
+        let line = r#"loot give @s loot {pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:stick",condition:{type:"minecraft:entity_properties",entity:"this",predicate:{"minecraft:type_specific/player":{stats:[{type:"minecraft:mined",stat:"minecraft:stone",value:0}]}}}}]}]}"#;
+        assert_eq!(scene.run(line).1, Some(1));
+        let stone =
+            mc_bamboo_data::block_id_of_state(mc_bamboo_data::blocks::STONE).unwrap() as i32;
+        let id = scene.id(0);
+        scene
+            .region
+            .players
+            .get_mut(&id)
+            .unwrap()
+            .item_use_stats
+            .award(
+                crate::stats::Stat::new(crate::stats::StatKind::Mined, stone),
+                3,
+            );
+        assert_eq!(scene.run(line).1, Some(0));
+        assert_eq!(scene.run(&line.replace("value:0", "value:3")).1, Some(1));
     }
 }

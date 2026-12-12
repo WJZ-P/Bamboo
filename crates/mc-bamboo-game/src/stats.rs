@@ -25,6 +25,23 @@ mod file;
 pub(crate) mod movement;
 pub(crate) mod use_on_awards;
 
+/// 命令、进度和掉落里的玩家谓词均读当前计数，未授予的有效项目读作零。
+/// Commands, advancements and drops read the live counter, including zero for valid unearned stats.
+pub(crate) fn player_value(
+    players: &std::collections::BTreeMap<crate::inbound::PlayerId, crate::player::Player>,
+    name: &str,
+    kind: &str,
+    entry: &str,
+) -> Option<i32> {
+    let player = players.values().find(|p| p.name == name)?;
+    Some(
+        player
+            .item_use_stats
+            .counter
+            .get(Stat::by_name(kind, entry)?),
+    )
+}
+
 /// 官方 `Stats` 里的九种 `StatType`，判别值就是 `stat_type` 注册表 ID。
 ///
 /// The nine `StatType`s of official `Stats`; the discriminant is the `stat_type`

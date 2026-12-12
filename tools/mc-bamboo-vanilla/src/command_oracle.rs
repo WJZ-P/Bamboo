@@ -584,6 +584,8 @@ const ITEM_AND_DATA: &[&str] = &[
     "loot give @s fish minecraft:gameplay/fishing 5 -60 5 fishing_rod[enchantments={luck_of_the_sea:3}]",
     "loot give @s fish minecraft:gameplay/fishing 5 400 5",
     "loot give @s mine 5 -60 5 ;; loot give @s fish {pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\"}]}]} 5 -60 5",
+    r#"loot give @s loot {pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:stick",condition:{type:"minecraft:entity_properties",entity:"this",predicate:{"minecraft:type_specific/player":{stats:[{type:"minecraft:mined",stat:"minecraft:stone",value:0}]}}}}]}]}"#,
+    r#"loot give @s loot {pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:stick",condition:{type:"minecraft:entity_properties",entity:"this",predicate:{"minecraft:type_specific/player":{stats:[{type:"minecraft:mined",stat:"minecraft:stone",value:1}]}}}}]}]}"#,
     "loot give @s loot {pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\",condition:{type:\"minecraft:all_of\",terms:[{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{\"minecraft:entity_type\":\"minecraft:player\"}},{type:\"minecraft:location_check\",predicate:{position:{x:8.5,z:8.5}}}]}}]}]}",
     // 物品名字跟着组件变（官方 `Item.getName(stack)` 的覆写）：药水 / 喷溅 / 滞留 / 药水箭、
     // 磁石指针、带名字的玩家头颅、有底色的盾牌；成书标题是 `getCustomName`。

@@ -40,6 +40,7 @@ pub(crate) fn drop_broken_block(
     });
     let mut view = ChunkLevel::new(&region.chunks, &region.global, region.facts);
     view.cells = Some(region);
+    view.players = Some(&region.players);
     let params = BlockDropParams {
         state,
         pos: (pos.x, pos.y, pos.z),
@@ -244,6 +245,7 @@ impl BlockAccess for Region {
 /// 战利品条件读取的世界视图。
 /// World view for loot conditions.
 pub(crate) struct ChunkLevel<'a> {
+    pub(crate) players: Option<&'a BTreeMap<PlayerId, crate::player::Player>>,
     pub(crate) cells: Option<&'a dyn BlockAccess>,
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
@@ -256,6 +258,16 @@ pub(crate) struct ChunkLevel<'a> {
 }
 
 impl<'a> ChunkLevel<'a> {
+    /// 只借掉落来源的玩家表，表里的谓词真要统计时再查。
+    /// Borrow the player table and look up counters only if a condition needs them.
+    pub(crate) fn with_players(
+        mut self,
+        players: &'a BTreeMap<PlayerId, crate::player::Player>,
+    ) -> Self {
+        self.players = Some(players);
+        self
+    }
+
     pub(crate) fn compost_layers<'r>(
         &self,
         attempt: mc_bamboo_blocks::level::CompostAttempt<'_>,
@@ -320,6 +332,7 @@ impl<'a> ChunkLevel<'a> {
         dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
     ) -> Self {
         Self {
+            players: None,
             cells: None,
             chunks,
             weather: global.block_weather,
@@ -331,6 +344,10 @@ impl<'a> ChunkLevel<'a> {
 }
 
 impl LevelView for ChunkLevel<'_> {
+    fn player_stat(&self, player: &str, stat_type: &str, stat: &str) -> Option<i32> {
+        crate::stats::player_value(self.players?, player, stat_type, stat)
+    }
+
     fn block_entity_nbt(&self, x: i32, y: i32, z: i32) -> Option<Tag> {
         self.cells?.nbt(BlockPos::new(x, y, z))
     }

@@ -1342,6 +1342,10 @@ public final class ExecuteOracle {
                 inventory || teleportsSelf(line) || line.startsWith("ride @s ") || line.startsWith("damage @s ")
                         || line.contains("is_sneaking") || line.contains("[tag=") || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
         if (packs) official.server.installPacks();
+        if (line.contains("stats:[")) {
+            set(ServerPlayer.class, scene.player, "stats", new net.minecraft.stats.ServerStatsCounter(
+                    official.server, java.nio.file.Path.of("scoreboard-oracle-no-such-stats.json")));
+        }
         if (line.contains("advancements=")) installAdvancements(official,scene);
         if (inventory || line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;

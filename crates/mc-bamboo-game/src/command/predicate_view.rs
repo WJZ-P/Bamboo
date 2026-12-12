@@ -789,13 +789,7 @@ impl LevelView for CommandLevel<'_> {
     }
 
     fn player_stat(&self, player: &str, stat_type: &str, stat: &str) -> Option<i32> {
-        let player = self
-            .region
-            .players
-            .values()
-            .find(|candidate| candidate.name == player)?;
-        let stat = crate::stats::Stat::by_name(stat_type, stat)?;
-        Some(player.item_use_stats.counter.get(stat))
+        crate::stats::player_value(&self.region.players, player, stat_type, stat)
     }
 
     fn player_has_recipe(&self, player: &str, recipe: &str) -> Option<bool> {

@@ -957,7 +957,8 @@ impl Level for RegionLevel<'_> {
                 f64::from(pos.z) + 0.5,
             ));
         let view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_players(&self.players);
         params.level = Some(&view);
         params.tool = Some(game_stack_to_loot(key));
         params.this_entity = Some(
@@ -995,7 +996,8 @@ impl Level for RegionLevel<'_> {
                 .value(mc_bamboo_data::registries::attribute::LUCK) as f32
         });
         let view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_players(&self.players);
         let params = mc_bamboo_loot::LootParams {
             level: Some(&view),
             origin: Some(mc_bamboo_loot::Position::new(
@@ -2101,6 +2103,7 @@ impl Level for RegionLevel<'_> {
         }
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
+                players: &self.players,
                 player: None,
                 luck: 0.0,
                 explorer: None,
@@ -2118,6 +2121,7 @@ impl Level for RegionLevel<'_> {
     fn unpack_entity_container_loot_table(&mut self, entity: i32) {
         crate::container_loot::unpack_entity_container_with(
             crate::container_loot::EntityContainerUnpack {
+                players: &self.players,
                 entities: &mut *self.entities,
                 chunks: &self.chunks,
                 sequences: self.loot_sequences,
@@ -2226,7 +2230,8 @@ impl Level for RegionLevel<'_> {
 
     fn compost_layers(&self, attempt: mc_bamboo_blocks::level::CompostAttempt<'_>) -> Option<i32> {
         let view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_players(&self.players);
         view.compost_layers(
             attempt,
             || std::borrow::Cow::Borrowed(self.random.source()),
@@ -2417,7 +2422,8 @@ impl Level for RegionLevel<'_> {
         victim.is_raider = loot.victim.is_raider();
         victim.is_captain = loot.captain;
         let view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_players(&self.players);
         let params = mc_bamboo_loot::EntityDeathParams {
             entity: victim,
             origin: loot_position(origin),
