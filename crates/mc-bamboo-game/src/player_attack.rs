@@ -2739,19 +2739,41 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
 ///
 /// `ItemStack.getAttackAnimation()`: the `attack_animation` component, else
 /// `SwingAnimation.DEFAULT` (`whack`, duration 6).
-fn attack_swing(held: &ItemStack) -> (SwingAnimationType, i32) {
-    if !held.is_empty()
-        && let Ok(patch) = ComponentPatch::from_opaque(held)
-        && let Some(ComponentValue::AttackAnimation(swing)) =
-            defaults::resolve(held.item, &patch, kinds::ATTACK_ANIMATION)
-    {
-        let animation = match swing.kind {
-            2 => SwingAnimationType::Stab,
-            _ => SwingAnimationType::Whack,
-        };
-        return (animation, swing.duration);
+pub(crate) fn attack_swing(held: &ItemStack) -> (SwingAnimationType, i32) {
+    use mc_bamboo_protocol::components::{cursor::Cursor, value::SwingAnimation};
+    const DEFAULT: (SwingAnimationType, i32) = (SwingAnimationType::Whack, 6);
+    if held.is_empty() || held.removed.contains(&kinds::ATTACK_ANIMATION) {
+        return DEFAULT;
     }
-    (SwingAnimationType::Whack, 6)
+    // 挥空只读一个组件。逆序找最后一次写入，不解码整份物品补丁。
+    // Read only the last animation override without decoding the whole item patch.
+    let swing = if let Some((_, bytes)) = held
+        .added
+        .iter()
+        .rev()
+        .find(|(id, _)| *id == kinds::ATTACK_ANIMATION)
+    {
+        let mut cursor = Cursor::new(bytes);
+        let Ok(value) = SwingAnimation::read(&mut cursor) else {
+            return DEFAULT;
+        };
+        if cursor.finish().is_err() {
+            return DEFAULT;
+        }
+        value
+    } else if let Some(ComponentValue::AttackAnimation(value)) =
+        defaults::of_item(held.item).get(kinds::ATTACK_ANIMATION)
+    {
+        *value
+    } else {
+        return DEFAULT;
+    };
+    let animation = match swing.kind {
+        0 => SwingAnimationType::None,
+        2 => SwingAnimationType::Stab,
+        _ => SwingAnimationType::Whack,
+    };
+    (animation, swing.duration)
 }
 
 /// `handlePlayerAction` STAB 分支的读玩家部分，也把 `PiercingWeapon.attack`

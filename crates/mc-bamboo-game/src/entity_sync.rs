@@ -780,7 +780,12 @@ pub(crate) fn on_punch(region: &mut Region, id: PlayerId) {
     {
         return;
     }
-    broadcast_swing(region, id, Hand::Main);
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let (animation, duration) =
+        crate::player_attack::attack_swing(player.inventory.held(Hand::Main));
+    broadcast_swing_with(region, id, Hand::Main, animation, duration);
     crate::player_attack::on_punch(region, id);
 }
 
