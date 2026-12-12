@@ -5,10 +5,14 @@
 //! Exclusive scopes roll up into per-stage totals. Process instructions are platform-specific.
 //!
 //! 用 `pipeline-bench` 特性构建，再运行 `worldgen_alloc overworld on`。
+//! 在工作树根目录运行 `worldgen_alloc runtime` 测量固定放挖与读盘。
+//! Run `worldgen_alloc runtime` at the workspace root for fixed edits and disk loads.
 //! Build with `pipeline-bench` and run `worldgen_alloc overworld on`.
 
 #[path = "support/counting_alloc.rs"]
 mod counting_alloc;
+#[path = "support/runtime_columns.rs"]
+mod runtime_columns;
 
 use mc_bamboo_core::{DimId, scope_profile};
 use mc_bamboo_game::{
@@ -53,10 +57,11 @@ fn stage(name: &str) -> &'static str {
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let (dimension, offset) = match args.next().as_deref() {
+        Some("runtime") => return runtime_columns::run(),
         Some("overworld") => (DimId::Overworld, 0),
         Some("nether") => (DimId::Nether, 0),
         Some("end") => (DimId::End, 100),
-        _ => return Err("expected overworld, nether or end".into()),
+        _ => return Err("expected overworld, nether, end or runtime".into()),
     };
     let generate_structures = match args.next().as_deref() {
         Some("on") => true,
