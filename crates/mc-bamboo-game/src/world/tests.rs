@@ -4647,6 +4647,35 @@ fn damage_command_hurts_a_player_and_sends_health_packets() {
     );
 }
 
+/// 激流在父类的移动中命中。主手为空时充能周期为 5 刻，碰撞读到 2.5 / 5。
+/// Riptide hits during parent travel. An empty main hand gives a charge of 2.5 / 5.
+#[test]
+fn riptide_contact_uses_the_charge_before_the_tick_increment() {
+    use mc_bamboo_blocks::entity::{Entity, KindPublic};
+    use mc_bamboo_core::Hand;
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let mut server = Harness::new(8);
+    let client = server.join("Surfer");
+    server.tick();
+    let region = &mut server.world.islands.region;
+    let player = region.players.get_mut(&client.id).unwrap();
+    let trident = ItemStack::new(mc_bamboo_data::items::TRIDENT, 1);
+    let slot = player.inventory.hand_slot(Hand::Off);
+    player.inventory.slots[slot] = trident.clone();
+    player.attack_strength_ticker = 2;
+    let cow = region.entities.spawn(Entity::cow(player.position()));
+    crate::player_auto_spin::start(region, client.id, 20, 8.0, trident, Hand::Off);
+    server.tick();
+
+    let region = &server.world.islands.region;
+    let KindPublic::Mob(cow) = &region.entities.public_at(cow).unwrap().kind else {
+        panic!("expected cow");
+    };
+    assert_eq!(cow.health.to_bits(), (10.0_f32 - 8.0 * 0.4).to_bits());
+    assert_eq!(region.players[&client.id].attack_strength_ticker, 1);
+}
+
 /// 左键打牛：满充能空手一次 `player_attack` 伤害是 1（玩家的
 /// `ATTACK_DAMAGE` 基值 1.0 × 满充能系数 1.0）。
 #[test]

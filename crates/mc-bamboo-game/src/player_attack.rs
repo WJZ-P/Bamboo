@@ -73,11 +73,11 @@ const CHARGE_TOLERANCE: f32 = 5.0;
 /// `isWithinAttackRange(mainHandItem, targetBounds, 3.0)`.
 const ATTACK_RANGE_BUFFER: f64 = 3.0;
 
-/// `Player.aiStep`：每刻把 `attackStrengthTicker` 加一；主手物品有任何变化
+/// `Player.tick`：每刻把 `attackStrengthTicker` 加一；主手物品有任何变化
 /// （数量 / 组件）就刷新缓存，但只有换成另一种物品（官方 `isSameItem`，只比
 /// 物品 ID）才 `resetAttackStrengthTicker`。攻击命中扣耐久改的是组件，不该清冷却。
 ///
-/// `Player.aiStep`: increment `attackStrengthTicker` each tick and refresh the
+/// `Player.tick`: increment `attackStrengthTicker` each tick and refresh the
 /// cache on any main-hand change (count / components), but call
 /// `resetAttackStrengthTicker` only when the item itself changes (vanilla
 /// `isSameItem`, item id only). A durability hit only changes components and
@@ -85,8 +85,8 @@ const ATTACK_RANGE_BUFFER: f64 = 3.0;
 pub(crate) fn tick(region: &mut Region) {
     for player in region.players.values_mut() {
         player.attack_strength_ticker = player.attack_strength_ticker.wrapping_add(1);
-        let held = player.inventory.held(Hand::Main).clone();
-        if held != player.last_main_hand_item {
+        let held = player.inventory.held(Hand::Main);
+        if *held != player.last_main_hand_item {
             // 外层的 `!=` 检测物品堆的任意变化以刷新缓存；内层 `isSameItem` 只比
             // 物品 ID，决定是否重置冷却。组件 / 耐久 / 数量变化走到这里都不重置。
             //
@@ -97,7 +97,7 @@ pub(crate) fn tick(region: &mut Region) {
             if !held.is_same_item(&player.last_main_hand_item) {
                 player.attack_strength_ticker = 0;
             }
-            player.last_main_hand_item = held;
+            player.last_main_hand_item = held.clone();
         }
     }
 }

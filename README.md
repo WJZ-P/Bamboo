@@ -654,8 +654,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   节肢杀手的缓慢时长按 `ApplyMobEffect` 从**受害者自己的随机源**取三次
   （`nextInt(1)`、时长、等级），落在 `[30, 30 + 10×(L−1)]` 刻、等级恒为 3；`Stats.DAMAGE_DEALT`
   按官方 `awardStat` 在会话内累计、在 `RequestStats` 时作为 `minecraft:custom` 统计发给客户端，
-  按官方写进 `stats/<UUID>.json`、重进读回（用这些统计当准则的计分板目标会跟着加分）；`attackStrengthTicker` 的每刻递增放在玩家 tick 开头
-  （官方在实体 `aiStep`），只在同一刻边界的取数顺序可能差一刻；攻击音效 / 粒子 / 动画
+  按官方写进 `stats/<UUID>.json`、重进读回（用这些统计当准则的计分板目标会跟着加分）；`Player.tick` 在激流碰撞和用物结束后
+  递增 `attackStrengthTicker`，再检查主手物品类型变化并重置充能；攻击音效 / 粒子 / 动画
   包已经在 `mob-oracle` 里逐字节比，但**音效包末尾 8 字节的随机种子不比**：官方每发一个
   音效就当场从世界随机源取种子，Bamboo 把一拍的效果攒到末尾统一发，取数顺序因此不同，
   客户端只用这个种子给音高加一点扰动；横扫候选里的玩家排在生物之后（官方按实体分区

@@ -6013,13 +6013,6 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     lectern::tick(region);
     chat::tick_spam_throttlers(region);
     crate::drops::tick_drop_throttle(region);
-    // `Player.aiStep`：攻击冷却计数每刻加一，主手换物品时清零。
-    // 放在玩家 tick 开头，和官方实体 tick 在 `ServerPlayer.doTick` 之前一致。
-    //
-    // `Player.aiStep`: increment the attack-cooldown ticker each tick and reset
-    // it on a main-hand item swap. Runs at the start of the player tick, like
-    // vanilla's entity tick before `ServerPlayer.doTick`.
-    crate::player_attack::tick(region);
     // `LivingEntity.tick` 的 `push` 段：自旋攻击计时和撞到实体时的 `Player.attack`。
     //
     // The `push` section of `LivingEntity.tick`: the spin-attack timer and the
@@ -6043,6 +6036,9 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     // The bow and crossbow branch of `LivingEntity.updateUsingItem`.
     crate::player_weapon::tick(region);
     crate::player_glide::tick(region);
+    // 父类刻里的激流命中和用物结束都先于 Player.tick 更新充能和主手缓存。
+    // Spin contact and item completion in the parent tick precede Player.tick's charge and hand check.
+    crate::player_attack::tick(region);
     // 移动 / 跳跃 / 攻击 / 挖掘累计的饥饿消耗在 tick 末尾落到 FoodData。
     crate::player_exhaustion::flush(region);
     // 官方 `ServerPlayer.doTick`：总经验变了就给这名玩家补一包 `set_experience`。
