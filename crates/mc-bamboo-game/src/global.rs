@@ -320,6 +320,13 @@ pub(crate) struct Global {
     /// Ticket operations for the Director after a force-load change; the world thread
     /// collects them every tick (command actions never touch the ticket table).
     pub(crate) ticket_requests: Vec<mc_bamboo_world::director::TicketOp>,
+    /// 管理协议上一次设的视距原值（官方 `PlayerList.viewDistance` 不夹，夹到 2..=32 的是各维度
+    /// 的 `ChunkMap`）。`None` 时就是开服时的视距。
+    ///
+    /// The raw view distance last set through the management protocol (vanilla
+    /// `PlayerList.viewDistance` is unclamped; each level's `ChunkMap` clamps to 2..=32).
+    /// `None` means the start-up view distance.
+    pub(crate) view_distance_setting: Option<i32>,
     /// 给任意维度的票操作（读档恢复下界、末地的强制加载等），世界线程每刻收走交给那个维度
     /// 的宿主（没有就先建）。主世界的老路径仍是 [`Self::ticket_requests`]。
     ///
@@ -507,6 +514,7 @@ impl Default for Global {
             forced_chunks: std::collections::BTreeSet::new(),
             forced_elsewhere: Default::default(),
             ticket_requests: Vec::new(),
+            view_distance_setting: None,
             dim_ticket_requests: Vec::new(),
             save_auto: true,
             command_storage: crate::command::data_source::CommandStorage::default(),

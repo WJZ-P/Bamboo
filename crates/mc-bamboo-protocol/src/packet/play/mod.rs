@@ -700,6 +700,23 @@ impl ClientboundPacket for SetSimulationDistance {
     }
 }
 
+/// 运行中改了视距：官方 `ClientboundSetChunkCacheRadiusPacket`，一个 VarInt。
+///
+/// The view distance changed while running: vanilla `ClientboundSetChunkCacheRadiusPacket`,
+/// one VarInt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetChunkCacheRadius {
+    pub radius: i32,
+}
+
+impl ClientboundPacket for SetChunkCacheRadius {
+    const ID: i32 = clientbound::SET_CHUNK_CACHE_RADIUS;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.radius);
+    }
+}
+
 /// 告诉客户端以哪个区块为中心加载。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetChunkCacheCenter {

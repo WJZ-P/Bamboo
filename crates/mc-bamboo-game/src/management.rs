@@ -1018,7 +1018,9 @@ fn current_setting(global: &Global, region: &Region, setting: Setting) -> Settin
         Setting::SpawnProtectionRadius => SettingValue::Int(properties.spawn_protection),
         Setting::ForceGameMode => SettingValue::Bool(properties.force_game_mode),
         Setting::GameMode => SettingValue::Name(game_mode_name(global.state().default_game_mode)),
-        Setting::ViewDistance => SettingValue::Int(region.view_distance),
+        Setting::ViewDistance => {
+            SettingValue::Int(global.view_distance_setting.unwrap_or(region.view_distance))
+        }
         Setting::SimulationDistance => SettingValue::Int(properties.simulation_distance),
         Setting::OperatorUserPermissionLevel => {
             SettingValue::Int(i32::from(properties.op_permission_level))
@@ -1134,13 +1136,26 @@ fn apply_setting(
             enforce_game_mode(global, world);
         }
         Setting::ViewDistance => {
-            // 已加载的区块和各玩家的视距在开服时定下，这里只写回配置，重启后生效。
-            // Loaded chunks and every player's view are fixed at startup; only the
-            // configuration is written back, effective after a restart.
             let Some(distance) = value_int(value) else {
                 return;
             };
             store(global, "view-distance", distance.to_string());
+            global.view_distance_setting = Some(distance);
+            // 官方 `PlayerList.setViewDistance`：先给所有人广播 `set_chunk_cache_radius`（原值），
+            // 再让每个维度的 `ChunkMap.setServerViewDistance` 夹到 2..=32、改票、重算各玩家的
+            // 区块跟踪。后面那半由主控在这一刻收走票操作时做。
+            // Vanilla `PlayerList.setViewDistance`: broadcast `set_chunk_cache_radius` (the raw
+            // value) first, then every dimension's `ChunkMap.setServerViewDistance` clamps to
+            // 2..=32, updates tickets and re-tracks each player's chunks. The master does the
+            // second half when it collects this tick's ticket operations.
+            world.links.broadcast(&crate::links::encode_frames(
+                &mc_bamboo_protocol::packet::play::SetChunkCacheRadius { radius: distance },
+            ));
+            global
+                .ticket_requests
+                .push(mc_bamboo_world::director::TicketOp::ViewDistance(
+                    distance.clamp(2, 32),
+                ));
         }
         Setting::SimulationDistance => {
             let Some(distance) = value_int(value) else {
@@ -1618,6 +1633,34 @@ mod tests {
                 .collect();
             assert_eq!(bodies, [&[6_u8][..]]);
         }
+    }
+
+    /// `PlayerList.setViewDistance`：广播原值的 `set_chunk_cache_radius`，回复也是原值
+    /// （`getViewDistance` 读不夹的字段）；票表收到夹到 2..=32 的值（`ChunkMap`）。
+    ///
+    /// `PlayerList.setViewDistance`: broadcast `set_chunk_cache_radius` with the raw value and
+    /// reply with it (`getViewDistance` reads the unclamped field); the tickets get the value
+    /// clamped to 2..=32 (`ChunkMap`).
+    #[test]
+    fn view_distance_changes_are_broadcast_and_queued_clamped() {
+        let mut scene = scene(&[("Alex", 0), ("Steve", 0)]);
+        assert_eq!(
+            call(
+                &mut scene,
+                ManagementCall::Setting(Setting::ViewDistance, Some(SettingValue::Int(40)))
+            ),
+            ManagementReply::Setting(SettingValue::Int(40))
+        );
+        for index in 0..2 {
+            let bodies: Vec<&[u8]> = scene
+                .packets(index, clientbound::SET_CHUNK_CACHE_RADIUS)
+                .collect();
+            assert_eq!(bodies, [&[40_u8][..]]);
+        }
+        assert_eq!(
+            scene.global.ticket_requests,
+            [mc_bamboo_world::director::TicketOp::ViewDistance(32)]
+        );
     }
 
     #[test]

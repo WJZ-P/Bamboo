@@ -4355,9 +4355,46 @@ impl World {
     fn consume_ticket_requests(&mut self) {
         let ops = std::mem::take(&mut self.master.global.ticket_requests);
         if !ops.is_empty() {
+            self.apply_distance_changes(&ops);
             self.apply_ticket_ops(ops);
         }
         self.consume_dimension_ticket_requests();
+    }
+
+    /// 视距、模拟距离是全服的设置（官方 `PlayerList` 逐个维度改）：主世界的票随这批操作走，
+    /// 这里把同样的改动交给已经建好的下界、末地宿主；视距还要改每个岛跟踪区块和实体用的距离，
+    /// 以及以后懒建宿主用的参数。玩家的区块下一次跟踪阶段按新距离重算（官方
+    /// `updateChunkTracking`）。
+    ///
+    /// View and simulation distance are server-wide (vanilla `PlayerList` changes every
+    /// level): the overworld's tickets follow this batch, and this hands the same change to the
+    /// nether and end hosts already built; a view distance change also updates the distance
+    /// every island tracks chunks and entities with, and the setting for lazily built hosts.
+    /// Players' chunks are re-tracked with the new distance in the next tracking phase
+    /// (vanilla `updateChunkTracking`).
+    fn apply_distance_changes(&mut self, ops: &[TicketOp]) {
+        for op in ops {
+            let op = match *op {
+                TicketOp::ViewDistance(distance) => {
+                    self.master.host_setup.view_distance = distance;
+                    for island in self.islands.iter_mut() {
+                        island.region.view_distance = distance;
+                    }
+                    TicketOp::ViewDistance(distance)
+                }
+                TicketOp::SimulationDistance(distance) => TicketOp::SimulationDistance(distance),
+                _ => continue,
+            };
+            let others: Vec<DimId> = self
+                .master
+                .host
+                .dims()
+                .filter(|&dim| dim != DimId::Overworld)
+                .collect();
+            for dim in others {
+                self.apply_ticket_ops_in(dim, [op]);
+            }
+        }
     }
 
     /// 消费 `save-all` / `save-on` / `save-off` 压进来的请求（命令动作不碰 IO）。

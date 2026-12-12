@@ -17,7 +17,7 @@
 | configuration | serverbound | 10 | 7 个处理；`cookie_response`、`custom_payload`、`pong` 丢弃，`custom_payload` 和 `pong` 官方也什么都不做 |
 | configuration | clientbound | 21 | 11 个会发；不发的 10 个官方专用服在原版玩法里也不发（第 3 节） |
 | play | serverbound | 69 | 65 个处理；丢弃的 4 个见 1.3，其中 `pong` 官方也什么都不做 |
-| play | clientbound | 144 | 124 个会发；不发的 20 个里 18 个见第 3 节，另外 2 个（`resource_pack_push`、`server_links`）官方也只在配置阶段发 |
+| play | clientbound | 144 | 125 个会发；不发的 19 个里 17 个见第 3 节，另外 2 个（`resource_pack_push`、`server_links`）官方也只在配置阶段发 |
 
 ---
 
@@ -280,7 +280,7 @@
 | 94 | `set_border_warning_distance` | `command/world_border` |
 | 95 | `set_camera` | `camera` |
 | 96 | `set_chunk_cache_center` | `chunk_tracking` |
-| 97 | `set_chunk_cache_radius` | 不发，见 3.1 |
+| 97 | `set_chunk_cache_radius` | `management`（管理协议改视距时广播原值，`PlayerList.setViewDistance`；各维度夹到 2..=32 后改票、重算玩家视野） |
 | 98 | `set_cursor_item` | `menu`、`menu/station` |
 | 99 | `set_default_spawn_position` | `command/world_settings`、`global`、`player_respawn`、`region` |
 | 100 | `set_display_objective` | `scoreboard/mod` |
@@ -338,7 +338,6 @@
 |---|---|---|
 | `add_transient_block` | 下落方块落地放成方块时（`FallingBlockEntity.tick`），先给跟踪这个实体的玩家发 `block_update`，再发这个包，然后实体才消失 | 不发。方块变化在这一刻末尾随区块广播发出（`block_update`），先于实体消失 |
 | `projectile_power` | 火球类（`AbstractHurtingProjectile`）的速度变了时，`ServerEntity.sendChanges` 把它和 `set_entity_motion` 打成一个 bundle | 不发 |
-| `set_chunk_cache_radius` | 运行中改视距时（`PlayerList.setViewDistance`，管理协议的 `serversettings/view_distance/set`）广播 | 不发。Bamboo 的视距在开服时定下，管理协议改视距只写回配置，重启后生效 |
 | `low_disk_space_warning` | 存档时发现磁盘空间不足（`DedicatedServer.sendLowDiskSpaceWarning`），只发给 OP | 不发。Bamboo 不查磁盘剩余空间 |
 
 ### 3.2 只影响调试界面或开发环境
