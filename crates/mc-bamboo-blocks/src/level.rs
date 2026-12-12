@@ -1557,6 +1557,16 @@ pub trait Level: LevelSideState + LevelEntities {
         mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category)
     }
 
+    /// 按当前位置的完整群系查询自然刷怪代价。
+    /// Query natural spawn cost at the full-resolution biome of this position.
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+        mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).spawn_cost(entity_type)
+    }
+
     /// `ChunkGenerator.getMobsAt` 的结构刷怪覆盖：位置落在某结构的覆盖盒里时，用
     /// 该结构的怪物表替换群系表（掠夺者前哨站、女巫小屋等）。没有运行时结构数据的
     /// 实现（测试用的假世界、无结构维度）默认返回 `None`，走群系表。

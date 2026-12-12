@@ -27,6 +27,7 @@ const MAX_Y: i32 = 319;
 
 /// 方块存在表里，没写过的格子是空气，世界外是 `void_air`。随机数的种子固定是 0，玩家总在附近。
 pub(crate) struct TestLevel {
+    pub(crate) spawn_cost: Option<spawning::MobSpawnCostDef>,
     pub(crate) spawn_table: Option<Vec<MobSpawnerDef>>,
     pub(crate) override_table: Option<Vec<MobSpawnerDef>>,
     blocks: HashMap<BlockPos, BlockState>,
@@ -117,6 +118,7 @@ impl TestLevel {
         Self {
             blocks: HashMap::new(),
             block_change_stamp: std::cell::Cell::new(0),
+            spawn_cost: None,
             spawn_table: None,
             override_table: None,
             frozen_chunks: HashSet::new(),
@@ -529,6 +531,16 @@ impl Level for TestLevel {
         self.spawn_table
             .as_deref()
             .unwrap_or_else(|| spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category))
+    }
+
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<spawning::MobSpawnCostDef> {
+        self.spawn_cost
+            .filter(|cost| cost.entity_type == entity_type)
+            .or_else(|| spawning::for_biome_id(self.biome_id(pos)).spawn_cost(entity_type))
     }
 
     fn structure_spawn_override(

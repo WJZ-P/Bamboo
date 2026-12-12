@@ -3247,6 +3247,23 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+        let cost = self.level.natural_spawn_cost(pos, entity_type);
+        self.fact(
+            Some(pos),
+            45,
+            (
+                entity_type,
+                cost.map(|entry| (entry.charge.to_bits(), entry.energy_budget.to_bits())),
+            ),
+        );
+        cost
+    }
+
     fn structure_spawn_override(
         &self,
         pos: BlockPos,
