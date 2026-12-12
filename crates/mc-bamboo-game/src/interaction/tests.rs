@@ -60,6 +60,47 @@ fn two_players() -> (Harness, Client, Client) {
     (server, first, second)
 }
 
+#[test]
+fn recording_preserves_live_region_queries_and_writes() {
+    use mc_bamboo_blocks::{Level, recording::Recording};
+
+    let (mut server, first, second) = two_players();
+    let region = server.region();
+    let survivor = region.players.get_mut(&first.id).unwrap();
+    survivor.game_mode = GameMode::Survival;
+    survivor.is_op = false;
+    let uuid = *survivor.uuid.as_bytes();
+    region.players.get_mut(&second.id).unwrap().game_mode = GameMode::Creative;
+    region.global.has_ops = true;
+    region.global.properties.spawn_protection = 16;
+    region.global.difficulty = crate::world_state::Difficulty::Hard;
+
+    let meeting = mc_bamboo_data::poi::poi_type_id("meeting").unwrap();
+    region.poi.add(ABOVE, meeting);
+    let mut chest = crate::container::ContainerEntry::new(crate::container::ContainerKind::Chest);
+    chest.open_count = 2;
+    region.containers.insert(TWO_ABOVE, chest);
+    let (mut level, _) = region.block_level();
+    let mut recording = Recording::new(&mut level);
+    assert_eq!(recording.difficulty_id(), 3);
+    assert!(recording.spawn_protected(first.id.0, ABOVE));
+    let detected = recording.trial_spawner_players(ABOVE, 4.0);
+    assert_eq!(detected.len(), 1);
+    assert_eq!(detected[0].uuid, uuid);
+    assert!(recording.trial_spawner_players(ABOVE, 3.0).is_empty());
+    assert_eq!(recording.vault_players(ABOVE, 4.0).len(), 2);
+    assert_eq!(recording.container_open_count(TWO_ABOVE), 2);
+    recording.change_container_open_count(TWO_ABOVE, -1);
+    assert_eq!(recording.poi_type_at(ABOVE), Some(meeting));
+    assert!(recording.poi_take(ABOVE, 1 << meeting));
+    assert!(level.poi_release(ABOVE));
+    assert_eq!(level.container_open_count(TWO_ABOVE), 1);
+
+    let mut empty = Harness::new_loaded(3);
+    let (mut unloaded, _) = empty.region().block_level();
+    assert!(!Recording::new(&mut unloaded).chunk_is_loaded(ABOVE.chunk()));
+}
+
 fn frame_of<P: ClientboundPacket>(packet: &P) -> Frame {
     Frame {
         id: P::ID,
