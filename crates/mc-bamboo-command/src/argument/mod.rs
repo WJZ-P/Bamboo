@@ -894,8 +894,10 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
         // command belongs to.
         let name = id.to_registry_name();
         return match mc_bamboo_loot::data::current_slot_source(&name) {
-            Some(source) => slot_source::from_tag(&mc_bamboo_loot::json_to_tag(&source), Some(name))
-                .map(Value::SlotSource),
+            Some(source) => {
+                slot_source::from_tag(&mc_bamboo_loot::json_to_tag(&source), Some(name))
+                    .map(Value::SlotSource)
+            }
             None => Err(ParseError::with_args(
                 "argument.resource_or_id.no_such_element",
                 [
