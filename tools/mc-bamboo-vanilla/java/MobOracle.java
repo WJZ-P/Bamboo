@@ -3753,6 +3753,25 @@ public final class MobOracle {
             // Game events too: the roar after the stun (`Ravager.roar`'s ENTITY_ACTION).
             scenes.add(base("shield_ravager_stun", 160, 2, Items.SHIELD, 5).gameEvents()
                     .mob(55, 0.5, 64.0, 3.5, 180.0F, 9104L, 0));
+            // 困难难度下山羊从正面撞举盾的玩家：`RamTarget` 先 `hurtServer`（2 点按难度放大成 3，
+            // 盾牌整下挡住，够上 3 点门槛扣 4 点耐久），再用 `mobAttack(山羊)` 拿没放大的 2 点单独问
+            // 一次 `applyItemBlocking`（挡下了击退减半；不到门槛，不再扣耐久）。
+            // On hard, a goat rams a player holding up a shield from the front: `RamTarget`
+            // first calls `hurtServer` (2 scaled to 3 by difficulty, blocked in full, and at
+            // the threshold of 3 the shield wears 4), then asks `applyItemBlocking` again with
+            // `mobAttack(goat)` and the unscaled 2 (a block halves the knockback; below the
+            // threshold, no more wear).
+            scenes.add(base("shield_goat_ram", 300, 3, Items.SHIELD, 5)
+                    .mob(14, 0.5, 64.0, 6.5, 0.0F, 61L, 0));
+            // 同一头山羊主手拿铁剑（攻击力 2 + 5 = 7）：第一下按难度放大成 10.5，扣 11 点；
+            // 第二次 `applyItemBlocking` 拿 7，够上门槛又扣 8 点，盾牌一共少 19 点。
+            // The same goat with an iron sword (attack 2 + 5 = 7): the first block, scaled to
+            // 10.5, wears 11; the second `applyItemBlocking` with 7 clears the threshold and
+            // wears another 8, so the shield loses 19 in all.
+            Scene goatSword = base("shield_goat_ram_sword", 300, 3, Items.SHIELD, 5)
+                    .mob(14, 0.5, 64.0, 6.5, 0.0F, 61L, 0);
+            goatSword.shieldMobHand = Items.IRON_SWORD;
+            scenes.add(goatSword);
             // 拿着图腾的玩家被打死：血量 1、清空效果后挂再生 / 伤害吸收 / 抗火、35 号事件。
             // A player holding a totem takes a fatal blow and is saved.
             Scene player = base("totem_player", 60, 2, Items.TOTEM_OF_UNDYING, -1)
@@ -3879,6 +3898,8 @@ public final class MobOracle {
                 case "shield_zombie_raising" -> off.getDamageValue() > 0 && player.getHealth() < 20.0F;
                 case "shield_vindicator_axe" -> disabled && player.getHealth() < 20.0F;
                 case "shield_ravager_stun" -> stunned && knockedBack;
+                case "shield_goat_ram" -> off.getDamageValue() == 4 && player.getHealth() == 20.0F;
+                case "shield_goat_ram_sword" -> off.getDamageValue() == 19 && player.getHealth() == 20.0F;
                 case "totem_player" -> off.isEmpty() && player.isAlive()
                         && player.hasEffect(net.minecraft.world.effect.MobEffects.ABSORPTION);
                 case "totem_zombie" -> mobs.getFirst().isAlive() && mobs.getFirst().getMainHandItem().isEmpty();
