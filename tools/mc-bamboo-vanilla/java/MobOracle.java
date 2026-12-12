@@ -43514,16 +43514,17 @@ public final class MobOracle {
      * The variant or wool colour and sound of a spawned farm animal, null otherwise. A
      * chicken's egg timer comes from its unseeded entity random and is left out. */
     /**
-     * 硫磺方块怪：移动跳跃、吞下物品后原型变化、接触伤害和爆炸四种场景，
+     * 硫磺方块怪：移动跳跃、跟随玩家手中物品、吞下物品后原型变化、接触伤害和爆炸，
      * 逐刻比位置、速度、朝向、随机源、大小、fuse、吞下的物品和血量。
      *
-     * Sulfur cubes: hopping, archetype change after swallowing an item, contact
+     * Sulfur cubes: hopping, temptation, archetype change after swallowing an item, contact
      * damage and the TNT fuse. Per-tick motion, random, size, fuse, body item and health.
      */
     private static int playSulfurCube(Official official, Writer out, String only) throws Exception {
         String[] names = {"sulfur_cube_hop", "sulfur_cube_swallow", "sulfur_cube_hot",
                 "sulfur_cube_explosive", "sulfur_cube_fuse", "sulfur_cube_interact",
-                "sulfur_cube_grow", "sulfur_cube_grow_water"};
+                "sulfur_cube_grow", "sulfur_cube_grow_water",
+                "sulfur_cube_tempt", "sulfur_cube_tempt_baby"};
         int cases = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
@@ -43575,12 +43576,16 @@ public final class MobOracle {
             // events, the new drops' positions and the BODY drop chance.
             boolean interact = name.equals("sulfur_cube_interact");
             boolean grow = name.startsWith("sulfur_cube_grow");
-            int ticks = name.equals("sulfur_cube_fuse") ? 125 : interact || grow ? 12 : 60;
+            boolean tempt = name.startsWith("sulfur_cube_tempt");
+            boolean baby = name.equals("sulfur_cube_tempt_baby");
+            boolean followed = false, stopped = false, resumed = false;
+            int ticks = tempt ? 164 : name.equals("sulfur_cube_fuse") ? 125 : interact || grow ? 12 : 60;
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.levelEvents = new ArrayList<>();
-            for (int x = -6; x <= 6; x++) {
-                for (int z = -6; z <= 6; z++) {
+            int radius = tempt ? 22 : 6;
+            for (int x = -radius; x <= radius; x++) {
+                for (int z = -radius; z <= radius; z++) {
                     world.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
                     if (name.equals("sulfur_cube_grow_water") && Math.abs(x) <= 3 && Math.abs(z) <= 3) {
                         world.blocks.put(BlockPos.asLong(x, 61, z), Blocks.WATER.defaultBlockState());
@@ -43607,9 +43612,9 @@ public final class MobOracle {
                 field.setAccessible(true);
                 field.setFloat(control, 0.0F);
             }
-            if (grow) {
+            if (grow || baby) {
                 cube.setSize(1, true);
-                cube.setAge(-2);
+                if (grow) cube.setAge(-2);
             } else {
                 cube.setSize(2, true);
             }
@@ -43636,14 +43641,15 @@ public final class MobOracle {
             }
             world.tracked.add(cube);
             ServerPlayer player = null;
-            if (interact) {
+            if (interact || tempt) {
                 player = new ServerPlayer(official.server, world,
                         new GameProfile(new UUID(1L, 3L), "CubeOracle"), ClientInformation.createDefault());
                 player.setId(FIRST_ID + 1024);
                 player.setPos(2.5, 61.0, 0.5);
-                // 玩家不进世界的玩家表：Rust 侧只拿交互请求，`checkDespawn` 两边都找不到人。
-                // The player stays out of the level's player list: the Rust side only has
-                // the interaction request, so `checkDespawn` finds nobody on either side.
+                if (tempt) {
+                    world.playersList().add(player);
+                    world.tracked.add(player);
+                }
             }
             if (interact || grow) {
                 world.gameEventLog = new ArrayList<>();
@@ -43656,6 +43662,16 @@ public final class MobOracle {
                 if (tick > 0) {
                     world.gameTime++;
                     world.spawned.clear();
+                    if (tempt) {
+                        double dx = tick < 17 ? 5.0 : tick < 23 ? 0.95 : -5.0;
+                        player.setPos(cube.getX() + dx, 61.0, cube.getZ());
+                        if (tick == 1 || tick == 41) {
+                            player.setItemInHand(tick == 1 ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND,
+                                    new ItemStack(baby ? Items.SLIME_BALL : Items.DIRT));
+                        } else if (tick == 35) {
+                            player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+                        }
+                    }
                     var held = !interact ? null : switch (tick) {
                         case 3, 5 -> new ItemStack(Items.COAL_BLOCK, 2);
                         case 7 -> new ItemStack(Items.SHEARS);
@@ -43674,6 +43690,14 @@ public final class MobOracle {
                 }
                 frames.append(tick == 0 ? "" : ",");
                 frames.append("{\"gone\":").append(cube.isRemoved());
+                if (tempt) {
+                    boolean running = cube.getGoalSelector().getAvailableGoals().stream().anyMatch(g ->
+                            g.isRunning() && g.getGoal().getClass().getSimpleName().equals("SulfurCubeTemptGoal"));
+                    followed |= tick < 35 && running;
+                    stopped |= tick >= 41 && !running;
+                    resumed |= stopped && running;
+                    frames.append(",\"tempted\":").append(running);
+                }
                 if (grow) {
                     frames.append(",\"sounds\":[");
                     for (int i = 0; i < world.soundLog.size(); i++) {
@@ -43723,6 +43747,9 @@ public final class MobOracle {
                 frames.append(",\"levelSeed\":").append(randomSeed(world.getRandom()));
                 frames.append(",\"spawned\":").append(world.spawned.size());
                 frames.append('}');
+            }
+            if (tempt && !(followed && stopped && resumed)) {
+                throw new IllegalStateException(name + " did not follow, cool down and resume");
             }
             out.append("{\"type\":\"sulfurCube\",\"name\":" + jsonString(name)
                     + ",\"firstId\":" + FIRST_ID + ",\"seed\":" + seed + ",\"blocks\":" + blocks

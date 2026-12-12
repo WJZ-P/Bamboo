@@ -474,6 +474,7 @@ pub enum Goal {
     /// player holding a swallowable item with the cube move control, no pathfinding.
     SulfurCubeTempt {
         player: Option<EntityUid>,
+        calm_down: i32,
     },
     /// `SulfurCube.SulfurCubeSearchForItemsGoal`：找 8 格内最近的、可吞的掉落物。
     ///
@@ -3080,7 +3081,11 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         // `CubeMobKeepOnJumpingGoal.canUse` 是 `!isPassenger()`。
         // `CubeMobKeepOnJumpingGoal.canUse` is `!isPassenger()`.
         Goal::CubeKeepJumping => me.vehicle.is_none(),
-        Goal::SulfurCubeTempt { player } => {
+        Goal::SulfurCubeTempt { player, calm_down } => {
+            if *calm_down > 0 {
+                *calm_down -= 1;
+                return false;
+            }
             // `SulfurCubeTemptGoal` 的 predicate：幼年认 `#sulfur_cube_food`
             // (slime_ball)，成年认 `#sulfur_cube_swallowable`。
             let baby = mob.age < 0;
@@ -4312,7 +4317,8 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             super::enderman::set_target(me, mob, None);
             *found = None;
         }
-        Goal::SulfurCubeTempt { player } => {
+        Goal::SulfurCubeTempt { player, calm_down } => {
+            *calm_down = reduced_tick_delay(100);
             *player = None;
             super::sulfur_cube::stop_tempt(mob);
         }
@@ -4474,23 +4480,24 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             mob.cube.aggressive = false;
         }
         Goal::CubeKeepJumping => super::slime::set_wanted_movement(mob, 1.0),
-        Goal::SulfurCubeTempt { player } => {
-            let Some(uid) = *player else { return };
-            let Some(found) = player_by_uid(ctx.blocks(), uid) else {
+        Goal::SulfurCubeTempt { player, .. } => {
+            let Some(found) = player.and_then(|uid| player_by_uid(ctx.blocks(), uid)) else {
                 return;
             };
-            // `Mob.lookAt(player, 10, 10)`；`SulfurCubeLookControl` 在有 body 时
-            // 把 yRot 折回直角，所以这里仅写 look 目标。
             mob.look.set_look_at(
                 found.position.x,
                 found.eye_y(),
                 found.position.z,
-                10.0,
-                0.0,
+                (super::control::MAX_HEAD_Y_ROT + 20) as f32,
+                max_head_x_rot(mob),
             );
-            super::slime::set_wanted_movement(mob, 1.0);
-            mob.cube.move_y_rot = me.y_rot;
-            mob.cube.aggressive = false;
+            if me.position.distance_to_sqr(found.position) < 1.0 {
+                super::sulfur_cube::stop_tempt(mob);
+            } else {
+                living::look_at(me, mob, CombatTarget::player(found, false), 10.0);
+                mob.cube.move_y_rot = me.y_rot;
+                mob.cube.aggressive = true;
+            }
         }
         Goal::SulfurCubeSearchForItems { target } => {
             let Some(uid) = *target else { return };
@@ -5808,38 +5815,27 @@ fn nearest_sulfur_cube_tempting_player(
     let range = mob
         .attributes
         .value(mc_bamboo_data::registries::attribute::TEMPT_RANGE);
-    let mut players = Vec::new();
-    view.for_each_player(&mut |player| players.push(*player));
+    let tag = if baby {
+        mc_bamboo_data::tags::item_tags::SULFUR_CUBE_FOOD
+    } else {
+        mc_bamboo_data::tags::item_tags::SULFUR_CUBE_SWALLOWABLE
+    };
     let mut best = f64::INFINITY;
     let mut found = None;
-    for player in players {
-        if player.spectator || !player.alive {
-            continue;
-        }
-        let follows = [player.main_hand, player.off_hand].into_iter().any(|item| {
-            if baby {
-                crate::state::item_is_tagged(
-                    item,
-                    mc_bamboo_data::tags::item_tags::SULFUR_CUBE_FOOD,
-                )
-            } else {
-                super::sulfur_cube::is_swallowable(&mc_bamboo_protocol::item::ItemStack::new(
-                    item, 1,
-                ))
-            }
-        });
-        if !follows {
-            continue;
-        }
-        if !targeting_test(me, mob, view, &player, range, false, false) {
-            continue;
+    view.for_each_player(&mut |player| {
+        if ![player.main_hand, player.off_hand]
+            .into_iter()
+            .any(|item| crate::state::item_is_tagged(item, tag))
+            || !targeting_test(me, mob, view, player, range, false, false)
+        {
+            return;
         }
         let distance = player.position.distance_to_sqr(me.position);
         if distance < best {
             best = distance;
             found = Some(player.uid);
         }
-    }
+    });
     found
 }
 

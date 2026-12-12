@@ -414,6 +414,9 @@ pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) 
     if let Some(splash) = resize(me, mob, size, update_health) {
         super::motion::play_mob_splash_sound(me, mob, splash);
     }
+    if update_health && size == 1 && mob.age >= 0 {
+        mob.age = -24000;
+    }
 }
 
 /// [`set_size`]，返回在水里掷中的溅水。 / [`set_size`], returning the splash rolled in water.
@@ -589,7 +592,10 @@ pub fn goals(navigation: &mut Navigation) -> GoalSelector {
         WrappedGoal {
             priority: 2,
             running: false,
-            goal: Goal::SulfurCubeTempt { player: None },
+            goal: Goal::SulfurCubeTempt {
+                player: None,
+                calm_down: 0,
+            },
         },
         WrappedGoal {
             priority: 3,
