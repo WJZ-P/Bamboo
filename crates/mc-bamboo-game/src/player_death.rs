@@ -1093,7 +1093,12 @@ fn attacker_name(
     if let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind
         && let Some(tag) = &mob.custom_name
     {
-        return Some(Component::trusted(tag.clone()));
+        return Some(crate::vehicle_display_name::mob(
+            board,
+            public.uuid,
+            mob.mob_type.name(),
+            Some(tag),
+        ));
     }
     // 下落方块砸死人：第二个参数是它的 `getDisplayName()`。
     // Killed by a falling block: the second argument is its `getDisplayName()`.
@@ -1263,6 +1268,44 @@ mod tests {
 
     /// TNT 直接炸死玩家时，`direct` 指向 TNT 实体，`attacker_name` 要给出
     /// `entity.minecraft.tnt` 显示名和 `show_entity` 悬停，而不是空。
+    #[test]
+    fn named_mob_attacker_has_team_hover_and_insertion() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+        use mc_bamboo_nbt::Tag;
+        let mut scene = crate::command::test_support::Scene::new(&[("Kitten", 2)]);
+        let mut cow = Entity::cow(scene.region.players[&scene.id(0)].position());
+        let EntityKind::Mob(mob) = &mut cow.kind else {
+            unreachable!()
+        };
+        mob.custom_name = Some(Tag::String("Birch".into()));
+        let uid = scene.region.entities.spawn(cow);
+        scene.run("team add red");
+        scene.run("team modify red prefix 'Herd'");
+        scene.run("team join red @e[type=cow]");
+        let mut source = DamageSource::environment(DamageKind::MobAttack);
+        source.attacker = Some(uid);
+        let name = attacker_name(
+            &scene.region.global.scoreboard,
+            &scene.region.players,
+            &scene.region.entities,
+            None,
+            &source,
+        )
+        .unwrap();
+        let tag = name.tag().to_snbt();
+        let uuid = uuid::Uuid::from_bytes(scene.region.entities.public_at(uid).unwrap().uuid);
+        for expected in [
+            "Herd",
+            "Birch",
+            "show_entity",
+            "minecraft:cow",
+            "insertion",
+            &uuid.to_string(),
+        ] {
+            assert!(tag.contains(expected), "{expected}: {tag}");
+        }
+    }
+
     #[test]
     fn tnt_direct_entity_names_the_death_message() {
         use mc_bamboo_blocks::entity::{EntityPublic, KindPublic};
