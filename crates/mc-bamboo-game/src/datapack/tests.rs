@@ -1896,6 +1896,77 @@ fn pack_drop_view_resolves_player_team_inventory_and_sight() {
 }
 
 #[test]
+fn detached_drop_entities_use_live_uuid_water_support_and_nbt() {
+    use mc_bamboo_blocks::entity::{Entity, fishing_hook::FishingHookCast};
+    use mc_bamboo_loot::{EntityView, LootContext, LootParams};
+    let packs = Packs::new("drop-entity");
+    packs.pack("one");
+    packs.write("one/data/probe/predicate/check.json", r#"{
+        "type":"minecraft:entity_properties","entity":"this",
+        "predicate":{"minecraft:flags":{"is_in_water":true},"minecraft:nbt":"{OnGround:1b,UUID:[I;0,0,0,79]}"}
+    }"#);
+    packs.write(
+        "one/data/probe/predicate/scores.json",
+        r#"{"type":"minecraft:entity_scores","entity":"this","scores":{"x":7}}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let pos = Vec3::new(8.5, 64.0, 8.5);
+    let hook = Entity::fishing_hook(&FishingHookCast {
+        owner: 1,
+        owner_uuid: [0; 16],
+        owner_position: pos,
+        owner_eye_y: pos.y,
+        owner_yaw: 0.0,
+        owner_pitch: 0.0,
+        luck: 0,
+        lure_speed: 0,
+    });
+    assert_eq!(
+        mc_bamboo_blocks::archive::entity::write_entity(&hook.clone().split()).unwrap(),
+        mc_bamboo_nbt::Tag::Compound(Vec::new())
+    );
+    let region = &world.region;
+    let predicate = region
+        .global
+        .data
+        .loot
+        .predicate("probe:check")
+        .unwrap()
+        .unwrap();
+    for mut entity in [Entity::cow(pos), hook] {
+        entity.set_uuid(*Uuid::from_u128(79).as_bytes());
+        entity.in_water = true;
+        entity.on_ground = true;
+        let mut actor = EntityView::new(entity.clone().split().public.kind.entity_type());
+        crate::interaction::level::describe_nonplayer(
+            &mut actor,
+            &entity,
+            &region.chunks,
+            &region.global,
+        );
+        assert_eq!(
+            actor.scoreboard_name.as_deref(),
+            Some("00000000-0000-0000-0000-00000000004f")
+        );
+        assert_eq!(actor.on_pos, Some((8, 63, 8)));
+        assert_eq!(actor.movement_affected_by_pos, Some((8, 63, 8)));
+        let Some(mc_bamboo_nbt::Tag::Compound(entries)) = &actor.nbt else {
+            panic!("missing predicate tag")
+        };
+        assert!(!entries.iter().any(|(key, _)| key == "id"));
+        let mut params = LootParams::new(0.0);
+        params.this_entity = Some(actor);
+        assert!(
+            predicate
+                .test(&LootContext::new(&params, region.random.source()))
+                .unwrap()
+        );
+    }
+}
+
+#[test]
 fn named_item_bindings_and_recipe_candidates_commit_together() {
     let packs = Packs::new("transaction-item-tags");
     let mut world = harness(&[], &[]);

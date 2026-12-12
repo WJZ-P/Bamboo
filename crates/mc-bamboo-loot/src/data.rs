@@ -289,6 +289,8 @@ pub struct EntityInputs {
     pub scoreboard: bool,
     /// 非玩家实体的存档标签。 / Serialized non-player entities.
     pub nbt: bool,
+    /// 实体移动、支撑方块和水中状态。 / Movement, supporting blocks and water contact.
+    pub movement: bool,
 }
 
 impl EntityInputs {
@@ -301,6 +303,9 @@ impl EntityInputs {
                         "looking_at" => self.looking_at = true,
                         "team" | "scores" | "score" => self.scoreboard = true,
                         "nbt" => self.nbt = true,
+                        "stepping_on" | "movement_affected_by" | "movement" | "flags" => {
+                            self.movement = true
+                        }
                         _ => {}
                     }
                     self.include(child);

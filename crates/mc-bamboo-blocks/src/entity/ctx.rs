@@ -3709,7 +3709,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 );
                 loot.carried_tool = Some(Box::new(tool));
             }
-            for stack in world.mob_loot_drops(loot, me.position) {
+            for stack in world.mob_loot_drops(loot, me) {
                 world.spawn_at_location(me.position, stack);
             }
         }

@@ -316,7 +316,7 @@ fn retrieve_taken(
     } else if nibble > 0 {
         let loot_stacks = evaluate_fishing_loot(
             region,
-            hook_pos,
+            hook_entity,
             rod,
             open_water,
             hook_luck as f32 + player_luck,
@@ -380,7 +380,7 @@ fn retrieve_taken(
 /// 照 26.3 字节码只传 `ORIGIN`、`TOOL`、`THIS_ENTITY`（浮漂，带 `in_open_water`）和 `luck`。
 fn evaluate_fishing_loot(
     region: &Region,
-    hook_pos: Vec3,
+    hook: &Entity,
     rod: &ItemStack,
     open_water: bool,
     luck: f32,
@@ -390,12 +390,14 @@ fn evaluate_fishing_loot(
     };
     #[cfg(test)]
     tests::observe_fishing_luck(luck);
+    let hook_pos = hook.position;
     let origin = Position::new(hook_pos.x, hook_pos.y, hook_pos.z);
     let view = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
     let mut hook_view = EntityView::new(entity_type::FISHING_BOBBER);
     hook_view.is_fishing_hook = true;
     hook_view.in_open_water = open_water;
     hook_view.position = Some(origin);
+    crate::interaction::level::describe_nonplayer(&mut hook_view, hook, &region.chunks, &region.global);
 
     let mut params = LootParams::new(luck).with_origin(origin);
     params.level = Some(&view);

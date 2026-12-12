@@ -2264,8 +2264,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `flags.is_in_water`：世界实体读自己记的 `mainSupportingBlockPos` 和 `wasTouchingWater`；玩家不存支撑方块，
   按 `checkSupportingBlock` 的规则现算（掉落路径的玩家视角同样有这三项）。
   掉落和钓鱼读取本维度的天空光、局部亮度、世界时钟和已交付的结构件。`location_check.structures` 可用直接键和结构标签。
-  **尚缺**部分统计、视线目标的嵌套关系，以及非玩家实体（被杀的生物、钓鱼钩）的
-  NBT、积分板和这三项世界字段。
+  死亡生物和钓鱼浮漂按实体自身的 UUID 查队伍和分数，支持通用 NBT、脚下方块、移动和入水条件。
+  尚缺部分统计、视线目标的嵌套关系，以及实体已离开查询范围时的攻击者详细数据。
   求值顺序按官方 `PREDICATE_TYPE_ORDER`（实体类型最先，载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
   同档内按 JSON 键序（官方 `dispatchedMap` 的插入顺序）；从内联 SNBT 来的谓词按 SNBT 的书写顺序，
   官方 `CompoundTag` 是哈希序，这里可能不同，只影响「先判假还是先报不支持」。

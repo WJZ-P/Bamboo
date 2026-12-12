@@ -3826,9 +3826,9 @@ impl<'a> World<'a> {
     pub(crate) fn mob_loot_drops(
         &mut self,
         loot: crate::entity::mob::MobDeathLoot,
-        origin: Vec3,
+        victim_entity: &crate::entity::Entity,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        self.level.mob_loot_drops(loot, origin)
+        self.level.mob_loot_drops(loot, victim_entity)
     }
 
     /// `Block.getDrops`，见 [`Level::block_loot_drops`]。

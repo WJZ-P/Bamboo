@@ -1858,9 +1858,9 @@ pub trait Level: LevelSideState + LevelEntities {
     fn mob_loot_drops(
         &mut self,
         loot: crate::entity::mob::MobDeathLoot,
-        origin: mc_bamboo_core::Vec3,
+        victim_entity: &crate::entity::Entity,
     ) -> Vec<ItemStack> {
-        let _ = (loot, origin);
+        let _ = (loot, victim_entity);
         Vec::new()
     }
 

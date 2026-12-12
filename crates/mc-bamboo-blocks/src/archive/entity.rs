@@ -41,6 +41,20 @@ pub fn public_uuid(public: &crate::entity::EntityPublic) -> [u8; 16] {
 
 /// 官方 `Entity.saveWithoutId` 写出的共通键。`EntityStore` 里的 uid 当作网络实体 ID。
 pub fn write_entity(row: &EntityRow) -> Result<Tag> {
+    write_fields(row, false)
+}
+
+/// 谓词读取不带类型键的实体数据，浮漂等不写入区块的实体也有通用字段。
+/// Predicates read entity data without a type key, including common fields on unsaved entities.
+pub fn predicate_tag(row: &EntityRow) -> Result<Tag> {
+    let mut tag = write_fields(row, true)?;
+    if let Tag::Compound(fields) = &mut tag {
+        fields.retain(|(name, _)| name != "id");
+    }
+    Ok(tag)
+}
+
+fn write_fields(row: &EntityRow, predicate: bool) -> Result<Tag> {
     let mut out = Vec::new();
     let public = &row.public;
     let state = &row.state;
@@ -62,7 +76,10 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         // 官方闪电与钓鱼浮漂不写进存档（`EntityType.canSerialize` / `noSave` 为假），这里不导出它们。
         // Vanilla lightning bolts and fishing hooks are not serialized (`noSave()`); skip them.
         crate::entity::KindPublic::LightningBolt(_) | crate::entity::KindPublic::FishingHook(_) => {
-            return Ok(Tag::Compound(Vec::new()));
+            if !predicate {
+                return Ok(Tag::Compound(Vec::new()));
+            }
+            public.kind.entity_type()
         }
         crate::entity::KindPublic::EvokerFangs => kinds::EVOKER_FANGS,
         crate::entity::KindPublic::OminousItemSpawner(_) => kinds::OMINOUS_ITEM_SPAWNER,

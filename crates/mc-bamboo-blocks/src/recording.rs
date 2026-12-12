@@ -3329,11 +3329,11 @@ impl Level for Recording<'_> {
     fn mob_loot_drops(
         &mut self,
         loot: crate::entity::mob::MobDeathLoot,
-        origin: mc_bamboo_core::Vec3,
+        victim_entity: &crate::entity::Entity,
     ) -> Vec<ItemStack> {
         self.note_entities(16);
         self.uncacheable(Uncacheable::Random);
-        self.level.mob_loot_drops(loot, origin)
+        self.level.mob_loot_drops(loot, victim_entity)
     }
 
     fn entity_loot_drops(

@@ -2295,8 +2295,9 @@ impl Level for MobLevel {
     fn mob_loot_drops(
         &mut self,
         loot: mc_bamboo_blocks::entity::mob::MobDeathLoot,
-        origin: Vec3,
+        victim_entity: &mc_bamboo_blocks::entity::Entity,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        let origin = victim_entity.position;
         use mc_bamboo_data::registries::entity_type;
         use mc_bamboo_loot::{
             DamageSourceView, EntityDeathParams, EntityView, LootStack, Position,

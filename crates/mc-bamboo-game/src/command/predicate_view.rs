@@ -476,22 +476,22 @@ fn supporting_block(
 ///
 /// The same three facts for a world entity, from its own `mainSupportingBlockPos` and
 /// `wasTouchingWater`.
-fn entity_world_fields(region: &Region, uid: i32, view: &mut EntityView) {
-    let Some(entity) = region.entities.get(uid) else {
-        return;
-    };
+pub(crate) fn entity_world_fields(
+    chunks: &mc_bamboo_world::store::ChunkStore,
+    position: Vec3,
+    support: Option<BlockPos>,
+    in_water: bool,
+    view: &mut EntityView,
+) {
     let at = |offset| {
-        let pos = mc_bamboo_blocks::entity::on_pos(
-            entity.position,
-            entity.main_supporting_block,
-            offset,
-            |pos| region.chunks.block(pos).map_or(BlockState::AIR, BlockState),
-        );
+        let pos = mc_bamboo_blocks::entity::on_pos(position, support, offset, |pos| {
+            chunks.block(pos).map_or(BlockState::AIR, BlockState)
+        });
         (pos.x, pos.y, pos.z)
     };
     view.on_pos = Some(at(ON_POS_OFFSET));
     view.movement_affected_by_pos = Some(at(MOVEMENT_POS_OFFSET));
-    view.is_in_water = entity.in_water;
+    view.is_in_water = in_water;
 }
 
 /// 官方 `Input.STREAM_CODEC` 的七位按键；`sneak` 对应 `Input.shift()`。
@@ -561,7 +561,13 @@ pub(super) fn row_view(
     let public = &row.public;
     let uid = public.uid;
     let mut view = row_base(row);
-    entity_world_fields(region, uid, &mut view);
+    entity_world_fields(
+        &region.chunks,
+        public.position,
+        row.state.main_supporting_block,
+        row.state.in_water,
+        &mut view,
+    );
     // 官方 `Entity.getScoreboardName()`：非玩家实体用带连字符的 UUID 字符串。
     // 生物从 `KindPublic::Mob.uuid` 取，其余实体由实体 ID 确定性派生；这样
     // `entity_scores` 对非生物会去查计分板并判假，而不是报「不支持」。

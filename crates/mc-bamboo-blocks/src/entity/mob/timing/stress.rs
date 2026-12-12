@@ -506,7 +506,7 @@ impl Level for StressLevel {
     fn mob_loot_drops(
         &mut self,
         _loot: crate::entity::mob::MobDeathLoot,
-        _origin: Vec3,
+        _victim_entity: &crate::entity::Entity,
     ) -> Vec<ItemStack> {
         Vec::new()
     }

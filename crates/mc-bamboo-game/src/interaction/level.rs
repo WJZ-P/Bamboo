@@ -22,10 +22,7 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::GameMode,
 };
-use mc_bamboo_world::{
-    poi::PoiStore,
-    store::ChunkStoreMut,
-};
+use mc_bamboo_world::{poi::PoiStore, store::ChunkStoreMut};
 
 use super::BlockChanges;
 use crate::{
@@ -2446,8 +2443,9 @@ impl Level for RegionLevel<'_> {
     fn mob_loot_drops(
         &mut self,
         loot: mc_bamboo_blocks::entity::mob::MobDeathLoot,
-        origin: Vec3,
+        victim_entity: &mc_bamboo_blocks::entity::Entity,
     ) -> Vec<ItemStack> {
+        let origin = victim_entity.position;
         use mc_bamboo_blocks::entity::KindPublic;
         let source = loot.source;
         let actor = |uid| {
@@ -2457,6 +2455,15 @@ impl Level for RegionLevel<'_> {
             if let Some(entity) = self.entities.public_at(uid) {
                 let mut view = mc_bamboo_loot::EntityView::new(entity.kind.entity_type());
                 view.position = Some(loot_position(entity.position));
+                let inputs = self.loot_global.data.loot.entity_inputs;
+                if (inputs.scoreboard || inputs.nbt || inputs.movement || inputs.slots)
+                    && let Some(row) = self
+                        .entities
+                        .row_of(uid)
+                        .and_then(|index| self.entities.row_at(index))
+                {
+                    describe_row(&mut view, row, &self.chunks, self.loot_global);
+                }
                 if let KindPublic::Mob(mob) = &entity.kind {
                     view.is_living = true;
                     // 青蛙吃掉岩浆怪：`entities/magma_cube` 按攻击者的 `frog/variant` 组件
@@ -2537,6 +2544,7 @@ impl Level for RegionLevel<'_> {
         }
         .map(|player| self.player_loot_view(player));
         let mut victim = mc_bamboo_loot::EntityView::new(loot.victim.entity_type());
+        describe_nonplayer(&mut victim, victim_entity, &self.chunks, self.loot_global);
         victim.is_living = true;
         victim.is_on_fire = loot.on_fire;
         victim.position = Some(loot_position(origin));
@@ -2976,6 +2984,79 @@ pub(crate) fn player_loot_view(
     describe_player(&region.into(), &region.global, player, carried)
 }
 
+/// 死亡和收竿时实体已从实体表中取出，直接借本次结算的实体。
+/// During death and retrieval the entity is out of the store. Borrow the live entity directly.
+pub(crate) fn describe_nonplayer(
+    view: &mut mc_bamboo_loot::EntityView,
+    entity: &mc_bamboo_blocks::entity::Entity,
+    chunks: &mc_bamboo_world::store::ChunkStore,
+    global: &crate::global::GlobalView,
+) {
+    let inputs = global.data.loot.entity_inputs;
+    if inputs.nbt || inputs.slots {
+        describe_row(view, &entity.clone().split(), chunks, global);
+        return;
+    }
+    if inputs.scoreboard {
+        describe_holder(view, entity.uuid, global);
+    }
+    if inputs.movement {
+        view.movement = Some(loot_position(entity.delta));
+        view.fall_distance = Some(entity.fall_distance);
+        view.is_on_ground = entity.on_ground;
+        crate::command::predicate_view::entity_world_fields(
+            chunks,
+            entity.position,
+            entity.main_supporting_block,
+            entity.in_water,
+            view,
+        );
+    }
+}
+
+fn describe_holder(
+    view: &mut mc_bamboo_loot::EntityView,
+    uuid: [u8; 16],
+    global: &crate::global::GlobalView,
+) {
+    let name = uuid::Uuid::from_bytes(uuid).to_string();
+    view.team = global.scoreboard.team_of(&name).map(str::to_owned);
+    view.scoreboard_name = Some(name);
+}
+
+fn describe_row(
+    view: &mut mc_bamboo_loot::EntityView,
+    row: &mc_bamboo_blocks::entity::EntityRow,
+    chunks: &mc_bamboo_world::store::ChunkStore,
+    global: &crate::global::GlobalView,
+) {
+    let inputs = global.data.loot.entity_inputs;
+    if inputs.scoreboard {
+        describe_holder(view, row.public.uuid, global);
+    }
+    if inputs.nbt {
+        view.nbt = mc_bamboo_blocks::archive::entity::predicate_tag(row).ok();
+    }
+    if inputs.slots {
+        view.slots = crate::command::slots::row_items(row)
+            .iter()
+            .map(|(&slot, stack)| (slot, game_stack_to_loot(stack)))
+            .collect();
+    }
+    if inputs.movement {
+        view.movement = Some(loot_position(row.public.delta));
+        view.fall_distance = Some(row.state.fall_distance);
+        view.is_on_ground = row.public.on_ground;
+        crate::command::predicate_view::entity_world_fields(
+            chunks,
+            row.public.position,
+            row.state.main_supporting_block,
+            row.state.in_water,
+            view,
+        );
+    }
+}
+
 fn describe_player(
     scene: &crate::command::looking_at::Scene<'_>,
     global: &crate::global::GlobalView,
@@ -3013,7 +3094,9 @@ fn describe_player(
             }
             Target::World(uid) => {
                 let row = scene.entities.row_at(scene.entities.row_of(uid)?)?;
-                Some(predicate_view::row_base(row))
+                let mut seen = predicate_view::row_base(row);
+                describe_row(&mut seen, row, scene.chunks, global);
+                Some(seen)
             }
         });
         info.looking_at = Some(target.map(Box::new));
