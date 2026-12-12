@@ -569,8 +569,14 @@ pub(crate) fn hurt_player_by_mob(
     id: PlayerId,
     source: DamageSource,
     amount: f32,
+    incoming_motion: Option<(Vec3, bool)>,
 ) -> PlayerHit {
     start_hit(parts, id, source, amount, |parts, accepted| {
+        if let Some(motion) = incoming_motion
+            && let Some(player) = parts.players.get_mut(&id)
+        {
+            (player.motion.delta, player.on_ground) = motion;
+        }
         settle_mob_hit(parts, id, source, amount, accepted)
     })
 }
@@ -1381,7 +1387,7 @@ fn knockback(
         delta.y
     };
     player.sync.needs_sync = true;
-    player.motion.travel_active = true;
+    player.motion.travel_active |= source.attacker_is_player || source.kind.is_projectile();
     player.motion.delta = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
 }
 

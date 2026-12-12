@@ -1566,15 +1566,19 @@ impl Level for RegionLevel<'_> {
         amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::level::PlayerHit> {
-        if self.player_side.is_some()
+        let id = PlayerId(target);
+        let incoming_motion = if self.player_side.is_some()
+            && (source.attacker_is_player || source.kind.is_projectile())
             && !source.kind.no_knockback()
-            && let Some(player) = self.players.players_mut().get_mut(&PlayerId(target))
         {
-            (player.motion.delta, player.on_ground) =
-                crate::player_move::melee_motion(&self.chunks, player);
-        }
+            self.players
+                .get(&id)
+                .map(|player| crate::player_move::melee_motion(&self.chunks, player))
+        } else {
+            None
+        };
         self.with_hurt_parts(attacker, true, |parts| {
-            crate::player_hurt::hurt_player_by_mob(parts, PlayerId(target), source, amount)
+            crate::player_hurt::hurt_player_by_mob(parts, id, source, amount, incoming_motion)
         })
     }
 
