@@ -162,6 +162,8 @@ pub(crate) struct EntitySync {
     /// markHurt 要求同步给自己和旁观者，近战主目标可提前消费。
     /// markHurt requests motion for self and viewers unless melee already consumed it.
     pub(crate) sync_velocity: bool,
+    /// 实体刻前的追踪结果。 / Motion sampled before entities tick.
+    pending_motion: Option<TrackedMotion>,
     /// 观察者上次收到的速度。 / The last velocity sent to observers.
     last_sent_movement: Vec3,
     /// 元数据变了：这一 tick 进入周期，把变化发给观察者和玩家自己。
@@ -237,6 +239,7 @@ impl EntitySync {
             shared_flags: 0,
             needs_sync: false,
             sync_velocity: false,
+            pending_motion: None,
             last_sent_movement: Vec3::default(),
             metadata_dirty: false,
             frozen_ticks_dirty: false,
@@ -393,7 +396,7 @@ pub(crate) fn sync_entities(region: &mut Region) {
     region.profiler.end_sub();
     region.profiler.start_sub(SubPhase::PlayerSync);
     for player in region.players.values_mut() {
-        send_changes(player, &mut region.links, &region.chunks);
+        send_changes(player, &mut region.links);
     }
     region.profiler.end_sub();
 }
@@ -491,27 +494,48 @@ fn worn_equipment(player: &Player) -> Vec<(EquipmentSlot, &ItemStack)> {
         .collect()
 }
 
-/// 每名玩家每 tick 调用一次。`entities.md` 7.2。
-fn send_changes(
-    player: &mut Player,
-    links: &mut Links,
-    chunks: &mc_bamboo_world::store::ChunkStore,
-) {
+#[derive(Debug, Clone, Copy)]
+struct TrackedMotion {
+    movement: Vec3,
+    needs_sync: bool,
+    sync_velocity: bool,
+}
+
+/// 追踪在实体刻之前。保留当时的速度，投射物等在实体刻中的击退留到下一刻同步。
+/// Tracking precedes entity ticks. Preserve that velocity and leave projectile hits for the next tick.
+pub(crate) fn before_entity_ticks(region: &mut Region) {
+    for player in region.players.values_mut() {
+        if player.sync.needs_sync || player.sync.sync_velocity {
+            let (movement, _) = crate::player_move::melee_motion(&region.chunks, player);
+            player.sync.pending_motion = Some(TrackedMotion {
+                movement,
+                needs_sync: mem::take(&mut player.sync.needs_sync),
+                sync_velocity: mem::take(&mut player.sync.sync_velocity),
+            });
+        }
+        // ServerPlayer.tick 递减伤害冷却，受伤动画要到连接的 doTick 才递减。
+        // ServerPlayer.tick advances damage cooldown. Hurt animation advances later in doTick.
+        player.health.tick_damage_cooldown();
+    }
+}
+
+/// 每名玩家每 tick 调用一次。 / Once per player per tick.
+fn send_changes(player: &mut Player, links: &mut Links) {
+    let pending = player.sync.pending_motion.take();
+    let forced = pending.filter(|motion| motion.needs_sync);
     player.sync.ticks_since_cycle += 1;
     if player.sync.tick_count.is_multiple_of(UPDATE_INTERVAL)
-        || player.sync.needs_sync
+        || forced.is_some()
         || player.sync.metadata_dirty
         || player.sync.force_shared_flags
     {
-        run_cycle(player, links, chunks);
-        player.sync.needs_sync = false;
+        run_cycle(player, links, forced);
     }
     player.sync.tick_count += 1;
-    if mem::take(&mut player.sync.sync_velocity) {
-        let (movement, _) = crate::player_move::melee_motion(chunks, player);
+    if let Some(motion) = pending.filter(|motion| motion.sync_velocity) {
         let frames = encode_frames(&SetEntityMotion {
             entity_id: player.id.0,
-            movement,
+            movement: motion.movement,
         });
         player.sync.send_to_viewers(links, &frames);
         links.send_frames(player.id, &frames);
@@ -519,7 +543,7 @@ fn send_changes(
 }
 
 /// 一个周期里包的顺序是固定的：移动包、`set_entity_data`、`rotate_head`。
-fn run_cycle(player: &mut Player, links: &mut Links, chunks: &mc_bamboo_world::store::ChunkStore) {
+fn run_cycle(player: &mut Player, links: &mut Links, forced: Option<TrackedMotion>) {
     let yaw = pack_degrees(player.yaw);
     let pitch = pack_degrees(player.pitch);
     let ticks = mem::take(&mut player.sync.ticks_since_cycle);
@@ -527,8 +551,8 @@ fn run_cycle(player: &mut Player, links: &mut Links, chunks: &mc_bamboo_world::s
 
     let movement = choose_movement(player, yaw, pitch);
     let mut frames = Vec::new();
-    if !player.riding.is_passenger() && (player.sync.needs_sync || player.sync.is_fall_flying()) {
-        let (velocity, _) = crate::player_move::melee_motion(chunks, player);
+    if !player.riding.is_passenger() && (forced.is_some() || player.sync.is_fall_flying()) {
+        let velocity = forced.map_or(player.motion.delta, |motion| motion.movement);
         let difference = velocity.distance_to_sqr(player.sync.last_sent_movement);
         if difference > 1.0e-7 || difference > 0.0 && velocity.length_sqr() == 0.0 {
             player.sync.last_sent_movement = velocity;

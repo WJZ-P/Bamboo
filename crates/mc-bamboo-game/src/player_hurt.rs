@@ -71,7 +71,7 @@ impl HealthSync {
 ///
 /// The isolated health fixtures run without a later block effects phase.
 pub(crate) fn tick(region: &mut Region) {
-    tick_inner(region, |_| false);
+    tick_inner::<false>(region, |_| false);
 }
 
 /// 推进健康和伤害冷却，返回要在冻伤判定之后完成 `FoodData.tick` 的玩家。
@@ -79,10 +79,13 @@ pub(crate) fn tick(region: &mut Region) {
 /// Advances health and hurt cooldowns, returning players whose `FoodData.tick` must follow
 /// the freeze damage check.
 pub(crate) fn tick_before_freeze(region: &mut Region) -> Vec<PlayerId> {
-    tick_inner(region, crate::player_environment::may_take_freeze_damage)
+    tick_inner::<true>(region, crate::player_environment::may_take_freeze_damage)
 }
 
-fn tick_inner(region: &mut Region, defer_food: fn(&Player) -> bool) -> Vec<PlayerId> {
+fn tick_inner<const AFTER_ENTITIES: bool>(
+    region: &mut Region,
+    defer_food: fn(&Player) -> bool,
+) -> Vec<PlayerId> {
     let difficulty = region.global.difficulty as i32;
     let natural_regen = region
         .global
@@ -98,7 +101,11 @@ fn tick_inner(region: &mut Region, defer_food: fn(&Player) -> bool) -> Vec<Playe
         // `LivingEntity.baseTick` 也递减 hurtTime；只有 `isAlive()` 为真才
         // 跑 `tickRegeneration` / `FoodData.tick`。
         player.warden_spawn_tracker.tick();
-        player.health.tick_cooldowns();
+        if AFTER_ENTITIES {
+            player.health.tick_hurt_time();
+        } else {
+            player.health.tick_cooldowns();
+        }
         // 等出生点区块就绪时不跑玩家 tick、回血和饥饿。
         // No player tick, regeneration or food while spawn chunks are pending.
         if player.spawn_pending.is_some() {

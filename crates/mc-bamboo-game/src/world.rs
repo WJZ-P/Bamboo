@@ -5897,6 +5897,7 @@ fn run_island_world(
         let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
+    entity_sync::before_entity_ticks(region);
     let tick_entities = |region: &mut Region| {
         interaction::run_entity_ticks_with_mode(entity_threads, region, entity_pool)
     };

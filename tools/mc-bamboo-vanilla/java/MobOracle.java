@@ -38203,7 +38203,53 @@ public final class MobOracle {
             all.add(sc);
         }
 
+        // 构造器没有种子入口。保留正常使用流程，只在第一次实体刻前重放一次带种子的发射。
+        // Constructors take no seed. Keep the normal use path and repeat the launch with a seed before the first tick.
+        private static void seedShot(String name, ServerPlayer player,
+                net.minecraft.world.entity.projectile.Projectile shot) throws Exception {
+            setRandom(shot, RandomSource.create(ENTITY_RANDOM_SEED).nextLong());
+            shot.setUUID(Mth.createInsecureUUID(shot.getRandom()));
+            if (name.endsWith("_crossbow")) {
+                var shoot = CrossbowItem.class.getDeclaredMethod("shootProjectile", LivingEntity.class,
+                        net.minecraft.world.entity.projectile.Projectile.class, int.class, float.class, float.class,
+                        float.class, LivingEntity.class);
+                shoot.setAccessible(true);
+                shoot.invoke(Items.CROSSBOW, player, shot, 0, 3.15F, 1.0F, 0.0F, null);
+            } else {
+                float power = name.endsWith("_bow") ? BowItem.getPowerForTime(17) * 3.0F : 2.5F;
+                shot.shootFromRotation(player, player.getXRot(), player.getYRot(), 0.0F, power, 1.0F);
+            }
+        }
+
+        private static void rangedAttacks(List<Sc> all) {
+            for (String weapon : new String[] {"bow", "crossbow", "trident"}) {
+                Sc sc = new Sc("hurt_pvp_shot_" + weapon, 46);
+                sc.trace = true;
+                sc.meleeTrace = true;
+                JsonObject shooter = sc.player();
+                sc.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+                switch (weapon) {
+                    case "bow" -> {
+                        give(shooter, "main", Items.BOW, 1);
+                        give(shooter, "off", Items.ARROW, 1);
+                        sc.useItem(1, 0, MAIN).release(18, 0);
+                    }
+                    case "crossbow" -> {
+                        give(shooter, "main", Items.CROSSBOW, 1);
+                        give(shooter, "off", Items.ARROW, 1);
+                        sc.useItem(1, 0, MAIN).release(30, 0).useItem(32, 0, MAIN);
+                    }
+                    case "trident" -> {
+                        give(shooter, "main", Items.TRIDENT, 1);
+                        sc.useItem(1, 0, MAIN).release(13, 0);
+                    }
+                }
+                all.add(sc);
+            }
+        }
+
         private static void damage(List<Sc> all) {
+            rangedAttacks(all);
             maceSmash(all);
             combatFooting(all);
             meleeAttacks(all);
@@ -39070,6 +39116,13 @@ public final class MobOracle {
                 // `ServerChunkCache.tick` tracks entities before entity and connection ticks. The
                 // players share a chunk and start tracking one another on tick 2, after the first batch.
                 if (trackers != null) trackers.sync(tick);
+                if (scene.name.startsWith("player_event_hurt_pvp_shot_")) {
+                    for (Entity entity : world.tracked) {
+                        if (entity.tickCount == 0 && entity instanceof net.minecraft.world.entity.projectile.Projectile shot) {
+                            seedShot(scene.name, players.get(0), shot);
+                        }
+                    }
+                }
                 // `ServerLevel.tick` 的实体段：没被移除的非乘客实体按进入世界的先后 tick，乘客跟着载具。
                 // The entity part of `ServerLevel.tick`: non-passenger entities tick in join order
                 // and passengers follow their vehicle.
@@ -39249,6 +39302,8 @@ public final class MobOracle {
                             }
                         }
                     }
+                    if (scene.name.startsWith("player_event_hurt_pvp_shot_") && tick == scene.ticks
+                            && players.get(1).getHealth() == 20.0F) throw new IllegalStateException(scene.name);
                     if (scene.name.equals("player_event_hurt_pvp_mace_smash") && tick == 24
                             && (players.get(1).getHealth() >= 10.0F || players.get(2).getDeltaMovement().y <= 0.5)) {
                         throw new IllegalStateException(scene.name);

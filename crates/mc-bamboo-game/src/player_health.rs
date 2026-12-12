@@ -104,7 +104,22 @@ impl PlayerHealth {
         self.health <= 0.0 || self.death_time > 0
     }
 
-    /// `ServerPlayer.doTick` 里三个倒计时的推进。
+    /// 受伤冷却在玩家的实体刻递减。 / Damage cooldown advances in the player entity tick.
+    pub(crate) fn tick_damage_cooldown(&mut self) {
+        if self.damage_cooldown > 0 {
+            self.damage_cooldown -= 1;
+        }
+    }
+
+    /// 受伤动画和无敌时间在连接刻递减。 / Hurt animation and invulnerability advance in the connection tick.
+    pub(crate) fn tick_hurt_time(&mut self) {
+        let (_, hurt, invulnerable) =
+            rules::tick_cooldowns(0, self.hurt_time, self.invulnerable_time);
+        self.hurt_time = hurt;
+        self.invulnerable_time = invulnerable;
+    }
+
+    /// 独立推进两段倒计时。 / Advance both phases outside the world loop.
     pub fn tick_cooldowns(&mut self) {
         let (cooldown, hurt, invulnerable) =
             rules::tick_cooldowns(self.damage_cooldown, self.hurt_time, self.invulnerable_time);

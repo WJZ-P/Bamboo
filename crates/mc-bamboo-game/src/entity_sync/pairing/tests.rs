@@ -605,7 +605,7 @@ fn pairing_bench_wander() {
             }
             for region in pair.regions() {
                 for player in region.players.values_mut() {
-                    super::super::send_changes(player, &mut region.links, &region.chunks);
+                    super::super::send_changes(player, &mut region.links);
                 }
                 crate::chunk_tracking::send_chunks(region);
                 region.links.flush();
