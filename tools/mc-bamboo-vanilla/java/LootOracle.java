@@ -212,6 +212,16 @@ public final class LootOracle {
         try (CloseableResourceManager resources =
                 new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
             World world = World.load(resources);
+            // 攻击和掉落拆堆都先查物品特性。默认特性下结果恒真时，游戏热路径可省略这一步。
+            // Attacks and loot splitting both check item features. The default set enables every stack.
+            if (BuiltInRegistries.ITEM.size() != 1658 || !ItemStack.EMPTY.isItemEnabled(FeatureFlags.DEFAULT_FLAGS)) {
+                throw new AssertionError("Unexpected default item registry or empty stack");
+            }
+            for (Item item : BuiltInRegistries.ITEM) {
+                if (!item.getDefaultInstance().isItemEnabled(FeatureFlags.DEFAULT_FLAGS)) {
+                    throw new AssertionError("Disabled item in attacks and drops: " + BuiltInRegistries.ITEM.getKey(item));
+                }
+            }
             if (functions != null) {
                 functionCases(world, functions, seed, cases);
                 return;

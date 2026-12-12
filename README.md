@@ -660,8 +660,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `syncVelocity` 这个状态位，`ServerEntity` 的逐刻速度同步语义也没有对齐。够距按官方
   `handleAttack` 的
   `isWithinAttackRange`：实体交互距离（生存 3.0 / 创造 5.0，武器带 `attack_range`
-  组件时读组件）配 3.0 缓冲，量眼睛到目标整个碰撞盒的闭区间距离，并查世界边界
-  （`mainHandItem.isItemEnabled(enabledFeatures())` 的 feature flag 没查）；这一层完全
+  组件时读组件）配 3.0 缓冲，量眼睛到目标整个碰撞盒的闭区间距离，并查世界边界。
+  26.3 默认特性下，主手物品（含空手）全部允许攻击。对拍逐个检查 1658 个物品和空堆。距离检查完全
   没进 `mob-oracle`（夹具直接调 `Player.attack`），由
   `attack_reach_uses_the_entity_interaction_range` 等单测守住；
   横扫候选按主目标的整个碰撞盒 `inflate(1, 0.25, 1)` 与候选碰撞盒相交判定（不是位置
@@ -2272,7 +2272,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   官方 `CompoundTag` 是哈希序，这里可能不同，只影响「先判假还是先报不支持」。
   `execute-oracle` 里 66 条 `if predicate` 整命令（实体类型、效果、NBT、队伍、闪电、玩家、`entity_scores`、
   流体、群系、结构、`slots`）和官方逐条一致，另加了一道乘客谓词整命令。
-  随机序列不存档，也没有 `salt`、`includeWorldSeed`、`includeSequenceId` 开关（默认 salt 0，后两项都开）。掉落不查物品的功能开关（`isItemEnabled`）。乘客谓词现在遍历 `Entity.getPassengers()` 的全部乘客（`EntityView::passengers` 由骑乘树填满），`execute-oracle` 加了一道乘客谓词整命令。
+  随机序列不存档，也没有 `salt`、`includeWorldSeed`、`includeSequenceId` 开关（默认 salt 0，后两项都开）。默认特性集下，官方拆堆前的 `isItemEnabled` 对全表都为真，掉落对拍会检查这一前提。乘客谓词现在遍历 `Entity.getPassengers()` 的全部乘客（`EntityView::passengers` 由骑乘树填满），`execute-oracle` 加了一道乘客谓词整命令。
 - 工作台（含玩家物品栏里的 2×2）、合成器、切石机、锻造台、熔炉、高炉、烟熏炉、酿造台、织布机、
   砂轮、附魔台、铁砧和制图台已经接上菜单。
   合成、烧炼、切石、锻造、酿造、织布和砂轮会查配方或组件。纹饰、染色、药水、烟花、书复制、修复、盾牌装饰、
