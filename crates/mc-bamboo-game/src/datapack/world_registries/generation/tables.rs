@@ -82,7 +82,22 @@ impl Tables {
                 }
             }
             qualify(&mut value, name);
+            // 要塞定位还绑定原有同心环。其他环配置暂交给存档保护。
+            // Stronghold location still requires the original ring set. Guard other placements.
+            if name == "structure_set"
+                && (value["placement"]["type"] == "minecraft:concentric_rings")
+                    != (key == "minecraft:strongholds")
+            {
+                unsupported.push(change.clone());
+                continue;
+            }
             entries.insert(key.clone(), value);
+        }
+        if name == "structure_set"
+            && let Some(root) = &self.root
+            && let Err(error) = super::structures::sets(root)
+        {
+            errors.push(format!("{registry}: {error}"));
         }
         if name == "block_state_provider"
             && errors.is_empty()
@@ -202,6 +217,8 @@ fn qualify(value: &mut Value, field: &str) {
                         | "direction"
                         | "property"
                         | "surface_type"
+                        | "frequency_reduction_method"
+                        | "spread_type"
                 ) =>
         {
             key.insert_str(usize::from(key.starts_with('#')), "minecraft:");

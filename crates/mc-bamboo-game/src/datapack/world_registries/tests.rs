@@ -2116,3 +2116,52 @@ fn ambient_tracks_keep_their_network_types_and_other_timeline_entries() {
     packs.write(path, &bad.to_string());
     assert!(load_pack().unwrap_err().to_string().contains("probability"));
 }
+
+fn plains_villages_at_origin(packs: &Packs) {
+    packs.pack("village");
+    packs.write("village/data/minecraft/worldgen/structure_set/villages.json",r#"{
+        "placement":{"type":"random_spread","spacing":32,"separation":31,"salt":10387312,"spread_type":"linear"},
+        "structures":[{"structure":"village_plains","weight":1}]
+    }"#);
+}
+
+#[test]
+fn pack_structure_sets_choose_the_start_chunk_and_guard_invalid_spreads() {
+    use crate::{world_options::WorldGenConfig, worldgen_structures::structure_starts};
+    let packs = Packs::new("village-grid");
+    plains_villages_at_origin(&packs);
+    let load_pack = || load(&packs.resources(&["vanilla", "file/village"]));
+    let loaded = load_pack().unwrap();
+    assert!(loaded.unsupported.is_empty());
+    let config = WorldGenConfig {
+        generation: loaded.generation,
+        ..Default::default()
+    };
+    // 随机偏移的上界是 32 - 31，每格只能取 0，负数坐标按向下取整分格。
+    // nextInt(32 - 31) can only return zero. Negative chunks use floor division.
+    for (x, z, expected) in [(0, 0, true), (1, 0, false), (-1, 0, false), (-32, 0, true)] {
+        let starts = structure_starts(&config, x, z).unwrap();
+        assert_eq!(
+            starts
+                .get("minecraft:village_plains")
+                .is_some_and(|s| s.is_valid()),
+            expected,
+            "{x},{z}"
+        );
+    }
+    let key = "village/data/probe/worldgen/structure_set/extra.json";
+    for (spacing, target, error) in [
+        (5, "village_plains", "spacing"),
+        (6, "probe:absent", "probe:absent"),
+    ] {
+        packs.write(
+            key,
+            &serde_json::json!({
+                "placement":{"type":"random_spread","spacing":spacing,"separation":5,"salt":123},
+                "structures":[{"structure":target,"weight":1}]
+            })
+            .to_string(),
+        );
+        assert!(load_pack().unwrap_err().to_string().contains(error));
+    }
+}

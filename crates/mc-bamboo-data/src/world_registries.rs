@@ -82,6 +82,7 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:worldgen/material_rule",
     "minecraft:worldgen/material_condition",
     "minecraft:worldgen/carver",
+    "minecraft:worldgen/structure_set",
 ];
 
 /// 聊天装饰里的一个参数（官方 `ChatTypeDecoration.Parameter`）。

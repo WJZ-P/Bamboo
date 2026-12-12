@@ -665,7 +665,8 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             | "minecraft:worldgen/noise_settings"
             | "minecraft:worldgen/material_rule"
             | "minecraft:worldgen/material_condition"
-            | "minecraft:worldgen/carver" => {
+            | "minecraft:worldgen/carver"
+            | "minecraft:worldgen/structure_set" => {
                 generation.collect(
                     &resources,
                     table.name,
