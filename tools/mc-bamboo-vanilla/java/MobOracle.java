@@ -37632,6 +37632,27 @@ public final class MobOracle {
         }
 
         private static void blockItems(List<Sc> all) {
+            all.add(click("use_on_stand", Items.ARMOR_STAND, Blocks.STONE.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_cushion", BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace("blue_cushion")),
+                    Blocks.STONE.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_crystal", Items.END_CRYSTAL, Blocks.OBSIDIAN.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_firework", Items.FIREWORK_ROCKET, Blocks.STONE.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_minecart", Items.MINECART, Blocks.RAIL.defaultBlockState(), Direction.UP)
+                    .block(5, 63, 0, Blocks.GOLD_BLOCK.defaultBlockState()));
+            all.add(click("use_on_frame", Items.ITEM_FRAME, Blocks.STONE.defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_egg", Items.COW_SPAWN_EGG, Blocks.STONE.defaultBlockState(), Direction.UP));
+            for (Item item : List.of(Items.WATER_BUCKET, Items.BUCKET, Items.GLASS_BOTTLE, Items.LILY_PAD)) {
+                boolean pour = item == Items.WATER_BUCKET;
+                String name = pour ? "use_on_pour" : item == Items.BUCKET ? "use_on_fill"
+                        : item == Items.GLASS_BOTTLE ? "use_on_bottle" : "use_on_lily";
+                Sc sc = new Sc(name, 3);
+                sc.liveBlocks = true;
+                give(sc.player(2.5, 64, 0.5, -90.0F, 60.0F), "main", item, 1);
+                if (!pour) sc.block(3, 64, 0, Blocks.WATER.defaultBlockState());
+                sc.watch(3, 64, 0).watch(3, 65, 0);
+                sc.useItemOn(1, 0, MAIN, 3, 63, 0, Direction.UP).useItem(2, 0, MAIN);
+                all.add(sc);
+            }
             all.add(click("use_on_strip", Items.IRON_AXE, Blocks.OAK_LOG.defaultBlockState(), Direction.WEST));
             all.add(click("use_on_scrape", Items.IRON_AXE, BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("oxidized_copper")).defaultBlockState(), Direction.WEST));
             all.add(click("use_on_unwax", Items.IRON_AXE, BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("waxed_weathered_copper")).defaultBlockState(), Direction.WEST));
