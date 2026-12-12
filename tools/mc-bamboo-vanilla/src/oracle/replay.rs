@@ -1535,6 +1535,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             //
             // Action-bar text and the command-block editor are not part of a block case.
             | Effect::Overlay { .. }
+            | Effect::OverlayText(_)
             | Effect::OpenCommandBlock { .. }
             // 生物对玩家的伤害意图不属于方块题，游戏层单独处理。
             | Effect::RidingEvents(_)
@@ -1749,6 +1750,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             // The campfire food block-entity packet is not compared. The game layer still sends it.
             | Effect::CampfireChanged { .. }
             | Effect::Overlay { .. }
+            | Effect::OverlayText(_)
             | Effect::OpenCommandBlock { .. }
             | Effect::RidingEvents(_)
             | Effect::StartedRiding { .. }

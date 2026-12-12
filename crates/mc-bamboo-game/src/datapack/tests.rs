@@ -2569,3 +2569,56 @@ fn pack_enchantment_providers_freeze_rules_and_reload_choices() {
     packs.write(mob, r#"{"type":"by_cost_with_difficulty","enchantments":"efficiency","min_cost":0,"max_cost_span":0}"#);
     assert!(PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).is_err());
 }
+
+#[test]
+fn bed_and_water_tracks_follow_the_world_clock_and_keep_pack_messages() {
+    use mc_bamboo_blocks::{BedProblem, World};
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+
+    let packs = Packs::new("bed-track");
+    packs.pack("day");
+    packs.write("day/data/minecraft/timeline/day.json",r#"{
+        "clock":"overworld","period_ticks":20,"tracks":{
+            "gameplay/bed_rule":{"keyframes":[
+                {"ticks":0,"value":{"can_sleep":"always","can_set_spawn":"never"}},
+                {"ticks":10,"value":{"can_sleep":"never","can_set_spawn":"always","error_message":{"text":"The bed is resting"}}}
+            ]},
+            "gameplay/straw_bed_rule":{"keyframes":[
+                {"ticks":0,"value":{"can_sleep":"never","can_set_spawn":"always","destroy_on_leave":true}}
+            ]},
+            "gameplay/water_evaporates":{"keyframes":[{"ticks":0,"value":true}]},
+            "gameplay/increased_fire_burnout":{"keyframes":[{"ticks":0,"value":true}]}
+        }
+    }"#);
+    let mut harness = harness(&[], &[]);
+    harness.global.packs =
+        PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let _bound = harness.global.packs.data.bound.bind();
+    let pos = BlockPos::new(8, flat::surface_y() + 1, 8);
+    let straw = pos.south();
+    harness.region.chunks.set_block(pos, blocks::RED_BED);
+    harness.region.chunks.set_block(straw, blocks::STRAW_BED);
+    for (ticks, denied) in [(0, false), (9, false), (10, true), (19, true), (20, false)] {
+        harness.region.global.clock.total_ticks = ticks;
+        let (mut level, ticks) = harness.region.block_level();
+        let world = World::new(&mut level, ticks);
+        assert_eq!(world.bed_denies_sleep(pos), denied);
+        assert!(world.bed_denies_sleep(straw));
+        assert!(world.water_evaporates(pos));
+        assert!(world.increased_fire_burnout(pos));
+    }
+    harness.region.global.clock.total_ticks = 10;
+    crate::sleep::on_sleep_in_bed(
+        &mut harness.region,
+        harness.id,
+        pos,
+        true,
+        Some(BedProblem::NotPossibleNow),
+    );
+    assert_eq!(harness.count("The bed is resting"), 1);
+    assert_eq!(harness.count("block.minecraft.bed.no_sleep"), 0);
+    let player = harness.region.players.get(&harness.id).unwrap();
+    assert!(player.respawn.is_some());
+    assert!(player.sleep.is_none());
+}

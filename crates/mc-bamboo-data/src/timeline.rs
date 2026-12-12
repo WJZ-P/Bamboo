@@ -146,6 +146,11 @@ pub enum Attribute {
     SunAngle,
     VillagerActivity,
     BabyVillagerActivity,
+    BedRule,
+    StrawBedRule,
+    RespawnAnchorWorks,
+    WaterEvaporates,
+    IncreasedFireBurnout,
 }
 
 impl Attribute {
@@ -154,6 +159,11 @@ impl Attribute {
     /// Look up by `EnvironmentAttributes` name; `None` for attributes the server does not read.
     pub fn by_name(name: &str) -> Option<Self> {
         Some(match name {
+            "minecraft:gameplay/bed_rule" => Self::BedRule,
+            "minecraft:gameplay/straw_bed_rule" => Self::StrawBedRule,
+            "minecraft:gameplay/respawn_anchor_works" => Self::RespawnAnchorWorks,
+            "minecraft:gameplay/water_evaporates" => Self::WaterEvaporates,
+            "minecraft:gameplay/increased_fire_burnout" => Self::IncreasedFireBurnout,
             "minecraft:gameplay/sky_light_level" => Self::SkyLightLevel,
             "minecraft:gameplay/monsters_burn" => Self::MonstersBurn,
             "minecraft:gameplay/bees_stay_in_hive" => Self::BeesStayInHive,
@@ -185,6 +195,8 @@ pub enum Value {
     FloatAlpha(f32, f32),
     /// [`MOON_PHASES`] 或 [`ACTIVITIES`] 里的下标。 / An index into [`MOON_PHASES`] or [`ACTIVITIES`].
     Index(u8),
+    /// 本条时间线中的床规则下标。 / Bed rule index within this timeline.
+    Bed(u32),
 }
 
 /// `MoonPhase` 的序列化名，按 `index()` 排。
@@ -341,6 +353,14 @@ pub struct Marker {
     pub show_in_commands: bool,
 }
 
+/// 床规则与可选的提示文本。文本在加载时编码，读时借用。
+/// Bed rule with optional message encoded at load time and borrowed by readers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BedFrame {
+    pub rule: crate::dimension::BedRule,
+    pub message: Option<Arc<[u8]>>,
+}
+
 /// 一条时间线里服务端读的部分。
 /// The part of one timeline the server reads.
 #[derive(Debug, Clone, PartialEq)]
@@ -350,6 +370,7 @@ pub struct Timeline {
     pub clock: String,
     pub period: Option<i32>,
     pub tracks: Vec<Track>,
+    pub beds: Vec<BedFrame>,
     pub markers: Vec<Marker>,
 }
 

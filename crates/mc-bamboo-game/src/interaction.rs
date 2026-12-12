@@ -1353,6 +1353,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             //
             // `ServerPlayer.sendOverlayMessage` → `sendSystemMessage(message, true)`;
             // overlay messages always arrive, even for hidden chat. Only the acting player.
+            Effect::OverlayText(ref bytes) => {
+                if let Some(id) = initiator
+                    && let Some(content) = crate::sleep::bed_message(bytes)
+                {
+                    crate::chat::send_system_message(region, id, &content, true);
+                }
+            }
             Effect::Overlay { key, first, second } => {
                 let Some(id) = initiator else {
                     continue;

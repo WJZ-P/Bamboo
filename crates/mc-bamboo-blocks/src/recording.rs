@@ -879,6 +879,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::DispenserEquipped { .. } => 15,
         Effect::CampfireChanged { .. } => 16,
         Effect::Overlay { .. } => 17,
+        Effect::OverlayText(_) => 74,
         Effect::OpenCommandBlock { .. } => 18,
         Effect::RidingEvents(_) => 66,
         Effect::StartedRiding { .. } => 70,
@@ -1247,6 +1248,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             distance.to_bits().hash(&mut hasher);
         }
+        Effect::OverlayText(ref text) => text.hash(&mut hasher),
         Effect::Overlay { key, first, second } => {
             key.hash(&mut hasher);
             first.hash(&mut hasher);

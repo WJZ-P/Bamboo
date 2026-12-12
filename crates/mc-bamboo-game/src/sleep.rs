@@ -148,6 +148,13 @@ impl SleepCounts {
     }
 }
 
+pub(crate) fn bed_message(bytes: &[u8]) -> Option<Component> {
+    let tag = mc_bamboo_protocol::components::cursor::Cursor::new(bytes)
+        .nbt_tag()
+        .ok()?;
+    mc_bamboo_protocol::components::text::checked_component(&tag)
+}
+
 /// `Effect::SleepInBed`：方块逻辑把结果交给游戏层。
 ///
 /// `Effect::SleepInBed`: block logic hands its result to the game layer.
@@ -171,22 +178,43 @@ pub(crate) fn on_sleep_in_bed(
     // (消息, 是不是快捷栏提示)。`BedSleepingProblem` / `sleep.not_possible`
     // 走 `sendOverlayMessage`，`set_spawn` 是普通系统消息。
     let mut messages: Vec<(Component, bool)> = Vec::new();
-    if let Some(problem) = problem {
-        // `BedRule.asProblem` 的快捷栏提示，和 `Either.ifLeft` 的顺序一致。
-        messages.push((Component::translate(problem.message(), []), true));
-    } else {
-        // `canSetSpawn` 为真时 `setRespawnPosition(RespawnConfig, true)`：
-        // 位置变了发一条 `block.minecraft.set_spawn`。
-        if set_spawn {
-            let spawn = RespawnData::of(region.dim, pos, player.yaw, player.pitch);
-            let changed = player.respawn != Some(spawn);
-            if changed {
-                messages.push((Component::translate("block.minecraft.set_spawn", []), false));
-            }
-            let player = region.players.get_mut(&id).expect("玩家还在");
-            player.respawn = Some(spawn);
-            player.respawn_forced = false;
+    // 先检查距离和遮挡，再设重生点，最后判能否睡觉和附近的怪物。
+    // Range and obstructions precede setting spawn. Time and monster checks follow it.
+    if set_spawn
+        && matches!(
+            problem,
+            None | Some(BedProblem::NotPossibleNow | BedProblem::NotSafe)
+        )
+    {
+        let spawn = RespawnData::of(region.dim, pos, player.yaw, player.pitch);
+        if player.respawn != Some(spawn) {
+            messages.push((Component::translate("block.minecraft.set_spawn", []), false));
         }
+        let player = region.players.get_mut(&id).expect("玩家还在");
+        player.respawn = Some(spawn);
+        player.respawn_forced = false;
+    }
+    if let Some(problem) = problem {
+        let custom = if problem == BedProblem::NotPossibleNow {
+            let straw = region.chunks.block(pos).is_some_and(|state| {
+                mc_bamboo_blocks::BlockState(state).class()
+                    == mc_bamboo_data::BlockClass::StrawBedBlock
+            });
+            mc_bamboo_blocks::timeline::bed_frame(
+                region.facts,
+                straw,
+                || region.global.clock.total_ticks,
+                |frame| frame.message.as_deref().and_then(bed_message),
+            )
+        } else {
+            None
+        };
+        if let Some(text) =
+            custom.unwrap_or_else(|| Some(Component::translate(problem.message(), [])))
+        {
+            messages.push((text, true));
+        }
+    } else {
         // `LivingEntity.startSleeping`：把玩家挪到床上、换成睡姿。
         let height = {
             let (mut level, ticks) = region.block_level();
@@ -245,6 +273,9 @@ pub(crate) fn on_sleep_in_bed(
     }
     // `ServerLevel.updateSleepingPlayerList()` 在 `startSleepInBed` 末尾。
     update_sleeping_player_list(region);
+    if problem.is_some() {
+        return;
+    }
     // 睡眠成功后触发；放在玩家借用结束之后，避免和传送的可变借用冲突。
     crate::advancement_triggers::record(
         region,

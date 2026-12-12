@@ -28,6 +28,7 @@ enum Kind {
     Argb,
     MoonPhase,
     Activity,
+    Bed,
     Particle,
     AmbientParticles,
     Music,
@@ -106,8 +107,8 @@ const ATTRIBUTES: [(&str, Kind, Range, bool); 51] = [
     ),
     ("gameplay/can_start_raid", Kind::Boolean, None, false),
     ("gameplay/water_evaporates", Kind::Boolean, None, true),
-    ("gameplay/bed_rule", Kind::Complex, None, false),
-    ("gameplay/straw_bed_rule", Kind::Complex, None, false),
+    ("gameplay/bed_rule", Kind::Bed, None, false),
+    ("gameplay/straw_bed_rule", Kind::Bed, None, false),
     ("gameplay/respawn_anchor_works", Kind::Boolean, None, false),
     (
         "gameplay/nether_portal_spawns_piglin",
@@ -222,6 +223,7 @@ pub(super) fn decode(key: &str, value: &Json, clocks: &[String]) -> Result<Decod
         Some(other) => return Err(format!("period_ticks: Not a number: {other}")),
     };
     let mut tracks = Vec::new();
+    let mut beds = Vec::new();
     let mut network_tracks = Vec::new();
     let mut unwired = None;
     if let Some(value) = fields.get("tracks") {
@@ -246,7 +248,7 @@ pub(super) fn decode(key: &str, value: &Json, clocks: &[String]) -> Result<Decod
                 unwired.get_or_insert_with(|| name.clone());
                 continue;
             }
-            let (server, network) = track_of(&name, kind, range, period, track)
+            let (server, network) = track_of(&name, kind, range, period, track, &mut beds)
                 .map_err(|error| format!("tracks: {name}: {error}"))?;
             if let (Some(attribute), Some(server)) = (Attribute::by_name(&name), server) {
                 tracks.push(Track {
@@ -320,6 +322,7 @@ pub(super) fn decode(key: &str, value: &Json, clocks: &[String]) -> Result<Decod
             clock,
             period,
             tracks,
+            beds,
             markers,
         },
         network: hash_order(Tag::Compound(network)),
@@ -364,6 +367,7 @@ fn track_of(
     range: Range,
     period: Option<i32>,
     value: &Json,
+    beds: &mut Vec<mc_bamboo_data::timeline::BedFrame>,
 ) -> Result<(Option<Track>, Tag), String> {
     let Json::Object(fields) = value else {
         return Err(format!("Not a JSON object: {value}"));
@@ -402,7 +406,7 @@ fn track_of(
         };
         let ticks = non_negative(frame.get("ticks").ok_or("No key ticks")?)?;
         let raw = frame.get("value").ok_or("No key value")?;
-        let (value, tag) = argument(kind, range, modifier, raw)?;
+        let (value, tag) = argument(kind, range, modifier, raw, beds)?;
         keyframes.push((ticks, value));
         network_frames.push(Tag::Compound(vec![
             ("ticks".to_owned(), Tag::Int(ticks)),
@@ -509,6 +513,39 @@ fn ease(value: &Json) -> Result<(Ease, Option<Tag>), String> {
     }
 }
 
+fn bed_frame(value: &Json) -> Result<mc_bamboo_data::timeline::BedFrame, String> {
+    use mc_bamboo_data::dimension::{BedRule, BedRuleTest};
+
+    let test = |key: &str| match value[key].as_str() {
+        Some("always") => Ok(BedRuleTest::Always),
+        Some("when_dark") => Ok(BedRuleTest::WhenDark),
+        Some("never") => Ok(BedRuleTest::Never),
+        _ => Err(format!("Invalid bed rule {key}")),
+    };
+    let flag = |key: &str| match value.get(key) {
+        None => Ok(false),
+        Some(Json::Bool(b)) => Ok(*b),
+        _ => Err(format!("Expected boolean {key}")),
+    };
+    let message = if let Some(text) = value.get("error_message") {
+        let mut bytes = Vec::new();
+        super::component(text, "error_message")?.write_network(&mut bytes);
+        Some(bytes.into())
+    } else {
+        None
+    };
+    Ok(mc_bamboo_data::timeline::BedFrame {
+        rule: BedRule {
+            can_sleep: test("can_sleep")?,
+            can_set_spawn: test("can_set_spawn")?,
+            destroy_on_use: flag("destroy_on_use")?,
+            destroy_on_leave: flag("destroy_on_leave")?,
+            error_message: None,
+        },
+        message,
+    })
+}
+
 /// 一个关键帧的值：按修饰选参数的编解码（`override` 是属性本身的值，带范围校验）。返回服务端的
 /// 值（服务端用不上的类型是 `None`）和网络 NBT。
 ///
@@ -520,6 +557,7 @@ fn argument(
     range: Range,
     modifier: Modifier,
     value: &Json,
+    beds: &mut Vec<mc_bamboo_data::timeline::BedFrame>,
 ) -> Result<(Option<Value>, Tag), String> {
     match (kind, modifier) {
         (Kind::Boolean, _) => match value {
@@ -617,6 +655,11 @@ fn argument(
             }
             other => Err(format!("Not a string: {other}")),
         },
+        (Kind::Bed, _) => {
+            let index = u32::try_from(beds.len()).map_err(|_| "Too many bed rules")?;
+            beds.push(bed_frame(value)?);
+            Ok((Some(Value::Bed(index)), Tag::Byte(0)))
+        }
         (Kind::Particle, _) => super::enchantment::particle(value).map(|tag| (None, tag)),
         (Kind::AmbientParticles, _) => ambient::particles(value).map(|tag| (None, tag)),
         (Kind::Music, _) => ambient::music(value).map(|tag| (None, tag)),

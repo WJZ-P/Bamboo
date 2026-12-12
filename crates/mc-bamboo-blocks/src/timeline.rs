@@ -36,6 +36,69 @@ pub fn value(
     Some(apply(set, dimension.type_key, attribute, base, clock_ticks))
 }
 
+/// 有包时间线时才取时钟，避免给默认路径增加世界读操作。
+/// Read the clock only for pack timelines so the core path needs no extra world reads.
+pub(crate) fn boolean(
+    attribute: Attribute,
+    dimension: &DimensionFacts,
+    base: bool,
+    clock: impl FnOnce() -> i64,
+) -> bool {
+    if let Some(world) = mc_bamboo_data::timeline::active()
+        && let Some(set) = world.timelines.as_deref()
+        && let Value::Bool(value) = apply(
+            set,
+            dimension.type_key,
+            attribute,
+            Value::Bool(base),
+            clock(),
+        )
+    {
+        value
+    } else {
+        base
+    }
+}
+
+/// 床规则只能覆盖。后面的时间线优先，提示与规则取自同一帧。
+/// Bed rules only support override. The last track wins, including its optional message.
+pub fn bed_frame<R>(
+    dimension: &DimensionFacts,
+    straw: bool,
+    clock: impl FnOnce() -> i64,
+    read: impl FnOnce(&mc_bamboo_data::timeline::BedFrame) -> R,
+) -> Option<R> {
+    let world = mc_bamboo_data::timeline::active()?;
+    let set = world.timelines.as_deref()?;
+    let attribute = if straw {
+        Attribute::StrawBedRule
+    } else {
+        Attribute::BedRule
+    };
+    let (timeline, track) = set
+        .for_dimension(dimension.type_key)
+        .filter_map(|t| Some((t, t.track(attribute)?)))
+        .last()?;
+    let Value::Bed(index) = sample(track, timeline.period, set.ticks(&timeline.clock, clock()))
+    else {
+        return None;
+    };
+    timeline.beds.get(index as usize).map(read)
+}
+
+/// 维度的床规则叠上包里的时间线。 / Layer timeline bed rules over the dimension defaults.
+pub(crate) fn bed_rule(
+    dimension: &DimensionFacts,
+    straw: bool,
+    clock: impl FnOnce() -> i64,
+) -> mc_bamboo_data::dimension::BedRule {
+    bed_frame(dimension, straw, clock, |frame| frame.rule).unwrap_or(if straw {
+        dimension.attributes.straw_bed_rule
+    } else {
+        dimension.attributes.bed_rule
+    })
+}
+
 /// 官方 `EnvironmentAttributeSystem` 里时间线那几层：按维度类型 `timelines` 的顺序，每条时间线上
 /// 这个属性的轨道按时钟刻采样，再用轨道的修饰叠到上一层的值上。
 ///
@@ -524,6 +587,7 @@ mod tests {
                 ease: Ease::Linear,
                 keyframes: vec![(0, Value::Bool(value))],
             }],
+            beds: Vec::new(),
             markers: Vec::new(),
         };
         let set = TimelineSet::new(

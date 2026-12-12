@@ -4134,6 +4134,8 @@ pub enum Effect {
         first: Option<&'static str>,
         second: Option<&'static str>,
     },
+    /// 数据包里的完整快捷栏文本。 / Full action-bar component from a pack.
+    OverlayText(std::sync::Arc<[u8]>),
     /// 有权限的玩家右键了命令方块。客户端自己打开编辑界面，服务端补一份方块实体数据。
     ///
     /// A permitted player used a command block. The client opens the editor; the server sends

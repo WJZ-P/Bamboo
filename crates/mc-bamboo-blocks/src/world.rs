@@ -1951,7 +1951,24 @@ impl<'a> World<'a> {
     /// `WATER_EVAPORATES` at `pos`: no biome changes it, so it is the dimension layer
     /// (true in the Nether). Read by buckets, ice, wet sponges and dripstone.
     pub fn water_evaporates(&self, _pos: BlockPos) -> bool {
-        self.dimension().attributes.water_evaporates
+        let dim = self.dimension();
+        crate::timeline::boolean(
+            mc_bamboo_data::timeline::Attribute::WaterEvaporates,
+            dim,
+            dim.attributes.water_evaporates,
+            || self.level().clock_ticks(),
+        )
+    }
+
+    /// 重生锚使用与重生时共用同一项属性。 / The anchor uses the same rule on click and respawn.
+    pub(crate) fn respawn_anchor_works(&self) -> bool {
+        let dim = self.dimension();
+        crate::timeline::boolean(
+            mc_bamboo_data::timeline::Attribute::RespawnAnchorWorks,
+            dim,
+            dim.attributes.respawn_anchor_works,
+            || self.level().clock_ticks(),
+        )
     }
 
     /// `environmentAttributes().getValue(INCREASED_FIRE_BURNOUT, pos)` 的维度层：三个原版维度都是假。
@@ -1962,7 +1979,13 @@ impl<'a> World<'a> {
     /// dimensions. The biome layer (jungles, swamps, mushroom fields and some peaks set it)
     /// is not modelled; fire there burns neighbours at the plains odds.
     pub fn increased_fire_burnout(&self, _pos: BlockPos) -> bool {
-        self.dimension().attributes.increased_fire_burnout
+        let dim = self.dimension();
+        crate::timeline::boolean(
+            mc_bamboo_data::timeline::Attribute::IncreasedFireBurnout,
+            dim,
+            dim.attributes.increased_fire_burnout,
+            || self.level().clock_ticks(),
+        )
     }
 
     /// `isInsideBuildHeight`。
@@ -8223,6 +8246,7 @@ mod tests {
                 | Effect::CampfireChanged { .. }
                 | Effect::ConduitChanged { .. }
                 | Effect::Overlay { .. }
+                | Effect::OverlayText(_)
                 | Effect::OpenCommandBlock { .. }
                 | Effect::RidingEvents(_)
                 | Effect::TransferPlayerRide { .. }
