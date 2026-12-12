@@ -365,6 +365,40 @@ pub(crate) fn inventory_drag(
 
 #[cold]
 #[inline(never)]
+pub(crate) fn book_edit(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    slot: i32,
+    pages: &[String],
+    title: Option<&str>,
+) -> bool {
+    use mc_bamboo_protocol::components::book::MAX_PAGES;
+    let mut views = [abi::Str::default(); MAX_PAGES];
+    let Some(active) = views.get_mut(..pages.len()) else {
+        return true;
+    };
+    for (view, text) in active.iter_mut().zip(pages) {
+        *view = abi::Str::borrowed(text);
+    }
+    subject_event(
+        local,
+        now,
+        p,
+        abi::BookEdit {
+            header: header::<abi::BookEdit>(),
+            player: handle(p.id),
+            slot,
+            signing: u8::from(title.is_some()),
+            title: abi::Str::borrowed(title.unwrap_or_default()),
+            pages: active.as_ptr(),
+            count: active.len(),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn lectern_take(
     r: &mut Region,
     id: PlayerId,

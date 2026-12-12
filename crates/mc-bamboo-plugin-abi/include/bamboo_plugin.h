@@ -1658,6 +1658,16 @@ typedef struct BambooLecternTake {
     int32_t item;
     int32_t page;
 } BambooLecternTake;
+#define BAMBOO_BOOK_EDIT ((uint16_t)128)
+typedef struct BambooBookEdit {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t slot;
+    uint8_t signing;
+    BambooStr title;
+    const BambooStr * pages;
+    size_t count;
+} BambooBookEdit;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

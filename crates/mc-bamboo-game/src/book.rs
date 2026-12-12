@@ -62,6 +62,22 @@ pub(crate) fn on_edit_book(
             return;
         }
 
+        if region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::BOOK_EDIT)
+            && crate::plugin::book_edit(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                slot,
+                &pages,
+                title.as_deref(),
+            )
+        {
+            inventory::send_slot(player, &mut region.links, menu_slot);
+            return;
+        }
+
         // 作者是档案名，官方 `getPlainTextName`。离线模式就是进服时的名字。
         // The author is the profile name, official `getPlainTextName`. Offline mode uses the join name.
         let author = player.name.clone();

@@ -3134,6 +3134,25 @@ macro_rules! records {
                 /// 当前页，从零开始，空书可能为负一 / Zero-based page, possibly minus one for an empty book.
                 page: i32,
             });
+        number!(/// 编辑书页或签名 / Edit or sign a book.
+            BOOK_EDIT: u16 = 128);
+        record!(/// 写入前可取消，书名和书页仅在回调内可读 / Cancellable before writing with callback-scoped title and pages.
+            BookEdit {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 快捷栏 0–8 或副手 40 / Hotbar 0–8 or offhand 40.
+                slot: i32,
+                /// 是否签名 / Signing flag.
+                signing: u8,
+                /// 书名，不签名为空 / Title, empty when unsigned.
+                title: Str,
+                /// 书页视图数组 / Array of page views.
+                pages: *const Str,
+                /// 书页数，最多 100 / Page count, at most 100.
+                count: usize,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

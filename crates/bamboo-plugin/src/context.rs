@@ -550,6 +550,29 @@ pub struct ServerList {
     pub sample: Vec<StatusPlayer>,
 }
 
+/// 仅在本次回调内有效的书页。 / Book pages borrowed for the current callback.
+#[derive(Clone, Copy, Debug)]
+pub struct BookPages<'a>(&'a [abi::Str]);
+
+impl<'a> BookPages<'a> {
+    /// 书页数。 / Page count.
+    pub fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// 是否没有书页。 / Whether the book has no pages.
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// 从零开始读取一页。 / Read a page by zero-based index.
+    pub fn get(self, index: usize) -> Option<&'a str> {
+        // 只有回调解码能构造本视图，页面与数组的借用期相同。
+        // Only callback decoding constructs this view. Text and array share a lifetime.
+        unsafe { self.0.get(index)?.as_str() }
+    }
+}
+
 /// 事件的只读载荷。 / Read-only event payload.
 #[derive(Clone, Copy, Debug)]
 pub enum EventData<'a> {
@@ -818,6 +841,15 @@ pub enum EventData<'a> {
     PrepareEnchant(abi::PrepareEnchant),
     /// 取讲台书 / Take a lectern book.
     LecternTake(abi::LecternTake),
+    /// 编辑书页或签名 / Edit or sign a book.
+    BookEdit {
+        /// 快捷栏 0–8 或副手 40。 / Hotbar 0–8 or offhand 40.
+        slot: i32,
+        /// 仅签名时有书名。 / Title only when signing.
+        title: Option<&'a str>,
+        /// 书页。 / Pages.
+        pages: BookPages<'a>,
+    },
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1328,6 +1360,29 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::LECTERN_TAKE => {
             let e = record!(abi::LecternTake);
             (e.player, EventData::LecternTake(e))
+        }
+        abi::BOOK_EDIT => {
+            let e = record!(abi::BookEdit);
+            let pages = if e.count == 0 {
+                &[]
+            } else if e.count > 100 || e.pages.is_null() {
+                return Err(Status::INVALID);
+            } else {
+                unsafe { core::slice::from_raw_parts(e.pages, e.count) }
+            };
+            let title = if e.signing != 0 {
+                Some(unsafe { e.title.as_str() }.ok_or(Status::INVALID)?)
+            } else {
+                None
+            };
+            (
+                e.player,
+                EventData::BookEdit {
+                    slot: e.slot,
+                    title,
+                    pages: BookPages(pages),
+                },
+            )
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

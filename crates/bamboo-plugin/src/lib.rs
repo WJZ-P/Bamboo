@@ -16,7 +16,7 @@ pub use boss_bar::{BossBar, BossBarEdit};
 pub use command::{
     ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
 };
-pub use context::{Api, Entries, Event, EventData, ServerList, StatusPlayer};
+pub use context::{Api, BookPages, Entries, Event, EventData, ServerList, StatusPlayer};
 pub use island_local::IslandLocal;
 pub use mc_bamboo_plugin_abi as abi;
 pub use persistent::{Compound, ItemCopy, PersistentKey, PersistentValue, Tag};
