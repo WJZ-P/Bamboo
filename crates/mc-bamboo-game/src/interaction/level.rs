@@ -1345,6 +1345,12 @@ impl Level for RegionLevel<'_> {
         self.clock_ticks
     }
 
+    fn live_features(
+        &self,
+    ) -> Option<std::sync::Arc<dyn mc_bamboo_blocks::features::FeaturePlacer>> {
+        Some(self.world_gen.generation.as_ref()?.live.clone())
+    }
+
     fn world_seed(&self) -> i64 {
         self.world_seed
     }

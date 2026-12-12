@@ -783,7 +783,9 @@ impl NoiseRegistry {
     }
 }
 
-fn parse_noise_parameters(value: &Value) -> Result<NormalNoiseParameters, String> {
+/// 解析命名噪声和提供器内联噪声共有的参数。
+/// Parse the common parameters of named noise and inline provider noise.
+pub fn parse_noise_parameters(value: &Value) -> Result<NormalNoiseParameters, String> {
     let object = value.as_object().ok_or("expected an object")?;
     let base_amplitude = optional_f64(object, "base_amplitude")?.unwrap_or(1.0);
     let base_octave = required_i32(object, "base_octave")?;

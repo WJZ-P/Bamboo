@@ -312,6 +312,16 @@ fn unsupported_changes(
     registry: &'static str,
     files: &[(String, Resource)],
 ) -> Vec<Change> {
+    let changes = table_changes(resources, registry, files);
+    warn_unsupported(registry, &changes);
+    changes
+}
+
+fn table_changes(
+    resources: &ResourceManager,
+    registry: &'static str,
+    files: &[(String, Resource)],
+) -> Vec<Change> {
     let core: Vec<String> = core_keys(registry).collect();
     let mut changes: Vec<Change> = files
         .iter()
@@ -346,6 +356,13 @@ fn unsupported_changes(
                 .to_owned(),
         });
     }
+    changes
+}
+
+fn warn_unsupported(registry: &str, changes: &[Change]) {
+    if changes.is_empty() {
+        return;
+    }
     let describe = |kind: ChangeKind| {
         let items: Vec<String> = changes
             .iter()
@@ -366,7 +383,6 @@ fn unsupported_changes(
         removed = %describe(ChangeKind::Filtered),
         "data pack definitions in this startup registry are not supported yet; the core definitions stay in effect"
     );
-    changes
 }
 
 /// `Codec.INT` 读 JSON 数字：小数截断（`Number.intValue`）。
@@ -629,6 +645,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let mut unsupported = Vec::new();
     let mut trades: Option<FrozenTrades> = None;
     let mut providers = None;
+    let mut state_holders = None;
     let mut generation = generation::Tables::default();
     for table in CORE_TABLES {
         let files = effective(&resources, table.name);
@@ -778,8 +795,38 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 });
                 providers = Some(decoded.values.into_iter().collect());
             }
-            mc_bamboo_data::keyed::BLOCK_TRANSFORMER => {
-                let decoded = decode_table(table.name, &files, &mut errors, transformer::decode);
+            mc_bamboo_data::keyed::BLOCK_TRANSFORMER
+            | mc_bamboo_data::keyed::BLOCK_STATE_PROVIDER => {
+                let holders = state_holders.get_or_insert_with(|| {
+                    let registry = mc_bamboo_data::keyed::BLOCK_STATE_PROVIDER;
+                    state_providers::resolve(&effective(&resources, registry)).unwrap_or_else(
+                        |error| {
+                            errors.push(format!("{registry}: {error}"));
+                            Default::default()
+                        },
+                    )
+                });
+                if table.name == mc_bamboo_data::keyed::BLOCK_STATE_PROVIDER {
+                    let decoded = decode_table(table.name, &files, &mut errors, |v| {
+                        transformer::direct(v, holders)
+                    });
+                    let keys = decoded.values.into_iter().map(|(key, _)| key).collect();
+                    tables
+                        .keyed
+                        .push(KeyedTable::new(table.name, keys, KeyedData::Keys));
+                    changed.push((table.name, decoded.entries));
+                    generation.collect(
+                        &resources,
+                        table.name,
+                        &files,
+                        &mut errors,
+                        &mut unsupported,
+                    );
+                    continue;
+                }
+                let decoded = decode_table(table.name, &files, &mut errors, |v| {
+                    transformer::decode(v, holders)
+                });
                 let (keys, rules) = decoded.values.into_iter().unzip();
                 tables.keyed.push(KeyedTable::new(
                     table.name,
@@ -908,6 +955,7 @@ mod enchantment;
 pub(crate) mod generation;
 mod keyed;
 mod providers;
+mod state_providers;
 mod sulfur;
 #[cfg(test)]
 mod tests;

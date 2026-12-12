@@ -39,6 +39,8 @@ pub const KEYED_TABLES: &[&str] = &[
 
 /// `minecraft:banner_pattern`。
 pub const BANNER_PATTERN: &str = "minecraft:banner_pattern";
+/// `minecraft:worldgen/block_state_provider`。
+pub const BLOCK_STATE_PROVIDER: &str = "minecraft:worldgen/block_state_provider";
 /// `minecraft:block_transformer`。
 pub const BLOCK_TRANSFORMER: &str = "minecraft:block_transformer";
 /// `minecraft:damage_type`。

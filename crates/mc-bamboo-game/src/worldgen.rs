@@ -143,6 +143,7 @@ type WorkerGenerators = RefCell<HashMap<(i64, &'static str), Arc<chunk::Generato
 /// Generation tables and caches for one world opening. The core path creates none.
 pub struct GenerationContext {
     pub(crate) tables: Worldgen,
+    pub(crate) live: std::sync::Arc<dyn mc_bamboo_blocks::features::FeaturePlacer>,
     workers: thread_local::ThreadLocal<WorkerGenerators>,
     terrain: OnceLock<Vec<Mutex<TerrainShard>>>,
     pub(crate) features: crate::worldgen_features::FeatureCaches,
@@ -156,6 +157,9 @@ impl GenerationContext {
     /// Give this opening its own caches backed by the compiled generation tables.
     pub fn new(tables: Worldgen) -> Self {
         Self {
+            live: std::sync::Arc::new(mc_bamboo_worldgen::feature::live::LivePlacer::for_world(
+                &tables,
+            )),
             tables,
             workers: thread_local::ThreadLocal::new(),
             terrain: OnceLock::new(),

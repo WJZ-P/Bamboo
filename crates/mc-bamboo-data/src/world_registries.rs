@@ -72,6 +72,7 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:trade_set",
     "minecraft:trial_spawner",
     "minecraft:block_transformer",
+    crate::keyed::BLOCK_STATE_PROVIDER,
     "minecraft:sulfur_cube_archetype",
     "minecraft:world_clock",
     "minecraft:timeline",

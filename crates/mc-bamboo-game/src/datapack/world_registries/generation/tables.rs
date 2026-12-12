@@ -10,7 +10,7 @@ use mc_bamboo_worldgen::Worldgen;
 use serde_json::{Map, Value};
 
 use super::{
-    super::{Change, ChangeKind, read, unsupported_changes},
+    super::{Change, ChangeKind, read, table_changes, warn_unsupported},
     NOISE_SETTINGS,
 };
 use crate::{world_options::WorldGenConfig, worldgen::GenerationContext};
@@ -50,12 +50,13 @@ impl Tables {
             errors.push(format!("missing generation table {registry}"));
             return;
         };
-        let changes = unsupported_changes(resources, registry, files);
-        for change in changes {
+        let changes = table_changes(resources, registry, files);
+        let start = unsupported.len();
+        for change in &changes {
             if change.kind == ChangeKind::Filtered {
                 // 未能重建被删条目的全部反向依赖之前，仍按存档保护检查。
                 // Keep the save guard until every reverse dependency of a deletion can be rebuilt.
-                unsupported.push(change);
+                unsupported.push(change.clone());
                 continue;
             }
             let Some((key, file)) = files.iter().find(|(key, _)| key == &change.key) else {
@@ -72,7 +73,7 @@ impl Tables {
                 if let Some(core) = entries.get(key)
                     && core.get("noise") != value.get("noise")
                 {
-                    unsupported.push(change);
+                    unsupported.push(change.clone());
                     continue;
                 }
                 if let Err(error) = check_settings(&value) {
@@ -83,6 +84,13 @@ impl Tables {
             qualify(&mut value, name);
             entries.insert(key.clone(), value);
         }
+        if name == "block_state_provider"
+            && errors.is_empty()
+            && let Some(root) = self.root.as_mut()
+        {
+            bind_providers(root, &changes, unsupported);
+        }
+        warn_unsupported(registry, &unsupported[start..]);
     }
 
     pub(crate) fn compile(self, errors: &mut Vec<String>) -> Option<Arc<GenerationContext>> {
@@ -104,6 +112,73 @@ impl Tables {
     }
 }
 
+// 树的两个快速解析器把核心 holder 视为常量。在构造阶段代入内联值，
+// 不能用现有采样器表达的覆盖仍交给存档保护。
+// Two tree parsers specialize the core holders. Inline their replacements at construction,
+// retaining the save guard for definitions the existing samplers cannot express.
+fn bind_providers(root: &mut Value, changes: &[Change], unsupported: &mut Vec<Change>) {
+    use mc_bamboo_worldgen::feature::{
+        simple_block::SimpleBlockFeature, state_provider::StateProvider,
+    };
+
+    fn without_position(provider: &StateProvider) -> bool {
+        match provider {
+            StateProvider::Simple(_)
+            | StateProvider::Weighted { .. }
+            | StateProvider::RandomBlock(_) => true,
+            StateProvider::RandomizedInt { source, .. } => without_position(source),
+            _ => false,
+        }
+    }
+
+    for change in changes.iter().filter(|c| c.kind == ChangeKind::Replaced) {
+        let key = change.key.as_str();
+        let table = &root["block_state_provider"];
+        let value = &table[key];
+        let lookup = |id: &str| table.get(id);
+        let supported = match key {
+            "minecraft:soil_beneath_tree" | "minecraft:mangrove_propagule" => {
+                if !StateProvider::parse(value)
+                    .as_ref()
+                    .is_some_and(without_position)
+                {
+                    false
+                } else {
+                    let inline = value.clone();
+                    if let Some(features) = root["feature"].as_object_mut() {
+                        for feature in features.values_mut() {
+                            if feature["below_trunk_provider"] == key {
+                                feature["below_trunk_provider"] = inline.clone();
+                            }
+                            if let Some(decorators) =
+                                feature.get_mut("decorators").and_then(Value::as_array_mut)
+                            {
+                                for decorator in decorators {
+                                    if decorator["block_provider"] == key {
+                                        decorator["block_provider"] = inline.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    true
+                }
+            }
+            "minecraft:podzol_beneath_tree" => false,
+            "minecraft:flower_plain"
+            | "minecraft:flower_flower_forest"
+            | "minecraft:flower_meadow" => {
+                SimpleBlockFeature::parse(&root["feature"][key], &lookup).is_some()
+            }
+            _ => StateProvider::parse_with(value, &lookup)
+                .is_some_and(|provider| provider.supported()),
+        };
+        if !supported {
+            unsupported.push(change.clone());
+        }
+    }
+}
+
 // 资源名省略命名空间时用 minecraft。枚举和字符串常量不走这一步。
 // Resource identifiers default to the minecraft namespace. Leave enums and literals alone.
 fn qualify(value: &mut Value, field: &str) {
@@ -111,14 +186,19 @@ fn qualify(value: &mut Value, field: &str) {
         Value::Array(values) => values.iter_mut().for_each(|v| qualify(v, field)),
         Value::Object(fields) => {
             for (key, v) in fields {
-                qualify(v, key);
+                if key != "properties" {
+                    qualify(v, key);
+                }
             }
         }
         Value::String(key)
             if !key.contains(':')
-                && !matches!(field, "normalize" | "axis" | "tiling" | "metric") =>
+                && !matches!(
+                    field,
+                    "normalize" | "axis" | "tiling" | "metric" | "direction" | "property"
+                ) =>
         {
-            key.insert_str(0, "minecraft:");
+            key.insert_str(usize::from(key.starts_with('#')), "minecraft:");
         }
         _ => {}
     }

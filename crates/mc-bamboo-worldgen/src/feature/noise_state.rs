@@ -99,6 +99,19 @@ pub enum NoiseStateProvider {
     },
 }
 
+impl mc_bamboo_data::transformer::NoiseSampler for NoiseStateProvider {
+    fn sample(&self, pos: mc_bamboo_core::BlockPos, seed: i64) -> (Option<u32>, i64) {
+        use crate::random::Random;
+        use mc_bamboo_blocks::LegacyRandom;
+        let random = WorldgenRandom::new(Random::Legacy(LegacyRandom::from_raw_seed(seed)));
+        let state = self.get_state(&random, (pos.x, pos.y, pos.z));
+        let Random::Legacy(source) = random.source() else {
+            return (None, seed);
+        };
+        (state, source.seed())
+    }
+}
+
 impl NoiseStateProvider {
     pub fn parse(value: &Value) -> Option<Self> {
         let object = value.as_object()?;

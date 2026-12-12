@@ -3591,6 +3591,10 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn live_features(&self) -> Option<std::sync::Arc<dyn crate::features::FeaturePlacer>> {
+        self.level.live_features()
+    }
+
     fn world_seed(&self) -> i64 {
         let value = self.level.world_seed();
         self.fact(None, 33, value);

@@ -244,6 +244,50 @@ fn has_blocking_item_use_intent(ctx: &UseContext) -> bool {
 fn sample(provider: &Provider, world: &World, pos: BlockPos) -> Option<BlockState> {
     match provider {
         Provider::Simple(id) => Some(BlockState(*id)),
+        Provider::Named(source) => sample(source, world, pos),
+        Provider::Noise(noise) => {
+            let (state, seed) = noise.0.sample(pos, world.random().seed());
+            world.random().set_seed_raw(seed);
+            state.map(BlockState)
+        }
+        Provider::RandomizedInt {
+            source,
+            property,
+            min,
+            max,
+            uniform,
+        } => {
+            let state = sample(source, world, pos)?;
+            let value = if *uniform {
+                world.random().next_int_between_inclusive(*min, *max)
+            } else {
+                *min
+            };
+            let def = state
+                .block()
+                .properties
+                .iter()
+                .find(|def| def.name == property)?;
+            let text = def.values.iter().find(|s| s.parse::<i32>() == Ok(value))?;
+            state.try_with_text(property, text)
+        }
+        Provider::Rotated(source, direction) => {
+            use mc_bamboo_core::{Axis, Direction};
+            let direction =
+                direction.unwrap_or_else(|| Direction::ALL[world.random().next_int(6) as usize]);
+            let mut state = sample(source, world, pos)?;
+            let axis = match direction.axis() {
+                Axis::X => "x",
+                Axis::Y => "y",
+                Axis::Z => "z",
+            };
+            state = state.try_with_text("axis", axis).unwrap_or(state);
+            Some(
+                state
+                    .try_with_text("facing", direction.name())
+                    .unwrap_or(state),
+            )
+        }
         Provider::CopyProperties(source) => {
             let old = world.block_state(pos);
             Some(

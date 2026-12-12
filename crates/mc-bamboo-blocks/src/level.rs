@@ -2242,6 +2242,12 @@ pub trait Level: LevelSideState + LevelEntities {
         0
     }
 
+    /// 数据包覆盖的实时地物表。默认使用内置放置器。
+    /// Live feature tables from packs. Use the built-in placer by default.
+    fn live_features(&self) -> Option<std::sync::Arc<dyn crate::features::FeaturePlacer>> {
+        None
+    }
+
     /// `WorldGenLevel.getSeed()`：世界种子，史莱姆区块读它。默认 0。
     ///
     /// `WorldGenLevel.getSeed()`: the world seed, read for slime chunks. Defaults to 0.

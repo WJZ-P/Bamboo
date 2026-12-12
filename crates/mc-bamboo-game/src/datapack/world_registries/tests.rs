@@ -209,8 +209,16 @@ fn core_definitions_encode_to_the_official_frames() {
     // Clocks and timelines: network NBT equal to the official core frames byte for byte (timelines
     // keep only syncable tracks).
     for full in [false, true] {
-        let (frame, _) = frame_of("minecraft:block_transformer", transformer::decode, full);
+        let (frame, _) = frame_of(
+            "minecraft:block_transformer",
+            |v| transformer::decode(v, &Default::default()),
+            full,
+        );
         assert_eq!(frame, core_frame("minecraft:block_transformer", full));
+        let name = mc_bamboo_data::keyed::BLOCK_STATE_PROVIDER;
+        let (frame, values) = frame_of(name, transformer::provider, full);
+        assert_eq!(values.len(), 8);
+        assert_eq!(frame, core_frame(name, full));
         let (frame, _) = frame_of(
             "minecraft:sulfur_cube_archetype",
             |value| {
@@ -1637,9 +1645,17 @@ fn block_transformer_packs_drive_item_defaults_overrides_and_drops() {
     let packs = Packs::new("transforms");
     packs.pack("tools");
     packs.write(
+        "tools/data/probe/worldgen/block_state_provider/log.json",
+        r#"{"id":"birch_log"}"#,
+    );
+    packs.write(
+        "tools/data/probe/worldgen/block_state_provider/gold.json",
+        r#"{"type":"weighted","entries":[{"weight":1,"data":"gold_block"}]}"#,
+    );
+    packs.write(
         "tools/data/probe/block_transformer/aaa.json",
         r#"[{
-        "block_state_provider":{"id":"gold_block"},"disallowed_faces":["down"],
+        "block_state_provider":"probe:gold","disallowed_faces":["down"],
         "sound":{"sound_id":"probe:click","range":6},"particle":"wax_off",
         "loot":"minecraft:till/rooted_dirt","drop_strategy":"clicked_face"
     }]"#,
@@ -1650,7 +1666,7 @@ fn block_transformer_packs_drive_item_defaults_overrides_and_drops() {
         "block_state_provider":{"type":"rule_based","rules":[
             {"if_true":{"type":"matching_blocks","blocks":"stone"},"then":{"id":"sand"}},
             {"if_true":{"type":"matching_blocks","blocks":["oak_log"]},
-             "then":{"type":"copy_properties","source":{"id":"birch_log"}}}
+             "then":{"type":"copy_properties","source":"probe:log"}}
         ]},"update_from_neighbors":false,"particle":"wax_on","item_damage_per_use":2
     },{"block_state_provider":{"id":"iron_block"}}]"#,
     );
@@ -1666,6 +1682,10 @@ fn block_transformer_packs_drive_item_defaults_overrides_and_drops() {
     assert_eq!(entries.len(), 4);
     assert_eq!(entries[0].0, "probe:aaa");
     assert!(entries[0].1.is_some() && entries[1].1.is_some() && entries[2].1.is_none());
+    assert_eq!(
+        mc_bamboo_nbt::json::tag_to_json(entries[0].1.as_ref().unwrap())[0]["block_state_provider"],
+        "probe:gold"
+    );
     let data = mc_bamboo_data::WorldData {
         registries: world_registries::WorldRegistries::new(&world.tables)
             .unwrap()
@@ -1829,4 +1849,82 @@ fn noise_parameters_and_density_cycles_fail_at_world_open() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("references itself"), "{error}");
+}
+
+#[test]
+fn named_state_providers_drive_live_features_and_reject_dangling_holders() {
+    use crate::region::Region;
+    use mc_bamboo_blocks::{Level, World};
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+
+    let packs = Packs::new("named-states");
+    packs.pack("named");
+    let provider = "named/data/minecraft/worldgen/block_state_provider/flower_plain.json";
+    packs.write(
+        provider,
+        r#"{"type":"rule_based","rules":[],"fallback":"probe:flower"}"#,
+    );
+    let flower = "named/data/probe/worldgen/block_state_provider/flower.json";
+    let load_pack = || load(&packs.resources(&["vanilla", "file/named"]));
+    assert!(
+        load_pack()
+            .unwrap_err()
+            .to_string()
+            .contains("probe:flower")
+    );
+    packs.write(flower, r#"{"type":"rotated","state":"flower_plain"}"#);
+    assert!(load_pack().unwrap_err().to_string().contains("cyclic"));
+    packs.write(flower, r#"{"id":"poppy"}"#);
+    packs.write(
+        "named/data/minecraft/worldgen/block_state_provider/soil_beneath_tree.json",
+        r#"{"id":"stone"}"#,
+    );
+    let loaded = load_pack().unwrap();
+    assert!(loaded.unsupported.is_empty());
+    let registry = loaded.generation.as_ref().unwrap().tables.features();
+    let oak = registry
+        .feature(registry.feature_id("minecraft:oak").unwrap())
+        .unwrap();
+    assert_eq!(oak.config["below_trunk_provider"]["id"], "minecraft:stone");
+    let frames = read_frames(loaded.world.unwrap().frames.frames(true));
+    let entries = &frames
+        .iter()
+        .find(|(key, _)| key == mc_bamboo_data::keyed::BLOCK_STATE_PROVIDER)
+        .unwrap()
+        .1;
+    assert_eq!(entries.len(), 9);
+    let entry = |key| entries.iter().find(|(id, _)| id == key).unwrap().1.as_ref();
+    let tag = entry("minecraft:flower_plain").unwrap();
+    assert_eq!(
+        mc_bamboo_nbt::json::tag_to_json(tag)["fallback"],
+        "probe:flower"
+    );
+    assert_eq!(
+        mc_bamboo_nbt::json::tag_to_json(entry("probe:flower").unwrap())["id"],
+        "minecraft:poppy"
+    );
+    assert!(entry("minecraft:flower_meadow").is_none());
+
+    let mut region = Region::new(2, 20, false);
+    region.global.world_gen.generation = loaded.generation;
+    let pos = BlockPos::new(0, 64, 0);
+    region
+        .chunks
+        .set_block(BlockPos::new(0, 63, 0), blocks::DIRT);
+    region.chunks.set_block(pos, blocks::AIR);
+    {
+        let (mut level, ticks) = region.block_level();
+        let live = level.live_features().unwrap();
+        let mut world = World::new(&mut level, ticks);
+        assert!(live.place_feature(&mut world, "minecraft:flower_plain", pos));
+    }
+    assert_eq!(region.chunks.block(pos), Some(blocks::POPPY));
+    packs.write(
+        "named/data/minecraft/worldgen/block_state_provider/podzol_beneath_tree.json",
+        r#"{"id":"stone"}"#,
+    );
+    let guarded = load_pack().unwrap();
+    assert_eq!(guarded.unsupported.len(), 1);
+    assert_eq!(guarded.unsupported[0].key, "minecraft:podzol_beneath_tree");
 }
