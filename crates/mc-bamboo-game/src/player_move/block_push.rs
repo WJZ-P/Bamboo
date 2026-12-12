@@ -408,6 +408,68 @@ mod tests {
         }
     }
 
+    /// 活塞往东把玩家推进下界传送门：`moveEntityByPiston` 的 `applyEffectsFromBlocks` 跑到
+    /// `NetherPortalBlock.entityInside`，`ServerPlayer.canUsePortal(false)` 放行，于是
+    /// `setAsInsidePortal` 记下这一格、计时从 0 开始。
+    ///
+    /// A piston pushes a player east into a nether portal: `moveEntityByPiston`'s
+    /// `applyEffectsFromBlocks` reaches `NetherPortalBlock.entityInside`, `canUsePortal(false)`
+    /// lets the player through and `setAsInsidePortal` records the cell with the timer at 0.
+    #[test]
+    fn a_piston_pushes_a_player_into_a_nether_portal() {
+        {
+            let mut region = Region::new(2, 2, false);
+            let id = PlayerId(1);
+            let pos = BlockPos::new(63, 80, 0);
+            let portal = pos.offset(1, 0, 0);
+            let mut player = Player::new(
+                id,
+                Uuid::nil(),
+                "Pushed".into(),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(63.72, 80.0, 0.5),
+            );
+            player.on_ground = true;
+            player.motion.mark_loaded();
+            region.insert_player(player);
+            region.chunks.set_block(portal.below(), blocks::OBSIDIAN);
+            region.chunks.set_block(
+                portal,
+                BlockState(blocks::NETHER_PORTAL)
+                    .with(
+                        mc_bamboo_blocks::state::HORIZONTAL_AXIS,
+                        mc_bamboo_core::Axis::X,
+                    )
+                    .0,
+            );
+            let moving = BlockState(blocks::MOVING_PISTON).with(FACING, Direction::East);
+            region.chunks.set_block(pos, moving.0);
+            {
+                let (mut level, ticks) = region.block_level();
+                World::new(&mut level, ticks).set_block_entity(Box::new(PistonMoving::from_facts(
+                    pos,
+                    BlockState(blocks::STONE),
+                    Direction::East.id() as u8,
+                    true,
+                    false,
+                    0.5_f32.to_bits(),
+                    0,
+                )));
+            }
+            crate::interaction::run_block_entity_ticks(&mut region);
+            let player = &region.players[&id];
+            assert!(player.position().x > 64.0, "{:?}", player.position());
+            let process = player.portal.process.expect("推进了传送门");
+            assert_eq!(
+                process.kind,
+                mc_bamboo_blocks::portal_travel::PortalKind::Nether
+            );
+            assert_eq!(process.entry, portal);
+            assert_eq!(process.time, 0);
+        }
+    }
+
     /// 活塞往下把着火的玩家推进三层水的炼药锅、细雪和水里：`moveEntityByPiston` 接着跑
     /// `applyEffectsFromBlocks(old, new)`，锅降一层、细雪烧掉、火灭成 `-20` 并放熄火声；
     /// 没着火的玩家不动锅、不出声，火刻也落到 `-20`。
