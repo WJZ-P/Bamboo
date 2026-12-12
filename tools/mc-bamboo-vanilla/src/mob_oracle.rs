@@ -1361,6 +1361,8 @@ struct ZombieFacts {
     locates_structures: bool,
     halloween: bool,
     single_chunk: bool,
+    cat_hut_left: Option<i32>,
+    cat_hut_origin: bool,
     empty_egg_gift: bool,
     non_ticking_chunk: Option<mc_bamboo_core::ChunkPos>,
     /// 主世界时钟（真实时间模式逐刻推进，否则 0）。
@@ -1652,6 +1654,17 @@ impl EntityTables for MobLevel {
 }
 
 impl Level for MobLevel {
+    fn cats_spawn_as_black(&self, pos: BlockPos) -> bool {
+        self.facts.cat_hut_left.is_some_and(|left| {
+            (left..=left + 6).contains(&pos.x)
+                && (-63..=-57).contains(&pos.y)
+                && (16..=24).contains(&pos.z)
+        }) || (self.facts.cat_hut_origin
+            && (0..=6).contains(&pos.x)
+            && (0..=6).contains(&pos.y)
+            && (0..=8).contains(&pos.z))
+    }
+
     fn locates_structures(&self) -> bool {
         self.facts.locates_structures
     }
@@ -3273,6 +3286,7 @@ impl Report {
                         before,
                         &[
                             ("cat_spawner_timer", "cat_spawner_village"),
+                            ("cat_hut", "cat_spawner_hut"),
                             ("village_siege_clock", "village_siege_night"),
                         ],
                         case.name(),
@@ -3765,6 +3779,8 @@ impl Report {
                 halloween: false,
                 empty_egg_gift: case.name == "chicken_lay_empty"
                     && self.break_test.as_deref() != Some("chicken_empty"),
+                cat_hut_left: None,
+                cat_hut_origin: false,
                 single_chunk: matches!(
                     case.name.as_str(),
                     "enderman_day_unloaded" | "zombie_turtle_ai_unloaded"

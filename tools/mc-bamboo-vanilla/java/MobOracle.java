@@ -12088,6 +12088,9 @@ public final class MobOracle {
                 new VillageSpawnerScene("cat_spawner_village_b", false, 12L, 14_401, 1000L, true, 7, 6, false),
                 new VillageSpawnerScene("cat_spawner_few_beds", false, 13L, 6_001, 1000L, true, 7, 4, false),
                 new VillageSpawnerScene("cat_spawner_wild", false, 14L, 6_001, 1000L, true, 0, 0, false),
+                new VillageSpawnerScene("cat_spawner_hut", false, 35L, 120_001, 1000L, true, 0, 0, false),
+                new VillageSpawnerScene("cat_spawner_hut_origin", false, 35L, 120_001, 1000L, true, 0, 0, false),
+                new VillageSpawnerScene("cat_spawner_hut_outside", false, 35L, 1, 1000L, true, 0, 0, false),
                 new VillageSpawnerScene("village_siege_day", true, 21L, 200, 17_990L, true, 0, 0, true)));
         // 围城掷骰是 18000 刻世界随机源的第一个 `nextInt(10)`：挑两个中的、一个不中的种子。
         // The siege roll is the level random's first `nextInt(10)` at 18000: pick two seeds
@@ -12177,6 +12180,23 @@ public final class MobOracle {
         level.enableRealPoi();
         level.getPoiManager().tick(() -> true);
         put(ServerLevel.class, level, "structureManager", new StructureManager(level, new WorldOptions(0L, true, false), null));
+        // 种子 35 首次选 (19,-62,23)。把结构件边界移动一格，另在原点独立放一件检查花色。
+        // Seed 35 first selects (19,-62,23). Shift the piece edge one block or
+        // add a separate piece at the origin to test variant selection.
+        boolean hut = scene.name().startsWith("cat_spawner_hut");
+        if (hut) {
+            var structure = official.registries.lookupOrThrow(Registries.STRUCTURE)
+                    .getOrThrow(BuiltinStructures.SWAMP_HUT).value();
+            int left = scene.name().endsWith("_outside") ? 20 : 19;
+            List<StructurePiece> pieces = new ArrayList<>();
+            pieces.add(stubPiece(left, -63, 16, left + 6, -57, 24));
+            if (scene.name().endsWith("_origin")) pieces.add(stubPiece(0, 0, 0, 6, 6, 8));
+            StructureStart start = new StructureStart(structure, new ChunkPos(1, 1), 0, new PiecesContainer(pieces));
+            var chunk = level.chunkSource.getChunkNow(1, 1);
+            chunk.setStartForStructure(structure, start);
+            chunk.addReferenceForStructure(structure, ChunkPos.pack(1, 1));
+            if (pieces.size() == 2) level.chunkSource.getChunkNow(0, 0).addReferenceForStructure(structure, ChunkPos.pack(1, 1));
+        }
         JsonArray taken = new JsonArray();
         for (int b = 0; b < scene.occupied(); b++) {
             BlockPos head = beds.get(b);
@@ -12251,7 +12271,11 @@ public final class MobOracle {
         } finally {
             official.server.markerClock = null;
         }
-        boolean wantsSpawns = scene.name().equals("cat_spawner_village") || scene.name().equals("cat_spawner_village_b")
+        if (hut && spawnedCount != (scene.name().endsWith("_outside") ? 0 : 1)) {
+            throw new IllegalStateException(scene.name() + " spawned " + spawnedCount);
+        }
+        boolean wantsSpawns = (hut && !scene.name().endsWith("_outside"))
+                || scene.name().equals("cat_spawner_village") || scene.name().equals("cat_spawner_village_b")
                 || scene.name().startsWith("village_siege_night");
         if ((spawnedCount > 0) != wantsSpawns) {
             throw new IllegalStateException(scene.name() + " spawned " + spawnedCount);

@@ -19,7 +19,7 @@
 | 围城 | 午夜掷骰、白天与生成 | 逐事件 | `village_siege_night_a`、`village_siege_night_b`、`village_siege_no_roll`、`village_siege_day` | 僵尸位置与计数 |
 | 刷怪 | 巡逻队 | 逐事件 | `patrol_day`、`patrol_day_hard`、`patrol_day_multiplayer`、`patrol_day_village`、`patrol_night`、`patrol_gamerule_off`、`patrol_no_enemies` | 时段、队长与队员 |
 | 刷怪 | 幻翼 | 逐事件 | `phantom_spawn_night`、`phantom_spawn_rested`、`phantom_spawn_day`、`phantom_spawn_off` | 失眠、白天和规则 |
-| 刷怪 | 猫 | 逐事件 | `cat_spawner_village`、`cat_spawner_village_b`、`cat_spawner_few_beds`、`cat_spawner_wild` | 床数和村外对照 |
+| 刷怪 | 猫 | 逐事件 | `cat_spawner_village`、`cat_spawner_village_b`、`cat_spawner_few_beds`、`cat_spawner_wild`、`cat_spawner_hut`、`cat_spawner_hut_origin`、`cat_spawner_hut_outside` | 床数、村外、女巫小屋结构件和原点花色 |
 | 刷怪 | 流浪商人计时 | 逐事件 | `wandering_trader_spawner`、`wandering_trader_spawner_off` | 无玩家时延迟与概率 |
 | 刷怪 | 有玩家时流浪商人生成 | 逐事件 | `wandering_trader_spawner_player`、`wandering_trader_spawner_bell`、`wandering_trader_spawner_two_bells`、`wandering_trader_spawner_no_ground`、`wandering_trader_spawner_piston`、`wandering_trader_spawner_empty_piston`、`wandering_trader_spawner_shulker` | 两口钟的遍历顺序、无地面对照、目标、坐标、年龄和拴绳 |
 | 村民 | 有床繁殖 | 逐刻 | `villager_life_breed` | 食物、床票、幼崽 |
