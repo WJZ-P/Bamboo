@@ -709,6 +709,7 @@ impl World {
                 } else {
                     island.region.entities.unload(uid);
                 }
+                crate::entity_tracking::remove_tracked(&mut island.region, uid);
                 island.region.dirty.mark_entities(chunk);
             }
             for d in &mut island.region.dimension_departures {

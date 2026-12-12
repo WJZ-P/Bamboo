@@ -280,7 +280,11 @@ pub(crate) fn remove_on_leave(region: &mut Region, id: PlayerId) {
         return;
     };
     for uid in std::mem::take(&mut player.ender_pearls) {
-        region.edit_entity(uid, |entity| entity.removed = true);
+        if let Some(entity) = region.entities.public_at(uid) {
+            region.dirty.mark_entities(entity.chunk_position());
+            region.entities.unload(uid);
+            crate::entity_tracking::remove_tracked(region, uid);
+        }
     }
 }
 

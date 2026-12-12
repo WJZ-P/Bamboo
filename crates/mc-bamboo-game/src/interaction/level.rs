@@ -404,18 +404,18 @@ impl Level for RegionLevel<'_> {
     fn on_tracking_end(&mut self, uid: i32, effects: &mut Vec<mc_bamboo_blocks::Effect>) {
         // 不提前取走离场事件。只有发包时才消费它们，未交付的效果仍可在同步时补发。
         // Leave events in the store until delivery so sync can still flush an unconsumed batch.
-        if !effects.is_empty() {
-            effects.push(mc_bamboo_blocks::Effect::EndTracking(uid));
-        } else if let Some(side) = self
-            .player_side
-            .as_mut()
-            .or(self.melee_player_side.as_mut())
+        if effects.is_empty()
+            && let Some(side) = self
+                .player_side
+                .as_mut()
+                .or(self.melee_player_side.as_mut())
+            && !self.entities.has_departed_events(uid)
         {
-            if self.entities.has_departed_events(uid) {
-                effects.push(mc_bamboo_blocks::Effect::EndTracking(uid));
-            } else {
-                side.tracking.remove(uid, side.links);
-            }
+            side.tracking.remove(uid, side.links);
+        } else {
+            // 方块和命令的世界没有借连接，第一条效果也要排入移除。
+            // Block and command worlds borrow no links, even for the first effect.
+            effects.push(mc_bamboo_blocks::Effect::EndTracking(uid));
         }
     }
 

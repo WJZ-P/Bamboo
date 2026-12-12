@@ -242,7 +242,7 @@ M1 的 `send_join_packets` 在连接任务里写 socket，M2 不能这样：世�
 
 1. 只有进入过 Play 的玩家才继续。在 Configuration 里断开的玩家世界线程不知道。
 2. `system_chat` 离开消息，发给其他玩家。
-3. `remove_entities`，发给这名玩家的 `seen_by`。
+3. 先保存玩家，移除随他离开的载具树和珍珠（`entities.md` 第 22 节），再给这名玩家的 `seen_by` 发玩家的 `remove_entities`。
 4. 把这名玩家从所有人的 `seen_by` 里删掉。
 5. 从“已进入 Play”名单删掉。
 6. `player_info_remove`，发给所有人。

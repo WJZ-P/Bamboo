@@ -40,6 +40,7 @@ use crate::oracle::collect_log;
 mod block_push;
 mod contact;
 mod decor;
+mod removal;
 
 const MIN_Y: i32 = -64;
 const MAX_Y: i32 = 319;
@@ -59,6 +60,14 @@ enum Line {
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
+    RemovalKinds {
+        kinds: Vec<(String, bool, bool)>,
+    },
+    Removal {
+        name: String,
+        reason: String,
+        steps: Vec<Vec<String>>,
+    },
     TrackingStream {
         name: String,
         steps: Vec<Vec<String>>,
@@ -796,6 +805,7 @@ pub fn run(mut command: Command, break_name: Option<&str>) -> Result<(), String>
 
 impl Report {
     fn read(&mut self, source: BufReader<impl Read>) -> Result<(), String> {
+        let mut coverage = removal::Coverage::default();
         for line in source.lines() {
             let line = line.map_err(|error| format!("cannot read from java: {error}"))?;
             if line.is_empty() {
@@ -816,6 +826,18 @@ impl Report {
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);
+                }
+                Line::RemovalKinds { kinds } => {
+                    self.cases += 1;
+                    coverage.kinds = kinds;
+                }
+                Line::Removal {
+                    name,
+                    reason,
+                    steps,
+                } => {
+                    coverage.record(&reason, &name);
+                    self.removal(&name, &reason, &steps);
                 }
                 Line::TrackingStream { name, steps } => {
                     self.cases += 1;
@@ -856,6 +878,9 @@ impl Report {
                     body,
                     packets,
                 } => {
+                    if name == "enter" {
+                        coverage.record("CHANGED_DIMENSION", "nether_sand_enter");
+                    }
                     self.cases += 1;
                     for threads in [0, 2] {
                         let got = mc_bamboo_game::entity_tracking::merge::replay_nether_sand(
@@ -905,7 +930,13 @@ impl Report {
                 }
                 Line::MergeTracking { orb, steps } => {
                     self.cases += 1;
-                    self.replay_merge_tracking(orb, &steps);
+                    let label = if orb {
+                        "orb_merge_tracking"
+                    } else {
+                        "item_merge_tracking"
+                    };
+                    coverage.record("DISCARDED", label);
+                    self.replay_merge_tracking(label, orb, &steps);
                 }
                 Line::Decor(case) => {
                     self.cases += 1;
@@ -941,6 +972,7 @@ impl Report {
                     self.replay_falling_block_data(&scene)?;
                 }
                 Line::End(end) => {
+                    coverage.check(removal::DOC)?;
                     self.ended = true;
                     if end.cases != self.cases {
                         return Err(format!(
@@ -1016,12 +1048,7 @@ impl Report {
         }
     }
 
-    fn replay_merge_tracking(&mut self, orb: bool, steps: &[MergeStep]) {
-        let name = if orb {
-            "orb_merge_tracking"
-        } else {
-            "item_merge_tracking"
-        };
+    fn replay_merge_tracking(&mut self, name: &str, orb: bool, steps: &[MergeStep]) {
         for threads in [0, 2] {
             let ours = mc_bamboo_game::entity_tracking::merge::replay(orb, threads);
             if ours.len() != steps.len() {

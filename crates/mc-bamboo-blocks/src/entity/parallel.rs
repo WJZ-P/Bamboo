@@ -2262,6 +2262,14 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
         // 有命令时等最后的事件也落地，例如鸡蛋命中的碎裂动画。
         // Wait for the final commands, such as an egg's impact animation.
         if results[*index].commands.commands.is_empty() {
+            // 死亡冒烟等事件已经写在计算结果里，不一定有待执行命令。
+            // Death particles can already be in the computed row without any commands.
+            if let Some(entity) = entity {
+                world
+                    .entities_mut()
+                    .entities_table_mut()
+                    .keep_departed_packets(entity);
+            }
             world.end_tracking(uids[*index]);
         }
         if let Some(entity) = entity {
@@ -2300,7 +2308,10 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                     if converting {
                         world.depart_taken_entity(&me);
                     } else if me.removed {
-                        world.entities_mut().keep_departed_mob_events(&me);
+                        world
+                            .entities_mut()
+                            .entities_table_mut()
+                            .keep_departed_packets(&me);
                         world.end_tracking(uid);
                     }
                 }

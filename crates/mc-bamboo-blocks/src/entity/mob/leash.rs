@@ -71,6 +71,9 @@ pub struct LeashData {
     pub attachment: LeashDelayed,
     /// `angularMomentum`：弹性拉扯累计的角动量。
     pub angular_momentum: f64,
+    // 换维度沿用原行，重连期限从副本抵达算起。
+    // The transferred row keeps its age. Count the timeout from arrival.
+    restore_start: i32,
 }
 
 /// 存档里 `leash` 键的牵引者身份，官方的 `Either<UUID, BlockPos>`。
@@ -88,6 +91,7 @@ impl LeashData {
             holder: Some(holder),
             attachment,
             angular_momentum: 0.0,
+            restore_start: 0,
         }
     }
 
@@ -96,7 +100,29 @@ impl LeashData {
             holder: None,
             attachment,
             angular_momentum: 0.0,
+            restore_start: 0,
         }
+    }
+}
+
+/// 换维度的副本只带牵引者身份，首次处理拴绳时才在目标世界查找。
+/// A cross-dimension copy resolves its saved attachment on the first leash tick.
+pub fn defer_after_transfer(row: &mut crate::entity::EntityRow) {
+    use crate::entity::{KindPublic, KindState};
+    let (leash, holder) = match (&mut row.state.kind, &mut row.public.kind) {
+        (KindState::Mob(state), KindPublic::Mob(public)) => {
+            (&mut state.leash, &mut public.leash_holder)
+        }
+        (KindState::Boat(state), KindPublic::Boat(public)) => {
+            (&mut state.leash, &mut public.leash_holder)
+        }
+        _ => return,
+    };
+    if let Some(data) = leash {
+        *holder = None;
+        data.holder = None;
+        data.angular_momentum = 0.0;
+        data.restore_start = row.state.tick_count;
     }
 }
 
@@ -595,15 +621,15 @@ pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mu
         .leash()
         .as_ref()
         .filter(|d| d.holder.is_none())
-        .map(|data| data.attachment.clone());
-    if let Some(attachment) = attachment {
+        .map(|data| (data.attachment.clone(), data.restore_start));
+    if let Some((attachment, start)) = attachment {
         let entity_attachment = matches!(attachment, LeashDelayed::Entity(_));
         if let Some(uid) = resolve_attachment(ctx, me, attachment) {
             if let Some(data) = mob.leash_mut().as_mut() {
                 data.holder = Some(uid);
                 mob.events().push(MobEvent::LeashLink { holder: Some(uid) });
             }
-        } else if entity_attachment && me.tick_count > 100 {
+        } else if entity_attachment && me.tick_count.wrapping_sub(start) > 100 {
             // 100 刻后还没找到：掉一根拴绳，绳子清空。
             *mob.leash_mut() = None;
             ctx.emit(

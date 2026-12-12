@@ -275,6 +275,37 @@ pub(crate) fn root_vehicle_save(region: &Region, id: PlayerId) -> Option<mc_bamb
     ]))
 }
 
+pub(crate) fn unload_player_vehicle(region: &mut Region, id: PlayerId) {
+    // 玩家档已有 RootVehicle。倒序遍历栈的结果，与 getPassengersAndSelf 一样
+    // 先按上车顺序移除各乘客的子树，最后移除载具。
+    // Reverse the stack traversal for passenger subtrees in boarding order, then the root.
+    if let Some(vehicle) = region.players.get(&id).and_then(|p| p.riding.vehicle) {
+        let root = root_vehicle(region, vehicle);
+        if player_passenger_count(region, root) == 1 {
+            dismount_with_reason(region, id, RideReason::PassengerRemoved);
+            let mut tree = vec![root];
+            let mut all = Vec::new();
+            while let Some(uid) = tree.pop() {
+                all.push(uid);
+                if let Some(row) = region.entities.public_at(uid) {
+                    tree.extend(
+                        row.passengers
+                            .iter()
+                            .copied()
+                            .filter(|&p| p >= FIRST_ENTITY_ID),
+                    );
+                }
+            }
+            for uid in all.into_iter().rev() {
+                region.entities.unload(uid);
+                crate::entity_tracking::remove_tracked(region, uid);
+            }
+        } else {
+            remove_vehicle_with_reason(region, id, RideReason::PassengerRemoved);
+        }
+    }
+}
+
 /// 存档里的 UUID（官方 `UUIDUtil.CODEC` 的四项 int array）。
 fn attach_of(region: &Region, vehicle: EntityUid) -> Option<mc_bamboo_nbt::Tag> {
     let public = region.entities.public_at(vehicle)?;

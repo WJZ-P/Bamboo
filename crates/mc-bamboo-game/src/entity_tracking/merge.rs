@@ -9,8 +9,10 @@ use mc_bamboo_data::items;
 use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
 
 mod nether;
+mod removal;
 mod samples;
 pub use nether::{NetherSand, replay_nether_sand};
+pub use removal::replay_removal;
 
 use super::*;
 use crate::{inbound::PlayerSink, interaction, outgoing::Outgoing};

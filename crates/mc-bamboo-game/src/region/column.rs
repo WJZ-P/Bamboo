@@ -849,6 +849,14 @@ impl Region {
         &mut self,
         chunks: &BTreeSet<ChunkPos>,
     ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
+        self.pack_columns(chunks, false)
+    }
+
+    fn pack_columns(
+        &mut self,
+        chunks: &BTreeSet<ChunkPos>,
+        unload: bool,
+    ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
         if !self.ready_to_move_columns() {
             return Err(NotReady);
         }
@@ -857,6 +865,9 @@ impl Region {
         }
 
         // 前提全部检查完，从这里开始每一步都不会失败。
+        if unload {
+            crate::entity_tracking::hide_chunks(self, chunks);
+        }
         let now = self.block_ticks.now();
         self.profiler.start_sub(SubPhase::ReclaimStorage);
         let storage_scope = scope("reclaim.storage");
@@ -1177,7 +1188,7 @@ impl Region {
         &mut self,
         chunks: &BTreeSet<ChunkPos>,
     ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
-        let boxes = self.take_columns(chunks)?;
+        let boxes = self.pack_columns(chunks, true)?;
         let editors_scope = scope("reclaim.editors");
         self.global.templates.editors.unload(self.dim, chunks);
         drop(editors_scope);

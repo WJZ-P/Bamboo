@@ -2624,12 +2624,18 @@ impl EntityStore {
         }
     }
 
-    /// 位置落在这个区块里的实体，uid 升序。
-    fn uids_in_chunk(&self, chunk: ChunkPos) -> Vec<EntityUid> {
+    /// 位置落在这个区块里的实体，uid 升序，不包含碰撞箱跨过来的邻居。
+    /// Residents in ascending id order, excluding neighbors overlapping the chunk.
+    pub fn chunk_members(&self, chunk: ChunkPos) -> impl ExactSizeIterator<Item = EntityUid> + '_ {
         self.by_chunk
             .get(&chunk)
-            .map(|uids| uids.iter().copied().collect())
+            .map(BTreeSet::iter)
             .unwrap_or_default()
+            .copied()
+    }
+
+    fn uids_in_chunk(&self, chunk: ChunkPos) -> Vec<EntityUid> {
+        self.chunk_members(chunk).collect()
     }
 
     /// 空间索引里覆盖 `area` 的行号，按行号升序（行号来自 uid 升序的槽位分配，
@@ -3383,7 +3389,8 @@ impl EntityStore {
         recorded.bounds
     }
 
-    pub(crate) fn section_order(&self, uid: EntityUid) -> u64 {
+    /// 当前所在段的入段序号。 / Entry order within the current section.
+    pub fn section_order(&self, uid: EntityUid) -> u64 {
         self.index
             .get(&uid)
             .map_or(0, |&row| self.boxes[row].section_order)
@@ -4221,6 +4228,12 @@ impl EntityStore {
         if self.track_score_removals && entity.removed {
             self.destroyed_holders.push(entity.uuid);
         }
+        self.keep_departed_packets(entity);
+    }
+
+    /// 并行计算后已从表里销毁的行只补事件，不再通知一次销毁。
+    /// Rows destroyed at publication still carry packets, but have already notified removal.
+    pub(crate) fn keep_departed_packets(&mut self, entity: &Entity) {
         // 鸡蛋命中的那一刻就消失；`broadcastEntityEvent(this, 3)` 跟死亡事件走同一条路。
         // An egg vanishes on its impact tick; event 3 takes the same path as death events.
         if let EntityKind::Egg(egg) = &entity.kind

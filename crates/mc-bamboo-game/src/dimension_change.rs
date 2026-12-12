@@ -638,6 +638,9 @@ pub(crate) fn admit_travelers(
     let chunk = mc_bamboo_core::ChunkPos::containing(position.x, position.z);
     let mut admitted = Vec::with_capacity(rows.len());
     for (index, mut row) in rows.into_iter().enumerate() {
+        if cross_dimension {
+            mc_bamboo_blocks::entity::mob::leash::defer_after_transfer(&mut row);
+        }
         let uid = row.public.uid;
         let pearl = match &mut row.state.kind {
             KindState::Egg(egg) if egg.kind == ThrowableKind::EnderPearl => {

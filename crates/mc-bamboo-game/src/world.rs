@@ -4688,7 +4688,6 @@ impl World {
             crate::stats::on_leave(port, region, id);
         });
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        entity_sync::on_leave(region, id);
         entity_tracking::on_leave(region, id);
         // 官方 `Player.remove`：光标和合成格、输入格里的东西掉在地上（见 `menu::on_removed`）。
         // Official `Player.remove`: carried and input stacks drop on the ground.
@@ -4700,42 +4699,14 @@ impl World {
         // / `saveAll` ignore `noSave`, so a leave during `/save-off` still saves.
         // `saveEnderPearls` 用当下还在飞的珍珠，先把快照刷到这一刻。
         self.save_one_player(id);
+        let region = &mut self.islands.get_mut(island).expect("在表里").region;
+        crate::riding::unload_player_vehicle(region, id);
         self.unload_owned_pearls(id);
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         // 存完之后按 `UNLOADED_WITH_PLAYER` 把珍珠从世界里移除。
         crate::ender_pearl::remove_on_leave(region, id);
         crate::player_fishing::remove_on_leave(region, id);
-        // 官方 `PlayerList.remove`：只有一名玩家乘客时先 `stopRiding`，再把根载具
-        // 和整棵树按 `UNLOADED_WITH_PLAYER` 移除；存档里已经留了 `RootVehicle`。
-        if let Some(vehicle) = region.players.get(&id).and_then(|p| p.riding.vehicle) {
-            let root = crate::riding::root_vehicle(region, vehicle);
-            if crate::riding::player_passenger_count(region, root) == 1 {
-                crate::riding::dismount_with_reason(
-                    region,
-                    id,
-                    mc_bamboo_blocks::entity::hooks::RideReason::PassengerRemoved,
-                );
-                let mut tree = vec![root];
-                let mut all = Vec::new();
-                while let Some(uid) = tree.pop() {
-                    all.push(uid);
-                    tree.extend(
-                        crate::riding::passengers(region, uid)
-                            .into_iter()
-                            .filter(|&p| p >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID),
-                    );
-                }
-                for uid in all {
-                    region.entities.unload(uid);
-                }
-            } else {
-                crate::riding::remove_vehicle_with_reason(
-                    region,
-                    id,
-                    mc_bamboo_blocks::entity::hooks::RideReason::PassengerRemoved,
-                );
-            }
-        }
+        entity_sync::on_leave(region, id);
         if let Some(player) = region.remove_player(id) {
             region.entities.release_uuid(*player.uuid.as_bytes(), id.0);
         }

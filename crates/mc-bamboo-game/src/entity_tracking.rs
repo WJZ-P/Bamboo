@@ -4521,6 +4521,37 @@ pub(crate) fn pair_sound_source(region: &mut Region, id: i32) {
     );
 }
 
+/// 变为不可见先结束跟踪。只给仍有观察者的行排序，存档的乘客树顺序不受影响。
+/// End tracking at the hidden transition. Sort only watched rows, leaving save order intact.
+pub(crate) fn hide_chunks(region: &mut Region, chunks: &BTreeSet<ChunkPos>) {
+    use mc_bamboo_blocks::entity::store::home_section_key;
+
+    let tracking = &mut region.entity_tracking;
+    if tracking.tracked.is_empty() {
+        return;
+    }
+    let mut visible = Vec::new();
+    for &chunk in chunks {
+        for uid in region.entities.chunk_members(chunk) {
+            if tracking.has_viewers(uid) {
+                if let Some(row) = region.entities.public_at(uid) {
+                    visible.push((
+                        home_section_key(row.position),
+                        region.entities.section_order(uid),
+                        uid,
+                    ));
+                }
+            } else {
+                tracking.tracked.remove(&uid);
+            }
+        }
+        visible.sort_unstable();
+        for (_, _, uid) in visible.drain(..) {
+            tracking.remove(uid, &mut region.links);
+        }
+    }
+}
+
 pub(crate) fn remove_tracked(region: &mut Region, id: i32) {
     region.entity_tracking.remove(id, &mut region.links);
 }
