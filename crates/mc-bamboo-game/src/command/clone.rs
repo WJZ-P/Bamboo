@@ -75,12 +75,18 @@ struct Side<'a, 'w, 't> {
     tables: &'a mut EntityTables<'t>,
 }
 
-/// 官方 `clone`：先收集，再清空目标区，再放，最后更新邻居。`to` 是目标在别的维度时的那一边
-/// （`clone from … to …`），同一个维度时是 `None`，读写都在 `from` 上。
+/// 官方 `clone` 的前三段：收集，清空目标区，放方块和方块实体。`to` 是目标在别的维度时的那一边
+/// （`clone from … to …`），同一个维度时是 `None`，读写都在 `from` 上。返回放成功的格数和第四段
+/// （非 strict 时的邻居更新，`(位置, 原来的状态)`，按放的顺序）要更新的格子：邻居更新会让命令
+/// 方块、比较器读写方块实体，要等方块实体表放回 `Region` 以后由调用方做。
 ///
-/// Official `clone`: collect, clear the destination, place, then update neighbours.
-/// `to` is the destination side when it is another dimension (`clone from … to …`);
-/// `None` within one dimension, where everything reads and writes `from`.
+/// The first three stages of vanilla `clone`: collect, clear the destination, place the
+/// blocks and block entities. `to` is the destination side when it is another dimension
+/// (`clone from … to …`); `None` within one dimension, where everything reads and writes
+/// `from`. Returns the number of placed cells and the cells stage four (the neighbour updates
+/// when not strict, `(position, previous state)` in placing order) must update: those updates
+/// make command blocks and comparators read and write block entities, so the caller runs them
+/// once the block entity tables are back in the `Region`.
 fn clone_in<'w, 't>(
     from: Side<'_, 'w, 't>,
     mut to: Option<Side<'_, 'w, 't>>,
@@ -89,7 +95,7 @@ fn clone_in<'w, 't>(
     destination: BlockPos,
     filter: &SourceFilter,
     style: Style,
-) -> Result<i32, CommandFail> {
+) -> Result<(i32, Vec<(BlockPos, BlockState)>), CommandFail> {
     let Side {
         world: source,
         tables: source_tables,
@@ -225,19 +231,26 @@ fn clone_in<'w, 't>(
     for info in &with_entity {
         if let Some(entity) = &info.entity {
             write_entity(target_tables!(), info.pos, entity);
+            if entity.command_block.is_some() {
+                let (world, tables) = match &mut to {
+                    Some(side) => (&mut *side.world, &mut *side.tables),
+                    None => (&mut *source, &mut *source_tables),
+                };
+                crate::command_block::after_clone_load(world, tables.command_blocks, info.pos);
+            }
         }
         // 官方为带方块实体的格子再放一次状态，触发方块实体的刷新。
         target!().set_block(info.pos, info.state, flags);
     }
-    if !style.strict {
-        for info in blocks.iter().rev() {
-            update_neighbours(target!(), info.pos, info.previous);
-        }
-    }
-    if count == 0 {
-        return Err(fail("commands.clone.failed"));
-    }
-    Ok(count)
+    let updates = if style.strict {
+        Vec::new()
+    } else {
+        blocks
+            .iter()
+            .map(|info| (info.pos, info.previous))
+            .collect()
+    };
+    Ok((count, updates))
 }
 
 fn intersects(a: BlockPos, b: BlockPos, c: BlockPos, d: BlockPos) -> bool {
@@ -475,12 +488,35 @@ fn clone_command(
         }
         let (result, source_effects, target_effects) = result;
         interaction::send_effects(source, Some(id), &source_effects);
-        if let (Some(effects), Some(target)) = (target_effects, target) {
+        if let (Some(effects), Some(target)) = (target_effects, target.as_deref_mut()) {
             interaction::send_effects(target, Some(id), &effects);
         }
-        result
+        // 第四段：方块实体表放回去以后，在目标那一边反序更新邻居。
+        // Stage four: with the block entity tables back, update neighbours on the destination
+        // side in reverse.
+        result.map(|(count, updates)| {
+            if !updates.is_empty() {
+                let side = match target {
+                    Some(target) => target,
+                    None => source,
+                };
+                let effects = {
+                    let (mut level, ticks) = side.block_level();
+                    let mut world = World::new(&mut level, ticks);
+                    for (pos, previous) in updates.iter().rev() {
+                        update_neighbours(&mut world, *pos, *previous);
+                    }
+                    world.into_effects()
+                };
+                interaction::send_effects(side, Some(id), &effects);
+            }
+            count
+        })
     };
     let count = result?;
+    if count == 0 {
+        return Err(fail("commands.clone.failed"));
+    }
     feedback::success(
         region,
         id,

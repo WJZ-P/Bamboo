@@ -246,6 +246,21 @@ final class CommandBlockCases {
                         + " ;; @2 data merge block 2 -60 12 {Items:[{Slot:0b,id:\"minecraft:stone\",count:64}]}"
                         + " ;; @5 data merge block 2 -60 12 {Items:[]}",
                 NONE, new int[][] {{3, -60, 12}}, new int[][] {{3, -60, 12}}),
+        // `/clone` 放好方块后给新实体 `loadCustomOnly`：自动、没通电的脉冲方块排第一刻，条件型看
+        // 身后（已经复制过去、`SuccessCount` 是 1 的那一格），带着 `powered` 的不排。
+        // `/clone` runs `loadCustomOnly` on each new entity after placing the blocks: an
+        // automatic, unpowered impulse block schedules its first tick, a conditional one looks
+        // behind (the already copied cell with `SuccessCount` 1), and a powered one does not.
+        new Case("clone_automatic", 7,
+                "setblock 2 -60 12 command_block[facing=east]"
+                        + " ;; setblock 3 -60 12 command_block[facing=east,conditional=true]"
+                        + " ;; setblock 4 -60 12 command_block[facing=east]"
+                        + " ;; data merge block 2 -60 12 {Command:\"scoreboard players add #total result 1\",auto:1b}"
+                        + " ;; data merge block 3 -60 12 {Command:\"scoreboard players add #total result 10\",auto:1b}"
+                        + " ;; data merge block 4 -60 12 {Command:\"scoreboard players add #total result 100\",powered:1b,auto:1b}"
+                        + " ;; @3 clone 2 -60 12 4 -60 12 2 -60 14",
+                new int[][] {{2, -60, 12}, {3, -60, 12}, {4, -60, 12}, {2, -60, 14}, {3, -60, 14}, {4, -60, 14}},
+                NONE, NONE),
     };
 
     static void run(Writer out, ExecuteOracle.Official official) throws Exception {

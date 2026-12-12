@@ -496,6 +496,46 @@ pub(crate) fn after_load(region: &mut Region, pos: BlockPos, was_automatic: bool
     }
 }
 
+/// `/clone` 放完方块后给新建的命令方块实体 `loadCustomOnly`（`CloneCommands.clone` 第三段）：
+/// 里面的 `setAutomatic(auto)` 从新实体的假变成真、没通电、不是连锁型时 `scheduleTick()`，
+/// 即先 `markConditionMet` 再排 1 刻。复制期间命令方块表从 `Region` 里拿出来了，条件和记录都
+/// 读写 `records`。
+///
+/// After `/clone` places the blocks, each new command block entity runs `loadCustomOnly`
+/// (stage three of `CloneCommands.clone`): its `setAutomatic(auto)` goes from the fresh
+/// entity's false to true and, unpowered and not a chain block, calls `scheduleTick()`, that is
+/// `markConditionMet` and then a one-tick schedule. The command block table is out of the
+/// `Region` during the copy, so the condition and the record go through `records`.
+pub(crate) fn after_clone_load(
+    world: &mut World,
+    records: &mut crate::pos_map::PosMap<CommandBlockData>,
+    pos: BlockPos,
+) {
+    let state = world.block_state(pos);
+    if !is_command_block(state) || command_mode(state) == CommandMode::Sequence {
+        return;
+    }
+    if !records
+        .get(&pos)
+        .is_some_and(|record| record.automatic && !record.powered)
+    {
+        return;
+    }
+    let met = if is_conditional(state) {
+        let behind = pos.relative(facing(state).opposite());
+        is_command_block(world.block_state(behind))
+            && records
+                .get(&behind)
+                .is_some_and(|record| record.success_count > 0)
+    } else {
+        true
+    };
+    if let Some(record) = records.get_mut(&pos) {
+        record.set_condition_met(met);
+    }
+    world.schedule_tick(pos, state.block(), 1);
+}
+
 /// 读之前的 `auto`，给 [`after_load`]。没有记录时按刚建好的实体（连锁型是真）。
 ///
 /// `auto` before a load, for [`after_load`]; a missing record is a fresh entity (true for the
