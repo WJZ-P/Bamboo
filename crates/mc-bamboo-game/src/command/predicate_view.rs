@@ -599,14 +599,11 @@ pub(super) fn row_view(
 }
 
 /// 命令谓词要问的世界：方块、群系、流体、天空可见、亮度和结构走区块表与世界生成数据，
-/// 天气、时间、积分板走岛上的全局快照，进度和配方书走玩家表。烟雾（营火）和统计没接，
-/// 结构标签没能从官方导出，问到就报不支持。
+/// 天气、时间、积分板走岛上的全局快照，进度、统计和配方书走玩家表。
 ///
 /// The world a command predicate can ask. Blocks, biomes, fluids, sky visibility, light
 /// and structures come from the chunk store and world-gen data; weather, time and the
-/// scoreboard from the island's global snapshot; advancements and the recipe book from
-/// the player table. Campfire smoke and statistics are not wired in, and structure tags
-/// are not exported from vanilla, so those report unsupported.
+/// scoreboard from the island's global snapshot; advancements, statistics and recipes from the player table.
 pub(crate) struct CommandLevel<'a> {
     pub(crate) region: &'a Region,
 }
@@ -776,9 +773,6 @@ impl LevelView for CommandLevel<'_> {
         z: i32,
         structures: &[String],
     ) -> Option<bool> {
-        if structures.iter().any(|name| name.starts_with('#')) {
-            return None;
-        }
         Some(super::structure_predicate::matches(
             &self.region.chunks,
             BlockPos::new(x, y, z),

@@ -695,9 +695,9 @@ pub struct LocationPredicate {
     pub y: DoubleBounds,
     pub z: DoubleBounds,
     pub biomes: Option<Vec<i32>>,
-    /// 结构的 `HolderSet`，原样保存名字和 `#标签`，交给 [`LevelView`] 判定。
+    /// 结构的 `HolderSet`，在解析时展开标签。
     ///
-    /// The structure `HolderSet` kept as written (names and `#tags`) for [`LevelView`].
+    /// Structure names after resolving the holder set at parse time.
     pub structures: Option<Vec<String>>,
     pub dimension: Option<String>,
     pub smokey: Option<bool>,
@@ -729,15 +729,22 @@ impl LocationPredicate {
         predicate.biomes = names::opt_holder_set(map, "biomes", Registry::Biome, what)?;
         predicate.structures = field(map, "structures")
             .map(|value| {
-                crate::json::string_or_list(value, what).map(|names| {
-                    names
-                        .into_iter()
-                        .map(|name| match name.strip_prefix('#') {
-                            Some(tag) => format!("#{}", namespaced(tag)),
-                            None => namespaced(name),
-                        })
-                        .collect()
-                })
+                let mut structures = Vec::new();
+                for name in crate::json::string_or_list(value, what)? {
+                    if let Some(tag) = name.strip_prefix('#') {
+                        let tag = namespaced(tag);
+                        structures.extend(
+                            mc_bamboo_data::expand_structure_map_destination(&format!("#{tag}"))
+                                .ok_or(LootError::MissingTag(
+                                    tag,
+                                    "minecraft:worldgen/structure",
+                                ))?,
+                        );
+                    } else {
+                        structures.push(namespaced(name));
+                    }
+                }
+                Ok(structures)
             })
             .transpose()?;
         predicate.dimension = field(map, "dimension")

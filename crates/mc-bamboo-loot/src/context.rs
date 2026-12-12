@@ -402,10 +402,10 @@ pub trait LevelView {
     }
 
     /// `StructureManager.getStructureWithPieceAt(pos, structures).isValid()`。
-    /// `structures` 是谓词里写的结构名字和 `#标签`，命名空间已经补齐。
+    /// `structures` 是展开标签并补齐命名空间后的结构名。
     ///
     /// `StructureManager.getStructureWithPieceAt(pos, structures).isValid()`.
-    /// `structures` holds the structure names and `#tags` as written, namespaces filled in.
+    /// `structures` contains namespaced structure names after tag expansion.
     fn structure_with_piece_at(
         &self,
         _x: i32,

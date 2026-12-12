@@ -101,6 +101,22 @@ mod tests {
             BTreeMap::new(),
             BTreeMap::from([(id.clone(), vec![0])]),
         );
+        let keys = |tag: &str| {
+            mc_bamboo_loot::LocationPredicate::parse(
+                &serde_json::json!({"structures":tag}),
+                "location",
+            )
+            .unwrap()
+            .structures
+            .unwrap()
+        };
+        let strongholds = keys("#eye_of_ender_located");
+        assert!(matches(&chunks, target, &strongholds));
+        assert!(!matches(&chunks, target.offset(1, 0, 0), &strongholds));
+        let ocean = keys("#minecraft:dolphin_located");
+        assert!(ocean.iter().any(|id| id == "minecraft:shipwreck"));
+        assert!(ocean.iter().any(|id| id == "minecraft:ocean_ruin_warm"));
+        assert!(!matches(&chunks, target, &ocean));
         assert!(matches(&chunks, target, std::slice::from_ref(&id)));
         assert!(!matches(&chunks, target.offset(1, 0, 0), &[id]));
     }
