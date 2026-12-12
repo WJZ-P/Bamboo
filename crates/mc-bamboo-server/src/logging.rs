@@ -602,6 +602,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn crash_build_identifies_the_checked_out_revision() {
+        let revision = std::process::Command::new("git")
+            .args(["rev-parse", "--short", "HEAD"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok());
+        let expected = revision.as_deref().map(str::trim).unwrap_or("unknown");
+        assert!(
+            build_info().contains(&format!("(commit {expected})")),
+            "{}",
+            build_info()
+        );
+    }
+
+    #[test]
     fn the_level_is_a_single_global_directive() {
         assert_eq!(compose_directive("info", ""), "info");
         assert_eq!(compose_directive("warn", "  "), "warn");
