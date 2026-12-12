@@ -1284,7 +1284,7 @@ mod tests {
         for _ in 0..(6 * (4 + 5 * 4) + 4 + 16 * 4 + 3) {
             expected.next_float();
         }
-        let mut swapped = expected.clone();
+        let mut swapped = expected;
         let wanted = mc_bamboo_blocks::entity::mob::random_teleport::consume_attempt(
             start_at,
             16.0,

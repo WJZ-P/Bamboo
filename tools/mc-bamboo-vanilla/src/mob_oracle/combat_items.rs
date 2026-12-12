@@ -50,6 +50,54 @@ fn combat_items_matrix_matches_registries() {
     assert!(!uses.is_empty());
 }
 
+/// 未提取官方依赖时，至少核对动态模板的前缀和每一段取值。
+/// Check the prefix and each part of a generated name even without the official dependencies.
+fn generated_name_in_source(base: &str) -> bool {
+    if let Some(effect) = base.strip_prefix("effect_catalog_") {
+        return MOB.contains(&format!("MobEffects.{}", effect.to_ascii_uppercase()))
+            && mob_effect::NAMES
+                .iter()
+                .any(|key| key.strip_prefix("minecraft:") == Some(effect));
+    }
+    let literal = |part: &str| !part.is_empty() && MOB.contains(&format!("\"{part}\""));
+    let pair = |parts: &str| {
+        parts.rsplit_once('_').is_some_and(|(left, right)| {
+            literal(left) && (literal(right) || matches!(right, "2" | "3"))
+        })
+    };
+    base.match_indices('_').any(|(i, _)| {
+        let (prefix, suffix) = base.split_at(i + 1);
+        if !MOB.contains(&format!("\"{prefix}\" +")) {
+            return false;
+        }
+        if literal(suffix) {
+            return true;
+        }
+        match prefix {
+            "pve_attack_" | "pve_defend_" => {
+                pair(suffix)
+                    || suffix.match_indices('_').any(|(j, _)| {
+                        let (kind, args) = suffix.split_at(j + 1);
+                        MOB.contains(&format!("\"{kind}\" +")) && (literal(args) || pair(args))
+                    })
+            }
+            "pearl_order_" => suffix
+                .split_once('_')
+                .is_some_and(|(path, order)| literal(&format!("{path}_")) && literal(order)),
+            _ => false,
+        }
+    })
+}
+
+#[test]
+fn combat_items_matrix_rejects_unknown_variants() {
+    assert!(generated_name_in_source("archery_piercing_bounce"));
+    assert!(!generated_name_in_source("archery_piercing_missing"));
+    assert!(!generated_name_in_source(
+        "effect_catalog_health_boost_missing"
+    ));
+}
+
 #[test]
 fn combat_items_matrix_names_exist() {
     // 只有两个场景表动态拼名。备好官方依赖时直接展开它们，无需运行场景。
@@ -100,7 +148,7 @@ fn combat_items_matrix_names_exist() {
             "{cell}"
         );
         let quoted = format!("\"{sample}\"");
-        let known = if sample.starts_with("orb_pickup_") {
+        let known = if let Some(number) = sample.strip_prefix("orb_pickup_") {
             let specs = entity
                 .split("private static int orbPickup(")
                 .nth(1)
@@ -108,25 +156,24 @@ fn combat_items_matrix_names_exist() {
                 .split("for (int index")
                 .next()
                 .unwrap();
-            sample[11..].parse::<usize>().is_ok_and(|index| {
-                index
-                    < specs
-                        .lines()
-                        .filter(|line| line.trim_start().starts_with('{'))
-                        .count()
+            number.parse::<usize>().is_ok_and(|index| {
+                number == index.to_string()
+                    && index
+                        < specs
+                            .lines()
+                            .filter(|line| line.trim_start().starts_with('{'))
+                            .count()
             })
         } else if movement.contains(&format!("play(official, out, {quoted},")) {
             true
-        } else if sample.starts_with("player_event_") && !names.is_empty() {
-            names.contains(sample)
         } else {
             let base = sample.strip_prefix("player_event_").unwrap_or(sample);
-            names.contains(sample)
-                || MOB.contains(&format!("\"{base}\""))
-                || (names.is_empty()
-                    && base
-                        .match_indices('_')
-                        .any(|(i, _)| MOB.contains(&format!("\"{}\" +", &base[..=i]))))
+            let fixed = MOB.contains(&format!("\"{base}\""));
+            assert!(
+                fixed || generated_name_in_source(base),
+                "no source for {sample}"
+            );
+            names.is_empty() || names.contains(sample) || (sample == base && fixed)
         };
         assert!(known, "{key} references missing scene {sample}");
     }

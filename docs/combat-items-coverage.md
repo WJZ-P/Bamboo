@@ -1,6 +1,6 @@
 # 26.3 战斗和物品逐刻对拍覆盖
 
-附魔和状态效果分别按注册表列出 43 项和 40 项，行名省略命名空间。物品按用法列代表性场景。表中使用完整场景名，默认可用 `mob-oracle` 的 `--only` 筛选。移动和实体夹具在观察列另注。
+附魔和状态效果分别按注册表列出 43 项和 40 项，行名省略命名空间。物品按用法列出 34 项。表中使用完整场景名，多场景以顿号分隔。移动和实体夹具在观察列另注。
 
 有场景名表示逐刻比较了观察列所写的分支。**单** 表示目前有单元测试或单次调用对照，**缺** 表示还要补逐刻样本，**—** 表示该行为不适用。覆盖一条分支不等于测过全部等级和条件。客户端画面和选敌、寻路不计入本表。
 
@@ -8,9 +8,9 @@
 
 | 注册名 | 场景 | 观察 |
 | --- | --- | --- |
-| `aqua_affinity` | `player_event_gear_aqua_affinity` | 水下速掘的浸水挖掘速度 |
+| `aqua_affinity` | `player_event_gear_aqua_affinity`、`player_event_gear_wet`、`player_event_gear_dry` | 水下速掘的浸水挖掘速度 |
 | `bane_of_arthropods` | `player_event_pve_attack_bonus_bane_of_arthropods_spider` | 节肢杀手对蜘蛛的加伤和缓慢 |
-| `binding_curse` | `player_event_items_binding_curse` | 绑定诅咒阻止生存玩家换下装备 |
+| `binding_curse` | `player_event_items_binding_curse`、`player_event_items_binding_creative`、`player_event_items_swap` | 绑定诅咒阻止生存换装，创造和无诅咒对照可换 |
 | `blast_protection` | `player_event_pve_defend_creeper_protected` | 爆炸保护的伤害和冲量 |
 | `breach` | `player_event_hurt_pvp_mace_breach` | 破甲下砸对钻石护甲的伤害 |
 | `channeling` | `trident_channeling_mob` | 雷雨中引雷 |
@@ -21,7 +21,7 @@
 | `fire_aspect` | `player_event_pve_attack_burn_husk` | 火焰附加点燃尸壳 |
 | `fire_protection` | `player_event_hurt_pvp_modifier_fire_protection` | 火焰保护的燃烧和伤害 |
 | `flame` | `player_event_archery_flame` | 火矢的燃烧、弹道和目标着火 |
-| `fortune` | `player_event_mine_fortune` | 时运 III 连挖两块钻石矿，对照普通镐的产量、经验球和工具损伤 |
+| `fortune` | `player_event_mine_fortune`、`player_event_mine_plain` | 时运 III 连挖两块钻石矿，对照普通镐的产量、经验球和工具损伤 |
 | `frost_walker` | `frost_walker_2` | 牛穿冰霜行者 II 靴子，水面结冰 |
 | `impaling` | `player_event_pve_attack_bonus_impaling_turtle` | 穿刺对海龟加伤 |
 | `infinity` | `player_event_archery_infinity` | 无限弓的普通箭消耗和拾取模式 |
@@ -38,7 +38,7 @@
 | `projectile_protection` | `player_event_hurt_pvp_modifier_projectile_protection` | 弹射物保护的减伤 |
 | `protection` | `player_event_hurt_pvp_modifier_protection` | 保护的减伤 |
 | `punch` | `arrow_power_punch_hit` | 冲击的额外击退 |
-| `quick_charge` | `player_event_archery_quick_charge` | 快速装填时间 |
+| `quick_charge` | `player_event_archery_quick_charge`、`player_event_archery_crossbow` | 快速装填 III 与普通弩的装填刻 |
 | `respiration` | `player_event_gear_respiration` | 水下呼吸的耗氧概率 |
 | `riptide` | `trident_riptide` | 激流自旋命中 |
 | `sharpness` | `player_attack_enchant_sharpness` | 锋利 III 的近战伤害 |
@@ -68,7 +68,7 @@
 | `regeneration` | `effect_regen_heal` | 生命恢复的周期治疗 |
 | `resistance` | `player_event_hurt_pvp_modifier_resistance` | 抗性提升减伤和统计 |
 | `fire_resistance` | `witch_drink_fire` | 女巫饮药后抗火 |
-| `water_breathing` | `witch_drink_water` | 女巫在水下饮药后的水肺 |
+| `water_breathing` | `witch_drink_water`、`player_event_gear_water_breathing` | 女巫在水下饮药和玩家水肺到期后的耗氧 |
 | `invisibility` | `effect_catalog_invisibility` | 隐身效果增删和同步 |
 | `blindness` | `effect_catalog_blindness` | 失明效果增删和同步 |
 | `night_vision` | `effect_catalog_night_vision` | 夜视持续时间和同步 |
@@ -95,7 +95,7 @@
 | `weaving` | `combat_weaving` | 盘丝死亡生成蜘蛛网 |
 | `oozing` | `combat_oozing` | 渗浆死亡生成史莱姆 |
 | `infested` | `combat_infested` | 寄生在受伤时生成蠹虫 |
-| `breath_of_the_nautilus` | `player_event_gear_breath_of_the_nautilus` | 鹦鹉螺之息在水下停止耗氧，到期恢复耗氧 |
+| `breath_of_the_nautilus` | `player_event_gear_breath_of_the_nautilus`、`effect_catalog_breath_of_the_nautilus` | 鹦鹉螺之息在水下停止耗氧，到期恢复耗氧 |
 
 ## 物品用法
 
@@ -126,7 +126,7 @@
 | `brush` | `player_event_brush` | 对准方块使用 |
 | `fishing_rod` | `fishing_hook_cow` | 钩住并拉动实体 |
 | `ender_eye` | `ender_eye_drop` | 飞行和掉落 |
-| `ender_pearl` | `player_event_pearl_order_pearl_first` | 珍珠与箭同刻命中 |
+| `ender_pearl` | `player_event_pearl_order_pearl_first`、`player_event_pearl_order_arrow_first` | 珍珠与箭同刻命中 |
 | `pearl_riding` | `player_event_pearl_order_riding_pearl_first`、`player_event_pearl_order_riding_arrow_first` | 骑乘者珍珠和箭同刻命中 |
 | `pearl_portal_cooldown` | `player_event_pearl_order_portal_pearl_first`、`player_event_pearl_order_portal_arrow_first` | 传送门冷却中的珍珠和箭同刻命中 |
 | `rider_pickup` | `player_event_rider_pickup_edge`、`player_event_rider_pickup_above`、`player_event_rider_pickup_orb`、`player_event_rider_pickup_return` | 移船后船侧、上方掉落物和经验球的拾取刻 |

@@ -3571,7 +3571,17 @@ impl Report {
             return;
         }
         if case.effect_scene.is_some() {
+            let before = self.mismatches.len();
             self.replay_player_effects(case);
+            self.label_break(
+                before,
+                &[
+                    ("effect_duration", "effect_"),
+                    ("effect_flags", "effect_"),
+                    ("effect_clear", "effect_"),
+                ],
+                &case.name,
+            );
             return;
         }
         if case.env_scene.is_some() {
