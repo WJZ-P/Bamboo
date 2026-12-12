@@ -852,6 +852,8 @@ pub(crate) struct Profiler {
     last_lap: Instant,
     /// 这一刻每个阶段刚记下的耗时（纳秒）；`lap` 顺手写，不额外取时钟。
     phase_durations: [u64; Phase::ALL.len()],
+    #[cfg(test)]
+    pub(crate) entity_window: Option<(Instant, Instant, bool)>,
     /// 上一次 `lap_sub` 或 `end_sub` 的时刻；只在子段计时期间有效。
     sub_start: Instant,
     /// 正在计时的子段。`None` 表示没有未闭合的子段。
@@ -960,6 +962,8 @@ impl Profiler {
             chunks_this_tick: 0,
             last_lap: now,
             phase_durations: [0; Phase::ALL.len()],
+            #[cfg(test)]
+            entity_window: None,
             sub_start: now,
             open_sub: None,
             tick_start: now,

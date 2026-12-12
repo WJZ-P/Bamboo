@@ -457,6 +457,9 @@ mod motion_tests;
 #[path = "plugin/path_tests.rs"]
 mod path_tests;
 #[cfg(test)]
+#[path = "plugin/precision_bench.rs"]
+mod precision_bench;
+#[cfg(test)]
 #[path = "plugin/preview_tests.rs"]
 mod preview_tests;
 #[cfg(test)]

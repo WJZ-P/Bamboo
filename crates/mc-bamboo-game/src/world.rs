@@ -5913,6 +5913,8 @@ fn run_island_world(
         let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
+    #[cfg(test)]
+    let entity_start = Instant::now();
     let tick_entities = |region: &mut Region| {
         interaction::run_entity_ticks_with_mode(entity_threads, region, entity_pool)
     };
@@ -5922,6 +5924,10 @@ fn run_island_world(
         } else {
             tick_entities(region)
         };
+    #[cfg(test)]
+    {
+        region.profiler.entity_window = Some((entity_start, Instant::now(), precise_entities));
+    }
     if !activations.is_empty() {
         let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
