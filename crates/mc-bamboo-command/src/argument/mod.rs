@@ -904,7 +904,7 @@ fn parse_resource_or_inline(
     if let Ok(id) = Identifier::read_non_empty(reader) {
         let name = id.to_registry_name();
         if registry == "minecraft:dialog"
-            && mc_bamboo_protocol::packet::dialog::builtin_id(&name).is_some()
+            && mc_bamboo_protocol::packet::dialog::registered_id(&name).is_some()
         {
             return Ok(Value::String(name));
         }

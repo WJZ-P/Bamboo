@@ -129,6 +129,9 @@ fn core_definitions_encode_to_the_official_frames() {
             assert_eq!(decoded.translation_key, core.translation_key);
             assert_eq!(decoded.parameters, core.parameters);
         }
+        let (frame, dialogs) = frame_of("minecraft:dialog", dialog, full);
+        assert_eq!(frame, core_frame("minecraft:dialog", full));
+        assert_eq!(dialogs.len(), 3);
     }
 }
 
@@ -531,4 +534,141 @@ fn game_test_tables_encode_like_vanilla_and_bind_their_environments() {
     );
     let error = load(&packs.resources(&["vanilla", "file/tests"])).unwrap_err();
     assert!(error.to_string().contains("Unbound values"), "{error}");
+}
+
+/// 包里的对话框进同步表（官方 `Dialog.DIRECT_CODEC`）：同一张表里可以互相引用，编号先比路径再比
+/// 命名空间；配置帧在确认核心包时只给新条目带内容；世界绑上以后 `/dialog`、告示牌和组件里的
+/// `show_dialog` 按键查到本世界的编号。引用不存在的对话框时整批失败。
+///
+/// A pack's dialogs join the synchronized table (vanilla `Dialog.DIRECT_CODEC`): entries of the
+/// table may refer to each other, ids order by path then namespace, the confirmed frames carry
+/// content only for the new entries, and once the world is bound `/dialog`, signs and
+/// `show_dialog` in components find this world's id by key. A reference to a missing dialog fails
+/// the batch.
+#[test]
+fn pack_dialogs_join_the_synchronized_table_and_resolve_by_key() {
+    let packs = Packs::new("dialogs");
+    packs.pack("talk");
+    packs.write(
+        "talk/data/probe/dialog/hello.json",
+        r#"{"type":"minecraft:notice","title":"Hello","action":{"label":"Menu","action":{"type":"show_dialog","dialog":"probe:menu"}}}"#,
+    );
+    packs.write(
+        "talk/data/probe/dialog/menu.json",
+        r#"{"type":"minecraft:dialog_list","title":"Menu","dialogs":["probe:hello","minecraft:server_links"],"button_width":200}"#,
+    );
+    // 标签引用：包里定义了的才认。
+    // A tag reference counts only when a pack defines the tag.
+    packs.write(
+        "talk/data/probe/tags/dialog/extras.json",
+        r#"{"values":["probe:hello"]}"#,
+    );
+    packs.write(
+        "talk/data/probe/dialog/more.json",
+        r##"{"type":"minecraft:dialog_list","title":"More","dialogs":"#probe:extras"}"##,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/talk"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let dialogs = world.tables.dialogs.as_ref().unwrap();
+    assert_eq!(
+        dialogs,
+        &[
+            "minecraft:custom_options",
+            "probe:hello",
+            "probe:menu",
+            "probe:more",
+            "minecraft:quick_actions",
+            "minecraft:server_links",
+        ]
+    );
+
+    let frames = world.frames.frames(true);
+    let mut rest = frames;
+    let mut found = None;
+    while !rest.is_empty() {
+        let mut reader = mc_bamboo_protocol::codec::Reader::new(rest);
+        let length = reader.varint().unwrap() as usize;
+        let header = rest.len() - reader.rest().len();
+        let mut body =
+            mc_bamboo_protocol::components::cursor::Cursor::new(&rest[header..header + length]);
+        body.varint().unwrap();
+        let name = body.identifier().unwrap();
+        let mut entries = Vec::new();
+        for _ in 0..body.varint().unwrap() {
+            let key = body.identifier().unwrap();
+            let content = body.bool().unwrap().then(|| body.nbt_tag().unwrap());
+            entries.push((key, content));
+        }
+        if name == "minecraft:dialog" {
+            found = Some(entries);
+        }
+        rest = &rest[header + length..];
+    }
+    let entries = found.unwrap();
+    let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, *dialogs);
+    let carried: Vec<bool> = entries
+        .iter()
+        .map(|(_, content)| content.is_some())
+        .collect();
+    assert_eq!(carried, [false, true, true, true, false, false]);
+    let Some(Tag::Compound(menu)) = &entries[2].1 else {
+        panic!("probe:menu carries content");
+    };
+    let field = |name: &str| menu.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+    assert_eq!(field("button_width"), Some(&Tag::Int(200)));
+    assert_eq!(
+        field("dialogs"),
+        Some(&Tag::List(vec![
+            Tag::String("probe:hello".to_owned()),
+            Tag::String("minecraft:server_links".to_owned()),
+        ]))
+    );
+
+    // 没绑这个世界时只认核心的三个。
+    // Without this world bound only the three core dialogs are known.
+    assert_eq!(
+        mc_bamboo_protocol::packet::dialog::registered_id("probe:hello"),
+        None
+    );
+    let data = mc_bamboo_data::world_data::WorldData {
+        tags: std::sync::Arc::clone(mc_bamboo_data::tag_set::TagSet::built_in()),
+        registries: mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables)
+            .unwrap()
+            .map(std::sync::Arc::new),
+    };
+    {
+        let _bound = data.bind();
+        let registered = mc_bamboo_protocol::packet::dialog::registered_id;
+        assert_eq!(registered("probe:hello"), Some(1));
+        assert_eq!(registered("minecraft:server_links"), Some(5));
+        assert!(
+            mc_bamboo_protocol::packet::dialog::inline_definition(&Tag::Compound(vec![
+                (
+                    "type".to_owned(),
+                    Tag::String("minecraft:dialog_list".to_owned())
+                ),
+                ("title".to_owned(), Tag::String("x".to_owned())),
+                ("dialogs".to_owned(), Tag::String("probe:menu".to_owned())),
+            ]))
+            .is_ok()
+        );
+    }
+
+    packs.write(
+        "talk/data/probe/dialog/broken.json",
+        r#"{"type":"minecraft:dialog_list","title":"Broken","dialogs":"probe:missing"}"#,
+    );
+    packs.write(
+        "talk/data/probe/dialog/untagged.json",
+        r##"{"type":"minecraft:dialog_list","title":"Untagged","dialogs":"#probe:nothing"}"##,
+    );
+    let error = load(&packs.resources(&["vanilla", "file/talk"]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("due to 2 error(s)"), "{error}");
+    assert!(error.contains("minecraft:dialog probe:broken"), "{error}");
+    assert!(error.contains("minecraft:dialog probe:untagged"), "{error}");
 }

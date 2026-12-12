@@ -242,7 +242,7 @@ fn run_sign_command(region: &mut Region, player: PlayerId, pos: BlockPos, comman
 /// `Player.openDialog(holder)`: a registered dialog goes by its id, an inline one after the
 /// official codec normalises it. Unknown ids and inline dialogs that fail are not sent.
 fn show_dialog(region: &mut Region, player: PlayerId, dialog: &Tag) {
-    use mc_bamboo_protocol::packet::dialog::{ShowDialog, builtin_id, inline_definition};
+    use mc_bamboo_protocol::packet::dialog::{ShowDialog, inline_definition, registered_id};
     match dialog {
         Tag::String(name) => {
             let name = if name.contains(':') {
@@ -250,8 +250,8 @@ fn show_dialog(region: &mut Region, player: PlayerId, dialog: &Tag) {
             } else {
                 format!("minecraft:{name}")
             };
-            if let Some(index) = builtin_id(&name) {
-                region.links.send(player, &ShowDialog::Builtin(index));
+            if let Some(index) = registered_id(&name) {
+                region.links.send(player, &ShowDialog::Registered(index));
             }
         }
         inline => {

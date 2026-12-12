@@ -463,6 +463,10 @@ async fn paintings_and_chat_types_follow_the_pack_and_saves_keep_their_keys() {
         "paint/data/minecraft/chat_type/chat.json",
         r#"{"chat":{"translation_key":"[pack] %2$s: %1$s","parameters":["content","sender"],"style":{"color":"gold"}},"narration":{"translation_key":"chat.type.text.narrate","parameters":["sender","content"]}}"#,
     );
+    scratch.write(
+        "paint/data/probe/dialog/hello.json",
+        r#"{"type":"minecraft:notice","title":"Hello"}"#,
+    );
     let mut server = TestServer::start(scratch.config()).await;
     let mut alice = server.spawn_player("Alice", 2, Answers::default()).await;
     let mut bob = server.spawn_player("Bob", 2, Answers::default()).await;
@@ -495,6 +499,38 @@ async fn paintings_and_chat_types_follow_the_pack_and_saves_keep_their_keys() {
             "{lines:?}"
         );
     }
+
+    // 对话框：`probe:hello` 排在 `custom_options` 之后是 1，`server_links` 从核心的 2 挪到 3；
+    // `show_dialog` 写的是编号加 1。
+    // Dialogs: `probe:hello` follows `custom_options` as 1 and `server_links` moves from core's 2
+    // to 3; `show_dialog` writes the id plus one.
+    let mark = alice.mark();
+    assert!(
+        server
+            .handle
+            .console_command("dialog show Alice probe:hello")
+    );
+    assert!(
+        server
+            .handle
+            .console_command("dialog show Alice minecraft:server_links")
+    );
+    let show_dialog = mc_bamboo_data::packets::play::clientbound::SHOW_DIALOG;
+    alice
+        .wait_until("both show_dialog frames", |frames| {
+            frames[mark..]
+                .iter()
+                .filter(|frame| frame.id == show_dialog)
+                .count()
+                >= 2
+        })
+        .await;
+    let bodies: Vec<Vec<u8>> = alice.frames()[mark..]
+        .iter()
+        .filter(|frame| frame.id == show_dialog)
+        .map(|frame| frame.body.clone())
+        .collect();
+    assert_eq!(bodies, [vec![2], vec![4]]);
 
     // 画：背后砌一面墙，挂一幅被包改成 2×1 的 kebab。本世界里它的 ID 是 25。
     // Paintings: build a wall and hang a kebab the pack resized to 2×1. Its id in this world is 25.

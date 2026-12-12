@@ -45,6 +45,7 @@ pub const CORE_FULL: &[u8] = include_bytes!("generated/registry_full.bin");
 pub const WIRED_TABLES: &[&str] = &[
     "minecraft:painting_variant",
     "minecraft:chat_type",
+    "minecraft:dialog",
     "minecraft:test_environment",
     "minecraft:test_instance",
 ];
@@ -153,13 +154,17 @@ pub struct WorldTables {
     /// 聊天类型：按本世界 ID 排列的键和聊天栏装饰。
     /// Chat types: keys and chat decorations in this world's id order.
     pub chat_types: Option<Vec<(String, OwnedChatDecoration)>>,
+    /// 对话框：按本世界 ID 排列的键。服务端只按键发编号，定义在客户端的同步表里。
+    /// Dialogs: keys in this world's id order. The server only sends ids by key; the
+    /// definitions live in the client's synchronized registry.
+    pub dialogs: Option<Vec<String>>,
 }
 
 impl WorldTables {
     /// 是否全部沿用核心表。
     /// Whether every table is the core table.
     pub fn is_core(&self) -> bool {
-        self.paintings.is_none() && self.chat_types.is_none()
+        self.paintings.is_none() && self.chat_types.is_none() && self.dialogs.is_none()
     }
 
     /// 某张表与核心不同时，按本世界 ID 顺序给出它的键。
@@ -174,6 +179,10 @@ impl WorldTables {
                 .chat_types
                 .as_ref()
                 .map(|table| table.iter().map(|(key, _)| key.as_str()).collect()),
+            "minecraft:dialog" => self
+                .dialogs
+                .as_ref()
+                .map(|table| table.iter().map(String::as_str).collect()),
             _ => None,
         }
     }
@@ -208,6 +217,9 @@ pub struct ChatTable {
 pub struct WorldRegistries {
     pub paintings: Option<PaintingTable>,
     pub chat_types: Option<ChatTable>,
+    /// 对话框的键，下标就是线上 ID。
+    /// Dialog keys, indexed by wire id.
+    pub dialogs: Option<Vec<String>>,
 }
 
 impl WorldRegistries {
@@ -248,6 +260,7 @@ impl WorldRegistries {
         Ok(Some(Self {
             paintings,
             chat_types,
+            dialogs: tables.dialogs.clone(),
         }))
     }
 
@@ -257,6 +270,7 @@ impl WorldRegistries {
         match registry {
             "minecraft:painting_variant" => self.paintings.as_ref().map(|table| &table.keys[..]),
             "minecraft:chat_type" => self.chat_types.as_ref().map(|table| &table.keys[..]),
+            "minecraft:dialog" => self.dialogs.as_deref(),
             _ => None,
         }
     }

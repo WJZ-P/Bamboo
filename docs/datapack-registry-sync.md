@@ -53,12 +53,15 @@
 
 加载结果随数据代保存，`/reload` 沿用上一代的同一份。运行中启用的包里若有启动表文件，要到下次打开世界才生效；这时可选标签成员引用的新键查不到，按可选成员跳过。
 
-目前有两张表按包的内容生效，称为接入表。
+目前有三张玩家看得见的表按包的内容生效，称为接入表（另有 GameTest 的 `test_instance` 和 `test_environment` 两张）。
 
 | 表 | 服务端读者 |
 |---|---|
 | `painting_variant` | 画的尺寸和面积、放置时的候选、存档里的 `variant` 键、实体元数据和物品组件里的 ID、`#painting_variant/*` 的成员 ID |
 | `chat_type` | 玩家聊天、`/say`、`/me`、`/msg`、`/teammsg` 包里的类型 ID；服务端日志和 RCON 文本所用的装饰 |
+| `dialog` | `/dialog show`、告示牌和文本组件里 `show_dialog` 发的编号；内联对话框、`dialog_list` 里对注册对话框的引用；`#dialog/*` 的成员 ID |
+
+对话框按官方 `Dialog.DIRECT_CODEC`（加载和网络同步用的都是它）校验和整理，服务端只记键。同一张表的条目可以互相引用；`#` 标签引用要是内置标签或选中的包里定义了的标签，否则这条定义报错（官方在冻结时报 `Unbound tags`）。用 `RegistryConfigurationOracle check` 核对过加了三个对话框（`notice`、引用同表条目的 `dialog_list`、`confirmation`）的包：确认回执 435 条、3 条带 NBT，对话框表的原始帧和官方逐字节相同。
 
 接入表的定义按官方直接 codec 的形状校验。画的宽高在 1 到 16 之间，`asset_id` 是合法标识符，`title` 和 `author` 是文本组件。聊天类型的 `chat` 和 `narration` 各有翻译键、参数列表和可选样式。任何一份文件解不开，或包把一张不可为空的表清空，都按官方的写法汇总成 `Failed to load registries due to N error(s)`，世界不打开。服务端代码按键使用的七个聊天类型必须都在；过滤器隐藏其中一个时，在打开世界时报错。
 

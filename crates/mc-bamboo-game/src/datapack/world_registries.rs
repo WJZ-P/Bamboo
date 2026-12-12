@@ -434,6 +434,25 @@ fn chat_type(value: &Value) -> Result<(OwnedChatDecoration, Tag), String> {
     ))
 }
 
+/// 官方 `Dialog.DIRECT_CODEC`（加载和网络同步用的都是它）：校验并整理成网络 NBT。服务端
+/// 不需要定义本身，只记键。
+///
+/// Official `Dialog.DIRECT_CODEC` (both loading and network sync use it): validated and
+/// normalized into the network NBT. The server needs only the key, not the definition.
+fn dialog(value: &Value) -> Result<((), Tag), String> {
+    if !value.is_object() {
+        return Err(format!("Not a JSON object: {value}"));
+    }
+    let tag = mc_bamboo_protocol::packet::dialog::inline_definition(
+        &mc_bamboo_nbt::json::json_to_tag(value),
+    )
+    .map_err(|error| format!("Not a valid dialog: {error}"))?;
+    let Tag::Compound(fields) = tag else {
+        return Err(format!("Not a valid dialog: {value}"));
+    };
+    Ok(((), top_level_order(fields)))
+}
+
 /// 读出并解析一条定义的 JSON。
 /// Read and parse the JSON of one definition.
 fn read(resource: &Resource) -> Result<Value, String> {
@@ -580,6 +599,34 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                     }
                 }
                 tables.chat_types = Some(decoded.values);
+                changed.push((table.name, decoded.entries));
+            }
+            "minecraft:dialog" => {
+                // 同一张表的条目可以互相引用（`show_dialog` 动作、`dialog_list`）；标签引用要在
+                // 选中的包里有定义。
+                // Entries of one table may refer to each other (`show_dialog` actions,
+                // `dialog_list`); a tag reference needs a definition in the selected packs.
+                let keys: Vec<String> = files.iter().map(|(key, _)| key.clone()).collect();
+                // 内置标签加上包里定义的（包的过滤器屏蔽不到内置标签）。
+                // The built-in tags plus those the packs define (pack filters cannot hide
+                // built-in tags).
+                let tags: Vec<String> = mc_bamboo_data::tag_set::TAG_SOURCES
+                    .iter()
+                    .filter(|group| group.registry == table.name)
+                    .flat_map(|group| group.tags.iter().map(|tag| tag.name.to_owned()))
+                    .chain(
+                        resources
+                            .list("tags/dialog", ".json")
+                            .iter()
+                            .map(|resource| resource.id("tags/dialog", ".json")),
+                    )
+                    .collect();
+                let decoded = mc_bamboo_protocol::packet::dialog::with_loading_table(
+                    keys.clone(),
+                    tags,
+                    || decode_table(table.name, &files, &mut errors, dialog),
+                );
+                tables.dialogs = Some(keys);
                 changed.push((table.name, decoded.entries));
             }
             "minecraft:test_environment" => {
