@@ -1209,7 +1209,18 @@ fn fall_flying_starts_and_sends_the_shared_flag_to_observers() {
         )],
     );
     let stopped_pair = parse_frames(&pairing_frames(stage.player()));
-    assert_eq!(standing_pair[1], stopped_pair[1]);
+    // 取消滑翔只改姿势，后加入的观察者仍收到上次同步的速度。
+    // Leaving the glide pose keeps the last tracked velocity for newly paired viewers.
+    let cached = format!(
+        "07 06 9a 79 f4 44 e9 47 26 a5 be fc a9 0e 38 aa f5 9f 01 {POSITION_HEX} f1 ff 7f fe ff ff 00 00 00 00"
+    );
+    assert_eq!(stopped_pair[1], frame(clientbound::ADD_ENTITY, &cached));
+    stage.player().motion.delta = Vec3::default();
+    stage.player().sync.needs_sync = true;
+    before_entity_ticks(&mut stage.region);
+    stage.step();
+    let settled_pair = parse_frames(&pairing_frames(stage.player()));
+    assert_eq!(standing_pair[1], settled_pair[1]);
 }
 
 #[test]

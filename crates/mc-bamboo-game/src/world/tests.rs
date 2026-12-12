@@ -4980,14 +4980,22 @@ fn melee_attack_hits_another_player() {
         target.motion.delta, victim_delta,
         "the server keeps the pre-hit velocity for a player target"
     );
-    let self_motions = |frames: &[Frame]| {
-        first_varints(frames, clientbound::SET_ENTITY_MOTION)
+    let victim_motions = |frames: Vec<Frame>| {
+        frames
             .into_iter()
-            .filter(|&entity| entity == victim.id.0)
-            .count()
+            .filter(|frame| frame.id == clientbound::SET_ENTITY_MOTION)
+            .filter_map(|frame| {
+                let mut reader = Reader::new(&frame.body);
+                (reader.varint().ok()? == victim.id.0).then(|| reader.rest().to_vec())
+            })
+            .collect::<Vec<_>>()
     };
-    assert_eq!(self_motions(&victim.take_frames()), 1);
-    assert_eq!(self_motions(&attacker.take_frames()), 0);
+    let knockback = victim_motions(victim.take_frames());
+    let tracked = victim_motions(attacker.take_frames());
+    assert_eq!(knockback.len(), 1);
+    assert!(!tracked.contains(&knockback[0]));
+    // 旁观者看到的是恢复后的落地速度。 / Viewers see the restored velocity after landing.
+    assert_eq!(tracked, [[0xf9, 0xff, 0x7f, 0xfe, 0xeb, 0xed]]);
     let swept = region.players.get(&bystander.id).expect("bystander");
     assert!(
         swept.health.health < 20.0,
