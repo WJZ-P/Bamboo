@@ -679,18 +679,6 @@ impl PalettedContainer {
         }
         data
     }
-
-    /// 把「按首次出现顺序排好的下标」和调色板编成磁盘形式。
-    /// Encode first-appearance-ordered indices and their palette into the disk form.
-    fn pack_stored(palette: Vec<u32>, stored: Vec<u32>, rules: &Rules) -> (Vec<u32>, Vec<u64>) {
-        let bits = disk_bits(palette.len(), rules.entries == BIOMES_PER_SECTION);
-        let data = if bits == 0 {
-            Vec::new()
-        } else {
-            pack_values(stored.into_iter(), bits)
-        };
-        (palette, data)
-    }
 }
 
 /// 把 `value` 记进按首次出现顺序排好的调色板，返回它的下标。
@@ -721,25 +709,33 @@ pub fn packed_worldgen_section(
     blocks: &[u32; BLOCKS_PER_SECTION],
     biomes: &[u32; BIOMES_PER_SECTION],
 ) -> (Vec<u32>, Vec<u64>, Vec<u32>, Vec<u64>) {
-    fn pack(values: &[u32], rules: &Rules) -> (Vec<u32>, Vec<u64>) {
+    fn pack<const N: usize>(values: &[u32; N]) -> (Vec<u32>, Vec<u64>) {
+        // 生成时只有 4096 或 64 格。下标至多 4095，与全局状态 ID 的位宽无关。
+        // A generated section has 4096 or 64 cells. Its indices fit in 12 bits even for global IDs.
+        const { assert!(N == BLOCKS_PER_SECTION || N == BIOMES_PER_SECTION) };
+        let first = values[0];
+        if values.chunks_exact(16).all(|row| row == [first; 16]) {
+            return (vec![first], Vec::new());
+        }
         let mut palette = Vec::new();
-        let mut stored = Vec::with_capacity(values.len());
+        let mut stored = [0u16; N];
         let mut last = None;
-        for &value in values {
-            let position = match last {
+        for (slot, &value) in stored.iter_mut().zip(values) {
+            *slot = match last {
                 Some((previous, position)) if previous == value => position,
                 _ => {
-                    let position = pack_value(&mut palette, value);
+                    let position = pack_value(&mut palette, value) as u16;
                     last = Some((value, position));
                     position
                 }
             };
-            stored.push(position);
         }
-        PalettedContainer::pack_stored(palette, stored, rules)
+        let bits = disk_bits(palette.len(), N == BIOMES_PER_SECTION);
+        let data = pack_values(stored.iter().copied().map(u32::from), bits);
+        (palette, data)
     }
-    let (block_palette, block_data) = pack(blocks, &BLOCK_RULES);
-    let (biome_palette, biome_data) = pack(biomes, &BIOME_RULES);
+    let (block_palette, block_data) = pack(blocks);
+    let (biome_palette, biome_data) = pack(biomes);
     (block_palette, block_data, biome_palette, biome_data)
 }
 
@@ -975,6 +971,24 @@ mod tests {
                 biome_container.packed_for_disk().1,
             )
         );
+    }
+
+    #[test]
+    fn bulk_worldgen_handles_uniform_sections_and_wide_indices() {
+        let mut blocks = [u32::MAX; BLOCKS_PER_SECTION];
+        let biomes = [17; BIOMES_PER_SECTION];
+        assert_eq!(
+            packed_worldgen_section(&blocks, &biomes),
+            (vec![u32::MAX], vec![], vec![17], vec![])
+        );
+        for (i, value) in blocks.iter_mut().enumerate().rev().take(300) {
+            *value = i as u32;
+        }
+        let (palette, words, _, _) = packed_worldgen_section(&blocks, &biomes);
+        assert_eq!(palette.len(), 301);
+        for (i, &state) in blocks.iter().enumerate() {
+            assert_eq!(palette[read_packed(&words, 9, i) as usize], state);
+        }
     }
 
     /// 逐格 `get` 加首次出现顺序的老写法，给按整字扫描的快速路径对照。
