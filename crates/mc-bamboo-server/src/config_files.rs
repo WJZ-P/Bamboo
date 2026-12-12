@@ -1994,28 +1994,41 @@ fn parse_permission_level(value: &str, file: &Path, key: &str, default: u8) -> u
     })
 }
 
-/// 命令改了会持久化的官方项时把它写回 `server.properties`（官方 `Settings.update`
-/// 也是整份重写）。现在只有 `/setidletimeout` 的 `player-idle-timeout`。
-///
-/// Write a persisted official entry back to `server.properties` after a command
-/// changed it (official `Settings.update` rewrites the whole file too). Only
-/// `player-idle-timeout` from `/setidletimeout` for now.
+/// 在名单写盘线程串行更新可变设置。 / Serialize mutable settings on the list writer.
 pub fn store_property(directory: &Path, key: &str, value: &str) -> io::Result<()> {
-    let path = directory.join(PROPERTIES_FILE);
-    let mut official = read_official(&path)?;
-    match key {
-        "player-idle-timeout" => {
-            official.player_idle_timeout = parse_i32(value, key, &path, 0);
-        }
-        _ => {
-            warn!(key, "this server.properties entry is not written back");
-            return Ok(());
-        }
+    if !matches!(
+        key,
+        "player-idle-timeout"
+            | "difficulty"
+            | "enforce-whitelist"
+            | "white-list"
+            | "max-players"
+            | "pause-when-empty-seconds"
+            | "allow-flight"
+            | "motd"
+            | "spawn-protection"
+            | "force-gamemode"
+            | "gamemode"
+            | "view-distance"
+            | "simulation-distance"
+            | "accepts-transfers"
+            | "status-heartbeat-interval"
+            | "op-permission-level"
+            | "hide-online-players"
+            | "enable-status"
+            | "entity-broadcast-range-percentage"
+    ) {
+        warn!(key, "this server.properties entry is not written back");
+        return Ok(());
     }
+    let path = directory.join(PROPERTIES_FILE);
+    let old = read_official(&path)?;
+    let mut text = format!("{key}={}\n", escape_value(value));
+    text.push_str(&old.to_properties());
+    let official = OfficialConfig::from_properties(&text, &path);
     fs::write(path, official.to_properties())
 }
 
-/// 官方 `Boolean.valueOf`：只有忽略大小写等于 "true" 才是真，其它值都是假。
 fn parse_bool(value: &str) -> bool {
     value.eq_ignore_ascii_case("true")
 }

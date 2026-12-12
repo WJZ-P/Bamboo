@@ -460,7 +460,7 @@ pub(crate) struct Region {
     pub(crate) tick: RegionTick,
     /// 服务端视距，已经 clamp 到合法范围。
     pub(crate) view_distance: i32,
-    max_players: i32,
+    pub(crate) max_players: i32,
     /// 写进 `login` 包的那一位，官方取的是 `MinecraftServer.usesAuthentication()`。
     pub(crate) online_mode: bool,
     /// 配置里的 `enforce-secure-profile`。真正强制还要正版验证和公钥都在。

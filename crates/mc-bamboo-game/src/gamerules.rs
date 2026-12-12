@@ -41,6 +41,12 @@ use crate::{inbound::PlayerId, links, region::Region};
 /// themselves. Call after publishing the new snapshot; the value read here is the
 /// new one.
 pub(crate) fn on_rule_changed(global: &crate::global::Global, region: &mut Region, index: usize) {
+    if let Some(service) = &global.management {
+        service.notify(
+            "gamerules/updated",
+            Some(crate::management::rule(global, index)),
+        );
+    }
     if index == gamerules::REDUCED_DEBUG_INFO {
         let event = if region.global.rules.bool(index) {
             REDUCED_DEBUG_INFO_EVENT

@@ -109,6 +109,7 @@ mod lodestone;
 mod loot_stacks;
 #[cfg(any(test, feature = "oracle-samples"))]
 pub mod loot_world_samples;
+pub mod management;
 pub mod map;
 mod menu;
 pub mod merchant;

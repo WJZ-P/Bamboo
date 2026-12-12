@@ -1,0 +1,293 @@
+//! 已认证的管理请求只在主控借齐玩家之后执行。
+//! Authenticated management calls run on the master with all players borrowed.
+
+pub(crate) mod lists;
+#[cfg(any(test, feature = "oracle-samples"))]
+mod sample;
+mod settings;
+#[cfg(any(test, feature = "oracle-samples"))]
+pub use sample::Sample;
+
+use crate::{
+    admin::NameAndId, global::Global, inbound::PlayerId, region::Region, save_session::SaveCommand,
+};
+use mc_bamboo_data::gamerules::{GameRuleKind, RULES};
+use mc_bamboo_protocol::{
+    GAME_VERSION, PROTOCOL_VERSION,
+    text::{Component, TranslateArg},
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+/// 管理请求的返回值或参数错误。 / Result or parameter error.
+pub type Response = Result<Value, String>;
+
+/// 异步交付结果。 / Asynchronous result delivery.
+pub type Reply = Box<dyn FnOnce(Response) + Send>;
+
+/// 网络层已经核验来源和参数名。 / Caller and parameter name were checked by the transport.
+pub struct Request {
+    /// 方法路径。 / Registered method path.
+    pub method: &'static str,
+    /// 位置参数或按名参数的值。 / Single positional or named argument.
+    pub argument: Value,
+    /// 不阻塞的回复。 / Nonblocking response.
+    pub reply: Reply,
+}
+
+/// 连接层也需要的服务器设置。 / Live settings also used by connections.
+#[derive(Clone, Debug)]
+pub struct NetworkSettings {
+    /// 状态页文字。 / Status description.
+    pub motd: String,
+    /// 玩家上限。 / Admission limit.
+    pub max_players: i32,
+    /// 隐藏样本。 / Hide the player sample.
+    pub hide_players: bool,
+    /// 是否响应状态请求。 / Answer status requests.
+    pub replies: bool,
+    /// 接受转移。 / Accept transfers.
+    pub transfers: bool,
+    /// 心跳间隔，秒。 / Heartbeat interval in seconds.
+    pub heartbeat: i32,
+}
+
+/// 世界线程交给网络层的管理事件。 / Events from the world to the network.
+pub enum Event {
+    /// 发送给所有已认证连接。 / Broadcast to authenticated connections.
+    Notification(Value),
+    /// 更新连接层快照。 / Publish a network settings snapshot.
+    Settings(NetworkSettings),
+}
+
+/// 管理功能启用时才创建。 / Only installed when management is enabled.
+pub struct Service {
+    saves: std::collections::BTreeMap<PlayerId, Reply>,
+    network: NetworkSettings,
+    send: Box<dyn Fn(Event) + Send + Sync>,
+}
+
+impl Service {
+    /// 网络层提供非阻塞的事件投递函数。 / Supply a nonblocking event sink.
+    pub fn new(network: NetworkSettings, send: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self {
+            network,
+            saves: Default::default(),
+            send: Box::new(send),
+        }
+    }
+    // 保存栅栏用来源关联回执。负数留给非玩家来源，每次请求各用一个。
+    // Save barriers carry the source. Use a distinct non-player ID per outstanding request.
+    pub(crate) fn save(&mut self, reply: Reply) -> PlayerId {
+        let mut id = PlayerId(i32::MIN + 3);
+        while self.saves.contains_key(&id) {
+            id.0 += 1;
+        }
+        self.saves.insert(id, reply);
+        id
+    }
+
+    pub(crate) fn saved(&mut self, id: PlayerId, ok: bool) -> bool {
+        self.notify("server/saved", None);
+        if let Some(reply) = self.saves.remove(&id) {
+            reply(Ok(Value::Bool(ok)));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn notify(&self, path: &str, arg: Option<Value>) {
+        (self.send)(Event::Notification(notification(path, arg)));
+    }
+}
+
+/// 无参通知省略 params。 / Parameterless notifications omit params.
+pub fn notification(path: &str, arg: Option<Value>) -> Value {
+    let mut event = json!({"jsonrpc":"2.0","method":format!("minecraft:notification/{path}")});
+    if let Some(arg) = arg {
+        event["params"] = Value::Array(vec![arg]);
+    }
+    event
+}
+
+pub(crate) fn player(uuid: Uuid, name: &str) -> Value {
+    json!({"id":uuid.to_string(),"name":name})
+}
+
+fn players(region: &Region) -> Value {
+    Value::Array(
+        region
+            .players
+            .values()
+            .map(|p| player(p.uuid, &p.name))
+            .collect(),
+    )
+}
+
+fn online(region: &Region, dto: &Value) -> Option<PlayerId> {
+    region.players.iter().find_map(|(id, p)| {
+        let matches = if let Some(uuid) = dto.get("id") {
+            uuid.as_str()?.parse::<Uuid>().ok()? == p.uuid
+        } else {
+            p.name.eq_ignore_ascii_case(dto["name"].as_str()?)
+        };
+        matches.then_some(*id)
+    })
+}
+
+fn profile(global: &mut Global, region: &Region, dto: &Value) -> Result<Option<NameAndId>, String> {
+    if !dto.is_object() {
+        return Err("Expected player".into());
+    }
+    if let Some(p) = online(region, dto).and_then(|id| region.players.get(&id)) {
+        return Ok(Some(NameAndId {
+            uuid: p.uuid,
+            name: p.name.clone(),
+        }));
+    }
+    if let Some(id) = dto.get("id") {
+        let uuid = id
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or("Invalid UUID")?;
+        return Ok(global.admin.user_cache.by_id(uuid));
+    }
+    let Some(name) = dto.get("name") else {
+        return Ok(None);
+    };
+    let name = name.as_str().ok_or("Expected player name")?;
+    Ok(if region.online_mode {
+        global.admin.known_player(name)
+    } else {
+        Some(NameAndId {
+            uuid: crate::command::admin::offline_uuid(name),
+            name: name.into(),
+        })
+    })
+}
+
+fn message(value: &Value) -> Option<Component> {
+    if let Some(key) = value["translatable"].as_str() {
+        let args = value["translatableParams"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(TranslateArg::from);
+        return Some(Component::translate(key, args));
+    }
+    value["literal"].as_str().map(Component::text)
+}
+
+fn system_message(region: &mut Region, arg: &Value) -> Response {
+    let overlay = arg["overlay"].as_bool().ok_or("Expected overlay")?;
+    let Some(content) = message(&arg["message"]) else {
+        return Ok(json!(false));
+    };
+    let targets: Vec<_> = if let Some(targets) = arg.get("receivingPlayers") {
+        let targets = targets.as_array().ok_or("Expected receivingPlayers")?;
+        if targets.is_empty() {
+            return Ok(json!(false));
+        }
+        targets
+            .iter()
+            .filter_map(|dto| online(region, dto))
+            .collect()
+    } else {
+        region.players.keys().copied().collect()
+    };
+    for id in targets {
+        crate::chat::send_system_message(region, id, &content, overlay);
+    }
+    Ok(json!(true))
+}
+
+fn kick(region: &mut Region, arg: &Value) -> Response {
+    let entries = arg.as_array().ok_or("Expected kick list")?;
+    if entries.iter().any(|v| !v["player"].is_object()) {
+        return Err("Expected player".into());
+    }
+    let mut kicked = Vec::new();
+    for entry in entries {
+        let Some(id) = online(region, &entry["player"]) else {
+            continue;
+        };
+        let p = &region.players[&id];
+        kicked.push(player(p.uuid, &p.name));
+        let reason = message(&entry["message"])
+            .unwrap_or_else(|| Component::translate("multiplayer.disconnect.kicked", []));
+        region.links.kick(id, &reason);
+    }
+    Ok(Value::Array(kicked))
+}
+
+pub(crate) fn rule(global: &Global, index: usize) -> Value {
+    let def = &RULES[index];
+    match def.kind {
+        GameRuleKind::Bool => {
+            json!({"key":def.identifier,"value":global.rules().bool(index),"type":"boolean"})
+        }
+        GameRuleKind::Int => {
+            json!({"key":def.identifier,"value":global.rules().int(index),"type":"integer"})
+        }
+    }
+}
+
+fn change_rule(global: &mut Global, region: &mut Region, arg: &Value) -> Response {
+    let key = arg["key"].as_str().ok_or("Expected game rule key")?;
+    let index = RULES
+        .iter()
+        .position(|r| r.enabled && (r.name == key || r.identifier == key))
+        .ok_or_else(|| format!("Unknown game rule: {key}"))?;
+    match global.rules_mut().assign(index, &arg["value"].to_string()) {
+        crate::gamerules::Assignment::Updated(_) => {
+            global.publish(region);
+            crate::gamerules::on_rule_changed(global, region, index);
+        }
+        crate::gamerules::Assignment::Unchanged(_) => {}
+        _ => return Err("Invalid game rule value".into()),
+    }
+    Ok(rule(global, index))
+}
+
+pub(crate) fn call(
+    global: &mut Global,
+    region: &mut Region,
+    method: &str,
+    arg: &Value,
+) -> Response {
+    match method {
+        "players" => Ok(players(region)),
+        "players/kick" => kick(region, arg),
+        "server/status" => Ok(
+            json!({"started":true,"players":players(region),"version":{"name":GAME_VERSION,"protocol":PROTOCOL_VERSION}}),
+        ),
+        "server/stop" => {
+            global.admin.stop_requested = true;
+            Ok(json!(true))
+        }
+        "server/save" => {
+            let flush = arg.as_bool().ok_or("Expected flush")?;
+            global.save_requests.push(SaveCommand::SaveAll {
+                flush,
+                source: crate::command::console::RCON,
+            });
+            Ok(json!(true))
+        }
+        "server/system_message" => system_message(region, arg),
+        "gamerules" => Ok(Value::Array(
+            RULES
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.enabled)
+                .map(|(i, _)| rule(global, i))
+                .collect(),
+        )),
+        "gamerules/update" => change_rule(global, region, arg),
+        _ if method.starts_with("serversettings/") => {
+            settings::call(global, region, &method[15..], arg)
+        }
+        _ => lists::call(global, region, method, arg),
+    }
+}

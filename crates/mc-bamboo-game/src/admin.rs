@@ -587,6 +587,12 @@ impl UserCache {
         cache
     }
 
+    pub(crate) fn by_id(&self, id: Uuid) -> Option<NameAndId> {
+        self.by_uuid
+            .get(&id)
+            .map(|entry| entry.entry.player.clone())
+    }
+
     fn next_operation(&mut self) -> u64 {
         self.operations += 1;
         self.operations

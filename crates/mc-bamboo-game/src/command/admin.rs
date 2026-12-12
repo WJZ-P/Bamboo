@@ -205,7 +205,7 @@ fn game_profile_players(
 }
 
 /// 官方 `UUIDUtil.createOfflinePlayerUUID`：`OfflinePlayer:<name>` 的 MD5，version 3。
-fn offline_uuid(name: &str) -> Uuid {
+pub(crate) fn offline_uuid(name: &str) -> Uuid {
     use md5::{Digest, Md5};
     let digest = Md5::digest(format!("OfflinePlayer:{name}"));
     Builder::from_md5_bytes(digest.into()).into_uuid()
@@ -222,7 +222,7 @@ fn offline_name(region: &Region, name: &str) -> Result<NameAndId, CommandFail> {
 
 /// 官方 `PlayerList.op/deop` 之后的 `sendPlayerPermissionLevel`：
 /// entity_event 24+等级，再发这名玩家用得了的整棵命令树。
-fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8, op: bool) {
+pub(crate) fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8, op: bool) {
     let targets: Vec<PlayerId> = region
         .players
         .iter()
@@ -335,7 +335,7 @@ fn new_ban(region: &Region, source: PlayerId, reason: Option<String>) -> BanEntr
 }
 
 /// 官方 `MinecraftServer.kickUnlistedPlayers`。
-fn kick_unlisted(global: &Global, region: &mut Region) {
+pub(crate) fn kick_unlisted(global: &Global, region: &mut Region) {
     if !global.admin.kicks_unlisted() {
         return;
     }
@@ -372,6 +372,16 @@ pub(crate) fn op(
         }
         let level = global.properties.op_permission_level;
         global.admin.op_player(target.clone(), level);
+        if let Some(service) = &global.management {
+            service.notify(
+                "operators/added",
+                Some(crate::management::lists::op(
+                    target.uuid,
+                    &target.name,
+                    global.admin.ops[&target.uuid].entry,
+                )),
+            );
+        }
         let level = global.admin.op(target.uuid).map_or(OP_LEVEL, |op| op.level);
         global.set_roster_permission(target.uuid, level);
         apply_online_permission(region, target.uuid, level, true);
@@ -402,6 +412,18 @@ pub(crate) fn deop(
     let targets = game_profiles(global, region, id, parsed, "targets")?;
     let mut changed = 0;
     for target in targets {
+        if let Some(service) = &global.management
+            && let Some(op) = global.admin.ops.get(&target.uuid)
+        {
+            service.notify(
+                "operators/removed",
+                Some(crate::management::lists::op(
+                    target.uuid,
+                    &op.name,
+                    op.entry,
+                )),
+            );
+        }
         if !global.admin.deop_player(target.uuid) {
             continue;
         }
@@ -454,6 +476,15 @@ pub(crate) fn ban(
                 entry: entry.clone(),
             },
         );
+        if let Some(service) = &global.management {
+            service.notify(
+                "bans/added",
+                Some(crate::management::lists::ban(
+                    Some(target.uuid),
+                    &global.admin.player_bans[&target.uuid],
+                )),
+            );
+        }
         feedback::success(
             region,
             id,
@@ -490,7 +521,7 @@ fn optional_reason(
     }
 }
 
-fn kick_by_uuid(region: &mut Region, uuid: Uuid, key: &'static str) {
+pub(crate) fn kick_by_uuid(region: &mut Region, uuid: Uuid, key: &'static str) {
     let reason = Component::translate(key, []);
     let ids: Vec<PlayerId> = region
         .players
@@ -542,6 +573,15 @@ pub(crate) fn ban_ip(
             entry: entry.clone(),
         },
     );
+    if let Some(service) = &global.management {
+        service.notify(
+            "ip_bans/added",
+            Some(crate::management::lists::ban(
+                None,
+                &global.admin.ip_bans[&ip],
+            )),
+        );
+    }
     feedback::success(
         region,
         id,
@@ -718,6 +758,12 @@ pub(crate) fn pardon(
         if !global.admin.pardon_player(target.uuid) {
             continue;
         }
+        if let Some(service) = &global.management {
+            service.notify(
+                "bans/removed",
+                Some(crate::management::player(target.uuid, &target.name)),
+            );
+        }
         feedback::success(
             region,
             id,
@@ -751,6 +797,9 @@ pub(crate) fn pardon_ip(
     }
     if !global.admin.pardon_ip(target) {
         return Err(fail("commands.pardonip.failed"));
+    }
+    if let Some(service) = &global.management {
+        service.notify("ip_bans/removed", Some(target.into()));
     }
     feedback::success(
         region,
@@ -822,6 +871,12 @@ pub(crate) fn whitelist_add(
             continue;
         }
         global.admin.whitelist_player(target.clone());
+        if let Some(service) = &global.management {
+            service.notify(
+                "allowlist/added",
+                Some(crate::management::player(target.uuid, &target.name)),
+            );
+        }
         feedback::success(
             region,
             id,
@@ -854,6 +909,12 @@ pub(crate) fn whitelist_remove(
     for target in targets {
         if !global.admin.unwhitelist_player(target.uuid) {
             continue;
+        }
+        if let Some(service) = &global.management {
+            service.notify(
+                "allowlist/removed",
+                Some(crate::management::player(target.uuid, &target.name)),
+            );
         }
         feedback::success(
             region,

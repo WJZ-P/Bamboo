@@ -371,6 +371,7 @@ fn encode_status(
 
 /// 所有连接共享的状态。
 pub(crate) struct Shared {
+    pub(crate) management: Option<Arc<crate::management::Hub>>,
     pub(crate) network_plugins: OnceLock<NetworkPlugins>,
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
@@ -464,6 +465,10 @@ impl NetworkPlugins {
     }
 }
 impl Shared {
+    pub(crate) fn invalidate_status(&self) {
+        self.status.write().expect("状态缓存的锁不应该中毒").built = None;
+    }
+
     /// 当前的服务器列表响应。用了 5 秒的重建一次，玩家样本跟着换（官方每 5 秒重建）。
     ///
     /// The current server list response, rebuilt once it is 5 seconds old so the player
@@ -514,14 +519,10 @@ impl Shared {
     /// 服务器列表就会一直显示错的人数，直到下一次有人进出。
     fn refresh_status(&self, players: &HashMap<Uuid, OnlinePlayer>) {
         let enforced = enforces_secure_chat(&self.config, &self.profile_keys);
-        let (online, sample) = status_sample(players, self.config.hide_online_players);
-        match encode_status(
-            &self.config,
-            online,
-            &sample,
-            enforced,
-            self.favicon.as_deref(),
-        ) {
+        let (online, sample) = status_sample(players, self.current(|c| c.hide_online_players));
+        match self.current(|config| {
+            encode_status(config, online, &sample, enforced, self.favicon.as_deref())
+        }) {
             Ok(frame) => {
                 *self.status.write().expect("状态缓存的锁不应该中毒") = StatusCache {
                     frame,
@@ -559,7 +560,9 @@ impl Shared {
         if let Some(existing) = players.get(&uuid) {
             return Err(AddPlayerError::Duplicate(existing.signals()));
         }
-        if players.len() >= self.config.max_players as usize && !player.bypasses_player_limit {
+        if players.len() >= self.current(|c| c.max_players) as usize
+            && !player.bypasses_player_limit
+        {
             return Err(AddPlayerError::Full);
         }
         players.insert(uuid, player.clone());
@@ -754,6 +757,10 @@ impl Server {
             mc_bamboo_plugin::discover_all(&plugins_dir)
         };
         let shared = Arc::new(Shared {
+            management: config
+                .management
+                .as_ref()
+                .map(|_| Arc::new(crate::management::Hub::new(&config))),
             network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
             rate_registrations,
@@ -898,6 +905,7 @@ impl Server {
                 .clone()
         });
         let samples = self.rate_samples.take();
+        let management = self.shared.management.clone();
         // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
         // 按真插件定好，不随它打开。
         // The parity table (`BAMBOO_TEST_PLUGIN`) only stands in without real plugins; the
@@ -919,7 +927,11 @@ impl Server {
                     if let Some(ready) = ready {
                         inbox.on_initial_tags(move || ready.cancel());
                     }
-                    let world = World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
+                    let mut world =
+                        World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
+                    if let Some(hub) = management {
+                        world.enable_management(hub.service());
+                    }
                     if let Some((hooks, ready)) = network
                         && hooks.ready()
                     {
@@ -1413,6 +1425,59 @@ mod tests {
         };
         let server = Server::new(listener, config).unwrap();
         (server, address)
+    }
+
+    #[tokio::test]
+    async fn management_socket_authenticates_before_dispatch_and_streams_notifications() {
+        let listener = TcpListener::bind("127.0.0.1:39250").await.unwrap();
+        let cfg = crate::ManagementConfig {
+            host: "127.0.0.1".into(),
+            port: 39251,
+            tls_enabled: false,
+            ..Default::default()
+        };
+        let config = ServerConfig {
+            management: Some(Box::new(cfg.clone())),
+            ..Default::default()
+        };
+        let server = Server::new(listener, config).unwrap();
+        let tasks = TaskTracker::new();
+        let stop = CancellationToken::new();
+        crate::management::start(&server.shared, &tasks, stop.clone())
+            .await
+            .unwrap();
+        let hub = server.shared.management.as_ref().unwrap();
+        let service = hub.service();
+        timeout(DEADLINE,async{
+            let mut socket=TcpStream::connect("127.0.0.1:39251").await.unwrap();
+            socket.write_all(format!("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {}\r\n\r\n",cfg.secret).as_bytes()).await.unwrap();
+            let mut data=Vec::new();
+            while !data.ends_with(b"\r\n\r\n"){data.push(socket.read_u8().await.unwrap());}
+            assert!(data.starts_with(b"HTTP/1.1 101"));
+            let request=br#"{"jsonrpc":"2.0","id":5,"method":"players"}"#;
+            socket.write_all(&[129,128|request.len() as u8,0,0,0,0]).await.unwrap();
+            socket.write_all(request).await.unwrap();
+            let request=loop{
+                if let Some(message)=server.inbox.try_recv(){break message.message;}
+                tokio::task::yield_now().await;
+            };
+            let Inbound::Management(request)=request else{panic!("管理请求")};
+            assert_eq!(request.method,"players");
+            (request.reply)(Ok(json!([])));
+            async fn read_text(socket:&mut TcpStream)->Value {
+                assert_eq!(socket.read_u8().await.unwrap(),129);
+                let mut frame=vec![0;socket.read_u8().await.unwrap() as usize];
+                socket.read_exact(&mut frame).await.unwrap();
+                serde_json::from_slice(&frame).unwrap()
+            }
+            assert_eq!(read_text(&mut socket).await,json!({"id":5,"jsonrpc":"2.0","result":[]}));
+            hub.activity();
+            assert_eq!(read_text(&mut socket).await,json!({"jsonrpc":"2.0","method":"minecraft:notification/server/activity"}));
+            drop(service);
+        }).await.unwrap();
+        stop.cancel();
+        tasks.close();
+        tasks.wait().await;
     }
 
     fn frame(payload: &[u8]) -> Vec<u8> {

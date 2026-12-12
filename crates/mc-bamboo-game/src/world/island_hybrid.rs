@@ -342,6 +342,7 @@ impl World {
             }
             Inbound::WhitelistReload(_)
             | Inbound::ConsoleCommand(_)
+            | Inbound::Management(_)
             | Inbound::RconCommand(..)
             | Inbound::Shutdown => Source::Master,
         };
@@ -519,6 +520,60 @@ impl World {
                 self.request_dev_restart();
                 Ok(())
             }
+            Inbound::Management(request) => {
+                if !self.islands.all_parked() {
+                    return wait(Inbound::Management(request));
+                }
+                let crate::management::Request {
+                    method,
+                    argument,
+                    reply,
+                } = *request;
+                let response = self.on_master(HOME_REGION, Borrow::All, |global, region| {
+                    crate::management::call(global, region, method, &argument)
+                });
+                if let Ok(value) = &response
+                    && let Some(distance) = value.as_i64().and_then(|n| i32::try_from(n).ok())
+                {
+                    match method {
+                        "serversettings/view_distance/set"
+                        | "serversettings/simulation_distance/set" => {
+                            let view = method == "serversettings/view_distance/set";
+                            if view {
+                                for island in self.islands.parked_mut() {
+                                    island.region.view_distance = distance;
+                                }
+                            }
+                            for dim in self.master.host.dims() {
+                                let op = if view {
+                                    TicketOp::ViewDistance(distance)
+                                } else {
+                                    TicketOp::SimulationDistance(distance)
+                                };
+                                self.master.global.dim_ticket_requests.push((dim, op));
+                            }
+                        }
+                        "serversettings/max_players/set" => {
+                            self.master.hybrid.max_players = distance;
+                            for island in self.islands.parked_mut() {
+                                island.region.max_players = distance;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if method == "server/save"
+                    && response.is_ok()
+                    && let Some(service) = &mut self.master.global.management
+                    && let Some(crate::save_session::SaveCommand::SaveAll { source, .. }) =
+                        self.master.global.save_requests.last_mut()
+                {
+                    *source = service.save(reply);
+                } else {
+                    reply(response);
+                }
+                Ok(())
+            }
             command @ (Inbound::ConsoleCommand(_) | Inbound::RconCommand(..)) => {
                 if !self.islands.all_parked() {
                     return wait(command);
@@ -591,6 +646,7 @@ impl World {
                 Held::Join(pending) => pending.lookup_rider_anger,
                 Held::Message(message) => match &**message {
                     Inbound::ConsoleCommand(_)
+                    | Inbound::Management(_)
                     | Inbound::RconCommand(..)
                     | Inbound::WhitelistReload(_) => true,
                     Inbound::Request {
@@ -1350,6 +1406,9 @@ impl World {
     /// Autosave: every online player plus `level.dat` and `data/` (enqueue
     /// only). Waits for every island.
     pub(super) fn autosave(&mut self) {
+        if let Some(service) = &self.master.global.management {
+            service.notify("server/saving", None);
+        }
         crate::plugin::world_events::save(
             &mut self.master.global,
             mc_bamboo_plugin::abi::SAVE_AUTO,
@@ -1368,6 +1427,9 @@ impl World {
             Some(Ok(files)) => self.master.host.submit_file_writes(files),
             Some(Err(error)) => warn!(%error, "could not encode level data for autosave"),
             None => {}
+        }
+        if let Some(service) = &self.master.global.management {
+            service.notify("server/saved", None);
         }
     }
 

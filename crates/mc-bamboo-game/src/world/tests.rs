@@ -6351,3 +6351,86 @@ fn elytra_ground_jump_start_in_survival_and_creative() {
         );
     }
 }
+
+#[test]
+fn management_requests_apply_in_order_and_save_replies_follow_the_barrier() {
+    use crate::management::{Event, NetworkSettings, Request, Service};
+    use serde_json::json;
+    let mut server = Harness::new_one_island(2);
+    let (tx, events) = std::sync::mpsc::channel();
+    let network = NetworkSettings {
+        motd: "hello".into(),
+        max_players: 20,
+        hide_players: false,
+        replies: true,
+        transfers: false,
+        heartbeat: 0,
+    };
+    server
+        .world
+        .enable_management(Service::new(network, move |e| {
+            tx.send(e).unwrap();
+        }));
+    let alex = server.join_and_settle("Alex");
+    let (send, results) = std::sync::mpsc::channel();
+    for (method, argument) in [
+        ("players", json!(null)),
+        ("serversettings/max_players/set", json!(17)),
+        ("serversettings/view_distance/set", json!(3)),
+        ("serversettings/simulation_distance/set", json!(5)),
+        ("serversettings/motd/set", json!("new")),
+        (
+            "gamerules/update",
+            json!({"key":"minecraft:keep_inventory","value":true}),
+        ),
+        ("server/save", json!(true)),
+    ] {
+        let send = send.clone();
+        server
+            .inbox
+            .send(Inbound::Management(Box::new(Request {
+                method,
+                argument,
+                reply: Box::new(move |result| send.send(result.unwrap()).unwrap()),
+            })))
+            .unwrap();
+    }
+    server
+        .inbox
+        .send(Inbound::ConsoleCommand("whitelist add Alex".into()))
+        .unwrap();
+    server.tick();
+    assert_eq!(results.try_recv().unwrap()[0]["name"], "Alex");
+    for expected in [json!(17), json!(3), json!(5), json!("new")] {
+        assert_eq!(results.try_recv().unwrap(), expected);
+    }
+    assert_eq!(results.try_recv().unwrap()["value"], true);
+    assert_eq!(results.try_recv().unwrap(), true);
+    assert_eq!(server.world.max_players(), 17);
+    assert_eq!(server.world.islands.region.view_distance, 3);
+    server.leave(&alex);
+    server.tick();
+    server.shut_down();
+    let notices: Vec<_> = events
+        .try_iter()
+        .filter_map(|e| match e {
+            Event::Notification(msg) => Some(msg["method"].as_str().unwrap().to_owned()),
+            _ => None,
+        })
+        .collect();
+    for name in [
+        "server/started",
+        "players/joined",
+        "players/left",
+        "gamerules/updated",
+        "allowlist/added",
+        "server/saving",
+        "server/saved",
+        "server/stopping",
+    ] {
+        assert!(
+            notices.contains(&format!("minecraft:notification/{name}")),
+            "{notices:?}"
+        );
+    }
+}

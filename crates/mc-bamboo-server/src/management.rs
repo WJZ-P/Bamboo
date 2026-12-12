@@ -55,6 +55,8 @@ impl std::fmt::Debug for ManagementConfig {
     }
 }
 
+mod hub;
+pub(crate) use hub::Hub;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -90,6 +92,9 @@ pub(crate) async fn start(
         u16::try_from(config.port).map_err(|_| io::Error::other("invalid management port"))?;
     let listener = TcpListener::bind((config.host.as_str(), port)).await?;
     tracing::info!(address=%listener.local_addr()?,tls=tls.is_some(),"management listener ready");
+    if let Some(hub) = &shared.management {
+        hub.start(shared, config, tasks, stop.clone());
+    }
     let shared = shared.clone();
     let clients = tasks.clone();
     let slots = Arc::new(tokio::sync::Semaphore::new(
@@ -137,20 +142,35 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: &Shared) ->
         return Ok(());
     };
     timeout(DEADLINE, websocket::upgrade(&mut stream, config)).await??;
+    let Some(hub) = &shared.management else {
+        return Ok(());
+    };
+    let mut notices = hub.subscribe();
+    let (mut input, mut output) = tokio::io::split(stream);
     let mut reader = websocket::Reader::default();
     loop {
-        match reader.read(&mut stream).await? {
-            Event::Close(bytes) => return websocket::write(&mut stream, 8, &bytes).await,
-            Event::Ping(bytes) => websocket::write(&mut stream, 10, &bytes).await?,
+        // 收到通知时保留正在读取的帧，避免丢失半个帧头。
+        // Keep a partial frame alive across notification writes.
+        let read = reader.read(&mut input);
+        tokio::pin!(read);
+        let event = loop {
+            tokio::select! {
+                biased;
+                notice=notices.recv()=>match notice {
+                    Ok(body)=>websocket::write(&mut output,1,body.as_bytes()).await?,
+                    Err(_)=>return Ok(()),
+                },
+                frame=&mut read=>break frame?,
+            }
+        };
+        match event {
+            Event::Close(bytes) => return websocket::write(&mut output, 8, &bytes).await,
+            Event::Ping(bytes) => websocket::write(&mut output, 10, &bytes).await?,
             Event::Text(text) => {
-                if let Some(reply) = protocol::respond(&text, |name, _| async move {
-                    Err(format!(
-                        "Method cannot be dispatched pre server initialization: {name}"
-                    ))
-                })
-                .await
+                if let Some(reply) =
+                    protocol::respond(&text, |name, arg| hub::invoke(shared, name, arg)).await
                 {
-                    websocket::write(&mut stream, 1, reply.as_bytes()).await?;
+                    websocket::write(&mut output, 1, reply.as_bytes()).await?;
                 }
             }
         }

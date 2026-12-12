@@ -687,6 +687,26 @@ impl ClientboundPacket for GameEvent {
     }
 }
 
+/// 服务端视距。 / Server view distance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetChunkCacheRadius(pub i32);
+impl ClientboundPacket for SetChunkCacheRadius {
+    const ID: i32 = clientbound::SET_CHUNK_CACHE_RADIUS;
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.0);
+    }
+}
+
+/// 服务端模拟距离。 / Server simulation distance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetSimulationDistance(pub i32);
+impl ClientboundPacket for SetSimulationDistance {
+    const ID: i32 = clientbound::SET_SIMULATION_DISTANCE;
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.0);
+    }
+}
+
 /// 告诉客户端以哪个区块为中心加载。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetChunkCacheCenter {
@@ -1181,6 +1201,12 @@ mod tests {
     fn disconnect_reason_is_an_nbt_string() {
         let reason = Component::text("hi");
         assert_eq!(body(&Disconnect { reason: &reason }), [8, 0, 2, b'h', b'i']);
+    }
+
+    #[test]
+    fn management_distance_updates_use_varints() {
+        assert_eq!(frame(&SetChunkCacheRadius(10)), hex("02 61 0a"));
+        assert_eq!(frame(&SetSimulationDistance(128)), hex("03 71 80 01"));
     }
 
     #[test]

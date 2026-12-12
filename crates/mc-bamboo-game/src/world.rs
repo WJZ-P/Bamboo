@@ -791,6 +791,12 @@ pub type PostProcessingTables = (Vec<Vec<u16>>, Vec<Vec<u16>>);
 #[doc(hidden)]
 pub type ScheduledTickRow = (mc_bamboo_core::BlockPos, bool, i64, i64, i32);
 impl World {
+    /// 只在启用管理端口时安装。 / Install only for an enabled endpoint.
+    pub fn enable_management(&mut self, service: crate::management::Service) {
+        service.notify("server/started", None);
+        self.master.global.management = Some(Box::new(service));
+    }
+
     /// 存盘时把各停放岛的 `Raids` 按岛编号汇总给 `raids.dat`。岛不在主控手里时
     /// 只收停放着的那些（和区块快照一致：没交回的岛不进这次存盘）。
     ///
@@ -4424,6 +4430,9 @@ impl World {
     /// players, then hand level.dat/data bytes to the IO thread. The world
     /// thread only encodes, never blocks on IO. The island is parked here.
     fn save_all(&mut self, flush: bool, source: PlayerId) {
+        if let Some(service) = &self.master.global.management {
+            service.notify("server/saving", None);
+        }
         debug_assert!(self.islands.all_parked());
         crate::plugin::world_events::save(
             &mut self.master.global,
@@ -4489,6 +4498,15 @@ impl World {
     /// 发 `commands.save.success`（广播给 OP），和命令侧原来的一致。
     /// Send `commands.save.success` (broadcast to ops), as the command did.
     fn send_save_success(&mut self, source: PlayerId) {
+        if self
+            .master
+            .global
+            .management
+            .as_mut()
+            .is_some_and(|service| service.saved(source, true))
+        {
+            return;
+        }
         // 发起人和别的岛上的 OP 都要看得见：等全部岛停放（计划 5.5.2）。
         // The sender and ops on other islands must all be visible: wait for
         // every island (plan 5.5.2).
@@ -4547,6 +4565,15 @@ impl World {
     /// Send `commands.save.failed` (red system message) like official
     /// `SaveAllCommand` when `saveEverything` returns false.
     fn send_save_failure(&mut self, source: PlayerId) {
+        if self
+            .master
+            .global
+            .management
+            .as_mut()
+            .is_some_and(|service| service.saved(source, false))
+        {
+            return;
+        }
         self.run_or_hold(Box::new(move |world: &mut Self| {
             let failure = crate::command::feedback::fail("commands.save.failed");
             let island = world.island_for_feedback(source);
@@ -5470,6 +5497,9 @@ impl World {
     /// and `chunk_tickets.dat`, release the lock, and finally kick everyone.
     /// Every step only logs on error so shutdown can never hang.
     fn shut_down(&mut self) -> ControlFlow<()> {
+        if let Some(service) = &self.master.global.management {
+            service.notify("server/stopping", None);
+        }
         if let Some(session) = &self.plugins {
             session.hooks.stop_async();
         }
