@@ -369,11 +369,8 @@ impl RegionFile {
             let compression = RegionCompression::from_id(id & !EXTERNAL_FLAG)?;
             let mut external = Vec::new();
             let path = self.external_path(pos);
-            // 缺少外置流时官方直接返回空，不走读取异常的报告路径。
-            // A missing external stream returns no chunk and bypasses the IO failure report.
             if !path.is_file() {
-                tracing::error!(path = %path.display(), "external chunk path is not a file");
-                return Ok(None);
+                return Err(AnvilError::MissingExternal);
             }
             File::open(path)?.read_to_end(&mut external)?;
             // 官方把桩留在 .mca；早期 Bamboo 会在 .mcc 里也写一遍，仍允许读回。
@@ -929,7 +926,7 @@ mod tests {
         region.write(pos, Some(&vec![1; 1 << 20]), 7).unwrap();
         let raw = fs::read(region.path()).unwrap();
         fs::remove_file(region.external_path(pos)).unwrap();
-        assert_eq!(region.read(pos, 1 << 24), Ok(None));
+        assert_eq!(region.read(pos, 1 << 24), Err(AnvilError::MissingExternal));
         assert_eq!(fs::read(region.path()).unwrap(), raw);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }

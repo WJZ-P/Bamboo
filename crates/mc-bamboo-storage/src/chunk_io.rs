@@ -1754,9 +1754,15 @@ fn read_cell(
     let region = cache
         .file(dir, kind, pos)
         .map_err(|error| format!("open: {error}"))?;
-    region
-        .read(pos, READ_LIMIT)
-        .map_err(|error| error.to_string())
+    match region.read(pos, READ_LIMIT) {
+        // 保留底层可区分的错误，向世界交付时才按缺失处理，不生成异常报告。
+        // Keep the distinct low-level error. Deliver a missing cell without an IO report.
+        Err(crate::anvil::AnvilError::MissingExternal) => {
+            tracing::error!(?pos, path = %region.path().display(), "external chunk path is not a file");
+            Ok(None)
+        }
+        result => result.map_err(|error| error.to_string()),
+    }
 }
 
 type NamedChunk = (String, Vec<(String, mc_bamboo_nbt::Tag)>);
@@ -1978,6 +1984,31 @@ mod tests {
         ));
         drop(io);
         assert_eq!(paths.map(|path| fs::read(path).unwrap()), before);
+    }
+
+    #[test]
+    fn missing_external_chunk_returns_an_empty_reply_without_a_read_failure() {
+        let tmp = TempDir::new("external-absent");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let pos = ChunkPos::new(5, 6);
+        let region = dir.region_dir(DimId::Overworld);
+        {
+            let mut file =
+                open_region(&region, RegionPos::of(pos), RegionCompression::None).unwrap();
+            file.write(pos, Some(&vec![7; 1 << 20]), 1).unwrap();
+        }
+        fs::remove_file(region.join("c.5.6.mcc")).unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        assert!(io.has_chunk(pos));
+        io.submit_read(pos, 1, 0);
+        io.flush().unwrap();
+        let replies = collect(&io);
+        assert!(
+            matches!(replies.as_slice(), [Reply::Read {pos: at, chunk: None, error: None, ..}] if *at == pos),
+            "{replies:?}"
+        );
+        io.close();
     }
 
     /// 外置大区块（`.mcc`）在启动扫描里必须被认出来：官方 `RegionFile.hasChunk`
