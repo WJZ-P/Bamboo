@@ -41,6 +41,20 @@ impl Plugin for Guard {
             abi::EXP_BOTTLE,
             abi::FIREWORK_EXPLODE,
             abi::ENTITY_PLACE,
+            abi::SHEEP_DYE_WOOL,
+            abi::SHEEP_REGROW_WOOL,
+            abi::SLIME_SPLIT,
+            abi::CREEPER_POWER,
+            abi::PIG_ZAP,
+            abi::STRIDER_TEMPERATURE_CHANGE,
+            abi::BAT_TOGGLE_SLEEP,
+            abi::PIGLIN_BARTER,
+            abi::VILLAGER_CAREER_CHANGE,
+            abi::VILLAGER_ACQUIRE_TRADE,
+            abi::VILLAGER_REPLENISH_TRADE,
+            abi::HORSE_JUMP,
+            abi::ENTITY_ENTER_LOVE_MODE,
+            abi::ENTITY_SPELL_CAST,
         ] {
             reg.event(kind, abi::NORMAL, false, u64::from(kind))?;
             reg.monitor(kind, false, u64::from(kind))?;
@@ -140,6 +154,20 @@ impl Plugin for Guard {
             EventData::ExpBottle(e) => (3..=11).contains(&e.experience),
             EventData::FireworkExplode(e) => e.subject.entity != 0,
             EventData::EntityPlace(e) => e.player != 0,
+            EventData::SheepDyeWool(e) => e.previous != e.proposed,
+            EventData::SheepRegrowWool(e) => e.subject.entity != 0,
+            EventData::SlimeSplit(e) => e.size > 1 && (2..=4).contains(&e.count),
+            EventData::CreeperPower(e) => e.bolt != 0,
+            EventData::PigZap(e) => e.bolt != 0,
+            EventData::StriderTemperatureChange(e) => e.cold == 1,
+            EventData::BatToggleSleep(e) => e.resting == 0,
+            EventData::PiglinBarter(e) => e.stacks > 0,
+            EventData::VillagerCareerChange(e) => e.previous != e.proposed,
+            EventData::VillagerAcquireTrade(e) => e.count > 0,
+            EventData::VillagerReplenishTrade(e) => e.uses > 0,
+            EventData::HorseJump(e) => e.rider != 0 && e.scale == 80,
+            EventData::EntityEnterLoveMode(e) => e.player != 0 && e.ticks == 600,
+            EventData::EntitySpellCast(e) => (1..=5).contains(&e.spell),
             EventData::ResourcePackStatus(e) => {
                 if (e.pack.high, e.pack.low, e.action) != (7, 11, 3)
                     || event.set_cancelled(true) != Status::INVALID

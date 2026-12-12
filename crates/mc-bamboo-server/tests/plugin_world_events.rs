@@ -336,6 +336,9 @@ async fn exercise(server: &TestServer, guarded: bool) {
     write_varint(&mut close, Reader::new(&screen.body).varint().unwrap());
     player.send(&frame(&close)).await;
     active_events(&mut player, guarded).await;
+    if guarded {
+        species_events(&mut player).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -412,6 +415,20 @@ async fn native_world_callbacks_and_cancellations() {
                 abi::EXP_BOTTLE,
                 abi::FIREWORK_EXPLODE,
                 abi::ENTITY_PLACE,
+                abi::SHEEP_DYE_WOOL,
+                abi::SHEEP_REGROW_WOOL,
+                abi::SLIME_SPLIT,
+                abi::CREEPER_POWER,
+                abi::PIG_ZAP,
+                abi::STRIDER_TEMPERATURE_CHANGE,
+                abi::BAT_TOGGLE_SLEEP,
+                abi::PIGLIN_BARTER,
+                abi::VILLAGER_CAREER_CHANGE,
+                abi::VILLAGER_ACQUIRE_TRADE,
+                abi::VILLAGER_REPLENISH_TRADE,
+                abi::HORSE_JUMP,
+                abi::ENTITY_ENTER_LOVE_MODE,
+                abi::ENTITY_SPELL_CAST,
             ] {
                 assert!(dir.join(format!("received-{kind}")).exists(), "{kind}");
                 let bit = fs::read(dir.join(format!("observed-{kind}"))).unwrap();
@@ -446,10 +463,12 @@ async fn native_world_callbacks_and_cancellations() {
         }
     }
 }
+
 async fn command(player: &Player, text: &str) {
     player.send(&chat_command(text)).await;
     player.settle().await;
 }
+
 async fn hold(player: &Player, stack: &str) {
     command(
         player,
@@ -457,6 +476,7 @@ async fn hold(player: &Player, stack: &str) {
     )
     .await;
 }
+
 async fn use_down(player: &mut Player) {
     let seq = player.next_sequence();
     player.send(&use_item(MAIN_HAND, seq, 0., 90.)).await;
@@ -596,5 +616,104 @@ async fn active_events(player: &mut Player, guarded: bool) {
             seq,
         ))
         .await;
+    player.settle().await;
+}
+
+async fn mob_interaction(player: &mut Player, kind: i32, summon: &str, held: &str) {
+    hold(player, held).await;
+    player.skip_received();
+    command(player, summon).await;
+    let target = player.expect::<AddEntity>(|e| e.kind == kind).await;
+    let mut interact = Vec::new();
+    write_varint(&mut interact, serverbound::INTERACT);
+    write_varint(&mut interact, target.id);
+    interact.extend_from_slice(&[0, 0, 0]);
+    player.send(&frame(&interact)).await;
+    player.settle().await;
+}
+
+async fn species_events(player: &mut Player) {
+    command(player, "gamemode creative").await;
+    command(player, "difficulty normal").await;
+    command(player, "fill 8 -60 8 8 -58 8 air").await;
+    mob_interaction(
+        player,
+        entity_type::SHEEP,
+        "summon sheep 9.5 -60 8.5 {Color:0b,NoAI:1b}",
+        "red_dye",
+    )
+    .await;
+    mob_interaction(
+        player,
+        entity_type::COW,
+        "summon cow 7.5 -60 9.5 {NoAI:1b}",
+        "wheat",
+    )
+    .await;
+    mob_interaction(player,entity_type::VILLAGER,r#"summon villager 9.5 -60 9.5 {NoAI:1b,VillagerDataFinalized:1b,VillagerData:{type:"minecraft:plains",profession:"minecraft:farmer",level:1}}"#,"stone").await;
+
+    for text in [
+        "summon bat 12 -57 8 {BatFlags:1b}",
+        "summon strider 12 -60 5",
+        "summon slime 14 -60 5 {NoAI:1b,Size:2}",
+        "kill @e[type=slime]",
+        "summon pig 16 -60 5 {NoAI:1b}",
+        "summon creeper 16 -60 6 {NoAI:1b}",
+        "summon lightning_bolt 16 -60 5",
+        r#"summon piglin 5 -60 8 {IsImmuneToZombification:1b,equipment:{offhand:{id:"minecraft:gold_ingot",count:1}}}"#,
+        "summon sheep 5 -60 18 {NoAI:1b,Color:11b}",
+        "summon evoker 6 -60 18",
+        "fill -6 -61 0 6 -61 8 grass_block",
+        "time set 2400",
+        r#"summon villager 0 -60 6 {VillagerDataFinalized:1b,VillagerData:{type:"minecraft:plains",profession:"minecraft:butcher",level:1}}"#,
+        "fill 2 -60 3 4 -59 5 stone",
+        "fill 3 -60 4 3 -59 4 air",
+        "setblock 3 -60 3 composter",
+        r#"summon villager 3.5 -60 4.5 {Xp:5,VillagerDataFinalized:1b,VillagerData:{type:"minecraft:plains",profession:"minecraft:farmer",level:1},Brain:{memories:{"minecraft:job_site":{value:{dimension:"minecraft:overworld",pos:[I;3,-60,3]}}}},Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:apple",count:1},uses:5,maxUses:12}]}}"#,
+    ] {
+        command(player, text).await;
+    }
+    for i in 0..6 {
+        command(
+            player,
+            &format!("summon sheep {} -60 3 {{Age:-20000,Sheared:1b}}", i - 6),
+        )
+        .await;
+    }
+    let mark = player.mark();
+    command(player, "tick sprint 1600t").await;
+    // 村民工作有 300 刻的检查间隔，按加速结束回报同步。
+    // Villager work has a 300-tick check interval. Wait for the sprint report.
+    tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        loop {
+            if player
+                .since::<common::wire::SystemChat>(mark)
+                .iter()
+                .any(|s| {
+                    s.content
+                        .get("with")
+                        .and_then(common::wire::Nbt::as_list)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|arg| {
+                            arg.get("translate").and_then(common::wire::Nbt::as_str)
+                                == Some("commands.tick.sprint.report")
+                        })
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("tick sprint report");
+    command(player,r#"summon horse 8.5 -60 7.5 {Tame:1b,NoAI:1b,equipment:{saddle:{id:"minecraft:saddle",count:1}}}"#).await;
+    command(player, "ride @s mount @e[type=horse,limit=1]").await;
+    let mut jump = Vec::new();
+    for value in [serverbound::PLAYER_COMMAND, player.entity_id, 3, 80] {
+        write_varint(&mut jump, value);
+    }
+    player.send(&frame(&jump)).await;
     player.settle().await;
 }
