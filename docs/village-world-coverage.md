@@ -14,7 +14,7 @@
 | 袭击 | 村庄英雄 | 逐刻 | `raid_flow_normal_reload`、`raid_flow_hard_bonus` | 获奖玩家的效果 |
 | 袭击 | 村庄消失后失败 | 逐刻 | `raid_flow_loss` | 结束状态 |
 | 袭击 | 村民避难和庆祝 | 逐刻 | `villager_p4_raid_bell`、`villager_p4_raid_victory` | 活动和记忆 |
-| 袭击 | raids.dat 读回继续 | 逐刻 | `raid_flow_normal_reload` | 存档字段和后续波 |
+| 袭击 | raids.dat 读回继续 | 逐刻 | `raid_flow_normal_reload`、`raid_reload_easy_quick`、`raid_reload_easy_late`、`raid_reload_easy_restart`、`raid_reload_easy_loss` | 名册、旗手、Boss 栏、后续波与胜负 |
 | 围城 | 午夜掷骰、白天与生成 | 逐事件 | `village_siege_night_a`、`village_siege_night_b`、`village_siege_no_roll`、`village_siege_day` | 僵尸位置与计数 |
 | 刷怪 | 巡逻队 | 逐事件 | `patrol_day`、`patrol_day_hard`、`patrol_night`、`patrol_gamerule_off`、`patrol_no_enemies` | 时段、队长与队员 |
 | 刷怪 | 幻翼 | 逐事件 | `phantom_spawn_night`、`phantom_spawn_rested`、`phantom_spawn_day`、`phantom_spawn_off` | 失眠、白天和规则 |
@@ -39,6 +39,6 @@
 
 玩家效果从不祥之兆开始逐刻推进。转化当刻迭代器失效，两个效果同时存在，下一刻才移除不祥之兆。袭击阶段独立计时，在平地上自行选址，逐只记录位置、坐骑和本波队长。每波生成后的下一刻注入击杀事件，比较名册、英雄、冷却和下一波。简单 3 波，普通 5 波，困难三级袭击之兆 7 波加 1 波。失败场景在首波后归还最后一张钟票。
 
-普通场景在第一波清空后读回维度存档的 data 部分，比较读回后的英雄、进度和剩余各波。随机源不在存档中，读回时两端重新设置同一种子。此处不包括带存活袭击者的区块重载。
+普通场景在第一波清空后读回维度存档的 data 部分，比较读回后的英雄、进度和剩余各波。随机源不在存档中，读回时两端重新设置同一种子。另四个简单难度场景保留第二波的两名队员，分别在 20 刻清点前后载回旗手，或模拟重启后分批载回两个区块。逐刻比较每位队员、旗手、总血量、Boss 栏可见性、观众及完整添加包，继续到第三波胜利或村庄失守。两侧给同一次创建的 Boss 栏指定相同 UUID。
 
 官方效果表使用对象身份哈希，第二刻可能先扣袭击之兆再被不祥之兆刷新，启动相差一刻。夹具固定按加入顺序遍历，先处理不祥之兆，保留官方的插入、更新、移除和到期逻辑。反序验证时，第二刻袭击之兆仍为 600，效果阶段末尾尚余 1 刻。

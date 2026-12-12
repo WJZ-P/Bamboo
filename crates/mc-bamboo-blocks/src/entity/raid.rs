@@ -209,6 +209,9 @@ pub struct Raid {
     pub celebration_ticks: i32,
     /// `groupRaiderMap`：每波的袭击者实体 uid。
     pub raiders: std::collections::BTreeMap<i32, Vec<i32>>,
+    /// 卸载后到下一次清点间，保留成员的 UUID 和血量，用于重新登记或扣回。
+    /// Keep identity and health until rejoin or the next roster sweep.
+    pub unloaded_raiders: std::collections::BTreeMap<i32, ([u8; 16], f32)>,
     /// `groupToLeaderMap`：每波队长实体 uid。
     pub leaders: std::collections::BTreeMap<i32, i32>,
     /// `Raid.random` 的状态（Java Random 的 LCG）。官方构造时 `RandomSource.create()`，
@@ -272,6 +275,7 @@ impl Raid {
             wave_spawn_pos: None,
             celebration_ticks: 0,
             raiders: std::collections::BTreeMap::new(),
+            unloaded_raiders: std::collections::BTreeMap::new(),
             leaders: std::collections::BTreeMap::new(),
             rng_state: random_seed(center),
             boss_uuid: [0; 16],
@@ -331,6 +335,7 @@ impl Raid {
             return false;
         };
         members.remove(index);
+        self.unloaded_raiders.remove(&uid);
         if add_health {
             self.total_health -= health;
         }
@@ -599,6 +604,7 @@ impl Raid {
             wave_spawn_pos: None,
             celebration_ticks: 0,
             raiders: std::collections::BTreeMap::new(),
+            unloaded_raiders: std::collections::BTreeMap::new(),
             leaders: std::collections::BTreeMap::new(),
             rng_state: random_seed(center),
             boss_uuid: [0; 16],

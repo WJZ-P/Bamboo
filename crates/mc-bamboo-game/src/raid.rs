@@ -15,7 +15,7 @@ pub use replay::*;
 use mc_bamboo_blocks::{
     World,
     entity::{
-        Entity,
+        Entities, Entity, KindPublic,
         mob::{
             MobType,
             effects::EffectInstance,
@@ -33,7 +33,7 @@ use mc_bamboo_core::{BlockPos, ChunkPos, Vec3, mth};
 use mc_bamboo_data::{gamerules::RAIDS, registries::mob_effect, sounds};
 use mc_bamboo_protocol::{
     packet::play::{BossAction, BossEvent, GameMode, Sound},
-    text::{Component, TranslateArg},
+    text::Component,
 };
 use mc_bamboo_world::poi::{Occupancy, PoiRecord, is_village_type};
 use uuid::Uuid;
@@ -57,16 +57,26 @@ fn bar_name(name: mc_bamboo_blocks::entity::raid::RaidBarName, remaining: i32) -
         Name::Victory => "event.minecraft.raid.victory.full",
         Name::Defeat => "event.minecraft.raid.defeat.full",
     };
-    let base = Component::translate(key, []);
-    if name == Name::RaidersRemaining {
-        base.extra(Component::text(" - "))
-            .extra(Component::translate(
-                "event.minecraft.raid.raiders_remaining",
-                [TranslateArg::from(remaining)],
-            ))
-    } else {
-        base
+    if name != Name::RaidersRemaining {
+        return Component::translate(key, []);
     }
+    // 保留网络 NBT 的键序和混合列表里的字面字符串。
+    // Preserve network NBT key order and the literal in the mixed list.
+    use mc_bamboo_nbt::Tag;
+    let count = Tag::Compound(vec![
+        ("with".into(), Tag::List(vec![Tag::Int(remaining)])),
+        (
+            "translate".into(),
+            Tag::String("event.minecraft.raid.raiders_remaining".into()),
+        ),
+    ]);
+    Component::trusted(Tag::Compound(vec![
+        (
+            "extra".into(),
+            Tag::List(vec![Tag::String(" - ".into()), count]),
+        ),
+        ("translate".into(), Tag::String(key.into())),
+    ]))
 }
 
 /// bossbar 的 add 包。
@@ -580,7 +590,7 @@ fn step_one(
         }
         if raid.ticks_active % 20 == 0 {
             update_players(view, active, raid_id, raid, frames);
-            update_raiders(view, raid);
+            update_raiders(view, raid, frames);
             use mc_bamboo_blocks::entity::raid::RaidBarName as Name;
             let (name, remaining) = if (1..=2).contains(&alive) {
                 (Name::RaidersRemaining, alive)
@@ -840,18 +850,37 @@ fn join_mob(world: &mut World, uid: i32, raid_id: i32, wave: i32, enchant_odds: 
 
 /// `updateRaiders`：每 20 刻清掉已移除 / 离中心太远的袭击者（其余离队条件
 /// 依赖 Raider 上的 `noActionTime` / `ticksOutsideRaid`，后续补）。
-fn update_raiders(view: &Region, raid: &mut Raid) {
+fn update_raiders(view: &Region, raid: &mut Raid, frames: &mut Vec<(PlayerId, Vec<u8>)>) {
     let center = raid.center;
-    for members in raid.raiders.values_mut() {
+    let mut changed = false;
+    for (&wave, members) in &mut raid.raiders {
         members.retain(|uid| {
-            view.entities.public_at(*uid).is_some_and(|public| {
-                !public.removed && {
-                    let dx = public.position.x - f64::from(center.x);
-                    let dz = public.position.z - f64::from(center.z);
-                    dx * dx + dz * dz < RAID_REMOVAL_THRESHOLD_SQR
+            let unloaded = raid.unloaded_raiders.remove(uid);
+            let health = if let Some(public) = view.entities.public_at(*uid) {
+                let pos = public.block_position();
+                let dx = f64::from(pos.x) - f64::from(center.x);
+                let dy = f64::from(pos.y) - f64::from(center.y);
+                let dz = f64::from(pos.z) - f64::from(center.z);
+                if !public.removed && dx * dx + dy * dy + dz * dz < RAID_REMOVAL_THRESHOLD_SQR {
+                    return true;
                 }
-            })
+                match &public.kind {
+                    KindPublic::Mob(mob) => mob.health,
+                    _ => 0.0,
+                }
+            } else {
+                unloaded.map_or(0.0, |(_, health)| health)
+            };
+            if raid.leaders.get(&wave) == Some(uid) {
+                raid.leaders.remove(&wave);
+            }
+            raid.total_health -= health;
+            changed = true;
+            false
         });
+    }
+    if changed {
+        set_progress(raid, roster_progress(raid, &view.entities), frames);
     }
 }
 
@@ -988,6 +1017,50 @@ pub(crate) fn set_leader(region: &mut Region, id: i32, wave: i32, leader: i32) {
     }
 }
 
+/// 官方名册保留卸载的对象到清点时，区块交还时只记下还要用的两项。
+/// Retain the two fields still needed from a removed raider until the next sweep.
+pub(crate) fn remember_unloaded_raider(
+    raids: &mut mc_bamboo_blocks::entity::raid::Raids,
+    row: &mc_bamboo_blocks::entity::EntityRow,
+) {
+    if let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind
+        && let Some(id) = mob.raider.raid_id
+        && let Some(raid) = raids.raids.get_mut(&id)
+        && raid
+            .raiders
+            .get(&mob.raider.wave)
+            .is_some_and(|members| members.contains(&row.public.uid))
+        && let KindPublic::Mob(public) = &row.public.kind
+    {
+        raid.unloaded_raiders
+            .insert(row.public.uid, (row.public.uuid, public.health));
+    }
+}
+
+fn roster_progress(raid: &Raid, entities: &Entities) -> f32 {
+    let mut living = 0.0;
+    for &uid in raid.raiders.values().flatten() {
+        if let Some(public) = entities.public_at(uid)
+            && let KindPublic::Mob(mob) = &public.kind
+        {
+            living += mob.health;
+        } else if let Some((_, health)) = raid.unloaded_raiders.get(&uid) {
+            living += health;
+        }
+    }
+    raid.bossbar_progress(living)
+}
+
+fn publish_progress(raid: &mut Raid, entities: &Entities, links: &mut crate::links::Links) {
+    let mut frames = Vec::new();
+    set_progress(raid, roster_progress(raid, entities), &mut frames);
+    for (id, frame) in frames {
+        if links.is_open(id) {
+            links.send_frames(id, &frame);
+        }
+    }
+}
+
 /// `Raider.readAdditionalSaveData` 里袭击那一段：读盘的袭击者按存档里的 `RaidId`
 /// 找到袭击，`addWaveMob(level, wave, this, false)` 登记回名册（不动总血量），
 /// 它是巡逻队长的话再 `setLeader`。袭击不在这张表里（已经结束）就什么都不做。
@@ -998,13 +1071,24 @@ pub(crate) fn set_leader(region: &mut Region, id: i32, wave: i32, leader: i32) {
 /// patrol leader, becomes the wave's leader. A raid no longer in the table (it
 /// is over) leaves nothing to do.
 pub(crate) fn rejoin_loaded_raider(
-    raids: &mut mc_bamboo_blocks::entity::raid::Raids,
+    region: &mut Region,
     raider: mc_bamboo_blocks::entity::LoadedRaider,
 ) {
-    let Some(raid) = raids.raids.get_mut(&raider.raid_id) else {
+    let Some(raid) = region.raids.raids.get_mut(&raider.raid_id) else {
         return;
     };
+    if let Some(public) = region.entities.public_at(raider.uid)
+        && let Some(members) = raid.raiders.get(&raider.wave)
+        && let Some(&old) = members.iter().find(|uid| {
+            raid.unloaded_raiders
+                .get(uid)
+                .is_some_and(|(uuid, _)| *uuid == public.uuid)
+        })
+    {
+        raid.remove_raider(raider.wave, old, 0.0, false);
+    }
     raid.add_wave_mob(raider.wave, raider.uid, 0.0, false);
+    publish_progress(raid, &region.entities, &mut region.links);
     if raider.patrol_leader {
         raid.leaders.insert(raider.wave, raider.uid);
     }
@@ -1035,19 +1119,7 @@ pub(crate) fn raider_died(region: &mut Region, uid: i32, killer: Option<[u8; 16]
     if raid.leaders.get(&wave) == Some(&uid) {
         raid.leaders.remove(&wave);
     }
-    let living: f32 = raid
-        .raiders
-        .values()
-        .flatten()
-        .filter_map(|&member| {
-            let public = region.entities.public_at(member)?;
-            match &public.kind {
-                mc_bamboo_blocks::entity::KindPublic::Mob(mob) => Some(mob.health.max(0.0)),
-                _ => None,
-            }
-        })
-        .sum();
-    raid.boss_progress = raid.bossbar_progress(living);
+    publish_progress(raid, &region.entities, &mut region.links);
 }
 
 #[cfg(test)]

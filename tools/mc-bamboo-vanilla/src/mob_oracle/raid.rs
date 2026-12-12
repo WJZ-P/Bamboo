@@ -48,6 +48,13 @@ struct Step {
     spawned: Vec<[i32; 6]>,
     #[serde(default)]
     sounds: Vec<Vec<String>>,
+    #[serde(default)]
+    roster: Vec<[i64; 8]>,
+    bar: Option<String>,
+    #[serde(default)]
+    visible: bool,
+    #[serde(default)]
+    watching: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -114,6 +121,12 @@ impl Report {
             flow: case.name.starts_with("raid_flow_"),
             loss: case.name.ends_with("_loss"),
             reload: case.name.ends_with("_reload"),
+            return_tick: case
+                .name
+                .starts_with("raid_reload_")
+                .then_some(if case.name.ends_with("_late") { 23 } else { 4 }),
+            restart: case.name.starts_with("raid_reload_")
+                && (case.name.ends_with("_restart") || case.name.ends_with("_loss")),
             start_wave: case.start_wave,
             start_cooldown: case.start_cooldown,
         };
@@ -151,6 +164,11 @@ impl Report {
                     step.state.cooldown_ticks = 0;
                 }
             }
+            Some("raid_no_rejoin") => {
+                if let Some(roster) = ours.get_mut(4).and_then(|step| step.roster.as_mut()) {
+                    roster.members.pop();
+                }
+            }
             Some("raid_no_horn") => {
                 for step in &mut ours {
                     for sounds in &mut step.sounds {
@@ -179,8 +197,8 @@ impl Report {
         }
         let label = match break_test {
             Some(
-                test @ ("raid_no_horn" | "raid_no_cooldown" | "raid_no_spawn" | "raid_no_victory"
-                | "raid_fake_hero"),
+                test @ ("raid_no_rejoin" | "raid_no_horn" | "raid_no_cooldown" | "raid_no_spawn"
+                | "raid_no_victory" | "raid_fake_hero"),
             ) => format!("{test}: {}", case.name),
             _ => case.name.clone(),
         };
@@ -215,6 +233,38 @@ impl Report {
                     "{label} tick {index} sounds: official {sounds:?}, Bamboo {:?}",
                     actual.sounds
                 ));
+            }
+            match (&expected.bar, &actual.roster) {
+                (Some(bar), Some(roster)) => {
+                    let mut vanilla = expected.roster.clone();
+                    let mut bamboo = roster.members.clone();
+                    // 官方名册是集合，只规范遍历次序，保留每个字段和重复项。
+                    // Sort the set's traversal order, retaining every field and duplicate.
+                    vanilla.sort_unstable();
+                    bamboo.sort_unstable();
+                    if vanilla != bamboo {
+                        self.mismatch(format!(
+                            "{label} tick {index} roster: official {vanilla:?}, Bamboo {bamboo:?}"
+                        ));
+                    }
+                    let bytes = super::base64_stub::decode(bar).expect("boss bar bytes");
+                    if bytes != roster.bar
+                        || (expected.visible, expected.watching)
+                            != (roster.visible, roster.watching)
+                    {
+                        self.mismatch(format!(
+                            "{label} tick {index} bar: official {}/{} {}, Bamboo {}/{} {}",
+                            expected.visible,
+                            expected.watching,
+                            super::hex(&bytes),
+                            roster.visible,
+                            roster.watching,
+                            super::hex(&roster.bar)
+                        ));
+                    }
+                }
+                (None, None) => {}
+                _ => self.mismatch(format!("{label} tick {index} missing bar")),
             }
             let ours_row = row(&actual.state);
             if ours_row != expected.raids {

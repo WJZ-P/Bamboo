@@ -120,6 +120,7 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.raid.Raid;
 import net.minecraft.world.entity.raid.Raids;
+import net.minecraft.world.entity.raid.Raider;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
@@ -11377,7 +11378,9 @@ public final class MobOracle {
                 "raid_trigger_normal", "raid_trigger_easy",
                 "raid_bonus_wave", "raid_victory", "raid_gamerule_off",
                 "raid_wave7_hard", "raid_flow_easy", "raid_flow_normal_reload",
-                "raid_flow_hard_bonus", "raid_flow_loss", "raid_horn_range");
+                "raid_flow_hard_bonus", "raid_flow_loss", "raid_horn_range",
+                "raid_reload_easy_quick", "raid_reload_easy_late",
+                "raid_reload_easy_restart", "raid_reload_easy_loss");
         int count = 0;
         for (String name : names) {
             if (!selected(out, only, name)) continue;
@@ -11425,6 +11428,66 @@ public final class MobOracle {
         return player;
     }
 
+    // 第二波的两名幸存者分处村庄东西两侧的区块，只有西边的队长受过伤。
+    // Two survivors of wave two occupy separate chunks. Only the western captain is hurt.
+    private static Raider raidSurvivor(FakeLevel level, Raid raid, boolean captain) {
+        Raider member = captain ? EntityTypes.PILLAGER.create(level, EntitySpawnReason.LOAD)
+                : EntityTypes.VINDICATOR.create(level, EntitySpawnReason.LOAD);
+        member.setPos(captain ? -16.5 : 16.5, -61, 0.5);
+        member.setHealth(captain ? 12 : 24);
+        if (captain) {
+            member.setPatrolLeader(true);
+            raid.setLeader(2, member);
+        }
+        raid.joinRaid(level, 2, member, null, true);
+        level.tracked.add(member);
+        return member;
+    }
+
+    private static net.minecraft.nbt.CompoundTag unloadRaider(Official official, FakeLevel level, Raider member) {
+        var saved = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        member.saveWithoutId(saved);
+        level.tracked.remove(member);
+        member.setRemoved(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+        return saved.buildResult();
+    }
+
+    private static void reloadRaider(Official official, FakeLevel level, net.minecraft.nbt.CompoundTag saved,
+            boolean captain) {
+        Raider member = captain ? EntityTypes.PILLAGER.create(level, EntitySpawnReason.LOAD)
+                : EntityTypes.VINDICATOR.create(level, EntitySpawnReason.LOAD);
+        member.load(net.minecraft.world.level.storage.TagValueInput.create(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries, saved));
+        level.tracked.add(member);
+    }
+
+    private static net.minecraft.server.level.ServerBossEvent raidBar(Raid raid) {
+        return (net.minecraft.server.level.ServerBossEvent) readField(Raid.class, raid, "raidEvent");
+    }
+
+    private static void recordRoster(JsonObject row, Raid raid, ServerPlayer player, Bytes barPackets) {
+        var bar = raidBar(raid);
+        row.addProperty("visible", bar.isVisible());
+        row.addProperty("watching", bar.getPlayers().contains(player));
+        barPackets.add(net.minecraft.network.protocol.game.ClientboundBossEventPacket.createAddPacket(bar));
+        row.addProperty("bar", barPackets.take().getFirst());
+        var roster = new JsonArray();
+        for (var mob : raid.getAllRaiders()) {
+            var member = new JsonArray();
+            member.add(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()));
+            member.add(mob.getWave());
+            member.add(raid.getLeader(mob.getWave()) == mob ? 1 : 0);
+            member.add(mob.isPatrolLeader() ? 1 : 0);
+            member.add(mob.blockPosition().asLong());
+            member.add(Float.floatToRawIntBits(mob.getHealth()));
+            member.add(mob.isRemoved() ? 1 : 0);
+            member.add(mob.getCurrentRaid() == raid ? 1 : 0);
+            roster.add(member);
+        }
+        row.add("roster", roster);
+    }
+
     private static String runRaid(Official official, String name, FakeLevel level) throws Exception {
         boolean flow = name.startsWith("raid_flow_");
         boolean loss = name.endsWith("_loss");
@@ -11449,6 +11512,8 @@ public final class MobOracle {
         setRule(official, GameRules.RAIDS, !name.endsWith("off"));
 
         boolean horn = name.equals("raid_horn_range");
+        boolean loaded = name.startsWith("raid_reload_");
+        boolean restart = loaded && (name.endsWith("_restart") || loss);
         // 首领栏远端、64 格边界、界外、水平重合、负坐标斜向投影和另一名远端玩家。
         // A bar viewer, boundary, outside, zero distance, diagonal projection and distant non-viewer.
         double[][] positions = horn ? new double[][] {
@@ -11536,11 +11601,26 @@ public final class MobOracle {
             put(net.minecraft.world.entity.raid.Raid.class, raid, "groupsSpawned", 6);
             put(net.minecraft.world.entity.raid.Raid.class, raid, "raidCooldownTicks", 2);
         }
+        Raider captain = null;
+        Raider survivor = null;
+        net.minecraft.nbt.CompoundTag savedCaptain = null;
+        Bytes barPackets = loaded ? new Bytes(official.registries) : null;
+        if (loaded) {
+            level.setRaid(raid);
+            put(Raid.class, raid, "started", true);
+            put(Raid.class, raid, "ticksActive", 19L);
+            put(Raid.class, raid, "groupsSpawned", 2);
+            put(Raid.class, raid, "raidCooldownTicks", 0);
+            put(net.minecraft.world.BossEvent.class, raidBar(raid), "id", new UUID(0L, 1L));
+            level.tracked.add(player);
+            captain = raidSurvivor(level, raid, true);
+            survivor = raidSurvivor(level, raid, false);
+        }
         // 旧场景固定出怪点，流程场景让袭击自己找点。
         // Use a fixed spot in the isolated cases and real selection in the full raids.
         BlockPos spawnAt = new BlockPos(horn ? 104 : 3, -61, 4);
         JsonArray steps = new JsonArray();
-        int ticks = horn ? 22 : flow ? (loss ? 305 : 301 * (raid.getNumGroups(Difficulty.byId(difficulty))
+        int ticks = loaded ? (loss ? 55 : 400) : horn ? 22 : flow ? (loss ? 305 : 301 * (raid.getNumGroups(Difficulty.byId(difficulty))
                 + (omenLevel > 1 ? 1 : 0)) + 50) : wave7 ? 10 : name.startsWith("raid_victory") ? 60 : 340;
         int wave7Ravagers = 0;
         int wave7EvokerRiders = 0;
@@ -11548,6 +11628,34 @@ public final class MobOracle {
         for (int tick = 0; tick < ticks; tick++) {
             level.gameTime = tick;
             level.spawned.clear();
+            if (loaded) {
+                if (tick == 1) {
+                    savedCaptain = unloadRaider(official, level, captain);
+                    if (restart) {
+                        var savedSurvivor = unloadRaider(official, level, survivor);
+                        int id = raids.getId(raid).orElseThrow();
+                        var saved = Raids.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, raids).getOrThrow();
+                        raids = Raids.load((net.minecraft.nbt.CompoundTag) saved);
+                        raid = raids.get(id);
+                        put(ServerLevel.class, level, "raids", raids);
+                        level.setRaid(raid);
+                        put(Raid.class, raid, "random", RandomSource.create(raidSeed));
+                        put(net.minecraft.world.BossEvent.class, raidBar(raid), "id", new UUID(0L, 2L));
+                        reloadRaider(official, level, savedSurvivor, false);
+                    }
+                }
+                if (tick == (name.endsWith("_late") ? 23 : 4)) {
+                    reloadRaider(official, level, savedCaptain, true);
+                }
+                if (loss && tick == 26) {
+                    level.getPoiManager().release(bell);
+                    level.getPoiManager().tick(() -> true);
+                } else if (!loss && tick >= 26 && raid.getTotalRaidersAlive() > 0) {
+                    raid.addHeroOfTheVillage(player);
+                    raid.removeLeader(raid.getGroupsSpawned());
+                    for (var member : List.copyOf(raid.getAllRaiders())) raid.removeFromRaid(level, member, false);
+                }
+            }
             if (!flow) {
                 put(Raid.class, raid, "waveSpawnPos", java.util.Optional.of(spawnAt));
             } else if (loss && tick == 300) {
@@ -11575,6 +11683,7 @@ public final class MobOracle {
             var row = new JsonObject();
             row.addProperty("tick", tick);
             row.add("raids", raidStateJson(raids, raid));
+            if (loaded) recordRoster(row, raid, player, barPackets);
             if (horn) {
                 var sounds = new JsonArray();
                 for (Bytes listener : listeners) {
@@ -11620,7 +11729,7 @@ public final class MobOracle {
                     + wave7Ravagers + " evokerRiders=" + wave7EvokerRiders
                     + " vindicatorRiders=" + wave7VindicatorRiders);
         }
-        if (flow && (loss ? !raid.isLoss() : !raid.isVictory() || !player.hasEffect(MobEffects.HERO_OF_THE_VILLAGE))) {
+        if ((loaded || flow) && (loss ? !raid.isLoss() : !raid.isVictory() || !player.hasEffect(MobEffects.HERO_OF_THE_VILLAGE))) {
             throw new AssertionError(name + " " + raidStateJson(raids, raid));
         }
         var scene = new JsonObject();
@@ -11640,6 +11749,10 @@ public final class MobOracle {
         scene.addProperty("spawnX", spawnAt.getX());
         scene.addProperty("spawnY", spawnAt.getY());
         scene.addProperty("spawnZ", spawnAt.getZ());
+        if (loaded) {
+            scene.addProperty("startWave", 2);
+            scene.addProperty("startCooldown", 0);
+        }
         if (wave7) {
             scene.addProperty("startWave", 6);
             scene.addProperty("startCooldown", 2);

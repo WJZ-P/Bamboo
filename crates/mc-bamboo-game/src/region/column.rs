@@ -1110,7 +1110,7 @@ impl Region {
         // Raiders read from disk rejoin their raid by `RaidId` (vanilla
         // `Raider.readAdditionalSaveData`).
         for raider in self.entities.insert_chunk(entities) {
-            crate::raid::rejoin_loaded_raider(&mut self.raids, raider);
+            crate::raid::rejoin_loaded_raider(self, raider);
         }
         drop(entities_scope);
 
@@ -1178,6 +1178,11 @@ impl Region {
         chunks: &BTreeSet<ChunkPos>,
     ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
         let boxes = self.take_columns(chunks)?;
+        if !self.raids.raids.is_empty() {
+            for row in boxes.values().flat_map(|column| column.entities().rows()) {
+                crate::raid::remember_unloaded_raider(&mut self.raids, row);
+            }
+        }
         let editors_scope = scope("reclaim.editors");
         self.global.templates.editors.unload(self.dim, chunks);
         drop(editors_scope);

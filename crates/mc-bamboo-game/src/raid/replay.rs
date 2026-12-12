@@ -7,8 +7,9 @@
 //! the official `Raids` / `Raid` fields each tick. The Java-side fixture lives
 //! in `tools/mc-bamboo-vanilla/java/MobOracle.java`.
 
+use crate::chunk_codec::{ChunkCodec, InlineCodec, PackedChunk};
 use mc_bamboo_blocks::entity::raid::{RaidStatus, Raids};
-use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_data::registries::mob_effect;
 use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
 use uuid::Uuid;
@@ -37,6 +38,10 @@ pub struct ReplayRaidScene {
     pub loss: bool,
     /// 第二波前读回维度袭击存档。
     pub reload: bool,
+    /// 带存活队员的分区块读回，指定队长所在区块的加载刻。
+    pub return_tick: Option<i32>,
+    /// 读回两个实体区块之前重建整个袭击表。
+    pub restart: bool,
     /// 起始已刷波数（`raid_wave7_hard` 设为 6，测困难第 7 波骑手）；0 表示首波开始。
     pub start_wave: i32,
     /// 起始波间冷却覆盖；空表示用默认 300 刻。
@@ -94,6 +99,8 @@ pub struct ReplayRaidStep {
     pub hero: (i32, i32),
     /// 逐个听众收到的声音包，含包 ID。
     pub sounds: Vec<Vec<Vec<u8>>>,
+    /// 带存活队员的读回场景同时比较完整名册和首领栏。
+    pub roster: Option<ReplayRaidRoster>,
 }
 
 /// 玩家效果阶段和袭击阶段的逐刻结果。
@@ -159,6 +166,113 @@ fn snapshot(raids: &Raids, id: i32, omen_level: i32) -> ReplayRaidState {
         raid_tick: raids.tick,
         map_size: raids.raids.len() as i32,
     }
+}
+
+/// 重载时的首领栏和存活队员明细。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayRaidRoster {
+    /// 类型、波次、队长登记、旗手标记、位置、血量、卸载标记和袭击归属。
+    pub members: Vec<[i64; 8]>,
+    /// 完整的首领栏添加包，含包 ID。
+    pub bar: Vec<u8>,
+    /// 首领栏是否可见。
+    pub visible: bool,
+    /// 玩家是否在观众中。
+    pub watching: bool,
+}
+
+fn roster_snapshot(
+    region: &Region,
+    raid_id: i32,
+    player: PlayerId,
+    unloaded: &[(i32, [i64; 8])],
+) -> ReplayRaidRoster {
+    let raid = &region.raids.raids[&raid_id];
+    let mut members = Vec::new();
+    for (&wave, group) in &raid.raiders {
+        for &uid in group {
+            let mut row = if let Some(entity) = region.entities.get(uid) {
+                let mob = entity.kind.mob().expect("raid member");
+                [
+                    i64::from(mob.mob_type.entity_type()),
+                    i64::from(mob.raider.wave),
+                    0,
+                    i64::from(mob.raider.patrol_leader),
+                    BlockPos::containing(entity.position).pack(),
+                    i64::from(mob.health.to_bits()),
+                    i64::from(entity.removed),
+                    i64::from(mob.raider.raid_id == Some(raid_id)),
+                ]
+            } else {
+                let mut previous = unloaded
+                    .iter()
+                    .find(|(old, _)| *old == uid)
+                    .expect("unloaded raid member")
+                    .1;
+                previous[6] = 1;
+                previous
+            };
+            row[2] = i64::from(raid.leaders.get(&wave) == Some(&uid));
+            members.push(row);
+        }
+    }
+    let bytes = super::add_frame(raid);
+    let bounds =
+        mc_bamboo_protocol::frame::find_frame(&bytes, mc_bamboo_protocol::frame::MAX_FRAME_LEN)
+            .expect("valid boss bar")
+            .expect("complete boss bar");
+    ReplayRaidRoster {
+        members,
+        bar: bytes[bounds.header_len..].to_vec(),
+        visible: raid.boss_visible,
+        watching: raid.boss_players.contains(&player.0),
+    }
+}
+
+fn surviving_pair(region: &mut Region, raid_id: i32) {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    let raid = region.raids.raids.get_mut(&raid_id).unwrap();
+    raid.ticks_active = 19;
+    raid.boss_uuid = 1u128.to_be_bytes();
+    for (kind, x, health) in [
+        (MobType::Pillager, -16.5, 12.0),
+        (MobType::Vindicator, 16.5, 24.0),
+    ] {
+        let captain = kind == MobType::Pillager;
+        let mut member = Entity::by_mob_type(kind, Vec3::new(x, -61.0, 0.5));
+        member.with_mob(|_, mob| {
+            mob.health = health;
+            mob.raider.raid_id = Some(raid_id);
+            mob.raider.wave = 2;
+            mob.raider.can_join_raid = true;
+            mob.raider.patrol_leader = captain;
+        });
+        let uid = region.entities.spawn(member);
+        raid.add_wave_mob(2, uid, health, true);
+        if captain {
+            raid.leaders.insert(2, uid);
+        }
+    }
+    raid.boss_progress = raid.bossbar_progress(raid.total_health);
+}
+
+fn unload(region: &mut Region, pos: ChunkPos) -> PackedChunk {
+    region.chunks.finish_light_updates();
+    let columns = region
+        .reclaim_columns(&[pos].into_iter().collect())
+        .expect("ready to unload");
+    InlineCodec
+        .encode(pos, &columns[&pos])
+        .expect("encode raider column")
+}
+
+fn load(region: &mut Region, pos: ChunkPos, saved: &PackedChunk) {
+    let decoded = InlineCodec
+        .decode(pos, saved)
+        .expect("decode raider column");
+    region
+        .deliver_column(pos, decoded.column)
+        .expect("ready to load");
 }
 
 /// 跑一个场景，逐刻返回状态快照和这一刻刷出的袭击者。
@@ -275,8 +389,56 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
     };
 
     out.created = region.raids.raids.contains_key(&raid_id);
+    let west = ChunkPos::new(-2, 0);
+    let east = ChunkPos::new(1, 0);
+    let mut saved = None;
+    let mut unloaded = Vec::new();
+    if scene.return_tick.is_some() {
+        surviving_pair(&mut region, raid_id);
+    }
     let mut last_wave = Vec::new();
     for tick in 0..scene.ticks {
+        if let Some(return_tick) = scene.return_tick {
+            if tick == 1 {
+                let snapshot = roster_snapshot(&region, raid_id, id, &[]);
+                unloaded.extend(
+                    region.raids.raids[&raid_id]
+                        .raiders
+                        .values()
+                        .flatten()
+                        .copied()
+                        .zip(snapshot.members),
+                );
+                saved = Some(unload(&mut region, west));
+                if scene.restart {
+                    let other = unload(&mut region, east);
+                    let tag =
+                        crate::save_data::raids_tag(&[(0, std::mem::take(&mut region.raids))]);
+                    region.raids = Raids::from_tag(&tag);
+                    let raid = region.raids.raids.get_mut(&raid_id).unwrap();
+                    raid.rng_state = rng_state;
+                    raid.boss_uuid = 2u128.to_be_bytes();
+                    load(&mut region, east, &other);
+                }
+            }
+            if tick == return_tick {
+                load(&mut region, west, saved.as_ref().unwrap());
+            }
+            if scene.loss && tick == 26 {
+                region.poi.release(bell);
+            } else if !scene.loss && tick >= 26 {
+                let killer = *region.players[&id].uuid.as_bytes();
+                let members = region.raids.raids[&raid_id]
+                    .raiders
+                    .values()
+                    .flatten()
+                    .copied()
+                    .collect::<Vec<_>>();
+                for uid in members {
+                    super::raider_died(&mut region, uid, Some(killer));
+                }
+            }
+        }
         if !scene.flow {
             if let Some(raid) = region.raids.raids.get_mut(&raid_id) {
                 raid.wave_spawn_pos = Some(spawn_at);
@@ -351,6 +513,9 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
             .effects
             .get(mob_effect::HERO_OF_THE_VILLAGE);
         out.steps.push(ReplayRaidStep {
+            roster: scene
+                .return_tick
+                .map(|_| roster_snapshot(&region, raid_id, id, &unloaded)),
             sounds,
             hero: hero.map_or((0, -1), |e| (e.duration, e.amplifier)),
             state: snapshot(&region.raids, raid_id, scene.omen_level),
