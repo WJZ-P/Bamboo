@@ -69,6 +69,92 @@ const ARGUMENT_CASES: &[&str] = &[
     "loot give @s mine 1 2 3 shears 2",
     "loot give @s fish minecraft:gameplay/fishing 1 2 3 fishing_rod[enchantments={luck_of_the_sea:3}]",
     "loot give @s fish minecraft:gameplay/fishing 1 2 3 offhand",
+    "#owner datapack list available",
+    "#owner datapack enable \"file/foo.zip\" before vanilla",
+    "#owner datapack disable \"file/foo\"",
+    "#owner datapack create \"abc\" {text:\"Hello\"}",
+    "#owner reload",
+    "#owner kick @a Maintenance in 2 minutes",
+    "#owner kick @e[type=cow]",
+    "#owner save-all flush",
+    "#owner save-on",
+    "#owner save-off",
+    "#owner setidletimeout 0",
+    "#owner setidletimeout -1",
+    "#owner stop",
+    "#owner version",
+    "#owner transfer example.invalid 65535 @a",
+    "#owner transfer example.invalid 65536",
+    "#owner transfer example.invalid 0",
+    "dialog clear @s",
+    "dialog show @s test:example",
+    "function #test:entry",
+    "function test:main with storage test:vars args[0]",
+    "function test:main {message:'ok'}",
+    "return fail",
+    "return -2147483648",
+    "return 2147483648",
+    "schedule function test:foo 0.5d append",
+    "schedule function test:foo -1t",
+    "schedule clear test:foo",
+    "locate biome #minecraft:is_ocean",
+    "locate poi minecraft:home",
+    "locate structure minecraft:village_plains",
+    "place feature minecraft:oak ~ ~ ~",
+    "place jigsaw minecraft:village/plains/town_centers minecraft:test 8",
+    "place jigsaw minecraft:village/plains/town_centers minecraft:test 0",
+    "place structure minecraft:igloo ~ ~ ~",
+    "place template minecraft:test ~ ~ ~ clockwise_90 front_back 1 10 strict",
+    "place template minecraft:test ~ ~ ~ none none -0.5",
+    "posteffect add @a minecraft:blur",
+    "posteffect remove @s minecraft:blur",
+    "posteffect clear @s",
+    "posteffect list @s",
+    "damage @s 0.5 minecraft:fall at ~ ~ ~",
+    "damage @s -1",
+    "damage @s 4 minecraft:magic by @s from @p",
+    "ride @s mount @e[type=pig,limit=1]",
+    "ride @e[type=cow] dismount",
+    "rotate @s ~1 ~-10",
+    "rotate @s facing entity @p eyes",
+    "rotate @s facing entity @p hands",
+    "spreadplayers ~ ~ 0 1 under 64 true @a",
+    "spreadplayers 0 0 -1 32 false @a",
+    "spreadplayers 0 0 2 0 false @a",
+    "summon minecraft:pig ~ ~ ~ {Tags:['t'],Passengers:[{id:'minecraft:chicken'}]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[  }",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one,}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one two]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one",
+    "summon minecraft:pig ~ ~ ~ {Tags:['one' two]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[1}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[1b}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[1.2f}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[true}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[{}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[[]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:['one'",
+    "summon minecraft:pig ~ ~ ~ {Tags:[,]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[B;1b,}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[B;1b}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[I;]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[I;}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one,",
+    "summon minecraft:pig ~ ~ ~ {Tags:[12,}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[B}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one]}",
+    "summon Minecraft:pig",
+    "damage @s -0.1",
+    "random value -20..30 test:key",
+    "random roll 10..2",
+    "random reset * 123 true false",
+    "stopwatch create test:timer",
+    "stopwatch query test:timer 0.25",
+    "stopwatch restart test:timer",
+    "stopwatch remove test:timer",
 ];
 
 const USAGE: &str = "usage: command-oracle <java> [--show N] [--break-self-test]";
@@ -621,7 +707,12 @@ pub fn run(
             Some("argument") => {
                 let input = line_string(&value, "input")?;
                 let expected = line_string(&value, "result")?;
-                let ours = match graph.parse(&input, permission::GAMEMASTERS) {
+                let (command, level) = input
+                    .strip_prefix("#owner ")
+                    .map_or((input.as_str(), permission::GAMEMASTERS), |command| {
+                        (command, permission::OWNERS)
+                    });
+                let ours = match graph.parse(command, level) {
                     Ok(_) => "ok".to_owned(),
                     Err(failure) => {
                         let cursor = failure
@@ -635,7 +726,14 @@ pub fn run(
                             message.push_str(&match arg {
                                 ErrorArg::Text(text) => text,
                                 ErrorArg::Int(value) => value.to_string(),
-                                ErrorArg::Float(value) => value.to_string(),
+                                ErrorArg::Float(value)
+                                    if failure.error.key.starts_with("argument.float.") =>
+                                {
+                                    mc_bamboo_nbt::java_float_to_string(value as f32)
+                                }
+                                ErrorArg::Float(value) => {
+                                    mc_bamboo_nbt::java_double_to_string(value)
+                                }
                                 ErrorArg::Bool(value) => value.to_string(),
                             });
                         }

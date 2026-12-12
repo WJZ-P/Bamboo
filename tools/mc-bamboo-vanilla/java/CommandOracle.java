@@ -126,13 +126,13 @@ public final class CommandOracle {
             }
             var lookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
             var context = net.minecraft.commands.Commands.createValidationContext(lookup);
-            net.minecraft.server.commands.GiveCommand.register(dispatcher, context);
-            net.minecraft.server.commands.ClearInventoryCommands.register(dispatcher, context);
-            net.minecraft.server.commands.SetBlockCommand.register(dispatcher, context);
-            net.minecraft.server.commands.item.ItemCommands.register(dispatcher, context);
-            net.minecraft.server.commands.LootCommand.register(dispatcher, context);
+            var commands = new net.minecraft.commands.Commands(
+                    net.minecraft.commands.Commands.CommandSelection.DEDICATED, context);
+            var owner = source.withPermission(net.minecraft.server.permissions.LevelBasedPermissionSet.OWNER);
             for (String input : args) {
-                var parsed = dispatcher.parse(input, source);
+                boolean privileged = input.startsWith("#owner ");
+                var parsed = commands.getDispatcher().parse(
+                        privileged ? input.substring(7) : input, privileged ? owner : source);
                 var exception = net.minecraft.commands.Commands.getParseException(parsed);
                 String result = "ok";
                 if (exception != null) {

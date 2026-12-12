@@ -707,13 +707,57 @@ impl<'a> Parser<'a> {
             return Ok(entries);
         }
         loop {
-            entries.push(self.parse_literal()?);
+            let start = self.pos;
+            let value = self.parse_literal().map_err(|error| {
+                // 同一位置多个分支失败时，官方保留最先尝试的终结符。数组前缀排在普通列表之前。
+                // At equal cursors the first failed terminal wins. The array prefix precedes a plain list.
+                if error.position == start
+                    && matches!(
+                        error.message.as_str(),
+                        "expected an unquoted string" | "unexpected end of input"
+                    )
+                {
+                    if entries.is_empty() {
+                        self.error("expected 'B'")
+                    } else {
+                        self.error("expected an unquoted string")
+                    }
+                } else {
+                    error
+                }
+            })?;
+            let end = self.pos;
+            entries.push(value);
             if self.try_char(',') {
                 self.skip_whitespace();
                 if self.peek_raw() == Some(']') {
                     break;
                 }
                 continue;
+            }
+            if self.peek_raw() != Some(']') {
+                // `array_prefix` 后先试分号，内置调用先试左括号，十进制数先试小数点。
+                // Prefixes try a semicolon, built-ins an opening parenthesis and decimals a point first.
+                let token = &self.input[start..end];
+                let expected = match token {
+                    ['B' | 'I' | 'L'] if entries.len() == 1 => ';',
+                    [first, ..]
+                        if !can_start_number(*first)
+                            && token.iter().copied().all(is_unquoted_string_char) =>
+                    {
+                        '('
+                    }
+                    [.., last]
+                        if last.is_ascii_digit()
+                            && token
+                                .iter()
+                                .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '_')) =>
+                    {
+                        '.'
+                    }
+                    _ => ',',
+                };
+                return Err(self.error(format!("expected '{expected}'")));
             }
             break;
         }

@@ -651,6 +651,13 @@ fn read_snbt(reader: &mut StringReader) -> Result<mc_bamboo_nbt::Tag, ParseError
                 ParseError::new("snbt.parser.expected_unquoted_string")
             }
             "expected ':'" => ParseError::text("argument.literal.incorrect", ":"),
+            "expected ']'" => ParseError::text("argument.literal.incorrect", ","),
+            "expected an integer literal" => ParseError::text("argument.literal.incorrect", "+"),
+            "expected 'B'" => ParseError::text("argument.literal.incorrect", "B"),
+            "expected '('" => ParseError::text("argument.literal.incorrect", "("),
+            "expected ';'" => ParseError::text("argument.literal.incorrect", ";"),
+            "expected '.'" => ParseError::text("argument.literal.incorrect", "."),
+            "expected ','" => ParseError::text("argument.literal.incorrect", ","),
             other => ParseError::text("argument.nbt.invalid", other),
         };
         error_kind.at(start + error.position)
@@ -1293,6 +1300,28 @@ mod tests {
     /// Official `NbtPathArgument.parse`: a path runs to the first space at the top level;
     /// indexes, match-all and compound filters (which may hold spaces and quotes) are part
     /// of it.
+    #[test]
+    fn invalid_list_arguments_keep_the_first_failed_literal() {
+        for (input, cursor, expected) in [
+            ("{a:[}", 4, "B"),
+            ("{a:[I}", 5, ";"),
+            ("{a:[I;}", 6, "+"),
+            ("{a:[name}", 8, "("),
+            ("{a:[1}", 5, "."),
+            ("{a:['name'}", 10, ","),
+        ] {
+            let mut reader = StringReader::new(input);
+            let error = read_snbt(&mut reader).unwrap_err();
+            assert_eq!(error.key, "argument.literal.incorrect", "{input}");
+            assert_eq!(error.args, [crate::ErrorArg::from(expected)], "{input}");
+            assert_eq!(
+                error.context_cursor(reader.cursor()),
+                Some(cursor),
+                "{input}"
+            );
+        }
+    }
+
     #[test]
     fn nbt_paths_keep_brackets_and_compound_filters() {
         for (input, path) in [
