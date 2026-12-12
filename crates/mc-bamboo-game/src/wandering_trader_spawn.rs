@@ -16,7 +16,9 @@
 
 use mc_bamboo_blocks::{
     World,
-    entity::mob::wandering_trader_spawner::{WanderingTraderData, WanderingTraderSpawner},
+    entity::mob::wandering_trader_spawner::{
+        TICK_DELAY, WanderingTraderData, WanderingTraderSpawner,
+    },
 };
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::gamerules::SPAWN_WANDERING_TRADERS;
@@ -25,6 +27,17 @@ use crate::{
     global_port::{GlobalEffect, GlobalPort},
     region::Region,
 };
+
+fn living_players(region: &Region) -> Vec<Vec3> {
+    let mut players: Vec<_> = region
+        .players
+        .values()
+        .filter(|p| !p.health.is_dead_or_dying())
+        .map(|p| (p.join_order, p.position()))
+        .collect();
+    players.sort_unstable_by_key(|&(order, _)| order);
+    players.into_iter().map(|(_, pos)| pos).collect()
+}
 
 /// 跑一遍流浪商人刷新器，把改过的存档计时和生成副作用发布出去。
 ///
@@ -36,15 +49,17 @@ pub(crate) fn tick(region: &mut Region, port: &mut GlobalPort<'_>) {
         return;
     }
     let enabled = region.global.rules.bool(SPAWN_WANDERING_TRADERS);
-    // `getRandomPlayer` 的 `isAlive()` 过滤：只把活着的玩家交给刷新器，
-    // `nextInt(players.size())` 的世界随机源取数由方块层在 `spawn` 里做。
-    let players: Vec<Vec3> = region
-        .players
-        .values()
-        .filter(|player| !player.health.is_dead_or_dying())
-        .map(|player| player.position())
-        .collect();
     let state = region.wandering_trader_spawner;
+    // 只有尝试生成的那一刻才需要按进服顺序准备存活玩家。
+    // Only a spawn attempt needs living players in level insertion order.
+    let players = if enabled
+        && state.tick_delay <= 1
+        && region.global.wandering_trader_data.spawn_delay <= TICK_DELAY
+    {
+        living_players(region)
+    } else {
+        Vec::new()
+    };
     let mut spawner = WanderingTraderSpawner::with_random_seed(
         region.global.wandering_trader_data,
         state.tick_delay,
@@ -67,4 +82,35 @@ pub(crate) fn tick(region: &mut Region, port: &mut GlobalPort<'_>) {
         port.submit(region, GlobalEffect::WanderingTraderData(data));
     }
     crate::interaction::send_effects(region, None, &effects);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{inbound::PlayerId, player::Player};
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+    use uuid::Uuid;
+
+    #[test]
+    fn trader_samples_players_in_join_order_including_spectators() {
+        let mut region = Region::new(10, 20, false);
+        for id in [9, 2] {
+            region.insert_player(Player::new(
+                PlayerId(id),
+                Uuid::from_u64_pair(0, id as u64),
+                format!("P{id}"),
+                if id == 9 {
+                    GameMode::Spectator
+                } else {
+                    GameMode::Survival
+                },
+                ClientInformation::default(),
+                Vec3::new(f64::from(id), 64.0, 0.0),
+            ));
+        }
+        assert_eq!(
+            living_players(&region),
+            [Vec3::new(9.0, 64.0, 0.0), Vec3::new(2.0, 64.0, 0.0)]
+        );
+    }
 }

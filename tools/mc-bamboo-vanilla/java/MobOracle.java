@@ -25259,7 +25259,9 @@ public final class MobOracle {
             }
         }
         for (String name : List.of("wandering_trader_spawner_player", "wandering_trader_spawner_bell",
-                "wandering_trader_spawner_two_bells", "wandering_trader_spawner_no_ground")) {
+                "wandering_trader_spawner_two_bells", "wandering_trader_spawner_no_ground",
+                "wandering_trader_spawner_piston", "wandering_trader_spawner_empty_piston",
+                "wandering_trader_spawner_shulker")) {
             if (!selected(out, only, name)) continue;
             out.write(wanderingSpawnerCase(official, name.endsWith("_player") ? 73L : 22L, true, name, true) + "\n");
             cases++;
@@ -25291,6 +25293,21 @@ public final class MobOracle {
             String name, boolean withPlayer) throws Exception {
         var bells = new JsonArray();
         boolean ground = withPlayer && !name.endsWith("_no_ground");
+        boolean piston = name.endsWith("_piston");
+        boolean shulker = name.endsWith("_shulker");
+        // 种子 22 的第一个落点是 (-8,64,5)。把障碍放在体积对角，避开落点的高度图。
+        // Seed 22 picks (-8,64,5). The far corner leaves the landing column untouched.
+        if (piston || shulker) {
+            var at = new BlockPos(-7, 66, 6);
+            var obstacle = shulker ? Blocks.SHULKER_BOX.defaultBlockState()
+                    : Blocks.MOVING_PISTON.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.piston.MovingPistonBlock.FACING, Direction.EAST);
+            level.blocks.put(at.asLong(), obstacle);
+            if (piston && !name.endsWith("_empty_piston")) {
+                level.putBlockEntity(new net.minecraft.world.level.block.piston.PistonMovingBlockEntity(
+                        at, obstacle, Blocks.STONE.defaultBlockState(), Direction.EAST, true, false));
+            }
+        }
         if (withPlayer) {
             if (ground) {
                 for (int x = -80; x <= 80; x++) {
@@ -25355,7 +25372,8 @@ public final class MobOracle {
             }
             spawned.add(entry);
         }
-        if (spawned.size() != (ground ? 3 : 0)) throw new AssertionError(name + spawned);
+        boolean blocked = shulker || (piston && !name.endsWith("_empty_piston"));
+        if (spawned.size() != (ground && !blocked ? 3 : 0)) throw new AssertionError(name + spawned);
         row.add("spawned", spawned);
         row.addProperty("seed", seed);
         row.addProperty("enabled", enabled);

@@ -69,6 +69,7 @@ const TRADER_SAVE_KEYS: &[&str] = &[
 
 impl Report {
     pub(super) fn replay_wandering_trader_spawner(&mut self, case: &SpawnerCase) {
+        let before = self.mismatches.len();
         self.cases += 1;
         let mut level = MobLevel {
             blocks: std::collections::HashMap::new(),
@@ -122,6 +123,31 @@ impl Report {
         let player = [Vec3::new(0.5, 64.0, 0.5)];
         let players = if case.player { &player[..] } else { &[] };
         let mut ticks = BlockTicks::new();
+        let at = BlockPos::new(-7, 66, 6);
+        if self.break_test.as_deref() != Some("wt_space") {
+            if case.name.ends_with("_piston") {
+                level
+                    .blocks
+                    .insert(at, BlockState(mc_bamboo_data::blocks::MOVING_PISTON));
+                if !case.name.ends_with("_empty_piston") {
+                    World::new(&mut level, &mut ticks).replay_piston_moving(
+                        mc_bamboo_blocks::world::PistonReplayFacts {
+                            pos: at,
+                            moved_state: BlockState(mc_bamboo_data::blocks::STONE),
+                            direction: mc_bamboo_core::Direction::East.id() as u8,
+                            extending: true,
+                            source: false,
+                            progress: 0,
+                            progress_o: 0,
+                        },
+                    );
+                }
+            } else if case.name.ends_with("_shulker") {
+                level
+                    .blocks
+                    .insert(at, BlockState(mc_bamboo_data::blocks::SHULKER_BOX));
+            }
+        }
         let mut spawner = spawner::WanderingTraderSpawner::with_random_seed(
             spawner::WanderingTraderData::default(),
             spawner::TICK_DELAY,
@@ -196,6 +222,15 @@ impl Report {
                 case.name, case.seed, case.frames
             ));
         }
+        self.label_break(
+            before,
+            &[
+                ("wt_space", "wandering_trader_spawner_"),
+                ("wt_spawner_delay", "wandering_trader_spawner"),
+                ("wt_spawner_chance", "wandering_trader_spawner"),
+            ],
+            &case.name,
+        );
         self.steps += ours.len();
     }
 
