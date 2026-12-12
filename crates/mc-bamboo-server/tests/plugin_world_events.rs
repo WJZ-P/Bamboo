@@ -331,6 +331,11 @@ async fn exercise(server: &TestServer, guarded: bool) {
         !guarded
     );
     assert_eq!(player.tracked(item.id).is_some(), guarded);
+    let mut close = Vec::new();
+    write_varint(&mut close, serverbound::CONTAINER_CLOSE);
+    write_varint(&mut close, Reader::new(&screen.body).varint().unwrap());
+    player.send(&frame(&close)).await;
+    active_events(&mut player, guarded).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -389,14 +394,42 @@ async fn native_world_callbacks_and_cancellations() {
                 abi::PLAYER_UNLEASH_ENTITY,
                 abi::ENTITY_UNLEASH,
                 abi::ENTITY_POTION_EFFECT,
+                abi::ENTITY_KNOCKBACK,
+                abi::ENTITY_DROP_ITEM,
+                abi::ENTITY_TOGGLE_GLIDE,
+                abi::ENTITY_TOGGLE_SWIM,
+                abi::ENTITY_INTERACT,
+                abi::PLAYER_ITEM_FRAME_CHANGE,
+                abi::PLAYER_NAME_ENTITY,
+                abi::PLAYER_RIPTIDE,
+                abi::PLAYER_ELYTRA_BOOST,
+                abi::PLAYER_ARMOR_CHANGE,
+                abi::PLAYER_SET_SPAWN,
+                abi::PLAYER_STOP_USING_ITEM,
+                abi::POTION_SPLASH,
+                abi::LINGERING_POTION_SPLASH,
+                abi::AREA_EFFECT_CLOUD_APPLY,
+                abi::EXP_BOTTLE,
+                abi::FIREWORK_EXPLODE,
+                abi::ENTITY_PLACE,
             ] {
                 assert!(dir.join(format!("received-{kind}")).exists(), "{kind}");
                 let bit = fs::read(dir.join(format!("observed-{kind}"))).unwrap();
                 let read_only = matches!(
                     kind,
-                    abi::RESOURCE_PACK_STATUS | abi::ADVANCEMENT_DONE | abi::ENTITY_UNLEASH
+                    abi::RESOURCE_PACK_STATUS
+                        | abi::ADVANCEMENT_DONE
+                        | abi::ENTITY_UNLEASH
+                        | abi::PLAYER_ARMOR_CHANGE
+                        | abi::PLAYER_STOP_USING_ITEM
                 );
-                let retried = matches!(kind, abi::ADVANCEMENT_CRITERION | abi::PLAYER_LEASH_ENTITY);
+                let retried = matches!(
+                    kind,
+                    abi::ADVANCEMENT_CRITERION
+                        | abi::PLAYER_LEASH_ENTITY
+                        | abi::ENTITY_TOGGLE_GLIDE
+                        | abi::LINGERING_POTION_SPLASH
+                );
                 assert_eq!(
                     dir.join(format!("denied-{kind}")).exists(),
                     !read_only,
@@ -405,7 +438,163 @@ async fn native_world_callbacks_and_cancellations() {
                 assert_eq!(bit, [u8::from(!read_only && !retried)], "{kind}");
                 println!("event {kind} cancelled={}", bit[0]);
             }
+            for (item, min) in [(items::TRIDENT, 10), (items::GOAT_HORN, 0)] {
+                let ticks = fs::read(dir.join(format!("stop-{item}"))).unwrap();
+                assert!(i32::from_le_bytes(ticks.try_into().unwrap()) >= min);
+            }
             assert!(dir.join("stopped").exists());
         }
     }
+}
+async fn command(player: &Player, text: &str) {
+    player.send(&chat_command(text)).await;
+    player.settle().await;
+}
+async fn hold(player: &Player, stack: &str) {
+    command(
+        player,
+        &format!("item replace entity @s weapon.mainhand with {stack}"),
+    )
+    .await;
+}
+async fn use_down(player: &mut Player) {
+    let seq = player.next_sequence();
+    player.send(&use_item(MAIN_HAND, seq, 0., 90.)).await;
+    player.expect_ack(seq).await;
+}
+
+async fn active_events(player: &mut Player, guarded: bool) {
+    use common::wire::{
+        self, RELEASE_USE_ITEM, START_FALL_FLYING, START_SPRINTING, player_action, player_command,
+    };
+    command(player, "spawnpoint @s 8 -60 8").await;
+    command(player, "setblock 11 -60 10 stone_pressure_plate").await;
+    let plate = Pos::new(11, -60, 10);
+    let idle = player.block_at(plate);
+    command(
+        player,
+        "summon chicken 11.5 -60 10.5 {NoAI:1b,EggLayTime:2}",
+    )
+    .await;
+    for _ in 0..4 {
+        player.settle().await;
+    }
+    assert_eq!(player.block_at(plate) == idle, guarded);
+    player.skip_received();
+    command(player, "summon cow 8.5 -60 6.5 {NoAI:1b}").await;
+    let cow = player
+        .expect::<AddEntity>(|e| e.kind == entity_type::COW)
+        .await;
+    hold(player, r#"name_tag[custom_name='Maple']"#).await;
+    let mut interact = Vec::new();
+    write_varint(&mut interact, serverbound::INTERACT);
+    write_varint(&mut interact, cow.id);
+    interact.extend_from_slice(&[0, 0, 0]);
+    player.send(&frame(&interact)).await;
+    player.settle().await;
+    let mut attack = Vec::new();
+    write_varint(&mut attack, serverbound::ATTACK);
+    write_varint(&mut attack, cow.id);
+    player.send(&frame(&attack)).await;
+    player.settle().await;
+
+    hold(player, "item_frame").await;
+    let mark = player.mark();
+    let seq = player.click(Pos::new(6, -61, 7), UP).await;
+    player.expect_ack(seq).await;
+    for _ in 0..3 {
+        player.settle().await;
+    }
+    let displays = player.since::<AddEntity>(mark);
+    let display = displays
+        .iter()
+        .find(|e| e.kind == entity_type::ITEM_FRAME)
+        .expect("frame on floor");
+    hold(player, "stone").await;
+    interact.clear();
+    write_varint(&mut interact, serverbound::INTERACT);
+    write_varint(&mut interact, display.id);
+    interact.extend_from_slice(&[0, 0, 0]);
+    player.send(&frame(&interact)).await;
+    player.settle().await;
+    command(player, "setblock 10 -60 9 rail").await;
+    hold(player, "minecart").await;
+    let mark = player.mark();
+    let seq = player.click(Pos::new(10, -60, 9), UP).await;
+    player.expect_ack(seq).await;
+    for _ in 0..3 {
+        player.settle().await;
+    }
+    assert_eq!(
+        player
+            .since::<AddEntity>(mark)
+            .iter()
+            .any(|e| e.kind == entity_type::MINECART),
+        !guarded
+    );
+
+    hold(player, "firework_rocket").await;
+    let seq = player.click(Pos::new(10, -61, 7), UP).await;
+    player.expect_ack(seq).await;
+    for stack in [
+        "experience_bottle",
+        "splash_potion[potion_contents={potion:'minecraft:swiftness'}]",
+        "lingering_potion[potion_contents={potion:'minecraft:swiftness'}]",
+        "lingering_potion[potion_contents={potion:'minecraft:swiftness'}]",
+    ] {
+        hold(player, stack).await;
+        use_down(player).await;
+        for _ in 0..5 {
+            player.settle().await;
+        }
+    }
+    for _ in 0..12 {
+        player.settle().await;
+    }
+
+    command(player, "item replace entity @s armor.chest with elytra").await;
+    hold(player, "firework_rocket 3").await;
+    player.send(&wire::client_tick_end()).await;
+    player.send(&move_position(8.5, -59., 8.5, false)).await;
+    player.settle().await;
+    for _ in 0..=usize::from(guarded) {
+        player
+            .send(&player_command(player.entity_id, START_FALL_FLYING))
+            .await;
+        player.settle().await;
+    }
+    let mark = player.mark();
+    use_down(player).await;
+    for _ in 0..3 {
+        player.settle().await;
+    }
+    assert_eq!(
+        player
+            .since::<AddEntity>(mark)
+            .iter()
+            .any(|e| e.kind == entity_type::FIREWORK_ROCKET),
+        !guarded
+    );
+    player.send(&wire::client_tick_end()).await;
+    player.send(&move_position(8.5, -60., 8.5, true)).await;
+    player.settle().await;
+    command(player, "fill 8 -60 8 8 -58 8 water").await;
+    player
+        .send(&player_command(player.entity_id, START_SPRINTING))
+        .await;
+    hold(player, "trident[enchantments={riptide:1}]").await;
+    use_down(player).await;
+    for _ in 0..13 {
+        player.settle().await;
+    }
+    let seq = player.next_sequence();
+    player
+        .send(&player_action(
+            RELEASE_USE_ITEM,
+            Pos::new(0, 0, 0),
+            wire::DOWN,
+            seq,
+        ))
+        .await;
+    player.settle().await;
 }

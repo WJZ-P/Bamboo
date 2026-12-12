@@ -23,6 +23,24 @@ impl Plugin for Guard {
             abi::PLAYER_UNLEASH_ENTITY,
             abi::ENTITY_UNLEASH,
             abi::ENTITY_POTION_EFFECT,
+            abi::ENTITY_KNOCKBACK,
+            abi::ENTITY_DROP_ITEM,
+            abi::ENTITY_TOGGLE_GLIDE,
+            abi::ENTITY_TOGGLE_SWIM,
+            abi::ENTITY_INTERACT,
+            abi::PLAYER_ITEM_FRAME_CHANGE,
+            abi::PLAYER_NAME_ENTITY,
+            abi::PLAYER_RIPTIDE,
+            abi::PLAYER_ELYTRA_BOOST,
+            abi::PLAYER_ARMOR_CHANGE,
+            abi::PLAYER_SET_SPAWN,
+            abi::PLAYER_STOP_USING_ITEM,
+            abi::POTION_SPLASH,
+            abi::LINGERING_POTION_SPLASH,
+            abi::AREA_EFFECT_CLOUD_APPLY,
+            abi::EXP_BOTTLE,
+            abi::FIREWORK_EXPLODE,
+            abi::ENTITY_PLACE,
         ] {
             reg.event(kind, abi::NORMAL, false, u64::from(kind))?;
             reg.monitor(kind, false, u64::from(kind))?;
@@ -82,6 +100,46 @@ impl Plugin for Guard {
             EventData::EntityPotionEffect(e) => {
                 e.action == abi::POTION_ADD && e.previous.id == -1 && e.proposed.duration == 160
             }
+            EventData::EntityKnockback(e) => e.strength > 0. && e.subject.entity != 0,
+            EventData::EntityDropItem(e) => e.count > 0 && e.subject.entity != 0,
+            EventData::EntityToggleGlide(e) => {
+                e.enabled == 1 && !self.0.join(format!("denied-{kind}")).exists()
+            }
+            EventData::EntityToggleSwim(e) => e.enabled == 1,
+            EventData::EntityInteract(e) => e.entity != 0,
+            EventData::PlayerItemFrameChange(e) => e.action == abi::FRAME_INSERT,
+            EventData::PlayerNameEntity(entity, name) => entity != 0 && name.contains("Maple"),
+            EventData::PlayerRiptide(e) => e.hand == 0 && e.strength == 1.5,
+            EventData::PlayerElytraBoost(e) => e.hand == 0 && e.count > 0,
+            EventData::PlayerArmorChange(e) if e.slot != 4 || e.previous != -1 || e.current < 0 => {
+                return Err(Status::INVALID);
+            }
+            EventData::PlayerStopUsingItem(e) => {
+                if e.hand != 0 || event.set_cancelled(true) != Status::INVALID {
+                    return Err(Status::INVALID);
+                }
+                fs::write(
+                    self.0.join(format!("stop-{}", e.item_id)),
+                    e.ticks.to_le_bytes(),
+                )
+                .map_err(|_| Status::INVALID)?;
+                false
+            }
+            EventData::PlayerArmorChange(_) => {
+                if event.set_cancelled(true) != Status::INVALID {
+                    return Err(Status::INVALID);
+                }
+                false
+            }
+            EventData::PlayerSetSpawn(e) => e.cause == abi::SET_SPAWN_COMMAND && e.forced == 1,
+            EventData::PotionSplash(e) => e.subject.entity != 0,
+            EventData::LingeringPotionSplash(e) => {
+                e.subject.entity != 0 && !self.0.join(format!("denied-{kind}")).exists()
+            }
+            EventData::AreaEffectCloudApply(e) => e.target != 0 && e.radius > 0.,
+            EventData::ExpBottle(e) => (3..=11).contains(&e.experience),
+            EventData::FireworkExplode(e) => e.subject.entity != 0,
+            EventData::EntityPlace(e) => e.player != 0,
             EventData::ResourcePackStatus(e) => {
                 if (e.pack.high, e.pack.low, e.action) != (7, 11, 3)
                     || event.set_cancelled(true) != Status::INVALID
@@ -99,6 +157,13 @@ impl Plugin for Guard {
     }
 
     fn on_monitor(&self, event: &Event<'_>, kind: u64) -> Result<(), Status> {
+        // 后续滑翔要再移动，药水也可能再变，按原场景分别记录。
+        // Later gliding moves again and potions may change, so keep the original samples separate.
+        match event.data {
+            EventData::PlayerMove(e) if e.to.x != 8.625 => return Ok(()),
+            EventData::EntityPotionEffect(e) if e.proposed.duration != 160 => return Ok(()),
+            _ => {}
+        }
         if event.cancelled() {
             fs::write(self.0.join(format!("denied-{kind}")), []).map_err(|_| Status::INVALID)?;
         }
