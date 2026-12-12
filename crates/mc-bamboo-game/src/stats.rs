@@ -93,10 +93,9 @@ impl StatKind {
         }
     }
 
-    /// 注册名对应的条目 ID。只在读存档时用，不在热路径上。
+    /// 注册名对应的条目 ID。
     ///
-    /// The entry id of a registered name. Used only while reading a save, never on a
-    /// hot path.
+    /// The entry id of a registered name.
     fn entry_by_name(self, name: &str) -> Option<i32> {
         match self {
             Self::Mined => mc_bamboo_data::block_by_name(name)
@@ -138,6 +137,13 @@ pub(crate) struct Stat {
 impl Stat {
     pub(crate) const fn new(kind: StatKind, id: i32) -> Self {
         Self { kind, id }
+    }
+
+    /// 按统计类型选择条目注册表。
+    /// Resolve the entry in the registry selected by the stat type.
+    pub(crate) fn by_name(kind: &str, entry: &str) -> Option<Self> {
+        let kind = StatKind::by_name(kind)?;
+        Some(Self::new(kind, kind.entry_by_name(entry)?))
     }
 
     /// `Stats.CUSTOM.get(id)`。

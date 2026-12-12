@@ -794,21 +794,8 @@ impl LevelView for CommandLevel<'_> {
             .players
             .values()
             .find(|candidate| candidate.name == player)?;
-        match stat_type {
-            "minecraft:used" => {
-                let id = mc_bamboo_data::items::ITEMS
-                    .iter()
-                    .position(|item| item.name == stat)?;
-                Some(player.item_use_stats.item_used(id as i32))
-            }
-            "minecraft:custom" => {
-                let id = mc_bamboo_data::registries::custom_stat::NAMES
-                    .iter()
-                    .position(|&name| name == stat)? as i32;
-                Some(player.item_use_stats.custom(id))
-            }
-            _ => None,
-        }
+        let stat = crate::stats::Stat::by_name(stat_type, stat)?;
+        Some(player.item_use_stats.counter.get(stat))
     }
 
     fn player_has_recipe(&self, player: &str, recipe: &str) -> Option<bool> {
@@ -938,6 +925,45 @@ mod tests {
         let origin = region.players[&id].position();
         test(region, origin, Some(Target::Player(id)), &tag)
             .unwrap_or_else(|_| panic!("unsupported predicate {predicate}"))
+    }
+
+    #[test]
+    fn player_stat_predicates_resolve_all_nine_registries() {
+        use crate::stats::{Stat, StatKind};
+        use mc_bamboo_data::{
+            items,
+            registries::{custom_stat, entity_type},
+        };
+        let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        let stone =
+            mc_bamboo_data::block_id_of_state(mc_bamboo_data::blocks::STONE).unwrap() as i32;
+        for (kind, entry, name) in [
+            (StatKind::Mined, stone, "stone"),
+            (StatKind::Crafted, items::STICK, "stick"),
+            (StatKind::Used, items::STICK, "stick"),
+            (StatKind::Broken, items::SHEARS, "shears"),
+            (StatKind::PickedUp, items::STICK, "stick"),
+            (StatKind::Dropped, items::STICK, "stick"),
+            (StatKind::Killed, entity_type::COW, "cow"),
+            (StatKind::KilledBy, entity_type::COW, "cow"),
+            (StatKind::Custom, custom_stat::JUMP, "jump"),
+        ] {
+            let predicate = |value| {
+                format!(
+                    r#"{{type:"entity_properties",entity:"this",predicate:{{"type_specific/player":{{stats:[{{type:"{}",stat:"{name}",value:{value}}}]}}}}}}"#,
+                    kind.name()
+                )
+            };
+            assert!(passes(&mut region, id, &predicate(0)), "{kind:?}");
+            region
+                .players
+                .get_mut(&id)
+                .unwrap()
+                .item_use_stats
+                .award(Stat::new(kind, entry), 3);
+            assert!(passes(&mut region, id, &predicate(3)), "{kind:?}");
+            assert!(!passes(&mut region, id, &predicate(0)), "{kind:?}");
+        }
     }
 
     #[test]

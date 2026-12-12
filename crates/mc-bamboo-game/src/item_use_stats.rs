@@ -101,6 +101,7 @@ impl ItemUseStats {
     /// 读累计值，不清除待同步的标记。
     ///
     /// Read cumulative values without clearing flags for client updates.
+    #[cfg(any(test, feature = "oracle-samples"))]
     pub(crate) fn item_used(&self, item: i32) -> i32 {
         self.counter.get(Stat::new(StatKind::Used, item))
     }
