@@ -10440,23 +10440,39 @@ public final class MobOracle {
         for (String biome : List.of("nether_wastes", "crimson_forest", "warped_forest",
                 "soul_sand_valley", "basalt_deltas")) {
             writeDimensionSpawns(out, official, biome, biome, Level.NETHER, new ChunkPos(0, 0),
-                    Blocks.NETHERRACK, "", false, MobCategory.MONSTER);
+                    Blocks.NETHERRACK, null, false, MobCategory.MONSTER);
         }
         for (String biome : List.of("warped_forest", "soul_sand_valley")) {
             writeDimensionSpawns(out, official, biome + "_charged", biome, Level.NETHER, new ChunkPos(0, 0),
-                    Blocks.NETHERRACK, "", true, MobCategory.MONSTER);
+                    Blocks.NETHERRACK, null, true, MobCategory.MONSTER);
         }
         writeDimensionSpawns(out, official, "strider_lava", "soul_sand_valley", Level.NETHER,
-                new ChunkPos(0, 0), Blocks.LAVA, "", false, MobCategory.CREATURE);
+                new ChunkPos(0, 0), Blocks.LAVA, null, false, MobCategory.CREATURE);
         for (String box : List.of("piece", "brick_gap", "plain_gap", "outside")) {
             Block floor = box.equals("brick_gap") || box.equals("outside") ? Blocks.NETHER_BRICKS : Blocks.NETHERRACK;
             writeDimensionSpawns(out, official, "fortress_" + box, "nether_wastes", Level.NETHER,
-                    new ChunkPos(0, 0), floor, box, false, MobCategory.MONSTER);
+                    new ChunkPos(0, 0), floor, new SpawnStructure(BuiltinStructures.FORTRESS, box), false, MobCategory.MONSTER);
+        }
+        writeDimensionSpawns(out, official, "bastion", "crimson_forest", Level.NETHER,
+                new ChunkPos(0, 0), Blocks.NETHERRACK,
+                new SpawnStructure(BuiltinStructures.BASTION_REMNANT, "piece"), false, MobCategory.MONSTER);
+        // 两件之间的空隙仍在总盒内。蘑菇岛没有怪物，能看到覆盖表未命中时的回退。
+        // The gap lies inside the union. Mushroom fields have no monsters on fallback.
+        for (String shape : List.of("piece", "gap")) {
+            writeDimensionSpawns(out, official, "outpost_" + shape, "mushroom_fields", Level.OVERWORLD,
+                    new ChunkPos(0, 0), Blocks.STONE,
+                    new SpawnStructure(BuiltinStructures.PILLAGER_OUTPOST, shape), false, MobCategory.MONSTER);
+            writeDimensionSpawns(out, official, "hut_" + shape, "mushroom_fields", Level.OVERWORLD,
+                    new ChunkPos(0, 0), Blocks.STONE,
+                    new SpawnStructure(BuiltinStructures.SWAMP_HUT, shape), false, MobCategory.MONSTER);
+            writeDimensionSpawns(out, official, "monument_" + shape, "deep_ocean", Level.OVERWORLD,
+                    new ChunkPos(0, 0), Blocks.STONE,
+                    new SpawnStructure(BuiltinStructures.OCEAN_MONUMENT, shape), false, MobCategory.MONSTER);
         }
         writeDimensionSpawns(out, official, "end_main", "the_end", Level.END, new ChunkPos(0, 0),
-                Blocks.END_STONE, "", false, MobCategory.MONSTER);
+                Blocks.END_STONE, null, false, MobCategory.MONSTER);
         writeDimensionSpawns(out, official, "end_outer", "end_highlands", Level.END, new ChunkPos(81, -13),
-                Blocks.END_STONE, "", false, MobCategory.MONSTER);
+                Blocks.END_STONE, null, false, MobCategory.MONSTER);
         writePortalSpawns(out, official);
     }
 
@@ -10481,38 +10497,53 @@ public final class MobOracle {
         return level;
     }
 
+    private record SpawnStructure(ResourceKey<Structure> key, String shape) {}
+
     private static void writeDimensionSpawns(Writer out, Official official, String name, String biome,
-            ResourceKey<Level> dim, ChunkPos here, Block floor, String shape, boolean charged,
+            ResourceKey<Level> dim, ChunkPos here, Block floor, SpawnStructure fixture, boolean charged,
             MobCategory category) throws Exception {
         FakeLevel level = dimensionSpawnLevel(official, dim, biome);
         int x0 = here.getMinBlockX();
         int z0 = here.getMinBlockZ();
         boolean nether = dim == Level.NETHER;
-        int[] floors = nether ? new int[] {32, 48, 64, 80, 96, 112} : new int[] {63};
+        boolean overworld = dim == Level.OVERWORLD;
+        boolean underwater = fixture != null && fixture.key() == BuiltinStructures.OCEAN_MONUMENT;
+        int[] floors = nether ? new int[] {32, 48, 64, 80, 96, 112}
+                : underwater ? new int[] {-63}
+                : overworld ? new int[] {-63, -59, -55, -51, -47} : new int[] {63};
+        int roof = nether ? 127 : -43;
+        if (overworld) level.injectedCanSeeSky = false;
         int bottom = floors[0] + 1;
         for (int x = x0 - 32; x < x0 + 48; x++) {
             for (int z = z0 - 32; z < z0 + 48; z++) {
                 for (int y : floors) level.blocks.put(BlockPos.asLong(x, y, z), floor.defaultBlockState());
-                if (nether) level.blocks.put(BlockPos.asLong(x, 127, z), Blocks.BEDROCK.defaultBlockState());
+                if (underwater) {
+                    for (int y = bottom; y < roof; y++) {
+                        level.blocks.put(BlockPos.asLong(x, y, z), Blocks.WATER.defaultBlockState());
+                    }
+                }
+                if (nether || overworld) level.blocks.put(BlockPos.asLong(x, roof, z), Blocks.BEDROCK.defaultBlockState());
             }
         }
         var references = new JsonArray();
         LevelChunk chunk = level.chunkSource.getChunkNow(here.x(), here.z());
         Heightmap.primeHeightmaps(chunk, java.util.Set.of(Heightmap.Types.WORLD_SURFACE));
-        if (!shape.isEmpty()) {
-            var fortress = official.registries.lookupOrThrow(Registries.STRUCTURE)
-                    .getOrThrow(BuiltinStructures.FORTRESS).value();
-            List<StructurePiece> pieces = switch (shape) {
-                case "piece" -> List.of(stubPiece(-32, 10, -32, 47, 120, 47));
+        if (fixture != null) {
+            var structure = official.registries.lookupOrThrow(Registries.STRUCTURE)
+                    .getOrThrow(fixture.key()).value();
+            List<StructurePiece> pieces = switch (fixture.shape()) {
+                case "piece" -> List.of(stubPiece(-32, overworld ? -64 : 10, -32, 47, 120, 47));
+                case "gap" -> List.of(stubPiece(-32, -64, -32, -31, 0, 47),
+                        stubPiece(46, -64, -32, 47, 0, 47));
                 case "outside" -> List.of(stubPiece(-32, 130, -32, 47, 140, 47));
                 default -> List.of(stubPiece(-32, 10, -32, -20, 120, 47),
                         stubPiece(28, 10, -32, 47, 120, 47));
             };
-            var start = new StructureStart(fortress, here, 0, new PiecesContainer(pieces));
-            chunk.setStartForStructure(fortress, start);
+            var start = new StructureStart(structure, here, 0, new PiecesContainer(pieces));
+            chunk.setStartForStructure(structure, start);
             for (int cx = here.x() - 2; cx <= here.x() + 2; cx++) {
                 for (int cz = here.z() - 2; cz <= here.z() + 2; cz++) {
-                    level.chunkSource.getChunkNow(cx, cz).addReferenceForStructure(fortress, ChunkPos.pack(here.x(), here.z()));
+                    level.chunkSource.getChunkNow(cx, cz).addReferenceForStructure(structure, ChunkPos.pack(here.x(), here.z()));
                 }
             }
             for (var piece : pieces) {
@@ -10522,7 +10553,7 @@ public final class MobOracle {
         }
         var map = dimensionSpawnPlayer(official, level, x0 - 32.0, bottom, z0 + 8.5);
         level.naturalRespawn = LevelData.RespawnData.of(Level.OVERWORLD,
-                new BlockPos(x0 + 8, bottom, z0 + 8), 0.0F, 0.0F);
+                new BlockPos(x0 + (overworld ? 256 : 8), bottom, z0 + 8), 0.0F, 0.0F);
         level.spawnDifficulty = new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
         if (charged) {
             Mob enderman = EntityTypes.ENDERMAN.create(level, EntitySpawnReason.NATURAL);
@@ -10550,8 +10581,10 @@ public final class MobOracle {
         row.add("chunk", spawnInts(here.x(), here.z()));
         row.addProperty("floor", Block.getId(floor.defaultBlockState()));
         row.add("floors", spawnInts(floors));
-        if (nether) row.addProperty("roof", 127);
-        row.add("fortressPieces", references);
+        if (nether || overworld) row.addProperty("roof", roof);
+        if (fixture != null) row.addProperty("structure", fixture.key().identifier().toString());
+        row.addProperty("underwater", underwater);
+        row.add("pieces", references);
         row.addProperty("charged", charged);
         row.addProperty("category", category.getName());
         row.addProperty("seed", seed);
@@ -10599,6 +10632,15 @@ public final class MobOracle {
             position.add(e.getZ());
             entity.add(position);
             entity.add(e.getPortalCooldown());
+            if (e instanceof net.minecraft.world.entity.monster.illager.Pillager pillager) {
+                var patrol = new JsonArray();
+                patrol.add(pillager.isPatrolLeader());
+                patrol.add(pillager.isCaptain());
+                patrol.add(BuiltInRegistries.ITEM.getId(pillager.getMainHandItem().getItem()));
+                entity.add(patrol);
+            } else {
+                entity.add(com.google.gson.JsonNull.INSTANCE);
+            }
             spawned.add(entity);
         }
         row.add("spawned", spawned);
