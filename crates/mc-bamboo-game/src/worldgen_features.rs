@@ -418,6 +418,27 @@ fn copy_feature_blocks(view: &[Arc<GeneratedChunk>; 9]) -> [ChunkBlocks; 9] {
     blocks
 }
 
+// 地物只读取群系并集和按高度夹取的格子。顶段每个水平位置的四层全等于下段
+// 顶层时，复用下段顶层既保留首次出现顺序，也保留所有高度的查询结果。
+// Decoration only collects distinct biomes and clamps quart reads. A top section
+// repeating the layer below adds no new biome and can reuse that layer for all reads.
+fn feature_biomes(mut sections: &[Vec<u32>]) -> Vec<Vec<u32>> {
+    while let [.., below, top] = sections {
+        if below.len() != 64
+            || top.len() != 64
+            || !(0..4).all(|x| {
+                let start = x * 16;
+                let row = &below[start + 12..start + 16];
+                (0..4).all(|y| top[start + 4 * y..start + 4 * y + 4] == *row)
+            })
+        {
+            break;
+        }
+        sections = &sections[..sections.len() - 1];
+    }
+    sections.to_vec()
+}
+
 /// [`run_features`] 加一个地物白名单；游戏里恒为 `None`，只有对拍工具会传。
 ///
 /// [`run_features`] with a feature allow list; the game always passes `None`,
@@ -450,7 +471,7 @@ fn run_features_filtered(
     let level = config.level_height();
     let clone_scope = mc_bamboo_core::scope_profile::scope("features.clone_view");
     let blocks = copy_feature_blocks(&view);
-    let biomes: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| chunk.biomes.clone());
+    let biomes: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| feature_biomes(&chunk.biomes));
     let post_processing: [Vec<(i32, i32, i32)>; 9] =
         view.each_ref().map(|chunk| chunk.post_processing.clone());
     drop(clone_scope);
@@ -1832,6 +1853,37 @@ mod tests {
         // 两次调用拿到同一个进程级实例。
         // Two calls return the same process-wide instance.
         assert!(std::ptr::eq(cached, processor_lists().unwrap()));
+    }
+
+    #[test]
+    fn repeated_top_biomes_keep_all_quart_reads_and_first_occurrences() {
+        use mc_bamboo_worldgen::feature::world::noise_biome_in;
+        let mut sections = vec![(0..64).map(|i| i / 16 * 4 + i % 4).collect::<Vec<u32>>(); 24];
+        sections[0][1] = 101;
+        sections[4][63] = 102;
+        let full = std::array::from_fn(|_| sections.clone());
+        let compact = full.each_ref().map(|v| feature_biomes(v));
+        assert_eq!(compact[CENTER].len(), 6);
+        let distinct = |sections: &[Vec<u32>]| {
+            let mut ids = Vec::new();
+            for &id in sections.iter().flatten() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+        assert_eq!(distinct(&full[CENTER]), distinct(&compact[CENTER]));
+        for x in -4..8 {
+            for y in -20..88 {
+                for z in -4..8 {
+                    assert_eq!(
+                        noise_biome_in(&full, 0, 0, -64, x, y, z),
+                        noise_biome_in(&compact, 0, 0, -64, x, y, z)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
