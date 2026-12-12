@@ -327,3 +327,104 @@ fn status_path_allocations() {
         "rounds={N} grants={grants} timers={timers} potions={potions} signs={signs} mob={mob} ties={ties} breaks={breaks}"
     );
 }
+
+#[test]
+fn action_path_allocations() {
+    use mc_bamboo_blocks::entity::area_effect_cloud::{self, AreaEffectCloud};
+    use mc_bamboo_data::registries::potion;
+    use mc_bamboo_protocol::packet::play::HumanoidArm;
+    let mut h = Harness::new_with_island_threads(2, false, 0);
+    let id = h.join_and_settle("Willow").id;
+    let island = h.world.islands.island_of_player(id).unwrap();
+    let r = h.region();
+    let settings: Vec<_> = (0..N)
+        .map(|i| {
+            let mut next = r.players[&id].client.clone();
+            next.main_hand = if i % 2 == 0 {
+                HumanoidArm::Right
+            } else {
+                HumanoidArm::Left
+            };
+            next
+        })
+        .collect();
+    let (_, hand) = allocations(|| {
+        for next in settings {
+            h.world.on_client_information(island, id, next);
+        }
+    });
+    let r = h.region();
+    let (_, armor) = allocations(|| {
+        for i in 0..N {
+            let p = r.players.get_mut(&id).unwrap();
+            p.inventory.slots[6] = if i % 2 == 0 {
+                ItemStack::empty()
+            } else {
+                ItemStack::new(items::ELYTRA, 1)
+            };
+            entity_sync::send_equipment_changes(r);
+            entity_sync::send_equipment_changes(r);
+        }
+    });
+    let (_, posture) = allocations(|| {
+        for _ in 0..N {
+            let p = r.players.get_mut(&id).unwrap();
+            p.on_ground = false;
+            p.motion.swimming = true;
+            p.sync.set_fall_flying(false);
+            crate::player_move::finish_tick(r);
+            assert!(!r.players[&id].motion.swimming);
+            assert!(crate::player_glide::try_start(r, id));
+        }
+    });
+    let push = Vec3::new(0.5, 0.25, -1.);
+    let (_, velocity) = allocations(|| {
+        for _ in 0..N {
+            r.players.get_mut(&id).unwrap().motion.delta = Vec3::default();
+            assert_eq!(
+                crate::player_hurt::push_player(&mut r.hurt_parts(), id, push),
+                Some(push)
+            );
+        }
+    });
+    let pos = BlockPos::new(4, -60, 4);
+    let center = Vec3::new(4.5, -60., 4.5);
+    let mut cow = Entity::cow(center);
+    cow.kind.mob_mut().unwrap().no_ai = true;
+    r.entities.set_entity_seeds(4321);
+    let cow = r.entities.spawn(cow);
+    let (mut level, ticks) = r.block_level();
+    let mut world = World::new(&mut level, ticks);
+    world.set_block(pos.below(), BlockState(blocks::STONE), UPDATE_ALL);
+    world.set_block(pos, BlockState(blocks::STONE_PRESSURE_PLATE), UPDATE_ALL);
+    let cloud = world.spawn_entity(area_effect_cloud::entity(
+        center,
+        AreaEffectCloud {
+            potion: Some(potion::SWIFTNESS),
+            duration: 1000,
+            wait_time: 0,
+            reapplication_delay: 5,
+            ..Default::default()
+        },
+    ));
+    let (_, contacts) = allocations(|| {
+        for _ in 0..N {
+            world.set_block(pos, BlockState(blocks::STONE_PRESSURE_PLATE), UPDATE_ALL);
+            world.tick_entities();
+            assert_ne!(world.block_state(pos).0, blocks::STONE_PRESSURE_PLATE);
+        }
+    });
+    let EntityKind::AreaEffectCloud(data) = &world.entity(cloud).unwrap().kind else {
+        panic!()
+    };
+    assert!(data.victims.iter().any(|(uid, _)| *uid == cow));
+    let (_, knockback) = allocations(|| {
+        for _ in 0..N {
+            assert!(world.knockback_mob(cow, 0.6, 1., 0.));
+        }
+    });
+    assert!(world.entity(cow).unwrap().delta.x < -1.);
+    println!(
+        "rounds={N} hand={hand} armor={armor} posture={posture} velocity={velocity} contacts={contacts} knockback={knockback}"
+    );
+}
