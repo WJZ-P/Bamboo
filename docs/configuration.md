@@ -65,6 +65,27 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 
 GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getTime()` 记录签发时间，却用基于 `System.nanoTime()` 的 `Util.getMillis()` 清扫，两个时间基准不同，令牌在常规运行中不会过期。Bamboo 两端都用单调时钟，让旧令牌和对应来源记录能及时释放。
 
+### 管理服务器
+
+管理接口在独立端口的 `/` 上提供 JSON-RPC，使用 WebSocket 文本帧。关闭时不监听端口，也不启动管理任务。
+
+| 键 | 缺省值 | 作用 |
+|---|---|---|
+| `management-server-enabled` | `false` | 启用管理接口 |
+| `management-server-host` | `localhost` | 监听主机 |
+| `management-server-port` | `0` | 监听端口，0 由系统分配，实际地址见启动日志 |
+| `management-server-secret` | 随机生成 | 40 位 ASCII 字母和数字组成的密钥。缺键时生成，已有空值或非法值需在启用前更换 |
+| `management-server-allowed-origins` | 空 | 允许浏览器通过子协议认证的来源，按逗号分隔并精确匹配，不要在逗号后加空格 |
+| `management-server-tls-enabled` | `true` | 启用 TLS。证书加载失败会中止启动 |
+| `management-server-tls-keystore` | 空 | 含私钥和证书的 PKCS#12 文件路径，相对路径从服务器目录解析 |
+| `management-server-tls-keystore-password` | 空 | 密钥库口令，环境变量 `MINECRAFT_MANAGEMENT_TLS_KEYSTORE_PASSWORD` 优先 |
+| `status-heartbeat-interval` | `0` | 状态心跳间隔，单位为秒，非正值关闭 |
+
+客户端在握手中发送 `Authorization: Bearer <密钥>`。浏览器可改用
+`Sec-WebSocket-Protocol: minecraft-v1, <密钥>`，同时发送允许的 `Origin`。
+连接后发送 `{"jsonrpc":"2.0","id":1,"method":"rpc.discover"}` 可查询方法和通知。
+密钥能管理整个服务器，请限制配置文件的读取权限。明文连接会暴露密钥，只适合受信的本地链路。
+
 ### 玩法相关的键
 
 解析在 `mc-bamboo-game/src/server_properties.rs`，照官方 `DedicatedServerProperties`；
@@ -140,10 +161,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 54 个（代码里的
-`IMPLEMENTED`），还没实现的共 **15 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 63 个（代码里的
+`IMPLEMENTED`），还没实现的共 **6 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 15 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 6 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -157,11 +178,9 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
     这个键读进来原样保留，不起作用；断电时最近一轮自动保存之后的区块可能没落盘。
 - **对应的功能 Bamboo 还没有**：
   `text-filtering-config` / `text-filtering-version`（没有文本过滤）、
-  `management-server-*` 八个键和 `status-heartbeat-interval`
-  （管理服务器）、`enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
+  `enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
 
-`management-server-secret` 官方是启动时随机生成的，Bamboo 不实现管理服务器，
-生成的文件里这一项是空的。键和值的转义照 Java `Properties.store`（`=`、`:`、
+键和值的转义照 Java `Properties.store`（`=`、`:`、
 `#`、`!`、反斜杠、开头的空格），读回来时按 `Properties.load` 还原，反复写回不会
 把反斜杠越堆越多。
 

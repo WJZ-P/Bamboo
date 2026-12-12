@@ -44,7 +44,7 @@ const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
 /// 官方 26.3 `DedicatedServerProperties` 构造函数里的全部键和默认值，按官方第一次
 /// 启动时 `Properties.store` 的顺序排列。管理服务器的密钥是启动时随机生成的，
-/// 这里留空（Bamboo 不实现管理服务器，空值写回时等价于官方的空密钥）。
+/// 由配置构造函数生成，表中留空。
 const OFFICIAL_DEFAULTS: &[(&str, &str)] = &[
     ("accepts-transfers", r#"false"#),
     ("allow-flight", r#"false"#),
@@ -165,6 +165,15 @@ const IMPLEMENTED: &[&str] = &[
     "enable-rcon",
     "query.port",
     "enable-query",
+    "management-server-enabled",
+    "management-server-host",
+    "management-server-port",
+    "management-server-secret",
+    "management-server-allowed-origins",
+    "management-server-tls-enabled",
+    "management-server-tls-keystore",
+    "management-server-tls-keystore-password",
+    "status-heartbeat-interval",
     "function-permission-level",
     "entity-broadcast-range-percentage",
     "simulation-distance",
@@ -211,6 +220,15 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enable-rcon",
     "query.port",
     "enable-query",
+    "management-server-enabled",
+    "management-server-host",
+    "management-server-port",
+    "management-server-secret",
+    "management-server-allowed-origins",
+    "management-server-tls-enabled",
+    "management-server-tls-keystore",
+    "management-server-tls-keystore-password",
+    "status-heartbeat-interval",
     "function-permission-level",
     "entity-broadcast-range-percentage",
     "simulation-distance",
@@ -1303,6 +1321,10 @@ pub struct OfficialConfig {
     ///
     /// Enable the query listener.
     pub enable_query: bool,
+    /// 是否开放管理接口。 / Enable management.
+    pub management_enabled: bool,
+    /// 管理接口设置。 / Management settings.
+    pub management: crate::ManagementConfig,
     /// 连接日志是否显示对端地址。
     ///
     /// Whether connection logs show the peer address.
@@ -1439,6 +1461,8 @@ impl Default for OfficialConfig {
             enable_rcon: false,
             query_port: 25565,
             enable_query: false,
+            management_enabled: false,
+            management: crate::ManagementConfig::default(),
             log_ips: parse_bool(get("log-ips")),
             accepts_transfers: parse_bool(get("accepts-transfers")),
             chat_spam_threshold_seconds: get("chat-spam-threshold-seconds").parse().unwrap_or(10),
@@ -1515,6 +1539,17 @@ impl OfficialConfig {
                 "rcon.password" => self.rcon_password.clone(),
                 "rcon.port" => self.rcon_port.to_string(),
                 "enable-rcon" => self.enable_rcon.to_string(),
+                "management-server-enabled" => self.management_enabled.to_string(),
+                "management-server-host" => self.management.host.clone(),
+                "management-server-port" => self.management.port.to_string(),
+                "management-server-secret" => self.management.secret.clone(),
+                "management-server-allowed-origins" => self.management.allowed_origins.clone(),
+                "management-server-tls-enabled" => self.management.tls_enabled.to_string(),
+                "management-server-tls-keystore" => self.management.keystore.clone(),
+                "management-server-tls-keystore-password" => {
+                    self.management.keystore_password.clone()
+                }
+                "status-heartbeat-interval" => self.management.heartbeat.to_string(),
                 "query.port" => self.query_port.to_string(),
                 "enable-query" => self.enable_query.to_string(),
                 "function-permission-level" => self.function_permission_level.to_string(),
@@ -1624,6 +1659,24 @@ impl OfficialConfig {
                 "rcon.password" => config.rcon_password = value,
                 "rcon.port" => config.rcon_port = parse_i32(&value, "rcon.port", file, 25575),
                 "enable-rcon" => config.enable_rcon = parse_bool(&value),
+                "management-server-enabled" => config.management_enabled = parse_bool(&value),
+                "management-server-host" => config.management.host = value,
+                "management-server-port" => {
+                    config.management.port = parse_i32(&value, "management-server-port", file, 0)
+                }
+                "management-server-secret" => config.management.secret = value,
+                "management-server-allowed-origins" => config.management.allowed_origins = value,
+                "management-server-tls-enabled" => {
+                    config.management.tls_enabled = parse_bool(&value)
+                }
+                "management-server-tls-keystore" => config.management.keystore = value,
+                "management-server-tls-keystore-password" => {
+                    config.management.keystore_password = value
+                }
+                "status-heartbeat-interval" => {
+                    config.management.heartbeat =
+                        parse_i32(&value, "status-heartbeat-interval", file, 0)
+                }
                 "query.port" => config.query_port = parse_i32(&value, "query.port", file, 25565),
                 "enable-query" => config.enable_query = parse_bool(&value),
                 "function-permission-level" => {
@@ -1754,6 +1807,9 @@ impl OfficialConfig {
         config.query_host.clone_from(&self.server_ip);
         config.level_name.clone_from(&self.level_name);
         config.enable_query = self.enable_query;
+        config.management = self
+            .management_enabled
+            .then(|| Box::new(self.management.clone()));
         config.log_ips = self.log_ips;
         config.accepts_transfers = self.accepts_transfers;
         config.properties_directory = Some(directory.to_path_buf());
@@ -2209,7 +2265,12 @@ impl ConfigFiles {
         for (key, value) in self.official.entries() {
             let late = LATE_OFFICIAL_KEYS.contains(&key.as_str());
             if late && !default_entries.contains(&(key.clone(), value.clone())) {
-                let shown = if key == "rcon.password" {
+                let shown = if matches!(
+                    key.as_str(),
+                    "rcon.password"
+                        | "management-server-secret"
+                        | "management-server-tls-keystore-password"
+                ) {
                     "已设置"
                 } else {
                     &value
@@ -2602,7 +2663,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 15);
+        assert_eq!(defaults.official.passthrough.len(), 6);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2653,10 +2714,21 @@ mod tests {
     fn first_start_writes_both_files_with_all_defaults() {
         let dir = Temp::new();
         let files = load_or_create(dir.path(), true).unwrap();
-        assert_eq!(files, ConfigFiles::default());
+        let mut defaults = ConfigFiles::default();
+        let secret = &files.official.management.secret;
+        assert_eq!(secret.len(), 40);
+        assert!(secret.bytes().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(secret, &defaults.official.management.secret);
+        defaults.official.management.secret.clone_from(secret);
+        assert_eq!(files, defaults);
         let properties = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
         assert!(properties.starts_with("#Minecraft server properties\n"));
         for (key, value) in OFFICIAL_DEFAULTS {
+            let value = if *key == "management-server-secret" {
+                secret.as_str()
+            } else {
+                *value
+            };
             assert!(
                 properties.contains(&format!("{}={}\n", escape_key(key), escape_value(value))),
                 "missing {key} in {properties}"
@@ -2851,7 +2923,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 15);
+        assert_eq!(loaded.unsupported_keys().len(), 6);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -3187,6 +3259,30 @@ mod tests {
         // 别的键不受影响。
         // Other keys are untouched.
         assert!(text.contains("motd=A Minecraft Server\n"));
+    }
+
+    #[test]
+    fn management_properties_round_trip_without_logging_credentials() {
+        let dir = Temp::new();
+        let file = dir.path().join(PROPERTIES_FILE);
+        let initial = load_or_create(dir.path(), true).unwrap();
+        assert!(initial.to_server_config(dir.path()).management.is_none());
+        assert_eq!(read(dir.path()).unwrap(), initial);
+        let key = "a7".repeat(20);
+        fs::write(&file,format!("management-server-enabled=true\nmanagement-server-host=127.0.0.1\nmanagement-server-port=39251\nmanagement-server-secret={key}\nmanagement-server-allowed-origins=https://example.org\nmanagement-server-tls-enabled=false\nmanagement-server-tls-keystore=local.p12\nmanagement-server-tls-keystore-password=privatepass\nstatus-heartbeat-interval=7\n")).unwrap();
+        let files = load_or_create(dir.path(), true).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), files);
+        let management = files.to_server_config(dir.path()).management.unwrap();
+        assert_eq!(management.host, "127.0.0.1");
+        assert_eq!(management.port, 39251);
+        assert_eq!(management.secret, key);
+        assert_eq!(management.allowed_origins, "https://example.org");
+        assert!(!management.tls_enabled);
+        assert_eq!(management.keystore, "local.p12");
+        assert_eq!(management.keystore_password, "privatepass");
+        assert_eq!(management.heartbeat, 7);
+        let report = format!("{management:?} {:?}", files.non_defaults());
+        assert!(!report.contains(&key) && !report.contains("privatepass"));
     }
 
     #[test]

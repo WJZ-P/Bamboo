@@ -290,6 +290,8 @@ pub struct ServerConfig {
     ///
     /// Enable the query listener.
     pub enable_query: bool,
+    /// 管理接口，缺省关闭。 / Optional management endpoint.
+    pub management: Option<Box<crate::ManagementConfig>>,
     /// 连接日志是否显示对端地址。
     ///
     /// Whether connection logs show the peer address.
@@ -388,6 +390,7 @@ impl Default for ServerConfig {
             query_host: String::new(),
             level_name: "world".into(),
             enable_query: false,
+            management: None,
             log_ips: true,
             accepts_transfers: false,
             properties_directory: None,

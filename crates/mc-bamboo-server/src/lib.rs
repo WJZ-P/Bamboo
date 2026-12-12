@@ -16,6 +16,7 @@ mod lists;
 #[cfg(feature = "oracle-samples")]
 pub mod lists_oracle;
 pub mod logging;
+mod management;
 mod ops;
 mod players;
 mod query;
@@ -28,6 +29,7 @@ pub use config::{
     ResourcePackInfo, ServerConfig,
 };
 pub use event::{PlayerInfo, ServerEvent};
+pub use management::ManagementConfig;
 pub use mc_bamboo_plugin::{PluginInfo, PluginSource, PluginState, SkipReason};
 pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};
 pub use server::{Server, ServerHandle};
