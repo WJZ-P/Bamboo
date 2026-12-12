@@ -1514,13 +1514,11 @@ pub(crate) fn use_empty_map(
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = BlockWorld::new(&mut level, ticks);
-        world.play_sound(
+        world.play_entity_sound(
+            id.0,
             pos,
             sounds::sound_event("minecraft:ui.cartography_table.take_result"),
             sounds::PLAYERS,
-            1.0,
-            1.0,
-            false,
         );
         world.drain_effects()
     };
@@ -2692,9 +2690,20 @@ mod tests {
         while let Some(bounds) = find_frame(rest, MAX_FRAME_LEN).unwrap() {
             let end = bounds.header_len + bounds.payload_len;
             let mut r = Reader::new(&rest[bounds.header_len..end]);
-            if r.varint().unwrap() == clientbound::SOUND {
+            let kind = r.varint().unwrap();
+            if kind == clientbound::SOUND_ENTITY {
+                assert_eq!(
+                    r.varint().unwrap(),
+                    1 + i32::from(sounds::sound_event(
+                        "minecraft:ui.cartography_table.take_result"
+                    ))
+                );
+                assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
+                assert_eq!(r.varint().unwrap(), p_id.0);
+                assert!(!saw_sound);
                 saw_sound = true;
             }
+            assert_ne!(kind, clientbound::SOUND);
             rest = &rest[end..];
         }
         assert!(saw_sound, "should play cartography take_result sound");

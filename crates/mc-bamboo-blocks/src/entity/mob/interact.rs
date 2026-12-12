@@ -878,14 +878,14 @@ fn play_eating_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn 
         // 不看 `isSilent`、不取音高。
         // `Frog.playEatingSound`: `level.playSound(null, this, FROG_EAT, NEUTRAL, 2.0F,
         // 1.0F)`, ignoring `isSilent` and drawing no pitch.
-        MobType::Frog => mob.events.push(MobEvent::Sound {
-            sound: "minecraft:entity.frog.eat",
-            volume: 2.0,
-            pitch: 1.0,
-            position: me.position,
-            hostile: false,
-            seed: None,
-        }),
+        MobType::Frog => mob.play_entity_sound(
+            me.position,
+            "minecraft:entity.frog.eat",
+            mc_bamboo_data::sounds::NEUTRAL,
+            2.0,
+            1.0,
+            None,
+        ),
         // `Sniffer.playEatingSound`：`level.playSound(null, this, SNIFFER_EAT, NEUTRAL,
         // 1.0F, randomBetween(level.random, 0.8, 1.2))`。
         MobType::Sniffer => sniffer_eat_sound(me, mob, level_next_float),
@@ -916,35 +916,33 @@ fn play_eating_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn 
 /// `Sniffer.playEatingSound`: pitch `0.8 + level.random.nextFloat() * 0.4`.
 fn sniffer_eat_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn FnMut() -> f32) {
     let pitch = 0.8 + level_next_float() * 0.4;
-    mob.events.push(MobEvent::Sound {
-        sound: "minecraft:entity.sniffer.eat",
-        volume: 1.0,
+    mob.play_entity_sound(
+        me.position,
+        "minecraft:entity.sniffer.eat",
+        mc_bamboo_data::sounds::NEUTRAL,
+        1.0,
         pitch,
-        position: me.position,
-        hostile: false,
-        seed: None,
-    });
+        None,
+    );
 }
 
 pub(super) fn shear_sound(
     world: &mut World,
     mob: &mut Mob,
-    position: Vec3,
+    me: &Entity,
     sound: &'static str,
     dispenser: bool,
 ) {
+    use mc_bamboo_data::sounds;
     if dispenser {
-        use mc_bamboo_data::sounds;
-        world.play_sound(
-            position,
+        world.play_entity_sound(
+            me.id,
+            me.position,
             sounds::sound_event(sound),
             sounds::BLOCKS,
-            1.0,
-            1.0,
-            false,
         );
     } else {
-        mob.events.push(MobEvent::PlayerSound { sound, position });
+        mob.play_entity_sound(me.position, sound, sounds::PLAYERS, 1.0, 1.0, None);
     }
 }
 
@@ -1000,6 +998,147 @@ pub fn age_up(me: &mut Entity, mob: &mut Mob, seconds: i32, force: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_sound(
+        mob: &mut Mob,
+        name: &str,
+        category: mc_bamboo_data::SoundSource,
+        loudness: f32,
+        exclude: Option<i32>,
+    ) {
+        let sounds: Vec<_> = mob
+            .events
+            .drain(..)
+            .filter_map(|event| match event {
+                MobEvent::EntitySound {
+                    sound,
+                    source,
+                    volume,
+                    except,
+                    ..
+                } => Some((sound, source, volume, except)),
+                MobEvent::Sound { sound, .. } | MobEvent::PlayerSound { sound, .. } => {
+                    panic!("unexpected positional sound {sound}")
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sounds, [(name, category, loudness, exclude)]);
+    }
+
+    #[test]
+    fn attached_interaction_sounds_exclude_only_dye_and_allay_initiators() {
+        use crate::entity::mob::copper_golem::{IGNORE_WEATHERING_TICK, WeatherState};
+        use mc_bamboo_data::sounds::{NEUTRAL, PLAYERS};
+        use mc_bamboo_protocol::packet::play::EquipmentSlot;
+        let mut allay = Entity::by_mob_type(MobType::Allay, Vec3::default());
+        allay
+            .with_mob(|me, mob| {
+                mob.silent = true;
+                mob.allay.dancing = true;
+                mob.allay.can_duplicate = true;
+                for (item, sound) in [
+                    (
+                        items::AMETHYST_SHARD,
+                        "minecraft:block.amethyst_block.chime",
+                    ),
+                    (items::STONE, "minecraft:entity.allay.item_given"),
+                    (items::AIR, "minecraft:entity.allay.item_taken"),
+                ] {
+                    super::super::allay::interact(me, mob, &request(item)).unwrap();
+                    check_sound(mob, sound, NEUTRAL, 2.0, Some(1));
+                }
+            })
+            .unwrap();
+        let mut sheep = Entity::by_mob_type(MobType::Sheep, Vec3::default());
+        sheep
+            .with_mob(|me, mob| {
+                sheep::interact_dye(me, mob, &request(items::RED_DYE));
+                check_sound(mob, "minecraft:item.dye.use", PLAYERS, 1.0, Some(1));
+            })
+            .unwrap();
+        let mut golem = Entity::by_mob_type(MobType::CopperGolem, Vec3::default());
+        golem
+            .with_mob(|me, mob| {
+                mob.silent = true;
+                mob.equipment
+                    .set(EquipmentSlot::Saddle, ItemStack::new(items::POPPY, 1));
+                interact(me, mob, &request(items::SHEARS), 0, false, &mut || 0.0);
+                check_sound(
+                    mob,
+                    "minecraft:entity.copper_golem.shear",
+                    PLAYERS,
+                    1.0,
+                    None,
+                );
+                mob.copper_golem.next_weathering_tick = IGNORE_WEATHERING_TICK;
+                mob.copper_golem.weather_state = WeatherState::Exposed;
+                for _ in 0..2 {
+                    interact(me, mob, &request(items::IRON_AXE), 0, false, &mut || 0.0);
+                    check_sound(mob, "minecraft:item.axe.scrape", NEUTRAL, 1.0, None);
+                }
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn feeding_sounds_follow_the_animal() {
+        for (kind, name, volume) in [
+            (MobType::Goat, "minecraft:entity.goat.eat", 1.0),
+            (MobType::Frog, "minecraft:entity.frog.eat", 2.0),
+            (MobType::Sniffer, "minecraft:entity.sniffer.eat", 1.0),
+        ] {
+            Entity::by_mob_type(kind, Vec3::default())
+                .with_mob(|me, mob| {
+                    mob.silent = true;
+                    if kind == MobType::Goat {
+                        super::super::goat::play_eating_sound(me, mob, 0.5);
+                    } else {
+                        play_eating_sound(me, mob, &mut || 0.5);
+                    }
+                    check_sound(mob, name, mc_bamboo_data::sounds::NEUTRAL, volume, None);
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn shearing_attaches_to_the_original_entity_with_the_callers_category() {
+        for (kind, name) in [
+            (MobType::Sheep, "minecraft:entity.sheep.shear"),
+            (MobType::Mooshroom, "minecraft:entity.mooshroom.shear"),
+            (MobType::SnowGolem, "minecraft:entity.snow_golem.shear"),
+            (MobType::Bogged, "minecraft:entity.bogged.shear"),
+        ] {
+            for dispenser in [false, true] {
+                let mut level = crate::testing::TestLevel::new();
+                let mut ticks = crate::BlockTicks::new();
+                let mut world = World::new(&mut level, &mut ticks);
+                let mut entity = world.prepare_entity(Entity::by_mob_type(kind, Vec3::default()));
+                apply_shear(
+                    &mut world,
+                    &mut entity,
+                    dispenser,
+                    &ItemStack::new(items::SHEARS, 1),
+                );
+                if dispenser {
+                    assert!(world.drain_effects().iter().any(
+                        |e| matches!(*e, crate::Effect::Sound {
+                        entity: Some(id), sound, source: mc_bamboo_data::sounds::BLOCKS, ..
+                    } if id == entity.id && sound == i32::from(mc_bamboo_data::sound_event(name)))
+                    ));
+                } else {
+                    check_sound(
+                        entity.kind.mob_mut().unwrap(),
+                        name,
+                        mc_bamboo_data::sounds::PLAYERS,
+                        1.0,
+                        None,
+                    );
+                }
+            }
+        }
+    }
 
     fn request(item: i32) -> MobInteractRequest {
         MobInteractRequest {

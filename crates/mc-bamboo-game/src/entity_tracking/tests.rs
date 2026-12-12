@@ -1404,6 +1404,86 @@ fn mob_events_reach_trackers_and_sounds_reach_listeners_in_range() {
     assert!(received(4).is_empty(), "远处的人什么都收不到");
 }
 
+#[test]
+fn attached_sounds_follow_the_mob_but_use_range_and_player_exclusion() {
+    use mc_bamboo_blocks::entity::mob::MobEvent;
+    use mc_bamboo_data::sounds;
+    use mc_bamboo_protocol::packet::play::SoundEntity;
+    let mut region = Region::new(2, 20, false);
+    let mut sinks = BTreeMap::new();
+    for (id, x) in [(1, 0.5), (2, 16.4), (3, 16.5), (4, 32.5)] {
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        region
+            .links
+            .add(PlayerId(id), Box::new(RecordingSink(sink.clone())));
+        region.insert_player(player(id, x, 0.5, 2));
+        sinks.insert(id, sink);
+    }
+    let uid = mc_bamboo_blocks::entity::FIRST_ENTITY_ID;
+    let position = Vec3::new(0.5, -60.0, 0.5);
+    let mut expected = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut global = crate::global::Global::default();
+    let seeds = mc_bamboo_blocks::LevelRandom::new(42);
+    region.sound_seed_generator = mc_bamboo_blocks::LevelRandom::new(42);
+    for (sound, source, volume, except, audience) in [
+        (
+            "minecraft:item.dye.use",
+            sounds::PLAYERS,
+            1.0,
+            Some(1),
+            &[2][..],
+        ),
+        (
+            "minecraft:entity.allay.item_given",
+            sounds::NEUTRAL,
+            2.0,
+            Some(1),
+            &[2, 3],
+        ),
+        (
+            "minecraft:entity.sheep.shear",
+            sounds::PLAYERS,
+            1.0,
+            None,
+            &[1, 2],
+        ),
+    ] {
+        let event = MobEvent::EntitySound {
+            sound,
+            source,
+            position,
+            volume,
+            pitch: 1.0,
+            except,
+        };
+        send_mob_events(
+            &mut crate::global_port::GlobalPort::Direct(&mut global),
+            &mut region,
+            &[(uid, vec![event])],
+        );
+        let bytes = encode_frames(&SoundEntity {
+            sound: i32::from(sounds::sound_event(sound)),
+            inline: None,
+            source,
+            entity_id: uid,
+            volume,
+            pitch: 1.0,
+            seed: seeds.source().next_long(),
+        });
+        for &id in audience {
+            expected[id - 1].extend_from_slice(&bytes);
+        }
+    }
+    region.links.flush();
+    for (id, sink) in sinks {
+        assert_eq!(
+            *sink.lock().unwrap(),
+            expected[id as usize - 1],
+            "viewer {id}"
+        );
+    }
+}
+
 /// 从致死伤害到两个玩家连接的完整聊天帧。
 /// Follow lethal damage through to the complete chat frame on both connections.
 #[test]

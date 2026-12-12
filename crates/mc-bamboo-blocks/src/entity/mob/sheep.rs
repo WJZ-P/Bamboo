@@ -16,7 +16,7 @@ use mc_bamboo_protocol::{
 };
 
 use super::{
-    CowVariant, Mob, MobEvent, MobType,
+    CowVariant, Mob, MobType,
     attributes::Attributes,
     goals::{Goal, GoalSelector, WrappedGoal},
     interact::{MobInteractRequest, MobInteraction},
@@ -217,10 +217,14 @@ pub(super) fn interact_dye(me: &Entity, mob: &mut Mob, req: &MobInteractRequest)
     if mob.is_dead_or_dying() || is_sheared(mob) || color(mob) == dye {
         return MobInteraction::pass();
     }
-    mob.events.push(MobEvent::PlayerSound {
-        sound: "minecraft:item.dye.use",
-        position: me.position,
-    });
+    mob.play_entity_sound(
+        me.position,
+        "minecraft:item.dye.use",
+        mc_bamboo_data::sounds::PLAYERS,
+        1.0,
+        1.0,
+        Some(req.player_uid),
+    );
     set_color(mob, dye);
     MobInteraction {
         result: InteractionResult::Success,
@@ -241,13 +245,7 @@ pub(crate) fn apply_shear(
     tool: &ItemStack,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
-        super::interact::shear_sound(
-            world,
-            mob,
-            me.position,
-            "minecraft:entity.sheep.shear",
-            dispenser,
-        );
+        super::interact::shear_sound(world, mob, me, "minecraft:entity.sheep.shear", dispenser);
         super::EntityLootRequest::new("minecraft:shearing/sheep", me, mob, Some(tool.clone()))
     }) else {
         return;

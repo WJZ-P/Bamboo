@@ -4011,6 +4011,16 @@ impl EntityStore {
         }
     }
 
+    /// 实体声音需要在常规同步之前配对新声源。
+    /// Look up a new sound source for pairing before the normal tracking pass.
+    pub fn spawn_snapshot(&self, uid: EntityUid) -> Option<&EntityPublic> {
+        let index = self
+            .spawn_snapshots
+            .binary_search_by_key(&uid, |entry| entry.uid)
+            .ok()?;
+        self.spawn_snapshots.get(index)
+    }
+
     /// 取走这一刻刚进世界的实体快照（uid 升序），同步层用它建跟踪状态。
     ///
     /// Take this tick's spawn snapshots in uid order for the sync layer.

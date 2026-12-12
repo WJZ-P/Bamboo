@@ -23,7 +23,7 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
         BlockChangedAck, BlockEvent, BlockUpdate, DEFAULT_EXPLOSION_BLOCK_PARTICLES, Explode,
-        GameMode, LevelEvent, OpenSignEditor, PlayerActionKind, Sound, SystemChat,
+        GameMode, LevelEvent, OpenSignEditor, PlayerActionKind, Sound, SoundEntity, SystemChat,
     },
     text::{Color, Component},
 };
@@ -1030,6 +1030,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 }
             }
             Effect::Sound {
+                entity,
                 sound,
                 source,
                 x,
@@ -1047,18 +1048,32 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 #[cfg(any(test, feature = "oracle-samples"))]
                 region.sound_effects.push(effect.clone());
                 let except = initiator.filter(|_| except_initiator);
-                let packet = Sound {
-                    sound,
-                    inline: None,
-                    source,
-                    x,
-                    y,
-                    z,
-                    volume,
-                    pitch,
-                    seed: seed.unwrap_or_else(|| region.sound_seed_generator.source().next_long()),
-                };
-                send_sound(region, except, &packet);
+                let seed = seed.unwrap_or_else(|| region.sound_seed_generator.source().next_long());
+                if let Some(entity_id) = entity {
+                    let packet = SoundEntity {
+                        sound,
+                        inline: None,
+                        source,
+                        entity_id,
+                        volume,
+                        pitch,
+                        seed,
+                    };
+                    send_entity_sound(region, except, Vec3::new(x, y, z), &packet);
+                } else {
+                    let packet = Sound {
+                        sound,
+                        inline: None,
+                        source,
+                        x,
+                        y,
+                        z,
+                        volume,
+                        pitch,
+                        seed,
+                    };
+                    send_sound(region, except, &packet);
+                }
             }
             Effect::Explode {
                 center,
@@ -1854,21 +1869,50 @@ fn send_level_event(
 /// `playSeededSound` 的广播。范围是音效的固定范围，没有就是音量大于 1 时的 16 × 音量，否则 16。
 /// 内联的音效是 `createVariableRangeEvent`，没有固定范围。
 pub(crate) fn send_sound(region: &mut Region, except: Option<PlayerId>, sound: &Sound) {
-    let range = sound_range(sound, None);
+    let origin = Vec3::new(sound.x, sound.y, sound.z);
+    send_nearby(
+        region,
+        except,
+        origin,
+        sound_range(sound, None),
+        &sound.at_range(None),
+    );
+}
+
+/// 发给听距内的玩家。新投出的三叉戟、刚孵化的幼年快乐恶魂要在声音之前进入客户端。
+/// Clients need a newly thrown trident or hatched ghastling before its sound arrives.
+pub(crate) fn send_entity_sound(
+    region: &mut Region,
+    except: Option<PlayerId>,
+    origin: Vec3,
+    sound: &SoundEntity,
+) {
+    crate::entity_tracking::pair_sound_source(region, sound.entity_id);
+    let range = registered_sound_range(sound.sound, sound.volume);
+    send_nearby(region, except, origin, range, sound);
+}
+
+fn send_nearby(
+    region: &mut Region,
+    except: Option<PlayerId>,
+    origin: Vec3,
+    range: f64,
+    packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
+) {
     if range <= LEVEL_EVENT_RADIUS {
         let nearby = region
             .player_grid
-            .near(sound.x, sound.z, range)
+            .near(origin.x, origin.z, range)
             .filter_map(|id| region.players.get(&id));
-        send_audible(nearby, &mut region.links, except, sound, None, range);
+        send_audible(nearby, &mut region.links, except, origin, range, packet);
     } else {
         send_audible(
             region.players.values(),
             &mut region.links,
             except,
-            sound,
-            None,
+            origin,
             range,
+            packet,
         );
     }
 }
@@ -1894,38 +1938,43 @@ pub(crate) fn send_ranged_sound(
         players.values(),
         links,
         except,
-        sound,
-        inline_range,
+        Vec3::new(sound.x, sound.y, sound.z),
         sound_range(sound, inline_range),
+        &sound.at_range(inline_range),
     );
 }
 
 fn sound_range(sound: &Sound, inline_range: Option<f32>) -> f64 {
-    let fixed_range = if sound.inline.is_some() {
-        inline_range
+    if sound.inline.is_some() {
+        f64::from(inline_range.unwrap_or(16.0 * sound.volume.max(1.0)))
     } else {
+        registered_sound_range(sound.sound, sound.volume)
+    }
+}
+
+fn registered_sound_range(sound: i32, volume: f32) -> f64 {
+    f64::from(
         SOUND_EVENTS
-            .get(sound.sound as usize)
+            .get(sound as usize)
             .and_then(|event| event.fixed_range)
-    };
-    f64::from(fixed_range.unwrap_or(16.0 * sound.volume.max(1.0)))
+            .unwrap_or(16.0 * volume.max(1.0)),
+    )
 }
 
 fn send_audible<'a>(
     players: impl Iterator<Item = &'a Player>,
     links: &mut crate::links::Links,
     except: Option<PlayerId>,
-    sound: &Sound,
-    inline_range: Option<f32>,
+    origin: Vec3,
     range: f64,
+    packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
 ) {
-    let origin = Vec3::new(sound.x, sound.y, sound.z);
     let mut frames = None;
     for player in players {
         if Some(player.id) != except && player.position().distance_to_sqr(origin) < range * range {
             links.send_frames(
                 player.id,
-                frames.get_or_insert_with(|| encode_frames(&sound.at_range(inline_range))),
+                frames.get_or_insert_with(|| encode_frames(packet)),
             );
         }
     }
@@ -2696,13 +2745,11 @@ pub(crate) fn on_use_item_with_maps(
                 mc_bamboo_blocks::entity::leash_knot::shear_game_event(
                     &mut world, position, None, false,
                 );
-                world.play_sound(
+                world.play_entity_sound(
+                    id.0,
                     position,
-                    mc_bamboo_data::sound_event("minecraft:item.lead.break"),
-                    mc_bamboo_data::sounds::NEUTRAL,
-                    1.0,
-                    1.0,
-                    false,
+                    sounds::sound_event("minecraft:item.lead.break"),
+                    sounds::NEUTRAL,
                 );
             }
             world.spawn_firework(&mc_bamboo_blocks::entity::firework_rocket::FireworkShot {

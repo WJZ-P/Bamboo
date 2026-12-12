@@ -509,13 +509,19 @@ fn throw_trident(
         item: copy_with_count(weapon, 1),
         pickup,
     };
-    {
+    let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        world.spawn_trident_shot(shot);
-    }
-    // `level.playSound(null, player, tridentSound, PLAYERS, 1, 1)`。
-    play_sound(region, player_position(region, id), sound, 1.0, 1.0);
+        let trident = world.spawn_trident_shot(shot);
+        world.play_entity_sound(
+            trident,
+            position,
+            sounds::sound_event(sound),
+            sounds::PLAYERS,
+        );
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
 }
 
 /// 激流：服务端只做官方服务端那一侧的事 —— 自旋攻击计时、生物标志位、碰实体
@@ -532,7 +538,16 @@ fn riptide(region: &mut Region, id: PlayerId, weapon: &ItemStack, sound: &str) {
         AUTO_SPIN_ATTACK_DAMAGE,
         weapon.clone(),
     );
-    play_sound(region, player_position(region, id), sound, 1.0, 1.0);
+    let Some(position) = player_position(region, id) else {
+        return;
+    };
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.play_entity_sound(id.0, position, sounds::sound_event(sound), sounds::PLAYERS);
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
 }
 
 /// `BowItem.releaseUsing` 里的射击部分。
@@ -1255,6 +1270,32 @@ mod tests {
         stack.added = added;
         stack.removed = removed;
         stack
+    }
+
+    #[test]
+    fn riptide_sound_follows_the_player_and_reaches_the_thrower() {
+        use crate::world::tests::Harness;
+        use mc_bamboo_data::packets::play::clientbound;
+        use mc_bamboo_protocol::codec::Reader;
+        let mut server = Harness::new(2);
+        let player = server.join_and_settle("Spinner");
+        player.take_frames();
+        let stack = enchanted("minecraft:riptide", 2);
+        riptide(server.region(), player.id, &stack, trident_sound(&stack));
+        server.region().links.flush();
+        let frames = player.take_frames();
+        let sounds: Vec<_> = frames
+            .iter()
+            .filter(|f| f.id == clientbound::SOUND_ENTITY)
+            .collect();
+        assert_eq!(sounds.len(), 1);
+        let mut r = Reader::new(&sounds[0].body);
+        assert_eq!(
+            r.varint().unwrap(),
+            1 + i32::from(sounds::sound_event("minecraft:item.trident.riptide_2"))
+        );
+        assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
+        assert_eq!(r.varint().unwrap(), player.id.0);
     }
 
     #[test]

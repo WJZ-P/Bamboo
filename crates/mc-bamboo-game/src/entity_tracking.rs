@@ -3785,6 +3785,11 @@ enum EventPacket {
     ///
     /// Sent to the players within the sound's range (vanilla `PlayerList.broadcast`).
     Sound(mc_bamboo_protocol::packet::play::Sound),
+    EntitySound {
+        sound: mc_bamboo_protocol::packet::play::SoundEntity,
+        position: Vec3,
+        except: Option<PlayerId>,
+    },
     /// `ServerLevel.sendParticles`：发给所在方块中心离粒子不到 32 格的玩家。
     ///
     /// `ServerLevel.sendParticles`: sent to the players whose block centre is within 32
@@ -3801,6 +3806,7 @@ impl EventPacket {
     fn body(&self) -> Option<Vec<u8>> {
         match self {
             Self::Tracking(body) => Some(body.clone()),
+            Self::EntitySound { sound, .. } => Some(packet_body(sound)),
             Self::Sound(sound) => Some(packet_body(sound)),
             Self::Particles { body, .. } => Some(body.clone()),
             Self::Nothing => None,
@@ -3929,6 +3935,26 @@ fn event_packet(
                 position: None,
             }))
         }
+        MobEvent::EntitySound {
+            sound,
+            source,
+            volume,
+            pitch,
+            position,
+            except,
+        } => EventPacket::EntitySound {
+            sound: mc_bamboo_protocol::packet::play::SoundEntity {
+                sound: i32::from(mc_bamboo_data::sounds::sound_event(sound)),
+                inline: None,
+                source: *source,
+                entity_id: id,
+                volume: *volume,
+                pitch: *pitch,
+                seed: sound_seed(),
+            },
+            position: *position,
+            except: except.map(PlayerId),
+        },
         MobEvent::Sound {
             sound,
             volume,
@@ -4069,6 +4095,11 @@ pub(crate) fn send_mob_events(
                         region.links.send_frames(player, &frames);
                     }
                 }
+                EventPacket::EntitySound {
+                    sound,
+                    position,
+                    except,
+                } => crate::interaction::send_entity_sound(region, except, position, &sound),
                 EventPacket::Sound(sound) => crate::interaction::send_sound(region, None, &sound),
                 EventPacket::Particles { body, position } => {
                     send_particles(region, &body, position)
@@ -4434,6 +4465,38 @@ fn remove_missing(region: &mut Region) {
     for id in stale {
         remove_tracked(region, id);
     }
+}
+
+/// 声音可能早于本刻的首次配对。只提前配对声源，保留正常的可见性和生成快照。
+/// Pair only a new sound source early, using normal visibility and its spawn snapshot.
+pub(crate) fn pair_sound_source(region: &mut Region, id: i32) {
+    let std::collections::btree_map::Entry::Vacant(entry) =
+        region.entity_tracking.tracked.entry(id)
+    else {
+        return;
+    };
+    let entities = &region.entities;
+    let Some(public) = entities.spawn_snapshot(id) else {
+        return;
+    };
+    if entities.public_at(id).is_none() {
+        return;
+    }
+    let snapshot = Snapshot::of(public);
+    let range = region
+        .global
+        .properties
+        .scaled_tracking_range(passenger_tracking_range(&snapshot, entities));
+    let tracked = entry.insert(TrackedEntity::new(&snapshot));
+    update_pairings(
+        &viewer_table(&region.players, region.view_distance),
+        region.chunk_observers.viewers(snapshot.chunk),
+        None,
+        &mut region.links,
+        (&snapshot, range),
+        tracked,
+        entities,
+    );
 }
 
 pub(crate) fn remove_tracked(region: &mut Region, id: i32) {

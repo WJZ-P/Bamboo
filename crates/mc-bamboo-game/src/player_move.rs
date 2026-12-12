@@ -1200,6 +1200,7 @@ fn honey_slide_effects(region: &mut Region, id: PlayerId) {
     let mut effects = Vec::new();
     if sound {
         effects.push(mc_bamboo_blocks::Effect::Sound {
+            entity: None,
             sound: i32::from(mc_bamboo_data::sounds::sound_event(
                 "minecraft:block.honey_block.slide",
             )),

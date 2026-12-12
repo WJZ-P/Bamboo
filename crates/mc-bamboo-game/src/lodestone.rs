@@ -62,6 +62,7 @@ pub(crate) fn bind(
         region,
         None,
         &[mc_bamboo_blocks::Effect::Sound {
+            entity: None,
             sound: i32::from(sounds::sound_event("minecraft:item.lodestone_compass.lock")),
             source: sounds::PLAYERS,
             x: f64::from(pos.x) + 0.5,

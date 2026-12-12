@@ -993,6 +993,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             (slot as u8).hash(&mut hasher);
         }
         Effect::Sound {
+            entity,
             sound,
             source,
             x,
@@ -1003,6 +1004,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             except_initiator,
             seed,
         } => {
+            entity.hash(&mut hasher);
             sound.hash(&mut hasher);
             source.id().hash(&mut hasher);
             x.to_bits().hash(&mut hasher);
@@ -2929,7 +2931,14 @@ impl Level for Recording<'_> {
                         param_a: *param_a,
                         param_b: *param_b,
                     });
-                } else if !matches!(effect, Effect::Sound { seed: None, .. }) {
+                } else if !matches!(
+                    effect,
+                    Effect::Sound {
+                        entity: None,
+                        seed: None,
+                        ..
+                    }
+                ) {
                     // 其余对外效果一律作废这条记录。
                     self.reject_runtime();
                 } else if !self.full_only() {
@@ -2948,6 +2957,7 @@ impl Level for Recording<'_> {
                 // 随机数不同而被算成「效果不同」。触发本身已标为不可缓存。
                 let value = match effect {
                     Effect::Sound {
+                        entity: None,
                         sound,
                         source,
                         x,

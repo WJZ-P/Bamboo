@@ -1405,7 +1405,7 @@ pub(super) fn deflect_off_target(me: &mut Entity, world: &mut World<'_>, uid: En
     // `Breeze.PROJECTILE_DEFLECTION`：先放音再 `REVERSE`；音在目标实体身上（
     // `playSound(null, entity, ...)` → `entity.getX/Y/Z`），音源是目标的 HOSTILE。
     let position = target.map_or(me.position, |entity| entity.position);
-    breeze_deflect_sound(world, position);
+    breeze_deflect_sound(world, uid, position);
     me.delta = me.delta.multiply(-0.5, -0.5, -0.5);
     me.y_rot += 170.0 + me.random.next_float() * 20.0;
     match &mut me.kind {
@@ -1417,14 +1417,12 @@ pub(super) fn deflect_off_target(me: &mut Entity, world: &mut World<'_>, uid: En
     true
 }
 
-pub(super) fn breeze_deflect_sound(world: &mut World<'_>, position: Vec3) {
-    world.play_sound(
+pub(super) fn breeze_deflect_sound(world: &mut World<'_>, uid: EntityUid, position: Vec3) {
+    world.play_entity_sound(
+        uid,
         position,
         sounds::sound_event("minecraft:entity.breeze.deflect"),
         sounds::HOSTILE,
-        1.0,
-        1.0,
-        false,
     );
 }
 
@@ -2508,6 +2506,23 @@ fn finish_flight(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deflection_sound_follows_the_breeze() {
+        use crate::entity::{Entity, mob::MobType};
+        use crate::{BlockTicks, World, testing::TestLevel};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = mc_bamboo_core::Vec3::new(4.0, 64.0, 2.0);
+        let target = world.spawn_entity(Entity::by_mob_type(MobType::Breeze, at));
+        let mut trident = Entity::trident(at);
+        assert!(super::deflect_off_target(&mut trident, &mut world, target));
+        assert!(world.drain_effects().iter().any(|e| matches!(
+            *e, crate::Effect::Sound { entity: Some(id), sound, source: mc_bamboo_data::sounds::HOSTILE, .. }
+            if id == target && sound == i32::from(mc_bamboo_data::sound_event("minecraft:entity.breeze.deflect"))
+        )));
+    }
 
     #[test]
     fn arrow_crossing_water_extinguishes_before_ending_in_dry_air() {

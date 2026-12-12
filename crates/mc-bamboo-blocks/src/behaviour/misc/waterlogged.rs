@@ -298,12 +298,13 @@ fn spawn_ghastling(state: BlockState, world: &mut World, pos: BlockPos) {
         yaw,
         0.0,
     );
-    world.add_prepared_entity(ghastling);
-    world.play_block_sound(
-        pos,
+    let at = ghastling.position;
+    let uid = world.add_prepared_entity(ghastling);
+    world.play_entity_sound(
+        uid,
+        at,
         sound_event("minecraft:entity.ghastling.spawn"),
-        1.0,
-        1.0,
+        mc_bamboo_data::sounds::BLOCKS,
     );
 }
 
@@ -414,8 +415,9 @@ mod tests {
         assert!(level.get(GHAST_POS).fluid().is_water());
         assert!(effects.iter().any(|effect| matches!(
             *effect,
-            Effect::Sound { sound, .. }
+            Effect::Sound { sound, source: sounds::BLOCKS, entity: Some(uid), x, y, z, .. }
                 if sound == i32::from(sound_event("minecraft:entity.ghastling.spawn"))
+                    && level.entities().get(uid).is_some_and(|entity| entity.position == Vec3::new(x, y, z))
         )));
         let babies: Vec<_> = level.entities().iter().collect();
         assert_eq!(babies.len(), 1);

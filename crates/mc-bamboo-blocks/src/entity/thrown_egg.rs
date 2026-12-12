@@ -805,6 +805,7 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
     );
     let Vec3 { x, y, z } = landing;
     world.push_effect(crate::Effect::Sound {
+        entity: None,
         sound: i32::from(sounds::sound_event("minecraft:entity.player.teleport")),
         source: sounds::PLAYERS,
         x,

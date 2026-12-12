@@ -599,6 +599,7 @@ mod tests {
         assert_eq!(
             spawn,
             Some(&Effect::Sound {
+                entity: None,
                 sound: i32::from(sound_event("minecraft:entity.copper_golem.spawn")),
                 source: sounds::NEUTRAL,
                 x: 0.5,

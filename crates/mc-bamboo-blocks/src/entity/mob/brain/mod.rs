@@ -1195,6 +1195,66 @@ fn hash_map_capacity(keys: usize) -> usize {
     capacity
 }
 
+/// 单独驱动行为，检查它们实际排进队列的实体音效。静音只拦普通位置音效。
+/// Drive individual behaviours with a silent mob and collect their attached sounds.
+#[cfg(test)]
+pub(super) fn behavior_sounds(
+    kind: super::MobType,
+    level: &mut crate::testing::TestLevel,
+    run: impl FnOnce(&mut Cx),
+) -> Vec<(&'static str, mc_bamboo_data::SoundSource, f32)> {
+    use crate::{BlockTicks, World, entity::ctx::PreciseCtx};
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(level, &mut ticks);
+    let mut entity = Entity::by_mob_type(kind, mc_bamboo_core::Vec3::new(0.5, 64.0, 0.5));
+    entity.on_ground = true;
+    entity
+        .with_mob(|me, mob| {
+            mob.silent = true;
+            let mut brain = mob.brain.take().unwrap();
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            run(&mut Cx {
+                me,
+                mob,
+                ctx: &mut ctx,
+                memories: &mut brain.memories,
+                activity: ActivityState {
+                    template: &brain.template,
+                    active: &mut brain.active,
+                    start_bucket: &mut brain.start_bucket,
+                    default_activity: &mut brain.default_activity,
+                    schedule: &mut brain.schedule,
+                    last_schedule_update: &mut brain.last_schedule_update,
+                    switched: false,
+                },
+                time: 40,
+                refresh_requested: false,
+            });
+            mob.events
+                .iter()
+                .filter_map(|event| match *event {
+                    super::MobEvent::EntitySound {
+                        sound,
+                        source,
+                        position,
+                        volume,
+                        except,
+                        ..
+                    } => {
+                        assert_eq!(position, me.position);
+                        assert_eq!(except, None);
+                        Some((sound, source, volume))
+                    }
+                    super::MobEvent::Sound { sound, .. } => {
+                        panic!("unexpected positional sound {sound}")
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

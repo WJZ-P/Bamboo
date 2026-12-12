@@ -4424,9 +4424,9 @@ pub enum MobEvent {
     /// A snowflake in powder snow (`PowderSnowBlock.entityInside`), for players whose block
     /// centre is within 32 blocks.
     Snowflake(crate::entity::powder_snow::Snowflake),
-    /// 玩家音源（`SoundSource.PLAYERS`）的音效，比如给羊染色。
+    /// 玩家音源（`SoundSource.PLAYERS`）的位置音效。
     ///
-    /// A sound in the player category, such as dyeing a sheep.
+    /// A positional sound in the player category.
     PlayerSound { sound: &'static str, position: Vec3 },
     /// 同上，但带音量：弩的装填音效是 `SoundSource.PLAYERS`、音量 0.5。
     ///
@@ -4435,6 +4435,16 @@ pub enum MobEvent {
         sound: &'static str,
         position: Vec3,
         volume: f32,
+    },
+    /// `Level.playSound(except, entity, ...)`：位置只决定听距，客户端按实体编号播放。
+    /// The position determines the audience. Clients follow the entity by id.
+    EntitySound {
+        sound: &'static str,
+        source: mc_bamboo_data::SoundSource,
+        position: Vec3,
+        volume: f32,
+        pitch: f32,
+        except: Option<EntityUid>,
     },
     /// `Entity.playSound`：在实体当时的位置放一个音效（已经排除了静音的情况）。
     ///
@@ -4448,6 +4458,29 @@ pub enum MobEvent {
         hostile: bool,
         seed: Option<i64>,
     },
+}
+
+impl Mob {
+    /// 直接调用世界的实体重载，不经过 `Entity.playSound` 的静音判断。
+    /// The level overload bypasses the silence check in `Entity.playSound`.
+    pub(super) fn play_entity_sound(
+        &mut self,
+        position: Vec3,
+        sound: &'static str,
+        source: mc_bamboo_data::SoundSource,
+        volume: f32,
+        pitch: f32,
+        except: Option<EntityUid>,
+    ) {
+        self.events.push(MobEvent::EntitySound {
+            sound,
+            source,
+            position,
+            volume,
+            pitch,
+            except,
+        });
+    }
 }
 
 /// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。

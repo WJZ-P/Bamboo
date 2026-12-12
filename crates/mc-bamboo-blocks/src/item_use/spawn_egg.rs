@@ -646,6 +646,7 @@ mod tests {
         assert_eq!(
             played,
             [&Effect::Sound {
+                entity: None,
                 sound: spawn,
                 source: sounds::NEUTRAL,
                 x: 0.5,

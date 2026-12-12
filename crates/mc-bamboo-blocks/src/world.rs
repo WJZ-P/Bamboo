@@ -1432,6 +1432,7 @@ impl<'a> World<'a> {
             except_initiator: false,
         });
         self.push_effect(Effect::Sound {
+            entity: None,
             sound: i32::from(sound),
             source: sounds::BLOCKS,
             x: block_center(pos).x,
@@ -1486,6 +1487,7 @@ impl<'a> World<'a> {
         except_initiator: bool,
     ) {
         self.push_effect(Effect::Sound {
+            entity: None,
             sound: i32::from(sound),
             source,
             x: position.x,
@@ -1494,6 +1496,29 @@ impl<'a> World<'a> {
             volume,
             pitch,
             except_initiator,
+            seed: None,
+        });
+    }
+
+    /// `Level.playSound(null, entity, sound, source, 1, 1)`，位置用于计算听距。
+    /// Attach the sound to the entity, retaining its position for the range check.
+    pub fn play_entity_sound(
+        &mut self,
+        entity: EntityUid,
+        position: Vec3,
+        sound: u16,
+        source: sounds::SoundSource,
+    ) {
+        self.push_effect(Effect::Sound {
+            entity: Some(entity),
+            sound: i32::from(sound),
+            source,
+            x: position.x,
+            y: position.y,
+            z: position.z,
+            volume: 1.0,
+            pitch: 1.0,
+            except_initiator: false,
             seed: None,
         });
     }
@@ -1509,6 +1534,7 @@ impl<'a> World<'a> {
         seed: i64,
     ) {
         self.push_effect(Effect::Sound {
+            entity: None,
             sound: i32::from(sound),
             source,
             x: position.x,
@@ -4309,6 +4335,7 @@ impl<'a> World<'a> {
             + f32::from_bits(effect.base);
         let source = mc_bamboo_data::SoundSource::from_id(effect.source);
         self.push_effect(Effect::Sound {
+            entity: None,
             sound: effect.sound,
             source,
             x: block_center(effect.pos).x,

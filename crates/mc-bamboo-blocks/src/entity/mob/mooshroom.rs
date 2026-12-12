@@ -241,15 +241,14 @@ pub(crate) fn apply_shear(
         },
     );
     conversion::transfer_single_links(world, entity, &mut cow);
-    // 剪毛声（玩家音源）挂在新牛的事件上：哞菇这一刻就丢弃了，事件跟着活下来的实体走。
-    // The shear sound (player category) rides on the new cow's events, because the
-    // mooshroom is discarded this very tick.
+    // 剪毛发生在变成牛之前，音效必须挂在即将离场的哞菇上。
+    // Shearing precedes conversion, so attach the sound to the departing mooshroom.
     let position = entity.position;
-    cow.with_mob(|_, mob| {
+    entity.with_mob(|me, mob| {
         super::interact::shear_sound(
             world,
             mob,
-            position,
+            me,
             "minecraft:entity.mooshroom.shear",
             dispenser,
         );

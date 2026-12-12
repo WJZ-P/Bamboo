@@ -3919,8 +3919,10 @@ pub enum Effect {
     SignWaxed { pos: BlockPos },
     /// `SignBlock.openTextEdit`：给这名玩家打开编辑器，`player.openTextEdit(sign, slot)`。
     OpenSignEditor { pos: BlockPos, slot: SignTextSlot },
-    /// `playSound` / `playSeededSound`：坐标乘 8 截断后发给范围内的玩家。
+    /// `playSound` / `playSeededSound`：按坐标算听距，挂在实体上时包里用编号代替坐标。
+    /// Range uses the origin. Attached sounds carry the entity id instead of coordinates.
     Sound {
+        entity: Option<EntityUid>,
         /// `sound_event` 注册表 ID。
         sound: i32,
         source: SoundSource,

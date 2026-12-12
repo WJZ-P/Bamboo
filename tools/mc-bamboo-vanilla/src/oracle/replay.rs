@@ -1469,33 +1469,54 @@ fn append_mob_sounds(level: &mut OracleLevel, outcome: &mut Outcome) {
     use mc_bamboo_blocks::entity::mob::MobEvent;
     use mc_bamboo_data::sounds;
 
-    for (_, events) in level.world_entities.take_mob_events() {
+    for (uid, events) in level.world_entities.take_mob_events() {
         for event in events {
-            if let MobEvent::Sound {
-                sound,
-                volume,
-                pitch,
-                position,
-                hostile,
-                ..
-            } = event
-            {
-                outcome.effects.push(Effect::Sound {
-                    sound: i32::from(sounds::sound_event(sound)),
-                    source: if hostile {
+            let (entity, sound, source, position, volume, pitch, except_initiator) = match event {
+                MobEvent::Sound {
+                    sound,
+                    volume,
+                    pitch,
+                    position,
+                    hostile,
+                    ..
+                } => {
+                    let source = if hostile {
                         sounds::HOSTILE
                     } else {
                         sounds::NEUTRAL
-                    },
-                    x: position.x,
-                    y: position.y,
-                    z: position.z,
+                    };
+                    (None, sound, source, position, volume, pitch, false)
+                }
+                MobEvent::EntitySound {
+                    sound,
                     volume,
                     pitch,
-                    except_initiator: false,
-                    seed: None,
-                });
-            }
+                    position,
+                    source,
+                    except,
+                } => (
+                    Some(uid),
+                    sound,
+                    source,
+                    position,
+                    volume,
+                    pitch,
+                    except.is_some(),
+                ),
+                _ => continue,
+            };
+            outcome.effects.push(Effect::Sound {
+                entity,
+                sound: i32::from(sounds::sound_event(sound)),
+                source,
+                x: position.x,
+                y: position.y,
+                z: position.z,
+                volume,
+                pitch,
+                except_initiator,
+                seed: None,
+            });
         }
     }
 }

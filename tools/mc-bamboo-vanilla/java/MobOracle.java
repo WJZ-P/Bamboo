@@ -47600,9 +47600,21 @@ public final class MobOracle {
                 float volume,
                 float pitch,
                 long seed) {
+            recordSound(except, null, x, y, z, sound, source, volume, pitch, seed);
+        }
+
+        // 两个重载共用坐标日志，逐包比较保留实体编号。
+        // Share the origin log but preserve the attached entity in packet comparisons.
+        private void recordSound(
+                Entity except, Entity entity, double x, double y, double z,
+                Holder<net.minecraft.sounds.SoundEvent> sound,
+                net.minecraft.sounds.SoundSource source, float volume, float pitch, long seed) {
             if (packets != null) {
-                var packet = new net.minecraft.network.protocol.game.ClientboundSoundPacket(
-                        sound, source, x, y, z, volume, pitch, seed);
+                Packet<? super ClientGamePacketListener> packet = entity == null
+                        ? new net.minecraft.network.protocol.game.ClientboundSoundPacket(
+                                sound, source, x, y, z, volume, pitch, seed)
+                        : new net.minecraft.network.protocol.game.ClientboundSoundEntityPacket(
+                                sound, source, entity, volume, pitch, seed);
                 packets.accept(packet);
                 // Player.playSound 排除发声玩家本人。
                 // Player.playSound excludes the player making the sound.
@@ -47650,7 +47662,7 @@ public final class MobOracle {
                 super.playSeededSound(except, sourceEntity, sound, source, volume, pitch, seed);
                 return;
             }
-            playSeededSound(except, sourceEntity.getX(), sourceEntity.getY(), sourceEntity.getZ(),
+            recordSound(except, sourceEntity, sourceEntity.getX(), sourceEntity.getY(), sourceEntity.getZ(),
                     sound, source, volume, pitch, seed);
         }
 

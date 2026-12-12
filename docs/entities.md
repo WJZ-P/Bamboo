@@ -1097,3 +1097,33 @@ B 退出：
 文字展示实体读档时官方会用实体自己作命令来源展开 `selector`、`score` 和 `nbt`。
 目前服务器只按组件编解码规整，动态内容原样发送。
 玩家坐着时服务端位置少减去载具挂点 0.6，客户端按载具摆放乘客。
+
+## 17. 跟随实体的声音
+
+`Level.playSound(except, entity, ...)` 两个重载都用 `soundSeedGenerator.nextLong()` 取种子。
+`ServerLevel.playSeededSound` 给同维度、到实体距离严格小于 `sound.getRange(volume)` 的玩家发
+`sound_entity`（118）。收件人按播放时的坐标选，包里带实体 ID，客户端跟着实体播放。
+首参是玩家时，只跳过该玩家的服务端回包。声音和实体配对的范围各算各的。
+新投射物和刚孵出的幼年快乐恶魂需要先给能看见它们的玩家发配对包。
+
+26.3 的 32 个双实体重载调用点如下。表中省略的音量、音高都是 1，未注明排除者的调用首参为 null。
+
+| 调用方 | 触发条件和声音 | 挂载对象和音源 |
+|---|---|---|
+| `LongJumpToRandomPos.tick`、`LongJumpMidJump.stop` | 起跳用 `LONG_JUMP`，着地用 `STEP`（音量 2） | 山羊或青蛙，NEUTRAL |
+| `PrepareRamNearestTarget.tick`、`RamTarget.tick` | 准备完成用 `PREPARE_RAM`（嗓音音高），撞实体或方块用 `RAM_IMPACT`，掉角再用 `HORN_BREAK` | 山羊，NEUTRAL |
+| `TryLaySpawnOnFluidNearLand`、`ShootTongue.tick` 和 `eatEntity` | 产卵用 `FROG_LAY_SPAWN`，吐舌和吃猎物用 `FROG_TONGUE` 和 `FROG_EAT`（音量 2） | 青蛙，产卵 BLOCKS，其余 NEUTRAL |
+| `Frog`、`Goat`、`Sniffer` 的 `playEatingSound` | 喂食用各自的 `EAT`，青蛙音量 2，后两者音高 0.8 到 1.2 | 吃东西的生物，NEUTRAL |
+| `Allay.mobInteract` | 复制、交物、取回分别用 `AMETHYST_BLOCK_CHIME`、`ALLAY_ITEM_GIVEN`、`ALLAY_ITEM_TAKEN`（音量 2） | 悦灵，NEUTRAL，排除交互玩家 |
+| `AllayAi.throwItem` | 扔出物品且游戏时间是 7 的倍数、随机数小于 0.9，用 `ALLAY_THROW`，音高随机 | 悦灵，NEUTRAL |
+| `MushroomCow`、`Sheep`、`Bogged`、`SnowGolem`、`CopperGolem` 的 `shear` | 成功剪取用各自的 `SHEAR` | 被剪的原实体，调用方传 PLAYERS 或 BLOCKS |
+| `CopperGolem.mobInteract` | 斧子去蜡和刮锈都用 `AXE_SCRAPE` | 铜傀儡，NEUTRAL |
+| `Breeze` 的反弹回调、`LongJump.start` | 反弹投射物用 `BREEZE_DEFLECT`，起跳前吸气用 `BREEZE_CHARGE` | 旋风人，HOSTILE |
+| `DyeItem.interactLivingEntity` | 存活、未剪且颜色不同的羊染色用 `DYE_USE` | 羊，PLAYERS，排除染色玩家 |
+| `EmptyMapItem.use` | 使用空地图用 `UI_CARTOGRAPHY_TABLE_TAKE_RESULT` | 玩家，PLAYERS |
+| `FireworkRocketItem.use` | 滑翔助推时确实解开了拴绳，用 `LEAD_BREAK` | 玩家，NEUTRAL |
+| `InstrumentItem.play` | 乐器指定的声音，音量为范围除以 16 | 玩家，RECORDS，排除吹奏者 |
+| `TridentItem.releaseUsing` | 普通投掷或激流，用最高等级附魔的 `TRIDENT_SOUND`，缺省为 `TRIDENT_THROW` | 投掷挂三叉戟，激流挂玩家，PLAYERS |
+| `DriedGhastBlock.spawnGhastling` | 吸满水孵化后用 `GHASTLING_SPAWN` | 幼年快乐恶魂，BLOCKS |
+
+`Entity.playSound` 走坐标重载。普通脚步、制图台取出成品、告示牌染色等即使用了表里同名的声音，仍发位置包。
