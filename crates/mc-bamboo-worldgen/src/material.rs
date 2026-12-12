@@ -192,6 +192,7 @@ struct Scan<'a> {
     stone_depth_below: i32,
     stone_depth_above: i32,
     biome: Option<u32>,
+    octant: Option<(i32, Option<u32>)>,
     /// `MaterialRuleContext.createNoiseSampler2d/3d` 的 `DoubleSupplier`：按代数惰性求值，
     /// 每列（2d）或每格（3d）第一次被问到才算一次。
     noise_2d: Vec<Option<(usize, f64)>>,
@@ -789,6 +790,7 @@ impl<'a> Scan<'a> {
             stone_depth_below: 0,
             stone_depth_above: 0,
             biome: None,
+            octant: None,
             noise_2d: vec![None; rules.noise_ids.len()],
             noise_3d: vec![None; rules.noise_ids.len()],
             update_xz: 0,
@@ -811,6 +813,7 @@ impl Scan<'_> {
         self.surface_secondary = None;
         self.min_surface_level = None;
         self.biome = None;
+        self.octant = None;
     }
 
     fn update_y(&mut self, above: i32, below: i32, water: i32, y: i32) {
@@ -825,6 +828,20 @@ impl Scan<'_> {
     fn get_biome(&mut self) -> u32 {
         if let Some(id) = self.biome {
             return id;
+        }
+        if let BiomeGetter::Region { region, .. } = self.biome_manager {
+            let quart = |v: i32| v.wrapping_sub(2) >> 2;
+            let qy = quart(self.block_y);
+            if self.octant.is_none_or(|(y, _)| y != qy) {
+                self.octant = Some((
+                    qy,
+                    region.uniform_octant(quart(self.block_x), qy, quart(self.block_z)),
+                ));
+            }
+            if let Some((_, Some(id))) = self.octant {
+                self.biome = Some(id);
+                return id;
+            }
         }
         let id = self.biome_manager.biome_cached(
             self.router,

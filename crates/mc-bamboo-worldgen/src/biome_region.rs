@@ -169,12 +169,27 @@ impl RegionBiomes {
     /// Outside the 3×3 this returns `None`; vanilla then falls back to
     /// `getUncachedNoiseBiome()`, so the caller must recompute the climate.
     pub fn get(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<u32> {
-        let chunk_x = java_floor_div(quart_x, 4);
-        let chunk_z = java_floor_div(quart_z, 4);
-        self.chunks
-            .iter()
-            .find(|chunk| chunk.chunk_x == chunk_x && chunk.chunk_z == chunk_z)
-            .map(|chunk| chunk.get(quart_x, quart_y, quart_z))
+        let (cx, cz) = self.center().pos();
+        let dx = (quart_x >> 2).wrapping_sub(cx);
+        let dz = (quart_z >> 2).wrapping_sub(cz);
+        if !(-RADIUS..=RADIUS).contains(&dx) || !(-RADIUS..=RADIUS).contains(&dz) {
+            return None;
+        }
+        let index = (dz + RADIUS) * SIDE + dx + RADIUS;
+        Some(self.chunks[index as usize].get(quart_x, quart_y, quart_z))
+    }
+
+    /// 仅八个候选角都在视图里且群系相同时，选角的扰动才不影响答案。
+    /// The corner choice is immaterial only when all eight cells exist and agree.
+    pub(crate) fn uniform_octant(&self, x: i32, y: i32, z: i32) -> Option<u32> {
+        let first = self.get(x, y, z)?;
+        for corner in 1..8 {
+            let (dx, dy, dz) = (corner >> 2, (corner >> 1) & 1, corner & 1);
+            if self.get(x + dx, y + dy, z + dz)? != first {
+                return None;
+            }
+        }
+        Some(first)
     }
 
     /// `BiomeManager.getBiome` 在 region 上的结果：先做八角插值定位 quart 角，再读格子。
@@ -254,6 +269,42 @@ impl BiomeGetter<'_> {
                     manager.noise_biome(samplers, context, corner.0, corner.1, corner.2)
                 }
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uniform_octants_require_all_eight_corners() {
+        let center = ChunkBiomes::new(-1, -1, -16, vec![vec![5; 64]]);
+        let mut neighbors = Vec::new();
+        for x in -2..=0 {
+            for z in -2..=0 {
+                if (x, z) != center.pos() {
+                    let mut cells = vec![5; 64];
+                    if (x, z) == (0, 0) {
+                        cells[4] = 6;
+                    }
+                    neighbors.push(ChunkBiomes::new(x, z, -16, vec![cells]));
+                }
+            }
+        }
+        let region = RegionBiomes::new(37, center, neighbors);
+        assert_eq!(region.uniform_octant(-1, -4, -1), None);
+        assert_eq!(region.uniform_octant(3, -4, -1), None);
+        assert_eq!(region.uniform_octant(-1, -9, -1), Some(5));
+        for x in -25..15 {
+            for z in -25..15 {
+                for y in -20..4 {
+                    let q = |n: i32| (n - 2) >> 2;
+                    if let Some(id) = region.uniform_octant(q(x), q(y), q(z)) {
+                        assert_eq!(region.biome_at(x, y, z), Some(id));
+                    }
+                }
+            }
         }
     }
 }
