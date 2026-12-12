@@ -8,6 +8,7 @@
 //! Each dropped stack then draws three position doubles from `level.random`.
 
 mod environment;
+mod text;
 
 use std::collections::BTreeMap;
 
@@ -291,6 +292,17 @@ impl LevelView for ChunkLevel<'_> {
         request: &mc_bamboo_loot::ExplorationMapRequest<'_>,
     ) -> mc_bamboo_loot::Result<Option<mc_bamboo_loot::ExplorationMapResult>> {
         Ok(self.explorer.and_then(|resolve| resolve(request)))
+    }
+
+    fn resolve_text(
+        &self,
+        source: Option<&mc_bamboo_loot::EntityView>,
+        lines: &[serde_json::Value],
+    ) -> Option<Vec<serde_json::Value>> {
+        let Some(source) = source else {
+            return Some(lines.to_vec());
+        };
+        Some(text::resolve(self.global?, source, lines))
     }
 
     fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {

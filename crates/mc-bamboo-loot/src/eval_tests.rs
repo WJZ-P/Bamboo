@@ -1565,7 +1565,7 @@ fn extended_functions_evaluate() {
     );
     assert_eq!(container_loot.get("seed").and_then(Value::as_i64), Some(7));
 
-    // `set_lore`：带实体解析时按官方报不支持。
+    // `set_lore`：视图没有文本解析器时仍需报错。
     assert!(matches!(
         apply(
             json!({"type":"minecraft:set_lore","lore":[],"mode":"append","entity":"this"}),

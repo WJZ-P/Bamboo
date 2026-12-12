@@ -439,6 +439,13 @@ pub trait LevelView {
         None
     }
 
+    /// 按来源实体解析名称或描述，缺失来源时保留原文。返回 None 表示此视图没有解析器。
+    /// Resolve a name or lore against the source entity, retaining text for a missing source.
+    /// None means this view has no resolver.
+    fn resolve_text(&self, _source: Option<&EntityView>, _lines: &[Value]) -> Option<Vec<Value>> {
+        None
+    }
+
     /// `SlotLoot`：`SlotSource.provide(context).itemCopies()` 的结果。`slot_source` 是
     /// 条目里 `slot_source` 字段的 JSON 文本，由世界侧按官方 slot 来源解析。返回 `None`
     /// 表示调用方没接槽位来源，求值时报不支持。

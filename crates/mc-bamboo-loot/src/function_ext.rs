@@ -72,7 +72,7 @@ pub enum Extended {
     SetLore {
         lore: Vec<Value>,
         mode: ListOp,
-        entity: Option<String>,
+        entity: Option<EntityTarget>,
     },
     FillPlayerHead(String),
     CopyCustomData(CopyCustomDataSpec),
@@ -269,7 +269,12 @@ pub fn parse(kind: &str, map: &Map<String, Value>) -> Result<Option<Extended>> {
         "minecraft:set_lore" => Extended::SetLore {
             lore: array(required(map, "lore", kind)?, "lore")?.to_vec(),
             mode: ListOp::parse(map)?,
-            entity: opt_string(map, "entity", "entity")?.map(str::to_owned),
+            entity: opt_string(map, "entity", "entity")?
+                .map(|name| {
+                    EntityTarget::from_name(name)
+                        .ok_or_else(|| invalid(format!("unknown set_lore entity {name}")))
+                })
+                .transpose()?,
         },
         "minecraft:fill_player_head" => {
             Extended::FillPlayerHead(string(required(map, "entity", kind)?, "entity")?.to_owned())
@@ -438,11 +443,19 @@ pub fn run(
             stack.set_component(CONTAINER_LOOT, value);
         }
         Extended::SetLore { lore, mode, entity } => {
-            if entity.is_some() {
-                return Err(LootError::Unsupported(
-                    "set_lore with an entity resolver needs command text resolution".to_owned(),
-                ));
-            }
+            let resolved;
+            let lore = if let Some(target) = entity {
+                resolved = context
+                    .params
+                    .level
+                    .and_then(|level| level.resolve_text(target.get(context.params), lore))
+                    .ok_or_else(|| {
+                        LootError::Unsupported("set_lore needs command text resolution".to_owned())
+                    })?;
+                &resolved
+            } else {
+                lore
+            };
             let existing = array_field(stack.effective(LORE).as_deref());
             let lines = mode.apply(&existing, lore, 256);
             stack.set_component(LORE, Value::Array(lines));

@@ -681,12 +681,26 @@ impl LootFunction {
                 let Some(name) = name else {
                     return Ok(stack);
                 };
-                if entity.is_some() {
-                    return Err(LootError::Unsupported(
-                        "set_name with an entity resolver needs command text resolution".to_owned(),
-                    ));
-                }
-                stack.set_component(target, name.clone());
+                let name = if let Some(target) = entity {
+                    context
+                        .params
+                        .level
+                        .and_then(|level| {
+                            level.resolve_text(
+                                target.get(context.params),
+                                std::slice::from_ref(name),
+                            )
+                        })
+                        .and_then(|mut result| result.pop())
+                        .ok_or_else(|| {
+                            LootError::Unsupported(
+                                "set_name needs command text resolution".to_owned(),
+                            )
+                        })?
+                } else {
+                    name.clone()
+                };
+                stack.set_component(target, name);
                 Ok(stack)
             }
             FunctionBody::SetOminousBottleAmplifier(amplifier) => {

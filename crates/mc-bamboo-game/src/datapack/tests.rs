@@ -3119,3 +3119,57 @@ fn packed_head_table_uses_the_resolved_player_profile() {
     assert_eq!(full.name, player.name);
     assert_eq!(full.properties, player.profile_properties);
 }
+
+#[test]
+fn loot_names_and_lore_resolve_scores_and_self_in_player_context() {
+    use mc_bamboo_loot::LevelView;
+    let packs = Packs::new("loot_text");
+    packs.pack("text");
+    packs.write(
+        "text/data/test/loot_table/lines.json",
+        r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{
+            "type":"minecraft:item","name":"minecraft:stick","modifier":[
+                {"type":"minecraft:set_name","entity":"this","name":{"selector":"@s"}},
+                {"type":"minecraft:set_lore","entity":"this","mode":"append","lore":[
+                    {"score":{"name":"*","objective":"x"}}
+                ]}
+            ]
+        }]}]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.run("scoreboard players set @s x 42");
+    world.global.publish(&mut world.region);
+    let _bound = world.global.bind_data();
+    world.run("clear @s");
+    world.run("loot give @s loot test:lines");
+    let player = &world.region.players[&world.id];
+    let stack = player
+        .inventory
+        .slots
+        .iter()
+        .find(|s| s.item == mc_bamboo_data::items::STICK)
+        .unwrap();
+    let loot = mc_bamboo_loot::LootStack::from_item_stack(stack).unwrap();
+    let name = loot.component("minecraft:custom_name").unwrap().to_string();
+    assert!(name.contains(&player.name), "{name}");
+    assert_eq!(
+        loot.component("minecraft:lore"),
+        Some(&serde_json::json!(["42"]))
+    );
+    let level = crate::block_drops::ChunkLevel::new(
+        &world.region.chunks,
+        &world.region.global,
+        world.region.facts,
+    );
+    let entity = crate::command::predicate_view::player_entity_view(player);
+    let score = serde_json::json!({"score":{"name":"*","objective":"x"}});
+    assert_eq!(
+        level.resolve_text(Some(&entity), std::slice::from_ref(&score)),
+        Some(vec![serde_json::json!("42")])
+    );
+    assert_eq!(
+        level.resolve_text(None, std::slice::from_ref(&score)),
+        Some(vec![score])
+    );
+}

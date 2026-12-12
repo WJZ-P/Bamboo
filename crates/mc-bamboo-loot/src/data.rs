@@ -316,6 +316,10 @@ impl EntityInputs {
                             }
                         }
                         "copy_name" => self.nbt = true,
+                        "set_name" | "set_lore" if fields.contains_key("entity") => {
+                            self.nbt = true;
+                            self.scoreboard = true;
+                        }
                         "fill_player_head" => self.profile = true,
                         _ => {}
                     }

@@ -368,7 +368,7 @@ fn evaluate(
     mine: Option<MineInputs>,
 ) -> Result<(Vec<LootStack>, Option<String>), CommandFail> {
     let fallback = region.random.source();
-    let level = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    let level = predicate_view::CommandLevel { region };
     // 三个来源都把来源实体放进 `THIS_ENTITY`（`withOptionalParameter`，没有实体就不放）。
     // All three sources put the source entity into `THIS_ENTITY` (optional, left out
     // without an entity).

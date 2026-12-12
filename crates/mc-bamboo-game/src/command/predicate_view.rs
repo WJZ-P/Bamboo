@@ -643,6 +643,42 @@ impl CommandLevel<'_> {
 }
 
 impl LevelView for CommandLevel<'_> {
+    fn resolve_text(&self, source: Option<&EntityView>, lines: &[Json]) -> Option<Vec<Json>> {
+        let Some(player) = source
+            .and_then(|entity| {
+                entity
+                    .player
+                    .as_ref()
+                    .and(entity.scoreboard_name.as_deref())
+            })
+            .and_then(|name| {
+                self.region
+                    .players
+                    .values()
+                    .find(|player| player.name == name)
+            })
+        else {
+            return self.chunks().resolve_text(source, lines);
+        };
+        Some(
+            lines
+                .iter()
+                .map(|line| {
+                    let component = super::text::resolve(
+                        &self.region.global.scoreboard,
+                        self.region,
+                        player.id,
+                        player.id,
+                        player.uuid,
+                        &mc_bamboo_loot::json_to_tag(line),
+                        0,
+                    );
+                    tag_to_json(component.tag(), None)
+                })
+                .collect(),
+        )
+    }
+
     fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
         Some(self.region.global.command_storage.get(name))
     }
