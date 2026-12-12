@@ -175,6 +175,7 @@ struct Scan<'a> {
     height: i32,
     /// 矿脉成批求值的体积。
     expected: Volume,
+    vein_column: Option<usize>,
     preliminary: Volume,
     preliminary_buffer: Vec<f32>,
     preliminary_ready: bool,
@@ -566,15 +567,9 @@ impl MaterialRules {
                 RuleStep::Vein(index) => {
                     let vein = &self.veins[*index];
                     let buffers = &scan.veins[*index];
-                    let density = density_get(
-                        context,
-                        &vein.density,
-                        &buffers.density,
-                        scan.expected,
-                        x,
-                        y,
-                        z,
-                    );
+                    let position = vein_index(&scan.expected, scan.vein_column, y);
+                    let density =
+                        density_get(context, &vein.density, &buffers.density, position, x, y, z);
                     if density <= 0.0 {
                         continue;
                     }
@@ -586,7 +581,7 @@ impl MaterialRules {
                         context,
                         &vein.richness,
                         &buffers.richness,
-                        scan.expected,
+                        position,
                         x,
                         y,
                         z,
@@ -778,6 +773,7 @@ impl<'a> Scan<'a> {
             min_y: settings.min_y,
             height: settings.height,
             expected,
+            vein_column: None,
             preliminary,
             preliminary_buffer: context.acquire(preliminary.len()),
             preliminary_ready: false,
@@ -814,6 +810,7 @@ impl Scan<'_> {
         self.update_y = self.update_y.wrapping_add(1);
         self.block_x = x;
         self.block_z = z;
+        self.vein_column = self.expected.index_of_block(x, self.expected.min_y, z);
         self.surface_gradient_x = gradient_x;
         self.surface_gradient_z = gradient_z;
         self.surface_depth = surface_depth(self.surface_noise, self.positional, x, z);
@@ -1264,17 +1261,28 @@ fn surface_depth(noise: &NoiseInstance, positional: PositionalFactory, x: i32, z
     (with_constant + jitter) as i32
 }
 
+// 地表和单点规则都用步长为 1 的体积，列内的高度连续。扩展高出体积时仍须单点求值。
+// Both surface and point rules have unit strides. Extensions above the volume still sample points.
+fn vein_index(volume: &Volume, column: Option<usize>, y: i32) -> Option<usize> {
+    let dy = y.wrapping_sub(volume.min_y) as usize;
+    if dy < volume.size_y as usize {
+        Some(column? + dy)
+    } else {
+        None
+    }
+}
+
 /// `MaterialRules.DensityGetter`：落在 expectedVolume 的格点就读成批缓冲，否则单点求值。
 fn density_get(
     context: &mut Context,
     sampler: &Sampler,
     buffer: &[f32],
-    volume: Volume,
+    position: Option<usize>,
     x: i32,
     y: i32,
     z: i32,
 ) -> f32 {
-    match volume.index_of_block(x, y, z) {
+    match position {
         Some(index) => buffer[index],
         None => sampler.sample_value(context, x, y, z),
     }
@@ -1655,6 +1663,23 @@ mod tests {
                 RuleStep::Block(blocks::STONE),
             ]
         ));
+    }
+
+    #[test]
+    fn vein_column_preserves_point_fallback_outside_the_volume() {
+        for volume in [
+            Volume::blocks((16, 144, 16), (-16, -64, 32)),
+            Volume::point(-11, -16, 37),
+        ] {
+            for x in -17..=0 {
+                for z in 31..=48 {
+                    let base = volume.index_of_block(x, volume.min_y, z);
+                    for y in -65..=81 {
+                        assert_eq!(vein_index(&volume, base, y), volume.index_of_block(x, y, z));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
