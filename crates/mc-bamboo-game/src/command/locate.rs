@@ -58,7 +58,10 @@ fn structure(
 ) -> Result<(), CommandFail> {
     let wanted = argument(parsed, "structure")?;
     let invalid = || fail_with("commands.locate.structure.invalid", [wanted.into()]);
-    let structures = mc_bamboo_worldgen::Worldgen::shared()
+    let structures = region
+        .global
+        .world_gen
+        .worldgen()
         .ok()
         .and_then(|data| data.raw().get("structure"))
         .ok_or_else(invalid)?;

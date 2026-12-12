@@ -146,6 +146,7 @@ pub struct GenerationContext {
     workers: thread_local::ThreadLocal<WorkerGenerators>,
     terrain: OnceLock<Vec<Mutex<TerrainShard>>>,
     pub(crate) features: crate::worldgen_features::FeatureCaches,
+    pub(crate) structures: crate::worldgen_structures::StructureCaches,
     pub(crate) light:
         crate::worldgen_side_cache::TerrainSideCache<mc_bamboo_world::light::generate::LightChunk>,
 }
@@ -159,6 +160,7 @@ impl GenerationContext {
             workers: thread_local::ThreadLocal::new(),
             terrain: OnceLock::new(),
             features: Default::default(),
+            structures: Default::default(),
             light: crate::worldgen_side_cache::TerrainSideCache::new(256),
         }
     }

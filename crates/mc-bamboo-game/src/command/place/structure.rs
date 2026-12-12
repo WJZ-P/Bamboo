@@ -5,7 +5,6 @@
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_worldgen::{
-    Worldgen,
     biome_manager::BiomeManager,
     feature::{
         flat::{FlatDecoration, SEA_LEVEL},
@@ -76,7 +75,10 @@ fn place_structure(
 ) -> Result<(), CommandFail> {
     let name = argument(parsed, "structure")?;
     let failure = || fail("commands.place.structure.failed");
-    let type_id = Worldgen::shared()
+    let type_id = region
+        .global
+        .world_gen
+        .worldgen()
         .ok()
         .and_then(|data| data.raw().get("structure"))
         .and_then(|structures| structures.get(name))
@@ -111,7 +113,8 @@ fn place_structure(
         place_step::StartPieces::Layout(pieces) => pieces.clone(),
         _ => Vec::new(),
     };
-    let lists = worldgen_features::processor_lists().map_err(|_| failure())?;
+    let config = region.global.world_gen.clone();
+    let lists = worldgen_features::processor_lists(&config).map_err(|_| failure())?;
     for z in from.z..=to.z {
         for x in from.x..=to.x {
             run_placement(region, id, ChunkPos::new(x, z), |world, ctx, random| {
@@ -146,7 +149,12 @@ fn place_jigsaw(
 ) -> Result<(), CommandFail> {
     let pool = argument(parsed, "pool")?;
     let failure = || fail("commands.place.jigsaw.failed");
-    if !Worldgen::shared().is_ok_and(|data| data.template_pools().get(pool).is_some()) {
+    if !region
+        .global
+        .world_gen
+        .worldgen()
+        .is_ok_and(|data| data.template_pools().get(pool).is_some())
+    {
         return Err(fail_with("commands.place.jigsaw.invalid", [pool.into()]));
     }
     let target = argument(parsed, "target")?;
@@ -192,7 +200,8 @@ pub(crate) fn place_jigsaw_pieces(
     keep: bool,
 ) -> Result<(), CommandFail> {
     let failure = || fail("commands.place.jigsaw.failed");
-    let lists = worldgen_features::processor_lists().map_err(|_| failure())?;
+    let config = region.global.world_gen.clone();
+    let lists = worldgen_features::processor_lists(&config).map_err(|_| failure())?;
     for piece in structure.pieces {
         let bounds = piece.bounding_box;
         let center = ChunkPos::new(

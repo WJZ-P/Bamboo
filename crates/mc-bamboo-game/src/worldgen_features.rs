@@ -28,7 +28,6 @@ use mc_bamboo_core::ChunkPos;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::light::generate::GeneratedLight;
 use mc_bamboo_worldgen::{
-    Worldgen,
     feature::{
         CENTER, DECORATION_STEPS, FeatureChunks, FeatureResult, Heightmaps, world::prime_heightmaps,
     },
@@ -341,17 +340,16 @@ pub(crate) fn run_features(
     .map(|(result, _)| result)
 }
 
-/// `worldgen.json` 的 `processor_list` 只随数据版本变，和种子、世界类型、区块坐标
-/// 都无关。基于共享的 `Worldgen` 解析一次处理器表，结构放置直接借用该表。
-///
-/// `processor_list` depends only on the bundled data version, not on the seed,
-/// world type or chunk position. Parse it once from the shared `Worldgen` and
-/// borrow the resulting table during structure placement.
-pub(crate) fn processor_lists() -> Result<&'static ProcessorLists, String> {
+/// 处理器列表与生成表同时冻结，每个世界只解析一次。
+/// Parse processor lists once per frozen set of generation tables.
+pub(crate) fn processor_lists(config: &WorldGenConfig) -> Result<&ProcessorLists, String> {
     static LISTS: OnceLock<Result<ProcessorLists, String>> = OnceLock::new();
-    LISTS
+    config
+        .generation
+        .as_ref()
+        .map_or(&LISTS, |world| &world.features.processors)
         .get_or_init(|| {
-            let worldgen = Worldgen::shared()?;
+            let worldgen = config.worldgen()?;
             let raw = worldgen
                 .raw()
                 .get("processor_list")
@@ -511,7 +509,7 @@ fn run_features_filtered(
         })
         .collect();
     let lists_scope = mc_bamboo_core::scope_profile::scope("features.processor_lists_clone");
-    let lists = processor_lists()?.clone();
+    let lists = processor_lists(config)?.clone();
     drop(lists_scope);
     let mut placement = StructurePlacement::new(groups, lists, config.seed);
     // 对拍改坏确认：跳过某个结构类型的结构件放置（`None` 是正常路径）。
@@ -857,12 +855,14 @@ fn feature_shards() -> &'static [std::sync::Mutex<FeatureShard>] {
 }
 
 pub(crate) struct FeatureCaches {
+    processors: OnceLock<Result<ProcessorLists, String>>,
     shards: OnceLock<Vec<std::sync::Mutex<FeatureShard>>>,
     heights: crate::worldgen_side_cache::TerrainSideCache<Heightmaps>,
 }
 impl Default for FeatureCaches {
     fn default() -> Self {
         Self {
+            processors: OnceLock::new(),
             shards: OnceLock::new(),
             heights: crate::worldgen_side_cache::TerrainSideCache::new(256),
         }
@@ -1810,14 +1810,15 @@ mod tests {
     #[test]
     fn cached_processor_lists_match_a_fresh_parse() {
         let fresh = ProcessorLists::parse(
-            Worldgen::load()
+            mc_bamboo_worldgen::Worldgen::load()
                 .unwrap()
                 .raw()
                 .get("processor_list")
                 .unwrap(),
         )
         .unwrap();
-        let cached = processor_lists().unwrap();
+        let config = WorldGenConfig::default();
+        let cached = processor_lists(&config).unwrap();
         assert_eq!(
             cached.names().collect::<Vec<_>>(),
             fresh.names().collect::<Vec<_>>()
@@ -1831,7 +1832,7 @@ mod tests {
         }
         // 两次调用拿到同一个进程级实例。
         // Two calls return the same process-wide instance.
-        assert!(std::ptr::eq(cached, processor_lists().unwrap()));
+        assert!(std::ptr::eq(cached, processor_lists(&config).unwrap()));
     }
 
     /// 同一输入跑两遍 features，输出逐字节一致（随机源只从种子和坐标派生）。
