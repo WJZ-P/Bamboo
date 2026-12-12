@@ -334,6 +334,7 @@ impl<'a> Placer<'a> {
         let source_jigsaws =
             source_element.shuffled_jigsaws(source_box_position, source_rotation, self.random)?;
 
+        let mut target_pieces = Vec::new();
         'sources: for source_jigsaw in &source_jigsaws {
             let (dx, dy, dz) = source_jigsaw.front.step();
             let source_jigsaw_pos = source_jigsaw.pos;
@@ -378,14 +379,14 @@ impl<'a> Placer<'a> {
                 context_free.clone()
             };
 
-            let mut target_pieces: Vec<PoolElement> = Vec::new();
+            target_pieces.clear();
             if depth != self.config.max_depth {
-                target_pieces.extend(target_pool.shuffled_elements(self.random));
+                target_pool.append_shuffled(&mut target_pieces, self.random);
             }
-            target_pieces.extend(fallback_pool.shuffled_elements(self.random));
+            fallback_pool.append_shuffled(&mut target_pieces, self.random);
             let placement_priority = source_jigsaw.placement_priority;
 
-            for target_element in &target_pieces {
+            for &target_element in &target_pieces {
                 if *target_element == PoolElement::Empty {
                     break;
                 }
