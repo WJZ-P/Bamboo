@@ -540,6 +540,23 @@ pub(crate) fn arrive(
     }
 }
 
+/// 世界方块事件（Paper 的 `EntityPortalEvent`）：非玩家实体穿传送门离开之前问监听方，
+/// 返回真表示拒绝，实体留在原地。没人听时只测一位。
+///
+/// The world block event: ask before a non-player entity leaves through a portal; true
+/// refuses and the entity stays. Unheard it costs one bit test.
+pub(crate) fn vetoes_portal(region: &mut Region, uid: EntityUid, to: DimId, portal: u8) -> bool {
+    if region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::ENTITY_PORTAL == 0 {
+        return false;
+    }
+    let Some(public) = region.entities.public_at(uid).cloned() else {
+        return false;
+    };
+    let (mut level, ticks) = region.block_level();
+    let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    world.vetoes_entity_portal(&public, to.index() as u32, portal)
+}
+
 /// 非玩家实体换维度的离开那一半（官方 `Entity.teleportCrossDimension` 的
 /// `ejectPassengers` + `removeAfterChangingDimensions`）：先下自己的载具，把整棵树里的
 /// 非玩家实体取出来、并记下树里的玩家乘客及其直接载具（玩家留在源岛上，先摘掉挂钩保证

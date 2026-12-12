@@ -56,6 +56,12 @@ pub(crate) fn send_entity_through(region: &mut Region, uid: EntityUid, entry: Bl
             .entities
             .public_at(uid)
             .is_some_and(|entity| !entity.removed)
+        && !dimension_change::vetoes_portal(
+            region,
+            uid,
+            region.dim,
+            mc_bamboo_plugin::abi::PORTAL_END_GATEWAY,
+        )
     {
         if let Some(player) = first_player_rider(region, uid) {
             dimension_change::request(

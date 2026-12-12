@@ -372,6 +372,10 @@ mod fish_tests;
 mod bed_tests;
 
 #[cfg(test)]
+#[path = "plugin/portal_tests.rs"]
+mod portal_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

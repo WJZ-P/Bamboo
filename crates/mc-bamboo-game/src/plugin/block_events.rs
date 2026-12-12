@@ -876,6 +876,30 @@ impl EntityBridge {
                     primary: u8::from(primary),
                 },
             ),
+            BlockChange::EntityPortal {
+                entity,
+                entity_type,
+                at,
+                to,
+                portal,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::EntityPortal {
+                    header: header::<abi::EntityPortal>(),
+                    entity: entity_handle(entity),
+                    entity_type,
+                    location: abi::Location {
+                        dimension: d,
+                        x: at.x,
+                        y: at.y,
+                        z: at.z,
+                    },
+                    to: u64::from(to),
+                    portal,
+                },
+            ),
             BlockChange::ExplosionPrime {
                 source,
                 source_type,

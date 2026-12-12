@@ -770,6 +770,8 @@ pub enum EventData<'a> {
     PlayerBedLeave(abi::PlayerBedLeave),
     /// 实体引发的爆炸开始前 / ExplosionPrime.
     ExplosionPrime(abi::ExplosionPrime),
+    /// 非玩家实体穿过传送门前 / EntityPortal.
+    EntityPortal(abi::EntityPortal),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1200,6 +1202,7 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             (e.player, EventData::PlayerBedLeave(e))
         }
         abi::EXPLOSION_PRIME => (0, EventData::ExplosionPrime(record!(abi::ExplosionPrime))),
+        abi::ENTITY_PORTAL => (0, EventData::EntityPortal(record!(abi::EntityPortal))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

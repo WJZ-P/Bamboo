@@ -2662,6 +2662,29 @@ macro_rules! records {
                 /// 是否放火 / Whether it sets fire.
                 fire: u8,
             });
+        number!(/// 非玩家实体穿过传送门前 / Non-player entity about to use a portal.
+            ENTITY_PORTAL: u16 = 104);
+        record!(/// 非玩家实体在下界传送门、末地传送门或末地折跃门里计时完成、要离开这个岛换维度或折跃之前（Paper 的 EntityPortalEvent）；玩家走 ChangeDimension 和 PlayerTeleport / Before a non-player entity done waiting in a nether portal, end portal or end gateway leaves for its destination; players use ChangeDimension and PlayerTeleport.
+            EntityPortal {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 穿门的实体 / Travelling entity.
+                entity: Handle,
+                /// 实体类型编号 / Entity type id.
+                entity_type: i32,
+                /// 实体现在的位置 / Current position.
+                location: Location,
+                /// 目标维度 / Target dimension.
+                to: Handle,
+                /// 传送门种类 PORTAL_* / Portal kind PORTAL_*.
+                portal: u8,
+            });
+        number!(/// 下界传送门 / Nether portal.
+            PORTAL_NETHER: u8 = 0);
+        number!(/// 末地传送门 / End portal.
+            PORTAL_END: u8 = 1);
+        number!(/// 末地折跃门 / End gateway.
+            PORTAL_END_GATEWAY: u8 = 2);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

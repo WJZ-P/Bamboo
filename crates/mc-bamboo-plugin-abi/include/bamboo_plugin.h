@@ -1410,6 +1410,18 @@ typedef struct BambooExplosionPrime {
     float power;
     uint8_t fire;
 } BambooExplosionPrime;
+#define BAMBOO_ENTITY_PORTAL ((uint16_t)104)
+typedef struct BambooEntityPortal {
+    BambooEventHeader header;
+    BambooHandle entity;
+    int32_t entity_type;
+    BambooLocation location;
+    BambooHandle to;
+    uint8_t portal;
+} BambooEntityPortal;
+#define BAMBOO_PORTAL_NETHER ((uint8_t)0)
+#define BAMBOO_PORTAL_END ((uint8_t)1)
+#define BAMBOO_PORTAL_END_GATEWAY ((uint8_t)2)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

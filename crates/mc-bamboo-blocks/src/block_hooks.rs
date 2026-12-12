@@ -112,20 +112,22 @@ pub const HARVEST: u64 = 1 << 47;
 pub const PLAYER_SHEAR: u64 = 1 << 48;
 /// 玩家钓鱼。 / Players fishing.
 pub const FISH: u64 = 1 << 49;
-/// 只由玩家动作分发的位：计划刻、方块事件和方块实体刻里不会碰到它们的事件点，
+/// 只由玩家动作或游戏层串行换维度分发的位：计划刻、方块事件和方块实体刻里不会碰到它们的事件点，
 /// 只登记这些时红石缓存照常可用。
 ///
-/// Bits dispatched only from player actions. Scheduled ticks, block events and block
-/// entity ticks never reach their event points, so the redstone cache stays usable when
-/// only these are registered.
+/// Bits dispatched only from player actions or the game layer's serial dimension change.
+/// Scheduled ticks, block events and block entity ticks never reach their event points, so
+/// the redstone cache stays usable when only these are registered.
 pub const PLAYER_ONLY: u64 =
-    DAMAGE | DAMAGE_ABORT | HARVEST | PLAYER_SHEAR | FISH | BED_ENTER | BED_LEAVE;
+    DAMAGE | DAMAGE_ABORT | HARVEST | PLAYER_SHEAR | FISH | BED_ENTER | BED_LEAVE | ENTITY_PORTAL;
 /// 玩家上床。 / Players getting into bed.
 pub const BED_ENTER: u64 = 1 << 50;
 /// 玩家下床。 / Players leaving bed.
 pub const BED_LEAVE: u64 = 1 << 51;
 /// 实体爆炸开始。 / Entity explosions starting.
 pub const EXPLOSION_PRIME: u64 = 1 << 52;
+/// 非玩家实体穿传送门。 / Non-player entities using portals.
+pub const ENTITY_PORTAL: u64 = 1 << 53;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -712,6 +714,20 @@ pub enum BlockChange<'a> {
         /// 钓到的东西 / Caught items.
         items: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
     },
+    /// 非玩家实体穿传送门离开之前（Paper 的 `EntityPortalEvent`），由游戏层的串行换维度流程问。
+    /// Before a non-player entity leaves through a portal, asked by the game layer.
+    EntityPortal {
+        /// 穿门的实体 / Travelling entity.
+        entity: EntityUid,
+        /// 实体类型 / Entity type.
+        entity_type: i32,
+        /// 实体现在的位置 / Current position.
+        at: Vec3,
+        /// 目标维度编号（游戏层的维度序号） / Target dimension index from the game layer.
+        to: u32,
+        /// 传送门种类，ABI 的 `PORTAL_*` / Portal kind, ABI `PORTAL_*`.
+        portal: u8,
+    },
     /// 实体引发的爆炸开始之前（Paper 的 `ExplosionPrimeEvent`）。
     /// Before an entity's explosion starts.
     ExplosionPrime {
@@ -987,6 +1003,7 @@ impl BlockChange<'_> {
             Self::Fish { .. } => FISH,
             Self::BedEnter { .. } => BED_ENTER,
             Self::ExplosionPrime { .. } => EXPLOSION_PRIME,
+            Self::EntityPortal { .. } => ENTITY_PORTAL,
             Self::BedLeave { .. } => BED_LEAVE,
             Self::Portal { .. } => PORTAL,
         }
@@ -1047,6 +1064,7 @@ impl BlockChange<'_> {
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
             Self::PlayerShear { at, .. } | Self::Fish { at, .. } => BlockPos::containing(*at),
             Self::ExplosionPrime { center, .. } => BlockPos::containing(*center),
+            Self::EntityPortal { at, .. } => BlockPos::containing(*at),
         }
     }
 }
@@ -1306,6 +1324,24 @@ impl crate::world::World<'_> {
                 power,
                 fire,
             })
+    }
+
+    /// 非玩家实体穿传送门之前问监听方，返回真表示拒绝。游戏层先测 [`ENTITY_PORTAL`] 位再调。
+    /// Ask before a non-player entity uses a portal; true refuses. The game layer tests
+    /// [`ENTITY_PORTAL`] first.
+    pub fn vetoes_entity_portal(
+        &self,
+        entity: &crate::entity::EntityPublic,
+        to: u32,
+        portal: u8,
+    ) -> bool {
+        self.vetoes(BlockChange::EntityPortal {
+            entity: entity.uid,
+            entity_type: entity.kind.entity_type(),
+            at: entity.position,
+            to,
+            portal,
+        })
     }
 
     /// 玩家下床前通知监听方。游戏层先测 [`BED_LEAVE`] 位再调。

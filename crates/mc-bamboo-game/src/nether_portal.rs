@@ -126,6 +126,9 @@ pub(crate) fn send_entity_through(region: &mut Region, uid: EntityUid, entry: Bl
         public.kind.dimensions(),
         reset_forward,
     );
+    if dimension_change::vetoes_portal(region, uid, to, mc_bamboo_plugin::abi::PORTAL_NETHER) {
+        return;
+    }
     dimension_change::send_entity(region, uid, to, target);
 }
 

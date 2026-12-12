@@ -186,10 +186,11 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 101 | `PlayerBedEnter` | 玩家右键床、官方算完能不能睡（`result` 是 `BED_*`：能睡、不是时候、不安全、太远、被挡住、已经睡着或不在人世）之后，躺下、占床和设重生点之前（Paper 的 `PlayerBedEnterEvent`）。普通监听器用 `Api::event_amount` 读能不能睡（0 或 1），用 `Api::set_event_amount` 改：「不是时候」「不安全」改成 1 就照样睡下（Paper 的 `ALLOW`），能睡改成 0 就不睡也不提示（`DENY`），其余结果改了不起作用。床被别人占着、床在下界和末地爆炸都在问之前就结束，不触发 | 什么都不发生：不躺下、不占床、不设重生点、没有提示 |
 | 102 | `PlayerBedLeave` | 睡着的玩家离开床、床的占用解除之前（Paper 的 `PlayerBedLeaveEvent`）。`forced` 是官方的 `wakeImmediately`：受伤、传送、换维度、退出为 1，自己起床和天亮为 0 | 只通知，不能取消 |
 | 103 | `ExplosionPrime` | 实体引发的爆炸开始之前（Paper 的 `ExplosionPrimeEvent`）：TNT、TNT 矿车、苦力怕、硫磺方块怪、凋灵出生和凋灵之首、恶魂火球、末影水晶。在发爆炸游戏事件、算射线、伤实体和毁方块之前，所以拒绝时这次爆炸什么都不发生；事件在串行落地阶段分发，爆炸源自己的结局已经定了：TNT 和苦力怕照样消失（Paper 里取消苦力怕会让它留下并重新计时，这里做不到，因为苦力怕在按岛并行的实体刻里决定爆炸）。`source_type` 是实体类型编号，`power` 是爆炸强度，`fire` 是会不会放火。风弹、重生锚、床和龙重生柱的爆炸不经过本事件（没有爆炸实体，或者不毁方块） | 整个爆炸不发生：不伤实体、不毁方块、不放火、不发爆炸包 |
+| 104 | `EntityPortal` | 非玩家实体在下界传送门、末地传送门或末地折跃门里等够了、游戏层要把它（连同整棵骑乘树）送去目标维度或折跃之前（Paper 的 `EntityPortalEvent`）。`portal` 是 `PORTAL_*`，`to` 是目标维度句柄（折跃门是本维度）。末地返回主世界时带着没看过片尾玩家的实体和跨维度回主人身边的末影珍珠在问之前就按官方规则处理，不触发。玩家自己穿门走 `PlayerTeleport` 和 `ChangeDimension` | 实体留在原地；传送门冷却已经按官方设好，冷却过后再碰到传送门会再问一次 |
 
-除 `PortalCreate` 的对面建门和末地平台两条路径（见上表）外，这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家放置和破坏方块走玩家事件，不再触发这里的事件；玩家开始挖、放弃挖（95、96）、收获（98）、剪实体（99）、钓鱼（100）、上床下床（101、102）以及后面的玩家事件由游戏层在持岛线程上经同一个边界分发，属于玩家动作，不涉及实体阶段。
+除 `PortalCreate` 的对面建门和末地平台两条路径（见上表）外，这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家放置和破坏方块走玩家事件，不再触发这里的事件；玩家开始挖、放弃挖（95、96）、收获（98）、剪实体（99）、钓鱼（100）、上床下床（101、102）以及后面的玩家事件由游戏层在持岛线程上经同一个边界分发，属于玩家动作，不涉及实体阶段；实体穿传送门（104）在实体阶段之后由游戏层的换维度流程串行分发。
 
-没有监听时每个事件点只测一次本岛的监听位，不构造载荷，也不改变随机数的取法和次数。拒绝发生在本次随机数取完之后，被拒绝的变化不写方块、不发声音和粒子，其余逻辑照常。岛上有人登记方块逻辑里分发的方块事件时，该岛的计划刻、方块事件和方块实体阶段不用红石缓存：缓存命中会直接重放写入，绕过事件点。只由玩家动作分发的事件（95、96、98–102 和后面的玩家事件）碰不到缓存重放，只登记它们时缓存照常可用。
+没有监听时每个事件点只测一次本岛的监听位，不构造载荷，也不改变随机数的取法和次数。拒绝发生在本次随机数取完之后，被拒绝的变化不写方块、不发声音和粒子，其余逻辑照常。岛上有人登记方块逻辑里分发的方块事件时，该岛的计划刻、方块事件和方块实体阶段不用红石缓存：缓存命中会直接重放写入，绕过事件点。只由玩家动作或游戏层换维度流程分发的事件（95、96、98–102、104）碰不到缓存重放，只登记它们时缓存照常可用。
 
 回调可以用 `read_block` 读本岛已加载的方块，看到的是变化发生之前的世界。写方块、需要完整玩家或岛的函数返回 `UNAVAILABLE`，可以排 `run_at` 任务在下一刻处理。`BlockExplode`、`BlockFertilize`、`SpongeAbsorb` 和 `StructureGrow` 的普通监听器用 `Api::event_blocks` 读当前格列表，用 `Api::set_event_blocks` 或 `Api::retain_event_blocks` 把它收窄成其中一部分：每格必须仍在列表里且不重复，否则返回 `INVALID`，空列表等于一格都不改。修改在该监听器正常返回后才生效，后面的监听器读到的是收窄后的列表；观察监听器和失败返回的修改都被丢弃。别的事件里这两个函数返回 `UNAVAILABLE`。`FurnaceBurn`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`CompostItem` 和 `BlockExp` 的普通监听器用 `Api::event_amount` 读当前燃烧刻数、总刻数、经验或燃料次数，用 `Api::set_event_amount` 改写，规则同上：正常返回才提交，越界返回 `INVALID`，别的事件返回 `UNAVAILABLE`。`BlockDropItem` 和 `CrafterCraft` 的普通监听器用 `Api::event_items` 读当前掉落或成品（物品编号和数量），用 `Api::set_event_items` 换成新的列表：不能比原列表长，编号必须是有效物品、数量 1 到 99，空列表等于清空；第 `i` 项和原来第 `i` 项编号相同时保留原来的组件（附魔、名字等），否则是不带组件的新物品。提交规则同上。爆炸列表里也有空气格，和官方射线的结果一样。
 
@@ -209,7 +210,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 61–70 | `EntityChangeBlock`、`BlockFertilize`、`MoistureChange`、`SpongeAbsorb`、`CauldronLevelChange`、`BlockTeleport`、`BlockIgnite`、`TntPrime`、`StructureGrow`、`FluidLevelChange` |
 | 71–80 | `BlockDispense`、`FurnaceBurn`、`BlockCook`、`Brew`、`InventoryMoveItem`、`NotePlay`、`BellRing`、`BlockReceiveGameEvent`、`BlockExp`、`PortalCreate` |
 | 81–90 | `BlockDropItem`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`InventoryPickupItem`、`BlockDispenseArmor`、`BlockShearEntity`、`CrafterCraft`、`CompostItem`、`SpawnerSpawn` |
-| 91–103 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity`、`PlayerFish`、`PlayerBedEnter`、`PlayerBedLeave`、`ExplosionPrime` |
+| 91–104 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity`、`PlayerFish`、`PlayerBedEnter`、`PlayerBedLeave`、`ExplosionPrime`、`EntityPortal` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`；其余方块事件都可取消。
 

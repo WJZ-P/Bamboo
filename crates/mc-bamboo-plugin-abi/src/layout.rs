@@ -197,3 +197,4 @@ record_layout!(PlayerFish; header: EventHeader, player: Handle, hook: Handle, ca
 record_layout!(PlayerBedEnter; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, result: u8);
 record_layout!(PlayerBedLeave; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, forced: u8);
 record_layout!(ExplosionPrime; header: EventHeader, source: Handle, source_type: i32, location: Location, power: f32, fire: u8);
+record_layout!(EntityPortal; header: EventHeader, entity: Handle, entity_type: i32, location: Location, to: Handle, portal: u8);
