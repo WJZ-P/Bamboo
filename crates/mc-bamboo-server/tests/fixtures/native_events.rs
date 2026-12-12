@@ -119,7 +119,14 @@ impl Plugin for Guard {
                 e.action == abi::POTION_ADD && e.previous.id == -1 && e.proposed.duration == 160
             }
             EventData::EntityKnockback(e) => e.strength > 0. && e.subject.entity != 0,
-            EventData::EntityDropItem(e) => e.count > 0 && e.subject.entity != 0,
+            EventData::EntityDropItem(e) => {
+                if e.count <= 0 || e.subject.entity == 0 {
+                    return Err(Status::INVALID);
+                }
+                fs::write(self.0.join(format!("drop-{}", e.subject.entity_type)), [])
+                    .map_err(|_| Status::INVALID)?;
+                true
+            }
             EventData::EntityToggleGlide(e) => {
                 e.enabled == 1 && !self.0.join(format!("denied-{kind}")).exists()
             }

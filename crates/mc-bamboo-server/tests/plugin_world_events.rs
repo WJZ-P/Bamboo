@@ -464,6 +464,12 @@ async fn native_world_callbacks_and_cancellations() {
                 let ticks = fs::read(dir.join(format!("stop-{item}"))).unwrap();
                 assert!(i32::from_le_bytes(ticks.try_into().unwrap()) >= min);
             }
+            for kind in [entity_type::CHICKEN, entity_type::ITEM_FRAME] {
+                assert!(
+                    dir.join(format!("drop-{kind}")).exists(),
+                    "drop source {kind}"
+                );
+            }
             assert!(dir.join("stopped").exists());
         }
     }
@@ -745,6 +751,7 @@ async fn species_events(player: &mut Player) {
         .await;
     }
     let mark = player.mark();
+    command(player, "setblock 6 -61 7 air").await;
     command(player, "tick sprint 1600t").await;
     // 村民工作有 300 刻的检查间隔，按加速结束回报同步。
     // Villager work has a 300-tick check interval. Wait for the sprint report.
