@@ -36214,6 +36214,31 @@ public final class MobOracle {
             endPush.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
             endPush.setBlock(3, 6, 64, 0, Blocks.REDSTONE_BLOCK.defaultBlockState());
             all.add(endPush);
+
+            // 方块事件：右键音符盒（`blockEvent` 放音、`NOTE_BLOCK_PLAY`）、敲钟（`blockEvent` 摇铃、
+            // 钟的方块实体逐刻摆动）、开关末影箱（`blockEvent` 开盖人数、盖子动画）。逐刻比游戏事件和声音。
+            // Block events: using a note block (`blockEvent` plays, `NOTE_BLOCK_PLAY`), ringing a
+            // bell (`blockEvent` shakes it, the bell block entity swings every tick) and opening and
+            // closing an ender chest (`blockEvent` opener count, lid animation). Compares the game
+            // events and sounds per tick.
+            Sc events = new Sc("block_events", 40);
+            events.liveBlocks = true;
+            events.block(4, 64, 0, Blocks.NOTE_BLOCK.defaultBlockState());
+            events.block(4, 64, 2, Blocks.BELL.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.BellBlock.FACING, Direction.WEST));
+            events.block(4, 64, -2, facingWest(Blocks.ENDER_CHEST));
+            events.watch(4, 64, 0);
+            events.mobs = true;
+            events.hear.add("block.note_block.harp");
+            events.hear.add("block.bell.use");
+            events.hear.add("block.bell.resonate");
+            events.hear.add("block.ender_chest.open");
+            events.hear.add("block.ender_chest.close");
+            events.player();
+            events.useItemOn(2, 0, MAIN, 4, 64, 0, Direction.WEST);
+            events.useItemOn(4, 0, MAIN, 4, 64, 2, Direction.WEST);
+            events.useItemOn(8, 0, MAIN, 4, 64, -2, Direction.WEST).closeContainer(20, 0);
+            all.add(events);
         }
 
         /**
