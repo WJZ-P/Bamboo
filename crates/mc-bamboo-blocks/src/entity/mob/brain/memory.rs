@@ -1069,7 +1069,11 @@ impl Memories {
                 slot.value = None;
                 slot.ttl = NEVER_EXPIRE;
             } else {
-                slot.value = Some(Box::new(value));
+                if let Some(current) = slot.value.as_deref_mut() {
+                    *current = value;
+                } else {
+                    slot.value = Some(Box::new(value));
+                }
                 slot.ttl = ttl;
             }
         }
@@ -1264,6 +1268,24 @@ impl Memories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refreshing_memory_reuses_storage_and_updates_expiration() {
+        let mut memories = Memories::default();
+        let kind = MemoryType::DangerDetectedRecently;
+        memories.register(kind);
+        memories.set_with_ttl(kind, MemoryValue::Bool(true), 1);
+        let address = std::ptr::from_ref(memories.get(kind).unwrap());
+        memories.set(kind, MemoryValue::Bool(false));
+        assert_eq!(std::ptr::from_ref(memories.get(kind).unwrap()), address);
+        memories.tick();
+        assert_eq!(memories.bool(kind), Some(false));
+        assert_eq!(memories.time_until_expiry(kind), NEVER_EXPIRE);
+        memories.set_with_ttl(kind, MemoryValue::Bool(true), 0);
+        assert_eq!(std::ptr::from_ref(memories.get(kind).unwrap()), address);
+        memories.tick();
+        assert!(!memories.has(kind));
+    }
 
     /// 有过期时间的记忆照 `MemorySlot.tick`：先减到 0，再过一刻才清掉，清掉后回到永不过期。
     ///
